@@ -28,6 +28,10 @@ impl App {
     pub(super) fn load_ai_prefs(&mut self, path: &std::path::Path) {
         let data = Value::Object(us::read_preferences(path));
         self.ai_config = AiConfig::from_prefs(&data).unwrap_or_default();
+        self.hud.chrome_state.ai.building = data
+            .get("ai_build_mode")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         self.ai_settings_to_panel();
     }
 
@@ -46,6 +50,8 @@ impl App {
         p.endpoint = c.endpoint.clone();
         p.credential_env = c.credential_env.clone();
         p.include_document = c.include_selection;
+        p.allow_insecure = c.allow_insecure_remote;
+        p.short_reasoning = c.short_reasoning;
         p.key_present = c.credential_configured();
     }
 
@@ -61,8 +67,9 @@ impl App {
             model: p.model.trim().into(),
             endpoint: p.endpoint.trim().into(),
             credential_env: p.credential_env.trim().into(),
-            allow_insecure_remote: self.ai_config.allow_insecure_remote,
+            allow_insecure_remote: p.allow_insecure,
             include_selection: p.include_document,
+            short_reasoning: p.short_reasoning,
         };
         if provider != self.ai_config.provider_id {
             // A new provider brings its own defaults unless the person typed others.
@@ -72,6 +79,16 @@ impl App {
             if c.credential_env.is_empty() || c.credential_env == self.ai_config.credential_env {
                 c.credential_env = crate::ai::default_credential_env(provider).into();
             }
+        }
+        // Validate before anything changes (Python `validated_config`): the settings
+        // stay open on the offending field, the saved settings untouched.
+        if let Err((field, m)) = crate::ai::validate_settings(&c) {
+            self.hud.chrome_state.ai.focus = Some(match field {
+                "model" => narwhal_host_chrome::AiField::Model,
+                "credential_env" => narwhal_host_chrome::AiField::CredentialEnv,
+                _ => narwhal_host_chrome::AiField::Endpoint,
+            });
+            return format!("Settings not saved: {m}");
         }
         if c != self.ai_config {
             self.assistant = None;
@@ -84,6 +101,10 @@ impl App {
         let written = us::update_preferences(&path, |d| {
             d.insert("ai_config".into(), c.to_prefs());
             d.insert("ai_include_selection".into(), c.include_selection.into());
+            d.insert(
+                "ai_compatible_short_reasoning".into(),
+                c.short_reasoning.into(),
+            );
         });
         match written {
             Ok(_) => "Settings saved".into(),
@@ -104,7 +125,7 @@ impl App {
                 let m = self.save_ai_settings();
                 // Python ai_settings_popup.save: a successful Save closes the
                 // settings; a failed one keeps them open with the error.
-                if !m.contains("not saved") {
+                if !m.contains("not saved") && !m.starts_with("Settings not saved") {
                     self.hud.chrome_state.ai.settings_open = false;
                     self.hud.chrome_state.ai.focus = None;
                 }
@@ -119,14 +140,44 @@ impl App {
                 self.hud.chrome_state.ai.focus = None;
                 Some(redraw())
             }
+            // While a turn is in flight the Send button reads Cancel (Python
+            // `send_is_cancel`).
+            ChromeAction::AiSend if self.ai_busy() => {
+                let r = self.assistant.as_mut().map(|a| a.cancel());
+                if let Some(Err(e)) = r {
+                    self.hud.chrome_state.ai.status = e;
+                }
+                self.sync_ai_panel();
+                Some(redraw())
+            }
             ChromeAction::AiSend => Some(self.ai_send()),
+            // New Chat: the conversation (and its workflow session, consent scope and
+            // pending review) is dropped; the next Send starts a fresh one.
+            ChromeAction::AiNewChat => {
+                self.assistant = None;
+                let p = &mut self.hud.chrome_state.ai;
+                p.lines.clear();
+                p.message.clear();
+                p.status = "New chat".into();
+                self.sync_ai_panel();
+                Some(redraw())
+            }
             ChromeAction::AiDecide(allow) => Some(self.ai_decide(*allow)),
+            ChromeAction::AiRefreshModels => Some(self.ai_refresh_models()),
+            ChromeAction::AiToggleBuild => Some(self.ai_toggle_build()),
             _ => None,
         }
     }
 
     /// Typed keys while an AI field has the focus (None: none has).
+    #[cfg(test)]
     pub(super) fn ai_key(&mut self, key: Key, text: &str) -> Option<Changed> {
+        self.ai_key_mods(key, 0, text)
+    }
+
+    /// [`Self::ai_key`] with modifiers: caret keys, Shift-selection, Ctrl+A/C/X/V edit
+    /// the focused field mid-text (P-G5); Enter sends, Esc leaves the field.
+    pub(super) fn ai_key_mods(&mut self, key: Key, mods: u32, text: &str) -> Option<Changed> {
         if self.hud.chrome_state.dock_tab != narwhal_host_chrome::DockTab::AiAssistant
             || self.hud.chrome_state.ai.focus.is_none()
         {
@@ -135,11 +186,21 @@ impl App {
         let k = match key {
             Key::Ret | Key::NumpadEnter => DialogKey::Enter,
             Key::Esc => DialogKey::Escape,
-            Key::BackSpace => DialogKey::Backspace,
-            _ => match text.chars().next() {
-                Some(c) if !c.is_control() => DialogKey::Char(c),
-                _ => return Some(Changed::default()),
-            },
+            _ => {
+                let Some(k) = super::report::text_key(key, mods, text, &mut *self.clipboard) else {
+                    return Some(Changed::default());
+                };
+                if let Some(c) = self
+                    .hud
+                    .chrome_state
+                    .ai
+                    .text_key(k)
+                    .filter(|c| !c.is_empty())
+                {
+                    self.clipboard.set(c);
+                }
+                return Some(redraw());
+            }
         };
         match self.hud.chrome_state.ai.key(&k) {
             AiKey::Send => Some(self.ai_send()),
@@ -163,7 +224,9 @@ impl App {
         match r {
             Some(Ok(())) => {
                 p.message.clear();
+                p.edit.set("");
                 p.status.clear();
+                p.scroll = 0;
             }
             Some(Err(e)) => p.status = e,
             None => {}
@@ -194,6 +257,12 @@ impl App {
         )?;
         let mut a = a;
         a.set_export_picker(Box::new(ask_export_destination));
+        // Python `_ai_session`: shorter reasoning only for an OpenAI-compatible backend.
+        let short =
+            self.ai_config.provider_id == "openai_compatible" && self.ai_config.short_reasoning;
+        if short {
+            a.session_rpc(&json!({"op":"compatible_short_reasoning","enabled":true}))?;
+        }
         self.assistant = Some(a);
         Ok(())
     }
@@ -230,6 +299,10 @@ impl App {
 
     /// One frame: a finished turn is taken and its tool calls run.
     pub fn ai_frame(&mut self) -> Changed {
+        let discovered = self.ai_poll_discovery();
+        if self.assistant.is_none() {
+            return discovered.unwrap_or_default();
+        }
         let facts = self.host_facts();
         let (Some(ai), Some(auth)) = (self.assistant.as_mut(), self.history.authority.as_mut())
         else {
@@ -244,7 +317,7 @@ impl App {
 
     /// Whether a turn is in flight (the event loop keeps waking for it).
     pub fn ai_busy(&self) -> bool {
-        self.assistant.as_ref().is_some_and(Assistant::busy)
+        self.ai_discovering() || self.assistant.as_ref().is_some_and(Assistant::busy)
     }
 
     fn after_ai_step(&mut self, step: crate::ai::Step) -> Changed {
@@ -277,6 +350,31 @@ impl App {
             step = ai.deliver_host(&mut auth.doc, &facts, answer);
         }
         self.sync_ai_panel();
+        // Build on: a proposed batch runs without the review card (Python Build mode).
+        // At most one automatic approval per review text (a decision that leaves the
+        // same card up is not retried).
+        if self.hud.chrome_state.ai.building && !self.ai_auto_approving {
+            // Only modeling batches: sharing the view always asks (consent).
+            let card = self.hud.chrome_state.ai.review.clone();
+            if let Some(card) = card.filter(|c| c.starts_with("Approve AI change")) {
+                let facts = self.host_facts();
+                if let (Some(ai), Some(auth)) =
+                    (self.assistant.as_mut(), self.history.authority.as_mut())
+                {
+                    let step = ai.decide(&mut auth.doc, &facts, true);
+                    self.ai_auto_approving = true;
+                    let more = self.after_ai_step(step);
+                    self.ai_auto_approving = false;
+                    c.upload |= more.upload;
+                    c.geometry |= more.geometry;
+                    if self.hud.chrome_state.ai.review.as_ref() != Some(&card) {
+                        // A NEW card from the continued turn: approve it too.
+                        let more = self.after_ai_step(crate::ai::Step::default());
+                        c.upload |= more.upload;
+                    }
+                }
+            }
+        }
         self.sync();
         c
     }
@@ -704,6 +802,104 @@ mod tests {
         assert_eq!(fake.1.lock().unwrap().len(), 2);
     }
 
+    /// P-G3: Build on runs a proposed modeling batch without the review card (one Undo
+    /// record); Build off waits for Approve.
+    #[test]
+    fn build_mode_runs_modeling_batches_without_review() {
+        let mut a = app();
+        a.hud.chrome_state.dock_tab = DockTab::AiAssistant;
+        a.ai_action(&ChromeAction::AiToggleSettings).unwrap();
+        a.ai_action(&ChromeAction::AiToggleConsent).unwrap();
+        a.hud.chrome_state.ai.model = "m".into();
+        a.ai_action(&ChromeAction::AiSaveSettings).unwrap();
+        a.ai_action(&ChromeAction::AiToggleBuild).unwrap();
+        assert!(a.hud.chrome_state.ai.building);
+        let batch = json!({"label":"Box","steps":[{"id":"b","name":"Box","publish":true,
+            "replace":null,"action":{"op":"box","origin":[0,0,0],"size":[1,2,3]}}]});
+        let fake = Arc::new(Fake(
+            Mutex::new(vec![
+                wire("Done.", &[]),
+                wire("Building.", &[("m", "narwhal_model", batch)]),
+            ]),
+            Mutex::new(Vec::new()),
+        ));
+        a.ai_transport = Some(fake.clone());
+        a.hud.chrome_state.ai.message = "a box".into();
+        a.ai_action(&ChromeAction::AiSend).unwrap();
+        settle(&mut a);
+        assert_eq!(objects(&a), 1, "built without Approve");
+        assert!(a.hud.chrome_state.ai.review.is_none());
+    }
+
+    /// P-G5: a pasted multi-line message is edited mid-text, Shift-selected, copied
+    /// and replaced; the conversation scrolls back with the wheel.
+    #[test]
+    fn composer_edits_mid_text_and_transcript_scrolls() {
+        use crate::camera::{MOD_CTRL, MOD_SHIFT};
+        let mut a = app();
+        a.hud.chrome_state.dock_tab = DockTab::AiAssistant;
+        a.ai_action(&ChromeAction::AiFocus(Some(
+            narwhal_host_chrome::AiField::Message,
+        )))
+        .unwrap();
+        a.clipboard.set("make a box\n20 mm wide".into());
+        a.ai_key_mods(Key::V, MOD_CTRL, "").unwrap();
+        assert_eq!(a.hud.chrome_state.ai.message, "make a box\n20 mm wide");
+        // Caret back before "wide"; insert "very " mid-text.
+        for _ in 0..4 {
+            a.ai_key_mods(Key::Left, 0, "").unwrap();
+        }
+        for c in "very ".chars() {
+            a.ai_key_mods(Key::A, 0, &c.to_string()).unwrap();
+        }
+        assert_eq!(a.hud.chrome_state.ai.message, "make a box\n20 mm very wide");
+        // Shift-select "wide", copy it, then type over it.
+        a.ai_key_mods(Key::End, 0, "").unwrap();
+        for _ in 0..4 {
+            a.ai_key_mods(Key::Left, MOD_SHIFT, "").unwrap();
+        }
+        a.ai_key_mods(Key::C, MOD_CTRL, "").unwrap();
+        assert_eq!(a.clipboard.get().as_deref(), Some("wide"));
+        for c in "tall".chars() {
+            a.ai_key_mods(Key::A, 0, &c.to_string()).unwrap();
+        }
+        assert_eq!(a.hud.chrome_state.ai.message, "make a box\n20 mm very tall");
+        // A long conversation: the wheel over the panel scrolls back to older lines.
+        a.hud.chrome_state.ai.lines = (0..60)
+            .map(|k| ("assistant".to_string(), format!("answer {k}")))
+            .collect();
+        let (w, h) = (1280u32, 800u32);
+        a.width = w;
+        a.enable_chrome().unwrap();
+        a.resize(w, h);
+        a.hud.chrome_state.dock_tab = DockTab::AiAssistant;
+        let mut mono = |t: &str, _: f64| t.chars().count() as f64 * 7.0;
+        let texts = |a: &mut App, mono: &mut dyn FnMut(&str, f64) -> f64| {
+            let list = a.hud.encode(w, h, mono).unwrap();
+            String::from_utf8_lossy(&list).into_owned()
+        };
+        let before = texts(&mut a, &mut mono);
+        assert!(before.contains("answer 59"), "newest shown");
+        let body = a
+            .hud
+            .chrome
+            .as_ref()
+            .unwrap()
+            .frame()
+            .rect_of(&narwhal_host_chrome::Target::AiNewChat)
+            .unwrap();
+        let (x, y) = ((body[0] + body[2]) / 2.0, h as f64 - body[3] - 120.0);
+        for _ in 0..40 {
+            a.chrome_wheel(x, y, 1.0);
+        }
+        assert!(a.hud.chrome_state.ai.scroll > 0, "scrolled back");
+        let after = texts(&mut a, &mut mono);
+        assert!(
+            !after.contains("answer 59"),
+            "the newest scrolled out of view"
+        );
+    }
+
     /// A viewport image request shows its consent card in the panel; Allow hands the
     /// rendering to the App, which delivers it and the turn continues.
     #[test]
@@ -912,5 +1108,117 @@ mod tests {
             fake.1.lock().unwrap().len()
         );
         assert!(body.contains("tool_call_id"), "the result was sent: {body}");
+    }
+
+    /// P-G2: the panel's bottom row is Send / New Chat / Settings (the Python app's
+    /// buttons); while a turn is in flight Send reads Cancel and a real click on it
+    /// cancels the turn (its late reply is dropped); New Chat drops the conversation
+    /// and the next Send starts a fresh one.
+    #[test]
+    fn send_cancels_in_flight_and_new_chat_starts_over() {
+        use narwhal_host_chrome::Target;
+        struct Slow(Mutex<u32>);
+        impl Transport for Slow {
+            fn send(&self, _: u64, _: &Value, _: Option<String>) -> Value {
+                let n = {
+                    let mut n = self.0.lock().unwrap();
+                    *n += 1;
+                    *n
+                };
+                if n == 1 {
+                    std::thread::sleep(std::time::Duration::from_millis(800));
+                }
+                json!({ "raw": wire("Done.", &[]) })
+            }
+        }
+        let (w, h) = (1280u32, 800u32);
+        let mut a = app();
+        a.width = w;
+        a.enable_chrome().unwrap();
+        a.resize(w, h);
+        a.show_dock(DockTab::AiAssistant);
+        a.ai_config.model = "fixture".into();
+        a.ai_transport = Some(Arc::new(Slow(Mutex::new(0))));
+        let click = |a: &mut App, t: Target| {
+            a.hud.encode(w, h, &mut super::super::tests::mono).unwrap();
+            let r = a.hud.chrome.as_ref().unwrap().frame().rect_of(&t);
+            let r = r.unwrap_or_else(|| panic!("{t:?} not drawn"));
+            a.click((r[0] + r[2]) / 2.0, h as f64 - (r[1] + r[3]) / 2.0);
+        };
+        a.hud.chrome_state.ai.message = "first".into();
+        click(&mut a, Target::AiSend);
+        assert!(a.ai_busy(), "the turn is in flight");
+        assert!(a.hud.chrome_state.ai.busy);
+        click(&mut a, Target::AiSend); // reads Cancel now
+        assert!(!a.ai_busy(), "cancelled");
+        let lines = a.hud.chrome_state.ai.lines.clone();
+        assert!(
+            lines.contains(&("status".into(), "Cancelled".into())),
+            "{lines:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(900));
+        settle(&mut a);
+        assert!(
+            !a.hud.chrome_state.ai.lines.iter().any(|l| l.1 == "Done."),
+            "the cancelled turn's late reply is dropped"
+        );
+        // The conversation goes on after a cancel.
+        a.hud.chrome_state.ai.message = "second".into();
+        click(&mut a, Target::AiSend);
+        settle(&mut a);
+        assert!(
+            a.hud
+                .chrome_state
+                .ai
+                .lines
+                .contains(&("assistant".into(), "Done.".into())),
+            "{:?}",
+            a.hud.chrome_state.ai.lines
+        );
+        // New Chat: an empty conversation, a fresh session on the next Send.
+        click(&mut a, Target::AiNewChat);
+        assert!(a.assistant.is_none());
+        assert!(a.hud.chrome_state.ai.lines.is_empty());
+        assert!(!a.hud.chrome_state.ai.settings_open);
+        click(&mut a, Target::AiSettings);
+        assert!(
+            a.hud.chrome_state.ai.settings_open,
+            "Settings sits in the same row"
+        );
+    }
+
+    /// P-G4: Save validates first (Python `validated_config`): a bad endpoint or key
+    /// variable keeps the settings open on that field with the reason, and nothing
+    /// is saved; a loopback http endpoint is fine, a remote one needs HTTPS.
+    #[test]
+    fn save_validates_before_closing() {
+        let mut a = app();
+        a.hud.chrome_state.dock_tab = DockTab::AiAssistant;
+        let saved = a.ai_config.clone();
+        let try_save = |a: &mut App, endpoint: &str, env: &str| {
+            if !a.hud.chrome_state.ai.settings_open {
+                a.ai_action(&ChromeAction::AiToggleSettings).unwrap();
+            }
+            let p = &mut a.hud.chrome_state.ai;
+            p.endpoint = endpoint.into();
+            p.credential_env = env.into();
+            a.ai_action(&ChromeAction::AiSaveSettings).unwrap();
+            let p = &a.hud.chrome_state.ai;
+            (p.settings_open, p.status.clone(), p.focus)
+        };
+        use narwhal_host_chrome::AiField;
+        let (open, status, focus) = try_save(&mut a, "http://example.com/v1", "MY_KEY");
+        assert!(open && status.contains("require HTTPS"), "{status}");
+        assert_eq!(focus, Some(AiField::Endpoint));
+        assert_eq!(a.ai_config, saved, "nothing applied");
+        let (open, status, focus) = try_save(&mut a, "https://example.com/v1", "MY-KEY");
+        assert!(open && status.contains("environment-variable"), "{status}");
+        assert_eq!(focus, Some(AiField::CredentialEnv));
+        let (open, status, _) = try_save(&mut a, "ftp://x", "K");
+        assert!(open && status.contains("http:// or https://"), "{status}");
+        a.ai_action(&ChromeAction::AiCancelSettings).unwrap();
+        let (open, status, _) = try_save(&mut a, "http://127.0.0.1:1234/v1", "LOCAL_KEY");
+        assert!(!open, "{status}");
+        assert_eq!(a.ai_config.endpoint, "http://127.0.0.1:1234/v1");
     }
 }

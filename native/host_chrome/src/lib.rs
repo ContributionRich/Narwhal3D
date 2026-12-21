@@ -24,6 +24,7 @@ pub mod content;
 pub mod glyph;
 pub mod metrics;
 pub mod panels;
+pub mod text_box;
 
 use content::{Button, MenuRow};
 use glyph::Glyph;
@@ -129,6 +130,10 @@ pub struct SelectedObject {
     pub print_width: String,
     /// What the geometry is when that matters ("faceted legacy geometry"); "" for none.
     pub geometry_note: String,
+    /// "Yes" when the object is not printed (openNURBS: a print width below 0), "No".
+    pub no_print: String,
+    /// The linetype pattern scale, or why it is not shown.
+    pub linetype_scale: String,
 }
 
 /// An editable Properties row.
@@ -172,6 +177,77 @@ pub struct ChromeState {
     /// The Osnap panel under the tool grid: `(label, checked, host row index)` per
     /// row (empty: no panel). MEASURED today's `ui.py` osnap panel rows.
     pub osnap: Vec<(String, bool, usize)>,
+    /// Layers list scroll: rows hidden above the first drawn row (wheel over the
+    /// list; the reference panel is a scrolling list). Clamped when drawn.
+    pub layers_scroll: usize,
+    /// Library tile grid scroll, in tile rows. Clamped when drawn.
+    pub library_scroll: usize,
+    /// The Layers search field (the Python app's `layer_search`): its text filters the
+    /// rows case-insensitively (ui_core `filter_layer_indices`); `layer_search_focused`
+    /// is whether it has the keyboard.
+    pub layer_query: String,
+    pub layer_search_focused: bool,
+    /// An in-place layer name edit (double-click a name): the row and its text.
+    pub layer_edit: Option<LayerEdit>,
+    /// The Properties "Details" measurements of the one selected object (the Python
+    /// app's `properties_details`); empty until the Details button asks. The host
+    /// clears them when the selection or the document changes.
+    pub properties_details: Vec<(String, String)>,
+    /// The open panel's category list is dropped down (Library, Bug Report): the
+    /// Python app opens a category menu rather than cycling.
+    pub dropdown_open: bool,
+}
+
+/// An in-place layer name edit (the Python app's `_layer_edit`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LayerEdit {
+    /// The [`LayerRow::id`] being renamed.
+    pub row: u64,
+    pub text: String,
+    /// The whole text is selected (the edit starts that way): typing replaces it.
+    pub all_selected: bool,
+}
+
+impl LayerEdit {
+    /// One key in the editor, as ui_core `rename_key_step` routed it.
+    pub fn apply(&mut self, action: u32, ch: Option<char>) {
+        use narwhal_ui_core::layers_panel as lp;
+        match action {
+            lp::KEY_ACTION_BACKSPACE | lp::KEY_ACTION_DELETE if self.all_selected => {
+                self.text.clear();
+            }
+            lp::KEY_ACTION_BACKSPACE => {
+                self.text.pop();
+            }
+            lp::KEY_ACTION_SELECT_ALL => {
+                self.all_selected = true;
+                return;
+            }
+            lp::KEY_ACTION_INSERT => {
+                if let Some(c) = ch {
+                    if self.all_selected {
+                        self.text.clear();
+                    }
+                    if self.text.chars().count() < 255 {
+                        self.text.push(c);
+                    }
+                }
+            }
+            _ => {}
+        }
+        self.all_selected = false;
+    }
+}
+
+impl ChromeState {
+    /// Indices into `layers` the search shows, in order.
+    pub fn shown_layers(&self) -> Vec<usize> {
+        let names: Vec<&str> = self.layers.iter().map(|l| l.name.as_str()).collect();
+        layers_panel::filter_layer_indices(&names, &self.layer_query)
+            .into_iter()
+            .map(|i| i as usize)
+            .collect()
+    }
 }
 
 /// The floating panel's resize grip side, at scale 1 (OURS).
@@ -203,6 +279,13 @@ impl Default for ChromeState {
             library: LibraryPanel::default(),
             ai: AiPanel::default(),
             osnap: Vec::new(),
+            layers_scroll: 0,
+            library_scroll: 0,
+            layer_query: String::new(),
+            layer_search_focused: false,
+            layer_edit: None,
+            properties_details: Vec::new(),
+            dropdown_open: false,
         }
     }
 }
@@ -250,6 +333,16 @@ pub enum Target {
     /// The docked panel's left edge (drag to change the panel's width).
     DockEdge,
     /// A Layers cell: layer id and ui_core column (`layers_panel::COL_*`).
+    /// A row of the open category dropdown (Library: 0 = All, then each category;
+    /// Bug Report: each category).
+    DropdownItem(usize),
+    /// The Properties "Details" button (measure the one selected object).
+    PropertiesDetails,
+    /// The Layers search field.
+    LayerSearch,
+    /// The Layers title row's "+" (New Layer) and "..." (the current layer's menu).
+    LayerNew,
+    LayerTitleMenu,
     LayerCell {
         id: u64,
         column: i64,
@@ -274,6 +367,14 @@ pub enum Target {
     LibraryAdd,
     LibrarySearch,
     LibraryAsset(String),
+    /// Library header "..." (the Library menu: packages, categories).
+    LibraryManage,
+    /// Library form (P-E3/E4): name box, category box, "+" new category, Submit, Cancel.
+    LibraryFormName,
+    LibraryFormCategory,
+    LibraryFormNewCategory,
+    LibraryFormSubmit,
+    LibraryFormCancel,
     /// AI Assistant panel: Settings, Provider, a text field, the consent check, Save
     /// settings, Send, Approve (true) / Decline (false).
     AiSettings,
@@ -283,8 +384,17 @@ pub enum Target {
     AiSave,
     /// AI settings: Cancel (discard the edits).
     AiCancel,
+    /// The AI panel's New Chat button.
+    AiNewChat,
     AiSend,
     AiDecide(bool),
+    /// AI settings: Refresh models, the discovered-models list, the reasoning and
+    /// insecure-HTTP checks; the panel's Build switch.
+    AiRefresh,
+    AiModels,
+    AiReasoning,
+    AiInsecure,
+    AiBuild,
     /// Any other chrome surface (panel backgrounds, headers): consumes clicks.
     Surface,
 }
@@ -366,6 +476,21 @@ pub enum Action {
     ToggleLayerLocked(u64),
     PickLayerColor(u64),
     OpenLayerMenu(u64),
+    /// A left press on a layer NAME: the host times it (ui_core `press_step`): a
+    /// double press starts the in-place rename, a single one sets the layer current.
+    LayerNamePress(u64),
+    /// Open or close the panel's category dropdown.
+    ToggleDropdown,
+    /// Choose row `k` of the open category dropdown.
+    DropdownPick(usize),
+    /// Measure the one selected object for the Properties Details rows.
+    PropertiesDetails,
+    /// Give the Layers search field the keyboard (or take it away).
+    LayerSearchFocus(bool),
+    /// The title row's "+": a new top-level layer.
+    NewLayer,
+    /// The title row's "...": the current layer's context menu.
+    OpenCurrentLayerMenu,
     /// Edit a Properties field of the selection (the host asks or opens a picker).
     EditProperty(PropField),
     /// Display panel: apply modes to every viewport (true) or the active one.
@@ -393,6 +518,10 @@ pub enum Action {
     LibraryInsert(String),
     /// Library: the search box takes (true) or gives back (false) the keyboard.
     LibrarySearchFocus(bool),
+    /// Library: open a menu (header "+" / "...", or an asset's right-click menu).
+    LibraryMenu(panels::library::LibMenu),
+    /// Library form controls (P-E3/E4).
+    LibraryForm(panels::library::FormControl),
     /// AI panel (applied by [`AiPanel::apply`]): focus a field (None: none), open or
     /// close the settings, the next provider, toggle the document consent.
     AiFocus(Option<AiField>),
@@ -404,7 +533,16 @@ pub enum Action {
     /// AI panel (the host's): close the settings, discarding the edits (Cancel, or
     /// the Settings toggle while they are open).
     AiCancelSettings,
+    /// Send the message, or (while a turn is in flight: the button reads Cancel)
+    /// cancel the turn -- the host knows which.
     AiSend,
+    /// Start a new conversation.
+    AiNewChat,
+    /// AI: discover the provider's models; toggle the draft checks; Build on/off.
+    AiRefreshModels,
+    AiToggleReasoning,
+    AiToggleInsecure,
+    AiToggleBuild,
     AiDecide(bool),
     /// Chrome-only state changed (hover, open submenu): repaint.
     Redraw,
@@ -463,6 +601,22 @@ pub struct Chrome {
     frame: Frame,
     /// Active category and its buttons, recorded at layout for event lookups.
     tool_buttons: Vec<Button>,
+    /// The open panel's content rectangle (list coordinates) at the last layout,
+    /// and the largest scroll the Layers / Library content allowed then.
+    panel_body: std::cell::Cell<Option<Rect>>,
+    /// The category box a dropdown opens under (Library / Bug Report), as drawn.
+    dropdown_anchor: std::cell::Cell<Option<Rect>>,
+    /// The Library form's name box, as drawn (a press places the caret).
+    pub library_name_box: std::cell::Cell<Option<Rect>>,
+    /// The AI settings' discovered-models box (its list drops down under it).
+    ai_models_anchor: std::cell::Cell<Option<Rect>>,
+    /// The Bug Report box's visible rows as drawn: (first char, y lo, y hi, x0, char x
+    /// offsets) -- a press puts the caret under the pointer.
+    report_rows: std::cell::RefCell<Vec<(usize, f64, f64, f64, Vec<f64>)>>,
+    /// The AI transcript's largest scroll (lines), as drawn.
+    ai_max: std::cell::Cell<usize>,
+    layers_max: std::cell::Cell<usize>,
+    library_max: std::cell::Cell<usize>,
     /// Category strip horizontal scroll (physical px) and the strip/limit last drawn.
     category_scroll: f64,
     category_strip: Rect,
@@ -630,6 +784,14 @@ impl Chrome {
             flyouts,
             flyout: None,
             tip_anchor: None,
+            panel_body: std::cell::Cell::new(None),
+            dropdown_anchor: std::cell::Cell::new(None),
+            library_name_box: std::cell::Cell::new(None),
+            ai_models_anchor: std::cell::Cell::new(None),
+            ai_max: std::cell::Cell::new(0),
+            report_rows: std::cell::RefCell::new(Vec::new()),
+            layers_max: std::cell::Cell::new(0),
+            library_max: std::cell::Cell::new(0),
         })
     }
 
@@ -1495,7 +1657,36 @@ impl Chrome {
             l.lines(&[x0, y1 - k / 2.0, x1, y1 - k / 2.0], rgba(t, "TEXT_MUTED"))?;
         }
         hits.push((swap, target));
+        // Layers: "+" (New Layer) and "..." (the current layer's menu) on the title
+        // row, as the Python app's `title_buttons` (22 px, 2 px apart), left of the
+        // window buttons.
+        if state.dock_tab == DockTab::Layers {
+            let size = (22.0 * s).min(title_h);
+            let cy = (title[1] + title[3]) / 2.0;
+            let menu = [
+                swap[0] - 6.0 * s - size,
+                cy - size / 2.0,
+                swap[0] - 6.0 * s,
+                cy + size / 2.0,
+            ];
+            let new = [menu[0] - 2.0 - size, menu[1], menu[0] - 2.0, menu[3]];
+            let glyph = m::GLYPH * s;
+            for (b, tgt, g, k) in [
+                (new, Target::LayerNew, Glyph::Plus, 0.85),
+                (menu, Target::LayerTitleMenu, Glyph::Ellipsis, 1.0),
+            ] {
+                if self.hover.as_ref() == Some(&tgt) {
+                    l.rect(b, rgba(t, "TOOL_HOVER"))?;
+                }
+                let (cx, cy) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
+                l.tris(&glyph::triangles(g, cx, cy, glyph * k), rgba(t, "TEXT"))?;
+                hits.push((b, tgt));
+            }
+        }
         let content = [body[0], body[1], body[2], title[1]];
+        self.panel_body.set(Some(content));
+        self.dropdown_anchor.set(None);
+        self.ai_models_anchor.set(None);
         match state.dock_tab {
             DockTab::Layers => self.draw_layers(l, content, state, hits)?,
             DockTab::Properties => self.draw_properties(l, content, state, hits)?,
@@ -1504,7 +1695,121 @@ impl Chrome {
             DockTab::Library => self.draw_library(l, content, state, measure, hits)?,
             DockTab::AiAssistant => self.draw_ai(l, content, state, measure, hits)?,
         }
+        if state.dock_tab == DockTab::AiAssistant {
+            self.dropdown_anchor.set(self.ai_models_anchor.get());
+        }
+        if let (true, Some(a)) = (state.dropdown_open, self.dropdown_anchor.get()) {
+            self.draw_dropdown(l, a, state, hits)?;
+        }
         Ok(())
+    }
+
+    /// The category dropdown under `anchor`, over the panel (its rows take the clicks).
+    fn draw_dropdown(
+        &self,
+        l: &mut DrawList,
+        anchor: Rect,
+        state: &ChromeState,
+        hits: &mut Vec<(Rect, Target)>,
+    ) -> Result<(), DrawListError> {
+        let (t, s) = (state.theme, state.scale);
+        let (labels, chosen): (Vec<String>, usize) = match state.dock_tab {
+            DockTab::Library => match (&state.library.menu, &state.library.form) {
+                (Some(m), _) => (
+                    state.library.menu_rows(m).into_iter().map(|(l, _)| l).collect(),
+                    usize::MAX,
+                ),
+                (None, Some(f)) => (
+                    state.library.categories.iter().map(|(_, n)| n.clone()).collect(),
+                    state
+                        .library
+                        .categories
+                        .iter()
+                        .position(|(id, _)| *id == f.category)
+                        .unwrap_or(usize::MAX),
+                ),
+                _ => (
+                    std::iter::once("All".to_string())
+                        .chain(state.library.categories.iter().map(|(_, n)| n.clone()))
+                        .collect(),
+                    state.library.category.map_or(0, |k| k + 1),
+                ),
+            },
+            DockTab::BugReport => (
+                panels::report::CATEGORIES
+                    .iter()
+                    .map(|k| {
+                        narwhal_ui_core::report_panel::category_label(k)
+                            .unwrap_or(k)
+                            .to_string()
+                    })
+                    .collect(),
+                state.report.category,
+            ),
+            DockTab::AiAssistant => (state.ai.models.clone(), state.ai.models.iter().position(|m| *m == state.ai.model).unwrap_or(usize::MAX)),
+            _ => return Ok(()),
+        };
+        let row = 24.0 * s;
+        let panel = self.panel_body.get().unwrap_or(anchor);
+        // Rows that fit between the anchor and the panel bottom.
+        let fit = (((anchor[1] - panel[1]) / row).floor().max(1.0)) as usize;
+        let shown = labels.len().min(fit);
+        let list = [anchor[0], anchor[1] - shown as f64 * row - 2.0, anchor[2], anchor[1]];
+        l.rect(list, rgba(t, "BORDER_STRONG"))?;
+        l.rect([list[0] + 1.0, list[1] + 1.0, list[2] - 1.0, list[3] - 1.0], rgba(t, "MENU_BG"))?;
+        hits.push((list, Target::Surface));
+        for (k, label) in labels.iter().take(shown).enumerate() {
+            let top = anchor[1] - 1.0 - k as f64 * row;
+            let r = [list[0] + 1.0, top - row, list[2] - 1.0, top];
+            let target = Target::DropdownItem(k);
+            if k == chosen || self.hover.as_ref() == Some(&target) {
+                l.rect(r, rgba(t, if k == chosen { "ACCENT_SOFT" } else { "TOOL_HOVER" }))?;
+            }
+            l.text(r[0] + 8.0 * s, r[1] + 7.0 * s, 12.0 * s, 0, rgba(t, "TEXT"), label.as_bytes())?;
+            hits.push((r, target));
+        }
+        Ok(())
+    }
+
+    /// A wheel turn at `(x, y)` (window coordinates, y down): `notches` > 0 scrolls
+    /// up. True when the chrome took it -- the pointer is over chrome, so the
+    /// viewport must NOT zoom. Over the open Layers / Library panel the list
+    /// scrolls by three rows (Layers) or one tile row (Library) per notch.
+    pub fn wheel(&self, x: f64, y: f64, notches: f64, state: &mut ChromeState) -> bool {
+        let ly = self.frame.height as f64 - y;
+        let inside = |r: &Rect| r[0] <= x && x < r[2] && r[1] <= ly && ly < r[3];
+        let over = self.frame.hit(x, ly).is_some();
+        if !state.dock_open || !self.panel_body.get().is_some_and(|r| inside(&r)) {
+            return over;
+        }
+        let step = |cur: usize, by: usize, max: usize| {
+            let n = (notches.abs().round() as usize).max(1) * by;
+            if notches > 0.0 {
+                cur.min(max).saturating_sub(n)
+            } else {
+                (cur.min(max) + n).min(max)
+            }
+        };
+        match state.dock_tab {
+            DockTab::Layers => {
+                state.layers_scroll = step(state.layers_scroll, 3, self.layers_max.get())
+            }
+            DockTab::Library => {
+                state.library_scroll = step(state.library_scroll, 1, self.library_max.get())
+            }
+            // The transcript: up shows older lines (scroll counts from the newest).
+            DockTab::AiAssistant => {
+                let max = self.ai_max.get();
+                let n = (notches.abs().round() as usize).max(1) * 3;
+                state.ai.scroll = if notches > 0.0 {
+                    (state.ai.scroll.min(max) + n).min(max)
+                } else {
+                    state.ai.scroll.min(max).saturating_sub(n)
+                };
+            }
+            _ => {}
+        }
+        true
     }
 
     /// The floating panel's smallest size, at scale 1 (OURS).
@@ -1735,10 +2040,66 @@ impl Chrome {
             row_h: layers_panel::DEFAULT_ROW_H * s,
             name_col_w: layers_panel::DEFAULT_NAME_COL_W * s,
             narrow_col_w: layers_panel::DEFAULT_NARROW_COL_W * s,
+            search_h: layers_panel::DEFAULT_SEARCH_H * s,
+            search_pad: layers_panel::DEFAULT_SEARCH_PAD * s,
             ..LayersMetrics::default()
         };
         let cols = metrics.column_count as usize;
-        let lay = layers_panel::list_layout(body, state.layers.len() as i64, &metrics);
+        // The search field above the list (ui_core `layers_layout`; dropped when the
+        // body is too short), as the Python app.
+        let split = layers_panel::layers_layout(body, 0, &metrics);
+        let body = if split.has_search {
+            let sb = split.search;
+            let focus = state.layer_search_focused;
+            l.rect(sb, rgba(t, if focus { "ACCENT" } else { "BORDER" }))?;
+            l.rect(
+                [sb[0] + 1.0, sb[1] + 1.0, sb[2] - 1.0, sb[3] - 1.0],
+                rgba(t, if focus { "MENU_BG" } else { "FIELD_BG" }),
+            )?;
+            let cy = (sb[1] + sb[3]) / 2.0;
+            l.tris(
+                &glyph::triangles(Glyph::Magnifier, sb[0] + 13.0 * s, cy, m::GLYPH * s * 0.9),
+                rgba(t, "TEXT_MUTED"),
+            )?;
+            let (text, ink) = if state.layer_query.is_empty() && !focus {
+                ("Search layers...".to_string(), rgba(t, "TEXT_MUTED"))
+            } else if focus {
+                (format!("{}|", state.layer_query), rgba(t, "TEXT"))
+            } else {
+                (state.layer_query.clone(), rgba(t, "TEXT"))
+            };
+            l.clip_push(
+                sb[0] as i32,
+                sb[1] as i32,
+                (sb[2] - sb[0]) as i32,
+                (sb[3] - sb[1]) as i32,
+            )?;
+            l.text(
+                sb[0] + 26.0 * s,
+                cy - 4.0 * s,
+                11.0 * s,
+                0,
+                ink,
+                text.as_bytes(),
+            )?;
+            l.clip_pop()?;
+            hits.push((sb, Target::LayerSearch));
+            [body[0], body[1], body[2], sb[1] - metrics.search_pad]
+        } else {
+            body
+        };
+        let shown = state.shown_layers();
+        let n = shown.len();
+        // Rows that fit under the header; the rest scroll (wheel over the list).
+        let fit = if metrics.row_h > 0.0 {
+            ((body[3] - body[1] - metrics.header_h).max(0.0) / metrics.row_h) as usize
+        } else {
+            n
+        };
+        let max = n.saturating_sub(fit);
+        self.layers_max.set(max);
+        let skip = state.layers_scroll.min(max);
+        let lay = layers_panel::list_layout(body, (n - skip) as i64, &metrics);
         l.rect(lay.list, rgba(t, "LIST_BG"))?;
         let h = lay.header;
         l.rect([h[0], h[1], h[2], h[1] + 1.0], rgba(t, "BORDER"))?;
@@ -1762,7 +2123,7 @@ impl Chrome {
         let ink = rgba(t, "TEXT");
         let faint = rgba(t, "TEXT_DISABLED");
         for cell in &lay.cells {
-            let layer = &state.layers[cell.index as usize];
+            let layer = &state.layers[shown[cell.index as usize + skip]];
             let row = cell.rect;
             let current = state.current_layer == Some(layer.id);
             let hovered =
@@ -1792,14 +2153,46 @@ impl Chrome {
                 (name[2] - name[0]) as i32,
                 (name[3] - name[1]) as i32,
             )?;
-            l.text(
-                name[0] + (8.0 + 12.0 * layer.depth.min(32) as f64) * s,
-                row[1] + 8.0 * s,
-                12.0 * s,
-                0,
-                ink,
-                layer.name.as_bytes(),
-            )?;
+            match state.layer_edit.as_ref().filter(|e| e.row == layer.id) {
+                // The in-place editor: a field with an accent border over the Name
+                // cell, its text selected or followed by the caret.
+                Some(e) => {
+                    let f = [name[0] + 2.0, row[1] + 2.0, name[2] - 2.0, row[3] - 2.0];
+                    l.rect(f, rgba(t, "ACCENT"))?;
+                    l.rect(
+                        [f[0] + 1.0, f[1] + 1.0, f[2] - 1.0, f[3] - 1.0],
+                        rgba(t, "FIELD_BG"),
+                    )?;
+                    let shown = if e.all_selected {
+                        e.text.clone()
+                    } else {
+                        format!("{}|", e.text)
+                    };
+                    if e.all_selected && !e.text.is_empty() {
+                        let w = (e.text.chars().count() as f64 * 6.6 * s).min(f[2] - f[0] - 8.0);
+                        l.rect(
+                            [f[0] + 4.0, f[1] + 3.0, f[0] + 4.0 + w, f[3] - 3.0],
+                            rgba(t, "ACCENT_SOFT"),
+                        )?;
+                    }
+                    l.text(
+                        f[0] + 5.0 * s,
+                        row[1] + 8.0 * s,
+                        12.0 * s,
+                        0,
+                        ink,
+                        shown.as_bytes(),
+                    )?;
+                }
+                None => l.text(
+                    name[0] + (8.0 + 12.0 * layer.depth.min(32) as f64) * s,
+                    row[1] + 8.0 * s,
+                    12.0 * s,
+                    0,
+                    ink,
+                    layer.name.as_bytes(),
+                )?,
+            }
             l.clip_pop()?;
             if current {
                 let (cx, cy, _) = centre(row, layers_panel::COL_CURRENT);
@@ -2005,6 +2398,23 @@ impl Chrome {
             }
             top = y0;
         }
+        // Read-only: Linetype scale and No print (the Python app's conditional rows).
+        for (label, value) in [
+            ("Linetype scale", agg(&|o| json!(o.linetype_scale))),
+            ("No print", agg(&|o| json!(o.no_print))),
+        ] {
+            let text = match value.state {
+                AggregateState::Same => value
+                    .value
+                    .and_then(|v| v.as_str().map(str::to_string))
+                    .unwrap_or_default(),
+                _ => "(varies)".to_string(),
+            };
+            let y0 = top - row_h;
+            l.text(x, y0 + 8.0 * s, font, 0, rgba(t, "TEXT_MUTED"), label.as_bytes())?;
+            l.text(x + m::PROPS_LABEL_W * s, y0 + 8.0 * s, font, 0, rgba(t, "TEXT"), text.as_bytes())?;
+            top = y0;
+        }
         // Read-only: what the geometry is, when the selection carries a note.
         let note = agg(&|o| json!(o.geometry_note));
         let note = match note.state {
@@ -2026,7 +2436,39 @@ impl Chrome {
                 rgba(t, "TEXT"),
                 note.as_bytes(),
             )?;
+            top = y0;
         }
+        // One object: its Details measurements, or the button that asks for them
+        // (measuring is deferred until asked, as the Python app's DETAILS_BUTTON).
+        if state.selection.len() == 1 {
+            top -= row_h / 2.0;
+            if state.properties_details.is_empty() {
+                let b = [x, top - row_h + 3.0 * s, x + 96.0 * s, top - 3.0 * s];
+                let hover = self.hover == Some(Target::PropertiesDetails);
+                l.rect(b, rgba(t, "BORDER"))?;
+                l.rect(
+                    [b[0] + 1.0, b[1] + 1.0, b[2] - 1.0, b[3] - 1.0],
+                    rgba(t, if hover { "TOOL_HOVER" } else { "LIST_BG" }),
+                )?;
+                l.text(b[0] + 10.0 * s, b[1] + 6.0 * s, font, 0, rgba(t, "TEXT"), b"Details...")?;
+                hits.push((b, Target::PropertiesDetails));
+            } else {
+                for (label, value) in &state.properties_details {
+                    let y0 = top - row_h;
+                    l.text(x, y0 + 8.0 * s, font, 0, rgba(t, "TEXT_MUTED"), label.as_bytes())?;
+                    l.text(
+                        x + m::PROPS_LABEL_W * s,
+                        y0 + 8.0 * s,
+                        font,
+                        0,
+                        rgba(t, "TEXT"),
+                        value.as_bytes(),
+                    )?;
+                    top = y0;
+                }
+            }
+        }
+        let _ = top;
         l.clip_pop()?;
         Ok(())
     }
@@ -2446,6 +2888,9 @@ impl Chrome {
                     1,
                     layers_panel::DEFAULT_COLUMN_COUNT as i64,
                 ) {
+                    layers_panel::ACTION_SET_CURRENT if column == layers_panel::COL_NAME => {
+                        vec![Action::LayerNamePress(id)]
+                    }
                     layers_panel::ACTION_SET_CURRENT => vec![Action::SetCurrentLayer(id)],
                     layers_panel::ACTION_TOGGLE_VISIBLE => vec![Action::ToggleLayerVisible(id)],
                     layers_panel::ACTION_TOGGLE_LOCKED => vec![Action::ToggleLayerLocked(id)],
@@ -2453,6 +2898,21 @@ impl Chrome {
                     layers_panel::ACTION_OPEN_MENU => vec![Action::OpenLayerMenu(id)],
                     _ => vec![Action::Consumed],
                 }
+            }
+            Target::DropdownItem(k) if button == PointerButton::Left => {
+                vec![Action::DropdownPick(k), Action::Redraw]
+            }
+            Target::PropertiesDetails if button == PointerButton::Left => {
+                vec![Action::PropertiesDetails, Action::Redraw]
+            }
+            Target::LayerSearch if button == PointerButton::Left => {
+                vec![Action::LayerSearchFocus(true), Action::Redraw]
+            }
+            Target::LayerNew if button == PointerButton::Left => {
+                vec![Action::NewLayer, Action::Redraw]
+            }
+            Target::LayerTitleMenu if button == PointerButton::Left => {
+                vec![Action::OpenCurrentLayerMenu, Action::Redraw]
             }
             Target::LayerCell { id, .. } if button == PointerButton::Right => {
                 vec![Action::OpenLayerMenu(id)]
@@ -2476,10 +2936,19 @@ impl Chrome {
             {
                 Self::report_click(t)
             }
+            Target::LibraryAsset(id) if button == PointerButton::Right => {
+                vec![Action::LibraryMenu(panels::library::LibMenu::Asset(id)), Action::Redraw]
+            }
             t @ (Target::LibraryCategory
             | Target::LibraryAdd
+            | Target::LibraryManage
             | Target::LibrarySearch
-            | Target::LibraryAsset(_))
+            | Target::LibraryAsset(_)
+            | Target::LibraryFormName
+            | Target::LibraryFormCategory
+            | Target::LibraryFormNewCategory
+            | Target::LibraryFormSubmit
+            | Target::LibraryFormCancel)
                 if button == PointerButton::Left =>
             {
                 Self::library_click(t)
@@ -2491,7 +2960,13 @@ impl Chrome {
             | Target::AiSave
             | Target::AiCancel
             | Target::AiSend
-            | Target::AiDecide(_))
+            | Target::AiNewChat
+            | Target::AiDecide(_)
+            | Target::AiRefresh
+            | Target::AiModels
+            | Target::AiReasoning
+            | Target::AiInsecure
+            | Target::AiBuild)
                 if button == PointerButton::Left =>
             {
                 Self::ai_click(t)

@@ -271,7 +271,11 @@ fn esc_with_typed_text_cancels_the_running_command_in_one_press() {
     assert!(a.runner.active_name().is_some());
     typed(&mut a, "4,0");
     esc(&mut a);
-    assert!(a.runner.active_name().is_none(), "still running: {:?}", a.prompt());
+    assert!(
+        a.runner.active_name().is_none(),
+        "still running: {:?}",
+        a.prompt()
+    );
     assert!(a.hud.cmd.text().is_empty());
     next_line_runs(&mut a, "Line after Esc with text");
 

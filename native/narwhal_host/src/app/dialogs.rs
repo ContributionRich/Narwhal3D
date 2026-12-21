@@ -28,6 +28,12 @@ pub(super) enum Purpose {
     Rebuild,
     /// The Print dialog.
     Print,
+    /// The layer colour dialog for this Layers row.
+    LayerColor(u64),
+    /// The Options window (AutoSave).
+    Options,
+    /// Library "Import library — replace": Yes replaces the catalogue from this file.
+    LibraryReplace(std::path::PathBuf),
 }
 
 fn redraw() -> Changed {
@@ -162,7 +168,37 @@ impl App {
     }
 
     pub(super) fn dialog_key(&mut self, key: Key, mods: u32, text: &str) -> Option<Changed> {
-        self.hud.dialog.as_ref()?;
+        let rebuild = matches!(self.hud.dialog.as_ref()?, Dialog::Rebuild(_));
+        let shift = mods & MOD_SHIFT != 0;
+        if rebuild {
+            // P-H7: the Rebuild fields' clipboard and Shift-selection keys.
+            let edit = if mods & crate::camera::MOD_CTRL != 0 {
+                match key {
+                    Key::A => Some(("select_all", String::new())),
+                    Key::C => Some(("copy", String::new())),
+                    Key::X => Some(("cut", String::new())),
+                    Key::V => Some(("paste", self.clipboard.get().unwrap_or_default())),
+                    _ => return Some(Changed::default()),
+                }
+            } else if shift {
+                match key {
+                    Key::Left => Some(("left", String::new())),
+                    Key::Right => Some(("right", String::new())),
+                    Key::Home => Some(("home", String::new())),
+                    Key::End => Some(("end", String::new())),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            if let Some((kind, t)) = edit {
+                let d = self.hud.dialog.as_mut()?;
+                if let Some(c) = d.edit_key(kind, &t, shift) {
+                    self.clipboard.set(c);
+                }
+                return Some(redraw());
+            }
+        }
         let k = match key {
             Key::Ret | Key::NumpadEnter => DialogKey::Enter,
             Key::Esc => DialogKey::Escape,
@@ -172,6 +208,11 @@ impl App {
             Key::Left => DialogKey::Left,
             Key::Right => DialogKey::Right,
             Key::BackSpace => DialogKey::Backspace,
+            Key::Del if rebuild => DialogKey::Delete,
+            Key::Home if rebuild => DialogKey::Home,
+            Key::End if rebuild => DialogKey::End,
+            Key::Up if rebuild => DialogKey::Up,
+            Key::Down if rebuild => DialogKey::Down,
             _ => match text.chars().next() {
                 Some(c) if !c.is_control() => DialogKey::Char(c),
                 _ => return Some(Changed::default()),
@@ -228,6 +269,10 @@ impl App {
                     redraw()
                 }
             },
+            (Some(Purpose::LibraryReplace(path)), Outcome::Answer(Answer::Yes)) => {
+                self.library_import_package(&path, true)
+            }
+            (Some(Purpose::LibraryReplace(_)), _) => redraw(),
             (Some(Purpose::Rebuild), Outcome::Rebuild(d)) => self.rebuild_answer(Some(d)),
             (Some(Purpose::Rebuild), _) => self.rebuild_answer(None),
             (Some(Purpose::Print), Outcome::Print(s)) => {
@@ -240,6 +285,12 @@ impl App {
                 if let Some(s) = print_state {
                     self.remember_print_settings(s);
                 }
+                redraw()
+            }
+            (Some(Purpose::LayerColor(row)), Outcome::Color(c)) => self.set_layer_color(row, c),
+            (Some(Purpose::Options), Outcome::Options { minutes, keep }) => {
+                let m = self.apply_options(minutes, keep);
+                self.hud.cmd.message(m);
                 redraw()
             }
             (Some(Purpose::Units), _) => {
@@ -428,7 +479,7 @@ impl App {
 
     /// Sets the unit system (scaling the geometry with `scale`) and the tolerance in one
     /// Undo step.
-    fn apply_units(&mut self, units: u32, scale: bool, tolerance: f64) -> Changed {
+    pub(super) fn apply_units(&mut self, units: u32, scale: bool, tolerance: f64) -> Changed {
         let done = self.commit_units(units, scale, tolerance);
         let name = unit_name(units).unwrap_or("?");
         self.hud.cmd.message(match done {
@@ -908,6 +959,41 @@ mod tests {
         // Undo restores both.
         typed(&mut a, "Undo\n");
         assert_eq!(doc(&a).0, 2);
+    }
+
+    /// P-H7: the Rebuild fields take Ctrl+A/C/X/V and Shift-selection; a pasted count
+    /// is what OK rebuilds with.
+    #[test]
+    fn rebuild_fields_use_the_clipboard_and_selection() {
+        use crate::camera::{MOD_CTRL, MOD_SHIFT};
+        let mut a = app();
+        typed(&mut a, "Circle\n0,0,0\n2\n");
+        a.scene.selected.clear();
+        a.sync();
+        let name = a.scene.doc.objects[0].id_string();
+        typed(&mut a, &format!("Rebuild\n{name}\n\n"));
+        assert!(a.dialog_open());
+        a.hud.encode(a.width, a.height, &mut mono).unwrap();
+        // The point-count field has the focus: copy its whole text.
+        a.key(Key::A, MOD_CTRL, "");
+        a.key(Key::C, MOD_CTRL, "");
+        let count = a.clipboard.get().expect("copied the count");
+        assert!(count.parse::<i64>().is_ok(), "{count}");
+        // Shift+Home selects back to the start; Ctrl+X cuts it to the clipboard.
+        a.key(Key::End, 0, "");
+        a.key(Key::Home, MOD_SHIFT, "");
+        a.key(Key::X, MOD_CTRL, "");
+        assert_eq!(a.clipboard.get().as_deref(), Some(count.as_str()), "cut");
+        // Cut emptied the field: Left then a pasted "7" leaves exactly "7".
+        a.key(Key::Left, 0, "");
+        a.clipboard.set("7".into());
+        a.key(Key::V, MOD_CTRL, "");
+        a.key(Key::Ret, 0, "");
+        assert!(!a.dialog_open());
+        let crate::document::Geometry::Curve(c) = &a.scene.doc.objects[0].geometry else {
+            panic!("a curve");
+        };
+        assert_eq!(c.cvs.len() / 4, 7 + 3, "the pasted 7 points");
     }
 
     /// Rebuild with the window: the chosen curve opens the Rebuild dialog. Cancel (its

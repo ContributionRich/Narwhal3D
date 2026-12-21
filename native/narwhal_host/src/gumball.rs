@@ -201,7 +201,10 @@ mod tests {
                     }
                 }
             }
-            assert!(drawn > 0 && drawn < total, "{name}: {drawn} of {total} faces drawn");
+            assert!(
+                drawn > 0 && drawn < total,
+                "{name}: {drawn} of {total} faces drawn"
+            );
         }
     }
 }

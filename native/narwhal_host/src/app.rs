@@ -45,29 +45,34 @@ mod gumball_menu;
 mod gumball_object_frame;
 mod input;
 pub use input::{DividerDrag, PointerShape, DIVIDER_GRAB_PX, MIN_VIEW_PX};
+mod help_options;
 mod insert;
 mod intersect;
+mod layers_edit;
 mod library;
 mod measure;
 mod parts;
 mod picture;
 mod popup_keys;
-mod session_prompt;
 mod previews;
 mod print_out;
 mod project;
+mod session_prompt;
 pub use ai_panel::service_ai_capture;
 pub use picture::service_capture;
+mod ai_settings;
 mod history_cplanes;
 #[cfg(test)]
 mod load_open_tests;
 mod props;
 mod report;
-mod unsaved;
 mod units_typed;
+mod unsaved;
 mod viewmenu;
 mod viewnav;
 mod viewtabs;
+mod welcome;
+pub use welcome::{WelcomeChannel, READY_MARKER};
 
 /// Where copied text goes. The window uses the system clipboard when it can.
 pub trait Clipboard {
@@ -131,6 +136,10 @@ pub struct App {
     lock: Option<P3>,
     /// The layer whose new name the next command line is (layer menu Rename).
     renaming: Option<narwhal_host_document::Id>,
+    /// (time, row) of the last press on a layer NAME (double-click timing).
+    layer_click: (f64, i64),
+    /// The selection and document state the Properties Details rows were measured for.
+    details_key: Option<(Vec<narwhal_host_document::Id>, usize)>,
     /// SetObjectName / ChangeLayer waiting for their typed answer.
     prop_prompt: Option<&'static str>,
     /// LayerStateManager / NamedSelections / the recovery offer waiting for typed input.
@@ -168,6 +177,15 @@ pub struct App {
     pub ai_config: crate::ai::AiConfig,
     assistant: Option<crate::ai::Assistant>,
     pub ai_transport: Option<std::sync::Arc<dyn crate::ai::Transport>>,
+    /// A model discovery in flight (P-G3) and a replacement discovery (tests).
+    ai_discovery: Option<ai_settings::Discovery>,
+    /// Build mode is approving a card (no nested automatic approval).
+    ai_auto_approving: bool,
+    pub ai_discover: Option<ai_settings::DiscoverFn>,
+    /// Opens a URL in the browser (the Bug Report's issue page); None: never opened.
+    pub url_opener: Option<fn(&str) -> bool>,
+    /// The last prefilled GitHub issue page a report offered.
+    pub last_issue_url: Option<String>,
     /// The Library tile pressed and not yet released (drag-to-place).
     library_drag: Option<String>,
     /// Library thumbnails registered with the painter: thumbnail path -> image id.
@@ -542,7 +560,11 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 76] = [
+pub const HOST_RUN_COMMANDS: [&str; 80] = [
+    "Options",
+    "Help",
+    "OptionsImport",
+    "OptionsExport",
     "Text",
     "Leader",
     "Dim",
@@ -623,8 +645,12 @@ pub const HOST_RUN_COMMANDS: [&str; 76] = [
 
 /// Chrome command keys the host runs itself (view commands and history), besides the
 /// native catalog's.
-pub const HOST_CHROME_KEYS: [&str; 27] = [
+pub const HOST_CHROME_KEYS: [&str; 31] = [
     "incrementalsave",
+    "help",
+    "options",
+    "optionsimport",
+    "optionsexport",
     "viewcube",
     "units",
     "print",
@@ -873,28 +899,6 @@ fn clip(cam: &crate::camera::Camera, a: (f64, f64), b: (f64, f64)) -> Option<[(f
     })
 }
 
-/// Print's file: the native save dialog for the chosen printer's format, starting at
-/// `start` (Python `filedialog.ask_save_path("Print", start, (filter,))`). Ok(None):
-/// cancelled; Err: no file dialog in this build.
-#[cfg(feature = "dialogs")]
-fn ask_print_path(
-    destination: usize,
-    start: &std::path::Path,
-) -> Result<Option<std::path::PathBuf>, ()> {
-    use narwhal_host_chrome::panels::print_dialog::DESTINATIONS;
-    let (name, ext) = DESTINATIONS[destination.min(DESTINATIONS.len() - 1)];
-    let mut d = rfd::FileDialog::new()
-        .set_title("Print")
-        .add_filter(name, &[&ext[1..]]);
-    if let Some(dir) = start.parent().filter(|p| p.is_dir()) {
-        d = d.set_directory(dir);
-    }
-    if let Some(n) = start.file_name() {
-        d = d.set_file_name(n.to_string_lossy());
-    }
-    Ok(d.save_file())
-}
-
 #[cfg(not(feature = "dialogs"))]
 fn ask_print_path(_: usize, _: &std::path::Path) -> Result<Option<std::path::PathBuf>, ()> {
     Err(())
@@ -1022,6 +1026,8 @@ impl App {
             cursor: None,
             lock: None,
             renaming: None,
+            layer_click: (0.0, -1),
+            details_key: None,
             prop_prompt: None,
             doc_prompt: None,
             exit_approved: false,
@@ -1044,6 +1050,11 @@ impl App {
             ai_config: Default::default(),
             assistant: None,
             ai_transport: None,
+            ai_discovery: None,
+            ai_auto_approving: false,
+            ai_discover: None,
+            url_opener: None,
+            last_issue_url: None,
             library_drag: None,
             library_thumbs: Default::default(),
             autosave: None,
@@ -1175,6 +1186,19 @@ impl App {
         changed
     }
 
+    /// A wheel turn at window `(x, y)`. `Some` when the chrome took it (the
+    /// pointer is over a panel, bar or menu): the viewport must not zoom.
+    pub fn chrome_wheel(&mut self, x: f64, y: f64, notches: f64) -> Option<Changed> {
+        let hud = &mut self.hud;
+        let chrome = hud.chrome.as_ref()?;
+        chrome
+            .wheel(x, y, notches, &mut hud.chrome_state)
+            .then(|| Changed {
+                redraw: true,
+                ..Default::default()
+            })
+    }
+
     /// Pointer or Escape input for the chrome. `None` when the chrome is off or the
     /// input is not its own (the viewport takes it).
     pub fn chrome_input(&mut self, input: ChromeInput) -> Option<Changed> {
@@ -1202,6 +1226,16 @@ impl App {
                 continue;
             }
             if let Some(c) = self.report_action(&a) {
+                if a == ChromeAction::ReportFocus(true) {
+                    // A press in the box puts the caret under the pointer (P-F5).
+                    let k = pointer.and_then(|[x, y]| {
+                        let ly = self.height as f64 - y;
+                        self.hud.chrome.as_ref()?.report_caret_at(x, ly)
+                    });
+                    if let Some(k) = k {
+                        self.hud.chrome_state.report.place(k, false);
+                    }
+                }
                 changed.geometry |= c.geometry;
                 changed.upload |= c.upload;
                 continue;
@@ -1276,11 +1310,66 @@ impl App {
                     let visible = matches!(a, ChromeAction::ToggleLayerVisible(_));
                     self.toggle_layer(row, visible)
                 }
-                ChromeAction::PickLayerColor(row) | ChromeAction::OpenLayerMenu(row) => {
-                    let menu = matches!(a, ChromeAction::OpenLayerMenu(_));
+                // The swatch opens the arbitrary colour dialog, as the Python app
+                // opens a full colour picker (not only a fixed palette).
+                ChromeAction::PickLayerColor(row) => {
+                    let color = self
+                        .hud
+                        .chrome_state
+                        .layers
+                        .iter()
+                        .find(|l| l.id == row)
+                        .map(|l| l.color);
+                    if let (Some(c), Some(_)) = (color, self.layer_of(row)) {
+                        self.open_dialog(
+                            narwhal_host_chrome::Dialog::Color(
+                                narwhal_host_chrome::panels::color_dialog::ColorDialog::new(c),
+                            ),
+                            dialogs::Purpose::LayerColor(row),
+                        );
+                    }
+                    Changed::default()
+                }
+                ChromeAction::OpenLayerMenu(row) => {
                     if self.layer_of(row).is_some() {
-                        let at = self.popup_at(pointer, menu);
-                        self.hud.layer_popup = Some(crate::ui::LayerPopup { row, menu, at });
+                        let at = self.popup_at(pointer);
+                        self.hud.layer_popup = Some(crate::ui::LayerPopup { row, at });
+                    }
+                    Changed::default()
+                }
+                ChromeAction::LayerNamePress(row) => return Some(self.layer_name_press(row)),
+                ChromeAction::LayerSearchFocus(on) => {
+                    self.hud.chrome_state.layer_search_focused = on;
+                    Changed::default()
+                }
+                ChromeAction::NewLayer => return Some(self.layer_title_new()),
+                ChromeAction::PropertiesDetails => return Some(self.properties_details()),
+                ChromeAction::ToggleDropdown => {
+                    let st = &mut self.hud.chrome_state;
+                    st.library.menu = None;
+                    st.dropdown_open = !st.dropdown_open;
+                    Changed::default()
+                }
+                ChromeAction::DropdownPick(k) => {
+                    use narwhal_host_chrome::DockTab;
+                    self.hud.chrome_state.dropdown_open = false;
+                    match self.hud.chrome_state.dock_tab {
+                        DockTab::Library => return self.library_dropdown_pick(k),
+                        DockTab::AiAssistant => return Some(self.ai_pick_model(k)),
+                        DockTab::BugReport => {
+                            let n = narwhal_host_chrome::panels::report::CATEGORIES.len();
+                            if k < n {
+                                self.hud.chrome_state.report.category = k;
+                            }
+                        }
+                        _ => {}
+                    }
+                    Changed::default()
+                }
+                ChromeAction::OpenCurrentLayerMenu => {
+                    if let Some(row) = self.hud.chrome_state.current_layer {
+                        let at = self.popup_at(pointer);
+                        self.hud.layer_popup = Some(crate::ui::LayerPopup { row, at });
                     }
                     Changed::default()
                 }
@@ -1306,6 +1395,8 @@ impl App {
                 | ChromeAction::LibraryAddCurrent
                 | ChromeAction::LibraryInsert(_)
                 | ChromeAction::LibrarySearchFocus(_)
+                | ChromeAction::LibraryMenu(_)
+                | ChromeAction::LibraryForm(_)
                 | ChromeAction::ReportNextCategory
                 | ChromeAction::ReportFocus(_)
                 | ChromeAction::ReportToggle(_)
@@ -1317,7 +1408,12 @@ impl App {
                 | ChromeAction::AiSaveSettings
                 | ChromeAction::AiCancelSettings
                 | ChromeAction::AiSend
+                | ChromeAction::AiNewChat
                 | ChromeAction::AiDecide(_)
+                | ChromeAction::AiRefreshModels
+                | ChromeAction::AiToggleReasoning
+                | ChromeAction::AiToggleInsecure
+                | ChromeAction::AiToggleBuild
                 | ChromeAction::MenuOpened(_)
                 | ChromeAction::MenuClosed
                 | ChromeAction::Redraw
@@ -1792,17 +1888,13 @@ impl App {
     /// Where a layer popup opens: at the clicked cell, kept inside the window (to the
     /// cell's left when it would leave the right edge, as the Layers dock is on the
     /// right; raised when it would leave the bottom). OURS: no reference placement.
-    fn popup_at(&self, pointer: Option<[f64; 2]>, menu: bool) -> [f64; 2] {
-        use narwhal_ui_core::layer_popup::{color_frame, menu_frame};
+    fn popup_at(&self, pointer: Option<[f64; 2]>) -> [f64; 2] {
+        use narwhal_ui_core::layer_popup::menu_frame;
         let Some([x, y]) = pointer else {
             let v = self.hud.bands(self.width, self.height).viewport;
             return [v[0] + 20.0, v[1] + 40.0];
         };
-        let f = if menu {
-            menu_frame([0.0; 2])
-        } else {
-            color_frame([0.0; 2])
-        };
+        let f = menu_frame([0.0; 2]);
         let (w, h) = (self.width as f64, self.height as f64);
         let px = if x + f[2] > w { (x - f[2]).max(0.0) } else { x };
         let py = if y + f[3] > h { (h - f[3]).max(0.0) } else { y };
@@ -1838,7 +1930,7 @@ impl App {
     }
 
     /// A layer colour swatch: sets the layer's colour as ONE Undo step.
-    fn set_layer_color(&mut self, row: u64, rgb: [u8; 3]) -> Changed {
+    pub(super) fn set_layer_color(&mut self, row: u64, rgb: [u8; 3]) -> Changed {
         let Some(id) = self.layer_of(row) else {
             return Changed::default();
         };
@@ -1855,8 +1947,110 @@ impl App {
         let Some(id) = self.layer_of(row) else {
             return Changed::default();
         };
+        let name = self
+            .history
+            .authority
+            .as_ref()
+            .and_then(|a| a.doc.layer(id))
+            .map(|l| l.name.clone())
+            .unwrap_or_default();
+        match item {
+            // The Python app's layer menu "Select Objects": selects the objects on
+            // this layer that can be picked (shown, unlocked; layer and parents on and
+            // unlocked) -- added to the selection.
+            MenuItem::SelectObjects => {
+                let Some(a) = self.history.authority.as_ref() else {
+                    return Changed::default();
+                };
+                let pick: Vec<[u8; 16]> = a
+                    .doc
+                    .objects()
+                    .filter(|o| {
+                        o.attributes.layer == id
+                            && o.attributes.visible
+                            && o.attributes.mode == 0
+                            && crate::authority::layer_shown(&a.doc, id)
+                            && !crate::authority::layer_locked(&a.doc, id)
+                    })
+                    .map(|o| o.id.0)
+                    .collect();
+                let mut ids = self.scene.selected_ids();
+                ids.extend(pick.iter().copied());
+                self.scene.reselect(&ids);
+                self.hud.cmd.message(format!(
+                    "{} object(s) selected on layer {name:?}",
+                    pick.len()
+                ));
+                self.sync();
+                return Changed {
+                    redraw: true,
+                    ..Default::default()
+                };
+            }
+            // "One Layer On" (ONE Undo step): this layer and its parents on, every
+            // other layer off. The current layer cannot be off, so this layer becomes
+            // current (as OneLayerOn); locks are untouched.
+            MenuItem::OneLayerOn => {
+                let a = self.history.authority.as_mut().expect("layer_of found one");
+                let mut keep = vec![id];
+                let mut p = a
+                    .doc
+                    .layer(id)
+                    .map_or(narwhal_host_document::Id::NIL, |l| l.parent);
+                while p != narwhal_host_document::Id::NIL && !keep.contains(&p) {
+                    keep.push(p);
+                    p = a
+                        .doc
+                        .layer(p)
+                        .map_or(narwhal_host_document::Id::NIL, |l| l.parent);
+                }
+                let layers = a.doc.layers().to_vec();
+                let current = a.doc.current_layer();
+                let mut tx = a.doc.begin("Layer");
+                let mut done = Ok(());
+                if current != id {
+                    done = tx.set_current_layer(id).map_err(|e| e.to_string());
+                }
+                for mut l in layers {
+                    let on = keep.contains(&l.id);
+                    if done.is_ok() && l.visible != on {
+                        l.visible = on;
+                        done = tx.set_layer(l).map_err(|e| e.to_string());
+                    }
+                }
+                let done = done.map(|_| {
+                    tx.commit();
+                    format!("{name} is the only layer on")
+                });
+                return self.after_layer_edit(done);
+            }
+            // With a selection: move it to this layer as ONE Undo step. Without one the
+            // Python app starts ChangeLayer for objects; the native ChangeLayer has no
+            // object-picking step yet, so say so (rule 4).
+            MenuItem::ChangeObjectLayer => {
+                let ids = self.selected_ids();
+                if ids.is_empty() {
+                    self.hud
+                        .cmd
+                        .message("Change Object Layer: select objects first".to_string());
+                    return Changed {
+                        redraw: true,
+                        ..Default::default()
+                    };
+                }
+                let a = self.history.authority.as_mut().expect("layer_of found one");
+                let done = a
+                    .set_properties(&ids, None, Some(id))
+                    .map(|n| format!("Moved {n} object(s) to layer {name:?}"));
+                return self.keep_selection_after_edit(done);
+            }
+            _ => {}
+        }
         let a = self.history.authority.as_mut().expect("layer_of found one");
         let done = match item {
+            MenuItem::SelectObjects | MenuItem::OneLayerOn | MenuItem::ChangeObjectLayer => {
+                unreachable!("handled above")
+            }
             MenuItem::NewLayer => a
                 .new_layer(narwhal_host_document::Id::NIL)
                 .map(|n| format!("Created layer {:?}", a.doc.layer(n).unwrap().name)),
@@ -3325,6 +3519,9 @@ impl App {
         if let Some(c) = self.property_command(word) {
             return c;
         }
+        if let Some(c) = self.help_options_command(line) {
+            return c;
+        }
         if let Some(c) = self.doc_state_command(line) {
             return c;
         }
@@ -4134,10 +4331,13 @@ impl App {
         if let Some(c) = self.report_key(key, mods, text) {
             return c;
         }
-        if let Some(c) = self.ai_key(key, text) {
+        if let Some(c) = self.ai_key_mods(key, mods, text) {
             return c;
         }
-        if let Some(c) = self.library_key(key, text) {
+        if let Some(c) = self.layers_key(key, mods, text) {
+            return c;
+        }
+        if let Some(c) = self.library_key(key, mods, text) {
             return c;
         }
         // An open popup owns every key (shell_popup.handle_event runs first).
@@ -4249,6 +4449,11 @@ impl App {
             Action::Run(line) if self.doc_prompt.is_some() => {
                 self.hud.cmd.clear();
                 self.doc_prompt_input(&line)
+            }
+            Action::Run(line) if self.prop_prompt.is_some_and(|w| w.starts_with("Options")) => {
+                let which = self.prop_prompt.take().expect("checked");
+                self.hud.cmd.clear();
+                self.options_transfer(which, &line)
             }
             Action::Run(line) if self.prop_prompt.is_some() => {
                 let which = self.prop_prompt.take().expect("checked");
@@ -4878,6 +5083,44 @@ impl App {
         self.hud.chrome_state.report.focused = false;
         self.hud.chrome_state.ai.focus = None;
         self.hud.chrome_state.library.search_focused = false;
+        self.hud.chrome_state.layer_search_focused = false;
+        // A press off the category box and its list closes the dropdown.
+        if self.hud.chrome_state.dropdown_open {
+            use narwhal_host_chrome::Target as T;
+            let ly = self.height as f64 - y;
+            let keep = self.hud.chrome.as_ref().is_some_and(|c| {
+                matches!(
+                    c.frame().hit(x, ly),
+                    Some(
+                        T::LibraryCategory
+                            | T::ReportCategory
+                            | T::DropdownItem(_)
+                            | T::LibraryAdd
+                            | T::LibraryManage
+                            | T::LibraryFormCategory
+                            | T::LibraryAsset(_)
+                    )
+                )
+            });
+            if !keep {
+                self.hud.chrome_state.dropdown_open = false;
+                self.hud.chrome_state.library.menu = None;
+            }
+        }
+        // A press anywhere but a layer name accepts an in-place layer rename (a name
+        // press does it itself, ui_core `press_step`).
+        if self.hud.chrome_state.layer_edit.is_some() {
+            let ly = self.height as f64 - y;
+            let on_name = self.hud.chrome.as_ref().is_some_and(|c| {
+                matches!(
+                    c.frame().hit(x, ly),
+                    Some(narwhal_host_chrome::Target::LayerCell { column: 0, .. })
+                )
+            });
+            if !on_name {
+                self.layer_rename_commit(false);
+            }
+        }
         // The floating panel is above the viewports (and their dividers).
         if let Some(r) =
             narwhal_host_chrome::Chrome::float_rect(self.width, self.height, &self.hud.chrome_state)
@@ -5009,7 +5252,6 @@ impl App {
         }
         if self.hud.layer_popup.is_some() {
             return match self.hud.click(x, y, self.width, self.height) {
-                Click::LayerColor(row, rgb) => self.set_layer_color(row, rgb),
                 Click::LayerMenu(row, item) => self.layer_menu(row, item),
                 _ => Changed {
                     redraw: true,
@@ -5088,7 +5330,6 @@ impl App {
                     ..Default::default()
                 };
             }
-            Click::LayerColor(row, rgb) => return self.set_layer_color(row, rgb),
             Click::LayerMenu(row, item) => return self.layer_menu(row, item),
             Click::Completion(name) => {
                 self.hud.cmd.clear();
@@ -5700,8 +5941,7 @@ impl App {
         let o = self.gum_menu.offset;
         let [_, x, y, n] = cam.cplane;
         // The box is taken in the alignment's frame (a turn changes only the axes).
-        let mut aligned =
-            gumball_menu::align_axes(self.gum_menu.align, [x, y, n], cam.rotation);
+        let mut aligned = gumball_menu::align_axes(self.gum_menu.align, [x, y, n], cam.rotation);
         if self.gum_menu.align == gumball_menu::Align::Object {
             if let Ok(Some((_, axes))) = self.object_alignment_frame() {
                 aligned = axes;
@@ -6225,7 +6465,9 @@ impl App {
                 }
                 for (q, shaded) in solids {
                     let t = |a: [f64; 2]| (a[0], a[1]);
-                    marks.gumball_tris.push((shaded, [t(q[0]), t(q[1]), t(q[2])]));
+                    marks
+                        .gumball_tris
+                        .push((shaded, [t(q[0]), t(q[1]), t(q[2])]));
                 }
             }
             // The preview: the selection's display wires under the running matrix.
@@ -6260,7 +6502,7 @@ mod tests {
     pub(super) const W: u32 = 640;
     pub(super) const H: u32 = 400;
 
-    fn mono(t: &str, _: f64) -> f64 {
+    pub(super) fn mono(t: &str, _: f64) -> f64 {
         t.chars().count() as f64 * 7.0
     }
 
@@ -6956,7 +7198,10 @@ mod tests {
         let before = a.osnap.enabled.contains(near);
         a.click((r[0] + r[2]) / 2.0, h as f64 - (r[1] + r[3]) / 2.0);
         assert_eq!(a.osnap.enabled.contains(near), !before);
-        assert!(a.hud.osnap_popup.is_none(), "the panel does not open the popup");
+        assert!(
+            a.hud.osnap_popup.is_none(),
+            "the panel does not open the popup"
+        );
         let row = a.hud.chrome_state.osnap.iter().find(|r| r.2 == k).unwrap();
         assert_eq!(row.1, !before, "the panel shows the new state");
     }
@@ -6979,7 +7224,12 @@ mod tests {
         // MEASURED: 5 px each side, 2 px above the status bar, at every scale.
         assert_eq!(
             a.scene.area,
-            [v[0] + 5.0, h as f64 - v[3], v[2] - v[0] - 10.0, v[3] - v[1] - 2.0]
+            [
+                v[0] + 5.0,
+                h as f64 - v[3],
+                v[2] - v[0] - 10.0,
+                v[3] - v[1] - 2.0
+            ]
         );
         assert!(
             a.scene.area[0] > 0.0,
@@ -7052,7 +7302,12 @@ mod tests {
             .unwrap();
         a.scene.views[a.scene.active].name = "Perspective".into();
         press(&mut a, ("Set View".into(), tab));
-        assert_eq!(a.scene.views[a.scene.active].name, "Top", "{:?}", a.hud.cmd.transcript());
+        assert_eq!(
+            a.scene.views[a.scene.active].name,
+            "Top",
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
     }
 
     /// Open and Save go through the authoritative document (narwhal_host_document):
@@ -7550,6 +7805,80 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// P-C5: the layer menu's Select Objects, Change Object Layer and One Layer On
+    /// (the Python app's LAYER_MENU) act on the clicked layer through real clicks.
+    #[test]
+    fn layer_menu_select_change_and_one_layer_on() {
+        use narwhal_host_chrome::Target;
+        use narwhal_host_document as hd;
+        use narwhal_ui_core::layer_popup::{self, MenuItem, MENU};
+        use narwhal_ui_core::layers_panel::COL_MENU;
+        let dir = std::env::temp_dir().join(format!("nw-host-layermenu3-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("layers.3dm");
+        hd::testing::write_fixture(&src).unwrap();
+        let (w, h) = (1280u32, 800u32);
+        let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        a.width = w;
+        a.enable_chrome().unwrap();
+        a.resize(w, h);
+        typed(&mut a, &format!("Open {}\n", src.display()));
+        assert!(!a.scene.doc.objects.is_empty(), "the fixture has objects");
+        let menu = |a: &mut App, row: u64, item: MenuItem| {
+            a.hud.encode(w, h, &mut mono).unwrap();
+            let t = Target::LayerCell {
+                id: row,
+                column: COL_MENU,
+            };
+            let q = a.hud.chrome.as_ref().unwrap().frame().rect_of(&t).unwrap();
+            a.click((q[0] + q[2]) / 2.0, h as f64 - (q[1] + q[3]) / 2.0);
+            let at = a.hud.layer_popup.expect("the menu is open").at;
+            let k = MENU.iter().position(|m| m.0 == item).unwrap();
+            let r = layer_popup::menu_row(at, k);
+            a.click(r[0] + 5.0, r[1] + r[3] / 2.0);
+        };
+        let lay = |a: &App| a.history.authority.as_ref().unwrap().doc.layers().to_vec();
+        let obj_layer = |a: &App, id: [u8; 16]| {
+            a.history
+                .authority
+                .as_ref()
+                .unwrap()
+                .doc
+                .object(hd::Id(id))
+                .unwrap()
+                .attributes
+                .layer
+        };
+        // A fresh empty layer (last row).
+        menu(&mut a, 1, MenuItem::NewLayer);
+        let n = lay(&a).len() as u64;
+        let fresh = lay(&a)[n as usize - 1].id;
+        // Change Object Layer with nothing selected: refused, nothing moves.
+        a.scene.selected.clear();
+        menu(&mut a, n, MenuItem::ChangeObjectLayer);
+        assert!(last(&a).contains("select objects first"));
+        // Select the first object; Change Object Layer moves it to the fresh layer.
+        a.scene.selected = vec![0];
+        let moved = a.scene.doc.objects[0].id;
+        let undos = a.history.authority.as_ref().unwrap().doc.undo_count();
+        menu(&mut a, n, MenuItem::ChangeObjectLayer);
+        assert_eq!(obj_layer(&a, moved), fresh, "{}", last(&a));
+        assert_eq!(
+            a.history.authority.as_ref().unwrap().doc.undo_count(),
+            undos + 1
+        );
+        // Select Objects on the fresh layer selects exactly that object.
+        a.scene.selected.clear();
+        menu(&mut a, n, MenuItem::SelectObjects);
+        let sel: Vec<_> = a.scene.selected_ids();
+        assert_eq!(sel, vec![moved], "{}", last(&a));
+        // One Layer On: only the fresh layer stays on.
+        menu(&mut a, n, MenuItem::OneLayerOn);
+        let on: Vec<_> = lay(&a).iter().filter(|l| l.visible).map(|l| l.id).collect();
+        assert_eq!(on, vec![fresh], "{}", last(&a));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The colour swatch opens the picker; the layer menu adds layers, sublayers and
     /// renames, each ONE Undo step; Delete is refused by name.
     #[test]
@@ -7585,47 +7914,56 @@ mod tests {
         let uc = |a: &App| a.history.authority.as_ref().unwrap().doc.undo_count();
         let first = lay(&a)[0].clone();
         let undos = uc(&a);
-        // Colour: the swatch opens the picker; a click outside it closes it unchanged.
+        // Colour (P-C6): the swatch opens the arbitrary colour dialog; Esc / Cancel
+        // leave the layer untouched; a colour + OK is ONE Undo step.
+        use narwhal_host_chrome::panels::color_dialog::{cell_color, ColorHit};
+        let _ = (layer_popup::color_frame, &at);
+        let part = |a: &mut App, p: ColorHit| {
+            a.hud.encode(w, h, &mut mono).unwrap();
+            let Some(narwhal_host_chrome::Dialog::Color(d)) = a.hud.dialog.as_ref() else {
+                panic!("the colour dialog is open")
+            };
+            let r = d.rect_of(p).unwrap();
+            a.click((r[0] + r[2]) / 2.0, h as f64 - (r[1] + r[3]) / 2.0);
+        };
         a.scene.selected = vec![0];
         cell(&mut a, COL_COLOR);
-        assert!(!a.hud.layer_popup.expect("picker open").menu);
-        // It opens at the clicked cell (inside the window).
-        let q = {
-            let t = Target::LayerCell {
-                id: 1,
-                column: COL_COLOR,
-            };
-            a.hud.chrome.as_ref().unwrap().frame().rect_of(&t).unwrap()
-        };
-        let (cx, cy) = ((q[0] + q[2]) / 2.0, h as f64 - (q[1] + q[3]) / 2.0);
-        let f = layer_popup::color_frame(at(&a));
-        assert!((f[1] - cy).abs() < 1.0, "{f:?} vs click y {cy}");
-        assert!(
-            (f[0] - cx).abs() < 1.0 || (f[0] + f[2] - cx).abs() < 1.0,
-            "{f:?} vs {cx}"
+        assert_eq!(
+            a.hud.dialog.as_ref().map(|d| d.heading()),
+            Some("Layer Color")
         );
-        assert!(f[0] >= 0.0 && f[0] + f[2] <= w as f64);
-        let v = a.hud.bands(w, h).viewport;
-        a.click(v[0] + 3.0, v[1] + 3.0);
-        assert!(a.hud.layer_popup.is_none());
-        assert_eq!(a.scene.selected, vec![0], "the closing click only closes");
+        part(&mut a, ColorHit::Cell(40));
+        typed(&mut a, "\u{1b}");
+        assert!(a.hud.dialog.is_none());
+        assert_eq!(a.scene.selected, vec![0], "cancelling only closes");
         assert_eq!(lay(&a)[0], first);
+        assert_eq!(uc(&a), undos);
         cell(&mut a, COL_COLOR);
         let k = PALETTE
             .iter()
             .position(|c| c[..] != first.color[..3])
             .unwrap();
-        let r = layer_popup::swatch_rect(at(&a), k);
-        a.click(r[0] + 2.0, r[1] + 2.0);
-        assert!(a.hud.layer_popup.is_none());
+        part(&mut a, ColorHit::Cell(k));
+        part(&mut a, ColorHit::Ok);
+        assert!(a.hud.dialog.is_none());
         assert_eq!(lay(&a)[0].color[..3], PALETTE[k]);
         assert_eq!(a.hud.chrome_state.layers[0].color, PALETTE[k]);
         assert_eq!(uc(&a), undos + 1);
         typed(&mut a, "Undo\n");
         assert_eq!(lay(&a)[0], first);
+        // Any 24-bit colour, typed as hex (not in any palette).
+        cell(&mut a, COL_COLOR);
+        for _ in 0..6 {
+            a.key(narwhal_ui_core::routing::Key::BackSpace, 0, "");
+        }
+        typed(&mut a, "12ab9c\n");
+        assert_eq!(lay(&a)[0].color[..3], [0x12, 0xab, 0x9c], "{}", last(&a));
+        assert!(!(0..96).any(|k| cell_color(k) == [0x12, 0xab, 0x9c]));
+        typed(&mut a, "Undo\n");
+        assert_eq!(lay(&a)[0], first);
         let menu = |a: &mut App, item: MenuItem| {
             cell(a, COL_MENU);
-            assert!(a.hud.layer_popup.unwrap().menu);
+            assert!(a.hud.layer_popup.is_some());
             let k = MENU.iter().position(|m| m.0 == item).unwrap();
             let r = layer_popup::menu_row(at(a), k);
             a.click(r[0] + 5.0, r[1] + 5.0);
@@ -8850,7 +9188,11 @@ mod gumball_wiring {
             a.press_with(x, y, false, false);
             a.cursor(x + 40.0, y);
             if undo {
-                a.key(narwhal_ui_core::routing::Key::Z, crate::camera::MOD_CTRL, "z");
+                a.key(
+                    narwhal_ui_core::routing::Key::Z,
+                    crate::camera::MOD_CTRL,
+                    "z",
+                );
             } else {
                 a.key(narwhal_ui_core::routing::Key::Esc, 0, "");
             }
@@ -8858,9 +9200,18 @@ mod gumball_wiring {
             assert!(close(cvs(&a, 0)[0], [0.0; 3]), "undo={undo}: nothing moved");
             assert!(a.gum.is_none());
             assert_eq!(a.scene.selected, vec![0], "undo={undo}");
-            assert!(a.hud.cmd.transcript().iter().any(|l| l == "Gumball drag cancelled"));
+            assert!(a
+                .hud
+                .cmd
+                .transcript()
+                .iter()
+                .any(|l| l == "Gumball drag cancelled"));
             typed(&mut a, "Undo\n");
-            assert_eq!(a.scene.doc.objects.len(), 0, "undo={undo}: only the Line to undo");
+            assert_eq!(
+                a.scene.doc.objects.len(),
+                0,
+                "undo={undo}: only the Line to undo"
+            );
         }
     }
 
@@ -8879,7 +9230,10 @@ mod gumball_wiring {
             assert!(a.gum_typed.is_none(), "no numeric prompt left behind");
             a.cursor(x + 40.0, y + 25.0);
             let off = a.gum_menu.offset;
-            assert!(off[0] > 0.1 && off[1].abs() < 1e-9 && off[2].abs() < 1e-9, "{off:?}");
+            assert!(
+                off[0] > 0.1 && off[1].abs() < 1e-9 && off[2].abs() < 1e-9,
+                "{off:?}"
+            );
             if esc {
                 a.key(narwhal_ui_core::routing::Key::Esc, 0, "");
                 assert_eq!(a.gum_menu.offset, [0.0; 3]);
@@ -8892,7 +9246,11 @@ mod gumball_wiring {
             assert!(a.gum_follow.is_none());
             assert!(close(cvs(&a, 0)[0], [0.0; 3]) && close(cvs(&a, 0)[1], [4.0, 0.0, 0.0]));
             typed(&mut a, "Undo\n");
-            assert_eq!(a.scene.doc.objects.len(), 0, "esc={esc}: only the Line was recorded");
+            assert_eq!(
+                a.scene.doc.objects.len(),
+                0,
+                "esc={esc}: only the Line was recorded"
+            );
         }
     }
 
@@ -12726,7 +13084,9 @@ mod typed_selection {
         let mut a = four_views();
         typed(&mut a, "Plane\n0,0,0\n2,2,0\n");
         typed(&mut a, "Box\n20,0,0\n22,2,0\n2\n");
-        assert!(matches!(&a.scene.doc.objects[1].geometry, Geometry::Brep { faces, .. } if faces.len() == 6));
+        assert!(
+            matches!(&a.scene.doc.objects[1].geometry, Geometry::Brep { faces, .. } if faces.len() == 6)
+        );
         let sel = |a: &mut App, c: &str| {
             a.scene.selected.clear();
             typed(a, &format!("{c}\n"));
@@ -12736,7 +13096,12 @@ mod typed_selection {
         assert_eq!(sel(&mut a, "SelClosedSrf"), Vec::<u32>::new());
         assert_eq!(sel(&mut a, "SelClosedPolysrf"), vec![1]);
         assert_eq!(sel(&mut a, "SelOpenPolysrf"), Vec::<u32>::new());
-        assert!(!a.hud.cmd.transcript().iter().any(|l| l.contains("could not be read")));
+        assert!(!a
+            .hud
+            .cmd
+            .transcript()
+            .iter()
+            .any(|l| l.contains("could not be read")));
     }
 
     /// Lines 0 (0,0)-(4,0) and 1 (2,3)-(6,3) in the Top view.
@@ -13634,7 +13999,7 @@ mod preferences {
 
 #[cfg(test)]
 mod host_gaps {
-    use super::tests::{app, last, typed};
+    use super::tests::{app, typed};
     use crate::authority as au;
     use narwhal_host_document as hd;
 

@@ -90,6 +90,9 @@ pub struct AiConfig {
     /// Blender host's "include selection" consent, preference `ai_include_selection`).
     /// Without it the model gets no tools.
     pub include_selection: bool,
+    /// OpenAI-compatible: prefer shorter reasoning (preference
+    /// `ai_compatible_short_reasoning`; the workflow's `compatible_short_reasoning`).
+    pub short_reasoning: bool,
 }
 
 impl Default for AiConfig {
@@ -102,6 +105,7 @@ impl Default for AiConfig {
             credential_env: default_credential_env(p).into(),
             allow_insecure_remote: false,
             include_selection: false,
+            short_reasoning: false,
         }
     }
 }
@@ -122,6 +126,10 @@ impl AiConfig {
                 .unwrap_or(false),
             include_selection: data
                 .get("ai_include_selection")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            short_reasoning: data
+                .get("ai_compatible_short_reasoning")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
         };
@@ -151,6 +159,77 @@ impl AiConfig {
                 "include_selection":self.include_selection},
             "document_context":document,"allow_reads":true})
     }
+}
+
+/// The Python settings popup's `validated_config` (ai_assistant `set_provider` /
+/// `validate_endpoint` / `ProviderConfig`): Err((field, message)) names the field
+/// to focus -- "endpoint", "model" or "credential_env".
+pub fn validate_settings(c: &AiConfig) -> Result<(), (&'static str, String)> {
+    let bad = |f: &'static str, m: &str| Err((f, m.to_string()));
+    if c.endpoint.trim().is_empty() {
+        return bad("endpoint", "Enter api endpoint.");
+    }
+    if c.credential_env.trim().is_empty() {
+        return bad("credential_env", "Enter api key environment variable.");
+    }
+    if c.model.chars().count() > 200 || c.model.chars().any(|ch| (ch as u32) < 32) {
+        return bad("model", "invalid AI model name");
+    }
+    if !c
+        .credential_env
+        .chars()
+        .all(|ch| ch == '_' || ch.is_alphanumeric())
+    {
+        return bad(
+            "credential_env",
+            "credential_env must be an environment-variable name",
+        );
+    }
+    let e = c.endpoint.trim();
+    let (scheme, rest) = match e.split_once("://") {
+        Some((s, r)) if s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("https") => {
+            (s.to_ascii_lowercase(), r)
+        }
+        _ => return bad("endpoint", "AI endpoint must be an http:// or https:// URL"),
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    if authority.contains('@') {
+        return bad("endpoint", "AI endpoint must not contain credentials");
+    }
+    if e.contains('?') || e.contains('#') {
+        return bad(
+            "endpoint",
+            "AI endpoint must not contain a query or fragment",
+        );
+    }
+    let (host, port) = match authority.strip_prefix('[') {
+        Some(v6) => match v6.split_once(']') {
+            Some((h, p)) => (h.to_string(), p.strip_prefix(':')),
+            None => return bad("endpoint", "AI endpoint must be an http:// or https:// URL"),
+        },
+        None => match authority.rsplit_once(':') {
+            Some((h, p)) => (h.to_string(), Some(p)),
+            None => (authority.to_string(), None),
+        },
+    };
+    if host.is_empty() {
+        return bad("endpoint", "AI endpoint must be an http:// or https:// URL");
+    }
+    if port.is_some_and(|p| p.parse::<u16>().is_err()) {
+        return bad("endpoint", "AI endpoint has an invalid port");
+    }
+    let host = host.to_ascii_lowercase();
+    let loopback = host == "localhost"
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    if scheme == "http" && !loopback && !c.allow_insecure_remote {
+        return bad(
+            "endpoint",
+            "remote AI endpoints require HTTPS or explicit insecure opt-in",
+        );
+    }
+    Ok(())
 }
 
 /// One workflow exchange through the C ABI (in-process). Err: a local refusal code.
@@ -901,6 +980,20 @@ impl Assistant {
         }
     }
 
+    /// Cancels the turn in flight (the Python panel's Cancel: `invalidate("cancelled")`
+    /// -> the workflow's `cancel` op). The worker's late reply is dropped unread.
+    pub fn cancel(&mut self) -> Result<(), String> {
+        if self.worker.is_none() {
+            return Err("nothing to cancel".into());
+        }
+        self.worker = None;
+        self.ready = None;
+        let r = rpc(self.handle, &json!({"op":"cancel"}));
+        self.status = "idle";
+        self.say("status", "Cancelled");
+        r.map(|_| ())
+    }
+
     /// Whether a turn is in flight (for the host's frame pacing).
     pub fn busy(&self) -> bool {
         self.worker.is_some()
@@ -1315,8 +1408,12 @@ pub(crate) mod tests {
     }
 
     fn settle(a: &mut Assistant, doc: &mut hd::Document, facts: &HostFacts) -> Step {
+        // Wait for the worker to go idle by wall-clock deadline, not a fixed poll count:
+        // a STEP export through OCCT can take over a second on a loaded machine, and a
+        // fixed 500 x 2 ms budget then returned before the continuation was sent.
         let mut all = Step::default();
-        for _ in 0..500 {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        while std::time::Instant::now() < deadline {
             let s = a.poll(doc, facts);
             all.redraw |= s.redraw;
             all.document |= s.document;

@@ -22,8 +22,7 @@ impl super::App {
         } else {
             // Only a session that draws its own curves claims the preview; an empty
             // list falls through to the command's dynamic preview (Arc, Box, ...).
-            Some(self.runner.preview_curves(cursor)?)
-                .filter(|c| !c.is_empty())?
+            Some(self.runner.preview_curves(cursor)?).filter(|c| !c.is_empty())?
         };
         Some(
             curves
@@ -346,18 +345,30 @@ mod tests {
         assert!(views.len() == 4);
         for k in &views {
             let cam = &a.scene.views[*k].camera;
-            let hit = a.hud.marks.preview.iter().flatten().any(|&(x, y)| cam.contains(x, y));
+            let hit = a
+                .hud
+                .marks
+                .preview
+                .iter()
+                .flatten()
+                .any(|&(x, y)| cam.contains(x, y));
             assert!(hit, "view {k} has no ghost");
         }
         // Focus loss: the ghost goes, the command keeps running (prompt unchanged).
         let prompt = a.prompt();
         a.focus_lost();
-        assert!(a.scene.preview.triangles.is_empty(), "shaded ghost survived focus loss");
+        assert!(
+            a.scene.preview.triangles.is_empty(),
+            "shaded ghost survived focus loss"
+        );
         assert_eq!(a.prompt(), prompt);
         // A command change (Esc, then Line) leaves no transform ghost.
         typed(&mut a, "\u{1b}Line\n");
         top_cursor(&mut a, [5.0, 3.0, 0.0]);
-        assert!(a.scene.preview.triangles.is_empty(), "ghost survived a command change");
+        assert!(
+            a.scene.preview.triangles.is_empty(),
+            "ghost survived a command change"
+        );
         typed(&mut a, "\u{1b}");
         // Accept by typing the destination: one Undo restores, no ghost remains.
         a.scene.selected = vec![0];
@@ -376,6 +387,10 @@ mod tests {
             k
         };
         assert_eq!(a.scene.doc.objects.len(), 1);
-        assert_eq!(key(&a.scene.doc.objects[0].geometry), key(&before), "one Undo restores");
+        assert_eq!(
+            key(&a.scene.doc.objects[0].geometry),
+            key(&before),
+            "one Undo restores"
+        );
     }
 }

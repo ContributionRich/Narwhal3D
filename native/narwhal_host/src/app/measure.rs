@@ -1562,7 +1562,7 @@ impl App {
     /// or the volume of a closed solid), as the Python commands measure it, or why not.
     /// A closed planar curve: Green's theorem on its exact NURBS (pure_core, the
     /// `analysis.planar_curve_area_centroid` quadrature).
-    fn measure_one(&self, id: hd::Id, volume: bool) -> Result<[f64; 8], String> {
+    pub(super) fn measure_one(&self, id: hd::Id, volume: bool) -> Result<[f64; 8], String> {
         match self.geometry_of(id) {
             Some(Geometry::Curve(_)) if volume => return Err("not a solid".into()),
             Some(Geometry::Curve(c)) if closed(&c) => {

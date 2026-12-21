@@ -54,7 +54,10 @@ mod tests {
         let mut a = four_views();
         typed(&mut a, "SelWindow\n");
         assert_eq!(a.prompt(), "First corner of the selection rectangle:");
-        assert_eq!(a.hud.prompt.as_deref(), Some("First corner of the selection rectangle:"));
+        assert_eq!(
+            a.hud.prompt.as_deref(),
+            Some("First corner of the selection rectangle:")
+        );
         typed(&mut a, "0,0,0\n");
         assert_eq!(a.prompt(), "Opposite corner:");
         a.key(Key::Esc, 0, "");

@@ -224,7 +224,6 @@ mod tests {
         assert!(a.hud.choose_popup.is_none(), "a click elsewhere closes it");
         let n = a.scene.views.len();
         let row = |a: &App, k: usize| {
-            let (at, rows) = a.hud.choose_popup.clone().unwrap();
             let r = a.hud.choose_layout().unwrap().1[k];
             (r[0] + 5.0, r[1] + r[3] / 2.0)
         };

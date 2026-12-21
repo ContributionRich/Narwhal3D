@@ -238,3 +238,110 @@ fn properties_mixed_layers_show_varies_and_edit_as_one_undo() {
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// P-B3 / P-B4: one selected curve shows No print and Linetype scale rows and a
+/// Details button; pressing it (a real chrome click) measures the exact curve; the rows
+/// go stale and are dropped when the geometry changes, and a no-print width reads Yes.
+#[test]
+fn properties_details_button_measures_and_refreshes() {
+    use narwhal_host_chrome::Target;
+    let (mut app, dir) = host("details");
+    let mut mono = |t: &str, _: f64| t.len() as f64 * 7.0;
+    typed(&mut app, "Line\n0,0,0\n3,4,0\n");
+    let id = *app
+        .history
+        .authority
+        .as_ref()
+        .unwrap()
+        .doc
+        .object_ids()
+        .last()
+        .unwrap();
+    let k = app
+        .scene
+        .doc
+        .objects
+        .iter()
+        .position(|o| o.id == id.0)
+        .unwrap();
+    app.scene.selected = vec![k as u32];
+    app.sync();
+    app.show_dock(narwhal_host_chrome::DockTab::Properties);
+    let press = |app: &mut App, mono: &mut dyn FnMut(&str, f64) -> f64| {
+        app.hud.encode(1280, 800, mono).unwrap();
+        let r = app
+            .hud
+            .chrome
+            .as_ref()
+            .unwrap()
+            .frame()
+            .rect_of(&Target::PropertiesDetails);
+        let r = r.expect("the Details button is drawn for one object");
+        app.click((r[0] + r[2]) / 2.0, 800.0 - (r[1] + r[3]) / 2.0);
+    };
+    let sel = &app.hud.chrome_state.selection[0];
+    assert_eq!(sel.no_print, "No");
+    assert!(
+        sel.linetype_scale.contains("not read"),
+        "{}",
+        sel.linetype_scale
+    );
+    assert!(
+        app.hud.chrome_state.properties_details.is_empty(),
+        "deferred until asked"
+    );
+    press(&mut app, &mut mono);
+    let rows = app.hud.chrome_state.properties_details.clone();
+    let get = |rows: &[(String, String)], l: &str| {
+        rows.iter()
+            .find(|(k, _)| k == l)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default()
+    };
+    assert_eq!(get(&rows, "Length"), "5 millimeters", "{rows:?}");
+    assert!(get(&rows, "Volume").starts_with("not measured"), "{rows:?}");
+    // The exact bounds (as BoundingBox measures them: OCCT's box, its 1e-7 gap kept).
+    assert!(get(&rows, "Size").starts_with("3 x 4 x "), "{rows:?}");
+    // The button gives way to the rows.
+    app.hud.encode(1280, 800, &mut mono).unwrap();
+    assert!(app
+        .hud
+        .chrome
+        .as_ref()
+        .unwrap()
+        .frame()
+        .rect_of(&Target::PropertiesDetails)
+        .is_none());
+    // A geometry change drops the stale rows; measuring again sees the new curve.
+    typed(&mut app, "Scale\n0,0,0\n2\n");
+    let k = app
+        .scene
+        .doc
+        .objects
+        .iter()
+        .position(|o| o.id == id.0)
+        .unwrap();
+    app.scene.selected = vec![k as u32];
+    app.sync();
+    assert!(
+        app.hud.chrome_state.properties_details.is_empty(),
+        "stale details dropped"
+    );
+    press(&mut app, &mut mono);
+    assert_eq!(
+        get(&app.hud.chrome_state.properties_details, "Length"),
+        "10 millimeters"
+    );
+    // No print: a print width below 0 (openNURBS PlotWeight) reads Yes.
+    {
+        let a = app.history.authority.as_mut().unwrap();
+        let mut o = a.doc.object(id).unwrap().clone();
+        o.attributes.print_width = -1.0;
+        let mut tx = a.doc.begin("no print fixture");
+        tx.replace_object(o).unwrap();
+        tx.commit();
+    }
+    app.sync();
+    assert_eq!(app.hud.chrome_state.selection[0].no_print, "Yes");
+    let _ = std::fs::remove_dir_all(&dir);
+}

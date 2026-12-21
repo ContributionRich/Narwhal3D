@@ -694,6 +694,7 @@ fn recovery_retains_exact_archives_masters_recipes_and_live_history() {
         narwhal_host_document::autosave::AutosaveSettings {
             minutes: 1.0,
             folder: folder.clone(),
+            keep: narwhal_host_document::autosave::KEEP,
         },
         &doc,
     )

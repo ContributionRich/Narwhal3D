@@ -9,11 +9,66 @@
 //! [`Action::LibraryInsert`]; the host places the asset where the pointer is released
 //! (drag-to-place).
 //!
-//! OURS: the asset and category menus and packages are not in the native host yet; the
-//! category is chosen by clicking through All and each category.
+//! The category box drops down All and every category (the Python app's category
+//! menu). The header "+" and "..." and an asset's right-click open the Python app's
+//! Library menus (ui_core `library_panel::build_menu` rows); their forms (capture,
+//! import, create/rename/delete category, rename/move/remove asset) replace the tile
+//! grid like the Python panel's form mode.
 
+use crate::text_box::{TextBox, TextKey};
 use crate::{rgba, Action, Chrome, ChromeState, Measure, Rect, Target};
 use narwhal_ui_core::draw_list::{DrawList, DrawListError};
+pub use narwhal_ui_core::library_panel::FormMode;
+
+/// Which Library menu is open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LibMenu {
+    /// Header "+": Add to Library.
+    Add,
+    /// Header "...": Library (packages and categories).
+    Manage,
+    /// An asset's right-click menu.
+    Asset(String),
+}
+
+/// What a menu row does (ui_core `build_menu` ops).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MenuOp {
+    OpenForm(FormMode),
+    ChooseAssetFile,
+    /// OURS (native addition kept from the first native panel): add the saved file.
+    AddCurrentFile,
+    PackageImport { replace: bool },
+    PackageExport { current: bool },
+    Insert(String),
+    RefreshPreview(String),
+}
+
+/// A form control press.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FormControl {
+    Name,
+    Category,
+    NewCategory,
+    Submit,
+    Cancel,
+}
+
+/// An open Library form (Python `_form`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LibraryForm {
+    pub mode: FormMode,
+    pub name: TextBox,
+    /// The chosen category id.
+    pub category: String,
+    pub asset_id: Option<String>,
+    pub asset_name: Option<String>,
+    /// Import: the chosen asset file.
+    pub source: Option<String>,
+    pub focused: bool,
+    /// New category opened from a capture/import form returns to it.
+    pub return_to: Option<Box<LibraryForm>>,
+}
 
 /// One asset as the library engine lists it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -42,6 +97,12 @@ pub struct LibraryPanel {
     pub search_focused: bool,
     /// The last result line.
     pub status: String,
+    /// The search box's caret/selection (its text is `query`).
+    pub search: TextBox,
+    /// The open Library menu (drawn as the dock dropdown).
+    pub menu: Option<LibMenu>,
+    /// The open form (replaces the tile grid).
+    pub form: Option<LibraryForm>,
 }
 
 impl LibraryPanel {
@@ -69,18 +130,123 @@ impl LibraryPanel {
         if !self.search_focused {
             return None;
         }
-        Some(match key {
+        let k = match key {
             K::Escape | K::Enter => {
                 self.search_focused = false;
-                false
+                return Some(false);
             }
-            K::Backspace => self.query.pop().is_some(),
-            K::Char(c) => {
-                self.query.push(*c);
-                true
-            }
-            _ => false,
+            K::Backspace => TextKey::Backspace,
+            K::Delete => TextKey::Delete,
+            K::Left => TextKey::Left { shift: false },
+            K::Right => TextKey::Right { shift: false },
+            K::Home => TextKey::Home { shift: false },
+            K::End => TextKey::End { shift: false },
+            K::Char(c) => TextKey::Char(*c),
+            _ => return Some(false),
+        };
+        self.search_text_key(k).map(|(changed, _)| changed)
+    }
+
+    /// An editing key for the focused search box or form name: Some((query changed,
+    /// clipboard text)), None when neither has the focus.
+    pub fn search_text_key(&mut self, key: TextKey) -> Option<(bool, Option<String>)> {
+        use crate::text_box::TextOutcome as O;
+        if let Some(f) = self.form.as_mut().filter(|f| f.focused) {
+            return Some(match f.name.key(key) {
+                O::Copy(s) => (false, Some(s)),
+                _ => (false, None),
+            });
+        }
+        if !self.search_focused {
+            return None;
+        }
+        if self.search.text() != self.query {
+            self.search.set(&self.query);
+        }
+        let before = self.query.clone();
+        let out = self.search.key(key);
+        self.query = self.search.text();
+        let changed = self.query != before;
+        Some(match out {
+            O::Copy(s) => (changed, Some(s)),
+            _ => (changed, None),
         })
+    }
+
+    /// The rows of `menu` (labels and ops), in the Python app's order.
+    pub fn menu_rows(&self, menu: &LibMenu) -> Vec<(String, MenuOp)> {
+        let mut rows = Vec::new();
+        match menu {
+            LibMenu::Add => {
+                rows.push(("Add selected object…".into(), MenuOp::OpenForm(FormMode::Capture)));
+                rows.push(("Import asset file…".into(), MenuOp::ChooseAssetFile));
+                rows.push(("Add current file".into(), MenuOp::AddCurrentFile));
+            }
+            LibMenu::Manage => {
+                rows.push(("Import library — merge…".into(), MenuOp::PackageImport { replace: false }));
+                rows.push(("Import library — replace…".into(), MenuOp::PackageImport { replace: true }));
+                rows.push(("Export all categories…".into(), MenuOp::PackageExport { current: false }));
+                rows.push(("Export current category…".into(), MenuOp::PackageExport { current: true }));
+                rows.push(("New category…".into(), MenuOp::OpenForm(FormMode::CreateCategory)));
+                if self.category_id().is_some_and(|c| !c.is_empty() && c != "uncategorized") {
+                    rows.push(("Rename category…".into(), MenuOp::OpenForm(FormMode::RenameCategory)));
+                    rows.push(("Delete category…".into(), MenuOp::OpenForm(FormMode::DeleteCategory)));
+                }
+            }
+            LibMenu::Asset(id) => {
+                rows.push(("Insert into model".into(), MenuOp::Insert(id.clone())));
+                rows.push(("Rename asset…".into(), MenuOp::OpenForm(FormMode::RenameAsset)));
+                rows.push(("Move to category…".into(), MenuOp::OpenForm(FormMode::MoveAsset)));
+                rows.push(("Refresh preview".into(), MenuOp::RefreshPreview(id.clone())));
+                rows.push(("Remove from Library…".into(), MenuOp::OpenForm(FormMode::RemoveAsset)));
+            }
+        }
+        rows
+    }
+
+    /// Opens a form (ui_core `open_form`): the initial name, the category (the asset's,
+    /// else the filter's, else Uncategorized); New category keeps the form it came from.
+    pub fn open_form(&mut self, mode: FormMode, asset: Option<&str>, source: Option<&str>) {
+        let asset = asset.and_then(|id| self.assets.iter().find(|a| a.id == id)).cloned();
+        let mut name = match (&asset, mode) {
+            (Some(a), _) => a.name.clone(),
+            (None, FormMode::RenameCategory) => self
+                .category
+                .and_then(|k| self.categories.get(k))
+                .map(|(_, n)| n.clone())
+                .unwrap_or_default(),
+            _ => String::new(),
+        };
+        if let Some(src) = source.filter(|s| !s.is_empty()) {
+            name = narwhal_ui_core::library_panel::path_stem(src);
+        }
+        let return_to = if mode == FormMode::CreateCategory {
+            self.form.take().map(Box::new)
+        } else {
+            None
+        };
+        let category = asset
+            .as_ref()
+            .map(|a| a.category_id.clone())
+            .or_else(|| self.category_id().map(str::to_owned))
+            .unwrap_or_else(|| "uncategorized".into());
+        self.menu = None;
+        self.search_focused = false;
+        self.form = Some(LibraryForm {
+            mode,
+            name: TextBox::new(&name, false, Some(256)),
+            category,
+            asset_id: asset.as_ref().map(|a| a.id.clone()),
+            asset_name: asset.map(|a| a.name),
+            source: source.map(str::to_owned),
+            focused: mode.auto_focus(),
+            return_to,
+        });
+    }
+
+    /// Closes the form (back to the one New category came from, if any).
+    pub fn close_form(&mut self) {
+        self.form = self.form.take().and_then(|f| f.return_to.map(|b| *b));
     }
 
     /// All -> first category -> ... -> last -> All.
@@ -144,36 +310,42 @@ impl Chrome {
             .category
             .and_then(|k| p.categories.get(k))
             .map_or("All", |(_, n)| n.as_str());
-        boxed(
-            l,
-            [x0, y - row, x1, y],
-            &format!("Category: {cat}"),
-            Target::LibraryCategory,
-            false,
-        )?;
+        // Header: category filter, then "+" (Add to Library) and "..." (Library menu).
+        let btn = row;
+        let cat_box = [x0, y - row, (x1 - 2.0 * (btn + gap)).max(x0), y];
+        boxed(l, cat_box, &format!("Category: {cat}"), Target::LibraryCategory, false)?;
+        let add_box = [cat_box[2] + gap, y - row, cat_box[2] + gap + btn, y];
+        let manage_box = [add_box[2] + gap, y - row, x1, y];
+        boxed(l, add_box, "+", Target::LibraryAdd, true)?;
+        boxed(l, manage_box, "\u{2026}", Target::LibraryManage, false)?;
+        self.dropdown_anchor.set(Some(match p.menu {
+            Some(LibMenu::Add) => [x0, y - row, x1, add_box[1]],
+            Some(LibMenu::Manage) => [x0, y - row, x1, manage_box[1]],
+            _ => cat_box,
+        }));
         y -= row + gap;
-        boxed(
+        if let Some(f) = &p.form {
+            return self.draw_library_form(l, [x0, body[1], x1, y], f, state, measure, hits);
+        }
+        let sb = [x0, y - row, x1, y];
+        boxed(l, sb, "", Target::LibrarySearch, p.search_focused)?;
+        let mut search = p.search.clone();
+        if search.text() != p.query {
+            search.set(&p.query);
+        }
+        l.clip_push(sb[0] as i32, sb[1] as i32, (sb[2] - sb[0]) as i32, (sb[3] - sb[1]) as i32)?;
+        crate::text_box::draw(
             l,
-            [x0, y - row, x1, y],
-            "Add current file",
-            Target::LibraryAdd,
-            true,
-        )?;
-        y -= row + gap;
-        let search = if p.query.is_empty() && !p.search_focused {
-            "Search".to_string()
-        } else if p.search_focused {
-            format!("Search: {}|", p.query)
-        } else {
-            format!("Search: {}", p.query)
-        };
-        boxed(
-            l,
-            [x0, y - row, x1, y],
             &search,
-            Target::LibrarySearch,
+            sb[0] + 8.0 * s,
+            mid(sb),
+            font,
             p.search_focused,
+            "Search your library\u{2026}",
+            t,
+            measure,
         )?;
+        l.clip_pop()?;
         y -= row + gap;
         if !p.status.is_empty() {
             l.clip_push(
@@ -206,8 +378,14 @@ impl Chrome {
             return Ok(());
         }
         let cell = (x1 - x0 - gap) / 2.0;
+        // Tile rows that fit; the rest scroll by whole rows (wheel over the panel).
+        let pitch = TILE_H * s + gap;
+        let rows_fit = (((y - body[1]) + gap) / pitch).max(0.0) as usize;
+        let max = shown.len().div_ceil(2).saturating_sub(rows_fit);
+        self.library_max.set(max);
+        let skip = state.library_scroll.min(max) * 2;
         let mut tiles = Vec::new();
-        for (k, a) in shown.iter().enumerate() {
+        for (k, a) in shown.iter().skip(skip).enumerate() {
             let (r, c) = (k / 2, k % 2);
             let top = y - r as f64 * (TILE_H * s + gap);
             if top - TILE_H * s < body[1] {
@@ -241,6 +419,9 @@ impl Chrome {
             } else {
                 l.rect(pic, rgba(t, "LIST_BG"))?;
             }
+            if p.menu == Some(LibMenu::Asset(a.id.clone())) {
+                self.dropdown_anchor.set(Some([b[0], b[1], x1, b[1]]));
+            }
             tiles.push((b, Target::LibraryAsset(a.id.clone())));
         }
         // The whole tile (thumbnail too) presses the asset.
@@ -250,13 +431,181 @@ impl Chrome {
 
     pub(crate) fn library_click(target: Target) -> Vec<Action> {
         match target {
-            Target::LibraryCategory => vec![Action::LibraryNextCategory, Action::Redraw],
+            Target::LibraryCategory => vec![Action::ToggleDropdown, Action::Redraw],
             Target::LibrarySearch => vec![Action::LibrarySearchFocus(true), Action::Redraw],
-            Target::LibraryAdd => vec![Action::LibraryAddCurrent, Action::Redraw],
+            Target::LibraryAdd => vec![Action::LibraryMenu(LibMenu::Add), Action::Redraw],
+            Target::LibraryManage => vec![Action::LibraryMenu(LibMenu::Manage), Action::Redraw],
+            Target::LibraryFormName => vec![Action::LibraryForm(FormControl::Name), Action::Redraw],
+            Target::LibraryFormCategory => {
+                vec![Action::LibraryForm(FormControl::Category), Action::Redraw]
+            }
+            Target::LibraryFormNewCategory => {
+                vec![Action::LibraryForm(FormControl::NewCategory), Action::Redraw]
+            }
+            Target::LibraryFormSubmit => vec![Action::LibraryForm(FormControl::Submit), Action::Redraw],
+            Target::LibraryFormCancel => vec![Action::LibraryForm(FormControl::Cancel), Action::Redraw],
             Target::LibraryAsset(id) => vec![Action::LibraryInsert(id), Action::Redraw],
             _ => vec![Action::Consumed],
         }
     }
+    /// The open form in `area` (Python `_draw_panel` form mode, ui_core `plan_draw`).
+    #[allow(clippy::too_many_arguments)]
+    fn draw_library_form(
+        &self,
+        l: &mut DrawList,
+        area: Rect,
+        f: &LibraryForm,
+        state: &ChromeState,
+        measure: &mut Measure,
+        hits: &mut Vec<(Rect, Target)>,
+    ) -> Result<(), DrawListError> {
+        let (t, s) = (state.theme, state.scale);
+        let p = &state.library;
+        let font = 12.0 * s;
+        let (row, gap) = (ROW * s, GAP * s);
+        let [x0, _, x1, mut y] = area;
+        let mid = |b: Rect| (b[1] + b[3]) / 2.0 - font * 0.35;
+        let line = |l: &mut DrawList, y: &mut f64, text: &str, ink: bool, px: f64, measure: &mut Measure| {
+            for chunk in wrap(text, x1 - x0, px, measure) {
+                *y -= px * 1.5;
+                l.text(x0, *y, px, 0, rgba(t, if ink { "TEXT" } else { "TEXT_MUTED" }), chunk.as_bytes())?;
+            }
+            Ok::<(), DrawListError>(())
+        };
+        line(l, &mut y, f.mode.title(), true, 13.0 * s, measure)?;
+        y -= gap;
+        let cat_name = |id: &str| {
+            p.categories
+                .iter()
+                .find(|(c, _)| c == id)
+                .map_or("Uncategorized".to_string(), |(_, n)| n.clone())
+        };
+        match f.mode {
+            FormMode::RemoveAsset | FormMode::DeleteCategory => {
+                let asset = f.asset_id.is_some();
+                let target = f.asset_name.clone().unwrap_or_else(|| cat_name(&f.category));
+                let heading = if asset {
+                    format!("Remove \u{201c}{target}\u{201d} from your library?")
+                } else {
+                    format!("Delete \u{201c}{target}\u{201d}?")
+                };
+                line(l, &mut y, &heading, true, 11.0 * s, measure)?;
+                line(l, &mut y,
+                    if asset {
+                        "Existing model copies stay unchanged. This removes the library entry, not its stored geometry files."
+                    } else {
+                        "Its assets will be kept and moved to Uncategorized."
+                    },
+                    false,
+                    10.0 * s, measure)?;
+            }
+            FormMode::MoveAsset => {
+                let n = f.asset_name.clone().unwrap_or_default();
+                line(l, &mut y, &format!("Move \u{201c}{n}\u{201d} to another category."), true, 11.0 * s, measure)?;
+            }
+            _ => {}
+        }
+        let mut field = |l: &mut DrawList, y: &mut f64, label: &str, b_target: Target, accent: bool| {
+            *y -= 16.0 * s;
+            l.text(x0, *y + 3.0 * s, 10.0 * s, 0, rgba(t, "TEXT_MUTED"), label.as_bytes())?;
+            let b = [x0, *y - row, x1, *y];
+            l.rect(b, rgba(t, if accent { "ACCENT" } else { "BORDER" }))?;
+            l.rect([b[0] + 1.0, b[1] + 1.0, b[2] - 1.0, b[3] - 1.0], rgba(t, "LIST_BG"))?;
+            hits.push((b, b_target));
+            *y -= row + gap;
+            Ok::<Rect, DrawListError>(b)
+        };
+        if f.mode.shows_name_field() {
+            let label = if matches!(f.mode, FormMode::CreateCategory | FormMode::RenameCategory) {
+                "Category name"
+            } else {
+                "Asset name"
+            };
+            let b = field(l, &mut y, label, Target::LibraryFormName, f.focused)?;
+            self.library_name_box.set(Some(b));
+            l.clip_push(b[0] as i32, b[1] as i32, (b[2] - b[0]) as i32, (b[3] - b[1]) as i32)?;
+            crate::text_box::draw(l, &f.name, b[0] + 8.0 * s, mid(b), font, f.focused, "Enter a name\u{2026}", t, measure)?;
+            l.clip_pop()?;
+        }
+        if f.mode.shows_category_field() {
+            let label = if f.mode == FormMode::MoveAsset {
+                "Destination category"
+            } else {
+                "Save in category"
+            };
+            let b = field(l, &mut y, label, Target::LibraryFormCategory, false)?;
+            let b = if f.mode.shows_category_add() {
+                // "+" beside the category box: New category, then back to this form.
+                let plus = [b[2] - row, b[1], b[2], b[3]];
+                hits.retain(|(r, _)| *r != b);
+                let cb = [b[0], b[1], plus[0] - gap, b[3]];
+                l.rect([cb[2], b[1], plus[0], b[3]], rgba(t, "PANEL_BG"))?;
+                l.rect(plus, rgba(t, "ACCENT"))?;
+                l.rect([plus[0] + 1.0, plus[1] + 1.0, plus[2] - 1.0, plus[3] - 1.0], rgba(t, "LIST_BG"))?;
+                l.text(plus[0] + 8.0 * s, mid(plus), font, 0, rgba(t, "TEXT"), b"+")?;
+                hits.push((cb, Target::LibraryFormCategory));
+                hits.push((plus, Target::LibraryFormNewCategory));
+                cb
+            } else {
+                b
+            };
+            l.text(
+                b[0] + 8.0 * s,
+                mid(b),
+                font,
+                0,
+                rgba(t, "TEXT"),
+                cat_name(&f.category).as_bytes(),
+            )?;
+            if p.menu.is_none() {
+                self.dropdown_anchor.set(Some(b));
+            }
+        }
+        if f.mode.shows_category_add() {
+            line(l, &mut y,
+                "Save independent, reusable CAD geometry without changing your current model.",
+                false,
+                10.0 * s, measure)?;
+        }
+        y -= gap;
+        let half = (x1 - x0 - gap) / 2.0;
+        let cancel = [x0, y - row, x0 + half, y];
+        let submit = [x1 - half, y - row, x1, y];
+        for (b, label, target, accent) in [
+            (cancel, "Cancel", Target::LibraryFormCancel, false),
+            (submit, f.mode.submit_label(), Target::LibraryFormSubmit, true),
+        ] {
+            let hover = self.hover.as_ref() == Some(&target);
+            let edge = if accent && f.mode.is_danger() { "DANGER" } else if accent { "ACCENT" } else { "BORDER" };
+            l.rect(b, rgba(t, edge))?;
+            l.rect(
+                [b[0] + 1.0, b[1] + 1.0, b[2] - 1.0, b[3] - 1.0],
+                rgba(t, if hover { "TOOL_HOVER" } else { "LIST_BG" }),
+            )?;
+            let w = measure(label, font);
+            l.text((b[0] + b[2] - w) / 2.0, mid(b), font, 0, rgba(t, "TEXT"), label.as_bytes())?;
+            hits.push((b, target));
+        }
+        Ok(())
+    }
+}
+
+/// `text` broken into lines that fit `width`.
+fn wrap(text: &str, width: f64, px: f64, measure: &mut Measure) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for w in text.split_whitespace() {
+        let next = if cur.is_empty() { w.to_string() } else { format!("{cur} {w}") };
+        if !cur.is_empty() && measure(&next, px) > width {
+            out.push(std::mem::replace(&mut cur, w.to_string()));
+        } else {
+            cur = next;
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
 }
 
 /// `text` shortened with an ellipsis to fit `width`.

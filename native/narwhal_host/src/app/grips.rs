@@ -443,8 +443,15 @@ mod tests {
         a.cursor(mx, my);
         let ghost = a.grip_ghost_wires();
         assert_eq!(ghost.len(), 6, "3 + 3 isocurves");
-        let reach = ghost.iter().flatten().map(|p| p[0]).fold(f64::MIN, f64::max);
-        assert!((reach - 7.0).abs() < 1e-6, "the ghost reaches the grip: {reach}");
+        let reach = ghost
+            .iter()
+            .flatten()
+            .map(|p| p[0])
+            .fold(f64::MIN, f64::max);
+        assert!(
+            (reach - 7.0).abs() < 1e-6,
+            "the ghost reaches the grip: {reach}"
+        );
         assert!(!a.hud.marks.preview.is_empty(), "the ghost is drawn");
         esc_and_check(&mut a);
     }

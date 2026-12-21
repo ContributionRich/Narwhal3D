@@ -146,7 +146,10 @@ fn curve_frame(c: &NurbsCurve) -> Result<(P3, [P3; 3]), String> {
         .map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
         .collect();
     let chord = sub(cvs[cvs.len() - 1], cvs[0]);
-    let span = cvs.iter().map(|p| norm(sub(*p, cvs[0]))).fold(0.0, f64::max);
+    let span = cvs
+        .iter()
+        .map(|p| norm(sub(*p, cvs[0])))
+        .fold(0.0, f64::max);
     let linear = norm(chord) > 0.0
         && cvs
             .iter()
@@ -204,7 +207,10 @@ mod tests {
 
     #[test]
     fn meshes_and_points_refuse_by_name() {
-        assert_eq!(object_frame(&Geometry::Point([0.0; 3])).unwrap_err(), "Point");
+        assert_eq!(
+            object_frame(&Geometry::Point([0.0; 3])).unwrap_err(),
+            "Point"
+        );
         let m = Geometry::Mesh {
             vertices: vec![],
             triangles: vec![],

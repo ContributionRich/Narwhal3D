@@ -256,13 +256,14 @@ fn golden_boxes() {
         f.rect_of(&Target::DockTab(DockTab::Properties)),
         Some([1320.0, 595.0, 1392.0, 658.0])
     );
-    // Layers: below the 34 px title, a 24 px header, 26 px rows; columns from ui_core.
+    // Layers: below the 34 px title, the search field (26 px + 6 px pads, as the
+    // Python app), a 24 px header, 26 px rows; columns from ui_core.
     let name = f.rect_of(&Target::LayerCell { id: 3, column: 0 }).unwrap();
-    assert_eq!(name, [1392.0, 637.0, 1500.0, 663.0]);
+    assert_eq!(name, [1392.0, 599.0, 1500.0, 625.0]);
     let eye = f.rect_of(&Target::LayerCell { id: 7, column: 3 }).unwrap();
-    assert_eq!(eye, [1540.0, 611.0, 1560.0, 637.0]);
+    assert_eq!(eye, [1540.0, 573.0, 1560.0, 599.0]);
     let menu = f.rect_of(&Target::LayerCell { id: 9, column: 5 }).unwrap();
-    assert_eq!(menu, [1580.0, 585.0, 1600.0, 611.0]);
+    assert_eq!(menu, [1580.0, 547.0, 1600.0, 573.0]);
 }
 
 #[test]
@@ -305,7 +306,7 @@ fn clicks_become_actions() {
     let cell = |id, column| r(Target::LayerCell { id, column });
     assert_eq!(
         click(&mut c, cell(7, 0), PointerButton::Left),
-        [Action::SetCurrentLayer(7)]
+        [Action::LayerNamePress(7)]
     );
     assert_eq!(
         click(&mut c, cell(7, 1), PointerButton::Left),
@@ -573,11 +574,23 @@ fn ai_panel_converses_and_asks_before_changes() {
     s.ai.providers = vec![("a".into(), "Alpha".into()), ("b".into(), "Beta".into())];
     assert!(s.ai.apply(&Action::AiToggleSettings));
     let t = texts(&lay(&mut c, &s));
-    for want in ["Provider: Alpha", "Model: ", "API key: variable not set"] {
+    for want in [
+        "Provider: Alpha",
+        "Model: ",
+        "API key: variable not set",
+        "Refresh models",
+        "No models discovered \u{2014} enter an ID below",
+        "[ ] Allow unencrypted remote HTTP",
+        "Build: off",
+    ] {
         assert!(t.contains(&want.to_string()), "{want} in {t:?}");
     }
     let f = c.frame().clone();
     for (target, want) in [
+        (Target::AiRefresh, Action::AiRefreshModels),
+        (Target::AiInsecure, Action::AiToggleInsecure),
+        (Target::AiBuild, Action::AiToggleBuild),
+        (Target::AiModels, Action::ToggleDropdown),
         (Target::AiProvider, Action::AiNextProvider),
         (Target::AiConsent, Action::AiToggleConsent),
         (Target::AiSave, Action::AiSaveSettings),
@@ -760,7 +773,7 @@ fn report_panel_controls_and_typing() {
     let f = c.frame().clone();
     let r = |t: Target| f.rect_of(&t).expect("drawn");
     for (target, want) in [
-        (Target::ReportCategory, Action::ReportNextCategory),
+        (Target::ReportCategory, Action::ToggleDropdown),
         (Target::ReportText, Action::ReportFocus(true)),
         (Target::ReportCheck(3), Action::ReportToggle(3)),
         (Target::ReportSubmit, Action::ReportSubmit),
@@ -807,10 +820,8 @@ fn report_panel_controls_and_typing() {
     s.report.insert("12");
     assert_eq!(s.report.text, "abc12de");
     let t = texts(&lay(&mut c, &s));
-    assert!(
-        t.contains(&"abc12|de".to_string()),
-        "caret drawn where it is: {t:?}"
-    );
+    // The caret is a drawn bar (P-F5): the text itself is unchanged.
+    assert!(t.contains(&"abc12de".to_string()), "{t:?}");
     // A caret above the rows that fit scrolls its line into view.
     s.report.text = (0..60)
         .map(|k| format!("row{k}"))
@@ -818,7 +829,7 @@ fn report_panel_controls_and_typing() {
         .join("\n");
     s.report.caret = 0;
     let t = texts(&lay(&mut c, &s));
-    assert!(t.contains(&"|row0".to_string()), "{t:?}");
+    assert!(t.contains(&"row0".to_string()), "caret row scrolled into view: {t:?}");
     s.report.text = "a\nc".into();
     s.report.caret = 3;
     s.report.category = 3;
@@ -827,10 +838,7 @@ fn report_panel_controls_and_typing() {
         t.contains(&"Category: Missing feature".to_string()),
         "{t:?}"
     );
-    assert!(
-        t.contains(&"c|".to_string()),
-        "the caret on the last line: {t:?}"
-    );
+    assert!(t.contains(&"c".to_string()), "the last line drawn: {t:?}");
     assert!(s.report.key(&DialogKey::Escape));
     assert!(!s.report.focused);
     s.report.text = "x".repeat(narwhal_host_chrome::panels::report::MAX_CHARS);
@@ -885,8 +893,9 @@ fn library_panel_lists_and_acts() {
     let t = texts(&ops);
     for want in [
         "Category: All",
-        "Add current file",
-        "Search",
+        "+",
+        "\u{2026}",
+        "Search your library\u{2026}",
         "Bolt",
         "Plate",
     ] {
@@ -902,13 +911,31 @@ fn library_panel_lists_and_acts() {
         ),
         [Action::LibraryInsert("a1".into()), Action::Redraw]
     );
+    use narwhal_host_chrome::panels::library::LibMenu;
     assert_eq!(
         click(&mut c, r(Target::LibraryAdd), PointerButton::Left),
-        [Action::LibraryAddCurrent, Action::Redraw]
+        [Action::LibraryMenu(LibMenu::Add), Action::Redraw]
     );
     assert_eq!(
+        click(&mut c, r(Target::LibraryManage), PointerButton::Left),
+        [Action::LibraryMenu(LibMenu::Manage), Action::Redraw]
+    );
+    assert_eq!(
+        click(&mut c, r(Target::LibraryAsset("a1".into())), PointerButton::Right),
+        [Action::LibraryMenu(LibMenu::Asset("a1".into())), Action::Redraw]
+    );
+    // The open menu draws as the dock dropdown with the Python app's rows.
+    s.library.menu = Some(LibMenu::Asset("a1".into()));
+    s.dropdown_open = true;
+    let t = texts(&lay(&mut c, &s));
+    for want in ["Insert into model", "Rename asset\u{2026}", "Move to category\u{2026}", "Refresh preview", "Remove from Library\u{2026}"] {
+        assert!(t.contains(&want.to_string()), "{want} in {t:?}");
+    }
+    s.library.menu = None;
+    s.dropdown_open = false;
+    assert_eq!(
         click(&mut c, r(Target::LibraryCategory), PointerButton::Left),
-        [Action::LibraryNextCategory, Action::Redraw]
+        [Action::ToggleDropdown, Action::Redraw]
     );
     s.library.next_category();
     s.library.next_category();
@@ -936,7 +963,7 @@ fn library_panel_lists_and_acts() {
     assert_eq!(s.library.search_key(&DialogKey::Char('b')), Some(true));
     assert_eq!(s.library.search_key(&DialogKey::Left), Some(false));
     let t = texts(&lay(&mut c, &s));
-    assert!(t.contains(&"Search: b|".to_string()), "{t:?}");
+    assert!(t.contains(&"b".to_string()), "{t:?}");
     assert_eq!(s.library.search_key(&DialogKey::Enter), Some(false));
     assert!(!s.library.search_focused);
 }
@@ -966,4 +993,88 @@ fn layer_tree_depth_indents_painted_name_without_changing_action_id() {
         .unwrap();
     let actions = click(&mut c, r, PointerButton::Left);
     assert!(actions.contains(&Action::SetCurrentLayer(7)));
+}
+
+/// P-C2 / P-E6: a long Layers list and a large Library catalog scroll with the
+/// wheel over the panel, so the last row / tile becomes reachable and clickable;
+/// the wheel over chrome is taken (no viewport zoom), over the viewport it is not.
+#[test]
+fn layers_and_library_scroll_with_the_wheel() {
+    let mut c = Chrome::new(&registry()).unwrap();
+    let mut s = state();
+    s.layers = (0..100)
+        .map(|i| LayerRow {
+            depth: 0,
+            id: 1000 + i,
+            name: format!("Layer {i:03}"),
+            color: [0, 0, 0],
+            visible: true,
+            locked: false,
+        })
+        .collect();
+    lay(&mut c, &s);
+    let last = Target::LayerCell { id: 1099, column: 0 };
+    assert!(c.frame().rect_of(&last).is_none(), "100 layers do not all fit");
+    let first = c
+        .frame()
+        .rect_of(&Target::LayerCell { id: 1000, column: 0 })
+        .unwrap();
+    let (x, y) = centre(first);
+    // Over the viewport the wheel is not the chrome's.
+    let v = c.frame().regions.viewport;
+    let (vx, vy) = centre(v);
+    assert!(!c.wheel(vx, vy, -1.0, &mut s));
+    assert_eq!(s.layers_scroll, 0);
+    for _ in 0..60 {
+        assert!(c.wheel(x, y, -1.0, &mut s), "the panel takes the wheel");
+        lay(&mut c, &s);
+    }
+    let r = c.frame().rect_of(&last).expect("the last layer is reachable");
+    assert!(c.frame().rect_of(&Target::LayerCell { id: 1000, column: 0 }).is_none());
+    let acts = click(&mut c, r, PointerButton::Left);
+    assert!(
+        format!("{acts:?}").contains("1099"),
+        "the scrolled row maps to its own layer id: {acts:?}"
+    );
+    // Clamped: further turns do not scroll past the end; up returns to the top.
+    let at_end = s.layers_scroll;
+    c.wheel(x, y, -5.0, &mut s);
+    assert_eq!(s.layers_scroll, at_end);
+    for _ in 0..60 {
+        c.wheel(x, y, 1.0, &mut s);
+        lay(&mut c, &s);
+    }
+    assert_eq!(s.layers_scroll, 0);
+    assert!(c.frame().rect_of(&Target::LayerCell { id: 1000, column: 0 }).is_some());
+
+    // Library: 40 assets, the last one only reachable by scrolling.
+    s.dock_tab = DockTab::Library;
+    s.library = LibraryPanel {
+        categories: vec![("c1".into(), "Fixtures".into())],
+        assets: (0..40)
+            .map(|i| LibraryAsset {
+                id: format!("a{i}"),
+                name: format!("Part {i}"),
+                category_id: "c1".into(),
+                source_file: String::new(),
+                thumbnail: String::new(),
+                image: None,
+            })
+            .collect(),
+        ..Default::default()
+    };
+    lay(&mut c, &s);
+    let last = Target::LibraryAsset("a39".into());
+    assert!(c.frame().rect_of(&last).is_none());
+    let tile = c.frame().rect_of(&Target::LibraryAsset("a0".into())).unwrap();
+    let (x, y) = centre(tile);
+    for _ in 0..30 {
+        assert!(c.wheel(x, y, -1.0, &mut s));
+        lay(&mut c, &s);
+    }
+    let r = c.frame().rect_of(&last).expect("the last asset is reachable");
+    assert_eq!(
+        click(&mut c, r, PointerButton::Left),
+        vec![Action::LibraryInsert("a39".into()), Action::Redraw]
+    );
 }

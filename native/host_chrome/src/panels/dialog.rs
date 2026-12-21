@@ -71,6 +71,10 @@ pub enum Outcome {
     Rebuild(narwhal_ui_core::rebuild_popup::Draft),
     /// The Print dialog's Print: the settings to print with.
     Print(super::print_dialog::PrintSettings),
+    /// The colour dialog's OK: the colour to apply.
+    Color([u8; 3]),
+    /// The Options window's OK: AutoSave minutes (0 = off) and recovery copies kept.
+    Options { minutes: i64, keep: i64 },
     /// The Units, Rebuild or Print dialog was cancelled.
     Cancelled,
 }
@@ -129,6 +133,8 @@ pub enum Dialog {
     Units(Units),
     Rebuild(Box<super::rebuild_dialog::Rebuild>),
     Print(Box<super::print_dialog::Print>),
+    Color(super::color_dialog::ColorDialog),
+    Options(super::options_dialog::OptionsDialog),
 }
 
 const UNITS_W: f64 = 360.0; // OURS
@@ -138,6 +144,24 @@ const UNITS_GAP: f64 = 6.0; // OURS
 const UNITS_FONT: f64 = 12.0; // OURS
 
 impl Dialog {
+    /// Rebuild only (P-H7): Ctrl+A/C/X/V and Shift-selection keys for its fields.
+    /// Some(text): put it on the clipboard. Other dialogs ignore these.
+    pub fn edit_key(&mut self, kind: &str, text: &str, shift: bool) -> Option<String> {
+        match self {
+            Dialog::Rebuild(r) => r.edit(kind, text, shift),
+            _ => None,
+        }
+    }
+
+    /// A question with its own button labels (Cancel, No, Yes order).
+    pub fn question_labelled(heading: &str, body: &str, labels: [&str; 3]) -> Self {
+        let mut d = Self::question(heading, body);
+        if let Dialog::Question(q) = &mut d {
+            q.spec.labels = labels.map(str::to_owned);
+        }
+        d
+    }
+
     /// A question with Cancel / No / Yes (Yes is the primary, rightmost button).
     pub fn question(heading: &str, body: &str) -> Self {
         Dialog::Question(Question {
@@ -180,6 +204,8 @@ impl Dialog {
             Dialog::Units(_) => "Units and tolerances",
             Dialog::Rebuild(_) => "Rebuild",
             Dialog::Print(_) => "Print",
+            Dialog::Color(_) => "Layer Color",
+            Dialog::Options(_) => "Options",
         }
     }
 
@@ -216,6 +242,8 @@ impl Dialog {
             Dialog::Units(u) => u.paint(l, w, h, theme, scale, measure),
             Dialog::Rebuild(r) => r.paint(l, w, h, theme, scale),
             Dialog::Print(p) => p.paint(l, w, h, theme, scale),
+            Dialog::Color(c) => c.paint(l, w, h, theme, scale, measure),
+            Dialog::Options(o) => o.paint(l, w, h, theme, scale, measure),
         }
     }
 
@@ -226,6 +254,8 @@ impl Dialog {
             Dialog::Units(u) => u.event(input, height),
             Dialog::Rebuild(r) => r.event(input, height),
             Dialog::Print(p) => p.event(input, height),
+            Dialog::Color(c) => c.event(input, height),
+            Dialog::Options(o) => o.event(input, height),
         }
     }
 }
@@ -495,7 +525,7 @@ impl Units {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn button(
+pub(crate) fn button(
     l: &mut DrawList,
     t: ThemeId,
     b: Rect,

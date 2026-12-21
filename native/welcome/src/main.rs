@@ -169,6 +169,8 @@ enum UpdateEvent {
 
 struct LaunchConfig {
     runtime: PathBuf,
+    /// `--native-host`: `runtime` is narwhal-host, not Blender + bootstrap (P-H9).
+    native: bool,
     bootstrap: PathBuf,
     forwarded: Vec<std::ffi::OsString>,
     request: PathBuf,
@@ -278,12 +280,14 @@ fn parse_args_from(
     let mut args = args.into_iter();
     let mut runtime = None;
     let mut bootstrap = None;
+    let mut native = false;
     let mut forwarded = Vec::new();
     while let Some(arg) = args.next() {
         // Document arguments keep their exact OS bytes; only our own flags must be text.
         match arg.to_str() {
             Some("--runtime") => runtime = args.next().map(PathBuf::from),
             Some("--bootstrap") => bootstrap = args.next().map(PathBuf::from),
+            Some("--native-host") => native = true,
             Some("--") => {
                 forwarded.extend(args);
                 break;
@@ -296,9 +300,15 @@ fn parse_args_from(
             }
         }
     }
+    let bootstrap = match (native, bootstrap) {
+        (true, None) => PathBuf::new(),
+        (true, Some(_)) => return Err("--native-host takes no --bootstrap".into()),
+        (false, b) => b.ok_or("--bootstrap is required")?,
+    };
     Ok(LaunchConfig {
         runtime: runtime.ok_or("--runtime is required")?,
-        bootstrap: bootstrap.ok_or("--bootstrap is required")?,
+        native,
+        bootstrap,
         forwarded,
         request: request_path(),
     })
@@ -1262,6 +1272,10 @@ fn supervise_child(
 /// preflight runs only when the launcher names its interpreter, and only after native
 /// admission passed, so a missing or stale core never reaches a Python process.
 fn preflight(config: &LaunchConfig) -> Result<(), String> {
+    if config.native {
+        // narwhal-host links its cores; there is no Python runtime to admit.
+        return Ok(());
+    }
     let root = narwhal_startup::application_root(&config.bootstrap)
         .ok_or("the bootstrap path has no application root")?;
     narwhal_startup::admission::admit_required(root).map_err(|error| {
@@ -1319,6 +1333,18 @@ fn runtime_command(config: &LaunchConfig) -> Command {
         )
     });
     let mut command = Command::new(&config.runtime);
+    if config.native {
+        // narwhal-host takes the resolved document positionally and consumes the same
+        // request file itself (narwhal_host::welcome).
+        command
+            .args(open)
+            .env("NARWHAL3D_WELCOME_REQUEST", &config.request)
+            .env(
+                narwhal_startup::request::ENV_UNITS,
+                narwhal_startup::request::units_value(),
+            );
+        return command;
+    }
     narwhal_startup::configure_runtime(
         &mut command,
         &config.bootstrap,
@@ -2460,6 +2486,7 @@ mod tests {
         let root = std::path::PathBuf::from(root);
         let config = super::LaunchConfig {
             runtime: root.join("runtime"),
+            native: false,
             bootstrap: root.join("launch/bootstrap.py"),
             forwarded: vec![],
             request: root.join("request"),
@@ -2527,6 +2554,7 @@ mod tests {
         fs::write(&document, b"x").unwrap();
         let config = super::LaunchConfig {
             runtime: root.join("runtime"),
+            native: false,
             bootstrap: root.join("launch/bootstrap.py"),
             forwarded: vec!["--flag".into(), document.clone().into_os_string()],
             request: root.join("welcome.request"),
@@ -2557,6 +2585,43 @@ mod tests {
                 config.bootstrap.as_os_str()
             ]
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn native_host_runtime_gets_the_request_channel_and_the_document_only() {
+        let root = temporary_dir("native-runtime-command");
+        let document = root.join("part.3dm");
+        fs::write(&document, b"x").unwrap();
+        let config = super::parse_args_from(
+            [
+                "--runtime".into(),
+                root.join("narwhal-host").into_os_string(),
+                "--native-host".into(),
+                "--".into(),
+                document.clone().into_os_string(),
+            ],
+        )
+        .unwrap();
+        assert!(config.native);
+        let command = super::runtime_command(&config);
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(args, [document.as_os_str()], "no Blender arguments");
+        let env = |name: &str| {
+            command
+                .get_envs()
+                .find(|(k, _)| *k == name)
+                .and_then(|(_, v)| v.map(|v| v.to_owned()))
+        };
+        assert!(env("NARWHAL3D_WELCOME_REQUEST").is_some());
+        assert!(env("NARWHAL3D_WELCOME_UNITS").is_some());
+        assert!(super::preflight(&config).is_ok(), "no Python admission");
+        assert!(super::parse_args_from(
+            ["--runtime", "/h", "--native-host", "--bootstrap", "/b.py"]
+                .into_iter()
+                .map(std::ffi::OsString::from)
+        )
+        .is_err());
         fs::remove_dir_all(root).unwrap();
     }
 

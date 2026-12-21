@@ -126,7 +126,9 @@ fn qualify(name: &str, run: &Run, input: &[&str]) {
     // comparison runs only in the pinned local GPU lane (`NARWHAL_SCREEN_GOLDEN=1`);
     // elsewhere the real executable still renders and the frame is checked above.
     if std::env::var_os("NARWHAL_SCREEN_GOLDEN").is_none() {
-        eprintln!("{name}: pixel comparison skipped (set NARWHAL_SCREEN_GOLDEN=1 in the local GPU lane)");
+        eprintln!(
+            "{name}: pixel comparison skipped (set NARWHAL_SCREEN_GOLDEN=1 in the local GPU lane)"
+        );
         return;
     }
     let reference = narwhal_document_core::png::decode(

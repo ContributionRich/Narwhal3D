@@ -8,15 +8,19 @@
 //! * screenshot: a capture of the active view (`shots/NNNN.png`, written by the next
 //!   frame -- OURS: the Blender host shoots the whole window);
 //! * session log: the command line's last lines;
-//! * current file: a COPY of the document (`files/NNNN.narwhal`, OURS: .narwhal so exact
-//!   masters travel with it); the document keeps its path and its unsaved state;
-//! * AI diagnostics and usage monitoring: not implemented in the native host yet (the
-//!   panel shows them disabled).
+//! * current file: a COPY of the document as `files/NNNN.3dm` (ui_core `file_rel`, the
+//!   Python `_bug_save_document`), written atomically; the document keeps its path and
+//!   its unsaved state;
+//! * AI diagnostics: the conversation's bounded native workflow trace (`diagnostics`
+//!   op), or `{"status":"no_ai_session"}`;
+//! * usage monitoring: not implemented in the native host yet (shown disabled).
 //!
-//! Ctrl+C copies the report text to the clipboard and Ctrl+V pastes at the caret (OURS:
-//! the box has no selection, so Copy takes the whole text). The GitHub issue page the
-//! Blender host offers is not implemented here; the status line says where the report
-//! was saved.
+//! After saving, the sanitized public Markdown (ui_core `github_body`) goes on the
+//! clipboard and the prefilled GitHub issue page (`github_issue_url`) is opened for the
+//! person to review -- nothing is submitted (Python `submit_bug_report`).
+//!
+//! The text box selects with Shift + caret keys and Ctrl+A; Ctrl+C copies the selection
+//! (the whole text when none), Ctrl+X cuts, Ctrl+V replaces the selection.
 
 use super::{App, Changed};
 use narwhal_host_chrome::panels::dialog::DialogKey;
@@ -26,7 +30,7 @@ use narwhal_ui_core::routing::Key;
 use std::path::PathBuf;
 
 /// The attachments the native host can honour, in `panels::report::CHECKS` order.
-pub(super) const AVAILABLE: [bool; 5] = [true, true, false, true, false];
+pub(super) const AVAILABLE: [bool; 5] = [true, true, true, true, false];
 
 /// The report folder: `NARWHAL3D_REPORT_DIR`, else the source tree's `bug_reports`.
 pub(super) fn report_dir() -> PathBuf {
@@ -90,13 +94,20 @@ impl App {
         }
         if mods & crate::camera::MOD_CTRL != 0 {
             match key {
-                Key::C => {
-                    let copied = r.text.clone();
+                Key::A => r.select_all(),
+                Key::C | Key::X => {
+                    let sel = r.selected_text();
+                    let copied = if sel.is_empty() { r.text.clone() } else { sel };
                     r.status = if copied.is_empty() {
                         "Nothing to copy".into()
+                    } else if key == Key::X {
+                        "Cut to the clipboard".into()
                     } else {
-                        "Copied the report text".into()
+                        "Copied".into()
                     };
+                    if key == Key::X {
+                        r.delete_selection();
+                    }
                     if !copied.is_empty() {
                         self.clipboard.set(copied);
                     }
@@ -127,7 +138,7 @@ impl App {
                 _ => return Some(Changed::default()),
             },
         };
-        r.key(&k);
+        r.key_shift(&k, mods & crate::camera::MOD_SHIFT != 0);
         Some(redraw())
     }
 
@@ -157,12 +168,23 @@ impl App {
         });
         let (mut doc_rel, mut doc_error) = (None, None);
         if st.checks[3] {
-            let rel = format!("files/{num:04}.narwhal");
+            let rel = rp::file_rel(num, '/');
             match self.write_report_copy(&folder.join(&rel)) {
                 Ok(()) => doc_rel = Some(rel),
                 Err(e) => doc_error = Some(format!("could not save the file: {e}")),
             }
         }
+        let diagnostics = st.checks[2].then(|| {
+            let snap = self
+                .assistant
+                .as_ref()
+                .map(|a| a.session_rpc(&serde_json::json!({"op":"diagnostics"})))
+                .unwrap_or_else(|| Ok(serde_json::json!({"status":"no_ai_session"})))
+                .unwrap_or_else(
+                    |_| serde_json::json!({"status":"native_ai_diagnostics_unavailable"}),
+                );
+            serde_json::to_string_pretty(&snap).unwrap_or_default()
+        });
         let when = narwhal_host_document::autosave::stamp(std::time::SystemTime::now())
             .map(|s| {
                 // YYYYmmdd-HHMMSS -> YYYY-mm-dd HH:MM:SS
@@ -192,7 +214,7 @@ impl App {
             log.as_deref(),
             doc_rel.as_deref(),
             doc_error.as_deref(),
-            None,
+            diagnostics.as_deref(),
         );
         use std::io::Write;
         let new = !file.exists();
@@ -209,22 +231,61 @@ impl App {
             .map_err(|e| e.to_string())?;
         }
         f.write_all(entry.as_bytes()).map_err(|e| e.to_string())?;
-        Ok(format!("Saved report #{num} in {}", file.display()))
+        // The public hand-off: sanitized Markdown on the clipboard, the prefilled issue
+        // page opened for the person to review (never submitted from here).
+        let home = std::env::var("HOME").unwrap_or_else(|_| "~".into());
+        let body = rp::github_body(&entry, &home);
+        let url =
+            rp::github_issue_url(st.category_key(), &st.text, &body, rp::GITHUB_PREFILL_LIMIT);
+        self.clipboard.set(body);
+        self.last_issue_url = Some(url.clone());
+        let opened = self.url_opener.is_some_and(|open| open(&url));
+        let mut msg = if opened {
+            format!("Saved report #{num} locally; GitHub opened. Review the copied report before submitting.")
+        } else {
+            format!("Saved report #{num} locally and copied. Open the Narwhal GitHub Issues page to submit.")
+        };
+        if let Some(e) = &doc_error {
+            msg += &format!(" Document copy failed: {e}");
+        }
+        self.hud.cmd.message(format!(
+            "Report #{num} saved locally to {}; no attachment was uploaded{}",
+            file.display(),
+            if opened {
+                "; GitHub issue page opened"
+            } else {
+                ""
+            }
+        ));
+        Ok(msg)
     }
 
-    /// A copy of the document for a report: the document keeps its path and state.
+    /// A .3dm copy of the document for a report, written atomically; the document
+    /// keeps its path and state (Python `_bug_save_document`).
     fn write_report_copy(&mut self, path: &std::path::Path) -> Result<(), String> {
         self.ensure_authority()?;
         let a = self.history.authority.as_ref().ok_or("no document")?;
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
-        let (snap, _) = a
+        let ids: Vec<narwhal_host_document::Id> = self
+            .scene
             .doc
-            .narwhal_snapshot()
-            .map_err(|e| e.message().to_string())?;
-        snap.write(path).map_err(|e| e.message().to_string())?;
-        Ok(())
+            .objects
+            .iter()
+            .map(|o| narwhal_host_document::Id(o.id))
+            .collect();
+        let tmp = path.with_extension(format!("saving-{}.3dm", std::process::id()));
+        let done = if ids.is_empty() {
+            Err("the document is empty".to_string())
+        } else {
+            a.export(&ids, &tmp).map(|_| ())
+        }
+        .and_then(|()| std::fs::rename(&tmp, path).map_err(|e| e.to_string()));
+        if done.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        done
     }
 
     /// What is needed to reproduce the report (`_bug_context`'s entries).
@@ -364,23 +425,41 @@ mod tests {
             a.scene.selected.is_empty(),
             "typing did not reach the command line"
         );
+        // The category list drops down; Behavior is chosen directly.
         press(&mut a, Target::ReportCategory);
+        press(&mut a, Target::DropdownItem(1));
         press(&mut a, Target::ReportCheck(1));
         press(&mut a, Target::ReportCheck(3));
         press(&mut a, Target::ReportCheck(2));
+        assert!(a.hud.chrome_state.report.checks[2], "AI diagnostics attach");
+        press(&mut a, Target::ReportCheck(4));
         assert!(
-            !a.hud.chrome_state.report.checks[2],
-            "AI diagnostics are not available"
+            !a.hud.chrome_state.report.checks[4],
+            "usage monitoring is not available"
         );
         assert!(a.hud.chrome_state.report.status.contains("not implemented"));
+        a.url_opener = Some(|url: &str| url.starts_with("https://github.com/"));
         press(&mut a, Target::ReportSubmit);
         let md = std::fs::read_to_string(dir.join("BUG_REPORTS.md")).unwrap();
         assert!(md.starts_with("# User reports"), "{md}");
         assert!(md.contains("## #1 -- Behavior -- "), "{md}");
         assert!(md.contains("> Gumball vanishes"), "{md}");
-        assert!(md.contains("files/0001.narwhal"), "{md}");
+        assert!(md.contains("files/0001.3dm"), "{md}");
         assert!(md.contains("Line"), "the session log: {md}");
-        assert!(dir.join("files/0001.narwhal").exists());
+        assert!(md.contains("no_ai_session"), "AI diagnostics: {md}");
+        assert!(dir.join("files/0001.3dm").exists());
+        // The public hand-off: sanitized Markdown copied, the issue page opened.
+        let copied = a.clipboard.get().unwrap();
+        assert!(copied.contains("Gumball vanishes"), "{copied}");
+        let home = std::env::var("HOME").unwrap_or_default();
+        assert!(
+            home.is_empty() || !copied.contains(&home),
+            "no local home path"
+        );
+        assert!(a
+            .last_issue_url
+            .as_deref()
+            .is_some_and(|u| u.contains("github.com")));
         assert!(a.is_dirty(), "reporting is not saving");
         assert!(a.hud.chrome_state.report.text.is_empty());
         assert!(a
@@ -388,7 +467,7 @@ mod tests {
             .chrome_state
             .report
             .status
-            .starts_with("Saved report #1"));
+            .starts_with("Saved report #1 locally; GitHub opened"));
         // The next report is #2.
         press(&mut a, Target::ReportText);
         a.key(Key::Other, 0, "x");
@@ -397,6 +476,56 @@ mod tests {
         assert!(md.contains("## #2 -- "), "{md}");
         std::env::remove_var("NARWHAL3D_REPORT_DIR");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// P-F5: Shift-select across lines, copy only the selection, replace by paste;
+    /// a press in the box puts the caret under the pointer.
+    #[test]
+    fn report_selection_and_click_caret() {
+        use crate::camera::{MOD_CTRL, MOD_SHIFT};
+        let (w, h) = (1280u32, 800u32);
+        let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        a.width = w;
+        a.enable_chrome().unwrap();
+        a.resize(w, h);
+        a.hud.chrome_state.dock_tab = DockTab::BugReport;
+        a.hud.chrome_state.report.focused = true;
+        a.hud.chrome_state.report.insert("first line\nsecond line");
+        // Caret at the end; Shift+Up then Shift+Home selects across the line break.
+        a.report_key(Key::Up, MOD_SHIFT, "").unwrap();
+        a.report_key(Key::Left, MOD_SHIFT, "").unwrap();
+        a.report_key(Key::C, MOD_CTRL, "").unwrap();
+        assert_eq!(
+            a.clipboard.get().as_deref(),
+            Some("e\nsecond line"),
+            "only the selection"
+        );
+        a.clipboard.set("X".into());
+        a.report_key(Key::V, MOD_CTRL, "").unwrap();
+        assert_eq!(a.hud.chrome_state.report.text, "first linX");
+        // A press over the first characters puts the caret there.
+        a.hud.encode(w, h, &mut mono).unwrap();
+        let q = a
+            .hud
+            .chrome
+            .as_ref()
+            .unwrap()
+            .frame()
+            .rect_of(&Target::ReportText)
+            .unwrap();
+        // Two characters in (mono 7 px), on the first row.
+        let (x, ly) = (
+            q[0] + rp::BOX_PAD + 2.0 * 7.0 + 1.0,
+            q[3] - rp::BOX_PAD - 8.0,
+        );
+        let ch = a.hud.chrome.as_ref().unwrap();
+        assert_eq!(ch.report_caret_at(x, ly), Some(2));
+        a.click(x, h as f64 - ly);
+        assert_eq!(
+            a.hud.chrome_state.report.caret, 2,
+            "{:?}",
+            a.hud.chrome_state.report
+        );
     }
 
     /// Keys reach the caret; Ctrl+C copies the text, Ctrl+V pastes at the caret.
@@ -418,4 +547,38 @@ mod tests {
         a.report_key(Key::Del, 0, "").unwrap();
         assert_eq!(a.hud.chrome_state.report.text, "bcd");
     }
+}
+
+/// A window key as a text-box editing key (Ctrl+A/C/X/V, Shift-selection, caret
+/// keys); None for keys a text box ignores.
+pub(super) fn text_key(
+    key: narwhal_ui_core::routing::Key,
+    mods: u32,
+    text: &str,
+    clipboard: &mut dyn super::Clipboard,
+) -> Option<narwhal_host_chrome::text_box::TextKey> {
+    use narwhal_host_chrome::text_box::TextKey as T;
+    use narwhal_ui_core::routing::Key;
+    let shift = mods & crate::camera::MOD_SHIFT != 0;
+    if mods & crate::camera::MOD_CTRL != 0 {
+        return match key {
+            Key::A => Some(T::SelectAll),
+            Key::C => Some(T::Copy),
+            Key::X => Some(T::Cut),
+            Key::V => clipboard.get().map(T::Paste),
+            _ => None,
+        };
+    }
+    Some(match key {
+        Key::BackSpace => T::Backspace,
+        Key::Del => T::Delete,
+        Key::Left => T::Left { shift },
+        Key::Right => T::Right { shift },
+        Key::Home => T::Home { shift },
+        Key::End => T::End { shift },
+        _ => match text.chars().next() {
+            Some(c) if !c.is_control() => T::Char(c),
+            _ => return None,
+        },
+    })
 }

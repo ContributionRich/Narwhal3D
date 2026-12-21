@@ -689,7 +689,11 @@ mod tests {
         pick(&mut a, Entry::AlignObject);
         assert_eq!(a.gum_menu.align, Align::Object);
         let w = widget(&a);
-        assert!(close(w.frame.axes[0], [0.0, 1.0, 0.0]), "{:?}", w.frame.axes);
+        assert!(
+            close(w.frame.axes[0], [0.0, 1.0, 0.0]),
+            "{:?}",
+            w.frame.axes
+        );
         // A selection the alignment cannot frame: CPlane, said once.
         a.scene.selected = vec![0, 1];
         a.sync();
@@ -752,7 +756,9 @@ mod tests {
         let centre = |a: &App| {
             let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
             for o in &a.scene.doc.objects {
-                let Geometry::Curve(c) = &o.geometry else { continue };
+                let Geometry::Curve(c) = &o.geometry else {
+                    continue;
+                };
                 for h in c.cvs.chunks_exact(4) {
                     for k in 0..3 {
                         lo[k] = lo[k].min(h[k] / h[3]);
@@ -777,17 +783,29 @@ mod tests {
             eprintln!("I-F12 {round}: {n} curves, drag frame {drag_ms:.1} ms, drag+release {total_ms:.1} ms");
             let d = 40.0 * upp;
             let (o2, q2) = (widget(&a).frame.origin, first(&a));
-            assert!((o2[0] - o[0] - d).abs() < 1e-6, "{round}: widget {o:?} -> {o2:?}");
-            assert!((q2[0] - q[0] - d).abs() < 1e-6, "{round}: objects {q:?} -> {q2:?}");
+            assert!(
+                (o2[0] - o[0] - d).abs() < 1e-6,
+                "{round}: widget {o:?} -> {o2:?}"
+            );
+            assert!(
+                (q2[0] - q[0] - d).abs() < 1e-6,
+                "{round}: objects {q:?} -> {q2:?}"
+            );
             assert_eq!(a.scene.selected.len(), n, "{round}: selection kept");
             let c = centre(&a);
-            assert!((0..3).all(|k| (o2[k] - c[k]).abs() < 1e-6), "{round}: {o2:?} vs {c:?}");
+            assert!(
+                (0..3).all(|k| (o2[k] - c[k]).abs() < 1e-6),
+                "{round}: {o2:?} vs {c:?}"
+            );
         }
         typed(&mut a, "Undo\n");
         typed(&mut a, "Undo\n");
         a.scene.selected = (0..n as u32).collect();
         a.sync();
         assert!(close(first(&a), p0), "two Undos restore the objects");
-        assert!(close(widget(&a).frame.origin, start), "...and the widget with them");
+        assert!(
+            close(widget(&a).frame.origin, start),
+            "...and the widget with them"
+        );
     }
 }

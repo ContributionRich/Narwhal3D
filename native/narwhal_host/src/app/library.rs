@@ -30,6 +30,15 @@ use std::process::{Command, Stdio};
 
 const PROTOCOL: &str = "narwhal-library-core 1";
 
+/// Library asset files (Python `library_geometry.SUPPORTED_FILTERS` subset the
+/// native document reads).
+const LIBRARY_ASSET_FILTERS: &[(&str, &[&str])] = &[
+    ("the reference application 3D Models", &["3dm"]),
+    ("STEP (*.step, *.stp)", &["step", "stp"]),
+];
+/// Library packages (Python `_package`).
+const LIBRARY_PACKAGE_FILTERS: &[(&str, &[&str])] = &[("Narwhal library", &["narwhallib"])];
+
 /// The library engine executable, if one is present.
 pub(super) fn engine() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("NARWHAL_LIBRARY_CORE") {
@@ -187,6 +196,14 @@ impl App {
                     "Release over a view to place it there".into();
                 Some(redraw())
             }
+            ChromeAction::LibraryMenu(m) => {
+                let st = &mut self.hud.chrome_state;
+                let reopen = st.library.menu.as_ref() != Some(m) || !st.dropdown_open;
+                st.library.menu = reopen.then(|| m.clone());
+                st.dropdown_open = reopen;
+                Some(redraw())
+            }
+            ChromeAction::LibraryForm(c) => Some(self.library_form_control(*c)),
             ChromeAction::LibraryAddCurrent => {
                 let msg = self.library_add_current();
                 self.library_refresh();
@@ -197,6 +214,360 @@ impl App {
             }
             _ => None,
         }
+    }
+
+    /// Row `k` of the open Library dropdown: a menu row, a form category, or the
+    /// category filter (None: not the Library's).
+    pub(super) fn library_dropdown_pick(&mut self, k: usize) -> Option<Changed> {
+        use narwhal_host_chrome::panels::library::MenuOp;
+        let lib = &mut self.hud.chrome_state.library;
+        if let Some(menu) = lib.menu.take() {
+            let rows = lib.menu_rows(&menu);
+            let asset = match &menu {
+                narwhal_host_chrome::panels::library::LibMenu::Asset(id) => Some(id.clone()),
+                _ => None,
+            };
+            let Some((_, op)) = rows.into_iter().nth(k) else {
+                return Some(redraw());
+            };
+            let msg: Result<String, String> = match op {
+                MenuOp::OpenForm(mode) => {
+                    lib.open_form(mode, asset.as_deref(), None);
+                    Ok(String::new())
+                }
+                MenuOp::ChooseAssetFile => self.library_choose_asset_file(),
+                MenuOp::AddCurrentFile => {
+                    let m = self.library_add_current();
+                    self.library_refresh();
+                    m
+                }
+                MenuOp::PackageImport { replace } => {
+                    return Some(self.library_package_ask(false, replace, false))
+                }
+                MenuOp::PackageExport { current } => {
+                    return Some(self.library_package_ask(true, false, current))
+                }
+                MenuOp::Insert(id) => return Some(self.library_place(&id, None)),
+                MenuOp::RefreshPreview(id) => self.library_refresh_preview(&id),
+            };
+            match msg {
+                Ok(m) if m.is_empty() => {}
+                Ok(m) | Err(m) => self.hud.chrome_state.library.status = m,
+            }
+            return Some(redraw());
+        }
+        if let Some(f) = lib.form.as_mut() {
+            if let Some((id, _)) = lib.categories.get(k) {
+                f.category = id.clone();
+            }
+            return Some(redraw());
+        }
+        lib.category = k.checked_sub(1).filter(|c| *c < lib.categories.len());
+        self.library_refresh();
+        Some(redraw())
+    }
+
+    /// A press on a form control.
+    fn library_form_control(
+        &mut self,
+        c: narwhal_host_chrome::panels::library::FormControl,
+    ) -> Changed {
+        use narwhal_host_chrome::panels::library::{FormControl as C, FormMode};
+        let st = &mut self.hud.chrome_state;
+        match c {
+            C::Name => {
+                if let Some(f) = st.library.form.as_mut() {
+                    f.focused = true;
+                }
+            }
+            C::Category => {
+                st.library.menu = None;
+                st.dropdown_open = !st.dropdown_open;
+            }
+            C::NewCategory => st.library.open_form(FormMode::CreateCategory, None, None),
+            C::Cancel => st.library.close_form(),
+            C::Submit => {
+                let r = self.library_submit();
+                let lib = &mut self.hud.chrome_state.library;
+                match r {
+                    Ok(m) => {
+                        lib.status = m;
+                    }
+                    Err(e) => lib.status = e,
+                }
+            }
+        }
+        redraw()
+    }
+
+    /// Submit the open form (Python `submit_form`): the engine mutates the catalog;
+    /// success closes the form and re-reads it, failure keeps the form and says why.
+    pub(super) fn library_submit(&mut self) -> Result<String, String> {
+        use narwhal_host_chrome::panels::library::FormMode as M;
+        let Some(f) = self.hud.chrome_state.library.form.clone() else {
+            return Ok(String::new());
+        };
+        let name = f.name.text();
+        if matches!(f.mode, M::Capture | M::Import) && self.runner.active_name().is_some() {
+            return Err("Finish the current command before adding assets".into());
+        }
+        let need_name = f.mode.shows_name_field();
+        if need_name && name.trim().is_empty() {
+            return Err("Enter a name first".into());
+        }
+        let r = match f.mode {
+            M::Capture => self.library_capture(&name, &f.category),
+            M::Import => {
+                let src = f.source.clone().ok_or("Choose an asset file first")?;
+                request(
+                    "add_asset",
+                    json!({"name": name, "category_id": f.category, "source_path": src,
+                           "thumbnail_path": self.library_scratch_thumb(None)?, "tags": []}),
+                )
+                .map(|_| ())
+            }
+            M::CreateCategory => request("create_category", json!({"name": name})).map(|v| {
+                let id = v["id"].as_str().unwrap_or("").to_string();
+                // Back to the capture/import form with the new category chosen.
+                if let Some(back) = f.return_to.as_ref() {
+                    let mut back = (**back).clone();
+                    back.category = id;
+                    self.hud.chrome_state.library.form = Some(back);
+                }
+            }),
+            M::RenameCategory => {
+                let id = self
+                    .hud
+                    .chrome_state
+                    .library
+                    .category_id()
+                    .unwrap_or("")
+                    .to_string();
+                request("rename_category", json!({"id": id, "name": name})).map(|_| ())
+            }
+            M::DeleteCategory => {
+                let id = self
+                    .hud
+                    .chrome_state
+                    .library
+                    .category_id()
+                    .unwrap_or("")
+                    .to_string();
+                request("delete_category", json!({"id": id})).map(|_| {
+                    self.hud.chrome_state.library.category = None;
+                })
+            }
+            M::RenameAsset => {
+                request("rename_asset", json!({"id": f.asset_id, "name": name})).map(|_| ())
+            }
+            M::MoveAsset => request(
+                "move_asset",
+                json!({"id": f.asset_id, "category_id": f.category}),
+            )
+            .map(|_| ()),
+            M::RemoveAsset => request("remove_asset", json!({"id": f.asset_id})).map(|_| ()),
+        };
+        self.library_clean_scratch();
+        r?;
+        let lib = &mut self.hud.chrome_state.library;
+        let returned = f.mode == M::CreateCategory && f.return_to.is_some();
+        if !returned {
+            lib.form = None;
+        }
+        self.library_refresh();
+        Ok(if matches!(f.mode, M::Capture | M::Import) {
+            "Saved to your library".into()
+        } else {
+            "Library updated".into()
+        })
+    }
+
+    /// Capture: the selected objects (exact geometry, the document's own export) go
+    /// to the library under `name`; the current model is not saved or changed.
+    fn library_capture(&mut self, name: &str, category: &str) -> Result<(), String> {
+        let ids = self.selected_ids();
+        if ids.is_empty() {
+            return Err("Select the objects to add first".into());
+        }
+        self.ensure_authority()?;
+        let file = std::env::temp_dir().join(format!(
+            "narwhal-library-capture-{}-{}.3dm",
+            std::process::id(),
+            self.generation
+        ));
+        let a = self.history.authority.as_ref().expect("set above");
+        a.export(&ids, &file)?;
+        let thumb = self.library_scratch_thumb(None)?;
+        let r = request(
+            "add_asset",
+            json!({"name": name, "category_id": category,
+                   "source_path": file.to_string_lossy(), "thumbnail_path": thumb, "tags": []}),
+        );
+        let _ = std::fs::remove_file(&file);
+        r.map(|_| ())
+    }
+
+    /// A thumbnail file for the engine (OURS: grey when no preview is given).
+    fn library_scratch_thumb(&self, png: Option<Vec<u8>>) -> Result<String, String> {
+        let scratch = std::env::temp_dir().join(format!(
+            "narwhal-library-thumb-{}-{}.png",
+            std::process::id(),
+            self.generation
+        ));
+        std::fs::write(&scratch, png.unwrap_or_else(grey_thumbnail)).map_err(|e| e.to_string())?;
+        Ok(scratch.to_string_lossy().into_owned())
+    }
+
+    fn library_clean_scratch(&self) {
+        let _ = std::fs::remove_file(std::env::temp_dir().join(format!(
+            "narwhal-library-thumb-{}-{}.png",
+            std::process::id(),
+            self.generation
+        )));
+    }
+
+    /// The file chooser (the installed one in tests, else the desktop's) over `filters`,
+    /// starting in the document's folder (filedialog.start_dir).
+    fn library_choose(
+        &mut self,
+        title: &str,
+        open: bool,
+        filters: &[(&str, &[&str])],
+    ) -> Option<std::path::PathBuf> {
+        let req = super::file_dialogs::FileRequest {
+            title: title.to_string(),
+            open,
+            filters: filters
+                .iter()
+                .map(|(n, e)| (n.to_string(), e.iter().map(|x| x.to_string()).collect()))
+                .collect(),
+            start_dir: super::file_dialogs::start_dir(self.doc_file().as_deref()),
+            file_name: None,
+        };
+        self.choose(req)
+    }
+
+    /// "Import asset file…": the file chooser, then the import form named after it.
+    fn library_choose_asset_file(&mut self) -> Result<String, String> {
+        if !self.dialogs {
+            return Err("Import asset file: no file dialog in this session".into());
+        }
+        let Some(path) = self.library_choose("Import asset file", true, LIBRARY_ASSET_FILTERS)
+        else {
+            return Ok(String::new());
+        };
+        self.library_import_form(&path.to_string_lossy());
+        Ok(String::new())
+    }
+
+    /// Opens the import form for `source` (the chooser's pick).
+    pub(super) fn library_import_form(&mut self, source: &str) {
+        use narwhal_host_chrome::panels::library::FormMode;
+        self.hud
+            .chrome_state
+            .library
+            .open_form(FormMode::Import, None, Some(source));
+    }
+
+    /// "Refresh preview" (OURS: the engine re-stores the grey placeholder; previews of
+    /// asset files are not rendered natively yet -- said in the status line).
+    fn library_refresh_preview(&mut self, id: &str) -> Result<String, String> {
+        let thumb = self.library_scratch_thumb(None)?;
+        let r = request(
+            "refresh_thumbnail",
+            json!({"id": id, "thumbnail_path": thumb}),
+        );
+        self.library_clean_scratch();
+        r?;
+        self.library_refresh();
+        Ok("Preview refreshed (placeholder: asset previews are not rendered natively yet)".into())
+    }
+
+    /// The package chooser (Python `_package`): `.narwhallib` files.
+    fn library_package_ask(&mut self, export: bool, replace: bool, current: bool) -> Changed {
+        if !self.dialogs {
+            self.hud.chrome_state.library.status =
+                "Library packages: no file dialog in this session".into();
+            return redraw();
+        }
+        let Some(path) = self.library_choose("Library package", !export, LIBRARY_PACKAGE_FILTERS)
+        else {
+            return redraw();
+        };
+        if export {
+            let msg = self.library_export_package(&path, current);
+            self.hud.chrome_state.library.status = match msg {
+                Ok(m) | Err(m) => m,
+            };
+            return redraw();
+        }
+        if replace {
+            return self.library_ask_replace(path);
+        }
+        self.library_import_package(&path, false)
+    }
+
+    /// Replace asks first (Python `import_package`).
+    pub(super) fn library_ask_replace(&mut self, path: PathBuf) -> Changed {
+        self.open_dialog(
+            narwhal_host_chrome::Dialog::question_labelled(
+                "Replace Library?",
+                "Replace your Library catalogue? Existing model copies are unaffected. Export a backup first.",
+                ["Cancel", "Don't Replace", "Replace"],
+            ),
+            super::dialogs::Purpose::LibraryReplace(path),
+        );
+        redraw()
+    }
+
+    /// Export to `path` (`.narwhallib` added when missing), all or the current category.
+    pub(super) fn library_export_package(
+        &mut self,
+        path: &std::path::Path,
+        current: bool,
+    ) -> Result<String, String> {
+        let mut path = path.to_path_buf();
+        if !path
+            .to_string_lossy()
+            .to_lowercase()
+            .ends_with(".narwhallib")
+        {
+            let mut s = path.into_os_string();
+            s.push(".narwhallib");
+            path = PathBuf::from(s);
+        }
+        let cat = if current {
+            self.hud
+                .chrome_state
+                .library
+                .category_id()
+                .map(str::to_owned)
+        } else {
+            None
+        };
+        request(
+            "export_library",
+            json!({"path": path.to_string_lossy(), "category_id": cat}),
+        )
+        .map(|_| "Library exported".into())
+    }
+
+    /// Merge (or replace) the catalogue from a package.
+    pub(super) fn library_import_package(
+        &mut self,
+        path: &std::path::Path,
+        replace: bool,
+    ) -> Changed {
+        let r = request(
+            "import_library",
+            json!({"path": path.to_string_lossy(), "mode": if replace { "replace" } else { "merge" }}),
+        );
+        self.library_refresh();
+        self.hud.chrome_state.library.status = match r {
+            Ok(_) => "Library imported".into(),
+            Err(e) => e,
+        };
+        redraw()
     }
 
     /// The pointer was released while a tile was pressed (None: no tile was).
@@ -241,27 +612,49 @@ impl App {
         }
     }
 
-    /// The Library-tab search box's keys (None: it does not have the focus).
+    /// The Library-tab search box's and form name's keys (None: neither has the
+    /// focus). Caret keys, Shift-selection, Ctrl+A/C/X/V edit mid-text.
     pub(super) fn library_key(
         &mut self,
         key: narwhal_ui_core::routing::Key,
+        mods: u32,
         text: &str,
     ) -> Option<Changed> {
-        use narwhal_host_chrome::panels::dialog::DialogKey;
-        use narwhal_ui_core::routing::Key;
         if self.hud.chrome_state.dock_tab != narwhal_host_chrome::DockTab::Library {
             return None;
         }
-        let k = match key {
-            Key::Ret | Key::NumpadEnter => DialogKey::Enter,
-            Key::Esc => DialogKey::Escape,
-            Key::BackSpace => DialogKey::Backspace,
-            _ => match text.chars().next() {
-                Some(c) if !c.is_control() => DialogKey::Char(c),
-                _ => DialogKey::Tab { shift: false },
-            },
+        let lib = &mut self.hud.chrome_state.library;
+        let form_focus = lib.form.as_ref().is_some_and(|f| f.focused);
+        if !form_focus && !lib.search_focused {
+            return None;
+        }
+        use narwhal_ui_core::routing::Key;
+        match key {
+            Key::Ret | Key::NumpadEnter if form_focus => {
+                let r = self.library_submit();
+                self.hud.chrome_state.library.status = match r {
+                    Ok(m) | Err(m) => m,
+                };
+                return Some(redraw());
+            }
+            Key::Esc if form_focus => {
+                self.hud.chrome_state.library.close_form();
+                return Some(redraw());
+            }
+            Key::Ret | Key::NumpadEnter | Key::Esc => {
+                lib.search_focused = false;
+                return Some(redraw());
+            }
+            _ => {}
+        }
+        let k = match super::report::text_key(key, mods, text, &mut *self.clipboard) {
+            Some(k) => k,
+            None => return Some(Changed::default()),
         };
-        let changed = self.hud.chrome_state.library.search_key(&k)?;
+        let (changed, copied) = self.hud.chrome_state.library.search_text_key(k)?;
+        if let Some(c) = copied.filter(|c| !c.is_empty()) {
+            self.clipboard.set(c);
+        }
         if changed {
             self.library_refresh();
         }
@@ -392,6 +785,9 @@ mod tests {
     }
 
     /// The engine, built from native/library_core when it is not there yet.
+    /// The tests share NARWHAL_LIBRARY_ROOT (process-wide): one at a time.
+    static LIB_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     fn built_engine() -> PathBuf {
         if let Some(p) = engine() {
             return p;
@@ -412,6 +808,7 @@ mod tests {
     /// step; the filter cycles through the engine's categories.
     #[test]
     fn the_library_adds_and_inserts_through_the_engine() {
+        let _lock = LIB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         built_engine();
         let dir = std::env::temp_dir().join(format!("nw-host-lib-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -439,6 +836,7 @@ mod tests {
         // Unsaved: refused by name.
         typed(&mut a, "Line\n0,0,0\n10,0,0\n");
         press(&mut a, Target::LibraryAdd);
+        press(&mut a, Target::DropdownItem(2)); // "+" menu: Add current file
         assert!(
             a.hud
                 .chrome_state
@@ -455,6 +853,7 @@ mod tests {
         // Changed since the save: the library would store older content -- refused.
         typed(&mut a, "Line\n0,5,0\n10,5,0\n");
         press(&mut a, Target::LibraryAdd);
+        press(&mut a, Target::DropdownItem(2)); // "+" menu: Add current file
         assert!(
             a.hud.chrome_state.library.status.contains("saved file"),
             "{}",
@@ -463,6 +862,7 @@ mod tests {
         typed(&mut a, "Undo\n");
         assert!(!a.is_dirty());
         press(&mut a, Target::LibraryAdd);
+        press(&mut a, Target::DropdownItem(2)); // "+" menu: Add current file
         assert_eq!(
             a.hud.chrome_state.library.status,
             "Added bracket to the library"
@@ -551,8 +951,9 @@ mod tests {
             1,
             "case-blind name match"
         );
-        // The filter: All -> Uncategorized -> ... -> All.
+        // The filter: the category list drops down (All, then each category).
         press(&mut a, Target::LibraryCategory);
+        press(&mut a, Target::DropdownItem(1));
         assert_eq!(
             a.hud.chrome_state.library.category_id(),
             Some(a.hud.chrome_state.library.categories[0].0.as_str())
@@ -665,5 +1066,224 @@ mod tests {
         let gpu = crate::render::Gpu::new(None, crate::render::Gpu::instance()).expect("GPU");
         let thumb = a.scene.thumbnail(&gpu, Mode::Shaded, 128, 128);
         assert_eq!(thumb.len(), 128 * 128 * 4);
+    }
+
+    /// P-E3/E4/E5: the header "+" / "..." and an asset's right-click open the Python
+    /// app's Library menus; their forms mutate the real catalog through the engine;
+    /// capture stores only the selected object without saving the model; packages
+    /// export, merge and replace (Replace asks first).
+    #[test]
+    fn library_menus_forms_capture_and_packages() {
+        use narwhal_host_chrome::panels::library::{FormMode, LibMenu};
+        use narwhal_ui_core::routing::Key;
+        let _lock = LIB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        built_engine();
+        let dir = std::env::temp_dir().join(format!("nw-host-libm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::env::set_var("NARWHAL_LIBRARY_ROOT", dir.join("library"));
+        let (w, h) = (1280u32, 800u32);
+        let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        a.width = w;
+        a.enable_chrome().unwrap();
+        a.resize(w, h);
+        a.hud.chrome_state.dock_tab = DockTab::Library;
+        let at = |a: &mut App, t: &Target| {
+            a.hud.encode(w, h, &mut mono).unwrap();
+            let q = a.hud.chrome.as_ref().unwrap().frame().rect_of(t);
+            q.map(|q| ((q[0] + q[2]) / 2.0, h as f64 - (q[1] + q[3]) / 2.0))
+        };
+        let press = |a: &mut App, t: Target| {
+            let (x, y) = at(a, &t).unwrap_or_else(|| panic!("{t:?} drawn"));
+            a.click(x, y);
+        };
+        let typ = |a: &mut App, s: &str| {
+            for c in s.chars() {
+                a.key(Key::A, 0, &c.to_string());
+            }
+        };
+        let status = |a: &App| a.hud.chrome_state.library.status.clone();
+        // Two objects, one selected, unsaved: capture stores only that one.
+        typed(&mut a, "Line\n0,0,0\n10,0,0\n");
+        typed(&mut a, "Line\n0,5,0\n4,5,0\n");
+        a.scene.selected = vec![1];
+        press(&mut a, Target::LibraryAdd);
+        assert_eq!(a.hud.chrome_state.library.menu, Some(LibMenu::Add));
+        press(&mut a, Target::DropdownItem(0)); // Add selected object…
+        let f = a
+            .hud
+            .chrome_state
+            .library
+            .form
+            .as_ref()
+            .expect("capture form");
+        assert_eq!(f.mode, FormMode::Capture);
+        assert!(f.focused, "the name box takes the keyboard");
+        // Cancel changes nothing.
+        press(&mut a, Target::LibraryFormCancel);
+        assert!(a.hud.chrome_state.library.form.is_none());
+        press(&mut a, Target::LibraryAdd);
+        press(&mut a, Target::DropdownItem(0));
+        // Empty name refused, form kept.
+        press(&mut a, Target::LibraryFormSubmit);
+        assert_eq!(status(&a), "Enter a name first");
+        assert!(a.hud.chrome_state.library.form.is_some());
+        // "+" beside the category: New category, then back to the capture form with it.
+        typ(&mut a, "Peg");
+        press(&mut a, Target::LibraryFormNewCategory);
+        assert_eq!(
+            a.hud.chrome_state.library.form.as_ref().unwrap().mode,
+            FormMode::CreateCategory
+        );
+        typ(&mut a, "Hardware");
+        a.key(Key::Ret, 0, "");
+        let f = a
+            .hud
+            .chrome_state
+            .library
+            .form
+            .as_ref()
+            .expect("back to capture");
+        assert_eq!(f.mode, FormMode::Capture);
+        assert_eq!(f.name.text(), "Peg", "the draft name survived");
+        let hw = a
+            .hud
+            .chrome_state
+            .library
+            .categories
+            .iter()
+            .find(|(_, n)| n == "Hardware")
+            .unwrap()
+            .0
+            .clone();
+        assert_eq!(f.category, hw);
+        // Mid-text edit: Home, then type -> "XPeg".
+        a.key(Key::Home, 0, "");
+        typ(&mut a, "X");
+        assert_eq!(
+            a.hud
+                .chrome_state
+                .library
+                .form
+                .as_ref()
+                .unwrap()
+                .name
+                .text(),
+            "XPeg"
+        );
+        press(&mut a, Target::LibraryFormSubmit);
+        assert_eq!(status(&a), "Saved to your library");
+        assert!(a.hud.chrome_state.library.form.is_none());
+        assert!(a.is_dirty(), "the model was not saved or replaced");
+        let asset = a.hud.chrome_state.library.assets[0].clone();
+        assert_eq!(
+            (asset.name.as_str(), asset.category_id.as_str()),
+            ("XPeg", hw.as_str())
+        );
+        // Inserting it adds ONE line (only the selected object was captured).
+        let n = a.scene.doc.objects.len();
+        press(&mut a, Target::LibraryAsset(asset.id.clone()));
+        assert_eq!(a.scene.doc.objects.len(), n + 1, "{}", status(&a));
+        // Asset right-click: Rename, Move, Remove.
+        let (x, y) = at(&mut a, &Target::LibraryAsset(asset.id.clone())).unwrap();
+        a.nav_press(x, y, narwhal_host_chrome::PointerButton::Right);
+        assert_eq!(
+            a.hud.chrome_state.library.menu,
+            Some(LibMenu::Asset(asset.id.clone()))
+        );
+        press(&mut a, Target::DropdownItem(1)); // Rename asset…
+        let f = a.hud.chrome_state.library.form.as_ref().unwrap();
+        assert_eq!(
+            (f.mode, f.name.text().as_str()),
+            (FormMode::RenameAsset, "XPeg")
+        );
+        a.key(Key::A, crate::camera::MOD_CTRL, "");
+        typ(&mut a, "Dowel");
+        a.key(Key::Ret, 0, "");
+        assert_eq!(a.hud.chrome_state.library.assets[0].name, "Dowel");
+        let (x, y) = at(&mut a, &Target::LibraryAsset(asset.id.clone())).unwrap();
+        a.nav_press(x, y, narwhal_host_chrome::PointerButton::Right);
+        press(&mut a, Target::DropdownItem(2)); // Move to category…
+        press(&mut a, Target::LibraryFormCategory);
+        let unc = a
+            .hud
+            .chrome_state
+            .library
+            .categories
+            .iter()
+            .position(|(id, _)| id == "uncategorized")
+            .unwrap();
+        press(&mut a, Target::DropdownItem(unc));
+        press(&mut a, Target::LibraryFormSubmit);
+        assert_eq!(
+            a.hud.chrome_state.library.assets[0].category_id,
+            "uncategorized"
+        );
+        // Packages: export all, remove the asset, merge it back.
+        let pkg = dir.join("backup");
+        assert_eq!(
+            a.library_export_package(&pkg, false),
+            Ok("Library exported".into())
+        );
+        assert!(dir.join("backup.narwhallib").is_file(), "extension added");
+        let (x, y) = at(&mut a, &Target::LibraryAsset(asset.id.clone())).unwrap();
+        a.nav_press(x, y, narwhal_host_chrome::PointerButton::Right);
+        press(&mut a, Target::DropdownItem(4)); // Remove from Library…
+        assert!(a
+            .hud
+            .chrome_state
+            .library
+            .form
+            .as_ref()
+            .unwrap()
+            .mode
+            .is_danger());
+        press(&mut a, Target::LibraryFormSubmit);
+        assert!(a.hud.chrome_state.library.assets.is_empty());
+        a.library_import_package(&dir.join("backup.narwhallib"), false);
+        assert_eq!(status(&a), "Library imported");
+        assert_eq!(a.hud.chrome_state.library.assets.len(), 1);
+        // Replace asks first; Cancel keeps the catalogue.
+        a.library_ask_replace(dir.join("backup.narwhallib"));
+        assert!(a.dialog_purpose.is_some(), "Replace asks first");
+        // Category management from "...": rename then delete Hardware (assets kept).
+        let k = a
+            .hud
+            .chrome_state
+            .library
+            .categories
+            .iter()
+            .position(|(id, _)| *id == hw)
+            .unwrap();
+        a.hud.chrome_state.library.category = Some(k);
+        a.dialog_purpose = None;
+        a.hud.dialog = None;
+        press(&mut a, Target::LibraryManage);
+        let rows = a.hud.chrome_state.library.menu_rows(&LibMenu::Manage);
+        assert_eq!(rows.len(), 7, "rename/delete offered for a user category");
+        press(&mut a, Target::DropdownItem(5)); // Rename category…
+        a.key(Key::A, crate::camera::MOD_CTRL, "");
+        typ(&mut a, "Fixings");
+        a.key(Key::Ret, 0, "");
+        assert!(a
+            .hud
+            .chrome_state
+            .library
+            .categories
+            .iter()
+            .any(|(_, n)| n == "Fixings"));
+        press(&mut a, Target::LibraryManage);
+        press(&mut a, Target::DropdownItem(6)); // Delete category…
+        press(&mut a, Target::LibraryFormSubmit);
+        assert!(!a
+            .hud
+            .chrome_state
+            .library
+            .categories
+            .iter()
+            .any(|(id, _)| *id == hw));
+        assert_eq!(a.hud.chrome_state.library.category, None);
+        std::env::remove_var("NARWHAL_LIBRARY_ROOT");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
