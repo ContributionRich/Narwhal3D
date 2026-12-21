@@ -119,25 +119,7 @@ pub const NOT_YET: &str = "not available in the native host yet";
 /// order. Exactly one row per refused entry: a new catalog command fails the coverage
 /// test until it is wired or listed here, and a wired one fails until its row is
 /// removed. Wiring these command families is the rest of #1303.
-pub const NATIVE_HOST_REFUSED: &[&str] = &[
-    "select",
-    "showselected",
-    "unlockselected",
-    "rename",
-    "setsnap",
-    "setortho",
-    "namedcplane",
-    "setusertext",
-    "setdocumentusertext",
-    "tracepicture",
-    "projectosnap",
-    "snaptolocked",
-    "cageedit",
-    "setlayertoobject",
-    "onelayeroff",
-    "sellayernumber",
-    "onelayeron",
-];
+pub const NATIVE_HOST_REFUSED: &[&str] = &["namedcplane", "cageedit"];
 
 /// The named refusal for a catalog key, or `None` when the host runs it.
 pub fn refusal(key: &str) -> Option<&'static str> {
@@ -365,6 +347,11 @@ impl Runner {
 
     pub fn catalog(&self) -> &Catalog {
         &self.catalog
+    }
+
+    /// Replaces the command catalog (OptionsImport's atomic alias import).
+    pub fn set_catalog(&mut self, catalog: Catalog) {
+        self.catalog = catalog;
     }
 
     pub fn active_name(&self) -> Option<&str> {
