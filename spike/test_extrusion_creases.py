@@ -5,6 +5,7 @@ controls: CREASE_MUTATION=split or legacy or crease. No shared source mutation.
 All curves and hollow prisms are generated; no private artwork is required.
 """
 import copy
+import ctypes
 import hashlib
 import importlib
 import math
@@ -133,9 +134,36 @@ with tempfile.TemporaryDirectory(prefix='crease-roundtrip-') as directory:
     assert face_count(k.master_of(loaded)) == 6
     assert abs(oc.volume(k.master_of(loaded)) - 14) < 1e-7
 
-from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
-from OCP.BRepExtrema import BRepExtrema_DistShapeShape
-from OCP.gp import gp_Pnt
+def boundary_distances(shape, points):
+    from narwhal3d import native_geometry as ng
+
+    data = oc.shape_to_bytes(shape, triangles=False)
+    rows = (ctypes.c_double * (3*len(points)))(*(v for p in points for v in p))
+    result = (ctypes.c_double * len(points))()
+    pointer = ctypes.POINTER(ctypes.c_double)
+    with ng._lock:
+        fn = ng._load_locked().library.narwhal_geometry_core_crease_membership_v1
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, pointer, ctypes.c_size_t, pointer]
+        fn.restype = ctypes.c_int32
+        status = fn(data,len(data),rows,len(points),result)
+    assert status == 0, f'crease boundary oracle refused ({status})'
+    return list(result)
+
+
+def check_crease_positions(lines, origin):
+    # The frozen profile is a radius-three 25-span loop. Station zero is
+    # the existing seam, not an additional editable edge or snap-only crease.
+    unmatched = [tuple((origin[0]+3*math.cos(2*math.pi*i/25),
+                        origin[1]+3*math.sin(2*math.pi*i/25), origin[2]+dz)
+                       for dz in (-.5, 0.)) for i in range(1,25)]
+    for line in lines:
+        assert len(line) == 2
+        pair = sorted(line,key=lambda p:p[2])
+        index = min(range(len(unmatched)), key=lambda j:max(math.dist(a,b) for a,b in zip(pair,unmatched[j])))
+        expected = unmatched.pop(index)
+        assert all(math.dist(a,b) < 1e-7 for a,b in zip(pair,expected)), ('crease position', pair, expected)
+    assert not unmatched
+
 
 for number, origin in (('synthetic-origin', (0, 0, -1.2)),
                        ('synthetic-translated', (17, -11, 4))):
@@ -158,15 +186,12 @@ for number, origin in (('synthetic-origin', (0, 0, -1.2)),
     targets = [t for src, edge, extent in sources for t in b.snap_source_targets(src, edge)]
     creases = [t for t in targets if t.curve.GetUserString('Narwhal3D:SnapFeature') == 'crease-isocurve']
     assert len(creases) == 24 and len(targets) == 48
-    # Prove exact membership against native master surfaces, independently of
-    # the edge serializer and display tessellation. Each vertical line is .5 high.
-    for target in creases:
-        assert abs(math.dist(*target.vertices) - .5) < 1e-7
-        for p in target.vertices:
-            vertex = BRepBuilderAPI_MakeVertex(gp_Pnt(*p)).Vertex()
-            distance = BRepExtrema_DistShapeShape(vertex, master)
-            distance.Perform()
-            assert distance.IsDone() and distance.Value() < 1e-7
+    check_crease_positions([rec['poles'] for rec in records], origin)
+    check_crease_positions([target.vertices for target in creases], origin)
+    # Test the actual host output against exact trimmed master faces, not the
+    # curve serializer or any geometry produced by the crease generator.
+    assert max(boundary_distances(master,[p for t in creases for p in t.vertices])) < 1e-7
+    assert boundary_distances(master,[(origin[0]+2,origin[1],origin[2]-.25)])[0] > .1
     assert digest(master) == before and face_count(master) == 10
     assert k.recipe_of(geom) == recipe_before and oc.volume(master) == old_volume
     replay = oc.from_recipe(recipe_before)
@@ -188,6 +213,10 @@ for number, origin in (('synthetic-origin', (0, 0, -1.2)),
         assert digest(k.master_of(reopened)) == before
         assert face_count(k.master_of(reopened)) == 10
     print(number, 'legacy faces=10 edges=24; snap-only creases=24; native bytes unchanged')
+if '--membership-only' in sys.argv:
+    print('PASS independent snap membership and exact legacy round-trip')
+    raise SystemExit(0)
+
 # The actual public display-profile generator has D1=0 at knot 20. Native
 # edge/face Common used to fail there and abort every snap source for the object.
 import ast
@@ -210,6 +239,9 @@ print('LEGACY_TRACE_CLIP 12 exact creases; stationary u=20 included; master unch
 
 # A genuine nonrectangular trim and a hole crossing u=1. These are native
 # pcurve wires on an exact extrusion surface, not polygons approximating geometry.
+from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
+from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+from OCP.gp import gp_Pnt
 from OCP.BRepAdaptor import BRepAdaptor_Surface
 from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakeWire
 from OCP.BRepLib import BRepLib

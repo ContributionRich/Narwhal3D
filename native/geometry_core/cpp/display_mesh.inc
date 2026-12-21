@@ -896,6 +896,32 @@ extern "C" std::int32_t narwhal_occt_adapter_validation_threads(const std::int32
   }
 }
 
+// Regression witness independent of the crease generator. A face compound
+// measures the trimmed boundary, not zero distance to a solid's interior.
+extern "C" int narwhal_occt_adapter_crease_membership(
+    const std::uint8_t* data, std::size_t length, const double* points,
+    std::size_t count, double* distances) noexcept {
+  try {
+    const auto shape = deserialize_shape(data, length);
+    ShapeMap faces;
+    map_shapes(shape, TopAbs_FACE, faces);
+    if (faces.Extent() == 0) return kInvalidArgument;
+    BRep_Builder builder;
+    TopoDS_Compound boundary;
+    builder.MakeCompound(boundary);
+    for (int i = 1; i <= faces.Extent(); ++i) builder.Add(boundary, faces.FindKey(i));
+    for (std::size_t i = 0; i < count; ++i) {
+      const auto* p = points + 3*i;
+      const auto vertex = BRepBuilderAPI_MakeVertex(gp_Pnt(p[0],p[1],p[2])).Vertex();
+      BRepExtrema_DistShapeShape distance(vertex, boundary);
+      distance.Perform();
+      if (!distance.IsDone() || !std::isfinite(distance.Value())) return kKernelFailure;
+      distances[i] = distance.Value();
+    }
+    return kOk;
+  } catch (...) { return kKernelFailure; }
+}
+
 // Independent fixture check: no tangent normalization or orientation decisions.
 extern "C" int narwhal_occt_adapter_stationary_derivative_orders(
     const std::uint8_t* data, std::size_t length, double expected_knot,

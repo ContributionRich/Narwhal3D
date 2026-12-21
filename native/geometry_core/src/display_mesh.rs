@@ -1039,6 +1039,45 @@ pub fn kink_parameters(brep: &[u8]) -> Result<Vec<f64>, i64> {
     }
 }
 
+/// Independent exact distance to the trimmed faces of a crease fixture.
+///
+/// # Safety
+/// All spans must be live and disjoint. `points` holds `3 * count` doubles and
+/// `distances` holds `count` doubles. Decode trusted exact B-rep bytes only.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_crease_membership_v1(
+    data: *const u8,
+    length: usize,
+    points: *const f64,
+    count: usize,
+    distances: *mut f64,
+) -> i32 {
+    extern "C" {
+        fn narwhal_occt_adapter_crease_membership(
+            data: *const u8,
+            length: usize,
+            points: *const f64,
+            count: usize,
+            distances: *mut f64,
+        ) -> i32;
+    }
+    if length == 0
+        || length > MAX_BUFFER_BYTES
+        || !(1..=256).contains(&count)
+        || !span_metadata_is_valid(data, length)
+        || !span_metadata_is_valid(points, count * 3)
+        || !span_metadata_is_valid(distances.cast_const(), count)
+        || spans_overlap(data, length, distances.cast(), count * 8)
+        || spans_overlap(points.cast(), count * 24, distances.cast(), count * 8)
+        || unsafe { std::slice::from_raw_parts(points, count * 3) }
+            .iter()
+            .any(|x| !x.is_finite())
+    {
+        return ERROR_INVALID_ARGUMENT as i32;
+    }
+    unsafe { narwhal_occt_adapter_crease_membership(data, length, points, count, distances) }
+}
+
 /// [`kink_parameters`]: returns the break count, writing them when it fits `output_capacity`
 /// (query with capacity 0), or a negative error.
 /// # Safety
