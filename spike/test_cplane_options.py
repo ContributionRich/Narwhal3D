@@ -359,206 +359,32 @@ def _run_native_and_history_tests():
 
 
 def _run_located_face_test():
-    print("-- Located-face occt_backend.nearest_face_frame regression test --")
+    """A moved cylinder must not have its surface transformed twice by the exact query.
+
+    Both production placements are checked through the native kernel: a primitive recipe
+    carrying its placement matrix, and a separate exact transform of a canonical one."""
+    print("-- Moved-face occt_backend.nearest_face_frame regression test --")
     saved_modules = dict(sys.modules)
     existing_pkg = sys.modules.get("narwhal3d")
     saved_pkg_attrs = dict(existing_pkg.__dict__) if existing_pkg is not None else None
     try:
-        try:
-            import OCP  # noqa: F401
-            has_ocp = True
-        except ModuleNotFoundError:
-            has_ocp = False
-
-        if has_ocp:
-            from narwhal3d.kernel import occt_backend as occt
-            from OCP.TopLoc import TopLoc_Location
-            from OCP.gp import gp_Trsf, gp_Vec
-
-            cyl = occt.from_recipe({"kind": "cylinder", "radius": 2.0, "height": 5.0})
-            trsf = gp_Trsf()
-            trsf.SetTranslation(gp_Vec(100.0, 0.0, 0.0))
-            moved = cyl.Moved(TopLoc_Location(trsf))
+        from narwhal3d.kernel import occt_backend as occt
+        move = [1, 0, 0, 100.0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+        canonical = {"kind": "cylinder", "radius": 2.0, "height": 5.0}
+        for label, moved in (
+                ("recipe placement", occt.from_recipe(dict(canonical, xform=move))),
+                ("exact transform", occt.transform(occt.from_recipe(canonical), move))):
             res = occt.nearest_face_frame(moved, (105.0, 0.0, 2.5))
-            check(res is not None, "Located cylinder nearest_face_frame returns a frame")
+            check(res is not None, f"Moved cylinder ({label}) nearest_face_frame returns a frame")
             if res is not None:
                 foot, _du, _dv, normal = res
                 n_hat = _unit(normal)
                 check(
                     _vec_close(foot, (102.0, 0.0, 2.5), tol=1e-6)
                     and _vec_close(n_hat, (1.0, 0.0, 0.0), tol=1e-6),
-                    f"Located cylinder (+100 X) pick (105,0,2.5) -> foot (102,0,2.5), normal +X (got {foot}, {n_hat})",
+                    f"Moved cylinder ({label}, +100 X) pick (105,0,2.5) -> foot (102,0,2.5), "
+                    f"normal +X (got {foot}, {n_hat})",
                 )
-            return
-
-        # Mock OCP verifying `BRep_Tool.Surface_s(face)` is NOT double-transformed.
-        class _GpPnt:
-            def __init__(self, x=0.0, y=0.0, z=0.0):
-                self._x, self._y, self._z = float(x), float(y), float(z)
-
-            def X(self):
-                return self._x
-
-            def Y(self):
-                return self._y
-
-            def Z(self):
-                return self._z
-
-            def SetCoord(self, x, y, z):
-                self._x, self._y, self._z = float(x), float(y), float(z)
-
-            def Transformed(self, trsf):
-                return _GpPnt(self._x + trsf.dx, self._y + trsf.dy, self._z + trsf.dz)
-
-        class _GpVec:
-            def __init__(self, x=0.0, y=0.0, z=0.0):
-                self._x, self._y, self._z = float(x), float(y), float(z)
-
-            def X(self):
-                return self._x
-
-            def Y(self):
-                return self._y
-
-            def Z(self):
-                return self._z
-
-            def SetCoord(self, x, y, z):
-                self._x, self._y, self._z = float(x), float(y), float(z)
-
-            def Crossed(self, other):
-                return _GpVec(*_cross((self._x, self._y, self._z), (other._x, other._y, other._z)))
-
-            def Reverse(self):
-                self._x, self._y, self._z = -self._x, -self._y, -self._z
-
-        class _Trsf:
-            def __init__(self, dx, dy, dz):
-                self.dx, self.dy, self.dz = dx, dy, dz
-
-            def Inverted(self):
-                return _Trsf(-self.dx, -self.dy, -self.dz)
-
-        class _Loc:
-            def __init__(self, dx):
-                self._dx = dx
-
-            def IsIdentity(self):
-                return self._dx == 0.0
-
-            def Transformation(self):
-                return _Trsf(self._dx, 0.0, 0.0)
-
-        class _LocatedCylinderFace:
-            # Cylinder r=2, h=5, translated +100 X.
-            def __init__(self):
-                self.cx, self.r = 100.0, 2.0
-
-            def Location(self):
-                return _Loc(100.0)
-
-            def Orientation(self):
-                return 0
-
-        class _LocatedCylinderSurface:
-            # Mirrors OCCT `BRep_Tool.Surface_s(face)` which ALREADY includes `face.Location()`.
-            def __init__(self, cx, r):
-                self.cx, self.r = cx, r
-
-        class _ShapeAnalysisSurface:
-            def __init__(self, surf):
-                self._surf = surf
-
-            def ValueOfUV(self, pnt, _tol):
-                ang = math.atan2(pnt.Y(), pnt.X() - self._surf.cx)
-                return _GpPnt(ang, pnt.Z(), 0.0)
-
-        class _BRepAdaptorSurface:
-            def __init__(self, face):
-                self._face = face
-
-            def D1(self, u, v, pnt, d1u, d1v):
-                c, s = math.cos(u), math.sin(u)
-                pnt.SetCoord(self._face.cx + self._face.r * c, self._face.r * s, v)
-                d1u.SetCoord(-self._face.r * s, self._face.r * c, 0.0)
-                d1v.SetCoord(0.0, 0.0, 1.0)
-
-        class _Dist:
-            def __init__(self, vertex, face):
-                self._vx, self._vy, self._vz = vertex
-                self._face = face
-
-            def IsDone(self):
-                return True
-
-            def NbSolution(self):
-                return 1
-
-            def Value(self):
-                return abs(math.hypot(self._vx - self._face.cx, self._vy) - self._face.r)
-
-            def PointOnShape2(self, _idx):
-                ang = math.atan2(self._vy, self._vx - self._face.cx)
-                return _GpPnt(
-                    self._face.cx + self._face.r * math.cos(ang),
-                    self._face.r * math.sin(ang),
-                    self._vz,
-                )
-
-        ocp_root = types.ModuleType("OCP")
-        ocp_root._narwhal_test_stub = True
-        sys.modules["OCP"] = ocp_root
-        for sub, attrs in (
-            ("OCP.BRep", {
-                "BRep_Tool": types.SimpleNamespace(
-                    Tolerance_s=lambda _f: 1e-7,
-                    Surface_s=lambda f: _LocatedCylinderSurface(f.cx, f.r),
-                )
-            }),
-            ("OCP.BRepAdaptor", {"BRepAdaptor_Surface": _BRepAdaptorSurface}),
-            ("OCP.BRepBuilderAPI", {
-                "BRepBuilderAPI_MakeVertex": lambda p: types.SimpleNamespace(
-                    Vertex=lambda: (p.X(), p.Y(), p.Z())
-                )
-            }),
-            ("OCP.BRepExtrema", {"BRepExtrema_DistShapeShape": _Dist}),
-            ("OCP.ShapeAnalysis", {"ShapeAnalysis_Surface": _ShapeAnalysisSurface}),
-            ("OCP.TopAbs", {"TopAbs_REVERSED": 1}),
-            ("OCP.gp", {"gp_Pnt": _GpPnt, "gp_Vec": _GpVec}),
-        ):
-            m = types.ModuleType(sub)
-            m._narwhal_test_stub = True
-            for k, v in attrs.items():
-                setattr(m, k, v)
-            sys.modules[sub] = m
-
-        if "narwhal3d" not in sys.modules:
-            pkg = types.ModuleType("narwhal3d")
-            pkg.__path__ = [str(ROOT / "narwhal3d")]
-            sys.modules["narwhal3d"] = pkg
-        if "narwhal3d.kernel" not in sys.modules:
-            kpkg = types.ModuleType("narwhal3d.kernel")
-            kpkg.__path__ = [str(ROOT / "narwhal3d/kernel")]
-            kpkg.KernelError = RuntimeError
-            kpkg.ANALYTIC = "analytic"
-            kpkg.MESH_DERIVED = "mesh_derived"
-            sys.modules["narwhal3d.kernel"] = kpkg
-
-        occt = _load_direct("narwhal3d.kernel.occt_backend", "narwhal3d/kernel/occt_backend.py")
-        occt._need = lambda: None
-        face = _LocatedCylinderFace()
-        occt.unique_faces = lambda _shape: [face]
-        res = occt.nearest_face_frame(face, (105.0, 0.0, 2.5))
-        check(res is not None, "Located cylinder nearest_face_frame returns a frame")
-        if res is not None:
-            foot, _du, _dv, normal = res
-            n_hat = _unit(normal)
-            check(
-                _vec_close(foot, (102.0, 0.0, 2.5), tol=1e-6)
-                and _vec_close(n_hat, (1.0, 0.0, 0.0), tol=1e-6),
-                f"Located cylinder (+100 X) pick (105,0,2.5) -> foot (102,0,2.5), normal +X (got {foot}, {n_hat})",
-            )
     finally:
         _restore_modules(saved_modules, existing_pkg, saved_pkg_attrs)
 

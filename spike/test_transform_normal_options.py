@@ -887,18 +887,18 @@ class TransformNormalTrimmedCylinderOcctTests(unittest.TestCase):
     def setUpClass(cls):
         try:
             import rhino3dm as r3  # noqa: F401
-            from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder  # noqa: F401
         except Exception as exc:  # noqa: BLE001
-            raise unittest.SkipTest(f"real rhino3dm + OCP required: {exc}") from exc
+            raise unittest.SkipTest(f"real rhino3dm required: {exc}") from exc
 
     def _cylinder_and_box_ctx(self):
         import rhino3dm as r3
-        from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder
         from narwhal3d import bridge, commands, kernel
+        from narwhal3d.kernel import occt_backend
 
         cyl = bridge.make_cylinder((0, 0, 0), 2.0, 5.0)
         if kernel.master_of(cyl) is None:
-            kernel.register_master(cyl, BRepPrimAPI_MakeCylinder(2.0, 5.0).Shape())
+            # Native exact replay of the producer's own cylinder recipe.
+            kernel.register_master(cyl, occt_backend.from_recipe(kernel.recipe_of(cyl)))
         box = bridge.make_box((5, 1, 0), (6, 2, 0), 1.0)
 
         class _RealCtx(_FakeCtx):

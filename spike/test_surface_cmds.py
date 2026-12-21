@@ -40,6 +40,11 @@ commands = _load("narwhal3d.commands", "narwhal3d/commands.py")
 from narwhal3d import kernel  # noqa: E402
 from narwhal3d.kernel import occt_backend as ob  # noqa: E402
 
+
+def point_gap(point, shape):
+    """Exact distance from `point` to the nearest face of `shape` (native nearest-face query)."""
+    return ob.closest_point_and_normal_on_shape(shape, point)[0]
+
 checks = 0
 failures = []
 
@@ -420,17 +425,12 @@ check(lm is not None and kernel.honesty_problem(ctx.added[0]) is None
       and "Normal" in (msg or "") and "3 curves" in (msg or ""),
       f"three circles loft into one exact Normal surface ({msg!r})")
 if lm is not None:
-    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
-    from OCP.gp import gp_Pnt
-    gap = BRepExtrema_DistShapeShape(
-        BRepBuilderAPI_MakeVertex(gp_Pnt(8, 0, 10)).Vertex(), lm).Value()
+    gap = point_gap((8, 0, 10), lm)
     check(gap < 1e-6, f"the surface passes through the middle circle (gap {gap:.2e})")
 ctx, msg = run("loft", rings, [""], select=["r1", "r2", "r3"], opts_=[("Style", "Loose")])
 loose = kernel.master_of(ctx.added[0]) if ctx.added else None
 if loose is not None:
-    gap = BRepExtrema_DistShapeShape(
-        BRepBuilderAPI_MakeVertex(gp_Pnt(8, 0, 10)).Vertex(), loose).Value()
+    gap = point_gap((8, 0, 10), loose)
     check(gap > 0.5, f"Style=Loose is a different surface that leaves the middle curve ({gap:.2f})")
 else:
     check(False, f"Style=Loose builds ({msg!r})")
@@ -459,17 +459,9 @@ check(pm is not None and kernel.honesty_problem(ctx.added[0]) is None
       and "Point" in (msg or ""),
       f"Loft Point tapers a circle to an exact apex surface ({msg!r})")
 if pm is not None:
-    from OCP.BRep import BRep_Tool
-    from OCP.TopAbs import TopAbs_EDGE
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
-    degen_edges = 0
-    exp_e = TopExp_Explorer(pm, TopAbs_EDGE)
-    while exp_e.More():
-        edge = TopoDS.Edge_s(exp_e.Current()) if hasattr(TopoDS, "Edge_s") else TopoDS.Edge(exp_e.Current())
-        if BRep_Tool.Degenerated_s(edge):
-            degen_edges += 1
-        exp_e.Next()
+    # Native part query: each unique edge's degenerated flag.
+    degen_edges = sum(1 for i in range(1, len(ob._unique_edges(pm)) + 1)
+                      if ob._part_info(pm, 2, i)[0][1])
     check(degen_edges == 1, f"Point-tapered loft has 1 degenerate apex edge in OCCT (got {degen_edges})")
 ctx, msg = run("loft", rings, ["Closed=Yes", "Point"])
 check(not ctx.added and "cannot be used together" in (msg or "").lower(),
@@ -488,13 +480,7 @@ check(sm is not None and len(ob.unique_faces(sm)) == 1 and not ob.is_airtight(sm
       and kernel.honesty_problem(ctx.added[0]) is None,
       f"four corners make one exact open surface ({msg!r})")
 if sm is not None:
-    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
-    from OCP.gp import gp_Pnt
-
-    def gap_to(point, shape):
-        return BRepExtrema_DistShapeShape(
-            BRepBuilderAPI_MakeVertex(gp_Pnt(*point)).Vertex(), shape).Value()
+    gap_to = point_gap
 
     corners = max(gap_to(p, sm) for p in ((0, 0, 0), (10, 0, 0), (10, 10, 4), (0, 10, 0)))
     # Bilinear: the centre is the average of the four corners, (5, 5, 1); a planar

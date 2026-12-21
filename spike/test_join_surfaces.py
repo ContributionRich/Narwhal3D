@@ -1,7 +1,7 @@
 """Actual SDK admission probe for the exact Join candidate; no UI/binary activation.
 
 Run with bundled Python -B and an explicit NARWHAL_GEOMETRY_CORE candidate.
-This minimal Python suite is required to exercise rhino3dm/OCP handles, exact
+This minimal Python suite is required to exercise rhino3dm/kernel handles, exact
 writer, recipe/.3dm persistence and bridge glue that native tests cannot call.
 Bridge/kernel source is copied to private temporary storage before import;
 worker/runtime helpers retain their source-package path for isolated execution.
@@ -131,7 +131,7 @@ class JoinSurfaces(unittest.TestCase):
         self.assertFalse(closed)
         self.assert_shape(geom, 2, {"PLANE": 1, "CYLINDER": 1})
         capped = self.b.cap_planar_holes_occt(geom)
-        self.assertIsNotNone(capped)
+        self.assertIsNotNone(capped, self.b.last_occt_decline())
         self.assert_shape(capped, 3, {"PLANE": 2, "CYLINDER": 1}, 12 * math.pi)
         self.assertFalse(geom.IsSolid)
 
@@ -173,11 +173,17 @@ class JoinSurfaces(unittest.TestCase):
         self.assert_shape(result[0][1], 6, {"PLANE": 6}, 24.)
         self.assertEqual(before, [g.Encode() for _, g in items])
 
+    def plane_face(self, u0, u1):
+        """Exact z=0 square face x in [u0, u1], y in [0, 1], normal +Z (native replay)."""
+        corners = [(u0, 0., 0.), (u1, 0., 0.), (u1, 1., 0.), (u0, 1., 0.)]
+        loop = [{"ctype": "line", "a": list(corners[i]), "b": list(corners[(i+1) % 4])}
+                for i in range(4)]
+        face = self.ob.from_recipe({"kind": "planar_face", "loops": [loop]})
+        self.assertEqual(self.ob.face_types(face), {"PLANE": 1})
+        return face
+
     def test_bridge_uses_supplied_tolerance_without_document_multiplier(self):
-        from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
-        from OCP.gp import gp_Pln, gp_Ax3
-        first = BRepBuilderAPI_MakeFace(gp_Pln(gp_Ax3()), 0., 1., 0., 1.).Face()
-        second = BRepBuilderAPI_MakeFace(gp_Pln(gp_Ax3()), 1.00005, 2., 0., 1.).Face()
+        first, second = self.plane_face(0., 1.), self.plane_face(1.00005, 2.)
         items = [(name, self.b.occt_backed(shape, self.ob.native_master_recipe(shape)))
                  for name, shape in [("left", first), ("right", second)]]
         self.assertEqual(self.b.join_breps(items, 3e-5), [])
@@ -203,11 +209,8 @@ class JoinSurfaces(unittest.TestCase):
             self.assertEqual(before, [g.Encode() for _, g in items])
 
     def test_default_boundary_gap_inside_and_outside_without_clipping(self):
-        from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
-        from OCP.gp import gp_Pln, gp_Ax3
         for gap, expected in [(.0199, 1), (.0201, 0)]:
-            faces = [BRepBuilderAPI_MakeFace(gp_Pln(gp_Ax3()), 0., 1., 0., 1.).Face(),
-                     BRepBuilderAPI_MakeFace(gp_Pln(gp_Ax3()), 1.+gap, 2., 0., 1.).Face()]
+            faces = [self.plane_face(0., 1.), self.plane_face(1.+gap, 2.)]
             items = [(str(i), self.b.occt_backed(f, self.ob.native_master_recipe(f)))
                      for i, f in enumerate(faces)]
             before = [g.Encode() for _, g in items]
@@ -283,10 +286,7 @@ def fresh_reload(path):
         master = ob.from_recipe(k.recipe_of(geom))
         assert ob.is_airtight(master) and ob.face_types(master) == {"PLANE": 2, "CYLINDER": 1}
         assert abs(ob.volume(master)-12*math.pi) < 1e-9
-        from OCP.BRepGProp import BRepGProp
-        from OCP.GProp import GProp_GProps
-        props = GProp_GProps(); BRepGProp.VolumeProperties_s(master, props)
-        assert abs(props.CentreOfMass().X()-100) < 1e-9
+        assert abs(ob.mass_properties(master)["volume_centroid"][0]-100) < 1e-9
         inner = ob.transform(ob.from_recipe({"kind": "box", "dx": .5, "dy": .5, "dz": .5}), MOVE)
         fused = ob.boolean(master, inner, "UNION")
         assert ob.is_airtight(fused) and ob.face_types(fused).get("CYLINDER") == 1

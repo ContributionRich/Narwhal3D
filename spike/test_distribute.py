@@ -364,12 +364,8 @@ class DistributeCommandTests(unittest.TestCase):
         ctx.add(_box_geom(0.0, 0.0, 0.0), "A")
         cyl = bridge.make_cylinder((2.0, 0.5, 0.0), 0.5, 2.0)
         if kernel.master_of(cyl) is None:
-            from OCP.BRepPrimAPI import BRepPrimAPI_MakeCylinder
-            from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
-            shape = BRepPrimAPI_MakeCylinder(
-                gp_Ax2(gp_Pnt(2.0, 0.5, 0.0), gp_Dir(0.0, 0.0, 1.0)), 0.5, 2.0
-            ).Shape()
-            kernel.register_master(cyl, shape)
+            # Native exact replay of the producer's own cylinder recipe.
+            kernel.register_master(cyl, ob.from_recipe(kernel.recipe_of(cyl)))
         ctx.add(cyl, "Cyl")
         ctx.add(_box_geom(10.0, 0.0, 0.0), "C")
         _, msg, done = _run(ctx, "distribute", ["Mode=Center", "XAxis"])

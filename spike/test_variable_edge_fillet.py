@@ -25,12 +25,23 @@ import rhino3dm as r3
 from narwhal3d import bridge
 from narwhal3d import kernel
 from narwhal3d.kernel import occt_backend as ob
-from OCP.BRep import BRep_Tool
-from OCP.BRepAdaptor import BRepAdaptor_Surface
-from OCP.BRepBuilderAPI import BRepBuilderAPI_MakePolygon
-from OCP.BRepPrimAPI import BRepPrimAPI_MakePrism
-from OCP.GeomAbs import GeomAbs_BSplineSurface
-from OCP.gp import gp_Pnt, gp_Vec
+
+
+def blend_degrees(shape):
+    """Independent native oracle (`cap_surface_witness_v1` mode 0): ``(u degree, v degree)``
+    of the ONE B-spline face of `shape`; refused when there is none or more than one."""
+    import ctypes
+    from narwhal3d import native_geometry
+    data = ob.shape_to_bytes(shape, triangles=False)
+    out = (ctypes.c_double * 8)()
+    with native_geometry._lock:
+        fn = native_geometry._load_locked().library.narwhal_geometry_core_cap_surface_witness_v1
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
+                       ctypes.c_uint32, ctypes.POINTER(ctypes.c_double)]
+        fn.restype = ctypes.c_int32
+        status = fn(data, len(data), data, len(data), 0, out)
+    assert status == 0, f"native B-spline degree witness refused ({status})"
+    return out[0], out[1]
 
 
 def endpoint_witness(shape, anchors, radii):
@@ -39,7 +50,8 @@ def endpoint_witness(shape, anchors, radii):
     Both ends are measured in WORLD space on the finished master, not its recipe or builder.
     Volume alone cannot distinguish swapped ends. This works after rigid moves/rotations.
     """
-    vertices = [BRep_Tool.Pnt_s(v).Coord() for v in ob._unique_vertices(shape)]
+    vertices = [tuple(ob.vertex_at(shape, i))
+                for i in range(1, len(ob._unique_vertices(shape)) + 1)]
     a, b = anchors
     length = math.dist(a, b)
     axis = [(b[i] - a[i]) / length for i in range(3)]
@@ -59,9 +71,8 @@ def smooth_solid(shape):
     assert ob.is_valid(shape), "invalid OCCT master"
     assert ob.is_airtight(shape), "non-airtight OCCT master"
     assert ob.face_types(shape) == {"PLANE": 6, "BSPLINE": 1}, ob.face_types(shape)
-    blend = next(BRepAdaptor_Surface(face) for face in ob.unique_faces(shape)
-                 if BRepAdaptor_Surface(face).GetType() == GeomAbs_BSplineSurface)
-    assert blend.UDegree() >= 2 and blend.VDegree() >= 2, "faceted/ruled blend"
+    udegree, vdegree = blend_degrees(shape)
+    assert udegree >= 2 and vdegree >= 2, "faceted/ruled blend"
 
 
 def source_box():
@@ -128,7 +139,6 @@ class SectionPreviewTests(unittest.TestCase):
         self.check_sections(records[other], anchors[other], (0.8, 0.8))
 
     def test_preview_no_never_builds_candidate_or_mesh(self):
-        import OCP.BRepFilletAPI as fillet_api
         from contextlib import ExitStack
         source = source_box()
         shape = bridge._occt_operand(source)
@@ -136,20 +146,21 @@ class SectionPreviewTests(unittest.TestCase):
         anchors = bridge.bevel_edge_endpoints_occt(source, [1])[1]
         registry = kernel.master_registry_snapshot()
         before = ob.shape_to_bytes(shape, triangles=False)
-        native_builder = fillet_api.BRepFilletAPI_MakeFillet
         calls = []
-        class SimulationOnly:
-            def __init__(self, shape):
-                self.builder = native_builder(shape)
-            def __getattr__(self, name):
-                if name in ("Build", "Shape"):
-                    raise AssertionError(f"Preview=No must not call {name}")
-                return getattr(self.builder, name)
-            def Simulate(self, contour):
-                calls.append(contour)
-                return self.builder.Simulate(contour)
+
+        class NoPythonKernelBindings:
+            """Any import of the old OCCT Python bindings during Preview=No is recorded."""
+            def find_spec(self, name, path=None, target=None):
+                if name == "OCP" or name.startswith("OCP."):
+                    calls.append(name)
+                    raise ImportError(f"Preview=No must not import {name}")
+                return None
         with ExitStack() as stack:
-            stack.enter_context(patch.object(fillet_api, "BRepFilletAPI_MakeFillet", SimulationOnly))
+            # Hide already-loaded binding modules too, so any import reaches the blocker.
+            stack.enter_context(patch.dict(sys.modules))
+            for name in [n for n in sys.modules if n == "OCP" or n.startswith("OCP.")]:
+                del sys.modules[name]
+            stack.enter_context(patch.object(sys, "meta_path", [NoPythonKernelBindings(), *sys.meta_path]))
             for module, name in [(ob, "bevel_edges"), (ob, "from_recipe"), (ob, "tessellate"),
                                  (bridge, "_proxy_from_occt"), (kernel, "register_master")]:
                 stack.enter_context(patch.object(module, name,
@@ -159,7 +170,7 @@ class SectionPreviewTests(unittest.TestCase):
             self.check_sections(records[1], anchors, (0.5, 1.5))
             # Cached results hold plain geometry metadata, not a lazy builder or solid candidate.
             self.assertEqual(json.loads(json.dumps(records))["1"], records[1])
-        # The Python OCP fillet builder is not used at all: sections come from the native
+        # No Python kernel binding is used at all: sections come from the native
         # Simulate-only query (recipe_bevels.inc narwhal_occt_adapter_replay_bevel_sections).
         self.assertEqual(calls, [])
         self.assertEqual(kernel.master_registry_snapshot(), registry)
@@ -405,13 +416,11 @@ class VariableFilletTests(unittest.TestCase):
         rim = next(i for i, (a, b) in ends.items() if math.dist(a, b) < 1e-8)
         with self.assertRaisesRegex(ob.KernelError, "closed contour"):
             ob.bevel_edges(cylinder, 1, edge_radii={rim: (0.5, 1.5)})
-        polygon = BRepBuilderAPI_MakePolygon()
-        for point in [(0, 0, 0), (0, 0, 5), (0, 0, 10), (0, 10, 10), (0, 10, 0)]:
-            polygon.Add(gp_Pnt(*point))
-        polygon.Close()
-        from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
-        split = BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(polygon.Wire()).Face(),
-                                     gp_Vec(10, 0, 0)).Shape()
+        points = [(0, 0, 0), (0, 0, 5), (0, 0, 10), (0, 10, 10), (0, 10, 0)]
+        loop = [{"ctype": "line", "a": list(points[i]), "b": list(points[(i + 1) % 5])}
+                for i in range(5)]
+        split = ob.from_recipe({"kind": "prism", "dir": [10, 0, 0], "both": False, "solid": True,
+                                "a": {"kind": "planar_face", "loops": [loop]}})
         ends = ob.bevel_edge_endpoints(split, range(1, len(ob._unique_edges(split)) + 1))
         halves = [i for i, (a, b) in ends.items() if a[:2] == [0.0, 0.0] and b[:2] == [0.0, 0.0]]
         self.assertEqual(len(halves), 2)

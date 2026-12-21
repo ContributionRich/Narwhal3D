@@ -29,6 +29,7 @@ pub mod recipe_bevels;
 pub mod recipe_composite;
 pub mod recipe_profiles;
 pub mod recipe_surfaces;
+pub mod split_isocurve_witness;
 pub mod step;
 pub mod surface_split;
 pub mod surfacing;
@@ -1119,6 +1120,9 @@ mod master_codec_oracle_tests;
 
 #[cfg(test)]
 mod meshed_master_transform_tests;
+
+#[cfg(test)]
+mod cplane_located_frame_tests;
 
 #[cfg(test)]
 mod tests {
