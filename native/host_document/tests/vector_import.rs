@@ -20,6 +20,23 @@ fn fixture(name: &str) -> std::path::PathBuf {
 /// Import `file`; assert the app's message, that every curve equals the app's (display NURBS
 /// and What facts, same base name) in order, and each layer; one Undo removes everything.
 fn check(file: &str, app: &str, message: &str, layers: &[Option<(&str, [u8; 3])>]) {
+    check_except(file, app, message, layers, &[]);
+}
+
+/// [`check`], except that items in `exact` are NOT compared with the app's curve (the
+/// app approximated them); they are returned for the caller's own exactness witness.
+fn check_except(
+    file: &str,
+    app: &str,
+    message: &str,
+    layers: &[Option<(&str, [u8; 3])>],
+    exact: &[usize],
+) -> Vec<(
+    narwhal_host_document::display::NurbsCurve,
+    narwhal_host_document::display::NurbsCurve,
+)> {
+    use narwhal_host_document::display::DisplayGeometry;
+    let mut kept = Vec::new();
     let mut doc = Document::new().unwrap();
     let current = doc.current_layer();
     let mut tx = doc.begin("Import");
@@ -29,6 +46,15 @@ fn check(file: &str, app: &str, message: &str, layers: &[Option<(&str, [u8; 3])>
     let want = Document::open_3dm(&fixture(app)).unwrap();
     assert_eq!(ids.len(), want.object_ids().len());
     for (i, (g, w)) in ids.iter().zip(want.object_ids()).enumerate() {
+        if exact.contains(&i) {
+            let (Ok(DisplayGeometry::Curve(a)), Ok(DisplayGeometry::Curve(b))) =
+                (doc.display(*g), want.display(*w))
+            else {
+                panic!("{file} item {i}: not curves");
+            };
+            kept.push((a, b));
+            continue;
+        }
         assert_eq!(
             doc.display(*g).unwrap(),
             want.display(*w).unwrap(),
@@ -51,6 +77,7 @@ fn check(file: &str, app: &str, message: &str, layers: &[Option<(&str, [u8; 3])>
     }
     doc.undo().unwrap();
     assert!(doc.object_ids().is_empty());
+    kept
 }
 
 const RED: Option<(&str, [u8; 3])> = Some(("Vector #FF0000", [255, 0, 0]));
@@ -59,21 +86,64 @@ const PDF_NOTES: &str = "text objects were not imported; text converted to curve
     imported; PDF fills import as their boundary paths; hatch fills are not implemented; PDF \
     layer hierarchy and bitmap Pictures are not implemented";
 
+/// Every curve but the elliptical-arc path equals the app's. The arc path is EXACT here
+/// (the app's is a cubic approximation within 3e-4 of the radius): independently, every
+/// sampled point maps back onto the SVG ellipse (centre (35, 90), radii 15 x 10 in user
+/// units under `translate(5,5) rotate(15)`, 0.5 mm per unit, y flipped over 50 mm) to
+/// 1e-12, while the app's approximation is measurably off that ellipse; both share ends.
 #[test]
 fn svg_import_builds_the_apps_curves() {
     if !require_opennurbs() {
         return;
     }
-    check(
+    let kept = check_except(
         "mixed.svg",
         "mixed_svg.app.3dm",
         "Imported 8 object(s) from mixed.svg: 1 circle, 3 curves, 1 ellipse, 1 line, 1 \
-         polyline, 1 rectangle. user unit = 0.5 mm (width 100mm / viewBox 200); APPROXIMATE: 1 \
-         path(s) with elliptical arcs came in as cubic Beziers within 3e-4 of the radius (SVG \
-         arcs are not NURBS-exact through svgpath); NOT imported: 1 text/image/unresolved-use \
-         element(s)",
+         polyline, 1 rectangle. user unit = 0.5 mm (width 100mm / viewBox 200); 1 path(s) \
+         with elliptical arcs came in as exact rational curves; NOT imported: 1 \
+         text/image/unresolved-use element(s)",
         &[RED, RED, RED, BLUE, BLUE, BLUE, BLUE, None],
+        &[6],
     );
+    let (ours, app) = &kept[0];
+    let off = |c: &narwhal_host_document::display::NurbsCurve| {
+        let n = c.cvs.len() / 4;
+        let mut worst = 0.0f64;
+        for s in 0..(n - 1) / 3 {
+            let p = &c.cvs[12 * s..12 * s + 16];
+            for k in 0..=32 {
+                let t = f64::from(k) / 32.0;
+                let u = 1.0 - t;
+                let b = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+                let (mut x, mut y, mut w) = (0.0, 0.0, 0.0);
+                for j in 0..4 {
+                    x += b[j] * p[4 * j];
+                    y += b[j] * p[4 * j + 1];
+                    w += b[j] * p[4 * j + 3];
+                }
+                let (mx, my) = (x / w, y / w);
+                let (uu, vv) = (mx / 0.5 - 5.0, (50.0 - my) / 0.5 - 5.0);
+                let (c15, s15) = (15f64.to_radians().cos(), 15f64.to_radians().sin());
+                let (px, py) = (c15 * uu + s15 * vv, -s15 * uu + c15 * vv);
+                worst = worst.max((((px - 35.0) / 15.0).powi(2) + ((py - 90.0) / 10.0).powi(2) - 1.0).abs());
+            }
+        }
+        worst
+    };
+    assert_eq!(ours.order, 4);
+    assert!(ours.rational, "exact arcs are rational");
+    let (e_ours, e_app) = (off(ours), off(app));
+    assert!(e_ours < 1e-12, "exact arc off the ellipse by {e_ours}");
+    assert!(e_app > 1e-6, "witness cannot see the app's approximation ({e_app})");
+    let end = |c: &narwhal_host_document::display::NurbsCurve, i: usize| {
+        let h = &c.cvs[4 * i..4 * i + 4];
+        [h[0] / h[3], h[1] / h[3]]
+    };
+    for (a, b) in [(0, 0), (ours.cvs.len() / 4 - 1, app.cvs.len() / 4 - 1)] {
+        let (p, q) = (end(ours, a), end(app, b));
+        assert!((p[0] - q[0]).abs() < 1e-9 && (p[1] - q[1]).abs() < 1e-9, "{p:?} {q:?}");
+    }
 }
 
 #[test]
