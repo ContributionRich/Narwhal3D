@@ -56,7 +56,7 @@ impl App {
         // The focused widget first: while a text field edits, its keys are its own
         // (Delete, Ctrl+C/V/X, Ctrl+S, Ctrl+M never reach the document behind it), and
         // while an input method composes, every key belongs to the composition.
-        if self.text_field_focused() || !self.hud.cmd.preedit().is_empty() {
+        if self.text_field_focused() || !self.hud.cmd.preedit().is_empty() || self.popup_open() {
             return None;
         }
         // Ctrl+M: maximize or restore the active viewport (a view change; it may run
@@ -199,6 +199,7 @@ impl App {
         self.hud.sel_rect = None;
         self.gum = None;
         self.gum_alt = None;
+        self.close_popups();
         self.scene.set_preview(Default::default());
         self.alt = false;
         self.shift = false;
