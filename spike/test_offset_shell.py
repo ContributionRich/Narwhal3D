@@ -901,14 +901,8 @@ class OffsetPolysurfacePlanNativeTests(unittest.TestCase):
             )
 
 
-try:
-    import OCP.BRepOffset  # noqa: F401
-    _HAVE_OCP = True
-except ImportError:
-    _HAVE_OCP = False
-
-
-@unittest.skipUnless(_HAVE_RHINO3DM and _HAVE_OCP, "requires rhino3dm and OCP")
+# The native geometry core is required (no library-missing skip); only rhino3dm may be absent.
+@unittest.skipUnless(_HAVE_RHINO3DM, "requires rhino3dm")
 class OffsetPolysurfaceExactOCCTTests(unittest.TestCase):
     """Exact OCCT verification for #464 through the PRODUCTION route only.
 
@@ -920,20 +914,12 @@ class OffsetPolysurfaceExactOCCTTests(unittest.TestCase):
     def test_exact_box_drilled_hole_save_reload_replay(self):
         import tempfile
         import rhino3dm as r3
-        from OCP.BRepAdaptor import BRepAdaptor_Surface
-        from OCP.BRepGProp import BRepGProp
-        from OCP.GeomAbs import GeomAbs_Cylinder
-        from OCP.GProp import GProp_GProps
-        from OCP.TopAbs import TopAbs_FACE
-        from OCP.TopExp import TopExp_Explorer
-        from OCP.TopoDS import TopoDS
         from narwhal3d import bridge, kernel
         from narwhal3d.kernel import occt_backend as occt
 
-        def _ocp_volume(sh):
-            props = GProp_GProps()
-            BRepGProp.VolumeProperties_s(sh, props)
-            return float(props.Mass())
+        def _exact_volume(sh):
+            # Native exact integration at an explicit tolerance, never a mesh measure.
+            return float(occt.mass_properties(sh)["volume"])
 
         box_rec = {"kind": "box", "dx": 10.0, "dy": 10.0, "dz": 10.0}
         cyl_rec = {"kind": "cylinder", "radius": 2.0, "height": 12.0,
@@ -945,7 +931,7 @@ class OffsetPolysurfaceExactOCCTTests(unittest.TestCase):
         self.assertTrue(occt.is_airtight(out_box))
         self.assertTrue(occt.is_valid(out_box))
         self.assertEqual(occt.face_types(out_box), {"PLANE": 6})
-        self.assertAlmostEqual(_ocp_volume(out_box), 12.0 ** 3, delta=1e-9)
+        self.assertAlmostEqual(_exact_volume(out_box), 12.0 ** 3, delta=1e-9)
 
         # 2. Drilled box (hole r=2) offset outward by +0.5 -> one exact CYLINDER r=1.5
         out_drilled = occt.from_recipe(
@@ -953,17 +939,13 @@ class OffsetPolysurfaceExactOCCTTests(unittest.TestCase):
         self.assertTrue(occt.is_airtight(out_drilled))
         self.assertTrue(occt.is_valid(out_drilled))
         self.assertEqual(occt.face_types(out_drilled), {"PLANE": 6, "CYLINDER": 1})
-        cyl_radii = []
-        exp = TopExp_Explorer(out_drilled, TopAbs_FACE)
-        while exp.More():
-            ad = BRepAdaptor_Surface(TopoDS.Face(exp.Current()), True)
-            if ad.GetType() == GeomAbs_Cylinder:
-                cyl_radii.append(ad.Cylinder().Radius())
-            exp.Next()
-        self.assertEqual(len(cyl_radii), 1)
-        self.assertAlmostEqual(cyl_radii[0], 1.5, delta=1e-9)
+        # The hole wall's own analytic radius (native nearest-face query on the wall).
+        wall = occt.nearest_face_radius(out_drilled, (5.0, 6.5, 5.0))
+        self.assertEqual(wall["kind"], "CYLINDER")
+        self.assertLess(wall["distance"], 1e-9)
+        self.assertAlmostEqual(wall["radius"], 1.5, delta=1e-9)
         expected_drilled_vol = 11.0 ** 3 - math.pi * (1.5 ** 2) * 11.0
-        self.assertAlmostEqual(_ocp_volume(out_drilled), expected_drilled_vol, delta=1e-9)
+        self.assertAlmostEqual(_exact_volume(out_drilled), expected_drilled_vol, delta=1e-9)
 
         # 3. Collapsing offset (box -6) is refused by name, not approximated
         with self.assertRaises(Exception) as refused:
@@ -979,7 +961,7 @@ class OffsetPolysurfaceExactOCCTTests(unittest.TestCase):
         rec1 = kernel.recipe_of(off1)
         self.assertEqual(rec1.get("kind"), "offset")
         self.assertEqual(rec1.get("a"), box_rec)
-        self.assertAlmostEqual(_ocp_volume(kernel.master_of(off1)), 1728.0, delta=1e-9)
+        self.assertAlmostEqual(_exact_volume(kernel.master_of(off1)), 1728.0, delta=1e-9)
 
         with tempfile.TemporaryDirectory() as td:
             path = os.path.join(td, "offset_roundtrip.3dm")
@@ -995,13 +977,13 @@ class OffsetPolysurfaceExactOCCTTests(unittest.TestCase):
             m1 = kernel.master_of(reloaded)
             self.assertIsNotNone(m1)
             self.assertEqual(occt.face_types(m1), {"PLANE": 6})
-            self.assertAlmostEqual(_ocp_volume(m1), 1728.0, delta=1e-9)
+            self.assertAlmostEqual(_exact_volume(m1), 1728.0, delta=1e-9)
 
             off2 = bridge.offset_polysurface_occt(reloaded, 0.5, solid=True)
             m2 = kernel.master_of(off2)
             self.assertIsNotNone(m2)
             self.assertEqual(occt.face_types(m2), {"PLANE": 6})
-            self.assertAlmostEqual(_ocp_volume(m2), 13.0 ** 3, delta=1e-9)
+            self.assertAlmostEqual(_exact_volume(m2), 13.0 ** 3, delta=1e-9)
             self.assertTrue(occt.is_airtight(m2))
 
         # 5. Proxy-only brep (no master, no recipe) refused by name
