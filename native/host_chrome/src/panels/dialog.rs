@@ -159,6 +159,16 @@ impl Dialog {
         })
     }
 
+    /// A question whose Yes / No buttons carry the given labels (Cancel stays Cancel);
+    /// Y / N / Esc still answer it.
+    pub fn question_labeled(heading: &str, body: &str, yes: &str, no: &str) -> Self {
+        let mut d = Dialog::question(heading, body);
+        if let Dialog::Question(q) = &mut d {
+            q.spec.labels = ["Cancel".into(), no.into(), yes.into()];
+        }
+        d
+    }
+
     /// The Units dialog showing the document's unit system and tolerance. A unit
     /// system the dialog does not list opens on Millimeters (OURS) -- the field and
     /// the list then show what OK would set.
@@ -174,6 +184,14 @@ impl Dialog {
     }
 
     /// The question's heading, for the host's log and tests.
+    /// A question's body text and its Cancel / No / Yes labels (None: not a question).
+    pub fn question_text(&self) -> Option<(&str, &[String; 3])> {
+        match self {
+            Dialog::Question(q) => Some((&q.spec.body, &q.spec.labels)),
+            Dialog::Units(_) => None,
+        }
+    }
+
     pub fn heading(&self) -> &str {
         match self {
             Dialog::Question(q) => &q.spec.heading,

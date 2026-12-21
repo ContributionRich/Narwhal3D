@@ -127,6 +127,8 @@ pub struct App {
     doc_prompt: Option<docstate::DocPrompt>,
     /// Exit was allowed (nothing unsaved, or saved/discarded on request).
     exit_approved: bool,
+    /// The unsaved-work guard of the document on show (Close / Open / New / Exit).
+    doc_guard: unsaved::DocGuard,
     /// The open Properties picker's edits, row by row.
     prop_choices: Vec<props::Choice>,
     /// A running Insert (its prompts and preview).
@@ -905,6 +907,7 @@ impl App {
             prop_prompt: None,
             doc_prompt: None,
             exit_approved: false,
+            doc_guard: Default::default(),
             prop_choices: Vec::new(),
             inserting: None,
             picturing: None,
@@ -1261,8 +1264,9 @@ impl App {
         Some(match word.as_str() {
             "open" => self.guard(unsaved::Replace::Open(path)),
             "new" => self.guard(unsaved::Replace::New),
-            "close" | "exit" => self.guard(unsaved::Replace::Exit),
-            "save" | "saveas" => self.save_file(path, word == "saveas"),
+            "close" => self.guard(unsaved::Replace::Close),
+            "exit" => self.guard(unsaved::Replace::Exit),
+            "save" | "saveas" => self.guarded_save(path, word == "saveas"),
             "insert" => match path {
                 Some(p) => self.begin_insert(p),
                 None => Err("Insert: type \"Insert <path>\"".into()),
@@ -1868,6 +1872,11 @@ impl App {
     /// Starts keeping preferences in `path`: its saved settings apply now and later
     /// changes are written back ([`App::save_prefs`]).
     pub fn load_prefs(&mut self, path: std::path::PathBuf) {
+        if let Some(problem) = crate::prefs::problem(&path) {
+            // Never a crash: the session starts on the defaults and says so.
+            eprintln!("narwhal-host: Preferences: {problem}");
+            self.hud.cmd.message(format!("Preferences: {problem}"));
+        }
         let p = crate::prefs::load(&path);
         for (key, on) in [
             ("grid_snap", p.grid_snap),
@@ -12920,6 +12929,43 @@ mod preferences {
         let mut c = app();
         c.hud.toggle("ortho");
         c.save_prefs().unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// #1144 acceptance 2: a corrupt preferences file starts the session on the
+    /// defaults with a warning (never a crash), keeps the corrupt bytes aside, and the
+    /// next change writes a good file again.
+    #[test]
+    fn a_corrupt_preferences_file_falls_back_to_defaults_with_a_warning() {
+        let dir = std::env::temp_dir().join(format!("nh-app-badprefs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("preferences.json");
+        for bad in [&b"{\"ortho\": true, oops"[..], b"[true]", b"\xff\xfe"] {
+            std::fs::write(&f, bad).unwrap();
+            let mut a = app();
+            a.hud.toggle("ortho");
+            a.load_prefs(f.clone());
+            assert!(!a.hud.flag("ortho"), "defaults");
+            assert!(a.hud.flag("gumball"), "defaults");
+            let said = a.hud.cmd.transcript().join("\n");
+            assert!(
+                said.contains("is corrupt") && said.contains("using defaults"),
+                "{said}"
+            );
+            let mut kept = f.clone().into_os_string();
+            kept.push(".corrupt");
+            assert_eq!(std::fs::read(&kept).unwrap(), bad, "kept aside");
+            a.hud.toggle("grid_snap");
+            a.save_prefs().unwrap();
+            let mut b = app();
+            b.load_prefs(f.clone());
+            assert!(b.hud.flag("grid_snap"), "the next change is kept");
+            assert!(
+                !b.hud.cmd.transcript().join("\n").contains("corrupt"),
+                "good again"
+            );
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 }

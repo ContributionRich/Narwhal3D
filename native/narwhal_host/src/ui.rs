@@ -108,7 +108,7 @@ pub fn theme() -> ThemeId {
         let env = std::env::var("NARWHAL3D_THEME").ok();
         let saved = crate::prefs::path()
             .ok()
-            .map(|p| narwhal_application_core::user_settings::read_preferences(&p))
+            .map(|p| crate::prefs::read(&p))
             .and_then(|m| m.get("theme").and_then(|v| v.as_str()).map(str::to_owned));
         resolve_theme(env.as_deref(), saved.as_deref())
     })

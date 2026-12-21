@@ -1446,6 +1446,7 @@ dependencies = [
  "narwhal-host-chrome",
  "narwhal-host-document",
  "narwhal-host-gumball",
+ "narwhal-host-prefs",
  "narwhal-host-scene",
  "narwhal-host-select",
  "narwhal-host-snaps",
@@ -1454,6 +1455,7 @@ dependencies = [
  "narwhal-selection-core",
  "narwhal-ui-paint-wgpu",
  "narwhal_command_core",
+ "narwhal_host_doc_guard",
  "narwhal_ui_core",
  "png",
  "pollster 0.4.0",
@@ -1504,6 +1506,15 @@ version = "0.1.0"
 dependencies = [
  "narwhal-pure-core",
  "narwhal_ui_core",
+]
+
+[[package]]
+name = "narwhal-host-prefs"
+version = "0.1.0"
+dependencies = [
+ "narwhal-application-core",
+ "narwhal-host-snaps",
+ "serde_json",
 ]
 
 [[package]]
@@ -1565,6 +1576,10 @@ dependencies = [
  "narwhal-document-core",
  "narwhal-pure-core",
 ]
+
+[[package]]
+name = "narwhal_host_doc_guard"
+version = "0.1.0"
 
 [[package]]
 name = "narwhal_ui_core"
