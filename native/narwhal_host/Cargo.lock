@@ -1314,6 +1314,7 @@ dependencies = [
  "jpeg-encoder",
  "narwhal-application-core",
  "narwhal-automation",
+ "narwhal-detmath",
  "narwhal-document-core",
  "narwhal-host-automation",
  "narwhal-host-chrome",

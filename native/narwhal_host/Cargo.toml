@@ -16,6 +16,7 @@ name = "narwhal_host"
 path = "src/lib.rs"
 
 [dependencies]
+narwhal-detmath = { path = "../detmath" }
 narwhal-platform-host = { path = "../platform_host" }
 bytemuck = { version = "=1.25.2", features = ["derive"] }
 narwhal-document-core = { path = "../document_core" }
