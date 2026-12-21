@@ -49,6 +49,7 @@ mod picture;
 mod previews;
 mod print_out;
 mod project;
+mod layercmds;
 mod selcmds;
 mod setcmds;
 mod viewcmds;
@@ -156,6 +157,7 @@ pub struct App {
     /// The prompted/measured selection commands (`selcmds`) and their remembered limits.
     selc: Option<selcmds::Running>,
     setc: Option<setcmds::Running>,
+    layc: Option<layercmds::Running>,
     selc_sticky: Vec<(u32, narwhal_command_core::selection::Threshold)>,
     /// The AutoSave settings (None: this run never autosaves, e.g. tests).
     pub autosave_settings: Option<narwhal_host_document::autosave::AutosaveSettings>,
@@ -534,7 +536,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 98] = [
+pub const HOST_RUN_COMMANDS: [&str; 102] = [
     "Text",
     "Leader",
     "Dim",
@@ -630,6 +632,10 @@ pub const HOST_RUN_COMMANDS: [&str; 98] = [
     "Plan",
     "Grid",
     "SnapSize",
+    "Layer",
+    "MatchLayer",
+    "CopyToLayer",
+    "DupLayer",
     "CopyToClipboard",
     "Cut",
     "Paste",
@@ -969,6 +975,7 @@ impl App {
             objc_sticky: Default::default(),
             selc: None,
             setc: None,
+            layc: None,
             selc_sticky: Vec::new(),
             autosave_settings: None,
             prefs_path: None,
@@ -2084,7 +2091,8 @@ impl App {
             || self.cplaning.is_some()
             || self.objc.is_some()
             || self.selc.is_some()
-            || self.setc.is_some();
+            || self.setc.is_some()
+            || self.layc.is_some();
         self.hud.prompt = self.runner.prompt().map(str::to_string);
         if !active {
             self.lock = None;
@@ -3163,6 +3171,9 @@ impl App {
         if let Some(c) = self.setc_command(word) {
             return c;
         }
+        if let Some(c) = self.layc_command(word) {
+            return c;
+        }
         if self.runner.resolve(word).as_deref() == Some("Osnap") {
             let v = self.hud.bands(self.width, self.height).viewport;
             self.hud.osnap_popup = Some((
@@ -3932,6 +3943,12 @@ impl App {
                 self.hud.cmd.clear();
                 self.cplane_input(&line)
             }
+            Action::Run(line) if self.layc.is_some() => {
+                self.hud.cmd.clear();
+                let c = self.layc_input(&line);
+                self.sync();
+                c
+            }
             Action::Run(line) if self.setc.is_some() => {
                 self.hud.cmd.clear();
                 let c = self.setc_input(&line);
@@ -4056,6 +4073,7 @@ impl App {
             Action::Cancel if self.cplaning.is_some() => self.cplane_cancel(),
             Action::Cancel if self.objc.is_some() => self.objc_cancel(),
             Action::Cancel if self.setc.is_some() => self.setc_cancel(),
+            Action::Cancel if self.layc.is_some() => self.layc_cancel(),
             Action::Cancel if self.selc.is_some() => self.selc_cancel(),
             Action::Cancel if self.gum_menu.strength_prompt => {
                 self.gum_menu.strength_prompt = false;
@@ -4791,6 +4809,11 @@ impl App {
                 c
             }
             Click::Viewport if self.cplaning.is_some() => self.cplane_click(x, y),
+            Click::Viewport if self.layc.is_some() => {
+                let c = self.layc_click(x, y);
+                self.sync();
+                c
+            }
             Click::Viewport if self.objc.is_some() => {
                 let c = self.objc_click(x, y);
                 self.sync();
@@ -5714,7 +5737,10 @@ impl App {
                 lines.push(line.clone());
             }
         } else if matches!(
-            self.runner.step_kind().or(self.objc_step_kind()),
+            self.runner
+                .step_kind()
+                .or(self.objc_step_kind())
+                .or(self.layc_step_kind()),
             Some(StepKind::Objects | StepKind::ObjectsMulti | StepKind::Name)
         ) {
             let Some((x, y)) = self.cursor else { return };

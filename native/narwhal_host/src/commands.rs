@@ -129,7 +129,6 @@ pub const NATIVE_HOST_REFUSED: &[&str] = &[
     "setortho",
     "namedcplane",
     "help",
-    "layer",
     "optionsimport",
     "optionsexport",
     "setusertext",
@@ -143,11 +142,8 @@ pub const NATIVE_HOST_REFUSED: &[&str] = &[
     "incrementalsave",
     "setlayertoobject",
     "onelayeroff",
-    "matchlayer",
     "sellayernumber",
     "onelayeron",
-    "copytolayer",
-    "duplayer",
 ];
 
 /// The named refusal for a catalog key, or `None` when the host runs it.
