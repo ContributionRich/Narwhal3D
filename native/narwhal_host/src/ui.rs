@@ -130,6 +130,44 @@ pub const POPUP_SEPARATOR: &str = "-";
 /// `_caption_popup_rows`: rows the app cannot run are listed but disabled).
 pub const POPUP_GREYED: char = '~';
 
+/// MEASURED ui_core popup.rs `layout`: a separator row is 9 px tall (items 22).
+pub const POPUP_SEPARATOR_H: f64 = 9.0;
+
+/// The window rects `[x, y, w, h]` of a choose popup's rows anchored at `at`: rows
+/// are `layer_popup::menu_row` tall and wide, separators [`POPUP_SEPARATOR_H`]; the
+/// popup widens to fit its longest label (estimated 0.6 em per char, + 2 x 16 px).
+pub fn choose_rows(at: [f64; 2], rows: &[String]) -> Vec<[f64; 4]> {
+    let longest = rows.iter().map(|r| r.chars().count()).max().unwrap_or(0) as f64;
+    let w = layer_popup::MENU_W.max(longest * 0.6 * FONT_PX + 32.0);
+    let mut y = at[1];
+    rows.iter()
+        .map(|r| {
+            let h = if r == POPUP_SEPARATOR {
+                POPUP_SEPARATOR_H
+            } else {
+                layer_popup::MENU_ROW_H
+            };
+            y += h;
+            [at[0], y - h, w, h]
+        })
+        .collect()
+}
+
+/// `at` moved so a choose popup of `rows` fits a `width` x `height` window with a
+/// 4 px margin (MEASURED ui_core popup.rs `layout` clamps the same way).
+pub fn choose_fit(at: [f64; 2], rows: &[String], width: u32, height: u32) -> [f64; 2] {
+    let r = choose_rows([0.0, 0.0], rows);
+    let (w, h) = (
+        r.first().map_or(0.0, |q| q[2]),
+        r.last().map_or(0.0, |q| q[1] + q[3]),
+    );
+    let m = 4.0;
+    [
+        at[0].min(width as f64 - m - w).max(m),
+        at[1].min(height as f64 - m - h).max(m),
+    ]
+}
+
 pub fn token(name: &str) -> [f64; 4] {
     let c = token_rgb(theme(), name).unwrap_or([255, 0, 255]);
     [
@@ -543,10 +581,10 @@ impl HostUi {
     /// The row of the open "Choose object" menu under window pixel (x, y).
     pub fn choose_row_at(&self, x: f64, y: f64) -> Option<usize> {
         let (at, rows) = self.choose_popup.as_ref()?;
-        (0..rows.len()).find(|&k| {
-            let r = layer_popup::menu_row(*at, k);
-            x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]
-        })
+        choose_rows(*at, rows)
+            .iter()
+            .position(|r| x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3])
+            .filter(|&k| rows[k] != POPUP_SEPARATOR && !rows[k].starts_with(POPUP_GREYED))
     }
 
     /// Turns the chrome on; `registered` are the command keys the host can run.
@@ -771,7 +809,8 @@ impl HostUi {
     /// The viewport tabs' window rects `[x0, y0, x1, y1]`, in `marks.tabs` order.
     pub fn view_tab_boxes(&self) -> Vec<[f64; 4]> {
         // OURS: no strip on a viewport area too short to show it and a view.
-        if self.marks.tab_area[3] < 4.0 * crate::viewchrome::TAB_H {
+        let k = self.chrome_state.scale;
+        if self.marks.tab_area[3] < 4.0 * crate::viewchrome::TAB_H * k {
             return Vec::new();
         }
         let widths: Vec<f64> = self
@@ -783,10 +822,11 @@ impl HostUi {
                     .get(l)
                     .copied()
                     .unwrap_or(l.chars().count() as f64 * 0.6 * FONT_PX)
+                    * k
             })
             .collect();
         let add: Vec<bool> = self.marks.tabs.iter().map(|t| t.1.is_none()).collect();
-        crate::viewchrome::tab_boxes(self.marks.tab_area, &widths, &add)
+        crate::viewchrome::tab_boxes(self.marks.tab_area, &widths, &add, k)
     }
 
     /// The viewport tab (index into `marks.tabs`) at window pixel `x, y` (half-open
@@ -830,8 +870,7 @@ impl HostUi {
             return Click::Band;
         }
         if let Some((at, rows)) = self.choose_popup.take() {
-            for k in 0..rows.len() {
-                let r = layer_popup::menu_row(at, k);
+            for (k, r) in choose_rows(at, &rows).into_iter().enumerate() {
                 if x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3] {
                     return Click::Choose(k);
                 }
@@ -1127,15 +1166,28 @@ impl HostUi {
             // Bare frames (no chrome): the plain title text and the active outline.
             for (i, (r, name)) in self.marks.views.iter().enumerate() {
                 let active = self.marks.active_view == Some(i);
-                let c = token(if active { "ACCENT_TITLE" } else { "VIEWPORT_TEXT" });
+                let c = token(if active {
+                    "ACCENT_TITLE"
+                } else {
+                    "VIEWPORT_TEXT"
+                });
                 let base = h - (r[1] + VIEW_TITLE_INSET + FONT_PX);
-                l.text(r[0] + VIEW_TITLE_INSET, base, FONT_PX, 0, c, name.as_bytes())?;
+                l.text(
+                    r[0] + VIEW_TITLE_INSET,
+                    base,
+                    FONT_PX,
+                    0,
+                    c,
+                    name.as_bytes(),
+                )?;
                 if active && self.marks.views.len() > 1 {
                     let q = flip([r[0], r[1], r[0] + r[2], r[1] + r[3]]);
                     let (x0, y0, x1, y1) = (q[0] + 0.5, q[1] + 0.5, q[2] - 0.5, q[3] - 0.5);
                     l.lines(
-                        &[x0, y0, x1, y0, x1, y0, x1, y1, x1, y1, x0, y1, x0, y1, x0, y0]
-                            .map(|v| v as f32),
+                        &[
+                            x0, y0, x1, y0, x1, y0, x1, y1, x1, y1, x0, y1, x0, y1, x0, y0,
+                        ]
+                        .map(|v| v as f32),
                         token("ACCENT"),
                     )?;
                 }
@@ -1198,7 +1250,8 @@ impl HostUi {
 
         // The viewport tab strip (MEASURED ui.py `draw_viewport_tabs`): a band along
         // the bottom of the viewport area, the active tab filled and outlined.
-        if self.chrome.is_some() && !self.marks.tabs.is_empty() && self.marks.tab_area[3] >= 4.0 * crate::viewchrome::TAB_H {
+        if self.chrome.is_some() && !self.marks.tabs.is_empty() && !self.view_tab_boxes().is_empty()
+        {
             for (label, _, _) in &self.marks.tabs {
                 if !self.title_widths.contains_key(label) {
                     let w = measure(label, FONT_PX);
@@ -1206,7 +1259,7 @@ impl HostUi {
                 }
             }
             let a = self.marks.tab_area;
-            let th = crate::viewchrome::TAB_H;
+            let th = crate::viewchrome::TAB_H * s;
             let bottom = a[1] + a[3];
             l.rect(
                 flip([a[0], bottom - th, a[0] + a[2], bottom]),
@@ -1216,15 +1269,15 @@ impl HostUi {
                 if *active {
                     let b = token("BORDER");
                     l.rect(flip(*r), token("ACCENT_SOFT"))?;
-                    l.rect(flip([r[0], r[1], r[2], r[1] + 1.0]), b)?;
-                    l.rect(flip([r[0], r[1], r[0] + 1.0, r[3]]), b)?;
-                    l.rect(flip([r[2] - 1.0, r[1], r[2], r[3]]), b)?;
+                    l.rect(flip([r[0], r[1], r[2], r[1] + s]), b)?;
+                    l.rect(flip([r[0], r[1], r[0] + s, r[3]]), b)?;
+                    l.rect(flip([r[2] - s, r[1], r[2], r[3]]), b)?;
                 }
                 let c = token(if *active { "TEXT_STRONG" } else { "TEXT" });
                 l.text(
-                    r[0] + crate::viewchrome::TAB_PAD_X,
-                    h - r[3] + 5.0,
-                    FONT_PX,
+                    r[0] + crate::viewchrome::TAB_PAD_X * s,
+                    h - r[3] + 5.0 * s,
+                    FONT_PX * s,
                     0,
                     c,
                     label.as_bytes(),
@@ -1659,14 +1712,18 @@ impl HostUi {
         // The "Choose object" menu, over the chrome.
         if let Some((at, rows)) = &self.choose_popup {
             let r = |q: [f64; 4]| flip([q[0], q[1], q[0] + q[2], q[1] + q[3]]);
-            let last = layer_popup::menu_row(*at, rows.len().saturating_sub(1));
+            let boxes = choose_rows(*at, rows);
+            let last = boxes.last().copied().unwrap_or([at[0], at[1], 0.0, 0.0]);
             let frame = [at[0], at[1], last[2], last[1] + last[3] - at[1]];
             l.rect(r(frame), token("CONSOLE_BG"))?;
             for (k, label) in rows.iter().enumerate() {
-                let q = layer_popup::menu_row(*at, k);
+                let q = boxes[k];
                 if label == POPUP_SEPARATOR {
                     let m = q[1] + q[3] / 2.0;
-                    l.rect(r([q[0] + 6.0, m, q[2] - 12.0, 1.0]), token("CONSOLE_BORDER"))?;
+                    l.rect(
+                        r([q[0] + 6.0, m, q[2] - 12.0, 1.0]),
+                        token("CONSOLE_BORDER"),
+                    )?;
                     continue;
                 }
                 let (label, greyed) = match label.strip_prefix(POPUP_GREYED) {
@@ -2210,7 +2267,10 @@ mod tests {
         let pinned = ui.chrome_state.scale;
         ui.follow_interface_scale = false;
         ui.apply_interface_scale(1280, 800);
-        assert_eq!(ui.chrome_state.scale, pinned, "a pinned scale is left alone");
+        assert_eq!(
+            ui.chrome_state.scale, pinned,
+            "a pinned scale is left alone"
+        );
     }
 
     /// Chip extents MEASURED on today's 2560 x 1348 capture at scale 1.3 (outline x):

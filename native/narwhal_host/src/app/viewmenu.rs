@@ -94,7 +94,11 @@ pub(super) fn all_rows() -> Vec<Row> {
 
 /// Whether the native host runs `line`'s command (not on the refused list).
 fn runs(line: &str) -> bool {
-    let key = line.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+    let key = line
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
     crate::commands::refusal(&key).is_none()
 }
 
@@ -126,11 +130,7 @@ impl App {
             .map(|r| match *r {
                 Row::Maximize if self.scene.maximized => lab(false, true, "Restore"),
                 Row::Maximize => lab(false, true, "Maximize"),
-                Row::Display(n) => lab(
-                    v.mode.name() == n,
-                    crate::render::parse_mode(n).is_ok(),
-                    n,
-                ),
+                Row::Display(n) => lab(v.mode.name() == n, crate::render::parse_mode(n).is_ok(), n),
                 Row::Command(l, c) => lab(false, runs(c), l),
                 Row::PanZoomRotate => lab(false, true, "Pan, Zoom, and Rotate  >"),
                 Row::Close => lab(false, true, "Close Viewport"),
@@ -203,7 +203,9 @@ impl App {
         self.sync_cplane();
         self.sync();
         self.view_menu_sub = false;
-        self.hud.choose_popup = Some(([x, y], self.view_menu_rows(k, &all_rows())));
+        let rows = self.view_menu_rows(k, &all_rows());
+        let at = crate::ui::choose_fit([x, y], &rows, self.width, self.height);
+        self.hud.choose_popup = Some((at, rows));
         self.view_menu = Some(k);
         Some(Changed {
             redraw: true,
@@ -229,10 +231,12 @@ impl App {
             Some(Row::Close) => Some("CloseViewport"),
             Some(Row::PanZoomRotate) => {
                 // The submenu opens beside its row (OURS: to the right, top-aligned).
-                let r = narwhal_ui_core::layer_popup::menu_row(at, row);
+                let all = self.view_menu_rows(k, &all_rows());
+                let r = crate::ui::choose_rows(at, &all)[row];
                 self.view_menu_sub = true;
                 let sub = self.view_menu_rows(k, &SUB_ROWS);
-                self.hud.choose_popup = Some(([r[0] + r[2], r[1]], sub));
+                let at = crate::ui::choose_fit([r[0] + r[2], r[1]], &sub, self.width, self.height);
+                self.hud.choose_popup = Some((at, sub));
                 self.view_menu = Some(k);
                 self.sync();
                 return Changed {
@@ -242,7 +246,9 @@ impl App {
             }
             Some(Row::Command(label, cmd)) => {
                 if !runs(cmd) {
-                    self.hud.cmd.message(format!("{label} is not implemented yet"));
+                    self.hud
+                        .cmd
+                        .message(format!("{label} is not implemented yet"));
                     None
                 } else {
                     self.sync();
@@ -251,7 +257,9 @@ impl App {
                 }
             }
             Some(Row::Todo(label)) => {
-                self.hud.cmd.message(format!("{label} is not implemented yet"));
+                self.hud
+                    .cmd
+                    .message(format!("{label} is not implemented yet"));
                 None
             }
             Some(Row::Separator) | None => None,
@@ -274,11 +282,8 @@ mod tests {
     use super::super::tests::{four_views, typed};
     use super::*;
     use crate::render::Mode;
-    use narwhal_ui_core::layer_popup::menu_row;
 
-    /// A point just inside pane `i`'s title chip's top-left corner (keeps the menus
-    /// these tests open clear of the pane divider: a press there goes to the divider
-    /// before an open popup -- V01's precedence residual, not this file's).
+    /// A point just inside pane `i`'s title chip's top-left corner.
     fn title(a: &App, i: usize) -> (f64, f64) {
         let c = a.hud.view_chrome(i).unwrap().chip;
         (c[0] + 4.0, c[1] + 1.0)
@@ -293,7 +298,7 @@ mod tests {
         };
         assert_eq!(rows.len(), list.len());
         let k = list.iter().position(|r| *r == row).unwrap();
-        let r = menu_row(at, k);
+        let r = crate::ui::choose_rows(at, &rows)[k];
         a.press_with(r[0] + 5.0, r[1] + r[3] / 2.0, false, false);
     }
 
@@ -431,7 +436,10 @@ mod tests {
         a.press_with(x, y, false, false);
         assert_eq!(a.scene.active, 3);
         assert_eq!(a.view_menu, Some(3));
-        assert_eq!(a.hud.choose_popup.clone().unwrap().1.len(), all_rows().len());
+        assert_eq!(
+            a.hud.choose_popup.clone().unwrap().1.len(),
+            all_rows().len()
+        );
         assert!(!a.scene.maximized);
     }
 
@@ -514,28 +522,71 @@ mod tests {
         let rows = a.hud.choose_popup.clone().unwrap().1;
         let plain: Vec<String> = rows
             .iter()
-            .map(|r| r.trim_start_matches('~').trim_start_matches(['*', ' ']).to_string())
+            .map(|r| {
+                r.trim_start_matches('~')
+                    .trim_start_matches(['*', ' '])
+                    .to_string()
+            })
             .collect();
         let today = [
-            "Maximize", "Restore Named View", "-", "Wireframe", "Shaded", "Rendered",
-            "Ghosted", "X-Ray", "Technical", "Artistic", "Pen", "Arctic", "Raytraced", "-",
-            "Print Preview", "Flat Shade", "SubD Display Toggle",
-            "Shade Selected Objects Only", "Locked", "-", "Pan, Zoom, and Rotate  >", "-",
-            "Set View", "Set CPlane", "Set Camera", "-", "Active Viewport",
-            "Viewport Layout", "-", "Background Bitmap", "Grid Options...", "Capture", "-",
-            "Close Viewport", "-", "Clipping plane", "Refresh Shade", "Display Options...",
+            "Maximize",
+            "Restore Named View",
+            "-",
+            "Wireframe",
+            "Shaded",
+            "Rendered",
+            "Ghosted",
+            "X-Ray",
+            "Technical",
+            "Artistic",
+            "Pen",
+            "Arctic",
+            "Raytraced",
+            "-",
+            "Print Preview",
+            "Flat Shade",
+            "SubD Display Toggle",
+            "Shade Selected Objects Only",
+            "Locked",
+            "-",
+            "Pan, Zoom, and Rotate  >",
+            "-",
+            "Set View",
+            "Set CPlane",
+            "Set Camera",
+            "-",
+            "Active Viewport",
+            "Viewport Layout",
+            "-",
+            "Background Bitmap",
+            "Grid Options...",
+            "Capture",
+            "-",
+            "Close Viewport",
+            "-",
+            "Clipping plane",
+            "Refresh Shade",
+            "Display Options...",
             "Viewport Properties...",
         ];
         assert_eq!(plain, today);
         assert!(rows[1].starts_with('~'), "Restore Named View is greyed");
         assert!(!rows[23].starts_with('~'), "Set CPlane runs");
-        assert_eq!(rows[30].starts_with('~'), crate::commands::refusal("grid").is_some());
+        assert_eq!(
+            rows[30].starts_with('~'),
+            crate::commands::refusal("grid").is_some()
+        );
         // A greyed row reports by name and changes nothing.
         let json = a.scene.layout_json();
         pick(&mut a, Row::Todo("Set Camera"));
         assert!(a.hud.choose_popup.is_none());
         assert_eq!(a.scene.layout_json(), json);
-        assert!(a.hud.cmd.transcript().iter().any(|l| l.contains("Set Camera is not implemented yet")));
+        assert!(a
+            .hud
+            .cmd
+            .transcript()
+            .iter()
+            .any(|l| l.contains("Set Camera is not implemented yet")));
         // A separator does nothing.
         open(&mut a, 0);
         pick(&mut a, Row::Separator);
@@ -560,5 +611,124 @@ mod tests {
         open(&mut a, 0);
         pick(&mut a, Row::Command("Set CPlane", "CPlane"));
         assert!(a.cplaning.is_some(), "CPlane is running");
+    }
+
+    /// HiDPI: at interface scale 2 the corner button is 40 px and a real press near
+    /// its far edge (outside the 20 px scale-1 button) still maximizes; the title tab
+    /// strip is 36 px tall.
+    #[test]
+    fn chrome_hits_follow_the_interface_scale() {
+        let mut a = four_views();
+        let one = a.hud.view_chrome(2).unwrap();
+        a.hud.chrome_state.scale = 2.0;
+        a.sync();
+        let two = a.hud.view_chrome(2).unwrap();
+        assert_eq!(two.corner[2] - two.corner[0], 40.0);
+        assert_eq!(two.chip[3] - two.chip[1], 2.0 * (one.chip[3] - one.chip[1]));
+        let tabs = a.hud.view_tab_boxes();
+        assert_eq!(tabs[0][3] - tabs[0][1], 36.0);
+        // Inside the scaled button, left of where the scale-1 button begins.
+        let (x, y) = (one.corner[0] - 4.0, two.corner[1] + 30.0);
+        assert!(x > two.corner[0] && y < two.corner[3]);
+        a.press_with(x, y, false, false);
+        a.release(x, y);
+        assert!(a.scene.maximized);
+        assert_eq!(a.scene.active, 2);
+    }
+
+    /// V17: `SetDisplayMode` with `Viewport=All` sets every pane; `Viewport=Active`
+    /// (the default) only the active one; a trailing word it does not know is
+    /// refused by name and changes nothing.
+    #[test]
+    fn set_display_mode_scope_and_unknown_options() {
+        let mut a = four_views();
+        a.scene.active = 1;
+        typed(&mut a, "SetDisplayMode Ghosted Viewport=All\n");
+        assert!(a.scene.views.iter().all(|v| v.mode == Mode::Ghosted));
+        typed(&mut a, "SetDisplayMode Viewport=Active Mode=Wireframe\n");
+        let modes: Vec<Mode> = a.scene.views.iter().map(|v| v.mode).collect();
+        use Mode::{Ghosted as G, Wireframe as W};
+        assert_eq!(modes, [G, W, G, G]);
+        typed(&mut a, "SetDisplayMode Shaded Bogus\n");
+        assert_eq!(
+            a.scene.views.iter().map(|v| v.mode).collect::<Vec<_>>(),
+            modes
+        );
+        assert!(super::super::tests::last(&a).contains("unknown option \"Bogus\""));
+        typed(&mut a, "SetDisplayMode Shaded Viewport=Some\n");
+        assert_eq!(
+            a.scene.views.iter().map(|v| v.mode).collect::<Vec<_>>(),
+            modes
+        );
+        assert!(super::super::tests::last(&a).contains("Active or All"));
+    }
+
+    /// V18 (policy recorded in docs/VIEW_CUBE.md): a cube face click and SetView both
+    /// keep the camera target and distance and the selection; the cube face aligns
+    /// the CPlane with the view, SetView keeps the pane's CPlane.
+    #[test]
+    fn view_cube_and_set_view_keep_target_scale_and_selection() {
+        let mut a = four_views();
+        a.scene.selected = vec![0];
+        typed(&mut a, "ViewCube\n");
+        let k = 1; // Perspective
+        {
+            let c = &mut a.scene.views[k].camera;
+            c.target = [3.0, 4.0, 5.0];
+            c.distance = 42.0;
+            c.cplane = crate::camera::CPLANE_RIGHT;
+            // Looking straight down: the cube's centre is its Top face.
+            c.rotation = crate::camera::VIEW_TOP;
+            c.parallel = false;
+        }
+        a.scene.active = k;
+        a.sync();
+        let cube = &a.hud.view_cubes.iter().find(|(p, _)| *p == k).unwrap().1;
+        let (x, y) = (
+            cube.box_[0] + cube.box_[2] / 2.0,
+            a.height as f64 - cube.box_[1] - cube.box_[2] / 2.0,
+        );
+        a.press_with(x, y, false, false);
+        a.release(x, y);
+        let c = a.scene.views[k].camera;
+        assert_eq!((c.target, c.distance), ([3.0, 4.0, 5.0], 42.0));
+        assert!(c.parallel);
+        assert_ne!(
+            c.cplane,
+            crate::camera::CPLANE_RIGHT,
+            "the cube aligns the CPlane"
+        );
+        assert_eq!(a.scene.selected, [0], "the cube keeps the selection");
+        a.scene.views[k].camera.cplane = crate::camera::CPLANE_RIGHT;
+        typed(&mut a, "SetView World Front\n");
+        let c = a.scene.views[k].camera;
+        assert_eq!((c.target, c.distance), ([3.0, 4.0, 5.0], 42.0));
+        assert_eq!(
+            c.cplane,
+            crate::camera::CPLANE_RIGHT,
+            "SetView keeps the CPlane"
+        );
+        assert_eq!(a.scene.views[k].name, "Front");
+        assert_eq!(a.scene.selected, [0], "SetView keeps the selection");
+    }
+
+    /// The title menu opened from a low pane is moved up to fit the window; its
+    /// separators are 9 px (ui_core popup.rs), its width fits its longest label.
+    #[test]
+    fn title_menu_fits_the_window() {
+        let mut a = four_views();
+        a.resize(1280, 800);
+        let (x, y) = title(&a, 3);
+        a.cursor(x, y);
+        a.right_click();
+        let (at, rows) = a.hud.choose_popup.clone().expect("the menu");
+        let boxes = crate::ui::choose_rows(at, &rows);
+        let last = boxes.last().unwrap();
+        assert!(at[1] >= 4.0 && last[1] + last[3] <= 796.0, "{at:?} {last:?}");
+        assert!(at[1] < y, "moved up to fit");
+        let sep = rows.iter().position(|r| r == crate::ui::POPUP_SEPARATOR).unwrap();
+        assert_eq!(boxes[sep][3], 9.0);
+        let longest = "~  Shade Selected Objects Only".len() as f64;
+        assert!(last[2] >= longest * 0.6 * crate::ui::FONT_PX);
     }
 }

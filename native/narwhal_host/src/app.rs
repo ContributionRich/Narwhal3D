@@ -231,6 +231,8 @@ pub struct App {
     view_menu: Option<usize>,
     /// The title menu shows its "Pan, Zoom, and Rotate" submenu.
     view_menu_sub: bool,
+    /// The open choose popup is the "+" tab's Add Viewport menu.
+    tab_add_menu: bool,
     /// The last left press on a viewport title: when, and which pane (double-click).
     last_title: Option<(std::time::Instant, usize)>,
     /// The unbuilt navigation action already reported in this drag (`viewnav`).
@@ -771,14 +773,45 @@ fn copy_each(
 
 /// The host's own commands, ahead of the catalog. `SetDisplayMode` is the reference application's command;
 /// its interactive `Mode=` prompt is not implemented, so the mode is given on the line.
-fn host_command(line: &str) -> Option<Result<Mode, String>> {
+/// MEASURED (display_commands.py, help SetDisplayMode): option `Viewport=Active|All`
+/// sets the active viewport only or every viewport. `Ok((mode, all))`; an unknown
+/// trailing word is refused by name, never ignored (V17).
+fn host_command(line: &str) -> Option<Result<(Mode, bool), String>> {
     let mut words = line.split_whitespace();
     let name = words.next().unwrap_or("").trim_start_matches(['_', '-']);
     if !name.eq_ignore_ascii_case("SetDisplayMode") {
         return None;
     }
-    Some(match words.next().map(|m| m.trim_start_matches("Mode=")) {
-        Some(m) => crate::render::parse_mode(m).map_err(|e| format!("SetDisplayMode: {e}")),
+    let (mut mode, mut all) = (None, false);
+    for w in words {
+        let lower = w.to_ascii_lowercase();
+        if let Some(v) = lower.strip_prefix("viewport=") {
+            all = match v {
+                "all" => true,
+                "active" => false,
+                _ => {
+                    return Some(Err(format!(
+                        "SetDisplayMode: Viewport must be Active or All, not \"{w}\""
+                    )))
+                }
+            };
+        } else if mode.is_none() {
+            let m = w
+                .get(5..)
+                .filter(|_| lower.starts_with("mode="))
+                .unwrap_or(w);
+            mode = Some(match crate::render::parse_mode(m) {
+                Ok(m) => m,
+                Err(e) => return Some(Err(format!("SetDisplayMode: {e}"))),
+            });
+        } else {
+            return Some(Err(format!(
+                "SetDisplayMode: unknown option \"{w}\" (options: Viewport=Active|All)"
+            )));
+        }
+    }
+    Some(match mode {
+        Some(m) => Ok((m, all)),
         None => Err("SetDisplayMode: type \"SetDisplayMode Wireframe\" or another mode (the Mode prompt is not implemented yet)".into()),
     })
 }
@@ -1040,6 +1073,7 @@ impl App {
             choosing: None,
             view_menu: None,
             view_menu_sub: false,
+            tab_add_menu: false,
             last_title: None,
             nav_refused: None,
             popup_actions: None,
@@ -3109,7 +3143,12 @@ impl App {
         }
         if let Some(result) = host_command(line) {
             match result {
-                Ok(mode) => {
+                Ok((mode, all)) => {
+                    if all {
+                        for v in &mut self.scene.views {
+                            v.mode = mode;
+                        }
+                    }
                     self.set_mode(mode);
                     changed.upload = true;
                 }
@@ -4568,7 +4607,13 @@ impl App {
                 });
             }
         }
-        if let Some(d) = self.divider_at(x, y) {
+        // An open popup takes the press before the dividers: a menu row drawn over a
+        // divider must pick that row, not start a resize (V01 precedence).
+        let popup_open = self.hud.choose_popup.is_some()
+            || self.hud.prop_popup.is_some()
+            || self.hud.osnap_popup.is_some()
+            || self.hud.layer_popup.is_some();
+        if let Some(d) = self.divider_at(x, y).filter(|_| !popup_open) {
             self.divider = Some(d);
             return Changed {
                 redraw: true,
@@ -4594,6 +4639,15 @@ impl App {
             if let Some(actions) = self.popup_actions.take() {
                 return match hit {
                     Click::Choose(row) => self.popup_pick(actions, row),
+                    _ => Changed {
+                        redraw: true,
+                        ..Default::default()
+                    },
+                };
+            }
+            if std::mem::take(&mut self.tab_add_menu) {
+                return match hit {
+                    Click::Choose(row) => self.tab_add_pick(row),
                     _ => Changed {
                         redraw: true,
                         ..Default::default()

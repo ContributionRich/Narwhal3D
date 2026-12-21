@@ -5,8 +5,8 @@
 //! especially when a viewport is maximized"; ui.py `viewport_tab_click` /
 //! `viewport_tab_wheel`): a click activates that viewport -- while one is maximized it
 //! shows that viewport maximized instead -- and the wheel over the strip steps through
-//! the tabs. The `+` tab's Add Viewport menu is not built here (today's app lists five
-//! rows that each report themselves), so it says so.
+//! the tabs. The `+` tab opens the Add Viewport menu ([`ADD_MENU`], MEASURED views.py
+//! `TAB_ADD_MENU`): the Split rows run natively; the rest are greyed and say so.
 //!
 //! OURS: every pane has its own tab (a split copy too), labelled like its title; today's
 //! app merges panes that share a label, which would leave one unreachable here.
@@ -14,7 +14,46 @@ use super::{App, Changed};
 use crate::ui::Marks;
 use crate::viewchrome::{tab_order, TAB_ADD};
 
+/// MEASURED views.py `TAB_ADD_MENU` (help: "Click the [+] tab for options: New Layout
+/// / Import Layout / New Floating Viewport / Split Horizontal / Split Vertical"):
+/// label and command.
+pub(super) const ADD_MENU: [(&str, &str); 5] = [
+    ("New Layout", "Layout"),
+    ("Import Layout", "ImportLayout"),
+    ("New Floating Viewport", "NewFloatingViewport"),
+    ("Split Horizontal", "SplitViewportHorizontal"),
+    ("Split Vertical", "SplitViewportVertical"),
+];
+
+/// The Add Viewport commands the native host builds (the viewport splits).
+fn add_runs(command: &str) -> bool {
+    command.starts_with("SplitViewport")
+}
+
 impl App {
+    /// Runs Add Viewport menu row `row` (a split acts on the active pane).
+    pub(super) fn tab_add_pick(&mut self, row: usize) -> Changed {
+        match ADD_MENU.get(row) {
+            Some((_, c)) if add_runs(c) => {
+                if let Some(Err(msg)) = self.view_command(c) {
+                    self.hud.cmd.message(msg);
+                }
+            }
+            Some((l, _)) => self
+                .hud
+                .cmd
+                .message(format!("{l} is not implemented in the native host yet")),
+            None => {}
+        }
+        self.sync_cplane();
+        self.sync();
+        Changed {
+            redraw: true,
+            upload: true,
+            ..Default::default()
+        }
+    }
+
     /// Fills the strip's tabs (called by `sync`).
     pub(super) fn viewport_tabs(&self, marks: &mut Marks) {
         marks.tab_area = self.scene.area;
@@ -33,12 +72,24 @@ impl App {
         match view {
             Some(k) => self.switch_to_view(k),
             None => {
-                self.hud.cmd.message(
-                    "Add Viewport menu (New Layout, Import Layout, New Floating Viewport, \
-                     Split Horizontal, Split Vertical) is not implemented in the native host \
-                     yet; use the title menu's Split rows"
-                        .to_string(),
-                );
+                // Opens upward from the strip so it stays on screen (OURS).
+                let grey = crate::ui::POPUP_GREYED;
+                let rows: Vec<String> = ADD_MENU
+                    .iter()
+                    .map(|(l, c)| {
+                        if add_runs(c) {
+                            format!("  {l}")
+                        } else {
+                            format!("{grey}  {l}")
+                        }
+                    })
+                    .collect();
+                let tall = crate::ui::choose_rows([0.0, 0.0], &rows)
+                    .last()
+                    .map_or(0.0, |r| r[1] + r[3]);
+                let at = crate::ui::choose_fit([x, y - tall], &rows, self.width, self.height);
+                self.hud.choose_popup = Some((at, rows));
+                self.tab_add_menu = true;
                 self.sync();
             }
         }
@@ -145,11 +196,44 @@ mod tests {
             .unwrap();
         a.wheel(x, y, 1.0, 0);
         assert_eq!(a.scene.visible_views(), [persp]);
-        // The + tab says it is not built.
+        // The + tab opens the Add Viewport menu (above the strip); Split Vertical
+        // splits the active pane, a greyed row says so and changes nothing.
+        assert_eq!(a.scene.visible_views(), [persp]);
+        typed(&mut a, "MaxViewport\n");
         let (x, y) = tab(&a, "+");
         a.press_with(x, y, false, false);
-        assert!(super::super::tests::last(&a).contains("not implemented in the native host"));
-        assert_eq!(a.scene.visible_views(), [persp]);
+        let (at, rows) = a.hud.choose_popup.clone().expect("the Add Viewport menu");
+        assert_eq!(
+            rows,
+            [
+                "~  New Layout",
+                "~  Import Layout",
+                "~  New Floating Viewport",
+                "  Split Horizontal",
+                "  Split Vertical"
+            ]
+        );
+        assert!(at[1] + 5.0 * 22.0 <= y, "above the strip");
+        a.press_with(1.0, 1.0, false, false);
+        assert!(a.hud.choose_popup.is_none(), "a click elsewhere closes it");
+        let n = a.scene.views.len();
+        let row = |a: &App, k: usize| {
+            let (at, rows) = a.hud.choose_popup.clone().unwrap();
+            let r = crate::ui::choose_rows(at, &rows)[k];
+            (r[0] + 5.0, r[1] + r[3] / 2.0)
+        };
+        let (x, y) = tab(&a, "+");
+        a.press_with(x, y, false, false);
+        let (rx, ry) = row(&a, 4);
+        a.press_with(rx, ry, false, false);
+        assert!(a.hud.choose_popup.is_none());
+        assert_eq!(a.scene.views.len(), n + 1, "Split Vertical split the pane");
+        let (x, y) = tab(&a, "+");
+        a.press_with(x, y, false, false);
+        let (rx, ry) = row(&a, 0);
+        a.press_with(rx, ry, false, false);
+        assert_eq!(a.scene.views.len(), n + 1);
+        assert!(super::super::tests::last(&a).contains("New Layout is not implemented"));
     }
 
     use super::super::tests::typed;

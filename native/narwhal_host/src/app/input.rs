@@ -622,4 +622,40 @@ mod viewports {
         assert!(super::super::tests::last(&a).contains("last viewport"));
         std::fs::remove_dir_all(&dir).ok();
     }
+
+    /// A popup menu row drawn over a divider takes the press (popup first): it runs
+    /// that row and starts no resize; with the popup closed the same pixel resizes.
+    #[test]
+    fn a_popup_row_over_a_divider_wins_the_press() {
+        let mut a = four_views();
+        let mid = a.scene.views[1].camera.x0 - crate::VIEW_GAP / 2.0;
+        let y = a.scene.views[1].camera.y0 + 60.0;
+        assert!(
+            a.divider_at(mid, y).is_some(),
+            "the pixel is on the divider"
+        );
+        // The context menu opened just left of the divider spans it.
+        a.cursor(mid - 30.0, y - 30.0);
+        a.context_menu();
+        let (at, rows) = a.hud.choose_popup.clone().expect("the context menu");
+        let k = rows.iter().position(|r| r.contains("Add items")).unwrap();
+        let r = crate::ui::choose_rows(at, &rows)[k];
+        let ry = r[1] + r[3] / 2.0;
+        assert!(r[0] < mid && mid < r[0] + r[2]);
+        assert!(
+            a.divider_at(mid, ry).is_some(),
+            "the row lies over the divider"
+        );
+        let rects = a.scene.rects.clone();
+        a.press_with(mid, ry, false, false);
+        assert!(a.divider.is_none(), "no resize started");
+        a.cursor(mid + 40.0, ry);
+        a.release(mid + 40.0, ry);
+        assert_eq!(a.scene.rects, rects, "nothing resized");
+        assert!(a.hud.choose_popup.is_none());
+        assert!(super::super::tests::last(&a).contains("not implemented"));
+        // Closed: the divider resizes from the same pixel.
+        a.press_with(mid, ry, false, false);
+        assert!(a.divider.is_some());
+    }
 }

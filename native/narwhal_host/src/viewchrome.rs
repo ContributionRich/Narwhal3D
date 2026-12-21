@@ -155,8 +155,9 @@ pub const TAB_ORDER: [&str; 4] = ["Perspective", "Top", "Front", "Right"];
 pub const TAB_ADD: &str = "+";
 
 /// The tab strip along the bottom of the viewport area `[x0, y0, w, h]` (window, y
-/// down): each tab's window rect `[x0, y0, x1, y1]`, from ui_core's snapshot.
-pub fn tab_boxes(area: [f64; 4], widths: &[f64], add: &[bool]) -> Vec<[f64; 4]> {
+/// down): each tab's window rect `[x0, y0, x1, y1]`, from ui_core's snapshot. `widths`
+/// are physical px; the strip's constants scale by `scale` (HiDPI).
+pub fn tab_boxes(area: [f64; 4], widths: &[f64], add: &[bool], scale: f64) -> Vec<[f64; 4]> {
     use narwhal_ui_core::viewport_chrome::{
         ViewportChromeTabInput, ITEM_TAB, REQ_HAS_TAB_STRIP, TAB_FLAG_ADD,
     };
@@ -173,9 +174,9 @@ pub fn tab_boxes(area: [f64; 4], widths: &[f64], add: &[bool]) -> Vec<[f64; 4]> 
         flags: REQ_HAS_TAB_STRIP,
         tab_strip_x0: area[0],
         tab_strip_y: 0.0,
-        tab_h: TAB_H,
-        tab_pad_x: TAB_PAD_X,
-        tab_gap: TAB_GAP,
+        tab_h: TAB_H * scale,
+        tab_pad_x: TAB_PAD_X * scale,
+        tab_gap: TAB_GAP * scale,
         ..Default::default()
     };
     let bottom = area[1] + area[3];
@@ -215,6 +216,7 @@ mod tests {
             [10.0, 20.0, 600.0, 400.0],
             &[50.0, 20.0, 7.0],
             &[false, false, true],
+            1.0,
         );
         assert_eq!(b[0], [10.0, 402.0, 80.0, 420.0]);
         assert_eq!(b[1], [81.0, 402.0, 121.0, 420.0]);
@@ -246,5 +248,27 @@ mod tests {
         assert_eq!(c.hit(300.0, 200.0), None);
         // The arrow points down (window y down: the apex is lowest).
         assert!(c.triangle[2][1] > c.triangle[0][1]);
+    }
+
+    /// HiDPI: at scale 2 every chip, arrow, corner and tab dimension doubles (the
+    /// text is measured in physical px already), anchored at the same pane corner.
+    #[test]
+    fn chrome_and_tabs_scale_with_the_interface() {
+        let one = pane_chrome([0.0, 0.0, 800.0, 600.0], 70.0, 13.0, false, 1.0);
+        let two = pane_chrome([0.0, 0.0, 800.0, 600.0], 140.0, 26.0, false, 2.0);
+        let size = |r: [f64; 4]| [r[2] - r[0], r[3] - r[1]];
+        assert_eq!(size(two.chip), size(one.chip).map(|v| 2.0 * v));
+        assert_eq!(size(two.arrow), size(one.arrow).map(|v| 2.0 * v));
+        assert_eq!(size(two.corner), size(one.corner).map(|v| 2.0 * v));
+        assert_eq!(two.chip[0], 2.0 * one.chip[0]);
+        assert_eq!(800.0 - two.corner[2], 2.0 * (800.0 - one.corner[2]));
+        assert_eq!(two.text_at[0], 2.0 * one.text_at[0]);
+        let a = [0.0, 0.0, 600.0, 400.0];
+        let t1 = tab_boxes(a, &[50.0, 7.0], &[false, true], 1.0);
+        let t2 = tab_boxes(a, &[100.0, 14.0], &[false, true], 2.0);
+        for (p, q) in t1.iter().zip(&t2) {
+            assert_eq!(size(*q), size(*p).map(|v| 2.0 * v));
+        }
+        assert_eq!(t2[1][0], 2.0 * t1[1][0]);
     }
 }
