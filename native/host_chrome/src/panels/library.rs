@@ -103,6 +103,11 @@ pub struct LibraryPanel {
     pub menu: Option<LibMenu>,
     /// The open form (replaces the tile grid).
     pub form: Option<LibraryForm>,
+    /// P-E6: the hovered tile's tooltip once the hover delay passed:
+    /// (asset id, pointer in chrome coordinates).
+    pub tooltip: Option<(String, [f64; 2])>,
+    /// P-E6: the drag ghost (asset id, pointer) once a pressed tile moved.
+    pub ghost: Option<(String, [f64; 2])>,
 }
 
 impl LibraryPanel {
@@ -426,6 +431,71 @@ impl Chrome {
         }
         // The whole tile (thumbnail too) presses the asset.
         hits.extend(tiles);
+        Ok(())
+    }
+
+    /// P-E6 overlays drawn above everything: the tile tooltip (Python library_panel:
+    /// name, category, "Click or drag to insert"; library_core `tooltip_layout` box,
+    /// kept inside the panel) and the drag ghost (the asset's thumbnail,
+    /// `GHOST_SIZE_PX` square `GHOST_OFFSET_PX` up-right of the pointer).
+    pub(crate) fn draw_library_overlay(
+        &self,
+        l: &mut DrawList,
+        state: &ChromeState,
+        measure: &mut Measure,
+    ) -> Result<(), DrawListError> {
+        use narwhal_ui_core::library_panel::{GHOST_OFFSET_PX, GHOST_SIZE_PX};
+        let p = &state.library;
+        let (s, t) = (state.scale, state.theme);
+        if let Some((id, [px, py])) = &p.ghost {
+            let (o, g) = (GHOST_OFFSET_PX * s, GHOST_SIZE_PX * s);
+            let r = [px + o, py + o, px + o + g, py + o + g];
+            match p.assets.iter().find(|a| &a.id == id).and_then(|a| a.image) {
+                Some(img) => {
+                    l.blend(true)?;
+                    l.image(r.map(f64::round), [0.0, 0.0, 1.0, 1.0], img, 0)?;
+                }
+                None => {
+                    l.rect(r, rgba(t, "BORDER_STRONG"))?;
+                    l.rect([r[0] + 1.0, r[1] + 1.0, r[2] - 1.0, r[3] - 1.0], rgba(t, "LIST_BG"))?;
+                }
+            }
+        }
+        let (Some((id, [mx, my])), true) = (&p.tooltip, state.dock_tab == crate::DockTab::Library)
+        else {
+            return Ok(());
+        };
+        let (Some(a), Some(b)) = (p.assets.iter().find(|a| &a.id == id), self.panel_body.get())
+        else {
+            return Ok(());
+        };
+        let cat = p
+            .categories
+            .iter()
+            .find(|(cid, _)| *cid == a.category_id)
+            .map_or("Uncategorized", |(_, n)| n.as_str());
+        let lines = [a.name.as_str(), cat, "Click or drag to insert"];
+        let size = 10.0 * s;
+        let text_w = lines.iter().map(|x| measure(x, size)).fold(0.0, f64::max);
+        let (w, h) = (b[2] - b[0], b[3] - b[1]);
+        let pad = 4.0 * s;
+        let tw = (text_w + 18.0 * s).max(80.0 * s).min((w - 2.0 * pad).max(0.0));
+        let th = (lines.len() as f64 * 15.0 * s + 14.0 * s).min((h - 2.0 * pad).max(0.0));
+        // tooltip_layout in the panel's y-up box: right of the pointer, its top 20 px
+        // below it, clamped inside the panel.
+        let x = (mx - b[0] + 12.0 * s).clamp(pad, (w - pad - tw).max(pad));
+        let y = (my - b[1] - 20.0 * s - th).clamp(pad, (h - pad - th).max(pad));
+        let r = [b[0] + x, b[1] + y, b[0] + x + tw, b[1] + y + th];
+        l.rect([r[0] + 2.0 * s, r[1] - 3.0 * s, r[2] + 2.0 * s, r[3] - 3.0 * s], [0.0, 0.0, 0.0, 0.12])?;
+        l.rect(r, rgba(t, "BORDER_STRONG"))?;
+        l.rect([r[0] + 1.0, r[1] + 1.0, r[2] - 1.0, r[3] - 1.0], rgba(t, "MENU_BG"))?;
+        l.clip_push(r[0] as i32, r[1] as i32, (r[2] - r[0]) as i32, (r[3] - r[1]) as i32)?;
+        for (i, line) in lines.iter().enumerate() {
+            let base = r[3] - (i + 1) as f64 * 15.0 * s - 4.0 * s + 3.0 * s;
+            let ink = if i == 0 { "TEXT" } else { "TEXT_MUTED" };
+            l.text(r[0] + 9.0 * s, base, size, 0, rgba(t, ink), line.as_bytes())?;
+        }
+        l.clip_pop()?;
         Ok(())
     }
 

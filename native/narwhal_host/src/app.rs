@@ -180,6 +180,7 @@ pub struct App {
     pub last_issue_url: Option<String>,
     /// The Library tile pressed and not yet released (drag-to-place).
     library_drag: Option<String>,
+    library_ui: library::LibUi,
     /// Library thumbnails registered with the painter: thumbnail path -> image id.
     library_thumbs: std::collections::BTreeMap<String, u32>,
     /// The running autosave: the document generation and path it follows.
@@ -1018,6 +1019,7 @@ impl App {
             url_opener: None,
             last_issue_url: None,
             library_drag: None,
+            library_ui: Default::default(),
             library_thumbs: Default::default(),
             autosave: None,
             press: None,
@@ -4375,6 +4377,7 @@ impl App {
         }
         let _ = self.chrome_input(ChromeInput::PointerMove { x, y });
         self.cursor = Some((x, y));
+        self.library_pointer(x, y);
         if let Some((vertical, at)) = self.divider {
             let [x0, y0, w, h] = self.scene.area;
             let to = if vertical { (x - x0) / w } else { (y - y0) / h };

@@ -769,6 +769,8 @@ impl Chrome {
         if self.open.is_some() {
             self.draw_dropdowns(l, width, &regions, t, s, measure, &mut hits)?;
         }
+        // P-E6: Library tooltip and drag ghost, over everything.
+        self.draw_library_overlay(l, state, measure)?;
         self.frame = Frame {
             width,
             height,

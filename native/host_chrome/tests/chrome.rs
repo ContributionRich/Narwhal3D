@@ -982,3 +982,58 @@ fn layers_and_library_scroll_with_the_wheel() {
         vec![Action::LibraryInsert("a39".into()), Action::Redraw]
     );
 }
+
+/// P-E6: a hovered tile's tooltip (name, category, hint) is drawn inside the panel,
+/// below-right of the pointer, and a drag draws the asset's thumbnail as a ghost
+/// up-right of the pointer -- over the viewport too.
+#[test]
+fn library_tooltip_and_drag_ghost_draw() {
+    let mut c = Chrome::new(&registry()).unwrap();
+    let mut s = state();
+    s.dock_tab = DockTab::Library;
+    s.library = LibraryPanel {
+        categories: vec![("c1".into(), "Fixtures".into())],
+        assets: vec![LibraryAsset {
+            id: "a1".into(),
+            name: "Hex bolt M6 with a long name".into(),
+            category_id: "c1".into(),
+            source_file: "/lib/a1.3dm".into(),
+            thumbnail: "/lib/a1.png".into(),
+            image: Some(4000),
+        }],
+        ..Default::default()
+    };
+    let ops = lay(&mut c, &s);
+    let hint = "Click or drag to insert".to_string();
+    assert!(!texts(&ops).contains(&hint), "no tooltip before the delay");
+    let tile = c.frame().rect_of(&Target::LibraryAsset("a1".into())).unwrap();
+    let at = [(tile[0] + tile[2]) / 2.0, (tile[1] + tile[3]) / 2.0];
+    s.library.tooltip = Some(("a1".into(), at));
+    let ops = lay(&mut c, &s);
+    let t = texts(&ops);
+    for want in ["Hex bolt M6 with a long name", "Fixtures", "Click or drag to insert"] {
+        assert!(t.contains(&want.to_string()), "{want} in {t:?}");
+    }
+    let right = Chrome::regions(W, H, 1.0).right;
+    let hint_at = ops.iter().find_map(|o| match o {
+        PaintOp::Text { text, x, y, .. } if *text == hint => Some((*x as f64, *y as f64)),
+        _ => None,
+    });
+    let (hx, hy) = hint_at.expect("hint drawn");
+    assert!(hx >= right[0] && hx <= right[2], "inside the panel: {hx}");
+    assert!(hy < at[1], "below the pointer: {hy} vs {}", at[1]);
+    // The ghost: the thumbnail, 76 px, 12 px up-right of a pointer over the viewport.
+    s.library.tooltip = None;
+    let vp = Chrome::regions(W, H, 1.0).viewport;
+    let p = [(vp[0] + vp[2]) / 2.0, (vp[1] + vp[3]) / 2.0];
+    s.library.ghost = Some(("a1".into(), p));
+    let ops = lay(&mut c, &s);
+    let ghost = ops.iter().find_map(|o| match o {
+        PaintOp::Image { image: 4000, rect, .. } if (rect[0] as f64 - (p[0] + 12.0)).abs() < 1.0 => {
+            Some(*rect)
+        }
+        _ => None,
+    });
+    let g = ghost.expect("the ghost thumbnail at the pointer");
+    assert!(((g[2] - g[0]) as f64 - 76.0).abs() < 1.0, "{g:?}");
+}
