@@ -968,6 +968,8 @@ mod window {
             system: arboard::Clipboard::new().ok(),
             memory: None,
         });
+        // The Bug Report's prefilled issue page opens in the person's browser.
+        app.url_opener = Some(open_url);
         let mut win = Win {
             app,
             live: None,
@@ -1092,4 +1094,26 @@ mod file_entry_tests {
             assert_eq!(args(&path).file, Some(path));
         }
     }
+}
+
+/// Opens `url` in the default browser (detached); false if it could not start.
+fn open_url(url: &str) -> bool {
+    let mut c = if cfg!(windows) {
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/C", "start", ""]).arg(url);
+        c
+    } else if cfg!(target_os = "macos") {
+        let mut c = std::process::Command::new("open");
+        c.arg(url);
+        c
+    } else {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(url);
+        c
+    };
+    c.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .is_ok()
 }

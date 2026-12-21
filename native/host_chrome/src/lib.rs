@@ -559,6 +559,9 @@ pub struct Chrome {
     pub library_name_box: std::cell::Cell<Option<Rect>>,
     /// The AI settings' discovered-models box (its list drops down under it).
     ai_models_anchor: std::cell::Cell<Option<Rect>>,
+    /// The Bug Report box's visible rows as drawn: (first char, y lo, y hi, x0, char x
+    /// offsets) -- a press puts the caret under the pointer.
+    report_rows: std::cell::RefCell<Vec<(usize, f64, f64, f64, Vec<f64>)>>,
     /// The AI transcript's largest scroll (lines), as drawn.
     ai_max: std::cell::Cell<usize>,
     layers_max: std::cell::Cell<usize>,
@@ -641,6 +644,7 @@ impl Chrome {
             library_name_box: std::cell::Cell::new(None),
             ai_models_anchor: std::cell::Cell::new(None),
             ai_max: std::cell::Cell::new(0),
+            report_rows: std::cell::RefCell::new(Vec::new()),
             layers_max: std::cell::Cell::new(0),
             library_max: std::cell::Cell::new(0),
         })

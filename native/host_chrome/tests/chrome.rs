@@ -724,10 +724,8 @@ fn report_panel_controls_and_typing() {
     s.report.insert("12");
     assert_eq!(s.report.text, "abc12de");
     let t = texts(&lay(&mut c, &s));
-    assert!(
-        t.contains(&"abc12|de".to_string()),
-        "caret drawn where it is: {t:?}"
-    );
+    // The caret is a drawn bar (P-F5): the text itself is unchanged.
+    assert!(t.contains(&"abc12de".to_string()), "{t:?}");
     // A caret above the rows that fit scrolls its line into view.
     s.report.text = (0..60)
         .map(|k| format!("row{k}"))
@@ -735,7 +733,7 @@ fn report_panel_controls_and_typing() {
         .join("\n");
     s.report.caret = 0;
     let t = texts(&lay(&mut c, &s));
-    assert!(t.contains(&"|row0".to_string()), "{t:?}");
+    assert!(t.contains(&"row0".to_string()), "caret row scrolled into view: {t:?}");
     s.report.text = "a\nc".into();
     s.report.caret = 3;
     s.report.category = 3;
@@ -744,10 +742,7 @@ fn report_panel_controls_and_typing() {
         t.contains(&"Category: Missing feature".to_string()),
         "{t:?}"
     );
-    assert!(
-        t.contains(&"c|".to_string()),
-        "the caret on the last line: {t:?}"
-    );
+    assert!(t.contains(&"c".to_string()), "the last line drawn: {t:?}");
     assert!(s.report.key(&DialogKey::Escape));
     assert!(!s.report.focused);
     s.report.text = "x".repeat(narwhal_host_chrome::panels::report::MAX_CHARS);

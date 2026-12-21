@@ -167,6 +167,7 @@ impl App {
     }
 
     /// Typed keys while an AI field has the focus (None: none has).
+    #[cfg(test)]
     pub(super) fn ai_key(&mut self, key: Key, text: &str) -> Option<Changed> {
         self.ai_key_mods(key, 0, text)
     }

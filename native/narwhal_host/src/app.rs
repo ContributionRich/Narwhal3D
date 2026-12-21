@@ -172,6 +172,10 @@ pub struct App {
     /// Build mode is approving a card (no nested automatic approval).
     ai_auto_approving: bool,
     pub ai_discover: Option<ai_settings::DiscoverFn>,
+    /// Opens a URL in the browser (the Bug Report's issue page); None: never opened.
+    pub url_opener: Option<fn(&str) -> bool>,
+    /// The last prefilled GitHub issue page a report offered.
+    pub last_issue_url: Option<String>,
     /// The Library tile pressed and not yet released (drag-to-place).
     library_drag: Option<String>,
     /// Library thumbnails registered with the painter: thumbnail path -> image id.
@@ -959,6 +963,8 @@ impl App {
             ai_discovery: None,
             ai_auto_approving: false,
             ai_discover: None,
+            url_opener: None,
+            last_issue_url: None,
             library_drag: None,
             library_thumbs: Default::default(),
             autosave: None,
@@ -1084,6 +1090,16 @@ impl App {
                 continue;
             }
             if let Some(c) = self.report_action(&a) {
+                if a == ChromeAction::ReportFocus(true) {
+                    // A press in the box puts the caret under the pointer (P-F5).
+                    let k = pointer.and_then(|[x, y]| {
+                        let ly = self.height as f64 - y;
+                        self.hud.chrome.as_ref()?.report_caret_at(x, ly)
+                    });
+                    if let Some(k) = k {
+                        self.hud.chrome_state.report.place(k, false);
+                    }
+                }
                 changed.geometry |= c.geometry;
                 changed.upload |= c.upload;
                 continue;
@@ -1159,10 +1175,9 @@ impl App {
                     Changed::default()
                 }
                 ChromeAction::OpenLayerMenu(row) => {
-                    let menu = true;
                     if self.layer_of(row).is_some() {
-                        let at = self.popup_at(pointer, menu);
-                        self.hud.layer_popup = Some(crate::ui::LayerPopup { row, menu, at });
+                        let at = self.popup_at(pointer);
+                        self.hud.layer_popup = Some(crate::ui::LayerPopup { row, at });
                     }
                     Changed::default()
                 }
@@ -1197,12 +1212,8 @@ impl App {
                 }
                 ChromeAction::OpenCurrentLayerMenu => {
                     if let Some(row) = self.hud.chrome_state.current_layer {
-                        let at = self.popup_at(pointer, true);
-                        self.hud.layer_popup = Some(crate::ui::LayerPopup {
-                            row,
-                            menu: true,
-                            at,
-                        });
+                        let at = self.popup_at(pointer);
+                        self.hud.layer_popup = Some(crate::ui::LayerPopup { row, at });
                     }
                     Changed::default()
                 }
@@ -1679,17 +1690,13 @@ impl App {
     /// Where a layer popup opens: at the clicked cell, kept inside the window (to the
     /// cell's left when it would leave the right edge, as the Layers dock is on the
     /// right; raised when it would leave the bottom). OURS: no reference placement.
-    fn popup_at(&self, pointer: Option<[f64; 2]>, menu: bool) -> [f64; 2] {
-        use narwhal_ui_core::layer_popup::{color_frame, menu_frame};
+    fn popup_at(&self, pointer: Option<[f64; 2]>) -> [f64; 2] {
+        use narwhal_ui_core::layer_popup::menu_frame;
         let Some([x, y]) = pointer else {
             let v = self.hud.bands(self.width, self.height).viewport;
             return [v[0] + 20.0, v[1] + 40.0];
         };
-        let f = if menu {
-            menu_frame([0.0; 2])
-        } else {
-            color_frame([0.0; 2])
-        };
+        let f = menu_frame([0.0; 2]);
         let (w, h) = (self.width as f64, self.height as f64);
         let px = if x + f[2] > w { (x - f[2]).max(0.0) } else { x };
         let py = if y + f[3] > h { (h - f[3]).max(0.0) } else { y };
@@ -4795,7 +4802,6 @@ impl App {
         }
         if self.hud.layer_popup.is_some() {
             return match self.hud.click(x, y, self.width, self.height) {
-                Click::LayerColor(row, rgb) => self.set_layer_color(row, rgb),
                 Click::LayerMenu(row, item) => self.layer_menu(row, item),
                 _ => Changed {
                     redraw: true,
@@ -4871,7 +4877,6 @@ impl App {
                     ..Default::default()
                 };
             }
-            Click::LayerColor(row, rgb) => return self.set_layer_color(row, rgb),
             Click::LayerMenu(row, item) => return self.layer_menu(row, item),
             Click::Completion(name) => {
                 self.hud.cmd.clear();
@@ -7356,7 +7361,7 @@ mod tests {
         assert_eq!(lay(&a)[0], first);
         let menu = |a: &mut App, item: MenuItem| {
             cell(a, COL_MENU);
-            assert!(a.hud.layer_popup.unwrap().menu);
+            assert!(a.hud.layer_popup.is_some());
             let k = MENU.iter().position(|m| m.0 == item).unwrap();
             let r = layer_popup::menu_row(at(a), k);
             a.click(r[0] + 5.0, r[1] + 5.0);
