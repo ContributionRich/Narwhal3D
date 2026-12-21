@@ -58,6 +58,8 @@ mod props;
 mod report;
 mod unsaved;
 mod viewmenu;
+mod viewnav;
+mod viewtabs;
 
 /// Where copied text goes. The window uses the system clipboard when it can.
 pub trait Clipboard {
@@ -227,8 +229,12 @@ pub struct App {
     )>,
     /// The pane whose title menu is open (it uses the choose popup).
     view_menu: Option<usize>,
+    /// The title menu shows its "Pan, Zoom, and Rotate" submenu.
+    view_menu_sub: bool,
     /// The last left press on a viewport title: when, and which pane (double-click).
     last_title: Option<(std::time::Instant, usize)>,
+    /// The unbuilt navigation action already reported in this drag (`viewnav`).
+    nav_refused: Option<crate::camera::Nav>,
     /// The open context or middle-button menu's row actions (it uses the choose popup).
     popup_actions: Option<Vec<ctxmenu::Action>>,
     /// The Gumball menu's settings (relocation, alignment, dragging).
@@ -1033,7 +1039,9 @@ impl App {
             press: None,
             choosing: None,
             view_menu: None,
+            view_menu_sub: false,
             last_title: None,
+            nav_refused: None,
             popup_actions: None,
             gum_menu: Default::default(),
             isolated: Vec::new(),
@@ -2266,8 +2274,11 @@ impl App {
             }
         }
         for (slot, k) in marks.views.iter_mut().zip(self.scene.visible_views()) {
-            slot.1 = self.scene.views[k].name.clone();
+            // The title follows the camera (see `Camera::label`).
+            slot.1 = self.scene.views[k].camera.label().to_string();
         }
+        marks.maximized = self.scene.maximized;
+        self.viewport_tabs(&mut marks);
         marks.active_view = self
             .scene
             .visible_views()
@@ -4578,7 +4589,7 @@ impl App {
             };
         }
         // An open popup is on top of everything, the chrome included.
-        if self.hud.choose_popup.is_some() {
+        if let Some(at) = self.hud.choose_popup.as_ref().map(|p| p.0) {
             let hit = self.hud.click(x, y, self.width, self.height);
             if let Some(actions) = self.popup_actions.take() {
                 return match hit {
@@ -4591,7 +4602,7 @@ impl App {
             }
             if let Some(view) = self.view_menu.take() {
                 return match hit {
-                    Click::Choose(row) => self.view_menu_pick(view, row),
+                    Click::Choose(row) => self.view_menu_pick(view, row, at),
                     _ => Changed {
                         redraw: true,
                         ..Default::default()
@@ -4655,6 +4666,9 @@ impl App {
             button: PointerButton::Left,
         };
         if let Some(c) = self.chrome_input(input) {
+            return c;
+        }
+        if let Some(c) = self.tab_press(x, y) {
             return c;
         }
         if let Some(c) = self.title_press(x, y) {
@@ -11380,7 +11394,8 @@ mod control_points {
                 "no polygon over the line"
             );
         }
-        for (p, q) in [(-6.0, 0.0), (6.0, 12.0)] {
+        // (y = 9..12 lies under the Top title chip, which covers geometry as today's does.)
+        for (p, q) in [(-6.0, 0.0), (6.0, 9.0)] {
             assert_eq!(
                 lit([-30.0, p, 0.0], [-30.0, q, 0.0]),
                 0,

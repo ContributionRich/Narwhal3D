@@ -1,0 +1,289 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Mouse view navigation in the active viewport, as today's app does it (MEASURED
+//! navigate.py + ui.py `_start_drag` / `apply_navigation_preferences`):
+//!
+//! * a right-button drag ROTATES a perspective view and PANS a parallel one
+//!   (Ctrl+Shift forces a parallel view to rotate); Shift pans, Ctrl zooms, Alt dollies;
+//! * Shift+Alt (tilt), Ctrl+Alt (rotate camera) and Ctrl+Shift+Alt (lens) are not built
+//!   -- today's app says "View <action>: not implemented yet", and so does this;
+//! * the wheel zooms about the cursor (`ZOOM_TO_MOUSE = True`), Alt+wheel dollies;
+//! * with "Rotate View Around Gumball" on and the Gumball showing, a rotate drag turns
+//!   the view around the Gumball origin (`_resolve_rotate_pivot`).
+use super::{App, Changed};
+use crate::buttons::Button;
+use crate::camera::{rmb_action, scroll_action, Nav};
+
+impl App {
+    /// The action a drag of `button` performs in the active view with `mods`.
+    pub fn nav_action(&self, button: Button, mods: u32) -> Nav {
+        let perspective = !self.scene.camera().parallel;
+        match button {
+            Button::Right => rmb_action(perspective, mods),
+            Button::Middle => crate::buttons::middle_action(mods),
+        }
+    }
+
+    /// One step `(dx, dy)` (pixels, y down) of a navigation drag of `button`.
+    pub fn nav_drag(&mut self, button: Button, dx: f64, dy: f64, mods: u32) -> Changed {
+        let nav = self.nav_action(button, mods);
+        let pivot = match nav {
+            Nav::Rotate => self.rotate_pivot(),
+            _ => None,
+        };
+        let cam = self.scene.camera_mut();
+        match nav {
+            Nav::Rotate => match pivot {
+                Some(p) => cam.orbit_about(p, dx, dy),
+                None => cam.orbit(dx, dy),
+            },
+            Nav::Pan => cam.pan(dx, dy),
+            Nav::Zoom => cam.zoom(-dy / 40.0),
+            Nav::Dolly => cam.dolly(-dy / 40.0),
+            Nav::Tilt | Nav::Lens | Nav::RotateCamera | Nav::Other => {
+                return self.nav_refuse(nav);
+            }
+        }
+        Changed {
+            redraw: true,
+            ..Default::default()
+        }
+    }
+
+    /// The wheel at window pixel `(x, y)`: activates the view under it, then zooms
+    /// about the cursor (or dollies with Alt). `notches > 0` is toward the screen.
+    pub fn wheel(&mut self, x: f64, y: f64, notches: f64, mods: u32) -> Changed {
+        if let Some(c) = self.tab_wheel(x, y, notches) {
+            return c;
+        }
+        // UI-06: a wheel over the category strip scrolls it, not the camera.
+        if notches != 0.0 {
+            let wheel = narwhal_host_chrome::Input::Wheel { x, y, down: notches < 0.0 };
+            if let Some(c) = self.chrome_input(wheel) {
+                return c;
+            }
+        }
+        if self.scene.view_at(x, y).is_none() {
+            return Changed::default();
+        }
+        self.activate_at(x, y);
+        let cam = self.scene.camera_mut();
+        match scroll_action(mods) {
+            Nav::Zoom => cam.zoom_at(x, y, notches),
+            Nav::Dolly => cam.dolly(notches),
+            other => return self.nav_refuse(other),
+        }
+        let mut c = self.cursor(x, y);
+        c.redraw = true;
+        c
+    }
+
+    /// Rule 4: an action we have not built says so (once per drag), never does
+    /// something else.
+    fn nav_refuse(&mut self, nav: Nav) -> Changed {
+        if self.nav_refused == Some(nav) {
+            return Changed::default();
+        }
+        self.nav_refused = Some(nav);
+        self.hud
+            .cmd
+            .message(format!("View {}: not implemented yet", nav.name()));
+        self.sync();
+        Changed {
+            redraw: true,
+            ..Default::default()
+        }
+    }
+
+    /// The Gumball origin when "Rotate View Around Gumball" is on and the Gumball shows
+    /// in the active view.
+    fn rotate_pivot(&self) -> Option<crate::camera::P3> {
+        if !self.gum_menu.rotate_view_around {
+            return None;
+        }
+        self.gumball_widget(self.scene.active)
+            .map(|w| w.frame.origin)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{four_views, last, typed};
+    use super::*;
+    use crate::buttons::Buttons;
+    use crate::camera::{MOD_ALT, MOD_CTRL, MOD_SHIFT};
+    use crate::snap;
+    use narwhal_host_chrome::PointerButton;
+
+    /// The window glue's event path (main.rs): press (chrome first, activates the
+    /// pane), the click/drag tracker, a drag step per motion, release.
+    fn rmb_drag(a: &mut App, from: (f64, f64), to: (f64, f64), mods: u32) {
+        let mut b = Buttons::default();
+        assert!(a.nav_press(from.0, from.1, PointerButton::Right).is_none());
+        b.press(Button::Right, from.0, from.1, 0.0);
+        for k in 1..=4 {
+            let t = k as f64 / 4.0;
+            let (x, y) = (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
+            for (btn, dx, dy) in b.motion(x, y) {
+                a.nav_drag(btn, dx, dy, mods);
+            }
+            a.cursor(x, y);
+        }
+        b.release(Button::Right, 10.0);
+    }
+
+    /// The centre of the pane showing view `name`, made the four-view layout's pane.
+    fn pane(a: &App, name: &str) -> (usize, (f64, f64)) {
+        let k = a
+            .scene
+            .visible_views()
+            .into_iter()
+            .find(|&k| a.scene.views[k].name == name)
+            .expect("pane");
+        let c = &a.scene.views[k].camera;
+        (k, (c.x0 + c.width / 2.0, c.y0 + c.height / 2.0))
+    }
+
+    #[test]
+    fn rmb_pans_a_parallel_view_and_orbits_a_perspective_one() {
+        let mut a = four_views();
+        let (top, at) = pane(&a, "Top");
+        let before = a.scene.views[top].camera;
+        rmb_drag(&mut a, at, (at.0 + 40.0, at.1 + 10.0), 0);
+        let after = a.scene.views[top].camera;
+        assert_eq!(a.scene.active, top);
+        assert_eq!(
+            after.rotation, before.rotation,
+            "a parallel drag must not rotate"
+        );
+        assert_eq!(after.cplane, before.cplane);
+        assert_ne!(after.target, before.target, "a parallel drag pans");
+        // The scene follows the pointer: the old target moved right by the drag.
+        let (x, _) = snap::project(&after, before.target).unwrap();
+        let (x0, _) = snap::project(&before, before.target).unwrap();
+        assert!((x - x0 - 40.0).abs() < 1.0, "{x} vs {x0}");
+
+        // Ctrl+Shift forces the parallel view to rotate -- and its title, which
+        // follows the camera as today's app's does, is no longer "Top".
+        let i = a
+            .scene
+            .visible_views()
+            .iter()
+            .position(|&k| k == top)
+            .unwrap();
+        a.sync();
+        assert_eq!(a.hud.marks.views[i].1, "Top");
+        rmb_drag(&mut a, at, (at.0 + 40.0, at.1), MOD_CTRL | MOD_SHIFT);
+        assert_ne!(a.scene.views[top].camera.rotation, after.rotation);
+        a.sync();
+        assert_eq!(a.hud.marks.views[i].1, "Custom");
+        typed(&mut a, "SetView World Front\n");
+        a.sync();
+        assert_eq!(a.hud.marks.views[i].1, "Front");
+
+        let (persp, at) = pane(&a, "Perspective");
+        let before = a.scene.views[persp].camera;
+        rmb_drag(&mut a, at, (at.0 + 40.0, at.1), 0);
+        let after = a.scene.views[persp].camera;
+        assert_ne!(after.rotation, before.rotation, "a perspective drag orbits");
+        assert_eq!(after.target, before.target);
+    }
+
+    #[test]
+    fn modifier_drags_zoom_dolly_and_refuse_unbuilt_actions() {
+        let mut a = four_views();
+        let (persp, at) = pane(&a, "Perspective");
+        let before = a.scene.views[persp].camera;
+        // Ctrl: zoom (distance changes, target kept).
+        rmb_drag(&mut a, at, (at.0, at.1 - 40.0), MOD_CTRL);
+        let z = a.scene.views[persp].camera;
+        assert!(z.distance < before.distance);
+        assert_eq!(z.target, before.target);
+        // Alt: dolly (camera and target move together, distance kept).
+        rmb_drag(&mut a, at, (at.0, at.1 - 40.0), MOD_ALT);
+        let d = a.scene.views[persp].camera;
+        assert!(
+            (d.distance - z.distance).abs() < 1e-12,
+            "dolly keeps the distance"
+        );
+        assert_ne!(d.target, z.target);
+        // Shift+Alt: tilt is not built -- said once, view unchanged.
+        let n = a.hud.cmd.transcript().len();
+        rmb_drag(&mut a, at, (at.0 + 30.0, at.1), MOD_SHIFT | MOD_ALT);
+        assert_eq!(a.scene.views[persp].camera, d);
+        assert_eq!(last(&a), "View tilt: not implemented yet");
+        assert_eq!(a.hud.cmd.transcript().len(), n + 1, "once per drag");
+    }
+
+    fn under(c: &crate::camera::Camera, x: f64, y: f64) -> crate::camera::P3 {
+        let (o, d) = c.ray(x, y);
+        let n = crate::camera::rotate(c.rotation, [0.0, 0.0, 1.0]);
+        let t = (0..3).map(|i| (c.target[i] - o[i]) * n[i]).sum::<f64>()
+            / (0..3).map(|i| d[i] * n[i]).sum::<f64>();
+        [0, 1, 2].map(|i| o[i] + d[i] * t)
+    }
+
+    #[test]
+    fn the_wheel_zooms_about_the_cursor_in_both_projections() {
+        for name in ["Top", "Perspective"] {
+            let mut a = four_views();
+            let (k, c) = pane(&a, name);
+            // Off-centre, in a pane that is itself off the window's origin.
+            let (x, y) = (c.0 + 70.0, c.1 - 35.0);
+            let p = under(&a.scene.views[k].camera, x, y);
+            let d0 = a.scene.views[k].camera.distance;
+            a.wheel(x, y, 2.0, 0);
+            assert_eq!(a.scene.active, k);
+            let cam = a.scene.views[k].camera;
+            assert!(cam.distance < d0, "wheel up zooms in");
+            let (px, py) = snap::project(&cam, p).unwrap();
+            assert!(
+                (px - x).abs() < 0.1 && (py - y).abs() < 0.1,
+                "{name}: ({px},{py}) vs ({x},{y})"
+            );
+            a.wheel(x, y, -2.0, 0);
+            assert!((a.scene.views[k].camera.distance - d0).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn alt_wheel_dollies() {
+        let mut a = four_views();
+        let (k, c) = pane(&a, "Perspective");
+        let before = a.scene.views[k].camera;
+        a.wheel(c.0, c.1, 1.0, MOD_ALT);
+        let after = a.scene.views[k].camera;
+        assert_eq!(after.distance, before.distance);
+        let fwd = crate::camera::rotate(before.rotation, [0.0, 0.0, -1.0]);
+        let moved: f64 = (0..3)
+            .map(|i| (after.target[i] - before.target[i]) * fwd[i])
+            .sum();
+        assert!(moved > 0.0, "Alt+wheel up moves the camera forward");
+    }
+
+    #[test]
+    fn rotate_view_around_gumball_keeps_the_gumball_still() {
+        let mut a = four_views();
+        let (k, c) = pane(&a, "Perspective");
+        a.scene.active = k;
+        typed(&mut a, "Line\n20,0,0\n24,0,0\n");
+        a.scene.selected = vec![0];
+        a.sync();
+        let origin = a.gumball_widget(k).expect("gumball").frame.origin;
+        let p0 = snap::project(&a.scene.views[k].camera, origin).unwrap();
+        // Off (the default): the view turns around its target, the Gumball moves.
+        let saved = a.scene.views[k].camera;
+        rmb_drag(&mut a, c, (c.0 + 60.0, c.1 + 20.0), 0);
+        let p1 = snap::project(&a.scene.views[k].camera, origin).unwrap();
+        assert!((p1.0 - p0.0).abs() + (p1.1 - p0.1).abs() > 5.0);
+        a.scene.views[k].camera = saved;
+        a.gum_menu.rotate_view_around = true;
+        rmb_drag(&mut a, c, (c.0 + 60.0, c.1 + 20.0), 0);
+        let cam = a.scene.views[k].camera;
+        assert_ne!(cam.rotation, saved.rotation);
+        let p2 = snap::project(&cam, origin).unwrap();
+        assert!(
+            (p2.0 - p0.0).abs() < 1e-6 && (p2.1 - p0.1).abs() < 1e-6,
+            "{p2:?} {p0:?}"
+        );
+    }
+}

@@ -123,6 +123,13 @@ pub fn viewport_height(height: u32) -> u32 {
     height.saturating_sub(band_height()).max(1)
 }
 
+/// A choose-popup row with this label is a separator line (MEASURED today's caption
+/// menu keeps its source separators); it never highlights.
+pub const POPUP_SEPARATOR: &str = "-";
+/// A choose-popup label starting with this mark draws greyed (MEASURED ui.py
+/// `_caption_popup_rows`: rows the app cannot run are listed but disabled).
+pub const POPUP_GREYED: char = '~';
+
 pub fn token(name: &str) -> [f64; 4] {
     let c = token_rgb(theme(), name).unwrap_or([255, 0, 255]);
     [
@@ -242,6 +249,12 @@ pub struct Marks {
     pub views: Vec<([f64; 4], String)>,
     /// Index into `views` of the active viewport.
     pub active_view: Option<usize>,
+    /// One pane fills the viewport area (its corner button shows Restore).
+    pub maximized: bool,
+    /// The viewport tab strip: the viewport area (window rect `[x0, y0, w, h]`), and
+    /// the tabs in order -- label, the view it switches to (None: the `+` tab), active.
+    pub tab_area: [f64; 4],
+    pub tabs: Vec<(String, Option<usize>, bool)>,
 }
 
 /// OURS: viewport title inset from the view's top-left corner.
@@ -323,9 +336,14 @@ pub struct HostUi {
     pub follow_interface_scale: bool,
     /// The saved View > Interface Scale choice in percent (0 / None = Automatic).
     pub scale_percent: Option<i64>,
-    /// Each pane's drawn title chip, window rect `[x, y, w, h]` (zero: none drawn), by
-    /// `marks.views` index, from the last encode with the chrome.
-    title_rects: Vec<[f64; 4]>,
+    /// Viewport title widths as the painter measured them (title chip geometry).
+    pub title_widths: std::collections::BTreeMap<String, f64>,
+}
+
+/// The [`HostUi::title_widths`] key of a pane title (measured at TITLE_FONT, logical
+/// px), apart from the tab labels measured at FONT_PX.
+fn title_key(name: &str) -> String {
+    format!("title:{name}")
 }
 
 /// Environment override of the interface scale, read like today's app.
@@ -505,11 +523,11 @@ impl HostUi {
             osnap_popup: None,
             choose_popup: None,
             prop_popup: None,
+            title_widths: Default::default(),
             dialog: None,
             sel_rect: None,
             follow_interface_scale: false,
             scale_percent: None,
-            title_rects: Vec::new(),
         }
     }
 
@@ -721,23 +739,71 @@ impl HostUi {
         [[x, y, w, h], b(2.0), b(1.0)]
     }
 
-    /// The visible viewport (index into `marks.views`) whose title is at window pixel
-    /// `x, y`. OURS: the title's box is its text (estimated at 0.6 em per character,
-    /// at least four em wide) plus the inset on every side. A pane too small to hold
-    /// its title box twice over in each direction has no clickable title.
-    pub fn view_title_at(&self, x: f64, y: f64) -> Option<usize> {
-        if self.chrome.is_some() && self.title_rects.len() == self.marks.views.len() {
-            return self.title_rects.iter().position(|r| {
-                r[2] > 0.0 && x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]
-            });
+    /// Visible viewport `i`'s title chip, arrow and corner button (window pixels).
+    pub fn view_chrome(&self, i: usize) -> Option<crate::viewchrome::PaneChrome> {
+        let (r, name) = self.marks.views.get(i)?;
+        // Today's pane title (MEASURED ui.py `_draw_pane_title`): TITLE_FONT at the
+        // interface scale, its chip as tall as the glyph's cap height plus the pads.
+        use narwhal_host_chrome::metrics as m;
+        let s = self.chrome_state.scale;
+        let w = self
+            .title_widths
+            .get(&title_key(name))
+            .copied()
+            .unwrap_or(name.chars().count() as f64 * 0.6 * m::TITLE_FONT)
+            * s;
+        let text_h = m::TITLE_FONT * s * m::CAP_HEIGHT;
+        let pc = crate::viewchrome::pane_chrome(*r, w, text_h, self.marks.maximized, s);
+        // OURS: a pane too small for its title beside its corner button, or not half
+        // as tall again as the title, has no chrome (it would cover what little shows).
+        use crate::viewchrome::{CORNER_INSET, CORNER_SIZE};
+        let fits = r[2] >= pc.arrow[2] - r[0] + (CORNER_SIZE + 2.0 * CORNER_INSET) * s
+            && r[3] >= 1.5 * (pc.chip[3] - r[1]);
+        fits.then_some(pc)
+    }
+
+    /// The visible viewport whose chrome (title chip, title arrow, corner button) is at
+    /// window pixel `x, y`, and which part.
+    pub fn view_chrome_at(&self, x: f64, y: f64) -> Option<(usize, crate::viewchrome::Hit)> {
+        (0..self.marks.views.len()).find_map(|i| Some((i, self.view_chrome(i)?.hit(x, y)?)))
+    }
+
+    /// The viewport tabs' window rects `[x0, y0, x1, y1]`, in `marks.tabs` order.
+    pub fn view_tab_boxes(&self) -> Vec<[f64; 4]> {
+        // OURS: no strip on a viewport area too short to show it and a view.
+        if self.marks.tab_area[3] < 4.0 * crate::viewchrome::TAB_H {
+            return Vec::new();
         }
-        self.marks.views.iter().position(|(r, name)| {
-            let w = (name.chars().count() as f64 * 0.6 * FONT_PX).max(4.0 * FONT_PX)
-                + 2.0 * VIEW_TITLE_INSET;
-            let h = FONT_PX + 2.0 * VIEW_TITLE_INSET;
-            let (x0, y0) = (r[0], r[1]);
-            r[2] >= 2.0 * w && r[3] >= 2.0 * h && x >= x0 && x < x0 + w && y >= y0 && y < y0 + h
-        })
+        let widths: Vec<f64> = self
+            .marks
+            .tabs
+            .iter()
+            .map(|(l, _, _)| {
+                self.title_widths
+                    .get(l)
+                    .copied()
+                    .unwrap_or(l.chars().count() as f64 * 0.6 * FONT_PX)
+            })
+            .collect();
+        let add: Vec<bool> = self.marks.tabs.iter().map(|t| t.1.is_none()).collect();
+        crate::viewchrome::tab_boxes(self.marks.tab_area, &widths, &add)
+    }
+
+    /// The viewport tab (index into `marks.tabs`) at window pixel `x, y` (half-open
+    /// on the right, as today's `hit_tab`).
+    pub fn view_tab_at(&self, x: f64, y: f64) -> Option<usize> {
+        self.view_tab_boxes()
+            .iter()
+            .position(|r| r[0] <= x && x < r[2] && r[1] <= y && y <= r[3])
+    }
+
+    /// The visible viewport (index into `marks.views`) whose title chip or arrow is at
+    /// window pixel `x, y` (the same geometry the title is drawn with).
+    pub fn view_title_at(&self, x: f64, y: f64) -> Option<usize> {
+        match self.view_chrome_at(x, y)? {
+            (i, crate::viewchrome::Hit::Chip | crate::viewchrome::Hit::Arrow) => Some(i),
+            _ => None,
+        }
     }
 
     pub fn click(&mut self, x: f64, y: f64, width: u32, height: u32) -> Click {
@@ -1042,93 +1108,127 @@ impl HostUi {
         // Frame rect (y down) -> list rect (y up).
         let flip = |r: [f64; 4]| [r[0], h - r[3], r[2], h - r[1]];
 
-        // Viewport titles (the reference application labels each viewport at its top-left) and the active
-        // viewport's outline when several are shown.
-        self.title_rects.clear();
-        if self.chrome.is_some() {
-            // Today's pane chrome (MEASURED ui.py `_draw_pane_title` + views.py): every
-            // pane outlined VIEWPORT_BORDER_W wide (the active one ACCENT_TITLE), its
-            // title on a CHIP_RADIUS chip -- ACCENT_TITLE / ACTIVE_TITLE_TEXT when active,
-            // TITLE_CHIP_BG / CHIP_TEXT otherwise -- TITLE_CHIP_INSET from the corner,
-            // padded TITLE_CHIP_PAD_X / _Y around the LABEL_FONT_SIZE glyph extent.
-            // Not drawn: the title's triangle button, not implemented in this host.
-            use narwhal_host_chrome::metrics as m;
-            let font = m::TITLE_FONT * s;
-            let bw = (m::VIEWPORT_BORDER_W * s).max(1.0);
-            for (i, (r, name)) in self.marks.views.iter().enumerate() {
-                let active = self.marks.active_view == Some(i);
-                let q = flip([r[0], r[1], r[0] + r[2], r[1] + r[3]]);
-                let frame = token(if active { "ACCENT_TITLE" } else { "VIEWPORT_BORDER" });
-                for e in [
-                    [q[0], q[1], q[2], q[1] + bw],
-                    [q[0], q[3] - bw, q[2], q[3]],
-                    [q[0], q[1], q[0] + bw, q[3]],
-                    [q[2] - bw, q[1], q[2], q[3]],
-                ] {
-                    l.rect(e, frame)?;
-                }
-                let text_h = font * m::CAP_HEIGHT;
-                let chip = [
-                    r[0] + m::TITLE_CHIP_INSET * s,
-                    r[1] + m::TITLE_CHIP_INSET * s,
-                    measure(name, font) + 2.0 * m::TITLE_CHIP_PAD_X * s,
-                    text_h + 2.0 * m::TITLE_CHIP_PAD_Y * s,
-                ];
-                if r[2] < 2.0 * chip[2] || r[3] < 2.0 * chip[3] {
-                    self.title_rects.push([0.0; 4]);
-                    continue;
-                }
-                self.title_rects.push(chip);
-                let (fill, ink) = if active {
-                    ("ACCENT_TITLE", "ACTIVE_TITLE_TEXT")
-                } else {
-                    ("TITLE_CHIP_BG", "CHIP_TEXT")
-                };
-                narwhal_host_chrome::round_rect(
-                    &mut l,
-                    flip([chip[0], chip[1], chip[0] + chip[2], chip[1] + chip[3]]),
-                    m::CHIP_RADIUS * s,
-                    token(fill),
-                    None,
-                )?;
-                let base = h - (chip[1] + m::TITLE_CHIP_PAD_Y * s + text_h);
-                l.text(
-                    chip[0] + m::TITLE_CHIP_PAD_X * s,
-                    base,
-                    font,
-                    0,
-                    token(ink),
-                    name.as_bytes(),
-                )?;
+        // Viewport titles, MEASURED ui.py `draw_viewport_label`: a filled chip (the
+        // active pane's in the accent) with a down arrow, a maximize/restore button in
+        // the top-right corner, and every pane outlined (the active one in the accent).
+        for (_, name) in &self.marks.views {
+            let key = title_key(name);
+            if !self.title_widths.contains_key(&key) {
+                let w = measure(name, narwhal_host_chrome::metrics::TITLE_FONT);
+                self.title_widths.insert(key, w);
             }
-        } else {
+        }
+        let tri_list = |pts: &[[f64; 2]]| -> Vec<f32> {
+            pts.iter()
+                .flat_map(|p| [p[0] as f32, (h - p[1]) as f32])
+                .collect()
+        };
+        if self.chrome.is_none() {
+            // Bare frames (no chrome): the plain title text and the active outline.
             for (i, (r, name)) in self.marks.views.iter().enumerate() {
                 let active = self.marks.active_view == Some(i);
-                let c = token(if active {
-                    "ACCENT_TITLE"
-                } else {
-                    "VIEWPORT_TEXT"
-                });
+                let c = token(if active { "ACCENT_TITLE" } else { "VIEWPORT_TEXT" });
                 let base = h - (r[1] + VIEW_TITLE_INSET + FONT_PX);
-                l.text(
-                    r[0] + VIEW_TITLE_INSET,
-                    base,
-                    FONT_PX,
-                    0,
-                    c,
-                    name.as_bytes(),
-                )?;
+                l.text(r[0] + VIEW_TITLE_INSET, base, FONT_PX, 0, c, name.as_bytes())?;
                 if active && self.marks.views.len() > 1 {
                     let q = flip([r[0], r[1], r[0] + r[2], r[1] + r[3]]);
                     let (x0, y0, x1, y1) = (q[0] + 0.5, q[1] + 0.5, q[2] - 0.5, q[3] - 0.5);
                     l.lines(
-                        &[
-                            x0, y0, x1, y0, x1, y0, x1, y1, x1, y1, x0, y1, x0, y1, x0, y0,
-                        ]
-                        .map(|v| v as f32),
+                        &[x0, y0, x1, y0, x1, y0, x1, y1, x1, y1, x0, y1, x0, y1, x0, y0]
+                            .map(|v| v as f32),
                         token("ACCENT"),
                     )?;
                 }
+            }
+        }
+        for i in 0..self.marks.views.len() {
+            if self.chrome.is_none() {
+                break;
+            }
+            let Some(pc) = self.view_chrome(i) else {
+                continue;
+            };
+            let (r, name) = &self.marks.views[i];
+            let active = self.marks.active_view == Some(i);
+            let (fill, text) = if active {
+                (token("ACCENT_TITLE"), token("ACTIVE_TITLE_TEXT"))
+            } else {
+                (token("TITLE_CHIP_BG"), token("CHIP_TEXT"))
+            };
+            let bw = crate::viewchrome::BORDER_W * s;
+            let frame = token(if active {
+                "ACCENT_TITLE"
+            } else {
+                "VIEWPORT_BORDER"
+            });
+            let (x0, y0, x1, y1) = (r[0], r[1], r[0] + r[2], r[1] + r[3]);
+            for b in [
+                [x0, y0, x1, y0 + bw],
+                [x0, y1 - bw, x1, y1],
+                [x0, y0, x0 + bw, y1],
+                [x1 - bw, y0, x1, y1],
+            ] {
+                l.rect(flip(b), frame)?;
+            }
+            let rad = crate::viewchrome::CHIP_RADIUS * s;
+            l.tris(
+                &tri_list(&crate::viewchrome::round_rect_tris(pc.menu, rad)),
+                fill,
+            )?;
+            l.tris(
+                &tri_list(&crate::viewchrome::round_rect_tris(pc.corner, rad)),
+                token("TITLE_CHIP_BG"),
+            )?;
+            let glyph: Vec<f32> = pc
+                .glyph
+                .iter()
+                .flat_map(|g| [g[0], h - g[1], g[2], h - g[3]].map(|v| v as f32))
+                .collect();
+            l.lines(&glyph, token("CHIP_TEXT"))?;
+            l.text(
+                pc.text_at[0],
+                h - pc.text_at[1],
+                narwhal_host_chrome::metrics::TITLE_FONT * s,
+                0,
+                text,
+                name.as_bytes(),
+            )?;
+            l.tris(&tri_list(&pc.triangle), text)?;
+        }
+
+        // The viewport tab strip (MEASURED ui.py `draw_viewport_tabs`): a band along
+        // the bottom of the viewport area, the active tab filled and outlined.
+        if self.chrome.is_some() && !self.marks.tabs.is_empty() && self.marks.tab_area[3] >= 4.0 * crate::viewchrome::TAB_H {
+            for (label, _, _) in &self.marks.tabs {
+                if !self.title_widths.contains_key(label) {
+                    let w = measure(label, FONT_PX);
+                    self.title_widths.insert(label.clone(), w);
+                }
+            }
+            let a = self.marks.tab_area;
+            let th = crate::viewchrome::TAB_H;
+            let bottom = a[1] + a[3];
+            l.rect(
+                flip([a[0], bottom - th, a[0] + a[2], bottom]),
+                token("PANEL_HEADER_BG"),
+            )?;
+            for (r, (label, _, active)) in self.view_tab_boxes().iter().zip(&self.marks.tabs) {
+                if *active {
+                    let b = token("BORDER");
+                    l.rect(flip(*r), token("ACCENT_SOFT"))?;
+                    l.rect(flip([r[0], r[1], r[2], r[1] + 1.0]), b)?;
+                    l.rect(flip([r[0], r[1], r[0] + 1.0, r[3]]), b)?;
+                    l.rect(flip([r[2] - 1.0, r[1], r[2], r[3]]), b)?;
+                }
+                let c = token(if *active { "TEXT_STRONG" } else { "TEXT" });
+                l.text(
+                    r[0] + crate::viewchrome::TAB_PAD_X,
+                    h - r[3] + 5.0,
+                    FONT_PX,
+                    0,
+                    c,
+                    label.as_bytes(),
+                )?;
             }
         }
 
@@ -1564,9 +1664,21 @@ impl HostUi {
             l.rect(r(frame), token("CONSOLE_BG"))?;
             for (k, label) in rows.iter().enumerate() {
                 let q = layer_popup::menu_row(*at, k);
+                if label == POPUP_SEPARATOR {
+                    let m = q[1] + q[3] / 2.0;
+                    l.rect(r([q[0] + 6.0, m, q[2] - 12.0, 1.0]), token("CONSOLE_BORDER"))?;
+                    continue;
+                }
+                let (label, greyed) = match label.strip_prefix(POPUP_GREYED) {
+                    Some(rest) => (rest, true),
+                    None => (label.as_str(), false),
+                };
                 // MEASURED shell_popup.py theme / ui_core popup_paint_snapshot: the
-                // hovered row fills in ACCENT with its label in BAR_TEXT_STRONG.
-                let ink = if self.marks.choose_hover == Some(k) {
+                // hovered row fills in ACCENT with its label in BAR_TEXT_STRONG;
+                // disabled rows use TEXT_DISABLED and do not highlight.
+                let ink = if greyed {
+                    token("TEXT_DISABLED")
+                } else if self.marks.choose_hover == Some(k) {
                     l.rect(r(q), token("ACCENT"))?;
                     token("BAR_TEXT_STRONG")
                 } else {

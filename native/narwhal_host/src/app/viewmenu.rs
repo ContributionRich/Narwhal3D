@@ -2,62 +2,140 @@
 //! The viewport title menu. MEASURED (help: user_interface/rhino_window, "Viewport
 //! title"): each viewport is titled at its upper left; clicking the title activates the
 //! viewport without deselecting objects, and a right click on the title shows the menu
-//! of view management commands. The rows here are the ones the native host implements
-//! (OURS: the selection and their order); each runs the same code as its command.
+//! of view management commands. The rows are today's app's caption menu (V15, see
+//! [`ROWS`]); a row the host cannot run is greyed and reports "not implemented yet".
 //! A second left press on the same pane's title within [`DOUBLE_CLICK_SECONDS`]
 //! maximizes it or restores the layout (MEASURED ui.py `_shell_title_doubleclick`).
-//! Not implemented yet: the title's triangle button and dragging a title to move the
-//! viewport.
+//! The title's down arrow opens the same menu and the corner button maximizes /
+//! restores (MEASURED ui.py `PTR_PANE_TITLE_ARROW` / `PTR_PANE_CORNER_BUTTON`; geometry in
+//! [`crate::viewchrome`]). Not implemented yet: dragging a title to move the viewport.
 use super::{App, Changed};
 
 /// MEASURED (ui.py `DOUBLE_CLICK_SECONDS`): the title double-click interval.
 pub(super) const DOUBLE_CLICK_SECONDS: f64 = 0.5;
 
-/// The rows of the title menu for a pane.
+/// One row of the title menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Row {
-    Projection,
-    /// A display mode by catalog name (MEASURED ui.py caption menu: the display modes
-    /// are listed inline, the current one marked; unbuilt ones refuse by name).
-    Display(&'static str),
+    /// Maximize / Restore the pane.
     Maximize,
-    SplitHorizontal,
-    SplitVertical,
+    /// A display mode by name (MEASURED ui.py `_caption_popup_rows`: the catalog modes
+    /// are listed inline, the current one ticked). Greyed when the host cannot draw it.
+    Display(&'static str),
+    /// A row that runs a command line as if typed; greyed while the host refuses it.
+    Command(&'static str, &'static str),
+    /// The "Pan, Zoom, and Rotate" popup (its rows: [`SUB_ROWS`]).
+    PanZoomRotate,
+    /// Close the pane (NEW natively: the Blender app greys this row).
     Close,
+    /// A row today's app also lists greyed: reports "not implemented yet" by name.
+    Todo(&'static str),
+    Separator,
 }
 
-pub(super) const ROWS: [Row; 13] = [
-    Row::Projection,
+/// MEASURED narwhal3d/viewport_menu_data.py `MENUS["Viewport"]` (today's app), in its
+/// order and with its separators; `display_modes_don't_localize` expands to the
+/// display-mode catalog (views.DISPLAY_MODES). Routing is views.CAPTION_ACTIONS plus
+/// the modes and Close Viewport the native host builds (NEW). Split Horizontal /
+/// Split Vertical live in the "+" tab's menu, as in today's app (views.TAB_ADD_MENU).
+pub(super) const ROWS: [Row; 33] = [
+    Row::Maximize,
+    Row::Todo("Restore Named View"),
+    Row::Separator,
     Row::Display("Wireframe"),
     Row::Display("Shaded"),
     Row::Display("Rendered"),
     Row::Display("Ghosted"),
     Row::Display("X-Ray"),
-    // NEW natively (not in the Blender app's catalog menu).
     Row::Display("Technical"),
-    Row::Display("Pen"),
     Row::Display("Artistic"),
-    Row::Maximize,
-    Row::SplitHorizontal,
-    Row::SplitVertical,
-    Row::Close,
+    Row::Display("Pen"),
+    Row::Display("Arctic"),
+    Row::Display("Raytraced"),
+    Row::Separator,
+    Row::Todo("Print Preview"),
+    Row::Todo("Flat Shade"),
+    Row::Todo("SubD Display Toggle"),
+    Row::Todo("Shade Selected Objects Only"),
+    Row::Todo("Locked"),
+    Row::Separator,
+    Row::PanZoomRotate,
+    Row::Separator,
+    Row::Todo("Set View"),
+    Row::Command("Set CPlane", "CPlane"),
+    Row::Todo("Set Camera"),
+    Row::Separator,
+    Row::Todo("Active Viewport"),
+    Row::Todo("Viewport Layout"),
+    Row::Separator,
+    Row::Todo("Background Bitmap"),
+    Row::Command("Grid Options...", "Grid"),
+    Row::Todo("Capture"),
+    Row::Separator,
 ];
 
+/// The rows after [`ROWS`] (split so the array stays readable).
+pub(super) const TAIL: [Row; 6] = [
+    Row::Close,
+    Row::Separator,
+    Row::Todo("Clipping plane"),
+    Row::Todo("Refresh Shade"),
+    Row::Todo("Display Options..."),
+    Row::Todo("Viewport Properties..."),
+];
+
+/// MEASURED viewport_menu_data.py: "Pan, Zoom, and Rotate" holds one row.
+pub(super) const SUB_ROWS: [Row; 1] = [Row::Command("Zoom", "Zoom")];
+
+/// Every top-level row, in order.
+pub(super) fn all_rows() -> Vec<Row> {
+    ROWS.iter().chain(TAIL.iter()).copied().collect()
+}
+
+/// Whether the native host runs `line`'s command (not on the refused list).
+fn runs(line: &str) -> bool {
+    let key = line.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+    crate::commands::refusal(&key).is_none()
+}
+
 impl App {
-    /// The menu's labels for pane `k`; the pane's current display mode is ticked.
-    fn view_menu_rows(&self, k: usize) -> Vec<String> {
+    /// The rows of the open title menu (the submenu while it is open).
+    fn view_menu_list(&self) -> Vec<Row> {
+        if self.view_menu_sub {
+            SUB_ROWS.to_vec()
+        } else {
+            all_rows()
+        }
+    }
+
+    /// The popup labels for `rows` on pane `k`. Conventions of the choose popup
+    /// ([`crate::ui::POPUP_SEPARATOR`], [`crate::ui::POPUP_GREYED`]): ticked rows
+    /// start with "* ", greyed rows with the greyed mark.
+    fn view_menu_rows(&self, k: usize, rows: &[Row]) -> Vec<String> {
         let v = &self.scene.views[k];
-        let tick = |on: bool, s: &str| format!("{}{s}", if on { "* " } else { "  " });
-        ROWS.iter()
-            .map(|r| match r {
-                Row::Projection if v.camera.parallel => "Perspective".into(),
-                Row::Projection => "Parallel".into(),
-                Row::Display(n) => tick(v.mode.name() == *n, n),
-                Row::Maximize if self.scene.maximized => "Restore".into(),
-                Row::Maximize => "Maximize".into(),
-                Row::SplitHorizontal => "Split Horizontal".into(),
-                Row::SplitVertical => "Split Vertical".into(),
-                Row::Close => "Close Viewport".into(),
+        let grey = crate::ui::POPUP_GREYED;
+        let lab = |on: bool, enabled: bool, s: &str| {
+            let tick = if on { "* " } else { "  " };
+            if enabled {
+                format!("{tick}{s}")
+            } else {
+                format!("{grey}{tick}{s}")
+            }
+        };
+        rows.iter()
+            .map(|r| match *r {
+                Row::Maximize if self.scene.maximized => lab(false, true, "Restore"),
+                Row::Maximize => lab(false, true, "Maximize"),
+                Row::Display(n) => lab(
+                    v.mode.name() == n,
+                    crate::render::parse_mode(n).is_ok(),
+                    n,
+                ),
+                Row::Command(l, c) => lab(false, runs(c), l),
+                Row::PanZoomRotate => lab(false, true, "Pan, Zoom, and Rotate  >"),
+                Row::Close => lab(false, true, "Close Viewport"),
+                Row::Todo(l) => lab(false, false, l),
+                Row::Separator => crate::ui::POPUP_SEPARATOR.to_string(),
             })
             .collect()
     }
@@ -74,8 +152,30 @@ impl App {
         y: f64,
         now: std::time::Instant,
     ) -> Option<Changed> {
-        let i = self.hud.view_title_at(x, y)?;
+        let (i, hit) = self.hud.view_chrome_at(x, y)?;
         let k = *self.scene.visible_views().get(i)?;
+        match hit {
+            crate::viewchrome::Hit::Corner => {
+                // set_active_pane + toggle_maximize
+                self.last_title = None;
+                self.scene.active = k;
+                let on = !self.scene.maximized;
+                self.scene.maximize(on);
+                self.mode = self.scene.views[k].mode;
+                self.sync_cplane();
+                self.sync();
+                return Some(Changed {
+                    redraw: true,
+                    upload: true,
+                    ..Default::default()
+                });
+            }
+            crate::viewchrome::Hit::Arrow => {
+                self.last_title = None;
+                return self.title_menu(x, y);
+            }
+            crate::viewchrome::Hit::Chip => {}
+        }
         let double = matches!(self.last_title, Some((t, p)) if p == k
             && now.duration_since(t).as_secs_f64() <= DOUBLE_CLICK_SECONDS);
         self.activate_at(x, y);
@@ -102,7 +202,8 @@ impl App {
         self.scene.active = k;
         self.sync_cplane();
         self.sync();
-        self.hud.choose_popup = Some(([x, y], self.view_menu_rows(k)));
+        self.view_menu_sub = false;
+        self.hud.choose_popup = Some(([x, y], self.view_menu_rows(k, &all_rows())));
         self.view_menu = Some(k);
         Some(Changed {
             redraw: true,
@@ -112,26 +213,48 @@ impl App {
     }
 
     /// Runs title-menu row `row` on pane `k` (made active when the menu opened).
-    pub(super) fn view_menu_pick(&mut self, k: usize, row: usize) -> Changed {
+    pub(super) fn view_menu_pick(&mut self, k: usize, row: usize, at: [f64; 2]) -> Changed {
         self.scene.active = k;
-        let line = match ROWS.get(row) {
-            Some(Row::Projection) => {
-                let c = &mut self.scene.views[k].camera;
-                c.parallel = !c.parallel;
-                None
-            }
+        let rows = self.view_menu_list();
+        self.view_menu_sub = false;
+        let line = match rows.get(row).copied() {
             Some(Row::Display(n)) => {
                 match crate::render::parse_mode(n) {
                     Ok(m) => self.set_mode(m),
-                    Err(msg) => self.hud.cmd.message(msg),
+                    Err(_) => self.hud.cmd.message(format!("{n} is not implemented yet")),
                 }
                 None
             }
             Some(Row::Maximize) => Some("MaxViewport"),
-            Some(Row::SplitHorizontal) => Some("SplitViewportHorizontal"),
-            Some(Row::SplitVertical) => Some("SplitViewportVertical"),
             Some(Row::Close) => Some("CloseViewport"),
-            None => None,
+            Some(Row::PanZoomRotate) => {
+                // The submenu opens beside its row (OURS: to the right, top-aligned).
+                let r = narwhal_ui_core::layer_popup::menu_row(at, row);
+                self.view_menu_sub = true;
+                let sub = self.view_menu_rows(k, &SUB_ROWS);
+                self.hud.choose_popup = Some(([r[0] + r[2], r[1]], sub));
+                self.view_menu = Some(k);
+                self.sync();
+                return Changed {
+                    redraw: true,
+                    ..Default::default()
+                };
+            }
+            Some(Row::Command(label, cmd)) => {
+                if !runs(cmd) {
+                    self.hud.cmd.message(format!("{label} is not implemented yet"));
+                    None
+                } else {
+                    self.sync();
+                    let actions = vec![super::ctxmenu::Action::Run(cmd.into())];
+                    return self.popup_pick(actions, 0);
+                }
+            }
+            Some(Row::Todo(label)) => {
+                self.hud.cmd.message(format!("{label} is not implemented yet"));
+                None
+            }
+            Some(Row::Separator) | None => None,
         };
         if let Some(Some(Err(msg))) = line.map(|l| self.view_command(l)) {
             self.hud.cmd.message(msg);
@@ -153,16 +276,23 @@ mod tests {
     use crate::render::Mode;
     use narwhal_ui_core::layer_popup::menu_row;
 
-    /// A point inside visible title `i`.
+    /// A point just inside pane `i`'s title chip's top-left corner (keeps the menus
+    /// these tests open clear of the pane divider: a press there goes to the divider
+    /// before an open popup -- V01's precedence residual, not this file's).
     fn title(a: &App, i: usize) -> (f64, f64) {
-        let r = a.hud.marks.views[i].0;
-        (r[0] + 10.0, r[1] + 10.0)
+        let c = a.hud.view_chrome(i).unwrap().chip;
+        (c[0] + 4.0, c[1] + 1.0)
     }
 
     fn pick(a: &mut App, row: Row) {
         let (at, rows) = a.hud.choose_popup.clone().expect("the title menu");
-        assert_eq!(rows.len(), ROWS.len());
-        let k = ROWS.iter().position(|r| *r == row).unwrap();
+        let list = if rows.len() == SUB_ROWS.len() {
+            SUB_ROWS.to_vec()
+        } else {
+            all_rows()
+        };
+        assert_eq!(rows.len(), list.len());
+        let k = list.iter().position(|r| *r == row).unwrap();
         let r = menu_row(at, k);
         a.press_with(r[0] + 5.0, r[1] + r[3] / 2.0, false, false);
     }
@@ -188,54 +318,31 @@ mod tests {
         open(&mut a, 0);
         assert_eq!(a.scene.active, 0);
         let rows = a.hud.choose_popup.clone().unwrap().1;
-        assert_eq!(
-            rows[0], "Perspective",
-            "Top is parallel: offers Perspective"
-        );
-        assert_eq!(rows[2], "* Shaded");
+        assert_eq!(rows[0], "  Maximize");
+        assert_eq!(rows[4], "* Shaded");
         pick(&mut a, Row::Display("Wireframe"));
         assert!(a.hud.choose_popup.is_none());
         let modes: Vec<Mode> = a.scene.views.iter().map(|v| v.mode).collect();
         use Mode::{Shaded as S, Wireframe as W};
         assert_eq!(modes, [W, S, S, S], "only Top changed");
         assert_eq!(a.mode, W, "the app follows the active pane");
-        // Activating another pane: the app's mode follows it.
         let (x, y) = title(&a, 1);
         a.press_with(x, y, false, false);
         assert_eq!(a.mode, S);
-        // SetDisplayMode changes only the active pane.
         typed(&mut a, "SetDisplayMode Wireframe\n");
         assert_eq!(a.scene.views[1].mode, W);
         assert_eq!(a.scene.views[2].mode, S);
-        // Projection toggles.
+        // Maximize / Restore; Close.
         open(&mut a, 0);
-        pick(&mut a, Row::Projection);
-        assert!(!a.scene.views[0].camera.parallel);
-        // Split copies the pane, mode included; Maximize / Restore; Close.
-        open(&mut a, 0);
-        pick(&mut a, Row::SplitVertical);
-        assert_eq!(a.scene.views.len(), 5);
-        assert_eq!(a.scene.views[4].mode, W);
-        let i = a
-            .scene
-            .visible_views()
-            .iter()
-            .position(|&k| k == 4)
-            .unwrap();
-        open(&mut a, i);
         pick(&mut a, Row::Maximize);
         assert!(a.scene.maximized);
         open(&mut a, 0);
-        let maximize = ROWS.iter().position(|r| *r == Row::Maximize).unwrap();
-        assert_eq!(a.hud.choose_popup.clone().unwrap().1[maximize], "Restore");
+        assert_eq!(a.hud.choose_popup.clone().unwrap().1[0], "  Restore");
         pick(&mut a, Row::Maximize);
         assert!(!a.scene.maximized);
         open(&mut a, 0);
-        pick(&mut a, Row::SplitHorizontal);
-        assert_eq!(a.scene.views.len(), 6);
-        open(&mut a, 0);
         pick(&mut a, Row::Close);
-        assert_eq!(a.scene.views.len(), 5);
+        assert_eq!(a.scene.views.len(), 3);
         // A click outside the menu closes it and changes nothing.
         open(&mut a, 0);
         let json = a.scene.layout_json();
@@ -294,6 +401,40 @@ mod tests {
         assert_eq!(a.scene.layout_json(), before, "the layout returns exactly");
     }
 
+    /// The corner button maximizes its pane and restores the layout; the title arrow
+    /// opens the title menu; both through the real left-press path, at the drawn
+    /// geometry, keeping the selection.
+    #[test]
+    fn corner_button_and_title_arrow() {
+        let mut a = four_views();
+        a.scene.selected = vec![0];
+        let before = a.scene.layout_json();
+        let centre = |r: [f64; 4]| ((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0);
+        let (x, y) = centre(a.hud.view_chrome(2).unwrap().corner);
+        a.press_with(x, y, false, false);
+        a.release(x, y);
+        assert!(a.scene.maximized);
+        assert_eq!(a.scene.active, 2);
+        assert_eq!(a.scene.visible_views(), [2]);
+        assert!(a.hud.marks.maximized, "the button now shows Restore");
+        assert_eq!(a.hud.view_chrome(0).unwrap().glyph.len(), 6);
+        let (x, y) = centre(a.hud.view_chrome(0).unwrap().corner);
+        a.press_with(x, y, false, false);
+        a.release(x, y);
+        assert!(!a.scene.maximized);
+        assert_eq!(a.scene.active, 2, "restore keeps the pane active");
+        assert_eq!(a.scene.selected, [0]);
+        a.scene.active = 1;
+        assert_eq!(a.scene.layout_json(), before);
+        // The arrow: the title menu for that pane, nothing else changes.
+        let (x, y) = centre(a.hud.view_chrome(3).unwrap().arrow);
+        a.press_with(x, y, false, false);
+        assert_eq!(a.scene.active, 3);
+        assert_eq!(a.view_menu, Some(3));
+        assert_eq!(a.hud.choose_popup.clone().unwrap().1.len(), all_rows().len());
+        assert!(!a.scene.maximized);
+    }
+
     /// Off a title, a right click is still Enter (repeats the last command).
     #[test]
     fn right_click_off_a_title_is_enter() {
@@ -313,13 +454,18 @@ mod tests {
         open(&mut a, 0);
         let rows = a.hud.choose_popup.clone().unwrap().1;
         assert_eq!(
-            rows[1..6],
+            rows[3..13],
             [
                 "  Wireframe",
                 "* Shaded",
                 "  Rendered",
                 "  Ghosted",
-                "  X-Ray"
+                "  X-Ray",
+                "  Technical",
+                "  Artistic",
+                "  Pen",
+                "~  Arctic",
+                "~  Raytraced",
             ]
         );
         pick(&mut a, Row::Display("Ghosted"));
@@ -355,5 +501,64 @@ mod tests {
             pick(&mut a, Row::Display(n));
             assert_eq!(a.scene.views[0].mode, m);
         }
+    }
+
+    /// V15: the menu is today's caption menu (viewport_menu_data.py MENUS["Viewport"]):
+    /// same labels, order and separators; rows the host cannot run are greyed and
+    /// report "not implemented yet" by name; Set CPlane runs CPlane; the "Pan, Zoom,
+    /// and Rotate" row opens its submenu.
+    #[test]
+    fn title_menu_is_todays_caption_menu() {
+        let mut a = four_views();
+        open(&mut a, 0);
+        let rows = a.hud.choose_popup.clone().unwrap().1;
+        let plain: Vec<String> = rows
+            .iter()
+            .map(|r| r.trim_start_matches('~').trim_start_matches(['*', ' ']).to_string())
+            .collect();
+        let today = [
+            "Maximize", "Restore Named View", "-", "Wireframe", "Shaded", "Rendered",
+            "Ghosted", "X-Ray", "Technical", "Artistic", "Pen", "Arctic", "Raytraced", "-",
+            "Print Preview", "Flat Shade", "SubD Display Toggle",
+            "Shade Selected Objects Only", "Locked", "-", "Pan, Zoom, and Rotate  >", "-",
+            "Set View", "Set CPlane", "Set Camera", "-", "Active Viewport",
+            "Viewport Layout", "-", "Background Bitmap", "Grid Options...", "Capture", "-",
+            "Close Viewport", "-", "Clipping plane", "Refresh Shade", "Display Options...",
+            "Viewport Properties...",
+        ];
+        assert_eq!(plain, today);
+        assert!(rows[1].starts_with('~'), "Restore Named View is greyed");
+        assert!(!rows[23].starts_with('~'), "Set CPlane runs");
+        assert_eq!(rows[30].starts_with('~'), crate::commands::refusal("grid").is_some());
+        // A greyed row reports by name and changes nothing.
+        let json = a.scene.layout_json();
+        pick(&mut a, Row::Todo("Set Camera"));
+        assert!(a.hud.choose_popup.is_none());
+        assert_eq!(a.scene.layout_json(), json);
+        assert!(a.hud.cmd.transcript().iter().any(|l| l.contains("Set Camera is not implemented yet")));
+        // A separator does nothing.
+        open(&mut a, 0);
+        pick(&mut a, Row::Separator);
+        assert!(a.hud.choose_popup.is_none());
+        assert_eq!(a.scene.layout_json(), json);
+        // The submenu, beside its row, holds Zoom.
+        open(&mut a, 0);
+        let at = a.hud.choose_popup.clone().unwrap().0;
+        pick(&mut a, Row::PanZoomRotate);
+        let (sub_at, sub) = a.hud.choose_popup.clone().expect("the submenu");
+        assert_eq!(sub.len(), 1);
+        assert!(sub[0].ends_with("Zoom"));
+        assert!(sub_at[0] > at[0]);
+        pick(&mut a, Row::Command("Zoom", "Zoom"));
+        assert!(a.hud.choose_popup.is_none());
+        assert!(!a.scene.maximized, "the submenu row is Zoom, not Maximize");
+        if crate::commands::refusal("zoom").is_some() {
+            let said = |s: &str| a.hud.cmd.transcript().iter().any(|l| l.contains(s));
+            assert!(said("Zoom is not implemented yet"));
+        }
+        // Set CPlane starts CPlane, as typing it does.
+        open(&mut a, 0);
+        pick(&mut a, Row::Command("Set CPlane", "CPlane"));
+        assert!(a.cplaning.is_some(), "CPlane is running");
     }
 }

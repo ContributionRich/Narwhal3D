@@ -51,6 +51,9 @@ pub(crate) struct State {
     pub relocating: bool,
     /// The command line is asking for the drag strength.
     pub strength_prompt: bool,
+    /// MEASURED (gumball.py `DEFAULT_ROTATE_VIEW_AROUND = False`; ui.py
+    /// `_resolve_rotate_pivot`): rotate drags turn the view around the Gumball origin.
+    pub rotate_view_around: bool,
 }
 
 impl Default for State {
@@ -64,6 +67,7 @@ impl Default for State {
             strength: hg::DEFAULT_DRAG_STRENGTH,
             relocating: false,
             strength_prompt: false,
+            rotate_view_around: false,
         }
     }
 }
@@ -132,7 +136,6 @@ impl Entry {
         match self {
             Entry::AlignObject => Some("Align to Object (per-object frames are not wired)"),
             Entry::MergeFaces => Some("Merge faces after extrude"),
-            Entry::RotateViewAround => Some("Rotate View Around Gumball"),
             Entry::Settings => Some("Gumball Settings (the options page)"),
             _ => None,
         }
@@ -183,6 +186,7 @@ impl App {
                     Entry::AlignView => s.align == Align::View,
                     Entry::Snappy => s.snappy,
                     Entry::Smooth => !s.snappy,
+                    Entry::RotateViewAround => s.rotate_view_around,
                     _ => false,
                 };
                 let label = match e {
@@ -266,6 +270,14 @@ impl App {
                     "Gumball: snappy dragging"
                 } else {
                     "Gumball: smooth dragging"
+                }
+            }
+            Entry::RotateViewAround => {
+                s.rotate_view_around = !s.rotate_view_around;
+                if s.rotate_view_around {
+                    "Gumball: rotate view around Gumball on"
+                } else {
+                    "Gumball: rotate view around Gumball off"
                 }
             }
             Entry::DragStrength => {
