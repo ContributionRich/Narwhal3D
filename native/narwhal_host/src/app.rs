@@ -229,6 +229,8 @@ pub struct App {
     )>,
     /// The pane whose title menu is open (it uses the choose popup).
     view_menu: Option<usize>,
+    /// The title menu shows its "Pan, Zoom, and Rotate" submenu.
+    view_menu_sub: bool,
     /// The last left press on a viewport title: when, and which pane (double-click).
     last_title: Option<(std::time::Instant, usize)>,
     /// The unbuilt navigation action already reported in this drag (`viewnav`).
@@ -934,6 +936,7 @@ impl App {
             press: None,
             choosing: None,
             view_menu: None,
+            view_menu_sub: false,
             last_title: None,
             nav_refused: None,
             popup_actions: None,
@@ -4480,7 +4483,7 @@ impl App {
             };
         }
         // An open popup is on top of everything, the chrome included.
-        if self.hud.choose_popup.is_some() {
+        if let Some(at) = self.hud.choose_popup.as_ref().map(|p| p.0) {
             let hit = self.hud.click(x, y, self.width, self.height);
             if let Some(actions) = self.popup_actions.take() {
                 return match hit {
@@ -4493,7 +4496,7 @@ impl App {
             }
             if let Some(view) = self.view_menu.take() {
                 return match hit {
-                    Click::Choose(row) => self.view_menu_pick(view, row),
+                    Click::Choose(row) => self.view_menu_pick(view, row, at),
                     _ => Changed {
                         redraw: true,
                         ..Default::default()

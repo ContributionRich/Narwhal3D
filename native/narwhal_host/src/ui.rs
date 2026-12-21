@@ -123,6 +123,13 @@ pub fn viewport_height(height: u32) -> u32 {
     height.saturating_sub(band_height()).max(1)
 }
 
+/// A choose-popup row with this label is a separator line (MEASURED today's caption
+/// menu keeps its source separators); it never highlights.
+pub const POPUP_SEPARATOR: &str = "-";
+/// A choose-popup label starting with this mark draws greyed (MEASURED ui.py
+/// `_caption_popup_rows`: rows the app cannot run are listed but disabled).
+pub const POPUP_GREYED: char = '~';
+
 pub fn token(name: &str) -> [f64; 4] {
     let c = token_rgb(theme(), name).unwrap_or([255, 0, 255]);
     [
@@ -1280,9 +1287,21 @@ impl HostUi {
             l.rect(r(frame), token("CONSOLE_BG"))?;
             for (k, label) in rows.iter().enumerate() {
                 let q = layer_popup::menu_row(*at, k);
+                if label == POPUP_SEPARATOR {
+                    let m = q[1] + q[3] / 2.0;
+                    l.rect(r([q[0] + 6.0, m, q[2] - 12.0, 1.0]), token("CONSOLE_BORDER"))?;
+                    continue;
+                }
+                let (label, greyed) = match label.strip_prefix(POPUP_GREYED) {
+                    Some(rest) => (rest, true),
+                    None => (label.as_str(), false),
+                };
                 // MEASURED shell_popup.py theme / ui_core popup_paint_snapshot: the
-                // hovered row fills in ACCENT with its label in BAR_TEXT_STRONG.
-                let ink = if self.marks.choose_hover == Some(k) {
+                // hovered row fills in ACCENT with its label in BAR_TEXT_STRONG;
+                // disabled rows use TEXT_DISABLED and do not highlight.
+                let ink = if greyed {
+                    token("TEXT_DISABLED")
+                } else if self.marks.choose_hover == Some(k) {
                     l.rect(r(q), token("ACCENT"))?;
                     token("BAR_TEXT_STRONG")
                 } else {
