@@ -12,6 +12,10 @@ impl super::App {
         &self,
         cursor: crate::tess::P3,
     ) -> Option<Vec<Vec<crate::tess::P3>>> {
+        // TracePicture draws its cut lines on the picture (`preview_curves`).
+        if let Some(r) = self.tracing.as_ref().filter(|r| !r.preview.is_empty()) {
+            return Some(r.preview.clone());
+        }
         let curves = if let Some(degree) = self.runner.control_curve_degree() {
             let mut points = self.runner.preview_points();
             if points.is_empty() {
