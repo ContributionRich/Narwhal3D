@@ -406,6 +406,10 @@ impl Frame {
 /// Text width in pixels for `(text, px)`, as the painter shapes it.
 pub type Measure<'a> = dyn FnMut(&str, f64) -> f64 + 'a;
 
+/// Today's brand mark (`launch/narwhal3d.png`), named relative to the icon directory
+/// (`narwhal3d/icons`) the host registers icons from.
+pub const BRAND_ICON: &str = "../../launch/narwhal3d.png";
+
 /// The chrome: content, open-menu state, hover, and the last frame's hit map.
 pub struct Chrome {
     menus: Vec<(String, Vec<MenuRow>)>,
@@ -510,6 +514,7 @@ impl Chrome {
         for tab in DockTab::ALL {
             names.insert(tab.icon().to_owned());
         }
+        names.insert(BRAND_ICON.to_owned());
         let icon_ids = names
             .into_iter()
             .enumerate()
@@ -702,6 +707,14 @@ impl Chrome {
         hits.push((bar, Target::Surface));
         let font = m::MENU_FONT * s;
         let mut x = 4.0 * s;
+        // Today's app mark at the left of the bar (MEASURED ui.py `_draw_narwhal_menubar`:
+        // a label with the brand icon, then the menus), when the image loaded.
+        let size = m::BRAND_ICON_PX * s;
+        let top = bar[3] - (bar[3] - bar[1] - size) / 2.0;
+        let brand = [m::BRAND_ICON_X * s, top - size, m::BRAND_ICON_X * s + size, top];
+        if self.icon(l, BRAND_ICON, brand)? {
+            x += m::BRAND_ADVANCE * s;
+        }
         let open_menu = self.open.as_ref().map(|p| p[0]);
         for (i, (title, _)) in self.menus.iter().enumerate() {
             let w = measure(title, font) + 2.0 * m::MENU_TITLE_PAD_X * s;

@@ -6,6 +6,9 @@
 
 // narwhal3d/design.py
 pub const MENUBAR_H: f64 = 26.0; // MEASURED design.MENUBAR_H
+pub const BRAND_ICON_PX: f64 = 16.0; // MEASURED 16 px mark at scale 1, 21 at 1.3, centred
+pub const BRAND_ICON_X: f64 = 6.0; // MEASURED left edge 6 px at scale 1
+pub const BRAND_ADVANCE: f64 = 20.0; // MEASURED "File" 20 px further right with the mark
 pub const CATEGORY_H: f64 = 78.0; // MEASURED design.CATEGORY_H
 pub const CATEGORY_BUTTON_W: f64 = 80.0; // MEASURED design.CATEGORY_BUTTON_W
 pub const CATEGORY_GAP: f64 = 3.0; // MEASURED design.CATEGORY_GAP

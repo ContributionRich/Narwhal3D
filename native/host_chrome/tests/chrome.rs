@@ -617,6 +617,30 @@ fn display_panel_controls_return_actions() {
 }
 
 #[test]
+fn the_brand_mark_leads_the_menu_bar_once_loaded() {
+    use narwhal_host_chrome::BRAND_ICON;
+    let mut c = Chrome::new(&registry()).unwrap();
+    let st = state();
+    lay(&mut c, &st);
+    let file0 = c.frame().rect_of(&Target::MenuTitle(0)).unwrap();
+    c.mark_icon_ready(BRAND_ICON);
+    let ops = lay(&mut c, &st);
+    let id = c.icon_ids()[BRAND_ICON];
+    let r = ops
+        .iter()
+        .find_map(|o| match o {
+            PaintOp::Image { image, rect, .. } if *image == id => Some(*rect),
+            _ => None,
+        })
+        .expect("the brand mark is drawn");
+    let s = st.scale;
+    // MEASURED today's app: 16 px at x 6, centred in the bar; the menus move 20 px.
+    assert_eq!((r[0] as f64, (r[2] - r[0]) as f64), ((6.0 * s).round(), (16.0 * s).round()));
+    let file1 = c.frame().rect_of(&Target::MenuTitle(0)).unwrap();
+    assert_eq!(file1[0] - file0[0], 20.0 * s);
+}
+
+#[test]
 fn icons_are_drawn_only_once_registered() {
     let mut c = Chrome::new(&registry()).unwrap();
     let images = |ops: &[PaintOp]| {
