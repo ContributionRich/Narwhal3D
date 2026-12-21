@@ -5,7 +5,7 @@
 //! "Side to offset", a point there picks the side, a number there sets Distance and keeps the
 //! prompt, Distance must be positive, Enter at the side prompt cancels, SubCrv is the host's.
 use narwhal_command_core::engine::{
-    CommandId, EffectKind, Error, Input, Outcome, Payload, Reply, Session, Transition,
+    CommandId, EffectKind, Error, Input, Outcome, Payload, Reply, Session, StickyStore, Transition,
 };
 use narwhal_command_core::offset::{
     OffsetRequest, LOOSE_CORNER, LOOSE_TOLERANCE, NOT_POSITIVE, OFFSET_BOTH_SIDES,
@@ -279,6 +279,73 @@ fn subcrv_hands_the_command_to_the_host_and_a_point_at_the_curve_step_is_malform
     assert_eq!(r.transition, Transition::Effect);
     let (mut d, _) = Drive::new(&[]);
     assert_eq!(d.input(Input::Point([0.0; 3])), Err(Error::Malformed));
+}
+
+/// #502: a completed Offset hands its OutputLayer to the next one, as the option's value and
+/// not as an explicit choice (so Cap still defaults to the input's layer). Esc hands on nothing.
+#[test]
+fn output_layer_is_remembered_by_the_next_offset() {
+    let selection = ["C".to_owned()];
+    let ctx = ctx_with(&selection, CPlane::WORLD_TOP);
+    let start = |store: &StickyStore| {
+        let (session, reply) = Session::new(CommandId::Offset, 0, &ctx);
+        let (session, reply) = store.seed(session, reply);
+        let d = Drive {
+            session,
+            request: 0,
+            selection: selection.to_vec(),
+            cplane: CPlane::WORLD_TOP,
+        };
+        (d, reply)
+    };
+    let layer_flags = |d: &Drive| {
+        d.session.divide_state().unwrap().flags
+            & (OFFSET_OUTPUT_LAYER_EXPLICIT | OFFSET_OUTPUT_LAYER_INPUT)
+    };
+    let mut store = StickyStore::new();
+
+    // Esc after choosing Input: nothing is remembered.
+    let (mut d, first) = start(&store);
+    assert!(
+        first.prompt.contains("OutputLayer=Current"),
+        "{}",
+        first.prompt
+    );
+    d.line("OutputLayer=Input");
+    let r = d.input(Input::Cancel).unwrap();
+    store.record(StickyStore::completed(&d.session, &r));
+    let (mut d, first) = start(&store);
+    assert!(
+        first.prompt.contains("OutputLayer=Current"),
+        "{}",
+        first.prompt
+    );
+
+    // Completed with Input: the next Offset starts there, and its effect says so.
+    d.line("OutputLayer=Input");
+    let r = d.input(Input::Point([0.0, 1.0, 0.0])).unwrap();
+    let (session, done) = d
+        .session
+        .resolve(
+            r.request,
+            r.effect.as_ref().unwrap().id,
+            Outcome::Applied {
+                revision: 1,
+                text: "Created Curve 1 (d=1, exact)",
+            },
+        )
+        .unwrap();
+    assert_eq!(done.transition, Transition::Done);
+    store.record(StickyStore::completed(&session, &done));
+    let (mut d, first) = start(&store);
+    assert!(
+        first.prompt.contains("OutputLayer=Input"),
+        "{}",
+        first.prompt
+    );
+    assert_eq!(layer_flags(&d), OFFSET_OUTPUT_LAYER_INPUT);
+    let req = request(&d.input(Input::Point([0.0, 1.0, 0.0])).unwrap());
+    assert_ne!(req.flags & OFFSET_OUTPUT_LAYER_INPUT, 0);
 }
 
 #[test]
