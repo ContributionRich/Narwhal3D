@@ -456,6 +456,9 @@ pub struct Chrome {
     flyouts: BTreeMap<String, Vec<Button>>,
     /// The open flyout toolbar.
     flyout: Option<Flyout>,
+    /// The tool whose linked corner is held down (`ui._sidebar_pressed`): set by a left
+    /// press on a corner whose toolbar cannot open, so the press stays visible.
+    corner_pressed: Option<usize>,
     /// Where the pointer entered the hovered tool (tooltip anchor, list coordinates).
     tip_anchor: Option<[f64; 2]>,
 }
@@ -660,6 +663,7 @@ impl Chrome {
             tool_category: None,
             flyouts,
             flyout: None,
+            corner_pressed: None,
             tip_anchor: None,
         })
     }
@@ -1235,11 +1239,13 @@ impl Chrome {
                     m::SIDEBAR_MARK * s,
                     m::SIDEBAR_FLYOUT_HOT * s,
                 );
-                let lit = self.hover == Some(Target::ToolFlyout(i))
-                    || self.flyout.as_ref().is_some_and(|f| f.source == i);
-                if lit {
+                // Hover is the light accent plate, a press the BORDER-filled plate; both
+                // keep the one-pixel BORDER frame (`SIDEBAR_FLYOUT_HOVER/PRESSED_COLOR`).
+                let pressed = self.corner_pressed == Some(i);
+                if pressed || self.hover == Some(Target::ToolFlyout(i)) {
                     l.rect(fb, rgba(t, "BORDER"))?;
-                    l.rect([fb[0] + 1.0, fb[1] + 1.0, fb[2] - 1.0, fb[3] - 1.0], rgba(t, "ACCENT_SOFT"))?;
+                    let fill = if pressed { "BORDER" } else { "ACCENT_SOFT" };
+                    l.rect([fb[0] + 1.0, fb[1] + 1.0, fb[2] - 1.0, fb[3] - 1.0], rgba(t, fill))?;
                 }
                 let h = c.hit_rect;
                 let clipped = [fb[0].max(h[0]), fb[1].max(h[1]), fb[2].min(h[2]), fb[3].min(h[3])];
@@ -2240,6 +2246,9 @@ impl Chrome {
                     };
                     let repaint = interesting(&target) || interesting(&self.hover);
                     self.hover = target;
+                    if self.corner_pressed.take().is_some() {
+                        out.push(Action::Redraw);
+                    }
                     if repaint && !out.contains(&Action::Redraw) {
                         out.push(Action::Redraw);
                     }
@@ -2247,6 +2256,9 @@ impl Chrome {
                 out
             }
             Input::PointerDown { x, y, button } => {
+                // OURS: no release event reaches the chrome; the held plate ends with
+                // the next press (today: the release).
+                self.corner_pressed = None;
                 let target = self.frame.hit(x, height - y).cloned();
                 if self.open.is_some() {
                     return self.click_with_menu_open(target, button);
@@ -2380,7 +2392,10 @@ impl Chrome {
                         });
                         vec![Action::Redraw]
                     }
-                    None => vec![Action::NotImplemented(format!("{link} toolbar"))],
+                    None => {
+                        self.corner_pressed = Some(i);
+                        vec![Action::NotImplemented(format!("{link} toolbar")), Action::Redraw]
+                    }
                 }
             }
             Target::Tool(i) | Target::ToolFlyout(i) => {
