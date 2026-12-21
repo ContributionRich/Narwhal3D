@@ -122,11 +122,9 @@ def main():
         master = kernel.master_of(source)
         key = kernel.master_key_of(source)
         ui._brep_parts_all()
-        from OCP.gp import gp_Trsf, gp_Vec
-        from OCP.TopLoc import TopLoc_Location
-        transform = gp_Trsf()
-        transform.SetTranslation(gp_Vec(0,4,0))
-        master.Move(TopLoc_Location(transform))  # test-only native mutation, not a document producer
+        from narwhal3d.kernel import occt_backend as ob
+        # test-only native mutation, not a document producer
+        master.Move(ob.NativePlacement((1,0,0,0, 0,1,0,4, 0,0,1,0)))
         check(kernel.master_key_of(obj(b).Geometry) == key, "master key deliberately stays unchanged")
         moved_master_parts = ui._brep_parts_all()[b]
         low_y = min(p[1] for _,p in moved_master_parts["vertices"])

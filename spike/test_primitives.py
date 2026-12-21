@@ -84,11 +84,7 @@ def bb(m):
 
 
 def area(m):
-    from OCP.BRepGProp import BRepGProp
-    from OCP.GProp import GProp_GProps
-    props = GProp_GProps()
-    BRepGProp.SurfaceProperties_s(m, props, 1e-9)
-    return props.Mass()
+    return ob.mass_properties(m, solid=False)["area"]
 
 
 FRONT = cplane.WORLD_FRONT          # x = world X, y = world Z, normal = world -Y
