@@ -23,6 +23,8 @@ sys.path.insert(0, str(ROOT))
 import rhino3dm as r3
 from narwhal3d import bridge, kernel, narwhal_document as doc
 from narwhal3d.kernel import occt_backend as ob
+sys.path.insert(0, str(ROOT / 'spike'))
+import native_test_fixtures as nf  # noqa: E402
 from narwhal3d.model import NarwhalModel
 
 
@@ -58,27 +60,11 @@ def within_tolerance_solid(tolerance=0.01):
     brep (the openNURBS writer builds it from the OCCT faces), like a real file's
     polysurface. OCCT's volume integrator then disagrees between this shape's analytic
     planes and its exact NURBS form by more than the proxy-volume allowance."""
-    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
-    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeHalfSpace
-    from OCP.GeomAPI import GeomAPI_PointsToBSplineSurface
-    from OCP.TopAbs import TopAbs_SOLID
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
-    from OCP.collections import Array2_gp_Pnt
-    from OCP.gp import gp_Pnt
     size, rows, cols = 10.0, 11, 10
-    grid = Array2_gp_Pnt(1, rows, 1, cols)
-    for i in range(rows):
-        for j in range(cols):
-            x, y = -1.2 * size + 2.4 * size * i / (rows - 1), -1.2 * size + 2.4 * size * j / (cols - 1)
-            grid.SetValue(i + 1, j + 1, gp_Pnt(
-                x, y, 0.7 * size + 0.3 * size * math.sin(1.3 * x / size + 0.4) * math.cos(0.9 * y / size)))
-    face = BRepBuilderAPI_MakeFace(GeomAPI_PointsToBSplineSurface(grid).Surface(), 1e-7).Face()
-    half = BRepPrimAPI_MakeHalfSpace(face, gp_Pnt(0, 0, 3 * size)).Solid()
-    box = BRepPrimAPI_MakeBox(gp_Pnt(-size, -0.8 * size, 0), 2 * size, 1.6 * size, 1.4 * size).Shape()
-    cut = TopExp_Explorer(BRepAlgoAPI_Cut(box, half).Shape(), TopAbs_SOLID)
-    data = bridge.brep_data(bridge._proxy_from_occt(TopoDS.Solid(cut.Current())))
+    # Native stock-OCCT construction: the box minus the half-space above an interpolated
+    # wavy bicubic surface z = 0.7s + 0.3s sin(1.3x/s + 0.4) cos(0.9y/s).
+    cut = nf.fixture(9, params=(size, rows, cols), as_type='TopoDS_Solid')
+    data = bridge.brep_data(bridge._proxy_from_occt(cut))
     for item in data['faces']:
         poles = item['surface']['poles']
         if item['surface']['degree_u'] > 1 and item['surface']['degree_v'] > 1:
