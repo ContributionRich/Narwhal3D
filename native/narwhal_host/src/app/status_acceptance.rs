@@ -1,0 +1,174 @@
+//! Status acceptance exercises host input, document authority and encoded status text.
+use super::{
+    tests::{app, typed},
+    App,
+};
+
+fn status_bytes(a: &mut App) -> Vec<u8> {
+    a.hud
+        .encode(a.width, a.height, &mut |s: &str, _: f64| {
+            s.len() as f64 * 7.0
+        })
+        .unwrap()
+}
+fn text(bytes: &[u8], want: &str) -> bool {
+    bytes.windows(want.len()).any(|w| w == want.as_bytes())
+}
+fn toggle(a: &mut App, pane: &str) {
+    let y = a.height as f64 - 8.0;
+    let x = (0..a.width)
+        .find(|x| {
+            a.hud
+                .status_pane_at(*x as f64, y, a.width, a.height)
+                .as_deref()
+                == Some(pane)
+        })
+        .unwrap_or_else(|| panic!("actual clickable status pane {pane}"));
+    a.click(x as f64, y);
+    a.sync();
+}
+fn top(a: &mut App) {
+    a.scene.camera_mut().rotation = crate::camera::VIEW_TOP;
+    a.scene.camera_mut().parallel = true;
+    a.scene.camera_mut().cplane = crate::camera::CPLANE_TOP;
+    a.sync();
+}
+
+#[test]
+fn status_cursor_is_in_the_view_cplane_to_document_tolerance() {
+    let mut a = app();
+    top(&mut a);
+    let local = [2.375, -1.625, 0.0];
+    for plane in [
+        crate::camera::CPLANE_TOP,
+        [
+            [7.0, -3.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [-1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+        ],
+    ] {
+        a.scene.camera_mut().cplane = plane;
+        let world =
+            [0, 1, 2].map(|i| plane[0][i] + local[0] * plane[1][i] + local[1] * plane[2][i]);
+        let pixel = crate::snap::project(a.scene.camera(), world).unwrap();
+        a.cursor(pixel.0, pixel.1);
+        let got = a.hud.coordinates().unwrap();
+        let tolerance = a.history.authority.as_ref().unwrap().doc.units().1;
+        for i in 0..3 {
+            assert!(
+                (got[i] - local[i]).abs() <= tolerance,
+                "{got:?} vs {local:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn status_ortho_click_shortcut_and_next_line_share_the_constraint() {
+    let mut a = app();
+    top(&mut a);
+    assert!(!a.hud.flag("ortho"));
+    toggle(&mut a, "ortho");
+    assert!(a.hud.flag("ortho"));
+    a.shortcut("F8", 0).unwrap();
+    assert!(!a.hud.flag("ortho"));
+    a.shortcut("F8", 0).unwrap();
+    typed(&mut a, "Line\n0,0,0\n");
+    let pixel = crate::snap::project(a.scene.camera(), [4.0, 1.0, 0.0]).unwrap();
+    a.cursor(pixel.0, pixel.1);
+    a.click(pixel.0, pixel.1);
+    typed(&mut a, "\n");
+    let authority = a.history.authority.as_ref().unwrap();
+    let id = *authority.doc.object_ids().last().unwrap();
+    let bounds = authority.doc.what(id).unwrap().facts.extents;
+    assert!(
+        (bounds[3] - 4.0).abs() < 1e-8 && bounds[4].abs() < 1e-8,
+        "{bounds:?}"
+    );
+}
+
+#[test]
+fn status_units_follow_document_changes_not_screenshot_defaults() {
+    let mut a = app();
+    for (units, name) in [(4, "Meters"), (8, "Inches"), (2, "Millimeters")] {
+        let mut tx = a.history.authority.as_mut().unwrap().doc.begin("Units");
+        tx.set_units(units, false).unwrap();
+        tx.commit();
+        a.sync();
+        assert!(text(&status_bytes(&mut a), name), "{name} status label");
+    }
+}
+
+#[test]
+fn status_all_toggles_persist_without_document_changes() {
+    let dir = std::env::temp_dir().join(format!("nw-status-prefs-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("preferences.json");
+    std::fs::write(&path, br#"{"theme":"dark","osnap_disabled":true}"#).unwrap();
+    let mut a = app();
+    a.width = 1600;
+    a.resize(1600, a.height);
+    a.load_prefs(path.clone());
+    let count = a.history.authority.as_ref().unwrap().doc.undo_count();
+    let dirty = a.history.authority.as_ref().unwrap().doc.edit_state();
+    for key in ["grid_snap", "ortho", "planar", "osnap", "gumball"] {
+        toggle(&mut a, key);
+    }
+    a.save_prefs().unwrap();
+    let mut b = app();
+    b.load_prefs(path.clone());
+    for key in ["grid_snap", "ortho", "planar", "osnap", "gumball"] {
+        assert_eq!(b.hud.flag(key), a.hud.flag(key), "{key}");
+    }
+    assert_eq!(
+        a.history.authority.as_ref().unwrap().doc.undo_count(),
+        count
+    );
+    assert_eq!(
+        a.history.authority.as_ref().unwrap().doc.edit_state(),
+        dirty
+    );
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(saved["theme"], "dark");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn status_outside_viewport_clears_coordinates_and_displays_dash() {
+    let mut a = app();
+    top(&mut a);
+    let c = a.scene.camera();
+    let (x, y) = (c.x0 + c.width * 0.5, c.y0 + c.height * 0.5);
+    a.cursor(x, y);
+    assert!(a.hud.coordinates().is_some());
+    a.cursor(-10.0, -10.0);
+    assert!(a.hud.coordinates().is_none());
+    assert!(text(&status_bytes(&mut a), "x -  y -  z -"));
+}
+
+#[test]
+fn status_planar_sets_the_next_pick_elevation_and_f9_changes_grid_snap() {
+    let mut a = app();
+    top(&mut a);
+    a.width = 1600;
+    a.resize(1600, a.height);
+    let grid = a.hud.flag("grid_snap");
+    a.shortcut("F9", 0).unwrap();
+    assert_eq!(a.hud.flag("grid_snap"), !grid);
+    a.shortcut("F9", 0).unwrap();
+    assert_eq!(a.hud.flag("grid_snap"), grid);
+    toggle(&mut a, "planar");
+    assert!(a.hud.flag("planar"));
+    typed(&mut a, "Line\n0,0,7\n");
+    let p = crate::snap::project(a.scene.camera(), [4.0, 1.0, 0.0]).unwrap();
+    let point = a.snapped(p.0, p.1).unwrap().point;
+    assert!((point[2] - 7.0).abs() < 1e-9, "planar pick {point:?}");
+    a.shortcut("F8", 0).unwrap();
+    assert!(a.hud.flag("ortho"), "F8 remains usable during point input");
+    let point = a.snapped(p.0, p.1).unwrap().point;
+    assert!(
+        point[1].abs() < 1e-9 && (point[2] - 7.0).abs() < 1e-9,
+        "combined constraints {point:?}"
+    );
+}

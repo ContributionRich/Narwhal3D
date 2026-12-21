@@ -72,7 +72,7 @@ EXPECTED_MENUS = [
 ]
 EXPECTED_RUNNABLE_COUNTS = {
     "File": 9,
-    "Edit": 67,
+    "Edit": 68,
     "View": 15,
     "Curve": 48,
     "Surface": 15,
@@ -89,7 +89,7 @@ EXPECTED_RUNNABLE_COUNTS = {
 }
 EXPECTED_TODO_COUNTS = {
     "File": 9,
-    "Edit": 35,
+    "Edit": 34,
     "View": 59,
     "Curve": 32,
     "Surface": 35,
@@ -189,7 +189,7 @@ def _():
         for tab in data.toolbar_data.TABS for record in tab["buttons"]
         if record.get("command")
     }
-    assert len(todos) == 357, len(todos)
+    assert len(todos) == 356, len(todos)
     assert EXPECTED_SERVICE_TODOS <= payloads
     assert toolbar_commands - registered <= payloads
     for menu, label, command in todos:

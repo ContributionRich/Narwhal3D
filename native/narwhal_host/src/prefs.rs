@@ -9,8 +9,13 @@
 //! as its C ABI): a missing, corrupt or non-object file reads as empty, and a value of
 //! the wrong type (or an unknown snap name) is that key's default. Writes keep every
 //! other key, refuse an existing file that cannot be read, and replace atomically.
-use narwhal_application_core::user_settings as us;
-use narwhal_host_snaps::{Mode as Snap, Modes};
+//!
+//! All of it goes through `narwhal_host_prefs` (the shared settings API: its path, its
+//! typed shared settings and its key-scoped atomic update). A file that exists but is
+//! not a JSON object is reported ([`problem`]) and kept aside as `<name>.corrupt` before
+//! anything is written over it (OURS): the session starts on defaults, never crashes.
+use narwhal_host_prefs as hp;
+use narwhal_host_snaps::Modes;
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 
@@ -18,10 +23,22 @@ use std::path::{Path, PathBuf};
 pub struct Prefs {
     pub grid_snap: bool,
     pub ortho: bool,
+    pub planar: bool,
     pub gumball: bool,
     pub osnap_modes: Modes,
     pub osnap_disabled: bool,
     pub osnap_project: bool,
+    /// The right dock's open panel, by its tab name (`right_dock_tab`; OURS: the
+    /// Blender host always opens on Layers). None or an unknown name: Layers.
+    pub dock_tab: Option<String>,
+    /// The dock panel is open (`right_dock_open`; OURS). Default open.
+    pub dock_open: bool,
+    /// The panel is undocked, floating at `[x, y_top, width, height]` in window
+    /// pixels (`right_dock_float`; OURS). None or invalid: docked.
+    pub dock_float: Option<[f64; 4]>,
+    /// The Print dialog's remembered settings (`print_settings`, the shared key the
+    /// Python dialog writes; `PrintSettings::to_saved`). None: never printed.
+    pub print_settings: Option<Map<String, Value>>,
 }
 
 impl Default for Prefs {
@@ -30,10 +47,15 @@ impl Default for Prefs {
         Prefs {
             grid_snap: false,
             ortho: false,
+            planar: false,
             gumball: true,
             osnap_modes: Modes::of(&narwhal_host_snaps::DEFAULT_ENABLED),
             osnap_disabled: false,
             osnap_project: false,
+            dock_tab: None,
+            dock_open: true,
+            dock_float: None,
+            print_settings: None,
         }
     }
 }
@@ -42,52 +64,86 @@ impl Prefs {
     /// The preferences in `data`; each missing or invalid key keeps its default.
     pub fn from_map(data: &Map<String, Value>) -> Self {
         let d = Prefs::default();
-        let flag = |k: &str, def: bool| data.get(k).and_then(Value::as_bool).unwrap_or(def);
-        let modes = data
-            .get("osnap_modes")
-            .and_then(Value::as_array)
-            .and_then(|a| {
-                a.iter()
-                    .map(|v| v.as_str().and_then(Snap::parse))
-                    .collect::<Option<Vec<_>>>()
-            })
-            .map(|v| Modes::of(&v))
-            .unwrap_or(d.osnap_modes);
+        let shared = hp::Prefs::from_map(data);
         Prefs {
-            grid_snap: flag("grid_snap", d.grid_snap),
-            ortho: flag("ortho", d.ortho),
-            gumball: flag("gumball", d.gumball),
-            osnap_modes: modes,
-            osnap_disabled: flag("osnap_disabled", d.osnap_disabled),
-            osnap_project: flag("osnap_project", d.osnap_project),
+            grid_snap: shared.grid_snap,
+            ortho: shared.ortho,
+            planar: data
+                .get("planar")
+                .and_then(Value::as_bool)
+                .unwrap_or(d.planar),
+            gumball: shared.gumball,
+            osnap_modes: shared.osnap_modes,
+            osnap_disabled: shared.osnap_disabled,
+            osnap_project: shared.osnap_project,
+            dock_tab: data
+                .get("right_dock_tab")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            dock_open: data
+                .get("right_dock_open")
+                .and_then(Value::as_bool)
+                .unwrap_or(d.dock_open),
+            dock_float: data
+                .get("right_dock_float")
+                .and_then(Value::as_array)
+                .and_then(|a| {
+                    let v: Vec<f64> = a.iter().filter_map(Value::as_f64).collect();
+                    let r: [f64; 4] = v.try_into().ok()?;
+                    (r.iter().all(|c| c.is_finite()) && r[2] > 0.0 && r[3] > 0.0).then_some(r)
+                }),
+            print_settings: data
+                .get("print_settings")
+                .and_then(Value::as_object)
+                .cloned(),
         }
     }
 
     /// Writes this host's keys into `data`, leaving every other key alone.
     pub fn write_into(&self, data: &mut Map<String, Value>) {
-        data.insert("grid_snap".into(), self.grid_snap.into());
-        data.insert("ortho".into(), self.ortho.into());
-        data.insert("gumball".into(), self.gumball.into());
-        let names: Vec<Value> = self.osnap_modes.iter().map(|m| m.label().into()).collect();
-        data.insert("osnap_modes".into(), Value::Array(names));
-        data.insert("osnap_disabled".into(), self.osnap_disabled.into());
-        data.insert("osnap_project".into(), self.osnap_project.into());
+        hp::Prefs {
+            grid_snap: self.grid_snap,
+            ortho: self.ortho,
+            gumball: self.gumball,
+            osnap_modes: self.osnap_modes,
+            osnap_disabled: self.osnap_disabled,
+            osnap_project: self.osnap_project,
+        }
+        .write_into(data);
+        data.insert("planar".into(), self.planar.into());
+        if let Some(t) = &self.dock_tab {
+            data.insert("right_dock_tab".into(), t.as_str().into());
+        }
+        data.insert("right_dock_open".into(), self.dock_open.into());
+        let float = match self.dock_float {
+            Some(r) => Value::Array(r.iter().map(|&c| c.into()).collect()),
+            None => Value::Null,
+        };
+        data.insert("right_dock_float".into(), float);
+        if let Some(p) = &self.print_settings {
+            data.insert("print_settings".into(), Value::Object(p.clone()));
+        }
     }
 }
 
 /// The app's preferences file (`NARWHAL3D_SETTINGS_FILE`, else the platform location).
 pub fn path() -> Result<PathBuf, String> {
-    us::preferences_path().map_err(|e| format!("preferences file: {e}"))
+    hp::path().map_err(|e| format!("preferences file: {e}"))
 }
 
 /// The preferences in `path` (defaults where absent or invalid).
 pub fn load(path: &Path) -> Prefs {
-    Prefs::from_map(&us::read_preferences(path))
+    Prefs::from_map(&read(path))
 }
 
-/// Saves `prefs` into `path`, keeping every other key.
-pub fn save(path: &Path, prefs: &Prefs) -> Result<(), String> {
-    us::update_preferences(path, |data| prefs.write_into(data)).map_err(|e| {
+/// The whole stored object (empty where missing or corrupt).
+pub fn read(path: &Path) -> Map<String, Value> {
+    hp::read(path)
+}
+
+/// Edits just the caller's keys of the stored object, atomically.
+pub fn update(path: &Path, edit: impl FnOnce(&mut Map<String, Value>)) -> Result<(), String> {
+    hp::update(path, edit).map_err(|e| {
         format!(
             "preferences file {} could not be written ({e}); not overwritten",
             path.display()
@@ -95,9 +151,48 @@ pub fn save(path: &Path, prefs: &Prefs) -> Result<(), String> {
     })
 }
 
+/// Saves `prefs` into `path`, keeping every other key.
+pub fn save(path: &Path, prefs: &Prefs) -> Result<(), String> {
+    update(path, |data| prefs.write_into(data))
+}
+
+/// What is wrong with an existing preferences file that reads as defaults (None: it is
+/// missing or a JSON object). A corrupt file is copied to `<name>.corrupt` first, so
+/// the next write cannot lose what it held.
+pub fn problem(path: &Path) -> Option<String> {
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) => {
+            return Some(format!(
+                "preferences file {} could not be read ({e}); using defaults",
+                path.display()
+            ))
+        }
+    };
+    if matches!(
+        serde_json::from_slice::<Value>(&bytes),
+        Ok(Value::Object(_))
+    ) {
+        return None;
+    }
+    let mut kept = path.as_os_str().to_owned();
+    kept.push(".corrupt");
+    let kept = PathBuf::from(kept);
+    let note = match std::fs::write(&kept, &bytes) {
+        Ok(()) => format!("kept as {}", kept.display()),
+        Err(e) => format!("not kept: {e}"),
+    };
+    Some(format!(
+        "preferences file {} is corrupt ({note}); using defaults",
+        path.display()
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use narwhal_host_snaps::Mode as Snap;
     use serde_json::json;
 
     fn scratch(label: &str) -> PathBuf {
@@ -146,7 +241,7 @@ mod tests {
             ..Prefs::default()
         };
         save(&f, &p).unwrap();
-        let data = us::read_preferences(&f);
+        let data = read(&f);
         assert_eq!(data["theme"], json!("dark"));
         assert_eq!(data["ai_config"], json!({"model": "m"}));
         assert_eq!(data["osnap_modes"], json!(["Int"]));

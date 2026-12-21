@@ -182,6 +182,8 @@
       "crv_deviation_golden",
       "dxf_import_cases",
       "curve_offset",
+      "offset_loose",
+      "offset_cap",
       "curve_join",
       "dim_aligned_golden",
       "dim_angle_golden",
@@ -213,7 +215,8 @@
       "dim_rotated",
       "dim_diameter",
       "text_annotation_exact",
-      "export_with_origin_exact"
+      "export_with_origin_exact",
+      "offset_smooth_corner"
     ]
   },
   "RUST_INTEGRATION_FILES": {
@@ -571,6 +574,8 @@
       "native/pure_core/tests/obj_import.rs",
       "native/pure_core/tests/dxf_import_cases.rs",
       "native/pure_core/tests/curve_offset.rs",
+      "native/pure_core/tests/offset_loose.rs",
+      "native/pure_core/tests/offset_cap.rs",
       "native/pure_core/tests/curve_join.rs",
       "native/pure_core/tests/obj_export.rs",
       "native/pure_core/tests/leader_exact.rs",
@@ -591,7 +596,8 @@
       "native/pure_core/tests/dim_area_exact.rs",
       "native/pure_core/tests/conics_net.rs",
       "native/pure_core/tests/text_annotation_exact.rs",
-      "native/pure_core/tests/export_with_origin_exact.rs"
+      "native/pure_core/tests/export_with_origin_exact.rs",
+      "native/pure_core/tests/offset_smooth_corner.rs"
     ]
   },
   "RUST_REQUIRED_MODULE_FILES": {
@@ -645,11 +651,13 @@
       "native/pure_core/src/volume_moments.rs",
       "native/pure_core/src/check_report.rs",
       "native/pure_core/src/show_edges.rs",
+      "native/pure_core/src/non_manifold.rs",
       "native/pure_core/src/hydrostatics.rs",
       "native/pure_core/src/stl_import.rs",
       "native/pure_core/src/obj_import.rs",
       "native/pure_core/src/dxf_import.rs",
       "native/pure_core/src/curve_offset.rs",
+      "native/pure_core/src/offset_loose.rs",
       "native/pure_core/src/curve_join.rs",
       "native/pure_core/src/stl_export.rs",
       "native/pure_core/src/obj_export.rs",

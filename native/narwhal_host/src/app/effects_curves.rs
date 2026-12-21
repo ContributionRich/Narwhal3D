@@ -9,10 +9,12 @@ use super::App;
 use crate::commands::Effect;
 use crate::document::{Geometry, NurbsCurve};
 use narwhal_command_core::curve_output::OutputCurve;
+use narwhal_command_core::evaluate_uv_pt::{EvaluateUvPtOptions, EvaluateUvPtRequest};
 use narwhal_command_core::{arc_blend, fillet, offset, split, trim};
 use narwhal_host_document as hd;
 use narwhal_pure_core::curve_join::{assemble, Member};
 use narwhal_pure_core::curve_offset::Nc;
+use narwhal_pure_core::nurbs_record::SurfaceRecord;
 use std::sync::Arc;
 
 /// Whether [`App::curve_effect`] applies `effect`.
@@ -29,6 +31,7 @@ pub(super) fn handles(effect: &Effect) -> bool {
             | Effect::ArcBlend(_)
             | Effect::Rigid { .. }
             | Effect::MarkCurvature { .. }
+            | Effect::EvaluateUVPt(_)
     )
 }
 
@@ -533,6 +536,7 @@ impl App {
             Effect::Divide(request) => self.divide(request),
             Effect::Extend(request) => self.extend(request),
             Effect::Rigid { names, m, copy } => self.rigid(&names, &m, copy),
+            Effect::EvaluateUVPt(request) => self.evaluate_uv_pt(request),
             Effect::Trim(request) => self.trim(request),
             Effect::MarkCurvature {
                 point,
@@ -549,6 +553,97 @@ impl App {
                 Ok((report, true))
             }
             _ => Err("not a curve effect".into()),
+        }
+    }
+
+    /// The exact NURBS record of a document surface: homogeneous CVs kept when it is
+    /// rational, weights dropped otherwise.
+    fn surface_record(s: &crate::document::NurbsSurface) -> SurfaceRecord {
+        SurfaceRecord {
+            rational: s.rational,
+            order: s.order,
+            count: s.count,
+            knots: [s.knots[0].clone(), s.knots[1].clone()],
+            cvs: if s.rational {
+                s.cvs.clone()
+            } else {
+                s.cvs
+                    .chunks_exact(4)
+                    .flat_map(|h| [h[0], h[1], h[2]])
+                    .collect()
+            },
+        }
+    }
+
+    /// Whether a surface closes in u and v (its first and last CV rows coincide).
+    fn surface_closed(s: &crate::document::NurbsSurface) -> (bool, bool) {
+        let [nu, nv] = s.count;
+        let at = |i: usize, j: usize| {
+            let h = &s.cvs[(i * nv + j) * 4..][..4];
+            [h[0] / h[3], h[1] / h[3], h[2] / h[3]]
+        };
+        let same = |p: [f64; 3], q: [f64; 3]| (0..3).all(|k| (p[k] - q[k]).abs() <= 1e-12);
+        (
+            (0..nv).all(|j| same(at(0, j), at(nu - 1, j))),
+            (0..nu).all(|i| same(at(i, 0), at(i, nv - 1))),
+        )
+    }
+
+    /// EvaluateUVPt: the exact `(u, v)` of the picked point on the nearest face of the
+    /// named surface or polysurface (its untrimmed underlying surface: trims do not
+    /// change the parameters), reported by `pure_core`. With CreatePoint=Yes a point at
+    /// the evaluated location is added as ONE Undo record.
+    fn evaluate_uv_pt(&mut self, req: EvaluateUvPtRequest) -> Result<(String, bool), String> {
+        let o = self
+            .scene
+            .doc
+            .objects
+            .iter()
+            .find(|o| o.id_string() == req.target_name)
+            .ok_or_else(|| format!("EvaluateUVPt: no object {}", req.target_name))?;
+        let Geometry::Brep { faces, .. } = &o.geometry else {
+            return Err(format!(
+                "EvaluateUVPt: {} is not a surface or polysurface (only their exact \
+                 NURBS faces are available in the native host yet)",
+                req.target_name
+            ));
+        };
+        let options = EvaluateUvPtOptions {
+            create_point: req.create_point,
+            normalized: req.normalized,
+        };
+        let tol = self
+            .history
+            .authority
+            .as_ref()
+            .map_or(crate::commands::DOCUMENT_TOLERANCE, |a| a.doc.units().1);
+        let mut best: Option<narwhal_command_core::evaluate_uv_pt::EvaluateUvPtReport> = None;
+        for f in faces {
+            let srf = Self::surface_record(&f.surface);
+            let (closed_u, closed_v) = Self::surface_closed(&f.surface);
+            if let Ok(report) = narwhal_command_core::evaluate_uv_pt::evaluate_nurbs_uv(
+                &srf, closed_u, closed_v, req.point, options, tol,
+            ) {
+                if best
+                    .as_ref()
+                    .is_none_or(|b| report.result.distance < b.result.distance)
+                {
+                    best = Some(report);
+                }
+            }
+        }
+        let report = best.ok_or_else(|| {
+            format!(
+                "EvaluateUVPt: {}: the point could not be evaluated on its surface",
+                req.target_name
+            )
+        })?;
+        if req.create_point {
+            self.history
+                .add(&mut self.scene.doc, Geometry::Point(report.result.point))?;
+            Ok((report.message, true))
+        } else {
+            Ok((report.message, false))
         }
     }
 
@@ -1487,6 +1582,38 @@ mod tests {
         assert_eq!(names(&a), vec![l1, l2], "one Undo restores both lines");
     }
 
+    #[cfg(has_opennurbs)]
+    #[test]
+    fn fillet_dynamic_yes_commits_exact_arc_in_one_undo_matching_preview() {
+        let (mut a, l1, l2) = corner();
+        typed(&mut a, &format!("Fillet\nDynamic=Yes\n{l1}\n{l2}\n"));
+        assert!(
+            a.prompt()
+                .starts_with("Specify fillet radius, or pick two points"),
+            "{}",
+            a.prompt()
+        );
+        typed(&mut a, "1,1,0\n");
+        assert!(a.prompt().starts_with("Second point for radius"));
+        let (x, y) = crate::snap::project(a.scene.camera(), [3.5, 1.0, 0.0]).unwrap();
+        a.cursor(x, y);
+        assert!(a.hud.marks.preview.len() >= 64);
+        typed(&mut a, "3.5,1,0\n");
+        assert_eq!(a.scene.doc.objects.len(), 3, "{:?}", a.hud.cmd.transcript());
+        assert!(a.hud.marks.preview.is_empty());
+        let arc = (0..3)
+            .find(|k| curve(&a, *k).1.iter().any(|w| (w - 1.0).abs() > 1e-12))
+            .expect("a rational arc");
+        let (s, e) = ends(&a, arc);
+        assert!(
+            (near(s, [2.5, 0.0, 0.0]) && near(e, [0.0, 2.5, 0.0]))
+                || (near(e, [2.5, 0.0, 0.0]) && near(s, [0.0, 2.5, 0.0])),
+            "{s:?} {e:?}"
+        );
+        typed(&mut a, "Undo\n");
+        assert_eq!(names(&a), vec![l1, l2], "one Undo restores both lines");
+    }
+
     #[test]
     fn chamfer_cuts_both_lines_and_adds_the_exact_chamfer_line() {
         let (mut a, l1, l2) = corner();
@@ -1775,6 +1902,205 @@ mod tests {
     }
 
     #[test]
+    fn trim_extend_cutting_lines_cuts_curve_and_rejects_non_line_without_opennurbs() {
+        use super::super::tests::{H, W};
+        use super::super::{App, Mode};
+        use crate::commands::Effect;
+        use crate::document::{Document, Object};
+        use crate::edit::{History, DEFAULT_COLOR};
+        use crate::Scene;
+        use narwhal_command_core::engine::Input;
+
+        let obj = |id: u8, geometry| Object {
+            id: [id; 16],
+            color: DEFAULT_COLOR,
+            geometry,
+        };
+        let target_obj = obj(
+            1,
+            Geometry::Curve(crate::geom::polyline(&[[-5.0, 5.0, 0.0], [5.0, 5.0, 0.0]])),
+        );
+        let short_cutter_obj = obj(
+            2,
+            Geometry::Curve(crate::geom::polyline(&[[0.0, -1.0, 0.0], [0.0, 1.0, 0.0]])),
+        );
+        let arc_cutter_obj = obj(
+            3,
+            Geometry::Curve(
+                crate::geom::arc3([0.0, 0.0, 0.0], [1.0, 1.0, 0.0], [2.0, 0.0, 0.0])
+                    .expect("valid arc"),
+            ),
+        );
+        let target_name = target_obj.id_string();
+        let short_name = short_cutter_obj.id_string();
+        let arc_name = arc_cutter_obj.id_string();
+
+        let doc = Document {
+            objects: vec![target_obj, short_cutter_obj, arc_cutter_obj],
+            ..Default::default()
+        };
+        let mut scene = Scene::new(doc, W as f64, crate::ui::viewport_height(H) as f64);
+        scene.maximize(true);
+        let mut a = App::with_history(scene, Mode::Shaded, H, History::default());
+
+        // Start Trim with short line cutter and default ExtendCuttingLines=No.
+        a.runner.start("Trim").expect("Trim starts");
+        a.runner.feed(Input::Text(&short_name));
+        a.runner.feed(Input::Enter);
+        while let Some(cname) = a.runner.wanted_curve() {
+            let data = a.curve_data(&cname);
+            a.runner.feed_curve(data);
+        }
+
+        // ExtendCuttingLines=No: does not cross target.
+        a.runner.feed(Input::Point([3.0, 5.0, 0.0]));
+        let pick_no = a.runner.wanted_target().expect("pick pending");
+        let under_no = a.curve_under(pick_no).expect("target under pick");
+        assert_eq!(under_no, target_name);
+        let data_no = a.curve_data(&under_no);
+        let step_no = a.runner.feed_curve(data_no);
+        assert!(step_no.effect.is_none());
+        assert_eq!(
+            step_no.messages,
+            vec![format!(
+                "Trim: the cutting objects do not cross {target_name}"
+            )]
+        );
+
+        // Enable ExtendCuttingLines=Yes and pick again -> cuts at (0, 5, 0).
+        let opt_step = a.runner.feed(Input::Text("ExtendCuttingLines=Yes"));
+        assert_eq!(
+            opt_step.messages,
+            vec!["ExtendCuttingLines=Yes".to_string()]
+        );
+        a.runner.feed(Input::Point([3.0, 5.0, 0.0]));
+        let pick_yes = a.runner.wanted_target().expect("pick pending");
+        let under_yes = a.curve_under(pick_yes).expect("target under pick");
+        let data_yes = a.curve_data(&under_yes);
+        let step_yes = a.runner.feed_curve(data_yes);
+        let Some(Effect::Trim(req)) = step_yes.effect else {
+            panic!("expected Trim effect, got {:?}", step_yes);
+        };
+        assert_eq!(req.kind, narwhal_command_core::trim::ITEM_CURVE);
+        assert_eq!(req.spans.len(), 1);
+        let rows: Vec<[f64; 3]> = req.spans.iter().map(|s| [s[0], s[1], 0.0]).collect();
+        let kept = a.cut_curve(&target_name, &rows).expect("cut_curve");
+        assert_eq!(kept.len(), 1);
+        let p0 = [
+            kept[0].cvs[0] / kept[0].cvs[3],
+            kept[0].cvs[1] / kept[0].cvs[3],
+            kept[0].cvs[2] / kept[0].cvs[3],
+        ];
+        let p1 = [
+            kept[0].cvs[4] / kept[0].cvs[7],
+            kept[0].cvs[5] / kept[0].cvs[7],
+            kept[0].cvs[6] / kept[0].cvs[7],
+        ];
+        assert!(near(p0, [-5.0, 5.0, 0.0]), "{p0:?}");
+        assert!(near(p1, [0.0, 5.0, 0.0]), "{p1:?}");
+        a.runner.feed(Input::Cancel);
+
+        // Non-line arc cutter is NOT extended even with ExtendCuttingLines=Yes.
+        a.runner.start("Trim").expect("Trim starts");
+        a.runner.feed(Input::Text("ExtendCuttingLines=Yes"));
+        a.runner.feed(Input::Text(&arc_name));
+        a.runner.feed(Input::Enter);
+        while let Some(cname) = a.runner.wanted_curve() {
+            let data = a.curve_data(&cname);
+            a.runner.feed_curve(data);
+        }
+        a.runner.feed(Input::Point([3.0, 5.0, 0.0]));
+        let pick_arc = a.runner.wanted_target().expect("pick pending");
+        let under_arc = a.curve_under(pick_arc).expect("target under pick");
+        let data_arc = a.curve_data(&under_arc);
+        let step_arc = a.runner.feed_curve(data_arc);
+        assert!(step_arc.effect.is_none());
+        assert_eq!(
+            step_arc.messages,
+            vec![format!(
+                "Trim: the cutting objects do not cross {target_name} (non-line cutters are not extended)"
+            )]
+        );
+    }
+
+    #[test]
+    fn trim_extend_cutting_lines_closed_circle_without_opennurbs() {
+        use super::super::tests::{H, W};
+        use super::super::{App, Mode};
+        use crate::commands::Effect;
+        use crate::document::{Document, Object};
+        use crate::edit::{History, DEFAULT_COLOR};
+        use crate::Scene;
+        use narwhal_command_core::engine::Input;
+
+        let obj = |id: u8, geometry| Object {
+            id: [id; 16],
+            color: DEFAULT_COLOR,
+            geometry,
+        };
+        let circle_obj = obj(
+            1,
+            Geometry::Curve(crate::geom::circle(
+                [0.0, 0.0, 0.0],
+                5.0,
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+            )),
+        );
+        let cutter_obj = obj(
+            2,
+            Geometry::Curve(crate::geom::polyline(&[
+                [0.0, -10.0, 0.0],
+                [0.0, -7.0, 0.0],
+            ])),
+        );
+        let circle_name = circle_obj.id_string();
+        let cutter_name = cutter_obj.id_string();
+        let doc = Document {
+            objects: vec![circle_obj, cutter_obj],
+            ..Default::default()
+        };
+        let mut scene = Scene::new(doc, W as f64, crate::ui::viewport_height(H) as f64);
+        scene.maximize(true);
+        let mut a = App::with_history(scene, Mode::Shaded, H, History::default());
+
+        a.runner.start("Trim").expect("Trim starts");
+        a.runner.feed(Input::Text("ExtendCuttingLines=Yes"));
+        a.runner.feed(Input::Text(&cutter_name));
+        a.runner.feed(Input::Enter);
+        while let Some(cname) = a.runner.wanted_curve() {
+            let data = a.curve_data(&cname);
+            a.runner.feed_curve(data);
+        }
+        a.runner.feed(Input::Point([-5.0, 0.0, 0.0]));
+        let pick = a.runner.wanted_target().expect("pick pending");
+        let under = a.curve_under(pick).expect("circle under pick");
+        assert_eq!(under, circle_name);
+        let data = a.curve_data(&under);
+        let step = a.runner.feed_curve(data);
+        let Some(Effect::Trim(req)) = step.effect else {
+            panic!("expected Trim effect, got {:?}", step);
+        };
+        assert_ne!(req.flags & narwhal_command_core::trim::TRIM_JOINED, 0);
+        assert_eq!(req.spans.len(), 2);
+        let rows: Vec<[f64; 3]> = req.spans.iter().map(|s| [s[0], s[1], 0.0]).collect();
+        let parts = a.cut_curve(&circle_name, &rows).expect("cut_curve");
+        assert_eq!(parts.len(), 2);
+        let end_pt = |c: &crate::document::NurbsCurve, last: bool| {
+            let idx = if last { c.cvs.len() - 4 } else { 0 };
+            [
+                c.cvs[idx] / c.cvs[idx + 3],
+                c.cvs[idx + 1] / c.cvs[idx + 3],
+                c.cvs[idx + 2] / c.cvs[idx + 3],
+            ]
+        };
+        assert!(near(end_pt(&parts[0], false), [0.0, -5.0, 0.0]));
+        assert!(near(end_pt(&parts[0], true), [5.0, 0.0, 0.0]));
+        assert!(near(end_pt(&parts[1], false), [5.0, 0.0, 0.0]));
+        assert!(near(end_pt(&parts[1], true), [0.0, 5.0, 0.0]));
+    }
+
+    #[test]
     fn curvature_marks_the_exact_point_and_circle_in_one_undo() {
         let mut a = app();
         typed(&mut a, "Circle\n0,0,0\n5\n");
@@ -1919,7 +2245,7 @@ mod tests {
         let mut tx = auth.doc.begin("Layer");
         let other = tx.add_layer_path("Other", &settings).unwrap();
         tx.commit();
-        auth.current_layer = Some(other);
+        auth.set_current_layer(other).unwrap();
         let layer_of = |a: &super::App, k: usize| {
             let auth = a.history.authority.as_ref().unwrap();
             let id = narwhal_host_document::Id(a.scene.doc.objects[k].id);
@@ -2223,5 +2549,105 @@ mod tests {
             points.iter().any(|p| near(*p, [5.0, 0.0, 5.0])),
             "{points:?}\n{t}"
         );
+    }
+
+    /// A one-face planar Brep: a 10 x 20 rectangle in the XY plane.
+    fn plane_brep() -> Geometry {
+        Geometry::Brep {
+            faces: vec![crate::document::Face {
+                surface: crate::document::NurbsSurface {
+                    order: [2, 2],
+                    count: [2, 2],
+                    knots: [vec![0.0, 10.0], vec![0.0, 20.0]],
+                    cvs: vec![
+                        0.0, 0.0, 0.0, 1.0, 0.0, 20.0, 0.0, 1.0, 10.0, 0.0, 0.0, 1.0, 10.0, 20.0,
+                        0.0, 1.0,
+                    ],
+                    rational: false,
+                },
+                planar: true,
+                outer_loop: Vec::new(),
+                inner_loops: Vec::new(),
+                uv_loops: Vec::new(),
+            }],
+            edges: Vec::new(),
+        }
+    }
+
+    fn add_plane(a: &mut super::App) -> String {
+        a.scene.doc.objects.push(crate::document::Object {
+            id: [7; 16],
+            color: crate::edit::DEFAULT_COLOR,
+            geometry: plane_brep(),
+        });
+        a.scene.selected = vec![0];
+        a.scene.doc.objects[0].id_string()
+    }
+
+    /// EvaluateUVPt reports the exact (u, v) of the pick on the nearest face, raw or
+    /// normalized, and CreatePoint=No creates nothing.
+    #[test]
+    fn evaluate_uv_pt_reports_the_exact_parameters() {
+        let mut a = app();
+        add_plane(&mut a);
+        typed(&mut a, "EvaluateUVPt\n5,5,0\n");
+        assert_eq!(
+            last(&a),
+            "Surface parameters: u = 5.000000, v = 5.000000    \
+             Point = (5.000000, 5.000000, 0.000000)"
+        );
+        assert_eq!(
+            a.scene.doc.objects.len(),
+            1,
+            "CreatePoint=No changes nothing"
+        );
+        assert_eq!(a.prompt(), "Command:");
+        typed(&mut a, "EvaluateUVPt\nNormalized=Yes\n5,5,0\n");
+        assert_eq!(
+            last(&a),
+            "Surface normalized parameters: u = 0.500000, v = 0.250000    \
+             Point = (5.000000, 5.000000, 0.000000)"
+        );
+    }
+
+    /// EvaluateUVPt refuses a target that is not a surface by name, changing nothing.
+    #[test]
+    fn evaluate_uv_pt_refuses_a_curve_target() {
+        let mut a = app();
+        a.scene.doc.objects.push(crate::document::Object {
+            id: [9; 16],
+            color: crate::edit::DEFAULT_COLOR,
+            geometry: Geometry::Curve(crate::geom::polyline(&[[0.0; 3], [1.0, 0.0, 0.0]])),
+        });
+        a.scene.selected = vec![0];
+        typed(&mut a, "EvaluateUVPt\n0.5,0,0\n");
+        assert!(
+            last(&a).contains("is not a surface or polysurface"),
+            "{}",
+            last(&a)
+        );
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        assert_eq!(a.prompt(), "Command:");
+    }
+
+    /// CreatePoint=Yes adds the evaluated point as ONE Undo step.
+    #[cfg(has_opennurbs)]
+    #[test]
+    fn evaluate_uv_pt_create_point_is_one_undo_step() {
+        let mut a = app();
+        add_plane(&mut a);
+        // The authoritative document holds the plane before the command runs, so Undo
+        // has exactly the point to take back.
+        a.history.authority = None;
+        a.ensure_authority().unwrap();
+        typed(&mut a, "EvaluateUVPt\nCreatePoint=Yes\n5,5,0\n");
+        assert_eq!(a.scene.doc.objects.len(), 2, "{}", last(&a));
+        assert!(
+            matches!(a.scene.doc.objects[1].geometry, Geometry::Point(p) if near(p, [5.0, 5.0, 0.0])),
+            "{:?}",
+            a.scene.doc.objects[1].geometry
+        );
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 1, "one Undo removes the point");
     }
 }

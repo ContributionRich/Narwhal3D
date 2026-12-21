@@ -1,0 +1,17 @@
+[package]
+name = "narwhal-windows-setup"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+description = "Self-contained per-user Windows installer and uninstaller for the native host"
+build = "build.rs"
+
+[workspace]
+
+[[bin]]
+name = "narwhal3d-setup"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = "s"

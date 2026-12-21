@@ -960,8 +960,19 @@ pub enum BaseNameId {
 pub enum PlanGeometry {
     Line([f64; 4]),
     Polyline(Vec<(f64, f64)>),
-    CubicBezier { closed: bool, ctrl: Vec<(f64, f64)> },
+    CubicBezier {
+        closed: bool,
+        ctrl: Vec<(f64, f64)>,
+    },
     Conic([(f64, f64, f64); 9]),
+    /// [`plan_svg_exact`] only: a path with elliptical arcs as ONE exact
+    /// piecewise rational cubic (euclidean poles, one weight per pole; spans
+    /// share end poles). Never produced by [`plan_svg`] or the legacy ABI.
+    RationalCubic {
+        closed: bool,
+        ctrl: Vec<(f64, f64)>,
+        weights: Vec<f64>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -1045,6 +1056,7 @@ struct Planner<'a> {
     arcs: u64,
     skipped: u64,
     clipped: u64,
+    exact_arcs: bool,
 }
 
 impl<'a> Planner<'a> {
@@ -1116,6 +1128,36 @@ impl<'a> Planner<'a> {
                 continue;
             }
             let closed = force_closed.unwrap_or(sub.closed);
+            if self.exact_arcs && !sub.rational.is_empty() {
+                let mut segs: Vec<([f64; 8], [f64; 4])> =
+                    sub.beziers.iter().map(|b| (*b, [1.0; 4])).collect();
+                for (i, b, w) in &sub.rational {
+                    *segs.get_mut(*i).ok_or(SvgImportError::Parse)? = (*b, *w);
+                }
+                let mut ctrl = Vec::with_capacity(3 * segs.len() + 1);
+                let mut weights = Vec::with_capacity(3 * segs.len() + 1);
+                for (k, (b, w)) in segs.iter().enumerate() {
+                    for j in usize::from(k != 0)..4 {
+                        let tp = apply_mat(m, (b[2 * j], b[2 * j + 1]));
+                        if !tp.0.is_finite() || !tp.1.is_finite() || !w[j].is_finite() {
+                            return Err(SvgImportError::Parse);
+                        }
+                        ctrl.push(tp);
+                        weights.push(w[j]);
+                    }
+                }
+                self.push_item(
+                    PlanGeometry::RationalCubic {
+                        closed,
+                        ctrl,
+                        weights,
+                    },
+                    BaseNameId::Curve,
+                    label,
+                    style,
+                )?;
+                continue;
+            }
             if sub.beziers.iter().all(cubic_is_straight) {
                 let mut pts = Vec::with_capacity(sub.beziers.len() + 1);
                 let first = apply_mat(m, (sub.beziers[0][0], sub.beziers[0][1]));
@@ -1364,6 +1406,26 @@ pub fn plan_svg(
     model_unit_mm: f64,
     offset: (f64, f64),
 ) -> Result<SvgImportPlan, SvgImportError> {
+    plan_svg_with(xml_bytes, model_unit_mm, offset, false)
+}
+
+/// [`plan_svg`], except that every path with elliptical arcs (`A`/`a`, and a
+/// rounded `rect`) is ONE exact [`PlanGeometry::RationalCubic`] instead of the
+/// legacy cubic approximation. The native host's Import uses this.
+pub fn plan_svg_exact(
+    xml_bytes: &[u8],
+    model_unit_mm: f64,
+    offset: (f64, f64),
+) -> Result<SvgImportPlan, SvgImportError> {
+    plan_svg_with(xml_bytes, model_unit_mm, offset, true)
+}
+
+fn plan_svg_with(
+    xml_bytes: &[u8],
+    model_unit_mm: f64,
+    offset: (f64, f64),
+    exact_arcs: bool,
+) -> Result<SvgImportPlan, SvgImportError> {
     if xml_bytes.len() > SVG_IMPORT_MAX_INPUT_BYTES
         || !model_unit_mm.is_finite()
         || model_unit_mm <= 0.0
@@ -1467,6 +1529,7 @@ pub fn plan_svg(
         arcs: 0,
         skipped: 0,
         clipped: 0,
+        exact_arcs,
     };
 
     let empty_style = Style::default();
@@ -1544,6 +1607,8 @@ pub fn encode_plan(plan: &SvgImportPlan) -> Result<Vec<u8>, SvgImportError> {
             PlanGeometry::Polyline(_) => 2,
             PlanGeometry::CubicBezier { .. } => 3,
             PlanGeometry::Conic(_) => 4,
+            // The legacy wire format has no exact rational path.
+            PlanGeometry::RationalCubic { .. } => return Err(SvgImportError::Input),
         };
         out.push(kind);
         out.push(item.base_name as u8);
@@ -1578,6 +1643,7 @@ pub fn encode_plan(plan: &SvgImportPlan) -> Result<Vec<u8>, SvgImportError> {
                     out.extend_from_slice(&w.to_le_bytes());
                 }
             }
+            PlanGeometry::RationalCubic { .. } => return Err(SvgImportError::Input),
         }
         if out.len() > SVG_IMPORT_MAX_OUTPUT_BYTES {
             return Err(SvgImportError::Limit);
@@ -2173,5 +2239,137 @@ mod tests {
             }
             other => panic!("expected closed polygon Polyline, got {other:?}"),
         }
+    }
+
+    /// Independent witness: the rational Bernstein form of one cubic span.
+    fn rational_cubic_at(p: &[(f64, f64)], w: &[f64], t: f64) -> (f64, f64) {
+        let u = 1.0 - t;
+        let b = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+        let (mut x, mut y, mut d) = (0.0, 0.0, 0.0);
+        for k in 0..4 {
+            x += b[k] * w[k] * p[k].0;
+            y += b[k] * w[k] * p[k].1;
+            d += b[k] * w[k];
+        }
+        (x / d, y / d)
+    }
+
+    /// Path arcs import EXACTLY (exact plan only): a full circle written as two
+    /// `A` half arcs, a rotated elliptical arc and a rounded rect. Every point
+    /// of every span lies on the true conic to 1e-12 -- the legacy cubic
+    /// approximation is ~2.7e-4 r off and fails this -- and the legacy plan
+    /// is unchanged (still approximate cubics).
+    #[test]
+    fn path_arcs_import_as_exact_rational_cubics() {
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">
+<path d="M 60 50 A 10 10 0 0 1 40 50 A 10 10 0 0 1 60 50 Z"/>
+<path d="M 70 20 a 20 12 30 1 0 -15 10"/>
+<rect x="5" y="5" width="30" height="20" rx="4"/>
+</svg>"#;
+        let legacy = plan_svg(svg, 1.0, (0.0, 0.0)).unwrap();
+        assert!(legacy
+            .items
+            .iter()
+            .all(|i| matches!(i.geom, PlanGeometry::CubicBezier { .. })));
+        let plan = plan_svg_exact(svg, 1.0, (0.0, 0.0)).unwrap();
+        assert_eq!(plan.items.len(), 3);
+        // Model frame: y up, page height 100 (the plan flips y).
+        let on = |i: usize, f: &dyn Fn(f64, f64) -> f64| {
+            let PlanGeometry::RationalCubic { ctrl, weights, .. } = &plan.items[i].geom else {
+                panic!("item {i} is not exact: {:?}", plan.items[i].geom);
+            };
+            assert_eq!(ctrl.len(), weights.len());
+            assert_eq!((ctrl.len() - 1) % 3, 0);
+            let mut worst = 0.0f64;
+            for s in 0..(ctrl.len() - 1) / 3 {
+                for k in 0..=32 {
+                    let (x, y) = rational_cubic_at(
+                        &ctrl[3 * s..3 * s + 4],
+                        &weights[3 * s..3 * s + 4],
+                        f64::from(k) / 32.0,
+                    );
+                    worst = worst.max(f(x, y).abs());
+                }
+            }
+            worst
+        };
+        // Circle centre (50, 50) radius 10.
+        let e = on(0, &|x, y| ((x - 50.0).dhypot(y - 50.0)) - 10.0);
+        assert!(e < 1e-12, "circle error {e}");
+        // Ellipse rx 20, ry 12, rotated 30 deg in SVG (y down) => -30 deg in
+        // model (y up): recover the centre independently by the SVG spec.
+        let PlanGeometry::RationalCubic { ctrl, .. } = &plan.items[1].geom else {
+            panic!()
+        };
+        let (start, end) = (ctrl[0], *ctrl.last().unwrap());
+        assert!((start.0 - 70.0).abs() < 1e-12 && (start.1 - 80.0).abs() < 1e-12);
+        assert!((end.0 - 55.0).abs() < 1e-12 && (end.1 - 70.0).abs() < 1e-12);
+        // Any ellipse with these axes through both ends: implicit form about the
+        // F.6 centre computed here from scratch.
+        let phi = (30.0f64).to_radians();
+        let (x1, y1, x2, y2) = (70.0, 20.0, 55.0, 30.0);
+        let (dx, dy) = ((x1 - x2) / 2.0, (y1 - y2) / 2.0);
+        let (x1p, y1p) = (
+            phi.dcos() * dx + phi.dsin() * dy,
+            -phi.dsin() * dx + phi.dcos() * dy,
+        );
+        let (rx, ry) = (20.0f64, 12.0f64);
+        assert!(
+            x1p * x1p / (rx * rx) + y1p * y1p / (ry * ry) < 0.9,
+            "radii not rescaled"
+        );
+        let lam = x1p * x1p / (rx * rx) + y1p * y1p / (ry * ry);
+        let (rx, ry) = if lam > 1.0 {
+            (rx * lam.sqrt(), ry * lam.sqrt())
+        } else {
+            (rx, ry)
+        };
+        let num = rx * rx * ry * ry - rx * rx * y1p * y1p - ry * ry * x1p * x1p;
+        let den = rx * rx * y1p * y1p + ry * ry * x1p * x1p;
+        // large=1, sweep=0: the sign is +.
+        let co = (num.max(0.0) / den).sqrt();
+        let (cxp, cyp) = (co * rx * y1p / ry, -co * ry * x1p / rx);
+        let cx = phi.dcos() * cxp - phi.dsin() * cyp + (x1 + x2) / 2.0;
+        let cy = phi.dsin() * cxp + phi.dcos() * cyp + (y1 + y2) / 2.0;
+        let e = on(1, &|x, y| {
+            let (xs, ys) = (x - cx, (100.0 - y) - cy);
+            let u = phi.dcos() * xs + phi.dsin() * ys;
+            let v = -phi.dsin() * xs + phi.dcos() * ys;
+            (u / rx).dpowi(2) + (v / ry).dpowi(2) - 1.0
+        });
+        assert!(e < 1e-12, "ellipse error {e}");
+        // Rounded rect: corner (9, 9) in SVG => model (9, 91), radius 4; the
+        // first corner span after "H" is an arc.
+        let PlanGeometry::RationalCubic {
+            ctrl,
+            weights,
+            closed,
+        } = &plan.items[2].geom
+        else {
+            panic!()
+        };
+        assert!(*closed);
+        let arcs = weights.iter().filter(|w| **w != 1.0).count();
+        assert_eq!(arcs, 8, "four exact corner arcs, two inner weights each");
+        let corners = [(31.0, 91.0), (31.0, 79.0), (9.0, 79.0), (9.0, 91.0)];
+        let mut worst = 0.0f64;
+        for s in 0..(ctrl.len() - 1) / 3 {
+            if weights[3 * s + 1] == 1.0 {
+                continue;
+            }
+            for k in 0..=16 {
+                let (x, y) = rational_cubic_at(
+                    &ctrl[3 * s..3 * s + 4],
+                    &weights[3 * s..3 * s + 4],
+                    f64::from(k) / 16.0,
+                );
+                let d = corners
+                    .iter()
+                    .map(|c| ((x - c.0).dhypot(y - c.1) - 4.0).abs())
+                    .fold(f64::INFINITY, f64::min);
+                worst = worst.max(d);
+            }
+        }
+        assert!(worst < 1e-12, "corner error {worst}");
     }
 }

@@ -90,6 +90,7 @@ sellayer	SelLayer	SelLayerCmd
 sellast	SelLast	SelLastCmd
 selprev	SelPrev	SelPrevCmd
 selbadobjects	SelBadObjects	SelBadObjectsCmd
+selnonmanifold	SelNonManifold	SelNonManifoldCmd
 hide	Hide	HideCmd
 show	Show	ShowCmd
 lock	Lock	LockCmd

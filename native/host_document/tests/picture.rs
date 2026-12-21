@@ -80,3 +80,102 @@ fn a_picture_is_placed_exactly_and_its_image_is_saved_in_the_document() {
         "the embedding is undone too"
     );
 }
+
+#[test]
+fn inserted_picture_assets_resolve_collisions_and_follow_the_one_transaction() {
+    assert!(narwhal_host_document::opennurbs_available());
+    let scratch = Scratch::new("picture-insert");
+    let add = |doc: &mut Document, bytes: &[u8]| {
+        let layer = doc.current_layer();
+        let mut t = doc.begin("Picture");
+        let id = t
+            .add_picture(
+                [1.0, 2.0, 3.0],
+                [4.0, 0.0, 0.0],
+                [0.0, 3.0, 0.0],
+                "ref.png",
+                bytes,
+                layer,
+            )
+            .unwrap();
+        t.commit();
+        id
+    };
+    let mut source = Document::new().unwrap();
+    let source_id = add(&mut source, b"incoming");
+    let source_material = source
+        .object_material(source_id, None)
+        .unwrap()
+        .unwrap()
+        .clone();
+    let path = scratch.file("source.narwhal");
+    source.save_narwhal(&path).unwrap();
+    let mut dest = Document::new().unwrap();
+    let resident = add(&mut dest, b"resident");
+    let snapshot = |d: &Document| {
+        (
+            d.objects().cloned().collect::<Vec<_>>(),
+            d.materials().to_vec(),
+            d.embedded_file("ref.png").cloned(),
+            d.embedded_file("ref.png (1)").cloned(),
+        )
+    };
+    let before = snapshot(&dest);
+    let count = dest.undo_count();
+    let mut t = dest.begin("Paste");
+    let made = t.insert_file(&path, None).unwrap();
+    t.commit();
+    assert_eq!(made.len(), 1);
+    assert_eq!(dest.undo_count(), count + 1);
+    assert_eq!(
+        dest.picture_image(resident).unwrap().unwrap(),
+        ("ref.png", &b"resident"[..])
+    );
+    assert_eq!(
+        dest.picture_image(made[0]).unwrap().unwrap(),
+        ("ref.png (1)", &b"incoming"[..])
+    );
+    assert_eq!(dest.materials().len(), 2);
+    assert_eq!(
+        dest.object_material(made[0], None).unwrap().unwrap().name,
+        "Picture (1)"
+    );
+    for extension in ["3dm", "narwhal"] {
+        let path = scratch.file(&format!("dest.{extension}"));
+        let reopened = if extension == "3dm" {
+            dest.save_3dm(&path).unwrap();
+            Document::open_3dm(&path).unwrap()
+        } else {
+            dest.save_narwhal(&path).unwrap();
+            Document::open_narwhal(&path).unwrap()
+        };
+        assert_eq!(
+            reopened.picture_image(resident).unwrap().unwrap().1,
+            b"resident"
+        );
+        assert_eq!(
+            reopened.picture_image(made[0]).unwrap().unwrap().1,
+            b"incoming"
+        );
+    }
+    dest.undo().unwrap();
+    assert_eq!(snapshot(&dest), before);
+    dest.redo().unwrap();
+    assert_eq!(dest.picture_image(made[0]).unwrap().unwrap().1, b"incoming");
+    // A cancelled insert must also remove its newly imported tables/assets.
+    let before = snapshot(&dest);
+    let mut t = dest.begin("Cancelled paste");
+    t.insert_file(&path, None).unwrap();
+    t.cancel();
+    assert_eq!(snapshot(&dest), before);
+    // Same-document payload: an existing UUID must not create duplicate material IDs.
+    let mut t = source.begin("Paste");
+    let made = t.insert_file(&path, None).unwrap();
+    t.commit();
+    let copied = source.object_material(made[0], None).unwrap().unwrap();
+    assert_ne!(copied.id, source_material.id);
+    assert_eq!(
+        source.picture_image(made[0]).unwrap().unwrap(),
+        ("ref.png", &b"incoming"[..])
+    );
+}

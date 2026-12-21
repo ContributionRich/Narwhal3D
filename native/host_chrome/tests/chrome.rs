@@ -26,6 +26,7 @@ fn registry() -> BTreeSet<String> {
 fn layers() -> Vec<LayerRow> {
     vec![
         LayerRow {
+            depth: 0,
             id: 3,
             name: "Default".into(),
             color: [0, 0, 0],
@@ -33,6 +34,7 @@ fn layers() -> Vec<LayerRow> {
             locked: false,
         },
         LayerRow {
+            depth: 0,
             id: 7,
             name: "Layer 01".into(),
             color: [200, 30, 30],
@@ -40,6 +42,7 @@ fn layers() -> Vec<LayerRow> {
             locked: true,
         },
         LayerRow {
+            depth: 0,
             id: 9,
             name: "Layer 02".into(),
             color: [30, 160, 40],
@@ -365,9 +368,12 @@ fn properties_and_unbuilt_panels() {
     let mut c = Chrome::new(&registry()).unwrap();
     let mut s = state();
     s.dock_tab = DockTab::Properties;
-    assert!(texts(&lay(&mut c, &s)).contains(&"No selected object".to_string()));
+    s.document_info = "Document: 8 objects, units 2".into();
+    assert!(texts(&lay(&mut c, &s)).contains(&s.document_info));
     s.selection = vec![SelectedObject {
         name: "Box".into(),
+        type_name: "closed polysurface".into(),
+        exact_summary: "3 faces: Plane 2, Cylinder 1, closed".into(),
         layer: "Layer 01".into(),
         color: [200, 30, 30],
         color_source: "By Layer".into(),
@@ -378,6 +384,8 @@ fn properties_and_unbuilt_panels() {
     let t = texts(&lay(&mut c, &s));
     for want in [
         "Box",
+        "closed polysurface",
+        "3 faces: Plane 2, Cylinder 1, closed",
         "Layer 01",
         "#C81E1E By Layer",
         "Dashed",
@@ -420,10 +428,10 @@ fn properties_and_unbuilt_panels() {
     assert!(t.contains(&"faceted legacy geometry".to_string()), "{t:?}");
     s.selection[1].geometry_note.clear();
     let t = texts(&lay(&mut c, &s));
-    assert_eq!(t.iter().filter(|x| *x == "(varies)").count(), 3, "{t:?}");
+    assert_eq!(t.iter().filter(|x| *x == "(varies)").count(), 5, "{t:?}");
     s.selection[0].geometry_note.clear();
     let t = texts(&lay(&mut c, &s));
-    assert_eq!(t.iter().filter(|x| *x == "(varies)").count(), 2, "{t:?}");
+    assert_eq!(t.iter().filter(|x| *x == "(varies)").count(), 4, "{t:?}");
     assert!(
         t.contains(&"Layer 01".to_string()),
         "a shared value is shown"
@@ -504,6 +512,7 @@ fn ai_panel_converses_and_asks_before_changes() {
         (Target::AiProvider, Action::AiNextProvider),
         (Target::AiConsent, Action::AiToggleConsent),
         (Target::AiSave, Action::AiSaveSettings),
+        (Target::AiCancel, Action::AiCancelSettings),
         (
             Target::AiField(AiField::Model),
             Action::AiFocus(Some(AiField::Model)),
@@ -521,6 +530,15 @@ fn ai_panel_converses_and_asks_before_changes() {
     s.ai.key(&DialogKey::Char('m'));
     assert_eq!(s.ai.model, "m");
     assert!(!s.ai.apply(&Action::AiSaveSettings), "Save is the host's");
+    // Closing discards the edits, which only the host can restore.
+    assert!(
+        !s.ai.apply(&Action::AiCancelSettings),
+        "Cancel is the host's"
+    );
+    assert!(
+        !s.ai.apply(&Action::AiToggleSettings),
+        "closing is the host's"
+    );
 }
 
 /// The Display panel marks the active viewport's mode (or with All the shared one),
@@ -825,4 +843,145 @@ fn library_panel_lists_and_acts() {
     assert!(t.contains(&"Search: b|".to_string()), "{t:?}");
     assert_eq!(s.library.search_key(&DialogKey::Enter), Some(false));
     assert!(!s.library.search_focused);
+}
+
+#[test]
+fn layer_tree_depth_indents_painted_name_without_changing_action_id() {
+    let mut c = Chrome::new(&registry()).unwrap();
+    let mut s = state();
+    let x_of = |ops: &[PaintOp]| {
+        ops.iter()
+            .find_map(|op| match op {
+                PaintOp::Text { text, x, .. } if text == "Layer 01" => Some(*x),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let root_x = x_of(&lay(&mut c, &s));
+    s.layers[1].depth = 2;
+    let child_x = x_of(&lay(&mut c, &s));
+    assert_eq!(child_x - root_x, 24.0);
+    let r = c
+        .frame()
+        .rect_of(&Target::LayerCell {
+            id: 7,
+            column: narwhal_ui_core::layers_panel::COL_CURRENT,
+        })
+        .unwrap();
+    let actions = click(&mut c, r, PointerButton::Left);
+    assert!(actions.contains(&Action::SetCurrentLayer(7)));
+}
+
+/// P-C2 / P-E6: a long Layers list and a large Library catalog scroll with the
+/// wheel over the panel, so the last row / tile becomes reachable and clickable;
+/// the wheel over chrome is taken (no viewport zoom), over the viewport it is not.
+#[test]
+fn layers_and_library_scroll_with_the_wheel() {
+    let mut c = Chrome::new(&registry()).unwrap();
+    let mut s = state();
+    s.layers = (0..100)
+        .map(|i| LayerRow {
+            depth: 0,
+            id: 1000 + i,
+            name: format!("Layer {i:03}"),
+            color: [0, 0, 0],
+            visible: true,
+            locked: false,
+        })
+        .collect();
+    lay(&mut c, &s);
+    let last = Target::LayerCell {
+        id: 1099,
+        column: 0,
+    };
+    assert!(
+        c.frame().rect_of(&last).is_none(),
+        "100 layers do not all fit"
+    );
+    let first = c
+        .frame()
+        .rect_of(&Target::LayerCell {
+            id: 1000,
+            column: 0,
+        })
+        .unwrap();
+    let (x, y) = centre(first);
+    // Over the viewport the wheel is not the chrome's.
+    let v = c.frame().regions.viewport;
+    let (vx, vy) = centre(v);
+    assert!(!c.wheel(vx, vy, -1.0, &mut s));
+    assert_eq!(s.layers_scroll, 0);
+    for _ in 0..60 {
+        assert!(c.wheel(x, y, -1.0, &mut s), "the panel takes the wheel");
+        lay(&mut c, &s);
+    }
+    let r = c
+        .frame()
+        .rect_of(&last)
+        .expect("the last layer is reachable");
+    assert!(c
+        .frame()
+        .rect_of(&Target::LayerCell {
+            id: 1000,
+            column: 0
+        })
+        .is_none());
+    let acts = click(&mut c, r, PointerButton::Left);
+    assert!(
+        format!("{acts:?}").contains("1099"),
+        "the scrolled row maps to its own layer id: {acts:?}"
+    );
+    // Clamped: further turns do not scroll past the end; up returns to the top.
+    let at_end = s.layers_scroll;
+    c.wheel(x, y, -5.0, &mut s);
+    assert_eq!(s.layers_scroll, at_end);
+    for _ in 0..60 {
+        c.wheel(x, y, 1.0, &mut s);
+        lay(&mut c, &s);
+    }
+    assert_eq!(s.layers_scroll, 0);
+    assert!(c
+        .frame()
+        .rect_of(&Target::LayerCell {
+            id: 1000,
+            column: 0
+        })
+        .is_some());
+
+    // Library: 40 assets, the last one only reachable by scrolling.
+    s.dock_tab = DockTab::Library;
+    s.library = LibraryPanel {
+        categories: vec![("c1".into(), "Fixtures".into())],
+        assets: (0..40)
+            .map(|i| LibraryAsset {
+                id: format!("a{i}"),
+                name: format!("Part {i}"),
+                category_id: "c1".into(),
+                source_file: String::new(),
+                thumbnail: String::new(),
+                image: None,
+            })
+            .collect(),
+        ..Default::default()
+    };
+    lay(&mut c, &s);
+    let last = Target::LibraryAsset("a39".into());
+    assert!(c.frame().rect_of(&last).is_none());
+    let tile = c
+        .frame()
+        .rect_of(&Target::LibraryAsset("a0".into()))
+        .unwrap();
+    let (x, y) = centre(tile);
+    for _ in 0..30 {
+        assert!(c.wheel(x, y, -1.0, &mut s));
+        lay(&mut c, &s);
+    }
+    let r = c
+        .frame()
+        .rect_of(&last)
+        .expect("the last asset is reachable");
+    assert_eq!(
+        click(&mut c, r, PointerButton::Left),
+        vec![Action::LibraryInsert("a39".into()), Action::Redraw]
+    );
 }

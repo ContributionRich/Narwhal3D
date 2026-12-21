@@ -3,6 +3,8 @@
 //! folders, and available memory. Only Linux and Windows are supported; every
 //! other target gets an explicit `Unsupported` error, never a guessed fallback.
 
+pub mod instance;
+
 use std::fmt;
 use std::path::PathBuf;
 

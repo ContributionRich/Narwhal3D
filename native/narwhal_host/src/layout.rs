@@ -103,6 +103,59 @@ pub fn divider_at(rects: &[Rect], u: f64, v: f64, tol: [f64; 2]) -> Option<(bool
     None
 }
 
+/// The dividers near `(u, v)`: the nearest internal vertical line within `tol[0]` and
+/// the nearest horizontal line within `tol[1]` (fractions), each only where the line
+/// actually runs. OURS: both found = a junction, which drags both lines.
+pub fn dividers_near(rects: &[Rect], u: f64, v: f64, tol: [f64; 2]) -> [Option<f64>; 2] {
+    let mut best: [Option<(f64, f64)>; 2] = [None, None];
+    for r in rects {
+        for (axis, c) in [(0usize, r[0]), (0, r[2]), (1, r[1]), (1, r[3])] {
+            if !(EPS..=1.0 - EPS).contains(&c) {
+                continue;
+            }
+            let (d, along, lo, hi, t) = if axis == 0 {
+                ((u - c).abs(), v, r[1], r[3], tol[0])
+            } else {
+                ((v - c).abs(), u, r[0], r[2], tol[1])
+            };
+            if d <= t + EPS && along >= lo && along <= hi && best[axis].is_none_or(|b| d < b.1) {
+                best[axis] = Some((c, d));
+            }
+        }
+    }
+    [best[0].map(|b| b.0), best[1].map(|b| b.0)]
+}
+
+/// [`move_divider`] with a caller-chosen smallest view (fraction, at least
+/// [`MIN_FRACTION`]).
+pub fn move_divider_min(rects: &mut [Rect], vertical: bool, from: f64, to: f64, min: f64) -> f64 {
+    let min = min.max(MIN_FRACTION);
+    let (a, b) = if vertical { (0, 2) } else { (1, 3) };
+    let mut lo = 0.0f64;
+    let mut hi = 1.0f64;
+    for r in rects.iter() {
+        if (r[b] - from).abs() < EPS {
+            lo = lo.max(r[a] + min);
+        }
+        if (r[a] - from).abs() < EPS {
+            hi = hi.min(r[b] - min);
+        }
+    }
+    if lo > hi {
+        // Already tighter than `min`: never move it.
+        return from;
+    }
+    let to = to.clamp(lo, hi);
+    for r in rects.iter_mut() {
+        for e in [a, b] {
+            if (r[e] - from).abs() < EPS {
+                r[e] = to;
+            }
+        }
+    }
+    to
+}
+
 /// Moves the divider at `from` (a vertical line: u; else v) to `to`, clamped so every
 /// view stays at least [`MIN_FRACTION`]. Returns the coordinate it reached.
 pub fn move_divider(rects: &mut [Rect], vertical: bool, from: f64, to: f64) -> f64 {

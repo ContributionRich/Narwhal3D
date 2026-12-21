@@ -31,6 +31,12 @@ pub mod history_table_bundles;
 mod isolate_state;
 pub mod load_admission;
 mod load_jobs;
+pub mod load_payload_executor;
+pub use load_payload_executor::{
+    narwhal_load_payload_executor_cancel_v1, narwhal_load_payload_executor_complete_v1,
+    narwhal_load_payload_executor_drain_v1, narwhal_load_payload_executor_submit_v1,
+    narwhal_load_payload_executor_take_v1,
+};
 pub mod master_read_leases;
 pub mod master_store;
 pub mod mesh_export_job;

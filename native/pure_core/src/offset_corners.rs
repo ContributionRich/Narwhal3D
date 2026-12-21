@@ -180,16 +180,44 @@ fn intersect_lines_in_plane(s0: Vec3, t0: Vec3, s1: Vec3, t1: Vec3, n: Vec3) -> 
 /// tangent `t0`) to `s1` (unit tangent `t1`), matching the reference CAD
 /// application's "degree 3 tangent segment" description for `Corner=Smooth`.
 ///
-/// OURS: symmetric tangent handle length `chord / 3` along `t0` and `-t1`.
-/// Because `1/3 < 1/2 <= 1 / (2 * cos(theta / 2))` for every convex turn angle
-/// `theta in (0, pi]`, `P1` and `P2` stay strictly inside the sharp-corner
-/// hull while guaranteeing exact G1 tangent continuity at both ends.
-fn build_smooth_corner(e0: Vec3, t0: Vec3, s1: Vec3, t1: Vec3) -> Option<OffsetSegment> {
+/// OURS: Issue #500 end-tangent length rule — inner control points `P1, P2` lie
+/// on the incoming and outgoing offset tangent lines at
+/// `h = (4/3) * tan(theta / 4) * |distance|` from `e0` and `s1` respectively,
+/// matching the circular arc's cubic Bezier tangent length for turn angle
+/// `theta in (0, pi]`. Guards collinear (`theta <= EPS_TURN`) and degenerate
+/// (`chord <= EPS_LEN`, `|distance| <= 1e-15`) inputs by returning `None`, and
+/// handles 180-degree hairpins cleanly (`theta = pi => h = (4/3) * |distance|`).
+pub fn build_smooth_corner(
+    e0: Vec3,
+    t0: Vec3,
+    s1: Vec3,
+    t1: Vec3,
+    distance: f64,
+) -> Option<OffsetSegment> {
+    if !e0.is_finite() || !s1.is_finite() || !t0.is_finite() || !t1.is_finite() {
+        return None;
+    }
+    let radius = distance.abs();
+    if !radius.is_finite() || radius <= 1e-15 {
+        return None;
+    }
+    let t0 = t0.unit()?;
+    let t1 = t1.unit()?;
     let chord = e0.dist(s1);
     if !chord.is_finite() || chord <= EPS_LEN {
         return None;
     }
-    let handle = chord / 3.0;
+    let cos_ang = t0.dot(t1).clamp(-1.0, 1.0);
+    let sin_ang = t0.cross(t1).norm();
+    let theta = sin_ang.datan2(cos_ang).clamp(0.0, std::f64::consts::PI);
+    if !theta.is_finite() || theta <= EPS_TURN {
+        return None;
+    }
+    let quarter_theta = (0.25 * theta).clamp(0.0, std::f64::consts::FRAC_PI_4);
+    let handle = (4.0 / 3.0) * quarter_theta.dtan() * radius;
+    if !handle.is_finite() || handle <= EPS_LEN {
+        return None;
+    }
     let p0 = e0;
     let p1 = e0.add(t0.scale(handle));
     let p2 = s1.sub(t1.scale(handle));
@@ -331,7 +359,7 @@ pub fn offset_polyline(
             }
             CORNER_SMOOTH => {
                 if e0.dist(s1) > EPS_LEN {
-                    fills[i] = Some(build_smooth_corner(e0, t0, s1, t1)?);
+                    fills[i] = Some(build_smooth_corner(e0, t0, s1, t1, distance)?);
                 }
             }
             _ => return None,
@@ -747,11 +775,15 @@ fn intersect_working_segs(
 }
 
 /// Offset a planar joined line/arc polycurve with `Corner=Round` (`CORNER_ROUND`)
-/// and exact inner-corner trimming (`trim == true`).
+/// or `Corner=Smooth` (`CORNER_SMOOTH`) and exact inner-corner trimming
+/// (`trim == true`).
 ///
-/// - Convex corners are filled with an exact circular arc centered on the
-///   original corner vertex with radius `|distance|`, meeting both adjacent
-///   offset segments with G1 continuity.
+/// - Convex corners:
+///   - `CORNER_ROUND`: exact circular arc centered on the original corner vertex
+///     with radius `|distance|`, meeting both adjacent offset segments with G1
+///     continuity.
+///   - `CORNER_SMOOTH`: exact degree-3 non-rational tangent Bezier segment via
+///     `build_smooth_corner` (`OURS` handle length `(4/3) * tan(theta / 4) * |d|`).
 /// - Concave corners are trimmed at the exact line-line, line-arc, or arc-arc
 ///   intersection (Sharp treatment).
 /// - Smooth G1 tangent joins need no corner fill.
@@ -767,7 +799,7 @@ pub fn offset_polycurve(
     if ns == 0 || ns > MAX_VERTS || !distance.is_finite() || distance.abs() <= 1e-15 {
         return None;
     }
-    if corner_style != CORNER_ROUND || !trim {
+    if (corner_style != CORNER_ROUND && corner_style != CORNER_SMOOTH) || !trim {
         return None;
     }
     if closed && ns < 2 {
@@ -883,22 +915,30 @@ pub fn offset_polycurve(
             continue;
         }
 
-        // Convex (outer) corner: exact circular arc centered at the corner vertex.
+        // Convex (outer) corner: exact circular arc (Round) or degree-3 tangent
+        // Bezier segment (Smooth).
         if e0.dist(s1) > EPS_LEN {
-            let r0 = e0.sub(vertex).unit()?;
-            let r1 = s1.sub(vertex).unit()?;
-            let sum = r0.add(r1);
-            let rmid = if sum.norm() > 1e-9 { sum.unit()? } else { t0 };
-            let mid = vertex.add(rmid.scale(distance.abs()));
-            if !mid.is_finite() {
-                return None;
-            }
+            let fill = match corner_style {
+                CORNER_ROUND => {
+                    let r0 = e0.sub(vertex).unit()?;
+                    let r1 = s1.sub(vertex).unit()?;
+                    let sum = r0.add(r1);
+                    let rmid = if sum.norm() > 1e-9 { sum.unit()? } else { t0 };
+                    let mid = vertex.add(rmid.scale(distance.abs()));
+                    if !mid.is_finite() {
+                        return None;
+                    }
+                    OffsetSegment::Arc {
+                        start: e0,
+                        mid,
+                        end: s1,
+                    }
+                }
+                CORNER_SMOOTH => build_smooth_corner(e0, t0, s1, t1, distance)?,
+                _ => return None,
+            };
             if let Some(slot) = fills.get_mut(i) {
-                *slot = Some(OffsetSegment::Arc {
-                    start: e0,
-                    mid,
-                    end: s1,
-                });
+                *slot = Some(fill);
             }
         }
     }
@@ -1253,7 +1293,8 @@ fn unpack_polycurve_segments(kinds: &[u32], points: &[f64]) -> Option<Vec<Polycu
     Some(out)
 }
 
-/// C ABI: offset a planar joined line/arc polycurve with `Corner=Round`.
+/// C ABI: offset a planar joined line/arc polycurve with `Corner=Round` or
+/// `Corner=Smooth`.
 ///
 /// # Safety
 /// Caller must pass valid, disjoint buffers for all non-empty spans.
@@ -1808,8 +1849,8 @@ mod tests {
             OffsetSegment::SmoothBezier(p) => {
                 assert!(p[0].dist(Vec3(4.0, -1.0, 0.0)) < 1e-12);
                 assert!(p[3].dist(Vec3(5.0, 0.0, 0.0)) < 1e-12);
-                // G1 tangent at start: P1 - P0 strictly along +X with length chord/3
-                let expected_handle = std::f64::consts::SQRT_2 / 3.0;
+                // G1 tangent at start: P1 - P0 strictly along +X with length (4/3)*tan(pi/8)*|d|
+                let expected_handle = (4.0 / 3.0) * std::f64::consts::FRAC_PI_8.dtan() * 1.0;
                 let d01 = p[1].sub(p[0]);
                 assert!(d01.cross(Vec3(1.0, 0.0, 0.0)).norm() < 1e-12);
                 assert!((d01.norm() - expected_handle).abs() < 1e-12);
@@ -2419,11 +2460,22 @@ mod tests {
             _ => panic!("expected two trimmed arcs at concave arc-arc corner"),
         }
 
-        // Refusals: degenerate inward arc offset (d >= r), non-Round style, trim=false.
+        // Refusals: degenerate inward arc offset (d >= r), unsupported Chamfer/Sharp styles, trim=false.
         assert!(offset_polycurve(&segs, Z, 2.0, CORNER_ROUND, true, false).is_none());
-        assert!(offset_polycurve(&segs, Z, 0.5, CORNER_SMOOTH, true, false).is_none());
         assert!(offset_polycurve(&segs, Z, 0.5, CORNER_CHAMFER, true, false).is_none());
+        assert!(offset_polycurve(&segs, Z, 0.5, CORNER_SHARP, true, false).is_none());
         assert!(offset_polycurve(&segs, Z, 0.5, CORNER_ROUND, false, false).is_none());
+        assert!(offset_polycurve(&segs, Z, 0.5, CORNER_SMOOTH, false, false).is_none());
+
+        // CORNER_SMOOTH on arc-arc convex corner produces [OffsetArc, SmoothBezier, OffsetArc].
+        let smooth_convex = offset_polycurve(&segs, Z, 0.5, CORNER_SMOOTH, true, false).unwrap();
+        assert_eq!(smooth_convex.len(), 3);
+        assert!(matches!(smooth_convex[1], OffsetSegment::SmoothBezier(_)));
+        // Concave CORNER_SMOOTH matches CORNER_ROUND Sharp trim.
+        assert_eq!(
+            offset_polycurve(&segs, Z, -0.5, CORNER_SMOOTH, true, false).unwrap(),
+            concave
+        );
 
         // Scale-invariant micro-arc (r=1e-6) joined to tangent line with outward offset 2.5e-7.
         let r_small = 1e-6_f64;

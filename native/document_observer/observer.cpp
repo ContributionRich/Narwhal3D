@@ -2,8 +2,14 @@
 // Optional qualified lifetime tokens own no geometry or OCCT shapes; their native
 // destructors only flag releases. Pinned-wheel file-wrapper cleanup is opt-in.
 // Compile ONLY against the pinned rhino3dm source and matching openNURBS headers.
+#ifdef NARWHAL_OBSERVER_NATIVE
+#include "opennurbs.h"
+#include "opennurbs_extensions.h"
+#else
 #include "bindings.h"
 #include <pybind11/conduit/pybind11_conduit_v1.h>
+#endif
+#include "observer_abi.h"
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
@@ -128,13 +134,7 @@ std::unique_ptr<ON_Object> witness_copy(const ON_Object& object) {
 // File signature is the existing narwhal_runtime_hash_file_v1 ABI (POSIX fd here).
 // Deadline/signal checks are cooperative at native callback/operation boundaries;
 // no unsafe interruption inside SDK Duplicate/WriteObject or the Rust hash call.
-struct RuntimeHashV1 {
-    uint32_t size;
-    uint32_t version;
-    uint32_t (*abi)();
-    int32_t (*file)(uintptr_t, uint64_t, unsigned char*, size_t);
-    int32_t (*bytes)(const unsigned char*, uint64_t, unsigned char*, size_t);
-};
+using RuntimeHashV1 = NwoHashProvider;
 constexpr uint64_t compact_disk = 1024ull * 1024 * 1024;
 constexpr uint64_t compact_total = 4ull * 1024 * 1024 * 1024;
 constexpr uint64_t compact_writes = 8ull * 1024 * 1024 * 1024;
@@ -142,6 +142,8 @@ constexpr uint64_t compact_operations = 16ull * 1024 * 1024;
 constexpr uint64_t compact_duplicate = 256ull * 1024 * 1024;
 constexpr uint64_t compact_output = 32ull * 1024 * 1024;
 struct CompactBudget {
+    int (*cancel)(void*) = nullptr;
+    void* cancel_context = nullptr;
     uint64_t writes = 0, operations = 0, serialized = 0, duplicates = 0;
     uint64_t disk_limit = compact_disk, output_limit = compact_output;
     std::chrono::steady_clock::time_point end;
@@ -160,16 +162,17 @@ struct CompactBudget {
     void check() {
         if (now() >= end)
             throw std::runtime_error("compact observation deadline");
-        if (PyErr_CheckSignals() != 0)
+        if (cancel && cancel(cancel_context) != 0)
             throw std::runtime_error("compact observation cancelled");
     }
 #ifdef NARWHAL_COMPACT_TEST
+    void (*interrupt)() = nullptr;
     uint64_t interrupt_at = 0;
     bool fast_crc = true;
 #endif
     void operation() {
 #ifdef NARWHAL_COMPACT_TEST
-        if (interrupt_at && operations == interrupt_at) PyErr_SetInterrupt();
+        if (interrupt_at && operations == interrupt_at && interrupt) interrupt();
 #endif
         // Deadline/signal polling is cooperative: every 256 SDK operations is
         // well under a millisecond apart, without a clock read and signal poll per byte run.
@@ -469,6 +472,8 @@ Bytes compact_model(const ONX_Model& model, const RuntimeHashV1& provider, Compa
     return output;
 }
 
+#ifndef NARWHAL_OBSERVER_NATIVE
+
 const RuntimeHashV1& compact_provider(PyObject* capsule) {
     const auto* provider = static_cast<const RuntimeHashV1*>(
         PyCapsule_GetPointer(capsule, "narwhal.runtime_hash.v1"));
@@ -488,13 +493,19 @@ PyObject* observe_compact(PyObject*, PyObject* args) {
         const auto& provider = compact_provider(capsule);
         auto* bound = pybind11_conduit_v1::get_type_pointer_ephemeral<BND_ONXModel>(obj);
         if (!bound || !bound->m_model) throw std::runtime_error("compatible File3dm required");
-        CompactBudget budget(milliseconds);
-        const auto output = compact_model(*bound->m_model, provider, budget);
-        budget.check();
+        // The borrowed table and capsule stay pinned for the synchronous ABI call.
+        NwoRequest request{sizeof(NwoRequest), 1, 2, milliseconds,
+            bound->m_model.get(), 0, [](void*) { return PyErr_CheckSignals(); }, nullptr};
+        NwoBuffer output{};
+        const int status = nwo_observe_with_hash_v1(&request, &provider, &output);
+        if (status != 0) {
+            const char* error = nwo_last_error_v1();
+            throw std::runtime_error(error && *error ? error : "native compact observation refused");
+        }
         py::object result = py::reinterpret_steal<py::object>(
-            PyBytes_FromStringAndSize(reinterpret_cast<const char*>(output.data()), output.size()));
+            PyBytes_FromStringAndSize(reinterpret_cast<const char*>(output.ptr), output.len));
+        nwo_free_v1(output);
         if (!result) return nullptr;
-        budget.check();
         return result.release().ptr();
     } catch (const std::bad_alloc&) { return PyErr_NoMemory(); }
     catch (const std::exception& error) {
@@ -1132,9 +1143,13 @@ PyMethodDef methods[] = {
     {nullptr, nullptr, 0, nullptr}
 };
 PyModuleDef module = {PyModuleDef_HEAD_INIT, "_narwhal_document_observer", nullptr, -1, methods};
+#endif // CPython host integration
 } // namespace
 
+#ifndef NARWHAL_OBSERVER_NATIVE
 PyMODINIT_FUNC PyInit__narwhal_document_observer() {
     ON::Begin();
     return PyModule_Create(&module);
 }
+
+#endif

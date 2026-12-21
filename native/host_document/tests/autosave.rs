@@ -226,3 +226,163 @@ fn tick_returns_quickly_on_a_large_document() {
         "the tick only snapshots: {tick:?} vs a full save {full:?}"
     );
 }
+
+#[test]
+fn failed_background_write_retries_unchanged_revision_after_repair() {
+    assert!(narwhal_host_document::opennurbs_available());
+    let s = Scratch::new("autosave-retry");
+    let src = s.file("part.3dm");
+    write_structures_fixture(&src).unwrap();
+    let mut doc = Document::open_3dm(&src).unwrap();
+    let dir = s.file("recovery");
+    let mut auto = Autosave::new(settings(&dir, 1.0), &doc).unwrap();
+    let mut tx = doc.begin("Rename");
+    tx.set_object_name(oid(1), "Retry this exact revision")
+        .unwrap();
+    tx.commit();
+    let archive = doc.geometry_archive(oid(1)).unwrap();
+    let history = doc.undo_count();
+    // A real filesystem failure, independent of privilege/permission handling.
+    std::fs::remove_dir(&dir).unwrap();
+    std::fs::write(&dir, b"not a directory").unwrap();
+    let now = Instant::now() + Duration::from_secs(61);
+    assert!(auto.tick(&doc, now).unwrap());
+    assert!(auto.wait().is_err());
+    std::fs::remove_file(&dir).unwrap();
+    std::fs::create_dir(&dir).unwrap();
+    assert!(
+        auto.tick(&doc, now + Duration::from_secs(61)).unwrap(),
+        "failed writes must not acknowledge this revision"
+    );
+    auto.wait().unwrap();
+    let recovered = Document::open_recovery(&pending_recoveries(&dir).unwrap()[0]).unwrap();
+    assert_eq!(recovered.geometry_archive(oid(1)).unwrap(), archive);
+    assert_eq!(
+        recovered.object(oid(1)).unwrap().attributes.name,
+        "Retry this exact revision"
+    );
+    assert_eq!(doc.undo_count(), history);
+    assert!(doc.is_modified());
+    doc.undo().unwrap();
+    doc.redo().unwrap();
+    assert_eq!(doc.geometry_archive(oid(1)).unwrap(), archive);
+    auto.finish().unwrap();
+}
+
+#[test]
+fn failed_publication_preserves_previous_recovery_and_reports_reaped_failure() {
+    assert!(narwhal_host_document::opennurbs_available());
+    let s = Scratch::new("autosave-publication");
+    let src = s.file("part.3dm");
+    write_structures_fixture(&src).unwrap();
+    let mut doc = Document::open_3dm(&src).unwrap();
+    let dir = s.file("recovery");
+    let mut auto = Autosave::new(settings(&dir, 1.0), &doc).unwrap();
+    auto.save_now(&doc).unwrap();
+    let previous = std::fs::read(auto.file()).unwrap();
+    let mut origin = auto.file().as_os_str().to_owned();
+    origin.push(".origin");
+    let origin = std::path::PathBuf::from(origin);
+    std::fs::remove_file(&origin).unwrap();
+    std::fs::create_dir(&origin).unwrap();
+    let mut tx = doc.begin("Rename");
+    tx.set_object_name(oid(1), "After failure").unwrap();
+    tx.commit();
+    let now = Instant::now() + Duration::from_secs(61);
+    assert!(auto.tick(&doc, now).unwrap());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while auto.busy() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(auto.tick(&doc, now + Duration::from_secs(61)).is_err());
+    assert_eq!(std::fs::read(auto.file()).unwrap(), previous);
+    std::fs::remove_dir(&origin).unwrap();
+    assert!(auto.tick(&doc, now + Duration::from_secs(122)).unwrap());
+    auto.wait().unwrap();
+    let recovered = Document::open_recovery(&pending_recoveries(&dir).unwrap()[0]).unwrap();
+    assert_eq!(
+        recovered.object(oid(1)).unwrap().attributes.name,
+        "After failure"
+    );
+    assert_eq!(doc.undo_count(), 1);
+    auto.finish().unwrap();
+}
+
+/// Observe the actual Linux file/directory sync boundary in an isolated process.
+#[cfg(target_os = "linux")]
+#[test]
+fn recovery_publication_syncs_final_directory_and_propagates_sync_errors() {
+    if let Some(folder) = std::env::var_os("NARWHAL_SYNC_FOLDER") {
+        let folder = std::path::PathBuf::from(folder);
+        let src = folder.parent().unwrap().join("sync-part.3dm");
+        write_structures_fixture(&src).unwrap();
+        let doc = Document::open_3dm(&src).unwrap();
+        let mut auto = Autosave::new(settings(&folder, 1.0), &doc).unwrap();
+        let result = auto.save_now(&doc);
+        if std::env::var_os("NARWHAL_SYNC_FAIL_DIRECTORY").is_some() {
+            assert!(
+                result.is_err(),
+                "directory fsync failure must reach the caller"
+            );
+        } else {
+            result.unwrap();
+            let recovered =
+                Document::open_recovery(&pending_recoveries(&folder).unwrap()[0]).unwrap();
+            assert_eq!(
+                recovered.object(oid(1)).unwrap().attributes,
+                doc.object(oid(1)).unwrap().attributes
+            );
+        }
+        return;
+    }
+    let s = Scratch::new("autosave-sync");
+    let library = s.file("sync.so");
+    let compiled = std::process::Command::new("rustc")
+        .args(["--edition=2021", "--crate-type=cdylib", "-C", "debuginfo=0"])
+        .arg(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/autosave_sync.rs"),
+        )
+        .arg("-o")
+        .arg(&library)
+        .status()
+        .unwrap();
+    assert!(compiled.success());
+    for fail in [false, true] {
+        let folder = s.file(if fail { "failure" } else { "success" });
+        std::fs::create_dir(&folder).unwrap();
+        let log = s.file(if fail { "failure.log" } else { "success.log" });
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args([
+                "--exact",
+                "recovery_publication_syncs_final_directory_and_propagates_sync_errors",
+                "--nocapture",
+            ])
+            .env("LD_PRELOAD", &library)
+            .env("NARWHAL_SYNC_FOLDER", &folder)
+            .env("NARWHAL_SYNC_LOG", &log);
+        if fail {
+            child.env("NARWHAL_SYNC_FAIL_DIRECTORY", "1");
+        }
+        let output = child.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let events = std::fs::read_to_string(log).unwrap();
+        let paths: Vec<_> = events.lines().collect();
+        assert!(paths[0].ends_with(".origin"), "{events}");
+        assert!(
+            paths.iter().any(|p| p.contains(".narwhal-document-core.")),
+            "container data fsync: {events}"
+        );
+        assert_eq!(
+            paths.last().copied(),
+            folder.to_str(),
+            "sync must follow FINAL publication: {events}"
+        );
+    }
+}

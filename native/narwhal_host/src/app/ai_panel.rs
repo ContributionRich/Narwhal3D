@@ -7,7 +7,6 @@
 
 use super::{App, Changed};
 use crate::ai::{AiConfig, Assistant, Transport, PROVIDERS};
-use narwhal_application_core::user_settings as us;
 use narwhal_host_chrome::panels::ai::AiKey;
 use narwhal_host_chrome::panels::dialog::DialogKey;
 use narwhal_host_chrome::Action as ChromeAction;
@@ -26,7 +25,7 @@ fn redraw() -> Changed {
 impl App {
     /// The saved AI settings from the preferences file at `path` (defaults if none).
     pub(super) fn load_ai_prefs(&mut self, path: &std::path::Path) {
-        let data = Value::Object(us::read_preferences(path));
+        let data = Value::Object(crate::prefs::read(path));
         self.ai_config = AiConfig::from_prefs(&data).unwrap_or_default();
         self.ai_settings_to_panel();
     }
@@ -81,7 +80,7 @@ impl App {
         let Some(path) = self.prefs_path.clone() else {
             return "Settings applied (this session keeps no preferences file)".into();
         };
-        let written = us::update_preferences(&path, |d| {
+        let written = crate::prefs::update(&path, |d| {
             d.insert("ai_config".into(), c.to_prefs());
             d.insert("ai_include_selection".into(), c.include_selection.into());
         });
@@ -102,7 +101,21 @@ impl App {
         match a {
             ChromeAction::AiSaveSettings => {
                 let m = self.save_ai_settings();
+                // Python ai_settings_popup.save: a successful Save closes the
+                // settings; a failed one keeps them open with the error.
+                if !m.contains("not saved") {
+                    self.hud.chrome_state.ai.settings_open = false;
+                    self.hud.chrome_state.ai.focus = None;
+                }
                 self.hud.chrome_state.ai.status = m;
+                Some(redraw())
+            }
+            ChromeAction::AiCancelSettings | ChromeAction::AiToggleSettings => {
+                // Python ai_settings_popup: Cancel and Close discard the draft; the
+                // saved settings (and the preferences file) are untouched.
+                self.ai_settings_to_panel();
+                self.hud.chrome_state.ai.settings_open = false;
+                self.hud.chrome_state.ai.focus = None;
                 Some(redraw())
             }
             ChromeAction::AiSend => Some(self.ai_send()),
@@ -547,6 +560,59 @@ mod tests {
             .authority
             .as_ref()
             .map_or(0, |x| x.doc.object_ids().len())
+    }
+
+    /// The settings dialog (#1134): Cancel, and closing with the Settings toggle,
+    /// discard the edits (the panel shows the saved settings again, the preferences
+    /// file and the document are untouched); Save returns the typed settings, which
+    /// take effect, and closes them.
+    #[test]
+    fn ai_settings_cancel_discards_and_save_applies() {
+        let dir = std::env::temp_dir().join(format!("nw-host-ai-c-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let prefs = dir.join("prefs.json");
+        std::fs::write(&prefs, r#"{"theme":"dark"}"#).unwrap();
+        let mut a = app();
+        a.load_prefs(prefs.clone());
+        a.hud.chrome_state.dock_tab = DockTab::AiAssistant;
+        let saved = a.ai_config.clone();
+        let file = std::fs::read_to_string(&prefs).unwrap();
+        let n = objects(&a);
+        for cancel in [
+            ChromeAction::AiCancelSettings,
+            ChromeAction::AiToggleSettings,
+        ] {
+            for act in [
+                ChromeAction::AiToggleSettings,
+                ChromeAction::AiNextProvider,
+                ChromeAction::AiToggleConsent,
+                ChromeAction::AiFocus(Some(narwhal_host_chrome::AiField::Model)),
+            ] {
+                a.ai_action(&act).unwrap();
+            }
+            assert!(a.hud.chrome_state.ai.settings_open);
+            a.ai_key(Key::A, "x").unwrap();
+            a.ai_action(&cancel).unwrap();
+            let p = &a.hud.chrome_state.ai;
+            assert!(!p.settings_open, "{cancel:?} closes");
+            assert_eq!(a.ai_config, saved, "{cancel:?} keeps the saved settings");
+            assert_eq!(p.model, saved.model, "{cancel:?} discards the typed model");
+            assert_eq!(p.include_document, saved.include_selection);
+            assert_eq!(std::fs::read_to_string(&prefs).unwrap(), file);
+            assert_eq!(objects(&a), n);
+        }
+        // Save: the typed settings take effect and the settings close.
+        for act in [
+            ChromeAction::AiToggleSettings,
+            ChromeAction::AiFocus(Some(narwhal_host_chrome::AiField::Model)),
+        ] {
+            a.ai_action(&act).unwrap();
+        }
+        a.ai_key(Key::A, "z").unwrap();
+        a.ai_action(&ChromeAction::AiSaveSettings).unwrap();
+        assert!(!a.hud.chrome_state.ai.settings_open, "Save closes");
+        assert_eq!(a.ai_config.model, format!("{}z", saved.model));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Settings typed into the panel are saved under the shared keys (never a key),

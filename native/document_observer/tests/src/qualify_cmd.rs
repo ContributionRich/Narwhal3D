@@ -401,6 +401,10 @@ pub fn linux_compile_command(inputs: &LinuxCompileInputs<'_>) -> Vec<String> {
             "-I{}",
             resolve_display(&inputs.source_tree.join("src/lib/pybind11/include"))
         ),
+        format!(
+            "-I{}",
+            resolve_display(&inputs.root.join("native/document_observer"))
+        ),
         resolve_display(inputs.candidate_source),
         "-Wl,--start-group".into(),
     ]);
@@ -410,10 +414,83 @@ pub fn linux_compile_command(inputs: &LinuxCompileInputs<'_>) -> Vec<String> {
     cmd.extend([
         "-Wl,--end-group".into(),
         "-lpthread".into(),
+        format!("-L{}", resolve_display(inputs.library.parent().unwrap())),
+        "-lnarwhal_document_observer".into(),
+        "-Wl,-rpath,$ORIGIN".into(),
         "-o".into(),
         resolve_display(inputs.library),
     ]);
     cmd
+}
+
+/// Receipts store archives in a sorted map; their first key need not be the SDK
+/// archive. Locate its root by identity rather than depending on caller order.
+pub fn native_pic_directory(archives: &[PathBuf]) -> Result<&Path, String> {
+    archives
+        .iter()
+        .find(|p| p.file_name().is_some_and(|n| n == "libopennurbsStatic.a"))
+        .and_then(|p| p.parent())
+        .ok_or_else(|| "PIC openNURBS archive required".into())
+}
+
+/// Build the SDK half from the SAME variant source as the shim. Compact mutations
+/// must execute in the Rust-owned ABI, not a stale control library loaded by rpath.
+pub fn build_native_variant(
+    root: &Path,
+    candidate: &Path,
+    sdk: &Path,
+    archives: &[PathBuf],
+) -> Result<(), String> {
+    let directory = candidate.parent().ok_or("candidate parent required")?;
+    let crate_dir = directory.join("native-abi");
+    fs::create_dir_all(crate_dir.join("src")).map_err(|e| e.to_string())?;
+    let source = root.join("native/document_observer");
+    for name in [
+        "Cargo.lock",
+        "build.rs",
+        "native_sdk.cpp",
+        "observer_abi.h",
+        "src/lib.rs",
+    ] {
+        fs::copy(source.join(name), crate_dir.join(name)).map_err(|e| e.to_string())?;
+    }
+    // Qualification builds only the library, without repository-relative dev dependencies.
+    let manifest = fs::read_to_string(source.join("Cargo.toml")).map_err(|e| e.to_string())?;
+    fs::write(
+        crate_dir.join("Cargo.toml"),
+        manifest.split("[dev-dependencies]").next().unwrap(),
+    )
+    .map_err(|e| e.to_string())?;
+    fs::copy(candidate, crate_dir.join("observer.cpp")).map_err(|e| e.to_string())?;
+    let pic = native_pic_directory(archives)?;
+    let target = directory
+        .parent()
+        .ok_or("variant parent required")?
+        .join("native-target");
+    let output = Command::new("cargo")
+        .args(["build", "--offline", "--lib", "--manifest-path"])
+        .arg(crate_dir.join("Cargo.toml"))
+        .arg("--target-dir")
+        .arg(&target)
+        .env("NARWHAL_OBSERVER_SDK", sdk)
+        .env("NARWHAL_OBSERVER_PIC", pic)
+        .env("CARGO_BUILD_JOBS", "4")
+        .env("CARGO_PROFILE_DEV_DEBUG", "0")
+        .env("CARGO_INCREMENTAL", "0")
+        .output()
+        .map_err(|e| e.to_string())?;
+    let mut log = output.stdout;
+    log.extend(output.stderr);
+    fs::write(directory.join("native-build.log"), log).map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err("native ABI build failed, not a mutation kill".into());
+    }
+    fs::copy(
+        target.join("debug/libnarwhal_document_observer.so"),
+        directory.join("libnarwhal_document_observer.so"),
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 fn win_join(base: &str, rel: &str) -> String {
@@ -719,6 +796,9 @@ pub fn read_source_text(path: &Path) -> std::io::Result<String> {
 
 pub fn run_qualify(args: &QualifyArgs) -> Result<(), String> {
     let is_windows = cfg!(windows);
+    if is_windows {
+        return Err("native observer ABI qualification is not implemented for Windows; platform remains unqualified".into());
+    }
     let root = PathBuf::from(resolve_display(&args.root));
     let source_path = root.join("native/document_observer/observer.cpp");
     let test_path = root.join("spike/test_document_registry_observer.py");
@@ -814,6 +894,16 @@ pub fn run_qualify(args: &QualifyArgs) -> Result<(), String> {
         }
     }
 
+    for rel in [
+        "Cargo.toml",
+        "Cargo.lock",
+        "build.rs",
+        "native_sdk.cpp",
+        "observer_abi.h",
+        "src/lib.rs",
+    ] {
+        frozen_paths.push(root.join("native/document_observer").join(rel));
+    }
     let mut frozen = BTreeMap::new();
     for p in &frozen_paths {
         frozen.insert(p.to_string_lossy().into_owned(), sha256_file(p)?);
@@ -885,6 +975,7 @@ pub fn run_qualify(args: &QualifyArgs) -> Result<(), String> {
             );
             execute_windows_cmd(&root, &cmd_line, &build_log)?
         } else {
+            build_native_variant(&root, &candidate_source, &args.source_tree, &links.archives)?;
             let cmd = linux_compile_command(&LinuxCompileInputs {
                 candidate_source: &candidate_source,
                 library: &library,
@@ -943,11 +1034,19 @@ pub fn run_qualify(args: &QualifyArgs) -> Result<(), String> {
             "GREEN"
         };
         let lib_sha = sha256_file(&library)?;
+        let native_sha = if is_windows {
+            None
+        } else {
+            Some(sha256_file(
+                &directory.join("libnarwhal_document_observer.so"),
+            )?)
+        };
         entries.push(json!({
             "label": label,
             "status": status,
             "library": library.to_string_lossy().into_owned(),
             "sha256": lib_sha,
+            "native_abi_sha256": native_sha,
         }));
         final_library = library;
         final_sha = lib_sha;
@@ -969,12 +1068,19 @@ pub fn run_qualify(args: &QualifyArgs) -> Result<(), String> {
         );
     }
 
+    let native_sources: Map<String, Value> =
+        narwhal_source_tools::windows_assemble::OBSERVER_ABI_SOURCES
+            .iter()
+            .map(|rel| Ok((rel.to_string(), json!(sha256_file(&root.join(rel))?))))
+            .collect::<Result<_, String>>()?;
     let mut receipt = json!({
+
         "scope": "observer component qualification; not live model/registry integration",
         "upstream_sdist_sha256": SDIST_SHA256,
         "upstream_inputs": inputs,
         "host": Value::Object(host),
         "source_sha256": sha256_file(&source_path)?,
+        "native_sources": native_sources,
         "test_sha256": sha256_file(&test_path)?,
         "entries": entries,
         "pic_inputs": Value::Object(pic_inputs),
@@ -1121,6 +1227,7 @@ pub fn run_qualify(args: &QualifyArgs) -> Result<(), String> {
                     "version": 1,
                     "resource_contract": COMPACT_RESOURCE_CONTRACT,
                     "observer_sha256": final_sha,
+                    "native_abi_sha256": sha256_file(&final_library.parent().unwrap().join("libnarwhal_document_observer.so"))?,
                     "core_sha256": sha256_file(&args.core)?,
                     "sources": Value::Object(compact_sources),
                 }),
@@ -1183,6 +1290,16 @@ pub fn run_qualify(args: &QualifyArgs) -> Result<(), String> {
             .ok_or_else(|| "invalid library filename".to_string())?;
         fs::copy(&final_library, staging_dir.join(lib_name))
             .map_err(|err| format!("failed to copy library to staging: {err}"))?;
+        if !is_windows {
+            fs::copy(
+                final_library
+                    .parent()
+                    .unwrap()
+                    .join("libnarwhal_document_observer.so"),
+                staging_dir.join("libnarwhal_document_observer.so"),
+            )
+            .map_err(|e| e.to_string())?;
+        }
         fs::copy(&receipt_path, staging_dir.join("build.json"))
             .map_err(|err| format!("failed to copy receipt to staging: {err}"))?;
         if sha256_file(&staging_dir.join(lib_name))? != final_sha {

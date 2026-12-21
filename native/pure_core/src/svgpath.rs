@@ -137,6 +137,10 @@ enum Tok {
 struct Sub {
     beziers: Vec<[f64; 8]>,
     closed: bool,
+    /// EXACT replacements for elliptical-arc segments: `(index into beziers,
+    /// euclidean rational cubic poles, weights)`. `beziers` keeps the legacy
+    /// cubic approximation byte-for-byte for the existing ABI.
+    rational: Vec<(usize, [f64; 8], [f64; 4])>,
 }
 
 /// The parameter count each command consumes (upper-case form).
@@ -253,6 +257,7 @@ fn parse_path(toks: &[Tok]) -> Result<Vec<Sub>, PathError> {
                 cur_sub = Some(Sub {
                     beziers: Vec::new(),
                     closed: false,
+                    rational: Vec::new(),
                 });
                 last_c2 = None;
                 last_q = None;
@@ -266,6 +271,7 @@ fn parse_path(toks: &[Tok]) -> Result<Vec<Sub>, PathError> {
                     cur_sub = Some(Sub {
                         beziers: Vec::new(),
                         closed: false,
+                        rational: Vec::new(),
                     });
                     last_c2 = None;
                     last_q = None;
@@ -402,15 +408,25 @@ fn parse_path(toks: &[Tok]) -> Result<Vec<Sub>, PathError> {
                             push_line(&mut cur_sub, c, (x, y));
                             cur = Some((x, y));
                         } else if (x, y) != c {
-                            cur_sub.as_mut().expect("set").beziers.extend(arc_cubic(
-                                c,
-                                (x, y),
-                                rx,
-                                ry,
-                                rot,
-                                large != 0.0,
-                                sweep != 0.0,
-                            ));
+                            let sub = cur_sub.as_mut().expect("set");
+                            let cubics =
+                                arc_cubic(c, (x, y), rx, ry, rot, large != 0.0, sweep != 0.0);
+                            let exact =
+                                arc_rational(c, (x, y), rx, ry, rot, large != 0.0, sweep != 0.0);
+                            if exact.len() != cubics.len() {
+                                return Err(PathError {
+                                    kind: 5,
+                                    ..PathError::default()
+                                });
+                            }
+                            let base = sub.beziers.len();
+                            sub.beziers.extend(cubics);
+                            sub.rational.extend(
+                                exact
+                                    .into_iter()
+                                    .enumerate()
+                                    .map(|(k, (b, w))| (base + k, b, w)),
+                            );
                             cur = Some((x, y));
                         }
                         last_c2 = None;
@@ -478,6 +494,68 @@ fn arc_cubic(
         return Vec::new(); // no-op arc (endpoint == start)
     }
 
+    let Some((cx, cy, rx, ry, cp, sp, mut a, dtheta)) =
+        arc_centre(p0, p1, rx_in, ry_in, rot_deg, large, sweep)
+    else {
+        return vec![[f64::NAN; 8]];
+    };
+    // --- split into <= 90° segments, each -> one cubic -------------------
+    let mut beziers: Vec<[f64; 8]> = Vec::new();
+    let mut remaining = dtheta;
+    while remaining.abs() > 1e-12 {
+        let step = if remaining.abs() > std::f64::consts::PI / 2.0 {
+            (std::f64::consts::PI / 2.0) * if remaining > 0.0 { 1.0 } else { -1.0 }
+        } else {
+            remaining
+        };
+        let a_s = a;
+        let a_e = a + step;
+        let k = (4.0 / 3.0) * (step.abs() / 4.0).dtan();
+        // points on the ellipse (rotated frame)
+        let sx = rx * a_s.dcos();
+        let sy = ry * a_s.dsin();
+        let ex = rx * a_e.dcos();
+        let ey = ry * a_e.dsin();
+        // tangent directions (rotated frame)
+        let tx0 = -rx * a_s.dsin();
+        let ty0 = ry * a_s.dcos();
+        let tx1 = -rx * a_e.dsin();
+        let ty1 = ry * a_e.dcos();
+        // control points (rotated frame); handle length k, signed by the sweep
+        // direction so a clockwise arc mirrors a counter-clockwise one
+        let sgn = if step > 0.0 { 1.0 } else { -1.0 };
+        let c1 = (sx + k * sgn * tx0, sy + k * sgn * ty0);
+        let c2 = (ex - k * sgn * tx1, ey - k * sgn * ty1);
+
+        let rot_pt =
+            |p: (f64, f64)| -> (f64, f64) { (cp * p.0 - sp * p.1 + cx, sp * p.0 + cp * p.1 + cy) };
+        let (rsx, rsy) = rot_pt((sx, sy));
+        let (rc1x, rc1y) = rot_pt(c1);
+        let (rc2x, rc2y) = rot_pt(c2);
+        let (rex, rey) = rot_pt((ex, ey));
+        beziers.push([rsx, rsy, rc1x, rc1y, rc2x, rc2y, rex, rey]);
+
+        a = a_e;
+        remaining -= step;
+    }
+    beziers
+}
+
+/// SVG F.6 endpoint-to-centre conversion shared by [`arc_cubic`] and
+/// [`arc_rational`]: `(cx, cy, rx, ry, cos phi, sin phi, start angle, sweep
+/// angle)`; None for nonfinite intermediate geometry.
+#[allow(clippy::type_complexity)]
+fn arc_centre(
+    p0: (f64, f64),
+    p1: (f64, f64),
+    rx_in: f64,
+    ry_in: f64,
+    rot_deg: f64,
+    large: bool,
+    sweep: bool,
+) -> Option<(f64, f64, f64, f64, f64, f64, f64, f64)> {
+    let (x1, y1) = p0;
+    let (x2, y2) = p1;
     let phi = rot_deg.to_radians();
     let cp = phi.dcos();
     let sp = phi.dsin();
@@ -521,7 +599,7 @@ fn arc_cubic(
     let uy = -(sp * (x1 - cx) - cp * (y1 - cy)) / ry;
     let vx = (cp * (x2 - cx) + sp * (y2 - cy)) / rx;
     let vy = -(sp * (x2 - cx) - cp * (y2 - cy)) / ry;
-    let mut a = uy.datan2(ux);
+    let a = uy.datan2(ux);
     let mut dtheta = vy.datan2(vx) - a;
     // the large flag is already encoded in the sign of `co`; only the sweep
     // direction needs adjusting here (F.6 step 4).
@@ -538,11 +616,39 @@ fn arc_cubic(
         .iter()
         .any(|v| !v.is_finite())
     {
-        return vec![[f64::NAN; 8]];
+        return None;
     }
+    Some((cx, cy, rx, ry, cp, sp, a, dtheta))
+}
 
-    // --- split into <= 90° segments, each -> one cubic -------------------
-    let mut beziers: Vec<[f64; 8]> = Vec::new();
+/// Elliptical arc (p0 -> p1) EXACTLY: the same <= 90 degree steps as
+/// [`arc_cubic`], each a rational quadratic circular arc of the unit circle
+/// (middle weight cos(step/2)) mapped affinely onto the ellipse -- affine maps
+/// keep rational Beziers exact -- then degree-elevated exactly to a rational
+/// cubic. Returns `(euclidean poles p0 c1 c2 p1, weights)` per step. The first
+/// and last poles are the path's own end points (OURS: G0 by construction).
+fn arc_rational(
+    p0: (f64, f64),
+    p1: (f64, f64),
+    rx_in: f64,
+    ry_in: f64,
+    rot_deg: f64,
+    large: bool,
+    sweep: bool,
+) -> Vec<([f64; 8], [f64; 4])> {
+    if p0 == p1 {
+        return Vec::new();
+    }
+    let Some((cx, cy, rx, ry, cp, sp, mut a, dtheta)) =
+        arc_centre(p0, p1, rx_in, ry_in, rot_deg, large, sweep)
+    else {
+        return vec![([f64::NAN; 8], [f64::NAN; 4])];
+    };
+    let map = |u: f64, v: f64| -> (f64, f64) {
+        let (x, y) = (rx * u, ry * v);
+        (cp * x - sp * y + cx, sp * x + cp * y + cy)
+    };
+    let mut out = Vec::new();
     let mut remaining = dtheta;
     while remaining.abs() > 1e-12 {
         let step = if remaining.abs() > std::f64::consts::PI / 2.0 {
@@ -550,37 +656,31 @@ fn arc_cubic(
         } else {
             remaining
         };
-        let a_s = a;
-        let a_e = a + step;
-        let k = (4.0 / 3.0) * (step.abs() / 4.0).dtan();
-        // points on the ellipse (rotated frame)
-        let sx = rx * a_s.dcos();
-        let sy = ry * a_s.dsin();
-        let ex = rx * a_e.dcos();
-        let ey = ry * a_e.dsin();
-        // tangent directions (rotated frame)
-        let tx0 = -rx * a_s.dsin();
-        let ty0 = ry * a_s.dcos();
-        let tx1 = -rx * a_e.dsin();
-        let ty1 = ry * a_e.dcos();
-        // control points (rotated frame); handle length k, signed by the sweep
-        // direction so a clockwise arc mirrors a counter-clockwise one
-        let sgn = if step > 0.0 { 1.0 } else { -1.0 };
-        let c1 = (sx + k * sgn * tx0, sy + k * sgn * ty0);
-        let c2 = (ex - k * sgn * tx1, ey - k * sgn * ty1);
-
-        let rot_pt =
-            |p: (f64, f64)| -> (f64, f64) { (cp * p.0 - sp * p.1 + cx, sp * p.0 + cp * p.1 + cy) };
-        let (rsx, rsy) = rot_pt((sx, sy));
-        let (rc1x, rc1y) = rot_pt(c1);
-        let (rc2x, rc2y) = rot_pt(c2);
-        let (rex, rey) = rot_pt((ex, ey));
-        beziers.push([rsx, rsy, rc1x, rc1y, rc2x, rc2y, rex, rey]);
-
+        let (a_s, a_e, a_m) = (a, a + step, a + step / 2.0);
+        let w = (step / 2.0).dcos();
+        let s = map(a_s.dcos(), a_s.dsin());
+        let e = map(a_e.dcos(), a_e.dsin());
+        let m = map(a_m.dcos() / w, a_m.dsin() / w);
+        // Exact elevation of (s, m, e; 1, w, 1) in homogeneous space.
+        let k = 1.0 + 2.0 * w;
+        let c1 = ((s.0 + 2.0 * w * m.0) / k, (s.1 + 2.0 * w * m.1) / k);
+        let c2 = ((2.0 * w * m.0 + e.0) / k, (2.0 * w * m.1 + e.1) / k);
+        out.push((
+            [s.0, s.1, c1.0, c1.1, c2.0, c2.1, e.0, e.1],
+            [1.0, k / 3.0, k / 3.0, 1.0],
+        ));
         a = a_e;
         remaining -= step;
     }
-    beziers
+    if let Some(first) = out.first_mut() {
+        first.0[0] = p0.0;
+        first.0[1] = p0.1;
+    }
+    if let Some(last) = out.last_mut() {
+        last.0[6] = p1.0;
+        last.0[7] = p1.1;
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1010,6 +1110,8 @@ pub unsafe extern "C" fn narwhal_pure_core_svgpath_owned(
 pub(crate) struct ParsedSubpath {
     pub(crate) beziers: Vec<[f64; 8]>,
     pub(crate) closed: bool,
+    /// Exact rational cubic replacements for arc segments (see `Sub::rational`).
+    pub(crate) rational: Vec<(usize, [f64; 8], [f64; 4])>,
 }
 
 pub(crate) fn parse_svg_path_str(d: &str) -> Result<Vec<ParsedSubpath>, PathError> {
@@ -1025,7 +1127,11 @@ pub(crate) fn parse_svg_path_str(d: &str) -> Result<Vec<ParsedSubpath>, PathErro
     let toks = tokenize_owned(&cps)?;
     let subs = parse_path(&toks)?;
     for sub in &subs {
-        for bez in &sub.beziers {
+        for bez in sub
+            .beziers
+            .iter()
+            .chain(sub.rational.iter().map(|(_, b, _)| b))
+        {
             if bez.iter().any(|v| !v.is_finite()) {
                 return Err(PathError {
                     kind: 5,
@@ -1039,6 +1145,7 @@ pub(crate) fn parse_svg_path_str(d: &str) -> Result<Vec<ParsedSubpath>, PathErro
         .map(|s| ParsedSubpath {
             beziers: s.beziers,
             closed: s.closed,
+            rational: s.rational,
         })
         .collect())
 }

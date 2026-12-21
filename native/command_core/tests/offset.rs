@@ -5,11 +5,12 @@
 //! "Side to offset", a point there picks the side, a number there sets Distance and keeps the
 //! prompt, Distance must be positive, Enter at the side prompt cancels, SubCrv is the host's.
 use narwhal_command_core::engine::{
-    CommandId, EffectKind, Error, Input, Outcome, Payload, Reply, Session, Transition,
+    CommandId, EffectKind, Error, Input, Outcome, Payload, Reply, Session, StickyStore, Transition,
 };
 use narwhal_command_core::offset::{
-    OffsetRequest, NOT_POSITIVE, OFFSET_BOTH_SIDES, OFFSET_IN_CPLANE, OFFSET_LOOSE,
-    OFFSET_OUTPUT_LAYER_EXPLICIT, OFFSET_OUTPUT_LAYER_INPUT, OFFSET_TRIM,
+    OffsetRequest, LOOSE_CORNER, LOOSE_TOLERANCE, NOT_POSITIVE, OFFSET_BOTH_SIDES,
+    OFFSET_IN_CPLANE, OFFSET_LOOSE, OFFSET_OUTPUT_LAYER_EXPLICIT, OFFSET_OUTPUT_LAYER_INPUT,
+    OFFSET_TRIM,
 };
 use narwhal_command_core::protocol::{CPlane, Context};
 
@@ -203,6 +204,40 @@ fn options_reach_the_effect() {
     );
 }
 
+/// Reference help: with Loose=Yes, Corner and Tolerance "are not used and are not shown".
+#[test]
+fn loose_hides_and_refuses_corner_and_tolerance() {
+    let (mut d, first) = Drive::new(&["C"]);
+    for name in ["Corner=", "Tolerance="] {
+        assert!(first.prompt.contains(name), "{}", first.prompt);
+    }
+    let loose = d.line("Loose=Yes").prompt;
+    assert_eq!(
+        loose,
+        first
+            .prompt
+            .replace("Loose=No", "Loose=Yes")
+            .replace("Corner=Sharp  ", "")
+            .replace("Tolerance=0.001  ", ""),
+        "only Corner and Tolerance are gone"
+    );
+    for (line, message) in [
+        ("Corner=Round", LOOSE_CORNER),
+        ("Corner", LOOSE_CORNER),
+        ("Tolerance=0.5", LOOSE_TOLERANCE),
+        ("Tolerance", LOOSE_TOLERANCE),
+    ] {
+        let r = d.line(line);
+        assert_eq!(r.transition, Transition::Prompt);
+        assert_eq!((r.message.as_str(), &r.prompt), (message, &loose), "{line}");
+    }
+    let shown = d.line("Loose=No").prompt;
+    assert_eq!(
+        shown, first.prompt,
+        "both are back, with their values unchanged"
+    );
+}
+
 #[test]
 fn output_layer_records_the_choice_and_that_it_was_explicit() {
     let (mut d, _) = Drive::new(&["C"]);
@@ -244,6 +279,73 @@ fn subcrv_hands_the_command_to_the_host_and_a_point_at_the_curve_step_is_malform
     assert_eq!(r.transition, Transition::Effect);
     let (mut d, _) = Drive::new(&[]);
     assert_eq!(d.input(Input::Point([0.0; 3])), Err(Error::Malformed));
+}
+
+/// #502: a completed Offset hands its OutputLayer to the next one, as the option's value and
+/// not as an explicit choice (so Cap still defaults to the input's layer). Esc hands on nothing.
+#[test]
+fn output_layer_is_remembered_by_the_next_offset() {
+    let selection = ["C".to_owned()];
+    let ctx = ctx_with(&selection, CPlane::WORLD_TOP);
+    let start = |store: &StickyStore| {
+        let (session, reply) = Session::new(CommandId::Offset, 0, &ctx);
+        let (session, reply) = store.seed(session, reply);
+        let d = Drive {
+            session,
+            request: 0,
+            selection: selection.to_vec(),
+            cplane: CPlane::WORLD_TOP,
+        };
+        (d, reply)
+    };
+    let layer_flags = |d: &Drive| {
+        d.session.divide_state().unwrap().flags
+            & (OFFSET_OUTPUT_LAYER_EXPLICIT | OFFSET_OUTPUT_LAYER_INPUT)
+    };
+    let mut store = StickyStore::new();
+
+    // Esc after choosing Input: nothing is remembered.
+    let (mut d, first) = start(&store);
+    assert!(
+        first.prompt.contains("OutputLayer=Current"),
+        "{}",
+        first.prompt
+    );
+    d.line("OutputLayer=Input");
+    let r = d.input(Input::Cancel).unwrap();
+    store.record(StickyStore::completed(&d.session, &r));
+    let (mut d, first) = start(&store);
+    assert!(
+        first.prompt.contains("OutputLayer=Current"),
+        "{}",
+        first.prompt
+    );
+
+    // Completed with Input: the next Offset starts there, and its effect says so.
+    d.line("OutputLayer=Input");
+    let r = d.input(Input::Point([0.0, 1.0, 0.0])).unwrap();
+    let (session, done) = d
+        .session
+        .resolve(
+            r.request,
+            r.effect.as_ref().unwrap().id,
+            Outcome::Applied {
+                revision: 1,
+                text: "Created Curve 1 (d=1, exact)",
+            },
+        )
+        .unwrap();
+    assert_eq!(done.transition, Transition::Done);
+    store.record(StickyStore::completed(&session, &done));
+    let (mut d, first) = start(&store);
+    assert!(
+        first.prompt.contains("OutputLayer=Input"),
+        "{}",
+        first.prompt
+    );
+    assert_eq!(layer_flags(&d), OFFSET_OUTPUT_LAYER_INPUT);
+    let req = request(&d.input(Input::Point([0.0, 1.0, 0.0])).unwrap());
+    assert_ne!(req.flags & OFFSET_OUTPUT_LAYER_INPUT, 0);
 }
 
 #[test]

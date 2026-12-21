@@ -7,7 +7,9 @@
 
 use crate::engine::{Error, Input, Payload};
 use crate::protocol::{strip, Arg, Context, Next, Protocol, Step, StepKind, Value};
-use narwhal_pure_core::extrude_plan;
+use narwhal_pure_core::extrude_plan::{
+    self, DirectionContext, DirectionMode, ExtrudeMode, ExtrudeParams,
+};
 
 /// Bits of `points[0][1]` of `EffectKind::ExtrudeCrv` and of `ExtrudeSnapshot::flags`.
 pub const EXTRUDE_BOTH_SIDES: u32 = 1;
@@ -17,7 +19,20 @@ pub const EXTRUDE_SPLIT_AT_TANGENTS: u32 = 8;
 /// The last effect name is the boundary object and there is no distance.
 pub const EXTRUDE_TO_BOUNDARY: u32 = 16;
 
+/// Bits of the unified `Extrude` command's request flags (`EffectKind::Extrude`).
+pub const EXTRUDE_CMD_BOTH_SIDES: u32 = 1;
+pub const EXTRUDE_CMD_SOLID: u32 = 2;
+pub const EXTRUDE_CMD_DELETE_INPUT: u32 = 4;
+pub const EXTRUDE_CMD_KEEP_ORIGINAL: u32 = 8;
+/// The taper was clamped into the safe range (the popup shows a warning).
+pub const EXTRUDE_CMD_CLAMPED: u32 = 16;
+/// Tapered BothSides must be built as two halves and joined.
+pub const EXTRUDE_CMD_SPLIT_HALVES: u32 = 32;
+/// `flags >> EXTRUDE_CMD_CORNERS_SHIFT & 3`: 0 Sharp, 1 Round, 2 Smooth.
+pub const EXTRUDE_CMD_CORNERS_SHIFT: u32 = 8;
+
 const NAME: &str = "ExtrudeCrv";
+const UNIFIED_NAME: &str = "Extrude";
 const DISTANCE_STEP: &str = "Extrusion distance:";
 const BOUNDARY_STEP: &str = "Select boundary surface:";
 /// MEASURED `ExtrudeCmd.update_extrusion_hover`: a smaller projection has no side.
@@ -36,6 +51,43 @@ pub struct ExtrudeRequest {
 impl ExtrudeRequest {
     pub fn to_boundary(&self) -> bool {
         self.flags & EXTRUDE_TO_BOUNDARY != 0
+    }
+}
+
+/// One unified `Extrude` build: what to extrude, along which unit direction, and
+/// the exact plan the popup's parameters produced.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExtrudeCommandRequest {
+    /// The curves and/or surfaces in selection order.
+    pub names: Vec<String>,
+    pub direction: [f64; 3],
+    /// Signed distance along `direction`; BothSides runs `±distance` when positive.
+    pub distance: f64,
+    /// Effective taper in degrees, positive growing outward (the popup's sign).
+    pub taper_deg: f64,
+    /// `EXTRUDE_CMD_*` bits; corners are in `flags >> EXTRUDE_CMD_CORNERS_SHIFT & 3`.
+    pub flags: u32,
+}
+
+impl ExtrudeCommandRequest {
+    pub fn corners(&self) -> u32 {
+        (self.flags >> EXTRUDE_CMD_CORNERS_SHIFT) & 3
+    }
+
+    pub fn both_sides(&self) -> bool {
+        self.flags & EXTRUDE_CMD_BOTH_SIDES != 0
+    }
+
+    pub fn solid(&self) -> bool {
+        self.flags & EXTRUDE_CMD_SOLID != 0
+    }
+
+    pub fn delete_input(&self) -> bool {
+        self.flags & EXTRUDE_CMD_DELETE_INPUT != 0
+    }
+
+    pub fn keep_original(&self) -> bool {
+        self.flags & EXTRUDE_CMD_KEEP_ORIGINAL != 0
     }
 }
 
@@ -63,6 +115,10 @@ pub struct ExtrudeState {
     frame: Option<([f64; 3], Option<[f64; 3]>)>,
     default_distance: f64,
     remembered: Option<f64>,
+    /// The unified `Extrude` popup's live parameters (CommandId::Extrude).
+    unified: ExtrudeParams,
+    /// The session is the unified `Extrude`, not `ExtrudeCrv`.
+    unified_active: bool,
 }
 
 impl ExtrudeState {
@@ -70,6 +126,64 @@ impl ExtrudeState {
         Self {
             default_distance,
             ..Self::default()
+        }
+    }
+
+    /// The unified popup's parameters.
+    pub fn unified_params(&self) -> &ExtrudeParams {
+        &self.unified
+    }
+
+    /// Mark this session as the unified `Extrude` (its messages use its own name).
+    pub fn set_unified_active(&mut self, on: bool) {
+        self.unified_active = on;
+    }
+
+    fn name(&self) -> &'static str {
+        if self.unified_active {
+            UNIFIED_NAME
+        } else {
+            NAME
+        }
+    }
+
+    /// Read the popup's option values back from the protocol after every feed.
+    pub fn sync_unified(&mut self, protocol: &Protocol) {
+        let toggle = |name: &str, fallback: bool| match protocol.option_value(name) {
+            Some(Value::Bool(b)) => *b,
+            _ => fallback,
+        };
+        self.unified.mode = match protocol.option_value("Mode") {
+            Some(Value::Text(m)) if m == "Tapered" => ExtrudeMode::Tapered,
+            _ => ExtrudeMode::Straight,
+        };
+        if let Some(value) = protocol.option_value("DraftAngle") {
+            let deg = match value {
+                Value::Number(v) => Some(*v),
+                Value::Text(t) => t.trim().parse().ok(),
+                _ => None,
+            };
+            if let Some(deg) = deg {
+                self.unified.taper_deg = deg;
+            }
+        }
+        self.unified.both_sides = toggle("BothSides", false);
+        self.unified.flip = toggle("FlipAngle", false);
+        self.unified.cap_ends = toggle("Solid", true);
+        self.unified.keep_original = toggle("KeepOriginal", false);
+        self.unified.direction_mode = if self.direction_index.is_some() {
+            DirectionMode::PickAxis
+        } else {
+            DirectionMode::Normal
+        };
+    }
+
+    /// The corners style code (0 Sharp, 1 Round, 2 Smooth) the popup selected.
+    pub fn corners(&self, protocol: &Protocol) -> u32 {
+        match protocol.option_value("Corners") {
+            Some(Value::Text(c)) if c == "Round" => 1,
+            Some(Value::Text(c)) if c == "Smooth" => 2,
+            _ => 0,
         }
     }
 
@@ -81,6 +195,13 @@ impl ExtrudeState {
     pub fn acknowledge(&mut self, request: &ExtrudeRequest) {
         if !request.to_boundary() {
             self.remembered = Some(request.distance);
+        }
+    }
+
+    /// Remember a distance the unified `Extrude` acknowledged (the next Enter default).
+    pub fn remember_distance(&mut self, distance: f64) {
+        if distance.is_finite() {
+            self.remembered = Some(distance);
         }
     }
 
@@ -167,7 +288,7 @@ impl ExtrudeState {
                 "select a boundary surface"
             }
         };
-        Step::stay(Some(format!("{NAME}: {message}")))
+        Step::stay(Some(format!("{}: {message}", self.name())))
     }
 
     fn arg_point(protocol: &Protocol, index: usize) -> Option<[f64; 3]> {
@@ -189,15 +310,15 @@ impl ExtrudeState {
             Some((from, to)) => {
                 extrude_plan::direction_from_points(from, to).map_err(|code| match code {
                     extrude_plan::ERR_DEGENERATE => {
-                        format!("{NAME}: the two direction points coincide")
+                        format!("{}: the two direction points coincide", self.name())
                     }
-                    _ => format!("{NAME}: the extrusion direction is not finite"),
+                    _ => format!("{}: the extrusion direction is not finite", self.name()),
                 })
             }
             None => {
                 let normal = self.frame.and_then(|(_, normal)| normal);
                 extrude_plan::default_direction(normal, cplane_z)
-                    .map_err(|_| format!("{NAME}: the extrusion direction is not finite"))
+                    .map_err(|_| format!("{}: the extrusion direction is not finite", self.name()))
             }
         }
     }
@@ -226,7 +347,7 @@ impl ExtrudeState {
         ctx: &Context<'_>,
     ) -> Result<Step, Error> {
         let (line, cursor) = match input {
-            Input::Cancel => return Ok(Step::finish(Some(format!("{NAME} cancelled")))),
+            Input::Cancel => return Ok(Step::finish(Some(format!("{} cancelled", self.name())))),
             Input::CurvePoint(start, normal) => {
                 if protocol.args.is_empty() {
                     return Err(Error::Malformed); // no curve was chosen yet
@@ -342,6 +463,90 @@ impl ExtrudeState {
         }))
     }
 
+    /// The unified `Extrude` request: names, resolved direction, distance and the
+    /// popup's parameters planned by `narwhal_pure_core::extrude_plan`.
+    pub fn unified_payload(
+        &self,
+        protocol: &Protocol,
+        cplane_z: [f64; 3],
+    ) -> Result<Payload, String> {
+        let names = match protocol.args.first() {
+            Some(Arg::Names(names)) if !names.is_empty() && names.iter().all(|n| !n.is_empty()) => {
+                names.clone()
+            }
+            _ => {
+                return Err(format!(
+                    "{UNIFIED_NAME}: select curves or surfaces to Extrude"
+                ))
+            }
+        };
+        let mut direction = self.axis(protocol, cplane_z)?;
+        if self.unified.flip {
+            direction = [-direction[0], -direction[1], -direction[2]];
+        }
+        let distance = match protocol.args.last() {
+            Some(Arg::Number(d)) if d.is_finite() => *d,
+            Some(Arg::Point(p)) => self
+                .origin(protocol)
+                .and_then(|o| extrude_plan::signed_distance_from_base(o, *p, direction).ok())
+                .ok_or_else(|| format!("{UNIFIED_NAME}: the extrusion distance is not finite"))?,
+            _ => {
+                return Err(format!(
+                    "{UNIFIED_NAME}: the extrusion distance is not finite"
+                ))
+            }
+        };
+        if distance == 0.0 {
+            return Err(format!(
+                "{UNIFIED_NAME}: the extrusion distance must not be zero"
+            ));
+        }
+        let params = ExtrudeParams {
+            direction_mode: DirectionMode::Normal,
+            flip: false,
+            distance,
+            ..self.unified
+        };
+        let ctx = DirectionContext {
+            face_normal: Some(direction),
+            camera_forward: [0.0, 1.0, 0.0],
+            picked_axis: None,
+        };
+        // The exact kernel measures the profile; here the plan only omits its
+        // early collapse refusal (an infinite extent) and the kernel decides.
+        let plan =
+            extrude_plan::plan_extrusion(&params, &ctx, f64::INFINITY).map_err(unified_refusal)?;
+        let mut flags = self.corners(protocol) << EXTRUDE_CMD_CORNERS_SHIFT;
+        if plan.clamped() {
+            flags |= EXTRUDE_CMD_CLAMPED;
+        }
+        if plan.split_halves() {
+            flags |= EXTRUDE_CMD_SPLIT_HALVES;
+        }
+        if self.unified.both_sides {
+            flags |= EXTRUDE_CMD_BOTH_SIDES;
+        }
+        if self.unified.cap_ends {
+            flags |= EXTRUDE_CMD_SOLID;
+        }
+        if self.unified.keep_original {
+            flags |= EXTRUDE_CMD_KEEP_ORIGINAL;
+        }
+        if matches!(
+            protocol.option_value("DeleteInput"),
+            Some(Value::Bool(true))
+        ) {
+            flags |= EXTRUDE_CMD_DELETE_INPUT;
+        }
+        Ok(Payload::Extrude(ExtrudeCommandRequest {
+            names,
+            direction,
+            distance,
+            taper_deg: plan.taper_deg,
+            flags,
+        }))
+    }
+
     pub fn snapshot(&self, protocol: &Protocol) -> ExtrudeSnapshot {
         ExtrudeSnapshot {
             step_index: protocol.step_index,
@@ -381,6 +586,39 @@ pub fn applied_message(request: &ExtrudeRequest, names: &str) -> Option<String> 
         1 => format!("Created {names} ({how})"),
         made => format!("Created {made} extrusions: {names} ({how})"),
     })
+}
+
+/// The unified `Extrude` APPLIED message, with the draft angle when one was used.
+pub fn unified_applied_message(request: &ExtrudeCommandRequest, names: &str) -> Option<String> {
+    if names.is_empty() || names.split(", ").any(str::is_empty) {
+        return None;
+    }
+    let draft = if request.taper_deg != 0.0 {
+        format!(", draft={}°", crate::text::format_g(request.taper_deg))
+    } else {
+        String::new()
+    };
+    let height = format!("h={}{draft}", crate::text::format_g(request.distance));
+    Some(match names.split(", ").count() {
+        1 => format!("Created {names} ({height})"),
+        made => format!("Created {made} extrusions: {names} ({height})"),
+    })
+}
+
+/// The unified plan's refusal codes as the popup's warning text.
+fn unified_refusal(code: i32) -> String {
+    match code {
+        extrude_plan::ERR_TAPER_COLLAPSE => {
+            format!("{UNIFIED_NAME}: the draft angle collapses the profile")
+        }
+        extrude_plan::ERR_MISSING_AXIS => {
+            format!("{UNIFIED_NAME}: no axis picked yet: pick an edge, axis or two points")
+        }
+        extrude_plan::ERR_DEGENERATE => {
+            format!("{UNIFIED_NAME}: the extrusion distance must not be zero")
+        }
+        _ => format!("{UNIFIED_NAME}: the extrusion direction is not finite"),
+    }
 }
 
 /// MEASURED `commands._parse_to_boundary_assignment`: toolbar macros such as

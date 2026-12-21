@@ -10076,6 +10076,60 @@
       "note": "Retire after one gate qualifies the native default: remove the revert switch and the symbols above together (native_fillet.py's solver bindings go with them; _flat_segments and the host apply stay as host glue)."
     },
     {
+      "id": "mcp-private-lifecycle",
+      "python_file": "scripts/narwhal_mcp.py",
+      "symbols": [
+        "reap_owned",
+        "PrivateConfig"
+      ],
+      "bytes": 1848,
+      "native_adapter": null,
+      "native_replacement": "native/automation_core/src/mcp_private_lifecycle.rs plan_private_config / reap_init / reap_step via narwhal-automation --mcp-launch-plan and launch-policy mcp-private-lifecycle",
+      "status": "retired",
+      "inline": true,
+      "reachable": "none: reap_owned and PrivateConfig.__exit__ route through _planner_rpc (narwhal-automation --mcp-launch-plan) and fail closed with LaunchError on malformed replies or attempted launches; when the planner binary is unavailable before any launch (not launch_attempted and app is None), empty children/unused tempdirs clean up without leaking",
+      "evidence": {
+        "tests": [
+          "native/automation_core/src/mcp_private_lifecycle.rs",
+          "native/automation_core/tests/mcp_private_lifecycle.rs",
+          "spike/test_automation_host.py",
+          "spike/test_automation_windows_transport.py"
+        ],
+        "mutants": [
+          "native/automation_core/src/mcp_private_lifecycle.rs plan_private_config deletes directory when launch_attempted=true and app_state=absent: unused_config_is_deleted_and_ambiguous_or_live_app_retains, cli_round_trip_duplicate_keys_and_malformed_state_refused, compiled_helper_private_config_retention_both_dispatch_routes, and spike/test_automation_host.py::CliTests::test_ambiguous_spawn_preserves_config RED, restored GREEN",
+          "native/automation_core/src/mcp_private_lifecycle.rs reap_step WaitFinal returns Err(ERR_UNREAPED_CHILD) immediately on first child timeout instead of reaping remaining children: unreapable_child_does_not_skip_other_child_and_enforces_two_second_phases and compiled_helper_reap_owned_escalation_and_unreaped_second_child RED, restored GREEN",
+          "scripts/narwhal_mcp.py PrivateConfig.__exit__ deletes directory on app_state==running or ambiguous launch_attempted: test_ready_eof_preserves_app_and_config and test_ambiguous_spawn_preserves_config RED",
+          "scripts/narwhal_mcp.py PrivateConfig.__exit__ propagates missing-planner LaunchError without removing unused directory: spike/test_automation_windows_transport.py::LoopbackContractTests::test_missing_planner_refuses_launch_and_cleans_unused_private_config RED, restored GREEN"
+        ]
+      },
+      "issue": 818,
+      "note": "Inline: deleted the Python phase/escalation deadline loops in reap_owned and retention state machine branches in PrivateConfig.__exit__ (scripts/narwhal_mcp.py), and moved the pure-mocked reaping/bad-reply unit tests out of spike/test_automation_host.py into Rust (reap_owned_kill_fallback_and_unowned_untouched, unreapable_child_does_not_skip_other_child_and_enforces_two_second_phases, reap_state_machine_handles_empty_already_exited_and_step_bound, tests/mcp_private_lifecycle.rs); minimal Popen/tempdir host wrappers and real-process/tempdir production-caller tests remain."
+    },
+    {
+      "id": "document-mirror-group-archive-restore",
+      "python_file": "narwhal3d/model.py",
+      "symbols": [
+        "NarwhalModel.group_records",
+        "NarwhalModel._replace_group_table"
+      ],
+      "bytes": 2553,
+      "native_adapter": null,
+      "native_replacement": "native/document_mirror/src/group_archive.rs narwhal_group_archive_snapshot_v1 / narwhal_group_archive_replace_v1 / narwhal_group_archive_read_v1 / narwhal_group_archive_release_v1",
+      "status": "twin",
+      "reachable": "runtime activation is deferred; NarwhalModel.group_records and NarwhalModel._replace_group_table remain the live Python route pending native history archive hookup and Linux SDK build qualification",
+      "evidence": {
+        "tests": [
+          "native/document_mirror/tests/group_archive.rs",
+          "native/document_mirror/test_parity.py"
+        ],
+        "mutants": [
+          "native/document_mirror/src/group_archive.rs drop B membership during replacement: literal_acceptance_preserves_uuid_index_name_usertext_and_memberships and in_place_index_two_with_deleted_one_restores_usertext_and_memberships RED (B groups != [2]), restored GREEN"
+        ]
+      },
+      "issue": 667,
+      "note": "Offline A1 foundation for exact group archive snapshot, membership-coherent replacement via shared document_mirror::group_restore, C changed-object records, and openNURBS C++ SDK glue (#667); 0 B Python retired pending live history archive hookup."
+    },
+    {
       "id": "master-store-whole-byte-python-read-copies",
       "python_file": "narwhal3d/kernel/__init__.py",
       "symbols": [
@@ -12843,6 +12897,155 @@
         ]
       },
       "issue": 338
+    },
+    {
+      "id": "k1-tooling-test-bug110-ocp-oracle",
+      "python_file": "spike/test_bug110.py",
+      "symbols": [
+        "worst_jacobian_ratio"
+      ],
+      "bytes": 7437,
+      "original_sha256": "917756a0ab9d33d9f7e544205e40fa64c7c445533c04323c44fc959116655482",
+      "original_git_ref": "8ba7d501",
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/movability_matrix_tests.rs",
+      "status": "retired",
+      "reachable": "none: deleted test whose only Python was an OCP Jacobian/validity oracle around the native move; the same 400-move matrix now runs in Rust with a C++ OCCT measurement probe (cpp/surface_quality.inc)",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/movability_matrix_tests.rs::bug110_multi_arc_extrusion_moves_every_part"
+        ],
+        "mutants": [
+          "Production occt_adapter.cpp keep_tangent[end] forced false (tangent arcs lose kept tangents): vertex moves across the cap plane refused -7, e.g. vertex 3 and 4 at +-5 mm Z (RED, exit 101); restored control GREEN."
+        ]
+      },
+      "issue": null
+    },
+    {
+      "id": "k1-tooling-test-bug108-ocp-oracle",
+      "python_file": "spike/test_bug108.py",
+      "symbols": [
+        "load",
+        "lobe_curve",
+        "shape_of",
+        "topology",
+        "edges_of",
+        "cap_of",
+        "cap_quality",
+        "face_area",
+        "assert_tolerances_bound_true_gaps",
+        "lift"
+      ],
+      "bytes": 10471,
+      "original_sha256": "16ff8743b64187d690f50493a33ffd64dc63d6e2d2846e9b9a473865d7f5ecd2",
+      "original_git_ref": "142cb8f4",
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/cap_edit_tests.rs",
+      "status": "retired",
+      "reachable": "none: deleted test whose Python was an OCP cap-quality/edge-gap/pole oracle around the native move; the same moves, bounds and recipe replays now run in Rust with C++ OCCT probes (cpp/surface_quality.inc); bridge.move_subobject recipe/honesty tags stay covered by spike/test_bug106.py, test_bug104_subobject_move.py and test_move_regression_07.py",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/cap_edit_tests.rs::bug108_lifting_a_six_edge_cap_corner_gives_the_reference_smooth_cap"
+        ],
+        "mutants": [
+          "Production occt_adapter.cpp Greville ramp squared on the moved end (weights = ramp*ramp): lifted lobe edge rise [0, 0.012, 0.399, 2.46, ...] vs reference [0, 0.485, 2.826, 7.02, ...] (RED, exit 101); restored control GREEN."
+        ]
+      },
+      "issue": null
+    },
+    {
+      "id": "k1-tooling-test-bug109-ocp-oracle",
+      "python_file": "spike/test_bug109.py",
+      "symbols": [
+        "load",
+        "shape_of",
+        "topology",
+        "vertex_index",
+        "cap_of",
+        "cap_quality",
+        "face_area",
+        "assert_tolerances_bound_true_gaps",
+        "move"
+      ],
+      "bytes": 10777,
+      "original_sha256": "f2c6f9b64a2b45497579fc70355b8003792c3b1966854f88297ff94081b909de",
+      "original_git_ref": "142cb8f4",
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/cap_edit_tests.rs",
+      "status": "retired",
+      "reachable": "none: deleted test whose Python was an OCP cap-quality/edge-gap/pole oracle around the native move; the same moves, bounds and recipe replays now run in Rust with C++ OCCT probes (cpp/surface_quality.inc); bridge.move_subobject recipe/honesty tags stay covered by spike/test_bug106.py, test_bug104_subobject_move.py and test_move_regression_07.py",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/cap_edit_tests.rs::bug109_sequential_six_edge_cap_edits_stay_smooth_exact_and_fast"
+        ],
+        "mutants": [
+          "Production occt_adapter.cpp height_field_frame refusing B-spline sources (no reuse of the original cap plane on a second edit): moving the other lobe end by -15 mm refused -7 (RED, exit 101); restored control GREEN."
+        ]
+      },
+      "issue": null
+    },
+    {
+      "id": "k1-tooling-test-movability-catalog-ocp-oracle",
+      "python_file": "spike/test_movability_catalog.py",
+      "symbols": [
+        "load",
+        "polyline",
+        "keyhole",
+        "slot",
+        "dome_profile",
+        "box",
+        "has_degenerate_edge",
+        "worst_jacobian_ratio"
+      ],
+      "bytes": 10063,
+      "original_sha256": "ab78e4e3c3341e6d613e60167a574c1fb8566764e55862ebc66e9d73b97db321",
+      "original_git_ref": "35757a56",
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/movability_catalog_tests.rs",
+      "status": "retired",
+      "reachable": "none: deleted test whose Python was an OCP Jacobian/validity oracle around the native move; the same 20 producer recipes (movability_fixtures.json, captured from bridge.make_* and replayed natively to the same topology) and 2,094 moves with the same KNOWN ellipsoid refusals and limits now run in Rust with C++ OCCT probes (cpp/surface_quality.inc)",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/movability_catalog_tests.rs::catalog_every_solid_moves_every_part"
+        ],
+        "mutants": [
+          "Production occt_adapter.cpp ruled_seam_option replaced by std::nullopt (seamed walls cannot be rebuilt): NARWHAL_CATALOG_ONLY=cylinder,cone vertex moves refused -7 reason 4, e.g. (cylinder, vertex, 1, [-3,0,0]) (RED, exit 101); restored control GREEN (84 moves)."
+        ]
+      },
+      "issue": null
+    },
+    {
+      "id": "k1-tooling-test-surface-movability-ocp-oracle",
+      "python_file": "spike/test_surface_movability.py",
+      "symbols": [
+        "load",
+        "polyline",
+        "arc",
+        "ring_profile",
+        "first",
+        "free_edge_count",
+        "has_degenerate_edge",
+        "worst_jacobian_ratio",
+        "distance_to",
+        "moved_rim"
+      ],
+      "bytes": 13301,
+      "original_sha256": "667430b9862e8d5f6c87203a2b559381a83d692272ff8444bac7edd7862be6ea",
+      "original_git_ref": "35757a56",
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/movability_catalog_tests.rs",
+      "status": "retired",
+      "reachable": "none: deleted test whose Python was an OCP free-edge/Jacobian/distance/bounds oracle around the native move; the 15 surface recipes captured from the producers replay natively and the 1,008 moves, revolve exactness (PLANE:2 CYLINDER:2, volume 1e-6), open-cone/quarter openness, start-angle bounds and rim-curvature checks run in Rust; make_revolve honesty stays covered by spike/audit_representation.py",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/movability_catalog_tests.rs::surface_every_open_surface_moves_every_part",
+          "native/geometry_core/src/movability_catalog_tests.rs::surface_revolve_is_exact_and_rims_keep_their_curvature"
+        ],
+        "mutants": [
+          "Production occt_adapter.cpp ruled_seam_option replaced by std::nullopt: open cone / open circle extrusion moves refused -7 (RED, exit 101); end_stretch_option skipped (rim stretch rebuilt as a ruled wall): revolved arc bulge distance 4 > 0.6 (RED, exit 101); restored controls GREEN."
+        ]
+      },
+      "issue": null
     }
   ]
 }

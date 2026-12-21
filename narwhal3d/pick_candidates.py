@@ -1,9 +1,10 @@
 """Display-only overlap candidates; exact document geometry is never changed.
 
 Python adapts Blender/document APIs and labels. Existing Rust batch projection /
-polyline distance does the numerical hit testing. Blender's native BVH supplies
-face-interior ray hits (including holes in the display triangulation). No kernel
-construction occurs on popup hover/draw. The existing scalar picker helpers are
+polyline distance does the numerical hit testing. Face-interior ray hits
+(including holes in the display triangulation) come from the Rust triangle BVH
+(`native_selection.TriangleBvh`); view rays use numpy.
+No kernel construction occurs on popup hover/draw. The existing scalar picker helpers are
 used only as a complete compatibility fallback without the optional Rust core.
 """
 from dataclasses import dataclass
@@ -31,14 +32,13 @@ def _polyline(points):
 
 
 def _candidate(key, label, lines=(), triangles=(), points=()):
-    from mathutils.bvhtree import BVHTree
+    from .native_selection import TriangleBvh
     triangles = tuple(_polyline(t) for t in triangles)
     tree = None
     lines, points = tuple(_polyline(p) for p in lines), _polyline(points)
     vertices = [p for t in triangles for p in t]
     if triangles:
-        tree = BVHTree.FromPolygons(vertices,
-            [(i, i + 1, i + 2) for i in range(0, len(vertices), 3)], all_triangles=True)
+        tree = TriangleBvh(vertices)
     import numpy as np
     packed = np.asarray(vertices + [p for line in lines for p in line] + list(points))
     bounds = (packed.min(axis=0), packed.max(axis=0)) if packed.size else None
@@ -95,15 +95,14 @@ def _mesh_display(ob):
     vertices = [tuple(ob.matrix_world @ v.co) for v in mesh.vertices]
     if getattr(mesh, 'narwhal_boundary_wires', False):
         # Match patched Blender's CAD wire display: face-internal triangulation
-        # is hidden. BMesh supplies native topology flags, not an analytic rebuild.
-        import bmesh
-        bm = bmesh.new()
-        try:
-            bm.from_mesh(mesh)
-            edges = [tuple(vertices[v.index] for v in e.verts)
-                     for e in bm.edges if e.is_boundary or e.is_wire]
-        finally:
-            bm.free()
+        # is hidden. Boundary (one face) and wire (no face) edges, the BMesh
+        # `is_boundary or is_wire` rule, counted from the loops' edge indices.
+        import numpy as np
+        uses = np.zeros(len(mesh.loops), dtype=np.int64)
+        mesh.loops.foreach_get('edge_index', uses)
+        counts = np.bincount(uses, minlength=len(mesh.edges))
+        edges = [tuple(vertices[i] for i in e.vertices)
+                 for e in mesh.edges if counts[e.index] <= 1]
     else:
         edges = [tuple(vertices[i] for i in e.vertices) for e in mesh.edges]
     return (edges, [tuple(vertices[i] for i in t.vertices) for t in mesh.loop_triangles])
@@ -126,7 +125,6 @@ def _reached_solids(ui, names, display_keys, reach):
     """
     import bpy
     import numpy as np
-    from mathutils import Vector
     from . import native_selection
     if reach is None or not names:
         return None
@@ -140,7 +138,8 @@ def _reached_solids(ui, names, display_keys, reach):
             box = getattr(ob, 'bound_box', None) if ob is not None else None
             if key is None or key[0] is None or key[0][1] is None or box is None:
                 return None
-            corners = [ob.matrix_world @ Vector(c) for c in box]
+            world = np.asarray(ob.matrix_world, dtype=np.float64)
+            corners = np.asarray(box, dtype=np.float64) @ world[:3, :3].T + world[:3, 3]
             lo = [min(c[i] for c in corners) for i in range(3)]
             hi = [max(c[i] for c in corners) for i in range(3)]
             pad = REACH_PAD * max(1e-9, sum((hi[i] - lo[i]) ** 2 for i in range(3)) ** 0.5) + 1e-6
@@ -335,13 +334,11 @@ def collect(ui, mode, reach=None):
         polylines.extend(segments)
         indices.extend([index] * len(segments))
         arrays.append(array)
-    # Blender's C BVH owns depth traversal, including locked opaque objects.
-    # Cache construction is Blender/display orchestration, never document geometry.
-    from mathutils.bvhtree import BVHTree
+    # The Rust triangle BVH owns depth traversal, including locked opaque objects.
+    # Cache construction is display orchestration, never document geometry.
+    from .native_selection import TriangleBvh
     import numpy as np
-    depth_tree = (BVHTree.FromPolygons(vertices,
-        [(i, i + 1, i + 2) for i in range(0, len(vertices), 3)], all_triangles=True)
-        if vertices else None)
+    depth_tree = TriangleBvh(vertices) if vertices else None
     # The occluders' bounds let the Rust core start each occlusion ray where it enters
     # them, so the binary32 BVH works at scene magnitude, not at the clip distance.
     depth_bounds = ((tuple(np.min(vertices, axis=0)), tuple(np.max(vertices, axis=0)))
@@ -360,16 +357,19 @@ def collect(ui, mode, reach=None):
 
 
 def _view_ray(inverse, region, xy):
-    """``(origin, direction, length)`` of the view ray through region pixel ``xy``."""
-    from mathutils import Vector
-    # Mathutils owns unprojection. Start at the near clip plane, not behind
-    # clipped foreground geometry; the far plane bounds traversal too.
+    """``(origin, direction, length)`` of the view ray through region pixel ``xy``.
+
+    ``inverse`` is the inverted perspective matrix as a 4x4 numpy array."""
+    import numpy as np
+    # Start at the near clip plane, not behind clipped foreground geometry; the far
+    # plane bounds traversal too.
     nx, ny = xy[0] * 2 / region.width - 1, xy[1] * 2 / region.height - 1
-    a = inverse @ Vector((nx, ny, -1, 1))
-    b = inverse @ Vector((nx, ny, 1, 1))
-    origin, end = a.xyz / a.w, b.xyz / b.w
+    a = inverse @ np.array((nx, ny, -1.0, 1.0))
+    b = inverse @ np.array((nx, ny, 1.0, 1.0))
+    origin, end = a[:3] / a[3], b[:3] / b[3]
     delta = end - origin
-    return origin, delta.normalized(), delta.length
+    length = float(np.linalg.norm(delta))
+    return origin, delta / length, length
 
 
 def at(ui, area, space, region, x, y, mode='object'):
@@ -379,7 +379,7 @@ def at(ui, area, space, region, x, y, mode='object'):
     has no opaque face depth; shaded picks, including curves/points, cannot see
     through opaque display faces. Document geometry remains untouched.
     """
-    from mathutils import Vector
+    import numpy as np
     from . import native_selection
     rv = getattr(space, 'region_3d', None)
     if (rv is None or region is None
@@ -421,7 +421,7 @@ def at(ui, area, space, region, x, y, mode='object'):
         measured = (None,) * len(lines)
     depth_tree = _cache['depth_tree'] if space.shading.type != 'WIREFRAME' else None
     distances = {}
-    inverse = rv.perspective_matrix.inverted()
+    inverse = np.linalg.inv(np.asarray(rv.perspective_matrix, dtype=np.float64))
 
     def ray_at(xy):
         return _view_ray(inverse, region, xy)
@@ -436,7 +436,7 @@ def at(ui, area, space, region, x, y, mode='object'):
             origin, direction, limit, *bounds)
         if start is None:
             return None, slack
-        return depth_tree.ray_cast(Vector(start), direction, length)[0], slack
+        return depth_tree.ray_cast(start, direction, length), slack
 
     def record(index, point, distance, front=None):
         # ``front``: ``(depth-BVH hit, slack)`` already cast along the very ray that found
@@ -464,8 +464,8 @@ def at(ui, area, space, region, x, y, mode='object'):
                 # its known world hit, avoiding the binary32 screen/unprojection
                 # round-trip that can put an edge behind its own face. Preserve
                 # the near plane, direction, far limit and occlusion tolerance.
-                target = Vector(point)
-                origin += target - (origin + direction * (target - origin).dot(direction))
+                target = np.asarray(point, dtype=np.float64)
+                origin = origin + target - (origin + direction * np.dot(target - origin, direction))
             front, slack = occlusion_hit(origin, direction, limit)
             if front is not None:
                 front_depth = ui._view_depth(rv, front)
@@ -487,15 +487,15 @@ def at(ui, area, space, region, x, y, mode='object'):
         # clipped start, or its own binary32 error could hide the face behind itself.
         start, length, slack = native_selection.occlusion_ray(
             origin, direction, limit, *bounds)
-        origin, limit = (Vector(start), length) if start is not None else (origin, None)
+        origin, limit = (np.asarray(start), length) if start is not None else (origin, None)
     front = None
     if depth_tree is not None and limit is not None:
         # The nearest drawn face on the cursor ray, cast exactly like the candidates below.
-        front = (depth_tree.ray_cast(origin, direction, limit)[0], slack)
+        front = (depth_tree.ray_cast(origin, direction, limit), slack)
     for index in (reached if limit is not None else ()):
         if candidates[index].tree is None or candidates[index].key[1] == 'Occluder':
             continue
-        point = candidates[index].tree.ray_cast(origin, direction, limit)[0]
+        point = candidates[index].tree.ray_cast(origin, direction, limit)
         if point is not None:
             record(index, point, 0.0, front)
     priority = {'Vertex': 0, 'Segment': 1, 'Edge': 2, 'Face': 3, 'Object': 4}
@@ -512,7 +512,7 @@ def rect_crossings(ui, region, rv, names, rect):
     any curved solid covers screen area the object does not (#134). Edges and every
     display triangle's boundary go through the existing Rust batch rectangle query; a
     rectangle lying wholly inside one face touches no boundary, and is caught by
-    Blender's BVH ray at the rectangle's centre. Depth is deliberately ignored: a
+    the Rust BVH ray at the rectangle's centre. Depth is deliberately ignored: a
     crossing reaches occluded objects too, exactly like curve crossing.
 
     Order is preserved. A name with no surface/mesh display candidate (curves, points,
@@ -540,13 +540,14 @@ def rect_crossings(ui, region, rv, names, rect):
     if statuses is None or len(statuses) != len(order):
         return names
     x0, y0, x1, y1 = rect
+    import numpy as np
     origin, direction, limit = _view_ray(
-        rv.perspective_matrix.inverted(), region, ((x0 + x1) / 2, (y0 + y1) / 2))
+        np.linalg.inv(np.asarray(rv.perspective_matrix, dtype=np.float64)), region, ((x0 + x1) / 2, (y0 + y1) / 2))
     missed = set()
     for name, status in zip(order, statuses):
         if status != native_selection.RECT_MISS:
             continue
         tree = shapes[name].tree
-        if tree is None or tree.ray_cast(origin, direction, limit)[0] is None:
+        if tree is None or tree.ray_cast(origin, direction, limit) is None:
             missed.add(name)
     return [name for name in names if name not in missed]
