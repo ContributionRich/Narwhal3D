@@ -1120,6 +1120,54 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_pipe_thick(
   });
 }
 
+// Independent invalid/open topology fixtures, not constructed by the bridge.
+extern "C" int narwhal_occt_adapter_surfacing_fixture(
+    std::uint32_t mode, std::uint8_t* output, std::size_t capacity,
+    std::size_t* required) noexcept {
+  try {
+    const auto box = BRepPrimAPI_MakeBox(2.,3.,4.).Shape();
+    ShapeMap faces;
+    map_shapes(box, TopAbs_FACE, faces);
+    BRepBuilderAPI_Sewing sewing(1e-7);
+    for (int i = 1; i <= faces.Extent(); ++i)
+      if (mode == 0 ? (i == 1 || i == 3) : i < faces.Extent()) sewing.Add(faces.FindKey(i));
+    sewing.Perform();
+    const auto shell = TopoDS::Shell(sewing.SewedShape());
+    if (mode == 0) return copy_serialized(serialize_shape(shell),output,capacity,required);
+    const auto solid = BRepBuilderAPI_MakeSolid(shell).Solid();
+    return copy_serialized(serialize_shape(solid),output,capacity,required);
+  } catch (...) { return kUnexpectedFailure; }
+}
+
+extern "C" int narwhal_occt_adapter_surface_affine_witness(
+    const std::uint8_t* a, std::size_t na, const std::uint8_t* b, std::size_t nb,
+    const double* matrix, double* error) noexcept {
+  try {
+    const auto face = [](const std::uint8_t* bytes, std::size_t length) {
+      ShapeMap faces;
+      map_shapes(deserialize_shape(bytes,length),TopAbs_FACE,faces);
+      if (faces.Extent() != 1) throw std::invalid_argument("expected one face");
+      return BRep_Tool::Surface(TopoDS::Face(faces.FindKey(1)));
+    };
+    const auto old = face(a,na), moved = face(b,nb);
+    double u0,u1,v0,v1;
+    old->Bounds(u0,u1,v0,v1);
+    *error = 0.;
+    for (const auto& sample : {std::array<double,2>{.17,.23}, {.62,.47}, {.83,.91}}) {
+      const double u = u0+(u1-u0)*sample[0], v = v0+(v1-v0)*sample[1];
+      const auto p = old->Value(u,v);
+      const auto row = [&](int i) {
+        const double* m = matrix+4*i;
+        return m[0]*p.X()+m[1]*p.Y()+m[2]*p.Z()+m[3];
+      };
+      const double delta = gp_Pnt(row(0),row(1),row(2)).Distance(moved->Value(u,v));
+      if (!std::isfinite(delta)) return 1;
+      *error = std::max(*error,delta);
+    }
+    return 0;
+  } catch (...) { return 1; }
+}
+
 // Freeform test oracle: evaluate input Bernstein polynomials and exact circle
 // formulas independently of the wire builder and corrected-Frenet producer.
 extern "C" int narwhal_occt_adapter_freeform_witness(

@@ -213,6 +213,79 @@ pub unsafe extern "C" fn narwhal_geometry_core_sweep1_freeform_approx_v1(
     result
 }
 
+/// Exact open-shell or invalid-solid regression fixture.
+///
+/// # Safety
+/// Output must be writable for `capacity` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_surfacing_fixture_v1(
+    mode: u32,
+    output: *mut u8,
+    capacity: usize,
+) -> i64 {
+    extern "C" {
+        fn narwhal_occt_adapter_surfacing_fixture(
+            mode: u32,
+            output: *mut u8,
+            capacity: usize,
+            required: *mut usize,
+        ) -> i32;
+    }
+    if mode > 1 || capacity > MAX_BUFFER_BYTES || !output_metadata_is_valid(output, capacity) {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    let mut required = 0;
+    let status =
+        unsafe { narwhal_occt_adapter_surfacing_fixture(mode, output, capacity, &mut required) };
+    if status != ADAPTER_OK && status != ADAPTER_BUFFER_TOO_SMALL {
+        return adapter_error(status);
+    }
+    if required > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    required as i64
+}
+
+/// Compare independently transformed points at the original surface's UV coordinates.
+///
+/// # Safety
+/// All spans must be live and disjoint. `matrix` and `error` span twelve and one doubles.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_surface_affine_witness_v1(
+    a: *const u8,
+    na: usize,
+    b: *const u8,
+    nb: usize,
+    matrix: *const f64,
+    error: *mut f64,
+) -> i32 {
+    extern "C" {
+        fn narwhal_occt_adapter_surface_affine_witness(
+            a: *const u8,
+            na: usize,
+            b: *const u8,
+            nb: usize,
+            matrix: *const f64,
+            error: *mut f64,
+        ) -> i32;
+    }
+    if na == 0
+        || nb == 0
+        || na > MAX_BUFFER_BYTES
+        || nb > MAX_BUFFER_BYTES
+        || !span_metadata_is_valid(a, na)
+        || !span_metadata_is_valid(b, nb)
+        || !span_metadata_is_valid(matrix, 12)
+        || !span_metadata_is_valid(error.cast_const(), 1)
+        || spans_overlap(a, na, error.cast(), 8)
+        || spans_overlap(b, nb, error.cast(), 8)
+        || spans_overlap(matrix.cast(), 96, error.cast(), 8)
+    {
+        return -1;
+    }
+    unsafe { narwhal_occt_adapter_surface_affine_witness(a, na, b, nb, matrix, error) }
+}
+
 /// Independent Freeform fixture projection, regularity and prism oracle.
 ///
 /// # Safety
@@ -285,7 +358,7 @@ pub unsafe extern "C" fn narwhal_geometry_core_parallel_witness_v1(
     }
     if length == 0
         || length > MAX_BUFFER_BYTES
-        || mode > 3
+        || mode > 4
         || !span_metadata_is_valid(data, length)
         || !span_metadata_is_valid(evidence.cast_const(), 5)
         || (!matrix.is_null() && !span_metadata_is_valid(matrix, 12))

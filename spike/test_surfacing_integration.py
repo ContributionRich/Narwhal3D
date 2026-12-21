@@ -5,6 +5,7 @@ when ABI-4 bit 6 is missing; --require-native turns that limitation into a faili
 --mutations isolates each deliberate regression in a fresh process, without disk edits.
 """
 
+import ctypes
 import gc
 import inspect
 import json
@@ -19,14 +20,9 @@ import unittest
 from unittest.mock import patch
 
 from test_surfacing_parallel import (
-    AXIS, ACROSS, MATRIX, NONUNIFORM, bridge, curve_value, fixture,
-    kernel, ng, ob, r3, sb, surface,
+    AXIS, ACROSS, MATRIX, NONUNIFORM, bridge, fixture,
+    kernel, ng, ob, r3, sb, witness,
 )
-from OCP.BRep import BRep_Tool
-from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeSolid, BRepBuilderAPI_Sewing
-from OCP.TopoDS import TopoDS
-from OCP.GeomAPI import GeomAPI_ProjectPointOnSurf
-from OCP.gp import gp_Pnt
 
 
 HAS_NATIVE = ng.sweep1_parallel_available()
@@ -83,21 +79,18 @@ def verify_producer(geom, matrix=None):
     assert kernel.honesty_problem(geom) is None
     master = kernel.master_of(geom)
     assert master is not None
-    surf = surface(master)
-    replay = surface(ob.from_recipe(kernel.recipe_of(geom)))
-    rail, sections, stations = inputs()
-    maximum = 0.
+    replay = ob.from_recipe(kernel.recipe_of(geom))
+    a, projection, rail, _, _ = witness(master, mode=4, matrix=matrix)
+    b, _, _, _, _ = witness(replay, mode=4, matrix=matrix)
+    assert projection < 1e-7 and rail < 1e-7
+    maximum = max(a, b)
+    # Verify the real openNURBS proxy independently against the source SDK curves.
+    _, sections, stations = curves()
     for section, v in zip(sections, stations):
         for i in range(33):
             u = i/32
-            expected = placed(curve_value(section, u), matrix)
-            for actual in (surf.Value(u, v).Coord(), replay.Value(u, v).Coord()):
-                maximum = max(maximum, math.dist(expected, actual))
-            q = geom.Faces[0].PointAt(u, v)
-            maximum = max(maximum, math.dist(expected, [q.X, q.Y, q.Z]))
-            assert GeomAPI_ProjectPointOnSurf(gp_Pnt(*expected), surf).LowerDistance() < 1e-7
-    for i in range(65):
-        assert math.dist(placed(curve_value(rail, i/64), matrix), surf.Value(0, i/64).Coord()) < 1e-7
+            p, q = section.PointAt(u), geom.Faces[0].PointAt(u, v)
+            maximum = max(maximum, math.dist(placed([p.X,p.Y,p.Z], matrix), [q.X,q.Y,q.Z]))
     assert maximum < 1e-7, ('master/proxy/recipe section error', maximum)
     return maximum
 
@@ -109,14 +102,37 @@ def ordinary_surface():
     return bridge.occt_backed(ob.from_recipe(recipe), recipe)
 
 
+def topology_fixture(mode):
+    bytep = ctypes.POINTER(ctypes.c_ubyte)
+    with ng._lock:
+        fn = ng._load_locked().library.narwhal_geometry_core_surfacing_fixture_v1
+        fn.argtypes = [ctypes.c_uint32, bytep, ctypes.c_size_t]
+        fn.restype = ctypes.c_int64
+        size = fn(mode, None, 0)
+        assert 0 < size <= ng.MAX_BUFFER_BYTES
+        out = (ctypes.c_ubyte * size)()
+        assert fn(mode, out, size) == size
+    return ob.shape_from_bytes(bytes(out), 'TopoDS_Solid' if mode else 'TopoDS_Shell')
+
+
 def invalid_solid():
-    sew = BRepBuilderAPI_Sewing(1e-7)
-    for face in ob.unique_faces(ob.from_recipe({"kind": "box", "dx": 2, "dy": 3, "dz": 4}))[:-1]:
-        sew.Add(face)
-    sew.Perform()
-    shape = BRepBuilderAPI_MakeSolid(TopoDS.Shell(sew.SewedShape())).Solid()
+    shape = topology_fixture(1)
     assert not ob.is_valid(shape) and not ob.is_airtight(shape)
     return shape
+
+
+def affine_error(old, moved, matrix):
+    a,b = (ob.shape_to_bytes(shape, triangles=False) for shape in (old,moved))
+    pointer = ctypes.POINTER(ctypes.c_double)
+    error = ctypes.c_double()
+    with ng._lock:
+        fn = ng._load_locked().library.narwhal_geometry_core_surface_affine_witness_v1
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
+                       pointer, pointer]
+        fn.restype = ctypes.c_int32
+        status = fn(a,len(a),b,len(b),(ctypes.c_double * 12)(*matrix[:12]),ctypes.byref(error))
+    assert status == 0, f'surface affine oracle refused ({status})'
+    return error.value
 
 
 def snapshot(geom):
@@ -247,8 +263,11 @@ class BridgeContractTests(RegistryTestCase):
                     with patch.dict(os.environ, environment, clear=True), \
                             patch.object(cp, '_supervisor', return_value='supervisor'), \
                             patch.object(document_admission, 'worker_runtime_images', return_value='[]'), \
+                            patch.object(document_admission, 'remember') as remember, \
                             patch.object(cp.subprocess, 'run', return_value=result) as spawn:
                         self.assertEqual(nd._validate_in_worker(root, 0), root/'validated')
+                        # The fake worker supplies no receipts or real loadable core.
+                        remember.assert_called_once_with(root/'validated')
                         # Runtime probes may be supervised too; pick the one document worker.
                         split_calls = [(c[:c.index('--')], c[c.index('--') + 1:]) for c in
                                        (call.args[0] for call in spawn.call_args_list) if '--' in c]
@@ -313,17 +332,12 @@ class TransformTests(RegistryTestCase):
         self.assertIsNot(moved, original)
         self.assertEqual(snapshot(original)[:3], before[:3])
         self.assertEqual(moved.GetUserString('test:owner'), 'preserved')
-        old = BRep_Tool.Surface_s(ob.unique_faces(before[2])[0])
         masters = [kernel.master_of(moved), ob.from_recipe(kernel.recipe_of(moved))]
         for master in masters:
             self.assertTrue(ob.is_valid(master))
             self.assertFalse(ob.is_airtight(master))
             self.assertEqual(master.ShapeType(), before[2].ShapeType())
-            surf = BRep_Tool.Surface_s(ob.unique_faces(master)[0])
-            u0,u1,v0,v1 = old.Bounds()
-            for fu,fv in [(.17,.23),(.62,.47),(.83,.91)]:
-                u,v = u0+(u1-u0)*fu, v0+(v1-v0)*fv
-                self.assertLess(math.dist(placed(old.Value(u,v).Coord(), NONUNIFORM), surf.Value(u,v).Coord()), 1e-7)
+            self.assertLess(affine_error(before[2], master, NONUNIFORM), 1e-7)
         self.assertTrue(moved.IsValid)
         self.assertFalse(moved.IsSolid)
         for u,v in [(.13,.27),(.73,.45),(.91,.82)]:
@@ -333,12 +347,7 @@ class TransformTests(RegistryTestCase):
         self.assertIsNone(kernel.honesty_problem(moved))
 
     def test_open_shell_preserves_topology(self):
-        sew = BRepBuilderAPI_Sewing(1e-7)
-        faces = ob.unique_faces(ob.from_recipe({"kind": "box", "dx": 2, "dy": 3, "dz": 4}))
-        for face in [faces[0], faces[2]]:
-            sew.Add(face)
-        sew.Perform()
-        shape = sew.SewedShape()
+        shape = topology_fixture(0)
         self.assertEqual(shape.ShapeType().name, 'TopAbs_SHELL')
         geom = bridge._proxy_from_occt(shape)
         recipe = dict(kind='brep_data', data=bridge.brep_data(geom), tolerance=1e-6)

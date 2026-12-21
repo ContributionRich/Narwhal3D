@@ -71,7 +71,7 @@ extern "C" int narwhal_occt_adapter_parallel_witness(
     if (mode == 1) return 0;  // Two-profile topology case.
     const auto check = [&](double t, double radius, double u, bool project) {
       const double a = (1-u)*(1-u), b = 2*w*u*(1-u), c = u*u;
-      const gp_Pnt p = place(rail(t).Translated(gp_Vec(radius*(b+c)/(a+b+c), radius*c/(a+b+c), 0.)));
+      const gp_Pnt p = place(rail(t).Translated(gp_Vec((mode == 4 ? 1.2 : 1.)*radius*(b+c)/(a+b+c), radius*c/(a+b+c), 0.)));
       const double error = p.Distance(surface->Value(u,t));
       if (!std::isfinite(error)) return false;
       evidence[0] = std::max(evidence[0], error);
@@ -86,7 +86,7 @@ extern "C" int narwhal_occt_adapter_parallel_witness(
       for (double t : {0., .3, .7, 1.}) if (!check(t, 1.+t, .37, false)) return 3;
       return 0;
     }
-    if (mode == 0) {
+    if (mode == 0 || mode == 4) {
       const std::array<double, 3> stations{0., .45, 1.}, radii{1., 1.7, .8};
       for (int j = 0; j < 3; ++j) for (int i = 0; i <= 128; ++i)
         if (!check(stations[j], radii[j], i/128., true)) return 3;
