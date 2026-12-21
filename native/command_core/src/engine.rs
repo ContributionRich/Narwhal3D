@@ -4546,6 +4546,8 @@ impl Session {
             Some(CommandId::Chamfer) => &["Distances"],
             // MEASURED `OffsetSrfCmd._sticky_distance`.
             Some(CommandId::OffsetSrf) => &["Distance"],
+            // #502: "Remember the chosen value for the session".
+            Some(CommandId::Offset) => &["OutputLayer"],
             // MEASURED `_DupEdgesBase._sticky_output_layer` (per command).
             Some(CommandId::DupEdge | CommandId::DupBorder) => &["OutputLayer"],
             // MEASURED `CurveCmd._recorded`: the degree persists after a commit.
