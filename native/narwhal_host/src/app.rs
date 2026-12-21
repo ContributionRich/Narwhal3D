@@ -9223,7 +9223,8 @@ mod exact_solids {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("moved.3dm");
         typed(&mut a, &format!("Save {}\n", file.display()));
-        assert!(last(&a).starts_with("Saved "), "{}", last(&a));
+        // RT-07: a .3dm is always an interchange copy.
+        assert!(last(&a).starts_with("Exported "), "{}", last(&a));
         let mut r = app();
         typed(&mut r, &format!("Open {}\n", file.display()));
         assert_eq!(r.scene.doc.objects.len(), 1, "{:?}", r.hud.cmd.transcript());
@@ -12653,7 +12654,9 @@ mod exchange {
             for ext in ["3dm", "narwhal"] {
                 let path = scratch(&format!("exact-tree.{ext}"));
                 typed(&mut a, &format!("SaveAs {}\n", path.display()));
-                assert!(last(&a).starts_with("Saved"), "{}", last(&a));
+                // RT-07: a .3dm is an interchange copy, a .narwhal the document's own file.
+                let said = if ext == "3dm" { "Exported" } else { "Saved" };
+                assert!(last(&a).starts_with(said), "{}", last(&a));
                 let disk = if ext == "3dm" {
                     let raw_disk = narwhal_host_document::Document::open_3dm(&path).unwrap();
                     assert!(
@@ -12889,7 +12892,8 @@ mod exchange {
         a.history.add(&mut a.scene.doc, solid).unwrap();
         let file = scratch("fillet.3dm");
         typed(&mut a, &format!("Save {}\n", file.display()));
-        assert!(last(&a).starts_with("Saved"), "{}", last(&a));
+        // RT-07: a .3dm is always an interchange copy (written exactly as a save).
+        assert!(last(&a).starts_with("Exported"), "{}", last(&a));
 
         let mut b = app();
         typed(&mut b, &format!("Open {}\n", file.display()));
@@ -13053,8 +13057,9 @@ mod host_gaps {
             assert!(held > 0, "{}: {:?}", src.display(), a.hud.cmd.transcript());
             let out = dir.join(format!("out{k}.3dm"));
             typed(&mut a, &format!("SaveAs {}\n", out.display()));
+            // RT-07: a .3dm is always an interchange copy.
             assert!(
-                last(&a).starts_with("Saved "),
+                last(&a).starts_with("Exported "),
                 "{}: {}",
                 src.display(),
                 last(&a)
@@ -13099,13 +13104,14 @@ mod host_gaps {
         a.sync();
         let base = dir.join("base.3dm");
         typed(&mut a, &format!("SaveAs {}\n", base.display()));
-        assert!(last(&a).starts_with("Saved "), "{}", last(&a));
+        // RT-07: a .3dm is always an interchange copy.
+        assert!(last(&a).starts_with("Exported "), "{}", last(&a));
         let mut a = app();
         typed(&mut a, &format!("Open {}\n", base.display()));
         typed(&mut a, &format!("Move\n{bx}\n\n0,0,0\n5,0,0\n"));
         let out = dir.join("moved.3dm");
         typed(&mut a, &format!("SaveAs {}\n", out.display()));
-        assert!(last(&a).starts_with("Saved "), "{}", last(&a));
+        assert!(last(&a).starts_with("Exported "), "{}", last(&a));
         let (before, after) = (
             hd::testing::records(&base).unwrap().tables,
             hd::testing::records(&out).unwrap().tables,
