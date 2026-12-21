@@ -38,6 +38,7 @@ mod effects_surfaces;
 mod effects_sweeps;
 mod extract;
 mod file_entry;
+mod grips;
 mod gumball_menu;
 mod input;
 mod insert;
@@ -185,6 +186,10 @@ pub struct App {
     pub part_kinds: [bool; 3],
     /// Selected control points: object id and control-point index.
     pub sel_points: Vec<([u8; 16], usize)>,
+    /// PointsOff on an automatic-grip selection: (that selection, suppressed ids).
+    auto_points_off: (Vec<u32>, Vec<[u8; 16]>),
+    /// A running direct grip drag (`grips`).
+    grip_drag: Option<grips::GripDrag>,
     /// A running SelWindow (false) / SelCrossing (true): its first corner once given.
     sel_rect_cmd: Option<(bool, Option<P3>)>,
     /// The objects the last command created (SelLast), by name.
@@ -940,6 +945,8 @@ impl App {
             isolated: Vec::new(),
             points_on: Vec::new(),
             sel_points: Vec::new(),
+            auto_points_off: Default::default(),
+            grip_drag: None,
             sel_rect_cmd: None,
             sel_parts: Vec::new(),
             part_kinds: [true; 3],
@@ -1982,6 +1989,7 @@ impl App {
 
     pub fn sync(&mut self) {
         self.sync_history_cplanes();
+        self.sync_grips();
         if let Some(notice) = self
             .history
             .authority
@@ -2101,8 +2109,9 @@ impl App {
         }
         // Control points (PointsOn): the control polygon and the points, selected ones
         // in the selection colour.
+        let shown_points = self.shown_points();
         for cam in &cams {
-            for id in &self.points_on {
+            for id in &shown_points {
                 let p = self.control_points(id);
                 // MEASURED ui.py `_polygon_draw_runs` / `_flat_polygon_spans`: the spans
                 // that lie on the curve are not drawn (all of a degree-1 curve's, those
@@ -2205,6 +2214,19 @@ impl App {
             }
             for cam in &cams {
                 for w in wires.iter().flat_map(|w| w.windows(2)) {
+                    if let (Some(a), Some(b)) = (snap::project(cam, w[0]), snap::project(cam, w[1]))
+                    {
+                        if let Some(seg) = clip(cam, a, b) {
+                            marks.preview.push(seg);
+                        }
+                    }
+                }
+            }
+        }
+        // A direct grip drag ghosts the dragged curves, in every view.
+        for line in self.grip_ghost_wires() {
+            for cam in &cams {
+                for w in line.windows(2) {
                     if let (Some(a), Some(b)) = (snap::project(cam, w[0]), snap::project(cam, w[1]))
                     {
                         if let Some(seg) = clip(cam, a, b) {
@@ -3731,6 +3753,14 @@ impl App {
     }
 
     fn undo(&mut self, redo: bool) -> Changed {
+        // No history step may race a held grip drag: the first Undo abandons it.
+        if self.grip_cancel() {
+            self.sync();
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
+        }
         // The first Undo/Redo cancels a modal command; a second press navigates history.
         if self.runner.active_name().is_some()
             || self.inserting.is_some()
@@ -4000,6 +4030,10 @@ impl App {
                     ..Default::default()
                 }
             }
+            Action::Cancel if self.grip_cancel() => Changed {
+                redraw: true,
+                ..Default::default()
+            },
             Action::Cancel => {
                 if self.runner.active_name().is_some() {
                     let step = self.runner.feed(Input::Cancel);
@@ -4135,6 +4169,9 @@ impl App {
         }
         if self.gum.is_some() {
             self.gumball_drag(x, y);
+        }
+        if self.grip_drag.is_some() {
+            self.grip_motion(x, y);
         }
         // A drag from an empty spot (or with Alt) shows the selection rectangle.
         self.hud.sel_rect = self.press.and_then(|(at, m)| {
@@ -4369,10 +4406,13 @@ impl App {
         if self.gum.is_some() {
             return self.gumball_release(x, y);
         }
+        if self.grip_drag.is_some() {
+            return self.grip_release(x, y);
+        }
         let Some((at, mods)) = self.press.take() else {
             return Changed::default();
         };
-        if !self.points_on.is_empty() {
+        if !self.shown_points().is_empty() {
             if let Some(c) = self.release_on_points(at, [x, y], mods) {
                 return c;
             }
@@ -4765,6 +4805,10 @@ impl App {
                 redraw: true,
                 ..Default::default()
             },
+            Click::Viewport if self.grip_press(x, y, shift, ctrl) => Changed {
+                redraw: true,
+                ..Default::default()
+            },
             Click::Viewport => {
                 self.press = Some((
                     [x, y],
@@ -4851,6 +4895,18 @@ impl App {
     }
 
     fn control_points(&self, id: &[u8; 16]) -> Vec<P3> {
+        let mut p = self.document_control_points(id);
+        if self.grip_drag.is_some() {
+            for (k, q) in p.iter_mut().enumerate() {
+                if let Some(d) = self.grip_offset(id, k) {
+                    *q = [q[0] + d[0], q[1] + d[1], q[2] + d[2]];
+                }
+            }
+        }
+        p
+    }
+
+    fn document_control_points(&self, id: &[u8; 16]) -> Vec<P3> {
         if let Some((p, _)) = self.trimmed_surface(id) {
             return p;
         }
@@ -5024,9 +5080,22 @@ impl App {
                 }
             }
             self.scene.selected.clear();
+        } else if !self.scene.selected.is_empty() {
+            // MEASURED commands.py PointsOff: a selection limits it to those objects,
+            // and suppresses the one selected object's automatic grips.
+            self.suppress_auto_points();
+            let ids: Vec<[u8; 16]> = self
+                .scene
+                .selected
+                .iter()
+                .filter_map(|&k| self.scene.doc.objects.get(k as usize).map(|o| o.id))
+                .collect();
+            self.points_on.retain(|id| !ids.contains(id));
+            self.sel_points.retain(|(id, _)| !ids.contains(id));
         } else {
             self.points_on.clear();
             self.sel_points.clear();
+            self.auto_points_off = Default::default();
         }
         self.sync();
         Some(Changed {
@@ -5048,14 +5117,16 @@ impl App {
     ) -> Option<Changed> {
         use narwhal_ui_core::selection_gesture as g;
         let cam = self.scene.views[self.scene.view_at(at[0], at[1])?].camera;
-        let click = g::is_click(at[0], at[1], end[0], end[1]);
+        // MEASURED ui.py `_sel_drag_end`: a press on an object is a click however the
+        // hand jitters (unless Alt forces the rectangle).
+        let click = narwhal_host_select::press_is_pick(at, end, self.press_on_object(at), mods.alt);
         let mut hits: Vec<([u8; 16], usize)> = Vec::new();
         let mut best: Option<(f64, ([u8; 16], usize))> = None;
         let (lo, hi) = (
             [at[0].min(end[0]), at[1].min(end[1])],
             [at[0].max(end[0]), at[1].max(end[1])],
         );
-        for id in &self.points_on {
+        for id in &self.shown_points() {
             for (k, p) in self.control_points(id).iter().enumerate() {
                 let Some((sx, sy)) = snap::project(&cam, *p) else {
                     continue;
@@ -5073,7 +5144,9 @@ impl App {
         if let Some((_, p)) = best {
             hits.push(p);
         }
-        if hits.is_empty() {
+        // MEASURED ui_core selection_drag_end: with grips visible a rectangle is
+        // DragControlPoints -- it picks grips only, even when it catches none.
+        if hits.is_empty() && click {
             if !(mods.shift || mods.ctrl) {
                 self.sel_points.clear();
             }
@@ -5081,7 +5154,10 @@ impl App {
         }
         let action = g::modifier_action(mods.shift, mods.ctrl);
         self.sel_points = narwhal_host_select::apply(&self.sel_points, &hits, action);
-        self.scene.selected.clear();
+        // Automatic grips belong to the selection: keep it, or they would vanish.
+        if self.auto_points_id().is_none() {
+            self.scene.selected.clear();
+        }
         self.sync();
         Some(Changed {
             redraw: true,
@@ -8163,11 +8239,22 @@ mod mouse_selection {
         a.release(q.0, q.1);
         assert_eq!(a.hud.sel_rect, None);
         assert_eq!(a.scene.selected, vec![0]);
-        // The same rectangle dragged right to left is a Crossing: both.
+        // With line 0 selected its automatic grips are visible, and a rectangle then
+        // picks grips only (MEASURED ui_core selection_drag_end DragControlPoints):
+        // both of line 0's grips, the object selection kept.
+        drag(&mut a, q, p, false);
+        assert_eq!(a.scene.selected, vec![0]);
+        assert_eq!(a.sel_points.len(), 2);
+        // The same rectangle dragged right to left from nothing selected is a
+        // Crossing: both.
+        a.scene.selected.clear();
+        a.sync();
         drag(&mut a, q, p, false);
         assert_eq!(a.scene.selected, vec![0, 1]);
-        // A window around line 1 only, with Shift, adds to an empty-then-0 selection.
+        // A window around line 1 only, with Shift, adds to an empty-then-0 selection
+        // (line 0's automatic grips suppressed by PointsOff, so rectangles pick objects).
         a.scene.selected = vec![0];
+        typed(&mut a, "PointsOff\n");
         let (r, s) = (at(&a, [1.0, 1.5, 0.0]), at(&a, [8.0, 5.0, 0.0]));
         drag(&mut a, r, s, true);
         assert_eq!(a.scene.selected, vec![0, 1]);
@@ -8205,8 +8292,15 @@ mod mouse_selection {
         a.alt = false;
         let (u, v) = at(&a, [2.0, 1.5, 0.0]);
         a.scene.selected = vec![1];
+        typed(&mut a, "PointsOff\n");
         drag(&mut a, (u, v), (u + 5.0, v + 5.0), false);
         assert!(a.scene.selected.is_empty());
+        // With line 1's automatic grips visible the same tiny rectangle picks grips
+        // only (none here) and keeps the object selection (ui_core DragControlPoints).
+        a.scene.selected = vec![1];
+        a.sync();
+        drag(&mut a, (u, v), (u + 5.0, v + 5.0), false);
+        assert_eq!(a.scene.selected, vec![1]);
     }
 }
 
