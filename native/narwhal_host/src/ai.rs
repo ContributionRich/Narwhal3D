@@ -153,6 +153,62 @@ impl AiConfig {
     }
 }
 
+/// The Python settings popup's `validated_config` (ai_assistant `set_provider` /
+/// `validate_endpoint` / `ProviderConfig`): Err((field, message)) names the field
+/// to focus -- "endpoint", "model" or "credential_env".
+pub fn validate_settings(c: &AiConfig) -> Result<(), (&'static str, String)> {
+    let bad = |f: &'static str, m: &str| Err((f, m.to_string()));
+    if c.endpoint.trim().is_empty() {
+        return bad("endpoint", "Enter api endpoint.");
+    }
+    if c.credential_env.trim().is_empty() {
+        return bad("credential_env", "Enter api key environment variable.");
+    }
+    if c.model.chars().count() > 200 || c.model.chars().any(|ch| (ch as u32) < 32) {
+        return bad("model", "invalid AI model name");
+    }
+    if !c.credential_env.chars().all(|ch| ch == '_' || ch.is_alphanumeric()) {
+        return bad("credential_env", "credential_env must be an environment-variable name");
+    }
+    let e = c.endpoint.trim();
+    let (scheme, rest) = match e.split_once("://") {
+        Some((s, r)) if s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("https") => {
+            (s.to_ascii_lowercase(), r)
+        }
+        _ => return bad("endpoint", "AI endpoint must be an http:// or https:// URL"),
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    if authority.contains('@') {
+        return bad("endpoint", "AI endpoint must not contain credentials");
+    }
+    if e.contains('?') || e.contains('#') {
+        return bad("endpoint", "AI endpoint must not contain a query or fragment");
+    }
+    let (host, port) = match authority.strip_prefix('[') {
+        Some(v6) => match v6.split_once(']') {
+            Some((h, p)) => (h.to_string(), p.strip_prefix(':')),
+            None => return bad("endpoint", "AI endpoint must be an http:// or https:// URL"),
+        },
+        None => match authority.rsplit_once(':') {
+            Some((h, p)) => (h.to_string(), Some(p)),
+            None => (authority.to_string(), None),
+        },
+    };
+    if host.is_empty() {
+        return bad("endpoint", "AI endpoint must be an http:// or https:// URL");
+    }
+    if port.is_some_and(|p| p.parse::<u16>().is_err()) {
+        return bad("endpoint", "AI endpoint has an invalid port");
+    }
+    let host = host.to_ascii_lowercase();
+    let loopback = host == "localhost"
+        || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
+    if scheme == "http" && !loopback && !c.allow_insecure_remote {
+        return bad("endpoint", "remote AI endpoints require HTTPS or explicit insecure opt-in");
+    }
+    Ok(())
+}
+
 /// One workflow exchange through the C ABI (in-process). Err: a local refusal code.
 pub fn rpc(handle: u64, request: &Value) -> Result<Value, String> {
     let raw = serde_json::to_vec(request).map_err(|e| e.to_string())?;

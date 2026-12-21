@@ -73,6 +73,16 @@ impl App {
                 c.credential_env = crate::ai::default_credential_env(provider).into();
             }
         }
+        // Validate before anything changes (Python `validated_config`): the settings
+        // stay open on the offending field, the saved settings untouched.
+        if let Err((field, m)) = crate::ai::validate_settings(&c) {
+            self.hud.chrome_state.ai.focus = Some(match field {
+                "model" => narwhal_host_chrome::AiField::Model,
+                "credential_env" => narwhal_host_chrome::AiField::CredentialEnv,
+                _ => narwhal_host_chrome::AiField::Endpoint,
+            });
+            return format!("Settings not saved: {m}");
+        }
         if c != self.ai_config {
             self.assistant = None;
         }
@@ -104,7 +114,7 @@ impl App {
                 let m = self.save_ai_settings();
                 // Python ai_settings_popup.save: a successful Save closes the
                 // settings; a failed one keeps them open with the error.
-                if !m.contains("not saved") {
+                if !m.contains("not saved") && !m.starts_with("Settings not saved") {
                     self.hud.chrome_state.ai.settings_open = false;
                     self.hud.chrome_state.ai.focus = None;
                 }
@@ -1000,5 +1010,40 @@ mod tests {
         assert!(!a.hud.chrome_state.ai.settings_open);
         click(&mut a, Target::AiSettings);
         assert!(a.hud.chrome_state.ai.settings_open, "Settings sits in the same row");
+    }
+
+    /// P-G4: Save validates first (Python `validated_config`): a bad endpoint or key
+    /// variable keeps the settings open on that field with the reason, and nothing
+    /// is saved; a loopback http endpoint is fine, a remote one needs HTTPS.
+    #[test]
+    fn save_validates_before_closing() {
+        let mut a = app();
+        a.hud.chrome_state.dock_tab = DockTab::AiAssistant;
+        let saved = a.ai_config.clone();
+        let mut try_save = |a: &mut App, endpoint: &str, env: &str| {
+            if !a.hud.chrome_state.ai.settings_open {
+                a.ai_action(&ChromeAction::AiToggleSettings).unwrap();
+            }
+            let p = &mut a.hud.chrome_state.ai;
+            p.endpoint = endpoint.into();
+            p.credential_env = env.into();
+            a.ai_action(&ChromeAction::AiSaveSettings).unwrap();
+            let p = &a.hud.chrome_state.ai;
+            (p.settings_open, p.status.clone(), p.focus)
+        };
+        use narwhal_host_chrome::AiField;
+        let (open, status, focus) = try_save(&mut a, "http://example.com/v1", "MY_KEY");
+        assert!(open && status.contains("require HTTPS"), "{status}");
+        assert_eq!(focus, Some(AiField::Endpoint));
+        assert_eq!(a.ai_config, saved, "nothing applied");
+        let (open, status, focus) = try_save(&mut a, "https://example.com/v1", "MY-KEY");
+        assert!(open && status.contains("environment-variable"), "{status}");
+        assert_eq!(focus, Some(AiField::CredentialEnv));
+        let (open, status, _) = try_save(&mut a, "ftp://x", "K");
+        assert!(open && status.contains("http:// or https://"), "{status}");
+        a.ai_action(&ChromeAction::AiCancelSettings).unwrap();
+        let (open, status, _) = try_save(&mut a, "http://127.0.0.1:1234/v1", "LOCAL_KEY");
+        assert!(!open, "{status}");
+        assert_eq!(a.ai_config.endpoint, "http://127.0.0.1:1234/v1");
     }
 }
