@@ -21,6 +21,7 @@ Run: python3.13 <this> [--mutations]   (or under blender -b ... --python <this> 
 from pathlib import Path
 import gc
 import hashlib
+import os
 import json
 import subprocess
 import uuid
@@ -241,6 +242,55 @@ class ImmutableMasterRegistrationTests(unittest.TestCase):
         self.assertNotEqual(bridge.subobject_source_fingerprint(proxy, source='master'), warm)
         self.assertEqual(min(p[0] for _, p in bridge.subobject_parts(proxy)['vertices']), 12)
         self.assertIsNone(kernel.cold_master_brep(proxy))
+
+    def test_native_warm_value_codec_and_in_place_location(self):
+        from OCP.gp import gp_Trsf, gp_Vec
+        from OCP.TopLoc import TopLoc_Location
+
+        recipe = {'kind': 'cylinder', 'radius': 2, 'height': 4}
+        data = ob.replay_brep_bytes(recipe)
+        legacy = ob.shape_from_bytes(data, 'TopoDS_Solid')
+        proxy = bridge.make_cylinder((0, 0, 0), 2, 4)
+        kernel.register_master_bytes(proxy, data, 'TopoDS_Solid')
+        with mock.patch.dict(os.environ, {'NARWHAL_NATIVE_SHAPE_VALUES': '1'}), mock.patch.object(
+            ob, 'shape_from_bytes', side_effect=AssertionError('OCP decode')
+        ):
+            shape = kernel.master_of(proxy)
+            self.assertIs(kernel.master_of(proxy), shape)
+            self.assertIsNone(kernel.cold_master_brep(proxy))
+            self.assertEqual(shape.ShapeType().name, legacy.ShapeType().name)
+            with self.assertRaisesRegex(kernel.KernelError, 'back as a TopoDS_Face'):
+                ob.native_shape_from_bytes(data, 'TopoDS_Face')
+            self.assertRegex(ob.native_kernel_binding()[0], r'^\d+\.\d+\.\d+')
+            for version in (None, 1, 2, 3, 4):
+                for triangles in (False, True):
+                    self.assertEqual(ob.shape_to_bytes(shape, triangles, format_version=version),
+                                     ob.shape_to_bytes(legacy, triangles, format_version=version))
+            other = proxy.Duplicate()
+            kernel.register_master(other, shape)
+            self.assertIs(kernel.master_of(other), shape)
+            self.assertEqual(kernel.master_store_entry(other)['sha256'],
+                             hashlib.sha256(ob.shape_to_bytes(legacy)).hexdigest())
+            trsf = gp_Trsf()
+            trsf.SetTranslation(gp_Vec(10, 0, 0))
+            placement = ob._Placement((1, 0, 0, 10, 0, 1, 0, 0, 0, 0, 1, 0))
+            fingerprint = bridge.subobject_source_fingerprint(proxy, source='master')
+            with self.assertRaisesRegex(kernel.KernelError, "native rigid placement"):
+                shape.Move(TopLoc_Location(trsf))
+            self.assertEqual(bridge.subobject_source_fingerprint(proxy, source='master'), fingerprint)
+            shape.Move(placement)
+            legacy.Move(TopLoc_Location(trsf))
+            self.assertNotEqual(bridge.subobject_source_fingerprint(proxy, source='master'), fingerprint)
+            self.assertEqual(min(p[0] for _, p in bridge.subobject_parts(proxy)['vertices']), 12)
+            self.assertEqual(ob.shape_to_bytes(shape), ob.shape_to_bytes(legacy))
+            shape.Location(placement)
+            legacy.Location(TopLoc_Location(trsf))
+            self.assertEqual(ob.shape_to_bytes(shape), ob.shape_to_bytes(legacy))
+            shape.Reverse()
+            legacy.Reverse()
+            self.assertEqual(shape.Orientation(), int(legacy.Orientation()))
+            self.assertEqual(ob.shape_to_bytes(shape), ob.shape_to_bytes(legacy))
+            self.assertIs(kernel.master_of(proxy), shape)
 
     def test_historical_bytes_one_undo_and_document_reload(self):
         proxy = drilled_box()

@@ -5,6 +5,7 @@
 // No Cap/Join exact budget here: the app measures and moves masters of any size up to its
 // 256 MiB member limit (MEASURED: an owner document's master exceeds that budget). As every
 // BinTools read here, untrusted input belongs behind the caller's process supervisor.
+#include <Standard_Version.hxx>
 #include <BRepCheck_Shell.hxx>
 #include <BRepTools_WireExplorer.hxx>
 #include <Geom2dConvert.hxx>
@@ -47,6 +48,56 @@ bool elementary(GeomAbs_SurfaceType t) {
          t == GeomAbs_Torus;
 }
 }  // namespace
+
+extern "C" const char* narwhal_occt_adapter_kernel_version() noexcept {
+  return OCC_VERSION_COMPLETE;
+}
+
+// Metadata and edits share the same exact decoder. Operation 0 encodes without
+// modifying the shape; 1 reverses, 2 composes, 3 replaces location, 4 inspects.
+extern "C" std::int32_t narwhal_occt_adapter_shape_value(
+    const std::uint8_t* data, std::size_t length, std::uint32_t operation,
+    std::uint32_t format, std::uint32_t triangles, const double* matrix,
+    double* metadata, std::uint8_t* output, std::size_t capacity,
+    std::size_t* required) noexcept {
+  try {
+    if (format > BinTools_FormatVersion_CURRENT || operation > 4 || triangles > 1)
+      return kInvalidArgument;
+    auto shape = deserialize_shape(data, length);
+    if (operation == 1) shape.Reverse();
+    if (operation == 2 || operation == 3) {
+      gp_Trsf transform;
+      transform.SetValues(matrix[0], matrix[1], matrix[2], matrix[3], matrix[4], matrix[5],
+                          matrix[6], matrix[7], matrix[8], matrix[9], matrix[10], matrix[11]);
+      for (int i = 0; i < 12; ++i)
+        if (std::abs(transform.Value(i / 4 + 1, i % 4 + 1) - matrix[i]) > 1e-12)
+          return kPolicyRefused;
+      if (transform.IsNegative() || std::abs(transform.ScaleFactor() - 1.) > 1e-12)
+        return kPolicyRefused;
+      const TopLoc_Location location(transform);
+      if (operation == 2) shape.Move(location);
+      else shape.Location(location);
+    }
+    metadata[0] = shape.ShapeType();
+    metadata[1] = shape.Orientation();
+    const auto placement = shape.Location().Transformation();
+    for (int i = 0; i < 12; ++i) metadata[i + 2] = placement.Value(i / 4 + 1, i % 4 + 1);
+    if (operation == 4) {
+      // Validate the original representation without changing its historical bytes.
+      *required = 0;
+      return kOk;
+    }
+    const auto version = format == 0 ? BinTools_FormatVersion_CURRENT
+                                     : static_cast<BinTools_FormatVersion>(format);
+    std::ostringstream stream(std::ios::out | std::ios::binary);
+    if (format == 0 && triangles == 1) BinTools::Write(shape, stream);
+    else BinTools::Write(shape, stream, triangles != 0, false, version);
+    if (!stream.good()) return kKernelFailure;
+    return copy_serialized(stream.str(), output, capacity, required);
+  } catch (const std::invalid_argument&) { return kMalformedBrep;
+  } catch (const Standard_Failure&) { return kKernelFailure;
+  } catch (...) { return kUnexpectedFailure; }
+}
 
 // Match the legacy BinTools decode followed by triangle-free document encoding.
 extern "C" std::int32_t narwhal_occt_adapter_reencode_document_master(

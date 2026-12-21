@@ -22,6 +22,7 @@ can still start without the optional backend.
 """
 from __future__ import annotations
 
+from enum import IntEnum
 import math
 import os
 import sys
@@ -2789,6 +2790,8 @@ def _native_distance_fn(native_geometry, name):
         "document_cache_flags": [ctypes.c_char_p, sz, ctypes.c_uint32, ctypes.c_uint32,
                                  ctypes.POINTER(ctypes.c_ubyte), sz],
         "binary_format": [],
+        "shape_value": [ctypes.c_char_p, sz, ctypes.c_uint32, ctypes.c_uint32,
+                        ctypes.c_uint32, dp, dp, ctypes.POINTER(ctypes.c_ubyte), sz],
         "validation_threads": [ctypes.c_uint32],
         "part_info": [ctypes.c_char_p, sz, ctypes.c_uint32, ctypes.c_uint64, dp,
                       ctypes.POINTER(ctypes.c_uint64)],
@@ -3073,6 +3076,121 @@ def brep_data_bytes(data, sew_tolerance=1e-6, analytic_tolerance=ANALYTIC_RECOGN
     return bytes(out)
 
 
+def native_kernel_binding():
+    """Version and path of the exact adapter actually selected by recipe replay."""
+    import ctypes
+    from .. import native_geometry
+
+    with native_geometry._lock:
+        binding = native_geometry._load_locked()
+        if binding is None:
+            raise KernelError("native geometry core unavailable")
+        fn = getattr(binding.library, "narwhal_geometry_core_kernel_version_v1", None)
+        if fn is None:
+            raise KernelError("native geometry core has no kernel version export")
+        fn.argtypes = []
+        fn.restype = ctypes.c_char_p
+        return fn().decode("ascii"), binding.path
+
+
+def _shape_value(data, operation=0, version=0, triangles=True, matrix=()):
+    import ctypes
+    from .. import native_geometry
+
+    if not 0 <= version <= 4:
+        raise KernelError(f"unsupported BinTools format {version}")
+    metadata = (ctypes.c_double * 14)()
+    matrix = (ctypes.c_double * 12)(*matrix)
+    with native_geometry._lock:
+        fn = _native_distance_fn(native_geometry, "shape_value")
+        args = (data, len(data), operation, version, int(bool(triangles)), matrix, metadata)
+        size = fn(*args, None, 0)
+        inspect = operation == 4
+        if (inspect and size != 0) or (not inspect and not 0 < size <= native_geometry.MAX_BUFFER_BYTES):
+            raise KernelError(f"native shape value refused ({size})")
+        if inspect:
+            return data, tuple(metadata)
+        output = (ctypes.c_ubyte * size)()
+        if fn(*args, output, size) != size:
+            raise KernelError("native shape value changed size")
+    return bytes(output), tuple(metadata)
+
+
+_ShapeEnum = IntEnum("ShapeEnum", "TopAbs_COMPOUND TopAbs_COMPSOLID TopAbs_SOLID TopAbs_SHELL "
+                     "TopAbs_FACE TopAbs_WIRE TopAbs_EDGE TopAbs_VERTEX", start=0)
+
+
+class _Placement(tuple):
+    def Transformation(self):
+        return self
+
+    def Value(self, row, column):
+        return self[(row - 1) * 4 + column - 1]
+
+
+class _NativeShape:
+    """Opt-in exact shape value. Never passed to the external OCP SDK."""
+
+    def __init__(self, value):
+        self._value = value
+        self._revision = 0
+
+    def ShapeType(self):
+        return _ShapeEnum(int(self._value[1][0]))
+
+    def IsNull(self):
+        return False
+
+    def Orientation(self):
+        return int(self._value[1][1])
+
+    def Location(self, location=None):
+        if location is None:
+            return _Placement(self._value[1][2:])
+        self._edit(3, location)
+
+    def __hash__(self):
+        return hash((id(self), self._revision))
+
+    def IsEqual(self, other):
+        # A conservative shortcut: independent values still need a geometry proof.
+        return self is other
+
+    def Move(self, location):
+        self._edit(2, location)
+
+    def Reverse(self):
+        self._edit(1)
+
+    def Reversed(self):
+        other = type(self)(self._value)
+        other.Reverse()
+        return other
+
+    def _edit(self, operation, location=None):
+        matrix = ()
+        if operation >= 2:
+            if not isinstance(location, _Placement):
+                raise KernelError("native shape requires a native rigid placement")
+            matrix = location
+        self._value = _shape_value(self._value[0], operation, matrix=matrix)
+        self._revision += 1
+
+
+_NATIVE_WRAPPERS = {name: type(name, (_NativeShape,), {}) for name in (
+    "TopoDS_Shape", "TopoDS_Compound", "TopoDS_CompSolid", "TopoDS_Solid", "TopoDS_Shell",
+    "TopoDS_Face", "TopoDS_Wire", "TopoDS_Edge", "TopoDS_Vertex")}
+
+
+def native_shape_from_bytes(data, as_type="TopoDS_Shape"):
+    value = _shape_value(bytes(data), operation=4)
+    wrapper = _NATIVE_WRAPPERS.get(as_type)
+    actual = tuple(_NATIVE_WRAPPERS)[int(value[1][0]) + 1]
+    if wrapper is None or as_type not in ("TopoDS_Shape", actual):
+        raise KernelError(f"cannot read a binary BRep back as a {as_type}")
+    return wrapper(value)
+
+
 def shape_to_bytes(shape, triangles=True, *, format_version=None):
     """`shape` in OCCT's own BINARY BRep format, for handing a master from a worker
     process to the application (`bridge.prefetch_document`). It is not a public file format.
@@ -3086,7 +3204,6 @@ def shape_to_bytes(shape, triangles=True, *, format_version=None):
     to compare
     two shapes' GEOMETRY byte for byte).
     """
-    _need()
     return _encode_brep(shape, triangles=triangles, format_version=format_version)
 
 
@@ -3128,6 +3245,11 @@ def legacy_document_format():
 
 
 def _encode_brep(shape, *, triangles, format_version):
+    if isinstance(shape, _NativeShape):
+        if format_version == 0:
+            raise KernelError("unsupported BinTools format 0")
+        return _shape_value(shape._value[0], version=0 if format_version is None else format_version,
+                            triangles=triangles)[0]
     import io
 
     BinTools, BinTools_FormatVersion = _legacy_bintools()
