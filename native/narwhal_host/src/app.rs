@@ -37,6 +37,7 @@ mod effects_move_parts;
 mod effects_surfaces;
 mod effects_sweeps;
 mod extract;
+mod file_dialogs;
 mod file_entry;
 mod gumball_menu;
 mod input;
@@ -59,6 +60,7 @@ mod load_open_tests;
 mod props;
 mod report;
 mod unsaved;
+mod units_typed;
 mod viewmenu;
 
 /// Where copied text goes. The window uses the system clipboard when it can.
@@ -204,6 +206,13 @@ pub struct App {
     /// The floating dock panel being resized: the grab point's offset from its
     /// bottom-right corner.
     float_resize: Option<(f64, f64)>,
+    /// A docked-panel width drag: the pointer's offset from the panel's left edge.
+    dock_resize: Option<f64>,
+    /// Answers the file choosers instead of the desktop's (tests). None: the desktop's.
+    pub chooser: Option<file_dialogs::Chooser>,
+    /// The recent-files store (`<data dir>/recent.json`, shared with today's app and
+    /// the welcome window). None: no recent list (tests that do not opt in).
+    pub recent_store: Option<std::path::PathBuf>,
     /// The Print dialog's last printed settings (it reopens on them).
     print_settings: Option<narwhal_host_chrome::panels::print_dialog::PrintSettings>,
     /// The Print settings the preferences file keeps (`print_settings`): restored by
@@ -594,7 +603,8 @@ pub const HOST_RUN_COMMANDS: [&str; 76] = [
 
 /// Chrome command keys the host runs itself (view commands and history), besides the
 /// native catalog's.
-pub const HOST_CHROME_KEYS: [&str; 26] = [
+pub const HOST_CHROME_KEYS: [&str; 27] = [
+    "incrementalsave",
     "viewcube",
     "units",
     "print",
@@ -812,34 +822,6 @@ fn clip(cam: &crate::camera::Camera, a: (f64, f64), b: (f64, f64)) -> Option<[(f
     })
 }
 
-/// The native file dialog (Open or Save As), `.3dm` filter. `None` when cancelled or in
-/// a build without the `dialogs` feature.
-#[cfg(feature = "dialogs")]
-fn ask_path(open: bool) -> Option<std::path::PathBuf> {
-    ask_file(open, &[("the reference application 3D Models", &["3dm"])])
-}
-
-#[cfg(not(feature = "dialogs"))]
-fn ask_path(_: bool) -> Option<std::path::PathBuf> {
-    None
-}
-
-/// The file filters of each file command's dialog.
-const IMPORT_FILTERS: [(&str, &[&str]); 4] = [
-    ("STEP (*.step, *.stp)", &["step", "stp"]),
-    ("the reference application 3D Models", &["3dm", "narwhal"]),
-    ("STL (*.stl)", &["stl"]),
-    ("OBJ (*.obj)", &["obj"]),
-];
-const INSERT_FILTERS: [(&str, &[&str]); 1] =
-    [("the reference application 3D Models", &["3dm", "narwhal"])];
-const EXPORT_FILTERS: [(&str, &[&str]); 4] = [
-    ("3DM Models (*.3dm)", &["3dm"]),
-    ("STEP (*.step, *.stp)", &["step", "stp"]),
-    ("STL binary (*.stl)", &["stl"]),
-    ("OBJ (*.obj)", &["obj"]),
-];
-
 /// Print's file: the native save dialog for the chosen printer's format, starting at
 /// `start` (Python `filedialog.ask_save_path("Print", start, (filter,))`). Ok(None):
 /// cancelled; Err: no file dialog in this build.
@@ -865,26 +847,6 @@ fn ask_print_path(
 #[cfg(not(feature = "dialogs"))]
 fn ask_print_path(_: usize, _: &std::path::Path) -> Result<Option<std::path::PathBuf>, ()> {
     Err(())
-}
-
-/// The native file dialog with `filters`. `None` when cancelled or without `dialogs`.
-#[cfg(feature = "dialogs")]
-fn ask_file(open: bool, filters: &[(&str, &[&str])]) -> Option<std::path::PathBuf> {
-    let d = filters
-        .iter()
-        .fold(rfd::FileDialog::new(), |d, (name, exts)| {
-            d.add_filter(*name, exts)
-        });
-    if open {
-        d.pick_file()
-    } else {
-        d.save_file()
-    }
-}
-
-#[cfg(not(feature = "dialogs"))]
-fn ask_file(_: bool, _: &[(&str, &[&str])]) -> Option<std::path::PathBuf> {
-    None
 }
 
 fn unit(v: P3) -> Option<P3> {
@@ -1058,6 +1020,9 @@ impl App {
             divider: None,
             float_drag: None,
             float_resize: None,
+            dock_resize: None,
+            chooser: None,
+            recent_store: None,
             print_settings: None,
             print_saved: None,
             print_target: None,
@@ -1184,6 +1149,15 @@ impl App {
                     if let Some([fx, fy, fw, fh]) = self.hud.chrome_state.dock_float {
                         self.float_resize = Some((x - (fx + fw), y - (fy + fh)));
                     }
+                    Changed::default()
+                }
+                ChromeAction::DockResizeGrab { x } => {
+                    let r = narwhal_host_chrome::Chrome::regions_state(
+                        self.width,
+                        self.height,
+                        &self.hud.chrome_state,
+                    );
+                    self.dock_resize = Some(x - r.right[0]);
                     Changed::default()
                 }
                 ChromeAction::FloatGrab { x, y } => {
@@ -1338,33 +1312,28 @@ impl App {
             .to_ascii_lowercase();
         let path = rest.trim().trim_matches('"');
         let mut path = (!path.is_empty()).then(|| std::path::PathBuf::from(path));
-        let untitled = self
-            .history
-            .authority
-            .as_ref()
-            .is_none_or(|a| a.doc.path().is_none());
-        let asks = match word.as_str() {
-            // Open asks after the unsaved-changes question (unsaved::Replace::Open).
-            "saveas" => true,
-            "save" => untitled,
-            _ => false,
+        let untitled = self.doc_file().is_none();
+        // file_commands: SaveAs always asks; Save asks only for an Untitled document;
+        // Open asks after the unsaved-changes question (unsaved::Replace::Open).
+        let request = match word.as_str() {
+            "saveas" => Some(self.save_request("Save As")),
+            "save" if untitled => Some(self.save_request("Save")),
+            "open" => None,
+            // OURS (native extra): an image on the clipboard is offered before the chooser.
+            "picture" if path.is_none() && self.clipboard.get_image().is_some() => None,
+            w => self.command_request(w),
         };
-        if path.is_none() && self.dialogs && asks {
-            path = ask_path(word == "open");
-            if path.is_none() {
-                return Some(Ok(format!("{word}: cancelled")));
-            }
-        }
-        let filters: &[(&str, &[&str])] = match word.as_str() {
-            "import" => &IMPORT_FILTERS,
-            "insert" => &INSERT_FILTERS,
-            "export" => &EXPORT_FILTERS,
-            _ => &[],
-        };
-        if path.is_none() && self.dialogs && !filters.is_empty() {
-            path = ask_file(word != "export", filters);
-            if path.is_none() {
-                return Some(Ok(format!("{word}: cancelled")));
+        if path.is_none() && self.dialogs {
+            if let Some(req) = request {
+                path = self.choose(req);
+                if path.is_none() {
+                    // file_commands: "<Command> cancelled".
+                    let name = match word.as_str() {
+                        "saveas" => "SaveAs".to_string(),
+                        w => format!("{}{}", w[..1].to_ascii_uppercase(), &w[1..]),
+                    };
+                    return Some(Ok(format!("{name} cancelled")));
+                }
             }
         }
         Some(match word.as_str() {
@@ -1372,6 +1341,7 @@ impl App {
             "new" => self.guard(unsaved::Replace::New),
             "close" | "exit" => self.guard(unsaved::Replace::Exit),
             "save" | "saveas" => self.save_file(path, word == "saveas"),
+            "incrementalsave" => self.incremental_save(),
             "insert" => match path {
                 Some(p) => self.begin_insert(p),
                 None => Err("Insert: type \"Insert <path>\"".into()),
@@ -1381,7 +1351,7 @@ impl App {
                 None => self.picture_source(),
             },
             "viewcapturetofile" => self.request_capture(path),
-            "units" => self.units_command(),
+            "units" => self.units_command(rest, line.trim_start().starts_with('-')),
             "print" => match path {
                 Some(p) => Ok(self.print_typed(&p)),
                 None => self.print_command(),
@@ -1483,22 +1453,47 @@ impl App {
         path: Option<std::path::PathBuf>,
         save_as: bool,
     ) -> Result<String, String> {
-        let current = self
-            .history
-            .authority
-            .as_ref()
-            .and_then(|a| a.doc.path().map(|p| p.to_path_buf()));
         let path = match (path, save_as) {
             (Some(p), _) => p,
-            (None, false) => current.ok_or(
-                "Save: type \"Save <path>\" (the file dialog is not implemented in the native host yet)",
-            )?,
+            (None, false) => self
+                .doc_file()
+                .ok_or("Save: type \"Save <path>\" (no file dialog is available here)")?,
             (None, true) => {
-                return Err("SaveAs: type \"SaveAs <path>\" (the file dialog is not \
-                            implemented in the native host yet)"
-                    .into())
+                return Err(
+                    "SaveAs: type \"SaveAs <path>\" (no file dialog is available here)".into(),
+                )
             }
         };
+        // MEASURED file_commands._normalise: no extension saves the project; any other
+        // extension than .narwhal / .3dm is refused (Export writes those).
+        let path = match path
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        {
+            None => {
+                let mut p = path.into_os_string();
+                p.push(".narwhal");
+                std::path::PathBuf::from(p)
+            }
+            Some(e) if e == "narwhal" || e == "3dm" => path,
+            Some(e) => {
+                let name = path
+                    .file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into());
+                return Err(format!(
+                    "Save: '{name}': saving as .{e} is not implemented yet -- use .narwhal, \
+                     or Export to .3dm .step .ai .pdf .svg"
+                ));
+            }
+        };
+        if let Some(folder) = path.parent().filter(|f| !f.as_os_str().is_empty()) {
+            if !folder.is_dir() {
+                return Err(format!(
+                    "Save: the folder '{}' does not exist -- nothing was saved",
+                    folder.display()
+                ));
+            }
+        }
         self.ensure_authority().map_err(|e| format!("Save: {e}"))?;
         let shot = self.thumbnail.as_mut().map(|f| f(&self.scene, self.mode));
         let a = self.history.authority.as_mut().expect("set above");
@@ -1522,13 +1517,20 @@ impl App {
             note = format!(" ({e})");
         }
         if copy {
-            // MEASURED file_commands.write_document: the .3dm route's message.
+            // MEASURED file_commands.write_document: the .3dm route's message (a copy:
+            // not added to the recent files, the document keeps its own file).
             return Ok(format!(
                 "Exported {} object(s) to {} -- the model's own file is unchanged{note}",
                 self.scene.doc.objects.len(),
                 path.display()
             ));
         }
+        self.history
+            .authority
+            .as_mut()
+            .expect("set above")
+            .suggested = None;
+        self.recent_add(&path);
         Ok(format!("Saved {}{note}", path.display()))
     }
 
@@ -2046,12 +2048,37 @@ impl App {
     /// at the viewports' top right, the docked panel's size, 80% of its height).
     pub(crate) fn undock_panel(&mut self) {
         let s = self.hud.chrome_state.scale;
-        let r = narwhal_host_chrome::Chrome::regions_dock(self.width, self.height, s, true);
+        let r = narwhal_host_chrome::Chrome::regions_panel(
+            self.width,
+            self.height,
+            s,
+            self.hud.chrome_state.dock_width,
+        );
         let w = r.right[2] - r.right[0] - narwhal_host_chrome::metrics::RIGHT_RAIL_W * s;
         let h = ((r.right[3] - r.right[1]) * 0.8).max(120.0 * s);
         let top = self.height as f64 - r.viewport[3] + 24.0 * s;
         let x = (r.viewport[2] - w - 24.0 * s).max(r.viewport[0]);
         self.set_dock_float(Some([x, top, w, h]));
+    }
+
+    /// Moves the docked panel's left edge to window x `edge`: the panel takes or gives
+    /// back the viewports' width, neither narrower than `Chrome::DOCK_MIN_W`. Kept for
+    /// the session, as today's app's dock area width is.
+    pub(crate) fn drag_dock_edge(&mut self, edge: f64) {
+        use narwhal_host_chrome::{metrics::RIGHT_RAIL_W, Chrome};
+        let st = &self.hud.chrome_state;
+        let s = st.scale;
+        let r = Chrome::regions_state(self.width, self.height, st);
+        let rail_x = r.right[2] - RIGHT_RAIL_W * s;
+        let min = Chrome::DOCK_MIN_W * s;
+        let max = (rail_x - r.viewport[0] - min).max(min);
+        let w = (rail_x - edge).clamp(min, max) / s;
+        if (w - st.dock_width).abs() > 1e-9 {
+            self.hud.chrome_state.dock_width = w;
+            if self.width > 0 {
+                self.resize(self.width, self.height);
+            }
+        }
     }
 
     /// Docks (None) or floats the panel; the viewports take or give back its width.
@@ -4208,6 +4235,15 @@ impl App {
             self.cursor = Some((x, y));
             return c;
         }
+        if let Some(dx) = self.dock_resize {
+            self.cursor = Some((x, y));
+            self.drag_dock_edge(x - dx);
+            return Changed {
+                redraw: true,
+                geometry: true,
+                upload: true,
+            };
+        }
         if let Some((dx, dy)) = self.float_resize {
             self.cursor = Some((x, y));
             let s = self.hud.chrome_state.scale;
@@ -4439,6 +4475,12 @@ impl App {
         if let Some(c) = self.dialog_input(narwhal_host_chrome::DialogInput::Up { x, y }) {
             return c;
         }
+        if self.dock_resize.take().is_some() {
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
+        }
         if self.float_resize.take().is_some() {
             // The new size is kept in the preferences file (right_dock_float).
             self.save_prefs_quietly();
@@ -4607,6 +4649,15 @@ impl App {
                     ..Default::default()
                 });
             }
+        }
+        // The docked panel's edge is above the viewports' dividers it borders.
+        if self.over_dock_edge(x, y) {
+            let left = narwhal_host_chrome::PointerButton::Left;
+            let input = ChromeInput::PointerDown { x, y, button: left };
+            return self.chrome_input(input).unwrap_or(Changed {
+                redraw: true,
+                ..Default::default()
+            });
         }
         if let Some(d) = self.divider_at(x, y) {
             self.divider = Some(d);
@@ -6683,8 +6734,17 @@ mod tests {
             .unwrap();
         a.perform(Effect::Move(vec![brep.id_string()], [10.0, 0.0, 0.0]))
             .unwrap();
+        // Today's app: Save to a .3dm writes the interchange copy (the document stays
+        // Untitled and unsaved); the copy holds every object.
         typed(&mut a, &format!("Save {}\n", out.display()));
-        assert!(a.hud.cmd.transcript().last().unwrap().starts_with("Saved"));
+        assert!(a
+            .hud
+            .cmd
+            .transcript()
+            .last()
+            .unwrap()
+            .starts_with("Exported 7 object(s)"));
+        assert!(a.is_dirty() && a.doc_file().is_none());
         let saved = hd::Document::open_3dm(&out).unwrap();
         assert_eq!(saved.object_ids().len(), 7);
         let new: Vec<[u8; 16]> = a
@@ -6728,8 +6788,15 @@ mod tests {
             let d: f64 = (0..3).map(|c| n[c] * out[c]).sum();
             assert!(d > 0.0, "face points inward: {n:?} at {o:?}");
         }
-        // The reopened file displays from host_document's decoder.
+        // The reopened file displays from host_document's decoder (the copy left the
+        // document unsaved: Open asks first, No discards).
         typed(&mut a, &format!("Open {}\n", out.display()));
+        assert!(
+            last(&a).starts_with("Save changes to Untitled?"),
+            "{}",
+            last(&a)
+        );
+        typed(&mut a, "No\n");
         assert_eq!(a.scene.doc.objects.len(), 7);
         assert!(a.scene.doc.objects.iter().any(|o| matches!(&o.geometry,
             Geometry::Brep { faces, .. } if faces.len() == 6 && faces.iter().all(|f| f.outer_loop.len() == 4))));
@@ -7450,7 +7517,9 @@ mod command_breadth {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("t.3dm");
         typed(&mut a, &format!("Save {}\n", path.display()));
-        assert!(last(&a).starts_with("Saved "), "{}", last(&a));
+        // Today's app: a .3dm Save is the interchange copy, preview included
+        // (file_commands.write_document -> file_preview.after_save).
+        assert!(last(&a).starts_with("Exported "), "{}", last(&a));
         assert!(!last(&a).contains("preview"), "{}", last(&a));
         let img = narwhal_document_core::preview::read_preview(&path)
             .unwrap()

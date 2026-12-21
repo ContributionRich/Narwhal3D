@@ -158,6 +158,9 @@ pub struct ChromeState {
     /// The dock panel is undocked: a floating panel at this rectangle, WINDOW
     /// coordinates `[x, y_top, width, height]` (None: docked). OURS.
     pub dock_float: Option<[f64; 4]>,
+    /// The docked panel's width at scale 1 (its left edge drags it, as the dock area's
+    /// edge does in today's app). Default `metrics::RIGHT_PANEL_W`.
+    pub dock_width: f64,
     pub layers: Vec<LayerRow>,
     pub current_layer: Option<u64>,
     pub selection: Vec<SelectedObject>,
@@ -187,6 +190,7 @@ impl Default for ChromeState {
             dock_tab: DockTab::Layers,
             dock_open: true,
             dock_float: None,
+            dock_width: m::RIGHT_PANEL_W,
             layers: Vec::new(),
             current_layer: None,
             selection: Vec::new(),
@@ -234,6 +238,8 @@ pub enum Target {
     FloatRedock,
     /// The floating panel's resize grip (bottom-right corner; drag to resize).
     FloatResize,
+    /// The docked panel's left edge (drag to change the panel's width).
+    DockEdge,
     /// A Layers cell: layer id and ui_core column (`layers_panel::COL_*`).
     LayerCell {
         id: u64,
@@ -330,6 +336,11 @@ pub enum Action {
     FloatResizeGrab {
         x: f64,
         y: f64,
+    },
+    /// The docked panel's left edge was pressed at window x: the host changes the
+    /// panel's width with the pointer until release.
+    DockResizeGrab {
+        x: f64,
     },
     SetCurrentLayer(u64),
     ToggleLayerVisible(u64),
@@ -507,6 +518,53 @@ impl Chrome {
     pub fn menus(&self) -> &[(String, Vec<MenuRow>)] {
         &self.menus
     }
+
+    /// File > Recent File (ui.NARWHAL_MT_recent_files): one row per `(label, command)`,
+    /// newest first, each running its command (`Open "<path>"`). With none the submenu
+    /// shows the disabled row "(no recent files)".
+    pub fn set_recent_files(&mut self, files: &[(String, String)]) {
+        fn walk(rows: &mut [MenuRow], files: &[(String, String)]) {
+            for row in rows {
+                let recent = match row {
+                    MenuRow::Item { label, command, .. } => {
+                        command.as_deref() == Some("__recent_files__") || label == "Recent File"
+                    }
+                    MenuRow::Submenu { label, rows, .. } => {
+                        if label != "Recent File" {
+                            walk(rows, files);
+                        }
+                        label == "Recent File"
+                    }
+                    MenuRow::Separator => false,
+                };
+                if recent {
+                    let mut items: Vec<MenuRow> = files
+                        .iter()
+                        .map(|(label, command)| MenuRow::Item {
+                            label: label.clone(),
+                            command: Some(command.clone()),
+                            enabled: true,
+                        })
+                        .collect();
+                    if items.is_empty() {
+                        items.push(MenuRow::Item {
+                            label: "(no recent files)".into(),
+                            command: None,
+                            enabled: false,
+                        });
+                    }
+                    *row = MenuRow::Submenu {
+                        label: "Recent File".into(),
+                        rows: items,
+                        enabled: true,
+                    };
+                }
+            }
+        }
+        for (_, rows) in &mut self.menus {
+            walk(rows, files);
+        }
+    }
     pub fn toolbar_tabs(&self) -> &[(String, Vec<Button>)] {
         &self.tabs
     }
@@ -574,6 +632,22 @@ impl Chrome {
     /// [`Self::regions`] with the dock panel open or closed (closed: the right band is
     /// only the tab rail).
     pub fn regions_dock(width: u32, height: u32, scale: f64, dock_open: bool) -> Regions {
+        let panel_w = if dock_open { m::RIGHT_PANEL_W } else { 0.0 };
+        Self::regions_panel(width, height, scale, panel_w)
+    }
+
+    /// The regions for `state`: the docked panel at its own width ([`ChromeState::dock_width`]).
+    pub fn regions_state(width: u32, height: u32, state: &ChromeState) -> Regions {
+        let panel_w = if state.docked_open() {
+            state.dock_width
+        } else {
+            0.0
+        };
+        Self::regions_panel(width, height, state.scale, panel_w)
+    }
+
+    /// The regions with a docked panel `panel_w` wide (scale 1; 0 = closed).
+    pub fn regions_panel(width: u32, height: u32, scale: f64, panel_w: f64) -> Regions {
         let (w, h, s) = (width as f64, height as f64, scale);
         let menubar = [0.0, (h - m::MENUBAR_H * s).max(0.0), w, h];
         let category = [
@@ -587,7 +661,6 @@ impl Chrome {
         let status_top = (m::STATUS_H * s).min(console[1]);
         let status = [0.0, 0.0, w, status_top];
         let left_x1 = (m::LEFT_PANEL_W * s).min(w);
-        let panel_w = if dock_open { m::RIGHT_PANEL_W } else { 0.0 };
         let right_x0 = (w - (m::RIGHT_RAIL_W + panel_w) * s).max(left_x1);
         Regions {
             menubar,
@@ -612,7 +685,7 @@ impl Chrome {
     ) -> Result<&Frame, DrawListError> {
         let s = state.scale;
         let t = state.theme;
-        let regions = Self::regions_dock(width, height, s, state.docked_open());
+        let regions = Self::regions_state(width, height, state);
         let mut hits: Vec<(Rect, Target)> = Vec::new();
 
         self.draw_menubar(l, &regions, state, measure, &mut hits)?;
@@ -620,6 +693,12 @@ impl Chrome {
         self.draw_left(l, &regions, state, measure, &mut hits)?;
         self.draw_right(l, &regions, state, measure, &mut hits)?;
         self.draw_float(l, width, height, state, measure, &mut hits)?;
+        if state.docked_open() {
+            // OURS: the grab zone, DOCK_EDGE_GRAB px either side of the panel's edge.
+            let (x, r) = (regions.right[0], regions.right);
+            let g = Self::DOCK_EDGE_GRAB * s;
+            hits.push(([x - g, r[1], x + g, r[3]], Target::DockEdge));
+        }
         if self.open.is_some() {
             self.draw_dropdowns(l, width, &regions, t, s, measure, &mut hits)?;
         }
@@ -1077,6 +1156,13 @@ impl Chrome {
 
     /// Where the floating panel draws for a `width` x `height` window: its stored
     /// rectangle, moved so its title bar stays inside the window. List coordinates.
+    /// OURS: how near the docked panel's edge (px either side, scale 1) a press grabs it.
+    pub const DOCK_EDGE_GRAB: f64 = 3.0;
+    /// The docked panel's narrowest and the viewports' narrowest width while dragging
+    /// (scale 1). DERIVED: Blender's AREAMINX (32), the smallest area today's app's dock
+    /// and viewport areas can be dragged to.
+    pub const DOCK_MIN_W: f64 = 32.0;
+
     pub fn float_rect(width: u32, height: u32, state: &ChromeState) -> Option<Rect> {
         if !state.dock_open {
             return None;
@@ -1661,6 +1747,9 @@ impl Chrome {
                 }
                 if target == Target::FloatResize && button == PointerButton::Left {
                     return vec![Action::FloatResizeGrab { x, y }];
+                }
+                if target == Target::DockEdge && button == PointerButton::Left {
+                    return vec![Action::DockResizeGrab { x }];
                 }
                 self.click(target, button)
             }

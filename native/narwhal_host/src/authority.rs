@@ -17,7 +17,7 @@
 
 use crate::document::{Face, Geometry, NurbsCurve, NurbsSurface, Object};
 use narwhal_host_document as hd;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Attributes for one NEW object of the next edit (Python `add_geometry`'s name and
 /// layer index, and a group it joins).
@@ -31,6 +31,9 @@ pub struct NewAttrs {
 
 pub struct Authority {
     pub doc: hd::Document,
+    /// An Untitled document opened from an interchange file: the project name its first
+    /// Save proposes (file_commands.OpenCmd: `app.suggested_name = root + EXT`).
+    pub suggested: Option<PathBuf>,
     /// A row-major affine transform applied by the next record to the objects it
     /// MODIFIES (Move, Rotate, Scale, Mirror): breps and meshes from a file are
     /// transformed exactly in the authority, not re-encoded.
@@ -133,6 +136,7 @@ impl Authority {
             pending_edits: Vec::new(),
             pending_attrs: Default::default(),
             pending_groups: Vec::new(),
+            suggested: None,
         })
     }
 
@@ -170,7 +174,13 @@ impl Authority {
         }
         .map_err(err)?;
         let mut doc = doc;
-        doc.rehome_loaded(path);
+        // MEASURED file_commands.OpenCmd._open: an interchange (.3dm) file opens as a NEW
+        // Untitled model; only a .narwhal project is adopted as the document's own file.
+        if is_narwhal(path) {
+            doc.rehome_loaded(path);
+        } else {
+            doc.rehome_untitled();
+        }
         let shown = display_cache(&doc)?;
         Ok((
             Self {
@@ -183,6 +193,7 @@ impl Authority {
                 pending_edits: Vec::new(),
                 pending_attrs: Default::default(),
                 pending_groups: Vec::new(),
+                suggested: (!is_narwhal(path)).then(|| path.with_extension("narwhal")),
             },
             shown,
             lost,
@@ -201,6 +212,7 @@ impl Authority {
             pending_edits: Vec::new(),
             pending_attrs: Default::default(),
             pending_groups: Vec::new(),
+            suggested: None,
         }
     }
 
@@ -648,16 +660,12 @@ impl Authority {
     /// route). An Untitled or opened-`.3dm` document still saves as that `.3dm`
     /// (native policy kept: an open owner decision). Returns whether it was a copy.
     pub fn save_or_copy(&mut self, path: &Path) -> Result<bool, String> {
-        let project = self.doc.path().is_some_and(is_narwhal);
         if is_narwhal(path) {
             self.doc.save_narwhal(path).map_err(err)?;
             Ok(false)
-        } else if project {
+        } else {
             self.doc.save_3dm_copy(path).map_err(err)?;
             Ok(true)
-        } else {
-            self.doc.save_3dm(path).map_err(err)?;
-            Ok(false)
         }
     }
 

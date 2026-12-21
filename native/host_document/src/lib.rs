@@ -1076,6 +1076,11 @@ impl Document {
     pub fn rehome_loaded(&mut self, path: &Path) {
         self.path = Some(path.to_path_buf());
     }
+    /// A document hydrated from an interchange file opens Untitled (today's app: Open of a
+    /// `.3dm` is a new model; the first Save asks for a project name). Not an edit.
+    pub fn rehome_untitled(&mut self) {
+        self.path = None;
+    }
     /// Changed since open/save?
     pub(crate) fn set_recovered(&mut self, original: Option<PathBuf>) {
         self.path = original;

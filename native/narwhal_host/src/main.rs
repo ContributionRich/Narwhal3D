@@ -965,8 +965,15 @@ mod window {
         let opened = loaded.2.clone();
         let mut app = super::make_app(loaded, args.mode, args.size.1);
         app.dialogs = cfg!(feature = "dialogs");
+        app.recent_store = Some(super::recent_store());
         if !args.bare {
             app.enable_chrome()?;
+        }
+        app.refresh_recent_menu();
+        if let (None, Some(f)) = (&opened, &args.file) {
+            if narwhal_host::file_entry::classify(f) == Ok(narwhal_host::file_entry::Kind::Open) {
+                app.recent_add(f);
+            }
         }
         // RT-06: the failure stays visible on the command line; a frame-limited
         // (scripted) run also exits non-zero.
@@ -1067,6 +1074,21 @@ fn main() {
     }
 }
 
+/// `<data dir>/recent.json`, the recent-files store today's app and the welcome window
+/// share (file_commands._data_dir: `$NARWHAL3D_DATA_DIR`, else ~/.local/share/narwhal3d).
+fn recent_store() -> PathBuf {
+    let dir = std::env::var_os("NARWHAL3D_DATA_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            let home = std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("."));
+            home.join(".local").join("share").join("narwhal3d")
+        });
+    dir.join("recent.json")
+}
+
 /// Private per-user application data on both platforms. Override is useful for
 /// isolated sessions/tests, not a shared public temporary folder.
 fn instance_directory() -> Result<PathBuf, String> {
@@ -1093,9 +1115,11 @@ mod file_entry_tests {
         document::write_fixture(&path).unwrap();
         let app = make_app_inner(load(&args(&path)).unwrap(), Mode::Shaded, 400);
         assert!(!app.scene.doc.objects.is_empty());
+        // MEASURED file_commands.OpenCmd._open: a .3dm opens as a new Untitled model.
+        assert_eq!(app.history.authority.as_ref().unwrap().doc.path(), None);
         assert_eq!(
-            app.history.authority.as_ref().unwrap().doc.path(),
-            Some(path.as_path())
+            app.history.authority.as_ref().unwrap().suggested,
+            Some(path.with_extension("narwhal"))
         );
         let missing = directory.join("not here.3dm");
         let app = make_app_inner(load(&args(&missing)).unwrap(), Mode::Shaded, 400);

@@ -448,7 +448,9 @@ mod tests {
             "{}",
             a.hud.chrome_state.library.status
         );
-        let file = dir.join("bracket.3dm");
+        // Saved as a project: today's app keeps a .3dm Save as an interchange copy, so
+        // the document itself has a file only after a .narwhal Save.
+        let file = dir.join("bracket.narwhal");
         typed(&mut a, &format!("Save {}\n", file.display()));
         // Changed since the save: the library would store older content -- refused.
         typed(&mut a, "Line\n0,5,0\n10,5,0\n");

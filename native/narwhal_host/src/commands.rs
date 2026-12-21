@@ -162,7 +162,6 @@ pub const NATIVE_HOST_REFUSED: &[&str] = &[
     "selshortcrv",
     "selsmall",
     "cageedit",
-    "incrementalsave",
     "setlayertoobject",
     "onelayeroff",
     "matchlayer",

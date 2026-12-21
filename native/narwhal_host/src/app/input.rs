@@ -339,6 +339,58 @@ mod tests {
         (a, at)
     }
 
+    /// The docked panel's left edge drags its width, as the dock area's edge does in
+    /// today's app: the viewports give or take exactly that width, the resize shape shows
+    /// over the edge, and neither side goes below Chrome::DOCK_MIN_W.
+    #[test]
+    fn the_docked_panel_width_drags_by_its_left_edge() {
+        use super::PointerShape;
+        use narwhal_host_chrome::{metrics::RIGHT_PANEL_W, Chrome, Target};
+        let (mut a, at) = chrome_app();
+        let vw = a.scene.area[2];
+        let (x, y) = at(&mut a, Target::DockEdge);
+        assert_eq!(a.pointer_shape(x, y), PointerShape::ResizeColumns);
+        a.press_with(x, y, false, false);
+        a.cursor(x - 50.0, y);
+        assert_eq!(
+            a.pointer_shape(x - 50.0, y + 200.0),
+            PointerShape::ResizeColumns
+        );
+        a.release(x - 50.0, y);
+        assert!(
+            (a.hud.chrome_state.dock_width - (RIGHT_PANEL_W + 50.0)).abs() < 1e-9,
+            "{}",
+            a.hud.chrome_state.dock_width
+        );
+        assert!(
+            (a.scene.area[2] - (vw - 50.0)).abs() < 1e-6,
+            "viewports gave the width"
+        );
+        // Narrower than the smallest panel: held at it.
+        let (x, y) = at(&mut a, Target::DockEdge);
+        a.press_with(x, y, false, false);
+        a.cursor(x + 5000.0, y);
+        a.release(x + 5000.0, y);
+        assert_eq!(a.hud.chrome_state.dock_width, Chrome::DOCK_MIN_W);
+        // Wider than leaves the viewports their smallest width: held there.
+        let (x, y) = at(&mut a, Target::DockEdge);
+        a.press_with(x, y, false, false);
+        a.cursor(-5000.0, y);
+        a.release(-5000.0, y);
+        assert!(
+            (a.scene.area[2] - Chrome::DOCK_MIN_W).abs() < 1.0,
+            "{}",
+            a.scene.area[2]
+        );
+        // A press beside the edge is not a drag.
+        let (x, y) = at(&mut a, Target::DockEdge);
+        let w = a.hud.chrome_state.dock_width;
+        a.press_with(x - 40.0, y, false, false);
+        a.cursor(x - 80.0, y);
+        a.release(x - 80.0, y);
+        assert_eq!(a.hud.chrome_state.dock_width, w);
+    }
+
     /// #1135: a middle (or right) press over the dock goes to the chrome, never to the
     /// viewport's navigation or the middle-button popup.
     #[test]
@@ -651,6 +703,9 @@ impl App {
             }
             None => None,
         };
+        if self.dock_resize.is_some() || self.over_dock_edge(x, y) {
+            return PointerShape::ResizeColumns;
+        }
         match lines {
             Some([Some(_), Some(_)]) => PointerShape::ResizeAll,
             Some([Some(_), None]) => PointerShape::ResizeColumns,
@@ -658,6 +713,13 @@ impl App {
             _ if self.pick_cursor(x, y) => PointerShape::Crosshair,
             _ => PointerShape::Default,
         }
+    }
+
+    /// Over the docked panel's draggable left edge (window pixels, y down).
+    pub(super) fn over_dock_edge(&self, x: f64, y: f64) -> bool {
+        self.hud.chrome.as_ref().is_some_and(|c| {
+            c.frame().hit(x, self.height as f64 - y) == Some(&narwhal_host_chrome::Target::DockEdge)
+        })
     }
 
     pub(super) fn over_float_panel(&self, x: f64, y: f64) -> bool {

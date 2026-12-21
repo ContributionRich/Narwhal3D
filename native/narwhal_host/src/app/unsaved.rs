@@ -129,12 +129,13 @@ impl App {
             Replace::New => self.new_document(),
             Replace::Open(mut path) => {
                 if path.is_none() && self.dialogs {
-                    path = super::ask_path(true);
+                    let req = self.command_request("open").expect("Open asks");
+                    path = self.choose(req);
                     if path.is_none() {
-                        return Ok("Open: cancelled".into());
+                        return Ok("Open cancelled".into());
                     }
                 }
-                self.open_file(path)
+                self.open_any(path)
             }
         }
     }
@@ -185,7 +186,7 @@ impl App {
                     .is_none_or(|a| a.doc.path().is_none());
                 let mut path = typed;
                 if path.is_none() && untitled && self.dialogs {
-                    path = super::ask_path(false);
+                    path = self.choose(self.save_request("Save"));
                     if path.is_none() {
                         self.hud.cmd.message(format!("{title} cancelled"));
                         self.sync();
@@ -207,7 +208,9 @@ impl App {
                         self.sync();
                         quiet()
                     }
-                    Ok(saved) if self.is_dirty() => {
+                    // file_commands._settle_unsaved: a `.3dm` answer writes the
+                    // interchange copy and then goes on, exactly as today's app.
+                    Ok(saved) if self.is_dirty() && !saved.starts_with("Exported ") => {
                         // Something the save did not capture: never discard it silently.
                         self.hud.cmd.message(saved);
                         self.doc_prompt = Some(DocPrompt::Unsaved {
@@ -299,22 +302,37 @@ mod tests {
         assert!(last(&a).ends_with("Exit cancelled"), "{}", last(&a));
         assert!(!a.exit_approved() && a.is_dirty() && !bad.exists());
         // Saved: then it exits.
-        let good = d.join("kept.3dm");
+        let good = d.join("kept.narwhal");
         typed(&mut a, "Exit\n");
         typed(&mut a, &format!("{}\n", good.display()));
         assert!(a.exit_approved() && !a.is_dirty());
-        let saved = narwhal_host_document::Document::open_3dm(&good).unwrap();
+        let saved = narwhal_host_document::Document::open_narwhal(&good).unwrap();
         assert_eq!(saved.object_ids().len(), 1);
-        // An opened file: Yes saves in place without asking for a path.
+        // A .3dm answer (file_commands._settle_unsaved -> write_document): today's app
+        // writes the interchange copy and goes on.
+        let copy = d.join("copy.3dm");
+        let mut b = dirty_app();
+        typed(&mut b, "Exit\n");
+        typed(&mut b, &format!("{}\n", copy.display()));
+        assert!(last(&b).starts_with("Exported 1 object(s)"), "{}", last(&b));
+        assert!(b.exit_approved());
+        assert_eq!(
+            narwhal_host_document::Document::open_3dm(&copy)
+                .unwrap()
+                .object_ids()
+                .len(),
+            1
+        );
+        // An opened project: Yes saves in place without asking for a path.
         let mut a = app();
         typed(&mut a, &format!("Open {}\n", good.display()));
         typed(&mut a, "Line\n0,0,0\n1,0,0\n");
         typed(&mut a, "New\n");
-        assert_eq!(last(&a), "Save changes to kept.3dm? (Yes/No/Cancel)");
+        assert_eq!(last(&a), "Save changes to kept.narwhal? (Yes/No/Cancel)");
         typed(&mut a, "y\n");
         assert_eq!(last(&a), "New document");
         assert!(a.scene.doc.objects.is_empty() && !a.is_dirty());
-        let saved = narwhal_host_document::Document::open_3dm(&good).unwrap();
+        let saved = narwhal_host_document::Document::open_narwhal(&good).unwrap();
         assert_eq!(saved.object_ids().len(), 2);
         std::fs::remove_dir_all(&d).ok();
     }

@@ -48,8 +48,9 @@ impl App {
         self.dialog_purpose = Some(purpose);
     }
 
-    /// Units: opens the dialog on the document's units and tolerance.
-    pub(super) fn units_command(&mut self) -> Result<String, String> {
+    /// Units: opens the dialog on the document's units and tolerance. Typed arguments,
+    /// `-Units`, or no window take today's command-line route (`units_typed`).
+    pub(super) fn units_command(&mut self, rest: &str, dashed: bool) -> Result<String, String> {
         self.ensure_authority()?;
         let (units, tolerance) = self
             .history
@@ -57,10 +58,8 @@ impl App {
             .as_ref()
             .map(|a| a.doc.units())
             .ok_or("Units: no document")?;
-        if self.hud.chrome.is_none() {
-            return Err("Units: the Units dialog needs the application window; \
-                        typed units are not implemented yet"
-                .into());
+        if dashed || !rest.trim().is_empty() || self.hud.chrome.is_none() {
+            return Ok(self.units_typed(rest));
         }
         self.open_dialog(Dialog::units(units, tolerance), Purpose::Units);
         Ok(String::new())
@@ -430,6 +429,30 @@ impl App {
     /// Sets the unit system (scaling the geometry with `scale`) and the tolerance in one
     /// Undo step.
     fn apply_units(&mut self, units: u32, scale: bool, tolerance: f64) -> Changed {
+        let done = self.commit_units(units, scale, tolerance);
+        let name = unit_name(units).unwrap_or("?");
+        self.hud.cmd.message(match done {
+            Ok(f) if f != 1.0 => {
+                format!("Units: {name}, tolerance {tolerance}; the model was scaled by {f}")
+            }
+            Ok(_) => format!("Units: {name}, tolerance {tolerance}"),
+            Err(e) => format!("Units: {e}"),
+        });
+        self.sync();
+        Changed {
+            redraw: true,
+            geometry: false,
+            upload: true,
+        }
+    }
+
+    /// Unit system (scaling with `scale`) and tolerance in ONE Undo step; the factor.
+    pub(super) fn commit_units(
+        &mut self,
+        units: u32,
+        scale: bool,
+        tolerance: f64,
+    ) -> Result<f64, String> {
         let done = self.ensure_authority().and_then(|()| {
             let a = self.history.authority.as_mut().expect("set above");
             let mut t = a.doc.begin("Units");
@@ -452,20 +475,7 @@ impl App {
             Ok(f)
         });
         self.scene.rebuild();
-        let name = unit_name(units).unwrap_or("?");
-        self.hud.cmd.message(match done {
-            Ok(f) if f != 1.0 => {
-                format!("Units: {name}, tolerance {tolerance}; the model was scaled by {f}")
-            }
-            Ok(_) => format!("Units: {name}, tolerance {tolerance}"),
-            Err(e) => format!("Units: {e}"),
-        });
-        self.sync();
-        Changed {
-            redraw: true,
-            geometry: false,
-            upload: true,
-        }
+        done
     }
 }
 
