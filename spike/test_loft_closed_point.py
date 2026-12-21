@@ -893,21 +893,14 @@ class ExactKernelLoftClosedPointTests(unittest.TestCase):
         self.assertEqual(len(cone.Edges), 2)
         if HAVE_OCCT:
             from narwhal3d import kernel
-            from OCP.BRep import BRep_Tool
-            from OCP.TopAbs import TopAbs_EDGE
-            from OCP.TopExp import TopExp_Explorer
-            from OCP.TopoDS import TopoDS
+            sys.path.insert(0, os.path.join(ROOT, "spike"))
+            import native_shape_probes as probes
 
             master = kernel.master_of(cone)
             self.assertIsNotNone(master)
             self.assertIsNone(kernel.honesty_problem(cone))
-            degen = 0
-            exp = TopExp_Explorer(master, TopAbs_EDGE)
-            while exp.More():
-                edge = TopoDS.Edge_s(exp.Current()) if hasattr(TopoDS, "Edge_s") else TopoDS.Edge(exp.Current())
-                if BRep_Tool.Degenerated_s(edge):
-                    degen += 1
-                exp.Next()
+            degen = sum(probes.edge_probe(master, i)["degenerated"]
+                        for i in range(1, probes.edge_count(master) + 1))
             self.assertEqual(degen, 1)
 
 
