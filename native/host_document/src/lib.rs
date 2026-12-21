@@ -1143,21 +1143,7 @@ impl Document {
         layer: Id,
         recipe: Option<&str>,
     ) -> Result<(Object, Option<String>)> {
-        self.object_from_master_form(master, layer, recipe, true, Id::new_random())
-    }
-
-    /// `object_from_master` for an object whose id the caller chose (a host that keeps
-    /// its runs reproducible); the master key follows that id.
-    pub fn object_from_master_with_id(
-        &self,
-        master: Master,
-        layer: Id,
-        recipe: Option<&str>,
-        id: Id,
-    ) -> Result<Object> {
-        Ok(self
-            .object_from_master_form(master, layer, recipe, true, id)?
-            .0)
+        self.object_from_master_form(master, layer, recipe, true)
     }
 
     /// `exact == false` skips straight to the triangulated fallback (testing only).
@@ -1167,19 +1153,15 @@ impl Document {
         layer: Id,
         recipe: Option<&str>,
         exact: bool,
-        id: Id,
     ) -> Result<(Object, Option<String>)> {
         let (mut bytes, reason) = document_form_of(&master.bintools, exact)?;
-        // The key names the new object's own id: unique per object, like the id, and as
-        // reproducible as the id is.
-        let key = format!("m-{}", id.to_uuid_string().replace('-', ""));
+        let key = format!("m-{}", Id::new_random().to_uuid_string().replace('-', ""));
         bytes = ffi::set_user_string(&bytes, MASTER_KEY, Some(&key))?.into();
         bytes = ffi::set_user_string(&bytes, REPRESENTATION_KEY, Some(ANALYTIC_MASTER))?.into();
         if let Some(recipe) = recipe {
             bytes = ffi::set_user_string(&bytes, RECIPE_KEY, Some(recipe))?.into();
         }
         let mut object = self.new_object(bytes, layer)?;
-        object.id = id;
         object.master = Some(master);
         Ok((object, reason))
     }
@@ -2147,9 +2129,7 @@ pub mod testing {
         layer: Id,
         recipe: Option<&str>,
     ) -> Result<super::Object> {
-        Ok(doc
-            .object_from_master_form(master, layer, recipe, false, Id::new_random())?
-            .0)
+        Ok(doc.object_from_master_form(master, layer, recipe, false)?.0)
     }
     /// A master's brep_writer "ONBREP 1" description (occt_backend.brep_description).
     pub fn brep_description(bintools: &[u8]) -> Result<String> {

@@ -24,7 +24,6 @@
 //! its `tests/detmath_lint.rs`, which fails on any direct `.sin(` / `.powf(` /
 //! ... call in that crate's sources.
 
-pub mod c_abi;
 pub mod lint;
 
 /// Deterministic replacements for the platform-dependent `f64` methods.

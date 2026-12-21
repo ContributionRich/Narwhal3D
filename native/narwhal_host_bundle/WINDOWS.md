@@ -83,22 +83,8 @@ before installing, and anything added fails. MEASURED: pass. Seen RED: without t
 registry delete (the Narwhal3D key is reported), without the deferred self-removal
 (`uninstall.exe` and its folder), and without removing an emptied `Programs` folder.
 The standard `...\CurrentVersion\Uninstall` key, which every Windows has and a fresh Wine
-prefix lacks, is created before the snapshot.
-
-Install also adds a per-user Start-menu shortcut
-(`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Narwhal3D.lnk`, written through the
-Shell's `IShellLinkW`) and a per-user `.3dm` association under `HKCU\Software\Classes`:
-the program id `Narwhal3D.3dm` (open command `"...\narwhal-host.exe" "%1"`), an entry in
-`.3dm\OpenWithProgids`, and the `.3dm` default only when no other program has one
-(OURS: another program's association is never taken over). Uninstall removes the shortcut,
-the program id and our "Open with" entry, the default only if it is still ours, and the
-`.3dm` key only if nothing else is left in it (`src/assoc.rs`; its unit tests restore a
-foreign association exactly, RED when install takes the default over or uninstall leaves
-the emptied key). The qualification checks the shortcut and the open command after
-installing; seen RED without the uninstaller's desktop-integration removal (the `.lnk` and
-every association key are reported). Wine's `winemenubuilder`, which mirrors Start-menu
-shortcuts into the Linux desktop's menus and has no Windows counterpart, is switched off in
-the script's prefix.
+prefix lacks, is created before the snapshot. Not done: Start-menu shortcut and `.3dm`
+association (both need registry/COM work that the uninstaller must then undo).
 
 ## Exact geometry (OCCT) on Windows
 
@@ -126,7 +112,7 @@ Not `-mcrtdll=ucrt`: the distribution's MinGW libstdc++ is built against msvcrt
 OCCT toolkits into one archive, because a library crate's link arguments never reach the
 final link. Ship the DLL beside `narwhal-host.exe`.
 
-Results before the maths fix below (now 214 pass under Wine, with the hang skipped):
+Results, not yet acceptance:
 
 * geometry_core's own tests, built for Windows and run under Wine: **213 pass, 1 fails,
   1 hangs**. The failure is a last-bits difference
@@ -138,38 +124,6 @@ Results before the maths fix below (now 214 pass under Wine, with the hang skipp
 * Open, draw `Sphere 0,0,0 5`, save on both platforms: every record is identical except
   the sphere's, which first differs at one double (`-3.06e-16`, again zero up to rounding).
 * Cause: each platform's C maths library (msvcrt against glibc) rounds `sin`/`cos` near
-  multiples of pi differently, and OCCT/openNURBS call them directly.
-
-Fix (OURS): one maths implementation on both platforms. `narwhal_detmath::export_c_maths!()`
-defines the C symbols (`sin`, `cos`, `sincos`, `tan`, `asin`, `acos`, `atan`, `atan2`, the
-hyperbolics, `exp`, `log`, `log10`, `log2`, `cbrt`, `pow`, `hypot` and their `float`
-forms) backed by detmath, the deterministic Rust maths the native crates already use. It is
-invoked in geometry_core (its DLL / shared library and test binaries) and in
-`narwhal-host`. On Windows the static OCCT and openNURBS references resolve to them at
-link time (the DLL imports no transcendental from msvcrt); on Linux the binary's
-definitions come first in the dynamic lookup that the shared OCCT libraries perform.
-glibc's results are unchanged on Linux (geometry_core: all tests and goldens pass). Tests:
-`kernel_maths_calls_resolve_to_the_deterministic_implementation` (Linux, RED when `sin` is
-not exported) and, under Wine, `brep_description_shares_topology_and_spells_exact_numbers`
-(now passes; RED with `sin`/`cos`/`sincos` un-exported).
-
-A new exact solid's master key (`Narwhal3D:KernelShape`) was a fresh random id; it now names
-the object's own id (`object_from_master_with_id`), which the host keeps reproducible, so the
-same edit saves the same bytes on every run.
-
-`scripts/qualify_windows_native_host.sh` now also draws `Sphere 0,0,0 5` (both hosts built
-with `exact`). MEASURED 2026-12-20: `same document: 8 records`, every record identical, the
-exact sphere included. Seen RED with `sin`/`cos`/`sincos` un-exported: the sphere record
-differs at one near-zero double.
-
-`recipe_bevels::unpatched_occt_refuses_the_patch_series_cases` still does not return under
-Wine, with deterministic maths too, so it is not a rounding effect. MEASURED: the process uses
-~0.15 s of CPU and has one thread left, libtest's main thread waiting for the result. The
-test's thread is gone. With `WINEDEBUG=+seh`: OCCT raises its C++ exception (GCC code
-`0x20474343`) in the fillet. While Wine's ntdll unwinds it, it faults 724 times in a nest
-(access violations reading just past the thread's stack, the stack pointer falling each time)
-until the thread dies without reporting. Other tests whose OCCT calls throw and are caught pass
-under Wine. Not yet known: whether Windows' own unwinder does the same. Run it on Windows, or
-find the frame whose unwind data is wrong (winedbg on the first-chance exception), before
-treating it as a product defect. Skip it under Wine (`--skip unpatched_occt_refuses`).
-
+  multiples of pi differently, and OCCT/openNURBS call them directly. Bit-identical saves
+  across platforms need one maths library on both (for example a correctly rounded libm
+  linked into OCCT and openNURBS). That is not done, and the comparator does not hide it.
