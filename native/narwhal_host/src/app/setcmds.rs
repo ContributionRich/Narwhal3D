@@ -16,9 +16,9 @@
 //!   shown value. As today, it is not an Undo step.
 //!
 //! * `GumballAlignment` -- `Gumball alignment <current> ( CPlane  Object  World  View
-//!   Cycle ):` (`GumballAlignmentCmd`); Enter keeps the alignment. Object (a per-object
-//!   frame) is refused by name: the native Gumball has no per-object frame yet, and the
-//!   alignment is unchanged. Not an Undo step.
+//!   Cycle ):` (`GumballAlignmentCmd`); Enter keeps the alignment. Object uses the
+//!   selected object's own frame (`gumball_object_frame`); a selection with no frame
+//!   refuses it by name and the alignment is unchanged. Not an Undo step.
 //!
 //! * `NamedCPlane` -- `NamedCPlaneCmd`'s options SaveAs, Restore, Rename (Old->New),
 //!   Delete, Sort (Ascending / Descending) and List, with its messages; Enter lists.
@@ -63,6 +63,7 @@ fn align_name(a: Align) -> &'static str {
         Align::CPlane => "CPlane",
         Align::World => "World",
         Align::View => "View",
+        Align::Object => "Object",
     }
 }
 
@@ -338,6 +339,7 @@ impl App {
                 if pick == "Cycle" {
                     pick = match self.gum_menu.align {
                         Align::CPlane => "Object",
+                        Align::Object => "World",
                         Align::World => "CPlane",
                         Align::View => "CPlane",
                     };
@@ -352,10 +354,22 @@ impl App {
                         self.gum_menu.turn = None;
                         format!("Gumball aligned to {pick}")
                     }
-                    _ => narwhal_ui_core::gumball_policy::alignment_not_implemented_message(
-                        Some("Object"),
-                        None,
-                    ),
+                    // MEASURED ui.set_gumball_alignment: a selection with no object
+                    // frame refuses Object (not stored); none selected stores it.
+                    _ => match self.object_alignment_frame() {
+                        Err(reason) => {
+                            narwhal_ui_core::gumball_policy::alignment_not_implemented_message(
+                                Some("Object"),
+                                reason.as_deref(),
+                            )
+                        }
+                        Ok(_) => {
+                            self.gum_menu.align = Align::Object;
+                            self.gum_menu.turn = None;
+                            self.gum_menu.object_refusal_noted = None;
+                            "Gumball aligned to Object".to_string()
+                        }
+                    },
                 };
                 self.setc = None;
                 self.hud.cmd.message(msg);
@@ -785,7 +799,7 @@ mod tests {
     }
 
     #[test]
-    fn gumball_alignment_sets_the_frame_and_refuses_object() {
+    fn gumball_alignment_sets_the_frame_including_object() {
         let mut a = app();
         typed(&mut a, "GumballAlignment\n");
         assert_eq!(
@@ -797,13 +811,23 @@ mod tests {
         assert!(a.gum_menu.align == Align::World);
         typed(&mut a, "GumballAlignment\nCycle\n");
         assert_eq!(last(&a), "Gumball aligned to CPlane");
+        // Two objects selected: no single object frame, refused by name, unchanged.
+        typed(&mut a, "Line\n0,0,0\n0,4,0\n");
+        typed(&mut a, "Line\n5,0,0\n6,0,0\n");
+        a.scene.selected = vec![0, 1];
         typed(&mut a, "GumballAlignment\nObject\n");
-        assert!(
-            last(&a).contains("Align to Object is not implemented"),
-            "{}",
-            last(&a)
-        );
+        assert!(last(&a).contains("multiple selected"), "{}", last(&a));
         assert!(a.gum_menu.align == Align::CPlane, "unchanged");
+        // One line selected: aligned to its own frame (X along the line).
+        a.scene.selected = vec![0];
+        typed(&mut a, "GumballAlignment\nObject\n");
+        assert_eq!(last(&a), "Gumball aligned to Object");
+        assert!(a.gum_menu.align == Align::Object);
+        let ((_, ax), _) = (a.object_alignment_frame().unwrap().unwrap(), ());
+        assert!((ax[0][1] - 1.0).abs() < 1e-9, "{ax:?}");
+        // Cycle from Object goes to World (CPlane, Object, World).
+        typed(&mut a, "GumballAlignment\nCycle\n");
+        assert!(a.gum_menu.align == Align::World);
         typed(&mut a, "GumballAlignment\nView\n");
         assert!(a.gum_menu.align == Align::View);
     }

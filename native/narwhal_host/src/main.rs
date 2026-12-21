@@ -777,9 +777,13 @@ mod window {
                             Button::Right => rmb_action(self.mods()),
                             Button::Middle => narwhal_host::buttons::middle_action(self.mods()),
                         };
+                        let pivot = self.app.orbit_pivot();
                         let cam = self.app.scene.camera_mut();
                         match nav {
-                            Nav::Rotate => cam.orbit(dx, dy),
+                            Nav::Rotate => match pivot {
+                                Some(p) => cam.orbit_about(p, dx, dy),
+                                None => cam.orbit(dx, dy),
+                            },
                             Nav::Pan => cam.pan(dx, dy),
                             Nav::Zoom | Nav::Dolly => cam.zoom(-dy / 40.0),
                             Nav::Other => {}
