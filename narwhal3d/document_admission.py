@@ -4,7 +4,7 @@
 authenticates and merges receipts (BH-0017). A receipt only ever spares a repeat of proofs
 for identical master bytes and identical proxy/recipe/summary inputs under the identical
 `contract()`; every problem means full validation. Python only reads values out of
-rhino3dm/OCP objects and marshals the calls; there is no Python fallback.
+rhino3dm and native shape values and marshals the calls; there is no Python fallback.
 """
 from contextlib import contextmanager
 import ctypes

@@ -51,11 +51,8 @@ def summary(shape):
 
 
 def x_range(shape):
-    from OCP.BRepBndLib import BRepBndLib
-    from OCP.Bnd import Bnd_Box
-    box = Bnd_Box()
-    BRepBndLib.Add_s(shape, box)
-    return box.CornerMin().X(), box.CornerMax().X()
+    return tuple(bound[0] for bound in ob.tight_bbox(shape))
+
 
 
 class History:
@@ -102,8 +99,8 @@ class ImmutableMasterRegistrationTests(unittest.TestCase):
         from narwhal3d import export_commands
 
         face_count = 2 + len(radii)
-        with mock.patch.object(ob, 'shape_from_bytes', side_effect=AssertionError('OCP decode')), \
-                mock.patch.object(ob, 'available', side_effect=AssertionError('OCP required')):
+        with mock.patch.object(ob, 'shape_from_bytes', side_effect=AssertionError('native shape decode')), \
+                mock.patch.object(ob, 'available', side_effect=AssertionError('backend availability queried')):
             proxy = make()
             data, wrapper = kernel.cold_master_brep(proxy)
             self.assertEqual(ob.shape_facts_bytes(data)[:4], (1, 1, 1, face_count))
@@ -146,8 +143,8 @@ class ImmutableMasterRegistrationTests(unittest.TestCase):
             self.assertEqual(sorted(measured_radii), list(radii))
             step = Path(folder) / 'cylinder.step'
             item = model.file.Objects.FindId(oid)
-            with mock.patch.object(ob, 'shape_from_bytes', side_effect=AssertionError('OCP decode')), \
-                    mock.patch.object(ob, 'available', side_effect=AssertionError('OCP required')):
+            with mock.patch.object(ob, 'shape_from_bytes', side_effect=AssertionError('native shape decode')), \
+                    mock.patch.object(ob, 'available', side_effect=AssertionError('backend availability queried')):
                 export_commands._export_step(model, [item], str(step))
             emitted = step.read_bytes()
             self.assertIn(b'CYLINDRICAL_SURFACE', emitted)
@@ -168,7 +165,7 @@ class ImmutableMasterRegistrationTests(unittest.TestCase):
                 finally:
                     kernel.record_recipe(item.Geometry, recipe)
             target = Path(folder) / 'cylinder.narwhal'
-            with mock.patch.object(ob, 'shape_from_bytes', side_effect=AssertionError('OCP decode')):
+            with mock.patch.object(ob, 'shape_from_bytes', side_effect=AssertionError('native shape decode')):
                 self.assertTrue(doc.save_model(model, target))
             self.assertEqual(kernel.cold_master_brep(item.Geometry), (data, wrapper))
             self.assertFalse(model.last_save_warnings)
@@ -180,7 +177,7 @@ class ImmutableMasterRegistrationTests(unittest.TestCase):
                         doc.finish_load(prepared, cold_masters=True)
                 finally:
                     prepared.cleanup()
-            with mock.patch.object(ob, 'shape_from_bytes', side_effect=AssertionError('parent OCP decode')):
+            with mock.patch.object(ob, 'shape_from_bytes', side_effect=AssertionError('parent native shape decode')):
                 reopened = doc.load_model(target, cold_masters=True)
                 self.assertEqual(doc.commit_masters(reopened), 1)
                 item = reopened.file.Objects.FindId(oid).Geometry
@@ -192,9 +189,9 @@ class ImmutableMasterRegistrationTests(unittest.TestCase):
             self.assertTrue(ob.is_airtight(master))
             self.assertAlmostEqual(ob.volume(master), volume, delta=1e-9)
 
-    def test_replay_admission_and_legacy_mutable_handle(self):
+    def test_replay_admission_and_mutable_handle(self):
         recipe = {'kind': 'cylinder', 'radius': 2, 'height': 4}
-        with mock.patch.object(ob, 'shape_from_bytes', side_effect=AssertionError('OCP decode')):
+        with mock.patch.object(ob, 'shape_from_bytes', side_effect=AssertionError('native shape decode')):
             data = ob.replay_brep_bytes(recipe)
             proxy = bridge.make_cylinder((0, 0, 0), 2, 4)
             with self.assertRaisesRegex(kernel.KernelError, 'back as a TopoDS_Face'):
@@ -209,6 +206,13 @@ class ImmutableMasterRegistrationTests(unittest.TestCase):
             self.assertTrue(bridge.geometry_is_valid(proxy))
             with mock.patch.object(ob, 'shape_facts_bytes', side_effect=kernel.KernelError('native shape facts unavailable')):
                 self.assertFalse(bridge.geometry_is_valid(proxy))
+            face = bridge.extract_subobject(proxy, 'face', 1)
+            extracted = kernel.cold_master_brep(face)
+            self.assertEqual((len(face.Faces), extracted[1]), (1, 'TopoDS_Face'))
+            self.assertEqual(kernel.recipe_of(face), {"kind": "face", "index": 1, "a": kernel.recipe_of(proxy)})
+            self.assertEqual(kernel.cold_master_brep(proxy), (data, "TopoDS_Solid"))
+            with self.assertRaisesRegex(bridge.SubObjectError, 'face index 4 out of range'):
+                bridge.extract_subobject(proxy, 'face', 4)
             wire, source = bridge.extract_wireframe(proxy)
             self.assertEqual((len(wire), source), (3, 'master'))
             curves = [bridge.curve_recipe(c) for c, _, _ in bridge.object_snap_sources(proxy)]
@@ -218,21 +222,121 @@ class ImmutableMasterRegistrationTests(unittest.TestCase):
             self.assertEqual(len(parts['faces']), 3)
             self.assertIsNotNone(fingerprint)
             self.assertEqual(bridge.subobject_source_fingerprint(proxy, source='master'), fingerprint)
-        from OCP.gp import gp_Trsf, gp_Vec
-        from OCP.TopLoc import TopLoc_Location
         shape = kernel.master_of(proxy)
+        self.assertEqual(extracted[0], ob.shape_to_bytes(ob.face_at(shape, 1), triangles=False))
         warm = bridge.subobject_source_fingerprint(proxy, source='master')
         self.assertNotEqual(warm, fingerprint)
         self.assertEqual(bridge.subobject_parts(proxy), parts)
         self.assertEqual(curves, [bridge.curve_recipe(c) for c, _, _ in bridge.object_snap_sources(proxy)])
-        translation = gp_Trsf()
-        translation.SetTranslation(gp_Vec(10, 0, 0))
-        shape.Move(TopLoc_Location(translation))
+        shape.Move(ob.NativePlacement((1, 0, 0, 10, 0, 1, 0, 0, 0, 0, 1, 0)))
         self.assertIs(kernel.master_of(proxy), shape)
         self.assertGreater(x_range(shape)[0], 7)
         self.assertNotEqual(bridge.subobject_source_fingerprint(proxy, source='master'), warm)
         self.assertEqual(min(p[0] for _, p in bridge.subobject_parts(proxy)['vertices']), 12)
         self.assertIsNone(kernel.cold_master_brep(proxy))
+
+    def test_native_warm_value_codec_and_in_place_location(self):
+        from OCP.gp import gp_Trsf, gp_Vec
+        from OCP.TopLoc import TopLoc_Location
+        from OCP.BinTools import BinTools, BinTools_FormatVersion
+        from OCP.TopAbs import TopAbs_FACE
+        from OCP.TopExp import TopExp
+        from OCP.collections import IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher as ShapeMap
+        from OCP.TopoDS import TopoDS, TopoDS_Shape
+        from io import BytesIO
+
+        def encode_legacy(shape, triangles=True, *, format_version=None):
+            out = BytesIO()
+            if triangles and format_version is None:
+                BinTools.Write_s(shape, out)
+            else:
+                version = (BinTools_FormatVersion.BinTools_FormatVersion_CURRENT
+                           if format_version is None else BinTools_FormatVersion(format_version))
+                BinTools.Write_s(shape, out, triangles, False, version)
+            return out.getvalue()
+
+        recipe = {'kind': 'cylinder', 'radius': 2, 'height': 4}
+        data = ob.replay_brep_bytes(recipe)
+        legacy = TopoDS_Shape()
+        BinTools.Read_s(legacy, BytesIO(data))
+        legacy = TopoDS.Solid(legacy)
+        indexed = ShapeMap()
+        TopExp.MapShapes_s(legacy, TopAbs_FACE, indexed)
+        proxy = bridge.make_cylinder((0, 0, 0), 2, 4)
+        kernel.register_master_bytes(proxy, data, 'TopoDS_Solid')
+        shape = kernel.master_of(proxy)
+        self.assertIs(kernel.master_of(proxy), shape)
+        self.assertIsNone(kernel.cold_master_brep(proxy))
+        self.assertEqual(shape.ShapeType().name, legacy.ShapeType().name)
+        self.assertEqual(ob.face_bytes_at(data, 1), encode_legacy(indexed.FindKey(1), False))
+        with self.assertRaisesRegex(kernel.KernelError, 'exact BinTools bytes'):
+            ob.shape_to_bytes(legacy)
+        with self.assertRaisesRegex(kernel.KernelError, 'exact BinTools bytes'):
+            kernel.register_master(proxy.Duplicate(), legacy)
+        with self.assertRaisesRegex(kernel.KernelError, 'back as a TopoDS_Face'):
+            ob.shape_from_bytes(data, 'TopoDS_Face')
+        self.assertRegex(ob.document_kernel_binding()[0], r'^\d+\.\d+\.\d+')
+        for version in (None, 1, 2, 3, 4):
+            for triangles in (False, True):
+                self.assertEqual(ob.shape_to_bytes(shape, triangles, format_version=version),
+                                 encode_legacy(legacy, triangles, format_version=version))
+        other = proxy.Duplicate()
+        kernel.register_master(other, shape)
+        self.assertIs(kernel.master_of(other), shape)
+        self.assertEqual(kernel.master_store_entry(other)['sha256'],
+                         hashlib.sha256(encode_legacy(legacy)).hexdigest())
+        trsf = gp_Trsf()
+        trsf.SetTranslation(gp_Vec(10, 0, 0))
+        placement = ob.NativePlacement((1, 0, 0, 10, 0, 1, 0, 0, 0, 0, 1, 0))
+        fingerprint = bridge.subobject_source_fingerprint(proxy, source='master')
+        with self.assertRaisesRegex(kernel.KernelError, "native rigid placement"):
+            shape.Move(TopLoc_Location(trsf))
+        self.assertEqual(bridge.subobject_source_fingerprint(proxy, source='master'), fingerprint)
+        shape.Move(placement)
+        legacy.Move(TopLoc_Location(trsf))
+        self.assertNotEqual(bridge.subobject_source_fingerprint(proxy, source='master'), fingerprint)
+        self.assertEqual(min(p[0] for _, p in bridge.subobject_parts(proxy)['vertices']), 12)
+        self.assertEqual(ob.shape_to_bytes(shape), encode_legacy(legacy))
+        shape.Location(placement)
+        legacy.Location(TopLoc_Location(trsf))
+        self.assertEqual(ob.shape_to_bytes(shape), encode_legacy(legacy))
+        shape.Reverse()
+        legacy.Reverse()
+        self.assertEqual(shape.Orientation(), int(legacy.Orientation()))
+        self.assertEqual(ob.shape_to_bytes(shape), encode_legacy(legacy))
+        self.assertIs(kernel.master_of(proxy), shape)
+
+    def test_native_recipe_and_operation_decoders(self):
+        recipe = {'kind': 'cylinder', 'radius': 2, 'height': 4}
+        shape = ob.from_recipe(recipe)
+        self.assertEqual(type(shape).__name__, 'TopoDS_Solid')
+        self.assertIs(ob._downcast(shape), shape)
+        face = ob.face_at(shape, 1)
+        self.assertEqual(face.ShapeType().name, 'TopAbs_FACE')
+        matrix = (1, 0, 0, 10, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)
+        moved = ob.transform(shape, matrix)
+        self.assertEqual(ob.tight_bbox(moved)[0][0], 8)
+        proxy = bridge.make_cylinder((0, 0, 0), 2, 4)
+        kernel.register_master_bytes(proxy, ob.replay_brep_bytes(recipe), 'TopoDS_Solid')
+        warm = kernel.master_of(proxy)
+        token = bridge.subobject_source_fingerprint(proxy, source='master')
+        warm.Move(ob.NativePlacement(matrix[:12]))
+        self.assertIs(kernel.master_of(proxy), warm)
+        self.assertIsNone(kernel.cold_master_brep(proxy))
+        self.assertNotEqual(bridge.subobject_source_fingerprint(proxy, source='master'), token)
+        self.assertEqual(min(p[0] for _, p in bridge.subobject_parts(proxy)['vertices']), 12)
+        self.assertEqual(type(ob._downcast(ob.compound([shape, moved]))).__name__, 'TopoDS_Compound')
+        for version in range(1, 5):
+            wire = ob.shape_to_bytes(shape, False, format_version=version)
+            self.assertEqual(ob.shape_to_bytes(ob.shape_from_bytes(wire), False, format_version=version), wire)
+        with self.assertRaisesRegex(kernel.KernelError, 'back as a TopoDS_Face'):
+            ob.shape_from_bytes(wire, 'TopoDS_Face')
+        with mock.patch('narwhal3d.native_geometry._load_locked', return_value=None):
+            self.assertFalse(ob.available())
+            with self.assertRaisesRegex(kernel.KernelError, 'native exact shape runtime unavailable'):
+                ob.from_recipe(recipe)
+            with self.assertRaisesRegex(ValueError, 'Torus: native exact shape runtime unavailable'):
+                bridge.make_torus((0, 0, 0), 3, 1)
 
     def test_historical_bytes_one_undo_and_document_reload(self):
         proxy = drilled_box()

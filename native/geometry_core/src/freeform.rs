@@ -213,9 +213,341 @@ pub unsafe extern "C" fn narwhal_geometry_core_sweep1_freeform_approx_v1(
     result
 }
 
+/// Exact open-shell or invalid-solid regression fixture.
+///
+/// # Safety
+/// Output must be writable for `capacity` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_surfacing_fixture_v1(
+    mode: u32,
+    output: *mut u8,
+    capacity: usize,
+) -> i64 {
+    extern "C" {
+        fn narwhal_occt_adapter_surfacing_fixture(
+            mode: u32,
+            output: *mut u8,
+            capacity: usize,
+            required: *mut usize,
+        ) -> i32;
+    }
+    if mode > 1 || capacity > MAX_BUFFER_BYTES || !output_metadata_is_valid(output, capacity) {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    let mut required = 0;
+    let status =
+        unsafe { narwhal_occt_adapter_surfacing_fixture(mode, output, capacity, &mut required) };
+    if status != ADAPTER_OK && status != ADAPTER_BUFFER_TOO_SMALL {
+        return adapter_error(status);
+    }
+    if required > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    required as i64
+}
+
+/// Compare independently transformed points at the original surface's UV coordinates.
+///
+/// # Safety
+/// All spans must be live and disjoint. `matrix` and `error` span twelve and one doubles.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_surface_affine_witness_v1(
+    a: *const u8,
+    na: usize,
+    b: *const u8,
+    nb: usize,
+    matrix: *const f64,
+    error: *mut f64,
+) -> i32 {
+    extern "C" {
+        fn narwhal_occt_adapter_surface_affine_witness(
+            a: *const u8,
+            na: usize,
+            b: *const u8,
+            nb: usize,
+            matrix: *const f64,
+            error: *mut f64,
+        ) -> i32;
+    }
+    if na == 0
+        || nb == 0
+        || na > MAX_BUFFER_BYTES
+        || nb > MAX_BUFFER_BYTES
+        || !span_metadata_is_valid(a, na)
+        || !span_metadata_is_valid(b, nb)
+        || !span_metadata_is_valid(matrix, 12)
+        || !span_metadata_is_valid(error.cast_const(), 1)
+        || spans_overlap(a, na, error.cast(), 8)
+        || spans_overlap(b, nb, error.cast(), 8)
+        || spans_overlap(matrix.cast(), 96, error.cast(), 8)
+    {
+        return -1;
+    }
+    unsafe { narwhal_occt_adapter_surface_affine_witness(a, na, b, nb, matrix, error) }
+}
+
+/// Independent Freeform fixture projection, regularity and prism oracle.
+///
+/// # Safety
+/// Trusted BinTools input. In mode 0 `inputs` holds `20 * count` doubles (rail
+/// followed by the sections); in other modes it is null. `matrix` is null
+/// or twelve doubles, and `report` is three doubles. Spans must be disjoint.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_freeform_witness_v1(
+    data: *const u8,
+    length: usize,
+    mode: u32,
+    inputs: *const f64,
+    count: usize,
+    matrix: *const f64,
+    report: *mut f64,
+) -> i32 {
+    extern "C" {
+        fn narwhal_occt_adapter_freeform_witness(
+            data: *const u8,
+            length: usize,
+            mode: u32,
+            inputs: *const f64,
+            count: usize,
+            matrix: *const f64,
+            report: *mut f64,
+        ) -> i32;
+    }
+    if length == 0
+        || length > MAX_BUFFER_BYTES
+        || mode > 3
+        || !span_metadata_is_valid(data, length)
+        || !span_metadata_is_valid(report.cast_const(), 3)
+        || spans_overlap(data, length, report.cast(), 24)
+        || (!matrix.is_null()
+            && (!span_metadata_is_valid(matrix, 12)
+                || spans_overlap(matrix.cast(), 96, report.cast(), 24)))
+        || (mode == 0
+            && (!(3..=5).contains(&count)
+                || !span_metadata_is_valid(inputs, 20 * count)
+                || spans_overlap(inputs.cast(), 160 * count, report.cast(), 24)))
+    {
+        return -1;
+    }
+    unsafe {
+        narwhal_occt_adapter_freeform_witness(data, length, mode, inputs, count, matrix, report)
+    }
+}
+
+/// Independent parallel Sweep1 oracle for the fixed test fixture.
+///
+/// # Safety
+/// `data` is trusted exact BinTools data. `matrix` is null or twelve doubles;
+/// `evidence` holds five doubles. Spans must be live and disjoint.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_parallel_witness_v1(
+    data: *const u8,
+    length: usize,
+    mode: u32,
+    matrix: *const f64,
+    evidence: *mut f64,
+) -> i32 {
+    extern "C" {
+        fn narwhal_occt_adapter_parallel_witness(
+            data: *const u8,
+            length: usize,
+            mode: u32,
+            matrix: *const f64,
+            evidence: *mut f64,
+        ) -> i32;
+    }
+    if length == 0
+        || length > MAX_BUFFER_BYTES
+        || mode > 4
+        || !span_metadata_is_valid(data, length)
+        || !span_metadata_is_valid(evidence.cast_const(), 5)
+        || (!matrix.is_null() && !span_metadata_is_valid(matrix, 12))
+        || spans_overlap(data, length, evidence.cast(), 40)
+        || (!matrix.is_null() && spans_overlap(matrix.cast(), 96, evidence.cast(), 40))
+    {
+        return -1;
+    }
+    unsafe { narwhal_occt_adapter_parallel_witness(data, length, mode, matrix, evidence) }
+}
+
+/// Construct the independently measured interior-only negative fixture.
+///
+/// # Safety
+/// Trusted exact BinTools input; all spans must be live and disjoint.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_interior_corruption_v1(
+    data: *const u8,
+    length: usize,
+    output: *mut u8,
+    capacity: usize,
+    witness: *mut f64,
+) -> i64 {
+    extern "C" {
+        fn narwhal_occt_adapter_interior_corruption(
+            data: *const u8,
+            length: usize,
+            output: *mut u8,
+            capacity: usize,
+            required: *mut usize,
+            witness: *mut f64,
+        ) -> i32;
+    }
+    if length == 0
+        || length > MAX_BUFFER_BYTES
+        || capacity > MAX_BUFFER_BYTES
+        || !span_metadata_is_valid(data, length)
+        || !span_metadata_is_valid(witness.cast_const(), 1)
+        || !output_metadata_is_valid(output, capacity)
+        || spans_overlap(data, length, output, capacity)
+        || spans_overlap(data, length, witness.cast(), 8)
+        || spans_overlap(output, capacity, witness.cast(), 8)
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    let mut required = 0;
+    let status = unsafe {
+        narwhal_occt_adapter_interior_corruption(
+            data,
+            length,
+            output,
+            capacity,
+            &mut required,
+            witness,
+        )
+    };
+    if status != ADAPTER_OK && status != ADAPTER_BUFFER_TOO_SMALL {
+        return adapter_error(status);
+    }
+    if required > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    required as i64
+}
+
+/// Compare the original tensor-product coefficients, independently of recipe replay.
+///
+/// # Safety
+/// Inputs are trusted exact BinTools byte spans. `matrix` is null or twelve doubles;
+/// `errors` holds three doubles. All input and output spans must be disjoint.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_compare_surface_coefficients_v1(
+    a: *const u8,
+    na: usize,
+    b: *const u8,
+    nb: usize,
+    matrix: *const f64,
+    errors: *mut f64,
+) -> i32 {
+    extern "C" {
+        fn narwhal_occt_adapter_compare_surface_coefficients(
+            a: *const u8,
+            na: usize,
+            b: *const u8,
+            nb: usize,
+            matrix: *const f64,
+            errors: *mut f64,
+        ) -> i32;
+    }
+    if na == 0
+        || nb == 0
+        || na > MAX_BUFFER_BYTES
+        || nb > MAX_BUFFER_BYTES
+        || !span_metadata_is_valid(a, na)
+        || !span_metadata_is_valid(b, nb)
+        || !span_metadata_is_valid(errors.cast_const(), 3)
+        || (!matrix.is_null() && !span_metadata_is_valid(matrix, 12))
+        || spans_overlap(a, na, errors.cast(), 24)
+        || spans_overlap(b, nb, errors.cast(), 24)
+        || (!matrix.is_null() && spans_overlap(matrix.cast(), 96, errors.cast(), 24))
+    {
+        return -1;
+    }
+    unsafe { narwhal_occt_adapter_compare_surface_coefficients(a, na, b, nb, matrix, errors) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    extern "C" {
+        fn narwhal_occt_adapter_pipeshell_section_witness(
+            rail: *const f64,
+            sections: *const f64,
+            stations: *const f64,
+            output: *mut f64,
+        ) -> i32;
+    }
+
+    #[test]
+    fn parallel_fixture_has_independent_section_projection_and_regularity() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../spike/surfacing_fixture.json")).unwrap();
+        let input = &fixture["true"];
+        let recipe = serde_json::json!({
+            "kind": "sweep1_parallel", "version": 1, "rail": input[0], "sections": input[1],
+            "parameters": input[2], "axis": [0., 0., 1.],
+            "across": [0.5_f64.sqrt(), 0.5_f64.sqrt(), 0.],
+            "reverse": [false, false, false], "tolerance": 1e-7,
+        });
+        let data = crate::recipe::replay_recipe(recipe.to_string().as_bytes(), 0).unwrap();
+        let mut report = [f64::NAN; 5];
+        for mode in [0, 3] {
+            let status = unsafe {
+                narwhal_geometry_core_parallel_witness_v1(
+                    data.as_ptr(),
+                    data.len(),
+                    mode,
+                    ptr::null(),
+                    report.as_mut_ptr(),
+                )
+            };
+            assert_eq!(status, 0);
+            if mode == 0 {
+                assert!(report[..3].iter().all(|v| *v < 1e-7), "{report:?}");
+            } else {
+                assert!(report[3] > 1. && report[4] < 1e-6, "{report:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn pipeshell_fit_does_not_bound_independent_section_residual() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../spike/surfacing_fixture.json")).unwrap();
+        let input = &fixture["false"];
+        let poles = |curve: &serde_json::Value| {
+            curve["poles"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|p| p.as_array().unwrap().iter().map(|v| v.as_f64().unwrap()))
+                .collect::<Vec<_>>()
+        };
+        let rail = poles(&input[0]);
+        let sections: Vec<_> = input[1]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(poles)
+            .collect();
+        let stations: Vec<f64> = serde_json::from_value(input[2].clone()).unwrap();
+        assert_eq!((rail.len(), sections.len(), stations.len()), (12, 27, 3));
+        let mut result = [f64::NAN; 5];
+        assert_eq!(
+            unsafe {
+                narwhal_occt_adapter_pipeshell_section_witness(
+                    rail.as_ptr(),
+                    sections.as_ptr(),
+                    stations.as_ptr(),
+                    result.as_mut_ptr(),
+                )
+            },
+            0
+        );
+        assert!(result.iter().all(|x| x.is_finite()), "{result:?}");
+        assert!(result[0] < 1e-7, "reported fit: {result:?}");
+        assert!(result[2] > 1e-3, "independent middle section: {result:?}");
+    }
+
     #[test]
     fn overflowing_finite_inputs_fail_before_occt() {
         let source = [0_u8; 8];

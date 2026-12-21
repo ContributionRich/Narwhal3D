@@ -32,8 +32,7 @@ DESIGN CONSTRAINTS
 ------------------
 * This module imports neither `bpy` nor `OCP`; it remains usable without Blender or a
   loaded geometry backend.
-* Command code calls `kernel.*`; only `kernel.occt_backend` imports OCP. This keeps the
-  backend swappable and isolates failures in the native kernel.
+* Command code calls `kernel.*`; the exact backend uses native geometry-core.
 * Operations raise :class:`KernelError` with a user-facing message rather than exposing
   a raw backend exception.
 """
@@ -344,8 +343,7 @@ _MASTER_LIFETIME_REASON = 'not queried'
 # ---------------------------------------------------------------- native master store
 #
 # Thin ctypes glue only. Rust owns the table, generations, hashes, copy-on-write Undo
-# snapshots and restore; Python cannot hand a CPython OCP shape to the native kernel
-# (the two link different OCCT copies), so exact BinTools bytes are the transport.
+# snapshots and restore. Exact BinTools bytes are the transport.
 
 class _NativeMasterStore:
     """ctypes binding of application_core master store ABI2 (see the C header)."""
@@ -554,8 +552,7 @@ def _occt():
 
 
 def _is_occt_shape(value):
-    return any(cls.__module__.startswith('OCP.') and cls.__name__ == 'TopoDS_Shape'
-               for cls in type(value).__mro__)
+    return isinstance(value, _occt().NativeShape)
 
 
 #: Wrapper type of a native entry holding a NON-EXACT opaque value (a test double such as
@@ -580,6 +577,8 @@ def _publish_master(key, shape):
         return master_store().put(key, *shape)[0]
     if _is_occt_shape(shape):
         data, wrapper = bytes(_occt().shape_to_bytes(shape)), type(shape).__name__
+    elif any(cls.__module__.startswith('OCP.') for cls in type(shape).__mro__):
+        raise KernelError('expected a native shape; register external shapes as exact BinTools bytes')
     else:
         data, wrapper = b'narwhal3d-opaque-non-exact-value', OPAQUE_WRAPPER
     generation, _digest = master_store().put(key, data, wrapper)
@@ -1098,8 +1097,7 @@ def register_master_bytes(proxy, data, wrapper_type=None):
     """Opt-in registration of trusted replay or already validated archive bytes.
 
     The caller must supply a proxy built from this exact shape, as with `register_master`.
-    The store owns the original immutable bytes. Legacy access through `master_of`
-    still lazily materializes the same typed, mutable OCP handle as before.
+    The store owns the original immutable bytes. `master_of` lazily decodes them to a typed, mutable native shape.
     """
     return register_master(proxy, admit_master_bytes(data, wrapper_type))
 
@@ -1120,7 +1118,7 @@ def cold_master_identity(geom):
 
 
 def cold_master_brep(geom):
-    """Optional `(bytes, wrapper)`; never serve stale bytes for a live OCP handle."""
+    """Optional `(bytes, wrapper)`; never serve stale bytes for a live native shape."""
     identity = cold_master_identity(geom)
     if identity is None:
         return None

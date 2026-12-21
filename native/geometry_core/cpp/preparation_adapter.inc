@@ -125,3 +125,44 @@ extern "C" std::int32_t narwhal_occt_adapter_prepare_stations(
   } catch (const Standard_Failure&) { return kKernelFailure;
   } catch (...) { return kUnexpectedFailure; }
 }
+
+// Independent oracle: compare physical SDK points with the result of native
+// parameter evaluation, or project them onto a specified surface isocurve.
+extern "C" int narwhal_occt_adapter_preparation_witness(
+    const std::uint8_t* data, std::size_t length, std::uint32_t mode,
+    const double* rows, std::size_t count, double* error) noexcept {
+  try {
+    const auto shape = deserialize_shape(data, length);
+    *error = 0.;
+    const auto record = [&](double distance) {
+      if (!std::isfinite(distance)) throw std::invalid_argument("nonfinite station distance");
+      *error = std::max(*error, distance);
+    };
+    if (mode == 0) {
+      ShapeMap edges;
+      map_shapes(shape, TopAbs_EDGE, edges);
+      if (edges.Extent() != 1) return 1;
+      const BRepAdaptor_Curve rail(TopoDS::Edge(edges.FindKey(1)));
+      for (std::size_t i = 0; i < count; ++i) {
+        const double* p = rows + 4*i;
+        record(rail.Value(p[0]).Distance(gp_Pnt(p[1],p[2],p[3])));
+      }
+    } else {
+      ShapeMap faces;
+      map_shapes(shape, TopAbs_FACE, faces);
+      if (faces.Extent() != 1) return 1;
+      const auto surface = BRep_Tool::Surface(TopoDS::Face(faces.FindKey(1)));
+      if (surface.IsNull()) return 1;
+      Handle(Geom_Curve) iso;
+      double previous = std::numeric_limits<double>::quiet_NaN();
+      for (std::size_t i = 0; i < count; ++i) {
+        const double* p = rows + 4*i;
+        if (p[0] != previous) { iso = surface->VIso(p[0]); previous = p[0]; }
+        GeomAPI_ProjectPointOnCurve projection(gp_Pnt(p[1],p[2],p[3]), iso);
+        if (projection.NbPoints() == 0) return 2;
+        record(projection.LowerDistance());
+      }
+    }
+    return 0;
+  } catch (...) { return 2; }
+}

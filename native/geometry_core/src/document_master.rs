@@ -4,6 +4,20 @@
 use crate::*;
 
 extern "C" {
+    fn narwhal_occt_adapter_kernel_version() -> *const std::ffi::c_char;
+    fn narwhal_occt_adapter_shape_value(
+        data: *const u8,
+        length: usize,
+        operation: u32,
+        format: u32,
+        triangles: u32,
+        matrix: *const f64,
+        metadata: *mut f64,
+        output: *mut u8,
+        capacity: usize,
+        required: *mut usize,
+    ) -> i32;
+
     fn narwhal_occt_adapter_reencode_document_master(
         input: *const u8,
         length: usize,
@@ -58,6 +72,74 @@ extern "C" {
         capacity: usize,
         required: *mut usize,
     ) -> i32;
+}
+
+/// Version compiled into the loaded exact OCCT adapter, not a Python wheel version.
+#[no_mangle]
+pub extern "C" fn narwhal_geometry_core_kernel_version_v1() -> *const std::ffi::c_char {
+    unsafe { narwhal_occt_adapter_kernel_version() }
+}
+
+/// Inspect or edit a private exact shape; short output returns the required size.
+/// # Safety
+/// The input must be trusted BinTools data. All spans must be live and disjoint;
+/// `matrix` holds 12 doubles and `metadata` receives 14 doubles.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_shape_value_v1(
+    data: *const u8,
+    length: usize,
+    operation: u32,
+    format: u32,
+    triangles: u32,
+    matrix: *const f64,
+    metadata: *mut f64,
+    output: *mut u8,
+    capacity: usize,
+) -> i64 {
+    if length == 0 || length > MAX_BUFFER_BYTES || capacity > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if !span_metadata_is_valid(data, length)
+        || !span_metadata_is_valid(matrix, 12)
+        || !span_metadata_is_valid(metadata.cast_const(), 14)
+        || !output_metadata_is_valid(output, capacity)
+        || spans_overlap(data, length, output, capacity)
+        || spans_overlap(data, length, metadata.cast(), 112)
+        || spans_overlap(matrix.cast(), 96, metadata.cast(), 112)
+        || spans_overlap(matrix.cast(), 96, output, capacity)
+        || spans_overlap(metadata.cast(), 112, output, capacity)
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    if operation >= 2
+        && unsafe { std::slice::from_raw_parts(matrix, 12) }
+            .iter()
+            .any(|v| !v.is_finite())
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    let mut required = 0;
+    let status = unsafe {
+        narwhal_occt_adapter_shape_value(
+            data,
+            length,
+            operation,
+            format,
+            triangles,
+            matrix,
+            metadata,
+            output,
+            capacity,
+            &mut required,
+        )
+    };
+    if status != ADAPTER_OK && status != ADAPTER_BUFFER_TOO_SMALL {
+        return adapter_error(status);
+    }
+    if required > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    required as i64
 }
 
 /// Values in a schema-1 shape summary (`output` of [`narwhal_geometry_core_shape_summary_v1`]).

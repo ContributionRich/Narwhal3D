@@ -2,10 +2,11 @@
 
 Run bundled Python -B with NARWHAL_GEOMETRY_CORE pointing at an unactivated
 candidate. Main must run run_admission_probe() before activation. Python is needed
-only for rhino3dm/OCP handles, bridge integration and real .3dm/STEP persistence.
+only for rhino3dm, bridge integration and real .3dm/STEP persistence.
 Native admission, exact geometry, nesting and resource tests live in cap.rs.
 """
 import copy
+import ctypes
 import math
 import base64
 import importlib
@@ -25,6 +26,18 @@ def host():
     h = PrivateHost()
     h.occt._cap_native_binding()
     return h
+
+
+def raw_centroid(h, shape):
+    data = h.occt.shape_to_bytes(shape,triangles=False)
+    out = (ctypes.c_double * 3)()
+    with h.native._lock:
+        fn = h.native._load_locked().library.narwhal_geometry_core_cap_raw_centroid_v1
+        fn.argtypes = [ctypes.c_char_p,ctypes.c_size_t,ctypes.POINTER(ctypes.c_double)]
+        fn.restype = ctypes.c_int32
+        status = fn(data,len(data),out)
+    assert status == 0, f'native centroid oracle refused ({status})'
+    return tuple(out)
 
 
 class CapAdmission(unittest.TestCase):
@@ -55,14 +68,34 @@ class CapAdmission(unittest.TestCase):
                   for z, radius in [(0, 2), (3, 3), (7, 2.5), (10, 2)]]
         return self.b.loft_brep(curves, style="Normal")
 
+    def surface_witness(self, a, b, mode):
+        x,y = (self.o.shape_to_bytes(shape, triangles=False) for shape in (a,b))
+        out = (ctypes.c_double * 8)()
+        with self.h.native._lock:
+            fn = self.h.native._load_locked().library.narwhal_geometry_core_cap_surface_witness_v1
+            fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
+                           ctypes.c_uint32, ctypes.POINTER(ctypes.c_double)]
+            fn.restype = ctypes.c_int32
+            status = fn(x,len(x),y,len(y),mode,out)
+        self.assertEqual(status,0,'native loft/seam oracle refused')
+        return tuple(out)
+
+    def loft_patch(self, data, index):
+        bytep = ctypes.POINTER(ctypes.c_ubyte)
+        with self.h.native._lock:
+            fn = self.h.native._load_locked().library.narwhal_geometry_core_cap_loft_patch_v1
+            fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint32, bytep, ctypes.c_size_t]
+            fn.restype = ctypes.c_int64
+            size = fn(data,len(data),index,None,0)
+            self.assertTrue(0 < size <= self.h.native.MAX_BUFFER_BYTES)
+            out = (ctypes.c_ubyte * size)()
+            self.assertEqual(fn(data,len(data),index,out,size),size)
+        return self.o.shape_from_bytes(bytes(out),'TopoDS_Face')
+
     def test_normal_closed_sections_preserve_source_parametric_surface(self):
-        from OCP.BRepAdaptor import BRepAdaptor_Surface
         geom = self.loft()
         source = self.k.master_of(geom)
         self.assertIsNotNone(source)
-        surf = BRepAdaptor_Surface(self.o.unique_faces(source)[0])
-        self.assertGreaterEqual(surf.VDegree(), 2)
-        self.assertTrue(surf.IsURational() or surf.IsVRational())
         before = geom.Encode(), self.o.shape_to_bytes(source, triangles=False), copy.deepcopy(self.k.recipe_of(geom))
         out = self.cap(geom)
         master = self.k.master_of(out)
@@ -71,11 +104,10 @@ class CapAdmission(unittest.TestCase):
         # Native cap admission itself checks unchanged surface handle, location,
         # UV domain and exact trim coefficients; these SDK degree/rational checks
         # would additionally expose a producer reverting to a ruled/faceted loft.
-        curved = [f for f in self.o.unique_faces(master) if BRepAdaptor_Surface(f).GetType().name == "GeomAbs_BSplineSurface"]
-        self.assertEqual(len(curved), 1)
-        capped = BRepAdaptor_Surface(curved[0])
-        self.assertEqual((surf.UDegree(), surf.VDegree(), surf.IsURational(), surf.IsVRational()),
-                         (capped.UDegree(), capped.VDegree(), capped.IsURational(), capped.IsVRational()))
+        facts = self.surface_witness(source, master, 0)
+        self.assertGreaterEqual(facts[1],2)
+        self.assertTrue(facts[2] or facts[3])
+        self.assertEqual(facts[:4],facts[4:])
 
     def test_straight_conical_loft_caps_to_valid_exact_document(self):
         # Existing manufacturing round-trip fixture: do not replace it with a
@@ -85,39 +117,13 @@ class CapAdmission(unittest.TestCase):
         source=self.k.master_of(geom)
         self.assertEqual(self.o.face_types(source),{"CONE":1})
         before=self.o.shape_to_bytes(source,triangles=False)
-        from OCP.BRep import BRep_Tool
-        from OCP.BRepTools import BRepTools, BRepTools_WireExplorer
-        from OCP.TopAbs import TopAbs_FORWARD
-        from OCP.TopoDS import TopoDS
-        face=self.o.unique_faces(source)[0]
-        original=BRep_Tool.Surface_s(face)
-        u0,u1,v0,v1=BRepTools.UVBounds_s(face)
         converted=self.o._nurbs_convert(source)
         self.assertTrue(self.o.is_valid(converted))
         self.assertEqual(self.o.face_types(converted),{"BSPLINE":1})
-        nf=TopoDS.Face(self.o.unique_faces(converted)[0].Oriented(TopAbs_FORWARD))
-        surface=BRep_Tool.Surface_s(nf)
-        # An angular cut of a periodic rational basis does NOT preserve the 3-D
-        # seam locus: the original converter missed by up to 0.192343 units.
-        # This tests actual coordinates, not merely trim flags/UV classifications.
-        for u in (u0,u1):
-            for i in range(17):
-                v=v0+(v1-v0)*i/16
-                self.assertLess(original.Value(u,v).Distance(surface.Value(u,v)),1e-11)
-        explorer=BRepTools_WireExplorer(BRepTools.OuterWire_s(nf),nf)
-        seams=0
-        while explorer.More():
-            edge=explorer.Current(); explorer.Next()
-            if not BRep_Tool.IsClosed_s(edge,nf):
-                continue
-            seams+=1
-            first,last=BRep_Tool.Range_s(edge)
-            curve=BRep_Tool.Curve_s(edge,first,last)
-            pc=BRep_Tool.CurveOnSurface_s(edge,nf,first,last)
-            for i in range(17):
-                t=first+(last-first)*i/16; uv=pc.Value(t)
-                self.assertLess(min(abs(uv.X()-u0),abs(uv.X()-u1)),1e-12)
-                self.assertLess(curve.Value(t).Distance(surface.Value(uv.X(),uv.Y())),1e-11)
+        locus, uv, trim, seams, *_ = self.surface_witness(source, converted, 1)
+        self.assertLess(locus,1e-11)
+        self.assertLess(uv,1e-12)
+        self.assertLess(trim,1e-11)
         self.assertEqual(seams,2)
         for tolerance in (1e-6,.01):
             with self.subTest(tolerance=tolerance):
@@ -129,19 +135,11 @@ class CapAdmission(unittest.TestCase):
         self.assertEqual(before,self.o.shape_to_bytes(source,triangles=False))
 
     def test_joined_open_normal_loft_patches_then_cap(self):
-        from OCP.BRep import BRep_Tool
-        from OCP.BRepTools import BRepTools
-        from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
-        # Exact trimmed patches of the same Normal loft. Independently lofting
-        # quarter curves can differ numerically; Join correctly refuses those
-        # under its existing unchanged-trim contract, which we do not relax.
-        face = self.o.unique_faces(self.k.master_of(self.loft()))[0]
-        surface = BRep_Tool.Surface_s(face)
-        u0, u1, v0, v1 = BRepTools.UVBounds_s(face)
+        # Exact trims of one Normal loft support, not four independently fitted patches.
+        data = self.o.shape_to_bytes(self.k.master_of(self.loft()), triangles=False)
         pieces = []
         for i in range(4):
-            face = BRepBuilderAPI_MakeFace(surface, u0+(u1-u0)*i/4,
-                                           u0+(u1-u0)*(i+1)/4, v0, v1, 1e-7).Face()
+            face = self.loft_patch(data,i)
             pieces.append((str(i), self.b.occt_backed(face, self.o.native_master_recipe(face))))
         before = [g.Encode() for _, g in pieces]
         joined = self.b.join_breps(pieces, .01)
@@ -188,35 +186,30 @@ class CapAdmission(unittest.TestCase):
         self.assertIsNone(self.b.cap_planar_holes_occt(source, .01))
         self.assertIn("binding refused", self.b.last_occt_decline())
 
+    def native_fixture(self, kind, seed=None):
+        data = None if seed is None else self.o.shape_to_bytes(seed,triangles=False)
+        length = len(data) if data else 0
+        bytep = ctypes.POINTER(ctypes.c_ubyte)
+        with self.h.native._lock:
+            fn = self.h.native._load_locked().library.narwhal_geometry_core_cap_host_fixture_v1
+            fn.argtypes = [ctypes.c_uint32,ctypes.c_char_p,ctypes.c_size_t,bytep,ctypes.c_size_t]
+            fn.restype = ctypes.c_int64
+            size = fn(kind,data,length,None,0)
+            self.assertTrue(0 < size <= self.h.native.MAX_BUFFER_BYTES)
+            out = (ctypes.c_ubyte * size)()
+            self.assertEqual(fn(kind,data,length,out,size),size)
+        return bytes(out)
+
     def test_native_annular_bore_and_nonplanarity_via_actual_sdk(self):
-        from OCP.BRep import BRep_Builder
-        from OCP.BRepAdaptor import BRepAdaptor_Surface
-        from OCP.BRepBuilderAPI import BRepBuilderAPI_Sewing
-        from OCP.BRepGProp import BRepGProp
-        from OCP.GProp import GProp_GProps
-        from OCP.GeomAbs import GeomAbs_Plane
-        from OCP.TopAbs import TopAbs_VERTEX
-        from OCP.TopExp import TopExp_Explorer
-        from OCP.TopoDS import TopoDS
         for kind in (1, 2, 4):
             if kind == 1:
-                hollow = self.o.boolean(self.o.from_recipe({"kind": "cylinder", "radius": 3, "height": 5}), self.o.from_recipe({"kind": "cylinder", "radius": 1, "height": 5}), "DIFFERENCE")
-                sew = BRepBuilderAPI_Sewing(1e-7)
-                for face in self.o.unique_faces(hollow):
-                    props = GProp_GProps(); BRepGProp.SurfaceProperties_s(face, props)
-                    if BRepAdaptor_Surface(face).GetType() == GeomAbs_Plane and props.CentreOfMass().Z() > 4:
-                        continue
-                    sew.Add(face)
-                sew.Perform(); shape = sew.SewedShape()
+                shape = self.o.shape_from_bytes(self.native_fixture(1))
             elif kind == 2:
                 geom = self.b.make_srf_pt([(0,0,0), (2,0,0), (2,2,1), (0,2,0)])
                 shape = self.k.master_of(geom)
             else:
-                shape = self.k.master_of(self.h.faces(CYLINDER)[0][1])
-                ex = TopExp_Explorer(shape, TopAbs_VERTEX)
-                while ex.More():
-                    BRep_Builder().UpdateVertex(TopoDS.Vertex(ex.Current()), .005)
-                    ex.Next()
+                seed = self.k.master_of(self.h.faces(CYLINDER)[0][1])
+                shape = self.o.shape_from_bytes(self.native_fixture(4, seed), 'TopoDS_Face')
             geom = self.b.occt_backed(shape, self.o.native_master_recipe(shape))
             before = geom.Encode(), self.o.shape_to_bytes(shape, triangles=False)
             if kind == 1:
@@ -232,47 +225,11 @@ class CapAdmission(unittest.TestCase):
             self.assertEqual(before, (geom.Encode(), self.o.shape_to_bytes(shape, triangles=False)))
 
     def hostile_shapes(self):
-        from OCP.BRep import BRep_Builder, BRep_Tool
-        from OCP.Geom2d import Geom2d_BSplineCurve, Geom2d_Line
-        from OCP.gp import gp_Pnt2d, gp_Dir2d
-        from OCP.collections import Array1_gp_Pnt2d, Array1_double, Array1_int
-        from OCP.TopAbs import TopAbs_EDGE, TopAbs_WIRE
-        from OCP.TopExp import TopExp_Explorer
-        from OCP.TopoDS import TopoDS, TopoDS_Face, TopoDS_Wire
-        poles = Array1_gp_Pnt2d(1,5000)
-        knots = Array1_double(1,5000); mults = Array1_int(1,5000)
-        for i in range(1,5001):
-            poles.SetValue(i,gp_Pnt2d(0,i-1)); knots.SetValue(i,i-1)
-            mults.SetValue(i,2 if i in (1,5000) else 1)
-        huge = Geom2d_BSplineCurve(poles,knots,mults,1)
-        small = Geom2d_Line(gp_Pnt2d(0,0),gp_Dir2d(0,1))
-        for mode in ('pcurve1', 'pcurve2', 'wires', 'edges'):
-            face = self.k.master_of(self.h.faces(CYLINDER)[0][1])
-            builder = BRep_Builder()
-            if mode.startswith('pcurve'):
-                ex = TopExp_Explorer(face,TopAbs_EDGE)
-                while ex.More():
-                    edge = TopoDS.Edge(ex.Current())
-                    if BRep_Tool.IsClosed_s(edge,face):
-                        builder.UpdateEdge(edge, huge if mode=='pcurve1' else small,
-                                           small if mode=='pcurve1' else huge, face,1e-7)
-                        break
-                    ex.Next()
-                self.assertTrue(ex.More(), 'fixture must actually contain a seam')
-            else:
-                original = face; face = TopoDS_Face()
-                builder.MakeFace(face,BRep_Tool.Surface_s(original),1e-7)
-                wire = TopExp_Explorer(original,TopAbs_WIRE).Current()
-                if mode == 'wires':
-                    for _ in range(4097):
-                        builder.Add(face,wire)
-                else:
-                    repeated = TopoDS_Wire(); builder.MakeWire(repeated)
-                    edge = TopExp_Explorer(wire,TopAbs_EDGE).Current()
-                    for _ in range(17000):
-                        builder.Add(repeated,edge)
-                    builder.Add(face,repeated)
-            yield mode, self.o.shape_to_bytes(face,triangles=False)
+        seed = self.k.master_of(self.h.faces(CYLINDER)[0][1])
+        for name, kind in (('pcurve1',8),('pcurve2',11),('wires',9),('edges',10)):
+            # The native builder writes exact fixture bytes; only the supervised
+            # child ever decodes these resource-limit negative inputs.
+            yield name, self.native_fixture(kind,seed)
 
     def test_isolated_pcurves_occurrences_and_every_binding_operand(self):
         worker = importlib.import_module(self.h.name+'.cap_worker')
@@ -435,11 +392,8 @@ class CapAdmission(unittest.TestCase):
         for i in range(4):
             for j in range(4):
                 setattr(transform, f"M{i}{j}", MOVE[4*i+j])
-        from OCP.BRepGProp import BRepGProp
-        from OCP.GProp import GProp_GProps
         for geom in geometries:
-            props = GProp_GProps(); BRepGProp.VolumeProperties_s(self.k.master_of(geom), props)
-            geom.SetUserString("cap_probe_center_x", repr(props.CentreOfMass().X() + 100))
+            geom.SetUserString("cap_probe_center_x", repr(raw_centroid(self.h,self.k.master_of(geom))[0] + 100))
             geom.SetUserString("cap_probe_volume", repr(self.o.volume(self.k.master_of(geom))))
             self.b.transform_geometry(geom, transform)
         with tempfile.TemporaryDirectory(prefix="cap-document-", dir=ROOT/"tmp") as tmp:
@@ -460,8 +414,6 @@ def fresh_reload(path):
     try:
         document = r3.File3dm.Read(path)
         assert len(document.Objects) == 3
-        from OCP.BRepGProp import BRepGProp
-        from OCP.GProp import GProp_GProps
         for index, obj in enumerate(document.Objects):
             geom = obj.Geometry
             master = h.occt.from_recipe(h.kernel.recipe_of(geom))
@@ -471,12 +423,12 @@ def fresh_reload(path):
             assert abs(h.occt.volume(master)-float(geom.GetUserString("cap_probe_volume"))) < 1e-9
             if index == 0:
                 assert abs(h.occt.volume(master)-12*math.pi) < 1e-9
-            props = GProp_GProps(); BRepGProp.VolumeProperties_s(master, props)
-            assert abs(props.CentreOfMass().X()-float(geom.GetUserString("cap_probe_center_x"))) < 1e-9
+            centre = raw_centroid(h,master)
+            assert abs(centre[0]-float(geom.GetUserString("cap_probe_center_x"))) < 1e-9
             if index == 2:
                 assert abs(h.occt.volume(master)-98*math.pi) < 1e-9
             placement=list(MOVE)
-            placement[3]=props.CentreOfMass().X(); placement[7]=props.CentreOfMass().Y()
+            placement[3]=centre[0]; placement[7]=centre[1]
             inner = h.occt.transform(h.occt.from_recipe({"kind": "box", "dx": .5, "dy": .5, "dz": .5}), placement)
             fused = h.occt.boolean(master, inner, "UNION")
             assert h.occt.is_airtight(fused) and h.occt.face_types(fused) == expected

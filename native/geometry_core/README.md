@@ -123,6 +123,10 @@ links, and executes C and C++ consumers against both static and shared smoke pro
 
 ## Physical station preparation (additive ABI-4 capability)
 
+The headless preparation suite checks native station parameters against physical
+points measured by rhino3dm and independently projects source samples onto the
+requested section isocurve. It does not trust the preparation error report.
+
 Capability bit `1 << 8` exposes `narwhal_geometry_core_prepare_freeform_v1`.
 Exact OCCT curve projection supplies candidates including endpoints; Rust resolves
 unique physical stations, checks order/endpoints/placement and refuses ambiguity.
@@ -148,7 +152,18 @@ strict supported domain and proof limits; in particular sampled errors and float
 Bezier extraction are not end-to-end formal certificates. Existing parallel and
 local-edit exports/layouts are unchanged; ABI stays 4 with bits 0..7 retained.
 
+The native `pipeshell_fit_does_not_bound_independent_section_residual` test
+retains the rejected PipeShell candidate: direct projection of the frozen
+nonplanar sections and rail exposes a middle-section miss above 1e-3 despite
+a reported fit error below 1e-7. This is a regression diagnostic, not a
+production Sweep1 algorithm.
+
 ## Parallel-section surfacing (additive ABI-4 capability)
+
+The parallel regression oracle derives expected rail and section points from
+literal polynomials, independently projects those points onto the result, and
+samples the Jacobian and two-sided normals. The native replay test and headless
+host suite share this oracle; the sampled diagnostics are not certificates.
 
 Capability bit `1 << 6` exposes `narwhal_geometry_core_sweep1_parallel_v1`.
 This is a bounded **OURS parallel-section mode**, not Freeform: an open cubic rail
@@ -505,6 +520,12 @@ A test makes every writable page of the OCCT libraries above the base library re
 replays each of these operations, so one that starts writing shared state fails the suite.
 
 ## Native STEP export (capability bit 12)
+
+The Freeform STEP round-trip regression inspects the actual reader result,
+matching exact spline coefficients, trim intervals and face-edge incidence and
+checking closed-solid orientation, bounds, landmark, volume and centroid.
+The host driver retains the millimetre/inch and corruption witnesses without
+requiring Python OCP.
 
 `narwhal_geometry_core_step_export_v1` writes exact BinTools input as a STEP file with
 `STEPControl_AsIs` (a drilled box keeps its `CYLINDRICAL_SURFACE`), declaring and assuming

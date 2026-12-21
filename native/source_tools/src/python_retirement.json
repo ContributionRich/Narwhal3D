@@ -3289,8 +3289,8 @@
           "spike/test_extrusion_display_mesh.py"
         ],
         "mutants": [
-          "first derivative only: test_extrusion_creases stationary tangents RED",
-          "left one-sided tangent never reversed: test_extrusion_creases stationary tangents RED",
+          "first derivative only: exact_extrusion_kinks_distinguish_stationary_spans RED",
+          "left one-sided tangent never reversed: exact_extrusion_kinks_distinguish_stationary_spans RED",
           "only near-reversals count as breaks: kink_parameters_find_the_exact_g1_breaks_of_one_edge RED",
           "support knots outside the active domain kept: test_extrusion_creases support-knot check RED"
         ]

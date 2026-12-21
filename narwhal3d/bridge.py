@@ -5141,6 +5141,25 @@ def extract_subobject(geom, kind, sub_id):
     if kind not in SUBOBJECT_KINDS:
         raise SubObjectError(f"unknown sub-object kind {kind!r}; expected one of "
                              f"{', '.join(SUBOBJECT_KINDS)}")
+    if kind == "face" and isinstance(geom, (r3.Brep, r3.Extrusion, r3.Surface)):
+        k = _kernel()
+        cold = k.cold_master_brep(geom)
+        occt = _occt()
+        if cold is not None and occt is not None and _onbrep().ensure():
+            i = int(sub_id)
+            try:
+                data = occt.face_bytes_at(cold[0], i)
+            except occt.KernelError as exc:
+                raise SubObjectError(str(exc)) from exc
+            proxy = _onbrep().exact_brep_bytes(data, occt)
+            if proxy is not None:
+                parent = k.recipe_of(geom)
+                if parent and not k.record_recipe(proxy, {"kind": "face", "index": i, "a": parent}):
+                    raise ProxyBuildError("could not persist the exact geometry recipe")
+                k.register_master_bytes(proxy, data, "TopoDS_Face")
+                proxy.SetUserString(k.DOCUMENT_FORM_KEY, "exact")
+                _LAST_DOC_FORM[:] = ["exact", None]
+                return proxy
     source, topo = _subobject_source(geom)
     if source is None or topo is None:
         raise SubObjectError(f"{type(geom).__name__} has no faces, edges or vertices to pick")

@@ -236,14 +236,13 @@ class NativeRecipeReplay(unittest.TestCase):
     def test_composite_kinds(self):
         """Cap (supervised only), exact Join, Sweep1 parallel/Freeform, tapered extrusion."""
         sys.path.insert(0, str(ROOT / "spike"))
-        from test_surfacing_probe import fixture
+        from surfacing_fixture import fixture
         from narwhal3d import surfacing_backend as sb
 
         rail, sections, stations = fixture(parallel=True)
         parallel = sb.sweep1_parallel(rail, sections, stations, axis=[0., 0., 1.],
                                       across=[math.sqrt(.5), math.sqrt(.5), 0.]).recipe
-        rail, sections, stations = fixture()
-        freeform = sb.sweep1_freeform_approx(rail, sections, stations).recipe
+        freeform = sb.sweep1_freeform_approx(*fixture()).recipe
         side = {"kind": "extrusion", "profile": CIRCLE, "dir": [0, 0, 5], "solid": False}
         faces = K.unique_faces(K.from_recipe({"kind": "cylinder", "radius": 2.0, "height": 3.0}))
         packed = K.join_pack(faces)

@@ -5,12 +5,14 @@ controls: CREASE_MUTATION=split or legacy or crease. No shared source mutation.
 All curves and hollow prisms are generated; no private artwork is required.
 """
 import copy
+import ctypes
 import hashlib
 import importlib
 import math
 import os
 from pathlib import Path
 import runpy
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,73 +23,24 @@ print('PUBLIC_LOADED_BRIDGE', b.__file__)
 print('PUBLIC_LOADED_BACKEND', oc.__file__)
 
 
-def stationary_tangent_tests():
-    from OCP.collections import Array1_gp_Pnt, Array1_double, Array1_int
-    from OCP.Geom import Geom_BSplineCurve
-    from OCP.gp import gp_Pnt
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
-
-    # The one-sided-tangent rule is native (geometry_core extrusion_kinks); its first-order-
-    # only and left-sign mutants are native mutants, recorded in the retirement ledger.
-    tangent = lambda curve: oc.extrusion_kink_parameters(BRepBuilderAPI_MakeEdge(curve).Edge())
-    if os.environ.get('TANGENT_MUTATION', '') == 'skip':
-        tangent = lambda curve: []
-
-    def native(points, degree, domain, multiplicity):
-        poles = Array1_gp_Pnt(1, len(points))
-        weights = Array1_double(1, len(points))
-        for i, point in enumerate(points, 1):
-            poles.SetValue(i, gp_Pnt(*point)); weights.SetValue(i, 1.0)
-        knots, mult = Array1_double(1, 3), Array1_int(1, 3)
-        for i, value in enumerate(domain, 1):
-            knots.SetValue(i, value)
-            mult.SetValue(i, multiplicity if i == 2 else degree + 1)
-        return Geom_BSplineCurve(poles, weights, knots, mult, degree, False)
-
-    z = (0, 0, 0)
-    left2 = [(-2, 0, 0), (-1, 0, 0), z, z]
-    left3 = [(-2, 0, 0), z, z, z]
-    right2 = [z, (1, 0, 0), (2, 0, 0)]
-    right3 = [z, z, (2, 0, 0)]
-    cases = [('smooth-order2', left2 + right2, []),
-             ('kink-order2', left2 + [z, (0, 1, 0), (0, 2, 0)], 'kink'),
-             ('cusp-order2', [(2, 0, 0), (1, 0, 0), z, z] + right2, 'kink'),
-             ('smooth-order3', left3 + right3, []),
-             ('kink-order3', left3 + [z, z, (0, 2, 0)], 'kink'),
-             ('smooth-mixed-orders', left2 + right3, [])]
-    checks = 0
-    for domain in ((2.0, 5.0, 8.0), (-8.0, -5.0, -2.0)):
-        for label, points, expected in cases:
-            curve = native(points, 3, domain, 3)
-            assert curve.LocalDN(domain[1], 1, 2, 1).Magnitude() == 0
-            assert curve.LocalDN(domain[1], 2, 3, 1).Magnitude() == 0
-            try:
-                actual = tangent(curve)
-            except oc.KernelError as error:
-                raise AssertionError(f'valid stationary {label} {domain} must have a one-sided tangent: {error}') from error
-            want = [domain[1]] if expected == 'kink' else []
-            assert actual == want, (label, domain, actual, want)
-            checks += 1
-        # C1 parametric continuity does NOT guarantee G1 when the derivative is
-        # zero: x(t)=t^2 reverses direction at the simple interior knot.
-        cusp = native([(1, 0, 0), z, z, (1, 0, 0)], 2, domain, 1)
-        assert tangent(cusp) == [domain[1]], 'a stationary C1 cusp must not be skipped by knot multiplicity'
-        # Conversely, an odd-order stationary parametrization stays smooth.
-        smooth = native([(-1, 0, 0), z, z, z, (1, 0, 0)], 3, domain, 1)
-        assert tangent(smooth) == [], 'a stationary C2 odd-order curve is G1 smooth'
-        checks += 2
-        degenerate = native([z, z, z, z, z, (1, 0, 0), (2, 0, 0)], 3, domain, 3)
-        try:
-            tangent(degenerate)
-        except oc.KernelError as error:
-            assert 'undefined tangent' in str(error)
-        else:
-            raise AssertionError('a truly constant one-sided span must still decline')
-        checks += 1
-    print('STATIONARY_TANGENTS', checks, 'exact native one-sided cases PASS')
+# The 18-case derivative and kink matrix runs in the native geometry-core suite.
+# Keep the actual Python API's named refusal as a headless transport witness.
+def stationary_tangent_refusal():
+    wire = oc.wire_from_curve(dict(ctype='nurbs', degree=3,
+        poles=[[0, 0, 0]] * 5 + [[1, 0, 0], [2, 0, 0]],
+        weights=[1.] * 7, knots=[2.] * 3 + [5.] * 3 + [8.] * 3))
+    try:
+        oc.extrusion_kink_parameters(wire)
+    except oc.KernelError as error:
+        assert str(error) == 'extrusion profile has an undefined tangent'
+    else:
+        raise AssertionError('a constant one-sided span must still decline')
 
 
-stationary_tangent_tests()
+stationary_tangent_refusal()
+if '--stationary-only' in sys.argv:
+    print('PASS native stationary-tangent host refusal')
+    raise SystemExit(0)
 
 MUTATION = os.environ.get('CREASE_MUTATION', '')
 if MUTATION == 'split':
@@ -181,9 +134,36 @@ with tempfile.TemporaryDirectory(prefix='crease-roundtrip-') as directory:
     assert face_count(k.master_of(loaded)) == 6
     assert abs(oc.volume(k.master_of(loaded)) - 14) < 1e-7
 
-from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex
-from OCP.BRepExtrema import BRepExtrema_DistShapeShape
-from OCP.gp import gp_Pnt
+def boundary_distances(shape, points):
+    from narwhal3d import native_geometry as ng
+
+    data = oc.shape_to_bytes(shape, triangles=False)
+    rows = (ctypes.c_double * (3*len(points)))(*(v for p in points for v in p))
+    result = (ctypes.c_double * len(points))()
+    pointer = ctypes.POINTER(ctypes.c_double)
+    with ng._lock:
+        fn = ng._load_locked().library.narwhal_geometry_core_crease_membership_v1
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, pointer, ctypes.c_size_t, pointer]
+        fn.restype = ctypes.c_int32
+        status = fn(data,len(data),rows,len(points),result)
+    assert status == 0, f'crease boundary oracle refused ({status})'
+    return list(result)
+
+
+def check_crease_positions(lines, origin):
+    # The frozen profile is a radius-three 25-span loop. Station zero is
+    # the existing seam, not an additional editable edge or snap-only crease.
+    unmatched = [tuple((origin[0]+3*math.cos(2*math.pi*i/25),
+                        origin[1]+3*math.sin(2*math.pi*i/25), origin[2]+dz)
+                       for dz in (-.5, 0.)) for i in range(1,25)]
+    for line in lines:
+        assert len(line) == 2
+        pair = sorted(line,key=lambda p:p[2])
+        index = min(range(len(unmatched)), key=lambda j:max(math.dist(a,b) for a,b in zip(pair,unmatched[j])))
+        expected = unmatched.pop(index)
+        assert all(math.dist(a,b) < 1e-7 for a,b in zip(pair,expected)), ('crease position', pair, expected)
+    assert not unmatched
+
 
 for number, origin in (('synthetic-origin', (0, 0, -1.2)),
                        ('synthetic-translated', (17, -11, 4))):
@@ -206,15 +186,12 @@ for number, origin in (('synthetic-origin', (0, 0, -1.2)),
     targets = [t for src, edge, extent in sources for t in b.snap_source_targets(src, edge)]
     creases = [t for t in targets if t.curve.GetUserString('Narwhal3D:SnapFeature') == 'crease-isocurve']
     assert len(creases) == 24 and len(targets) == 48
-    # Prove exact membership against native master surfaces, independently of
-    # the edge serializer and display tessellation. Each vertical line is .5 high.
-    for target in creases:
-        assert abs(math.dist(*target.vertices) - .5) < 1e-7
-        for p in target.vertices:
-            vertex = BRepBuilderAPI_MakeVertex(gp_Pnt(*p)).Vertex()
-            distance = BRepExtrema_DistShapeShape(vertex, master)
-            distance.Perform()
-            assert distance.IsDone() and distance.Value() < 1e-7
+    check_crease_positions([rec['poles'] for rec in records], origin)
+    check_crease_positions([target.vertices for target in creases], origin)
+    # Test the actual host output against exact trimmed master faces, not the
+    # curve serializer or any geometry produced by the crease generator.
+    assert max(boundary_distances(master,[p for t in creases for p in t.vertices])) < 1e-7
+    assert boundary_distances(master,[(origin[0]+2,origin[1],origin[2]-.25)])[0] > .1
     assert digest(master) == before and face_count(master) == 10
     assert k.recipe_of(geom) == recipe_before and oc.volume(master) == old_volume
     replay = oc.from_recipe(recipe_before)
@@ -236,6 +213,10 @@ for number, origin in (('synthetic-origin', (0, 0, -1.2)),
         assert digest(k.master_of(reopened)) == before
         assert face_count(k.master_of(reopened)) == 10
     print(number, 'legacy faces=10 edges=24; snap-only creases=24; native bytes unchanged')
+if '--membership-only' in sys.argv:
+    print('PASS independent snap membership and exact legacy round-trip')
+    raise SystemExit(0)
+
 # The actual public display-profile generator has D1=0 at knot 20. Native
 # edge/face Common used to fail there and abort every snap source for the object.
 import ast
@@ -258,42 +239,27 @@ print('LEGACY_TRACE_CLIP 12 exact creases; stationary u=20 included; master unch
 
 # A genuine nonrectangular trim and a hole crossing u=1. These are native
 # pcurve wires on an exact extrusion surface, not polygons approximating geometry.
-from OCP.BRepAdaptor import BRepAdaptor_Surface
-from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakeWire
-from OCP.BRepLib import BRepLib
-from OCP.BRepCheck import BRepCheck_Analyzer
-from OCP.Geom import Geom_SurfaceOfLinearExtrusion
-from OCP.Geom2d import Geom2d_Line
-from OCP.gp import gp_Pnt2d, gp_Dir2d, gp_Trsf, gp_Vec
-surface = next(BRepAdaptor_Surface(f).Surface().Surface()
-               for f in oc.unique_faces(old)
-               if isinstance(BRepAdaptor_Surface(f).Surface().Surface(), Geom_SurfaceOfLinearExtrusion))
+def trim_fixture(mode):
+    from narwhal3d import native_geometry as ng
 
-def uv_wire(points):
-    wire = BRepBuilderAPI_MakeWire()
-    for start, end in zip(points, points[1:] + points[:1]):
-        dx, dy = end[0] - start[0], end[1] - start[1]
-        line = Geom2d_Line(gp_Pnt2d(*start), gp_Dir2d(dx, dy))
-        wire.Add(BRepBuilderAPI_MakeEdge(line, surface, 0, math.hypot(dx, dy)).Edge())
-    return wire.Wire()
+    data = oc.shape_to_bytes(old, triangles=False)
+    facts = (ctypes.c_double * 5)()
+    bytep = ctypes.POINTER(ctypes.c_ubyte)
+    with ng._lock:
+        fn = ng._load_locked().library.narwhal_geometry_core_crease_trim_fixture_v1
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint32, bytep,
+                       ctypes.c_size_t, ctypes.POINTER(ctypes.c_double)]
+        fn.restype = ctypes.c_int64
+        size = fn(data,len(data),mode,None,0,facts)
+        assert 0 < size <= ng.MAX_BUFFER_BYTES, f'exact pcurve fixture refused ({size})'
+        out = (ctypes.c_ubyte * size)()
+        assert fn(data,len(data),mode,out,size,facts) == size
+    return oc.shape_from_bytes(bytes(out), 'TopoDS_Edge' if mode == 3 else 'TopoDS_Face'), facts
 
-# CCW outer trapezoid; clockwise hole. At u=1, the top is v=2.5,
-# while the hole removes .8 <= v <= 1.4. Bounds-only clipping is wrong.
-outer = uv_wire([(0, 0), (2, 0), (2, 2), (0, 3)])
-hole = uv_wire([(.75, .8), (.75, 1.4), (1.25, 1.4), (1.25, .8)])
-maker = BRepBuilderAPI_MakeFace(surface, outer, True)
-maker.Add(hole)
-trimmed = maker.Face()
-BRepLib.BuildCurves3d_s(trimmed)
-assert BRepCheck_Analyzer(trimmed).IsValid(), 'hole witness must be a valid native trimmed face'
-for moved in (False, True):
-    witness = trimmed
-    offset = (17, -11, 4) if moved else (0, 0, 0)
-    if moved:
-        transform = gp_Trsf()
-        transform.SetTranslation(gp_Vec(*offset))
-        from OCP.TopLoc import TopLoc_Location
-        witness = trimmed.Moved(TopLoc_Location(transform))
+
+for mode in (0, 1):
+    witness, (z0, dz, x, y, z) = trim_fixture(mode)
+    assert oc.is_valid(witness), 'hole witness must be a valid native trimmed face'
     before = digest(witness)
     records = oc.extrusion_crease_curves(witness)
     assert len(records) == 2, 'hole splits crease into two exact inside intervals'
@@ -301,77 +267,40 @@ for moved in (False, True):
     for record in records:
         assert 'index' not in record and record['snap_feature'] == 'crease-isocurve'
         assert record['degree'] == 1 and len(record['poles']) == 2
-        poles = record['poles']
-        intervals.append(tuple(sorted((p[2] - offset[2] - surface.Value(1, 0).Z()) / surface.Direction().Z() for p in poles)))
-        for point in poles:
-            vertex = BRepBuilderAPI_MakeVertex(gp_Pnt(*point)).Vertex()
-            distance = BRepExtrema_DistShapeShape(vertex, witness)
-            distance.Perform()
-            assert distance.IsDone() and distance.Value() < 1e-7
+        intervals.append(tuple(sorted((p[2]-z0)/dz for p in record['poles'])))
+        assert max(boundary_distances(witness,record['poles'])) < 1e-7
     intervals.sort()
-    assert all(abs(a - e) < 1e-8 for pair, expected in zip(intervals, [(0, .8), (1.4, 2.5)])
-               for a, e in zip(pair, expected)), intervals
-    # Independently show that the missing portion really is outside the face.
-    point = surface.Value(1, 1.1)
-    point.Translate(gp_Vec(*offset))
-    distance = BRepExtrema_DistShapeShape(BRepBuilderAPI_MakeVertex(point).Vertex(), witness)
-    distance.Perform()
-    assert distance.Value() > .1, 'no crease may continue through the real trim hole'
+    assert all(abs(a-e) < 1e-8 for pair, expected in zip(intervals,[(0,.8),(1.4,2.5)])
+               for a,e in zip(pair,expected)), intervals
+    assert boundary_distances(witness,[(x,y,z)])[0] > .1, 'no crease may continue through the real trim hole'
     assert digest(witness) == before
 print('TRIM_HOLE_CLIP valid native trapezoid + hole; located and unlocated; exact intervals PASS')
 
-# #158: a boolean cut exactly at the profile kink leaves the crease AS a trim edge (u=1),
-# while the opposite edge's pcurve starts a hair outside it, so the face's UV bounds
-# straddle the kink. Hatching along that boundary raised HatchGen_IncoherentParity and
-# the object lost every snap. The crease is already an edge: no extra isocurve, no error.
-from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex as _MV
-from OCP.BRep import BRep_Builder
-from OCP.BRepTools import BRepTools as _BT
-from OCP.TopoDS import TopoDS_Wire
-from OCP.Geom2d import Geom2d_BSplineCurve
-from OCP.collections import Array1_gp_Pnt2d, Array1_double, Array1_int
-
-
-def _uv_bspline(points):
-    poles = Array1_gp_Pnt2d(1, len(points))
-    for i, point in enumerate(points, 1):
-        poles.SetValue(i, gp_Pnt2d(*point))
-    knots, mults = Array1_double(1, 2), Array1_int(1, 2)
-    for i in (1, 2):
-        knots.SetValue(i, i - 1.0)
-        mults.SetValue(i, len(points))
-    return Geom2d_BSplineCurve(poles, knots, mults, len(points) - 1)
-
-
-# u in [1, 2] between two kinks; both sides are exact u-iso trim edges; the curved top
-# edge ends a hair beyond each (within vertex tolerance), as the boolean result did.
-corners = [(1, 0), (2, 0), (2 + 4e-6, 2), (1 - 6e-7, 2)]
-verts = [_MV(surface.Value(*c)).Vertex() for c in corners]
-builder = BRep_Builder()
-for v in verts:
-    builder.UpdateVertex(v, 1e-5)
-wire = TopoDS_Wire()
-builder.MakeWire(wire)
-for i, seg in enumerate([((1, 0), (2, 0)), ((2, 0), (2, 2)), None, ((1, 2), (1, 0))]):
-    if seg is None:
-        top = _uv_bspline([corners[2], (1.5, 2.1), corners[3]])
-        edge = BRepBuilderAPI_MakeEdge(top, surface, verts[2], verts[3], 0, 1).Edge()
-    else:
-        start, end = seg
-        dx, dy = end[0] - start[0], end[1] - start[1]
-        line = Geom2d_Line(gp_Pnt2d(*start), gp_Dir2d(dx, dy))
-        edge = BRepBuilderAPI_MakeEdge(line, surface, verts[i], verts[(i + 1) % 4],
-                                       0, math.hypot(dx, dy)).Edge()
-    builder.Add(wire, edge)
-on_crease = BRepBuilderAPI_MakeFace(surface, wire, True).Face()
-BRepLib.BuildCurves3d_s(on_crease)
-lo, hi = _BT.UVBounds_s(on_crease)[:2]
+# #158: UV bounds straddle both kinks, but the trim edges already ARE the creases.
+on_crease, (lo,hi,*_) = trim_fixture(2)
 assert lo < 1.0 and hi > 2.0, ('witness must straddle both kinks', lo, hi)
-from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge as _MakeEdge
-assert {1.0, 2.0} <= set(oc.extrusion_kink_parameters(_MakeEdge(surface.BasisCurve()).Edge()))
+basis, _ = trim_fixture(3)
+assert {1.0, 2.0} <= set(oc.extrusion_kink_parameters(basis))
 records = oc.extrusion_crease_curves(on_crease)
 assert records == [], records
 print('CREASE_ON_TRIM_EDGE a crease that is a trim edge adds no isocurve and no error PASS')
+
+if '--trim-only' in sys.argv:
+    raise SystemExit(0)
+
+def wrapped_domain(wire):
+    from narwhal3d import native_geometry as ng
+
+    data = oc.shape_to_bytes(wire, triangles=False)
+    out = (ctypes.c_double * 4)()
+    with ng._lock:
+        fn = ng._load_locked().library.narwhal_geometry_core_wrapped_edge_domain_v1
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_double)]
+        fn.restype = ctypes.c_int32
+        status = fn(data,len(data),out)
+    assert status == 0, f'wrapped edge domain oracle refused ({status})'
+    return tuple(out)
+
 
 # This is the full lifetime fixture's wrapped cubic, not a polygon substitute.
 # Support knot 9 lies outside active domain [2,8]; splitting there is invalid.
@@ -385,12 +314,9 @@ for shift in (0, -20, 20):
     versioned = dict(legacy_profile, extrusion_kinks=1)
     wire = oc.wire_from_curve(versioned)
     assert len(oc._unique_edges(wire)) == 1, 'smooth wrapped cubic must remain a single edge'
-    from OCP.BRepAdaptor import BRepAdaptor_Curve
-    native_curve = BRepAdaptor_Curve(oc._unique_edges(wire)[0]).BSpline()
-    assert abs(native_curve.FirstParameter() - (2 + shift)) < 1e-10
-    assert abs(native_curve.LastParameter() - (8 + shift)) < 1e-10
-    assert oc.extrusion_kink_parameters(_MakeEdge(native_curve).Edge()) == [], \
-        'support knots are not profile joins'
+    for got, expected in zip(wrapped_domain(wire), (2+shift, 8+shift)*2):
+        assert abs(got-expected) < 1e-10, (got, expected)
+    assert oc.extrusion_kink_parameters(wire) == [], 'support knots are not profile joins'
     recipe = dict(kind='extrusion', profile=versioned, dir=[0, 0, 3], solid=True)
     solid = oc.from_recipe(recipe)
     previous = oc.from_recipe(dict(recipe, profile=legacy_profile))
@@ -398,6 +324,9 @@ for shift in (0, -20, 20):
     assert abs(oc.volume(solid) - oc.volume(previous)) < 1e-9
     assert digest(solid) == digest(previous), 'smooth wrapped profile retains exact legacy topology'
 print('WRAPPED_LIFETIME_PROFILE positive/negative domains; support knots excluded PASS')
+
+if '--wrapped-only' in sys.argv:
+    raise SystemExit(0)
 
 # Volume across an interior knot of an extruded B-spline edge. OCCT's own Gauss rule gave the
 # extrusion face ONE span along that edge: ExtrudeSrf of this region measured 68.729 (knot
@@ -425,22 +354,6 @@ print('KNOTTED_EXTRUSION_VOLUME C1 knots at 0.5 and 0.2 match closed forms PASS'
 # the extrusion face ONE span too: this prism's lateral face measured 69.795 (eps 1e-10) for the
 # closed form 69. The edge is a Pythagorean-hodograph cubic with a C1 knot, so its speed is a
 # polynomial: length 23, moments 212 (x ds) and 654/5 (y ds), exact rationals.
-from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
-from OCP.BRepBuilderAPI import (BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace,
-                                BRepBuilderAPI_MakeWire)
-from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
-from OCP.BRepGProp import BRepGProp
-from OCP.BRepOffsetAPI import BRepOffsetAPI_ThruSections
-from OCP.BRepPrimAPI import (BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCone, BRepPrimAPI_MakeCylinder,
-                             BRepPrimAPI_MakePrism, BRepPrimAPI_MakeRevol,
-                             BRepPrimAPI_MakeSphere, BRepPrimAPI_MakeTorus)
-from OCP.GProp import GProp_GProps
-from OCP.TopAbs import TopAbs_EDGE
-from OCP.TopExp import TopExp_Explorer
-from OCP.TopoDS import TopoDS
-from OCP.gp import gp_Ax1, gp_Ax2, gp_Circ, gp_Dir, gp_Pln, gp_Pnt, gp_Vec
-
-
 def knotted_ph(poles, z=0.0):
     edge = r.NurbsCurve(3, False, 4, 6)
     for i, xy in enumerate(poles):
@@ -471,40 +384,42 @@ for got in (oc.surface_centroid(faces[index - 1]), signature['centroid']):
 
 
 def raw(shape, eps):
-    props = GProp_GProps()
-    BRepGProp.SurfaceProperties_s(shape, props, eps)
-    c = props.CentreOfMass()
-    return props.Mass(), (c.X(), c.Y(), c.Z())
+    from narwhal3d import native_geometry as ng
+
+    data = oc.shape_to_bytes(shape, triangles=False)
+    out = (ctypes.c_double * 4)()
+    with ng._lock:
+        fn = ng._load_locked().library.narwhal_geometry_core_crease_raw_area_v1
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_double, ctypes.POINTER(ctypes.c_double)]
+        fn.restype = ctypes.c_int32
+        status = fn(data,len(data),eps,out)
+    assert status == 0, f'stock surface integral refused ({status})'
+    return out[0], tuple(out[1:])
 
 
-# Bit-identical on every shape without a knotted extrusion face, whole and face by face: the
-# volume fix's shape list, plus the planar faces beside the knotted one.
-box = BRepPrimAPI_MakeBox(4, 4, 4).Shape()
-fillet = BRepFilletAPI_MakeFillet(box)
-explorer = TopExp_Explorer(box, TopAbs_EDGE)
-while explorer.More():
-    fillet.Add(0.5, TopoDS.Edge(explorer.Current()))
-    explorer.Next()
-ruled = BRepOffsetAPI_ThruSections(True, True)
-for z, x in ((0, 0), (5, 2)):
-    circle = gp_Circ(gp_Ax2(gp_Pnt(x, 0, z), gp_Dir(0, 0, 1)), 2)
-    ruled.AddWire(BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(circle).Edge()).Wire())
-ruled.Build()
+def area_fixture(kind, cap):
+    from narwhal3d import native_geometry as ng
+
+    data = oc.shape_to_bytes(cap, triangles=False)
+    bytep = ctypes.POINTER(ctypes.c_ubyte)
+    with ng._lock:
+        fn = ng._load_locked().library.narwhal_geometry_core_crease_area_fixture_v1
+        fn.argtypes = [ctypes.c_uint32, ctypes.c_char_p, ctypes.c_size_t, bytep, ctypes.c_size_t]
+        fn.restype = ctypes.c_int64
+        size = fn(kind,data,len(data),None,0)
+        assert 0 < size <= ng.MAX_BUFFER_BYTES, f'area fixture {kind} refused ({size})'
+        out = (ctypes.c_ubyte * size)()
+        assert fn(kind,data,len(data),out,size) == size
+    return oc.shape_from_bytes(bytes(out))
+
+
+# Whole shapes and every face keep bit-identical stock integration on the
+# unknotted path, including the knotted revolve and natural-face prism controls.
 caps = [f for f in faces if oc._face_type_name(f) == 'PLANE']
 cap = max(caps, key=lambda f: raw(f, 1e-9)[0])
-shapes = {
-    'box': box, 'cylinder': BRepPrimAPI_MakeCylinder(2, 5).Shape(),
-    'frustum': BRepPrimAPI_MakeCone(5, 3, 6).Shape(), 'sphere': BRepPrimAPI_MakeSphere(3).Shape(),
-    'torus': BRepPrimAPI_MakeTorus(5, 1).Shape(),
-    'drilled': BRepAlgoAPI_Cut(box, BRepPrimAPI_MakeCylinder(
-        gp_Ax2(gp_Pnt(2, 2, -1), gp_Dir(0, 0, 1)), 1, 6).Shape()).Shape(),
-    'filleted': fillet.Shape(), 'oblique ruled': ruled.Shape(),
-    'knotted revolve': BRepPrimAPI_MakeRevol(cap, gp_Ax1(gp_Pnt(-1, 0, 0), gp_Dir(0, 1, 0)),
-                                             math.pi / 2).Shape(),
-    'natural-face prism': BRepPrimAPI_MakePrism(
-        BRepBuilderAPI_MakeFace(gp_Pln(), 0, 2, 0, 3).Face(), gp_Vec(0, 0, 1)).Shape(),
-}
-for name, shape in shapes.items():
+for kind, name in enumerate(('box', 'cylinder', 'frustum', 'sphere', 'torus', 'drilled',
+                             'filleted', 'oblique ruled', 'knotted revolve', 'natural-face prism')):
+    shape = area_fixture(kind, cap)
     for part in [shape] + oc.unique_faces(shape):
         for eps in (1e-9, 1e-10):
             assert oc._surface_properties(part, eps) == raw(part, eps), (name, eps)

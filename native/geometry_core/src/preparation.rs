@@ -205,6 +205,47 @@ pub unsafe extern "C" fn narwhal_geometry_core_prepare_freeform_v1(
     result
 }
 
+/// Compare SDK sample points `[parameter, x, y, z]` with trusted native geometry.
+///
+/// # Safety
+/// All spans must be live and disjoint. `rows` holds `4 * count` doubles.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_preparation_witness_v1(
+    data: *const u8,
+    length: usize,
+    mode: u32,
+    rows: *const f64,
+    count: usize,
+    error: *mut f64,
+) -> i32 {
+    extern "C" {
+        fn narwhal_occt_adapter_preparation_witness(
+            data: *const u8,
+            length: usize,
+            mode: u32,
+            rows: *const f64,
+            count: usize,
+            error: *mut f64,
+        ) -> i32;
+    }
+    if length == 0
+        || length > crate::MAX_BUFFER_BYTES
+        || mode > 1
+        || !(1..=260).contains(&count)
+        || !crate::span_metadata_is_valid(data, length)
+        || !crate::span_metadata_is_valid(rows, count * 4)
+        || !crate::span_metadata_is_valid(error.cast_const(), 1)
+        || crate::spans_overlap(data, length, error.cast(), 8)
+        || crate::spans_overlap(rows.cast(), count * 32, error.cast(), 8)
+        || unsafe { std::slice::from_raw_parts(rows, count * 4) }
+            .iter()
+            .any(|x| !x.is_finite())
+    {
+        return -1;
+    }
+    unsafe { narwhal_occt_adapter_preparation_witness(data, length, mode, rows, count, error) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

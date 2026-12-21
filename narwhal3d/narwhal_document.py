@@ -56,7 +56,7 @@ def _object_uuid(file_object) -> str:
 
 
 def _format_contract() -> tuple[str, int]:
-    version, current = occt_backend.legacy_document_format()
+    version, current = occt_backend.document_format()
     from .document_compat import writer_bintools_format
     return version, writer_bintools_format(current)
 
@@ -667,7 +667,8 @@ def _validate_in_worker(root: Path, count: int, *, reuse_proofs=False, bounds_sc
     # default binary, so its admission identity never matched the parent's and every
     # worker-measured bounds fact was discarded.
     extra_env = {name: os.environ[name]
-                 for name in ("NARWHAL_GEOMETRY_CORE", "NARWHAL_DOCUMENT_CORE", "NARWHAL_APPLICATION_CORE")
+                 for name in ("NARWHAL_GEOMETRY_CORE", "NARWHAL_DOCUMENT_CORE",
+                              "NARWHAL_APPLICATION_CORE", "NARWHAL_CONVERTER_SUPERVISOR")
                  if os.environ.get(name)}
     if collect_errors:
         extra_env["NARWHAL_DOCUMENT_COLLECT_ERRORS"] = "1"
