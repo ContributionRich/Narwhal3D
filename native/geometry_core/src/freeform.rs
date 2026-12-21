@@ -213,6 +213,60 @@ pub unsafe extern "C" fn narwhal_geometry_core_sweep1_freeform_approx_v1(
     result
 }
 
+/// Construct the independently measured interior-only negative fixture.
+///
+/// # Safety
+/// Trusted exact BinTools input; all spans must be live and disjoint.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_interior_corruption_v1(
+    data: *const u8,
+    length: usize,
+    output: *mut u8,
+    capacity: usize,
+    witness: *mut f64,
+) -> i64 {
+    extern "C" {
+        fn narwhal_occt_adapter_interior_corruption(
+            data: *const u8,
+            length: usize,
+            output: *mut u8,
+            capacity: usize,
+            required: *mut usize,
+            witness: *mut f64,
+        ) -> i32;
+    }
+    if length == 0
+        || length > MAX_BUFFER_BYTES
+        || capacity > MAX_BUFFER_BYTES
+        || !span_metadata_is_valid(data, length)
+        || !span_metadata_is_valid(witness.cast_const(), 1)
+        || !output_metadata_is_valid(output, capacity)
+        || spans_overlap(data, length, output, capacity)
+        || spans_overlap(data, length, witness.cast(), 8)
+        || spans_overlap(output, capacity, witness.cast(), 8)
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    let mut required = 0;
+    let status = unsafe {
+        narwhal_occt_adapter_interior_corruption(
+            data,
+            length,
+            output,
+            capacity,
+            &mut required,
+            witness,
+        )
+    };
+    if status != ADAPTER_OK && status != ADAPTER_BUFFER_TOO_SMALL {
+        return adapter_error(status);
+    }
+    if required > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    required as i64
+}
+
 /// Compare the original tensor-product coefficients, independently of recipe replay.
 ///
 /// # Safety

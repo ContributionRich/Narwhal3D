@@ -25,7 +25,8 @@ from OCP.Geom import Geom_TrimmedCurve
 from OCP.GeomAPI import GeomAPI_ProjectPointOnCurve, GeomAPI_ProjectPointOnSurf
 from OCP.gp import gp_Pnt, gp_Vec
 import rhino3dm as r3
-from test_surfacing_interior import assert_interior_equal, change_only_interior, oracle_part
+from test_surfacing_interior import assert_interior_equal, change_only_interior
+from test_surfacing_parallel import oracle_part
 
 MATRIX=[1.2,0,0,13, 0,.8,0,-4, 0,0,1.5,2, 0,0,0,1]
 

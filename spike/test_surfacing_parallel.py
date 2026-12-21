@@ -6,6 +6,7 @@ Run with NARWHAL_GEOMETRY_CORE pointing at the newly built ABI-4 library.
 import copy
 import ctypes
 import json
+from io import BytesIO
 import math
 import os
 from pathlib import Path
@@ -17,11 +18,11 @@ import unittest
 from unittest.mock import patch
 
 from surfacing_fixture import fixture, ROOT
-from test_surfacing_interior import oracle_part
 from narwhal3d.kernel import occt_backend as ob
 from narwhal3d import bridge, kernel, native_geometry as ng, surfacing_backend as sb
+from OCP.BinTools import BinTools
 from OCP.BRep import BRep_Tool
-from OCP.TopoDS import TopoDS
+from OCP.TopoDS import TopoDS, TopoDS_Shape
 from OCP.GeomAPI import GeomAPI_ProjectPointOnSurf
 from OCP.gp import gp_Pnt, gp_Vec
 import rhino3dm as r3
@@ -35,6 +36,13 @@ def build(rail=None, sections=None, parameters=None, **kw):
     return sb.sweep1_parallel(r if rail is None else rail, s if sections is None else sections,
                              p if parameters is None else parameters,
                              axis=kw.pop('axis', AXIS), across=kw.pop('across', ACROSS), **kw)
+
+
+def oracle_part(ob, native, cast=None):
+    part = TopoDS_Shape()
+    BinTools.Read_s(part, BytesIO(ob.shape_to_bytes(native, triangles=False)))
+    assert not part.IsNull(), 'independent OCP reader found no shape'
+    return part if cast is None else cast(part)
 
 
 def surface(shape):

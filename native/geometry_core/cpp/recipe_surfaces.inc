@@ -1120,6 +1120,48 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_pipe_thick(
   });
 }
 
+// Negative fixture only: move one pole whose basis support misses every
+// constrained station, then measure the actual boundary and interior geometry.
+extern "C" int narwhal_occt_adapter_interior_corruption(
+    const std::uint8_t* data, std::size_t length, std::uint8_t* output,
+    std::size_t capacity, std::size_t* required, double* witness) noexcept {
+  try {
+    const auto shape = deserialize_shape(data, length);
+    ShapeMap faces;
+    map_shapes(shape, TopAbs_FACE, faces);
+    if (faces.Extent() != 1) return kPolicyRefused;
+    const auto source = Handle(Geom_BSplineSurface)::DownCast(
+        BRep_Tool::Surface(TopoDS::Face(faces.FindKey(1))));
+    if (source.IsNull() || source->NbUPoles() < 3) return kPolicyRefused;
+    auto changed = Handle(Geom_BSplineSurface)::DownCast(source->Copy());
+    constexpr std::array<double, 3> stations{0., .45, 1.};
+    std::vector<double> full;
+    for (int i = 1; i <= source->NbVKnots(); ++i)
+      full.insert(full.end(), source->VMultiplicity(i), source->VKnot(i));
+    int j = 2;
+    for (; j < source->NbVPoles(); ++j) {
+      if (full.at(j-1) > stations[0] && full.at(j+source->VDegree()) < stations[1]) break;
+    }
+    if (j == source->NbVPoles()) return kPolicyRefused;
+    changed->SetPole(2, j, source->Pole(2, j).Translated(gp_Vec(.04, -.03, .02)), source->Weight(2, j));
+    const auto distance = [&](double u, double v) {
+      return source->Value(u, v).Distance(changed->Value(u, v));
+    };
+    for (double v : stations) for (int i = 0; i <= 64; ++i)
+      if (!(distance(i/64., v) < 1e-12)) return kPolicyRefused;
+    for (double u : {0., 1.}) for (int i = 0; i <= 128; ++i)
+      if (!(distance(u, i/128.) < 1e-12)) return kPolicyRefused;
+    *witness = 0.;
+    for (int i = 0; i <= 256; ++i) *witness = std::max(*witness, distance(.5, i/256.));
+    if (!(*witness > 1e-4)) return kPolicyRefused;
+    BRepBuilderAPI_MakeFace maker(changed, 1e-7);
+    if (!maker.IsDone()) return kKernelFailure;
+    auto face = maker.Face();
+    face.Orientation(shape.Orientation());
+    return copy_serialized(serialize_shape(face), output, capacity, required);
+  } catch (...) { return kUnexpectedFailure; }
+}
+
 // Independent coefficient oracle for exact Freeform persistence witnesses.
 extern "C" int narwhal_occt_adapter_compare_surface_coefficients(
     const std::uint8_t* a, std::size_t na, const std::uint8_t* b, std::size_t nb,
