@@ -84,6 +84,27 @@ Clipboard trait providers. **No desktop clipboard ownership, external-applicatio
 interchange, platform image formats, or winit/OS delivery was exercised.** The
 existing arboard adapter and its in-process fallback are unchanged; their errors
 must not be inferred away from these results. No OS window/display server was
-created. Capture still uses the active viewport's dimensions; arbitrary typed
-width/height options are not implemented. No desktop, Windows, cross-GPU,
-release or complete application gate qualification is claimed.
+created. No desktop, Windows, cross-GPU, release or complete application gate qualification is claimed.
+
+## Capture at a typed size (acceptance item 3)
+
+`ViewCaptureToFile <path>.png [Width=<pixels>] [Height=<pixels>]` renders the active
+view at the typed size (`Scene::capture_sized`); it never resamples the viewport's frame.
+One option alone keeps the viewport's aspect; neither keeps the viewport's size, as
+before. OURS: the frame shows what the viewport would show at that size, so the field of
+view spans the larger side; a frame narrower than the viewport can therefore show less
+at its sides. Lines keep their pixel width at every size.
+
+- `app::picture::tests::a_capture_has_the_typed_size_and_exact_framing`: five sizes, wide,
+  tall and the viewport's own. The expected pixel rectangle of a quad is worked out by hand
+  from the 50 mm lens and 36 mm sensor, not read from the renderer. Every pixel more than
+  2 pixels from the rectangle's edges must be inside or outside it as expected. Parallel
+  (Top) view in Shaded mode only.
+- `a_capture_refuses_what_it_cannot_do`: bad sizes, sizes over the GPU's side limit or
+  over 7680 x 4320 pixels in all, unknown options, and the reference command's other
+  options are refused by name and write no file.
+- `a_capture_line_splits_into_path_and_options`: paths with spaces, `=` and quotes.
+
+A failed GPU allocation is reported instead of ending the app, but no test provokes one.
+Clipboard capture, other file formats, scale, units, resolution (DPI), aspect lock,
+grid and axes switches and transparent background are not implemented.

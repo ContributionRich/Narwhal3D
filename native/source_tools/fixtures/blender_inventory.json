@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "count": 4835,
+  "count": 4830,
   "sites": [
     {
       "file": "blender_patches/apply_deferred_first_present.py",
@@ -13381,31 +13381,6 @@
       "file": "native/narwhal_host/src/lib.rs",
       "symbol": "gpu",
       "occurrence": 80
-    },
-    {
-      "file": "native/narwhal_host/src/lib.rs",
-      "symbol": "gpu",
-      "occurrence": 81
-    },
-    {
-      "file": "native/narwhal_host/src/lib.rs",
-      "symbol": "gpu",
-      "occurrence": 82
-    },
-    {
-      "file": "native/narwhal_host/src/lib.rs",
-      "symbol": "gpu",
-      "occurrence": 83
-    },
-    {
-      "file": "native/narwhal_host/src/lib.rs",
-      "symbol": "gpu",
-      "occurrence": 84
-    },
-    {
-      "file": "native/narwhal_host/src/lib.rs",
-      "symbol": "gpu",
-      "occurrence": 85
     },
     {
       "file": "native/narwhal_host/src/main.rs",

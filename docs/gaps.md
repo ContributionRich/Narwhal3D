@@ -147,7 +147,7 @@ Status: **Mostly missing**.
 | Diagnostic display (Diffuse, Chrome, Zebra, Curvature, Min Radius) | Missing | The Rust catalog registers the modes with their shader parameters and color ramps (`native/pure_core/src/display_modes.rs`, #1119), off by default; the native host still has to enable and draw them. Curvature and Min Radius are approximate tessellation display only, never a measurement path (exact curvature is #978/#1077) |
 | Materials/textures/lights/environments | Missing | Document types, editors, persistence, import/export |
 | Render output | Missing | Settings, camera/output workflow, color management and file output |
-| View capture | Missing | Clipboard/file actions and predictable resolution/framing |
+| View capture | Partial | The native host writes a PNG at a typed width and height (#1137); clipboard capture, other formats, scale, transparent background and grid/axes options remain |
 
 ## Viewports and navigation
 

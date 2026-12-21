@@ -146,7 +146,7 @@ pub struct App {
     /// What the open modal dialog's answer is for.
     dialog_purpose: Option<dialogs::Purpose>,
     /// A requested view capture (the host renders it: `service_capture`).
-    capture: Option<std::path::PathBuf>,
+    capture: Option<picture::Capture>,
     /// A running annotation command (Text, Leader, Dim*).
     annotating: Option<annot::Pending>,
     tooling: Option<measure::Pending>,
@@ -1430,7 +1430,9 @@ impl App {
                 Some(p) => self.begin_picture(p),
                 None => self.picture_source(),
             },
-            "viewcapturetofile" => self.request_capture(path),
+            "viewcapturetofile" => {
+                picture::Capture::parse(rest).and_then(|c| self.request_capture(c))
+            }
             "units" => self.units_command(),
             "print" => match path {
                 Some(p) => Ok(self.print_typed(&p)),
