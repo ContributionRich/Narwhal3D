@@ -177,6 +177,7 @@ mod sys {
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
+        pub fn nhd_opennurbs_version() -> i32;
         pub fn nhd_geometry_transform(
             bytes: *const u8,
             n: usize,
@@ -606,6 +607,10 @@ mod imp {
     pub fn signed_volume(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         call!(nhd_brep_signed_volume(bytes.as_ptr(), bytes.len()))
     }
+    pub fn opennurbs_version() -> Result<i32, Error> {
+        // SAFETY: no arguments; returns a constant.
+        Ok(unsafe { sys::nhd_opennurbs_version() })
+    }
     pub fn transform(bytes: &[u8], m: &[f64; 16]) -> Result<Vec<u8>, Error> {
         call!(nhd_geometry_transform(
             bytes.as_ptr(),
@@ -854,6 +859,9 @@ mod imp {
         no()
     }
     pub fn set_user_string(_: &[u8], _: &str, _: Option<&str>) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn opennurbs_version() -> Result<i32, Error> {
         no()
     }
     pub fn transform(_: &[u8], _: &[f64; 16]) -> Result<Vec<u8>, Error> {

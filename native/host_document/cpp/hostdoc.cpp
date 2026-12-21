@@ -834,6 +834,10 @@ static std::unique_ptr<ON_Geometry> exact_nurbs_form(std::unique_ptr<ON_Geometry
     return g;  // points, point clouds and meshes transform exactly as they are
 }
 
+// The openNURBS version this library writes archives with (ON::Version(), as the
+// standalone object encoding records it next to the archive bytes).
+int nhd_opennurbs_version() { return static_cast<int>(ON::Version()); }
+
 uint8_t* nhd_geometry_transform(const uint8_t* bytes, size_t n, const double* m16, size_t* size, char** error) {
     uint8_t* r = nullptr;
     guard(error, [&] {

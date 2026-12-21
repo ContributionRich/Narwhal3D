@@ -2097,6 +2097,20 @@ pub mod build {
         }
         Ok(ffi::build_poly_curve(&plan)?.into())
     }
+    /// The openNURBS version the archives are written with (`ON::Version()`), as a
+    /// standalone object encoding records it beside the bytes.
+    pub fn opennurbs_version() -> Result<i32> {
+        Ok(ffi::opennurbs_version()?)
+    }
+    /// An object archive under a row-major affine `m`, exactly (openNURBS's own
+    /// transform; a non-similarity goes through the exact NURBS form first).
+    pub fn transformed(bytes: &[u8], m: &[f64; 16]) -> Result<Arc<[u8]>> {
+        Ok(ffi::transform(bytes, m)?.into())
+    }
+    /// An object archive with one geometry user string set (`Some`) or removed.
+    pub fn with_user_string(bytes: &[u8], key: &str, value: Option<&str>) -> Result<Arc<[u8]>> {
+        Ok(ffi::set_user_string(bytes, key, value)?.into())
+    }
     /// A point object (ON_Point).
     pub fn point(p: [f64; 3]) -> Result<Arc<[u8]>> {
         if p.iter().any(|v| !v.is_finite()) {
