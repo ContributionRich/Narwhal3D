@@ -20,8 +20,9 @@ class LifetimeAdmissionTests(unittest.TestCase):
             'capability': 'GREEN', 'mutation-retention': 'RED',
             'mutation-premature': 'RED', 'mutation-copy': 'RED', 'mutation-unload': 'RED',
         }
-        self.evidence = {'source_sha256': 'source', 'master_lifetime': {
-            'abi': 1, 'platform': 'linux-x86_64', 'library_sha256': 'binary',
+        self.evidence = {'entries': [dict(label='control', status='GREEN', sha256='binary', native_abi_sha256='native')],
+                         'source_sha256': 'source', 'master_lifetime': {
+            'abi': 1, 'platform': 'linux-x86_64', 'library_sha256': 'binary', 'native_abi_sha256': 'native',
             'host_sha256': loader._selected_hosts('linux-x86_64')['linux-x86_64'], 'source_sha256': 'source',
             'loader_sha256': 'loader', 'checks': self.checks}}
         self.hashes = patch.object(loader, '_sha', side_effect=lambda path: 'loader' if str(path).endswith('native_document_observer.py') else 'source')
@@ -51,7 +52,7 @@ class LifetimeAdmissionTests(unittest.TestCase):
             self.assertFalse(self.allowed(evidence), field)
 
     def test_wrong_hashes_abi_and_platform_refuse(self):
-        for field in ('abi', 'platform', 'library_sha256', 'host_sha256', 'source_sha256', 'loader_sha256'):
+        for field in ('abi', 'platform', 'library_sha256', 'native_abi_sha256', 'host_sha256', 'source_sha256', 'loader_sha256'):
             evidence = copy.deepcopy(self.evidence)
             evidence['master_lifetime'][field] = 'wrong'
             self.assertFalse(self.allowed(evidence), field)

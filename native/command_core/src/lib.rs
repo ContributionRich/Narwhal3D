@@ -880,6 +880,11 @@ fn deliver(out: &mut ReplyRecord, reply: &Reply) -> Result<(), i32> {
                 engine::Payload::ExtrudeCrv(request) => {
                     [request.distance, f64::from(request.flags), 0.0]
                 }
+                engine::Payload::Extrude(request) => [
+                    request.distance,
+                    f64::from(request.flags),
+                    request.taper_deg,
+                ],
                 engine::Payload::CreateRectangle(corners, _) => corners[0],
                 engine::Payload::CreatePlanarSurface(corners) => corners[0],
                 engine::Payload::CreatePipe(request) => request.rows()[1],
@@ -1327,6 +1332,11 @@ pub unsafe extern "C" fn nc_session_claim(session: SessionHandle, claim: *mut Cl
             engine::Payload::ExtrudeCrv(request) => {
                 [request.distance, f64::from(request.flags), 0.0]
             }
+            engine::Payload::Extrude(request) => [
+                request.distance,
+                f64::from(request.flags),
+                request.taper_deg,
+            ],
             engine::Payload::CreateRectangle(corners, _) => corners[0],
             engine::Payload::CreatePlanarSurface(corners) => corners[0],
             engine::Payload::CreatePipe(request) => request.rows()[1],

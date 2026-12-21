@@ -37,6 +37,7 @@ checksum = "6e634e2e0ebac1ee034020da1ca582e17ffe4e0f5e985823721e168928136dcb"
 dependencies = [
  "crc32fast",
  "miniz_oxide",
+ "zlib-rs",
 ]
 
 [[package]]
@@ -72,6 +73,16 @@ name = "narwhal-app-paths"
 version = "0.1.0"
 
 [[package]]
+name = "narwhal-cdr-core"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "flate2",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "narwhal-detmath"
 version = "0.1.0"
 dependencies = [
@@ -88,6 +99,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "narwhal-app-paths",
+ "narwhal-cdr-core",
  "narwhal-document-core",
  "narwhal-pure-core",
  "serde_json",
@@ -126,6 +138,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
 dependencies = [
  "serde_core",
+ "serde_derive",
 ]
 
 [[package]]
@@ -183,6 +196,12 @@ name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+
+[[package]]
+name = "zlib-rs"
+version = "0.6.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e4ed0bf7436019eef56a2c8f4a7a7b420b63852ef94040b93a82877682feb14"
 
 [[package]]
 name = "zmij"

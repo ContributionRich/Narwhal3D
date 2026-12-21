@@ -227,7 +227,7 @@ def _inspect(layout_was_ready):
           f"{len(boxes)} buttons, dead: {', '.join(dead[:6]) or 'none'}")
     toolbar_enabled, toolbar_total = toolbars.coverage(set(ui.COMMANDS))
     check("toolbar actions are runnable or explicitly unavailable",
-          (toolbar_enabled, toolbar_total) == (128, 525),
+          (toolbar_enabled, toolbar_total) == (129, 525),
           f"{toolbar_enabled}/{toolbar_total}")
 
     class RepeatState:

@@ -114,6 +114,23 @@ pub const WIDE: &[(f32, f32)] = &[(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)
 pub const CREASE_COS: f32 = 0.766; // cos 40 degrees
 
 impl Mode {
+    /// MEASURED: pinned openNURBS ON_StandardDisplayModeId constants.
+    pub fn document_id(self) -> narwhal_host_document::Id {
+        let uuid = match self {
+            Self::Wireframe => "1311adcb-d89e-4051-a3f0-f64441fb8ec6",
+            Self::Shaded => "8bc8debe-c83b-4c47-b13c-9db074510cac",
+            Self::Rendered => "cae60bae-2d51-4299-abf7-a339fca86f3b",
+            Self::Ghosted => "ff608b97-81d3-4186-831c-41f7dc140881",
+            Self::XRay => "b5c19d5d-0aec-4ff7-a10e-e052e660263a",
+            Self::Technical => "63612c72-778f-4afd-b81b-17426fdfe8a6",
+            Self::Pen => "f4616fa5-a831-4620-a97e-9b807d5ec376",
+            Self::Artistic => "b46ab226-05a0-4568-b454-4b1ab721c675",
+        };
+        narwhal_host_document::Id::parse_uuid(uuid).expect("standard display UUID")
+    }
+}
+
+impl Mode {
     /// The implemented modes in the Blender app's catalog order (`views.DISPLAY_MODES`
     /// filtered on `implemented`, as its Display panel lists them).
     pub const IMPLEMENTED: [Mode; 8] = [
@@ -556,6 +573,8 @@ struct Buffer {
 
 pub struct Renderer {
     lit: wgpu::RenderPipeline,
+    shadow_pipeline: wgpu::RenderPipeline,
+    shadow: Option<(f64, Buffer)>,
     glass: wgpu::RenderPipeline,
     /// Transparent triangles (alpha < 1), re-sorted back to front for each view.
     glass_tris: Vec<[Vertex; 3]>,
@@ -601,6 +620,12 @@ pub struct Renderer {
     /// Picture rectangles, each with its image's bind group.
     pictures: Vec<(Buffer, wgpu::BindGroup)>,
     picture_pipeline: wgpu::RenderPipeline,
+    picture_preview_pipeline: wgpu::RenderPipeline,
+    picture_preview: Option<(
+        std::sync::Arc<crate::document::Picture>,
+        Buffer,
+        wgpu::BindGroup,
+    )>,
     picture_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     /// The multisampled colour and depth targets, made for the target's size.
@@ -726,6 +751,13 @@ impl Renderer {
         );
         // Faces are pushed back slightly so their own edges draw on top.
         let lit = pipeline(wgpu::PrimitiveTopology::TriangleList, "fs_lit", 2, true);
+        let shadow_pipeline = blended(
+            wgpu::PrimitiveTopology::TriangleList,
+            "fs_flat",
+            0,
+            true,
+            true,
+        );
         let lines = pipeline(wgpu::PrimitiveTopology::LineList, "fs_flat", 0, true);
         let lines_through = pipeline(wgpu::PrimitiveTopology::LineList, "fs_flat", 0, false);
         let xray_glass = blended_w(
@@ -817,48 +849,56 @@ impl Renderer {
             immediate_size: 0,
         });
         let pic_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2];
-        let picture_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("picture"),
-            layout: Some(&pic_pl),
-            vertex: wgpu::VertexState {
-                module: &pic_module,
-                entry_point: Some("vs"),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<PicVertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &pic_attrs,
-                })],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &pic_module,
-                entry_point: Some("fs"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: Default::default(),
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                stencil: Default::default(),
-                bias: wgpu::DepthBiasState {
-                    constant: 2,
-                    slope_scale: 1.0,
-                    clamp: 0.0,
+        let picture_pipeline_with = |preview: bool| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("picture"),
+                layout: Some(&pic_pl),
+                vertex: wgpu::VertexState {
+                    module: &pic_module,
+                    entry_point: Some("vs"),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<PicVertex>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &pic_attrs,
+                    })],
+                    compilation_options: Default::default(),
                 },
-            }),
-            multisample: wgpu::MultisampleState {
-                count: SAMPLES,
-                ..Default::default()
-            },
-            multiview_mask: None,
-            cache: None,
-        });
+                fragment: Some(wgpu::FragmentState {
+                    module: &pic_module,
+                    entry_point: Some("fs"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: preview.then_some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                primitive: Default::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(!preview),
+                    depth_compare: Some(if preview {
+                        wgpu::CompareFunction::Always
+                    } else {
+                        wgpu::CompareFunction::LessEqual
+                    }),
+                    stencil: Default::default(),
+                    bias: wgpu::DepthBiasState {
+                        constant: 2,
+                        slope_scale: 1.0,
+                        clamp: 0.0,
+                    },
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: SAMPLES,
+                    ..Default::default()
+                },
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let picture_pipeline = picture_pipeline_with(false);
+        let picture_preview_pipeline = picture_pipeline_with(true);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("picture"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -868,9 +908,13 @@ impl Renderer {
         Self {
             pictures: Vec::new(),
             picture_pipeline,
+            picture_preview_pipeline,
+            picture_preview: None,
             picture_layout,
             sampler,
             lit,
+            shadow_pipeline,
+            shadow: None,
             glass,
             glass_tris: Vec::new(),
             glass_buffer: None,
@@ -934,6 +978,20 @@ impl Renderer {
         skip: &[bool],
     ) {
         self.origin = origin;
+        let batch = crate::shadow::batch(shaded);
+        self.shadow = batch.positions.first().and_then(|p| {
+            let vertices: Vec<_> = batch
+                .positions
+                .iter()
+                .zip(&batch.alphas)
+                .map(|(p, a)| Vertex {
+                    pos: f32v(*p, origin),
+                    normal: [0., 0., 1.],
+                    color: [0., 0., 0., *a as f32],
+                })
+                .collect();
+            Self::upload(gpu, &vertices).map(|buffer| (p[2], buffer))
+        });
         let mut v = Vec::with_capacity(shaded.triangles.len() * 3);
         self.glass_tris.clear();
         for (k, t) in shaded.triangles.iter().enumerate() {
@@ -988,74 +1046,116 @@ impl Renderer {
     /// Uploads the Picture rectangles and their images (after [`Renderer::set_scene`],
     /// whose origin they share).
     pub fn set_pictures(&mut self, gpu: &Gpu, pictures: &[&crate::document::Picture]) {
-        self.pictures.clear();
-        for p in pictures {
-            if p.width == 0 || p.height == 0 || p.rgba.len() != (p.width * p.height * 4) as usize {
-                continue;
+        self.pictures = pictures
+            .iter()
+            .filter_map(|p| self.upload_picture(gpu, p, p.corners))
+            .collect();
+    }
+
+    pub fn set_picture_preview(
+        &mut self,
+        gpu: &Gpu,
+        preview: Option<&crate::preview::PicturePreview>,
+    ) {
+        let Some(p) = preview else {
+            self.picture_preview = None;
+            return;
+        };
+        if let Some((image, buffer, _)) = &self.picture_preview {
+            if std::sync::Arc::ptr_eq(image, &p.image) {
+                let v = |k: usize, uv| PicVertex {
+                    pos: f32v(p.corners[k], self.origin),
+                    uv,
+                };
+                let quad = [
+                    v(0, [0., 1.]),
+                    v(1, [1., 1.]),
+                    v(2, [1., 0.]),
+                    v(0, [0., 1.]),
+                    v(2, [1., 0.]),
+                    v(3, [0., 0.]),
+                ];
+                gpu.queue
+                    .write_buffer(&buffer.buffer, 0, bytemuck::cast_slice(&quad));
+                return;
             }
-            let size = wgpu::Extent3d {
-                width: p.width,
-                height: p.height,
-                depth_or_array_layers: 1,
-            };
-            let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("picture"),
-                size,
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8UnormSrgb,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            });
-            gpu.queue.write_texture(
-                texture.as_image_copy(),
-                &p.rgba,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(p.width * 4),
-                    rows_per_image: None,
-                },
-                size,
-            );
-            let view = texture.create_view(&Default::default());
-            let bind = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("picture"),
-                layout: &self.picture_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&self.sampler),
-                    },
-                ],
-            });
-            // Image rows run top (t = 1) to bottom (t = 0).
-            let c = p.corners;
-            let v = |k: usize, uv: [f32; 2]| PicVertex {
-                pos: f32v(c[k], self.origin),
-                uv,
-            };
-            let quad = [
-                v(0, [0.0, 1.0]),
-                v(1, [1.0, 1.0]),
-                v(2, [1.0, 0.0]),
-                v(0, [0.0, 1.0]),
-                v(2, [1.0, 0.0]),
-                v(3, [0.0, 0.0]),
-            ];
-            let buffer = gpu
-                .device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("picture"),
-                    contents: bytemuck::cast_slice(&quad),
-                    usage: wgpu::BufferUsages::VERTEX,
-                });
-            self.pictures.push((Buffer { buffer, count: 6 }, bind));
         }
+        self.picture_preview = self
+            .upload_picture(gpu, &p.image, p.corners)
+            .map(|(b, bind)| (p.image.clone(), b, bind));
+    }
+
+    fn upload_picture(
+        &self,
+        gpu: &Gpu,
+        p: &crate::document::Picture,
+        corners: [P3; 4],
+    ) -> Option<(Buffer, wgpu::BindGroup)> {
+        if p.width == 0 || p.height == 0 || p.rgba.len() != (p.width * p.height * 4) as usize {
+            return None;
+        }
+        let size = wgpu::Extent3d {
+            width: p.width,
+            height: p.height,
+            depth_or_array_layers: 1,
+        };
+        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("picture"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        gpu.queue.write_texture(
+            texture.as_image_copy(),
+            &p.rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(p.width * 4),
+                rows_per_image: None,
+            },
+            size,
+        );
+        let view = texture.create_view(&Default::default());
+        let bind = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("picture"),
+            layout: &self.picture_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        });
+        // Image rows run top (t = 1) to bottom (t = 0).
+        let c = corners;
+        let v = |k: usize, uv: [f32; 2]| PicVertex {
+            pos: f32v(c[k], self.origin),
+            uv,
+        };
+        let quad = [
+            v(0, [0.0, 1.0]),
+            v(1, [1.0, 1.0]),
+            v(2, [1.0, 0.0]),
+            v(0, [0.0, 1.0]),
+            v(2, [1.0, 0.0]),
+            v(3, [0.0, 0.0]),
+        ];
+        let buffer = gpu
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("picture"),
+                contents: bytemuck::cast_slice(&quad),
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            });
+        Some((Buffer { buffer, count: 6 }, bind))
     }
 
     /// Uploads a drag's shaded preview (OURS: the selection highlight yellow, lit).
@@ -1406,7 +1506,25 @@ impl Renderer {
                 }
                 _ => {}
             }
+            // MEASURED ground shadow: Rendered only, visible from above the shared
+            // world ground plane; alpha blended and depth-tested, never depth-writing.
+            if mode == Mode::Rendered {
+                if let Some((z, buffer)) = &self.shadow {
+                    let visible = narwhal_pure_core::ground_shadow::visible_from(
+                        *z,
+                        (!cam.parallel).then_some(cam.eye()[2]),
+                        // The legacy helper takes target-to-eye, not camera forward.
+                        cam.parallel.then_some(-cam.forward()[2]),
+                    ) == Some(true);
+                    if visible {
+                        pass.set_pipeline(&self.shadow_pipeline);
+                        pass.set_vertex_buffer(0, buffer.buffer.slice(..));
+                        pass.draw(0..buffer.count, 0..1);
+                    }
+                }
+            }
             // Pictures show in every display mode (their image is what they are).
+
             if !self.pictures.is_empty() {
                 pass.set_pipeline(&self.picture_pipeline);
                 for (b, bind) in &self.pictures {
@@ -1470,7 +1588,7 @@ impl Renderer {
                 pass.draw(0..p.count, 0..1);
             }
             // NEW X-Ray: every edge and curve shows through every face.
-            pass.set_pipeline(if mode == Mode::XRay {
+            pass.set_pipeline(if matches!(mode, Mode::Ghosted | Mode::XRay) {
                 &self.lines_through
             } else {
                 &self.lines
@@ -1494,6 +1612,13 @@ impl Renderer {
                 pass.set_bind_group(0, &self.grid_bind, &[]);
                 pass.set_vertex_buffer(0, self.grid_quad.slice(..));
                 pass.draw(0..n, 0..1);
+            }
+            if let Some((_, buffer, bind)) = &self.picture_preview {
+                pass.set_pipeline(&self.picture_preview_pipeline);
+                pass.set_bind_group(0, &self.bind, &[]);
+                pass.set_bind_group(1, bind, &[]);
+                pass.set_vertex_buffer(0, buffer.buffer.slice(..));
+                pass.draw(0..buffer.count, 0..1);
             }
         }
         gpu.queue.submit([enc.finish()]);

@@ -461,6 +461,10 @@ fn native_fixture(root: &Path) -> Value {
         &app.join("narwhal3d/native/document-observer/_narwhal_document_observer.so"),
         b"observer",
     );
+    put(
+        &observer.with_file_name("libnarwhal_document_observer.so"),
+        b"native ABI",
+    );
     // A source-free package carries the Python glue and a binary-bound compact proof.
     let mut sources = Map::new();
     for path in crate::windows_assemble::OBSERVER_COMPACT_SOURCES {
@@ -473,6 +477,7 @@ fn native_fixture(root: &Path) -> Value {
     }
     let compact = json!({"version": 1, "resource_contract": "explicit-opt-in-cooperative-sdk-v1",
         "observer_sha256": sha256_file(&observer).unwrap(),
+        "native_abi_sha256": sha(b"native ABI"),
         "core_sha256": sha256_file(&app.join("narwhal3d/native").join(SO)).unwrap(),
         "sources": sources});
     let package = crate::windows_assemble::compact_package_record(&compact).unwrap();
@@ -1728,13 +1733,21 @@ fn observer_fixture(root: &Path) -> (PathBuf, PathBuf, Value) {
         &native.join("document-observer/_narwhal_document_observer.so"),
         b"observer",
     );
+    let native_abi = put(
+        &library.with_file_name("libnarwhal_document_observer.so"),
+        b"native ABI",
+    );
     let core = put(&native.join(SO), b"core library");
     let digest = |p: &Path| sha256_file(p).unwrap();
     let host = "d5fed4447838a0645bfc82cf6ccc684e1c6ca6d4568533e044adf9754de169d4";
-    let record = json!({"upstream_sdist_sha256": OBSERVER_SDIST,
+    let native_sources: Map<String, Value> = crate::windows_assemble::OBSERVER_ABI_SOURCES
+        .iter()
+        .map(|p| (p.to_string(), json!(digest(&source.join(p)))))
+        .collect();
+    let record = json!({"upstream_sdist_sha256": OBSERVER_SDIST, "native_sources": native_sources,
         "source_sha256": digest(&source.join("native/document_observer/observer.cpp")),
         "host": {"sha256": host, "version": "3.13", "cache_tag": "cpython-313", "soabi": "x", "extension": "/private"},
-        "entries": [{"label": "control", "status": "GREEN", "sha256": digest(&library), "log": "/private"}],
+        "entries": [{"label": "control", "status": "GREEN", "sha256": digest(&library), "native_abi_sha256": digest(&native_abi), "log": "/private"}],
         "integration": {"loader": {"status": "GREEN"}, "registry": {"status": "GREEN"},
             "adapter_sha256": digest(&source.join("narwhal3d/native_object_registry.py")),
             "loader_sha256": digest(&source.join("narwhal3d/native_document_observer.py")),
@@ -1755,7 +1768,7 @@ fn linux_observer_admits_only_exact_lifetime_and_compact_proofs() {
         .iter()
         .map(|(k, v)| (k.to_string(), json!(v)))
         .collect();
-    let lifetime = json!({"abi": 1, "platform": PLATFORM, "library_sha256": library_sha,
+    let lifetime = json!({"abi": 1, "platform": PLATFORM, "library_sha256": library_sha, "native_abi_sha256": sha(b"native ABI"),
         "host_sha256": record["host"]["sha256"], "source_sha256": record["source_sha256"],
         "loader_sha256": record["integration"]["loader_sha256"], "checks": checks,
         "evidence": "/private/log"});
@@ -1802,7 +1815,7 @@ fn linux_observer_admits_only_exact_lifetime_and_compact_proofs() {
         );
     }
     record["compact"] = json!({"version": 1, "resource_contract": "explicit-opt-in-cooperative-sdk-v1",
-        "observer_sha256": library_sha, "core_sha256": sha(b"core library"), "sources": sources});
+        "observer_sha256": library_sha, "native_abi_sha256": sha(b"native ABI"), "core_sha256": sha(b"core library"), "sources": sources});
     write(&record);
     validate_observer(&source, &native, PLATFORM, None, None).unwrap();
     put(
@@ -1879,7 +1892,7 @@ fn packaged_compact(root: &Path) -> (PathBuf, PathBuf, Value) {
         );
     }
     record["compact"] = json!({"version": 1, "resource_contract": "explicit-opt-in-cooperative-sdk-v1",
-        "observer_sha256": sha(b"observer"), "core_sha256": sha(b"core library"), "sources": sources});
+        "observer_sha256": sha(b"observer"), "native_abi_sha256": sha(b"native ABI"), "core_sha256": sha(b"core library"), "sources": sources});
     put(
         &native.join("document-observer/build.json"),
         record.to_string().as_bytes(),
@@ -1946,6 +1959,7 @@ fn packaged_compact_proof_binds_shipped_binaries_without_sources() {
     verify_compact_package(&app, &core).unwrap();
     let observer = app.join("narwhal3d/native/document-observer/_narwhal_document_observer.so");
     let shipped = app.join("narwhal3d/native/document-observer/build.json");
+    let native_abi = app.join("narwhal3d/native/document-observer/libnarwhal_document_observer.so");
     let refused = |what: &str| {
         let message = err(verify_compact_package(&app, &core));
         assert!(
@@ -1954,7 +1968,7 @@ fn packaged_compact_proof_binds_shipped_binaries_without_sources() {
         );
     };
     // One changed byte in either shipped binary.
-    for binary in [&observer, &core] {
+    for binary in [&observer, &native_abi, &core] {
         let original = fs::read(binary).unwrap();
         let mut changed = original.clone();
         changed[0] ^= 1;

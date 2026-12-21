@@ -27,6 +27,8 @@ PyObject* compact_fixture(PyObject*, PyObject* args) {
                 throw std::runtime_error("native fixture insertion failed");
         }
         CompactBudget budget(120000);
+        budget.cancel = [](void*) { return PyErr_CheckSignals(); };
+        budget.interrupt = [] { PyErr_SetInterrupt(); };
         if (failure == 1) budget.disk_limit = 128;
         if (failure == 2) budget.end = std::chrono::steady_clock::now();
         if (failure == 3) budget.writes = compact_writes;

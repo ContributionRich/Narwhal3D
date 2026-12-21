@@ -108,7 +108,7 @@ pub fn theme() -> ThemeId {
         let env = std::env::var("NARWHAL3D_THEME").ok();
         let saved = crate::prefs::path()
             .ok()
-            .map(|p| narwhal_application_core::user_settings::read_preferences(&p))
+            .map(|p| crate::prefs::read(&p))
             .and_then(|m| m.get("theme").and_then(|v| v.as_str()).map(str::to_owned));
         resolve_theme(env.as_deref(), saved.as_deref())
     })
@@ -274,6 +274,7 @@ pub fn prompt_segments(prompt: &str) -> Vec<(String, Option<String>)> {
 struct Layout {
     height: u32,
     cmd: CmdbarSnapshot,
+    text_rows: Vec<(Option<usize>, f64, Vec<f64>)>,
     /// Option tokens by segment `option_index`.
     options: Vec<String>,
     popup: Option<completion::CompletionSnapshot>,
@@ -283,6 +284,8 @@ struct Layout {
 pub const THUMB_ID_BASE: u32 = 50_000;
 
 pub struct HostUi {
+    pub view_cube_enabled: bool,
+    pub view_cubes: Vec<(usize, crate::view_cube::Cube)>,
     pub cmd: CommandLine,
     /// The running command's prompt; `None` shows the idle "Command:".
     pub prompt: Option<String>,
@@ -329,6 +332,8 @@ impl HostUi {
             .cloned()
             .unwrap_or_default();
         Self {
+            view_cube_enabled: false,
+            view_cubes: Vec::new(),
             cmd: CommandLine::new(),
             prompt: None,
             completions: Vec::new(),
@@ -337,6 +342,7 @@ impl HostUi {
             state,
             unimplemented: statusbar::STATUSBAR_UNIMPLEMENTED
                 .iter()
+                .filter(|s| **s != "planar")
                 .map(|s| s.to_string())
                 .collect(),
             layout: None,
@@ -378,7 +384,12 @@ impl HostUi {
     pub fn bands(&self, width: u32, height: u32) -> Bands {
         let (w, h) = (width as f64, height as f64);
         if self.chrome.is_some() {
-            let r = Chrome::regions(width, height, self.chrome_state.scale);
+            let r = Chrome::regions_dock(
+                width,
+                height,
+                self.chrome_state.scale,
+                self.chrome_state.docked_open(),
+            );
             let v = r.viewport;
             return Bands {
                 status_h: r.status[3] - r.status[1],
@@ -434,6 +445,13 @@ impl HostUi {
         }
     }
 
+    pub fn set_units(&mut self, units: u32) {
+        let label = narwhal_host_chrome::panels::dialog::unit_name(units)
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("Unit system {units}"));
+        self.state.insert("units".into(), label.into());
+    }
+
     pub fn coordinates(&self) -> Option<[f64; 3]> {
         statusbar::parse_coords(self.state.get("coordinates"))
             .ok()
@@ -450,7 +468,11 @@ impl HostUi {
     /// A key press while the command line has focus (it always does in this host).
     pub fn key(&mut self, key: Key, mods: u32, text: &str) -> Action {
         // Up/Down move the completion highlight while the popup is open (ui.py UP/DOWN).
-        if !self.completions.is_empty() && matches!(key, Key::Up | Key::Down) && mods == 0 {
+        if !self.cmd.recalling()
+            && !self.completions.is_empty()
+            && matches!(key, Key::Up | Key::Down)
+            && mods == 0
+        {
             let n = self.completions.len();
             self.highlight = if key == Key::Up {
                 (self.highlight + 1).min(n - 1)
@@ -485,6 +507,38 @@ impl HostUi {
             &self.unimplemented,
         )
         .unwrap_or_default()
+    }
+
+    /// Hit-test the same command rows and glyph widths used by painting.
+    pub fn command_pointer(&mut self, x: f64, y: f64, height: u32, extend: bool) -> bool {
+        let Some(layout) = self.layout.as_ref().filter(|l| l.height == height) else {
+            return false;
+        };
+        let ly = height as f64 - y;
+        let y0 = self.bands(1, height).console[1];
+        let hit = layout.cmd.hit(x, ly - y0);
+        let kind = match hit.kind {
+            cmdbar::HIT_HISTORY_ROW => cmdbar::ITEM_HISTORY_ROW,
+            cmdbar::HIT_PROMPT_LINE => cmdbar::ITEM_PROMPT_LINE,
+            _ => return false,
+        };
+        let Some(_item) =
+            layout.cmd.items.iter().find(|i| {
+                i.kind == kind && (kind != cmdbar::ITEM_HISTORY_ROW || i.index == hit.index)
+            })
+        else {
+            return false;
+        };
+        let row = (kind == cmdbar::ITEM_HISTORY_ROW).then_some(hit.index as usize);
+        let Some((_, origin, widths)) = layout.text_rows.iter().find(|(r, _, _)| *r == row) else {
+            return false;
+        };
+        let col = widths
+            .windows(2)
+            .position(|w| x - origin < (w[0] + w[1]) / 2.0)
+            .unwrap_or(widths.len().saturating_sub(1));
+        self.cmd.pointer(row, col, extend);
+        true
     }
 
     /// Left click at frame pixel (x, y) in a `height` px frame.
@@ -602,6 +656,10 @@ impl HostUi {
         };
         // The host always has a viewport session and no separate Osnap panel, so the
         // Osnap pane toggles object snaps directly.
+        if id == "planar" {
+            self.toggle("planar");
+            return Click::Band;
+        }
         let d = statusbar::decide_click(&id, true, true, Some("Default"), &self.unimplemented);
         match d["action"].as_str().unwrap_or("none") {
             "toggle_grid_snap" => self.toggle("grid_snap"),
@@ -896,6 +954,25 @@ impl HostUi {
             ..Default::default()
         };
         let snap = cmdbar::build_snapshot(0, &params, &segments, &[]);
+        let mut text_rows = Vec::new();
+        for item in &snap.items {
+            let (row, origin, text) = match item.kind {
+                cmdbar::ITEM_HISTORY_ROW => (
+                    Some(item.index as usize),
+                    item.rect[0],
+                    self.cmd.transcript()[item.index as usize].clone(),
+                ),
+                cmdbar::ITEM_PROMPT_LINE => (None, input_x, self.cmd.text()),
+                _ => continue,
+            };
+            let mut prefix = String::new();
+            let mut widths = vec![0.0];
+            for ch in text.chars() {
+                prefix.push(ch);
+                widths.push(measure(&prefix, FONT_PX));
+            }
+            text_rows.push((row, origin, widths));
+        }
         let at = |r: [f64; 4]| [r[0], r[1] + y0, r[2], r[3] + y0];
         for item in &snap.items {
             let r = at(item.rect);
@@ -906,6 +983,18 @@ impl HostUi {
                 }
                 cmdbar::ITEM_HISTORY_ROW => {
                     let line = &self.cmd.transcript()[item.index as usize];
+                    if let Some((a, b)) = self.cmd.history_span(item.index as usize) {
+                        let prefix = |n| line.chars().take(n).collect::<String>();
+                        l.rect(
+                            [
+                                r[0] + measure(&prefix(a), FONT_PX),
+                                r[1],
+                                r[0] + measure(&prefix(b), FONT_PX),
+                                r[3],
+                            ],
+                            token("ACCENT_SOFT"),
+                        )?;
+                    }
                     let c = token("CONSOLE_TEXT");
                     l.text(r[0], r[1] + BASELINE, FONT_PX, 0, c, line.as_bytes())?;
                 }
@@ -995,6 +1084,7 @@ impl HostUi {
         self.layout = Some(Layout {
             height,
             cmd: snap,
+            text_rows,
             options,
             popup,
         });
@@ -1221,7 +1311,19 @@ impl Overlay {
         let bytes = ui
             .encode(width, height, &mut measure)
             .map_err(|e| format!("ui draw list: {e:?}"))?;
-        decode_v4(&bytes).map_err(|e| format!("ui decode: {e:?}"))
+        Self::compose(ui, &bytes)
+    }
+
+    /// Cube bytes pass through the same validated painter decoder as the chrome.
+    pub fn compose(ui: &HostUi, bytes: &[u8]) -> Result<PaintList, String> {
+        let mut list = decode_v4(bytes).map_err(|e| format!("ui decode: {e:?}"))?;
+        let mut ops = Vec::new();
+        for (_, cube) in &ui.view_cubes {
+            ops.extend(cube.list()?.ops);
+        }
+        ops.append(&mut list.ops);
+        list.ops = ops;
+        Ok(list)
     }
 
     /// Paints into `view` (`width` x `height`, the painter's format), loading what the
@@ -1559,5 +1661,91 @@ mod tests {
             (lh2 as i64 - 2 * lh1 as i64).abs() <= 1,
             "the line width doubles: {lh1} -> {lh2}"
         );
+    }
+}
+
+#[cfg(test)]
+mod command_selection_acceptance {
+    use super::*;
+    use narwhal_ui_core::routing;
+
+    #[test]
+    fn drawn_rows_map_mouse_selection_copy_and_resize() {
+        let mut ui = HostUi::new();
+        ui.cmd.message("Box");
+        ui.cmd.message("Sphere");
+        ui.cmd.paste("Circle");
+        let mut mono = |s: &str, _: f64| s.chars().count() as f64 * 7.0;
+        ui.encode(800, 600, &mut mono).unwrap();
+        let point = |ui: &HostUi, kind, index, col: f64, height: u32| {
+            let l = ui.layout.as_ref().unwrap();
+            let row = l
+                .cmd
+                .items
+                .iter()
+                .find(|r| r.kind == kind && (kind != cmdbar::ITEM_HISTORY_ROW || r.index == index))
+                .unwrap();
+            let origin = l
+                .text_rows
+                .iter()
+                .find(|(r, _, _)| {
+                    *r == if kind == cmdbar::ITEM_HISTORY_ROW {
+                        Some(index as usize)
+                    } else {
+                        None
+                    }
+                })
+                .unwrap()
+                .1;
+            (
+                origin + col * 7.0,
+                height as f64
+                    - ui.bands(800, height).console[1]
+                    - (row.rect[1] + row.rect[3]) / 2.0,
+            )
+        };
+        let (x, y) = point(&ui, cmdbar::ITEM_PROMPT_LINE, 0, 3.0, 600);
+        assert!(ui.command_pointer(x, y, 600, false));
+        let (x, y) = point(&ui, cmdbar::ITEM_PROMPT_LINE, 0, 6.0, 600);
+        assert!(ui.command_pointer(x, y, 600, true));
+        ui.cmd.pointer_release();
+        ui.encode(420, 720, &mut mono).unwrap();
+        assert_eq!(ui.cmd.caret(), 6);
+        assert_eq!(ui.cmd.selection(), Some((3, 6)));
+        assert_eq!(
+            ui.key(Key::C, routing::CTRL, "c"),
+            Action::Clipboard("cle".into())
+        );
+        // The bare (no chrome) band shows one history row: the newest, "Sphere".
+        let (x, y) = point(&ui, cmdbar::ITEM_HISTORY_ROW, 1, 1.0, 720);
+        assert!(ui.command_pointer(x, y, 720, false));
+        let (x, y) = point(&ui, cmdbar::ITEM_HISTORY_ROW, 1, 6.0, 720);
+        assert!(ui.command_pointer(x, y, 720, true));
+        ui.cmd.pointer_release();
+        let painted = ui.encode(420, 720, &mut mono).unwrap();
+        assert!(!painted.is_empty());
+        assert_eq!(
+            ui.key(Key::C, routing::CTRL, "c"),
+            Action::Clipboard("phere".into())
+        );
+    }
+}
+
+#[cfg(test)]
+mod recall_acceptance {
+    use super::*;
+    #[test]
+    fn recalled_prefix_does_not_steal_next_history_arrow() {
+        let mut ui = HostUi::new();
+        ui.cmd.set_last("Box");
+        ui.cmd.set_last("Sphere");
+        ui.key(Key::Up, 0, "");
+        assert_eq!(ui.cmd.text(), "Sphere");
+        ui.completions = vec!["Sphere".into(), "SphereOther".into()];
+        ui.key(Key::Up, 0, "");
+        assert_eq!(ui.cmd.text(), "Box");
+        ui.key(Key::Down, 0, "");
+        ui.key(Key::Down, 0, "");
+        assert_eq!(ui.cmd.text(), "");
     }
 }

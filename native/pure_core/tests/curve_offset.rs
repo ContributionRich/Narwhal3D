@@ -244,11 +244,9 @@ fn a_joined_line_and_arc_offsets_to_true_arcs_with_round_corners() {
     let o = one(&inner.objects);
     assert_eq!(o.len(), 2);
     assert!(on_circle(&o[1], [2.5, 2.0, 0.0], 2.0));
-    for corner in [CORNER_SMOOTH, CORNER_CHAMFER] {
-        for d in [1.0, -1.0] {
-            let e = curve_offset(&pc, d, Z, &opts(corner)).unwrap_err();
-            assert!(e.contains("not implemented yet"), "{e}");
-        }
+    for d in [1.0, -1.0] {
+        let e = curve_offset(&pc, d, Z, &opts(CORNER_CHAMFER)).unwrap_err();
+        assert!(e.contains("not implemented yet"), "{e}");
     }
     let e = curve_offset(
         &pc,
@@ -269,6 +267,67 @@ fn a_joined_line_and_arc_offsets_to_true_arcs_with_round_corners() {
     assert_eq!(
         e,
         "Offset: Corner=Round on non-polyline curves is not implemented yet"
+    );
+}
+
+/// Corner=Smooth on a joined line/arc curve (#500): the convex corner is filled with one
+/// degree-3 tangent segment from the line's offset end to the true arc's offset start, the
+/// concave side is trimmed as Sharp, and a free-form curve still refuses by name.
+#[test]
+fn a_joined_line_and_arc_offsets_with_a_smooth_tangent_corner() {
+    let corner = [4.0, 0.0, 0.0];
+    let pc = line_then(
+        [0.0, 0.0, 0.0],
+        corner,
+        &arc(corner, [5.0, 2.0, 0.0], [4.0, 4.0, 0.0]),
+    );
+    let out = curve_offset(&pc, -1.0, Z, &opts(CORNER_SMOOTH)).unwrap();
+    assert!(out.exact);
+    let o = one(&out.objects);
+    assert_eq!(o.len(), 3);
+    let (line, fill, true_arc) = (&o[0], &o[1], &o[2]);
+    assert_eq!(fill.degree, 3, "the fill is one cubic");
+    assert_eq!(points(fill).len(), 4);
+    assert!(dist(at(line, 1.0), at(fill, 0.0)) < 1e-12);
+    assert!(dist(at(fill, 1.0), at(true_arc, 0.0)) < 1e-12);
+    for p in [at(fill, 0.0), at(fill, 1.0)] {
+        assert!(
+            (dist(p, corner) - 1.0).abs() < 1e-12,
+            "fill ends at |d| from the corner"
+        );
+    }
+    assert!(
+        on_circle(true_arc, [2.5, 2.0, 0.0], 3.5),
+        "the concentric true arc"
+    );
+    // G1: the fill leaves along the line's direction and arrives along the arc's.
+    let cps = points(fill);
+    let unit = |a: P3, b: P3| {
+        let l = dist(a, b);
+        [(b[0] - a[0]) / l, (b[1] - a[1]) / l, (b[2] - a[2]) / l]
+    };
+    let line_dir = unit(at(line, 0.0), at(line, 1.0));
+    let fill_start = unit(cps[0], cps[1]);
+    assert!(
+        dist(line_dir, fill_start) < 1e-9,
+        "{line_dir:?} vs {fill_start:?}"
+    );
+    let fill_end = unit(cps[2], cps[3]);
+    let arc_dir = unit(at(true_arc, 0.0), at(true_arc, 1e-7));
+    assert!(
+        dist(fill_end, arc_dir) < 1e-6,
+        "{fill_end:?} vs {arc_dir:?}"
+    );
+    // The concave side has no fill: trimmed Sharp, as Corner=Round does.
+    let inner = curve_offset(&pc, 0.5, Z, &opts(CORNER_SMOOTH)).unwrap();
+    let o = one(&inner.objects);
+    assert_eq!(o.len(), 2);
+    assert!(on_circle(&o[1], [2.5, 2.0, 0.0], 2.0));
+    let free = cubic(&[[0.0; 3], [1.0, 2.0, 0.0], [3.0, 2.0, 0.0], [4.0, 0.0, 0.0]]);
+    let e = curve_offset(&free, 0.5, Z, &opts(CORNER_SMOOTH)).unwrap_err();
+    assert_eq!(
+        e,
+        "Offset: Corner=Smooth on non-polyline curves is not implemented yet"
     );
 }
 

@@ -422,8 +422,14 @@ pub const OBSERVER_LIFETIME_CHECKS: [(&str, &str); 11] = [
 /// Resource contract named by every compact observer/core proof.
 pub const OBSERVER_COMPACT_RESOURCE_CONTRACT: &str = "explicit-opt-in-cooperative-sdk-v1";
 /// Fixed inputs of a compact observer/core proof (plus every core `src/**/*.rs`).
-pub const OBSERVER_COMPACT_SOURCES: [&str; 11] = [
+pub const OBSERVER_COMPACT_SOURCES: [&str; 17] = [
     "native/document_observer/observer.cpp",
+    "native/document_observer/Cargo.toml",
+    "native/document_observer/Cargo.lock",
+    "native/document_observer/build.rs",
+    "native/document_observer/native_sdk.cpp",
+    "native/document_observer/observer_abi.h",
+    "native/document_observer/src/lib.rs",
     "native/application_core/Cargo.toml",
     "native/application_core/Cargo.lock",
     "native/command_core/Cargo.toml",
@@ -525,8 +531,18 @@ pub fn compact_closure(source_root: &Path) -> R<Vec<String>> {
     Ok(paths)
 }
 
-/// Relative paths bound by a compact proof: the declared source closure
-/// (`compact_closure`), shared by the producer (`qualify`) and the stager.
+/// Additional compiled inputs of the native half (the shared serializer is already
+/// bound by source_sha256). Ordinary receipts must bind these even without compact proof.
+pub const OBSERVER_ABI_SOURCES: [&str; 6] = [
+    "native/document_observer/Cargo.toml",
+    "native/document_observer/Cargo.lock",
+    "native/document_observer/build.rs",
+    "native/document_observer/native_sdk.cpp",
+    "native/document_observer/observer_abi.h",
+    "native/document_observer/src/lib.rs",
+];
+
+/// Relative paths bound by a compact proof, shared by its producer and stager.
 pub fn observer_compact_source_paths(source_root: &Path) -> R<Vec<String>> {
     compact_closure(source_root)
 }
@@ -590,10 +606,29 @@ pub fn validate_observer_for_sdk(
     {
         return Err("observer dependency/host pair is not qualified".into());
     }
+    let native_sha = if platform == "linux-x86_64" {
+        let abi = directory.join("libnarwhal_document_observer.so");
+        if !is_regular(&abi) {
+            return Err("qualified native observer ABI required".into());
+        }
+        let expected: Map<String, Value> = OBSERVER_ABI_SOURCES
+            .iter()
+            .map(|rel| Ok((rel.to_string(), json!(sha256_file(&source_root.join(rel))?))))
+            .collect::<R<_>>()?;
+        if record["native_sources"] != Value::Object(expected) {
+            return Err("observer native ABI qualified source mismatch".into());
+        }
+        Some(json!(sha256_file(&abi)?))
+    } else {
+        None
+    };
     let qualified = record["entries"].as_array().into_iter().flatten().any(|e| {
         (e["label"] == json!("control") || e["label"] == json!("restored"))
             && e["status"] == json!("GREEN")
             && e["sha256"] == json!(actual)
+            && native_sha
+                .as_ref()
+                .is_none_or(|sha| e["native_abi_sha256"] == *sha)
     });
     if !qualified {
         return Err("observer binary does not match a qualified control".into());
@@ -641,7 +676,7 @@ pub fn validate_observer_for_sdk(
             .iter()
             .map(|(k, v)| (k.to_string(), json!(v)))
             .collect();
-        let expected = json!({"abi": 1, "platform": platform, "library_sha256": actual,
+        let expected = json!({"abi": 1, "platform": platform, "library_sha256": actual, "native_abi_sha256": native_sha,
             "host_sha256": host_hash, "source_sha256": record["source_sha256"],
             "loader_sha256": integration["loader_sha256"], "checks": checks});
         if platform != "linux-x86_64"
@@ -664,7 +699,7 @@ pub fn validate_observer_for_sdk(
         }
         let expected = json!({"version": 1,
             "resource_contract": OBSERVER_COMPACT_RESOURCE_CONTRACT,
-            "observer_sha256": actual, "core_sha256": core_sha, "sources": sources});
+            "observer_sha256": actual, "native_abi_sha256": native_sha, "core_sha256": core_sha, "sources": sources});
         if platform != "linux-x86_64" || proof != &expected {
             return Err("invalid compact source-qualified observer/core pair".into());
         }
@@ -729,6 +764,11 @@ pub fn verify_compact_package(app_root: &Path, core: &Path) -> R<()> {
     if proof["version"] != json!(1)
         || proof["resource_contract"] != json!("explicit-opt-in-cooperative-sdk-v1")
         || proof["observer_sha256"] != observer
+        || proof["native_abi_sha256"]
+            != json!(
+                sha256_file(&directory.join("libnarwhal_document_observer.so"))
+                    .map_err(|_| refuse())?
+            )
         || proof["core_sha256"] != core_sha
         || keys
             != [
@@ -794,6 +834,15 @@ pub fn stage_observer_for_sdk(
     }
     fs::create_dir_all(&destination).map_err(|e| e.to_string())?;
     copy_file(&library, &destination.join(library.file_name().unwrap()))?;
+    if platform == "linux-x86_64" {
+        copy_file(
+            &library
+                .parent()
+                .unwrap()
+                .join("libnarwhal_document_observer.so"),
+            &destination.join("libnarwhal_document_observer.so"),
+        )?;
+    }
     // Relocation-safe qualification fields only; no private scratch paths.
     let pick = |value: &Value, keys: &[&str]| -> R<Value> {
         let mut out = Map::new();
@@ -812,6 +861,9 @@ pub fn stage_observer_for_sdk(
         &record,
         &["upstream_sdist_sha256", "source_sha256", "integration"],
     )?;
+    if platform == "linux-x86_64" {
+        compact["native_sources"] = record["native_sources"].clone();
+    }
     if let Some(proof) = record.get("compact") {
         compact["compact"] = proof.clone();
         // validate_observer just checked this proof against the source tree; a
@@ -825,6 +877,7 @@ pub fn stage_observer_for_sdk(
                 "abi",
                 "platform",
                 "library_sha256",
+                "native_abi_sha256",
                 "host_sha256",
                 "source_sha256",
                 "loader_sha256",
@@ -841,7 +894,16 @@ pub fn stage_observer_for_sdk(
             .as_array()
             .into_iter()
             .flatten()
-            .map(|e| pick(e, &["label", "status", "sha256"]))
+            .map(|e| {
+                pick(
+                    e,
+                    if platform == "linux-x86_64" {
+                        &["label", "status", "sha256", "native_abi_sha256"]
+                    } else {
+                        &["label", "status", "sha256"]
+                    },
+                )
+            })
             .collect::<R<_>>()?,
     );
     let text = serde_json::to_string_pretty(&compact).unwrap() + "\n";
@@ -1519,7 +1581,7 @@ fn observer_stage_cli(args: &[String]) -> R<()> {
         other => {
             return Err(format!(
                 "unknown subcommand: {other}\n{OBSERVER_STAGE_USAGE}"
-            ))
+            ));
         }
     }
     Ok(())

@@ -5193,6 +5193,35 @@ def extract_subobject(geom, kind, sub_id):
                       table[i - 1].Location.Z)
 
 
+def has_non_manifold_edge(geom):
+    if isinstance(geom, r3.Brep):
+        k = _kernel()
+        if k.master_of(geom) is not None or k.recipe_of(geom):
+            occt = _occt()
+            if occt is None or (callable(getattr(occt, "available", None)) and not occt.available()):
+                raise RuntimeError("non-manifold check requires the OCCT kernel")
+            src, topo = _subobject_source(geom)
+            if src not in ("master", "recipe") or topo is None:
+                raise ValueError("non-manifold check requires the OCCT master")
+            return bool(occt.has_non_manifold_edge(topo))
+        get_u = getattr(geom, "GetUserString", None)
+        if callable(get_u) and get_u(k.DOCUMENT_FORM_KEY) == "triangulated":
+            raise ValueError("non-manifold check requires the OCCT master")
+        tf, te = [], []
+        for fi, f in enumerate(geom.Faces):
+            for lp in f.Loops:
+                for t in lp.Trims:
+                    tf.append(fi)
+                    te.append(int(t.EdgeIndex))
+        return _native_pure().brep_has_non_manifold_edge(tf, te)
+    if isinstance(geom, r3.Mesh):
+        mf = geom.Faces
+        return _native_pure().mesh_has_non_manifold_edge(
+            [c for p in geom.Vertices for c in (p.X, p.Y, p.Z)],
+            [int(mf[i][j]) for i in range(len(mf)) for j in range(4)])
+    return False
+
+
 # --------------------------------------------------------------------------
 # Move a sub-object of a solid
 # --------------------------------------------------------------------------

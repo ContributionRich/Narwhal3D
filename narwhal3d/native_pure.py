@@ -1080,7 +1080,7 @@ def _reset_for_tests() -> None:
     global _jc_signature, _jc_binding, _native_joinchain_calls
     global _gs_signature, _gs_binding, _native_gridsnap_calls
     global _gs3_signature, _gs3_binding, _native_gridsnap3_calls
-    global _weld_signature, _weld_binding, _native_weld_calls
+    global _weld_signature, _weld_binding, _native_weld_calls, _pure_sig
     global _cbb_signature, _cbb_binding, _native_curve_bbox_calls
     global _incsave_signature, _incsave_binding
     with _lock:
@@ -1106,6 +1106,8 @@ def _reset_for_tests() -> None:
         _weld_signature = None
         _weld_binding = None
         _native_weld_calls = 0
+        _pure_sig = None
+        _pure_exports.clear()
         _cbb_signature = None
         _cbb_binding = None
         _native_curve_bbox_calls = 0
@@ -1224,6 +1226,37 @@ def remove_join_cv(order, knots, cvs, joint):
 _weld_signature: str | None = None
 _weld_binding: Any = None
 _native_weld_calls = 0
+_pure_sig: str | None = None
+_pure_exports: dict[str, Any] = {}
+
+
+def _pure_fn(sym: str, argtypes, label: str):
+    global _pure_sig
+    cfg = os.environ.get(_ENV_PATH)
+    sig = cfg if cfg is not None else "<packaged>"
+    if sig == _pure_sig and cfg != "" and sym in _pure_exports:
+        return _pure_exports[sym]
+    with _lock:
+        if sig != _pure_sig or cfg == "":
+            _pure_exports.clear()
+            _pure_sig = sig
+        elif sym in _pure_exports:
+            return _pure_exports[sym]
+        path = Path(cfg).expanduser() if cfg else _PACKAGED_LIBRARY
+        try:
+            if cfg == "" or not path.is_file():
+                raise OSError("native pure-core library is missing")
+            lib = ctypes.CDLL(str(path))
+            v = lib.narwhal_pure_core_abi_version
+            v.argtypes, v.restype = [], ctypes.c_uint32
+            if v() != _ABI_VERSION:
+                raise RuntimeError("pure-core ABI 1 required")
+            fn = getattr(lib, sym)
+            fn.argtypes, fn.restype = argtypes, ctypes.c_int32
+        except (OSError, AttributeError, RuntimeError) as exc:
+            raise RuntimeError(f"Required Rust {label} unavailable; build or reinstall the current pure core") from exc
+        _pure_exports[sym] = fn
+        return fn
 
 
 def _required_weld_binding():
@@ -1342,6 +1375,38 @@ def weld_with_remap(verts, tris, tol: float):
     v_mv, t_mv, r_mv = _weld_buffers(verts, tris, tol, remap=True)
     v_it, t_it = iter(v_mv), iter(t_mv)
     return list(zip(v_it, v_it, v_it)), list(zip(t_it, t_it, t_it)), r_mv.tolist()
+
+
+def _arr_ptr(tc, ct, seq):
+    buf = array.array(tc, seq)
+    return buf, (ct * len(buf)).from_buffer(buf) if buf else None
+
+
+def _run_nm(sym, argtypes, *args) -> bool:
+    out = ctypes.c_ubyte(0)
+    rc = _pure_fn(sym, [*argtypes, _ByteP], "non-manifold detector")(*args, ctypes.byref(out))
+    if rc != 0:
+        raise ValueError(f"{sym} failed (code={rc})")
+    return bool(out.value)
+
+
+def brep_has_non_manifold_edge(trim_faces, trim_edges) -> bool:
+    bf, pf = _arr_ptr("I", ctypes.c_uint32, trim_faces)
+    be, pe = _arr_ptr("i", ctypes.c_int32, trim_edges)
+    if len(bf) != len(be):
+        raise ValueError("brep trim length mismatch")
+    return _run_nm("narwhal_pure_core_brep_has_non_manifold_edge_v1",
+                   [_UInt32P, ctypes.POINTER(ctypes.c_int32), ctypes.c_size_t], pf, pe, len(bf))
+
+
+def mesh_has_non_manifold_edge(verts, faces, tol: float = 1e-9) -> bool:
+    bv, pv = _arr_ptr("d", ctypes.c_double, verts)
+    bf, pf = _arr_ptr("I", ctypes.c_uint32, faces)
+    if len(bv) % 3 or len(bf) % 4:
+        raise ValueError("mesh array length invalid")
+    return _run_nm("narwhal_pure_core_mesh_has_non_manifold_edge_v1",
+                   [_DoubleP, ctypes.c_size_t, _UInt32P, ctypes.c_size_t, ctypes.c_double],
+                   pv, len(bv) // 3, pf, len(bf) // 4, float(tol))
 
 
 class NativeIncrementalSaveError(RuntimeError):

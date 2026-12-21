@@ -114,7 +114,7 @@ check(len(parametric) == 1 and parametric[0].tooltip == "Parametric tools"
       and not parametric[0].enabled,
       "the generic parametric slot remains vendor-neutral and explicitly unavailable")
 enabled, total = toolbars.coverage(implemented)
-check((enabled, total) == (128, 525),
+check((enabled, total) == (129, 525),
       "coverage counts repeated runnable slots and explicit unavailable slots", (enabled, total))
 
 print("\n2. Exact 37-cell left palette and linked flyouts")

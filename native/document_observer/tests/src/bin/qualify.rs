@@ -91,6 +91,10 @@ fn main() {
             "-O2".into(),
         ];
         if shared {
+            compact_observer_check::qualify_cmd::build_native_variant(
+                root, source, &tree, &archives,
+            )
+            .expect("build compact native ABI variant");
             cmd.extend([
                 "-fPIC".into(),
                 "-shared".into(),
@@ -104,8 +108,16 @@ fn main() {
             tree.join("src/bindings"),
             tree.join("src/lib/pybind11/include"),
             tree.join("src/lib/opennurbs"),
+            native.clone(),
         ] {
             cmd.push(format!("-I{}", p.display()));
+        }
+        if shared {
+            cmd.extend([
+                format!("-L{}", output.parent().unwrap().display()),
+                "-lnarwhal_document_observer".into(),
+                "-Wl,-rpath,$ORIGIN".into(),
+            ]);
         }
         cmd.extend([s(source), "-Wl,--start-group".into()]);
         cmd.extend(archives.iter().map(|p| s(p)));
@@ -143,12 +155,14 @@ fn main() {
         ],
         false,
     );
+    let candidate = out.join("observer.cpp");
+    fs::copy(native.join("observer.cpp"), &candidate).unwrap();
     let testlib = out.join("_narwhal_document_observer.so");
     run(
         root,
         &out.join("producer-build.log"),
         180,
-        &compile(&native.join("observer.cpp"), &testlib, true),
+        &compile(&candidate, &testlib, true),
         false,
     );
     run(

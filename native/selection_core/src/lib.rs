@@ -9,6 +9,10 @@ use std::{collections::HashSet, mem, ptr, slice};
 mod occlusion;
 mod snap_clip;
 pub use occlusion::narwhal_occlusion_ray_f64;
+mod ray_bvh;
+pub use ray_bvh::{
+    narwhal_triangle_bvh_build_f64, narwhal_triangle_bvh_free, narwhal_triangle_bvh_ray_cast_f64,
+};
 mod subobject;
 pub use subobject::{
     narwhal_subobject_nearest_polyline_v1, narwhal_subobject_pick_part_v1,

@@ -31,6 +31,10 @@ pub mod dxf;
 pub mod dxf_import;
 mod ffi;
 mod history;
+mod history_memory;
+mod viewport_cplanes;
+pub use history::{HistoryUsage, PurgeNotice, DEFAULT_UNDO_BYTES};
+pub use viewport_cplanes::ViewportCPlane;
 mod io;
 pub mod properties;
 pub mod read_only_model;
@@ -642,6 +646,8 @@ pub struct Document {
     pub(crate) document_text: Vec<(String, String)>,
     pub(crate) cplanes: Vec<NamedCPlane>,
     pub(crate) views: Vec<NamedView>,
+    /// Standard .3dm viewport table, separate from named views and Undo.
+    viewport_views: Vec<NamedView>,
     pub(crate) base: SettingsBase,
     /// The opened file's current layer (Id::NIL when it names none); it cannot be deleted.
     current_layer: Id,
@@ -702,6 +708,20 @@ impl Document {
             } else {
                 format!("{} ({id:?})", object.attributes.name)
             };
+            // A master snapshot (a .3dm's embedded `native_master`, kernel.compact_loaded_
+            // recipe): its bytes ARE the master, taken as stored (never re-serialized), and
+            // the recipe is kept as the verified ref to them.
+            if let Some(data) = object.geometry.recipe().and_then(recipe::snapshot_bytes) {
+                match self.adopt_snapshot(id, data) {
+                    Ok(()) => continue,
+                    Err(why) => {
+                        lost.push(format!(
+                            "{name} keeps its brep without an exact master: {why}"
+                        ));
+                        continue;
+                    }
+                }
+            }
             let built = match object.geometry.recipe() {
                 None => Err("it has no recipe".to_string()),
                 Some(raw) => match recipe::ref_sha(raw) {
@@ -730,6 +750,28 @@ impl Document {
         lost
     }
 
+    fn adopt_snapshot(&mut self, id: Id, data: Vec<u8>) -> std::result::Result<(), String> {
+        let master = Master::measure(data.into()).map_err(|e| e.message().to_string())?;
+        let sha = narwhal::hex(&master.sha256);
+        let raw = self.objects[&id]
+            .geometry
+            .recipe()
+            .unwrap_or_default()
+            .to_string();
+        let compact = recipe::compact(&raw, &sha).map_err(|e| e.message().to_string())?;
+        let archive = self
+            .geometry_archive(id)
+            .map_err(|e| e.message().to_string())?;
+        let bytes = ffi::set_user_string(&archive, RECIPE_KEY, Some(&compact))
+            .map_err(|e| e.message().to_string())?;
+        let geometry = geometry_from(bytes.into()).map_err(|e| e.message().to_string())?;
+        self.ref_bytes.insert(sha, master.bintools.clone());
+        let object = self.objects.get_mut(&id).expect("listed");
+        object.geometry = geometry;
+        object.master = Some(master);
+        Ok(())
+    }
+
     fn from_native(native: ffi::Model, path: Option<PathBuf>) -> Result<Self> {
         let export = codec::parse_export(&native.export()?)?;
         let mut doc = Document {
@@ -753,6 +795,7 @@ impl Document {
             document_text: export.document_text.clone(),
             cplanes: export.cplanes.clone(),
             views: export.views.clone(),
+            viewport_views: export.viewport_views,
             base: SettingsBase {
                 document_text: export.document_text,
                 cplanes: export.cplanes,
@@ -802,6 +845,16 @@ impl Document {
         self.embed_preview(path);
         self.path = Some(path.to_path_buf());
         self.mark_saved(self.edit_state());
+        Ok(())
+    }
+
+    /// Write a `.3dm` interchange copy of the whole document to `path`: the document's
+    /// own file, path and saved state are unchanged (the app's `write_document` `.3dm`
+    /// route: "the model's own file is unchanged").
+    pub fn save_3dm_copy(&mut self, path: &Path) -> Result<()> {
+        let (overrides, _) = self.save_overrides(false)?;
+        self.write_3dm(path, &overrides)?;
+        self.embed_preview(path);
         Ok(())
     }
 
@@ -906,6 +959,16 @@ impl Document {
     pub fn named_cplanes(&self) -> &[NamedCPlane] {
         &self.cplanes
     }
+    /// The standard .3dm viewport table (not the named-view table).
+    pub fn viewport_views(&self) -> &[NamedView] {
+        &self.viewport_views
+    }
+
+    /// View state is not an edit and does not create another Undo history.
+    pub fn set_viewport_views(&mut self, views: Vec<NamedView>) {
+        self.viewport_views = views;
+    }
+
     pub fn named_views(&self) -> &[NamedView] {
         &self.views
     }
@@ -1006,6 +1069,12 @@ impl Document {
     /// Ids (objects and layers) changed since the last call: what the display re-reads.
     pub fn take_changed(&mut self) -> Vec<Id> {
         std::mem::take(&mut self.changed).into_iter().collect()
+    }
+    /// A document hydrated from a staged copy (#1310) belongs to the file the user asked
+    /// to open: Save, autosave and recent files use `path`, never the stage file. Called
+    /// once, right after the load, so it is not an edit (no Undo, still unmodified).
+    pub fn rehome_loaded(&mut self, path: &Path) {
+        self.path = Some(path.to_path_buf());
     }
     /// Changed since open/save?
     pub(crate) fn set_recovered(&mut self, original: Option<PathBuf>) {
@@ -1730,6 +1799,18 @@ impl Document {
                     bytes = Some(ffi::set_user_string(&base, RECIPE_KEY, Some(&embedded))?.into());
                 }
             }
+            // A master with no recipe at all (a STEP import, a local edit, a Boolean of
+            // masters): a plain .3dm carries its exact bytes as a `native_master` recipe,
+            // as the app's occt_backend.native_master_recipe, so Open restores the master.
+            if let (false, Some(master), None) = (narwhal, &object.master, object.geometry.recipe())
+            {
+                let base = match &bytes {
+                    Some(b) => b.clone(),
+                    None => self.geometry_archive(object.id)?,
+                };
+                let snapshot = recipe::snapshot(&master.bintools);
+                bytes = Some(ffi::set_user_string(&base, RECIPE_KEY, Some(&snapshot))?.into());
+            }
             if narwhal {
                 if let Some(digest) = &own {
                     if object.geometry.user_string(MASTER_DIGEST_KEY) != Some(digest.as_str()) {
@@ -1892,6 +1973,17 @@ impl Document {
     }
     pub fn redo(&mut self) -> Result<String> {
         history::redo(self)
+    }
+    /// Conservative budget for retained Undo AND Redo; purges oldest reachable steps.
+    pub fn set_undo_memory_budget(&mut self, bytes: usize) {
+        self.history.set_budget(bytes);
+    }
+    pub fn history_usage(&self) -> HistoryUsage {
+        self.history.usage()
+    }
+    /// One aggregated notice since the previous call (does not create an edit).
+    pub fn take_history_purge_notice(&mut self) -> Option<PurgeNotice> {
+        self.history.take_notice()
     }
     pub fn set_undo_limit(&mut self, records: usize) {
         self.history.set_limit(records);

@@ -331,7 +331,21 @@
    ON_hsort(base, nel, width, compar, context);
 --- a/opennurbs_string_format.cpp
 +++ b/opennurbs_string_format.cpp
-@@ -798,7 +798,7 @@
+@@ -21,6 +21,13 @@
+ #error ON_COMPILING_OPENNURBS must be defined when compiling opennurbs
+ #endif
+ 
++#if defined(ON_RUNTIME_WIN) && defined(__MINGW32__)
++// MinGW-w64 declares these UCRT wide formatters only when <wchar.h> is included before
++// <stdio.h>; the same definitions as its <wchar.h>.
++#define _vswprintf_p_l(b, n, f, l, a) __stdio_common_vswprintf_p(_CRT_INTERNAL_LOCAL_PRINTF_OPTIONS, b, n, f, l, a)
++#define _vscwprintf_p_l(f, l, a) __stdio_common_vswprintf_p(_CRT_INTERNAL_LOCAL_PRINTF_OPTIONS | _CRT_INTERNAL_PRINTF_STANDARD_SNPRINTF_BEHAVIOR, NULL, 0, f, l, a)
++#endif
++
+ ////////////////////////////////////////////////////////////////////////////////////////////////////
+ //
+ // ON_StringBuffer formatting
+@@ -798,7 +805,7 @@
    if (0 == buffer || buffer_capacity <= 0)
      return -1;
    buffer[0] = 0;
@@ -340,7 +354,7 @@
    // CLang modifies args so a copy is required
    va_list args_copy;
    va_copy (args_copy, args);
-@@ -850,7 +850,7 @@
+@@ -850,7 +857,7 @@
    if ( nullptr == format || 0 == format[0] )
      return 0;
  
@@ -349,6 +363,33 @@
    // CLang modifies args so a copy is required
    va_list args_copy;
    va_copy (args_copy, args);
+@@ -944,7 +951,7 @@
+   return rc;
+ }
+ 
+-#if defined(ON_COMPILER_CLANG) || defined (ON_COMPILER_GNU)
++#if !defined(ON_RUNTIME_WIN) && (defined(ON_COMPILER_CLANG) || defined (ON_COMPILER_GNU))
+ 
+ static const wchar_t* ConvertToWideCharStringFormat(
+   const wchar_t* format,
+@@ -1053,7 +1060,7 @@
+   if ( nullptr == format || 0 == format[0] )
+     return 0;
+   
+-#if defined(ON_COMPILER_CLANG) || defined (ON_COMPILER_GNU)
++#if !defined(ON_RUNTIME_WIN) && (defined(ON_COMPILER_CLANG) || defined (ON_COMPILER_GNU))
+   // CLang requires %ls to properly format a const wchar_t* parameter
+   wchar_t clang_format_stack_buffer[128];
+   ON_wStringBuffer clang_format_buffer(clang_format_stack_buffer, sizeof(clang_format_stack_buffer) / sizeof(clang_format_stack_buffer[0]));
+@@ -1114,7 +1121,7 @@
+   if ( nullptr == format || 0 == format[0] )
+     return 0;
+ 
+-#if defined(ON_COMPILER_CLANG) || defined (ON_COMPILER_GNU)
++#if !defined(ON_RUNTIME_WIN) && (defined(ON_COMPILER_CLANG) || defined (ON_COMPILER_GNU))
+   // Unlike _vscwprintf_p_l(), CLang's vswprintf() does not tell you how many characters would have 
+   // been written if there was space enough in the buffer. 
+   // It reports an error when there is not enough space.  
 --- a/opennurbs_uuid.cpp
 +++ b/opennurbs_uuid.cpp
 @@ -12,6 +12,9 @@
@@ -399,3 +440,17 @@
    localtime_s(&stm, &time);
  #else
    localtime_r(&time, &stm);
+--- a/opennurbs_font.cpp
++++ b/opennurbs_font.cpp
+@@ -6358,7 +6358,11 @@
+       m_windows_logfont_weight = installed_font->m_windows_logfont_weight;
+       m_apple_font_weight_trait = installed_font->m_apple_font_weight_trait;
+ 
++#if !defined(ON_RUNTIME_WIN)
++      // Narwhal3D: PANOSE-1 comes only from the document, never from the installed
++      // font, so a save is the same bytes on Windows and Linux (WINDOWS.md).
+       m_panose1 = installed_font->m_panose1;
++#endif
+ 
+       // share glyph cache
+       m_font_glyph_cache = installed_font->m_font_glyph_cache;

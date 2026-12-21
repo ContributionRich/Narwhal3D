@@ -664,3 +664,74 @@ fn a_recipe_less_master_with_a_triangulated_stand_in_moves() {
     );
     coherent_within(&again, id, 1e-7);
 }
+
+#[test]
+fn recovery_retains_exact_archives_masters_recipes_and_live_history() {
+    assert!(narwhal_host_document::opennurbs_available());
+    assert!(geometry_core_available());
+    let s = Scratch::new("exact-recovery");
+    let mut doc = doc(&s);
+    let moved = doc.transformed_object(oid(5), &MOVE).unwrap();
+    let mut tx = doc.begin("Move before crash");
+    tx.replace_object(moved).unwrap();
+    tx.commit();
+    let expected = doc.object(oid(5)).unwrap().clone();
+    let archive = doc.geometry_archive(oid(5)).unwrap();
+    // Saving adds archive-version/master-digest metadata. Compare recovery to an
+    // independent ordinary save of the same snapshot, not the pre-save encoding.
+    let control_path = s.file("control.narwhal");
+    doc.narwhal_snapshot()
+        .unwrap()
+        .0
+        .write(&control_path)
+        .unwrap();
+    let control = Document::open_narwhal(&control_path).unwrap();
+    let saved_archive = control.geometry_archive(oid(5)).unwrap();
+    let history = doc.undo_count();
+
+    let folder = s.file("recovery");
+    let mut auto = narwhal_host_document::autosave::Autosave::new(
+        narwhal_host_document::autosave::AutosaveSettings {
+            minutes: 1.0,
+            folder: folder.clone(),
+        },
+        &doc,
+    )
+    .unwrap();
+    auto.save_now(&doc).unwrap();
+    assert_eq!(doc.undo_count(), history);
+    doc.undo().unwrap();
+    doc.redo().unwrap();
+    assert_eq!(doc.geometry_archive(oid(5)).unwrap(), archive);
+    assert_eq!(
+        doc.object(oid(5))
+            .unwrap()
+            .master
+            .as_ref()
+            .unwrap()
+            .bintools,
+        expected.master.as_ref().unwrap().bintools
+    );
+    drop(auto); // crash: no clean-exit cleanup
+    let pending = narwhal_host_document::autosave::pending_recoveries(&folder).unwrap();
+    let recovered = Document::open_recovery(&pending[0]).unwrap();
+    let actual = recovered.object(oid(5)).unwrap();
+    assert_eq!(recovered.geometry_archive(oid(5)).unwrap(), saved_archive);
+    assert_eq!(
+        actual.master.as_ref().unwrap().bintools,
+        expected.master.as_ref().unwrap().bintools
+    );
+    assert_eq!(
+        actual.master.as_ref().unwrap().summary,
+        expected.master.as_ref().unwrap().summary
+    );
+    assert_eq!(actual.attributes, expected.attributes);
+    assert_eq!(actual.geometry.recipe(), expected.geometry.recipe());
+    assert_eq!(
+        recovered.undo_count(),
+        0,
+        "recovery starts a fresh history by contract"
+    );
+    assert!(recovered.is_modified());
+    coherent(&recovered, oid(5));
+}

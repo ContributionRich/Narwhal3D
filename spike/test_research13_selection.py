@@ -258,6 +258,27 @@ ctx.add("E", 0)                         # same line as L1
 check(prop("seldup") == (["E"], "Found 1 duplicate. 1 object added to selection."),
       "SelDup selects the unlocked copy only")
 
+# #1010 SelNonManifold: visible, unlocked non-manifold meshes/polysurfaces; unreadable triangulated solids reported by name.
+ctx = Ctx()
+ctx.model.add_object(bridge.make_box((0, 0, 0), (1, 1, 0), 1), "ManifoldBox", 0)
+p = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, -1, 0)]
+add_m = lambda n, v, t: ctx.model.add_object(bridge.mesh_from_triangles(v, t), n, 0)
+add_m("ManifoldMesh", p, [(0, 1, 2), (0, 1, 3)])
+nm = bridge.mesh_from_triangles(p + [(0, 0, 1)], [(0, 1, 2), (0, 1, 3), (0, 1, 4)])
+ctx.model.add_object(nm, "TJunctionMesh", 0)
+add_m("UnweldedTJunctionMesh", p + [(0, 0, 0), (1, 0, 0), (0, 0, 1)], [(0, 1, 2), (0, 1, 3), (4, 5, 6)])
+ctx.model.add_object(nm, "HiddenNMMesh", 0)
+ctx.model.file.Objects[-1].Attributes.Mode = r3.ObjectMode.Hidden
+check(prop("selnonmanifold") == (["TJunctionMesh", "UnweldedTJunctionMesh"], "2 meshes added to selection."),
+      "SelNonManifold selects visible, unlocked non-manifold meshes")
+tri_p = r3.Brep.CreateFromBox(r3.Box(r3.BoundingBox(0, 0, 0, 1, 1, 1)))
+tri_p.SetUserString(bridge._kernel().DOCUMENT_FORM_KEY, "triangulated")
+ctx.model.add_object(tri_p, "TriProxy", 0)
+sel, msg = prop("selnonmanifold")
+check(sel == ["TJunctionMesh", "UnweldedTJunctionMesh"] and "TriProxy" in msg,
+      "SelNonManifold reports unreadable triangulated solid by name")
+check(commands.COMMANDS["selnonmanifold"].records_undo is False, "SelNonManifold records no Undo step")
+
 
 # #999 SelBadObjects, native: select visible, unlocked objects failing validity check;
 # valid box and valid curves are NOT selected; hidden/locked bad objects excluded.

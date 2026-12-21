@@ -257,3 +257,25 @@ fn the_preview_cursor_is_refused_where_it_means_nothing() {
         Some(Error::Malformed)
     );
 }
+
+/// #1140: the host draws `primitive_preview` straight from the cursor; for Rectangle,
+/// Plane and Box it must be exactly the `preview_curves` wireframe, at every step.
+#[test]
+fn primitive_preview_is_the_preview_curves_wireframe() {
+    let same = |d: &mut Drive, cursor: [f64; 3]| {
+        let direct = d.session.primitive_preview(cursor).unwrap_or_default();
+        assert_eq!(direct, d.preview(cursor), "{cursor:?}");
+        direct.len()
+    };
+    let mut d = Drive::new(CommandId::Rectangle);
+    d.line("0,0,0");
+    assert_eq!(same(&mut d, [4.0, 2.0, 0.0]), 1);
+    let mut d = Drive::new(CommandId::Plane);
+    d.line("1,1,0");
+    assert_eq!(same(&mut d, [4.0, 2.0, 0.0]), 1);
+    let mut d = Drive::new(CommandId::Box);
+    d.line("0,0,0");
+    assert_eq!(same(&mut d, [4.0, 3.0, 0.0]), 1);
+    d.line("4,3,0");
+    assert_eq!(same(&mut d, [9.0, 9.0, 2.0]), 6, "the height stage");
+}
