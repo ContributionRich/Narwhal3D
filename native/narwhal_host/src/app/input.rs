@@ -544,23 +544,127 @@ mod tests {
     }
 }
 
-/// OURS: how near (pixels) a press must be to a viewport divider to drag it.
+/// OURS: how near (logical pixels, either side of a divider's centre line) a press
+/// must be to drag it. The 2 px gap plus 3 px of each neighbouring pane's margin:
+/// acquired before the pane gets the press (RT-04: it used to be the gap alone).
 pub const DIVIDER_GRAB_PX: f64 = 4.0;
+/// OURS: no pane is dragged narrower or shorter than this (logical pixels).
+pub const MIN_VIEW_PX: f64 = 48.0;
+
+/// A viewport divider drag: the vertical and/or horizontal line (fractions) it holds
+/// -- both at a junction -- and where in the line the press was (pixels), so the line
+/// follows the pointer without jumping to it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DividerDrag {
+    pub lines: [Option<f64>; 2],
+    pub grab: [f64; 2],
+}
+
+/// The pointer shape the window shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PointerShape {
+    Default,
+    Crosshair,
+    /// Over (or dragging) a vertical divider: left-right.
+    ResizeColumns,
+    /// A horizontal divider: up-down.
+    ResizeRows,
+    /// A junction: both.
+    ResizeAll,
+}
 
 impl App {
-    /// The viewport divider under window pixel `(x, y)` (not inside any view, not
-    /// maximized): `(vertical line?, its fraction)`.
-    pub(super) fn divider_at(&self, x: f64, y: f64) -> Option<(bool, f64)> {
+    fn logical_scale(&self) -> f64 {
+        let s = self.hud.chrome_state.scale;
+        if s.is_finite() && s > 0.0 {
+            s
+        } else {
+            1.0
+        }
+    }
+
+    /// The viewport divider(s) under window pixel `(x, y)` (inside the viewport area,
+    /// not maximized), within [`DIVIDER_GRAB_PX`] logical pixels of the line.
+    pub(super) fn divider_at(&self, x: f64, y: f64) -> Option<DividerDrag> {
         let s = &self.scene;
-        if s.maximized || s.view_at(x, y).is_some() {
+        if s.maximized {
             return None;
         }
         let [x0, y0, w, h] = s.area;
         if x < x0 || y < y0 || x > x0 + w || y > y0 + h {
             return None;
         }
-        let tol = [DIVIDER_GRAB_PX / w, DIVIDER_GRAB_PX / h];
-        crate::layout::divider_at(&s.rects, (x - x0) / w, (y - y0) / h, tol)
+        let px = DIVIDER_GRAB_PX * self.logical_scale();
+        // Never more than half the smallest pane (tiny windows keep their panes).
+        let half = crate::layout::MIN_FRACTION / 2.0;
+        let tol = [(px / w).min(half), (px / h).min(half)];
+        let lines = crate::layout::dividers_near(&s.rects, (x - x0) / w, (y - y0) / h, tol);
+        if lines == [None, None] {
+            return None;
+        }
+        let grab = [
+            lines[0].map_or(0.0, |c| x - (x0 + c * w)),
+            lines[1].map_or(0.0, |c| y - (y0 + c * h)),
+        ];
+        Some(DividerDrag { lines, grab })
+    }
+
+    /// Moves the held divider(s) to follow the pointer at `(x, y)`.
+    pub(super) fn drag_divider(&mut self, d: DividerDrag, x: f64, y: f64) -> DividerDrag {
+        let [x0, y0, w, h] = self.scene.area;
+        let min_px = MIN_VIEW_PX * self.logical_scale();
+        let mut out = d;
+        if let Some(at) = d.lines[0] {
+            let to = (x - d.grab[0] - x0) / w;
+            out.lines[0] = Some(crate::layout::move_divider_min(
+                &mut self.scene.rects,
+                true,
+                at,
+                to,
+                min_px / w,
+            ));
+        }
+        if let Some(at) = d.lines[1] {
+            let to = (y - d.grab[1] - y0) / h;
+            out.lines[1] = Some(crate::layout::move_divider_min(
+                &mut self.scene.rects,
+                false,
+                at,
+                to,
+                min_px / h,
+            ));
+        }
+        out
+    }
+
+    /// The pointer shape at `(x, y)`: a resize shape over (or while dragging) a
+    /// divider, the pick crosshair while a point is wanted, else the arrow.
+    pub fn pointer_shape(&self, x: f64, y: f64) -> PointerShape {
+        let lines = match self.divider {
+            Some(d) => Some(d.lines),
+            None if self.hud.dialog.is_none()
+                && self.hud.choose_popup.is_none()
+                && !self.over_float_panel(x, y) =>
+            {
+                self.divider_at(x, y).map(|d| d.lines)
+            }
+            None => None,
+        };
+        match lines {
+            Some([Some(_), Some(_)]) => PointerShape::ResizeAll,
+            Some([Some(_), None]) => PointerShape::ResizeColumns,
+            Some([None, Some(_)]) => PointerShape::ResizeRows,
+            _ if self.pick_cursor(x, y) => PointerShape::Crosshair,
+            _ => PointerShape::Default,
+        }
+    }
+
+    pub(super) fn over_float_panel(&self, x: f64, y: f64) -> bool {
+        narwhal_host_chrome::Chrome::float_rect(self.width, self.height, &self.hud.chrome_state)
+            .is_some_and(|r| {
+                let ly = self.height as f64 - y;
+                r[0] <= x && x < r[2] && r[1] <= ly && ly < r[3]
+            })
     }
 }
 
@@ -620,5 +724,172 @@ mod viewports {
         typed(&mut a, "CloseViewport\n");
         assert!(super::super::tests::last(&a).contains("last viewport"));
         std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+/// RT-04: real press / move / release sequences through the App event entry points, at
+/// many offsets across the divider zone, fractional and HiDPI scale included.
+#[cfg(test)]
+mod divider_events {
+    use super::super::tests::four_views;
+    use super::{PointerShape, DIVIDER_GRAB_PX, MIN_VIEW_PX};
+    use crate::app::App;
+
+    /// Every pane's camera without its pixel rectangle.
+    fn cameras(a: &App) -> Vec<crate::camera::Camera> {
+        a.scene
+            .views
+            .iter()
+            .map(|v| {
+                let mut c = v.camera;
+                (c.x0, c.y0, c.width, c.height) = (0.0, 0.0, 0.0, 0.0);
+                c
+            })
+            .collect()
+    }
+
+    fn seam(a: &App) -> (f64, f64) {
+        let [x0, y0, w, h] = a.scene.area;
+        (x0 + a.scene.rects[0][2] * w, y0 + a.scene.rects[0][3] * h)
+    }
+
+    /// Press at `(x, y)`, drag by `(dx, dy)` in three moves, release. Returns how far
+    /// the vertical and horizontal seams moved.
+    fn drag(a: &mut App, x: f64, y: f64, dx: f64, dy: f64) -> (f64, f64) {
+        let before = seam(a);
+        a.press_with(x, y, false, false);
+        for k in 1..=3 {
+            let t = k as f64 / 3.0;
+            a.cursor(x + dx * t, y + dy * t);
+        }
+        a.release(x + dx, y + dy);
+        let after = seam(a);
+        (after.0 - before.0, after.1 - before.1)
+    }
+
+    #[test]
+    fn whole_zone_acquires_on_both_seams_at_every_scale() {
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let mut a = four_views();
+            a.hud.chrome_state.scale = scale;
+            let zone = DIVIDER_GRAB_PX * scale;
+            let (sx, sy) = seam(&a);
+            let [x0, y0, w, h] = a.scene.area;
+            let (along_x, along_y) = (x0 + w * 0.25, y0 + h * 0.25);
+            let cams = cameras(&a);
+            // Offsets across the zone, fractional ones included, both sides.
+            let mut offsets = vec![
+                -zone,
+                -zone + 0.25,
+                -2.5,
+                -1.5,
+                -0.5,
+                0.0,
+                0.5,
+                1.5,
+                2.5,
+                zone,
+            ];
+            offsets.retain(|o: &f64| o.abs() <= zone);
+            for &o in &offsets {
+                // Vertical seam, away from the junction: drag 30 px right and back.
+                let (mx, my) = drag(&mut a, sx + o, along_y, 30.0, 0.0);
+                assert!(
+                    (mx - 30.0).abs() < 1e-6 && my == 0.0,
+                    "scale {scale} offset {o}: {mx},{my}"
+                );
+                drag(&mut a, sx + o + 30.0, along_y, -30.0, 0.0);
+                // Horizontal seam.
+                let (mx, my) = drag(&mut a, along_x, sy + o, 0.0, -25.0);
+                assert!(
+                    (my + 25.0).abs() < 1e-6 && mx == 0.0,
+                    "scale {scale} offset {o}: {mx},{my}"
+                );
+                drag(&mut a, along_x, sy + o - 25.0, 0.0, 25.0);
+            }
+            // Just outside the zone the pane gets the press: nothing moves.
+            for o in [-(zone + 1.0), zone + 1.0] {
+                assert_eq!(
+                    drag(&mut a, sx + o, along_y, 30.0, 0.0),
+                    (0.0, 0.0),
+                    "scale {scale} {o}"
+                );
+                assert_eq!(
+                    drag(&mut a, along_x, sy + o, 0.0, 30.0),
+                    (0.0, 0.0),
+                    "scale {scale} {o}"
+                );
+            }
+            assert_eq!(
+                cameras(&a),
+                cams,
+                "pane cameras are unchanged by divider drags"
+            );
+        }
+    }
+
+    #[test]
+    fn junction_drags_both_and_shapes_follow_orientation() {
+        let mut a = four_views();
+        let (sx, sy) = seam(&a);
+        let [x0, y0, w, h] = a.scene.area;
+        assert_eq!(a.pointer_shape(sx + 1.0, sy - 2.0), PointerShape::ResizeAll);
+        assert_eq!(
+            a.pointer_shape(sx + 1.0, y0 + h * 0.25),
+            PointerShape::ResizeColumns
+        );
+        assert_eq!(
+            a.pointer_shape(x0 + w * 0.25, sy - 3.0),
+            PointerShape::ResizeRows
+        );
+        assert_eq!(
+            a.pointer_shape(x0 + w * 0.25, y0 + h * 0.25),
+            PointerShape::Default
+        );
+        // A junction press moves both lines, and the shape stays while dragging.
+        a.press_with(sx + 1.0, sy - 2.0, false, false);
+        a.cursor(sx + 20.0, sy + 10.0);
+        assert_eq!(
+            a.pointer_shape(sx + 300.0, sy + 300.0),
+            PointerShape::ResizeAll
+        );
+        a.release(sx + 41.0, sy + 18.0);
+        let (nx, ny) = seam(&a);
+        assert!(
+            (nx - sx - 40.0).abs() < 1e-6 && (ny - sy - 20.0).abs() < 1e-6,
+            "{nx},{ny}"
+        );
+        // A grab off-centre does not jump the line to the pointer.
+        let before = seam(&a);
+        a.press_with(before.0 + 3.0, y0 + h * 0.25, false, false);
+        a.cursor(before.0 + 3.0, y0 + h * 0.25);
+        a.release(before.0 + 3.0, y0 + h * 0.25);
+        assert_eq!(seam(&a), before);
+        // Maximized: no dividers at all.
+        a.scene.maximized = true;
+        assert_eq!(
+            a.pointer_shape(before.0, y0 + h * 0.25),
+            PointerShape::Default
+        );
+    }
+
+    #[test]
+    fn minimum_pane_size_holds_in_pixels() {
+        for scale in [1.0, 2.0] {
+            let mut a = four_views();
+            a.hud.chrome_state.scale = scale;
+            let (sx, _) = seam(&a);
+            let [x0, y0, w, h] = a.scene.area;
+            drag(&mut a, sx, y0 + h * 0.25, -10_000.0, 0.0);
+            let left = seam(&a).0 - x0;
+            let min = (MIN_VIEW_PX * scale).max(crate::layout::MIN_FRACTION * w);
+            assert!((left - min).abs() < 1e-6, "scale {scale}: {left} vs {min}");
+            let s0 = seam(&a).0;
+            drag(&mut a, s0, y0 + h * 0.25, 10_000.0, 0.0);
+            assert!((x0 + w - seam(&a).0 - min).abs() < 1e-6);
+            for v in &a.scene.views {
+                assert!(v.camera.width + crate::VIEW_GAP >= min - 1e-6);
+            }
+        }
     }
 }
