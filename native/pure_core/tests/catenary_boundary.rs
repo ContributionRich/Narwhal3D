@@ -1,4 +1,5 @@
 //! Direct caller-owned ABI safety, independent of Python validation.
+use narwhal_detmath::DetMath;
 use narwhal_pure_core::coil::narwhal_pure_core_catenary_plan_v2 as plan;
 fn invoke(a: &[f64; 13]) -> (i32, u32, u64, u64, u64, f64, Vec<f64>, Vec<f64>) {
     let (mut poles, mut knots) = (vec![123.; 1155], vec![456.; 387]);
@@ -228,7 +229,7 @@ fn unit_catenary_from_span_and_sag_matches_the_closed_form() {
     assert!(points.iter().all(|p| p[2] == 0.));
     let length: f64 = points
         .windows(2)
-        .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
+        .map(|w| (w[1][0] - w[0][0]).dhypot(w[1][1] - w[0][1]))
         .sum();
     assert!((length - LENGTH).abs() < 1e-5, "length {length}");
 }
