@@ -288,6 +288,20 @@ print('CREASE_ON_TRIM_EDGE a crease that is a trim edge adds no isocurve and no 
 if '--trim-only' in sys.argv:
     raise SystemExit(0)
 
+def wrapped_domain(wire):
+    from narwhal3d import native_geometry as ng
+
+    data = oc.shape_to_bytes(wire, triangles=False)
+    out = (ctypes.c_double * 4)()
+    with ng._lock:
+        fn = ng._load_locked().library.narwhal_geometry_core_wrapped_edge_domain_v1
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_double)]
+        fn.restype = ctypes.c_int32
+        status = fn(data,len(data),out)
+    assert status == 0, f'wrapped edge domain oracle refused ({status})'
+    return tuple(out)
+
+
 # This is the full lifetime fixture's wrapped cubic, not a polygon substitute.
 # Support knot 9 lies outside active domain [2,8]; splitting there is invalid.
 wrapped = b.make_polyline([(0, 14, 0), (3, 14, 0), (4, 16, 0),
@@ -300,13 +314,9 @@ for shift in (0, -20, 20):
     versioned = dict(legacy_profile, extrusion_kinks=1)
     wire = oc.wire_from_curve(versioned)
     assert len(oc._unique_edges(wire)) == 1, 'smooth wrapped cubic must remain a single edge'
-    from OCP.BRepAdaptor import BRepAdaptor_Curve
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge as _MakeEdge
-    native_curve = BRepAdaptor_Curve(oc._unique_edges(wire)[0]).BSpline()
-    assert abs(native_curve.FirstParameter() - (2 + shift)) < 1e-10
-    assert abs(native_curve.LastParameter() - (8 + shift)) < 1e-10
-    assert oc.extrusion_kink_parameters(_MakeEdge(native_curve).Edge()) == [], \
-        'support knots are not profile joins'
+    for got, expected in zip(wrapped_domain(wire), (2+shift, 8+shift)*2):
+        assert abs(got-expected) < 1e-10, (got, expected)
+    assert oc.extrusion_kink_parameters(wire) == [], 'support knots are not profile joins'
     recipe = dict(kind='extrusion', profile=versioned, dir=[0, 0, 3], solid=True)
     solid = oc.from_recipe(recipe)
     previous = oc.from_recipe(dict(recipe, profile=legacy_profile))
@@ -314,6 +324,9 @@ for shift in (0, -20, 20):
     assert abs(oc.volume(solid) - oc.volume(previous)) < 1e-9
     assert digest(solid) == digest(previous), 'smooth wrapped profile retains exact legacy topology'
 print('WRAPPED_LIFETIME_PROFILE positive/negative domains; support knots excluded PASS')
+
+if '--wrapped-only' in sys.argv:
+    raise SystemExit(0)
 
 # Volume across an interior knot of an extruded B-spline edge. OCCT's own Gauss rule gave the
 # extrusion face ONE span along that edge: ExtrudeSrf of this region measured 68.729 (knot

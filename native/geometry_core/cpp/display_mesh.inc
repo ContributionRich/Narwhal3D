@@ -896,6 +896,22 @@ extern "C" std::int32_t narwhal_occt_adapter_validation_threads(const std::int32
   }
 }
 
+// Read both active topology range and spline support from the exact edge.
+extern "C" int narwhal_occt_adapter_wrapped_edge_domain(
+    const std::uint8_t* data, std::size_t length, double* out) noexcept {
+  try {
+    ShapeMap edges;
+    map_shapes(deserialize_shape(data,length),TopAbs_EDGE,edges);
+    if (edges.Extent() != 1) return kInvalidArgument;
+    const BRepAdaptor_Curve edge(TopoDS::Edge(edges.FindKey(1)));
+    if (edge.GetType() != GeomAbs_BSplineCurve) return kInvalidArgument;
+    const auto curve = edge.BSpline();
+    out[0] = edge.FirstParameter(); out[1] = edge.LastParameter();
+    out[2] = curve->FirstParameter(); out[3] = curve->LastParameter();
+    return kOk;
+  } catch (...) { return kKernelFailure; }
+}
+
 // Exact extrusion fixtures with real pcurve trims. The literal UV geometry
 // and the independent TopExp/classifier checks do not use the crease hatcher.
 extern "C" int narwhal_occt_adapter_crease_trim_fixture(

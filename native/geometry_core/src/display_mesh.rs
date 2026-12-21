@@ -1039,6 +1039,34 @@ pub fn kink_parameters(brep: &[u8]) -> Result<Vec<f64>, i64> {
     }
 }
 
+/// Inspect exact wrapped B-spline domains as `[edge first, edge last, spline first, spline last]`.
+///
+/// # Safety
+/// Trusted BinTools input and four writable doubles; spans must be disjoint.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_wrapped_edge_domain_v1(
+    data: *const u8,
+    length: usize,
+    out: *mut f64,
+) -> i32 {
+    extern "C" {
+        fn narwhal_occt_adapter_wrapped_edge_domain(
+            data: *const u8,
+            length: usize,
+            out: *mut f64,
+        ) -> i32;
+    }
+    if length == 0
+        || length > MAX_BUFFER_BYTES
+        || !span_metadata_is_valid(data, length)
+        || !span_metadata_is_valid(out.cast_const(), 4)
+        || spans_overlap(data, length, out.cast(), 32)
+    {
+        return ERROR_INVALID_ARGUMENT as i32;
+    }
+    unsafe { narwhal_occt_adapter_wrapped_edge_domain(data, length, out) }
+}
+
 /// Exact pcurve regression fixtures for crease clipping.
 ///
 /// # Safety
