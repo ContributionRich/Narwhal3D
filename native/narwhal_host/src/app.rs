@@ -41,6 +41,7 @@ mod file_entry;
 mod grips;
 mod gumball_follow;
 mod gumball_menu;
+mod gumball_object_frame;
 mod input;
 mod insert;
 mod intersect;
@@ -1998,6 +1999,7 @@ impl App {
     pub fn sync(&mut self) {
         self.sync_history_cplanes();
         self.sync_grips();
+        self.note_object_alignment_fallback();
         if let Some(notice) = self
             .history
             .authority
@@ -5403,7 +5405,13 @@ impl App {
         let o = self.gum_menu.offset;
         let [_, x, y, n] = cam.cplane;
         // The box is taken in the alignment's frame (a turn changes only the axes).
-        let aligned = gumball_menu::align_axes(self.gum_menu.align, [x, y, n], cam.rotation);
+        let mut aligned =
+            gumball_menu::align_axes(self.gum_menu.align, [x, y, n], cam.rotation);
+        if self.gum_menu.align == gumball_menu::Align::Object {
+            if let Ok(Some((_, axes))) = self.object_alignment_frame() {
+                aligned = axes;
+            }
+        }
         let c = self.selection_centre_in(Some(aligned))?;
         let axes = self.gum_menu.turn.unwrap_or(aligned);
         crate::gumball::widget_with(cam, [c[0] + o[0], c[1] + o[1], c[2] + o[2]], axes)
