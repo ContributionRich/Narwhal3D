@@ -162,8 +162,7 @@ pub enum Click {
     Completion(String),
     /// The AI approval card: Allow (`true`) or Deny.
     Review(bool),
-    /// A colour swatch of the layer colour picker: layer row, colour.
-    LayerColor(u64, [u8; 3]),
+
     /// A layer context-menu entry: layer row, entry.
     LayerMenu(u64, layer_popup::MenuItem),
     /// A row of the Osnap popup (see [`osnap_rows`]).
@@ -197,7 +196,6 @@ pub fn osnap_rows(s: &narwhal_host_snaps::Settings) -> Vec<(String, bool)> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LayerPopup {
     pub row: u64,
-    pub menu: bool,
     pub at: [f64; 2],
 }
 
@@ -609,12 +607,8 @@ impl HostUi {
             return Click::Band;
         }
         if let Some(p) = self.layer_popup.take() {
-            if p.menu {
-                if let Some(item) = layer_popup::menu_hit(p.at, x, y) {
-                    return Click::LayerMenu(p.row, item);
-                }
-            } else if let Some(k) = layer_popup::color_hit(p.at, x, y) {
-                return Click::LayerColor(p.row, layer_popup::PALETTE[k]);
+            if let Some(item) = layer_popup::menu_hit(p.at, x, y) {
+                return Click::LayerMenu(p.row, item);
             }
             // Any other click closes the popup and does nothing else.
             return Click::Band;
@@ -1223,30 +1217,17 @@ impl HostUi {
         // The open layer popup, over the chrome (it opens on the Layers dock).
         if let Some(p) = self.layer_popup {
             let r = |q: [f64; 4]| flip([q[0], q[1], q[0] + q[2], q[1] + q[3]]);
-            if p.menu {
-                l.rect(r(layer_popup::menu_frame(p.at)), token("CONSOLE_BG"))?;
-                for (k, (_, label)) in layer_popup::MENU.iter().enumerate() {
-                    let q = layer_popup::menu_row(p.at, k);
-                    l.text(
-                        q[0] + 10.0,
-                        h - (q[1] + 16.0),
-                        FONT_PX,
-                        0,
-                        token("CONSOLE_TEXT"),
-                        label.as_bytes(),
-                    )?;
-                }
-            } else {
-                l.rect(r(layer_popup::color_frame(p.at)), token("CONSOLE_BG"))?;
-                for (k, c) in layer_popup::PALETTE.iter().enumerate() {
-                    let rgba = [
-                        c[0] as f64 / 255.0,
-                        c[1] as f64 / 255.0,
-                        c[2] as f64 / 255.0,
-                        1.0,
-                    ];
-                    l.rect(r(layer_popup::swatch_rect(p.at, k)), rgba)?;
-                }
+            l.rect(r(layer_popup::menu_frame(p.at)), token("CONSOLE_BG"))?;
+            for (k, (_, label)) in layer_popup::MENU.iter().enumerate() {
+                let q = layer_popup::menu_row(p.at, k);
+                l.text(
+                    q[0] + 10.0,
+                    h - (q[1] + 16.0),
+                    FONT_PX,
+                    0,
+                    token("CONSOLE_TEXT"),
+                    label.as_bytes(),
+                )?;
             }
         }
         // A modal dialog over everything.

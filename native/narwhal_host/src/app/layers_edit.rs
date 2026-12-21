@@ -252,7 +252,6 @@ mod tests {
         assert!(a.hud.layer_popup.is_none());
         hit(&mut a, &Target::LayerTitleMenu);
         let p = a.hud.layer_popup.expect("the current layer's menu is open");
-        assert!(p.menu);
         assert_eq!(Some(p.row), a.hud.chrome_state.current_layer);
         a.hud.layer_popup = None;
         // Search: click the field, type the last layer's name -> only that row drawn.

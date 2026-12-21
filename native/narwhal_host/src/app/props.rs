@@ -211,7 +211,7 @@ impl App {
                 v
             }
         };
-        let at = self.popup_at(pointer, true);
+        let at = self.popup_at(pointer);
         self.hud.prop_popup = Some((at, rows.iter().map(|(l, s, _)| (l.clone(), *s)).collect()));
         self.prop_choices = rows.drain(..).map(|(_, _, c)| c).collect();
         quiet
