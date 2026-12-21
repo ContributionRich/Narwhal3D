@@ -159,7 +159,10 @@ fn property_edits_are_one_record_each_save_and_undo() {
             ),
             (1, [200, 100, 50, 255], 1, 0.35)
         );
-        assert_eq!(a.linetype_scale, 2.5, "linetype scale survives save + reopen");
+        assert_eq!(
+            a.linetype_scale, 2.5,
+            "linetype scale survives save + reopen"
+        );
         assert!(a
             .user_strings
             .contains(&("Part".to_string(), "M6".to_string())));

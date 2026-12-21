@@ -15,7 +15,7 @@
 //! this host uses that, losslessly; a fragment from today's app is converted
 //! (`Document::from_fragment`). A selection the fragment cannot carry (block instances)
 //! is copied as the `.narwhal` payload alone ([`HEADER`] then base64, also still read).
-//! Paste brings it in through `insert_file` (layers by full path, masters re-keyed,
+//! Paste brings it in through `insert_file` (layers matched by name as today's Paste does, masters re-keyed,
 //! block definitions renamed on a clash) as ONE Undo step.
 use base64::Engine as _;
 use narwhal_application_core::clipboard_envelope as envelope;
@@ -185,16 +185,27 @@ fn paste_file(doc: &mut hd::Document, file: &Path) -> Result<Vec<hd::Id>, String
             groups.push(*g);
         }
     }
-    let mut taken: Vec<String> = doc.groups().iter().map(|g| g.name.to_lowercase()).collect();
+    // The fragment's group names, kept; a name this document already has takes today's
+    // "<name> Copy", "<name> Copy 2", ... (commands._unique_clipboard_name).
+    let mut taken: std::collections::HashSet<String> =
+        doc.groups().iter().map(|g| g.name.to_lowercase()).collect();
     let mut names = Vec::new();
-    for _ in &groups {
-        let name = (1..)
-            .map(|n| format!("Group{n:02}"))
-            .find(|n| !taken.contains(&n.to_lowercase()))
-            .expect("unbounded");
-        taken.push(name.to_lowercase());
-        names.push(name);
+    for g in &groups {
+        let own = clip
+            .groups()
+            .iter()
+            .find(|x| x.id == *g)
+            .map(|x| x.name.as_str())
+            .unwrap_or_default();
+        names.push(unique_name(own, &mut taken, "Group"));
     }
+    // Object names stay unique among the document's named objects the same way, a
+    // nameless one taking its geometry type's name ("Brep", "NurbsCurve", ...).
+    let mut taken_objects: std::collections::HashSet<String> = doc
+        .objects()
+        .filter(|o| !o.attributes.name.is_empty())
+        .map(|o| o.attributes.name.to_lowercase())
+        .collect();
     // The copied objects' own render materials (insert_file keeps only materials this
     // document has): pasted as NEW materials, as today's app's Paste adds them
     // (commands._paste_document_fragment material_index).
@@ -211,7 +222,7 @@ fn paste_file(doc: &mut hd::Document, file: &Path) -> Result<Vec<hd::Id>, String
         .collect();
     let mut t = doc.begin("Paste");
     let done = (|| {
-        let made = t.insert_file(file, None).map_err(err)?;
+        let made = t.insert_file_with(file, None, true).map_err(err)?;
         if made.len() != members.len() {
             return Err("pasted objects do not match the clipboard".to_string());
         }
@@ -246,6 +257,25 @@ fn paste_file(doc: &mut hd::Document, file: &Path) -> Result<Vec<hd::Id>, String
             o.attributes.material_source = hd::SOURCE_OBJECT;
             t.replace_object(o).map_err(err)?;
         }
+        for id in &made {
+            let mut o = t.document().object(*id).cloned().ok_or("no such object")?;
+            // rhino3dm's class names (`type(geometry).__name__`) are openNURBS's without
+            // the prefix, except the block instance's.
+            let kind = match o
+                .geometry
+                .class
+                .strip_prefix("ON_")
+                .unwrap_or(&o.geometry.class)
+            {
+                "InstanceRef" => "InstanceReference",
+                other => other,
+            };
+            let name = unique_name(&o.attributes.name, &mut taken_objects, kind);
+            if name != o.attributes.name {
+                o.attributes.name = name;
+                t.replace_object(o).map_err(err)?;
+            }
+        }
         let mut fresh = Vec::new();
         for name in &names {
             fresh.push(t.add_group(name).map_err(err)?);
@@ -273,6 +303,31 @@ fn paste_file(doc: &mut hd::Document, file: &Path) -> Result<Vec<hd::Id>, String
             Err(e)
         }
     }
+}
+
+/// Today's commands._unique_clipboard_name: `preferred` (or `fallback`) when free, else
+/// "<it> Copy", "<it> Copy 2", ...; compared ignoring case; the result is then taken.
+fn unique_name(
+    preferred: &str,
+    taken: &mut std::collections::HashSet<String>,
+    fallback: &str,
+) -> String {
+    let base = if preferred.is_empty() {
+        fallback
+    } else {
+        preferred
+    };
+    let mut name = base.to_string();
+    let mut n = 2;
+    if taken.contains(&name.to_lowercase()) {
+        name = format!("{base} Copy");
+        while taken.contains(&name.to_lowercase()) {
+            name = format!("{base} Copy {n}");
+            n += 1;
+        }
+    }
+    taken.insert(name.to_lowercase());
+    name
 }
 
 /// Cut's removal: objects `ids` deleted as ONE Undo step ("Cut").

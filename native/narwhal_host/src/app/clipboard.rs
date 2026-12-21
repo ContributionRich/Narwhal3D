@@ -119,7 +119,8 @@ mod tests {
         &a.history.authority.as_ref().unwrap().doc
     }
 
-    /// What a copy must keep: properties, layer (by full path), exact geometry.
+    /// What a copy must keep: properties, layer (by full path), exact geometry (not the
+    /// name: Paste makes names unique, and names a nameless object by its type).
     fn kept(d: &hd::Document, o: &hd::Object) -> String {
         let at = &o.attributes;
         let g = &o.geometry;
@@ -135,8 +136,7 @@ mod tests {
             )
         };
         format!(
-            "{} {:?} {:?} {:?} {:?} {}",
-            at.name,
+            "{:?} {:?} {:?} {:?} {}",
             at.color,
             at.user_strings,
             d.layer_full_path(at.layer),
@@ -194,10 +194,11 @@ mod tests {
         );
         let names: Vec<String> = doc(&b).groups().iter().map(|g| g.name.clone()).collect();
         assert_eq!(names.len(), grouped, "{names:?}");
-        assert!(
-            names.iter().all(|n| n.starts_with("Group")),
-            "new groups: {names:?}"
-        );
+        let mut source: Vec<String> = doc(&a).groups().iter().map(|g| g.name.clone()).collect();
+        let (mut got, want) = (names.clone(), &mut source);
+        got.sort();
+        want.sort();
+        assert_eq!(&got, want, "the fragment's group names are kept");
         for g in doc(&b).groups() {
             assert!(
                 !doc(&b).group_members(g.id).is_empty(),
@@ -214,6 +215,158 @@ mod tests {
         typed(&mut a, "Paste\n");
         assert_eq!(a.scene.doc.objects.len(), 2 * n);
         assert_eq!(doc(&a).layers().len(), layers);
+    }
+
+    /// Copies every object of a fixture document (after `source_setup`) and pastes into a
+    /// fresh document (after `dest_setup`); returns (source, destination).
+    fn paste_over(
+        source_setup: impl FnOnce(&mut hd::Document),
+        dest_setup: impl FnOnce(&mut hd::Document),
+    ) -> (App, App) {
+        let mut a = structures();
+        a.ensure_authority().unwrap();
+        let src = &mut a.history.authority.as_mut().unwrap().doc;
+        source_setup(src);
+        let ids: Vec<hd::Id> = src.object_ids().to_vec();
+        let text = crate::clip::copy(src, &ids).unwrap();
+        let mut b = app();
+        b.ensure_authority().unwrap();
+        dest_setup(&mut b.history.authority.as_mut().unwrap().doc);
+        b.clipboard = Box::new(MemoryClipboard(Some(text)));
+        typed(&mut b, "Paste\n");
+        assert!(last(&b).starts_with("Pasted"), "{}", last(&b));
+        (a, b)
+    }
+
+    fn name_objects(d: &mut hd::Document) {
+        let mut t = d.begin("setup");
+        for (k, id) in t.document().object_ids().to_vec().into_iter().enumerate() {
+            let mut o = t.document().object(id).cloned().unwrap();
+            if o.attributes.mode != hd::MODE_BLOCK_MEMBER {
+                o.attributes.name = format!("Obj{k}");
+                t.replace_object(o).unwrap();
+            }
+        }
+        t.commit();
+    }
+
+    /// Today's Paste matches a layer by NAME anywhere in the document (first match, any
+    /// case), not by full path: the object lands on the document's own layer of that name,
+    /// and the copy's parent layer is not created.
+    #[test]
+    fn paste_matches_layers_by_name_anywhere() {
+        let mut moved = hd::Id::NIL;
+        let (_, b) = paste_over(
+            |d| {
+                let mut t = d.begin("setup");
+                let settings = t.document().layers()[0].clone();
+                let bolts = t.add_layer_path("Parts::Bolts", &settings).unwrap();
+                moved = t.document().object_ids()[0];
+                t.set_object_layer(moved, bolts).unwrap();
+                t.commit();
+            },
+            |d| {
+                let mut t = d.begin("setup");
+                let settings = t.document().layers()[0].clone();
+                t.add_layer_path("Elsewhere::Deep::BOLTS", &settings)
+                    .unwrap();
+                t.commit();
+            },
+        );
+        let d = doc(&b);
+        let here = d.layer_by_path("Elsewhere::Deep::BOLTS").unwrap();
+        let on_here: Vec<_> = d.objects().filter(|o| o.attributes.layer == here).collect();
+        assert_eq!(on_here.len(), 1, "the object of the Bolts layer");
+        let names: Vec<&str> = d.layers().iter().map(|l| l.name.as_str()).collect();
+        assert!(!names.contains(&"Parts"), "no parent made: {names:?}");
+        assert!(!names.contains(&"Bolts"), "no second Bolts: {names:?}");
+    }
+
+    /// A layer this document lacks is created under its parent, which is matched by name
+    /// too (a parent that exists anywhere is reused).
+    #[test]
+    fn paste_creates_a_missing_layer_under_the_matched_parent() {
+        let (_, b) = paste_over(
+            |d| {
+                let mut t = d.begin("setup");
+                let settings = t.document().layers()[0].clone();
+                let bolts = t.add_layer_path("Parts::Bolts", &settings).unwrap();
+                let first = t.document().object_ids()[0];
+                t.set_object_layer(first, bolts).unwrap();
+                t.commit();
+            },
+            |d| {
+                let mut t = d.begin("setup");
+                let settings = t.document().layers()[0].clone();
+                t.add_layer_path("Elsewhere::parts", &settings).unwrap();
+                t.commit();
+            },
+        );
+        let d = doc(&b);
+        let parts = d.layer_by_path("Elsewhere::parts").unwrap();
+        let bolts = d
+            .layer_by_path("Elsewhere::parts::Bolts")
+            .expect("made under it");
+        assert_eq!(d.layer(bolts).unwrap().parent, parts);
+        assert_eq!(
+            d.layers()
+                .iter()
+                .filter(|l| l.name.eq_ignore_ascii_case("parts"))
+                .count(),
+            1
+        );
+    }
+
+    /// A name this document already has is made unique the way today's Paste does:
+    /// "<name> Copy", then "<name> Copy 2"; a nameless object takes its type's name;
+    /// group names are kept and made unique likewise.
+    #[test]
+    fn paste_makes_names_unique_as_today() {
+        let (a, mut b) = paste_over(name_objects, |_| {});
+        let names = |x: &App| -> Vec<String> {
+            doc(x)
+                .objects()
+                .filter(|o| o.attributes.mode != hd::MODE_BLOCK_MEMBER)
+                .map(|o| o.attributes.name.clone())
+                .collect()
+        };
+        let first = names(&a);
+        assert!(first.iter().all(|n| n.starts_with("Obj")), "{first:?}");
+        typed(&mut b, "Paste\n");
+        typed(&mut b, "Paste\n");
+        let got = names(&b);
+        for n in &first {
+            assert!(got.contains(n), "{n}");
+            assert!(got.contains(&format!("{n} Copy")), "{n} Copy in {got:?}");
+            assert!(got.contains(&format!("{n} Copy 2")), "{n} Copy 2");
+        }
+        let mut seen = std::collections::HashSet::new();
+        assert!(got.iter().all(|n| seen.insert(n.to_lowercase())), "{got:?}");
+        let g: Vec<String> = doc(&b).groups().iter().map(|g| g.name.clone()).collect();
+        let base = doc(&a).groups()[0].name.clone();
+        assert!(
+            g.contains(&base) && g.contains(&format!("{base} Copy")),
+            "{g:?}"
+        );
+        assert!(g.contains(&format!("{base} Copy 2")), "{g:?}");
+    }
+
+    /// A nameless object is named by its geometry type, uniquely ("Point", "Point Copy").
+    #[test]
+    fn paste_names_nameless_objects_by_type() {
+        let (_, b) = paste_over(|_| {}, |_| {});
+        let names: Vec<String> = doc(&b)
+            .objects()
+            .filter(|o| o.attributes.mode != hd::MODE_BLOCK_MEMBER)
+            .map(|o| o.attributes.name.clone())
+            .collect();
+        assert!(
+            names.contains(&"InstanceReference".to_string()),
+            "{names:?}"
+        );
+        assert!(names.contains(&"Point".to_string()), "{names:?}");
+        assert!(names.contains(&"Point Copy".to_string()), "{names:?}");
+        assert!(names.iter().all(|n| !n.is_empty()));
     }
 
     /// Cut removes the objects as one Undo step and the paste brings them back.

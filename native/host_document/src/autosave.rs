@@ -320,7 +320,12 @@ impl Autosave {
     pub fn save_now(&mut self, doc: &Document) -> Result<()> {
         self.wait()?;
         let (snapshot, _) = doc.narwhal_snapshot()?;
-        write_recovery(snapshot, self.file.clone(), origin_of(doc), self.settings.keep)?;
+        write_recovery(
+            snapshot,
+            self.file.clone(),
+            origin_of(doc),
+            self.settings.keep,
+        )?;
         self.saved_revision = Some(doc.revision());
         Ok(())
     }
