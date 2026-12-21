@@ -260,9 +260,6 @@ def _srf_pt_case(points):
     """
     try:
         from narwhal3d.kernel import occt_backend as ob
-        from OCP.BRepAdaptor import BRepAdaptor_Surface
-        from OCP.BRepGProp import BRepGProp
-        from OCP.GProp import GProp_GProps
 
         geom = bridge.make_srf_pt(points)
         triangle = len(points) == 3
@@ -277,16 +274,20 @@ def _srf_pt_case(points):
             assert ob.face_types(shape) == ({"PLANE": 1} if triangle else {"BSPLINE": 1}), "face types"
             assert not ob.is_airtight(shape), "a patch is not a solid"
             if triangle:
-                props = GProp_GProps()
-                BRepGProp.SurfaceProperties_s(shape, props)
-                assert abs(props.Mass() - 6.0) < 1e-9, "triangle trim, not its bounding rectangle"
+                area = ob.mass_properties(shape, solid=False)["area"]
+                assert abs(area - 6.0) < 1e-9, "triangle trim, not its bounding rectangle"
             else:
-                surface = BRepAdaptor_Surface(ob.unique_faces(shape)[0])
-                for u, v in ((0, 0), (1, 0), (1, 1), (0, 1), (0.5, 0.5), (0.25, 0.75)):
-                    point = surface.Value(
-                        surface.FirstUParameter() + u * (surface.LastUParameter() - surface.FirstUParameter()),
-                        surface.FirstVParameter() + v * (surface.LastVParameter() - surface.FirstVParameter()))
-                    assert max(abs(a - b) for a, b in zip(point.Coord(), (4*u, 3*v, 2*u*v))) < 1e-9, "bilinear interior"
+                # Exact surface samples over the full UV domain: every one lies on
+                # (4u, 3v, 2uv), i.e. z = x y / 6 inside the 4 x 3 rectangle, corners included.
+                fractions = (0, 0.25, 0.5, 0.75, 1)
+                samples = ob.face_normal_samples(shape, fractions, fractions)[0]
+                assert len(samples) == 25, "untrimmed bilinear patch"
+                for (x, y, z), _normal in samples:
+                    assert -1e-9 < x < 4 + 1e-9 and -1e-9 < y < 3 + 1e-9, "inside the corners"
+                    assert abs(z - x * y / 6) < 1e-9, "bilinear interior"
+                corners = {(round(x, 9) + 0, round(y, 9) + 0, round(z, 9) + 0)
+                           for (x, y, z), _n in samples}
+                assert {(0, 0, 0), (4, 0, 0), (4, 3, 2), (0, 3, 0)} <= corners, "corners"
         return geom
     except Exception as error:  # row(None) enters the existing gate-1 NOTHING BUILT failure path.
         print(f"  SrfPt {len(points)}-corner geometry check FAILED: {error!r}")
@@ -892,24 +893,11 @@ def _centre_brep(brep, exact=False):
 
 
 def _centre_shape(shape, exact=False):
+    from narwhal3d.kernel import occt_backend as ob
     if exact:
-        from OCP.BRep import BRep_Tool
-        from OCP.TopAbs import TopAbs_VERTEX
-        from OCP.TopExp import TopExp_Explorer
-        from OCP.TopoDS import TopoDS
-        pts = []
-        exp = TopExp_Explorer(shape, TopAbs_VERTEX)
-        while exp.More():
-            p = BRep_Tool.Pnt_s(TopoDS.Vertex(exp.Current()))
-            pts.append((p.X(), p.Y(), p.Z()))
-            exp.Next()
-        return _box_centre(pts)
-    from OCP.Bnd import Bnd_Box
-    from OCP.BRepBndLib import BRepBndLib
-    bb = Bnd_Box()
-    BRepBndLib.Add_s(shape, bb)
-    lo, hi = bb.CornerMin(), bb.CornerMax()
-    return (0.5 * (lo.X() + hi.X()), 0.5 * (lo.Y() + hi.Y()), 0.5 * (lo.Z() + hi.Z()))
+        return _box_centre([p for _i, p in ob.subobject_topology(shape)["vertices"]])
+    lo, hi = ob.tight_bbox(shape)
+    return tuple(0.5 * (lo[i] + hi[i]) for i in range(3))
 
 
 def _dist(a, b):
@@ -1026,22 +1014,9 @@ try:
                       ok6, "; ".join(why6)))
 
     # (f) Flipping an open master-bearing surface must flip master AND proxy together.
-    from OCP.BRepAdaptor import BRepAdaptor_Surface as _SurfAd5
-    from OCP.gp import gp_Pnt as _GpPnt5, gp_Vec as _GpVec5
-    from OCP.TopAbs import TopAbs_REVERSED as _REV5
-
     def _master_center_normal(shape):
-        face = _ob5.unique_faces(shape)[0]
-        sa = _SurfAd5(face)
-        u = 0.5 * (sa.FirstUParameter() + sa.LastUParameter())
-        v = 0.5 * (sa.FirstVParameter() + sa.LastVParameter())
-        p, du, dv = _GpPnt5(), _GpVec5(), _GpVec5()
-        sa.D1(u, v, p, du, dv)
-        n = du.Crossed(dv)
-        if face.Orientation() == _REV5:
-            n.Reverse()
-        mag = n.Magnitude()
-        return (n.X() / mag, n.Y() / mag, n.Z() / mag)
+        # The exact outward normal at the face's UV midpoint (a REVERSED face reversed).
+        return _ob5.face_normal_samples(shape, (0.5,), (0.5,))[0][0][1]
 
     def _proxy_center_normal(brep):
         face = brep.Faces[0]
