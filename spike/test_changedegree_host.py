@@ -40,18 +40,13 @@ def rational():
 
 def master_edge(first, last):
     """The same curve as an OCCT edge over [first, last]; a part of its range is a trim."""
-    from OCP.BRep import BRep_Tool
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
-    from OCP.TopAbs import TopAbs_EDGE
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
+    sys.path.insert(0, str(ROOT / "spike"))
+    import native_shape_probes as probes
 
     wire = backend.wire_from_curve({
         "ctype": "nurbs", "degree": 2, "poles": [list(map(float, p)) for p in POLES],
         "weights": list(map(float, WEIGHTS)), "knots": list(map(float, KNOTS))})
-    edge = TopoDS.Edge(TopExp_Explorer(wire, TopAbs_EDGE).Current())
-    curve = BRep_Tool.Curve_s(edge, 0.0, 1.0)
-    return BRepBuilderAPI_MakeEdge(curve, first, last).Edge()
+    return probes.trimmed_edge(wire, first, last)
 
 
 class ChangeDegreeHost(unittest.TestCase):
