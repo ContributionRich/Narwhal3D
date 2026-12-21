@@ -120,9 +120,6 @@ pub const NOT_YET: &str = "not available in the native host yet";
 /// test until it is wired or listed here, and a wired one fails until its row is
 /// removed. Wiring these command families is the rest of #1303.
 pub const NATIVE_HOST_REFUSED: &[&str] = &[
-    "tweencurves",
-    "planethroughpt",
-    "projecttocplane",
     "select",
     "zoom",
     "plan",
@@ -154,7 +151,6 @@ pub const NATIVE_HOST_REFUSED: &[&str] = &[
     "grid",
     "snapsize",
     "tracepicture",
-    "blendcrv",
     "projectosnap",
     "snaptolocked",
     "selshortcrv",

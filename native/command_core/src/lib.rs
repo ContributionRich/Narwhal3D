@@ -40,6 +40,7 @@ pub mod join;
 pub mod join_curves_command_v1;
 pub mod layer_commands;
 pub mod match_curve_direction_v1;
+pub mod object_cmds;
 pub mod offset;
 pub mod other_commands;
 pub mod pipe;

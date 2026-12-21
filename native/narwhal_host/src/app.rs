@@ -44,6 +44,7 @@ mod insert;
 mod intersect;
 mod library;
 mod measure;
+mod objcmds;
 mod parts;
 mod picture;
 mod previews;
@@ -147,6 +148,9 @@ pub struct App {
     crv3: Option<curves3::Running>,
     crv3_sticky: curves3::Sticky,
     cplaning: Option<cplane::Pending>,
+    /// PlaneThroughPt / ProjectToCPlane / TweenCurves / BlendCrv (`objcmds`).
+    objc: Option<narwhal_command_core::object_cmds::Session>,
+    objc_sticky: narwhal_command_core::object_cmds::Sticky,
     /// The AutoSave settings (None: this run never autosaves, e.g. tests).
     pub autosave_settings: Option<narwhal_host_document::autosave::AutosaveSettings>,
     /// The preferences file a real session keeps its settings in (None: tests,
@@ -524,7 +528,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 78] = [
+pub const HOST_RUN_COMMANDS: [&str; 82] = [
     "Text",
     "Leader",
     "Dim",
@@ -600,6 +604,10 @@ pub const HOST_RUN_COMMANDS: [&str; 78] = [
     "Parabola3Pt",
     "Hyperbola",
     "HandleCurve",
+    "PlaneThroughPt",
+    "ProjectToCPlane",
+    "TweenCurves",
+    "BlendCrv",
     "CopyToClipboard",
     "Cut",
     "Paste",
@@ -935,6 +943,8 @@ impl App {
             crv3: None,
             crv3_sticky: Default::default(),
             cplaning: None,
+            objc: None,
+            objc_sticky: Default::default(),
             autosave_settings: None,
             prefs_path: None,
             prefs_seen: None,
@@ -2045,7 +2055,8 @@ impl App {
             || self.tooling.is_some()
             || self.crv_tool.is_some()
             || self.crv3.is_some()
-            || self.cplaning.is_some();
+            || self.cplaning.is_some()
+            || self.objc.is_some();
         self.hud.prompt = self.runner.prompt().map(str::to_string);
         if !active {
             self.lock = None;
@@ -3100,6 +3111,9 @@ impl App {
         if let Some(c) = self.curve3_command(word) {
             return c;
         }
+        if let Some(c) = self.objc_command(word) {
+            return c;
+        }
         if self.runner.resolve(word).as_deref() == Some("Osnap") {
             let v = self.hud.bands(self.width, self.height).viewport;
             self.hud.osnap_popup = Some((
@@ -3344,7 +3358,7 @@ impl App {
     pub fn pick_cursor(&self, x: f64, y: f64) -> bool {
         let clickable = self.sel_rect_cmd.is_some()
             || matches!(
-                self.runner.step_kind(),
+                self.runner.step_kind().or(self.objc_step_kind()),
                 Some(StepKind::Point | StepKind::Distance | StepKind::DistanceOrPoint)
             );
         clickable
@@ -3869,6 +3883,12 @@ impl App {
                 self.hud.cmd.clear();
                 self.cplane_input(&line)
             }
+            Action::Run(line) if self.objc.is_some() => {
+                self.hud.cmd.clear();
+                let c = self.objc_input(&line);
+                self.sync();
+                c
+            }
             Action::Run(line) if self.tooling.is_some() => {
                 self.hud.cmd.clear();
                 let c = self.tool_input(&line);
@@ -3973,6 +3993,7 @@ impl App {
             Action::Cancel if self.crv_tool.is_some() => self.curve_tool_cancel(),
             Action::Cancel if self.crv3.is_some() => self.curve3_cancel(),
             Action::Cancel if self.cplaning.is_some() => self.cplane_cancel(),
+            Action::Cancel if self.objc.is_some() => self.objc_cancel(),
             Action::Cancel if self.gum_menu.strength_prompt => {
                 self.gum_menu.strength_prompt = false;
                 self.hud.cmd.message("Gumball: drag strength unchanged");
@@ -4707,6 +4728,11 @@ impl App {
                 c
             }
             Click::Viewport if self.cplaning.is_some() => self.cplane_click(x, y),
+            Click::Viewport if self.objc.is_some() => {
+                let c = self.objc_click(x, y);
+                self.sync();
+                c
+            }
             Click::Viewport if self.tooling.is_some() => {
                 let c = self.tool_click(x, y);
                 self.sync();
@@ -5625,7 +5651,7 @@ impl App {
                 lines.push(line.clone());
             }
         } else if matches!(
-            self.runner.step_kind(),
+            self.runner.step_kind().or(self.objc_step_kind()),
             Some(StepKind::Objects | StepKind::ObjectsMulti | StepKind::Name)
         ) {
             let Some((x, y)) = self.cursor else { return };
@@ -5781,8 +5807,8 @@ mod tests {
     #[test]
     fn refused_catalog_command_names_itself_and_changes_nothing() {
         let mut a = app();
-        typed(&mut a, "BlendCrv\n");
-        assert_eq!(last(&a), "BlendCrv: not available in the native host yet");
+        typed(&mut a, "CageEdit\n");
+        assert_eq!(last(&a), "CageEdit: not available in the native host yet");
         assert!(a.scene.doc.objects.is_empty());
         assert!(a.scene.selected.is_empty());
         assert!(a.runner.active_name().is_none());
