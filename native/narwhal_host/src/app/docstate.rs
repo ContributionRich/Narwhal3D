@@ -26,6 +26,8 @@ pub(super) enum DocPrompt {
         action: super::unsaved::Replace,
         state: u64,
     },
+    /// Typed `Units`: the unit prompt or the scale question (`units_typed`).
+    Units(super::units_typed::UnitsAsk),
 }
 
 const LAYER_OPTIONS: [&str; 4] = ["List", "Save", "Restore", "Delete"];
@@ -71,7 +73,7 @@ impl App {
         Some(c)
     }
 
-    fn ask_states(&mut self) {
+    pub(super) fn ask_states(&mut self) {
         let text = match &self.doc_prompt {
             Some(DocPrompt::States {
                 selections,
@@ -95,6 +97,7 @@ impl App {
                     .map_or_else(|| r.file.display().to_string(), |p| p.display().to_string())
             ),
             Some(DocPrompt::Unsaved { .. }) => self.unsaved_question(),
+            Some(DocPrompt::Units(u)) => u.prompt(),
             None => return,
         };
         self.sync();
@@ -109,6 +112,7 @@ impl App {
             Some(DocPrompt::Unsaved { action, state }) => {
                 return self.unsaved_input(action, state, "cancel");
             }
+            Some(DocPrompt::Units(_)) => "Units cancelled".into(),
             _ => "Cancelled".into(),
         };
         self.hud.cmd.message(what);
@@ -124,6 +128,7 @@ impl App {
         };
         match prompt {
             DocPrompt::Unsaved { action, state } => self.unsaved_input(action, state, line),
+            DocPrompt::Units(u) => self.units_input(u, line),
             DocPrompt::Recover(r) => {
                 if line.is_empty()
                     || line.eq_ignore_ascii_case("no")

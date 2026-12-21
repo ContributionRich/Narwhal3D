@@ -59,6 +59,7 @@ mod load_open_tests;
 mod props;
 mod report;
 mod unsaved;
+mod units_typed;
 mod viewmenu;
 
 /// Where copied text goes. The window uses the system clipboard when it can.
@@ -1240,7 +1241,7 @@ impl App {
                 None => self.picture_source(),
             },
             "viewcapturetofile" => self.request_capture(path),
-            "units" => self.units_command(),
+            "units" => self.units_command(rest, line.trim_start().starts_with('-')),
             "print" => match path {
                 Some(p) => Ok(self.print_typed(&p)),
                 None => self.print_command(),
