@@ -139,8 +139,44 @@ pub(crate) fn validate_nurbs_inputs(
     Ok((cv_count, t0, t1))
 }
 
+/// OURS: a knot span is halved while one 24-point rule differs from two on its halves by
+/// more than this share of the curve's length; one rule alone was up to 3.9e-4 of the length
+/// off on sharply bending splines. Spans it measures well keep their bits.
+const SPAN_SPLIT_TOL: f64 = 1e-9;
+/// OURS: the halves of a split span converge to this finer share.
+const SPAN_CONVERGED_TOL: f64 = 1e-12;
+/// OURS: halvings of one knot span; a cusp's piece is then 1/4096 of its span.
+const SPAN_SPLIT_DEPTH: usize = 12;
+
+/// The length of `[lo, hi]`, whose 24-point integral is `whole`, halved until it converges.
+fn converged_span<F: Fn(f64, f64) -> Option<f64>>(
+    (lo, hi, whole): (f64, f64, f64),
+    total: f64,
+    depth: usize,
+    integral: &F,
+) -> Option<f64> {
+    let mid = 0.5 * (lo + hi);
+    if depth == SPAN_SPLIT_DEPTH || !(lo < mid && mid < hi) {
+        return Some(whole);
+    }
+    let (left, right) = (integral(lo, mid)?, integral(mid, hi)?);
+    let share = if depth == 0 {
+        SPAN_SPLIT_TOL
+    } else {
+        SPAN_CONVERGED_TOL
+    };
+    if (left + right - whole).abs() <= total * share {
+        return Some(whole);
+    }
+    Some(
+        converged_span((lo, mid, left), total, depth + 1, integral)?
+            + converged_span((mid, hi, right), total, depth + 1, integral)?,
+    )
+}
+
 /// Exact-to-tolerance arc length of an openNURBS NURBS curve by 24-point Gauss-Legendre
-/// quadrature per knot span, refusing invalid or degenerate curves with a classified reason.
+/// quadrature per knot span, split where one rule has not converged, refusing invalid or
+/// degenerate curves with a classified reason.
 pub fn nurbs_curve_length(
     order: usize,
     knots: &[f64],
@@ -160,10 +196,7 @@ pub fn nurbs_curve_length(
     }
     cuts.push(t1);
     let (nodes, weights) = *gauss_legendre_24();
-    let mut total = 0.0_f64;
-    for span in cuts.windows(2) {
-        let lo = span[0];
-        let hi = span[1];
+    let integral = |lo: f64, hi: f64| -> Option<f64> {
         let half = 0.5 * (hi - lo);
         let mid = 0.5 * (hi + lo);
         let mut acc = 0.0_f64;
@@ -171,11 +204,22 @@ pub fn nurbs_curve_length(
             let [_, v] = curve.point_and_tangent(mid + half * x);
             let speed = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
             if !speed.is_finite() {
-                return Err(CurveLengthRefusal::NonFiniteDerivative);
+                return None;
             }
             acc += w * speed;
         }
-        total += half * acc;
+        Some(half * acc)
+    };
+    let spans = cuts
+        .windows(2)
+        .map(|w| Some((w[0], w[1], integral(w[0], w[1])?)))
+        .collect::<Option<Vec<_>>>()
+        .ok_or(CurveLengthRefusal::NonFiniteDerivative)?;
+    let estimate: f64 = spans.iter().map(|s| s.2).sum();
+    let mut total = 0.0_f64;
+    for span in spans {
+        total += converged_span(span, estimate, 0, &integral)
+            .ok_or(CurveLengthRefusal::NonFiniteDerivative)?;
     }
     if !total.is_finite() || total < 0.0 {
         return Err(CurveLengthRefusal::NonFiniteLength);
@@ -1533,5 +1577,30 @@ mod tests {
             ERR_INPUT
         );
         assert_eq!(knots_mut[0], before);
+    }
+
+    #[test]
+    fn a_sharply_weighted_span_is_measured_to_its_chord() {
+        // A straight degree-2 span of length 13 whose middle weight is 5000: the point runs
+        // along the line without turning, so its length is the chord.
+        let w = 5000.0;
+        let cvs = [
+            [0.0, 0.0, 0.0, 1.0],
+            [1.5 * w, 2.0 * w, 6.0 * w, w],
+            [3.0, 4.0, 12.0, 1.0],
+        ];
+        let length = nurbs_curve_length(3, &[0.0, 0.0, 1.0, 1.0], &cvs.concat(), true).unwrap();
+        assert!((length - 13.0).abs() < 1e-11, "{length}");
+        // A cusp (#1318): the speed is 30 |1 - 2t| sqrt(1 + (1 - 2t)^2), so the length is
+        // 10 (2 sqrt(2) - 1). One rule gave 18.3048.
+        let points = [[0.0, 0.0], [10.0, 10.0], [0.0, 10.0], [10.0, 0.0]];
+        let cvs = points.map(|p| [p[0], p[1], 0.0, 1.0]).concat();
+        let knots = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        let length = nurbs_curve_length(4, &knots, &cvs, false).unwrap();
+        assert!((length - 18.284_271_247_461_902).abs() < 1e-11, "{length}");
+        // y = x^2 for x in [0, 2]: sqrt(17) + asinh(4) / 4.
+        let cvs = [0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 2.0, 4.0, 0.0, 1.0];
+        let length = nurbs_curve_length(3, &[0.0, 0.0, 1.0, 1.0], &cvs, false).unwrap();
+        assert!((length - 4.646_783_762_432_936).abs() < 1e-13, "{length}");
     }
 }

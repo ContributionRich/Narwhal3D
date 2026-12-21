@@ -1219,9 +1219,6 @@ def _planar_area_bindings():
             plane_fn = lib.narwhal_pure_core_curve_plane_v1
             plane_fn.argtypes = [_D, ctypes.c_size_t, _D]
             plane_fn.restype = ctypes.c_int32
-            shoelace_fn = lib.narwhal_pure_core_closed_curve_area_v1
-            shoelace_fn.argtypes = [_D, ctypes.c_size_t, _D]
-            shoelace_fn.restype = ctypes.c_int32
             combine_fn = lib.narwhal_pure_core_combine_centroids_v1
             combine_fn.argtypes = [_D, ctypes.c_size_t, _D]
             combine_fn.restype = ctypes.c_int32
@@ -1231,7 +1228,7 @@ def _planar_area_bindings():
         except (OSError, AttributeError) as exc:
             raise NativeNearestError(
                 f"required planar area library missing or stale: {path}: {exc}") from exc
-        _planar_area_cache = key, (area_fn, plane_fn, shoelace_fn, combine_fn, angle_fn)
+        _planar_area_cache = key, (area_fn, plane_fn, combine_fn, angle_fn)
         return _planar_area_cache[1]
 
 
@@ -1253,11 +1250,6 @@ def planar_area_centroid(curve):
     fn = _planar_area_bindings()[0]
     if not isinstance(curve, r3.Curve) or not curve.IsClosed:
         return None
-    try:
-        if not curve.IsPlanar():
-            return None
-    except Exception:  # noqa: BLE001 -- the plane fit decides if IsPlanar is unavailable
-        pass
     if isinstance(curve, r3.NurbsCurve):
         shape, record = b"", base64.b64decode(curve.Encode()["data"])
     elif isinstance(curve, (r3.PolyCurve, r3.PolylineCurve)):
@@ -1302,24 +1294,9 @@ def curve_plane(points):
     return (out[0], out[1], out[2]), (out[3], out[4], out[5])
 
 
-def closed_curve_area(points):
-    """Required Rust sampled shoelace area for a closed planar curve."""
-    fn = _planar_area_bindings()[2]
-    buf, count, _keep = _flat_points(points)
-    out = ctypes.c_double()
-    code = fn(buf, count, ctypes.byref(out))
-    if code == _PLANAR_AREA_NO_REGION:
-        return None
-    if code == _PLANAR_AREA_ERR_INPUT:
-        raise NearestInputError("closed_curve_area received non-finite coordinates")
-    if code != 0:
-        raise NativeNearestError(f"native closed_curve_area protocol status {code}")
-    return float(out.value)
-
-
 def combine_centroids(parts):
     """Required Rust cumulative centroid with first-order error propagation."""
-    fn = _planar_area_bindings()[3]
+    fn = _planar_area_bindings()[2]
     flat = array.array("d")
     count = 0
     for p in parts:
@@ -1346,7 +1323,7 @@ def combine_centroids(parts):
 
 def angle_between(u, v):
     """Required Rust angle in degrees [0, 180] between two 3-D direction vectors."""
-    fn = _planar_area_bindings()[4]
+    fn = _planar_area_bindings()[3]
     tu, tv = tuple(u), tuple(v)
     if len(tu) != 3 or len(tv) != 3:
         raise NearestInputError("angle_between requires 3-D direction vectors")
@@ -1392,17 +1369,20 @@ def _surface_mass_bindings():
                                _D, ctypes.c_size_t, _D, ctypes.c_size_t, ctypes.c_size_t,
                                ctypes.c_ubyte, ctypes.c_ubyte, _D]
             raw_fn.restype = ctypes.c_int32
+            total_fn = lib.narwhal_pure_core_surface_mass_total_v1
+            total_fn.argtypes = [_D, ctypes.c_size_t, ctypes.c_ubyte, _D]
+            total_fn.restype = ctypes.c_int32
         except (OSError, AttributeError) as exc:
             raise NativeNearestError(
                 f"required surface mass library missing or stale: {path}: {exc}") from exc
-        _surface_mass_cache = key, (rec_fn, raw_fn)
+        _surface_mass_cache = key, (rec_fn, raw_fn, total_fn)
         return _surface_mass_cache[1]
 
 
 def nurbs_surface_mass(surface, orientation_reversed=False):
     """Required Rust Gauss-Legendre quadrature for an untrimmed NurbsSurface."""
     global _native_surface_mass_calls
-    rec_fn, raw_fn = _surface_mass_bindings()
+    rec_fn, raw_fn, _total_fn = _surface_mass_bindings()
     rev = 1 if orientation_reversed else 0
     out = (ctypes.c_double * 16)()
     record = base64.b64decode(surface.Encode()["data"])
@@ -1429,3 +1409,21 @@ def nurbs_surface_mass(surface, orientation_reversed=False):
         raise NativeNearestError(f"native surface mass protocol status {code}")
     _native_surface_mass_calls += 1
     return tuple(out)
+
+
+def surface_mass_total(faces, solid):
+    """``(mass, mass_err, centroid, centroid_err)`` of all the :func:`nurbs_surface_mass`
+    rows of one shape: its area, or with `solid` its volume. The centroid is None when the
+    mass is not positive."""
+    fn = _surface_mass_bindings()[2]
+    rows = array.array("d", (value for face in faces for value in face))
+    out = (ctypes.c_double * 8)()
+    code = fn((ctypes.c_double * len(rows)).from_buffer(rows) if rows else None,
+              len(rows) // 16, 1 if solid else 0, out)
+    if code == _PLANAR_AREA_NO_REGION:
+        return out[0], out[1], None, None
+    if code == _PLANAR_AREA_ERR_INPUT:
+        raise NearestInputError("surface mass total received non-finite input")
+    if code != 0:
+        raise NativeNearestError(f"native surface mass total protocol status {code}")
+    return out[0], out[1], tuple(out[2:5]), tuple(out[5:8])
