@@ -166,6 +166,22 @@ using HeightFieldSolver = std::int32_t (*)(const double* samples, std::size_t sa
                                            std::size_t capacity, void* result);
 static std::atomic<HeightFieldSolver> g_height_field_solver{nullptr};
 
+#ifdef NARWHAL_OCCT_PATCHED
+// Feature `patched-occt`: odr-use functions that only the occt_patches series
+// adds (TKernel and TKFillet), so linking these patched headers against the
+// official libraries fails at link time instead of mixing ABIs at run time.
+#include <BRepBlend_RstRstConstRad.hxx>
+#include <Message_ThreadUserBreak.hxx>
+// volatile: the compiler may not fold the addresses away, so the references
+// reach the linker (an executable fails to link, a shared library to load).
+static bool (*volatile g_patched_user_break)() = &Message_ThreadUserBreak::UserBreak;
+static decltype(&BRepBlend_RstRstConstRad::BallOnTwoCurves) volatile g_patched_ball_on_two_curves =
+    &BRepBlend_RstRstConstRad::BallOnTwoCurves;
+extern "C" std::int32_t narwhal_occt_adapter_patched_kernel() noexcept {
+  return g_patched_user_break != nullptr && g_patched_ball_on_two_curves != nullptr ? 1 : 0;
+}
+#endif
+
 extern "C" void narwhal_occt_adapter_set_height_field_solver(HeightFieldSolver solver) noexcept {
   g_height_field_solver.store(solver);
 }

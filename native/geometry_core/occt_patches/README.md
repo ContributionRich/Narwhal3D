@@ -103,3 +103,51 @@ unpatched OCCT libraries from the locked `cadquery-ocp-novtk` wheel. Shipping th
 patched kernel means building OCCT from this source plus the series, and loading
 those libraries in place of the wheel's (see the ABI note above). The release
 notices must then name these patches.
+
+### Building geometry_core against the patched kernel
+
+The kernel is chosen by the `patched-occt` cargo feature, OFF by default, never
+inferred. With it, `NARWHAL_OCCT_SOURCE_DIR` must hold V8_0_1 with this whole
+series applied (`build.rs` checks for every file the series creates) and
+`NARWHAL_OCCT_LIB_DIR` the libraries built from that tree. Without it, a patched
+source is refused. The patched adapter references functions only the patched
+TKernel and TKFillet export, so pairing patched headers with official libraries
+fails to link. `narwhal_geometry_core_occt_patched()` is exported only by a
+patched build. The default switches only after the Python OCP bindings are gone.
+
+### Local retrial with the patched-occt feature (2026-12-20)
+
+MEASURED on Linux: OCCT V8_0_1 plus this series (source identical to
+`source_tools occt-patches apply`), Release, `-Wl,-Bsymbolic-functions`, only the
+toolkits `build.rs` links. With `--features patched-occt`:
+
+- `geometry_core` tests: 217 passed, 2 ignored (the official build's 216 plus
+  `patched_kernel_is_linked`; `occt_patch_series_makes_these_exact` replaces the
+  official refusal test). `host_document`: 127 passed.
+- `spike/audit_representation.py` and `spike/test_boolean.py`: pass, output
+  identical to the official kernel's (face counts, airtightness, volumes). They
+  still measure mostly through the Python OCP wheel, which stays official until K1.
+- Local-move scale, curved/creased/six-edge moves, movability catalogs, Join and
+  Cap admission: pass.
+- `spike/test_native_recipe_replay.py` FAILS two byte goldens: #79 (box) and #89
+  (cone), both with a mirroring `xform`. The geometry is the same (equal volume and
+  face kinds, valid, each minus the other is empty); the bytes differ because
+  `3897-breptools-mirror-copy-wires-in-reverse-order` stores a mirrored copy's
+  wires in reverse order. MEASURED: the series without 3897 passes. Adopting the
+  series therefore needs those two goldens re-frozen, or 3897 dropped.
+
+  Decision: keep 3897 (all 578). MEASURED (2026-12-20) replaying #79 and #89 with the
+  official and the patched geometry core and comparing through OCP: equal volume
+  (128 and 4π), face kinds, edge counts, tolerances and validity; each minus the other
+  has volume 0; vertex sets and every edge's and face's B-spline control-point set are
+  equal up to ordering (12 decimals). So the two goldens are re-frozen for the patched
+  kernel only: `sha256_patched_occt` in `spike/data/native_recipe_goldens.json`, used
+  when the loaded core exports `narwhal_geometry_core_occt_patched()`. The official
+  kernel's goldens are unchanged and still checked against it.
+
+The six left-out patches, retried on top of the series in portfile order (each
+needs the ones before it: 1521 <- 2582 <- 4821 <- 4863 <- 5380, 4863 <- 5276):
+all FAIL `edit_session_matches_stateless_and_uses_immutable_original` with the
+same numbers as before, the coaxial-fillet port notwithstanding: face 2 moves
+differ by 2.384e-7 mm³ and vertex 1 by 0.0147 mm³ (6753.775440135632 stateless,
+6753.790172680955 session). They stay out.

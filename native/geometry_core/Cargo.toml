@@ -17,6 +17,14 @@ lto = "thin"
 panic = "abort"
 strip = "symbols"
 
+[features]
+default = []
+# Build against OCCT V8_0_1 with the occt_patches series applied (README there)
+# instead of the official source. OFF by default: the patched headers are not
+# ABI-compatible with the official libraries, so headers, libraries and every
+# linked adapter must all come from the patched build.
+patched-occt = []
+
 [dependencies]
 narwhal-detmath = { path = "../detmath" }
 base64 = "0.22.1"

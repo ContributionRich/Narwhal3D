@@ -954,6 +954,53 @@ fn check_only_directives(value: Option<&str>) -> Option<Vec<String>> {
     ])
 }
 
+const PATCH_SERIES: &str = "occt_patches/mitcad-occt-8.0.1.series";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OcctKernel {
+    Official,
+    Patched,
+}
+
+/// The files the patch series creates (`--- /dev/null` hunks), in series order.
+fn series_added_files(series: &str) -> Vec<String> {
+    let mut added = Vec::new();
+    let mut lines = series.lines();
+    while let Some(line) = lines.next() {
+        if line == "--- /dev/null" {
+            if let Some(path) = lines.next().and_then(|next| next.strip_prefix("+++ b/")) {
+                if !added.iter().any(|known| known == path) {
+                    added.push(path.to_owned());
+                }
+            }
+        }
+    }
+    added
+}
+
+/// Which kernel to build against: the `patched-occt` feature decides, and the
+/// source must agree. `present` of `added` series-created files exist in it.
+fn occt_kernel(feature: bool, present: usize, added: usize) -> Result<OcctKernel, String> {
+    if added == 0 {
+        return Err(
+            "the OCCT patch series creates no files; cannot tell patched from official source"
+                .into(),
+        );
+    }
+    match (feature, present) {
+        (false, 0) => Ok(OcctKernel::Official),
+        (true, n) if n == added => Ok(OcctKernel::Patched),
+        (false, _) => Err(format!(
+            "OCCT source has {present} of the {added} files the occt_patches series creates; \
+             build with --features patched-occt (and the patched libraries), or use the official source"
+        )),
+        (true, _) => Err(format!(
+            "feature patched-occt needs OCCT source with the whole occt_patches series applied; \
+             it has {present} of the {added} files the series creates"
+        )),
+    }
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=cpp/occt_adapter.cpp");
     println!("cargo:rerun-if-changed=cpp/canonical_walked.inc");
@@ -1003,16 +1050,37 @@ fn main() {
     }
 
     verify_source_markers(&source_dir);
-    verify_optional_checkout_identity(&source_dir);
-    // OCCT built with the occt_patches series (README there): its headers have a
-    // file the series adds. Headers and libraries must match anyway (ABI), so the
-    // tests that pin the patched kernel's results key on this.
+    // OCCT built with the occt_patches series (README there) is chosen by the
+    // `patched-occt` feature, never inferred: the source must agree with the
+    // feature in both directions, because patched headers are not ABI-compatible
+    // with the official libraries.
+    println!("cargo:rerun-if-changed={PATCH_SERIES}");
     println!("cargo::rustc-check-cfg=cfg(occt_patched)");
-    if source_dir
-        .join("src/ModelingAlgorithms/TKFillet/ChFiKPart/ChFiKPart_ComputeData_FilCoaxial.hxx")
-        .is_file()
-    {
+    let series = fs::read_to_string(PATCH_SERIES)
+        .unwrap_or_else(|error| panic!("cannot read {PATCH_SERIES}: {error}"));
+    let added = series_added_files(&series);
+    let present = added
+        .iter()
+        .filter(|relative| source_dir.join(relative).is_file())
+        .count();
+    let kernel = occt_kernel(
+        env::var_os("CARGO_FEATURE_PATCHED_OCCT").is_some(),
+        present,
+        added.len(),
+    )
+    .unwrap_or_else(|message| {
+        panic!(
+            "{message} (NARWHAL_OCCT_SOURCE_DIR={})",
+            source_dir.display()
+        )
+    });
+    let patched = kernel == OcctKernel::Patched;
+    if patched {
+        // the patched tree is V8_0_1 plus the series, so its own HEAD is not the
+        // official commit; the series' added files above identify it instead
         println!("cargo:rustc-cfg=occt_patched");
+    } else {
+        verify_optional_checkout_identity(&source_dir);
     }
 
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo did not provide OUT_DIR"));
@@ -1064,6 +1132,7 @@ fn main() {
                 .arg("/MD")
                 .arg("/W4")
                 .arg("/permissive-")
+                .args(patched.then_some("/DNARWHAL_OCCT_PATCHED=1"))
                 .arg(format!("/I{}", include_dir.display()))
                 .arg("/c")
                 .arg("cpp/occt_adapter.cpp")
@@ -1096,6 +1165,7 @@ fn main() {
                 .arg("-Wall")
                 .arg("-Wextra")
                 .arg("-Wpedantic")
+                .args(patched.then_some("-DNARWHAL_OCCT_PATCHED=1"))
                 .arg("-I")
                 .arg(&include_dir)
                 .arg("-c")
@@ -1205,7 +1275,8 @@ fn link_mingw_static(library_dir: &Path, include_dir: &Path, out_dir: &Path) {
 mod build_tests {
     use super::{
         check_only_directives, consumers_runnable, is_shared_library_name,
-        normalized_source_marker, parse_dumpbin_exports, Naming::*, CHECK_ONLY_POISON,
+        normalized_source_marker, occt_kernel, parse_dumpbin_exports, series_added_files,
+        Naming::*, OcctKernel, CHECK_ONLY_POISON,
     };
 
     #[test]
@@ -1215,6 +1286,36 @@ mod build_tests {
         assert_eq!(check_only_directives(Some("")), None);
         let lines = check_only_directives(Some("1")).unwrap();
         assert!(lines.contains(&format!("cargo:rustc-link-lib=dylib={CHECK_ONLY_POISON}")));
+    }
+
+    #[test]
+    fn patched_kernel_is_chosen_by_the_feature_and_must_match_the_source() {
+        assert_eq!(occt_kernel(false, 0, 14), Ok(OcctKernel::Official));
+        assert_eq!(occt_kernel(true, 14, 14), Ok(OcctKernel::Patched));
+        // patched source without the feature, official source with it, and a
+        // partly patched source are all refused, never guessed
+        assert!(occt_kernel(false, 14, 14).is_err());
+        assert!(occt_kernel(false, 1, 14).is_err());
+        assert!(occt_kernel(true, 0, 14).is_err());
+        assert!(occt_kernel(true, 13, 14).is_err());
+        assert!(occt_kernel(true, 0, 0).is_err());
+    }
+
+    #[test]
+    fn series_added_files_are_the_dev_null_hunks() {
+        let series = "#### PATCH 0001-a.patch x\n--- a/src/A.cxx\n+++ b/src/A.cxx\n\
+                      --- /dev/null\n+++ b/src/New.hxx\n@@ -0,0 +1 @@\n\
+                      --- /dev/null\n+++ b/src/New.hxx\n--- /dev/null\n+++ b/src/Two.cxx\n";
+        assert_eq!(series_added_files(series), ["src/New.hxx", "src/Two.cxx"]);
+        // run_tests.sh runs this binary from the repository root
+        let crate_dir = option_env!("CARGO_MANIFEST_DIR").unwrap_or("native/geometry_core");
+        let real = std::fs::read_to_string(format!("{crate_dir}/{}", super::PATCH_SERIES))
+            .expect("the patch series is readable from the repository root");
+        let added = series_added_files(&real);
+        assert_eq!(added.len(), 14, "{added:?}");
+        assert!(added
+            .iter()
+            .any(|path| path.ends_with("ChFiKPart_ComputeData_FilCoaxial.hxx")));
     }
 
     #[test]
