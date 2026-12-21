@@ -292,6 +292,13 @@ pub enum Input {
         button: PointerButton,
     },
     Escape,
+    /// One mouse-wheel notch at (x, y) (same coordinates as `PointerDown`); `down` is
+    /// a wheel-down (toward the user) notch. Only the category strip takes it today.
+    Wheel {
+        x: f64,
+        y: f64,
+        down: bool,
+    },
 }
 
 /// What the host should do.
@@ -412,6 +419,11 @@ pub struct Chrome {
     frame: Frame,
     /// Active category and its buttons, recorded at layout for event lookups.
     tool_buttons: Vec<Button>,
+    /// Category strip horizontal scroll (physical px) and the strip/limit last drawn.
+    category_scroll: f64,
+    category_strip: Rect,
+    category_max: f64,
+    category_step: f64,
 }
 
 /// First image id the chrome uses (hosts keep lower ids for their own images).
@@ -485,6 +497,10 @@ impl Chrome {
             hover: None,
             frame: Frame::default(),
             tool_buttons: Vec::new(),
+            category_scroll: 0.0,
+            category_strip: [0.0; 4],
+            category_max: 0.0,
+            category_step: 0.0,
         })
     }
 
@@ -674,7 +690,7 @@ impl Chrome {
     }
 
     fn draw_category(
-        &self,
+        &mut self,
         l: &mut DrawList,
         r: &Regions,
         state: &ChromeState,
@@ -689,17 +705,22 @@ impl Chrome {
             rgba(t, "BAR_BORDER"),
         )?;
         hits.push((strip, Target::Surface));
+        self.category_strip = strip;
+        self.category_step = m::CATEGORY_WHEEL_STEP * s;
         let Ok(snap) = toolbar::build_category_scroll_snapshot(
             0,
             self.tabs.len(),
             strip,
-            0.0,
+            self.category_scroll,
             m::CATEGORY_BUTTON_W * s,
             m::CATEGORY_GAP * s,
             m::CATEGORY_PAD_X * s,
         ) else {
             return Ok(());
         };
+        // Stale offsets (window grown, scale changed) clamp to the current limit.
+        self.category_max = snap.max_offset;
+        self.category_scroll = snap.offset;
         let active = self.active_tab(state);
         let label_px = m::CATEGORY_LABEL_FONT * s;
         let icon_px = m::CATEGORY_ICON * s;
@@ -1560,6 +1581,21 @@ impl Chrome {
     pub fn event(&mut self, input: Input) -> Vec<Action> {
         let height = self.frame.height as f64;
         match input {
+            // MEASURED today's app (ui.py PTR_SCROLL_CATEGORY_STRIP): a wheel notch over
+            // the category strip scrolls it 83 logical px, down = toward later tabs,
+            // clamped to the strip's overflow; anywhere else the chrome declines it.
+            Input::Wheel { x, y, down } => {
+                let [x0, y0, x1, y1] = self.category_strip;
+                let fy = height - y;
+                if self.open.is_some() || !(x >= x0 && x < x1 && fy >= y0 && fy < y1) {
+                    return Vec::new();
+                }
+                let step = self.category_step;
+                let next = (self.category_scroll + if down { step } else { -step })
+                    .clamp(0.0, self.category_max.max(0.0));
+                self.category_scroll = next;
+                vec![Action::Redraw]
+            }
             Input::Escape => match self.open.as_mut() {
                 Some(path) if path.len() > 1 => {
                     path.pop();
