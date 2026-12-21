@@ -13271,7 +13271,7 @@ mod preferences {
 
 #[cfg(test)]
 mod host_gaps {
-    use super::tests::{app, last, typed};
+    use super::tests::{app, typed};
     use crate::authority as au;
     use narwhal_host_document as hd;
 

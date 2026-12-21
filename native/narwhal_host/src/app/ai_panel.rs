@@ -1164,7 +1164,7 @@ mod tests {
         let mut a = app();
         a.hud.chrome_state.dock_tab = DockTab::AiAssistant;
         let saved = a.ai_config.clone();
-        let mut try_save = |a: &mut App, endpoint: &str, env: &str| {
+        let try_save = |a: &mut App, endpoint: &str, env: &str| {
             if !a.hud.chrome_state.ai.settings_open {
                 a.ai_action(&ChromeAction::AiToggleSettings).unwrap();
             }

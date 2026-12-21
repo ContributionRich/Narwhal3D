@@ -1393,8 +1393,12 @@ pub(crate) mod tests {
     }
 
     fn settle(a: &mut Assistant, doc: &mut hd::Document, facts: &HostFacts) -> Step {
+        // Wait for the worker to go idle by wall-clock deadline, not a fixed poll count:
+        // a STEP export through OCCT can take over a second on a loaded machine, and a
+        // fixed 500 x 2 ms budget then returned before the continuation was sent.
         let mut all = Step::default();
-        for _ in 0..500 {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        while std::time::Instant::now() < deadline {
             let s = a.poll(doc, facts);
             all.redraw |= s.redraw;
             all.document |= s.document;
