@@ -773,6 +773,8 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/tests/obj_export.rs",
             "native/pure_core/src/offset.rs",
             "native/pure_core/src/offset_boundary.rs",
+            "native/pure_core/src/offset_loose.rs",
+            "native/pure_core/tests/offset_loose.rs",
             "native/pure_core/src/offset_corners.rs",
             "native/pure_core/src/patch.rs",
             "native/pure_core/src/fit_patch.rs",

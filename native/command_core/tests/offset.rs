@@ -8,8 +8,9 @@ use narwhal_command_core::engine::{
     CommandId, EffectKind, Error, Input, Outcome, Payload, Reply, Session, Transition,
 };
 use narwhal_command_core::offset::{
-    OffsetRequest, NOT_POSITIVE, OFFSET_BOTH_SIDES, OFFSET_IN_CPLANE, OFFSET_LOOSE,
-    OFFSET_OUTPUT_LAYER_EXPLICIT, OFFSET_OUTPUT_LAYER_INPUT, OFFSET_TRIM,
+    OffsetRequest, LOOSE_CORNER, LOOSE_TOLERANCE, NOT_POSITIVE, OFFSET_BOTH_SIDES,
+    OFFSET_IN_CPLANE, OFFSET_LOOSE, OFFSET_OUTPUT_LAYER_EXPLICIT, OFFSET_OUTPUT_LAYER_INPUT,
+    OFFSET_TRIM,
 };
 use narwhal_command_core::protocol::{CPlane, Context};
 
@@ -200,6 +201,40 @@ fn options_reach_the_effect() {
         req.normal,
         [1.0, 0.0, 0.0],
         "InCPlane: the active CPlane normal"
+    );
+}
+
+/// Reference help: with Loose=Yes, Corner and Tolerance "are not used and are not shown".
+#[test]
+fn loose_hides_and_refuses_corner_and_tolerance() {
+    let (mut d, first) = Drive::new(&["C"]);
+    for name in ["Corner=", "Tolerance="] {
+        assert!(first.prompt.contains(name), "{}", first.prompt);
+    }
+    let loose = d.line("Loose=Yes").prompt;
+    assert_eq!(
+        loose,
+        first
+            .prompt
+            .replace("Loose=No", "Loose=Yes")
+            .replace("Corner=Sharp  ", "")
+            .replace("Tolerance=0.001  ", ""),
+        "only Corner and Tolerance are gone"
+    );
+    for (line, message) in [
+        ("Corner=Round", LOOSE_CORNER),
+        ("Corner", LOOSE_CORNER),
+        ("Tolerance=0.5", LOOSE_TOLERANCE),
+        ("Tolerance", LOOSE_TOLERANCE),
+    ] {
+        let r = d.line(line);
+        assert_eq!(r.transition, Transition::Prompt);
+        assert_eq!((r.message.as_str(), &r.prompt), (message, &loose), "{line}");
+    }
+    let shown = d.line("Loose=No").prompt;
+    assert_eq!(
+        shown, first.prompt,
+        "both are back, with their values unchanged"
     );
 }
 

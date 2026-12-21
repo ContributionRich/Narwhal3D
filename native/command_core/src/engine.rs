@@ -2560,6 +2560,8 @@ impl Session {
                     self.polygon.step_prompt(&self.protocol),
                     Some(&polygon::SHOWN_OPTIONS),
                 )
+            } else if self.command == Some(CommandId::Offset) {
+                self.offset.prompt(&self.protocol)
             } else if let Some(p) = self.bevel_pending_prompt() {
                 p
             } else if let Some(p) = (self.command == Some(CommandId::Extend))
