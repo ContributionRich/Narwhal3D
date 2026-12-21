@@ -71,6 +71,8 @@ pub enum Outcome {
     Rebuild(narwhal_ui_core::rebuild_popup::Draft),
     /// The Print dialog's Print: the settings to print with.
     Print(super::print_dialog::PrintSettings),
+    /// The colour dialog's OK: the colour to apply.
+    Color([u8; 3]),
     /// The Units, Rebuild or Print dialog was cancelled.
     Cancelled,
 }
@@ -129,6 +131,7 @@ pub enum Dialog {
     Units(Units),
     Rebuild(Box<super::rebuild_dialog::Rebuild>),
     Print(Box<super::print_dialog::Print>),
+    Color(super::color_dialog::ColorDialog),
 }
 
 const UNITS_W: f64 = 360.0; // OURS
@@ -180,6 +183,7 @@ impl Dialog {
             Dialog::Units(_) => "Units and tolerances",
             Dialog::Rebuild(_) => "Rebuild",
             Dialog::Print(_) => "Print",
+            Dialog::Color(_) => "Layer Color",
         }
     }
 
@@ -216,6 +220,7 @@ impl Dialog {
             Dialog::Units(u) => u.paint(l, w, h, theme, scale, measure),
             Dialog::Rebuild(r) => r.paint(l, w, h, theme, scale),
             Dialog::Print(p) => p.paint(l, w, h, theme, scale),
+            Dialog::Color(c) => c.paint(l, w, h, theme, scale, measure),
         }
     }
 
@@ -226,6 +231,7 @@ impl Dialog {
             Dialog::Units(u) => u.event(input, height),
             Dialog::Rebuild(r) => r.event(input, height),
             Dialog::Print(p) => p.event(input, height),
+            Dialog::Color(c) => c.event(input, height),
         }
     }
 }
@@ -495,7 +501,7 @@ impl Units {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn button(
+pub(crate) fn button(
     l: &mut DrawList,
     t: ThemeId,
     b: Rect,

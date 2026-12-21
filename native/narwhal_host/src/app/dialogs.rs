@@ -28,6 +28,8 @@ pub(super) enum Purpose {
     Rebuild,
     /// The Print dialog.
     Print,
+    /// The layer colour dialog for this Layers row.
+    LayerColor(u64),
 }
 
 fn redraw() -> Changed {
@@ -243,6 +245,7 @@ impl App {
                 }
                 redraw()
             }
+            (Some(Purpose::LayerColor(row)), Outcome::Color(c)) => self.set_layer_color(row, c),
             (Some(Purpose::Units), _) => {
                 self.hud.cmd.message("Units: cancelled");
                 redraw()

@@ -1113,8 +1113,22 @@ impl App {
                     let visible = matches!(a, ChromeAction::ToggleLayerVisible(_));
                     self.toggle_layer(row, visible)
                 }
-                ChromeAction::PickLayerColor(row) | ChromeAction::OpenLayerMenu(row) => {
-                    let menu = matches!(a, ChromeAction::OpenLayerMenu(_));
+                // The swatch opens the arbitrary colour dialog, as the Python app
+                // opens a full colour picker (not only a fixed palette).
+                ChromeAction::PickLayerColor(row) => {
+                    let color = self.hud.chrome_state.layers.iter().find(|l| l.id == row).map(|l| l.color);
+                    if let (Some(c), Some(_)) = (color, self.layer_of(row)) {
+                        self.open_dialog(
+                            narwhal_host_chrome::Dialog::Color(
+                                narwhal_host_chrome::panels::color_dialog::ColorDialog::new(c),
+                            ),
+                            dialogs::Purpose::LayerColor(row),
+                        );
+                    }
+                    Changed::default()
+                }
+                ChromeAction::OpenLayerMenu(row) => {
+                    let menu = true;
                     if self.layer_of(row).is_some() {
                         let at = self.popup_at(pointer, menu);
                         self.hud.layer_popup = Some(crate::ui::LayerPopup { row, menu, at });
@@ -1644,7 +1658,7 @@ impl App {
     }
 
     /// A layer colour swatch: sets the layer's colour as ONE Undo step.
-    fn set_layer_color(&mut self, row: u64, rgb: [u8; 3]) -> Changed {
+    pub(super) fn set_layer_color(&mut self, row: u64, rgb: [u8; 3]) -> Changed {
         let Some(id) = self.layer_of(row) else {
             return Changed::default();
         };
@@ -7204,42 +7218,48 @@ mod tests {
         let uc = |a: &App| a.history.authority.as_ref().unwrap().doc.undo_count();
         let first = lay(&a)[0].clone();
         let undos = uc(&a);
-        // Colour: the swatch opens the picker; a click outside it closes it unchanged.
+        // Colour (P-C6): the swatch opens the arbitrary colour dialog; Esc / Cancel
+        // leave the layer untouched; a colour + OK is ONE Undo step.
+        use narwhal_host_chrome::panels::color_dialog::{cell_color, ColorHit};
+        let _ = (layer_popup::color_frame, &at);
+        let part = |a: &mut App, p: ColorHit| {
+            a.hud.encode(w, h, &mut mono).unwrap();
+            let Some(narwhal_host_chrome::Dialog::Color(d)) = a.hud.dialog.as_ref() else {
+                panic!("the colour dialog is open")
+            };
+            let r = d.rect_of(p).unwrap();
+            a.click((r[0] + r[2]) / 2.0, h as f64 - (r[1] + r[3]) / 2.0);
+        };
         a.scene.selected = vec![0];
         cell(&mut a, COL_COLOR);
-        assert!(!a.hud.layer_popup.expect("picker open").menu);
-        // It opens at the clicked cell (inside the window).
-        let q = {
-            let t = Target::LayerCell {
-                id: 1,
-                column: COL_COLOR,
-            };
-            a.hud.chrome.as_ref().unwrap().frame().rect_of(&t).unwrap()
-        };
-        let (cx, cy) = ((q[0] + q[2]) / 2.0, h as f64 - (q[1] + q[3]) / 2.0);
-        let f = layer_popup::color_frame(at(&a));
-        assert!((f[1] - cy).abs() < 1.0, "{f:?} vs click y {cy}");
-        assert!(
-            (f[0] - cx).abs() < 1.0 || (f[0] + f[2] - cx).abs() < 1.0,
-            "{f:?} vs {cx}"
-        );
-        assert!(f[0] >= 0.0 && f[0] + f[2] <= w as f64);
-        let v = a.hud.bands(w, h).viewport;
-        a.click(v[0] + 3.0, v[1] + 3.0);
-        assert!(a.hud.layer_popup.is_none());
-        assert_eq!(a.scene.selected, vec![0], "the closing click only closes");
+        assert_eq!(a.hud.dialog.as_ref().map(|d| d.heading()), Some("Layer Color"));
+        part(&mut a, ColorHit::Cell(40));
+        typed(&mut a, "\u{1b}");
+        assert!(a.hud.dialog.is_none());
+        assert_eq!(a.scene.selected, vec![0], "cancelling only closes");
         assert_eq!(lay(&a)[0], first);
+        assert_eq!(uc(&a), undos);
         cell(&mut a, COL_COLOR);
         let k = PALETTE
             .iter()
             .position(|c| c[..] != first.color[..3])
             .unwrap();
-        let r = layer_popup::swatch_rect(at(&a), k);
-        a.click(r[0] + 2.0, r[1] + 2.0);
-        assert!(a.hud.layer_popup.is_none());
+        part(&mut a, ColorHit::Cell(k));
+        part(&mut a, ColorHit::Ok);
+        assert!(a.hud.dialog.is_none());
         assert_eq!(lay(&a)[0].color[..3], PALETTE[k]);
         assert_eq!(a.hud.chrome_state.layers[0].color, PALETTE[k]);
         assert_eq!(uc(&a), undos + 1);
+        typed(&mut a, "Undo\n");
+        assert_eq!(lay(&a)[0], first);
+        // Any 24-bit colour, typed as hex (not in any palette).
+        cell(&mut a, COL_COLOR);
+        for _ in 0..6 {
+            a.key(narwhal_ui_core::routing::Key::BackSpace, 0, "");
+        }
+        typed(&mut a, "12ab9c\n");
+        assert_eq!(lay(&a)[0].color[..3], [0x12, 0xab, 0x9c], "{}", last(&a));
+        assert!(!(0..96).any(|k| cell_color(k) == [0x12, 0xab, 0x9c]));
         typed(&mut a, "Undo\n");
         assert_eq!(lay(&a)[0], first);
         let menu = |a: &mut App, item: MenuItem| {

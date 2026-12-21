@@ -2,6 +2,7 @@
 //! Right-dock panel bodies beyond Layers and Properties, and the modal dialogs.
 
 pub mod ai;
+pub mod color_dialog;
 pub mod dialog;
 pub mod display;
 pub mod library;
