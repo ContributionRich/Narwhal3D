@@ -134,7 +134,6 @@ pub const NATIVE_HOST_REFUSED: &[&str] = &[
     "tracepicture",
     "projectosnap",
     "snaptolocked",
-    "cageedit",
     "incrementalsave",
     "setlayertoobject",
     "onelayeroff",
