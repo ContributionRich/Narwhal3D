@@ -12,6 +12,7 @@ use super::{App, Changed};
 use serde_json::Value;
 use std::io::{Read, Write};
 use std::sync::mpsc::Receiver;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Python `MAX_MODELS`.
@@ -63,13 +64,18 @@ pub fn parse_models(body: &Value) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-/// GET `<endpoint>/models` (`/v1/models` for Anthropic) over plain HTTP. HTTPS is
-/// refused by name: the native transport is HTTP-only (automation_core
-/// `http_transport`), so manual entry stays available.
+/// GET `<endpoint>/models` (`/v1/models` for Anthropic) over HTTP or HTTPS, like the
+/// Python `discover_models`. HTTPS uses rustls with the bundled Mozilla root set
+/// (webpki-roots), so no host TLS library or CA store is needed.
 pub fn discover(provider: &str, endpoint: &str, key_var: &str) -> Result<Vec<String>, String> {
-    let rest = endpoint.trim().strip_prefix("http://").ok_or(
-        "Model discovery over HTTPS is not available in the native host yet; enter the model ID manually",
-    )?;
+    let ep = endpoint.trim();
+    let (tls, rest) = if let Some(r) = ep.strip_prefix("https://") {
+        (true, r)
+    } else if let Some(r) = ep.strip_prefix("http://") {
+        (false, r)
+    } else {
+        return Err("AI endpoint must be an http:// or https:// URL".into());
+    };
     let (authority, base) = match rest.find('/') {
         Some(i) => (&rest[..i], rest[i..].trim_end_matches('/')),
         None => (rest, ""),
@@ -90,29 +96,37 @@ pub fn discover(provider: &str, endpoint: &str, key_var: &str) -> Result<Vec<Str
         _ if !key.is_empty() => headers += &format!("Authorization: Bearer {key}\r\n"),
         _ => {}
     }
-    let addr = if authority.contains(':') && !authority.ends_with(']') {
+    let has_port = authority.rsplit_once(':').is_some_and(|(_, p)| p.parse::<u16>().is_ok())
+        && !authority.ends_with(']');
+    let addr = if has_port {
         authority.to_string()
     } else {
-        format!("{authority}:80")
+        format!("{authority}:{}", if tls { 443 } else { 80 })
     };
+    let host = addr[..addr.rfind(':').unwrap_or(addr.len())]
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_string();
     use std::net::ToSocketAddrs;
     let sock = addr
         .to_socket_addrs()
         .map_err(|_| "provider connection failed: address".to_string())?
         .next()
         .ok_or("provider connection failed: address")?;
-    let mut tcp = std::net::TcpStream::connect_timeout(&sock, Duration::from_secs(5))
+    let tcp = std::net::TcpStream::connect_timeout(&sock, Duration::from_secs(5))
         .map_err(|e| format!("provider connection failed: {:?}", e.kind()))?;
     tcp.set_read_timeout(Some(Duration::from_secs(15))).ok();
+    tcp.set_write_timeout(Some(Duration::from_secs(15))).ok();
     let req = format!(
         "GET {base}{suffix} HTTP/1.1\r\nHost: {authority}\r\n{headers}Connection: close\r\n\r\n"
     );
-    tcp.write_all(req.as_bytes())
-        .map_err(|e| format!("provider connection failed: {:?}", e.kind()))?;
-    let mut raw = Vec::new();
-    tcp.take(MAX_RESPONSE as u64 + 1)
-        .read_to_end(&mut raw)
-        .map_err(|e| format!("provider connection failed: {:?}", e.kind()))?;
+    let raw = if tls {
+        let conn = rustls::ClientConnection::new(tls_config(), tls_name(&host)?)
+            .map_err(|e| format!("provider TLS failed: {e}"))?;
+        exchange(rustls::StreamOwned::new(conn, tcp), &req)?
+    } else {
+        exchange(tcp, &req)?
+    };
     if raw.len() > MAX_RESPONSE {
         return Err("provider response exceeded the size limit".into());
     }
@@ -136,6 +150,45 @@ pub fn discover(provider: &str, endpoint: &str, key_var: &str) -> Result<Vec<Str
     let v: Value =
         serde_json::from_slice(&body).map_err(|_| "provider returned invalid model JSON")?;
     parse_models(&v)
+}
+
+/// One TLS client configuration per process: bundled roots, ring provider.
+fn tls_config() -> Arc<rustls::ClientConfig> {
+    static CFG: std::sync::OnceLock<Arc<rustls::ClientConfig>> = std::sync::OnceLock::new();
+    CFG.get_or_init(|| {
+        let roots = rustls::RootCertStore {
+            roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+        };
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        Arc::new(
+            rustls::ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .expect("ring supports the default TLS versions")
+                .with_root_certificates(roots)
+                .with_no_client_auth(),
+        )
+    })
+    .clone()
+}
+
+fn tls_name(host: &str) -> Result<rustls::pki_types::ServerName<'static>, String> {
+    rustls::pki_types::ServerName::try_from(host.to_string())
+        .map_err(|_| "provider connection failed: address".to_string())
+}
+
+/// Send the request and read the whole (bounded) response.
+fn exchange(mut s: impl Read + Write, req: &str) -> Result<Vec<u8>, String> {
+    s.write_all(req.as_bytes())
+        .and_then(|_| s.flush())
+        .map_err(|e| format!("provider connection failed: {:?}", e.kind()))?;
+    let mut raw = Vec::new();
+    match s.take(MAX_RESPONSE as u64 + 1).read_to_end(&mut raw) {
+        Ok(_) => {}
+        // Servers often close TLS without close_notify after Connection: close.
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof && !raw.is_empty() => {}
+        Err(e) => return Err(format!("provider connection failed: {:?}", e.kind())),
+    }
+    Ok(raw)
 }
 
 fn dechunk(mut b: &[u8]) -> Option<Vec<u8>> {
@@ -295,9 +348,26 @@ mod tests {
     }
 
     #[test]
-    fn https_discovery_is_refused_by_name() {
-        let e = discover("openai_compatible", "https://example.com/v1", "K").unwrap_err();
-        assert!(e.contains("HTTPS"), "{e}");
+    fn https_discovery_uses_tls_with_bundled_roots() {
+        // A plain-HTTP listener on the https:// port: the client must start a TLS
+        // handshake (ClientHello, record type 0x16), never send a cleartext GET.
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let seen = std::thread::spawn(move || {
+            let (mut c, _) = l.accept().unwrap();
+            let mut b = [0u8; 5];
+            c.read_exact(&mut b).unwrap();
+            c.write_all(b"HTTP/1.1 200 OK\r\n\r\n{}").ok();
+            b
+        });
+        let e = discover("openai_compatible", &format!("https://127.0.0.1:{port}/v1"), "NW_NO_KEY")
+            .unwrap_err();
+        let head = seen.join().unwrap();
+        assert_eq!(head[0], 0x16, "TLS handshake record, got {head:?}");
+        assert!(!e.contains("not available"), "{e}");
+        // The bundled root set is not empty (no host CA store is consulted).
+        assert!(tls_config().crypto_provider().cipher_suites.len() > 0);
+        assert!(webpki_roots::TLS_SERVER_ROOTS.len() > 100);
     }
 
     /// Two mocked models: Refresh, choose one; an endpoint change while discovery
