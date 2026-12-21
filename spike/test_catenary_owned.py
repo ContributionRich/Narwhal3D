@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 from test_coil_owned import ROOT, coil, native, load, doubles, packed, raises
 
-catenary = load("catenary")
+plan = native.catenary_plan
 FIXTURES = ROOT / "native/pure_core/tests/fixtures"
 WINDOWS_MSVC = (sys.platform == "win32" and platform.machine().lower() in ("amd64", "x86_64")
                 and "MSC" in platform.python_compiler())
@@ -34,16 +34,15 @@ def _frame_0_0():
 
 def main():
     args, expected, suffix = _frame_0_0()
-    for force in (False, True):
-        assert packed(catenary.plan(*args, force_native=force)) == packed(expected)
-    assert not hasattr(catenary, "python_plan") and not hasattr(catenary, "_NATIVE_MIN_SPANS")
+    assert packed(plan(*args)) == packed(expected)
+    assert not (ROOT / "narwhal3d/catenary.py").exists()  # retired (#1299)
 
     # Live rhino3dm curve evaluation smoke when rhino3dm is present.
     if getattr(coil, "r3", None) is not None:
         host_row = next(r for r in (FIXTURES / f"catenary_host_{suffix}.txt").read_text().splitlines()
                         if r.startswith("frame_0_0|"))
         _, params, points, derivatives = host_row.split("|")
-        curve, _ = catenary.make_curve(*args)
+        curve = coil.curve_from_plan(plan(*args))
         assert curve.IsValid and curve.Degree == 3 and not curve.IsPolyline()
         xyz, dxyz = [], []
         for u in doubles(params):
@@ -58,7 +57,7 @@ def main():
         for point in ((), (0.0, 1.0), (0.0, 1.0, 2.0, 3.0)):
             invalid = list(args)
             invalid[index] = point
-            raises(ValueError, "three coordinates", lambda: catenary.plan(*invalid))
+            raises(ValueError, "three coordinates", lambda: plan(*invalid))
 
     # Required v2 loader, stale/v1-only ABI refusal, and CDLL lock contract.
     real_fn = native._catenary_binding_for_library()
@@ -67,7 +66,7 @@ def main():
         with patch.dict(os.environ, {"NARWHAL_PURE_CORE": str(path)}):
             native._reset_for_tests()
             for _ in range(2):
-                raises(RuntimeError, "required catenary native v2", lambda: catenary.plan(*args))
+                raises(RuntimeError, "required catenary native v2", lambda: plan(*args))
         path.touch()
         libraries = (
             types.SimpleNamespace(),
@@ -79,7 +78,7 @@ def main():
             with patch.dict(os.environ, {"NARWHAL_PURE_CORE": str(path)}), \
                     patch.object(native.ctypes, "CDLL", return_value=library):
                 native._reset_for_tests()
-                raises(RuntimeError, "required catenary native v2", lambda: catenary.plan(*args))
+                raises(RuntimeError, "required catenary native v2", lambda: plan(*args))
         good = types.SimpleNamespace(narwhal_pure_core_abi_version=lambda: 1,
                                      narwhal_pure_core_catenary_plan_v2=real_fn)
 
@@ -90,9 +89,9 @@ def main():
         with patch.dict(os.environ, {"NARWHAL_PURE_CORE": str(path)}), \
                 patch.object(native.ctypes, "CDLL", side_effect=load_complete):
             native._reset_for_tests()
-            assert packed(catenary.plan(*args)) == packed(expected)
+            assert packed(plan(*args)) == packed(expected)
     native._reset_for_tests()
-    assert packed(catenary.plan(*args)) == packed(expected)
+    assert packed(plan(*args)) == packed(expected)
 
     # All 13 corrupt-output protocol fault checks.
     def fake(damage):
@@ -129,7 +128,7 @@ def main():
                    "knots", "start", "end", "success_reason", "unknown_reason", "mismatched_reason", "capacity_status"):
         before = native._native_catenary_calls
         with patch.object(native, "_catenary_binding_for_library", return_value=fake(damage)):
-            raises(RuntimeError, "required catenary native planner", lambda: catenary.plan(*args))
+            raises(RuntimeError, "required catenary native planner", lambda: plan(*args))
         assert native._native_catenary_calls == before
     print("PASS: catenary v2 host-adapter smoke (exact frame_0_0, malformed triples, loader/ABI/corrupt-output faults)")
 

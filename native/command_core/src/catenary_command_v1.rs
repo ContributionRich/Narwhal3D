@@ -3,7 +3,7 @@
 //! Offline V1 command-session and typed-packet foundation for `Catenary` (#693).
 //!
 //! Compatibility source (MEASURED from `narwhal3d/commands.py::CatenaryCmd`,
-//! `narwhal3d/catenary.py`, `narwhal3d/native_coil.py`, and reference documentation
+//! `narwhal3d/native_coil.py`, and reference documentation
 //! `commands/catenary.htm`):
 //! - Four steps:
 //!   0. `"Start of catenary:"` (`StepKind::Point`)
