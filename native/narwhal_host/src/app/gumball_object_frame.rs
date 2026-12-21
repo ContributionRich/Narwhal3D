@@ -95,70 +95,8 @@ fn recipe_frame(json: &str) -> Result<(P3, [P3; 3]), String> {
         .ok_or_else(|| format!("{kind} (invalid transform)"))
 }
 
-/// openNURBS B-spline basis: `knots` without the superfluous end knots.
-fn basis(order: usize, knots: &[f64], count: usize, t: f64) -> Vec<f64> {
-    let mut k = Vec::with_capacity(knots.len() + 2);
-    k.push(knots[0]);
-    k.extend_from_slice(knots);
-    k.push(knots[knots.len() - 1]);
-    let (lo, hi) = (knots[order - 2], knots[count - 1]);
-    let t = t.clamp(lo, hi);
-    // Degree-0 spans, the last non-empty span closed at the domain end.
-    let mut n: Vec<f64> = (0..k.len() - 1)
-        .map(|i| {
-            let inside = k[i] <= t && t < k[i + 1];
-            let end = t == hi && k[i] < k[i + 1] && k[i + 1] == hi;
-            if inside || end {
-                1.0
-            } else {
-                0.0
-            }
-        })
-        .collect();
-    if t == hi {
-        // Only the LAST span ending at hi counts.
-        if let Some(last) = n.iter().rposition(|&x| x == 1.0) {
-            for (i, x) in n.iter_mut().enumerate() {
-                if i != last {
-                    *x = 0.0;
-                }
-            }
-        }
-    }
-    for p in 1..order {
-        for i in 0..k.len() - 1 - p {
-            let a = if k[i + p] > k[i] {
-                (t - k[i]) / (k[i + p] - k[i]) * n[i]
-            } else {
-                0.0
-            };
-            let b = if k[i + p + 1] > k[i + 1] {
-                (k[i + p + 1] - t) / (k[i + p + 1] - k[i + 1]) * n[i + 1]
-            } else {
-                0.0
-            };
-            n[i] = a + b;
-        }
-    }
-    n.truncate(count);
-    n
-}
-
 fn surface_point(s: &NurbsSurface, u: f64, v: f64) -> P3 {
-    let bu = basis(s.order[0], &s.knots[0], s.count[0], u);
-    let bv = basis(s.order[1], &s.knots[1], s.count[1], v);
-    let mut h = [0.0; 4];
-    for (i, a) in bu.iter().enumerate() {
-        for (j, b) in bv.iter().enumerate() {
-            let c = &s.cvs[(i * s.count[1] + j) * 4..][..4];
-            let w = if s.rational { c[3] } else { 1.0 };
-            for k in 0..3 {
-                h[k] += a * b * c[k];
-            }
-            h[3] += a * b * w;
-        }
-    }
-    [h[0] / h[3], h[1] / h[3], h[2] / h[3]]
+    crate::tess::surface_grid(s, &[u], &[v]).map_or([f64::NAN; 3], |g| g[0][0])
 }
 
 fn domain(s: &NurbsSurface, d: usize) -> (f64, f64) {
@@ -272,5 +210,35 @@ mod tests {
             triangles: vec![],
         };
         assert_eq!(object_frame(&m).unwrap_err(), "Mesh");
+    }
+
+    #[test]
+    fn a_planar_surface_is_framed_at_its_middle_with_its_normal() {
+        let mut cvs = Vec::new();
+        for i in 0..2 {
+            for j in 0..2 {
+                cvs.extend([i as f64 * 4.0, j as f64 * 2.0, 3.0, 1.0]);
+            }
+        }
+        let f = Face {
+            surface: NurbsSurface {
+                order: [2, 2],
+                count: [2, 2],
+                knots: [vec![0.0, 1.0], vec![0.0, 1.0]],
+                cvs,
+                rational: false,
+            },
+            planar: true,
+            outer_loop: vec![],
+            inner_loops: vec![],
+            uv_loops: vec![],
+        };
+        let g = Geometry::Brep {
+            faces: vec![f],
+            edges: vec![],
+        };
+        let (o, ax) = object_frame(&g).unwrap();
+        assert!(close(o, [2.0, 1.0, 3.0]), "{o:?}");
+        assert!(close(ax[0], [1.0, 0.0, 0.0]) && close(ax[2], [0.0, 0.0, 1.0]));
     }
 }

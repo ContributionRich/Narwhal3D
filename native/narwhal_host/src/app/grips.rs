@@ -220,8 +220,56 @@ impl App {
             }
             out.push(crate::tess::sample_curve(&c, 0.0));
         }
+        // A one-face surface: its moved surface's boundary and mid isocurves (OURS:
+        // today's app edits in place, so its surface follows the drag; the trims of a
+        // trimmed face are not re-fitted for the ghost -- the release does that).
+        for o in &self.scene.doc.objects {
+            let Geometry::Brep { faces, .. } = &o.geometry else {
+                continue;
+            };
+            let [f] = faces.as_slice() else { continue };
+            if !self.sel_points.iter().any(|(id, _)| *id == o.id)
+                || self.document_control_points(&o.id).len() != f.surface.cvs.len() / 4
+            {
+                continue;
+            }
+            let mut srf = f.surface.clone();
+            for (k, h) in srf.cvs.chunks_exact_mut(4).enumerate() {
+                if let Some(d) = self.grip_offset(&o.id, k) {
+                    let w = if srf.rational { h[3] } else { 1.0 };
+                    for i in 0..3 {
+                        h[i] += d[i] * w;
+                    }
+                }
+            }
+            out.extend(surface_ghost(&srf));
+        }
         out
     }
+}
+
+/// Samples per ghost isocurve.
+const GHOST_SAMPLES: usize = 48;
+
+/// Boundary and mid-parameter isocurves of `s` (u-major grid evaluation).
+fn surface_ghost(s: &crate::document::NurbsSurface) -> Vec<Vec<P3>> {
+    let dom = |d: usize| (s.knots[d][s.order[d] - 2], s.knots[d][s.count[d] - 1]);
+    let ((u0, u1), (v0, v1)) = (dom(0), dom(1));
+    let ramp = |a: f64, b: f64| -> Vec<f64> {
+        (0..GHOST_SAMPLES)
+            .map(|i| a + (b - a) * i as f64 / (GHOST_SAMPLES - 1) as f64)
+            .collect()
+    };
+    let three = |a: f64, b: f64| vec![a, 0.5 * (a + b), b];
+    let mut out = Vec::new();
+    // Rows of constant u, then columns of constant v.
+    if let Some(g) = crate::tess::surface_grid(s, &three(u0, u1), &ramp(v0, v1)) {
+        out.extend(g);
+    }
+    if let Some(g) = crate::tess::surface_grid(s, &ramp(u0, u1), &three(v0, v1)) {
+        out.extend((0..3).map(|j| g.iter().map(|row| row[j]).collect::<Vec<_>>()));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -345,5 +393,64 @@ mod tests {
         typed(&mut a, "Line\n0,5,0\n1,5,0\n");
         assert_eq!(a.scene.doc.objects.len(), 2);
     }
-}
 
+    /// A flat 3x3 surface (0..4 square) on the Top CPlane, selected with grips shown.
+    fn top_surface() -> App {
+        let mut a = four_views();
+        a.scene.active = 0;
+        let mut cvs = Vec::new();
+        for i in 0..3 {
+            for j in 0..3 {
+                cvs.extend([i as f64 * 2.0, j as f64 * 2.0, 0.0, 1.0]);
+            }
+        }
+        let face = crate::document::Face {
+            surface: crate::document::NurbsSurface {
+                order: [3, 3],
+                count: [3, 3],
+                knots: [vec![0.0, 0.0, 1.0, 1.0], vec![0.0, 0.0, 1.0, 1.0]],
+                cvs,
+                rational: false,
+            },
+            planar: true,
+            outer_loop: Vec::new(),
+            inner_loops: Vec::new(),
+            uv_loops: Vec::new(),
+        };
+        let srf = Geometry::Brep {
+            faces: vec![face],
+            edges: Vec::new(),
+        };
+        a.history.add(&mut a.scene.doc, srf).unwrap();
+        a.scene.rebuild();
+        a.scene.selected = vec![0];
+        typed(&mut a, "PointsOn\n");
+        a.sync();
+        a
+    }
+
+    /// Item 4: dragging a SURFACE grip ghosts the moved surface (its boundary and mid
+    /// isocurves follow the grip), not only curves.
+    #[test]
+    fn a_surface_grip_drag_ghosts_the_moved_surface() {
+        let mut a = top_surface();
+        let id = a.scene.doc.objects[0].id;
+        // The corner grip (4, 4) is control point 8.
+        let (px, py) = at(&a, [4.0, 4.0, 0.0]);
+        a.press_with(px, py, false, false);
+        assert_eq!(a.sel_points, vec![(id, 8)], "{:?}", a.hud.cmd.transcript());
+        let (mx, my) = at(&a, [7.0, 4.0, 0.0]);
+        a.cursor(mx, my);
+        let ghost = a.grip_ghost_wires();
+        assert_eq!(ghost.len(), 6, "3 + 3 isocurves");
+        let reach = ghost.iter().flatten().map(|p| p[0]).fold(f64::MIN, f64::max);
+        assert!((reach - 7.0).abs() < 1e-6, "the ghost reaches the grip: {reach}");
+        assert!(!a.hud.marks.preview.is_empty(), "the ghost is drawn");
+        esc_and_check(&mut a);
+    }
+
+    fn esc_and_check(a: &mut App) {
+        a.key(narwhal_ui_core::routing::Key::Esc, 0, "");
+        assert!(a.grip_ghost_wires().is_empty());
+    }
+}
