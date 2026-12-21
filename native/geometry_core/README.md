@@ -156,6 +156,11 @@ production Sweep1 algorithm.
 
 ## Parallel-section surfacing (additive ABI-4 capability)
 
+The parallel regression oracle derives expected rail and section points from
+literal polynomials, independently projects those points onto the result, and
+samples the Jacobian and two-sided normals. The native replay test and headless
+host suite share this oracle; the sampled diagnostics are not certificates.
+
 Capability bit `1 << 6` exposes `narwhal_geometry_core_sweep1_parallel_v1`.
 This is a bounded **OURS parallel-section mode**, not Freeform: an open cubic rail
 and two to four exact quadratic rational sections with shared weights produce one

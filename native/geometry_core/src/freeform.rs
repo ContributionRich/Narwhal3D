@@ -213,6 +213,42 @@ pub unsafe extern "C" fn narwhal_geometry_core_sweep1_freeform_approx_v1(
     result
 }
 
+/// Independent parallel Sweep1 oracle for the fixed test fixture.
+///
+/// # Safety
+/// `data` is trusted exact BinTools data. `matrix` is null or twelve doubles;
+/// `evidence` holds five doubles. Spans must be live and disjoint.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_parallel_witness_v1(
+    data: *const u8,
+    length: usize,
+    mode: u32,
+    matrix: *const f64,
+    evidence: *mut f64,
+) -> i32 {
+    extern "C" {
+        fn narwhal_occt_adapter_parallel_witness(
+            data: *const u8,
+            length: usize,
+            mode: u32,
+            matrix: *const f64,
+            evidence: *mut f64,
+        ) -> i32;
+    }
+    if length == 0
+        || length > MAX_BUFFER_BYTES
+        || mode > 3
+        || !span_metadata_is_valid(data, length)
+        || !span_metadata_is_valid(evidence.cast_const(), 5)
+        || (!matrix.is_null() && !span_metadata_is_valid(matrix, 12))
+        || spans_overlap(data, length, evidence.cast(), 40)
+        || (!matrix.is_null() && spans_overlap(matrix.cast(), 96, evidence.cast(), 40))
+    {
+        return -1;
+    }
+    unsafe { narwhal_occt_adapter_parallel_witness(data, length, mode, matrix, evidence) }
+}
+
 /// Construct the independently measured interior-only negative fixture.
 ///
 /// # Safety
@@ -318,6 +354,38 @@ mod tests {
             stations: *const f64,
             output: *mut f64,
         ) -> i32;
+    }
+
+    #[test]
+    fn parallel_fixture_has_independent_section_projection_and_regularity() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../spike/surfacing_fixture.json")).unwrap();
+        let input = &fixture["true"];
+        let recipe = serde_json::json!({
+            "kind": "sweep1_parallel", "version": 1, "rail": input[0], "sections": input[1],
+            "parameters": input[2], "axis": [0., 0., 1.],
+            "across": [0.5_f64.sqrt(), 0.5_f64.sqrt(), 0.],
+            "reverse": [false, false, false], "tolerance": 1e-7,
+        });
+        let data = crate::recipe::replay_recipe(recipe.to_string().as_bytes(), 0).unwrap();
+        let mut report = [f64::NAN; 5];
+        for mode in [0, 3] {
+            let status = unsafe {
+                narwhal_geometry_core_parallel_witness_v1(
+                    data.as_ptr(),
+                    data.len(),
+                    mode,
+                    ptr::null(),
+                    report.as_mut_ptr(),
+                )
+            };
+            assert_eq!(status, 0);
+            if mode == 0 {
+                assert!(report[..3].iter().all(|v| *v < 1e-7), "{report:?}");
+            } else {
+                assert!(report[3] > 1. && report[4] < 1e-6, "{report:?}");
+            }
+        }
     }
 
     #[test]

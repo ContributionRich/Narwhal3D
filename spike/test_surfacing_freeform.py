@@ -6,6 +6,7 @@ No UI activation or command registration. The .narwhal reader uses the real work
 import copy
 import ctypes
 import json
+from io import BytesIO
 import math
 from pathlib import Path
 import subprocess
@@ -19,14 +20,14 @@ from surfacing_fixture import fixture
 from narwhal3d.kernel import occt_backend as ob
 from narwhal3d import bridge, kernel, native_geometry as ng, surfacing_backend as sb
 from OCP.BRep import BRep_Tool
-from OCP.TopoDS import TopoDS
+from OCP.TopoDS import TopoDS, TopoDS_Shape
+from OCP.BinTools import BinTools
 from OCP.BRepAdaptor import BRepAdaptor_Curve
 from OCP.Geom import Geom_TrimmedCurve
 from OCP.GeomAPI import GeomAPI_ProjectPointOnCurve, GeomAPI_ProjectPointOnSurf
 from OCP.gp import gp_Pnt, gp_Vec
 import rhino3dm as r3
 from test_surfacing_interior import assert_interior_equal, change_only_interior
-from test_surfacing_parallel import oracle_part
 
 MATRIX=[1.2,0,0,13, 0,.8,0,-4, 0,0,1.5,2, 0,0,0,1]
 
@@ -38,6 +39,13 @@ def build(inputs=None, **kw):
 
 def exact_curve(recipe):
     return BRepAdaptor_Curve(oracle_part(ob, ob._unique_edges(ob.wire_from_curve(recipe))[0], TopoDS.Edge))
+
+
+def oracle_part(ob, native, cast=None):
+    part = TopoDS_Shape()
+    BinTools.Read_s(part, BytesIO(ob.shape_to_bytes(native, triangles=False)))
+    assert not part.IsNull(), 'independent OCP reader found no shape'
+    return part if cast is None else cast(part)
 
 
 def surface(shape):
