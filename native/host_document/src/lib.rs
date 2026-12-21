@@ -279,6 +279,8 @@ pub struct Attributes {
     pub print_width_source: u8,
     /// The object's own print width in millimetres: 0 the default width, below 0 not printed.
     pub print_width: f64,
+    /// ON_3dmObjectAttributes::LinetypePatternScale (1.0 by default).
+    pub linetype_scale: f64,
     /// The attribute record the edited fields above are applied onto.
     pub base: Payload,
 }
@@ -1190,6 +1192,7 @@ impl Document {
                 print_color: [0, 0, 0, 255],
                 print_width_source: SOURCE_LAYER,
                 print_width: 0.0,
+                linetype_scale: 1.0,
                 base: Payload::Archive(ffi::default_attributes()?.into()),
             },
             geometry: Geometry {

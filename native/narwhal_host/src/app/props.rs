@@ -130,8 +130,8 @@ impl App {
                     // openNURBS has no separate NoPlot flag: a print width below 0 is
                     // "do not print" (ON_3dmObjectAttributes::PlotWeight).
                     no_print: if at.print_width < 0.0 { "Yes" } else { "No" }.into(),
-                    // Not decoded by the native document yet: said, never guessed.
-                    linetype_scale: "not read by the native host yet".into(),
+                    // Python shows the float as read (str(float): "1.0", "2.5").
+                    linetype_scale: format!("{:?}", at.linetype_scale),
                 })
             })
             .collect();

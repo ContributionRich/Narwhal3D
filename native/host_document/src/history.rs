@@ -1034,6 +1034,14 @@ impl<'a> Transaction<'a> {
         })
     }
 
+    /// ON_3dmObjectAttributes::LinetypePatternScale: a positive finite factor (1 default).
+    pub fn set_object_linetype_scale(&mut self, id: Id, scale: f64) -> Result<()> {
+        if !(scale.is_finite() && scale > 0.0) {
+            return Err(Error::new("refused: the linetype scale must be a positive number"));
+        }
+        self.edit_attributes(id, |a| a.linetype_scale = scale)
+    }
+
     /// Replace the named construction planes (names unique and non-empty; axes that make a
     /// plane).
     pub fn set_named_cplanes(&mut self, planes: Vec<NamedCPlane>) -> Result<()> {

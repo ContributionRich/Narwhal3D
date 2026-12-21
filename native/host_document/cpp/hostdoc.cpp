@@ -276,6 +276,7 @@ void put_attributes(Out& o, const ON_3dmObjectAttributes& a, const ONX_Model& m)
     o.color(a.m_plot_color);
     o.u8(static_cast<uint8_t>(a.PlotWeightSource()));
     o.f64(a.m_plot_weight_mm);
+    o.f64(a.LinetypePatternScale());
 }
 
 // A component's index by id (-1 for nil); a missing component is refused with `what`.
@@ -331,6 +332,7 @@ void take_attributes(In& in, ON_3dmObjectAttributes& a, const ONX_Model& model) 
     a.m_plot_color = in.color();
     a.SetPlotWeightSource(ON::PlotWeightSource(in.u8()));
     a.m_plot_weight_mm = in.f64();
+    a.SetLinetypePatternScale(in.f64());
 }
 
 void put_layer(Out& o, const ON_Layer& l) {
