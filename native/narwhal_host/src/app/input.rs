@@ -209,6 +209,9 @@ impl App {
         self.gum = None;
         self.gum_alt = None;
         self.grip_drag = None;
+        if self.gum_follow.is_some() {
+            let _ = self.gumball_follow_cancel();
+        }
         self.close_popups();
         self.scene.set_preview(Default::default());
         self.alt = false;

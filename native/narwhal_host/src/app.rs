@@ -39,6 +39,7 @@ mod effects_sweeps;
 mod extract;
 mod file_entry;
 mod grips;
+mod gumball_follow;
 mod gumball_menu;
 mod input;
 mod insert;
@@ -191,6 +192,10 @@ pub struct App {
     auto_points_off: (Vec<u32>, Vec<[u8; 16]>),
     /// A running direct grip drag (`grips`).
     grip_drag: Option<grips::GripDrag>,
+    /// A Gumball relocation armed by a double-click (`gumball_follow`).
+    gum_follow: Option<gumball_follow::GumFollow>,
+    /// The last plain click on a Gumball handle (double-click detection).
+    gum_last_click: Option<(std::time::Instant, (u32, i32))>,
     /// A running SelWindow (false) / SelCrossing (true): its first corner once given.
     sel_rect_cmd: Option<(bool, Option<P3>)>,
     /// The objects the last command created (SelLast), by name.
@@ -948,6 +953,8 @@ impl App {
             sel_points: Vec::new(),
             auto_points_off: Default::default(),
             grip_drag: None,
+            gum_follow: None,
+            gum_last_click: None,
             sel_rect_cmd: None,
             sel_parts: Vec::new(),
             part_kinds: [true; 3],
@@ -4075,6 +4082,10 @@ impl App {
                     ..Default::default()
                 }
             }
+            Action::Cancel if self.gumball_follow_cancel() => Changed {
+                redraw: true,
+                ..Default::default()
+            },
             Action::Cancel if self.gumball_drag_cancel() => Changed {
                 redraw: true,
                 upload: true,
@@ -4222,6 +4233,9 @@ impl App {
         }
         if self.grip_drag.is_some() {
             self.grip_motion(x, y);
+        }
+        if self.gum_follow.is_some() {
+            self.gumball_follow_motion(x, y);
         }
         // A drag from an empty spot (or with Alt) shows the selection rectangle.
         self.hud.sel_rect = self.press.and_then(|(at, m)| {
@@ -4851,6 +4865,7 @@ impl App {
                     None => Changed::default(),
                 }
             }
+            Click::Viewport if self.gum_follow.is_some() => self.gumball_follow_commit(),
             Click::Viewport if self.gumball_press(x, y, shift, ctrl) => Changed {
                 redraw: true,
                 ..Default::default()
@@ -5491,6 +5506,13 @@ impl App {
             redraw: true,
             ..Default::default()
         };
+        if !g.moved
+            && !self.gum_menu.relocating
+            && self.gumball_follow_click(g.view, g.kind, g.handle_axis, g.axis, &g.widget)
+        {
+            self.sync();
+            return redraw;
+        }
         if !g.moved {
             // A click on a handle: its typed value (gumball.numeric_kind).
             use narwhal_host_gumball::Numeric;
@@ -8437,6 +8459,38 @@ mod gumball_wiring {
             assert!(a.hud.cmd.transcript().iter().any(|l| l == "Gumball drag cancelled"));
             typed(&mut a, "Undo\n");
             assert_eq!(a.scene.doc.objects.len(), 0, "undo={undo}: only the Line to undo");
+        }
+    }
+
+    /// I-F3: a double-click on the X arrow arms a relocation; the widget follows the
+    /// cursor along X with no button held, the next click commits it (no object moves,
+    /// no Undo record); Esc instead puts it back. The next command runs.
+    #[test]
+    fn double_click_an_arrow_relocates_the_gumball_by_following() {
+        for esc in [false, true] {
+            let mut a = selected_line();
+            let (x, y) = handle(&a, hg::KIND_MOVE, 0);
+            a.cursor(x, y);
+            a.click(x, y);
+            a.click(x, y);
+            assert!(a.gum_follow.is_some(), "esc={esc}: armed");
+            assert!(a.gum_typed.is_none(), "no numeric prompt left behind");
+            a.cursor(x + 40.0, y + 25.0);
+            let off = a.gum_menu.offset;
+            assert!(off[0] > 0.1 && off[1].abs() < 1e-9 && off[2].abs() < 1e-9, "{off:?}");
+            if esc {
+                a.key(narwhal_ui_core::routing::Key::Esc, 0, "");
+                assert_eq!(a.gum_menu.offset, [0.0; 3]);
+                assert_eq!(a.scene.selected, vec![0], "Esc only cancels the relocation");
+            } else {
+                a.click(x + 40.0, y + 25.0);
+                assert_eq!(a.gum_menu.offset, off, "committed");
+                assert_eq!(a.scene.selected, vec![0], "the commit click picks nothing");
+            }
+            assert!(a.gum_follow.is_none());
+            assert!(close(cvs(&a, 0)[0], [0.0; 3]) && close(cvs(&a, 0)[1], [4.0, 0.0, 0.0]));
+            typed(&mut a, "Undo\n");
+            assert_eq!(a.scene.doc.objects.len(), 0, "esc={esc}: only the Line was recorded");
         }
     }
 
