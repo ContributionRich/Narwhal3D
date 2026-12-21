@@ -68,6 +68,10 @@ pub use ai_panel::service_ai_capture;
 pub use picture::service_capture;
 mod ai_settings;
 mod history_cplanes;
+mod lifecycle;
+pub use lifecycle::{startup_jobs, sweep_stages, StartupJob};
+#[cfg(test)]
+mod lifecycle_tests;
 #[cfg(test)]
 mod load_open_tests;
 mod props;
@@ -155,6 +159,8 @@ pub struct App {
     doc_prompt: Option<docstate::DocPrompt>,
     /// Exit was allowed (nothing unsaved, or saved/discarded on request).
     exit_approved: bool,
+    /// The unsaved-work guard of the document on show (Close / Open / New / Exit).
+    doc_guard: unsaved::DocGuard,
     /// The open Properties picker's edits, row by row.
     prop_choices: Vec<props::Choice>,
     /// A running Insert (its prompts and preview).
@@ -222,6 +228,12 @@ pub struct App {
     /// The running background Save.
     save_job: Option<save_bg::SaveJob>,
     /// The running autosave: the document generation and path it follows.
+    /// The startup jobs not yet run (#1136), in order.
+    startup: std::collections::VecDeque<StartupJob>,
+    /// The load in flight (Open or accepted recovery) and what it becomes when ready.
+    loading: Option<(crate::load_open::Pending, lifecycle::LoadKind)>,
+    /// Open polls from the event loop instead of waiting (the live window sets it).
+    pub async_open: bool,
     autosave: Option<(
         u64,
         Option<std::path::PathBuf>,
@@ -1263,6 +1275,7 @@ impl App {
             prop_prompt: None,
             doc_prompt: None,
             exit_approved: false,
+            doc_guard: Default::default(),
             prop_choices: Vec::new(),
             inserting: None,
             picturing: None,
@@ -1304,6 +1317,9 @@ impl App {
             background_saves: false,
             save_job: None,
             autosave: None,
+            startup: Default::default(),
+            loading: None,
+            async_open: false,
             press: None,
             choosing: None,
             view_menu: None,
@@ -1837,8 +1853,9 @@ impl App {
         Some(match word.as_str() {
             "open" => self.guard(unsaved::Replace::Open(path)),
             "new" => self.guard(unsaved::Replace::New),
-            "close" | "exit" => self.guard(unsaved::Replace::Exit),
-            "save" | "saveas" => self.save_file(path, word == "saveas"),
+            "close" => self.guard(unsaved::Replace::Close),
+            "exit" => self.guard(unsaved::Replace::Exit),
+            "save" | "saveas" => self.guarded_save(path, word == "saveas"),
             "incrementalsave" => self.incremental_save(),
             "insert" => match path {
                 Some(p) => self.begin_insert(p),
@@ -1863,6 +1880,29 @@ impl App {
     /// each (Export changes nothing). A missing path is refused by name (typed runs).
     fn exchange(&mut self, word: &str, path: Option<std::path::PathBuf>) -> Result<String, String> {
         let title = format!("{}{}", word[..1].to_ascii_uppercase(), &word[1..]);
+        // Export's CDRVersion option, typed before the path (OURS syntax:
+        // `Export CDRVersion=17 <path>`; the app's option defaults to 15).
+        let mut cdr_version = "15".to_string();
+        let path = match (word, path) {
+            ("export", Some(p)) => {
+                let text = p.to_string_lossy().into_owned();
+                match text.split_once(' ') {
+                    Some((option, rest))
+                        if option.to_ascii_lowercase().starts_with("cdrversion=") =>
+                    {
+                        cdr_version = option["cdrversion=".len()..].to_string();
+                        if cdr_version != "15" && cdr_version != "17" {
+                            return Err(format!(
+                                "Export: CDRVersion must be 15 or 17, not {cdr_version}"
+                            ));
+                        }
+                        Some(std::path::PathBuf::from(rest.trim().trim_matches('"')))
+                    }
+                    _ => Some(p),
+                }
+            }
+            (_, p) => p,
+        };
         let path = match (word, path) {
             ("purge", _) => std::path::PathBuf::new(),
             (_, Some(p)) => p,
@@ -1877,8 +1917,15 @@ impl App {
             .filter_map(|&k| self.scene.doc.objects.get(k as usize))
             .map(|o| narwhal_host_document::Id(o.id))
             .collect();
+        let flat = ["svg", "pdf", "ai", "cdr"].iter().any(|e| {
+            path.extension()
+                .and_then(|x| x.to_str())
+                .is_some_and(|x| x.eq_ignore_ascii_case(e))
+        });
         let done = if word == "import" {
             self.history.import_message(&path)
+        } else if word == "export" && flat && !ids.is_empty() {
+            self.export_2d(&path, &cdr_version)
         } else {
             let a = self.history.authority.as_mut().expect("set above");
             match word {
@@ -1907,10 +1954,7 @@ impl App {
         )?;
         // #1310: the file is staged by the load payload executor, hydrated into an owned
         // document and committed against the revision it was requested for.
-        let stage = crate::load_open::stage_dir()?;
-        let pending = crate::load_open::submit(&path, &stage, self.load_revision())?;
-        let hydrated = pending.finish(self.load_revision())?;
-        self.commit_loaded(hydrated)
+        self.begin_load(path, lifecycle::LoadKind::Open)
     }
 
     /// The host revision a load is requested and committed against (#1310).
@@ -2597,6 +2641,11 @@ impl App {
     /// Starts keeping preferences in `path`: its saved settings apply now and later
     /// changes are written back ([`App::save_prefs`]).
     pub fn load_prefs(&mut self, path: std::path::PathBuf) {
+        if let Some(problem) = crate::prefs::problem(&path) {
+            // Never a crash: the session starts on the defaults and says so.
+            eprintln!("narwhal-host: Preferences: {problem}");
+            self.hud.cmd.message(format!("Preferences: {problem}"));
+        }
         let p = crate::prefs::load(&path);
         self.hud.scale_percent = crate::prefs::interface_scale_percent(&path);
         self.hud.show_unavailable = crate::prefs::show_unavailable(&path);
@@ -3750,9 +3799,12 @@ impl App {
     }
 
     fn run_name(&mut self, line: &str) -> Changed {
+        // A command runs after the Open it follows (#1136): settle a load in flight.
+        let settled = self.settle_load();
         let mut changed = Changed {
             redraw: true,
-            ..Default::default()
+            geometry: settled.geometry,
+            upload: settled.upload,
         };
         // A default alias (`POn` -> `PointsOn`) runs its command exactly as typing the
         // command does, including the host's own dispatchers (RT-05: POn reached the
@@ -4707,7 +4759,14 @@ impl App {
         if self.picture_wait && key == Key::V && mods & crate::camera::MOD_CTRL != 0 {
             return self.picture_paste();
         }
-        // Escape closes an open menu first (its submenus one at a time).
+        // Escape cancels a load in flight first (#1136), then closes an open menu (its
+        // submenus one at a time).
+        if key == Key::Esc && self.cancel_load() {
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
+        }
         if key == Key::Esc {
             if let Some(c) = self.chrome_input(ChromeInput::Escape) {
                 return c;
@@ -13989,9 +14048,10 @@ mod exchange {
         );
         assert!(std::fs::read_to_string(&dxf).unwrap().contains("\nLINE\n"));
         let svg = scratch("x.svg");
+        a.scene.active = a.scene.views.iter().position(|v| v.name == "Top").unwrap();
         typed(&mut a, &format!("Export {}\n", svg.display()));
         assert!(
-            last(&a).contains("exact polynomial curve(s)"),
+            last(&a).starts_with("Exported 1 curve(s) to") && last(&a).contains("at 1:1"),
             "{}",
             last(&a)
         );
@@ -14005,10 +14065,11 @@ mod exchange {
         let mut a = app();
         typed(&mut a, "Line\n0,0,0\n15,15,0\n");
         typed(&mut a, "SelAll\n");
+        a.scene.active = a.scene.views.iter().position(|v| v.name == "Top").unwrap();
         let path = scratch("native-subset.cdr");
         typed(&mut a, &format!("Export {}\n", path.display()));
         assert!(
-            last(&a).contains("CDR v15 fixed-grid subset"),
+            last(&a).contains("as native CorelDRAW v15 (2015/X7 compatible)"),
             "{}",
             last(&a)
         );
@@ -14032,11 +14093,12 @@ mod exchange {
         let mut a = app();
         typed(&mut a, "Line\n1,2,0\n7,5,0\n");
         typed(&mut a, "SelAll\n");
+        a.scene.active = a.scene.views.iter().position(|v| v.name == "Top").unwrap();
         for extension in ["svg", "pdf", "ai"] {
             let file = scratch(&format!("native-vector.{extension}"));
             typed(&mut a, &format!("Export {}\n", file.display()));
             assert!(
-                last(&a).contains("1 exact polynomial curve(s)"),
+                last(&a).starts_with("Exported 1 curve(s) to"),
                 "{}",
                 last(&a)
             );
@@ -14493,6 +14555,43 @@ mod preferences {
         let mut c = app();
         c.hud.toggle("ortho");
         c.save_prefs().unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// #1144 acceptance 2: a corrupt preferences file starts the session on the
+    /// defaults with a warning (never a crash), keeps the corrupt bytes aside, and the
+    /// next change writes a good file again.
+    #[test]
+    fn a_corrupt_preferences_file_falls_back_to_defaults_with_a_warning() {
+        let dir = std::env::temp_dir().join(format!("nh-app-badprefs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("preferences.json");
+        for bad in [&b"{\"ortho\": true, oops"[..], b"[true]", b"\xff\xfe"] {
+            std::fs::write(&f, bad).unwrap();
+            let mut a = app();
+            a.hud.toggle("ortho");
+            a.load_prefs(f.clone());
+            assert!(!a.hud.flag("ortho"), "defaults");
+            assert!(a.hud.flag("gumball"), "defaults");
+            let said = a.hud.cmd.transcript().join("\n");
+            assert!(
+                said.contains("is corrupt") && said.contains("using defaults"),
+                "{said}"
+            );
+            let mut kept = f.clone().into_os_string();
+            kept.push(".corrupt");
+            assert_eq!(std::fs::read(&kept).unwrap(), bad, "kept aside");
+            a.hud.toggle("grid_snap");
+            a.save_prefs().unwrap();
+            let mut b = app();
+            b.load_prefs(f.clone());
+            assert!(b.hud.flag("grid_snap"), "the next change is kept");
+            assert!(
+                !b.hud.cmd.transcript().join("\n").contains("corrupt"),
+                "good again"
+            );
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 }
@@ -15173,8 +15272,7 @@ mod status_acceptance;
 mod helper_acceptance;
 
 #[cfg(test)]
+mod chrome_availability;
+#[cfg(test)]
 #[path = "app/intake_cancel_tests.rs"]
 mod intake_cancel_tests;
-
-#[cfg(test)]
-mod chrome_availability;

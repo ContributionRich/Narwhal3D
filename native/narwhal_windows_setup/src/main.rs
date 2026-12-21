@@ -3,8 +3,12 @@
 //! bundle (native/narwhal_host_bundle/WINDOWS.md). The bundle is embedded at build time.
 //!
 //!   narwhal3d-setup.exe [/S] [/D=FOLDER]     install (default %LOCALAPPDATA%\Programs\Narwhal3D)
-//!   FOLDER\uninstall.exe [/S]                remove every installed file, the folder and the
-//!                                            Apps & Features entry
+//!   FOLDER\uninstall.exe [/S]                remove every installed file, the folder, the
+//!                                            Start-menu shortcut, the .3dm association
+//!                                            and the Apps & Features entry
+//!
+//! Install adds a per-user Start-menu shortcut and a per-user `.3dm` association (the
+//! default only when no other program has one; see `assoc`).
 //!
 //! No administrator rights, no runtime besides Windows itself. `/S` is silent (no message
 //! box); the exit status reports success either way. Uninstall removes only the files it
@@ -12,7 +16,10 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod archive;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod assoc;
 mod files;
+mod shell;
 
 use std::path::{Path, PathBuf};
 
@@ -91,12 +98,14 @@ fn install(folder: &Path) -> Result<String, String> {
     ] {
         reg(&["add", KEY, "/v", name, "/t", kind, "/d", value, "/f"])?;
     }
+    desktop_integration(folder)?;
     Ok(format!("Narwhal3D was installed in {location}."))
 }
 
 fn uninstall(folder: &Path) -> Result<String, String> {
     let payload = archive::unpack(PAYLOAD)?;
     files::remove(folder, &payload)?;
+    remove_desktop_integration();
     // The entry may already be gone (a second run); that is not an error.
     let _ = reg(&["delete", KEY, "/f"]);
     // %LOCALAPPDATA%\Programs is made by the first per-user install; removed only if empty.
@@ -107,6 +116,42 @@ fn uninstall(folder: &Path) -> Result<String, String> {
     remove_self_later(folder, parent.as_deref())?;
     Ok("Narwhal3D was removed.".into())
 }
+
+/// `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Narwhal3D.lnk`, the per-user Start menu.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn shortcut() -> Option<PathBuf> {
+    let roaming = std::env::var_os("APPDATA").filter(|v| !v.is_empty())?;
+    Some(
+        Path::new(&roaming)
+            .join(r"Microsoft\Windows\Start Menu\Programs")
+            .join("Narwhal3D.lnk"),
+    )
+}
+
+#[cfg(windows)]
+fn desktop_integration(folder: &Path) -> Result<(), String> {
+    let exe = folder.join("narwhal-host.exe");
+    let lnk = shortcut().ok_or("APPDATA is not set")?;
+    shell::create_shortcut(&lnk, &exe, "Narwhal3D")?;
+    assoc::install(&mut shell::CurrentUser, &exe.display().to_string())?;
+    shell::associations_changed();
+    Ok(())
+}
+#[cfg(not(windows))]
+fn desktop_integration(_: &Path) -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(windows)]
+fn remove_desktop_integration() {
+    if let Some(lnk) = shortcut() {
+        let _ = std::fs::remove_file(lnk);
+    }
+    assoc::uninstall(&mut shell::CurrentUser);
+    shell::associations_changed();
+}
+#[cfg(not(windows))]
+fn remove_desktop_integration() {}
 
 /// Windows cannot delete a running program, so a hidden `cmd.exe` deletes this uninstaller
 /// and then the folder (only if empty) once it has exited.

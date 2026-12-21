@@ -1148,12 +1148,19 @@ fn library_tooltip_and_drag_ghost_draw() {
     let ops = lay(&mut c, &s);
     let hint = "Click or drag to insert".to_string();
     assert!(!texts(&ops).contains(&hint), "no tooltip before the delay");
-    let tile = c.frame().rect_of(&Target::LibraryAsset("a1".into())).unwrap();
+    let tile = c
+        .frame()
+        .rect_of(&Target::LibraryAsset("a1".into()))
+        .unwrap();
     let at = [(tile[0] + tile[2]) / 2.0, (tile[1] + tile[3]) / 2.0];
     s.library.tooltip = Some(("a1".into(), at));
     let ops = lay(&mut c, &s);
     let t = texts(&ops);
-    for want in ["Hex bolt M6 with a long name", "Fixtures", "Click or drag to insert"] {
+    for want in [
+        "Hex bolt M6 with a long name",
+        "Fixtures",
+        "Click or drag to insert",
+    ] {
         assert!(t.contains(&want.to_string()), "{want} in {t:?}");
     }
     let right = Chrome::regions(W, H, 1.0).right;
@@ -1171,9 +1178,9 @@ fn library_tooltip_and_drag_ghost_draw() {
     s.library.ghost = Some(("a1".into(), p));
     let ops = lay(&mut c, &s);
     let ghost = ops.iter().find_map(|o| match o {
-        PaintOp::Image { image: 4000, rect, .. } if (rect[0] as f64 - (p[0] + 12.0)).abs() < 1.0 => {
-            Some(*rect)
-        }
+        PaintOp::Image {
+            image: 4000, rect, ..
+        } if (rect[0] as f64 - (p[0] + 12.0)).abs() < 1.0 => Some(*rect),
         _ => None,
     });
     let g = ghost.expect("the ghost thumbnail at the pointer");

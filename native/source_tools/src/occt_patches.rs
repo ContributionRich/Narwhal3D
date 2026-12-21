@@ -24,7 +24,7 @@ use std::{
 /// Repository-relative path of the series file.
 pub const SERIES_PATH: &str = "native/geometry_core/occt_patches/mitcad-occt-8.0.1.series";
 /// SHA-256 of the whole series file; change it only together with the series.
-pub const SERIES_SHA256: &str = "e41e391a0fe090b93571a67d037c9282751c64c2d241d97371aa2f60a7ed9609";
+pub const SERIES_SHA256: &str = "3f3325cac08d431a69eaeb4698643b1f0e01a9804c1075b4ca8d5e76244e1725";
 const HEADER: &str = "#### PATCH ";
 const LICENCE_LINE: &str = "SPDX-License-Identifier: LGPL-2.1-only WITH OCCT-exception-1.0";
 
@@ -330,9 +330,12 @@ mod tests {
     fn the_repository_series_matches_its_pin() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let patches = load_pinned(&root).unwrap();
-        assert!(patches.len() > 500, "{}", patches.len());
-        // the patch whose result regressed Narwhal's own tests stays out (README.md)
-        assert!(!patches.iter().any(|p| p.name.starts_with("1521-")));
+        // every MitCad patch but the five packaging ones (README.md), including the
+        // six once left out over a move-source orientation bug of ours, now fixed
+        assert_eq!(patches.len(), 584);
+        for id in ["1521-", "2582-", "4821-", "4863-", "5276-", "5380-"] {
+            assert!(patches.iter().any(|p| p.name.starts_with(id)), "{id}");
+        }
         for p in &patches {
             let first = p.body.lines().next().unwrap_or("").to_ascii_lowercase();
             assert_eq!(

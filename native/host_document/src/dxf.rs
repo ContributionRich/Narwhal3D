@@ -731,9 +731,17 @@ fn arc_angle_deg(origin: [f64; 3], z: [f64; 3], p: [f64; 3]) -> f64 {
         return d[1].atan2(d[0]).to_degrees();
     }
     let z = [z[0] / n, z[1] / n, z[2] / n];
-    let up = if z[2].abs() < 0.9 { [0.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0] };
+    let up = if z[2].abs() < 0.9 {
+        [0.0, 0.0, 1.0]
+    } else {
+        [1.0, 0.0, 0.0]
+    };
     let cross = |a: [f64; 3], b: [f64; 3]| {
-        [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
     };
     let x = cross(up, z);
     let xl = (x[0] * x[0] + x[1] * x[1] + x[2] * x[2]).sqrt();
@@ -753,6 +761,9 @@ mod arc_angle_tests {
         assert!((super::arc_angle_deg([0.0; 3], z, [0.0, 2.0, 0.0]) - 0.0).abs() < 1e-12);
         assert!((super::arc_angle_deg([0.0; 3], z, [0.0, 0.0, 2.0]) - 90.0).abs() < 1e-12);
         // World XY for a horizontal normal, either sign.
-        assert!((super::arc_angle_deg([0.0; 3], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]) - 90.0).abs() < 1e-12);
+        assert!(
+            (super::arc_angle_deg([0.0; 3], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]) - 90.0).abs()
+                < 1e-12
+        );
     }
 }

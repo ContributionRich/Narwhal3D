@@ -4,8 +4,9 @@
 #
 #   scripts/qualify_windows_installer.sh SETUP_EXE WORK
 #
-# In a fresh private WINEPREFIX: silent install; the installed narwhal-host.exe opens a
-# fixture, draws a circle and saves; silent uninstall. Then every file under the prefix
+# In a fresh private WINEPREFIX: silent install (with its Start-menu shortcut and .3dm
+# association); the installed narwhal-host.exe opens a fixture, draws a circle and saves;
+# silent uninstall. Then every file under the prefix
 # and every registry key is compared with the snapshot taken before installing: anything
 # left behind fails. Runs on the caller's DISPLAY (use a private one). Exit 0 only on pass.
 set -euo pipefail
@@ -15,7 +16,10 @@ if [[ $# != 2 ]]; then
 fi
 setup=$(realpath "$1")
 mkdir -p "$2"; work=$(realpath "$2")
-export HOME=$work/home WINEPREFIX=$work/wine WINEDEBUG=-all WINEDLLOVERRIDES='mscoree,mshtml='
+# winemenubuilder is Wine's mirror of Start-menu shortcuts into the Linux desktop's menus
+# (with its own registry bookkeeping); Windows has no such thing, so it is switched off.
+export HOME=$work/home WINEPREFIX=$work/wine WINEDEBUG=-all
+export WINEDLLOVERRIDES='mscoree,mshtml=;winemenubuilder.exe=d'
 rm -rf "$HOME" "$WINEPREFIX" "$work"/{fixture,saved}.3dm
 mkdir -p "$HOME"
 trap 'wineserver -k 2>/dev/null || true' EXIT
@@ -47,6 +51,16 @@ wineserver -w
 [[ -f $folder/narwhal-host.exe && -f $folder/uninstall.exe ]] || fail "not installed in $folder"
 wine reg query 'HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Narwhal3D' /v UninstallString \
     >/dev/null 2>&1 || fail "no Apps & Features entry"
+roaming=$(wine cmd /c echo '%APPDATA%' 2>/dev/null | tr -d '\r')
+lnk=$(winepath -u "$roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Narwhal3D.lnk")
+[[ -s $lnk ]] || fail "no Start-menu shortcut at $lnk"
+# The shortcut's target is stored as UTF-16 text inside the .lnk.
+iconv -f UTF-16LE -t UTF-8 "$lnk" 2>/dev/null | tr -d '\0' | grep -aqi 'narwhal-host.exe' \
+    || LC_ALL=C grep -aq 'narwhal-host.exe' "$lnk" || fail "the shortcut does not start narwhal-host.exe"
+classes='HKCU\Software\Classes'
+wine reg query "$classes\.3dm" /ve 2>/dev/null | grep -q 'Narwhal3D.3dm' || fail ".3dm is not associated"
+wine reg query "$classes\Narwhal3D.3dm\shell\open\command" /ve 2>/dev/null | tr -d '\r' |
+    grep -qiF 'narwhal-host.exe" "%1"' || fail ".3dm does not open with the installed narwhal-host.exe"
 
 # The installed program runs on its own: open, edit, save.
 wine "$folder/narwhal-host.exe" --write-fixture "Z:$work/fixture.3dm"
@@ -66,4 +80,4 @@ if [[ -s $work/left-behind.txt ]]; then
     cat "$work/left-behind.txt" >&2
     fail "uninstall left the lines above behind"
 fi
-echo "installer: installed, ran, saved and uninstalled; nothing left behind"
+echo "installer: installed (shortcut, .3dm association), ran, saved and uninstalled; nothing left behind"

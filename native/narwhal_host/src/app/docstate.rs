@@ -21,11 +21,9 @@ pub(super) enum DocPrompt {
     },
     /// Reopen a recovery file? (Yes/No)
     Recover(Recovery),
-    /// Save the unsaved changes before New/Open/Exit? `state`: the edit state asked about.
-    Unsaved {
-        action: super::unsaved::Replace,
-        state: u64,
-    },
+    /// Save the unsaved changes before New/Open/Close/Exit? (the document's guard
+    /// holds what was asked about).
+    Unsaved { action: super::unsaved::Replace },
     /// Typed `Units`: the unit prompt or the scale question (`units_typed`).
     Units(super::units_typed::UnitsAsk),
 }
@@ -109,8 +107,8 @@ impl App {
         let was = self.doc_prompt.take();
         let what = match was {
             Some(DocPrompt::Recover(r)) => format!("Recovery file kept: {}", r.file.display()),
-            Some(DocPrompt::Unsaved { action, state }) => {
-                return self.unsaved_input(action, state, "cancel");
+            Some(DocPrompt::Unsaved { action }) => {
+                return self.unsaved_input(action, "cancel");
             }
             Some(DocPrompt::Units(_)) => "Units cancelled".into(),
             _ => "Cancelled".into(),
@@ -127,7 +125,7 @@ impl App {
             return Changed::default();
         };
         match prompt {
-            DocPrompt::Unsaved { action, state } => self.unsaved_input(action, state, line),
+            DocPrompt::Unsaved { action } => self.unsaved_input(action, line),
             DocPrompt::Units(u) => self.units_input(u, line),
             DocPrompt::Recover(r) => {
                 if line.is_empty()
@@ -393,8 +391,22 @@ impl App {
         true
     }
 
+    /// Accepting the recovery offer: the recovery file is staged by the load executor
+    /// (#1136), then committed by [`App::commit_recovery`].
     fn reopen_recovery(&mut self, r: &Recovery) -> Result<String, String> {
-        let doc = hd::Document::open_recovery(r).map_err(|e| e.message().to_string())?;
+        self.begin_load(
+            r.file.clone(),
+            super::lifecycle::LoadKind::Recover(r.clone()),
+        )
+    }
+
+    /// Makes a hydrated recovery document the live document (fresh history, modified,
+    /// the autosave resumed on the same recovery file).
+    pub(super) fn commit_recovery(
+        &mut self,
+        doc: hd::Document,
+        r: &Recovery,
+    ) -> Result<String, String> {
         let shown = crate::authority::display_cache(&doc)?;
         let settings = self
             .autosave_settings

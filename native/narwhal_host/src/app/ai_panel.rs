@@ -7,7 +7,6 @@
 
 use super::{App, Changed};
 use crate::ai::{AiConfig, Assistant, Transport, PROVIDERS};
-use narwhal_application_core::user_settings as us;
 use narwhal_host_chrome::panels::ai::AiKey;
 use narwhal_host_chrome::panels::dialog::DialogKey;
 use narwhal_host_chrome::Action as ChromeAction;
@@ -26,7 +25,7 @@ fn redraw() -> Changed {
 impl App {
     /// The saved AI settings from the preferences file at `path` (defaults if none).
     pub(super) fn load_ai_prefs(&mut self, path: &std::path::Path) {
-        let data = Value::Object(us::read_preferences(path));
+        let data = Value::Object(crate::prefs::read(path));
         self.ai_config = AiConfig::from_prefs(&data).unwrap_or_default();
         self.hud.chrome_state.ai.building = data
             .get("ai_build_mode")
@@ -98,7 +97,7 @@ impl App {
         let Some(path) = self.prefs_path.clone() else {
             return "Settings applied (this session keeps no preferences file)".into();
         };
-        let written = us::update_preferences(&path, |d| {
+        let written = crate::prefs::update(&path, |d| {
             d.insert("ai_config".into(), c.to_prefs());
             d.insert("ai_include_selection".into(), c.include_selection.into());
             d.insert(

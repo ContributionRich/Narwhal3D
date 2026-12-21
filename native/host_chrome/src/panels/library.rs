@@ -510,7 +510,10 @@ impl Chrome {
                 }
                 None => {
                     l.rect(r, rgba(t, "BORDER_STRONG"))?;
-                    l.rect([r[0] + 1.0, r[1] + 1.0, r[2] - 1.0, r[3] - 1.0], rgba(t, "LIST_BG"))?;
+                    l.rect(
+                        [r[0] + 1.0, r[1] + 1.0, r[2] - 1.0, r[3] - 1.0],
+                        rgba(t, "LIST_BG"),
+                    )?;
                 }
             }
         }
@@ -532,17 +535,35 @@ impl Chrome {
         let text_w = lines.iter().map(|x| measure(x, size)).fold(0.0, f64::max);
         let (w, h) = (b[2] - b[0], b[3] - b[1]);
         let pad = 4.0 * s;
-        let tw = (text_w + 18.0 * s).max(80.0 * s).min((w - 2.0 * pad).max(0.0));
+        let tw = (text_w + 18.0 * s)
+            .max(80.0 * s)
+            .min((w - 2.0 * pad).max(0.0));
         let th = (lines.len() as f64 * 15.0 * s + 14.0 * s).min((h - 2.0 * pad).max(0.0));
         // tooltip_layout in the panel's y-up box: right of the pointer, its top 20 px
         // below it, clamped inside the panel.
         let x = (mx - b[0] + 12.0 * s).clamp(pad, (w - pad - tw).max(pad));
         let y = (my - b[1] - 20.0 * s - th).clamp(pad, (h - pad - th).max(pad));
         let r = [b[0] + x, b[1] + y, b[0] + x + tw, b[1] + y + th];
-        l.rect([r[0] + 2.0 * s, r[1] - 3.0 * s, r[2] + 2.0 * s, r[3] - 3.0 * s], [0.0, 0.0, 0.0, 0.12])?;
+        l.rect(
+            [
+                r[0] + 2.0 * s,
+                r[1] - 3.0 * s,
+                r[2] + 2.0 * s,
+                r[3] - 3.0 * s,
+            ],
+            [0.0, 0.0, 0.0, 0.12],
+        )?;
         l.rect(r, rgba(t, "BORDER_STRONG"))?;
-        l.rect([r[0] + 1.0, r[1] + 1.0, r[2] - 1.0, r[3] - 1.0], rgba(t, "MENU_BG"))?;
-        l.clip_push(r[0] as i32, r[1] as i32, (r[2] - r[0]) as i32, (r[3] - r[1]) as i32)?;
+        l.rect(
+            [r[0] + 1.0, r[1] + 1.0, r[2] - 1.0, r[3] - 1.0],
+            rgba(t, "MENU_BG"),
+        )?;
+        l.clip_push(
+            r[0] as i32,
+            r[1] as i32,
+            (r[2] - r[0]) as i32,
+            (r[3] - r[1]) as i32,
+        )?;
         for (i, line) in lines.iter().enumerate() {
             let base = r[3] - (i + 1) as f64 * 15.0 * s - 4.0 * s + 3.0 * s;
             let ink = if i == 0 { "TEXT" } else { "TEXT_MUTED" };

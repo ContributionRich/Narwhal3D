@@ -2,9 +2,31 @@
 //! Placing and removing the payload's files under the install folder.
 use std::path::Path;
 
+/// The list of files the installed version put in the folder, one relative path per line.
+/// An upgrade reads it to remove what the old version had and the new one lacks, and the
+/// uninstaller reads it so a file from any earlier version is still removed.
+pub const MANIFEST: &str = "installed-files.txt";
+
+fn manifest_entries(folder: &Path) -> Vec<String> {
+    std::fs::read_to_string(folder.join(MANIFEST))
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| !l.is_empty() && crate::archive::safe_relative(l) && *l != MANIFEST)
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Writes every payload file under `folder` and a copy of `setup` as the uninstaller
-/// (it carries the same payload, so it knows exactly which files are ours).
+/// (it carries the same payload, so it knows exactly which files are ours). Installing
+/// over an earlier version first removes the files that version listed and this payload
+/// does not have (an upgrade leaves nothing stale), then records this payload's list.
 pub fn install(folder: &Path, payload: &[(String, &[u8])], setup: &Path) -> Result<(), String> {
+    let new: std::collections::BTreeSet<&str> = payload.iter().map(|(r, _)| r.as_str()).collect();
+    let stale: Vec<String> = manifest_entries(folder)
+        .into_iter()
+        .filter(|r| !new.contains(r.as_str()))
+        .collect();
+    remove_paths(folder, stale.iter().map(String::as_str))?;
     for (rel, bytes) in payload {
         let path = folder.join(rel);
         if let Some(dir) = path.parent() {
@@ -18,6 +40,11 @@ pub fn install(folder: &Path, payload: &[(String, &[u8])], setup: &Path) -> Resu
         std::fs::copy(setup, &uninstaller)
             .map_err(|e| format!("{}: {e}", uninstaller.display()))?;
     }
+    let mut list: String = new.iter().map(|r| format!("{r}\n")).collect();
+    if list.is_empty() {
+        list.push('\n');
+    }
+    std::fs::write(folder.join(MANIFEST), list).map_err(|e| format!("{MANIFEST}: {e}"))?;
     Ok(())
 }
 
@@ -25,8 +52,16 @@ pub fn install(folder: &Path, payload: &[(String, &[u8])], setup: &Path) -> Resu
 /// left empty, deepest first. The install folder itself is left to the caller, which still
 /// has the uninstaller running inside it.
 pub fn remove(folder: &Path, payload: &[(String, &[u8])]) -> Result<(), String> {
+    let mut all: std::collections::BTreeSet<String> =
+        manifest_entries(folder).into_iter().collect();
+    all.extend(payload.iter().map(|(r, _)| r.clone()));
+    all.insert(MANIFEST.to_owned());
+    remove_paths(folder, all.iter().map(String::as_str))
+}
+
+fn remove_paths<'a>(folder: &Path, rels: impl Iterator<Item = &'a str>) -> Result<(), String> {
     let mut dirs = std::collections::BTreeSet::new();
-    for (rel, _) in payload {
+    for rel in rels {
         let path = folder.join(rel);
         match std::fs::remove_file(&path) {
             Ok(()) => {}
@@ -101,6 +136,7 @@ mod tests {
         assert_eq!(
             tree(&folder),
             [
+                "installed-files.txt",
                 "lib",
                 "lib/narwhal_geometry_core.dll",
                 "lib/occt",
@@ -125,6 +161,55 @@ mod tests {
         remove(&folder, &payload).unwrap();
         remove_installed(&folder, crate::UNINSTALLER).unwrap();
         assert_eq!(tree(&folder), ["lib", "lib/mine.txt"]);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// Installing a newer version over an older one removes the files only the old one
+    /// had (and folders they leave empty); uninstalling then leaves nothing, even a file
+    /// the running uninstaller's own payload never listed.
+    #[test]
+    fn upgrade_removes_files_the_new_version_lacks() {
+        let base = std::env::temp_dir().join(format!("nwsetup-upgrade-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let folder = base.join("Narwhal3D");
+        std::fs::create_dir_all(&base).unwrap();
+        let setup = base.join("setup.exe");
+        std::fs::write(&setup, b"setup").unwrap();
+        let old: Vec<(String, &[u8])> = vec![
+            ("narwhal-host.exe".into(), b"host1"),
+            ("lib/old/gone.dll".into(), b"o"),
+            ("lib/kept.dll".into(), b"k1"),
+        ];
+        let new: Vec<(String, &[u8])> = vec![
+            ("narwhal-host.exe".into(), b"host2"),
+            ("lib/kept.dll".into(), b"k2"),
+            ("lib/added.dll".into(), b"a"),
+        ];
+        install(&folder, &old, &setup).unwrap();
+        install(&folder, &new, &setup).unwrap();
+        assert_eq!(
+            tree(&folder),
+            [
+                "installed-files.txt",
+                "lib",
+                "lib/added.dll",
+                "lib/kept.dll",
+                "narwhal-host.exe",
+                "uninstall.exe"
+            ]
+        );
+        assert_eq!(std::fs::read(folder.join("lib/kept.dll")).unwrap(), b"k2");
+        // An uninstaller whose payload lacks a listed file still removes it.
+        std::fs::write(folder.join("lib/old.dll"), b"x").unwrap();
+        std::fs::write(folder.join(MANIFEST), "lib/old.dll\n../escape.txt\n").unwrap();
+        std::fs::write(base.join("escape.txt"), b"keep").unwrap();
+        remove(&folder, &new).unwrap();
+        remove_installed(&folder, crate::UNINSTALLER).unwrap();
+        assert!(!folder.exists());
+        assert!(
+            base.join("escape.txt").exists(),
+            "unsafe manifest path refused"
+        );
         std::fs::remove_dir_all(&base).unwrap();
     }
 }

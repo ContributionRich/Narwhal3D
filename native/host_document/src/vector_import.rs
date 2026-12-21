@@ -9,7 +9,7 @@ use crate::{ffi, Document, Result};
 use narwhal_pure_core::coords_message::py_format_g;
 use narwhal_pure_core::pdf_import::{plan_pdf, PdfImportError};
 use narwhal_pure_core::svg_import::{
-    plan_svg, BaseNameId, PlanGeometry, SvgImportError, SvgImportPlan,
+    plan_svg_exact, BaseNameId, PlanGeometry, SvgImportError, SvgImportPlan,
 };
 use std::path::Path;
 
@@ -55,6 +55,20 @@ fn from_plan(plan: &SvgImportPlan) -> std::result::Result<Imported, Failure> {
                     .map(Into::into)
                     .map_err(|e| Failure::Other(e.message().to_string()))?
             }
+            PlanGeometry::RationalCubic { ctrl, weights, .. } => {
+                // Exact SVG path arcs: homogeneous openNURBS poles, one degree-3
+                // rational Bezier span per arc step / segment.
+                let spans = (ctrl.len().saturating_sub(1)) / 3;
+                let cv: Vec<f64> = ctrl
+                    .iter()
+                    .zip(weights)
+                    .flat_map(|(&(x, y), &w)| [x * w, y * w, 0.0, w])
+                    .collect();
+                let knots: Vec<f64> = (0..=spans).flat_map(|i| [i as f64; 3]).collect();
+                ffi::nurbs_curve(3, true, 4, ctrl.len() as i32, &cv, &knots)
+                    .map(Into::into)
+                    .map_err(|e| Failure::Other(e.message().to_string()))?
+            }
             PlanGeometry::Conic(cv) => {
                 let v: Vec<f64> = cv.iter().flat_map(|&(x, y, w)| [x, y, w]).collect();
                 curve(5, &v)?
@@ -83,8 +97,7 @@ fn from_plan(plan: &SvgImportPlan) -> std::result::Result<Imported, Failure> {
     });
     if plan.arcs != 0 {
         out.notes.push(format!(
-            "APPROXIMATE: {} path(s) with elliptical arcs came in as cubic Beziers within \
-             3e-4 of the radius (SVG arcs are not NURBS-exact through svgpath)",
+            "{} path(s) with elliptical arcs came in as exact rational curves",
             plan.arcs
         ));
     }
@@ -125,7 +138,7 @@ impl Document {
             if raw.len() > 32 * 1024 * 1024 {
                 return Err(Failure::Value("SVG input exceeds 32 MiB size limit".into()));
             }
-            let plan = plan_svg(&raw, mm, (0.0, 0.0)).map_err(|e| {
+            let plan = plan_svg_exact(&raw, mm, (0.0, 0.0)).map_err(|e| {
                 Failure::Value(
                     match e {
                         SvgImportError::Input => {

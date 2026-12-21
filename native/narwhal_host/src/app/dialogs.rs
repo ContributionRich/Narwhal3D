@@ -409,10 +409,116 @@ impl App {
             ".svg" => msg += &format!(", SVG in {}", uname.to_lowercase()),
             _ => {}
         }
-        if !page.notes.is_empty() {
-            msg += &format!(". NOTE: {}", page.notes.join("; "));
+        let notes: Vec<String> = page
+            .notes
+            .iter()
+            .cloned()
+            .chain(page.approximation_note(&ext))
+            .collect();
+        if !notes.is_empty() {
+            msg += &format!(". NOTE: {}", notes.join("; "));
         }
         msg
+    }
+
+    /// export_commands._export_2d: `ids` (the selection) as a 2-D page of the ACTIVE
+    /// parallel viewport at 1:1 on a page the size of the drawing (Drawing, Extents,
+    /// PrintColor), through Print's pipeline, written as .pdf, .ai, .svg or .cdr
+    /// (`cdr_version` "15" or "17"). Circles and arcs are exact SVG arcs; PDF, AI and
+    /// CDR carry rational spans as cubics within 0.001 mm, NAMED in the message.
+    pub(crate) fn export_2d(
+        &mut self,
+        path: &std::path::Path,
+        cdr_version: &str,
+    ) -> Result<String, String> {
+        use narwhal_host_chrome::panels::print_dialog::{PrintSettings, DESTINATIONS};
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| format!(".{}", e.to_lowercase()))
+            .unwrap_or_default();
+        let destination = DESTINATIONS
+            .iter()
+            .position(|d| d.1 == ext)
+            .ok_or_else(|| {
+                format!(
+                    "{}: 2-D export writes .pdf, .ai, .svg or .cdr",
+                    path.display()
+                )
+            })?;
+        let units = self
+            .history
+            .authority
+            .as_ref()
+            .map(|a| a.doc.units().0)
+            .unwrap_or(2);
+        let unit = unit_name(units).unwrap_or("Millimeters");
+        let active: Vec<String> = self
+            .scene
+            .views
+            .get(self.scene.active)
+            .map(|v| vec![v.name.clone()])
+            .unwrap_or_default();
+        let mut s = PrintSettings::new(unit, &active);
+        s.destination = destination;
+        s.cdr_version = cdr_version.to_string();
+        s.size = "Drawing".into();
+        s.area = "Extents".into();
+        s.scale = "1:1".into();
+        s.color = "PrintColor".into();
+        s.selected_only = true;
+        if self
+            .scene
+            .views
+            .get(self.scene.active)
+            .is_some_and(|v| !v.camera.parallel)
+        {
+            return Err(
+                "a 2-D export of a PERSPECTIVE view cannot preserve scale -- \
+                        export from Top, Front, Right or another parallel view"
+                    .into(),
+            );
+        }
+        let page = self.print_page(&s)?;
+        if page.strokes.is_empty() {
+            return Err("nothing in the export prints as curves".into());
+        }
+        let title = path
+            .file_stem()
+            .map(|t| t.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        super::print_out::write_page(path, &page, &title, cdr_version)?;
+        let (uname, abbr, k) = page.unit;
+        // print2d.PAPER_DIGITS[unit] - 2 decimals.
+        let digits = match uname {
+            "Centimeters" => 3,
+            "Inches" => 4,
+            _ => 2,
+        };
+        let mut msg = format!(
+            "Exported {} curve(s) to {} at 1:1 ({:.digits$} x {:.digits$} {abbr})",
+            page.strokes.len(),
+            path.display(),
+            page.width_mm / k,
+            page.height_mm / k,
+        );
+        if ext == ".cdr" {
+            msg += if cdr_version == "17" {
+                " as native CorelDRAW v17 (2017 compatible)"
+            } else {
+                " as native CorelDRAW v15 (2015/X7 compatible)"
+            };
+        }
+        let notes: Vec<String> = page
+            .notes
+            .iter()
+            .cloned()
+            .chain(page.approximation_note(&ext))
+            .collect();
+        if !notes.is_empty() {
+            msg += &format!(". NOTE: {}", notes.join("; "));
+        }
+        Ok(msg)
     }
 
     /// ui.print_dialog_print: lays the page out, asks for the file (or takes
@@ -458,8 +564,14 @@ impl App {
                     page.strokes.len(),
                     path.display()
                 );
-                if !page.notes.is_empty() {
-                    msg += &format!(". NOTE: {}", page.notes.join("; "));
+                let notes: Vec<String> = page
+                    .notes
+                    .iter()
+                    .cloned()
+                    .chain(page.approximation_note(ext))
+                    .collect();
+                if !notes.is_empty() {
+                    msg += &format!(". NOTE: {}", notes.join("; "));
                 }
                 msg
             }
@@ -586,6 +698,148 @@ mod tests {
     /// Makes the Top view the active one (Print prints the active viewport).
     fn activate_top(a: &mut App) {
         a.scene.active = a.scene.views.iter().position(|v| v.name == "Top").unwrap();
+    }
+
+    /// Independent SVG 1.1 F.6.5 centre of one `A rx ry rot large sweep x y` from `from`.
+    fn svg_arc_centre(from: [f64; 2], a: &[f64; 7]) -> [f64; 2] {
+        let [rx, ry, rot, large, sweep, x, y] = *a;
+        let (c, s) = (rot.to_radians().cos(), rot.to_radians().sin());
+        let (dx, dy) = ((from[0] - x) / 2.0, (from[1] - y) / 2.0);
+        let (x1, y1) = (c * dx + s * dy, -s * dx + c * dy);
+        let num = (rx * rx * ry * ry - rx * rx * y1 * y1 - ry * ry * x1 * x1).max(0.0);
+        let mut co = (num / (rx * rx * y1 * y1 + ry * ry * x1 * x1)).sqrt();
+        if (large != 0.0) == (sweep != 0.0) {
+            co = -co;
+        }
+        let (cxp, cyp) = (co * rx * y1 / ry, -co * ry * x1 / rx);
+        [
+            c * cxp - s * cyp + (from[0] + x) / 2.0,
+            s * cxp + c * cyp + (from[1] + y) / 2.0,
+        ]
+    }
+
+    /// Export (#1139) is the app's export_commands._export_2d: the active parallel view
+    /// at 1:1 on a page the size of the drawing. A circle (r 10 at (5, 7)) and a line
+    /// from x -20 to 30 make a 50 x 20 mm page with the circle's centre at SVG (25, 10);
+    /// SVG writes the circle as four EXACT arcs (radius 10 and every arc's own F.6 centre
+    /// at (25, 10) to 1e-9 -- a wrong sweep flag mirrors the centre); PDF names its
+    /// cubic approximation; CDR writes v15 by default and v17 with CDRVersion=17 (the
+    /// app's option), which Import refuses by name; a perspective view is refused.
+    #[test]
+    fn export_2d_writes_exact_svg_arcs_and_names_approximations() {
+        use super::super::tests::last;
+        let dir = print_scratch("export2d");
+        let mut a = app();
+        activate_top(&mut a);
+        typed(&mut a, "Circle\n5,7,0\n10\n");
+        typed(&mut a, "Line\n-20,0,0\n30,0,0\n");
+        typed(&mut a, "SelAll\n");
+        let svg = dir.join("c.svg");
+        typed(&mut a, &format!("Export {}\n", svg.display()));
+        let msg = last(&a);
+        assert_eq!(
+            msg,
+            format!(
+                "Exported 2 curve(s) to {} at 1:1 (50.00 x 20.00 mm)",
+                svg.display()
+            )
+        );
+        let text = std::fs::read_to_string(&svg).unwrap();
+        assert!(
+            text.contains("width=\"50.0000mm\" height=\"20.0000mm\""),
+            "{text}"
+        );
+        let d = text
+            .split("d=\"")
+            .skip(1)
+            .map(|p| p.split('"').next().unwrap())
+            .find(|d| d.contains(" A "))
+            .unwrap_or_else(|| panic!("no exact arc path: {text}"));
+        let t: Vec<&str> = d.split_whitespace().collect();
+        assert_eq!(t[0], "M");
+        let mut from = [t[1].parse::<f64>().unwrap(), t[2].parse::<f64>().unwrap()];
+        let mut arcs = 0;
+        let mut i = 3;
+        while i < t.len() && t[i] == "A" {
+            let v: Vec<f64> = t[i + 1..i + 8].iter().map(|x| x.parse().unwrap()).collect();
+            let a7: [f64; 7] = v.try_into().unwrap();
+            assert!(
+                (a7[0] - 10.0).abs() < 1e-9 && (a7[1] - 10.0).abs() < 1e-9,
+                "{d}"
+            );
+            let c = svg_arc_centre(from, &a7);
+            assert!(
+                (c[0] - 25.0).abs() < 1e-9 && (c[1] - 10.0).abs() < 1e-9,
+                "{c:?} {d}"
+            );
+            assert!(((from[0] - 25.0).hypot(from[1] - 10.0) - 10.0).abs() < 1e-9);
+            from = [a7[5], a7[6]];
+            arcs += 1;
+            i += 8;
+        }
+        assert_eq!(arcs, 4, "{d}");
+        // PDF: no exact conic -- named.
+        let pdf = dir.join("c.pdf");
+        typed(&mut a, &format!("Export {}\n", pdf.display()));
+        let msg = last(&a);
+        assert!(
+            msg.starts_with(&format!("Exported 2 curve(s) to {} at 1:1", pdf.display())),
+            "{msg}"
+        );
+        assert!(msg.contains("APPROXIMATE: 4 rational span(s)"), "{msg}");
+        assert!(std::fs::read(&pdf).unwrap().starts_with(b"%PDF-1.4"));
+        // CDR v15 (default) and v17.
+        let cdr = dir.join("c.cdr");
+        typed(&mut a, &format!("Export {}\n", cdr.display()));
+        let msg = last(&a);
+        assert!(
+            msg.contains("as native CorelDRAW v15 (2015/X7 compatible)"),
+            "{msg}"
+        );
+        assert!(msg.contains("APPROXIMATE: 4 rational span(s)"), "{msg}");
+        let bytes = std::fs::read(&cdr).unwrap();
+        assert!(bytes.starts_with(b"PK"));
+        assert_eq!(
+            narwhal_cdr_multiversion::reopen(&bytes).map(|r| r.0),
+            Err("UNSUPPORTED_VERSION:15".into())
+        );
+        let cdr17 = dir.join("c17.cdr");
+        typed(
+            &mut a,
+            &format!("Export CDRVersion=17 {}\n", cdr17.display()),
+        );
+        let msg = last(&a);
+        assert!(msg.contains("as native CorelDRAW v17"), "{msg}");
+        assert_eq!(
+            narwhal_cdr_multiversion::reopen(&std::fs::read(&cdr17).unwrap()),
+            Ok((17, 2))
+        );
+        typed(
+            &mut a,
+            &format!("Export CDRVersion=16 {}\n", dir.join("x.cdr").display()),
+        );
+        assert!(
+            last(&a).contains("CDRVersion must be 15 or 17"),
+            "{}",
+            last(&a)
+        );
+        assert!(!dir.join("x.cdr").exists());
+        // Perspective: refused, nothing written.
+        a.scene.active = a
+            .scene
+            .views
+            .iter()
+            .position(|v| !v.camera.parallel)
+            .unwrap();
+        let p = dir.join("p.svg");
+        typed(&mut a, &format!("Export {}\n", p.display()));
+        assert!(
+            last(&a).contains("PERSPECTIVE view cannot preserve scale"),
+            "{}",
+            last(&a)
+        );
+        assert!(!p.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Print (#1134): the dialog returns its typed settings to the command, which

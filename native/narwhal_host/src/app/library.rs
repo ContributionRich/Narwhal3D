@@ -18,7 +18,8 @@
 //!
 //! Engine: `NARWHAL_LIBRARY_CORE`, else `runtime/linux-x86_64/bin` (packaged), else
 //! `native/library_core/target/release`. Library folder: `NARWHAL_LIBRARY_ROOT`, else
-//! `$XDG_DATA_HOME/Narwhal3D/library` (absolute only) or `~/.local/share/...`
+//! `$XDG_DATA_HOME/Narwhal3D/library` (absolute only) or `~/.local/share/...`; on
+//! Windows `%LOCALAPPDATA%\Narwhal3D\library` (OURS)
 //! (MEASURED narwhal3d/native_library.py `binary`, `default_root`).
 
 use super::{App, Changed};
@@ -65,17 +66,31 @@ pub(super) fn engine() -> Option<PathBuf> {
 
 /// The library folder.
 pub(super) fn library_root() -> PathBuf {
-    if let Some(p) = std::env::var_os("NARWHAL_LIBRARY_ROOT") {
-        return PathBuf::from(p);
+    library_root_in(cfg!(windows), |name| std::env::var_os(name))
+}
+
+/// [`library_root`] for one platform and environment. Windows has no `HOME`: there the
+/// folder is the per-user local application data, `%LOCALAPPDATA%\Narwhal3D\library`
+/// (else `%USERPROFILE%\AppData\Local\...`), the Windows place for per-user files that
+/// stay on this machine (OURS: local, not roaming -- a library can be large).
+fn library_root_in(windows: bool, var: impl Fn(&str) -> Option<std::ffi::OsString>) -> PathBuf {
+    let var = |name: &str| var(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    if let Some(p) = var("NARWHAL_LIBRARY_ROOT") {
+        return p;
     }
-    let xdg = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute());
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_default();
-    xdg.unwrap_or_else(|| home.join(".local/share"))
-        .join("Narwhal3D/library")
+    let base = if windows {
+        var("LOCALAPPDATA").unwrap_or_else(|| {
+            var("USERPROFILE")
+                .unwrap_or_default()
+                .join("AppData")
+                .join("Local")
+        })
+    } else {
+        var("XDG_DATA_HOME")
+            .filter(|p| p.is_absolute())
+            .unwrap_or_else(|| var("HOME").unwrap_or_default().join(".local/share"))
+    };
+    base.join("Narwhal3D").join("library")
 }
 
 /// One engine request; Ok(the result) or Err(the engine's reason).
@@ -849,6 +864,49 @@ mod tests {
     use crate::render::Mode;
     use crate::Scene;
     use narwhal_host_chrome::{DockTab, Target};
+
+    #[test]
+    fn library_folder_is_per_user_on_each_platform() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(k, _)| *k == name)
+                    .map(|(_, v)| std::ffi::OsString::from(v))
+            }
+        };
+        let win = PathBuf::from(r"C:\Users\u\AppData\Local");
+        // Windows: no HOME there; the per-user local data folder.
+        assert_eq!(
+            library_root_in(true, env(&[("LOCALAPPDATA", r"C:\Users\u\AppData\Local")])),
+            win.join("Narwhal3D").join("library")
+        );
+        assert_eq!(
+            library_root_in(true, env(&[("USERPROFILE", r"C:\Users\u"), ("HOME", "/x")])),
+            PathBuf::from(r"C:\Users\u")
+                .join("AppData")
+                .join("Local")
+                .join("Narwhal3D")
+                .join("library")
+        );
+        // Linux: XDG (absolute only), else HOME.
+        assert_eq!(
+            library_root_in(false, env(&[("HOME", "/h"), ("XDG_DATA_HOME", "rel")])),
+            PathBuf::from("/h/.local/share/Narwhal3D/library")
+        );
+        assert_eq!(
+            library_root_in(false, env(&[("HOME", "/h"), ("XDG_DATA_HOME", "/d")])),
+            PathBuf::from("/d/Narwhal3D/library")
+        );
+        // The override wins everywhere.
+        assert_eq!(
+            library_root_in(
+                true,
+                env(&[("NARWHAL_LIBRARY_ROOT", "/r"), ("LOCALAPPDATA", "/l")])
+            ),
+            PathBuf::from("/r")
+        );
+    }
 
     fn mono(t: &str, _: f64) -> f64 {
         t.chars().count() as f64 * 7.0
