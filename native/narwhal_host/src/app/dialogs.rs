@@ -439,7 +439,7 @@ impl App {
 
     /// Sets the unit system (scaling the geometry with `scale`) and the tolerance in one
     /// Undo step.
-    fn apply_units(&mut self, units: u32, scale: bool, tolerance: f64) -> Changed {
+    pub(super) fn apply_units(&mut self, units: u32, scale: bool, tolerance: f64) -> Changed {
         let done = self.ensure_authority().and_then(|()| {
             let a = self.history.authority.as_mut().expect("set above");
             let mut t = a.doc.begin("Units");

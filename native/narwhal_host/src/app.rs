@@ -60,6 +60,8 @@ mod props;
 mod report;
 mod unsaved;
 mod viewmenu;
+mod welcome;
+pub use welcome::{WelcomeChannel, READY_MARKER};
 
 /// Where copied text goes. The window uses the system clipboard when it can.
 pub trait Clipboard {

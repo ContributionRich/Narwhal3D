@@ -407,6 +407,8 @@ mod window {
         presented: u32,
         events: Vec<Ev>,
         instance: narwhal_platform_host::instance::Receiver,
+        /// P-H9: the welcome window's request file, when the welcome started this host.
+        welcome: Option<narwhal_host::app::WelcomeChannel>,
     }
 
     /// winit key -> ui_core routing key and its typed text.
@@ -548,6 +550,10 @@ mod window {
                 }
                 live.gpu.queue.present(frame);
                 self.presented += 1;
+                if self.presented == 1 {
+                    // The welcome fades out on this line (welcome READY_MARKER).
+                    eprintln!("{}", narwhal_host::app::READY_MARKER);
+                }
             }
         }
     }
@@ -557,6 +563,13 @@ mod window {
         /// at least every 50 ms (OURS) so requests are answered without input events.
         fn about_to_wait(&mut self, el: &ActiveEventLoop) {
             // Poll the private mailbox even when idle; never overwrite a save prompt.
+            if !self.app.file_entry_busy() && self.presented > 0 {
+                let lines = self.welcome.as_mut().and_then(|w| w.poll());
+                if let (Some(lines), Some(w)) = (lines, self.welcome.as_ref()) {
+                    let c = self.app.welcome_request(&lines, w);
+                    self.apply(c);
+                }
+            }
             if !self.app.file_entry_busy() {
                 match self.instance.receive() {
                     Ok(Some(request)) => {
@@ -968,6 +981,7 @@ mod window {
             presented: 0,
             events: args.events,
             instance,
+            welcome: narwhal_host::app::WelcomeChannel::from_env(),
         };
         el.run_app(&mut win).map_err(|e| e.to_string())?;
         // A clean exit: preferences written, the recovery file finished (deleted).
