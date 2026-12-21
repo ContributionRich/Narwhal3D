@@ -131,6 +131,7 @@ impl App {
             return Some(c);
         }
         self.activate_at(x, y);
+        self.nav_refused = None;
         None
     }
 

@@ -242,6 +242,12 @@ pub struct Marks {
     pub views: Vec<([f64; 4], String)>,
     /// Index into `views` of the active viewport.
     pub active_view: Option<usize>,
+    /// One pane fills the viewport area (its corner button shows Restore).
+    pub maximized: bool,
+    /// The viewport tab strip: the viewport area (window rect `[x0, y0, w, h]`), and
+    /// the tabs in order -- label, the view it switches to (None: the `+` tab), active.
+    pub tab_area: [f64; 4],
+    pub tabs: Vec<(String, Option<usize>, bool)>,
 }
 
 /// OURS: viewport title inset from the view's top-left corner.
@@ -317,6 +323,8 @@ pub struct HostUi {
     pub dialog: Option<narwhal_host_chrome::Dialog>,
     /// The selection rectangle being dragged (`x0, y0, x1, y1`, window pixels).
     pub sel_rect: Option<[f64; 4]>,
+    /// Viewport title widths as the painter measured them (title chip geometry).
+    pub title_widths: std::collections::BTreeMap<String, f64>,
 }
 
 impl Default for HostUi {
@@ -358,6 +366,7 @@ impl HostUi {
             osnap_popup: None,
             choose_popup: None,
             prop_popup: None,
+            title_widths: Default::default(),
             dialog: None,
             sel_rect: None,
         }
@@ -552,18 +561,65 @@ impl HostUi {
         [[x, y, w, h], b(2.0), b(1.0)]
     }
 
-    /// The visible viewport (index into `marks.views`) whose title is at window pixel
-    /// `x, y`. OURS: the title's box is its text (estimated at 0.6 em per character,
-    /// at least four em wide) plus the inset on every side. A pane too small to hold
-    /// its title box twice over in each direction has no clickable title.
+    /// Visible viewport `i`'s title chip, arrow and corner button (window pixels).
+    pub fn view_chrome(&self, i: usize) -> Option<crate::viewchrome::PaneChrome> {
+        let (r, name) = self.marks.views.get(i)?;
+        let w = self
+            .title_widths
+            .get(name)
+            .copied()
+            .unwrap_or(name.chars().count() as f64 * 0.6 * FONT_PX);
+        let pc = crate::viewchrome::pane_chrome(*r, w, FONT_PX, self.marks.maximized);
+        // OURS: a pane too small for its title beside its corner button, or not half
+        // as tall again as the title, has no chrome (it would cover what little shows).
+        use crate::viewchrome::{CORNER_INSET, CORNER_SIZE};
+        let fits = r[2] >= pc.arrow[2] - r[0] + CORNER_SIZE + 2.0 * CORNER_INSET
+            && r[3] >= 1.5 * (pc.chip[3] - r[1]);
+        fits.then_some(pc)
+    }
+
+    /// The visible viewport whose chrome (title chip, title arrow, corner button) is at
+    /// window pixel `x, y`, and which part.
+    pub fn view_chrome_at(&self, x: f64, y: f64) -> Option<(usize, crate::viewchrome::Hit)> {
+        (0..self.marks.views.len()).find_map(|i| Some((i, self.view_chrome(i)?.hit(x, y)?)))
+    }
+
+    /// The viewport tabs' window rects `[x0, y0, x1, y1]`, in `marks.tabs` order.
+    pub fn view_tab_boxes(&self) -> Vec<[f64; 4]> {
+        // OURS: no strip on a viewport area too short to show it and a view.
+        if self.marks.tab_area[3] < 4.0 * crate::viewchrome::TAB_H {
+            return Vec::new();
+        }
+        let widths: Vec<f64> = self
+            .marks
+            .tabs
+            .iter()
+            .map(|(l, _, _)| {
+                self.title_widths
+                    .get(l)
+                    .copied()
+                    .unwrap_or(l.chars().count() as f64 * 0.6 * FONT_PX)
+            })
+            .collect();
+        let add: Vec<bool> = self.marks.tabs.iter().map(|t| t.1.is_none()).collect();
+        crate::viewchrome::tab_boxes(self.marks.tab_area, &widths, &add)
+    }
+
+    /// The viewport tab (index into `marks.tabs`) at window pixel `x, y` (half-open
+    /// on the right, as today's `hit_tab`).
+    pub fn view_tab_at(&self, x: f64, y: f64) -> Option<usize> {
+        self.view_tab_boxes()
+            .iter()
+            .position(|r| r[0] <= x && x < r[2] && r[1] <= y && y <= r[3])
+    }
+
+    /// The visible viewport (index into `marks.views`) whose title chip or arrow is at
+    /// window pixel `x, y` (the same geometry the title is drawn with).
     pub fn view_title_at(&self, x: f64, y: f64) -> Option<usize> {
-        self.marks.views.iter().position(|(r, name)| {
-            let w = (name.chars().count() as f64 * 0.6 * FONT_PX).max(4.0 * FONT_PX)
-                + 2.0 * VIEW_TITLE_INSET;
-            let h = FONT_PX + 2.0 * VIEW_TITLE_INSET;
-            let (x0, y0) = (r[0], r[1]);
-            r[2] >= 2.0 * w && r[3] >= 2.0 * h && x >= x0 && x < x0 + w && y >= y0 && y < y0 + h
-        })
+        match self.view_chrome_at(x, y)? {
+            (i, crate::viewchrome::Hit::Chip | crate::viewchrome::Hit::Arrow) => Some(i),
+            _ => None,
+        }
     }
 
     pub fn click(&mut self, x: f64, y: f64, width: u32, height: u32) -> Click {
@@ -699,33 +755,104 @@ impl HostUi {
         // Frame rect (y down) -> list rect (y up).
         let flip = |r: [f64; 4]| [r[0], h - r[3], r[2], h - r[1]];
 
-        // Viewport titles (the reference application labels each viewport at its top-left) and the active
-        // viewport's outline when several are shown.
-        for (i, (r, name)) in self.marks.views.iter().enumerate() {
+        // Viewport titles, MEASURED ui.py `draw_viewport_label`: a filled chip (the
+        // active pane's in the accent) with a down arrow, a maximize/restore button in
+        // the top-right corner, and every pane outlined (the active one in the accent).
+        for (_, name) in &self.marks.views {
+            if !self.title_widths.contains_key(name) {
+                let w = measure(name, FONT_PX);
+                self.title_widths.insert(name.clone(), w);
+            }
+        }
+        let tri_list = |pts: &[[f64; 2]]| -> Vec<f32> {
+            pts.iter()
+                .flat_map(|p| [p[0] as f32, (h - p[1]) as f32])
+                .collect()
+        };
+        for i in 0..self.marks.views.len() {
+            let Some(pc) = self.view_chrome(i) else {
+                continue;
+            };
+            let (r, name) = &self.marks.views[i];
             let active = self.marks.active_view == Some(i);
-            let c = token(if active {
+            let (fill, text) = if active {
+                (token("ACCENT_TITLE"), token("ACTIVE_TITLE_TEXT"))
+            } else {
+                (token("TITLE_CHIP_BG"), token("CHIP_TEXT"))
+            };
+            let bw = crate::viewchrome::BORDER_W * s;
+            let frame = token(if active {
                 "ACCENT_TITLE"
             } else {
-                "VIEWPORT_TEXT"
+                "VIEWPORT_BORDER"
             });
-            let base = h - (r[1] + VIEW_TITLE_INSET + FONT_PX);
+            let (x0, y0, x1, y1) = (r[0], r[1], r[0] + r[2], r[1] + r[3]);
+            for b in [
+                [x0, y0, x1, y0 + bw],
+                [x0, y1 - bw, x1, y1],
+                [x0, y0, x0 + bw, y1],
+                [x1 - bw, y0, x1, y1],
+            ] {
+                l.rect(flip(b), frame)?;
+            }
+            let rad = crate::viewchrome::CHIP_RADIUS;
+            l.tris(
+                &tri_list(&crate::viewchrome::round_rect_tris(pc.menu, rad)),
+                fill,
+            )?;
+            l.tris(
+                &tri_list(&crate::viewchrome::round_rect_tris(pc.corner, rad)),
+                token("TITLE_CHIP_BG"),
+            )?;
+            let glyph: Vec<f32> = pc
+                .glyph
+                .iter()
+                .flat_map(|g| [g[0], h - g[1], g[2], h - g[3]].map(|v| v as f32))
+                .collect();
+            l.lines(&glyph, token("CHIP_TEXT"))?;
             l.text(
-                r[0] + VIEW_TITLE_INSET,
-                base,
+                pc.text_at[0],
+                h - pc.text_at[1],
                 FONT_PX,
                 0,
-                c,
+                text,
                 name.as_bytes(),
             )?;
-            if active && self.marks.views.len() > 1 {
-                let q = flip([r[0], r[1], r[0] + r[2], r[1] + r[3]]);
-                let (x0, y0, x1, y1) = (q[0] + 0.5, q[1] + 0.5, q[2] - 0.5, q[3] - 0.5);
-                l.lines(
-                    &[
-                        x0, y0, x1, y0, x1, y0, x1, y1, x1, y1, x0, y1, x0, y1, x0, y0,
-                    ]
-                    .map(|v| v as f32),
-                    token("ACCENT"),
+            l.tris(&tri_list(&pc.triangle), text)?;
+        }
+
+        // The viewport tab strip (MEASURED ui.py `draw_viewport_tabs`): a band along
+        // the bottom of the viewport area, the active tab filled and outlined.
+        if !self.marks.tabs.is_empty() && self.marks.tab_area[3] >= 4.0 * crate::viewchrome::TAB_H {
+            for (label, _, _) in &self.marks.tabs {
+                if !self.title_widths.contains_key(label) {
+                    let w = measure(label, FONT_PX);
+                    self.title_widths.insert(label.clone(), w);
+                }
+            }
+            let a = self.marks.tab_area;
+            let th = crate::viewchrome::TAB_H;
+            let bottom = a[1] + a[3];
+            l.rect(
+                flip([a[0], bottom - th, a[0] + a[2], bottom]),
+                token("PANEL_HEADER_BG"),
+            )?;
+            for (r, (label, _, active)) in self.view_tab_boxes().iter().zip(&self.marks.tabs) {
+                if *active {
+                    let b = token("BORDER");
+                    l.rect(flip(*r), token("ACCENT_SOFT"))?;
+                    l.rect(flip([r[0], r[1], r[2], r[1] + 1.0]), b)?;
+                    l.rect(flip([r[0], r[1], r[0] + 1.0, r[3]]), b)?;
+                    l.rect(flip([r[2] - 1.0, r[1], r[2], r[3]]), b)?;
+                }
+                let c = token(if *active { "TEXT_STRONG" } else { "TEXT" });
+                l.text(
+                    r[0] + crate::viewchrome::TAB_PAD_X,
+                    h - r[3] + 5.0,
+                    FONT_PX,
+                    0,
+                    c,
+                    label.as_bytes(),
                 )?;
             }
         }

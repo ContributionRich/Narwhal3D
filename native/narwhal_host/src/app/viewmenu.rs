@@ -6,8 +6,9 @@
 //! (OURS: the selection and their order); each runs the same code as its command.
 //! A second left press on the same pane's title within [`DOUBLE_CLICK_SECONDS`]
 //! maximizes it or restores the layout (MEASURED ui.py `_shell_title_doubleclick`).
-//! Not implemented yet: the title's triangle button and dragging a title to move the
-//! viewport.
+//! The title's down arrow opens the same menu and the corner button maximizes /
+//! restores (MEASURED ui.py `PTR_PANE_TITLE_ARROW` / `PTR_PANE_CORNER_BUTTON`; geometry in
+//! [`crate::viewchrome`]). Not implemented yet: dragging a title to move the viewport.
 use super::{App, Changed};
 
 /// MEASURED (ui.py `DOUBLE_CLICK_SECONDS`): the title double-click interval.
@@ -74,8 +75,30 @@ impl App {
         y: f64,
         now: std::time::Instant,
     ) -> Option<Changed> {
-        let i = self.hud.view_title_at(x, y)?;
+        let (i, hit) = self.hud.view_chrome_at(x, y)?;
         let k = *self.scene.visible_views().get(i)?;
+        match hit {
+            crate::viewchrome::Hit::Corner => {
+                // set_active_pane + toggle_maximize
+                self.last_title = None;
+                self.scene.active = k;
+                let on = !self.scene.maximized;
+                self.scene.maximize(on);
+                self.mode = self.scene.views[k].mode;
+                self.sync_cplane();
+                self.sync();
+                return Some(Changed {
+                    redraw: true,
+                    upload: true,
+                    ..Default::default()
+                });
+            }
+            crate::viewchrome::Hit::Arrow => {
+                self.last_title = None;
+                return self.title_menu(x, y);
+            }
+            crate::viewchrome::Hit::Chip => {}
+        }
         let double = matches!(self.last_title, Some((t, p)) if p == k
             && now.duration_since(t).as_secs_f64() <= DOUBLE_CLICK_SECONDS);
         self.activate_at(x, y);
@@ -153,10 +176,12 @@ mod tests {
     use crate::render::Mode;
     use narwhal_ui_core::layer_popup::menu_row;
 
-    /// A point inside visible title `i`.
+    /// A point just inside pane `i`'s title chip's top-left corner (keeps the menus
+    /// these tests open clear of the pane divider: a press there goes to the divider
+    /// before an open popup -- V01's precedence residual, not this file's).
     fn title(a: &App, i: usize) -> (f64, f64) {
-        let r = a.hud.marks.views[i].0;
-        (r[0] + 10.0, r[1] + 10.0)
+        let c = a.hud.view_chrome(i).unwrap().chip;
+        (c[0] + 4.0, c[1] + 1.0)
     }
 
     fn pick(a: &mut App, row: Row) {
@@ -292,6 +317,40 @@ mod tests {
         assert_eq!(a.scene.active, 2);
         a.scene.active = 1;
         assert_eq!(a.scene.layout_json(), before, "the layout returns exactly");
+    }
+
+    /// The corner button maximizes its pane and restores the layout; the title arrow
+    /// opens the title menu; both through the real left-press path, at the drawn
+    /// geometry, keeping the selection.
+    #[test]
+    fn corner_button_and_title_arrow() {
+        let mut a = four_views();
+        a.scene.selected = vec![0];
+        let before = a.scene.layout_json();
+        let centre = |r: [f64; 4]| ((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0);
+        let (x, y) = centre(a.hud.view_chrome(2).unwrap().corner);
+        a.press_with(x, y, false, false);
+        a.release(x, y);
+        assert!(a.scene.maximized);
+        assert_eq!(a.scene.active, 2);
+        assert_eq!(a.scene.visible_views(), [2]);
+        assert!(a.hud.marks.maximized, "the button now shows Restore");
+        assert_eq!(a.hud.view_chrome(0).unwrap().glyph.len(), 6);
+        let (x, y) = centre(a.hud.view_chrome(0).unwrap().corner);
+        a.press_with(x, y, false, false);
+        a.release(x, y);
+        assert!(!a.scene.maximized);
+        assert_eq!(a.scene.active, 2, "restore keeps the pane active");
+        assert_eq!(a.scene.selected, [0]);
+        a.scene.active = 1;
+        assert_eq!(a.scene.layout_json(), before);
+        // The arrow: the title menu for that pane, nothing else changes.
+        let (x, y) = centre(a.hud.view_chrome(3).unwrap().arrow);
+        a.press_with(x, y, false, false);
+        assert_eq!(a.scene.active, 3);
+        assert_eq!(a.view_menu, Some(3));
+        assert_eq!(a.hud.choose_popup.clone().unwrap().1.len(), ROWS.len());
+        assert!(!a.scene.maximized);
     }
 
     /// Off a title, a right click is still Enter (repeats the last command).
