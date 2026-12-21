@@ -71,8 +71,8 @@ impl App {
     pub(super) fn print_command(&mut self) -> Result<String, String> {
         use narwhal_host_chrome::panels::print_dialog::{Print, PrintSettings};
         if self.hud.chrome.is_none() {
-            return Err("Print: the Print dialog needs the application window; \
-                        typed Print is not implemented yet"
+            return Err("Print: no Print dialog without the application window -- \
+                        type \"Print <file name>\" (.pdf, .ai, .svg or .cdr)"
                 .into());
         }
         let units = self
@@ -213,6 +213,109 @@ impl App {
         self.save_prefs_quietly();
     }
 
+    /// print_commands.PrintCmd.execute: `Print <file name>` prints the active viewport
+    /// with the command's defaults (Letter Landscape, Viewport, Fit, PrintColor,
+    /// 0.13 mm, CorelDRAW 15), the format from the extension (.pdf when none).
+    pub(super) fn print_typed(&mut self, typed: &std::path::Path) -> String {
+        use narwhal_host_chrome::panels::print_dialog::{PrintSettings, DESTINATIONS};
+        let text = typed.to_string_lossy();
+        let text = text.trim().trim_matches('"');
+        let expanded = match (text.strip_prefix('~'), std::env::var_os("HOME")) {
+            (Some(rest), Some(h)) if rest.is_empty() || rest.starts_with('/') => {
+                format!("{}{rest}", h.to_string_lossy())
+            }
+            _ => text.to_string(),
+        };
+        let mut path = std::path::PathBuf::from(expanded);
+        if path.is_relative() {
+            if let Ok(cwd) = std::env::current_dir() {
+                path = cwd.join(path);
+            }
+        }
+        let ext = match path.extension().and_then(|e| e.to_str()) {
+            None => {
+                path.set_extension("pdf");
+                ".pdf".to_string()
+            }
+            Some(e) => format!(".{}", e.to_lowercase()),
+        };
+        if ext == ".dxf" {
+            return "Print: DXF output is not implemented in the native host yet -- \
+                    print .pdf, .ai, .svg or .cdr"
+                .into();
+        }
+        let Some(destination) = DESTINATIONS.iter().position(|d| d.1 == ext) else {
+            return format!(
+                "Print writes .pdf, .ai, .svg, .dxf or .cdr -- not {ext}. \
+                 (Paper printers are not implemented yet.)"
+            );
+        };
+        let dir = path.parent().unwrap_or(std::path::Path::new("/"));
+        if !dir.is_dir() {
+            return format!("the folder '{}' does not exist", dir.display());
+        }
+        let units = self
+            .history
+            .authority
+            .as_ref()
+            .map(|a| a.doc.units().0)
+            .unwrap_or(2);
+        let unit = unit_name(units).unwrap_or("Millimeters");
+        let active: Vec<String> = self
+            .scene
+            .views
+            .get(self.scene.active)
+            .map(|v| vec![v.name.clone()])
+            .unwrap_or_default();
+        let mut s = PrintSettings::new(unit, &active);
+        s.destination = destination;
+        let page = match self.print_page(&s) {
+            Ok(p) => p,
+            Err(e) => return format!("Print: {e}"),
+        };
+        let title = path
+            .file_stem()
+            .map(|t| t.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if let Err(e) = super::print_out::write_page(&path, &page, &title, &s.cdr_version) {
+            return format!("Print: {e}");
+        }
+        let (uname, abbr, k) = page.unit;
+        let digits = if uname == "Millimeters" { 1 } else { 2 };
+        let show = |mm: f64| {
+            let f = 10f64.powi(digits);
+            let v = (mm / k * f).round() / f;
+            format!("{v}")
+        };
+        let fit = ext != ".cdr";
+        let mut msg = format!(
+            "Printed {} curve(s) to {} -- {} {} ({} x {} {abbr}), {}, {}",
+            page.strokes.len(),
+            path.display(),
+            s.size,
+            s.orientation,
+            show(page.width_mm),
+            show(page.height_mm),
+            s.area,
+            if fit { "fit to page" } else { "1:1" },
+        );
+        if fit {
+            msg += &format!(
+                " (= {} {abbr} on paper per model unit)",
+                super::measure::fmt_g(page.scale / k, 6)
+            );
+        }
+        match ext.as_str() {
+            ".cdr" => msg += ", native CorelDRAW v15 (2015/X7 compatible)",
+            ".svg" => msg += &format!(", SVG in {}", uname.to_lowercase()),
+            _ => {}
+        }
+        if !page.notes.is_empty() {
+            msg += &format!(". NOTE: {}", page.notes.join("; "));
+        }
+        msg
+    }
+
     /// ui.print_dialog_print: lays the page out, asks for the file (or takes
     /// `print_target`), and writes it. The message for the command line.
     fn print_to_file(
@@ -230,8 +333,8 @@ impl App {
                 Ok(Some(p)) => p,
                 Ok(None) => return "Print cancelled".into(),
                 Err(()) => {
-                    return "Print: no file dialog is available -- \
-                            the Print command's typed file name is not implemented yet"
+                    return "No file dialog is available -- close this and use the \
+                            Print command's typed file name"
                         .into()
                 }
             },
@@ -571,6 +674,53 @@ mod tests {
             .collect();
         assert!((ext(&cyl, 0) - 20.0).abs() < 1e-6, "{}", ext(&cyl, 0));
         assert!((ext(&cyl, 1) - 20.0).abs() < 1e-6, "{}", ext(&cyl, 1));
+    }
+
+    /// `Print <file name>` (print_commands.PrintCmd.execute): no dialog, the
+    /// command's defaults, the format from the extension (.pdf added when none), the
+    /// Python message; an unknown extension and a missing folder are refused.
+    #[test]
+    fn typed_print_writes_the_named_file() {
+        let dir = print_scratch("typed");
+        let mut a = app();
+        activate_top(&mut a);
+        typed(&mut a, "Line\n0,0,0\n10,0,0\n");
+        typed(&mut a, &format!("Print {}\n", dir.join("plan").display()));
+        assert!(!a.dialog_open());
+        let said = a.hud.cmd.transcript().join("\n");
+        let pdf = dir.join("plan.pdf");
+        assert!(
+            said.contains(&format!(
+                "Printed 1 curve(s) to {} -- Letter Landscape (279.4 x 215.9 mm), Viewport, \
+                 fit to page (= ",
+                pdf.display()
+            )),
+            "{said}"
+        );
+        assert!(std::fs::read(&pdf).unwrap().starts_with(b"%PDF-1.4"));
+        typed(
+            &mut a,
+            &format!("Print \"{}\"\n", dir.join("p.svg").display()),
+        );
+        let said = a.hud.cmd.transcript().join("\n");
+        assert!(said.contains(", SVG in millimeters"), "{said}");
+        assert!(std::fs::read_to_string(dir.join("p.svg"))
+            .unwrap()
+            .contains("<path"));
+        typed(&mut a, &format!("Print {}\n", dir.join("p.cdr").display()));
+        let said = a.hud.cmd.transcript().join("\n");
+        assert!(said.contains("1:1, native CorelDRAW v15"), "{said}");
+        typed(&mut a, &format!("Print {}\n", dir.join("p.png").display()));
+        let said = a.hud.cmd.transcript().join("\n");
+        assert!(said.contains("not .png"), "{said}");
+        typed(
+            &mut a,
+            &format!("Print {}\n", dir.join("no/p.pdf").display()),
+        );
+        let said = a.hud.cmd.transcript().join("\n");
+        assert!(said.contains("does not exist"), "{said}");
+        assert!(!dir.join("p.png").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The Print settings live in the preferences file (`print_settings`): the next

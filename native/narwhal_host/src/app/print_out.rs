@@ -47,6 +47,8 @@ pub(crate) struct Page {
     pub notes: Vec<String>,
     /// The paper unit: (name, abbreviation, mm per unit).
     pub unit: (&'static str, &'static str, f64),
+    /// Paper millimetres per model unit.
+    pub scale: f64,
 }
 
 /// print2d.paper_unit for a document unit system name.
@@ -424,6 +426,7 @@ impl App {
             strokes,
             notes: notes.iter().map(|n| note_text(n)).collect(),
             unit: paper_unit(unit),
+            scale: out.scale,
         })
     }
 }

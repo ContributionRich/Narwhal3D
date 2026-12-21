@@ -1258,7 +1258,10 @@ impl App {
             },
             "viewcapturetofile" => self.request_capture(path),
             "units" => self.units_command(),
-            "print" => self.print_command(),
+            "print" => match path {
+                Some(p) => Ok(self.print_typed(&p)),
+                None => self.print_command(),
+            },
             "import" | "export" | "purge" => self.exchange(&word, path),
             _ => return None,
         })
