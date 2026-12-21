@@ -163,7 +163,6 @@ pub const NATIVE_HOST_REFUSED: &[&str] = &[
     "selsmall",
     "cageedit",
     "incrementalsave",
-    "print",
     "setlayertoobject",
     "onelayeroff",
     "matchlayer",
