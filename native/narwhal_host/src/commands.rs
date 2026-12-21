@@ -145,10 +145,7 @@ pub const NATIVE_HOST_REFUSED: &[&str] = &[
     "setsnap",
     "setortho",
     "namedcplane",
-    "help",
     "layer",
-    "optionsimport",
-    "optionsexport",
     "setusertext",
     "getusertext",
     "setdocumentusertext",
@@ -387,6 +384,11 @@ impl Runner {
             sticky: Vec::new(),
             options: StickyStore::new(),
         }
+    }
+
+    /// The catalog to change (OptionsImport adds aliases).
+    pub fn catalog_mut(&mut self) -> &mut Catalog {
+        &mut self.catalog
     }
 
     pub fn catalog(&self) -> &Catalog {

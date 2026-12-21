@@ -42,6 +42,7 @@ mod gumball_menu;
 mod input;
 mod insert;
 mod intersect;
+mod help_options;
 mod layers_edit;
 mod library;
 mod measure;
@@ -514,7 +515,10 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 76] = [
+pub const HOST_RUN_COMMANDS: [&str; 79] = [
+    "Help",
+    "OptionsImport",
+    "OptionsExport",
     "Text",
     "Leader",
     "Dim",
@@ -3195,6 +3199,9 @@ impl App {
         if let Some(c) = self.property_command(word) {
             return c;
         }
+        if let Some(c) = self.help_options_command(line) {
+            return c;
+        }
         if let Some(c) = self.doc_state_command(line) {
             return c;
         }
@@ -4038,6 +4045,11 @@ impl App {
             Action::Run(line) if self.doc_prompt.is_some() => {
                 self.hud.cmd.clear();
                 self.doc_prompt_input(&line)
+            }
+            Action::Run(line) if self.prop_prompt.is_some_and(|w| w.starts_with("Options")) => {
+                let which = self.prop_prompt.take().expect("checked");
+                self.hud.cmd.clear();
+                self.options_transfer(which, &line)
             }
             Action::Run(line) if self.prop_prompt.is_some() => {
                 let which = self.prop_prompt.take().expect("checked");

@@ -115,6 +115,8 @@ impl App {
             || (st.dock_tab == DockTab::BugReport && st.report.focused)
             || (st.dock_tab == DockTab::AiAssistant && st.ai.focus.is_some())
             || (st.dock_tab == DockTab::Library && st.library.search_focused)
+            || (st.dock_tab == DockTab::Layers
+                && (st.layer_search_focused || st.layer_edit.is_some()))
     }
 
     /// A right or middle press. The chrome (menus, toolbars, the dock) takes it first;
