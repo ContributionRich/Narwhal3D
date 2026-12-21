@@ -590,7 +590,7 @@ pub const HOST_RUN_COMMANDS: [&str; 76] = [
 
 /// Chrome command keys the host runs itself (view commands and history), besides the
 /// native catalog's.
-pub const HOST_CHROME_KEYS: [&str; 25] = [
+pub const HOST_CHROME_KEYS: [&str; 26] = [
     "viewcube",
     "units",
     "print",
