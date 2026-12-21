@@ -1211,6 +1211,8 @@ impl App {
             "saveas" => Some(self.save_request("Save As")),
             "save" if untitled => Some(self.save_request("Save")),
             "open" => None,
+            // OURS (native extra): an image on the clipboard is offered before the chooser.
+            "picture" if path.is_none() && self.clipboard.get_image().is_some() => None,
             w => self.command_request(w),
         };
         if path.is_none() && self.dialogs {
