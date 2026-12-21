@@ -1546,6 +1546,22 @@ impl Document {
         Ok(out)
     }
 
+    /// The box `[xmin, ymin, zmin, xmax, ymax, zmax]` a placement measures an object by:
+    /// the exact OCCT bounds where it has an exact shape (masters, breps, curves), else
+    /// the geometry's own openNURBS box, which is exact for a mesh or a point (its vertices
+    /// ARE the geometry). Never a display proxy's box for an exact object.
+    pub fn placement_bounds(&self, id: Id) -> Result<[f64; 6]> {
+        if let Ok(b) = self.exact_bounds(id) {
+            return Ok(b);
+        }
+        let info = codec::parse_geometry_info(&ffi::geometry_info(&self.geometry_archive(id)?)?)?;
+        if info.bbox.iter().all(|v| v.is_finite()) && info.bbox[0] <= info.bbox[3] {
+            Ok(info.bbox)
+        } else {
+            Err(Error::new("no finite bounding box"))
+        }
+    }
+
     /// The exact OCCT shape of object `id`: its master, an exact brep form, or a curve's
     /// exact wire. Refused by name when it has none (never approximated).
     pub fn exact_shape_of(&self, id: Id) -> Result<Arc<[u8]>> {

@@ -726,8 +726,8 @@ impl Authority {
     /// plane-to-plane onto `plane` (`[origin, x, y, z]`, the view's construction plane)
     /// with its origin moved to `point` when given. ONE Undo step; exact objects move
     /// exactly (host_document transforms, a rigid motion for masters). The box is the
-    /// union of the arrived objects' exact bounds (objects without an exact shape, e.g.
-    /// meshes, do not contribute -- OURS: measured on the exact geometry only).
+    /// union of the arrived objects' bounds: exact where an exact shape exists, the
+    /// vertex box for a mesh or point.
     pub fn import_placed(
         &mut self,
         path: &Path,
@@ -752,7 +752,7 @@ impl Authority {
             let mut lo = [f64::INFINITY; 3];
             let mut hi = [f64::NEG_INFINITY; 3];
             for id in &ids {
-                if let Ok(b) = t.document().exact_bounds(*id) {
+                if let Ok(b) = t.document().placement_bounds(*id) {
                     for k in 0..3 {
                         lo[k] = lo[k].min(b[k]);
                         hi[k] = hi[k].max(b[k + 3]);
