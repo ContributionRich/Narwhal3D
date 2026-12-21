@@ -424,6 +424,8 @@ mod window {
         buttons: narwhal_host::buttons::Buttons,
         /// An input method is composing (its keys are not typed).
         preedit: bool,
+        /// The IME cursor area last given to the window (I-F10).
+        ime_area: Option<[f64; 4]>,
         started: Instant,
         error: Option<String>,
         exit_after: Option<u32>,
@@ -571,6 +573,17 @@ mod window {
                 }
                 live.gpu.queue.present(frame);
                 self.presented += 1;
+                // I-F10: the IME candidate window follows the command line's caret
+                // (a focused panel field keeps the platform default: not placed yet).
+                if let Some(r) = self.app.ime_cursor_area() {
+                    if self.ime_area != Some(r) {
+                        self.ime_area = Some(r);
+                        live.window.set_ime_cursor_area(
+                            winit::dpi::PhysicalPosition::new(r[0], r[1]),
+                            winit::dpi::PhysicalSize::new((r[2] - r[0]).max(1.0), r[3] - r[1]),
+                        );
+                    }
+                }
             }
         }
     }
@@ -800,9 +813,13 @@ mod window {
                             Button::Right => rmb_action(self.mods()),
                             Button::Middle => narwhal_host::buttons::middle_action(self.mods()),
                         };
+                        let pivot = self.app.orbit_pivot();
                         let cam = self.app.scene.camera_mut();
                         match nav {
-                            Nav::Rotate => cam.orbit(dx, dy),
+                            Nav::Rotate => match pivot {
+                                Some(p) => cam.orbit_about(p, dx, dy),
+                                None => cam.orbit(dx, dy),
+                            },
                             Nav::Pan => cam.pan(dx, dy),
                             Nav::Zoom | Nav::Dolly => cam.zoom(-dy / 40.0),
                             Nav::Other => {}
@@ -1009,6 +1026,7 @@ mod window {
             cursor: (0.0, 0.0),
             buttons: Default::default(),
             preedit: false,
+            ime_area: None,
             started: Instant::now(),
             error: None,
             exit_after: args.exit_after,

@@ -236,6 +236,9 @@ pub struct Marks {
     pub hover_points: Vec<(f64, f64)>,
     /// The "Choose object" row under the cursor (drawn highlighted).
     pub choose_hover: Option<usize>,
+    /// The keyboard row of an open property / Osnap / layer popup (drawn highlighted
+    /// like a hovered row; a colour swatch gets an accent frame).
+    pub popup_row: Option<usize>,
     /// The active object snap: position and its name.
     pub snap: Option<((f64, f64), &'static str)>,
     /// Visible viewports: window rect `[x0, y0, width, height]` and title.
@@ -284,6 +287,9 @@ struct Layout {
 pub const THUMB_ID_BASE: u32 = 50_000;
 
 pub struct HostUi {
+    /// Where an input method's composition starts on the command line (window pixels,
+    /// `[x0, y0, x1, y1]`, y down), from the last frame: the IME cursor area (I-F10).
+    pub ime_caret: Option<[f64; 4]>,
     pub view_cube_enabled: bool,
     pub view_cubes: Vec<(usize, crate::view_cube::Cube)>,
     pub cmd: CommandLine,
@@ -332,6 +338,7 @@ impl HostUi {
             .cloned()
             .unwrap_or_default();
         Self {
+            ime_caret: None,
             view_cube_enabled: false,
             view_cubes: Vec::new(),
             cmd: CommandLine::new(),
@@ -671,6 +678,21 @@ impl HostUi {
             }
         }
         Click::Band
+    }
+
+    /// A popup row's text colour; the keyboard row is filled in ACCENT first with its
+    /// label in BAR_TEXT_STRONG (MEASURED shell_popup.py theme, as the Choose menu).
+    fn popup_row_ink(
+        &self,
+        l: &mut DrawList,
+        rect: [f64; 4],
+        k: usize,
+    ) -> Result<[f64; 4], DrawListError> {
+        if self.marks.popup_row == Some(k) {
+            l.rect(rect, token("ACCENT"))?;
+            return Ok(token("BAR_TEXT_STRONG"));
+        }
+        Ok(token("CONSOLE_TEXT"))
     }
 
     /// ABI 4 bytes for a `width` x `height` frame; keeps the layout for hit tests.
@@ -1022,7 +1044,11 @@ impl HostUi {
                     }
                 }
                 cmdbar::ITEM_SELECTION_RECT => l.rect(r, token("ACCENT_SOFT"))?,
-                cmdbar::ITEM_CARET_RECT => l.rect(r, token("CONSOLE_INPUT"))?,
+                cmdbar::ITEM_CARET_RECT => {
+                    // The composition starts before the preedit the caret follows.
+                    self.ime_caret = Some([r[0] - preedit_w, r[1], r[2] - preedit_w, r[3]]);
+                    l.rect(r, token("CONSOLE_INPUT"))?
+                }
                 _ => {}
             }
         }
@@ -1174,6 +1200,7 @@ impl HostUi {
             l.rect(r(frame), token("CONSOLE_BG"))?;
             for (k, (label, swatch)) in rows.iter().enumerate() {
                 let q = layer_popup::menu_row(*at, k);
+                let ink = self.popup_row_ink(&mut l, r(q), k)?;
                 let mut tx = q[0] + 10.0;
                 if let Some(c) = swatch {
                     let sw = [q[0] + 8.0, q[1] + 5.0, 14.0, q[3] - 10.0];
@@ -1191,7 +1218,7 @@ impl HostUi {
                     h - (q[1] + 16.0),
                     FONT_PX,
                     0,
-                    token("CONSOLE_TEXT"),
+                    ink,
                     label.as_bytes(),
                 )?;
             }
@@ -1205,12 +1232,13 @@ impl HostUi {
             for (k, (label, on)) in rows.iter().enumerate() {
                 let q = layer_popup::menu_row(*at, k);
                 let text = format!("{} {label}", if *on { "[x]" } else { "[ ]" });
+                let ink = self.popup_row_ink(&mut l, r(q), k)?;
                 l.text(
                     q[0] + 10.0,
                     h - (q[1] + 16.0),
                     FONT_PX,
                     0,
-                    token("CONSOLE_TEXT"),
+                    ink,
                     text.as_bytes(),
                 )?;
             }
@@ -1222,12 +1250,13 @@ impl HostUi {
                 l.rect(r(layer_popup::menu_frame(p.at)), token("CONSOLE_BG"))?;
                 for (k, (_, label)) in layer_popup::MENU.iter().enumerate() {
                     let q = layer_popup::menu_row(p.at, k);
+                    let ink = self.popup_row_ink(&mut l, r(q), k)?;
                     l.text(
                         q[0] + 10.0,
                         h - (q[1] + 16.0),
                         FONT_PX,
                         0,
-                        token("CONSOLE_TEXT"),
+                        ink,
                         label.as_bytes(),
                     )?;
                 }
@@ -1240,7 +1269,12 @@ impl HostUi {
                         c[2] as f64 / 255.0,
                         1.0,
                     ];
-                    l.rect(r(layer_popup::swatch_rect(p.at, k)), rgba)?;
+                    let q = layer_popup::swatch_rect(p.at, k);
+                    if self.marks.popup_row == Some(k) {
+                        let f = [q[0] - 2.0, q[1] - 2.0, q[2] + 4.0, q[3] + 4.0];
+                        l.rect(r(f), token("ACCENT"))?;
+                    }
+                    l.rect(r(q), rgba)?;
                 }
             }
         }
@@ -1425,6 +1459,10 @@ mod tests {
             _ => false,
         });
         assert!(underline, "the composition is underlined");
+        // I-F10: the IME cursor area starts where the composition starts.
+        let r = ui.ime_caret.expect("the IME caret rectangle");
+        assert!((r[0] - p as f64).abs() <= 1.0, "ime caret {r:?} vs composition at {p}");
+        assert!(r[3] > r[1], "{r:?}");
         ui.cmd.set_preedit("");
         let list = decode_v4(&ui.encode(640, 400, &mut mono).unwrap()).unwrap();
         let typed = list.ops.iter().any(

@@ -33,6 +33,8 @@ pub(crate) enum Align {
     CPlane,
     World,
     View,
+    /// The single selected object's own frame (`gumball_object_frame`).
+    Object,
 }
 
 /// The Gumball settings the menu changes.
@@ -51,6 +53,10 @@ pub(crate) struct State {
     pub relocating: bool,
     /// The command line is asking for the drag strength.
     pub strength_prompt: bool,
+    /// "Rotate View Around Gumball": orbit about the visible widget's origin.
+    pub rotate_view_around: bool,
+    /// The selection the Object-alignment fallback was last reported for.
+    pub object_refusal_noted: Option<Vec<u32>>,
 }
 
 impl Default for State {
@@ -64,6 +70,9 @@ impl Default for State {
             strength: hg::DEFAULT_DRAG_STRENGTH,
             relocating: false,
             strength_prompt: false,
+            // OURS: off by default (gumball.DEFAULT_ROTATE_VIEW_AROUND).
+            rotate_view_around: false,
+            object_refusal_noted: None,
         }
     }
 }
@@ -130,9 +139,7 @@ impl Entry {
     /// Why the native host cannot perform this entry yet (`None`: it can).
     fn missing(self) -> Option<&'static str> {
         match self {
-            Entry::AlignObject => Some("Align to Object (per-object frames are not wired)"),
             Entry::MergeFaces => Some("Merge faces after extrude"),
-            Entry::RotateViewAround => Some("Rotate View Around Gumball"),
             Entry::Settings => Some("Gumball Settings (the options page)"),
             _ => None,
         }
@@ -150,6 +157,8 @@ pub(crate) fn align_axes(align: Align, cplane: [P3; 3], q: [f64; 4]) -> [P3; 3] 
             crate::camera::rotate(q, [0.0, 1.0, 0.0]),
             crate::camera::rotate(q, [0.0, 0.0, 1.0]),
         ],
+        // The caller resolves the object frame; without one, the CPlane.
+        Align::Object => cplane,
     }
 }
 
@@ -181,6 +190,8 @@ impl App {
                     Entry::AlignCPlane => s.align == Align::CPlane,
                     Entry::AlignWorld => s.align == Align::World,
                     Entry::AlignView => s.align == Align::View,
+                    Entry::AlignObject => s.align == Align::Object,
+                    Entry::RotateViewAround => s.rotate_view_around,
                     Entry::Snappy => s.snappy,
                     Entry::Smooth => !s.snappy,
                     _ => false,
@@ -251,6 +262,32 @@ impl App {
                     "Gumball: off"
                 }
             }
+            Entry::AlignObject => {
+                // MEASURED ui.py set_gumball_alignment: with a selection the object
+                // frame must exist, else the alignment is refused (not stored).
+                if let Err(reason) = self.object_alignment_frame() {
+                    let m = narwhal_ui_core::gumball_policy::alignment_not_implemented_message(
+                        Some("Object"),
+                        reason.as_deref(),
+                    );
+                    self.hud.cmd.message(m);
+                    self.sync();
+                    return redraw();
+                }
+                let s = &mut self.gum_menu;
+                s.align = Align::Object;
+                s.turn = None;
+                s.object_refusal_noted = None;
+                "Gumball aligned to Object"
+            }
+            Entry::RotateViewAround => {
+                s.rotate_view_around = !s.rotate_view_around;
+                if s.rotate_view_around {
+                    "Rotate View Around Gumball on: orbiting uses the Gumball origin when visible"
+                } else {
+                    "Rotate View Around Gumball off: orbiting uses the view center"
+                }
+            }
             Entry::AlignCPlane | Entry::AlignWorld | Entry::AlignView => {
                 s.align = match e {
                     Entry::AlignCPlane => Align::CPlane,
@@ -286,6 +323,74 @@ impl App {
         }
     }
 
+    /// The Object alignment's frame for the selection: `Ok(None)` with nothing
+    /// selected (the alignment is still stored), `Err(reason)` when the selection has
+    /// no frame (`ui._selected_object_frame_status`).
+    pub(super) fn object_alignment_frame(&self) -> Result<Option<(P3, [P3; 3])>, Option<String>> {
+        if !self.sel_points.is_empty() {
+            return Err(Some("control point selection".into()));
+        }
+        if !self.sel_parts.is_empty() {
+            return Err(Some("sub-object selection".into()));
+        }
+        match self.scene.selected.as_slice() {
+            [] => Ok(None),
+            [i] => {
+                let g = &self.scene.doc.objects[*i as usize].geometry;
+                super::gumball_object_frame::object_frame(g)
+                    .map(Some)
+                    .map_err(Some)
+            }
+            _ => Err(Some(
+                "multiple selected objects (select one supported object)".into(),
+            )),
+        }
+    }
+
+    /// MEASURED ui._note_gumball_object_refusal: once per selection, say that the
+    /// Object alignment cannot frame it and the widget uses the CPlane instead.
+    pub(super) fn note_object_alignment_fallback(&mut self) {
+        if self.gum_menu.align != Align::Object || !self.hud.flag("gumball") {
+            return;
+        }
+        let Err(reason) = self.object_alignment_frame() else {
+            self.gum_menu.object_refusal_noted = None;
+            return;
+        };
+        let key = self.scene.selected.clone();
+        if self.gum_menu.object_refusal_noted.as_ref() == Some(&key) {
+            return;
+        }
+        self.gum_menu.object_refusal_noted = Some(key);
+        let m = narwhal_ui_core::gumball_policy::alignment_not_implemented_message(
+            Some("Object"),
+            reason.as_deref(),
+        );
+        self.hud
+            .cmd
+            .message(format!("{m} -- the Gumball uses the CPlane instead"));
+    }
+
+    /// The view pivot for an orbit drag (`ui_core::orbit_pivot`): the Gumball origin
+    /// while "Rotate View Around Gumball" is on and the widget shows, else `None`
+    /// (the view's own target).
+    pub fn orbit_pivot(&self) -> Option<P3> {
+        if !self.gum_menu.rotate_view_around {
+            return None;
+        }
+        let k = self.scene.active;
+        let origin = self.gumball_widget(k).map(|w| w.frame.origin);
+        let cam = &self.scene.views[k].camera;
+        narwhal_ui_core::orbit_pivot::resolve_orbit_pivot(
+            true,
+            origin.is_some(),
+            origin.unwrap_or([0.0; 3]),
+            cam.target,
+        )
+        .filter(|d| d.use_gumball_pivot)
+        .map(|d| d.pivot)
+    }
+
     /// The typed drag strength (empty keeps it).
     pub(super) fn gumball_strength_typed(&mut self, line: &str) -> Changed {
         self.gum_menu.strength_prompt = false;
@@ -309,7 +414,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{four_views, typed};
+    use super::super::tests::{four_views, last, typed};
     use super::*;
     use crate::document::Geometry;
     use crate::snap;
@@ -564,5 +669,125 @@ mod tests {
         pick(&mut a, Entry::AlignWorld);
         let o = widget(&a).frame.origin;
         assert!(close(o, [2.0, 2.0, 0.0]), "World box: {o:?}");
+    }
+
+    /// I-F3: Align to Object takes the selected line's own frame (X along it); with
+    /// two objects selected it refuses by name and keeps the CPlane alignment.
+    #[test]
+    fn align_to_object_uses_the_objects_frame_or_refuses_by_name() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Line\n0,0,0\n0,4,0\n");
+        typed(&mut a, "Line\n5,0,0\n6,0,0\n");
+        a.scene.selected = vec![0, 1];
+        a.sync();
+        pick(&mut a, Entry::AlignObject);
+        assert_eq!(a.gum_menu.align, Align::CPlane);
+        assert!(last(&a).contains("multiple selected"));
+        a.scene.selected = vec![0];
+        a.sync();
+        pick(&mut a, Entry::AlignObject);
+        assert_eq!(a.gum_menu.align, Align::Object);
+        let w = widget(&a);
+        assert!(close(w.frame.axes[0], [0.0, 1.0, 0.0]), "{:?}", w.frame.axes);
+        // A selection the alignment cannot frame: CPlane, said once.
+        a.scene.selected = vec![0, 1];
+        a.sync();
+        assert!(close(widget(&a).frame.axes[0], [1.0, 0.0, 0.0]));
+        assert!(last(&a).contains("uses the CPlane instead"));
+    }
+
+    /// I-F3: Rotate View Around Gumball orbits about the widget's origin, which keeps
+    /// its screen position; off, the view orbits its own target.
+    #[test]
+    fn rotate_view_around_gumball_orbits_the_widget_origin() {
+        let mut a = selected_line();
+        a.scene.active = 0;
+        assert_eq!(a.orbit_pivot(), None);
+        pick(&mut a, Entry::RotateViewAround);
+        assert!(a.gum_menu.rotate_view_around);
+        let p = a.orbit_pivot().expect("pivot");
+        assert!(close(p, widget(&a).frame.origin));
+        let k = a.scene.active;
+        let before = snap::project(&a.scene.views[k].camera, p).unwrap();
+        a.scene.views[k].camera.orbit_about(p, 40.0, 15.0);
+        let after = snap::project(&a.scene.views[k].camera, p).unwrap();
+        assert!((before.0 - after.0).abs() < 1e-6 && (before.1 - after.1).abs() < 1e-6);
+        a.scene.selected.clear();
+        a.sync();
+        assert_eq!(a.orbit_pivot(), None, "no visible Gumball, no pivot");
+    }
+
+    /// I-F12: a large selection (1500 curves) dragged by the Gumball's plane handle:
+    /// the widget and the objects move together, release is ONE Undo, and Undo brings
+    /// both back together. Latency is printed (cold = first drag, warm = second), not
+    /// asserted: this is a coherence test, not a performance claim.
+    #[test]
+    fn large_selection_gumball_drag_stays_coherent_with_one_undo() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        let n = 1500;
+        for i in 0..n {
+            let (x, y) = ((i % 50) as f64 * 0.2, (i / 50) as f64 * 0.2);
+            let c = crate::document::NurbsCurve {
+                order: 2,
+                knots: vec![0.0, 1.0],
+                cvs: vec![x, y, 0.0, 1.0, x + 0.1, y, 0.0, 1.0],
+                rational: false,
+            };
+            a.history.add(&mut a.scene.doc, Geometry::Curve(c)).unwrap();
+        }
+        a.scene.rebuild();
+        a.scene.selected = (0..n as u32).collect();
+        a.sync();
+        let start = widget(&a).frame.origin;
+        let first = |a: &App| {
+            let Geometry::Curve(c) = &a.scene.doc.objects[0].geometry else {
+                panic!()
+            };
+            [c.cvs[0], c.cvs[1], c.cvs[2]]
+        };
+        let p0 = first(&a);
+        // The widget sits at the selection's box centre (CPlane = World Top here).
+        let centre = |a: &App| {
+            let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+            for o in &a.scene.doc.objects {
+                let Geometry::Curve(c) = &o.geometry else { continue };
+                for h in c.cvs.chunks_exact(4) {
+                    for k in 0..3 {
+                        lo[k] = lo[k].min(h[k] / h[3]);
+                        hi[k] = hi[k].max(h[k] / h[3]);
+                    }
+                }
+            }
+            [0, 1, 2].map(|k| 0.5 * (lo[k] + hi[k]))
+        };
+        assert!(close(start, centre(&a)), "{start:?} vs {:?}", centre(&a));
+        let upp = crate::gumball::world_per_pixel(&a.scene.views[0].camera, start).unwrap();
+        for round in ["cold", "warm"] {
+            let o = widget(&a).frame.origin;
+            let q = first(&a);
+            let (x, y) = handle(&a, hg::KIND_MOVE, 0);
+            let t = std::time::Instant::now();
+            a.press_with(x, y, false, false);
+            a.cursor(x + 40.0, y);
+            let drag_ms = t.elapsed().as_secs_f64() * 1e3;
+            a.release(x + 40.0, y);
+            let total_ms = t.elapsed().as_secs_f64() * 1e3;
+            eprintln!("I-F12 {round}: {n} curves, drag frame {drag_ms:.1} ms, drag+release {total_ms:.1} ms");
+            let d = 40.0 * upp;
+            let (o2, q2) = (widget(&a).frame.origin, first(&a));
+            assert!((o2[0] - o[0] - d).abs() < 1e-6, "{round}: widget {o:?} -> {o2:?}");
+            assert!((q2[0] - q[0] - d).abs() < 1e-6, "{round}: objects {q:?} -> {q2:?}");
+            assert_eq!(a.scene.selected.len(), n, "{round}: selection kept");
+            let c = centre(&a);
+            assert!((0..3).all(|k| (o2[k] - c[k]).abs() < 1e-6), "{round}: {o2:?} vs {c:?}");
+        }
+        typed(&mut a, "Undo\n");
+        typed(&mut a, "Undo\n");
+        a.scene.selected = (0..n as u32).collect();
+        a.sync();
+        assert!(close(first(&a), p0), "two Undos restore the objects");
+        assert!(close(widget(&a).frame.origin, start), "...and the widget with them");
     }
 }

@@ -117,6 +117,16 @@ impl App {
             || (st.dock_tab == DockTab::Library && st.library.search_focused)
     }
 
+    /// The window rectangle an input method should place its composition and candidate
+    /// window at (I-F10): the command line's caret. `None` while a panel or dialog text
+    /// field owns the keyboard (its caret is not reported yet) or before a frame.
+    pub fn ime_cursor_area(&self) -> Option<[f64; 4]> {
+        if self.text_field_focused() {
+            return None;
+        }
+        self.hud.ime_caret
+    }
+
     /// A right or middle press. The chrome (menus, toolbars, the dock) takes it first;
     /// otherwise the viewport under it becomes active (navigating a viewport activates
     /// it) and the caller starts its drag-or-click tracking. `Some`: the chrome took it.
@@ -165,6 +175,10 @@ impl App {
     /// Text an input method is composing: drawn at the command line's caret until it is
     /// committed or cleared.
     pub fn preedit(&mut self, text: &str) -> Changed {
+        // An open popup owns the keyboard: no composition shows behind it.
+        if self.popup_open() {
+            return Changed::default();
+        }
         self.hud.cmd.set_preedit(text);
         redraw()
     }
@@ -172,6 +186,11 @@ impl App {
     /// Text an input method committed (composed characters): typed into the command line.
     pub fn commit_text(&mut self, text: &str) -> Changed {
         self.hud.cmd.set_preedit("");
+        // An open popup owns the keyboard (popup_keys): committed text, like typed
+        // text, never reaches the command line behind it.
+        if self.popup_open() {
+            return Changed::default();
+        }
         if self.text_field_focused() {
             // The focused field takes the composed characters one by one.
             let mut c = redraw();
@@ -199,7 +218,14 @@ impl App {
         self.hud.sel_rect = None;
         self.gum = None;
         self.gum_alt = None;
+        self.grip_drag = None;
+        if self.gum_follow.is_some() {
+            let _ = self.gumball_follow_cancel();
+        }
         self.close_popups();
+        // The pointer is no longer ours: forget it, or the next sync rebuilds the
+        // command ghost at a stale position (I-F11).
+        self.cursor = None;
         self.scene.set_preview(Default::default());
         self.alt = false;
         self.shift = false;
@@ -550,6 +576,22 @@ mod tests {
         c.press_with(mid.0, mid.1, false, false);
         assert!(c.divider.is_none(), "the panel takes the press");
         c.release(mid.0, mid.1);
+    }
+
+    /// Integration hazard (A IME): committed or composing IME text never reaches the
+    /// command line behind an open popup; after Esc closes it, the next command runs.
+    #[test]
+    fn ime_text_never_passes_an_open_popup() {
+        let mut a = app();
+        typed(&mut a, "Osnap\n");
+        assert!(a.popup_open());
+        a.preedit("にほ");
+        a.commit_text("日本");
+        assert_eq!(a.hud.cmd.text(), "");
+        a.key(Key::Esc, 0, "");
+        assert!(!a.popup_open());
+        typed(&mut a, "Line\n0,0,0\n1,0,0\n");
+        assert_eq!(a.scene.doc.objects.len(), 1, "{}", last(&a));
     }
 
     #[test]

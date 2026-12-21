@@ -39,7 +39,10 @@ mod effects_sweeps;
 mod extract;
 mod file_dialogs;
 mod file_entry;
+mod grips;
+mod gumball_follow;
 mod gumball_menu;
+mod gumball_object_frame;
 mod input;
 pub use input::{DividerDrag, PointerShape, DIVIDER_GRAB_PX, MIN_VIEW_PX};
 mod insert;
@@ -49,6 +52,7 @@ mod measure;
 mod parts;
 mod picture;
 mod popup_keys;
+mod session_prompt;
 mod previews;
 mod print_out;
 mod project;
@@ -188,6 +192,14 @@ pub struct App {
     pub part_kinds: [bool; 3],
     /// Selected control points: object id and control-point index.
     pub sel_points: Vec<([u8; 16], usize)>,
+    /// PointsOff on an automatic-grip selection: (that selection, suppressed ids).
+    auto_points_off: (Vec<u32>, Vec<[u8; 16]>),
+    /// A running direct grip drag (`grips`).
+    grip_drag: Option<grips::GripDrag>,
+    /// A Gumball relocation armed by a double-click (`gumball_follow`).
+    gum_follow: Option<gumball_follow::GumFollow>,
+    /// The last plain click on a Gumball handle (double-click detection).
+    gum_last_click: Option<(std::time::Instant, (u32, i32))>,
     /// A running SelWindow (false) / SelCrossing (true): its first corner once given.
     sel_rect_cmd: Option<(bool, Option<P3>)>,
     /// The objects the last command created (SelLast), by name.
@@ -1006,6 +1018,10 @@ impl App {
             isolated: Vec::new(),
             points_on: Vec::new(),
             sel_points: Vec::new(),
+            auto_points_off: Default::default(),
+            grip_drag: None,
+            gum_follow: None,
+            gum_last_click: None,
             sel_rect_cmd: None,
             sel_parts: Vec::new(),
             part_kinds: [true; 3],
@@ -2123,6 +2139,8 @@ impl App {
 
     pub fn sync(&mut self) {
         self.sync_history_cplanes();
+        self.sync_grips();
+        self.note_object_alignment_fallback();
         if let Some(notice) = self
             .history
             .authority
@@ -2174,7 +2192,11 @@ impl App {
             || self.crv_tool.is_some()
             || self.crv3.is_some()
             || self.cplaning.is_some();
-        self.hud.prompt = self.runner.prompt().map(str::to_string);
+        self.hud.prompt = self
+            .runner
+            .prompt()
+            .map(str::to_string)
+            .or_else(|| self.session_prompt());
         if !active {
             self.lock = None;
         }
@@ -2242,8 +2264,9 @@ impl App {
         }
         // Control points (PointsOn): the control polygon and the points, selected ones
         // in the selection colour.
+        let shown_points = self.shown_points();
         for cam in &cams {
-            for id in &self.points_on {
+            for id in &shown_points {
                 let p = self.control_points(id);
                 // MEASURED ui.py `_polygon_draw_runs` / `_flat_polygon_spans`: the spans
                 // that lie on the curve are not drawn (all of a degree-1 curve's, those
@@ -2355,6 +2378,19 @@ impl App {
                 }
             }
         }
+        // A direct grip drag ghosts the dragged curves, in every view.
+        for line in self.grip_ghost_wires() {
+            for cam in &cams {
+                for w in line.windows(2) {
+                    if let (Some(a), Some(b)) = (snap::project(cam, w[0]), snap::project(cam, w[1]))
+                    {
+                        if let Some(seg) = clip(cam, a, b) {
+                            marks.preview.push(seg);
+                        }
+                    }
+                }
+            }
+        }
         // A running curve tool's display wires (Dir's arrows), in every view.
         for line in self.curve_tool_wires(snapped.map(|s| s.point)) {
             for cam in &cams {
@@ -2401,6 +2437,8 @@ impl App {
         self.part_marks(&mut marks, &cams);
         self.gumball_marks(&mut marks);
         self.hover_marks(&mut marks);
+        // The open property / Osnap / layer popup's keyboard row (drawn highlighted).
+        marks.popup_row = self.popup_key_row();
         self.hud.marks = marks;
         // The shaded ghost (display triangles only; the exact edit happens on the pick).
         if let Some(m) = &ghost {
@@ -3846,7 +3884,9 @@ impl App {
         let name = self.runner.resolve(word)?;
         let command = crate::select::command(&name)?;
         let locked: Vec<[u8; 16]> = self.scene.doc.locked.iter().copied().collect();
-        let facts = crate::select::facts(&self.scene.doc, &locked);
+        let facts = crate::select::facts_with_closed(&self.scene.doc, &locked, &|id| {
+            self.brep_airtight(id)
+        });
         let before = self.selection_names();
         let before_ref: Vec<&str> = before.iter().map(String::as_str).collect();
         let (rows, _) = sel::select(command, &facts, &before_ref)?;
@@ -3862,6 +3902,30 @@ impl App {
         if let Some(m) = sel::report(command, &facts, &before_ref, &rows, &found_ref) {
             self.hud.cmd.message(m);
         }
+        // I-F8: an open/closed filter never silently passes over a brep whose IsSolid
+        // could not be read -- it says how many it could not classify.
+        if matches!(
+            command,
+            sel::SELECT_CLOSED_SURFACES
+                | sel::SELECT_OPEN_SURFACES
+                | sel::SELECT_CLOSED_POLYSURFACES
+                | sel::SELECT_OPEN_POLYSURFACES
+        ) {
+            let unknown = facts
+                .iter()
+                .filter(|f| {
+                    f.kind == sel::OBJECT_BREP
+                        && f.flags & sel::OBJECT_CLOSED_UNKNOWN != 0
+                        && f.flags & sel::OBJECT_LOCKED == 0
+                })
+                .count();
+            if unknown > 0 {
+                self.hud.cmd.message(format!(
+                    "{name}: {unknown} surface object(s) skipped: open/closed could not be \
+                     read (not implemented for imported breps without an exact master yet)"
+                ));
+            }
+        }
         self.hud.cmd.set_last(&name);
         self.sync();
         Some(Changed {
@@ -3871,15 +3935,60 @@ impl App {
         })
     }
 
-    fn undo(&mut self, redo: bool) -> Changed {
-        // The first Undo/Redo cancels a modal command; a second press navigates history.
-        if self.runner.active_name().is_some()
+    /// A brep's IsSolid from its exact master's `airtight` (None: no master).
+    fn brep_airtight(&self, id: &[u8; 16]) -> Option<bool> {
+        let d = &self.history.authority.as_ref()?.doc;
+        d.object(narwhal_host_document::Id(*id))?
+            .master
+            .as_ref()?
+            .summary
+            .get("airtight")?
+            .as_bool()
+    }
+
+    /// The name of whatever owns the command line (a command or one of the host's
+    /// private intakes), `None` when idle. Undo refuses and Esc-with-text cancels it.
+    fn running_label(&self) -> Option<String> {
+        if let Some(name) = self.runner.active_name() {
+            return Some(name.to_string());
+        }
+        if self.gum_typed.is_some() || self.gum_menu.strength_prompt {
+            return Some("Gumball".into());
+        }
+        if let Some((crossing, _)) = self.sel_rect_cmd {
+            return Some(if crossing { "SelCrossing" } else { "SelWindow" }.into());
+        }
+        if let Some(p) = self.prop_prompt {
+            return Some(p.to_string());
+        }
+        let other = self.doc_prompt.is_some()
+            || self.renaming.is_some()
             || self.inserting.is_some()
             || self.picturing.is_some()
             || self.picture_wait
             || self.annotating.is_some()
             || self.tooling.is_some()
-        {
+            || self.crv_tool.is_some()
+            || self.crv3.is_some()
+            || self.cplaning.is_some();
+        other.then(|| "A command".to_string())
+    }
+
+    fn undo(&mut self, redo: bool) -> Changed {
+        // No history step may race a held Gumball or grip drag: the first Undo
+        // abandons it (nothing applied), like Esc.
+        if self.gumball_drag_cancel() || self.grip_cancel() {
+            self.sync();
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
+        }
+        // Issue #1252 contract (deliberately replacing today's app's "is running --
+        // press Esc first" refusal, ui.py UNDO/REDO): the first Undo/Redo cancels
+        // whatever owns the command line -- a command or a private intake -- and a
+        // second press navigates history.
+        if self.running_label().is_some() {
             return self.key(Key::Esc, 0, "");
         }
         let done = if redo {
@@ -3941,6 +4050,15 @@ impl App {
             if let Some(c) = self.chrome_input(ChromeInput::Escape) {
                 return c;
             }
+        }
+        // MEASURED narwhal3d/ui.py ESCAPE -> _escape_command: one Esc cancels a running
+        // command (or intake) even with text typed at its prompt; the text goes too.
+        if key == Key::Esc
+            && self.hud.cmd.preedit().is_empty()
+            && !self.hud.cmd.text().is_empty()
+            && self.running_label().is_some()
+        {
+            self.hud.cmd.clear();
         }
         let action = self.hud.key(key, mods, text);
         let mut changed = match action {
@@ -4141,6 +4259,19 @@ impl App {
                     ..Default::default()
                 }
             }
+            Action::Cancel if self.gumball_follow_cancel() => Changed {
+                redraw: true,
+                ..Default::default()
+            },
+            Action::Cancel if self.gumball_drag_cancel() => Changed {
+                redraw: true,
+                upload: true,
+                ..Default::default()
+            },
+            Action::Cancel if self.grip_cancel() => Changed {
+                redraw: true,
+                ..Default::default()
+            },
             Action::Cancel => {
                 if self.runner.active_name().is_some() {
                     let step = self.runner.feed(Input::Cancel);
@@ -4282,6 +4413,12 @@ impl App {
         }
         if self.gum.is_some() {
             self.gumball_drag(x, y);
+        }
+        if self.grip_drag.is_some() {
+            self.grip_motion(x, y);
+        }
+        if self.gum_follow.is_some() {
+            self.gumball_follow_motion(x, y);
         }
         // A drag from an empty spot (or with Alt) shows the selection rectangle.
         self.hud.sel_rect = self.press.and_then(|(at, m)| {
@@ -4526,10 +4663,13 @@ impl App {
         if self.gum.is_some() {
             return self.gumball_release(x, y);
         }
+        if self.grip_drag.is_some() {
+            return self.grip_release(x, y);
+        }
         let Some((at, mods)) = self.press.take() else {
             return Changed::default();
         };
-        if !self.points_on.is_empty() {
+        if !self.shown_points().is_empty() {
             if let Some(c) = self.release_on_points(at, [x, y], mods) {
                 return c;
             }
@@ -4927,7 +5067,12 @@ impl App {
                     None => Changed::default(),
                 }
             }
+            Click::Viewport if self.gum_follow.is_some() => self.gumball_follow_commit(),
             Click::Viewport if self.gumball_press(x, y, shift, ctrl) => Changed {
+                redraw: true,
+                ..Default::default()
+            },
+            Click::Viewport if self.grip_press(x, y, shift, ctrl) => Changed {
                 redraw: true,
                 ..Default::default()
             },
@@ -4973,7 +5118,11 @@ impl App {
 
     /// Idle prompt text, for tests.
     pub fn prompt(&self) -> String {
-        self.runner.prompt().unwrap_or(PROMPT).to_string()
+        self.runner
+            .prompt()
+            .map(str::to_string)
+            .or_else(|| self.session_prompt())
+            .unwrap_or_else(|| PROMPT.to_string())
     }
 }
 
@@ -5017,6 +5166,18 @@ impl App {
     }
 
     fn control_points(&self, id: &[u8; 16]) -> Vec<P3> {
+        let mut p = self.document_control_points(id);
+        if self.grip_drag.is_some() {
+            for (k, q) in p.iter_mut().enumerate() {
+                if let Some(d) = self.grip_offset(id, k) {
+                    *q = [q[0] + d[0], q[1] + d[1], q[2] + d[2]];
+                }
+            }
+        }
+        p
+    }
+
+    fn document_control_points(&self, id: &[u8; 16]) -> Vec<P3> {
         if let Some((p, _)) = self.trimmed_surface(id) {
             return p;
         }
@@ -5190,9 +5351,22 @@ impl App {
                 }
             }
             self.scene.selected.clear();
+        } else if !self.scene.selected.is_empty() {
+            // MEASURED commands.py PointsOff: a selection limits it to those objects,
+            // and suppresses the one selected object's automatic grips.
+            self.suppress_auto_points();
+            let ids: Vec<[u8; 16]> = self
+                .scene
+                .selected
+                .iter()
+                .filter_map(|&k| self.scene.doc.objects.get(k as usize).map(|o| o.id))
+                .collect();
+            self.points_on.retain(|id| !ids.contains(id));
+            self.sel_points.retain(|(id, _)| !ids.contains(id));
         } else {
             self.points_on.clear();
             self.sel_points.clear();
+            self.auto_points_off = Default::default();
         }
         self.sync();
         Some(Changed {
@@ -5214,14 +5388,16 @@ impl App {
     ) -> Option<Changed> {
         use narwhal_ui_core::selection_gesture as g;
         let cam = self.scene.views[self.scene.view_at(at[0], at[1])?].camera;
-        let click = g::is_click(at[0], at[1], end[0], end[1]);
+        // MEASURED ui.py `_sel_drag_end`: a press on an object is a click however the
+        // hand jitters (unless Alt forces the rectangle).
+        let click = narwhal_host_select::press_is_pick(at, end, self.press_on_object(at), mods.alt);
         let mut hits: Vec<([u8; 16], usize)> = Vec::new();
         let mut best: Option<(f64, ([u8; 16], usize))> = None;
         let (lo, hi) = (
             [at[0].min(end[0]), at[1].min(end[1])],
             [at[0].max(end[0]), at[1].max(end[1])],
         );
-        for id in &self.points_on {
+        for id in &self.shown_points() {
             for (k, p) in self.control_points(id).iter().enumerate() {
                 let Some((sx, sy)) = snap::project(&cam, *p) else {
                     continue;
@@ -5239,7 +5415,9 @@ impl App {
         if let Some((_, p)) = best {
             hits.push(p);
         }
-        if hits.is_empty() {
+        // MEASURED ui_core selection_drag_end: with grips visible a rectangle is
+        // DragControlPoints -- it picks grips only, even when it catches none.
+        if hits.is_empty() && click {
             if !(mods.shift || mods.ctrl) {
                 self.sel_points.clear();
             }
@@ -5247,7 +5425,10 @@ impl App {
         }
         let action = g::modifier_action(mods.shift, mods.ctrl);
         self.sel_points = narwhal_host_select::apply(&self.sel_points, &hits, action);
-        self.scene.selected.clear();
+        // Automatic grips belong to the selection: keep it, or they would vanish.
+        if self.auto_points_id().is_none() {
+            self.scene.selected.clear();
+        }
         self.sync();
         Some(Changed {
             redraw: true,
@@ -5390,7 +5571,13 @@ impl App {
         let o = self.gum_menu.offset;
         let [_, x, y, n] = cam.cplane;
         // The box is taken in the alignment's frame (a turn changes only the axes).
-        let aligned = gumball_menu::align_axes(self.gum_menu.align, [x, y, n], cam.rotation);
+        let mut aligned =
+            gumball_menu::align_axes(self.gum_menu.align, [x, y, n], cam.rotation);
+        if self.gum_menu.align == gumball_menu::Align::Object {
+            if let Ok(Some((_, axes))) = self.object_alignment_frame() {
+                aligned = axes;
+            }
+        }
         let c = self.selection_centre_in(Some(aligned))?;
         let axes = self.gum_menu.turn.unwrap_or(aligned);
         crate::gumball::widget_with(cam, [c[0] + o[0], c[1] + o[1], c[2] + o[2]], axes)
@@ -5505,6 +5692,19 @@ impl App {
         self.scene.set_preview(preview);
     }
 
+    /// Esc / Undo while a Gumball drag holds the pointer: the drag is abandoned with
+    /// nothing applied, its ghost cleared, and the later release does nothing (MEASURED
+    /// today's app: a held whole-object Esc-release did not commit the move).
+    fn gumball_drag_cancel(&mut self) -> bool {
+        if self.gum.take().is_none() {
+            return false;
+        }
+        self.gum_alt = None;
+        self.scene.set_preview(Default::default());
+        self.hud.cmd.message("Gumball drag cancelled");
+        true
+    }
+
     fn gumball_release(&mut self, x: f64, y: f64) -> Changed {
         self.gumball_drag(x, y);
         let g = self.gum.take().expect("checked");
@@ -5514,6 +5714,13 @@ impl App {
             redraw: true,
             ..Default::default()
         };
+        if !g.moved
+            && !self.gum_menu.relocating
+            && self.gumball_follow_click(g.view, g.kind, g.handle_axis, g.axis, &g.widget)
+        {
+            self.sync();
+            return redraw;
+        }
         if !g.moved {
             // A click on a handle: its typed value (gumball.numeric_kind).
             use narwhal_host_gumball::Numeric;
@@ -5887,10 +6094,9 @@ impl App {
                         }
                     }
                 }
-                for q in solids {
+                for (q, shaded) in solids {
                     let t = |a: [f64; 2]| (a[0], a[1]);
-                    marks.gumball_tris.push((c, [t(q[0]), t(q[1]), t(q[2])]));
-                    marks.gumball_tris.push((c, [t(q[0]), t(q[2]), t(q[3])]));
+                    marks.gumball_tris.push((shaded, [t(q[0]), t(q[1]), t(q[2])]));
                 }
             }
             // The preview: the selection's display wires under the running matrix.
@@ -8347,11 +8553,22 @@ mod mouse_selection {
         a.release(q.0, q.1);
         assert_eq!(a.hud.sel_rect, None);
         assert_eq!(a.scene.selected, vec![0]);
-        // The same rectangle dragged right to left is a Crossing: both.
+        // With line 0 selected its automatic grips are visible, and a rectangle then
+        // picks grips only (MEASURED ui_core selection_drag_end DragControlPoints):
+        // both of line 0's grips, the object selection kept.
+        drag(&mut a, q, p, false);
+        assert_eq!(a.scene.selected, vec![0]);
+        assert_eq!(a.sel_points.len(), 2);
+        // The same rectangle dragged right to left from nothing selected is a
+        // Crossing: both.
+        a.scene.selected.clear();
+        a.sync();
         drag(&mut a, q, p, false);
         assert_eq!(a.scene.selected, vec![0, 1]);
-        // A window around line 1 only, with Shift, adds to an empty-then-0 selection.
+        // A window around line 1 only, with Shift, adds to an empty-then-0 selection
+        // (line 0's automatic grips suppressed by PointsOff, so rectangles pick objects).
         a.scene.selected = vec![0];
+        typed(&mut a, "PointsOff\n");
         let (r, s) = (at(&a, [1.0, 1.5, 0.0]), at(&a, [8.0, 5.0, 0.0]));
         drag(&mut a, r, s, true);
         assert_eq!(a.scene.selected, vec![0, 1]);
@@ -8389,8 +8606,15 @@ mod mouse_selection {
         a.alt = false;
         let (u, v) = at(&a, [2.0, 1.5, 0.0]);
         a.scene.selected = vec![1];
+        typed(&mut a, "PointsOff\n");
         drag(&mut a, (u, v), (u + 5.0, v + 5.0), false);
         assert!(a.scene.selected.is_empty());
+        // With line 1's automatic grips visible the same tiny rectangle picks grips
+        // only (none here) and keeps the object selection (ui_core DragControlPoints).
+        a.scene.selected = vec![1];
+        a.sync();
+        drag(&mut a, (u, v), (u + 5.0, v + 5.0), false);
+        assert_eq!(a.scene.selected, vec![1]);
     }
 }
 
@@ -8436,6 +8660,63 @@ mod gumball_wiring {
 
     fn close(p: P3, q: P3) -> bool {
         (0..3).all(|i| (p[i] - q[i]).abs() < 1e-9)
+    }
+
+    /// I-F5: Esc or Undo during a held arrow drag abandons it: the release applies
+    /// nothing, no ghost is left, no Undo record is made, the selection stays and the
+    /// next command runs.
+    #[test]
+    fn esc_or_undo_during_a_gumball_drag_applies_nothing() {
+        for undo in [false, true] {
+            let mut a = selected_line();
+            let (x, y) = handle(&a, hg::KIND_MOVE, 0);
+            a.press_with(x, y, false, false);
+            a.cursor(x + 40.0, y);
+            if undo {
+                a.key(narwhal_ui_core::routing::Key::Z, crate::camera::MOD_CTRL, "z");
+            } else {
+                a.key(narwhal_ui_core::routing::Key::Esc, 0, "");
+            }
+            a.release(x + 40.0, y);
+            assert!(close(cvs(&a, 0)[0], [0.0; 3]), "undo={undo}: nothing moved");
+            assert!(a.gum.is_none());
+            assert_eq!(a.scene.selected, vec![0], "undo={undo}");
+            assert!(a.hud.cmd.transcript().iter().any(|l| l == "Gumball drag cancelled"));
+            typed(&mut a, "Undo\n");
+            assert_eq!(a.scene.doc.objects.len(), 0, "undo={undo}: only the Line to undo");
+        }
+    }
+
+    /// I-F3: a double-click on the X arrow arms a relocation; the widget follows the
+    /// cursor along X with no button held, the next click commits it (no object moves,
+    /// no Undo record); Esc instead puts it back. The next command runs.
+    #[test]
+    fn double_click_an_arrow_relocates_the_gumball_by_following() {
+        for esc in [false, true] {
+            let mut a = selected_line();
+            let (x, y) = handle(&a, hg::KIND_MOVE, 0);
+            a.cursor(x, y);
+            a.click(x, y);
+            a.click(x, y);
+            assert!(a.gum_follow.is_some(), "esc={esc}: armed");
+            assert!(a.gum_typed.is_none(), "no numeric prompt left behind");
+            a.cursor(x + 40.0, y + 25.0);
+            let off = a.gum_menu.offset;
+            assert!(off[0] > 0.1 && off[1].abs() < 1e-9 && off[2].abs() < 1e-9, "{off:?}");
+            if esc {
+                a.key(narwhal_ui_core::routing::Key::Esc, 0, "");
+                assert_eq!(a.gum_menu.offset, [0.0; 3]);
+                assert_eq!(a.scene.selected, vec![0], "Esc only cancels the relocation");
+            } else {
+                a.click(x + 40.0, y + 25.0);
+                assert_eq!(a.gum_menu.offset, off, "committed");
+                assert_eq!(a.scene.selected, vec![0], "the commit click picks nothing");
+            }
+            assert!(a.gum_follow.is_none());
+            assert!(close(cvs(&a, 0)[0], [0.0; 3]) && close(cvs(&a, 0)[1], [4.0, 0.0, 0.0]));
+            typed(&mut a, "Undo\n");
+            assert_eq!(a.scene.doc.objects.len(), 0, "esc={esc}: only the Line was recorded");
+        }
     }
 
     /// MEASURED narwhal3d/ui.py gumball draw: the handle under the cursor (and the one
@@ -12258,6 +12539,27 @@ mod control_points {
 mod typed_selection {
     use super::tests::{four_views, typed};
     use super::*;
+
+    /// I-F8: the open/closed surface filters classify breps the host made without an
+    /// exact master (here: Plane, Box) from their trim-loop topology, instead of
+    /// silently skipping them as "closedness unknown".
+    #[test]
+    fn open_and_closed_filters_classify_master_less_breps() {
+        let mut a = four_views();
+        typed(&mut a, "Plane\n0,0,0\n2,2,0\n");
+        typed(&mut a, "Box\n20,0,0\n22,2,0\n2\n");
+        assert!(matches!(&a.scene.doc.objects[1].geometry, Geometry::Brep { faces, .. } if faces.len() == 6));
+        let sel = |a: &mut App, c: &str| {
+            a.scene.selected.clear();
+            typed(a, &format!("{c}\n"));
+            a.scene.selected.clone()
+        };
+        assert_eq!(sel(&mut a, "SelOpenSrf"), vec![0]);
+        assert_eq!(sel(&mut a, "SelClosedSrf"), Vec::<u32>::new());
+        assert_eq!(sel(&mut a, "SelClosedPolysrf"), vec![1]);
+        assert_eq!(sel(&mut a, "SelOpenPolysrf"), Vec::<u32>::new());
+        assert!(!a.hud.cmd.transcript().iter().any(|l| l.contains("could not be read")));
+    }
 
     /// Lines 0 (0,0)-(4,0) and 1 (2,3)-(6,3) in the Top view.
     fn two_lines() -> App {

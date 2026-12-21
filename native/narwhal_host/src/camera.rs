@@ -406,6 +406,22 @@ impl Camera {
         }
     }
 
+    /// Orbits about `pivot` (Rotate View Around Gumball): the pivot keeps its screen
+    /// position, the distance is unchanged (`ui_core::orbit_pivot`).
+    pub fn orbit_about(&mut self, pivot: P3, dx: f64, dy: f64) {
+        if let Some(step) = orbit_around_pivot(
+            self.target,
+            self.rotation,
+            pivot,
+            -dx,
+            -dy,
+            DEFAULT_ORBIT_SENSITIVITY_RAD_PER_PX,
+        ) {
+            self.target = step.view_location;
+            self.rotation = step.view_rotation_wxyz;
+        }
+    }
+
     /// Pans so the scene follows the pointer (pixels, y down).
     pub fn pan(&mut self, dx: f64, dy: f64) {
         let s = 1.0 / self.pixels_per_unit();
