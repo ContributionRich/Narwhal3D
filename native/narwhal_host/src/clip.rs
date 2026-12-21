@@ -185,15 +185,19 @@ fn paste_file(doc: &mut hd::Document, file: &Path) -> Result<Vec<hd::Id>, String
             groups.push(*g);
         }
     }
-    let mut taken: Vec<String> = doc.groups().iter().map(|g| g.name.to_lowercase()).collect();
+    // The fragment's group names, kept; a name this document already has takes today's
+    // "<name> Copy", "<name> Copy 2", ... (commands._unique_clipboard_name).
+    let mut taken: std::collections::HashSet<String> =
+        doc.groups().iter().map(|g| g.name.to_lowercase()).collect();
     let mut names = Vec::new();
-    for _ in &groups {
-        let name = (1..)
-            .map(|n| format!("Group{n:02}"))
-            .find(|n| !taken.contains(&n.to_lowercase()))
-            .expect("unbounded");
-        taken.push(name.to_lowercase());
-        names.push(name);
+    for g in &groups {
+        let own = clip
+            .groups()
+            .iter()
+            .find(|x| x.id == *g)
+            .map(|x| x.name.as_str())
+            .unwrap_or_default();
+        names.push(unique_name(own, &mut taken, "Group"));
     }
     // The copied objects' own render materials (insert_file keeps only materials this
     // document has): pasted as NEW materials, as today's app's Paste adds them
@@ -273,6 +277,31 @@ fn paste_file(doc: &mut hd::Document, file: &Path) -> Result<Vec<hd::Id>, String
             Err(e)
         }
     }
+}
+
+/// Today's commands._unique_clipboard_name: `preferred` (or `fallback`) when free, else
+/// "<it> Copy", "<it> Copy 2", ...; compared ignoring case; the result is then taken.
+fn unique_name(
+    preferred: &str,
+    taken: &mut std::collections::HashSet<String>,
+    fallback: &str,
+) -> String {
+    let base = if preferred.is_empty() {
+        fallback
+    } else {
+        preferred
+    };
+    let mut name = base.to_string();
+    let mut n = 2;
+    if taken.contains(&name.to_lowercase()) {
+        name = format!("{base} Copy");
+        while taken.contains(&name.to_lowercase()) {
+            name = format!("{base} Copy {n}");
+            n += 1;
+        }
+    }
+    taken.insert(name.to_lowercase());
+    name
 }
 
 /// Cut's removal: objects `ids` deleted as ONE Undo step ("Cut").

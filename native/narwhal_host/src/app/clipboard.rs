@@ -194,10 +194,11 @@ mod tests {
         );
         let names: Vec<String> = doc(&b).groups().iter().map(|g| g.name.clone()).collect();
         assert_eq!(names.len(), grouped, "{names:?}");
-        assert!(
-            names.iter().all(|n| n.starts_with("Group")),
-            "new groups: {names:?}"
-        );
+        let mut source: Vec<String> = doc(&a).groups().iter().map(|g| g.name.clone()).collect();
+        let (mut got, want) = (names.clone(), &mut source);
+        got.sort();
+        want.sort();
+        assert_eq!(&got, want, "the fragment's group names are kept");
         for g in doc(&b).groups() {
             assert!(
                 !doc(&b).group_members(g.id).is_empty(),
