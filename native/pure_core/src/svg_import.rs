@@ -960,7 +960,10 @@ pub enum BaseNameId {
 pub enum PlanGeometry {
     Line([f64; 4]),
     Polyline(Vec<(f64, f64)>),
-    CubicBezier { closed: bool, ctrl: Vec<(f64, f64)> },
+    CubicBezier {
+        closed: bool,
+        ctrl: Vec<(f64, f64)>,
+    },
     Conic([(f64, f64, f64); 9]),
     /// [`plan_svg_exact`] only: a path with elliptical arcs as ONE exact
     /// piecewise rational cubic (euclidean poles, one weight per pole; spans
@@ -2306,11 +2309,21 @@ mod tests {
         let phi = (30.0f64).to_radians();
         let (x1, y1, x2, y2) = (70.0, 20.0, 55.0, 30.0);
         let (dx, dy) = ((x1 - x2) / 2.0, (y1 - y2) / 2.0);
-        let (x1p, y1p) = (phi.cos() * dx + phi.sin() * dy, -phi.sin() * dx + phi.cos() * dy);
+        let (x1p, y1p) = (
+            phi.cos() * dx + phi.sin() * dy,
+            -phi.sin() * dx + phi.cos() * dy,
+        );
         let (rx, ry) = (20.0f64, 12.0f64);
-        assert!(x1p * x1p / (rx * rx) + y1p * y1p / (ry * ry) < 0.9, "radii not rescaled");
+        assert!(
+            x1p * x1p / (rx * rx) + y1p * y1p / (ry * ry) < 0.9,
+            "radii not rescaled"
+        );
         let lam = x1p * x1p / (rx * rx) + y1p * y1p / (ry * ry);
-        let (rx, ry) = if lam > 1.0 { (rx * lam.sqrt(), ry * lam.sqrt()) } else { (rx, ry) };
+        let (rx, ry) = if lam > 1.0 {
+            (rx * lam.sqrt(), ry * lam.sqrt())
+        } else {
+            (rx, ry)
+        };
         let num = rx * rx * ry * ry - rx * rx * y1p * y1p - ry * ry * x1p * x1p;
         let den = rx * rx * y1p * y1p + ry * ry * x1p * x1p;
         // large=1, sweep=0: the sign is +.
@@ -2327,7 +2340,12 @@ mod tests {
         assert!(e < 1e-12, "ellipse error {e}");
         // Rounded rect: corner (9, 9) in SVG => model (9, 91), radius 4; the
         // first corner span after "H" is an arc.
-        let PlanGeometry::RationalCubic { ctrl, weights, closed } = &plan.items[2].geom else {
+        let PlanGeometry::RationalCubic {
+            ctrl,
+            weights,
+            closed,
+        } = &plan.items[2].geom
+        else {
             panic!()
         };
         assert!(*closed);

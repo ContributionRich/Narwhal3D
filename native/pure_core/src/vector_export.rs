@@ -255,6 +255,7 @@ fn rgb_255(c: f64) -> u32 {
 /// `seg_base` is the per-stroke offset into the flat `beziers` array (each
 /// stroke occupies `seg_count * 8` floats, in the same layout the PDF
 /// serializer uses: p0, p1, p2, p3 per segment).
+#[allow(clippy::too_many_arguments)]
 fn svg_path_into(
     out: &mut String,
     beziers: &[f64],
@@ -263,8 +264,13 @@ fn svg_path_into(
     closed: bool,
     page_h_mm: f64,
     unit: &SvgUnit,
+    exact: Option<&[PageSegment]>,
 ) {
     use std::fmt::Write;
+    if let Some(segments) = exact {
+        svg_exact_path_into(out, segments, closed, page_h_mm, unit);
+        return;
+    }
     if seg_count == 0 {
         return;
     }
@@ -300,6 +306,149 @@ fn svg_path_into(
     }
 }
 
+/// One exact piece of a page path (page millimetres, origin bottom-left, y up),
+/// for [`encode_svg_page_exact`]. Every piece starts where the previous one ended;
+/// a path's first piece supplies its start point.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PageSegment {
+    /// A polynomial cubic Bezier `p0 p1 p2 p3`.
+    Cubic([[f64; 2]; 4]),
+    /// An elliptical arc from `start` to `end` in SVG endpoint form (SVG 1.1
+    /// F.6.2): radii, x-axis rotation in degrees counter-clockwise (page y up),
+    /// the large-arc flag, and `ccw` true when the arc runs counter-clockwise on
+    /// the page. EXACT: SVG draws the true ellipse.
+    Arc {
+        start: [f64; 2],
+        end: [f64; 2],
+        rx: f64,
+        ry: f64,
+        rotation_deg: f64,
+        large: bool,
+        ccw: bool,
+    },
+}
+
+/// A rational quadratic Bezier `p` (page coordinates) with positive weights `w` as
+/// the EXACT elliptical arc it is, or None when it is not part of an ellipse
+/// (a parabola or hyperbola, w >= 1 in standard form, or degenerate).
+///
+/// In standard form (end weights 1, middle `k = w1 / sqrt(w0 w2)` < 1) the span is
+/// the image of the unit-circle arc from -t to t, cos t = k, under an affine map
+/// `C + U cos s + V sin s`: centre `C = (M - k^2 p1) / (1 - k^2)` with `M` the
+/// chord midpoint, `U = (M - C) / k`, `V = (p2 - p0) / (2 sin t)`. The radii and
+/// rotation are the singular values / axis of `[U V]`; `det [U V] > 0` runs
+/// counter-clockwise. The arc spans 2t < 180 degrees, so `large` is false.
+pub fn rational_quadratic_arc(p: [[f64; 2]; 3], w: [f64; 3]) -> Option<PageSegment> {
+    if w.iter().any(|v| !v.is_finite() || *v <= 0.0) || p.iter().flatten().any(|v| !v.is_finite()) {
+        return None;
+    }
+    let k = w[1] / (w[0] * w[2]).sqrt();
+    if !(1e-9..1.0 - 1e-12).contains(&k) {
+        return None;
+    }
+    let k2 = k * k;
+    let m = [(p[0][0] + p[2][0]) / 2.0, (p[0][1] + p[2][1]) / 2.0];
+    let c = [
+        (m[0] - k2 * p[1][0]) / (1.0 - k2),
+        (m[1] - k2 * p[1][1]) / (1.0 - k2),
+    ];
+    let sin_t = (1.0 - k2).sqrt();
+    let u = [(m[0] - c[0]) / k, (m[1] - c[1]) / k];
+    let v = [
+        (p[2][0] - p[0][0]) / (2.0 * sin_t),
+        (p[2][1] - p[0][1]) / (2.0 * sin_t),
+    ];
+    let det = u[0] * v[1] - u[1] * v[0];
+    let size = u.iter().chain(&v).fold(0.0f64, |a, b| a.max(b.abs()));
+    // NaN also fails: a degenerate (or nonfinite) map is no ellipse.
+    if det.abs().partial_cmp(&(1e-12 * size * size)) != Some(std::cmp::Ordering::Greater) {
+        return None;
+    }
+    // A = [U V][U V]^T, symmetric: its eigenvalues are the squared radii.
+    let a = u[0] * u[0] + v[0] * v[0];
+    let b = u[0] * u[1] + v[0] * v[1];
+    let d = u[1] * u[1] + v[1] * v[1];
+    let mean = (a + d) / 2.0;
+    let r = (((a - d) / 2.0).powi(2) + b * b).sqrt();
+    let (l1, l2) = (mean + r, (mean - r).max(0.0));
+    let rotation = 0.5 * (2.0 * b).atan2(a - d);
+    let (rx, ry) = (l1.sqrt(), l2.sqrt());
+    if !(rx > 0.0 && ry > 0.0 && rx.is_finite()) {
+        return None;
+    }
+    Some(PageSegment::Arc {
+        start: p[0],
+        end: p[2],
+        rx,
+        ry,
+        rotation_deg: rotation.to_degrees(),
+        large: false,
+        ccw: det > 0.0,
+    })
+}
+
+/// An exact SVG path `d`: `M`, then `C` per cubic and `A` per arc, every number
+/// at round-trip precision (OURS: fixed decimals would round an exact radius).
+fn svg_exact_path_into(
+    out: &mut String,
+    segments: &[PageSegment],
+    closed: bool,
+    page_h_mm: f64,
+    unit: &SvgUnit,
+) {
+    let n = |out: &mut String, v: f64| out.push_str(&(v / unit.mm_per_unit).to_string());
+    let xy = |out: &mut String, p: [f64; 2]| {
+        n(out, p[0]);
+        out.push(' ');
+        n(out, page_h_mm - p[1]);
+    };
+    let Some(first) = segments.first() else {
+        return;
+    };
+    out.push_str("M ");
+    match first {
+        PageSegment::Cubic(c) => xy(out, c[0]),
+        PageSegment::Arc { start, .. } => xy(out, *start),
+    }
+    for seg in segments {
+        match seg {
+            PageSegment::Cubic(c) => {
+                out.push_str(" C ");
+                xy(out, c[1]);
+                out.push(' ');
+                xy(out, c[2]);
+                out.push(' ');
+                xy(out, c[3]);
+            }
+            PageSegment::Arc {
+                end,
+                rx,
+                ry,
+                rotation_deg,
+                large,
+                ccw,
+                ..
+            } => {
+                out.push_str(" A ");
+                n(out, *rx);
+                out.push(' ');
+                n(out, *ry);
+                // SVG's y points down, so its positive angles turn clockwise as
+                // drawn: the page's counter-clockwise rotation is negative there
+                // and a counter-clockwise arc is sweep-flag 0.
+                out.push(' ');
+                out.push_str(&(-rotation_deg + 0.0).to_string());
+                out.push_str(if *large { " 1" } else { " 0" });
+                out.push_str(if *ccw { " 0 " } else { " 1 " });
+                xy(out, *end);
+            }
+        }
+    }
+    if closed {
+        out.push_str(" Z");
+    }
+}
+
 // New ownership ABI preserves Python int(round(c*255)) even outside [0,1].
 // Keep old ABI clamping semantics isolated behind SvgUnit's compatibility flag.
 fn rgb_exact(c: f64) -> String {
@@ -322,10 +471,13 @@ fn svg_path_element_into(
     width_mm: f64,
     page_h_mm: f64,
     unit: &SvgUnit,
+    exact: Option<&[PageSegment]>,
 ) {
     use std::fmt::Write;
     out.push_str("  <path d=\"");
-    svg_path_into(out, beziers, seg_base, seg_count, closed, page_h_mm, unit);
+    svg_path_into(
+        out, beziers, seg_base, seg_count, closed, page_h_mm, unit, exact,
+    );
     let color = |v| {
         if unit.unclamped_rgb {
             rgb_exact(v)
@@ -357,6 +509,18 @@ fn build_svg(input: &PdfInput) -> Vec<u8> {
 
 /// `build_svg` with every length in `unit` (Python `write_svg(unit=...)`).
 fn build_svg_in(input: &PdfInput, unit: &SvgUnit) -> Vec<u8> {
+    build_svg_exact(input, unit, &[])
+}
+
+/// [`build_svg_in`] where stroke `s` with `exact[s]` Some is written from those
+/// exact segments (elliptical arcs as SVG `A`) instead of its cubics. An empty
+/// `exact` is byte-identical to [`build_svg_in`].
+fn build_svg_exact(
+    input: &PdfInput,
+    unit: &SvgUnit,
+    exact: &[Option<Vec<PageSegment>>],
+) -> Vec<u8> {
+    let exact_of = |s: usize| exact.get(s).and_then(|e| e.as_deref());
     let page_h_mm = input.page_h_mm;
     let page_w_mm = input.page_w_mm;
     let stroke_count = input.stroke_count;
@@ -405,6 +569,7 @@ fn build_svg_in(input: &PdfInput, unit: &SvgUnit) -> Vec<u8> {
                         input.widths[s],
                         page_h_mm,
                         unit,
+                        exact_of(s),
                     );
                 }
             }
@@ -424,6 +589,7 @@ fn build_svg_in(input: &PdfInput, unit: &SvgUnit) -> Vec<u8> {
                     input.widths[s],
                     page_h_mm,
                     unit,
+                    exact_of(s),
                 );
             }
         }
@@ -445,6 +611,7 @@ fn build_svg_in(input: &PdfInput, unit: &SvgUnit) -> Vec<u8> {
                 input.widths[s],
                 page_h_mm,
                 unit,
+                exact_of(s),
             );
         }
     }
@@ -1921,6 +2088,113 @@ pub fn encode_page(
     Ok(unsafe { Box::from_raw(out) }.bytes)
 }
 
+/// [`encode_page`] for SVG, except that a stroke with `exact[i]` Some is written from
+/// those segments -- circles, arcs and ellipses as EXACT SVG `A` arcs -- instead of
+/// its cubic Beziers (which still decide nothing but validation). Strokes with
+/// None, and a document with no exact stroke, are byte-identical to
+/// [`encode_page`].
+pub fn encode_svg_page_exact(
+    strokes: &[PageStroke],
+    exact: &[Option<Vec<PageSegment>>],
+    page_w_mm: f64,
+    page_h_mm: f64,
+    svg_unit: (&str, f64, i32),
+) -> Result<Vec<u8>, i32> {
+    if exact.iter().all(Option::is_none) {
+        return encode_page(strokes, page_w_mm, page_h_mm, "", Some(svg_unit));
+    }
+    if exact.len() != strokes.len() {
+        return Err(ERR_INPUT);
+    }
+    for seg in exact.iter().flatten().flatten() {
+        let finite = match seg {
+            PageSegment::Cubic(c) => c.iter().flatten().all(|v| v.is_finite()),
+            PageSegment::Arc {
+                start,
+                end,
+                rx,
+                ry,
+                rotation_deg,
+                ..
+            } => {
+                start.iter().chain(end).all(|v| v.is_finite())
+                    && rx.is_finite()
+                    && ry.is_finite()
+                    && rotation_deg.is_finite()
+                    && *rx > 0.0
+                    && *ry > 0.0
+            }
+        };
+        if !finite {
+            return Err(ERR_INPUT);
+        }
+    }
+    let (suffix, unit_mm, digits) = svg_unit;
+    let mut bz = Vec::new();
+    let (mut counts, mut flags, mut rgb, mut widths) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut layers, mut lens) = (Vec::new(), Vec::new());
+    for s in strokes {
+        counts.push(s.beziers.len() as i64);
+        bz.extend(s.beziers.iter().flatten().flatten().copied());
+        rgb.extend(s.rgb);
+        widths.push(s.width_mm);
+        flags.push(i32::from(s.closed));
+        lens.push(s.layer.len() as i64);
+        layers.extend(s.layer.as_bytes());
+    }
+    let d = |v: &[f64]| VectorDoublesV1 {
+        data: v.as_ptr(),
+        len: v.len(),
+    };
+    let b = |v: &[u8]| VectorBytesV1 {
+        data: v.as_ptr(),
+        len: v.len(),
+    };
+    let i = |v: &[i64]| VectorIntsV1 {
+        data: v.as_ptr(),
+        len: v.len(),
+    };
+    let request = VectorRequestV1 {
+        size: std::mem::size_of::<VectorRequestV1>(),
+        format: 1,
+        digits,
+        page_w_mm,
+        page_h_mm,
+        unit_mm,
+        segments: bz.len() / 8,
+        beziers: d(&bz),
+        counts: i(&counts),
+        closed: VectorFlagsV1 {
+            data: flags.as_ptr(),
+            len: flags.len(),
+        },
+        rgb: d(&rgb),
+        widths: d(&widths),
+        layers: b(&layers),
+        layer_lengths: i(&lens),
+        title: b(&[]),
+        unit: b(suffix.as_bytes()),
+        title_parts: i(&[]),
+    };
+    let input = vector_prepare(&request)?;
+    let bytes = build_svg_exact(
+        &input,
+        &SvgUnit {
+            suffix,
+            mm_per_unit: unit_mm,
+            digits: usize::try_from(digits).map_err(|_| ERR_INPUT)?,
+            unclamped_rgb: true,
+            full_precision: false,
+        },
+        exact,
+    );
+    if bytes.len() > VECTOR_MAX_BYTES || !vector_valid_document(1, &bytes) {
+        return Err(ERR_SIZE);
+    }
+    Ok(bytes)
+}
+
 /// # Safety
 /// Handle is live and was returned by vector_encode_v1; null has length zero.
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -2193,6 +2467,199 @@ mod encode_page_tests {
         assert_eq!(
             encode_page(&[s], 297.0, 210.0, "\u{4e00}", None),
             Err(ERR_INPUT)
+        );
+    }
+
+    /// Independent SVG 1.1 F.6.5 endpoint-to-centre conversion of one `A` command
+    /// (SVG coordinates): the point at fraction `f` of the drawn arc.
+    #[allow(clippy::too_many_arguments)]
+    fn svg_arc_point(
+        p1: [f64; 2],
+        p2: [f64; 2],
+        rx: f64,
+        ry: f64,
+        phi_deg: f64,
+        fa: bool,
+        fs: bool,
+        f: f64,
+    ) -> [f64; 2] {
+        let (c, s) = (phi_deg.to_radians().cos(), phi_deg.to_radians().sin());
+        let (dx, dy) = ((p1[0] - p2[0]) / 2.0, (p1[1] - p2[1]) / 2.0);
+        let (x1, y1) = (c * dx + s * dy, -s * dx + c * dy);
+        let num = (rx * rx * ry * ry - rx * rx * y1 * y1 - ry * ry * x1 * x1).max(0.0);
+        let mut co = (num / (rx * rx * y1 * y1 + ry * ry * x1 * x1)).sqrt();
+        if fa == fs {
+            co = -co;
+        }
+        let (cxp, cyp) = (co * rx * y1 / ry, -co * ry * x1 / rx);
+        let cx = c * cxp - s * cyp + (p1[0] + p2[0]) / 2.0;
+        let cy = s * cxp + c * cyp + (p1[1] + p2[1]) / 2.0;
+        let ang = |ux: f64, uy: f64| uy.atan2(ux);
+        let t1 = ang((x1 - cxp) / rx, (y1 - cyp) / ry);
+        let mut dt = ang((-x1 - cxp) / rx, (-y1 - cyp) / ry) - t1;
+        if !fs && dt > 0.0 {
+            dt -= std::f64::consts::TAU;
+        } else if fs && dt < 0.0 {
+            dt += std::f64::consts::TAU;
+        }
+        let t = t1 + f * dt;
+        let (ex, ey) = (rx * t.cos(), ry * t.sin());
+        [c * ex - s * ey + cx, s * ex + c * ey + cy]
+    }
+
+    fn rq_at(p: &[[f64; 2]; 3], w: &[f64; 3], t: f64) -> [f64; 2] {
+        let u = 1.0 - t;
+        let b = [u * u * w[0], 2.0 * u * t * w[1], t * t * w[2]];
+        let d = b[0] + b[1] + b[2];
+        [
+            (b[0] * p[0][0] + b[1] * p[1][0] + b[2] * p[2][0]) / d,
+            (b[0] * p[0][1] + b[1] * p[1][1] + b[2] * p[2][1]) / d,
+        ]
+    }
+
+    /// Circles, arcs and rotated ellipses export to SVG as EXACT `A` arcs: each
+    /// written arc, re-read and drawn by the SVG spec's own construction, passes
+    /// through the rational span's points at 9 fractions to 1e-9 mm (the cubic
+    /// approximation is ~1e-4 mm off, the wrong sweep flag ~radius off). A stroke
+    /// without exact segments stays byte-identical to `encode_page`.
+    #[test]
+    fn rational_conics_export_to_svg_as_exact_arcs() {
+        let h = 100.0;
+        let r = std::f64::consts::FRAC_1_SQRT_2;
+        // A circle centre (40, 50) radius 10 (four quarter spans, both turning
+        // senses), and a rotated, sheared ellipse span with unequal end weights.
+        let quarter = |a: f64, ccw: bool| {
+            let sg = if ccw { 1.0 } else { -1.0 };
+            let (c0, s0) = (a.cos(), a.sin());
+            let a1 = a + sg * std::f64::consts::FRAC_PI_2;
+            let (c1, s1) = (a1.cos(), a1.sin());
+            let am = a + sg * std::f64::consts::FRAC_PI_4;
+            (
+                [
+                    [40.0 + 10.0 * c0, 50.0 + 10.0 * s0],
+                    [40.0 + 10.0 * am.cos() / r, 50.0 + 10.0 * am.sin() / r],
+                    [40.0 + 10.0 * c1, 50.0 + 10.0 * s1],
+                ],
+                [1.0, r, 1.0],
+            )
+        };
+        let mut spans = vec![
+            quarter(0.0, true),
+            quarter(std::f64::consts::FRAC_PI_2, true),
+            quarter(0.3, false),
+        ];
+        spans.push(([[70.0, 20.0], [95.0, 31.0], [80.0, 45.0]], [2.0, 0.9, 0.5]));
+        for (p, w) in &spans {
+            let Some(arc) = rational_quadratic_arc(*p, *w) else {
+                panic!("not an arc: {p:?} {w:?}");
+            };
+            let stroke = PageStroke {
+                beziers: vec![[p[0], p[1], p[1], p[2]]],
+                closed: false,
+                rgb: [0.0, 0.0, 0.0],
+                width_mm: 0.25,
+                layer: String::new(),
+            };
+            let svg = encode_svg_page_exact(
+                std::slice::from_ref(&stroke),
+                &[Some(vec![arc])],
+                150.0,
+                h,
+                ("mm", 1.0, 4),
+            )
+            .unwrap();
+            let text = String::from_utf8(svg).unwrap();
+            let d = text
+                .split("d=\"")
+                .nth(1)
+                .unwrap()
+                .split('"')
+                .next()
+                .unwrap();
+            let t: Vec<&str> = d.split_whitespace().collect();
+            assert_eq!((t[0], t[3]), ("M", "A"), "{d}");
+            let v: Vec<f64> = [1, 2, 4, 5, 6, 9, 10]
+                .iter()
+                .map(|&i| t[i].parse().unwrap())
+                .collect();
+            let (fa, fs) = (t[7] == "1", t[8] == "1");
+            for k in 0..=8 {
+                let f = f64::from(k) / 8.0;
+                let q = svg_arc_point([v[0], v[1]], [v[5], v[6]], v[2], v[3], v[4], fa, fs, f);
+                // The rational span's nearest sample (dense) to the SVG point.
+                let best = (0..=4000)
+                    .map(|j| {
+                        let e = rq_at(p, w, f64::from(j) / 4000.0);
+                        (e[0] - q[0]).hypot((h - e[1]) - q[1])
+                    })
+                    .fold(f64::INFINITY, f64::min);
+                assert!(
+                    best < 5e-3,
+                    "SVG arc leaves the curve at f={f}: {best} ({d})"
+                );
+            }
+            // Exactness: the curve's own points lie on the SVG ellipse.
+            let (c, s) = (v[4].to_radians().cos(), v[4].to_radians().sin());
+            let centre = {
+                let a = svg_arc_point([v[0], v[1]], [v[5], v[6]], v[2], v[3], v[4], fa, fs, 0.0);
+                let b = svg_arc_point([v[0], v[1]], [v[5], v[6]], v[2], v[3], v[4], fa, fs, 0.5);
+                let _ = (a, b);
+                // F.6.5 centre again, directly.
+                let (dx, dy) = ((v[0] - v[5]) / 2.0, (v[1] - v[6]) / 2.0);
+                let (x1, y1) = (c * dx + s * dy, -s * dx + c * dy);
+                let (rx, ry) = (v[2], v[3]);
+                let num = (rx * rx * ry * ry - rx * rx * y1 * y1 - ry * ry * x1 * x1).max(0.0);
+                let mut co = (num / (rx * rx * y1 * y1 + ry * ry * x1 * x1)).sqrt();
+                if fa == fs {
+                    co = -co;
+                }
+                let (cxp, cyp) = (co * rx * y1 / ry, -co * ry * x1 / rx);
+                [
+                    c * cxp - s * cyp + (v[0] + v[5]) / 2.0,
+                    s * cxp + c * cyp + (v[1] + v[6]) / 2.0,
+                ]
+            };
+            for j in 0..=64 {
+                let e = rq_at(p, w, f64::from(j) / 64.0);
+                let (x, y) = (e[0] - centre[0], (h - e[1]) - centre[1]);
+                let (uu, vv) = (c * x + s * y, -s * x + c * y);
+                let off = (uu / v[2]).powi(2) + (vv / v[3]).powi(2) - 1.0;
+                assert!(
+                    off.abs() < 1e-9,
+                    "point {j} off the SVG ellipse: {off} ({d})"
+                );
+            }
+        }
+        // A parabola (w = 1) and a hyperbola are not arcs.
+        assert!(
+            rational_quadratic_arc([[0.0, 0.0], [1.0, 1.0], [2.0, 0.0]], [1.0, 1.0, 1.0]).is_none()
+        );
+        assert!(
+            rational_quadratic_arc([[0.0, 0.0], [1.0, 1.0], [2.0, 0.0]], [1.0, 2.0, 1.0]).is_none()
+        );
+        // No exact stroke: byte-identical to encode_page.
+        let s = PageStroke {
+            beziers: vec![[[0.0, 0.0], [1.0, 2.0], [3.0, 2.0], [4.0, 0.0]]],
+            closed: false,
+            rgb: [1.0, 0.0, 0.0],
+            width_mm: 0.35,
+            layer: "Cut".into(),
+        };
+        assert_eq!(
+            encode_svg_page_exact(
+                std::slice::from_ref(&s),
+                &[None],
+                50.0,
+                40.0,
+                ("mm", 1.0, 4)
+            ),
+            encode_page(
+                std::slice::from_ref(&s),
+                50.0,
+                40.0,
+                "",
+                Some(("mm", 1.0, 4))
+            )
         );
     }
 }

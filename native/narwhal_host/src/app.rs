@@ -1275,6 +1275,29 @@ impl App {
     /// each (Export changes nothing). A missing path is refused by name (typed runs).
     fn exchange(&mut self, word: &str, path: Option<std::path::PathBuf>) -> Result<String, String> {
         let title = format!("{}{}", word[..1].to_ascii_uppercase(), &word[1..]);
+        // Export's CDRVersion option, typed before the path (OURS syntax:
+        // `Export CDRVersion=17 <path>`; the app's option defaults to 15).
+        let mut cdr_version = "15".to_string();
+        let path = match (word, path) {
+            ("export", Some(p)) => {
+                let text = p.to_string_lossy().into_owned();
+                match text.split_once(' ') {
+                    Some((option, rest))
+                        if option.to_ascii_lowercase().starts_with("cdrversion=") =>
+                    {
+                        cdr_version = option["cdrversion=".len()..].to_string();
+                        if cdr_version != "15" && cdr_version != "17" {
+                            return Err(format!(
+                                "Export: CDRVersion must be 15 or 17, not {cdr_version}"
+                            ));
+                        }
+                        Some(std::path::PathBuf::from(rest.trim().trim_matches('"')))
+                    }
+                    _ => Some(p),
+                }
+            }
+            (_, p) => p,
+        };
         let path = match (word, path) {
             ("purge", _) => std::path::PathBuf::new(),
             (_, Some(p)) => p,
@@ -1289,8 +1312,15 @@ impl App {
             .filter_map(|&k| self.scene.doc.objects.get(k as usize))
             .map(|o| narwhal_host_document::Id(o.id))
             .collect();
+        let flat = ["svg", "pdf", "ai", "cdr"].iter().any(|e| {
+            path.extension()
+                .and_then(|x| x.to_str())
+                .is_some_and(|x| x.eq_ignore_ascii_case(e))
+        });
         let done = if word == "import" {
             self.history.import_message(&path)
+        } else if word == "export" && flat && !ids.is_empty() {
+            self.export_2d(&path, &cdr_version)
         } else {
             let a = self.history.authority.as_mut().expect("set above");
             match word {
@@ -11730,9 +11760,10 @@ mod exchange {
         );
         assert!(std::fs::read_to_string(&dxf).unwrap().contains("\nLINE\n"));
         let svg = scratch("x.svg");
+        a.scene.active = a.scene.views.iter().position(|v| v.name == "Top").unwrap();
         typed(&mut a, &format!("Export {}\n", svg.display()));
         assert!(
-            last(&a).contains("exact polynomial curve(s)"),
+            last(&a).starts_with("Exported 1 curve(s) to") && last(&a).contains("at 1:1"),
             "{}",
             last(&a)
         );
@@ -11746,10 +11777,11 @@ mod exchange {
         let mut a = app();
         typed(&mut a, "Line\n0,0,0\n15,15,0\n");
         typed(&mut a, "SelAll\n");
+        a.scene.active = a.scene.views.iter().position(|v| v.name == "Top").unwrap();
         let path = scratch("native-subset.cdr");
         typed(&mut a, &format!("Export {}\n", path.display()));
         assert!(
-            last(&a).contains("CDR v15 fixed-grid subset"),
+            last(&a).contains("as native CorelDRAW v15 (2015/X7 compatible)"),
             "{}",
             last(&a)
         );
@@ -11773,11 +11805,12 @@ mod exchange {
         let mut a = app();
         typed(&mut a, "Line\n1,2,0\n7,5,0\n");
         typed(&mut a, "SelAll\n");
+        a.scene.active = a.scene.views.iter().position(|v| v.name == "Top").unwrap();
         for extension in ["svg", "pdf", "ai"] {
             let file = scratch(&format!("native-vector.{extension}"));
             typed(&mut a, &format!("Export {}\n", file.display()));
             assert!(
-                last(&a).contains("1 exact polynomial curve(s)"),
+                last(&a).starts_with("Exported 1 curve(s) to"),
                 "{}",
                 last(&a)
             );

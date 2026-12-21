@@ -126,7 +126,8 @@ fn svg_import_builds_the_apps_curves() {
                 let (uu, vv) = (mx / 0.5 - 5.0, (50.0 - my) / 0.5 - 5.0);
                 let (c15, s15) = (15f64.to_radians().cos(), 15f64.to_radians().sin());
                 let (px, py) = (c15 * uu + s15 * vv, -s15 * uu + c15 * vv);
-                worst = worst.max((((px - 35.0) / 15.0).powi(2) + ((py - 90.0) / 10.0).powi(2) - 1.0).abs());
+                worst = worst
+                    .max((((px - 35.0) / 15.0).powi(2) + ((py - 90.0) / 10.0).powi(2) - 1.0).abs());
             }
         }
         worst
@@ -135,14 +136,20 @@ fn svg_import_builds_the_apps_curves() {
     assert!(ours.rational, "exact arcs are rational");
     let (e_ours, e_app) = (off(ours), off(app));
     assert!(e_ours < 1e-12, "exact arc off the ellipse by {e_ours}");
-    assert!(e_app > 1e-6, "witness cannot see the app's approximation ({e_app})");
+    assert!(
+        e_app > 1e-6,
+        "witness cannot see the app's approximation ({e_app})"
+    );
     let end = |c: &narwhal_host_document::display::NurbsCurve, i: usize| {
         let h = &c.cvs[4 * i..4 * i + 4];
         [h[0] / h[3], h[1] / h[3]]
     };
     for (a, b) in [(0, 0), (ours.cvs.len() / 4 - 1, app.cvs.len() / 4 - 1)] {
         let (p, q) = (end(ours, a), end(app, b));
-        assert!((p[0] - q[0]).abs() < 1e-9 && (p[1] - q[1]).abs() < 1e-9, "{p:?} {q:?}");
+        assert!(
+            (p[0] - q[0]).abs() < 1e-9 && (p[1] - q[1]).abs() < 1e-9,
+            "{p:?} {q:?}"
+        );
     }
 }
 

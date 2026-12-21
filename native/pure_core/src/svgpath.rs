@@ -422,7 +422,10 @@ fn parse_path(toks: &[Tok]) -> Result<Vec<Sub>, PathError> {
                             let base = sub.beziers.len();
                             sub.beziers.extend(cubics);
                             sub.rational.extend(
-                                exact.into_iter().enumerate().map(|(k, (b, w))| (base + k, b, w)),
+                                exact
+                                    .into_iter()
+                                    .enumerate()
+                                    .map(|(k, (b, w))| (base + k, b, w)),
                             );
                             cur = Some((x, y));
                         }

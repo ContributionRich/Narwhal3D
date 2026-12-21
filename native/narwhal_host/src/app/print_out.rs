@@ -24,7 +24,9 @@ use narwhal_host_chrome::panels::print_dialog::PrintSettings;
 use narwhal_host_document as hd;
 use narwhal_host_document::display::DisplayGeometry;
 use narwhal_pure_core::print2d as p2;
-use narwhal_pure_core::vector_export::{encode_page, PageStroke};
+use narwhal_pure_core::vector_export::{
+    encode_page, encode_svg_page_exact, rational_quadratic_arc, PageSegment, PageStroke,
+};
 
 /// print2d._NOTE_TEXT.
 fn note_text(note: &str) -> String {
@@ -49,6 +51,97 @@ pub(crate) struct Page {
     pub unit: (&'static str, &'static str, f64),
     /// Paper millimetres per model unit.
     pub scale: f64,
+    /// Per stroke: its EXACT pieces for SVG when it has circular or elliptical
+    /// rational spans (written as SVG arcs), else None (its cubics are exact).
+    pub exact: Vec<Option<Vec<PageSegment>>>,
+    /// Rational Bezier spans on the page (circles, arcs, ellipses, rational NURBS):
+    /// PDF, AI and CDR have no exact conic and carry them as cubics within
+    /// `PAGE_TOL_MM`, the app's Hermite route.
+    pub rational_spans: usize,
+    /// Of those, the spans SVG writes exactly as elliptical arcs.
+    pub arc_spans: usize,
+}
+
+impl Page {
+    /// The named approximation this page's file `ext` (".svg", ".pdf", ...) makes,
+    /// if any -- never silent (OURS wording).
+    pub fn approximation_note(&self, ext: &str) -> Option<String> {
+        let approx = if ext.eq_ignore_ascii_case(".svg") {
+            self.rational_spans - self.arc_spans
+        } else {
+            self.rational_spans
+        };
+        (approx > 0).then(|| {
+            format!(
+                "APPROXIMATE: {approx} rational span(s) (circles, arcs, ellipses or \
+                 rational curves{}) written as cubic Beziers within {} mm",
+                if ext.eq_ignore_ascii_case(".svg") {
+                    " that are not elliptical arcs"
+                } else {
+                    "; this format has no exact conic"
+                },
+                p2::PAGE_TOL_MM
+            )
+        })
+    }
+}
+
+/// `curve`'s spans on the page for SVG: rational quadratic spans that are elliptical
+/// arcs EXACTLY, every other span as the layout's own cubics (the same
+/// `piecewise_bezier_to_cubics` call per span, so the same cubics). Returns the
+/// pieces, its rational span count and its arc count.
+fn exact_pieces(
+    degree: usize,
+    pts: &[f64],
+    tol: f64,
+    page: &dyn Fn([f64; 3]) -> [f64; 2],
+) -> (Vec<PageSegment>, usize, usize) {
+    let (mut out, mut rational, mut arcs) = (Vec::new(), 0, 0);
+    let n = pts.len() / 4;
+    let mut s = 0;
+    while degree > 0 && s + degree < n {
+        let span = &pts[4 * s..4 * (s + degree + 1)];
+        let w: Vec<f64> = span.chunks_exact(4).map(|h| h[3]).collect();
+        let (lo, hi) = w
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| {
+                (a.min(*v), b.max(*v))
+            });
+        let is_rational = (hi - lo) > 1e-12 * hi.max(1.0);
+        let euclid = |h: &[f64]| {
+            let k = if h[3] != 0.0 { h[3] } else { 1.0 };
+            [h[0] / k, h[1] / k, h[2] / k]
+        };
+        let mut arc = None;
+        if is_rational {
+            rational += 1;
+            if degree == 2 {
+                let q: Vec<[f64; 2]> = span.chunks_exact(4).map(|h| page(euclid(h))).collect();
+                arc = rational_quadratic_arc([q[0], q[1], q[2]], [w[0], w[1], w[2]]);
+            }
+        }
+        match arc {
+            Some(a) => {
+                arcs += 1;
+                out.push(a);
+            }
+            None => {
+                let mut cubics = Vec::new();
+                if p2::piecewise_bezier_to_cubics(degree, span, tol, &mut cubics).is_ok() {
+                    for c in cubics {
+                        out.push(PageSegment::Cubic([
+                            page(c[0]),
+                            page(c[1]),
+                            page(c[2]),
+                            page(c[3]),
+                        ]));
+                    }
+                }
+            }
+        }
+        s += degree;
+    }
+    (out, rational, arcs)
 }
 
 /// print2d.paper_unit for a document unit system name.
@@ -342,6 +435,7 @@ impl App {
         let mut notes = std::collections::BTreeSet::new();
         let (mut degrees, mut counts, mut points) = (Vec::new(), Vec::new(), Vec::new());
         let mut meta = Vec::new();
+        let mut raw = Vec::new();
         for (k, (id, rgb, w, lname)) in printable.iter().enumerate() {
             let curves = match outlines[k].take() {
                 Some(c) => c,
@@ -375,6 +469,7 @@ impl App {
                 };
                 degrees.push(deg);
                 counts.push(pts.len() / 4);
+                raw.push((deg as usize, pts.clone()));
                 points.extend(pts);
                 meta.push((closed, *rgb, *w, lname.clone()));
             }
@@ -407,9 +502,32 @@ impl App {
             _ => format!("the page could not be laid out ({code})"),
         })?;
         let mut strokes = Vec::new();
+        let mut exact = Vec::new();
+        let (mut rational_spans, mut arc_spans) = (0, 0);
+        let (ox, oy, [cu, cv], k) = (
+            out.width_mm / 2.0,
+            out.height_mm / 2.0,
+            out.origin_uv,
+            out.scale,
+        );
+        let on_page = |p: [f64; 3]| {
+            let [u, v] = view.to_view(p);
+            [ox + (u - cu) * k, oy + (v - cv) * k]
+        };
+        let tol = if k > 0.0 {
+            p2::PAGE_TOL_MM / k
+        } else {
+            p2::PAGE_TOL_MM
+        };
         let mut at = 0;
-        for ((closed, rgb, w, layer), n) in meta.into_iter().zip(out.seg_counts) {
+        for (((closed, rgb, w, layer), n), (deg, pts)) in
+            meta.into_iter().zip(out.seg_counts).zip(raw)
+        {
             if n > 0 {
+                let (pieces, r, a) = exact_pieces(deg, &pts, tol, &on_page);
+                rational_spans += r;
+                arc_spans += a;
+                exact.push((a > 0).then_some(pieces));
                 strokes.push(PageStroke {
                     beziers: out.beziers_2d[at..at + n].to_vec(),
                     closed,
@@ -427,6 +545,9 @@ impl App {
             notes: notes.iter().map(|n| note_text(n)).collect(),
             unit: paper_unit(unit),
             scale: out.scale,
+            exact,
+            rational_spans,
+            arc_spans,
         })
     }
 }
@@ -455,12 +576,12 @@ pub(crate) fn write_page(
                 "Inches" => 6,
                 _ => 4,
             };
-            encode_page(
+            encode_svg_page_exact(
                 &page.strokes,
+                &page.exact,
                 page.width_mm,
                 page.height_mm,
-                "",
-                Some((abbr, mm, digits)),
+                (abbr, mm, digits),
             )
             .map_err(refused)?
         }

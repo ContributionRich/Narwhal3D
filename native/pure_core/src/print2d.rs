@@ -549,6 +549,10 @@ pub struct LayoutOutput {
     pub paper_unit: u8,
     pub seg_counts: Vec<usize>,
     pub beziers_2d: Vec<Cubic2>,
+    /// The view-plane point at the page centre: a view point `(u, v)` lies on the
+    /// page at `(width_mm / 2 + (u - origin_uv[0]) * scale, height_mm / 2 +
+    /// (v - origin_uv[1]) * scale)`, the map every curve above went through.
+    pub origin_uv: [f64; 2],
 }
 
 /// Lay packed piecewise-Bezier curves out onto a 2-D page:
@@ -748,6 +752,7 @@ pub fn layout_page(
         paper_unit: p_unit,
         seg_counts,
         beziers_2d,
+        origin_uv: [cu, cv],
     })
 }
 
