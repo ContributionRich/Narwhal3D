@@ -130,9 +130,10 @@ impl App {
             Replace::Open(mut path) => {
                 if path.is_none() && self.dialogs {
                     let req = self.command_request("open").expect("Open asks");
-                    path = self.choose(req);
-                    if path.is_none() {
-                        return Ok("Open cancelled".into());
+                    match self.choose_full(req) {
+                        super::Chosen::Path(p) => path = Some(p),
+                        super::Chosen::Cancelled => return Ok("Open cancelled".into()),
+                        super::Chosen::Unavailable => return Ok(super::typed_hint("Open")),
                     }
                 }
                 self.open_any(path)
@@ -287,8 +288,14 @@ mod tests {
         );
         // The chooser gets Python's title and the document's folder.
         a.file_chooser = |save, title, start, filters| {
-            assert!(save && title == "Save As" && filters[0].1 == ["3dm"]);
-            assert!(start.is_dir(), "{start:?}");
+            // The filters are the Save As chooser's (file_dialogs::save_filters, RT-07).
+            let first = &super::super::file_dialogs::save_filters()[0].1;
+            assert!(save && title == "Save As" && filters[0].1 == first.as_slice());
+            // A folder, or a suggested file in one (`choose_file`'s `start`).
+            assert!(
+                start.is_dir() || start.parent().is_some_and(|d| d.is_dir()),
+                "{start:?}"
+            );
             Chosen::Cancelled
         };
         typed(&mut a, "SaveAs\n");

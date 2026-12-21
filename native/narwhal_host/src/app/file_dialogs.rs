@@ -112,25 +112,6 @@ pub fn start_dir(path: Option<&Path>) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// The system chooser (`app::choose_file`: the desktop portal on Linux, Win32
-/// elsewhere); `None` when cancelled or when no chooser can be shown.
-fn desktop_chooser(req: &FileRequest) -> Option<PathBuf> {
-    let filters: Vec<(&str, Vec<&str>)> = req
-        .filters
-        .iter()
-        .map(|(n, e)| (n.as_str(), e.iter().map(String::as_str).collect()))
-        .collect();
-    let filters: Vec<(&str, &[&str])> = filters.iter().map(|(n, e)| (*n, e.as_slice())).collect();
-    let start = match &req.file_name {
-        Some(n) => req.start_dir.join(n),
-        None => req.start_dir.clone(),
-    };
-    match super::choose_file(!req.open, &req.title, &start, &filters) {
-        super::Chosen::Path(p) => Some(p),
-        _ => None,
-    }
-}
-
 impl App {
     /// The document's own file (a `.narwhal` project), if it has one.
     pub(crate) fn doc_file(&self) -> Option<PathBuf> {
@@ -140,11 +121,35 @@ impl App {
             .and_then(|a| a.doc.path().map(Path::to_path_buf))
     }
 
-    /// Asks `req` with the installed chooser (tests) or the desktop's. `None`: cancelled.
+    /// Asks `req` with the installed chooser (tests) or the session's `file_chooser`
+    /// (the desktop's): a path, Cancel, or no chooser at all (Python filedialog OK /
+    /// CANCEL / UNAVAILABLE).
+    pub(crate) fn choose_full(&mut self, req: FileRequest) -> super::Chosen {
+        if let Some(c) = self.chooser.as_mut() {
+            return match c(&req) {
+                Some(p) => super::Chosen::Path(p),
+                None => super::Chosen::Cancelled,
+            };
+        }
+        let filters: Vec<(&str, Vec<&str>)> = req
+            .filters
+            .iter()
+            .map(|(n, e)| (n.as_str(), e.iter().map(String::as_str).collect()))
+            .collect();
+        let filters: Vec<(&str, &[&str])> =
+            filters.iter().map(|(n, e)| (*n, e.as_slice())).collect();
+        let start = match &req.file_name {
+            Some(n) => req.start_dir.join(n),
+            None => req.start_dir.clone(),
+        };
+        (self.file_chooser)(!req.open, &req.title, &start, &filters)
+    }
+
+    /// [`App::choose_full`] where "no chooser" counts as Cancel. `None`: cancelled.
     pub(crate) fn choose(&mut self, req: FileRequest) -> Option<PathBuf> {
-        match self.chooser.as_mut() {
-            Some(c) => c(&req),
-            None => desktop_chooser(&req),
+        match self.choose_full(req) {
+            super::Chosen::Path(p) => Some(p),
+            _ => None,
         }
     }
 

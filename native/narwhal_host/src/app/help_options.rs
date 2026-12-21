@@ -167,17 +167,17 @@ mod tests {
         std::fs::write(&good, "# mine\nzz=_Line\n\nqq=! _Circle\n").unwrap();
         let mut a = app();
         let n0 = a.runner.catalog().aliases().len();
-        typed(&mut a, &format!("OptionsImport {}\n", good.display()));
+        typed(&mut a, &format!("OptionsImport\n{}\n", good.display()));
         assert!(last(&a).contains("imported 2 alias(es)"), "{}", last(&a));
         assert_eq!(a.runner.catalog().aliases().len(), n0 + 2);
         // Re-importing collides: refused, nothing changes.
-        typed(&mut a, &format!("OptionsImport {}\n", good.display()));
+        typed(&mut a, &format!("OptionsImport\n{}\n", good.display()));
         assert!(last(&a).contains("import refused") && last(&a).contains("no aliases changed"));
         assert_eq!(a.runner.catalog().aliases().len(), n0 + 2);
         // A malformed line refuses the whole file (the good line is not added).
         let bad = dir.join("bad.txt");
         std::fs::write(&bad, "ww=_Line\nnot an alias\n").unwrap();
-        typed(&mut a, &format!("OptionsImport {}\n", bad.display()));
+        typed(&mut a, &format!("OptionsImport\n{}\n", bad.display()));
         assert!(
             last(&a).contains("line 2: expected alias=macro"),
             "{}",

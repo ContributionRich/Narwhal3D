@@ -336,7 +336,10 @@ impl App {
             ..Default::default()
         };
         let step = proto.begin(&ctx);
-        self.tracing = Some(Running { proto, preview: Vec::new() });
+        self.tracing = Some(Running {
+            proto,
+            preview: Vec::new(),
+        });
         if self.trace_args_picture().is_some() && self.trace_frame().is_none() {
             return Some(self.trace_end(
                 Some("TracePicture: select a Picture object (place one with Picture)".into()),
@@ -400,7 +403,10 @@ impl App {
     /// `preview_curves`: after the picture step, the helper's loops for the current
     /// options, sampled for drawing. A trace error previews nothing (as today).
     fn trace_refresh_preview(&mut self) {
-        let past_select = self.tracing.as_ref().is_some_and(|r| r.proto.step_index >= 1);
+        let past_select = self
+            .tracing
+            .as_ref()
+            .is_some_and(|r| r.proto.step_index >= 1);
         let preview = if past_select {
             self.trace_loops()
                 .map(|(loops, _)| {
@@ -609,7 +615,10 @@ impl App {
         if before == 0 && after == 1 {
             let mut p = self.tracing.take().expect("running").proto;
             self.trace_defaults(&mut p);
-            self.tracing = Some(Running { proto: p, preview: Vec::new() });
+            self.tracing = Some(Running {
+                proto: p,
+                preview: Vec::new(),
+            });
             if self.trace_frame().is_none() {
                 return self.trace_end(
                     Some("TracePicture: select a Picture object (place one with Picture)".into()),

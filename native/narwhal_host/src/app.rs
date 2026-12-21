@@ -770,7 +770,7 @@ pub const HOST_CHROME_KEYS: [&str; 31] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh, Untrim) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 93] = [
+pub const HOST_DISPATCH_KEYS: [&str; 130] = [
     "explode",
     "3view",
     "addtogroup",
@@ -864,6 +864,43 @@ pub const HOST_DISPATCH_KEYS: [&str; 93] = [
     "volume",
     "volumecentroid",
     "what",
+    "blendcrv",
+    "getdocumentusertext",
+    "getusertext",
+    "grid",
+    "gumballalignment",
+    "hyperbola",
+    "layer",
+    "namedcplane",
+    "parabola3pt",
+    "plan",
+    "projectosnap",
+    "projecttocplane",
+    "rename",
+    "seldup",
+    "select",
+    "selgroup",
+    "selid",
+    "selkey",
+    "selkeyvalue",
+    "sellayer",
+    "sellayernumber",
+    "selname",
+    "selnonmanifold",
+    "selshortcrv",
+    "selsmall",
+    "selvalue",
+    "setdocumentusertext",
+    "setortho",
+    "setsnap",
+    "setusertext",
+    "showselected",
+    "snapsize",
+    "snaptolocked",
+    "tracepicture",
+    "tweencurves",
+    "unlockselected",
+    "zoom",
 ];
 
 /// One copy of every named object per transform, in transform-major order, as ONE
@@ -1002,6 +1039,25 @@ pub(crate) fn start_dir(doc: Option<&std::path::Path>) -> std::path::PathBuf {
         .map(std::path::Path::to_path_buf)
         .or_else(|| std::env::var_os("HOME").map(Into::into))
         .unwrap_or_default()
+}
+
+/// Python `filedialog.unavailable_hint()`.
+pub(crate) fn unavailable_hint() -> &'static str {
+    if cfg!(windows) {
+        "No native Windows file dialog is available -- type the file name."
+    } else {
+        "No file dialog is available (desktop portal) -- type the file name."
+    }
+}
+
+/// The unavailable hint plus the typed form of the command (Python keeps the command
+/// open for a typed name; the native command line takes it as `<Command> <path>`).
+pub(crate) fn typed_hint(command: &str) -> String {
+    format!(
+        "{} Type \"{} <path>\".",
+        unavailable_hint(),
+        command.replace(' ', "")
+    )
 }
 
 /// The system file chooser. `start` is a folder or a full suggested path.
@@ -1756,14 +1812,15 @@ impl App {
         };
         if path.is_none() && self.dialogs {
             if let Some(req) = request {
-                path = self.choose(req);
-                if path.is_none() {
+                let name = match word.as_str() {
+                    "saveas" => "SaveAs".to_string(),
+                    w => format!("{}{}", w[..1].to_ascii_uppercase(), &w[1..]),
+                };
+                match self.choose_full(req) {
+                    Chosen::Path(p) => path = Some(p),
                     // file_commands: "<Command> cancelled".
-                    let name = match word.as_str() {
-                        "saveas" => "SaveAs".to_string(),
-                        w => format!("{}{}", w[..1].to_ascii_uppercase(), &w[1..]),
-                    };
-                    return Some(Ok(format!("{name} cancelled")));
+                    Chosen::Cancelled => return Some(Ok(format!("{name} cancelled"))),
+                    Chosen::Unavailable => return Some(Ok(typed_hint(&name))),
                 }
             }
         }
@@ -7640,6 +7697,31 @@ mod tests {
             let (x, y) = at(a, &Target::Category(tab));
             a.click(x, y);
             a.hud.encode(w, h, &mut mono).unwrap();
+            // A long category scrolls its tool grid (ui.py `_tool_scroll`): wheel down
+            // over the grid until the button is drawn.
+            for _ in 0..200 {
+                if a.hud
+                    .chrome
+                    .as_ref()
+                    .unwrap()
+                    .frame()
+                    .rect_of(&Target::Tool(i))
+                    .is_some()
+                {
+                    break;
+                }
+                let k = (0..i)
+                    .rev()
+                    .find(|k| {
+                        let c = a.hud.chrome.as_ref().unwrap();
+                        c.frame().rect_of(&Target::Tool(*k)).is_some()
+                    })
+                    .expect("a drawn tool in the grid");
+                let (x, y) = at(a, &Target::Tool(k));
+                let wheel = narwhal_host_chrome::Input::Wheel { x, y, down: true };
+                a.chrome_input(wheel);
+                a.hud.encode(w, h, &mut mono).unwrap();
+            }
             let (x, y) = at(a, &Target::Tool(i));
             a.click(x, y);
             a.hud.encode(w, h, &mut mono).unwrap();
@@ -14467,7 +14549,9 @@ mod view_preferences {
         assert_eq!(saved()["interface_scale"], 150);
         let v = narwhal_host_chrome::Chrome::regions(w, h, 1.5).viewport;
         assert_eq!(
-            a.scene.area[0], v[0],
+            // The panes stand PANE_GAP (unscaled) inside the viewport region.
+            a.scene.area[0],
+            v[0] + crate::viewchrome::PANE_GAP,
             "viewports re-laid for the new chrome"
         );
 

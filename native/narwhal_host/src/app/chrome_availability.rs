@@ -90,7 +90,25 @@ fn has_handler(a: &App, key: &str, out: &Outcome) -> bool {
         .resolve(key)
         .filter(|n| !n.eq_ignore_ascii_case(key))
         .is_some_and(|n| typed(&n) == *out);
-    !refused(&out.0) && !neighbour
+    // ... or Enter accepts the highlighted completion (ui.py SUBMIT): a host-run
+    // command the key is a prefix of (Match -> MatchLayer) answered, not the key.
+    // Only a name that is not itself a catalog command completes.
+    let completed = || {
+        let k = key.to_ascii_lowercase();
+        if a.runner.catalog().get(&k).is_some()
+            || super::HOST_CHROME_KEYS.contains(&k.as_str())
+            || super::HOST_RUN_COMMANDS
+                .iter()
+                .any(|n| n.eq_ignore_ascii_case(&k))
+        {
+            return false;
+        }
+        super::HOST_RUN_COMMANDS.iter().any(|n| {
+            let l = n.to_ascii_lowercase();
+            l != k && l.starts_with(&k) && typed(n) == *out
+        })
+    };
+    !refused(&out.0) && !neighbour && !completed()
 }
 
 fn center(a: &App, t: &Target, h: u32) -> Option<(f64, f64)> {
