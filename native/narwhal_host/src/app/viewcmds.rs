@@ -9,8 +9,10 @@
 //!   `1to1` (parallel views at the assumed 96 DPI, model units through the document
 //!   unit). The frame is the union of the objects' EXACT bounds (host_document
 //!   `exact_bounds`; a curve's tight box, a point, a mesh's vertices), never a display
-//!   mesh. `Dynamic` (interactive drag zoom) is refused by name: the native host has no
-//!   drag-zoom session yet, and the view is unchanged.
+//!   mesh. `Dynamic` is the interactive drag zoom (`ZoomCmd._begin_dynamic`): hold the
+//!   left button in a viewport and drag up/down (pure_core `dynamic_zoom_step`, the
+//!   function today's app calls); release or Enter ends it, Esc restores the start view.
+//!   A press in another viewport restarts from that viewport.
 //! * `Plan` -- the active view looks straight down its CPlane Z in parallel
 //!   projection, screen X along CPlane X (pure_core `cplane_plan_quaternion`), target at
 //!   the CPlane origin, the zoom distance kept.
@@ -18,6 +20,23 @@ use super::{App, Changed};
 use crate::document::Geometry;
 use crate::tess::P3;
 use narwhal_host_document as hd;
+
+/// A running Zoom Dynamic session (`ZoomCmd._dynamic_state`).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ZoomDyn {
+    pane: usize,
+    start: crate::camera::Camera,
+    drag_y: Option<f64>,
+    moved: bool,
+}
+
+impl ZoomDyn {
+    pub(super) fn dragging(&self) -> bool {
+        self.drag_y.is_some()
+    }
+}
+
+const DYN_PROMPT: &str = "Zoom Dynamic (hold left mouse button and drag up/down, Esc to cancel):";
 
 /// `views.ASSUMED_SCREEN_DPI` (OURS #64: assumed, not monitor-calibrated).
 const ASSUMED_DPI: f64 = 96.0;
@@ -132,11 +151,19 @@ impl App {
                     break;
                 }
                 _ => {
-                    msg = Some(
-                        "Zoom: Dynamic is not implemented in the native host yet; view unchanged"
-                            .into(),
+                    let pane = self.scene.active;
+                    self.zoomdyn = Some(ZoomDyn {
+                        pane,
+                        start: self.scene.views[pane].camera,
+                        drag_y: None,
+                        moved: false,
+                    });
+                    self.hud.cmd.message(
+                        "Zoom Dynamic: hold left mouse button and drag up/down to zoom (Esc to cancel)",
                     );
-                    break;
+                    self.hud.cmd.message(DYN_PROMPT);
+                    self.sync();
+                    return Some(view_changed());
                 }
             }
         }
@@ -145,6 +172,59 @@ impl App {
         self.hud.cmd.message(msg);
         self.sync();
         Some(view_changed())
+    }
+
+    /// Zoom Dynamic press at window pixel (x, y): `None` when no session runs.
+    pub(super) fn zoom_dynamic_press(&mut self, x: f64, y: f64) -> Option<Changed> {
+        let z = self.zoomdyn.as_mut()?;
+        let Some(k) = self.scene.view_at(x, y) else {
+            return Some(Changed::default());
+        };
+        if k != z.pane {
+            // `on_dynamic_press` with another area: that pane's state is captured.
+            z.pane = k;
+            z.start = self.scene.views[k].camera;
+            z.moved = false;
+        }
+        z.drag_y = Some(y);
+        Some(Changed::default())
+    }
+
+    /// One drag update: the distance from the start by pointer-y (pure_core).
+    pub(super) fn zoom_dynamic_drag(&mut self, y: f64) -> Option<Changed> {
+        let z = self.zoomdyn.as_mut()?;
+        let y0 = z.drag_y?;
+        let step = narwhal_pure_core::zoom_dynamic::dynamic_zoom_step(
+            z.start.distance,
+            z.start.target,
+            y - y0,
+        )?;
+        z.moved = true;
+        let cam = &mut self.scene.views[z.pane].camera;
+        cam.distance = step.new_distance;
+        Some(view_changed())
+    }
+
+    /// Release (or Enter): the session ends with today's report line.
+    pub(super) fn zoom_dynamic_release(&mut self) -> Option<Changed> {
+        let z = self.zoomdyn.take()?;
+        self.hud.cmd.message(if z.moved {
+            "Zoom Dynamic complete (view Undo is not implemented yet)"
+        } else {
+            "Zoom Dynamic: view unchanged"
+        });
+        self.sync();
+        Some(view_changed())
+    }
+
+    /// Esc: the starting view comes back.
+    pub(super) fn zoom_dynamic_cancel(&mut self) -> Changed {
+        if let Some(z) = self.zoomdyn.take() {
+            self.scene.views[z.pane].camera = z.start;
+        }
+        self.hud.cmd.message("Zoom cancelled");
+        self.sync();
+        view_changed()
     }
 
     fn zoom_frame(&mut self, selected: bool, every: bool) -> String {
@@ -302,13 +382,45 @@ mod tests {
         assert!(last(&a).starts_with("Zoomed to 1:1"), "{}", last(&a));
         let ppu = a.scene.camera().pixels_per_unit();
         assert!((ppu - 96.0 / 25.4).abs() < 1e-9, "{ppu}");
-        typed(&mut a, "Zoom Dynamic\n");
-        assert!(
-            last(&a).contains("Dynamic is not implemented"),
-            "{}",
-            last(&a)
-        );
         assert_eq!(a.scene.doc.objects.len(), 2, "view only");
+    }
+
+    /// Zoom Dynamic: a left drag in the pane scales its distance by pure_core's step;
+    /// release reports; Esc restores the start view; a press elsewhere restarts there.
+    #[test]
+    fn zoom_dynamic_drags_the_distance_and_esc_restores() {
+        let mut a = app();
+        let k = a.scene.active;
+        let c0 = a.scene.views[k].camera;
+        let (cx, cy) = (c0.x0 + c0.width / 2.0, c0.y0 + c0.height / 2.0);
+        typed(&mut a, "Zoom Dynamic\n");
+        assert_eq!(last(&a), DYN_PROMPT);
+        a.press_with(cx, cy, false, false);
+        a.cursor(cx, cy - 40.0);
+        let want =
+            narwhal_pure_core::zoom_dynamic::dynamic_zoom_step(c0.distance, c0.target, -40.0)
+                .unwrap()
+                .new_distance;
+        assert_ne!(want, c0.distance);
+        assert_eq!(a.scene.views[k].camera.distance, want);
+        a.release(cx, cy - 40.0);
+        assert_eq!(
+            last(&a),
+            "Zoom Dynamic complete (view Undo is not implemented yet)"
+        );
+        assert!(a.zoomdyn.is_none());
+        assert_eq!(a.scene.views[k].camera.distance, want, "kept");
+        // Esc mid-drag restores the starting view.
+        typed(&mut a, "Zoom Dynamic\n");
+        a.press_with(cx, cy, false, false);
+        a.cursor(cx, cy + 90.0);
+        assert_ne!(a.scene.views[k].camera.distance, want);
+        typed(&mut a, "\u{1b}");
+        assert_eq!(a.scene.views[k].camera.distance, want);
+        // Enter without a drag: view unchanged.
+        typed(&mut a, "Zoom Dynamic\n\n");
+        assert_eq!(last(&a), "Zoom Dynamic: view unchanged");
+        assert!(a.zoomdyn.is_none());
     }
 
     #[test]

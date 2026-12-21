@@ -158,6 +158,7 @@ pub struct App {
     /// The prompted/measured selection commands (`selcmds`) and their remembered limits.
     selc: Option<selcmds::Running>,
     setc: Option<setcmds::Running>,
+    zoomdyn: Option<viewcmds::ZoomDyn>,
     layc: Option<layercmds::Running>,
     selc_sticky: Vec<(u32, narwhal_command_core::selection::Threshold)>,
     /// The AutoSave settings (None: this run never autosaves, e.g. tests).
@@ -980,6 +981,7 @@ impl App {
             objc_sticky: Default::default(),
             selc: None,
             setc: None,
+            zoomdyn: None,
             layc: None,
             selc_sticky: Vec::new(),
             autosave_settings: None,
@@ -2098,6 +2100,7 @@ impl App {
             || self.objc.is_some()
             || self.selc.is_some()
             || self.setc.is_some()
+            || self.zoomdyn.is_some()
             || self.layc.is_some();
         self.hud.prompt = self.runner.prompt().map(str::to_string);
         if !active {
@@ -3955,6 +3958,10 @@ impl App {
                 self.sync();
                 c
             }
+            Action::Run(_) if self.zoomdyn.is_some() => {
+                self.hud.cmd.clear();
+                self.zoom_dynamic_release().unwrap_or_default()
+            }
             Action::Run(line) if self.setc.is_some() => {
                 self.hud.cmd.clear();
                 let c = self.setc_input(&line);
@@ -4079,6 +4086,7 @@ impl App {
             Action::Cancel if self.cplaning.is_some() => self.cplane_cancel(),
             Action::Cancel if self.objc.is_some() => self.objc_cancel(),
             Action::Cancel if self.setc.is_some() => self.setc_cancel(),
+            Action::Cancel if self.zoomdyn.is_some() => self.zoom_dynamic_cancel(),
             Action::Cancel if self.layc.is_some() => self.layc_cancel(),
             Action::Cancel if self.selc.is_some() => self.selc_cancel(),
             Action::Cancel if self.gum_menu.strength_prompt => {
@@ -4179,6 +4187,10 @@ impl App {
             };
         }
         if let Some(c) = self.dialog_input(narwhal_host_chrome::DialogInput::Move { x, y }) {
+            self.cursor = Some((x, y));
+            return c;
+        }
+        if let Some(c) = self.zoom_dynamic_drag(y) {
             self.cursor = Some((x, y));
             return c;
         }
@@ -4416,6 +4428,9 @@ impl App {
         if let Some(c) = self.dialog_input(narwhal_host_chrome::DialogInput::Up { x, y }) {
             return c;
         }
+        if self.zoomdyn.is_some_and(|z| z.dragging()) {
+            return self.zoom_dynamic_release().unwrap_or_default();
+        }
         if self.float_resize.take().is_some() {
             // The new size is kept in the preferences file (right_dock_float).
             self.save_prefs_quietly();
@@ -4589,6 +4604,11 @@ impl App {
             };
         }
         self.activate_at(x, y);
+        if self.scene.view_at(x, y).is_some() {
+            if let Some(c) = self.zoom_dynamic_press(x, y) {
+                return c;
+            }
+        }
         if self.hud.choose_popup.is_none()
             && self.hud.prop_popup.is_none()
             && self.hud.osnap_popup.is_none()
