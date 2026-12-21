@@ -644,6 +644,38 @@ mod tests {
             name.starts_with("clipboard-") && name.ends_with(".png"),
             "{name}"
         );
+        let expected = (*p).clone();
+        let image = d.picture_image(id).unwrap().unwrap().1.to_vec();
+        let dir = std::env::temp_dir().join(format!("h1137-clipboard-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for extension in ["3dm", "narwhal"] {
+            let path = dir.join(format!("clipboard.{extension}"));
+            a.history.authority.as_mut().unwrap().save(&path).unwrap();
+            let (reopened, shown) = crate::authority::Authority::open(&path).unwrap();
+            assert_eq!(shown.pictures.get(&id.0).map(|p| &**p), Some(&expected));
+            assert_eq!(reopened.doc.picture_image(id).unwrap().unwrap().1, image);
+        }
+        // Picture assets must travel with the object payload, not depend on a path.
+        a.clipboard = Box::new(crate::app::MemoryClipboard::default());
+        a.scene.selected = vec![0];
+        typed(&mut a, "CopyToClipboard\n");
+        let payload = a.clipboard.get().expect("object payload");
+        let mut destination = four_views();
+        destination.clipboard = Box::new(crate::app::MemoryClipboard(Some(payload)));
+        typed(&mut destination, "Paste\n");
+        assert_eq!(destination.scene.doc.pictures.len(), 1);
+        assert_eq!(
+            &**destination.scene.doc.pictures.values().next().unwrap(),
+            &expected
+        );
+        typed(&mut destination, "Undo\n");
+        assert!(destination.scene.doc.pictures.is_empty());
+        typed(&mut destination, "Redo\n");
+        assert_eq!(
+            &**destination.scene.doc.pictures.values().next().unwrap(),
+            &expected
+        );
+        std::fs::remove_dir_all(dir).unwrap();
         // Esc while waiting cancels.
         typed(&mut a, "Picture\n\u{1b}");
         assert!(!a.picture_wait);
@@ -733,6 +765,8 @@ mod tests {
         );
         typed(&mut a, "Undo\nUndo\n");
         assert_eq!(a.scene.doc.pictures.len(), 1);
+        let expected = (**a.scene.doc.pictures.values().next().unwrap()).clone();
+        let picture_id = *a.scene.doc.pictures.keys().next().unwrap();
         // Saved in the document: reopened elsewhere with the PNG deleted, it still shows.
         let saved = dir.join("pic.3dm");
         typed(&mut a, &format!("Save {}\n", saved.display()));
@@ -742,17 +776,58 @@ mod tests {
             shown.pictures.values().next().map(|q| q.rgba.clone()),
             Some(rgba.clone())
         );
+        assert_eq!(&**shown.pictures.get(&picture_id).unwrap(), &expected);
+        let native = dir.join("pic.narwhal");
+        a.history.authority.as_mut().unwrap().save(&native).unwrap();
+        let (_, reopened) = crate::authority::Authority::open(&native).unwrap();
+        assert_eq!(&**reopened.pictures.get(&picture_id).unwrap(), &expected);
+        // Hide is authoritative and persists without discarding the embedded image.
+        a.scene.selected = vec![0];
+        typed(&mut a, "Hide\n");
+        assert!(a.scene.doc.pictures.is_empty());
+        for extension in ["3dm", "narwhal"] {
+            let path = dir.join(format!("hidden.{extension}"));
+            a.history.authority.as_mut().unwrap().save(&path).unwrap();
+            let (authority, hidden) = crate::authority::Authority::open(&path).unwrap();
+            assert!(hidden.pictures.is_empty());
+            assert!(authority
+                .doc
+                .picture_image(narwhal_host_document::Id(picture_id))
+                .unwrap()
+                .is_some());
+        }
+        typed(&mut a, "Show\n");
+        assert_eq!(&**a.scene.doc.pictures.get(&picture_id).unwrap(), &expected);
         // Drawn: red on the left half, blue on the right (the face itself is not drawn).
         let gpu = crate::render::Gpu::new(None, crate::render::Gpu::instance()).expect("a GPU");
         a.scene.views[0]
             .camera
             .zoom_extents([-1.0, -1.0, 0.0], [5.0, 3.0, 0.0]);
+        a.scene.views[0].camera.width = 317.0;
+        a.scene.views[0].camera.height = 193.0;
         let shot = dir.join("shot.png");
         typed(&mut a, &format!("ViewCaptureToFile {}\n", shot.display()));
+        let (reference_w, reference_h, reference) = a
+            .scene
+            .render_readback(&gpu, a.scene.active)
+            .map(|(w, h, rgba, _)| (w, h, rgba))
+            .unwrap();
         service_capture(&mut a, &gpu);
         let last = a.hud.cmd.transcript().last().unwrap().clone();
         assert!(last.starts_with("Captured the view"), "{last}");
         let (w, h, px) = crate::document::decode_png(&std::fs::read(&shot).unwrap()).unwrap();
+        assert_eq!((w, h), (reference_w, reference_h));
+        assert_eq!(px.len(), reference.len());
+        let max_error = px
+            .iter()
+            .zip(&reference)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap();
+        assert!(
+            max_error <= 1,
+            "capture differs from rendered frame: {max_error}"
+        );
         let cam = a.scene.views[0].camera;
         assert_eq!(
             (w, h),

@@ -1597,7 +1597,8 @@ impl<'a> Transaction<'a> {
     /// a new block definition named `name` with one instance placed by row-major `xform`.
     /// OURS (our documented rule): objects keep their layers by full path (missing layers
     /// are created with the file's settings); groups are not carried; a material or
-    /// linetype this document does not hold falls back to "by layer". The file's block
+    /// linetype this document does not hold falls back to "by layer", except embedded
+    /// Picture materials and images, which travel with the object. The file's block
     /// definitions come along re-keyed (members and nested instances remapped); a definition
     /// whose name this document already uses is renamed to the first free "<name> (2)",
     /// "<name> (3)", ...; the existing definition is never replaced. Exact masters travel
@@ -1642,6 +1643,7 @@ impl<'a> Transaction<'a> {
                 Ok(())
             })?;
         }
+        let mut picture_materials = std::collections::HashMap::new();
         let mut objects: std::collections::HashMap<Id, Id> = std::collections::HashMap::new();
         let mut made = Vec::new();
         for id in other.object_ids().to_vec() {
@@ -1655,6 +1657,58 @@ impl<'a> Transaction<'a> {
             let mut copy = other.duplicate_object(id)?;
             copy.attributes.layer = layer;
             copy.attributes.groups.clear();
+            // An embedded texture is part of the copied object, not an external path.
+            // Re-key the material even on UUID collision; never bind a foreign picture
+            // to an unrelated destination material or overwrite its embedded image.
+            if let Some((image_name, image)) = other.picture_image(id)? {
+                let source = other.object_material(id, None)?.expect("picture material");
+                let material = if let Some(material) = picture_materials.get(&source.id) {
+                    *material
+                } else {
+                    let mut material = source.clone();
+                    material.id = Id::new_random();
+                    material.texture = (0..)
+                        .map(|n| {
+                            if n == 0 {
+                                image_name.to_string()
+                            } else {
+                                format!("{image_name} ({n})")
+                            }
+                        })
+                        .find(|name| {
+                            self.doc
+                                .embedded_file(name)
+                                .is_none_or(|e| &*e.bytes == image)
+                        })
+                        .expect("a free embedded name");
+                    material.name = (0..)
+                        .map(|n| {
+                            if n == 0 {
+                                source.name.clone()
+                            } else {
+                                format!("{} ({n})", source.name)
+                            }
+                        })
+                        .find(|name| !self.doc.materials.iter().any(|m| m.name == *name))
+                        .expect("a free material name");
+                    let new_id = material.id;
+                    let embedded = crate::EmbeddedFile {
+                        name: material.texture.clone(),
+                        bytes: image.into(),
+                    };
+                    self.change_tables(|t| {
+                        if !t.embedded.iter().any(|e| e.name == embedded.name) {
+                            t.embedded.push(embedded);
+                        }
+                        t.materials.push(material);
+                        Ok(())
+                    })?;
+                    picture_materials.insert(source.id, new_id);
+                    new_id
+                };
+                copy.attributes.material = material;
+                copy.attributes.material_source = crate::SOURCE_OBJECT;
+            }
             if copy.attributes.material != Id::NIL
                 && !self
                     .doc
