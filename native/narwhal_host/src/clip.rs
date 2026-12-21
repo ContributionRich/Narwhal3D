@@ -15,7 +15,7 @@
 //! this host uses that, losslessly; a fragment from today's app is converted
 //! (`Document::from_fragment`). A selection the fragment cannot carry (block instances)
 //! is copied as the `.narwhal` payload alone ([`HEADER`] then base64, also still read).
-//! Paste brings it in through `insert_file` (layers by full path, masters re-keyed,
+//! Paste brings it in through `insert_file` (layers matched by name as today's Paste does, masters re-keyed,
 //! block definitions renamed on a clash) as ONE Undo step.
 use base64::Engine as _;
 use narwhal_application_core::clipboard_envelope as envelope;
@@ -211,7 +211,7 @@ fn paste_file(doc: &mut hd::Document, file: &Path) -> Result<Vec<hd::Id>, String
         .collect();
     let mut t = doc.begin("Paste");
     let done = (|| {
-        let made = t.insert_file(file, None).map_err(err)?;
+        let made = t.insert_file_with(file, None, true).map_err(err)?;
         if made.len() != members.len() {
             return Err("pasted objects do not match the clipboard".to_string());
         }

@@ -1609,6 +1609,20 @@ impl<'a> Transaction<'a> {
         path: &std::path::Path,
         as_block: Option<(&str, [f64; 16])>,
     ) -> Result<Vec<Id>> {
+        self.insert_file_with(path, as_block, false)
+    }
+
+    /// [`Self::insert_file`], with `layers_by_name` choosing how layers are matched: false
+    /// is the full-path rule above; true is Paste's rule (the same as the clipboard
+    /// fragment's): a layer is this document's FIRST layer of the same name (any case, at
+    /// any depth), and only a name this document lacks creates a layer, under its parent
+    /// matched the same way.
+    pub fn insert_file_with(
+        &mut self,
+        path: &std::path::Path,
+        as_block: Option<(&str, [f64; 16])>,
+        layers_by_name: bool,
+    ) -> Result<Vec<Id>> {
         let other = crate::io::open_any(path)?;
         if other.object_ids().is_empty() {
             return Err(Error::new("refused: the file holds no objects to insert"));
@@ -1654,7 +1668,11 @@ impl<'a> Transaction<'a> {
             let path = other
                 .layer_full_path(o.attributes.layer)
                 .ok_or_else(|| Error::new("the file's object names a missing layer"))?;
-            let layer = self.layer_for_path(&other, &path)?;
+            let layer = if layers_by_name {
+                self.layer_for_name(&other, o.attributes.layer)?
+            } else {
+                self.layer_for_path(&other, &path)?
+            };
             let mut copy = other.duplicate_object(id)?;
             copy.attributes.layer = layer;
             copy.attributes.groups.clear();
@@ -1782,6 +1800,34 @@ impl<'a> Transaction<'a> {
         let placed = self.doc.transformed_object(instance, &xform)?;
         self.replace_object(placed)?;
         Ok(vec![instance])
+    }
+
+    /// This document's first layer named like `source` (case-insensitive, any depth); when
+    /// none is, a copy of `source` under its parent matched the same way.
+    fn layer_for_name(&mut self, other: &Document, source: Id) -> Result<Id> {
+        let layer = other
+            .layer(source)
+            .ok_or_else(|| Error::new("the file's object names a missing layer"))?;
+        let wanted = layer.name.to_lowercase();
+        if let Some(l) = self
+            .doc
+            .layers
+            .iter()
+            .find(|l| l.name.to_lowercase() == wanted)
+        {
+            return Ok(l.id);
+        }
+        let parent = if layer.parent == Id::NIL {
+            Id::NIL
+        } else {
+            self.layer_for_name(other, layer.parent)?
+        };
+        let copy = Layer {
+            id: Id::new_random(),
+            parent,
+            ..layer.clone()
+        };
+        self.add_layer(copy)
     }
 
     /// This document's layer at `path` ("A::B"), creating missing ones like the file's.

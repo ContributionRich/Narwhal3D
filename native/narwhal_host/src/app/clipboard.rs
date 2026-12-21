@@ -216,6 +216,106 @@ mod tests {
         assert_eq!(doc(&a).layers().len(), layers);
     }
 
+    /// Copies every object of a fixture document (after `source_setup`) and pastes into a
+    /// fresh document (after `dest_setup`); returns (source, destination).
+    fn paste_over(
+        source_setup: impl FnOnce(&mut hd::Document),
+        dest_setup: impl FnOnce(&mut hd::Document),
+    ) -> (App, App) {
+        let mut a = structures();
+        a.ensure_authority().unwrap();
+        let src = &mut a.history.authority.as_mut().unwrap().doc;
+        source_setup(src);
+        let ids: Vec<hd::Id> = src.object_ids().to_vec();
+        let text = crate::clip::copy(src, &ids).unwrap();
+        let mut b = app();
+        b.ensure_authority().unwrap();
+        dest_setup(&mut b.history.authority.as_mut().unwrap().doc);
+        b.clipboard = Box::new(MemoryClipboard(Some(text)));
+        typed(&mut b, "Paste\n");
+        assert!(last(&b).starts_with("Pasted"), "{}", last(&b));
+        (a, b)
+    }
+
+    fn name_objects(d: &mut hd::Document) {
+        let mut t = d.begin("setup");
+        for (k, id) in t.document().object_ids().to_vec().into_iter().enumerate() {
+            let mut o = t.document().object(id).cloned().unwrap();
+            if o.attributes.mode != hd::MODE_BLOCK_MEMBER {
+                o.attributes.name = format!("Obj{k}");
+                t.replace_object(o).unwrap();
+            }
+        }
+        t.commit();
+    }
+
+    /// Today's Paste matches a layer by NAME anywhere in the document (first match, any
+    /// case), not by full path: the object lands on the document's own layer of that name,
+    /// and the copy's parent layer is not created.
+    #[test]
+    fn paste_matches_layers_by_name_anywhere() {
+        let mut moved = hd::Id::NIL;
+        let (_, b) = paste_over(
+            |d| {
+                let mut t = d.begin("setup");
+                let settings = t.document().layers()[0].clone();
+                let bolts = t.add_layer_path("Parts::Bolts", &settings).unwrap();
+                moved = t.document().object_ids()[0];
+                t.set_object_layer(moved, bolts).unwrap();
+                t.commit();
+            },
+            |d| {
+                let mut t = d.begin("setup");
+                let settings = t.document().layers()[0].clone();
+                t.add_layer_path("Elsewhere::Deep::BOLTS", &settings)
+                    .unwrap();
+                t.commit();
+            },
+        );
+        let d = doc(&b);
+        let here = d.layer_by_path("Elsewhere::Deep::BOLTS").unwrap();
+        let on_here: Vec<_> = d.objects().filter(|o| o.attributes.layer == here).collect();
+        assert_eq!(on_here.len(), 1, "the object of the Bolts layer");
+        let names: Vec<&str> = d.layers().iter().map(|l| l.name.as_str()).collect();
+        assert!(!names.contains(&"Parts"), "no parent made: {names:?}");
+        assert!(!names.contains(&"Bolts"), "no second Bolts: {names:?}");
+    }
+
+    /// A layer this document lacks is created under its parent, which is matched by name
+    /// too (a parent that exists anywhere is reused).
+    #[test]
+    fn paste_creates_a_missing_layer_under_the_matched_parent() {
+        let (_, b) = paste_over(
+            |d| {
+                let mut t = d.begin("setup");
+                let settings = t.document().layers()[0].clone();
+                let bolts = t.add_layer_path("Parts::Bolts", &settings).unwrap();
+                let first = t.document().object_ids()[0];
+                t.set_object_layer(first, bolts).unwrap();
+                t.commit();
+            },
+            |d| {
+                let mut t = d.begin("setup");
+                let settings = t.document().layers()[0].clone();
+                t.add_layer_path("Elsewhere::parts", &settings).unwrap();
+                t.commit();
+            },
+        );
+        let d = doc(&b);
+        let parts = d.layer_by_path("Elsewhere::parts").unwrap();
+        let bolts = d
+            .layer_by_path("Elsewhere::parts::Bolts")
+            .expect("made under it");
+        assert_eq!(d.layer(bolts).unwrap().parent, parts);
+        assert_eq!(
+            d.layers()
+                .iter()
+                .filter(|l| l.name.eq_ignore_ascii_case("parts"))
+                .count(),
+            1
+        );
+    }
+
     /// Cut removes the objects as one Undo step and the paste brings them back.
     #[test]
     fn cut_is_one_undo_and_pastes_back() {
