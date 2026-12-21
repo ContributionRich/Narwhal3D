@@ -118,6 +118,7 @@ fn uninstall(folder: &Path) -> Result<String, String> {
 }
 
 /// `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Narwhal3D.lnk`, the per-user Start menu.
+#[cfg_attr(not(windows), allow(dead_code))]
 fn shortcut() -> Option<PathBuf> {
     let roaming = std::env::var_os("APPDATA").filter(|v| !v.is_empty())?;
     Some(

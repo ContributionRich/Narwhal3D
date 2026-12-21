@@ -162,7 +162,11 @@ mod tests {
         }
         assert_eq!(menu_hit(at, at[0] + MENU_W + 1.0, at[1] + 5.0), None);
         assert_eq!(
-            menu_hit(at, at[0] + 5.0, at[1] + MENU.len() as f64 * MENU_ROW_H + 1.0),
+            menu_hit(
+                at,
+                at[0] + 5.0,
+                at[1] + MENU.len() as f64 * MENU_ROW_H + 1.0
+            ),
             None
         );
     }

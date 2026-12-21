@@ -52,7 +52,8 @@ pub fn install(folder: &Path, payload: &[(String, &[u8])], setup: &Path) -> Resu
 /// left empty, deepest first. The install folder itself is left to the caller, which still
 /// has the uninstaller running inside it.
 pub fn remove(folder: &Path, payload: &[(String, &[u8])]) -> Result<(), String> {
-    let mut all: std::collections::BTreeSet<String> = manifest_entries(folder).into_iter().collect();
+    let mut all: std::collections::BTreeSet<String> =
+        manifest_entries(folder).into_iter().collect();
     all.extend(payload.iter().map(|(r, _)| r.clone()));
     all.insert(MANIFEST.to_owned());
     remove_paths(folder, all.iter().map(String::as_str))
@@ -205,7 +206,10 @@ mod tests {
         remove(&folder, &new).unwrap();
         remove_installed(&folder, crate::UNINSTALLER).unwrap();
         assert!(!folder.exists());
-        assert!(base.join("escape.txt").exists(), "unsafe manifest path refused");
+        assert!(
+            base.join("escape.txt").exists(),
+            "unsafe manifest path refused"
+        );
         std::fs::remove_dir_all(&base).unwrap();
     }
 }

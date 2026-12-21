@@ -897,7 +897,10 @@ pub fn step_import(path: &std::path::Path, unit: &str) -> Result<Vec<Vec<u8>>> {
     #[cfg(unix)]
     let raw = std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str());
     #[cfg(not(unix))]
-    let raw = path.to_str().ok_or_else(|| Error::new("bad path"))?.as_bytes();
+    let raw = path
+        .to_str()
+        .ok_or_else(|| Error::new("bad path"))?
+        .as_bytes();
     let path_c = std::ffi::CString::new(raw).map_err(|_| Error::new("bad path"))?;
     let unit_c = std::ffi::CString::new(unit).map_err(|_| Error::new("bad unit"))?;
     let bytes = two_pass("STEP import", |o, c| unsafe {

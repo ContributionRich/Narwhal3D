@@ -22,8 +22,7 @@ impl super::App {
         } else {
             // Only a session that draws its own curves claims the preview; an empty
             // list falls through to the command's dynamic preview (Arc, Box, ...).
-            Some(self.runner.preview_curves(cursor)?)
-                .filter(|c| !c.is_empty())?
+            Some(self.runner.preview_curves(cursor)?).filter(|c| !c.is_empty())?
         };
         Some(
             curves

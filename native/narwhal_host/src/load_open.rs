@@ -93,7 +93,11 @@ fn stage_dir_in(root: &Path) -> Result<PathBuf, String> {
         let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut h = std::collections::hash_map::RandomState::new().build_hasher();
         h.write_u64(n);
-        let dir = root.join(format!("narwhal-load-{}-{:016x}", std::process::id(), h.finish()));
+        let dir = root.join(format!(
+            "narwhal-load-{}-{:016x}",
+            std::process::id(),
+            h.finish()
+        ));
         let mut b = std::fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);

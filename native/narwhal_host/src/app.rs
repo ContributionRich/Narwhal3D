@@ -1865,10 +1865,16 @@ impl App {
             MenuItem::OneLayerOn => {
                 let a = self.history.authority.as_mut().expect("layer_of found one");
                 let mut keep = vec![id];
-                let mut p = a.doc.layer(id).map_or(narwhal_host_document::Id::NIL, |l| l.parent);
+                let mut p = a
+                    .doc
+                    .layer(id)
+                    .map_or(narwhal_host_document::Id::NIL, |l| l.parent);
                 while p != narwhal_host_document::Id::NIL && !keep.contains(&p) {
                     keep.push(p);
-                    p = a.doc.layer(p).map_or(narwhal_host_document::Id::NIL, |l| l.parent);
+                    p = a
+                        .doc
+                        .layer(p)
+                        .map_or(narwhal_host_document::Id::NIL, |l| l.parent);
                 }
                 let layers = a.doc.layers().to_vec();
                 let current = a.doc.current_layer();
@@ -7311,7 +7317,10 @@ mod tests {
         assert!(!a.scene.doc.objects.is_empty(), "the fixture has objects");
         let menu = |a: &mut App, row: u64, item: MenuItem| {
             a.hud.encode(w, h, &mut mono).unwrap();
-            let t = Target::LayerCell { id: row, column: COL_MENU };
+            let t = Target::LayerCell {
+                id: row,
+                column: COL_MENU,
+            };
             let q = a.hud.chrome.as_ref().unwrap().frame().rect_of(&t).unwrap();
             a.click((q[0] + q[2]) / 2.0, h as f64 - (q[1] + q[3]) / 2.0);
             let at = a.hud.layer_popup.expect("the menu is open").at;
@@ -7321,7 +7330,15 @@ mod tests {
         };
         let lay = |a: &App| a.history.authority.as_ref().unwrap().doc.layers().to_vec();
         let obj_layer = |a: &App, id: [u8; 16]| {
-            a.history.authority.as_ref().unwrap().doc.object(hd::Id(id)).unwrap().attributes.layer
+            a.history
+                .authority
+                .as_ref()
+                .unwrap()
+                .doc
+                .object(hd::Id(id))
+                .unwrap()
+                .attributes
+                .layer
         };
         // A fresh empty layer (last row).
         menu(&mut a, 1, MenuItem::NewLayer);
@@ -7337,7 +7354,10 @@ mod tests {
         let undos = a.history.authority.as_ref().unwrap().doc.undo_count();
         menu(&mut a, n, MenuItem::ChangeObjectLayer);
         assert_eq!(obj_layer(&a, moved), fresh, "{}", last(&a));
-        assert_eq!(a.history.authority.as_ref().unwrap().doc.undo_count(), undos + 1);
+        assert_eq!(
+            a.history.authority.as_ref().unwrap().doc.undo_count(),
+            undos + 1
+        );
         // Select Objects on the fresh layer selects exactly that object.
         a.scene.selected.clear();
         menu(&mut a, n, MenuItem::SelectObjects);
@@ -13918,7 +13938,7 @@ mod status_acceptance;
 mod helper_acceptance;
 
 #[cfg(test)]
+mod chrome_availability;
+#[cfg(test)]
 #[path = "app/intake_cancel_tests.rs"]
 mod intake_cancel_tests;
-#[cfg(test)]
-mod chrome_availability;

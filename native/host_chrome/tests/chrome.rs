@@ -890,11 +890,20 @@ fn layers_and_library_scroll_with_the_wheel() {
         })
         .collect();
     lay(&mut c, &s);
-    let last = Target::LayerCell { id: 1099, column: 0 };
-    assert!(c.frame().rect_of(&last).is_none(), "100 layers do not all fit");
+    let last = Target::LayerCell {
+        id: 1099,
+        column: 0,
+    };
+    assert!(
+        c.frame().rect_of(&last).is_none(),
+        "100 layers do not all fit"
+    );
     let first = c
         .frame()
-        .rect_of(&Target::LayerCell { id: 1000, column: 0 })
+        .rect_of(&Target::LayerCell {
+            id: 1000,
+            column: 0,
+        })
         .unwrap();
     let (x, y) = centre(first);
     // Over the viewport the wheel is not the chrome's.
@@ -906,8 +915,17 @@ fn layers_and_library_scroll_with_the_wheel() {
         assert!(c.wheel(x, y, -1.0, &mut s), "the panel takes the wheel");
         lay(&mut c, &s);
     }
-    let r = c.frame().rect_of(&last).expect("the last layer is reachable");
-    assert!(c.frame().rect_of(&Target::LayerCell { id: 1000, column: 0 }).is_none());
+    let r = c
+        .frame()
+        .rect_of(&last)
+        .expect("the last layer is reachable");
+    assert!(c
+        .frame()
+        .rect_of(&Target::LayerCell {
+            id: 1000,
+            column: 0
+        })
+        .is_none());
     let acts = click(&mut c, r, PointerButton::Left);
     assert!(
         format!("{acts:?}").contains("1099"),
@@ -922,7 +940,13 @@ fn layers_and_library_scroll_with_the_wheel() {
         lay(&mut c, &s);
     }
     assert_eq!(s.layers_scroll, 0);
-    assert!(c.frame().rect_of(&Target::LayerCell { id: 1000, column: 0 }).is_some());
+    assert!(c
+        .frame()
+        .rect_of(&Target::LayerCell {
+            id: 1000,
+            column: 0
+        })
+        .is_some());
 
     // Library: 40 assets, the last one only reachable by scrolling.
     s.dock_tab = DockTab::Library;
@@ -943,13 +967,19 @@ fn layers_and_library_scroll_with_the_wheel() {
     lay(&mut c, &s);
     let last = Target::LibraryAsset("a39".into());
     assert!(c.frame().rect_of(&last).is_none());
-    let tile = c.frame().rect_of(&Target::LibraryAsset("a0".into())).unwrap();
+    let tile = c
+        .frame()
+        .rect_of(&Target::LibraryAsset("a0".into()))
+        .unwrap();
     let (x, y) = centre(tile);
     for _ in 0..30 {
         assert!(c.wheel(x, y, -1.0, &mut s));
         lay(&mut c, &s);
     }
-    let r = c.frame().rect_of(&last).expect("the last asset is reachable");
+    let r = c
+        .frame()
+        .rect_of(&last)
+        .expect("the last asset is reachable");
     assert_eq!(
         click(&mut c, r, PointerButton::Left),
         vec![Action::LibraryInsert("a39".into()), Action::Redraw]
