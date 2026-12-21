@@ -110,6 +110,7 @@ extern "C" {
 #define NC_COMMAND_MOVE_FACE 55u /* surface_cmds */
 #define NC_COMMAND_MOVE_EDGE 56u /* surface_cmds */
 #define NC_COMMAND_SWEEP2 69u /* surface_cmds */
+#define NC_COMMAND_EXTRUDE 92u /* #1219: curves or surfaces, straight or tapered, with the popup's parameter set */
 #define NC_COMMAND_REVOLVE 29u /* #52: profile, axis, start/revolution angles, FullCircle/DeleteInput/SplitAtTangents */
 #define NC_COMMAND_ORIENT 71u /* two reference points onto two target points; Scale No/1D/3D; TRANSFORM_OBJECTS / COPY_TRANSFORMED */
 #define NC_COMMAND_ORIENT3PT 72u /* three reference points onto three target points; Scale; TRANSFORM_OBJECTS / COPY_TRANSFORMED */
@@ -403,6 +404,20 @@ extern "C" {
 #define NC_TRIM_ITEM_SURFACE 1u
 #define NC_TRIM_JOINED 1u
 #define NC_TRIM_REMOVED_WRAPS 2u
+/* The unified Extrude (#1219). nc_session_effect_names = the profiles in selection
+ * order. nc_session_effect_points = [[distance, flags, taper_deg], unit direction];
+ * flags use NC_EXTRUDE_CMD_* and bits 8-9 hold the corner style (0 Sharp, 1 Round,
+ * 2 Smooth). taper_deg is the effective draft in degrees, positive growing outward;
+ * the host negates it for the kernel's inward-positive draft. APPLIED revision >
+ * effect_revision, text = created display names joined by ", ". */
+#define NC_EFFECT_EXTRUDE 88u
+#define NC_EXTRUDE_CMD_BOTH_SIDES 1u
+#define NC_EXTRUDE_CMD_SOLID 2u
+#define NC_EXTRUDE_CMD_DELETE_INPUT 4u
+#define NC_EXTRUDE_CMD_KEEP_ORIGINAL 8u
+#define NC_EXTRUDE_CMD_CLAMPED 16u
+#define NC_EXTRUDE_CMD_SPLIT_HALVES 32u
+#define NC_EXTRUDE_CMD_CORNERS_SHIFT 8u
 #define NC_DIVIDE_ROLE_SELECT 0u
 #define NC_DIVIDE_ROLE_VALUE 1u
 #define NC_DIVIDE_ROLE_CURVES 2u
@@ -1165,6 +1180,7 @@ int32_t nc_controller_report(const NcControllerOutcome *outcome, NcControllerAct
 #define NC_SELECT_SMALL 34u /* SelSmall: arguments limit, OmitPoints; diagonal in fingerprint */
 #define NC_SELECT_ID 20u        /* arguments[0] = object ID; fingerprint carries Attributes.Id */
 #define NC_SELECT_BAD_OBJECTS 35u /* visible, unlocked objects failing the validity check (#999) */
+#define NC_SELECT_NON_MANIFOLD 36u /* visible, unlocked, non-abnormal non-manifold breps/meshes */
 /* 15-19 return their report from nc_selection_compute; rows past object_count +
  * before_count are arguments[]. */
 #define NC_OBJECT_OTHER 0u      /* kind: the rhino3dm geometry class */
@@ -1185,6 +1201,7 @@ int32_t nc_controller_report(const NcControllerOutcome *outcome, NcControllerAct
 #define NC_OBJECT_SHAPE_UNKNOWN 512u /* the four shape facts above were unreadable */
 /* NC_OBJECT_CLOSED / _UNKNOWN also carry a brep or extrusion IsSolid. */
 #define NC_OBJECT_INVALID 1024u  /* failed kernel/openNURBS validity check */
+#define NC_OBJECT_NON_MANIFOLD 2048u /* brep or mesh edge shared by 3 or more faces */
 #define NC_APPLY_VIEWPORT 1u    /* apply through the viewport session (refuse without one) */
 #define NC_APPLY_DOCUMENT 2u    /* apply on the document context */
 #define NC_APPLY_ADD 3u         /* apply on the document context; rows >= object_count are before[] */

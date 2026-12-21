@@ -75,8 +75,9 @@ impl AiPanel {
     pub fn apply(&mut self, a: &Action) -> bool {
         match a {
             Action::AiFocus(f) => self.focus = *f,
-            Action::AiToggleSettings => {
-                self.settings_open = !self.settings_open;
+            // Closing discards the edits: the host's (AiCancelSettings).
+            Action::AiToggleSettings if !self.settings_open => {
+                self.settings_open = true;
                 self.focus = None;
             }
             Action::AiNextProvider if !self.providers.is_empty() => {
@@ -234,9 +235,19 @@ impl Chrome {
                 false,
             )?;
             y -= row + gap;
+            // Cancel | Save settings (the Python settings popup's footer order).
+            let mid_x = x0 + ((x1 - x0) / 3.0).round();
             boxed(
                 l,
-                [x0, y - row, x1, y],
+                [x0, y - row, mid_x - gap / 2.0, y],
+                "Cancel",
+                Target::AiCancel,
+                "BORDER",
+                false,
+            )?;
+            boxed(
+                l,
+                [mid_x + gap / 2.0, y - row, x1, y],
                 "Save settings",
                 Target::AiSave,
                 "ACCENT",
@@ -358,6 +369,7 @@ impl Chrome {
     pub(crate) fn ai_click(target: Target) -> Vec<Action> {
         let a = match target {
             Target::AiSettings => Action::AiToggleSettings,
+            Target::AiCancel => Action::AiCancelSettings,
             Target::AiProvider => Action::AiNextProvider,
             Target::AiField(f) => Action::AiFocus(Some(f)),
             Target::AiConsent => Action::AiToggleConsent,

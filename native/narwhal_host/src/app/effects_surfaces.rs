@@ -246,6 +246,86 @@ impl App {
         best.map(|b| (b.1, b.2))
     }
 
+    /// The unified Extrude (#1219, #1303): every picked curve or planar surface along the
+    /// one resolved direction, straight or drafted, as the exact `extrusion`/`prism`
+    /// recipes ExtrudeCrv, ExtrudeCrvTapered and ExtrudeSrf already replay -- published
+    /// as ONE Undo record. Anything a recipe cannot carry is refused by name first.
+    pub(super) fn extrude_effect(
+        &mut self,
+        r: narwhal_command_core::extrude::ExtrudeCommandRequest,
+    ) -> Result<(String, bool), String> {
+        let doc = &self.scene.doc;
+        let taper = r.taper_deg;
+        let both = r.both_sides();
+        if taper != 0.0 && both {
+            // OURS: the plan asks for two drafted halves joined; not built yet.
+            return Err(
+                "Extrude: a tapered BothSides extrusion is not implemented in the native \
+                 host yet"
+                    .into(),
+            );
+        }
+        let dir = r.direction.map(|v| v * r.distance);
+        let solid = r.solid();
+        // The popup's taper grows OUTWARD when positive; the recipe's draft is
+        // positive INWARD (ExtrudeCrvTapered's DraftAngle).
+        let draft = |mut j: Value| {
+            if taper != 0.0 {
+                j["draft"] = (-taper).into();
+                j["corners"] = ["Sharp", "Round", "Smooth"][(r.corners() as usize).min(2)].into();
+            }
+            j
+        };
+        let mut made = Vec::new();
+        for n in &r.names {
+            let recipe = match doc.objects.iter().find(|o| &o.id_string() == n) {
+                None => return Err(format!("Extrude: {n}: no longer in the document")),
+                Some(o) => match &o.geometry {
+                    Geometry::Curve(c) if taper == 0.0 => json!({"kind": "extrusion",
+                        "profile": super::extrusion_profile(c), "dir": dir, "both": both,
+                        "solid": solid}),
+                    Geometry::Curve(c) => draft(json!({"kind": "extrusion",
+                        "profile": typed_profile(c), "dir": dir, "both": false,
+                        "solid": solid})),
+                    Geometry::Solid(_) => {
+                        let a = recipe_named(doc, n)?;
+                        if face_normal(&a).is_none() {
+                            return Err(format!(
+                                "Extrude: {n}: only a planar surface can be extruded in the \
+                                 native host yet"
+                            ));
+                        }
+                        // As ExtrudeSrf: one boundary extrudes as its profile, so a disc
+                        // gives {CYLINDER:1, PLANE:2}; a region with holes is the prism.
+                        let loops = a["loops"].as_array().map_or(0, Vec::len);
+                        match a["loops"][0].as_array().filter(|l| l.len() == 1) {
+                            Some(l) if loops == 1 => draft(json!({"kind": "extrusion",
+                                "profile": l[0], "dir": dir, "both": both, "solid": solid})),
+                            _ => draft(json!({"kind": "prism", "a": a, "dir": dir,
+                                "both": both, "solid": solid})),
+                        }
+                    }
+                    _ => return Err(format!("Extrude: {n}: not a curve or surface")),
+                },
+            };
+            made.push(exact_solid("Extrude", recipe)?);
+        }
+        let remove = if r.delete_input() && !r.keep_original() {
+            r.names.clone()
+        } else {
+            Vec::new()
+        };
+        let color = doc
+            .objects
+            .iter()
+            .find(|o| r.names.first() == Some(&o.id_string()))
+            .map_or(crate::edit::DEFAULT_COLOR, |o| o.color);
+        let names = self
+            .history
+            .replace(&mut self.scene.doc, &remove, made, color)?;
+        Ok((names.join(", "), true))
+    }
+
     pub(super) fn surface_effect(&mut self, r: SurfaceRequest) -> Result<(String, bool), String> {
         if matches!(r.command, CommandId::MoveFace | CommandId::MoveEdge) {
             return self.move_part_effect(r);
@@ -847,6 +927,21 @@ fn closest_on_triangle(p: P3, [a, b, c]: [P3; 3]) -> P3 {
     at(vb * den, vc * den)
 }
 
+/// A planar surface's frame for the unified Extrude: a point of its outer loop and its
+/// unit plane normal; `None` for anything else (curves are framed by `extrude_frame`).
+pub(super) fn surface_frame(doc: &Document, name: &str) -> Option<(P3, P3)> {
+    let a = recipe_named(doc, name).ok()?;
+    let normal = face_normal(&a)?;
+    let first = a.get("loops")?.get(0)?.get(0)?;
+    let start: P3 = match first.get("ctype")?.as_str()? {
+        "circle" => serde_json::from_value(first.get("center")?.clone()).ok()?,
+        "polyline" => serde_json::from_value(first.get("points")?.get(0)?.clone()).ok()?,
+        "nurbs" => serde_json::from_value(first.get("poles")?.get(0)?.clone()).ok()?,
+        _ => return None,
+    };
+    Some((start, normal))
+}
+
 /// The normal of a `planar_face` recipe's outer loop (the surfaces PlanarSrf/Plane make).
 fn face_normal(a: &Value) -> Option<P3> {
     if a.get("kind")?.as_str()? != "planar_face" {
@@ -1399,5 +1494,103 @@ mod tests {
         assert_eq!(i.airtight, 1);
         let slab = std::f64::consts::PI * 4.0 * 2.0;
         assert!((i.volume - slab).abs() < 1e-6 * slab, "{}", i.volume);
+    }
+
+    /// #1303: the unified Extrude runs in the host. A circle is the exact
+    /// {CYLINDER:1, PLANE:2} solid along the curve-plane normal, and ONE Undo removes it.
+    #[test]
+    fn unified_extrude_of_a_circle_is_an_exact_cylinder_and_one_undo_step() {
+        let mut a = app();
+        typed(&mut a, "Circle\n0,0,0\n2\n");
+        let c = name(&a, 0);
+        typed(&mut a, &format!("Extrude\n{c}\n3\n"));
+        assert_eq!(a.scene.doc.objects.len(), 2, "{}", last(&a));
+        let (v, i) = last_solid(&a);
+        assert_eq!(v["kind"], "extrusion", "{}", last(&a));
+        assert_eq!(
+            (i.airtight, i.face_count, planes(&i), i.kinds[1]),
+            (1, 3, 2, 1),
+            "{i:?}"
+        );
+        let cyl = std::f64::consts::PI * 4.0 * 3.0;
+        assert!((i.volume - cyl).abs() < 1e-6 * cyl, "{}", i.volume);
+        assert!(last(&a).starts_with("Created"), "{}", last(&a));
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        assert_eq!(name(&a, 0), c, "the profile stays");
+    }
+
+    /// A Front-plane square extrudes along ITS normal (Y), Solid=No leaves an open
+    /// four-plane tube, and DeleteInput removes the profile in the same Undo step.
+    #[test]
+    fn unified_extrude_follows_the_profile_normal_and_its_options() {
+        let mut a = app();
+        typed(&mut a, "Polyline\n0,0,0\n4,0,0\n4,0,4\n0,0,4\nC\n");
+        let c = name(&a, 0);
+        typed(
+            &mut a,
+            &format!("Extrude\n{c}\nSolid=No\nDeleteInput=Yes\n2\n"),
+        );
+        assert_eq!(a.scene.doc.objects.len(), 1, "{}", last(&a));
+        let (v, i) = last_solid(&a);
+        let d = &v["dir"];
+        assert!(
+            d[1].as_f64().unwrap().abs() == 2.0 && d[2].as_f64().unwrap() == 0.0,
+            "{d}"
+        );
+        assert_eq!((i.airtight, i.face_count, planes(&i)), (0, 4, 4), "{i:?}");
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        assert_eq!(name(&a, 0), c, "one Undo brings the profile back");
+    }
+
+    /// Tapered: a positive taper grows OUTWARD (the popup's sign), so the drafted square
+    /// holds more than the straight prism's 32 and stays six exact planes.
+    #[test]
+    fn unified_extrude_tapered_grows_outward_and_stays_planar() {
+        let mut a = app();
+        typed(&mut a, "Polyline\n0,0,0\n4,0,0\n4,4,0\n0,4,0\nC\n");
+        let c = name(&a, 0);
+        typed(&mut a, &format!("Extrude\n{c}\nMode=Tapered\n2\n"));
+        let (v, i) = last_solid(&a);
+        assert_eq!(v["draft"], -5.0, "{:?}", a.hud.cmd.transcript());
+        assert_eq!((i.airtight, i.face_count, planes(&i)), (1, 6, 6), "{i:?}");
+        assert!(i.volume > 32.0 && i.volume < 40.0, "{}", i.volume);
+        // Tapered BothSides is refused by name and changes nothing.
+        let before = a.scene.doc.objects.len();
+        typed(
+            &mut a,
+            &format!("Extrude\n{c}\nMode=Tapered\nBothSides=Yes\n2\n"),
+        );
+        assert!(
+            a.hud
+                .cmd
+                .transcript()
+                .iter()
+                .any(|l| l.contains("tapered BothSides")),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!(a.scene.doc.objects.len(), before);
+    }
+
+    /// A planar surface (a PlanarSrf disc) extrudes to the same exact cylinder.
+    #[test]
+    fn unified_extrude_of_a_planar_surface_is_exact() {
+        let mut a = app();
+        typed(&mut a, "Circle\n0,0,0\n2\n");
+        let c = name(&a, 0);
+        typed(&mut a, &format!("PlanarSrf\n{c}\n\n"));
+        let s = name(&a, 1);
+        typed(&mut a, &format!("Extrude\n{s}\n3\n"));
+        assert_eq!(a.scene.doc.objects.len(), 3, "{:?}", a.hud.cmd.transcript());
+        let (_, i) = last_solid(&a);
+        assert_eq!(
+            (i.airtight, i.face_count, planes(&i), i.kinds[1]),
+            (1, 3, 2, 1),
+            "{i:?}"
+        );
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 2);
     }
 }

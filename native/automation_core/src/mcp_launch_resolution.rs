@@ -491,6 +491,9 @@ fn plan(input: &[u8]) -> Result<Value, &'static str> {
             )?;
             Ok(json!({"env": pairs}))
         }
+        "private_config_retention" | "reap_owned" => {
+            crate::mcp_private_lifecycle::handle_rpc(op, input)
+        }
         _ => Err(ERR_INVALID_REQUEST),
     }
 }

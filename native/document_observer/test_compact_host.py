@@ -60,6 +60,13 @@ class CompactHost(unittest.TestCase):
                                     capture_output=True, timeout=20)
             self.assertEqual(result.returncode, 0, result.stderr.decode())
 
+    def test_named_compact_refusal_is_preserved(self):
+        model = r3.File3dm()
+        attributes = r3.ObjectAttributes(); attributes.Name = 'x' * 4097
+        model.Objects.AddPoint(r3.Point3d(1, 2, 3), attributes)
+        with self.assertRaisesRegex(RuntimeError, '^observation name limit$'):
+            observer.observe_compact(model, capsule)
+
     def test_actual_host_parity_and_unchanged(self):
         model = r3.File3dm()
         geometries = [r3.Point(r3.Point3d(1, 2, 3)),

@@ -49,29 +49,29 @@ impl io::Write for LimitedOutput {
 }
 
 #[derive(Deserialize)]
-struct Request {
-    page_w_mm: f64,
-    page_h_mm: f64,
-    hairline: bool,
+pub struct Request {
+    pub page_w_mm: f64,
+    pub page_h_mm: f64,
+    pub hairline: bool,
     #[serde(default)]
-    title: String,
-    strokes: Vec<Stroke>,
-    layers: Vec<Layer>,
+    pub title: String,
+    pub strokes: Vec<Stroke>,
+    pub layers: Vec<Layer>,
 }
 
 #[derive(Deserialize)]
-struct Stroke {
-    beziers: Vec<[[f64; 2]; 4]>,
-    closed: bool,
-    rgb: [f64; 3],
-    width_mm: f64,
-    layer: String,
+pub struct Stroke {
+    pub beziers: Vec<[[f64; 2]; 4]>,
+    pub closed: bool,
+    pub rgb: [f64; 3],
+    pub width_mm: f64,
+    pub layer: String,
 }
 
 #[derive(Deserialize)]
-struct Layer {
-    name: String,
-    guid_le: [u8; 16],
+pub struct Layer {
+    pub name: String,
+    pub guid_le: [u8; 16],
 }
 
 type Bounds = (i32, i32, i32, i32);
@@ -1352,7 +1352,7 @@ fn le_u32(data: &[u8], offset: usize) -> Result<u32, String> {
     Ok(u32::from_le_bytes(bytes.try_into().unwrap()))
 }
 
-fn validate_package_bytes(package: &[u8]) -> Result<(), String> {
+fn decode_package_bytes(package: &[u8]) -> Result<reader::Drawing, String> {
     if package.len() < 22 {
         return Err("CDR ZIP is truncated".to_owned());
     }
@@ -1484,8 +1484,25 @@ fn validate_package_bytes(package: &[u8]) -> Result<(), String> {
         return Err("CDR ZIP identity or previews are invalid".to_owned());
     }
     crate::reader::decode(&entries[1], &entries[7])
-        .map_err(|error| format!("CDR ZIP RIFF is invalid: {error}"))?;
-    Ok(())
+        .map_err(|error| format!("CDR ZIP RIFF is invalid: {error}"))
+}
+
+fn validate_package_bytes(package: &[u8]) -> Result<(), String> {
+    decode_package_bytes(package).map(|_| ())
+}
+
+/// The Rust caller's form of `narwhal_cdr_v15_package` + `narwhal_cdr_v15_validate_package`
+/// (`cdr_writer.write_cdr`): the request JSON (`native_cdr._request_packet`) as a complete,
+/// validated CorelDRAW v15 package.
+pub fn package_v15(request_json: &[u8]) -> Result<Vec<u8>, String> {
+    if request_json.len() > MAX_INPUT_BYTES {
+        return Err("the CDR request is too large".into());
+    }
+    let request = serde_json::from_slice::<Request>(request_json)
+        .map_err(|e| format!("invalid CDR request: {e}"))?;
+    let data = encode_package(&request)?;
+    validate_package_bytes(&data).map_err(|e| format!("CDR package failed validation: {e}"))?;
+    Ok(data)
 }
 
 fn encode_package(request: &Request) -> Result<Vec<u8>, String> {
@@ -1800,6 +1817,50 @@ pub unsafe extern "C" fn narwhal_cdr_v15_read_error(
     // SAFETY: caller promises output_capacity writable bytes; it is large enough.
     unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), output, data.len()) };
     0
+}
+
+pub use reader::{Drawing, Object as DrawingObject, Path as DrawingPath};
+
+/// Native exact fixed-grid v15 subset. Unlike the legacy C encoder, refuses
+/// coordinate quantization: each page-centred cubic pole must already lie on
+/// CDR's 1/10000 mm integer grid. No rational-to-polynomial fitting is performed.
+pub fn encode_exact_v15_package(request: &Request) -> Result<Vec<u8>, String> {
+    validate_request(request)?;
+    for stroke in &request.strokes {
+        for segment in &stroke.beziers {
+            for p in segment {
+                for axis in [0, 1] {
+                    let extent = if axis == 0 {
+                        request.page_w_mm
+                    } else {
+                        request.page_h_mm
+                    };
+                    let value = (p[axis] - extent / 2.0) * UNITS_PER_MM;
+                    if !value.is_finite() || value != value.round_ties_even() {
+                        return Err("CDR exact export: unsupported coordinate outside the 0.0001 mm fixed grid".into());
+                    }
+                }
+            }
+        }
+    }
+    let bytes = encode_package(request)?;
+    if bytes.len() > MAX_INPUT_BYTES {
+        return Err("CDR exact export exceeds the native import size limit".into());
+    }
+    Ok(bytes)
+}
+
+/// Decode the existing bounded v15 curve subset: a raw CDRF RIFF stream or the
+/// established nine-entry v15 ZIP package. General CDR files are not promised.
+pub fn decode_v15_subset(bytes: &[u8]) -> Result<Drawing, String> {
+    if bytes.len() > MAX_INPUT_BYTES {
+        return Err("CDR input exceeds 64 MiB limit".into());
+    }
+    if bytes.starts_with(b"PK") {
+        decode_package_bytes(bytes)
+    } else {
+        reader::decode(bytes, &[])
+    }
 }
 
 #[cfg(test)]

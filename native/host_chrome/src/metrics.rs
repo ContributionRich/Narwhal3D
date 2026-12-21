@@ -10,6 +10,7 @@ pub const CATEGORY_H: f64 = 78.0; // MEASURED design.CATEGORY_H
 pub const CATEGORY_BUTTON_W: f64 = 80.0; // MEASURED design.CATEGORY_BUTTON_W
 pub const CATEGORY_GAP: f64 = 3.0; // MEASURED design.CATEGORY_GAP
 pub const CATEGORY_PAD_X: f64 = 7.0; // MEASURED design.CATEGORY_PAD_X
+pub const CATEGORY_WHEEL_STEP: f64 = 83.0; // MEASURED ui.py `_fpx(83)` per wheel notch
 pub const COMMAND_BOX_H: f64 = 65.0; // MEASURED design.COMMAND_BOX_H
 pub const COMMAND_MARGIN: f64 = 5.0; // MEASURED design.COMMAND_MARGIN
 pub const CHIP_RADIUS: f64 = 4.0; // MEASURED design.CHIP_RADIUS

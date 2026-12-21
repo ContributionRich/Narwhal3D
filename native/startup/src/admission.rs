@@ -134,6 +134,9 @@ pub const SELECTION_EXPORTS: &[&str] = &[
     "narwhal_subobject_nearest_polyline_v1",
     "narwhal_subobject_toggle_v1",
     "narwhal_occlusion_ray_f64",
+    "narwhal_triangle_bvh_build_f64",
+    "narwhal_triangle_bvh_ray_cast_f64",
+    "narwhal_triangle_bvh_free",
 ];
 
 /// `narwhal3d/native_cdr.py` `_REQUIRED_EXPORTS`, in the same order.
@@ -176,6 +179,30 @@ pub const CDR: Core = Core {
     exports: CDR_EXPORTS,
     expand_user: false,
     development_slots: Some("cdr-core"),
+};
+
+/// Plain observer ABI; native document clients admit this descriptor before use.
+pub const DOCUMENT_OBSERVER: Core = Core {
+    component: "document observer",
+    env: "NARWHAL_DOCUMENT_OBSERVER_CORE",
+    stem: "narwhal_document_observer",
+    abi_symbol: "nwo_abi_version",
+    abi: 1,
+    exports: &["nwo_observe_v1", "nwo_free_v1"],
+    expand_user: true,
+    development_slots: Some("document-observer-core"),
+};
+
+/// Python-free exact native document mirror reader.
+pub const DOCUMENT_MIRROR: Core = Core {
+    component: "document mirror",
+    env: "NARWHAL_DOCUMENT_MIRROR_CORE",
+    stem: "narwhal_document_mirror",
+    abi_symbol: "nwm_reader_abi_version",
+    abi: 1,
+    exports: &["nwm_read_v1", "nwm_free"],
+    expand_user: true,
+    development_slots: Some("document-mirror-core"),
 };
 
 /// Every core admitted before the Python preflight, in admission order.

@@ -25,6 +25,13 @@ pub struct Object {
     /// Topological vertices in `TopExp::MapShapes` order.
     pub vertices: Vec<Point>,
 }
+impl Object {
+    /// Unique exact B-rep boundaries only. Isocurves and face triangles are separate
+    /// display layers and must never be promoted to topological edge wires.
+    pub fn boundary_wires(&self) -> impl ExactSizeIterator<Item = &Polyline> {
+        self.edges.iter()
+    }
+}
 #[derive(Debug, Clone)]
 pub struct Master {
     pub id: String,
@@ -46,6 +53,24 @@ impl Master {
             id,
             bytes: bytes.to_vec(),
         })
+    }
+    /// The exact outward frame of a planar face in OCCT MapShapes order. No mesh read.
+    pub fn face_plane(&self, index: u32) -> Result<Option<[Point; 4]>> {
+        let mut frame = [[0.0; 3]; 4];
+        // SAFETY: immutable byte input and twelve writable, contiguous doubles.
+        let status = unsafe {
+            hs_face_plane(
+                self.bytes.as_ptr(),
+                self.bytes.len(),
+                index,
+                frame.as_mut_ptr().cast(),
+            )
+        };
+        match status {
+            1 => Ok(Some(frame)),
+            0 => Ok(None),
+            _ => Err(Error("invalid exact master or face index".into())),
+        }
     }
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
@@ -151,6 +176,7 @@ impl Scene {
 extern "C" {
     fn narwhal_geometry_core_abi_version() -> u32;
     fn narwhal_geometry_core_capabilities() -> u64;
+    fn hs_face_plane(bytes: *const u8, len: usize, index: u32, output: *mut f64) -> i32;
     fn hs_tess(bytes: *const u8, len: usize, tol: f64, isos: u32) -> *mut c_void;
     fn hs_free(p: *mut c_void);
     fn hs_data(p: *const c_void) -> *const f64;
@@ -367,5 +393,32 @@ mod tests {
                 0
             )
             .is_err());
+    }
+}
+
+#[cfg(test)]
+mod cplane_tests {
+    use super::*;
+    #[test]
+    fn b5_exact_face_query_without_any_display_mesh() {
+        let m = Master::from_recipe("cylinder", br#"{"kind":"cylinder","radius":2,"height":4}"#)
+            .unwrap();
+        let before = m.bytes().to_vec();
+        let planes: Vec<_> = (0..3).map(|i| m.face_plane(i).unwrap()).collect();
+        assert_eq!(planes.iter().filter(|p| p.is_some()).count(), 2);
+        assert!(planes
+            .iter()
+            .flatten()
+            .any(|p| p[0][2] == 4.0 && p[3][2] == 1.0));
+        assert!(planes
+            .iter()
+            .flatten()
+            .any(|p| p[0][2] == 0.0 && p[3][2] == -1.0));
+        assert!(m.face_plane(3).is_err());
+        assert!(Master::from_bytes("bad", b"invalid")
+            .unwrap()
+            .face_plane(0)
+            .is_err());
+        assert_eq!(m.bytes(), before);
     }
 }

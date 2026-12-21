@@ -24,6 +24,7 @@ use std::collections::BTreeSet;
 mod ai_panel;
 mod annot;
 mod clipboard;
+mod cplane;
 mod ctxmenu;
 mod curve_cmds;
 mod curves1;
@@ -36,18 +37,29 @@ mod effects_move_parts;
 mod effects_surfaces;
 mod effects_sweeps;
 mod extract;
+mod file_entry;
 mod gumball_menu;
 mod input;
+pub use input::{DividerDrag, PointerShape, DIVIDER_GRAB_PX, MIN_VIEW_PX};
 mod insert;
 mod intersect;
 mod library;
 mod measure;
 mod parts;
 mod picture;
+mod popup_keys;
 mod previews;
+mod print_out;
 mod project;
 pub use ai_panel::service_ai_capture;
 pub use picture::service_capture;
+mod history_cplanes;
+mod lifecycle;
+pub use lifecycle::{startup_jobs, sweep_stages, StartupJob};
+#[cfg(test)]
+mod lifecycle_tests;
+#[cfg(test)]
+mod load_open_tests;
 mod props;
 mod report;
 mod unsaved;
@@ -121,6 +133,8 @@ pub struct App {
     doc_prompt: Option<docstate::DocPrompt>,
     /// Exit was allowed (nothing unsaved, or saved/discarded on request).
     exit_approved: bool,
+    /// The unsaved-work guard of the document on show (Close / Open / New / Exit).
+    doc_guard: unsaved::DocGuard,
     /// The open Properties picker's edits, row by row.
     prop_choices: Vec<props::Choice>,
     /// A running Insert (its prompts and preview).
@@ -140,6 +154,7 @@ pub struct App {
     crv_tool: Option<curves1::Running>,
     crv3: Option<curves3::Running>,
     crv3_sticky: curves3::Sticky,
+    cplaning: Option<cplane::Pending>,
     /// The AutoSave settings (None: this run never autosaves, e.g. tests).
     pub autosave_settings: Option<narwhal_host_document::autosave::AutosaveSettings>,
     /// The preferences file a real session keeps its settings in (None: tests,
@@ -156,6 +171,12 @@ pub struct App {
     /// Library thumbnails registered with the painter: thumbnail path -> image id.
     library_thumbs: std::collections::BTreeMap<String, u32>,
     /// The running autosave: the document generation and path it follows.
+    /// The startup jobs not yet run (#1136), in order.
+    startup: std::collections::VecDeque<StartupJob>,
+    /// The load in flight (Open or accepted recovery) and what it becomes when ready.
+    loading: Option<(crate::load_open::Pending, lifecycle::LoadKind)>,
+    /// Open polls from the event loop instead of waiting (the live window sets it).
+    pub async_open: bool,
     autosave: Option<(
         u64,
         Option<std::path::PathBuf>,
@@ -189,7 +210,20 @@ pub struct App {
     /// A running Gumball drag.
     gum: Option<GumDrag>,
     /// A viewport divider being dragged: (vertical line?, its current fraction).
-    divider: Option<(bool, f64)>,
+    divider: Option<input::DividerDrag>,
+    /// The floating dock panel being moved: the grab point's offset from its corner.
+    float_drag: Option<(f64, f64)>,
+    /// The floating dock panel being resized: the grab point's offset from its
+    /// bottom-right corner.
+    float_resize: Option<(f64, f64)>,
+    /// The Print dialog's last printed settings (it reopens on them).
+    print_settings: Option<narwhal_host_chrome::panels::print_dialog::PrintSettings>,
+    /// The Print settings the preferences file keeps (`print_settings`): restored by
+    /// the session's first Print, rewritten by every close of the dialog.
+    print_saved: Option<serde_json::Map<String, serde_json::Value>>,
+    /// The file the next Print writes, without asking (tests and automation; Python
+    /// `print_dialog_print(path)`).
+    pub(crate) print_target: Option<std::path::PathBuf>,
     /// A clicked Gumball handle waiting for its typed value.
     gum_typed: Option<(
         narwhal_host_gumball::Mode,
@@ -211,6 +245,8 @@ pub struct App {
     last_title: Option<(std::time::Instant, usize)>,
     /// The open context or middle-button menu's row actions (it uses the choose popup).
     popup_actions: Option<Vec<ctxmenu::Action>>,
+    /// The open popup's keyboard-highlighted row, with that popup's anchor.
+    popup_row: Option<(usize, [f64; 2])>,
     /// The Gumball menu's settings (relocation, alignment, dragging).
     gum_menu: gumball_menu::State,
 }
@@ -430,6 +466,21 @@ fn primitive_recipe(
     }
 }
 
+/// A command the host starts by name because it has no catalog row
+/// (`catalog::HOST_ONLY`): its id and display name.
+fn by_name_command(word: &str) -> Option<(narwhal_command_core::engine::CommandId, &'static str)> {
+    let bare = word.trim().trim_start_matches(['_', '-']);
+    [
+        (
+            narwhal_command_core::engine::CommandId::ArcBlend,
+            "ArcBlend",
+        ),
+        (narwhal_command_core::engine::CommandId::Extrude, "Extrude"),
+    ]
+    .into_iter()
+    .find(|(_, n)| bare.eq_ignore_ascii_case(n))
+}
+
 fn exact_solid(what: &str, recipe: serde_json::Value) -> Result<Geometry, String> {
     if !cfg!(feature = "exact") {
         return Err(format!(
@@ -487,8 +538,9 @@ fn closed_planar(c: &crate::document::NurbsCurve) -> bool {
 /// See [`App::thumbnail`].
 pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>), String>>;
 
-/// Catalog commands the host runs itself (structure, control points, selection).
-pub const HOST_RUN_COMMANDS: [&str; 72] = [
+/// Catalog commands the host runs itself (structure, control points, selection,
+/// clipboard).
+pub const HOST_RUN_COMMANDS: [&str; 78] = [
     "Text",
     "Leader",
     "Dim",
@@ -507,6 +559,7 @@ pub const HOST_RUN_COMMANDS: [&str; 72] = [
     "Osnap",
     "DisableOsnap",
     "Ortho",
+    "Planar",
     "Snap",
     "Gumball",
     "HideSwap",
@@ -560,13 +613,20 @@ pub const HOST_RUN_COMMANDS: [&str; 72] = [
     "Helix",
     "Spiral",
     "Parabola",
+    "Parabola3Pt",
+    "Hyperbola",
     "HandleCurve",
+    "CopyToClipboard",
+    "Cut",
+    "Paste",
 ];
 
 /// Chrome command keys the host runs itself (view commands and history), besides the
 /// native catalog's.
-pub const HOST_CHROME_KEYS: [&str; 22] = [
+pub const HOST_CHROME_KEYS: [&str; 26] = [
+    "viewcube",
     "units",
+    "print",
     "picture",
     "viewcapturetofile",
     "new",
@@ -579,15 +639,123 @@ pub const HOST_CHROME_KEYS: [&str; 22] = [
     "purge",
     "close",
     "exit",
+    "cplane",
     "undo",
     "redo",
     "maxviewport",
     "4view",
     "setview",
+    "cplane",
     "setdisplaymode",
     "splitviewporthorizontal",
     "splitviewportvertical",
     "closeviewport",
+];
+
+/// RT-03: chrome keys whose EXACT typed name reaches a host handler in `run_name`
+/// (selection, clipboard, structure, annotation, curve and measuring dispatchers that
+/// run before -- or instead of -- the catalog). Toolbar and menu entries for these
+/// keys enter the same handler as the typed name. Keys whose typed route only reaches
+/// a different command by prefix completion (Fill -> Fillet, Taper, Mesh, Untrim) are
+/// deliberately absent and stay refused by name. `chrome_availability` tests hold this
+/// list truthful against every real toolbar and menu target in both directions.
+pub const HOST_DISPATCH_KEYS: [&str; 95] = [
+    "explode",
+    // #1303: the host curve commands (curves3).
+    "parabola3pt",
+    "hyperbola",
+    "3view",
+    "addtogroup",
+    "angle",
+    "arcblend",
+    "area",
+    "areacentroid",
+    "boundingbox",
+    "changedegree",
+    "changelayer",
+    "checkforupdates",
+    "clearundo",
+    "closecrv",
+    "copytoclipboard",
+    "crvend",
+    "crvstart",
+    "cut",
+    "diameter",
+    "dim",
+    "dimaligned",
+    "dimangle",
+    "dimdiameter",
+    "dimradius",
+    "dir",
+    "disableosnap",
+    "distance",
+    "evaluatept",
+    "extractcontrolpolygon",
+    "extractpt",
+    "flip",
+    "group",
+    "gumball",
+    "handlecurve",
+    "hatch",
+    "helix",
+    "hideswap",
+    "insertknot",
+    "interpcrv",
+    "intersect",
+    "invert",
+    "isolate",
+    "joincopy",
+    "layerstatemanager",
+    "leader",
+    "length",
+    "lines",
+    "lockswap",
+    "matchcrvdir",
+    "namedselections",
+    "ortho",
+    "osnap",
+    "parabola",
+    "paste",
+    "points",
+    "pointsoff",
+    "pointson",
+    "project",
+    "radius",
+    "rebuild",
+    "removefromgroup",
+    "selall",
+    "selclosedcrv",
+    "selclosedpolysrf",
+    "selclosedsrf",
+    "selcrv",
+    "selextrusion",
+    "sellast",
+    "selline",
+    "selmesh",
+    "selnone",
+    "selopencrv",
+    "selopenpolysrf",
+    "selopensrf",
+    "selplanarcrv",
+    "selplanarsrf",
+    "selpolyline",
+    "selpolysrf",
+    "selprev",
+    "selpt",
+    "selsrf",
+    "seltrimmedsrf",
+    "seluntrimmedsrf",
+    "setgroupname",
+    "setobjectname",
+    "snap",
+    "spiral",
+    "text",
+    "ungroup",
+    "ungroupall",
+    "unisolate",
+    "volume",
+    "volumecentroid",
+    "what",
 ];
 
 /// One copy of every named object per transform, in transform-major order, as ONE
@@ -704,6 +872,33 @@ const EXPORT_FILTERS: [(&str, &[&str]); 4] = [
     ("OBJ (*.obj)", &["obj"]),
 ];
 
+/// Print's file: the native save dialog for the chosen printer's format, starting at
+/// `start` (Python `filedialog.ask_save_path("Print", start, (filter,))`). Ok(None):
+/// cancelled; Err: no file dialog in this build.
+#[cfg(feature = "dialogs")]
+fn ask_print_path(
+    destination: usize,
+    start: &std::path::Path,
+) -> Result<Option<std::path::PathBuf>, ()> {
+    use narwhal_host_chrome::panels::print_dialog::DESTINATIONS;
+    let (name, ext) = DESTINATIONS[destination.min(DESTINATIONS.len() - 1)];
+    let mut d = rfd::FileDialog::new()
+        .set_title("Print")
+        .add_filter(name, &[&ext[1..]]);
+    if let Some(dir) = start.parent().filter(|p| p.is_dir()) {
+        d = d.set_directory(dir);
+    }
+    if let Some(n) = start.file_name() {
+        d = d.set_file_name(n.to_string_lossy());
+    }
+    Ok(d.save_file())
+}
+
+#[cfg(not(feature = "dialogs"))]
+fn ask_print_path(_: usize, _: &std::path::Path) -> Result<Option<std::path::PathBuf>, ()> {
+    Err(())
+}
+
 /// The native file dialog with `filters`. `None` when cancelled or without `dialogs`.
 #[cfg(feature = "dialogs")]
 fn ask_file(open: bool, filters: &[(&str, &[&str])]) -> Option<std::path::PathBuf> {
@@ -792,12 +987,25 @@ impl App {
             .authority
             .as_ref()
             .and_then(|a| a.doc.viewport_layout().map(str::to_string));
+        // A file written by another host may have no Narwhal layout JSON.
+        if saved.is_none() {
+            if let Some(a) = &self.history.authority {
+                for (pane, stored) in self.scene.views.iter_mut().zip(a.doc.viewport_views()) {
+                    if let Some(mode) = Mode::IMPLEMENTED
+                        .iter()
+                        .find(|m| m.document_id() == stored.display_mode)
+                    {
+                        pane.mode = *mode;
+                    }
+                }
+            }
+        }
         if let Some(j) = saved {
             if let Err(e) = self.scene.restore_layout(&j) {
                 self.hud.cmd.message(e);
             }
-            self.sync();
         }
+        self.sync();
     }
 
     /// The startup document is what the user started from: nothing is unsaved yet.
@@ -826,6 +1034,8 @@ impl App {
             dialogs: false,
             clipboard: Box::new(MemoryClipboard::default()),
             thumbnail: None,
+            // SnapToLocked is off by default, as in the narwhal3d app (osnap.py,
+            // SnapToLockedCmd); the user's toggle lets snaps reach locked objects.
             osnap: narwhal_host_snaps::Settings::default(),
             alt: false,
             cursor: None,
@@ -834,6 +1044,7 @@ impl App {
             prop_prompt: None,
             doc_prompt: None,
             exit_approved: false,
+            doc_guard: Default::default(),
             prop_choices: Vec::new(),
             inserting: None,
             picturing: None,
@@ -846,6 +1057,7 @@ impl App {
             crv_tool: None,
             crv3: None,
             crv3_sticky: Default::default(),
+            cplaning: None,
             autosave_settings: None,
             prefs_path: None,
             prefs_seen: None,
@@ -855,11 +1067,15 @@ impl App {
             library_drag: None,
             library_thumbs: Default::default(),
             autosave: None,
+            startup: Default::default(),
+            loading: None,
+            async_open: false,
             press: None,
             choosing: None,
             view_menu: None,
             last_title: None,
             popup_actions: None,
+            popup_row: None,
             gum_menu: Default::default(),
             isolated: Vec::new(),
             points_on: Vec::new(),
@@ -876,6 +1092,11 @@ impl App {
             gum_alt: None,
             cmd_ghost: false,
             divider: None,
+            float_drag: None,
+            float_resize: None,
+            print_settings: None,
+            print_saved: None,
+            print_target: None,
         };
         app.width = (app.scene.area[0] + app.scene.area[2]) as u32;
         app.sync();
@@ -906,11 +1127,44 @@ impl App {
             .map(|e| e.key.clone())
             .collect();
         keys.extend(HOST_CHROME_KEYS.iter().map(|k| k.to_string()));
+        keys.extend(HOST_DISPATCH_KEYS.iter().map(|k| k.to_string()));
         self.hud.enable_chrome(&keys)?;
         if self.width > 0 {
             self.resize(self.width, self.height);
         }
         Ok(())
+    }
+
+    /// Menu and toolbar commands use the same history path as keyboard/typed commands.
+    fn run_chrome_command(&mut self, key: &str) -> Changed {
+        if !key.eq_ignore_ascii_case("undo")
+            && !key.eq_ignore_ascii_case("redo")
+            && self.runner.active_name().is_some()
+        {
+            let step = self.runner.feed(Input::Cancel);
+            let _ = self.log(step);
+        }
+        self.hud.cmd.message(format!("> {key}"));
+        let mut changed = self.run_name(key);
+        if changed.geometry {
+            self.scene.rebuild();
+            changed.upload = true;
+        }
+        self.sync();
+        changed
+    }
+
+    /// A wheel turn at window `(x, y)`. `Some` when the chrome took it (the
+    /// pointer is over a panel, bar or menu): the viewport must not zoom.
+    pub fn chrome_wheel(&mut self, x: f64, y: f64, notches: f64) -> Option<Changed> {
+        let hud = &mut self.hud;
+        let chrome = hud.chrome.as_ref()?;
+        chrome
+            .wheel(x, y, notches, &mut hud.chrome_state)
+            .then(|| Changed {
+                redraw: true,
+                ..Default::default()
+            })
     }
 
     /// Pointer or Escape input for the chrome. `None` when the chrome is off or the
@@ -945,14 +1199,7 @@ impl App {
                 continue;
             }
             let c = match a {
-                ChromeAction::RunCommand(key) => {
-                    if self.runner.active_name().is_some() {
-                        let step = self.runner.feed(Input::Cancel);
-                        let _ = self.log(step);
-                    }
-                    self.hud.cmd.message(format!("> {key}"));
-                    self.run_name(&key)
-                }
+                ChromeAction::RunCommand(key) => self.run_chrome_command(&key),
                 ChromeAction::NotImplemented(what) => {
                     self.hud
                         .cmd
@@ -964,9 +1211,33 @@ impl App {
                     Changed::default()
                 }
                 ChromeAction::SetDockTab(t) => {
-                    self.hud.chrome_state.dock_tab = t;
+                    self.show_dock(t);
                     if t == narwhal_host_chrome::DockTab::Library {
                         self.library_refresh();
+                    }
+                    Changed::default()
+                }
+                ChromeAction::CloseDock => {
+                    self.set_dock_open(false);
+                    Changed::default()
+                }
+                ChromeAction::UndockPanel => {
+                    self.undock_panel();
+                    Changed::default()
+                }
+                ChromeAction::RedockPanel => {
+                    self.set_dock_float(None);
+                    Changed::default()
+                }
+                ChromeAction::FloatResizeGrab { x, y } => {
+                    if let Some([fx, fy, fw, fh]) = self.hud.chrome_state.dock_float {
+                        self.float_resize = Some((x - (fx + fw), y - (fy + fh)));
+                    }
+                    Changed::default()
+                }
+                ChromeAction::FloatGrab { x, y } => {
+                    if let Some([fx, fy, ..]) = self.hud.chrome_state.dock_float {
+                        self.float_drag = Some((x - fx, y - fy));
                     }
                     Changed::default()
                 }
@@ -974,7 +1245,8 @@ impl App {
                     if let (Some(id), Some(a)) =
                         (self.layer_of(row), self.history.authority.as_mut())
                     {
-                        a.current_layer = Some(id);
+                        let done = a.set_current_layer(id);
+                        return Some(self.after_layer_edit(done.map(|_| String::new())));
                     }
                     Changed::default()
                 }
@@ -1016,6 +1288,7 @@ impl App {
                 | ChromeAction::AiNextProvider
                 | ChromeAction::AiToggleConsent
                 | ChromeAction::AiSaveSettings
+                | ChromeAction::AiCancelSettings
                 | ChromeAction::AiSend
                 | ChromeAction::AiDecide(_)
                 | ChromeAction::MenuOpened(_)
@@ -1044,6 +1317,10 @@ impl App {
         let mut words = line.split_whitespace();
         let name = words.next()?.trim_start_matches(['_', '-', '!']);
         let s = &mut self.scene;
+        if name.eq_ignore_ascii_case("ViewCube") {
+            self.hud.view_cube_enabled = !self.hud.view_cube_enabled;
+            return Some(Ok(()));
+        }
         if name.eq_ignore_ascii_case("MaxViewport") {
             s.maximize(!s.maximized);
             return Some(Ok(()));
@@ -1142,8 +1419,9 @@ impl App {
         Some(match word.as_str() {
             "open" => self.guard(unsaved::Replace::Open(path)),
             "new" => self.guard(unsaved::Replace::New),
-            "close" | "exit" => self.guard(unsaved::Replace::Exit),
-            "save" | "saveas" => self.save_file(path, word == "saveas"),
+            "close" => self.guard(unsaved::Replace::Close),
+            "exit" => self.guard(unsaved::Replace::Exit),
+            "save" | "saveas" => self.guarded_save(path, word == "saveas"),
             "insert" => match path {
                 Some(p) => self.begin_insert(p),
                 None => Err("Insert: type \"Insert <path>\"".into()),
@@ -1154,6 +1432,10 @@ impl App {
             },
             "viewcapturetofile" => self.request_capture(path),
             "units" => self.units_command(),
+            "print" => match path {
+                Some(p) => Ok(self.print_typed(&p)),
+                None => self.print_command(),
+            },
             "import" | "export" | "purge" => self.exchange(&word, path),
             _ => return None,
         })
@@ -1163,6 +1445,29 @@ impl App {
     /// each (Export changes nothing). A missing path is refused by name (typed runs).
     fn exchange(&mut self, word: &str, path: Option<std::path::PathBuf>) -> Result<String, String> {
         let title = format!("{}{}", word[..1].to_ascii_uppercase(), &word[1..]);
+        // Export's CDRVersion option, typed before the path (OURS syntax:
+        // `Export CDRVersion=17 <path>`; the app's option defaults to 15).
+        let mut cdr_version = "15".to_string();
+        let path = match (word, path) {
+            ("export", Some(p)) => {
+                let text = p.to_string_lossy().into_owned();
+                match text.split_once(' ') {
+                    Some((option, rest))
+                        if option.to_ascii_lowercase().starts_with("cdrversion=") =>
+                    {
+                        cdr_version = option["cdrversion=".len()..].to_string();
+                        if cdr_version != "15" && cdr_version != "17" {
+                            return Err(format!(
+                                "Export: CDRVersion must be 15 or 17, not {cdr_version}"
+                            ));
+                        }
+                        Some(std::path::PathBuf::from(rest.trim().trim_matches('"')))
+                    }
+                    _ => Some(p),
+                }
+            }
+            (_, p) => p,
+        };
         let path = match (word, path) {
             ("purge", _) => std::path::PathBuf::new(),
             (_, Some(p)) => p,
@@ -1177,8 +1482,15 @@ impl App {
             .filter_map(|&k| self.scene.doc.objects.get(k as usize))
             .map(|o| narwhal_host_document::Id(o.id))
             .collect();
+        let flat = ["svg", "pdf", "ai", "cdr"].iter().any(|e| {
+            path.extension()
+                .and_then(|x| x.to_str())
+                .is_some_and(|x| x.eq_ignore_ascii_case(e))
+        });
         let done = if word == "import" {
             self.history.import_message(&path)
+        } else if word == "export" && flat && !ids.is_empty() {
+            self.export_2d(&path, &cdr_version)
         } else {
             let a = self.history.authority.as_mut().expect("set above");
             match word {
@@ -1204,17 +1516,43 @@ impl App {
         let path = path.ok_or(
             "Open: type \"Open <path>\" (the file dialog is not implemented in the native host yet)",
         )?;
-        let (authority, shown, lost) = crate::authority::Authority::open_reported(&path)?;
-        for line in lost {
+        // #1310: the file is staged by the load payload executor, hydrated into an owned
+        // document and committed against the revision it was requested for.
+        self.begin_load(path, lifecycle::LoadKind::Open)
+    }
+
+    /// The host revision a load is requested and committed against (#1310).
+    pub fn load_revision(&self) -> crate::load_open::Revision {
+        crate::load_open::Revision {
+            generation: self.generation,
+            document: self
+                .history
+                .authority
+                .as_ref()
+                .map_or(0, |a| a.doc.revision()),
+            objects: self.scene.doc.objects.len() as u64,
+        }
+    }
+
+    /// Commits a hydrated payload as the document, exactly as today's Open: a fresh
+    /// history (no Undo step back to the previous document) and an unmodified document.
+    /// Refused, with nothing changed, if the host moved on since the load was requested.
+    pub fn commit_loaded(&mut self, h: crate::load_open::Hydrated) -> Result<String, String> {
+        if h.requested != self.load_revision() {
+            return Err(
+                "Open: the document changed while the file was loading; nothing was opened".into(),
+            );
+        }
+        for line in h.lost {
             self.hud.cmd.message(format!("Open: {line}"));
         }
-        let n = shown.objects.len();
-        self.scene.doc = shown;
+        let n = h.shown.objects.len();
+        self.scene.doc = h.shown;
         self.scene.selected.clear();
-        self.history = History::with_authority(authority);
+        self.history = History::with_authority(h.authority);
         self.generation += 1;
         self.restore_saved_layout();
-        Ok(format!("Opened {} ({n} objects)", path.display()))
+        Ok(format!("Opened {} ({n} objects)", h.path.display()))
     }
 
     fn save_file(
@@ -1253,10 +1591,20 @@ impl App {
         }
         // The panes (cameras, construction planes, layout) are saved with the document.
         a.doc.set_viewport_layout(&self.scene.layout_json());
-        a.save(&path)
+        a.doc.set_viewport_views(self.scene.document_views());
+        let copy = a
+            .save_or_copy(&path)
             .map_err(|e| format!("Save: {}", crate::authority::save_hint(&e, &path)))?;
         if let Some(e) = a.doc.preview_error() {
             note = format!(" ({e})");
+        }
+        if copy {
+            // MEASURED file_commands.write_document: the .3dm route's message.
+            return Ok(format!(
+                "Exported {} object(s) to {} -- the model's own file is unchanged{note}",
+                self.scene.doc.objects.len(),
+                path.display()
+            ));
         }
         Ok(format!("Saved {}{note}", path.display()))
     }
@@ -1474,8 +1822,110 @@ impl App {
         let Some(id) = self.layer_of(row) else {
             return Changed::default();
         };
+        let name = self
+            .history
+            .authority
+            .as_ref()
+            .and_then(|a| a.doc.layer(id))
+            .map(|l| l.name.clone())
+            .unwrap_or_default();
+        match item {
+            // The Python app's layer menu "Select Objects": selects the objects on
+            // this layer that can be picked (shown, unlocked; layer and parents on and
+            // unlocked) -- added to the selection.
+            MenuItem::SelectObjects => {
+                let Some(a) = self.history.authority.as_ref() else {
+                    return Changed::default();
+                };
+                let pick: Vec<[u8; 16]> = a
+                    .doc
+                    .objects()
+                    .filter(|o| {
+                        o.attributes.layer == id
+                            && o.attributes.visible
+                            && o.attributes.mode == 0
+                            && crate::authority::layer_shown(&a.doc, id)
+                            && !crate::authority::layer_locked(&a.doc, id)
+                    })
+                    .map(|o| o.id.0)
+                    .collect();
+                let mut ids = self.scene.selected_ids();
+                ids.extend(pick.iter().copied());
+                self.scene.reselect(&ids);
+                self.hud.cmd.message(format!(
+                    "{} object(s) selected on layer {name:?}",
+                    pick.len()
+                ));
+                self.sync();
+                return Changed {
+                    redraw: true,
+                    ..Default::default()
+                };
+            }
+            // "One Layer On" (ONE Undo step): this layer and its parents on, every
+            // other layer off. The current layer cannot be off, so this layer becomes
+            // current (as OneLayerOn); locks are untouched.
+            MenuItem::OneLayerOn => {
+                let a = self.history.authority.as_mut().expect("layer_of found one");
+                let mut keep = vec![id];
+                let mut p = a
+                    .doc
+                    .layer(id)
+                    .map_or(narwhal_host_document::Id::NIL, |l| l.parent);
+                while p != narwhal_host_document::Id::NIL && !keep.contains(&p) {
+                    keep.push(p);
+                    p = a
+                        .doc
+                        .layer(p)
+                        .map_or(narwhal_host_document::Id::NIL, |l| l.parent);
+                }
+                let layers = a.doc.layers().to_vec();
+                let current = a.doc.current_layer();
+                let mut tx = a.doc.begin("Layer");
+                let mut done = Ok(());
+                if current != id {
+                    done = tx.set_current_layer(id).map_err(|e| e.to_string());
+                }
+                for mut l in layers {
+                    let on = keep.contains(&l.id);
+                    if done.is_ok() && l.visible != on {
+                        l.visible = on;
+                        done = tx.set_layer(l).map_err(|e| e.to_string());
+                    }
+                }
+                let done = done.map(|_| {
+                    tx.commit();
+                    format!("{name} is the only layer on")
+                });
+                return self.after_layer_edit(done);
+            }
+            // With a selection: move it to this layer as ONE Undo step. Without one the
+            // Python app starts ChangeLayer for objects; the native ChangeLayer has no
+            // object-picking step yet, so say so (rule 4).
+            MenuItem::ChangeObjectLayer => {
+                let ids = self.selected_ids();
+                if ids.is_empty() {
+                    self.hud
+                        .cmd
+                        .message("Change Object Layer: select objects first".to_string());
+                    return Changed {
+                        redraw: true,
+                        ..Default::default()
+                    };
+                }
+                let a = self.history.authority.as_mut().expect("layer_of found one");
+                let done = a
+                    .set_properties(&ids, None, Some(id))
+                    .map(|n| format!("Moved {n} object(s) to layer {name:?}"));
+                return self.keep_selection_after_edit(done);
+            }
+            _ => {}
+        }
         let a = self.history.authority.as_mut().expect("layer_of found one");
         let done = match item {
+            MenuItem::SelectObjects | MenuItem::OneLayerOn | MenuItem::ChangeObjectLayer => {
+                unreachable!("handled above")
+            }
             MenuItem::NewLayer => a
                 .new_layer(narwhal_host_document::Id::NIL)
                 .map(|n| format!("Created layer {:?}", a.doc.layer(n).unwrap().name)),
@@ -1525,17 +1975,18 @@ impl App {
         };
         let current = a.layer().ok();
         let st = &mut self.hud.chrome_state;
-        st.layers = a
-            .doc
-            .layers()
-            .iter()
-            .enumerate()
-            .map(|(k, l)| narwhal_host_chrome::LayerRow {
-                id: k as u64 + 1,
-                name: l.name.clone(),
-                color: [l.color[0], l.color[1], l.color[2]],
-                visible: l.visible,
-                locked: l.locked,
+        st.layers = crate::authority::layer_tree(&a.doc)
+            .into_iter()
+            .map(|(k, depth)| {
+                let l = &a.doc.layers()[k];
+                narwhal_host_chrome::LayerRow {
+                    depth,
+                    id: k as u64 + 1,
+                    name: l.name.clone(),
+                    color: [l.color[0], l.color[1], l.color[2]],
+                    visible: l.visible,
+                    locked: l.locked,
+                }
             })
             .collect();
         st.current_layer = a
@@ -1566,13 +2017,15 @@ impl App {
                     .iter()
                     .find(|t| t.name().to_ascii_lowercase().replace(' ', "_") == id)
                 {
-                    Some(t) => self.hud.chrome_state.dock_tab = *t,
+                    Some(t) => self.show_dock(*t),
                     None => self.hud.cmd.message(format!("{id}: no such panel")),
                 }
             }
             A::SetCurrentLayer(id) => {
                 if let Some(a) = self.history.authority.as_mut() {
-                    a.current_layer = Some(id);
+                    if let Err(e) = a.set_current_layer(id) {
+                        self.hud.cmd.message(format!("Layers: {e}"));
+                    }
                 }
             }
         }
@@ -1643,8 +2096,14 @@ impl App {
     }
 
     fn snapped(&self, x: f64, y: f64) -> Option<Snapped> {
-        let camera = self.view_camera(x, y)?;
+        let mut planar_camera = *self.view_camera(x, y)?;
         let from = self.runner.active_name().and(self.from());
+        if let Some(base) = from.filter(|_| self.hud.flag("planar")) {
+            let [origin, _, _, normal] = planar_camera.cplane;
+            let height: f64 = (0..3).map(|i| (base[i] - origin[i]) * normal[i]).sum();
+            planar_camera.cplane[0] = [0, 1, 2].map(|i| origin[i] + normal[i] * height);
+        }
+        let camera = &planar_camera;
         let lock = from.and(self.lock);
         snap::snap(
             camera,
@@ -1706,10 +2165,17 @@ impl App {
     /// Starts keeping preferences in `path`: its saved settings apply now and later
     /// changes are written back ([`App::save_prefs`]).
     pub fn load_prefs(&mut self, path: std::path::PathBuf) {
+        if let Some(problem) = crate::prefs::problem(&path) {
+            // Never a crash: the session starts on the defaults and says so.
+            eprintln!("narwhal-host: Preferences: {problem}");
+            self.hud.cmd.message(format!("Preferences: {problem}"));
+        }
         let p = crate::prefs::load(&path);
         for (key, on) in [
             ("grid_snap", p.grid_snap),
             ("ortho", p.ortho),
+            ("planar", p.planar),
+            ("osnap", !p.osnap_disabled),
             ("gumball", p.gumball),
         ] {
             if self.hud.flag(key) != on {
@@ -1719,6 +2185,19 @@ impl App {
         self.osnap.enabled = p.osnap_modes;
         self.osnap.disabled = p.osnap_disabled;
         self.osnap.project = p.osnap_project;
+        if let Some(t) = p.dock_tab.as_deref().and_then(|n| {
+            narwhal_host_chrome::DockTab::ALL
+                .into_iter()
+                .find(|t| t.name() == n)
+        }) {
+            self.hud.chrome_state.dock_tab = t;
+        }
+        self.hud.chrome_state.dock_float = p.dock_float;
+        self.set_dock_open(p.dock_open);
+        if self.width > 0 {
+            self.resize(self.width, self.height);
+        }
+        self.print_saved = p.print_settings.clone();
         self.prefs_seen = Some(p);
         self.load_ai_prefs(&path);
         self.prefs_path = Some(path);
@@ -1729,15 +2208,64 @@ impl App {
         crate::prefs::Prefs {
             grid_snap: self.hud.flag("grid_snap"),
             ortho: self.hud.flag("ortho"),
+            planar: self.hud.flag("planar"),
             gumball: self.hud.flag("gumball"),
             osnap_modes: self.osnap.enabled,
-            osnap_disabled: self.osnap.disabled,
+            osnap_disabled: self.osnap.disabled || !self.hud.flag("osnap"),
             osnap_project: self.osnap.project,
+            dock_tab: Some(self.hud.chrome_state.dock_tab.name().to_string()),
+            dock_open: self.hud.chrome_state.dock_open,
+            dock_float: self.hud.chrome_state.dock_float,
+            print_settings: self.print_saved.clone(),
+        }
+    }
+
+    /// Shows `tab` in the dock, opening the dock if it was closed.
+    pub(crate) fn show_dock(&mut self, tab: narwhal_host_chrome::DockTab) {
+        self.hud.chrome_state.dock_tab = tab;
+        self.set_dock_open(true);
+    }
+
+    /// Undocks the open panel into a floating panel over the viewports (OURS: placed
+    /// at the viewports' top right, the docked panel's size, 80% of its height).
+    pub(crate) fn undock_panel(&mut self) {
+        let s = self.hud.chrome_state.scale;
+        let r = narwhal_host_chrome::Chrome::regions_dock(self.width, self.height, s, true);
+        let w = r.right[2] - r.right[0] - narwhal_host_chrome::metrics::RIGHT_RAIL_W * s;
+        let h = ((r.right[3] - r.right[1]) * 0.8).max(120.0 * s);
+        let top = self.height as f64 - r.viewport[3] + 24.0 * s;
+        let x = (r.viewport[2] - w - 24.0 * s).max(r.viewport[0]);
+        self.set_dock_float(Some([x, top, w, h]));
+    }
+
+    /// Docks (None) or floats the panel; the viewports take or give back its width.
+    pub(crate) fn set_dock_float(&mut self, float: Option<[f64; 4]>) {
+        self.hud.chrome_state.dock_float = float;
+        self.hud.chrome_state.dock_open = true;
+        if self.width > 0 {
+            self.resize(self.width, self.height);
+        }
+    }
+
+    /// Opens or closes the dock panel; the viewports take or give back its width.
+    pub(crate) fn set_dock_open(&mut self, open: bool) {
+        if self.hud.chrome_state.dock_open != open {
+            self.hud.chrome_state.dock_open = open;
+            if self.width > 0 {
+                self.resize(self.width, self.height);
+            }
         }
     }
 
     /// Writes changed preferences to the preferences file (no file: nothing). A failed
     /// write is reported once per change and retried on the next change.
+    /// [`Self::save_prefs`], reporting a failure on the command line.
+    pub(crate) fn save_prefs_quietly(&mut self) {
+        if let Err(e) = self.save_prefs() {
+            self.hud.cmd.message(format!("Preferences: {e}"));
+        }
+    }
+
     pub fn save_prefs(&mut self) -> Result<(), String> {
         let Some(path) = self.prefs_path.clone() else {
             return Ok(());
@@ -1751,6 +2279,24 @@ impl App {
     }
 
     pub fn sync(&mut self) {
+        self.sync_history_cplanes();
+        if let Some(notice) = self
+            .history
+            .authority
+            .as_mut()
+            .and_then(|a| a.doc.take_history_purge_notice())
+        {
+            self.hud.cmd.message(format!(
+                "Undo memory limit: purged {} steps; {} Undo and {} Redo steps remain",
+                notice.purged_steps, notice.remaining.undo, notice.remaining.redo
+            ));
+        }
+
+        let picture = self
+            .cursor
+            .and_then(|(x, y)| self.snapped(x, y))
+            .and_then(|s| self.picture_ghost(s.point));
+        self.scene.set_picture_preview(picture);
         if let Some(m) = crate::authority::undrawn_message(&crate::authority::take_undrawn()) {
             self.hud.cmd.message(m);
         }
@@ -1759,6 +2305,9 @@ impl App {
         }
         // `mode` mirrors the active pane (picking and snapping follow what it shows).
         self.mode = self.scene.views[self.scene.active].mode;
+        if let Some(a) = self.history.authority.as_ref() {
+            self.hud.set_units(a.doc.units().0);
+        }
         self.sync_layers();
         self.sync_properties();
         self.sync_display_panel();
@@ -1780,7 +2329,8 @@ impl App {
             || self.annotating.is_some()
             || self.tooling.is_some()
             || self.crv_tool.is_some()
-            || self.crv3.is_some();
+            || self.crv3.is_some()
+            || self.cplaning.is_some();
         self.hud.prompt = self.runner.prompt().map(str::to_string);
         if !active {
             self.lock = None;
@@ -1797,7 +2347,27 @@ impl App {
         }
         self.sync_cplane();
         let occluder = self.mode.opaque().then_some(&self.scene.shaded);
+        self.hud.view_cubes = self
+            .scene
+            .visible_views()
+            .into_iter()
+            .filter_map(|k| {
+                let mut cube = crate::view_cube::Cube::new(
+                    &self.scene.views[k].camera,
+                    [self.width, self.height],
+                    self.hud.chrome_state.scale,
+                    self.hud.view_cube_enabled,
+                )?;
+                if let Some((x, y)) = self.cursor {
+                    if let Some(hit) = cube.hit(x, y) {
+                        cube.hover = [hit.face, hit.cell_u, hit.cell_v];
+                    }
+                }
+                Some((k, cube))
+            })
+            .collect();
         let mut marks = Marks::default();
+
         let cams: Vec<&crate::camera::Camera> = self
             .scene
             .visible_views()
@@ -1900,7 +2470,13 @@ impl App {
             .iter()
             .position(|&k| k == self.scene.active);
         let snapped = self.cursor.and_then(|(x, y)| self.snapped(x, y));
-        self.hud.set_coordinates(snapped.map(|s| s.point));
+        let coordinates = self.cursor.and_then(|(x, y)| {
+            let camera = self.view_camera(x, y)?;
+            let p = snapped?.point;
+            let [origin, ax, ay, az] = camera.cplane;
+            Some([ax, ay, az].map(|axis| (0..3).map(|i| (p[i] - origin[i]) * axis[i]).sum()))
+        });
+        self.hud.set_coordinates(coordinates);
         let mut ghost = None;
         if active || self.crv3.is_some() {
             if let Some(s) = snapped {
@@ -1910,24 +2486,27 @@ impl App {
                         marks.snap = Some((p, k.label()));
                     }
                 }
-                // The dynamic preview is drawn in every view, clipped to it.
-                let mut wires = self
-                    .curve3_preview(s.point)
-                    .or_else(|| self.runner.primitive_preview(s.point))
-                    .unwrap_or_else(|| vec![self.preview_shape(s.point)]);
                 ghost = self.runner.transform_preview(s.point);
-                if let Some(m) = &ghost {
-                    wires.extend(self.ghost_wires(m));
-                }
+            }
+            // The dynamic preview is drawn in every view, clipped to it.
+            let mut wires = snapped
+                .and_then(|s| self.curve3_preview(s.point))
+                .or_else(|| snapped.and_then(|s| self.command_curve_preview(s.point)))
+                .or_else(|| self.runner.dynamic_preview(snapped.map(|s| s.point)))
+                .or_else(|| snapped.map(|s| vec![self.preview_shape(s.point)]))
+                .unwrap_or_default();
+            if let Some(m) = &ghost {
+                wires.extend(self.ghost_wires(m));
+            }
+            if snapped.is_some() {
                 wires.extend(self.array_ghost_wires());
-                for cam in &cams {
-                    for w in wires.iter().flat_map(|w| w.windows(2)) {
-                        if let (Some(a), Some(b)) =
-                            (snap::project(cam, w[0]), snap::project(cam, w[1]))
-                        {
-                            if let Some(seg) = clip(cam, a, b) {
-                                marks.preview.push(seg);
-                            }
+            }
+            for cam in &cams {
+                for w in wires.iter().flat_map(|w| w.windows(2)) {
+                    if let (Some(a), Some(b)) = (snap::project(cam, w[0]), snap::project(cam, w[1]))
+                    {
+                        if let Some(seg) = clip(cam, a, b) {
+                            marks.preview.push(seg);
                         }
                     }
                 }
@@ -1957,6 +2536,20 @@ impl App {
                             if let Some(seg) = clip(cam, a, b) {
                                 marks.preview.push(seg);
                             }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(picture) = &self.scene.picture_preview {
+            for cam in &cams {
+                for k in 0..4 {
+                    if let (Some(a), Some(b)) = (
+                        snap::project(cam, picture.corners[k]),
+                        snap::project(cam, picture.corners[(k + 1) % 4]),
+                    ) {
+                        if let Some(seg) = clip(cam, a, b) {
+                            marks.preview.push(seg);
                         }
                     }
                 }
@@ -2109,6 +2702,7 @@ impl App {
         }
         let effect = match effect {
             Effect::Surface(r) => return self.surface_effect(*r),
+            Effect::Extrude(r) => return self.extrude_effect(r),
             Effect::Curves(r) => return self.curves_effect(*r),
             e => e,
         };
@@ -2131,7 +2725,8 @@ impl App {
             | Effect::Divide(_)
             | Effect::Extend(_)
             | Effect::ArcBlend(_)
-            | Effect::MarkCurvature { .. } => Err("a curve effect outside its handler".into()),
+            | Effect::MarkCurvature { .. }
+            | Effect::EvaluateUVPt(_) => Err("a curve effect outside its handler".into()),
             Effect::Point(p) => label(Geometry::Point(p), h, doc, "point"),
             Effect::Line(a, b) => label(Geometry::Curve(line_curve(a, b)), h, doc, "line"),
             Effect::Polyline(p) => label(Geometry::Curve(geom::polyline(&p)), h, doc, "polyline"),
@@ -2259,7 +2854,9 @@ impl App {
                 Ok((n.to_string(), n > 0))
             }
             Effect::Rigid { .. } => Err("a curve effect outside its handler".into()),
-            Effect::Surface(_) => Err("a surface effect outside its handler".into()),
+            Effect::Surface(_) | Effect::Extrude(_) => {
+                Err("a surface effect outside its handler".into())
+            }
             Effect::Curves(_) => Err("a curve effect outside its handler".into()),
             Effect::SetMode(names, mode) => {
                 let a = h.authority.as_mut().ok_or("no document")?;
@@ -2572,7 +3169,7 @@ impl App {
         use narwhal_pure_core::extrude_plan::curve_plane_normal;
         let mut first = None;
         for name in names {
-            let Some(Geometry::Curve(c)) = self
+            let Some(g) = self
                 .scene
                 .doc
                 .objects
@@ -2580,6 +3177,13 @@ impl App {
                 .find(|o| o.id_string() == *name)
                 .map(|o| &o.geometry)
             else {
+                continue;
+            };
+            // The unified Extrude also takes planar surfaces: their plane normal.
+            if let Some(frame) = effects_surfaces::surface_frame(&self.scene.doc, name) {
+                return frame;
+            }
+            let Geometry::Curve(c) = g else {
                 continue;
             };
             let pts = crate::tess::sample_curve(c, 0.0);
@@ -2656,9 +3260,12 @@ impl App {
     }
 
     fn run_name(&mut self, line: &str) -> Changed {
+        // A command runs after the Open it follows (#1136): settle a load in flight.
+        let settled = self.settle_load();
         let mut changed = Changed {
             redraw: true,
-            ..Default::default()
+            geometry: settled.geometry,
+            upload: settled.upload,
         };
         if let Some(result) = self.subobject_filter_command(line) {
             self.hud.cmd.set_last(line.trim());
@@ -2686,6 +3293,9 @@ impl App {
             }
             return changed;
         }
+        if let Some(c) = self.cplane_command(line) {
+            return c;
+        }
         if let Some(result) = self.view_command(line) {
             if let Err(msg) = result {
                 self.hud.cmd.message(msg);
@@ -2709,6 +3319,21 @@ impl App {
         let word = line.split_whitespace().next().unwrap_or("");
         if word.eq_ignore_ascii_case("undo") || word.eq_ignore_ascii_case("redo") {
             return self.undo(word.eq_ignore_ascii_case("redo"));
+        }
+        // ArcBlend and the unified Extrude (#1219) are dispatched by name: neither is a
+        // catalog entry (the catalog's rows are measured from the reference app's own
+        // command sources), so the catalog cannot resolve them -- and it must not get
+        // the chance first, or its prefix match would start `ExtrudeCrv` for `Extrude`.
+        if let Some((id, n)) = by_name_command(word) {
+            self.runner.selection = self.selection_names();
+            let step = self
+                .runner
+                .start_native(id, n)
+                .expect("start_native always starts");
+            self.hud.cmd.set_last(n);
+            let c = self.log(step);
+            changed.geometry |= c.geometry;
+            return changed;
         }
         if let Some(c) = self.select_command(line) {
             return c;
@@ -2762,26 +3387,6 @@ impl App {
         }
         if let Some(c) = self.curve3_command(word) {
             return c;
-        }
-        // ArcBlend is dispatched by name: it is not a catalog entry (the catalog's rows
-        // are measured from the reference app's own command sources; ArcBlend's shape is
-        // not one of them), so the catalog cannot resolve it.
-        if word
-            .trim_start_matches(['_', '-'])
-            .eq_ignore_ascii_case("ArcBlend")
-        {
-            self.runner.selection = self.selection_names();
-            let step = self
-                .runner
-                .start_native(
-                    narwhal_command_core::engine::CommandId::ArcBlend,
-                    "ArcBlend",
-                )
-                .expect("start_native always starts");
-            self.hud.cmd.set_last("ArcBlend");
-            let c = self.log(step);
-            changed.geometry |= c.geometry;
-            return changed;
         }
         if self.runner.resolve(word).as_deref() == Some("Osnap") {
             let v = self.hud.bands(self.width, self.height).viewport;
@@ -3092,6 +3697,7 @@ impl App {
         let name = [
             "DisableOsnap",
             "Ortho",
+            "Planar",
             "Snap",
             "Gumball",
             "HideSwap",
@@ -3112,6 +3718,9 @@ impl App {
         let done: Result<String, String> = match name {
             "DisableOsnap" => {
                 self.osnap.disabled = !self.osnap.disabled;
+                if self.hud.flag("osnap") == self.osnap.disabled {
+                    self.hud.toggle("osnap");
+                }
                 Ok(format!(
                     "Object snaps {}",
                     if self.osnap.disabled {
@@ -3123,6 +3732,10 @@ impl App {
             }
             "Ortho" => {
                 toggle(self, "ortho", "Ortho");
+                Ok(String::new())
+            }
+            "Planar" => {
+                toggle(self, "planar", "Planar");
                 Ok(String::new())
             }
             "Snap" => {
@@ -3424,14 +4037,15 @@ impl App {
     }
 
     fn undo(&mut self, redo: bool) -> Changed {
-        if let Some(name) = self.runner.active_name() {
-            // MEASURED (ui.py UNDO/REDO): no document Undo from inside a running command.
-            let msg = format!("{name} is running -- press Esc first");
-            self.hud.cmd.message(msg);
-            return Changed {
-                redraw: true,
-                ..Default::default()
-            };
+        // The first Undo/Redo cancels a modal command; a second press navigates history.
+        if self.runner.active_name().is_some()
+            || self.inserting.is_some()
+            || self.picturing.is_some()
+            || self.picture_wait
+            || self.annotating.is_some()
+            || self.tooling.is_some()
+        {
+            return self.key(Key::Esc, 0, "");
         }
         let done = if redo {
             self.history.redo(&mut self.scene.doc)
@@ -3480,10 +4094,21 @@ impl App {
         if let Some(c) = self.library_key(key, text) {
             return c;
         }
+        // An open popup owns every key (shell_popup.handle_event runs first).
+        if let Some(c) = self.popup_key(key, mods, text) {
+            return c;
+        }
         if self.picture_wait && key == Key::V && mods & crate::camera::MOD_CTRL != 0 {
             return self.picture_paste();
         }
-        // Escape closes an open menu first (its submenus one at a time).
+        // Escape cancels a load in flight first (#1136), then closes an open menu (its
+        // submenus one at a time).
+        if key == Key::Esc && self.cancel_load() {
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
+        }
         if key == Key::Esc {
             if let Some(c) = self.chrome_input(ChromeInput::Escape) {
                 return c;
@@ -3538,6 +4163,10 @@ impl App {
                 let c = self.curve3_input(&line);
                 self.sync();
                 c
+            }
+            Action::Run(line) if self.cplaning.is_some() => {
+                self.hud.cmd.clear();
+                self.cplane_input(&line)
             }
             Action::Run(line) if self.tooling.is_some() => {
                 self.hud.cmd.clear();
@@ -3621,6 +4250,7 @@ impl App {
                         // line is already an exact name or carries arguments.
                         !line.contains(' ')
                             && self.runner.catalog().get(&line.to_lowercase()).is_none()
+                            && by_name_command(&line).is_none()
                             && !HOST_CHROME_KEYS.contains(&line.to_lowercase().as_str())
                             && !n.is_empty()
                     })
@@ -3641,6 +4271,41 @@ impl App {
             Action::Cancel if self.tooling.is_some() => self.tool_cancel(),
             Action::Cancel if self.crv_tool.is_some() => self.curve_tool_cancel(),
             Action::Cancel if self.crv3.is_some() => self.curve3_cancel(),
+            Action::Cancel if self.cplaning.is_some() => self.cplane_cancel(),
+            // Esc retires every private intake: the next typed command is a command.
+            Action::Cancel if self.sel_rect_cmd.is_some() => {
+                self.sel_rect_cmd = None;
+                self.hud.sel_rect = None;
+                self.hud.cmd.message("Selection cancelled".to_string());
+                Changed {
+                    redraw: true,
+                    ..Default::default()
+                }
+            }
+            Action::Cancel if self.gum_typed.is_some() => {
+                self.gum_typed = None;
+                self.hud.cmd.message("Gumball: cancelled");
+                Changed {
+                    redraw: true,
+                    ..Default::default()
+                }
+            }
+            Action::Cancel if self.prop_prompt.is_some() => {
+                let which = self.prop_prompt.take().expect("checked");
+                self.hud.cmd.message(format!("{which}: cancelled"));
+                Changed {
+                    redraw: true,
+                    ..Default::default()
+                }
+            }
+            Action::Cancel if self.renaming.is_some() => {
+                self.renaming = None;
+                self.hud.cmd.message("Rename layer: cancelled");
+                Changed {
+                    redraw: true,
+                    ..Default::default()
+                }
+            }
             Action::Cancel if self.gum_menu.strength_prompt => {
                 self.gum_menu.strength_prompt = false;
                 self.hud.cmd.message("Gumball: drag strength unchanged");
@@ -3699,10 +4364,9 @@ impl App {
             if text.trim().is_empty() {
                 return Changed::default();
             }
-            let name = self
-                .hud
-                .selected_completion()
-                .map(str::to_string)
+            let name = by_name_command(&text)
+                .map(|(_, n)| n.to_string())
+                .or_else(|| self.hud.selected_completion().map(str::to_string))
                 .or_else(|| self.runner.resolve(&text));
             let Some(name) = name else {
                 return Changed::default();
@@ -3732,17 +4396,45 @@ impl App {
     }
 
     pub fn cursor(&mut self, x: f64, y: f64) -> Changed {
+        if self.hud.cmd.pointer_dragging() {
+            self.hud.command_pointer(x, y, self.height, true);
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
+        }
         if let Some(c) = self.dialog_input(narwhal_host_chrome::DialogInput::Move { x, y }) {
             self.cursor = Some((x, y));
             return c;
         }
+        if let Some((dx, dy)) = self.float_resize {
+            self.cursor = Some((x, y));
+            let s = self.hud.chrome_state.scale;
+            let [mw, mh] = narwhal_host_chrome::Chrome::FLOAT_MIN.map(|v| v * s);
+            if let Some(f) = self.hud.chrome_state.dock_float.as_mut() {
+                f[2] = (x - dx - f[0]).max(mw);
+                f[3] = (y - dy - f[1]).max(mh);
+            }
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
+        }
+        if let Some((dx, dy)) = self.float_drag {
+            self.cursor = Some((x, y));
+            if let Some(f) = self.hud.chrome_state.dock_float.as_mut() {
+                f[0] = x - dx;
+                f[1] = y - dy;
+            }
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
+        }
         let _ = self.chrome_input(ChromeInput::PointerMove { x, y });
         self.cursor = Some((x, y));
-        if let Some((vertical, at)) = self.divider {
-            let [x0, y0, w, h] = self.scene.area;
-            let to = if vertical { (x - x0) / w } else { (y - y0) / h };
-            let reached = crate::layout::move_divider(&mut self.scene.rects, vertical, at, to);
-            self.divider = Some((vertical, reached));
+        if let Some(d) = self.divider {
+            self.divider = Some(self.drag_divider(d, x, y));
             self.scene.layout_views();
             self.sync();
             return Changed {
@@ -3935,14 +4627,52 @@ impl App {
     /// however the hand moved; Alt forces the rectangle; within 3 px is a click) or a
     /// window (left to right) / crossing (right to left) rectangle.
     pub fn release(&mut self, x: f64, y: f64) -> Changed {
+        if self.hud.cmd.pointer_dragging() {
+            self.hud.command_pointer(x, y, self.height, true);
+            self.hud.cmd.pointer_release();
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
+        }
         if let Some(c) = self.dialog_input(narwhal_host_chrome::DialogInput::Up { x, y }) {
             return c;
+        }
+        if self.float_resize.take().is_some() {
+            // The new size is kept in the preferences file (right_dock_float).
+            self.save_prefs_quietly();
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
+        }
+        if self.float_drag.take().is_some() {
+            // Keep the panel where it was dropped (its title bar inside the window).
+            if let (Some(r), Some(f)) = (
+                narwhal_host_chrome::Chrome::float_rect(
+                    self.width,
+                    self.height,
+                    &self.hud.chrome_state,
+                ),
+                self.hud.chrome_state.dock_float.as_mut(),
+            ) {
+                f[0] = r[0];
+                f[1] = self.height as f64 - r[3];
+            }
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
         }
         if let Some(c) = self.library_release(x, y) {
             return c;
         }
         self.hud.sel_rect = None;
-        if self.divider.take().is_some() {
+        if let Some(d) = self.divider.take() {
+            // The release point is where the line ends (RT-04).
+            self.drag_divider(d, x, y);
+            self.scene.layout_views();
+            self.sync();
             self.scene.refresh_wires();
             return Changed {
                 redraw: true,
@@ -4061,6 +4791,22 @@ impl App {
         // A press anywhere takes the keyboard from the report text (its own box gives
         // it back through the chrome).
         self.hud.chrome_state.report.focused = false;
+        self.hud.chrome_state.ai.focus = None;
+        self.hud.chrome_state.library.search_focused = false;
+        // The floating panel is above the viewports (and their dividers).
+        if let Some(r) =
+            narwhal_host_chrome::Chrome::float_rect(self.width, self.height, &self.hud.chrome_state)
+        {
+            let ly = self.height as f64 - y;
+            if r[0] <= x && x < r[2] && r[1] <= ly && ly < r[3] {
+                let left = narwhal_host_chrome::PointerButton::Left;
+                let input = ChromeInput::PointerDown { x, y, button: left };
+                return self.chrome_input(input).unwrap_or(Changed {
+                    redraw: true,
+                    ..Default::default()
+                });
+            }
+        }
         if let Some(d) = self.divider_at(x, y) {
             self.divider = Some(d);
             return Changed {
@@ -4069,6 +4815,18 @@ impl App {
             };
         }
         self.activate_at(x, y);
+        if self.hud.choose_popup.is_none()
+            && self.hud.prop_popup.is_none()
+            && self.hud.osnap_popup.is_none()
+            && self.hud.layer_popup.is_none()
+            && self.hud.review.is_none()
+            && self.hud.command_pointer(x, y, self.height, false)
+        {
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
+        }
         // An open popup is on top of everything, the chrome included.
         if self.hud.choose_popup.is_some() {
             let hit = self.hud.click(x, y, self.width, self.height);
@@ -4152,7 +4910,46 @@ impl App {
         if let Some(c) = self.title_press(x, y) {
             return c;
         }
-        let mut changed = match self.hud.click(x, y, self.width, self.height) {
+        if self
+            .hud
+            .status_pane_at(x, y, self.width, self.height)
+            .as_deref()
+            == Some("osnap")
+        {
+            self.osnap.disabled = self.hud.flag("osnap");
+            self.hud.toggle("osnap");
+            self.sync();
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
+        }
+        let click = self.hud.click(x, y, self.width, self.height);
+        if matches!(click, Click::Viewport) {
+            if let Some((pane, hit)) = self
+                .hud
+                .view_cubes
+                .iter()
+                .find_map(|(pane, cube)| cube.hit(x, y).map(|hit| (*pane, hit)))
+            {
+                self.scene.active = pane;
+                let cam = self.scene.camera_mut();
+                if hit.axis != 0 {
+                    cam.axis_view(hit.quat);
+                    self.scene.views[pane].name =
+                        narwhal_ui_core::view_cube::FACE_NAMES[hit.face as usize].to_string();
+                } else {
+                    cam.rotation = hit.quat;
+                }
+                self.sync();
+                return Changed {
+                    redraw: true,
+                    upload: true,
+                    ..Default::default()
+                };
+            }
+        }
+        let mut changed = match click {
             Click::Band => Changed {
                 redraw: true,
                 ..Default::default()
@@ -4243,6 +5040,7 @@ impl App {
                 self.sync();
                 c
             }
+            Click::Viewport if self.cplaning.is_some() => self.cplane_click(x, y),
             Click::Viewport if self.tooling.is_some() => {
                 let c = self.tool_click(x, y);
                 self.sync();
@@ -5122,7 +5920,9 @@ impl App {
             }
         };
         if self.hud.choose_popup.is_some() {
-            marks.choose_hover = self.cursor.and_then(|(x, y)| self.hud.choose_row_at(x, y));
+            marks.choose_hover = self
+                .popup_key_row()
+                .or_else(|| self.cursor.and_then(|(x, y)| self.hud.choose_row_at(x, y)));
             let Some((cands, _)) = &self.choosing else {
                 return;
             };
@@ -5313,6 +6113,18 @@ mod tests {
         a.hud.cmd.transcript().last().cloned().unwrap_or_default()
     }
 
+    /// A catalog command with no host path is refused by name and changes nothing (#1303).
+    #[test]
+    fn refused_catalog_command_names_itself_and_changes_nothing() {
+        let mut a = app();
+        typed(&mut a, "BlendCrv\n");
+        assert_eq!(last(&a), "BlendCrv: not available in the native host yet");
+        assert!(a.scene.doc.objects.is_empty());
+        assert!(a.scene.selected.is_empty());
+        assert!(a.runner.active_name().is_none());
+        assert_eq!(a.prompt(), "Command:");
+    }
+
     #[test]
     fn line_from_two_snapped_clicks_with_one_undo_record() {
         let mut a = app();
@@ -5359,11 +6171,20 @@ mod tests {
             Geometry::Point(_)
         ));
         assert_eq!(a.hud.marks.points.len(), 1, "point objects are drawn");
-        // Undo from inside a command is refused, as in the app.
+        // Issue 1252 supersedes the old refusal: first cancel, then Undo on a second press.
         typed(&mut a, "Line\n");
         a.key(Key::Z, CTRL, "z");
-        assert_eq!(last(&a), "Line is running -- press Esc first");
-        assert_eq!(a.scene.doc.objects.len(), 2);
+        assert_eq!(last(&a), "Line cancelled");
+        assert!(a.runner.active_name().is_none());
+        assert_eq!(a.scene.doc.objects.len(), 2, "cancel does not Undo");
+        a.key(Key::Z, CTRL, "z");
+        assert_eq!(
+            a.scene.doc.objects.len(),
+            1,
+            "second press undoes the point"
+        );
+        a.key(Key::Y, CTRL, "y");
+        assert_eq!(a.scene.doc.objects.len(), 2, "same Redo history");
     }
 
     #[test]
@@ -5404,6 +6225,90 @@ mod tests {
     }
 
     #[test]
+    fn fillet_dynamic_yes_draws_live_preview_marks_and_cancels_cleanly() {
+        let mut doc = Document::default();
+        let l1 = crate::document::Object {
+            id: [1; 16],
+            color: [255, 255, 255, 255],
+            geometry: Geometry::Curve(NurbsCurve {
+                order: 2,
+                knots: vec![0.0, 10.0],
+                cvs: vec![10.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+                rational: false,
+            }),
+        };
+        let l2 = crate::document::Object {
+            id: [2; 16],
+            color: [255, 255, 255, 255],
+            geometry: Geometry::Curve(NurbsCurve {
+                order: 2,
+                knots: vec![0.0, 10.0],
+                cvs: vec![0.0, 0.0, 0.0, 1.0, 0.0, 10.0, 0.0, 1.0],
+                rational: false,
+            }),
+        };
+        let n1 = l1.id_string();
+        let n2 = l2.id_string();
+        doc.objects.push(l1);
+        doc.objects.push(l2);
+
+        let mut scene = Scene::new(doc, W as f64, ui::viewport_height(H) as f64);
+        scene.maximize(true);
+        scene
+            .camera_mut()
+            .zoom_extents([-10.0, -10.0, 0.0], [10.0, 10.0, 2.0]);
+        let mut a = App::new(scene, Mode::Shaded, H);
+        a.hud.encode(W, H, &mut mono).unwrap();
+
+        typed(
+            &mut a,
+            &format!("Fillet\nDynamic=Yes\nRadius=2\n{n1}\n{n2}\n"),
+        );
+        assert!(
+            a.prompt()
+                .starts_with("Specify fillet radius, or pick two points <2.000>"),
+            "{}",
+            a.prompt()
+        );
+        let (x0, y0) = snap::project(a.scene.camera(), [1.0, 1.0, 0.0]).unwrap();
+        assert!(
+            a.pick_cursor(x0, y0),
+            "StepKind::Distance enables crosshair"
+        );
+        // Typed Radius=2 preview is active even before cursor moves into viewport.
+        assert!(
+            a.hud.marks.preview.len() >= 64,
+            "expected arc + trimmed preview segments, got {}",
+            a.hud.marks.preview.len()
+        );
+
+        // Pick first radius point at (1, 1, 0), move cursor to (3.5, 1, 0) -> live preview updates.
+        click_at(&mut a, [1.0, 1.0, 0.0]);
+        assert!(a.prompt().starts_with("Second point for radius"));
+        let (x2, y2) = snap::project(a.scene.camera(), [3.5, 1.0, 0.0]).unwrap();
+        a.cursor(x2, y2);
+        assert!(
+            a.hud.marks.preview.len() >= 64,
+            "expected live two-point arc + trimmed preview segments, got {}",
+            a.hud.marks.preview.len()
+        );
+        assert_eq!(
+            a.scene.doc.objects.len(),
+            2,
+            "preview must not mutate document"
+        );
+
+        // Escape cancels cleanly and clears preview marks.
+        typed(&mut a, "\u{1b}");
+        assert_eq!(
+            (a.prompt().as_str(), last(&a).as_str()),
+            ("Command:", "Fillet cancelled")
+        );
+        assert!(a.hud.marks.preview.is_empty());
+        assert_eq!(a.scene.doc.objects.len(), 2);
+    }
+
+    #[test]
     fn autocomplete_tab_and_clipboard() {
         let mut a = app();
         typed(&mut a, "poi");
@@ -5427,7 +6332,7 @@ mod tests {
         typed(&mut a, "\u{1b}Qqqzzz\n");
         assert_eq!(last(&a), "Unknown command: Qqqzzz");
         typed(&mut a, "CageEdit\n");
-        assert_eq!(last(&a), "CageEdit: not implemented in the native host yet");
+        assert_eq!(last(&a), "CageEdit: not available in the native host yet");
     }
 
     fn cvs(a: &App, k: usize) -> (usize, usize, bool) {
@@ -6394,6 +7299,80 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// P-C5: the layer menu's Select Objects, Change Object Layer and One Layer On
+    /// (the Python app's LAYER_MENU) act on the clicked layer through real clicks.
+    #[test]
+    fn layer_menu_select_change_and_one_layer_on() {
+        use narwhal_host_chrome::Target;
+        use narwhal_host_document as hd;
+        use narwhal_ui_core::layer_popup::{self, MenuItem, MENU};
+        use narwhal_ui_core::layers_panel::COL_MENU;
+        let dir = std::env::temp_dir().join(format!("nw-host-layermenu3-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("layers.3dm");
+        hd::testing::write_fixture(&src).unwrap();
+        let (w, h) = (1280u32, 800u32);
+        let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        a.width = w;
+        a.enable_chrome().unwrap();
+        a.resize(w, h);
+        typed(&mut a, &format!("Open {}\n", src.display()));
+        assert!(!a.scene.doc.objects.is_empty(), "the fixture has objects");
+        let menu = |a: &mut App, row: u64, item: MenuItem| {
+            a.hud.encode(w, h, &mut mono).unwrap();
+            let t = Target::LayerCell {
+                id: row,
+                column: COL_MENU,
+            };
+            let q = a.hud.chrome.as_ref().unwrap().frame().rect_of(&t).unwrap();
+            a.click((q[0] + q[2]) / 2.0, h as f64 - (q[1] + q[3]) / 2.0);
+            let at = a.hud.layer_popup.expect("the menu is open").at;
+            let k = MENU.iter().position(|m| m.0 == item).unwrap();
+            let r = layer_popup::menu_row(at, k);
+            a.click(r[0] + 5.0, r[1] + r[3] / 2.0);
+        };
+        let lay = |a: &App| a.history.authority.as_ref().unwrap().doc.layers().to_vec();
+        let obj_layer = |a: &App, id: [u8; 16]| {
+            a.history
+                .authority
+                .as_ref()
+                .unwrap()
+                .doc
+                .object(hd::Id(id))
+                .unwrap()
+                .attributes
+                .layer
+        };
+        // A fresh empty layer (last row).
+        menu(&mut a, 1, MenuItem::NewLayer);
+        let n = lay(&a).len() as u64;
+        let fresh = lay(&a)[n as usize - 1].id;
+        // Change Object Layer with nothing selected: refused, nothing moves.
+        a.scene.selected.clear();
+        menu(&mut a, n, MenuItem::ChangeObjectLayer);
+        assert!(last(&a).contains("select objects first"));
+        // Select the first object; Change Object Layer moves it to the fresh layer.
+        a.scene.selected = vec![0];
+        let moved = a.scene.doc.objects[0].id;
+        let undos = a.history.authority.as_ref().unwrap().doc.undo_count();
+        menu(&mut a, n, MenuItem::ChangeObjectLayer);
+        assert_eq!(obj_layer(&a, moved), fresh, "{}", last(&a));
+        assert_eq!(
+            a.history.authority.as_ref().unwrap().doc.undo_count(),
+            undos + 1
+        );
+        // Select Objects on the fresh layer selects exactly that object.
+        a.scene.selected.clear();
+        menu(&mut a, n, MenuItem::SelectObjects);
+        let sel: Vec<_> = a.scene.selected_ids();
+        assert_eq!(sel, vec![moved], "{}", last(&a));
+        // One Layer On: only the fresh layer stays on.
+        menu(&mut a, n, MenuItem::OneLayerOn);
+        let on: Vec<_> = lay(&a).iter().filter(|l| l.visible).map(|l| l.id).collect();
+        assert_eq!(on, vec![fresh], "{}", last(&a));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The colour swatch opens the picker; the layer menu adds layers, sublayers and
     /// renames, each ONE Undo step; Delete is refused by name.
     #[test]
@@ -6706,7 +7685,7 @@ mod command_breadth {
         let auth = a.history.authority.as_mut().unwrap();
         let src_layer = auth.doc.object(id).unwrap().attributes.layer;
         let other = auth.new_layer(narwhal_host_document::Id::NIL).unwrap();
-        auth.current_layer = Some(other);
+        auth.set_current_layer(other).unwrap();
         typed(&mut a, &format!("Mirror\n{l}\n\n0,0,0\n0,1,0\n"));
         assert_eq!(a.scene.doc.objects.len(), 2);
         let auth = a.history.authority.as_ref().unwrap();
@@ -8476,6 +9455,214 @@ mod exact_solids {
         assert!((lo_x(&m) + 2.0).abs() < 1e-9);
     }
 
+    /// #1304 acceptance on a master-only solid: Rotate/Scale/Mirror transform the master
+    /// in OCCT (still 3 faces {CYLINDER:1, PLANE:2}); a moved master saved and reopened
+    /// exports STEP from its NEW position; Union and Intersection with a master stay exact
+    /// and airtight; and Undo restores the original master BYTES, not just its bounds.
+    #[test]
+    fn master_only_transforms_reopen_and_undo_restore_exact_bytes() {
+        let mut a = app();
+        let bytes = crate::exact::replay(r#"{"kind":"cylinder","radius":2,"height":4}"#).unwrap();
+        let cyl = a
+            .history
+            .add(
+                &mut a.scene.doc,
+                Geometry::Solid(crate::exact::Source::Master(bytes)),
+            )
+            .unwrap();
+        a.scene.rebuild();
+        a.sync();
+        let held = |a: &App, name: &str| {
+            let o = a
+                .scene
+                .doc
+                .objects
+                .iter()
+                .find(|o| o.id_string() == name)
+                .unwrap_or_else(|| panic!("{name} shown: {:?}", a.hud.cmd.transcript()));
+            let h = a
+                .history
+                .authority
+                .as_ref()
+                .unwrap()
+                .doc
+                .object(narwhal_host_document::Id(o.id))
+                .unwrap()
+                .clone();
+            let m = h
+                .master
+                .unwrap_or_else(|| panic!("{name}: no OCCT master {:?}", a.hud.cmd.transcript()));
+            // No recipe is invented; a reopened .3dm keeps only the verified ref to its
+            // OWN master (the app's kernel.compact_loaded_recipe).
+            if let Some(r) = h.geometry.recipe() {
+                let sha: String = m.sha256.iter().map(|b| format!("{b:02x}")).collect();
+                let v: serde_json::Value = serde_json::from_str(r).unwrap();
+                assert_eq!(
+                    v["kind"], "native_master_ref",
+                    "{name}: invented recipe {r}"
+                );
+                assert_eq!(v["sha256"], sha.as_str(), "{name}: {r}");
+                assert!(v.get("xform").is_none(), "{name}: {r}");
+            }
+            (m.bintools.to_vec(), m.summary.as_ref().clone())
+        };
+        let b = |m: &serde_json::Map<String, serde_json::Value>, k: usize| {
+            m["bounds"][k].as_f64().unwrap()
+        };
+        let vol = |m: &serde_json::Map<String, serde_json::Value>| m["volume"].as_f64().unwrap();
+        let pi16 = std::f64::consts::PI * 16.0;
+        let cyl_types = serde_json::json!({"CYLINDER": 1, "PLANE": 2});
+        let (original, m0) = held(&a, &cyl);
+        let undos = |a: &App| a.history.authority.as_ref().unwrap().doc.undo_count();
+
+        // Moved to x in [8,12], then Rotate 90 about the origin: x bounds become y bounds.
+        typed(&mut a, &format!("Move\n{cyl}\n\n0,0,0\n10,0,0\n"));
+        let (moved, m) = held(&a, &cyl);
+        assert!((b(&m, 0) - 8.0).abs() < 1e-9, "{m:?}");
+        let n = undos(&a);
+        typed(&mut a, &format!("Rotate\n{cyl}\n\n0,0,0\n90\n"));
+        assert_eq!(undos(&a), n + 1, "{:?}", a.hud.cmd.transcript());
+        let (_, m) = held(&a, &cyl);
+        assert_eq!(m["face_types"], cyl_types);
+        assert!(
+            (b(&m, 1) - 8.0).abs() < 1e-9 && b(&m, 0).abs() < 2.0 + 1e-9,
+            "{m:?} {:?}",
+            a.hud.cmd.transcript()
+        );
+        assert!((vol(&m) - pi16).abs() < 1e-9);
+        typed(&mut a, "Undo\n");
+        assert_eq!(
+            held(&a, &cyl).0,
+            moved,
+            "Undo restores the moved master's bytes"
+        );
+
+        // Scale 2 about the origin: exact, volume x8, still a true cylinder.
+        typed(&mut a, &format!("Scale\n{cyl}\n\n0,0,0\n2\n"));
+        let (_, m) = held(&a, &cyl);
+        assert_eq!(m["face_types"], cyl_types);
+        assert!((b(&m, 0) - 16.0).abs() < 1e-9, "{m:?}");
+        assert!((vol(&m) - 8.0 * pi16).abs() < 1e-9, "{m:?}");
+        typed(&mut a, "Undo\n");
+        assert_eq!(held(&a, &cyl).0, moved);
+
+        // Mirror across the y-z plane through the origin: x in [-12, -8], airtight.
+        // Mirror copies by default: the copy is a new master-only object.
+        typed(&mut a, &format!("Mirror\n{cyl}\n\n0,0,0\n0,1,0\n"));
+        assert_eq!(a.scene.doc.objects.len(), 2, "{:?}", a.hud.cmd.transcript());
+        assert_eq!(
+            held(&a, &cyl).0,
+            moved,
+            "the mirrored original is unchanged"
+        );
+        let mirrored = a.scene.doc.objects[1].id_string();
+        let (_, m) = held(&a, &mirrored);
+        assert_eq!(m["face_types"], cyl_types);
+        assert!(
+            (b(&m, 0) + 12.0).abs() < 1e-9 && (b(&m, 3) + 8.0).abs() < 1e-9,
+            "{m:?}"
+        );
+        assert_eq!(m["airtight"], serde_json::Value::Bool(true));
+        assert!(
+            (vol(&m) - pi16).abs() < 1e-9,
+            "mirror keeps a positive volume: {m:?}"
+        );
+        typed(&mut a, "Undo\n");
+        assert_eq!(held(&a, &cyl).0, moved);
+
+        // Saved and reopened, the moved master exports from x in [8, 12].
+        let dir = std::env::temp_dir().join(format!("nw-c1304-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("moved.3dm");
+        typed(&mut a, &format!("Save {}\n", file.display()));
+        assert!(last(&a).starts_with("Saved "), "{}", last(&a));
+        let mut r = app();
+        typed(&mut r, &format!("Open {}\n", file.display()));
+        assert_eq!(r.scene.doc.objects.len(), 1, "{:?}", r.hud.cmd.transcript());
+        let (reopened, m) = held(&r, &cyl);
+        assert_eq!(reopened, moved, "the reopened master is the moved bytes");
+        assert!((b(&m, 0) - 8.0).abs() < 1e-9, "{m:?}");
+        let step = dir.join("moved.step");
+        r.select_names(std::slice::from_ref(&cyl));
+        typed(&mut r, &format!("Export {}\n", step.display()));
+        assert!(last(&r).starts_with("Exported 1"), "{}", last(&r));
+        let text = std::fs::read_to_string(&step).unwrap();
+        assert!(text.contains("CYLINDRICAL_SURFACE"));
+        let xs: Vec<f64> = text
+            .match_indices("CARTESIAN_POINT")
+            .filter_map(|(i, _)| {
+                let t = &text[i..];
+                // CARTESIAN_POINT('',(x,y,z))
+                let open = t.find(",(")? + 2;
+                let close = t[open..].find(')')? + open;
+                // 3D points only (pcurves carry 2D parameter points).
+                let c: Vec<&str> = t[open..close].split(',').collect();
+                (c.len() == 3).then(|| c[0].trim().parse().ok())?
+            })
+            .collect();
+        assert!(!xs.is_empty());
+        assert!(
+            // The file's world placement sits at 0; every geometric point is in [8, 12]
+            // (unmoved, the seam would be at x = 2 and the axis at 0 only).
+            xs.iter()
+                .all(|&x| x == 0.0 || (8.0 - 1e-6..=12.0 + 1e-6).contains(&x))
+                && xs.iter().any(|&x| (x - 12.0).abs() < 1e-6)
+                && xs.iter().filter(|&&x| (x - 10.0).abs() < 1e-6).count() >= 2,
+            "STEP points outside the moved position: {xs:?}"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+
+        // Union and Intersection of a recipe box with the moved master: exact, airtight.
+        let bx = a
+            .history
+            .add(
+                &mut a.scene.doc,
+                Geometry::Solid(crate::exact::Source::Recipe(
+                    r#"{"kind":"box","dx":4,"dy":4,"dz":2,"xform":[1,0,0,8,0,1,0,0,0,0,1,1,0,0,0,1]}"#
+                        .into(),
+                )),
+            )
+            .unwrap();
+        a.scene.rebuild();
+        a.sync();
+        let n = undos(&a);
+        typed(&mut a, &format!("BooleanIntersection\n{bx}\n\n{cyl}\n\n"));
+        assert!(last(&a).starts_with("Created "), "{}", last(&a));
+        assert_eq!(undos(&a), n + 1);
+        let made = last(&a)["Created ".len()..].trim().to_string();
+        let (_, m) = held(&a, &made);
+        // Box x in [8,12], y in [0,4], z in [1,3]: half the disc (y >= 0) times height 2.
+        assert_eq!(m["airtight"], serde_json::Value::Bool(true), "{m:?}");
+        assert_eq!(
+            m["face_types"],
+            serde_json::json!({"CYLINDER": 1, "PLANE": 3}),
+            "{m:?}"
+        );
+        assert!((vol(&m) - std::f64::consts::PI * 4.0).abs() < 1e-9, "{m:?}");
+        typed(&mut a, "Undo\n");
+        typed(&mut a, &format!("BooleanUnion\n{bx}\n{cyl}\n\n"));
+        assert!(last(&a).starts_with("Created "), "{}", last(&a));
+        let made = last(&a)["Created ".len()..].trim().to_string();
+        let (_, m) = held(&a, &made);
+        assert_eq!(m["airtight"], serde_json::Value::Bool(true), "{m:?}");
+        let pi4 = std::f64::consts::PI * 4.0;
+        assert!((vol(&m) - (pi16 + 32.0 - pi4)).abs() < 1e-9, "{m:?}");
+        assert!(m["face_types"]["CYLINDER"].as_u64().unwrap() >= 1, "{m:?}");
+
+        // Undo all the way back: the ORIGINAL master bytes, byte for byte.
+        while undos(&a) > 0 && a.scene.doc.objects.iter().any(|o| o.id_string() != cyl)
+            || held(&a, &cyl).1["bounds"][0].as_f64().unwrap() > 0.0
+        {
+            typed(&mut a, "Undo\n");
+        }
+        let (back, m) = held(&a, &cyl);
+        assert_eq!(
+            back, original,
+            "Undo restores the original master bytes exactly"
+        );
+        assert_eq!(m, m0);
+    }
+
     /// Delete with a picked face removes THAT face exactly: the box becomes an open
     /// polysurface of 5 planar faces (not airtight, no recipe), one Undo; DeleteFace
     /// does the same, and picked edges are still refused by name.
@@ -9144,6 +10331,293 @@ mod exact_solids {
         }
     }
 
+    fn h1132_app(recipe: &str) -> App {
+        let mut a = app();
+        a.scene
+            .camera_mut()
+            .zoom_extents([-3.0, -3.0, 0.0], [5.0, 5.0, 5.0]);
+        a.history
+            .add(
+                &mut a.scene.doc,
+                Geometry::Solid(crate::exact::Source::Recipe(recipe.into())),
+            )
+            .unwrap();
+        a.scene.rebuild();
+        a.sync();
+        a
+    }
+
+    fn h1132_pick(a: &mut App, filter: &str, p: P3) -> (u128, narwhal_host_select::PartKind, u32) {
+        typed(a, &format!("SubObjectFilter {filter}\n"));
+        let got = pick_part(a, p);
+        assert!(
+            a.hud.choose_popup.is_none(),
+            "one filtered hit: {filter} at {p:?}"
+        );
+        assert_eq!(got.len(), 1, "{filter} at {p:?}: {got:?}");
+        assert!(
+            a.scene.selected.is_empty(),
+            "a part is not a whole-object selection"
+        );
+        got[0]
+    }
+
+    /// Resolve the actual picked zero-based topology index through the production
+    /// exact-master ABI, independently of the display polyline/triangle payload.
+    fn h1132_signature(
+        a: &App,
+        key: (u128, narwhal_host_select::PartKind, u32),
+    ) -> serde_json::Value {
+        extern "C" {
+            fn narwhal_geometry_core_subobject_signature_v1(
+                brep: *const u8,
+                length: usize,
+                component: u32,
+                index: u64,
+                output: *mut u8,
+                capacity: usize,
+                detail: *mut u8,
+                detail_capacity: usize,
+            ) -> i64;
+        }
+        let o = a
+            .history
+            .authority
+            .as_ref()
+            .unwrap()
+            .doc
+            .object(narwhal_host_document::Id(key.0.to_le_bytes()))
+            .unwrap();
+        let bytes = &o.master.as_ref().unwrap().bintools;
+        let component = match key.1 {
+            narwhal_host_select::PartKind::Face => 1,
+            narwhal_host_select::PartKind::Edge => 2,
+            narwhal_host_select::PartKind::Vertex => 3,
+        };
+        let mut detail = [0u8; 1024];
+        let mut call = |out, cap| unsafe {
+            narwhal_geometry_core_subobject_signature_v1(
+                bytes.as_ptr(),
+                bytes.len(),
+                component,
+                u64::from(key.2) + 1,
+                out,
+                cap,
+                detail.as_mut_ptr(),
+                detail.len(),
+            )
+        };
+        let n = call(std::ptr::null_mut(), 0);
+        assert!(n > 0 && n < 1024 * 1024, "exact signature refused: {n}");
+        let mut out = vec![0u8; n as usize];
+        assert_eq!(call(out.as_mut_ptr(), out.len()), n);
+        serde_json::from_slice(&out).unwrap()
+    }
+
+    #[test]
+    fn h1132_box_face_full_key_survives_redraw_and_one_undo_redo() {
+        let mut a = h1132_app(r#"{"kind":"box","dx":4,"dy":4,"dz":4}"#);
+        let id = narwhal_host_document::Id(a.scene.doc.objects[0].id);
+        let before = a
+            .history
+            .authority
+            .as_ref()
+            .unwrap()
+            .doc
+            .object(id)
+            .unwrap()
+            .clone();
+        let key = h1132_pick(&mut a, "Faces", [2.0, 2.0, 4.0]);
+        assert_eq!(key.0, u128::from_le_bytes(id.0));
+        let signature = h1132_signature(&a, key);
+        assert_eq!(signature["type"], "PLANE");
+        assert!((signature["centroid"][2].as_f64().unwrap() - 4.0).abs() < 1e-12);
+        assert!((signature["measure"].as_f64().unwrap() - 16.0).abs() < 1e-12);
+        assert_eq!(
+            a.history.authority.as_ref().unwrap().doc.undo_count(),
+            1,
+            "picks do not record history"
+        );
+        for _ in 0..3 {
+            a.scene.exact = crate::exact::Cache::default();
+            a.scene.rebuild();
+            a.sync();
+            assert_eq!(h1132_pick(&mut a, "Faces", [2.0, 2.0, 4.0]), key);
+        }
+        typed(&mut a, "Undo\n");
+        assert!(
+            a.scene.doc.objects.is_empty(),
+            "one Undo removes the sole creation"
+        );
+        typed(&mut a, "Redo\n");
+        assert_eq!(h1132_pick(&mut a, "Faces", [2.0, 2.0, 4.0]), key);
+        assert_eq!(
+            a.history
+                .authority
+                .as_ref()
+                .unwrap()
+                .doc
+                .object(id)
+                .unwrap(),
+            &before,
+            "picking and redraw never edit exact geometry or recipes"
+        );
+        assert_eq!(a.history.authority.as_ref().unwrap().doc.undo_count(), 1);
+    }
+
+    #[test]
+    fn h1132_cylinder_edge_pick_resolves_to_exact_circle_not_display_segment() {
+        let mut a = h1132_app(r#"{"kind":"cylinder","radius":2,"height":4}"#);
+        let id = narwhal_host_document::Id(a.scene.doc.objects[0].id);
+        let before = a
+            .history
+            .authority
+            .as_ref()
+            .unwrap()
+            .doc
+            .object(id)
+            .unwrap()
+            .clone();
+        let s = 2.0 * std::f64::consts::FRAC_1_SQRT_2;
+        let key = h1132_pick(&mut a, "Edges", [-s, -s, 4.0]);
+        let sig = h1132_signature(&a, key);
+        assert_eq!(sig["type"], "CIRCLE");
+        assert!(
+            (sig["measure"].as_f64().unwrap() - 4.0 * std::f64::consts::PI).abs() < 1e-10,
+            "whole circle, not a chord: {sig}"
+        );
+        assert!(
+            (sig["centroid"][2].as_f64().unwrap() - 4.0).abs() < 1e-12,
+            "top, not bottom circle"
+        );
+        let d = a.scene.exact.get(&id.0).unwrap();
+        assert_eq!(d.faces.len(), 3);
+        assert_eq!(d.faces.iter().filter(|f| f.surface_type == 0).count(), 2);
+        assert_eq!(d.faces.iter().filter(|f| f.surface_type == 1).count(), 1);
+        assert_eq!(
+            d.edges.len(),
+            3,
+            "two circles and one seam, not mesh segments"
+        );
+        let n = d
+            .edges
+            .iter()
+            .zip(&d.edge_ids)
+            .find(|(_, i)| **i == key.2)
+            .unwrap()
+            .0
+            .len();
+        a.scene
+            .camera_mut()
+            .zoom_extents([-s - 0.2, -s - 0.2, 3.8], [-s + 0.2, -s + 0.2, 4.2]);
+        a.scene.rebuild();
+        a.sync();
+        assert_eq!(h1132_pick(&mut a, "Edges", [-s, -s, 4.0]), key);
+        let d = a.scene.exact.get(&id.0).unwrap();
+        assert!(
+            d.edges
+                .iter()
+                .zip(&d.edge_ids)
+                .find(|(_, i)| **i == key.2)
+                .unwrap()
+                .0
+                .len()
+                > n,
+            "display sampling changed, topology did not"
+        );
+        assert_eq!(h1132_signature(&a, key), sig);
+        let master = before.master.as_ref().unwrap();
+        assert_eq!(master.summary["airtight"], true);
+        assert_eq!(
+            master.summary["face_types"],
+            serde_json::json!({"CYLINDER": 1, "PLANE": 2})
+        );
+        assert_eq!(
+            a.history
+                .authority
+                .as_ref()
+                .unwrap()
+                .doc
+                .object(id)
+                .unwrap(),
+            &before
+        );
+    }
+
+    #[test]
+    fn h1132_all_kinds_keep_uuid_and_exact_topology_across_both_save_formats() {
+        let dir = std::env::temp_dir().join(format!("nw-h1132-all-kinds-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for ext in ["narwhal", "3dm"] {
+            let mut a = h1132_app(r#"{"kind":"box","dx":4,"dy":4,"dz":4}"#);
+            let points = [
+                ("Faces", [2.0, 2.0, 4.0]),
+                ("Edges", [2.0, 0.0, 4.0]),
+                ("Vertices", [4.0, 0.0, 4.0]),
+            ];
+            let keys: Vec<_> = points
+                .iter()
+                .map(|(f, p)| h1132_pick(&mut a, f, *p))
+                .collect();
+            let sigs: Vec<_> = keys.iter().map(|k| h1132_signature(&a, *k)).collect();
+            let path = dir.join(format!("box.{ext}"));
+            typed(&mut a, &format!("SaveAs {}\n", path.display()));
+            assert!(path.is_file(), "actual SaveAs succeeded: {}", last(&a));
+            let mut b = app();
+            typed(&mut b, &format!("Open {}\n", path.display()));
+            assert_eq!(b.scene.doc.objects.len(), 1, "actual Open: {}", last(&b));
+            b.scene
+                .camera_mut()
+                .zoom_extents([-3.0, -3.0, 0.0], [5.0, 5.0, 5.0]);
+            b.scene.rebuild();
+            b.sync();
+            for (i, (f, p)) in points.iter().enumerate() {
+                let key = h1132_pick(&mut b, f, *p);
+                assert_eq!(key, keys[i], "full UUID-qualified {f} key in {ext}");
+                assert_eq!(h1132_signature(&b, key), sigs[i], "same exact {f} in {ext}");
+            }
+            assert_eq!(
+                b.history.authority.as_ref().unwrap().doc.undo_count(),
+                0,
+                "opening and selection start no parallel history"
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn h1132_filters_have_positive_vertex_edge_face_picks_and_no_history() {
+        use narwhal_host_select::PartKind;
+        let mut a = h1132_app(r#"{"kind":"box","dx":4,"dy":4,"dz":4}"#);
+        let points = [
+            ("Faces", PartKind::Face, [2.0, 2.0, 4.0]),
+            ("Edges", PartKind::Edge, [2.0, 0.0, 4.0]),
+            ("Vertices", PartKind::Vertex, [4.0, 0.0, 4.0]),
+        ];
+        for (filter, kind, p) in points {
+            let key = h1132_pick(&mut a, filter, p);
+            assert_eq!(key.1, kind);
+            let sc = a.select_scene();
+            assert!(!sc.objects[0].parts.is_empty());
+            assert!(sc.objects[0].parts.iter().all(|p| p.kind == kind));
+            let sig = h1132_signature(&a, key);
+            if kind == PartKind::Vertex {
+                assert_eq!(sig["centroid"], serde_json::json!([4.0, 0.0, 4.0]));
+                assert_eq!(sig["adjacency"]["edge_valence"], 3);
+            }
+        }
+        assert!(
+            pick_part(&mut a, [2.0, 2.0, 4.0]).is_empty(),
+            "vertices-only excludes faces"
+        );
+        typed(&mut a, "SubObjectFilter All\n");
+        let sc = a.select_scene();
+        for kind in [PartKind::Face, PartKind::Edge, PartKind::Vertex] {
+            assert!(sc.objects[0].parts.iter().any(|p| p.kind == kind));
+        }
+        assert_eq!(a.history.authority.as_ref().unwrap().doc.undo_count(), 1);
+    }
+
     /// NEW: SubObjectFilter limits Ctrl+Shift picks to one kind. An edge's middle with
     /// edges only picks the edge directly (no Choose menu); faces only, the face at a
     /// face's middle; vertices only picks nothing there.
@@ -9437,6 +10911,80 @@ mod exact_solids {
         assert!(near(e, [7.0, 2.0, 4.0]), "{e:?}");
         let c = osnap_at(&a, narwhal_host_snaps::Mode::Cen, [10.0, 5.0, 2.0]).expect("Cen");
         assert!(near(c, [10.0, 5.0, 2.0]), "{c:?}");
+    }
+
+    /// Issue #1131 acceptance 4: edit the real instance reference, not a pre-moved
+    /// stand-in member. The same UUID must stop offering its old snap after refresh.
+    #[test]
+    fn issue_1131_instance_snaps_follow_move_undo_and_redo() {
+        use narwhal_host_document as hd;
+        let mut a = app();
+        a.history
+            .add(
+                &mut a.scene.doc,
+                Geometry::Solid(crate::exact::Source::Recipe(
+                    r#"{"kind":"box","dx":2,"dy":3,"dz":4}"#.into(),
+                )),
+            )
+            .unwrap();
+        let member = hd::Id(a.scene.doc.objects[0].id);
+        let xf = [
+            0., -1., 0., 10., 1., 0., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
+        ];
+        let au = a.history.authority.as_mut().unwrap();
+        let layer = au.layer().unwrap();
+        let placed = au
+            .step("Block", |t| {
+                let (def, _) = t.create_block("SnapMove", [0.; 3], &[member])?;
+                let object = t.document().new_instance(def, &xf, layer)?;
+                t.add_object(object)
+            })
+            .unwrap();
+        a.refresh_display().unwrap();
+        a.scene
+            .camera_mut()
+            .zoom_extents([0., -1., 0.], [15., 7., 6.]);
+        let mode = narwhal_host_snaps::Mode::End;
+        let before = [7., 2., 4.]; // (2,3,4) through Rz(90), then T(10,0,0).
+        let after = [10., 4., 5.]; // World translation (3,2,1) AFTER the rotation.
+        assert!(near(
+            osnap_at(&a, mode, before).expect("placed End"),
+            before
+        ));
+        assert_eq!(snap_targets(&a, placed.0), 12);
+        let depth = a.history.authority.as_ref().unwrap().doc.undo_count();
+        let translation = [
+            1., 0., 0., 3., 0., 1., 0., 2., 0., 0., 1., 1., 0., 0., 0., 1.,
+        ];
+        a.history
+            .authority
+            .as_mut()
+            .unwrap()
+            .step("Move", |t| {
+                let moved = t.document().transformed_object(placed, &translation)?;
+                t.replace_object(moved)
+            })
+            .unwrap();
+        a.refresh_display().unwrap();
+        assert!(near(osnap_at(&a, mode, after).expect("moved End"), after));
+        assert_eq!(
+            a.history.authority.as_ref().unwrap().doc.undo_count(),
+            depth + 1,
+            "one authoritative Move record"
+        );
+        assert!(
+            osnap_at(&a, mode, before).is_none(),
+            "stale old placement snap"
+        );
+        assert_eq!(snap_targets(&a, placed.0), 12, "no old member accumulation");
+        typed(&mut a, "Undo\n");
+        assert!(near(osnap_at(&a, mode, before).expect("Undo End"), before));
+        assert!(osnap_at(&a, mode, after).is_none());
+        assert_eq!(snap_targets(&a, placed.0), 12);
+        typed(&mut a, "Redo\n");
+        assert!(near(osnap_at(&a, mode, after).expect("Redo End"), after));
+        assert!(osnap_at(&a, mode, before).is_none());
+        assert_eq!(snap_targets(&a, placed.0), 12);
     }
 
     /// ExtrudeCrv of a circle with Solid=Yes: an exact extrusion recipe of the circle's
@@ -9916,13 +11464,28 @@ mod control_points {
     #[cfg(feature = "exact")]
     #[test]
     fn trimmed_surface_points_move_exactly() {
+        check_trimmed_surface_points(false);
+    }
+
+    #[cfg(feature = "exact")]
+    #[test]
+    fn h1141_trimmed_point_edit_replaces_stale_recipe() {
+        check_trimmed_surface_points(true);
+    }
+
+    #[cfg(feature = "exact")]
+    fn check_trimmed_surface_points(recipe_source: bool) {
         const HOLED: &str = r#"{"kind":"planar_face","loops":[[{"ctype":"polyline","points":[[0,0,0],[9,0,0],[9,9,0],[0,9,0],[0,0,0]]}],[{"ctype":"circle","center":[4,4,0],"normal":[0,0,1],"xaxis":[1,0,0],"radius":2}]]}"#;
         let mut a = four_views();
         let bytes = crate::exact::replay(HOLED).unwrap();
         a.history
             .add(
                 &mut a.scene.doc,
-                Geometry::Solid(crate::exact::Source::Master(bytes)),
+                Geometry::Solid(if recipe_source {
+                    crate::exact::Source::Recipe(HOLED.into())
+                } else {
+                    crate::exact::Source::Master(bytes)
+                }),
             )
             .unwrap();
         a.scene.rebuild();
@@ -9939,13 +11502,67 @@ mod control_points {
             o.master.as_ref().unwrap().summary["face_types"].clone()
         };
         assert_eq!(faces(&a), serde_json::json!({"PLANE": 1}));
+        let stored = |a: &App| {
+            a.history
+                .authority
+                .as_ref()
+                .unwrap()
+                .doc
+                .object(narwhal_host_document::Id(id))
+                .unwrap()
+                .clone()
+        };
+        let original = stored(&a);
+        if recipe_source {
+            assert_eq!(original.geometry.recipe(), Some(HOLED));
+        }
+        let history = a.history.authority.as_ref().unwrap().doc.undo_count();
         a.sel_points = vec![(id, 1)];
+
         let m = [
             1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 3.0, 0.0, 0.0, 0.0, 1.0,
         ];
         assert_eq!(a.move_points(&m).unwrap(), 1);
         assert_eq!(faces(&a), serde_json::json!({"BSPLINE": 1}));
+        let edited = stored(&a);
+        assert_eq!(edited.id, original.id);
+        assert_eq!(edited.attributes, original.attributes);
+        assert_ne!(
+            edited.master.as_ref().unwrap().bintools,
+            original.master.as_ref().unwrap().bintools
+        );
+        assert_eq!(
+            a.history.authority.as_ref().unwrap().doc.undo_count(),
+            history + 1
+        );
+        assert!(
+            edited
+                .geometry
+                .user_string(narwhal_host_document::RECIPE_KEY)
+                .is_none(),
+            "old construction recipe must not rebuild the unedited face"
+        );
+        let narwhal_host_document::display::DisplayGeometry::Brep { faces: exact, .. } = a
+            .history
+            .authority
+            .as_ref()
+            .unwrap()
+            .doc
+            .display(narwhal_host_document::Id(id))
+            .unwrap()
+        else {
+            panic!("exact trimmed B-rep required")
+        };
+        assert_eq!(exact.len(), 1);
+        assert_eq!(
+            exact[0].loops.len(),
+            2,
+            "outer boundary and exact hole retained"
+        );
+        assert_eq!(exact[0].surface.order, [2, 2]);
+        assert_eq!(exact[0].surface.count, [2, 2]);
         let after = a.control_points(&id);
+
         for k in 0..4 {
             let want = if k == 1 {
                 [before[k][0], before[k][1], before[k][2] + 3.0]
@@ -9961,6 +11578,16 @@ mod control_points {
         }
         typed(&mut a, "Undo\n");
         assert_eq!(faces(&a), serde_json::json!({"PLANE": 1}), "ONE Undo");
+        assert_eq!(
+            stored(&a).master.as_ref().unwrap().bintools,
+            original.master.as_ref().unwrap().bintools
+        );
+        typed(&mut a, "Redo\n");
+        assert_eq!(
+            stored(&a).master.as_ref().unwrap().bintools,
+            edited.master.as_ref().unwrap().bintools
+        );
+        typed(&mut a, "Undo\n");
         // Mixed with another object's points: refused by name, nothing moves.
         a.sel_points = vec![(id, 0), ([9; 16], 0)];
         assert!(a.move_points(&m).unwrap_err().contains("on their own"));
@@ -10546,6 +12173,165 @@ mod control_points {
             .contains("polysurface control points cannot be turned on"));
     }
 
+    /// Actual pointer/Gumball dispatch on a rational surface, checked against the
+    /// independent tensor-product Bernstein displacement, not render triangles.
+    #[test]
+    fn h1141_surface_gumball_drag_preserves_rational_surface() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        let mut cvs = Vec::new();
+        for i in 0..3 {
+            for j in 0..3 {
+                let w = if (i, j) == (1, 1) { 0.5 } else { 1.0 };
+                cvs.extend([
+                    i as f64 * 2.0 * w,
+                    j as f64 * 2.0 * w,
+                    if (i, j) == (1, 1) { w } else { 0.0 },
+                    w,
+                ]);
+            }
+        }
+        let face = crate::document::Face {
+            surface: crate::document::NurbsSurface {
+                order: [3, 3],
+                count: [3, 3],
+                knots: [vec![0.0, 0.0, 1.0, 1.0], vec![0.0, 0.0, 1.0, 1.0]],
+                cvs,
+                rational: true,
+            },
+            planar: true,
+            outer_loop: Vec::new(),
+            inner_loops: Vec::new(),
+            uv_loops: Vec::new(),
+        };
+        let srf = Geometry::Brep {
+            faces: vec![face],
+            edges: Vec::new(),
+        };
+        a.history.add(&mut a.scene.doc, srf).unwrap();
+        a.scene.rebuild();
+        a.sync();
+        let id = a.scene.doc.objects[0].id;
+        let surface = |a: &App| {
+            let d = &a.history.authority.as_ref().unwrap().doc;
+            let narwhal_host_document::display::DisplayGeometry::Surface(s) =
+                d.display(narwhal_host_document::Id(id)).unwrap()
+            else {
+                panic!("expected an exact NURBS surface, never a mesh")
+            };
+            crate::document::NurbsSurface {
+                order: s.order,
+                count: s.count,
+                knots: s.knots.clone(),
+                cvs: s.cvs.clone(),
+                rational: s.rational,
+            }
+        };
+        let before = surface(&a);
+        let count = a.history.authority.as_ref().unwrap().doc.undo_count();
+        a.scene.selected = vec![0];
+        typed(&mut a, "PointsOn\n");
+        assert_eq!(a.control_points(&id).len(), 9);
+        assert_eq!(a.control_polygon(&id).len(), 6);
+        for (k, h) in before.cvs.chunks_exact(4).enumerate() {
+            assert_eq!(
+                a.control_points(&id)[k],
+                [h[0] / h[3], h[1] / h[3], h[2] / h[3]]
+            );
+        }
+        let net = a.control_polygon(&id);
+        for (i, row) in net.iter().take(3).enumerate() {
+            for (j, point) in row.iter().enumerate() {
+                let h = &before.cvs[(i * 3 + j) * 4..(i * 3 + j) * 4 + 4];
+                let p = [h[0] / h[3], h[1] / h[3], h[2] / h[3]];
+                assert_eq!(*point, p, "exact U control net");
+                assert_eq!(net[3 + j][i], p, "exact V control net");
+            }
+        }
+        let (x, y) = at(&a, [2.0, 2.0, 1.0]);
+        a.click(x, y);
+        assert_eq!(a.sel_points, vec![(id, 4)]);
+        let cam = a.scene.views[0].camera;
+        let widget = crate::gumball::widget(&cam, [2.0, 2.0, 1.0]).unwrap();
+        let arrow = widget
+            .handles
+            .iter()
+            .find(|h| h.kind == narwhal_host_gumball::KIND_MOVE && h.axis == 0)
+            .unwrap();
+        let (hx, hy) = snap::project(&cam, arrow.hot[0][arrow.hot[0].len() / 2]).unwrap();
+        let distance = 40.0 * crate::gumball::world_per_pixel(&cam, [2.0, 2.0, 1.0]).unwrap();
+        a.press_with(hx, hy, false, false);
+        a.cursor(hx + 40.0, hy);
+        assert_eq!(
+            surface(&a).cvs,
+            before.cvs,
+            "preview cannot publish geometry"
+        );
+        assert_eq!(
+            a.history.authority.as_ref().unwrap().doc.undo_count(),
+            count
+        );
+        a.release(hx + 40.0, hy);
+        let after = surface(&a);
+        assert_eq!(
+            a.history.authority.as_ref().unwrap().doc.undo_count(),
+            count + 1
+        );
+        assert_eq!(after.order, before.order);
+        assert_eq!(after.count, before.count);
+        assert_eq!(after.knots, before.knots);
+        assert_eq!(after.rational, before.rational);
+        for (k, (old, new)) in before
+            .cvs
+            .chunks_exact(4)
+            .zip(after.cvs.chunks_exact(4))
+            .enumerate()
+        {
+            assert_eq!(old[3], new[3], "weight {k}");
+            for c in 0..3 {
+                let expected = old[c]
+                    + if k == 4 && c == 0 {
+                        distance * old[3]
+                    } else {
+                        0.0
+                    };
+                assert!(
+                    (new[c] - expected).abs() < 1e-12,
+                    "CV {k}/{c}: {new:?} expected {expected}"
+                );
+            }
+        }
+        let params = [0.0, 0.125, 0.25, 0.5, 0.75, 0.875, 1.0];
+        let old_grid = crate::tess::surface_grid(&before, &params, &params).unwrap();
+        let new_grid = crate::tess::surface_grid(&after, &params, &params).unwrap();
+        for (i, u) in params.iter().enumerate() {
+            for (j, v) in params.iter().enumerate() {
+                let basis = (2.0 * u * (1.0 - u)) * (2.0 * v * (1.0 - v));
+                let influence = (0.5 * basis) / (1.0 - 0.5 * basis);
+                assert!(
+                    (old_grid[i][j][2] - influence).abs() < 1e-12,
+                    "independent curved surface evaluation"
+                );
+                let expected = distance * influence;
+                for c in 0..3 {
+                    let delta = new_grid[i][j][c] - old_grid[i][j][c];
+                    assert!(
+                        (delta - if c == 0 { expected } else { 0.0 }).abs() < 1e-12,
+                        "evaluated ({u},{v})/{c}: {delta} vs {expected}"
+                    );
+                }
+            }
+        }
+        typed(&mut a, "Undo\n");
+        assert_eq!(
+            surface(&a).cvs,
+            before.cvs,
+            "one Undo restores exact rational net"
+        );
+        typed(&mut a, "Redo\n");
+        assert_eq!(surface(&a).cvs, after.cvs, "Redo restores same NURBS");
+    }
+
     /// A point edit is one exact transaction on the SAME object: its name, layer and other
     /// attributes stay (it is not re-created on the current layer).
     #[test]
@@ -11057,18 +12843,88 @@ mod exchange {
         assert!(part.exists(), "the selection is written as a new .3dm");
         let dxf = scratch("x.dxf");
         typed(&mut a, &format!("Export {}\n", dxf.display()));
-        // DXF writes the line exactly (#1139; export_commands._export_dxf's message).
+        // Native DXF defaults to exact R2018, not the legacy R12 approximation.
         assert!(
-            last(&a).starts_with("Exported 1 DXF entity to"),
+            last(&a).starts_with("Exported 1 exact DXF entities to"),
             "{}",
             last(&a)
         );
         assert!(std::fs::read_to_string(&dxf).unwrap().contains("\nLINE\n"));
         let svg = scratch("x.svg");
+        a.scene.active = a.scene.views.iter().position(|v| v.name == "Top").unwrap();
         typed(&mut a, &format!("Export {}\n", svg.display()));
-        assert!(last(&a).contains("not implemented yet"), "{}", last(&a));
+        assert!(
+            last(&a).starts_with("Exported 1 curve(s) to") && last(&a).contains("at 1:1"),
+            "{}",
+            last(&a)
+        );
+        assert!(std::fs::read_to_string(&svg).unwrap().contains("<svg "));
         typed(&mut a, "Import\n");
         assert!(last(&a).contains("Import <path>"), "{}", last(&a));
+    }
+
+    #[test]
+    fn native_cdr_subset_exports_imports_and_undoes_once() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n15,15,0\n");
+        typed(&mut a, "SelAll\n");
+        a.scene.active = a.scene.views.iter().position(|v| v.name == "Top").unwrap();
+        let path = scratch("native-subset.cdr");
+        typed(&mut a, &format!("Export {}\n", path.display()));
+        assert!(
+            last(&a).contains("as native CorelDRAW v15 (2015/X7 compatible)"),
+            "{}",
+            last(&a)
+        );
+        assert!(std::fs::read(&path).unwrap().starts_with(b"PK\x03\x04"));
+        let before = doc(&a).object_ids().len();
+        typed(&mut a, &format!("Import {}\n", path.display()));
+        assert!(
+            last(&a).contains("CDR v15 polynomial curve subset"),
+            "{}",
+            last(&a)
+        );
+        assert_eq!(doc(&a).object_ids().len(), before + 1);
+        typed(&mut a, "Undo\n");
+        assert_eq!(doc(&a).object_ids().len(), before);
+        typed(&mut a, "Redo\n");
+        assert_eq!(doc(&a).object_ids().len(), before + 1);
+    }
+
+    #[test]
+    fn native_vector_export_uses_existing_encoders() {
+        let mut a = app();
+        typed(&mut a, "Line\n1,2,0\n7,5,0\n");
+        typed(&mut a, "SelAll\n");
+        a.scene.active = a.scene.views.iter().position(|v| v.name == "Top").unwrap();
+        for extension in ["svg", "pdf", "ai"] {
+            let file = scratch(&format!("native-vector.{extension}"));
+            typed(&mut a, &format!("Export {}\n", file.display()));
+            assert!(
+                last(&a).starts_with("Exported 1 curve(s) to"),
+                "{}",
+                last(&a)
+            );
+            let bytes = std::fs::read(file).unwrap();
+            assert!(if extension == "svg" {
+                bytes.starts_with(b"<?xml")
+            } else {
+                bytes.starts_with(b"%PDF-")
+            });
+        }
+    }
+
+    #[test]
+    fn native_dxf_export_uses_exact_writer() {
+        let mut a = app();
+        typed(&mut a, "Curve\n0,0,0\n1,3,1\n4,-2,2\n6,1,3\n\n");
+        typed(&mut a, "SelAll\n");
+        let path = scratch("native-exact.dxf");
+        typed(&mut a, &format!("Export {}\n", path.display()));
+        assert!(last(&a).contains("exact DXF entities"), "{}", last(&a));
+        let bytes = std::fs::read_to_string(&path).unwrap();
+        assert!(bytes.contains("\nSPLINE\n"));
+        assert!(!bytes.contains("\nPOLYLINE\n"));
     }
 
     /// An exact cylinder exports to STEP with its cylindrical face analytic and imports
@@ -11101,6 +12957,277 @@ mod exchange {
         assert_eq!(m.summary["airtight"], serde_json::Value::Bool(true));
         typed(&mut b, "Undo\n");
         assert_eq!(b.scene.doc.objects.len(), 0);
+    }
+
+    #[cfg(feature = "exact")]
+    #[test]
+    fn recipe_open_preserves_exact_tree_drilled_box() {
+        recipe_open_exact_tree_case(0);
+    }
+
+    #[cfg(feature = "exact")]
+    #[test]
+    fn recipe_open_preserves_exact_tree_filleted_box() {
+        recipe_open_exact_tree_case(1);
+    }
+
+    #[cfg(feature = "exact")]
+    fn recipe_open_exact_tree_case(case: usize) {
+        use serde_json::json;
+        let recipes = [
+            (
+                json!({"kind":"boolean","op":"DIFFERENCE",
+                "a":{"kind":"box","dx":10,"dy":8,"dz":6},
+                "b":{"kind":"cylinder","radius":1,"height":8,
+                    "xform":[1,0,0,5,0,1,0,4,0,0,1,-1,0,0,0,1]}}),
+                json!({"PLANE":6,"CYLINDER":1}),
+                Some(480.0 - 6.0 * std::f64::consts::PI),
+            ),
+            (
+                json!({"kind":"fillet","size":1.0,
+                "a":{"kind":"box","dx":10,"dy":8,"dz":6}}),
+                json!({"PLANE":6,"CYLINDER":12,"SPHERE":8}),
+                Some(400.0 + (58.0 / 3.0) * std::f64::consts::PI),
+            ),
+        ];
+        for (tree, faces, volume) in recipes.into_iter().skip(case).take(1) {
+            let raw = tree.to_string();
+            let mut a = app();
+            a.history
+                .add(
+                    &mut a.scene.doc,
+                    Geometry::Solid(crate::exact::Source::Recipe(raw)),
+                )
+                .unwrap();
+            let original = doc(&a).object(doc(&a).object_ids()[0]).unwrap().clone();
+            let before = original.master.as_ref().unwrap();
+            assert_eq!(before.summary["face_types"], faces);
+            if let Some(want) = volume {
+                assert!((before.summary["volume"].as_f64().unwrap() - want).abs() < 1e-8);
+            }
+            for ext in ["3dm", "narwhal"] {
+                let path = scratch(&format!("exact-tree.{ext}"));
+                typed(&mut a, &format!("SaveAs {}\n", path.display()));
+                assert!(last(&a).starts_with("Saved"), "{}", last(&a));
+                let disk = if ext == "3dm" {
+                    let raw_disk = narwhal_host_document::Document::open_3dm(&path).unwrap();
+                    assert!(
+                        raw_disk.object(original.id).unwrap().master.is_none(),
+                        "must qualify actual recipe rebuild, not a carried master"
+                    );
+                    raw_disk
+                } else {
+                    narwhal_host_document::Document::open_narwhal(&path).unwrap()
+                };
+                let mut b = app();
+                typed(&mut b, &format!("Open {}\n", path.display()));
+                let loaded = doc(&b).object(original.id).expect("UUID survives Open");
+                assert_eq!(loaded.id, original.id);
+                assert_eq!(
+                    loaded.geometry,
+                    disk.object(original.id).unwrap().geometry,
+                    "load preserves the on-disk archive"
+                );
+                let mut expected_attrs = original.attributes.clone();
+                expected_attrs.base = loaded.attributes.base.clone();
+                assert_eq!(loaded.attributes, expected_attrs);
+                assert_eq!(
+                    loaded.geometry.recipe(),
+                    original.geometry.recipe(),
+                    "recipe survives exactly"
+                );
+                assert_eq!(
+                    serde_json::from_str::<serde_json::Value>(loaded.geometry.recipe().unwrap())
+                        .unwrap(),
+                    tree
+                );
+                let master = loaded
+                    .master
+                    .as_ref()
+                    .expect("Open restores an exact master");
+                assert_eq!(master.summary["face_types"], faces);
+                assert_eq!(master.summary["airtight"], true);
+                assert!(
+                    (master.summary["volume"].as_f64().unwrap()
+                        - before.summary["volume"].as_f64().unwrap())
+                    .abs()
+                        < 1e-8
+                );
+                assert_eq!(master.bintools, before.bintools);
+                assert_eq!(master.sha256, before.sha256);
+                assert!(!doc(&b).is_modified());
+                assert_eq!(doc(&b).undo_count(), 0);
+                assert_eq!(doc(&b).redo_count(), 0);
+                typed(&mut b, "Line\n20,0,0\n21,0,0\n");
+                assert_eq!(doc(&b).undo_count(), 1);
+                typed(&mut b, "Undo\n");
+                assert_eq!(doc(&b).object_ids(), &[original.id]);
+                assert_eq!(
+                    doc(&b)
+                        .object(original.id)
+                        .unwrap()
+                        .master
+                        .as_ref()
+                        .unwrap()
+                        .bintools,
+                    before.bintools
+                );
+                assert!(!doc(&b).can_undo(), "no parallel load/history step");
+                typed(&mut b, "Redo\n");
+                assert_eq!(doc(&b).object_ids().len(), 2);
+            }
+        }
+    }
+
+    #[cfg(feature = "exact")]
+    #[test]
+    fn recipe_open_names_missing_and_invalid_masters() {
+        use narwhal_host_document as hd;
+        let mut a = app();
+        a.history
+            .add(
+                &mut a.scene.doc,
+                Geometry::Solid(crate::exact::Source::Recipe(
+                    r#"{"kind":"fillet","size":1.0,"a":{"kind":"box","dx":10,"dy":8,"dz":6}}"#
+                        .into(),
+                )),
+            )
+            .unwrap();
+        let file = scratch("refusal-source.3dm");
+        typed(&mut a, &format!("Save {}\n", file.display()));
+        for (label, recipe, reason) in [
+            ("missing-recipe", None, "it has no recipe"),
+            (
+                "invalid-recipe",
+                Some(r#"{"kind":"nonsense"}"#),
+                "recipe does not replay",
+            ),
+        ] {
+            let mut d = hd::Document::open_3dm(&file).unwrap();
+            let id = d.object_ids()[0];
+            let mut changed = d
+                .with_geometry_user_string(id, hd::RECIPE_KEY, recipe)
+                .unwrap();
+            changed.attributes.name = label.into();
+            let mut t = d.begin("fixture");
+            t.replace_object(changed).unwrap();
+            t.commit();
+            let path = scratch(&format!("{label}.3dm"));
+            d.save_3dm(&path).unwrap();
+            let archived = hd::Document::open_3dm(&path)
+                .unwrap()
+                .object(id)
+                .unwrap()
+                .clone();
+            let mut b = app();
+            typed(&mut b, &format!("Open {}\n", path.display()));
+            let o = doc(&b).object(id).expect("legacy archive retained");
+            assert_eq!(o.geometry, archived.geometry);
+            assert_eq!(o.attributes, archived.attributes);
+            assert!(o.master.is_none(), "no fabricated/faceted exact master");
+            let said = b
+                .hud
+                .cmd
+                .transcript()
+                .iter()
+                .find(|line| line.contains("without an exact master"))
+                .expect("named refusal line");
+            assert!(
+                said.contains(label)
+                    && said.contains(reason)
+                    && said.contains("without an exact master"),
+                "{said}"
+            );
+            assert!(!doc(&b).is_modified() && !doc(&b).can_undo());
+        }
+    }
+
+    #[cfg(feature = "exact")]
+    #[test]
+    fn recipe_open_unresolved_reference_is_named_and_cannot_be_saved() {
+        use narwhal_host_document as hd;
+        let mut a = app();
+        a.history
+            .add(
+                &mut a.scene.doc,
+                Geometry::Solid(crate::exact::Source::Recipe(
+                    r#"{"kind":"box","dx":3,"dy":4,"dz":5}"#.into(),
+                )),
+            )
+            .unwrap();
+        let path = scratch("unresolved-source.3dm");
+        typed(&mut a, &format!("Save {}\n", path.display()));
+        let mut d = hd::Document::open_3dm(&path).unwrap();
+        let id = d.object_ids()[0];
+        let mut o = d.with_geometry_user_string(id, hd::RECIPE_KEY, Some(
+            r#"{"kind":"native_master_ref","sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}"#
+        )).unwrap();
+        o.attributes.name = "unresolved-reference".into();
+        let mut tx = d.begin("historical unresolved reference");
+        tx.replace_object(o).unwrap();
+        tx.commit();
+        let before = d.object(id).unwrap().clone();
+        let count = d.undo_count();
+        let reports = d.restore_masters(|_| panic!("unresolved ref must not reach recipe replay"));
+        assert_eq!(d.object(id).unwrap(), &before);
+        assert_eq!(d.undo_count(), count);
+        assert_eq!(reports.len(), 1);
+        assert!(
+            reports[0].contains("unresolved-reference")
+                && reports[0].contains("0123456789abcdef is not in this file"),
+            "{reports:?}"
+        );
+        let rejected = scratch("unresolved-output.3dm");
+        let err = d.save_3dm(&rejected).unwrap_err();
+        assert!(err.message().contains("cannot be resolved"), "{err}");
+        assert!(!rejected.exists());
+    }
+
+    #[cfg(feature = "exact")]
+    #[test]
+    fn recipe_open_preserves_untagged_historical_document_geometry() {
+        use narwhal_host_document as hd;
+        let path = scratch("historical.3dm");
+        hd::testing::write_fixture(&path).unwrap();
+        let disk = hd::Document::open_3dm(&path).unwrap();
+        let mut a = app();
+        typed(&mut a, &format!("Open {}\n", path.display()));
+        assert_eq!(doc(&a).object_ids(), disk.object_ids());
+        for id in disk.object_ids() {
+            assert_eq!(doc(&a).object(*id).unwrap(), disk.object(*id).unwrap());
+        }
+        assert!(!doc(&a).is_modified() && !doc(&a).can_undo());
+        let expected_missing = disk
+            .object_ids()
+            .iter()
+            .filter(|id| {
+                disk.object(**id)
+                    .unwrap()
+                    .geometry
+                    .user_string(hd::MASTER_KEY)
+                    .is_some()
+            })
+            .count();
+        assert_eq!(
+            a.hud
+                .cmd
+                .transcript()
+                .iter()
+                .filter(|line| line.contains("without an exact master"))
+                .count(),
+            expected_missing
+        );
+        let saved = scratch("historical-again.3dm");
+        typed(&mut a, &format!("SaveAs {}\n", saved.display()));
+        let mut b = app();
+        typed(&mut b, &format!("Open {}\n", saved.display()));
+        assert_eq!(doc(&b).object_ids(), disk.object_ids());
+        for id in disk.object_ids() {
+            let loaded = doc(&b).object(*id).unwrap();
+            let source = disk.object(*id).unwrap();
+            assert_eq!(loaded.geometry, source.geometry);
+            assert_eq!(loaded.attributes.name, source.attributes.name);
+        }
     }
 
     /// #1138: a .3dm keeps only the recipe, so Open replays it (the app's
@@ -11201,17 +13328,77 @@ mod preferences {
         assert!(b.hud.flag("ortho"));
         assert!(!b.hud.flag("gumball"));
         assert!(b.osnap.enabled.contains(narwhal_host_snaps::Mode::Near));
+        // The open dock panel is restored on restart; an unknown name opens Layers.
+        use narwhal_host_chrome::DockTab;
+        assert_eq!(b.hud.chrome_state.dock_tab, DockTab::Layers);
+        b.hud.chrome_state.dock_tab = DockTab::Library;
+        b.save_prefs().unwrap();
+        let mut d = app();
+        d.load_prefs(f.clone());
+        assert_eq!(d.hud.chrome_state.dock_tab, DockTab::Library, "restored");
+        let text = std::fs::read_to_string(&f).unwrap();
+        std::fs::write(&f, text.replace("\"Library\"", "\"Bogus\"")).unwrap();
+        let mut e = app();
+        e.load_prefs(f.clone());
+        assert_eq!(
+            e.hud.chrome_state.dock_tab,
+            DockTab::Layers,
+            "unknown: Layers"
+        );
+        // A closed dock stays closed on restart.
+        e.hud.chrome_state.dock_open = false;
+        e.save_prefs().unwrap();
+        let mut g = app();
+        g.load_prefs(f.clone());
+        assert!(!g.hud.chrome_state.dock_open, "closed dock restored");
         // Without a preferences file (tests, headless) nothing is written.
         let mut c = app();
         c.hud.toggle("ortho");
         c.save_prefs().unwrap();
         std::fs::remove_dir_all(&dir).ok();
     }
+
+    /// #1144 acceptance 2: a corrupt preferences file starts the session on the
+    /// defaults with a warning (never a crash), keeps the corrupt bytes aside, and the
+    /// next change writes a good file again.
+    #[test]
+    fn a_corrupt_preferences_file_falls_back_to_defaults_with_a_warning() {
+        let dir = std::env::temp_dir().join(format!("nh-app-badprefs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("preferences.json");
+        for bad in [&b"{\"ortho\": true, oops"[..], b"[true]", b"\xff\xfe"] {
+            std::fs::write(&f, bad).unwrap();
+            let mut a = app();
+            a.hud.toggle("ortho");
+            a.load_prefs(f.clone());
+            assert!(!a.hud.flag("ortho"), "defaults");
+            assert!(a.hud.flag("gumball"), "defaults");
+            let said = a.hud.cmd.transcript().join("\n");
+            assert!(
+                said.contains("is corrupt") && said.contains("using defaults"),
+                "{said}"
+            );
+            let mut kept = f.clone().into_os_string();
+            kept.push(".corrupt");
+            assert_eq!(std::fs::read(&kept).unwrap(), bad, "kept aside");
+            a.hud.toggle("grid_snap");
+            a.save_prefs().unwrap();
+            let mut b = app();
+            b.load_prefs(f.clone());
+            assert!(b.hud.flag("grid_snap"), "the next change is kept");
+            assert!(
+                !b.hud.cmd.transcript().join("\n").contains("corrupt"),
+                "good again"
+            );
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }
 
 #[cfg(test)]
 mod host_gaps {
-    use super::tests::{app, typed};
+    use super::tests::{app, last, typed};
     use crate::authority as au;
     use narwhal_host_document as hd;
 
@@ -11230,9 +13417,119 @@ mod host_gaps {
         hd::Id(b)
     }
 
-    /// A point cloud (not drawable yet) is reported by count and class on Open.
+    /// #1302 end to end through the app: legacy and mixed documents (curves, a surface,
+    /// exact solids with recipes, a brep whose master is missing, a mesh, a point cloud,
+    /// an extrusion, a point; blocks, annotations, hidden and locked objects; files the
+    /// app wrote) open, save and reopen record for record; Move on one exact solid changes
+    /// ONLY that object's record; and the objects the host cannot draw are reported by
+    /// name, never omitted.
     #[test]
-    fn undrawn_objects_are_reported_by_class() {
+    #[cfg(feature = "exact")]
+    fn mixed_documents_round_trip_and_an_edit_changes_only_its_object() {
+        let (dir, f) = fixture("mixed");
+        let structures = dir.join("structures.3dm");
+        hd::testing::write_structures_fixture(&structures).unwrap();
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../host_document/tests/fixtures");
+        let mut files = vec![f.clone(), structures];
+        for sub in [
+            "dxf_import/mixed.app.3dm",
+            "vector_import/mixed_svg.app.3dm",
+        ] {
+            files.push(repo.join(sub));
+        }
+        for (k, src) in files.iter().enumerate() {
+            let mut a = app();
+            typed(&mut a, &format!("Open {}\n", src.display()));
+            let held = a.history.authority.as_ref().unwrap().doc.object_ids().len();
+            assert!(held > 0, "{}: {:?}", src.display(), a.hud.cmd.transcript());
+            let out = dir.join(format!("out{k}.3dm"));
+            typed(&mut a, &format!("SaveAs {}\n", out.display()));
+            assert!(
+                last(&a).starts_with("Saved "),
+                "{}: {}",
+                src.display(),
+                last(&a)
+            );
+            assert_eq!(
+                hd::testing::records(src).unwrap().tables,
+                hd::testing::records(&out).unwrap().tables,
+                "{}: an unedited save changes records",
+                src.display()
+            );
+            let again = hd::Document::open_3dm(&out).unwrap();
+            assert_eq!(again.object_ids().len(), held, "{}", src.display());
+        }
+
+        // The fixture's cylinder recipe is not one geometry_core replays: Move refuses it
+        // by name and nothing changes. Add an exact recipe box, save, reopen, move the
+        // box: only its record changes, and it stays exact.
+        let mut a = app();
+        typed(&mut a, &format!("Open {}\n", f.display()));
+        let cyl = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .find(|o| o.id == tag(4).0)
+            .expect("the cylinder is drawn")
+            .id_string();
+        let n = a.history.authority.as_ref().unwrap().doc.undo_count();
+        typed(&mut a, &format!("Move\n{cyl}\n\n0,0,0\n5,0,0\n"));
+        assert!(last(&a).contains("does not replay"), "{}", last(&a));
+        assert_eq!(a.history.authority.as_ref().unwrap().doc.undo_count(), n);
+        let bx = a
+            .history
+            .add(
+                &mut a.scene.doc,
+                crate::document::Geometry::Solid(crate::exact::Source::Recipe(
+                    r#"{"kind":"box","dx":2,"dy":3,"dz":4}"#.into(),
+                )),
+            )
+            .unwrap();
+        a.scene.rebuild();
+        a.sync();
+        let base = dir.join("base.3dm");
+        typed(&mut a, &format!("SaveAs {}\n", base.display()));
+        assert!(last(&a).starts_with("Saved "), "{}", last(&a));
+        let mut a = app();
+        typed(&mut a, &format!("Open {}\n", base.display()));
+        typed(&mut a, &format!("Move\n{bx}\n\n0,0,0\n5,0,0\n"));
+        let out = dir.join("moved.3dm");
+        typed(&mut a, &format!("SaveAs {}\n", out.display()));
+        assert!(last(&a).starts_with("Saved "), "{}", last(&a));
+        let (before, after) = (
+            hd::testing::records(&base).unwrap().tables,
+            hd::testing::records(&out).unwrap().tables,
+        );
+        assert_eq!(before.len(), after.len());
+        let changed: Vec<_> = before
+            .iter()
+            .filter(|(key, v)| after.get(key) != Some(v))
+            .map(|(key, _)| key.1.to_uuid_string())
+            .collect();
+        assert_eq!(
+            changed,
+            [bx.clone()],
+            "only the moved object: {:?}",
+            a.hud.cmd.transcript()
+        );
+        let mut doc = hd::Document::open_3dm(&out).unwrap();
+        doc.restore_masters(crate::exact::replay);
+        let id = *doc
+            .object_ids()
+            .iter()
+            .find(|i| i.to_uuid_string() == bx)
+            .unwrap();
+        let m = doc.object(id).unwrap().master.clone().expect("still exact");
+        assert_eq!(m.summary["face_types"], serde_json::json!({"PLANE": 6}));
+        assert_eq!(m.summary["bounds"][0].as_f64(), Some(5.0));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A point cloud (not drawable yet) is reported by count, class and name on Open.
+    #[test]
+    fn undrawn_objects_are_reported_by_class_and_name() {
         let (dir, f) = fixture("undrawn");
         let mut a = app();
         let _ = au::take_undrawn();
@@ -11242,7 +13539,15 @@ mod host_gaps {
             t.contains("Not drawn (not supported by the native host yet): 1 ON_PointCloud"),
             "{t}"
         );
+        assert!(t.contains("1 ON_PointCloud (\"cloud\")"), "by name: {t}");
         assert!(au::take_undrawn().is_empty(), "reported once");
+        // Unnamed objects are named by id; past five of a class the rest are counted.
+        let ids: Vec<String> = (0..7).map(|k| format!("id{k}")).collect();
+        let m = au::undrawn_message(&[("ON_Hatch".into(), ids)]).unwrap();
+        assert!(
+            m.ends_with(": 7 ON_Hatch (id0, id1, id2, id3, id4, 2 more)"),
+            "{m}"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -11375,3 +13680,268 @@ mod host_gaps {
         std::fs::remove_dir_all(&dir).ok();
     }
 }
+
+#[cfg(test)]
+mod command_bar_events {
+    use super::*;
+    #[test]
+    fn pointer_press_motion_release_select_input_without_viewport_pick() {
+        let mut a = super::tests::app();
+        a.hud.cmd.paste("Circle");
+        let mut mono = |s: &str, _: f64| s.chars().count() as f64 * 7.0;
+        a.hud.encode(a.width, a.height, &mut mono).unwrap();
+        let y = a.height as f64
+            - a.hud.bands(a.width, a.height).console[1]
+            - ui::PAD_Y
+            - ui::LINE_H / 2.0;
+        let origin = ui::PAD_X + 9.0 * 7.0;
+        a.press_with(origin + 3.0 * 7.0, y, false, false);
+        assert!(a.hud.cmd.pointer_dragging());
+        a.cursor(origin + 6.0 * 7.0, y);
+        a.release(origin + 6.0 * 7.0, y);
+        assert!(!a.hud.cmd.pointer_dragging());
+        assert_eq!(a.hud.cmd.selection(), Some((3, 6)));
+        assert_eq!(
+            a.hud.cmd.key(
+                narwhal_ui_core::routing::Key::C,
+                narwhal_ui_core::routing::CTRL,
+                "c"
+            ),
+            crate::cmdline::Outcome::Clipboard("cle".into())
+        );
+        assert!(a.press.is_none());
+        assert!(a.scene.selected.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod layers_acceptance {
+    use super::*;
+    use narwhal_host_document as hd;
+    use narwhal_ui_core::layer_popup::MenuItem;
+
+    fn doc(a: &App) -> &hd::Document {
+        &a.history.authority.as_ref().unwrap().doc
+    }
+    fn state(a: &App) -> (Vec<hd::Layer>, hd::Id) {
+        (doc(a).layers().to_vec(), doc(a).current_layer())
+    }
+    struct Scratch(std::path::PathBuf);
+    impl Scratch {
+        fn new() -> Self {
+            let p = std::env::temp_dir().join(format!(
+                "nw-layers-{}",
+                hd::Id::new_random().to_uuid_string()
+            ));
+            std::fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+    }
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    fn current(a: &mut App, row: u64) {
+        use narwhal_host_chrome::Target;
+        a.width = 1280;
+        a.enable_chrome().unwrap();
+        a.resize(1280, 800);
+        a.sync();
+        let mut mono = |s: &str, _: f64| s.chars().count() as f64 * 7.0;
+        a.hud.encode(1280, 800, &mut mono).unwrap();
+        let r = a
+            .hud
+            .chrome
+            .as_ref()
+            .unwrap()
+            .frame()
+            .rect_of(&Target::LayerCell {
+                id: row,
+                column: narwhal_ui_core::layers_panel::COL_CURRENT,
+            })
+            .unwrap();
+        a.click((r[0] + r[2]) / 2.0, 800.0 - (r[1] + r[3]) / 2.0);
+    }
+    fn snap_at(a: &App, camera: &crate::camera::Camera, p: P3) -> Option<Snapped> {
+        let (x, y) = snap::project(camera, p).unwrap();
+        snap::snap(
+            camera,
+            &a.scene.doc,
+            &a.scene.exact,
+            None,
+            x,
+            y,
+            snap::Modes {
+                osnap: true,
+                suspend: false,
+                first_point: true,
+                grid: false,
+                ortho: false,
+                grid_spacing: 1.0,
+            },
+            (None, None),
+            &a.osnap,
+        )
+    }
+
+    #[test]
+    fn child_is_in_tree_and_saved_with_its_parent() {
+        let mut a = super::tests::app();
+        assert!(hd::opennurbs_available());
+        let parent = doc(&a).layers()[0].id;
+        assert_eq!(doc(&a).layers()[0].name, "Default");
+        a.layer_menu(1, MenuItem::NewLayer);
+        a.layer_menu(1, MenuItem::NewSublayer);
+        a.sync();
+        let child = doc(&a).layers()[2].id;
+        let rows = &a.hud.chrome_state.layers;
+        assert_eq!(
+            rows.iter().map(|r| (r.id, r.depth)).collect::<Vec<_>>(),
+            [(1, 0), (3, 1), (2, 0)]
+        );
+        assert_eq!(doc(&a).layer(child).unwrap().parent, parent);
+        let s = Scratch::new();
+        let p = s.0.join("child.3dm");
+        a.history.authority.as_mut().unwrap().save(&p).unwrap();
+        let reopened = hd::Document::open_3dm(&p).unwrap();
+        assert_eq!(reopened.layer(child).unwrap().parent, parent);
+    }
+
+    #[test]
+    fn hidden_layer_is_absent_from_all_viewports_picks_and_snaps() {
+        let mut a = super::tests::app();
+        a.perform(Effect::Line([0.0; 3], [3.0, 0.0, 0.0])).unwrap();
+        a.scene.maximize(false);
+        a.resize(800, 600);
+        a.toggle_layer(1, true);
+        assert!(a.scene.doc.objects.is_empty());
+        assert!(a.scene.wires.owner.is_empty());
+        assert!(a.scene.shaded.owner.is_empty());
+        for view in &a.scene.views {
+            let (x, y) = snap::project(&view.camera, [0.0; 3]).unwrap();
+            assert_eq!(a.pick_object(x, y), None);
+            assert!(snap_at(&a, &view.camera, [0.0; 3]).is_none_or(|s| s.kind.is_none()));
+        }
+    }
+
+    #[test]
+    fn locked_layer_stays_visible_and_snappable_but_not_pickable() {
+        let mut a = super::tests::app();
+        let p = [1.0, 2.0, 0.0];
+        a.perform(Effect::Point(p)).unwrap();
+        a.scene.maximize(false);
+        a.resize(800, 600);
+        a.toggle_layer(1, false);
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        // SnapToLocked off (the app's default): a locked object is neither picked nor snapped.
+        assert!(!a.osnap.snap_to_locked);
+        for view in &a.scene.views {
+            let (x, y) = snap::project(&view.camera, p).unwrap();
+            assert_eq!(a.pick_object(x, y), None);
+            assert!(snap_at(&a, &view.camera, p).and_then(|s| s.kind).is_none());
+        }
+        // SnapToLocked on: still unpickable, but snaps reach it.
+        a.osnap.snap_to_locked = true;
+        for view in &a.scene.views {
+            let (x, y) = snap::project(&view.camera, p).unwrap();
+            assert_eq!(a.pick_object(x, y), None);
+            let s = snap_at(&a, &view.camera, p).expect("SnapToLocked=Yes: locked point must snap");
+            assert!(s.kind.is_some());
+            assert_eq!(s.point, p);
+        }
+    }
+
+    #[test]
+    fn every_layer_edit_undoes_and_redoes_as_one_document_step() {
+        for op in 0..5 {
+            let mut a = super::tests::app();
+            a.layer_menu(1, MenuItem::NewLayer);
+            let before = state(&a);
+            let n = doc(&a).undo_count();
+            match op {
+                0 => {
+                    a.layer_menu(1, MenuItem::Rename);
+                    super::tests::typed(&mut a, "Walls\n");
+                }
+                1 => {
+                    a.set_layer_color(1, [23, 145, 211]);
+                }
+                2 => {
+                    a.toggle_layer(1, true);
+                }
+                3 => {
+                    a.toggle_layer(1, false);
+                }
+                _ => current(&mut a, 2),
+            }
+            let after = state(&a);
+            assert_ne!(after, before, "edit {op}");
+            assert_eq!(doc(&a).undo_count(), n + 1, "edit {op}");
+            a.undo(false);
+            assert_eq!(state(&a), before, "undo edit {op}");
+            assert_eq!(doc(&a).undo_count(), n);
+            a.undo(true);
+            assert_eq!(state(&a), after, "redo edit {op}");
+            assert_eq!(doc(&a).undo_count(), n + 1);
+            assert_eq!(
+                a.history.authority.as_ref().unwrap().layer().unwrap(),
+                doc(&a).current_layer()
+            );
+        }
+    }
+
+    #[test]
+    fn nonempty_layer_delete_reports_refusal_without_a_history_step() {
+        let mut a = super::tests::app();
+        a.layer_menu(1, MenuItem::NewLayer);
+        current(&mut a, 2);
+        a.perform(Effect::Point([1.0, 0.0, 0.0])).unwrap();
+        current(&mut a, 1);
+        let before = state(&a);
+        let n = doc(&a).undo_count();
+        a.layer_menu(2, MenuItem::Delete);
+        let msg = a.hud.cmd.transcript().last().unwrap();
+        assert!(
+            msg.contains("refused") && msg.contains("holds 1 object"),
+            "{msg}"
+        );
+        assert_eq!(state(&a), before);
+        assert_eq!(doc(&a).undo_count(), n);
+    }
+
+    #[test]
+    fn save_reopen_preserves_tree_colors_flags_and_current_layer() {
+        let mut a = super::tests::app();
+        a.layer_menu(1, MenuItem::NewSublayer);
+        a.layer_menu(2, MenuItem::Rename);
+        super::tests::typed(&mut a, "Walls\n");
+        a.set_layer_color(2, [17, 83, 139]);
+        a.toggle_layer(2, true);
+        a.toggle_layer(2, false);
+        current(&mut a, 2);
+        let before = state(&a);
+        let tree = crate::authority::layer_tree(doc(&a));
+        let s = Scratch::new();
+        let p = s.0.join("layers.3dm");
+        a.history.authority.as_mut().unwrap().save(&p).unwrap();
+        let (reopened, _) = crate::authority::Authority::open(&p).unwrap();
+        assert_eq!(reopened.doc.layers(), before.0);
+        assert_eq!(reopened.doc.current_layer(), before.1);
+        assert_eq!(reopened.layer().unwrap(), before.1);
+        assert_eq!(crate::authority::layer_tree(&reopened.doc), tree);
+    }
+}
+
+#[cfg(test)]
+#[path = "app/status_acceptance.rs"]
+mod status_acceptance;
+
+#[cfg(test)]
+mod helper_acceptance;
+
+#[cfg(test)]
+mod chrome_availability;
+#[cfg(test)]
+#[path = "app/intake_cancel_tests.rs"]
+mod intake_cancel_tests;

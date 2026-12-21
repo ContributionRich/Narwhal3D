@@ -77,6 +77,10 @@ fn xy(v: &str, what: &str) -> Result<(f64, f64), String> {
 }
 
 fn parse() -> Result<Args, String> {
+    parse_from(std::env::args_os().skip(1))
+}
+
+fn parse_from(arguments: impl IntoIterator<Item = std::ffi::OsString>) -> Result<Args, String> {
     let mut a = Args {
         file: None,
         headless: false,
@@ -92,10 +96,20 @@ fn parse() -> Result<Args, String> {
         maximize: false,
         bare: false,
     };
-    let mut it = std::env::args().skip(1);
-    while let Some(arg) = it.next() {
-        let mut value = || it.next().ok_or(format!("{arg} needs a value"));
-        match arg.as_str() {
+    let mut it = arguments.into_iter();
+    while let Some(raw) = it.next() {
+        if !raw.as_encoded_bytes().starts_with(b"--") && a.file.is_none() {
+            a.file = Some(raw.into());
+            continue;
+        }
+        let arg = raw.to_str().ok_or("option is not valid Unicode")?;
+        let mut value = || {
+            it.next()
+                .ok_or(format!("{arg} needs a value"))?
+                .into_string()
+                .map_err(|_| format!("{arg} value is not valid Unicode"))
+        };
+        match arg {
             "--headless" => a.headless = true,
             "--maximize" => a.maximize = true,
             "--bare" => a.bare = true,
@@ -155,7 +169,6 @@ fn parse() -> Result<Args, String> {
             }
             "--frames" => a.frames = value()?.parse().map_err(|_| "bad --frames")?,
             "--write-fixture" => a.fixture = Some(value()?.into()),
-            f if !f.starts_with("--") && a.file.is_none() => a.file = Some(f.into()),
             other => return Err(format!("unknown argument {other}")),
         }
     }
@@ -163,17 +176,30 @@ fn parse() -> Result<Args, String> {
 }
 
 type Authority = narwhal_host::authority::Authority;
+type Loaded = (Scene, Option<Authority>, Option<String>);
 
 /// The startup document: an opened file is the authoritative document (host_document)
 /// and its display cache, decoded by host_document; no file is a new document.
-fn load(args: &Args) -> Result<(Scene, Option<Authority>), String> {
+fn load(args: &Args) -> Result<Loaded, String> {
     let t = Instant::now();
-    let (mut doc, authority) = match &args.file {
-        Some(f) => {
-            let (a, shown) = Authority::open(f)?;
-            (shown, Some(a))
-        }
-        None => (document::Document::default(), None),
+    let (mut doc, authority, error) = match &args.file {
+        // RT-06: deliberate Open vs Import; a foreign file is imported after the app
+        // exists (App::startup_import), never handed to the .3dm reader.
+        Some(f) => match narwhal_host::file_entry::classify(f) {
+            Err(e) => (document::Document::default(), None, Some(e)),
+            Ok(narwhal_host::file_entry::Kind::Import) => {
+                (document::Document::default(), None, None)
+            }
+            Ok(narwhal_host::file_entry::Kind::Open) => match Authority::open(f) {
+                Ok((a, shown)) => (shown, Some(a), None),
+                Err(e) => (
+                    document::Document::default(),
+                    None,
+                    Some(format!("Open: {}: {e}", f.display())),
+                ),
+            },
+        },
+        None => (document::Document::default(), None, None),
     };
     for (k, s) in args.solids.iter().enumerate() {
         // Ids distinct from the edit history's (`nwhost` suffix) and the file's.
@@ -201,14 +227,26 @@ fn load(args: &Args) -> Result<(Scene, Option<Authority>), String> {
         scene.wires.owner.len(),
         t.elapsed().as_secs_f64() * 1e3
     );
-    Ok((scene, authority))
+    Ok((scene, authority, error))
+}
+
+/// RT-06: finishes the startup file once the app exists: `opened` is the loader's
+/// Open failure (already on the command line); a foreign file is imported now.
+fn startup_file(app: &mut App, args: &Args, opened: Option<String>) -> Result<(), String> {
+    if let Some(e) = opened {
+        return Err(e);
+    }
+    match &args.file {
+        Some(f) => app.startup_import(f.clone()),
+        None => Ok(()),
+    }
 }
 
 /// OURS: the Save preview is rendered at this size; narwhal-document-core scales it to
 /// the openNURBS preview size, as the app does.
 const THUMBNAIL: (u32, u32) = (600, 400);
 
-fn make_app(loaded: (Scene, Option<Authority>), mode: Mode, height: u32) -> App {
+fn make_app(loaded: Loaded, mode: Mode, height: u32) -> App {
     let mut app = make_app_inner(loaded, mode, height);
     // Its own GPU device, made on the first Save only.
     let mut gpu: Option<Gpu> = None;
@@ -223,11 +261,17 @@ fn make_app(loaded: (Scene, Option<Authority>), mode: Mode, height: u32) -> App 
     app
 }
 
-fn make_app_inner(loaded: (Scene, Option<Authority>), mode: Mode, height: u32) -> App {
-    match loaded {
-        (scene, Some(a)) => App::open(a, scene, mode, height),
-        (scene, None) => App::new(scene, mode, height),
+fn make_app_inner(loaded: Loaded, mode: Mode, height: u32) -> App {
+    let (scene, authority, error) = loaded;
+    let mut app = match authority {
+        Some(a) => App::open(a, scene, mode, height),
+        None => App::new(scene, mode, height),
+    };
+    if let Some(e) = error {
+        eprintln!("narwhal-host: {e}");
+        app.hud.cmd.message(e);
     }
+    app
 }
 
 fn report_picks(scene: &mut Scene, args: &Args) {
@@ -259,10 +303,13 @@ fn headless(args: Args, started: Instant) -> Result<(), String> {
         "adapter {} ({:?})",
         gpu.adapter_info.name, gpu.adapter_info.backend
     );
+    let opened = loaded.2.clone();
     let mut app = make_app(loaded, args.mode, args.size.1);
     if !args.bare {
         app.enable_chrome()?;
     }
+    // RT-06: a startup file that failed fails the run (non-zero exit), not exit 0.
+    startup_file(&mut app, &args, opened)?;
     app.resize(args.size.0, args.size.1);
     let target = Offscreen::new(&gpu, args.size.0, args.size.1);
     let mut overlay = narwhal_host::ui::Overlay::new(&gpu, narwhal_host::render::UI_FORMAT)?;
@@ -382,6 +429,7 @@ mod window {
         exit_after: Option<u32>,
         presented: u32,
         events: Vec<Ev>,
+        instance: narwhal_platform_host::instance::Receiver,
     }
 
     /// winit key -> ui_core routing key and its typed text.
@@ -478,8 +526,9 @@ mod window {
                     c.geometry |= more.geometry;
                 }
                 if std::mem::take(&mut self.app.scene.preview_dirty) {
-                    live.renderer
-                        .set_preview(&live.gpu, &self.app.scene.preview);
+                    self.app
+                        .scene
+                        .upload_previews(&live.gpu, &mut live.renderer);
                     live.window.request_redraw();
                 }
                 if c.upload || c.geometry {
@@ -530,16 +579,33 @@ mod window {
         /// The AI link is serviced every loop turn; while one is attached the loop wakes
         /// at least every 50 ms (OURS) so requests are answered without input events.
         fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+            // Poll the private mailbox even when idle; never overwrite a save prompt.
+            if !self.app.file_entry_busy() {
+                match self.instance.receive() {
+                    Ok(Some(request)) => {
+                        if let Some(path) = &request.path {
+                            let c = self.app.request_file(path.clone());
+                            self.apply(c);
+                        }
+                        if let Err(e) = request.acknowledge() {
+                            eprintln!("file handoff: {e}");
+                        }
+                        if let Some(live) = &self.live {
+                            live.window.focus_window();
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) => self.app.hud.cmd.message(format!("File handoff: {e}")),
+                }
+            }
+            el.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(
+                Instant::now() + std::time::Duration::from_millis(50),
+            ));
             if self.app.automation.is_some() {
                 let c = self.app.automation_frame();
                 self.apply(c);
                 el.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(
                     Instant::now() + std::time::Duration::from_millis(50),
-                ));
-            } else if self.app.autosave_settings.is_some() {
-                // The autosave tick runs at least every 30 s (OURS) while idle.
-                el.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(
-                    Instant::now() + std::time::Duration::from_secs(30),
                 ));
             }
             if self.app.ai_busy() {
@@ -551,6 +617,11 @@ mod window {
                         Instant::now() + std::time::Duration::from_millis(50),
                     ));
                 }
+            }
+            // Startup jobs and a load in flight (#1136): polled, never waited for.
+            if self.app.jobs_pending() {
+                let c = self.app.service_jobs();
+                self.apply(c);
             }
             if let Err(e) = self.app.autosave_tick(Instant::now()) {
                 self.app.hud.cmd.message(format!("AutoSave: {e}"));
@@ -666,6 +737,10 @@ mod window {
 
     impl Win {
         fn handle(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+            if let Some(c) = self.app.file_event(&event) {
+                self.apply(c);
+                return;
+            }
             match event {
                 // Vetoed (the window stays) while unsaved changes wait for an answer.
                 WindowEvent::CloseRequested => {
@@ -698,14 +773,6 @@ mod window {
                     }
                     self.app.alt = alt;
                     self.app.shift = self.mods.shift_key();
-                }
-                WindowEvent::KeyboardInput { event, .. }
-                    if event.state.is_pressed()
-                        && self.mods.control_key()
-                        && matches!(&event.logical_key, winit::keyboard::Key::Character(c) if c.eq_ignore_ascii_case("m")) =>
-                {
-                    let c = self.app.toggle_maximize();
-                    self.apply(c);
                 }
                 WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
                     // Application shortcuts first (Ctrl+S, F1, Delete on an idle line...).
@@ -751,28 +818,28 @@ mod window {
                     if let Some(live) = &self.live {
                         // MEASURED ui.py `_wanted_pick_cursor`: CROSSHAIR while a point
                         // is wanted over a viewport.
-                        live.window
-                            .set_cursor(if self.app.pick_cursor(position.x, position.y) {
-                                winit::window::CursorIcon::Crosshair
-                            } else {
-                                winit::window::CursorIcon::Default
-                            });
+                        // RT-04: resize shapes over / while dragging a viewport divider.
+                        use narwhal_host::app::PointerShape as P;
+                        use winit::window::CursorIcon as C;
+                        live.window.set_cursor(
+                            match self.app.pointer_shape(position.x, position.y) {
+                                P::Crosshair => C::Crosshair,
+                                P::ResizeColumns => C::ColResize,
+                                P::ResizeRows => C::RowResize,
+                                P::ResizeAll => C::Move,
+                                P::Default => C::Default,
+                            },
+                        );
                     }
                 }
                 WindowEvent::MouseInput { state, button, .. } => match (button, state) {
                     (MouseButton::Right, ElementState::Pressed) => {
                         let (x, y) = self.cursor;
-                        let input = narwhal_host_chrome::Input::PointerDown {
-                            x,
-                            y,
-                            button: narwhal_host_chrome::PointerButton::Right,
-                        };
-                        if let Some(c) = self.app.chrome_input(input) {
+                        let right = narwhal_host_chrome::PointerButton::Right;
+                        if let Some(c) = self.app.nav_press(x, y, right) {
                             self.apply(c);
                             return;
                         }
-                        // Navigating a viewport makes it the active one.
-                        self.app.activate_at(x, y);
                         let now = self.now_ms();
                         self.buttons.press(Button::Right, x, y, now);
                     }
@@ -787,8 +854,11 @@ mod window {
                     }
                     (MouseButton::Middle, ElementState::Pressed) => {
                         let (x, y) = self.cursor;
-                        // Navigating a viewport makes it the active one.
-                        self.app.activate_at(x, y);
+                        let middle = narwhal_host_chrome::PointerButton::Middle;
+                        if let Some(c) = self.app.nav_press(x, y, middle) {
+                            self.apply(c);
+                            return;
+                        }
                         let now = self.now_ms();
                         self.buttons.press(Button::Middle, x, y, now);
                     }
@@ -817,7 +887,20 @@ mod window {
                         MouseScrollDelta::LineDelta(_, y) => y as f64,
                         MouseScrollDelta::PixelDelta(p) => p.y / 40.0,
                     };
-                    if matches!(scroll_action(self.mods()), Nav::Zoom | Nav::Dolly) {
+                    // UI-06: a wheel over the category strip scrolls it, not the camera.
+                    if notches != 0.0 {
+                        let (x, y) = self.cursor;
+                        let down = notches < 0.0;
+                        let wheel = narwhal_host_chrome::Input::Wheel { x, y, down };
+                        if let Some(c) = self.app.chrome_input(wheel) {
+                            self.apply(c);
+                            return;
+                        }
+                    }
+                    let (wx, wy) = self.cursor;
+                    if let Some(c) = self.app.chrome_wheel(wx, wy, notches) {
+                        self.apply(c);
+                    } else if matches!(scroll_action(self.mods()), Nav::Zoom | Nav::Dolly) {
                         let (x, y) = self.cursor;
                         self.app.activate_at(x, y);
                         self.app.scene.camera_mut().zoom(notches);
@@ -881,13 +964,22 @@ mod window {
         }
     }
 
-    pub fn run(loaded: (Scene, Option<super::Authority>), args: Args) -> Result<(), String> {
+    pub fn run(
+        loaded: Loaded,
+        args: Args,
+        instance: narwhal_platform_host::instance::Receiver,
+        file: Option<std::path::PathBuf>,
+    ) -> Result<(), String> {
         let el = EventLoop::new().map_err(|e| e.to_string())?;
+        let opened = loaded.2.clone();
         let mut app = super::make_app(loaded, args.mode, args.size.1);
         app.dialogs = cfg!(feature = "dialogs");
         if !args.bare {
             app.enable_chrome()?;
         }
+        // RT-06: the failure stays visible on the command line; a frame-limited
+        // (scripted) run also exits non-zero.
+        let startup_failed = super::startup_file(&mut app, &args, opened).err();
         let version = std::env::var("NARWHAL3D_VERSION")
             .unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_string());
         match narwhal_host::automation::Automation::from_env(&version) {
@@ -895,13 +987,13 @@ mod window {
             Some(Err(e)) => eprintln!("narwhal automation: {e}"),
             None => {}
         }
-        // A real session autosaves (frame-limited test runs do not) and, opened without a
-        // file, offers the newest recovery file a crashed session left.
+        // A real session autosaves (frame-limited test runs do not) and runs the ordered
+        // startup jobs (#1136): opens its file, or, opened without one, offers the newest
+        // recovery file a crashed session left.
         if args.exit_after.is_none() {
             let settings = narwhal_host_document::autosave::AutosaveSettings::from_app();
-            if args.file.is_none() {
-                app.offer_recovery(&settings);
-            }
+            app.async_open = true;
+            app.queue_startup(narwhal_host::app::startup_jobs(file, &settings));
             app.autosave_settings = Some(settings);
             match narwhal_host::prefs::path() {
                 Ok(path) => app.load_prefs(path),
@@ -924,21 +1016,25 @@ mod window {
             exit_after: args.exit_after,
             presented: 0,
             events: args.events,
+            instance,
         };
         el.run_app(&mut win).map_err(|e| e.to_string())?;
-        // A clean exit: preferences written, the recovery file finished (deleted).
-        if let Err(e) = win.app.save_prefs() {
-            eprintln!("narwhal-host: Preferences: {e}");
+        // A clean exit (#1136, in order): a load in flight cancelled, preferences
+        // written, the recovery file finished (deleted).
+        for e in win.app.shutdown() {
+            eprintln!("narwhal-host: {e}");
         }
-        if let Err(e) = win.app.autosave_finish() {
-            eprintln!("narwhal-host: AutoSave: {e}");
+        if let (Some(e), Some(_), None) = (&startup_failed, args.exit_after, &win.error) {
+            return Err(e.clone());
         }
         win.error.map_or(Ok(()), Err)
     }
 }
 
 fn main() {
-    if std::env::args().nth(1).as_deref() == Some(narwhal_host::supervised::WORKER_ARG) {
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new(narwhal_host::supervised::WORKER_ARG))
+    {
         narwhal_host::supervised::serve();
     }
     let started = Instant::now();
@@ -950,13 +1046,95 @@ fn main() {
             headless(args, started)
         } else {
             {
-                let loaded = load(&args)?;
-                window::run(loaded, args)
+                let directory = instance_directory()?;
+                match narwhal_platform_host::instance::claim(&directory)
+                    .map_err(|e| format!("Single instance: {e}"))?
+                {
+                    narwhal_platform_host::instance::Role::Secondary(sender) => {
+                        let path = args
+                            .file
+                            .as_ref()
+                            .map(|p| std::path::absolute(p).map_err(|e| e.to_string()))
+                            .transpose()?;
+                        sender
+                            .forward(path.as_deref(), std::time::Duration::from_secs(10))
+                            .map_err(|e| format!("Single instance: {e}"))
+                    }
+                    narwhal_platform_host::instance::Role::Primary(receiver) => {
+                        // #1136: a real session opens its file as an ordered startup
+                        // job through the load executor (the window draws meanwhile);
+                        // frame-limited runs keep reading it before the first frame.
+                        let mut args = args;
+                        let file = if args.exit_after.is_none() {
+                            args.file.take()
+                        } else {
+                            None
+                        };
+                        let loaded = load(&args)?;
+                        window::run(loaded, args, receiver, file)
+                    }
+                }
             }
         }
     });
     if let Err(e) = result {
         eprintln!("narwhal-host: {e}");
         std::process::exit(1);
+    }
+}
+
+/// Private per-user application data on both platforms. Override is useful for
+/// isolated sessions/tests, not a shared public temporary folder.
+fn instance_directory() -> Result<PathBuf, String> {
+    if let Some(path) = std::env::var_os("NARWHAL_HOST_INSTANCE_DIR") {
+        return Ok(path.into());
+    }
+    narwhal_platform_host::Os::current()
+        .and_then(|os| os.data_dir("narwhal3d", |key| std::env::var(key).ok()))
+        .map(|p| p.join("native-instance"))
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod file_entry_tests {
+    use super::*;
+    fn args(path: &std::path::Path) -> Args {
+        parse_from([path.as_os_str().to_os_string()]).unwrap()
+    }
+    #[test]
+    fn b6_cli_spaces_unicode_and_missing_file_stays_open_empty() {
+        let directory = std::env::temp_dir().join(format!("nw-cli-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("圆 柱 é.3dm");
+        document::write_fixture(&path).unwrap();
+        let app = make_app_inner(load(&args(&path)).unwrap(), Mode::Shaded, 400);
+        assert!(!app.scene.doc.objects.is_empty());
+        assert_eq!(
+            app.history.authority.as_ref().unwrap().doc.path(),
+            Some(path.as_path())
+        );
+        let missing = directory.join("not here.3dm");
+        let app = make_app_inner(load(&args(&missing)).unwrap(), Mode::Shaded, 400);
+        assert!(app.scene.doc.objects.is_empty());
+        assert!(app.hud.cmd.transcript().last().unwrap().contains("Open:"));
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+    #[test]
+    fn b6_cli_preserves_native_path_and_options() {
+        let path = PathBuf::from("a space/曲面.3dm");
+        let a = parse_from([
+            "--size".into(),
+            "640x400".into(),
+            path.as_os_str().to_os_string(),
+        ])
+        .unwrap();
+        assert_eq!(a.file, Some(path));
+        assert_eq!(a.size, (640, 400));
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            let path = PathBuf::from(std::ffi::OsString::from_vec(vec![b'/', 255, b'x']));
+            assert_eq!(args(&path).file, Some(path));
+        }
     }
 }

@@ -358,6 +358,12 @@ pub(crate) const RECIPE_SCHEMAS: &[(&str, &[KeySpec])] = &[
             opt("both", Flag),
             opt("solid", Flag),
             opt("split_at_tangents", Flag),
+            // ExtrudeSrfTapered (#1219): the draft angle in degrees (same sign
+            // convention as "extrusion": positive drafts inward), the corner
+            // style and the angle-direction flip.
+            opt("draft", Draft),
+            opt("corners", Str),
+            opt("flip", Flag),
         ],
     ),
     ("reverse", &[req("a", Dict)]),

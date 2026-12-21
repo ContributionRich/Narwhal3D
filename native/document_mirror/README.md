@@ -408,3 +408,85 @@ RenderMaterial and other uncarried-table writer refusals remain in force, separa
 from these build-convergence refusals. The RDK XML digest gap documented above also
 remained at this checkpoint (closed 2026-12-08). The mirror must stay opt-in and discardable; do not infer historical-file
 coverage or authority transfer from synthetic positives.
+
+## Python-free native reader ABI v1 (opt-in)
+
+Feature `native-reader` adds `nwm_reader_abi_version` and `nwm_read_v1` to the
+Rust library. `mirror_abi.h` defines the versioned input and owned output. Input
+is complete `.3dm` bytes, not a rhino3dm object or a precomputed record stream.
+The native openNURBS reader owns its model entirely within one synchronous call;
+the existing exact `records` producer returns the **transported** NWMRC01 bytes,
+including signed zeros. No save, display mesh, recipe or Undo action is involved.
+Successful buffers use the existing `nwm_free` allocator contract. On any error
+the output is empty; no Python fallback is attempted.
+
+Rust validates the request prefix/version, nonnull bounded data and file signature,
+contains unwinds and admits the final record framing. The SDK glue contains all
+native exceptions, requires the file's declared end length to match the buffer
+and refuses archive CRC errors. This strict new buffer API does not change the
+historical application's file-reader/recovery behavior. Fuzz tests are bounded
+qualification evidence, not a proof that upstream openNURBS safely parses every
+hostile archive; production untrusted decoding still belongs in its existing
+bounded supervisor.
+
+`mirror.cpp` retains the existing SDK record/copy code in place, compiled in
+Python-free mode for the native entry and normal mode for the old CPython module. C++ is unavoidable for the SDK's model and
+virtual archive methods; no replacement geometry or archive engine is introduced.
+The CPython module retains its current live-host/snapshot orchestration. Existing
+policy-only builds still work without the new feature or SDK build inputs.
+
+Native clients admit `narwhal_startup::admission::DOCUMENT_MIRROR` before loading
+the reader, using `NARWHAL_DOCUMENT_MIRROR_CORE` or its packaged/development slot.
+Missing exports and wrong ABI versions are named refusals. This new opt-in
+contract is not added to the three existing required startup cores.
+
+Build the feature with explicit `NARWHAL_MIRROR_SDK` (the pinned rhino3dm source
+tree) and `NARWHAL_MIRROR_PIC` (its previously qualified PIC archives). Nothing
+is downloaded or rebuilt. Source/archive provenance remains packaging's
+responsibility; supplying paths alone does not qualify them. `cargo run` with
+`--features native-reader --bin mirror-shim -- OUTPUT` and matching
+`NARWHAL_PYTHON_INCLUDE` builds the compatibility module plus an origin-relative
+ABI dependency for actual parity tests. All outputs are local qualification
+artifacts, not staged release replacements.
+
+Qualification uses Rust tests:
+
+* `--features native-reader --lib`: existing policy tests plus actual native
+  document records, signed-zero geometry sensitivity, a test executable with no
+  Python runtime symbols, wrong-ABI admission, 100,000 malformed buffers and
+  every truncation of a real SDK-written fixture;
+* `--features python-parity --lib`: the existing CPython mirror's actual native
+  `read`/`records` calls must be byte-equal to the new buffer entry for the same
+  signed-zero fixture. The test embeds CPython through its C API, not new Python
+  test code. Set matching `NARWHAL_MIRROR_PYTHON_LIB`, `PYTHONHOME` and
+  `NWM_SHIM_DIR` for the compiled module.
+
+Actual production mutations normalizing negative zero, disabling the native
+reader, bypassing ABI admission, and falsely accepting an invalid signature each
+made the corresponding acceptance witness RED; sources were then restored.
+The initial repeatability test mistakenly regenerated a fixture with a fresh
+random default-layer UUID; it now repeats observation of the same input bytes,
+while retaining the independent positive/negative-zero geometry assertion.
+
+Strict Clippy at the exact unchanged base already reports eight warnings in
+`src/lib.rs`, `src/snapshot.rs` and `src/tests.rs`: three
+`manual_is_multiple_of`, four `type_complexity`, one `single_element_loop`.
+Scoped Clippy keeps `-D warnings` with only those three baseline lint categories
+allowed on the command line. No source lint suppressions or test weakening.
+Formatting is scoped to the new Rust reader/build/tool files, rather than
+reformatting unrelated legacy modules.
+
+Final focused qualification: native-reader and CPython-parity library runs each
+pass 30 tests with the same pre-existing packaging-pin test ignored; policy-only
+passes 26 with that one ignored, and startup passes all 26. Strict all-target
+Clippy diagnostics were compared against a freshly extracted `ef3f3716` base:
+the eight diagnostic messages and source locations match exactly. With only
+the three baseline categories above allowed, policy-only, native-reader and
+CPython-parity all-target Clippy pass; startup passes without allowances. New
+Rust files pass rustfmt, the compatibility build script passes shell syntax,
+and the patch passes whitespace checks. No tracked Python bytes are added or
+removed. These focused checks do not replace the full application gate.
+
+Serializer anchors remain in `mirror.cpp` for existing mutation tools. Old
+source/binary receipts cannot qualify the new artifacts. No corpus-wide,
+actual-host save/Undo, Windows or complete release qualification is claimed.

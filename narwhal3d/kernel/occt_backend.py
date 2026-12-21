@@ -717,6 +717,28 @@ def tessellate(shape, deflection=DISPLAY_DEFLECTION, angle=DISPLAY_ANGLE):
 #: edge filtering is separate; this finer mesh remains necessary for smooth surfaces and
 #: silhouettes.
 DISPLAY_EDGE_ANGLE = 0.12
+
+
+def has_non_manifold_edge(shape):
+    _need()
+    from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
+    from OCP.TopExp import TopExp
+    from OCP.TopoDS import TopoDS
+    from OCP.collections import IndexedDataMap_TopoDS_Shape_List_TopoDS_Shape_TopTools_ShapeMapHasher
+
+    m = IndexedDataMap_TopoDS_Shape_List_TopoDS_Shape_TopTools_ShapeMapHasher()
+    TopExp.MapShapesAndAncestors_s(shape, TopAbs_EDGE, TopAbs_FACE, m)
+    for i in range(1, m.Size() + 1):
+        seen = []
+        for f in m.FindFromIndex(i):
+            face = TopoDS.Face(f)
+            if not any(face.IsSame(s) for s in seen):
+                seen.append(face)
+                if len(seen) >= 3:
+                    return True
+    return False
+
+
 def tessellate_with_edges(shape, deflection=DISPLAY_DEFLECTION, angle=DISPLAY_EDGE_ANGLE,
                            tangent_angle=None):
     """``(vertices, triangles, edge_pairs)``: `tessellate` plus the vertex pairs lying on

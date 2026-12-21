@@ -1,6 +1,6 @@
 # OCCT patch series
 
-`mitcad-occt-8.0.1.series` holds 578 patches to the official OpenCASCADE
+`mitcad-occt-8.0.1.series` holds 584 patches to the official OpenCASCADE
 Technology (OCCT) source at tag `V8_0_1` (commit
 `b8f597c677811d1f9f4d8a97f5ae2825c0353a42`, the revision `build.rs` pins), applied
 in the order they appear.
@@ -38,13 +38,15 @@ against these patched headers.
 
 ## Left out
 
-Six of MitCad's patches are not in the series:
+Five of MitCad's 589 patches are not in the series:
 
 | patch | why |
 |---|---|
 | 0001 to 0005 | vcpkg/CMake packaging patches; not needed by our build |
-| 1521-chfi3d-ball-staying-put-at-a-plane-walked-its-point-contact-along-no-edge | MEASURED regression. It routes a fillet along a convex plane/cylinder edge, where the cylinder is an earlier rounding of the same radius, away from OCCT's analytic particular case. A box with two adjacent r=1 fillets keeps its face types and volume, but its maximum edge tolerance grows from 1e-7 to 1e-4. Narwhal's local-move session then no longer reproduces its stateless result (volume differs by 0.0147 mm³). Found by prefix bisection of the whole series against `geometry_core`'s tests. |
-| 2582, 4821, 4863, 5276, 5380 | don't apply without 1521 |
+
+Until 2026-12-20 six more were left out (1521, 2582, 4821, 4863, 5276, 5380); the
+history below records why and how that was resolved. The series is now every other
+patch in MitCad's portfile order.
 
 ### Retrial with `canonical_walked` (2026-12-18): still left out
 
@@ -103,3 +105,139 @@ unpatched OCCT libraries from the locked `cadquery-ocp-novtk` wheel. Shipping th
 patched kernel means building OCCT from this source plus the series, and loading
 those libraries in place of the wheel's (see the ABI note above). The release
 notices must then name these patches.
+
+### Building geometry_core against the patched kernel
+
+The kernel is chosen by the `patched-occt` cargo feature, OFF by default, never
+inferred. With it, `NARWHAL_OCCT_SOURCE_DIR` must hold V8_0_1 with this whole
+series applied (`build.rs` checks for every file the series creates) and
+`NARWHAL_OCCT_LIB_DIR` the libraries built from that tree. Without it, a patched
+source is refused. The patched adapter references functions only the patched
+TKernel and TKFillet export, so pairing patched headers with official libraries
+fails to link. `narwhal_geometry_core_occt_patched()` is exported only by a
+patched build. The default switches only after the Python OCP bindings are gone.
+
+### Local retrial with the patched-occt feature (2026-12-20)
+
+MEASURED on Linux: OCCT V8_0_1 plus this series (source identical to
+`source_tools occt-patches apply`), Release, `-Wl,-Bsymbolic-functions`, only the
+toolkits `build.rs` links. With `--features patched-occt`:
+
+- `geometry_core` tests: 217 passed, 2 ignored (the official build's 216 plus
+  `patched_kernel_is_linked`; `occt_patch_series_makes_these_exact` replaces the
+  official refusal test). `host_document`: 127 passed.
+- `spike/audit_representation.py` and `spike/test_boolean.py`: pass, output
+  identical to the official kernel's (face counts, airtightness, volumes). They
+  still measure mostly through the Python OCP wheel, which stays official until K1.
+- Local-move scale, curved/creased/six-edge moves, movability catalogs, Join and
+  Cap admission: pass.
+- `spike/test_native_recipe_replay.py` FAILS two byte goldens: #79 (box) and #89
+  (cone), both with a mirroring `xform`. The geometry is the same (equal volume and
+  face kinds, valid, each minus the other is empty); the bytes differ because
+  `3897-breptools-mirror-copy-wires-in-reverse-order` stores a mirrored copy's
+  wires in reverse order. MEASURED: the series without 3897 passes. Adopting the
+  series therefore needs those two goldens re-frozen, or 3897 dropped.
+
+  Decision: keep 3897 (all 578). MEASURED (2026-12-20) replaying #79 and #89 with the
+  official and the patched geometry core and comparing through OCP: equal volume
+  (128 and 4π), face kinds, edge counts, tolerances and validity; each minus the other
+  has volume 0; vertex sets and every edge's and face's B-spline control-point set are
+  equal up to ordering (12 decimals). So the two goldens are re-frozen for the patched
+  kernel only: `sha256_patched_occt` in `spike/data/native_recipe_goldens.json`, used
+  when the loaded core exports `narwhal_geometry_core_occt_patched()`. The official
+  kernel's goldens are unchanged and still checked against it.
+
+The six left-out patches, retried on top of the series in portfile order (each
+needs the ones before it: 1521 <- 2582 <- 4821 <- 4863 <- 5380, 4863 <- 5276):
+all FAIL `edit_session_matches_stateless_and_uses_immutable_original` with the
+same numbers as before, the coaxial-fillet port notwithstanding: face 2 moves
+differ by 2.384e-7 mm³ and vertex 1 by 0.0147 mm³ (6753.775440135632 stateless,
+6753.790172680955 session). They stay out.
+
+Root-cause attempt (MEASURED 2026-12-20, all 584 patches, `v584` variant; UNRESOLVED):
+
+- The only factor is the session's commit copy. Its move runs on a
+  `BRepBuilderAPI_Copy` of the decoded shape (`isolated_move_source`); the stateless
+  move runs on the decoded bytes. Passing no cached plan, no face strategies or no
+  merge choices changes nothing; running the session on the uncopied source matches
+  the stateless volumes exactly. Copying geometry too (`copyGeom=true`) or keeping
+  meshes does not help.
+- The copy serializes to different bytes of the same size: on three edges `Copy`
+  moves the `BRep_CurveOn2Surfaces` (regularity) entry after the two
+  `BRep_CurveOnSurface` entries. Putting the copied entries back in the original
+  order makes the copy's BinTools bytes IDENTICAL to the source's, yet the vertex-1
+  move still gives 6753.790172680955. So the difference lies in in-memory state that
+  BinTools does not record (not yet identified; allocation/pointer-ordered iteration
+  inside the patched kernel is a candidate, not verified).
+- Decoding the session's input bytes for every commit move instead of copying makes
+  `geometry_core` pass on the official kernel, the 578 series and all 584 patches,
+  but breaks other contracts, so it was rejected: six recipe-replay goldens
+  (#1, #2, #24, #26, #27, #28, local moves) change bytes, and `spike/test_bug103_curved_move.py`
+  and `spike/test_bug104_subobject_move.py` refuse moves they must perform. A BinTools
+  write/read of the cached shape also passes the 1521 case but changes the cylinder
+  session tests' bytes by one ulp (the read renormalizes directions).
+
+Neither path is shown to be geometrically wrong: the stateless volume equals the
+unpatched kernel's, and the session's differs by 2e-6 relative. The six patches stay out.
+
+Root cause FOUND (MEASURED 2026-12-20, K2 round 3): it was our map orientation, not the
+kernel. `TopExp::MapShapes` keys each sub-shape as first met, so the stateless source held
+7 faces, 10 edges and 9 vertices of the fixture REVERSED, while the commit copy
+(`BRepBuilderAPI_Copy::ModifiedShape`) held all of them FORWARD. Copy-then-prepare gave the
+stateless result and prepare-then-copy the session's, with tolerances, indices and
+signatures bit-identical; only the keys' orientations differed. The move code builds its
+candidates from those keys. Keeping the REVERSED keys in the copy instead makes the session
+refuse bug #103/#104 moves and changes goldens #1/#2/#24/#26, so the validated form is
+FORWARD. `prepare_move_source` now keys every sub-shape FORWARD (`map_forward_shapes`), and
+`isolated_move_source` keeps each key's orientation (defensive: with FORWARD keys the copy
+already matches). `move_sources_key_sub_shapes_forward_in_every_path` goes RED on the
+official kernel without the FORWARD keying, and `edit_session_matches_stateless` goes RED
+on the 584 kernel without it.
+
+With the fix: `geometry_core` passes on the official kernel (217 + 2 ignored), on the 578
+series and on all 584 patches (218 + 2 ignored each). `test_native_recipe_replay` (all
+goldens, official ones unchanged; #79/#89 patched re-freeze) and bug103/104 pass on all
+three. On the official kernel no output changed: the session already used FORWARD keys.
+Open: on the 584 kernel the fixture's vertex-1 move gives 6753.790172680955 mm³ where the
+official kernel gives 6753.775440135632 (2.2e-6 relative). Both paths now agree on each
+kernel, but this fillet-blend fixture has no closed-form volume, so which kernel is closer is
+not proven. Adopting the six patches is a separate decision; the series is unchanged.
+
+### Observer suites and narwhal_host on the 578 series (2026-12-20)
+
+MEASURED with the official and the patched geometry core (same application, pure, UI
+and document cores; observer pair qualified with `observer-gate --stage-dev`):
+`test_join_surface_command`, `test_bug105`, `test_native_geometry`,
+`test_native_recipe_replay` (with the re-frozen #79/#89), local-move scale, bug103/104/
+106/108/109, movability catalogs: pass on both. `test_bug110` failed 1-4 of 400 moves on
+its per-move time limit on BOTH kernels (machine load average about 7; rerun alone on
+the patched kernel: 1 of 400), so not attributed to the patches. `test_boolean_multiple` is Blender-hosted
+(needs `bpy`) and was not run. `narwhal_host --features exact` (host_scene built against
+the patched headers and libraries): all test binaries pass, 417 + 1 ignored in the
+library, identical counts to the official kernel.
+
+### All 584 patches (2026-12-20, K2 round 4)
+
+Owner decision: keep every recommended patch, including the six above, now that the
+move-source orientation bug is fixed. The series was regenerated from MitCad commit
+`946268f5` in portfile order, skipping only 0001-0005; the same generator with the six
+skipped reproduces the previous 578-patch file byte for byte. Applied to V8_0_1, the
+584-patch tree equals the `v584` variant tree tested above. `source_tools occt-patches
+check`: 584 patches apply in order; its pin test now requires exactly 584 including the
+six (RED with the 578 file and its pin). The `patched-occt` feature stays OFF by default;
+the official kernel and its goldens are unchanged.
+
+MEASURED on the 584 kernel (Release, same toolkits):
+
+| suite | result |
+|---|---|
+| `geometry_core` (`--features patched-occt`) | 218 passed, 2 ignored |
+| `test_native_recipe_replay` (all goldens) | pass; no golden bytes differ from the 578 set, so nothing re-frozen |
+| bug103, bug104, bug105, bug106, bug108, bug109 | pass |
+| `test_movability_catalog`, `test_surface_movability` | pass |
+| `test_join_surface_command`, `test_native_geometry`, `test_local_move_scale` | pass |
+| `narwhal_host --features exact` | all binaries pass; library 417 + 1 ignored |
+| `test_bug110` (low load) | pass, 400 of 400 moves (slowest 3.88 s, load average about 4-5) |
+
+The vertex-1 volume difference from the official kernel (6753.790172680955 vs
+6753.775440135632, 2.2e-6 relative) remains, with no closed form to decide it.

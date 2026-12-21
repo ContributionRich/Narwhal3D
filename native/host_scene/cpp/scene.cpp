@@ -1,5 +1,6 @@
 // OCCT-only boundary. All shapes here are private decodes, never document handles.
 #include <BinTools.hxx>
+#include <gp_Pln.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <BRep_Tool.hxx>
 #include <BRepTools.hxx>
@@ -102,4 +103,32 @@ extern "C" Output* hs_tess(const unsigned char* bytes, size_t len, double tol, u
     for(int i=1;i<=vertices.Extent();++i) point(out,BRep_Tool::Pnt(TopoDS::Vertex(vertices(i))));
     return result.release();
  } catch(...) { return nullptr; }
+}
+
+// Exact face query, independent of tessellation. Index matches hs_tess's MapShapes.
+extern "C" int hs_face_plane(const unsigned char* bytes, size_t len,
+                              unsigned index, double* out) noexcept {
+ try {
+    std::string raw(reinterpret_cast<const char*>(bytes), len);
+    std::istringstream stream(raw, std::ios::binary);
+    TopoDS_Shape shape;
+    BinTools::Read(shape, stream);
+    if (shape.IsNull()) return -1;
+    TopTools_IndexedMapOfShape faces;
+    TopExp::MapShapes(shape, TopAbs_FACE, faces);
+    if (index >= unsigned(faces.Extent())) return -1;
+    auto face = TopoDS::Face(faces(int(index) + 1));
+    BRepAdaptor_Surface surface(face);
+    if (surface.GetType() != GeomAbs_Plane) return 0;
+    const auto plane = surface.Plane();
+    const auto o = plane.Location();
+    const auto x = plane.XAxis().Direction();
+    auto y = plane.YAxis().Direction();
+    if (face.Orientation() == TopAbs_REVERSED) y.Reverse();
+    const auto z = x.Crossed(y);
+    const double frame[12] = {o.X(), o.Y(), o.Z(), x.X(), x.Y(), x.Z(),
+                             y.X(), y.Y(), y.Z(), z.X(), z.Y(), z.Z()};
+    std::copy(frame, frame + 12, out);
+    return 1;
+ } catch (...) { return -1; }
 }

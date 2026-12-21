@@ -579,3 +579,191 @@ impl Document {
         Ok(plan.message)
     }
 }
+
+impl Document {
+    /// Exact native-host DXF route (R2018 Natural). No curve approximation or mesh
+    /// fallback is permitted; the older `export_dxf` remains the explicit app-parity API.
+    pub fn export_dxf_exact(&self, ids: &[Id], path: &std::path::Path) -> Result<String> {
+        use narwhal_pure_core::dxf_export as d;
+        let mut scheme = d::ExportScheme::R2018Natural.options();
+        scheme.unit = d::ExportUnit::parse(crate::io::unit_name(self.units().0))
+            .ok_or_else(|| Error::new("DXF exact export: unsupported document units"))?;
+        scheme.curves_only = true;
+        let mut layers = std::collections::BTreeMap::new();
+        let mut objects = Vec::new();
+        for &id in ids {
+            let object = self
+                .object(id)
+                .ok_or_else(|| Error::new("no such object"))?;
+            let parts = self.curve_dxf_parts(id)?.ok_or_else(|| {
+                Error::new(format!(
+                    "DXF exact export: object {} is not a curve",
+                    id.to_uuid_string()
+                ))
+            })?;
+            let mut segments = Vec::new();
+            for part in parts {
+                let curve = match part {
+                    CurvePart::Line(start, end) => d::DxfCurve::Line { start, end },
+                    CurvePart::Polyline { closed, mut points } => {
+                        if closed && points.len() > 2 {
+                            points.pop();
+                        }
+                        d::DxfCurve::Polyline { points, closed }
+                    }
+                    CurvePart::Arc {
+                        circle,
+                        origin,
+                        z,
+                        radius,
+                        start,
+                        end,
+                    } => {
+                        if circle {
+                            d::DxfCurve::Circle {
+                                center: origin,
+                                normal: z,
+                                radius,
+                            }
+                        } else {
+                            d::DxfCurve::Arc {
+                                center: origin,
+                                normal: z,
+                                radius,
+                                start_deg: arc_angle_deg(origin, z, start),
+                                end_deg: arc_angle_deg(origin, z, end),
+                            }
+                        }
+                    }
+                    CurvePart::Other { record, closed, .. } => {
+                        let crate::display::DisplayGeometry::Curve(c) =
+                            crate::display::decode(&record)?
+                        else {
+                            return Err(Error::new("DXF exact export: unsupported curve archive"));
+                        };
+                        let mut knots = c.knots.clone();
+                        let first = *knots
+                            .first()
+                            .ok_or_else(|| Error::new("DXF exact export: empty knot vector"))?;
+                        let last = *knots
+                            .last()
+                            .ok_or_else(|| Error::new("DXF exact export: empty knot vector"))?;
+                        knots.insert(0, first);
+                        knots.push(last);
+                        let mut control_points = Vec::new();
+                        let mut weights = Vec::new();
+                        for cv in c.cvs.chunks_exact(4) {
+                            let w = cv[3];
+                            if !w.is_finite() || w <= 0.0 {
+                                return Err(Error::new(
+                                    "DXF exact export: unsupported nonpositive NURBS weight",
+                                ));
+                            }
+                            control_points.push([cv[0] / w, cv[1] / w, cv[2] / w]);
+                            weights.push(w);
+                        }
+                        d::DxfCurve::Spline(d::DxfSpline {
+                            degree: c.order - 1,
+                            knots,
+                            control_points,
+                            weights,
+                            closed,
+                        })
+                    }
+                };
+                segments.push(curve);
+            }
+            let layer = self
+                .layer(object.attributes.layer)
+                .ok_or_else(|| Error::new("DXF exact export: missing layer"))?;
+            let color = d::LayerColor::Rgb([layer.color[0], layer.color[1], layer.color[2]]);
+            layers.insert(layer.name.clone(), color);
+            let rgb = self.object_color(id, None)?;
+            objects.push(d::DxfExportObject {
+                layer: layer.name.clone(),
+                color: Some(d::LayerColor::Rgb([rgb[0], rgb[1], rgb[2]])),
+                geometry: d::DxfGeometry::Curve(d::DxfCurve::PolyCurve { segments }),
+            });
+        }
+        if objects.is_empty() {
+            return Err(Error::new("DXF exact export: no curves selected"));
+        }
+        let report = d::export_dxf(&d::DxfExportInput {
+            layers: layers
+                .into_iter()
+                .map(|(name, color)| d::DxfLayer { name, color })
+                .collect(),
+            objects,
+            scheme,
+        })
+        .map_err(|e| Error::new(format!("DXF exact export: {}", e.message())))?;
+        if report.approximated_count != 0 {
+            return Err(Error::new(
+                "DXF exact export: unsupported curve would require approximation",
+            ));
+        }
+        let tmp = path.with_file_name(format!(
+            "{}.saving-{}.tmp",
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("export.dxf"),
+            std::process::id()
+        ));
+        std::fs::write(&tmp, &report.dxf_bytes)
+            .and_then(|()| std::fs::rename(&tmp, path))
+            .map_err(|e| Error::new(format!("could not export {}: {e}", path.display())))?;
+        Ok(format!(
+            "Exported {} exact DXF entities to {} (R2018, {}).",
+            report.entity_count,
+            path.display(),
+            crate::io::unit_name(self.units().0)
+        ))
+    }
+}
+
+/// The angle of `p` about `origin` in the frame `pure_core::dxf_export` reads arc
+/// angles in: World XY for a normal parallel to +/-Z, otherwise the arc plane's own
+/// axes (the same `up x z` construction as its `plane_axes`).
+fn arc_angle_deg(origin: [f64; 3], z: [f64; 3], p: [f64; 3]) -> f64 {
+    let d = [p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]];
+    let n = (z[0] * z[0] + z[1] * z[1] + z[2] * z[2]).sqrt();
+    if n == 0.0 || (z[0] == 0.0 && z[1] == 0.0) {
+        return d[1].atan2(d[0]).to_degrees();
+    }
+    let z = [z[0] / n, z[1] / n, z[2] / n];
+    let up = if z[2].abs() < 0.9 {
+        [0.0, 0.0, 1.0]
+    } else {
+        [1.0, 0.0, 0.0]
+    };
+    let cross = |a: [f64; 3], b: [f64; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let x = cross(up, z);
+    let xl = (x[0] * x[0] + x[1] * x[1] + x[2] * x[2]).sqrt();
+    let x = [x[0] / xl, x[1] / xl, x[2] / xl];
+    let y = cross(z, x);
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    dot(d, y).atan2(dot(d, x)).to_degrees()
+}
+
+#[cfg(test)]
+mod arc_angle_tests {
+    /// A tilted arc's angles are measured in its own plane, not World XY: a point on
+    /// the plane's x axis is 0 degrees and one on its y axis is 90 degrees.
+    #[test]
+    fn tilted_arc_angles_use_the_arc_plane_frame() {
+        let z = [1.0, 0.0, 0.0]; // plane YZ: up=(0,0,1), x = up x z = (0,1,0), y = z x x = (0,0,1)
+        assert!((super::arc_angle_deg([0.0; 3], z, [0.0, 2.0, 0.0]) - 0.0).abs() < 1e-12);
+        assert!((super::arc_angle_deg([0.0; 3], z, [0.0, 0.0, 2.0]) - 90.0).abs() < 1e-12);
+        // World XY for a horizontal normal, either sign.
+        assert!(
+            (super::arc_angle_deg([0.0; 3], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]) - 90.0).abs()
+                < 1e-12
+        );
+    }
+}

@@ -41,16 +41,22 @@ pub const MENU_W: f64 = 150.0;
 /// One context-menu entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuItem {
+    SelectObjects,
+    ChangeObjectLayer,
     NewLayer,
     NewSublayer,
+    OneLayerOn,
     Delete,
     Rename,
 }
 
 /// The implemented entries, in the reference application's order.
-pub const MENU: [(MenuItem, &str); 4] = [
+pub const MENU: [(MenuItem, &str); 7] = [
+    (MenuItem::SelectObjects, "Select Objects"),
+    (MenuItem::ChangeObjectLayer, "Change Object Layer"),
     (MenuItem::NewLayer, "New Layer"),
     (MenuItem::NewSublayer, "New Sublayer"),
+    (MenuItem::OneLayerOn, "One Layer On"),
     (MenuItem::Delete, "Delete"),
     (MenuItem::Rename, "Rename"),
 ];
@@ -123,17 +129,44 @@ mod tests {
     fn menu_rows_follow_the_reference_order() {
         let at = [10.0, 10.0];
         let labels: Vec<_> = MENU.iter().map(|m| m.1).collect();
-        assert_eq!(labels, ["New Layer", "New Sublayer", "Delete", "Rename"]);
+        // The Python app's LAYER_MENU entries it implements, in its order.
+        assert_eq!(
+            labels,
+            [
+                "Select Objects",
+                "Change Object Layer",
+                "New Layer",
+                "New Sublayer",
+                "One Layer On",
+                "Delete",
+                "Rename"
+            ]
+        );
         let items: Vec<_> = MENU.iter().map(|m| m.0).collect();
         use MenuItem::*;
-        assert_eq!(items, [NewLayer, NewSublayer, Delete, Rename]);
+        assert_eq!(
+            items,
+            [
+                SelectObjects,
+                ChangeObjectLayer,
+                NewLayer,
+                NewSublayer,
+                OneLayerOn,
+                Delete,
+                Rename
+            ]
+        );
         for (k, (item, _)) in MENU.iter().enumerate() {
             let r = menu_row(at, k);
             assert_eq!(menu_hit(at, r[0] + 5.0, r[1] + 5.0), Some(*item));
         }
         assert_eq!(menu_hit(at, at[0] + MENU_W + 1.0, at[1] + 5.0), None);
         assert_eq!(
-            menu_hit(at, at[0] + 5.0, at[1] + 4.0 * MENU_ROW_H + 1.0),
+            menu_hit(
+                at,
+                at[0] + 5.0,
+                at[1] + MENU.len() as f64 * MENU_ROW_H + 1.0
+            ),
             None
         );
     }

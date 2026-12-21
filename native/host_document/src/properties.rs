@@ -58,6 +58,57 @@ pub struct WhatReport {
 }
 
 impl Document {
+    /// Classify the exact master afresh; never count the display proxy faces.
+    pub fn exact_solid_summary(&self, id: Id) -> Result<String> {
+        let object = self
+            .object(id)
+            .ok_or_else(|| Error::new("no such object"))?;
+        if object.master.is_none()
+            && matches!(
+                object.geometry.user_string(REPRESENTATION_KEY),
+                Some(crate::ANALYTIC_MASTER | crate::MESH_DERIVED)
+            )
+        {
+            return Err(Error::new(
+                "exact summary unavailable for a missing master or faceted legacy geometry",
+            ));
+        }
+        let bytes = self.exact_shape_of(id)?;
+        let summary = crate::occt::summary(&bytes)?;
+        let faces = summary
+            .get("face_types")
+            .and_then(|v| v.as_object())
+            .ok_or_else(|| Error::new("missing exact face classification"))?;
+        let mut rows: Vec<_> = faces
+            .iter()
+            .map(|(name, count)| {
+                let label = match name.as_str() {
+                    "PLANE" => "Plane".into(),
+                    "CYLINDER" => "Cylinder".into(),
+                    "CONE" => "Cone".into(),
+                    "SPHERE" => "Sphere".into(),
+                    "TORUS" => "Torus".into(),
+                    _ => name.clone(),
+                };
+                (label, count.as_u64().unwrap_or(0))
+            })
+            .collect();
+        rows.sort_by_key(|(name, _)| (name != "Plane", name.clone()));
+        let count: u64 = rows.iter().map(|(_, n)| n).sum();
+        let types = rows
+            .into_iter()
+            .map(|(name, n)| format!("{name} {n}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let closed = summary
+            .get("airtight")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        Ok(format!(
+            "{count} faces: {types}, {}",
+            if closed { "closed" } else { "open" }
+        ))
+    }
     /// The What report of an object.
     pub fn what(&self, id: Id) -> Result<WhatReport> {
         let o = self

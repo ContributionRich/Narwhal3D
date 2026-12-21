@@ -50,7 +50,10 @@ fn geometry_core() {
     };
     println!("cargo:rustc-link-search=native={dir}");
     println!("cargo:rustc-link-lib=dylib=narwhal_geometry_core");
-    println!("cargo:rustc-link-arg=-Wl,-rpath,{dir}");
+    // Windows finds the DLL beside the .exe; there is no rpath.
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        println!("cargo:rustc-link-arg=-Wl,-rpath,{dir}");
+    }
     println!("cargo:rustc-cfg=has_geometry_core");
 }
 

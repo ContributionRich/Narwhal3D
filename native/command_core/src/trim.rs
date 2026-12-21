@@ -24,7 +24,7 @@ use crate::engine::{Error, Input, Payload};
 use crate::protocol::{
     Arg, Context, Descriptor, OptionEvent, OptionKind, OptionSpec, Protocol, Step, StepKind, Value,
 };
-use crate::split::{cut_values, CUT_TOL};
+use crate::split::{cut_values_with_extend, CutValues, CUT_TOL};
 use narwhal_pure_core::curvex_cut_policy::plan_splits;
 use narwhal_pure_core::nearest::search;
 use std::sync::{Arc, OnceLock};
@@ -271,10 +271,9 @@ impl TrimState {
             _ => return Err(Error::Unsupported),
         };
         if let Some(OptionEvent::Set(name, Value::Bool(v))) = &event {
-            // MEASURED `TrimCmd.on_option_set`: only the defaults are implemented.
-            let default = name == "ApparentIntersections";
-            if *v != default {
-                protocol.set_option_value(name, Value::Bool(default));
+            // MEASURED `TrimCmd.on_option_set`: `ApparentIntersections=No` is not implemented yet.
+            if name == "ApparentIntersections" && !*v {
+                protocol.set_option_value(name, Value::Bool(true));
                 return Ok(Step::stay(Some(format!(
                     "{NAME}: {name}={} is not implemented yet",
                     yes_no(*v)
@@ -332,7 +331,11 @@ impl TrimState {
             return Err(Error::Malformed);
         }
         let pick = Self::pick(protocol).ok_or(Error::Malformed)?;
-        match self.plan(&curve, pick) {
+        let extend_cutting_lines = matches!(
+            protocol.option_value("ExtendCuttingLines"),
+            Some(Value::Bool(true))
+        );
+        match self.plan(&curve, pick, extend_cutting_lines) {
             Ok(request) => {
                 self.planned = Some(request);
                 Ok(Step::execute())
@@ -347,7 +350,12 @@ impl TrimState {
 
     /// MEASURED `TrimCmd.execute`: the trim of `target` at `pick`, or the refusal and
     /// whether it ends the command.
-    fn plan(&self, target: &CurveData, pick: [f64; 3]) -> Result<TrimRequest, (String, bool)> {
+    fn plan(
+        &self,
+        target: &CurveData,
+        pick: [f64; 3],
+        extend_cutting_lines: bool,
+    ) -> Result<TrimRequest, (String, bool)> {
         for c in &self.cutter_data {
             if c.exists() && !c.is_curve() {
                 return Err((
@@ -404,10 +412,16 @@ impl TrimState {
             ));
         }
         let refuse = |why: String| Err((format!("{NAME}: {}: {why}", target.name), false));
-        let params = match cut_values(target, &mine, CUT_TOL) {
-            Ok(Some(p)) => p,
-            Ok(None) => return Err((self.not_crossed(target), false)),
+        let CutValues {
+            params,
+            saw_non_line,
+        } = match cut_values_with_extend(target, &mine, CUT_TOL, extend_cutting_lines) {
+            Ok(v) => v,
             Err(why) => return refuse(why),
+        };
+        let non_line_note = extend_cutting_lines && saw_non_line;
+        let Some(params) = params else {
+            return Err((self.not_crossed(target, non_line_note), false));
         };
         let Some(nurbs) = target.nurbs() else {
             return refuse("it has no NURBS form".into());
@@ -421,7 +435,7 @@ impl TrimState {
         let Some(choice) = choose(t0, t1, closed, plan.rejoin_seam, &cuts, || {
             search(&nurbs, pick, closed).t
         }) else {
-            return Err((self.not_crossed(target), false));
+            return Err((self.not_crossed(target, non_line_note), false));
         };
         Ok(TrimRequest {
             names: vec![target.name.clone()],
@@ -438,8 +452,16 @@ impl TrimState {
         })
     }
 
-    fn not_crossed(&self, target: &CurveData) -> String {
-        format!("{NAME}: the cutting objects do not cross {}", target.name)
+    fn not_crossed(&self, target: &CurveData, non_line_note: bool) -> String {
+        if non_line_note {
+            // OURS: non-line cutters are not extended; report clearly when no direct cut occurs.
+            format!(
+                "{NAME}: the cutting objects do not cross {} (non-line cutters are not extended)",
+                target.name
+            )
+        } else {
+            format!("{NAME}: the cutting objects do not cross {}", target.name)
+        }
     }
 
     pub fn payload(&mut self) -> Option<Payload> {

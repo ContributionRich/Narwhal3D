@@ -12,7 +12,7 @@
 //! * ignoring cuts at the curve's own ends and closed-curve seam opening (`plan_splits`),
 //! * nearest-piece selection for Trim (`trim_select`).
 
-use crate::{checked_slice, raw_span_is_valid};
+use crate::{checked_slice, curvex, raw_span_is_valid};
 use std::mem::size_of;
 use std::ptr;
 
@@ -96,6 +96,280 @@ fn validate_cutter_ends(ends: &[(f64, f64)]) -> Result<(), CutPolicyError> {
         }
     }
     Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum CutterLineKind {
+    Line([f64; 3], [f64; 3]),
+    Degenerate,
+    NonLine,
+}
+
+fn classify_line_cutter(shape: &curvex::Shape) -> CutterLineKind {
+    match shape {
+        curvex::Shape::Line(l) => {
+            if crate::offset::points_are_coincident(3, false, &l.from, &l.to) {
+                CutterLineKind::Degenerate
+            } else {
+                CutterLineKind::Line(l.from, l.to)
+            }
+        }
+        curvex::Shape::Polyline(p) => {
+            if p.points.len() != 2 {
+                return CutterLineKind::NonLine;
+            }
+            let (Some(&a), Some(&b)) = (p.points.first(), p.points.get(1)) else {
+                return CutterLineKind::Degenerate;
+            };
+            if crate::offset::points_are_coincident(3, false, &a, &b) {
+                CutterLineKind::Degenerate
+            } else {
+                CutterLineKind::Line(a, b)
+            }
+        }
+        curvex::Shape::Nurbs(c) => {
+            if c.order != 2 || c.cv_count != 2 {
+                return CutterLineKind::NonLine;
+            }
+            let (Some(&x0), Some(&y0), Some(&z0), Some(&w0)) =
+                (c.cvs.first(), c.cvs.get(1), c.cvs.get(2), c.cvs.get(3))
+            else {
+                return CutterLineKind::Degenerate;
+            };
+            let (Some(&x1), Some(&y1), Some(&z1), Some(&w1)) =
+                (c.cvs.get(4), c.cvs.get(5), c.cvs.get(6), c.cvs.get(7))
+            else {
+                return CutterLineKind::Degenerate;
+            };
+            let (a, b) = if c.rational {
+                if !w0.is_finite() || !w1.is_finite() || w0 <= 0.0 || w1 <= 0.0 {
+                    return CutterLineKind::Degenerate;
+                }
+                ([x0 / w0, y0 / w0, z0 / w0], [x1 / w1, y1 / w1, z1 / w1])
+            } else {
+                ([x0, y0, z0], [x1, y1, z1])
+            };
+            if !a.iter().chain(&b).all(|v| v.is_finite())
+                || crate::offset::points_are_coincident(3, false, &a, &b)
+            {
+                CutterLineKind::Degenerate
+            } else {
+                CutterLineKind::Line(a, b)
+            }
+        }
+        curvex::Shape::Poly(p) => {
+            if p.segments.len() == 1 {
+                match p.segments.first() {
+                    Some(seg) => classify_line_cutter(seg),
+                    None => CutterLineKind::NonLine,
+                }
+            } else {
+                CutterLineKind::NonLine
+            }
+        }
+        curvex::Shape::Arc(_) => CutterLineKind::NonLine,
+    }
+}
+
+fn extend_line_for_target_bbox(
+    a: [f64; 3],
+    b: [f64; 3],
+    bb_lo: [f64; 3],
+    bb_hi: [f64; 3],
+    tol: f64,
+) -> Result<curvex::Line, CutPolicyError> {
+    if !a
+        .iter()
+        .chain(&b)
+        .chain(&bb_lo)
+        .chain(&bb_hi)
+        .all(|v| v.is_finite())
+        || !tol.is_finite()
+        || tol < 0.0
+    {
+        return Err(CutPolicyError::InvalidInput);
+    }
+    let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    let d_len = curvex::on_length3d(d[0], d[1], d[2]);
+    let dd = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+    if !d_len.is_finite() || d_len <= 0.0 || !dd.is_finite() || dd <= 0.0 {
+        return Err(CutPolicyError::InvalidInput);
+    }
+    let c = [
+        0.5 * (bb_lo[0] + bb_hi[0]),
+        0.5 * (bb_lo[1] + bb_hi[1]),
+        0.5 * (bb_lo[2] + bb_hi[2]),
+    ];
+    let r = [
+        0.5 * (bb_hi[0] - bb_lo[0]),
+        0.5 * (bb_hi[1] - bb_lo[1]),
+        0.5 * (bb_hi[2] - bb_lo[2]),
+    ];
+    let r_len = curvex::on_length3d(r[0], r[1], r[2]);
+    if !r_len.is_finite() {
+        return Err(CutPolicyError::InvalidInput);
+    }
+    let h = r_len + 2.0 * tol + 0.25 * r_len + 1e-3;
+    let ca = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    let s_c = (ca[0] * d[0] + ca[1] * d[1] + ca[2] * d[2]) / dd;
+    let p_c = [a[0] + s_c * d[0], a[1] + s_c * d[1], a[2] + s_c * d[2]];
+    let u = [d[0] / d_len, d[1] / d_len, d[2] / d_len];
+    let from = [p_c[0] - h * u[0], p_c[1] - h * u[1], p_c[2] - h * u[2]];
+    let to = [p_c[0] + h * u[0], p_c[1] + h * u[1], p_c[2] + h * u[2]];
+    if !s_c.is_finite()
+        || !p_c
+            .iter()
+            .chain(&u)
+            .chain(&from)
+            .chain(&to)
+            .all(|v| v.is_finite())
+        || crate::offset::points_are_coincident(3, false, &from, &to)
+    {
+        return Err(CutPolicyError::InvalidInput);
+    }
+    Ok(curvex::Line {
+        from,
+        to,
+        t0: -h,
+        t1: h,
+    })
+}
+
+fn filter_extended_line_overlaps(
+    target: &curvex::Shape,
+    extended: &curvex::Line,
+    tol: f64,
+    hits: Vec<curvex::Hit>,
+) -> Result<Vec<curvex::Hit>, CutPolicyError> {
+    let Some(piece) = target.piece() else {
+        return Err(CutPolicyError::InvalidInput);
+    };
+    let (t0, t1) = (piece.t0, piece.t1);
+    let span = validate_domain(t0, t1)?;
+    let samples = DEFAULT_OVERLAP_SAMPLES;
+    let mut best_start = 0usize;
+    let mut best_len = 0usize;
+    let mut cur_start = 0usize;
+    let mut cur_len = 0usize;
+    for i in 0..=samples {
+        let t = t0 + span * (i as f64) / (samples as f64);
+        let p = piece.point(t);
+        if curvex::point_line_dist(p, extended.from, extended.to) <= tol {
+            if cur_len == 0 {
+                cur_start = i;
+            }
+            cur_len += 1;
+            if cur_len > best_len {
+                best_len = cur_len;
+                best_start = cur_start;
+            }
+        } else {
+            cur_len = 0;
+        }
+    }
+    if best_len < 3 {
+        return Ok(hits);
+    }
+    let overlap_lo = t0 + span * (best_start as f64) / (samples as f64);
+    let overlap_hi = t0 + span * ((best_start + best_len - 1) as f64) / (samples as f64);
+    let point_hit_ts: Vec<f64> = hits.iter().map(|h| h.t_a).collect();
+    let kept_ts = overlap_cut_params(
+        t0,
+        t1,
+        tol,
+        overlap_lo,
+        overlap_hi,
+        samples,
+        &point_hit_ts,
+        &[],
+    )?;
+    let mut out: Vec<curvex::Hit> = kept_ts
+        .into_iter()
+        .map(|t| curvex::Hit {
+            point: piece.point(t),
+            t_a: t,
+            t_b: 0.0,
+        })
+        .collect();
+    out.sort_by(|a, b| a.t_a.total_cmp(&b.t_a));
+    Ok(out)
+}
+
+/// Compute intersection hits between `target` and `cutter`, optionally extending
+/// line cutters (`A -> B`) to infinite lines `A + s * (B - A)`.
+///
+/// Returns `(hits, cutter_extended)`.
+/// OURS: Non-line cutters (arcs, circles, curved NURBS, multi-segment polylines) are
+/// never extended even when `extend_cutting_lines` is `true`, returning `false` for
+/// `cutter_extended`. Degenerate zero-length line cutters return `InvalidInput`.
+pub(crate) fn extend_line_cutter_hits(
+    target: &curvex::Shape,
+    cutter: &curvex::Shape,
+    extend_cutting_lines: bool,
+    tol: f64,
+    max_depth: usize,
+) -> Result<(Vec<curvex::Hit>, bool), CutPolicyError> {
+    if !tol.is_finite() || tol < 0.0 || max_depth > curvex::MAX_DEPTH {
+        return Err(CutPolicyError::InvalidInput);
+    }
+    if !extend_cutting_lines {
+        let hits = curvex::point_hits(target, cutter, tol, max_depth)
+            .ok_or(CutPolicyError::InvalidInput)?;
+        return Ok((hits, false));
+    }
+    match classify_line_cutter(cutter) {
+        CutterLineKind::Line(a, b) => {
+            let (bb_lo, bb_hi) = target.bbox().ok_or(CutPolicyError::InvalidInput)?;
+            let extended = extend_line_for_target_bbox(a, b, bb_lo, bb_hi, tol)?;
+            let extended_shape = curvex::Shape::Line(extended.clone());
+            let raw_hits = curvex::point_hits(target, &extended_shape, tol, max_depth)
+                .ok_or(CutPolicyError::InvalidInput)?;
+            let hits = filter_extended_line_overlaps(target, &extended, tol, raw_hits)?;
+            Ok((hits, true))
+        }
+        CutterLineKind::Degenerate => Err(CutPolicyError::InvalidInput),
+        CutterLineKind::NonLine => {
+            let hits = curvex::point_hits(target, cutter, tol, max_depth)
+                .ok_or(CutPolicyError::InvalidInput)?;
+            Ok((hits, false))
+        }
+    }
+}
+
+/// Compute intersection hits between NURBS curves `target` and `cutter`, optionally
+/// extending line cutters (`order == 2`, `cv_count == 2`, non-degenerate) to infinite lines.
+///
+/// Returns `(hits, cutter_extended)`.
+/// OURS: Non-line cutters (degree >= 2 or more than 2 control points, such as arcs,
+/// circles, curved NURBS, or multi-segment polylines) are never extended even when
+/// `extend_cutting_lines` is `true`, returning `false` for `cutter_extended`. Degenerate
+/// zero-length line cutters return `InvalidInput`.
+pub fn extend_line_cutter_nurbs_hits(
+    target: curvex::NurbsView<'_>,
+    cutter: curvex::NurbsView<'_>,
+    extend_cutting_lines: bool,
+    tol: f64,
+    max_depth: usize,
+) -> Result<(Vec<curvex::CurveHit>, bool), CutPolicyError> {
+    let target_shape = curvex::shape_from_view(target).ok_or(CutPolicyError::InvalidInput)?;
+    let cutter_shape = curvex::shape_from_view(cutter).ok_or(CutPolicyError::InvalidInput)?;
+    let (hits, extended) = extend_line_cutter_hits(
+        &target_shape,
+        &cutter_shape,
+        extend_cutting_lines,
+        tol,
+        max_depth,
+    )?;
+    Ok((
+        hits.into_iter()
+            .map(|h| curvex::CurveHit {
+                point: h.point,
+                t_a: h.t_a,
+                t_b: h.t_b,
+            })
+            .collect(),
+        extended,
+    ))
 }
 
 /// Snap crossing parameters onto exact cutter-end parameters lying on `curve`.
@@ -1115,5 +1389,323 @@ mod tests {
         assert_eq!(out_len, 777);
         assert_eq!(rejoin, 0x55u8);
         assert_eq!(out_buf[0].to_bits(), 0xDEAD_BEEF_DEAD_BEEFu64);
+    }
+
+    fn line_shape(from: [f64; 3], to: [f64; 3]) -> curvex::Shape {
+        curvex::Shape::Line(curvex::Line {
+            from,
+            to,
+            t0: 0.0,
+            t1: 1.0,
+        })
+    }
+
+    fn nurbs_shape(order: usize, knots: &[f64], points: &[[f64; 3]]) -> curvex::Shape {
+        let cvs: Vec<f64> = points
+            .iter()
+            .flat_map(|p| [p[0], p[1], p[2], 1.0])
+            .collect();
+        curvex::shape_from_view(curvex::NurbsView {
+            order,
+            knots,
+            cvs: &cvs,
+            rational: false,
+        })
+        .expect("valid NURBS test shape")
+    }
+
+    fn arc_semicircle_shape() -> curvex::Shape {
+        // Semicircle from (0, 0, 0) through (1, 1, 0) to (2, 0, 0).
+        curvex::Shape::Arc(Box::new(crate::nearest_record::Arc {
+            origin: [1.0, 0.0, 0.0],
+            xaxis: [1.0, 0.0, 0.0],
+            yaxis: [0.0, 1.0, 0.0],
+            zaxis: [0.0, 0.0, 1.0],
+            equation: [0.0, 0.0, 1.0, 0.0],
+            radius: 1.0,
+            angle: (0.0, std::f64::consts::PI),
+            t: (0.0, std::f64::consts::PI),
+        }))
+    }
+
+    #[test]
+    fn issue_455_extend_cutting_lines_acceptance_and_types() {
+        let target = line_shape([-5.0, 5.0, 0.0], [5.0, 5.0, 0.0]);
+        let cutter_line = line_shape([0.0, -1.0, 0.0], [0.0, 1.0, 0.0]);
+        let cutter_nurbs_line = nurbs_shape(2, &[0.0, 1.0], &[[0.0, -1.0, 0.0], [0.0, 1.0, 0.0]]);
+        let cutter_poly2 = curvex::Shape::Polyline(curvex::Polyline {
+            points: vec![[0.0, -1.0, 0.0], [0.0, 1.0, 0.0]],
+            t: vec![0.0, 1.0],
+        });
+        let cutter_polycurve1 = curvex::Shape::Poly(curvex::Poly {
+            t: vec![0.0, 1.0],
+            segments: vec![cutter_line.clone()],
+        });
+
+        // ExtendCuttingLines=No: no intersection, unchanged.
+        let (hits_no, ext_no) =
+            extend_line_cutter_hits(&target, &cutter_line, false, 1e-6, 40).expect("valid");
+        assert!(hits_no.is_empty());
+        assert!(!ext_no);
+
+        // ExtendCuttingLines=Yes across LineCurve, degree-1 NURBS, 2-pt Polyline, 1-seg PolyCurve.
+        for (label, cutter_shape) in [
+            ("LineCurve", &cutter_line),
+            ("degree-1 NurbsCurve", &cutter_nurbs_line),
+            ("2-pt PolylineCurve", &cutter_poly2),
+            ("1-seg PolyCurve", &cutter_polycurve1),
+        ] {
+            let (hits, ext) =
+                extend_line_cutter_hits(&target, cutter_shape, true, 1e-6, 40).expect(label);
+            assert!(ext, "{label}");
+            assert_eq!(hits.len(), 1, "{label}");
+            assert!(
+                (hits[0].point[0] - 0.0).abs() <= 1e-12,
+                "{label}: {:?}",
+                hits[0]
+            );
+            assert!(
+                (hits[0].point[1] - 5.0).abs() <= 1e-12,
+                "{label}: {:?}",
+                hits[0]
+            );
+            assert!(
+                (hits[0].point[2] - 0.0).abs() <= 1e-12,
+                "{label}: {:?}",
+                hits[0]
+            );
+            assert!((hits[0].t_a - 0.5).abs() <= 1e-12, "{label}: {:?}", hits[0]);
+            // Verify Trim selection at pick (3, 5, 0) removes x > 0 and keeps (-5,5,0)->(0,5,0).
+            let plan = plan_splits(0.0, 1.0, false, true, &[hits[0].t_a]).expect("plan");
+            assert_eq!(plan.interior_cuts.len(), 1);
+            let cut_t = plan.interior_cuts[0];
+            // Distances from pick (3, 5, 0) to left piece [-5, 0] (dist 3.0) and right piece [0, 5] (dist 0.0).
+            let sel = trim_select(&[3.0, 0.0]).expect("trim_select");
+            assert_eq!(sel.drop_index, 1);
+            assert_eq!(sel.kept_indices, vec![0]);
+            let kept_end_x = -5.0 + cut_t * 10.0;
+            assert!((kept_end_x - 0.0).abs() <= 1e-12);
+        }
+    }
+
+    #[test]
+    fn issue_455_non_line_cutters_are_not_extended() {
+        let arc = arc_semicircle_shape();
+        // Target at y = -0.5: only a full circle (extending the upper arc) would cross y = -0.5.
+        let target_below = line_shape([-5.0, -0.5, 0.0], [5.0, -0.5, 0.0]);
+        let (hits_b, ext_b) =
+            extend_line_cutter_hits(&target_below, &arc, true, 1e-6, 40).expect("arc below");
+        assert!(hits_b.is_empty());
+        assert!(!ext_b);
+
+        // Target at y = 0.5 crosses the upper semicircle directly (unextended hits still work).
+        let target_cross = line_shape([-5.0, 0.5, 0.0], [5.0, 0.5, 0.0]);
+        let (hits_c, ext_c) =
+            extend_line_cutter_hits(&target_cross, &arc, true, 1e-6, 40).expect("arc cross");
+        assert_eq!(hits_c.len(), 2);
+        assert!(!ext_c);
+
+        // Curved cubic NURBS cutter is not extended.
+        let curved_nurbs = nurbs_shape(
+            4,
+            &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            &[
+                [0.0, -2.0, 0.0],
+                [0.5, -1.0, 0.0],
+                [-0.5, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+            ],
+        );
+        let target_top = line_shape([-5.0, 5.0, 0.0], [5.0, 5.0, 0.0]);
+        let (hits_n, ext_n) = extend_line_cutter_hits(&target_top, &curved_nurbs, true, 1e-6, 40)
+            .expect("curved nurbs");
+        assert!(hits_n.is_empty());
+        assert!(!ext_n);
+
+        // Multi-segment polyline cutter is not extended.
+        let multi_poly = curvex::Shape::Polyline(curvex::Polyline {
+            points: vec![[0.0, -2.0, 0.0], [0.0, 0.0, 0.0], [1.0, 1.0, 0.0]],
+            t: vec![0.0, 1.0, 2.0],
+        });
+        let (hits_p, ext_p) =
+            extend_line_cutter_hits(&target_top, &multi_poly, true, 1e-6, 40).expect("multi poly");
+        assert!(hits_p.is_empty());
+        assert!(!ext_p);
+
+        // Multi-segment PolyCurve cutter is not extended.
+        let seg1 = line_shape([0.0, -2.0, 0.0], [0.0, 0.0, 0.0]);
+        let seg2 = line_shape([0.0, 0.0, 0.0], [1.0, 1.0, 0.0]);
+        let multi_pc = curvex::Shape::Poly(curvex::Poly {
+            t: vec![0.0, 1.0, 2.0],
+            segments: vec![seg1, seg2],
+        });
+        let (hits_pc, ext_pc) = extend_line_cutter_hits(&target_top, &multi_pc, true, 1e-6, 40)
+            .expect("multi polycurve");
+        assert!(hits_pc.is_empty());
+        assert!(!ext_pc);
+    }
+
+    #[test]
+    fn issue_455_arc_nurbs_targets_parallel_skew_and_degenerate() {
+        // Line cutter extended against an ArcCurve target: hits apex (1, 1, 0).
+        let arc = arc_semicircle_shape();
+        let cutter = line_shape([1.0, -5.0, 0.0], [1.0, -2.0, 0.0]);
+        let (hits_a, ext_a) =
+            extend_line_cutter_hits(&arc, &cutter, true, 1e-6, 40).expect("arc target");
+        assert!(ext_a);
+        assert_eq!(hits_a.len(), 1);
+        assert!((hits_a[0].point[0] - 1.0).abs() <= 1e-12);
+        assert!((hits_a[0].point[1] - 1.0).abs() <= 1e-12);
+        assert!((hits_a[0].point[2] - 0.0).abs() <= 1e-12);
+
+        // Line cutter extended against a curved cubic NURBS target: crosses at x = 0, y = 4.75.
+        let cubic = nurbs_shape(
+            4,
+            &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            &[
+                [-4.0, 4.0, 0.0],
+                [-1.0, 5.0, 0.0],
+                [1.0, 5.0, 0.0],
+                [4.0, 4.0, 0.0],
+            ],
+        );
+        let vertical = line_shape([0.0, -2.0, 0.0], [0.0, 0.0, 0.0]);
+        let (hits_c, ext_c) =
+            extend_line_cutter_hits(&cubic, &vertical, true, 1e-6, 40).expect("cubic target");
+        assert!(ext_c);
+        assert_eq!(hits_c.len(), 1);
+        assert!((hits_c[0].point[0] - 0.0).abs() <= 1e-12);
+        assert!((hits_c[0].point[1] - 4.75).abs() <= 1e-12);
+
+        // Parallel non-intersecting lines -> 0 hits.
+        let target_h = line_shape([-5.0, 5.0, 0.0], [5.0, 5.0, 0.0]);
+        let parallel = line_shape([0.0, 0.0, 0.0], [5.0, 0.0, 0.0]);
+        let (hits_par, ext_par) =
+            extend_line_cutter_hits(&target_h, &parallel, true, 1e-6, 40).expect("parallel");
+        assert!(hits_par.is_empty());
+        assert!(ext_par);
+
+        // Skew 3D non-intersecting lines -> 0 hits.
+        let skew = line_shape([0.0, -1.0, 1.0], [0.0, 1.0, 1.0]);
+        let (hits_sk, ext_sk) =
+            extend_line_cutter_hits(&target_h, &skew, true, 1e-6, 40).expect("skew");
+        assert!(hits_sk.is_empty());
+        assert!(ext_sk);
+
+        // Degenerate zero-length cutters (LineCurve, 2-CV NURBS, and 2-pt Polyline) -> InvalidInput.
+        let degen_line = line_shape([0.0, 0.0, 0.0], [0.0, 0.0, 0.0]);
+        let degen_nurbs = nurbs_shape(2, &[0.0, 1.0], &[[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]);
+        let degen_poly = curvex::Shape::Polyline(curvex::Polyline {
+            points: vec![[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+            t: vec![0.0, 1.0],
+        });
+        for degen in [&degen_line, &degen_nurbs, &degen_poly] {
+            assert_eq!(
+                extend_line_cutter_hits(&target_h, degen, true, 1e-6, 40),
+                Err(CutPolicyError::InvalidInput)
+            );
+        }
+
+        // NaN tolerance and depth > MAX_DEPTH return InvalidInput.
+        let valid_cutter = line_shape([0.0, -1.0, 0.0], [0.0, 1.0, 0.0]);
+        assert_eq!(
+            extend_line_cutter_hits(&target_h, &valid_cutter, true, f64::NAN, 40),
+            Err(CutPolicyError::InvalidInput)
+        );
+        assert_eq!(
+            extend_line_cutter_hits(&target_h, &valid_cutter, true, 1e-6, curvex::MAX_DEPTH + 1),
+            Err(CutPolicyError::InvalidInput)
+        );
+    }
+
+    #[test]
+    fn issue_455_far_cutter_and_collinear_overlap_departure_filtering() {
+        // Large-coordinate cutter far from origin still intersects target at (0, 5, 0).
+        let target = line_shape([-5.0, 5.0, 0.0], [5.0, 5.0, 0.0]);
+        let far_cutter = line_shape([0.0, 1e18, 0.0], [0.0, 2e18, 0.0]);
+        let (hits, ext) =
+            extend_line_cutter_hits(&target, &far_cutter, true, 1e-6, 40).expect("far cutter");
+        assert!(ext);
+        assert_eq!(hits.len(), 1);
+        assert!((hits[0].point[0] - 0.0).abs() <= 1e-12);
+        assert!((hits[0].point[1] - 5.0).abs() <= 1e-12);
+
+        // Polyline with two collinear horizontal segments overlapping an extended cutter:
+        // only departure cuts at t = 1.0 and t = 3.0 are emitted, not interior break t = 2.0.
+        let u_shape = curvex::Shape::Polyline(curvex::Polyline {
+            points: vec![
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [2.0, 0.0, 0.0],
+                [2.0, 1.0, 0.0],
+            ],
+            t: vec![0.0, 1.0, 2.0, 3.0, 4.0],
+        });
+        let overlap_cutter = line_shape([-1.0, 0.0, 0.0], [3.0, 0.0, 0.0]);
+        let (hits_o, ext_o) =
+            extend_line_cutter_hits(&u_shape, &overlap_cutter, true, 1e-6, 40).expect("overlap");
+        assert!(ext_o);
+        assert_eq!(hits_o.len(), 2);
+        assert!((hits_o[0].t_a - 1.0).abs() <= 1e-12, "t0={}", hits_o[0].t_a);
+        assert!((hits_o[1].t_a - 3.0).abs() <= 1e-12, "t1={}", hits_o[1].t_a);
+    }
+
+    #[test]
+    fn issue_455_nurbs_view_extend() {
+        let target_cvs = [-5.0, 5.0, 0.0, 1.0, 5.0, 5.0, 0.0, 1.0];
+        let target_view = curvex::NurbsView {
+            order: 2,
+            knots: &[0.0, 10.0],
+            cvs: &target_cvs,
+            rational: false,
+        };
+        // Non-rational 2-CV line cutter extends to hit (0, 5, 0) at t_a = 5.0.
+        let cutter_cvs = [0.0, -1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0];
+        let cutter_view = curvex::NurbsView {
+            order: 2,
+            knots: &[0.0, 2.0],
+            cvs: &cutter_cvs,
+            rational: false,
+        };
+        let (hits_off, ext_off) =
+            extend_line_cutter_nurbs_hits(target_view, cutter_view, false, 1e-6, 40)
+                .expect("valid views");
+        assert!((hits_off.len(), ext_off) == (0, false));
+
+        let (hits_on, ext_on) =
+            extend_line_cutter_nurbs_hits(target_view, cutter_view, true, 1e-6, 40)
+                .expect("valid views");
+        assert!(ext_on);
+        assert_eq!(hits_on.len(), 1);
+        assert!((hits_on[0].point[0] - 0.0).abs() <= 1e-12);
+        assert!((hits_on[0].point[1] - 5.0).abs() <= 1e-12);
+        assert!((hits_on[0].t_a - 5.0).abs() <= 1e-12);
+
+        // Multi-segment polyline (order=2, 3 CVs) is non-line and not extended.
+        let poly_cvs = [0.0, -2.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0];
+        let poly_view = curvex::NurbsView {
+            order: 2,
+            knots: &[0.0, 2.0, 3.0],
+            cvs: &poly_cvs,
+            rational: false,
+        };
+        let (hits_poly, ext_poly) =
+            extend_line_cutter_nurbs_hits(target_view, poly_view, true, 1e-6, 40)
+                .expect("valid poly view");
+        assert!((hits_poly.len(), ext_poly) == (0, false));
+
+        // Degenerate zero-length line returns InvalidInput.
+        let degen_cvs = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+        let degen_view = curvex::NurbsView {
+            order: 2,
+            knots: &[0.0, 1.0],
+            cvs: &degen_cvs,
+            rational: false,
+        };
+        assert_eq!(
+            extend_line_cutter_nurbs_hits(target_view, degen_view, true, 1e-6, 40),
+            Err(CutPolicyError::InvalidInput)
+        );
     }
 }

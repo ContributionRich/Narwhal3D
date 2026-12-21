@@ -49,6 +49,7 @@ fn chrome_pixels() {
     let state = ChromeState {
         layers: vec![
             LayerRow {
+                depth: 0,
                 id: 1,
                 name: "Default".into(),
                 color: [0, 0, 0],
@@ -56,6 +57,7 @@ fn chrome_pixels() {
                 locked: false,
             },
             LayerRow {
+                depth: 0,
                 id: 2,
                 name: "Red".into(),
                 color: [220, 20, 20],

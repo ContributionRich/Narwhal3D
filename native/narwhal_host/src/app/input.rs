@@ -53,11 +53,29 @@ impl App {
     /// An application shortcut, or `None` when the key is not one (or is the command
     /// line's): the caller then routes it to [`App::key`].
     pub fn shortcut(&mut self, key: &str, mods: u32) -> Option<Changed> {
-        let command = shortcut_command(key, mods)?;
         // The focused widget first: while a text field edits, its keys are its own
-        // (Delete, Ctrl+C/V/X, Ctrl+S never reach the document behind it).
-        if self.text_field_focused() {
+        // (Delete, Ctrl+C/V/X, Ctrl+S, Ctrl+M never reach the document behind it), and
+        // while an input method composes, every key belongs to the composition.
+        if self.text_field_focused() || !self.hud.cmd.preedit().is_empty() || self.popup_open() {
             return None;
+        }
+        // Ctrl+M: maximize or restore the active viewport (a view change; it may run
+        // during a command).
+        if key == "M" && mods == narwhal_ui_core::keymap_policy::MOD_CTRL {
+            return Some(self.toggle_maximize());
+        }
+        let command = if key == "F9" && mods == 0 {
+            "Snap"
+        } else {
+            shortcut_command(key, mods)?
+        };
+        if matches!(
+            command,
+            "Ortho" | "Snap" | "Planar" | "Gumball" | "DisableOsnap"
+        ) {
+            let c = self.mode_command(command)?;
+            self.sync();
+            return Some(c);
         }
         let idle_line = self.hud.cmd.text().is_empty() && self.busy().is_none();
         if let Some(c) = self.clipboard_shortcut(command, idle_line) {
@@ -97,6 +115,23 @@ impl App {
             || (st.dock_tab == DockTab::BugReport && st.report.focused)
             || (st.dock_tab == DockTab::AiAssistant && st.ai.focus.is_some())
             || (st.dock_tab == DockTab::Library && st.library.search_focused)
+    }
+
+    /// A right or middle press. The chrome (menus, toolbars, the dock) takes it first;
+    /// otherwise the viewport under it becomes active (navigating a viewport activates
+    /// it) and the caller starts its drag-or-click tracking. `Some`: the chrome took it.
+    pub fn nav_press(
+        &mut self,
+        x: f64,
+        y: f64,
+        button: narwhal_host_chrome::PointerButton,
+    ) -> Option<Changed> {
+        let input = narwhal_host_chrome::Input::PointerDown { x, y, button };
+        if let Some(c) = self.chrome_input(input) {
+            return Some(c);
+        }
+        self.activate_at(x, y);
+        None
     }
 
     /// A stationary right click in a viewport: Enter -- accepts the running command's
@@ -164,6 +199,7 @@ impl App {
         self.hud.sel_rect = None;
         self.gum = None;
         self.gum_alt = None;
+        self.close_popups();
         self.scene.set_preview(Default::default());
         self.alt = false;
         self.shift = false;
@@ -178,7 +214,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{app, last, typed};
+    use super::super::tests::{app, four_views, last, typed};
     use super::*;
     use narwhal_ui_core::keymap_policy::{MOD_ALT, MOD_CTRL};
 
@@ -279,6 +315,191 @@ mod tests {
         assert!(a.scene.doc.objects.is_empty());
     }
 
+    /// A chrome app and the window point at the middle of `t`'s box.
+    fn chrome_app() -> (
+        App,
+        impl Fn(&mut App, narwhal_host_chrome::Target) -> (f64, f64),
+    ) {
+        use crate::document::Document;
+        use crate::render::Mode;
+        use crate::Scene;
+        let (w, h) = (1280u32, 800u32);
+        let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        a.width = w;
+        a.enable_chrome().unwrap();
+        a.resize(w, h);
+        let at = move |a: &mut App, t: narwhal_host_chrome::Target| {
+            a.hud
+                .encode(w, h, &mut |s: &str, px: f64| s.len() as f64 * px * 0.5)
+                .unwrap();
+            let q = a.hud.chrome.as_ref().unwrap().frame().rect_of(&t);
+            let q = q.unwrap_or_else(|| panic!("{t:?} drawn"));
+            ((q[0] + q[2]) / 2.0, h as f64 - (q[1] + q[3]) / 2.0)
+        };
+        (a, at)
+    }
+
+    /// #1135: a middle (or right) press over the dock goes to the chrome, never to the
+    /// viewport's navigation or the middle-button popup.
+    #[test]
+    fn middle_and_right_presses_over_the_dock_go_to_the_chrome() {
+        use narwhal_host_chrome::{DockTab, PointerButton, Target};
+        let (mut a, at) = chrome_app();
+        let (x, y) = at(&mut a, Target::DockTab(DockTab::Display));
+        for b in [PointerButton::Middle, PointerButton::Right] {
+            assert!(a.nav_press(x, y, b).is_some(), "{b:?} over the dock");
+            assert_eq!(
+                a.hud.chrome_state.dock_tab,
+                DockTab::Layers,
+                "not a left click"
+            );
+        }
+        // Over a viewport the press is the viewport's.
+        let v = a.scene.area;
+        let (cx, cy) = (v[0] + v[2] / 2.0, v[1] + v[3] / 2.0);
+        assert!(a.nav_press(cx, cy, PointerButton::Middle).is_none());
+    }
+
+    /// #1134: the dock closes to its tab rail (the viewports take the panel's width)
+    /// and a tab reopens it on that panel.
+    #[test]
+    fn the_dock_closes_and_a_tab_reopens_it() {
+        use narwhal_host_chrome::{DockTab, Target};
+        let (mut a, at) = chrome_app();
+        let open_w = a.scene.area[2];
+        let (x, y) = at(&mut a, Target::DockClose);
+        a.click(x, y);
+        assert!(!a.hud.chrome_state.dock_open);
+        assert_eq!(
+            a.scene.area[2],
+            open_w + 208.0,
+            "viewports take the panel width"
+        );
+        let (x, y) = at(&mut a, Target::DockTab(DockTab::Display));
+        a.click(x, y);
+        assert!(a.hud.chrome_state.dock_open);
+        assert_eq!(a.hud.chrome_state.dock_tab, DockTab::Display);
+        assert_eq!(a.scene.area[2], open_w);
+    }
+
+    /// #1134: the floating panel resizes by its bottom-right grip (never below its
+    /// smallest size), and the new size is written to the preferences file on release
+    /// and restored on the next session.
+    #[test]
+    fn the_floating_panel_resizes_and_its_size_is_restored() {
+        use narwhal_host_chrome::Target;
+        let (mut a, at) = chrome_app();
+        let dir = std::env::temp_dir().join(format!("nh-float-size-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("preferences.json");
+        a.load_prefs(file.clone());
+        let (x, y) = at(&mut a, Target::DockUndock);
+        a.click(x, y);
+        let f = a.hud.chrome_state.dock_float.expect("floating");
+        let (x, y) = at(&mut a, Target::FloatResize);
+        a.press_with(x, y, false, false);
+        a.cursor(x + 60.0, y + 40.0);
+        a.release(x + 60.0, y + 40.0);
+        let g = a.hud.chrome_state.dock_float.unwrap();
+        assert_eq!(
+            (g[0], g[1]),
+            (f[0], f[1]),
+            "the corner moves, not the panel"
+        );
+        assert_eq!((g[2], g[3]), (f[2] + 60.0, f[3] + 40.0), "resized");
+        // Written on release, without another change.
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(saved["right_dock_float"][2], g[2], "{saved}");
+        assert_eq!(saved["right_dock_float"][3], g[3], "{saved}");
+        // Never smaller than its smallest size.
+        let (x, y) = at(&mut a, Target::FloatResize);
+        a.press_with(x, y, false, false);
+        a.cursor(x - 2000.0, y - 2000.0);
+        a.release(x - 2000.0, y - 2000.0);
+        let m = a.hud.chrome_state.dock_float.unwrap();
+        assert_eq!([m[2], m[3]], narwhal_host_chrome::Chrome::FLOAT_MIN);
+        // The next session restores the size.
+        let (mut b, _) = chrome_app();
+        b.load_prefs(file);
+        assert_eq!(b.hud.chrome_state.dock_float, Some(m), "restored");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #1134: the panel undocks into a floating panel over the viewports (they take
+    /// the docked width), works there, moves by its title bar, docks back, and its
+    /// floating place is restored on restart.
+    #[test]
+    fn the_panel_undocks_floats_moves_redocks_and_is_restored() {
+        use narwhal_host_chrome::{DockTab, Target};
+        let (mut a, at) = chrome_app();
+        let open_w = a.scene.area[2];
+        let (x, y) = at(&mut a, Target::DockUndock);
+        a.click(x, y);
+        let f = a.hud.chrome_state.dock_float.expect("floating");
+        assert!(a.hud.chrome_state.dock_open);
+        assert_eq!(a.scene.area[2], open_w + 208.0, "viewports take the width");
+        // The panel works while floating: a tab shows it there, its controls answer.
+        let (x, y) = at(&mut a, Target::DockTab(DockTab::Display));
+        a.click(x, y);
+        assert_eq!(a.hud.chrome_state.dock_tab, DockTab::Display);
+        assert!(a.hud.chrome_state.dock_float.is_some(), "still floating");
+        let (x, y) = at(&mut a, Target::DisplayScope(true));
+        assert!(x < a.scene.area[0] + a.scene.area[2], "over the viewports");
+        a.click(x, y);
+        assert!(a.hud.chrome_state.display.all, "the floating panel's click");
+        // Drag by the title bar.
+        let (x, y) = at(&mut a, Target::FloatTitle);
+        a.press_with(x, y, false, false);
+        a.cursor(x - 100.0, y + 50.0);
+        a.release(x - 100.0, y + 50.0);
+        let g = a.hud.chrome_state.dock_float.unwrap();
+        assert_eq!((g[0], g[1]), (f[0] - 100.0, f[1] + 50.0), "moved");
+        // Restart: floating, at the moved place.
+        let dir = std::env::temp_dir().join(format!("nh-float-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("preferences.json");
+        a.prefs_path = Some(file.clone());
+        a.save_prefs().unwrap();
+        let (mut b, at_b) = chrome_app();
+        b.load_prefs(file.clone());
+        assert_eq!(b.hud.chrome_state.dock_float, Some(g), "restored");
+        assert_eq!(b.hud.chrome_state.dock_tab, DockTab::Display);
+        assert_eq!(b.scene.area[2], open_w + 208.0, "restored floating");
+        // Dock back: the viewports give the width back, and that is restored too.
+        let (x, y) = at_b(&mut b, Target::FloatRedock);
+        b.click(x, y);
+        assert!(b.hud.chrome_state.dock_float.is_none());
+        assert_eq!(b.scene.area[2], open_w);
+        b.save_prefs().unwrap();
+        let (mut c, _) = chrome_app();
+        c.load_prefs(file);
+        assert!(c.hud.chrome_state.dock_float.is_none(), "docked restored");
+        let _ = std::fs::remove_dir_all(&dir);
+        // Floating over a viewport divider, a press on the panel is the panel's: it
+        // never starts a divider drag.
+        assert!(!c.scene.maximized);
+        let (x, y) = at(&mut c, Target::DockUndock);
+        c.click(x, y);
+        let (x0, y0, w, h) = (
+            c.scene.area[0],
+            c.scene.area[1],
+            c.scene.area[2],
+            c.scene.area[3],
+        );
+        let mid = (x0 + w / 2.0, y0 + h / 2.0);
+        assert!(
+            c.divider_at(mid.0, mid.1).is_some(),
+            "the dividers cross here"
+        );
+        c.hud.chrome_state.dock_float = Some([mid.0 - 100.0, mid.1 - 200.0, 200.0, 300.0]);
+        c.press_with(mid.0, mid.1, false, false);
+        assert!(c.divider.is_none(), "the panel takes the press");
+        c.release(mid.0, mid.1);
+    }
+
     #[test]
     fn ime_text_and_focus_loss() {
         let mut a = app();
@@ -292,25 +513,159 @@ mod tests {
         assert!(a.press.is_none() && !a.alt && !a.shift);
         assert!(!a.release(1.0, 1.0).redraw);
     }
+
+    /// #1135: no shortcut fires while a text field edits or an IME composes -- Ctrl+M
+    /// included -- and Delete never removes the selection mid-composition.
+    #[test]
+    fn shortcuts_never_fire_while_text_is_being_edited_or_composed() {
+        use narwhal_host_chrome::DockTab;
+        let mut a = four_views();
+        assert!(!a.scene.maximized);
+        a.hud.chrome_state.dock_tab = DockTab::Library;
+        a.hud.chrome_state.library.search_focused = true;
+        assert!(a.shortcut("M", MOD_CTRL).is_none());
+        assert!(
+            !a.scene.maximized,
+            "Ctrl+M maximized behind a focused search field"
+        );
+        a.hud.chrome_state.library.search_focused = false;
+        assert!(a.shortcut("M", MOD_CTRL).is_some());
+        assert!(a.scene.maximized);
+        typed(&mut a, "Line\n0,0,0\n1,0,0\n");
+        a.scene.selected = vec![0];
+        a.preedit("\u{3042}");
+        assert!(
+            a.shortcut("DEL", 0).is_none(),
+            "Delete during IME composition"
+        );
+        assert!(a.shortcut("M", MOD_CTRL).is_none());
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        a.commit_text("\u{3042}");
+        assert_eq!(a.hud.cmd.text(), "\u{3042}");
+    }
 }
 
-/// OURS: how near (pixels) a press must be to a viewport divider to drag it.
+/// OURS: how near (logical pixels, either side of a divider's centre line) a press
+/// must be to drag it. The 2 px gap plus 3 px of each neighbouring pane's margin:
+/// acquired before the pane gets the press (RT-04: it used to be the gap alone).
 pub const DIVIDER_GRAB_PX: f64 = 4.0;
+/// OURS: no pane is dragged narrower or shorter than this (logical pixels).
+pub const MIN_VIEW_PX: f64 = 48.0;
+
+/// A viewport divider drag: the vertical and/or horizontal line (fractions) it holds
+/// -- both at a junction -- and where in the line the press was (pixels), so the line
+/// follows the pointer without jumping to it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DividerDrag {
+    pub lines: [Option<f64>; 2],
+    pub grab: [f64; 2],
+}
+
+/// The pointer shape the window shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PointerShape {
+    Default,
+    Crosshair,
+    /// Over (or dragging) a vertical divider: left-right.
+    ResizeColumns,
+    /// A horizontal divider: up-down.
+    ResizeRows,
+    /// A junction: both.
+    ResizeAll,
+}
 
 impl App {
-    /// The viewport divider under window pixel `(x, y)` (not inside any view, not
-    /// maximized): `(vertical line?, its fraction)`.
-    pub(super) fn divider_at(&self, x: f64, y: f64) -> Option<(bool, f64)> {
+    fn logical_scale(&self) -> f64 {
+        let s = self.hud.chrome_state.scale;
+        if s.is_finite() && s > 0.0 {
+            s
+        } else {
+            1.0
+        }
+    }
+
+    /// The viewport divider(s) under window pixel `(x, y)` (inside the viewport area,
+    /// not maximized), within [`DIVIDER_GRAB_PX`] logical pixels of the line.
+    pub(super) fn divider_at(&self, x: f64, y: f64) -> Option<DividerDrag> {
         let s = &self.scene;
-        if s.maximized || s.view_at(x, y).is_some() {
+        if s.maximized {
             return None;
         }
         let [x0, y0, w, h] = s.area;
         if x < x0 || y < y0 || x > x0 + w || y > y0 + h {
             return None;
         }
-        let tol = [DIVIDER_GRAB_PX / w, DIVIDER_GRAB_PX / h];
-        crate::layout::divider_at(&s.rects, (x - x0) / w, (y - y0) / h, tol)
+        let px = DIVIDER_GRAB_PX * self.logical_scale();
+        // Never more than half the smallest pane (tiny windows keep their panes).
+        let half = crate::layout::MIN_FRACTION / 2.0;
+        let tol = [(px / w).min(half), (px / h).min(half)];
+        let lines = crate::layout::dividers_near(&s.rects, (x - x0) / w, (y - y0) / h, tol);
+        if lines == [None, None] {
+            return None;
+        }
+        let grab = [
+            lines[0].map_or(0.0, |c| x - (x0 + c * w)),
+            lines[1].map_or(0.0, |c| y - (y0 + c * h)),
+        ];
+        Some(DividerDrag { lines, grab })
+    }
+
+    /// Moves the held divider(s) to follow the pointer at `(x, y)`.
+    pub(super) fn drag_divider(&mut self, d: DividerDrag, x: f64, y: f64) -> DividerDrag {
+        let [x0, y0, w, h] = self.scene.area;
+        let min_px = MIN_VIEW_PX * self.logical_scale();
+        let mut out = d;
+        if let Some(at) = d.lines[0] {
+            let to = (x - d.grab[0] - x0) / w;
+            out.lines[0] = Some(crate::layout::move_divider_min(
+                &mut self.scene.rects,
+                true,
+                at,
+                to,
+                min_px / w,
+            ));
+        }
+        if let Some(at) = d.lines[1] {
+            let to = (y - d.grab[1] - y0) / h;
+            out.lines[1] = Some(crate::layout::move_divider_min(
+                &mut self.scene.rects,
+                false,
+                at,
+                to,
+                min_px / h,
+            ));
+        }
+        out
+    }
+
+    /// The pointer shape at `(x, y)`: a resize shape over (or while dragging) a
+    /// divider, the pick crosshair while a point is wanted, else the arrow.
+    pub fn pointer_shape(&self, x: f64, y: f64) -> PointerShape {
+        let lines = match self.divider {
+            Some(d) => Some(d.lines),
+            None if self.hud.dialog.is_none()
+                && self.hud.choose_popup.is_none()
+                && !self.over_float_panel(x, y) =>
+            {
+                self.divider_at(x, y).map(|d| d.lines)
+            }
+            None => None,
+        };
+        match lines {
+            Some([Some(_), Some(_)]) => PointerShape::ResizeAll,
+            Some([Some(_), None]) => PointerShape::ResizeColumns,
+            Some([None, Some(_)]) => PointerShape::ResizeRows,
+            _ if self.pick_cursor(x, y) => PointerShape::Crosshair,
+            _ => PointerShape::Default,
+        }
+    }
+
+    pub(super) fn over_float_panel(&self, x: f64, y: f64) -> bool {
+        narwhal_host_chrome::Chrome::float_rect(self.width, self.height, &self.hud.chrome_state)
+            .is_some_and(|r| {
+                let ly = self.height as f64 - y;
+                r[0] <= x && x < r[2] && r[1] <= ly && ly < r[3]
+            })
     }
 }
 
@@ -370,5 +725,172 @@ mod viewports {
         typed(&mut a, "CloseViewport\n");
         assert!(super::super::tests::last(&a).contains("last viewport"));
         std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+/// RT-04: real press / move / release sequences through the App event entry points, at
+/// many offsets across the divider zone, fractional and HiDPI scale included.
+#[cfg(test)]
+mod divider_events {
+    use super::super::tests::four_views;
+    use super::{PointerShape, DIVIDER_GRAB_PX, MIN_VIEW_PX};
+    use crate::app::App;
+
+    /// Every pane's camera without its pixel rectangle.
+    fn cameras(a: &App) -> Vec<crate::camera::Camera> {
+        a.scene
+            .views
+            .iter()
+            .map(|v| {
+                let mut c = v.camera;
+                (c.x0, c.y0, c.width, c.height) = (0.0, 0.0, 0.0, 0.0);
+                c
+            })
+            .collect()
+    }
+
+    fn seam(a: &App) -> (f64, f64) {
+        let [x0, y0, w, h] = a.scene.area;
+        (x0 + a.scene.rects[0][2] * w, y0 + a.scene.rects[0][3] * h)
+    }
+
+    /// Press at `(x, y)`, drag by `(dx, dy)` in three moves, release. Returns how far
+    /// the vertical and horizontal seams moved.
+    fn drag(a: &mut App, x: f64, y: f64, dx: f64, dy: f64) -> (f64, f64) {
+        let before = seam(a);
+        a.press_with(x, y, false, false);
+        for k in 1..=3 {
+            let t = k as f64 / 3.0;
+            a.cursor(x + dx * t, y + dy * t);
+        }
+        a.release(x + dx, y + dy);
+        let after = seam(a);
+        (after.0 - before.0, after.1 - before.1)
+    }
+
+    #[test]
+    fn whole_zone_acquires_on_both_seams_at_every_scale() {
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let mut a = four_views();
+            a.hud.chrome_state.scale = scale;
+            let zone = DIVIDER_GRAB_PX * scale;
+            let (sx, sy) = seam(&a);
+            let [x0, y0, w, h] = a.scene.area;
+            let (along_x, along_y) = (x0 + w * 0.25, y0 + h * 0.25);
+            let cams = cameras(&a);
+            // Offsets across the zone, fractional ones included, both sides.
+            let mut offsets = vec![
+                -zone,
+                -zone + 0.25,
+                -2.5,
+                -1.5,
+                -0.5,
+                0.0,
+                0.5,
+                1.5,
+                2.5,
+                zone,
+            ];
+            offsets.retain(|o: &f64| o.abs() <= zone);
+            for &o in &offsets {
+                // Vertical seam, away from the junction: drag 30 px right and back.
+                let (mx, my) = drag(&mut a, sx + o, along_y, 30.0, 0.0);
+                assert!(
+                    (mx - 30.0).abs() < 1e-6 && my == 0.0,
+                    "scale {scale} offset {o}: {mx},{my}"
+                );
+                drag(&mut a, sx + o + 30.0, along_y, -30.0, 0.0);
+                // Horizontal seam.
+                let (mx, my) = drag(&mut a, along_x, sy + o, 0.0, -25.0);
+                assert!(
+                    (my + 25.0).abs() < 1e-6 && mx == 0.0,
+                    "scale {scale} offset {o}: {mx},{my}"
+                );
+                drag(&mut a, along_x, sy + o - 25.0, 0.0, 25.0);
+            }
+            // Just outside the zone the pane gets the press: nothing moves.
+            for o in [-(zone + 1.0), zone + 1.0] {
+                assert_eq!(
+                    drag(&mut a, sx + o, along_y, 30.0, 0.0),
+                    (0.0, 0.0),
+                    "scale {scale} {o}"
+                );
+                assert_eq!(
+                    drag(&mut a, along_x, sy + o, 0.0, 30.0),
+                    (0.0, 0.0),
+                    "scale {scale} {o}"
+                );
+            }
+            assert_eq!(
+                cameras(&a),
+                cams,
+                "pane cameras are unchanged by divider drags"
+            );
+        }
+    }
+
+    #[test]
+    fn junction_drags_both_and_shapes_follow_orientation() {
+        let mut a = four_views();
+        let (sx, sy) = seam(&a);
+        let [x0, y0, w, h] = a.scene.area;
+        assert_eq!(a.pointer_shape(sx + 1.0, sy - 2.0), PointerShape::ResizeAll);
+        assert_eq!(
+            a.pointer_shape(sx + 1.0, y0 + h * 0.25),
+            PointerShape::ResizeColumns
+        );
+        assert_eq!(
+            a.pointer_shape(x0 + w * 0.25, sy - 3.0),
+            PointerShape::ResizeRows
+        );
+        assert_eq!(
+            a.pointer_shape(x0 + w * 0.25, y0 + h * 0.25),
+            PointerShape::Default
+        );
+        // A junction press moves both lines, and the shape stays while dragging.
+        a.press_with(sx + 1.0, sy - 2.0, false, false);
+        a.cursor(sx + 20.0, sy + 10.0);
+        assert_eq!(
+            a.pointer_shape(sx + 300.0, sy + 300.0),
+            PointerShape::ResizeAll
+        );
+        a.release(sx + 41.0, sy + 18.0);
+        let (nx, ny) = seam(&a);
+        assert!(
+            (nx - sx - 40.0).abs() < 1e-6 && (ny - sy - 20.0).abs() < 1e-6,
+            "{nx},{ny}"
+        );
+        // A grab off-centre does not jump the line to the pointer.
+        let before = seam(&a);
+        a.press_with(before.0 + 3.0, y0 + h * 0.25, false, false);
+        a.cursor(before.0 + 3.0, y0 + h * 0.25);
+        a.release(before.0 + 3.0, y0 + h * 0.25);
+        assert_eq!(seam(&a), before);
+        // Maximized: no dividers at all.
+        a.scene.maximized = true;
+        assert_eq!(
+            a.pointer_shape(before.0, y0 + h * 0.25),
+            PointerShape::Default
+        );
+    }
+
+    #[test]
+    fn minimum_pane_size_holds_in_pixels() {
+        for scale in [1.0, 2.0] {
+            let mut a = four_views();
+            a.hud.chrome_state.scale = scale;
+            let (sx, _) = seam(&a);
+            let [x0, y0, w, h] = a.scene.area;
+            drag(&mut a, sx, y0 + h * 0.25, -10_000.0, 0.0);
+            let left = seam(&a).0 - x0;
+            let min = (MIN_VIEW_PX * scale).max(crate::layout::MIN_FRACTION * w);
+            assert!((left - min).abs() < 1e-6, "scale {scale}: {left} vs {min}");
+            let s0 = seam(&a).0;
+            drag(&mut a, s0, y0 + h * 0.25, 10_000.0, 0.0);
+            assert!((x0 + w - seam(&a).0 - min).abs() < 1e-6);
+            for v in &a.scene.views {
+                assert!(v.camera.width + crate::VIEW_GAP >= min - 1e-6);
+            }
+        }
     }
 }
