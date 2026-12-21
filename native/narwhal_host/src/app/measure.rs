@@ -1420,9 +1420,99 @@ impl App {
                 if p.tool != Tool::RemoveFromGroup {
                     p.objects = ids;
                 }
+                if p.tool == Tool::Rebuild && self.hud.chrome.is_some() {
+                    return self.rebuild_dialog(p);
+                }
                 self.tool_enter_group(p)
             }
         }
+    }
+
+    /// Python `_queue_rebuild_window`: with the application window, the chosen curves
+    /// (or untrimmed surfaces) open the Rebuild dialog; its OK rebuilds with the
+    /// dialog's settings, its Cancel ends the command with the document unchanged.
+    /// Anything the dialog cannot take goes the typed route, which names it.
+    fn rebuild_dialog(&mut self, p: Pending) -> Changed {
+        use narwhal_ui_core::rebuild_popup::{Draft, SurfaceDraft};
+        let (mut curves, mut surfaces) = (Vec::new(), 0usize);
+        for id in &p.objects {
+            match self.geometry_of(*id) {
+                Some(Geometry::Curve(c)) => {
+                    let (n, d) = own_counts(&c);
+                    curves.push((n as i64, d as i64));
+                }
+                Some(Geometry::Brep { faces, edges })
+                    if crate::authority::surface_object(&faces, &edges) =>
+                {
+                    surfaces += 1;
+                }
+                _ => return self.tool_enter_group(p),
+            }
+        }
+        if !curves.is_empty() && surfaces > 0 {
+            // MEASURED (Python ui._queue_rebuild_window).
+            self.hud.cmd.message(
+                "Rebuild: select either curves or surfaces for the dialog, not both".to_string(),
+            );
+            self.sync();
+            return quiet();
+        }
+        let o = &p.rebuild;
+        let draft = Draft {
+            surface: (surfaces > 0).then(|| SurfaceDraft {
+                u: (o.point_count[1].unwrap_or(10), o.degree[1].unwrap_or(3)),
+                v: (o.point_count[2].unwrap_or(10), o.degree[2].unwrap_or(3)),
+            }),
+            point_count: o.point_count[0].unwrap_or(10),
+            degree: o.degree[0].unwrap_or(3),
+            delete_input: o.delete_input,
+            current_layer: o.current_layer,
+            preserve_tangents: o.preserve_tangents,
+            last_report: String::new(),
+        };
+        self.tooling = Some(p);
+        self.open_dialog(
+            narwhal_host_chrome::Dialog::Rebuild(Box::new(
+                narwhal_host_chrome::panels::rebuild_dialog::Rebuild::new(draft, curves),
+            )),
+            super::dialogs::Purpose::Rebuild,
+        );
+        self.sync();
+        Changed {
+            redraw: true,
+            ..Default::default()
+        }
+    }
+
+    /// The Rebuild dialog's answer: OK's settings (None: Cancel).
+    pub(super) fn rebuild_answer(
+        &mut self,
+        draft: Option<narwhal_ui_core::rebuild_popup::Draft>,
+    ) -> Changed {
+        let Some(mut p) = self.tooling.take() else {
+            return quiet();
+        };
+        if p.tool != Tool::Rebuild {
+            self.tooling = Some(p);
+            return quiet();
+        }
+        let Some(d) = draft else {
+            return self.tool_cancel();
+        };
+        let o = &mut p.rebuild;
+        if let Some(sd) = &d.surface {
+            o.point_count[1] = Some(sd.u.0);
+            o.degree[1] = Some(sd.u.1);
+            o.point_count[2] = Some(sd.v.0);
+            o.degree[2] = Some(sd.v.1);
+        } else {
+            o.point_count[0] = Some(d.point_count);
+            o.degree[0] = Some(d.degree);
+            o.preserve_tangents = d.preserve_tangents;
+        }
+        o.delete_input = d.delete_input;
+        o.current_layer = d.current_layer;
+        self.rebuild(&p)
     }
 
     pub(super) fn tool_cancel(&mut self) -> Changed {

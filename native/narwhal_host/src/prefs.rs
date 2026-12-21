@@ -26,6 +26,14 @@ pub struct Prefs {
     /// The right dock's open panel, by its tab name (`right_dock_tab`; OURS: the
     /// Blender host always opens on Layers). None or an unknown name: Layers.
     pub dock_tab: Option<String>,
+    /// The dock panel is open (`right_dock_open`; OURS). Default open.
+    pub dock_open: bool,
+    /// The panel is undocked, floating at `[x, y_top, width, height]` in window
+    /// pixels (`right_dock_float`; OURS). None or invalid: docked.
+    pub dock_float: Option<[f64; 4]>,
+    /// The Print dialog's remembered settings (`print_settings`, the shared key the
+    /// Python dialog writes; `PrintSettings::to_saved`). None: never printed.
+    pub print_settings: Option<Map<String, Value>>,
 }
 
 impl Default for Prefs {
@@ -40,6 +48,9 @@ impl Default for Prefs {
             osnap_disabled: false,
             osnap_project: false,
             dock_tab: None,
+            dock_open: true,
+            dock_float: None,
+            print_settings: None,
         }
     }
 }
@@ -71,6 +82,19 @@ impl Prefs {
                 .get("right_dock_tab")
                 .and_then(Value::as_str)
                 .map(str::to_string),
+            dock_open: flag("right_dock_open", d.dock_open),
+            dock_float: data
+                .get("right_dock_float")
+                .and_then(Value::as_array)
+                .and_then(|a| {
+                    let v: Vec<f64> = a.iter().filter_map(Value::as_f64).collect();
+                    let r: [f64; 4] = v.try_into().ok()?;
+                    (r.iter().all(|c| c.is_finite()) && r[2] > 0.0 && r[3] > 0.0).then_some(r)
+                }),
+            print_settings: data
+                .get("print_settings")
+                .and_then(Value::as_object)
+                .cloned(),
         }
     }
 
@@ -86,6 +110,15 @@ impl Prefs {
         data.insert("osnap_project".into(), self.osnap_project.into());
         if let Some(t) = &self.dock_tab {
             data.insert("right_dock_tab".into(), t.as_str().into());
+        }
+        data.insert("right_dock_open".into(), self.dock_open.into());
+        let float = match self.dock_float {
+            Some(r) => Value::Array(r.iter().map(|&c| c.into()).collect()),
+            None => Value::Null,
+        };
+        data.insert("right_dock_float".into(), float);
+        if let Some(p) = &self.print_settings {
+            data.insert("print_settings".into(), Value::Object(p.clone()));
         }
     }
 }

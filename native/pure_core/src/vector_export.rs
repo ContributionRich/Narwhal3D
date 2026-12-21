@@ -1793,6 +1793,99 @@ pub unsafe extern "C" fn narwhal_pure_core_vector_encode_v1(
     0
 }
 
+/// One stroked path of a page, for [`encode_page`] (`vector_export.Stroke`): cubic
+/// Beziers in page millimetres (origin bottom-left, y up), stroke colour 0..1, width.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PageStroke {
+    pub beziers: Vec<[[f64; 2]; 4]>,
+    pub closed: bool,
+    pub rgb: [f64; 3],
+    pub width_mm: f64,
+    pub layer: String,
+}
+
+/// The Rust caller's form of `vector_export.write_pdf` / `write_svg`: the complete,
+/// validated document. `svg_unit` None writes PDF (also the .ai file); Some((suffix,
+/// mm per unit, digits)) writes SVG in that unit. PDF text is Latin-1, as the Python
+/// writer encodes it: a title or layer name outside it is refused (`ERR_INPUT`).
+pub fn encode_page(
+    strokes: &[PageStroke],
+    page_w_mm: f64,
+    page_h_mm: f64,
+    title: &str,
+    svg_unit: Option<(&str, f64, i32)>,
+) -> Result<Vec<u8>, i32> {
+    let pdf = svg_unit.is_none();
+    let latin1 = |t: &str| -> Result<Vec<u8>, i32> {
+        t.chars()
+            .map(|c| u8::try_from(u32::from(c)).map_err(|_| ERR_INPUT))
+            .collect()
+    };
+    let mut bz = Vec::new();
+    let (mut counts, mut flags, mut rgb, mut widths) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut layers, mut lens) = (Vec::new(), Vec::new());
+    for s in strokes {
+        counts.push(s.beziers.len() as i64);
+        bz.extend(s.beziers.iter().flatten().flatten().copied());
+        rgb.extend(s.rgb);
+        widths.push(s.width_mm);
+        flags.push(i32::from(s.closed));
+        let name = if pdf {
+            latin1(&s.layer)?
+        } else {
+            s.layer.as_bytes().to_vec()
+        };
+        lens.push(name.len() as i64);
+        layers.extend(name);
+    }
+    let title = if pdf { latin1(title)? } else { Vec::new() };
+    let (suffix, unit_mm, digits) = svg_unit.unwrap_or(("", 1.0, 4));
+    let d = |v: &[f64]| VectorDoublesV1 {
+        data: v.as_ptr(),
+        len: v.len(),
+    };
+    let b = |v: &[u8]| VectorBytesV1 {
+        data: v.as_ptr(),
+        len: v.len(),
+    };
+    let i = |v: &[i64]| VectorIntsV1 {
+        data: v.as_ptr(),
+        len: v.len(),
+    };
+    let request = VectorRequestV1 {
+        size: std::mem::size_of::<VectorRequestV1>(),
+        format: u32::from(!pdf),
+        digits,
+        page_w_mm,
+        page_h_mm,
+        unit_mm,
+        segments: bz.len() / 8,
+        beziers: d(&bz),
+        counts: i(&counts),
+        closed: VectorFlagsV1 {
+            data: flags.as_ptr(),
+            len: flags.len(),
+        },
+        rgb: d(&rgb),
+        widths: d(&widths),
+        layers: b(&layers),
+        layer_lengths: i(&lens),
+        title: b(&title),
+        unit: b(suffix.as_bytes()),
+        title_parts: i(&[]),
+    };
+    let mut out: *mut VectorEncodedV1 = std::ptr::null_mut();
+    // SAFETY: every span borrows a live local Vec/slice for this call; `out` is a
+    // separate local slot.
+    let code = unsafe { narwhal_pure_core_vector_encode_v1(&request, &mut out) };
+    if code != 0 || out.is_null() {
+        return Err(if code != 0 { code } else { ERR_INPUT });
+    }
+    // SAFETY: a non-null handle was boxed by vector_encode_v1 and is owned here.
+    Ok(unsafe { Box::from_raw(out) }.bytes)
+}
+
 /// # Safety
 /// Handle is live and was returned by vector_encode_v1; null has length zero.
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -1944,5 +2037,41 @@ pub unsafe extern "C" fn narwhal_pure_core_vector_validate_v1(
         0
     } else {
         -6
+    }
+}
+
+#[cfg(test)]
+mod encode_page_tests {
+    use super::*;
+
+    /// The Rust caller's encoder writes the same documents the C ABI does: a PDF with
+    /// its stroke and title, an SVG in the asked unit; non-Latin-1 PDF text is refused.
+    #[test]
+    fn encode_page_writes_pdf_and_svg() {
+        let s = PageStroke {
+            beziers: vec![[[0.0, 0.0], [10.0, 0.0], [20.0, 0.0], [30.0, 0.0]]],
+            closed: false,
+            rgb: [1.0, 0.0, 0.0],
+            width_mm: 0.35,
+            layer: "Default".into(),
+        };
+        let pdf = encode_page(std::slice::from_ref(&s), 297.0, 210.0, "Plan", None).unwrap();
+        assert!(pdf.starts_with(b"%PDF-1.4"));
+        assert!(pdf.windows(4).any(|w| w == b"Plan"));
+        let svg = encode_page(
+            std::slice::from_ref(&s),
+            297.0,
+            210.0,
+            "",
+            Some(("mm", 1.0, 4)),
+        )
+        .unwrap();
+        let text = String::from_utf8(svg).unwrap();
+        assert!(text.contains("width=\"297.0000mm\""), "{text}");
+        assert!(text.contains("<path"), "{text}");
+        assert_eq!(
+            encode_page(&[s], 297.0, 210.0, "\u{4e00}", None),
+            Err(ERR_INPUT)
+        );
     }
 }

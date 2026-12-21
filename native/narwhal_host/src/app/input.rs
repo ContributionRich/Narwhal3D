@@ -117,6 +117,23 @@ impl App {
             || (st.dock_tab == DockTab::Library && st.library.search_focused)
     }
 
+    /// A right or middle press. The chrome (menus, toolbars, the dock) takes it first;
+    /// otherwise the viewport under it becomes active (navigating a viewport activates
+    /// it) and the caller starts its drag-or-click tracking. `Some`: the chrome took it.
+    pub fn nav_press(
+        &mut self,
+        x: f64,
+        y: f64,
+        button: narwhal_host_chrome::PointerButton,
+    ) -> Option<Changed> {
+        let input = narwhal_host_chrome::Input::PointerDown { x, y, button };
+        if let Some(c) = self.chrome_input(input) {
+            return Some(c);
+        }
+        self.activate_at(x, y);
+        None
+    }
+
     /// A stationary right click in a viewport: Enter -- accepts the running command's
     /// step, or repeats the last command when idle. On a viewport title it opens the
     /// title menu instead (MEASURED, see `viewmenu`).
@@ -295,6 +312,191 @@ mod tests {
         a.hud.chrome_state.report.focused = false;
         assert!(a.shortcut("DEL", 0).is_some());
         assert!(a.scene.doc.objects.is_empty());
+    }
+
+    /// A chrome app and the window point at the middle of `t`'s box.
+    fn chrome_app() -> (
+        App,
+        impl Fn(&mut App, narwhal_host_chrome::Target) -> (f64, f64),
+    ) {
+        use crate::document::Document;
+        use crate::render::Mode;
+        use crate::Scene;
+        let (w, h) = (1280u32, 800u32);
+        let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        a.width = w;
+        a.enable_chrome().unwrap();
+        a.resize(w, h);
+        let at = move |a: &mut App, t: narwhal_host_chrome::Target| {
+            a.hud
+                .encode(w, h, &mut |s: &str, px: f64| s.len() as f64 * px * 0.5)
+                .unwrap();
+            let q = a.hud.chrome.as_ref().unwrap().frame().rect_of(&t);
+            let q = q.unwrap_or_else(|| panic!("{t:?} drawn"));
+            ((q[0] + q[2]) / 2.0, h as f64 - (q[1] + q[3]) / 2.0)
+        };
+        (a, at)
+    }
+
+    /// #1135: a middle (or right) press over the dock goes to the chrome, never to the
+    /// viewport's navigation or the middle-button popup.
+    #[test]
+    fn middle_and_right_presses_over_the_dock_go_to_the_chrome() {
+        use narwhal_host_chrome::{DockTab, PointerButton, Target};
+        let (mut a, at) = chrome_app();
+        let (x, y) = at(&mut a, Target::DockTab(DockTab::Display));
+        for b in [PointerButton::Middle, PointerButton::Right] {
+            assert!(a.nav_press(x, y, b).is_some(), "{b:?} over the dock");
+            assert_eq!(
+                a.hud.chrome_state.dock_tab,
+                DockTab::Layers,
+                "not a left click"
+            );
+        }
+        // Over a viewport the press is the viewport's.
+        let v = a.scene.area;
+        let (cx, cy) = (v[0] + v[2] / 2.0, v[1] + v[3] / 2.0);
+        assert!(a.nav_press(cx, cy, PointerButton::Middle).is_none());
+    }
+
+    /// #1134: the dock closes to its tab rail (the viewports take the panel's width)
+    /// and a tab reopens it on that panel.
+    #[test]
+    fn the_dock_closes_and_a_tab_reopens_it() {
+        use narwhal_host_chrome::{DockTab, Target};
+        let (mut a, at) = chrome_app();
+        let open_w = a.scene.area[2];
+        let (x, y) = at(&mut a, Target::DockClose);
+        a.click(x, y);
+        assert!(!a.hud.chrome_state.dock_open);
+        assert_eq!(
+            a.scene.area[2],
+            open_w + 208.0,
+            "viewports take the panel width"
+        );
+        let (x, y) = at(&mut a, Target::DockTab(DockTab::Display));
+        a.click(x, y);
+        assert!(a.hud.chrome_state.dock_open);
+        assert_eq!(a.hud.chrome_state.dock_tab, DockTab::Display);
+        assert_eq!(a.scene.area[2], open_w);
+    }
+
+    /// #1134: the floating panel resizes by its bottom-right grip (never below its
+    /// smallest size), and the new size is written to the preferences file on release
+    /// and restored on the next session.
+    #[test]
+    fn the_floating_panel_resizes_and_its_size_is_restored() {
+        use narwhal_host_chrome::Target;
+        let (mut a, at) = chrome_app();
+        let dir = std::env::temp_dir().join(format!("nh-float-size-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("preferences.json");
+        a.load_prefs(file.clone());
+        let (x, y) = at(&mut a, Target::DockUndock);
+        a.click(x, y);
+        let f = a.hud.chrome_state.dock_float.expect("floating");
+        let (x, y) = at(&mut a, Target::FloatResize);
+        a.press_with(x, y, false, false);
+        a.cursor(x + 60.0, y + 40.0);
+        a.release(x + 60.0, y + 40.0);
+        let g = a.hud.chrome_state.dock_float.unwrap();
+        assert_eq!(
+            (g[0], g[1]),
+            (f[0], f[1]),
+            "the corner moves, not the panel"
+        );
+        assert_eq!((g[2], g[3]), (f[2] + 60.0, f[3] + 40.0), "resized");
+        // Written on release, without another change.
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(saved["right_dock_float"][2], g[2], "{saved}");
+        assert_eq!(saved["right_dock_float"][3], g[3], "{saved}");
+        // Never smaller than its smallest size.
+        let (x, y) = at(&mut a, Target::FloatResize);
+        a.press_with(x, y, false, false);
+        a.cursor(x - 2000.0, y - 2000.0);
+        a.release(x - 2000.0, y - 2000.0);
+        let m = a.hud.chrome_state.dock_float.unwrap();
+        assert_eq!([m[2], m[3]], narwhal_host_chrome::Chrome::FLOAT_MIN);
+        // The next session restores the size.
+        let (mut b, _) = chrome_app();
+        b.load_prefs(file);
+        assert_eq!(b.hud.chrome_state.dock_float, Some(m), "restored");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #1134: the panel undocks into a floating panel over the viewports (they take
+    /// the docked width), works there, moves by its title bar, docks back, and its
+    /// floating place is restored on restart.
+    #[test]
+    fn the_panel_undocks_floats_moves_redocks_and_is_restored() {
+        use narwhal_host_chrome::{DockTab, Target};
+        let (mut a, at) = chrome_app();
+        let open_w = a.scene.area[2];
+        let (x, y) = at(&mut a, Target::DockUndock);
+        a.click(x, y);
+        let f = a.hud.chrome_state.dock_float.expect("floating");
+        assert!(a.hud.chrome_state.dock_open);
+        assert_eq!(a.scene.area[2], open_w + 208.0, "viewports take the width");
+        // The panel works while floating: a tab shows it there, its controls answer.
+        let (x, y) = at(&mut a, Target::DockTab(DockTab::Display));
+        a.click(x, y);
+        assert_eq!(a.hud.chrome_state.dock_tab, DockTab::Display);
+        assert!(a.hud.chrome_state.dock_float.is_some(), "still floating");
+        let (x, y) = at(&mut a, Target::DisplayScope(true));
+        assert!(x < a.scene.area[0] + a.scene.area[2], "over the viewports");
+        a.click(x, y);
+        assert!(a.hud.chrome_state.display.all, "the floating panel's click");
+        // Drag by the title bar.
+        let (x, y) = at(&mut a, Target::FloatTitle);
+        a.press_with(x, y, false, false);
+        a.cursor(x - 100.0, y + 50.0);
+        a.release(x - 100.0, y + 50.0);
+        let g = a.hud.chrome_state.dock_float.unwrap();
+        assert_eq!((g[0], g[1]), (f[0] - 100.0, f[1] + 50.0), "moved");
+        // Restart: floating, at the moved place.
+        let dir = std::env::temp_dir().join(format!("nh-float-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("preferences.json");
+        a.prefs_path = Some(file.clone());
+        a.save_prefs().unwrap();
+        let (mut b, at_b) = chrome_app();
+        b.load_prefs(file.clone());
+        assert_eq!(b.hud.chrome_state.dock_float, Some(g), "restored");
+        assert_eq!(b.hud.chrome_state.dock_tab, DockTab::Display);
+        assert_eq!(b.scene.area[2], open_w + 208.0, "restored floating");
+        // Dock back: the viewports give the width back, and that is restored too.
+        let (x, y) = at_b(&mut b, Target::FloatRedock);
+        b.click(x, y);
+        assert!(b.hud.chrome_state.dock_float.is_none());
+        assert_eq!(b.scene.area[2], open_w);
+        b.save_prefs().unwrap();
+        let (mut c, _) = chrome_app();
+        c.load_prefs(file);
+        assert!(c.hud.chrome_state.dock_float.is_none(), "docked restored");
+        let _ = std::fs::remove_dir_all(&dir);
+        // Floating over a viewport divider, a press on the panel is the panel's: it
+        // never starts a divider drag.
+        assert!(!c.scene.maximized);
+        let (x, y) = at(&mut c, Target::DockUndock);
+        c.click(x, y);
+        let (x0, y0, w, h) = (
+            c.scene.area[0],
+            c.scene.area[1],
+            c.scene.area[2],
+            c.scene.area[3],
+        );
+        let mid = (x0 + w / 2.0, y0 + h / 2.0);
+        assert!(
+            c.divider_at(mid.0, mid.1).is_some(),
+            "the dividers cross here"
+        );
+        c.hud.chrome_state.dock_float = Some([mid.0 - 100.0, mid.1 - 200.0, 200.0, 300.0]);
+        c.press_with(mid.0, mid.1, false, false);
+        assert!(c.divider.is_none(), "the panel takes the press");
+        c.release(mid.0, mid.1);
     }
 
     #[test]
