@@ -3760,8 +3760,9 @@ impl App {
     }
 
     fn undo(&mut self, redo: bool) -> Changed {
-        // No history step may race a held grip drag: the first Undo abandons it.
-        if self.grip_cancel() {
+        // No history step may race a held Gumball or grip drag: the first Undo
+        // abandons it (nothing applied), like Esc.
+        if self.gumball_drag_cancel() || self.grip_cancel() {
             self.sync();
             return Changed {
                 redraw: true,
@@ -4037,6 +4038,11 @@ impl App {
                     ..Default::default()
                 }
             }
+            Action::Cancel if self.gumball_drag_cancel() => Changed {
+                redraw: true,
+                upload: true,
+                ..Default::default()
+            },
             Action::Cancel if self.grip_cancel() => Changed {
                 redraw: true,
                 ..Default::default()
@@ -5424,6 +5430,19 @@ impl App {
             }
         };
         self.scene.set_preview(preview);
+    }
+
+    /// Esc / Undo while a Gumball drag holds the pointer: the drag is abandoned with
+    /// nothing applied, its ghost cleared, and the later release does nothing (MEASURED
+    /// today's app: a held whole-object Esc-release did not commit the move).
+    fn gumball_drag_cancel(&mut self) -> bool {
+        if self.gum.take().is_none() {
+            return false;
+        }
+        self.gum_alt = None;
+        self.scene.set_preview(Default::default());
+        self.hud.cmd.message("Gumball drag cancelled");
+        true
     }
 
     fn gumball_release(&mut self, x: f64, y: f64) -> Changed {
@@ -8357,6 +8376,31 @@ mod gumball_wiring {
 
     fn close(p: P3, q: P3) -> bool {
         (0..3).all(|i| (p[i] - q[i]).abs() < 1e-9)
+    }
+
+    /// I-F5: Esc or Undo during a held arrow drag abandons it: the release applies
+    /// nothing, no ghost is left, no Undo record is made, the selection stays and the
+    /// next command runs.
+    #[test]
+    fn esc_or_undo_during_a_gumball_drag_applies_nothing() {
+        for undo in [false, true] {
+            let mut a = selected_line();
+            let (x, y) = handle(&a, hg::KIND_MOVE, 0);
+            a.press_with(x, y, false, false);
+            a.cursor(x + 40.0, y);
+            if undo {
+                a.key(narwhal_ui_core::routing::Key::Z, crate::camera::MOD_CTRL, "z");
+            } else {
+                a.key(narwhal_ui_core::routing::Key::Esc, 0, "");
+            }
+            a.release(x + 40.0, y);
+            assert!(close(cvs(&a, 0)[0], [0.0; 3]), "undo={undo}: nothing moved");
+            assert!(a.gum.is_none());
+            assert_eq!(a.scene.selected, vec![0], "undo={undo}");
+            assert!(a.hud.cmd.transcript().iter().any(|l| l == "Gumball drag cancelled"));
+            typed(&mut a, "Undo\n");
+            assert_eq!(a.scene.doc.objects.len(), 0, "undo={undo}: only the Line to undo");
+        }
     }
 
     /// MEASURED narwhal3d/ui.py gumball draw: the handle under the cursor (and the one
