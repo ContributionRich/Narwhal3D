@@ -1352,7 +1352,7 @@ pub fn annotation(a: &hd::display::Annotation) -> Geometry {
 }
 
 /// host_document's display geometry as the host draws it (None: not drawn yet).
-fn from_display(d: hd::display::DisplayGeometry) -> Option<Geometry> {
+pub(crate) fn from_display(d: hd::display::DisplayGeometry) -> Option<Geometry> {
     use hd::display::{DisplayGeometry as D, LoopKind};
     match d {
         D::Curve(c) => Some(Geometry::Curve(curve(&c))),

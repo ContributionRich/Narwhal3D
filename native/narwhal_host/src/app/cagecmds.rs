@@ -10,17 +10,26 @@
 //! points in serpentine order, carrying its binding as object user text
 //! (`Narwhal3D:Cage`), created as ONE Undo step.
 //!
-//! Editing cage points (`move_points`) re-deforms every captive in the SAME Undo step.
-//! Only EXACT edits are done: when the new lattice is an affine image of the rest
-//! lattice and every captive lies inside the cage, each captive gets that affine map
-//! (a solid through host_document's exact transform, keeping its recipe; curves and
-//! surfaces through their control points, which is exact under an affine map). Any
-//! other cage edit would need an approximation (today's control-point route is labelled
-//! approx), so it is refused by name and nothing moves; nothing is ever faceted.
+//! The binding is stored exactly as today's app stores it: a JSON object (`origin`,
+//! `axes`, `degrees`, `counts`, `captives`) as the cage polyline's GEOMETRY user text,
+//! each captive `{"id", "rest"}` where `rest` is the standalone object encoding
+//! (`version`, `archive3dm`, `opennurbs`, base64 `data` of the object's openNURBS
+//! archive) of the captive as it was when caged. Cages therefore round-trip both ways.
 //!
-//! OURS: a captive follows the change between the old and the new affine cage map (no
-//! rest copy is stored), so a cage moved as a whole object keeps its captives where they
-//! are; a solid's inside test uses its exact tight bounding box corners.
+//! Editing cage points (`move_points`) rebuilds every captive from its REST copy in the
+//! SAME Undo step, as `cage.refresh` does. Only EXACT edits are done: when the new
+//! lattice is an affine image of the rest lattice and every point of the rest captive is
+//! inside the cage, the captive becomes its rest copy under that affine map (a solid
+//! replayed from its recipe; anything else through openNURBS's exact transform of the
+//! archive). Any other cage edit would need an approximation (today's control-point
+//! route is labelled approx), so it is refused by name and nothing moves; nothing is
+//! ever faceted. A cage moved as a whole object leaves its captives where they are
+//! (today's app refreshes only on cage POINT edits); the next point edit then rebuilds
+//! them from the rest copies against the moved cage, as today.
+//!
+//! OURS: a solid's inside test uses its exact tight bounding box corners; a solid with
+//! an exact master but no recipe is refused at creation (its rest copy could not be
+//! rebuilt exactly).
 use super::{App, Changed};
 use crate::document::Geometry;
 use crate::tess::P3;
@@ -31,6 +40,10 @@ use narwhal_pure_core::cage::Cage;
 use std::cell::RefCell;
 
 pub(crate) const CAGE_KEY: &str = "Narwhal3D:Cage";
+/// `cage.CAGE_DEFORM_KEY` / `CAGE_AFFINE_VALUE`: set on a captive rebuilt by an exact
+/// affine cage move.
+pub(crate) const CAGE_DEFORM_KEY: &str = "Narwhal3D:CageDeformation";
+const CAGE_AFFINE_VALUE: &str = "affine";
 const LIMITATION: &str = "Limited mode: structure-preserving only; \
                           Global/Local influence and refitting are not implemented yet.";
 const NON_AFFINE: &str = "CageEdit: this cage edit is not an affine map of the cage, so \
@@ -187,18 +200,57 @@ fn captive_points(g: &Geometry) -> Result<Vec<P3>, String> {
 #[derive(Clone, Debug)]
 pub(crate) struct Binding {
     pub cage: Cage,
-    pub captives: Vec<String>,
+    /// (captive id, its rest archive when the binding carries one).
+    pub captives: Vec<(String, Option<Vec<u8>>)>,
+    /// The binding text as stored, kept byte for byte when the cage is edited.
+    pub text: String,
 }
 
-pub(crate) fn binding_json(cage: &Cage, captives: &[String]) -> String {
-    serde_json::json!({
-        "origin": cage.origin,
-        "axes": cage.axes,
-        "degrees": cage.degrees,
-        "counts": cage.counts,
-        "captives": captives.iter().map(|id| serde_json::json!({"id": id})).collect::<Vec<_>>(),
-    })
-    .to_string()
+/// `CommonObject.Encode()`: the standalone object encoding of an openNURBS archive.
+pub(crate) fn encode_rest(bytes: &[u8]) -> Result<serde_json::Value, String> {
+    use base64::Engine as _;
+    let version = narwhal_host_document::build::opennurbs_version().map_err(|e| e.to_string())?;
+    Ok(serde_json::json!({
+        "version": 10000,
+        "archive3dm": 80,
+        "opennurbs": version,
+        "data": base64::engine::general_purpose::STANDARD.encode(bytes),
+    }))
+}
+
+fn decode_rest(v: &serde_json::Value) -> Option<Vec<u8>> {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD
+        .decode(v.get("data")?.as_str()?)
+        .ok()
+}
+
+/// The binding text, keys in today's order and `json.dumps` separators.
+pub(crate) fn binding_json(cage: &Cage, captives: &[(String, serde_json::Value)]) -> String {
+    let j = |v: serde_json::Value| v.to_string();
+    let rest = |v: &serde_json::Value| {
+        format!(
+            "{{\"version\": {}, \"archive3dm\": {}, \"opennurbs\": {}, \"data\": {}}}",
+            v["version"], v["archive3dm"], v["opennurbs"], v["data"]
+        )
+    };
+    let list = |v: serde_json::Value| j(v).replace(',', ", ");
+    format!(
+        "{{\"origin\": {}, \"axes\": {}, \"degrees\": {}, \"counts\": {}, \"captives\": [{}]}}",
+        list(serde_json::json!(cage.origin)),
+        list(serde_json::json!(cage.axes)),
+        list(serde_json::json!(cage.degrees)),
+        list(serde_json::json!(cage.counts)),
+        captives
+            .iter()
+            .map(|(id, r)| format!(
+                "{{\"id\": {}, \"rest\": {}}}",
+                j(serde_json::json!(id)),
+                rest(r)
+            ))
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
 }
 
 pub(crate) fn parse_binding(text: &str) -> Option<Binding> {
@@ -227,9 +279,25 @@ pub(crate) fn parse_binding(text: &str) -> Option<Binding> {
         .get("captives")?
         .as_array()?
         .iter()
-        .filter_map(|c| c.get("id")?.as_str().map(str::to_string))
+        .filter_map(|c| {
+            let id = c.get("id")?.as_str()?.to_string();
+            Some((id, c.get("rest").and_then(decode_rest)))
+        })
         .collect();
-    Some(Binding { cage, captives })
+    Some(Binding {
+        cage,
+        captives,
+        text: text.to_string(),
+    })
+}
+
+/// What a cage point edit does besides moving the cage's points: each captive's new
+/// display geometry, and the exact archives the authority stores for the edited objects
+/// (the cage, with its binding text kept, and every non-solid captive).
+#[derive(Default)]
+pub(crate) struct Follow {
+    pub geoms: Vec<([u8; 16], Geometry)>,
+    pub edits: Vec<([u8; 16], std::sync::Arc<[u8]>)>,
 }
 
 /// Row-major 4x4 of a 3x4 affine.
@@ -239,40 +307,6 @@ fn m16(a: &[[f64; 4]; 3]) -> [f64; 16] {
         m[4 * r..4 * r + 4].copy_from_slice(&a[r]);
     }
     m[15] = 1.0;
-    m
-}
-
-/// Inverse of a row-major affine (None when singular).
-fn inverse(m: &[f64; 16]) -> Option<[f64; 16]> {
-    let a = |r: usize, c: usize| m[4 * r + c];
-    let det = a(0, 0) * (a(1, 1) * a(2, 2) - a(1, 2) * a(2, 1))
-        - a(0, 1) * (a(1, 0) * a(2, 2) - a(1, 2) * a(2, 0))
-        + a(0, 2) * (a(1, 0) * a(2, 1) - a(1, 1) * a(2, 0));
-    if !det.is_finite() || det.abs() < 1e-300 {
-        return None;
-    }
-    let mut inv = [0.0; 16];
-    for r in 0..3 {
-        for c in 0..3 {
-            let (r1, r2) = ((c + 1) % 3, (c + 2) % 3);
-            let (c1, c2) = ((r + 1) % 3, (r + 2) % 3);
-            inv[4 * r + c] = (a(r1, c1) * a(r2, c2) - a(r1, c2) * a(r2, c1)) / det;
-        }
-    }
-    for r in 0..3 {
-        inv[4 * r + 3] = -(0..3).map(|c| inv[4 * r + c] * m[4 * c + 3]).sum::<f64>();
-    }
-    inv[15] = 1.0;
-    Some(inv)
-}
-
-fn mul(a: &[f64; 16], b: &[f64; 16]) -> [f64; 16] {
-    let mut m = [0.0; 16];
-    for r in 0..4 {
-        for c in 0..4 {
-            m[4 * r + c] = (0..4).map(|k| a[4 * r + k] * b[4 * k + c]).sum();
-        }
-    }
     m
 }
 
@@ -630,12 +664,7 @@ impl App {
     fn cage_binding_of(&self, id: [u8; 16]) -> Option<Binding> {
         let doc = &self.history.authority.as_ref()?.doc;
         let o = doc.object(narwhal_host_document::Id(id))?;
-        let text = o
-            .attributes
-            .user_strings
-            .iter()
-            .find(|(k, _)| k == CAGE_KEY)?;
-        parse_binding(&text.1)
+        parse_binding(o.geometry.user_string(CAGE_KEY)?)
     }
 
     fn cagec_execute(&mut self) -> Changed {
@@ -680,7 +709,22 @@ impl App {
             points.extend(
                 captive_points(&o.geometry).map_err(|e| format!("{e}. Nothing was created."))?,
             );
-            captives.push(name.clone());
+            // The rest copy: the captive's exact archive as the document holds it.
+            let doc = &self.history.authority.as_ref().ok_or("no document")?.doc;
+            let ho = doc
+                .object(narwhal_host_document::Id(o.id))
+                .ok_or("no document object")?;
+            if ho.master.is_some() && ho.geometry.recipe().is_none() {
+                return Err(format!(
+                    "{name:?} is an exact solid without a recipe, so a cage could not \
+                     rebuild it exactly from its rest copy (not implemented yet). \
+                     Nothing was created."
+                ));
+            }
+            let rest = doc
+                .geometry_archive(narwhal_host_document::Id(o.id))
+                .map_err(|e| e.to_string())?;
+            captives.push((name.clone(), encode_rest(&rest)?));
         }
         if captives.is_empty() {
             return Err("select the objects to edit".into());
@@ -760,15 +804,20 @@ impl App {
             );
         }
         let poly = Geometry::Curve(crate::geom::polyline(&verts));
-        let bytes = crate::authority::encode(&poly)?;
-        let name = self.history.next_name("Cage");
         let json = binding_json(&cage, &captives);
+        // The binding is GEOMETRY user text, as `cage.SetUserString` stores it.
+        let bytes = narwhal_host_document::build::with_user_string(
+            &crate::authority::encode(&poly)?,
+            CAGE_KEY,
+            Some(&json),
+        )
+        .map_err(|e| e.to_string())?;
+        let name = self.history.next_name("Cage");
         let auth = self.history.authority.as_mut().ok_or("no document")?;
         let layer = auth.layer()?;
         let id = auth.step("CageEdit", |t| {
             let mut o = t.document().new_object(bytes, layer)?;
             o.attributes.name = name.clone();
-            o.attributes.user_strings.push((CAGE_KEY.into(), json));
             t.add_object(o)
         })?;
         self.history.refresh(&mut self.scene.doc)?;
@@ -795,16 +844,19 @@ impl App {
         ))
     }
 
-    /// The exact affine map each captive receives when the picked points `picked` move
-    /// by `m` (`ui._refresh_cage_captives` -> `cage.refresh`), keyed by captive id.
-    /// Err refuses the whole edit by name (nothing moves).
+    /// What editing the picked cage points `picked` by `m` does to the captives
+    /// (`ui._refresh_cage_captives` -> `cage.refresh`): each captive is rebuilt from its
+    /// rest copy under the cage's exact affine map. Err refuses the whole edit by name
+    /// (nothing moves).
     pub(super) fn cage_follow(
         &self,
         picked: &[([u8; 16], usize)],
         m: &[f64; 16],
-    ) -> Result<Vec<([u8; 16], [f64; 16])>, String> {
-        let mut out: Vec<([u8; 16], [f64; 16])> = Vec::new();
+    ) -> Result<Follow, String> {
+        use narwhal_host_document as hd;
+        let mut out = Follow::default();
         let mut cages: Vec<[u8; 16]> = picked.iter().map(|(id, _)| *id).collect();
+        cages.sort_unstable();
         cages.dedup();
         for id in cages {
             let Some(b) = self.cage_binding_of(id) else {
@@ -816,31 +868,44 @@ impl App {
             let Geometry::Curve(c) = &o.geometry else {
                 return Err("CageEdit: the cage is no longer a polyline".into());
             };
-            let old: Vec<P3> = c
+            let mut nc = c.clone();
+            for (pid, k) in picked {
+                if *pid == id {
+                    if let Some(h) = nc.cvs.get_mut(4 * k..4 * k + 4) {
+                        let w = h[3];
+                        let p = crate::geom::apply(m, [h[0] / w, h[1] / w, h[2] / w]);
+                        h[0] = p[0] * w;
+                        h[1] = p[1] * w;
+                        h[2] = p[2] * w;
+                    }
+                }
+            }
+            let new: Vec<P3> = nc
                 .cvs
                 .chunks_exact(4)
                 .map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
                 .collect();
-            let mut new = old.clone();
-            for (pid, k) in picked {
-                if *pid == id {
-                    if let Some(p) = new.get_mut(*k) {
-                        *p = crate::geom::apply(m, *p);
-                    }
-                }
-            }
             let cage = &b.cage;
-            let a_old = cage
-                .affine_map(&lattice(cage, &old)?)
-                .map(|a| m16(&a))
-                .ok_or(NON_AFFINE)?;
-            let a_new = cage
+            let a = cage
                 .affine_map(&lattice(cage, &new)?)
                 .map(|a| m16(&a))
                 .ok_or(NON_AFFINE)?;
-            let back = inverse(&a_old).ok_or(NON_AFFINE)?;
-            let delta = mul(&a_new, &back);
-            for cid in &b.captives {
+            // The edited cage keeps its binding text byte for byte.
+            let cage_bytes = hd::build::with_user_string(
+                &crate::authority::encode(&Geometry::Curve(nc))?,
+                CAGE_KEY,
+                Some(&b.text),
+            )
+            .map_err(|e| e.to_string())?;
+            out.edits.push((id, cage_bytes));
+            let doc = &self.history.authority.as_ref().ok_or("no document")?.doc;
+            let layer = self
+                .history
+                .authority
+                .as_ref()
+                .ok_or("no document")?
+                .layer()?;
+            for (cid, rest) in &b.captives {
                 let Some(co) = self
                     .scene
                     .doc
@@ -848,23 +913,68 @@ impl App {
                     .iter()
                     .find(|o| &o.id_string() == cid)
                 else {
-                    continue; // a deleted captive no longer follows
+                    continue; // a deleted captive is not refreshed (`replace_geometry`)
                 };
-                // Every point of the captive, taken back to the rest cage, must be inside.
-                let pts = captive_points(&co.geometry).map_err(|e| format!("CageEdit: {e}"))?;
-                if pts
-                    .iter()
-                    .any(|p| cage.local(crate::geom::apply(&back, *p)).is_none())
-                {
+                let rest = rest.as_ref().ok_or_else(|| {
+                    format!("CageEdit: the cage holds no rest copy of {cid}; nothing was moved")
+                })?;
+                let parsed = doc
+                    .new_object(rest.clone().into(), layer)
+                    .map_err(|e| format!("CageEdit: the rest copy of {cid} is unreadable ({e})"))?;
+                let (rest_geom, solid) = match parsed.geometry.recipe() {
+                    Some(r) => (
+                        Geometry::Solid(crate::exact::Source::Recipe(r.to_string())),
+                        true,
+                    ),
+                    None if parsed.geometry.user_string(hd::MASTER_KEY).is_some() => {
+                        return Err(format!(
+                            "CageEdit: the rest copy of {cid} is an exact solid without a \
+                             recipe, so it cannot be rebuilt exactly (not implemented yet); \
+                             nothing was moved"
+                        ));
+                    }
+                    None => (
+                        hd::display::decode(rest)
+                            .ok()
+                            .and_then(crate::authority::from_display)
+                            .ok_or_else(|| {
+                                format!("CageEdit: the rest copy of {cid} cannot be drawn")
+                            })?,
+                        false,
+                    ),
+                };
+                // Every point of the rest captive must be inside the rest cage.
+                let pts = captive_points(&rest_geom).map_err(|e| format!("CageEdit: {e}"))?;
+                if pts.iter().any(|p| cage.local(*p).is_none()) {
                     return Err(format!(
                         "CageEdit: {cid} is not entirely inside its cage, so deforming it \
                          would need an approximation (not implemented yet); nothing was moved"
                     ));
                 }
-                if out.iter().any(|(k, _)| *k == co.id) {
+                if out.geoms.iter().any(|(k, _)| *k == co.id) {
                     return Err(format!("CageEdit: {cid} is held by two edited cages"));
                 }
-                out.push((co.id, delta));
+                let geom = if solid {
+                    let mut g = rest_geom;
+                    crate::geom::transform(&mut g, &a)?;
+                    g
+                } else {
+                    let bytes = hd::build::with_user_string(
+                        &hd::build::transformed(rest, &a).map_err(|e| {
+                            format!("CageEdit: the exact affine cage move failed ({e})")
+                        })?,
+                        CAGE_DEFORM_KEY,
+                        Some(CAGE_AFFINE_VALUE),
+                    )
+                    .map_err(|e| e.to_string())?;
+                    let g = hd::display::decode(&bytes)
+                        .ok()
+                        .and_then(crate::authority::from_display)
+                        .ok_or_else(|| format!("CageEdit: {cid} cannot be drawn after the move"))?;
+                    out.edits.push((co.id, bytes));
+                    g
+                };
+                out.geoms.push((co.id, geom));
             }
         }
         Ok(out)
@@ -1048,5 +1158,136 @@ mod tests {
         // Undo restores cage and captives together.
         typed(&mut a, "Undo\n");
         close(cvs(&a, &line)[1], [4.0, 2.0, 1.0]);
+    }
+
+    /// Today's app's binding for a 2x2x2 degree-1 cage around the line (0,0,0)-(4,2,1),
+    /// made by `cage.make_cage` (rest: `CommonObject.Encode()`, archive3dm 60). The
+    /// captive id is replaced by the native line's.
+    const TODAY_BINDING: &str = r#"{"origin": [0.0, 0.0, 0.0], "axes": [[4.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 1.0]], "degrees": [1, 1, 1], "counts": [2, 2, 2], "captives": [{"id": "4bc1d78e-c179-4943-bca2-cb6aa243dbab", "rest": {"version": 10000, "archive3dm": 60, "opennurbs": -1869833980, "data": "+n8CAM4AAAAAAAAA+/8CABQAAAAAAAAA3dTXTkfp0xG/5QAQgwEi8BDyeHD8/wIAlgAAAAAAAAARAwAAAAAAAAACAAAAAgAAAAAAAAAAAAAAAAAAAAAA8D8AAAAAAAAAAAAAAAAAAAAAAAAAAAAA8L8AAAAAAAAAAAAAAAAAAAAAAgAAAAAAAAAAAAAAAAAAAAAA8D8CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEEAAAAAAAAAAQAAAAAAAAPA/AF1lvlH/fwKAAAAAAAAAAAA="}}]}"#;
+    const TODAY_ID: &str = "4bc1d78e-c179-4943-bca2-cb6aa243dbab";
+
+    fn cage_text(a: &App, name: &str) -> String {
+        let o = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .find(|o| o.id_string() == name)
+            .unwrap();
+        let doc = &a.history.authority.as_ref().unwrap().doc;
+        doc.object(narwhal_host_document::Id(o.id))
+            .unwrap()
+            .geometry
+            .user_string(CAGE_KEY)
+            .expect("the binding is geometry user text")
+            .to_string()
+    }
+
+    /// A 2x2x2 degree-1 cage around the line (0,0,0)-(4,2,1): (line, cage name, cage id).
+    fn line_cage(a: &mut App) -> (String, String, [u8; 16]) {
+        typed(a, "Line\nw0,0,0\nw4,2,1\n");
+        let line = a.scene.doc.objects.last().unwrap().id_string();
+        typed(a, &format!("CageEdit\n{line}\n\nBoundingBox\n\n"));
+        typed(
+            a,
+            "XPointCount=2\nYPointCount=2\nZPointCount=2\nXDegree=1\nYDegree=1\nZDegree=1\n\n\n",
+        );
+        let cage = a.scene.doc.objects.last().unwrap();
+        (line, cage.id_string(), cage.id)
+    }
+
+    fn scale_all_x2(a: &mut App, cage_id: [u8; 16]) {
+        let mut m = crate::geom::translation([0.0; 3]);
+        m[0] = 2.0;
+        a.sel_points = (0..8).map(|k| (cage_id, k)).collect();
+        a.move_points(&m).expect("affine cage edit");
+    }
+
+    /// The stored binding is today's text: same keys, order and frame as `cage.make_cage`
+    /// writes, and a rest copy in the standalone object encoding that decodes to the line.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn binding_is_stored_in_todays_format() {
+        let mut a = app();
+        let (line, cage_name, _) = line_cage(&mut a);
+        let text = cage_text(&a, &cage_name);
+        let head = TODAY_BINDING.split(TODAY_ID).next().unwrap();
+        assert_eq!(text.split(&line).next().unwrap(), head, "{text}");
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let rest = &v["captives"][0]["rest"];
+        let keys: Vec<&String> = rest.as_object().unwrap().keys().collect();
+        let mut want = vec!["archive3dm", "data", "opennurbs", "version"];
+        want.sort_unstable();
+        assert_eq!(keys, want);
+        assert_eq!(rest["version"], 10000);
+        assert_eq!(
+            rest["archive3dm"], 80,
+            "the archive version the bytes were written with"
+        );
+        let today: serde_json::Value = serde_json::from_str(TODAY_BINDING).unwrap();
+        assert_eq!(rest["opennurbs"], today["captives"][0]["rest"]["opennurbs"]);
+        let b = parse_binding(&text).unwrap();
+        let g = narwhal_host_document::display::decode(b.captives[0].1.as_ref().unwrap())
+            .ok()
+            .and_then(crate::authority::from_display)
+            .unwrap();
+        let Geometry::Curve(c) = g else {
+            panic!("the rest is the line")
+        };
+        assert_eq!(c.cvs.len(), 8);
+        close([c.cvs[4], c.cvs[5], c.cvs[6]], [4.0, 2.0, 1.0]);
+    }
+
+    /// A cage made by today's app drives a native captive from its REST copy: the line is
+    /// moved away first, and the cage edit rebuilds it from the rest (as `cage.refresh`).
+    #[cfg(feature = "exact")]
+    #[test]
+    fn cage_made_by_today_refreshes_from_its_rest_copy() {
+        let mut a = app();
+        let (line, cage_name, cage_id) = line_cage(&mut a);
+        let today = TODAY_BINDING.replace(TODAY_ID, &line);
+        let auth = a.history.authority.as_mut().unwrap();
+        let o = auth
+            .doc
+            .with_geometry_user_string(narwhal_host_document::Id(cage_id), CAGE_KEY, Some(&today))
+            .unwrap();
+        auth.step("Today", |t| t.replace_object(o)).unwrap();
+        a.history.refresh(&mut a.scene.doc).unwrap();
+        a.scene.rebuild();
+        typed(&mut a, &format!("Move\n{line}\n\n0,0,0\n0,0,5\n"));
+        close(cvs(&a, &line)[0], [0.0, 0.0, 5.0]);
+        scale_all_x2(&mut a, cage_id);
+        let l = cvs(&a, &line);
+        close(l[0], [0.0, 0.0, 0.0]);
+        close(l[1], [8.0, 2.0, 1.0]);
+        assert_eq!(
+            cage_text(&a, &cage_name),
+            today,
+            "the binding text is kept byte for byte"
+        );
+    }
+
+    /// A whole-cage Move leaves the captives where they are; the next point edit rebuilds
+    /// them from their rest copies against the MOVED cage (today's `cage.refresh`).
+    #[cfg(feature = "exact")]
+    #[test]
+    fn whole_cage_move_then_point_edit_as_today() {
+        let mut a = app();
+        let (line, cage_name, cage_id) = line_cage(&mut a);
+        let text = cage_text(&a, &cage_name);
+        typed(&mut a, &format!("Move\n{cage_name}\n\n0,0,0\n10,0,0\n"));
+        close(cvs(&a, &cage_name)[0], [10.0, 0.0, 0.0]);
+        close(cvs(&a, &line)[1], [4.0, 2.0, 1.0]);
+        assert_eq!(
+            cage_text(&a, &cage_name),
+            text,
+            "a moved cage keeps its binding"
+        );
+        // An identity edit of all points: the captive is its rest under the moved cage.
+        a.sel_points = (0..8).map(|k| (cage_id, k)).collect();
+        a.move_points(&crate::geom::translation([0.0; 3])).unwrap();
+        let l = cvs(&a, &line);
+        close(l[0], [10.0, 0.0, 0.0]);
+        close(l[1], [14.0, 2.0, 1.0]);
     }
 }

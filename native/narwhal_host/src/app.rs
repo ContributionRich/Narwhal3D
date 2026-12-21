@@ -5245,8 +5245,9 @@ impl App {
         if !trimmed.is_empty() {
             return self.move_trimmed_points(&picked, &trimmed, m);
         }
-        // CageEdit: captives of an edited cage follow it exactly in the same Undo step.
-        let follow = self.cage_follow(&picked, m)?;
+        // CageEdit: captives of an edited cage are rebuilt from their rest copies exactly
+        // in the same Undo step.
+        let cagecmds::Follow { geoms: follow, edits } = self.cage_follow(&picked, m)?;
         let names: Vec<String> = self
             .scene
             .doc
@@ -5258,13 +5259,14 @@ impl App {
             .map(|o| o.id_string())
             .collect();
         if let Some(a) = self.history.authority.as_mut() {
-            a.pending_xforms = follow.clone();
+            a.pending_edits = edits;
         }
         let n = self
             .history
             .modify_each(&mut self.scene.doc, &names, |id, g| {
                 if let Some((_, f)) = follow.iter().find(|(k, _)| k == id) {
-                    return geom::transform(g, f);
+                    *g = f.clone();
+                    return Ok(());
                 }
                 let cvs = match g {
                     Geometry::Curve(c) => &mut c.cvs,
@@ -5291,7 +5293,7 @@ impl App {
                 Ok(())
             });
         if let Some(a) = self.history.authority.as_mut() {
-            a.pending_xforms.clear();
+            a.pending_edits.clear();
         }
         let n = n?;
         self.scene.rebuild();
