@@ -1081,16 +1081,12 @@ class RealOcctSolidConstraintsTests(unittest.TestCase):
         plate the move misses do not.
         """
         from narwhal3d.kernel import occt_backend as ob  # noqa: E402
-        from OCP.BRepGProp import BRepGProp
-        from OCP.GProp import GProp_GProps
 
         if not ob.available():
             self.skipTest(f"OCCT unavailable: {ob.unavailable_reason()}")
 
         def z(face):
-            props = GProp_GProps()
-            BRepGProp.SurfaceProperties_s(face, props)
-            return props.CentreOfMass().Z()
+            return ob.mass_properties(face, solid=False)["area_centroid"][2]
 
         def at(z0, **recipe):
             return ob.from_recipe({**recipe, "xform": [1, 0, 0, 0, 0, 1, 0, 0,

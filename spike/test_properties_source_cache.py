@@ -126,11 +126,9 @@ def main():
         check(dict(ui.properties_rows())['Bounding box'] == dict(bridge.object_details(obj(a).Geometry))['Bounding box'] and dict(ui.properties_rows())['Bounding box'].startswith('(6,'), 'Details follows translated analytic source')
         # Native master key stays unchanged while geometry changes in place.
         select([b]); ui.properties_rows(); ui.properties_details()
-        from OCP.gp import gp_Trsf, gp_Vec
-        from OCP.TopLoc import TopLoc_Location
+        from narwhal3d.kernel import occt_backend as ob
         geom = obj(b).Geometry; key = kernel.master_key_of(geom)
-        transform = gp_Trsf(); transform.SetTranslation(gp_Vec(0,4,0))
-        kernel.master_of(geom).Move(TopLoc_Location(transform))
+        kernel.master_of(geom).Move(ob.NativePlacement((1,0,0,0, 0,1,0,4, 0,0,1,0)))
         check(kernel.master_key_of(geom) == key, 'native mutation deliberately keeps binding key')
         check('Volume' not in dict(ui.properties_rows()), 'same-key master mutation invalidates old measurements')
         ui.properties_details()

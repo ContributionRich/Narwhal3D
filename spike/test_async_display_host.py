@@ -1,4 +1,4 @@
-"""Actual OCP/Blender glue qualification; Rust supervises all worker lifetimes.
+"""Actual native-shape/Blender glue qualification; Rust supervises all worker lifetimes.
 Run with the rebuilt NARWHAL_CONVERTER_SUPERVISOR and --python-exit-code 1.
 Python assertions are required here for live SDK masters, bmeshes and Undo state.
 """
@@ -38,13 +38,10 @@ def fixture(radius=500):
 
 
 def move_live_master(master):
-    # Actual-host fault injection: OCP shapes are mutable even with stable identity.
-    from OCP.TopLoc import TopLoc_Location
-    from OCP.gp import gp_Trsf, gp_Vec
+    # Actual-host fault injection: native shapes are mutable even with stable identity.
+    from narwhal3d.kernel import occt_backend as ob
     original = master.Location()
-    translation = gp_Trsf()
-    translation.SetTranslation(gp_Vec(100, 0, 0))
-    master.Location(TopLoc_Location(translation))
+    master.Location(ob.NativePlacement((1, 0, 0, 100, 0, 1, 0, 0, 0, 0, 1, 0)))
     return original
 
 

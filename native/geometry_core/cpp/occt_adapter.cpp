@@ -4812,6 +4812,8 @@ extern "C" std::int32_t narwhal_occt_adapter_make_local_move_fixture(
 #include "face_points.inc"
 #include "surface_split.inc"
 #include "surface_quality.inc"
+#include "master_codec_oracle.inc"
+#include "meshed_master_oracle.inc"
 
 // Test probe for boolean_cleanup.inc on caller-owned BinTools bytes: out[0] the INTERNAL edge
 // uses of its faces, out[1] the edges a face uses once while storing two p-curves on it (both
