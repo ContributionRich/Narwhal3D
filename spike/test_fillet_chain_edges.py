@@ -2,7 +2,7 @@
 
 Headless, no GUI, no Blender window:  scripts/run_suite.sh spike/test_fillet_chain_edges.py
 
-Oracles are read straight from OCP (endpoints, midpoints, face types), never from the code
+Oracles are read from native topology (endpoints, midpoints, face types), never from the code
 under test. Where the stated rule and the reported expectation differ, the test asserts what
 the rule does and says so in its docstring.
 """
@@ -21,25 +21,15 @@ from narwhal3d import bridge, commands, kernel, model, solid_commands as solid
 from narwhal3d.kernel import KernelError
 from narwhal3d.kernel import occt_backend as ob
 from narwhal3d.undo import UndoStack
-from OCP.BRep import BRep_Builder
-from OCP.BRepAdaptor import BRepAdaptor_Curve
-from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
-from OCP.TopAbs import TopAbs_EDGE
-from OCP.TopExp import TopExp
-from OCP.TopoDS import TopoDS, TopoDS_Compound
-from OCP.collections import IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher as _Map
-from OCP.gp import gp_Pnt
 
 
 def ends(shape):
-    """Independent oracle: ``{edge index: (start xyz, end xyz)}`` read from OCP."""
-    emap = _Map()
-    TopExp.MapShapes_s(shape, TopAbs_EDGE, emap)
+    """Independent oracle: ``{edge index: (end xyz, end xyz)}`` from each edge's own bounding
+    vertices (native topology incidence), never from the chain walk under test."""
     rows = {}
-    for k in range(1, emap.Extent() + 1):
-        a = BRepAdaptor_Curve(TopoDS.Edge(emap.FindKey(k)))
-        p, q = a.Value(a.FirstParameter()), a.Value(a.LastParameter())
-        rows[k] = ((p.X(), p.Y(), p.Z()), (q.X(), q.Y(), q.Z()))
+    for k in range(1, len(ob._unique_edges(shape)) + 1):
+        vs = [tuple(ob.vertex_at(shape, v)) for v in ob.incident_ids(shape, "edge", k, "vertex")]
+        rows[k] = (vs[0], vs[-1])
     return rows
 
 
@@ -74,17 +64,14 @@ def filleted_box():
     return ob.bevel_edges(box, 1.0, indices=vertical_edges(ends(box)))
 
 
-def compound(*edges):
-    comp = TopoDS_Compound()
-    builder = BRep_Builder()
-    builder.MakeCompound(comp)
-    for e in edges:
-        builder.Add(comp, e)
-    return comp
+def compound(*wires):
+    """One compound of the given exact line wires, built by the native compound packer."""
+    return ob.shape_from_bytes(ob.compound_bytes([ob.shape_to_bytes(w, triangles=False)
+                                                  for w in wires]))
 
 
 def line_edge(a, b):
-    return BRepBuilderAPI_MakeEdge(gp_Pnt(*a), gp_Pnt(*b)).Edge()
+    return ob.wire_from_curve({"ctype": "line", "a": list(a), "b": list(b)})
 
 
 # ---------------------------------------------------------------------------
