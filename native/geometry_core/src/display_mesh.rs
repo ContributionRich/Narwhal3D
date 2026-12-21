@@ -1039,6 +1039,83 @@ pub fn kink_parameters(brep: &[u8]) -> Result<Vec<f64>, i64> {
     }
 }
 
+/// Stock OCCT surface integral for the historical compatibility witness.
+///
+/// # Safety
+/// Trusted exact input and four writable doubles; spans must be disjoint.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_crease_raw_area_v1(
+    data: *const u8,
+    length: usize,
+    eps: f64,
+    out: *mut f64,
+) -> i32 {
+    extern "C" {
+        fn narwhal_occt_adapter_crease_raw_area(
+            data: *const u8,
+            length: usize,
+            eps: f64,
+            out: *mut f64,
+        ) -> i32;
+    }
+    if length == 0
+        || length > MAX_BUFFER_BYTES
+        || !eps.is_finite()
+        || eps <= 0.
+        || !span_metadata_is_valid(data, length)
+        || !span_metadata_is_valid(out.cast_const(), 4)
+        || spans_overlap(data, length, out.cast(), 32)
+    {
+        return ERROR_INVALID_ARGUMENT as i32;
+    }
+    unsafe { narwhal_occt_adapter_crease_raw_area(data, length, eps, out) }
+}
+
+/// Construct an exact OCCT comparison fixture from the original area catalog.
+///
+/// # Safety
+/// Input and output must be live and disjoint; the input is a trusted cap B-rep.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_crease_area_fixture_v1(
+    kind: u32,
+    cap: *const u8,
+    length: usize,
+    output: *mut u8,
+    capacity: usize,
+) -> i64 {
+    extern "C" {
+        fn narwhal_occt_adapter_crease_area_fixture(
+            kind: u32,
+            cap: *const u8,
+            length: usize,
+            output: *mut u8,
+            capacity: usize,
+            required: *mut usize,
+        ) -> i32;
+    }
+    if kind > 9
+        || length == 0
+        || length > MAX_BUFFER_BYTES
+        || capacity > MAX_BUFFER_BYTES
+        || !span_metadata_is_valid(cap, length)
+        || !output_metadata_is_valid(output, capacity)
+        || spans_overlap(cap, length, output, capacity)
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    let mut required = 0;
+    let status = unsafe {
+        narwhal_occt_adapter_crease_area_fixture(kind, cap, length, output, capacity, &mut required)
+    };
+    if status != ADAPTER_OK && status != ADAPTER_BUFFER_TOO_SMALL {
+        return adapter_error(status);
+    }
+    if required > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    required as i64
+}
+
 /// Inspect exact wrapped B-spline domains as `[edge first, edge last, spline first, spline last]`.
 ///
 /// # Safety

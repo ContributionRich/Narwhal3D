@@ -896,6 +896,66 @@ extern "C" std::int32_t narwhal_occt_adapter_validation_threads(const std::int32
   }
 }
 
+// Independent stock OCCT integration, not the application's span-safe rule.
+extern "C" int narwhal_occt_adapter_crease_raw_area(
+    const std::uint8_t* data, std::size_t length, double eps, double* out) noexcept {
+  try {
+    const auto shape = deserialize_shape(data,length);
+    GProp_GProps props;
+    BRepGProp::SurfaceProperties(shape,props,eps);
+    const auto centre = props.CentreOfMass();
+    out[0] = props.Mass(); out[1] = centre.X(); out[2] = centre.Y(); out[3] = centre.Z();
+    for (int i = 0; i < 4; ++i) if (!std::isfinite(out[i])) return kKernelFailure;
+    return kOk;
+  } catch (...) { return kKernelFailure; }
+}
+
+// Preserve the original probe's OCCT constructors, independently of recipe
+// replay. These exact fixtures exercise the bit-identical unknotted fast path.
+extern "C" int narwhal_occt_adapter_crease_area_fixture(
+    std::uint32_t kind, const std::uint8_t* cap, std::size_t length,
+    std::uint8_t* output, std::size_t capacity, std::size_t* required) noexcept {
+  try {
+    TopoDS_Shape shape;
+    switch (kind) {
+      case 0: shape = BRepPrimAPI_MakeBox(4,4,4).Shape(); break;
+      case 1: shape = BRepPrimAPI_MakeCylinder(2,5).Shape(); break;
+      case 2: shape = BRepPrimAPI_MakeCone(5,3,6).Shape(); break;
+      case 3: shape = BRepPrimAPI_MakeSphere(3).Shape(); break;
+      case 4: shape = BRepPrimAPI_MakeTorus(5,1).Shape(); break;
+      case 5: shape = BRepAlgoAPI_Cut(BRepPrimAPI_MakeBox(4,4,4).Shape(),
+          BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(2,2,-1),gp_Dir(0,0,1)),1,6).Shape()).Shape(); break;
+      case 6: {
+        const auto box = BRepPrimAPI_MakeBox(4,4,4).Shape();
+        BRepFilletAPI_MakeFillet fillet(box);
+        for (TopExp_Explorer it(box,TopAbs_EDGE);it.More();it.Next()) fillet.Add(.5,TopoDS::Edge(it.Current()));
+        shape = fillet.Shape(); break;
+      }
+      case 7: {
+        BRepOffsetAPI_ThruSections ruled(true,true);
+        for (int i = 0; i < 2; ++i) {
+          const gp_Circ circle(gp_Ax2(gp_Pnt(2*i,0,5*i),gp_Dir(0,0,1)),2);
+          ruled.AddWire(BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(circle).Edge()).Wire());
+        }
+        ruled.Build();
+        if (!ruled.IsDone()) return kKernelFailure;
+        shape = ruled.Shape(); break;
+      }
+      case 8: {
+        const auto face = deserialize_shape(cap,length);
+        if (face.ShapeType() != TopAbs_FACE) return kInvalidArgument;
+        shape = BRepPrimAPI_MakeRevol(face,gp_Ax1(gp_Pnt(-1,0,0),gp_Dir(0,1,0)),
+                                     std::acos(-1.)/2.).Shape(); break;
+      }
+      case 9: shape = BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(gp_Pln(),0,2,0,3).Face(),
+                                           gp_Vec(0,0,1)).Shape(); break;
+      default: return kInvalidArgument;
+    }
+    if (shape.IsNull()) return kKernelFailure;
+    return copy_serialized(serialize_shape(shape),output,capacity,required);
+  } catch (...) { return kKernelFailure; }
+}
+
 // Read both active topology range and spline support from the exact edge.
 extern "C" int narwhal_occt_adapter_wrapped_edge_domain(
     const std::uint8_t* data, std::size_t length, double* out) noexcept {

@@ -354,22 +354,6 @@ print('KNOTTED_EXTRUSION_VOLUME C1 knots at 0.5 and 0.2 match closed forms PASS'
 # the extrusion face ONE span too: this prism's lateral face measured 69.795 (eps 1e-10) for the
 # closed form 69. The edge is a Pythagorean-hodograph cubic with a C1 knot, so its speed is a
 # polynomial: length 23, moments 212 (x ds) and 654/5 (y ds), exact rationals.
-from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
-from OCP.BRepBuilderAPI import (BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace,
-                                BRepBuilderAPI_MakeWire)
-from OCP.BRepFilletAPI import BRepFilletAPI_MakeFillet
-from OCP.BRepGProp import BRepGProp
-from OCP.BRepOffsetAPI import BRepOffsetAPI_ThruSections
-from OCP.BRepPrimAPI import (BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCone, BRepPrimAPI_MakeCylinder,
-                             BRepPrimAPI_MakePrism, BRepPrimAPI_MakeRevol,
-                             BRepPrimAPI_MakeSphere, BRepPrimAPI_MakeTorus)
-from OCP.GProp import GProp_GProps
-from OCP.TopAbs import TopAbs_EDGE
-from OCP.TopExp import TopExp_Explorer
-from OCP.TopoDS import TopoDS
-from OCP.gp import gp_Ax1, gp_Ax2, gp_Circ, gp_Dir, gp_Pln, gp_Pnt, gp_Vec
-
-
 def knotted_ph(poles, z=0.0):
     edge = r.NurbsCurve(3, False, 4, 6)
     for i, xy in enumerate(poles):
@@ -400,40 +384,42 @@ for got in (oc.surface_centroid(faces[index - 1]), signature['centroid']):
 
 
 def raw(shape, eps):
-    props = GProp_GProps()
-    BRepGProp.SurfaceProperties_s(shape, props, eps)
-    c = props.CentreOfMass()
-    return props.Mass(), (c.X(), c.Y(), c.Z())
+    from narwhal3d import native_geometry as ng
+
+    data = oc.shape_to_bytes(shape, triangles=False)
+    out = (ctypes.c_double * 4)()
+    with ng._lock:
+        fn = ng._load_locked().library.narwhal_geometry_core_crease_raw_area_v1
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_double, ctypes.POINTER(ctypes.c_double)]
+        fn.restype = ctypes.c_int32
+        status = fn(data,len(data),eps,out)
+    assert status == 0, f'stock surface integral refused ({status})'
+    return out[0], tuple(out[1:])
 
 
-# Bit-identical on every shape without a knotted extrusion face, whole and face by face: the
-# volume fix's shape list, plus the planar faces beside the knotted one.
-box = BRepPrimAPI_MakeBox(4, 4, 4).Shape()
-fillet = BRepFilletAPI_MakeFillet(box)
-explorer = TopExp_Explorer(box, TopAbs_EDGE)
-while explorer.More():
-    fillet.Add(0.5, TopoDS.Edge(explorer.Current()))
-    explorer.Next()
-ruled = BRepOffsetAPI_ThruSections(True, True)
-for z, x in ((0, 0), (5, 2)):
-    circle = gp_Circ(gp_Ax2(gp_Pnt(x, 0, z), gp_Dir(0, 0, 1)), 2)
-    ruled.AddWire(BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(circle).Edge()).Wire())
-ruled.Build()
+def area_fixture(kind, cap):
+    from narwhal3d import native_geometry as ng
+
+    data = oc.shape_to_bytes(cap, triangles=False)
+    bytep = ctypes.POINTER(ctypes.c_ubyte)
+    with ng._lock:
+        fn = ng._load_locked().library.narwhal_geometry_core_crease_area_fixture_v1
+        fn.argtypes = [ctypes.c_uint32, ctypes.c_char_p, ctypes.c_size_t, bytep, ctypes.c_size_t]
+        fn.restype = ctypes.c_int64
+        size = fn(kind,data,len(data),None,0)
+        assert 0 < size <= ng.MAX_BUFFER_BYTES, f'area fixture {kind} refused ({size})'
+        out = (ctypes.c_ubyte * size)()
+        assert fn(kind,data,len(data),out,size) == size
+    return oc.shape_from_bytes(bytes(out))
+
+
+# Whole shapes and every face keep bit-identical stock integration on the
+# unknotted path, including the knotted revolve and natural-face prism controls.
 caps = [f for f in faces if oc._face_type_name(f) == 'PLANE']
 cap = max(caps, key=lambda f: raw(f, 1e-9)[0])
-shapes = {
-    'box': box, 'cylinder': BRepPrimAPI_MakeCylinder(2, 5).Shape(),
-    'frustum': BRepPrimAPI_MakeCone(5, 3, 6).Shape(), 'sphere': BRepPrimAPI_MakeSphere(3).Shape(),
-    'torus': BRepPrimAPI_MakeTorus(5, 1).Shape(),
-    'drilled': BRepAlgoAPI_Cut(box, BRepPrimAPI_MakeCylinder(
-        gp_Ax2(gp_Pnt(2, 2, -1), gp_Dir(0, 0, 1)), 1, 6).Shape()).Shape(),
-    'filleted': fillet.Shape(), 'oblique ruled': ruled.Shape(),
-    'knotted revolve': BRepPrimAPI_MakeRevol(cap, gp_Ax1(gp_Pnt(-1, 0, 0), gp_Dir(0, 1, 0)),
-                                             math.pi / 2).Shape(),
-    'natural-face prism': BRepPrimAPI_MakePrism(
-        BRepBuilderAPI_MakeFace(gp_Pln(), 0, 2, 0, 3).Face(), gp_Vec(0, 0, 1)).Shape(),
-}
-for name, shape in shapes.items():
+for kind, name in enumerate(('box', 'cylinder', 'frustum', 'sphere', 'torus', 'drilled',
+                             'filleted', 'oblique ruled', 'knotted revolve', 'natural-face prism')):
+    shape = area_fixture(kind, cap)
     for part in [shape] + oc.unique_faces(shape):
         for eps in (1e-9, 1e-10):
             assert oc._surface_properties(part, eps) == raw(part, eps), (name, eps)
