@@ -46,6 +46,7 @@ mod library;
 mod measure;
 mod parts;
 mod picture;
+mod popup_keys;
 mod previews;
 mod print_out;
 mod project;
@@ -231,6 +232,8 @@ pub struct App {
     last_title: Option<(std::time::Instant, usize)>,
     /// The open context or middle-button menu's row actions (it uses the choose popup).
     popup_actions: Option<Vec<ctxmenu::Action>>,
+    /// The open popup's keyboard-highlighted row, with that popup's anchor.
+    popup_row: Option<(usize, [f64; 2])>,
     /// The Gumball menu's settings (relocation, alignment, dragging).
     gum_menu: gumball_menu::State,
 }
@@ -932,6 +935,7 @@ impl App {
             view_menu: None,
             last_title: None,
             popup_actions: None,
+            popup_row: None,
             gum_menu: Default::default(),
             isolated: Vec::new(),
             points_on: Vec::new(),
@@ -3784,6 +3788,10 @@ impl App {
         if let Some(c) = self.library_key(key, text) {
             return c;
         }
+        // An open popup owns every key (shell_popup.handle_event runs first).
+        if let Some(c) = self.popup_key(key, mods, text) {
+            return c;
+        }
         if self.picture_wait && key == Key::V && mods & crate::camera::MOD_CTRL != 0 {
             return self.picture_paste();
         }
@@ -3950,6 +3958,40 @@ impl App {
             Action::Cancel if self.crv_tool.is_some() => self.curve_tool_cancel(),
             Action::Cancel if self.crv3.is_some() => self.curve3_cancel(),
             Action::Cancel if self.cplaning.is_some() => self.cplane_cancel(),
+            // Esc retires every private intake: the next typed command is a command.
+            Action::Cancel if self.sel_rect_cmd.is_some() => {
+                self.sel_rect_cmd = None;
+                self.hud.sel_rect = None;
+                self.hud.cmd.message("Selection cancelled".to_string());
+                Changed {
+                    redraw: true,
+                    ..Default::default()
+                }
+            }
+            Action::Cancel if self.gum_typed.is_some() => {
+                self.gum_typed = None;
+                self.hud.cmd.message("Gumball: cancelled");
+                Changed {
+                    redraw: true,
+                    ..Default::default()
+                }
+            }
+            Action::Cancel if self.prop_prompt.is_some() => {
+                let which = self.prop_prompt.take().expect("checked");
+                self.hud.cmd.message(format!("{which}: cancelled"));
+                Changed {
+                    redraw: true,
+                    ..Default::default()
+                }
+            }
+            Action::Cancel if self.renaming.is_some() => {
+                self.renaming = None;
+                self.hud.cmd.message("Rename layer: cancelled");
+                Changed {
+                    redraw: true,
+                    ..Default::default()
+                }
+            }
             Action::Cancel if self.gum_menu.strength_prompt => {
                 self.gum_menu.strength_prompt = false;
                 self.hud.cmd.message("Gumball: drag strength unchanged");
@@ -5564,7 +5606,9 @@ impl App {
             }
         };
         if self.hud.choose_popup.is_some() {
-            marks.choose_hover = self.cursor.and_then(|(x, y)| self.hud.choose_row_at(x, y));
+            marks.choose_hover = self
+                .popup_key_row()
+                .or_else(|| self.cursor.and_then(|(x, y)| self.hud.choose_row_at(x, y)));
             let Some((cands, _)) = &self.choosing else {
                 return;
             };
@@ -13467,3 +13511,7 @@ mod status_acceptance;
 
 #[cfg(test)]
 mod helper_acceptance;
+
+#[cfg(test)]
+#[path = "app/intake_cancel_tests.rs"]
+mod intake_cancel_tests;
