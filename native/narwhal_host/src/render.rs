@@ -1226,12 +1226,26 @@ impl Renderer {
 
     /// Draws one view into its rect (`cam.x0, y0, width, height`) in display `mode`,
     /// clearing the whole target first when `clear` (the first view of a frame).
-    #[allow(clippy::too_many_arguments)]
     pub fn draw_view(
         &self,
         gpu: &Gpu,
         cam: &Camera,
         mode: Mode,
+        target: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+        clear: bool,
+    ) {
+        self.draw_view_grid(gpu, cam, mode, GridSettings::default(), target, depth, clear);
+    }
+
+    /// [`Renderer::draw_view`] with the pane's own Grid settings.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_view_grid(
+        &self,
+        gpu: &Gpu,
+        cam: &Camera,
+        mode: Mode,
+        grid_settings: GridSettings,
         target: &wgpu::TextureView,
         depth: &wgpu::TextureView,
         clear: bool,
@@ -1413,7 +1427,7 @@ impl Renderer {
         // MEASURED ui.py `grid_shown_in`: no grid in a Rendered pane. OURS: none on
         // a paper line mode either.
         let grid = (mode != Mode::Rendered && !style.is_some_and(|s| s.paper))
-            .then(|| self.write_grid(gpu, cam, cols))
+            .then(|| self.write_grid(gpu, cam, cols, grid_settings))
             .flatten();
         let mut enc = gpu.device.create_command_encoder(&Default::default());
         {
@@ -1824,8 +1838,13 @@ fn grid_resources(
 impl Renderer {
     /// Writes the grid's uniforms and quad for `cam`; `None` when the grid is hidden
     /// (grid_render.py `grid_parameters` returned None), else (multiply, vertex count).
-    fn write_grid(&self, gpu: &Gpu, cam: &Camera, view_proj: [f32; 16]) -> Option<(bool, u32)> {
-        let settings = GridSettings::default();
+    fn write_grid(
+        &self,
+        gpu: &Gpu,
+        cam: &Camera,
+        view_proj: [f32; 16],
+        settings: GridSettings,
+    ) -> Option<(bool, u32)> {
         let p = narwhal_ui_core::grid_render::grid_parameters(settings, GRID_LINE_WIDTH)
             .ok()
             .flatten()?;

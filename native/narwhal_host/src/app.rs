@@ -17,7 +17,6 @@ use narwhal_command_core::engine::Input;
 use narwhal_command_core::protocol::StepKind;
 use narwhal_host_chrome::{Action as ChromeAction, Input as ChromeInput, PointerButton};
 use narwhal_pure_core::pointdisplay as pd;
-use narwhal_ui_core::grid_render::GridSettings;
 use narwhal_ui_core::routing::Key;
 use std::collections::BTreeSet;
 
@@ -51,6 +50,7 @@ mod previews;
 mod print_out;
 mod project;
 mod selcmds;
+mod setcmds;
 mod viewcmds;
 pub use ai_panel::service_ai_capture;
 pub use picture::service_capture;
@@ -155,6 +155,7 @@ pub struct App {
     objc_sticky: narwhal_command_core::object_cmds::Sticky,
     /// The prompted/measured selection commands (`selcmds`) and their remembered limits.
     selc: Option<selcmds::Running>,
+    setc: Option<setcmds::Running>,
     selc_sticky: Vec<(u32, narwhal_command_core::selection::Threshold)>,
     /// The AutoSave settings (None: this run never autosaves, e.g. tests).
     pub autosave_settings: Option<narwhal_host_document::autosave::AutosaveSettings>,
@@ -533,7 +534,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 96] = [
+pub const HOST_RUN_COMMANDS: [&str; 98] = [
     "Text",
     "Leader",
     "Dim",
@@ -627,6 +628,8 @@ pub const HOST_RUN_COMMANDS: [&str; 96] = [
     "SelSmall",
     "Zoom",
     "Plan",
+    "Grid",
+    "SnapSize",
     "CopyToClipboard",
     "Cut",
     "Paste",
@@ -965,6 +968,7 @@ impl App {
             objc: None,
             objc_sticky: Default::default(),
             selc: None,
+            setc: None,
             selc_sticky: Vec::new(),
             autosave_settings: None,
             prefs_path: None,
@@ -1837,7 +1841,7 @@ impl App {
             first_point: self.from().is_none(),
             grid: self.hud.flag("grid_snap"),
             ortho: self.hud.flag("ortho"),
-            grid_spacing: GridSettings::default().spacing,
+            grid_spacing: self.scene.views[self.scene.active].grid.snap_spacing,
         }
     }
 
@@ -2026,6 +2030,7 @@ impl App {
 
     pub fn sync(&mut self) {
         self.sync_history_cplanes();
+        self.sync_history_grids();
         if let Some(notice) = self
             .history
             .authority
@@ -2078,7 +2083,8 @@ impl App {
             || self.crv3.is_some()
             || self.cplaning.is_some()
             || self.objc.is_some()
-            || self.selc.is_some();
+            || self.selc.is_some()
+            || self.setc.is_some();
         self.hud.prompt = self.runner.prompt().map(str::to_string);
         if !active {
             self.lock = None;
@@ -3154,6 +3160,9 @@ impl App {
         if let Some(c) = self.zoom_plan_command(line) {
             return c;
         }
+        if let Some(c) = self.setc_command(word) {
+            return c;
+        }
         if self.runner.resolve(word).as_deref() == Some("Osnap") {
             let v = self.hud.bands(self.width, self.height).viewport;
             self.hud.osnap_popup = Some((
@@ -3923,6 +3932,12 @@ impl App {
                 self.hud.cmd.clear();
                 self.cplane_input(&line)
             }
+            Action::Run(line) if self.setc.is_some() => {
+                self.hud.cmd.clear();
+                let c = self.setc_input(&line);
+                self.sync();
+                c
+            }
             Action::Run(line) if self.selc.is_some() => {
                 self.hud.cmd.clear();
                 let c = self.selc_input(&line);
@@ -4040,6 +4055,7 @@ impl App {
             Action::Cancel if self.crv3.is_some() => self.curve3_cancel(),
             Action::Cancel if self.cplaning.is_some() => self.cplane_cancel(),
             Action::Cancel if self.objc.is_some() => self.objc_cancel(),
+            Action::Cancel if self.setc.is_some() => self.setc_cancel(),
             Action::Cancel if self.selc.is_some() => self.selc_cancel(),
             Action::Cancel if self.gum_menu.strength_prompt => {
                 self.gum_menu.strength_prompt = false;
@@ -5340,7 +5356,7 @@ impl App {
         let grid = self
             .hud
             .flag("grid_snap")
-            .then_some(GridSettings::default().spacing);
+            .then_some(self.scene.views[self.scene.active].grid.snap_spacing);
         // An object snap under the cursor (osnap on, Alt not held) carries the widget
         // centre onto it (host_gumball: Origin drags).
         // Smooth Dragging (the Gumball menu) ignores object snaps.

@@ -12,8 +12,8 @@
 //! Host facts (OURS where noted):
 //! * SelShortCrv: the exact arc length (pure_core `nurbs_curve_length`).
 //! * SelSmall: the exact tight bounding-box diagonal of curves (pure_core extremum
-//!   solver), points (0) and meshes (their vertices). Surfaces and solids are not
-//!   measured in the native host yet: they are never selected, and the command says so.
+//!   solver), points (0) and meshes (their vertices); surfaces and solids use their
+//!   exact shape's OCCT-measured box (host_document `exact_bounds`), never a display mesh.
 //! * SelDup: a fingerprint of the shape and position -- the curve's order, knots and
 //!   control points, the point, the mesh, the solid's exact recipe or the brep's faces.
 //! * SelBadObjects: openNURBS-style validity of the stored data (finite coordinates;
@@ -185,9 +185,14 @@ impl App {
             f.fingerprint = match command {
                 sel::SELECT_ID => Some(o.id_string()),
                 sel::SELECT_DUPLICATES => fingerprint(&o.geometry),
-                sel::SELECT_SHORT_CURVES | sel::SELECT_SMALL => {
-                    measure(command, &o.geometry).map(|v| format!("{v:?}"))
-                }
+                sel::SELECT_SHORT_CURVES => measure(command, &o.geometry).map(|v| format!("{v:?}")),
+                // Surfaces and solids: the exact shape's OCCT-measured box.
+                sel::SELECT_SMALL => measure(command, &o.geometry)
+                    .or_else(|| {
+                        let b = doc?.exact_bounds(hd::Id(o.id)).ok()?;
+                        Some(diagonal([b[0], b[1], b[2]], [b[3], b[4], b[5]]))
+                    })
+                    .map(|v| format!("{v:?}")),
                 _ => None,
             };
             if command == sel::SELECT_BAD_OBJECTS && !valid(&o.geometry) {
@@ -403,11 +408,15 @@ impl App {
                 .objects
                 .iter()
                 .filter(|o| matches!(o.geometry, Geometry::Brep { .. } | Geometry::Solid(_)))
+                .filter(|o| {
+                    let doc = self.history.authority.as_ref().map(|a| &a.doc);
+                    doc.is_none_or(|d| d.exact_bounds(hd::Id(o.id)).is_err())
+                })
                 .count();
             if unmeasured > 0 {
                 self.hud.cmd.message(format!(
-                    "SelSmall: {unmeasured} surface or solid object(s) not measured -- not \
-                     implemented in the native host yet"
+                    "SelSmall: {unmeasured} surface or solid object(s) have no exact shape to \
+                     measure; not selected"
                 ));
             }
         }
@@ -493,6 +502,19 @@ mod tests {
         typed(&mut a, "SelDup\n");
         assert_eq!(a.scene.selected, vec![dup as u32]);
         assert_eq!(last(&a), "Found 1 duplicate. 1 object added to selection.");
+    }
+
+    /// SelSmall measures solids on their exact shape: a 3x4x12 box's diagonal is 13.
+    #[test]
+    fn sel_small_measures_solids_exactly() {
+        let mut a = app();
+        typed(&mut a, "Box\n0,0,0\n3,4,0\n12\n");
+        let n = a.scene.doc.objects.len();
+        assert_eq!(n, 1, "{}", last(&a));
+        typed(&mut a, "SelSmall\n12.999\n");
+        assert!(a.scene.selected.is_empty(), "{}", last(&a));
+        typed(&mut a, "SelSmall\n13.000001\n");
+        assert_eq!(a.scene.selected, vec![0], "{}", last(&a));
     }
 
     #[test]

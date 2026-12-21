@@ -75,6 +75,23 @@ pub struct View {
     pub camera: Camera,
     /// This pane's display mode (the reference application keeps one per viewport).
     pub mode: Mode,
+    /// This pane's Grid settings (the Grid / SnapSize commands): the drawn grid and
+    /// the grid-snap spacing.
+    pub grid: narwhal_ui_core::grid_settings::GridSettings,
+}
+
+impl View {
+    /// The renderer's grid for this pane (ui.py `_grid_settings_for_area`).
+    pub fn grid_render(&self) -> narwhal_ui_core::grid_render::GridSettings {
+        let g = &self.grid;
+        narwhal_ui_core::grid_render::GridSettings {
+            spacing: g.minor_spacing,
+            line_count: g.grid_line_count.min(i64::MAX as u64) as i64,
+            major_every: g.major_interval.min(i64::MAX as u64) as i64,
+            show_grid: g.show_grid,
+            show_axes: g.show_grid_axes,
+        }
+    }
 }
 
 /// The layout file's name for a display mode (OURS).
@@ -170,6 +187,7 @@ impl Scene {
                 name: n.to_string(),
                 camera: Camera::named(n, width, height).expect("a default named view"),
                 mode: Mode::Shaded,
+                grid: Default::default(),
             })
             .collect();
         let mut scene = Self {
@@ -419,6 +437,7 @@ impl Scene {
                     name: v.name.clone(),
                     camera,
                     mode: v.mode.unwrap_or(current),
+                    grid: Default::default(),
                 }
             })
             .collect();
@@ -451,6 +470,7 @@ impl Scene {
                 name: n.to_string(),
                 camera: Camera::named(n, w, h).expect("a default named view"),
                 mode,
+                grid: Default::default(),
             })
             .collect();
         self.rects = rects;
@@ -591,7 +611,7 @@ impl Scene {
     ) {
         for (i, k) in self.visible_views().into_iter().enumerate() {
             let v = &self.views[k];
-            renderer.draw_view(gpu, &v.camera, v.mode, target, depth, i == 0);
+            renderer.draw_view_grid(gpu, &v.camera, v.mode, v.grid_render(), target, depth, i == 0);
         }
     }
 
@@ -610,7 +630,7 @@ impl Scene {
         renderer.mode = v.mode;
         self.upload(gpu, &mut renderer);
         let t = render::Offscreen::new(gpu, w, h);
-        renderer.draw_view(gpu, &cam, v.mode, &t.color_view, &t.depth_view, true);
+        renderer.draw_view_grid(gpu, &cam, v.mode, v.grid_render(), &t.color_view, &t.depth_view, true);
         Ok((w, h, t.read(gpu)))
     }
 
@@ -635,7 +655,7 @@ impl Scene {
         renderer.mode = v.mode;
         self.upload(gpu, &mut renderer);
         let t = render::Offscreen::new(gpu, w, h);
-        renderer.draw_view(gpu, &cam, v.mode, &t.color_view, &t.depth_view, true);
+        renderer.draw_view_grid(gpu, &cam, v.mode, v.grid_render(), &t.color_view, &t.depth_view, true);
         let depth = renderer.read_depth(gpu).ok_or("no depth")?;
         Ok((w, h, t.read(gpu), depth))
     }
@@ -729,10 +749,11 @@ impl Scene {
         cam.width = width as f64;
         cam.height = height as f64;
         let target = render::Offscreen::new(gpu, width, height);
-        renderer.draw_view(
+        renderer.draw_view_grid(
             gpu,
             &cam,
             mode,
+            self.views[k].grid_render(),
             &target.color_view,
             &target.depth_view,
             true,
