@@ -1120,6 +1120,107 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_pipe_thick(
   });
 }
 
+// Freeform test oracle: evaluate input Bernstein polynomials and exact circle
+// formulas independently of the wire builder and corrected-Frenet producer.
+extern "C" int narwhal_occt_adapter_freeform_witness(
+    const std::uint8_t* data, std::size_t length, std::uint32_t mode,
+    const double* inputs, std::size_t count, const double* matrix, double* report) noexcept {
+  try {
+    const auto shape = deserialize_shape(data, length);
+    if (mode == 2) return BRepAlgoAPI_Check(shape, true, true).IsValid() ? 0 : 1;
+    ShapeMap faces, edges, solids;
+    map_shapes(shape, TopAbs_FACE, faces);
+    map_shapes(shape, TopAbs_EDGE, edges);
+    map_shapes(shape, TopAbs_SOLID, solids);
+    if (faces.Extent() != 1 || edges.Extent() != 4 || solids.Extent() != 0 ||
+        !BRepCheck_Analyzer(shape).IsValid()) return 1;
+    const auto surface = Handle(Geom_BSplineSurface)::DownCast(
+        BRep_Tool::Surface(TopoDS::Face(faces.FindKey(1))));
+    if (surface.IsNull() || surface->UDegree() != 2 || surface->VDegree() < 2 ||
+        surface->NbUKnots() != 2 || (!surface->IsURational() && !surface->IsVRational())) return 2;
+    for (int i = 2; i < surface->NbVKnots(); ++i)
+      if (surface->VDegree() - surface->VMultiplicity(i) < 2) return 2;
+    std::fill_n(report, 3, 0.);
+    if (mode == 3) return 0;  // Topology/basis only, for the host command suite.
+    const auto max_error = [](double& max, double value) {
+      if (!std::isfinite(value)) throw std::invalid_argument("nonfinite oracle value");
+      max = std::max(max, value);
+    };
+    if (mode == 1) {
+      // Literal nonplanar cubic rail and its analytic first derivative.
+      for (int j = 0; j <= 64; ++j) {
+        const double t = j/64.;
+        const gp_Pnt origin(6*t*t-2*t*t*t, 3*t*t-4*t*t*t, 9*t);
+        const auto tangent = gp_Vec(12*t-6*t*t, 6*t-12*t*t, 9.).Normalized();
+        for (int i = 0; i <= 16; ++i)
+          max_error(report[0], std::abs(gp_Vec(origin, surface->Value(i/16.,t)).Dot(tangent)));
+      }
+      for (int k = 2; k < surface->NbVKnots(); ++k) {
+        const double t = surface->VKnot(k);
+        const double delta = std::min(t-surface->VKnot(k-1), surface->VKnot(k+1)-t)*1e-7;
+        for (int i = 0; i <= 16; ++i) {
+          const auto normal = [&](double v) {
+            gp_Pnt p;
+            gp_Vec du, dv;
+            surface->D1(i/16., v, p, du, dv);
+            return du.Crossed(dv);
+          };
+          const auto a = normal(t-delta), b = normal(t+delta);
+          if (!(a.Magnitude() > 1e-6 && b.Magnitude() > 1e-6)) return 3;
+          max_error(report[1], a.Angle(b));
+        }
+      }
+      return 0;
+    }
+    const auto point = [&](const double* row, double u) {
+      const double v = 1.-u;
+      gp_Pnt p;
+      if (row[0] == 0.) {
+        const double t = row[1]+u*(row[2]-row[1]);
+        const gp_Vec x(row[7],row[8],row[9]), n(row[10],row[11],row[12]);
+        p = gp_Pnt(row[4],row[5],row[6]).Translated(
+            (x.Multiplied(std::cos(t)) + n.Crossed(x).Multiplied(std::sin(t))).Multiplied(row[13]));
+      } else {
+        const int degree = row[0] == 2. ? 2 : 3;
+        const std::array<double, 4> basis = degree == 2 ?
+            std::array<double,4>{v*v,2*u*v,u*u,0.} : std::array<double,4>{v*v*v,3*u*v*v,3*u*u*v,u*u*u};
+        gp_XYZ sum(0.,0.,0.);
+        double weight = 0.;
+        for (int i = 0; i <= degree; ++i) {
+          const double* pole = row+4+4*i;
+          const double w = basis[i]*pole[3];
+          sum += gp_XYZ(pole[0],pole[1],pole[2])*w;
+          weight += w;
+        }
+        p = gp_Pnt(sum/weight);
+      }
+      if (!matrix) return p;
+      const auto row_value = [&](int i) {
+        const double* m = matrix + 4*i;
+        return m[0]*p.X()+m[1]*p.Y()+m[2]*p.Z()+m[3];
+      };
+      return gp_Pnt(row_value(0),row_value(1),row_value(2));
+    };
+    for (std::size_t j = 1; j < count; ++j) {
+      const double* row = inputs + 20*j;
+      const auto iso = surface->VIso(row[3]);
+      for (int i = 0; i <= 128; ++i) {
+        const auto expected = point(row, i/128.);
+        GeomAPI_ProjectPointOnCurve along_iso(expected, iso);
+        GeomAPI_ProjectPointOnSurf onto_surface(expected, surface);
+        if (along_iso.NbPoints() == 0 || !onto_surface.IsDone() || onto_surface.NbPoints() == 0) return 3;
+        max_error(report[0], along_iso.LowerDistance());
+        max_error(report[1], onto_surface.LowerDistance());
+      }
+    }
+    for (int i = 0; i <= 256; ++i) {
+      const double u = i/256., t = inputs[1]+u*(inputs[2]-inputs[1]);
+      max_error(report[2], point(inputs,u).Distance(surface->Value(0.,t)));
+    }
+    return 0;
+  } catch (...) { return 3; }
+}
+
 // Negative fixture only: move one pole whose basis support misses every
 // constrained station, then measure the actual boundary and interior geometry.
 extern "C" int narwhal_occt_adapter_interior_corruption(

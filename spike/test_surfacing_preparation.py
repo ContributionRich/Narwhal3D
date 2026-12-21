@@ -1,6 +1,7 @@
 """Real-curve station fidelity and immutable preparation; no command/UI activation."""
 import copy
 import json
+from io import BytesIO
 import math
 import os
 from pathlib import Path
@@ -11,10 +12,38 @@ import time
 import unittest
 from unittest.mock import patch
 
-from test_surfacing_freeform import bridge, kernel, ob, sb, ng, r3, surface, exact_curve, fixture
+from test_surfacing_freeform import bridge, kernel, ob, sb, ng, r3, fixture
+from OCP.BRep import BRep_Tool
+from OCP.BRepAdaptor import BRepAdaptor_Curve
+from OCP.BinTools import BinTools
+from OCP.TopoDS import TopoDS, TopoDS_Shape
 from OCP.GeomAPI import GeomAPI_ProjectPointOnCurve
 from OCP.gp import gp_Pnt
 from narwhal3d.model import NarwhalModel
+
+
+# SDK oracle for preparation and the separate STEP interoperability fixtures.
+def exact_curve(recipe):
+    return BRepAdaptor_Curve(oracle_part(ob, ob._unique_edges(ob.wire_from_curve(recipe))[0], TopoDS.Edge))
+
+
+def oracle_part(ob, native, cast=None):
+    part = TopoDS_Shape()
+    BinTools.Read_s(part, BytesIO(ob.shape_to_bytes(native, triangles=False)))
+    assert not part.IsNull(), 'independent OCP reader found no shape'
+    return part if cast is None else cast(part)
+
+
+def surface(shape):
+    assert ob.is_valid(shape) and not ob.is_airtight(shape)
+    assert ob.face_types(shape)=={'BSPLINE':1}
+    assert len(ob._unique_edges(shape))==4
+    s=BRep_Tool.Surface_s(oracle_part(ob, ob.unique_faces(shape)[0], TopoDS.Face))
+    assert s.UDegree()==2 and s.VDegree()>=2
+    assert s.IsURational() or s.IsVRational()
+    assert s.NbUKnots()==2
+    assert all(s.VDegree()-s.VMultiplicity(i)>=2 for i in range(2,s.NbVKnots()))
+    return s
 
 
 def sources(kind='arc', reverse_rail=False, reverse_middle=False, update=0):

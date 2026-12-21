@@ -213,6 +213,54 @@ pub unsafe extern "C" fn narwhal_geometry_core_sweep1_freeform_approx_v1(
     result
 }
 
+/// Independent Freeform fixture projection, regularity and prism oracle.
+///
+/// # Safety
+/// Trusted BinTools input. In mode 0 `inputs` holds `20 * count` doubles (rail
+/// followed by the sections); in other modes it is null. `matrix` is null
+/// or twelve doubles, and `report` is three doubles. Spans must be disjoint.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_freeform_witness_v1(
+    data: *const u8,
+    length: usize,
+    mode: u32,
+    inputs: *const f64,
+    count: usize,
+    matrix: *const f64,
+    report: *mut f64,
+) -> i32 {
+    extern "C" {
+        fn narwhal_occt_adapter_freeform_witness(
+            data: *const u8,
+            length: usize,
+            mode: u32,
+            inputs: *const f64,
+            count: usize,
+            matrix: *const f64,
+            report: *mut f64,
+        ) -> i32;
+    }
+    if length == 0
+        || length > MAX_BUFFER_BYTES
+        || mode > 3
+        || !span_metadata_is_valid(data, length)
+        || !span_metadata_is_valid(report.cast_const(), 3)
+        || spans_overlap(data, length, report.cast(), 24)
+        || (!matrix.is_null()
+            && (!span_metadata_is_valid(matrix, 12)
+                || spans_overlap(matrix.cast(), 96, report.cast(), 24)))
+        || (mode == 0
+            && (!(3..=5).contains(&count)
+                || !span_metadata_is_valid(inputs, 20 * count)
+                || spans_overlap(inputs.cast(), 160 * count, report.cast(), 24)))
+    {
+        return -1;
+    }
+    unsafe {
+        narwhal_occt_adapter_freeform_witness(data, length, mode, inputs, count, matrix, report)
+    }
+}
+
 /// Independent parallel Sweep1 oracle for the fixed test fixture.
 ///
 /// # Safety

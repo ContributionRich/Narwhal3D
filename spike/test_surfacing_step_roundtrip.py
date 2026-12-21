@@ -13,22 +13,24 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from test_surfacing_freeform import MATRIX, build, fixture, ob, surface
+from test_surfacing_freeform import MATRIX, build, fixture, ob
+from test_surfacing_preparation import oracle_part, surface
+from test_surfacing_interior import change_only_interior
 from OCP.BRep import BRep_Tool
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Check
 from OCP.BRepAdaptor import BRepAdaptor_Curve
 from OCP.BRepBndLib import BRepBndLib
-from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
 from OCP.BRepCheck import BRepCheck_Analyzer, BRepCheck_Shell, BRepCheck_NoError
 from OCP.BRepClass3d import BRepClass3d_SolidClassifier
 from OCP.BRepGProp import BRepGProp
 from OCP.BRepTools import BRepTools
 from OCP.Bnd import Bnd_Box
 from OCP.GProp import GProp_GProps
-from OCP.TopAbs import TopAbs_OUT, TopAbs_SHELL, TopAbs_SOLID, TopAbs_VERTEX, TopAbs_WIRE
-from OCP.TopExp import TopExp_Explorer
+from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_OUT, TopAbs_SHELL, TopAbs_SOLID, TopAbs_VERTEX, TopAbs_WIRE
+from OCP.TopExp import TopExp, TopExp_Explorer
+from OCP.collections import IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher as ShapeMap
 from OCP.TopoDS import TopoDS
-from OCP.gp import gp_Pnt, gp_Vec
+from OCP.gp import gp_Pnt
 
 
 # OURS: this direction passes OCCT's self-intersection check before/after STEP.
@@ -53,15 +55,29 @@ def explored(shape, kind):
     return result
 
 
+def parts(shape, kind, cast):
+    found = ShapeMap()
+    TopExp.MapShapes_s(shape, kind, found)
+    return [cast(found.FindKey(i)) for i in range(1, found.Extent() + 1)]
+
+
+def faces(shape):
+    return parts(shape, TopAbs_FACE, TopoDS.Face)
+
+
+def edges(shape):
+    return parts(shape, TopAbs_EDGE, TopoDS.Edge)
+
+
 def mass_properties(shape):
     props = GProp_GProps()
-    BRepGProp.VolumeProperties_s(shape, props, 1e-13)
+    BRepGProp.VolumeProperties_s(oracle_part(ob, shape), props, 1e-13)
     return props.Mass(), props.CentreOfMass().Coord()
 
 
 def bounds(shape):
     box = Bnd_Box()
-    BRepBndLib.AddOptimal_s(shape, box, False, False)
+    BRepBndLib.AddOptimal_s(oracle_part(ob, shape), box, False, False)
     return (*box.CornerMin().Coord(), *box.CornerMax().Coord())
 
 
@@ -73,6 +89,8 @@ def max_error(a, b):
 
 def topology(shape):
     # Do not rely on export text or the producer's validity/solid claims.
+    require(ob.face_types(shape) == EXPECTED_TYPES, 'topology: six spline faces, no facets')
+    shape = oracle_part(ob, shape)
     require(BRepCheck_Analyzer(shape).IsValid(), 'validity: OCCT analyzer')
     require(BRepAlgoAPI_Check(shape, True, True).IsValid(), 'validity: no self-intersections')
     require(len(explored(shape, TopAbs_SOLID)) == 1, 'airtightness: single solid')
@@ -83,17 +101,17 @@ def topology(shape):
     classifier = BRepClass3d_SolidClassifier(shape)
     classifier.PerformInfinitePoint(1e-7)
     require(classifier.State() == TopAbs_OUT, 'orientation: infinity must be outside')
-    require(ob.face_types(shape) == EXPECTED_TYPES, 'topology: six spline faces, no facets')
-    require(len(ob._unique_edges(shape)) == 12, 'topology: twelve unique edges')
-    for face in ob.unique_faces(shape):
+    require(len(edges(shape)) == 12, 'topology: twelve unique edges')
+    for face in faces(shape):
         require(len(explored(face, TopAbs_WIRE)) == 1, 'topology: one wire per face')
-        require(len(ob._unique_edges(face)) == 4, 'topology: four edges per face')
+        require(len(edges(face)) == 4, 'topology: four edges per face')
 
 
 def spline_data(shape):
     """World-space support data and trim intervals, read from this shape alone."""
-    faces = []
-    for face in ob.unique_faces(shape):
+    shape = oracle_part(ob, shape)
+    face_data = []
+    for face in faces(shape):
         s = BRep_Tool.Surface_s(face)
         # STEP rounds near-constant weights (~1e-13), changing Is*Rational flags.
         # Compare EVERY weight below, not those roundoff-sensitive cached flags.
@@ -108,9 +126,9 @@ def spline_data(shape):
                  + list(BRepTools.UVBounds_s(face)))
         poles = [c for i in range(1, s.NbUPoles()+1) for j in range(1, s.NbVPoles()+1)
                  for c in s.Pole(i, j).Coord()]
-        faces.append((signature, basis, poles))
-    edges = []
-    for edge in ob._unique_edges(shape):
+        face_data.append((signature, basis, poles))
+    edge_data = []
+    for edge in edges(shape):
         adaptor = BRepAdaptor_Curve(edge)
         # This fixture preserves exact spline curves too, including straight sides.
         c = adaptor.BSpline()
@@ -120,8 +138,8 @@ def spline_data(shape):
                  + [c.Weight(i) for i in range(1, c.NbPoles()+1)]
                  + [adaptor.FirstParameter(), adaptor.LastParameter()])
         poles = [x for i in range(1, c.NbPoles()+1) for x in c.Pole(i).Coord()]
-        edges.append((signature, basis, poles))
-    return faces, edges
+        edge_data.append((signature, basis, poles))
+    return face_data, edge_data
 
 
 def match_splines(expected, actual, factor, label):
@@ -154,12 +172,13 @@ def correspondence(original, imported, factor=1.):
     fm, fp, fb = match_splines(before_faces, after_faces, factor, 'surface')
     em, ep, eb = match_splines(before_edges, after_edges, factor, 'edge')
     # Equal supports alone would not detect rewiring the trims onto other faces.
-    old_edges, new_edges = ob._unique_edges(original), ob._unique_edges(imported)
-    old_faces, new_faces = ob.unique_faces(original), ob.unique_faces(imported)
+    original, imported = oracle_part(ob, original), oracle_part(ob, imported)
+    old_edges, new_edges = edges(original), edges(imported)
+    old_faces, new_faces = faces(original), faces(imported)
     for i, j in enumerate(fm):
-        before = Counter(em[k] for e in ob._unique_edges(old_faces[i])
+        before = Counter(em[k] for e in edges(old_faces[i])
                          for k, edge in enumerate(old_edges) if e.IsSame(edge))
-        after = Counter(k for e in ob._unique_edges(new_faces[j])
+        after = Counter(k for e in edges(new_faces[j])
                         for k, edge in enumerate(new_edges) if e.IsSame(edge))
         require(before == after, 'correspondence: face/edge incidence')
     return dict(surface_pole_error_mm=fp, edge_pole_error_mm=ep,
@@ -177,7 +196,7 @@ def position(original, imported, factor=1.):
     # transformed prism corner MUST be (13,-4,2), not an origin-centered copy.
     anchor = gp_Pnt(13*factor, -4*factor, 2*factor)
     anchor_error = min(anchor.Distance(BRep_Tool.Pnt_s(TopoDS.Vertex(v)))
-                       for v in explored(imported, TopAbs_VERTEX))
+                       for v in explored(oracle_part(ob, imported), TopAbs_VERTEX))
     require(anchor_error < DISTANCE_TOL, f'position: anchor error {anchor_error:.9g} mm')
     return error
 
@@ -219,30 +238,9 @@ def derived_prism(open_face):
 
 def interior_mutant(open_face):
     """Change an interior coefficient with support clear of all constrained sections."""
-    original = surface(open_face)
-    changed = original.Copy()
-    knots = [original.VKnot(i) for i in range(1, original.NbVKnots()+1)
-             for _ in range(original.VMultiplicity(i))]
-    stations = fixture()[2]
-    j = next(j for j in range(2, original.NbVPoles())
-             if knots[j-1] > stations[0] and knots[j+original.VDegree()] < stations[1])
-    changed.SetPole(2, j, changed.Pole(2, j).Translated(gp_Vec(.04, -.03, .02)),
-                    original.Weight(2, j))
-    for v in stations:
-        for i in range(33):
-            require(original.Value(i/32, v).Distance(changed.Value(i/32, v)) < 1e-12,
-                    'mutation fixture: constrained section changed')
-    for u in (0., 1.):
-        for i in range(129):
-            require(original.Value(u, i/128).Distance(changed.Value(u, i/128)) < 1e-12,
-                    'mutation fixture: boundary/rail changed')
-    deviation = max(original.Value(.5, i/256).Distance(changed.Value(.5, i/256))
-                    for i in range(257))
-    require(deviation > 1e-4, 'mutation fixture: no meaningful interior change')
-    face = BRepBuilderAPI_MakeFace(changed, 1e-7).Face()
-    face.Orientation(open_face.Orientation())
+    changed, deviation = change_only_interior(open_face, ob)
     print(f'MEASURED interior corruption: {deviation:.9g} model units; constraints unchanged')
-    return face
+    return changed
 
 
 def mutated_export(original, open_face, mutation):
