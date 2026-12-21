@@ -807,7 +807,8 @@ impl CommandId {
                             ),
                             mode("Direction"),
                             option("BothSides", OptionKind::Toggle, Some(Value::Bool(false))),
-                            option("Solid", OptionKind::Toggle, Some(Value::Bool(true))),
+                            // Solid defaults No, as ExtrudeSrf today (MEASURED: "Solid=No  DeleteInput=No").
+                            option("Solid", OptionKind::Toggle, Some(Value::Bool(false))),
                             option("DeleteInput", OptionKind::Toggle, Some(Value::Bool(false))),
                             option(
                                 "DraftAngle",
@@ -824,6 +825,8 @@ impl CommandId {
                                 Some(Value::Text("Sharp".into())),
                             ),
                             option("FlipAngle", OptionKind::Toggle, Some(Value::Bool(false))),
+                            // OURS: KeepOriginal is not a reference option; it vetoes DeleteInput
+                            // (ExtrudeCommandRequest::removes_input).
                             option("KeepOriginal", OptionKind::Toggle, Some(Value::Bool(false))),
                             mode("SetBasePoint"),
                         ],

@@ -89,6 +89,12 @@ impl ExtrudeCommandRequest {
     pub fn keep_original(&self) -> bool {
         self.flags & EXTRUDE_CMD_KEEP_ORIGINAL != 0
     }
+
+    /// Whether the inputs leave the document. OURS: KeepOriginal (not a reference
+    /// option) wins over DeleteInput, so only DeleteInput=Yes without it removes them.
+    pub fn removes_input(&self) -> bool {
+        self.delete_input() && !self.keep_original()
+    }
 }
 
 /// Read-only state for the host's preview, pick constraint and prompts.
@@ -169,7 +175,7 @@ impl ExtrudeState {
         }
         self.unified.both_sides = toggle("BothSides", false);
         self.unified.flip = toggle("FlipAngle", false);
-        self.unified.cap_ends = toggle("Solid", true);
+        self.unified.cap_ends = toggle("Solid", false);
         self.unified.keep_original = toggle("KeepOriginal", false);
         self.unified.direction_mode = if self.direction_index.is_some() {
             DirectionMode::PickAxis

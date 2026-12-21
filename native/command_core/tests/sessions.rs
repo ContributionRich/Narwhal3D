@@ -3656,7 +3656,8 @@ use narwhal_command_core::extrude::{
     EXTRUDE_TO_BOUNDARY,
 };
 use narwhal_command_core::extrude::{
-    EXTRUDE_CMD_BOTH_SIDES, EXTRUDE_CMD_CLAMPED, EXTRUDE_CMD_SOLID, EXTRUDE_CMD_SPLIT_HALVES,
+    EXTRUDE_CMD_BOTH_SIDES, EXTRUDE_CMD_CLAMPED, EXTRUDE_CMD_DELETE_INPUT,
+    EXTRUDE_CMD_KEEP_ORIGINAL, EXTRUDE_CMD_SOLID, EXTRUDE_CMD_SPLIT_HALVES,
 };
 
 /// The remembered distance is process state, so ExtrudeCrv tests run one at a time and this
@@ -4221,11 +4222,12 @@ fn unified_extrude_plans_straight_and_tapered_surfaces() {
         "{}",
         eff.message
     );
-    assert_eq!(eff.point, [5.0, f64::from(EXTRUDE_CMD_SOLID), 0.0]);
+    // Solid defaults No, as ExtrudeSrf: no flag bits at all by default.
+    assert_eq!(eff.point, [5.0, 0.0, 0.0]);
     assert_eq!(effect_names(s, 3, eff.effect).unwrap(), vec!["Prof"]);
     assert_eq!(
         effect_points(s, 3, eff.effect).unwrap(),
-        [[5.0, f64::from(EXTRUDE_CMD_SOLID), 0.0], [0.0, 0.0, 1.0]]
+        [[5.0, 0.0, 0.0], [0.0, 0.0, 1.0]]
     );
     let claimed = claim(s, 3, eff.effect, 0).unwrap();
     assert_eq!((claimed.effect_kind, claimed.effect_revision), (88, 0));
@@ -4269,6 +4271,45 @@ fn unified_extrude_plans_straight_and_tapered_surfaces() {
         EXTRUDE_CMD_BOTH_SIDES | EXTRUDE_CMD_SPLIT_HALVES
     );
     nc_session_destroy(s);
+}
+
+#[test]
+fn unified_extrude_keep_original_vetoes_delete_input() {
+    // OURS: KeepOriginal is not a reference option; with DeleteInput=Yes it keeps the input.
+    let run = |opts: &[&str]| {
+        let (s, _) = create_command(92, 0, ptr::null());
+        feed(s, &text(1, 0, "Prof")).unwrap();
+        feed(s, &curve_point(2, [0.0; 3], "0,0,1")).unwrap();
+        let mut seq = 3;
+        for o in opts {
+            assert_eq!(feed(s, &text(seq, 0, o)).unwrap().transition, 1, "{o}");
+            seq += 1;
+        }
+        let eff = feed(s, &text(seq, 0, "5")).unwrap();
+        let flags = effect_points(s, seq, eff.effect).unwrap()[0][1] as u32;
+        nc_session_destroy(s);
+        let request = narwhal_command_core::extrude::ExtrudeCommandRequest {
+            names: vec!["Prof".into()],
+            direction: [0.0, 0.0, 1.0],
+            distance: 5.0,
+            taper_deg: 0.0,
+            flags,
+        };
+        (flags, request.removes_input())
+    };
+    let (flags, removes) = run(&[]);
+    assert_eq!(flags & (EXTRUDE_CMD_SOLID | EXTRUDE_CMD_DELETE_INPUT), 0);
+    assert!(!removes, "the input stays by default");
+    let (flags, removes) = run(&["Solid=Yes"]);
+    assert_ne!(flags & EXTRUDE_CMD_SOLID, 0);
+    assert!(!removes);
+    let (_, removes) = run(&["DeleteInput=Yes"]);
+    assert!(removes, "DeleteInput alone removes the input");
+    let (flags, removes) = run(&["DeleteInput=Yes", "KeepOriginal=Yes"]);
+    assert_ne!(flags & EXTRUDE_CMD_KEEP_ORIGINAL, 0);
+    assert!(!removes, "KeepOriginal keeps the input despite DeleteInput");
+    let (_, removes) = run(&["KeepOriginal=Yes"]);
+    assert!(!removes);
 }
 
 fn loft(revision: u64) -> SessionHandle {

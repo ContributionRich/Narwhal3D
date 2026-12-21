@@ -310,7 +310,7 @@ impl App {
             };
             made.push(exact_solid("Extrude", recipe)?);
         }
-        let remove = if r.delete_input() && !r.keep_original() {
+        let remove = if r.removes_input() {
             r.names.clone()
         } else {
             Vec::new()
