@@ -61,6 +61,7 @@ mod report;
 mod unsaved;
 mod viewmenu;
 mod welcome;
+mod ai_settings;
 pub use welcome::{WelcomeChannel, READY_MARKER};
 
 /// Where copied text goes. The window uses the system clipboard when it can.
@@ -166,6 +167,11 @@ pub struct App {
     pub ai_config: crate::ai::AiConfig,
     assistant: Option<crate::ai::Assistant>,
     pub ai_transport: Option<std::sync::Arc<dyn crate::ai::Transport>>,
+    /// A model discovery in flight (P-G3) and a replacement discovery (tests).
+    ai_discovery: Option<ai_settings::Discovery>,
+    /// Build mode is approving a card (no nested automatic approval).
+    ai_auto_approving: bool,
+    pub ai_discover: Option<ai_settings::DiscoverFn>,
     /// The Library tile pressed and not yet released (drag-to-place).
     library_drag: Option<String>,
     /// Library thumbnails registered with the painter: thumbnail path -> image id.
@@ -950,6 +956,9 @@ impl App {
             ai_config: Default::default(),
             assistant: None,
             ai_transport: None,
+            ai_discovery: None,
+            ai_auto_approving: false,
+            ai_discover: None,
             library_drag: None,
             library_thumbs: Default::default(),
             autosave: None,
@@ -1175,6 +1184,7 @@ impl App {
                     self.hud.chrome_state.dropdown_open = false;
                     match self.hud.chrome_state.dock_tab {
                         DockTab::Library => return self.library_dropdown_pick(k),
+                        DockTab::AiAssistant => return Some(self.ai_pick_model(k)),
                         DockTab::BugReport => {
                             let n = narwhal_host_chrome::panels::report::CATEGORIES.len();
                             if k < n {
@@ -1228,6 +1238,10 @@ impl App {
                 | ChromeAction::AiSend
                 | ChromeAction::AiNewChat
                 | ChromeAction::AiDecide(_)
+                | ChromeAction::AiRefreshModels
+                | ChromeAction::AiToggleReasoning
+                | ChromeAction::AiToggleInsecure
+                | ChromeAction::AiToggleBuild
                 | ChromeAction::MenuOpened(_)
                 | ChromeAction::MenuClosed
                 | ChromeAction::Redraw

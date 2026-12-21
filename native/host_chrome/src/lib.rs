@@ -371,6 +371,13 @@ pub enum Target {
     AiNewChat,
     AiSend,
     AiDecide(bool),
+    /// AI settings: Refresh models, the discovered-models list, the reasoning and
+    /// insecure-HTTP checks; the panel's Build switch.
+    AiRefresh,
+    AiModels,
+    AiReasoning,
+    AiInsecure,
+    AiBuild,
     /// Any other chrome surface (panel backgrounds, headers): consumes clicks.
     Surface,
 }
@@ -491,6 +498,11 @@ pub enum Action {
     AiSend,
     /// Start a new conversation.
     AiNewChat,
+    /// AI: discover the provider's models; toggle the draft checks; Build on/off.
+    AiRefreshModels,
+    AiToggleReasoning,
+    AiToggleInsecure,
+    AiToggleBuild,
     AiDecide(bool),
     /// Chrome-only state changed (hover, open submenu): repaint.
     Redraw,
@@ -545,6 +557,8 @@ pub struct Chrome {
     dropdown_anchor: std::cell::Cell<Option<Rect>>,
     /// The Library form's name box, as drawn (a press places the caret).
     pub library_name_box: std::cell::Cell<Option<Rect>>,
+    /// The AI settings' discovered-models box (its list drops down under it).
+    ai_models_anchor: std::cell::Cell<Option<Rect>>,
     layers_max: std::cell::Cell<usize>,
     library_max: std::cell::Cell<usize>,
 }
@@ -623,6 +637,7 @@ impl Chrome {
             panel_body: std::cell::Cell::new(None),
             dropdown_anchor: std::cell::Cell::new(None),
             library_name_box: std::cell::Cell::new(None),
+            ai_models_anchor: std::cell::Cell::new(None),
             layers_max: std::cell::Cell::new(0),
             library_max: std::cell::Cell::new(0),
         })
@@ -1208,6 +1223,7 @@ impl Chrome {
         let content = [body[0], body[1], body[2], title[1]];
         self.panel_body.set(Some(content));
         self.dropdown_anchor.set(None);
+        self.ai_models_anchor.set(None);
         match state.dock_tab {
             DockTab::Layers => self.draw_layers(l, content, state, hits)?,
             DockTab::Properties => self.draw_properties(l, content, state, hits)?,
@@ -1215,6 +1231,9 @@ impl Chrome {
             DockTab::BugReport => self.draw_report(l, content, state, measure, hits)?,
             DockTab::Library => self.draw_library(l, content, state, measure, hits)?,
             DockTab::AiAssistant => self.draw_ai(l, content, state, measure, hits)?,
+        }
+        if state.dock_tab == DockTab::AiAssistant {
+            self.dropdown_anchor.set(self.ai_models_anchor.get());
         }
         if let (true, Some(a)) = (state.dropdown_open, self.dropdown_anchor.get()) {
             self.draw_dropdown(l, a, state, hits)?;
@@ -1264,6 +1283,7 @@ impl Chrome {
                     .collect(),
                 state.report.category,
             ),
+            DockTab::AiAssistant => (state.ai.models.clone(), state.ai.models.iter().position(|m| *m == state.ai.model).unwrap_or(usize::MAX)),
             _ => return Ok(()),
         };
         let row = 24.0 * s;
@@ -2202,7 +2222,12 @@ impl Chrome {
             | Target::AiCancel
             | Target::AiSend
             | Target::AiNewChat
-            | Target::AiDecide(_))
+            | Target::AiDecide(_)
+            | Target::AiRefresh
+            | Target::AiModels
+            | Target::AiReasoning
+            | Target::AiInsecure
+            | Target::AiBuild)
                 if button == PointerButton::Left =>
             {
                 Self::ai_click(t)

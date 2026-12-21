@@ -59,6 +59,16 @@ pub struct AiPanel {
     pub include_document: bool,
     /// The last result line.
     pub status: String,
+    /// Discovered model ids (the provider's models endpoint) and the discovery line.
+    pub models: Vec<String>,
+    pub discovery: String,
+    pub discovering: bool,
+    /// Allow unencrypted remote HTTP (draft until Save).
+    pub allow_insecure: bool,
+    /// OpenAI-compatible: prefer shorter reasoning (draft until Save).
+    pub short_reasoning: bool,
+    /// Build on: requested modeling batches run without a review card.
+    pub building: bool,
 }
 
 impl AiPanel {
@@ -84,6 +94,8 @@ impl AiPanel {
                 self.provider = (self.provider + 1) % self.providers.len();
             }
             Action::AiToggleConsent => self.include_document = !self.include_document,
+            Action::AiToggleInsecure => self.allow_insecure = !self.allow_insecure,
+            Action::AiToggleReasoning => self.short_reasoning = !self.short_reasoning,
             _ => return false,
         }
         true
@@ -169,8 +181,26 @@ impl Chrome {
                 v.to_string()
             }
         };
-        // Top: the settings, when open (the Settings button is in the bottom row).
+        // Top: the Build switch and the mode line (Python title-row switch and
+        // ui_core status_messages), then the settings when open.
         let mut y = body[3] - pad;
+        let sw = 70.0 * s;
+        boxed(
+            l,
+            [x0, y - row, x0 + sw, y],
+            if p.building { "Build: on" } else { "Build: off" },
+            Target::AiBuild,
+            if p.building { "ACCENT" } else { "BORDER" },
+            false,
+        )?;
+        let mode = if p.building {
+            "Build on \u{00b7} requested modeling steps run automatically"
+        } else {
+            "Review mode \u{00b7} approve each modeling batch before it runs"
+        };
+        let mode = tail_fit(mode, x1 - x0 - sw - gap, 10.0 * s, measure);
+        l.text(x0 + sw + gap, mid([x0, y - row, x1, y]), 10.0 * s, 0, rgba(t, "TEXT_MUTED"), mode.as_bytes())?;
+        y -= row + gap;
         if p.settings_open {
             let prov = p.providers.get(p.provider).map_or("?", |(_, n)| n.as_str());
             boxed(
@@ -182,21 +212,47 @@ impl Chrome {
                 false,
             )?;
             y -= row + gap;
-            for (f, name, v) in [
-                (AiField::Model, "Model", &p.model),
-                (AiField::Endpoint, "Endpoint", &p.endpoint),
-                (AiField::CredentialEnv, "Key variable", &p.credential_env),
-            ] {
-                boxed(
-                    l,
-                    [x0, y - row, x1, y],
-                    &format!("{name}: {}", caret(f, v)),
-                    Target::AiField(f),
-                    edge(f),
-                    false,
-                )?;
+            let field = |l: &mut DrawList, y: &mut f64, f: AiField, name: &str, v: &str, boxed: &mut dyn FnMut(&mut DrawList, Rect, &str, Target, &str, bool) -> Result<(), DrawListError>| {
+                boxed(l, [x0, *y - row, x1, *y], &format!("{name}: {}", caret(f, v)), Target::AiField(f), edge(f), false)?;
+                *y -= row + gap;
+                Ok::<(), DrawListError>(())
+            };
+            field(l, &mut y, AiField::Endpoint, "Endpoint", &p.endpoint, &mut boxed)?;
+            // Model card: Refresh models + the discovery line, the discovered list, the
+            // manual ID (Python ai_settings_popup ORDER).
+            let rw = ((x1 - x0) * 0.45).min(138.0 * s);
+            boxed(
+                l,
+                [x0, y - row, x0 + rw, y],
+                if p.discovering { "Refreshing\u{2026}" } else { "Refresh models" },
+                Target::AiRefresh,
+                "BORDER",
+                false,
+            )?;
+            let line = if p.discovery.is_empty() { "Refresh to discover models." } else { p.discovery.as_str() };
+            let fitted = tail_fit(line, x1 - x0 - rw - gap, 10.0 * s, measure);
+            l.text(x0 + rw + gap, mid([x0, y - row, x1, y]), 10.0 * s, 0, rgba(t, "TEXT_MUTED"), fitted.as_bytes())?;
+            y -= row + gap;
+            let avail = if p.models.is_empty() {
+                "No models discovered \u{2014} enter an ID below"
+            } else {
+                "Choose a discovered model \u{25be}"
+            };
+            let ab = [x0, y - row, x1, y];
+            boxed(l, ab, avail, Target::AiModels, "BORDER", p.models.is_empty())?;
+            self.ai_models_anchor.set(Some(ab));
+            y -= row + gap;
+            field(l, &mut y, AiField::Model, "Model", &p.model, &mut boxed)?;
+            let compatible = p.providers.get(p.provider).is_some_and(|(id, _)| id == "openai_compatible");
+            if compatible {
+                let tick = if p.short_reasoning { "[x]" } else { "[ ]" };
+                boxed(l, [x0, y - row, x1, y], &format!("{tick} Prefer shorter reasoning"), Target::AiReasoning, "BORDER", false)?;
                 y -= row + gap;
             }
+            field(l, &mut y, AiField::CredentialEnv, "Key variable", &p.credential_env, &mut boxed)?;
+            let tick = if p.allow_insecure { "[x]" } else { "[ ]" };
+            boxed(l, [x0, y - row, x1, y], &format!("{tick} Allow unencrypted remote HTTP"), Target::AiInsecure, "BORDER", false)?;
+            y -= row + gap;
             let key = if p.key_present {
                 "API key: set in the environment"
             } else {
@@ -369,6 +425,11 @@ impl Chrome {
             Target::AiSave => Action::AiSaveSettings,
             Target::AiSend => Action::AiSend,
             Target::AiDecide(allow) => Action::AiDecide(allow),
+            Target::AiRefresh => Action::AiRefreshModels,
+            Target::AiModels => Action::ToggleDropdown,
+            Target::AiReasoning => Action::AiToggleReasoning,
+            Target::AiInsecure => Action::AiToggleInsecure,
+            Target::AiBuild => Action::AiToggleBuild,
             _ => return vec![Action::Consumed],
         };
         vec![a, Action::Redraw]

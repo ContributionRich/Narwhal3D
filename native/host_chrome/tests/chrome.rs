@@ -505,11 +505,23 @@ fn ai_panel_converses_and_asks_before_changes() {
     s.ai.providers = vec![("a".into(), "Alpha".into()), ("b".into(), "Beta".into())];
     assert!(s.ai.apply(&Action::AiToggleSettings));
     let t = texts(&lay(&mut c, &s));
-    for want in ["Provider: Alpha", "Model: ", "API key: variable not set"] {
+    for want in [
+        "Provider: Alpha",
+        "Model: ",
+        "API key: variable not set",
+        "Refresh models",
+        "No models discovered \u{2014} enter an ID below",
+        "[ ] Allow unencrypted remote HTTP",
+        "Build: off",
+    ] {
         assert!(t.contains(&want.to_string()), "{want} in {t:?}");
     }
     let f = c.frame().clone();
     for (target, want) in [
+        (Target::AiRefresh, Action::AiRefreshModels),
+        (Target::AiInsecure, Action::AiToggleInsecure),
+        (Target::AiBuild, Action::AiToggleBuild),
+        (Target::AiModels, Action::ToggleDropdown),
         (Target::AiProvider, Action::AiNextProvider),
         (Target::AiConsent, Action::AiToggleConsent),
         (Target::AiSave, Action::AiSaveSettings),

@@ -28,6 +28,10 @@ impl App {
     pub(super) fn load_ai_prefs(&mut self, path: &std::path::Path) {
         let data = Value::Object(us::read_preferences(path));
         self.ai_config = AiConfig::from_prefs(&data).unwrap_or_default();
+        self.hud.chrome_state.ai.building = data
+            .get("ai_build_mode")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         self.ai_settings_to_panel();
     }
 
@@ -46,6 +50,8 @@ impl App {
         p.endpoint = c.endpoint.clone();
         p.credential_env = c.credential_env.clone();
         p.include_document = c.include_selection;
+        p.allow_insecure = c.allow_insecure_remote;
+        p.short_reasoning = c.short_reasoning;
         p.key_present = c.credential_configured();
     }
 
@@ -61,8 +67,9 @@ impl App {
             model: p.model.trim().into(),
             endpoint: p.endpoint.trim().into(),
             credential_env: p.credential_env.trim().into(),
-            allow_insecure_remote: self.ai_config.allow_insecure_remote,
+            allow_insecure_remote: p.allow_insecure,
             include_selection: p.include_document,
+            short_reasoning: p.short_reasoning,
         };
         if provider != self.ai_config.provider_id {
             // A new provider brings its own defaults unless the person typed others.
@@ -94,6 +101,7 @@ impl App {
         let written = us::update_preferences(&path, |d| {
             d.insert("ai_config".into(), c.to_prefs());
             d.insert("ai_include_selection".into(), c.include_selection.into());
+            d.insert("ai_compatible_short_reasoning".into(), c.short_reasoning.into());
         });
         match written {
             Ok(_) => "Settings saved".into(),
@@ -152,6 +160,8 @@ impl App {
                 Some(redraw())
             }
             ChromeAction::AiDecide(allow) => Some(self.ai_decide(*allow)),
+            ChromeAction::AiRefreshModels => Some(self.ai_refresh_models()),
+            ChromeAction::AiToggleBuild => Some(self.ai_toggle_build()),
             _ => None,
         }
     }
@@ -225,6 +235,12 @@ impl App {
         )?;
         let mut a = a;
         a.set_export_picker(Box::new(ask_export_destination));
+        // Python `_ai_session`: shorter reasoning only for an OpenAI-compatible backend.
+        let short =
+            self.ai_config.provider_id == "openai_compatible" && self.ai_config.short_reasoning;
+        if short {
+            a.session_rpc(&json!({"op":"compatible_short_reasoning","enabled":true}))?;
+        }
         self.assistant = Some(a);
         Ok(())
     }
@@ -261,6 +277,10 @@ impl App {
 
     /// One frame: a finished turn is taken and its tool calls run.
     pub fn ai_frame(&mut self) -> Changed {
+        let discovered = self.ai_poll_discovery();
+        if self.assistant.is_none() {
+            return discovered.unwrap_or_default();
+        }
         let facts = self.host_facts();
         let (Some(ai), Some(auth)) = (self.assistant.as_mut(), self.history.authority.as_mut())
         else {
@@ -275,7 +295,7 @@ impl App {
 
     /// Whether a turn is in flight (the event loop keeps waking for it).
     pub fn ai_busy(&self) -> bool {
-        self.assistant.as_ref().is_some_and(Assistant::busy)
+        self.ai_discovering() || self.assistant.as_ref().is_some_and(Assistant::busy)
     }
 
     fn after_ai_step(&mut self, step: crate::ai::Step) -> Changed {
@@ -308,6 +328,31 @@ impl App {
             step = ai.deliver_host(&mut auth.doc, &facts, answer);
         }
         self.sync_ai_panel();
+        // Build on: a proposed batch runs without the review card (Python Build mode).
+        // At most one automatic approval per review text (a decision that leaves the
+        // same card up is not retried).
+        if self.hud.chrome_state.ai.building && !self.ai_auto_approving {
+            // Only modeling batches: sharing the view always asks (consent).
+            let card = self.hud.chrome_state.ai.review.clone();
+            if let Some(card) = card.filter(|c| c.starts_with("Approve AI change")) {
+                let facts = self.host_facts();
+                if let (Some(ai), Some(auth)) =
+                    (self.assistant.as_mut(), self.history.authority.as_mut())
+                {
+                    let step = ai.decide(&mut auth.doc, &facts, true);
+                    self.ai_auto_approving = true;
+                    let more = self.after_ai_step(step);
+                    self.ai_auto_approving = false;
+                    c.upload |= more.upload;
+                    c.geometry |= more.geometry;
+                    if self.hud.chrome_state.ai.review.as_ref() != Some(&card) {
+                        // A NEW card from the continued turn: approve it too.
+                        let more = self.after_ai_step(crate::ai::Step::default());
+                        c.upload |= more.upload;
+                    }
+                }
+            }
+        }
         self.sync();
         c
     }
@@ -733,6 +778,35 @@ mod tests {
             p.lines
         );
         assert_eq!(fake.1.lock().unwrap().len(), 2);
+    }
+
+    /// P-G3: Build on runs a proposed modeling batch without the review card (one Undo
+    /// record); Build off waits for Approve.
+    #[test]
+    fn build_mode_runs_modeling_batches_without_review() {
+        let mut a = app();
+        a.hud.chrome_state.dock_tab = DockTab::AiAssistant;
+        a.ai_action(&ChromeAction::AiToggleSettings).unwrap();
+        a.ai_action(&ChromeAction::AiToggleConsent).unwrap();
+        a.hud.chrome_state.ai.model = "m".into();
+        a.ai_action(&ChromeAction::AiSaveSettings).unwrap();
+        a.ai_action(&ChromeAction::AiToggleBuild).unwrap();
+        assert!(a.hud.chrome_state.ai.building);
+        let batch = json!({"label":"Box","steps":[{"id":"b","name":"Box","publish":true,
+            "replace":null,"action":{"op":"box","origin":[0,0,0],"size":[1,2,3]}}]});
+        let fake = Arc::new(Fake(
+            Mutex::new(vec![
+                wire("Done.", &[]),
+                wire("Building.", &[("m", "narwhal_model", batch)]),
+            ]),
+            Mutex::new(Vec::new()),
+        ));
+        a.ai_transport = Some(fake.clone());
+        a.hud.chrome_state.ai.message = "a box".into();
+        a.ai_action(&ChromeAction::AiSend).unwrap();
+        settle(&mut a);
+        assert_eq!(objects(&a), 1, "built without Approve");
+        assert!(a.hud.chrome_state.ai.review.is_none());
     }
 
     /// A viewport image request shows its consent card in the panel; Allow hands the

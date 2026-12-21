@@ -90,6 +90,9 @@ pub struct AiConfig {
     /// Blender host's "include selection" consent, preference `ai_include_selection`).
     /// Without it the model gets no tools.
     pub include_selection: bool,
+    /// OpenAI-compatible: prefer shorter reasoning (preference
+    /// `ai_compatible_short_reasoning`; the workflow's `compatible_short_reasoning`).
+    pub short_reasoning: bool,
 }
 
 impl Default for AiConfig {
@@ -102,6 +105,7 @@ impl Default for AiConfig {
             credential_env: default_credential_env(p).into(),
             allow_insecure_remote: false,
             include_selection: false,
+            short_reasoning: false,
         }
     }
 }
@@ -122,6 +126,10 @@ impl AiConfig {
                 .unwrap_or(false),
             include_selection: data
                 .get("ai_include_selection")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            short_reasoning: data
+                .get("ai_compatible_short_reasoning")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
         };
