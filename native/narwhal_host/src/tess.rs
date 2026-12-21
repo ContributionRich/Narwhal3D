@@ -12,6 +12,7 @@
 //!   and inner loops (holes) are NOT handled yet (they draw untrimmed / unholed).
 
 use crate::document::{Document, Geometry, NurbsCurve, NurbsSurface};
+use crate::pick_index::{Lazy, Lines, Triangles};
 use narwhal_pure_core::earclip::ear_clip;
 use narwhal_pure_core::nearest::Nurbs;
 
@@ -34,6 +35,7 @@ pub struct Shaded {
     pub owner: Vec<u32>,
     /// Per triangle: a block-instance member's own resolved colour (None: the owner's).
     pub tint: Vec<Option<[u8; 4]>>,
+    pub(crate) index: Lazy<Triangles>,
 }
 
 /// Display polylines (curves, brep edges): flat points with `offsets[k]..offsets[k+1]`.
@@ -44,6 +46,16 @@ pub struct Wires {
     pub owner: Vec<u32>,
     /// Per polyline: a block-instance member's own resolved colour (None: the owner's).
     pub tint: Vec<Option<[u8; 4]>>,
+    pub(crate) index: Lazy<Lines>,
+}
+
+impl Wires {
+    /// The boxes picks use, built on first use (None: the wires changed since).
+    pub(crate) fn boxes(&self) -> Option<&Lines> {
+        self.index.get([self.points.len(), self.owner.len()], || {
+            Lines::new(&self.points, &self.offsets, &self.owner)
+        })
+    }
 }
 
 fn sub(a: P3, b: P3) -> P3 {
@@ -218,8 +230,16 @@ pub fn surface_params(s: &NurbsSurface, dir: usize) -> Vec<f64> {
 }
 
 impl Shaded {
+    /// The boxes picks use, built on first use (None: the mesh changed since).
+    pub(crate) fn boxes(&self) -> Option<&Triangles> {
+        self.index
+            .get([self.positions.len(), self.triangles.len()], || {
+                Triangles::new(&self.positions, &self.triangles, &self.owner)
+            })
+    }
+
     /// Appends an indexed mesh with area-weighted vertex normals (smooth within it).
-    fn push_mesh(&mut self, vertices: &[P3], triangles: &[[u32; 3]], owner: u32) {
+    pub(crate) fn push_mesh(&mut self, vertices: &[P3], triangles: &[[u32; 3]], owner: u32) {
         let base = self.positions.len() as u32;
         let mut normals = vec![[0.0; 3]; vertices.len()];
         for t in triangles {

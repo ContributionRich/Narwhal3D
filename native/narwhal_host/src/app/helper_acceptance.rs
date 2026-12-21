@@ -9,6 +9,7 @@ fn triangle() -> tess::Shaded {
         triangles: vec![[0, 1, 2]],
         owner: vec![0],
         tint: vec![None],
+        ..Default::default()
     }
 }
 

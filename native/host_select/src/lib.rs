@@ -16,6 +16,8 @@
 use narwhal_ui_core::selection_gesture as g;
 pub use narwhal_ui_core::selection_gesture::{ChoicesRoute, DragMode, SelectionAction};
 
+use std::collections::{HashMap, HashSet};
+
 pub type P3 = [f64; 3];
 
 /// MEASURED from the app: object click aperture (`ui.CURVE_PICK_PX`).
@@ -235,25 +237,27 @@ impl Scene {
         self.objects.iter().find(|o| o.id == id)
     }
 
-    /// The nearest opaque face depth at a pixel (visible objects only, locked included:
-    /// a locked object is still drawn and still hides what is behind it).
-    fn front_depth(&self, v: &View, at: [f64; 2]) -> Option<f64> {
+    /// The projected opaque triangles that may cover a pixel within `reach` of `mouse`
+    /// (visible objects only, locked included: a locked object is still drawn and still
+    /// hides what is behind it).
+    fn covers(&self, v: &View, mouse: [f64; 2], reach: f64) -> Vec<[[f64; 3]; 3]> {
         if self.wireframe {
-            return None;
+            return Vec::new();
         }
-        let mut front: Option<f64> = None;
-        for o in self.objects.iter().filter(|o| !o.hidden) {
-            for t in &o.display.triangles {
-                if let (Some(a), Some(b), Some(c)) =
-                    (v.project(t[0]), v.project(t[1]), v.project(t[2]))
-                {
-                    if let Some(z) = tri_depth(at, [a, b, c]) {
-                        front = Some(front.map_or(z, |f: f64| f.min(z)));
-                    }
-                }
-            }
-        }
-        front
+        // One pixel over, far more than any rounding of the points tested against them.
+        let reach = reach + 1.0;
+        self.objects
+            .iter()
+            .filter(|o| !o.hidden)
+            .flat_map(|o| &o.display.triangles)
+            .filter_map(|t| Some([v.project(t[0])?, v.project(t[1])?, v.project(t[2])?]))
+            .filter(|t| {
+                (0..2).all(|k| {
+                    t.iter().any(|p| p[k] >= mouse[k] - reach)
+                        && t.iter().any(|p| p[k] <= mouse[k] + reach)
+                })
+            })
+            .collect()
     }
 
     /// Click candidates at `mouse` (`pick_candidates.at`): within the aperture (6 px
@@ -268,6 +272,7 @@ impl Scene {
         };
         let mut rows: Vec<(u8, f64, f64, usize, Candidate)> = Vec::new();
         let mut n = 0usize;
+        let mut covers = None;
         for o in self.objects.iter().filter(|o| !o.hidden && !o.locked) {
             let items: Vec<(Key, &Display, String, u8)> = if parts {
                 o.parts
@@ -297,7 +302,13 @@ impl Scene {
                 if dist > tol {
                     continue;
                 }
-                if let Some(front) = self.front_depth(v, at) {
+                // The nearest opaque face at the hit point.
+                let front = covers
+                    .get_or_insert_with(|| self.covers(v, mouse, tol))
+                    .iter()
+                    .filter_map(|t| tri_depth(at, *t))
+                    .reduce(f64::min);
+                if let Some(front) = front {
                     if depth > front + 1e-5 * front.abs().max(1.0) {
                         continue;
                     }
@@ -341,23 +352,24 @@ impl Scene {
     }
 
     fn expand_groups(&self, ids: &[u128]) -> Vec<u128> {
+        // One pass over the objects, however many ids there are.
+        let mut group_of: HashMap<u128, Option<u64>> = HashMap::with_capacity(self.objects.len());
+        let mut members: HashMap<u64, Vec<u128>> = HashMap::new();
+        for o in &self.objects {
+            group_of.entry(o.id).or_insert(o.group);
+            if let (Some(gid), false, false) = (o.group, o.hidden, o.locked) {
+                members.entry(gid).or_default().push(o.id);
+            }
+        }
+        let mut seen: HashSet<u128> = HashSet::with_capacity(ids.len());
         let mut out = Vec::new();
         for id in ids {
-            match self.object(*id).and_then(|o| o.group) {
-                Some(gid) => {
-                    for o in self
-                        .objects
-                        .iter()
-                        .filter(|o| o.group == Some(gid) && !o.hidden && !o.locked)
-                    {
-                        if !out.contains(&o.id) {
-                            out.push(o.id);
-                        }
-                    }
-                }
-                None if !out.contains(id) => out.push(*id),
-                None => {}
-            }
+            // A group's members enter together, so a second member adds nothing new.
+            let add = match group_of.get(id).copied().flatten() {
+                Some(gid) => members.remove(&gid).unwrap_or_default(),
+                None => vec![*id],
+            };
+            out.extend(add.into_iter().filter(|m| seen.insert(*m)));
         }
         out
     }
@@ -372,22 +384,21 @@ impl Scene {
         let mut hits = Vec::new();
         for o in self.objects.iter().filter(|o| !o.hidden && !o.locked) {
             let d = &o.display;
-            let all: Vec<P3> = d
+            let mut all = d
                 .polylines
                 .iter()
                 .flatten()
                 .chain(d.points.iter())
                 .chain(d.triangles.iter().flatten())
-                .copied()
-                .collect();
-            if all.is_empty() {
+                .peekable();
+            if all.peek().is_none() {
                 continue;
             }
             let hit = match mode {
                 DragMode::Window => {
                     let mut lo = [f64::INFINITY; 3];
                     let mut hi = [f64::NEG_INFINITY; 3];
-                    for p in &all {
+                    for p in all {
                         for k in 0..3 {
                             lo[k] = lo[k].min(p[k]);
                             hi[k] = hi[k].max(p[k]);
@@ -428,10 +439,10 @@ fn crosses(d: &Display, v: &View, r: &g::NormRect) -> bool {
         (0..4).any(|i| segs_cross([a[0], a[1]], [b[0], b[1]], corners[i], corners[(i + 1) % 4]))
     };
     for line in &d.polylines {
-        let pts: Vec<Option<[f64; 3]>> = line.iter().map(|p| v.project(*p)).collect();
-        if pts.iter().flatten().any(|p| inside(*p)) {
+        if line.iter().filter_map(|p| v.project(*p)).any(inside) {
             return true;
         }
+        let pts: Vec<Option<[f64; 3]>> = line.iter().map(|p| v.project(*p)).collect();
         for w in pts.windows(2) {
             if let (Some(a), Some(b)) = (w[0], w[1]) {
                 if seg_hits(a, b) {
@@ -598,6 +609,138 @@ impl Selector {
             self.click(scene, v, start, m)
         } else {
             ClickResult::Selected(self.rectangle(scene, v, start, end, m))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 90 small triangles, each with its own point, and 30 bare points, scattered over a
+    /// 200 x 200 pixel view at mixed depths; every fourth is in one of 9 groups, some are
+    /// locked or hidden.
+    fn scattered() -> (Scene, View) {
+        let mut seed = 7u64;
+        let mut next = |span: f64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) as f64 / (1u64 << 31) as f64 * span
+        };
+        let mut objects = Vec::new();
+        for k in 0..120u64 {
+            let c = [next(200.0), next(200.0), next(1.0)];
+            let mut display = Display {
+                points: vec![c],
+                ..Default::default()
+            };
+            if k % 4 != 1 {
+                display.triangles = vec![[(); 3].map(|_| {
+                    let d = [next(60.0) - 30.0, next(60.0) - 30.0, next(0.2) - 0.1];
+                    [0, 1, 2].map(|i| c[i] + d[i])
+                })];
+            }
+            objects.push(Object {
+                id: k as u128,
+                label: String::new(),
+                group: (k % 4 == 0).then_some(k * 7 % 9),
+                locked: k % 11 == 3,
+                hidden: k % 13 == 5,
+                display,
+                parts: vec![],
+            });
+        }
+        // Pixel = (x, 200 - y), depth = z.
+        let mut matrix = [0.0; 16];
+        (matrix[0], matrix[3]) = (0.01, -1.0);
+        (matrix[5], matrix[7]) = (0.01, -1.0);
+        (matrix[10], matrix[15]) = (1.0, 1.0);
+        let view = View {
+            matrix,
+            x0: 0.0,
+            y0: 0.0,
+            width: 200.0,
+            height: 200.0,
+        };
+        let wireframe = false;
+        (Scene { objects, wireframe }, view)
+    }
+
+    /// The old way: the nearest of ALL the scene's faces at a pixel.
+    fn front_of_all(s: &Scene, v: &View, at: [f64; 2]) -> Option<f64> {
+        s.objects
+            .iter()
+            .filter(|o| !o.hidden)
+            .flat_map(|o| &o.display.triangles)
+            .filter_map(|t| tri_depth(at, t.map(|p| v.project(p).unwrap())))
+            .reduce(f64::min)
+    }
+
+    #[test]
+    fn hidden_candidates_are_those_behind_any_face_of_the_scene() {
+        let (mut s, v) = scattered();
+        for o in &mut s.objects {
+            o.group = None;
+        }
+        let (mut seen, mut behind) = (0, 0);
+        for k in 0..1600 {
+            let mouse = [(k % 40) as f64 * 5.0 + 0.5, (k / 40) as f64 * 5.0 + 0.5];
+            let mut want: Vec<Key> = Vec::new();
+            for o in s.objects.iter().filter(|o| !o.hidden && !o.locked) {
+                let Some((dist, depth, at)) = measure(&o.display, &v, mouse) else {
+                    continue;
+                };
+                if dist > OBJECT_PICK_PX {
+                    continue;
+                }
+                match front_of_all(&s, &v, at) {
+                    Some(f) if depth > f + 1e-5 * f.abs().max(1.0) => behind += 1,
+                    _ => want.push(Key::Object(o.id)),
+                }
+            }
+            seen += want.len();
+            let mut got: Vec<Key> = s
+                .candidates(&v, mouse, false)
+                .iter()
+                .map(|c| c.key)
+                .collect();
+            got.sort_by_key(|k| want.iter().position(|w| w == k));
+            assert_eq!(got, want, "at {mouse:?}");
+        }
+        assert!(seen > 300 && behind > 100, "{seen} {behind}");
+    }
+
+    /// The old way: a scan of the scene and of the result for every id.
+    #[test]
+    fn groups_expand_in_the_order_of_a_plain_scan() {
+        let (s, _) = scattered();
+        let reversed: Vec<u128> = (0..120).rev().collect();
+        for ids in [
+            &reversed[..],
+            &reversed[40..50],
+            &[8, 8, 1, 44, 1, 999],
+            &[],
+        ] {
+            let mut want: Vec<u128> = Vec::new();
+            for id in ids {
+                let group = s.object(*id).and_then(|o| o.group);
+                let members: Vec<u128> = match group {
+                    Some(_) => s
+                        .objects
+                        .iter()
+                        .filter(|o| o.group == group && !o.hidden && !o.locked)
+                        .map(|o| o.id)
+                        .collect(),
+                    None => vec![*id],
+                };
+                for m in members {
+                    if !want.contains(&m) {
+                        want.push(m);
+                    }
+                }
+            }
+            assert_eq!(s.expand_groups(ids), want, "{ids:?}");
         }
     }
 }

@@ -23,6 +23,7 @@ pub mod layout;
 pub mod load_open;
 pub mod mouse;
 pub mod pick;
+pub mod pick_index;
 pub mod prefs;
 pub mod preview;
 pub mod render;
