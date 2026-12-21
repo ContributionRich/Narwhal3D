@@ -2869,6 +2869,22 @@ ComponentSignature component_signature(const TopoDS_Shape& part,
   return {type, properties.Mass(), {center.X(), center.Y(), center.Z()}};
 }
 
+// MEASURED (K2, 2026-12-20): TopExp::MapShapes keeps each sub-shape as first met, so 7
+// faces, 10 edges and 9 vertices of the local-move fixture were keyed REVERSED, while the
+// session's commit copy (BRepBuilderAPI_Copy::ModifiedShape) held every one FORWARD. The
+// move code builds its candidates from these keys, so the two paths diverged: with OCCT
+// patch 1521 a vertex move differed by 0.0147 mm^3, and with REVERSED keys the session
+// refused bug #103/#104's moves. Every path now keys sub-shapes FORWARD, the form all
+// local-move goldens and bug suites were validated on.
+void map_forward_shapes(const TopoDS_Shape& shape, const TopAbs_ShapeEnum type,
+                        ShapeMap& map) {
+  ShapeMap found;
+  map_shapes(shape, type, found);
+  for (int index = 1; index <= found.Extent(); ++index) {
+    map.Add(found.FindKey(index).Oriented(TopAbs_FORWARD));
+  }
+}
+
 MoveSource prepare_move_source(const TopoDS_Shape& input,
                                const AdapterMovePolicy& policy) {
   if (!within_resource_caps(input, policy.max_faces, policy.max_edges, policy.max_vertices)) {
@@ -2889,9 +2905,9 @@ MoveSource prepare_move_source(const TopoDS_Shape& input,
     refuse(kReasonInputNotAirtight);
   }
   MoveSource source{shape, local_tolerances(shape), airtight};
-  map_shapes(shape, TopAbs_FACE, source.faces);
-  map_shapes(shape, TopAbs_EDGE, source.edges);
-  map_shapes(shape, TopAbs_VERTEX, source.vertices);
+  map_forward_shapes(shape, TopAbs_FACE, source.faces);
+  map_forward_shapes(shape, TopAbs_EDGE, source.edges);
+  map_forward_shapes(shape, TopAbs_VERTEX, source.vertices);
   source.edge_vertices.reserve(source.edges.Extent());
   source.edge_signatures.reserve(source.edges.Extent());
   for (int index = 1; index <= source.edges.Extent(); ++index) {
@@ -2913,6 +2929,11 @@ MoveSource prepare_move_source(const TopoDS_Shape& input,
   return source;
 }
 
+// MEASURED (K2, 2026-12-20): ModifiedShape returns the copy FORWARD whatever the key's
+// orientation, so a copied map held 7 REVERSED faces (and 10 edges, 9 vertices) as FORWARD.
+// Indices still matched (IsSame ignores orientation) but the move read the wrong side of
+// those faces: with OCCT patch 1521 a session vertex move differed from the stateless move
+// by 0.0147 mm^3. Each copied map entry keeps its original's orientation.
 MoveSource isolated_move_source(const MoveSource& cached) {
   BRepBuilderAPI_Copy copier(cached.shape, false, false);
   if (!copier.IsDone()) {
@@ -2920,25 +2941,28 @@ MoveSource isolated_move_source(const MoveSource& cached) {
   }
   MoveSource working{copier.Shape(), cached.tolerances, cached.requires_airtight};
   for (int index = 1; index <= cached.faces.Extent(); ++index) {
-    const TopoDS_Shape copied = copier.ModifiedShape(cached.faces.FindKey(index));
+    const TopoDS_Shape& original = cached.faces.FindKey(index);
+    const TopoDS_Shape copied = copier.ModifiedShape(original);
     if (copied.IsNull()) {
       refuse(kReasonTopology);
     }
-    working.faces.Add(copied);
+    working.faces.Add(copied.Oriented(original.Orientation()));
   }
   for (int index = 1; index <= cached.edges.Extent(); ++index) {
-    const TopoDS_Shape copied = copier.ModifiedShape(cached.edges.FindKey(index));
+    const TopoDS_Shape& original = cached.edges.FindKey(index);
+    const TopoDS_Shape copied = copier.ModifiedShape(original);
     if (copied.IsNull()) {
       refuse(kReasonTopology);
     }
-    working.edges.Add(copied);
+    working.edges.Add(copied.Oriented(original.Orientation()));
   }
   for (int index = 1; index <= cached.vertices.Extent(); ++index) {
-    const TopoDS_Shape copied = copier.ModifiedShape(cached.vertices.FindKey(index));
+    const TopoDS_Shape& original = cached.vertices.FindKey(index);
+    const TopoDS_Shape copied = copier.ModifiedShape(original);
     if (copied.IsNull()) {
       refuse(kReasonTopology);
     }
-    working.vertices.Add(copied);
+    working.vertices.Add(copied.Oriented(original.Orientation()));
   }
   working.edge_vertices = cached.edge_vertices;
   working.face_edges = cached.face_edges;
@@ -4707,6 +4731,40 @@ extern "C" std::int32_t narwhal_occt_adapter_make_open_face_fixture(
     return kKernelFailure;
   } catch (...) {
     return kUnexpectedFailure;
+  }
+}
+
+// Test hook: how many entries of a move source are not FORWARD, or differ in orientation
+// or location in its isolated (copied) form; -1 on refusal. Must be 0.
+extern "C" std::int64_t narwhal_occt_adapter_isolated_copy_map_mismatches(
+    const std::uint8_t* const input, const std::size_t input_length,
+    const AdapterMovePolicy* const policy) noexcept {
+  if (input == nullptr || input_length == 0 || policy == nullptr) {
+    return -1;
+  }
+  try {
+    const MoveSource source = prepare_move_source(deserialize_shape(input, input_length), *policy);
+    const MoveSource copy = isolated_move_source(source);
+    std::int64_t mismatches = 0;
+    for (const auto& maps : {std::make_pair(&source.faces, &copy.faces),
+                             std::make_pair(&source.edges, &copy.edges),
+                             std::make_pair(&source.vertices, &copy.vertices)}) {
+      if (maps.first->Extent() != maps.second->Extent()) {
+        return -1;
+      }
+      for (int index = 1; index <= maps.first->Extent(); ++index) {
+        const TopoDS_Shape& original = maps.first->FindKey(index);
+        const TopoDS_Shape& copied = maps.second->FindKey(index);
+        if (original.Orientation() != TopAbs_FORWARD ||
+            copied.Orientation() != original.Orientation() ||
+            !copied.Location().IsEqual(original.Location())) {
+          ++mismatches;
+        }
+      }
+    }
+    return mismatches;
+  } catch (...) {
+    return -1;
   }
 }
 
