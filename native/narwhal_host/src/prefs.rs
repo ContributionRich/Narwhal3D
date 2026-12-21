@@ -78,9 +78,12 @@ impl Prefs {
             osnap_modes: modes,
             osnap_disabled: flag("osnap_disabled", d.osnap_disabled),
             osnap_project: flag("osnap_project", d.osnap_project),
+            // Migration: today's app stores the open panel as `inspector` (same tab
+            // names). Until this host writes its own `right_dock_tab`, honour that.
             dock_tab: data
                 .get("right_dock_tab")
                 .and_then(Value::as_str)
+                .or_else(|| data.get("inspector").and_then(Value::as_str))
                 .map(str::to_string),
             dock_open: flag("right_dock_open", d.dock_open),
             dock_float: data
@@ -110,6 +113,8 @@ impl Prefs {
         data.insert("osnap_project".into(), self.osnap_project.into());
         if let Some(t) = &self.dock_tab {
             data.insert("right_dock_tab".into(), t.as_str().into());
+            // Keep today's app's key in step (it validates the same six names).
+            data.insert("inspector".into(), t.as_str().into());
         }
         data.insert("right_dock_open".into(), self.dock_open.into());
         let float = match self.dock_float {
@@ -153,6 +158,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    /// P-A4: today's app's `inspector` choice opens the same panel here; this host's
+    /// own key wins once written, and writing keeps both keys in step.
+    #[test]
+    fn the_inspector_choice_of_todays_app_migrates() {
+        let m = json!({"inspector": "Library"});
+        assert_eq!(Prefs::from_map(m.as_object().unwrap()).dock_tab.as_deref(), Some("Library"));
+        let m = json!({"inspector": "Library", "right_dock_tab": "Display"});
+        let p = Prefs::from_map(m.as_object().unwrap());
+        assert_eq!(p.dock_tab.as_deref(), Some("Display"));
+        let mut out = Map::new();
+        p.write_into(&mut out);
+        assert_eq!(out["inspector"], "Display");
     }
 
     #[test]
