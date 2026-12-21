@@ -80,7 +80,10 @@ impl Prefs {
                 .get("right_dock_tab")
                 .and_then(Value::as_str)
                 .map(str::to_string),
-            dock_open: flag("right_dock_open", d.dock_open),
+            dock_open: data
+                .get("right_dock_open")
+                .and_then(Value::as_bool)
+                .unwrap_or(d.dock_open),
             dock_float: data
                 .get("right_dock_float")
                 .and_then(Value::as_array)

@@ -188,7 +188,7 @@ impl Dialog {
     pub fn question_text(&self) -> Option<(&str, &[String; 3])> {
         match self {
             Dialog::Question(q) => Some((&q.spec.body, &q.spec.labels)),
-            Dialog::Units(_) => None,
+            Dialog::Units(_) | Dialog::Rebuild(_) | Dialog::Print(_) => None,
         }
     }
 

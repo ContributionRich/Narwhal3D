@@ -76,13 +76,66 @@ thread_local! {
 }
 
 /// A fresh private stage directory for one Open; [`Pending::finish`] removes it.
+///
+/// The name carries 64 bits from the OS random source (std's `RandomState` keys), so it
+/// cannot be predicted, and it is created exclusively (`create_dir`, never `_all`) with
+/// owner-only permissions: an existing path, file or symlink planted at that name is an
+/// error and is retried under a new name, never reused.
 pub fn stage_dir() -> Result<PathBuf, String> {
+    stage_dir_in(&std::env::temp_dir())
+}
+
+fn stage_dir_in(root: &Path) -> Result<PathBuf, String> {
+    use std::hash::{BuildHasher, Hasher};
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("narwhal-load-{}-{n}", std::process::id()));
-    std::fs::create_dir_all(&dir).map_err(|e| format!("stage directory: {e}"))?;
-    LAST_STAGE.with(|s| *s.borrow_mut() = Some(dir.clone()));
-    Ok(dir)
+    let mut last = String::new();
+    for _ in 0..16 {
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u64(n);
+        let dir = root.join(format!("narwhal-load-{}-{:016x}", std::process::id(), h.finish()));
+        let mut b = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+        match b.create(&dir) {
+            Ok(()) => {
+                LAST_STAGE.with(|s| *s.borrow_mut() = Some(dir.clone()));
+                return Ok(dir);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => last = e.to_string(),
+            Err(e) => return Err(format!("stage directory: {e}")),
+        }
+    }
+    Err(format!("stage directory: no fresh name: {last}"))
+}
+
+#[cfg(test)]
+mod stage_dir_tests {
+    use super::*;
+
+    /// Two stage directories never share a name, are owner-only, and a name that is
+    /// created owner-only (the old `create_dir_all` path gave the umask default).
+    #[test]
+    fn stage_dirs_are_fresh_private_and_exclusive() {
+        let root = std::env::temp_dir().join(format!("narwhal-stage-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir(&root).unwrap();
+        let a = stage_dir_in(&root).unwrap();
+        let b = stage_dir_in(&root).unwrap();
+        assert_ne!(a, b);
+        let name = a.file_name().unwrap().to_string_lossy().into_owned();
+        let suffix = name.rsplit('-').next().unwrap();
+        assert_eq!(suffix.len(), 16, "{name}");
+        // Not a counter: a sequential name would start with a run of zeros.
+        assert!(!suffix.starts_with("000000"), "{name}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&a).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700);
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }
 
 /// Submits `path` to a fresh executor and starts its worker.
