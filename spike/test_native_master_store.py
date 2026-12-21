@@ -236,74 +236,48 @@ class ImmutableMasterRegistrationTests(unittest.TestCase):
         self.assertIsNone(kernel.cold_master_brep(proxy))
 
     def test_native_warm_value_codec_and_in_place_location(self):
-        from OCP.gp import gp_Trsf, gp_Vec
-        from OCP.TopLoc import TopLoc_Location
-        from OCP.BinTools import BinTools, BinTools_FormatVersion
-        from OCP.TopAbs import TopAbs_FACE
-        from OCP.TopExp import TopExp
-        from OCP.collections import IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher as ShapeMap
-        from OCP.TopoDS import TopoDS, TopoDS_Shape
-        from io import BytesIO
-
-        def encode_legacy(shape, triangles=True, *, format_version=None):
-            out = BytesIO()
-            if triangles and format_version is None:
-                BinTools.Write_s(shape, out)
-            else:
-                version = (BinTools_FormatVersion.BinTools_FormatVersion_CURRENT
-                           if format_version is None else BinTools_FormatVersion(format_version))
-                BinTools.Write_s(shape, out, triangles, False, version)
-            return out.getvalue()
-
+        # Byte equality of the codec, Move, Location, Reverse and face extraction against
+        # a direct OCCT construction is native: geometry_core master_codec_oracle_tests.
+        # This keeps the host side: identity, registry, fingerprints and refusals.
         recipe = {'kind': 'cylinder', 'radius': 2, 'height': 4}
         data = ob.replay_brep_bytes(recipe)
-        legacy = TopoDS_Shape()
-        BinTools.Read_s(legacy, BytesIO(data))
-        legacy = TopoDS.Solid(legacy)
-        indexed = ShapeMap()
-        TopExp.MapShapes_s(legacy, TopAbs_FACE, indexed)
         proxy = bridge.make_cylinder((0, 0, 0), 2, 4)
         kernel.register_master_bytes(proxy, data, 'TopoDS_Solid')
         shape = kernel.master_of(proxy)
         self.assertIs(kernel.master_of(proxy), shape)
         self.assertIsNone(kernel.cold_master_brep(proxy))
-        self.assertEqual(shape.ShapeType().name, legacy.ShapeType().name)
-        self.assertEqual(ob.face_bytes_at(data, 1), encode_legacy(indexed.FindKey(1), False))
+        self.assertEqual(shape.ShapeType().name, 'TopAbs_SOLID')
+        self.assertEqual(ob.face_bytes_at(data, 1), ob.shape_to_bytes(ob.face_at(shape, 1), False))
+        # A legacy binding object (as the old Python bindings produced) is refused by name.
+        foreign = type('TopoDS_Solid', (), {'__module__': 'OCP.TopoDS'})()
         with self.assertRaisesRegex(kernel.KernelError, 'exact BinTools bytes'):
-            ob.shape_to_bytes(legacy)
+            ob.shape_to_bytes(foreign)
         with self.assertRaisesRegex(kernel.KernelError, 'exact BinTools bytes'):
-            kernel.register_master(proxy.Duplicate(), legacy)
+            kernel.register_master(proxy.Duplicate(), foreign)
         with self.assertRaisesRegex(kernel.KernelError, 'back as a TopoDS_Face'):
             ob.shape_from_bytes(data, 'TopoDS_Face')
         self.assertRegex(ob.document_kernel_binding()[0], r'^\d+\.\d+\.\d+')
-        for version in (None, 1, 2, 3, 4):
-            for triangles in (False, True):
-                self.assertEqual(ob.shape_to_bytes(shape, triangles, format_version=version),
-                                 encode_legacy(legacy, triangles, format_version=version))
         other = proxy.Duplicate()
         kernel.register_master(other, shape)
         self.assertIs(kernel.master_of(other), shape)
         self.assertEqual(kernel.master_store_entry(other)['sha256'],
-                         hashlib.sha256(encode_legacy(legacy)).hexdigest())
-        trsf = gp_Trsf()
-        trsf.SetTranslation(gp_Vec(10, 0, 0))
+                         hashlib.sha256(ob.shape_to_bytes(shape)).hexdigest())
         placement = ob.NativePlacement((1, 0, 0, 10, 0, 1, 0, 0, 0, 0, 1, 0))
         fingerprint = bridge.subobject_source_fingerprint(proxy, source='master')
         with self.assertRaisesRegex(kernel.KernelError, "native rigid placement"):
-            shape.Move(TopLoc_Location(trsf))
+            shape.Move(tuple(placement))
         self.assertEqual(bridge.subobject_source_fingerprint(proxy, source='master'), fingerprint)
         shape.Move(placement)
-        legacy.Move(TopLoc_Location(trsf))
         self.assertNotEqual(bridge.subobject_source_fingerprint(proxy, source='master'), fingerprint)
         self.assertEqual(min(p[0] for _, p in bridge.subobject_parts(proxy)['vertices']), 12)
-        self.assertEqual(ob.shape_to_bytes(shape), encode_legacy(legacy))
+        self.assertEqual(shape.Location().Value(1, 4), 10)
+        moved = ob.shape_to_bytes(shape)
+        self.assertNotEqual(moved, data)
         shape.Location(placement)
-        legacy.Location(TopLoc_Location(trsf))
-        self.assertEqual(ob.shape_to_bytes(shape), encode_legacy(legacy))
+        self.assertEqual(ob.shape_to_bytes(shape), moved)
+        self.assertEqual(shape.Orientation(), 0)
         shape.Reverse()
-        legacy.Reverse()
-        self.assertEqual(shape.Orientation(), int(legacy.Orientation()))
-        self.assertEqual(ob.shape_to_bytes(shape), encode_legacy(legacy))
+        self.assertEqual(shape.Orientation(), 1)
         self.assertIs(kernel.master_of(proxy), shape)
 
     def test_native_recipe_and_operation_decoders(self):

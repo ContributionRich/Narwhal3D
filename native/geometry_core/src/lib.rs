@@ -1114,6 +1114,9 @@ mod movability_catalog_tests;
 mod cap_edit_tests;
 
 #[cfg(test)]
+mod master_codec_oracle_tests;
+
+#[cfg(test)]
 mod tests {
     #[test]
     #[cfg(occt_patched)]
