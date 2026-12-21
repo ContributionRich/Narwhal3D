@@ -639,7 +639,7 @@ mod viewports {
         a.context_menu();
         let (at, rows) = a.hud.choose_popup.clone().expect("the context menu");
         let k = rows.iter().position(|r| r.contains("Add items")).unwrap();
-        let r = narwhal_ui_core::layer_popup::menu_row(at, k);
+        let r = crate::ui::choose_rows(at, &rows)[k];
         let ry = r[1] + r[3] / 2.0;
         assert!(r[0] < mid && mid < r[0] + r[2]);
         assert!(

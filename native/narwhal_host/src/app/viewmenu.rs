@@ -203,7 +203,9 @@ impl App {
         self.sync_cplane();
         self.sync();
         self.view_menu_sub = false;
-        self.hud.choose_popup = Some(([x, y], self.view_menu_rows(k, &all_rows())));
+        let rows = self.view_menu_rows(k, &all_rows());
+        let at = crate::ui::choose_fit([x, y], &rows, self.width, self.height);
+        self.hud.choose_popup = Some((at, rows));
         self.view_menu = Some(k);
         Some(Changed {
             redraw: true,
@@ -229,10 +231,12 @@ impl App {
             Some(Row::Close) => Some("CloseViewport"),
             Some(Row::PanZoomRotate) => {
                 // The submenu opens beside its row (OURS: to the right, top-aligned).
-                let r = narwhal_ui_core::layer_popup::menu_row(at, row);
+                let all = self.view_menu_rows(k, &all_rows());
+                let r = crate::ui::choose_rows(at, &all)[row];
                 self.view_menu_sub = true;
                 let sub = self.view_menu_rows(k, &SUB_ROWS);
-                self.hud.choose_popup = Some(([r[0] + r[2], r[1]], sub));
+                let at = crate::ui::choose_fit([r[0] + r[2], r[1]], &sub, self.width, self.height);
+                self.hud.choose_popup = Some((at, sub));
                 self.view_menu = Some(k);
                 self.sync();
                 return Changed {
@@ -278,7 +282,6 @@ mod tests {
     use super::super::tests::{four_views, typed};
     use super::*;
     use crate::render::Mode;
-    use narwhal_ui_core::layer_popup::menu_row;
 
     /// A point just inside pane `i`'s title chip's top-left corner.
     fn title(a: &App, i: usize) -> (f64, f64) {
@@ -295,7 +298,7 @@ mod tests {
         };
         assert_eq!(rows.len(), list.len());
         let k = list.iter().position(|r| *r == row).unwrap();
-        let r = menu_row(at, k);
+        let r = crate::ui::choose_rows(at, &rows)[k];
         a.press_with(r[0] + 5.0, r[1] + r[3] / 2.0, false, false);
     }
 
@@ -631,5 +634,101 @@ mod tests {
         a.release(x, y);
         assert!(a.scene.maximized);
         assert_eq!(a.scene.active, 2);
+    }
+
+    /// V17: `SetDisplayMode` with `Viewport=All` sets every pane; `Viewport=Active`
+    /// (the default) only the active one; a trailing word it does not know is
+    /// refused by name and changes nothing.
+    #[test]
+    fn set_display_mode_scope_and_unknown_options() {
+        let mut a = four_views();
+        a.scene.active = 1;
+        typed(&mut a, "SetDisplayMode Ghosted Viewport=All\n");
+        assert!(a.scene.views.iter().all(|v| v.mode == Mode::Ghosted));
+        typed(&mut a, "SetDisplayMode Viewport=Active Mode=Wireframe\n");
+        let modes: Vec<Mode> = a.scene.views.iter().map(|v| v.mode).collect();
+        use Mode::{Ghosted as G, Wireframe as W};
+        assert_eq!(modes, [G, W, G, G]);
+        typed(&mut a, "SetDisplayMode Shaded Bogus\n");
+        assert_eq!(
+            a.scene.views.iter().map(|v| v.mode).collect::<Vec<_>>(),
+            modes
+        );
+        assert!(super::super::tests::last(&a).contains("unknown option \"Bogus\""));
+        typed(&mut a, "SetDisplayMode Shaded Viewport=Some\n");
+        assert_eq!(
+            a.scene.views.iter().map(|v| v.mode).collect::<Vec<_>>(),
+            modes
+        );
+        assert!(super::super::tests::last(&a).contains("Active or All"));
+    }
+
+    /// V18 (policy recorded in docs/VIEW_CUBE.md): a cube face click and SetView both
+    /// keep the camera target and distance and the selection; the cube face aligns
+    /// the CPlane with the view, SetView keeps the pane's CPlane.
+    #[test]
+    fn view_cube_and_set_view_keep_target_scale_and_selection() {
+        let mut a = four_views();
+        a.scene.selected = vec![0];
+        typed(&mut a, "ViewCube\n");
+        let k = 1; // Perspective
+        {
+            let c = &mut a.scene.views[k].camera;
+            c.target = [3.0, 4.0, 5.0];
+            c.distance = 42.0;
+            c.cplane = crate::camera::CPLANE_RIGHT;
+            // Looking straight down: the cube's centre is its Top face.
+            c.rotation = crate::camera::VIEW_TOP;
+            c.parallel = false;
+        }
+        a.scene.active = k;
+        a.sync();
+        let cube = &a.hud.view_cubes.iter().find(|(p, _)| *p == k).unwrap().1;
+        let (x, y) = (
+            cube.box_[0] + cube.box_[2] / 2.0,
+            a.height as f64 - cube.box_[1] - cube.box_[2] / 2.0,
+        );
+        a.press_with(x, y, false, false);
+        a.release(x, y);
+        let c = a.scene.views[k].camera;
+        assert_eq!((c.target, c.distance), ([3.0, 4.0, 5.0], 42.0));
+        assert!(c.parallel);
+        assert_ne!(
+            c.cplane,
+            crate::camera::CPLANE_RIGHT,
+            "the cube aligns the CPlane"
+        );
+        assert_eq!(a.scene.selected, [0], "the cube keeps the selection");
+        a.scene.views[k].camera.cplane = crate::camera::CPLANE_RIGHT;
+        typed(&mut a, "SetView World Front\n");
+        let c = a.scene.views[k].camera;
+        assert_eq!((c.target, c.distance), ([3.0, 4.0, 5.0], 42.0));
+        assert_eq!(
+            c.cplane,
+            crate::camera::CPLANE_RIGHT,
+            "SetView keeps the CPlane"
+        );
+        assert_eq!(a.scene.views[k].name, "Front");
+        assert_eq!(a.scene.selected, [0], "SetView keeps the selection");
+    }
+
+    /// The title menu opened from a low pane is moved up to fit the window; its
+    /// separators are 9 px (ui_core popup.rs), its width fits its longest label.
+    #[test]
+    fn title_menu_fits_the_window() {
+        let mut a = four_views();
+        a.resize(1280, 800);
+        let (x, y) = title(&a, 3);
+        a.cursor(x, y);
+        a.right_click();
+        let (at, rows) = a.hud.choose_popup.clone().expect("the menu");
+        let boxes = crate::ui::choose_rows(at, &rows);
+        let last = boxes.last().unwrap();
+        assert!(at[1] >= 4.0 && last[1] + last[3] <= 796.0, "{at:?} {last:?}");
+        assert!(at[1] < y, "moved up to fit");
+        let sep = rows.iter().position(|r| r == crate::ui::POPUP_SEPARATOR).unwrap();
+        assert_eq!(boxes[sep][3], 9.0);
+        let longest = "~  Shade Selected Objects Only".len() as f64;
+        assert!(last[2] >= longest * 0.6 * crate::ui::FONT_PX);
     }
 }

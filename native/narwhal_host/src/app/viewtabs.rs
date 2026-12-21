@@ -73,10 +73,8 @@ impl App {
             Some(k) => self.switch_to_view(k),
             None => {
                 // Opens upward from the strip so it stays on screen (OURS).
-                let n = ADD_MENU.len() as f64;
-                let at = [x, y - n * narwhal_ui_core::layer_popup::MENU_ROW_H];
                 let grey = crate::ui::POPUP_GREYED;
-                let rows = ADD_MENU
+                let rows: Vec<String> = ADD_MENU
                     .iter()
                     .map(|(l, c)| {
                         if add_runs(c) {
@@ -86,6 +84,10 @@ impl App {
                         }
                     })
                     .collect();
+                let tall = crate::ui::choose_rows([0.0, 0.0], &rows)
+                    .last()
+                    .map_or(0.0, |r| r[1] + r[3]);
+                let at = crate::ui::choose_fit([x, y - tall], &rows, self.width, self.height);
                 self.hud.choose_popup = Some((at, rows));
                 self.tab_add_menu = true;
                 self.sync();
@@ -216,8 +218,8 @@ mod tests {
         assert!(a.hud.choose_popup.is_none(), "a click elsewhere closes it");
         let n = a.scene.views.len();
         let row = |a: &App, k: usize| {
-            let r =
-                narwhal_ui_core::layer_popup::menu_row(a.hud.choose_popup.clone().unwrap().0, k);
+            let (at, rows) = a.hud.choose_popup.clone().unwrap();
+            let r = crate::ui::choose_rows(at, &rows)[k];
             (r[0] + 5.0, r[1] + r[3] / 2.0)
         };
         let (x, y) = tab(&a, "+");

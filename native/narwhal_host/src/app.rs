@@ -670,14 +670,45 @@ fn copy_each(
 
 /// The host's own commands, ahead of the catalog. `SetDisplayMode` is the reference application's command;
 /// its interactive `Mode=` prompt is not implemented, so the mode is given on the line.
-fn host_command(line: &str) -> Option<Result<Mode, String>> {
+/// MEASURED (display_commands.py, help SetDisplayMode): option `Viewport=Active|All`
+/// sets the active viewport only or every viewport. `Ok((mode, all))`; an unknown
+/// trailing word is refused by name, never ignored (V17).
+fn host_command(line: &str) -> Option<Result<(Mode, bool), String>> {
     let mut words = line.split_whitespace();
     let name = words.next().unwrap_or("").trim_start_matches(['_', '-']);
     if !name.eq_ignore_ascii_case("SetDisplayMode") {
         return None;
     }
-    Some(match words.next().map(|m| m.trim_start_matches("Mode=")) {
-        Some(m) => crate::render::parse_mode(m).map_err(|e| format!("SetDisplayMode: {e}")),
+    let (mut mode, mut all) = (None, false);
+    for w in words {
+        let lower = w.to_ascii_lowercase();
+        if let Some(v) = lower.strip_prefix("viewport=") {
+            all = match v {
+                "all" => true,
+                "active" => false,
+                _ => {
+                    return Some(Err(format!(
+                        "SetDisplayMode: Viewport must be Active or All, not \"{w}\""
+                    )))
+                }
+            };
+        } else if mode.is_none() {
+            let m = w
+                .get(5..)
+                .filter(|_| lower.starts_with("mode="))
+                .unwrap_or(w);
+            mode = Some(match crate::render::parse_mode(m) {
+                Ok(m) => m,
+                Err(e) => return Some(Err(format!("SetDisplayMode: {e}"))),
+            });
+        } else {
+            return Some(Err(format!(
+                "SetDisplayMode: unknown option \"{w}\" (options: Viewport=Active|All)"
+            )));
+        }
+    }
+    Some(match mode {
+        Some(m) => Ok((m, all)),
         None => Err("SetDisplayMode: type \"SetDisplayMode Wireframe\" or another mode (the Mode prompt is not implemented yet)".into()),
     })
 }
@@ -3006,7 +3037,12 @@ impl App {
         }
         if let Some(result) = host_command(line) {
             match result {
-                Ok(mode) => {
+                Ok((mode, all)) => {
+                    if all {
+                        for v in &mut self.scene.views {
+                            v.mode = mode;
+                        }
+                    }
                     self.set_mode(mode);
                     changed.upload = true;
                 }

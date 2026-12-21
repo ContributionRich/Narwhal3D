@@ -130,6 +130,44 @@ pub const POPUP_SEPARATOR: &str = "-";
 /// `_caption_popup_rows`: rows the app cannot run are listed but disabled).
 pub const POPUP_GREYED: char = '~';
 
+/// MEASURED ui_core popup.rs `layout`: a separator row is 9 px tall (items 22).
+pub const POPUP_SEPARATOR_H: f64 = 9.0;
+
+/// The window rects `[x, y, w, h]` of a choose popup's rows anchored at `at`: rows
+/// are `layer_popup::menu_row` tall and wide, separators [`POPUP_SEPARATOR_H`]; the
+/// popup widens to fit its longest label (estimated 0.6 em per char, + 2 x 16 px).
+pub fn choose_rows(at: [f64; 2], rows: &[String]) -> Vec<[f64; 4]> {
+    let longest = rows.iter().map(|r| r.chars().count()).max().unwrap_or(0) as f64;
+    let w = layer_popup::MENU_W.max(longest * 0.6 * FONT_PX + 32.0);
+    let mut y = at[1];
+    rows.iter()
+        .map(|r| {
+            let h = if r == POPUP_SEPARATOR {
+                POPUP_SEPARATOR_H
+            } else {
+                layer_popup::MENU_ROW_H
+            };
+            y += h;
+            [at[0], y - h, w, h]
+        })
+        .collect()
+}
+
+/// `at` moved so a choose popup of `rows` fits a `width` x `height` window with a
+/// 4 px margin (MEASURED ui_core popup.rs `layout` clamps the same way).
+pub fn choose_fit(at: [f64; 2], rows: &[String], width: u32, height: u32) -> [f64; 2] {
+    let r = choose_rows([0.0, 0.0], rows);
+    let (w, h) = (
+        r.first().map_or(0.0, |q| q[2]),
+        r.last().map_or(0.0, |q| q[1] + q[3]),
+    );
+    let m = 4.0;
+    [
+        at[0].min(width as f64 - m - w).max(m),
+        at[1].min(height as f64 - m - h).max(m),
+    ]
+}
+
 pub fn token(name: &str) -> [f64; 4] {
     let c = token_rgb(theme(), name).unwrap_or([255, 0, 255]);
     [
@@ -382,10 +420,10 @@ impl HostUi {
     /// The row of the open "Choose object" menu under window pixel (x, y).
     pub fn choose_row_at(&self, x: f64, y: f64) -> Option<usize> {
         let (at, rows) = self.choose_popup.as_ref()?;
-        (0..rows.len()).find(|&k| {
-            let r = layer_popup::menu_row(*at, k);
-            x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]
-        })
+        choose_rows(*at, rows)
+            .iter()
+            .position(|r| x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3])
+            .filter(|&k| rows[k] != POPUP_SEPARATOR && !rows[k].starts_with(POPUP_GREYED))
     }
 
     /// Turns the chrome on; `registered` are the command keys the host can run.
@@ -657,8 +695,7 @@ impl HostUi {
             return Click::Band;
         }
         if let Some((at, rows)) = self.choose_popup.take() {
-            for k in 0..rows.len() {
-                let r = layer_popup::menu_row(at, k);
+            for (k, r) in choose_rows(at, &rows).into_iter().enumerate() {
                 if x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3] {
                     return Click::Choose(k);
                 }
@@ -1286,11 +1323,12 @@ impl HostUi {
         // The "Choose object" menu, over the chrome.
         if let Some((at, rows)) = &self.choose_popup {
             let r = |q: [f64; 4]| flip([q[0], q[1], q[0] + q[2], q[1] + q[3]]);
-            let last = layer_popup::menu_row(*at, rows.len().saturating_sub(1));
+            let boxes = choose_rows(*at, rows);
+            let last = boxes.last().copied().unwrap_or([at[0], at[1], 0.0, 0.0]);
             let frame = [at[0], at[1], last[2], last[1] + last[3] - at[1]];
             l.rect(r(frame), token("CONSOLE_BG"))?;
             for (k, label) in rows.iter().enumerate() {
-                let q = layer_popup::menu_row(*at, k);
+                let q = boxes[k];
                 if label == POPUP_SEPARATOR {
                     let m = q[1] + q[3] / 2.0;
                     l.rect(
