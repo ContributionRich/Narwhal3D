@@ -12691,6 +12691,45 @@
       "note": "Offline V1 acknowledged ordering foundation for CopyToClipboard/Cut/Paste (#723); AST byte sum 2851 B (811 + 834 + 1206), 0 B retired pending qualified host activation."
     },
     {
+      "id": "conics-construction-module",
+      "python_file": "narwhal3d/conics.py",
+      "symbols": [
+        "_curve_from_net",
+        "rho_from_point",
+        "parabola_from_vertex",
+        "parabola_from_three",
+        "parabola_through_direction",
+        "parabola_from_focus",
+        "hyperbola_from_mode",
+        "make_rational_quadratic",
+        "make_conic"
+      ],
+      "bytes": 3748,
+      "native_adapter": "narwhal3d/native_conic_modes.py",
+      "native_replacement": "native/pure_core/src/conic_modes.rs narwhal_pure_core_conic_net_v1, with kind 7 (conic_from_weight) for a solved conic's weight and the other hyperbola branch",
+      "status": "retired",
+      "reachable": "none: the whole module is deleted; ConicCmd, ParabolaCmd, Parabola3PtCmd, HyperbolaCmd and preview.preview_parabola3pt call native_conic_modes.conic_net, which raises NativeConicModesError when the library is missing or incompatible",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/conics_net.rs",
+          "spike/test_conic.py",
+          "spike/test_conic_modes.py",
+          "spike/test_parabola.py",
+          "spike/test_parabola3pt.py",
+          "spike/test_hyperbola.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/conic_modes.rs reflection about the centre halved: hyperbola_branches_from_vertex_and_focus_worked_out_by_hand RED, restored GREEN",
+          "native/pure_core/src/conic_modes.rs middle weight not applied to x: hyperbola_branches_from_vertex_and_focus_worked_out_by_hand RED, restored GREEN",
+          "native/pure_core/src/conic_modes.rs weight sign check dropped: hyperbola_branches_from_vertex_and_focus_worked_out_by_hand RED, restored GREEN",
+          "native/pure_core/src/conic_modes.rs parabola middle point on the wrong side of the vertex: parabola_control_points_from_vertex_and_focus_worked_out_by_hand RED, restored GREEN",
+          "native/pure_core/src/conic_modes.rs half parabola middle point doubled: parabola_control_points_from_vertex_and_focus_worked_out_by_hand RED, restored GREEN"
+        ]
+      },
+      "issue": 1300,
+      "note": "Most of the module forwarded to native_conic_modes.conic_net. The weight check, the point times weight products and the BothBranches reflection in HyperbolaCmd were Python and now run in Rust. native_conic_modes.net_curve keeps only the rhino3dm curve object, built by nurbs_data.from_output. Expected values are worked out by hand from y^2 = 8x and x^2/9 - y^2/16 = 1."
+    },
+    {
       "id": "catenary-planning-module",
       "python_file": "narwhal3d/catenary.py",
       "symbols": [

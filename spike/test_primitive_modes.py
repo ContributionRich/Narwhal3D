@@ -324,7 +324,7 @@ class _IsolatedCommandsEnv:
                     raise AttributeError(item)
 
             stub_names = (
-                "curve_inputs", "coil", "conics", "native_coil", "tween", "handlecurve",
+                "curve_inputs", "coil", "conics", "catenary", "native_coil", "tween", "handlecurve",
                 "nurbs_data", "native_document_adapter", "native_metadata", "model",
                 "undo", "divide", "project", "named_cplanes",
                 "user_text", "grid_settings",

@@ -487,7 +487,7 @@ pub(super) fn interpolated(points: &[P3], closed: bool) -> Result<NurbsCurve, St
     Ok(curve(p + 1, knots[1..knots.len() - 1].to_vec(), &ctrl))
 }
 
-/// `conics.parabola_from_focus` / `parabola_from_vertex`: the exact quadratic, its vertex
+/// `parabola_from_focus_net` / `parabola_from_vertex_net`: the exact quadratic, its vertex
 /// and focus.
 fn parabola(pts: &[P3], vertex_first: bool, half: bool) -> Result<(NurbsCurve, P3, P3), String> {
     use narwhal_pure_core::conic_modes as cm;

@@ -46,6 +46,9 @@ pub const CONIC_KIND_PARABOLA_FOCUS: u32 = 3;
 pub const CONIC_KIND_PARABOLA_THREE: u32 = 4;
 pub const CONIC_KIND_PARABOLA_THROUGH_DIR: u32 = 5;
 pub const CONIC_KIND_HYPERBOLA_CENTER: u32 = 6;
+/// Start, end, apex and the middle weight of a solved conic; `p3`, when given, is a centre
+/// the net is reflected through (the other branch of a hyperbola).
+pub const CONIC_KIND_WEIGHTED: u32 = 7;
 
 pub const CONIC_FLAG_HALF: u32 = 1;
 
@@ -1127,6 +1130,32 @@ pub fn conic_from_rho(
     })
 }
 
+/// The control net of an already solved conic with weights `(1, weight, 1)`, reflected
+/// through `centre` when there is one.
+pub fn conic_from_weight(
+    start: [f64; 3],
+    end: [f64; 3],
+    apex: [f64; 3],
+    weight: f64,
+    centre: Option<[f64; 3]>,
+) -> Result<ConicNetSolution, ConicNetError> {
+    if !(weight.is_finite() && weight > 0.0) {
+        return Err(ConicNetError::InvalidInput);
+    }
+    let place = |p: [f64; 3]| centre.map_or(p, |c| [0, 1, 2].map(|i| 2.0 * c[i] - p[i]));
+    let homogeneous = homogeneous_quadratic(place(start), place(apex), place(end), weight);
+    if !all_finite(&homogeneous) {
+        return Err(ConicNetError::InvalidInput);
+    }
+    let rho = weight / (1.0 + weight);
+    Ok(ConicNetSolution {
+        homogeneous,
+        knots: [0.0, 0.0, 1.0, 1.0],
+        meta: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, rho, 0.0, 0.0],
+        is_rational: true,
+    })
+}
+
 /// Exact finite polynomial quadratic parabola control net from vertex, focus, and one end.
 pub fn parabola_from_vertex_net(
     vertex: [f64; 3],
@@ -1462,7 +1491,8 @@ pub fn hyperbola_from_center_net(
 /// # Safety
 /// - `p0`, `p1`, and `p2` must each reference 3 initialized `f64` values.
 /// - For `CONIC_KIND_RHO_FROM_POINT` (`1`) and `CONIC_KIND_PARABOLA_THROUGH_DIR` (`5`),
-///   `p3` must reference 3 initialized `f64` values; otherwise `p3` may be null.
+///   `p3` must reference 3 initialized `f64` values; otherwise `p3` may be null. For
+///   `CONIC_KIND_WEIGHTED` (`7`) a non-null `p3` is the centre to reflect through.
 /// - `out_homogeneous`, `out_knots`, `out_meta`, and `out_is_rational` must be valid,
 ///   aligned, non-null, mutually disjoint, and disjoint from all input buffers.
 #[cfg_attr(feature = "c-abi", no_mangle)]
@@ -1603,6 +1633,17 @@ pub unsafe extern "C" fn narwhal_pure_core_conic_net_v1(
             parabola_through_direction_net(v0, v1, v2, [s3[0], s3[1], s3[2]])
         }
         CONIC_KIND_HYPERBOLA_CENTER => hyperbola_from_center_net(v0, v1, v2),
+        CONIC_KIND_WEIGHTED => {
+            let centre = if p3.is_null() {
+                None
+            } else {
+                let Some(s3) = (unsafe { checked_slice(p3, 3) }) else {
+                    return ERR_INVALID;
+                };
+                Some([s3[0], s3[1], s3[2]])
+            };
+            conic_from_weight(v0, v1, v2, scalar_in, centre)
+        }
         _ => Err(ConicNetError::InvalidInput),
     };
 
