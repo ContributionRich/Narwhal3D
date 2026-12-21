@@ -19,6 +19,7 @@
 
 use crate::movability_matrix_tests::{bspline_face_quality, inspect, try_move};
 use crate::recipe::replay_recipe;
+use narwhal_detmath::DetMath;
 use serde_json::Value;
 use std::ptr;
 use std::time::Instant;
@@ -387,7 +388,7 @@ fn surface_revolve_is_exact_and_rims_keep_their_curvature() {
         ring.airtight, 1,
         "a full-turn closed profile must revolve to a solid"
     );
-    let want = std::f64::consts::PI * (10.0_f64.powi(2) - 5.0_f64.powi(2)) * 10.0;
+    let want = std::f64::consts::PI * (10.0_f64.dpowi(2) - 5.0_f64.dpowi(2)) * 10.0;
     assert!(
         (ring.volume - want).abs() < 1e-6 * want,
         "{} != {want}",
