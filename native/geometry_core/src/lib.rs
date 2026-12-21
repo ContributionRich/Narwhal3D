@@ -1117,6 +1117,9 @@ mod cap_edit_tests;
 mod master_codec_oracle_tests;
 
 #[cfg(test)]
+mod meshed_master_transform_tests;
+
+#[cfg(test)]
 mod tests {
     #[test]
     #[cfg(occt_patched)]

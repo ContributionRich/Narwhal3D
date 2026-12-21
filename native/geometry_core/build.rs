@@ -1014,6 +1014,7 @@ fn main() {
     println!("cargo:rerun-if-changed=cpp/surface_split.inc");
     println!("cargo:rerun-if-changed=cpp/surface_quality.inc");
     println!("cargo:rerun-if-changed=cpp/master_codec_oracle.inc");
+    println!("cargo:rerun-if-changed=cpp/meshed_master_oracle.inc");
     println!("cargo:rerun-if-changed=cpp/cap_adapter.inc");
     println!("cargo:rerun-if-changed=cpp/exact_budget.inc");
     println!("cargo:rerun-if-changed=cpp/exact_conversion.inc");
