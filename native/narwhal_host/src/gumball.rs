@@ -136,11 +136,24 @@ pub fn begin(
     })
 }
 
-/// Screen polylines and filled quads of the widget (y down), with their colours.
-pub type Strokes = Vec<([f64; 4], Vec<Vec<[f64; 2]>>, Vec<[[f64; 2]; 4]>)>;
+/// MEASURED narwhal3d/ui.py GUMBALL_SOLID_SHADE_MIN: how dark a face seen edge-on is.
+pub const SOLID_SHADE_MIN: f64 = 0.55;
+
+/// Screen polylines and filled triangles of the widget (y down), with their colours.
+/// `Handle::solids` are `(p0, p1, p2, outward_normal)` triangles: like today's app
+/// (`ui.gumball_solid_triangles`) only front faces are drawn, each shaded by how
+/// squarely it faces the viewer. The fourth entry is a NORMAL, never a vertex.
+pub type Strokes = Vec<([f64; 4], Vec<Vec<[f64; 2]>>, Vec<([[f64; 2]; 3], [f64; 4])>)>;
 
 pub fn strokes(cam: &Camera, w: &Widget) -> Strokes {
+    use narwhal_ui_core::ui_gumball_widget::{shade, ShadeView};
     let pr = |p: &P3| snap::project(cam, *p).map(|(x, y)| [x, y]);
+    let view = ShadeView {
+        perspective: !cam.parallel,
+        eye: cam.eye(),
+        view_dir: Some(cam.forward()),
+        shade_min: SOLID_SHADE_MIN,
+    };
     w.handles
         .iter()
         .map(|h| {
@@ -149,12 +162,46 @@ pub fn strokes(cam: &Camera, w: &Widget) -> Strokes {
                 .iter()
                 .map(|l| l.iter().filter_map(pr).collect())
                 .collect();
-            let solids = h
-                .solids
-                .iter()
-                .filter_map(|q| Some([pr(&q[0])?, pr(&q[1])?, pr(&q[2])?, pr(&q[3])?]))
+            let colors = vec![h.color; h.solids.len()];
+            let solids = shade(&h.solids, &colors, &view)
+                .into_iter()
+                .filter_map(|(t, c)| Some(([pr(&t[0])?, pr(&t[1])?, pr(&t[2])?], c)))
                 .collect();
             (h.color, lines, solids)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The smeared-fan defect: a solid's 4th entry (its normal) was drawn as a vertex,
+    /// pulling every arrow cone / scale cube towards the projected world point at the
+    /// normal (near the world origin). Every filled vertex must lie inside the widget's
+    /// own screen footprint, and back faces must be culled.
+    #[test]
+    fn solids_draw_front_triangles_inside_the_widget_footprint() {
+        for name in ["Top", "Front", "Perspective"] {
+            let cam = Camera::named(name, 800.0, 600.0).unwrap();
+            // Away from the world origin so a projected normal lands far outside.
+            let o = [40.0, 25.0, 0.0];
+            let w = widget(&cam, o).unwrap();
+            let (cx, cy) = snap::project(&cam, o).unwrap();
+            let reach = hg::DEFAULT_SIZE_PX * 1.6;
+            let total: usize = w.handles.iter().map(|h| h.solids.len()).sum();
+            let mut drawn = 0;
+            for (_, _, tris) in strokes(&cam, &w) {
+                for (t, c) in tris {
+                    drawn += 1;
+                    assert!(c[3] > 0.0);
+                    for p in t {
+                        let d = ((p[0] - cx).powi(2) + (p[1] - cy).powi(2)).sqrt();
+                        assert!(d <= reach, "{name}: filled vertex {d:.0}px from the origin");
+                    }
+                }
+            }
+            assert!(drawn > 0 && drawn < total, "{name}: {drawn} of {total} faces drawn");
+        }
+    }
 }

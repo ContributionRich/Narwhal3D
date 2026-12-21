@@ -5886,10 +5886,9 @@ impl App {
                         }
                     }
                 }
-                for q in solids {
+                for (q, shaded) in solids {
                     let t = |a: [f64; 2]| (a[0], a[1]);
-                    marks.gumball_tris.push((c, [t(q[0]), t(q[1]), t(q[2])]));
-                    marks.gumball_tris.push((c, [t(q[0]), t(q[2]), t(q[3])]));
+                    marks.gumball_tris.push((shaded, [t(q[0]), t(q[1]), t(q[2])]));
                 }
             }
             // The preview: the selection's display wires under the running matrix.
