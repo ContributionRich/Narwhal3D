@@ -2189,6 +2189,7 @@ impl App {
             // The dynamic preview is drawn in every view, clipped to it.
             let mut wires = snapped
                 .and_then(|s| self.curve3_preview(s.point))
+                .or_else(|| snapped.and_then(|s| self.command_curve_preview(s.point)))
                 .or_else(|| self.runner.dynamic_preview(snapped.map(|s| s.point)))
                 .or_else(|| snapped.map(|s| vec![self.preview_shape(s.point)]))
                 .unwrap_or_default();
