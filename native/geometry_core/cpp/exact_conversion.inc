@@ -26,6 +26,7 @@
 #include <list>
 #include <memory>
 #include <mutex>
+#include <unordered_set>
 #include <BRepBuilderAPI_NurbsConvert.hxx>
 #include <BRepTools_NurbsConvertModification.hxx>
 #include <Convert_ConeToBSplineSurface.hxx>
@@ -98,6 +99,199 @@ extern "C" std::int32_t narwhal_occt_adapter_nurbs_convert_seam_safe(
   } catch (const std::invalid_argument&) {return kMalformedBrep;
   } catch (const Standard_Failure&) {return kKernelFailure;
   } catch (...) {return kUnexpectedFailure;}
+}
+
+extern "C" std::int32_t narwhal_occt_adapter_master_brep_kind(
+    const std::uint8_t* input, std::size_t length, std::uint64_t max_faces,
+    std::uint64_t max_edges, std::uint64_t max_vertices, std::uint32_t* kind) noexcept {
+  try {
+    const auto shape = deserialize_shape(input, length);
+    if (!within_resource_caps(shape, max_faces, max_edges, max_vertices)) return kLimitExceeded;
+    *kind = static_cast<std::uint32_t>(shape.ShapeType());
+    return kOk;
+  } catch (const std::invalid_argument&) { return kMalformedBrep;
+  } catch (const Standard_Failure&) { return kKernelFailure;
+  } catch (...) { return kUnexpectedFailure; }
+}
+
+// Input is the output of the exact seam-safe converter. Read it once, as the old
+// Python enumerator did. BRep_Tool's overloads apply face/edge locations.
+extern "C" std::int32_t narwhal_occt_adapter_nurbs_control_points(
+    const std::uint8_t* input, std::size_t length, double* output,
+    std::size_t capacity, std::size_t* count) noexcept {
+  try {
+    const auto shape = deserialize_shape(input, length);
+    std::vector<double> points;
+    constexpr std::size_t max_values = (64 * 1024 * 1024) / sizeof(double);
+    const auto append = [&](const gp_Pnt& point) {
+      if (points.size() > max_values - 3) return false;
+      points.insert(points.end(), {point.X(), point.Y(), point.Z()});
+      return true;
+    };
+    ShapeMap faces, edges, vertices;
+    map_shapes(shape, TopAbs_FACE, faces);
+    map_shapes(shape, TopAbs_EDGE, edges);
+    map_shapes(shape, TopAbs_VERTEX, vertices);
+    for (int i = 1; i <= faces.Extent(); ++i) {
+      const auto surface = Handle(Geom_BSplineSurface)::DownCast(
+          BRep_Tool::Surface(TopoDS::Face(faces.FindKey(i))));
+      if (surface.IsNull()) return kKernelFailure;
+      for (int u = 1; u <= surface->NbUPoles(); ++u)
+        for (int v = 1; v <= surface->NbVPoles(); ++v)
+          if (!append(surface->Pole(u, v))) return kLimitExceeded;
+    }
+    for (int i = 1; i <= edges.Extent(); ++i) {
+      const auto edge = TopoDS::Edge(edges.FindKey(i));
+      if (BRep_Tool::Degenerated(edge)) continue;
+      double first = 0., last = 0.;
+      const auto basis = BRep_Tool::Curve(edge, first, last);
+      if (basis.IsNull()) continue;
+      const auto curve = Handle(Geom_BSplineCurve)::DownCast(basis);
+      if (curve.IsNull()) return kKernelFailure;
+      for (int k = 1; k <= curve->NbPoles(); ++k)
+        if (!append(curve->Pole(k))) return kLimitExceeded;
+    }
+    for (int i = 1; i <= vertices.Extent(); ++i)
+      if (!append(BRep_Tool::Pnt(TopoDS::Vertex(vertices.FindKey(i))))) return kLimitExceeded;
+    *count = points.size();
+    if (capacity < points.size()) return kBufferTooSmall;
+    if (!points.empty()) std::copy(points.begin(), points.end(), output);
+    return kOk;
+  } catch (const std::invalid_argument&) { return kMalformedBrep;
+  } catch (const Standard_Failure&) { return kKernelFailure;
+  } catch (...) { return kUnexpectedFailure; }
+}
+
+// One existing cage refinement pass on a private, seam-safe converted B-rep.
+extern "C" std::int32_t narwhal_occt_adapter_cage_pole_map(
+    const std::uint8_t* input, std::size_t length, int degree, int level,
+    int (*map)(double*, std::size_t), int (*emit)(const std::uint8_t*, std::size_t),
+    double* worst, char* detail, std::size_t detail_size) noexcept {
+  const auto refusal = [&](const char* message) {
+    if (detail_size != 0) {
+      const auto n = std::min(detail_size - 1, std::strlen(message));
+      std::memcpy(detail, message, n);
+      detail[n] = '\0';
+    }
+    return kPolicyRefused;
+  };
+  try {
+    auto work = deserialize_shape(input, length);
+    ShapeMap faces, edges, vertices;
+    map_shapes(work, TopAbs_FACE, faces);
+    map_shapes(work, TopAbs_EDGE, edges);
+    map_shapes(work, TopAbs_VERTEX, vertices);
+    std::unordered_set<const Standard_Transient*> seen;
+    const char* located = "cage deformation of a located sub-shape is not implemented yet";
+    const auto apply = [&](std::size_t count, auto get, auto set) {
+      if (count > (64 * 1024 * 1024) / (3 * sizeof(double))) return false;
+      std::vector<double> points;
+      points.reserve(3 * count);
+      for (std::size_t k = 0; k < count; ++k) {
+        const auto p = get(k);
+        points.insert(points.end(), {p.X(), p.Y(), p.Z()});
+      }
+      if (map(points.data(), count) != 0) return false;
+      for (std::size_t k = 0; k < count; ++k) {
+        const double* row = &points[3*k];
+        if (!std::isfinite(row[0]) || !std::isfinite(row[1]) || !std::isfinite(row[2]))
+          return false;
+        set(k, gp_Pnt(row[0], row[1], row[2]));
+      }
+      return true;
+    };
+    for (int i = 1; i <= faces.Extent(); ++i) {
+      const auto face = TopoDS::Face(faces.FindKey(i));
+      if (!face.Location().IsIdentity()) return refusal(located);
+      auto surf = Handle(Geom_BSplineSurface)::DownCast(BRep_Tool::Surface(face));
+      if (surf.IsNull()) return refusal(("face " + std::to_string(i) + " did not convert to an exact NURBS surface").c_str());
+      if (!seen.insert(surf.get()).second) continue;
+      if (surf->UDegree() < degree || surf->VDegree() < degree)
+        surf->IncreaseDegree(std::max(degree, surf->UDegree()), std::max(degree, surf->VDegree()));
+      for (int pass = 0; pass < level; ++pass) {
+        std::vector<double> u, v;
+        for (int k = 1; k <= surf->NbUKnots(); ++k) u.push_back(surf->UKnot(k));
+        for (std::size_t k = 1; k < u.size(); ++k) surf->InsertUKnot(0.5*(u[k-1]+u[k]),1,0.,true);
+        for (int k = 1; k <= surf->NbVKnots(); ++k) v.push_back(surf->VKnot(k));
+        for (std::size_t k = 1; k < v.size(); ++k) surf->InsertVKnot(0.5*(v[k-1]+v[k]),1,0.,true);
+      }
+      const std::size_t nv = surf->NbVPoles();
+      if (!apply(surf->NbUPoles()*nv,
+                 [&](std::size_t k) { return surf->Pole(k/nv+1,k%nv+1); },
+                 [&](std::size_t k, const gp_Pnt& p) { surf->SetPole(k/nv+1,k%nv+1,p); }))
+        return refusal("the cage pole mapper refused the face");
+    }
+    BRep_Builder builder;
+    for (int i = 1; i <= edges.Extent(); ++i) {
+      const auto edge = TopoDS::Edge(edges.FindKey(i));
+      if (BRep_Tool::Degenerated(edge)) continue;
+      if (!edge.Location().IsIdentity()) return refusal(located);
+      double first = 0., last = 0.;
+      auto base = BRep_Tool::Curve(edge, first, last);
+      if (base.IsNull()) continue;
+      auto curve = Handle(Geom_BSplineCurve)::DownCast(base);
+      if (curve.IsNull()) return refusal(("edge " + std::to_string(i) + " did not convert to an exact NURBS curve").c_str());
+      if (!seen.insert(curve.get()).second) continue;
+      if (curve->Degree() < degree) curve->IncreaseDegree(degree);
+      for (int pass = 0; pass < level; ++pass) {
+        std::vector<double> knots;
+        for (int k = 1; k <= curve->NbKnots(); ++k) knots.push_back(curve->Knot(k));
+        for (std::size_t k = 1; k < knots.size(); ++k) curve->InsertKnot(0.5*(knots[k-1]+knots[k]),1,0.,true);
+      }
+      if (!apply(curve->NbPoles(), [&](std::size_t k) { return curve->Pole(k+1); },
+                 [&](std::size_t k, const gp_Pnt& p) { curve->SetPole(k+1,p); }))
+        return refusal("the cage pole mapper refused the edge");
+    }
+    if (!apply(vertices.Extent(),
+               [&](std::size_t k) { return BRep_Tool::Pnt(TopoDS::Vertex(vertices.FindKey(k+1))); },
+               [&](std::size_t k, const gp_Pnt& p) {
+                 const auto vertex = TopoDS::Vertex(vertices.FindKey(k+1));
+                 builder.UpdateVertex(vertex,p,BRep_Tool::Tolerance(vertex));
+               })) return refusal("the cage pole mapper refused the vertices");
+    BRepLib::SameParameter(work,1e-7,true);
+    BRepLib::UpdateTolerances(work,false);
+    *worst = 0.;
+    for (int i = 1; i <= edges.Extent(); ++i)
+      *worst = std::max(*worst, BRep_Tool::Tolerance(TopoDS::Edge(edges.FindKey(i))));
+    const auto bytes = serialize_shape(work);
+    if (bytes.empty() || bytes.size() > 512 * 1024 * 1024) return kLimitExceeded;
+    return emit(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()) == 0
+        ? kOk : kPolicyRefused;
+  } catch (const std::invalid_argument&) { return kMalformedBrep;
+  } catch (const Standard_Failure& error) { return refusal(error.GetMessageString() ? error.GetMessageString() : "OCCT cage deformation failed");
+  } catch (...) { return kUnexpectedFailure; }
+}
+
+// Canonicalize only analysis cache flags, on a private decoded shape.
+extern "C" std::int32_t narwhal_occt_adapter_document_cache_flags(
+    const std::uint8_t* input, std::size_t length, std::uint32_t version,
+    std::uint32_t expected_type, std::uint8_t* output, std::size_t capacity,
+    std::size_t* required) noexcept {
+  try {
+    if (version > BinTools_FormatVersion_CURRENT || expected_type > TopAbs_SHAPE)
+      return kInvalidArgument;
+    auto shape = deserialize_shape(input, length);
+    if (expected_type != TopAbs_SHAPE && shape.ShapeType() != expected_type)
+      return kMalformedBrep;
+    const auto clear = [](TopoDS_Shape part) {
+      part.Checked(false);
+      part.Modified(false);
+    };
+    clear(shape);
+    for (int kind = TopAbs_COMPOUND; kind < TopAbs_SHAPE; ++kind) {
+      ShapeMap parts;
+      map_shapes(shape, static_cast<TopAbs_ShapeEnum>(kind), parts);
+      for (int i = 1; i <= parts.Extent(); ++i) clear(parts.FindKey(i));
+    }
+    if (version == 0)
+      return copy_serialized(serialize_shape(shape), output, capacity, required);
+    std::ostringstream stream(std::ios::out | std::ios::binary);
+    BinTools::Write(shape, stream, false, false, static_cast<BinTools_FormatVersion>(version));
+    if (!stream.good()) return kKernelFailure;
+    return copy_serialized(stream.str(), output, capacity, required);
+  } catch (const std::invalid_argument&) { return kMalformedBrep;
+  } catch (const Standard_Failure&) { return kKernelFailure;
+  } catch (...) { return kUnexpectedFailure; }
 }
 
 extern "C" std::int32_t narwhal_occt_adapter_conversion_fixture(

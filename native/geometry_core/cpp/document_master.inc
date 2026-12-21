@@ -48,6 +48,22 @@ bool elementary(GeomAbs_SurfaceType t) {
 }
 }  // namespace
 
+// Match the legacy BinTools decode followed by triangle-free document encoding.
+extern "C" std::int32_t narwhal_occt_adapter_reencode_document_master(
+    const std::uint8_t* data, std::size_t length, std::uint32_t format,
+    std::uint8_t* output, std::size_t capacity, std::size_t* required) noexcept {
+  try {
+    if (format < 1 || format > BinTools_FormatVersion_CURRENT) return kInvalidArgument;
+    const auto shape = deserialize_shape(data, length);
+    std::ostringstream stream(std::ios::out | std::ios::binary);
+    BinTools::Write(shape, stream, false, false, static_cast<BinTools_FormatVersion>(format));
+    if (!stream.good()) return kKernelFailure;
+    return copy_serialized(stream.str(), output, capacity, required);
+  } catch (const std::invalid_argument&) { return kMalformedBrep;
+  } catch (const Standard_Failure&) { return kKernelFailure;
+  } catch (...) { return kUnexpectedFailure; }
+}
+
 // output (struct-free, 24 doubles): [0] shape_enum, [1] valid, [2] airtight, [3..15) face
 // counts by GeomAbs_SurfaceType value 0..11, [15..21) bounds, [21] volume (NaN unless
 // airtight), [22] face count, [23] reserved.

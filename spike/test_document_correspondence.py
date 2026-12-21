@@ -259,6 +259,41 @@ class CorrespondenceTests(unittest.TestCase):
             self.assertTrue(worker._same_native_value(data, encoded), flag)
             self.assertEqual(encoded, bytes(ob.shape_to_bytes(changed, triangles=False)), flag)
 
+    def test_cache_normalization_matches_independent_bintools_encoding(self):
+        from OCP.TopAbs import TopAbs_FACE
+        from OCP.TopExp import TopExp_Explorer
+
+        shape = ob.from_recipe({"kind": "cylinder", "radius": 2, "height": 4})
+        face = TopExp_Explorer(shape, TopAbs_FACE).Current()
+        face.Checked(True)
+        face.Modified(True)
+        source = ob.shape_to_bytes(shape, triangles=False)
+        expected_shape = ob.shape_from_bytes(source)
+        expected_shape.Checked(False)
+        expected_shape.Modified(False)
+        from OCP.TopoDS import TopoDS_Iterator
+
+        def clear_children(parent):
+            children = TopoDS_Iterator(parent)
+            while children.More():
+                part = children.Value()
+                part.Checked(False)
+                part.Modified(False)
+                clear_children(part)
+                children.Next()
+
+        clear_children(expected_shape)
+        for version in (1, 2, 3, 4):
+            with self.subTest(version=version):
+                wire = ob.shape_to_bytes(shape, triangles=False, format_version=version)
+                expected = ob.shape_to_bytes(expected_shape, triangles=False, format_version=version)
+                self.assertNotEqual(wire, expected)
+                self.assertEqual(ob.document_canonical_brep(
+                    wire, format_version=version, wrapper_type="TopoDS_Solid"), expected)
+        self.assertEqual(ob.shape_to_bytes(shape, triangles=False), source)
+        with self.assertRaisesRegex(ob.KernelError, "cache normalization refused"):
+            ob.document_canonical_brep(source, wrapper_type="TopoDS_Face")
+
     def test_native_failure_never_publishes_receipts(self):
         geometry, reflected, shape = cavity_pair()
         kernel.record_recipe(geometry, kernel.recipe_of(reflected))
@@ -474,12 +509,12 @@ def mutations():
             print('MUTATION RED:', label, flush=True)
         finally:
             setattr(worker, target, original)
-    original_clear = worker._clear_cache_state
-    def clear_topology_too(shape):
-        result = original_clear(shape)
+    original_clear = ob.document_canonical_brep
+    def clear_topology_too(data):
+        result = ob.shape_from_bytes(original_clear(data))
         result.Closed(False)
-        return result
-    with patch.object(worker, '_clear_cache_state', side_effect=clear_topology_too):
+        return ob.shape_to_bytes(result, triangles=False)
+    with patch.object(ob, 'document_canonical_brep', side_effect=clear_topology_too):
         assert not run_tests(['test_cache_normalization_keeps_topology_flags_and_inputs']).wasSuccessful()
         print('MUTATION RED: topology flags normalized away', flush=True)
     main_source = inspect.getsource(worker.main)

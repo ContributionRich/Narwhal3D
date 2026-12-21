@@ -4,6 +4,15 @@
 use crate::*;
 
 extern "C" {
+    fn narwhal_occt_adapter_reencode_document_master(
+        input: *const u8,
+        length: usize,
+        format: u32,
+        output: *mut u8,
+        capacity: usize,
+        required: *mut usize,
+    ) -> i32;
+
     fn narwhal_occt_adapter_shape_summary(input: *const u8, length: usize, output: *mut f64)
         -> i32;
     fn narwhal_occt_adapter_transform_shape(
@@ -101,6 +110,113 @@ pub unsafe extern "C" fn narwhal_geometry_core_shape_summary_v1(
         }
     }))
     .unwrap_or(ERROR_UNEXPECTED_FAILURE as i32)
+}
+
+/// Encode a private exact master in the requested historical BinTools format,
+/// without display triangles. A short output is untouched and returns its size.
+/// # Safety
+/// Spans must be live and disjoint; input comes from the trusted master store.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_reencode_document_master_v1(
+    input: *const u8,
+    length: usize,
+    format: u32,
+    output: *mut u8,
+    capacity: usize,
+) -> i64 {
+    if length == 0 || length > MAX_BUFFER_BYTES || capacity > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if !span_metadata_is_valid(input, length)
+        || !output_metadata_is_valid(output, capacity)
+        || spans_overlap(input, length, output, capacity)
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    let mut needed = 0;
+    let status = unsafe {
+        narwhal_occt_adapter_reencode_document_master(
+            input,
+            length,
+            format,
+            output,
+            capacity,
+            &mut needed,
+        )
+    };
+    if status != ADAPTER_OK && status != ADAPTER_BUFFER_TOO_SMALL {
+        return adapter_error(status);
+    }
+    if needed > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    needed as i64
+}
+
+/// The schema-1 summary as JSON without object ID, digest, member, or wrapper.
+/// # Safety
+/// Spans must be live and disjoint; input comes from the trusted master store.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_document_summary_json_v1(
+    input: *const u8,
+    length: usize,
+    output: *mut u8,
+    capacity: usize,
+) -> i64 {
+    if capacity > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if !output_metadata_is_valid(output, capacity) || spans_overlap(input, length, output, capacity)
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        use serde_json::{json, Map, Value};
+        const NAMES: [&str; 11] = [
+            "PLANE",
+            "CYLINDER",
+            "CONE",
+            "SPHERE",
+            "TORUS",
+            "BEZIER",
+            "BSPLINE",
+            "REVOLUTION",
+            "EXTRUSION",
+            "OFFSET",
+            "OTHER",
+        ];
+        let mut summary = [0.; SUMMARY_VALUES];
+        let status =
+            unsafe { narwhal_geometry_core_shape_summary_v1(input, length, summary.as_mut_ptr()) };
+        if status != 0 {
+            return i64::from(status);
+        }
+        if summary[1] != 1.0
+            || summary[15..21].iter().any(|v| !v.is_finite())
+            || (summary[2] != 0.0 && !summary[21].is_finite())
+        {
+            return ERROR_POLICY_REFUSED;
+        }
+        let mut face_types = Map::new();
+        for (i, count) in summary[3..15].iter().enumerate() {
+            if *count == 0.0 {
+                continue;
+            }
+            let Some(label) = NAMES.get(i) else {
+                return ERROR_POLICY_REFUSED;
+            };
+            face_types.insert((*label).into(), Value::from(*count as u64));
+        }
+        let json = json!({"shape_enum": summary[0] as u32, "airtight": summary[2] != 0.0,
+            "face_types": face_types, "bounds": &summary[15..21],
+            "volume": (summary[2] != 0.0).then_some(summary[21])})
+        .to_string();
+        if capacity >= json.len() {
+            unsafe { ptr::copy_nonoverlapping(json.as_ptr(), output, json.len()) };
+        }
+        json.len() as i64
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
 }
 
 /// The master moved by a row-major 4x4 affine map (last row (0,0,0,1)), written as BinTools
@@ -440,6 +556,52 @@ mod tests {
         };
         assert_eq!(k, n);
         Ok(out)
+    }
+
+    #[test]
+    fn document_encoding_preserves_historical_formats_and_solid_summary() {
+        let input =
+            crate::recipe::replay_recipe(br#"{"kind":"cylinder","radius":2,"height":4}"#, 0)
+                .unwrap();
+        for version in 1..=4 {
+            let encode = |out, cap| unsafe {
+                narwhal_geometry_core_reencode_document_master_v1(
+                    input.as_ptr(),
+                    input.len(),
+                    version,
+                    out,
+                    cap,
+                )
+            };
+            let n = encode(ptr::null_mut(), 0);
+            assert!(n > 0);
+            let mut output = vec![0; n as usize];
+            assert_eq!(encode(output.as_mut_ptr(), output.len()), n);
+            let header = format!("\nOpen CASCADE Topology V{version}");
+            assert!(
+                output.starts_with(header.as_bytes()),
+                "requested BinTools version {version}"
+            );
+            let summarize = |out, cap| unsafe {
+                narwhal_geometry_core_document_summary_json_v1(
+                    output.as_ptr(),
+                    output.len(),
+                    out,
+                    cap,
+                )
+            };
+            let m = summarize(ptr::null_mut(), 0);
+            assert!(m > 0);
+            let mut json = vec![0; m as usize];
+            assert_eq!(summarize(json.as_mut_ptr(), json.len()), m);
+            let actual: serde_json::Value = serde_json::from_slice(&json).unwrap();
+            assert_eq!(
+                actual["face_types"],
+                serde_json::json!({"CYLINDER": 1, "PLANE": 2})
+            );
+            assert_eq!(actual["airtight"], true);
+            assert!((actual["volume"].as_f64().unwrap() - 16. * std::f64::consts::PI).abs() < 1e-9);
+        }
     }
 
     #[test]

@@ -193,8 +193,7 @@ def exact_payload(geom):
         return geom.Encode()
     # Use the existing kernel policy on a PRIVATE copy, not live source faces.
     copy = BRepBuilderAPI_Copy(master, True, False).Shape()
-    occt.document_clear_cache_flags(copy)
-    return occt.shape_to_bytes(copy, triangles=False)
+    return occt.document_canonical_brep(occt.shape_to_bytes(copy, triangles=False))
 
 
 def history_doc(ctx):

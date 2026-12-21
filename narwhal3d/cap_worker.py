@@ -26,7 +26,7 @@ def _command():
     return _runtime_command('cap_worker.py', Path(SERVE))
 
 
-def submit(mode, *, recipe=None, tolerance=1e-6, source=None, snapshot=None, target=None):
+def submit(mode, *, recipe=None, tolerance=1e-6, source=None, snapshot=None, target=None, raw=False):
     """Transport exact inputs into a mandatory Rust-supervised private process."""
     from . import converter_process, document_admission
     from .kernel import occt_backend as ob
@@ -77,7 +77,8 @@ def submit(mode, *, recipe=None, tolerance=1e-6, source=None, snapshot=None, tar
             raise ob.KernelError('cap_result_size')
         # This is not an arbitrary snapshot: the file was freshly emitted only
         # after successful native admission/verification in our private worker.
-        return ob.shape_from_bytes(output_path.read_bytes()), report.get('recipe')
+        output = output_path.read_bytes()
+        return (output if raw else ob.shape_from_bytes(output)), report.get('recipe')
 
 
 def _serve():

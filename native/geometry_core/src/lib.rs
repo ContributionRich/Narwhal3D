@@ -1110,6 +1110,15 @@ pub unsafe extern "C" fn narwhal_geometry_core_edit_session_move(
 }
 
 #[cfg(test)]
+mod movability_matrix_tests;
+
+#[cfg(test)]
+mod movability_catalog_tests;
+
+#[cfg(test)]
+mod cap_edit_tests;
+
+#[cfg(test)]
 mod tests {
     #[test]
     #[cfg(occt_patched)]

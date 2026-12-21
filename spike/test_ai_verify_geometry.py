@@ -101,8 +101,8 @@ class FakeOcct:
     def shape_from_bytes(self, data):
         return json.loads(data)
 
-    def document_clear_cache_flags(self, shape):
-        return shape
+    def document_canonical_brep(self, data):
+        return data
 
     def is_airtight(self, shape):
         return shape.get("airtight", self._airtight) if isinstance(shape, dict) else self._airtight

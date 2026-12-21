@@ -2922,12 +2922,20 @@ def make_cone(center, base_radius, height, plane=None, solid=True):
 # exact primitives the reference CAD application has and we lacked
 # --------------------------------------------------------------------------
 
-def _occt_primitive(label, recipe):
+def _occt_primitive(label, recipe, *, byte_faces=None):
     """Build `recipe` in OCCT and return the document object (master + recipe), or raise
     ValueError naming what is wrong. Every one must come back ONE closed solid."""
     occt = _occt()
     if occt is None:
         raise ValueError(f"{label} needs the OCCT kernel, which is not installed")
+    if byte_faces is not None and _onbrep().ensure():
+        try:
+            data = occt.replay_brep_bytes(recipe)
+        except Exception as e:  # noqa: BLE001
+            raise ValueError(f"{label}: {e}") from e
+        proxy = _try_exact_byte_master(occt, data, recipe, byte_faces)
+        if proxy is not None:
+            return proxy
     try:
         shape = occt.from_recipe(recipe)
     except Exception as e:  # noqa: BLE001
@@ -2984,7 +2992,7 @@ def make_tube(center, radius_a, radius_b, height, plane=None):
     ro, ri = max(float(radius_a), float(radius_b)), min(float(radius_a), float(radius_b))
     return _occt_primitive("Tube", {
         "kind": "tube", "outer": ro, "inner": ri, "height": float(height),
-        "xform": _xform_matrix(_plane_xform(center, plane))})
+        "xform": _xform_matrix(_plane_xform(center, plane))}, byte_faces=4)
 
 
 def make_ellipsoid(center, rx, ry, rz, plane=None):
@@ -3704,6 +3712,20 @@ def extrude_curve(curve, distance, direction=None, both=False, solid=True, draft
               "dir": vec, "both": bool(both), "solid": bool(solid)}
     if draft_deg not in (None, 0, 0.0):
         recipe.update(draft=float(draft_deg), corners=str(corners), flip=bool(flip))
+    # The baseline axial circular solid is qualified for exact byte-backed
+    # publication. Other profile/option combinations retain the legacy path.
+    if (profile.get("ctype") == "circle" and solid and not both and not split_at_tangents
+            and "draft" not in recipe and not flip and d > 0
+            and tuple(direction) == (0.0, 0.0, 1.0)
+            and tuple(profile.get("normal", ())) == (0.0, 0.0, 1.0)
+            and _onbrep().ensure()):
+        try:
+            data = occt.replay_brep_bytes(recipe)
+        except Exception as e:  # noqa: BLE001
+            raise ValueError(str(e)) from e
+        proxy = _try_exact_byte_master(occt, data, recipe, 3)
+        if proxy is not None:
+            return proxy
     try:
         shape = occt.from_recipe(recipe)
     except Exception as e:  # noqa: BLE001
@@ -4602,16 +4624,13 @@ def extract_wireframe(geom):
     hundreds of display-triangle edges.
     """
     k = _kernel()
-    master = k.master_of(geom)
     occt = _occt()
+    cold = k.cold_master_brep(geom)
+    if cold is not None and occt is not None:
+        return _wireframe_curves(occt.edge_curves_bytes(cold[0])), "master"
+    master = k.master_of(geom)
     if master is not None and occt is not None:
-        out = []
-        for d in occt.edge_curves(master):
-            try:
-                out.append(curve_from_recipe(d))
-            except Exception:  # noqa: BLE001
-                continue
-        return out, "master"
+        return _wireframe_curves(occt.edge_curves(master)), "master"
     # No master: fall back to the brep's own `Brep.Edges`, which works for a primitive
     # even without a kernel.
     out = []
@@ -4625,6 +4644,16 @@ def extract_wireframe(geom):
             except Exception:  # noqa: BLE001
                 continue
     return out, "brep"
+
+
+def _wireframe_curves(records):
+    out = []
+    for record in records:
+        try:
+            out.append(curve_from_recipe(record))
+        except Exception:  # noqa: BLE001 -- preserve the existing SDK conversion policy
+            continue
+    return out
 
 
 def explode_brep(geom):
@@ -4714,6 +4743,12 @@ def subobject_source_fingerprint(geom, *, source=None):
         return None
     try:
         kernel = _kernel()
+        cold = kernel.cold_master_identity(geom)
+        if cold is not None:
+            document = None if source == "master" else curve_fingerprint(geom)
+            if document is None and source != "master":
+                return None
+            return ("master", document, cold[-1], ("cold", *cold[:3]))
         master = kernel.master_of(geom)
         if source == "recipe" and master is None and _occt() is not None:
             recipe = geom.GetUserString(kernel.RECIPE_KEY)
@@ -4960,12 +4995,20 @@ def geometry_is_valid(geom):
         return False
     if isinstance(geom, (r3.Brep, r3.Extrusion, r3.Surface)):
         k = _kernel()
-        master = k.master_of(geom)
-        if k.representation_of(geom) == k.ANALYTIC_MASTER and master is None:
+        cold = k.cold_master_brep(geom)
+        master = k.master_of(geom) if cold is None else None
+        has_master = cold is not None or master is not None
+        if k.representation_of(geom) == k.ANALYTIC_MASTER and not has_master:
             return False
-        if master is not None:
+        if has_master:
             occt = _occt()
-            if occt is not None and occt.available() and not occt.check_shape_valid(master):
+            if occt is None:
+                return False
+            try:
+                valid = occt.shape_facts_bytes(cold[0])[0] if cold is not None else occt.is_valid(master)
+            except occt.KernelError:
+                return False
+            if not valid:
                 return False
             if k.faceted_in_file(geom):
                 return True
@@ -5049,6 +5092,13 @@ def subobject_parts(geom):
 
     Not cached: the caller should keep the result for an object until it changes.
     """
+    if isinstance(geom, (r3.Brep, r3.Extrusion, r3.Surface)):
+        cold = _kernel().cold_master_brep(geom)
+        occt = _occt()
+        if cold is not None and occt is not None:
+            parts = occt.subobject_topology_bytes(cold[0])
+            parts["source"] = "master"
+            return parts
     try:
         raw = geom.GetUserString(_kernel().RECIPE_KEY)   # read BEFORE the replay
     except Exception:  # noqa: BLE001
@@ -7172,6 +7222,26 @@ def _onbrep():
     except ImportError:
         from kernel import onbrep
     return onbrep
+
+
+def _try_exact_byte_master(occt, data, recipe, face_count):
+    """Publish a proved solid only when the exact document writer accepts it."""
+    try:
+        facts = occt.shape_facts_bytes(data)
+    except occt.KernelError:
+        return None
+    if facts[:4] != (1, 1, 1, face_count):
+        return None
+    proxy = _onbrep().exact_brep_bytes(data, occt)
+    if proxy is None:
+        return None
+    k = _kernel()
+    if not k.record_recipe(proxy, recipe):
+        raise ProxyBuildError("could not persist the exact geometry recipe")
+    k.register_master_bytes(proxy, data)
+    proxy.SetUserString(k.DOCUMENT_FORM_KEY, "exact")
+    _LAST_DOC_FORM[:] = ["exact", None]
+    return proxy
 
 
 def occt_backed(shape, recipe):
@@ -9814,17 +9884,22 @@ def _polycurve_snap_targets(polycurve, name="", samples=SNAP_SAMPLES):
     return out
 
 
-def _analytic_snap_curves(geom):
+def _analytic_snap_curves(geom, cold=None):
     """Master boundary edges plus exact snap-only legacy crease isocurves.
 
     Creases are NOT inserted in ExtractWireframe's edge map and receive no edge
     IDs. Their temporary curve tag distinguishes them from editable topology.
     """
-    curves, source = extract_wireframe(geom)
-    if source != "master":
-        raise ValueError("analytic snap edges are unavailable for this solid")
-    master = _kernel().master_of(geom)
-    for record in _occt().extrusion_crease_curves(master):
+    occt = _occt()
+    if cold is not None:
+        curves = _wireframe_curves(occt.edge_curves_bytes(cold[0]))
+        creases = occt.extrusion_crease_curves_bytes(cold[0])
+    else:
+        curves, source = extract_wireframe(geom)
+        if source != "master":
+            raise ValueError("analytic snap edges are unavailable for this solid")
+        creases = occt.extrusion_crease_curves(_kernel().master_of(geom))
+    for record in creases:
         curve = curve_from_recipe(record)
         curve.SetUserString("Narwhal3D:SnapFeature", "crease-isocurve")
         curves.append(curve)
@@ -9853,8 +9928,10 @@ def geometry_snap_targets(geom, name="", samples=SNAP_SAMPLES):
     # is subordinate to its master. Reuse the exact OCCT -> openNURBS edge
     # conversion; all scoring/search stays
     # in the existing native selection/nearest engines. No new numerical fallback.
-    if _kernel().master_of(geom) is not None:
-        return [target for curve in _analytic_snap_curves(geom)
+    k = _kernel()
+    cold = k.cold_master_brep(geom)
+    if cold is not None or k.master_of(geom) is not None:
+        return [target for curve in _analytic_snap_curves(geom, cold)
                 if (target := curve_snap_target(curve, name=name, samples=samples))
                 is not None]
 
@@ -11348,9 +11425,11 @@ def object_snap_sources(geom):
         return [(geom, False, _safe_extent(_point_extent, geom))]
     # The live UI uses this lazy index rather than geometry_snap_targets directly.
     # Its extents AND targets must come from the same authoritative edge curves.
-    if _kernel().master_of(geom) is not None:
+    k = _kernel()
+    cold = k.cold_master_brep(geom)
+    if cold is not None or k.master_of(geom) is not None:
         return [(curve, True, _safe_extent(_curve_extent, curve))
-                for curve in _analytic_snap_curves(geom)]
+                for curve in _analytic_snap_curves(geom, cold)]
     if isinstance(geom, r3.Extrusion):
         geom = geom.ToBrep(True)
     edges = getattr(geom, "Edges", None)
