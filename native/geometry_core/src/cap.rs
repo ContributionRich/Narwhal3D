@@ -208,6 +208,80 @@ pub unsafe extern "C" fn narwhal_geometry_core_cap_loft_patch_v1(
     required as i64
 }
 
+/// Reuse exact Cap fixture constructors with the host test's original seed.
+///
+/// # Safety
+/// Input is trusted seed B-rep only; input/output spans must be live and disjoint.
+/// Hostile output must be decoded only in the supervised worker.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_cap_host_fixture_v1(
+    kind: u32,
+    seed: *const u8,
+    length: usize,
+    output: *mut u8,
+    capacity: usize,
+) -> i64 {
+    extern "C" {
+        fn narwhal_occt_adapter_cap_host_fixture(
+            kind: u32,
+            seed: *const u8,
+            length: usize,
+            output: *mut u8,
+            capacity: usize,
+            required: *mut usize,
+        ) -> i32;
+    }
+    if !matches!(kind, 1 | 4 | 8..=11)
+        || length > MAX_BUFFER_BYTES
+        || capacity > MAX_BUFFER_BYTES
+        || (kind != 1 && length == 0)
+        || !span_metadata_is_valid(seed, length)
+        || !output_metadata_is_valid(output, capacity)
+        || spans_overlap(seed, length, output, capacity)
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    let mut required = 0;
+    let status = unsafe {
+        narwhal_occt_adapter_cap_host_fixture(kind, seed, length, output, capacity, &mut required)
+    };
+    if status != ADAPTER_OK && status != ADAPTER_BUFFER_TOO_SMALL {
+        return adapter_error(status);
+    }
+    if required > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    required as i64
+}
+
+/// Stock OCCT centroid witness, independent of Narwhal measurement and replay.
+///
+/// # Safety
+/// Trusted exact BinTools input, disjoint from three writable doubles.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_cap_raw_centroid_v1(
+    data: *const u8,
+    length: usize,
+    out: *mut f64,
+) -> i32 {
+    extern "C" {
+        fn narwhal_occt_adapter_cap_raw_centroid(
+            data: *const u8,
+            length: usize,
+            out: *mut f64,
+        ) -> i32;
+    }
+    if length == 0
+        || length > MAX_BUFFER_BYTES
+        || !span_metadata_is_valid(data, length)
+        || !span_metadata_is_valid(out.cast_const(), 3)
+        || spans_overlap(data, length, out.cast(), 24)
+    {
+        return ERROR_INVALID_ARGUMENT as i32;
+    }
+    unsafe { narwhal_occt_adapter_cap_raw_centroid(data, length, out) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

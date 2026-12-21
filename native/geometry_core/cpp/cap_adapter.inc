@@ -170,8 +170,8 @@ extern "C" std::int32_t narwhal_occt_adapter_verify_cap(
 #include <BRepBuilderAPI_MakePolygon.hxx>
 #include <NCollection_Array1.hxx>
 #include <BRep_PointOnCurveOnSurface.hxx>
-extern "C" std::int32_t narwhal_occt_adapter_cap_fixture(
-    std::uint32_t kind,std::uint8_t* output,std::size_t capacity,std::size_t* required) noexcept {
+static std::int32_t cap_fixture(std::uint32_t kind, const std::uint8_t* seed,
+    std::size_t length, std::uint8_t* output,std::size_t capacity,std::size_t* required) noexcept {
   try {
     TopoDS_Shape source;
     const auto cylinder=BRepPrimAPI_MakeCylinder(3.,5.).Shape();
@@ -197,15 +197,19 @@ extern "C" std::int32_t narwhal_occt_adapter_cap_fixture(
       const auto hollow=BRepAlgoAPI_Cut(cylinder,BRepPrimAPI_MakeCylinder(1.,5.).Shape()).Shape();
       BRepBuilderAPI_Sewing sew(1e-7);
       for (TopExp_Explorer ex(hollow,TopAbs_FACE);ex.More();ex.Next()) {
-        GProp_GProps props; span_safe_surface(ex.Current(),props);
-        if (BRepAdaptor_Surface(TopoDS::Face(ex.Current())).GetType()==GeomAbs_Plane
-            && props.CentreOfMass().Z()>4.) continue;
+        const BRepAdaptor_Surface surface(TopoDS::Face(ex.Current()));
+        if (surface.GetType()==GeomAbs_Plane && surface.Plane().Location().Z()>4.) continue;
         sew.Add(ex.Current());
       }
       sew.Perform(); source=sew.SewedShape();
     } else {
-      for (TopExp_Explorer ex(cylinder,TopAbs_FACE);ex.More();ex.Next())
-        if (BRepAdaptor_Surface(TopoDS::Face(ex.Current())).GetType()==GeomAbs_Cylinder) source=ex.Current();
+      if (seed != nullptr) {
+        source = deserialize_shape(seed,length);
+        if (source.ShapeType() != TopAbs_FACE) return kInvalidArgument;
+      } else {
+        for (TopExp_Explorer ex(cylinder,TopAbs_FACE);ex.More();ex.Next())
+          if (BRepAdaptor_Surface(TopoDS::Face(ex.Current())).GetType()==GeomAbs_Cylinder) source=ex.Current();
+      }
       if (kind==4) {
         BRep_Builder b;
         for (TopExp_Explorer ex(source,TopAbs_VERTEX);ex.More();ex.Next()) b.UpdateVertex(TopoDS::Vertex(ex.Current()),.005);
@@ -228,14 +232,20 @@ extern "C" std::int32_t narwhal_occt_adapter_cap_fixture(
         Handle(BRep_TVertex)::DownCast(vertices.Current().TShape())->ChangePoints().Append(
             new BRep_PointOnCurveOnSurface(0.,huge,surface,loc));
       }
+      bool seam = false;
       for (TopExp_Explorer ex(face,TopAbs_EDGE);ex.More();ex.Next()) {
         const auto edge=TopoDS::Edge(ex.Current());
         if (!BRep_Tool::IsClosed(edge,face)) continue;
-        double first,last; const auto small=BRep_Tool::CurveOnSurface(edge,face,first,last);
+        seam = true;
+        double first,last;
+        const Handle(Geom2d_Curve) small = seed ?
+            Handle(Geom2d_Curve)(new Geom2d_Line(gp_Pnt2d(0,0),gp_Dir2d(0,1))) :
+            BRep_Tool::CurveOnSurface(edge,face,first,last);
         if (kind==11) b.UpdateEdge(edge,small,huge,face,1e-7);
         else if (kind==8) b.UpdateEdge(edge,huge,small,face,1e-7);
         break;
       }
+      if (!seam && (kind == 8 || kind == 11)) return kInvalidArgument;
     }
     if (kind==13) {
       const auto face=TopoDS::Face(source); TopExp_Explorer vertices(face,TopAbs_VERTEX); TopLoc_Location loc;
@@ -262,6 +272,28 @@ extern "C" std::int32_t narwhal_occt_adapter_cap_fixture(
     return copy_serialized(serialize_shape(source),output,capacity,required);
   } catch (...) {return kUnexpectedFailure;}
 }
+extern "C" std::int32_t narwhal_occt_adapter_cap_fixture(
+    std::uint32_t kind,std::uint8_t* output,std::size_t capacity,std::size_t* required) noexcept {
+  return cap_fixture(kind,nullptr,0,output,capacity,required);
+}
+
+extern "C" std::int32_t narwhal_occt_adapter_cap_host_fixture(
+    std::uint32_t kind,const std::uint8_t* seed,std::size_t length,
+    std::uint8_t* output,std::size_t capacity,std::size_t* required) noexcept {
+  return cap_fixture(kind,seed,length,output,capacity,required);
+}
+
+extern "C" int narwhal_occt_adapter_cap_raw_centroid(
+    const std::uint8_t* data,std::size_t length,double* out) noexcept {
+  try {
+    GProp_GProps props;
+    BRepGProp::VolumeProperties(deserialize_shape(data,length),props);
+    const auto p = props.CentreOfMass();
+    out[0]=p.X(); out[1]=p.Y(); out[2]=p.Z();
+    return std::isfinite(out[0]) && std::isfinite(out[1]) && std::isfinite(out[2]) ? kOk : kKernelFailure;
+  } catch (...) { return kKernelFailure; }
+}
+
 extern "C" std::int32_t narwhal_occt_adapter_cap_stats(
     const std::uint8_t* input,std::size_t length,double* stats) noexcept {
   try {
