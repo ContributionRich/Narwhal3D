@@ -3992,7 +3992,7 @@ impl App {
         if let Some(c) = self.report_key(key, mods, text) {
             return c;
         }
-        if let Some(c) = self.ai_key(key, text) {
+        if let Some(c) = self.ai_key_mods(key, mods, text) {
             return c;
         }
         if let Some(c) = self.layers_key(key, mods, text) {

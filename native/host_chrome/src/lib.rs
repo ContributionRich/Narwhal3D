@@ -559,6 +559,8 @@ pub struct Chrome {
     pub library_name_box: std::cell::Cell<Option<Rect>>,
     /// The AI settings' discovered-models box (its list drops down under it).
     ai_models_anchor: std::cell::Cell<Option<Rect>>,
+    /// The AI transcript's largest scroll (lines), as drawn.
+    ai_max: std::cell::Cell<usize>,
     layers_max: std::cell::Cell<usize>,
     library_max: std::cell::Cell<usize>,
 }
@@ -638,6 +640,7 @@ impl Chrome {
             dropdown_anchor: std::cell::Cell::new(None),
             library_name_box: std::cell::Cell::new(None),
             ai_models_anchor: std::cell::Cell::new(None),
+            ai_max: std::cell::Cell::new(0),
             layers_max: std::cell::Cell::new(0),
             library_max: std::cell::Cell::new(0),
         })
@@ -1333,6 +1336,16 @@ impl Chrome {
             }
             DockTab::Library => {
                 state.library_scroll = step(state.library_scroll, 1, self.library_max.get())
+            }
+            // The transcript: up shows older lines (scroll counts from the newest).
+            DockTab::AiAssistant => {
+                let max = self.ai_max.get();
+                let n = (notches.abs().round() as usize).max(1) * 3;
+                state.ai.scroll = if notches > 0.0 {
+                    (state.ai.scroll.min(max) + n).min(max)
+                } else {
+                    state.ai.scroll.min(max).saturating_sub(n)
+                };
             }
             _ => {}
         }

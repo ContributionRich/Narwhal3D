@@ -129,6 +129,37 @@ impl TextBox {
         }
     }
 
+    /// The text from character `start` on, one line (newlines shown as spaces), with
+    /// the caret and selection shifted to match: a horizontally scrolled view.
+    pub fn view(&self, start: usize) -> TextBox {
+        let flat: String = self
+            .text()
+            .chars()
+            .skip(start)
+            .map(|c| if c == '\n' { ' ' } else { c })
+            .collect();
+        let mut v = TextBox::new(&flat, false, None);
+        v.field.assign_caret(self.caret().saturating_sub(start));
+        v.field
+            .assign_anchor(self.field.anchor().map(|a| a.saturating_sub(start)));
+        v
+    }
+
+    /// The first character to show so the caret fits `room` (window units).
+    pub fn scroll_start(&self, room: f64, px: f64, measure: &mut Measure) -> usize {
+        let text: Vec<char> = self.text().chars().collect();
+        let caret = self.caret().min(text.len());
+        let mut start = 0;
+        while start < caret {
+            let seg: String = text[start..caret].iter().collect();
+            if measure(&seg, px) <= room {
+                break;
+            }
+            start += 1;
+        }
+        start
+    }
+
     /// A press at `x` (window units) over a box whose text starts at `x0`: the caret
     /// goes to the nearest character boundary; `shift` extends the selection.
     pub fn press(&mut self, x: f64, x0: f64, px: f64, shift: bool, measure: &mut Measure) {

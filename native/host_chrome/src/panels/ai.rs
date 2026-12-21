@@ -13,6 +13,7 @@
 //! bottom); the caret stays at the end of the focused field.
 
 use crate::panels::dialog::DialogKey;
+use crate::text_box::{TextBox, TextKey, TextOutcome};
 use crate::{rgba, Action, Chrome, ChromeState, Measure, Rect, Target};
 use narwhal_ui_core::draw_list::{DrawList, DrawListError};
 
@@ -69,6 +70,11 @@ pub struct AiPanel {
     pub short_reasoning: bool,
     /// Build on: requested modeling batches run without a review card.
     pub building: bool,
+    /// The focused field's editor (caret, selection); its text is written back to
+    /// the field on every edit.
+    pub edit: TextBox,
+    /// Transcript lines scrolled up from the newest (wheel over the panel).
+    pub scroll: usize,
 }
 
 impl AiPanel {
@@ -84,7 +90,13 @@ impl AiPanel {
     /// Applies an action that only changes this panel. False: not one of those.
     pub fn apply(&mut self, a: &Action) -> bool {
         match a {
-            Action::AiFocus(f) => self.focus = *f,
+            Action::AiFocus(f) => {
+                self.focus = *f;
+                if let Some(f) = *f {
+                    let text = self.field(f).clone();
+                    self.edit = TextBox::new(&text, f == AiField::Message, Some(8000));
+                }
+            }
             // Closing discards the edits: the host's (AiCancelSettings).
             Action::AiToggleSettings if !self.settings_open => {
                 self.settings_open = true;
@@ -106,17 +118,55 @@ impl AiPanel {
         let Some(f) = self.focus else {
             return AiKey::Ignored;
         };
-        match key {
-            DialogKey::Escape => self.focus = None,
-            DialogKey::Backspace => {
-                self.field(f).pop();
+        let k = match key {
+            DialogKey::Escape => {
+                self.focus = None;
+                return AiKey::Used;
             }
             DialogKey::Enter if f == AiField::Message => return AiKey::Send,
-            DialogKey::Enter => self.focus = None,
-            DialogKey::Char(c) => self.field(f).push(*c),
-            _ => {}
-        }
+            DialogKey::Enter => {
+                self.focus = None;
+                return AiKey::Used;
+            }
+            DialogKey::Backspace => TextKey::Backspace,
+            DialogKey::Delete => TextKey::Delete,
+            DialogKey::Left => TextKey::Left { shift: false },
+            DialogKey::Right => TextKey::Right { shift: false },
+            DialogKey::Home => TextKey::Home { shift: false },
+            DialogKey::End => TextKey::End { shift: false },
+            DialogKey::Char(c) => TextKey::Char(*c),
+            _ => return AiKey::Used,
+        };
+        self.text_key(k);
         AiKey::Used
+    }
+
+    /// An editing key for the focused field (mid-text, Shift-selection, Ctrl+A/C/X/V).
+    /// Some(text): put it on the clipboard. None also when no field has the focus.
+    pub fn text_key(&mut self, k: TextKey) -> Option<String> {
+        let f = self.focus?;
+        if self.edit.text() != *self.field(f) {
+            let text = self.field(f).clone();
+            self.edit = TextBox::new(&text, f == AiField::Message, Some(8000));
+        }
+        let out = self.edit.key(k);
+        *self.field(f) = self.edit.text();
+        match out {
+            TextOutcome::Copy(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    /// The field's text with a `|` caret where the editor's caret is (settings rows).
+    fn with_caret(&self, f: AiField, v: &str) -> String {
+        if self.focus != Some(f) {
+            return v.to_string();
+        }
+        let k = if self.edit.text() == v { self.edit.caret() } else { v.chars().count() };
+        let mut out: String = v.chars().take(k).collect();
+        out.push('|');
+        out.extend(v.chars().skip(k));
+        out
     }
 }
 
@@ -174,13 +224,7 @@ impl Chrome {
                 "BORDER"
             }
         };
-        let caret = |f: AiField, v: &str| {
-            if p.focus == Some(f) {
-                format!("{v}|")
-            } else {
-                v.to_string()
-            }
-        };
+        let caret = |f: AiField, v: &str| p.with_caret(f, v);
         // Top: the Build switch and the mode line (Python title-row switch and
         // ui_core status_messages), then the settings when open.
         let mut y = body[3] - pad;
@@ -325,20 +369,28 @@ impl Chrome {
             boxed(l, [bx, b, bx + bw, b + row], label, target, edge, muted)?;
         }
         b += row + gap;
-        let msg = if p.message.is_empty() && p.focus != Some(AiField::Message) {
-            "Type a message...".to_string()
-        } else {
-            caret(AiField::Message, &p.message)
-        };
-        let shown = tail_fit(&msg, x1 - x0 - 12.0 * s, font, measure);
+        let mb = [x0, b, x1, b + row];
         boxed(
             l,
-            [x0, b, x1, b + row],
-            &shown,
+            mb,
+            "",
             Target::AiField(AiField::Message),
             edge(AiField::Message),
-            p.message.is_empty(),
+            false,
         )?;
+        // The composer: caret and selection drawn; scrolled so the caret stays in view.
+        let focused = p.focus == Some(AiField::Message);
+        let shown = if focused && p.edit.text() == p.message {
+            p.edit.clone()
+        } else {
+            TextBox::new(&p.message, true, None)
+        };
+        let room = x1 - x0 - 12.0 * s;
+        let start = shown.scroll_start(room, font, measure);
+        let shown = shown.view(start);
+        l.clip_push(mb[0] as i32, mb[1] as i32, (mb[2] - mb[0]) as i32, (mb[3] - mb[1]) as i32)?;
+        crate::text_box::draw(l, &shown, mb[0] + 6.0 * s, mid(mb), font, focused, "Type a message...", t, measure)?;
+        l.clip_pop()?;
         b += row + gap;
         if let Some(card) = &p.review {
             let half = (x1 - x0 - gap) / 2.0;
@@ -394,6 +446,19 @@ impl Chrome {
             )?;
         }
         let mut cy = b;
+        let mut skip = p.scroll;
+        let mut total = 0usize;
+        for (role, text) in p.lines.iter() {
+            let prefix = match role.as_str() {
+                "user" => "You: ",
+                "assistant" => "AI: ",
+                _ => "",
+            };
+            total += wrap(&format!("{prefix}{text}"), x1 - x0, font, measure).len();
+        }
+        let fit = ((y - b) / (LINE * s)).floor().max(0.0) as usize;
+        self.ai_max.set(total.saturating_sub(fit));
+        skip = skip.min(total.saturating_sub(fit));
         'out: for (role, text) in p.lines.iter().rev() {
             let (prefix, colour) = match role.as_str() {
                 "user" => ("You: ", "TEXT_STRONG"),
@@ -402,6 +467,10 @@ impl Chrome {
             };
             let wrapped = wrap(&format!("{prefix}{text}"), x1 - x0, font, measure);
             for line in wrapped.iter().rev() {
+                if skip > 0 {
+                    skip -= 1;
+                    continue;
+                }
                 if cy + LINE * s > y {
                     break 'out;
                 }

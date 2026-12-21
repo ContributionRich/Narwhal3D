@@ -168,6 +168,12 @@ impl App {
 
     /// Typed keys while an AI field has the focus (None: none has).
     pub(super) fn ai_key(&mut self, key: Key, text: &str) -> Option<Changed> {
+        self.ai_key_mods(key, 0, text)
+    }
+
+    /// [`Self::ai_key`] with modifiers: caret keys, Shift-selection, Ctrl+A/C/X/V edit
+    /// the focused field mid-text (P-G5); Enter sends, Esc leaves the field.
+    pub(super) fn ai_key_mods(&mut self, key: Key, mods: u32, text: &str) -> Option<Changed> {
         if self.hud.chrome_state.dock_tab != narwhal_host_chrome::DockTab::AiAssistant
             || self.hud.chrome_state.ai.focus.is_none()
         {
@@ -176,11 +182,15 @@ impl App {
         let k = match key {
             Key::Ret | Key::NumpadEnter => DialogKey::Enter,
             Key::Esc => DialogKey::Escape,
-            Key::BackSpace => DialogKey::Backspace,
-            _ => match text.chars().next() {
-                Some(c) if !c.is_control() => DialogKey::Char(c),
-                _ => return Some(Changed::default()),
-            },
+            _ => {
+                let Some(k) = super::report::text_key(key, mods, text, &mut *self.clipboard) else {
+                    return Some(Changed::default());
+                };
+                if let Some(c) = self.hud.chrome_state.ai.text_key(k).filter(|c| !c.is_empty()) {
+                    self.clipboard.set(c);
+                }
+                return Some(redraw());
+            }
         };
         match self.hud.chrome_state.ai.key(&k) {
             AiKey::Send => Some(self.ai_send()),
@@ -204,7 +214,9 @@ impl App {
         match r {
             Some(Ok(())) => {
                 p.message.clear();
+                p.edit.set("");
                 p.status.clear();
+                p.scroll = 0;
             }
             Some(Err(e)) => p.status = e,
             None => {}
@@ -807,6 +819,63 @@ mod tests {
         settle(&mut a);
         assert_eq!(objects(&a), 1, "built without Approve");
         assert!(a.hud.chrome_state.ai.review.is_none());
+    }
+
+    /// P-G5: a pasted multi-line message is edited mid-text, Shift-selected, copied
+    /// and replaced; the conversation scrolls back with the wheel.
+    #[test]
+    fn composer_edits_mid_text_and_transcript_scrolls() {
+        use crate::camera::{MOD_CTRL, MOD_SHIFT};
+        let mut a = app();
+        a.hud.chrome_state.dock_tab = DockTab::AiAssistant;
+        a.ai_action(&ChromeAction::AiFocus(Some(narwhal_host_chrome::AiField::Message)))
+            .unwrap();
+        a.clipboard.set("make a box\n20 mm wide".into());
+        a.ai_key_mods(Key::V, MOD_CTRL, "").unwrap();
+        assert_eq!(a.hud.chrome_state.ai.message, "make a box\n20 mm wide");
+        // Caret back before "wide"; insert "very " mid-text.
+        for _ in 0..4 {
+            a.ai_key_mods(Key::Left, 0, "").unwrap();
+        }
+        for c in "very ".chars() {
+            a.ai_key_mods(Key::A, 0, &c.to_string()).unwrap();
+        }
+        assert_eq!(a.hud.chrome_state.ai.message, "make a box\n20 mm very wide");
+        // Shift-select "wide", copy it, then type over it.
+        a.ai_key_mods(Key::End, 0, "").unwrap();
+        for _ in 0..4 {
+            a.ai_key_mods(Key::Left, MOD_SHIFT, "").unwrap();
+        }
+        a.ai_key_mods(Key::C, MOD_CTRL, "").unwrap();
+        assert_eq!(a.clipboard.get().as_deref(), Some("wide"));
+        for c in "tall".chars() {
+            a.ai_key_mods(Key::A, 0, &c.to_string()).unwrap();
+        }
+        assert_eq!(a.hud.chrome_state.ai.message, "make a box\n20 mm very tall");
+        // A long conversation: the wheel over the panel scrolls back to older lines.
+        a.hud.chrome_state.ai.lines = (0..60)
+            .map(|k| ("assistant".to_string(), format!("answer {k}")))
+            .collect();
+        let (w, h) = (1280u32, 800u32);
+        a.width = w;
+        a.enable_chrome().unwrap();
+        a.resize(w, h);
+        a.hud.chrome_state.dock_tab = DockTab::AiAssistant;
+        let mut mono = |t: &str, _: f64| t.chars().count() as f64 * 7.0;
+        let texts = |a: &mut App, mono: &mut dyn FnMut(&str, f64) -> f64| {
+            let list = a.hud.encode(w, h, mono).unwrap();
+            String::from_utf8_lossy(&list).into_owned()
+        };
+        let before = texts(&mut a, &mut mono);
+        assert!(before.contains("answer 59"), "newest shown");
+        let body = a.hud.chrome.as_ref().unwrap().frame().rect_of(&narwhal_host_chrome::Target::AiNewChat).unwrap();
+        let (x, y) = ((body[0] + body[2]) / 2.0, h as f64 - body[3] - 120.0);
+        for _ in 0..40 {
+            a.chrome_wheel(x, y, 1.0);
+        }
+        assert!(a.hud.chrome_state.ai.scroll > 0, "scrolled back");
+        let after = texts(&mut a, &mut mono);
+        assert!(!after.contains("answer 59"), "the newest scrolled out of view");
     }
 
     /// A viewport image request shows its consent card in the panel; Allow hands the
