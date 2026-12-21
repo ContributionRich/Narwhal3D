@@ -6,6 +6,7 @@ only for rhino3dm/OCP handles, bridge integration and real .3dm/STEP persistence
 Native admission, exact geometry, nesting and resource tests live in cap.rs.
 """
 import copy
+import ctypes
 import math
 import base64
 import importlib
@@ -55,14 +56,34 @@ class CapAdmission(unittest.TestCase):
                   for z, radius in [(0, 2), (3, 3), (7, 2.5), (10, 2)]]
         return self.b.loft_brep(curves, style="Normal")
 
+    def surface_witness(self, a, b, mode):
+        x,y = (self.o.shape_to_bytes(shape, triangles=False) for shape in (a,b))
+        out = (ctypes.c_double * 8)()
+        with self.h.native._lock:
+            fn = self.h.native._load_locked().library.narwhal_geometry_core_cap_surface_witness_v1
+            fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
+                           ctypes.c_uint32, ctypes.POINTER(ctypes.c_double)]
+            fn.restype = ctypes.c_int32
+            status = fn(x,len(x),y,len(y),mode,out)
+        self.assertEqual(status,0,'native loft/seam oracle refused')
+        return tuple(out)
+
+    def loft_patch(self, data, index):
+        bytep = ctypes.POINTER(ctypes.c_ubyte)
+        with self.h.native._lock:
+            fn = self.h.native._load_locked().library.narwhal_geometry_core_cap_loft_patch_v1
+            fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint32, bytep, ctypes.c_size_t]
+            fn.restype = ctypes.c_int64
+            size = fn(data,len(data),index,None,0)
+            self.assertTrue(0 < size <= self.h.native.MAX_BUFFER_BYTES)
+            out = (ctypes.c_ubyte * size)()
+            self.assertEqual(fn(data,len(data),index,out,size),size)
+        return self.o.shape_from_bytes(bytes(out),'TopoDS_Face')
+
     def test_normal_closed_sections_preserve_source_parametric_surface(self):
-        from OCP.BRepAdaptor import BRepAdaptor_Surface
         geom = self.loft()
         source = self.k.master_of(geom)
         self.assertIsNotNone(source)
-        surf = BRepAdaptor_Surface(self.o.unique_faces(source)[0])
-        self.assertGreaterEqual(surf.VDegree(), 2)
-        self.assertTrue(surf.IsURational() or surf.IsVRational())
         before = geom.Encode(), self.o.shape_to_bytes(source, triangles=False), copy.deepcopy(self.k.recipe_of(geom))
         out = self.cap(geom)
         master = self.k.master_of(out)
@@ -71,11 +92,10 @@ class CapAdmission(unittest.TestCase):
         # Native cap admission itself checks unchanged surface handle, location,
         # UV domain and exact trim coefficients; these SDK degree/rational checks
         # would additionally expose a producer reverting to a ruled/faceted loft.
-        curved = [f for f in self.o.unique_faces(master) if BRepAdaptor_Surface(f).GetType().name == "GeomAbs_BSplineSurface"]
-        self.assertEqual(len(curved), 1)
-        capped = BRepAdaptor_Surface(curved[0])
-        self.assertEqual((surf.UDegree(), surf.VDegree(), surf.IsURational(), surf.IsVRational()),
-                         (capped.UDegree(), capped.VDegree(), capped.IsURational(), capped.IsVRational()))
+        facts = self.surface_witness(source, master, 0)
+        self.assertGreaterEqual(facts[1],2)
+        self.assertTrue(facts[2] or facts[3])
+        self.assertEqual(facts[:4],facts[4:])
 
     def test_straight_conical_loft_caps_to_valid_exact_document(self):
         # Existing manufacturing round-trip fixture: do not replace it with a
@@ -85,39 +105,13 @@ class CapAdmission(unittest.TestCase):
         source=self.k.master_of(geom)
         self.assertEqual(self.o.face_types(source),{"CONE":1})
         before=self.o.shape_to_bytes(source,triangles=False)
-        from OCP.BRep import BRep_Tool
-        from OCP.BRepTools import BRepTools, BRepTools_WireExplorer
-        from OCP.TopAbs import TopAbs_FORWARD
-        from OCP.TopoDS import TopoDS
-        face=self.o.unique_faces(source)[0]
-        original=BRep_Tool.Surface_s(face)
-        u0,u1,v0,v1=BRepTools.UVBounds_s(face)
         converted=self.o._nurbs_convert(source)
         self.assertTrue(self.o.is_valid(converted))
         self.assertEqual(self.o.face_types(converted),{"BSPLINE":1})
-        nf=TopoDS.Face(self.o.unique_faces(converted)[0].Oriented(TopAbs_FORWARD))
-        surface=BRep_Tool.Surface_s(nf)
-        # An angular cut of a periodic rational basis does NOT preserve the 3-D
-        # seam locus: the original converter missed by up to 0.192343 units.
-        # This tests actual coordinates, not merely trim flags/UV classifications.
-        for u in (u0,u1):
-            for i in range(17):
-                v=v0+(v1-v0)*i/16
-                self.assertLess(original.Value(u,v).Distance(surface.Value(u,v)),1e-11)
-        explorer=BRepTools_WireExplorer(BRepTools.OuterWire_s(nf),nf)
-        seams=0
-        while explorer.More():
-            edge=explorer.Current(); explorer.Next()
-            if not BRep_Tool.IsClosed_s(edge,nf):
-                continue
-            seams+=1
-            first,last=BRep_Tool.Range_s(edge)
-            curve=BRep_Tool.Curve_s(edge,first,last)
-            pc=BRep_Tool.CurveOnSurface_s(edge,nf,first,last)
-            for i in range(17):
-                t=first+(last-first)*i/16; uv=pc.Value(t)
-                self.assertLess(min(abs(uv.X()-u0),abs(uv.X()-u1)),1e-12)
-                self.assertLess(curve.Value(t).Distance(surface.Value(uv.X(),uv.Y())),1e-11)
+        locus, uv, trim, seams, *_ = self.surface_witness(source, converted, 1)
+        self.assertLess(locus,1e-11)
+        self.assertLess(uv,1e-12)
+        self.assertLess(trim,1e-11)
         self.assertEqual(seams,2)
         for tolerance in (1e-6,.01):
             with self.subTest(tolerance=tolerance):
@@ -129,19 +123,11 @@ class CapAdmission(unittest.TestCase):
         self.assertEqual(before,self.o.shape_to_bytes(source,triangles=False))
 
     def test_joined_open_normal_loft_patches_then_cap(self):
-        from OCP.BRep import BRep_Tool
-        from OCP.BRepTools import BRepTools
-        from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
-        # Exact trimmed patches of the same Normal loft. Independently lofting
-        # quarter curves can differ numerically; Join correctly refuses those
-        # under its existing unchanged-trim contract, which we do not relax.
-        face = self.o.unique_faces(self.k.master_of(self.loft()))[0]
-        surface = BRep_Tool.Surface_s(face)
-        u0, u1, v0, v1 = BRepTools.UVBounds_s(face)
+        # Exact trims of one Normal loft support, not four independently fitted patches.
+        data = self.o.shape_to_bytes(self.k.master_of(self.loft()), triangles=False)
         pieces = []
         for i in range(4):
-            face = BRepBuilderAPI_MakeFace(surface, u0+(u1-u0)*i/4,
-                                           u0+(u1-u0)*(i+1)/4, v0, v1, 1e-7).Face()
+            face = self.loft_patch(data,i)
             pieces.append((str(i), self.b.occt_backed(face, self.o.native_master_recipe(face))))
         before = [g.Encode() for _, g in pieces]
         joined = self.b.join_breps(pieces, .01)

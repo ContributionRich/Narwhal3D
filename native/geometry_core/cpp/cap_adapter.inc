@@ -272,3 +272,79 @@ extern "C" std::int32_t narwhal_occt_adapter_cap_stats(
     return kOk;
   } catch (...) {return kUnexpectedFailure;}
 }
+
+// Host regression oracle for capped lofts and converted periodic seams.
+extern "C" int narwhal_occt_adapter_cap_surface_witness(
+    const std::uint8_t* a, std::size_t na, const std::uint8_t* b, std::size_t nb,
+    std::uint32_t mode, double* out) noexcept {
+  try {
+    const auto face = [](const std::uint8_t* bytes, std::size_t size, bool spline) {
+      ShapeMap faces;
+      map_shapes(deserialize_shape(bytes, size), TopAbs_FACE, faces);
+      TopoDS_Face selected;
+      for (int i = 1; i <= faces.Extent(); ++i) {
+        const auto f = TopoDS::Face(faces.FindKey(i));
+        if (spline && BRepAdaptor_Surface(f).GetType() != GeomAbs_BSplineSurface) continue;
+        if (!selected.IsNull()) throw std::invalid_argument("multiple witness surfaces");
+        selected = f;
+      }
+      if (selected.IsNull()) throw std::invalid_argument("missing witness surface");
+      return selected;
+    };
+    const auto source = face(a,na,mode == 0), target = face(b,nb,true);
+    if (mode == 0) {
+      const BRepAdaptor_Surface x(source), y(target);
+      out[0] = x.UDegree(); out[1] = x.VDegree(); out[2] = x.IsURational(); out[3] = x.IsVRational();
+      out[4] = y.UDegree(); out[5] = y.VDegree(); out[6] = y.IsURational(); out[7] = y.IsVRational();
+      return 0;
+    }
+    const auto nf = TopoDS::Face(target.Oriented(TopAbs_FORWARD));
+    const auto original = BRep_Tool::Surface(source), surface = BRep_Tool::Surface(nf);
+    double u0,u1,v0,v1;
+    BRepTools::UVBounds(source,u0,u1,v0,v1);
+    std::fill_n(out,8,0.);
+    const auto record = [](double& worst, double error) {
+      if (!std::isfinite(error)) throw std::invalid_argument("nonfinite seam witness");
+      worst = std::max(worst,error);
+    };
+    for (double u : {u0,u1}) for (int i = 0; i <= 16; ++i) {
+      const double v = v0+(v1-v0)*i/16.;
+      record(out[0],original->Value(u,v).Distance(surface->Value(u,v)));
+    }
+    for (BRepTools_WireExplorer it(BRepTools::OuterWire(nf),nf);it.More();it.Next()) {
+      const auto edge = it.Current();
+      if (!BRep_Tool::IsClosed(edge,nf)) continue;
+      ++out[3];
+      double first,last,pfirst,plast;
+      const auto curve = BRep_Tool::Curve(edge,first,last);
+      const auto pc = BRep_Tool::CurveOnSurface(edge,nf,pfirst,plast);
+      if (curve.IsNull() || pc.IsNull()) return 1;
+      for (int i = 0; i <= 16; ++i) {
+        const double t = first+(last-first)*i/16.;
+        const auto uv = pc->Value(t);
+        record(out[1],std::min(std::abs(uv.X()-u0),std::abs(uv.X()-u1)));
+        record(out[2],curve->Value(t).Distance(surface->Value(uv.X(),uv.Y())));
+      }
+    }
+    return 0;
+  } catch (...) { return 1; }
+}
+
+// Exact quarter trims of the actual Normal loft support, not four separately
+// fitted lofts. Picking a fixture part never invokes Join or Cap.
+extern "C" int narwhal_occt_adapter_cap_loft_patch(
+    const std::uint8_t* data, std::size_t length, std::uint32_t index,
+    std::uint8_t* output, std::size_t capacity, std::size_t* required) noexcept {
+  try {
+    ShapeMap faces;
+    map_shapes(deserialize_shape(data,length),TopAbs_FACE,faces);
+    if (index >= 4 || faces.Extent() != 1) return kInvalidArgument;
+    const auto face = TopoDS::Face(faces.FindKey(1));
+    const auto surface = BRep_Tool::Surface(face);
+    double u0,u1,v0,v1;
+    BRepTools::UVBounds(face,u0,u1,v0,v1);
+    BRepBuilderAPI_MakeFace maker(surface,u0+(u1-u0)*index/4.,u0+(u1-u0)*(index+1)/4.,v0,v1,1e-7);
+    if (!maker.IsDone()) return kKernelFailure;
+    return copy_serialized(serialize_shape(maker.Face()),output,capacity,required);
+  } catch (...) { return kKernelFailure; }
+}
