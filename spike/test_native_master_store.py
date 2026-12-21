@@ -209,6 +209,13 @@ class ImmutableMasterRegistrationTests(unittest.TestCase):
             self.assertTrue(bridge.geometry_is_valid(proxy))
             with mock.patch.object(ob, 'shape_facts_bytes', side_effect=kernel.KernelError('native shape facts unavailable')):
                 self.assertFalse(bridge.geometry_is_valid(proxy))
+            face = bridge.extract_subobject(proxy, 'face', 1)
+            extracted = kernel.cold_master_brep(face)
+            self.assertEqual((len(face.Faces), extracted[1]), (1, 'TopoDS_Face'))
+            self.assertEqual(kernel.recipe_of(face), {"kind": "face", "index": 1, "a": kernel.recipe_of(proxy)})
+            self.assertEqual(kernel.cold_master_brep(proxy), (data, "TopoDS_Solid"))
+            with self.assertRaisesRegex(bridge.SubObjectError, 'face index 4 out of range'):
+                bridge.extract_subobject(proxy, 'face', 4)
             wire, source = bridge.extract_wireframe(proxy)
             self.assertEqual((len(wire), source), (3, 'master'))
             curves = [bridge.curve_recipe(c) for c, _, _ in bridge.object_snap_sources(proxy)]
@@ -221,6 +228,7 @@ class ImmutableMasterRegistrationTests(unittest.TestCase):
         from OCP.gp import gp_Trsf, gp_Vec
         from OCP.TopLoc import TopLoc_Location
         shape = kernel.master_of(proxy)
+        self.assertEqual(extracted[0], ob.shape_to_bytes(ob.face_at(shape, 1), triangles=False))
         warm = bridge.subobject_source_fingerprint(proxy, source='master')
         self.assertNotEqual(warm, fingerprint)
         self.assertEqual(bridge.subobject_parts(proxy), parts)

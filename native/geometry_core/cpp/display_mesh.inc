@@ -667,6 +667,22 @@ bool topology_kind(const std::uint32_t kind, TopAbs_ShapeEnum& type) {
 // its own BinTools blob (the map key: its location and orientation as first met).
 // Kinds 4 (solid occurrences in explorer order), 5 (a compound's direct children) and 6 (a
 // face's outer wire) are traversals, not unique maps.
+extern "C" std::int32_t narwhal_occt_adapter_exact_face_part(
+    const std::uint8_t* input, std::size_t length, std::uint32_t index,
+    std::uint8_t* output, std::size_t capacity, std::size_t* required,
+    std::uint32_t* face_count) noexcept {
+  try {
+    ShapeMap faces;
+    map_shapes(decoded_distance_shape(input, length), TopAbs_FACE, faces);
+    *face_count = static_cast<std::uint32_t>(faces.Extent());
+    *required = 0;
+    if (index == 0 || index > *face_count) return kOk;
+    return copy_serialized(serialize_shape(faces.FindKey(static_cast<int>(index))), output, capacity, required);
+  } catch (const std::invalid_argument&) { return kMalformedBrep;
+  } catch (const Standard_Failure&) { return kKernelFailure;
+  } catch (...) { return kUnexpectedFailure; }
+}
+
 extern "C" std::int32_t narwhal_occt_adapter_subshapes(
     const std::uint8_t* data, const std::size_t length, const std::uint32_t kind,
     void* const sink_context, void (*const sink)(void*, const std::uint8_t*, std::size_t)) noexcept {

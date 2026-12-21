@@ -1476,6 +1476,22 @@ def unique_faces(shape):
     return _native_subshapes(shape, 1)
 
 
+def face_bytes_at(data, index):
+    """Select exactly one face by native map ID, without constructing OCP handles."""
+    import ctypes
+    from .. import native_geometry
+
+    count = ctypes.c_uint32(0xffffffff)
+    index_arg = index if 1 <= index <= 0xffffffff else 0
+    try:
+        return _document_bytes_query("exact_face_part", data, index_arg, tail=(ctypes.byref(count),))
+    except KernelError:
+        if count.value != 0xffffffff and not 1 <= index <= count.value:
+            raise KernelError(f"face index {index} out of range; this shape has {count.value} "
+                              f"faces numbered 1..{count.value}") from None
+        raise
+
+
 def face_at(shape, index):
     """The `index`-th (1-based) unique face of `shape`. Refused by name when out of range."""
     faces = unique_faces(shape)
@@ -2776,6 +2792,8 @@ def _native_distance_fn(native_geometry, name):
         "validation_threads": [ctypes.c_uint32],
         "part_info": [ctypes.c_char_p, sz, ctypes.c_uint32, ctypes.c_uint64, dp,
                       ctypes.POINTER(ctypes.c_uint64)],
+        "exact_face_part": [ctypes.c_char_p, sz, ctypes.c_uint32, ctypes.POINTER(ctypes.c_ubyte),
+                            sz, ctypes.POINTER(ctypes.c_uint32)],
         "subshapes": [ctypes.c_char_p, sz, ctypes.c_uint32, ctypes.POINTER(ctypes.c_ubyte), sz],
         "incidence": [ctypes.c_char_p, sz, ctypes.c_uint32, ctypes.c_uint64, ctypes.c_uint32,
                       ctypes.POINTER(ctypes.c_uint64), sz, ctypes.c_char_p, sz],
@@ -3078,18 +3096,18 @@ def _legacy_bintools():
     return BinTools, BinTools_FormatVersion
 
 
-def _document_bytes_query(name, data, *args):
+def _document_bytes_query(name, data, *args, tail=()):
     import ctypes
     from .. import native_geometry
 
     with native_geometry._lock:
         fn = _native_distance_fn(native_geometry, name)
         args = (data, len(data), *args)
-        size = int(fn(*args, None, 0))
+        size = int(fn(*args, None, 0, *tail))
         if not 0 < size <= native_geometry.MAX_BUFFER_BYTES:
             raise KernelError(f"native {name.replace('_', ' ')} refused ({size})")
         out = (ctypes.c_ubyte * size)()
-        if int(fn(*args, out, size)) != size:
+        if int(fn(*args, out, size, *tail)) != size:
             raise KernelError(f"native {name.replace('_', ' ')} changed size")
     return bytes(out)
 

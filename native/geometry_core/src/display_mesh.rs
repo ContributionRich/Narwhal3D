@@ -8,6 +8,16 @@ use std::ffi::c_void;
 use std::sync::Mutex;
 
 extern "C" {
+    fn narwhal_occt_adapter_exact_face_part(
+        input: *const u8,
+        length: usize,
+        index: u32,
+        output: *mut u8,
+        capacity: usize,
+        required: *mut usize,
+        face_count: *mut u32,
+    ) -> i32;
+
     fn narwhal_occt_adapter_display_mesh(
         data: *const u8,
         length: usize,
@@ -1158,6 +1168,53 @@ pub fn subshapes(brep: &[u8], kind: u32) -> Result<Vec<Vec<u8>>, Refusal> {
     Ok(parts)
 }
 
+/// Select one exact face in the unique native map without encoding its siblings.
+/// Returns the required byte count, or zero for out-of-range with `face_count` set.
+/// # Safety
+/// Input, output and face-count pointers must refer to live, disjoint spans.
+/// Decode trusted B-rep bytes only, or run under the decoder supervisor.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_exact_face_part_v1(
+    input: *const u8,
+    length: usize,
+    index: u32,
+    output: *mut u8,
+    capacity: usize,
+    face_count: *mut u32,
+) -> i64 {
+    if length == 0 || length > MAX_BUFFER_BYTES || capacity > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if !span_metadata_is_valid(input, length)
+        || !output_metadata_is_valid(output, capacity)
+        || !span_metadata_is_valid(face_count.cast_const(), 1)
+        || spans_overlap(input, length, output, capacity)
+        || spans_overlap(input, length, face_count.cast::<u8>(), 4)
+        || spans_overlap(output, capacity, face_count.cast::<u8>(), 4)
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    let mut required = 0;
+    let status = unsafe {
+        narwhal_occt_adapter_exact_face_part(
+            input,
+            length,
+            index,
+            output,
+            capacity,
+            &mut required,
+            face_count,
+        )
+    };
+    if status != ADAPTER_OK && status != ADAPTER_BUFFER_TOO_SMALL {
+        return adapter_error(status);
+    }
+    if required > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    required as i64
+}
+
 /// Every [`subshapes`] blob packed as `[u64 LE length][bytes]...` (the `compound_v1` input
 /// layout).
 pub fn pack_subshapes(parts: &[Vec<u8>]) -> Vec<u8> {
@@ -1656,6 +1713,35 @@ pub unsafe extern "C" fn narwhal_geometry_core_face_loops_v1(
 mod tests {
     use super::*;
     use narwhal_detmath::DetMath;
+
+    #[test]
+    fn exact_face_part_matches_the_ordered_native_map() {
+        let cylinder = replayed(r#"{"kind":"cylinder","radius":2,"height":4}"#);
+        let expected = subshapes(&cylinder, 1).unwrap();
+        let mut count = 0;
+        let mut query = |index, out, cap| unsafe {
+            narwhal_geometry_core_exact_face_part_v1(
+                cylinder.as_ptr(),
+                cylinder.len(),
+                index,
+                out,
+                cap,
+                &mut count,
+            )
+        };
+        for (i, bytes) in expected.iter().enumerate() {
+            let index = i as u32 + 1;
+            assert_eq!(query(index, ptr::null_mut(), 0), bytes.len() as i64);
+            let mut out = vec![0; bytes.len()];
+            assert_eq!(
+                query(index, out.as_mut_ptr(), out.len()),
+                bytes.len() as i64
+            );
+            assert_eq!(out, *bytes, "face {index} retains map order");
+        }
+        assert_eq!(query(4, ptr::null_mut(), 0), 0);
+        assert_eq!(count, 3);
+    }
 
     fn replayed(json: &str) -> Vec<u8> {
         crate::recipe::replay_recipe(json.as_bytes(), 0).expect("the recipe replays")
