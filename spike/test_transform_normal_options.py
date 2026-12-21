@@ -258,7 +258,7 @@ def _install_isolated_commands(test_case):
     _set_mod("narwhal3d.kernel", kernel_stub)
 
     for dummy_name in (
-        "curve_inputs", "coil", "conics", "catenary", "tween", "handlecurve",
+        "curve_inputs", "coil", "conics", "native_coil", "tween", "handlecurve",
         "nurbs_data", "gumball", "native_metadata", "native_revolve", "model", "undo",
         "divide", "project", "extend", "trim", "offset", "intersect", "fillet",
         "blend", "curve_bool", "planar_area", "user_text",

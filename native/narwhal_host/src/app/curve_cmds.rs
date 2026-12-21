@@ -509,7 +509,7 @@ impl App {
         ))
     }
 
-    /// MEASURED `CatenaryCmd.execute` (`catenary.make_curve` / `make_mode_curve` are the
+    /// MEASURED `CatenaryCmd.execute` (`catenary_plan` / `catenary_mode_plan` call the same
     /// pure_core planners; tolerance = the document's 0.01).
     fn catenary(&mut self, r: &CurveRequest) -> Result<(String, bool), String> {
         use narwhal_pure_core::{catenary as cm, coil};

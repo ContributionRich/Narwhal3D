@@ -19,7 +19,6 @@ from . import bridge
 from . import curve_inputs
 from . import coil
 from . import conics
-from . import catenary
 from . import tween
 from . import handlecurve
 # a NURBS curve's order, knots and control points in one rhino3dm call (the Offset
@@ -41,6 +40,7 @@ from . import coords
 # has its own `options` attribute (the per-command tuple) and the two names would
 # otherwise read as the same thing.
 from . import native_array_linear
+from . import native_coil
 from . import native_command
 from . import native_document_adapter
 from . import native_extrude_plan
@@ -6936,14 +6936,13 @@ class CatenaryCmd(Command):
         mode = self.opt.get("Mode", "ThroughPoint")
         try:
             if mode == "ThroughPoint":
-                curve, deviation = catenary.make_curve(
-                    self.args[0], self.args[1], self.args[2], self.args[3],
-                    _document_tolerance(ctx))
+                planned = native_coil.catenary_plan(*self.args[:4], _document_tolerance(ctx))
                 apex = self.args[3]
             else:
-                curve, deviation, apex, _parameter, _length = catenary.make_mode_curve(
-                    mode, self.args[0], self.args[1], self.args[2], self.args[3],
-                    _document_tolerance(ctx))
+                planned = native_coil.catenary_mode_plan(
+                    mode, *self.args[:4], _document_tolerance(ctx))
+                apex = planned[4]
+            curve, deviation = coil.curve_from_plan(planned[:4]), planned[3]
         except ValueError as exc:
             return f"Catenary: {exc}", True
         output = self.opt.get("Output", "Smooth")

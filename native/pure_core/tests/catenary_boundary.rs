@@ -176,3 +176,59 @@ fn nulls_and_insufficient_capacities_reset_scalars_and_preserve_arrays() {
         assert!(poles.iter().all(|&v| v == 123.) && knots.iter().all(|&v| v == 456.));
     }
 }
+
+/// Points of the planned curve: 3 * spans + 1 Bezier control points, 64 steps a span.
+fn sampled(poles: &[f64], spans: usize) -> Vec<[f64; 3]> {
+    let control = |i: usize| [0, 1, 2].map(|k| poles[3 * i + k]);
+    let mut out = Vec::new();
+    for span in 0..spans {
+        let c = [0, 1, 2, 3].map(|i| control(3 * span + i));
+        for step in 0..=64 {
+            let t = f64::from(step) / 64.;
+            let s = 1. - t;
+            let b = [s * s * s, 3. * s * s * t, 3. * s * t * t, t * t * t];
+            out.push([0, 1, 2].map(|k| (0..4).map(|i| b[i] * c[i][k]).sum()));
+        }
+    }
+    out
+}
+
+/// Worked out by hand, not captured: the chain y = cosh x - cosh 1 over -1..1 has span 2,
+/// sag cosh 1 - 1, end slope sinh 1 and length 2 sinh 1 (parameter a = 1).
+#[test]
+fn unit_catenary_from_span_and_sag_matches_the_closed_form() {
+    const SAG: f64 = 0.543_080_634_815_243_7;
+    const DROP_AT_HALF: f64 = 0.415_454_669_608_863;
+    const END_SLOPE: f64 = 1.175_201_193_643_801_4;
+    const LENGTH: f64 = 2.350_402_387_287_602_8;
+    const TOLERANCE: f64 = 1e-6;
+    let (code, reason, np, nk, ns, dev, poles, knots) = invoke(&[
+        -1., 0., 0., 1., 0., 0., 0., -1., 0., 0., -SAG, 0., TOLERANCE,
+    ]);
+    assert_eq!((code, reason), (0, 0));
+    assert_eq!((np, nk), (3 * (3 * ns + 1), 3 * ns + 3));
+    assert!(dev <= TOLERANCE, "reported deviation {dev}");
+    let last = np as usize - 3;
+    assert_eq!(poles[..3], [-1., 0., 0.]);
+    assert_eq!(poles[last..last + 3], [1., 0., 0.]);
+    assert_eq!((knots[0], knots[nk as usize - 1]), (0., 1.));
+    let slope = (poles[4] - poles[1]) / (poles[3] - poles[0]);
+    assert!((slope + END_SLOPE).abs() < 1e-9, "end slope {slope}");
+
+    let points = sampled(&poles, ns as usize);
+    let height_at = |x: f64| {
+        let i = points.partition_point(|p| p[0] < x).max(1);
+        let (a, b) = (points[i - 1], points[i]);
+        a[1] + (b[1] - a[1]) * (x - a[0]) / (b[0] - a[0])
+    };
+    for (x, y) in [(0., -SAG), (0.5, -DROP_AT_HALF), (-0.5, -DROP_AT_HALF)] {
+        let got = height_at(x);
+        assert!((got - y).abs() < 1e-5, "height at {x}: {got}, not {y}");
+    }
+    assert!(points.iter().all(|p| p[2] == 0.));
+    let length: f64 = points
+        .windows(2)
+        .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
+        .sum();
+    assert!((length - LENGTH).abs() < 1e-5, "length {length}");
+}
