@@ -549,8 +549,9 @@ mod tests {
             1,
             "case-blind name match"
         );
-        // The filter: All -> Uncategorized -> ... -> All.
+        // The filter: the category list drops down (All, then each category).
         press(&mut a, Target::LibraryCategory);
+        press(&mut a, Target::DropdownItem(1));
         assert_eq!(
             a.hud.chrome_state.library.category_id(),
             Some(a.hud.chrome_state.library.categories[0].0.as_str())

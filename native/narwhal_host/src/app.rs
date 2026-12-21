@@ -1154,6 +1154,30 @@ impl App {
                 }
                 ChromeAction::NewLayer => return Some(self.layer_title_new()),
                 ChromeAction::PropertiesDetails => return Some(self.properties_details()),
+                ChromeAction::ToggleDropdown => {
+                    let st = &mut self.hud.chrome_state;
+                    st.dropdown_open = !st.dropdown_open;
+                    Changed::default()
+                }
+                ChromeAction::DropdownPick(k) => {
+                    use narwhal_host_chrome::DockTab;
+                    self.hud.chrome_state.dropdown_open = false;
+                    match self.hud.chrome_state.dock_tab {
+                        DockTab::Library => {
+                            let lib = &mut self.hud.chrome_state.library;
+                            lib.category = k.checked_sub(1).filter(|c| *c < lib.categories.len());
+                            self.library_refresh();
+                        }
+                        DockTab::BugReport => {
+                            let n = narwhal_host_chrome::panels::report::CATEGORIES.len();
+                            if k < n {
+                                self.hud.chrome_state.report.category = k;
+                            }
+                        }
+                        _ => {}
+                    }
+                    Changed::default()
+                }
                 ChromeAction::OpenCurrentLayerMenu => {
                     if let Some(row) = self.hud.chrome_state.current_layer {
                         let at = self.popup_at(pointer, true);
@@ -4613,6 +4637,20 @@ impl App {
         self.hud.chrome_state.ai.focus = None;
         self.hud.chrome_state.library.search_focused = false;
         self.hud.chrome_state.layer_search_focused = false;
+        // A press off the category box and its list closes the dropdown.
+        if self.hud.chrome_state.dropdown_open {
+            use narwhal_host_chrome::Target as T;
+            let ly = self.height as f64 - y;
+            let keep = self.hud.chrome.as_ref().is_some_and(|c| {
+                matches!(
+                    c.frame().hit(x, ly),
+                    Some(T::LibraryCategory | T::ReportCategory | T::DropdownItem(_))
+                )
+            });
+            if !keep {
+                self.hud.chrome_state.dropdown_open = false;
+            }
+        }
         // A press anywhere but a layer name accepts an in-place layer rename (a name
         // press does it itself, ui_core `press_step`).
         if self.hud.chrome_state.layer_edit.is_some() {

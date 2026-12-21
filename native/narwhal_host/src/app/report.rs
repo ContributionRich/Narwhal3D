@@ -364,7 +364,9 @@ mod tests {
             a.scene.selected.is_empty(),
             "typing did not reach the command line"
         );
+        // The category list drops down; Behavior is chosen directly.
         press(&mut a, Target::ReportCategory);
+        press(&mut a, Target::DropdownItem(1));
         press(&mut a, Target::ReportCheck(1));
         press(&mut a, Target::ReportCheck(3));
         press(&mut a, Target::ReportCheck(2));

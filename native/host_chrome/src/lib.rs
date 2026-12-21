@@ -186,6 +186,9 @@ pub struct ChromeState {
     /// app's `properties_details`); empty until the Details button asks. The host
     /// clears them when the selection or the document changes.
     pub properties_details: Vec<(String, String)>,
+    /// The open panel's category list is dropped down (Library, Bug Report): the
+    /// Python app opens a category menu rather than cycling.
+    pub dropdown_open: bool,
 }
 
 /// An in-place layer name edit (the Python app's `_layer_edit`).
@@ -273,6 +276,7 @@ impl Default for ChromeState {
             layer_search_focused: false,
             layer_edit: None,
             properties_details: Vec::new(),
+            dropdown_open: false,
         }
     }
 }
@@ -313,6 +317,9 @@ pub enum Target {
     /// The floating panel's resize grip (bottom-right corner; drag to resize).
     FloatResize,
     /// A Layers cell: layer id and ui_core column (`layers_panel::COL_*`).
+    /// A row of the open category dropdown (Library: 0 = All, then each category;
+    /// Bug Report: each category).
+    DropdownItem(usize),
     /// The Properties "Details" button (measure the one selected object).
     PropertiesDetails,
     /// The Layers search field.
@@ -419,6 +426,10 @@ pub enum Action {
     /// A left press on a layer NAME: the host times it (ui_core `press_step`): a
     /// double press starts the in-place rename, a single one sets the layer current.
     LayerNamePress(u64),
+    /// Open or close the panel's category dropdown.
+    ToggleDropdown,
+    /// Choose row `k` of the open category dropdown.
+    DropdownPick(usize),
     /// Measure the one selected object for the Properties Details rows.
     PropertiesDetails,
     /// Give the Layers search field the keyboard (or take it away).
@@ -517,6 +528,8 @@ pub struct Chrome {
     /// The open panel's content rectangle (list coordinates) at the last layout,
     /// and the largest scroll the Layers / Library content allowed then.
     panel_body: std::cell::Cell<Option<Rect>>,
+    /// The category box a dropdown opens under (Library / Bug Report), as drawn.
+    dropdown_anchor: std::cell::Cell<Option<Rect>>,
     layers_max: std::cell::Cell<usize>,
     library_max: std::cell::Cell<usize>,
 }
@@ -593,6 +606,7 @@ impl Chrome {
             frame: Frame::default(),
             tool_buttons: Vec::new(),
             panel_body: std::cell::Cell::new(None),
+            dropdown_anchor: std::cell::Cell::new(None),
             layers_max: std::cell::Cell::new(0),
             library_max: std::cell::Cell::new(0),
         })
@@ -1177,6 +1191,7 @@ impl Chrome {
         }
         let content = [body[0], body[1], body[2], title[1]];
         self.panel_body.set(Some(content));
+        self.dropdown_anchor.set(None);
         match state.dock_tab {
             DockTab::Layers => self.draw_layers(l, content, state, hits)?,
             DockTab::Properties => self.draw_properties(l, content, state, hits)?,
@@ -1184,6 +1199,60 @@ impl Chrome {
             DockTab::BugReport => self.draw_report(l, content, state, measure, hits)?,
             DockTab::Library => self.draw_library(l, content, state, measure, hits)?,
             DockTab::AiAssistant => self.draw_ai(l, content, state, measure, hits)?,
+        }
+        if let (true, Some(a)) = (state.dropdown_open, self.dropdown_anchor.get()) {
+            self.draw_dropdown(l, a, state, hits)?;
+        }
+        Ok(())
+    }
+
+    /// The category dropdown under `anchor`, over the panel (its rows take the clicks).
+    fn draw_dropdown(
+        &self,
+        l: &mut DrawList,
+        anchor: Rect,
+        state: &ChromeState,
+        hits: &mut Vec<(Rect, Target)>,
+    ) -> Result<(), DrawListError> {
+        let (t, s) = (state.theme, state.scale);
+        let (labels, chosen): (Vec<String>, usize) = match state.dock_tab {
+            DockTab::Library => (
+                std::iter::once("All".to_string())
+                    .chain(state.library.categories.iter().map(|(_, n)| n.clone()))
+                    .collect(),
+                state.library.category.map_or(0, |k| k + 1),
+            ),
+            DockTab::BugReport => (
+                panels::report::CATEGORIES
+                    .iter()
+                    .map(|k| {
+                        narwhal_ui_core::report_panel::category_label(k)
+                            .unwrap_or(k)
+                            .to_string()
+                    })
+                    .collect(),
+                state.report.category,
+            ),
+            _ => return Ok(()),
+        };
+        let row = 24.0 * s;
+        let panel = self.panel_body.get().unwrap_or(anchor);
+        // Rows that fit between the anchor and the panel bottom.
+        let fit = (((anchor[1] - panel[1]) / row).floor().max(1.0)) as usize;
+        let shown = labels.len().min(fit);
+        let list = [anchor[0], anchor[1] - shown as f64 * row - 2.0, anchor[2], anchor[1]];
+        l.rect(list, rgba(t, "BORDER_STRONG"))?;
+        l.rect([list[0] + 1.0, list[1] + 1.0, list[2] - 1.0, list[3] - 1.0], rgba(t, "MENU_BG"))?;
+        hits.push((list, Target::Surface));
+        for (k, label) in labels.iter().take(shown).enumerate() {
+            let top = anchor[1] - 1.0 - k as f64 * row;
+            let r = [list[0] + 1.0, top - row, list[2] - 1.0, top];
+            let target = Target::DropdownItem(k);
+            if k == chosen || self.hover.as_ref() == Some(&target) {
+                l.rect(r, rgba(t, if k == chosen { "ACCENT_SOFT" } else { "TOOL_HOVER" }))?;
+            }
+            l.text(r[0] + 8.0 * s, r[1] + 7.0 * s, 12.0 * s, 0, rgba(t, "TEXT"), label.as_bytes())?;
+            hits.push((r, target));
         }
         Ok(())
     }
@@ -2042,6 +2111,9 @@ impl Chrome {
                     layers_panel::ACTION_OPEN_MENU => vec![Action::OpenLayerMenu(id)],
                     _ => vec![Action::Consumed],
                 }
+            }
+            Target::DropdownItem(k) if button == PointerButton::Left => {
+                vec![Action::DropdownPick(k), Action::Redraw]
             }
             Target::PropertiesDetails if button == PointerButton::Left => {
                 vec![Action::PropertiesDetails, Action::Redraw]

@@ -665,7 +665,7 @@ fn report_panel_controls_and_typing() {
     let f = c.frame().clone();
     let r = |t: Target| f.rect_of(&t).expect("drawn");
     for (target, want) in [
-        (Target::ReportCategory, Action::ReportNextCategory),
+        (Target::ReportCategory, Action::ToggleDropdown),
         (Target::ReportText, Action::ReportFocus(true)),
         (Target::ReportCheck(3), Action::ReportToggle(3)),
         (Target::ReportSubmit, Action::ReportSubmit),
@@ -813,7 +813,7 @@ fn library_panel_lists_and_acts() {
     );
     assert_eq!(
         click(&mut c, r(Target::LibraryCategory), PointerButton::Left),
-        [Action::LibraryNextCategory, Action::Redraw]
+        [Action::ToggleDropdown, Action::Redraw]
     );
     s.library.next_category();
     s.library.next_category();

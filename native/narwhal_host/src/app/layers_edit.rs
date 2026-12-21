@@ -346,3 +346,56 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(test)]
+mod dropdown_tests {
+    use super::super::tests::mono;
+    use super::super::App;
+    use crate::document::Document;
+    use crate::render::Mode;
+    use crate::Scene;
+    use narwhal_host_chrome::{DockTab, Target};
+
+    /// P-F5 / P-E2: the category box drops down every category; a row is chosen
+    /// directly (no cycling); a press elsewhere closes the list unchanged.
+    #[test]
+    fn category_dropdowns_choose_directly() {
+        let (w, h) = (1280u32, 800u32);
+        let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        a.width = w;
+        a.enable_chrome().unwrap();
+        a.resize(w, h);
+        let click = |a: &mut App, t: Target| {
+            a.hud.encode(w, h, &mut mono).unwrap();
+            let r = a.hud.chrome.as_ref().unwrap().frame().rect_of(&t);
+            let r = r.unwrap_or_else(|| panic!("{t:?} not drawn"));
+            a.click((r[0] + r[2]) / 2.0, h as f64 - (r[1] + r[3]) / 2.0);
+        };
+        a.show_dock(DockTab::BugReport);
+        assert_eq!(a.hud.chrome_state.report.category, 0);
+        click(&mut a, Target::ReportCategory);
+        assert!(a.hud.chrome_state.dropdown_open);
+        click(&mut a, Target::DropdownItem(3));
+        assert!(!a.hud.chrome_state.dropdown_open);
+        assert_eq!(a.hud.chrome_state.report.category_key(), "missing", "chosen directly");
+        click(&mut a, Target::ReportCategory);
+        a.hud.encode(w, h, &mut mono).unwrap();
+        for k in 0..4 {
+            assert!(a.hud.chrome.as_ref().unwrap().frame().rect_of(&Target::DropdownItem(k)).is_some());
+        }
+        click(&mut a, Target::ReportText);
+        assert!(!a.hud.chrome_state.dropdown_open, "a press elsewhere closes it");
+        assert_eq!(a.hud.chrome_state.report.category_key(), "missing");
+        // Library: All + each category; row 0 is All.
+        a.show_dock(DockTab::Library);
+        let lib = &mut a.hud.chrome_state.library;
+        lib.categories = (0..20).map(|k| (format!("c{k}"), format!("Cat {k}"))).collect();
+        lib.category = Some(5);
+        click(&mut a, Target::LibraryCategory);
+        a.hud.encode(w, h, &mut mono).unwrap();
+        let f = a.hud.chrome.as_ref().unwrap().frame();
+        assert!(f.rect_of(&Target::DropdownItem(20)).is_some(), "the twentieth category is reachable");
+        click(&mut a, Target::DropdownItem(0));
+        assert_eq!(a.hud.chrome_state.library.category, None, "All");
+    }
+}

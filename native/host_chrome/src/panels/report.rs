@@ -5,8 +5,7 @@
 //! keys go to [`ReportPanel::key`] while the text box has the focus. The host writes
 //! the report (ui_core `report_panel::format_report`, `next_number`).
 //!
-//! OURS: the category is chosen by clicking through the four (the Blender host opens a
-//! menu). The caret moves with Left/Right, Home/End (start/end of the line) and Up/Down
+//! The category box drops down the four categories (the Python app opens a menu). The caret moves with Left/Right, Home/End (start/end of the line) and Up/Down
 //! (the same column on the line above/below; lines are the typed lines, not the
 //! wrapped rows); typing inserts at it. There is no selection: Ctrl+C copies the whole
 //! text and Ctrl+V pastes at the caret (the host owns the clipboard).
@@ -195,6 +194,7 @@ impl Chrome {
             cat.as_bytes(),
         )?;
         hits.push((lay.category, Target::ReportCategory));
+        self.dropdown_anchor.set(Some(lay.category));
         // The text box: lines wrapped to its width, the newest kept in view.
         let b = lay.box_rect;
         framed(
@@ -343,7 +343,7 @@ impl Chrome {
 
     pub(crate) fn report_click(target: Target) -> Vec<Action> {
         match target {
-            Target::ReportCategory => vec![Action::ReportNextCategory, Action::Redraw],
+            Target::ReportCategory => vec![Action::ToggleDropdown, Action::Redraw],
             Target::ReportText => vec![Action::ReportFocus(true), Action::Redraw],
             Target::ReportCheck(k) => vec![Action::ReportToggle(k), Action::Redraw],
             Target::ReportSubmit => vec![Action::ReportSubmit, Action::Redraw],

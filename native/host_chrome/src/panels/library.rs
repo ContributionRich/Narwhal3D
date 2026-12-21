@@ -9,8 +9,9 @@
 //! [`Action::LibraryInsert`]; the host places the asset where the pointer is released
 //! (drag-to-place).
 //!
-//! OURS: the asset and category menus and packages are not in the native host yet; the
-//! category is chosen by clicking through All and each category.
+//! The category box drops down All and every category (the Python app's category
+//! menu). OURS: the asset/category management menus and packages are not in the
+//! native host yet.
 
 use crate::{rgba, Action, Chrome, ChromeState, Measure, Rect, Target};
 use narwhal_ui_core::draw_list::{DrawList, DrawListError};
@@ -151,6 +152,7 @@ impl Chrome {
             Target::LibraryCategory,
             false,
         )?;
+        self.dropdown_anchor.set(Some([x0, y - row, x1, y]));
         y -= row + gap;
         boxed(
             l,
@@ -256,7 +258,7 @@ impl Chrome {
 
     pub(crate) fn library_click(target: Target) -> Vec<Action> {
         match target {
-            Target::LibraryCategory => vec![Action::LibraryNextCategory, Action::Redraw],
+            Target::LibraryCategory => vec![Action::ToggleDropdown, Action::Redraw],
             Target::LibrarySearch => vec![Action::LibrarySearchFocus(true), Action::Redraw],
             Target::LibraryAdd => vec![Action::LibraryAddCurrent, Action::Redraw],
             Target::LibraryAsset(id) => vec![Action::LibraryInsert(id), Action::Redraw],
