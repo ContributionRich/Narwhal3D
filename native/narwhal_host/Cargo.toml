@@ -33,6 +33,10 @@ narwhal-ui-paint-wgpu = { path = "../ui_paint_wgpu" }
 narwhal_command_core = { path = "../command_core" }
 # The preferences file (application_core's user settings, shared with the Blender host).
 narwhal-application-core = { path = "../application_core" }
+# The preferences API (path, typed host settings, key-scoped atomic updates).
+narwhal-host-prefs = { path = "../host_prefs" }
+# The unsaved-work guard for Close / Open / New / Exit.
+narwhal_host_doc_guard = { path = "../host_doc_guard" }
 arboard = { version = "=3.6.1", default-features = false, features = ["image-data"] }
 serde_json = "=1.0.154"
 base64 = "=0.22.1"

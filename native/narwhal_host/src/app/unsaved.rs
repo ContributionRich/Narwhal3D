@@ -3,14 +3,19 @@
 //! its unsaved changes are saved or knowingly discarded.
 //!
 //! "Unsaved" is the authoritative document's dirty flag, which follows the Undo history
-//! (Undo back to the saved point is clean; narwhal_host_document `is_modified`).
-//! A dirty document asks "Save changes to <name>? (Yes/No/Cancel)" on the command line
-//! (OURS: the wording; a typed path answers Yes and saves there). Cancel, Esc, or a save
-//! that fails VETOES the action: the window stays open and the document stays. When the
-//! document changed while the question was waiting (an AI edit), No asks again: the
-//! answer was given about older content.
+//! (Undo back to the saved point is clean; narwhal_host_document `is_modified`). The
+//! question, its answers and the save it may need are decided by ONE
+//! `narwhal_host_doc_guard::Guard` per document (fail-closed: only `Proceed` replaces or
+//! ends the document). MEASURED (file_commands.py `_SAVE_QUESTION`, via the guard's
+//! `Prompt`): "Save changes to <name>?", "Your changes will be lost if you don't save
+//! them.", Save / Don't Save / Cancel. On the command line the question reads
+//! "... (Yes/No/Cancel)" (OURS) and a typed path answers Yes and saves there. Cancel, Esc,
+//! or a save that fails VETOES the action: the window stays open and the document stays.
+//! When the document changed while the question was waiting (an AI edit), the answer
+//! was about older content, so it asks again.
 use super::docstate::DocPrompt;
 use super::{App, Changed};
+use narwhal_host_doc_guard as dg;
 
 /// What waits on the answer.
 #[derive(Clone, Debug, PartialEq)]
@@ -19,7 +24,9 @@ pub(super) enum Replace {
     Open(Option<std::path::PathBuf>),
     /// A new empty document.
     New,
-    /// Close the window (Close and Exit: the native host holds one document).
+    /// Close the window (the native host holds one document, so Close ends it too).
+    Close,
+    /// Exit the application.
     Exit,
 }
 
@@ -28,9 +35,27 @@ impl Replace {
         match self {
             Replace::Open(_) => "Open",
             Replace::New => "New",
+            Replace::Close => "Close",
             Replace::Exit => "Exit",
         }
     }
+
+    fn action(&self) -> dg::Action {
+        match self {
+            Replace::Open(_) => dg::Action::Open,
+            Replace::New => dg::Action::New,
+            Replace::Close => dg::Action::Close,
+            Replace::Exit => dg::Action::Exit,
+        }
+    }
+}
+
+/// The guard of the document on show, and what of that document it has been told.
+#[derive(Debug, Default)]
+pub(super) struct DocGuard {
+    guard: dg::Guard,
+    /// (document generation, edit state) last reported to `guard`.
+    seen: Option<(u64, u64)>,
 }
 
 fn quiet() -> Changed {
@@ -74,15 +99,58 @@ impl App {
         }
     }
 
+    /// Tells the guard about every committed change since it last looked: a new
+    /// document (Open / New / recovery) starts a fresh guard; a changed edit state
+    /// (an edit, Undo or Redo) is an edit. A dirty document the guard thinks saved is
+    /// an edit too (fail-closed: never discard on the guard's word alone).
+    fn track_edits(&mut self) {
+        let now = (self.generation, self.edit_state());
+        let g = &mut self.doc_guard;
+        match g.seen {
+            Some((gen, _)) if gen != now.0 => {
+                *g = DocGuard::default();
+                g.seen = Some(now);
+            }
+            Some((_, state)) if state != now.1 => {
+                // Exhausted counters stay dirty (the guard never wraps to clean).
+                let _ = g.guard.edited();
+                g.seen = Some(now);
+            }
+            None => g.seen = Some(now),
+            _ => {}
+        }
+        let dirty = self.is_dirty();
+        let g = &mut self.doc_guard;
+        if dirty && !g.guard.is_dirty() {
+            let _ = g.guard.edited();
+        }
+    }
+
     /// Runs `action` now, or asks about the unsaved changes first (an empty message).
     pub(super) fn guard(&mut self, action: Replace) -> Result<String, String> {
         if !self.is_dirty() {
             return self.replace_now(action);
         }
-        let state = self.edit_state();
-        self.doc_prompt = Some(DocPrompt::Unsaved { action, state });
-        self.ask_unsaved();
-        Ok(String::new())
+        self.track_edits();
+        if !matches!(self.doc_prompt, Some(DocPrompt::Unsaved { .. })) {
+            // No question is on show: an abandoned earlier request approves nothing.
+            self.doc_guard.guard.cancel();
+        }
+        let title = self.doc_title();
+        match self.doc_guard.guard.request(action.action(), &title) {
+            Ok(dg::Effect::Proceed(_)) => self.replace_now(action),
+            Ok(dg::Effect::Prompt(p)) => {
+                self.doc_prompt = Some(DocPrompt::Unsaved { action });
+                self.ask_unsaved(&p);
+                Ok(String::new())
+            }
+            Ok(other) => {
+                // WaitForSave / Veto / None never authorize: refuse by name.
+                self.doc_guard.guard.cancel();
+                Err(format!("{}: not now ({other:?})", action.title()))
+            }
+            Err(e) => Err(format!("{}: not now ({e:?})", action.title())),
+        }
     }
 
     fn edit_state(&self) -> u64 {
@@ -92,28 +160,31 @@ impl App {
             .map_or(0, |a| a.doc.edit_state())
     }
 
-    pub(super) fn unsaved_question(&self) -> String {
-        let name = self
-            .history
+    fn doc_title(&self) -> String {
+        self.history
             .authority
             .as_ref()
             .and_then(|a| a.doc.path())
             .and_then(|p| p.file_name())
-            .map_or_else(|| "Untitled".to_string(), |n| n.to_string_lossy().into());
-        format!("Save changes to {name}? (Yes/No/Cancel)")
+            .map_or_else(|| "Untitled".to_string(), |n| n.to_string_lossy().into())
     }
 
-    fn ask_unsaved(&mut self) {
-        let q = self.unsaved_question();
+    pub(super) fn unsaved_question(&self) -> String {
+        let p = dg::Prompt::for_document(&self.doc_title());
+        format!("{} (Yes/No/Cancel)", p.text)
+    }
+
+    fn ask_unsaved(&mut self, p: &dg::Prompt) {
         self.sync();
-        self.hud.cmd.message(q.clone());
+        self.hud.cmd.message(format!("{} (Yes/No/Cancel)", p.text));
         // With the window the question is a modal dialog (Y / N / Esc answer it there).
         if self.hud.chrome.is_some() {
-            let heading = q.trim_end_matches(" (Yes/No/Cancel)");
             self.open_dialog(
-                narwhal_host_chrome::Dialog::question(
-                    heading,
-                    "Your changes are lost if you don't save them.",
+                narwhal_host_chrome::Dialog::question_labeled(
+                    &p.text,
+                    p.detail,
+                    p.buttons[0],
+                    p.buttons[1],
                 ),
                 super::dialogs::Purpose::Unsaved,
             );
@@ -122,7 +193,7 @@ impl App {
 
     fn replace_now(&mut self, action: Replace) -> Result<String, String> {
         match action {
-            Replace::Exit => {
+            Replace::Close | Replace::Exit => {
                 self.exit_approved = true;
                 Ok(String::new())
             }
@@ -148,32 +219,113 @@ impl App {
         Ok("New document".into())
     }
 
-    /// The typed answer: Yes (save, then go on), No (discard, then go on), Cancel/empty
-    /// (veto), or a path (save there, then go on).
-    pub(super) fn unsaved_input(&mut self, action: Replace, state: u64, line: &str) -> Changed {
-        let word = line.trim().to_ascii_lowercase();
+    /// An ordinary Save / SaveAs through the guard: only the content the save captured
+    /// counts as saved (a failed save leaves the document unsaved).
+    pub(super) fn guarded_save(
+        &mut self,
+        path: Option<std::path::PathBuf>,
+        save_as: bool,
+    ) -> Result<String, String> {
+        self.track_edits();
+        let ticket = self.doc_guard.guard.begin_save().ok();
+        let done = self.save_file(path, save_as);
+        if let Some(t) = ticket {
+            let result = match (&done, self.is_dirty()) {
+                (Ok(_), false) => dg::SaveResult::Succeeded,
+                _ => dg::SaveResult::Failed,
+            };
+            let _ = self.doc_guard.guard.finish_save(t, result);
+        }
+        done
+    }
+
+    fn ask_again(&mut self, action: Replace, p: &dg::Prompt) -> Changed {
+        self.doc_prompt = Some(DocPrompt::Unsaved { action });
+        self.ask_unsaved(p);
+        quiet()
+    }
+
+    /// Follows the guard's decision after an answer.
+    fn settle(
+        &mut self,
+        action: Replace,
+        effect: Result<dg::Effect, dg::Error>,
+        save_to: Option<std::path::PathBuf>,
+    ) -> Changed {
         let title = action.title();
-        match word.as_str() {
-            "" | "c" | "cancel" => {
+        match effect {
+            Ok(dg::Effect::Proceed(_)) => {
+                let done = self.replace_now(action);
+                self.report(done)
+            }
+            Ok(dg::Effect::Prompt(p)) => {
+                self.hud
+                    .cmd
+                    .message("The document changed while waiting; asking again");
+                self.ask_again(action, &p)
+            }
+            Ok(dg::Effect::Save(ticket)) => self.save_then_go_on(action, ticket, save_to),
+            _ => {
+                self.doc_guard.guard.cancel();
                 self.hud.cmd.message(format!("{title} cancelled"));
                 self.sync();
                 quiet()
             }
+        }
+    }
+
+    /// Saves for an approved Yes, then goes on only if everything unsaved was saved.
+    fn save_then_go_on(
+        &mut self,
+        action: Replace,
+        ticket: dg::SaveTicket,
+        path: Option<std::path::PathBuf>,
+    ) -> Changed {
+        let title = action.title();
+        let done = self.save_file(path, false);
+        let result = match (&done, self.is_dirty()) {
+            (Ok(_), false) => dg::SaveResult::Succeeded,
+            _ => dg::SaveResult::Failed,
+        };
+        let effect = self.doc_guard.guard.finish_save(ticket, result);
+        match done {
+            Err(e) => {
+                self.doc_guard.guard.cancel();
+                self.hud.cmd.message(format!("{e}; {title} cancelled"));
+                self.sync();
+                quiet()
+            }
+            Ok(saved) if self.is_dirty() => {
+                // Something the save did not capture: never discard it silently.
+                self.hud.cmd.message(saved);
+                self.doc_guard.guard.cancel();
+                self.track_edits();
+                let effect = self
+                    .doc_guard
+                    .guard
+                    .request(action.action(), &self.doc_title());
+                self.settle(action, effect, None)
+            }
+            Ok(saved) => {
+                self.hud.cmd.message(saved);
+                self.settle(action, effect, None)
+            }
+        }
+    }
+
+    /// The typed answer: Yes (save, then go on), No (discard, then go on), Cancel/empty
+    /// (veto), or a path (save there, then go on).
+    pub(super) fn unsaved_input(&mut self, action: Replace, line: &str) -> Changed {
+        let word = line.trim().to_ascii_lowercase();
+        self.track_edits();
+        match word.as_str() {
+            "" | "c" | "cancel" => {
+                let effect = self.doc_guard.guard.answer(dg::Answer::Cancel);
+                self.settle(action, effect, None)
+            }
             "n" | "no" | "dontsave" | "don't save" => {
-                if self.edit_state() != state {
-                    // Changed since the question: the answer was about older content.
-                    self.hud
-                        .cmd
-                        .message("The document changed while waiting; asking again");
-                    self.doc_prompt = Some(DocPrompt::Unsaved {
-                        state: self.edit_state(),
-                        action,
-                    });
-                    self.ask_unsaved();
-                    return quiet();
-                }
-                let done = self.replace_now(action);
-                self.report(done)
+                let effect = self.doc_guard.guard.answer(dg::Answer::No);
+                self.settle(action, effect, None)
             }
             _ => {
                 let typed = (!matches!(word.as_str(), "y" | "yes" | "save"))
@@ -187,42 +339,22 @@ impl App {
                 if path.is_none() && untitled && self.dialogs {
                     path = super::ask_path(false);
                     if path.is_none() {
-                        self.hud.cmd.message(format!("{title} cancelled"));
-                        self.sync();
-                        return quiet();
+                        // The file picker was cancelled: not a save; the action stops.
+                        let effect = self.doc_guard.guard.answer(dg::Answer::Cancel);
+                        return self.settle(action, effect, None);
                     }
                 }
                 if path.is_none() && untitled {
                     // Ask again: a path is needed (the dialog is not available here).
-                    self.doc_prompt = Some(DocPrompt::Unsaved { action, state });
+                    self.doc_prompt = Some(DocPrompt::Unsaved { action });
                     self.sync();
                     self.hud
                         .cmd
                         .message("Untitled: type the path to save to (or No / Cancel)".to_string());
                     return quiet();
                 }
-                match self.save_file(path, false) {
-                    Err(e) => {
-                        self.hud.cmd.message(format!("{e}; {title} cancelled"));
-                        self.sync();
-                        quiet()
-                    }
-                    Ok(saved) if self.is_dirty() => {
-                        // Something the save did not capture: never discard it silently.
-                        self.hud.cmd.message(saved);
-                        self.doc_prompt = Some(DocPrompt::Unsaved {
-                            state: self.edit_state(),
-                            action,
-                        });
-                        self.ask_unsaved();
-                        quiet()
-                    }
-                    Ok(saved) => {
-                        self.hud.cmd.message(saved);
-                        let done = self.replace_now(action);
-                        self.report(done)
-                    }
-                }
+                let effect = self.doc_guard.guard.answer(dg::Answer::Yes);
+                self.settle(action, effect, path)
             }
         }
     }
@@ -362,5 +494,84 @@ mod tests {
         assert_eq!(last(&a), "Save changes to Untitled? (Yes/No/Cancel)");
         typed(&mut a, "No\n");
         assert!(a.exit_approved());
+    }
+
+    /// #1143 acceptance 1 and 2: each of Close / Open / New / Exit asks Save / Don't Save
+    /// / Cancel (the app's wording), and Cancel -- typed, Esc, or the dialog's button --
+    /// leaves the document and the app exactly as they were.
+    #[test]
+    fn close_open_new_exit_ask_and_cancel_leaves_everything() {
+        let d = scratch("each");
+        let other = d.join("other.3dm");
+        let mut a = app();
+        typed(&mut a, "Point\n5,5,0\n");
+        typed(&mut a, &format!("Save {}\n", other.display()));
+        for (cmd, cancel) in [
+            ("Close", "Cancel\n"),
+            (&format!("Open {}", other.display()) as &str, "\u{1b}"),
+            ("New", "c\n"),
+            ("Exit", "\n"),
+        ] {
+            let mut a = dirty_app();
+            let before = a.edit_state();
+            typed(&mut a, &format!("{cmd}\n"));
+            assert_eq!(
+                last(&a),
+                "Save changes to Untitled? (Yes/No/Cancel)",
+                "{cmd}"
+            );
+            assert!(!a.exit_approved(), "{cmd}: asked, not done");
+            typed(&mut a, cancel);
+            let title = cmd.split(' ').next().unwrap();
+            assert_eq!(last(&a), format!("{title} cancelled"));
+            assert!(!a.exit_approved(), "{cmd}: the app stays");
+            assert!(a.is_dirty() && a.edit_state() == before, "{cmd}: work kept");
+            assert_eq!(a.scene.doc.objects.len(), 1, "{cmd}: document kept");
+            assert!(matches!(
+                a.scene.doc.objects[0].geometry,
+                crate::document::Geometry::Curve(_)
+            ));
+            // Asking again works: nothing was left half-approved.
+            typed(&mut a, &format!("{cmd}\n"));
+            assert_eq!(
+                last(&a),
+                "Save changes to Untitled? (Yes/No/Cancel)",
+                "{cmd}"
+            );
+        }
+        // The window's question carries the app's labels and wording.
+        let mut a = dirty_app();
+        a.width = 1280;
+        a.enable_chrome().unwrap();
+        a.resize(1280, 800);
+        typed(&mut a, "Close\n");
+        let q = a.hud.dialog.as_ref().expect("the question");
+        assert_eq!(q.heading(), "Save changes to Untitled?");
+        let (body, labels) = q.question_text().unwrap();
+        assert_eq!(body, "Your changes will be lost if you don't save them.");
+        assert_eq!(labels, &["Cancel", "Don't Save", "Save"].map(String::from));
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// Save goes through the guard: after a good Save, Exit needs no question; a failed
+    /// Save leaves the work unsaved and Exit still asks.
+    #[test]
+    fn ordinary_save_settles_the_guard_only_when_it_succeeds() {
+        let d = scratch("plain");
+        let mut a = dirty_app();
+        let bad = d.join("missing-folder").join("x.3dm");
+        typed(&mut a, &format!("SaveAs {}\n", bad.display()));
+        assert!(
+            a.is_dirty() && a.doc_guard.guard.is_dirty(),
+            "a failed save saved nothing"
+        );
+        typed(&mut a, "Exit\n");
+        assert_eq!(last(&a), "Save changes to Untitled? (Yes/No/Cancel)");
+        typed(&mut a, "Cancel\n");
+        typed(&mut a, &format!("SaveAs {}\n", d.join("ok.3dm").display()));
+        assert!(!a.is_dirty() && !a.doc_guard.guard.is_dirty());
+        typed(&mut a, "Exit\n");
+        assert!(a.exit_approved());
+        std::fs::remove_dir_all(&d).ok();
     }
 }

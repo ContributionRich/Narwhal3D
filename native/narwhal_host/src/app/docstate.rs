@@ -21,11 +21,9 @@ pub(super) enum DocPrompt {
     },
     /// Reopen a recovery file? (Yes/No)
     Recover(Recovery),
-    /// Save the unsaved changes before New/Open/Exit? `state`: the edit state asked about.
-    Unsaved {
-        action: super::unsaved::Replace,
-        state: u64,
-    },
+    /// Save the unsaved changes before New/Open/Close/Exit? (the document's guard
+    /// holds what was asked about).
+    Unsaved { action: super::unsaved::Replace },
 }
 
 const LAYER_OPTIONS: [&str; 4] = ["List", "Save", "Restore", "Delete"];
@@ -106,8 +104,8 @@ impl App {
         let was = self.doc_prompt.take();
         let what = match was {
             Some(DocPrompt::Recover(r)) => format!("Recovery file kept: {}", r.file.display()),
-            Some(DocPrompt::Unsaved { action, state }) => {
-                return self.unsaved_input(action, state, "cancel");
+            Some(DocPrompt::Unsaved { action }) => {
+                return self.unsaved_input(action, "cancel");
             }
             _ => "Cancelled".into(),
         };
@@ -123,7 +121,7 @@ impl App {
             return Changed::default();
         };
         match prompt {
-            DocPrompt::Unsaved { action, state } => self.unsaved_input(action, state, line),
+            DocPrompt::Unsaved { action } => self.unsaved_input(action, line),
             DocPrompt::Recover(r) => {
                 if line.is_empty()
                     || line.eq_ignore_ascii_case("no")
