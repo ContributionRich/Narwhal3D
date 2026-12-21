@@ -4,13 +4,17 @@
 //! command's protocol (prompts, options, typed coordinates, Enter/Esc). The host only
 //! performs each effect and acknowledges it, exactly as the current runtime does.
 //!
-//! Implemented in this host: [`NATIVE_HOST_COMMANDS`]. Every other catalog command answers "<Name>: not implemented in the
-//! native host yet".
+//! Implemented in this host: [`NATIVE_HOST_COMMANDS`] (a `command_core` session whose
+//! effect the host performs) and the app's own dispatchers (`app::HOST_RUN_COMMANDS`,
+//! `app::HOST_CHROME_KEYS`, the selection policy). Everything else in the catalog is
+//! refused by name with [`NOT_YET`]; the exact list is [`NATIVE_HOST_REFUSED`], and the
+//! coverage tests pin it, so a new catalog command cannot do nothing.
 
-use narwhal_command_core::catalog::{Catalog, Executor, HostFacts};
+use narwhal_command_core::catalog::{Catalog, Executor, HostFacts, Provider};
 use narwhal_command_core::engine::{
     CommandId, Error, Input, Outcome, Payload, Reply, Session, StickyStore, Transition,
 };
+use narwhal_command_core::evaluate_uv_pt::EvaluateUvPtRequest;
 use narwhal_command_core::protocol::{CPlane, Context, StepKind};
 
 fn boolean(op: &'static str, names: Vec<String>, delete_input: bool) -> Effect {
@@ -26,7 +30,7 @@ fn boolean(op: &'static str, names: Vec<String>, delete_input: bool) -> Effect {
     }
 }
 
-pub const NATIVE_HOST_COMMANDS: [CommandId; 78] = [
+pub const NATIVE_HOST_COMMANDS: [CommandId; 79] = [
     CommandId::Point,
     CommandId::Hide,
     CommandId::Lock,
@@ -105,7 +109,71 @@ pub const NATIVE_HOST_COMMANDS: [CommandId; 78] = [
     CommandId::MoveFace,
     CommandId::MoveEdge,
     CommandId::Sweep2,
+    CommandId::EvaluateUVPt,
 ];
+
+/// The named refusal for a catalog command the native host does not run yet.
+pub const NOT_YET: &str = "not available in the native host yet";
+
+/// Catalog keys with no handler on the native host's typed-command path, in catalog
+/// order. Exactly one row per refused entry: a new catalog command fails the coverage
+/// test until it is wired or listed here, and a wired one fails until its row is
+/// removed. Wiring these command families is the rest of #1303.
+pub const NATIVE_HOST_REFUSED: &[&str] = &[
+    "tweencurves",
+    "planethroughpt",
+    "projecttocplane",
+    "select",
+    "zoom",
+    "plan",
+    "seldup",
+    "selname",
+    "selid",
+    "selgroup",
+    "selkey",
+    "selvalue",
+    "selkeyvalue",
+    "sellayer",
+    "selbadobjects",
+    "selnonmanifold",
+    "showselected",
+    "unlockselected",
+    "rename",
+    "gumballalignment",
+    "setsnap",
+    "setortho",
+    "namedcplane",
+    "help",
+    "layer",
+    "optionsimport",
+    "optionsexport",
+    "setusertext",
+    "getusertext",
+    "setdocumentusertext",
+    "getdocumentusertext",
+    "grid",
+    "snapsize",
+    "tracepicture",
+    "blendcrv",
+    "projectosnap",
+    "snaptolocked",
+    "selshortcrv",
+    "selsmall",
+    "cageedit",
+    "incrementalsave",
+    "setlayertoobject",
+    "onelayeroff",
+    "matchlayer",
+    "sellayernumber",
+    "onelayeron",
+    "copytolayer",
+    "duplayer",
+];
+
+/// The named refusal for a catalog key, or `None` when the host runs it.
+pub fn refusal(key: &str) -> Option<&'static str> {
+    NATIVE_HOST_REFUSED.contains(&key).then_some(NOT_YET)
+}
 
 /// A regular polygon's closed vertex loop. MEASURED (bridge.make_polygon and the
 /// solid_commands note on rhino3dm's polygons): inscribed has a CORNER on the frame's
@@ -175,6 +243,9 @@ pub enum Effect {
         circles: Vec<narwhal_pure_core::curvature::CurvatureCircle>,
         report: String,
     },
+    /// EvaluateUVPt: report the exact (u, v) at the picked point, optionally
+    /// creating a point there (`create_point`) as one Undo step.
+    EvaluateUVPt(EvaluateUvPtRequest),
     Corner {
         chamfer: bool,
         request: narwhal_command_core::fillet::CornerRequest,
@@ -212,6 +283,8 @@ pub enum Effect {
     Extend(narwhal_command_core::extend::ExtendRequest),
     /// Exact OCCT solids/surfaces from curves (recipes replayed by geometry_core).
     ExtrudeCrv(narwhal_command_core::extrude::ExtrudeRequest),
+    /// The unified Extrude (#1219): curves and planar surfaces, straight or tapered.
+    Extrude(narwhal_command_core::extrude::ExtrudeCommandRequest),
     Revolve(narwhal_command_core::revolve::RevolveRequest),
     Pipe(narwhal_command_core::pipe::PipeRequest),
     /// A surface command's exact build (`surface_cmds`).
@@ -294,13 +367,17 @@ fn error_text(e: Error, option: &str) -> String {
 
 impl Runner {
     pub fn new() -> Self {
+        let mut catalog = Catalog::build(&HostFacts {
+            document_adapter: true,
+            // This host performs CreatePolyline (`App::perform`).
+            native_polyline: true,
+            ..Default::default()
+        });
+        // EvaluateUVPt is registered ahead of the reference app's UI menu, so the
+        // measured registry dump has no row for it; the native catalog exposes it.
+        catalog.register(Provider::Commands, "EvaluateUVPt");
         Self {
-            catalog: Catalog::build(&HostFacts {
-                document_adapter: true,
-                // This host performs CreatePolyline (`App::perform`).
-                native_polyline: true,
-                ..Default::default()
-            }),
+            catalog,
             active: None,
             request: 0,
             revision: 1,
@@ -332,9 +409,45 @@ impl Runner {
             .and_then(|a| a.session.protocol().current_kind())
     }
 
-    /// A solid primitive's (or Cylinder's) display-only wireframe at the cursor.
+    /// A solid primitive's (or Cylinder's / Fillet Dynamic=Yes's) display-only wireframe at
+    /// the cursor.
     pub fn primitive_preview(&self, at: [f64; 3]) -> Option<Vec<Vec<[f64; 3]>>> {
         self.active.as_ref()?.session.primitive_preview(at)
+    }
+
+    /// Exact session preview curves, evaluated on a private cursor snapshot. The running
+    /// session is not fed a point and no effect can be acknowledged by this path.
+    pub fn preview_curves(&self, at: [f64; 3]) -> Option<Vec<crate::document::NurbsCurve>> {
+        let session = self.active.as_ref()?.session.set_preview_cursor(at).ok()?;
+        Some(
+            session
+                .preview_curves()
+                .into_iter()
+                .filter_map(|c| {
+                    let d = c.data?;
+                    Some(crate::document::NurbsCurve {
+                        order: d.degree + 1,
+                        knots: d.knots,
+                        cvs: d.cvs,
+                        rational: d.rational,
+                    })
+                })
+                .collect(),
+        )
+    }
+
+    /// Curve's effective live Degree option (the same session that owns its picks).
+    pub fn control_curve_degree(&self) -> Option<i64> {
+        use narwhal_command_core::protocol::Value;
+        let a = self.active.as_ref()?;
+        if a.name != "Curve" {
+            return None;
+        }
+        match a.session.protocol().option_value("Degree")? {
+            Value::Text(v) => v.parse().ok(),
+            Value::Number(v) => Some(*v as i64),
+            _ => None,
+        }
     }
 
     /// The transform Move / Copy / Rotate / Scale / Mirror would apply with the cursor at
@@ -348,6 +461,11 @@ impl Runner {
     /// `Array` at its accept step: the selection's names and the copy offsets.
     pub fn array_preview_offsets(&self) -> Option<(Vec<String>, Vec<[f64; 3]>)> {
         self.active.as_ref()?.session.array_preview_offsets()
+    }
+
+    /// Display-only wireframe preview for an optional cursor (`None` when outside a viewport).
+    pub fn dynamic_preview(&self, at: Option<[f64; 3]>) -> Option<Vec<Vec<[f64; 3]>>> {
+        self.active.as_ref()?.session.dynamic_preview(at)
     }
 
     /// Points the running command has collected (rubber-band preview).
@@ -390,15 +508,18 @@ impl Runner {
         };
         let id = match &entry.executor {
             Executor::Native(id) if NATIVE_HOST_COMMANDS.contains(id) => *id,
+            // Every native ID is in NATIVE_HOST_COMMANDS (tests); never start one silently.
+            Executor::Native(_) => {
+                step.messages.push(format!("{}: {NOT_YET}", entry.name));
+                return Some(step);
+            }
             Executor::Unavailable(reason) => {
                 step.messages.push(format!("{}: {reason}", entry.name));
                 return Some(step);
             }
-            _ => {
-                step.messages.push(format!(
-                    "{}: not implemented in the native host yet",
-                    entry.name
-                ));
+            Executor::HostCompatibility => {
+                let reason = refusal(&entry.key).unwrap_or(NOT_YET);
+                step.messages.push(format!("{}: {reason}", entry.name));
                 return Some(step);
             }
         };
@@ -566,6 +687,7 @@ impl Runner {
                         circles,
                         report,
                     }),
+                    Payload::EvaluateUVPt(request) => Some(Effect::EvaluateUVPt(request)),
                     Payload::CreateFilletCurves(request) => Some(Effect::Corner {
                         chamfer: false,
                         request,
@@ -576,6 +698,7 @@ impl Runner {
                     }),
                     Payload::CreateArcBlend(request) => Some(Effect::ArcBlend(request)),
                     Payload::ExtrudeCrv(r) => Some(Effect::ExtrudeCrv(r)),
+                    Payload::Extrude(r) => Some(Effect::Extrude(r)),
                     Payload::CreateRevolve(r) => Some(Effect::Revolve(r)),
                     Payload::CreatePipe(r) => Some(Effect::Pipe(r)),
                     Payload::Surface(r) => Some(Effect::Surface(r)),
@@ -960,7 +1083,7 @@ mod tests {
         let s = r.start("Lines").unwrap();
         assert_eq!(
             s.messages,
-            vec!["Lines: not implemented in the native host yet".to_string()]
+            vec!["Lines: not available in the native host yet".to_string()]
         );
         assert!(r.start("Qqqqzz").is_none());
         assert_eq!(r.completions("li", 3)[0], "Line");
@@ -1017,41 +1140,185 @@ mod tests {
         }
     }
 
-    /// Prints which catalog commands the native host runs (run with --nocapture).
+    /// Runs on some host path other than a `command_core` session: the app's own
+    /// dispatcher (`HOST_RUN_COMMANDS`, chrome keys) or the selection policy.
+    fn runs_in_the_app(e: &narwhal_command_core::catalog::Entry) -> bool {
+        crate::select::command(&e.name).is_some()
+            || crate::app::HOST_RUN_COMMANDS
+                .iter()
+                .any(|n| n.eq_ignore_ascii_case(&e.name))
+            || crate::app::HOST_CHROME_KEYS
+                .iter()
+                .any(|n| n.eq_ignore_ascii_case(&e.key))
+    }
+
+    /// Acceptance test 1 (#1303): every catalog entry either runs in the native host or
+    /// is refused by name. A new catalog command with no host path fails here, and so
+    /// does a stale refusal row, a duplicate one, or one for a command that now runs.
     #[test]
-    fn catalog_census() {
+    fn every_catalog_entry_runs_or_is_refused_by_name() {
         let r = Runner::new();
-        let (mut native, mut not, mut unavailable) = (Vec::new(), Vec::new(), Vec::new());
         for e in r.catalog().entries() {
-            match &e.executor {
-                Executor::Native(id) if NATIVE_HOST_COMMANDS.contains(id) => {
-                    native.push(e.name.clone())
-                }
-                Executor::Unavailable(_) => unavailable.push(e.name.clone()),
-                // Run by the host itself (selection policy, file, history and views).
-                _ if crate::select::command(&e.name).is_some()
-                    || crate::app::HOST_RUN_COMMANDS.contains(&e.name.as_str())
-                    || crate::app::HOST_CHROME_KEYS.contains(&e.name.to_lowercase().as_str()) =>
-                {
-                    native.push(e.name.clone())
-                }
-                _ => not.push(format!(
-                    "{}{}",
-                    e.name,
-                    if matches!(e.executor, Executor::Native(_)) {
-                        "*"
-                    } else {
-                        ""
-                    }
-                )),
+            let runs = match &e.executor {
+                // The catalog itself refuses it with a reason.
+                Executor::Unavailable(_) => true,
+                Executor::Native(id) => NATIVE_HOST_COMMANDS.contains(id) || runs_in_the_app(e),
+                Executor::HostCompatibility => runs_in_the_app(e),
+            };
+            match (runs, refusal(&e.key)) {
+                (true, None) | (false, Some(_)) => {}
+                (true, Some(_)) => panic!("{}: refused but the host runs it", e.name),
+                (false, None) => panic!("{}: no host handler and no named refusal", e.name),
             }
         }
-        eprintln!(
-            "CENSUS native={} not={} unavailable={}",
-            native.len(),
-            not.len(),
-            unavailable.len()
-        );
-        eprintln!("NOT {}", not.join(" "));
+        for key in NATIVE_HOST_REFUSED {
+            assert!(r.catalog().get(key).is_some(), "stale refusal: {key}");
+        }
+        let mut sorted = NATIVE_HOST_REFUSED.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), NATIVE_HOST_REFUSED.len(), "duplicate refusal");
+    }
+
+    /// Acceptance test 1 at the ID level: every native `CommandId` the catalog can
+    /// expose is wired in the host. `HOST_ONLY` commands are started by name and have
+    /// no catalog row.
+    #[test]
+    fn every_native_command_id_has_a_host_handler() {
+        let mut seen = 0;
+        for raw in 1..=256u32 {
+            let Some(id) = CommandId::from_raw(raw) else {
+                continue;
+            };
+            if narwhal_command_core::catalog::HOST_ONLY.contains(&id) {
+                continue;
+            }
+            // No catalog row can start a NATIVE_ONLY command; it must not be listed as
+            // wired either (see the assertion after the loop).
+            if narwhal_command_core::catalog::NATIVE_ONLY.contains(&id) {
+                assert!(
+                    !NATIVE_HOST_COMMANDS.contains(&id),
+                    "{id:?} is wired: drop it from NATIVE_ONLY"
+                );
+                continue;
+            }
+            seen += 1;
+            assert!(
+                NATIVE_HOST_COMMANDS.contains(&id),
+                "{id:?}: no host effect handler"
+            );
+        }
+        assert!(seen > 70, "the ID closure stays populated: {seen}");
+    }
+
+    /// Acceptance test 3 (#1303): a refused command names itself and changes nothing.
+    #[test]
+    fn refused_commands_name_themselves_and_change_nothing() {
+        let refused: Vec<(String, String)> = Runner::new()
+            .catalog()
+            .entries()
+            .iter()
+            .filter(|e| matches!(e.executor, Executor::HostCompatibility) && !runs_in_the_app(e))
+            .map(|e| (e.name.clone(), e.key.clone()))
+            .collect();
+        assert!(!refused.is_empty());
+        for (name, key) in refused {
+            let mut r = Runner::new();
+            let before = r.revision;
+            let step = r.start(&name).expect("a catalog name resolves");
+            assert_eq!(
+                step.messages,
+                [format!("{name}: {}", refusal(&key).expect("listed"))],
+                "{name}"
+            );
+            assert_eq!(step.effect, None, "{name}");
+            assert_eq!(r.active_name(), None, "{name}");
+            assert_eq!(r.revision, before, "{name}");
+        }
+    }
+
+    /// EvaluateUVPt runs its session and emits the evaluation request.
+    #[test]
+    fn evaluate_uv_pt_emits_its_effect() {
+        let mut r = Runner::new();
+        r.selection = vec!["Srf1".into()];
+        let s = r.start("EvaluateUVPt").expect("catalogued");
+        assert!(s.messages.is_empty());
+        assert_eq!(r.active_name(), Some("EvaluateUVPt"));
+        let s = r.feed(Input::Point([5.0, 6.0, 0.0]));
+        match s.effect {
+            Some(Effect::EvaluateUVPt(req)) => {
+                assert_eq!(req.target_name, "Srf1");
+                assert_eq!(req.point, [5.0, 6.0, 0.0]);
+                assert!(!req.create_point && !req.normalized);
+            }
+            other => panic!("expected an EvaluateUVPt effect, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn fillet_dynamic_yes_preview_and_two_point_effect_in_runner() {
+        use narwhal_command_core::curve_input::CurveData;
+        use narwhal_command_core::curve_output::KIND_ARC;
+
+        let line_curve = |name: &str, a: [f64; 3], b: [f64; 3]| {
+            let len =
+                ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2) + (b[2] - a[2]).powi(2)).sqrt();
+            let cvs = [a[0], a[1], a[2], 1.0, b[0], b[1], b[2], 1.0];
+            CurveData::new(name, 0, 1, 0, &[0.0, len], &cvs).unwrap()
+        };
+
+        let mut r = Runner::new();
+        r.start("Fillet").unwrap();
+        r.feed(Input::Text("Dynamic=Yes"));
+        assert!(r.prompt().unwrap().contains("Dynamic=Yes"));
+        assert_eq!(r.step_kind(), Some(StepKind::Objects));
+
+        r.feed(Input::Text("LineA"));
+        assert!(r.dynamic_preview(Some([2.0, 0.0, 0.0])).is_none());
+        r.feed(Input::Text("LineB"));
+        assert_eq!(r.wanted_curve().as_deref(), Some("LineA"));
+        r.feed_curve(line_curve("LineA", [10.0, 0.0, 0.0], [0.0, 0.0, 0.0]));
+        assert_eq!(r.wanted_curve().as_deref(), Some("LineB"));
+        let step = r.feed_curve(line_curve("LineB", [0.0, 0.0, 0.0], [0.0, 10.0, 0.0]));
+        assert!(step.effect.is_none());
+        assert_eq!(r.wanted_curve(), None);
+        assert_eq!(r.step_kind(), Some(StepKind::Distance));
+        assert!(r
+            .prompt()
+            .unwrap()
+            .starts_with("Specify fillet radius, or pick two points <1.000>"));
+
+        // Pick first radius point at (1, 1, 0), preview with cursor at (3.5, 1, 0) -> R=2.5.
+        r.feed(Input::Point([1.0, 1.0, 0.0]));
+        assert!(r.prompt().unwrap().starts_with("Second point for radius"));
+        let wires = r
+            .dynamic_preview(Some([3.5, 1.0, 0.0]))
+            .expect("fillet dynamic preview");
+        assert_eq!(wires.len(), 3);
+        assert_eq!(wires[0].len(), 65);
+        for p in &wires[0] {
+            let d = ((p[0] - 2.5).powi(2) + (p[1] - 2.5).powi(2) + p[2].powi(2)).sqrt();
+            assert!((d - 2.5).abs() < 1e-9, "got d={d}");
+        }
+
+        // Second point commits exact R=2.5 Effect::Corner matching the preview.
+        let s = r.feed(Input::Point([3.5, 1.0, 0.0]));
+        let Some(Effect::Corner { chamfer, request }) = s.effect else {
+            panic!("expected Effect::Corner, got {:?}", s.effect);
+        };
+        assert!(!chamfer);
+        let arc = request
+            .curves
+            .iter()
+            .find(|c| c.group == 2)
+            .expect("fillet arc");
+        assert_eq!(arc.kind, KIND_ARC);
+        let n = arc.data.as_ref().unwrap().nurbs().unwrap();
+        let (t0, t1) = n.domain();
+        let p0 = n.point(t0);
+        let p1 = n.point(t1);
+        assert!((p0[0] - 2.5).abs() < 1e-12 && p0[1].abs() < 1e-12);
+        assert!(p1[0].abs() < 1e-12 && (p1[1] - 2.5).abs() < 1e-12);
     }
 }

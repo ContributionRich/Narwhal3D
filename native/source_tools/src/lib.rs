@@ -1,5 +1,6 @@
 pub mod app_gate;
 mod audit_cases;
+pub mod blender_inventory;
 pub mod bundle_deps;
 pub mod checks;
 pub mod document_core_artifacts;

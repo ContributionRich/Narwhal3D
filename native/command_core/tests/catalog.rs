@@ -65,7 +65,7 @@ fn final_registry_matches_the_measured_python_registry_in_order() {
         .into_iter()
         .map(|r| (r[0].clone(), r[1].clone(), r[3].clone()))
         .collect();
-    assert_eq!(want.len(), 226);
+    assert_eq!(want.len(), 227);
     assert_eq!(got, want);
 }
 
@@ -329,7 +329,7 @@ fn late_registration_replaces_in_place_and_appends_new_names() {
         .iter()
         .position(|e| e.key == "layer")
         .unwrap();
-    assert_eq!(layer, 121);
+    assert_eq!(layer, 122);
     assert_eq!(catalog.entries()[layer].provider, Provider::Layer);
     let save = catalog
         .entries()
@@ -338,7 +338,7 @@ fn late_registration_replaces_in_place_and_appends_new_names() {
         .unwrap();
     assert_eq!(
         (save, catalog.entries()[save].provider),
-        (118, Provider::File)
+        (119, Provider::File)
     );
 
     let mut catalog = catalog;
@@ -395,9 +395,13 @@ fn native_is_claimed_only_for_implemented_commands_with_the_adapter_enabled() {
     got.sort_by_key(|(_, id)| *id as u32);
     // Reserved numbers leave gaps (README "Reserved ABI numbers"), so scan a bounded range.
     // HOST_ONLY commands have no registry row to claim (the host starts them by name).
+    // NATIVE_ONLY commands have no registry entry yet (none today).
+    let native_only = narwhal_command_core::catalog::NATIVE_ONLY;
     let want: Vec<(String, CommandId)> = (1..=256)
         .filter_map(CommandId::from_raw)
-        .filter(|id| !narwhal_command_core::catalog::HOST_ONLY.contains(id))
+        .filter(|id| {
+            !narwhal_command_core::catalog::HOST_ONLY.contains(id) && !native_only.contains(id)
+        })
         .map(|id| (format!("{id:?}").to_lowercase(), id))
         .collect();
     // Data-driven: a new CommandId (Line, Copy, ...) fails here until NATIVE has its row.
@@ -525,7 +529,7 @@ fn late_providers_register_in_the_order_the_host_reports() {
         "unlisted providers follow in LATE order"
     );
     assert_eq!(
-        catalog.entries()[121].provider,
+        catalog.entries()[122].provider,
         Provider::Layer,
         "replaced in place"
     );

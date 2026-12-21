@@ -18,9 +18,11 @@
 //! * a line -> a line; a circle or arc -> the concentric circle or arc (every control point
 //!   scaled about the centre, weights kept: exact);
 //! * a polyline -> `offset_corners::offset_polyline` (Sharp/Chamfer/Round/Smooth, Trim);
-//! * a joined line/arc curve with Corner=Round and Trim -> `offset_corners::offset_polycurve`;
+//! * a joined line/arc curve with Corner=Round or Smooth and Trim ->
+//!   `offset_corners::offset_polycurve`;
 //! * `Loose` -> each piece by itself (polylines break at corners; a free-form piece moves its
-//!   control points along the normals at their Greville parameters, degree and knots kept);
+//!   edit points along the normals at their Greville parameters: `offset_loose`; degree, knots
+//!   and weights kept);
 //! * anything else free-form -> the fitted offset of `offset::route`, or where no smooth fit
 //!   meets the tolerance the control-polygon fit; both report their measured deviation;
 //! * Cap closes an open offset with its source (or the two sides) with exact caps.
@@ -35,10 +37,11 @@ use crate::nearest::{search, Nurbs};
 use crate::nurbs_trim::Curve;
 use crate::offset::{is_closed, route, tangent_at, Outcome, MAX_SPANS};
 use crate::offset_corners::{
-    offset_cap_segment, offset_loose_points, offset_loose_polyline, offset_polycurve,
-    offset_polyline, OffsetSegment, PolycurveSegment, Vec3, CAP_FLAT, CAP_ROUND, CORNER_CHAMFER,
-    CORNER_ROUND, CORNER_SHARP, CORNER_SMOOTH,
+    offset_cap_segment, offset_loose_polyline, offset_polycurve, offset_polyline, OffsetSegment,
+    PolycurveSegment, Vec3, CAP_FLAT, CAP_ROUND, CORNER_CHAMFER, CORNER_ROUND, CORNER_SHARP,
+    CORNER_SMOOTH,
 };
+use crate::offset_loose::offset_loose_nurbs;
 use crate::planar_area::newell_plane;
 use crate::printwidths::py_repr_float;
 
@@ -183,10 +186,6 @@ impl Nc {
     }
     fn domain(&self) -> (f64, f64) {
         (self.knots[self.degree - 1], self.knots[self.count() - 1])
-    }
-    fn cv(&self, i: usize) -> P3 {
-        let c = &self.cvs[4 * i..4 * i + 4];
-        [c[0] / c[3], c[1] / c[3], c[2] / c[3]]
     }
     fn point(&self, t: f64) -> P3 {
         self.view().map_or([f64::NAN; 3], |v| v.point(t))
@@ -664,31 +663,9 @@ fn loose(c: &Nc, distance: f64, n: P3, tolerance: f64) -> Result<Offsetted, Stri
         }
         Whole::Pieces(_) => {}
     }
-    // A free-form curve: its control points move along the normals at their Greville points.
-    let v = c
-        .view()
-        .ok_or("cannot convert curve to NURBS for Loose offset")?;
-    let (t0, t1) = c.domain();
-    let deg = c.degree;
-    let mut pts = Vec::with_capacity(c.count());
-    let mut tangents = Vec::with_capacity(c.count());
-    for i in 0..c.count() {
-        pts.push(v3(c.cv(i)));
-        let g = if i + deg <= c.knots.len() {
-            c.knots[i..i + deg].iter().sum::<f64>() / deg as f64
-        } else {
-            t0
-        };
-        tangents.push(v3(
-            tangent_at(&v, g.clamp(t0, t1)).map_err(|_| FIT_DECLINED.to_owned())?
-        ));
-    }
-    let moved = offset_loose_points(&pts, &tangents, v3(n), distance, c.closed())
-        .ok_or("degenerate loose offset")?;
-    let mut cvs = Vec::with_capacity(c.cvs.len());
-    for (p, w) in moved.iter().zip(c.cvs.chunks_exact(4).map(|cv| cv[3])) {
-        cvs.extend([p.0 * w, p.1 * w, p.2 * w, w]);
-    }
+    // A free-form curve: its edit points move, and the control points are solved for.
+    let cvs = offset_loose_nurbs(&c.cvs, &c.knots, c.degree, c.rational, n, distance)
+        .map_err(|e| e.message().to_owned())?;
     let out = Nc {
         kind: KIND_NURBS,
         cvs,
@@ -749,7 +726,7 @@ pub fn curve_offset(c: &Nc, distance: f64, n: P3, o: &Options) -> Result<Offsett
                         corner_name(o.corner)
                     )
                 };
-                if o.corner == CORNER_ROUND && o.trim {
+                if (o.corner == CORNER_ROUND || o.corner == CORNER_SMOOTH) && o.trim {
                     if !line_arc {
                         return Err(refused());
                     }
@@ -965,6 +942,9 @@ pub const CAP_NAMES: [&str; 3] = ["None", "Flat", "Round"];
 
 /// `OffsetCmd.execute` after the curve is resolved: the side (or both sides), the caps and
 /// the result line.
+///
+/// DERIVED: a Cap is "between the curves", read as between the original and its offset for
+/// one side, and between the two offsets for both sides.
 pub fn run(
     c: &Nc,
     distance: f64,

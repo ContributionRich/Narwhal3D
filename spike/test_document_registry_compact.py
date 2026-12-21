@@ -54,9 +54,11 @@ def evidence():
     return dict(upstream_sdist_sha256=api._SDIST,
         host=dict(version=r3.__version__, cache_tag=sys.implementation.cache_tag,
                   soabi=api.sysconfig.get_config_var('SOABI'), sha256=api._selected_hosts(api._platform_tag())[api._platform_tag()]),
-        entries=[dict(label='control', status='GREEN', sha256=digest)],
+        entries=[dict(label='control', status='GREEN', sha256=digest,
+                      native_abi_sha256=api._sha(args.library.with_name('libnarwhal_document_observer.so')))],
         compact=dict(version=1, resource_contract='explicit-opt-in-cooperative-sdk-v1',
-                     observer_sha256=digest, core_sha256=api._sha(args.core),
+                     observer_sha256=digest,
+                     native_abi_sha256=api._sha(args.library.with_name('libnarwhal_document_observer.so')), core_sha256=api._sha(args.core),
                      sources={path: api._sha(ROOT / path) for path in api.compact_sources(ROOT)}))
 
 

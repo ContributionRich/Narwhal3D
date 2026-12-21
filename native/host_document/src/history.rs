@@ -40,10 +40,26 @@ pub struct Record {
     pub(crate) state: u64,
 }
 
+/// OURS: default conservative retained-history budget, 256 MiB.
+pub const DEFAULT_UNDO_BYTES: usize = 256 * 1024 * 1024;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HistoryUsage {
+    pub undo: usize,
+    pub redo: usize,
+    pub retained_bytes: usize,
+    pub budget_bytes: usize,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PurgeNotice {
+    pub purged_steps: usize,
+    pub remaining: HistoryUsage,
+}
 pub(crate) struct History {
     undo: Vec<Record>,
     redo: Vec<Record>,
     limit: usize,
+    budget: usize,
+    purged: usize,
     /// The last state handed out.
     issued: u64,
     /// The state with nothing left to undo (0, or the newest record trimmed away).
@@ -56,6 +72,8 @@ impl History {
             undo: Vec::new(),
             redo: Vec::new(),
             limit: limit.max(1),
+            budget: DEFAULT_UNDO_BYTES,
+            purged: 0,
             issued: 0,
             floor: 0,
         }
@@ -107,12 +125,44 @@ impl History {
         self.limit = limit.max(1);
         self.trim();
     }
-    fn trim(&mut self) {
-        if self.undo.len() > self.limit {
-            let excess = self.undo.len() - self.limit;
-            self.floor = self.undo[excess - 1].state;
-            self.undo.drain(..excess);
+    pub fn usage(&self) -> HistoryUsage {
+        HistoryUsage {
+            undo: self.undo.len(),
+            redo: self.redo.len(),
+            retained_bytes: self
+                .undo
+                .iter()
+                .chain(&self.redo)
+                .map(Record::memory_bytes)
+                .sum(),
+            budget_bytes: self.budget,
         }
+    }
+    pub fn take_notice(&mut self) -> Option<PurgeNotice> {
+        let n = std::mem::take(&mut self.purged);
+        (n > 0).then(|| PurgeNotice {
+            purged_steps: n,
+            remaining: self.usage(),
+        })
+    }
+    pub fn set_budget(&mut self, bytes: usize) {
+        self.budget = bytes;
+        self.trim();
+    }
+    fn trim(&mut self) {
+        while self.undo.len() > self.limit || self.usage().retained_bytes > self.budget {
+            if !self.undo.is_empty() {
+                self.floor = self.undo.remove(0).state;
+            } else if !self.redo.is_empty() {
+                // Farthest future first: retain a contiguous immediately-redoable prefix.
+                self.redo.remove(0);
+            } else {
+                break;
+            }
+            self.purged += 1;
+        }
+        self.undo.shrink_to_fit();
+        self.redo.shrink_to_fit();
     }
     fn push(&mut self, mut record: Record) {
         self.issued += 1;
@@ -702,7 +752,10 @@ impl<'a> Transaction<'a> {
         Ok(made)
     }
 
-    fn change_tables(&mut self, edit: impl FnOnce(&mut Tables) -> Result<()>) -> Result<()> {
+    pub(crate) fn change_tables(
+        &mut self,
+        edit: impl FnOnce(&mut Tables) -> Result<()>,
+    ) -> Result<()> {
         let before = self.doc.tables();
         let mut after = before.clone();
         edit(&mut after)?;
@@ -1496,6 +1549,7 @@ impl<'a> Transaction<'a> {
         let got = match ext.as_deref() {
             Some("dxf") => self.doc.read_dxf(path)?,
             Some("svg") => self.doc.read_svg(path)?,
+            Some("cdr") => self.doc.read_cdr(path)?,
             Some("pdf" | "ai") => self.doc.read_pdf_ai(path)?,
             _ => {
                 return Err(Error::new(format!(
@@ -1544,7 +1598,8 @@ impl<'a> Transaction<'a> {
     /// a new block definition named `name` with one instance placed by row-major `xform`.
     /// OURS (our documented rule): objects keep their layers by full path (missing layers
     /// are created with the file's settings); groups are not carried; a material or
-    /// linetype this document does not hold falls back to "by layer". The file's block
+    /// linetype this document does not hold falls back to "by layer", except embedded
+    /// Picture materials and images, which travel with the object. The file's block
     /// definitions come along re-keyed (members and nested instances remapped); a definition
     /// whose name this document already uses is renamed to the first free "<name> (2)",
     /// "<name> (3)", ...; the existing definition is never replaced. Exact masters travel
@@ -1589,6 +1644,7 @@ impl<'a> Transaction<'a> {
                 Ok(())
             })?;
         }
+        let mut picture_materials = std::collections::HashMap::new();
         let mut objects: std::collections::HashMap<Id, Id> = std::collections::HashMap::new();
         let mut made = Vec::new();
         for id in other.object_ids().to_vec() {
@@ -1602,6 +1658,58 @@ impl<'a> Transaction<'a> {
             let mut copy = other.duplicate_object(id)?;
             copy.attributes.layer = layer;
             copy.attributes.groups.clear();
+            // An embedded texture is part of the copied object, not an external path.
+            // Re-key the material even on UUID collision; never bind a foreign picture
+            // to an unrelated destination material or overwrite its embedded image.
+            if let Some((image_name, image)) = other.picture_image(id)? {
+                let source = other.object_material(id, None)?.expect("picture material");
+                let material = if let Some(material) = picture_materials.get(&source.id) {
+                    *material
+                } else {
+                    let mut material = source.clone();
+                    material.id = Id::new_random();
+                    material.texture = (0..)
+                        .map(|n| {
+                            if n == 0 {
+                                image_name.to_string()
+                            } else {
+                                format!("{image_name} ({n})")
+                            }
+                        })
+                        .find(|name| {
+                            self.doc
+                                .embedded_file(name)
+                                .is_none_or(|e| &*e.bytes == image)
+                        })
+                        .expect("a free embedded name");
+                    material.name = (0..)
+                        .map(|n| {
+                            if n == 0 {
+                                source.name.clone()
+                            } else {
+                                format!("{} ({n})", source.name)
+                            }
+                        })
+                        .find(|name| !self.doc.materials.iter().any(|m| m.name == *name))
+                        .expect("a free material name");
+                    let new_id = material.id;
+                    let embedded = crate::EmbeddedFile {
+                        name: material.texture.clone(),
+                        bytes: image.into(),
+                    };
+                    self.change_tables(|t| {
+                        if !t.embedded.iter().any(|e| e.name == embedded.name) {
+                            t.embedded.push(embedded);
+                        }
+                        t.materials.push(material);
+                        Ok(())
+                    })?;
+                    picture_materials.insert(source.id, new_id);
+                    new_id
+                };
+                copy.attributes.material = material;
+                copy.attributes.material_source = crate::SOURCE_OBJECT;
+            }
             if copy.attributes.material != Id::NIL
                 && !self
                     .doc

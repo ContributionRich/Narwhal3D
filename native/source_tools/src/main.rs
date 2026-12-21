@@ -19,6 +19,9 @@ fn report(v: Value) -> Result<(), String> {
 }
 fn run() -> Result<(), String> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("blender-inventory") {
+        return blender_inventory::cli(&args[1..]);
+    }
     if args.first().map(String::as_str) == Some("gate-run") {
         std::process::exit(gate_runner::main(&args[1..]));
     }

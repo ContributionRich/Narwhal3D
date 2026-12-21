@@ -150,6 +150,26 @@ def native(recipe):
 
 
 GOLDENS = ROOT / "spike" / "data" / "native_recipe_goldens.json"
+# Goldens re-frozen for the patched OCCT kernel (feature `patched-occt`) only. MitCad patch
+# 3897 (BRepTools mirror copies wires in reverse order) changes the stored wire order of a
+# mirrored copy; MEASURED against the official kernel the geometry is identical (volume,
+# face kinds, tolerances, validity, vertex and control-point sets; each minus the other is
+# empty). See native/geometry_core/occt_patches/README.md.
+PATCHED_OCCT_REFROZEN = {79, 89}
+
+
+def patched_kernel():
+    """True only when the loaded geometry core says it links the patched OCCT kernel."""
+    import ctypes
+    if not native_geometry.available():
+        return False
+    try:
+        probe = native_geometry._binding_cache.library.narwhal_geometry_core_occt_patched
+    except AttributeError:
+        return False
+    probe.argtypes = []
+    probe.restype = ctypes.c_uint32
+    return int(probe()) == 1
 
 
 class NativeRecipeReplay(unittest.TestCase):
@@ -173,12 +193,16 @@ class NativeRecipeReplay(unittest.TestCase):
         import hashlib
         data = json.loads(GOLDENS.read_text())
         self.assertGreaterEqual(len(data["goldens"]), 100)
+        patched = patched_kernel()
+        self.assertEqual({i for i, g in enumerate(data["goldens"]) if "sha256_patched_occt" in g},
+                         PATCHED_OCCT_REFROZEN, "patched-kernel goldens must stay exactly the audited set")
         for index, golden in enumerate(data["goldens"]):
             recipe = golden["recipe"]
             with self.subTest(f"{index} {recipe.get('kind')}"):
                 direct = native_geometry.replay_recipe(json.dumps(recipe), supervised=golden["supervised"])
                 self.assertTrue(direct.ok, direct.detail)
-                self.assertEqual(hashlib.sha256(direct.data).hexdigest(), golden["sha256"],
+                expected = golden.get("sha256_patched_occt", golden["sha256"]) if patched else golden["sha256"]
+                self.assertEqual(hashlib.sha256(direct.data).hexdigest(), expected,
                                  "native replay drifted from the retired Python engine's exact bytes")
                 # Production transports those exact bytes into an OCP handle (one BinTools
                 # read, which renormalizes directions/signed zeros like any master load).

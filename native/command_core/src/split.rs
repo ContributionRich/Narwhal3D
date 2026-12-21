@@ -24,7 +24,8 @@ use crate::protocol::{
 };
 use narwhal_pure_core::curvex::{curve_curve_hits, NurbsView};
 use narwhal_pure_core::curvex_cut_policy::{
-    dedupe_params, overlap_cut_params, plan_splits, snap_to_cutter_ends,
+    dedupe_params, extend_line_cutter_nurbs_hits, overlap_cut_params, plan_splits,
+    snap_to_cutter_ends,
 };
 use narwhal_pure_core::nearest::{search, Nurbs};
 use std::sync::{Arc, OnceLock};
@@ -613,6 +614,12 @@ pub fn cut_params(
     planned(t0, t1, curve.closed(), &params)
 }
 
+/// Cut parameters computed for `Trim`, plus whether any cutter was non-line (not extendable).
+pub(crate) struct CutValues {
+    pub params: Option<Vec<f64>>,
+    pub saw_non_line: bool,
+}
+
 /// The deduplicated cut parameters (not intervals), or `None` when no cut is interior
 /// (closed-curve seam rule). `Trim` plans its own kept spans from these.
 pub fn cut_values(
@@ -620,13 +627,31 @@ pub fn cut_values(
     cutters: &[&CurveData],
     tol: f64,
 ) -> Result<Option<Vec<f64>>, String> {
-    let (t0, t1, params) = raw_cut_params(curve, cutters, tol)?;
+    cut_values_with_extend(curve, cutters, tol, false).map(|r| r.params)
+}
+
+/// Like [`cut_values`], optionally extending line cutters (`ExtendCuttingLines=Yes`).
+pub(crate) fn cut_values_with_extend(
+    curve: &CurveData,
+    cutters: &[&CurveData],
+    tol: f64,
+    extend_cutting_lines: bool,
+) -> Result<CutValues, String> {
+    let (t0, t1, params, saw_non_line) =
+        raw_cut_params_with_extend(curve, cutters, tol, extend_cutting_lines)?;
     let bad = |_| "the cut parameters are not finite".to_owned();
     let plan = plan_splits(t0, t1, curve.closed(), true, &params).map_err(bad)?;
     if plan.interior_cuts.is_empty() {
-        return Ok(None);
+        return Ok(CutValues {
+            params: None,
+            saw_non_line,
+        });
     }
-    dedupe_params(t0, t1, &params).map(Some).map_err(bad)
+    let deduped = dedupe_params(t0, t1, &params).map_err(bad)?;
+    Ok(CutValues {
+        params: Some(deduped),
+        saw_non_line,
+    })
 }
 
 /// The curve's domain and every raw cut parameter the cutters make on it.
@@ -635,14 +660,53 @@ fn raw_cut_params(
     cutters: &[&CurveData],
     tol: f64,
 ) -> Result<(f64, f64, Vec<f64>), String> {
+    let (t0, t1, params, _) = raw_cut_params_with_extend(curve, cutters, tol, false)?;
+    Ok((t0, t1, params))
+}
+
+/// The curve's domain, raw cut parameters, and whether any cutter was non-line when
+/// `extend_cutting_lines` is `true`.
+fn raw_cut_params_with_extend(
+    curve: &CurveData,
+    cutters: &[&CurveData],
+    tol: f64,
+    extend_cutting_lines: bool,
+) -> Result<(f64, f64, Vec<f64>, bool), String> {
     let nurbs = curve.nurbs().ok_or("it has no NURBS form")?;
     let (t0, t1) = nurbs.domain();
     let bad = |_| "the cut parameters are not finite".to_owned();
     let mut params = Vec::new();
+    let mut saw_non_line = false;
     for cutter in cutters {
         let Some(cn) = cutter.nurbs() else { continue };
-        let hits = curve_curve_hits(view(curve), view(cutter), tol, HIT_DEPTH)
-            .ok_or_else(|| format!("the intersection refuses the pair with {}", cutter.name))?;
+        let hits = if extend_cutting_lines {
+            let (ext_hits, extended) =
+                extend_line_cutter_nurbs_hits(view(curve), view(cutter), true, tol, HIT_DEPTH)
+                    .map_err(|_| {
+                        format!("the intersection refuses the pair with {}", cutter.name)
+                    })?;
+            if extended {
+                if ext_hits.is_empty() {
+                    continue;
+                }
+                let (c0, c1) = cn.domain();
+                let ends: Vec<(f64, f64)> = [c0, c1]
+                    .iter()
+                    .map(|&t| {
+                        let r = search(&nurbs, cn.point(t), curve.closed());
+                        (r.t, r.distance)
+                    })
+                    .collect();
+                let hit_t: Vec<f64> = ext_hits.iter().map(|h| h.t_a).collect();
+                params.extend(snap_to_cutter_ends(t0, t1, tol, &hit_t, &ends).map_err(bad)?);
+                continue;
+            }
+            saw_non_line = true;
+            ext_hits
+        } else {
+            curve_curve_hits(view(curve), view(cutter), tol, HIT_DEPTH)
+                .ok_or_else(|| format!("the intersection refuses the pair with {}", cutter.name))?
+        };
         let overlap = detect_overlap(curve, cutter, tol);
         if overlap.is_none() && hits.is_empty() {
             continue;
@@ -667,7 +731,7 @@ fn raw_cut_params(
             }
         });
     }
-    Ok((t0, t1, params))
+    Ok((t0, t1, params, saw_non_line))
 }
 
 fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {

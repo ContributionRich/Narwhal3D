@@ -993,12 +993,12 @@ extern "C" int32_t nh_scene_app_collection(const NhSceneCollection *request)
       }
     }
   }
-  if ((request->flags & NH_SCENE_COLLECTION_APP_DRAWN) != 0 &&
-      (collection->flag & COLLECTION_APP_DRAWN) == 0)
-  {
-    /* coll.narwhal_app_drawn = True */
-    if (set_boolean(C, RNA_id_pointer_create(&collection->id), "narwhal_app_drawn", true) !=
-        NH_OK)
+  if ((request->flags & NH_SCENE_COLLECTION_APP_DRAWN) != 0) {
+    /* Compatibility with previously patched runtimes, without a DNA enum dependency.
+     * New runtimes have no such property and need no depsgraph exclusion. */
+    PointerRNA ptr = RNA_id_pointer_create(&collection->id);
+    if (RNA_struct_find_property(&ptr, "narwhal_app_drawn") != nullptr &&
+        set_boolean(C, ptr, "narwhal_app_drawn", true) != NH_OK)
     {
       return NH_FAILED;
     }

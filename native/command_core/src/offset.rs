@@ -15,8 +15,8 @@
 
 use crate::engine::{Error, Input, Payload};
 use crate::protocol::{
-    strip, Arg, Context, Descriptor, OptionEvent, OptionKind, OptionSpec, Protocol, Step, StepKind,
-    Value,
+    strip, Arg, Context, Descriptor, OptionEvent, OptionHit, OptionKind, OptionSpec, Protocol,
+    Step, StepKind, Value,
 };
 use crate::text;
 use std::sync::{Arc, OnceLock};
@@ -38,6 +38,12 @@ pub const OFFSET_OUTPUT_LAYER_INPUT: u32 = 16;
 /// OutputLayer was set in this session (MEASURED: Cap then keeps the Current layer only when
 /// the user chose it explicitly).
 pub const OFFSET_OUTPUT_LAYER_EXPLICIT: u32 = 32;
+
+/// Refusals while Loose=Yes, where Corner and Tolerance are neither used nor shown.
+pub const LOOSE_CORNER: &str = "Offset: Corner is not used while Loose=Yes";
+pub const LOOSE_TOLERANCE: &str = "Offset: Tolerance is not used while Loose=Yes";
+/// The descriptor's options without Corner and Tolerance.
+const LOOSE_SHOWN: [usize; 8] = [0, 1, 3, 5, 6, 7, 8, 9];
 
 pub const CORNERS: [&str; 4] = ["Sharp", "Round", "Smooth", "Chamfer"];
 pub const CAPS: [&str; 3] = ["None", "Flat", "Round"];
@@ -187,6 +193,19 @@ impl OffsetState {
                 });
             }
         }
+        if toggle(protocol, "Loose") && !protocol.has_pending_option() {
+            let hit = match protocol.match_option(raw) {
+                OptionHit::Set(i, _) | OptionHit::NeedsValue(i) => {
+                    protocol.descriptor().options[i].name.as_str()
+                }
+                _ => "",
+            };
+            match hit {
+                "Corner" => return Ok(Step::stay(Some(LOOSE_CORNER.into()))),
+                "Tolerance" => return Ok(Step::stay(Some(LOOSE_TOLERANCE.into()))),
+                _ => {}
+            }
+        }
         let before = number(protocol, "Distance", 1.0);
         let (mut step, event) = protocol.feed_text_with_option_event(line, ctx);
         match event {
@@ -202,6 +221,12 @@ impl OffsetState {
             _ => {}
         }
         Ok(step)
+    }
+
+    /// The prompt: Loose=Yes hides the options it does not use.
+    pub fn prompt(&self, protocol: &Protocol) -> String {
+        let shown = toggle(protocol, "Loose").then_some(&LOOSE_SHOWN[..]);
+        protocol.prompt_with_base_and_options(None, shown)
     }
 
     /// The flag word of `NcDivideState.flags` and effect row 1.

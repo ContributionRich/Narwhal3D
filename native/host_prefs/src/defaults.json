@@ -1,0 +1,33 @@
+{
+  "theme": "light",
+  "show_unavailable": true,
+  "toolbar": "Standard",
+  "inspector": "Layers",
+  "grid_snap": false,
+  "ortho": false,
+  "gumball": true,
+  "gumball_alignment": "CPlane",
+  "gumball_rotate_view_around": false,
+  "viewport_tabs": true,
+  "interface_scale": 0,
+  "osnap_modes": [
+    "End",
+    "Point",
+    "Mid",
+    "Cen",
+    "Quad"
+  ],
+  "osnap_disabled": false,
+  "osnap_project": false,
+  "ai_config": {},
+  "ai_include_selection": true,
+  "ai_metadata_permission": {},
+  "ai_build_mode": false,
+  "ai_compatible_short_reasoning": false,
+  "print_settings": {},
+  "usage_monitor": false,
+  "document_save_shadow": true,
+  "document_writer": "rhino3dm",
+  "autosave_minutes": 20,
+  "autosave_keep": 10
+}

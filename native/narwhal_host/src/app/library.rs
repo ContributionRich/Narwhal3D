@@ -18,7 +18,8 @@
 //!
 //! Engine: `NARWHAL_LIBRARY_CORE`, else `runtime/linux-x86_64/bin` (packaged), else
 //! `native/library_core/target/release`. Library folder: `NARWHAL_LIBRARY_ROOT`, else
-//! `$XDG_DATA_HOME/Narwhal3D/library` (absolute only) or `~/.local/share/...`
+//! `$XDG_DATA_HOME/Narwhal3D/library` (absolute only) or `~/.local/share/...`; on
+//! Windows `%LOCALAPPDATA%\Narwhal3D\library` (OURS)
 //! (MEASURED narwhal3d/native_library.py `binary`, `default_root`).
 
 use super::{App, Changed};
@@ -56,17 +57,31 @@ pub(super) fn engine() -> Option<PathBuf> {
 
 /// The library folder.
 pub(super) fn library_root() -> PathBuf {
-    if let Some(p) = std::env::var_os("NARWHAL_LIBRARY_ROOT") {
-        return PathBuf::from(p);
+    library_root_in(cfg!(windows), |name| std::env::var_os(name))
+}
+
+/// [`library_root`] for one platform and environment. Windows has no `HOME`: there the
+/// folder is the per-user local application data, `%LOCALAPPDATA%\Narwhal3D\library`
+/// (else `%USERPROFILE%\AppData\Local\...`), the Windows place for per-user files that
+/// stay on this machine (OURS: local, not roaming -- a library can be large).
+fn library_root_in(windows: bool, var: impl Fn(&str) -> Option<std::ffi::OsString>) -> PathBuf {
+    let var = |name: &str| var(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    if let Some(p) = var("NARWHAL_LIBRARY_ROOT") {
+        return p;
     }
-    let xdg = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute());
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_default();
-    xdg.unwrap_or_else(|| home.join(".local/share"))
-        .join("Narwhal3D/library")
+    let base = if windows {
+        var("LOCALAPPDATA").unwrap_or_else(|| {
+            var("USERPROFILE")
+                .unwrap_or_default()
+                .join("AppData")
+                .join("Local")
+        })
+    } else {
+        var("XDG_DATA_HOME")
+            .filter(|p| p.is_absolute())
+            .unwrap_or_else(|| var("HOME").unwrap_or_default().join(".local/share"))
+    };
+    base.join("Narwhal3D").join("library")
 }
 
 /// One engine request; Ok(the result) or Err(the engine's reason).
@@ -387,6 +402,49 @@ mod tests {
     use crate::Scene;
     use narwhal_host_chrome::{DockTab, Target};
 
+    #[test]
+    fn library_folder_is_per_user_on_each_platform() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(k, _)| *k == name)
+                    .map(|(_, v)| std::ffi::OsString::from(v))
+            }
+        };
+        let win = PathBuf::from(r"C:\Users\u\AppData\Local");
+        // Windows: no HOME there; the per-user local data folder.
+        assert_eq!(
+            library_root_in(true, env(&[("LOCALAPPDATA", r"C:\Users\u\AppData\Local")])),
+            win.join("Narwhal3D").join("library")
+        );
+        assert_eq!(
+            library_root_in(true, env(&[("USERPROFILE", r"C:\Users\u"), ("HOME", "/x")])),
+            PathBuf::from(r"C:\Users\u")
+                .join("AppData")
+                .join("Local")
+                .join("Narwhal3D")
+                .join("library")
+        );
+        // Linux: XDG (absolute only), else HOME.
+        assert_eq!(
+            library_root_in(false, env(&[("HOME", "/h"), ("XDG_DATA_HOME", "rel")])),
+            PathBuf::from("/h/.local/share/Narwhal3D/library")
+        );
+        assert_eq!(
+            library_root_in(false, env(&[("HOME", "/h"), ("XDG_DATA_HOME", "/d")])),
+            PathBuf::from("/d/Narwhal3D/library")
+        );
+        // The override wins everywhere.
+        assert_eq!(
+            library_root_in(
+                true,
+                env(&[("NARWHAL_LIBRARY_ROOT", "/r"), ("LOCALAPPDATA", "/l")])
+            ),
+            PathBuf::from("/r")
+        );
+    }
+
     fn mono(t: &str, _: f64) -> f64 {
         t.chars().count() as f64 * 7.0
     }
@@ -599,5 +657,69 @@ mod tests {
         assert_eq!(a.hud.chrome_state.library.assets[0].image, None);
         assert!(a.hud.failed_images.contains(&bad));
         overlay.paint(&gpu, &mut a.hud, &t.ui_view, w, h).unwrap();
+    }
+
+    /// Curved NURBS assets use tight exact curve bounds for selection/base centre and
+    /// thumbnail framing (Perspective camera), never the loose control-point hull.
+    #[test]
+    fn library_curve_bounds_and_thumbnail_framing_ignore_control_hull() {
+        let wave = crate::document::NurbsCurve {
+            order: 4,
+            knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            cvs: vec![
+                0.0, 0.0, 0.0, 1.0, //
+                2.0, 0.0, 60.0, 1.0, //
+                5.0, 0.0, -40.0, 1.0, //
+                8.0, 0.0, 0.0, 1.0, //
+            ],
+            rational: false,
+        };
+        let s19 = 19.0_f64.sqrt();
+        let eval_z = |t: f64| 180.0 * t - 480.0 * t * t + 300.0 * t * t * t;
+        let want_zmin = eval_z((8.0 + s19) / 15.0);
+        let want_zmax = eval_z((8.0 - s19) / 15.0);
+        let want_center_z = 0.5 * (want_zmin + want_zmax);
+
+        let doc = Document {
+            objects: vec![crate::document::Object {
+                id: [11; 16],
+                color: [20, 80, 160, 255],
+                geometry: crate::document::Geometry::Curve(wave),
+            }],
+            ..Default::default()
+        };
+        let (w, h) = (320u32, 240u32);
+        let mut a = App::new(Scene::new(doc, w as f64, h as f64), Mode::Shaded, h);
+        a.scene.selected.push(0);
+
+        // Selection / base centre matches tight exact bounds, not control-hull centre (Z=10).
+        let centre = a.selection_centre().expect("selection centre");
+        assert!((centre[0] - 4.0).abs() < 1e-9, "{centre:?}");
+        assert!(centre[1].abs() < 1e-9, "{centre:?}");
+        assert!(
+            (centre[2] - want_center_z).abs() < 1e-9,
+            "got z={}, expected {want_center_z} (hull centre is 10.0)",
+            centre[2]
+        );
+        assert!((10.0 - want_center_z).abs() > 0.9);
+
+        // Thumbnail rendering uses the tight-framed Perspective camera, not the loose control hull.
+        let persp = &a.scene.views[1].camera;
+        assert!(
+            (persp.target[2] - want_center_z).abs() < 1e-9,
+            "thumbnail camera target z={}, expected {want_center_z}",
+            persp.target[2]
+        );
+        let mut hull_cam = *persp;
+        hull_cam.zoom_extents([0.0, 0.0, -40.0], [8.0, 0.0, 60.0]);
+        assert!(
+            persp.distance < hull_cam.distance * 0.5,
+            "tight distance {} should be much smaller than hull {}",
+            persp.distance,
+            hull_cam.distance
+        );
+        let gpu = crate::render::Gpu::new(None, crate::render::Gpu::instance()).expect("GPU");
+        let thumb = a.scene.thumbnail(&gpu, Mode::Shaded, 128, 128);
+        assert_eq!(thumb.len(), 128 * 128 * 4);
     }
 }

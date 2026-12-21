@@ -43,8 +43,6 @@ d13f752e3b9c4f8c261cda552b1021f8bcc0382c
 The build applies all current Narwhal native patches:
 
 - `blender_patches/apply_narwhal3d_branding.py`
-- `blender_patches/apply_app_drawn.py`
-- `blender_patches/boundary_wire_patcher.rs`
 - `blender_patches/apply_deferred_first_present.py`
 - `blender_patches/apply_statusbar_height.rs`
 - `blender_patches/narwhal3d_app_icon.svg`

@@ -74,6 +74,8 @@ pub const SELECT_SHORT_CURVES: u32 = 33;
 pub const SELECT_SMALL: u32 = 34;
 /// SelBadObjects (#999): select visible, unlocked objects that fail the validity check.
 pub const SELECT_BAD_OBJECTS: u32 = 35;
+/// SelNonManifold (#1010): visible, unlocked, non-abnormal non-manifold polysurfaces and meshes.
+pub const SELECT_NON_MANIFOLD: u32 = 36;
 
 /// The later type filters (#1002-#1019), decided by [`ObjectFacts`] like 4-9.
 const TYPE_FILTERS: &[u32] = &[
@@ -119,8 +121,10 @@ pub const OBJECT_TRIMMED: u32 = 256;
 pub const OBJECT_SHAPE_UNKNOWN: u32 = 512;
 /// Object failed the kernel/openNURBS validity check (`SelBadObjects`).
 pub const OBJECT_INVALID: u32 = 1024;
+/// A brep or mesh with at least one edge shared by three or more faces.
+pub const OBJECT_NON_MANIFOLD: u32 = 2048;
 /// Every flag the host may report.
-pub const OBJECT_FLAGS: u32 = 2047;
+pub const OBJECT_FLAGS: u32 = 4095;
 
 /// How the host applies the selection: through the viewport session (refusing
 /// without one, as `SelAll` always has) or straight on the document context.
@@ -191,7 +195,11 @@ impl ObjectFacts {
     fn surface(&self) -> bool {
         self.surface_like() && self.faces == 1
     }
-
+    fn non_manifold(&self) -> bool {
+        matches!(self.kind, OBJECT_BREP | OBJECT_MESH)
+            && (self.flags & OBJECT_SHAPE_UNKNOWN) == 0
+            && (self.flags & OBJECT_NON_MANIFOLD) != 0
+    }
     fn matches(&self, command: u32) -> bool {
         match command {
             SELECT_CURVES => self.curve(),
@@ -219,6 +227,7 @@ impl ObjectFacts {
                 self.surface() && self.shape(OBJECT_TRIMMED) == Some(false)
             }
             SELECT_BAD_OBJECTS => self.flags & OBJECT_INVALID != 0,
+            SELECT_NON_MANIFOLD => self.non_manifold(),
             _ => false,
         }
     }
@@ -275,6 +284,14 @@ pub fn select(
                 .collect(),
             APPLY_DOCUMENT,
         ),
+        SELECT_NON_MANIFOLD => (
+            objects
+                .iter()
+                .enumerate()
+                .filter_map(|(i, o)| (o.normal() && o.matches(command)).then_some(i))
+                .collect(),
+            APPLY_DOCUMENT,
+        ),
         _ => return None,
     })
 }
@@ -307,11 +324,31 @@ pub fn report(
             })
             .collect(),
     };
-    Some(if is_type_filter(command) || is_threshold(command) {
+    let line = if is_type_filter(command) || is_threshold(command) {
         added_by_kind(objects, before, &names)
     } else {
         added_line(objects, before, &names)
-    })
+    };
+    if command == SELECT_NON_MANIFOLD {
+        let unreadable: Vec<&str> = objects
+            .iter()
+            .filter(|o| {
+                o.normal()
+                    && matches!(o.kind, OBJECT_BREP | OBJECT_MESH)
+                    && (o.flags & OBJECT_SHAPE_UNKNOWN) != 0
+            })
+            .map(|o| o.name.as_str())
+            .collect();
+        if !unreadable.is_empty() {
+            return Some(format!(
+                "{line} SelNonManifold: {} unreadable {} could not be checked ({}).",
+                unreadable.len(),
+                plural("object", unreadable.len()),
+                unreadable.join(", ")
+            ));
+        }
+    }
+    Some(line)
 }
 
 /// fnmatch-style match of a SelName pattern, both sides lowercased (`fnmatchcase`
@@ -333,26 +370,36 @@ fn fnmatch(name: &[char], pattern: &[char]) -> bool {
             if rest.get(j) == Some(&']') {
                 j += 1;
             }
-            while j < rest.len() && rest[j] != ']' {
+            while let Some(&ch) = rest.get(j) {
+                if ch == ']' {
+                    break;
+                }
                 j += 1;
             }
             if j >= rest.len() {
                 return name.first() == Some(&'[') && fnmatch(&name[1..], rest);
             }
-            let class = &rest[usize::from(negate)..j];
+            let Some(class) = rest.get(usize::from(negate)..j) else {
+                return false;
+            };
             let Some(&c) = name.first() else { return false };
             let mut hit = false;
             let mut k = 0;
-            while k < class.len() {
-                if k + 2 < class.len() && class[k + 1] == '-' {
-                    hit |= class[k] <= c && c <= class[k + 2];
-                    k += 3;
-                } else {
-                    hit |= class[k] == c;
-                    k += 1;
+            while let Some(&ck) = class.get(k) {
+                if class.get(k + 1) == Some(&'-') {
+                    if let Some(&ck2) = class.get(k + 2) {
+                        hit |= ck <= c && c <= ck2;
+                        k += 3;
+                        continue;
+                    }
                 }
+                hit |= ck == c;
+                k += 1;
             }
-            hit != negate && fnmatch(&name[1..], &rest[j + 1..])
+            hit != negate
+                && rest
+                    .get(j + 1..)
+                    .is_some_and(|tail| fnmatch(&name[1..], tail))
         }
         _ => name.first() == Some(&p) && fnmatch(&name[1..], rest),
     }
@@ -373,11 +420,15 @@ fn text_matches(text: &str, pattern: &str) -> bool {
     let p: Vec<char> = pattern.chars().collect();
     let mut toks = Vec::new();
     let mut i = 0;
-    while i < p.len() {
-        toks.push(match p[i] {
-            '~' if i + 1 < p.len() => {
-                i += 1;
-                Tok::Lit(p[i])
+    while let Some(&ch) = p.get(i) {
+        toks.push(match ch {
+            '~' => {
+                if let Some(&next) = p.get(i + 1) {
+                    i += 1;
+                    Tok::Lit(next)
+                } else {
+                    Tok::Lit('~')
+                }
             }
             '*' => Tok::Any,
             '?' => Tok::One,
@@ -514,7 +565,11 @@ pub fn select_property(
             rows
         }
         SELECT_KEY | SELECT_VALUE | SELECT_KEY_VALUE => {
-            let label = ["SelKey", "SelValue", "SelKeyValue"][(command - SELECT_KEY) as usize];
+            let label = match command {
+                SELECT_KEY => "SelKey",
+                SELECT_VALUE => "SelValue",
+                _ => "SelKeyValue",
+            };
             let (key, value) = (arg(0), arg(1));
             if command == SELECT_KEY_VALUE && (key.is_empty() || value.is_empty()) {
                 return Some(Err(format!("{label}: key and value are required")));
@@ -609,9 +664,20 @@ pub fn select_more(
             }
             let pattern = lower_chars(raw);
             let matches: Vec<u32> = (0..table.len() as u32)
-                .filter(|&i| fnmatch(&lower_chars(table[i as usize]), &pattern))
+                .filter(|&i| {
+                    table
+                        .get(i as usize)
+                        .is_some_and(|entry| fnmatch(&lower_chars(entry), &pattern))
+                })
                 .collect();
-            let shown = |i: usize| if table[i].is_empty() { "?" } else { table[i] };
+            let shown = |i: usize| {
+                let entry = table.get(i).copied().unwrap_or("");
+                if entry.is_empty() {
+                    "?"
+                } else {
+                    entry
+                }
+            };
             if matches.is_empty() {
                 let have: Vec<&str> = (0..table.len()).map(shown).collect();
                 return refuse(&format!(
@@ -636,24 +702,30 @@ pub fn select_more(
             (rows, APPLY_DOCUMENT, Some(line))
         }
         SELECT_LAST | SELECT_PREVIOUS => {
-            let history = args.get(1..).unwrap_or(&[]);
-            if args.is_empty() || (command == SELECT_LAST && history.is_empty()) {
+            let Some(&first_arg) = args.first() else {
                 return refuse(if command == SELECT_LAST {
                     "SelLast: nothing has been created this session to select (the 'last created objects' set is empty)"
                 } else {
                     "SelPrev: there is no previous selection to re-select (a selection has never been made)"
                 });
+            };
+            let history = args.get(1..).unwrap_or(&[]);
+            if command == SELECT_LAST && history.is_empty() {
+                return refuse(
+                    "SelLast: nothing has been created this session to select (the 'last created objects' set is empty)",
+                );
             }
-            let deselect = args[0] == "1";
+            let deselect = first_arg == "1";
             let history_rows = (0..history.len()).map(|i| n + b + 1 + i);
             let (rows, prior): (Vec<usize>, &[&str]) = if deselect {
                 (history_rows.collect(), &[])
             } else {
                 let seen: Vec<String> = before.iter().map(|x| x.to_lowercase()).collect();
                 let mut rows: Vec<usize> = (n..n + b).collect();
-                rows.extend(
-                    history_rows.filter(|&i| !seen.contains(&args[i - n - b].to_lowercase())),
-                );
+                rows.extend(history_rows.filter(|&i| {
+                    args.get(i - n - b)
+                        .is_some_and(|a| !seen.contains(&a.to_lowercase()))
+                }));
                 (rows, before)
             };
             let names: Vec<usize> = (0..history.len()).map(|i| n + b + 1 + i).collect();
@@ -737,10 +809,10 @@ fn pool<'a>(
 ) -> Vec<&'a str> {
     let (n, b) = (objects.len(), before.len());
     rows.iter()
-        .map(|&i| match i {
-            i if i < n => objects[i].name.as_str(),
-            i if i < n + b => before[i - n],
-            i => args[i - n - b],
+        .filter_map(|&i| match i {
+            i if i < n => objects.get(i).map(|o| o.name.as_str()),
+            i if i < n + b => before.get(i - n).copied(),
+            i => args.get(i - n - b).copied(),
         })
         .collect()
 }
@@ -1207,6 +1279,7 @@ pub unsafe extern "C" fn nc_selection_report(request: *mut SelectionRequest) -> 
         if wanted.iter().any(|&i| i >= objects.len() + before.len())
             || !((SELECT_ALL..=SELECT_KEY_VALUE).contains(&r.command)
                 || r.command == SELECT_ID
+                || r.command == SELECT_NON_MANIFOLD
                 || is_type_filter(r.command)
                 || r.command == SELECT_BAD_OBJECTS
                 || is_threshold(r.command))

@@ -13,66 +13,12 @@ window icon. It deliberately does not alter file formats, version numbers, Pytho
 names, or behavior. `spike/branding_test.py` applies it to a miniature source tree,
 asserts every configured anchor plus idempotence. Set
 `NARWHAL3D_VALIDATE_NATIVE_RUNTIME=1` after rebuilding to validate the ignored installed
-runtime too. Run the patch before the two behavioral patches:
+runtime too. Run the patch before the behavioral patches:
 
 ```bash
 python3 blender_patches/apply_narwhal3d_branding.py
 ```
 
-
-## `app_drawn.patch` — keep app-drawn objects out of the dependency graph
-
-**Why.** The application draws CAD curves itself, while Blender retains their objects for
-selection. Keeping those objects in Blender's dependency graph adds evaluation and rebuild
-work even though Blender does not draw them. An excluded collection avoids that work but
-removes the view-layer base required for selection.
-
-**What the patch does.** It adds a collection flag, `Collection.narwhal_app_drawn`
-(`COLLECTION_APP_DRAWN`). Objects in such a collection:
-
-* keep their view-layer base, so selection, the active object and hide flags work as before;
-* get `BASE_APP_DRAWN`, which `DepsgraphBuilder::need_pull_base_into_graph` refuses.
-
-An ordinary scene never sets the flag, so Blender behaves as stock everywhere else.
-
-**What the app does in return.**
-
-* `bridge.curve_collection()` sets the flag when the build has it (`bridge.app_drawn_ok()`).
-* Objects outside the graph raise no `depsgraph_update_post` event when their mesh or
-  matrix is written. Every application writer therefore calls
-  `bridge.note_display_changed(...)`, and the curve pass listens.
-* Their evaluated `bound_box` reads zeros; `bridge.local_box_corners(ob)` reads the mesh.
-* Zoom's `bridge.blender_sees_curves()` clears the flag for its duration, because the
-  framing operators read evaluated bounds.
-
-Test: `spike/test_app_drawn.py`, run in `run_tests.sh` on the patched binary.
-
-## `cad_boundary_wires.patch` — CAD solids show Brep boundaries, never render triangles
-
-Narwhal 3D shades analytic solids with viewport tessellation but draws only meaningful Brep
-boundaries. Blender's wire overlay can also expose manifold tessellation edges when adjacent
-triangles turn, producing fragments that are not part of the exact object's topology.
-
-The patch adds `Mesh.narwhal_boundary_wires`. On a flagged mesh, the edge-factor extractor
-hides every manifold edge; split/non-manifold boundaries remain. The application flags Breps,
-Extrusions and Surfaces, whose exact Brep edges are already split by `bridge._tessellation_bmesh`.
-Real mesh objects stay unflagged and may show their actual polygon topology.
-
-Apply with the Rust patcher (all anchors are validated before any file is written):
-
-```sh
-rustc --edition 2024 blender_patches/boundary_wire_patcher.rs -o /tmp/boundary_wire_patcher
-/tmp/boundary_wire_patcher --source /absolute/blender-source/source/blender
-/tmp/boundary_wire_patcher --source /absolute/blender-source/source/blender --check
-```
-
-Positional `SOURCE/source/blender` is also accepted. Without a source argument it defaults
-to `tools/blender-src/source/blender` from the project root, matching the retired Python
-patcher. The patcher refuses symlinked roots/ancestors/leaves before reading or writing.
-Tests: `rustc --test` on `boundary_wire_patcher.rs` (exact full-file payloads,
-idempotence, producer-mutation refusal, symlink refusal). The headless wiring gate is
-in `spike/test_complex_import.py`; `spike/cad_wire_gui_check.py` verifies real pixels in both
-Shaded and Wireframe and proves actual mesh objects retain their topology.
 
 ## `apply_deferred_first_present.py` — first visible frame is Narwhal
 
@@ -132,3 +78,12 @@ source tree (exact C++ function assertions and deliberate native-guard mutation)
 Source-level tests do not replace the required owned-candidate GUI qualification.
 Do not publish or attest a runtime before its executable is rebuilt and that
 qualification passes.
+
+## Checked removal inventory
+
+The Rust `source_tools blender-inventory table` command lists remaining tracked
+Blender API sites, their category, and replacement issue (or explicit `unassigned`).
+The `Blender dependency budget` CI workflow rejects new sites and budget increases.
+See `docs/PYTHON_RETIREMENT.md` for scope, conservative lexical limitations and
+baseline refresh instructions. Inventory rows are not claims that patches have
+already been replaced.

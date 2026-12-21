@@ -603,35 +603,123 @@ mod tests {
         use super::*;
         use std::process::Command;
 
+        use std::ffi::{c_char, c_void, CStr};
+        use std::ops::Range;
+        use std::os::unix::process::ExitStatusExt;
+        use std::process::Output;
+
+        // Linux ELF64 ABI; only the prefix of dl_phdr_info is needed here.
+        #[repr(C)]
+        struct ProgramHeader {
+            kind: u32,
+            flags: u32,
+            offset: u64,
+            vaddr: u64,
+            paddr: u64,
+            filesz: u64,
+            memsz: u64,
+            align: u64,
+        }
+
+        #[repr(C)]
+        struct LoaderInfo {
+            base: usize,
+            name: *const c_char,
+            headers: *const ProgramHeader,
+            count: u16,
+        }
+
         extern "C" {
-            fn mprotect(address: *mut std::ffi::c_void, length: usize, protection: i32) -> i32;
+            fn dl_iterate_phdr(
+                visit: unsafe extern "C" fn(*const LoaderInfo, usize, *mut c_void) -> i32,
+                data: *mut c_void,
+            ) -> i32;
+            fn getpagesize() -> i32;
+            fn mprotect(address: *mut c_void, length: usize, protection: i32) -> i32;
             fn _exit(status: i32) -> !;
         }
 
-        /// Make the writable mappings of the OCCT libraries, with the zero-filled tail of
-        /// each, read-only. Not the base library: TRACED, its one write during a replay is
-        /// the lock around its own message table.
-        fn protect_occt() -> usize {
-            let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
-            let (mut library_end, mut pages) = (0, 0);
-            for line in maps.lines() {
-                let fields: Vec<&str> = line.split_whitespace().collect();
-                let (from, to) = fields[0].split_once('-').unwrap();
-                let from = usize::from_str_radix(from, 16).unwrap();
-                let to = usize::from_str_radix(to, 16).unwrap();
-                let name = fields.get(5).copied().unwrap_or("");
-                let ours = (name.contains("/libTK") && !name.contains("/libTKernel"))
-                    || (name.is_empty() && from == library_end);
-                if !ours {
-                    continue;
-                }
-                library_end = to;
-                if fields[1].starts_with("rw") {
-                    assert_eq!(unsafe { mprotect(from as *mut _, to - from, 1) }, 0);
-                    pages += (to - from) / 4096;
+        unsafe extern "C" fn collect_writable_loads(
+            info: *const LoaderInfo,
+            _: usize,
+            data: *mut c_void,
+        ) -> i32 {
+            let info = &*info;
+            let name = CStr::from_ptr(info.name).to_bytes();
+            let file = name.rsplit(|&byte| byte == b'/').next().unwrap_or(name);
+            if file.starts_with(b"libTK") && !file.starts_with(b"libTKernel") {
+                let loads = &mut *data.cast::<Vec<Range<usize>>>();
+                for header in std::slice::from_raw_parts(info.headers, usize::from(info.count)) {
+                    // PT_LOAD with PF_W; p_memsz includes the anonymous zero-filled tail.
+                    if header.kind == 1 && header.flags & 2 != 0 && header.memsz != 0 {
+                        let start = info.base + header.vaddr as usize;
+                        loads.push(start..start + header.memsz as usize);
+                    }
                 }
             }
-            pages
+            0
+        }
+
+        fn writable_mappings() -> impl Iterator<Item = Range<usize>> {
+            let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+            maps.lines()
+                .filter_map(|line| {
+                    let mut fields = line.split_whitespace();
+                    let addresses = fields.next().unwrap();
+                    if !fields.next().unwrap().starts_with("rw") {
+                        return None;
+                    }
+                    let (from, to) = addresses.split_once('-').unwrap();
+                    Some(
+                        usize::from_str_radix(from, 16).unwrap()
+                            ..usize::from_str_radix(to, 16).unwrap(),
+                    )
+                })
+                .collect::<Vec<_>>()
+                .into_iter()
+        }
+
+        fn writable_occt_pages(loads: &[Range<usize>]) -> Vec<Range<usize>> {
+            writable_mappings()
+                .flat_map(|mapping| {
+                    loads.iter().filter_map(move |load| {
+                        let start = mapping.start.max(load.start);
+                        let end = mapping.end.min(load.end);
+                        (start < end).then_some(start..end)
+                    })
+                })
+                .collect()
+        }
+
+        /// Use the loader's segment bounds: an adjacent anonymous mapping need not belong
+        /// to OCCT, and a zero-filled tail can share a mapping with unrelated pages.
+        /// Exclude TKernel: its traced write is the lock around its own message table.
+        fn protect_occt() {
+            let mut loads = Vec::<Range<usize>>::new();
+            let page = unsafe { getpagesize() } as usize;
+            assert!(page.is_power_of_two());
+            assert_eq!(
+                unsafe {
+                    dl_iterate_phdr(collect_writable_loads, (&mut loads as *mut Vec<_>).cast())
+                },
+                0
+            );
+            for load in &mut loads {
+                load.start &= !(page - 1);
+                load.end = load.end.next_multiple_of(page);
+            }
+            let writable = writable_occt_pages(&loads);
+            assert!(!writable.is_empty(), "no writable OCCT pages to protect");
+            for range in writable {
+                assert_eq!(
+                    unsafe { mprotect(range.start as *mut _, range.len(), 1) },
+                    0
+                );
+            }
+            assert!(
+                writable_occt_pages(&loads).is_empty(),
+                "OCCT pages remained writable"
+            );
         }
 
         /// Runs alone in a child process (see below), never in the ordinary test pass.
@@ -650,7 +738,7 @@ mod tests {
                     replay_recipe(json.as_bytes(), 0).unwrap();
                 }
             }
-            assert!(protect_occt() > 100);
+            protect_occt();
             println!("protected");
             for json in &items {
                 replay_recipe(json.as_bytes(), 0).unwrap();
@@ -660,24 +748,28 @@ mod tests {
             unsafe { _exit(0) };
         }
 
-        fn run(case: &str) -> (bool, String) {
-            let output = Command::new(std::env::current_exe().unwrap())
+        fn run(case: &str) -> Output {
+            Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "--ignored", "--nocapture", "--test-threads=1"])
                 .arg("recipe_batch::tests::shared_state::child")
                 .env("NARWHAL_REPLAY_SHARED_STATE", case)
                 .output()
-                .unwrap();
-            let text = String::from_utf8_lossy(&output.stdout).into_owned();
-            (output.status.success(), text)
+                .unwrap()
         }
 
         #[test]
         fn safe_operations_write_no_occt_global() {
-            let (ok, text) = run("settled");
-            assert!(ok && text.contains("finished"), "{text}");
-            let (ok, text) = run("unsettled");
-            assert!(text.contains("protected"), "{text}");
-            assert!(!ok && !text.contains("finished"), "{text}");
+            let settled = run("settled");
+            let text = String::from_utf8_lossy(&settled.stdout);
+            assert!(
+                settled.status.success() && text.contains("finished"),
+                "{settled:?}"
+            );
+            let unsettled = run("unsettled");
+            let text = String::from_utf8_lossy(&unsettled.stdout);
+            assert!(text.contains("protected"), "{unsettled:?}");
+            assert_eq!(unsettled.status.signal(), Some(11), "{unsettled:?}");
+            assert!(!text.contains("finished"), "{unsettled:?}");
         }
     }
 }

@@ -16,20 +16,24 @@ pub mod commands;
 pub mod document;
 pub mod edit;
 pub mod exact;
+pub mod file_entry;
 pub mod geom;
 pub mod gumball;
 pub mod layout;
+pub mod load_open;
 pub mod mouse;
 pub mod pick;
 pub mod prefs;
 pub mod preview;
 pub mod render;
 pub mod select;
+mod shadow;
 pub mod snap;
 pub mod strokefont;
 pub mod supervised;
 pub mod tess;
 pub mod ui;
+pub mod view_cube;
 
 use camera::Camera;
 use document::Document;
@@ -57,7 +61,8 @@ pub struct Scene {
     /// Each view's rectangle as fractions of the area ([`layout`]), parallel to `views`.
     pub rects: Vec<layout::Rect>,
     /// A running drag's shaded preview (display only; see [`preview`]).
-    pub preview: tess::Shaded,
+    pub preview: preview::TransientPreview,
+    pub(crate) picture_preview: Option<preview::PicturePreview>,
     /// The preview changed since the renderer last took it.
     pub preview_dirty: bool,
     wire_ppu: f64,
@@ -117,6 +122,41 @@ pub const WIRE_REBUILD_FACTOR: f64 = 1.5;
 /// OURS: the scale exact solids are first tessellated at, only to find the extents.
 const BOOTSTRAP_UNITS_PER_PIXEL: f64 = 1.0;
 
+/// Scene extents for initial view and thumbnail framing: display bounds unioned with
+/// exact tight bounds (`geom::bounds` via `pure_core`) for curves and points, skipping
+/// exact OCCT solid re-measurement during bootstrap.
+fn framing_bounds(doc: &Document, shaded: &Shaded, wires: &Wires) -> Option<(P3, P3)> {
+    let mut out = tess::bounds(shaded, wires);
+    let mut merge = |b: (P3, P3)| {
+        out = Some(match out {
+            None => b,
+            Some((lo, hi)) => (
+                [0, 1, 2].map(|i| lo[i].min(b.0[i])),
+                [0, 1, 2].map(|i| hi[i].max(b.1[i])),
+            ),
+        });
+    };
+    fn walk_non_solid(g: &document::Geometry, merge: &mut impl FnMut((P3, P3))) {
+        match g {
+            document::Geometry::Curve(_) | document::Geometry::Point(_) => {
+                if let Some(b) = geom::bounds(g) {
+                    merge(b);
+                }
+            }
+            document::Geometry::Instance(parts) => {
+                for (p, _) in parts {
+                    walk_non_solid(p, merge);
+                }
+            }
+            _ => {}
+        }
+    }
+    for o in &doc.objects {
+        walk_non_solid(&o.geometry, &mut merge);
+    }
+    out
+}
+
 impl Scene {
     pub fn new(doc: Document, width: f64, height: f64) -> Self {
         let mut exact = exact::Cache::default();
@@ -142,19 +182,54 @@ impl Scene {
             area: [0.0, 0.0, width, height],
             selected: Vec::new(),
             preview: Default::default(),
+            picture_preview: None,
             preview_dirty: false,
             rects: layout::four(),
             exact,
             wire_ppu: 0.0,
         };
         scene.layout_views();
-        if let Some((lo, hi)) = tess::bounds(&scene.shaded, &scene.wires) {
+        if let Some((lo, hi)) = framing_bounds(&scene.doc, &scene.shaded, &scene.wires) {
             for v in &mut scene.views {
                 v.camera.zoom_extents(lo, hi);
             }
         }
         scene.retessellate();
         scene
+    }
+
+    /// Exact camera and standard display id for the .3dm live viewport table.
+    pub fn document_views(&self) -> Vec<narwhal_host_document::NamedView> {
+        use narwhal_host_document::{Id, NamedView};
+        self.views
+            .iter()
+            .enumerate()
+            .map(|(k, v)| {
+                let c = &v.camera;
+                let near = c.distance * 1e-3;
+                let far = c.distance * 1e3;
+                let half = if c.parallel { c.distance } else { near } * camera::SENSOR_MM
+                    / (2.0 * camera::LENS_MM);
+                let scale = c.width.max(c.height);
+                let x = half * c.width / scale;
+                let y = half * c.height / scale;
+                let mut id = [0u8; 16];
+                id[..8].copy_from_slice(&(k as u64 + 1).to_le_bytes());
+                id[8..].copy_from_slice(b"nwview\x40\x80");
+                let mut view = NamedView::new(
+                    &v.name,
+                    c.parallel,
+                    c.eye(),
+                    c.forward(),
+                    camera::rotate(c.rotation, [0.0, 1.0, 0.0]),
+                    [-x, x, -y, y, near, far],
+                    c.target,
+                );
+                view.id = Id(id);
+                view.display_mode = v.mode.document_id();
+                view
+            })
+            .collect()
     }
 
     pub fn camera(&self) -> &Camera {
@@ -606,13 +681,32 @@ impl Scene {
             .map(|o| matches!(o.geometry, document::Geometry::Curve(_)))
             .collect();
         renderer.set_rendered_wires(gpu, &self.wires, &self.colors(Mode::Shaded, true), &curves);
+        self.upload_previews(gpu, renderer);
+    }
+
+    /// Upload only disposable helper layers after pointer motion (no geometry rebuild).
+    pub fn upload_previews(&self, gpu: &Gpu, renderer: &mut Renderer) {
         renderer.set_preview(gpu, &self.preview);
+        renderer.set_picture_preview(gpu, self.picture_preview.as_ref());
+    }
+
+    pub(crate) fn set_picture_preview(&mut self, next: Option<preview::PicturePreview>) {
+        let unchanged = match (&self.picture_preview, &next) {
+            (None, None) => true,
+            (Some(a), Some(b)) => {
+                std::sync::Arc::ptr_eq(&a.image, &b.image) && a.corners == b.corners
+            }
+            _ => false,
+        };
+        if !unchanged {
+            self.picture_preview = next;
+            self.preview_dirty = true;
+        }
     }
 
     /// Sets the drag preview (empty: none).
     pub fn set_preview(&mut self, preview: tess::Shaded) {
-        if !(preview.triangles.is_empty() && self.preview.triangles.is_empty()) {
-            self.preview = preview;
+        if self.preview.replace(preview) {
             self.preview_dirty = true;
         }
     }
@@ -1832,5 +1926,79 @@ mod pane_modes {
         let before = u.layout_json();
         assert!(u.restore_layout(&old.to_string()).is_err());
         assert_eq!(u.layout_json(), before, "a refused layout changes nothing");
+    }
+
+    /// Initial scene / thumbnail camera framing for curved NURBS uses tight exact curve
+    /// bounds (`geom::bounds` -> `pure_core`), never the loose control-point hull and
+    /// never under-shooting extrema between coarse bootstrap wire samples.
+    #[test]
+    fn scene_and_thumbnail_framing_use_tight_curve_bounds() {
+        let wave = document::NurbsCurve {
+            order: 4,
+            knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            cvs: vec![
+                0.0, 0.0, 0.0, 1.0, //
+                2.0, 0.0, 60.0, 1.0, //
+                5.0, 0.0, -40.0, 1.0, //
+                8.0, 0.0, 0.0, 1.0, //
+            ],
+            rational: false,
+        };
+        let s19 = 19.0_f64.sqrt();
+        let eval_z = |t: f64| 180.0 * t - 480.0 * t * t + 300.0 * t * t * t;
+        let want_zmin = eval_z((8.0 + s19) / 15.0);
+        let want_zmax = eval_z((8.0 - s19) / 15.0);
+        let want_lo = [0.0, 0.0, want_zmin];
+        let want_hi = [8.0, 0.0, want_zmax];
+
+        let doc = Document {
+            objects: vec![document::Object {
+                id: [9; 16],
+                color: [10, 40, 90, 255],
+                geometry: document::Geometry::Curve(wave),
+            }],
+            ..Default::default()
+        };
+        let scene = Scene::new(doc, 800.0, 600.0);
+        let persp = &scene.views[1].camera;
+
+        let mut want_cam = Camera::named("Perspective", 800.0, 600.0).unwrap();
+        want_cam.x0 = persp.x0;
+        want_cam.y0 = persp.y0;
+        want_cam.width = persp.width;
+        want_cam.height = persp.height;
+        want_cam.zoom_extents(want_lo, want_hi);
+
+        let mut hull_cam = want_cam;
+        hull_cam.zoom_extents([0.0, 0.0, -40.0], [8.0, 0.0, 60.0]);
+        assert!(
+            persp.distance < hull_cam.distance * 0.5,
+            "tight distance {} should be much smaller than hull {}",
+            persp.distance,
+            hull_cam.distance
+        );
+        for i in 0..3 {
+            assert!(
+                (persp.target[i] - want_cam.target[i]).abs() < 1e-9,
+                "target[{i}]: {} vs {}",
+                persp.target[i],
+                want_cam.target[i]
+            );
+        }
+        assert!(
+            (persp.distance - want_cam.distance).abs() < 1e-9,
+            "distance: {} vs {}",
+            persp.distance,
+            want_cam.distance
+        );
+
+        // Coarse bootstrap wire samples strictly under-shoot the analytical extremum,
+        // confirming framing used exact `geom::bounds`, not only `tess::bounds`.
+        let (_tess_lo, tess_hi) = tess::bounds(&scene.shaded, &scene.wires).unwrap();
+        assert!(
+            tess_hi[2] < want_zmax - 1e-5,
+            "coarse wire samples {} should lie strictly inside exact {want_zmax}",
+            tess_hi[2]
+        );
     }
 }

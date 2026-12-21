@@ -66,12 +66,15 @@ PRISTINE = load(ROOT / LOADER, '_pristine_loader')
 SOURCES = PRISTINE.compact_sources(ROOT)
 GLUE = [path for path in SOURCES if path.startswith('narwhal3d/')]
 _shared = None  # the one observer extension this process may load
+_packages = []  # TemporaryDirectory objects, removed at interpreter exit
 
 
 class Admission(unittest.TestCase):
     def build(self, packaged):
         temp = tempfile.TemporaryDirectory(prefix='nw-compact-package-', dir='/var/tmp')
-        self.addCleanup(temp.cleanup)
+        # The one shared observer extension stays loaded from the first package, and
+        # its C ABI library is re-read beside it, so packages live until process exit.
+        _packages.append(temp)
         root = Path(temp.name)
         for path in (GLUE if packaged else SOURCES):
             (root / path).parent.mkdir(parents=True, exist_ok=True)
@@ -80,18 +83,22 @@ class Admission(unittest.TestCase):
         (native / 'document-observer').mkdir(parents=True)
         library = native / 'document-observer/_narwhal_document_observer.so'
         shutil.copyfile(args.library, library)
+        # The observer extension reads documents through the plain C ABI library beside it.
+        native_abi = library.with_name('libnarwhal_document_observer.so')
+        shutil.copyfile(Path(args.library).with_name(native_abi.name), native_abi)
         self.core = native / 'libnarwhal_application_core.so'
         shutil.copyfile(args.core, self.core)
         digest = sha(library)
         proof = dict(version=1, resource_contract='explicit-opt-in-cooperative-sdk-v1',
-                     observer_sha256=digest, core_sha256=sha(self.core),
+                     observer_sha256=digest, native_abi_sha256=sha(native_abi), core_sha256=sha(self.core),
                      sources={path: sha(ROOT / path) for path in SOURCES})
         tag = PRISTINE._platform_tag()
         self.record = dict(upstream_sdist_sha256=PRISTINE._SDIST,
             host=dict(version=PRISTINE.r3.__version__, cache_tag=sys.implementation.cache_tag,
                       soabi=PRISTINE.sysconfig.get_config_var('SOABI'),
                       sha256=PRISTINE._selected_hosts(tag)[tag]),
-            entries=[dict(label='control', status='GREEN', sha256=digest)], compact=proof)
+            entries=[dict(label='control', status='GREEN', sha256=digest,
+                          native_abi_sha256=sha(native_abi))], compact=proof)
         if packaged:
             self.record['compact_package'] = dict(version=1, observer_sha256=digest,
                 core_sha256=proof['core_sha256'], sources_sha256=PRISTINE._sources_digest(proof['sources']))

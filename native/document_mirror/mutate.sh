@@ -141,6 +141,7 @@ rust_mutant() {   # rust_mutant NAME HOSTCASE|- OLD NEW [OLD NEW]...
     local target="$dir/src/lib.rs"
     grep -qF -- "$1" "$target" || target="$dir/src/snapshot.rs"
     grep -qF -- "$1" "$target" || target="$dir/src/owned_mirror_facade.rs"
+    grep -qF -- "$1" "$target" || target="$dir/src/group_archive.rs"
     patch_file "$target" "$name" "$@"
     set +e
     CARGO_TARGET_DIR="$dir/rust-target" nice -n 19 cargo test --offline -j "${CARGO_BUILD_JOBS:-2}" \

@@ -893,9 +893,15 @@ pub fn step_export(_: &[&[u8]], _: &str) -> Result<Vec<u8>> {
 /// length], ...]}][bytes...]`; a truncated record is refused.
 #[cfg(has_geometry_core)]
 pub fn step_import(path: &std::path::Path, unit: &str) -> Result<Vec<Vec<u8>>> {
-    use std::os::unix::ffi::OsStrExt;
-    let path_c =
-        std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|_| Error::new("bad path"))?;
+    // geometry_core takes the path as UTF-8 bytes; Unix may hold any bytes.
+    #[cfg(unix)]
+    let raw = std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str());
+    #[cfg(not(unix))]
+    let raw = path
+        .to_str()
+        .ok_or_else(|| Error::new("bad path"))?
+        .as_bytes();
+    let path_c = std::ffi::CString::new(raw).map_err(|_| Error::new("bad path"))?;
     let unit_c = std::ffi::CString::new(unit).map_err(|_| Error::new("bad unit"))?;
     let bytes = two_pass("STEP import", |o, c| unsafe {
         sys::narwhal_geometry_core_step_import_v1(path_c.as_ptr(), unit_c.as_ptr(), o, c)

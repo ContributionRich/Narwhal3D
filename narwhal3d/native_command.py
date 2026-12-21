@@ -1151,7 +1151,9 @@ def controller(kind, text, rest=None, active=False):
 # Selection family (#223): the host reports one row per named object; Rust decides.
 APPLY_NONE, APPLY_VIEWPORT = 0, 1
 SELECT_BAD_OBJECTS = 35
+SELECT_NON_MANIFOLD = 36
 OBJECT_INVALID = 1024
+OBJECT_NON_MANIFOLD = 2048
 _SelObject = type("_SelObject", (ctypes.Structure,), {"_fields_": [
     ("name", ctypes.c_void_p), ("name_len", _SIZE)] + [(n, _U32) for n in ("kind", "flags", "faces", "layer")] + [
     (f"{n}{s}", t) for n in ("groups", "user_text", "fingerprint") for s, t in (("", ctypes.c_void_p),

@@ -18,6 +18,7 @@ mod cmdbar_select_ffi;
 mod cmdbar_select_tests;
 #[cfg(test)]
 mod cmdbar_tests;
+pub mod command_line;
 pub mod completion;
 mod completion_ffi;
 #[cfg(test)]
@@ -137,7 +138,7 @@ pub mod user_keymap;
 #[cfg(test)]
 mod user_keymap_tests;
 pub mod view_cube;
-mod view_cube_ffi;
+pub mod view_cube_ffi;
 #[cfg(test)]
 mod view_cube_tests;
 mod view_math;
@@ -145,6 +146,9 @@ mod viewport_chrome;
 mod viewport_chrome_ffi;
 #[cfg(test)]
 mod viewport_chrome_tests;
+pub mod workspace_layout;
+#[cfg(test)]
+mod workspace_layout_tests;
 use editor::TextField;
 use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};

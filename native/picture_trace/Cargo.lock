@@ -48,22 +48,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
-name = "narwhal-trace-core"
-version = "1.2.0"
-
-[[package]]
-name = "narwhal-picture-trace"
-version = "1.2.0"
-dependencies = [
- "narwhal-trace-core",
- "image",
- "serde_json",
- "vectorcraft-geom",
- "vectorcraft-pathops",
- "vectorcraft-trace",
-]
-
-[[package]]
 name = "color_quant"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -236,6 +220,22 @@ dependencies = [
  "num-traits",
  "pxfm",
 ]
+
+[[package]]
+name = "narwhal-picture-trace"
+version = "1.2.0"
+dependencies = [
+ "image",
+ "narwhal-trace-core",
+ "serde_json",
+ "vectorcraft-geom",
+ "vectorcraft-pathops",
+ "vectorcraft-trace",
+]
+
+[[package]]
+name = "narwhal-trace-core"
+version = "1.2.0"
 
 [[package]]
 name = "num-traits"

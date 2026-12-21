@@ -23409,6 +23409,14 @@ def _selection_facts(fobj, selector=0):
             flags |= 4 if geom.IsSolid else 0
     except Exception:  # noqa: BLE001 -- an unreadable object matches no type filter
         flags |= 8 if kind in (1, 3, 4) else 0
+    if selector == native_command.SELECT_NON_MANIFOLD and kind in (3, 5):
+        try:
+            if bridge.has_non_manifold_edge(geom):
+                flags |= native_command.OBJECT_NON_MANIFOLD
+        except RuntimeError:
+            raise
+        except Exception:  # noqa: BLE001 -- unreadable topology: report by name
+            flags |= 512
     # Shape facts (linear 32, polyline 64, planar 128, trimmed 256; 512 = unreadable).
     # Host glue: the geometry lives in rhino3dm objects only this host can query.
     try:
@@ -23637,6 +23645,10 @@ class SelShortCrvCmd(_NativeThresholdSelectCmd):
 class SelSmallCmd(_NativeThresholdSelectCmd):
     name, selector = "SelSmall", 34
     description = "Select objects whose bounding-box diagonal is no longer than a typed size."
+
+
+class SelNonManifoldCmd(_NativeSelectCmd):
+    name, description, selector = "SelNonManifold", "Select all non-manifold polysurfaces and meshes.", native_command.SELECT_NON_MANIFOLD
 
 
 def _geometry_fingerprint(geom):
@@ -26209,7 +26221,7 @@ def _build_registry():
                 SelCrvCmd, SelSrfCmd, SelPolysrfCmd, SelPtCmd,
                 SelClosedCrvCmd, SelOpenCrvCmd, SelDupCmd, SelNameCmd, SelIDCmd, SetObjectNameCmd,
                 SelGroupCmd, SelKeyCmd, SelValueCmd, SelKeyValueCmd, SelLayerCmd,
-                SelLastCmd, SelPrevCmd, SelBadObjectsCmd,
+                SelLastCmd, SelPrevCmd, SelBadObjectsCmd, SelNonManifoldCmd,
                 HideCmd, ShowCmd, LockCmd, UnlockCmd,
                 ShowSelectedCmd, UnlockSelectedCmd, HideSwapCmd, LockSwapCmd,
                 IsolateCmd, UnisolateCmd, AddToGroupCmd, RemoveFromGroupCmd,

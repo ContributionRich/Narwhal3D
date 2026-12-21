@@ -92,9 +92,12 @@ assert all(math.dist((a[0] + 0.2, a[1], a[2]), b) <= 1e-9 for a, b in zip(before
 print("PASS: a cylinder wall move translates the whole cylinder exactly")
 # Real SDK/master boundary: imported solids can have no construction recipe.
 # A native-master parent preserves exact replay without editing the source.
-from OCP.ShapeFix import ShapeFix_ShapeTolerance
-high_master = occt.from_recipe(kernel.recipe_of(cylinder))
-ShapeFix_ShapeTolerance().SetTolerance(high_master, 0.02)
+# Native fixture: the same cylinder's exact master with every tolerance raised to 0.02
+# (written once with ShapeFix_ShapeTolerance; no Python OCP is needed to read it).
+with open(os.path.join(ROOT, "spike", "fixtures", "bug105_high_tolerance_cylinder.brep"), "rb") as f:
+    high_master = occt.shape_from_bytes(f.read())
+assert occt.face_types(high_master) == occt.face_types(shape_of(cylinder))
+assert oracle.stored_tolerance(high_master) == 0.02, oracle.stored_tolerance(high_master)
 without_history = bridge._proxy_from_occt(high_master)
 kernel.register_master(without_history, high_master)
 assert kernel.recipe_of(without_history) is None

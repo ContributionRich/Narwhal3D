@@ -21,10 +21,11 @@
 #include "opennurbs_extensions.h"
 #else
 #include "bindings.h"
-#include "include/owned_mirror_facade.h"
 #include <pybind11/conduit/pybind11_conduit_v1.h>
 #include <dlfcn.h>
 #endif
+#include "include/owned_mirror_facade.h"
+#include "mirror_abi.h"
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -39,7 +40,6 @@
 #include <vector>
 
 extern "C" {
-struct NwmBuffer { unsigned char* ptr; size_t len; };
 int nwm_compare(const unsigned char*, size_t, const unsigned char*, size_t, NwmBuffer*);
 int nwm_digests(const unsigned char*, size_t, NwmBuffer*);
 int nwm_plan(const unsigned char*, size_t, const unsigned char*, size_t, const unsigned char*, size_t, NwmBuffer*);
