@@ -292,6 +292,12 @@ extern "C" {
         required: *mut usize,
     ) -> i32;
     #[cfg(test)]
+    fn narwhal_occt_adapter_isolated_copy_map_mismatches(
+        input: *const u8,
+        input_length: usize,
+        policy: *const AdapterMovePolicy,
+    ) -> i64;
+    #[cfg(test)]
     fn narwhal_occt_adapter_make_local_move_fixture(
         output: *mut u8,
         capacity: usize,
@@ -2699,6 +2705,23 @@ mod tests {
             required
         );
         assert!(output.iter().all(|byte| *byte == 0xA5));
+    }
+
+    #[test]
+    fn move_sources_key_sub_shapes_forward_in_every_path() {
+        // MEASURED (K2): the stateless source keyed 26 sub-shapes REVERSED and the commit
+        // copy keyed them FORWARD, so with OCCT patch 1521 a session move differed from the
+        // stateless one. Both must key every sub-shape FORWARD.
+        let fixture = unsafe { make_fixture() };
+        let policy = move_policy();
+        let mismatches = unsafe {
+            narwhal_occt_adapter_isolated_copy_map_mismatches(
+                fixture.as_ptr(),
+                fixture.len(),
+                &policy,
+            )
+        };
+        assert_eq!(mismatches, 0);
     }
 
     #[test]

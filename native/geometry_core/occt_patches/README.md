@@ -178,6 +178,28 @@ Root-cause attempt (MEASURED 2026-12-20, all 584 patches, `v584` variant; UNRESO
 Neither path is shown to be geometrically wrong: the stateless volume equals the
 unpatched kernel's, and the session's differs by 2e-6 relative. The six patches stay out.
 
+Root cause FOUND (MEASURED 2026-12-20, K2 round 3): it was our map orientation, not the
+kernel. `TopExp::MapShapes` keys each sub-shape as first met, so the stateless source held
+7 faces, 10 edges and 9 vertices of the fixture REVERSED, while the commit copy
+(`BRepBuilderAPI_Copy::ModifiedShape`) held all of them FORWARD. Copy-then-prepare gave the
+stateless result and prepare-then-copy the session's, with tolerances, indices and
+signatures bit-identical; only the keys' orientations differed. The move code builds its
+candidates from those keys. Keeping the REVERSED keys in the copy instead makes the session
+refuse bug #103/#104 moves and changes goldens #1/#2/#24/#26, so the validated form is
+FORWARD. `prepare_move_source` now keys every sub-shape FORWARD (`map_forward_shapes`), and
+`isolated_move_source` keeps each key's orientation. The test hook
+`move_sources_key_sub_shapes_forward_in_every_path` goes RED on the official kernel without
+either part.
+
+With the fix: `geometry_core` passes on the official kernel (217 + 2 ignored), on the 578
+series and on all 584 patches (218 + 2 ignored each). `test_native_recipe_replay` (all
+goldens, official ones unchanged; #79/#89 patched re-freeze) and bug103/104 pass on all
+three. On the official kernel no output changed: the session already used FORWARD keys.
+Open: on the 584 kernel the fixture's vertex-1 move gives 6753.790172680955 mm³ where the
+official kernel gives 6753.775440135632 (2.2e-6 relative). Both paths now agree on each
+kernel, but this fillet-blend fixture has no closed-form volume, so which kernel is closer is
+not proven. Adopting the six patches is a separate decision; the series is unchanged.
+
 ### Observer suites and narwhal_host on the 578 series (2026-12-20)
 
 MEASURED with the official and the patched geometry core (same application, pure, UI
