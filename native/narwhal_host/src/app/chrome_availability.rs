@@ -271,10 +271,12 @@ fn category_strip_scrolls_to_every_category_at_narrow_width() {
         "{last} should overflow at {w}px"
     );
     let (x, y) = drawn(&a, &tabs[0]).unwrap();
-    // Outside the strip the chrome declines the wheel (the viewport zooms).
+    // Over the viewports the chrome declines the wheel (the viewport zooms). The left
+    // tool grid below the first category takes the wheel itself (today's tool-band
+    // scroll), so probe the middle of the window.
     assert!(a
         .chrome_input(CI::Wheel {
-            x,
+            x: w as f64 / 2.0,
             y: h as f64 / 2.0,
             down: true
         })

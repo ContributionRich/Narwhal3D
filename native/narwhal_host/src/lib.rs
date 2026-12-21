@@ -107,8 +107,12 @@ pub fn mode_named(name: &str) -> Option<Mode> {
     }
 }
 
-/// OURS: pixels between the four viewports.
-pub const VIEW_GAP: f64 = 2.0;
+/// MEASURED today's app: pixels between the viewports (see `viewchrome::PANE_GAP`).
+pub const VIEW_GAP: f64 = crate::viewchrome::PANE_GAP;
+/// Of [`VIEW_GAP`], the whole pixels the pane AFTER a divider gives up (the larger
+/// half); the pane before it gives up the rest. A divider is at `x0 - VIEW_GAP_AFTER`
+/// of the pane after it.
+pub const VIEW_GAP_AFTER: f64 = 3.0;
 
 /// The default four views in layout order (MEASURED, see [`Scene::views`]).
 pub const FOUR_VIEWS: [&str; 4] = ["Top", "Perspective", "Front", "Right"];
@@ -268,7 +272,10 @@ impl Scene {
     /// a [`VIEW_GAP`]), or the active view filling the area when maximized.
     pub fn layout_views(&mut self) {
         let [x0, y0, w, h] = self.area;
-        let g = VIEW_GAP / 2.0;
+        // An odd gap splits in whole pixels: the pane before a divider gives up the
+        // smaller half, the one after it the larger (no pane starts on half a pixel).
+        let g_lo = VIEW_GAP_AFTER;
+        let g_hi = VIEW_GAP - g_lo;
         for (k, v) in self.views.iter_mut().enumerate() {
             let c = &mut v.camera;
             if self.maximized {
@@ -278,8 +285,8 @@ impl Scene {
             let r = self.rects.get(k).copied().unwrap_or([0.0, 0.0, 1.0, 1.0]);
             let inset = |f: f64, lo: bool| match (f > 1e-9 && f < 1.0 - 1e-9, lo) {
                 (false, _) => 0.0,
-                (true, true) => g,
-                (true, false) => -g,
+                (true, true) => g_lo,
+                (true, false) => -g_hi,
             };
             let (l, t) = (
                 x0 + r[0] * w + inset(r[0], true),
@@ -761,7 +768,9 @@ mod pane_modes {
         document::write_fixture(&path).unwrap();
         let doc = document::open(&path).unwrap();
         std::fs::remove_dir_all(&dir).ok();
-        let (w, h) = (256u32, 256u32);
+        // 258: the Top pane is 129 - 2 = 127 px wide, so the edge the zoom centres
+        // falls on a pixel centre, not split between two columns.
+        let (w, h) = (258u32, 258u32);
         let mut scene = Scene::new(doc, w as f64, h as f64);
         // Every pane looks at a small patch inside the box's face (box centre 5,5,5).
         for v in &mut scene.views {
@@ -1808,14 +1817,15 @@ mod pane_modes {
         assert!(s.views[0].camera.parallel && s.views[2].camera.parallel);
         assert!(!s.views[1].camera.parallel);
         assert_eq!(s.views[2].camera.cplane, camera::CPLANE_FRONT);
-        let g = VIEW_GAP / 2.0;
+        let g = VIEW_GAP - VIEW_GAP_AFTER;
         let size = |s: &Scene, k| {
             let (w, h, _) = s.capture(&gpu, k).unwrap();
             (w, h)
         };
-        // Pixel sizes from the rects: left column 100 - g wide, Perspective full height.
+        // Pixel sizes from the rects: the left column gives up the smaller half of the
+        // gap, Perspective (after the divider) the larger; Perspective is full height.
         assert_eq!(size(&s, 0), ((100.0 - g) as u32, (60.0 - g) as u32));
-        assert_eq!(size(&s, 1), ((100.0 - g) as u32, 120));
+        assert_eq!(size(&s, 1), ((100.0 - (VIEW_GAP - g)) as u32, 120));
         for v in &mut s.views {
             v.camera.zoom_extents([-8.0; 3], [8.0; 3]);
         }
@@ -1834,12 +1844,13 @@ mod pane_modes {
         s.active = 0;
         s.split_view(false).unwrap();
         assert_eq!(s.active, 3);
-        assert_eq!((size(&s, 0).0, size(&s, 3).0), (49, 48));
+        // 100 px column: 50 - 2 before the new divider, 50 - 3 - 2 after it.
+        assert_eq!((size(&s, 0).0, size(&s, 3).0), (48, 45));
         let at = s.rects[0][2];
         layout::move_divider(&mut s.rects, true, at, 0.1);
         s.layout_views();
         assert_eq!(size(&s, 0).0, (20.0 - g) as u32);
-        assert_eq!(size(&s, 3).0, (80.0 - 2.0 * g) as u32);
+        assert_eq!(size(&s, 3).0, (80.0 - VIEW_GAP) as u32);
         s.close_view().unwrap();
         assert_eq!(s.rects, layout::three());
         assert_eq!(size(&s, 0), ((100.0 - g) as u32, (60.0 - g) as u32));

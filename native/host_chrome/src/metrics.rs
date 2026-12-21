@@ -6,6 +6,9 @@
 
 // narwhal3d/design.py
 pub const MENUBAR_H: f64 = 26.0; // MEASURED design.MENUBAR_H
+pub const BRAND_ICON_PX: f64 = 16.0; // MEASURED 16 px mark at scale 1, 21 at 1.3, centred
+pub const BRAND_ICON_X: f64 = 6.0; // MEASURED left edge 6 px at scale 1
+pub const BRAND_ADVANCE: f64 = 20.0; // MEASURED "File" 20 px further right with the mark
 pub const CATEGORY_H: f64 = 78.0; // MEASURED design.CATEGORY_H
 pub const CATEGORY_BUTTON_W: f64 = 80.0; // MEASURED design.CATEGORY_BUTTON_W
 pub const CATEGORY_GAP: f64 = 3.0; // MEASURED design.CATEGORY_GAP
@@ -46,8 +49,8 @@ pub const GLYPH: f64 = 12.0; // MEASURED ui.py layers panel `glyph = _fpx(12.0)`
 pub const SWATCH_HALF: f64 = 6.0; // MEASURED layers panel `half = min(_fpx(6.0), ...)`
 
 // OURS: the Blender host drew these with Blender's menu widgets.
-pub const MENU_TITLE_PAD_X: f64 = 9.0; // OURS
-pub const MENU_FONT: f64 = 12.0; // OURS (toolbars.TAB_FONT_SIZE)
+pub const MENU_TITLE_PAD_X: f64 = 7.5; // MEASURED ~21 px between title texts at scale 1.3
+pub const MENU_FONT: f64 = 11.0; // DERIVED Blender header pulldown text (11 pt); MEASURED widths at 1.3
 pub const MENU_ROW_H: f64 = 22.0; // OURS
 pub const MENU_SEP_H: f64 = 7.0; // OURS
 pub const MENU_PAD_X: f64 = 12.0; // OURS
@@ -58,3 +61,62 @@ pub const TEXT_BASE: f64 = 7.0; // OURS baseline above a row's bottom for 12 px 
 pub const PROPS_ROW_H: f64 = 26.0; // OURS (layers ROW_H)
 pub const PROPS_LABEL_W: f64 = 84.0; // OURS
 pub const SIDEBAR_PAD: f64 = 2.0; // MEASURED toolbars.SIDEBAR_PAD
+
+// narwhal3d/design.py console + ui.py `_cmdbar_theme` (ui_core cmdbar_paint)
+pub const RADIUS: f64 = 6.0; // MEASURED design.RADIUS (console box corner)
+pub const PROMPT_FONT: f64 = 13.0; // MEASURED design.PROMPT_FONT (= `font_size` _fpx(13))
+pub const CONSOLE_INPUT_FONT: f64 = 14.0; // MEASURED design.CONSOLE_INPUT_FONT
+pub const CONSOLE_LINE_H: f64 = 16.0; // MEASURED cmdbar.LINE_H (scaled by uiscale)
+pub const CATEGORY_SEP_X0: f64 = 0.5; // MEASURED `sep_x0 = _fpx(0.5)`
+pub const CATEGORY_SEP_X1: f64 = 1.5; // MEASURED `sep_x1 = _fpx(1.5)`
+pub const CATEGORY_SEP_INSET: f64 = 8.0; // MEASURED `inset8 = _fpx(8)`
+pub const CATEGORY_SEP_ALPHA: f64 = 0.6; // MEASURED `bar_border_soft = rgb(BAR_BORDER, 0.6)`
+
+// Status bar: today's Blender header row (narwhal3d/ui.py `_draw_narwhal_statusbar`).
+pub const COORDINATE_SLOT_W: f64 = 242.0; // MEASURED design.COORDINATE_SLOT_W
+/// DERIVED Blender `U.widget_unit = round(18 x scale) + 2 x pixelsize` (pixelsize =
+/// max(1, floor(scale))): one `ui_units_x` in physical px. MEASURED 25 px at scale 1.3.
+pub fn blender_unit(scale: f64) -> f64 {
+    (18.0 * scale).round() + 2.0 * scale.floor().max(1.0)
+}
+pub const STATUS_CELL_GAP: f64 = 8.0; // DERIVED Blender buttonspacex; MEASURED 10 px at 1.3
+pub const STATUS_PAD_X: f64 = 3.0; // MEASURED first cell at x=4 (chip outline at 5) at scale 1.3
+pub const STATUS_CHIP_TOP: f64 = 8.0; // MEASURED 10 px from the band top at 1.3
+pub const STATUS_CHIP_SCALE_Y: f64 = 0.9; // MEASURED ui.py `row.scale_y = 0.9` (22 px at 1.3)
+pub const STATUS_CHIP_RADIUS: f64 = 2.5; // MEASURED ~3 px corner at 1.3
+pub const STATUS_FONT: f64 = 11.0; // DERIVED Blender widget text 11 pt
+pub const STATUS_TEXT_PAD: f64 = 4.0; // OURS label/menu text inset
+pub const STATUS_ARROW_HALF: f64 = 3.0; // OURS menu arrow half width
+pub const STATUS_INACTIVE_ALPHA: f64 = 0.5; // MEASURED inactive outline = 50% blend
+pub const STATUS_EMBOSS_ALPHA: f64 = 0.15; // MEASURED 1 px #2d3846 under a chip on #354252
+
+// Left panel (narwhal3d/ui.py `_draw_left_sidebar`, `_tool_scroll_event`)
+pub const TOOL_WHEEL_STEP: f64 = 114.0; // MEASURED `_fpx(38) * 3` per wheel notch
+pub const HEADER_CHEVRON_X: f64 = 12.0; // MEASURED chevron centre `region.width - _fpx(12)`
+pub const HEADER_CHEVRON_HALF: f64 = 4.0; // MEASURED `half = _fpx(4.0)`
+pub const SCROLL_W: f64 = 6.0; // MEASURED `tbar.scroll_indicator(..., _fpx(6), _fpx(2), _fpx(24))`
+pub const SCROLL_INSET: f64 = 2.0; // MEASURED
+pub const SCROLL_MIN: f64 = 24.0; // MEASURED
+pub const SCROLL_RADIUS: f64 = 3.0; // MEASURED `_draw_round_rect(..., _fpx(3), ...)`
+
+// Viewport title chips (narwhal3d/design.py + views.py)
+pub const TITLE_CHIP_INSET: f64 = 6.0; // MEASURED design.TITLE_CHIP_INSET
+pub const TITLE_CHIP_PAD_X: f64 = 10.0; // MEASURED design.TITLE_CHIP_PAD_X
+pub const TITLE_CHIP_PAD_Y: f64 = 6.0; // MEASURED design.TITLE_CHIP_PAD_Y
+pub const TITLE_FONT: f64 = 13.0; // MEASURED ui.py pane title `_fpx(13)` (see VIEW_TITLE_FONT)
+pub const VIEWPORT_BORDER_W: f64 = 2.0; // MEASURED design.VIEWPORT_BORDER_W
+pub const CAP_HEIGHT: f64 = 0.727; // DERIVED Inter cap height / em (blf.dimensions height of a title)
+
+// Today's Osnap panel under the left tool grid (MEASURED fresh captures at scale 1:
+// header 24 px with a 1 px top line, rows 20 px from 34 px below the panel top,
+// 13 px boxes at x 9, labels at x 27).
+pub const OSNAP_HEADER_H: f64 = 24.0;
+pub const OSNAP_ROW_H: f64 = 20.0;
+pub const OSNAP_FIRST_Y: f64 = 5.0; // row band starts 5 px under the header
+pub const OSNAP_PAD_BOTTOM: f64 = 11.0;
+pub const OSNAP_CHECK: f64 = 13.0;
+pub const OSNAP_CHECK_X: f64 = 8.0;
+pub const OSNAP_LABEL_X: f64 = 27.0;
+pub const OSNAP_TEXT_X: f64 = 10.0;
+pub const OSNAP_FONT: f64 = 12.0;
+pub const OSNAP_MAX_FRAC: f64 = 0.6; // OURS: the tool grid keeps 40 %

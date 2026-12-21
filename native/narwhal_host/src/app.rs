@@ -1093,6 +1093,7 @@ impl App {
     pub fn resize(&mut self, width: u32, height: u32) {
         self.height = height;
         self.width = width;
+        self.hud.apply_interface_scale(width, height);
         let [x, y, w, h] = self.hud.bands(width, height).viewport;
         self.scene.set_area(x, y, w, h);
         self.sync();
@@ -1246,6 +1247,11 @@ impl App {
                     Changed::default()
                 }
                 ChromeAction::EditProperty(field) => self.edit_property(field, pointer),
+                ChromeAction::ToggleOsnap(k) => {
+                    self.toggle_osnap(k);
+                    self.save_prefs_quietly();
+                    Changed::default()
+                }
                 ChromeAction::SetDisplayScope(all) => {
                     self.hud.chrome_state.display.all = all;
                     Changed::default()
@@ -1768,6 +1774,16 @@ impl App {
     /// Flips one Osnap popup row (a mode, Disable, Project or SnapToLocked) and keeps
     /// the popup open on the new state (the reference application's Osnap control stays up).
     fn toggle_osnap_row(&mut self, k: usize) {
+        self.toggle_osnap(k);
+        let v = self.hud.bands(self.width, self.height).viewport;
+        self.hud.osnap_popup = Some((
+            [v[0] + 20.0, v[1] + 40.0],
+            crate::ui::osnap_rows(&self.osnap),
+        ));
+    }
+
+    /// Toggles osnap row `k` ([`crate::ui::osnap_rows`] order) and refreshes the panel.
+    fn toggle_osnap(&mut self, k: usize) {
         use narwhal_host_snaps::Mode;
         let s = &mut self.osnap;
         match k {
@@ -1780,11 +1796,7 @@ impl App {
             k if k == Mode::ALL.len() + 1 => s.project = !s.project,
             _ => s.snap_to_locked = !s.snap_to_locked,
         }
-        let v = self.hud.bands(self.width, self.height).viewport;
-        self.hud.osnap_popup = Some((
-            [v[0] + 20.0, v[1] + 40.0],
-            crate::ui::osnap_rows(&self.osnap),
-        ));
+        self.hud.chrome_state.osnap = crate::ui::osnap_panel_rows(&self.osnap);
     }
 
     /// A layer colour swatch: sets the layer's colour as ONE Undo step.
@@ -2047,6 +2059,7 @@ impl App {
     /// changes are written back ([`App::save_prefs`]).
     pub fn load_prefs(&mut self, path: std::path::PathBuf) {
         let p = crate::prefs::load(&path);
+        self.hud.scale_percent = crate::prefs::interface_scale_percent(&path);
         for (key, on) in [
             ("grid_snap", p.grid_snap),
             ("ortho", p.ortho),
@@ -2183,6 +2196,7 @@ impl App {
         self.sync_history_cplanes();
         self.sync_grips();
         self.note_object_alignment_fallback();
+        self.hud.chrome_state.osnap = crate::ui::osnap_panel_rows(&self.osnap);
         if let Some(notice) = self
             .history
             .authority
@@ -4845,9 +4859,14 @@ impl App {
         let popup_open = self.hud.choose_popup.is_some()
             || self.hud.prop_popup.is_some()
             || self.hud.osnap_popup.is_some()
-            || self.hud.layer_popup.is_some();
+            || self.hud.layer_popup.is_some()
+            || self
+                .hud
+                .chrome
+                .as_ref()
+                .is_some_and(|c| c.open_menu().is_some());
         // The docked panel's edge is above the viewports' dividers it borders.
-        if self.over_dock_edge(x, y) {
+        if !popup_open && self.over_dock_edge(x, y) {
             let left = narwhal_host_chrome::PointerButton::Left;
             let input = ChromeInput::PointerDown { x, y, button: left };
             return self.chrome_input(input).unwrap_or(Changed {
@@ -4862,7 +4881,11 @@ impl App {
                 ..Default::default()
             };
         }
-        self.activate_at(x, y);
+        // The viewport tab strip consumes its press: a tab (or "+") never activates
+        // the pane under the strip first.
+        if popup_open || self.hud.view_tab_at(x, y).is_none() {
+            self.activate_at(x, y);
+        }
         if self.hud.choose_popup.is_none()
             && self.hud.prop_popup.is_none()
             && self.hud.osnap_popup.is_none()
@@ -6871,6 +6894,36 @@ mod tests {
     /// one for anything else says it is not implemented, and clicks on the chrome never
     /// reach the viewport.
     #[test]
+    fn the_osnap_panel_row_toggles_the_mode() {
+        let (w, h) = (1920u32, 1048u32);
+        let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        a.width = w;
+        a.enable_chrome().unwrap();
+        a.resize(w, h);
+        a.sync();
+        a.hud.encode(w, h, &mut mono).unwrap();
+        let near = narwhal_host_snaps::Mode::Near;
+        let k = crate::ui::osnap_rows(&a.osnap)
+            .iter()
+            .position(|r| r.0 == "Near")
+            .unwrap();
+        let r = a
+            .hud
+            .chrome
+            .as_ref()
+            .unwrap()
+            .frame()
+            .rect_of(&narwhal_host_chrome::Target::OsnapRow(k))
+            .expect("the Near row is drawn");
+        let before = a.osnap.enabled.contains(near);
+        a.click((r[0] + r[2]) / 2.0, h as f64 - (r[1] + r[3]) / 2.0);
+        assert_eq!(a.osnap.enabled.contains(near), !before);
+        assert!(a.hud.osnap_popup.is_none(), "the panel does not open the popup");
+        let row = a.hud.chrome_state.osnap.iter().find(|r| r.2 == k).unwrap();
+        assert_eq!(row.1, !before, "the panel shows the new state");
+    }
+
+    #[test]
     fn chrome_regions_menus_and_toolbar_buttons_drive_the_host() {
         use narwhal_host_chrome::Target;
         let (w, h) = (1280u32, 800u32);
@@ -6883,9 +6936,12 @@ mod tests {
         assert_eq!(r.status[3] - r.status[1], 37.0);
         assert_eq!(r.console[3] - r.console[1], 75.0);
         let v = r.viewport;
+        // Today's panes stand PANE_GAP inside the side panels, PANE_GAP_BOTTOM above
+        // the status bar.
+        // MEASURED: 5 px each side, 2 px above the status bar, at every scale.
         assert_eq!(
             a.scene.area,
-            [v[0], h as f64 - v[3], v[2] - v[0], v[3] - v[1]]
+            [v[0] + 5.0, h as f64 - v[3], v[2] - v[0] - 10.0, v[3] - v[1] - 2.0]
         );
         assert!(
             a.scene.area[0] > 0.0,
@@ -11924,8 +11980,8 @@ mod control_points {
         let mut runs = vec![];
         let (mut on, mut len) = (None, 0);
         for k in (x0 as i32 + 8)..(x as i32 - 8) {
-            let p = get(k as f64, y0);
-            let lit = p[3] > 0;
+            // A polygon on a half-pixel row rasterises on one of its two neighbours.
+            let lit = get(k as f64, y0.floor())[3] > 0 || get(k as f64, y0.ceil())[3] > 0;
             if Some(lit) == on {
                 len += 1;
             } else {

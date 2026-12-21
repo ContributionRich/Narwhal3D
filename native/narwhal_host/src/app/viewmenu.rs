@@ -204,7 +204,13 @@ impl App {
         self.sync();
         self.view_menu_sub = false;
         let rows = self.view_menu_rows(k, &all_rows());
-        let at = crate::ui::choose_fit([x, y], &rows, self.width, self.height);
+        let at = crate::ui::choose_fit(
+            [x, y],
+            &rows,
+            self.width,
+            self.height,
+            self.hud.chrome_state.scale,
+        );
         self.hud.choose_popup = Some((at, rows));
         self.view_menu = Some(k);
         Some(Changed {
@@ -232,10 +238,16 @@ impl App {
             Some(Row::PanZoomRotate) => {
                 // The submenu opens beside its row (OURS: to the right, top-aligned).
                 let all = self.view_menu_rows(k, &all_rows());
-                let r = crate::ui::choose_rows(at, &all)[row];
+                let r = crate::ui::choose_rows(at, &all, self.hud.chrome_state.scale)[row];
                 self.view_menu_sub = true;
                 let sub = self.view_menu_rows(k, &SUB_ROWS);
-                let at = crate::ui::choose_fit([r[0] + r[2], r[1]], &sub, self.width, self.height);
+                let at = crate::ui::choose_fit(
+                    [r[0] + r[2], r[1]],
+                    &sub,
+                    self.width,
+                    self.height,
+                    self.hud.chrome_state.scale,
+                );
                 self.hud.choose_popup = Some((at, sub));
                 self.view_menu = Some(k);
                 self.sync();
@@ -290,7 +302,7 @@ mod tests {
     }
 
     fn pick(a: &mut App, row: Row) {
-        let (at, rows) = a.hud.choose_popup.clone().expect("the title menu");
+        let (_, rows) = a.hud.choose_popup.clone().expect("the title menu");
         let list = if rows.len() == SUB_ROWS.len() {
             SUB_ROWS.to_vec()
         } else {
@@ -298,7 +310,7 @@ mod tests {
         };
         assert_eq!(rows.len(), list.len());
         let k = list.iter().position(|r| *r == row).unwrap();
-        let r = crate::ui::choose_rows(at, &rows)[k];
+        let r = a.hud.choose_layout().unwrap().1[k];
         a.press_with(r[0] + 5.0, r[1] + r[3] / 2.0, false, false);
     }
 
@@ -722,13 +734,18 @@ mod tests {
         a.cursor(x, y);
         a.right_click();
         let (at, rows) = a.hud.choose_popup.clone().expect("the menu");
-        let boxes = crate::ui::choose_rows(at, &rows);
-        let last = boxes.last().unwrap();
-        assert!(at[1] >= 4.0 && last[1] + last[3] <= 796.0, "{at:?} {last:?}");
+        // Taller than 80 % of the window (MEASURED today's ~741 px menu): the frame
+        // fits at 640 px and the rows scroll inside it.
+        let (f, boxes, _) = a.hud.choose_layout().unwrap();
+        assert!(at[1] >= 4.0 && f[1] + f[3] <= 796.0, "{at:?} {f:?}");
+        assert!(f[3] <= 0.8 * 800.0);
         assert!(at[1] < y, "moved up to fit");
-        let sep = rows.iter().position(|r| r == crate::ui::POPUP_SEPARATOR).unwrap();
+        let sep = rows
+            .iter()
+            .position(|r| r == crate::ui::POPUP_SEPARATOR)
+            .unwrap();
         assert_eq!(boxes[sep][3], 9.0);
         let longest = "~  Shade Selected Objects Only".len() as f64;
-        assert!(last[2] >= longest * 0.6 * crate::ui::FONT_PX);
+        assert!(f[2] >= longest * 0.6 * crate::ui::FONT_PX);
     }
 }

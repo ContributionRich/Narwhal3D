@@ -86,6 +86,73 @@ fn texts(ops: &[PaintOp]) -> Vec<String> {
 }
 
 #[test]
+fn the_osnap_panel_sits_under_the_tool_grid_and_toggles_rows() {
+    let mut c = Chrome::new(&registry()).unwrap();
+    let mut st = state();
+    st.osnap = vec![
+        ("End".into(), true, 1),
+        ("Near".into(), false, 5),
+        ("Disable".into(), false, 11),
+    ];
+    let ops = lay(&mut c, &st);
+    let t = texts(&ops);
+    assert!(["Osnap", "End", "Near", "Disable"]
+        .iter()
+        .all(|w| t.iter().any(|x| x == w)));
+    let left = Chrome::regions(W, H, 1.0).left;
+    // MEASURED today's app at scale 1: header 24, rows 20 from 5 under it, pad 11.
+    let top = left[1] + 24.0 + 3.0 * 20.0 + 11.0;
+    let row = c.frame().rect_of(&Target::OsnapRow(5)).unwrap();
+    assert_eq!(
+        row,
+        [
+            left[0],
+            top - 24.0 - 5.0 - 40.0,
+            left[2],
+            top - 24.0 - 5.0 - 20.0
+        ]
+    );
+    // The tool grid ends at the panel's top.
+    let tools: Vec<Rect> = (0..40)
+        .filter_map(|i| c.frame().rect_of(&Target::Tool(i)))
+        .collect();
+    assert!(!tools.is_empty());
+    assert!(tools.iter().all(|r| r[1] >= top - 1e-9), "{tools:?}");
+    assert_eq!(
+        click(&mut c, row, PointerButton::Left),
+        vec![Action::ToggleOsnap(5), Action::Redraw]
+    );
+    // A tall panel (capped at 60 % of the space) pushes the grid up: no tool under it.
+    st.osnap = (0..20).map(|k| (format!("R{k}"), false, k)).collect();
+    lay(&mut c, &st);
+    let header = left[3] - 30.0;
+    let cap = left[1] + (header - left[1]) * 0.6;
+    let tools: Vec<Rect> = (0..60)
+        .filter_map(|i| c.frame().rect_of(&Target::Tool(i)))
+        .collect();
+    assert!(tools.iter().all(|r| r[1] >= cap - 1e-9), "{cap} {tools:?}");
+    assert!(
+        c.frame().rect_of(&Target::OsnapRow(19)).is_none(),
+        "clipped rows"
+    );
+    // No rows: no panel.
+    st.osnap.clear();
+    lay(&mut c, &st);
+    assert!(c.frame().rect_of(&Target::OsnapRow(5)).is_none());
+}
+
+#[test]
+fn the_bars_never_shrink_below_scale_one() {
+    // MEASURED today's app at 1280 x 800: panels at ~0.65, menu bar 26 and status 37.
+    let r = Chrome::regions(W, H, 0.65);
+    assert_eq!(r.menubar[3] - r.menubar[1], 26.0);
+    assert_eq!(r.status[3] - r.status[1], 37.0);
+    assert!(r.left[2] < 126.0, "the panels still shrink");
+    let r = Chrome::regions(W, H, 1.3);
+    assert!((r.menubar[3] - r.menubar[1] - 26.0 * 1.3).abs() < 1e-9);
+}
+
+#[test]
 fn regions_match_the_app_metrics() {
     let r = Chrome::regions(W, H, 1.0);
     assert_eq!(r.menubar, [0.0, 874.0, 1600.0, 900.0]);
@@ -154,14 +221,15 @@ fn golden_boxes() {
     let mut c = Chrome::new(&registry()).unwrap();
     lay(&mut c, &state());
     let f = c.frame();
-    // Menubar titles: 4 px start, 9 px pad either side, measured text.
+    // Menubar titles: 4 px start, 7.5 px pad either side (MEASURED today's topbar),
+    // measured 11 px text.
     assert_eq!(
         f.rect_of(&Target::MenuTitle(0)),
-        Some([4.0, 875.0, 46.0, 900.0])
+        Some([4.0, 875.0, 41.0, 900.0])
     );
     assert_eq!(
         f.rect_of(&Target::MenuTitle(1)),
-        Some([46.0, 875.0, 88.0, 900.0])
+        Some([41.0, 875.0, 78.0, 900.0])
     );
     // Category strip: 7 px pad, 80 px buttons, 3 px gaps.
     assert_eq!(
@@ -613,6 +681,33 @@ fn display_panel_controls_return_actions() {
     assert_eq!(s.display.current_mode(), None);
     s.display.viewports[0].1 = "Shaded".into();
     assert_eq!(s.display.current_mode(), Some("Shaded"));
+}
+
+#[test]
+fn the_brand_mark_leads_the_menu_bar_once_loaded() {
+    use narwhal_host_chrome::BRAND_ICON;
+    let mut c = Chrome::new(&registry()).unwrap();
+    let st = state();
+    lay(&mut c, &st);
+    let file0 = c.frame().rect_of(&Target::MenuTitle(0)).unwrap();
+    c.mark_icon_ready(BRAND_ICON);
+    let ops = lay(&mut c, &st);
+    let id = c.icon_ids()[BRAND_ICON];
+    let r = ops
+        .iter()
+        .find_map(|o| match o {
+            PaintOp::Image { image, rect, .. } if *image == id => Some(*rect),
+            _ => None,
+        })
+        .expect("the brand mark is drawn");
+    let s = st.scale;
+    // MEASURED today's app: 16 px at x 6, centred in the bar; the menus move 20 px.
+    assert_eq!(
+        (r[0] as f64, (r[2] - r[0]) as f64),
+        ((6.0 * s).round(), (16.0 * s).round())
+    );
+    let file1 = c.frame().rect_of(&Target::MenuTitle(0)).unwrap();
+    assert_eq!(file1[0] - file0[0], 20.0 * s);
 }
 
 #[test]

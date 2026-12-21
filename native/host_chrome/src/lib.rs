@@ -169,6 +169,9 @@ pub struct ChromeState {
     pub report: ReportPanel,
     pub library: LibraryPanel,
     pub ai: AiPanel,
+    /// The Osnap panel under the tool grid: `(label, checked, host row index)` per
+    /// row (empty: no panel). MEASURED today's `ui.py` osnap panel rows.
+    pub osnap: Vec<(String, bool, usize)>,
 }
 
 /// The floating panel's resize grip side, at scale 1 (OURS).
@@ -199,6 +202,7 @@ impl Default for ChromeState {
             report: ReportPanel::default(),
             library: LibraryPanel::default(),
             ai: AiPanel::default(),
+            osnap: Vec::new(),
         }
     }
 }
@@ -253,6 +257,8 @@ pub enum Target {
     DisplayMode(String),
     /// Display panel: a viewport row, by pane index.
     DisplayViewport(usize),
+    /// An Osnap panel row (the host's row index).
+    OsnapRow(usize),
     /// Bug Report panel: the category box, the text box, a check (ui_core order), Submit.
     ReportCategory,
     ReportText,
@@ -351,6 +357,9 @@ pub enum Action {
     EditProperty(PropField),
     /// Display panel: apply modes to every viewport (true) or the active one.
     SetDisplayScope(bool),
+    /// Osnap panel: toggle the host's osnap row (its index in `ChromeState::osnap`'s
+    /// third field).
+    ToggleOsnap(usize),
     /// Display panel: set this display mode on the viewports "Apply to" names.
     SetDisplayMode(String),
     /// Display panel: make this pane (index) the active viewport.
@@ -417,6 +426,17 @@ impl Frame {
 /// Text width in pixels for `(text, px)`, as the painter shapes it.
 pub type Measure<'a> = dyn FnMut(&str, f64) -> f64 + 'a;
 
+/// The scale of the Blender-drawn bars (menu bar, its menus, status bar): MEASURED on
+/// today's app, they never shrink below scale 1 (at 1280 x 800 the panels draw at ~0.65
+/// but the menu bar and status bar at 1.0) and grow with the interface scale above it.
+pub fn bar_scale(s: f64) -> f64 {
+    s.max(1.0)
+}
+
+/// Today's brand mark (`launch/narwhal3d.png`), named relative to the icon directory
+/// (`narwhal3d/icons`) the host registers icons from.
+pub const BRAND_ICON: &str = "../../launch/narwhal3d.png";
+
 /// The chrome: content, open-menu state, hover, and the last frame's hit map.
 pub struct Chrome {
     menus: Vec<(String, Vec<MenuRow>)>,
@@ -435,10 +455,38 @@ pub struct Chrome {
     category_strip: Rect,
     category_max: f64,
     category_step: f64,
+    /// Left tool grid vertical scroll per category (physical px), and the grid viewport,
+    /// scroll limit and wheel step last drawn (MEASURED ui.py `_tool_scroll`).
+    tool_scroll: BTreeMap<String, f64>,
+    tool_view: Rect,
+    tool_max: f64,
+    tool_step: f64,
+    tool_category: Option<String>,
 }
 
 /// First image id the chrome uses (hosts keep lower ids for their own images).
 pub const ICON_ID_BASE: u32 = 1000;
+
+/// A rounded rectangle (list coordinates) with an optional one-pixel `border` outside a
+/// `fill` inset by one pixel -- the way today's painter draws boxes and chips
+/// (ui_core `cmdbar_paint::round_rect`, same corner tessellation).
+pub fn round_rect(
+    l: &mut DrawList,
+    r: Rect,
+    radius: f64,
+    fill: [f64; 4],
+    border: Option<[f64; 4]>,
+) -> Result<(), DrawListError> {
+    use narwhal_ui_core::ui_popup_paint_workspace_snapshot::round_rect_tris;
+    let mut r = r;
+    let mut radius = radius;
+    if let Some(b) = border {
+        l.tris(&round_rect_tris(r, radius), b)?;
+        r = [r[0] + 1.0, r[1] + 1.0, r[2] - 1.0, r[3] - 1.0];
+        radius = (radius - 1.0).max(0.0);
+    }
+    l.tris(&round_rect_tris(r, radius), fill)
+}
 
 fn rgba(theme: ThemeId, name: &str) -> [f64; 4] {
     let c = token_rgb(theme, name).unwrap_or([255, 0, 255]);
@@ -493,6 +541,7 @@ impl Chrome {
         for tab in DockTab::ALL {
             names.insert(tab.icon().to_owned());
         }
+        names.insert(BRAND_ICON.to_owned());
         let icon_ids = names
             .into_iter()
             .enumerate()
@@ -512,6 +561,11 @@ impl Chrome {
             category_strip: [0.0; 4],
             category_max: 0.0,
             category_step: 0.0,
+            tool_scroll: BTreeMap::new(),
+            tool_view: [0.0; 4],
+            tool_max: 0.0,
+            tool_step: 0.0,
+            tool_category: None,
         })
     }
 
@@ -616,6 +670,11 @@ impl Chrome {
         self.hover.as_ref()
     }
 
+    /// The category whose tool grid was last drawn (the one a wheel notch scrolls).
+    fn tool_scroll_key(&self) -> Option<String> {
+        self.tool_category.clone()
+    }
+
     fn active_tab<'a>(&'a self, state: &'a ChromeState) -> Option<&'a str> {
         state
             .active_tab
@@ -649,7 +708,7 @@ impl Chrome {
     /// The regions with a docked panel `panel_w` wide (scale 1; 0 = closed).
     pub fn regions_panel(width: u32, height: u32, scale: f64, panel_w: f64) -> Regions {
         let (w, h, s) = (width as f64, height as f64, scale);
-        let menubar = [0.0, (h - m::MENUBAR_H * s).max(0.0), w, h];
+        let menubar = [0.0, (h - m::MENUBAR_H * bar_scale(s)).max(0.0), w, h];
         let category = [
             0.0,
             (menubar[1] - m::CATEGORY_H * s).max(0.0),
@@ -658,7 +717,7 @@ impl Chrome {
         ];
         let console_h = (m::COMMAND_BOX_H + 2.0 * m::COMMAND_MARGIN) * s;
         let console = [0.0, (category[1] - console_h).max(0.0), w, category[1]];
-        let status_top = (m::STATUS_H * s).min(console[1]);
+        let status_top = (m::STATUS_H * bar_scale(s)).min(console[1]);
         let status = [0.0, 0.0, w, status_top];
         let left_x1 = (m::LEFT_PANEL_W * s).min(w);
         let right_x0 = (w - (m::RIGHT_RAIL_W + panel_w) * s).max(left_x1);
@@ -700,7 +759,7 @@ impl Chrome {
             hits.push(([x - g, r[1], x + g, r[3]], Target::DockEdge));
         }
         if self.open.is_some() {
-            self.draw_dropdowns(l, width, &regions, t, s, measure, &mut hits)?;
+            self.draw_dropdowns(l, width, &regions, t, bar_scale(s), measure, &mut hits)?;
         }
         self.frame = Frame {
             width,
@@ -733,7 +792,7 @@ impl Chrome {
         measure: &mut Measure,
         hits: &mut Vec<(Rect, Target)>,
     ) -> Result<(), DrawListError> {
-        let (t, s) = (state.theme, state.scale);
+        let (t, s) = (state.theme, bar_scale(state.scale));
         let bar = r.menubar;
         l.rect(bar, rgba(t, "BAR_BG"))?;
         l.rect(
@@ -743,6 +802,19 @@ impl Chrome {
         hits.push((bar, Target::Surface));
         let font = m::MENU_FONT * s;
         let mut x = 4.0 * s;
+        // Today's app mark at the left of the bar (MEASURED ui.py `_draw_narwhal_menubar`:
+        // a label with the brand icon, then the menus), when the image loaded.
+        let size = m::BRAND_ICON_PX * s;
+        let top = bar[3] - (bar[3] - bar[1] - size) / 2.0;
+        let brand = [
+            m::BRAND_ICON_X * s,
+            top - size,
+            m::BRAND_ICON_X * s + size,
+            top,
+        ];
+        if self.icon(l, BRAND_ICON, brand)? {
+            x += m::BRAND_ADVANCE * s;
+        }
         let open_menu = self.open.as_ref().map(|p| p[0]);
         for (i, (title, _)) in self.menus.iter().enumerate() {
             let w = measure(title, font) + 2.0 * m::MENU_TITLE_PAD_X * s;
@@ -810,11 +882,28 @@ impl Chrome {
                 strip[1] + m::CATEGORY_INSET * s,
                 strip[3] - m::CATEGORY_INSET * s,
             );
+            // MEASURED ui_core `cmdbar_paint::paint_tab_row` (today's strip): active and
+            // hovered buttons are CHIP_RADIUS chips; every inactive button has a soft
+            // BAR_BORDER separator just right of it, inset 8 px top and bottom.
             let is_active = active == Some(name.as_str());
+            let radius = m::CHIP_RADIUS * s;
             if is_active {
-                l.rect([x0, y0, x1, y1], rgba(t, "ACCENT_DEEP"))?;
-            } else if self.hover == Some(Target::Category(name.clone())) {
-                l.rect([x0, y0, x1, y1], rgba(t, "RIBBON_HOVER"))?;
+                round_rect(l, [x0, y0, x1, y1], radius, rgba(t, "ACCENT_DEEP"), None)?;
+            } else {
+                if self.hover == Some(Target::Category(name.clone())) {
+                    round_rect(l, [x0, y0, x1, y1], radius, rgba(t, "RIBBON_HOVER"), None)?;
+                }
+                let mut soft = rgba(t, "BAR_BORDER");
+                soft[3] = m::CATEGORY_SEP_ALPHA;
+                l.rect(
+                    [
+                        x1 + m::CATEGORY_SEP_X0 * s,
+                        y0 + m::CATEGORY_SEP_INSET * s,
+                        x1 + m::CATEGORY_SEP_X1 * s,
+                        y1 - m::CATEGORY_SEP_INSET * s,
+                    ],
+                    soft,
+                )?;
             }
             let cx = (x0 + x1) / 2.0;
             let icon_top = y1 - m::CATEGORY_ICON_TOP * s;
@@ -884,6 +973,25 @@ impl Chrome {
             rgba(t, "BORDER"),
         )?;
         let name = self.active_tab(state).unwrap_or("").to_owned();
+        // MEASURED ui.py `_draw_left_sidebar`: the header is a drop-down -- a TEXT_MUTED
+        // chevron HEADER_CHEVRON_X from the right edge.
+        {
+            let half = m::HEADER_CHEVRON_HALF * s;
+            let cx = panel[2] - m::HEADER_CHEVRON_X * s;
+            let cy = header[1] + header_h / 2.0;
+            l.tris(
+                &[
+                    cx - half,
+                    cy + half * 0.5,
+                    cx + half,
+                    cy + half * 0.5,
+                    cx,
+                    cy - half * 0.6,
+                ]
+                .map(|v| v as f32),
+                rgba(t, "TEXT_MUTED"),
+            )?;
+        }
         l.text(
             panel[0] + m::HEADER_TEXT_X * s,
             header[1] + m::HEADER_TEXT_X * s,
@@ -899,13 +1007,17 @@ impl Chrome {
             .find(|(n, _)| *n == name)
             .map(|(_, b)| b.clone())
             .unwrap_or_default();
-        let viewport = [panel[0], panel[1], panel[2], header[1]];
+        let osnap_top = self.draw_osnap_panel(l, panel, header[1], state, hits)?;
+        let viewport = [panel[0], osnap_top, panel[2], header[1]];
         let cell = m::TOOL_CELL * s;
+        self.tool_view = viewport;
+        self.tool_step = m::TOOL_WHEEL_STEP * s;
+        let offset = self.tool_scroll.get(&name).copied().unwrap_or(0.0);
         let Ok(snap) = toolbar::build_context_scroll_snapshot(
             0,
             buttons.len(),
             viewport,
-            0.0,
+            offset,
             cell,
             toolbar::CONTEXT_COLUMNS,
             m::TOOL_GAP * s,
@@ -970,8 +1082,118 @@ impl Chrome {
             hits.push((c.hit_rect, Target::Tool(i)));
         }
         l.clip_pop()?;
+        // Stale offsets (window grown, scale changed) clamp to the current limit.
+        self.tool_max = snap.max_offset;
+        self.tool_scroll.insert(name.clone(), snap.offset);
+        self.tool_category = Some(name);
+        // MEASURED ui.py: the overflow indicator, CHIP_BG track and BORDER_STRONG thumb.
+        if let Ok(Some(bar)) = toolbar::scroll_indicator(
+            viewport,
+            snap.offset,
+            snap.max_offset,
+            snap.content_extent,
+            m::SCROLL_W * s,
+            m::SCROLL_INSET * s,
+            m::SCROLL_MIN * s,
+        ) {
+            let radius = m::SCROLL_RADIUS * s;
+            round_rect(l, bar.track, radius, rgba(t, "CHIP_BG"), None)?;
+            round_rect(l, bar.thumb, radius, rgba(t, "BORDER_STRONG"), None)?;
+        }
         self.tool_buttons = buttons;
         Ok(())
+    }
+
+    /// Today's Osnap panel along the bottom of the left panel (MEASURED fresh captures of
+    /// ui.py's left sidebar): a PANEL_HEADER_BG "Osnap" header under a BORDER line, then
+    /// one checkbox row per mode. Returns the panel's top (list y), where the tool grid
+    /// ends; the panel takes at most OSNAP_MAX_FRAC of the space under the header.
+    fn draw_osnap_panel(
+        &self,
+        l: &mut DrawList,
+        panel: Rect,
+        grid_top: f64,
+        state: &ChromeState,
+        hits: &mut Vec<(Rect, Target)>,
+    ) -> Result<f64, DrawListError> {
+        let rows = &state.osnap;
+        if rows.is_empty() {
+            return Ok(panel[1]);
+        }
+        let (t, s) = (state.theme, state.scale);
+        let want =
+            (m::OSNAP_HEADER_H + rows.len() as f64 * m::OSNAP_ROW_H + m::OSNAP_PAD_BOTTOM) * s;
+        let h = want.min((grid_top - panel[1]) * m::OSNAP_MAX_FRAC).max(0.0);
+        let top = panel[1] + h;
+        let box_ = [panel[0], panel[1], panel[2], top];
+        hits.push((box_, Target::Surface));
+        let head_h = m::OSNAP_HEADER_H * s;
+        l.rect(
+            [panel[0], top - head_h, panel[2], top],
+            rgba(t, "PANEL_HEADER_BG"),
+        )?;
+        l.rect([panel[0], top - 1.0, panel[2], top], rgba(t, "BORDER"))?;
+        let font = m::OSNAP_FONT * s;
+        l.text(
+            panel[0] + m::OSNAP_TEXT_X * s,
+            top - head_h + (head_h - font * 0.72) / 2.0,
+            font,
+            0,
+            rgba(t, "TEXT_STRONG"),
+            b"Osnap",
+        )?;
+        l.clip_push(
+            panel[0] as i32,
+            panel[1] as i32,
+            (panel[2] - panel[0]) as i32,
+            (top - head_h - panel[1]).max(0.0) as i32,
+        )?;
+        let cb = (m::OSNAP_CHECK * s).round();
+        for (k, (label, on, row)) in rows.iter().enumerate() {
+            let row_top = top - head_h - m::OSNAP_FIRST_Y * s - k as f64 * m::OSNAP_ROW_H * s;
+            let row_bot = row_top - m::OSNAP_ROW_H * s;
+            if row_bot < panel[1] {
+                break;
+            }
+            let cy = (row_top + row_bot) / 2.0;
+            let bx = (panel[0] + m::OSNAP_CHECK_X * s).round();
+            let by = (cy - cb / 2.0).round();
+            let b = [bx, by, bx + cb, by + cb];
+            if *on {
+                round_rect(l, b, 2.0 * s, rgba(t, "ACCENT"), None)?;
+                // The check mark: two strokes, white.
+                let p = |u: f64, v: f64| [(bx + u * cb) as f32, (by + v * cb) as f32];
+                let (a, c, d) = (p(0.22, 0.52), p(0.42, 0.30), p(0.78, 0.72));
+                l.line_width((1.6 * s).max(1.0))?;
+                l.lines(
+                    &[a[0], a[1], c[0], c[1], c[0], c[1], d[0], d[1]],
+                    [1.0, 1.0, 1.0, 1.0],
+                )?;
+                l.line_width(s)?;
+            } else {
+                round_rect(
+                    l,
+                    b,
+                    2.0 * s,
+                    rgba(t, "LIST_BG"),
+                    Some(rgba(t, "BORDER_STRONG")),
+                )?;
+            }
+            l.text(
+                panel[0] + m::OSNAP_LABEL_X * s,
+                cy - font * 0.36,
+                font,
+                0,
+                rgba(t, "TEXT"),
+                label.as_bytes(),
+            )?;
+            hits.push((
+                [panel[0], row_bot, panel[2], row_top],
+                Target::OsnapRow(*row),
+            ));
+        }
+        l.clip_pop()?;
+        Ok(top)
     }
 
     fn draw_right(
@@ -1673,6 +1895,24 @@ impl Chrome {
             Input::Wheel { x, y, down } => {
                 let [x0, y0, x1, y1] = self.category_strip;
                 let fy = height - y;
+                let [tx0, ty0, tx1, ty1] = self.tool_view;
+                // MEASURED ui.py PTR_SCROLL_TOOL_BAND: a notch over the left tool grid
+                // scrolls it `_fpx(38) * 3` px, down = later tools, clamped.
+                if self.open.is_none() && x >= tx0 && x < tx1 && fy >= ty0 && fy < ty1 {
+                    let Some(name) = self.tool_scroll_key() else {
+                        return Vec::new();
+                    };
+                    let cur = self.tool_scroll.get(&name).copied().unwrap_or(0.0);
+                    let next = (cur
+                        + if down {
+                            self.tool_step
+                        } else {
+                            -self.tool_step
+                        })
+                    .clamp(0.0, self.tool_max.max(0.0));
+                    self.tool_scroll.insert(name, next);
+                    return vec![Action::Redraw];
+                }
                 if self.open.is_some() || !(x >= x0 && x < x1 && fy >= y0 && fy < y1) {
                     return Vec::new();
                 }
@@ -1865,6 +2105,9 @@ impl Chrome {
             }
             Target::Property(field) if button == PointerButton::Left => {
                 vec![Action::EditProperty(field)]
+            }
+            Target::OsnapRow(k) if button == PointerButton::Left => {
+                vec![Action::ToggleOsnap(k), Action::Redraw]
             }
             t @ (Target::DisplayScope(_) | Target::DisplayMode(_) | Target::DisplayViewport(_))
                 if button == PointerButton::Left =>

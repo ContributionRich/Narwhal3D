@@ -310,6 +310,7 @@ fn headless(args: Args, started: Instant) -> Result<(), String> {
     }
     // RT-06: a startup file that failed fails the run (non-zero exit), not exit 0.
     startup_file(&mut app, &args, opened)?;
+    app.hud.follow_interface_scale = true;
     app.resize(args.size.0, args.size.1);
     let target = Offscreen::new(&gpu, args.size.0, args.size.1);
     let mut overlay = narwhal_host::ui::Overlay::new(&gpu, narwhal_host::render::UI_FORMAT)?;
@@ -770,6 +771,8 @@ mod window {
                     // monitor or the scale changed; marker/dash/line sizes follow.
                     self.app.hud.chrome_state.scale = scale_factor;
                     if let Some(live) = &mut self.live {
+                        // Today's interface scale follows the physical window size.
+                        self.app.resize(live.config.width, live.config.height);
                         live.window.request_redraw();
                     }
                 }

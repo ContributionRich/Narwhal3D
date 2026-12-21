@@ -133,6 +133,14 @@ pub fn load(path: &Path) -> Prefs {
     Prefs::from_map(&us::read_preferences(path))
 }
 
+/// MEASURED narwhal3d/ui.py `interface_scale_percent`: the saved `interface_scale`
+/// (percent, 0 = Automatic) shared with today's app, or None when absent.
+pub fn interface_scale_percent(path: &Path) -> Option<i64> {
+    us::read_preferences(path)
+        .get("interface_scale")
+        .and_then(Value::as_i64)
+}
+
 /// Saves `prefs` into `path`, keeping every other key.
 pub fn save(path: &Path, prefs: &Prefs) -> Result<(), String> {
     us::update_preferences(path, |data| prefs.write_into(data)).map_err(|e| {
