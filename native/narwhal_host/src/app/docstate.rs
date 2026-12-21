@@ -391,6 +391,26 @@ impl App {
     fn reopen_recovery(&mut self, r: &Recovery) -> Result<String, String> {
         let doc = hd::Document::open_recovery(r).map_err(|e| e.message().to_string())?;
         let shown = crate::authority::display_cache(&doc)?;
+        let settings = self
+            .autosave_settings
+            .clone()
+            .unwrap_or_else(|| AutosaveSettings {
+                minutes: narwhal_host_document::autosave::DEFAULT_MINUTES,
+                folder: r
+                    .file
+                    .parent()
+                    .unwrap_or_else(|| std::path::Path::new("."))
+                    .to_path_buf(),
+            });
+        let resumed = Autosave::resume(settings, &doc, r).map_err(|e| e.message().to_string())?;
+        if let Some((_, _, mut old)) = self.autosave.take() {
+            if old.file() == r.file {
+                old.wait().map_err(|e| e.message().to_string())?;
+            } else {
+                old.finish().map_err(|e| e.message().to_string())?;
+            }
+        }
+        let path = doc.path().map(std::path::Path::to_path_buf);
         let authority = crate::authority::Authority::from_document(doc);
         let n = shown.objects.len();
         self.scene.doc = shown;
@@ -398,11 +418,7 @@ impl App {
         self.history = crate::edit::History::with_authority(authority);
         self.generation += 1;
         self.scene.rebuild();
-        // The recovered work now autosaves to its own file; the old one goes.
-        std::fs::remove_file(&r.file).ok();
-        let mut origin = r.file.as_os_str().to_owned();
-        origin.push(".origin");
-        std::fs::remove_file(origin).ok();
+        self.autosave = Some((self.generation, path, resumed));
         Ok(format!("Recovered {n} object(s); save to keep them"))
     }
 }
@@ -533,10 +549,79 @@ mod tests {
         typed(&mut b, "Yes\n");
         assert_eq!(b.scene.doc.objects.len(), 1, "{}", last(&b));
         assert!(doc(&b).is_modified());
-        assert!(pending_recoveries(&settings.folder).unwrap().is_empty());
+        assert_eq!(pending_recoveries(&settings.folder).unwrap().len(), 1);
+        b.autosave_finish().unwrap();
         // A clean exit leaves nothing behind.
         a.autosave_finish().unwrap();
         assert!(!b.offer_recovery(&settings));
         std::fs::remove_dir_all(dir).ok();
+    }
+    #[cfg(feature = "exact")]
+    #[test]
+    fn recovery_offer_restores_exact_cylinder_without_touching_live_history() {
+        let dir = scratch();
+        let settings = AutosaveSettings::resolve(None, &dir, Some("0.000001"));
+        let mut a = app();
+        a.autosave_settings = Some(settings.clone());
+        a.autosave_tick(std::time::Instant::now()).unwrap();
+        typed(&mut a, "Cylinder\n0,0,0\n2\n5\n");
+        assert_eq!(doc(&a).objects().count(), 1, "{}", last(&a));
+        let expected = doc(&a).objects().next().unwrap().clone();
+        assert_eq!(
+            expected.master.as_ref().unwrap().summary["face_types"],
+            serde_json::json!({"CYLINDER":1,"PLANE":2})
+        );
+        let archive = doc(&a).geometry_archive(expected.id).unwrap();
+        let history = doc(&a).undo_count();
+        let control_path = dir.join("control.narwhal");
+        doc(&a)
+            .narwhal_snapshot()
+            .unwrap()
+            .0
+            .write(&control_path)
+            .unwrap();
+        let control = hd::Document::open_narwhal(&control_path).unwrap();
+        assert!(a
+            .autosave_tick(std::time::Instant::now() + std::time::Duration::from_secs(1))
+            .unwrap());
+        a.autosave.as_mut().unwrap().2.wait().unwrap();
+        assert_eq!(doc(&a).undo_count(), history);
+        typed(&mut a, "Undo\nRedo\n");
+        assert_eq!(doc(&a).geometry_archive(expected.id).unwrap(), archive);
+        drop(a); // leave the actual recovery file, as a crashed session does
+        let mut b = app();
+        assert!(b.offer_recovery(&settings));
+        assert!(last(&b).contains("Reopen it? (Yes/No)"));
+        typed(&mut b, "Yes\n");
+        let actual = doc(&b).object(expected.id).unwrap();
+        assert_eq!(
+            actual.master.as_ref().unwrap().bintools,
+            expected.master.as_ref().unwrap().bintools
+        );
+        assert_eq!(
+            actual.master.as_ref().unwrap().summary,
+            expected.master.as_ref().unwrap().summary
+        );
+        assert_eq!(actual.geometry.recipe(), expected.geometry.recipe());
+        assert_eq!(
+            actual.attributes,
+            control.object(expected.id).unwrap().attributes
+        );
+        assert_eq!(
+            doc(&b).geometry_archive(expected.id).unwrap(),
+            control.geometry_archive(expected.id).unwrap()
+        );
+        assert_eq!(doc(&b).undo_count(), 0);
+        assert!(doc(&b).is_modified());
+        assert_eq!(
+            pending_recoveries(&settings.folder).unwrap().len(),
+            1,
+            "accepting recovery must survive a second crash before Save"
+        );
+        let mut c = app();
+        assert!(c.offer_recovery(&settings));
+        b.autosave_finish().unwrap();
+        assert!(pending_recoveries(&settings.folder).unwrap().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
