@@ -77,16 +77,6 @@ def _native_nearest():
     return native_nearest
 
 
-def closed_curve_area(curve, n: int = 512) -> float | None:
-    """Area enclosed by a closed planar curve; None if not closed or non-planar."""
-    if not curve.IsClosed:
-        return None
-    d = curve.Domain
-    t0, t1 = d.T0, d.T1
-    pts = [_xyz(curve.PointAt(t0 + (t1 - t0) * i / n)) for i in range(n)]
-    return _native_nearest().closed_curve_area(pts)
-
-
 # ---------------------------------------------------------------------------
 # surfaces and solids (Rust Gauss-Legendre quadrature per NURBS knot span)
 # ---------------------------------------------------------------------------
@@ -139,38 +129,22 @@ def _nurbs_faces(geom):
     raise ValueError(f"unsupported geometry for NURBS quadrature: {type(geom).__name__}")
 
 
-def _nurbs_mass(geom):
-    """Accumulate Rust Gauss-Legendre surface area, volume and first moments."""
+def _nurbs_mass(geom, solid):
+    """``(mass, mass_err, centroid, centroid_err)`` of `geom`'s untrimmed faces, by Rust."""
     nn = _native_nearest()
-    area = area_err = vol = vol_err = 0.0
-    a_mom = [0.0, 0.0, 0.0]
-    a_mom_err = [0.0, 0.0, 0.0]
-    v_mom = [0.0, 0.0, 0.0]
-    v_mom_err = [0.0, 0.0, 0.0]
-    for ns, rev in _nurbs_faces(geom):
-        r = nn.nurbs_surface_mass(ns, orientation_reversed=rev)
-        area += r[0]
-        area_err += r[1]
-        vol += r[2]
-        vol_err += r[3]
-        for k in range(3):
-            a_mom[k] += r[4 + k]
-            a_mom_err[k] += r[7 + k]
-            v_mom[k] += r[10 + k]
-            v_mom_err[k] += r[13 + k]
-    return area, area_err, vol, vol_err, a_mom, a_mom_err, v_mom, v_mom_err
+    return nn.surface_mass_total(
+        [nn.nurbs_surface_mass(ns, orientation_reversed=rev) for ns, rev in _nurbs_faces(geom)],
+        solid)
 
 
 def surface_area_with_error(geom) -> tuple[float, float]:
     """`(area, err)` of an untrimmed NURBS brep/surface via Rust quadrature."""
-    area, err = _nurbs_mass(geom)[:2]
-    return area, max(err, abs(area) * 1e-14)
+    return _nurbs_mass(geom, False)[:2]
 
 
 def solid_volume_with_error(geom) -> tuple[float, float]:
     """`(volume, err)` of a closed untrimmed NURBS brep via Rust divergence quadrature."""
-    _, _, vol, err = _nurbs_mass(geom)[:4]
-    return abs(vol), max(err, abs(vol) * 1e-14)
+    return _nurbs_mass(geom, True)[:2]
 
 
 def surface_area(geom, nu: int | None = None, nv: int | None = None) -> float:
@@ -376,20 +350,10 @@ def planar_curve_area_centroid(curve):
 def grid_centroid(geom, solid):
     """``(mass, mass_err, centroid, centroid_err)`` for untrimmed NURBS with no exact shape."""
     try:
-        area, area_err, vol, vol_err, a_mom, a_err, v_mom, v_err = _nurbs_mass(geom)
+        got = _nurbs_mass(geom, solid)
     except TrimmedFaceError:
         return None
-    signed = vol if solid else area
-    mass = abs(signed)
-    if mass <= 0.0:
-        return None
-    m_err = max(vol_err if solid else area_err, mass * 1e-14)
-    mom = v_mom if solid else a_mom
-    mom_err = v_err if solid else a_err
-    c = tuple(mom[k] / signed for k in range(3))
-    size = mass ** (1.0 / (3.0 if solid else 2.0))
-    c_err = tuple(max((mom_err[k] + abs(c[k]) * m_err) / mass, size * 1e-12) for k in range(3))
-    return mass, m_err, c, c_err
+    return got if got[2] is not None else None
 
 
 def exact_centroid(geom, solid):

@@ -270,13 +270,13 @@ def _():
     assert abs(analysis.curve_length(curve) - 2 * 3.141592653589793 * 5) < 1e-3
 
 
-@check("analysis: closed curve area (shoelace)")
+@check("analysis: closed curve area")
 def _():
     curve = r3.Circle(r3.Point3d(0, 0, 0), 5.0).ToNurbsCurve()
-    assert abs(analysis.closed_curve_area(curve) - 25 * 3.141592653589793) < 0.1
+    assert abs(analysis.planar_curve_area_centroid(curve)[0] - 25 * 3.141592653589793) < 1e-9
     # open curve -> None
     line = r3.LineCurve(r3.Point3d(0, 0, 0), r3.Point3d(10, 0, 0)).ToNurbsCurve()
-    assert analysis.closed_curve_area(line) is None
+    assert analysis.planar_curve_area_centroid(line) is None
 
 
 @check("analysis: tilted-plane circle area")
@@ -287,8 +287,8 @@ def _():
     xform = r3.Transform.Rotation(_math.radians(40), r3.Vector3d(1, 0, 0),
                                   r3.Point3d(0, 0, 0))
     curve.Transform(xform)
-    got = analysis.closed_curve_area(curve)
-    assert abs(got - 25 * _math.pi) < 0.1, f"got {got}"
+    got = analysis.planar_curve_area_centroid(curve)[0]
+    assert abs(got - 25 * _math.pi) < 1e-9, f"got {got}"
 
 
 @check("analysis: box area + volume exact")

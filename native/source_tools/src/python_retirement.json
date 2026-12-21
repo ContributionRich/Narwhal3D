@@ -524,9 +524,9 @@
       ],
       "bytes": 2704,
       "native_adapter": "narwhal3d/native_nearest.py",
-      "native_replacement": "native/pure_core/src/planar_area.rs narwhal_pure_core_planar_area_centroid, narwhal_pure_core_curve_plane_v1, narwhal_pure_core_closed_curve_area_v1, narwhal_pure_core_combine_centroids_v1, narwhal_pure_core_angle_between_v1",
+      "native_replacement": "native/pure_core/src/planar_area.rs narwhal_pure_core_planar_area_centroid, narwhal_pure_core_curve_plane_v1, narwhal_pure_core_combine_centroids_v1, narwhal_pure_core_angle_between_v1",
       "status": "retired",
-      "reachable": "none: planar_curve_area_centroid, curve_plane, closed_curve_area, combine_centroids and angle_between require pure_core on all platforms with no Python fallback",
+      "reachable": "none: planar_curve_area_centroid, curve_plane, combine_centroids and angle_between require pure_core on all platforms with no Python fallback",
       "evidence": {
         "tests": [
           "spike/test_planar_area.py",
@@ -552,7 +552,7 @@
       ],
       "bytes": 4380,
       "native_adapter": "narwhal3d/native_nearest.py",
-      "native_replacement": "native/pure_core/src/surface_mass.rs narwhal_pure_core_nurbs_surface_mass_v1, narwhal_pure_core_nurbs_surface_mass_record_v1",
+      "native_replacement": "native/pure_core/src/surface_mass.rs narwhal_pure_core_nurbs_surface_mass_v1, narwhal_pure_core_nurbs_surface_mass_record_v1, narwhal_pure_core_surface_mass_total_v1",
       "status": "retired",
       "reachable": "none: surface_area, solid_volume, surface_area_with_error, solid_volume_with_error and grid_centroid require pure_core Gauss-Legendre NURBS quadrature with no Python grid fallback; trimmed faces without an exact OCCT shape are refused by name",
       "evidence": {
@@ -12689,6 +12689,36 @@
       },
       "issue": 723,
       "note": "Offline V1 acknowledged ordering foundation for CopyToClipboard/Cut/Paste (#723); AST byte sum 2851 B (811 + 834 + 1206), 0 B retired pending qualified host activation."
+    },
+    {
+      "id": "closed-curve-area-sampling",
+      "python_file": "narwhal3d/analysis.py",
+      "symbols": [
+        "closed_curve_area"
+      ],
+      "bytes": 361,
+      "native_adapter": "narwhal3d/native_nearest.py",
+      "native_replacement": "native/pure_core/src/planar_area.rs narwhal_pure_core_planar_area_centroid",
+      "status": "retired",
+      "reachable": "none: planar_curve_area_centroid is the only curve area route and raises NativeNearestError when the library is missing; its Rust decides whether the curve is planar",
+      "evidence": {
+        "tests": [
+          "spike/test_planar_area.py",
+          "spike/test_geometry.py",
+          "spike/test_surface_mass.py",
+          "native/pure_core/src/planar_area.rs",
+          "native/pure_core/src/surface_mass.rs",
+          "native/pure_core/src/arclength.rs"
+        ],
+        "mutants": [
+          "native/pure_core/src/planar_area.rs control point check dropped: a_control_point_off_the_plane_between_the_samples_is_seen RED, restored GREEN",
+          "native/pure_core/src/surface_mass.rs volume totalled from the area columns, centroid error without its mass term: faces_total_to_the_hand_worked_area_volume_and_centroids and a_total_carries_errors_and_refuses_bad_input_untouched RED, restored GREEN",
+          "native/pure_core/src/arclength.rs unconverged span not halved: a_sharply_weighted_span_is_measured_to_its_chord RED, restored GREEN",
+          "narwhal3d/native_nearest.py IsPlanar check put back, solid flag ignored: spike/test_planar_area.py and spike/test_surface_mass.py RED, restored GREEN"
+        ]
+      },
+      "issue": 1238,
+      "note": "The 512-point polygon stood in when IsPlanar rejected a planar curve far from the origin; the exact integral now answers. Its Rust shoelace export and the native_nearest.py wrapper (571 bytes) are gone too. The per-face totals of _nurbs_mass and the centroid of grid_centroid moved to narwhal_pure_core_surface_mass_total_v1. OURS: nurbs_curve_length, behind the Length command, halves a knot span its 24-point rule has not converged on."
     }
   ],
   "tooling_entries": [

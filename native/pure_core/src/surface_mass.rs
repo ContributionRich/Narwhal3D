@@ -558,6 +558,91 @@ pub unsafe extern "C" fn narwhal_pure_core_nurbs_surface_mass_record_v1(
     0
 }
 
+/// Doubles [`narwhal_pure_core_surface_mass_total_v1`] writes.
+pub const TOTAL_LEN: usize = 8;
+/// The faces together enclose or cover nothing, so they have no centroid.
+const NO_MASS: i32 = 3;
+
+/// `[mass, mass_err, centroid, centroid_err]` of all `faces`: their area, or with `solid`
+/// the volume they enclose. The centroid is NaN when the mass is not positive.
+fn total_mass(faces: &[[f64; RESULT_LEN]], solid: bool) -> [f64; TOTAL_LEN] {
+    // Volume's mass, error and moments follow area's in each face's row.
+    let (scalar, moment) = if solid { (2, 10) } else { (0, 4) };
+    let sum = |k: usize| faces.iter().fold(0.0, |acc, f| acc + f[k]);
+    let signed: f64 = sum(scalar);
+    let mass = signed.abs();
+    let err = sum(scalar + 1).max(mass * 1e-14);
+    let mut out = [f64::NAN; TOTAL_LEN];
+    (out[0], out[1]) = (mass, err);
+    if mass > 0.0 {
+        let size = if solid {
+            mass.powf(1.0 / 3.0)
+        } else {
+            mass.sqrt()
+        };
+        for k in 0..3 {
+            let c = sum(moment + k) / signed;
+            out[2 + k] = c;
+            out[5 + k] = ((sum(moment + 3 + k) + c.abs() * err) / mass).max(size * 1e-12);
+        }
+    }
+    out
+}
+
+/// Total the [`RESULT_LEN`]-double rows of `face_count` faces: their area, or with `solid` 1
+/// the volume they enclose, with its centroid and first-order errors.
+///
+/// Writes `[mass, mass_err, cx, cy, cz, cx_err, cy_err, cz_err]` and returns 0; NO_MASS (3)
+/// when the mass is not positive (then the six centroid values are NaN); ERR_INPUT (-2) for
+/// a bad flag or a value that is not finite; ERR_NULL (-1) for a bad pointer or overlapping
+/// buffers. Nothing is written on an error.
+///
+/// # Safety
+/// `faces` must be readable for `16 * face_count` doubles and `out` writable for 8, apart.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_surface_mass_total_v1(
+    faces: *const f64,
+    face_count: usize,
+    solid: u8,
+    out: *mut f64,
+) -> i32 {
+    let Some(len) = face_count.checked_mul(RESULT_LEN) else {
+        return ERR_NULL;
+    };
+    if out.is_null()
+        || !crate::raw_span_is_valid(faces, len)
+        || !crate::raw_span_is_valid(out.cast_const(), TOTAL_LEN)
+    {
+        return ERR_NULL;
+    }
+    let (a, b) = (faces as usize, out as usize);
+    let size = std::mem::size_of::<f64>();
+    if len > 0 && a < b + TOTAL_LEN * size && b < a + len * size {
+        return ERR_NULL;
+    }
+    let Some(values) = (unsafe { crate::checked_slice(faces, len) }) else {
+        return ERR_NULL;
+    };
+    if solid > 1 || !values.iter().all(|v| v.is_finite()) {
+        return ERR_INPUT;
+    }
+    let rows: Vec<[f64; RESULT_LEN]> = values
+        .chunks_exact(RESULT_LEN)
+        .map(|c| std::array::from_fn(|i| c[i]))
+        .collect();
+    let total = total_mass(&rows, solid == 1);
+    if !total[0].is_finite() || !total[1].is_finite() {
+        return ERR_INPUT;
+    }
+    // Safety: `out` is valid for 8 doubles and apart from `faces`.
+    unsafe { std::ptr::copy_nonoverlapping(total.as_ptr(), out, TOTAL_LEN) };
+    if total[0] > 0.0 {
+        0
+    } else {
+        NO_MASS
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -904,5 +989,106 @@ mod tests {
         };
         assert_eq!(overlap_rec, ERR_NULL);
         assert_eq!(buf, original_buf);
+    }
+
+    /// A bilinear face with the corners `p00, p01, p10, p11`.
+    fn face(corners: [P3; 4]) -> [f64; RESULT_LEN] {
+        let mut out = [0.0; RESULT_LEN];
+        let k = [0.0, 1.0];
+        let cvs = corners.concat();
+        let (k, cvs) = (k.as_ptr(), cvs.as_ptr());
+        let code = unsafe {
+            narwhal_pure_core_nurbs_surface_mass_v1(
+                2,
+                2,
+                k,
+                2,
+                k,
+                2,
+                cvs,
+                2,
+                2,
+                0,
+                0,
+                out.as_mut_ptr(),
+            )
+        };
+        assert_eq!(code, 0);
+        out
+    }
+
+    #[test]
+    fn faces_total_to_the_hand_worked_area_volume_and_centroids() {
+        // A 2 x 3 rectangle at x = 0..2, y = 0..3 and a 1 x 1 one at x = 10..11, y = 0..1,
+        // both at z = 4: area 7, centroid ((6 * 1 + 10.5) / 7, (6 * 1.5 + 0.5) / 7, 4).
+        let rect = |x0: f64, x1: f64, y1: f64| {
+            face([[x0, 0.0, 4.0], [x0, y1, 4.0], [x1, 0.0, 4.0], [x1, y1, 4.0]])
+        };
+        let near = |got: &[f64], want: &[f64]| {
+            assert_eq!(got.len(), want.len());
+            assert!(
+                got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-12),
+                "{got:?} {want:?}"
+            );
+        };
+        let two = [rect(0.0, 2.0, 3.0), rect(10.0, 11.0, 1.0)];
+        let t = total_mass(&two, false);
+        near(
+            &[t[0], t[2], t[3], t[4]],
+            &[7.0, 16.5 / 7.0, 9.5 / 7.0, 4.0],
+        );
+        // The six outward faces of the box 0..2 x 0..3 x 0..4 enclose 24 about (1, 1.5, 2).
+        let c = |i: usize| {
+            [
+                [0.0, 2.0][i & 1],
+                [0.0, 3.0][(i >> 1) & 1],
+                [0.0, 4.0][i >> 2],
+            ]
+        };
+        let sides = [
+            [0, 2, 1, 3],
+            [4, 5, 6, 7],
+            [0, 1, 4, 5],
+            [2, 6, 3, 7],
+            [0, 4, 2, 6],
+            [1, 3, 5, 7],
+        ];
+        let box_faces = sides.map(|s| face(s.map(c)));
+        let v = total_mass(&box_faces, true);
+        near(&[v[0], v[2], v[3], v[4]], &[24.0, 1.0, 1.5, 2.0]);
+        near(&total_mass(&box_faces, false)[..1], &[52.0]);
+    }
+
+    #[test]
+    fn a_total_carries_errors_and_refuses_bad_input_untouched() {
+        // Two faces of area 3 and 1 with errors 0.1 and 0.3, moments (6, 0, 0) and (2, 0, 0)
+        // with errors 0.2: centroid x = 2, error (0.4 + 2 * 0.4) / 4.
+        let mut rows = [[0.0; RESULT_LEN]; 2];
+        (rows[0][0], rows[0][1], rows[0][4], rows[0][7]) = (3.0, 0.1, 6.0, 0.2);
+        (rows[1][0], rows[1][1], rows[1][4], rows[1][7]) = (1.0, 0.3, 2.0, 0.2);
+        let call = narwhal_pure_core_surface_mass_total_v1;
+        let mut out = [std::mem::MaybeUninit::<f64>::uninit(); TOTAL_LEN];
+        let mut rows = rows.concat();
+        let p = rows.as_ptr();
+        assert_eq!(unsafe { call(p, 2, 0, out.as_mut_ptr().cast()) }, 0);
+        let got = out.map(|v| unsafe { v.assume_init() });
+        for (k, want) in [(0, 4.0), (1, 0.4), (2, 2.0), (5, 0.3), (3, 0.0)] {
+            assert!((got[k] - want).abs() < 1e-15, "{k}: {got:?}");
+        }
+        let mut out = [7.0; TOTAL_LEN];
+        let q = out.as_mut_ptr();
+        unsafe {
+            assert_eq!(call(p, 2, 2, q), ERR_INPUT);
+            assert_eq!(call(p, 2, 0, std::ptr::null_mut()), ERR_NULL);
+            assert_eq!(call(std::ptr::null(), 2, 0, q), ERR_NULL);
+            assert_eq!(call(p, usize::MAX, 0, q), ERR_NULL);
+            assert_eq!(call(p, 2, 0, p.add(20).cast_mut()), ERR_NULL);
+        }
+        rows[0] = f64::NAN;
+        assert_eq!(unsafe { call(rows.as_ptr(), 2, 0, q) }, ERR_INPUT);
+        assert_eq!(out, [7.0; TOTAL_LEN]);
+        // No faces: no area and no centroid.
+        assert_eq!(unsafe { call(std::ptr::null(), 0, 0, q) }, NO_MASS);
+        assert!(out[..2] == [0.0, 0.0] && out[2..].iter().all(|v| v.is_nan()));
     }
 }

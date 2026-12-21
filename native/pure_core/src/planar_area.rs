@@ -16,8 +16,8 @@
 //! its order; `max` keeps the first argument on a tie and a knot `set` keeps the first of
 //! equal values. Rust never fuses a multiply and an add, so the results match the retired
 //! Python quadrature bit for bit. This module is the required native implementation on all
-//! platforms (no Python fallback): `native_nearest` checks `IsClosed` and `IsPlanar` with
-//! rhino3dm and delegates planar area/centroid, Newell plane fit, shoelace fallback, centroid
+//! platforms (no Python fallback): `native_nearest` checks `IsClosed` with
+//! rhino3dm and delegates planarity, planar area/centroid, Newell plane fit, centroid
 //! combination, and angle calculation directly to these exports.
 use crate::detmath::DetMath;
 
@@ -192,59 +192,6 @@ fn curve_plane(curve: &PlaneCurve) -> Result<Option<(P3, P3)>, Declined> {
         )?);
     }
     Ok(newell_plane(&pts))
-}
-
-/// Sampled shoelace area of a closed planar curve (`analysis.closed_curve_area`).
-fn shoelace_area(pts: &[P3]) -> Option<f64> {
-    let m = pts.len();
-    if m < 3 {
-        return None;
-    }
-    let (v0, v1, v2) = (pts[0], pts[m / 3], pts[(2 * m) / 3]);
-    let u = [v1[0] - v0[0], v1[1] - v0[1], v1[2] - v0[2]];
-    let w = [v2[0] - v0[0], v2[1] - v0[1], v2[2] - v0[2]];
-    let normal = cross(u, w);
-    let max_comp = py_max(py_max(normal[0].abs(), normal[1].abs()), normal[2].abs());
-    if !max_comp.is_finite() || max_comp < 1e-9 {
-        return None;
-    }
-    let mut dominant = 0usize;
-    let mut best_val = normal[0].abs();
-    for (k, &c) in normal.iter().enumerate().skip(1) {
-        if c.abs() > best_val {
-            dominant = k;
-            best_val = c.abs();
-        }
-    }
-    let (k0, k1) = match dominant {
-        0 => (1, 2),
-        1 => (0, 2),
-        _ => (0, 1),
-    };
-    let nlen = norm(normal);
-    if !nlen.is_finite() || nlen <= 1e-300 {
-        return None;
-    }
-    let unit_n = [normal[0] / nlen, normal[1] / nlen, normal[2] / nlen];
-    let mut max_extent = 0.0_f64;
-    let mut max_dev = 0.0_f64;
-    for &p in pts {
-        let d = [p[0] - v0[0], p[1] - v0[1], p[2] - v0[2]];
-        max_extent = py_max(max_extent, norm(d));
-        max_dev = py_max(max_dev, dot(d, unit_n).abs());
-    }
-    if !max_dev.is_finite() || max_dev > py_max(1e-7, max_extent * 1e-6) {
-        return None;
-    }
-    let scale = normal[dominant].abs() / nlen;
-    let mut area = 0.0;
-    for i in 0..m {
-        let p = pts[i];
-        let q = pts[(i + 1) % m];
-        area += p[k0] * q[k1] - q[k0] * p[k1];
-    }
-    let res = area.abs() / 2.0 / scale;
-    res.is_finite().then_some(res)
 }
 
 /// Cumulative centroid with first-order error propagation (`analysis.combine_centroids`).
@@ -468,6 +415,9 @@ fn decide(shape_record: &[u8], record: &[u8]) -> Result<Option<[f64; RESULT_LEN]
     let Some(res) = decide_from_decoded(shape_record, &curve)? else {
         return Ok(None);
     };
+    if !control_points_in_plane(&decoded, res.origin, res.normal) {
+        return Ok(None);
+    }
     let out = [
         res.area,
         res.area_err,
@@ -483,6 +433,19 @@ fn decide(shape_record: &[u8], record: &[u8]) -> Result<Option<[f64; RESULT_LEN]
     } else {
         Err(Declined)
     }
+}
+
+/// Whether every control point is within the plane fit's tolerance of the plane, so the whole
+/// curve is (it stays inside their hull), not only the points the plane was fitted to.
+fn control_points_in_plane(curve: &DecodedNurbsRecord, origin: P3, nrm: P3) -> bool {
+    let (mut max_extent, mut max_dev) = (0.0_f64, 0.0_f64);
+    // Four numbers each, the weight 1 for a non-rational curve.
+    for cv in curve.cvs.chunks_exact(4) {
+        let d = std::array::from_fn(|i| cv[i] / cv[3] - origin[i]);
+        max_extent = py_max(max_extent, norm(d));
+        max_dev = py_max(max_dev, dot(d, nrm).abs());
+    }
+    max_dev.is_finite() && max_dev <= py_max(1e-7, max_extent * 1e-6)
 }
 
 fn validate_nurbs_spans_in_plane(curve: &Nurbs, origin: P3, nrm: P3) -> Result<bool, Declined> {
@@ -564,8 +527,8 @@ pub(crate) fn record_planar_area_and_plane(
     Ok((res.area, res.origin, res.normal))
 }
 
-/// `analysis.planar_curve_area_centroid(curve)` for a closed, planar curve (the caller checks
-/// `IsClosed` and `IsPlanar`). `record` is the `Encode()` record of its NURBS form: the curve
+/// `analysis.planar_curve_area_centroid(curve)` for a closed curve (the caller checks
+/// `IsClosed`; whether it is planar is decided here, to the plane fit's tolerance). `record` is the `Encode()` record of its NURBS form: the curve
 /// itself when it is a `NurbsCurve`, with `shape_len` 0, else `curve.ToNurbsCurve()`, with the
 /// curve's own `PolyCurve` or `PolylineCurve` record in `shape`, on which the plane is
 /// sampled.
@@ -656,49 +619,6 @@ pub unsafe extern "C" fn narwhal_pure_core_curve_plane_v1(
     let values = [origin[0], origin[1], origin[2], nrm[0], nrm[1], nrm[2]];
     unsafe {
         std::ptr::copy_nonoverlapping(values.as_ptr(), out, 6);
-    }
-    0
-}
-
-/// Sampled shoelace area of a closed planar curve from `point_count` 3-D points.
-///
-/// Writes the area into `out_area` and returns 0. Returns `NO_REGION` (3) if fewer than 3
-/// points, degenerate, or non-planar; `ERR_INPUT` (-2) for non-finite coordinates; `ERR_NULL`
-/// (-1) for null, misaligned, overflowing, or overlapping buffers. `out_area` is written only
-/// on 0.
-///
-/// # Safety
-/// `points` is readable for `point_count * 3` doubles and `out_area` is writable for 1 double.
-#[cfg_attr(feature = "c-abi", no_mangle)]
-pub unsafe extern "C" fn narwhal_pure_core_closed_curve_area_v1(
-    points: *const f64,
-    point_count: usize,
-    out_area: *mut f64,
-) -> i32 {
-    let Some(total) = point_count.checked_mul(3) else {
-        return ERR_NULL;
-    };
-    let (Some(pr), Some(or)) = (region(points, total), region(out_area.cast_const(), 1)) else {
-        return ERR_NULL;
-    };
-    if out_area.is_null()
-        || !crate::raw_span_is_valid(out_area.cast_const(), 1)
-        || !separate(&[pr], &[or])
-    {
-        return ERR_NULL;
-    }
-    let Some(raw) = (unsafe { crate::checked_slice(points, total) }) else {
-        return ERR_NULL;
-    };
-    if !raw.iter().all(|v| v.is_finite()) {
-        return ERR_INPUT;
-    }
-    let pts: Vec<P3> = raw.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
-    let Some(area) = shoelace_area(&pts) else {
-        return NO_REGION;
-    };
-    unsafe {
-        std::ptr::write(out_area, area);
     }
     0
 }
@@ -1064,7 +984,6 @@ mod tests {
         assert_eq!(code, NO_REGION);
         assert_eq!(out, [-7.0; RESULT_LEN]);
         assert!(newell_plane(&saddle[..4]).is_none());
-        assert!(shoelace_area(&saddle[..4]).is_none());
     }
 
     #[test]
@@ -1097,35 +1016,6 @@ mod tests {
         assert!((got[3] - inv_sqrt3).abs() < 1e-12, "{got:?}");
         assert!((got[4] - inv_sqrt3).abs() < 1e-12, "{got:?}");
         assert!((got[5] - inv_sqrt3).abs() < 1e-12, "{got:?}");
-    }
-
-    #[test]
-    fn closed_curve_area_v1_tilted_polygon_and_refusals() {
-        // Tilted 3x4 rectangle rotated 40 degrees around X has exact area 12.
-        let ang = 40.0_f64.to_radians();
-        let (c, s) = (ang.dcos(), ang.dsin());
-        let rot = |x: f64, y: f64| [x, y * c, y * s];
-        let pts = [rot(0.0, 0.0), rot(3.0, 0.0), rot(3.0, 4.0), rot(0.0, 4.0)];
-        let flat: Vec<f64> = pts.iter().flat_map(|p| *p).collect();
-        let mut area = std::mem::MaybeUninit::<f64>::uninit();
-        let code = unsafe {
-            narwhal_pure_core_closed_curve_area_v1(flat.as_ptr(), pts.len(), area.as_mut_ptr())
-        };
-        assert_eq!(code, 0);
-        assert!((unsafe { area.assume_init() } - 12.0).abs() < 1e-12);
-
-        // Degenerate collinear points -> NO_REGION.
-        let line = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 2.0, 0.0, 0.0];
-        let mut sentinel = -9.0;
-        let code =
-            unsafe { narwhal_pure_core_closed_curve_area_v1(line.as_ptr(), 3, &mut sentinel) };
-        assert_eq!((code, sentinel), (NO_REGION, -9.0));
-
-        // Non-finite -> ERR_INPUT.
-        let bad = [0.0, 0.0, f64::NAN, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
-        let code =
-            unsafe { narwhal_pure_core_closed_curve_area_v1(bad.as_ptr(), 3, &mut sentinel) };
-        assert_eq!((code, sentinel), (ERR_INPUT, -9.0));
     }
 
     #[test]
@@ -1221,5 +1111,27 @@ mod tests {
             let (code, _) = unsafe { call(&copy) };
             assert!([0, NOT_RECOGNISED, NO_REGION].contains(&code), "{code}");
         }
+    }
+
+    #[test]
+    fn a_control_point_off_the_plane_between_the_samples_is_seen() {
+        // A 6 x 4 rectangle with three more corners on an edge; the middle one raised bends a
+        // sliver of the curve too short for any of the plane fit's 64 samples.
+        let knots = [0.0, 1.0, 2.0, 2.002, 2.004, 3.0, 4.0];
+        let loop_at = |z: f64| {
+            let pts = [
+                [0.0, 0.0, 0.0],
+                [6.0, 0.0, 0.0],
+                [6.0, 4.0, 0.0],
+                [5.0, 4.0, z],
+                [4.0, 4.0, 0.0],
+                [0.0, 4.0, 0.0],
+                [0.0, 0.0, 0.0],
+            ];
+            unsafe { call(&nurbs_record(2, &knots, &pts)) }
+        };
+        let (code, out) = loop_at(0.0);
+        assert!(code == 0 && (out[0] - 24.0).abs() < 1e-12, "{code} {out:?}");
+        assert_eq!(loop_at(0.5), (NO_REGION, [-7.0; RESULT_LEN]));
     }
 }

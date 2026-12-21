@@ -16778,13 +16778,9 @@ class AreaCmd(Command):
             if not geom.IsClosed:
                 return None
             exact = analysis.planar_curve_area_centroid(geom)
-            if exact is not None:
-                return abs(exact[0]), exact[1]
-            area = analysis.closed_curve_area(geom)
-            if area is None:
+            if exact is None:
                 return f"{name} is not a planar closed curve"
-            finer = analysis.closed_curve_area(geom, n=1024)
-            return area, max(abs(finer - area) * 4.0 / 3.0, abs(area) * 1e-12)
+            return abs(exact[0]), exact[1]
         mp = analysis.exact_mass(geom, solid=False)
         if mp is not None:
             return mp["area"], mp["area_err"]

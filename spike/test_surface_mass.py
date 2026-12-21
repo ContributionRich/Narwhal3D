@@ -82,6 +82,19 @@ cmd_got = commands.AreaCmd._one(loft, "LoftCyl")
 check(isinstance(cmd_got, tuple) and abs(cmd_got[0] - exact_c_area) / exact_c_area < 1e-10,
       f"AreaCmd._one(loft) returns exact quadrature area ({cmd_got})")
 
+print("\n-- Rectangle, and a face with a hole --")
+rect_srf = r3.NurbsSurface.CreateRuledSurface(
+    r3.LineCurve(r3.Point3d(0, 0, 0), r3.Point3d(6, 0, 0)),
+    r3.LineCurve(r3.Point3d(0, 4, 0), r3.Point3d(6, 4, 0)))
+rect = analysis.grid_centroid(rect_srf, solid=False)
+check(abs(rect[0] - 24.0) < 1e-12 and math.dist(rect[2], (3.0, 2.0, 0.0)) < 1e-12,
+      f"a 6 x 4 rectangle: area 24 about (3, 2, 0) ({rect})")
+holed = bridge.make_planar_srf([bridge.make_rectangle((0, 0, 0), (6, 4, 0)),
+                                bridge.make_circle((2, 2, 0), 1.0)])[0]
+got = commands.AreaCmd._one(holed, "Holed")
+check(isinstance(got, tuple) and abs(got[0] - 20.858407346410207) < 1e-9,
+      f"a 6 x 4 rectangle with a hole of radius 1: 24 - pi, by the exact kernel ({got})")
+
 print("\n-- Trimmed faces with no master are refused by name --")
 disc_curve = r3.Circle(r3.Point3d(0, 0, 0), 3.0).ToNurbsCurve()
 trimmed_disc = r3.Brep.CreateTrimmedPlane(r3.Plane.WorldXY(), disc_curve)
