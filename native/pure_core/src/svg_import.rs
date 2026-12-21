@@ -2294,7 +2294,7 @@ mod tests {
             worst
         };
         // Circle centre (50, 50) radius 10.
-        let e = on(0, &|x, y| ((x - 50.0).hypot(y - 50.0)) - 10.0);
+        let e = on(0, &|x, y| ((x - 50.0).dhypot(y - 50.0)) - 10.0);
         assert!(e < 1e-12, "circle error {e}");
         // Ellipse rx 20, ry 12, rotated 30 deg in SVG (y down) => -30 deg in
         // model (y up): recover the centre independently by the SVG spec.
@@ -2310,8 +2310,8 @@ mod tests {
         let (x1, y1, x2, y2) = (70.0, 20.0, 55.0, 30.0);
         let (dx, dy) = ((x1 - x2) / 2.0, (y1 - y2) / 2.0);
         let (x1p, y1p) = (
-            phi.cos() * dx + phi.sin() * dy,
-            -phi.sin() * dx + phi.cos() * dy,
+            phi.dcos() * dx + phi.dsin() * dy,
+            -phi.dsin() * dx + phi.dcos() * dy,
         );
         let (rx, ry) = (20.0f64, 12.0f64);
         assert!(
@@ -2329,13 +2329,13 @@ mod tests {
         // large=1, sweep=0: the sign is +.
         let co = (num.max(0.0) / den).sqrt();
         let (cxp, cyp) = (co * rx * y1p / ry, -co * ry * x1p / rx);
-        let cx = phi.cos() * cxp - phi.sin() * cyp + (x1 + x2) / 2.0;
-        let cy = phi.sin() * cxp + phi.cos() * cyp + (y1 + y2) / 2.0;
+        let cx = phi.dcos() * cxp - phi.dsin() * cyp + (x1 + x2) / 2.0;
+        let cy = phi.dsin() * cxp + phi.dcos() * cyp + (y1 + y2) / 2.0;
         let e = on(1, &|x, y| {
             let (xs, ys) = (x - cx, (100.0 - y) - cy);
-            let u = phi.cos() * xs + phi.sin() * ys;
-            let v = -phi.sin() * xs + phi.cos() * ys;
-            (u / rx).powi(2) + (v / ry).powi(2) - 1.0
+            let u = phi.dcos() * xs + phi.dsin() * ys;
+            let v = -phi.dsin() * xs + phi.dcos() * ys;
+            (u / rx).dpowi(2) + (v / ry).dpowi(2) - 1.0
         });
         assert!(e < 1e-12, "ellipse error {e}");
         // Rounded rect: corner (9, 9) in SVG => model (9, 91), radius 4; the
@@ -2365,7 +2365,7 @@ mod tests {
                 );
                 let d = corners
                     .iter()
-                    .map(|c| ((x - c.0).hypot(y - c.1) - 4.0).abs())
+                    .map(|c| ((x - c.0).dhypot(y - c.1) - 4.0).abs())
                     .fold(f64::INFINITY, f64::min);
                 worst = worst.max(d);
             }

@@ -1070,7 +1070,7 @@ pub fn verify_self_check(crate_dir: &Path) -> Result<String, String> {
     let sources = source_inventory(crate_dir)?;
     let aggregate = source_aggregate(&sources);
     let strictly_sorted = EXPECTED_EXPORTS.windows(2).all(|pair| pair[0] < pair[1]);
-    if !is_valid_sha256(&aggregate) || EXPECTED_EXPORTS.len() != 32 || !strictly_sorted {
+    if !is_valid_sha256(&aggregate) || EXPECTED_EXPORTS.len() != 35 || !strictly_sorted {
         return Err("selection-core verifier constants are invalid".into());
     }
     let toolchain = fs::read_to_string(crate_dir.join("rust-toolchain.toml"))

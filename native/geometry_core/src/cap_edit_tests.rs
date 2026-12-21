@@ -21,6 +21,7 @@
 use crate::movability_matrix_tests::{bspline_face_quality, inspect, try_move};
 use crate::recipe::replay_recipe;
 use crate::recipe_bevels::subobject_signature_json;
+use narwhal_detmath::DetMath;
 use serde_json::{json, Value};
 use std::ptr;
 use std::time::Instant;
@@ -71,7 +72,7 @@ fn vertex_index(brep: &[u8], point: [f64; 3]) -> u64 {
         .map(|i| {
             let c = signature(brep, VERTEX, i)["centroid"].clone();
             let d = (0..3)
-                .map(|k| (c[k].as_f64().unwrap() - point[k]).powi(2))
+                .map(|k| (c[k].as_f64().unwrap() - point[k]).dpowi(2))
                 .sum::<f64>()
                 .sqrt();
             (i, d)

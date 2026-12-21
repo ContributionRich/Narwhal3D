@@ -659,8 +659,11 @@ pub const HOST_CHROME_KEYS: [&str; 26] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh, Untrim) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 93] = [
+pub const HOST_DISPATCH_KEYS: [&str; 95] = [
     "explode",
+    // #1303: the host curve commands (curves3).
+    "parabola3pt",
+    "hyperbola",
     "3view",
     "addtogroup",
     "angle",

@@ -5,6 +5,7 @@
 //! Formatting/order/escaping/xrefs are pinned by independently captured original
 //! CPython bytes in tests/vector23_golden.rs; no Python codec replay exists.
 
+use crate::detmath::DetMath;
 const MM_TO_PT: f64 = 72.0 / 25.4;
 
 const ERR_NULL: i32 = -1;
@@ -369,9 +370,9 @@ pub fn rational_quadratic_arc(p: [[f64; 2]; 3], w: [f64; 3]) -> Option<PageSegme
     let b = u[0] * u[1] + v[0] * v[1];
     let d = u[1] * u[1] + v[1] * v[1];
     let mean = (a + d) / 2.0;
-    let r = (((a - d) / 2.0).powi(2) + b * b).sqrt();
+    let r = (((a - d) / 2.0).dpowi(2) + b * b).sqrt();
     let (l1, l2) = (mean + r, (mean - r).max(0.0));
-    let rotation = 0.5 * (2.0 * b).atan2(a - d);
+    let rotation = 0.5 * (2.0 * b).datan2(a - d);
     let (rx, ry) = (l1.sqrt(), l2.sqrt());
     if !(rx > 0.0 && ry > 0.0 && rx.is_finite()) {
         return None;
@@ -2483,7 +2484,7 @@ mod encode_page_tests {
         fs: bool,
         f: f64,
     ) -> [f64; 2] {
-        let (c, s) = (phi_deg.to_radians().cos(), phi_deg.to_radians().sin());
+        let (c, s) = (phi_deg.to_radians().dcos(), phi_deg.to_radians().dsin());
         let (dx, dy) = ((p1[0] - p2[0]) / 2.0, (p1[1] - p2[1]) / 2.0);
         let (x1, y1) = (c * dx + s * dy, -s * dx + c * dy);
         let num = (rx * rx * ry * ry - rx * rx * y1 * y1 - ry * ry * x1 * x1).max(0.0);
@@ -2494,7 +2495,7 @@ mod encode_page_tests {
         let (cxp, cyp) = (co * rx * y1 / ry, -co * ry * x1 / rx);
         let cx = c * cxp - s * cyp + (p1[0] + p2[0]) / 2.0;
         let cy = s * cxp + c * cyp + (p1[1] + p2[1]) / 2.0;
-        let ang = |ux: f64, uy: f64| uy.atan2(ux);
+        let ang = |ux: f64, uy: f64| uy.datan2(ux);
         let t1 = ang((x1 - cxp) / rx, (y1 - cyp) / ry);
         let mut dt = ang((-x1 - cxp) / rx, (-y1 - cyp) / ry) - t1;
         if !fs && dt > 0.0 {
@@ -2503,7 +2504,7 @@ mod encode_page_tests {
             dt += std::f64::consts::TAU;
         }
         let t = t1 + f * dt;
-        let (ex, ey) = (rx * t.cos(), ry * t.sin());
+        let (ex, ey) = (rx * t.dcos(), ry * t.dsin());
         [c * ex - s * ey + cx, s * ex + c * ey + cy]
     }
 
@@ -2530,14 +2531,14 @@ mod encode_page_tests {
         // senses), and a rotated, sheared ellipse span with unequal end weights.
         let quarter = |a: f64, ccw: bool| {
             let sg = if ccw { 1.0 } else { -1.0 };
-            let (c0, s0) = (a.cos(), a.sin());
+            let (c0, s0) = (a.dcos(), a.dsin());
             let a1 = a + sg * std::f64::consts::FRAC_PI_2;
-            let (c1, s1) = (a1.cos(), a1.sin());
+            let (c1, s1) = (a1.dcos(), a1.dsin());
             let am = a + sg * std::f64::consts::FRAC_PI_4;
             (
                 [
                     [40.0 + 10.0 * c0, 50.0 + 10.0 * s0],
-                    [40.0 + 10.0 * am.cos() / r, 50.0 + 10.0 * am.sin() / r],
+                    [40.0 + 10.0 * am.dcos() / r, 50.0 + 10.0 * am.dsin() / r],
                     [40.0 + 10.0 * c1, 50.0 + 10.0 * s1],
                 ],
                 [1.0, r, 1.0],
@@ -2590,7 +2591,7 @@ mod encode_page_tests {
                 let best = (0..=4000)
                     .map(|j| {
                         let e = rq_at(p, w, f64::from(j) / 4000.0);
-                        (e[0] - q[0]).hypot((h - e[1]) - q[1])
+                        (e[0] - q[0]).dhypot((h - e[1]) - q[1])
                     })
                     .fold(f64::INFINITY, f64::min);
                 assert!(
@@ -2599,7 +2600,7 @@ mod encode_page_tests {
                 );
             }
             // Exactness: the curve's own points lie on the SVG ellipse.
-            let (c, s) = (v[4].to_radians().cos(), v[4].to_radians().sin());
+            let (c, s) = (v[4].to_radians().dcos(), v[4].to_radians().dsin());
             let centre = {
                 let a = svg_arc_point([v[0], v[1]], [v[5], v[6]], v[2], v[3], v[4], fa, fs, 0.0);
                 let b = svg_arc_point([v[0], v[1]], [v[5], v[6]], v[2], v[3], v[4], fa, fs, 0.5);
@@ -2623,7 +2624,7 @@ mod encode_page_tests {
                 let e = rq_at(p, w, f64::from(j) / 64.0);
                 let (x, y) = (e[0] - centre[0], (h - e[1]) - centre[1]);
                 let (uu, vv) = (c * x + s * y, -s * x + c * y);
-                let off = (uu / v[2]).powi(2) + (vv / v[3]).powi(2) - 1.0;
+                let off = (uu / v[2]).dpowi(2) + (vv / v[3]).dpowi(2) - 1.0;
                 assert!(
                     off.abs() < 1e-9,
                     "point {j} off the SVG ellipse: {off} ({d})"
