@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Library placement as the Python insert does it: the asset's box includes meshes.
+//! Library placement as the Python insert does it: the asset's box includes meshes, and an
+//! asset in other units is scaled into the document's before the base is placed.
 #![cfg(all(has_opennurbs, feature = "exact"))]
 use narwhal_host::authority::Authority;
 use narwhal_host_document as hd;
@@ -85,5 +86,32 @@ fn a_mesh_asset_is_placed_by_its_vertex_box() {
     assert!(close(b[0], -1.0) && close(b[3], 1.0), "{b:?}");
     assert!(close(b[1], -2.0) && close(b[4], 2.0), "{b:?}");
     assert!(close(b[2], 0.0) && close(b[5], 1.0), "{b:?}");
+    assert_eq!(a.doc.undo_count(), 1, "one Undo step");
+}
+
+#[test]
+fn an_asset_in_other_units_is_scaled_into_the_documents() {
+    if !hd::opennurbs_available() {
+        return;
+    }
+    let s = Scratch::new("units");
+    let doc_units = hd::Document::new().unwrap().units().0;
+    let from = if doc_units == hd::UNITS_INCHES {
+        hd::UNITS_MILLIMETERS
+    } else {
+        hd::UNITS_INCHES
+    };
+    let factor = hd::Document::unit_scale(from, doc_units).unwrap();
+    assert!((factor - 1.0).abs() > 1e-3);
+    let asset = mesh_asset(&s.0, from);
+    let mut a = Authority::new().unwrap();
+    a.import_placed(&asset, Some([100.0, 0.0, 0.0]), WORLD).unwrap();
+    let b = union(&a);
+    assert!(close(b[3] - b[0], 2.0 * factor), "{b:?}");
+    assert!(close(b[4] - b[1], 4.0 * factor), "{b:?}");
+    assert!(close(b[5] - b[2], 1.0 * factor), "{b:?}");
+    // the scaled base (not the source base) sits on the drop point
+    assert!(close((b[0] + b[3]) / 2.0, 100.0), "{b:?}");
+    assert!(close(b[2], 0.0), "{b:?}");
     assert_eq!(a.doc.undo_count(), 1, "one Undo step");
 }
