@@ -63,6 +63,10 @@ impl App {
         let mut words = line.trim().splitn(2, char::is_whitespace);
         let word = words.next()?.trim_start_matches(['_', '-', '!']);
         let rest = words.next().unwrap_or("").trim();
+        if word.eq_ignore_ascii_case("Options") {
+            self.hud.cmd.set_last("Options");
+            return Some(self.options_open());
+        }
         if word.eq_ignore_ascii_case("Help") {
             self.hud.cmd.set_last("Help");
             self.help_list();
@@ -83,6 +87,71 @@ impl App {
             return Some(quiet());
         }
         Some(self.options_transfer(which, rest))
+    }
+
+    /// The Options window on the saved AutoSave settings (the preferences file, else
+    /// the defaults: 20 minutes, 10 copies).
+    fn options_open(&mut self) -> Changed {
+        use narwhal_host_document::autosave::{DEFAULT_MINUTES, KEEP};
+        if self.hud.chrome.is_none() {
+            self.hud
+                .cmd
+                .message("Options: the Options window needs the application window");
+            return quiet();
+        }
+        let prefs = self
+            .prefs_path
+            .as_deref()
+            .map(narwhal_application_core::user_settings::read_preferences)
+            .unwrap_or_default();
+        let int = |k: &str, d: i64| prefs.get(k).and_then(|v| v.as_i64()).unwrap_or(d);
+        let minutes = int("autosave_minutes", DEFAULT_MINUTES as i64);
+        let keep = int("autosave_keep", KEEP as i64);
+        let note = if std::env::var("NARWHAL3D_AUTOSAVE_MINUTES").is_ok_and(|v| !v.trim().is_empty()) {
+            "NARWHAL3D_AUTOSAVE_MINUTES overrides the interval"
+        } else {
+            ""
+        };
+        self.open_dialog(
+            narwhal_host_chrome::Dialog::Options(
+                narwhal_host_chrome::panels::options_dialog::OptionsDialog::new(minutes, keep, note),
+            ),
+            super::dialogs::Purpose::Options,
+        );
+        quiet()
+    }
+
+    /// OK in the Options window (Python `apply_options_dialog`): saved to the
+    /// preferences file and applied to the running AutoSave. Returns the line to log.
+    pub(super) fn apply_options(&mut self, minutes: i64, keep: i64) -> String {
+        if let Some(path) = self.prefs_path.clone() {
+            let written = narwhal_application_core::user_settings::update_preferences(&path, |d| {
+                d.insert("autosave_minutes".into(), minutes.into());
+                d.insert("autosave_keep".into(), keep.into());
+            });
+            if let Err(e) = written {
+                return format!("Options: could not save AutoSave settings: {e}");
+            }
+        }
+        let env = std::env::var("NARWHAL3D_AUTOSAVE_MINUTES").is_ok_and(|v| !v.trim().is_empty());
+        if let Some(s) = self.autosave_settings.as_mut() {
+            if !env {
+                s.minutes = minutes as f64;
+            }
+            s.keep = keep as usize;
+        }
+        if let Some((_, _, auto)) = self.autosave.as_mut() {
+            if !env {
+                let _ = auto.set_minutes(minutes as f64);
+            }
+            auto.set_keep(keep as usize);
+        }
+        let every = if minutes == 0 {
+            "off".to_string()
+        } else {
+            format!("every {minutes} min")
+        };
+        format!("Options: AutoSave {every}, keeping {keep} recovery copies")
     }
 
     fn help_list(&mut self) {
@@ -168,6 +237,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::super::tests::{app, last, typed};
+    use super::super::App;
 
     /// P-H10: Help (and F1) lists the commands, each marked available or refused.
     #[test]
@@ -215,6 +285,56 @@ mod tests {
         assert!(last(&a).contains(&format!("exported {} alias(es)", n0 + 2)), "{}", last(&a));
         let text = std::fs::read_to_string(&out).unwrap();
         assert!(text.contains("zz=_Line\n") && text.contains("qq=! _Circle\n"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P-H1: the Options window (Files > AutoSave): Esc changes nothing; invalid values
+    /// are refused in the window; OK saves both fields to the preferences file and the
+    /// running AutoSave settings; 0 minutes is off.
+    #[test]
+    fn options_window_saves_autosave_settings() {
+        use narwhal_ui_core::routing::Key;
+        let dir = std::env::temp_dir().join(format!("nw-options-dlg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let prefs = dir.join("prefs.json");
+        std::fs::write(&prefs, r#"{"theme":"dark","autosave_minutes":20}"#).unwrap();
+        let mut a = app();
+        a.load_prefs(prefs.clone());
+        a.enable_chrome().unwrap();
+        a.autosave_settings = Some(narwhal_host_document::autosave::AutosaveSettings {
+            minutes: 20.0,
+            folder: dir.clone(),
+            keep: 10,
+        });
+        let before = std::fs::read_to_string(&prefs).unwrap();
+        let clear = |a: &mut App| {
+            for _ in 0..6 {
+                a.key(Key::BackSpace, 0, "");
+            }
+        };
+        typed(&mut a, "Options\n");
+        assert_eq!(a.hud.dialog.as_ref().map(|d| d.heading()), Some("Options"));
+        typed(&mut a, "\u{1b}");
+        assert!(a.hud.dialog.is_none());
+        assert_eq!(std::fs::read_to_string(&prefs).unwrap(), before, "Esc saves nothing");
+        typed(&mut a, "Options\n");
+        clear(&mut a);
+        typed(&mut a, "0\t");
+        clear(&mut a);
+        typed(&mut a, "0\n");
+        assert!(a.hud.dialog.is_some(), "0 copies is refused; the window stays");
+        clear(&mut a);
+        typed(&mut a, "3\n");
+        assert!(a.hud.dialog.is_none());
+        assert!(last(&a).contains("AutoSave off, keeping 3"), "{}", last(&a));
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&prefs).unwrap()).unwrap();
+        assert_eq!((v["autosave_minutes"].as_i64(), v["autosave_keep"].as_i64()), (Some(0), Some(3)));
+        assert_eq!(v["theme"], "dark");
+        let s = a.autosave_settings.as_ref().unwrap();
+        assert_eq!((s.minutes, s.keep), (0.0, 3));
+        // The next session's AutoSave reads them back.
+        let r = narwhal_host_document::autosave::AutosaveSettings::resolve(Some(&prefs), &dir, None);
+        assert_eq!((r.minutes, r.keep), (0.0, 3));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

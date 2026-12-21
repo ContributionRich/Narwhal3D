@@ -30,6 +30,8 @@ pub(super) enum Purpose {
     Print,
     /// The layer colour dialog for this Layers row.
     LayerColor(u64),
+    /// The Options window (AutoSave).
+    Options,
 }
 
 fn redraw() -> Changed {
@@ -246,6 +248,11 @@ impl App {
                 redraw()
             }
             (Some(Purpose::LayerColor(row)), Outcome::Color(c)) => self.set_layer_color(row, c),
+            (Some(Purpose::Options), Outcome::Options { minutes, keep }) => {
+                let m = self.apply_options(minutes, keep);
+                self.hud.cmd.message(m);
+                redraw()
+            }
             (Some(Purpose::Units), _) => {
                 self.hud.cmd.message("Units: cancelled");
                 redraw()

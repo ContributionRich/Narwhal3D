@@ -6,6 +6,7 @@ pub mod color_dialog;
 pub mod dialog;
 pub mod display;
 pub mod library;
+pub mod options_dialog;
 pub mod print_dialog;
 pub mod rebuild_dialog;
 pub mod report;

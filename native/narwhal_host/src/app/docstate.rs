@@ -401,6 +401,7 @@ impl App {
                     .parent()
                     .unwrap_or_else(|| std::path::Path::new("."))
                     .to_path_buf(),
+                keep: narwhal_host_document::autosave::KEEP,
             });
         let resumed = Autosave::resume(settings, &doc, r).map_err(|e| e.message().to_string())?;
         if let Some((_, _, mut old)) = self.autosave.take() {

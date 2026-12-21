@@ -515,7 +515,8 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 79] = [
+pub const HOST_RUN_COMMANDS: [&str; 80] = [
+    "Options",
     "Help",
     "OptionsImport",
     "OptionsExport",
@@ -599,7 +600,11 @@ pub const HOST_RUN_COMMANDS: [&str; 79] = [
 
 /// Chrome command keys the host runs itself (view commands and history), besides the
 /// native catalog's.
-pub const HOST_CHROME_KEYS: [&str; 26] = [
+pub const HOST_CHROME_KEYS: [&str; 30] = [
+    "help",
+    "options",
+    "optionsimport",
+    "optionsexport",
     "viewcube",
     "units",
     "print",

@@ -55,6 +55,9 @@ pub struct AutosaveSettings {
     pub minutes: f64,
     /// The recovery folder.
     pub folder: PathBuf,
+    /// Recovery copies kept (the preferences' `autosave_keep`, 1..=1000; default
+    /// [`KEEP`]), as the Python Options dialog's "Recovery copies to keep".
+    pub keep: usize,
 }
 
 impl AutosaveSettings {
@@ -78,6 +81,13 @@ impl AutosaveSettings {
             // an integer, as the app's typed store requires ("20" or 20.5 is the wrong type)
             value.get("autosave_minutes")?.as_i64().map(|m| m as f64)
         };
+        let keep = (|| {
+            let text = std::fs::read_to_string(settings_file?).ok()?;
+            let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+            value.get("autosave_keep")?.as_i64()
+        })()
+        .filter(|k| (1..=1000).contains(k))
+        .map_or(KEEP, |k| k as usize);
         let minutes = env_minutes
             .and_then(|m| m.trim().parse::<f64>().ok())
             .filter(|m| m.is_finite())
@@ -86,6 +96,7 @@ impl AutosaveSettings {
         Self {
             minutes,
             folder: data_dir.join("autosave"),
+            keep,
         }
     }
     pub fn enabled(&self) -> bool {
@@ -144,7 +155,12 @@ pub fn recovery_file(folder: &Path, path: Option<&Path>, now: SystemTime) -> Res
     Ok(folder.join(name))
 }
 
-fn write_recovery(snapshot: NarwhalSnapshot, file: PathBuf, origin: String) -> Result<()> {
+fn write_recovery(
+    snapshot: NarwhalSnapshot,
+    file: PathBuf,
+    origin: String,
+    keep: usize,
+) -> Result<()> {
     // The container writer already synchronizes its temporary file, atomically
     // replaces the destination and synchronizes the parent directory. Publishing
     // it through another rename would lose that final directory durability.
@@ -160,7 +176,7 @@ fn write_recovery(snapshot: NarwhalSnapshot, file: PathBuf, origin: String) -> R
     drop(output);
     snapshot.write(&file)?;
     if let Some(folder) = file.parent() {
-        prune(folder, KEEP)?;
+        prune(folder, keep.max(1))?;
     }
     Ok(())
 }
@@ -213,6 +229,10 @@ impl Autosave {
     }
     pub fn settings(&self) -> &AutosaveSettings {
         &self.settings
+    }
+    /// Change how many recovery copies are kept (clamped to 1..=1000).
+    pub fn set_keep(&mut self, keep: usize) {
+        self.settings.keep = keep.clamp(1, 1000);
     }
     /// Change the interval (minutes; `<= 0` switches autosave off).
     pub fn set_minutes(&mut self, minutes: f64) -> Result<()> {
@@ -271,9 +291,9 @@ impl Autosave {
             return Ok(false);
         }
         let (snapshot, _) = doc.narwhal_snapshot()?;
-        let (file, origin) = (self.file.clone(), origin_of(doc));
+        let (file, origin, keep) = (self.file.clone(), origin_of(doc), self.settings.keep);
         self.worker = Some(std::thread::spawn(move || {
-            write_recovery(snapshot, file, origin)
+            write_recovery(snapshot, file, origin, keep)
         }));
         self.saved_revision = Some(doc.revision());
         self.last_save = Some(now);
@@ -300,7 +320,7 @@ impl Autosave {
     pub fn save_now(&mut self, doc: &Document) -> Result<()> {
         self.wait()?;
         let (snapshot, _) = doc.narwhal_snapshot()?;
-        write_recovery(snapshot, self.file.clone(), origin_of(doc))?;
+        write_recovery(snapshot, self.file.clone(), origin_of(doc), self.settings.keep)?;
         self.saved_revision = Some(doc.revision());
         Ok(())
     }

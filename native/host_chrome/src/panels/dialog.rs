@@ -73,6 +73,8 @@ pub enum Outcome {
     Print(super::print_dialog::PrintSettings),
     /// The colour dialog's OK: the colour to apply.
     Color([u8; 3]),
+    /// The Options window's OK: AutoSave minutes (0 = off) and recovery copies kept.
+    Options { minutes: i64, keep: i64 },
     /// The Units, Rebuild or Print dialog was cancelled.
     Cancelled,
 }
@@ -132,6 +134,7 @@ pub enum Dialog {
     Rebuild(Box<super::rebuild_dialog::Rebuild>),
     Print(Box<super::print_dialog::Print>),
     Color(super::color_dialog::ColorDialog),
+    Options(super::options_dialog::OptionsDialog),
 }
 
 const UNITS_W: f64 = 360.0; // OURS
@@ -184,6 +187,7 @@ impl Dialog {
             Dialog::Rebuild(_) => "Rebuild",
             Dialog::Print(_) => "Print",
             Dialog::Color(_) => "Layer Color",
+            Dialog::Options(_) => "Options",
         }
     }
 
@@ -221,6 +225,7 @@ impl Dialog {
             Dialog::Rebuild(r) => r.paint(l, w, h, theme, scale),
             Dialog::Print(p) => p.paint(l, w, h, theme, scale),
             Dialog::Color(c) => c.paint(l, w, h, theme, scale, measure),
+            Dialog::Options(o) => o.paint(l, w, h, theme, scale, measure),
         }
     }
 
@@ -232,6 +237,7 @@ impl Dialog {
             Dialog::Rebuild(r) => r.event(input, height),
             Dialog::Print(p) => p.event(input, height),
             Dialog::Color(c) => c.event(input, height),
+            Dialog::Options(o) => o.event(input, height),
         }
     }
 }
