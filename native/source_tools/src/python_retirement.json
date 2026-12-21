@@ -12691,6 +12691,37 @@
       "note": "Offline V1 acknowledged ordering foundation for CopyToClipboard/Cut/Paste (#723); AST byte sum 2851 B (811 + 834 + 1206), 0 B retired pending qualified host activation."
     },
     {
+      "id": "tween-construction-module",
+      "python_file": "narwhal3d/tween.py",
+      "symbols": [
+        "_data",
+        "_equal_arc_samples",
+        "sample_point_tweens",
+        "refit_tweens",
+        "compatible_tweens"
+      ],
+      "bytes": 4365,
+      "native_adapter": "narwhal3d/native_tween.py",
+      "native_replacement": "native/pure_core/src/tween.rs narwhal_pure_core_tween_samples_v1 and narwhal_pure_core_tween_refit_nurbs_v2, with the existing narwhal_pure_core_tween_plan_v1 and narwhal_pure_core_tween_knots_v1",
+      "status": "retired",
+      "reachable": "none: the whole module is deleted; TweenCurvesCmd calls native_tween.tween_curves, which raises NativeTweenError when the library is missing or incompatible",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/tween_golden.rs",
+          "spike/test_native_tween.py",
+          "spike/test_tween_curves.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/tween.rs equal parameters instead of equal lengths: tweens_of_lines_circles_and_splines_match_hand_values RED, restored GREEN",
+          "native/pure_core/src/tween.rs blend fraction (k+1)/number: tweens_of_lines_circles_and_splines_match_hand_values RED, restored GREEN",
+          "native/pure_core/src/tween.rs second refit curve replaced by the first: tweens_of_lines_circles_and_splines_match_hand_values RED, restored GREEN",
+          "native/pure_core/src/tween.rs sample range check dropped: sampled_and_refitted_tweens_refuse_bad_requests_untouched RED, restored GREEN"
+        ]
+      },
+      "issue": 1297,
+      "note": "The equal-length sampling, the first fit of a refit and the range checks were Python and now run in Rust. native_tween.tween_curves keeps the rhino3dm conversions and curve objects. native_tween.sample_lengths, refit and the caller-supplied refit candidate went with it. Expected values are worked out by hand, except one refit captured from the retired module before deletion."
+    },
+    {
       "id": "conics-construction-module",
       "python_file": "narwhal3d/conics.py",
       "symbols": [

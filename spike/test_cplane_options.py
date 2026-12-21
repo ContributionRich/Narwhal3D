@@ -706,7 +706,7 @@ def _isolated_commands_env():
             _load_direct(f"narwhal3d.{pure_mod}", f"narwhal3d/{pure_mod}.py")
 
         for mod_name in (
-            "curve_inputs", "coil", "conics", "catenary", "native_coil", "tween", "handlecurve",
+            "curve_inputs", "coil", "conics", "catenary", "native_coil", "handlecurve",
             "nurbs_data", "native_command", "native_document_adapter",
             "native_metadata", "project",
             "user_text", "layer_states", "alias_table", "document_clipboard",

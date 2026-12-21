@@ -13,3 +13,7 @@
 int32_t narwhal_pure_core_tween_plan_v1(const double*,const double*,size_t,size_t,uint32_t,uint32_t,double*,size_t,uint64_t*);
 int32_t narwhal_pure_core_tween_knots_v1(const double*,const double*,size_t);
 int32_t narwhal_pure_core_tween_lengths_v1(double,size_t,double*,size_t,uint64_t*);
+/* Curves are order, rational, knots, homogeneous xyzw controls. -21 refit did not
+ * converge, -23 number/samples and -24 number/samples/tolerance out of range. */
+int32_t narwhal_pure_core_tween_samples_v1(size_t,uint8_t,const double*,size_t,const double*,size_t,size_t,uint8_t,const double*,size_t,const double*,size_t,size_t,size_t,double,double*,size_t,uint64_t*);
+int32_t narwhal_pure_core_tween_refit_nurbs_v2(size_t,uint8_t,const double*,size_t,const double*,size_t,size_t,uint8_t,const double*,size_t,const double*,size_t,size_t,size_t,double,uint8_t,size_t,double,double*,size_t,double*,size_t,size_t*,size_t*);
