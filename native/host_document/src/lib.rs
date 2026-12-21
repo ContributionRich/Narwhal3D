@@ -33,6 +33,7 @@ mod ffi;
 mod history;
 mod history_memory;
 mod viewport_cplanes;
+mod viewport_grids;
 pub use history::{HistoryUsage, PurgeNotice, DEFAULT_UNDO_BYTES};
 pub use viewport_cplanes::ViewportCPlane;
 mod io;

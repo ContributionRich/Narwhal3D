@@ -17,7 +17,6 @@ use narwhal_command_core::engine::Input;
 use narwhal_command_core::protocol::StepKind;
 use narwhal_host_chrome::{Action as ChromeAction, Input as ChromeInput, PointerButton};
 use narwhal_pure_core::pointdisplay as pd;
-use narwhal_ui_core::grid_render::GridSettings;
 use narwhal_ui_core::routing::Key;
 use std::collections::BTreeSet;
 
@@ -48,16 +47,21 @@ pub use input::{DividerDrag, PointerShape, DIVIDER_GRAB_PX, MIN_VIEW_PX};
 mod help_options;
 mod insert;
 mod intersect;
+mod layercmds;
 mod layers_edit;
 mod library;
 mod measure;
+mod objcmds;
 mod parts;
 mod picture;
 mod popup_keys;
 mod previews;
 mod print_out;
 mod project;
+mod selcmds;
 mod session_prompt;
+mod setcmds;
+mod viewcmds;
 pub use ai_panel::service_ai_capture;
 pub use picture::service_capture;
 mod ai_settings;
@@ -166,6 +170,14 @@ pub struct App {
     crv3: Option<curves3::Running>,
     crv3_sticky: curves3::Sticky,
     cplaning: Option<cplane::Pending>,
+    /// PlaneThroughPt / ProjectToCPlane / TweenCurves / BlendCrv (`objcmds`).
+    objc: Option<narwhal_command_core::object_cmds::Session>,
+    objc_sticky: narwhal_command_core::object_cmds::Sticky,
+    /// The prompted/measured selection commands (`selcmds`) and their remembered limits.
+    selc: Option<selcmds::Running>,
+    setc: Option<setcmds::Running>,
+    layc: Option<layercmds::Running>,
+    selc_sticky: Vec<(u32, narwhal_command_core::selection::Threshold)>,
     /// The AutoSave settings (None: this run never autosaves, e.g. tests).
     pub autosave_settings: Option<narwhal_host_document::autosave::AutosaveSettings>,
     /// The preferences file a real session keeps its settings in (None: tests,
@@ -501,6 +513,21 @@ fn primitive_recipe(
     }
 }
 
+/// A command the host starts by name because it has no catalog row
+/// (`catalog::HOST_ONLY`): its id and display name.
+fn by_name_command(word: &str) -> Option<(narwhal_command_core::engine::CommandId, &'static str)> {
+    let bare = word.trim().trim_start_matches(['_', '-']);
+    [
+        (
+            narwhal_command_core::engine::CommandId::ArcBlend,
+            "ArcBlend",
+        ),
+        (narwhal_command_core::engine::CommandId::Extrude, "Extrude"),
+    ]
+    .into_iter()
+    .find(|(_, n)| bare.eq_ignore_ascii_case(n))
+}
+
 fn exact_solid(what: &str, recipe: serde_json::Value) -> Result<Geometry, String> {
     if !cfg!(feature = "exact") {
         return Err(format!(
@@ -560,7 +587,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 80] = [
+pub const HOST_RUN_COMMANDS: [&str; 109] = [
     "Options",
     "Help",
     "OptionsImport",
@@ -637,7 +664,36 @@ pub const HOST_RUN_COMMANDS: [&str; 80] = [
     "Helix",
     "Spiral",
     "Parabola",
+    "Parabola3Pt",
+    "Hyperbola",
     "HandleCurve",
+    "PlaneThroughPt",
+    "ProjectToCPlane",
+    "TweenCurves",
+    "BlendCrv",
+    "SelName",
+    "SelID",
+    "SelGroup",
+    "SelKey",
+    "SelValue",
+    "SelKeyValue",
+    "SelLayer",
+    "SelDup",
+    "SelBadObjects",
+    "SelNonManifold",
+    "SelShortCrv",
+    "SelSmall",
+    "Zoom",
+    "Plan",
+    "Grid",
+    "SnapSize",
+    "GumballAlignment",
+    "Layer",
+    "MatchLayer",
+    "CopyToLayer",
+    "DupLayer",
+    "GetUserText",
+    "GetDocumentUserText",
     "CopyToClipboard",
     "Cut",
     "Paste",
@@ -1044,6 +1100,12 @@ impl App {
             crv3: None,
             crv3_sticky: Default::default(),
             cplaning: None,
+            objc: None,
+            objc_sticky: Default::default(),
+            selc: None,
+            setc: None,
+            layc: None,
+            selc_sticky: Vec::new(),
             autosave_settings: None,
             prefs_path: None,
             prefs_seen: None,
@@ -2211,7 +2273,7 @@ impl App {
             first_point: self.from().is_none(),
             grid: self.hud.flag("grid_snap"),
             ortho: self.hud.flag("ortho"),
-            grid_spacing: GridSettings::default().spacing,
+            grid_spacing: self.scene.views[self.scene.active].grid.snap_spacing,
         }
     }
 
@@ -2429,6 +2491,7 @@ impl App {
         self.sync_grips();
         self.note_object_alignment_fallback();
         self.hud.chrome_state.osnap = crate::ui::osnap_panel_rows(&self.osnap);
+        self.sync_history_grids();
         if let Some(notice) = self
             .history
             .authority
@@ -2479,7 +2542,11 @@ impl App {
             || self.tooling.is_some()
             || self.crv_tool.is_some()
             || self.crv3.is_some()
-            || self.cplaning.is_some();
+            || self.cplaning.is_some()
+            || self.objc.is_some()
+            || self.selc.is_some()
+            || self.setc.is_some()
+            || self.layc.is_some();
         self.hud.prompt = self
             .runner
             .prompt()
@@ -2874,6 +2941,7 @@ impl App {
         }
         let effect = match effect {
             Effect::Surface(r) => return self.surface_effect(*r),
+            Effect::Extrude(r) => return self.extrude_effect(r),
             Effect::Curves(r) => return self.curves_effect(*r),
             e => e,
         };
@@ -3025,7 +3093,9 @@ impl App {
                 Ok((n.to_string(), n > 0))
             }
             Effect::Rigid { .. } => Err("a curve effect outside its handler".into()),
-            Effect::Surface(_) => Err("a surface effect outside its handler".into()),
+            Effect::Surface(_) | Effect::Extrude(_) => {
+                Err("a surface effect outside its handler".into())
+            }
             Effect::Curves(_) => Err("a curve effect outside its handler".into()),
             Effect::SetMode(names, mode) => {
                 let a = h.authority.as_mut().ok_or("no document")?;
@@ -3338,7 +3408,7 @@ impl App {
         use narwhal_pure_core::extrude_plan::curve_plane_normal;
         let mut first = None;
         for name in names {
-            let Some(Geometry::Curve(c)) = self
+            let Some(g) = self
                 .scene
                 .doc
                 .objects
@@ -3346,6 +3416,13 @@ impl App {
                 .find(|o| o.id_string() == *name)
                 .map(|o| &o.geometry)
             else {
+                continue;
+            };
+            // The unified Extrude also takes planar surfaces: their plane normal.
+            if let Some(frame) = effects_surfaces::surface_frame(&self.scene.doc, name) {
+                return frame;
+            }
+            let Geometry::Curve(c) = g else {
                 continue;
             };
             let pts = crate::tess::sample_curve(c, 0.0);
@@ -3426,6 +3503,18 @@ impl App {
             redraw: true,
             ..Default::default()
         };
+        // A default alias (`POn` -> `PointsOn`) runs its command exactly as typing the
+        // command does, including the host's own dispatchers (RT-05: POn reached the
+        // catalog's refusal while PointsOn reached its handler). Aliases carrying options
+        // or a macro keep the runner's resolution.
+        let first = line.split_whitespace().next().unwrap_or("");
+        if let Some(alias) = self.runner.catalog().resolve_alias(first) {
+            if alias.options.is_empty() && !alias.command.eq_ignore_ascii_case(first) {
+                let rest = line.trim_start()[first.len()..].to_string();
+                let target = alias.command.clone();
+                return self.run_name(&format!("{target}{rest}"));
+            }
+        }
         if let Some(result) = self.subobject_filter_command(line) {
             self.hud.cmd.set_last(line.trim());
             match result {
@@ -3484,6 +3573,21 @@ impl App {
         if word.eq_ignore_ascii_case("undo") || word.eq_ignore_ascii_case("redo") {
             return self.undo(word.eq_ignore_ascii_case("redo"));
         }
+        // ArcBlend and the unified Extrude (#1219) are dispatched by name: neither is a
+        // catalog entry (the catalog's rows are measured from the reference app's own
+        // command sources), so the catalog cannot resolve them -- and it must not get
+        // the chance first, or its prefix match would start `ExtrudeCrv` for `Extrude`.
+        if let Some((id, n)) = by_name_command(word) {
+            self.runner.selection = self.selection_names();
+            let step = self
+                .runner
+                .start_native(id, n)
+                .expect("start_native always starts");
+            self.hud.cmd.set_last(n);
+            let c = self.log(step);
+            changed.geometry |= c.geometry;
+            return changed;
+        }
         if let Some(c) = self.select_command(line) {
             return c;
         }
@@ -3540,25 +3644,20 @@ impl App {
         if let Some(c) = self.curve3_command(word) {
             return c;
         }
-        // ArcBlend is dispatched by name: it is not a catalog entry (the catalog's rows
-        // are measured from the reference app's own command sources; ArcBlend's shape is
-        // not one of them), so the catalog cannot resolve it.
-        if word
-            .trim_start_matches(['_', '-'])
-            .eq_ignore_ascii_case("ArcBlend")
-        {
-            self.runner.selection = self.selection_names();
-            let step = self
-                .runner
-                .start_native(
-                    narwhal_command_core::engine::CommandId::ArcBlend,
-                    "ArcBlend",
-                )
-                .expect("start_native always starts");
-            self.hud.cmd.set_last("ArcBlend");
-            let c = self.log(step);
-            changed.geometry |= c.geometry;
-            return changed;
+        if let Some(c) = self.objc_command(word) {
+            return c;
+        }
+        if let Some(c) = self.selc_command(word) {
+            return c;
+        }
+        if let Some(c) = self.zoom_plan_command(line) {
+            return c;
+        }
+        if let Some(c) = self.setc_command(word) {
+            return c;
+        }
+        if let Some(c) = self.layc_command(word) {
+            return c;
         }
         if self.runner.resolve(word).as_deref() == Some("Osnap") {
             let v = self.hud.bands(self.width, self.height).viewport;
@@ -3804,7 +3903,7 @@ impl App {
     pub fn pick_cursor(&self, x: f64, y: f64) -> bool {
         let clickable = self.sel_rect_cmd.is_some()
             || matches!(
-                self.runner.step_kind(),
+                self.runner.step_kind().or(self.objc_step_kind()),
                 Some(StepKind::Point | StepKind::Distance | StepKind::DistanceOrPoint)
             );
         clickable
@@ -4416,6 +4515,30 @@ impl App {
                 self.hud.cmd.clear();
                 self.cplane_input(&line)
             }
+            Action::Run(line) if self.layc.is_some() => {
+                self.hud.cmd.clear();
+                let c = self.layc_input(&line);
+                self.sync();
+                c
+            }
+            Action::Run(line) if self.setc.is_some() => {
+                self.hud.cmd.clear();
+                let c = self.setc_input(&line);
+                self.sync();
+                c
+            }
+            Action::Run(line) if self.selc.is_some() => {
+                self.hud.cmd.clear();
+                let c = self.selc_input(&line);
+                self.sync();
+                c
+            }
+            Action::Run(line) if self.objc.is_some() => {
+                self.hud.cmd.clear();
+                let c = self.objc_input(&line);
+                self.sync();
+                c
+            }
             Action::Run(line) if self.tooling.is_some() => {
                 self.hud.cmd.clear();
                 let c = self.tool_input(&line);
@@ -4503,6 +4626,7 @@ impl App {
                         // line is already an exact name or carries arguments.
                         !line.contains(' ')
                             && self.runner.catalog().get(&line.to_lowercase()).is_none()
+                            && by_name_command(&line).is_none()
                             && !HOST_CHROME_KEYS.contains(&line.to_lowercase().as_str())
                             && !n.is_empty()
                     })
@@ -4558,6 +4682,10 @@ impl App {
                     ..Default::default()
                 }
             }
+            Action::Cancel if self.objc.is_some() => self.objc_cancel(),
+            Action::Cancel if self.setc.is_some() => self.setc_cancel(),
+            Action::Cancel if self.layc.is_some() => self.layc_cancel(),
+            Action::Cancel if self.selc.is_some() => self.selc_cancel(),
             Action::Cancel if self.gum_menu.strength_prompt => {
                 self.gum_menu.strength_prompt = false;
                 self.hud.cmd.message("Gumball: drag strength unchanged");
@@ -4629,10 +4757,9 @@ impl App {
             if text.trim().is_empty() {
                 return Changed::default();
             }
-            let name = self
-                .hud
-                .selected_completion()
-                .map(str::to_string)
+            let name = by_name_command(&text)
+                .map(|(_, n)| n.to_string())
+                .or_else(|| self.hud.selected_completion().map(str::to_string))
                 .or_else(|| self.runner.resolve(&text));
             let Some(name) = name else {
                 return Changed::default();
@@ -5403,6 +5530,16 @@ impl App {
                 c
             }
             Click::Viewport if self.cplaning.is_some() => self.cplane_click(x, y),
+            Click::Viewport if self.layc.is_some() => {
+                let c = self.layc_click(x, y);
+                self.sync();
+                c
+            }
+            Click::Viewport if self.objc.is_some() => {
+                let c = self.objc_click(x, y);
+                self.sync();
+                c
+            }
             Click::Viewport if self.tooling.is_some() => {
                 let c = self.tool_click(x, y);
                 self.sync();
@@ -6009,7 +6146,7 @@ impl App {
         let grid = self
             .hud
             .flag("grid_snap")
-            .then_some(GridSettings::default().spacing);
+            .then_some(self.scene.views[self.scene.active].grid.snap_spacing);
         // An object snap under the cursor (osnap on, Alt not held) carries the widget
         // centre onto it (host_gumball: Origin drags).
         // Smooth Dragging (the Gumball menu) ignores object snaps.
@@ -6389,7 +6526,10 @@ impl App {
                 lines.push(line.clone());
             }
         } else if matches!(
-            self.runner.step_kind(),
+            self.runner
+                .step_kind()
+                .or(self.objc_step_kind())
+                .or(self.layc_step_kind()),
             Some(StepKind::Objects | StepKind::ObjectsMulti | StepKind::Name)
         ) {
             let Some((x, y)) = self.cursor else { return };
@@ -6542,12 +6682,38 @@ mod tests {
         a.hud.cmd.transcript().last().cloned().unwrap_or_default()
     }
 
+    /// RT-05: a default alias runs its host-dispatched command, as typing it does.
+    #[test]
+    fn alias_runs_the_host_dispatched_command() {
+        let run = |word: &str| {
+            let mut a = app();
+            typed(&mut a, "Line\n0,0,0\n4,0,0\n");
+            a.scene.selected = vec![0];
+            typed(&mut a, &format!("{word}\n"));
+            let t: Vec<String> = a
+                .hud
+                .cmd
+                .transcript()
+                .into_iter()
+                .filter(|l| !l.starts_with("> "))
+                .cloned()
+                .collect();
+            t
+        };
+        let alias = run("POn");
+        assert!(
+            !alias.iter().any(|l| l.contains("not available")),
+            "{alias:?}"
+        );
+        assert_eq!(alias, run("PointsOn"));
+    }
+
     /// A catalog command with no host path is refused by name and changes nothing (#1303).
     #[test]
     fn refused_catalog_command_names_itself_and_changes_nothing() {
         let mut a = app();
-        typed(&mut a, "BlendCrv\n");
-        assert_eq!(last(&a), "BlendCrv: not available in the native host yet");
+        typed(&mut a, "CageEdit\n");
+        assert_eq!(last(&a), "CageEdit: not available in the native host yet");
         assert!(a.scene.doc.objects.is_empty());
         assert!(a.scene.selected.is_empty());
         assert!(a.runner.active_name().is_none());
