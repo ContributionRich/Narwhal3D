@@ -119,7 +119,7 @@ pub const NOT_YET: &str = "not available in the native host yet";
 /// order. Exactly one row per refused entry: a new catalog command fails the coverage
 /// test until it is wired or listed here, and a wired one fails until its row is
 /// removed. Wiring these command families is the rest of #1303.
-pub const NATIVE_HOST_REFUSED: &[&str] = &["namedcplane", "cageedit"];
+pub const NATIVE_HOST_REFUSED: &[&str] = &["cageedit"];
 
 /// The named refusal for a catalog key, or `None` when the host runs it.
 pub fn refusal(key: &str) -> Option<&'static str> {

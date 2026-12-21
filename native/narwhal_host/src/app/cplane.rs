@@ -1,6 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! CPlane command glue. MEASURED: commands.py CPlaneCmd; frame math in pure_core.
 //! Object extends the existing planar-object path to an exact solid's picked face.
+//!
+//! Options (the MEASURED prompt `CPlane origin <x,y,z> ( All=No  Curve  Elevation
+//! Gumball  Object  Rotate  Surface  Through  View  World  3Point  Undo  Redo )`):
+//! World offers all six world planes; Elevation moves the origin along the normal and
+//! keeps the command at the origin prompt; Rotate turns the plane about a picked axis by
+//! a typed angle or two reference points; Through moves the plane along its normal to
+//! pass through a point; Curve sets the plane perpendicular to a curve at the exact
+//! closest point (pure_core NURBS evaluator); All=Yes moves the origin of every viewport,
+//! keeping each orientation, as ONE Undo step. Undo / Redo walk the shared document
+//! history when its next step is this viewport's CPlane change. Refused by name (the
+//! plane is unchanged): Surface (no exact surface evaluator in the native host yet),
+//! Gumball (no Gumball frame to read), and All=Yes with any other option, as today.
 use super::{App, Changed};
 use crate::{camera, document::Geometry, tess::P3};
 use narwhal_host_select::{Key, PartKind};
@@ -10,6 +22,11 @@ pub(super) struct Pending {
     viewport: usize,
     mode: Mode,
     points: Vec<P3>,
+    all: bool,
+    /// Rotate: the first reference point was picked instead of an angle.
+    rotate_ref: bool,
+    /// Curve: the picked curve's id.
+    curve: Option<[u8; 16]>,
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
@@ -17,6 +34,49 @@ enum Mode {
     Three,
     Object,
     World,
+    Elevation,
+    Rotate,
+    Through,
+    Curve,
+}
+
+const WORLD: [(&str, [P3; 4]); 6] = [
+    (
+        "Back",
+        [[0.0; 3], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]],
+    ),
+    (
+        "Bottom",
+        [
+            [0.0; 3],
+            [-1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, -1.0],
+        ],
+    ),
+    ("Front", camera::CPLANE_FRONT),
+    (
+        "Left",
+        [
+            [0.0; 3],
+            [0.0, -1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [-1.0, 0.0, 0.0],
+        ],
+    ),
+    ("Right", camera::CPLANE_RIGHT),
+    ("Top", camera::CPLANE_TOP),
+];
+
+fn frame4(f: narwhal_pure_core::cplane_ops::CPlaneFrame) -> [P3; 4] {
+    let z = narwhal_pure_core::cplane::cross(f.xaxis, f.yaxis).expect("finite frame");
+    [f.origin, f.xaxis, f.yaxis, z]
+}
+
+fn frame9(f: &[P3; 4]) -> [f64; 9] {
+    [
+        f[0][0], f[0][1], f[0][2], f[1][0], f[1][1], f[1][2], f[2][0], f[2][1], f[2][2],
+    ]
 }
 
 fn changed() -> Changed {
@@ -42,6 +102,9 @@ impl App {
             viewport: self.scene.active,
             mode: Mode::Origin,
             points: Vec::new(),
+            all: false,
+            rotate_ref: false,
+            curve: None,
         });
         let args: Vec<_> = words.collect();
         if args.is_empty() {
@@ -58,16 +121,36 @@ impl App {
         let Some(p) = &self.cplaning else {
             return;
         };
-        self.hud.cmd.message(match p.mode {
-            Mode::Origin => "CPlane origin (World 3Point Origin Object View Undo):",
-            Mode::World => "Choose world CPlane (Top Front Right):",
+        let o = self.scene.views[p.viewport].camera.cplane[0];
+        let origin = format!(
+            "CPlane origin <{:.3},{:.3},{:.3}> ( All={}  Curve  Elevation  Gumball  Object  \
+             Rotate  Surface  Through  View  World  3Point  Undo  Redo ):",
+            o[0],
+            o[1],
+            o[2],
+            if p.all { "Yes" } else { "No" }
+        );
+        let text = match p.mode {
+            Mode::Origin => origin.as_str(),
+            Mode::World => "Choose world CPlane ( Back  Bottom  Front  Left  Right  Top ):",
             Mode::Object => "CPlane: pick a planar face of an exact solid",
+            Mode::Elevation => "Elevation:",
+            Mode::Through => "Point for CPlane to pass through:",
+            Mode::Curve if p.curve.is_none() => "Select curve:",
+            Mode::Curve => "Point on curve for CPlane:",
+            Mode::Rotate => match (p.points.len(), p.rotate_ref) {
+                (0, _) => "Start of rotation axis:",
+                (1, _) => "End of rotation axis:",
+                (_, false) => "Angle or first reference point:",
+                (_, true) => "Second reference point:",
+            },
             Mode::Three => match p.points.len() {
                 0 => "CPlane origin:",
-                1 => "Point on CPlane X axis:",
-                _ => "Point on CPlane Y axis:",
+                1 => "CPlane X axis direction:",
+                _ => "CPlane orientation:",
             },
-        });
+        };
+        self.hud.cmd.message(text);
     }
 
     pub(super) fn cplane_cancel(&mut self) -> Changed {
@@ -132,18 +215,166 @@ impl App {
         let word = line.trim().trim_start_matches('_').to_ascii_lowercase();
         let k = p.viewport;
         if p.mode == Mode::World {
-            let frame = match word.as_str() {
-                "top" => camera::CPLANE_TOP,
-                "front" => camera::CPLANE_FRONT,
-                "right" => camera::CPLANE_RIGHT,
-                _ => {
+            let hits: Vec<_> = WORLD
+                .iter()
+                .filter(|(n, _)| !word.is_empty() && n.to_ascii_lowercase().starts_with(&word))
+                .collect();
+            let [(_, frame)] = hits.as_slice() else {
+                self.hud
+                    .cmd
+                    .message("Choose one of: Back, Bottom, Front, Left, Right, Top");
+                self.cplane_prompt();
+                return changed();
+            };
+            return self.cplane_apply(*frame);
+        }
+        if p.mode == Mode::Elevation {
+            let value = narwhal_command_core::text::parse_number(line.trim(), "mm");
+            p.mode = Mode::Origin;
+            return match value {
+                Ok(d) => self.cplane_elevate(d),
+                Err(e) => {
+                    self.hud.cmd.message(format!("CPlane: {e}"));
                     self.cplane_prompt();
-                    return changed();
+                    changed()
                 }
             };
-            return self.cplane_apply(frame);
+        }
+        if p.mode == Mode::Rotate && p.points.len() == 2 && !p.rotate_ref {
+            if let Ok(angle) = narwhal_command_core::text::parse_number(line.trim(), "mm") {
+                let (a, b) = (p.points[0], p.points[1]);
+                let frame = frame9(&self.scene.views[k].camera.cplane);
+                return self.cplane_result(
+                    "Rotate",
+                    narwhal_pure_core::cplane_ops::cplane_rotate_axis(&frame, a, b, angle),
+                );
+            }
+        }
+        if p.mode == Mode::Curve && p.curve.is_none() {
+            let name = line.trim();
+            let id = self
+                .scene
+                .doc
+                .objects
+                .iter()
+                .find(|o| o.id_string().eq_ignore_ascii_case(name))
+                .map(|o| o.id);
+            return match id {
+                Some(id) => self.cplane_curve_pick(id),
+                None => {
+                    self.hud.cmd.message(format!(
+                        "CPlane: Curve option requires a curve ({} not found)",
+                        narwhal_command_core::text::repr(name)
+                    ));
+                    changed()
+                }
+            };
+        }
+        if word.is_empty() && p.mode == Mode::Origin {
+            // Enter accepts the shown origin: nothing changes.
+            self.cplaning = None;
+            self.sync();
+            return changed();
+        }
+        let (word, value) = match word.split_once('=') {
+            Some((w, v)) => (w.trim().to_string(), Some(v.trim().to_string())),
+            None => (word.clone(), None),
+        };
+        let generic = matches!(p.mode, Mode::Origin);
+        let option = [
+            "all",
+            "curve",
+            "elevation",
+            "gumball",
+            "object",
+            "rotate",
+            "surface",
+            "through",
+            "view",
+            "world",
+            "3point",
+            "undo",
+            "redo",
+            "origin",
+        ]
+        .into_iter()
+        .filter(|o| generic && word.len() >= 2 && o.starts_with(word.as_str()))
+        .collect::<Vec<_>>();
+        let word = match option.as_slice() {
+            [one] => one.to_string(),
+            _ => word,
+        };
+        if generic
+            && p.all
+            && !matches!(word.as_str(), "all" | "elevation" | "origin")
+            && option.len() == 1
+        {
+            let shown = [
+                "Curve", "Gumball", "Object", "Rotate", "Surface", "Through", "View", "World",
+                "3Point", "Undo", "Redo",
+            ]
+            .into_iter()
+            .find(|n| n.to_ascii_lowercase() == word)
+            .unwrap_or("that option");
+            self.cplaning = None;
+            self.hud.cmd.message(format!(
+                "CPlane: All=Yes with {shown} is not implemented yet"
+            ));
+            return changed();
         }
         match word.as_str() {
+            "all" if generic => {
+                p.all = match value.as_deref() {
+                    Some(v) => matches!(v.to_ascii_lowercase().as_str(), "yes" | "y" | "true"),
+                    None => !p.all,
+                };
+            }
+            "elevation" if generic => {
+                if p.all {
+                    self.cplaning = None;
+                    self.hud
+                        .cmd
+                        .message("CPlane: All=Yes with Elevation is not implemented yet");
+                    return changed();
+                }
+                match value.map(|v| narwhal_command_core::text::parse_number(&v, "mm")) {
+                    Some(Ok(d)) => return self.cplane_elevate(d),
+                    Some(Err(e)) => self.hud.cmd.message(format!("CPlane: {e}")),
+                    None => p.mode = Mode::Elevation,
+                }
+            }
+            "rotate" if generic => {
+                p.mode = Mode::Rotate;
+                p.points.clear();
+            }
+            "through" if generic => {
+                p.mode = Mode::Through;
+                p.points.clear();
+            }
+            "curve" if generic => {
+                p.mode = Mode::Curve;
+                p.points.clear();
+                p.curve = None;
+            }
+            "surface" if generic => {
+                self.cplaning = None;
+                self.hud.cmd.message(
+                    "CPlane: the Surface option is not implemented in the native host yet \
+                     (no exact surface evaluator); construction plane unchanged",
+                );
+                return changed();
+            }
+            "gumball" if generic => {
+                self.cplaning = None;
+                self.hud.cmd.message(
+                    "CPlane: Gumball option requires an active gumball frame (unavailable)",
+                );
+                return changed();
+            }
+            "redo" if generic => {
+                self.cplaning = None;
+                return self.cplane_redo(k);
+            }
             "world" => {
                 p.mode = Mode::World;
                 p.points.clear();
@@ -202,6 +433,159 @@ impl App {
         changed()
     }
 
+    /// Elevation: the origin along the plane's normal; the command stays at its prompt.
+    fn cplane_elevate(&mut self, d: f64) -> Changed {
+        let Some(p) = &self.cplaning else {
+            return changed();
+        };
+        let k = p.viewport;
+        let [o, x, y, z] = self.scene.views[k].camera.cplane;
+        let frame = [[o[0] + z[0] * d, o[1] + z[1] * d, o[2] + z[2] * d], x, y, z];
+        if let Err(e) = self.set_viewport_cplane(k, frame) {
+            self.hud.cmd.message(e);
+        }
+        self.scene.refresh_wires();
+        if let Some(p) = &mut self.cplaning {
+            p.mode = Mode::Origin;
+        }
+        self.cplane_prompt();
+        self.sync();
+        changed()
+    }
+
+    fn cplane_result(
+        &mut self,
+        what: &str,
+        r: Result<narwhal_pure_core::cplane_ops::CPlaneFrame, i32>,
+    ) -> Changed {
+        match r {
+            Ok(f) => self.cplane_apply(frame4(f)),
+            Err(_) => {
+                self.cplaning = None;
+                self.hud
+                    .cmd
+                    .message(format!("CPlane: {what} failed (degenerate input)"));
+                self.sync();
+                changed()
+            }
+        }
+    }
+
+    /// All=Yes: every viewport's origin moves, each orientation kept, ONE Undo step.
+    fn cplane_all_origins(&mut self, q: P3) -> Changed {
+        self.cplaning = None;
+        let current: Vec<_> = self.scene.views.iter().map(|v| v.camera.cplane).collect();
+        let result = (|| {
+            let a = self
+                .history
+                .authority
+                .as_mut()
+                .ok_or("CPlane: no native document")?;
+            a.doc
+                .bind_viewport_cplanes(&current)
+                .map_err(|e| e.message().to_string())?;
+            let mut tx = a.doc.begin("CPlane");
+            for (k, f) in current.iter().enumerate() {
+                let mut f = *f;
+                f[0] = q;
+                tx.set_viewport_cplane(k, f)
+                    .map_err(|e| e.message().to_string())?;
+            }
+            tx.commit();
+            Ok::<_, String>(())
+        })();
+        match result {
+            Ok(()) => {
+                self.sync_history_cplanes();
+                self.scene.refresh_wires();
+                self.hud
+                    .cmd
+                    .message("CPlane: construction plane origins set in all viewports");
+            }
+            Err(e) => self.hud.cmd.message(e),
+        }
+        self.sync();
+        changed()
+    }
+
+    /// `CPlane Redo`: the shared history's next step, only when it is a CPlane change
+    /// of THIS viewport.
+    fn cplane_redo(&mut self, pane: usize) -> Changed {
+        let next = self
+            .history
+            .authority
+            .as_ref()
+            .and_then(|a| a.doc.redo_name().map(str::to_string));
+        let before: Vec<_> = self.scene.views.iter().map(|v| v.camera.cplane).collect();
+        let msg = if next.as_deref() != Some("CPlane") {
+            "CPlane: nothing to Redo for this viewport"
+        } else if !self.history.redo(&mut self.scene.doc) {
+            "CPlane: nothing to Redo for this viewport"
+        } else {
+            self.sync_history_cplanes();
+            if self.scene.views[pane].camera.cplane != before[pane] {
+                "CPlane: re-applied construction plane"
+            } else {
+                self.history.undo(&mut self.scene.doc);
+                self.sync_history_cplanes();
+                "CPlane: the next construction plane change belongs to another viewport"
+            }
+        };
+        self.scene.refresh_wires();
+        self.hud.cmd.message(msg);
+        self.sync();
+        changed()
+    }
+
+    /// Curve: the picked curve, then a point on it.
+    fn cplane_curve_pick(&mut self, id: [u8; 16]) -> Changed {
+        let is_curve = self
+            .scene
+            .doc
+            .objects
+            .iter()
+            .any(|o| o.id == id && matches!(o.geometry, Geometry::Curve(_)));
+        if !is_curve {
+            self.hud
+                .cmd
+                .message("CPlane: Curve option requires a curve (that object is not one)");
+            return changed();
+        }
+        if let Some(p) = &mut self.cplaning {
+            p.curve = Some(id);
+        }
+        self.cplane_prompt();
+        changed()
+    }
+
+    /// Curve: the plane perpendicular to the curve at its exact closest point to `q`
+    /// (`cplane_curve_perp`: X from the current CPlane X).
+    fn cplane_curve_at(&mut self, id: [u8; 16], q: P3) -> Changed {
+        let k = self
+            .cplaning
+            .as_ref()
+            .map_or(self.scene.active, |p| p.viewport);
+        let hint = self.scene.views[k].camera.cplane[1];
+        let Some(Geometry::Curve(c)) = self
+            .scene
+            .doc
+            .objects
+            .iter()
+            .find(|o| o.id == id)
+            .map(|o| o.geometry.clone())
+        else {
+            return self.cplane_result("Curve", Err(0));
+        };
+        let r = narwhal_pure_core::nearest::Nurbs::new(c.order, &c.knots, &c.cvs, c.rational)
+            .ok_or(0)
+            .and_then(|n| {
+                let hit = narwhal_pure_core::nearest::search(&n, q, false);
+                let [pt, tan] = n.point_and_tangent(hit.t);
+                narwhal_pure_core::cplane_ops::cplane_from_xz(pt, hint, tan)
+            });
+        self.cplane_result("Curve", r)
+    }
+
     fn cplane_three(&mut self, a: P3, b: P3, c: P3) -> Changed {
         match cplane_3point(a, b, c) {
             Ok(f) => {
@@ -226,9 +610,41 @@ impl App {
             return changed();
         };
         if p.mode == Mode::Origin {
+            if p.all {
+                return self.cplane_all_origins(q);
+            }
             let mut frame = self.scene.views[p.viewport].camera.cplane;
             frame[0] = q;
             return self.cplane_apply(frame);
+        }
+        let frame = frame9(&self.scene.views[p.viewport].camera.cplane);
+        if p.mode == Mode::Through {
+            return self.cplane_result(
+                "Through",
+                narwhal_pure_core::cplane_ops::cplane_through(&frame, q),
+            );
+        }
+        if p.mode == Mode::Curve {
+            return match p.curve {
+                Some(id) => self.cplane_curve_at(id, q),
+                None => changed(),
+            };
+        }
+        if p.mode == Mode::Rotate {
+            p.points.push(q);
+            match p.points.len() {
+                3 => p.rotate_ref = true,
+                4 => {
+                    let [a, b, r1, r2] = [p.points[0], p.points[1], p.points[2], p.points[3]];
+                    return self.cplane_result(
+                        "Rotate",
+                        narwhal_pure_core::cplane_ops::cplane_rotate_axis_ref(&frame, a, b, r1, r2),
+                    );
+                }
+                _ => {}
+            }
+            self.cplane_prompt();
+            return changed();
         }
         p.points.push(q);
         if p.points.len() == 3 {
@@ -289,7 +705,12 @@ impl App {
                     }
                 }
             }
-        } else if p.mode != Mode::World {
+        } else if p.mode == Mode::Curve && p.curve.is_none() {
+            if let Some(k) = self.pick_object(x, y) {
+                let id = self.scene.doc.objects[k as usize].id;
+                return self.cplane_curve_pick(id);
+            }
+        } else if !matches!(p.mode, Mode::World | Mode::Elevation) {
             if let Some(q) = self.snapped(x, y).map(|s| s.point) {
                 return self.cplane_point(q);
             }
@@ -506,5 +927,69 @@ mod tests {
         typed(&mut a, "CPlane Undo\n");
         assert_eq!(a.scene.doc.objects.len(), 2);
         assert_eq!(a.scene.camera().cplane, rotated);
+    }
+
+    #[test]
+    fn v13_options_world_elevation_through_rotate_curve_all_redo() {
+        let mut a = app();
+        let last = |a: &App| a.hud.cmd.transcript().last().cloned().unwrap_or_default();
+        typed(&mut a, "CPlane\n");
+        assert_eq!(
+            last(&a),
+            "CPlane origin <0.000,0.000,0.000> ( All=No  Curve  Elevation  Gumball  Object  \
+             Rotate  Surface  Through  View  World  3Point  Undo  Redo ):"
+        );
+        typed(&mut a, "\n");
+        assert!(a.cplaning.is_none(), "Enter keeps the plane");
+        typed(&mut a, "CPlane\nWorld\nBa\n");
+        close(a.scene.camera().cplane[3], [0.0, 1.0, 0.0]);
+        typed(&mut a, "CPlane World Top\n");
+        // Elevation keeps the command running at the origin prompt.
+        typed(&mut a, "CPlane\nElevation\n5\n");
+        close(a.scene.camera().cplane[0], [0.0, 0.0, 5.0]);
+        assert!(a.cplaning.is_some());
+        typed(&mut a, "\n");
+        typed(&mut a, "CPlane\nThrough\nw7,8,-2\n");
+        close(a.scene.camera().cplane[0], [0.0, 0.0, -2.0]);
+        // Rotate 90 degrees about world Z: X becomes Y.
+        typed(&mut a, "CPlane\nRotate\nw0,0,0\nw0,0,1\n90\n");
+        let f = a.scene.camera().cplane;
+        assert!((f[1][1] - 1.0).abs() < 1e-12, "{f:?}");
+        // ...and back by two reference points.
+        typed(&mut a, "CPlane\nRotate\nw0,0,0\nw0,0,1\nw0,1,0\nw1,0,0\n");
+        let f = a.scene.camera().cplane;
+        assert!((f[1][0] - 1.0).abs() < 1e-12, "{f:?}");
+        // Curve: perpendicular to a line along X at its exact closest point.
+        typed(&mut a, "Line\nw0,0,0\nw10,0,0\n");
+        let name = a.scene.doc.objects.last().unwrap().id_string();
+        typed(&mut a, &format!("CPlane\nCurve\n{name}\nw3,4,0\n"));
+        let f = a.scene.camera().cplane;
+        close(f[0], [3.0, 0.0, 0.0]);
+        close(f[3], [1.0, 0.0, 0.0]);
+        // All=Yes moves every origin as one Undo step; Redo re-applies it.
+        let steps = |a: &App| a.history.authority.as_ref().unwrap().doc.undo_count();
+        let n = steps(&a);
+        typed(&mut a, "CPlane\nAll\nw1,2,3\n");
+        assert_eq!(steps(&a), n + 1);
+        for v in &a.scene.views {
+            close(v.camera.cplane[0], [1.0, 2.0, 3.0]);
+        }
+        typed(&mut a, "CPlane Undo\n");
+        typed(&mut a, "CPlane Redo\n");
+        assert_eq!(last(&a), "CPlane: re-applied construction plane");
+        close(a.scene.camera().cplane[0], [1.0, 2.0, 3.0]);
+        typed(&mut a, "CPlane\nAll\nRotate\n");
+        assert_eq!(
+            last(&a),
+            "CPlane: All=Yes with Rotate is not implemented yet"
+        );
+        let before = a.scene.camera().cplane;
+        typed(&mut a, "CPlane\nSurface\n");
+        assert!(
+            last(&a).contains("Surface option is not implemented"),
+            "{}",
+            last(&a)
+        );
+        assert_eq!(a.scene.camera().cplane, before);
     }
 }
