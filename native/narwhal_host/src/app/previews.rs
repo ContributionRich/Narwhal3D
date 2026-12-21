@@ -327,4 +327,55 @@ mod tests {
             assert_eq!(wires, vec![crate::tess::sample_curve(c, 0.0)]);
         }
     }
+
+    /// I-F11: the Move ghost follows a TYPED point immediately (no pointer motion), is
+    /// drawn in every visible view, survives neither focus loss nor a command change,
+    /// and accepting it is one Undo step that leaves no ghost behind.
+    #[test]
+    fn move_ghost_qualification_typed_views_focus_change_and_undo() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Box\n0,0,0\n1,1,0\n1\n");
+        let before = a.scene.doc.objects[0].geometry.clone();
+        a.scene.selected = vec![0];
+        a.sync();
+        typed(&mut a, "Move\n0,0,0\n");
+        top_cursor(&mut a, [5.0, 3.0, 0.0]);
+        // Every visible view draws the ghost: preview segments land in each pane.
+        let views = a.scene.visible_views();
+        assert!(views.len() == 4);
+        for k in &views {
+            let cam = &a.scene.views[*k].camera;
+            let hit = a.hud.marks.preview.iter().flatten().any(|&(x, y)| cam.contains(x, y));
+            assert!(hit, "view {k} has no ghost");
+        }
+        // Focus loss: the ghost goes, the command keeps running (prompt unchanged).
+        let prompt = a.prompt();
+        a.focus_lost();
+        assert!(a.scene.preview.triangles.is_empty(), "shaded ghost survived focus loss");
+        assert_eq!(a.prompt(), prompt);
+        // A command change (Esc, then Line) leaves no transform ghost.
+        typed(&mut a, "\u{1b}Line\n");
+        top_cursor(&mut a, [5.0, 3.0, 0.0]);
+        assert!(a.scene.preview.triangles.is_empty(), "ghost survived a command change");
+        typed(&mut a, "\u{1b}");
+        // Accept by typing the destination: one Undo restores, no ghost remains.
+        a.scene.selected = vec![0];
+        a.sync();
+        typed(&mut a, "Move\n0,0,0\n5,3,0\n");
+        assert_ne!(a.scene.doc.objects[0].geometry, before);
+        assert!(a.scene.preview.triangles.is_empty() && a.hud.marks.preview.is_empty());
+        typed(&mut a, "Undo\n");
+        // Order-independent: the history may hand faces back in another order.
+        let key = |g: &crate::document::Geometry| {
+            let crate::document::Geometry::Brep { faces, .. } = g else {
+                return vec![format!("{g:?}")];
+            };
+            let mut k: Vec<String> = faces.iter().map(|f| format!("{:?}", f.surface)).collect();
+            k.sort();
+            k
+        };
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        assert_eq!(key(&a.scene.doc.objects[0].geometry), key(&before), "one Undo restores");
+    }
 }

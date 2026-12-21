@@ -717,4 +717,77 @@ mod tests {
         a.sync();
         assert_eq!(a.orbit_pivot(), None, "no visible Gumball, no pivot");
     }
+
+    /// I-F12: a large selection (1500 curves) dragged by the Gumball's plane handle:
+    /// the widget and the objects move together, release is ONE Undo, and Undo brings
+    /// both back together. Latency is printed (cold = first drag, warm = second), not
+    /// asserted: this is a coherence test, not a performance claim.
+    #[test]
+    fn large_selection_gumball_drag_stays_coherent_with_one_undo() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        let n = 1500;
+        for i in 0..n {
+            let (x, y) = ((i % 50) as f64 * 0.2, (i / 50) as f64 * 0.2);
+            let c = crate::document::NurbsCurve {
+                order: 2,
+                knots: vec![0.0, 1.0],
+                cvs: vec![x, y, 0.0, 1.0, x + 0.1, y, 0.0, 1.0],
+                rational: false,
+            };
+            a.history.add(&mut a.scene.doc, Geometry::Curve(c)).unwrap();
+        }
+        a.scene.rebuild();
+        a.scene.selected = (0..n as u32).collect();
+        a.sync();
+        let start = widget(&a).frame.origin;
+        let first = |a: &App| {
+            let Geometry::Curve(c) = &a.scene.doc.objects[0].geometry else {
+                panic!()
+            };
+            [c.cvs[0], c.cvs[1], c.cvs[2]]
+        };
+        let p0 = first(&a);
+        // The widget sits at the selection's box centre (CPlane = World Top here).
+        let centre = |a: &App| {
+            let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+            for o in &a.scene.doc.objects {
+                let Geometry::Curve(c) = &o.geometry else { continue };
+                for h in c.cvs.chunks_exact(4) {
+                    for k in 0..3 {
+                        lo[k] = lo[k].min(h[k] / h[3]);
+                        hi[k] = hi[k].max(h[k] / h[3]);
+                    }
+                }
+            }
+            [0, 1, 2].map(|k| 0.5 * (lo[k] + hi[k]))
+        };
+        assert!(close(start, centre(&a)), "{start:?} vs {:?}", centre(&a));
+        let upp = crate::gumball::world_per_pixel(&a.scene.views[0].camera, start).unwrap();
+        for round in ["cold", "warm"] {
+            let o = widget(&a).frame.origin;
+            let q = first(&a);
+            let (x, y) = handle(&a, hg::KIND_MOVE, 0);
+            let t = std::time::Instant::now();
+            a.press_with(x, y, false, false);
+            a.cursor(x + 40.0, y);
+            let drag_ms = t.elapsed().as_secs_f64() * 1e3;
+            a.release(x + 40.0, y);
+            let total_ms = t.elapsed().as_secs_f64() * 1e3;
+            eprintln!("I-F12 {round}: {n} curves, drag frame {drag_ms:.1} ms, drag+release {total_ms:.1} ms");
+            let d = 40.0 * upp;
+            let (o2, q2) = (widget(&a).frame.origin, first(&a));
+            assert!((o2[0] - o[0] - d).abs() < 1e-6, "{round}: widget {o:?} -> {o2:?}");
+            assert!((q2[0] - q[0] - d).abs() < 1e-6, "{round}: objects {q:?} -> {q2:?}");
+            assert_eq!(a.scene.selected.len(), n, "{round}: selection kept");
+            let c = centre(&a);
+            assert!((0..3).all(|k| (o2[k] - c[k]).abs() < 1e-6), "{round}: {o2:?} vs {c:?}");
+        }
+        typed(&mut a, "Undo\n");
+        typed(&mut a, "Undo\n");
+        a.scene.selected = (0..n as u32).collect();
+        a.sync();
+        assert!(close(first(&a), p0), "two Undos restore the objects");
+        assert!(close(widget(&a).frame.origin, start), "...and the widget with them");
+    }
 }

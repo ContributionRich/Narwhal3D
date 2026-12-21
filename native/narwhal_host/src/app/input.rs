@@ -213,6 +213,9 @@ impl App {
             let _ = self.gumball_follow_cancel();
         }
         self.close_popups();
+        // The pointer is no longer ours: forget it, or the next sync rebuilds the
+        // command ghost at a stale position (I-F11).
+        self.cursor = None;
         self.scene.set_preview(Default::default());
         self.alt = false;
         self.shift = false;
