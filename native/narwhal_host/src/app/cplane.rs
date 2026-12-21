@@ -14,7 +14,8 @@
 //! keeping each orientation, as ONE Undo step. Undo / Redo walk the shared document
 //! history when its next step is this viewport's CPlane change. Refused by name (the
 //! plane is unchanged):
-//! Gumball (no Gumball frame to read), and All=Yes with any other option, as today.
+//! Gumball with no Gumball shown (Gumball otherwise takes the Gumball's origin and its
+//! aligned or turned axes), and All=Yes with any other option, as today.
 use super::{App, Changed};
 use crate::{camera, document::Geometry, tess::P3};
 use narwhal_host_select::{Key, PartKind};
@@ -374,11 +375,17 @@ impl App {
                 p.curve = None;
             }
             "gumball" if generic => {
-                self.cplaning = None;
-                self.hud.cmd.message(
-                    "CPlane: Gumball option requires an active gumball frame (unavailable)",
-                );
-                return changed();
+                // The plane of the Gumball as drawn: its origin and its aligned (or
+                // turned) axes, as today's command reads the gumball frame.
+                let Some(w) = self.gumball_widget(k) else {
+                    self.cplaning = None;
+                    self.hud.cmd.message(
+                        "CPlane: Gumball option requires an active gumball frame (unavailable)",
+                    );
+                    return changed();
+                };
+                let (o, [x, y, _]) = (w.frame.origin, w.frame.axes);
+                return self.cplane_three(o, add(o, x), add(o, y));
             }
             "redo" if generic => {
                 self.cplaning = None;
@@ -1070,6 +1077,35 @@ mod tests {
             last(&a),
             "CPlane: All=Yes with Rotate is not implemented yet"
         );
+    }
+
+    /// Gumball: the plane of the Gumball as drawn (origin at the selection centre, axes
+    /// the turned frame); with nothing selected there is no Gumball and it is refused.
+    #[test]
+    fn gumball_option_takes_the_drawn_gumball_frame() {
+        let mut a = app();
+        let last = |a: &App| a.hud.cmd.transcript().last().cloned().unwrap_or_default();
+        let before = a.scene.camera().cplane;
+        typed(&mut a, "CPlane Gumball\n");
+        assert_eq!(
+            last(&a),
+            "CPlane: Gumball option requires an active gumball frame (unavailable)"
+        );
+        assert_eq!(a.scene.camera().cplane, before);
+        typed(&mut a, "Line\nw0,0,0\nw4,0,2\n");
+        a.scene.selected = vec![a.scene.doc.objects.len() as u32 - 1];
+        let h = std::f64::consts::FRAC_1_SQRT_2;
+        a.gum_menu.turn = Some([[h, h, 0.0], [-h, h, 0.0], [0.0, 0.0, 1.0]]);
+        a.sync();
+        let w = a.gumball_widget(a.scene.active).expect("a Gumball");
+        typed(&mut a, "CPlane Gumball\n");
+        let f = a.scene.camera().cplane;
+        close(f[0], w.frame.origin);
+        close(f[0], [2.0, 0.0, 1.0]);
+        close(f[1], [h, h, 0.0]);
+        close(f[2], [-h, h, 0.0]);
+        close(f[3], [0.0, 0.0, 1.0]);
+        assert_eq!(last(&a), "CPlane: construction plane set");
     }
 
     /// Surface: the tangent plane at the exact closest point on a cylinder's OCCT shape
