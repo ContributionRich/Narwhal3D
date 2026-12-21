@@ -50,6 +50,8 @@ mod project;
 pub use ai_panel::service_ai_capture;
 pub use picture::service_capture;
 mod history_cplanes;
+#[cfg(test)]
+mod load_open_tests;
 mod props;
 mod report;
 mod unsaved;
@@ -1236,17 +1238,46 @@ impl App {
         let path = path.ok_or(
             "Open: type \"Open <path>\" (the file dialog is not implemented in the native host yet)",
         )?;
-        let (authority, shown, lost) = crate::authority::Authority::open_reported(&path)?;
-        for line in lost {
+        // #1310: the file is staged by the load payload executor, hydrated into an owned
+        // document and committed against the revision it was requested for.
+        let stage = crate::load_open::stage_dir()?;
+        let pending = crate::load_open::submit(&path, &stage, self.load_revision())?;
+        let hydrated = pending.finish(self.load_revision())?;
+        self.commit_loaded(hydrated)
+    }
+
+    /// The host revision a load is requested and committed against (#1310).
+    pub fn load_revision(&self) -> crate::load_open::Revision {
+        crate::load_open::Revision {
+            generation: self.generation,
+            document: self
+                .history
+                .authority
+                .as_ref()
+                .map_or(0, |a| a.doc.revision()),
+            objects: self.scene.doc.objects.len() as u64,
+        }
+    }
+
+    /// Commits a hydrated payload as the document, exactly as today's Open: a fresh
+    /// history (no Undo step back to the previous document) and an unmodified document.
+    /// Refused, with nothing changed, if the host moved on since the load was requested.
+    pub fn commit_loaded(&mut self, h: crate::load_open::Hydrated) -> Result<String, String> {
+        if h.requested != self.load_revision() {
+            return Err(
+                "Open: the document changed while the file was loading; nothing was opened".into(),
+            );
+        }
+        for line in h.lost {
             self.hud.cmd.message(format!("Open: {line}"));
         }
-        let n = shown.objects.len();
-        self.scene.doc = shown;
+        let n = h.shown.objects.len();
+        self.scene.doc = h.shown;
         self.scene.selected.clear();
-        self.history = History::with_authority(authority);
+        self.history = History::with_authority(h.authority);
         self.generation += 1;
         self.restore_saved_layout();
-        Ok(format!("Opened {} ({n} objects)", path.display()))
+        Ok(format!("Opened {} ({n} objects)", h.path.display()))
     }
 
     fn save_file(

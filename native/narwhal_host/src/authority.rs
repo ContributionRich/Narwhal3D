@@ -149,16 +149,28 @@ impl Authority {
     pub fn open_reported(
         path: &Path,
     ) -> Result<(Self, crate::document::Document, Vec<String>), String> {
+        Self::open_staged(path, path)
+    }
+
+    /// Hydration of a staged load payload (#1310): reads `stage` with the reader `path`'s
+    /// kind selects (exactly [`Authority::open_reported`]'s reader and recipe replay) and
+    /// rehomes the document to `path`, the file the user asked for.
+    pub fn open_staged(
+        stage: &Path,
+        path: &Path,
+    ) -> Result<(Self, crate::document::Document, Vec<String>), String> {
         let mut lost = Vec::new();
         let doc = if is_narwhal(path) {
-            hd::Document::open_narwhal(path)
+            hd::Document::open_narwhal(stage)
         } else {
-            hd::Document::open_3dm(path).map(|mut d| {
+            hd::Document::open_3dm(stage).map(|mut d| {
                 lost = d.restore_masters(crate::exact::replay);
                 d
             })
         }
         .map_err(err)?;
+        let mut doc = doc;
+        doc.rehome_loaded(path);
         let shown = display_cache(&doc)?;
         Ok((
             Self {

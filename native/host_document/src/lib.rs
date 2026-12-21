@@ -1024,6 +1024,12 @@ impl Document {
     pub fn take_changed(&mut self) -> Vec<Id> {
         std::mem::take(&mut self.changed).into_iter().collect()
     }
+    /// A document hydrated from a staged copy (#1310) belongs to the file the user asked
+    /// to open: Save, autosave and recent files use `path`, never the stage file. Called
+    /// once, right after the load, so it is not an edit (no Undo, still unmodified).
+    pub fn rehome_loaded(&mut self, path: &Path) {
+        self.path = Some(path.to_path_buf());
+    }
     /// Changed since open/save?
     pub(crate) fn set_recovered(&mut self, original: Option<PathBuf>) {
         self.path = original;
