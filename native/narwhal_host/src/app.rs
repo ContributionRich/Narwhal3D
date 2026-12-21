@@ -124,6 +124,8 @@ pub struct App {
     renaming: Option<narwhal_host_document::Id>,
     /// (time, row) of the last press on a layer NAME (double-click timing).
     layer_click: (f64, i64),
+    /// The selection and document state the Properties Details rows were measured for.
+    details_key: Option<(Vec<narwhal_host_document::Id>, usize)>,
     /// SetObjectName / ChangeLayer waiting for their typed answer.
     prop_prompt: Option<&'static str>,
     /// LayerStateManager / NamedSelections / the recovery offer waiting for typed input.
@@ -906,6 +908,7 @@ impl App {
             lock: None,
             renaming: None,
             layer_click: (0.0, -1),
+            details_key: None,
             prop_prompt: None,
             doc_prompt: None,
             exit_approved: false,
@@ -1141,6 +1144,7 @@ impl App {
                     Changed::default()
                 }
                 ChromeAction::NewLayer => return Some(self.layer_title_new()),
+                ChromeAction::PropertiesDetails => return Some(self.properties_details()),
                 ChromeAction::OpenCurrentLayerMenu => {
                     if let Some(row) = self.hud.chrome_state.current_layer {
                         let at = self.popup_at(pointer, true);

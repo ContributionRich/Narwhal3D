@@ -129,6 +129,10 @@ pub struct SelectedObject {
     pub print_width: String,
     /// What the geometry is when that matters ("faceted legacy geometry"); "" for none.
     pub geometry_note: String,
+    /// "Yes" when the object is not printed (openNURBS: a print width below 0), "No".
+    pub no_print: String,
+    /// The linetype pattern scale, or why it is not shown.
+    pub linetype_scale: String,
 }
 
 /// An editable Properties row.
@@ -178,6 +182,10 @@ pub struct ChromeState {
     pub layer_search_focused: bool,
     /// An in-place layer name edit (double-click a name): the row and its text.
     pub layer_edit: Option<LayerEdit>,
+    /// The Properties "Details" measurements of the one selected object (the Python
+    /// app's `properties_details`); empty until the Details button asks. The host
+    /// clears them when the selection or the document changes.
+    pub properties_details: Vec<(String, String)>,
 }
 
 /// An in-place layer name edit (the Python app's `_layer_edit`).
@@ -264,6 +272,7 @@ impl Default for ChromeState {
             layer_query: String::new(),
             layer_search_focused: false,
             layer_edit: None,
+            properties_details: Vec::new(),
         }
     }
 }
@@ -304,6 +313,8 @@ pub enum Target {
     /// The floating panel's resize grip (bottom-right corner; drag to resize).
     FloatResize,
     /// A Layers cell: layer id and ui_core column (`layers_panel::COL_*`).
+    /// The Properties "Details" button (measure the one selected object).
+    PropertiesDetails,
     /// The Layers search field.
     LayerSearch,
     /// The Layers title row's "+" (New Layer) and "..." (the current layer's menu).
@@ -406,6 +417,8 @@ pub enum Action {
     /// A left press on a layer NAME: the host times it (ui_core `press_step`): a
     /// double press starts the in-place rename, a single one sets the layer current.
     LayerNamePress(u64),
+    /// Measure the one selected object for the Properties Details rows.
+    PropertiesDetails,
     /// Give the Layers search field the keyboard (or take it away).
     LayerSearchFocus(bool),
     /// The title row's "+": a new top-level layer.
@@ -1621,6 +1634,23 @@ impl Chrome {
             }
             top = y0;
         }
+        // Read-only: Linetype scale and No print (the Python app's conditional rows).
+        for (label, value) in [
+            ("Linetype scale", agg(&|o| json!(o.linetype_scale))),
+            ("No print", agg(&|o| json!(o.no_print))),
+        ] {
+            let text = match value.state {
+                AggregateState::Same => value
+                    .value
+                    .and_then(|v| v.as_str().map(str::to_string))
+                    .unwrap_or_default(),
+                _ => "(varies)".to_string(),
+            };
+            let y0 = top - row_h;
+            l.text(x, y0 + 8.0 * s, font, 0, rgba(t, "TEXT_MUTED"), label.as_bytes())?;
+            l.text(x + m::PROPS_LABEL_W * s, y0 + 8.0 * s, font, 0, rgba(t, "TEXT"), text.as_bytes())?;
+            top = y0;
+        }
         // Read-only: what the geometry is, when the selection carries a note.
         let note = agg(&|o| json!(o.geometry_note));
         let note = match note.state {
@@ -1642,7 +1672,39 @@ impl Chrome {
                 rgba(t, "TEXT"),
                 note.as_bytes(),
             )?;
+            top = y0;
         }
+        // One object: its Details measurements, or the button that asks for them
+        // (measuring is deferred until asked, as the Python app's DETAILS_BUTTON).
+        if state.selection.len() == 1 {
+            top -= row_h / 2.0;
+            if state.properties_details.is_empty() {
+                let b = [x, top - row_h + 3.0 * s, x + 96.0 * s, top - 3.0 * s];
+                let hover = self.hover == Some(Target::PropertiesDetails);
+                l.rect(b, rgba(t, "BORDER"))?;
+                l.rect(
+                    [b[0] + 1.0, b[1] + 1.0, b[2] - 1.0, b[3] - 1.0],
+                    rgba(t, if hover { "TOOL_HOVER" } else { "LIST_BG" }),
+                )?;
+                l.text(b[0] + 10.0 * s, b[1] + 6.0 * s, font, 0, rgba(t, "TEXT"), b"Details...")?;
+                hits.push((b, Target::PropertiesDetails));
+            } else {
+                for (label, value) in &state.properties_details {
+                    let y0 = top - row_h;
+                    l.text(x, y0 + 8.0 * s, font, 0, rgba(t, "TEXT_MUTED"), label.as_bytes())?;
+                    l.text(
+                        x + m::PROPS_LABEL_W * s,
+                        y0 + 8.0 * s,
+                        font,
+                        0,
+                        rgba(t, "TEXT"),
+                        value.as_bytes(),
+                    )?;
+                    top = y0;
+                }
+            }
+        }
+        let _ = top;
         l.clip_pop()?;
         Ok(())
     }
@@ -1974,6 +2036,9 @@ impl Chrome {
                     layers_panel::ACTION_OPEN_MENU => vec![Action::OpenLayerMenu(id)],
                     _ => vec![Action::Consumed],
                 }
+            }
+            Target::PropertiesDetails if button == PointerButton::Left => {
+                vec![Action::PropertiesDetails, Action::Redraw]
             }
             Target::LayerSearch if button == PointerButton::Left => {
                 vec![Action::LayerSearchFocus(true), Action::Redraw]

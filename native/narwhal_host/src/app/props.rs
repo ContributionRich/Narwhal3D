@@ -48,6 +48,12 @@ impl App {
     /// The Properties panel's rows for the current selection.
     pub(super) fn sync_properties(&mut self) {
         let ids = self.selected_ids();
+        // Details measured for another selection or an older document are stale.
+        let key = (ids.clone(), self.history.authority.as_ref().map_or(0, |a| a.doc.undo_count()));
+        if self.details_key.as_ref() != Some(&key) {
+            self.details_key = None;
+            self.hud.chrome_state.properties_details.clear();
+        }
         let Some(a) = self.history.authority.as_ref() else {
             self.hud.chrome_state.selection.clear();
             return;
@@ -121,6 +127,11 @@ impl App {
                     geometry_note: crate::authority::geometry_note(o)
                         .unwrap_or_default()
                         .to_string(),
+                    // openNURBS has no separate NoPlot flag: a print width below 0 is
+                    // "do not print" (ON_3dmObjectAttributes::PlotWeight).
+                    no_print: if at.print_width < 0.0 { "Yes" } else { "No" }.into(),
+                    // Not decoded by the native document yet: said, never guessed.
+                    linetype_scale: "not read by the native host yet".into(),
                 })
             })
             .collect();
@@ -391,3 +402,59 @@ mod tests {
 #[cfg(test)]
 #[path = "props_acceptance.rs"]
 mod acceptance;
+
+impl App {
+    /// The Properties Details button: measures the ONE selected object on its exact
+    /// geometry (never the display mesh) -- Length, Area, Volume, Bounding box, Size, the
+    /// Python app's MEASURE_ROWS -- each row a value or why it is not measured.
+    pub(super) fn properties_details(&mut self) -> Changed {
+        let quiet = Changed {
+            redraw: true,
+            ..Default::default()
+        };
+        let ids = self.selected_ids();
+        let [id] = ids.as_slice() else {
+            self.hud.cmd.message("Details: select one object");
+            return quiet;
+        };
+        let id = *id;
+        let Some(a) = self.history.authority.as_ref() else {
+            return quiet;
+        };
+        let unit = super::measure::unit_name(a.doc.units().0);
+        let bounds = a.doc.exact_bounds(id).map_err(|e| e.message().to_string());
+        let g = |v: f64| super::measure::fmt_g(v, 6);
+        let mut rows: Vec<(String, String)> = Vec::new();
+        if let Some(crate::document::Geometry::Curve(c)) = self.geometry_of(id) {
+            rows.push((
+                "Length".into(),
+                match super::measure::curve_length(&c) {
+                    Ok(v) => format!("{} {unit}", g(v)),
+                    Err(e) => format!("not measured: {e}"),
+                },
+            ));
+        }
+        for (label, volume, pow) in [("Area", false, "square"), ("Volume", true, "cubic")] {
+            let v = match self.measure_one(id, volume) {
+                Ok(m) => format!("{} {pow} {unit}", g(m[0])),
+                Err(e) => format!("not measured: {e}"),
+            };
+            rows.push((label.into(), v));
+        }
+        match bounds {
+            Ok(b) => {
+                let p = |q: [f64; 3]| format!("({})", q.map(g).join(", "));
+                rows.push(("Bounding box".into(), format!("{} to {}", p([b[0], b[1], b[2]]), p([b[3], b[4], b[5]]))));
+                rows.push((
+                    "Size".into(),
+                    format!("{} x {} x {} {unit}", g(b[3] - b[0]), g(b[4] - b[1]), g(b[5] - b[2])),
+                ));
+            }
+            Err(e) => rows.push(("Bounding box".into(), format!("not measured: {e}"))),
+        }
+        let undo = self.history.authority.as_ref().map_or(0, |a| a.doc.undo_count());
+        self.details_key = Some((ids, undo));
+        self.hud.chrome_state.properties_details = rows;
+        quiet
+    }
+}
