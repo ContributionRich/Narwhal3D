@@ -346,3 +346,4 @@ mod tests {
         assert_eq!(a.scene.doc.objects.len(), 2);
     }
 }
+

@@ -3734,7 +3734,9 @@ impl App {
         let name = self.runner.resolve(word)?;
         let command = crate::select::command(&name)?;
         let locked: Vec<[u8; 16]> = self.scene.doc.locked.iter().copied().collect();
-        let facts = crate::select::facts(&self.scene.doc, &locked);
+        let facts = crate::select::facts_with_closed(&self.scene.doc, &locked, &|id| {
+            self.brep_airtight(id)
+        });
         let before = self.selection_names();
         let before_ref: Vec<&str> = before.iter().map(String::as_str).collect();
         let (rows, _) = sel::select(command, &facts, &before_ref)?;
@@ -3750,6 +3752,30 @@ impl App {
         if let Some(m) = sel::report(command, &facts, &before_ref, &rows, &found_ref) {
             self.hud.cmd.message(m);
         }
+        // I-F8: an open/closed filter never silently passes over a brep whose IsSolid
+        // could not be read -- it says how many it could not classify.
+        if matches!(
+            command,
+            sel::SELECT_CLOSED_SURFACES
+                | sel::SELECT_OPEN_SURFACES
+                | sel::SELECT_CLOSED_POLYSURFACES
+                | sel::SELECT_OPEN_POLYSURFACES
+        ) {
+            let unknown = facts
+                .iter()
+                .filter(|f| {
+                    f.kind == sel::OBJECT_BREP
+                        && f.flags & sel::OBJECT_CLOSED_UNKNOWN != 0
+                        && f.flags & sel::OBJECT_LOCKED == 0
+                })
+                .count();
+            if unknown > 0 {
+                self.hud.cmd.message(format!(
+                    "{name}: {unknown} surface object(s) skipped: open/closed could not be \
+                     read (not implemented for imported breps without an exact master yet)"
+                ));
+            }
+        }
         self.hud.cmd.set_last(&name);
         self.sync();
         Some(Changed {
@@ -3757,6 +3783,17 @@ impl App {
             upload: true,
             ..Default::default()
         })
+    }
+
+    /// A brep's IsSolid from its exact master's `airtight` (None: no master).
+    fn brep_airtight(&self, id: &[u8; 16]) -> Option<bool> {
+        let d = &self.history.authority.as_ref()?.doc;
+        d.object(narwhal_host_document::Id(*id))?
+            .master
+            .as_ref()?
+            .summary
+            .get("airtight")?
+            .as_bool()
     }
 
     fn undo(&mut self, redo: bool) -> Changed {
@@ -12223,6 +12260,27 @@ mod control_points {
 mod typed_selection {
     use super::tests::{four_views, typed};
     use super::*;
+
+    /// I-F8: the open/closed surface filters classify breps the host made without an
+    /// exact master (here: Plane, Box) from their trim-loop topology, instead of
+    /// silently skipping them as "closedness unknown".
+    #[test]
+    fn open_and_closed_filters_classify_master_less_breps() {
+        let mut a = four_views();
+        typed(&mut a, "Plane\n0,0,0\n2,2,0\n");
+        typed(&mut a, "Box\n20,0,0\n22,2,0\n2\n");
+        assert!(matches!(&a.scene.doc.objects[1].geometry, Geometry::Brep { faces, .. } if faces.len() == 6));
+        let sel = |a: &mut App, c: &str| {
+            a.scene.selected.clear();
+            typed(a, &format!("{c}\n"));
+            a.scene.selected.clone()
+        };
+        assert_eq!(sel(&mut a, "SelOpenSrf"), vec![0]);
+        assert_eq!(sel(&mut a, "SelClosedSrf"), Vec::<u32>::new());
+        assert_eq!(sel(&mut a, "SelClosedPolysrf"), vec![1]);
+        assert_eq!(sel(&mut a, "SelOpenPolysrf"), Vec::<u32>::new());
+        assert!(!a.hud.cmd.transcript().iter().any(|l| l.contains("could not be read")));
+    }
 
     /// Lines 0 (0,0)-(4,0) and 1 (2,3)-(6,3) in the Top view.
     fn two_lines() -> App {
