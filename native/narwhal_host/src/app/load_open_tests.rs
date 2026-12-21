@@ -78,7 +78,13 @@ fn assert_same_as_direct(file: &Path) {
     assert!(!want.is_empty(), "the fixture has objects");
     assert_eq!(fingerprint(d), want, "executor Open == direct reader");
     assert_eq!(a.scene.doc.objects.len(), shown.objects.len());
-    assert_eq!(d.path(), Some(file), "rehomed to the requested file");
+    // MEASURED file_commands.OpenCmd._open: a .3dm opens as a new Untitled model whose
+    // first Save proposes <stem>.narwhal; the stage file is never the document's path.
+    assert_eq!(d.path(), None, "a .3dm opens Untitled");
+    assert_eq!(
+        a.history.authority.as_ref().unwrap().suggested.as_deref(),
+        Some(file.with_extension("narwhal").as_path())
+    );
     assert!(!d.is_modified() && !d.can_undo(), "Open is not an edit");
     assert_eq!(a.generation, 1);
 }
@@ -169,7 +175,11 @@ fn stale_revision_refuses_commit_and_changes_nothing() {
     assert!(e.contains("changed"), "{e}");
     assert_eq!(a.load_revision(), edited);
     assert_eq!(authority(&a).object_ids(), &ids[..]);
-    assert_eq!(authority(&a).path(), Some(first.as_path()));
+    assert_eq!(
+        a.history.authority.as_ref().unwrap().suggested.as_deref(),
+        Some(first.with_extension("narwhal").as_path()),
+        "still the first document"
+    );
     assert!(authority(&a).can_undo(), "the edit's Undo step survives");
 }
 

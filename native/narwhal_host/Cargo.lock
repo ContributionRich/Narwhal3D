@@ -1452,6 +1452,7 @@ dependencies = [
  "narwhal-platform-host",
  "narwhal-pure-core",
  "narwhal-selection-core",
+ "narwhal-startup",
  "narwhal-ui-paint-wgpu",
  "narwhal_command_core",
  "narwhal_ui_core",
