@@ -3009,6 +3009,18 @@ impl App {
             redraw: true,
             ..Default::default()
         };
+        // A default alias (`POn` -> `PointsOn`) runs its command exactly as typing the
+        // command does, including the host's own dispatchers (RT-05: POn reached the
+        // catalog's refusal while PointsOn reached its handler). Aliases carrying options
+        // or a macro keep the runner's resolution.
+        let first = line.split_whitespace().next().unwrap_or("");
+        if let Some(alias) = self.runner.catalog().resolve_alias(first) {
+            if alias.options.is_empty() && !alias.command.eq_ignore_ascii_case(first) {
+                let rest = line.trim_start()[first.len()..].to_string();
+                let target = alias.command.clone();
+                return self.run_name(&format!("{target}{rest}"));
+            }
+        }
         if let Some(result) = self.subobject_filter_command(line) {
             self.hud.cmd.set_last(line.trim());
             match result {
@@ -5830,6 +5842,32 @@ mod tests {
 
     pub(super) fn last(a: &App) -> String {
         a.hud.cmd.transcript().last().cloned().unwrap_or_default()
+    }
+
+    /// RT-05: a default alias runs its host-dispatched command, as typing it does.
+    #[test]
+    fn alias_runs_the_host_dispatched_command() {
+        let run = |word: &str| {
+            let mut a = app();
+            typed(&mut a, "Line\n0,0,0\n4,0,0\n");
+            a.scene.selected = vec![0];
+            typed(&mut a, &format!("{word}\n"));
+            let t: Vec<String> = a
+                .hud
+                .cmd
+                .transcript()
+                .into_iter()
+                .filter(|l| !l.starts_with("> "))
+                .cloned()
+                .collect();
+            t
+        };
+        let alias = run("POn");
+        assert!(
+            !alias.iter().any(|l| l.contains("not available")),
+            "{alias:?}"
+        );
+        assert_eq!(alias, run("PointsOn"));
     }
 
     /// A catalog command with no host path is refused by name and changes nothing (#1303).
