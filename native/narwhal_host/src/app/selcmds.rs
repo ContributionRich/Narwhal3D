@@ -347,7 +347,7 @@ impl App {
     }
 
     /// Runs the policy over the fact rows and applies its rows.
-    fn selc_apply(&mut self, command: u32, args: &[String]) -> Changed {
+    pub(super) fn selc_apply(&mut self, command: u32, args: &[String]) -> Changed {
         let (facts, table, before) = self.selc_facts(command);
         let before_ref: Vec<&str> = before.iter().map(String::as_str).collect();
         let table_ref: Vec<&str> = table.iter().map(String::as_str).collect();

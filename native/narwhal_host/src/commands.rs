@@ -120,36 +120,20 @@ pub const NOT_YET: &str = "not available in the native host yet";
 /// test until it is wired or listed here, and a wired one fails until its row is
 /// removed. Wiring these command families is the rest of #1303.
 pub const NATIVE_HOST_REFUSED: &[&str] = &[
-    "select",
     "zoom",
     "plan",
-    "showselected",
-    "unlockselected",
-    "rename",
     "gumballalignment",
-    "setsnap",
-    "setortho",
     "namedcplane",
     "help",
     "layer",
-    "optionsimport",
-    "optionsexport",
-    "setusertext",
     "getusertext",
-    "setdocumentusertext",
     "getdocumentusertext",
     "grid",
     "snapsize",
     "tracepicture",
-    "projectosnap",
-    "snaptolocked",
     "cageedit",
     "incrementalsave",
-    "setlayertoobject",
-    "onelayeroff",
     "matchlayer",
-    "sellayernumber",
-    "onelayeron",
     "copytolayer",
     "duplayer",
 ];
@@ -375,6 +359,11 @@ impl Runner {
 
     pub fn catalog(&self) -> &Catalog {
         &self.catalog
+    }
+
+    /// Replaces the command catalog (OptionsImport's atomic alias import).
+    pub fn set_catalog(&mut self, catalog: Catalog) {
+        self.catalog = catalog;
     }
 
     pub fn active_name(&self) -> Option<&str> {

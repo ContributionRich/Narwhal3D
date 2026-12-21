@@ -51,6 +51,7 @@ mod previews;
 mod print_out;
 mod project;
 mod selcmds;
+mod nzcmds;
 pub use ai_panel::service_ai_capture;
 pub use picture::service_capture;
 mod history_cplanes;
@@ -155,6 +156,10 @@ pub struct App {
     /// The prompted/measured selection commands (`selcmds`) and their remembered limits.
     selc: Option<selcmds::Running>,
     selc_sticky: Vec<(u32, narwhal_command_core::selection::Threshold)>,
+    /// Setting, attribute and layer commands (`nzcmds`).
+    nzc: Option<nzcmds::Running>,
+    /// `Select`'s open "Select objects:" prompt (`nzcmds`).
+    selecting: bool,
     /// The AutoSave settings (None: this run never autosaves, e.g. tests).
     pub autosave_settings: Option<narwhal_host_document::autosave::AutosaveSettings>,
     /// The preferences file a real session keeps its settings in (None: tests,
@@ -532,7 +537,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 94] = [
+pub const HOST_RUN_COMMANDS: [&str; 110] = [
     "Text",
     "Leader",
     "Dim",
@@ -624,6 +629,22 @@ pub const HOST_RUN_COMMANDS: [&str; 94] = [
     "SelNonManifold",
     "SelShortCrv",
     "SelSmall",
+    "SetSnap",
+    "SetOrtho",
+    "ProjectOsnap",
+    "SnapToLocked",
+    "Rename",
+    "SetUserText",
+    "SetDocumentUserText",
+    "OptionsImport",
+    "OptionsExport",
+    "ShowSelected",
+    "UnlockSelected",
+    "SetLayerToObject",
+    "OneLayerOff",
+    "OneLayerOn",
+    "SelLayerNumber",
+    "Select",
     "CopyToClipboard",
     "Cut",
     "Paste",
@@ -962,6 +983,8 @@ impl App {
             objc: None,
             objc_sticky: Default::default(),
             selc: None,
+            nzc: None,
+            selecting: false,
             selc_sticky: Vec::new(),
             autosave_settings: None,
             prefs_path: None,
@@ -2075,7 +2098,9 @@ impl App {
             || self.crv3.is_some()
             || self.cplaning.is_some()
             || self.objc.is_some()
-            || self.selc.is_some();
+            || self.selc.is_some()
+            || self.nzc.is_some()
+            || self.selecting;
         self.hud.prompt = self.runner.prompt().map(str::to_string);
         if !active {
             self.lock = None;
@@ -3148,6 +3173,9 @@ impl App {
         if let Some(c) = self.selc_command(word) {
             return c;
         }
+        if let Some(c) = self.nzc_command(word) {
+            return c;
+        }
         if self.runner.resolve(word).as_deref() == Some("Osnap") {
             let v = self.hud.bands(self.width, self.height).viewport;
             self.hud.osnap_popup = Some((
@@ -3392,7 +3420,7 @@ impl App {
     pub fn pick_cursor(&self, x: f64, y: f64) -> bool {
         let clickable = self.sel_rect_cmd.is_some()
             || matches!(
-                self.runner.step_kind().or(self.objc_step_kind()),
+                self.runner.step_kind().or(self.objc_step_kind()).or(self.nzc_step_kind()),
                 Some(StepKind::Point | StepKind::Distance | StepKind::DistanceOrPoint)
             );
         clickable
@@ -3917,6 +3945,16 @@ impl App {
                 self.hud.cmd.clear();
                 self.cplane_input(&line)
             }
+            Action::Run(line) if self.nzc.is_some() => {
+                self.hud.cmd.clear();
+                let c = self.nzc_input(&line);
+                self.sync();
+                c
+            }
+            Action::Run(line) if self.selecting => {
+                self.hud.cmd.clear();
+                self.select_input(&line)
+            }
             Action::Run(line) if self.selc.is_some() => {
                 self.hud.cmd.clear();
                 let c = self.selc_input(&line);
@@ -4035,6 +4073,8 @@ impl App {
             Action::Cancel if self.cplaning.is_some() => self.cplane_cancel(),
             Action::Cancel if self.objc.is_some() => self.objc_cancel(),
             Action::Cancel if self.selc.is_some() => self.selc_cancel(),
+            Action::Cancel if self.nzc.is_some() => self.nzc_cancel(),
+            Action::Cancel if self.selecting => self.select_cancel(),
             Action::Cancel if self.gum_menu.strength_prompt => {
                 self.gum_menu.strength_prompt = false;
                 self.hud.cmd.message("Gumball: drag strength unchanged");
@@ -4769,6 +4809,11 @@ impl App {
                 c
             }
             Click::Viewport if self.cplaning.is_some() => self.cplane_click(x, y),
+            Click::Viewport if self.nzc.is_some() => {
+                let c = self.nzc_click(x, y);
+                self.sync();
+                c
+            }
             Click::Viewport if self.objc.is_some() => {
                 let c = self.objc_click(x, y);
                 self.sync();
@@ -5692,7 +5737,7 @@ impl App {
                 lines.push(line.clone());
             }
         } else if matches!(
-            self.runner.step_kind().or(self.objc_step_kind()),
+            self.runner.step_kind().or(self.objc_step_kind()).or(self.nzc_step_kind()),
             Some(StepKind::Objects | StepKind::ObjectsMulti | StepKind::Name)
         ) {
             let Some((x, y)) = self.cursor else { return };
