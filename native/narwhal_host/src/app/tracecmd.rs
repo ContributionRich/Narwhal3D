@@ -12,8 +12,8 @@
 //!
 //! OURS: the native document embeds the Picture's image, so the helper reads a private
 //! temporary copy of it; PickColor reads the clicked pixel of that decoded image (the
-//! helper's `--sample-pixel` answers the same RGB); the cut lines are not previewed live
-//! in the native host yet (display only; the result is unaffected).
+//! helper's `--sample-pixel` answers the same RGB); the cut lines preview live from the
+//! picture step on (display samples only, recomputed per prompt, never document data).
 use super::{App, Changed};
 use crate::document::{Geometry, NurbsCurve};
 use narwhal_command_core::protocol::{
@@ -33,6 +33,9 @@ const TIMEOUT_S: u64 = 120;
 
 pub(super) struct Running {
     proto: Protocol,
+    /// The cut lines for the current options (`preview_curves`): display samples only,
+    /// never document geometry; recomputed each time the prompt is asked.
+    pub(super) preview: Vec<Vec<P3>>,
 }
 
 /// The options' remembered values (`TracePictureCmd._sticky`).
@@ -333,7 +336,7 @@ impl App {
             ..Default::default()
         };
         let step = proto.begin(&ctx);
-        self.tracing = Some(Running { proto });
+        self.tracing = Some(Running { proto, preview: Vec::new() });
         if self.trace_args_picture().is_some() && self.trace_frame().is_none() {
             return Some(self.trace_end(
                 Some("TracePicture: select a Picture object (place one with Picture)".into()),
@@ -394,12 +397,34 @@ impl App {
         r.proto.current_kind()
     }
 
+    /// `preview_curves`: after the picture step, the helper's loops for the current
+    /// options, sampled for drawing. A trace error previews nothing (as today).
+    fn trace_refresh_preview(&mut self) {
+        let past_select = self.tracing.as_ref().is_some_and(|r| r.proto.step_index >= 1);
+        let preview = if past_select {
+            self.trace_loops()
+                .map(|(loops, _)| {
+                    loops
+                        .iter()
+                        .map(|c| crate::tess::sample_curve(&bezier_chain(c), 0.0))
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        if let Some(r) = self.tracing.as_mut() {
+            r.preview = preview;
+        }
+    }
+
     fn trace_label(&self) -> Option<String> {
         let r = self.tracing.as_ref()?;
         r.proto.steps().get(r.proto.step_index).map(|s| s.0.clone())
     }
 
     fn trace_ask(&mut self) {
+        self.trace_refresh_preview();
         let Some(r) = &self.tracing else { return };
         let text = r.proto.prompt();
         self.sync();
@@ -584,7 +609,7 @@ impl App {
         if before == 0 && after == 1 {
             let mut p = self.tracing.take().expect("running").proto;
             self.trace_defaults(&mut p);
-            self.tracing = Some(Running { proto: p });
+            self.tracing = Some(Running { proto: p, preview: Vec::new() });
             if self.trace_frame().is_none() {
                 return self.trace_end(
                     Some("TracePicture: select a Picture object (place one with Picture)".into()),
@@ -877,10 +902,20 @@ mod tests {
         );
         let pic = a.scene.doc.objects.last().unwrap().id_string();
         let undo = a.history.authority.as_ref().unwrap().doc.undo_count();
-        typed(
-            &mut a,
-            &format!("TracePicture\n{pic}\nBackground=Color\n\n"),
-        );
+        typed(&mut a, &format!("TracePicture\n{pic}\nBackground=Color\n"));
+        // Live preview: the cut loop is drawn on the picture before Enter, as display
+        // samples only -- no object and no Undo record yet.
+        let objects = a.scene.doc.objects.len();
+        let wires = a.command_curve_preview([0.0; 3]).expect("trace preview");
+        assert_eq!(wires.len(), 1, "{:?}", a.hud.cmd.transcript());
+        assert!(wires[0].len() > 4);
+        assert!(wires[0]
+            .iter()
+            .all(|p| (-1.0..=41.0).contains(&p[0]) && (-1.0..=21.0).contains(&p[1])));
+        assert_eq!(a.scene.doc.objects.len(), objects);
+        assert_eq!(a.history.authority.as_ref().unwrap().doc.undo_count(), undo);
+        typed(&mut a, "\n");
+        assert!(a.tracing.is_none());
         let last = a.hud.cmd.transcript().last().cloned().unwrap();
         assert!(
             last.starts_with("Created 1 cut curve(s) from"),
