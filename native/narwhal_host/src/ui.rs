@@ -317,6 +317,153 @@ pub struct HostUi {
     pub dialog: Option<narwhal_host_chrome::Dialog>,
     /// The selection rectangle being dragged (`x0, y0, x1, y1`, window pixels).
     pub sel_rect: Option<[f64; 4]>,
+    /// The chrome scale follows today's interface-scale policy ([`interface_scale`]) on
+    /// every resize. Windowed and headless runs turn it on; unit tests that pin a scale
+    /// leave it off.
+    pub follow_interface_scale: bool,
+    /// The saved View > Interface Scale choice in percent (0 / None = Automatic).
+    pub scale_percent: Option<i64>,
+    /// Each pane's drawn title chip, window rect `[x, y, w, h]` (zero: none drawn), by
+    /// `marks.views` index, from the last encode with the chrome.
+    title_rects: Vec<[f64; 4]>,
+}
+
+/// Environment override of the interface scale, read like today's app.
+pub const UI_SCALE_ENV: &str = "NARWHAL3D_UI_SCALE";
+
+/// MEASURED narwhal3d/ui.py `interface_scale_for_window`: `$NARWHAL3D_UI_SCALE` (clamped
+/// to 0.6..=2.5) if it parses, else the saved percent, else Automatic -- 1.0 at a
+/// 1920 x 1048 window, following the window's PHYSICAL size (today's app sets Blender's
+/// effective scale, DPI included, to this value, so the OS scale factor does not
+/// multiply it).
+pub fn interface_scale(env: Option<&str>, percent: Option<i64>, w: u32, h: u32) -> f64 {
+    use narwhal_ui_core::theme;
+    if let Some(v) = env
+        .and_then(|e| e.trim().parse::<f64>().ok())
+        .and_then(theme::clamp_env_scale)
+    {
+        return v;
+    }
+    theme::chosen_scale(percent.unwrap_or(0), true, w as f64, h as f64)
+}
+
+/// Horizontal chip extent `(x0, x1)` of each status cell at scale `s`, the way today's
+/// Blender row lays them out (DERIVED from Blender's `row(align=False)` and MEASURED on
+/// a scale-1.3 capture of today's app: a cell is `ui_units_x` Blender units wide, cells are
+/// STATUS_CELL_GAP apart, from STATUS_PAD_X; the chip is inset one px each side).
+pub fn status_chip_spans(cells: &[Value], s: f64) -> Vec<(f64, f64)> {
+    use narwhal_host_chrome::metrics as m;
+    let mut x = m::STATUS_PAD_X * s;
+    cells
+        .iter()
+        .map(|cell| {
+            let w = cell["ui_units_x"].as_f64().unwrap_or(1.0) * m::blender_unit(s);
+            // Blender insets a widget one px inside its cell on each side.
+            let span = (x.round() + 1.0, (x + w).round() - 1.0);
+            x += w + (m::STATUS_CELL_GAP * s).round();
+            span
+        })
+        .collect()
+}
+
+/// Today's status bar (MEASURED: Blender `STATUSBAR_HT_header` widgets themed by
+/// ui_core `blender_theme_json`): operator panes are `wcol_tool` chips -- BAR_CHIP fill,
+/// BAR_BORDER outline, ACCENT when depressed, centred text -- menus are borderless
+/// pulldowns with a down arrow, readouts are plain labels; an inactive pane draws at
+/// half alpha. Lengths are logical px times `s`, the band is `h` tall at the bottom.
+pub fn draw_status_chips(
+    l: &mut DrawList,
+    cells: &[Value],
+    w: f64,
+    h: f64,
+    s: f64,
+    measure: &mut dyn FnMut(&str, f64) -> f64,
+) -> Result<(), DrawListError> {
+    use narwhal_host_chrome::metrics as m;
+    l.rect([0.0, 0.0, w, h], token("STATUS_BG"))?;
+    let font = m::STATUS_FONT * s;
+    let top = h - m::STATUS_CHIP_TOP * s;
+    let bottom = top - (m::STATUS_CHIP_SCALE_Y * m::blender_unit(s)).floor();
+    let base = bottom + (top - bottom - font * 0.72) / 2.0;
+    for (cell, (x0, x1)) in cells.iter().zip(status_chip_spans(cells, s)) {
+        let alpha = if cell["active"].as_bool().unwrap_or(true) {
+            1.0
+        } else {
+            m::STATUS_INACTIVE_ALPHA
+        };
+        // Blender fades an inactive widget to `alpha` over the bar: mixed opaque here so
+        // the outline and fill do not stack (MEASURED #3d4c5e = BAR_CHIP half over STATUS_BG).
+        let bg = token("STATUS_BG");
+        let fade = |c: [f64; 4]| {
+            let k = |i: usize| c[i] * alpha + bg[i] * (1.0 - alpha);
+            [k(0), k(1), k(2), 1.0]
+        };
+        let text = cell["text"].as_str().unwrap_or("");
+        let widget = cell["widget"].as_str().unwrap_or("label");
+        let depress = cell["depress"].as_bool().unwrap_or(false);
+        let clip = cell["clip"].as_bool().unwrap_or(false);
+        if clip {
+            l.clip_push(x0 as i32, 0, (x1 - x0) as i32, h as i32)?;
+        }
+        let ink = if depress {
+            token("BAR_TEXT_STRONG")
+        } else {
+            token("BAR_TEXT")
+        };
+        match widget {
+            "operator" => {
+                l.rect(
+                    [x0 + s, bottom - s, x1 - s, bottom],
+                    [0.0, 0.0, 0.0, m::STATUS_EMBOSS_ALPHA * alpha],
+                )?;
+                let fill = if depress {
+                    token("ACCENT")
+                } else {
+                    token("BAR_CHIP")
+                };
+                narwhal_host_chrome::round_rect(
+                    l,
+                    [x0, bottom, x1, top],
+                    m::STATUS_CHIP_RADIUS * s,
+                    fade(fill),
+                    Some(fade(token("BAR_BORDER"))),
+                )?;
+                let tw = measure(text, font);
+                let tx = ((x0 + x1 - tw) / 2.0).max(x0 + m::STATUS_TEXT_PAD * s);
+                l.text(tx, base, font, 0, fade(ink), text.as_bytes())?;
+            }
+            "menu" => {
+                // The cell text ends in "  \u{25be}"; the bundled font has no such glyph,
+                // so the arrow is drawn (the two spaces stay as the gap).
+                let text = text.trim_end_matches('\u{25be}');
+                let tx = x0 + m::STATUS_TEXT_PAD * s;
+                l.text(tx, base, font, 0, fade(ink), text.as_bytes())?;
+                let ax = tx + measure(text, font);
+                let half = m::STATUS_ARROW_HALF * s;
+                let cy = (top + bottom) / 2.0;
+                l.tris(
+                    &[
+                        ax,
+                        cy + half * 0.5,
+                        ax + 2.0 * half,
+                        cy + half * 0.5,
+                        ax + half,
+                        cy - half * 0.6,
+                    ]
+                    .map(|v| v as f32),
+                    fade(ink),
+                )?;
+            }
+            _ => {
+                let tx = x0 + m::STATUS_TEXT_PAD * s;
+                l.text(tx, base, font, 0, fade(ink), text.as_bytes())?;
+            }
+        }
+        if clip {
+            l.clip_pop()?;
+        }
+    }
+    Ok(())
 }
 
 impl Default for HostUi {
@@ -360,6 +507,18 @@ impl HostUi {
             prop_popup: None,
             dialog: None,
             sel_rect: None,
+            follow_interface_scale: false,
+            scale_percent: None,
+            title_rects: Vec::new(),
+        }
+    }
+
+    /// Applies [`interface_scale`] for a `width` x `height` window when the policy is on.
+    pub fn apply_interface_scale(&mut self, width: u32, height: u32) {
+        if self.follow_interface_scale {
+            let env = std::env::var(UI_SCALE_ENV).ok();
+            self.chrome_state.scale =
+                interface_scale(env.as_deref(), self.scale_percent, width, height);
         }
     }
 
@@ -417,7 +576,11 @@ impl HostUi {
             return None;
         }
         let cells = self.cells();
-        let spans = golden::statusbar_spans(&cells);
+        let spans = if self.chrome.is_some() {
+            status_chip_spans(&cells, self.chrome_state.scale)
+        } else {
+            golden::statusbar_spans(&cells)
+        };
         cells
             .iter()
             .zip(spans)
@@ -500,9 +663,15 @@ impl HostUi {
     }
 
     fn cells(&self) -> Vec<Value> {
+        // MEASURED design.COORDINATE_SLOT_W in the chrome; the bare band keeps the golden 200.
+        let coords = if self.chrome.is_some() {
+            narwhal_host_chrome::metrics::COORDINATE_SLOT_W
+        } else {
+            200.0
+        };
         statusbar::layout_cells(
             &self.state,
-            200.0,
+            coords,
             statusbar::STATUSBAR_UNITS_PER_CHAR,
             &self.unimplemented,
         )
@@ -557,6 +726,11 @@ impl HostUi {
     /// at least four em wide) plus the inset on every side. A pane too small to hold
     /// its title box twice over in each direction has no clickable title.
     pub fn view_title_at(&self, x: f64, y: f64) -> Option<usize> {
+        if self.chrome.is_some() && self.title_rects.len() == self.marks.views.len() {
+            return self.title_rects.iter().position(|r| {
+                r[2] > 0.0 && x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]
+            });
+        }
         self.marks.views.iter().position(|(r, name)| {
             let w = (name.chars().count() as f64 * 0.6 * FONT_PX).max(4.0 * FONT_PX)
                 + 2.0 * VIEW_TITLE_INSET;
@@ -678,6 +852,175 @@ impl HostUi {
         Click::Band
     }
 
+    /// Today's command console (MEASURED narwhal3d/ui.py `_cmdbar_theme` + ui_core
+    /// `cmdbar_paint::paint`): the band in COMMAND_FRAME, a rounded CONSOLE_BG box inset
+    /// by COMMAND_MARGIN with a CONSOLE_BORDER outline, the newest history line on the
+    /// upper row at PROMPT_FONT, the prompt at PROMPT_FONT and the typed text at
+    /// CONSOLE_INPUT_FONT on the lower row, and a CONSOLE_FOCUS rule while typing. Every
+    /// length is logical px times the interface scale. Returns the console bottom, the
+    /// input origin, the layout snapshot, the hit-test text rows and the option tokens.
+    #[allow(clippy::type_complexity)]
+    fn encode_console(
+        &mut self,
+        l: &mut DrawList,
+        b: &Bands,
+        measure: &mut dyn FnMut(&str, f64) -> f64,
+    ) -> Result<
+        (
+            f64,
+            f64,
+            CmdbarSnapshot,
+            Vec<(Option<usize>, f64, Vec<f64>)>,
+            Vec<String>,
+        ),
+        DrawListError,
+    > {
+        use narwhal_host_chrome::metrics as m;
+        let s = self.chrome_state.scale;
+        let y0 = b.console[1];
+        let console_w = b.console[2] - b.console[0];
+        let font = m::PROMPT_FONT * s;
+        let input_font = m::CONSOLE_INPUT_FONT * s;
+        let prompt = self.prompt.clone().unwrap_or_else(|| PROMPT.to_string());
+        let pieces = prompt_segments(&prompt);
+        let mut options = Vec::new();
+        let segments: Vec<SegmentInput> = pieces
+            .iter()
+            .map(|(text, tok)| SegmentInput {
+                width: measure(text, font),
+                option_index: tok.as_ref().map_or(-1, |t| {
+                    options.push(t.clone());
+                    options.len() as i64 - 1
+                }),
+                ..Default::default()
+            })
+            .collect();
+        let space = measure(" ", font);
+        let preedit = self.cmd.preedit().to_string();
+        let before_x = measure(&self.cmd.prefix(self.cmd.caret()), input_font);
+        let preedit_w = if preedit.is_empty() {
+            0.0
+        } else {
+            measure(&preedit, input_font)
+        };
+        let sel = self.cmd.selection();
+        let (sx0, sx1) = sel.map_or((0.0, 0.0), |(a, b)| {
+            (
+                measure(&self.cmd.prefix(a), input_font),
+                measure(&self.cmd.prefix(b), input_font),
+            )
+        });
+        let mut flags = cmdbar::REQ_INPUT_ACTIVE | cmdbar::REQ_CONSOLE_LAYOUT;
+        if sel.is_some() {
+            flags |= cmdbar::REQ_HAS_SELECTION;
+        }
+        let params = LayoutParams {
+            flags,
+            width: console_w,
+            height: b.console[3] - b.console[1],
+            scale: s,
+            line_h: m::CONSOLE_LINE_H * s,
+            pad_x: m::COMMAND_MARGIN * s,
+            pad_y: input_font,
+            top_inset: 0.0,
+            history_count: self.cmd.transcript().len() as u64,
+            prompt_x_offset: space,
+            selection_x0: sx0,
+            selection_x1: sx1,
+            caret_x: before_x + preedit_w,
+            ..Default::default()
+        };
+        let snap = cmdbar::build_snapshot(0, &params, &segments, &[]);
+        let at = |r: [f64; 4]| [r[0], r[1] + y0, r[2], r[3] + y0];
+        let input_x = snap
+            .items
+            .iter()
+            .find(|i| i.kind == cmdbar::ITEM_INPUT_TEXT)
+            .map_or(m::COMMAND_MARGIN * s, |i| i.unclipped_rect[0]);
+        let mut text_rows = Vec::new();
+        let widths = |text: &str, size: f64, measure: &mut dyn FnMut(&str, f64) -> f64| {
+            let mut prefix = String::new();
+            let mut w = vec![0.0];
+            for ch in text.chars() {
+                prefix.push(ch);
+                w.push(measure(&prefix, size));
+            }
+            w
+        };
+        l.rect(
+            [b.console[0], b.console[1], b.console[2], b.console[3]],
+            token("COMMAND_FRAME"),
+        )?;
+        for item in &snap.items {
+            let r = at(item.rect);
+            match item.kind {
+                cmdbar::ITEM_CONSOLE_BOX => narwhal_host_chrome::round_rect(
+                    l,
+                    r,
+                    m::RADIUS * s,
+                    token("CONSOLE_BG"),
+                    Some(token("CONSOLE_BORDER")),
+                )?,
+                cmdbar::ITEM_FOCUS_LINE => l.rect(r, token("CONSOLE_FOCUS"))?,
+                cmdbar::ITEM_HISTORY_ROW => {
+                    let k = item.index as usize;
+                    let line = self.cmd.transcript()[k].clone();
+                    text_rows.push((Some(k), r[0], widths(&line, font, measure)));
+                    if let Some((a, b)) = self.cmd.history_span(k) {
+                        let prefix = |n| line.chars().take(n).collect::<String>();
+                        l.rect(
+                            [
+                                r[0] + measure(&prefix(a), font),
+                                r[1],
+                                r[0] + measure(&prefix(b), font),
+                                r[3],
+                            ],
+                            token("ACCENT_SOFT"),
+                        )?;
+                    }
+                    l.text(r[0], r[1], font, 0, token("CONSOLE_TEXT"), line.as_bytes())?;
+                }
+                cmdbar::ITEM_TEXT_SEGMENT => {
+                    let u = at(item.unclipped_rect);
+                    let (text, tok) = &pieces[item.index as usize];
+                    let c = if item.flags & cmdbar::ITEM_FLAG_HIGHLIGHTED != 0 {
+                        token("ACCENT")
+                    } else if tok.is_some() {
+                        token("PROMPT_OPTION")
+                    } else {
+                        token("PROMPT")
+                    };
+                    l.text(u[0], u[1], font, 0, c, text.as_bytes())?;
+                }
+                cmdbar::ITEM_MODE_UNDERLINE => l.rect(r, token("PROMPT"))?,
+                cmdbar::ITEM_SELECTION_RECT => l.rect(r, token("ACCENT_SOFT"))?,
+                cmdbar::ITEM_INPUT_TEXT => {
+                    let u = at(item.unclipped_rect);
+                    let (x, base) = (u[0], u[1]);
+                    text_rows.push((None, x, widths(&self.cmd.text(), input_font, measure)));
+                    let c = token("CONSOLE_INPUT");
+                    if preedit.is_empty() {
+                        l.text(x, base, input_font, 0, c, self.cmd.text().as_bytes())?;
+                    } else {
+                        let k = self.cmd.caret();
+                        let all = self.cmd.text();
+                        let head = self.cmd.prefix(k);
+                        let tail = &all[head.len()..];
+                        l.text(x, base, input_font, 0, c, head.as_bytes())?;
+                        let px = x + before_x;
+                        l.text(px, base, input_font, 0, c, preedit.as_bytes())?;
+                        l.rect([px, base - 2.0 * s, px + preedit_w, base - s], c)?;
+                        let tx = px + preedit_w;
+                        l.text(tx, base, input_font, 0, c, tail.as_bytes())?;
+                    }
+                }
+                cmdbar::ITEM_CARET_RECT => l.rect(r, token("CONSOLE_INPUT"))?,
+                _ => {}
+            }
+        }
+        Ok((y0, input_x, snap, text_rows, options))
+    }
+
     /// ABI 4 bytes for a `width` x `height` frame; keeps the layout for hit tests.
     /// `measure(text, px)` is the text width in pixels as the painter shapes it.
     pub fn encode(
@@ -701,32 +1044,91 @@ impl HostUi {
 
         // Viewport titles (the reference application labels each viewport at its top-left) and the active
         // viewport's outline when several are shown.
-        for (i, (r, name)) in self.marks.views.iter().enumerate() {
-            let active = self.marks.active_view == Some(i);
-            let c = token(if active {
-                "ACCENT_TITLE"
-            } else {
-                "VIEWPORT_TEXT"
-            });
-            let base = h - (r[1] + VIEW_TITLE_INSET + FONT_PX);
-            l.text(
-                r[0] + VIEW_TITLE_INSET,
-                base,
-                FONT_PX,
-                0,
-                c,
-                name.as_bytes(),
-            )?;
-            if active && self.marks.views.len() > 1 {
+        self.title_rects.clear();
+        if self.chrome.is_some() {
+            // Today's pane chrome (MEASURED ui.py `_draw_pane_title` + views.py): every
+            // pane outlined VIEWPORT_BORDER_W wide (the active one ACCENT_TITLE), its
+            // title on a CHIP_RADIUS chip -- ACCENT_TITLE / ACTIVE_TITLE_TEXT when active,
+            // TITLE_CHIP_BG / CHIP_TEXT otherwise -- TITLE_CHIP_INSET from the corner,
+            // padded TITLE_CHIP_PAD_X / _Y around the LABEL_FONT_SIZE glyph extent.
+            // Not drawn: the title's triangle button, not implemented in this host.
+            use narwhal_host_chrome::metrics as m;
+            let font = m::TITLE_FONT * s;
+            let bw = (m::VIEWPORT_BORDER_W * s).max(1.0);
+            for (i, (r, name)) in self.marks.views.iter().enumerate() {
+                let active = self.marks.active_view == Some(i);
                 let q = flip([r[0], r[1], r[0] + r[2], r[1] + r[3]]);
-                let (x0, y0, x1, y1) = (q[0] + 0.5, q[1] + 0.5, q[2] - 0.5, q[3] - 0.5);
-                l.lines(
-                    &[
-                        x0, y0, x1, y0, x1, y0, x1, y1, x1, y1, x0, y1, x0, y1, x0, y0,
-                    ]
-                    .map(|v| v as f32),
-                    token("ACCENT"),
+                let frame = token(if active { "ACCENT_TITLE" } else { "VIEWPORT_BORDER" });
+                for e in [
+                    [q[0], q[1], q[2], q[1] + bw],
+                    [q[0], q[3] - bw, q[2], q[3]],
+                    [q[0], q[1], q[0] + bw, q[3]],
+                    [q[2] - bw, q[1], q[2], q[3]],
+                ] {
+                    l.rect(e, frame)?;
+                }
+                let text_h = font * m::CAP_HEIGHT;
+                let chip = [
+                    r[0] + m::TITLE_CHIP_INSET * s,
+                    r[1] + m::TITLE_CHIP_INSET * s,
+                    measure(name, font) + 2.0 * m::TITLE_CHIP_PAD_X * s,
+                    text_h + 2.0 * m::TITLE_CHIP_PAD_Y * s,
+                ];
+                if r[2] < 2.0 * chip[2] || r[3] < 2.0 * chip[3] {
+                    self.title_rects.push([0.0; 4]);
+                    continue;
+                }
+                self.title_rects.push(chip);
+                let (fill, ink) = if active {
+                    ("ACCENT_TITLE", "ACTIVE_TITLE_TEXT")
+                } else {
+                    ("TITLE_CHIP_BG", "CHIP_TEXT")
+                };
+                narwhal_host_chrome::round_rect(
+                    &mut l,
+                    flip([chip[0], chip[1], chip[0] + chip[2], chip[1] + chip[3]]),
+                    m::CHIP_RADIUS * s,
+                    token(fill),
+                    None,
                 )?;
+                let base = h - (chip[1] + m::TITLE_CHIP_PAD_Y * s + text_h);
+                l.text(
+                    chip[0] + m::TITLE_CHIP_PAD_X * s,
+                    base,
+                    font,
+                    0,
+                    token(ink),
+                    name.as_bytes(),
+                )?;
+            }
+        } else {
+            for (i, (r, name)) in self.marks.views.iter().enumerate() {
+                let active = self.marks.active_view == Some(i);
+                let c = token(if active {
+                    "ACCENT_TITLE"
+                } else {
+                    "VIEWPORT_TEXT"
+                });
+                let base = h - (r[1] + VIEW_TITLE_INSET + FONT_PX);
+                l.text(
+                    r[0] + VIEW_TITLE_INSET,
+                    base,
+                    FONT_PX,
+                    0,
+                    c,
+                    name.as_bytes(),
+                )?;
+                if active && self.marks.views.len() > 1 {
+                    let q = flip([r[0], r[1], r[0] + r[2], r[1] + r[3]]);
+                    let (x0, y0, x1, y1) = (q[0] + 0.5, q[1] + 0.5, q[2] - 0.5, q[3] - 0.5);
+                    l.lines(
+                        &[
+                            x0, y0, x1, y0, x1, y0, x1, y1, x1, y1, x0, y1, x0, y1, x0, y0,
+                        ]
+                        .map(|v| v as f32),
+                        token("ACCENT"),
+                    )?;
+                }
             }
         }
 
@@ -892,146 +1294,155 @@ impl HostUi {
         }
 
         let b = self.bands(width, height);
-        golden::draw_statusbar(&mut l, theme(), &self.cells(), w, 0.0, b.status_h)?;
-
-        // Command line.
-        let y0 = b.console[1];
-        let console_w = b.console[2] - b.console[0];
-        let prompt = self.prompt.clone().unwrap_or_else(|| PROMPT.to_string());
-        let pieces = prompt_segments(&prompt);
-        let mut options = Vec::new();
-        let mut segments: Vec<SegmentInput> = pieces
-            .iter()
-            .map(|(text, tok)| SegmentInput {
-                width: measure(text, FONT_PX),
-                option_index: tok.as_ref().map_or(-1, |t| {
-                    options.push(t.clone());
-                    options.len() as i64 - 1
-                }),
-                ..Default::default()
-            })
-            .collect();
-        segments.push(SegmentInput {
-            width: measure(" ", FONT_PX),
-            option_index: -1,
-            ..Default::default()
-        });
-        let input_x = PAD_X + segments.iter().map(|s| s.width).sum::<f64>();
-        // An input method's composition draws at the caret, underlined, with the caret
-        // after it (OURS: the composition's own cursor is not shown).
-        let preedit = self.cmd.preedit().to_string();
-        let before_x = measure(&self.cmd.prefix(self.cmd.caret()), FONT_PX);
-        let preedit_w = if preedit.is_empty() {
-            0.0
+        if self.chrome.is_some() {
+            draw_status_chips(&mut l, &self.cells(), w, b.status_h, s, measure)?;
         } else {
-            measure(&preedit, FONT_PX)
-        };
-        let caret_x = before_x + preedit_w;
-        let sel = self.cmd.selection();
-        let (sx0, sx1) = sel.map_or((0.0, 0.0), |(a, b)| {
-            (
-                measure(&self.cmd.prefix(a), FONT_PX),
-                measure(&self.cmd.prefix(b), FONT_PX),
-            )
-        });
-        let mut flags = cmdbar::REQ_INPUT_ACTIVE;
-        if sel.is_some() {
-            flags |= cmdbar::REQ_HAS_SELECTION;
-        }
-        let params = LayoutParams {
-            flags,
-            width: console_w,
-            height: b.console[3] - b.console[1],
-            scale: 1.0,
-            line_h: LINE_H,
-            pad_x: PAD_X,
-            pad_y: PAD_Y,
-            history_count: self.cmd.transcript().len() as u64,
-            input_x,
-            selection_x0: sx0,
-            selection_x1: sx1,
-            caret_x,
-            ..Default::default()
-        };
-        let snap = cmdbar::build_snapshot(0, &params, &segments, &[]);
-        let mut text_rows = Vec::new();
-        for item in &snap.items {
-            let (row, origin, text) = match item.kind {
-                cmdbar::ITEM_HISTORY_ROW => (
-                    Some(item.index as usize),
-                    item.rect[0],
-                    self.cmd.transcript()[item.index as usize].clone(),
-                ),
-                cmdbar::ITEM_PROMPT_LINE => (None, input_x, self.cmd.text()),
-                _ => continue,
-            };
-            let mut prefix = String::new();
-            let mut widths = vec![0.0];
-            for ch in text.chars() {
-                prefix.push(ch);
-                widths.push(measure(&prefix, FONT_PX));
-            }
-            text_rows.push((row, origin, widths));
-        }
-        let at = |r: [f64; 4]| [r[0], r[1] + y0, r[2], r[3] + y0];
-        for item in &snap.items {
-            let r = at(item.rect);
-            match item.kind {
-                cmdbar::ITEM_BACKGROUND => {
-                    l.rect(r, token("CONSOLE_BG"))?;
-                    l.rect([0.0, r[3] - 1.0, console_w, r[3]], token("CONSOLE_BORDER"))?;
-                }
-                cmdbar::ITEM_HISTORY_ROW => {
-                    let line = &self.cmd.transcript()[item.index as usize];
-                    if let Some((a, b)) = self.cmd.history_span(item.index as usize) {
-                        let prefix = |n| line.chars().take(n).collect::<String>();
-                        l.rect(
-                            [
-                                r[0] + measure(&prefix(a), FONT_PX),
-                                r[1],
-                                r[0] + measure(&prefix(b), FONT_PX),
-                                r[3],
-                            ],
-                            token("ACCENT_SOFT"),
-                        )?;
-                    }
-                    let c = token("CONSOLE_TEXT");
-                    l.text(r[0], r[1] + BASELINE, FONT_PX, 0, c, line.as_bytes())?;
-                }
-                cmdbar::ITEM_PROMPT_LINE => {
-                    let base = r[1] + BASELINE;
-                    let mut x = PAD_X;
-                    for ((text, tok), seg) in pieces.iter().zip(&segments) {
-                        let c = token(if tok.is_some() {
-                            "PROMPT_OPTION"
-                        } else {
-                            "PROMPT"
-                        });
-                        l.text(x, base, FONT_PX, 0, c, text.as_bytes())?;
-                        x += seg.width;
-                    }
-                    let c = token("CONSOLE_INPUT");
-                    if preedit.is_empty() {
-                        l.text(input_x, base, FONT_PX, 0, c, self.cmd.text().as_bytes())?;
-                    } else {
-                        let k = self.cmd.caret();
-                        let all = self.cmd.text();
-                        let head = self.cmd.prefix(k);
-                        let tail = &all[head.len()..];
-                        l.text(input_x, base, FONT_PX, 0, c, head.as_bytes())?;
-                        let px = input_x + before_x;
-                        l.text(px, base, FONT_PX, 0, c, preedit.as_bytes())?;
-                        l.rect([px, base + 2.0, px + preedit_w, base + 3.0], c)?;
-                        let tx = px + preedit_w;
-                        l.text(tx, base, FONT_PX, 0, c, tail.as_bytes())?;
-                    }
-                }
-                cmdbar::ITEM_SELECTION_RECT => l.rect(r, token("ACCENT_SOFT"))?,
-                cmdbar::ITEM_CARET_RECT => l.rect(r, token("CONSOLE_INPUT"))?,
-                _ => {}
-            }
+            golden::draw_statusbar(&mut l, theme(), &self.cells(), w, 0.0, b.status_h)?;
         }
 
+        // Command line: today's framed two-line console inside the chrome
+        // ([`HostUi::encode_console`]), the bare band's plain rows without it.
+        let (y0, input_x, snap, text_rows, options) = if self.chrome.is_some() {
+            self.encode_console(&mut l, &b, measure)?
+        } else {
+            let y0 = b.console[1];
+            let console_w = b.console[2] - b.console[0];
+            let prompt = self.prompt.clone().unwrap_or_else(|| PROMPT.to_string());
+            let pieces = prompt_segments(&prompt);
+            let mut options = Vec::new();
+            let mut segments: Vec<SegmentInput> = pieces
+                .iter()
+                .map(|(text, tok)| SegmentInput {
+                    width: measure(text, FONT_PX),
+                    option_index: tok.as_ref().map_or(-1, |t| {
+                        options.push(t.clone());
+                        options.len() as i64 - 1
+                    }),
+                    ..Default::default()
+                })
+                .collect();
+            segments.push(SegmentInput {
+                width: measure(" ", FONT_PX),
+                option_index: -1,
+                ..Default::default()
+            });
+            let input_x = PAD_X + segments.iter().map(|s| s.width).sum::<f64>();
+            // An input method's composition draws at the caret, underlined, with the caret
+            // after it (OURS: the composition's own cursor is not shown).
+            let preedit = self.cmd.preedit().to_string();
+            let before_x = measure(&self.cmd.prefix(self.cmd.caret()), FONT_PX);
+            let preedit_w = if preedit.is_empty() {
+                0.0
+            } else {
+                measure(&preedit, FONT_PX)
+            };
+            let caret_x = before_x + preedit_w;
+            let sel = self.cmd.selection();
+            let (sx0, sx1) = sel.map_or((0.0, 0.0), |(a, b)| {
+                (
+                    measure(&self.cmd.prefix(a), FONT_PX),
+                    measure(&self.cmd.prefix(b), FONT_PX),
+                )
+            });
+            let mut flags = cmdbar::REQ_INPUT_ACTIVE;
+            if sel.is_some() {
+                flags |= cmdbar::REQ_HAS_SELECTION;
+            }
+            let params = LayoutParams {
+                flags,
+                width: console_w,
+                height: b.console[3] - b.console[1],
+                scale: 1.0,
+                line_h: LINE_H,
+                pad_x: PAD_X,
+                pad_y: PAD_Y,
+                history_count: self.cmd.transcript().len() as u64,
+                input_x,
+                selection_x0: sx0,
+                selection_x1: sx1,
+                caret_x,
+                ..Default::default()
+            };
+            let snap = cmdbar::build_snapshot(0, &params, &segments, &[]);
+            let mut text_rows = Vec::new();
+            for item in &snap.items {
+                let (row, origin, text) = match item.kind {
+                    cmdbar::ITEM_HISTORY_ROW => (
+                        Some(item.index as usize),
+                        item.rect[0],
+                        self.cmd.transcript()[item.index as usize].clone(),
+                    ),
+                    cmdbar::ITEM_PROMPT_LINE => (None, input_x, self.cmd.text()),
+                    _ => continue,
+                };
+                let mut prefix = String::new();
+                let mut widths = vec![0.0];
+                for ch in text.chars() {
+                    prefix.push(ch);
+                    widths.push(measure(&prefix, FONT_PX));
+                }
+                text_rows.push((row, origin, widths));
+            }
+            let at = |r: [f64; 4]| [r[0], r[1] + y0, r[2], r[3] + y0];
+            for item in &snap.items {
+                let r = at(item.rect);
+                match item.kind {
+                    cmdbar::ITEM_BACKGROUND => {
+                        l.rect(r, token("CONSOLE_BG"))?;
+                        l.rect([0.0, r[3] - 1.0, console_w, r[3]], token("CONSOLE_BORDER"))?;
+                    }
+                    cmdbar::ITEM_HISTORY_ROW => {
+                        let line = &self.cmd.transcript()[item.index as usize];
+                        if let Some((a, b)) = self.cmd.history_span(item.index as usize) {
+                            let prefix = |n| line.chars().take(n).collect::<String>();
+                            l.rect(
+                                [
+                                    r[0] + measure(&prefix(a), FONT_PX),
+                                    r[1],
+                                    r[0] + measure(&prefix(b), FONT_PX),
+                                    r[3],
+                                ],
+                                token("ACCENT_SOFT"),
+                            )?;
+                        }
+                        let c = token("CONSOLE_TEXT");
+                        l.text(r[0], r[1] + BASELINE, FONT_PX, 0, c, line.as_bytes())?;
+                    }
+                    cmdbar::ITEM_PROMPT_LINE => {
+                        let base = r[1] + BASELINE;
+                        let mut x = PAD_X;
+                        for ((text, tok), seg) in pieces.iter().zip(&segments) {
+                            let c = token(if tok.is_some() {
+                                "PROMPT_OPTION"
+                            } else {
+                                "PROMPT"
+                            });
+                            l.text(x, base, FONT_PX, 0, c, text.as_bytes())?;
+                            x += seg.width;
+                        }
+                        let c = token("CONSOLE_INPUT");
+                        if preedit.is_empty() {
+                            l.text(input_x, base, FONT_PX, 0, c, self.cmd.text().as_bytes())?;
+                        } else {
+                            let k = self.cmd.caret();
+                            let all = self.cmd.text();
+                            let head = self.cmd.prefix(k);
+                            let tail = &all[head.len()..];
+                            l.text(input_x, base, FONT_PX, 0, c, head.as_bytes())?;
+                            let px = input_x + before_x;
+                            l.text(px, base, FONT_PX, 0, c, preedit.as_bytes())?;
+                            l.rect([px, base + 2.0, px + preedit_w, base + 3.0], c)?;
+                            let tx = px + preedit_w;
+                            l.text(tx, base, FONT_PX, 0, c, tail.as_bytes())?;
+                        }
+                    }
+                    cmdbar::ITEM_SELECTION_RECT => l.rect(r, token("ACCENT_SOFT"))?,
+                    cmdbar::ITEM_CARET_RECT => l.rect(r, token("CONSOLE_INPUT"))?,
+                    _ => {}
+                }
+            }
+            (y0, input_x, snap, text_rows, options)
+        };
         // Completion popup: rising from the top of the bare band, or dropping below the
         // chrome's console (list coordinates, so its rows run downwards).
         let chrome = self.chrome.is_some();
@@ -1661,6 +2072,118 @@ mod tests {
             (lh2 as i64 - 2 * lh1 as i64).abs() <= 1,
             "the line width doubles: {lh1} -> {lh2}"
         );
+    }
+
+    /// MEASURED narwhal3d/ui.py `interface_scale_for_window` + ui_core `auto_scale`.
+    #[test]
+    fn interface_scale_follows_today_policy() {
+        // Automatic: 1.0 at 1920 x 1048, by the smaller ratio, 0.05 steps.
+        assert_eq!(interface_scale(None, None, 1920, 1048), 1.0);
+        assert_eq!(interface_scale(None, None, 2560, 1348), 1.3);
+        assert_eq!(interface_scale(None, None, 1280, 800), 0.65);
+        assert_eq!(interface_scale(None, Some(0), 3840, 2096), 2.0);
+        // A saved percent wins over Automatic; the environment wins over both.
+        assert_eq!(interface_scale(None, Some(150), 1280, 800), 1.5);
+        assert_eq!(interface_scale(Some("1.25"), Some(150), 1280, 800), 1.25);
+        assert_eq!(interface_scale(Some("9"), None, 1280, 800), 2.5);
+        assert_eq!(interface_scale(Some("big"), None, 2560, 1348), 1.3);
+        // A window that follows the policy re-scales its chrome on resize.
+        let mut ui = HostUi::new();
+        ui.chrome_state.scale = 1.0;
+        ui.follow_interface_scale = true;
+        ui.apply_interface_scale(2560, 1348);
+        if std::env::var(UI_SCALE_ENV).is_err() {
+            assert_eq!(ui.chrome_state.scale, 1.3);
+        }
+        let pinned = ui.chrome_state.scale;
+        ui.follow_interface_scale = false;
+        ui.apply_interface_scale(1280, 800);
+        assert_eq!(ui.chrome_state.scale, pinned, "a pinned scale is left alone");
+    }
+
+    /// Chip extents MEASURED on today's 2560 x 1348 capture at scale 1.3 (outline x):
+    /// CPlane 5..66, Default 527..650, Grid Snap 663..754, Ortho 767..816,
+    /// Gumball 1078..1243 (within 3 px: Blender rounds fractional unit widths).
+    #[test]
+    fn status_chips_sit_where_today_draws_them() {
+        let state = statusbar::screenshot_state();
+        let cells = statusbar::layout_cells(
+            state.as_object().unwrap(),
+            narwhal_host_chrome::metrics::COORDINATE_SLOT_W,
+            statusbar::STATUSBAR_UNITS_PER_CHAR,
+            &BTreeSet::new(),
+        )
+        .unwrap();
+        let spans = status_chip_spans(&cells, 1.3);
+        let at = |id: &str| {
+            let k = cells.iter().position(|c| c["id"] == id).unwrap();
+            spans[k]
+        };
+        for (id, want) in [
+            ("cplane", (5.0, 66.0)),
+            ("layer", (527.0, 650.0)),
+            ("grid_snap", (663.0, 754.0)),
+            ("ortho", (767.0, 816.0)),
+            ("gumball", (1078.0, 1243.0)),
+        ] {
+            let (a, b) = at(id);
+            assert!(
+                (a - want.0).abs() <= 3.0 && (b - want.1).abs() <= 3.0,
+                "{id}: ({a}, {b}) vs today {want:?}"
+            );
+        }
+        // Width = ui_units_x Blender units minus the 1 px inset each side: MEASURED 5..66.
+        let (a, b) = at("cplane");
+        assert_eq!(b - a, 61.0);
+    }
+
+    /// Today's framed console at scale 1.3: the box inset COMMAND_MARGIN, its newest
+    /// history line on the upper row, and the prompt at PROMPT_FONT / input at
+    /// CONSOLE_INPUT_FONT.
+    #[test]
+    fn chrome_console_is_today_framed_box() {
+        let mut ui = HostUi::new();
+        ui.enable_chrome(&BTreeSet::new()).unwrap();
+        ui.chrome_state.scale = 1.3;
+        ui.cmd.message("SelNone: Deselect all objects.".to_string());
+        let (w, h) = (2560u32, 1348u32);
+        let mut sizes = Vec::new();
+        let mut m = |t: &str, px: f64| {
+            sizes.push(px);
+            mono(t, px)
+        };
+        let list = decode_v4(&ui.encode(w, h, &mut m).unwrap()).unwrap();
+        let b = ui.bands(w, h);
+        let lay = ui.layout.as_ref().unwrap();
+        let boxr = lay
+            .cmd
+            .items
+            .iter()
+            .find(|i| i.kind == cmdbar::ITEM_CONSOLE_BOX)
+            .expect("framed console box")
+            .rect;
+        assert_eq!(boxr[0], 6.5);
+        assert_eq!(boxr[1], 6.5);
+        assert_eq!(boxr[2], w as f64 - 6.5);
+        assert_eq!(boxr[3], b.console[3] - b.console[1] - 6.5);
+        let rows: Vec<_> = lay
+            .cmd
+            .items
+            .iter()
+            .filter(|i| i.kind == cmdbar::ITEM_HISTORY_ROW)
+            .collect();
+        assert_eq!(rows.len(), 1, "one history line, like today");
+        assert!(sizes.iter().any(|&p| (p - 13.0 * 1.3).abs() < 1e-9));
+        assert!(sizes.iter().any(|&p| (p - 14.0 * 1.3).abs() < 1e-9));
+        // The band around the box is COMMAND_FRAME.
+        let frame = [0xCF, 0xD9, 0xE5].map(|v| v as f32 / 255.0);
+        let painted = list.ops.iter().any(|o| match o {
+            narwhal_ui_paint_wgpu::PaintOp::Rect { rect, color } => {
+                rect[2] - rect[0] > 2000.0 && (0..3).all(|k| (color[k] - frame[k]).abs() < 1e-3)
+            }
+            _ => false,
+        });
+        assert!(painted || theme() != ThemeId::Light, "COMMAND_FRAME band");
     }
 }
 

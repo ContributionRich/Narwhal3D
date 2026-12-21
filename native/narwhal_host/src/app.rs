@@ -1065,6 +1065,7 @@ impl App {
     pub fn resize(&mut self, width: u32, height: u32) {
         self.height = height;
         self.width = width;
+        self.hud.apply_interface_scale(width, height);
         let [x, y, w, h] = self.hud.bands(width, height).viewport;
         self.scene.set_area(x, y, w, h);
         self.sync();
@@ -1973,6 +1974,7 @@ impl App {
     /// changes are written back ([`App::save_prefs`]).
     pub fn load_prefs(&mut self, path: std::path::PathBuf) {
         let p = crate::prefs::load(&path);
+        self.hud.scale_percent = crate::prefs::interface_scale_percent(&path);
         for (key, on) in [
             ("grid_snap", p.grid_snap),
             ("ortho", p.ortho),

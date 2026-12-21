@@ -287,6 +287,7 @@ fn headless(args: Args, started: Instant) -> Result<(), String> {
     if !args.bare {
         app.enable_chrome()?;
     }
+    app.hud.follow_interface_scale = true;
     app.resize(args.size.0, args.size.1);
     let target = Offscreen::new(&gpu, args.size.0, args.size.1);
     let mut overlay = narwhal_host::ui::Overlay::new(&gpu, narwhal_host::render::UI_FORMAT)?;
@@ -734,6 +735,8 @@ mod window {
                     // monitor or the scale changed; marker/dash/line sizes follow.
                     self.app.hud.chrome_state.scale = scale_factor;
                     if let Some(live) = &mut self.live {
+                        // Today's interface scale follows the physical window size.
+                        self.app.resize(live.config.width, live.config.height);
                         live.window.request_redraw();
                     }
                 }
@@ -935,6 +938,7 @@ mod window {
         let el = EventLoop::new().map_err(|e| e.to_string())?;
         let mut app = super::make_app(loaded, args.mode, args.size.1);
         app.dialogs = cfg!(feature = "dialogs");
+        app.hud.follow_interface_scale = true;
         if !args.bare {
             app.enable_chrome()?;
         }

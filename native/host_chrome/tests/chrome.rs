@@ -154,14 +154,15 @@ fn golden_boxes() {
     let mut c = Chrome::new(&registry()).unwrap();
     lay(&mut c, &state());
     let f = c.frame();
-    // Menubar titles: 4 px start, 9 px pad either side, measured text.
+    // Menubar titles: 4 px start, 7.5 px pad either side (MEASURED today's topbar),
+    // measured 11 px text.
     assert_eq!(
         f.rect_of(&Target::MenuTitle(0)),
-        Some([4.0, 875.0, 46.0, 900.0])
+        Some([4.0, 875.0, 41.0, 900.0])
     );
     assert_eq!(
         f.rect_of(&Target::MenuTitle(1)),
-        Some([46.0, 875.0, 88.0, 900.0])
+        Some([41.0, 875.0, 78.0, 900.0])
     );
     // Category strip: 7 px pad, 80 px buttons, 3 px gaps.
     assert_eq!(

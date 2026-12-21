@@ -424,10 +424,38 @@ pub struct Chrome {
     category_strip: Rect,
     category_max: f64,
     category_step: f64,
+    /// Left tool grid vertical scroll per category (physical px), and the grid viewport,
+    /// scroll limit and wheel step last drawn (MEASURED ui.py `_tool_scroll`).
+    tool_scroll: BTreeMap<String, f64>,
+    tool_view: Rect,
+    tool_max: f64,
+    tool_step: f64,
+    tool_category: Option<String>,
 }
 
 /// First image id the chrome uses (hosts keep lower ids for their own images).
 pub const ICON_ID_BASE: u32 = 1000;
+
+/// A rounded rectangle (list coordinates) with an optional one-pixel `border` outside a
+/// `fill` inset by one pixel -- the way today's painter draws boxes and chips
+/// (ui_core `cmdbar_paint::round_rect`, same corner tessellation).
+pub fn round_rect(
+    l: &mut DrawList,
+    r: Rect,
+    radius: f64,
+    fill: [f64; 4],
+    border: Option<[f64; 4]>,
+) -> Result<(), DrawListError> {
+    use narwhal_ui_core::ui_popup_paint_workspace_snapshot::round_rect_tris;
+    let mut r = r;
+    let mut radius = radius;
+    if let Some(b) = border {
+        l.tris(&round_rect_tris(r, radius), b)?;
+        r = [r[0] + 1.0, r[1] + 1.0, r[2] - 1.0, r[3] - 1.0];
+        radius = (radius - 1.0).max(0.0);
+    }
+    l.tris(&round_rect_tris(r, radius), fill)
+}
 
 fn rgba(theme: ThemeId, name: &str) -> [f64; 4] {
     let c = token_rgb(theme, name).unwrap_or([255, 0, 255]);
@@ -501,6 +529,11 @@ impl Chrome {
             category_strip: [0.0; 4],
             category_max: 0.0,
             category_step: 0.0,
+            tool_scroll: BTreeMap::new(),
+            tool_view: [0.0; 4],
+            tool_max: 0.0,
+            tool_step: 0.0,
+            tool_category: None,
         })
     }
 
@@ -556,6 +589,11 @@ impl Chrome {
     }
     pub fn hover(&self) -> Option<&Target> {
         self.hover.as_ref()
+    }
+
+    /// The category whose tool grid was last drawn (the one a wheel notch scrolls).
+    fn tool_scroll_key(&self) -> Option<String> {
+        self.tool_category.clone()
     }
 
     fn active_tab<'a>(&'a self, state: &'a ChromeState) -> Option<&'a str> {
@@ -731,11 +769,28 @@ impl Chrome {
                 strip[1] + m::CATEGORY_INSET * s,
                 strip[3] - m::CATEGORY_INSET * s,
             );
+            // MEASURED ui_core `cmdbar_paint::paint_tab_row` (today's strip): active and
+            // hovered buttons are CHIP_RADIUS chips; every inactive button has a soft
+            // BAR_BORDER separator just right of it, inset 8 px top and bottom.
             let is_active = active == Some(name.as_str());
+            let radius = m::CHIP_RADIUS * s;
             if is_active {
-                l.rect([x0, y0, x1, y1], rgba(t, "ACCENT_DEEP"))?;
-            } else if self.hover == Some(Target::Category(name.clone())) {
-                l.rect([x0, y0, x1, y1], rgba(t, "RIBBON_HOVER"))?;
+                round_rect(l, [x0, y0, x1, y1], radius, rgba(t, "ACCENT_DEEP"), None)?;
+            } else {
+                if self.hover == Some(Target::Category(name.clone())) {
+                    round_rect(l, [x0, y0, x1, y1], radius, rgba(t, "RIBBON_HOVER"), None)?;
+                }
+                let mut soft = rgba(t, "BAR_BORDER");
+                soft[3] = m::CATEGORY_SEP_ALPHA;
+                l.rect(
+                    [
+                        x1 + m::CATEGORY_SEP_X0 * s,
+                        y0 + m::CATEGORY_SEP_INSET * s,
+                        x1 + m::CATEGORY_SEP_X1 * s,
+                        y1 - m::CATEGORY_SEP_INSET * s,
+                    ],
+                    soft,
+                )?;
             }
             let cx = (x0 + x1) / 2.0;
             let icon_top = y1 - m::CATEGORY_ICON_TOP * s;
@@ -805,6 +860,25 @@ impl Chrome {
             rgba(t, "BORDER"),
         )?;
         let name = self.active_tab(state).unwrap_or("").to_owned();
+        // MEASURED ui.py `_draw_left_sidebar`: the header is a drop-down -- a TEXT_MUTED
+        // chevron HEADER_CHEVRON_X from the right edge.
+        {
+            let half = m::HEADER_CHEVRON_HALF * s;
+            let cx = panel[2] - m::HEADER_CHEVRON_X * s;
+            let cy = header[1] + header_h / 2.0;
+            l.tris(
+                &[
+                    cx - half,
+                    cy + half * 0.5,
+                    cx + half,
+                    cy + half * 0.5,
+                    cx,
+                    cy - half * 0.6,
+                ]
+                .map(|v| v as f32),
+                rgba(t, "TEXT_MUTED"),
+            )?;
+        }
         l.text(
             panel[0] + m::HEADER_TEXT_X * s,
             header[1] + m::HEADER_TEXT_X * s,
@@ -822,11 +896,14 @@ impl Chrome {
             .unwrap_or_default();
         let viewport = [panel[0], panel[1], panel[2], header[1]];
         let cell = m::TOOL_CELL * s;
+        self.tool_view = viewport;
+        self.tool_step = m::TOOL_WHEEL_STEP * s;
+        let offset = self.tool_scroll.get(&name).copied().unwrap_or(0.0);
         let Ok(snap) = toolbar::build_context_scroll_snapshot(
             0,
             buttons.len(),
             viewport,
-            0.0,
+            offset,
             cell,
             toolbar::CONTEXT_COLUMNS,
             m::TOOL_GAP * s,
@@ -891,6 +968,24 @@ impl Chrome {
             hits.push((c.hit_rect, Target::Tool(i)));
         }
         l.clip_pop()?;
+        // Stale offsets (window grown, scale changed) clamp to the current limit.
+        self.tool_max = snap.max_offset;
+        self.tool_scroll.insert(name.clone(), snap.offset);
+        self.tool_category = Some(name);
+        // MEASURED ui.py: the overflow indicator, CHIP_BG track and BORDER_STRONG thumb.
+        if let Ok(Some(bar)) = toolbar::scroll_indicator(
+            viewport,
+            snap.offset,
+            snap.max_offset,
+            snap.content_extent,
+            m::SCROLL_W * s,
+            m::SCROLL_INSET * s,
+            m::SCROLL_MIN * s,
+        ) {
+            let radius = m::SCROLL_RADIUS * s;
+            round_rect(l, bar.track, radius, rgba(t, "CHIP_BG"), None)?;
+            round_rect(l, bar.thumb, radius, rgba(t, "BORDER_STRONG"), None)?;
+        }
         self.tool_buttons = buttons;
         Ok(())
     }
@@ -1587,6 +1682,19 @@ impl Chrome {
             Input::Wheel { x, y, down } => {
                 let [x0, y0, x1, y1] = self.category_strip;
                 let fy = height - y;
+                let [tx0, ty0, tx1, ty1] = self.tool_view;
+                // MEASURED ui.py PTR_SCROLL_TOOL_BAND: a notch over the left tool grid
+                // scrolls it `_fpx(38) * 3` px, down = later tools, clamped.
+                if self.open.is_none() && x >= tx0 && x < tx1 && fy >= ty0 && fy < ty1 {
+                    let Some(name) = self.tool_scroll_key() else {
+                        return Vec::new();
+                    };
+                    let cur = self.tool_scroll.get(&name).copied().unwrap_or(0.0);
+                    let next = (cur + if down { self.tool_step } else { -self.tool_step })
+                        .clamp(0.0, self.tool_max.max(0.0));
+                    self.tool_scroll.insert(name, next);
+                    return vec![Action::Redraw];
+                }
                 if self.open.is_some() || !(x >= x0 && x < x1 && fy >= y0 && fy < y1) {
                     return Vec::new();
                 }
