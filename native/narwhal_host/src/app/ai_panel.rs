@@ -594,24 +594,20 @@ fn quaternion(m: [[f64; 3]; 3]) -> [f64; 4] {
     q.map(|c| c / n)
 }
 
-/// The native Save dialog for an AI export's NEW destination (MEASURED ai_modeling.py:
+/// The Save chooser for an AI export's NEW destination (MEASURED ai_modeling.py:
 /// "AI export -- choose a NEW destination"). Cancel declines the export.
-#[cfg(feature = "dialogs")]
 fn ask_export_destination(ext: &str) -> crate::ai::Pick {
-    match rfd::FileDialog::new()
-        .set_title("AI export -- choose a NEW destination")
-        .set_file_name(format!("AI-export.{ext}"))
-        .add_filter("STEP exact geometry", &[ext])
-        .save_file()
-    {
-        Some(p) => crate::ai::Pick::Path(p),
-        None => crate::ai::Pick::Cancelled,
+    let start = super::start_dir(None).join(format!("AI-export.{ext}"));
+    match super::choose_file(
+        true,
+        "AI export -- choose a NEW destination",
+        &start,
+        &[("STEP exact geometry", &[ext])],
+    ) {
+        super::Chosen::Path(p) => crate::ai::Pick::Path(p),
+        super::Chosen::Cancelled => crate::ai::Pick::Cancelled,
+        super::Chosen::Unavailable => crate::ai::Pick::Unavailable,
     }
-}
-
-#[cfg(not(feature = "dialogs"))]
-fn ask_export_destination(_: &str) -> crate::ai::Pick {
-    crate::ai::Pick::Unavailable
 }
 
 /// Renders the active viewport offscreen for an allowed AI viewport image.

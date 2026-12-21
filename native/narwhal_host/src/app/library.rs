@@ -409,8 +409,11 @@ impl App {
         if !self.dialogs {
             return Err("Import asset file: no file dialog in this session".into());
         }
-        let Some(path) = super::ask_file(true, &super::LIBRARY_ASSET_FILTERS) else {
-            return Ok(String::new());
+        let start = super::start_dir(None);
+        let path = match (self.file_chooser)(false, "Import asset file", &start, &super::LIBRARY_ASSET_FILTERS) {
+            super::Chosen::Path(p) => p,
+            super::Chosen::Cancelled => return Ok(String::new()),
+            super::Chosen::Unavailable => return Err(super::unavailable_hint().into()),
         };
         self.library_import_form(&path.to_string_lossy());
         Ok(String::new())
@@ -443,8 +446,15 @@ impl App {
                 "Library packages: no file dialog in this session".into();
             return redraw();
         }
-        let Some(path) = super::ask_file(!export, &super::LIBRARY_PACKAGE_FILTERS) else {
-            return redraw();
+        let start = super::start_dir(None);
+        let title = if export { "Export library package" } else { "Import library package" };
+        let path = match (self.file_chooser)(export, title, &start, &super::LIBRARY_PACKAGE_FILTERS) {
+            super::Chosen::Path(p) => p,
+            super::Chosen::Cancelled => return redraw(),
+            super::Chosen::Unavailable => {
+                self.hud.chrome_state.library.status = super::unavailable_hint().into();
+                return redraw();
+            }
         };
         if export {
             let msg = self.library_export_package(&path, current);

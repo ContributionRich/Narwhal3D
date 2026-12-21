@@ -429,10 +429,10 @@ impl App {
         let ext = s.extension();
         let path = match self.print_target.take() {
             Some(p) => p,
-            None => match super::ask_print_path(s.destination, &self.print_start(ext)) {
-                Ok(Some(p)) => p,
-                Ok(None) => return "Print cancelled".into(),
-                Err(()) => {
+            None => match super::ask_print_path(self.file_chooser, s.destination, &self.print_start(ext)) {
+                super::Chosen::Path(p) => p,
+                super::Chosen::Cancelled => return "Print cancelled".into(),
+                super::Chosen::Unavailable => {
                     return "No file dialog is available -- close this and use the \
                             Print command's typed file name"
                         .into()

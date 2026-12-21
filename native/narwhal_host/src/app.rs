@@ -114,6 +114,8 @@ pub struct App {
     /// Ask with the native file dialog when Open/Save has no typed path (the window
     /// sets it in a `dialogs` build; headless runs keep typed paths).
     pub dialogs: bool,
+    /// The file chooser (tests replace it; P-H3).
+    pub(crate) file_chooser: FileChooser,
     pub clipboard: Box<dyn Clipboard>,
     /// The Osnap settings (enabled modes, Disable, Project, radius, SnapToLocked).
     pub osnap: narwhal_host_snaps::Settings,
@@ -731,17 +733,105 @@ fn clip(cam: &crate::camera::Camera, a: (f64, f64), b: (f64, f64)) -> Option<[(f
     })
 }
 
-/// The native file dialog (Open or Save As), `.3dm` filter. `None` when cancelled or in
-/// a build without the `dialogs` feature.
+/// A file chooser's answer (Python `filedialog` OK / CANCEL / UNAVAILABLE).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Chosen {
+    #[cfg_attr(not(feature = "dialogs"), allow(dead_code))]
+    Path(std::path::PathBuf),
+    #[cfg_attr(not(feature = "dialogs"), allow(dead_code))]
+    Cancelled,
+    /// No chooser could be shown (no portal, no session bus, a build without
+    /// `dialogs`, or NARWHAL3D_NO_DIALOGS): the command asks for a typed name.
+    Unavailable,
+}
+
+/// Python `filedialog.unavailable_hint()`.
+pub(crate) fn unavailable_hint() -> &'static str {
+    if cfg!(windows) {
+        "No native Windows file dialog is available -- type the file name."
+    } else {
+        "No file dialog is available (desktop portal) -- type the file name."
+    }
+}
+
+/// The unavailable hint plus the typed form of the command (Python keeps the command
+/// open for a typed name; the native command line takes it as `<Command> <path>`).
+pub(crate) fn typed_hint(title: &str) -> String {
+    format!("{} Type \"{} <path>\".", unavailable_hint(), title.replace(' ', ""))
+}
+
+/// Python `filedialog.start_dir`: the current file's folder, else the home folder.
+pub(crate) fn start_dir(doc: Option<&std::path::Path>) -> std::path::PathBuf {
+    doc.and_then(|p| p.parent())
+        .filter(|d| d.is_dir())
+        .map(std::path::Path::to_path_buf)
+        .or_else(|| std::env::var_os("HOME").map(Into::into))
+        .unwrap_or_default()
+}
+
+/// The system file chooser. `start` is a folder or a full suggested path.
 #[cfg(feature = "dialogs")]
-fn ask_path(open: bool) -> Option<std::path::PathBuf> {
-    ask_file(open, &[("the reference application 3D Models", &["3dm"])])
+pub(crate) fn choose_file(
+    save: bool,
+    title: &str,
+    start: &std::path::Path,
+    filters: &[(&str, &[&str])],
+) -> Chosen {
+    if std::env::var_os("NARWHAL3D_NO_DIALOGS").is_some() {
+        return Chosen::Unavailable;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use narwhal_platform_core::portal;
+        let decoded: Vec<(String, Vec<String>)> = filters
+            .iter()
+            .map(|(n, exts)| (n.to_string(), exts.iter().map(|e| format!("*.{e}")).collect()))
+            .collect();
+        match portal::show_file_dialog(save, title, &start.to_string_lossy(), &decoded) {
+            Ok(Some(p)) => Chosen::Path(p.into()),
+            Ok(None) => Chosen::Cancelled,
+            // A portal that answered with a failure, or none at all: no chooser was shown.
+            Err(_) => Chosen::Unavailable,
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let mut d = filters
+            .iter()
+            .fold(rfd::FileDialog::new().set_title(title), |d, (name, exts)| {
+                d.add_filter(*name, exts)
+            });
+        if start.is_dir() {
+            d = d.set_directory(start);
+        } else {
+            if let Some(dir) = start.parent().filter(|p| p.is_dir()) {
+                d = d.set_directory(dir);
+            }
+            if let Some(n) = start.file_name() {
+                d = d.set_file_name(n.to_string_lossy());
+            }
+        }
+        match if save { d.save_file() } else { d.pick_file() } {
+            Some(p) => Chosen::Path(p),
+            None => Chosen::Cancelled,
+        }
+    }
 }
 
 #[cfg(not(feature = "dialogs"))]
-fn ask_path(_: bool) -> Option<std::path::PathBuf> {
-    None
+pub(crate) fn choose_file(
+    _: bool,
+    _: &str,
+    _: &std::path::Path,
+    _: &[(&str, &[&str])],
+) -> Chosen {
+    Chosen::Unavailable
 }
+
+pub(crate) type FileChooser = fn(bool, &str, &std::path::Path, &[(&str, &[&str])]) -> Chosen;
+
+/// The `.3dm` filter of Open / Save / Save As.
+const DOC_FILTERS: [(&str, &[&str]); 1] = [("the reference application 3D Models", &["3dm"])];
 
 /// The file filters of each file command's dialog.
 const IMPORT_FILTERS: [(&str, &[&str]); 4] = [
@@ -767,51 +857,12 @@ const EXPORT_FILTERS: [(&str, &[&str]); 4] = [
     ("OBJ (*.obj)", &["obj"]),
 ];
 
-/// Print's file: the native save dialog for the chosen printer's format, starting at
-/// `start` (Python `filedialog.ask_save_path("Print", start, (filter,))`). Ok(None):
-/// cancelled; Err: no file dialog in this build.
-#[cfg(feature = "dialogs")]
-fn ask_print_path(
-    destination: usize,
-    start: &std::path::Path,
-) -> Result<Option<std::path::PathBuf>, ()> {
+/// Print's file: the save chooser for the chosen printer's format, starting at `start`
+/// (Python `filedialog.ask_save_path("Print", start, (filter,))`).
+fn ask_print_path(choose: FileChooser, destination: usize, start: &std::path::Path) -> Chosen {
     use narwhal_host_chrome::panels::print_dialog::DESTINATIONS;
     let (name, ext) = DESTINATIONS[destination.min(DESTINATIONS.len() - 1)];
-    let mut d = rfd::FileDialog::new()
-        .set_title("Print")
-        .add_filter(name, &[&ext[1..]]);
-    if let Some(dir) = start.parent().filter(|p| p.is_dir()) {
-        d = d.set_directory(dir);
-    }
-    if let Some(n) = start.file_name() {
-        d = d.set_file_name(n.to_string_lossy());
-    }
-    Ok(d.save_file())
-}
-
-#[cfg(not(feature = "dialogs"))]
-fn ask_print_path(_: usize, _: &std::path::Path) -> Result<Option<std::path::PathBuf>, ()> {
-    Err(())
-}
-
-/// The native file dialog with `filters`. `None` when cancelled or without `dialogs`.
-#[cfg(feature = "dialogs")]
-fn ask_file(open: bool, filters: &[(&str, &[&str])]) -> Option<std::path::PathBuf> {
-    let d = filters
-        .iter()
-        .fold(rfd::FileDialog::new(), |d, (name, exts)| {
-            d.add_filter(*name, exts)
-        });
-    if open {
-        d.pick_file()
-    } else {
-        d.save_file()
-    }
-}
-
-#[cfg(not(feature = "dialogs"))]
-fn ask_file(_: bool, _: &[(&str, &[&str])]) -> Option<std::path::PathBuf> {
-    None
+    choose(true, "Print", start, &[(name, &[&ext[1..]])])
 }
 
 fn unit(v: P3) -> Option<P3> {
@@ -927,6 +978,7 @@ impl App {
             generation: 0,
             seen_revision: 0,
             dialogs: false,
+            file_chooser: choose_file,
             clipboard: Box::new(MemoryClipboard::default()),
             thumbnail: None,
             // SnapToLocked is off by default, as in the narwhal3d app (osnap.py,
@@ -1360,10 +1412,25 @@ impl App {
             "save" => untitled,
             _ => false,
         };
+        let doc_path = self
+            .history
+            .authority
+            .as_ref()
+            .and_then(|a| a.doc.path().map(std::path::Path::to_path_buf));
+        let start = start_dir(doc_path.as_deref());
+        // Python's chooser titles and "<Name> cancelled" lines.
+        let title = match word.as_str() {
+            "saveas" => "Save As",
+            "save" => "Save",
+            "import" => "Import",
+            "insert" => "Insert",
+            _ => "Export",
+        };
         if path.is_none() && self.dialogs && asks {
-            path = ask_path(word == "open");
-            if path.is_none() {
-                return Some(Ok(format!("{word}: cancelled")));
+            match (self.file_chooser)(true, title, &start, &DOC_FILTERS) {
+                Chosen::Path(p) => path = Some(p),
+                Chosen::Cancelled => return Some(Ok(format!("{} cancelled", title.replace(' ', "")))),
+                Chosen::Unavailable => return Some(Ok(typed_hint(title))),
             }
         }
         let filters: &[(&str, &[&str])] = match word.as_str() {
@@ -1373,9 +1440,10 @@ impl App {
             _ => &[],
         };
         if path.is_none() && self.dialogs && !filters.is_empty() {
-            path = ask_file(word != "export", filters);
-            if path.is_none() {
-                return Some(Ok(format!("{word}: cancelled")));
+            match (self.file_chooser)(word == "export", title, &start, filters) {
+                Chosen::Path(p) => path = Some(p),
+                Chosen::Cancelled => return Some(Ok(format!("{title} cancelled"))),
+                Chosen::Unavailable => return Some(Ok(typed_hint(title))),
             }
         }
         Some(match word.as_str() {

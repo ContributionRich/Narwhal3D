@@ -11,7 +11,7 @@ mod dialog_start;
 mod fonts;
 pub use narwhal_platform_host as host;
 #[cfg(target_os = "linux")]
-mod portal;
+pub mod portal;
 
 use std::collections::VecDeque;
 #[cfg(windows)]

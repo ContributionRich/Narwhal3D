@@ -129,9 +129,12 @@ impl App {
             Replace::New => self.new_document(),
             Replace::Open(mut path) => {
                 if path.is_none() && self.dialogs {
-                    path = super::ask_path(true);
-                    if path.is_none() {
-                        return Ok("Open: cancelled".into());
+                    let doc = self.history.authority.as_ref().and_then(|a| a.doc.path());
+                    let start = super::start_dir(doc);
+                    match (self.file_chooser)(false, "Open", &start, &super::DOC_FILTERS) {
+                        super::Chosen::Path(p) => path = Some(p),
+                        super::Chosen::Cancelled => return Ok("Open cancelled".into()),
+                        super::Chosen::Unavailable => return Ok(super::typed_hint("Open")),
                     }
                 }
                 self.open_file(path)
@@ -185,11 +188,22 @@ impl App {
                     .is_none_or(|a| a.doc.path().is_none());
                 let mut path = typed;
                 if path.is_none() && untitled && self.dialogs {
-                    path = super::ask_path(false);
-                    if path.is_none() {
-                        self.hud.cmd.message(format!("{title} cancelled"));
-                        self.sync();
-                        return quiet();
+                    let start = super::start_dir(None);
+                    match (self.file_chooser)(true, "Save", &start, &super::DOC_FILTERS) {
+                        super::Chosen::Path(p) => path = Some(p),
+                        super::Chosen::Cancelled => {
+                            self.hud.cmd.message(format!("{title} cancelled"));
+                            self.sync();
+                            return quiet();
+                        }
+                        super::Chosen::Unavailable => {
+                            self.hud.cmd.message(format!(
+                                "{title} cancelled: {}",
+                                super::typed_hint("SaveAs")
+                            ));
+                            self.sync();
+                            return quiet();
+                        }
                     }
                 }
                 if path.is_none() && untitled {
@@ -247,6 +261,39 @@ mod tests {
         assert_eq!(a.scene.doc.objects.len(), 1);
         assert!(a.is_dirty());
         a
+    }
+
+    /// P-H3: a chooser Cancel and "no chooser at all" say different things, and
+    /// neither changes the document (Python filedialog CANCEL vs UNAVAILABLE).
+    #[test]
+    fn chooser_cancel_and_unavailable_are_told_apart() {
+        use super::super::Chosen;
+        let mut a = dirty_app();
+        a.dialogs = true;
+        a.file_chooser = |_, _, _, _| Chosen::Cancelled;
+        for (cmd, want) in [
+            ("SaveAs", "SaveAs cancelled"),
+            ("Import", "Import cancelled"),
+            ("Export", "Export cancelled"),
+        ] {
+            typed(&mut a, &format!("{cmd}\n"));
+            assert_eq!(last(&a), want);
+        }
+        assert!(a.is_dirty() && a.scene.doc.objects.len() == 1, "nothing changed");
+        a.file_chooser = |_, _, _, _| Chosen::Unavailable;
+        typed(&mut a, "SaveAs\n");
+        let t = last(&a);
+        assert!(t.starts_with("No file dialog is available") && t.contains("SaveAs <path>"), "{t}");
+        typed(&mut a, "Import\n");
+        assert!(last(&a).contains("Import <path>"), "{}", last(&a));
+        assert!(a.is_dirty() && a.scene.doc.objects.len() == 1, "nothing changed");
+        // The chooser gets Python's title and the document's folder.
+        a.file_chooser = |save, title, start, filters| {
+            assert!(save && title == "Save As" && filters[0].1 == ["3dm"]);
+            assert!(start.is_dir(), "{start:?}");
+            Chosen::Cancelled
+        };
+        typed(&mut a, "SaveAs\n");
     }
 
     #[test]
