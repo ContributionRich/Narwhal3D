@@ -1,6 +1,6 @@
 # OCCT patch series
 
-`mitcad-occt-8.0.1.series` holds 578 patches to the official OpenCASCADE
+`mitcad-occt-8.0.1.series` holds 584 patches to the official OpenCASCADE
 Technology (OCCT) source at tag `V8_0_1` (commit
 `b8f597c677811d1f9f4d8a97f5ae2825c0353a42`, the revision `build.rs` pins), applied
 in the order they appear.
@@ -38,13 +38,15 @@ against these patched headers.
 
 ## Left out
 
-Six of MitCad's patches are not in the series:
+Five of MitCad's 589 patches are not in the series:
 
 | patch | why |
 |---|---|
 | 0001 to 0005 | vcpkg/CMake packaging patches; not needed by our build |
-| 1521-chfi3d-ball-staying-put-at-a-plane-walked-its-point-contact-along-no-edge | MEASURED regression. It routes a fillet along a convex plane/cylinder edge, where the cylinder is an earlier rounding of the same radius, away from OCCT's analytic particular case. A box with two adjacent r=1 fillets keeps its face types and volume, but its maximum edge tolerance grows from 1e-7 to 1e-4. Narwhal's local-move session then no longer reproduces its stateless result (volume differs by 0.0147 mm³). Found by prefix bisection of the whole series against `geometry_core`'s tests. |
-| 2582, 4821, 4863, 5276, 5380 | don't apply without 1521 |
+
+Until 2026-12-20 six more were left out (1521, 2582, 4821, 4863, 5276, 5380); the
+history below records why and how that was resolved. The series is now every other
+patch in MitCad's portfile order.
 
 ### Retrial with `canonical_walked` (2026-12-18): still left out
 
@@ -213,3 +215,29 @@ the patched kernel: 1 of 400), so not attributed to the patches. `test_boolean_m
 (needs `bpy`) and was not run. `narwhal_host --features exact` (host_scene built against
 the patched headers and libraries): all test binaries pass, 417 + 1 ignored in the
 library, identical counts to the official kernel.
+
+### All 584 patches (2026-12-20, K2 round 4)
+
+Owner decision: keep every recommended patch, including the six above, now that the
+move-source orientation bug is fixed. The series was regenerated from MitCad commit
+`946268f5` in portfile order, skipping only 0001-0005; the same generator with the six
+skipped reproduces the previous 578-patch file byte for byte. Applied to V8_0_1, the
+584-patch tree equals the `v584` variant tree tested above. `source_tools occt-patches
+check`: 584 patches apply in order; its pin test now requires exactly 584 including the
+six (RED with the 578 file and its pin). The `patched-occt` feature stays OFF by default;
+the official kernel and its goldens are unchanged.
+
+MEASURED on the 584 kernel (Release, same toolkits):
+
+| suite | result |
+|---|---|
+| `geometry_core` (`--features patched-occt`) | 218 passed, 2 ignored |
+| `test_native_recipe_replay` (all goldens) | pass; no golden bytes differ from the 578 set, so nothing re-frozen |
+| bug103, bug104, bug105, bug106, bug108, bug109 | pass |
+| `test_movability_catalog`, `test_surface_movability` | pass |
+| `test_join_surface_command`, `test_native_geometry`, `test_local_move_scale` | pass |
+| `narwhal_host --features exact` | all binaries pass; library 417 + 1 ignored |
+| `test_bug110` (low load) | pass, 400 of 400 moves (slowest 3.88 s, load average about 4-5) |
+
+The vertex-1 volume difference from the official kernel (6753.790172680955 vs
+6753.775440135632, 2.2e-6 relative) remains, with no closed form to decide it.
