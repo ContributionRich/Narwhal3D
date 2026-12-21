@@ -188,13 +188,14 @@ fn golden_boxes() {
         f.rect_of(&Target::DockTab(DockTab::Properties)),
         Some([1320.0, 595.0, 1392.0, 658.0])
     );
-    // Layers: below the 34 px title, a 24 px header, 26 px rows; columns from ui_core.
+    // Layers: below the 34 px title, the search field (26 px + 6 px pads, as the
+    // Python app), a 24 px header, 26 px rows; columns from ui_core.
     let name = f.rect_of(&Target::LayerCell { id: 3, column: 0 }).unwrap();
-    assert_eq!(name, [1392.0, 637.0, 1500.0, 663.0]);
+    assert_eq!(name, [1392.0, 599.0, 1500.0, 625.0]);
     let eye = f.rect_of(&Target::LayerCell { id: 7, column: 3 }).unwrap();
-    assert_eq!(eye, [1540.0, 611.0, 1560.0, 637.0]);
+    assert_eq!(eye, [1540.0, 573.0, 1560.0, 599.0]);
     let menu = f.rect_of(&Target::LayerCell { id: 9, column: 5 }).unwrap();
-    assert_eq!(menu, [1580.0, 585.0, 1600.0, 611.0]);
+    assert_eq!(menu, [1580.0, 547.0, 1600.0, 573.0]);
 }
 
 #[test]
@@ -236,7 +237,7 @@ fn clicks_become_actions() {
     let cell = |id, column| r(Target::LayerCell { id, column });
     assert_eq!(
         click(&mut c, cell(7, 0), PointerButton::Left),
-        [Action::SetCurrentLayer(7)]
+        [Action::LayerNamePress(7)]
     );
     assert_eq!(
         click(&mut c, cell(7, 1), PointerButton::Left),

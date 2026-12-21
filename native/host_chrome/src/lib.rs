@@ -171,6 +171,65 @@ pub struct ChromeState {
     pub layers_scroll: usize,
     /// Library tile grid scroll, in tile rows. Clamped when drawn.
     pub library_scroll: usize,
+    /// The Layers search field (the Python app's `layer_search`): its text filters the
+    /// rows case-insensitively (ui_core `filter_layer_indices`); `layer_search_focused`
+    /// is whether it has the keyboard.
+    pub layer_query: String,
+    pub layer_search_focused: bool,
+    /// An in-place layer name edit (double-click a name): the row and its text.
+    pub layer_edit: Option<LayerEdit>,
+}
+
+/// An in-place layer name edit (the Python app's `_layer_edit`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LayerEdit {
+    /// The [`LayerRow::id`] being renamed.
+    pub row: u64,
+    pub text: String,
+    /// The whole text is selected (the edit starts that way): typing replaces it.
+    pub all_selected: bool,
+}
+
+impl LayerEdit {
+    /// One key in the editor, as ui_core `rename_key_step` routed it.
+    pub fn apply(&mut self, action: u32, ch: Option<char>) {
+        use narwhal_ui_core::layers_panel as lp;
+        match action {
+            lp::KEY_ACTION_BACKSPACE | lp::KEY_ACTION_DELETE if self.all_selected => {
+                self.text.clear();
+            }
+            lp::KEY_ACTION_BACKSPACE => {
+                self.text.pop();
+            }
+            lp::KEY_ACTION_SELECT_ALL => {
+                self.all_selected = true;
+                return;
+            }
+            lp::KEY_ACTION_INSERT => {
+                if let Some(c) = ch {
+                    if self.all_selected {
+                        self.text.clear();
+                    }
+                    if self.text.chars().count() < 255 {
+                        self.text.push(c);
+                    }
+                }
+            }
+            _ => {}
+        }
+        self.all_selected = false;
+    }
+}
+
+impl ChromeState {
+    /// Indices into `layers` the search shows, in order.
+    pub fn shown_layers(&self) -> Vec<usize> {
+        let names: Vec<&str> = self.layers.iter().map(|l| l.name.as_str()).collect();
+        layers_panel::filter_layer_indices(&names, &self.layer_query)
+            .into_iter()
+            .map(|i| i as usize)
+            .collect()
+    }
 }
 
 /// The floating panel's resize grip side, at scale 1 (OURS).
@@ -202,6 +261,9 @@ impl Default for ChromeState {
             ai: AiPanel::default(),
             layers_scroll: 0,
             library_scroll: 0,
+            layer_query: String::new(),
+            layer_search_focused: false,
+            layer_edit: None,
         }
     }
 }
@@ -242,6 +304,11 @@ pub enum Target {
     /// The floating panel's resize grip (bottom-right corner; drag to resize).
     FloatResize,
     /// A Layers cell: layer id and ui_core column (`layers_panel::COL_*`).
+    /// The Layers search field.
+    LayerSearch,
+    /// The Layers title row's "+" (New Layer) and "..." (the current layer's menu).
+    LayerNew,
+    LayerTitleMenu,
     LayerCell {
         id: u64,
         column: i64,
@@ -336,6 +403,15 @@ pub enum Action {
     ToggleLayerLocked(u64),
     PickLayerColor(u64),
     OpenLayerMenu(u64),
+    /// A left press on a layer NAME: the host times it (ui_core `press_step`): a
+    /// double press starts the in-place rename, a single one sets the layer current.
+    LayerNamePress(u64),
+    /// Give the Layers search field the keyboard (or take it away).
+    LayerSearchFocus(bool),
+    /// The title row's "+": a new top-level layer.
+    NewLayer,
+    /// The title row's "...": the current layer's context menu.
+    OpenCurrentLayerMenu,
     /// Edit a Properties field of the selection (the host asks or opens a picker).
     EditProperty(PropField),
     /// Display panel: apply modes to every viewport (true) or the active one.
@@ -1054,6 +1130,32 @@ impl Chrome {
             l.lines(&[x0, y1 - k / 2.0, x1, y1 - k / 2.0], rgba(t, "TEXT_MUTED"))?;
         }
         hits.push((swap, target));
+        // Layers: "+" (New Layer) and "..." (the current layer's menu) on the title
+        // row, as the Python app's `title_buttons` (22 px, 2 px apart), left of the
+        // window buttons.
+        if state.dock_tab == DockTab::Layers {
+            let size = (22.0 * s).min(title_h);
+            let cy = (title[1] + title[3]) / 2.0;
+            let menu = [
+                swap[0] - 6.0 * s - size,
+                cy - size / 2.0,
+                swap[0] - 6.0 * s,
+                cy + size / 2.0,
+            ];
+            let new = [menu[0] - 2.0 - size, menu[1], menu[0] - 2.0, menu[3]];
+            let glyph = m::GLYPH * s;
+            for (b, tgt, g, k) in [
+                (new, Target::LayerNew, Glyph::Plus, 0.85),
+                (menu, Target::LayerTitleMenu, Glyph::Ellipsis, 1.0),
+            ] {
+                if self.hover.as_ref() == Some(&tgt) {
+                    l.rect(b, rgba(t, "TOOL_HOVER"))?;
+                }
+                let (cx, cy) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
+                l.tris(&glyph::triangles(g, cx, cy, glyph * k), rgba(t, "TEXT"))?;
+                hits.push((b, tgt));
+            }
+        }
         let content = [body[0], body[1], body[2], title[1]];
         self.panel_body.set(Some(content));
         match state.dock_tab {
@@ -1161,10 +1263,56 @@ impl Chrome {
             row_h: layers_panel::DEFAULT_ROW_H * s,
             name_col_w: layers_panel::DEFAULT_NAME_COL_W * s,
             narrow_col_w: layers_panel::DEFAULT_NARROW_COL_W * s,
+            search_h: layers_panel::DEFAULT_SEARCH_H * s,
+            search_pad: layers_panel::DEFAULT_SEARCH_PAD * s,
             ..LayersMetrics::default()
         };
         let cols = metrics.column_count as usize;
-        let n = state.layers.len();
+        // The search field above the list (ui_core `layers_layout`; dropped when the
+        // body is too short), as the Python app.
+        let split = layers_panel::layers_layout(body, 0, &metrics);
+        let body = if split.has_search {
+            let sb = split.search;
+            let focus = state.layer_search_focused;
+            l.rect(sb, rgba(t, if focus { "ACCENT" } else { "BORDER" }))?;
+            l.rect(
+                [sb[0] + 1.0, sb[1] + 1.0, sb[2] - 1.0, sb[3] - 1.0],
+                rgba(t, if focus { "MENU_BG" } else { "FIELD_BG" }),
+            )?;
+            let cy = (sb[1] + sb[3]) / 2.0;
+            l.tris(
+                &glyph::triangles(Glyph::Magnifier, sb[0] + 13.0 * s, cy, m::GLYPH * s * 0.9),
+                rgba(t, "TEXT_MUTED"),
+            )?;
+            let (text, ink) = if state.layer_query.is_empty() && !focus {
+                ("Search layers...".to_string(), rgba(t, "TEXT_MUTED"))
+            } else if focus {
+                (format!("{}|", state.layer_query), rgba(t, "TEXT"))
+            } else {
+                (state.layer_query.clone(), rgba(t, "TEXT"))
+            };
+            l.clip_push(
+                sb[0] as i32,
+                sb[1] as i32,
+                (sb[2] - sb[0]) as i32,
+                (sb[3] - sb[1]) as i32,
+            )?;
+            l.text(
+                sb[0] + 26.0 * s,
+                cy - 4.0 * s,
+                11.0 * s,
+                0,
+                ink,
+                text.as_bytes(),
+            )?;
+            l.clip_pop()?;
+            hits.push((sb, Target::LayerSearch));
+            [body[0], body[1], body[2], sb[1] - metrics.search_pad]
+        } else {
+            body
+        };
+        let shown = state.shown_layers();
+        let n = shown.len();
         // Rows that fit under the header; the rest scroll (wheel over the list).
         let fit = if metrics.row_h > 0.0 {
             ((body[3] - body[1] - metrics.header_h).max(0.0) / metrics.row_h) as usize
@@ -1198,7 +1346,7 @@ impl Chrome {
         let ink = rgba(t, "TEXT");
         let faint = rgba(t, "TEXT_DISABLED");
         for cell in &lay.cells {
-            let layer = &state.layers[cell.index as usize + skip];
+            let layer = &state.layers[shown[cell.index as usize + skip]];
             let row = cell.rect;
             let current = state.current_layer == Some(layer.id);
             let hovered =
@@ -1228,14 +1376,46 @@ impl Chrome {
                 (name[2] - name[0]) as i32,
                 (name[3] - name[1]) as i32,
             )?;
-            l.text(
-                name[0] + (8.0 + 12.0 * layer.depth.min(32) as f64) * s,
-                row[1] + 8.0 * s,
-                12.0 * s,
-                0,
-                ink,
-                layer.name.as_bytes(),
-            )?;
+            match state.layer_edit.as_ref().filter(|e| e.row == layer.id) {
+                // The in-place editor: a field with an accent border over the Name
+                // cell, its text selected or followed by the caret.
+                Some(e) => {
+                    let f = [name[0] + 2.0, row[1] + 2.0, name[2] - 2.0, row[3] - 2.0];
+                    l.rect(f, rgba(t, "ACCENT"))?;
+                    l.rect(
+                        [f[0] + 1.0, f[1] + 1.0, f[2] - 1.0, f[3] - 1.0],
+                        rgba(t, "FIELD_BG"),
+                    )?;
+                    let shown = if e.all_selected {
+                        e.text.clone()
+                    } else {
+                        format!("{}|", e.text)
+                    };
+                    if e.all_selected && !e.text.is_empty() {
+                        let w = (e.text.chars().count() as f64 * 6.6 * s).min(f[2] - f[0] - 8.0);
+                        l.rect(
+                            [f[0] + 4.0, f[1] + 3.0, f[0] + 4.0 + w, f[3] - 3.0],
+                            rgba(t, "ACCENT_SOFT"),
+                        )?;
+                    }
+                    l.text(
+                        f[0] + 5.0 * s,
+                        row[1] + 8.0 * s,
+                        12.0 * s,
+                        0,
+                        ink,
+                        shown.as_bytes(),
+                    )?;
+                }
+                None => l.text(
+                    name[0] + (8.0 + 12.0 * layer.depth.min(32) as f64) * s,
+                    row[1] + 8.0 * s,
+                    12.0 * s,
+                    0,
+                    ink,
+                    layer.name.as_bytes(),
+                )?,
+            }
             l.clip_pop()?;
             if current {
                 let (cx, cy, _) = centre(row, layers_panel::COL_CURRENT);
@@ -1784,6 +1964,9 @@ impl Chrome {
                     1,
                     layers_panel::DEFAULT_COLUMN_COUNT as i64,
                 ) {
+                    layers_panel::ACTION_SET_CURRENT if column == layers_panel::COL_NAME => {
+                        vec![Action::LayerNamePress(id)]
+                    }
                     layers_panel::ACTION_SET_CURRENT => vec![Action::SetCurrentLayer(id)],
                     layers_panel::ACTION_TOGGLE_VISIBLE => vec![Action::ToggleLayerVisible(id)],
                     layers_panel::ACTION_TOGGLE_LOCKED => vec![Action::ToggleLayerLocked(id)],
@@ -1791,6 +1974,15 @@ impl Chrome {
                     layers_panel::ACTION_OPEN_MENU => vec![Action::OpenLayerMenu(id)],
                     _ => vec![Action::Consumed],
                 }
+            }
+            Target::LayerSearch if button == PointerButton::Left => {
+                vec![Action::LayerSearchFocus(true), Action::Redraw]
+            }
+            Target::LayerNew if button == PointerButton::Left => {
+                vec![Action::NewLayer, Action::Redraw]
+            }
+            Target::LayerTitleMenu if button == PointerButton::Left => {
+                vec![Action::OpenCurrentLayerMenu, Action::Redraw]
             }
             Target::LayerCell { id, .. } if button == PointerButton::Right => {
                 vec![Action::OpenLayerMenu(id)]
