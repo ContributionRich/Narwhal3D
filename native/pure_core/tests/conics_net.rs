@@ -3,13 +3,14 @@
 //! Closed-form mathematical and C ABI soundness tests for `narwhal_pure_core_conic_net_v1`.
 
 use narwhal_pure_core::conic_modes::{
-    conic_from_rho, conic_rho_from_point, eval_rational_quadratic, hyperbola_from_center_net,
-    narwhal_pure_core_conic_net_v1, parabola_from_focus_net, parabola_from_three_net,
-    parabola_from_vertex_net, parabola_through_direction_net, ConicNetError, CONIC_FLAG_HALF,
-    CONIC_KIND_CONIC, CONIC_KIND_HYPERBOLA_CENTER, CONIC_KIND_PARABOLA_FOCUS,
-    CONIC_KIND_PARABOLA_THREE, CONIC_KIND_PARABOLA_THROUGH_DIR, CONIC_KIND_PARABOLA_VERTEX,
-    CONIC_KIND_RHO_FROM_POINT, CONIC_NET_HOMOGENEOUS_LEN, CONIC_NET_KNOTS_LEN, CONIC_NET_META_LEN,
-    ERR_HYPERBOLA_END_ON_AXIS, ERR_INVALID, ERR_INVALID_THROUGH_POINT, ERR_SHORT, OK,
+    conic_from_rho, conic_from_weight, conic_rho_from_point, eval_rational_quadratic,
+    hyperbola_from_center_net, narwhal_pure_core_conic_net_v1, parabola_from_focus_net,
+    parabola_from_three_net, parabola_from_vertex_net, parabola_through_direction_net,
+    ConicNetError, CONIC_FLAG_HALF, CONIC_KIND_CONIC, CONIC_KIND_HYPERBOLA_CENTER,
+    CONIC_KIND_PARABOLA_FOCUS, CONIC_KIND_PARABOLA_THREE, CONIC_KIND_PARABOLA_THROUGH_DIR,
+    CONIC_KIND_PARABOLA_VERTEX, CONIC_KIND_RHO_FROM_POINT, CONIC_KIND_WEIGHTED,
+    CONIC_NET_HOMOGENEOUS_LEN, CONIC_NET_KNOTS_LEN, CONIC_NET_META_LEN, ERR_HYPERBOLA_END_ON_AXIS,
+    ERR_INVALID, ERR_INVALID_THROUGH_POINT, ERR_SHORT, OK,
 };
 use std::mem::MaybeUninit;
 use std::ptr;
@@ -523,4 +524,115 @@ fn ffi_conic_net_maybe_uninit_ok_short_and_overlap_sentinels() {
     };
     assert_eq!(st_tdir, OK);
     assert_eq!(buf_r, 0);
+}
+
+/// `narwhal_pure_core_conic_net_v1` as the app calls it: the homogeneous control points.
+fn exported(
+    kind: u32,
+    flags: u32,
+    p: [[f64; 3]; 3],
+    p3: Option<[f64; 3]>,
+    scalar: f64,
+) -> Result<([f64; 12], [f64; 9]), i32> {
+    let (mut h, mut k, mut m, mut rational) = ([9.0; 12], [9.0; 4], [9.0; 9], 9);
+    let code = unsafe {
+        narwhal_pure_core_conic_net_v1(
+            kind,
+            flags,
+            p[0].as_ptr(),
+            p[1].as_ptr(),
+            p[2].as_ptr(),
+            p3.as_ref().map_or(ptr::null(), |c| c.as_ptr()),
+            scalar,
+            h.as_mut_ptr(),
+            h.len(),
+            k.as_mut_ptr(),
+            k.len(),
+            m.as_mut_ptr(),
+            m.len(),
+            &mut rational,
+        )
+    };
+    if code != OK {
+        assert_eq!((h, k, m, rational), ([9.0; 12], [9.0; 4], [9.0; 9], 9));
+        return Err(code);
+    }
+    assert_eq!(k, [0.0, 0.0, 1.0, 1.0]);
+    Ok((h, m))
+}
+
+/// y^2 = 8x has vertex (0,0) and focus (2,0). At (8,8) the tangent is 8y = 4(x + 8), which
+/// crosses the axis at x = -8 and the vertex tangent x = 0 at y = 4. So the middle control
+/// point is (-8,0) from (8,-8) to (8,8), and (0,4) from the vertex to (8,8); weights are 1.
+#[test]
+fn parabola_control_points_from_vertex_and_focus_worked_out_by_hand() {
+    let (vertex, focus, end) = ([0.0; 3], [2.0, 0.0, 0.0], [8.0, 8.0, 0.0]);
+    let whole = [8., -8., 0., 1., -8., 0., 0., 1., 8., 8., 0., 1.];
+    let half = [0., 0., 0., 1., 0., 4., 0., 1., 8., 8., 0., 1.];
+    let opens_to = [5.0, 0.0, 0.0];
+    for (kind, picks) in [
+        (CONIC_KIND_PARABOLA_VERTEX, [vertex, focus, end]),
+        (CONIC_KIND_PARABOLA_FOCUS, [focus, opens_to, end]),
+    ] {
+        for (flags, want) in [(0, whole), (CONIC_FLAG_HALF, half)] {
+            let (got, meta) = exported(kind, flags, picks, None, 0.0).expect("a parabola");
+            for i in 0..12 {
+                assert!((got[i] - want[i]).abs() < 1e-12, "{kind} {flags}: {got:?}");
+            }
+            assert!(dist3([meta[0], meta[1], meta[2]], vertex) < 1e-12);
+            assert!(dist3([meta[3], meta[4], meta[5]], focus) < 1e-12);
+        }
+    }
+}
+
+/// x^2/9 - y^2/16 = 1 (vertex (3,0), focus (5,0)) through (3.75, +-3): the tangents there meet
+/// at x = 9 / 3.75 = 2.4, and the middle weight is 3.75 / 3 = 1.25. Its other branch is the
+/// same net turned half round about the centre.
+#[test]
+fn hyperbola_branches_from_vertex_and_focus_worked_out_by_hand() {
+    let (start, apex, end) = ([3.75, -3.0, 0.0], [2.4, 0.0, 0.0], [3.75, 3.0, 0.0]);
+    let near = [3.75, -3., 0., 1., 3., 0., 0., 1.25, 3.75, 3., 0., 1.];
+    let far = [-3.75, 3., 0., 1., -3., 0., 0., 1.25, -3.75, -3., 0., 1.];
+    let moved = [1.0, 2.0, 3.0];
+    // The branch about (1,2,3): every point is 2 * centre - p.
+    let about_moved = [-1.75, 7., 6., 1., -0.5, 5., 7.5, 1.25, -1.75, 1., 6., 1.];
+    let same = |got: [f64; 12], want: [f64; 12]| {
+        for i in 0..12 {
+            assert!((got[i] - want[i]).abs() < 1e-12, "{got:?}, not {want:?}");
+        }
+    };
+    let picks = [start, end, apex];
+    for (centre, want) in [
+        (None, near),
+        (Some([0.0; 3]), far),
+        (Some(moved), about_moved),
+    ] {
+        let (got, meta) = exported(CONIC_KIND_WEIGHTED, 0, picks, centre, 1.25).unwrap();
+        same(got, want);
+        // rho = w / (1 + w) = 1.25 / 2.25 = 5 / 9.
+        assert!((meta[6] - 5.0 / 9.0).abs() < 1e-15);
+    }
+    let from_centre = [[0.0; 3], [5.0, 0.0, 0.0], end];
+    same(
+        exported(CONIC_KIND_HYPERBOLA_CENTER, 0, from_centre, None, 0.0)
+            .unwrap()
+            .0,
+        near,
+    );
+
+    for weight in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert_eq!(
+            exported(CONIC_KIND_WEIGHTED, 0, picks, None, weight),
+            Err(ERR_INVALID)
+        );
+    }
+    let bad = Some([f64::NAN, 0.0, 0.0]);
+    assert_eq!(
+        exported(CONIC_KIND_WEIGHTED, 0, picks, bad, 1.25),
+        Err(ERR_INVALID)
+    );
+    assert_eq!(
+        conic_from_weight(start, end, [f64::MAX, 0.0, 0.0], 1.25, None),
+        Err(ConicNetError::InvalidInput)
+    );
 }

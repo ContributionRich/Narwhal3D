@@ -24,7 +24,6 @@ def load(name):
 
 load("cplane")
 load("bridge")
-load("conics")
 model = load("model")
 load("options")
 preview = load("preview")

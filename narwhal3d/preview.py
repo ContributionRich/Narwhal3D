@@ -957,13 +957,15 @@ def preview_parabola3pt(args, cursor, plane, cmd=None):
             else:
                 start, through, end = points[:3]
             try:
-                from . import bridge, conics
+                from . import bridge, native_conic_modes
             except ImportError:          # loaded standalone (tests / probes)
                 import bridge
-                import conics
+                import native_conic_modes
             out = [[tuple(cursor), start], [tuple(cursor), end]]
             try:
-                curve, _focus = conics.parabola_through_direction(start, through, end, cursor)
+                curve = native_conic_modes.net_curve(native_conic_modes.conic_net(
+                    native_conic_modes.CONIC_KIND_PARABOLA_THROUGH_DIR, start, through, end,
+                    p3=cursor))
             except ValueError:
                 return out
             return [bridge.sample_curve_xyz(curve, 64)] + out

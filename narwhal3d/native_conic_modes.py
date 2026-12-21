@@ -47,6 +47,7 @@ CONIC_KIND_PARABOLA_FOCUS = 3
 CONIC_KIND_PARABOLA_THREE = 4
 CONIC_KIND_PARABOLA_THROUGH_DIR = 5
 CONIC_KIND_HYPERBOLA_CENTER = 6
+CONIC_KIND_WEIGHTED = 7
 
 _VALID_CONIC_KINDS = frozenset({
     CONIC_KIND_CONIC,
@@ -56,6 +57,7 @@ _VALID_CONIC_KINDS = frozenset({
     CONIC_KIND_PARABOLA_THREE,
     CONIC_KIND_PARABOLA_THROUGH_DIR,
     CONIC_KIND_HYPERBOLA_CENTER,
+    CONIC_KIND_WEIGHTED,
 })
 
 CONIC_FLAG_HALF = 1
@@ -407,6 +409,20 @@ def conic_net(kind, p0, p1, p2, *, p3=None, scalar=0.0, half=False):
     if status == _ERR_INVALID:
         raise ValueError("invalid conic, parabola, or hyperbola inputs")
     raise NativeConicModesError(f"Conic net native solver returned unexpected status {status}")
+
+
+def net_curve(net):
+    """The rhino3dm curve for a `conic_net` result (host objects cannot be made in Rust)."""
+    from types import SimpleNamespace
+    try:
+        from . import nurbs_data
+    except ImportError:          # loaded standalone (tests / probes)
+        import nurbs_data
+    curve = nurbs_data.from_output(SimpleNamespace(
+        cvs=net[0], knots=net[1], rational=net[2], degree=2, kind=0))
+    if not curve.IsValid:
+        raise ValueError("conic construction produced an invalid NURBS curve")
+    return curve
 
 
 def native_calls():

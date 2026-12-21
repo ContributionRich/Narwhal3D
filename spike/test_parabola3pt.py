@@ -14,7 +14,7 @@ def load(name):
     mod = importlib.util.module_from_spec(spec); sys.modules["narwhal3d."+name]=mod
     setattr(pkg,name,mod); spec.loader.exec_module(mod); return mod
 
-load("cplane"); load("bridge"); load("conics"); model=load("model"); load("options"); preview=load("preview"); commands=load("commands")
+load("cplane"); load("bridge"); model=load("model"); load("options"); preview=load("preview"); commands=load("commands")
 checks=[]
 def check(value,label): checks.append((bool(value),label))
 class Ctx:
@@ -105,7 +105,8 @@ native=sys.modules.get("narwhal3d.native_nearest") or load("native_nearest")
 for cursor in [(5,2,0),(-3,7.5,0),(8,-6,0),(12,0.5,0),(2.5,0.75,0)]:
     before=native._native_sample_calls
     rows=preview.segments("Parabola3Pt",[(1,-2,0),(0,0,0),(1,2,0)],cursor,commands.cplane.WORLD_TOP,cmd=commands.Parabola3PtCmd())
-    curve,_=sys.modules["narwhal3d.conics"].parabola_through_direction((1,-2,0),(0,0,0),(1,2,0),cursor)
+    modes=sys.modules["narwhal3d.native_conic_modes"]
+    curve=modes.net_curve(modes.conic_net(modes.CONIC_KIND_PARABOLA_THROUGH_DIR,(1,-2,0),(0,0,0),(1,2,0),p3=cursor))
     d=curve.Domain
     want=[(p.X,p.Y,p.Z) for p in (curve.PointAt(d.T0+(d.T1-d.T0)*i/64) for i in range(65))]
     check(rows[0]==want and native._native_sample_calls==before+1,
