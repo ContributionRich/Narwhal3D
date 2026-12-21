@@ -23,6 +23,7 @@ use crate::nurbs_record::{read_surface, SurfaceRecord, MAX_SURFACE_CVS};
 use crate::nurbs_trim::span_index;
 use crate::offset::knot_vector_is_valid;
 use crate::planar_area::gauss_legendre;
+use narwhal_detmath::DetMath;
 
 const ERR_NULL: i32 = -1;
 const ERR_INPUT: i32 = -2;
@@ -576,7 +577,7 @@ fn total_mass(faces: &[[f64; RESULT_LEN]], solid: bool) -> [f64; TOTAL_LEN] {
     (out[0], out[1]) = (mass, err);
     if mass > 0.0 {
         let size = if solid {
-            mass.powf(1.0 / 3.0)
+            mass.dpowf(1.0 / 3.0)
         } else {
             mass.sqrt()
         };
