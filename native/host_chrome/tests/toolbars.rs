@@ -357,8 +357,7 @@ fn hover_describes_both_clicks_and_the_linked_toolbar() {
 }
 
 /// MEASURED ui.py `_draw_view_preferences`: Theme, Interface Scale and Show Unavailable
-/// sit before the View menu's first separator; not switchable natively yet, so greyed
-/// and reported, never silently inert.
+/// sit before the View menu's first separator, and each row runs a host command.
 #[test]
 fn view_menu_carries_todays_preferences_block() {
     use narwhal_host_chrome::content::MenuRow;
@@ -367,7 +366,109 @@ fn view_menu_carries_todays_preferences_block() {
     let first_sep = rows.iter().position(|r| *r == MenuRow::Separator).unwrap();
     let labels: Vec<&str> = rows[first_sep..first_sep + 5].iter().map(|r| r.label()).collect();
     assert_eq!(labels, ["", "Theme", "Interface Scale", "Show Unavailable", ""]);
+    let MenuRow::Submenu { rows: theme, .. } = &rows[first_sep + 1] else { panic!() };
+    let cmds: Vec<_> = theme
+        .iter()
+        .map(|r| match r {
+            MenuRow::Item { command, enabled: true, .. } => command.clone().unwrap(),
+            r => panic!("{r:?}"),
+        })
+        .collect();
+    assert_eq!(cmds, [format!("{VIEW_THEME}light"), format!("{VIEW_THEME}dark")]);
     let MenuRow::Submenu { rows: scale, .. } = &rows[first_sep + 2] else { panic!() };
-    assert_eq!(scale.len(), 9);
-    assert!(rows[first_sep + 1..first_sep + 4].iter().all(|r| !r.enabled()));
+    let labels: Vec<&str> = scale.iter().map(|r| r.label()).collect();
+    assert_eq!(
+        labels,
+        ["Automatic", "75%", "90%", "100%", "110%", "125%", "150%", "175%", "200%"]
+    );
+    assert!(rows[first_sep + 1..first_sep + 4].iter().all(|r| r.enabled()));
+}
+
+/// The View rows click through `Chrome::event` to their host commands, and the chosen
+/// theme / scale / hiding state carry check marks (ui.py's CHECKMARK icons).
+#[test]
+fn view_preference_rows_run_and_show_their_choice() {
+    use narwhal_host_chrome::content::MenuRow;
+    let mut c = Chrome::new(&registry(&[])).unwrap();
+    let s = ChromeState::default();
+    c.set_view_prefs(narwhal_ui_core::theme::ThemeId::Dark, 125, 130, true);
+    let view = c.menus().iter().position(|(t, _)| t == "View").unwrap();
+    let rows = &c.menus()[view].1;
+    let sep = rows.iter().position(|r| *r == MenuRow::Separator).unwrap();
+    let MenuRow::Submenu { rows: scale, .. } = &rows[sep + 2] else { panic!() };
+    assert_eq!(scale[0].label(), "Automatic (130%)");
+    assert!(c.is_checked(&format!("{VIEW_THEME}dark")));
+    assert!(!c.is_checked(&format!("{VIEW_THEME}light")));
+    assert!(c.is_checked(&format!("{VIEW_SCALE}125")));
+    assert!(!c.is_checked(VIEW_SHOW_UNAVAILABLE), "ticked only while hiding");
+    lay(&mut c, &s);
+    press(&mut c, &Target::MenuTitle(view), PointerButton::Left);
+    let ticks = |ops: &[PaintOp]| {
+        ops.iter()
+            .filter(|o| matches!(o, PaintOp::Lines { xy, .. } if xy.len() == 8))
+            .count()
+    };
+    let before = ticks(&lay(&mut c, &s));
+    press(&mut c, &Target::MenuRow(vec![view, sep + 1]), PointerButton::Left);
+    let ops = lay(&mut c, &s);
+    let a = press(&mut c, &Target::MenuRow(vec![view, sep + 1, 1]), PointerButton::Left);
+    assert_eq!(a[0], Action::RunCommand(format!("{VIEW_THEME}dark")));
+    // The open Theme submenu drew one tick (two line segments) for Dark.
+    assert_eq!(ticks(&ops) - before, 1, "one checked row in the open Theme submenu");
+}
+
+/// ui.py `set_show_unavailable`: off hides unavailable menu rows, tools and flyout
+/// tools; on shows them again, their icons toned grey and faint (`_draw_icon` with
+/// the unavailable tone shader -> draw-list IMAGE_TONE | IMAGE_UNAVAILABLE).
+#[test]
+fn show_unavailable_hides_or_greys_unavailable_items() {
+    use narwhal_ui_core::draw_list::{IMAGE_DARK, IMAGE_TONE, IMAGE_UNAVAILABLE};
+    use narwhal_ui_core::theme::ThemeId;
+    let mut c = Chrome::new(&registry(&["line", "circle"])).unwrap();
+    let names: Vec<String> = c.icon_ids().keys().cloned().collect();
+    for n in &names {
+        c.mark_icon_ready(n);
+    }
+    let all_rows: usize = c.menus().iter().map(|(_, r)| r.len()).sum();
+    let standard = c.toolbar_tabs()[0].1.len();
+    let s = ChromeState::default();
+    let flags = |ops: &[PaintOp]| -> Vec<u32> {
+        ops.iter()
+            .filter_map(|o| match o {
+                PaintOp::Image { flags, .. } => Some(*flags),
+                _ => None,
+            })
+            .collect()
+    };
+    let f = flags(&lay(&mut c, &s));
+    assert!(f.contains(&0), "available tools draw plain");
+    assert!(f.contains(&(IMAGE_TONE | IMAGE_UNAVAILABLE)), "unavailable tools greyed: {f:?}");
+    let dark = ChromeState { theme: ThemeId::Dark, ..ChromeState::default() };
+    let f = flags(&lay(&mut c, &dark));
+    assert!(f.contains(&(IMAGE_TONE | IMAGE_DARK)));
+    assert!(f.contains(&(IMAGE_TONE | IMAGE_DARK | IMAGE_UNAVAILABLE)));
+
+    c.set_view_prefs(ThemeId::Light, 0, 100, false);
+    assert!(c.is_checked(VIEW_SHOW_UNAVAILABLE));
+    let shown = c.toolbar_tabs()[0].1.clone();
+    assert!(!shown.is_empty() && shown.len() < standard, "{} of {standard}", shown.len());
+    assert!(shown.iter().all(|b| c.button_enabled(b, false)));
+    assert!(c.flyouts().values().flatten().all(|b| c.button_enabled(b, false)));
+    let hidden_rows: usize = c.menus().iter().map(|(_, r)| r.len()).sum();
+    assert!(hidden_rows < all_rows);
+    fn none_disabled(rows: &[narwhal_host_chrome::content::MenuRow]) -> bool {
+        use narwhal_host_chrome::content::MenuRow;
+        rows.iter().all(|r| match r {
+            MenuRow::Separator => true,
+            MenuRow::Submenu { rows, enabled, .. } => *enabled && none_disabled(rows),
+            r => r.enabled(),
+        })
+    }
+    assert!(c.menus().iter().all(|(_, r)| none_disabled(r)));
+    let f = flags(&lay(&mut c, &s));
+    assert!(!f.iter().any(|x| x & IMAGE_UNAVAILABLE != 0), "{f:?}");
+
+    c.set_view_prefs(ThemeId::Light, 0, 100, true);
+    assert_eq!(c.toolbar_tabs()[0].1.len(), standard);
+    assert_eq!(c.menus().iter().map(|(_, r)| r.len()).sum::<usize>(), all_rows);
 }

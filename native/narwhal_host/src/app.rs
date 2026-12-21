@@ -1138,6 +1138,43 @@ impl App {
     }
 
     /// Menu and toolbar commands use the same history path as keyboard/typed commands.
+    /// View > Theme / Interface Scale / Show Unavailable (ui.py `set_shell_theme`,
+    /// `set_interface_scale`, `set_show_unavailable`): applied live and saved under the
+    /// shared keys. OURS: today's app applies a scale choice after a restart; the
+    /// native host can re-lay its chrome at once, so it does.
+    fn view_preference(&mut self, key: &str) -> Changed {
+        use narwhal_host_chrome::{VIEW_SCALE, VIEW_SHOW_UNAVAILABLE, VIEW_THEME};
+        use narwhal_ui_core::theme::ThemeId;
+        let saved = if let Some(name) = key.strip_prefix(VIEW_THEME) {
+            let t = match name {
+                "dark" => ThemeId::Dark,
+                _ => ThemeId::Light,
+            };
+            crate::ui::set_theme(t);
+            ("theme", serde_json::Value::from(if t == ThemeId::Dark { "dark" } else { "light" }))
+        } else if let Some(p) = key.strip_prefix(VIEW_SCALE).and_then(|p| p.parse::<i64>().ok()) {
+            self.hud.scale_percent = Some(p);
+            self.hud.reapply_interface_scale();
+            let [x, y, w, h] = self.hud.bands(self.width, self.height).viewport;
+            self.scene.set_area(x, y, w, h);
+            ("interface_scale", p.into())
+        } else if key == VIEW_SHOW_UNAVAILABLE {
+            self.hud.show_unavailable = !self.hud.show_unavailable;
+            ("show_unavailable", self.hud.show_unavailable.into())
+        } else {
+            self.hud.cmd.message(format!("{key}: not implemented yet"));
+            return Changed { redraw: true, ..Changed::default() };
+        };
+        self.hud.sync_view_prefs();
+        if let Some(path) = self.prefs_path.clone() {
+            if let Err(e) = crate::prefs::save_key(&path, saved.0, saved.1) {
+                self.hud.cmd.message(format!("Preferences: {e}"));
+            }
+        }
+        self.sync();
+        Changed { redraw: true, upload: true, ..Changed::default() }
+    }
+
     fn run_chrome_command(&mut self, key: &str) -> Changed {
         if !key.eq_ignore_ascii_case("undo")
             && !key.eq_ignore_ascii_case("redo")
@@ -1221,6 +1258,9 @@ impl App {
                 continue;
             }
             let c = match a {
+                ChromeAction::RunCommand(key) if key.starts_with("__view_") => {
+                    self.view_preference(&key)
+                }
                 ChromeAction::RunCommand(key) => self.run_chrome_command(&key),
                 ChromeAction::RunToolbar {
                     command,
@@ -2055,6 +2095,8 @@ impl App {
     pub fn load_prefs(&mut self, path: std::path::PathBuf) {
         let p = crate::prefs::load(&path);
         self.hud.scale_percent = crate::prefs::interface_scale_percent(&path);
+        self.hud.show_unavailable = crate::prefs::show_unavailable(&path);
+        self.hud.sync_view_prefs();
         for (key, on) in [
             ("grid_snap", p.grid_snap),
             ("ortho", p.ortho),
@@ -5927,7 +5969,7 @@ mod tests {
     pub(super) const W: u32 = 640;
     pub(super) const H: u32 = 400;
 
-    fn mono(t: &str, _: f64) -> f64 {
+    pub(super) fn mono(t: &str, _: f64) -> f64 {
         t.chars().count() as f64 * 7.0
     }
 
@@ -13148,6 +13190,110 @@ mod preferences {
         let mut c = app();
         c.hud.toggle("ortho");
         c.save_prefs().unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod view_preferences {
+    use super::tests::mono;
+    use super::*;
+    use crate::document::Document;
+    use narwhal_host_chrome::content::MenuRow;
+    use narwhal_host_chrome::Target;
+    use narwhal_ui_core::theme::ThemeId;
+
+    /// View > Theme, Interface Scale and Show Unavailable clicked through the real
+    /// chrome: each applies at once (theme of every paint, chrome scale, hidden
+    /// tools) and is saved under today's shared keys, which the next session reads.
+    #[test]
+    fn view_menu_preferences_apply_live_and_persist() {
+        crate::ui::TEST_THEME.with(|c| c.set(Some(ThemeId::Light)));
+        let dir = std::env::temp_dir().join(format!("nh-view-prefs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("preferences.json");
+        std::fs::write(&f, br#"{"gumball":false}"#).unwrap();
+        let (w, h) = (1920u32, 1048u32);
+        let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        a.width = w;
+        a.hud.follow_interface_scale = true;
+        a.enable_chrome().unwrap();
+        a.load_prefs(f.clone());
+        a.resize(w, h);
+        let at = |a: &App, t: &Target| {
+            let q = a.hud.chrome.as_ref().unwrap().frame().rect_of(t).unwrap_or_else(|| panic!("{t:?} not drawn"));
+            ((q[0] + q[2]) / 2.0, h as f64 - (q[1] + q[3]) / 2.0)
+        };
+        // The host's pointer route (main.rs hands window presses to `chrome_input`).
+        let press = |a: &mut App, x: f64, y: f64| {
+            a.chrome_input(ChromeInput::PointerDown {
+                x,
+                y,
+                button: narwhal_host_chrome::PointerButton::Left,
+            });
+        };
+        // Opens View > `sub` (None: the row itself) and clicks row `pick`.
+        let choose = |a: &mut App, row: usize, pick: Option<usize>| {
+            let view = a.hud.chrome.as_ref().unwrap().menus().iter().position(|(t, _)| t == "View").unwrap();
+            a.hud.encode(w, h, &mut mono).unwrap();
+            let (x, y) = at(a, &Target::MenuTitle(view));
+            press(a, x, y);
+            a.hud.encode(w, h, &mut mono).unwrap();
+            let (x, y) = at(a, &Target::MenuRow(vec![view, row]));
+            press(a, x, y);
+            if let Some(k) = pick {
+                a.hud.encode(w, h, &mut mono).unwrap();
+                let (x, y) = at(a, &Target::MenuRow(vec![view, row, k]));
+                press(a, x, y);
+            }
+            a.hud.encode(w, h, &mut mono).unwrap();
+        };
+        let sep = {
+            let c = a.hud.chrome.as_ref().unwrap();
+            let rows = &c.menus().iter().find(|(t, _)| t == "View").unwrap().1;
+            rows.iter().position(|r| *r == MenuRow::Separator).unwrap()
+        };
+        let saved = || -> serde_json::Value {
+            serde_json::from_str(&std::fs::read_to_string(&f).unwrap()).unwrap()
+        };
+        assert_eq!(a.hud.chrome_state.scale, 1.0, "Automatic at 1920 x 1048");
+
+        choose(&mut a, sep + 1, Some(1));
+        assert_eq!(crate::ui::theme(), ThemeId::Dark, "Dark applies at once");
+        assert_eq!(a.hud.chrome_state.theme, ThemeId::Dark);
+        assert_eq!(saved()["theme"], "dark");
+        assert_eq!(saved()["gumball"], false, "other keys kept");
+
+        choose(&mut a, sep + 2, Some(6)); // 150%
+        assert_eq!(a.hud.chrome_state.scale, 1.5, "the scale applies at once");
+        assert_eq!(saved()["interface_scale"], 150);
+        let v = narwhal_host_chrome::Chrome::regions(w, h, 1.5).viewport;
+        assert_eq!(a.scene.area[0], v[0], "viewports re-laid for the new chrome");
+
+        let all = a.hud.chrome.as_ref().unwrap().toolbar_tabs()[0].1.len();
+        choose(&mut a, sep + 3, None);
+        assert!(!a.hud.show_unavailable);
+        assert_eq!(saved()["show_unavailable"], false);
+        let c = a.hud.chrome.as_ref().unwrap();
+        assert!(c.toolbar_tabs()[0].1.len() < all, "unavailable tools hidden");
+
+        // The next session starts with all three.
+        crate::ui::TEST_THEME.with(|c| c.set(Some(ThemeId::Light)));
+        let mut b = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        b.hud.follow_interface_scale = true;
+        b.enable_chrome().unwrap();
+        b.load_prefs(f.clone());
+        b.resize(w, h);
+        assert_eq!(b.hud.chrome_state.scale, 1.5);
+        assert!(!b.hud.show_unavailable);
+        assert!(!b.hud.chrome.as_ref().unwrap().show_unavailable());
+        assert_eq!(
+            crate::ui::resolve_theme(None, saved()["theme"].as_str()),
+            ThemeId::Dark,
+            "the saved theme is what the next start resolves"
+        );
+        crate::ui::TEST_THEME.with(|c| c.set(None));
         std::fs::remove_dir_all(&dir).ok();
     }
 }
