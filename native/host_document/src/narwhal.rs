@@ -163,11 +163,26 @@ impl Document {
     /// app writes with the bundled kernel (OCCT 8.0.1, BinTools format 4, schema1-v1).
     pub fn save_narwhal(&mut self, path: &Path) -> Result<()> {
         let (snapshot, contract) = self.narwhal_snapshot()?;
-        self.preview_error = snapshot.write(path)?;
-        self.path = Some(path.to_path_buf());
-        self.mark_saved(self.edit_state());
-        self.contract = Some(contract);
+        let preview_error = snapshot.write(path)?;
+        self.narwhal_saved(path, self.edit_state(), contract, preview_error);
         Ok(())
+    }
+
+    /// Records a `.narwhal` written from a [`Document::narwhal_snapshot`] taken at edit
+    /// state `state` (e.g. by a background Save): the document's file becomes `path`, saved
+    /// AS OF `state` -- still modified when edited since, unmodified again when Undo
+    /// returns to it (today's save_queue `_mark_saved_as_staged`).
+    pub fn narwhal_saved(
+        &mut self,
+        path: &Path,
+        state: u64,
+        contract: NarwhalContract,
+        preview_error: Option<String>,
+    ) {
+        self.preview_error = preview_error;
+        self.path = Some(path.to_path_buf());
+        self.mark_saved(state);
+        self.contract = Some(contract);
     }
 
     /// Everything a `.narwhal` save needs, taken cheaply on the owning thread: the save plan,

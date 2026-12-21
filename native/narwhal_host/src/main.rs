@@ -621,6 +621,14 @@ mod window {
             if let Err(e) = self.app.autosave_tick(Instant::now()) {
                 self.app.hud.cmd.message(format!("AutoSave: {e}"));
             }
+            // D13: a background Save whose write is done finishes on this thread.
+            if self.app.save_poll() {
+                self.apply(Changed {
+                    redraw: true,
+                    geometry: false,
+                    upload: false,
+                });
+            }
         }
 
         fn resumed(&mut self, el: &ActiveEventLoop) {
@@ -983,6 +991,8 @@ mod window {
                 app.offer_recovery(&settings);
             }
             app.autosave_settings = Some(settings);
+            // D13: Save writes on a worker thread (today's save_queue.install).
+            app.background_saves = true;
             match narwhal_host::prefs::path() {
                 Ok(path) => app.load_prefs(path),
                 Err(e) => eprintln!("narwhal-host: {e}"),
@@ -1007,7 +1017,9 @@ mod window {
             instance,
         };
         el.run_app(&mut win).map_err(|e| e.to_string())?;
-        // A clean exit: preferences written, the recovery file finished (deleted).
+        // A clean exit: a running Save finished, preferences written, the recovery file
+        // finished (deleted).
+        win.app.drain_save();
         if let Err(e) = win.app.save_prefs() {
             eprintln!("narwhal-host: Preferences: {e}");
         }

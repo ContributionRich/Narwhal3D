@@ -76,6 +76,9 @@ impl App {
 
     /// Runs `action` now, or asks about the unsaved changes first (an empty message).
     pub(super) fn guard(&mut self, action: Replace) -> Result<String, String> {
+        // A running background Save first finishes: whether anything is unsaved is then
+        // known (today's Exit/New/Open drain `save_queue` first).
+        self.drain_save();
         if !self.is_dirty() {
             return self.replace_now(action);
         }

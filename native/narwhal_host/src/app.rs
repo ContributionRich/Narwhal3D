@@ -58,6 +58,7 @@ mod history_cplanes;
 mod load_open_tests;
 mod props;
 mod report;
+mod save_bg;
 mod unsaved;
 mod units_typed;
 mod viewmenu;
@@ -165,6 +166,11 @@ pub struct App {
     library_drag: Option<String>,
     /// Library thumbnails registered with the painter: thumbnail path -> image id.
     library_thumbs: std::collections::BTreeMap<String, u32>,
+    /// D13: `.narwhal` Save runs on a worker thread (the real app; tests and headless
+    /// runs save synchronously, as today's app without `save_queue.install`).
+    pub background_saves: bool,
+    /// The running background Save.
+    save_job: Option<save_bg::SaveJob>,
     /// The running autosave: the document generation and path it follows.
     autosave: Option<(
         u64,
@@ -889,6 +895,8 @@ impl App {
             ai_transport: None,
             library_drag: None,
             library_thumbs: Default::default(),
+            background_saves: false,
+            save_job: None,
             autosave: None,
             press: None,
             choosing: None,
@@ -1295,6 +1303,7 @@ impl App {
     }
 
     fn open_file(&mut self, path: Option<std::path::PathBuf>) -> Result<String, String> {
+        self.drain_save();
         let path = path.ok_or(
             "Open: type \"Open <path>\" (the file dialog is not implemented in the native host yet)",
         )?;
@@ -1402,6 +1411,12 @@ impl App {
         // The panes (cameras, construction planes, layout) are saved with the document.
         a.doc.set_viewport_layout(&self.scene.layout_json());
         a.doc.set_viewport_views(self.scene.document_views());
+        if self.background_saves && crate::authority::is_narwhal(&path) {
+            return self.start_background_save(path, note);
+        }
+        // Never written alongside a background save (today's save_queue.drain).
+        self.drain_save();
+        let a = self.history.authority.as_mut().expect("set above");
         let copy = a
             .save_or_copy(&path)
             .map_err(|e| format!("Save: {}", crate::authority::save_hint(&e, &path)))?;

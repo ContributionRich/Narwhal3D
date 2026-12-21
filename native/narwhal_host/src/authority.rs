@@ -1109,7 +1109,7 @@ fn has_ext(path: &Path, exts: &[&str]) -> bool {
 
 /// `.narwhal` (the app's package: OCCT masters byte for byte) or else `.3dm` (masters
 /// travel as their recipe and the triangulated proxy, as the app writes them).
-fn is_narwhal(path: &Path) -> bool {
+pub(crate) fn is_narwhal(path: &Path) -> bool {
     path.extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("narwhal"))
 }
