@@ -140,3 +140,39 @@ extern "C" std::int32_t narwhal_occt_adapter_edge_gap_bounds(const std::uint8_t*
     return kUnexpectedFailure;
   }
 }
+
+// Per unique BSpline edge (BRepAdaptor_Curve type), in map order: its pole count followed by
+// the Z of each pole of BRepAdaptor_Curve::BSpline. *required = total values written.
+extern "C" std::int32_t narwhal_occt_adapter_bspline_edge_pole_heights(
+    const std::uint8_t* data, std::size_t length, double* out, std::size_t capacity,
+    std::size_t* required) noexcept {
+  if (data == nullptr || length == 0 || required == nullptr || (capacity != 0 && out == nullptr)) {
+    return kInvalidArgument;
+  }
+  TopoDS_Shape shape;
+  try {
+    shape = decoded_distance_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    ShapeMap edges;
+    map_shapes(shape, TopAbs_EDGE, edges);
+    std::vector<double> rows;
+    for (int e = 1; e <= edges.Extent(); ++e) {
+      const BRepAdaptor_Curve curve(TopoDS::Edge(edges.FindKey(e)));
+      if (curve.GetType() != GeomAbs_BSplineCurve) continue;
+      const Handle(Geom_BSplineCurve) bspline = curve.BSpline();
+      rows.push_back(static_cast<double>(bspline->NbPoles()));
+      for (int i = 1; i <= bspline->NbPoles(); ++i) rows.push_back(bspline->Pole(i).Z());
+    }
+    *required = rows.size();
+    if (capacity < rows.size()) return kBufferTooSmall;
+    std::copy(rows.begin(), rows.end(), out);
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}

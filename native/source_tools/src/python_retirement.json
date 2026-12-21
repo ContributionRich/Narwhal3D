@@ -12866,6 +12866,69 @@
         ]
       },
       "issue": null
+    },
+    {
+      "id": "k1-tooling-test-bug108-ocp-oracle",
+      "python_file": "spike/test_bug108.py",
+      "symbols": [
+        "load",
+        "lobe_curve",
+        "shape_of",
+        "topology",
+        "edges_of",
+        "cap_of",
+        "cap_quality",
+        "face_area",
+        "assert_tolerances_bound_true_gaps",
+        "lift"
+      ],
+      "bytes": 10471,
+      "original_sha256": "16ff8743b64187d690f50493a33ffd64dc63d6e2d2846e9b9a473865d7f5ecd2",
+      "original_git_ref": "142cb8f4",
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/cap_edit_tests.rs",
+      "status": "retired",
+      "reachable": "none: deleted test whose Python was an OCP cap-quality/edge-gap/pole oracle around the native move; the same moves, bounds and recipe replays now run in Rust with C++ OCCT probes (cpp/surface_quality.inc); bridge.move_subobject recipe/honesty tags stay covered by spike/test_bug106.py, test_bug104_subobject_move.py and test_move_regression_07.py",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/cap_edit_tests.rs::bug108_lifting_a_six_edge_cap_corner_gives_the_reference_smooth_cap"
+        ],
+        "mutants": [
+          "Production occt_adapter.cpp Greville ramp squared on the moved end (weights = ramp*ramp): lifted lobe edge rise [0, 0.012, 0.399, 2.46, ...] vs reference [0, 0.485, 2.826, 7.02, ...] (RED, exit 101); restored control GREEN."
+        ]
+      },
+      "issue": null
+    },
+    {
+      "id": "k1-tooling-test-bug109-ocp-oracle",
+      "python_file": "spike/test_bug109.py",
+      "symbols": [
+        "load",
+        "shape_of",
+        "topology",
+        "vertex_index",
+        "cap_of",
+        "cap_quality",
+        "face_area",
+        "assert_tolerances_bound_true_gaps",
+        "move"
+      ],
+      "bytes": 10777,
+      "original_sha256": "f2c6f9b64a2b45497579fc70355b8003792c3b1966854f88297ff94081b909de",
+      "original_git_ref": "142cb8f4",
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/cap_edit_tests.rs",
+      "status": "retired",
+      "reachable": "none: deleted test whose Python was an OCP cap-quality/edge-gap/pole oracle around the native move; the same moves, bounds and recipe replays now run in Rust with C++ OCCT probes (cpp/surface_quality.inc); bridge.move_subobject recipe/honesty tags stay covered by spike/test_bug106.py, test_bug104_subobject_move.py and test_move_regression_07.py",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/cap_edit_tests.rs::bug109_sequential_six_edge_cap_edits_stay_smooth_exact_and_fast"
+        ],
+        "mutants": [
+          "Production occt_adapter.cpp height_field_frame refusing B-spline sources (no reuse of the original cap plane on a second edit): moving the other lobe end by -15 mm refused -7 (RED, exit 101); restored control GREEN."
+        ]
+      },
+      "issue": null
     }
   ]
 }
