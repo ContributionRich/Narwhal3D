@@ -1580,6 +1580,15 @@ impl Document {
         }
     }
 
+    /// Whether object `id`'s exact shape has an edge used by more than two faces
+    /// (`bridge.has_non_manifold_edge` on the OCCT master; pure_core
+    /// `classify_edge_faces` names such an edge NonManifold). Refused when it has no
+    /// exact shape.
+    pub fn has_non_manifold_edge(&self, id: Id) -> Result<bool> {
+        let counts = occt::edge_face_counts(&self.exact_shape_of(id)?)?;
+        Ok(counts.into_iter().any(|n| n > 2))
+    }
+
     /// The exact OCCT shape of object `id`: its master, an exact brep form, or a curve's
     /// exact wire. Refused by name when it has none (never approximated).
     pub fn exact_shape_of(&self, id: Id) -> Result<Arc<[u8]>> {

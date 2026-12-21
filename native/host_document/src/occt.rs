@@ -15,6 +15,12 @@ pub const DEFAULT_BINTOOLS_FORMAT: u32 = 4;
 #[cfg(has_geometry_core)]
 mod sys {
     extern "C" {
+        pub fn narwhal_geometry_core_edge_face_counts_v1(
+            input: *const u8,
+            length: usize,
+            output: *mut u32,
+            capacity: usize,
+        ) -> i64;
         pub fn narwhal_geometry_core_shape_summary_v1(
             input: *const u8,
             length: usize,
@@ -897,7 +903,10 @@ pub fn step_import(path: &std::path::Path, unit: &str) -> Result<Vec<Vec<u8>>> {
     #[cfg(unix)]
     let raw = std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str());
     #[cfg(not(unix))]
-    let raw = path.to_str().ok_or_else(|| Error::new("bad path"))?.as_bytes();
+    let raw = path
+        .to_str()
+        .ok_or_else(|| Error::new("bad path"))?
+        .as_bytes();
     let path_c = std::ffi::CString::new(raw).map_err(|_| Error::new("bad path"))?;
     let unit_c = std::ffi::CString::new(unit).map_err(|_| Error::new("bad unit"))?;
     let bytes = two_pass("STEP import", |o, c| unsafe {
@@ -944,6 +953,43 @@ pub fn exact_shape_from_nhf2(nhf2: &[u8], tolerance: f64) -> Result<Vec<u8>> {
 }
 #[cfg(not(has_geometry_core))]
 pub fn exact_shape_from_nhf2(_: &[u8], _: f64) -> Result<Vec<u8>> {
+    Err(Error::new(NOT_BUILT))
+}
+
+/// How many distinct faces use each unique edge of an exact shape (geometry_core
+/// `edge_face_counts_v1`, measured by OCCT on the exact topology, never a mesh).
+#[cfg(has_geometry_core)]
+pub fn edge_face_counts(bintools: &[u8]) -> Result<Vec<u32>> {
+    let n = unsafe {
+        sys::narwhal_geometry_core_edge_face_counts_v1(
+            bintools.as_ptr(),
+            bintools.len(),
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if n < 0 {
+        return Err(Error::new(format!("edge faces: geometry-core failure {n}")));
+    }
+    let mut out = vec![0u32; n as usize];
+    if out.is_empty() {
+        return Ok(out);
+    }
+    let k = unsafe {
+        sys::narwhal_geometry_core_edge_face_counts_v1(
+            bintools.as_ptr(),
+            bintools.len(),
+            out.as_mut_ptr(),
+            out.len(),
+        )
+    };
+    if k != n {
+        return Err(Error::new(format!("edge faces: geometry-core failure {k}")));
+    }
+    Ok(out)
+}
+#[cfg(not(has_geometry_core))]
+pub fn edge_face_counts(_: &[u8]) -> Result<Vec<u32>> {
     Err(Error::new(NOT_BUILT))
 }
 

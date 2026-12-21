@@ -181,6 +181,7 @@ pub struct App {
     /// The prompted/measured selection commands (`selcmds`) and their remembered limits.
     selc: Option<selcmds::Running>,
     setc: Option<setcmds::Running>,
+    zoomdyn: Option<viewcmds::ZoomDyn>,
     layc: Option<layercmds::Running>,
     selc_sticky: Vec<(u32, narwhal_command_core::selection::Threshold)>,
     /// Setting, attribute and layer commands (`nzcmds`).
@@ -1279,6 +1280,7 @@ impl App {
             objc_sticky: Default::default(),
             selc: None,
             setc: None,
+            zoomdyn: None,
             layc: None,
             nzc: None,
             selecting: false,
@@ -2737,6 +2739,7 @@ impl App {
         self.note_object_alignment_fallback();
         self.hud.chrome_state.osnap = crate::ui::osnap_panel_rows(&self.osnap);
         self.sync_history_grids();
+        self.note_object_alignment_fallback();
         if let Some(notice) = self
             .history
             .authority
@@ -2792,6 +2795,7 @@ impl App {
             || self.selc.is_some()
             || self.setc.is_some()
             || self.layc.is_some()
+            || self.zoomdyn.is_some()
             || self.nzc.is_some()
             || self.tracing.is_some()
             || self.selecting;
@@ -4779,6 +4783,10 @@ impl App {
                 self.sync();
                 c
             }
+            Action::Run(_) if self.zoomdyn.is_some() => {
+                self.hud.cmd.clear();
+                self.zoom_dynamic_release().unwrap_or_default()
+            }
             Action::Run(line) if self.setc.is_some() => {
                 self.hud.cmd.clear();
                 let c = self.setc_input(&line);
@@ -4953,6 +4961,7 @@ impl App {
             }
             Action::Cancel if self.objc.is_some() => self.objc_cancel(),
             Action::Cancel if self.setc.is_some() => self.setc_cancel(),
+            Action::Cancel if self.zoomdyn.is_some() => self.zoom_dynamic_cancel(),
             Action::Cancel if self.layc.is_some() => self.layc_cancel(),
             Action::Cancel if self.selc.is_some() => self.selc_cancel(),
             Action::Cancel if self.nzc.is_some() => self.nzc_cancel(),
@@ -5080,6 +5089,10 @@ impl App {
                 geometry: true,
                 upload: true,
             };
+        }
+        if let Some(c) = self.zoom_dynamic_drag(y) {
+            self.cursor = Some((x, y));
+            return c;
         }
         if let Some((dx, dy)) = self.float_resize {
             self.cursor = Some((x, y));
@@ -5325,6 +5338,9 @@ impl App {
                 ..Default::default()
             };
         }
+        if self.zoomdyn.is_some_and(|z| z.dragging()) {
+            return self.zoom_dynamic_release().unwrap_or_default();
+        }
         if self.float_resize.take().is_some() {
             // The new size is kept in the preferences file (right_dock_float).
             self.save_prefs_quietly();
@@ -5566,6 +5582,11 @@ impl App {
         // the pane under the strip first.
         if popup_open || self.hud.view_tab_at(x, y).is_none() {
             self.activate_at(x, y);
+        }
+        if self.scene.view_at(x, y).is_some() {
+            if let Some(c) = self.zoom_dynamic_press(x, y) {
+                return c;
+            }
         }
         if self.hud.choose_popup.is_none()
             && self.hud.prop_popup.is_none()

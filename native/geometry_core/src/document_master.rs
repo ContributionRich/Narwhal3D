@@ -4,6 +4,13 @@
 use crate::*;
 
 extern "C" {
+    fn narwhal_occt_adapter_edge_face_counts(
+        input: *const u8,
+        length: usize,
+        output: *mut u32,
+        capacity: usize,
+        count: *mut usize,
+    ) -> i32;
     fn narwhal_occt_adapter_shape_summary(input: *const u8, length: usize, output: *mut f64)
         -> i32;
     fn narwhal_occt_adapter_transform_shape(
@@ -325,6 +332,45 @@ pub unsafe extern "C" fn narwhal_geometry_core_faces_from_nurbs_v1(
             } else {
                 required as i64
             }
+        } else if status == ADAPTER_BUFFER_TOO_SMALL {
+            ERROR_BUFFER_TOO_SMALL
+        } else {
+            adapter_error(status)
+        }
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+/// How many DISTINCT faces use each unique edge of a shape (`TopExp::MapShapes` edge
+/// order), one decode (`occt_backend.has_non_manifold_edge` counts the same). Returns the
+/// edge count; with `capacity` (in `u32`s) at least that, `output` holds the counts.
+/// Two-pass: `capacity` 0 asks for the count. An edge with more than two faces is
+/// non-manifold.
+/// # Safety
+/// `input` readable for `length` bytes; `output` writable for `capacity` `u32`s.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_edge_face_counts_v1(
+    input: *const u8,
+    length: usize,
+    output: *mut u32,
+    capacity: usize,
+) -> i64 {
+    if length == 0 || length > MAX_BUFFER_BYTES || capacity > MAX_BUFFER_BYTES / 4 {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if !span_metadata_is_valid(input, length)
+        || (capacity != 0 && !span_metadata_is_valid(output.cast_const(), capacity))
+        || spans_overlap(input, length, output.cast::<u8>(), capacity * 4)
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut count = 0usize;
+        let status = unsafe {
+            narwhal_occt_adapter_edge_face_counts(input, length, output, capacity, &mut count)
+        };
+        if status == ADAPTER_OK || (status == ADAPTER_BUFFER_TOO_SMALL && capacity == 0) {
+            count as i64
         } else if status == ADAPTER_BUFFER_TOO_SMALL {
             ERROR_BUFFER_TOO_SMALL
         } else {

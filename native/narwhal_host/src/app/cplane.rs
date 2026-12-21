@@ -8,10 +8,12 @@
 //! keeps the command at the origin prompt; Rotate turns the plane about a picked axis by
 //! a typed angle or two reference points; Through moves the plane along its normal to
 //! pass through a point; Curve sets the plane perpendicular to a curve at the exact
-//! closest point (pure_core NURBS evaluator); All=Yes moves the origin of every viewport,
+//! closest point (pure_core NURBS evaluator); Surface sets the tangent plane at the
+//! exact closest point of the picked surface / polysurface / solid's OCCT shape (X along
+//! du, pure_core `cplane_surface_tangent`); All=Yes moves the origin of every viewport,
 //! keeping each orientation, as ONE Undo step. Undo / Redo walk the shared document
 //! history when its next step is this viewport's CPlane change. Refused by name (the
-//! plane is unchanged): Surface (no exact surface evaluator in the native host yet),
+//! plane is unchanged):
 //! Gumball (no Gumball frame to read), and All=Yes with any other option, as today.
 use super::{App, Changed};
 use crate::{camera, document::Geometry, tess::P3};
@@ -25,7 +27,7 @@ pub(super) struct Pending {
     all: bool,
     /// Rotate: the first reference point was picked instead of an angle.
     rotate_ref: bool,
-    /// Curve: the picked curve's id.
+    /// Curve / Surface: the picked object's id.
     curve: Option<[u8; 16]>,
 }
 #[derive(Clone, Copy, PartialEq)]
@@ -38,6 +40,7 @@ enum Mode {
     Rotate,
     Through,
     Curve,
+    Surface,
 }
 
 const WORLD: [(&str, [P3; 4]); 6] = [
@@ -138,6 +141,8 @@ impl App {
             Mode::Through => "Point for CPlane to pass through:",
             Mode::Curve if p.curve.is_none() => "Select curve:",
             Mode::Curve => "Point on curve for CPlane:",
+            Mode::Surface if p.curve.is_none() => "Select surface:",
+            Mode::Surface => "Point on surface for CPlane:",
             Mode::Rotate => match (p.points.len(), p.rotate_ref) {
                 (0, _) => "Start of rotation axis:",
                 (1, _) => "End of rotation axis:",
@@ -250,7 +255,8 @@ impl App {
                 );
             }
         }
-        if p.mode == Mode::Curve && p.curve.is_none() {
+        if matches!(p.mode, Mode::Curve | Mode::Surface) && p.curve.is_none() {
+            let surface = p.mode == Mode::Surface;
             let name = line.trim();
             let id = self
                 .scene
@@ -260,10 +266,16 @@ impl App {
                 .find(|o| o.id_string().eq_ignore_ascii_case(name))
                 .map(|o| o.id);
             return match id {
+                Some(id) if surface => self.cplane_surface_pick(id),
                 Some(id) => self.cplane_curve_pick(id),
                 None => {
+                    let what = if surface {
+                        "Surface option requires a surface"
+                    } else {
+                        "Curve option requires a curve"
+                    };
                     self.hud.cmd.message(format!(
-                        "CPlane: Curve option requires a curve ({} not found)",
+                        "CPlane: {what} ({} not found)",
                         narwhal_command_core::text::repr(name)
                     ));
                     changed()
@@ -357,12 +369,9 @@ impl App {
                 p.curve = None;
             }
             "surface" if generic => {
-                self.cplaning = None;
-                self.hud.cmd.message(
-                    "CPlane: the Surface option is not implemented in the native host yet \
-                     (no exact surface evaluator); construction plane unchanged",
-                );
-                return changed();
+                p.mode = Mode::Surface;
+                p.points.clear();
+                p.curve = None;
             }
             "gumball" if generic => {
                 self.cplaning = None;
@@ -586,6 +595,73 @@ impl App {
         self.cplane_result("Curve", r)
     }
 
+    /// Surface: the picked surface, polysurface or solid, then a point on it.
+    fn cplane_surface_pick(&mut self, id: [u8; 16]) -> Changed {
+        let is_surface = self.scene.doc.objects.iter().any(|o| {
+            o.id == id && matches!(o.geometry, Geometry::Brep { .. } | Geometry::Solid(_))
+        });
+        if !is_surface {
+            self.hud
+                .cmd
+                .message("CPlane: Surface option requires a surface (that object is not one)");
+            return changed();
+        }
+        if let Some(p) = &mut self.cplaning {
+            p.curve = Some(id);
+        }
+        self.cplane_prompt();
+        changed()
+    }
+
+    /// Surface: the tangent plane at the exact closest point of the object's OCCT shape
+    /// to `q` (`occt_backend.nearest_face_frame`, trim-aware; never a display mesh), X
+    /// along du (`cplane_surface_tangent`).
+    fn cplane_surface_at(&mut self, id: [u8; 16], q: P3) -> Changed {
+        let info = self
+            .history
+            .authority
+            .as_ref()
+            .ok_or_else(|| "no document".to_string())
+            .and_then(|a| {
+                a.doc
+                    .exact_shape_of(narwhal_host_document::Id(id))
+                    .map_err(|e| e.message().to_string())
+            })
+            .and_then(|bytes| crate::exact::nearest_face_frame(&bytes, q));
+        let frame = match info {
+            Ok(Some([pt, du, dv, n])) => {
+                let len = |v: P3| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+                let finite = [pt, du, dv, n].iter().flatten().all(|c| c.is_finite());
+                if finite && len(n) > 1e-12 && len(du) > 1e-12 {
+                    narwhal_pure_core::cplane_ops::cplane_surface_tangent(pt, du, dv, n)
+                        .map_err(|_| "degenerate input".to_string())
+                } else {
+                    Err("degenerate surface point (zero-length or non-finite normal/du)".into())
+                }
+            }
+            Ok(None) => {
+                self.cplaning = None;
+                self.hud
+                    .cmd
+                    .message("CPlane: Surface option requires a surface (that object is not one)");
+                self.sync();
+                return changed();
+            }
+            Err(e) => Err(e),
+        };
+        match frame {
+            Ok(f) => self.cplane_apply(frame4(f)),
+            Err(e) => {
+                self.cplaning = None;
+                self.hud
+                    .cmd
+                    .message(format!("CPlane: Surface failed ({e})"));
+                self.sync();
+                changed()
+            }
+        }
+    }
+
     fn cplane_three(&mut self, a: P3, b: P3, c: P3) -> Changed {
         match cplane_3point(a, b, c) {
             Ok(f) => {
@@ -627,6 +703,12 @@ impl App {
         if p.mode == Mode::Curve {
             return match p.curve {
                 Some(id) => self.cplane_curve_at(id, q),
+                None => changed(),
+            };
+        }
+        if p.mode == Mode::Surface {
+            return match p.curve {
+                Some(id) => self.cplane_surface_at(id, q),
                 None => changed(),
             };
         }
@@ -705,10 +787,15 @@ impl App {
                     }
                 }
             }
-        } else if p.mode == Mode::Curve && p.curve.is_none() {
+        } else if matches!(p.mode, Mode::Curve | Mode::Surface) && p.curve.is_none() {
+            let surface = p.mode == Mode::Surface;
             if let Some(k) = self.pick_object(x, y) {
                 let id = self.scene.doc.objects[k as usize].id;
-                return self.cplane_curve_pick(id);
+                return if surface {
+                    self.cplane_surface_pick(id)
+                } else {
+                    self.cplane_curve_pick(id)
+                };
             }
         } else if !matches!(p.mode, Mode::World | Mode::Elevation) {
             if let Some(q) = self.snapped(x, y).map(|s| s.point) {
@@ -983,13 +1070,34 @@ mod tests {
             last(&a),
             "CPlane: All=Yes with Rotate is not implemented yet"
         );
+    }
+
+    /// Surface: the tangent plane at the exact closest point on a cylinder's OCCT shape
+    /// (radius 2 about world Z): origin on the wall, Z radial; a curve is refused.
+    #[test]
+    fn surface_option_uses_the_exact_surface() {
+        let mut a = app();
+        let last = |a: &App| a.hud.cmd.transcript().last().cloned().unwrap_or_default();
+        typed(&mut a, "CPlane World Top\n");
+        typed(&mut a, "Cylinder\n0,0,0\n2\n5\n");
+        let cyl = a.scene.doc.objects.last().unwrap().id_string();
+        typed(&mut a, "Line\nw0,0,0\nw1,0,0\n");
+        let line = a.scene.doc.objects.last().unwrap().id_string();
         let before = a.scene.camera().cplane;
-        typed(&mut a, "CPlane\nSurface\n");
-        assert!(
-            last(&a).contains("Surface option is not implemented"),
-            "{}",
-            last(&a)
+        typed(&mut a, &format!("CPlane\nSurface\n{line}\n"));
+        assert_eq!(
+            last(&a),
+            "CPlane: Surface option requires a surface (that object is not one)"
         );
         assert_eq!(a.scene.camera().cplane, before);
+        typed(&mut a, "\u{1b}");
+        typed(&mut a, &format!("CPlane\nSurface\n{cyl}\n"));
+        assert_eq!(last(&a), "Point on surface for CPlane:");
+        typed(&mut a, "w0,9,2.5\n");
+        let f = a.scene.camera().cplane;
+        let near = |p: P3, q: P3| (0..3).all(|i| (p[i] - q[i]).abs() < 1e-7);
+        assert!(near(f[0], [0.0, 2.0, 2.5]), "{f:?}");
+        assert!(near(f[3], [0.0, 1.0, 0.0]), "outward radial normal: {f:?}");
+        assert!(a.cplaning.is_none());
     }
 }

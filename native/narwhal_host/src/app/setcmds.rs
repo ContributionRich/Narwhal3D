@@ -16,9 +16,9 @@
 //!   shown value. As today, it is not an Undo step.
 //!
 //! * `GumballAlignment` -- `Gumball alignment <current> ( CPlane  Object  World  View
-//!   Cycle ):` (`GumballAlignmentCmd`); Enter keeps the alignment. Object takes the
-//!   selected object's frame as the Gumball menu's Align to Object does, and is refused
-//!   by name (alignment unchanged) when the selection has none. Not an Undo step.
+//!   Cycle ):` (`GumballAlignmentCmd`); Enter keeps the alignment. Object uses the
+//!   selected object's own frame (`gumball_object_frame`); a selection with no frame
+//!   refuses it by name and the alignment is unchanged. Not an Undo step.
 //!
 //! * `NamedCPlane` -- `NamedCPlaneCmd`'s options SaveAs, Restore, Rename (Old->New),
 //!   Delete, Sort (Ascending / Descending) and List, with its messages; Enter lists.
@@ -342,7 +342,8 @@ impl App {
                     pick = match self.gum_menu.align {
                         Align::CPlane => "Object",
                         Align::Object => "World",
-                        Align::World | Align::View => "CPlane",
+                        Align::World => "CPlane",
+                        Align::View => "CPlane",
                     };
                 }
                 let msg = match pick {
@@ -355,8 +356,8 @@ impl App {
                         self.gum_menu.turn = None;
                         format!("Gumball aligned to {pick}")
                     }
-                    // The Gumball menu's Align to Object: refused (and unchanged) when
-                    // the selection has no object frame.
+                    // MEASURED ui.set_gumball_alignment: a selection with no object
+                    // frame refuses Object (not stored); none selected stores it.
                     _ => match self.object_alignment_frame() {
                         Err(reason) => {
                             narwhal_ui_core::gumball_policy::alignment_not_implemented_message(
@@ -800,7 +801,7 @@ mod tests {
     }
 
     #[test]
-    fn gumball_alignment_sets_the_frame_and_object_follows_the_menu() {
+    fn gumball_alignment_sets_the_frame_including_object() {
         let mut a = app();
         typed(&mut a, "GumballAlignment\n");
         assert_eq!(
@@ -812,22 +813,23 @@ mod tests {
         assert!(a.gum_menu.align == Align::World);
         typed(&mut a, "GumballAlignment\nCycle\n");
         assert_eq!(last(&a), "Gumball aligned to CPlane");
+        // Two objects selected: no single object frame, refused by name, unchanged.
+        typed(&mut a, "Line\n0,0,0\n0,4,0\n");
+        typed(&mut a, "Line\n5,0,0\n6,0,0\n");
+        a.scene.selected = vec![0, 1];
+        typed(&mut a, "GumballAlignment\nObject\n");
+        assert!(last(&a).contains("multiple selected"), "{}", last(&a));
+        assert!(a.gum_menu.align == Align::CPlane, "unchanged");
+        // One line selected: aligned to its own frame (X along the line).
+        a.scene.selected = vec![0];
         typed(&mut a, "GumballAlignment\nObject\n");
         assert_eq!(last(&a), "Gumball aligned to Object");
         assert!(a.gum_menu.align == Align::Object);
+        let ((_, ax), _) = (a.object_alignment_frame().unwrap().unwrap(), ());
+        assert!((ax[0][1] - 1.0).abs() < 1e-9, "{ax:?}");
+        // Cycle from Object goes to World (CPlane, Object, World).
         typed(&mut a, "GumballAlignment\nCycle\n");
-        assert!(a.gum_menu.align == Align::World, "Object cycles to World");
-        // Two selected objects have no single frame: refused by name, unchanged.
-        typed(&mut a, "GumballAlignment\nCPlane\n");
-        a.scene.selected = vec![0, 1];
-        typed(&mut a, "GumballAlignment\nObject\n");
-        assert!(
-            last(&a).contains("Align to Object is not implemented"),
-            "{}",
-            last(&a)
-        );
-        assert!(a.gum_menu.align == Align::CPlane, "unchanged");
-        a.scene.selected.clear();
+        assert!(a.gum_menu.align == Align::World);
         typed(&mut a, "GumballAlignment\nView\n");
         assert!(a.gum_menu.align == Align::View);
     }

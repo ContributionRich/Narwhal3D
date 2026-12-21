@@ -573,6 +573,51 @@ extern "C" std::int32_t narwhal_occt_adapter_edge_faces(const std::uint8_t* data
   }
 }
 
+// occt_backend.has_non_manifold_edge: out[i] = how many DISTINCT faces use unique edge i+1
+// (TopExp::MapShapes order), in one decode. An edge used by more than two faces is
+// non-manifold. `*count` is the edge count; kBufferTooSmall when `capacity` is short.
+extern "C" std::int32_t narwhal_occt_adapter_edge_face_counts(const std::uint8_t* data,
+                                                              const std::size_t length,
+                                                              std::uint32_t* const out,
+                                                              const std::size_t capacity,
+                                                              std::size_t* const count) noexcept {
+  if (data == nullptr || length == 0 || count == nullptr || (capacity != 0 && out == nullptr)) {
+    return kInvalidArgument;
+  }
+  TopoDS_Shape shape;
+  try {
+    shape = decoded_distance_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    ShapeMap edges, faces;
+    map_shapes(shape, TopAbs_EDGE, edges);
+    map_shapes(shape, TopAbs_FACE, faces);
+    const std::size_t n = static_cast<std::size_t>(edges.Extent());
+    *count = n;
+    if (n > capacity) return kBufferTooSmall;
+    std::vector<std::uint32_t> counts(n, 0);
+    std::vector<int> last(n, 0);
+    for (int f = 1; f <= faces.Extent(); ++f) {
+      for (TopExp_Explorer explorer(faces.FindKey(f), TopAbs_EDGE); explorer.More(); explorer.Next()) {
+        const int e = edges.FindIndex(explorer.Current());
+        if (e < 1) continue;
+        if (last[e - 1] != f) {
+          last[e - 1] = f;
+          ++counts[e - 1];
+        }
+      }
+    }
+    std::copy(counts.begin(), counts.end(), out);
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
+
 // occt_backend.face_uv_info + point_uv_on_face: out[0..6) = u0 u1 v0 v1 u_period v_period
 // (0 when not periodic) of the face's located surface, then (u, v) of each of the `count`
 // xyz `points` projected onto that surface (ShapeAnalysis_Surface::ValueOfUV at `tol`).

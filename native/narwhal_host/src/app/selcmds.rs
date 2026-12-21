@@ -18,8 +18,9 @@
 //!   control points, the point, the mesh, the solid's exact recipe or the brep's faces.
 //! * SelBadObjects: openNURBS-style validity of the stored data (finite coordinates;
 //!   curve order, knot count and order, positive weights; mesh indices in range).
-//! * SelNonManifold: a mesh edge used by more than two triangles. Brep topology is not
-//!   decoded in the native host: breps and solids are reported unreadable by the policy.
+//! * SelNonManifold: a mesh edge used by more than two triangles; for polysurfaces and
+//!   solids an edge of the exact OCCT topology used by more than two faces (host_document
+//!   `has_non_manifold_edge`). A shape with no readable exact form is named unreadable.
 use super::{App, Changed};
 use crate::document::Geometry;
 use narwhal_command_core::protocol::{Context, Descriptor, Next, Protocol, StepKind};
@@ -204,6 +205,19 @@ impl App {
                         f.flags &= !sel::OBJECT_SHAPE_UNKNOWN;
                         if mesh_non_manifold(triangles) {
                             f.flags |= sel::OBJECT_NON_MANIFOLD;
+                        }
+                    }
+                    // Polysurfaces and solids: the exact OCCT topology's edge-to-face
+                    // counts (`bridge.has_non_manifold_edge`); unreadable is said by name.
+                    Geometry::Brep { .. } | Geometry::Solid(_) => {
+                        match doc.map(|d| d.has_non_manifold_edge(hd::Id(o.id))) {
+                            Some(Ok(nm)) => {
+                                f.flags &= !sel::OBJECT_SHAPE_UNKNOWN;
+                                if nm {
+                                    f.flags |= sel::OBJECT_NON_MANIFOLD;
+                                }
+                            }
+                            _ => f.flags |= sel::OBJECT_SHAPE_UNKNOWN,
                         }
                     }
                     _ => f.flags |= sel::OBJECT_SHAPE_UNKNOWN,
@@ -545,6 +559,35 @@ mod tests {
         a.scene.selected.clear();
         typed(&mut a, "SelBadObjects\n");
         assert!(a.scene.selected.is_empty(), "{}", last(&a));
+    }
+
+    /// Polysurfaces and solids: the exact OCCT edge-to-face counts. A box (every edge on
+    /// two faces) and an open surface are manifold and checked (not unreadable); three
+    /// surfaces joined along one shared edge are non-manifold.
+    #[test]
+    #[cfg(feature = "exact")]
+    fn non_manifold_reads_exact_brep_topology() {
+        let mut a = app();
+        typed(&mut a, "Box\n0,0,0\n3,4,0\n2\n");
+        typed(&mut a, "SrfPt\n10,0,0\n14,0,0\n14,3,0\n10,3,0\n");
+        typed(&mut a, "SelNonManifold\n");
+        assert!(a.scene.selected.is_empty(), "{}", last(&a));
+        assert!(!last(&a).contains("unreadable"), "{}", last(&a));
+        // Two boxes fused along one shared edge (x = 3, y = 3): that edge has four faces.
+        let n = a.scene.doc.objects.len();
+        let moved =
+            r#"{"kind":"box","dx":3,"dy":3,"dz":2,"xform":[1,0,0,23,0,1,0,3,0,0,1,0,0,0,0,1]}"#;
+        let at =
+            r#"{"kind":"box","dx":3,"dy":3,"dz":2,"xform":[1,0,0,20,0,1,0,0,0,0,1,0,0,0,0,1]}"#;
+        crate::app::tests::solid(
+            &mut a,
+            &format!(r#"{{"kind":"boolean","op":"UNION","a":{at},"b":{moved}}}"#),
+        );
+        a.scene.selected.clear();
+        typed(&mut a, "SelNonManifold\n");
+        assert_eq!(a.scene.selected.len(), 1, "{}", last(&a));
+        let k = a.scene.selected[0] as usize;
+        assert!(k >= n, "the joined fan, not the box or plane: {k}");
     }
 
     #[test]

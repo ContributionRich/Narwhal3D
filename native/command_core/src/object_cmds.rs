@@ -944,6 +944,153 @@ pub fn tween_samples(
         .collect())
 }
 
+/// openNURBS `ON_ZERO_TOLERANCE`: a curve whose ends meet within it is closed.
+const ZERO_TOLERANCE: f64 = 2.328_306_436_538_696_3e-10;
+
+/// `tween.refit_tweens` (MatchMethod=Refit): the equal-arc-sample tween refitted to a
+/// cubic NURBS (pure_core `tween_refit_v1` candidate), then qualified and refined
+/// against the EXACT source curves within `tolerance` (pure_core `tween_refit_nurbs_v1`).
+/// The refit is an approximation within the document tolerance, as today's app.
+pub fn tween_refit_approx(
+    first: &Curve,
+    second: &Curve,
+    number: usize,
+    tolerance: f64,
+    flip: bool,
+) -> Result<Vec<Curve>, String> {
+    const DEGREE: usize = 3;
+    const SAMPLES: usize = 200;
+    if number < 1 || !tolerance.is_finite() || tolerance <= 0.0 {
+        return Err(
+            "Number must be >= 1, SampleNumber must be 2..9999, and tolerance must be > 0".into(),
+        );
+    }
+    let b = if flip {
+        reversed(second)
+    } else {
+        second.clone()
+    };
+    let is_closed = |c: &Curve| {
+        let (t0, t1) = c.domain();
+        matches!((c.point(t0), c.point(t1)), (Some(p), Some(q)) if text::dist(p, q) <= ZERO_TOLERANCE)
+    };
+    let closed = is_closed(first) && is_closed(&b);
+    let pa: Vec<f64> = equal_arc_samples(first, SAMPLES)?
+        .into_iter()
+        .flatten()
+        .collect();
+    let pb: Vec<f64> = equal_arc_samples(&b, SAMPLES)?
+        .into_iter()
+        .flatten()
+        .collect();
+    // The sample-refit candidate (`native_tween.refit`); a failure leaves none.
+    let candidate = {
+        let n_min = if closed { DEGREE.max(3) } else { DEGREE + 1 };
+        let max_cv = 256.min(n_min.max(SAMPLES / 2)) + if closed { DEGREE } else { 0 };
+        let mut ctrl = vec![0.0; number * max_cv * 3];
+        let mut knots = vec![0.0; max_cv + DEGREE - 1];
+        let (mut cv_n, mut knot_n) = (0usize, 0usize);
+        // SAFETY: inputs hold SAMPLES * 3 values; outputs their declared capacities.
+        let rc = unsafe {
+            narwhal_pure_core::tween::narwhal_pure_core_tween_refit_v1(
+                pa.as_ptr(),
+                pb.as_ptr(),
+                SAMPLES,
+                number,
+                DEGREE,
+                tolerance,
+                u8::from(closed),
+                ctrl.as_mut_ptr(),
+                ctrl.len(),
+                knots.as_mut_ptr(),
+                knots.len(),
+                &mut cv_n,
+                &mut knot_n,
+            )
+        };
+        (rc == 0 && cv_n > DEGREE && knot_n == cv_n + DEGREE - 1).then(|| {
+            ctrl.truncate(number * cv_n * 3);
+            knots.truncate(knot_n);
+            (ctrl, cv_n, knots)
+        })
+    };
+    let (cand_ctrl, cand_cv, cand_knots) = match &candidate {
+        Some((c, n, k)) => (c.as_slice(), *n, k.as_slice()),
+        None => (&[][..], 0, &[][..]),
+    };
+    let max_cv = 256 + if closed { DEGREE } else { 0 };
+    let mut ctrl = vec![0.0; number * max_cv * 3];
+    let mut knots = vec![0.0; max_cv + DEGREE - 1];
+    let (mut cv_n, mut knot_n) = (usize::MAX, usize::MAX);
+    // SAFETY: every span is sized as declared; outputs are separate buffers.
+    let rc = unsafe {
+        narwhal_pure_core::tween::narwhal_pure_core_tween_refit_nurbs_v1(
+            first.order,
+            u8::from(first.rational),
+            first.knots.as_ptr(),
+            first.knots.len(),
+            first.cvs.as_ptr(),
+            first.count(),
+            b.order,
+            u8::from(b.rational),
+            b.knots.as_ptr(),
+            b.knots.len(),
+            b.cvs.as_ptr(),
+            b.count(),
+            number,
+            DEGREE,
+            tolerance,
+            u8::from(closed),
+            SAMPLES,
+            if cand_cv > 0 {
+                cand_ctrl.as_ptr()
+            } else {
+                std::ptr::null()
+            },
+            cand_cv,
+            if cand_cv > 0 {
+                cand_knots.as_ptr()
+            } else {
+                std::ptr::null()
+            },
+            cand_knots.len(),
+            ctrl.as_mut_ptr(),
+            ctrl.len(),
+            knots.as_mut_ptr(),
+            knots.len(),
+            &mut cv_n,
+            &mut knot_n,
+        )
+    };
+    if rc != 0 {
+        return Err(tween_error(rc));
+    }
+    let used = number * cv_n * 3;
+    if cv_n < DEGREE + 1
+        || knot_n != cv_n + DEGREE - 1
+        || used > ctrl.len()
+        || knot_n > knots.len()
+        || !ctrl[..used]
+            .iter()
+            .chain(&knots[..knot_n])
+            .all(|v| v.is_finite())
+    {
+        return Err("Tween refit native returned malformed output".into());
+    }
+    Ok(ctrl[..used]
+        .chunks_exact(cv_n * 3)
+        .map(|row| Curve {
+            order: DEGREE + 1,
+            knots: knots[..knot_n].to_vec(),
+            cvs: row
+                .chunks_exact(3)
+                .flat_map(|p| [p[0], p[1], p[2], 1.0])
+                .collect(),
+            rational: false,
+        })
+        .collect())
+}
+
 /// `blend.nearer_end`: `true` for the END (the start wins a tie).
 pub fn nearer_end_is_end(c: &Curve, point: P3) -> Option<bool> {
     let (t0, t1) = c.domain();

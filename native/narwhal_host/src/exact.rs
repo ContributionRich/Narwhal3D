@@ -458,6 +458,45 @@ pub fn nearest_face_radius(source: &Source, point: P3) -> Result<Option<FaceRadi
     }))
 }
 
+/// `occt_backend.nearest_face_frame`: on the face of exact BinTools `bytes` nearest
+/// `point` (trim-aware BRepExtrema, geometry_core `nearest_face_v1` mode 1) the foot,
+/// `du`, `dv` and the outward normal, or `None` when no face query completes.
+#[cfg(feature = "exact")]
+pub fn nearest_face_frame(bytes: &[u8], point: P3) -> Result<Option<[P3; 4]>, String> {
+    extern "C" {
+        fn narwhal_geometry_core_nearest_face_v1(
+            data: *const u8,
+            length: usize,
+            mode: u32,
+            point: *const f64,
+            out: *mut f64,
+        ) -> i64;
+    }
+    let mut r = [0f64; 13];
+    let status = unsafe {
+        narwhal_geometry_core_nearest_face_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            1,
+            point.as_ptr(),
+            r.as_mut_ptr(),
+        )
+    };
+    if status < 0 {
+        return Err(format!("native nearest face refused ({status})"));
+    }
+    if status != 1 {
+        return Ok(None);
+    }
+    let v = |i: usize| [r[i], r[i + 1], r[i + 2]];
+    Ok(Some([v(0), v(3), v(6), v(9)]))
+}
+
+#[cfg(not(feature = "exact"))]
+pub fn nearest_face_frame(_: &[u8], _: P3) -> Result<Option<[P3; 4]>, String> {
+    Err("exact solids need the exact build".into())
+}
+
 #[cfg(not(feature = "exact"))]
 pub fn nearest_face_radius(_: &Source, _: P3) -> Result<Option<FaceRadius>, String> {
     Err("exact solids need the exact build".into())
