@@ -3104,6 +3104,7 @@
       "native/automation_core/tests/wave_expanded_candidate_workspace.rs",
       "native/pure_core/tests/surface_samples_v1.rs",
       "native/pure_core/tests/curve_offset.rs",
+      "native/pure_core/tests/offset_cap.rs",
       "native/automation_core/src/surface_inspection.rs",
       "native/automation_core/tests/wave30_surface_samples.rs",
       "native/automation_core/tests/mcp_private_lifecycle.rs",

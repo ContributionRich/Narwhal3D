@@ -966,6 +966,9 @@ pub const CAP_NAMES: [&str; 3] = ["None", "Flat", "Round"];
 
 /// `OffsetCmd.execute` after the curve is resolved: the side (or both sides), the caps and
 /// the result line.
+///
+/// DERIVED: a Cap is "between the curves", read as between the original and its offset for
+/// one side, and between the two offsets for both sides.
 pub fn run(
     c: &Nc,
     distance: f64,
