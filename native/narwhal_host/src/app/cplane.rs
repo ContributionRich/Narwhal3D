@@ -1075,6 +1075,7 @@ mod tests {
     /// Surface: the tangent plane at the exact closest point on a cylinder's OCCT shape
     /// (radius 2 about world Z): origin on the wall, Z radial; a curve is refused.
     #[test]
+    #[cfg(feature = "exact")]
     fn surface_option_uses_the_exact_surface() {
         let mut a = app();
         let last = |a: &App| a.hud.cmd.transcript().last().cloned().unwrap_or_default();

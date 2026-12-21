@@ -288,7 +288,10 @@ impl App {
     ) -> Changed {
         let title = action.title();
         let done = self.save_file(path, false);
-        let result = match (&done, self.is_dirty()) {
+        // file_commands._settle_unsaved: a `.3dm` answer writes the interchange copy
+        // ("Exported ...") and goes on, exactly as today's app (RT-07).
+        let exported = matches!(&done, Ok(m) if m.starts_with("Exported "));
+        let result = match (&done, self.is_dirty() && !exported) {
             (Ok(_), false) => dg::SaveResult::Succeeded,
             _ => dg::SaveResult::Failed,
         };
@@ -300,7 +303,7 @@ impl App {
                 self.sync();
                 quiet()
             }
-            Ok(saved) if self.is_dirty() => {
+            Ok(saved) if self.is_dirty() && !exported => {
                 // Something the save did not capture: never discard it silently.
                 self.hud.cmd.message(saved);
                 self.doc_guard.guard.cancel();
@@ -636,7 +639,11 @@ mod tests {
         typed(&mut a, "Exit\n");
         assert_eq!(last(&a), "Save changes to Untitled? (Yes/No/Cancel)");
         typed(&mut a, "Cancel\n");
-        typed(&mut a, &format!("SaveAs {}\n", d.join("ok.3dm").display()));
+        // A project file (a `.3dm` SaveAs is an interchange copy, RT-07).
+        typed(
+            &mut a,
+            &format!("SaveAs {}\n", d.join("ok.narwhal").display()),
+        );
         assert!(!a.is_dirty() && !a.doc_guard.guard.is_dirty());
         typed(&mut a, "Exit\n");
         assert!(a.exit_approved());
