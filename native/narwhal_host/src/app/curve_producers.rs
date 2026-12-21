@@ -116,6 +116,22 @@ const PRODUCERS: &[Producer] = &[
         Exactly(3),
         false,
     ),
+    // y = x^2 through (-2, 4), (1, 1) and (2, 4).
+    row(
+        "parabola3pt",
+        "Parabola3Pt\n-2,4,0\n1,1,0\n2,4,0\n2,10,0\n",
+        2,
+        Exactly(3),
+        false,
+    ),
+    // One branch of x^2/9 - y^2/16 = 1.
+    row(
+        "hyperbola",
+        "Hyperbola\n0,0,0\n5,0,0\n5,5.333333333333333,0\n",
+        2,
+        Exactly(3),
+        true,
+    ),
     // Free curves: cubic by default, one control point a pick.
     row(
         "curve",
