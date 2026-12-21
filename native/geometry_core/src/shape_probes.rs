@@ -283,6 +283,11 @@ mod tests {
                 narwhal_geometry_core_probe_seam_continuity_v1(b"x".as_ptr(), 1, out.as_mut_ptr()),
                 ERROR_MALFORMED_BREP as i32
             );
+            let mut facts = [0.0f64; 16];
+            assert_eq!(
+                narwhal_geometry_core_probe_face_facts_v1(b"x".as_ptr(), 1, facts.as_mut_ptr(), 16),
+                ERROR_MALFORMED_BREP
+            );
         }
     }
 }

@@ -77,8 +77,13 @@ std::int32_t write_doubles(const std::vector<double>& values, double* out,
 extern "C" std::int32_t narwhal_occt_adapter_probe_face_facts(
     const std::uint8_t* data, const std::size_t length, double* out,
     const std::size_t capacity, std::size_t* required) noexcept {
+  TopoDS_Shape shape;
   try {
-    const TopoDS_Shape shape = deserialize_shape(data, length);
+    shape = deserialize_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
     ShapeMap faces;
     map_shapes(shape, TopAbs_FACE, faces);
     std::vector<double> values;
@@ -221,8 +226,13 @@ extern "C" std::int32_t narwhal_occt_adapter_probe_edge(
 // 1e-3 rad are creases and skipped. The curvature is the normal curvature across the seam.
 extern "C" std::int32_t narwhal_occt_adapter_probe_seam_continuity(
     const std::uint8_t* data, const std::size_t length, double* out) noexcept {
+  TopoDS_Shape shape;
   try {
-    const TopoDS_Shape shape = deserialize_shape(data, length);
+    shape = deserialize_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
     TopTools_IndexedDataMapOfShapeListOfShape mapping;
     TopExp::MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, mapping);
     auto props = [](const TopoDS_Face& face, const gp_Pnt& p, int order) {
