@@ -103,3 +103,21 @@ pub const TITLE_CHIP_PAD_Y: f64 = 6.0; // MEASURED design.TITLE_CHIP_PAD_Y
 pub const TITLE_FONT: f64 = 13.0; // MEASURED ui.py pane title `_fpx(13)` (see VIEW_TITLE_FONT)
 pub const VIEWPORT_BORDER_W: f64 = 2.0; // MEASURED design.VIEWPORT_BORDER_W
 pub const CAP_HEIGHT: f64 = 0.727; // DERIVED Inter cap height / em (blf.dimensions height of a title)
+
+// Linked flyout toolbars and toolbar hover cards (MEASURED narwhal3d/toolbars.py).
+pub const SIDEBAR_FLYOUT_HOT: f64 = 12.0; // toolbars.SIDEBAR_FLYOUT_HOT
+pub const FLYOUT_COLUMNS: i64 = 5; // toolbars.FLYOUT_COLUMNS
+pub const FLYOUT_CELL: f64 = 32.0; // toolbars.FLYOUT_CELL
+pub const FLYOUT_ICON: f64 = 22.0; // toolbars.FLYOUT_ICON
+pub const FLYOUT_GAP: f64 = 2.0; // toolbars.FLYOUT_GAP
+pub const FLYOUT_MARGIN: f64 = 4.0; // toolbars.FLYOUT_MARGIN
+pub const FLYOUT_TITLE_H: f64 = 14.0; // toolbars.FLYOUT_TITLE_H
+pub const FLYOUT_TIP_W: f64 = 230.0; // ui._draw_flyout_tooltip width
+pub const FLYOUT_TIP_GAP: f64 = 8.0; // ui._draw_flyout_tooltip offset from the panel
+pub const TIP_PAD: f64 = 5.0; // toolbars.SIDEBAR_TOOLTIP_PAD
+pub const TIP_LINE: f64 = 14.0; // toolbars.SIDEBAR_TOOLTIP_LINE
+pub const TIP_FONT_SMALL: f64 = 11.0; // toolbars.SIDEBAR_TOOLTIP_FONT
+pub const TIP_FONT: f64 = 12.0; // ui.sidebar_tooltip_layout `_fpx(12)`
+pub const TIP_TEXT_X: f64 = 9.0; // ui.draw_sidebar_tooltip_overlay `_fpx(9)`
+pub const TIP_TEXT_TOP: f64 = 5.0; // `_fpx(5)` below the box top
+pub const TIP_LINE_H: f64 = 15.6; // `_fpx(15.6)` per line

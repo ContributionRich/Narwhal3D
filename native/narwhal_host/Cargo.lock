@@ -1480,6 +1480,7 @@ dependencies = [
 name = "narwhal-host-chrome"
 version = "0.1.0"
 dependencies = [
+ "narwhal-pure-core",
  "narwhal-ui-paint-wgpu",
  "narwhal_ui_core",
  "serde_json",

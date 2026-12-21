@@ -121,6 +121,14 @@ fn every_toolbar_placement_enters_the_typed_handler() {
             ] {
                 let Some(key) = key else { continue };
                 placements += 1;
+                // A button whose macro / preset answers the prompts (today's
+                // `toolbars.activation_lines`) does more than the bare typed name; the
+                // chrome's toolbars tests and the host's SetView test hold those.
+                let (lines, rest) =
+                    narwhal_host_chrome::content::activation(b, button == PointerButton::Right);
+                if lines.len() > 1 || rest {
+                    continue;
+                }
                 let mut a = fixture();
                 let cat = center(&a, &Target::Category(tab.clone()), H).expect("category drawn");
                 let left = PointerButton::Left;
