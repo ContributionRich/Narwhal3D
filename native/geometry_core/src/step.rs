@@ -14,6 +14,48 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 use std::sync::Mutex;
 
+/// Independent inspection of trusted exact STEP round-trip B-reps.
+///
+/// # Safety
+/// Source and actual spans must be live, and report must be disjoint and hold 15 doubles.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_step_witness_v1(
+    source: *const u8,
+    ns: usize,
+    actual: *const u8,
+    na: usize,
+    factor: f64,
+    mode: u32,
+    report: *mut f64,
+) -> i32 {
+    extern "C" {
+        fn narwhal_occt_adapter_step_witness(
+            source: *const u8,
+            ns: usize,
+            actual: *const u8,
+            na: usize,
+            factor: f64,
+            mode: u32,
+            report: *mut f64,
+        ) -> i32;
+    }
+    if mode > 2
+        || !factor.is_finite()
+        || factor <= 0.
+        || ns == 0
+        || na == 0
+        || ns > MAX_BUFFER_BYTES
+        || na > MAX_BUFFER_BYTES
+        || !span_metadata_is_valid(source, ns)
+        || !span_metadata_is_valid(actual, na)
+        || !span_metadata_is_valid(report.cast_const(), 15)
+        || spans_overlap(source, ns, report.cast(), 120)
+        || spans_overlap(actual, na, report.cast(), 120)
+    {
+        return -1;
+    }
+    unsafe { narwhal_occt_adapter_step_witness(source, ns, actual, na, factor, mode, report) }
+}
 pub const CAPABILITY: u64 = 1 << 12;
 
 /// The OCCT unit names behind `occt_backend.STEP_UNITS` (the app's model units).
