@@ -839,11 +839,13 @@ if command -v cargo >/dev/null 2>&1; then
             --manifest-path native/geometry_core/Cargo.toml --lib -- --ignored --exact \
             movability_matrix_tests::bug110_multi_arc_extrusion_moves_every_part
         run "Rust geometry-core movability catalog (every solid, every part)" env \
-            NARWHAL_GEOMETRY_CORE="$ROOT/native/geometry_core/target/release/libnarwhal_geometry_core.so" \
-            LD_LIBRARY_PATH="$OCCT_LIBS" "$PYTHON" spike/test_movability_catalog.py
+            LD_LIBRARY_PATH="$OCCT_LIBS" cargo +1.95.0 test --release --locked --offline \
+            --manifest-path native/geometry_core/Cargo.toml --lib -- --ignored --exact \
+            movability_catalog_tests::catalog_every_solid_moves_every_part
         run "Rust geometry-core surface movability (every open surface, every part)" env \
-            NARWHAL_GEOMETRY_CORE="$ROOT/native/geometry_core/target/release/libnarwhal_geometry_core.so" \
-            LD_LIBRARY_PATH="$OCCT_LIBS" "$PYTHON" spike/test_surface_movability.py
+            LD_LIBRARY_PATH="$OCCT_LIBS" cargo +1.95.0 test --release --locked --offline \
+            --manifest-path native/geometry_core/Cargo.toml --lib -- --ignored \
+            movability_catalog_tests::surface_
         # Platform suites execute the Rust launch planner through
         # scripts/narwhal_mcp.py, so automation-core must build and stage
         # artifacts/automation/linux-x86_64/narwhal-automation first.

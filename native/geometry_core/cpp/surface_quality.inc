@@ -176,3 +176,61 @@ extern "C" std::int32_t narwhal_occt_adapter_bspline_edge_pole_heights(
     return kUnexpectedFailure;
   }
 }
+
+// Topology facts for the movability catalogs. out = [free edge count, F, E, then F face flags
+// (1 = BSpline surface, 2 = has a degenerated edge), then E edge flags (1 = degenerated,
+// 2 = BRep_Tool::IsClosed)], faces and edges in unique map order. A free edge is a
+// non-degenerated edge with exactly one ancestor face. *required = 3 + F + E.
+extern "C" std::int32_t narwhal_occt_adapter_topology_facts(const std::uint8_t* data,
+                                                            std::size_t length, double* out,
+                                                            std::size_t capacity,
+                                                            std::size_t* required) noexcept {
+  if (data == nullptr || length == 0 || required == nullptr || (capacity != 0 && out == nullptr)) {
+    return kInvalidArgument;
+  }
+  TopoDS_Shape shape;
+  try {
+    shape = decoded_distance_shape(data, length);
+  } catch (...) {
+    return kMalformedBrep;
+  }
+  try {
+    ShapeMap faces, edges;
+    map_shapes(shape, TopAbs_FACE, faces);
+    map_shapes(shape, TopAbs_EDGE, edges);
+    TopTools_IndexedDataMapOfShapeListOfShape ancestors;
+    TopExp::MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, ancestors);
+    double free_edges = 0;
+    for (int i = 1; i <= ancestors.Extent(); ++i) {
+      if (!BRep_Tool::Degenerated(TopoDS::Edge(ancestors.FindKey(i))) &&
+          ancestors.FindFromIndex(i).Extent() == 1) {
+        free_edges += 1;
+      }
+    }
+    std::vector<double> rows{free_edges, static_cast<double>(faces.Extent()),
+                             static_cast<double>(edges.Extent())};
+    for (int f = 1; f <= faces.Extent(); ++f) {
+      const TopoDS_Face face = TopoDS::Face(faces.FindKey(f));
+      double flags = BRepAdaptor_Surface(face, true).GetType() == GeomAbs_BSplineSurface ? 1 : 0;
+      for (TopExp_Explorer it(face, TopAbs_EDGE); it.More(); it.Next()) {
+        if (BRep_Tool::Degenerated(TopoDS::Edge(it.Current()))) {
+          flags += 2;
+          break;
+        }
+      }
+      rows.push_back(flags);
+    }
+    for (int e = 1; e <= edges.Extent(); ++e) {
+      const TopoDS_Edge edge = TopoDS::Edge(edges.FindKey(e));
+      rows.push_back((BRep_Tool::Degenerated(edge) ? 1 : 0) + (BRep_Tool::IsClosed(edge) ? 2 : 0));
+    }
+    *required = rows.size();
+    if (capacity < rows.size()) return kBufferTooSmall;
+    std::copy(rows.begin(), rows.end(), out);
+    return kOk;
+  } catch (const Standard_Failure&) {
+    return kKernelFailure;
+  } catch (...) {
+    return kUnexpectedFailure;
+  }
+}
