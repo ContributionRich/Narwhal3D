@@ -1060,7 +1060,7 @@ mod tests {
                 d[1][0] * d[2][1] - d[1][1] * d[2][0],
             ];
             let s = text::dist(d[1], [0.0; 3]);
-            let k = text::dist(cr, [0.0; 3]) / s.powi(3);
+            let k = text::dist(cr, [0.0; 3]) / (s * s * s);
             assert!((k - 1.0).abs() < 1e-12, "{t}: curvature {k}");
         }
         // A non-rational cubic's derivatives: x(t) = t^3 on [0,1] as a Bezier.
