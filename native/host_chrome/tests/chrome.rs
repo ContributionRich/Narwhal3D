@@ -142,6 +142,17 @@ fn the_osnap_panel_sits_under_the_tool_grid_and_toggles_rows() {
 }
 
 #[test]
+fn the_bars_never_shrink_below_scale_one() {
+    // MEASURED today's app at 1280 x 800: panels at ~0.65, menu bar 26 and status 37.
+    let r = Chrome::regions(W, H, 0.65);
+    assert_eq!(r.menubar[3] - r.menubar[1], 26.0);
+    assert_eq!(r.status[3] - r.status[1], 37.0);
+    assert!(r.left[2] < 126.0, "the panels still shrink");
+    let r = Chrome::regions(W, H, 1.3);
+    assert!((r.menubar[3] - r.menubar[1] - 26.0 * 1.3).abs() < 1e-9);
+}
+
+#[test]
 fn regions_match_the_app_metrics() {
     let r = Chrome::regions(W, H, 1.0);
     assert_eq!(r.menubar, [0.0, 874.0, 1600.0, 900.0]);

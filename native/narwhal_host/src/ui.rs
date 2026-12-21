@@ -730,7 +730,7 @@ impl HostUi {
         }
         let cells = self.cells();
         let spans = if self.chrome.is_some() {
-            status_chip_spans(&cells, self.chrome_state.scale)
+            status_chip_spans(&cells, narwhal_host_chrome::bar_scale(self.chrome_state.scale))
         } else {
             golden::statusbar_spans(&cells)
         };
@@ -1577,7 +1577,8 @@ impl HostUi {
 
         let b = self.bands(width, height);
         if self.chrome.is_some() {
-            draw_status_chips(&mut l, &self.cells(), w, b.status_h, s, measure)?;
+            let bs = narwhal_host_chrome::bar_scale(s);
+            draw_status_chips(&mut l, &self.cells(), w, b.status_h, bs, measure)?;
         } else {
             golden::draw_statusbar(&mut l, theme(), &self.cells(), w, 0.0, b.status_h)?;
         }

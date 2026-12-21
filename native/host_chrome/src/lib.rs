@@ -415,6 +415,13 @@ impl Frame {
 /// Text width in pixels for `(text, px)`, as the painter shapes it.
 pub type Measure<'a> = dyn FnMut(&str, f64) -> f64 + 'a;
 
+/// The scale of the Blender-drawn bars (menu bar, its menus, status bar): MEASURED on
+/// today's app, they never shrink below scale 1 (at 1280 x 800 the panels draw at ~0.65
+/// but the menu bar and status bar at 1.0) and grow with the interface scale above it.
+pub fn bar_scale(s: f64) -> f64 {
+    s.max(1.0)
+}
+
 /// Today's brand mark (`launch/narwhal3d.png`), named relative to the icon directory
 /// (`narwhal3d/icons`) the host registers icons from.
 pub const BRAND_ICON: &str = "../../launch/narwhal3d.png";
@@ -627,7 +634,7 @@ impl Chrome {
     /// only the tab rail).
     pub fn regions_dock(width: u32, height: u32, scale: f64, dock_open: bool) -> Regions {
         let (w, h, s) = (width as f64, height as f64, scale);
-        let menubar = [0.0, (h - m::MENUBAR_H * s).max(0.0), w, h];
+        let menubar = [0.0, (h - m::MENUBAR_H * bar_scale(s)).max(0.0), w, h];
         let category = [
             0.0,
             (menubar[1] - m::CATEGORY_H * s).max(0.0),
@@ -636,7 +643,7 @@ impl Chrome {
         ];
         let console_h = (m::COMMAND_BOX_H + 2.0 * m::COMMAND_MARGIN) * s;
         let console = [0.0, (category[1] - console_h).max(0.0), w, category[1]];
-        let status_top = (m::STATUS_H * s).min(console[1]);
+        let status_top = (m::STATUS_H * bar_scale(s)).min(console[1]);
         let status = [0.0, 0.0, w, status_top];
         let left_x1 = (m::LEFT_PANEL_W * s).min(w);
         let panel_w = if dock_open { m::RIGHT_PANEL_W } else { 0.0 };
@@ -673,7 +680,7 @@ impl Chrome {
         self.draw_right(l, &regions, state, measure, &mut hits)?;
         self.draw_float(l, width, height, state, measure, &mut hits)?;
         if self.open.is_some() {
-            self.draw_dropdowns(l, width, &regions, t, s, measure, &mut hits)?;
+            self.draw_dropdowns(l, width, &regions, t, bar_scale(s), measure, &mut hits)?;
         }
         self.frame = Frame {
             width,
@@ -706,7 +713,7 @@ impl Chrome {
         measure: &mut Measure,
         hits: &mut Vec<(Rect, Target)>,
     ) -> Result<(), DrawListError> {
-        let (t, s) = (state.theme, state.scale);
+        let (t, s) = (state.theme, bar_scale(state.scale));
         let bar = r.menubar;
         l.rect(bar, rgba(t, "BAR_BG"))?;
         l.rect(
