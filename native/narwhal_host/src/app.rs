@@ -50,6 +50,10 @@ mod project;
 pub use ai_panel::service_ai_capture;
 pub use picture::service_capture;
 mod history_cplanes;
+mod lifecycle;
+pub use lifecycle::{startup_jobs, sweep_stages, StartupJob};
+#[cfg(test)]
+mod lifecycle_tests;
 #[cfg(test)]
 mod load_open_tests;
 mod props;
@@ -160,6 +164,12 @@ pub struct App {
     /// Library thumbnails registered with the painter: thumbnail path -> image id.
     library_thumbs: std::collections::BTreeMap<String, u32>,
     /// The running autosave: the document generation and path it follows.
+    /// The startup jobs not yet run (#1136), in order.
+    startup: std::collections::VecDeque<StartupJob>,
+    /// The load in flight (Open or accepted recovery) and what it becomes when ready.
+    loading: Option<(crate::load_open::Pending, lifecycle::LoadKind)>,
+    /// Open polls from the event loop instead of waiting (the live window sets it).
+    pub async_open: bool,
     autosave: Option<(
         u64,
         Option<std::path::PathBuf>,
@@ -876,6 +886,9 @@ impl App {
             library_drag: None,
             library_thumbs: Default::default(),
             autosave: None,
+            startup: Default::default(),
+            loading: None,
+            async_open: false,
             press: None,
             choosing: None,
             view_menu: None,
@@ -1240,10 +1253,7 @@ impl App {
         )?;
         // #1310: the file is staged by the load payload executor, hydrated into an owned
         // document and committed against the revision it was requested for.
-        let stage = crate::load_open::stage_dir()?;
-        let pending = crate::load_open::submit(&path, &stage, self.load_revision())?;
-        let hydrated = pending.finish(self.load_revision())?;
-        self.commit_loaded(hydrated)
+        self.begin_load(path, lifecycle::LoadKind::Open)
     }
 
     /// The host revision a load is requested and committed against (#1310).
@@ -2756,9 +2766,12 @@ impl App {
     }
 
     fn run_name(&mut self, line: &str) -> Changed {
+        // A command runs after the Open it follows (#1136): settle a load in flight.
+        let settled = self.settle_load();
         let mut changed = Changed {
             redraw: true,
-            ..Default::default()
+            geometry: settled.geometry,
+            upload: settled.upload,
         };
         if let Some(result) = self.history_cplane_command(line) {
             if let Err(message) = result {
@@ -3600,7 +3613,14 @@ impl App {
         if self.picture_wait && key == Key::V && mods & crate::camera::MOD_CTRL != 0 {
             return self.picture_paste();
         }
-        // Escape closes an open menu first (its submenus one at a time).
+        // Escape cancels a load in flight first (#1136), then closes an open menu (its
+        // submenus one at a time).
+        if key == Key::Esc && self.cancel_load() {
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
+        }
         if key == Key::Esc {
             if let Some(c) = self.chrome_input(ChromeInput::Escape) {
                 return c;

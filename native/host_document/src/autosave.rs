@@ -378,7 +378,13 @@ impl Document {
     /// and marked modified (the recovered work is not saved yet). Its Undo history starts
     /// empty.
     pub fn open_recovery(recovery: &Recovery) -> Result<Self> {
-        let mut doc = Document::open_narwhal(&recovery.file)?;
+        Self::open_recovery_staged(recovery, &recovery.file)
+    }
+
+    /// [`Document::open_recovery`] reading a verified staged copy of `recovery.file`
+    /// (the native load payload executor, #1136): the same reader and recovered state.
+    pub fn open_recovery_staged(recovery: &Recovery, stage: &Path) -> Result<Self> {
+        let mut doc = Document::open_narwhal(stage)?;
         doc.set_recovered(recovery.original.clone());
         Ok(doc)
     }
