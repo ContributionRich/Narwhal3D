@@ -748,12 +748,18 @@ impl Painter {
                     rect,
                     uv,
                 } => {
-                    if *flags != 0 {
+                    // The icon-tone shader (narwhal3d icon_tone.frag.glsl) is in
+                    // fs_image; the scene-linear shader is not implemented.
+                    if *flags & narwhal_ui_core::draw_list::IMAGE_SCENE_LINEAR != 0 {
                         return Err(PaintError::Unsupported(
-                            "IMAGE flags (icon tone / scene-linear shaders) are not implemented",
+                            "IMAGE scene-linear shader is not implemented",
                         ));
                     }
+                    let start_tone = vertices.len();
                     self.push_quad(&mut vertices, *image, *rect, *uv, [1.0; 4], px, py)?;
+                    for v in &mut vertices[start_tone..] {
+                        v.shape[2] = *flags as f32;
+                    }
                     add_geo(
                         &mut steps,
                         Kind::Image(*image),

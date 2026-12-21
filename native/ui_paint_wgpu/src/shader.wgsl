@@ -88,5 +88,20 @@ fn fs_solid(v: VsOut) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_image(v: VsOut) -> @location(0) vec4<f32> {
-    return textureSample(tex, samp, v.uv) * v.color;
+    var c = textureSample(tex, samp, v.uv) * v.color;
+    // Icon tone (MEASURED narwhal3d icon_tone.frag.glsl, display-referred target):
+    // shape.z carries the draw-list IMAGE flags, TONE 1 / DARK 2 / UNAVAILABLE 4.
+    let flags = u32(v.shape.z + 0.5);
+    if (flags & 1u) != 0u {
+        let unavailable = (flags & 4u) != 0u;
+        if (flags & 2u) != 0u {
+            c = vec4<f32>(clamp((c.rgb * 1.08 - 0.5) * 1.08 + 0.5, vec3<f32>(0.0), vec3<f32>(1.0)), c.a);
+        } else if unavailable {
+            c = vec4<f32>(vec3<f32>(dot(c.rgb, vec3<f32>(0.2126, 0.7152, 0.0722))), c.a);
+        }
+        if unavailable {
+            c.a = c.a * 0.35;
+        }
+    }
+    return c;
 }
