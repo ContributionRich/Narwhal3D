@@ -489,6 +489,90 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Exact solids print their OCCT hidden-line outlines (bridge.visible_outline_curves):
+    /// from Top a cylinder is one round circle (curved Beziers on its radius, not a
+    /// polygon) and a box its 20 x 20 rectangle; from Front the cylinder is its
+    /// 20 x 20 silhouette. No "edges only" note.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn print_draws_exact_outlines_of_a_box_and_a_cylinder() {
+        let mut a = app();
+        activate_top(&mut a);
+        typed(&mut a, "Cylinder\n0,0,0\n10\n20\n");
+        typed(&mut a, "Box\n30,-10,0\n50,10,0\n10\n");
+        assert_eq!(a.scene.doc.objects.len(), 2, "{:?}", a.hud.cmd.transcript());
+        let mut s = narwhal_host_chrome::panels::print_dialog::PrintSettings::new(
+            "Millimeters",
+            &["Top".to_string(), "Front".to_string()],
+        );
+        s.scale = "1:1".into();
+        s.view = "Top".into();
+        let page = a.print_page(&s).unwrap();
+        assert!(page.notes.is_empty(), "{:?}", page.notes);
+        let pts = |k: &narwhal_pure_core::vector_export::PageStroke| -> Vec<[f64; 2]> {
+            k.beziers.iter().flatten().copied().collect()
+        };
+        let minx = page
+            .strokes
+            .iter()
+            .flat_map(pts)
+            .map(|p| p[0])
+            .fold(f64::INFINITY, f64::min);
+        let (cyl, bx): (Vec<_>, Vec<_>) = page
+            .strokes
+            .iter()
+            .partition(|k| pts(k).iter().all(|p| p[0] < minx + 25.0));
+        // The cylinder from Top: its circle, curved, every point on the radius.
+        let all: Vec<[f64; 2]> = cyl.iter().flat_map(|k| pts(k)).collect();
+        assert!(!all.is_empty());
+        let c = [minx + 10.0, {
+            let ys: Vec<f64> = all.iter().map(|p| p[1]).collect();
+            (ys.iter().cloned().fold(f64::INFINITY, f64::min)
+                + ys.iter().cloned().fold(f64::NEG_INFINITY, f64::max))
+                / 2.0
+        }];
+        let mut segments = 0;
+        for k in &cyl {
+            for b in &k.beziers {
+                segments += 1;
+                for t in [0.25, 0.5, 0.75] {
+                    let u = 1.0 - t;
+                    let w = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+                    let x: f64 = (0..4).map(|i| w[i] * b[i][0]).sum();
+                    let y: f64 = (0..4).map(|i| w[i] * b[i][1]).sum();
+                    let r = ((x - c[0]).powi(2) + (y - c[1]).powi(2)).sqrt();
+                    assert!((r - 10.0).abs() < 1e-2, "on the circle: r = {r}");
+                }
+            }
+        }
+        assert!(segments <= 32, "true arcs, not facets: {segments}");
+        // The box from Top: its 20 x 20 outline.
+        let bp: Vec<[f64; 2]> = bx.iter().flat_map(|k| pts(k)).collect();
+        let ext = |v: &[[f64; 2]], i: usize| {
+            let m = v.iter().map(|p| p[i]);
+            m.clone().fold(f64::NEG_INFINITY, f64::max) - m.fold(f64::INFINITY, f64::min)
+        };
+        assert!((ext(&bp, 0) - 20.0).abs() < 1e-6 && (ext(&bp, 1) - 20.0).abs() < 1e-6);
+        // From Front, the cylinder's silhouette is 20 wide and 20 tall.
+        s.view = "Front".into();
+        let page = a.print_page(&s).unwrap();
+        assert!(page.notes.is_empty(), "{:?}", page.notes);
+        let minx = page
+            .strokes
+            .iter()
+            .flat_map(pts)
+            .map(|p| p[0])
+            .fold(f64::INFINITY, f64::min);
+        let cyl: Vec<[f64; 2]> = page
+            .strokes
+            .iter()
+            .flat_map(pts)
+            .filter(|p| p[0] < minx + 25.0)
+            .collect();
+        assert!((ext(&cyl, 0) - 20.0).abs() < 1e-6, "{}", ext(&cyl, 0));
+        assert!((ext(&cyl, 1) - 20.0).abs() < 1e-6, "{}", ext(&cyl, 1));
+    }
+
     /// The Print settings live in the preferences file (`print_settings`): the next
     /// session's first Print opens on them, except the View (contextual).
     #[test]
