@@ -372,7 +372,7 @@ mod window {
     use super::*;
     use narwhal_host::app::{Changed, Clipboard};
     use narwhal_host::buttons::{Button, Release};
-    use narwhal_host::camera::{rmb_action, scroll_action, Nav, MOD_ALT, MOD_CTRL, MOD_SHIFT};
+    use narwhal_host::camera::{MOD_ALT, MOD_CTRL, MOD_SHIFT};
     use narwhal_ui_core::routing::Key as RKey;
     use winit::application::ApplicationHandler;
     use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
@@ -809,21 +809,9 @@ mod window {
                 WindowEvent::CursorMoved { position, .. } => {
                     self.cursor = (position.x, position.y);
                     for (b, dx, dy) in self.buttons.motion(position.x, position.y) {
-                        let nav = match b {
-                            Button::Right => rmb_action(self.mods()),
-                            Button::Middle => narwhal_host::buttons::middle_action(self.mods()),
-                        };
-                        let pivot = self.app.orbit_pivot();
-                        let cam = self.app.scene.camera_mut();
-                        match nav {
-                            Nav::Rotate => match pivot {
-                                Some(p) => cam.orbit_about(p, dx, dy),
-                                None => cam.orbit(dx, dy),
-                            },
-                            Nav::Pan => cam.pan(dx, dy),
-                            Nav::Zoom | Nav::Dolly => cam.zoom(-dy / 40.0),
-                            Nav::Other => {}
-                        }
+                        let mods = self.mods();
+                        let c = self.app.nav_drag(b, dx, dy, mods);
+                        self.apply(c);
                     }
                     let c = self.app.cursor(position.x, position.y);
                     self.apply(c);
@@ -909,12 +897,10 @@ mod window {
                             return;
                         }
                     }
-                    if matches!(scroll_action(self.mods()), Nav::Zoom | Nav::Dolly) {
-                        let (x, y) = self.cursor;
-                        self.app.activate_at(x, y);
-                        self.app.scene.camera_mut().zoom(notches);
-                    }
                     let (x, y) = self.cursor;
+                    let mods = self.mods();
+                    let c = self.app.wheel(x, y, notches, mods);
+                    self.apply(c);
                     let c = self.app.cursor(x, y);
                     self.apply(c);
                 }

@@ -141,8 +141,8 @@ pub mod view_cube;
 pub mod view_cube_ffi;
 #[cfg(test)]
 mod view_cube_tests;
-mod view_math;
-mod viewport_chrome;
+pub mod view_math;
+pub mod viewport_chrome;
 mod viewport_chrome_ffi;
 #[cfg(test)]
 mod viewport_chrome_tests;

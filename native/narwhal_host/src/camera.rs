@@ -103,7 +103,30 @@ pub enum Nav {
     Pan,
     Zoom,
     Dolly,
+    /// MEASURED (navigate.py table): Shift+Alt+RMB tilts the view. Not built here or in
+    /// today's app (`blender_op` is None): reported as not implemented.
+    Tilt,
+    /// Ctrl+Shift+Alt+RMB: camera lens length (not implemented, reported).
+    Lens,
+    /// Ctrl+Alt+RMB: rotate the camera (not implemented, reported).
+    RotateCamera,
     Other,
+}
+
+impl Nav {
+    /// The action's name in today's app's "View <action>: not implemented yet".
+    pub fn name(self) -> &'static str {
+        match self {
+            Nav::Rotate => "rotate",
+            Nav::Pan => "pan",
+            Nav::Zoom => "zoom",
+            Nav::Dolly => "dolly",
+            Nav::Tilt => "tilt",
+            Nav::Lens => "lens",
+            Nav::RotateCamera => "rotate_camera",
+            Nav::Other => "none",
+        }
+    }
 }
 
 #[repr(C)]
@@ -146,13 +169,18 @@ fn nav_map(op: u32, arg0: u32, mods: u32) -> Nav {
         (0, 1) => Nav::Pan,
         (0, 2) => Nav::Zoom,
         (0, 3) => Nav::Dolly,
+        (0, 4) => Nav::Tilt,
+        (0, 5) => Nav::Lens,
+        (0, 6) => Nav::RotateCamera,
         _ => Nav::Other,
     }
 }
 
-/// Right-button drag action for the modifiers (perspective view).
-pub fn rmb_action(mods: u32) -> Nav {
-    nav_map(0, 1, mods)
+/// Right-button drag action for the modifiers. MEASURED (navigate.py / ui_core
+/// `rmb_action`): an unmodified drag ROTATES a perspective view and PANS a parallel
+/// one; Ctrl+Shift forces a parallel view to rotate.
+pub fn rmb_action(perspective: bool, mods: u32) -> Nav {
+    nav_map(0, perspective as u32, mods)
 }
 
 /// Wheel action for the modifiers.
@@ -393,15 +421,23 @@ impl Camera {
     }
 
     pub fn orbit(&mut self, dx: f64, dy: f64) {
+        let pivot = self.target;
+        self.orbit_about(pivot, dx, dy);
+    }
+
+    /// Orbits around `pivot` (MEASURED ui.py `_step_pivot_orbit`: "Rotate View Around
+    /// Gumball" turns the view around the Gumball origin): the target moves with the
+    /// turn, so the pivot stays where it was on screen.
+    pub fn orbit_about(&mut self, pivot: P3, dx: f64, dy: f64) {
         if let Some(step) = orbit_around_pivot(
             self.target,
             self.rotation,
-            self.target,
+            pivot,
             -dx,
             -dy,
             DEFAULT_ORBIT_SENSITIVITY_RAD_PER_PX,
         ) {
-            // The pivot is the target, so only the rotation changes for the target.
+            self.target = step.view_location;
             self.rotation = step.view_rotation_wxyz;
         }
     }
@@ -432,9 +468,56 @@ impl Camera {
         }
     }
 
+    /// The viewport title. MEASURED (ui.py `draw_viewport_label`: "The label is
+    /// derived from the region's own orientation every frame so it stays correct when
+    /// the user orbits"; views.py `quat_to_label`, tolerance 1e-3): Perspective for a
+    /// perspective view, else Top / Front / Right when the rotation is one of those,
+    /// else Custom.
+    pub fn label(&self) -> &'static str {
+        use narwhal_ui_core::view_math::{quat_to_label, ViewLabel};
+        match quat_to_label(self.rotation, !self.parallel, 1e-3) {
+            ViewLabel::Perspective => "Perspective",
+            ViewLabel::Top => "Top",
+            ViewLabel::Front => "Front",
+            ViewLabel::Right => "Right",
+            ViewLabel::Custom => "Custom",
+        }
+    }
+
     /// `notches > 0` zooms in.
     pub fn zoom(&mut self, notches: f64) {
         self.distance /= WHEEL_ZOOM_FACTOR.powf(notches);
+    }
+
+    /// Zooms about the window pixel `(px, py)`: the point under the cursor on the
+    /// target plane stays under the cursor. MEASURED (ui.py `ZOOM_TO_MOUSE = True`:
+    /// "Wheel zoom focuses on the initial cursor location ... the point under the
+    /// cursor stayed within 0.1 px of it"). Holds for both projections: the target
+    /// moves toward the cursor point by the same factor as the distance.
+    pub fn zoom_at(&mut self, px: f64, py: f64, notches: f64) {
+        let (o, d) = self.ray(px, py);
+        let n = rotate(self.rotation, [0.0, 0.0, 1.0]);
+        let denom: f64 = (0..3).map(|i| d[i] * n[i]).sum();
+        if !denom.is_finite() || denom.abs() < 1e-12 {
+            self.zoom(notches);
+            return;
+        }
+        let t: f64 = (0..3).map(|i| (self.target[i] - o[i]) * n[i]).sum::<f64>() / denom;
+        let p = [0, 1, 2].map(|i| o[i] + d[i] * t);
+        let k = 1.0 / WHEEL_ZOOM_FACTOR.powf(notches);
+        self.distance *= k;
+        self.target = [0, 1, 2].map(|i| p[i] + (self.target[i] - p[i]) * k);
+    }
+
+    /// Dollies (MEASURED navigate.py: "pan a perspective view in/out"): the camera and
+    /// its target move together along the view direction, the distance unchanged.
+    /// OURS: one notch moves by the distance a wheel-notch zoom would remove.
+    pub fn dolly(&mut self, notches: f64) {
+        let step = self.distance * (1.0 - 1.0 / WHEEL_ZOOM_FACTOR.powf(notches));
+        let forward = rotate(self.rotation, [0.0, 0.0, -1.0]);
+        for k in 0..3 {
+            self.target[k] += forward[k] * step;
+        }
     }
 
     /// Unit ray through a window pixel (y down): origin, direction.
@@ -471,9 +554,15 @@ mod tests {
 
     #[test]
     fn navigation_mapping_comes_from_ui_core() {
-        assert_eq!(rmb_action(0), Nav::Rotate);
-        assert_eq!(rmb_action(MOD_SHIFT), Nav::Pan);
-        assert_eq!(rmb_action(MOD_CTRL), Nav::Zoom);
+        assert_eq!(rmb_action(true, 0), Nav::Rotate);
+        assert_eq!(rmb_action(false, 0), Nav::Pan);
+        assert_eq!(rmb_action(false, MOD_CTRL | MOD_SHIFT), Nav::Rotate);
+        assert_eq!(rmb_action(true, MOD_SHIFT), Nav::Pan);
+        assert_eq!(rmb_action(true, MOD_CTRL), Nav::Zoom);
+        assert_eq!(rmb_action(true, MOD_ALT), Nav::Dolly);
+        assert_eq!(rmb_action(true, MOD_SHIFT | MOD_ALT), Nav::Tilt);
+        assert_eq!(rmb_action(true, MOD_CTRL | MOD_ALT), Nav::RotateCamera);
+        assert_eq!(rmb_action(true, 7), Nav::Lens);
         assert_eq!(scroll_action(0), Nav::Zoom);
         assert_eq!(scroll_action(MOD_ALT), Nav::Dolly);
     }

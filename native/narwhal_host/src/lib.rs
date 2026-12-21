@@ -34,6 +34,7 @@ pub mod supervised;
 pub mod tess;
 pub mod ui;
 pub mod view_cube;
+pub mod viewchrome;
 
 use camera::Camera;
 use document::Document;
