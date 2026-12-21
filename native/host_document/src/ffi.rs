@@ -109,6 +109,23 @@ mod sys {
             error: *mut *mut c_char,
         ) -> *mut u8;
         pub fn nhd_default_attributes(size: *mut usize, error: *mut *mut c_char) -> *mut u8;
+        pub fn nhd_archive_versions(v3dm: *mut u32, von: *mut u32);
+        pub fn nhd_clip_component(
+            kind: u32,
+            plan: *const u8,
+            n: usize,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
+        pub fn nhd_clip_read(
+            bytes: *const u8,
+            n: usize,
+            v3dm: c_int,
+            von: u32,
+            kind: u32,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
         pub fn nhd_geometry_validity(
             bytes: *const u8,
             n: usize,
@@ -528,6 +545,20 @@ mod imp {
     pub fn default_attributes() -> Result<Vec<u8>, Error> {
         call!(nhd_default_attributes())
     }
+    /// The (3dm, openNURBS) versions every object archive of this crate is written with.
+    pub fn archive_versions() -> Result<(u32, u32), Error> {
+        let (mut a, mut b) = (0u32, 0u32);
+        locked(|| unsafe { sys::nhd_archive_versions(&mut a, &mut b) });
+        Ok((a, b))
+    }
+    /// A layer (0) / group (1) / material (2) record archive from host fields.
+    pub fn clip_component(kind: u32, plan: &[u8]) -> Result<Vec<u8>, Error> {
+        call!(nhd_clip_component(kind, plan.as_ptr(), plan.len()))
+    }
+    /// Reads a record archive written with versions `v3dm`/`von` (see hostdoc.cpp).
+    pub fn clip_read(bytes: &[u8], v3dm: i32, von: u32, kind: u32) -> Result<Vec<u8>, Error> {
+        call!(nhd_clip_read(bytes.as_ptr(), bytes.len(), v3dm, von, kind))
+    }
     /// `YYYYmmdd-HHMMSS` of Unix time `secs` in local time.
     pub fn local_stamp(secs: i64) -> Result<String, Error> {
         let mut out = [0 as c_char; 16];
@@ -769,6 +800,15 @@ mod imp {
         }
     }
     pub fn default_attributes() -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn archive_versions() -> Result<(u32, u32), Error> {
+        no()
+    }
+    pub fn clip_component(_: u32, _: &[u8]) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn clip_read(_: &[u8], _: i32, _: u32, _: u32) -> Result<Vec<u8>, Error> {
         no()
     }
     pub fn build_text(

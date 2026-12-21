@@ -445,7 +445,35 @@ pub fn encode_envelope(
     materials: Value,
     groups: Value,
 ) -> Result<String, EnvelopeError> {
-    let mut doc = Map::new();
+    encode_envelope_with(objects, layers, materials, groups, Map::new())
+}
+
+/// `encode_envelope` plus `extra` top-level keys, which every reader of this version
+/// ignores (the native host carries its lossless document payload this way). An extra key
+/// may not replace one of the format's own.
+pub fn encode_envelope_with(
+    objects: Value,
+    layers: Value,
+    materials: Value,
+    groups: Value,
+    extra: Map<String, Value>,
+) -> Result<String, EnvelopeError> {
+    let mut doc = extra;
+    for key in [
+        "format",
+        "groups",
+        "layers",
+        "materials",
+        "objects",
+        "version",
+    ] {
+        if doc.contains_key(key) {
+            return Err(EnvelopeError::new(
+                "reserved_key",
+                format!("clipboard fragment key '{key}' is reserved"),
+            ));
+        }
+    }
     doc.insert("format".to_string(), Value::String(FORMAT.to_string()));
     doc.insert("groups".to_string(), groups);
     doc.insert("layers".to_string(), layers);

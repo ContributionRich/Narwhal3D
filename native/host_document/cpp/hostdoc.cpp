@@ -1617,6 +1617,93 @@ int nhd_write_fixture(const char* path, char** error) {
     });
 }
 
+// ---- today's document-fragment clipboard (narwhal3d/document_clipboard.py) -----------
+// Its records are rhino3dm CommonObject.Encode archives: a standalone WriteObject buffer
+// plus the archive's 3dm and openNURBS versions. Only openNURBS reads and writes those.
+
+// The 3dm / openNURBS versions every archive_of buffer is written with.
+extern "C" void nhd_archive_versions(uint32_t* v3dm, uint32_t* von) {
+    *v3dm = archive_3dm_version;
+    *von = ON::Version();
+}
+
+// A layer (kind 0: [id, take_layer fields]), group (1: [id, name]) or material (2: [id,
+// name, diffuse, transparency, bitmap texture]) built from the host's fields and archived.
+extern "C" uint8_t* nhd_clip_component(uint32_t kind, const uint8_t* plan, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        In in{plan, n};
+        if (kind == 0) {
+            ON_Layer l; l.SetId(in.id()); take_layer(in, l);
+            r = give(archive_of(l), size);
+        } else if (kind == 1) {
+            ON_Group g; g.SetId(in.id()); g.SetName(in.str());
+            r = give(archive_of(g), size);
+        } else if (kind == 2) {
+            ON_Material m; m.SetId(in.id()); m.SetName(in.str()); m.SetDiffuse(in.color());
+            m.SetTransparency(in.f64());
+            const ON_wString texture = in.str();
+            if (!texture.IsEmpty() && m.AddTexture(texture, ON_Texture::TYPE::bitmap_texture) < 0)
+                throw std::runtime_error("openNURBS refused a material texture");
+            r = give(archive_of(m), size);
+        } else {
+            throw std::runtime_error("unknown clipboard component kind");
+        }
+    });
+    return r;
+}
+
+// Reads one record archive written with ITS versions (`v3dm`, `von`: any writer, e.g.
+// rhino3dm's archive3dm 60), never assuming the mirror's. kind 0: geometry, returned
+// re-archived as archive_of writes it; 1 layer [id, name, parent, color, visible, locked,
+// plot set, plot color, plot weight]; 2 group [id, name]; 3 material [id, name, diffuse,
+// transparency, texture].
+extern "C" uint8_t* nhd_clip_read(const uint8_t* bytes, size_t n, int v3dm, uint32_t von, uint32_t kind,
+                                  size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        // (Bogus versions such as rhino3dm's Decode refuses, 6..49, openNURBS' reader
+        // refuses itself -- MEASURED by the fragment test with no guard here.)
+        if (n == 0) throw std::runtime_error("empty record archive");
+        ON_Read3dmBufferArchive archive(n, bytes, false, v3dm, von);
+        archive.SetReferencedComponentIndexMapping(false);
+        for (const ON_UUID& id : annotation_styles()) list_style(archive, id);
+        ON_Object* raw = nullptr;
+        const int rc = archive.ReadObject(&raw);
+        std::unique_ptr<ON_Object> owned(raw);
+        if (rc != 1 || !owned) throw std::runtime_error("record archive read failed");
+        Out o;
+        if (kind == 0) {
+            const ON_Geometry* g = ON_Geometry::Cast(owned.get());
+            if (!g) throw std::runtime_error("record is not geometry");
+            r = give(archive_of(*g), size);
+            return;
+        } else if (kind == 1) {
+            const ON_Layer* l = ON_Layer::Cast(owned.get());
+            if (!l) throw std::runtime_error("record is not a layer");
+            o.id(l->Id()); o.str(l->Name()); o.id(l->ParentLayerId()); o.color(l->Color());
+            o.u8(l->IsVisible() ? 1 : 0); o.u8(l->IsLocked() ? 1 : 0);
+            o.u8(l->m_plot_color == ON_Color::UnsetColor ? 0 : 1);
+            o.color(l->m_plot_color == ON_Color::UnsetColor ? ON_Color::Black : l->m_plot_color);
+            o.f64(l->m_plot_weight_mm);
+        } else if (kind == 2) {
+            const ON_Group* g = ON_Group::Cast(owned.get());
+            if (!g) throw std::runtime_error("record is not a group");
+            o.id(g->Id()); o.str(g->Name());
+        } else if (kind == 3) {
+            const ON_Material* m = ON_Material::Cast(owned.get());
+            if (!m) throw std::runtime_error("record is not a material");
+            o.id(m->Id()); o.str(m->Name()); o.color(m->Diffuse()); o.f64(m->Transparency());
+            const int ti = m->FindTexture(nullptr, ON_Texture::TYPE::bitmap_texture);
+            o.str(ti >= 0 ? m->m_textures[ti].m_image_file_reference.FullPath() : ON_wString());
+        } else {
+            throw std::runtime_error("unknown clipboard record kind");
+        }
+        r = give(o.b, size);
+    });
+    return r;
+}
+
 }  // extern "C"
 #include "display.inc"
 
