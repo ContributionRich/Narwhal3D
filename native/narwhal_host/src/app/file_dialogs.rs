@@ -112,28 +112,23 @@ pub fn start_dir(path: Option<&Path>) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-#[cfg(feature = "dialogs")]
+/// The system chooser (`app::choose_file`: the desktop portal on Linux, Win32
+/// elsewhere); `None` when cancelled or when no chooser can be shown.
 fn desktop_chooser(req: &FileRequest) -> Option<PathBuf> {
-    let mut d = rfd::FileDialog::new().set_title(&req.title);
-    for (name, exts) in &req.filters {
-        d = d.add_filter(name, exts);
+    let filters: Vec<(&str, Vec<&str>)> = req
+        .filters
+        .iter()
+        .map(|(n, e)| (n.as_str(), e.iter().map(String::as_str).collect()))
+        .collect();
+    let filters: Vec<(&str, &[&str])> = filters.iter().map(|(n, e)| (*n, e.as_slice())).collect();
+    let start = match &req.file_name {
+        Some(n) => req.start_dir.join(n),
+        None => req.start_dir.clone(),
+    };
+    match super::choose_file(!req.open, &req.title, &start, &filters) {
+        super::Chosen::Path(p) => Some(p),
+        _ => None,
     }
-    if req.start_dir.is_dir() {
-        d = d.set_directory(&req.start_dir);
-    }
-    if let Some(n) = &req.file_name {
-        d = d.set_file_name(n);
-    }
-    if req.open {
-        d.pick_file()
-    } else {
-        d.save_file()
-    }
-}
-
-#[cfg(not(feature = "dialogs"))]
-fn desktop_chooser(_: &FileRequest) -> Option<PathBuf> {
-    None
 }
 
 impl App {

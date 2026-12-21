@@ -192,6 +192,11 @@ impl App {
             ChromeAction::LibraryInsert(id) => {
                 // Pressed: the release decides (a view places it, the panel inserts).
                 self.library_drag = Some(id.clone());
+                self.library_ui = LibUi {
+                    press: self.cursor,
+                    ..Default::default()
+                };
+                self.hud.chrome_state.library.tooltip = None;
                 self.hud.chrome_state.library.status =
                     "Release over a view to place it there".into();
                 Some(redraw())
@@ -571,18 +576,24 @@ impl App {
     }
 
     /// The pointer was released while a tile was pressed (None: no tile was).
+    /// Python `insert_drop`: the cplane point under the pointer, moved to an object
+    /// snap there when one is found, placed on that view's construction plane.
     pub(super) fn library_release(&mut self, x: f64, y: f64) -> Option<Changed> {
         let id = self.library_drag.take()?;
+        self.library_ui.press = None;
+        self.hud.chrome_state.library.ghost = None;
         let at = self.scene.view_at(x, y).and_then(|k| {
             let cam = &self.scene.views[k].camera;
             let (o, d) = cam.ray(x, y);
             let [origin, _, _, z] = cam.cplane;
             let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
             let den = dot(d, z);
-            (den.abs() > 1e-12).then(|| {
+            let hit = (den.abs() > 1e-12).then(|| {
                 let t = dot([origin[0] - o[0], origin[1] - o[1], origin[2] - o[2]], z) / den;
                 [o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t]
-            })
+            })?;
+            let point = self.snapped(x, y).map_or(hit, |s| s.point);
+            Some((point, cam.cplane))
         });
         let over_tile = self
             .hud
@@ -600,7 +611,7 @@ impl App {
         Some(self.library_place(&id, at))
     }
 
-    fn library_place(&mut self, id: &str, at: Option<[f64; 3]>) -> Changed {
+    fn library_place(&mut self, id: &str, at: Option<([f64; 3], [[f64; 3]; 4])>) -> Changed {
         let msg = self.library_insert(id, at);
         self.hud.chrome_state.library.status = match &msg {
             Ok(m) | Err(m) => m.clone(),
@@ -610,6 +621,58 @@ impl App {
             geometry: false,
             upload: true,
         }
+    }
+
+    /// P-E6 pointer motion: the hovered tile's tooltip timer (Python ui_core
+    /// library_panel: any move restarts the 0.55 s delay) and the drag ghost once a
+    /// pressed tile moved past the 6 px threshold. Window pixels, y down.
+    pub(super) fn library_pointer(&mut self, x: f64, y: f64) {
+        use narwhal_ui_core::library_panel::DRAG_THRESHOLD_PX;
+        let h = self.height as f64;
+        let lib = &mut self.hud.chrome_state.library;
+        if let (Some(id), Some((sx, sy))) = (&self.library_drag, self.library_ui.press) {
+            if self.library_ui.moved || (x - sx).hypot(y - sy) > DRAG_THRESHOLD_PX {
+                self.library_ui.moved = true;
+                lib.ghost = Some((id.clone(), [x, h - y]));
+                lib.tooltip = None;
+                self.library_ui.hover = None;
+                return;
+            }
+        }
+        let over = if self.hud.chrome_state.dock_tab == narwhal_host_chrome::DockTab::Library {
+            self.hud
+                .chrome
+                .as_ref()
+                .and_then(|c| match c.frame().hit(x, h - y) {
+                    Some(narwhal_host_chrome::Target::LibraryAsset(id)) => Some(id.clone()),
+                    _ => None,
+                })
+        } else {
+            None
+        };
+        let lib = &mut self.hud.chrome_state.library;
+        lib.tooltip = None;
+        self.library_ui.hover = over.map(|id| (id, [x, h - y], std::time::Instant::now()));
+    }
+
+    /// The hover tooltip shows once the pointer has rested `HOVER_TOOLTIP_DELAY_S` on a
+    /// tile (and no drag, form or dropdown is up). Redraws when it just appeared.
+    pub fn library_tick(&mut self, now: std::time::Instant) -> Changed {
+        use narwhal_ui_core::library_panel::HOVER_TOOLTIP_DELAY_S;
+        let st = &mut self.hud.chrome_state;
+        let Some((id, at, since)) = &self.library_ui.hover else {
+            return Changed::default();
+        };
+        let ready = now.duration_since(*since).as_secs_f64() >= HOVER_TOOLTIP_DELAY_S
+            && self.library_drag.is_none()
+            && st.library.form.is_none()
+            && !st.dropdown_open
+            && st.dock_tab == narwhal_host_chrome::DockTab::Library;
+        if !ready || st.library.tooltip.is_some() {
+            return Changed::default();
+        }
+        st.library.tooltip = Some((id.clone(), *at));
+        redraw()
     }
 
     /// The Library-tab search box's and form name's keys (None: neither has the
@@ -691,7 +754,13 @@ impl App {
         self.hud.chrome_state.library.assets = out;
     }
 
-    fn library_insert(&mut self, id: &str, at: Option<[f64; 3]>) -> Result<String, String> {
+    /// Python `insert(asset, point, plane)`: placed on `at`'s construction plane at its
+    /// point, or (a click) on the active view's construction plane at its origin.
+    fn library_insert(
+        &mut self,
+        id: &str,
+        at: Option<([f64; 3], [[f64; 3]; 4])>,
+    ) -> Result<String, String> {
         let asset = self
             .hud
             .chrome_state
@@ -704,13 +773,14 @@ impl App {
         if self.runner.active_name().is_some() {
             return Err("Finish the current command before inserting an asset".into());
         }
+        let (point, plane) = match at {
+            Some((p, plane)) => (Some(p), plane),
+            None => (None, self.scene.camera().cplane),
+        };
         self.ensure_authority()?;
         let a = self.history.authority.as_mut().expect("set above");
         let path = std::path::Path::new(&asset.source_file);
-        let n = match at {
-            Some(p) => a.import_at(path, p)?,
-            None => a.import(path)?,
-        };
+        let n = a.import_placed(path, point, plane)?;
         self.history.refresh_all(&mut self.scene.doc)?;
         self.scene.selected.clear();
         self.scene.rebuild();
@@ -898,8 +968,7 @@ mod tests {
             .pending_images
             .iter()
             .any(|(i, w, h, px)| *i == img && px.len() == (*w * *h * 4) as usize));
-        // Drag-to-place: pressed on the tile, released over the view -- the asset's
-        // origin lands on the construction plane under the pointer.
+        // P-E6 hover: resting on a tile shows its tooltip after the delay; a move restarts it.
         let id = p.assets[0].id.clone();
         a.hud.encode(w, h, &mut mono).unwrap();
         let q = a
@@ -910,15 +979,50 @@ mod tests {
             .frame()
             .rect_of(&Target::LibraryAsset(id.clone()))
             .unwrap();
-        a.press_with(
-            (q[0] + q[2]) / 2.0,
-            h as f64 - (q[1] + q[3]) / 2.0,
-            false,
-            false,
+        let (tx, ty) = ((q[0] + q[2]) / 2.0, h as f64 - (q[1] + q[3]) / 2.0);
+        a.cursor(tx, ty);
+        let t0 = std::time::Instant::now();
+        a.library_tick(t0);
+        assert!(
+            a.hud.chrome_state.library.tooltip.is_none(),
+            "not before the delay"
+        );
+        a.library_tick(t0 + std::time::Duration::from_millis(600));
+        assert_eq!(
+            a.hud
+                .chrome_state
+                .library
+                .tooltip
+                .as_ref()
+                .map(|t| t.0.as_str()),
+            Some(id.as_str())
+        );
+        a.cursor(tx + 1.0, ty);
+        assert!(
+            a.hud.chrome_state.library.tooltip.is_none(),
+            "a move hides it"
+        );
+        // Drag-to-place: pressed on the tile, moved (the ghost follows), released over
+        // the view -- Python insert_drop: the asset's bottom-centre lands on the
+        // construction plane under the pointer.
+        a.press_with(tx, ty, false, false);
+        a.cursor(tx + 3.0, ty);
+        assert!(
+            a.hud.chrome_state.library.ghost.is_none(),
+            "inside the drag threshold"
         );
         let k = a.scene.active;
         let cam = a.scene.views[k].camera;
         let (vx, vy) = (cam.x0 + cam.width * 0.3, cam.y0 + cam.height * 0.6);
+        a.cursor(vx, vy);
+        let g = a
+            .hud
+            .chrome_state
+            .library
+            .ghost
+            .clone()
+            .expect("the drag ghost");
+        assert_eq!((g.0.as_str(), g.1), (id.as_str(), [vx, h as f64 - vy]));
         let (o, d) = cam.ray(vx, vy);
         let [origin, _, _, z] = cam.cplane;
         let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -926,15 +1030,46 @@ mod tests {
         let drop = [o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t];
         let n = undos(&a);
         a.release(vx, vy);
+        assert!(
+            a.hud.chrome_state.library.ghost.is_none(),
+            "the ghost ends on release"
+        );
         assert_eq!(undos(&a), n + 1, "one Undo step");
         assert_eq!(a.scene.doc.objects.len(), 3);
+        let near = |got: [f64; 3], want: [f64; 3]| (0..3).all(|i| (got[i] - want[i]).abs() < 1e-6);
         let (lo, hi) = crate::geom::bounds(&a.scene.doc.objects[2].geometry).unwrap();
-        // The stored line ran (0,0,0)-(10,0,0): it now starts at the drop point.
-        for (got, want) in [(lo, drop), (hi, [drop[0] + 10.0, drop[1], drop[2]])] {
-            for i in 0..3 {
-                assert!((got[i] - want[i]).abs() < 1e-6, "{got:?} vs {want:?}");
-            }
+        // The stored line ran (0,0,0)-(10,0,0): its bottom-centre (5,0,0) is at the drop.
+        assert!(
+            near(lo, [drop[0] - 5.0, drop[1], drop[2]])
+                && near(hi, [drop[0] + 5.0, drop[1], drop[2]]),
+            "{lo:?} {hi:?} vs {drop:?}"
+        );
+        // A drop next to an object snap lands ON it (Python snap_at), on a ROTATED
+        // construction plane: the line follows the plane's x axis (world Y here).
+        let end = [drop[0] + 5.0, drop[1], drop[2]];
+        if !a.hud.flag("osnap") {
+            a.hud.toggle("osnap");
         }
+        let plane = [
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [-1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+        ];
+        a.scene.views[k].camera.cplane = plane;
+        let cam = a.scene.views[k].camera;
+        let (ex, ey) = crate::snap::project(&cam, end).unwrap();
+        a.hud.encode(w, h, &mut mono).unwrap();
+        a.press_with(tx, ty, false, false);
+        a.cursor(ex + 2.0, ey + 1.0);
+        let n = undos(&a);
+        a.release(ex + 2.0, ey + 1.0);
+        assert_eq!(undos(&a), n + 1, "{}", a.hud.chrome_state.library.status);
+        let (lo, hi) = crate::geom::bounds(&a.scene.doc.objects[3].geometry).unwrap();
+        assert!(
+            near(lo, [end[0], end[1] - 5.0, end[2]]) && near(hi, [end[0], end[1] + 5.0, end[2]]),
+            "snapped to the end, along world Y: {lo:?} {hi:?} vs {end:?}"
+        );
         // Search: the engine's query filters the tiles.
         press(&mut a, Target::LibrarySearch);
         for c in "zz".chars() {
@@ -1286,4 +1421,15 @@ mod tests {
         std::env::remove_var("NARWHAL_LIBRARY_ROOT");
         std::fs::remove_dir_all(&dir).ok();
     }
+}
+
+/// P-E6 pointer state between a tile press and its release, and the hovered tile.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LibUi {
+    /// Window pixel where the tile was pressed.
+    pub press: Option<(f64, f64)>,
+    /// The press has moved past the drag threshold (the ghost follows the pointer).
+    pub moved: bool,
+    /// The hovered tile, the pointer (chrome coordinates, y up) and when it last moved.
+    pub hover: Option<(String, [f64; 2], std::time::Instant)>,
 }

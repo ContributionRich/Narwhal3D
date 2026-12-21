@@ -281,11 +281,7 @@ fn properties_details_button_measures_and_refreshes() {
     };
     let sel = &app.hud.chrome_state.selection[0];
     assert_eq!(sel.no_print, "No");
-    assert!(
-        sel.linetype_scale.contains("not read"),
-        "{}",
-        sel.linetype_scale
-    );
+    assert_eq!(sel.linetype_scale, "1.0", "the decoded default scale");
     assert!(
         app.hud.chrome_state.properties_details.is_empty(),
         "deferred until asked"

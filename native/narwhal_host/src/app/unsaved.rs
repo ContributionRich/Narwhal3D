@@ -252,6 +252,48 @@ mod tests {
         a
     }
 
+    /// P-H3: a chooser Cancel and "no chooser at all" say different things, and
+    /// neither changes the document (Python filedialog CANCEL vs UNAVAILABLE).
+    #[test]
+    fn chooser_cancel_and_unavailable_are_told_apart() {
+        use super::super::Chosen;
+        let mut a = dirty_app();
+        a.dialogs = true;
+        a.file_chooser = |_, _, _, _| Chosen::Cancelled;
+        for (cmd, want) in [
+            ("SaveAs", "SaveAs cancelled"),
+            ("Import", "Import cancelled"),
+            ("Export", "Export cancelled"),
+        ] {
+            typed(&mut a, &format!("{cmd}\n"));
+            assert_eq!(last(&a), want);
+        }
+        assert!(
+            a.is_dirty() && a.scene.doc.objects.len() == 1,
+            "nothing changed"
+        );
+        a.file_chooser = |_, _, _, _| Chosen::Unavailable;
+        typed(&mut a, "SaveAs\n");
+        let t = last(&a);
+        assert!(
+            t.starts_with("No file dialog is available") && t.contains("SaveAs <path>"),
+            "{t}"
+        );
+        typed(&mut a, "Import\n");
+        assert!(last(&a).contains("Import <path>"), "{}", last(&a));
+        assert!(
+            a.is_dirty() && a.scene.doc.objects.len() == 1,
+            "nothing changed"
+        );
+        // The chooser gets Python's title and the document's folder.
+        a.file_chooser = |save, title, start, filters| {
+            assert!(save && title == "Save As" && filters[0].1 == ["3dm"]);
+            assert!(start.is_dir(), "{start:?}");
+            Chosen::Cancelled
+        };
+        typed(&mut a, "SaveAs\n");
+    }
+
     #[test]
     fn exit_with_unsaved_changes_asks_and_cancel_vetoes() {
         let mut a = app();

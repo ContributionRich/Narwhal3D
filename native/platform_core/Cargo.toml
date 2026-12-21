@@ -8,7 +8,7 @@ description = "Dependency-free native platform dialogs for Narwhal 3D"
 
 [lib]
 name = "narwhal_platform_core"
-crate-type = ["cdylib", "staticlib"]
+crate-type = ["cdylib", "staticlib", "rlib"]
 
 [profile.release]
 codegen-units = 1

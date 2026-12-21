@@ -1034,6 +1034,14 @@ impl<'a> Transaction<'a> {
         })
     }
 
+    /// ON_3dmObjectAttributes::LinetypePatternScale: a positive finite factor (1 default).
+    pub fn set_object_linetype_scale(&mut self, id: Id, scale: f64) -> Result<()> {
+        if !(scale.is_finite() && scale > 0.0) {
+            return Err(Error::new("refused: the linetype scale must be a positive number"));
+        }
+        self.edit_attributes(id, |a| a.linetype_scale = scale)
+    }
+
     /// Replace the named construction planes (names unique and non-empty; axes that make a
     /// plane).
     pub fn set_named_cplanes(&mut self, planes: Vec<NamedCPlane>) -> Result<()> {
@@ -1609,7 +1617,18 @@ impl<'a> Transaction<'a> {
         path: &std::path::Path,
         as_block: Option<(&str, [f64; 16])>,
     ) -> Result<Vec<Id>> {
+        self.insert_file_with_units(path, as_block).map(|(ids, _)| ids)
+    }
+
+    /// [`Transaction::insert_file`] also returning the file's own unit system (openNURBS
+    /// ON::LengthUnitSystem); the objects arrive in the file's numbers, unconverted.
+    pub fn insert_file_with_units(
+        &mut self,
+        path: &std::path::Path,
+        as_block: Option<(&str, [f64; 16])>,
+    ) -> Result<(Vec<Id>, u32)> {
         let other = crate::io::open_any(path)?;
+        let file_units = other.units().0;
         if other.object_ids().is_empty() {
             return Err(Error::new("refused: the file holds no objects to insert"));
         }
@@ -1776,12 +1795,12 @@ impl<'a> Transaction<'a> {
             ));
         }
         let Some((name, xform)) = as_block else {
-            return Ok(made);
+            return Ok((made, file_units));
         };
         let (_, instance) = self.create_block(name, [0.0; 3], &made)?;
         let placed = self.doc.transformed_object(instance, &xform)?;
         self.replace_object(placed)?;
-        Ok(vec![instance])
+        Ok((vec![instance], file_units))
     }
 
     /// This document's layer at `path` ("A::B"), creating missing ones like the file's.

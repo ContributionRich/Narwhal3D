@@ -58,13 +58,19 @@ winit = "=0.30.13"
 narwhal-host-scene = { path = "../host_scene", optional = true }
 # Native file dialogs (Open/Save): the XDG desktop portal over D-Bus on Linux (pure
 # Rust, no GTK), Win32 on Windows. Headless runs and tests use typed paths.
-rfd = { version = "=0.18.0", optional = true, default-features = false, features = ["xdg-portal"] }
+# Linux: platform_core's ashpd portal chooser (tells Cancel from "no portal" and never
+# falls back to the host `zenity`, as rfd's portal backend does). Other platforms: rfd.
+narwhal-platform-core = { path = "../platform_core", optional = true }
 # The AI Assistant's viewport image (a small JPEG, pure Rust).
 jpeg-encoder = { version = "=0.6.1", default-features = false }
 
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+# Windows file choosers (Win32; no host program). Linux uses platform_core's portal.
+rfd = { version = "=0.18.0", optional = true, default-features = false }
+
 [features]
 exact = ["dep:narwhal-host-scene"]
-dialogs = ["dep:rfd"]
+dialogs = ["dep:rfd", "dep:narwhal-platform-core"]
 
 [workspace]
 

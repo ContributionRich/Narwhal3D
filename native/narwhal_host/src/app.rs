@@ -130,6 +130,8 @@ pub struct App {
     /// Ask with the native file dialog when Open/Save has no typed path (the window
     /// sets it in a `dialogs` build; headless runs keep typed paths).
     pub dialogs: bool,
+    /// The file chooser (tests replace it; P-H3).
+    pub(crate) file_chooser: FileChooser,
     pub clipboard: Box<dyn Clipboard>,
     /// The Osnap settings (enabled modes, Disable, Project, radius, SnapToLocked).
     pub osnap: narwhal_host_snaps::Settings,
@@ -209,6 +211,7 @@ pub struct App {
     pub last_issue_url: Option<String>,
     /// The Library tile pressed and not yet released (drag-to-place).
     library_drag: Option<String>,
+    library_ui: library::LibUi,
     /// Library thumbnails registered with the painter: thumbnail path -> image id.
     library_thumbs: std::collections::BTreeMap<String, u32>,
     /// The running autosave: the document generation and path it follows.
@@ -980,9 +983,93 @@ fn clip(cam: &crate::camera::Camera, a: (f64, f64), b: (f64, f64)) -> Option<[(f
     })
 }
 
+/// A file chooser's answer (Python `filedialog` OK / CANCEL / UNAVAILABLE).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Chosen {
+    #[cfg_attr(not(feature = "dialogs"), allow(dead_code))]
+    Path(std::path::PathBuf),
+    #[cfg_attr(not(feature = "dialogs"), allow(dead_code))]
+    Cancelled,
+    /// No chooser could be shown (no portal, no session bus, a build without
+    /// `dialogs`, or NARWHAL3D_NO_DIALOGS): the command asks for a typed name.
+    Unavailable,
+}
+
+/// Python `filedialog.start_dir`: the current file's folder, else the home folder.
+pub(crate) fn start_dir(doc: Option<&std::path::Path>) -> std::path::PathBuf {
+    doc.and_then(|p| p.parent())
+        .filter(|d| d.is_dir())
+        .map(std::path::Path::to_path_buf)
+        .or_else(|| std::env::var_os("HOME").map(Into::into))
+        .unwrap_or_default()
+}
+
+/// The system file chooser. `start` is a folder or a full suggested path.
+#[cfg(feature = "dialogs")]
+pub(crate) fn choose_file(
+    save: bool,
+    title: &str,
+    start: &std::path::Path,
+    filters: &[(&str, &[&str])],
+) -> Chosen {
+    if std::env::var_os("NARWHAL3D_NO_DIALOGS").is_some() {
+        return Chosen::Unavailable;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use narwhal_platform_core::portal;
+        let decoded: Vec<(String, Vec<String>)> = filters
+            .iter()
+            .map(|(n, exts)| {
+                (
+                    n.to_string(),
+                    exts.iter().map(|e| format!("*.{e}")).collect(),
+                )
+            })
+            .collect();
+        match portal::show_file_dialog(save, title, &start.to_string_lossy(), &decoded) {
+            Ok(Some(p)) => Chosen::Path(p.into()),
+            Ok(None) => Chosen::Cancelled,
+            // A portal that answered with a failure, or none at all: no chooser was shown.
+            Err(_) => Chosen::Unavailable,
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let mut d = filters.iter().fold(
+            rfd::FileDialog::new().set_title(title),
+            |d, (name, exts)| d.add_filter(*name, exts),
+        );
+        if start.is_dir() {
+            d = d.set_directory(start);
+        } else {
+            if let Some(dir) = start.parent().filter(|p| p.is_dir()) {
+                d = d.set_directory(dir);
+            }
+            if let Some(n) = start.file_name() {
+                d = d.set_file_name(n.to_string_lossy());
+            }
+        }
+        match if save { d.save_file() } else { d.pick_file() } {
+            Some(p) => Chosen::Path(p),
+            None => Chosen::Cancelled,
+        }
+    }
+}
+
 #[cfg(not(feature = "dialogs"))]
-fn ask_print_path(_: usize, _: &std::path::Path) -> Result<Option<std::path::PathBuf>, ()> {
-    Err(())
+pub(crate) fn choose_file(_: bool, _: &str, _: &std::path::Path, _: &[(&str, &[&str])]) -> Chosen {
+    Chosen::Unavailable
+}
+
+pub(crate) type FileChooser = fn(bool, &str, &std::path::Path, &[(&str, &[&str])]) -> Chosen;
+
+/// Print's file: the save chooser for the chosen printer's format, starting at `start`
+/// (Python `filedialog.ask_save_path("Print", start, (filter,))`).
+fn ask_print_path(choose: FileChooser, destination: usize, start: &std::path::Path) -> Chosen {
+    use narwhal_host_chrome::panels::print_dialog::DESTINATIONS;
+    let (name, ext) = DESTINATIONS[destination.min(DESTINATIONS.len() - 1)];
+    choose(true, "Print", start, &[(name, &[&ext[1..]])])
 }
 
 fn unit(v: P3) -> Option<P3> {
@@ -1098,6 +1185,7 @@ impl App {
             generation: 0,
             seen_revision: 0,
             dialogs: false,
+            file_chooser: choose_file,
             clipboard: Box::new(MemoryClipboard::default()),
             thumbnail: None,
             // SnapToLocked is off by default, as in the narwhal3d app (osnap.py,
@@ -1147,6 +1235,7 @@ impl App {
             url_opener: None,
             last_issue_url: None,
             library_drag: None,
+            library_ui: Default::default(),
             library_thumbs: Default::default(),
             autosave: None,
             press: None,
@@ -4946,6 +5035,7 @@ impl App {
         }
         let _ = self.chrome_input(ChromeInput::PointerMove { x, y });
         self.cursor = Some((x, y));
+        self.library_pointer(x, y);
         if let Some(d) = self.divider {
             self.divider = Some(self.drag_divider(d, x, y));
             self.scene.layout_views();
@@ -14413,6 +14503,8 @@ mod view_preferences {
 
 #[cfg(test)]
 mod host_gaps {
+    #[cfg(feature = "exact")]
+    use super::tests::last;
     use super::tests::{app, typed};
     use crate::authority as au;
     use narwhal_host_document as hd;

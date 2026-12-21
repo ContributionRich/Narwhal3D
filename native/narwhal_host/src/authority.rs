@@ -748,9 +748,22 @@ impl Authority {
         }
     }
 
-    /// [`Authority::import`] moved by `offset` (the asset's own origin lands there), in
-    /// the same ONE Undo step. Exact objects move exactly (host_document transforms).
-    pub fn import_at(&mut self, path: &Path, offset: [f64; 3]) -> Result<usize, String> {
+    /// A Library asset inserted as Python `library_geometry._insert_prepared` places it:
+    /// the bottom-centre of its bounding box (x/y centre, lowest z) is mapped
+    /// plane-to-plane onto `plane` (`[origin, x, y, z]`, the view's construction plane)
+    /// with its origin moved to `point` when given. ONE Undo step; exact objects move
+    /// exactly (host_document transforms; a uniform scale is a similarity for masters). A
+    /// .3dm/.narwhal asset whose unit system differs from the document's is scaled by the
+    /// unit factor about the origin BEFORE the base is placed (Python scales the source
+    /// numbers into the destination units, then places). The box is the union of the
+    /// arrived objects' bounds in the file's own numbers: exact where an exact shape
+    /// exists, the vertex box for a mesh or point.
+    pub fn import_placed(
+        &mut self,
+        path: &Path,
+        point: Option<[f64; 3]>,
+        plane: [[f64; 3]; 4],
+    ) -> Result<usize, String> {
         let layer = self.layer()?;
         let step = has_ext(path, &["step", "stp"]);
         if !step && !has_ext(path, &["3dm", "narwhal"]) {
@@ -759,17 +772,48 @@ impl Authority {
                 path.display()
             ));
         }
-        let m = [
-            1.0, 0.0, 0.0, offset[0], 0.0, 1.0, 0.0, offset[1], 0.0, 0.0, 1.0, offset[2], 0.0, 0.0,
-            0.0, 1.0,
-        ];
-        let mut t = self.doc.begin("Import");
+        let mut t = self.doc.begin("Insert library asset");
+        let doc_units = t.document().units().0;
         let made = if step {
-            t.import_step(path, layer)
+            // STEP is read straight into the document's units
+            t.import_step(path, layer).map(|ids| (ids, 1.0))
         } else {
-            t.insert_file(path, None)
+            t.insert_file_with_units(path, None)
+                .and_then(|(ids, from)| {
+                    let factor = if from == doc_units {
+                        1.0
+                    } else {
+                        hd::Document::unit_scale(from, doc_units)?
+                    };
+                    Ok((ids, factor))
+                })
         };
-        let moved = made.and_then(|ids| {
+        let moved = made.and_then(|(ids, factor)| {
+            let mut lo = [f64::INFINITY; 3];
+            let mut hi = [f64::NEG_INFINITY; 3];
+            for id in &ids {
+                if let Ok(b) = t.document().placement_bounds(*id) {
+                    for k in 0..3 {
+                        lo[k] = lo[k].min(b[k]);
+                        hi[k] = hi[k].max(b[k + 3]);
+                    }
+                }
+            }
+            let base = if lo[0].is_finite() {
+                [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, lo[2]]
+            } else {
+                [0.0; 3]
+            };
+            let base = [base[0] * factor, base[1] * factor, base[2] * factor];
+            let mut m = placement(base, point.unwrap_or(plane[0]), plane);
+            if factor != 1.0 {
+                // placement * Scale(factor): scale the linear part, translation unchanged
+                for i in 0..3 {
+                    for j in 0..3 {
+                        m[i * 4 + j] *= factor;
+                    }
+                }
+            }
             for id in &ids {
                 let o = t.document().transformed_object(*id, &m)?;
                 t.replace_object(o)?;
@@ -1797,4 +1841,19 @@ pub fn layer_tree(doc: &hd::Document) -> Vec<(usize, usize)> {
             .map(|i| (i, 0)),
     );
     rows
+}
+
+/// Row-major 4x4 taking world-XY at `base` onto `plane`'s axes at `to`
+/// (rhino3dm `Transform.PlaneToPlane(Plane(base, Z), destination)`).
+pub(crate) fn placement(base: [f64; 3], to: [f64; 3], plane: [[f64; 3]; 4]) -> [f64; 16] {
+    let [_, x, y, z] = plane;
+    let mut m = [0.0; 16];
+    for i in 0..3 {
+        m[i * 4] = x[i];
+        m[i * 4 + 1] = y[i];
+        m[i * 4 + 2] = z[i];
+        m[i * 4 + 3] = to[i] - (x[i] * base[0] + y[i] * base[1] + z[i] * base[2]);
+    }
+    m[15] = 1.0;
+    m
 }

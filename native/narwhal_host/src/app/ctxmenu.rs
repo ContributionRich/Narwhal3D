@@ -140,10 +140,10 @@ impl App {
         match actions.into_iter().nth(row) {
             Some(Action::Repeat) => self.key(Key::Ret, 0, ""),
             Some(Action::Customise) => {
-                self.hud.cmd.message(
-                    "Add items to this menu (Options > Context Menus) is not implemented in \
-                     the native host yet",
-                );
+                // Today's app: narwhal.menu_todo(label, command="OptionsPage").
+                self.hud
+                    .cmd
+                    .message("Add items to this menu... (OptionsPage) is not implemented yet");
                 self.sync();
                 Changed {
                     redraw: true,
@@ -249,7 +249,11 @@ mod tests {
         a.context_menu();
         pick(&mut a, "Add items to this menu...");
         let t = a.hud.cmd.transcript().last().unwrap();
-        assert!(t.contains("not implemented"), "{t}");
+        assert_eq!(
+            t,
+            "Add items to this menu... (OptionsPage) is not implemented yet"
+        );
+        assert!(a.hud.choose_popup.is_none(), "the menu closed");
         // Control points selected: the Control Point menu.
         a.sel_points = vec![Default::default()];
         assert_eq!(a.context_menu_kind(), Menu::ControlPoint);

@@ -645,6 +645,9 @@ mod window {
                     ));
                 }
             }
+            // P-E6: the Library tile tooltip after the hover delay.
+            let c = self.app.library_tick(Instant::now());
+            self.apply(c);
             if let Err(e) = self.app.autosave_tick(Instant::now()) {
                 self.app.hud.cmd.message(format!("AutoSave: {e}"));
             }

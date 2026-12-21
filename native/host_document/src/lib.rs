@@ -280,6 +280,8 @@ pub struct Attributes {
     pub print_width_source: u8,
     /// The object's own print width in millimetres: 0 the default width, below 0 not printed.
     pub print_width: f64,
+    /// ON_3dmObjectAttributes::LinetypePatternScale (1.0 by default).
+    pub linetype_scale: f64,
     /// The attribute record the edited fields above are applied onto.
     pub base: Payload,
 }
@@ -1206,6 +1208,7 @@ impl Document {
                 print_color: [0, 0, 0, 255],
                 print_width_source: SOURCE_LAYER,
                 print_width: 0.0,
+                linetype_scale: 1.0,
                 base: Payload::Archive(ffi::default_attributes()?.into()),
             },
             geometry: Geometry {
@@ -1557,6 +1560,22 @@ impl Document {
             out[k] = v.as_f64().ok_or_else(|| Error::new("no exact bounds"))?;
         }
         Ok(out)
+    }
+
+    /// The box `[xmin, ymin, zmin, xmax, ymax, zmax]` a placement measures an object by:
+    /// the exact OCCT bounds where it has an exact shape (masters, breps, curves), else
+    /// the geometry's own openNURBS box, which is exact for a mesh or a point (its vertices
+    /// ARE the geometry). Never a display proxy's box for an exact object.
+    pub fn placement_bounds(&self, id: Id) -> Result<[f64; 6]> {
+        if let Ok(b) = self.exact_bounds(id) {
+            return Ok(b);
+        }
+        let info = codec::parse_geometry_info(&ffi::geometry_info(&self.geometry_archive(id)?)?)?;
+        if info.bbox.iter().all(|v| v.is_finite()) && info.bbox[0] <= info.bbox[3] {
+            Ok(info.bbox)
+        } else {
+            Err(Error::new("no finite bounding box"))
+        }
     }
 
     /// The exact OCCT shape of object `id`: its master, an exact brep form, or a curve's
