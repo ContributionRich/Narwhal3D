@@ -2739,7 +2739,6 @@ impl App {
         self.note_object_alignment_fallback();
         self.hud.chrome_state.osnap = crate::ui::osnap_panel_rows(&self.osnap);
         self.sync_history_grids();
-        self.note_object_alignment_fallback();
         if let Some(notice) = self
             .history
             .authority
