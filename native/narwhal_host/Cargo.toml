@@ -22,6 +22,8 @@ narwhal-document-core = { path = "../document_core" }
 narwhal-pure-core = { path = "../pure_core" }
 # Print's CorelDRAW v15 package (the writer the Python cdr_writer calls).
 narwhal-cdr-core = { path = "../cdr_core" }
+# Print's CorelDRAW v17 package (the bundled helper's write17, as a library).
+narwhal-cdr-multiversion = { path = "../cdr_multiversion" }
 narwhal-selection-core = { path = "../selection_core" }
 narwhal_ui_core = { path = "../ui_core" }
 narwhal-host-chrome = { path = "../host_chrome" }

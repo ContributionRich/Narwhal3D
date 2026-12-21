@@ -578,6 +578,17 @@ mod tests {
         super::super::print_out::write_page(&cdr, &page, "plan", "15").unwrap();
         let bytes = std::fs::read(&cdr).unwrap();
         assert!(bytes.starts_with(b"PK"), "a CorelDRAW package");
+        // Version 17: the bundled helper's writer, reopened strictly as v17 with both
+        // strokes (embedded_cdr.write_v17).
+        let v17 = dir.join("plan17.cdr");
+        super::super::print_out::write_page(&v17, &page, "plan", "17").unwrap();
+        let bytes = std::fs::read(&v17).unwrap();
+        assert_eq!(narwhal_cdr_multiversion::reopen(&bytes), Ok((17, 2)));
+        assert_eq!(
+            narwhal_cdr_multiversion::reopen(&std::fs::read(&cdr).unwrap()).map(|r| r.0),
+            Err("UNSUPPORTED_VERSION:15".into()),
+            "version 15 stays the v15 writer"
+        );
         // Perspective: refused, nothing written.
         a.scene.active = a
             .scene

@@ -464,15 +464,11 @@ pub(crate) fn write_page(
             )
             .map_err(refused)?
         }
-        "cdr" => {
-            if cdr_version != "15" {
-                return Err(format!(
-                    "CorelDRAW version {cdr_version} output is not implemented in the native \
-                     host yet -- choose version 15 (2015/X7)"
-                ));
-            }
-            cdr_v15(page, title)?
-        }
+        "cdr" => match cdr_version {
+            "15" => cdr_v15(page, title)?,
+            "17" => cdr_v17(page, title)?,
+            v => return Err(format!("CDR output version must be 15 or 17, not {v}")),
+        },
         _ => {
             return Err(format!(
                 "{}: print/export writes .pdf, .ai, .svg, .dxf or .cdr",
@@ -513,6 +509,33 @@ fn cdr_v15(page: &Page, title: &str) -> Result<Vec<u8>, String> {
         "title": title, "strokes": strokes, "layers": layers,
     });
     narwhal_cdr_core::package_v15(request.to_string().as_bytes())
+}
+
+/// embedded_cdr.write_v17: the bundled helper's request, packaged by its writer
+/// (strictly reopened as version 17 with every stroke).
+fn cdr_v17(page: &Page, title: &str) -> Result<Vec<u8>, String> {
+    let mut layers: Vec<String> = Vec::new();
+    let mut strokes = Vec::new();
+    for s in page.strokes.iter().filter(|s| !s.beziers.is_empty()) {
+        let layer = if s.layer.is_empty() {
+            "Layer 1".to_string()
+        } else {
+            s.layer.clone()
+        };
+        if !layers.contains(&layer) {
+            layers.push(layer.clone());
+        }
+        strokes.push(serde_json::json!({
+            "beziers": s.beziers, "closed": s.closed, "rgb": s.rgb,
+            "width_mm": s.width_mm, "layer": layer,
+        }));
+    }
+    let request = serde_json::json!({
+        "page_w_mm": page.width_mm, "page_h_mm": page.height_mm,
+        "title": title, "hairline": false, "strokes": strokes, "layers": layers,
+    });
+    narwhal_cdr_multiversion::encode_v17(request.to_string().as_bytes())
+        .map_err(|e| format!("cannot write CDR v17: {e}"))
 }
 
 #[cfg(test)]
