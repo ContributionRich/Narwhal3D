@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "count": 4818,
+  "count": 4835,
   "sites": [
     {
       "file": "blender_patches/apply_deferred_first_present.py",
@@ -12978,6 +12978,11 @@
       "occurrence": 4
     },
     {
+      "file": "native/narwhal_host/src/app/picture.rs",
+      "symbol": "gpu",
+      "occurrence": 5
+    },
+    {
       "file": "native/narwhal_host/src/lib.rs",
       "symbol": "gpu",
       "occurrence": 1
@@ -14141,6 +14146,86 @@
       "file": "native/narwhal_host/tests/ui_band.rs",
       "symbol": "gpu.painter",
       "occurrence": 1
+    },
+    {
+      "file": "native/narwhal_host/tests/view_cube_acceptance.rs",
+      "symbol": "gpu",
+      "occurrence": 1
+    },
+    {
+      "file": "native/narwhal_host/tests/view_cube_acceptance.rs",
+      "symbol": "gpu",
+      "occurrence": 2
+    },
+    {
+      "file": "native/narwhal_host/tests/view_cube_acceptance.rs",
+      "symbol": "gpu",
+      "occurrence": 3
+    },
+    {
+      "file": "native/narwhal_host/tests/view_cube_acceptance.rs",
+      "symbol": "gpu",
+      "occurrence": 4
+    },
+    {
+      "file": "native/narwhal_host/tests/view_cube_acceptance.rs",
+      "symbol": "gpu",
+      "occurrence": 5
+    },
+    {
+      "file": "native/narwhal_host/tests/view_cube_acceptance.rs",
+      "symbol": "gpu",
+      "occurrence": 6
+    },
+    {
+      "file": "native/narwhal_host/tests/view_cube_acceptance.rs",
+      "symbol": "gpu",
+      "occurrence": 7
+    },
+    {
+      "file": "native/narwhal_host/tests/view_cube_acceptance.rs",
+      "symbol": "gpu",
+      "occurrence": 8
+    },
+    {
+      "file": "native/narwhal_host/tests/view_cube_acceptance.rs",
+      "symbol": "gpu",
+      "occurrence": 9
+    },
+    {
+      "file": "native/narwhal_host/tests/viewport_layout.rs",
+      "symbol": "gpu",
+      "occurrence": 1
+    },
+    {
+      "file": "native/narwhal_host/tests/viewport_layout.rs",
+      "symbol": "gpu",
+      "occurrence": 2
+    },
+    {
+      "file": "native/narwhal_host/tests/viewport_layout.rs",
+      "symbol": "gpu",
+      "occurrence": 3
+    },
+    {
+      "file": "native/narwhal_host/tests/viewport_layout.rs",
+      "symbol": "gpu",
+      "occurrence": 4
+    },
+    {
+      "file": "native/narwhal_host/tests/viewport_layout.rs",
+      "symbol": "gpu",
+      "occurrence": 5
+    },
+    {
+      "file": "native/narwhal_host/tests/viewport_layout.rs",
+      "symbol": "gpu",
+      "occurrence": 6
+    },
+    {
+      "file": "native/narwhal_host/tests/viewport_layout.rs",
+      "symbol": "gpu",
+      "occurrence": 7
     },
     {
       "file": "native/selection_core/src/lib.rs",
