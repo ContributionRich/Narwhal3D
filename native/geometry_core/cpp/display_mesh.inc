@@ -896,6 +896,31 @@ extern "C" std::int32_t narwhal_occt_adapter_validation_threads(const std::int32
   }
 }
 
+// Independent fixture check: no tangent normalization or orientation decisions.
+extern "C" int narwhal_occt_adapter_stationary_derivative_orders(
+    const std::uint8_t* data, std::size_t length, double expected_knot,
+    std::uint32_t* orders) noexcept {
+  try {
+    ShapeMap edges;
+    map_shapes(deserialize_shape(data, length), TopAbs_EDGE, edges);
+    if (edges.Extent() != 1) return kInvalidArgument;
+    double first = 0., last = 0.;
+    const auto curve = Handle(Geom_BSplineCurve)::DownCast(
+        BRep_Tool::Curve(TopoDS::Edge(edges.FindKey(1)), first, last));
+    if (curve.IsNull() || curve->NbKnots() != 3 || curve->Knot(2) != expected_knot)
+      return kInvalidArgument;
+    for (int side = 0; side < 2; ++side) {
+      orders[side] = 0;
+      for (int order = 1; order <= curve->Degree(); ++order) {
+        const double magnitude = curve->LocalDN(expected_knot, 1+side, 2+side, order).Magnitude();
+        if (!std::isfinite(magnitude)) return kKernelFailure;
+        if (magnitude != 0.) { orders[side] = static_cast<std::uint32_t>(order); break; }
+      }
+    }
+    return kOk;
+  } catch (...) { return kKernelFailure; }
+}
+
 // occt_backend.extrusion_kink_parameters: the exact interior G1 breaks (extrusion_kinks, the
 // same one-degree rule extrusion_crease_curves uses) of the 3D curve of the ONE edge in
 // `data` -- none when that curve is not a B-spline. Writes up to `capacity` parameters and

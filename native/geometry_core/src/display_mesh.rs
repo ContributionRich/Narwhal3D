@@ -1941,6 +1941,93 @@ mod tests {
     }
 
     #[test]
+    fn exact_extrusion_kinks_distinguish_stationary_spans() {
+        use serde_json::json;
+        extern "C" {
+            fn narwhal_occt_adapter_stationary_derivative_orders(
+                data: *const u8,
+                length: usize,
+                knot: f64,
+                orders: *mut u32,
+            ) -> i32;
+        }
+        let p = |x, y| [x, y, 0];
+        let z = p(0, 0);
+        let left2 = [p(-2, 0), p(-1, 0), z, z];
+        let left3 = [p(-2, 0), z, z, z];
+        let right2 = [z, p(1, 0), p(2, 0)];
+        let right3 = [z, z, p(2, 0)];
+        for [start, mid, end] in [[2.0, 5.0, 8.0], [-8.0, -5.0, -2.0]] {
+            let query = |degree, multiplicity, poles: &[[i32; 3]], expected_orders| {
+                let knots = [
+                    vec![start; degree],
+                    vec![mid; multiplicity],
+                    vec![end; degree],
+                ]
+                .concat();
+                let profile = json!({
+                    "ctype": "nurbs", "degree": degree, "poles": poles,
+                    "knots": knots, "weights": vec![1.0; poles.len()],
+                });
+                let wire =
+                    crate::recipe_profiles::wire_bytes(profile.to_string().as_bytes(), false)
+                        .expect("exact stationary profile");
+                let mut orders = [u32::MAX; 2];
+                assert_eq!(
+                    unsafe {
+                        narwhal_occt_adapter_stationary_derivative_orders(
+                            wire.as_ptr(),
+                            wire.len(),
+                            mid,
+                            orders.as_mut_ptr(),
+                        )
+                    },
+                    ADAPTER_OK
+                );
+                assert_eq!(
+                    orders, expected_orders,
+                    "independent LocalDN orders at {mid}"
+                );
+                kink_parameters(&wire)
+            };
+            for (label, left, right, kink, orders) in [
+                ("smooth order 2", left2, right2, false, [2, 2]),
+                ("kink order 2", left2, [z, p(0, 1), p(0, 2)], true, [2, 2]),
+                (
+                    "cusp order 2",
+                    [p(2, 0), p(1, 0), z, z],
+                    right2,
+                    true,
+                    [2, 2],
+                ),
+                ("smooth order 3", left3, right3, false, [3, 3]),
+                ("kink order 3", left3, [z, z, p(0, 2)], true, [3, 3]),
+                ("mixed orders", left2, right3, false, [2, 3]),
+            ] {
+                let expected = if kink { vec![mid] } else { vec![] };
+                assert_eq!(
+                    query(3, 3, &[&left[..], &right[..]].concat(), orders),
+                    Ok(expected),
+                    "{label}"
+                );
+            }
+            // The simple knots are C1/C2, but the zero derivative still matters.
+            assert_eq!(
+                query(2, 1, &[p(1, 0), z, z, p(1, 0)], [2, 2]),
+                Ok(vec![mid])
+            );
+            assert_eq!(
+                query(3, 1, &[p(-1, 0), z, z, z, p(1, 0)], [3, 3]),
+                Ok(vec![])
+            );
+            assert_eq!(
+                query(3, 3, &[z, z, z, z, z, p(1, 0), p(2, 0)], [0, 2]),
+                Err(ERROR_POLICY_REFUSED),
+            );
+        }
+    }
+
+    #[test]
     fn kink_parameters_find_the_exact_g1_breaks_of_one_edge() {
         let wire = |json: &str| crate::recipe_profiles::wire_bytes(json.as_bytes(), false).unwrap();
         // A degree-1 corner at knot 1, a 45-degree bend at 2 and a straight knot at 3.

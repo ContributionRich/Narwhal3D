@@ -11,6 +11,7 @@ import math
 import os
 from pathlib import Path
 import runpy
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,73 +22,24 @@ print('PUBLIC_LOADED_BRIDGE', b.__file__)
 print('PUBLIC_LOADED_BACKEND', oc.__file__)
 
 
-def stationary_tangent_tests():
-    from OCP.collections import Array1_gp_Pnt, Array1_double, Array1_int
-    from OCP.Geom import Geom_BSplineCurve
-    from OCP.gp import gp_Pnt
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
-
-    # The one-sided-tangent rule is native (geometry_core extrusion_kinks); its first-order-
-    # only and left-sign mutants are native mutants, recorded in the retirement ledger.
-    tangent = lambda curve: oc.extrusion_kink_parameters(BRepBuilderAPI_MakeEdge(curve).Edge())
-    if os.environ.get('TANGENT_MUTATION', '') == 'skip':
-        tangent = lambda curve: []
-
-    def native(points, degree, domain, multiplicity):
-        poles = Array1_gp_Pnt(1, len(points))
-        weights = Array1_double(1, len(points))
-        for i, point in enumerate(points, 1):
-            poles.SetValue(i, gp_Pnt(*point)); weights.SetValue(i, 1.0)
-        knots, mult = Array1_double(1, 3), Array1_int(1, 3)
-        for i, value in enumerate(domain, 1):
-            knots.SetValue(i, value)
-            mult.SetValue(i, multiplicity if i == 2 else degree + 1)
-        return Geom_BSplineCurve(poles, weights, knots, mult, degree, False)
-
-    z = (0, 0, 0)
-    left2 = [(-2, 0, 0), (-1, 0, 0), z, z]
-    left3 = [(-2, 0, 0), z, z, z]
-    right2 = [z, (1, 0, 0), (2, 0, 0)]
-    right3 = [z, z, (2, 0, 0)]
-    cases = [('smooth-order2', left2 + right2, []),
-             ('kink-order2', left2 + [z, (0, 1, 0), (0, 2, 0)], 'kink'),
-             ('cusp-order2', [(2, 0, 0), (1, 0, 0), z, z] + right2, 'kink'),
-             ('smooth-order3', left3 + right3, []),
-             ('kink-order3', left3 + [z, z, (0, 2, 0)], 'kink'),
-             ('smooth-mixed-orders', left2 + right3, [])]
-    checks = 0
-    for domain in ((2.0, 5.0, 8.0), (-8.0, -5.0, -2.0)):
-        for label, points, expected in cases:
-            curve = native(points, 3, domain, 3)
-            assert curve.LocalDN(domain[1], 1, 2, 1).Magnitude() == 0
-            assert curve.LocalDN(domain[1], 2, 3, 1).Magnitude() == 0
-            try:
-                actual = tangent(curve)
-            except oc.KernelError as error:
-                raise AssertionError(f'valid stationary {label} {domain} must have a one-sided tangent: {error}') from error
-            want = [domain[1]] if expected == 'kink' else []
-            assert actual == want, (label, domain, actual, want)
-            checks += 1
-        # C1 parametric continuity does NOT guarantee G1 when the derivative is
-        # zero: x(t)=t^2 reverses direction at the simple interior knot.
-        cusp = native([(1, 0, 0), z, z, (1, 0, 0)], 2, domain, 1)
-        assert tangent(cusp) == [domain[1]], 'a stationary C1 cusp must not be skipped by knot multiplicity'
-        # Conversely, an odd-order stationary parametrization stays smooth.
-        smooth = native([(-1, 0, 0), z, z, z, (1, 0, 0)], 3, domain, 1)
-        assert tangent(smooth) == [], 'a stationary C2 odd-order curve is G1 smooth'
-        checks += 2
-        degenerate = native([z, z, z, z, z, (1, 0, 0), (2, 0, 0)], 3, domain, 3)
-        try:
-            tangent(degenerate)
-        except oc.KernelError as error:
-            assert 'undefined tangent' in str(error)
-        else:
-            raise AssertionError('a truly constant one-sided span must still decline')
-        checks += 1
-    print('STATIONARY_TANGENTS', checks, 'exact native one-sided cases PASS')
+# The 18-case derivative and kink matrix runs in the native geometry-core suite.
+# Keep the actual Python API's named refusal as a headless transport witness.
+def stationary_tangent_refusal():
+    wire = oc.wire_from_curve(dict(ctype='nurbs', degree=3,
+        poles=[[0, 0, 0]] * 5 + [[1, 0, 0], [2, 0, 0]],
+        weights=[1.] * 7, knots=[2.] * 3 + [5.] * 3 + [8.] * 3))
+    try:
+        oc.extrusion_kink_parameters(wire)
+    except oc.KernelError as error:
+        assert str(error) == 'extrusion profile has an undefined tangent'
+    else:
+        raise AssertionError('a constant one-sided span must still decline')
 
 
-stationary_tangent_tests()
+stationary_tangent_refusal()
+if '--stationary-only' in sys.argv:
+    print('PASS native stationary-tangent host refusal')
+    raise SystemExit(0)
 
 MUTATION = os.environ.get('CREASE_MUTATION', '')
 if MUTATION == 'split':
