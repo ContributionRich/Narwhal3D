@@ -107,7 +107,16 @@ impl Rebuild {
         let counts = (!counts.is_empty()).then_some(counts.as_slice());
         let actions = self
             .popup
-            .handle_key(w.max(1.0), h.max(1.0), s, counts, kind, text, shift, &mut measure)
+            .handle_key(
+                w.max(1.0),
+                h.max(1.0),
+                s,
+                counts,
+                kind,
+                text,
+                shift,
+                &mut measure,
+            )
             .ok()?;
         actions.into_iter().find_map(|a| match a {
             HostAction::SetClipboard { text } => Some(text),

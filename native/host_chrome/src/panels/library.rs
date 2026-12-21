@@ -38,8 +38,12 @@ pub enum MenuOp {
     ChooseAssetFile,
     /// OURS (native addition kept from the first native panel): add the saved file.
     AddCurrentFile,
-    PackageImport { replace: bool },
-    PackageExport { current: bool },
+    PackageImport {
+        replace: bool,
+    },
+    PackageExport {
+        current: bool,
+    },
     Insert(String),
     RefreshPreview(String),
 }
@@ -178,27 +182,63 @@ impl LibraryPanel {
         let mut rows = Vec::new();
         match menu {
             LibMenu::Add => {
-                rows.push(("Add selected object…".into(), MenuOp::OpenForm(FormMode::Capture)));
+                rows.push((
+                    "Add selected object…".into(),
+                    MenuOp::OpenForm(FormMode::Capture),
+                ));
                 rows.push(("Import asset file…".into(), MenuOp::ChooseAssetFile));
                 rows.push(("Add current file".into(), MenuOp::AddCurrentFile));
             }
             LibMenu::Manage => {
-                rows.push(("Import library — merge…".into(), MenuOp::PackageImport { replace: false }));
-                rows.push(("Import library — replace…".into(), MenuOp::PackageImport { replace: true }));
-                rows.push(("Export all categories…".into(), MenuOp::PackageExport { current: false }));
-                rows.push(("Export current category…".into(), MenuOp::PackageExport { current: true }));
-                rows.push(("New category…".into(), MenuOp::OpenForm(FormMode::CreateCategory)));
-                if self.category_id().is_some_and(|c| !c.is_empty() && c != "uncategorized") {
-                    rows.push(("Rename category…".into(), MenuOp::OpenForm(FormMode::RenameCategory)));
-                    rows.push(("Delete category…".into(), MenuOp::OpenForm(FormMode::DeleteCategory)));
+                rows.push((
+                    "Import library — merge…".into(),
+                    MenuOp::PackageImport { replace: false },
+                ));
+                rows.push((
+                    "Import library — replace…".into(),
+                    MenuOp::PackageImport { replace: true },
+                ));
+                rows.push((
+                    "Export all categories…".into(),
+                    MenuOp::PackageExport { current: false },
+                ));
+                rows.push((
+                    "Export current category…".into(),
+                    MenuOp::PackageExport { current: true },
+                ));
+                rows.push((
+                    "New category…".into(),
+                    MenuOp::OpenForm(FormMode::CreateCategory),
+                ));
+                if self
+                    .category_id()
+                    .is_some_and(|c| !c.is_empty() && c != "uncategorized")
+                {
+                    rows.push((
+                        "Rename category…".into(),
+                        MenuOp::OpenForm(FormMode::RenameCategory),
+                    ));
+                    rows.push((
+                        "Delete category…".into(),
+                        MenuOp::OpenForm(FormMode::DeleteCategory),
+                    ));
                 }
             }
             LibMenu::Asset(id) => {
                 rows.push(("Insert into model".into(), MenuOp::Insert(id.clone())));
-                rows.push(("Rename asset…".into(), MenuOp::OpenForm(FormMode::RenameAsset)));
-                rows.push(("Move to category…".into(), MenuOp::OpenForm(FormMode::MoveAsset)));
+                rows.push((
+                    "Rename asset…".into(),
+                    MenuOp::OpenForm(FormMode::RenameAsset),
+                ));
+                rows.push((
+                    "Move to category…".into(),
+                    MenuOp::OpenForm(FormMode::MoveAsset),
+                ));
                 rows.push(("Refresh preview".into(), MenuOp::RefreshPreview(id.clone())));
-                rows.push(("Remove from Library…".into(), MenuOp::OpenForm(FormMode::RemoveAsset)));
+                rows.push((
+                    "Remove from Library…".into(),
+                    MenuOp::OpenForm(FormMode::RemoveAsset),
+                ));
             }
         }
         rows
@@ -207,7 +247,9 @@ impl LibraryPanel {
     /// Opens a form (ui_core `open_form`): the initial name, the category (the asset's,
     /// else the filter's, else Uncategorized); New category keeps the form it came from.
     pub fn open_form(&mut self, mode: FormMode, asset: Option<&str>, source: Option<&str>) {
-        let asset = asset.and_then(|id| self.assets.iter().find(|a| a.id == id)).cloned();
+        let asset = asset
+            .and_then(|id| self.assets.iter().find(|a| a.id == id))
+            .cloned();
         let mut name = match (&asset, mode) {
             (Some(a), _) => a.name.clone(),
             (None, FormMode::RenameCategory) => self
@@ -313,7 +355,13 @@ impl Chrome {
         // Header: category filter, then "+" (Add to Library) and "..." (Library menu).
         let btn = row;
         let cat_box = [x0, y - row, (x1 - 2.0 * (btn + gap)).max(x0), y];
-        boxed(l, cat_box, &format!("Category: {cat}"), Target::LibraryCategory, false)?;
+        boxed(
+            l,
+            cat_box,
+            &format!("Category: {cat}"),
+            Target::LibraryCategory,
+            false,
+        )?;
         let add_box = [cat_box[2] + gap, y - row, cat_box[2] + gap + btn, y];
         let manage_box = [add_box[2] + gap, y - row, x1, y];
         boxed(l, add_box, "+", Target::LibraryAdd, true)?;
@@ -333,7 +381,12 @@ impl Chrome {
         if search.text() != p.query {
             search.set(&p.query);
         }
-        l.clip_push(sb[0] as i32, sb[1] as i32, (sb[2] - sb[0]) as i32, (sb[3] - sb[1]) as i32)?;
+        l.clip_push(
+            sb[0] as i32,
+            sb[1] as i32,
+            (sb[2] - sb[0]) as i32,
+            (sb[3] - sb[1]) as i32,
+        )?;
         crate::text_box::draw(
             l,
             &search,
@@ -440,10 +493,17 @@ impl Chrome {
                 vec![Action::LibraryForm(FormControl::Category), Action::Redraw]
             }
             Target::LibraryFormNewCategory => {
-                vec![Action::LibraryForm(FormControl::NewCategory), Action::Redraw]
+                vec![
+                    Action::LibraryForm(FormControl::NewCategory),
+                    Action::Redraw,
+                ]
             }
-            Target::LibraryFormSubmit => vec![Action::LibraryForm(FormControl::Submit), Action::Redraw],
-            Target::LibraryFormCancel => vec![Action::LibraryForm(FormControl::Cancel), Action::Redraw],
+            Target::LibraryFormSubmit => {
+                vec![Action::LibraryForm(FormControl::Submit), Action::Redraw]
+            }
+            Target::LibraryFormCancel => {
+                vec![Action::LibraryForm(FormControl::Cancel), Action::Redraw]
+            }
             Target::LibraryAsset(id) => vec![Action::LibraryInsert(id), Action::Redraw],
             _ => vec![Action::Consumed],
         }
@@ -465,10 +525,22 @@ impl Chrome {
         let (row, gap) = (ROW * s, GAP * s);
         let [x0, _, x1, mut y] = area;
         let mid = |b: Rect| (b[1] + b[3]) / 2.0 - font * 0.35;
-        let line = |l: &mut DrawList, y: &mut f64, text: &str, ink: bool, px: f64, measure: &mut Measure| {
+        let line = |l: &mut DrawList,
+                    y: &mut f64,
+                    text: &str,
+                    ink: bool,
+                    px: f64,
+                    measure: &mut Measure| {
             for chunk in wrap(text, x1 - x0, px, measure) {
                 *y -= px * 1.5;
-                l.text(x0, *y, px, 0, rgba(t, if ink { "TEXT" } else { "TEXT_MUTED" }), chunk.as_bytes())?;
+                l.text(
+                    x0,
+                    *y,
+                    px,
+                    0,
+                    rgba(t, if ink { "TEXT" } else { "TEXT_MUTED" }),
+                    chunk.as_bytes(),
+                )?;
             }
             Ok::<(), DrawListError>(())
         };
@@ -483,38 +555,63 @@ impl Chrome {
         match f.mode {
             FormMode::RemoveAsset | FormMode::DeleteCategory => {
                 let asset = f.asset_id.is_some();
-                let target = f.asset_name.clone().unwrap_or_else(|| cat_name(&f.category));
+                let target = f
+                    .asset_name
+                    .clone()
+                    .unwrap_or_else(|| cat_name(&f.category));
                 let heading = if asset {
                     format!("Remove \u{201c}{target}\u{201d} from your library?")
                 } else {
                     format!("Delete \u{201c}{target}\u{201d}?")
                 };
                 line(l, &mut y, &heading, true, 11.0 * s, measure)?;
-                line(l, &mut y,
+                line(
+                    l,
+                    &mut y,
                     if asset {
                         "Existing model copies stay unchanged. This removes the library entry, not its stored geometry files."
                     } else {
                         "Its assets will be kept and moved to Uncategorized."
                     },
                     false,
-                    10.0 * s, measure)?;
+                    10.0 * s,
+                    measure,
+                )?;
             }
             FormMode::MoveAsset => {
                 let n = f.asset_name.clone().unwrap_or_default();
-                line(l, &mut y, &format!("Move \u{201c}{n}\u{201d} to another category."), true, 11.0 * s, measure)?;
+                line(
+                    l,
+                    &mut y,
+                    &format!("Move \u{201c}{n}\u{201d} to another category."),
+                    true,
+                    11.0 * s,
+                    measure,
+                )?;
             }
             _ => {}
         }
-        let mut field = |l: &mut DrawList, y: &mut f64, label: &str, b_target: Target, accent: bool| {
-            *y -= 16.0 * s;
-            l.text(x0, *y + 3.0 * s, 10.0 * s, 0, rgba(t, "TEXT_MUTED"), label.as_bytes())?;
-            let b = [x0, *y - row, x1, *y];
-            l.rect(b, rgba(t, if accent { "ACCENT" } else { "BORDER" }))?;
-            l.rect([b[0] + 1.0, b[1] + 1.0, b[2] - 1.0, b[3] - 1.0], rgba(t, "LIST_BG"))?;
-            hits.push((b, b_target));
-            *y -= row + gap;
-            Ok::<Rect, DrawListError>(b)
-        };
+        let mut field =
+            |l: &mut DrawList, y: &mut f64, label: &str, b_target: Target, accent: bool| {
+                *y -= 16.0 * s;
+                l.text(
+                    x0,
+                    *y + 3.0 * s,
+                    10.0 * s,
+                    0,
+                    rgba(t, "TEXT_MUTED"),
+                    label.as_bytes(),
+                )?;
+                let b = [x0, *y - row, x1, *y];
+                l.rect(b, rgba(t, if accent { "ACCENT" } else { "BORDER" }))?;
+                l.rect(
+                    [b[0] + 1.0, b[1] + 1.0, b[2] - 1.0, b[3] - 1.0],
+                    rgba(t, "LIST_BG"),
+                )?;
+                hits.push((b, b_target));
+                *y -= row + gap;
+                Ok::<Rect, DrawListError>(b)
+            };
         if f.mode.shows_name_field() {
             let label = if matches!(f.mode, FormMode::CreateCategory | FormMode::RenameCategory) {
                 "Category name"
@@ -523,8 +620,23 @@ impl Chrome {
             };
             let b = field(l, &mut y, label, Target::LibraryFormName, f.focused)?;
             self.library_name_box.set(Some(b));
-            l.clip_push(b[0] as i32, b[1] as i32, (b[2] - b[0]) as i32, (b[3] - b[1]) as i32)?;
-            crate::text_box::draw(l, &f.name, b[0] + 8.0 * s, mid(b), font, f.focused, "Enter a name\u{2026}", t, measure)?;
+            l.clip_push(
+                b[0] as i32,
+                b[1] as i32,
+                (b[2] - b[0]) as i32,
+                (b[3] - b[1]) as i32,
+            )?;
+            crate::text_box::draw(
+                l,
+                &f.name,
+                b[0] + 8.0 * s,
+                mid(b),
+                font,
+                f.focused,
+                "Enter a name\u{2026}",
+                t,
+                measure,
+            )?;
             l.clip_pop()?;
         }
         if f.mode.shows_category_field() {
@@ -541,7 +653,10 @@ impl Chrome {
                 let cb = [b[0], b[1], plus[0] - gap, b[3]];
                 l.rect([cb[2], b[1], plus[0], b[3]], rgba(t, "PANEL_BG"))?;
                 l.rect(plus, rgba(t, "ACCENT"))?;
-                l.rect([plus[0] + 1.0, plus[1] + 1.0, plus[2] - 1.0, plus[3] - 1.0], rgba(t, "LIST_BG"))?;
+                l.rect(
+                    [plus[0] + 1.0, plus[1] + 1.0, plus[2] - 1.0, plus[3] - 1.0],
+                    rgba(t, "LIST_BG"),
+                )?;
                 l.text(plus[0] + 8.0 * s, mid(plus), font, 0, rgba(t, "TEXT"), b"+")?;
                 hits.push((cb, Target::LibraryFormCategory));
                 hits.push((plus, Target::LibraryFormNewCategory));
@@ -562,10 +677,14 @@ impl Chrome {
             }
         }
         if f.mode.shows_category_add() {
-            line(l, &mut y,
+            line(
+                l,
+                &mut y,
                 "Save independent, reusable CAD geometry without changing your current model.",
                 false,
-                10.0 * s, measure)?;
+                10.0 * s,
+                measure,
+            )?;
         }
         y -= gap;
         let half = (x1 - x0 - gap) / 2.0;
@@ -573,17 +692,35 @@ impl Chrome {
         let submit = [x1 - half, y - row, x1, y];
         for (b, label, target, accent) in [
             (cancel, "Cancel", Target::LibraryFormCancel, false),
-            (submit, f.mode.submit_label(), Target::LibraryFormSubmit, true),
+            (
+                submit,
+                f.mode.submit_label(),
+                Target::LibraryFormSubmit,
+                true,
+            ),
         ] {
             let hover = self.hover.as_ref() == Some(&target);
-            let edge = if accent && f.mode.is_danger() { "DANGER" } else if accent { "ACCENT" } else { "BORDER" };
+            let edge = if accent && f.mode.is_danger() {
+                "DANGER"
+            } else if accent {
+                "ACCENT"
+            } else {
+                "BORDER"
+            };
             l.rect(b, rgba(t, edge))?;
             l.rect(
                 [b[0] + 1.0, b[1] + 1.0, b[2] - 1.0, b[3] - 1.0],
                 rgba(t, if hover { "TOOL_HOVER" } else { "LIST_BG" }),
             )?;
             let w = measure(label, font);
-            l.text((b[0] + b[2] - w) / 2.0, mid(b), font, 0, rgba(t, "TEXT"), label.as_bytes())?;
+            l.text(
+                (b[0] + b[2] - w) / 2.0,
+                mid(b),
+                font,
+                0,
+                rgba(t, "TEXT"),
+                label.as_bytes(),
+            )?;
             hits.push((b, target));
         }
         Ok(())
@@ -595,7 +732,11 @@ fn wrap(text: &str, width: f64, px: f64, measure: &mut Measure) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     for w in text.split_whitespace() {
-        let next = if cur.is_empty() { w.to_string() } else { format!("{cur} {w}") };
+        let next = if cur.is_empty() {
+            w.to_string()
+        } else {
+            format!("{cur} {w}")
+        };
         if !cur.is_empty() && measure(&next, px) > width {
             out.push(std::mem::replace(&mut cur, w.to_string()));
         } else {

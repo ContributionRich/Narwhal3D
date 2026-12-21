@@ -1,7 +1,9 @@
 //! Op coverage: ABI 4 decoding of every op, the v5 ops (rounded rects, shaped runs,
 //! atlas icons, DPI scale), PROJECTED, and the named refusals.
 
-use narwhal_ui_core::draw_list::{DrawList, IMAGE_TONE};
+use narwhal_ui_core::draw_list::{
+    DrawList, IMAGE_DARK, IMAGE_SCENE_LINEAR, IMAGE_TONE, IMAGE_UNAVAILABLE,
+};
 use narwhal_ui_paint_wgpu::{
     decode_v4, FontSet, OffscreenGpu, PaintError, PaintList, PaintOp, Painter, RgbaImage,
 };
@@ -313,8 +315,9 @@ fn unimplemented_and_unknown_references_are_refused_by_name() {
         gpu.render(painter, &list(8, 8, 1.0, vec![op]), BLACK).err()
     };
     assert!(fails(&mut painter, image(0)).is_none());
+    assert!(fails(&mut painter, image(IMAGE_TONE)).is_none());
     assert!(matches!(
-        fails(&mut painter, image(IMAGE_TONE)),
+        fails(&mut painter, image(IMAGE_SCENE_LINEAR)),
         Some(PaintError::Unsupported(_))
     ));
     assert!(matches!(
@@ -356,4 +359,32 @@ fn unimplemented_and_unknown_references_are_refused_by_name() {
         ),
         Some(PaintError::UnknownRun(42))
     ));
+}
+
+/// MEASURED narwhal3d icon_tone.frag.glsl: an unavailable icon is greyscale (Rec.709
+/// luma) at 35% alpha in Light, contrast-lifted at 35% alpha in Dark; TONE alone is
+/// the icon unchanged.
+#[test]
+fn unavailable_icons_draw_grey_and_faint() {
+    let (gpu, mut painter) = setup();
+    painter
+        .register_image(&gpu.device, &gpu.queue, 1, 1, 1, &[255, 0, 0, 255])
+        .unwrap();
+    let draw = |painter: &mut Painter, flags| {
+        let op = PaintOp::Image {
+            image: 1,
+            flags,
+            rect: [0.0, 0.0, 4.0, 4.0],
+            uv: [0.0, 0.0, 1.0, 1.0],
+        };
+        let l = list(4, 4, 1.0, vec![PaintOp::Blend(true), op]);
+        at(&render(&gpu, painter, &l), 2, 2)
+    };
+    let near = |a: [u8; 4], b: [u8; 3]| (0..3).all(|k| (a[k] as i32 - b[k] as i32).abs() <= 3);
+    let plain = draw(&mut painter, IMAGE_TONE);
+    assert!(near(plain, [255, 0, 0]), "TONE alone: {plain:?}");
+    let light = draw(&mut painter, IMAGE_TONE | IMAGE_UNAVAILABLE);
+    assert!(near(light, [19, 19, 19]), "light unavailable: {light:?}");
+    let dark = draw(&mut painter, IMAGE_TONE | IMAGE_DARK | IMAGE_UNAVAILABLE);
+    assert!(near(dark, [89, 0, 0]), "dark unavailable: {dark:?}");
 }

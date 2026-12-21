@@ -185,6 +185,12 @@ fn every_menu_item_enablement_matches_the_typed_route() {
     assert!(items.len() > 300, "{} menu items", items.len());
     let mut bad = Vec::new();
     for (key, enabled) in &items {
+        // View > Theme / Interface Scale / Show Unavailable are host preferences, not
+        // typed commands (ui.py operators); `app::view_preferences` clicks them.
+        if key.starts_with("__view_") {
+            assert!(*enabled, "{key}");
+            continue;
+        }
         let want = typed(key);
         if *enabled != has_handler(&a, key, &want) {
             bad.push(format!("{key}: enabled={enabled} typed {want:?}"));

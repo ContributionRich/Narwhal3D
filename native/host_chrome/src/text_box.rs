@@ -16,10 +16,18 @@ pub enum TextKey {
     Char(char),
     Backspace,
     Delete,
-    Left { shift: bool },
-    Right { shift: bool },
-    Home { shift: bool },
-    End { shift: bool },
+    Left {
+        shift: bool,
+    },
+    Right {
+        shift: bool,
+    },
+    Home {
+        shift: bool,
+    },
+    End {
+        shift: bool,
+    },
     SelectAll,
     /// Ctrl+C / Ctrl+X: the host puts [`TextOutcome::Copy`] on the clipboard.
     Copy,
@@ -173,7 +181,11 @@ impl TextBox {
             if let Some(c) = c {
                 prefix.push(c);
             }
-            let w = if prefix.is_empty() { 0.0 } else { measure(&prefix, px) };
+            let w = if prefix.is_empty() {
+                0.0
+            } else {
+                measure(&prefix, px)
+            };
             let d = (x0 + w - x).abs();
             if d < best.1 {
                 best = (k, d);
@@ -199,7 +211,14 @@ pub fn draw(
 ) -> Result<(), DrawListError> {
     let text = b.text();
     if text.is_empty() && !focused {
-        return l.text(x, y, px, 0, rgba(theme, "TEXT_MUTED"), placeholder.as_bytes());
+        return l.text(
+            x,
+            y,
+            px,
+            0,
+            rgba(theme, "TEXT_MUTED"),
+            placeholder.as_bytes(),
+        );
     }
     let at = |k: usize, measure: &mut Measure| {
         let s: String = text.chars().take(k).collect();
@@ -217,7 +236,10 @@ pub fn draw(
     l.text(x, y, px, 0, rgba(theme, "TEXT"), text.as_bytes())?;
     if focused {
         let cx = x + at(b.caret(), measure);
-        l.rect([cx, y - px * 0.3, cx + 1.0, y + px * 0.95], rgba(theme, "TEXT"))?;
+        l.rect(
+            [cx, y - px * 0.3, cx + 1.0, y + px * 0.95],
+            rgba(theme, "TEXT"),
+        )?;
     }
     Ok(())
 }

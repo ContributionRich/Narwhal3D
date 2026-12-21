@@ -54,13 +54,17 @@ fn category_strip_has_separators_and_rounded_active_chip() {
     // Inactive buttons: a 1 px soft separator at x1 + 0.5 .. x1 + 1.5 (CPlanes ends at 170).
     let seps = ops
         .iter()
-        .filter(|op| matches!(op, PaintOp::Rect { rect, .. }
-            if (rect[0] - 170.5).abs() < 1e-9 && (rect[2] - 171.5).abs() < 1e-9))
+        .filter(|op| {
+            matches!(op, PaintOp::Rect { rect, .. }
+            if (rect[0] - 170.5).abs() < 1e-9 && (rect[2] - 171.5).abs() < 1e-9)
+        })
         .count();
     assert_eq!(seps, 1, "one separator right of CPlanes");
     // The active Standard button is a rounded chip (triangles), not a plain rect.
-    let plain_active = ops.iter().any(|op| matches!(op, PaintOp::Rect { rect, .. }
-        if (rect[0] - 7.0).abs() < 1e-9 && (rect[2] - 87.0).abs() < 1e-9));
+    let plain_active = ops.iter().any(|op| {
+        matches!(op, PaintOp::Rect { rect, .. }
+        if (rect[0] - 7.0).abs() < 1e-9 && (rect[2] - 87.0).abs() < 1e-9)
+    });
     assert!(!plain_active, "active category must be a rounded chip");
 }
 
@@ -88,7 +92,10 @@ fn wheel_scrolls_the_left_tool_grid_to_its_last_tools() {
     // MEASURED step: one notch moves the grid 114 px = 3 rows of 38: tool 9 (row 3)
     // lands exactly where tool 0 was.
     let top0 = c.frame().rect_of(&Target::Tool(0)).unwrap();
-    assert_eq!(c.event(Input::Wheel { x, y, down: true }), vec![Action::Redraw]);
+    assert_eq!(
+        c.event(Input::Wheel { x, y, down: true }),
+        vec![Action::Redraw]
+    );
     lay(&mut c, &st, w, h);
     assert_eq!(c.frame().rect_of(&Target::Tool(9)).unwrap(), top0);
     let mut notches = 1;

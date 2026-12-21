@@ -92,6 +92,22 @@ pub fn resolve_theme(env: Option<&str>, saved: Option<&str>) -> ThemeId {
 }
 
 static THEME_CELL: std::sync::OnceLock<ThemeId> = std::sync::OnceLock::new();
+/// View > Theme's live choice (ui.py `set_shell_theme`): 0 = none yet, 1 Light, 2 Dark.
+static THEME_CHOSEN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Switches the host theme live (View > Theme); every later paint uses it.
+pub fn set_theme(t: ThemeId) {
+    #[cfg(test)]
+    if TEST_THEME.with(|c| c.get()).is_some() {
+        TEST_THEME.with(|c| c.set(Some(t)));
+        return;
+    }
+    let v = match t {
+        ThemeId::Light => 1,
+        ThemeId::Dark => 2,
+    };
+    THEME_CHOSEN.store(v, std::sync::atomic::Ordering::Relaxed);
+}
 #[cfg(test)]
 thread_local! {
     /// Tests pick a theme per thread (the process theme is chosen once).
@@ -103,6 +119,11 @@ pub fn theme() -> ThemeId {
     #[cfg(test)]
     if let Some(t) = TEST_THEME.with(|c| c.get()) {
         return t;
+    }
+    match THEME_CHOSEN.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => return ThemeId::Light,
+        2 => return ThemeId::Dark,
+        _ => {}
     }
     *THEME_CELL.get_or_init(|| {
         let env = std::env::var("NARWHAL3D_THEME").ok();
@@ -415,6 +436,10 @@ pub struct HostUi {
     pub follow_interface_scale: bool,
     /// The saved View > Interface Scale choice in percent (0 / None = Automatic).
     pub scale_percent: Option<i64>,
+    /// View > Show Unavailable (ui.py `_show_unavailable`, saved `show_unavailable`).
+    pub show_unavailable: bool,
+    /// The last window size the interface scale was applied for.
+    scale_window: (u32, u32),
     /// Viewport title widths as the painter measured them (title chip geometry).
     pub title_widths: std::collections::BTreeMap<String, f64>,
 }
@@ -617,12 +642,16 @@ impl HostUi {
             sel_rect: None,
             follow_interface_scale: false,
             scale_percent: None,
+            show_unavailable: true,
+            scale_window: (1920, 1048),
         }
     }
 
     /// Applies [`interface_scale`] for a `width` x `height` window when the policy is on.
     pub fn apply_interface_scale(&mut self, width: u32, height: u32) {
         self.win_h = height as f64;
+        self.scale_window = (width, height);
+        self.sync_view_prefs();
         if self.follow_interface_scale {
             let env = std::env::var(UI_SCALE_ENV).ok();
             self.chrome_state.scale =
@@ -672,6 +701,27 @@ impl HostUi {
         true
     }
 
+    /// Re-applies the interface scale for the last window size (after a View >
+    /// Interface Scale choice).
+    pub fn reapply_interface_scale(&mut self) {
+        let (w, h) = self.scale_window;
+        self.apply_interface_scale(w, h);
+    }
+
+    /// Hands the View preferences (theme, scale choice, Show Unavailable) to the chrome
+    /// so its menus check the chosen rows and hide unavailable items.
+    pub fn sync_view_prefs(&mut self) {
+        let (w, h) = self.scale_window;
+        let auto = (narwhal_ui_core::theme::chosen_scale(0, true, w as f64, h as f64) * 100.0)
+            .round() as i64;
+        let t = theme();
+        self.chrome_state.theme = t;
+        let (pct, show) = (self.scale_percent.unwrap_or(0), self.show_unavailable);
+        if let Some(c) = self.chrome.as_mut() {
+            c.set_view_prefs(t, pct, auto, show);
+        }
+    }
+
     /// The row of the open "Choose object" menu under window pixel (x, y).
     pub fn choose_row_at(&self, x: f64, y: f64) -> Option<usize> {
         let (_, rows) = self.choose_popup.as_ref()?;
@@ -688,6 +738,7 @@ impl HostUi {
     /// Turns the chrome on; `registered` are the command keys the host can run.
     pub fn enable_chrome(&mut self, registered: &BTreeSet<String>) -> Result<(), String> {
         self.chrome = Some(Box::new(Chrome::new(registered)?));
+        self.sync_view_prefs();
         Ok(())
     }
 

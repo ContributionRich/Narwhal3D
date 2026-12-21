@@ -592,6 +592,14 @@ pub const BRAND_ICON: &str = "../../launch/narwhal3d.png";
 pub struct Chrome {
     menus: Vec<(String, Vec<MenuRow>)>,
     tabs: Vec<(String, Vec<Button>)>,
+    /// Every menu, toolbar and flyout before View > Show Unavailable filtering.
+    all_menus: Vec<(String, Vec<MenuRow>)>,
+    all_tabs: Vec<(String, Vec<Button>)>,
+    all_flyouts: BTreeMap<String, Vec<Button>>,
+    /// View > Show Unavailable (ui.py `_show_unavailable`, default on).
+    show_unavailable: bool,
+    /// Menu commands drawn with a check mark (the View preference choices).
+    checked: BTreeSet<String>,
     registered: BTreeSet<String>,
     icon_ids: BTreeMap<String, u32>,
     icons_ready: BTreeSet<String>,
@@ -680,6 +688,61 @@ fn rgba(theme: ThemeId, name: &str) -> [f64; 4] {
     ]
 }
 
+/// Host command prefix of View > Theme rows (`__view_theme:light` / `:dark`).
+pub const VIEW_THEME: &str = "__view_theme:";
+/// Host command prefix of View > Interface Scale rows (percent, 0 = Automatic).
+pub const VIEW_SCALE: &str = "__view_scale:";
+/// Host command of the View > Show Unavailable row (toggles).
+pub const VIEW_SHOW_UNAVAILABLE: &str = "__view_show_unavailable";
+/// MEASURED narwhal3d/uiscale.py `CHOICES`: the fixed Interface Scale percents.
+pub const SCALE_CHOICES: [i64; 8] = [75, 90, 100, 110, 125, 150, 175, 200];
+
+/// `rows` without unavailable rows (ui.py `_todo_row` / submenu filtering), dropping
+/// submenus left empty and collapsing separators (menubar.collapse_separators).
+fn available_rows(rows: &[MenuRow]) -> Vec<MenuRow> {
+    let mut out: Vec<MenuRow> = Vec::new();
+    for r in rows {
+        match r {
+            MenuRow::Separator => {
+                if !matches!(out.last(), None | Some(MenuRow::Separator)) {
+                    out.push(MenuRow::Separator);
+                }
+            }
+            MenuRow::Item { enabled: false, .. } | MenuRow::Submenu { enabled: false, .. } => {}
+            MenuRow::Submenu {
+                label,
+                rows,
+                enabled,
+            } => {
+                let sub = available_rows(rows);
+                if !sub.is_empty() {
+                    out.push(MenuRow::Submenu {
+                        label: label.clone(),
+                        rows: sub,
+                        enabled: *enabled,
+                    });
+                }
+            }
+            item => out.push(item.clone()),
+        }
+    }
+    if matches!(out.last(), Some(MenuRow::Separator)) {
+        out.pop();
+    }
+    out
+}
+
+/// The draw-list IMAGE flags for an icon in theme `t` (ui.py `_draw_icon`).
+pub fn icon_flags(t: ThemeId, enabled: bool) -> u32 {
+    use narwhal_ui_core::draw_list::{IMAGE_DARK, IMAGE_TONE, IMAGE_UNAVAILABLE};
+    match (t, enabled) {
+        (ThemeId::Light, true) => 0,
+        (ThemeId::Light, false) => IMAGE_TONE | IMAGE_UNAVAILABLE,
+        (ThemeId::Dark, true) => IMAGE_TONE | IMAGE_DARK,
+        (ThemeId::Dark, false) => IMAGE_TONE | IMAGE_DARK | IMAGE_UNAVAILABLE,
+    }
+}
+
 fn rgb8(c: [u8; 3]) -> [f64; 4] {
     [
         c[0] as f64 / 255.0,
@@ -709,31 +772,34 @@ impl Chrome {
         }
 
         // MEASURED ui.py `_draw_view_preferences`: today's View menu carries Theme,
-        // Interface Scale and Show Unavailable before its first separator. The native
-        // host does not switch them yet, so they are shown and say so (rule 4).
+        // Interface Scale and Show Unavailable before its first separator. Their rows
+        // run host commands ([`VIEW_THEME`], [`VIEW_SCALE`], [`VIEW_SHOW_UNAVAILABLE`]).
         if let Some((_, rows)) = menus.iter_mut().find(|(title, _)| title == "View") {
-            let todo = |label: &str, key: &str| MenuRow::Item {
+            let item = |label: &str, command: String| MenuRow::Item {
                 label: label.into(),
-                command: Some(format!("__{key}")),
-                enabled: false,
+                command: Some(command),
+                enabled: true,
             };
-            let mut scale = vec![todo("Automatic", "interface_scale")];
-            for p in [75, 90, 100, 110, 125, 150, 175, 200] {
-                scale.push(todo(&format!("{p}%"), "interface_scale"));
+            let mut scale = vec![item("Automatic", format!("{VIEW_SCALE}0"))];
+            for p in SCALE_CHOICES {
+                scale.push(item(&format!("{p}%"), format!("{VIEW_SCALE}{p}")));
             }
             let block = [
                 MenuRow::Separator,
                 MenuRow::Submenu {
                     label: "Theme".into(),
-                    rows: vec![todo("Light", "theme"), todo("Dark", "theme")],
-                    enabled: false,
+                    rows: vec![
+                        item("Light", format!("{VIEW_THEME}light")),
+                        item("Dark", format!("{VIEW_THEME}dark")),
+                    ],
+                    enabled: true,
                 },
                 MenuRow::Submenu {
                     label: "Interface Scale".into(),
                     rows: scale,
-                    enabled: false,
+                    enabled: true,
                 },
-                todo("Show Unavailable", "show_unavailable"),
+                item("Show Unavailable", VIEW_SHOW_UNAVAILABLE.into()),
             ];
             let at = rows
                 .iter()
@@ -748,7 +814,11 @@ impl Chrome {
                 names.insert(icon.to_owned());
             }
         }
-        for b in tabs.iter().flat_map(|t| &t.1).chain(flyouts.values().flatten()) {
+        for b in tabs
+            .iter()
+            .flat_map(|t| &t.1)
+            .chain(flyouts.values().flatten())
+        {
             if let Some(icon) = &b.icon {
                 names.insert(icon.clone());
             }
@@ -763,6 +833,11 @@ impl Chrome {
             .map(|(i, n)| (n, ICON_ID_BASE + i as u32))
             .collect();
         Ok(Self {
+            all_menus: menus.clone(),
+            all_tabs: tabs.clone(),
+            all_flyouts: flyouts.clone(),
+            show_unavailable: true,
+            checked: BTreeSet::new(),
             menus,
             tabs,
             registered: registered.clone(),
@@ -793,6 +868,106 @@ impl Chrome {
             layers_max: std::cell::Cell::new(0),
             library_max: std::cell::Cell::new(0),
         })
+    }
+
+    /// Applies the View preferences the host keeps: the chosen theme and interface
+    /// scale percent (0 = Automatic, whose row reads `Automatic (auto_percent%)` as in
+    /// ui.py `NARWHAL_MT_interface_scale`) are checked, and with `show_unavailable`
+    /// off every unavailable menu row, tool and flyout tool is hidden (ui.py
+    /// `set_show_unavailable`, whose check mark shows the hiding state).
+    pub fn set_view_prefs(
+        &mut self,
+        theme: ThemeId,
+        scale_percent: i64,
+        auto_percent: i64,
+        show_unavailable: bool,
+    ) {
+        let auto_label = format!("Automatic ({auto_percent}%)");
+        let auto_cmd = format!("{VIEW_SCALE}0");
+        fn relabel(rows: &mut [MenuRow], cmd: &str, label: &str) {
+            for r in rows {
+                match r {
+                    MenuRow::Item {
+                        command: Some(c),
+                        label: l,
+                        ..
+                    } if c == cmd => {
+                        *l = label.to_owned();
+                    }
+                    MenuRow::Submenu { rows, .. } => relabel(rows, cmd, label),
+                    _ => {}
+                }
+            }
+        }
+        for (_, rows) in &mut self.all_menus {
+            relabel(rows, &auto_cmd, &auto_label);
+        }
+        let theme_name = match theme {
+            ThemeId::Light => "light",
+            ThemeId::Dark => "dark",
+        };
+        self.checked = [
+            format!("{VIEW_THEME}{theme_name}"),
+            format!("{VIEW_SCALE}{scale_percent}"),
+        ]
+        .into_iter()
+        .collect();
+        if !show_unavailable {
+            self.checked.insert(VIEW_SHOW_UNAVAILABLE.into());
+        }
+        if self.show_unavailable != show_unavailable {
+            self.show_unavailable = show_unavailable;
+            self.flyout = None;
+            self.tool_scroll.clear();
+        }
+        if show_unavailable {
+            self.menus = self.all_menus.clone();
+            self.tabs = self.all_tabs.clone();
+            self.flyouts = self.all_flyouts.clone();
+        } else {
+            self.menus = self
+                .all_menus
+                .iter()
+                .map(|(t, rows)| (t.clone(), available_rows(rows)))
+                .collect();
+            let tabs: Vec<_>;
+            let flyouts: BTreeMap<_, _>;
+            {
+                let keep = |v: &Vec<Button>| -> Vec<Button> {
+                    v.iter()
+                        .filter(|b| self.button_enabled(b, false))
+                        .cloned()
+                        .collect()
+                };
+                tabs = self
+                    .all_tabs
+                    .iter()
+                    .map(|(n, v)| (n.clone(), keep(v)))
+                    .collect();
+                flyouts = self
+                    .all_flyouts
+                    .iter()
+                    .map(|(n, v)| (n.clone(), keep(v)))
+                    .collect();
+            }
+            self.tabs = tabs;
+            self.flyouts = flyouts;
+        }
+        if self
+            .open
+            .as_ref()
+            .is_some_and(|p| self.rows_at(&p[..p.len().min(1)]).is_none())
+        {
+            self.open = None;
+        }
+    }
+    /// Whether View > Show Unavailable is on.
+    pub fn show_unavailable(&self) -> bool {
+        self.show_unavailable
+    }
+    /// Whether a menu command row draws a check mark.
+    pub fn is_checked(&self, command: &str) -> bool {
+        self.checked.contains(command)
     }
 
     pub fn menus(&self) -> &[(String, Vec<MenuRow>)] {
@@ -841,9 +1016,19 @@ impl Chrome {
                 }
             }
         }
-        for (_, rows) in &mut self.menus {
+        // The full menus keep the list, so toggling Show Unavailable keeps it too; the
+        // shown menus are then re-filtered.
+        for (_, rows) in &mut self.all_menus {
             walk(rows, files);
         }
+        self.menus = if self.show_unavailable {
+            self.all_menus.clone()
+        } else {
+            self.all_menus
+                .iter()
+                .map(|(t, rows)| (t.clone(), available_rows(rows)))
+                .collect()
+        };
     }
     pub fn toolbar_tabs(&self) -> &[(String, Vec<Button>)] {
         &self.tabs
@@ -1087,7 +1272,9 @@ impl Chrome {
             m::BRAND_ICON_X * s + size,
             top,
         ];
-        if self.icon(l, BRAND_ICON, brand)? {
+        // The brand mark is a menubar label image, never toned (ThemeId::Light, enabled
+        // gives no IMAGE flags).
+        if self.icon(l, BRAND_ICON, brand, ThemeId::Light, true)? {
             x += m::BRAND_ADVANCE * s;
         }
         let open_menu = self.open.as_ref().map(|p| p[0]);
@@ -1192,6 +1379,8 @@ impl Chrome {
                         cx + icon_px / 2.0,
                         icon_top,
                     ],
+                    t,
+                    true,
                 )?;
             }
             let tw = measure(name, label_px);
@@ -1213,11 +1402,26 @@ impl Chrome {
         Ok(())
     }
 
-    fn icon(&self, l: &mut DrawList, name: &str, rect: Rect) -> Result<bool, DrawListError> {
+    /// Draws a registered icon. MEASURED ui.py `_image_shader` / `_draw_icon`: in Dark
+    /// every icon takes the tone shader (contrast); an unavailable one (`enabled`
+    /// false) is toned grey and faint in either theme.
+    fn icon(
+        &self,
+        l: &mut DrawList,
+        name: &str,
+        rect: Rect,
+        t: ThemeId,
+        enabled: bool,
+    ) -> Result<bool, DrawListError> {
         match self.icon_ids.get(name) {
             Some(&id) if self.icons_ready.contains(name) => {
                 l.blend(true)?;
-                l.image(rect.map(f64::round), [0.0, 0.0, 1.0, 1.0], id, 0)?;
+                l.image(
+                    rect.map(f64::round),
+                    [0.0, 0.0, 1.0, 1.0],
+                    id,
+                    icon_flags(t, enabled),
+                )?;
                 Ok(true)
             }
             _ => Ok(false),
@@ -1321,7 +1525,13 @@ impl Chrome {
             let ix0 = (x0 + pad).round();
             let iy0 = (y0 + pad).round();
             let drew = match &b.icon {
-                Some(icon) => self.icon(l, icon, [ix0, iy0, ix0 + icon_px, iy0 + icon_px])?,
+                Some(icon) => self.icon(
+                    l,
+                    icon,
+                    [ix0, iy0, ix0 + icon_px, iy0 + icon_px],
+                    t,
+                    self.button_enabled(b, false),
+                )?,
                 None => false,
             };
             if !drew {
@@ -1353,10 +1563,18 @@ impl Chrome {
                     || self.flyout.as_ref().is_some_and(|f| f.source == i);
                 if lit {
                     l.rect(fb, rgba(t, "BORDER"))?;
-                    l.rect([fb[0] + 1.0, fb[1] + 1.0, fb[2] - 1.0, fb[3] - 1.0], rgba(t, "ACCENT_SOFT"))?;
+                    l.rect(
+                        [fb[0] + 1.0, fb[1] + 1.0, fb[2] - 1.0, fb[3] - 1.0],
+                        rgba(t, "ACCENT_SOFT"),
+                    )?;
                 }
                 let h = c.hit_rect;
-                let clipped = [fb[0].max(h[0]), fb[1].max(h[1]), fb[2].min(h[2]), fb[3].min(h[3])];
+                let clipped = [
+                    fb[0].max(h[0]),
+                    fb[1].max(h[1]),
+                    fb[2].min(h[2]),
+                    fb[3].min(h[3]),
+                ];
                 if clipped[0] < clipped[2] && clipped[1] < clipped[3] {
                     corner_hits.push((clipped, Target::ToolFlyout(i)));
                 }
@@ -1552,6 +1770,8 @@ impl Chrome {
                     cx + icon_px / 2.0,
                     icon_top,
                 ],
+                t,
+                true,
             )?;
             let tw = measure(tab.name(), label_px);
             let colour = if active {
@@ -1716,11 +1936,21 @@ impl Chrome {
         let (labels, chosen): (Vec<String>, usize) = match state.dock_tab {
             DockTab::Library => match (&state.library.menu, &state.library.form) {
                 (Some(m), _) => (
-                    state.library.menu_rows(m).into_iter().map(|(l, _)| l).collect(),
+                    state
+                        .library
+                        .menu_rows(m)
+                        .into_iter()
+                        .map(|(l, _)| l)
+                        .collect(),
                     usize::MAX,
                 ),
                 (None, Some(f)) => (
-                    state.library.categories.iter().map(|(_, n)| n.clone()).collect(),
+                    state
+                        .library
+                        .categories
+                        .iter()
+                        .map(|(_, n)| n.clone())
+                        .collect(),
                     state
                         .library
                         .categories
@@ -1746,7 +1976,15 @@ impl Chrome {
                     .collect(),
                 state.report.category,
             ),
-            DockTab::AiAssistant => (state.ai.models.clone(), state.ai.models.iter().position(|m| *m == state.ai.model).unwrap_or(usize::MAX)),
+            DockTab::AiAssistant => (
+                state.ai.models.clone(),
+                state
+                    .ai
+                    .models
+                    .iter()
+                    .position(|m| *m == state.ai.model)
+                    .unwrap_or(usize::MAX),
+            ),
             _ => return Ok(()),
         };
         let row = 24.0 * s;
@@ -1754,18 +1992,43 @@ impl Chrome {
         // Rows that fit between the anchor and the panel bottom.
         let fit = (((anchor[1] - panel[1]) / row).floor().max(1.0)) as usize;
         let shown = labels.len().min(fit);
-        let list = [anchor[0], anchor[1] - shown as f64 * row - 2.0, anchor[2], anchor[1]];
+        let list = [
+            anchor[0],
+            anchor[1] - shown as f64 * row - 2.0,
+            anchor[2],
+            anchor[1],
+        ];
         l.rect(list, rgba(t, "BORDER_STRONG"))?;
-        l.rect([list[0] + 1.0, list[1] + 1.0, list[2] - 1.0, list[3] - 1.0], rgba(t, "MENU_BG"))?;
+        l.rect(
+            [list[0] + 1.0, list[1] + 1.0, list[2] - 1.0, list[3] - 1.0],
+            rgba(t, "MENU_BG"),
+        )?;
         hits.push((list, Target::Surface));
         for (k, label) in labels.iter().take(shown).enumerate() {
             let top = anchor[1] - 1.0 - k as f64 * row;
             let r = [list[0] + 1.0, top - row, list[2] - 1.0, top];
             let target = Target::DropdownItem(k);
             if k == chosen || self.hover.as_ref() == Some(&target) {
-                l.rect(r, rgba(t, if k == chosen { "ACCENT_SOFT" } else { "TOOL_HOVER" }))?;
+                l.rect(
+                    r,
+                    rgba(
+                        t,
+                        if k == chosen {
+                            "ACCENT_SOFT"
+                        } else {
+                            "TOOL_HOVER"
+                        },
+                    ),
+                )?;
             }
-            l.text(r[0] + 8.0 * s, r[1] + 7.0 * s, 12.0 * s, 0, rgba(t, "TEXT"), label.as_bytes())?;
+            l.text(
+                r[0] + 8.0 * s,
+                r[1] + 7.0 * s,
+                12.0 * s,
+                0,
+                rgba(t, "TEXT"),
+                label.as_bytes(),
+            )?;
             hits.push((r, target));
         }
         Ok(())
@@ -1884,12 +2147,22 @@ impl Chrome {
             self.flyout = None;
             return Ok(());
         };
-        let buttons = self.flyout.as_ref().map(|f| f.buttons.clone()).unwrap_or_default();
+        let buttons = self
+            .flyout
+            .as_ref()
+            .map(|f| f.buttons.clone())
+            .unwrap_or_default();
         let p = lay.panel;
         l.rect(p, rgba(t, "BORDER_STRONG"))?;
-        l.rect([p[0] + 1.0, p[1] + 1.0, p[2] - 1.0, p[3] - 1.0], rgba(t, "PANEL_BG"))?;
+        l.rect(
+            [p[0] + 1.0, p[1] + 1.0, p[2] - 1.0, p[3] - 1.0],
+            rgba(t, "PANEL_BG"),
+        )?;
         let tb = lay.title;
-        l.rect([tb[0] + 1.0, tb[1], tb[2] - 1.0, tb[3] - 1.0], rgba(t, "PANEL_HEADER_BG"))?;
+        l.rect(
+            [tb[0] + 1.0, tb[1], tb[2] - 1.0, tb[3] - 1.0],
+            rgba(t, "PANEL_HEADER_BG"),
+        )?;
         hits.push((p, Target::FlyoutPanel));
         let icon_px = (m::FLYOUT_ICON * s).round();
         for (c, b) in lay.cells.iter().zip(&buttons) {
@@ -1901,12 +2174,25 @@ impl Chrome {
             let ix0 = ((x0 + x1 - icon_px) / 2.0).round();
             let iy0 = ((y0 + y1 - icon_px) / 2.0).round();
             let drew = match &b.icon {
-                Some(icon) => self.icon(l, icon, [ix0, iy0, ix0 + icon_px, iy0 + icon_px])?,
+                Some(icon) => self.icon(
+                    l,
+                    icon,
+                    [ix0, iy0, ix0 + icon_px, iy0 + icon_px],
+                    t,
+                    self.button_enabled(b, false),
+                )?,
                 None => false,
             };
             if !drew {
                 let initial: String = b.label().chars().take(2).collect();
-                l.text(x0 + 4.0 * s, y0 + 12.0 * s, 10.0 * s, 0, rgba(t, "TEXT"), initial.as_bytes())?;
+                l.text(
+                    x0 + 4.0 * s,
+                    y0 + 12.0 * s,
+                    10.0 * s,
+                    0,
+                    rgba(t, "TEXT"),
+                    initial.as_bytes(),
+                )?;
             }
             if b.link.is_some() {
                 l.tris(
@@ -1940,7 +2226,9 @@ impl Chrome {
     ) -> Result<(), DrawListError> {
         let rect_of = |target: &Target| hits.iter().find(|(_, t)| t == target).map(|(r, _)| *r);
         let (b, flyout_cell) = match &self.hover {
-            Some(Target::Tool(i)) | Some(Target::ToolFlyout(i)) => (self.tool_buttons.get(*i), None),
+            Some(Target::Tool(i)) | Some(Target::ToolFlyout(i)) => {
+                (self.tool_buttons.get(*i), None)
+            }
             Some(Target::FlyoutItem(i)) => (
                 self.flyout.as_ref().and_then(|f| f.buttons.get(*i)),
                 rect_of(&Target::FlyoutItem(*i)),
@@ -1963,11 +2251,19 @@ impl Chrome {
             }
             let top = cell[3].min(height as f64);
             let y0 = (top - h).max(0.0);
-            ([x0, y0, x0 + w, y0 + h], m::TIP_FONT_SMALL * s, pad, pad, m::TIP_LINE * s)
+            (
+                [x0, y0, x0 + w, y0 + h],
+                m::TIP_FONT_SMALL * s,
+                pad,
+                pad,
+                m::TIP_LINE * s,
+            )
         } else {
             let font = m::TIP_FONT * s;
             let widths: Vec<f64> = lines.iter().map(|x| measure(x, font)).collect();
-            let Some(anchor) = self.tip_anchor else { return Ok(()) };
+            let Some(anchor) = self.tip_anchor else {
+                return Ok(());
+            };
             let Some(bx) = narwhal_ui_core::sidebar_layout::tooltip_box_at(
                 Some(anchor),
                 &widths,
@@ -1977,10 +2273,19 @@ impl Chrome {
             ) else {
                 return Ok(());
             };
-            (bx, font, m::TIP_TEXT_X * s, m::TIP_TEXT_TOP * s, m::TIP_LINE_H * s)
+            (
+                bx,
+                font,
+                m::TIP_TEXT_X * s,
+                m::TIP_TEXT_TOP * s,
+                m::TIP_LINE_H * s,
+            )
         };
         l.rect(box_, rgba(t, "BORDER_STRONG"))?;
-        l.rect([box_[0] + 1.0, box_[1] + 1.0, box_[2] - 1.0, box_[3] - 1.0], rgba(t, "MENU_BG"))?;
+        l.rect(
+            [box_[0] + 1.0, box_[1] + 1.0, box_[2] - 1.0, box_[3] - 1.0],
+            rgba(t, "MENU_BG"),
+        )?;
         for (k, line) in lines.iter().take(6).enumerate() {
             l.text(
                 box_[0] + pad_x,
@@ -2411,8 +2716,22 @@ impl Chrome {
                 _ => "(varies)".to_string(),
             };
             let y0 = top - row_h;
-            l.text(x, y0 + 8.0 * s, font, 0, rgba(t, "TEXT_MUTED"), label.as_bytes())?;
-            l.text(x + m::PROPS_LABEL_W * s, y0 + 8.0 * s, font, 0, rgba(t, "TEXT"), text.as_bytes())?;
+            l.text(
+                x,
+                y0 + 8.0 * s,
+                font,
+                0,
+                rgba(t, "TEXT_MUTED"),
+                label.as_bytes(),
+            )?;
+            l.text(
+                x + m::PROPS_LABEL_W * s,
+                y0 + 8.0 * s,
+                font,
+                0,
+                rgba(t, "TEXT"),
+                text.as_bytes(),
+            )?;
             top = y0;
         }
         // Read-only: what the geometry is, when the selection carries a note.
@@ -2450,12 +2769,26 @@ impl Chrome {
                     [b[0] + 1.0, b[1] + 1.0, b[2] - 1.0, b[3] - 1.0],
                     rgba(t, if hover { "TOOL_HOVER" } else { "LIST_BG" }),
                 )?;
-                l.text(b[0] + 10.0 * s, b[1] + 6.0 * s, font, 0, rgba(t, "TEXT"), b"Details...")?;
+                l.text(
+                    b[0] + 10.0 * s,
+                    b[1] + 6.0 * s,
+                    font,
+                    0,
+                    rgba(t, "TEXT"),
+                    b"Details...",
+                )?;
                 hits.push((b, Target::PropertiesDetails));
             } else {
                 for (label, value) in &state.properties_details {
                     let y0 = top - row_h;
-                    l.text(x, y0 + 8.0 * s, font, 0, rgba(t, "TEXT_MUTED"), label.as_bytes())?;
+                    l.text(
+                        x,
+                        y0 + 8.0 * s,
+                        font,
+                        0,
+                        rgba(t, "TEXT_MUTED"),
+                        label.as_bytes(),
+                    )?;
                     l.text(
                         x + m::PROPS_LABEL_W * s,
                         y0 + 8.0 * s,
@@ -2570,6 +2903,32 @@ impl Chrome {
                         } else {
                             "TEXT_DISABLED"
                         };
+                        if let MenuRow::Item {
+                            command: Some(c), ..
+                        } = row
+                        {
+                            if self.checked.contains(c) {
+                                // OURS geometry: a tick in the row's left padding
+                                // (today's rows carry Blender's CHECKMARK icon).
+                                let (cx, cy, k) = (x0 + 6.0 * s, (b[1] + b[3]) / 2.0, 2.5 * s);
+                                l.line_width((1.5 * s).max(1.0))?;
+                                l.lines(
+                                    &[
+                                        cx - k,
+                                        cy,
+                                        cx - k * 0.2,
+                                        cy - k,
+                                        cx - k * 0.2,
+                                        cy - k,
+                                        cx + k * 1.4,
+                                        cy + k * 1.2,
+                                    ]
+                                    .map(|v| v as f32),
+                                    rgba(t, "TEXT"),
+                                )?;
+                                l.line_width(1.0)?;
+                            }
+                        }
                         l.text(
                             x0 + m::MENU_PAD_X * s,
                             b[1] + m::TEXT_BASE * s,
@@ -2730,7 +3089,10 @@ impl Chrome {
                 // elsewhere closes it; a left press elsewhere closes it and goes through.
                 if let Some(f) = self.flyout.clone() {
                     match (&target, button) {
-                        (Some(Target::FlyoutItem(i)), PointerButton::Left | PointerButton::Right) => {
+                        (
+                            Some(Target::FlyoutItem(i)),
+                            PointerButton::Left | PointerButton::Right,
+                        ) => {
                             self.flyout = None;
                             let mut out = match f.buttons.get(*i) {
                                 Some(b) => self.activate(b, button == PointerButton::Right),
@@ -2937,7 +3299,10 @@ impl Chrome {
                 Self::report_click(t)
             }
             Target::LibraryAsset(id) if button == PointerButton::Right => {
-                vec![Action::LibraryMenu(panels::library::LibMenu::Asset(id)), Action::Redraw]
+                vec![
+                    Action::LibraryMenu(panels::library::LibMenu::Asset(id)),
+                    Action::Redraw,
+                ]
             }
             t @ (Target::LibraryCategory
             | Target::LibraryAdd

@@ -30,7 +30,10 @@ fn centre(r: Rect) -> (f64, f64) {
 }
 
 fn press(c: &mut Chrome, t: &Target, button: PointerButton) -> Vec<Action> {
-    let r = c.frame().rect_of(t).unwrap_or_else(|| panic!("{t:?} not drawn"));
+    let r = c
+        .frame()
+        .rect_of(t)
+        .unwrap_or_else(|| panic!("{t:?} not drawn"));
     let (x, y) = centre(r);
     c.event(Input::PointerDown { x, y, button })
 }
@@ -53,43 +56,241 @@ fn texts(ops: &[PaintOp]) -> Vec<String> {
 /// MEASURED today's app (`toolbars.sidebar_buttons()`, toolbar_data.SIDEBAR): the 37
 /// favorites in order -- (label, left, right, icon after approved art, link).
 const STANDARD: [(&str, &str, Option<&str>, &str, Option<&str>); 37] = [
-    ("Cancel", "cancel", Some("pointsoff"), "narwhal-cancel.png", None),
-    ("Point", "point", Some("points"), "narwhal-point.png", Some("Point")),
-    ("Polyline", "polyline", Some("lines"), "narwhal-polyline.png", Some("Lines")),
-    ("Control point curve", "curve", Some("curvethroughpt"), "narwhal-curve.png", Some("Curve")),
-    ("Circle: center, radius", "circle", None, "narwhal-circle.png", Some("Circle")),
-    ("Ellipse: From center", "ellipse", None, "narwhal-ellipse.png", Some("Ellipse")),
-    ("Arc: Center, Start, Angle", "arc", None, "narwhal-arc.png", Some("Arc")),
-    ("Rectangle: Corner to corner", "rectangle", None, "narwhal-rectangle_corner.png", Some("Rectangle")),
-    ("Polygon: Center, Radius", "polygon", None, "narwhal-polygon.png", Some("Polygon")),
-    ("Fillet curves", "fillet", None, "narwhal-fillet.png", Some("Curve Tools")),
-    ("Surface from 3 or 4 corner points", "srfpt", None, "narwhal-srfpt.png", Some("Surface Creation")),
-    ("Fillet surface", "filletsrf", None, "narwhal-filletsrf.png", Some("Surface Tools")),
-    ("Box: Corner to corner, height", "box", None, "narwhal-box.png", Some("Solid Creation")),
-    ("Boolean union", "booleanunion", None, "narwhal-booleanunion.png", Some("Solid Tools")),
-    ("Project to surface", "project", None, "narwhal-project.png", Some("Curve From Object")),
-    ("Mesh from surface/polysurface", "mesh", Some("tonurbs"), "narwhal-mesh.png", Some("Mesh Tools")),
-    ("Join", "join", Some("joincopy"), "narwhal-join.png", Some("Join")),
-    ("Explode", "explode", Some("extractsrf"), "narwhal-explode.png", None),
+    (
+        "Cancel",
+        "cancel",
+        Some("pointsoff"),
+        "narwhal-cancel.png",
+        None,
+    ),
+    (
+        "Point",
+        "point",
+        Some("points"),
+        "narwhal-point.png",
+        Some("Point"),
+    ),
+    (
+        "Polyline",
+        "polyline",
+        Some("lines"),
+        "narwhal-polyline.png",
+        Some("Lines"),
+    ),
+    (
+        "Control point curve",
+        "curve",
+        Some("curvethroughpt"),
+        "narwhal-curve.png",
+        Some("Curve"),
+    ),
+    (
+        "Circle: center, radius",
+        "circle",
+        None,
+        "narwhal-circle.png",
+        Some("Circle"),
+    ),
+    (
+        "Ellipse: From center",
+        "ellipse",
+        None,
+        "narwhal-ellipse.png",
+        Some("Ellipse"),
+    ),
+    (
+        "Arc: Center, Start, Angle",
+        "arc",
+        None,
+        "narwhal-arc.png",
+        Some("Arc"),
+    ),
+    (
+        "Rectangle: Corner to corner",
+        "rectangle",
+        None,
+        "narwhal-rectangle_corner.png",
+        Some("Rectangle"),
+    ),
+    (
+        "Polygon: Center, Radius",
+        "polygon",
+        None,
+        "narwhal-polygon.png",
+        Some("Polygon"),
+    ),
+    (
+        "Fillet curves",
+        "fillet",
+        None,
+        "narwhal-fillet.png",
+        Some("Curve Tools"),
+    ),
+    (
+        "Surface from 3 or 4 corner points",
+        "srfpt",
+        None,
+        "narwhal-srfpt.png",
+        Some("Surface Creation"),
+    ),
+    (
+        "Fillet surface",
+        "filletsrf",
+        None,
+        "narwhal-filletsrf.png",
+        Some("Surface Tools"),
+    ),
+    (
+        "Box: Corner to corner, height",
+        "box",
+        None,
+        "narwhal-box.png",
+        Some("Solid Creation"),
+    ),
+    (
+        "Boolean union",
+        "booleanunion",
+        None,
+        "narwhal-booleanunion.png",
+        Some("Solid Tools"),
+    ),
+    (
+        "Project to surface",
+        "project",
+        None,
+        "narwhal-project.png",
+        Some("Curve From Object"),
+    ),
+    (
+        "Mesh from surface/polysurface",
+        "mesh",
+        Some("tonurbs"),
+        "narwhal-mesh.png",
+        Some("Mesh Tools"),
+    ),
+    (
+        "Join",
+        "join",
+        Some("joincopy"),
+        "narwhal-join.png",
+        Some("Join"),
+    ),
+    (
+        "Explode",
+        "explode",
+        Some("extractsrf"),
+        "narwhal-explode.png",
+        None,
+    ),
     ("Trim", "trim", Some("untrim"), "narwhal-trim.png", None),
     ("Split", "split", Some("split"), "narwhal-split.png", None),
-    ("Group", "group", None, "generated-group.png", Some("Grouping")),
-    ("Ungroup", "ungroup", Some("ungroupall"), "generated-ungroup.png", None),
-    ("Edit points on", "editpton", Some("pointsoff"), "narwhal-editpton.png", None),
-    ("Control points on", "pointson", Some("pointsoff"), "narwhal-pointson.png", Some("Point Edit")),
-    ("Text object", "textobject", None, "narwhal-textobject.png", None),
+    (
+        "Group",
+        "group",
+        None,
+        "generated-group.png",
+        Some("Grouping"),
+    ),
+    (
+        "Ungroup",
+        "ungroup",
+        Some("ungroupall"),
+        "generated-ungroup.png",
+        None,
+    ),
+    (
+        "Edit points on",
+        "editpton",
+        Some("pointsoff"),
+        "narwhal-editpton.png",
+        None,
+    ),
+    (
+        "Control points on",
+        "pointson",
+        Some("pointsoff"),
+        "narwhal-pointson.png",
+        Some("Point Edit"),
+    ),
+    (
+        "Text object",
+        "textobject",
+        None,
+        "narwhal-textobject.png",
+        None,
+    ),
     ("Move", "move", None, "narwhal-move.png", Some("Transform")),
     ("Copy", "copy", Some("copy"), "generated-copy.png", None),
-    ("Rotate 2-D", "rotate", Some("rotate3d"), "narwhal-rotate.png", None),
-    ("Scale 3-D", "scale", Some("scale2d"), "narwhal-scale.png", Some("Scale")),
-    ("Analyze direction", "dir", Some("flip"), "narwhal-direction.png", Some("Analyze")),
-    ("Rectangular array", "array", None, "narwhal-array.png", Some("Array")),
-    ("Align top", "align", None, "narwhal-align.png", Some("Align and Distribute")),
-    ("Flow along surface", "flowalongsrf", None, "narwhal-flowalongsrf.png", Some("Deformation Tools")),
-    ("PushPull", "pushpull", None, "narwhal-pushpull.png", Some("PushPull")),
-    ("Check objects", "check", None, "narwhal-check.png", Some("Diagnostics")),
-    ("Block definition", "block", None, "narwhal-block.png", Some("Block")),
-    ("History settings", "history", None, "narwhal-history.png", Some("History")),
+    (
+        "Rotate 2-D",
+        "rotate",
+        Some("rotate3d"),
+        "narwhal-rotate.png",
+        None,
+    ),
+    (
+        "Scale 3-D",
+        "scale",
+        Some("scale2d"),
+        "narwhal-scale.png",
+        Some("Scale"),
+    ),
+    (
+        "Analyze direction",
+        "dir",
+        Some("flip"),
+        "narwhal-direction.png",
+        Some("Analyze"),
+    ),
+    (
+        "Rectangular array",
+        "array",
+        None,
+        "narwhal-array.png",
+        Some("Array"),
+    ),
+    (
+        "Align top",
+        "align",
+        None,
+        "narwhal-align.png",
+        Some("Align and Distribute"),
+    ),
+    (
+        "Flow along surface",
+        "flowalongsrf",
+        None,
+        "narwhal-flowalongsrf.png",
+        Some("Deformation Tools"),
+    ),
+    (
+        "PushPull",
+        "pushpull",
+        None,
+        "narwhal-pushpull.png",
+        Some("PushPull"),
+    ),
+    (
+        "Check objects",
+        "check",
+        None,
+        "narwhal-check.png",
+        Some("Diagnostics"),
+    ),
+    (
+        "Block definition",
+        "block",
+        None,
+        "narwhal-block.png",
+        Some("Block"),
+    ),
+    (
+        "History settings",
+        "history",
+        None,
+        "narwhal-history.png",
+        Some("History"),
+    ),
 ];
 
 #[test]
@@ -120,10 +321,19 @@ fn approved_art_and_left_view_correction_apply_to_categories() {
     let tab = |n: &str| &c.toolbar_tabs().iter().find(|(t, _)| t == n).unwrap().1;
     let set_view = tab("Set View");
     assert_eq!(set_view[12].text, "Right view");
-    assert_eq!(set_view[12].icon.as_deref(), Some("generated-right-view.png"));
+    assert_eq!(
+        set_view[12].icon.as_deref(),
+        Some("generated-right-view.png")
+    );
     assert_eq!(set_view[13].text, "Left view");
-    assert_eq!(set_view[13].icon.as_deref(), Some("generated-left-view.png"));
-    assert_eq!(tab("Visibility")[1].icon.as_deref(), Some("generated-show.png"));
+    assert_eq!(
+        set_view[13].icon.as_deref(),
+        Some("generated-left-view.png")
+    );
+    assert_eq!(
+        tab("Visibility")[1].icon.as_deref(),
+        Some("generated-show.png")
+    );
     // Every approved icon is a known, registered icon id.
     for (_, b) in c.toolbar_tabs() {
         for b in b {
@@ -171,7 +381,9 @@ fn every_favorite_and_every_flyout_icon_acts_through_events() {
             let ok = registered.contains(*left);
             match &a[..] {
                 [Action::RunCommand(k)] => assert!(ok && k == left, "{label}: {a:?}"),
-                [Action::RunToolbar { command, .. }] => assert!(ok && command == left, "{label}: {a:?}"),
+                [Action::RunToolbar { command, .. }] => {
+                    assert!(ok && command == left, "{label}: {a:?}")
+                }
                 [Action::NotImplemented(k)] => assert!(!ok && k == left, "{label}: {a:?}"),
                 _ => panic!("{label}: {a:?}"),
             }
@@ -179,7 +391,8 @@ fn every_favorite_and_every_flyout_icon_acts_through_events() {
             match (right, &a[..]) {
                 (None, [Action::Consumed]) => {}
                 (Some(r), [Action::NotImplemented(k)]) => assert_eq!(k, r),
-                (Some(r), [Action::RunCommand(k)]) | (Some(r), [Action::RunToolbar { command: k, .. }]) => {
+                (Some(r), [Action::RunCommand(k)])
+                | (Some(r), [Action::RunToolbar { command: k, .. }]) => {
                     assert_eq!(k, r);
                     assert!(registered.contains(*r));
                 }
@@ -301,7 +514,10 @@ fn macros_and_presets_answer_the_prompts() {
     press(&mut c, &Target::ToolFlyout(4), PointerButton::Left);
     lay(&mut c, &s);
     let circle = c.flyouts()["Circle"].clone();
-    let k = circle.iter().position(|b| b.text == "Circle: 3 points").unwrap();
+    let k = circle
+        .iter()
+        .position(|b| b.text == "Circle: 3 points")
+        .unwrap();
     assert_eq!(
         press(&mut c, &Target::FlyoutItem(k), PointerButton::Left),
         [
@@ -317,7 +533,10 @@ fn macros_and_presets_answer_the_prompts() {
     lay(&mut c, &s);
     press(&mut c, &Target::ToolFlyout(4), PointerButton::Left);
     lay(&mut c, &s);
-    let k = circle.iter().position(|b| b.text == "Circle: diameter").unwrap();
+    let k = circle
+        .iter()
+        .position(|b| b.text == "Circle: diameter")
+        .unwrap();
     assert_eq!(
         press(&mut c, &Target::FlyoutItem(k), PointerButton::Left)[0],
         Action::RunToolbar {
@@ -345,7 +564,9 @@ fn hover_describes_both_clicks_and_the_linked_toolbar() {
     hover(&mut c, &Target::Tool(1));
     let t = texts(&lay(&mut c, &s));
     assert!(t.iter().any(|x| x == "Single point"), "{t:?}");
-    assert!(t.iter().any(|x| x == "right-click: Multiple points - not implemented yet"));
+    assert!(t
+        .iter()
+        .any(|x| x == "right-click: Multiple points - not implemented yet"));
     assert!(t.iter().any(|x| x == "\u{25E2} opens the Point toolbar"));
     // Flyout icons describe themselves beside the flyout.
     press(&mut c, &Target::ToolFlyout(1), PointerButton::Left);
@@ -357,17 +578,225 @@ fn hover_describes_both_clicks_and_the_linked_toolbar() {
 }
 
 /// MEASURED ui.py `_draw_view_preferences`: Theme, Interface Scale and Show Unavailable
-/// sit before the View menu's first separator; not switchable natively yet, so greyed
-/// and reported, never silently inert.
+/// sit before the View menu's first separator, and each row runs a host command.
 #[test]
 fn view_menu_carries_todays_preferences_block() {
     use narwhal_host_chrome::content::MenuRow;
     let c = Chrome::new(&registry(&[])).unwrap();
     let rows = &c.menus().iter().find(|(t, _)| t == "View").unwrap().1;
     let first_sep = rows.iter().position(|r| *r == MenuRow::Separator).unwrap();
-    let labels: Vec<&str> = rows[first_sep..first_sep + 5].iter().map(|r| r.label()).collect();
-    assert_eq!(labels, ["", "Theme", "Interface Scale", "Show Unavailable", ""]);
-    let MenuRow::Submenu { rows: scale, .. } = &rows[first_sep + 2] else { panic!() };
-    assert_eq!(scale.len(), 9);
-    assert!(rows[first_sep + 1..first_sep + 4].iter().all(|r| !r.enabled()));
+    let labels: Vec<&str> = rows[first_sep..first_sep + 5]
+        .iter()
+        .map(|r| r.label())
+        .collect();
+    assert_eq!(
+        labels,
+        ["", "Theme", "Interface Scale", "Show Unavailable", ""]
+    );
+    let MenuRow::Submenu { rows: theme, .. } = &rows[first_sep + 1] else {
+        panic!()
+    };
+    let cmds: Vec<_> = theme
+        .iter()
+        .map(|r| match r {
+            MenuRow::Item {
+                command,
+                enabled: true,
+                ..
+            } => command.clone().unwrap(),
+            r => panic!("{r:?}"),
+        })
+        .collect();
+    assert_eq!(
+        cmds,
+        [format!("{VIEW_THEME}light"), format!("{VIEW_THEME}dark")]
+    );
+    let MenuRow::Submenu { rows: scale, .. } = &rows[first_sep + 2] else {
+        panic!()
+    };
+    let labels: Vec<&str> = scale.iter().map(|r| r.label()).collect();
+    assert_eq!(
+        labels,
+        [
+            "Automatic",
+            "75%",
+            "90%",
+            "100%",
+            "110%",
+            "125%",
+            "150%",
+            "175%",
+            "200%"
+        ]
+    );
+    assert!(rows[first_sep + 1..first_sep + 4]
+        .iter()
+        .all(|r| r.enabled()));
+}
+
+/// The View rows click through `Chrome::event` to their host commands, and the chosen
+/// theme / scale / hiding state carry check marks (ui.py's CHECKMARK icons).
+#[test]
+fn view_preference_rows_run_and_show_their_choice() {
+    use narwhal_host_chrome::content::MenuRow;
+    let mut c = Chrome::new(&registry(&[])).unwrap();
+    let s = ChromeState::default();
+    c.set_view_prefs(narwhal_ui_core::theme::ThemeId::Dark, 125, 130, true);
+    let view = c.menus().iter().position(|(t, _)| t == "View").unwrap();
+    let rows = &c.menus()[view].1;
+    let sep = rows.iter().position(|r| *r == MenuRow::Separator).unwrap();
+    let MenuRow::Submenu { rows: scale, .. } = &rows[sep + 2] else {
+        panic!()
+    };
+    assert_eq!(scale[0].label(), "Automatic (130%)");
+    assert!(c.is_checked(&format!("{VIEW_THEME}dark")));
+    assert!(!c.is_checked(&format!("{VIEW_THEME}light")));
+    assert!(c.is_checked(&format!("{VIEW_SCALE}125")));
+    assert!(
+        !c.is_checked(VIEW_SHOW_UNAVAILABLE),
+        "ticked only while hiding"
+    );
+    lay(&mut c, &s);
+    press(&mut c, &Target::MenuTitle(view), PointerButton::Left);
+    let ticks = |ops: &[PaintOp]| {
+        ops.iter()
+            .filter(|o| matches!(o, PaintOp::Lines { xy, .. } if xy.len() == 8))
+            .count()
+    };
+    let before = ticks(&lay(&mut c, &s));
+    press(
+        &mut c,
+        &Target::MenuRow(vec![view, sep + 1]),
+        PointerButton::Left,
+    );
+    let ops = lay(&mut c, &s);
+    let a = press(
+        &mut c,
+        &Target::MenuRow(vec![view, sep + 1, 1]),
+        PointerButton::Left,
+    );
+    assert_eq!(a[0], Action::RunCommand(format!("{VIEW_THEME}dark")));
+    // The open Theme submenu drew one tick (two line segments) for Dark.
+    assert_eq!(
+        ticks(&ops) - before,
+        1,
+        "one checked row in the open Theme submenu"
+    );
+}
+
+/// ui.py `set_show_unavailable`: off hides unavailable menu rows, tools and flyout
+/// tools; on shows them again, their icons toned grey and faint (`_draw_icon` with
+/// the unavailable tone shader -> draw-list IMAGE_TONE | IMAGE_UNAVAILABLE).
+#[test]
+fn show_unavailable_hides_or_greys_unavailable_items() {
+    use narwhal_ui_core::draw_list::{IMAGE_DARK, IMAGE_TONE, IMAGE_UNAVAILABLE};
+    use narwhal_ui_core::theme::ThemeId;
+    let mut c = Chrome::new(&registry(&["line", "circle"])).unwrap();
+    let names: Vec<String> = c.icon_ids().keys().cloned().collect();
+    for n in &names {
+        c.mark_icon_ready(n);
+    }
+    let all_rows: usize = c.menus().iter().map(|(_, r)| r.len()).sum();
+    let standard = c.toolbar_tabs()[0].1.len();
+    let s = ChromeState::default();
+    let flags = |ops: &[PaintOp]| -> Vec<u32> {
+        ops.iter()
+            .filter_map(|o| match o {
+                PaintOp::Image { flags, .. } => Some(*flags),
+                _ => None,
+            })
+            .collect()
+    };
+    let f = flags(&lay(&mut c, &s));
+    assert!(f.contains(&0), "available tools draw plain");
+    assert!(
+        f.contains(&(IMAGE_TONE | IMAGE_UNAVAILABLE)),
+        "unavailable tools greyed: {f:?}"
+    );
+    let dark = ChromeState {
+        theme: ThemeId::Dark,
+        ..ChromeState::default()
+    };
+    let f = flags(&lay(&mut c, &dark));
+    assert!(f.contains(&(IMAGE_TONE | IMAGE_DARK)));
+    assert!(f.contains(&(IMAGE_TONE | IMAGE_DARK | IMAGE_UNAVAILABLE)));
+
+    c.set_view_prefs(ThemeId::Light, 0, 100, false);
+    assert!(c.is_checked(VIEW_SHOW_UNAVAILABLE));
+    let shown = c.toolbar_tabs()[0].1.clone();
+    assert!(
+        !shown.is_empty() && shown.len() < standard,
+        "{} of {standard}",
+        shown.len()
+    );
+    assert!(shown.iter().all(|b| c.button_enabled(b, false)));
+    assert!(c
+        .flyouts()
+        .values()
+        .flatten()
+        .all(|b| c.button_enabled(b, false)));
+    let hidden_rows: usize = c.menus().iter().map(|(_, r)| r.len()).sum();
+    assert!(hidden_rows < all_rows);
+    fn none_disabled(rows: &[narwhal_host_chrome::content::MenuRow]) -> bool {
+        use narwhal_host_chrome::content::MenuRow;
+        rows.iter().all(|r| match r {
+            MenuRow::Separator => true,
+            MenuRow::Submenu { rows, enabled, .. } => *enabled && none_disabled(rows),
+            r => r.enabled(),
+        })
+    }
+    assert!(c.menus().iter().all(|(_, r)| none_disabled(r)));
+    let f = flags(&lay(&mut c, &s));
+    assert!(!f.iter().any(|x| x & IMAGE_UNAVAILABLE != 0), "{f:?}");
+
+    c.set_view_prefs(ThemeId::Light, 0, 100, true);
+    assert_eq!(c.toolbar_tabs()[0].1.len(), standard);
+    assert_eq!(
+        c.menus().iter().map(|(_, r)| r.len()).sum::<usize>(),
+        all_rows
+    );
+}
+
+/// The recent-files list survives View > Show Unavailable being toggled (the list is
+/// kept in the full menus, then re-filtered), and a list set while hiding shows too.
+#[test]
+fn recent_files_survive_show_unavailable_toggle() {
+    use narwhal_host_chrome::content::MenuRow;
+    use narwhal_ui_core::theme::ThemeId;
+    fn recent(rows: &[MenuRow]) -> Option<Vec<String>> {
+        rows.iter().find_map(|r| match r {
+            MenuRow::Submenu { label, rows, .. } if label == "Recent File" => Some(
+                rows.iter()
+                    .filter_map(|r| match r {
+                        MenuRow::Item { label, .. } => Some(label.clone()),
+                        _ => None,
+                    })
+                    .collect(),
+            ),
+            MenuRow::Submenu { rows, .. } => recent(rows),
+            _ => None,
+        })
+    }
+    let listed = |c: &Chrome| c.menus().iter().find_map(|(_, r)| recent(r));
+    let mut c = Chrome::new(&registry(&[])).unwrap();
+    let files = [("1 a.3dm".to_string(), "Open \"/tmp/a.3dm\"".to_string())];
+    c.set_recent_files(&files);
+    assert_eq!(listed(&c), Some(vec!["1 a.3dm".to_string()]));
+    c.set_view_prefs(ThemeId::Light, 0, 100, false);
+    assert_eq!(
+        listed(&c),
+        Some(vec!["1 a.3dm".to_string()]),
+        "hidden-unavailable"
+    );
+    c.set_view_prefs(ThemeId::Light, 0, 100, true);
+    assert_eq!(listed(&c), Some(vec!["1 a.3dm".to_string()]), "shown again");
+    c.set_view_prefs(ThemeId::Light, 0, 100, false);
+    let more = [
+        ("1 b.3dm".to_string(), "Open \"/tmp/b.3dm\"".to_string()),
+        files[0].clone(),
+    ];
+    c.set_recent_files(&more);
+    assert_eq!(listed(&c).map(|v| v.len()), Some(2), "set while hiding");
+    c.set_view_prefs(ThemeId::Light, 0, 100, true);
+    assert_eq!(listed(&c).map(|v| v.len()), Some(2));
 }

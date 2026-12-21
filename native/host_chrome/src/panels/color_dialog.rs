@@ -57,7 +57,11 @@ fn hsv(h: f64, s: f64, v: f64) -> [u8; 3] {
         4 => (t, p, v),
         _ => (v, p, q),
     };
-    [(r * 255.0).round() as u8, (g * 255.0).round() as u8, (b * 255.0).round() as u8]
+    [
+        (r * 255.0).round() as u8,
+        (g * 255.0).round() as u8,
+        (b * 255.0).round() as u8,
+    ]
 }
 
 /// The grid cell `k` (row-major from the top-left) colour.
@@ -163,7 +167,8 @@ impl ColorDialog {
         let (pad, row, gap, font) = (18.0 * s, 28.0 * s, 6.0 * s, 12.0 * s);
         let cw = (420.0 * s).min(w - 2.0 * pad).max(1.0);
         let cell = ((cw - 2.0 * pad) / HUES as f64).floor();
-        let ch = pad * 2.0 + 22.0 * s + cell * SHADES as f64 + gap + row + gap + row + 18.0 * s + row;
+        let ch =
+            pad * 2.0 + 22.0 * s + cell * SHADES as f64 + gap + row + gap + row + 18.0 * s + row;
         let card = [
             ((w - cw) / 2.0).round(),
             ((h - ch) / 2.0).round(),
@@ -175,19 +180,44 @@ impl ColorDialog {
         scrim[3] = 0.55;
         l.rect([0.0, 0.0, w, h], scrim)?;
         l.rect(card, rgba(t, "BORDER_STRONG"))?;
-        l.rect([card[0] + 1.0, card[1] + 1.0, card[2] - 1.0, card[3] - 1.0], rgba(t, "PANEL_BG"))?;
+        l.rect(
+            [card[0] + 1.0, card[1] + 1.0, card[2] - 1.0, card[3] - 1.0],
+            rgba(t, "PANEL_BG"),
+        )?;
         let (x0, x1) = (card[0] + pad, card[2] - pad);
         let mut y = card[3] - pad - 22.0 * s;
-        l.text(x0, y + 4.0 * s, 15.0 * s, 0, rgba(t, "TEXT_STRONG"), b"Layer Color")?;
-        let rgb = |c: [u8; 3]| [c[0] as f64 / 255.0, c[1] as f64 / 255.0, c[2] as f64 / 255.0, 1.0];
+        l.text(
+            x0,
+            y + 4.0 * s,
+            15.0 * s,
+            0,
+            rgba(t, "TEXT_STRONG"),
+            b"Layer Color",
+        )?;
+        let rgb = |c: [u8; 3]| {
+            [
+                c[0] as f64 / 255.0,
+                c[1] as f64 / 255.0,
+                c[2] as f64 / 255.0,
+                1.0,
+            ]
+        };
         for k in 0..HUES * SHADES {
             let (r, c) = (k / HUES, k % HUES);
-            let b = [x0 + c as f64 * cell, y - (r + 1) as f64 * cell, x0 + (c + 1) as f64 * cell, y - r as f64 * cell];
+            let b = [
+                x0 + c as f64 * cell,
+                y - (r + 1) as f64 * cell,
+                x0 + (c + 1) as f64 * cell,
+                y - r as f64 * cell,
+            ];
             let on = self.draft() == Some(cell_color(k));
             if on || self.hover == Some(ColorHit::Cell(k)) {
                 l.rect(b, rgba(t, if on { "ACCENT" } else { "BORDER_STRONG" }))?;
             }
-            l.rect([b[0] + 2.0, b[1] + 2.0, b[2] - 2.0, b[3] - 2.0], rgb(cell_color(k)))?;
+            l.rect(
+                [b[0] + 2.0, b[1] + 2.0, b[2] - 2.0, b[3] - 2.0],
+                rgb(cell_color(k)),
+            )?;
             hits.push((b, ColorHit::Cell(k)));
         }
         y -= cell * SHADES as f64 + gap;
@@ -195,29 +225,79 @@ impl ColorDialog {
         let pv = [x0, y - row, x0 + 2.0 * row, y];
         l.rect(pv, rgba(t, "BORDER_STRONG"))?;
         let mid = (pv[0] + pv[2]) / 2.0;
-        l.rect([pv[0] + 1.0, pv[1] + 1.0, mid, pv[3] - 1.0], rgb(self.original))?;
+        l.rect(
+            [pv[0] + 1.0, pv[1] + 1.0, mid, pv[3] - 1.0],
+            rgb(self.original),
+        )?;
         let after = self.draft().map_or(rgba(t, "PANEL_BG"), rgb);
         l.rect([mid, pv[1] + 1.0, pv[2] - 1.0, pv[3] - 1.0], after)?;
         let field = [pv[2] + gap, y - row, x1, y];
         l.rect(field, rgba(t, "ACCENT"))?;
-        l.rect([field[0] + 1.0, field[1] + 1.0, field[2] - 1.0, field[3] - 1.0], rgba(t, "FIELD_BG"))?;
+        l.rect(
+            [
+                field[0] + 1.0,
+                field[1] + 1.0,
+                field[2] - 1.0,
+                field[3] - 1.0,
+            ],
+            rgba(t, "FIELD_BG"),
+        )?;
         let shown = format!("Hex  #{}|", self.hex);
-        l.text(field[0] + 7.0 * s, (field[1] + field[3]) / 2.0 - font * 0.35, font, 0, rgba(t, "TEXT"), shown.as_bytes())?;
+        l.text(
+            field[0] + 7.0 * s,
+            (field[1] + field[3]) / 2.0 - font * 0.35,
+            font,
+            0,
+            rgba(t, "TEXT"),
+            shown.as_bytes(),
+        )?;
         hits.push((field, ColorHit::Hex));
         y -= row + gap;
         if let Some(c) = self.draft() {
             let line = format!("R {}  G {}  B {}", c[0], c[1], c[2]);
-            l.text(x0, y - row / 2.0, font, 0, rgba(t, "TEXT_MUTED"), line.as_bytes())?;
+            l.text(
+                x0,
+                y - row / 2.0,
+                font,
+                0,
+                rgba(t, "TEXT_MUTED"),
+                line.as_bytes(),
+            )?;
         }
         y -= row + 18.0 * s;
         if !self.error.is_empty() {
-            l.text(x0, y + 4.0 * s, 11.0 * s, 0, rgba(t, "AXIS_X"), self.error.as_bytes())?;
+            l.text(
+                x0,
+                y + 4.0 * s,
+                11.0 * s,
+                0,
+                rgba(t, "AXIS_X"),
+                self.error.as_bytes(),
+            )?;
         }
         let bw = (84.0 * s).max(measure("Cancel", font) + 24.0 * s);
         let ok = [x1 - bw, card[1] + pad, x1, card[1] + pad + row];
         let cancel = [ok[0] - gap - bw, ok[1], ok[0] - gap, ok[3]];
-        button(l, t, cancel, false, self.hover == Some(ColorHit::Cancel), "Cancel", font, s)?;
-        button(l, t, ok, true, self.hover == Some(ColorHit::Ok), "OK", font, s)?;
+        button(
+            l,
+            t,
+            cancel,
+            false,
+            self.hover == Some(ColorHit::Cancel),
+            "Cancel",
+            font,
+            s,
+        )?;
+        button(
+            l,
+            t,
+            ok,
+            true,
+            self.hover == Some(ColorHit::Ok),
+            "OK",
+            font,
+            s,
+        )?;
         hits.push((cancel, ColorHit::Cancel));
         hits.push((ok, ColorHit::Ok));
         self.hits = hits;

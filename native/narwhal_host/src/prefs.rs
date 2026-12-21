@@ -141,6 +141,29 @@ pub fn interface_scale_percent(path: &Path) -> Option<i64> {
         .and_then(Value::as_i64)
 }
 
+/// MEASURED preferences.py DEFAULTS `show_unavailable` (True): the saved View > Show
+/// Unavailable choice.
+pub fn show_unavailable(path: &Path) -> bool {
+    us::read_preferences(path)
+        .get("show_unavailable")
+        .and_then(Value::as_bool)
+        .unwrap_or(true)
+}
+
+/// Writes one shared View preference (`theme`, `interface_scale`, `show_unavailable`,
+/// the keys today's app writes) into `path`, keeping every other key.
+pub fn save_key(path: &Path, key: &str, value: Value) -> Result<(), String> {
+    us::update_preferences(path, |data| {
+        data.insert(key.to_owned(), value);
+    })
+    .map_err(|e| {
+        format!(
+            "preferences file {} could not be written ({e}); not overwritten",
+            path.display()
+        )
+    })
+}
+
 /// Saves `prefs` into `path`, keeping every other key.
 pub fn save(path: &Path, prefs: &Prefs) -> Result<(), String> {
     us::update_preferences(path, |data| prefs.write_into(data)).map_err(|e| {

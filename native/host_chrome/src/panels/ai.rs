@@ -162,7 +162,11 @@ impl AiPanel {
         if self.focus != Some(f) {
             return v.to_string();
         }
-        let k = if self.edit.text() == v { self.edit.caret() } else { v.chars().count() };
+        let k = if self.edit.text() == v {
+            self.edit.caret()
+        } else {
+            v.chars().count()
+        };
         let mut out: String = v.chars().take(k).collect();
         out.push('|');
         out.extend(v.chars().skip(k));
@@ -232,7 +236,11 @@ impl Chrome {
         boxed(
             l,
             [x0, y - row, x0 + sw, y],
-            if p.building { "Build: on" } else { "Build: off" },
+            if p.building {
+                "Build: on"
+            } else {
+                "Build: off"
+            },
             Target::AiBuild,
             if p.building { "ACCENT" } else { "BORDER" },
             false,
@@ -260,12 +268,38 @@ impl Chrome {
                 false,
             )?;
             y -= row + gap;
-            let field = |l: &mut DrawList, y: &mut f64, f: AiField, name: &str, v: &str, boxed: &mut dyn FnMut(&mut DrawList, Rect, &str, Target, &str, bool) -> Result<(), DrawListError>| {
-                boxed(l, [x0, *y - row, x1, *y], &format!("{name}: {}", caret(f, v)), Target::AiField(f), edge(f), false)?;
+            let field = |l: &mut DrawList,
+                         y: &mut f64,
+                         f: AiField,
+                         name: &str,
+                         v: &str,
+                         boxed: &mut dyn FnMut(
+                &mut DrawList,
+                Rect,
+                &str,
+                Target,
+                &str,
+                bool,
+            ) -> Result<(), DrawListError>| {
+                boxed(
+                    l,
+                    [x0, *y - row, x1, *y],
+                    &format!("{name}: {}", caret(f, v)),
+                    Target::AiField(f),
+                    edge(f),
+                    false,
+                )?;
                 *y -= row + gap;
                 Ok::<(), DrawListError>(())
             };
-            field(l, &mut y, AiField::Endpoint, "Endpoint", &p.endpoint, &mut boxed)?;
+            field(
+                l,
+                &mut y,
+                AiField::Endpoint,
+                "Endpoint",
+                &p.endpoint,
+                &mut boxed,
+            )?;
             // Model card: Refresh models + the discovery line, the discovered list, the
             // manual ID (Python ai_settings_popup ORDER).
             // Narrow panel (Python NARROW_INNER): the discovery line goes under the
@@ -273,15 +307,30 @@ impl Chrome {
             boxed(
                 l,
                 [x0, y - row, x1, y],
-                if p.discovering { "Refreshing\u{2026}" } else { "Refresh models" },
+                if p.discovering {
+                    "Refreshing\u{2026}"
+                } else {
+                    "Refresh models"
+                },
                 Target::AiRefresh,
                 "BORDER",
                 false,
             )?;
             y -= row + gap;
-            let line = if p.discovery.is_empty() { "Refresh to discover models." } else { p.discovery.as_str() };
+            let line = if p.discovery.is_empty() {
+                "Refresh to discover models."
+            } else {
+                p.discovery.as_str()
+            };
             let fitted = head_fit(line, x1 - x0, 10.0 * s, measure);
-            l.text(x0, y - 11.0 * s, 10.0 * s, 0, rgba(t, "TEXT_MUTED"), fitted.as_bytes())?;
+            l.text(
+                x0,
+                y - 11.0 * s,
+                10.0 * s,
+                0,
+                rgba(t, "TEXT_MUTED"),
+                fitted.as_bytes(),
+            )?;
             y -= 14.0 * s + gap;
             let avail = if p.models.is_empty() {
                 "No models discovered \u{2014} enter an ID below"
@@ -289,19 +338,50 @@ impl Chrome {
                 "Choose a discovered model"
             };
             let ab = [x0, y - row, x1, y];
-            boxed(l, ab, avail, Target::AiModels, "BORDER", p.models.is_empty())?;
+            boxed(
+                l,
+                ab,
+                avail,
+                Target::AiModels,
+                "BORDER",
+                p.models.is_empty(),
+            )?;
             self.ai_models_anchor.set(Some(ab));
             y -= row + gap;
             field(l, &mut y, AiField::Model, "Model", &p.model, &mut boxed)?;
-            let compatible = p.providers.get(p.provider).is_some_and(|(id, _)| id == "openai_compatible");
+            let compatible = p
+                .providers
+                .get(p.provider)
+                .is_some_and(|(id, _)| id == "openai_compatible");
             if compatible {
                 let tick = if p.short_reasoning { "[x]" } else { "[ ]" };
-                boxed(l, [x0, y - row, x1, y], &format!("{tick} Prefer shorter reasoning"), Target::AiReasoning, "BORDER", false)?;
+                boxed(
+                    l,
+                    [x0, y - row, x1, y],
+                    &format!("{tick} Prefer shorter reasoning"),
+                    Target::AiReasoning,
+                    "BORDER",
+                    false,
+                )?;
                 y -= row + gap;
             }
-            field(l, &mut y, AiField::CredentialEnv, "Key variable", &p.credential_env, &mut boxed)?;
+            field(
+                l,
+                &mut y,
+                AiField::CredentialEnv,
+                "Key variable",
+                &p.credential_env,
+                &mut boxed,
+            )?;
             let tick = if p.allow_insecure { "[x]" } else { "[ ]" };
-            boxed(l, [x0, y - row, x1, y], &format!("{tick} Allow unencrypted remote HTTP"), Target::AiInsecure, "BORDER", false)?;
+            boxed(
+                l,
+                [x0, y - row, x1, y],
+                &format!("{tick} Allow unencrypted remote HTTP"),
+                Target::AiInsecure,
+                "BORDER",
+                false,
+            )?;
             y -= row + gap;
             let key = if p.key_present {
                 "API key: set in the environment"
@@ -362,9 +442,18 @@ impl Chrome {
         // flight), New Chat, Settings, three equal buttons -- then the message box.
         let mut b = body[1] + pad;
         let bw = ((x1 - x0 - 2.0 * gap) / 3.0).max(0.0);
-        let settings = if p.settings_open { "Close settings" } else { "Settings" };
+        let settings = if p.settings_open {
+            "Close settings"
+        } else {
+            "Settings"
+        };
         for (k, (label, target, edge, muted)) in [
-            (if p.busy { "Cancel" } else { "Send" }, Target::AiSend, "ACCENT", false),
+            (
+                if p.busy { "Cancel" } else { "Send" },
+                Target::AiSend,
+                "ACCENT",
+                false,
+            ),
             ("New Chat", Target::AiNewChat, "BORDER", false),
             (settings, Target::AiSettings, "BORDER", false),
         ]
@@ -394,8 +483,23 @@ impl Chrome {
         let room = x1 - x0 - 12.0 * s;
         let start = shown.scroll_start(room, font, measure);
         let shown = shown.view(start);
-        l.clip_push(mb[0] as i32, mb[1] as i32, (mb[2] - mb[0]) as i32, (mb[3] - mb[1]) as i32)?;
-        crate::text_box::draw(l, &shown, mb[0] + 6.0 * s, mid(mb), font, focused, "Type a message...", t, measure)?;
+        l.clip_push(
+            mb[0] as i32,
+            mb[1] as i32,
+            (mb[2] - mb[0]) as i32,
+            (mb[3] - mb[1]) as i32,
+        )?;
+        crate::text_box::draw(
+            l,
+            &shown,
+            mb[0] + 6.0 * s,
+            mid(mb),
+            font,
+            focused,
+            "Type a message...",
+            t,
+            measure,
+        )?;
         l.clip_pop()?;
         b += row + gap;
         if let Some(card) = &p.review {
@@ -534,7 +638,11 @@ fn wrap_words(text: &str, width: f64, px: f64, measure: &mut Measure) -> Vec<Str
     let mut out = Vec::new();
     let mut cur = String::new();
     for w in text.split(' ') {
-        let next = if cur.is_empty() { w.to_string() } else { format!("{cur} {w}") };
+        let next = if cur.is_empty() {
+            w.to_string()
+        } else {
+            format!("{cur} {w}")
+        };
         if !cur.is_empty() && measure(&next, px) > width {
             out.push(std::mem::replace(&mut cur, w.to_string()));
         } else {
@@ -558,4 +666,3 @@ fn head_fit(text: &str, width: f64, px: f64, measure: &mut Measure) -> String {
     }
     format!("{s}\u{2026}")
 }
-

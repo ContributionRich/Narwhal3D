@@ -114,7 +114,12 @@ impl ReportPanel {
         }
         let moving = matches!(
             key,
-            DialogKey::Left | DialogKey::Right | DialogKey::Home | DialogKey::End | DialogKey::Up | DialogKey::Down
+            DialogKey::Left
+                | DialogKey::Right
+                | DialogKey::Home
+                | DialogKey::End
+                | DialogKey::Up
+                | DialogKey::Down
         );
         if moving {
             if shift {
@@ -306,7 +311,11 @@ impl Chrome {
                 let w = measure(&cur, font);
                 if w > inner && cur.chars().count() > 1 {
                     cur.pop();
-                    rows.push((start, std::mem::take(&mut cur), std::mem::replace(&mut xs, vec![0.0])));
+                    rows.push((
+                        start,
+                        std::mem::take(&mut cur),
+                        std::mem::replace(&mut xs, vec![0.0]),
+                    ));
                     start = k;
                     cur.push(c);
                     xs.push(measure(&cur, font));
@@ -357,7 +366,12 @@ impl Chrome {
                     let (a, z) = (sa.max(*st), sz.min(st + len));
                     if a < z {
                         l.rect(
-                            [x0 + xs[a - st], base - 3.0 * s, x0 + xs[z - st], base + line_h - 5.0 * s],
+                            [
+                                x0 + xs[a - st],
+                                base - 3.0 * s,
+                                x0 + xs[z - st],
+                                base + line_h - 5.0 * s,
+                            ],
                             rgba(t, "ACCENT_SOFT"),
                         )?;
                     }
@@ -365,7 +379,10 @@ impl Chrome {
                 l.text(x0, base, font, 0, rgba(t, "TEXT"), line.as_bytes())?;
                 if r.focused && first + n == caret_row {
                     let cx = x0 + xs[(caret - st).min(len)];
-                    l.rect([cx, base - 3.0 * s, cx + 1.0, base + line_h - 5.0 * s], rgba(t, "TEXT"))?;
+                    l.rect(
+                        [cx, base - 3.0 * s, cx + 1.0, base + line_h - 5.0 * s],
+                        rgba(t, "TEXT"),
+                    )?;
                 }
                 hit_rows.push((*st, base - 4.0 * s, base + line_h - 4.0 * s, x0, xs.clone()));
             }

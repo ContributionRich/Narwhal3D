@@ -120,7 +120,7 @@ pub const OSNAP_LABEL_X: f64 = 27.0;
 pub const OSNAP_TEXT_X: f64 = 10.0;
 pub const OSNAP_FONT: f64 = 12.0;
 pub const OSNAP_MAX_FRAC: f64 = 0.6; // OURS: the tool grid keeps 40 %
-// Linked flyout toolbars and toolbar hover cards (MEASURED narwhal3d/toolbars.py).
+                                     // Linked flyout toolbars and toolbar hover cards (MEASURED narwhal3d/toolbars.py).
 pub const SIDEBAR_FLYOUT_HOT: f64 = 12.0; // toolbars.SIDEBAR_FLYOUT_HOT
 pub const FLYOUT_COLUMNS: i64 = 5; // toolbars.FLYOUT_COLUMNS
 pub const FLYOUT_CELL: f64 = 32.0; // toolbars.FLYOUT_CELL
