@@ -5,6 +5,7 @@
 
 use crate::camera::Camera;
 use crate::document::Geometry;
+use crate::pick_index::{Bounds, Window};
 use crate::Scene;
 use narwhal_host_select as hs;
 
@@ -34,9 +35,93 @@ pub fn label(g: &Geometry, k: usize) -> String {
     format!("{kind} {}", k + 1)
 }
 
+/// What a gesture needs of the scene. Pixels are window pixels, y down.
+#[derive(Clone, Copy)]
+pub enum Gesture<'a> {
+    /// Everything, sub-objects included.
+    Whole,
+    /// A click at a pixel; `true`: on sub-objects (Ctrl+Shift).
+    Click(&'a Camera, [f64; 2], bool),
+    /// A rectangle between two pixels.
+    Rectangle(&'a Camera, [f64; 2], [f64; 2], hs::DragMode),
+}
+
+/// How much of one object goes into the scene.
+#[derive(Clone, Copy, PartialEq)]
+enum Shown {
+    Nothing,
+    /// Its box's two extreme corners, where they give the same answer as its display.
+    Box(Bounds),
+    All,
+}
+
+impl Shown {
+    fn corners(&self) -> Vec<[f64; 3]> {
+        match self {
+            Self::Box(b) => vec![b.lo, b.hi],
+            _ => Vec::new(),
+        }
+    }
+}
+
 /// Every drawn object as a selectable one, ids = object index. `hidden[k]` objects are
 /// neither drawn nor picked; `groups[k]` is the object's document group.
 pub fn scene(s: &Scene, wireframe: bool, groups: &[Option<u64>]) -> hs::Scene {
+    scene_for(s, wireframe, groups, Gesture::Whole)
+}
+
+/// [`scene`] with only what `gesture` needs (the same hits as from the whole scene).
+/// Every object keeps its row, since ids and groups are by position, but one drawing
+/// nothing near the gesture gets no display data and no parts: it is neither hit nor in
+/// front of a hit.
+pub fn scene_for(
+    s: &Scene,
+    wireframe: bool,
+    groups: &[Option<u64>],
+    gesture: Gesture,
+) -> hs::Scene {
+    // The widest aperture, and OURS 4 pixels for parts sampled apart from the view's own
+    // mesh and wires.
+    const MARGIN: f64 = hs::SUBOBJECT_PICK_PX + 4.0;
+    let (near, rectangle, parts) = match gesture {
+        Gesture::Whole => (None, None, true),
+        Gesture::Click(c, at, parts) => (Some(Window::new(c, at, at, MARGIN)), None, parts),
+        Gesture::Rectangle(c, a, b, mode) => (
+            Some(Window::new(c, a, b, 0.0)),
+            Some((Window::inside(c, a, b), mode)),
+            false,
+        ),
+    };
+    let (lines, faces) = (s.wires.boxes(), s.shaded.boxes());
+    let shown: Vec<Shown> = (0..s.doc.objects.len())
+        .map(|k| {
+            let (Some(near), Some(lines), Some(faces)) = (&near, lines, faces) else {
+                return Shown::All;
+            };
+            let mut all = Bounds::EMPTY;
+            match &s.doc.objects[k].geometry {
+                Geometry::Point(p) => all.add(*p),
+                Geometry::Annotation {
+                    text: Some((at, _)),
+                    ..
+                } => all.add(*at),
+                _ => {}
+            }
+            let boxes = [lines.owners.get(k), faces.owners.get(k)];
+            boxes.into_iter().flatten().for_each(|b| all.join(b));
+            if !near.may_touch(&all) {
+                return Shown::Nothing;
+            }
+            match &rectangle {
+                // Window asks only whether the object's box is inside.
+                Some((_, hs::DragMode::Window)) => Shown::Box(all),
+                // All of it is inside, so any one point of it is a hit.
+                Some((inside, _)) if inside.contains(&all) => Shown::Box(all),
+                _ => Shown::All,
+            }
+        })
+        .collect();
+    let whole = |k: u32| shown.get(k as usize) == Some(&Shown::All);
     let mut objects: Vec<hs::Object> = s
         .doc
         .objects
@@ -44,12 +129,16 @@ pub fn scene(s: &Scene, wireframe: bool, groups: &[Option<u64>]) -> hs::Scene {
         .enumerate()
         .map(|(k, o)| hs::Object {
             id: k as u128,
-            label: label(&o.geometry, k),
+            label: match shown[k] {
+                Shown::All => label(&o.geometry, k),
+                _ => String::new(),
+            },
             group: groups.get(k).copied().flatten(),
             locked: s.doc.locked.contains(&o.id),
             hidden: false,
             display: hs::Display {
                 points: match &o.geometry {
+                    _ if shown[k] != Shown::All => shown[k].corners(),
                     Geometry::Point(p) => vec![*p],
                     // An annotation is picked at its text anchor too.
                     Geometry::Annotation {
@@ -66,17 +155,25 @@ pub fn scene(s: &Scene, wireframe: bool, groups: &[Option<u64>]) -> hs::Scene {
     let w = &s.wires;
     for (i, &k) in w.owner.iter().enumerate() {
         let (a, b) = (w.offsets[i] as usize, w.offsets[i + 1] as usize);
-        if let Some(o) = objects.get_mut(k as usize) {
+        if let Some(o) = objects.get_mut(k as usize).filter(|_| whole(k)) {
             o.display.polylines.push(w.points[a..b].to_vec());
         }
     }
     let sh = &s.shaded;
-    for (t, &k) in sh.triangles.iter().zip(&sh.owner) {
-        if let Some(o) = objects.get_mut(k as usize) {
+    let mut copy = |k: u32, range: std::ops::Range<usize>| {
+        if let Some(o) = objects.get_mut(k as usize).filter(|_| whole(k)) {
+            let corners = |t: &[u32; 3]| t.map(|i| sh.positions[i as usize]);
             o.display
                 .triangles
-                .push(t.map(|i| sh.positions[i as usize]));
+                .extend(sh.triangles[range].iter().map(corners));
         }
+    };
+    match faces {
+        Some(b) => b.runs.iter().for_each(|(k, r)| copy(*k, r.clone())),
+        None => (0..sh.triangles.len()).for_each(|t| copy(sh.owner[t], t..t + 1)),
+    }
+    if !parts {
+        return hs::Scene { objects, wireframe };
     }
     // Exact solids: their OCCT faces, edges and vertices are sub-objects (Ctrl+Shift).
     // Face, edge and vertex indices are the OCCT topology order (TopExp::MapShapes, as
@@ -85,6 +182,9 @@ pub fn scene(s: &Scene, wireframe: bool, groups: &[Option<u64>]) -> hs::Scene {
         let (Geometry::Solid(_), Some(d)) = (&o.geometry, s.exact.get(&o.id)) else {
             continue;
         };
+        if shown[k] != Shown::All {
+            continue;
+        }
         let parts = &mut objects[k].parts;
         for (i, f) in d.faces.iter().enumerate() {
             parts.push(hs::Part {
@@ -133,6 +233,9 @@ pub fn scene(s: &Scene, wireframe: bool, groups: &[Option<u64>]) -> hs::Scene {
         let Geometry::Brep { faces, edges } = &o.geometry else {
             continue;
         };
+        if shown[k] != Shown::All {
+            continue;
+        }
         let parts = &mut objects[k].parts;
         for (i, f) in faces.iter().enumerate() {
             let mut sh = crate::tess::Shaded::default();

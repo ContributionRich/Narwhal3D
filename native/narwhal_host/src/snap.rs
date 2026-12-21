@@ -106,10 +106,7 @@ pub fn visible(camera: &Camera, occluder: Option<&Shaded>, p: P3) -> bool {
     if dist < 1e-12 {
         return true;
     }
-    match crate::pick::first_hit(shaded, e, u) {
-        Some((_, t)) => t >= dist * (1.0 - VISIBLE_TOLERANCE),
-        None => true,
-    }
+    !crate::pick::blocked(shaded, e, u, dist * (1.0 - VISIBLE_TOLERANCE))
 }
 
 /// Object snap candidates: point objects and curve / brep edge end points (block

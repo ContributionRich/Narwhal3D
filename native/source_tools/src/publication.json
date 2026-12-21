@@ -3228,6 +3228,7 @@
       "native/narwhal_host/src/main.rs",
       "native/narwhal_host/src/mouse.rs",
       "native/narwhal_host/src/pick.rs",
+      "native/narwhal_host/src/pick_index.rs",
       "native/narwhal_host/src/render.rs",
       "native/narwhal_host/src/select.rs",
       "native/narwhal_host/src/snap.rs",

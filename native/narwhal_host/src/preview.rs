@@ -120,6 +120,7 @@ mod tests {
             triangles: vec![[0, 1, 2]],
             owner: vec![owner],
             tint: vec![None],
+            ..Default::default()
         }
     }
 
@@ -157,6 +158,7 @@ mod tests {
             offsets: vec![0, 3],
             owner: vec![4],
             tint: vec![None],
+            ..Default::default()
         };
         let s = extruded(&w, &[4], [0.0, 0.0, 3.0]);
         assert_eq!(s.triangles.len(), 4);

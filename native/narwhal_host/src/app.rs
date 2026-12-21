@@ -7,6 +7,7 @@ use crate::commands::{Effect, Runner, Step};
 use crate::document::Geometry;
 use crate::edit::{line_curve, History};
 use crate::geom;
+use crate::mouse::Gesture;
 use crate::render::Mode;
 use crate::snap::{self, Modes, Snapped};
 use crate::tess::P3;
@@ -54,6 +55,8 @@ pub use picture::service_capture;
 mod history_cplanes;
 #[cfg(test)]
 mod load_open_tests;
+#[cfg(test)]
+mod pick_latency;
 mod props;
 mod report;
 mod unsaved;
@@ -3668,12 +3671,10 @@ impl App {
         } else {
             narwhal_host_select::DragMode::Window
         };
-        let hits = self.select_scene().rectangle(
-            &crate::mouse::view(&cam),
-            [sa.0, sa.1],
-            [sb.0, sb.1],
-            mode,
-        );
+        let (sa, sb) = ([sa.0, sa.1], [sb.0, sb.1]);
+        let hits = self
+            .select_scene(Gesture::Rectangle(&cam, sa, sb, mode))
+            .rectangle(&crate::mouse::view(&cam), sa, sb, mode);
         let before = self.scene.selected.len();
         for h in hits {
             let k = h as u32;
@@ -4125,10 +4126,12 @@ impl App {
             .enumerate()
             .filter(|(_, o)| !self.scene.doc.locked.contains(&o.id))
             .filter_map(|(k, o)| match o.geometry {
-                Geometry::Point(p) if snap::visible(cam, occluder, p) => {
+                Geometry::Point(p) => {
                     let (sx, sy) = snap::project(cam, p)?;
                     let d = (sx - x).hypot(sy - y);
-                    (d <= crate::pick::CURVE_PICK_PX).then_some((d, k as u32))
+                    // The occlusion ray last: only for points in the aperture.
+                    (d <= crate::pick::CURVE_PICK_PX && snap::visible(cam, occluder, p))
+                        .then_some((d, k as u32))
                 }
                 _ => None,
             })
@@ -4338,12 +4341,29 @@ impl App {
         let Some(k) = self.scene.view_at(at[0], at[1]) else {
             return Changed::default();
         };
-        let view = crate::mouse::view(&self.scene.views[k].camera);
-        let scene = self.select_scene();
+        let cam = &self.scene.views[k].camera;
+        let view = crate::mouse::view(cam);
+        // A pick or a rectangle first (host_select's rule), so that a rectangle's many
+        // objects are not searched for what is under the press.
+        let on_object = !mods.alt && self.press_on_object(at);
+        let pick = narwhal_host_select::press_is_pick(at, [x, y], on_object, mods.alt);
+        let end = [x, y];
+        let scene = self.select_scene(if pick {
+            Gesture::Click(cam, at, mods.shift && mods.ctrl)
+        } else {
+            let mode = narwhal_ui_core::selection_gesture::drag_mode(at[0], x);
+            Gesture::Rectangle(cam, at, end, mode)
+        });
         let mut sel = narwhal_host_select::Selector::default();
         sel.selection.objects = self.scene.selected.iter().map(|&k| k as u128).collect();
         sel.selection.parts = self.parts_by_index();
-        match sel.release(&scene, &view, at, [x, y], mods) {
+        let result = if pick {
+            sel.click(&scene, &view, at, mods)
+        } else {
+            let s = sel.rectangle(&scene, &view, at, end, mods);
+            narwhal_host_select::ClickResult::Selected(s)
+        };
+        match result {
             narwhal_host_select::ClickResult::Selected(s) => {
                 self.set_selected(&s.objects);
                 self.sel_parts = self.parts_by_id(s.parts);
@@ -4366,12 +4386,16 @@ impl App {
     /// Whether a press lands on a pickable object (host_select's click candidates).
     fn press_on_object(&self, at: [f64; 2]) -> bool {
         self.scene.view_at(at[0], at[1]).is_some_and(|k| {
-            let view = crate::mouse::view(&self.scene.views[k].camera);
-            !self.select_scene().candidates(&view, at, false).is_empty()
+            let cam = &self.scene.views[k].camera;
+            !self
+                .select_scene(Gesture::Click(cam, at, false))
+                .candidates(&crate::mouse::view(cam), at, false)
+                .is_empty()
         })
     }
 
-    fn select_scene(&self) -> narwhal_host_select::Scene {
+    /// What host_select picks from, for one gesture.
+    fn select_scene(&self, gesture: crate::mouse::Gesture) -> narwhal_host_select::Scene {
         let groups: Vec<Option<u64>> = self
             .scene
             .doc
@@ -4386,7 +4410,8 @@ impl App {
                 Some(half(0..8) ^ half(8..16).rotate_left(1))
             })
             .collect();
-        let mut sc = crate::mouse::scene(&self.scene, self.mode == Mode::Wireframe, &groups);
+        let wireframe = self.mode == Mode::Wireframe;
+        let mut sc = crate::mouse::scene_for(&self.scene, wireframe, &groups, gesture);
         let on = self.part_kinds;
         for o in &mut sc.objects {
             o.parts.retain(|p| on[p.kind as usize]);
@@ -4493,7 +4518,7 @@ impl App {
                 };
             }
             if let (Click::Choose(k), Some((cands, mods))) = (hit, self.choosing.take()) {
-                let scene = self.select_scene();
+                let scene = self.select_scene(Gesture::Whole);
                 let mut sel = narwhal_host_select::Selector::default();
                 sel.selection.objects = self.scene.selected.iter().map(|&k| k as u128).collect();
                 sel.selection.parts = self.parts_by_index();
@@ -10165,7 +10190,7 @@ mod exact_solids {
         for (filter, kind, p) in points {
             let key = h1132_pick(&mut a, filter, p);
             assert_eq!(key.1, kind);
-            let sc = a.select_scene();
+            let sc = a.select_scene(Gesture::Whole);
             assert!(!sc.objects[0].parts.is_empty());
             assert!(sc.objects[0].parts.iter().all(|p| p.kind == kind));
             let sig = h1132_signature(&a, key);
@@ -10179,7 +10204,7 @@ mod exact_solids {
             "vertices-only excludes faces"
         );
         typed(&mut a, "SubObjectFilter All\n");
-        let sc = a.select_scene();
+        let sc = a.select_scene(Gesture::Whole);
         for kind in [PartKind::Face, PartKind::Edge, PartKind::Vertex] {
             assert!(sc.objects[0].parts.iter().any(|p| p.kind == kind));
         }
