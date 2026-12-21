@@ -1182,7 +1182,8 @@ mod tests {
             .filter(|e| matches!(e.executor, Executor::HostCompatibility) && !runs_in_the_app(e))
             .map(|e| (e.name.clone(), e.key.clone()))
             .collect();
-        assert!(!refused.is_empty());
+        // #1303 slices A-C wired every one: the refused set is exactly the listed one.
+        assert_eq!(refused.len(), NATIVE_HOST_REFUSED.len(), "{refused:?}");
         for (name, key) in refused {
             let mut r = Runner::new();
             let before = r.revision;

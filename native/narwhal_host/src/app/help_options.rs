@@ -143,8 +143,10 @@ mod tests {
                 .any(|l| l.trim_start().starts_with("Line ") && l.ends_with("available")),
             "{t}"
         );
-        assert!(
+        // Refusals are named -- when any is left (#1303 left none).
+        assert_eq!(
             t.contains("refused: not built in the native host yet"),
+            !crate::commands::NATIVE_HOST_REFUSED.is_empty(),
             "refusals are named"
         );
         assert!(!t.contains("Help: not implemented"), "{t}");

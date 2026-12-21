@@ -792,8 +792,9 @@ pub const HOST_CHROME_KEYS: [&str; 31] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh, Untrim) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 130] = [
+pub const HOST_DISPATCH_KEYS: [&str; 131] = [
     "explode",
+    "cageedit",
     "3view",
     "addtogroup",
     "angle",
@@ -6345,7 +6346,10 @@ impl App {
         }
         // CageEdit: captives of an edited cage are rebuilt from their rest copies exactly
         // in the same Undo step.
-        let cagecmds::Follow { geoms: follow, edits } = self.cage_follow(&picked, m)?;
+        let cagecmds::Follow {
+            geoms: follow,
+            edits,
+        } = self.cage_follow(&picked, m)?;
         let names: Vec<String> = self
             .scene
             .doc
@@ -7109,15 +7113,31 @@ mod tests {
         assert_eq!(alias, run("PointsOn"));
     }
 
-    /// A catalog command with no host path is refused by name and changes nothing (#1303).
+    /// A catalog command with no host path is refused by name and changes nothing
+    /// (#1303). Every catalog command now has one (slices A-C), so the check runs over
+    /// whatever `NATIVE_HOST_REFUSED` still lists -- none today.
     #[test]
     fn refused_catalog_command_names_itself_and_changes_nothing() {
+        for key in crate::commands::NATIVE_HOST_REFUSED {
+            let mut a = app();
+            let name = a
+                .runner
+                .catalog()
+                .get(key)
+                .expect("a catalog key")
+                .name
+                .clone();
+            typed(&mut a, &format!("{name}\n"));
+            assert_eq!(
+                last(&a),
+                format!("{name}: not available in the native host yet")
+            );
+            assert!(a.scene.doc.objects.is_empty());
+            assert!(a.runner.active_name().is_none());
+        }
         let mut a = app();
-        typed(&mut a, "TracePicture\n");
-        assert_eq!(
-            last(&a),
-            "TracePicture: not available in the native host yet"
-        );
+        typed(&mut a, "Qqqzzz\n");
+        assert_eq!(last(&a), "Unknown command: Qqqzzz");
         assert!(a.scene.doc.objects.is_empty());
         assert!(a.scene.selected.is_empty());
         assert!(a.runner.active_name().is_none());
@@ -7327,14 +7347,10 @@ mod tests {
         assert_eq!(a.hud.cmd.text(), "");
         a.key(Key::V, CTRL, "v");
         assert_eq!(a.hud.cmd.text(), "Line");
-        // Unknown names say so; others are refused honestly.
+        // Unknown names say so (a refused catalog name says so too: `NATIVE_HOST_REFUSED`
+        // is empty now, see refused_catalog_command_names_itself_and_changes_nothing).
         typed(&mut a, "\u{1b}Qqqzzz\n");
         assert_eq!(last(&a), "Unknown command: Qqqzzz");
-        typed(&mut a, "TracePicture\n");
-        assert_eq!(
-            last(&a),
-            "TracePicture: not available in the native host yet"
-        );
     }
 
     fn cvs(a: &App, k: usize) -> (usize, usize, bool) {
