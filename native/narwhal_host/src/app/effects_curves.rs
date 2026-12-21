@@ -220,6 +220,35 @@ fn chains(curves: &[NurbsCurve], tol: f64) -> Result<Vec<Vec<(usize, bool)>>, St
         .collect())
 }
 
+/// `bridge.join_curves` asked for ONE result: `curves` joined exactly end to end within
+/// `tol` (each segment kept exact, a polycurve archive), or `None` when they do not all
+/// form one chain. BlendCrv's Join=Yes.
+pub(super) fn join_all(
+    curves: &[NurbsCurve],
+    tol: f64,
+) -> Result<Option<(Geometry, Arc<[u8]>)>, String> {
+    let all = chains(curves, tol)?;
+    let [one] = all.as_slice() else {
+        return Ok(None);
+    };
+    if one.len() != curves.len() {
+        return Ok(None);
+    }
+    let members: Vec<Member> = one
+        .iter()
+        .map(|&(k, reverse)| Member {
+            segments: vec![nc_of(&curves[k])],
+            reverse,
+        })
+        .collect();
+    let Some(object) = assemble(&members, tol) else {
+        return Ok(None);
+    };
+    let parts: Vec<NurbsCurve> = object.iter().map(curve_of_nc).collect();
+    let m = joined(&parts)?;
+    Ok(Some((m.shown, m.archive)))
+}
+
 /// The display name of a document id (as `Object::id_string`).
 fn name_of(id: hd::Id) -> String {
     crate::document::Object {

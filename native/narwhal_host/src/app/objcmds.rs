@@ -16,9 +16,12 @@
 //!   `Projection<n>` on each input's layer; surfaces, polysurfaces and solids are refused
 //!   by name and kept (`bridge.project_to_cplane_geometry`).
 //! * TweenCurves: MatchMethod None (control-point tween, exact NURBS) and SamplePoints
-//!   (equal-arc samples, then the cubic through them); Refit is refused by name.
-//! * BlendCrv: BlendStart=CurveEnd and Point mode, the exact Bezier of the lowest degree
-//!   carrying the continuity; Join=Yes and BlendStart=PickPoint are refused by name.
+//!   (equal-arc samples, then the cubic through them); Refit (`tween.refit_tweens`, an
+//!   approximation within the document tolerance, named `tween_refit_approx`).
+//! * BlendCrv: BlendStart=CurveEnd / PickPoint (pure_core `plan_pick` keeps the side
+//!   facing the other pick; Trim=Yes cuts the inputs exactly) and Point mode, the exact
+//!   Bezier of the lowest degree carrying the continuity; Join=Yes joins the (trimmed)
+//!   inputs and the blend into ONE exact curve, all in one Undo step.
 //!
 //! OURS: these commands draw no live preview in the native host yet (display only; the
 //! result is unaffected).
@@ -470,13 +473,18 @@ impl App {
                     .collect::<Result<_, _>>()
                     .map_err(err)?
             }
-            "Refit" => {
-                return Err(
-                    "TweenCurves: MatchMethod=Refit is not implemented in the native host yet \
-                     (nothing changed)"
-                        .into(),
-                )
-            }
+            // An approximation within the document's absolute tolerance, as today's app.
+            "Refit" => oc::tween_refit_approx(
+                &to_core(&a),
+                &to_core(&b),
+                n as usize,
+                super::effects_sweeps::refit_tolerance(self.history.authority.as_ref()),
+                *flip,
+            )
+            .map_err(err)?
+            .into_iter()
+            .map(from_core)
+            .collect(),
             _ => oc::tween_controls(&to_core(&a), &to_core(&b), n as usize, *flip)
                 .map_err(err)?
                 .into_iter()
@@ -543,78 +551,271 @@ impl App {
         Ok((name, c))
     }
 
+    /// The exact closest parameter of `c` to `p` and the point and first derivative
+    /// there (`nearest.closest_point_on_curve` + `DerivativeAt(t, 1)`).
+    fn objc_closest(c: &NurbsCurve, p: P3) -> Result<(f64, P3, P3), String> {
+        let n = narwhal_pure_core::nearest::Nurbs::new(c.order, &c.knots, &c.cvs, c.rational)
+            .ok_or("BlendCrv: the curve cannot be evaluated")?;
+        let s = crate::tess::sample_curve(c, 0.0);
+        let closed = s.len() > 2 && narwhal_command_core::text::dist(s[0], s[s.len() - 1]) <= 1e-12;
+        let t = narwhal_pure_core::nearest::search(&n, p, closed).t;
+        let d =
+            oc::derivatives(&to_core(c), t, 1).ok_or("BlendCrv: the curve cannot be evaluated")?;
+        Ok((t, d[0], d[1]))
+    }
+
+    fn objc_locked(&self, name: &str) -> bool {
+        self.objc_object(name)
+            .is_some_and(|o| self.scene.doc.locked.contains(&o.id))
+    }
+
+    /// Publishes ONE joined curve (its exact archive) replacing `remove`.
+    fn objc_publish_joined(
+        &mut self,
+        joined: (Geometry, std::sync::Arc<[u8]>),
+        layer: Option<hd::Id>,
+        remove: &[String],
+    ) -> Result<String, String> {
+        let (shown, archive) = joined;
+        if let Some(a) = self.history.authority.as_mut() {
+            a.pending_archives = vec![archive].into();
+        }
+        let out = self.objc_publish(vec![("Curve", layer, shown)], remove);
+        if let Some(a) = self.history.authority.as_mut() {
+            a.pending_archives.clear();
+        }
+        Ok(out?.remove(0))
+    }
+
     fn objc_blend(&mut self, r: &Request) -> Result<String, String> {
         let Request::BlendCrv {
             picks,
             cont,
             flip,
+            trim,
             join,
             blend_start,
-            ..
         } = r
         else {
             unreachable!()
         };
-        if blend_start == "PickPoint" {
-            return Err(
-                "BlendCrv: BlendStart=PickPoint is not implemented in the native host yet \
-                 (nothing changed)"
-                    .into(),
-            );
-        }
-        if *join {
-            return Err(
-                "BlendCrv: Join=Yes is not implemented in the native host yet (nothing changed)"
-                    .into(),
-            );
-        }
         let err = |e: String| format!("BlendCrv: {e}");
+        let tol = super::effects_sweeps::refit_tolerance(self.history.authority.as_ref());
+        let conts = [cont[0].as_str(), cont[1].as_str()];
+        let pick_point = blend_start == "PickPoint";
         let (n1, c1) = self.objc_curve_under_pick(picks.first).map_err(err)?;
         let k1 = to_core(&c1);
+        let (d0, d1) = k1.domain();
+        let locked = |_: &Self, n: &str| {
+            format!("BlendCrv: {n} is locked and cannot be trimmed or joined (nothing changed)")
+        };
+        let bezier = |pts: &[P3]| from_core(oc::bezier(pts));
+        if picks.point_mode {
+            let target = picks.second;
+            let (t1, sign1, plan) = if pick_point {
+                let (t, p, tan) = Self::objc_closest(&c1, picks.first)?;
+                let (lo, hi, sign, needs) =
+                    narwhal_pure_core::blend_crv::plan_pick_pure(d0, d1, t, p, tan, target)
+                        .map_err(|rc| format!("BlendCrv: invalid PickPoint input ({rc})"))?;
+                (t, sign, Some((lo, hi, needs)))
+            } else {
+                let end1 = oc::nearer_end_is_end(&k1, picks.first)
+                    .ok_or("BlendCrv: the curve cannot be evaluated")?;
+                (
+                    if end1 { d1 } else { d0 },
+                    if end1 { 1.0 } else { -1.0 },
+                    None,
+                )
+            };
+            let pts = oc::blend((&k1, t1, sign1), None, target, conts, *flip).map_err(err)?;
+            let degree = pts.len() - 1;
+            let crv = bezier(&pts);
+            let needs1 = plan.is_some_and(|p| p.2);
+            if (*join || (*trim && needs1)) && self.objc_locked(&n1) {
+                return Err(locked(self, &n1));
+            }
+            let kept1 = match plan {
+                Some((lo, hi, true)) if *trim => super::effects_curves::cut(&c1, lo, hi)
+                    .map_err(|_| "BlendCrv: could not trim the input curve (nothing changed)")?,
+                _ => c1.clone(),
+            };
+            let layer = self.objc_layer(&n1);
+            if *join {
+                let Some(j) = super::effects_curves::join_all(&[kept1, crv], tol)? else {
+                    return Err(
+                        "BlendCrv: the blend did not join to the curve (nothing changed)".into(),
+                    );
+                };
+                let new = self.objc_publish_joined(j, layer, std::slice::from_ref(&n1))?;
+                return Ok(format!(
+                    "BlendCrv: degree-{degree} point blend, joined -> {new}"
+                ));
+            }
+            let trimmed = *trim && needs1;
+            let mut items = Vec::new();
+            let mut removes = Vec::new();
+            if trimmed {
+                items.push(("Curve", layer, Geometry::Curve(kept1)));
+                removes.push(n1.clone());
+            }
+            items.push(("Blend", layer, Geometry::Curve(crv)));
+            let made = self.objc_publish(items, &removes)?;
+            return Ok(format!(
+                "BlendCrv: degree-{degree} point blend -> {}{}",
+                made.last().cloned().unwrap_or_default(),
+                if trimmed { " (input trimmed)" } else { "" }
+            ));
+        }
+        let (n2, c2) = self.objc_curve_under_pick(picks.second).map_err(err)?;
+        let k2 = to_core(&c2);
+        let (e0, e1) = k2.domain();
+        let same = n1.eq_ignore_ascii_case(&n2);
+        if pick_point {
+            let (t1, p1, tan1) = Self::objc_closest(&c1, picks.first)?;
+            let (t2, p2, tan2) = Self::objc_closest(&c2, picks.second)?;
+            let bad = |rc: i32| format!("BlendCrv: invalid PickPoint input ({rc})");
+            use narwhal_pure_core::blend_crv as bc;
+            if same {
+                let (lo, hi, s1, s2, needs) =
+                    bc::plan_same_curve_pick_pure(d0, d1, t1, t2).map_err(bad)?;
+                let pts = oc::blend((&k1, t1, s1), Some((&k1, t2, s2)), [0.0; 3], conts, *flip)
+                    .map_err(err)?;
+                let degree = pts.len() - 1;
+                let crv = bezier(&pts);
+                if (*join || (*trim && needs)) && self.objc_locked(&n1) {
+                    return Err(locked(self, &n1));
+                }
+                let kept = if *trim && needs {
+                    super::effects_curves::cut(&c1, lo, hi)
+                        .map_err(|_| "BlendCrv: could not trim the input curve (nothing changed)")?
+                } else {
+                    c1.clone()
+                };
+                let layer = self.objc_layer(&n1);
+                if *join {
+                    let Some(j) = super::effects_curves::join_all(&[kept, crv], tol)? else {
+                        return Err(
+                            "BlendCrv: the blend did not join to the curve (nothing changed)"
+                                .into(),
+                        );
+                    };
+                    let new = self.objc_publish_joined(j, layer, std::slice::from_ref(&n1))?;
+                    return Ok(format!("BlendCrv: degree-{degree} blend, joined -> {new}"));
+                }
+                let trimmed = *trim && needs;
+                let mut items = Vec::new();
+                let mut removes = Vec::new();
+                if trimmed {
+                    items.push(("Curve", layer, Geometry::Curve(kept)));
+                    removes.push(n1.clone());
+                }
+                items.push(("Blend", layer, Geometry::Curve(crv)));
+                let made = self.objc_publish(items, &removes)?;
+                return Ok(format!(
+                    "BlendCrv: degree-{degree} blend -> {}{}",
+                    made.last().cloned().unwrap_or_default(),
+                    if trimmed { " (input trimmed)" } else { "" }
+                ));
+            }
+            let (lo1, hi1, s1, needs1) =
+                bc::plan_pick_pure(d0, d1, t1, p1, tan1, p2).map_err(bad)?;
+            let (lo2, hi2, out2, needs2) =
+                bc::plan_pick_pure(e0, e1, t2, p2, tan2, p1).map_err(bad)?;
+            let pts = oc::blend(
+                (&k1, t1, s1),
+                Some((&k2, t2, -out2)),
+                [0.0; 3],
+                conts,
+                *flip,
+            )
+            .map_err(err)?;
+            let degree = pts.len() - 1;
+            let crv = bezier(&pts);
+            if (*join || (*trim && needs1)) && self.objc_locked(&n1) {
+                return Err(locked(self, &n1));
+            }
+            if (*join || (*trim && needs2)) && self.objc_locked(&n2) {
+                return Err(locked(self, &n2));
+            }
+            let cut = |c: &NurbsCurve, lo, hi, needs: bool| {
+                if *trim && needs {
+                    super::effects_curves::cut(c, lo, hi).map_err(|_| {
+                        "BlendCrv: could not trim the input curves (nothing changed)".to_string()
+                    })
+                } else {
+                    Ok(c.clone())
+                }
+            };
+            let kept1 = cut(&c1, lo1, hi1, needs1)?;
+            let kept2 = cut(&c2, lo2, hi2, needs2)?;
+            let (layer1, layer2) = (self.objc_layer(&n1), self.objc_layer(&n2));
+            if *join {
+                let Some(j) = super::effects_curves::join_all(&[kept1, crv, kept2], tol)? else {
+                    return Err(
+                        "BlendCrv: the blend did not join to the curves (nothing changed)".into(),
+                    );
+                };
+                let new = self.objc_publish_joined(j, layer1, &[n1, n2])?;
+                return Ok(format!("BlendCrv: degree-{degree} blend, joined -> {new}"));
+            }
+            let mut items = Vec::new();
+            let mut removes = Vec::new();
+            if *trim && needs1 {
+                items.push(("Curve", layer1, Geometry::Curve(kept1)));
+                removes.push(n1.clone());
+            }
+            if *trim && needs2 {
+                items.push(("Curve", layer2, Geometry::Curve(kept2)));
+                removes.push(n2.clone());
+            }
+            items.push(("Blend", layer1, Geometry::Curve(crv)));
+            let trimmed = !removes.is_empty();
+            let made = self.objc_publish(items, &removes)?;
+            return Ok(format!(
+                "BlendCrv: degree-{degree} blend -> {}{}",
+                made.last().cloned().unwrap_or_default(),
+                if trimmed { " (inputs trimmed)" } else { "" }
+            ));
+        }
+        // BlendStart=CurveEnd: each pick chooses its curve's nearer end.
         let end1 = oc::nearer_end_is_end(&k1, picks.first)
             .ok_or("BlendCrv: the curve cannot be evaluated")?;
-        let (d0, d1) = k1.domain();
+        let end2 = oc::nearer_end_is_end(&k2, picks.second)
+            .ok_or("BlendCrv: the curve cannot be evaluated")?;
+        if same && end1 == end2 {
+            return Err("BlendCrv: pick the two curves (or two different ends)".into());
+        }
         let first = (
             &k1,
             if end1 { d1 } else { d0 },
             if end1 { 1.0 } else { -1.0 },
         );
-        let conts = [cont[0].as_str(), cont[1].as_str()];
-        let (pts, point_blend) = if picks.point_mode {
-            (
-                oc::blend(first, None, picks.second, conts, *flip).map_err(err)?,
-                true,
-            )
-        } else {
-            let (n2, c2) = self.objc_curve_under_pick(picks.second).map_err(err)?;
-            let k2 = to_core(&c2);
-            let end2 = oc::nearer_end_is_end(&k2, picks.second)
-                .ok_or("BlendCrv: the curve cannot be evaluated")?;
-            if n1 == n2 && end1 == end2 {
-                return Err("BlendCrv: pick the two curves (or two different ends)".into());
-            }
-            let (e0, e1) = k2.domain();
-            let second = (
-                &k2,
-                if end2 { e1 } else { e0 },
-                if end2 { -1.0 } else { 1.0 },
-            );
-            (
-                oc::blend(first, Some(second), [0.0; 3], conts, *flip).map_err(err)?,
-                false,
-            )
-        };
+        let second = (
+            &k2,
+            if end2 { e1 } else { e0 },
+            if end2 { -1.0 } else { 1.0 },
+        );
+        let pts = oc::blend(first, Some(second), [0.0; 3], conts, *flip).map_err(err)?;
         let degree = pts.len() - 1;
+        let crv = bezier(&pts);
         let layer = self.objc_layer(&n1);
-        let made = self.objc_publish(
-            vec![("Blend", layer, Geometry::Curve(from_core(oc::bezier(&pts))))],
-            &[],
-        )?;
-        Ok(format!(
-            "BlendCrv: degree-{degree} {}blend -> {}",
-            if point_blend { "point " } else { "" },
-            made[0]
-        ))
+        if *join {
+            let mut parts = vec![c1.clone(), crv];
+            let mut removes = vec![n1.clone()];
+            if !same {
+                parts.push(c2.clone());
+                removes.push(n2.clone());
+            }
+            let Some(j) = super::effects_curves::join_all(&parts, tol)? else {
+                return Err(
+                    "BlendCrv: the blend did not join to the curves (nothing changed)".into(),
+                );
+            };
+            let new = self.objc_publish_joined(j, layer, &removes)?;
+            return Ok(format!("BlendCrv: degree-{degree} blend, joined -> {new}"));
+        }
+        let made = self.objc_publish(vec![("Blend", layer, Geometry::Curve(crv))], &[])?;
+        Ok(format!("BlendCrv: degree-{degree} blend -> {}", made[0]))
     }
 }
 
@@ -801,16 +1002,50 @@ mod tests {
             narwhal_command_core::text::dist(start, [2.0, 2.0, 0.0]) < 1e-12,
             "{start:?}"
         );
-        // Refit is refused by name; a point is not a curve.
+        // Refit: a cubic refitted within the document tolerance, halfway between a line
+        // and a bent quadratic (y = 4 at the ends, 6 in the middle).
+        let bent = add(
+            &mut a,
+            Geometry::Curve(NurbsCurve {
+                order: 3,
+                knots: vec![0.0, 0.0, 1.0, 1.0],
+                cvs: vec![0.0, 4.0, 0.0, 1.0, 1.0, 8.0, 0.0, 1.0, 2.0, 4.0, 0.0, 1.0],
+                rational: false,
+            }),
+        );
+        let before = curves(&a).len();
         typed(
             &mut a,
-            &format!("TweenCurves\n{c0}\n{c1}\nMatchMethod=Refit\n\n"),
+            &format!("TweenCurves\n{c0}\n{bent}\nMatchMethod=Refit\n\n"),
+        );
+        assert_eq!(last(&a), "Created 1 tween curve");
+        let t = curves(&a).pop().unwrap();
+        assert_eq!(curves(&a).len(), before + 1);
+        assert_eq!((t.order, t.rational), (4, false));
+        let k = oc::Curve {
+            order: t.order,
+            knots: t.knots.clone(),
+            cvs: t.cvs.clone(),
+            rational: false,
+        };
+        let (t0, t1) = k.domain();
+        let (s, e) = (k.point(t0).unwrap(), k.point(t1).unwrap());
+        assert!(
+            narwhal_command_core::text::dist(s, [0.0, 2.0, 0.0]) < 1e-9,
+            "{s:?}"
         );
         assert!(
-            last(&a).contains("Refit is not implemented"),
-            "{}",
-            last(&a)
+            narwhal_command_core::text::dist(e, [2.0, 2.0, 0.0]) < 1e-9,
+            "{e:?}"
         );
+        let mid = k.point((t0 + t1) / 2.0).unwrap();
+        assert!(
+            (mid[1] - 3.0).abs() < 0.05,
+            "bulges toward the bent curve: {mid:?}"
+        );
+        typed(&mut a, "Undo\n");
+        assert_eq!(curves(&a).len(), before, "one Undo step");
+        // A point is not a curve.
         let p = add(&mut a, Geometry::Point([0.0; 3]));
         typed(&mut a, &format!("TweenCurves\n{c0}\n{p}\n\n"));
         assert_eq!(last(&a), "TweenCurves: select two curves");
@@ -859,14 +1094,110 @@ mod tests {
             "{}",
             last(&a)
         );
-        // Join is refused by name and changes nothing.
+        // Join=Yes: the two lines and the blend become ONE exact curve, one Undo step.
         let n = a.scene.doc.objects.len();
-        typed(&mut a, "BlendCrv\nJoin=Yes\n0.9,0,0\n3.1,1,0\n");
+        typed(&mut a, "Undo\n");
+        let n0 = a.scene.doc.objects.len();
+        assert_eq!(n0, n - 1);
+        typed(
+            &mut a,
+            "BlendCrv\nContinuity1=Curvature\nJoin=Yes\n0.9,0,0\n3.1,1,0\n",
+        );
         assert!(
-            last(&a).contains("Join=Yes is not implemented"),
+            last(&a).starts_with("BlendCrv: degree-5 blend, joined -> "),
             "{}",
             last(&a)
         );
-        assert_eq!(a.scene.doc.objects.len(), n);
+        assert_eq!(
+            a.scene.doc.objects.len(),
+            n0 - 1,
+            "two inputs out, one joined in"
+        );
+        let j = curves(&a).pop().unwrap();
+        let p = |h: &[f64]| [h[0] / h[3], h[1] / h[3], h[2] / h[3]];
+        let ends = [p(&j.cvs[..4]), p(&j.cvs[j.cvs.len() - 4..])];
+        assert!(
+            ends.contains(&[0.0, 0.0, 0.0]) && ends.contains(&[4.0, 1.0, 0.0]),
+            "{ends:?}"
+        );
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), n0, "one Undo step");
+    }
+
+    /// BlendStart=PickPoint: the blend starts at the picked points, each curve keeps the
+    /// side facing the other pick; Trim=Yes cuts both exactly; Join=Yes joins all three.
+    #[test]
+    fn blend_crv_pick_point_trim_and_join() {
+        let mut a = app();
+        add(&mut a, line([0.0, 0.0, 0.0], [4.0, 0.0, 0.0]));
+        add(&mut a, line([6.0, 2.0, 0.0], [6.0, 6.0, 0.0]));
+        typed(
+            &mut a,
+            "BlendCrv\nBlendStart=PickPoint\nTrim=Yes\n2,0,0\n6,4,0\n",
+        );
+        assert!(
+            last(&a).starts_with("BlendCrv: degree-5 blend -> Blend")
+                && last(&a).ends_with(" (inputs trimmed)"),
+            "{}",
+            last(&a)
+        );
+        let all = curves(&a);
+        assert_eq!(all.len(), 3);
+        let p = |h: &[f64]| [h[0] / h[3], h[1] / h[3], h[2] / h[3]];
+        let ends = |c: &NurbsCurve| (p(&c.cvs[..4]), p(&c.cvs[c.cvs.len() - 4..]));
+        let found = |s: P3, e: P3| {
+            all.iter().any(|c| {
+                let (a, b) = ends(c);
+                narwhal_command_core::text::dist(a, s) < 1e-9
+                    && narwhal_command_core::text::dist(b, e) < 1e-9
+            })
+        };
+        assert!(
+            found([0.0, 0.0, 0.0], [2.0, 0.0, 0.0]),
+            "first kept toward the pick"
+        );
+        assert!(
+            found([6.0, 4.0, 0.0], [6.0, 6.0, 0.0]),
+            "second kept away from it"
+        );
+        assert!(
+            found([2.0, 0.0, 0.0], [6.0, 4.0, 0.0]),
+            "the blend joins the picks"
+        );
+        let blend = all
+            .iter()
+            .find(|c| ends(c) == ([2.0, 0.0, 0.0], [6.0, 4.0, 0.0]))
+            .unwrap();
+        let q: Vec<P3> = blend.cvs.chunks_exact(4).map(|h| p(h)).collect();
+        assert!(q[1][0] > 2.0 && q[1][1] == 0.0, "leaves along +x: {q:?}");
+        let pen = q[q.len() - 2];
+        assert!(
+            pen[0] == 6.0 && pen[1] < 4.0,
+            "arrives along +y into the kept side: {q:?}"
+        );
+        typed(&mut a, "Undo\n");
+        assert_eq!(curves(&a).len(), 2, "one Undo step");
+        typed(
+            &mut a,
+            "BlendCrv\nBlendStart=PickPoint\nTrim=Yes\nJoin=Yes\n2,0,0\n6,4,0\n",
+        );
+        assert!(
+            last(&a).starts_with("BlendCrv: degree-5 blend, joined -> "),
+            "{}",
+            last(&a)
+        );
+        let all = curves(&a);
+        assert_eq!(all.len(), 1);
+        let (s, e) = ends(&all[0]);
+        let mut got = [s, e];
+        got.sort_by(|x, y| x[0].total_cmp(&y[0]));
+        assert!(
+            narwhal_command_core::text::dist(got[0], [0.0; 3]) < 1e-9,
+            "{got:?}"
+        );
+        assert!(
+            narwhal_command_core::text::dist(got[1], [6.0, 6.0, 0.0]) < 1e-9,
+            "{got:?}"
+        );
     }
 }
