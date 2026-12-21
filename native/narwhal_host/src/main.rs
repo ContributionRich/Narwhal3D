@@ -183,13 +183,21 @@ type Loaded = (Scene, Option<Authority>, Option<String>);
 fn load(args: &Args) -> Result<Loaded, String> {
     let t = Instant::now();
     let (mut doc, authority, error) = match &args.file {
-        Some(f) => match Authority::open(f) {
-            Ok((a, shown)) => (shown, Some(a), None),
-            Err(e) => (
-                document::Document::default(),
-                None,
-                Some(format!("Open: {e}")),
-            ),
+        // RT-06: deliberate Open vs Import; a foreign file is imported after the app
+        // exists (App::startup_import), never handed to the .3dm reader.
+        Some(f) => match narwhal_host::file_entry::classify(f) {
+            Err(e) => (document::Document::default(), None, Some(e)),
+            Ok(narwhal_host::file_entry::Kind::Import) => {
+                (document::Document::default(), None, None)
+            }
+            Ok(narwhal_host::file_entry::Kind::Open) => match Authority::open(f) {
+                Ok((a, shown)) => (shown, Some(a), None),
+                Err(e) => (
+                    document::Document::default(),
+                    None,
+                    Some(format!("Open: {}: {e}", f.display())),
+                ),
+            },
         },
         None => (document::Document::default(), None, None),
     };
@@ -220,6 +228,18 @@ fn load(args: &Args) -> Result<Loaded, String> {
         t.elapsed().as_secs_f64() * 1e3
     );
     Ok((scene, authority, error))
+}
+
+/// RT-06: finishes the startup file once the app exists: `opened` is the loader's
+/// Open failure (already on the command line); a foreign file is imported now.
+fn startup_file(app: &mut App, args: &Args, opened: Option<String>) -> Result<(), String> {
+    if let Some(e) = opened {
+        return Err(e);
+    }
+    match &args.file {
+        Some(f) => app.startup_import(f.clone()),
+        None => Ok(()),
+    }
 }
 
 /// OURS: the Save preview is rendered at this size; narwhal-document-core scales it to
@@ -283,10 +303,13 @@ fn headless(args: Args, started: Instant) -> Result<(), String> {
         "adapter {} ({:?})",
         gpu.adapter_info.name, gpu.adapter_info.backend
     );
+    let opened = loaded.2.clone();
     let mut app = make_app(loaded, args.mode, args.size.1);
     if !args.bare {
         app.enable_chrome()?;
     }
+    // RT-06: a startup file that failed fails the run (non-zero exit), not exit 0.
+    startup_file(&mut app, &args, opened)?;
     app.resize(args.size.0, args.size.1);
     let target = Offscreen::new(&gpu, args.size.0, args.size.1);
     let mut overlay = narwhal_host::ui::Overlay::new(&gpu, narwhal_host::render::UI_FORMAT)?;
@@ -795,12 +818,18 @@ mod window {
                     if let Some(live) = &self.live {
                         // MEASURED ui.py `_wanted_pick_cursor`: CROSSHAIR while a point
                         // is wanted over a viewport.
-                        live.window
-                            .set_cursor(if self.app.pick_cursor(position.x, position.y) {
-                                winit::window::CursorIcon::Crosshair
-                            } else {
-                                winit::window::CursorIcon::Default
-                            });
+                        // RT-04: resize shapes over / while dragging a viewport divider.
+                        use narwhal_host::app::PointerShape as P;
+                        use winit::window::CursorIcon as C;
+                        live.window.set_cursor(
+                            match self.app.pointer_shape(position.x, position.y) {
+                                P::Crosshair => C::Crosshair,
+                                P::ResizeColumns => C::ColResize,
+                                P::ResizeRows => C::RowResize,
+                                P::ResizeAll => C::Move,
+                                P::Default => C::Default,
+                            },
+                        );
                     }
                 }
                 WindowEvent::MouseInput { state, button, .. } => match (button, state) {
@@ -942,11 +971,15 @@ mod window {
         file: Option<std::path::PathBuf>,
     ) -> Result<(), String> {
         let el = EventLoop::new().map_err(|e| e.to_string())?;
+        let opened = loaded.2.clone();
         let mut app = super::make_app(loaded, args.mode, args.size.1);
         app.dialogs = cfg!(feature = "dialogs");
         if !args.bare {
             app.enable_chrome()?;
         }
+        // RT-06: the failure stays visible on the command line; a frame-limited
+        // (scripted) run also exits non-zero.
+        let startup_failed = super::startup_file(&mut app, &args, opened).err();
         let version = std::env::var("NARWHAL3D_VERSION")
             .unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_string());
         match narwhal_host::automation::Automation::from_env(&version) {
@@ -990,6 +1023,9 @@ mod window {
         // written, the recovery file finished (deleted).
         for e in win.app.shutdown() {
             eprintln!("narwhal-host: {e}");
+        }
+        if let (Some(e), Some(_), None) = (&startup_failed, args.exit_after, &win.error) {
+            return Err(e.clone());
         }
         win.error.map_or(Ok(()), Err)
     }

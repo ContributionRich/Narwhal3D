@@ -40,6 +40,7 @@ mod extract;
 mod file_entry;
 mod gumball_menu;
 mod input;
+pub use input::{DividerDrag, PointerShape, DIVIDER_GRAB_PX, MIN_VIEW_PX};
 mod insert;
 mod intersect;
 mod library;
@@ -209,7 +210,7 @@ pub struct App {
     /// A running Gumball drag.
     gum: Option<GumDrag>,
     /// A viewport divider being dragged: (vertical line?, its current fraction).
-    divider: Option<(bool, f64)>,
+    divider: Option<input::DividerDrag>,
     /// The floating dock panel being moved: the grab point's offset from its corner.
     float_drag: Option<(f64, f64)>,
     /// The floating dock panel being resized: the grab point's offset from its
@@ -1588,10 +1589,19 @@ impl App {
         // The panes (cameras, construction planes, layout) are saved with the document.
         a.doc.set_viewport_layout(&self.scene.layout_json());
         a.doc.set_viewport_views(self.scene.document_views());
-        a.save(&path)
+        let copy = a
+            .save_or_copy(&path)
             .map_err(|e| format!("Save: {}", crate::authority::save_hint(&e, &path)))?;
         if let Some(e) = a.doc.preview_error() {
             note = format!(" ({e})");
+        }
+        if copy {
+            // MEASURED file_commands.write_document: the .3dm route's message.
+            return Ok(format!(
+                "Exported {} object(s) to {} -- the model's own file is unchanged{note}",
+                self.scene.doc.objects.len(),
+                path.display()
+            ));
         }
         Ok(format!("Saved {}{note}", path.display()))
     }
@@ -4414,11 +4424,8 @@ impl App {
         }
         let _ = self.chrome_input(ChromeInput::PointerMove { x, y });
         self.cursor = Some((x, y));
-        if let Some((vertical, at)) = self.divider {
-            let [x0, y0, w, h] = self.scene.area;
-            let to = if vertical { (x - x0) / w } else { (y - y0) / h };
-            let reached = crate::layout::move_divider(&mut self.scene.rects, vertical, at, to);
-            self.divider = Some((vertical, reached));
+        if let Some(d) = self.divider {
+            self.divider = Some(self.drag_divider(d, x, y));
             self.scene.layout_views();
             self.sync();
             return Changed {
@@ -4652,7 +4659,11 @@ impl App {
             return c;
         }
         self.hud.sel_rect = None;
-        if self.divider.take().is_some() {
+        if let Some(d) = self.divider.take() {
+            // The release point is where the line ends (RT-04).
+            self.drag_divider(d, x, y);
+            self.scene.layout_views();
+            self.sync();
             self.scene.refresh_wires();
             return Changed {
                 redraw: true,
