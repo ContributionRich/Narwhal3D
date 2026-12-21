@@ -1491,6 +1491,20 @@ fn validate_package_bytes(package: &[u8]) -> Result<(), String> {
     decode_package_bytes(package).map(|_| ())
 }
 
+/// The Rust caller's form of `narwhal_cdr_v15_package` + `narwhal_cdr_v15_validate_package`
+/// (`cdr_writer.write_cdr`): the request JSON (`native_cdr._request_packet`) as a complete,
+/// validated CorelDRAW v15 package.
+pub fn package_v15(request_json: &[u8]) -> Result<Vec<u8>, String> {
+    if request_json.len() > MAX_INPUT_BYTES {
+        return Err("the CDR request is too large".into());
+    }
+    let request = serde_json::from_slice::<Request>(request_json)
+        .map_err(|e| format!("invalid CDR request: {e}"))?;
+    let data = encode_package(&request)?;
+    validate_package_bytes(&data).map_err(|e| format!("CDR package failed validation: {e}"))?;
+    Ok(data)
+}
+
 fn encode_package(request: &Request) -> Result<Vec<u8>, String> {
     let riff = encode(request)?;
     let thumbnail_size = preview_dimensions(request.page_w_mm, request.page_h_mm, 395, 256);

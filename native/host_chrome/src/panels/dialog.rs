@@ -67,7 +67,11 @@ pub enum Outcome {
     /// The Units dialog's OK: the unit system (openNURBS `ON::LengthUnitSystem`) and
     /// the absolute tolerance in those units.
     Units { units: u32, tolerance: f64 },
-    /// The Units dialog was cancelled.
+    /// The Rebuild dialog's OK: the settings to rebuild with.
+    Rebuild(narwhal_ui_core::rebuild_popup::Draft),
+    /// The Print dialog's Print: the settings to print with.
+    Print(super::print_dialog::PrintSettings),
+    /// The Units, Rebuild or Print dialog was cancelled.
     Cancelled,
 }
 
@@ -123,6 +127,8 @@ pub enum UnitsHit {
 pub enum Dialog {
     Question(Question),
     Units(Units),
+    Rebuild(Box<super::rebuild_dialog::Rebuild>),
+    Print(Box<super::print_dialog::Print>),
 }
 
 const UNITS_W: f64 = 360.0; // OURS
@@ -172,6 +178,8 @@ impl Dialog {
         match self {
             Dialog::Question(q) => &q.spec.heading,
             Dialog::Units(_) => "Units and tolerances",
+            Dialog::Rebuild(_) => "Rebuild",
+            Dialog::Print(_) => "Print",
         }
     }
 
@@ -206,6 +214,8 @@ impl Dialog {
                 Ok(())
             }
             Dialog::Units(u) => u.paint(l, w, h, theme, scale, measure),
+            Dialog::Rebuild(r) => r.paint(l, w, h, theme, scale),
+            Dialog::Print(p) => p.paint(l, w, h, theme, scale),
         }
     }
 
@@ -214,6 +224,8 @@ impl Dialog {
         match self {
             Dialog::Question(q) => q.event(input, height),
             Dialog::Units(u) => u.event(input, height),
+            Dialog::Rebuild(r) => r.event(input, height),
+            Dialog::Print(p) => p.event(input, height),
         }
     }
 }
@@ -594,4 +606,37 @@ fn paint_op(
         _ => {}
     }
     Ok(())
+}
+
+/// The text a dialog draws on its primary (accent) button must read: WCAG contrast
+/// of its ink against the button's fill (painted list, by label).
+#[cfg(test)]
+pub(crate) fn primary_label_contrast(list: DrawList, label: &str, t: ThemeId) -> f64 {
+    let ops = narwhal_ui_paint_wgpu::decode_v4(&list.finish().unwrap())
+        .unwrap()
+        .ops;
+    // The last text with this label (a title may share it; buttons paint later).
+    let ink = ops
+        .iter()
+        .rev()
+        .find_map(|o| match o {
+            narwhal_ui_paint_wgpu::PaintOp::Text { text, color, .. } if text == label => {
+                Some(*color)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("{label} drawn"));
+    let lum = |c: [f64; 4]| {
+        let f = |v: f64| {
+            if v <= 0.03928 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2])
+    };
+    let a = lum(ink.map(|v| v as f64));
+    let b = lum(rgba(t, "ACCENT"));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
