@@ -122,8 +122,6 @@ pub const NOT_YET: &str = "not available in the native host yet";
 pub const NATIVE_HOST_REFUSED: &[&str] = &[
     "tweencurves",
     "planethroughpt",
-    "parabola3pt",
-    "hyperbola",
     "projecttocplane",
     "select",
     "zoom",
@@ -286,6 +284,8 @@ pub enum Effect {
     Extend(narwhal_command_core::extend::ExtendRequest),
     /// Exact OCCT solids/surfaces from curves (recipes replayed by geometry_core).
     ExtrudeCrv(narwhal_command_core::extrude::ExtrudeRequest),
+    /// The unified Extrude (#1219): curves and planar surfaces, straight or tapered.
+    Extrude(narwhal_command_core::extrude::ExtrudeCommandRequest),
     Revolve(narwhal_command_core::revolve::RevolveRequest),
     Pipe(narwhal_command_core::pipe::PipeRequest),
     /// A surface command's exact build (`surface_cmds`).
@@ -664,6 +664,7 @@ impl Runner {
                     }),
                     Payload::CreateArcBlend(request) => Some(Effect::ArcBlend(request)),
                     Payload::ExtrudeCrv(r) => Some(Effect::ExtrudeCrv(r)),
+                    Payload::Extrude(r) => Some(Effect::Extrude(r)),
                     Payload::CreateRevolve(r) => Some(Effect::Revolve(r)),
                     Payload::CreatePipe(r) => Some(Effect::Pipe(r)),
                     Payload::Surface(r) => Some(Effect::Surface(r)),
