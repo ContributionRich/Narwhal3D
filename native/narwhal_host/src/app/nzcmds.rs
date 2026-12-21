@@ -282,7 +282,7 @@ impl App {
 
     /// The document object a typed or picked name means: its id string, else its
     /// document name (case-insensitive, `_attribute_object`). Hidden objects too.
-    fn nzc_resolve(&self, text: &str) -> Option<hd::Id> {
+    pub(super) fn nzc_resolve(&self, text: &str) -> Option<hd::Id> {
         let a = self.history.authority.as_ref()?;
         let want = text.trim();
         let by_id = a.doc.objects().find(|o| {

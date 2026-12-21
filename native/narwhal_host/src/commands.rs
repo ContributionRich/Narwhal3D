@@ -130,7 +130,6 @@ pub const NATIVE_HOST_REFUSED: &[&str] = &[
     "getdocumentusertext",
     "grid",
     "snapsize",
-    "tracepicture",
     "cageedit",
     "incrementalsave",
     "matchlayer",
