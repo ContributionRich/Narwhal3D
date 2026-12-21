@@ -187,11 +187,7 @@ class WorkerBoundsTests(unittest.TestCase):
                 self.assertTrue(ob.document_accept_bounds(state, output, completion))
                 self.assertEqual(ob.tight_bbox(cylinder), ((0.,0.,0.), (4.,4.,4.)))
                 self.assertEqual(state['hits'], 0, 'same bounds are not a shape witness')
-                from OCP.gp import gp_Trsf, gp_Vec
-                from OCP.TopLoc import TopLoc_Location
-                move = gp_Trsf()
-                move.SetTranslation(gp_Vec(10,0,0))
-                shape.Move(TopLoc_Location(move))
+                shape.Move(ob.NativePlacement((1,0,0,10, 0,1,0,0, 0,0,1,0)))
                 self.assertEqual(ob.tight_bbox(shape), ((10.,0.,0.), (14.,4.,4.)))
                 self.assertEqual(state['hits'], 0)
 
