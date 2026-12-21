@@ -833,8 +833,9 @@ if command -v cargo >/dev/null 2>&1; then
             LD_LIBRARY_PATH="$OCCT_LIBS" "$PYTHON" spike/test_bug109.py
         gate_group movability --after geometry-build,ui-core,observer --uses solo
         run "Rust geometry-core multi-arc extrusion movability matrix" env \
-            NARWHAL_GEOMETRY_CORE="$ROOT/native/geometry_core/target/release/libnarwhal_geometry_core.so" \
-            LD_LIBRARY_PATH="$OCCT_LIBS" "$PYTHON" spike/test_bug110.py
+            LD_LIBRARY_PATH="$OCCT_LIBS" cargo +1.95.0 test --release --locked --offline \
+            --manifest-path native/geometry_core/Cargo.toml --lib -- --ignored --exact \
+            movability_matrix_tests::bug110_multi_arc_extrusion_moves_every_part
         run "Rust geometry-core movability catalog (every solid, every part)" env \
             NARWHAL_GEOMETRY_CORE="$ROOT/native/geometry_core/target/release/libnarwhal_geometry_core.so" \
             LD_LIBRARY_PATH="$OCCT_LIBS" "$PYTHON" spike/test_movability_catalog.py

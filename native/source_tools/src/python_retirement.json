@@ -12843,6 +12843,29 @@
         ]
       },
       "issue": 338
+    },
+    {
+      "id": "k1-tooling-test-bug110-ocp-oracle",
+      "python_file": "spike/test_bug110.py",
+      "symbols": [
+        "worst_jacobian_ratio"
+      ],
+      "bytes": 7437,
+      "original_sha256": "917756a0ab9d33d9f7e544205e40fa64c7c445533c04323c44fc959116655482",
+      "original_git_ref": "8ba7d501",
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/movability_matrix_tests.rs",
+      "status": "retired",
+      "reachable": "none: deleted test whose only Python was an OCP Jacobian/validity oracle around the native move; the same 400-move matrix now runs in Rust with a C++ OCCT measurement probe (cpp/surface_quality.inc)",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/movability_matrix_tests.rs::bug110_multi_arc_extrusion_moves_every_part"
+        ],
+        "mutants": [
+          "Production occt_adapter.cpp keep_tangent[end] forced false (tangent arcs lose kept tangents): vertex moves across the cap plane refused -7, e.g. vertex 3 and 4 at +-5 mm Z (RED, exit 101); restored control GREEN."
+        ]
+      },
+      "issue": null
     }
   ]
 }

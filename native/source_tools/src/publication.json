@@ -308,7 +308,6 @@
       "spike/test_bug106.py",
       "spike/test_bug108.py",
       "spike/test_bug109.py",
-      "spike/test_bug110.py",
       "spike/test_movability_catalog.py",
       "spike/test_surface_movability.py",
       "spike/test_document_clipboard.py",

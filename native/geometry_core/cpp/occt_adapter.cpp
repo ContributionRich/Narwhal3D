@@ -4,6 +4,7 @@
 #include <BinTools_FormatVersion.hxx>
 #include <Adaptor3d_Curve.hxx>
 #include <BRepAdaptor_Curve.hxx>
+#include <BRepAdaptor_Curve2d.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Check.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
@@ -4736,6 +4737,7 @@ extern "C" std::int32_t narwhal_occt_adapter_make_local_move_fixture(
 #include "part_transform.inc"
 #include "face_points.inc"
 #include "surface_split.inc"
+#include "surface_quality.inc"
 
 // Test probe for boolean_cleanup.inc on caller-owned BinTools bytes: out[0] the INTERNAL edge
 // uses of its faces, out[1] the edges a face uses once while storing two p-curves on it (both
