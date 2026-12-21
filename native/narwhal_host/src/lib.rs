@@ -598,20 +598,42 @@ impl Scene {
     /// View `k` rendered offscreen at its own size: (width, height, RGBA8 rows top
     /// first), as displayed (display mode, pictures, selection).
     pub fn capture(&self, gpu: &Gpu, k: usize) -> Result<(u32, u32, Vec<u8>), String> {
+        let cam = self.views.get(k).ok_or("no such view")?.camera;
+        let size = |v: f64| v.round().max(1.0) as u32;
+        self.capture_sized(gpu, k, size(cam.width), size(cam.height))
+    }
+
+    /// View `k` as [`Scene::capture`] gives it, rendered at `width` x `height` pixels
+    /// (never a resampled viewport frame). OURS: the frame shows what the viewport would
+    /// show if it were that size, so the field of view spans the larger side.
+    pub fn capture_sized(
+        &self,
+        gpu: &Gpu,
+        k: usize,
+        width: u32,
+        height: u32,
+    ) -> Result<(u32, u32, Vec<u8>), String> {
         let v = self.views.get(k).ok_or("no such view")?;
+        capture_fits(width, height, gpu.device.limits().max_texture_dimension_2d)?;
         let mut cam = v.camera;
-        let (w, h) = (
-            cam.width.round().max(1.0) as u32,
-            cam.height.round().max(1.0) as u32,
-        );
         cam.x0 = 0.0;
         cam.y0 = 0.0;
+        cam.width = width as f64;
+        cam.height = height as f64;
+        // Without scopes a failed allocation is an uncaptured error, which ends the app.
+        let memory = gpu.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let invalid = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let mut renderer = Renderer::new(gpu, render::viewport_format(gpu));
         renderer.mode = v.mode;
         self.upload(gpu, &mut renderer);
-        let t = render::Offscreen::new(gpu, w, h);
+        let t = render::Offscreen::new(gpu, width, height);
         renderer.draw_view(gpu, &cam, v.mode, &t.color_view, &t.depth_view, true);
-        Ok((w, h, t.read(gpu)))
+        let invalid = pollster::block_on(invalid.pop());
+        let memory = pollster::block_on(memory.pop());
+        if let Some(e) = memory.or(invalid) {
+            return Err(format!("the GPU cannot render {width} x {height}: {e}"));
+        }
+        Ok((width, height, t.read(gpu)))
     }
 
     /// View `k` rendered offscreen as [`Scene::capture`] does, plus its depth: (width,
@@ -744,6 +766,28 @@ impl Scene {
         let cam = &self.views[self.view_at(x, y).unwrap_or(self.active)].camera;
         pick::pick(cam, &self.shaded, &self.wires, x, y)
     }
+}
+
+/// OURS: the largest capture, in pixels (8K UHD, 7680 x 4320). The 4x multisampled
+/// colour and depth targets of a frame this size already take about 1 GB.
+pub const CAPTURE_MAX_PIXELS: u64 = 7680 * 4320;
+
+/// Refuses a capture size before anything is allocated for it.
+fn capture_fits(width: u32, height: u32, max_side: u32) -> Result<(), String> {
+    if width == 0 || height == 0 {
+        return Err(format!("{width} x {height} has no pixels"));
+    }
+    if width > max_side || height > max_side {
+        return Err(format!(
+            "{width} x {height} is too large: this GPU renders at most {max_side} pixels a side"
+        ));
+    }
+    if width as u64 * height as u64 > CAPTURE_MAX_PIXELS {
+        return Err(format!(
+            "{width} x {height} is too large: at most {CAPTURE_MAX_PIXELS} pixels in all"
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

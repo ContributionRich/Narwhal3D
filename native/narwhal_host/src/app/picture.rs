@@ -24,9 +24,18 @@
 //!
 //! `Picture` with no path waits for a typed path, or Ctrl+V for the clipboard image.
 //!
-//! `ViewCaptureToFile <path>` writes the active viewport as a PNG of its own size
-//! (OURS: none of the reference Picture options -- width, height, scale, transparent background --
-//! yet). The host renders it offscreen when the frame is serviced ([`App::take_capture`]).
+//! `ViewCaptureToFile <path>.png [Width=<pixels>] [Height=<pixels>]` writes the active
+//! view as a PNG. MEASURED (help: commands/viewcapture): it "saves the contents of the
+//! view with a specified width and height, disregarding the current viewport size"; the
+//! size is in pixels by default. The help does not settle the rest, so OURS:
+//! * the options are typed on the command's line, before or after the path;
+//! * with neither option the image has the viewport's size; with one, the other side
+//!   follows the viewport's aspect;
+//! * the frame shows what the viewport would show at that size
+//!   ([`crate::Scene::capture_sized`]).
+//!
+//! The help's other options ([`NOT_YET`]) are refused by name. The host renders the view
+//! offscreen when the frame is serviced ([`App::take_capture`]).
 use super::{App, Changed};
 
 type P3 = [f64; 3];
@@ -414,25 +423,15 @@ impl App {
         quiet()
     }
 
-    /// `ViewCaptureToFile <path>`: asks the host to capture the active view.
-    pub(super) fn request_capture(
-        &mut self,
-        path: Option<std::path::PathBuf>,
-    ) -> Result<String, String> {
-        let path = path.ok_or("ViewCaptureToFile: type \"ViewCaptureToFile <path>.png\"")?;
-        if !path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("png"))
-        {
-            return Err("ViewCaptureToFile: only PNG files are implemented".into());
-        }
-        self.capture = Some(path);
+    /// Asks the host to capture the active view.
+    pub(super) fn request_capture(&mut self, capture: Capture) -> Result<String, String> {
+        self.capture = Some(capture);
         Ok(String::new())
     }
 
-    /// The pending view capture's path (the host renders and writes it, then reports
-    /// through [`App::capture_done`]).
-    pub fn take_capture(&mut self) -> Option<std::path::PathBuf> {
+    /// The pending view capture (the host renders and writes it, then reports through
+    /// [`App::capture_done`]).
+    pub fn take_capture(&mut self) -> Option<Capture> {
         self.capture.take()
     }
 
@@ -445,17 +444,139 @@ impl App {
     }
 }
 
-/// Renders the active viewport offscreen at its size and writes it as a PNG.
+/// A view capture asked for: its PNG path and the typed size in pixels.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Capture {
+    path: std::path::PathBuf,
+    width: Option<u32>,
+    height: Option<u32>,
+}
+
+/// The reference command's options the native host does not have.
+const NOT_YET: [&str; 10] = [
+    "Scale",
+    "Units",
+    "Resolution",
+    "LockAspectRatio",
+    "DrawGrid",
+    "DrawWorldAxes",
+    "DrawCPlaneAxes",
+    "TransparentBackground",
+    "NumberOfPasses",
+    "Autoname",
+];
+
+impl Capture {
+    /// At the viewport's own size.
+    pub(super) fn viewport(path: std::path::PathBuf) -> Self {
+        Self {
+            path,
+            width: None,
+            height: None,
+        }
+    }
+
+    /// `<path>.png`, quoted or not (an unquoted path may hold spaces), with
+    /// `Name=value` options before or after it.
+    pub(super) fn parse(text: &str) -> Result<Self, String> {
+        const HOW: &str =
+            "ViewCaptureToFile: type \"ViewCaptureToFile <path>.png Width=<pixels> Height=<pixels>\"";
+        let mut c = Self::viewport(Default::default());
+        let mut text = text.trim();
+        // Only a known name is an option here: a path may start with "a=b".
+        while let Some((word, rest)) = text.split_once(char::is_whitespace) {
+            let known = word.split_once('=').is_some_and(|(name, _)| {
+                let is = |n: &&str| n.eq_ignore_ascii_case(name);
+                ["Width", "Height"].iter().chain(&NOT_YET).any(is)
+            });
+            if !known {
+                break;
+            }
+            c.option(word)?;
+            text = rest.trim_start();
+        }
+        let (path, options) = match text.strip_prefix('"') {
+            Some(t) => t.split_once('"').unwrap_or((t, "")),
+            None => text.split_at(unquoted_end(text)),
+        };
+        if path.is_empty() {
+            return Err(HOW.into());
+        }
+        c.path = path.into();
+        if !c
+            .path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("png"))
+        {
+            return Err("ViewCaptureToFile: only PNG files are implemented".into());
+        }
+        for word in options.split_whitespace() {
+            c.option(word)?;
+        }
+        Ok(c)
+    }
+
+    fn option(&mut self, word: &str) -> Result<(), String> {
+        let (name, value) = word.split_once('=').unwrap_or((word, ""));
+        let slot = match name.to_ascii_lowercase().as_str() {
+            "width" => &mut self.width,
+            "height" => &mut self.height,
+            _ => {
+                return Err(
+                    match NOT_YET.iter().find(|n| n.eq_ignore_ascii_case(name)) {
+                        Some(n) => format!("ViewCaptureToFile: {n} is not implemented yet"),
+                        None => format!("ViewCaptureToFile: unknown option \"{word}\""),
+                    },
+                )
+            }
+        };
+        match value.parse::<u32>() {
+            Ok(n) if n > 0 => *slot = Some(n),
+            _ => {
+                return Err(format!(
+                    "ViewCaptureToFile: {name} must be a whole number of pixels, 1 or more"
+                ))
+            }
+        }
+        Ok(())
+    }
+
+    /// The image size for a viewport of `view` pixels.
+    fn size(&self, view: (f64, f64)) -> (u32, u32) {
+        let whole = |v: f64| v.round().max(1.0) as u32;
+        match (self.width, self.height) {
+            (Some(w), Some(h)) => (w, h),
+            (Some(w), None) => (w, whole(w as f64 * view.1 / view.0)),
+            (None, Some(h)) => (whole(h as f64 * view.0 / view.1), h),
+            (None, None) => (whole(view.0), whole(view.1)),
+        }
+    }
+}
+
+/// Where an unquoted path ends: after its last ".png" that ends a word, else at the end.
+fn unquoted_end(text: &str) -> usize {
+    let lower = text.to_ascii_lowercase();
+    lower
+        .match_indices(".png")
+        .map(|(i, m)| i + m.len())
+        .filter(|&i| lower[i..].chars().next().is_none_or(char::is_whitespace))
+        .last()
+        .unwrap_or(text.len())
+}
+
+/// Renders the active view offscreen at the asked size and writes it as a PNG.
 pub fn service_capture(app: &mut App, gpu: &crate::render::Gpu) {
-    let Some(path) = app.take_capture() else {
+    let Some(capture) = app.take_capture() else {
         return;
     };
+    let cam = app.scene.camera();
+    let (w, h) = capture.size((cam.width, cam.height));
     let r = app
         .scene
-        .capture(gpu, app.scene.active)
+        .capture_sized(gpu, app.scene.active, w, h)
         .and_then(|(w, h, rgba)| crate::document::encode_png(w, h, &rgba))
-        .and_then(|png| std::fs::write(&path, png).map_err(|e| e.to_string()));
-    app.capture_done(&path, r);
+        .and_then(|png| std::fs::write(&capture.path, png).map_err(|e| e.to_string()));
+    app.capture_done(&capture.path, r);
 }
 
 #[cfg(test)]
@@ -842,5 +963,150 @@ mod tests {
         assert!(l[0] > 150 && l[2] < 60, "left is red: {l:?}");
         assert!(r[2] > 150 && r[0] < 60, "right is blue: {r:?}");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// One blue quad, x 1..7 and y -1..2, in a Top view of 300 x 200 pixels.
+    fn quad_app() -> App {
+        let mut a = super::super::tests::four_views();
+        a.scene.doc.objects.push(crate::document::Object {
+            id: [9; 16],
+            color: [50, 50, 200, 255],
+            geometry: crate::document::Geometry::Mesh {
+                vertices: vec![
+                    [1.0, -1.0, 0.0],
+                    [7.0, -1.0, 0.0],
+                    [7.0, 2.0, 0.0],
+                    [1.0, 2.0, 0.0],
+                ],
+                triangles: vec![[0, 1, 2], [0, 2, 3]],
+            },
+        });
+        a.scene.rebuild();
+        a.scene.active = 0;
+        let cam = &mut a.scene.views[0].camera;
+        cam.target = [0.0; 3];
+        // A 50 mm lens on a 36 mm sensor sees 0.72 x 25 = 18 units across the larger side.
+        cam.distance = 25.0;
+        (cam.width, cam.height) = (300.0, 200.0);
+        a
+    }
+
+    /// Width and Height give a PNG of exactly that size, rendered at that size: every
+    /// pixel of the quad is where the 50 mm lens puts it (18 world units across the
+    /// larger side), worked out by hand for frames whose aspects differ from the view's.
+    #[test]
+    fn a_capture_has_the_typed_size_and_exact_framing() {
+        use super::super::tests::typed;
+        let dir = std::env::temp_dir().join(format!("nh-capture-size-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let gpu = crate::render::Gpu::new(None, crate::render::Gpu::instance()).expect("a GPU");
+        let mut a = quad_app();
+        let before = a.scene.views[0].camera;
+        // Options, image size, then the quad's left, right, top and bottom pixel edges.
+        type Case = (&'static str, (u32, u32), [i32; 4]);
+        let cases: [Case; 5] = [
+            // 50 px per unit, centre (450, 150).
+            ("Width=900 Height=300", (900, 300), [500, 800, 50, 200]),
+            // Taller than wide: 40 px per unit, centre (300, 360).
+            ("height=720 WIDTH=600", (600, 720), [340, 580, 280, 400]),
+            // One side: the other keeps the viewport's 3:2.
+            ("Width=1800", (1800, 1200), [1000, 1600, 400, 700]),
+            ("Height=600", (900, 600), [500, 800, 200, 350]),
+            // The viewport's own size: 50/3 px per unit, centre (150, 100).
+            ("", (300, 200), [167, 267, 67, 117]),
+        ];
+        for (k, (options, size, [x0, x1, y0, y1])) in cases.into_iter().enumerate() {
+            // A path with spaces, unquoted.
+            let shot = dir.join(format!("a shot {k}.png"));
+            typed(
+                &mut a,
+                &format!("ViewCaptureToFile {} {options}\n", shot.display()),
+            );
+            service_capture(&mut a, &gpu);
+            let last = a.hud.cmd.transcript().last().unwrap().clone();
+            assert!(last.starts_with("Captured the view"), "{options}: {last}");
+            let (w, h, px) = crate::document::decode_png(&std::fs::read(&shot).unwrap()).unwrap();
+            assert_eq!((w, h), size, "{options}");
+            let mut wrong = 0;
+            for y in 0..h as i32 {
+                for x in 0..w as i32 {
+                    // The dark edge wires and rounding: 2 pixels each side of an edge.
+                    let deep = x >= x0 + 2 && x < x1 - 2 && y >= y0 + 2 && y < y1 - 2;
+                    let clear = x < x0 - 2 || x >= x1 + 2 || y < y0 - 2 || y >= y1 + 2;
+                    if !deep && !clear {
+                        continue;
+                    }
+                    let i = ((y * w as i32 + x) * 4) as usize;
+                    let blue = px[i + 2] as i32 > px[i + 1] as i32 + 60;
+                    wrong += (blue != deep) as u32;
+                }
+            }
+            assert_eq!(wrong, 0, "{options}: pixels not where the lens puts them");
+        }
+        assert_eq!(a.scene.views[0].camera, before, "the viewport is untouched");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// What cannot be captured as asked is refused by name, and no file is written.
+    #[test]
+    fn a_capture_refuses_what_it_cannot_do() {
+        use super::super::tests::typed;
+        let dir = std::env::temp_dir().join(format!("nh-capture-refuse-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let gpu = crate::render::Gpu::new(None, crate::render::Gpu::instance()).expect("a GPU");
+        let mut a = quad_app();
+        let shot = dir.join("no.png");
+        for (options, said) in [
+            ("Width=0", "Width must be a whole number"),
+            ("Height=-5", "Height must be a whole number"),
+            ("Width=12.5", "Width must be a whole number"),
+            ("Width", "Width must be a whole number"),
+            ("Width=99999999999", "Width must be a whole number"),
+            ("Width=800 Scale=2", "Scale is not implemented yet"),
+            (
+                "transparentbackground=Yes",
+                "TransparentBackground is not implemented yet",
+            ),
+            ("Colour=Red", "unknown option \"Colour=Red\""),
+            ("Width=4000000 Height=10", "too large"),
+            ("Width=8000 Height=8000", "too large"),
+        ] {
+            typed(
+                &mut a,
+                &format!("ViewCaptureToFile {} {options}\n", shot.display()),
+            );
+            service_capture(&mut a, &gpu);
+            let last = a.hud.cmd.transcript().last().unwrap().clone();
+            assert!(last.contains(said), "{options}: {last}");
+            assert!(!shot.exists(), "{options} wrote a file");
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Where the path ends and the options start.
+    #[test]
+    fn a_capture_line_splits_into_path_and_options() {
+        let of =
+            |t: &str| Capture::parse(t).map(|c| (c.path.display().to_string(), c.width, c.height));
+        let ok = |p: &str, w, h| Ok((p.to_string(), w, h));
+        assert_eq!(of("a.png"), ok("a.png", None, None));
+        assert_eq!(of(" my a=b.PNG  Width=8 "), ok("my a=b.PNG", Some(8), None));
+        assert_eq!(of("x.png y.png Height=9"), ok("x.png y.png", None, Some(9)));
+        assert_eq!(
+            of("\"q r.png\" Width=8 Height=9"),
+            ok("q r.png", Some(8), Some(9))
+        );
+        assert_eq!(
+            of("Width=8 Height=9 q r.png"),
+            ok("q r.png", Some(8), Some(9))
+        );
+        assert_eq!(
+            of("\"Width=8 r.png\""),
+            ok("Width=8 r.png", None, None),
+            "quoted: a file name"
+        );
+        assert!(of("Width=8").is_err());
+        assert!(of("").unwrap_err().contains("type"));
+        assert!(of("a.jpg Width=8").unwrap_err().contains("only PNG"));
     }
 }
