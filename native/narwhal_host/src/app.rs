@@ -9846,6 +9846,293 @@ mod exact_solids {
         }
     }
 
+    fn h1132_app(recipe: &str) -> App {
+        let mut a = app();
+        a.scene
+            .camera_mut()
+            .zoom_extents([-3.0, -3.0, 0.0], [5.0, 5.0, 5.0]);
+        a.history
+            .add(
+                &mut a.scene.doc,
+                Geometry::Solid(crate::exact::Source::Recipe(recipe.into())),
+            )
+            .unwrap();
+        a.scene.rebuild();
+        a.sync();
+        a
+    }
+
+    fn h1132_pick(a: &mut App, filter: &str, p: P3) -> (u128, narwhal_host_select::PartKind, u32) {
+        typed(a, &format!("SubObjectFilter {filter}\n"));
+        let got = pick_part(a, p);
+        assert!(
+            a.hud.choose_popup.is_none(),
+            "one filtered hit: {filter} at {p:?}"
+        );
+        assert_eq!(got.len(), 1, "{filter} at {p:?}: {got:?}");
+        assert!(
+            a.scene.selected.is_empty(),
+            "a part is not a whole-object selection"
+        );
+        got[0]
+    }
+
+    /// Resolve the actual picked zero-based topology index through the production
+    /// exact-master ABI, independently of the display polyline/triangle payload.
+    fn h1132_signature(
+        a: &App,
+        key: (u128, narwhal_host_select::PartKind, u32),
+    ) -> serde_json::Value {
+        extern "C" {
+            fn narwhal_geometry_core_subobject_signature_v1(
+                brep: *const u8,
+                length: usize,
+                component: u32,
+                index: u64,
+                output: *mut u8,
+                capacity: usize,
+                detail: *mut u8,
+                detail_capacity: usize,
+            ) -> i64;
+        }
+        let o = a
+            .history
+            .authority
+            .as_ref()
+            .unwrap()
+            .doc
+            .object(narwhal_host_document::Id(key.0.to_le_bytes()))
+            .unwrap();
+        let bytes = &o.master.as_ref().unwrap().bintools;
+        let component = match key.1 {
+            narwhal_host_select::PartKind::Face => 1,
+            narwhal_host_select::PartKind::Edge => 2,
+            narwhal_host_select::PartKind::Vertex => 3,
+        };
+        let mut detail = [0u8; 1024];
+        let mut call = |out, cap| unsafe {
+            narwhal_geometry_core_subobject_signature_v1(
+                bytes.as_ptr(),
+                bytes.len(),
+                component,
+                u64::from(key.2) + 1,
+                out,
+                cap,
+                detail.as_mut_ptr(),
+                detail.len(),
+            )
+        };
+        let n = call(std::ptr::null_mut(), 0);
+        assert!(n > 0 && n < 1024 * 1024, "exact signature refused: {n}");
+        let mut out = vec![0u8; n as usize];
+        assert_eq!(call(out.as_mut_ptr(), out.len()), n);
+        serde_json::from_slice(&out).unwrap()
+    }
+
+    #[test]
+    fn h1132_box_face_full_key_survives_redraw_and_one_undo_redo() {
+        let mut a = h1132_app(r#"{"kind":"box","dx":4,"dy":4,"dz":4}"#);
+        let id = narwhal_host_document::Id(a.scene.doc.objects[0].id);
+        let before = a
+            .history
+            .authority
+            .as_ref()
+            .unwrap()
+            .doc
+            .object(id)
+            .unwrap()
+            .clone();
+        let key = h1132_pick(&mut a, "Faces", [2.0, 2.0, 4.0]);
+        assert_eq!(key.0, u128::from_le_bytes(id.0));
+        let signature = h1132_signature(&a, key);
+        assert_eq!(signature["type"], "PLANE");
+        assert!((signature["centroid"][2].as_f64().unwrap() - 4.0).abs() < 1e-12);
+        assert!((signature["measure"].as_f64().unwrap() - 16.0).abs() < 1e-12);
+        assert_eq!(
+            a.history.authority.as_ref().unwrap().doc.undo_count(),
+            1,
+            "picks do not record history"
+        );
+        for _ in 0..3 {
+            a.scene.exact = crate::exact::Cache::default();
+            a.scene.rebuild();
+            a.sync();
+            assert_eq!(h1132_pick(&mut a, "Faces", [2.0, 2.0, 4.0]), key);
+        }
+        typed(&mut a, "Undo\n");
+        assert!(
+            a.scene.doc.objects.is_empty(),
+            "one Undo removes the sole creation"
+        );
+        typed(&mut a, "Redo\n");
+        assert_eq!(h1132_pick(&mut a, "Faces", [2.0, 2.0, 4.0]), key);
+        assert_eq!(
+            a.history
+                .authority
+                .as_ref()
+                .unwrap()
+                .doc
+                .object(id)
+                .unwrap(),
+            &before,
+            "picking and redraw never edit exact geometry or recipes"
+        );
+        assert_eq!(a.history.authority.as_ref().unwrap().doc.undo_count(), 1);
+    }
+
+    #[test]
+    fn h1132_cylinder_edge_pick_resolves_to_exact_circle_not_display_segment() {
+        let mut a = h1132_app(r#"{"kind":"cylinder","radius":2,"height":4}"#);
+        let id = narwhal_host_document::Id(a.scene.doc.objects[0].id);
+        let before = a
+            .history
+            .authority
+            .as_ref()
+            .unwrap()
+            .doc
+            .object(id)
+            .unwrap()
+            .clone();
+        let s = 2.0 * std::f64::consts::FRAC_1_SQRT_2;
+        let key = h1132_pick(&mut a, "Edges", [-s, -s, 4.0]);
+        let sig = h1132_signature(&a, key);
+        assert_eq!(sig["type"], "CIRCLE");
+        assert!(
+            (sig["measure"].as_f64().unwrap() - 4.0 * std::f64::consts::PI).abs() < 1e-10,
+            "whole circle, not a chord: {sig}"
+        );
+        assert!(
+            (sig["centroid"][2].as_f64().unwrap() - 4.0).abs() < 1e-12,
+            "top, not bottom circle"
+        );
+        let d = a.scene.exact.get(&id.0).unwrap();
+        assert_eq!(d.faces.len(), 3);
+        assert_eq!(d.faces.iter().filter(|f| f.surface_type == 0).count(), 2);
+        assert_eq!(d.faces.iter().filter(|f| f.surface_type == 1).count(), 1);
+        assert_eq!(
+            d.edges.len(),
+            3,
+            "two circles and one seam, not mesh segments"
+        );
+        let n = d
+            .edges
+            .iter()
+            .zip(&d.edge_ids)
+            .find(|(_, i)| **i == key.2)
+            .unwrap()
+            .0
+            .len();
+        a.scene
+            .camera_mut()
+            .zoom_extents([-s - 0.2, -s - 0.2, 3.8], [-s + 0.2, -s + 0.2, 4.2]);
+        a.scene.rebuild();
+        a.sync();
+        assert_eq!(h1132_pick(&mut a, "Edges", [-s, -s, 4.0]), key);
+        let d = a.scene.exact.get(&id.0).unwrap();
+        assert!(
+            d.edges
+                .iter()
+                .zip(&d.edge_ids)
+                .find(|(_, i)| **i == key.2)
+                .unwrap()
+                .0
+                .len()
+                > n,
+            "display sampling changed, topology did not"
+        );
+        assert_eq!(h1132_signature(&a, key), sig);
+        let master = before.master.as_ref().unwrap();
+        assert_eq!(master.summary["airtight"], true);
+        assert_eq!(
+            master.summary["face_types"],
+            serde_json::json!({"CYLINDER": 1, "PLANE": 2})
+        );
+        assert_eq!(
+            a.history
+                .authority
+                .as_ref()
+                .unwrap()
+                .doc
+                .object(id)
+                .unwrap(),
+            &before
+        );
+    }
+
+    #[test]
+    fn h1132_all_kinds_keep_uuid_and_exact_topology_across_both_save_formats() {
+        let dir = std::env::temp_dir().join(format!("nw-h1132-all-kinds-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for ext in ["narwhal", "3dm"] {
+            let mut a = h1132_app(r#"{"kind":"box","dx":4,"dy":4,"dz":4}"#);
+            let points = [
+                ("Faces", [2.0, 2.0, 4.0]),
+                ("Edges", [2.0, 0.0, 4.0]),
+                ("Vertices", [4.0, 0.0, 4.0]),
+            ];
+            let keys: Vec<_> = points
+                .iter()
+                .map(|(f, p)| h1132_pick(&mut a, f, *p))
+                .collect();
+            let sigs: Vec<_> = keys.iter().map(|k| h1132_signature(&a, *k)).collect();
+            let path = dir.join(format!("box.{ext}"));
+            typed(&mut a, &format!("SaveAs {}\n", path.display()));
+            assert!(path.is_file(), "actual SaveAs succeeded: {}", last(&a));
+            let mut b = app();
+            typed(&mut b, &format!("Open {}\n", path.display()));
+            assert_eq!(b.scene.doc.objects.len(), 1, "actual Open: {}", last(&b));
+            b.scene
+                .camera_mut()
+                .zoom_extents([-3.0, -3.0, 0.0], [5.0, 5.0, 5.0]);
+            b.scene.rebuild();
+            b.sync();
+            for (i, (f, p)) in points.iter().enumerate() {
+                let key = h1132_pick(&mut b, f, *p);
+                assert_eq!(key, keys[i], "full UUID-qualified {f} key in {ext}");
+                assert_eq!(h1132_signature(&b, key), sigs[i], "same exact {f} in {ext}");
+            }
+            assert_eq!(
+                b.history.authority.as_ref().unwrap().doc.undo_count(),
+                0,
+                "opening and selection start no parallel history"
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn h1132_filters_have_positive_vertex_edge_face_picks_and_no_history() {
+        use narwhal_host_select::PartKind;
+        let mut a = h1132_app(r#"{"kind":"box","dx":4,"dy":4,"dz":4}"#);
+        let points = [
+            ("Faces", PartKind::Face, [2.0, 2.0, 4.0]),
+            ("Edges", PartKind::Edge, [2.0, 0.0, 4.0]),
+            ("Vertices", PartKind::Vertex, [4.0, 0.0, 4.0]),
+        ];
+        for (filter, kind, p) in points {
+            let key = h1132_pick(&mut a, filter, p);
+            assert_eq!(key.1, kind);
+            let sc = a.select_scene();
+            assert!(!sc.objects[0].parts.is_empty());
+            assert!(sc.objects[0].parts.iter().all(|p| p.kind == kind));
+            let sig = h1132_signature(&a, key);
+            if kind == PartKind::Vertex {
+                assert_eq!(sig["centroid"], serde_json::json!([4.0, 0.0, 4.0]));
+                assert_eq!(sig["adjacency"]["edge_valence"], 3);
+            }
+        }
+        assert!(
+            pick_part(&mut a, [2.0, 2.0, 4.0]).is_empty(),
+            "vertices-only excludes faces"
+        );
+        typed(&mut a, "SubObjectFilter All\n");
+        let sc = a.select_scene();
+        for kind in [PartKind::Face, PartKind::Edge, PartKind::Vertex] {
+            assert!(sc.objects[0].parts.iter().any(|p| p.kind == kind));
+        }
+        assert_eq!(a.history.authority.as_ref().unwrap().doc.undo_count(), 1);
+    }
+
     /// NEW: SubObjectFilter limits Ctrl+Shift picks to one kind. An edge's middle with
     /// edges only picks the edge directly (no Choose menu); faces only, the face at a
     /// face's middle; vertices only picks nothing there.
