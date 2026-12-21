@@ -459,12 +459,7 @@ else:
     # disjoint inputs must FAIL, not return an empty shape
     far = occt.from_recipe({"kind": "box", "dx": 1, "dy": 1, "dz": 1})
     try:
-        from OCP.gp import gp_Trsf, gp_Vec
-        from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
-
-        t = gp_Trsf()
-        t.SetTranslation(gp_Vec(500.0, 0.0, 0.0))
-        far = BRepBuilderAPI_Transform(far, t, True).Shape()
+        far = occt.transform(far, [1, 0, 0, 500.0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1])
         occt.boolean(far, cyl, "INTERSECTION")
         check(False, "an intersection of DISJOINT solids is refused")
     except kernel.KernelError as e:
@@ -563,15 +558,10 @@ if occt.available():
 
     # the transform must actually move it, in DOUBLE precision
     moved = occt.from_recipe({"kind": "sphere", "radius": 1.0, "xform": shifted(5, 0, 0)})
-    from OCP.Bnd import Bnd_Box
-    from OCP.BRepBndLib import BRepBndLib
-    bb = Bnd_Box()
-    BRepBndLib.Add_s(moved, bb)
-    # `Bnd_Box` from BRepBndLib carries a TOLERANCE GAP, so its corners are deliberately
-    # a hair outside the shape -- comparing them exactly is measuring the wrong thing.
-    # The CENTRE is gap-symmetric and is what actually says "it moved to x=5".
-    cx = 0.5 * (bb.CornerMin().X() + bb.CornerMax().X())
-    cy_ = 0.5 * (bb.CornerMin().Y() + bb.CornerMax().Y())
+    # The tight (gap-free) box; its CENTRE is what actually says "it moved to x=5".
+    lo, hi = occt.tight_bbox(moved)
+    cx = 0.5 * (lo[0] + hi[0])
+    cy_ = 0.5 * (lo[1] + hi[1])
     check(abs(cx - 5.0) < 1e-9 and abs(cy_) < 1e-9,
           f"and a recipe's transform places the rebuilt solid exactly where it belongs "
           f"(centre x={cx:.12f})")
@@ -727,17 +717,12 @@ if occt.available():
 if occt.available():
     # Distance bytes cache: a repeated query reuses the master's serialized bytes, but a
     # master moved or reversed IN PLACE must never be measured from its old bytes.
-    from OCP.gp import gp_Trsf, gp_Vec
-    from OCP.TopLoc import TopLoc_Location
-
     _cube = occt.from_recipe({"kind": "box", "dx": 1, "dy": 1, "dz": 1})
     _pt = (4.0, 0.5, 0.5)
     _first = occt.distance_to_shape(_cube, _pt)
     check(occt._distance_bytes(_cube) is occt._distance_bytes(_cube),
           "a repeated distance query reuses the master's serialized bytes")
-    _shift = gp_Trsf()
-    _shift.SetTranslation(gp_Vec(2.0, 0.0, 0.0))
-    _cube.Move(TopLoc_Location(_shift))
+    _cube.Move(occt.NativePlacement((1, 0, 0, 2.0, 0, 1, 0, 0, 0, 0, 1, 0)))
     _moved = occt.distance_to_shape(_cube, _pt)
     check(abs(_first - 3.0) < 1e-12 and abs(_moved - 1.0) < 1e-12,
           f"a master moved in place is measured where it now is, not from stale bytes: "
