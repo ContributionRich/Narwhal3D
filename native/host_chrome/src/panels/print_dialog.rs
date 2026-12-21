@@ -279,8 +279,11 @@ pub struct Print {
 pub struct PreviewPage {
     pub width_mm: f64,
     pub height_mm: f64,
-    pub strokes: Vec<(Vec<[[f64; 2]; 4]>, [f64; 3], f64)>,
+    pub strokes: Vec<PreviewStroke>,
 }
+
+/// A preview stroke: cubic Beziers (page mm), colour 0..1, width in mm.
+pub type PreviewStroke = (Vec<[[f64; 2]; 4]>, [f64; 3], f64);
 
 impl Print {
     /// A dialog on `settings` for a document in `unit` with these viewports.
