@@ -1640,8 +1640,104 @@ impl App {
         let Some(id) = self.layer_of(row) else {
             return Changed::default();
         };
+        let name = self
+            .history
+            .authority
+            .as_ref()
+            .and_then(|a| a.doc.layer(id))
+            .map(|l| l.name.clone())
+            .unwrap_or_default();
+        match item {
+            // The Python app's layer menu "Select Objects": selects the objects on
+            // this layer that can be picked (shown, unlocked; layer and parents on and
+            // unlocked) -- added to the selection.
+            MenuItem::SelectObjects => {
+                let Some(a) = self.history.authority.as_ref() else {
+                    return Changed::default();
+                };
+                let pick: Vec<[u8; 16]> = a
+                    .doc
+                    .objects()
+                    .filter(|o| {
+                        o.attributes.layer == id
+                            && o.attributes.visible
+                            && o.attributes.mode == 0
+                            && crate::authority::layer_shown(&a.doc, id)
+                            && !crate::authority::layer_locked(&a.doc, id)
+                    })
+                    .map(|o| o.id.0)
+                    .collect();
+                let mut ids = self.scene.selected_ids();
+                ids.extend(pick.iter().copied());
+                self.scene.reselect(&ids);
+                self.hud.cmd.message(format!(
+                    "{} object(s) selected on layer {name:?}",
+                    pick.len()
+                ));
+                self.sync();
+                return Changed {
+                    redraw: true,
+                    ..Default::default()
+                };
+            }
+            // "One Layer On" (ONE Undo step): this layer and its parents on, every
+            // other layer off. The current layer cannot be off, so this layer becomes
+            // current (as OneLayerOn); locks are untouched.
+            MenuItem::OneLayerOn => {
+                let a = self.history.authority.as_mut().expect("layer_of found one");
+                let mut keep = vec![id];
+                let mut p = a.doc.layer(id).map_or(narwhal_host_document::Id::NIL, |l| l.parent);
+                while p != narwhal_host_document::Id::NIL && !keep.contains(&p) {
+                    keep.push(p);
+                    p = a.doc.layer(p).map_or(narwhal_host_document::Id::NIL, |l| l.parent);
+                }
+                let layers = a.doc.layers().to_vec();
+                let current = a.doc.current_layer();
+                let mut tx = a.doc.begin("Layer");
+                let mut done = Ok(());
+                if current != id {
+                    done = tx.set_current_layer(id).map_err(|e| e.to_string());
+                }
+                for mut l in layers {
+                    let on = keep.contains(&l.id);
+                    if done.is_ok() && l.visible != on {
+                        l.visible = on;
+                        done = tx.set_layer(l).map_err(|e| e.to_string());
+                    }
+                }
+                let done = done.map(|_| {
+                    tx.commit();
+                    format!("{name} is the only layer on")
+                });
+                return self.after_layer_edit(done);
+            }
+            // With a selection: move it to this layer as ONE Undo step. Without one the
+            // Python app starts ChangeLayer for objects; the native ChangeLayer has no
+            // object-picking step yet, so say so (rule 4).
+            MenuItem::ChangeObjectLayer => {
+                let ids = self.selected_ids();
+                if ids.is_empty() {
+                    self.hud
+                        .cmd
+                        .message("Change Object Layer: select objects first".to_string());
+                    return Changed {
+                        redraw: true,
+                        ..Default::default()
+                    };
+                }
+                let a = self.history.authority.as_mut().expect("layer_of found one");
+                let done = a
+                    .set_properties(&ids, None, Some(id))
+                    .map(|n| format!("Moved {n} object(s) to layer {name:?}"));
+                return self.keep_selection_after_edit(done);
+            }
+            _ => {}
+        }
         let a = self.history.authority.as_mut().expect("layer_of found one");
         let done = match item {
+            MenuItem::SelectObjects | MenuItem::OneLayerOn | MenuItem::ChangeObjectLayer => {
+                unreachable!("handled above")
+            }
             MenuItem::NewLayer => a
                 .new_layer(narwhal_host_document::Id::NIL)
                 .map(|n| format!("Created layer {:?}", a.doc.layer(n).unwrap().name)),
@@ -6951,6 +7047,66 @@ mod tests {
             doc.object(last).unwrap().attributes.layer,
             doc.layers()[other as usize - 1].id
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// P-C5: the layer menu's Select Objects, Change Object Layer and One Layer On
+    /// (the Python app's LAYER_MENU) act on the clicked layer through real clicks.
+    #[test]
+    fn layer_menu_select_change_and_one_layer_on() {
+        use narwhal_host_chrome::Target;
+        use narwhal_host_document as hd;
+        use narwhal_ui_core::layer_popup::{self, MenuItem, MENU};
+        use narwhal_ui_core::layers_panel::COL_MENU;
+        let dir = std::env::temp_dir().join(format!("nw-host-layermenu3-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("layers.3dm");
+        hd::testing::write_fixture(&src).unwrap();
+        let (w, h) = (1280u32, 800u32);
+        let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        a.width = w;
+        a.enable_chrome().unwrap();
+        a.resize(w, h);
+        typed(&mut a, &format!("Open {}\n", src.display()));
+        assert!(!a.scene.doc.objects.is_empty(), "the fixture has objects");
+        let menu = |a: &mut App, row: u64, item: MenuItem| {
+            a.hud.encode(w, h, &mut mono).unwrap();
+            let t = Target::LayerCell { id: row, column: COL_MENU };
+            let q = a.hud.chrome.as_ref().unwrap().frame().rect_of(&t).unwrap();
+            a.click((q[0] + q[2]) / 2.0, h as f64 - (q[1] + q[3]) / 2.0);
+            let at = a.hud.layer_popup.expect("the menu is open").at;
+            let k = MENU.iter().position(|m| m.0 == item).unwrap();
+            let r = layer_popup::menu_row(at, k);
+            a.click(r[0] + 5.0, r[1] + r[3] / 2.0);
+        };
+        let lay = |a: &App| a.history.authority.as_ref().unwrap().doc.layers().to_vec();
+        let obj_layer = |a: &App, id: [u8; 16]| {
+            a.history.authority.as_ref().unwrap().doc.object(hd::Id(id)).unwrap().attributes.layer
+        };
+        // A fresh empty layer (last row).
+        menu(&mut a, 1, MenuItem::NewLayer);
+        let n = lay(&a).len() as u64;
+        let fresh = lay(&a)[n as usize - 1].id;
+        // Change Object Layer with nothing selected: refused, nothing moves.
+        a.scene.selected.clear();
+        menu(&mut a, n, MenuItem::ChangeObjectLayer);
+        assert!(last(&a).contains("select objects first"));
+        // Select the first object; Change Object Layer moves it to the fresh layer.
+        a.scene.selected = vec![0];
+        let moved = a.scene.doc.objects[0].id;
+        let undos = a.history.authority.as_ref().unwrap().doc.undo_count();
+        menu(&mut a, n, MenuItem::ChangeObjectLayer);
+        assert_eq!(obj_layer(&a, moved), fresh, "{}", last(&a));
+        assert_eq!(a.history.authority.as_ref().unwrap().doc.undo_count(), undos + 1);
+        // Select Objects on the fresh layer selects exactly that object.
+        a.scene.selected.clear();
+        menu(&mut a, n, MenuItem::SelectObjects);
+        let sel: Vec<_> = a.scene.selected_ids();
+        assert_eq!(sel, vec![moved], "{}", last(&a));
+        // One Layer On: only the fresh layer stays on.
+        menu(&mut a, n, MenuItem::OneLayerOn);
+        let on: Vec<_> = lay(&a).iter().filter(|l| l.visible).map(|l| l.id).collect();
+        assert_eq!(on, vec![fresh], "{}", last(&a));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
