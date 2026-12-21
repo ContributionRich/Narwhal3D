@@ -148,6 +148,12 @@ strict supported domain and proof limits; in particular sampled errors and float
 Bezier extraction are not end-to-end formal certificates. Existing parallel and
 local-edit exports/layouts are unchanged; ABI stays 4 with bits 0..7 retained.
 
+The native `pipeshell_fit_does_not_bound_independent_section_residual` test
+retains the rejected PipeShell candidate: direct projection of the frozen
+nonplanar sections and rail exposes a middle-section miss above 1e-3 despite
+a reported fit error below 1e-7. This is a regression diagnostic, not a
+production Sweep1 algorithm.
+
 ## Parallel-section surfacing (additive ABI-4 capability)
 
 Capability bit `1 << 6` exposes `narwhal_geometry_core_sweep1_parallel_v1`.

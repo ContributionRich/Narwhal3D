@@ -216,6 +216,54 @@ pub unsafe extern "C" fn narwhal_geometry_core_sweep1_freeform_approx_v1(
 #[cfg(test)]
 mod tests {
     use super::*;
+    extern "C" {
+        fn narwhal_occt_adapter_pipeshell_section_witness(
+            rail: *const f64,
+            sections: *const f64,
+            stations: *const f64,
+            output: *mut f64,
+        ) -> i32;
+    }
+
+    #[test]
+    fn pipeshell_fit_does_not_bound_independent_section_residual() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../spike/surfacing_fixture.json")).unwrap();
+        let input = &fixture["false"];
+        let poles = |curve: &serde_json::Value| {
+            curve["poles"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|p| p.as_array().unwrap().iter().map(|v| v.as_f64().unwrap()))
+                .collect::<Vec<_>>()
+        };
+        let rail = poles(&input[0]);
+        let sections: Vec<_> = input[1]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(poles)
+            .collect();
+        let stations: Vec<f64> = serde_json::from_value(input[2].clone()).unwrap();
+        assert_eq!((rail.len(), sections.len(), stations.len()), (12, 27, 3));
+        let mut result = [f64::NAN; 5];
+        assert_eq!(
+            unsafe {
+                narwhal_occt_adapter_pipeshell_section_witness(
+                    rail.as_ptr(),
+                    sections.as_ptr(),
+                    stations.as_ptr(),
+                    result.as_mut_ptr(),
+                )
+            },
+            0
+        );
+        assert!(result.iter().all(|x| x.is_finite()), "{result:?}");
+        assert!(result[0] < 1e-7, "reported fit: {result:?}");
+        assert!(result[2] > 1e-3, "independent middle section: {result:?}");
+    }
+
     #[test]
     fn overflowing_finite_inputs_fail_before_occt() {
         let source = [0_u8; 8];

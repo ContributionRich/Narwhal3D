@@ -15,15 +15,17 @@ import time
 import unittest
 from unittest.mock import patch
 
-from test_surfacing_probe import fixture, ob
+from surfacing_fixture import fixture
+from narwhal3d.kernel import occt_backend as ob
 from narwhal3d import bridge, kernel, native_geometry as ng, surfacing_backend as sb
 from OCP.BRep import BRep_Tool
+from OCP.TopoDS import TopoDS
 from OCP.BRepAdaptor import BRepAdaptor_Curve
 from OCP.Geom import Geom_TrimmedCurve
 from OCP.GeomAPI import GeomAPI_ProjectPointOnCurve, GeomAPI_ProjectPointOnSurf
 from OCP.gp import gp_Pnt, gp_Vec
 import rhino3dm as r3
-from test_surfacing_interior import assert_interior_equal, change_only_interior
+from test_surfacing_interior import assert_interior_equal, change_only_interior, oracle_part
 
 MATRIX=[1.2,0,0,13, 0,.8,0,-4, 0,0,1.5,2, 0,0,0,1]
 
@@ -34,14 +36,14 @@ def build(inputs=None, **kw):
 
 
 def exact_curve(recipe):
-    return BRepAdaptor_Curve(ob._unique_edges(ob.wire_from_curve(recipe))[0])
+    return BRepAdaptor_Curve(oracle_part(ob, ob._unique_edges(ob.wire_from_curve(recipe))[0], TopoDS.Edge))
 
 
 def surface(shape):
     assert ob.is_valid(shape) and not ob.is_airtight(shape)
     assert ob.face_types(shape)=={'BSPLINE':1}
     assert len(ob._unique_edges(shape))==4
-    s=BRep_Tool.Surface_s(ob.unique_faces(shape)[0])
+    s=BRep_Tool.Surface_s(oracle_part(ob, ob.unique_faces(shape)[0], TopoDS.Face))
     assert s.UDegree()==2 and s.VDegree()>=2
     assert s.IsURational() or s.IsVRational()
     assert s.NbUKnots()==2
@@ -276,7 +278,7 @@ class FreeformTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'^ExtrudeSrf: the extrusion distance is zero$'):
             bridge.make_extrude_srf(publish(result),1,direction=[0,0,0])
         self.assertTrue(ob.is_valid(prism)); self.assertTrue(ob.is_airtight(prism))
-        self.assertTrue(BRepAlgoAPI_Check(prism,True,True).IsValid())
+        self.assertTrue(BRepAlgoAPI_Check(oracle_part(ob, prism),True,True).IsValid())
         self.assertGreater(ob.volume(prism),0.)
         recipe=dict(kind='prism',a=result.recipe,dir=direction,solid=True)
         self.assertAlmostEqual(ob.volume(ob.from_recipe(recipe)),ob.volume(prism),places=8)

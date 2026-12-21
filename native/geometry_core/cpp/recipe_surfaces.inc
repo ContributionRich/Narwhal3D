@@ -1120,6 +1120,62 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_pipe_thick(
   });
 }
 
+// Regression witness for the rejected multi-section PipeShell Sweep1 candidate.
+// Measure the surface independently of PipeShell's reported fit error.
+extern "C" std::int32_t narwhal_occt_adapter_pipeshell_section_witness(
+    const double* rail, const double* sections, const double* stations, double* output) noexcept {
+  try {
+    const auto wire = [](const double* xyz, int degree, bool rational) {
+      TColgp_Array1OfPnt poles(1, degree + 1);
+      TColStd_Array1OfReal weights(1, degree + 1), knots(1, 2);
+      TColStd_Array1OfInteger multiplicities(1, 2);
+      for (int i = 0; i <= degree; ++i) {
+        poles.SetValue(i + 1, gp_Pnt(xyz[3*i], xyz[3*i+1], xyz[3*i+2]));
+        weights.SetValue(i + 1, rational && i == 1 ? std::sqrt(.5) : 1.);
+      }
+      knots.SetValue(1, 0.);
+      knots.SetValue(2, 1.);
+      multiplicities.Init(degree + 1);
+      Handle(Geom_BSplineCurve) curve =
+          new Geom_BSplineCurve(poles, weights, knots, multiplicities, degree);
+      return BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(curve).Edge()).Wire();
+    };
+    const auto spine = wire(rail, 3, false);
+    TopExp_Explorer edge(spine, TopAbs_EDGE);
+    const BRepAdaptor_Curve path(TopoDS::Edge(edge.Current()));
+    BRepOffsetAPI_MakePipeShell pipe(spine);
+    pipe.SetMode(false);
+    pipe.SetTolerance(1e-7, 1e-7, 1e-6);
+    pipe.SetMaxDegree(8);
+    pipe.SetMaxSegments(64);
+    std::array<TopoDS_Wire, 4> inputs;
+    inputs[3] = spine;
+    for (int i = 0; i < 3; ++i) {
+      inputs[i] = wire(sections + 9*i, 2, true);
+      pipe.Add(inputs[i], BRepBuilderAPI_MakeVertex(path.Value(stations[i])).Vertex(), false, false);
+    }
+    pipe.Build();
+    if (!pipe.IsDone()) return kKernelFailure;
+    TopExp_Explorer face(pipe.Shape(), TopAbs_FACE);
+    if (!face.More()) return kKernelFailure;
+    const auto surface = BRep_Tool::Surface(TopoDS::Face(face.Current()));
+    output[0] = pipe.ErrorOnSurface();
+    for (int i = 0; i < 4; ++i) {
+      TopExp_Explorer input(inputs[i], TopAbs_EDGE);
+      const BRepAdaptor_Curve curve(TopoDS::Edge(input.Current()));
+      double residual = 0.;
+      for (int j = 0; j <= 64; ++j) {
+        GeomAPI_ProjectPointOnSurf projection(curve.Value(j / 64.), surface);
+        if (!projection.IsDone() || projection.NbPoints() == 0) return kKernelFailure;
+        residual = std::max(residual, projection.LowerDistance());
+      }
+      output[i+1] = residual;
+    }
+    return kOk;
+  } catch (const Standard_Failure&) { return kKernelFailure;
+  } catch (...) { return kUnexpectedFailure; }
+}
+
 // sweep1 (retired Python make_sweep1): pops section then rail. binormal null = CorrectedFrenet.
 extern "C" std::int32_t narwhal_occt_adapter_replay_sweep1(void* const context,
                                                            const double* const binormal) noexcept {

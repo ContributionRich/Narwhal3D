@@ -3,16 +3,27 @@
 Test-only OCP inspection. These paths preserve the tensor-product basis, so compare
 all coefficients rather than mistaking constrained isocurves for the full surface.
 """
+from io import BytesIO
 import math
+from OCP.BinTools import BinTools, BinTools_FormatVersion
+from OCP.TopAbs import TopAbs_Orientation
+from OCP.TopoDS import TopoDS, TopoDS_Shape
 from OCP.BRep import BRep_Tool
 from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
 from OCP.gp import gp_Pnt, gp_Vec
 
 
+def oracle_part(ob, native, cast=None):
+    part = TopoDS_Shape()
+    BinTools.Read_s(part, BytesIO(ob.shape_to_bytes(native, triangles=False)))
+    assert not part.IsNull(), 'independent OCP reader found no shape'
+    return part if cast is None else cast(part)
+
+
 def support(shape, ob):
     faces=ob.unique_faces(shape)
     assert len(faces)==1,'interior: one face required'
-    return BRep_Tool.Surface_s(faces[0])
+    return BRep_Tool.Surface_s(oracle_part(ob, faces[0], TopoDS.Face))
 
 
 def assert_interior_equal(actual, expected, ob, matrix=None):
@@ -55,8 +66,10 @@ def change_only_interior(shape, ob, stations=(0.,.45,1.)):
     witness=max(source.Value(.5,i/256).Distance(changed.Value(.5,i/256)) for i in range(257))
     assert witness>1e-4,'interior corruption needs a meaningful geometric witness'
     face=BRepBuilderAPI_MakeFace(changed,1e-7).Face()
-    face.Orientation(shape.Orientation())
-    return face,witness
+    face.Orientation(TopAbs_Orientation(shape.Orientation()))
+    stream = BytesIO()
+    BinTools.Write_s(face, stream, False, False, BinTools_FormatVersion.BinTools_FormatVersion_CURRENT)
+    return ob.shape_from_bytes(stream.getvalue(), 'TopoDS_Face'), witness
 
 
 if __name__=='__main__':

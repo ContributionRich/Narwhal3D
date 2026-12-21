@@ -16,10 +16,12 @@ import time
 import unittest
 from unittest.mock import patch
 
-from test_surfacing_probe import fixture, ob, ROOT
+from surfacing_fixture import fixture, ROOT
+from test_surfacing_interior import oracle_part
+from narwhal3d.kernel import occt_backend as ob
 from narwhal3d import bridge, kernel, native_geometry as ng, surfacing_backend as sb
 from OCP.BRep import BRep_Tool
-from OCP.BRepAdaptor import BRepAdaptor_Curve
+from OCP.TopoDS import TopoDS
 from OCP.GeomAPI import GeomAPI_ProjectPointOnSurf
 from OCP.gp import gp_Pnt, gp_Vec
 import rhino3dm as r3
@@ -40,7 +42,7 @@ def surface(shape):
     assert not ob.is_airtight(shape)
     assert ob.face_types(shape) == {'BSPLINE': 1}
     assert len(ob._unique_edges(shape)) == 4
-    s = BRep_Tool.Surface_s(ob.unique_faces(shape)[0])
+    s = BRep_Tool.Surface_s(oracle_part(ob, ob.unique_faces(shape)[0], TopoDS.Face))
     assert (s.UDegree(), s.VDegree(), s.NbUKnots(), s.NbVKnots()) == (2, 3, 2, 2)
     # OCCT names rationality for the iso-curve family, not the varying coordinate.
     # MEASURED IsURational=False, IsVRational=True for these U-varying weights.

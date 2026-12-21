@@ -985,7 +985,6 @@ PURE_SUITES=(
     spike/test_extrude_options.py
     spike/test_extrude_tapered_smooth.py
     spike/test_extrude_preview.py
-    spike/test_surfacing_probe.py
     spike/test_surfacing_parallel.py
     spike/test_surfacing_freeform.py
     spike/test_surfacing_preparation.py

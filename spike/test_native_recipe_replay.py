@@ -212,31 +212,13 @@ class NativeRecipeReplay(unittest.TestCase):
     def test_composite_kinds(self):
         """Cap (supervised only), exact Join, Sweep1 parallel/Freeform, tapered extrusion."""
         sys.path.insert(0, str(ROOT / "spike"))
-        from io import BytesIO
-        from unittest.mock import patch
-        from OCP.BinTools import BinTools
-        from OCP.TopoDS import TopoDS, TopoDS_Shape
-        from test_surfacing_probe import fixture
+        from surfacing_fixture import fixture
         from narwhal3d import surfacing_backend as sb
 
-        native_edges = K._unique_edges
-
-        def oracle_edges(wire):
-            edges = []
-            for native_edge in native_edges(wire):
-                edge = TopoDS_Shape()
-                BinTools.Read_s(edge, BytesIO(K.shape_to_bytes(native_edge, triangles=False)))
-                edges.append(TopoDS.Edge(edge))
-            return edges
-
-        # The existing fixture measures its input on the OCP SDK. Transport
-        # exact edge bytes at the fixture boundary; all production calls stay native.
-        with patch.object(K, "_unique_edges", oracle_edges):
-            rail, sections, stations = fixture(parallel=True)
-            spatial = fixture()
+        rail, sections, stations = fixture(parallel=True)
         parallel = sb.sweep1_parallel(rail, sections, stations, axis=[0., 0., 1.],
                                       across=[math.sqrt(.5), math.sqrt(.5), 0.]).recipe
-        freeform = sb.sweep1_freeform_approx(*spatial).recipe
+        freeform = sb.sweep1_freeform_approx(*fixture()).recipe
         side = {"kind": "extrusion", "profile": CIRCLE, "dir": [0, 0, 5], "solid": False}
         faces = K.unique_faces(K.from_recipe({"kind": "cylinder", "radius": 2.0, "height": 3.0}))
         packed = K.join_pack(faces)
