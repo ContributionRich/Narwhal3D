@@ -151,3 +151,42 @@ all FAIL `edit_session_matches_stateless_and_uses_immutable_original` with the
 same numbers as before, the coaxial-fillet port notwithstanding: face 2 moves
 differ by 2.384e-7 mm³ and vertex 1 by 0.0147 mm³ (6753.775440135632 stateless,
 6753.790172680955 session). They stay out.
+
+Root-cause attempt (MEASURED 2026-12-20, all 584 patches, `v584` variant; UNRESOLVED):
+
+- The only factor is the session's commit copy. Its move runs on a
+  `BRepBuilderAPI_Copy` of the decoded shape (`isolated_move_source`); the stateless
+  move runs on the decoded bytes. Passing no cached plan, no face strategies or no
+  merge choices changes nothing; running the session on the uncopied source matches
+  the stateless volumes exactly. Copying geometry too (`copyGeom=true`) or keeping
+  meshes does not help.
+- The copy serializes to different bytes of the same size: on three edges `Copy`
+  moves the `BRep_CurveOn2Surfaces` (regularity) entry after the two
+  `BRep_CurveOnSurface` entries. Putting the copied entries back in the original
+  order makes the copy's BinTools bytes IDENTICAL to the source's, yet the vertex-1
+  move still gives 6753.790172680955. So the difference lies in in-memory state that
+  BinTools does not record (not yet identified; allocation/pointer-ordered iteration
+  inside the patched kernel is a candidate, not verified).
+- Decoding the session's input bytes for every commit move instead of copying makes
+  `geometry_core` pass on the official kernel, the 578 series and all 584 patches,
+  but breaks other contracts, so it was rejected: six recipe-replay goldens
+  (#1, #2, #24, #26, #27, #28, local moves) change bytes, and `spike/test_bug103_curved_move.py`
+  and `spike/test_bug104_subobject_move.py` refuse moves they must perform. A BinTools
+  write/read of the cached shape also passes the 1521 case but changes the cylinder
+  session tests' bytes by one ulp (the read renormalizes directions).
+
+Neither path is shown to be geometrically wrong: the stateless volume equals the
+unpatched kernel's, and the session's differs by 2e-6 relative. The six patches stay out.
+
+### Observer suites and narwhal_host on the 578 series (2026-12-20)
+
+MEASURED with the official and the patched geometry core (same application, pure, UI
+and document cores; observer pair qualified with `observer-gate --stage-dev`):
+`test_join_surface_command`, `test_bug105`, `test_native_geometry`,
+`test_native_recipe_replay` (with the re-frozen #79/#89), local-move scale, bug103/104/
+106/108/109, movability catalogs: pass on both. `test_bug110` failed 1-4 of 400 moves on
+its per-move time limit on BOTH kernels (machine load average about 7; rerun alone on
+the patched kernel: 1 of 400), so not attributed to the patches. `test_boolean_multiple` is Blender-hosted
+(needs `bpy`) and was not run. `narwhal_host --features exact` (host_scene built against
+the patched headers and libraries): all test binaries pass, 417 + 1 ignored in the
+library, identical counts to the official kernel.
