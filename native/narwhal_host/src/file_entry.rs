@@ -17,7 +17,12 @@ pub fn classify(path: &Path) -> Result<Kind, String> {
         .to_ascii_lowercase();
     match ext.as_str() {
         "3dm" | "narwhal" => Ok(Kind::Open),
-        "step" | "stp" | "stl" | "obj" => Ok(Kind::Import),
-        _ => Err(format!("Open: unsupported file type: {}", path.display())),
+        // MEASURED authority.rs Import formats (exact STEP, mesh STL/OBJ, vector).
+        "step" | "stp" | "stl" | "obj" | "dxf" | "svg" | "pdf" | "ai" | "cdr" => Ok(Kind::Import),
+        _ => Err(format!(
+            "Open: unsupported file type: {} -- Open takes .3dm or .narwhal; Import takes \
+             STEP, STL, OBJ, DXF, SVG, PDF, AI or CDR",
+            path.display()
+        )),
     }
 }

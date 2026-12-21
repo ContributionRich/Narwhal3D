@@ -848,6 +848,16 @@ impl Document {
         Ok(())
     }
 
+    /// Write a `.3dm` interchange copy of the whole document to `path`: the document's
+    /// own file, path and saved state are unchanged (the app's `write_document` `.3dm`
+    /// route: "the model's own file is unchanged").
+    pub fn save_3dm_copy(&mut self, path: &Path) -> Result<()> {
+        let (overrides, _) = self.save_overrides(false)?;
+        self.write_3dm(path, &overrides)?;
+        self.embed_preview(path);
+        Ok(())
+    }
+
     /// The file preview (thumbnail) written into every later save, from the host's straight
     /// (non-premultiplied) RGBA pixels, rows top to bottom. `tile` composites it over the
     /// Recent-tile background as the app's tile previews are. It is scaled to the openNURBS

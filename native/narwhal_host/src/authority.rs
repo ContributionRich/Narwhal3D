@@ -642,6 +642,25 @@ impl Authority {
         .map_err(err)
     }
 
+    /// RT-07: once the document is a `.narwhal` project, a `.3dm` target is an
+    /// interchange copy -- the project keeps its own file and saved state, so a later
+    /// Save still goes to the project (the app's `file_commands.write_document` `.3dm`
+    /// route). An Untitled or opened-`.3dm` document still saves as that `.3dm`
+    /// (native policy kept: an open owner decision). Returns whether it was a copy.
+    pub fn save_or_copy(&mut self, path: &Path) -> Result<bool, String> {
+        let project = self.doc.path().is_some_and(is_narwhal);
+        if is_narwhal(path) {
+            self.doc.save_narwhal(path).map_err(err)?;
+            Ok(false)
+        } else if project {
+            self.doc.save_3dm_copy(path).map_err(err)?;
+            Ok(true)
+        } else {
+            self.doc.save_3dm(path).map_err(err)?;
+            Ok(false)
+        }
+    }
+
     /// Import a file as ONE Undo step: STEP (.step/.stp) as exact OCCT masters on the
     /// current layer, or another .3dm/.narwhal as loose objects keeping their layer paths
     /// (host_document's Insert rules). Returns how many objects arrived.
