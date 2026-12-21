@@ -20,6 +20,11 @@
 //!   frame) is refused by name: the native Gumball has no per-object frame yet, and the
 //!   alignment is unchanged. Not an Undo step.
 //!
+//! * `NamedCPlane` -- `NamedCPlaneCmd`'s options SaveAs, Restore, Rename (Old->New),
+//!   Delete, Sort (Ascending / Descending) and List, with its messages; Enter lists.
+//!   OURS: the list is the document's named-CPlane table (saved with the file, each edit
+//!   one Undo step) where today's app kept a session list; the prompt text.
+//!
 //! OURS: the report names panes by their title (`viewports: Top, Front`) where today's
 //! app printed its internal pane keys; the Grid prompt's base text "Grid settings".
 use super::{App, Changed};
@@ -32,6 +37,8 @@ use std::sync::Arc;
 
 pub(super) enum Running {
     Align,
+    /// NamedCPlane: the option waiting for its value.
+    Named(Option<&'static str>),
     Grid {
         proto: Protocol,
         valid: GridSettings,
@@ -44,8 +51,10 @@ pub(super) enum Running {
 
 #[cfg(test)]
 pub(super) fn names() -> Vec<&'static str> {
-    vec!["Grid", "SnapSize", "GumballAlignment"]
+    vec!["Grid", "SnapSize", "GumballAlignment", "NamedCPlane"]
 }
+
+const NAMED_OPTIONS: [&str; 6] = ["SaveAs", "Restore", "Rename", "Delete", "Sort", "List"];
 
 use super::gumball_menu::Align;
 
@@ -190,6 +199,11 @@ impl App {
             self.hud.cmd.message(format!("{name}: {e}"));
             return Some(quiet());
         }
+        if name == "NamedCPlane" {
+            self.setc = Some(Running::Named(None));
+            self.setc_ask();
+            return Some(quiet());
+        }
         if name == "GumballAlignment" {
             self.setc = Some(Running::Align);
             self.setc_ask();
@@ -222,6 +236,10 @@ impl App {
 
     fn setc_ask(&mut self) {
         let text = match &self.setc {
+            Some(Running::Named(Some(o))) => format!("{o}:"),
+            Some(Running::Named(None)) => {
+                "NamedCPlane ( SaveAs  Restore  Rename  Delete  Sort  List ):".to_string()
+            }
             Some(Running::Align) => format!(
                 "Gumball alignment <{}> ( CPlane  Object  World  View  Cycle ):",
                 align_name(self.gum_menu.align)
@@ -245,6 +263,7 @@ impl App {
     pub(super) fn setc_cancel(&mut self) -> Changed {
         let name = match self.setc.take() {
             Some(Running::Align) => "GumballAlignment",
+            Some(Running::Named(_)) => "NamedCPlane",
             Some(Running::Grid { .. }) => "Grid",
             Some(Running::SnapSize { .. }) => "SnapSize",
             None => "",
@@ -256,6 +275,47 @@ impl App {
 
     pub(super) fn setc_input(&mut self, line: &str) -> Changed {
         match self.setc.as_mut() {
+            Some(Running::Named(pending)) => {
+                let text = line.trim();
+                let (option, value) = match pending.take() {
+                    Some(o) => (o, Some(text.to_string())),
+                    None if text.is_empty() => ("List", None),
+                    None => {
+                        let (w, v) = match text.split_once('=') {
+                            Some((w, v)) => (w.trim(), Some(v.trim().to_string())),
+                            None => (text, None),
+                        };
+                        let hits: Vec<&str> = NAMED_OPTIONS
+                            .into_iter()
+                            .filter(|o| o.to_ascii_lowercase().starts_with(&w.to_ascii_lowercase()))
+                            .collect();
+                        let [o] = hits.as_slice() else {
+                            self.hud.cmd.message(format!(
+                                "NamedCPlane: unknown option {}",
+                                narwhal_command_core::text::repr(w)
+                            ));
+                            self.setc_ask();
+                            return quiet();
+                        };
+                        (*o, v)
+                    }
+                };
+                let value = match (option, value) {
+                    ("List", _) => String::new(),
+                    (o, None) => {
+                        self.setc = Some(Running::Named(Some(o)));
+                        self.setc_ask();
+                        return quiet();
+                    }
+                    (_, Some(v)) => v,
+                };
+                self.setc = None;
+                let msg = self.named_cplane(option, &value);
+                self.hud.cmd.message(msg);
+                self.scene.refresh_wires();
+                self.sync();
+                quiet()
+            }
             Some(Running::Align) => {
                 let text = line.trim().to_ascii_lowercase();
                 if text.is_empty() {
@@ -388,6 +448,148 @@ impl App {
         }
     }
 
+    /// `NamedCPlaneCmd`'s actions on the document's named-CPlane table.
+    fn named_cplane(&mut self, option: &str, value: &str) -> String {
+        use narwhal_command_core::text::repr;
+        let Some(a) = self.history.authority.as_ref() else {
+            return "NamedCPlane: no native document".into();
+        };
+        let mut list = a.doc.named_cplanes().to_vec();
+        let names: Vec<String> = list.iter().map(|p| p.name.clone()).collect();
+        let find = |n: &str| names.iter().position(|x| x == n);
+        let edit = |app: &mut App, list: Vec<narwhal_host_document::NamedCPlane>| {
+            let a = app.history.authority.as_mut().expect("checked");
+            a.step("NamedCPlane", |t| t.set_named_cplanes(list))
+        };
+        match option {
+            "List" => {
+                if names.is_empty() {
+                    return "NamedCPlane: there are no named CPlanes yet (use SaveAs to save \
+                            the active viewport's CPlane)"
+                        .into();
+                }
+                format!("Named CPlanes: {}", names.join(", "))
+            }
+            "Sort" => {
+                let v = value.to_ascii_lowercase();
+                let ascending = if !v.is_empty() && "ascending".starts_with(&v) {
+                    true
+                } else if !v.is_empty() && "descending".starts_with(&v) {
+                    false
+                } else {
+                    return "Choose one of: Ascending, Descending".into();
+                };
+                if names.is_empty() {
+                    return "NamedCPlane: there are no named CPlanes to sort".into();
+                }
+                let mut order = names.clone();
+                order.sort_by_key(|n| n.to_lowercase());
+                if !ascending {
+                    order.reverse();
+                }
+                format!(
+                    "Named CPlanes (by name, {}): {}",
+                    if ascending { "ascending" } else { "descending" },
+                    order.join(", ")
+                )
+            }
+            "SaveAs" => {
+                let name = value.trim();
+                if name.is_empty() {
+                    return "a named CPlane needs a non-blank name".into();
+                }
+                if find(name).is_some() {
+                    return format!(
+                        "a named CPlane called {} already exists; delete it first or save \
+                         under a different name (refusal is OURS -- the help does not state \
+                         the rule)",
+                        repr(name)
+                    );
+                }
+                let v = &self.scene.views[self.scene.active];
+                let [origin, x_axis, y_axis, _] = v.camera.cplane;
+                list.push(narwhal_host_document::NamedCPlane {
+                    name: name.to_string(),
+                    origin,
+                    x_axis,
+                    y_axis,
+                    grid_spacing: v.grid.minor_spacing,
+                    snap_spacing: v.grid.snap_spacing,
+                    grid_line_count: v.grid.grid_line_count.min(i32::MAX as u64) as i32,
+                    thick_line_frequency: v.grid.major_interval.min(i32::MAX as u64) as i32,
+                    depth_buffered: true,
+                });
+                match edit(self, list) {
+                    Ok(()) => format!("Saved the active viewport's CPlane as {}", repr(name)),
+                    Err(e) => format!("NamedCPlane: {e}"),
+                }
+            }
+            "Restore" => {
+                let name = value.trim();
+                let Some(i) = find(name) else {
+                    let known = if names.is_empty() {
+                        "none".to_string()
+                    } else {
+                        names.join(", ")
+                    };
+                    return format!(
+                        "NamedCPlane: no named CPlane called {} to restore (known: {known})",
+                        repr(name)
+                    );
+                };
+                let p = &list[i];
+                let frame = narwhal_pure_core::cplane_ops::cplane_3point(
+                    p.origin,
+                    [0, 1, 2].map(|k| p.origin[k] + p.x_axis[k]),
+                    [0, 1, 2].map(|k| p.origin[k] + p.y_axis[k]),
+                );
+                let Ok(f) = frame else {
+                    return format!("NamedCPlane: {} has no plane", repr(name));
+                };
+                let z = narwhal_pure_core::cplane::cross(f.xaxis, f.yaxis).expect("finite");
+                match self.set_viewport_cplane(self.scene.active, [f.origin, f.xaxis, f.yaxis, z]) {
+                    Ok(_) => format!("Restored {} to the active viewport", repr(name)),
+                    Err(e) => e,
+                }
+            }
+            "Delete" => {
+                let name = value.trim();
+                let Some(i) = find(name) else {
+                    return format!("there is no named CPlane called {}", repr(name));
+                };
+                list.remove(i);
+                match edit(self, list) {
+                    Ok(()) => format!("Deleted the named CPlane {}", repr(name)),
+                    Err(e) => format!("NamedCPlane: {e}"),
+                }
+            }
+            _ => {
+                let Some((old, new)) = value.split_once("->") else {
+                    return format!("Rename expects OldName->NewName (got {})", repr(value));
+                };
+                let (old, new) = (old.trim(), new.trim());
+                if old.is_empty() || new.is_empty() {
+                    return "Rename needs both an old and a new name (OldName->NewName)".into();
+                }
+                let Some(i) = find(old) else {
+                    return format!("there is no named CPlane called {}", repr(old));
+                };
+                if find(new).is_some() && new != old {
+                    return format!(
+                        "a named CPlane called {} already exists (uniqueness is OURS -- the \
+                         help does not state the rule)",
+                        repr(new)
+                    );
+                }
+                list[i].name = new.to_string();
+                match edit(self, list) {
+                    Ok(()) => format!("Renamed {} to {}", repr(old), repr(new)),
+                    Err(e) => format!("NamedCPlane: {e}"),
+                }
+            }
+        }
+    }
+
     fn pane_names(&self, panes: &[usize]) -> String {
         if panes.is_empty() {
             return "none".into();
@@ -469,8 +671,8 @@ impl App {
     }
 }
 
-fn names_all() -> [&'static str; 3] {
-    ["Grid", "SnapSize", "GumballAlignment"]
+fn names_all() -> [&'static str; 4] {
+    ["Grid", "SnapSize", "GumballAlignment", "NamedCPlane"]
 }
 
 #[cfg(test)]
@@ -544,6 +746,42 @@ mod tests {
         assert_eq!(a.scene.views[active].grid, GridSettings::default());
         a.key(Key::Y, CTRL, "y");
         assert_eq!(a.scene.views[active].grid.minor_spacing, 2.5);
+    }
+
+    #[test]
+    fn named_cplane_saves_restores_renames_sorts_and_deletes() {
+        let mut a = app();
+        typed(&mut a, "NamedCPlane\n\n");
+        assert!(last(&a).starts_with("NamedCPlane: there are no named CPlanes yet"));
+        typed(&mut a, "CPlane\nw4,5,6\n");
+        let saved = a.scene.camera().cplane;
+        typed(&mut a, "NamedCPlane\nSaveAs\nbench\n");
+        assert_eq!(last(&a), "Saved the active viewport's CPlane as 'bench'");
+        typed(&mut a, "NamedCPlane\nSaveAs=bench\n");
+        assert!(last(&a).starts_with("a named CPlane called 'bench' already exists"));
+        typed(&mut a, "CPlane World Front\n");
+        typed(&mut a, "NamedCPlane\nSaveAs=Apex\n");
+        typed(&mut a, "NamedCPlane\nSort\nd\n");
+        assert_eq!(last(&a), "Named CPlanes (by name, descending): bench, Apex");
+        typed(&mut a, "NamedCPlane\nRestore\nbench\n");
+        assert_eq!(last(&a), "Restored 'bench' to the active viewport");
+        let now = a.scene.camera().cplane;
+        for i in 0..4 {
+            for k in 0..3 {
+                assert!((now[i][k] - saved[i][k]).abs() < 1e-12, "{now:?}");
+            }
+        }
+        typed(&mut a, "NamedCPlane\nRename\nbench->Desk\n");
+        assert_eq!(last(&a), "Renamed 'bench' to 'Desk'");
+        typed(&mut a, "NamedCPlane\nDelete\nApex\n");
+        assert_eq!(last(&a), "Deleted the named CPlane 'Apex'");
+        typed(&mut a, "NamedCPlane\nList\n");
+        assert_eq!(last(&a), "Named CPlanes: Desk");
+        typed(&mut a, "NamedCPlane\nRestore=Nope\n");
+        assert_eq!(
+            last(&a),
+            "NamedCPlane: no named CPlane called 'Nope' to restore (known: Desk)"
+        );
     }
 
     #[test]

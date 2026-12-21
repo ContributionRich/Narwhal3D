@@ -126,7 +126,6 @@ pub const NATIVE_HOST_REFUSED: &[&str] = &[
     "rename",
     "setsnap",
     "setortho",
-    "namedcplane",
     "help",
     "optionsimport",
     "optionsexport",
