@@ -287,6 +287,9 @@ struct Layout {
 pub const THUMB_ID_BASE: u32 = 50_000;
 
 pub struct HostUi {
+    /// Where an input method's composition starts on the command line (window pixels,
+    /// `[x0, y0, x1, y1]`, y down), from the last frame: the IME cursor area (I-F10).
+    pub ime_caret: Option<[f64; 4]>,
     pub view_cube_enabled: bool,
     pub view_cubes: Vec<(usize, crate::view_cube::Cube)>,
     pub cmd: CommandLine,
@@ -335,6 +338,7 @@ impl HostUi {
             .cloned()
             .unwrap_or_default();
         Self {
+            ime_caret: None,
             view_cube_enabled: false,
             view_cubes: Vec::new(),
             cmd: CommandLine::new(),
@@ -1045,7 +1049,11 @@ impl HostUi {
                     }
                 }
                 cmdbar::ITEM_SELECTION_RECT => l.rect(r, token("ACCENT_SOFT"))?,
-                cmdbar::ITEM_CARET_RECT => l.rect(r, token("CONSOLE_INPUT"))?,
+                cmdbar::ITEM_CARET_RECT => {
+                    // The composition starts before the preedit the caret follows.
+                    self.ime_caret = Some([r[0] - preedit_w, r[1], r[2] - preedit_w, r[3]]);
+                    l.rect(r, token("CONSOLE_INPUT"))?
+                }
                 _ => {}
             }
         }
@@ -1456,6 +1464,10 @@ mod tests {
             _ => false,
         });
         assert!(underline, "the composition is underlined");
+        // I-F10: the IME cursor area starts where the composition starts.
+        let r = ui.ime_caret.expect("the IME caret rectangle");
+        assert!((r[0] - p as f64).abs() <= 1.0, "ime caret {r:?} vs composition at {p}");
+        assert!(r[3] > r[1], "{r:?}");
         ui.cmd.set_preedit("");
         let list = decode_v4(&ui.encode(640, 400, &mut mono).unwrap()).unwrap();
         let typed = list.ops.iter().any(

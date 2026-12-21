@@ -401,6 +401,8 @@ mod window {
         buttons: narwhal_host::buttons::Buttons,
         /// An input method is composing (its keys are not typed).
         preedit: bool,
+        /// The IME cursor area last given to the window (I-F10).
+        ime_area: Option<[f64; 4]>,
         started: Instant,
         error: Option<String>,
         exit_after: Option<u32>,
@@ -548,6 +550,17 @@ mod window {
                 }
                 live.gpu.queue.present(frame);
                 self.presented += 1;
+                // I-F10: the IME candidate window follows the command line's caret
+                // (a focused panel field keeps the platform default: not placed yet).
+                if let Some(r) = self.app.ime_cursor_area() {
+                    if self.ime_area != Some(r) {
+                        self.ime_area = Some(r);
+                        live.window.set_ime_cursor_area(
+                            winit::dpi::PhysicalPosition::new(r[0], r[1]),
+                            winit::dpi::PhysicalSize::new((r[2] - r[0]).max(1.0), r[3] - r[1]),
+                        );
+                    }
+                }
             }
         }
     }
@@ -963,6 +976,7 @@ mod window {
             cursor: (0.0, 0.0),
             buttons: Default::default(),
             preedit: false,
+            ime_area: None,
             started: Instant::now(),
             error: None,
             exit_after: args.exit_after,

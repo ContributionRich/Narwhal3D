@@ -117,6 +117,16 @@ impl App {
             || (st.dock_tab == DockTab::Library && st.library.search_focused)
     }
 
+    /// The window rectangle an input method should place its composition and candidate
+    /// window at (I-F10): the command line's caret. `None` while a panel or dialog text
+    /// field owns the keyboard (its caret is not reported yet) or before a frame.
+    pub fn ime_cursor_area(&self) -> Option<[f64; 4]> {
+        if self.text_field_focused() {
+            return None;
+        }
+        self.hud.ime_caret
+    }
+
     /// A right or middle press. The chrome (menus, toolbars, the dock) takes it first;
     /// otherwise the viewport under it becomes active (navigating a viewport activates
     /// it) and the caller starts its drag-or-click tracking. `Some`: the chrome took it.
