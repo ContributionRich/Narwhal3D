@@ -216,7 +216,8 @@ mod tests {
         assert!(a.hud.choose_popup.is_none(), "a click elsewhere closes it");
         let n = a.scene.views.len();
         let row = |a: &App, k: usize| {
-            let r = narwhal_ui_core::layer_popup::menu_row(a.hud.choose_popup.clone().unwrap().0, k);
+            let r =
+                narwhal_ui_core::layer_popup::menu_row(a.hud.choose_popup.clone().unwrap().0, k);
             (r[0] + 5.0, r[1] + r[3] / 2.0)
         };
         let (x, y) = tab(&a, "+");

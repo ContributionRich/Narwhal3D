@@ -578,8 +578,7 @@ impl HostUi {
             .unwrap_or(name.chars().count() as f64 * 0.6 * FONT_PX);
         // HiDPI: widths are measured at FONT_PX (logical); everything scales by `k`.
         let k = self.chrome_state.scale;
-        let pc =
-            crate::viewchrome::pane_chrome(*r, w * k, FONT_PX * k, self.marks.maximized, k);
+        let pc = crate::viewchrome::pane_chrome(*r, w * k, FONT_PX * k, self.marks.maximized, k);
         // OURS: a pane too small for its title beside its corner button, or not half
         // as tall again as the title, has no chrome (it would cover what little shows).
         use crate::viewchrome::{CORNER_INSET, CORNER_SIZE};
@@ -1294,7 +1293,10 @@ impl HostUi {
                 let q = layer_popup::menu_row(*at, k);
                 if label == POPUP_SEPARATOR {
                     let m = q[1] + q[3] / 2.0;
-                    l.rect(r([q[0] + 6.0, m, q[2] - 12.0, 1.0]), token("CONSOLE_BORDER"))?;
+                    l.rect(
+                        r([q[0] + 6.0, m, q[2] - 12.0, 1.0]),
+                        token("CONSOLE_BORDER"),
+                    )?;
                     continue;
                 }
                 let (label, greyed) = match label.strip_prefix(POPUP_GREYED) {

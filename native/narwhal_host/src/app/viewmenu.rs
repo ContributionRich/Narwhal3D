@@ -94,7 +94,11 @@ pub(super) fn all_rows() -> Vec<Row> {
 
 /// Whether the native host runs `line`'s command (not on the refused list).
 fn runs(line: &str) -> bool {
-    let key = line.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+    let key = line
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
     crate::commands::refusal(&key).is_none()
 }
 
@@ -126,11 +130,7 @@ impl App {
             .map(|r| match *r {
                 Row::Maximize if self.scene.maximized => lab(false, true, "Restore"),
                 Row::Maximize => lab(false, true, "Maximize"),
-                Row::Display(n) => lab(
-                    v.mode.name() == n,
-                    crate::render::parse_mode(n).is_ok(),
-                    n,
-                ),
+                Row::Display(n) => lab(v.mode.name() == n, crate::render::parse_mode(n).is_ok(), n),
                 Row::Command(l, c) => lab(false, runs(c), l),
                 Row::PanZoomRotate => lab(false, true, "Pan, Zoom, and Rotate  >"),
                 Row::Close => lab(false, true, "Close Viewport"),
@@ -242,7 +242,9 @@ impl App {
             }
             Some(Row::Command(label, cmd)) => {
                 if !runs(cmd) {
-                    self.hud.cmd.message(format!("{label} is not implemented yet"));
+                    self.hud
+                        .cmd
+                        .message(format!("{label} is not implemented yet"));
                     None
                 } else {
                     self.sync();
@@ -251,7 +253,9 @@ impl App {
                 }
             }
             Some(Row::Todo(label)) => {
-                self.hud.cmd.message(format!("{label} is not implemented yet"));
+                self.hud
+                    .cmd
+                    .message(format!("{label} is not implemented yet"));
                 None
             }
             Some(Row::Separator) | None => None,
@@ -276,9 +280,7 @@ mod tests {
     use crate::render::Mode;
     use narwhal_ui_core::layer_popup::menu_row;
 
-    /// A point just inside pane `i`'s title chip's top-left corner (keeps the menus
-    /// these tests open clear of the pane divider: a press there goes to the divider
-    /// before an open popup -- V01's precedence residual, not this file's).
+    /// A point just inside pane `i`'s title chip's top-left corner.
     fn title(a: &App, i: usize) -> (f64, f64) {
         let c = a.hud.view_chrome(i).unwrap().chip;
         (c[0] + 4.0, c[1] + 1.0)
@@ -431,7 +433,10 @@ mod tests {
         a.press_with(x, y, false, false);
         assert_eq!(a.scene.active, 3);
         assert_eq!(a.view_menu, Some(3));
-        assert_eq!(a.hud.choose_popup.clone().unwrap().1.len(), all_rows().len());
+        assert_eq!(
+            a.hud.choose_popup.clone().unwrap().1.len(),
+            all_rows().len()
+        );
         assert!(!a.scene.maximized);
     }
 
@@ -514,28 +519,71 @@ mod tests {
         let rows = a.hud.choose_popup.clone().unwrap().1;
         let plain: Vec<String> = rows
             .iter()
-            .map(|r| r.trim_start_matches('~').trim_start_matches(['*', ' ']).to_string())
+            .map(|r| {
+                r.trim_start_matches('~')
+                    .trim_start_matches(['*', ' '])
+                    .to_string()
+            })
             .collect();
         let today = [
-            "Maximize", "Restore Named View", "-", "Wireframe", "Shaded", "Rendered",
-            "Ghosted", "X-Ray", "Technical", "Artistic", "Pen", "Arctic", "Raytraced", "-",
-            "Print Preview", "Flat Shade", "SubD Display Toggle",
-            "Shade Selected Objects Only", "Locked", "-", "Pan, Zoom, and Rotate  >", "-",
-            "Set View", "Set CPlane", "Set Camera", "-", "Active Viewport",
-            "Viewport Layout", "-", "Background Bitmap", "Grid Options...", "Capture", "-",
-            "Close Viewport", "-", "Clipping plane", "Refresh Shade", "Display Options...",
+            "Maximize",
+            "Restore Named View",
+            "-",
+            "Wireframe",
+            "Shaded",
+            "Rendered",
+            "Ghosted",
+            "X-Ray",
+            "Technical",
+            "Artistic",
+            "Pen",
+            "Arctic",
+            "Raytraced",
+            "-",
+            "Print Preview",
+            "Flat Shade",
+            "SubD Display Toggle",
+            "Shade Selected Objects Only",
+            "Locked",
+            "-",
+            "Pan, Zoom, and Rotate  >",
+            "-",
+            "Set View",
+            "Set CPlane",
+            "Set Camera",
+            "-",
+            "Active Viewport",
+            "Viewport Layout",
+            "-",
+            "Background Bitmap",
+            "Grid Options...",
+            "Capture",
+            "-",
+            "Close Viewport",
+            "-",
+            "Clipping plane",
+            "Refresh Shade",
+            "Display Options...",
             "Viewport Properties...",
         ];
         assert_eq!(plain, today);
         assert!(rows[1].starts_with('~'), "Restore Named View is greyed");
         assert!(!rows[23].starts_with('~'), "Set CPlane runs");
-        assert_eq!(rows[30].starts_with('~'), crate::commands::refusal("grid").is_some());
+        assert_eq!(
+            rows[30].starts_with('~'),
+            crate::commands::refusal("grid").is_some()
+        );
         // A greyed row reports by name and changes nothing.
         let json = a.scene.layout_json();
         pick(&mut a, Row::Todo("Set Camera"));
         assert!(a.hud.choose_popup.is_none());
         assert_eq!(a.scene.layout_json(), json);
-        assert!(a.hud.cmd.transcript().iter().any(|l| l.contains("Set Camera is not implemented yet")));
+        assert!(a
+            .hud
+            .cmd
+            .transcript()
+            .iter()
+            .any(|l| l.contains("Set Camera is not implemented yet")));
         // A separator does nothing.
         open(&mut a, 0);
         pick(&mut a, Row::Separator);

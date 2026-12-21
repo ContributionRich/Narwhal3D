@@ -4465,7 +4465,13 @@ impl App {
                 });
             }
         }
-        if let Some(d) = self.divider_at(x, y) {
+        // An open popup takes the press before the dividers: a menu row drawn over a
+        // divider must pick that row, not start a resize (V01 precedence).
+        let popup_open = self.hud.choose_popup.is_some()
+            || self.hud.prop_popup.is_some()
+            || self.hud.osnap_popup.is_some()
+            || self.hud.layer_popup.is_some();
+        if let Some(d) = self.divider_at(x, y).filter(|_| !popup_open) {
             self.divider = Some(d);
             return Changed {
                 redraw: true,
