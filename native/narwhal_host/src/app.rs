@@ -3803,6 +3803,34 @@ impl App {
             .as_bool()
     }
 
+    /// The name of whatever owns the command line (a command or one of the host's
+    /// private intakes), `None` when idle. Undo refuses and Esc-with-text cancels it.
+    fn running_label(&self) -> Option<String> {
+        if let Some(name) = self.runner.active_name() {
+            return Some(name.to_string());
+        }
+        if self.gum_typed.is_some() || self.gum_menu.strength_prompt {
+            return Some("Gumball".into());
+        }
+        if let Some((crossing, _)) = self.sel_rect_cmd {
+            return Some(if crossing { "SelCrossing" } else { "SelWindow" }.into());
+        }
+        if let Some(p) = self.prop_prompt {
+            return Some(p.to_string());
+        }
+        let other = self.doc_prompt.is_some()
+            || self.renaming.is_some()
+            || self.inserting.is_some()
+            || self.picturing.is_some()
+            || self.picture_wait
+            || self.annotating.is_some()
+            || self.tooling.is_some()
+            || self.crv_tool.is_some()
+            || self.crv3.is_some()
+            || self.cplaning.is_some();
+        other.then(|| "A command".to_string())
+    }
+
     fn undo(&mut self, redo: bool) -> Changed {
         // No history step may race a held Gumball or grip drag: the first Undo
         // abandons it (nothing applied), like Esc.
@@ -3813,14 +3841,11 @@ impl App {
                 ..Default::default()
             };
         }
-        // The first Undo/Redo cancels a modal command; a second press navigates history.
-        if self.runner.active_name().is_some()
-            || self.inserting.is_some()
-            || self.picturing.is_some()
-            || self.picture_wait
-            || self.annotating.is_some()
-            || self.tooling.is_some()
-        {
+        // Issue #1252 contract (deliberately replacing today's app's "is running --
+        // press Esc first" refusal, ui.py UNDO/REDO): the first Undo/Redo cancels
+        // whatever owns the command line -- a command or a private intake -- and a
+        // second press navigates history.
+        if self.running_label().is_some() {
             return self.key(Key::Esc, 0, "");
         }
         let done = if redo {
@@ -3882,6 +3907,15 @@ impl App {
             if let Some(c) = self.chrome_input(ChromeInput::Escape) {
                 return c;
             }
+        }
+        // MEASURED narwhal3d/ui.py ESCAPE -> _escape_command: one Esc cancels a running
+        // command (or intake) even with text typed at its prompt; the text goes too.
+        if key == Key::Esc
+            && self.hud.cmd.preedit().is_empty()
+            && !self.hud.cmd.text().is_empty()
+            && self.running_label().is_some()
+        {
+            self.hud.cmd.clear();
         }
         let action = self.hud.key(key, mods, text);
         let mut changed = match action {

@@ -261,3 +261,43 @@ mod with_chrome {
         line_runs(&mut a, "chrome Gumball");
     }
 }
+
+/// I-F6: Esc with text typed at a running command's prompt cancels the command in ONE
+/// press, like today's app (`ui.py` ESCAPE -> `_escape_command`), and the text goes.
+#[test]
+fn esc_with_typed_text_cancels_the_running_command_in_one_press() {
+    let mut a = app();
+    typed(&mut a, "Line\n0,0,0\n");
+    assert!(a.runner.active_name().is_some());
+    typed(&mut a, "4,0");
+    esc(&mut a);
+    assert!(a.runner.active_name().is_none(), "still running: {:?}", a.prompt());
+    assert!(a.hud.cmd.text().is_empty());
+    next_line_runs(&mut a, "Line after Esc with text");
+
+    // The same for a private intake (SelWindow's corner prompt).
+    typed(&mut a, "SelWindow\n1,");
+    esc(&mut a);
+    assert!(a.sel_rect_cmd.is_none() && a.hud.cmd.text().is_empty());
+}
+
+/// I-F7 (#1252 contract, not today's app's refusal): the first Undo cancels whatever
+/// owns the command line -- including private intakes and typed text -- without
+/// touching the document; the next Undo undoes.
+#[test]
+fn first_undo_cancels_any_intake_then_undoes() {
+    let mut a = app();
+    typed(&mut a, "Line\n0,0,0\n4,0,0\n");
+    let n = a.scene.doc.objects.len();
+    typed(&mut a, "Line\n1,1,0\n2,");
+    a.undo(false);
+    assert!(a.runner.active_name().is_none() && a.hud.cmd.text().is_empty());
+    assert_eq!(a.scene.doc.objects.len(), n, "cancel does not Undo");
+    typed(&mut a, "SelWindow\n");
+    assert!(a.sel_rect_cmd.is_some());
+    a.undo(false);
+    assert!(a.sel_rect_cmd.is_none(), "SelWindow intake survived Undo");
+    assert_eq!(a.scene.doc.objects.len(), n);
+    a.undo(false);
+    assert_eq!(a.scene.doc.objects.len(), n - 1, "second press undoes");
+}
