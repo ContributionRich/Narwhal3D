@@ -22,6 +22,7 @@ from narwhal3d import bridge, document_compat, document_proxy, document_worker, 
 from narwhal3d import narwhal_document as document, native_document  # noqa: E402
 from narwhal3d.kernel import occt_backend as occt  # noqa: E402
 from OCP.BinTools import BinTools, BinTools_FormatVersion  # noqa: E402
+from OCP.TopoDS import TopoDS_Shape  # noqa: E402
 
 FIXTURE_DIGEST = "51c1cac58a56a062d94aed96e2c64d148990911da0239509f19b0c28e1320234"
 fixture = json.loads((ROOT / "spike/fixtures/document_schema1_historical.json").read_text())
@@ -180,7 +181,9 @@ with tempfile.TemporaryDirectory(prefix="narwhal-compat-") as temporary:
         objects = {str(o.Attributes.Id): o for o in metadata.Objects}
         for record in manifest["masters"]:
             path = stage / record["member"]
-            shape = occt.shape_from_bytes(path.read_bytes(), record["wrapper_type"])
+            shape = TopoDS_Shape()
+            BinTools.Read_s(shape, io.BytesIO(path.read_bytes()))
+            assert not shape.IsNull()
             stream = io.BytesIO()
             BinTools.Write_s(shape, stream, False, False, BinTools_FormatVersion(binary_format))
             data = stream.getvalue()

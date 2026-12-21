@@ -38,8 +38,6 @@ def submit(mode, *, recipe=None, tolerance=1e-6, source=None, snapshot=None, tar
     library = ob._cap_native_binding()
     env = converter_process._environment({'PYTHONDONTWRITEBYTECODE': '1',
                                          'NARWHAL_GEOMETRY_CORE': str(library._name)})
-    if ob.native_shape_mode():
-        env[ob.NATIVE_SHAPES_ENV] = "1"
     with tempfile.TemporaryDirectory(prefix='narwhal-cap-') as tmp:
         root = Path(tmp)
         request = json.dumps({'mode': mode, 'recipe': recipe, 'tolerance': tolerance},
