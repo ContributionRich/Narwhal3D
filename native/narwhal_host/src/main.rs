@@ -21,6 +21,10 @@
 //! presented frames (window smoke checks on a private display). The 3D viewport is
 //! the frame minus the UI band.
 
+// The kernels' C maths calls (sin, cos, pow, ...) bind to one deterministic
+// implementation on every platform, so a document saves to the same bytes everywhere.
+narwhal_detmath::export_c_maths!();
+
 use narwhal_host::app::App;
 use narwhal_host::render::{depth_view, Gpu, Mode, Offscreen, Renderer};
 use narwhal_host::ui;

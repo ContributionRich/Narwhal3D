@@ -10,6 +10,11 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 use std::sync::{Arc, Mutex, OnceLock};
 
+// OCCT's C maths calls (sin, cos, pow, ...) bind to one deterministic implementation:
+// statically on Windows, and on Linux through the binary's symbol table, which the shared
+// kernels' lookups reach first. Exact output is then the same bytes on every platform.
+narwhal_detmath::export_c_maths!();
+
 pub mod cap;
 pub mod delete_faces;
 pub mod display_mesh;
@@ -1104,6 +1109,27 @@ mod tests {
     #[cfg(occt_patched)]
     fn patched_kernel_is_linked() {
         assert_eq!(super::narwhal_geometry_core_occt_patched(), 1);
+    }
+
+    /// OCCT's shared libraries look `sin` up process-wide; the binary's own definition
+    /// must be what they find, or their results follow the platform C library again.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn kernel_maths_calls_resolve_to_the_deterministic_implementation() {
+        extern "C" {
+            fn dlsym(handle: *mut c_void, name: *const std::ffi::c_char) -> *mut c_void;
+        }
+        let ours: [(&std::ffi::CStr, *const c_void); 4] = [
+            (c"sin", crate::__narwhal_c_maths::sin as *const c_void),
+            (c"cos", crate::__narwhal_c_maths::cos as *const c_void),
+            (c"sincos", crate::__narwhal_c_maths::sincos as *const c_void),
+            (c"pow", crate::__narwhal_c_maths::pow as *const c_void),
+        ];
+        for (name, address) in ours {
+            // RTLD_DEFAULT: the lookup a shared library's undefined reference performs.
+            let found = unsafe { dlsym(ptr::null_mut(), name.as_ptr()) };
+            assert_eq!(found as *const c_void, address, "{name:?}");
+        }
     }
 
     use super::*;

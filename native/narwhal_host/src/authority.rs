@@ -502,6 +502,7 @@ impl Authority {
         &self,
         source: &crate::exact::Source,
         layer: hd::Id,
+        id: hd::Id,
     ) -> Result<hd::Object, String> {
         let (bytes, recipe) = match source {
             crate::exact::Source::Recipe(json) => {
@@ -511,7 +512,7 @@ impl Authority {
         };
         let master = hd::Master::measure(bytes.into()).map_err(err)?;
         self.doc
-            .object_from_master(master, layer, recipe)
+            .object_from_master_with_id(master, layer, recipe, id)
             .map_err(err)
     }
 
@@ -547,7 +548,7 @@ impl Authority {
                         unreachable!()
                     };
                     let attributes = old.attributes.clone();
-                    let mut new = self.master_object(source, attributes.layer)?;
+                    let mut new = self.master_object(source, attributes.layer, id)?;
                     new.attributes = attributes;
                     new
                 }
@@ -559,7 +560,7 @@ impl Authority {
                         unreachable!()
                     };
                     let attributes = old.attributes.clone();
-                    let mut new = self.master_object(source, attributes.layer)?;
+                    let mut new = self.master_object(source, attributes.layer, id)?;
                     new.attributes = attributes;
                     new
                 }
@@ -572,7 +573,7 @@ impl Authority {
                     let Geometry::Solid(source) = &o.geometry else {
                         unreachable!()
                     };
-                    self.master_object(source, layer)?
+                    self.master_object(source, layer, id)?
                 }
                 // The same object edited in place (control points, Flip...): its new
                 // exact geometry with ALL its attributes (name, layer, colour, groups).

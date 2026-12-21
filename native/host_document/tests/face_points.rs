@@ -3,7 +3,9 @@
 //! kept exact) replaces the object as ONE Undo record and survives .narwhal save and reopen.
 mod common;
 use common::{require_opennurbs, Scratch};
-use narwhal_host_document::{geometry_core_available, Document, Master, DOCUMENT_FORM_KEY};
+use narwhal_host_document::{
+    geometry_core_available, Document, Id, Master, DOCUMENT_FORM_KEY, MASTER_KEY,
+};
 
 extern "C" {
     fn narwhal_geometry_core_recipe_replay_v1(
@@ -109,4 +111,27 @@ fn moving_a_point_of_a_holed_surface_is_one_undo_and_survives_reopen() {
         e.message(),
         "refused: no such control point on this surface"
     );
+}
+
+/// A host that chooses its object ids (to keep runs reproducible) gets a master key that
+/// follows the id, so the same edit saves the same bytes on every run and platform.
+#[test]
+fn a_chosen_object_id_names_the_master_key() {
+    if !ready() {
+        return;
+    }
+    let doc = Document::new().unwrap();
+    let layer = doc.current_layer();
+    let id = Id([
+        1, 0, 0, 0, 0, 0, 0, 0, b'n', b'w', b'h', b'o', b's', b't', 0x40, 0x80,
+    ]);
+    let made = |id| {
+        doc.object_from_master_with_id(Master::measure(holed().into()).unwrap(), layer, None, id)
+            .unwrap()
+    };
+    let (a, b) = (made(id), made(id));
+    assert_eq!(a.id, id);
+    let key = a.geometry.user_string(MASTER_KEY).unwrap();
+    assert_eq!(key, format!("m-{}", id.to_uuid_string().replace('-', "")));
+    assert_eq!(b.geometry.user_string(MASTER_KEY), Some(key));
 }
