@@ -144,6 +144,15 @@ const UNITS_GAP: f64 = 6.0; // OURS
 const UNITS_FONT: f64 = 12.0; // OURS
 
 impl Dialog {
+    /// Rebuild only (P-H7): Ctrl+A/C/X/V and Shift-selection keys for its fields.
+    /// Some(text): put it on the clipboard. Other dialogs ignore these.
+    pub fn edit_key(&mut self, kind: &str, text: &str, shift: bool) -> Option<String> {
+        match self {
+            Dialog::Rebuild(r) => r.edit(kind, text, shift),
+            _ => None,
+        }
+    }
+
     /// A question with its own button labels (Cancel, No, Yes order).
     pub fn question_labelled(heading: &str, body: &str, labels: [&str; 3]) -> Self {
         let mut d = Self::question(heading, body);

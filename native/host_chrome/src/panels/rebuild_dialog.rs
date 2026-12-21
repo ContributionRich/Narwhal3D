@@ -98,6 +98,23 @@ impl Rebuild {
         Outcome::Pending
     }
 
+    /// An editing key the shared [`DialogKey`] cannot carry (P-H7): `kind` is the
+    /// ui_core key kind ("select_all", "copy", "cut", "paste", or a caret key with
+    /// `shift`); `text` is the pasted text. Returns the text for the clipboard.
+    pub fn edit(&mut self, kind: &str, text: &str, shift: bool) -> Option<String> {
+        let (w, h, s) = self.region;
+        let counts = self.counts.clone();
+        let counts = (!counts.is_empty()).then_some(counts.as_slice());
+        let actions = self
+            .popup
+            .handle_key(w.max(1.0), h.max(1.0), s, counts, kind, text, shift, &mut measure)
+            .ok()?;
+        actions.into_iter().find_map(|a| match a {
+            HostAction::SetClipboard { text } => Some(text),
+            _ => None,
+        })
+    }
+
     pub(crate) fn event(&mut self, input: &DialogInput, height: f64) -> Outcome {
         let (w, h, s) = self.region;
         if w <= 0.0 || h <= 0.0 {
