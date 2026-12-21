@@ -117,6 +117,16 @@ pub fn submit(path: &Path, stage: &Path, requested: Revision) -> Result<Pending,
 }
 
 impl Pending {
+    /// The file this load reads.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The host revision this load was requested against.
+    pub fn requested(&self) -> Revision {
+        self.requested
+    }
+
     fn complete(&self, now: Revision) -> Result<u32, String> {
         let req = lpe::LoadPayloadCompleteV1 {
             abi_version: lpe::ABI_VERSION,
@@ -135,28 +145,62 @@ impl Pending {
         Ok(reply.action)
     }
 
+    /// One non-blocking look at the worker (#1136: the event loop polls an Open instead
+    /// of waiting for it): `Ok(true)` once the payload is staged, `Ok(false)` while it is
+    /// still reading, an error when it failed or the host revision moved on.
+    pub fn poll(&self, now: Revision) -> Result<bool, String> {
+        match self.complete(now)? {
+            lpe::ACTION_READY => Ok(true),
+            lpe::ACTION_WAIT | lpe::ACTION_STARTED => Ok(false),
+            lpe::ACTION_FAILED => Err(format!("Open: cannot read {}", self.path.display())),
+            _ => Err(status("Open", lpe::STALE)),
+        }
+    }
+
     /// Waits for the staged payload, takes it against the host's revision `now`, hydrates
     /// it and releases the lease. The executor is drained before returning, whatever
     /// happens, so no stage file is left behind.
     pub fn finish(self, now: Revision) -> Result<Hydrated, String> {
-        let out = self.finish_inner(now);
+        let path = self.path.clone();
+        let requested = self.requested;
+        self.finish_with(now, |stage| {
+            let (authority, shown, lost) = crate::authority::Authority::open_staged(stage, &path)?;
+            Ok(Hydrated {
+                authority,
+                shown,
+                lost,
+                path: path.clone(),
+                requested,
+            })
+        })
+    }
+
+    /// [`Pending::finish`] with any reader: `read` gets the staged copy only after its
+    /// length and SHA-256 match the executor's reply.
+    pub fn finish_with<T>(
+        self,
+        now: Revision,
+        read: impl FnOnce(&Path) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let out = self.finish_inner(now, read);
         self.close();
         out
     }
 
-    fn finish_inner(&self, now: Revision) -> Result<Hydrated, String> {
+    /// Cancels the load (#1136: Esc, a replaced startup job, shutdown) and drains the
+    /// executor, so its stage file and directory are removed and nothing is committed.
+    pub fn cancel(self) {
+        let _ = lpe::narwhal_load_payload_executor_cancel_v1(self.executor, self.job);
+        self.close();
+    }
+
+    fn finish_inner<T>(
+        &self,
+        now: Revision,
+        read: impl FnOnce(&Path) -> Result<T, String>,
+    ) -> Result<T, String> {
         let deadline = Instant::now() + Duration::from_secs(600);
-        loop {
-            match self.complete(now)? {
-                lpe::ACTION_READY => break,
-                lpe::ACTION_WAIT | lpe::ACTION_STARTED => {}
-                lpe::ACTION_FAILED => {
-                    return Err(format!("Open: cannot read {}", self.path.display()))
-                }
-                _ => {
-                    return Err(status("Open", lpe::STALE));
-                }
-            }
+        while !self.poll(now)? {
             if Instant::now() > deadline {
                 return Err(format!("Open: timed out reading {}", self.path.display()));
             }
@@ -200,13 +244,8 @@ impl Pending {
         }
         buf.truncate(required as usize);
         let stage = PathBuf::from(String::from_utf8_lossy(&buf).into_owned());
-        let out = hydrate(
-            &stage,
-            &self.path,
-            reply.byte_len,
-            &reply.sha256,
-            self.requested,
-        );
+        let out =
+            verify(&stage, &self.path, reply.byte_len, &reply.sha256).and_then(|()| read(&stage));
         // The lease is released after hydration whether it succeeded or not.
         let _ = lpe::narwhal_load_payload_executor_cancel_v1(self.executor, reply.lease_token);
         out
@@ -229,17 +268,8 @@ impl Pending {
     }
 }
 
-/// Hydrates a staged payload into an owned document: the stage bytes must match the
-/// `take` reply (length and SHA-256) before the reader runs; the reader is today's Open
-/// (openNURBS + recipe replay for `.3dm`, the container for `.narwhal`), and the result is
-/// rehomed to `path`.
-pub fn hydrate(
-    stage: &Path,
-    path: &Path,
-    byte_len: u64,
-    sha256: &[u8; 32],
-    requested: Revision,
-) -> Result<Hydrated, String> {
+/// The staged copy must be exactly the bytes the executor reported (length + SHA-256).
+fn verify(stage: &Path, path: &Path, byte_len: u64, sha256: &[u8; 32]) -> Result<(), String> {
     let mut f = std::fs::File::open(stage).map_err(|e| format!("Open: staged copy: {e}"))?;
     let actual_len = f
         .metadata()
@@ -259,7 +289,21 @@ pub fn hydrate(
             path.display()
         ));
     }
-    drop(f);
+    Ok(())
+}
+
+/// Hydrates a staged payload into an owned document: the stage bytes must match the
+/// `take` reply (length and SHA-256) before the reader runs; the reader is today's Open
+/// (openNURBS + recipe replay for `.3dm`, the container for `.narwhal`), and the result is
+/// rehomed to `path`.
+pub fn hydrate(
+    stage: &Path,
+    path: &Path,
+    byte_len: u64,
+    sha256: &[u8; 32],
+    requested: Revision,
+) -> Result<Hydrated, String> {
+    verify(stage, path, byte_len, sha256)?;
     let (authority, shown, lost) = crate::authority::Authority::open_staged(stage, path)?;
     Ok(Hydrated {
         authority,

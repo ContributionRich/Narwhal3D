@@ -386,8 +386,22 @@ impl App {
         true
     }
 
+    /// Accepting the recovery offer: the recovery file is staged by the load executor
+    /// (#1136), then committed by [`App::commit_recovery`].
     fn reopen_recovery(&mut self, r: &Recovery) -> Result<String, String> {
-        let doc = hd::Document::open_recovery(r).map_err(|e| e.message().to_string())?;
+        self.begin_load(
+            r.file.clone(),
+            super::lifecycle::LoadKind::Recover(r.clone()),
+        )
+    }
+
+    /// Makes a hydrated recovery document the live document (fresh history, modified,
+    /// the autosave resumed on the same recovery file).
+    pub(super) fn commit_recovery(
+        &mut self,
+        doc: hd::Document,
+        r: &Recovery,
+    ) -> Result<String, String> {
         let shown = crate::authority::display_cache(&doc)?;
         let settings = self
             .autosave_settings

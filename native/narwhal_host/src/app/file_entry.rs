@@ -15,6 +15,7 @@ impl App {
     /// retain its original action/path when another drop or instance arrives.
     pub fn file_entry_busy(&self) -> bool {
         self.doc_prompt.is_some()
+            || self.loading.is_some()
             || self.dialog_purpose.is_some()
             || self.runner.active_name().is_some()
     }

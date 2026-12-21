@@ -599,6 +599,11 @@ mod window {
                     ));
                 }
             }
+            // Startup jobs and a load in flight (#1136): polled, never waited for.
+            if self.app.jobs_pending() {
+                let c = self.app.service_jobs();
+                self.apply(c);
+            }
             if let Err(e) = self.app.autosave_tick(Instant::now()) {
                 self.app.hud.cmd.message(format!("AutoSave: {e}"));
             }
@@ -925,6 +930,7 @@ mod window {
         loaded: Loaded,
         args: Args,
         instance: narwhal_platform_host::instance::Receiver,
+        file: Option<std::path::PathBuf>,
     ) -> Result<(), String> {
         let el = EventLoop::new().map_err(|e| e.to_string())?;
         let mut app = super::make_app(loaded, args.mode, args.size.1);
@@ -939,13 +945,13 @@ mod window {
             Some(Err(e)) => eprintln!("narwhal automation: {e}"),
             None => {}
         }
-        // A real session autosaves (frame-limited test runs do not) and, opened without a
-        // file, offers the newest recovery file a crashed session left.
+        // A real session autosaves (frame-limited test runs do not) and runs the ordered
+        // startup jobs (#1136): opens its file, or, opened without one, offers the newest
+        // recovery file a crashed session left.
         if args.exit_after.is_none() {
             let settings = narwhal_host_document::autosave::AutosaveSettings::from_app();
-            if args.file.is_none() {
-                app.offer_recovery(&settings);
-            }
+            app.async_open = true;
+            app.queue_startup(narwhal_host::app::startup_jobs(file, &settings));
             app.autosave_settings = Some(settings);
             match narwhal_host::prefs::path() {
                 Ok(path) => app.load_prefs(path),
@@ -971,12 +977,10 @@ mod window {
             instance,
         };
         el.run_app(&mut win).map_err(|e| e.to_string())?;
-        // A clean exit: preferences written, the recovery file finished (deleted).
-        if let Err(e) = win.app.save_prefs() {
-            eprintln!("narwhal-host: Preferences: {e}");
-        }
-        if let Err(e) = win.app.autosave_finish() {
-            eprintln!("narwhal-host: AutoSave: {e}");
+        // A clean exit (#1136, in order): a load in flight cancelled, preferences
+        // written, the recovery file finished (deleted).
+        for e in win.app.shutdown() {
+            eprintln!("narwhal-host: {e}");
         }
         win.error.map_or(Ok(()), Err)
     }
@@ -1012,8 +1016,17 @@ fn main() {
                             .map_err(|e| format!("Single instance: {e}"))
                     }
                     narwhal_platform_host::instance::Role::Primary(receiver) => {
+                        // #1136: a real session opens its file as an ordered startup
+                        // job through the load executor (the window draws meanwhile);
+                        // frame-limited runs keep reading it before the first frame.
+                        let mut args = args;
+                        let file = if args.exit_after.is_none() {
+                            args.file.take()
+                        } else {
+                            None
+                        };
                         let loaded = load(&args)?;
-                        window::run(loaded, args, receiver)
+                        window::run(loaded, args, receiver, file)
                     }
                 }
             }
