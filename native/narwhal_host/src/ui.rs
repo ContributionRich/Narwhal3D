@@ -549,10 +549,17 @@ impl Default for HostUi {
 
 impl HostUi {
     pub fn new() -> Self {
-        let state = statusbar::screenshot_state()
+        let mut state = statusbar::screenshot_state()
             .as_object()
             .cloned()
             .unwrap_or_default();
+        // Today's start state (MEASURED fresh captures of the Blender host): Auto CPlane
+        // is off and aligned to CPlane, and the info pane reads "Info".
+        state.insert(
+            "auto_cplane".into(),
+            serde_json::json!({"on": false, "alignment": "CPlane"}),
+        );
+        state.insert("info".into(), serde_json::json!("Info"));
         Self {
             view_cube_enabled: false,
             view_cubes: Vec::new(),
@@ -2054,6 +2061,18 @@ impl Overlay {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_status_bar_starts_like_today() {
+        let ui = HostUi::new();
+        let cells = ui.cells();
+        let text = |id: &str| {
+            let c = cells.iter().find(|c| c["id"] == id).unwrap();
+            (c["text"].as_str().unwrap().to_string(), c["active"].as_bool().unwrap())
+        };
+        assert_eq!(text("auto_cplane"), ("Auto CPlane (CPlane)".into(), false));
+        assert_eq!(text("info").0, "Info");
+    }
 
     #[test]
     fn choose_popups_are_200_wide_scale_and_scroll_past_80_percent() {
