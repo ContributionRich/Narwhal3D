@@ -619,6 +619,109 @@ pub const HOST_CHROME_KEYS: [&str; 26] = [
     "closeviewport",
 ];
 
+/// RT-03: chrome keys whose EXACT typed name reaches a host handler in `run_name`
+/// (selection, clipboard, structure, annotation, curve and measuring dispatchers that
+/// run before -- or instead of -- the catalog). Toolbar and menu entries for these
+/// keys enter the same handler as the typed name. Keys whose typed route only reaches
+/// a different command by prefix completion (Fill -> Fillet, Taper, Mesh, Untrim) are
+/// deliberately absent and stay refused by name. `chrome_availability` tests hold this
+/// list truthful against every real toolbar and menu target in both directions.
+pub const HOST_DISPATCH_KEYS: [&str; 93] = [
+    "explode",
+    "3view",
+    "addtogroup",
+    "angle",
+    "arcblend",
+    "area",
+    "areacentroid",
+    "boundingbox",
+    "changedegree",
+    "changelayer",
+    "checkforupdates",
+    "clearundo",
+    "closecrv",
+    "copytoclipboard",
+    "crvend",
+    "crvstart",
+    "cut",
+    "diameter",
+    "dim",
+    "dimaligned",
+    "dimangle",
+    "dimdiameter",
+    "dimradius",
+    "dir",
+    "disableosnap",
+    "distance",
+    "evaluatept",
+    "extractcontrolpolygon",
+    "extractpt",
+    "flip",
+    "group",
+    "gumball",
+    "handlecurve",
+    "hatch",
+    "helix",
+    "hideswap",
+    "insertknot",
+    "interpcrv",
+    "intersect",
+    "invert",
+    "isolate",
+    "joincopy",
+    "layerstatemanager",
+    "leader",
+    "length",
+    "lines",
+    "lockswap",
+    "matchcrvdir",
+    "namedselections",
+    "ortho",
+    "osnap",
+    "parabola",
+    "paste",
+    "points",
+    "pointsoff",
+    "pointson",
+    "project",
+    "radius",
+    "rebuild",
+    "removefromgroup",
+    "selall",
+    "selclosedcrv",
+    "selclosedpolysrf",
+    "selclosedsrf",
+    "selcrv",
+    "selextrusion",
+    "sellast",
+    "selline",
+    "selmesh",
+    "selnone",
+    "selopencrv",
+    "selopenpolysrf",
+    "selopensrf",
+    "selplanarcrv",
+    "selplanarsrf",
+    "selpolyline",
+    "selpolysrf",
+    "selprev",
+    "selpt",
+    "selsrf",
+    "seltrimmedsrf",
+    "seluntrimmedsrf",
+    "setgroupname",
+    "setobjectname",
+    "snap",
+    "spiral",
+    "text",
+    "ungroup",
+    "ungroupall",
+    "unisolate",
+    "volume",
+    "volumecentroid",
+    "what",
+];
+
 /// One copy of every named object per transform, in transform-major order, as ONE
 /// Undo record. Authority objects are copied from their exact archives (trims,
 /// masters and recipes kept); overlay solids transform their recipe.
@@ -983,6 +1086,7 @@ impl App {
             .map(|e| e.key.clone())
             .collect();
         keys.extend(HOST_CHROME_KEYS.iter().map(|k| k.to_string()));
+        keys.extend(HOST_DISPATCH_KEYS.iter().map(|k| k.to_string()));
         self.hud.enable_chrome(&keys)?;
         if self.width > 0 {
             self.resize(self.width, self.height);
@@ -13467,3 +13571,5 @@ mod status_acceptance;
 
 #[cfg(test)]
 mod helper_acceptance;
+#[cfg(test)]
+mod chrome_availability;

@@ -853,6 +853,16 @@ mod window {
                         MouseScrollDelta::LineDelta(_, y) => y as f64,
                         MouseScrollDelta::PixelDelta(p) => p.y / 40.0,
                     };
+                    // UI-06: a wheel over the category strip scrolls it, not the camera.
+                    if notches != 0.0 {
+                        let (x, y) = self.cursor;
+                        let down = notches < 0.0;
+                        let wheel = narwhal_host_chrome::Input::Wheel { x, y, down };
+                        if let Some(c) = self.app.chrome_input(wheel) {
+                            self.apply(c);
+                            return;
+                        }
+                    }
                     if matches!(scroll_action(self.mods()), Nav::Zoom | Nav::Dolly) {
                         let (x, y) = self.cursor;
                         self.app.activate_at(x, y);
