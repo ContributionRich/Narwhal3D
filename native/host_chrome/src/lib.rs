@@ -166,6 +166,11 @@ pub struct ChromeState {
     pub report: ReportPanel,
     pub library: LibraryPanel,
     pub ai: AiPanel,
+    /// Layers list scroll: rows hidden above the first drawn row (wheel over the
+    /// list; the reference panel is a scrolling list). Clamped when drawn.
+    pub layers_scroll: usize,
+    /// Library tile grid scroll, in tile rows. Clamped when drawn.
+    pub library_scroll: usize,
 }
 
 /// The floating panel's resize grip side, at scale 1 (OURS).
@@ -195,6 +200,8 @@ impl Default for ChromeState {
             report: ReportPanel::default(),
             library: LibraryPanel::default(),
             ai: AiPanel::default(),
+            layers_scroll: 0,
+            library_scroll: 0,
         }
     }
 }
@@ -424,6 +431,11 @@ pub struct Chrome {
     category_strip: Rect,
     category_max: f64,
     category_step: f64,
+    /// The open panel's content rectangle (list coordinates) at the last layout,
+    /// and the largest scroll the Layers / Library content allowed then.
+    panel_body: std::cell::Cell<Option<Rect>>,
+    layers_max: std::cell::Cell<usize>,
+    library_max: std::cell::Cell<usize>,
 }
 
 /// First image id the chrome uses (hosts keep lower ids for their own images).
@@ -501,6 +513,9 @@ impl Chrome {
             category_strip: [0.0; 4],
             category_max: 0.0,
             category_step: 0.0,
+            panel_body: std::cell::Cell::new(None),
+            layers_max: std::cell::Cell::new(0),
+            library_max: std::cell::Cell::new(0),
         })
     }
 
@@ -1061,6 +1076,7 @@ impl Chrome {
         }
         hits.push((swap, target));
         let content = [body[0], body[1], body[2], title[1]];
+        self.panel_body.set(Some(content));
         match state.dock_tab {
             DockTab::Layers => self.draw_layers(l, content, state, hits)?,
             DockTab::Properties => self.draw_properties(l, content, state, hits)?,
@@ -1070,6 +1086,37 @@ impl Chrome {
             DockTab::AiAssistant => self.draw_ai(l, content, state, measure, hits)?,
         }
         Ok(())
+    }
+
+    /// A wheel turn at `(x, y)` (window coordinates, y down): `notches` > 0 scrolls
+    /// up. True when the chrome took it -- the pointer is over chrome, so the
+    /// viewport must NOT zoom. Over the open Layers / Library panel the list
+    /// scrolls by three rows (Layers) or one tile row (Library) per notch.
+    pub fn wheel(&self, x: f64, y: f64, notches: f64, state: &mut ChromeState) -> bool {
+        let ly = self.frame.height as f64 - y;
+        let inside = |r: &Rect| r[0] <= x && x < r[2] && r[1] <= ly && ly < r[3];
+        let over = self.frame.hit(x, ly).is_some();
+        if !state.dock_open || !self.panel_body.get().is_some_and(|r| inside(&r)) {
+            return over;
+        }
+        let step = |cur: usize, by: usize, max: usize| {
+            let n = (notches.abs().round() as usize).max(1) * by;
+            if notches > 0.0 {
+                cur.min(max).saturating_sub(n)
+            } else {
+                (cur.min(max) + n).min(max)
+            }
+        };
+        match state.dock_tab {
+            DockTab::Layers => {
+                state.layers_scroll = step(state.layers_scroll, 3, self.layers_max.get())
+            }
+            DockTab::Library => {
+                state.library_scroll = step(state.library_scroll, 1, self.library_max.get())
+            }
+            _ => {}
+        }
+        true
     }
 
     /// The floating panel's smallest size, at scale 1 (OURS).
@@ -1138,7 +1185,17 @@ impl Chrome {
             ..LayersMetrics::default()
         };
         let cols = metrics.column_count as usize;
-        let lay = layers_panel::list_layout(body, state.layers.len() as i64, &metrics);
+        let n = state.layers.len();
+        // Rows that fit under the header; the rest scroll (wheel over the list).
+        let fit = if metrics.row_h > 0.0 {
+            ((body[3] - body[1] - metrics.header_h).max(0.0) / metrics.row_h) as usize
+        } else {
+            n
+        };
+        let max = n.saturating_sub(fit);
+        self.layers_max.set(max);
+        let skip = state.layers_scroll.min(max);
+        let lay = layers_panel::list_layout(body, (n - skip) as i64, &metrics);
         l.rect(lay.list, rgba(t, "LIST_BG"))?;
         let h = lay.header;
         l.rect([h[0], h[1], h[2], h[1] + 1.0], rgba(t, "BORDER"))?;
@@ -1162,7 +1219,7 @@ impl Chrome {
         let ink = rgba(t, "TEXT");
         let faint = rgba(t, "TEXT_DISABLED");
         for cell in &lay.cells {
-            let layer = &state.layers[cell.index as usize];
+            let layer = &state.layers[cell.index as usize + skip];
             let row = cell.rect;
             let current = state.current_layer == Some(layer.id);
             let hovered =

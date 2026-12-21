@@ -868,7 +868,10 @@ mod window {
                             return;
                         }
                     }
-                    if matches!(scroll_action(self.mods()), Nav::Zoom | Nav::Dolly) {
+                    let (wx, wy) = self.cursor;
+                    if let Some(c) = self.app.chrome_wheel(wx, wy, notches) {
+                        self.apply(c);
+                    } else if matches!(scroll_action(self.mods()), Nav::Zoom | Nav::Dolly) {
                         let (x, y) = self.cursor;
                         self.app.activate_at(x, y);
                         self.app.scene.camera_mut().zoom(notches);
