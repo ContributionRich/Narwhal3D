@@ -158,6 +158,7 @@ checksum = "6e634e2e0ebac1ee034020da1ca582e17ffe4e0f5e985823721e168928136dcb"
 dependencies = [
  "crc32fast",
  "miniz_oxide",
+ "zlib-rs",
 ]
 
 [[package]]
@@ -392,6 +393,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "narwhal-cdr-core"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "flate2",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "narwhal-detmath"
 version = "0.1.0"
 dependencies = [
@@ -419,6 +430,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "narwhal-app-paths",
+ "narwhal-cdr-core",
  "narwhal-document-core",
  "narwhal-pure-core",
  "serde_json",
@@ -929,6 +941,12 @@ checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
 dependencies = [
  "windows-link",
 ]
+
+[[package]]
+name = "zlib-rs"
+version = "0.6.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e4ed0bf7436019eef56a2c8f4a7a7b420b63852ef94040b93a82877682feb14"
 
 [[package]]
 name = "zmij"

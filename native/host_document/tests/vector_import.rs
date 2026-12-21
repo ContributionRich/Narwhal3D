@@ -131,3 +131,349 @@ fn vector_import_refuses_with_the_apps_words() {
         "legacy PostScript Illustrator files are not supported yet",
     );
 }
+
+fn polynomial_document(inches: bool) -> (Document, Vec<narwhal_host_document::Id>) {
+    use narwhal_host_document::build;
+    let mut doc = Document::new().unwrap();
+    if inches {
+        let mut tx = doc.begin("Units");
+        tx.set_units(narwhal_host_document::UNITS_INCHES, false)
+            .unwrap();
+        tx.commit();
+    }
+    let mut ids = Vec::new();
+    // Independent literal line, quadratic and cubic polynomial control nets.
+    for (order, cv, knots) in [
+        (2, vec![1.0, 2.0, 0.0, 7.0, 5.0, 0.0], vec![0.0, 1.0]),
+        (
+            3,
+            vec![2.0, 3.0, 0.0, 4.0, 9.0, 0.0, 8.0, 4.0, 0.0],
+            vec![0.0, 0.0, 1.0, 1.0],
+        ),
+        (
+            4,
+            vec![
+                1.123456789,
+                2.0,
+                0.0,
+                3.0,
+                8.987654321,
+                0.0,
+                6.0,
+                1.0,
+                0.0,
+                9.0,
+                5.0,
+                0.0,
+            ],
+            vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        ),
+    ] {
+        let geom = build::nurbs_curve(3, false, order, order, &cv, &knots).unwrap();
+        let object = doc.new_object(geom, doc.current_layer()).unwrap();
+        let mut tx = doc.begin("Create");
+        ids.push(tx.add_object(object).unwrap());
+        tx.commit();
+    }
+    (doc, ids)
+}
+
+#[test]
+fn exact_vector_roundtrip_polynomials_have_independent_bernstein_geometry_and_units() {
+    if !require_opennurbs() {
+        return;
+    }
+    use narwhal_host_document::display::{decode, DisplayGeometry};
+    let scratch = common::Scratch::new("vector-exact");
+    for inches in [false, true] {
+        let (doc, ids) = polynomial_document(inches);
+        let original: Vec<_> = ids
+            .iter()
+            .map(|id| doc.geometry_archive(*id).unwrap())
+            .collect();
+        for ext in ["svg", "pdf", "ai"] {
+            let out = scratch.file(&format!("curves.{ext}"));
+            assert!(doc
+                .export_vector_exact(&ids, &out)
+                .unwrap()
+                .contains("3 exact polynomial"));
+            let bytes = std::fs::read(&out).unwrap();
+            assert!(if ext == "svg" {
+                bytes.starts_with(b"<?xml")
+            } else {
+                bytes.starts_with(b"%PDF-")
+            });
+            // Use actual host importer and existing document history, not encoder self-inspection.
+            let mut again = Document::new().unwrap();
+            let layer = again.current_layer();
+            let mut tx = again.begin("Import");
+            let (got, _) = tx.import_foreign(&out, layer).unwrap();
+            tx.commit();
+            assert_eq!(got.len(), 3, "{ext}");
+            let k = if inches { 25.4 } else { 1.0 };
+            let controls: [&[[f64; 2]]; 3] = [
+                &[[1.0, 2.0], [7.0, 5.0]],
+                &[[2.0, 3.0], [4.0, 9.0], [8.0, 4.0]],
+                &[
+                    [1.123456789, 2.0],
+                    [3.0, 8.987654321],
+                    [6.0, 1.0],
+                    [9.0, 5.0],
+                ],
+            ];
+            for (index, &id) in got.iter().enumerate() {
+                let DisplayGeometry::Curve(c) =
+                    decode(&again.geometry_archive(id).unwrap()).unwrap()
+                else {
+                    panic!()
+                };
+                assert_eq!(
+                    (c.order, c.cv_count(), c.rational),
+                    if index == 0 {
+                        (2, 2, false)
+                    } else {
+                        (4, 4, false)
+                    },
+                    "{ext}"
+                );
+                for sample in 0..=32 {
+                    let t = sample as f64 / 32.0;
+                    let u = 1.0 - t;
+                    let cubic = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+                    let basis = match index {
+                        0 => vec![u, t],
+                        1 => vec![u * u, 2.0 * u * t, t * t],
+                        _ => cubic.to_vec(),
+                    };
+                    for axis in [0, 1] {
+                        let want = controls[index]
+                            .iter()
+                            .zip(&basis)
+                            .map(|(p, b)| p[axis] * b * k)
+                            .sum::<f64>();
+                        let actual_basis = if index == 0 {
+                            vec![u, t]
+                        } else {
+                            cubic.to_vec()
+                        };
+                        let actual = (0..c.cv_count())
+                            .map(|i| actual_basis[i] * c.cvs[4 * i + axis] / c.cvs[4 * i + 3])
+                            .sum::<f64>();
+                        assert!(
+                            (want - actual).abs() < 1e-10,
+                            "{ext} inches={inches} path={index} t={t}: {actual} != {want}"
+                        );
+                    }
+                }
+            }
+            again.undo().unwrap();
+            assert!(again.object_ids().is_empty());
+            again.redo().unwrap();
+            assert_eq!(again.object_ids().len(), 3);
+            for (&id, want) in ids.iter().zip(&original) {
+                assert_eq!(&doc.geometry_archive(id).unwrap(), want);
+            }
+        }
+    }
+}
+
+#[test]
+fn exact_vector_rational_nonplanar_and_nonbezier_refuse_without_replacing_file() {
+    if !require_opennurbs() {
+        return;
+    }
+    use narwhal_host_document::build;
+    let scratch = common::Scratch::new("vector-refusal");
+    for (order, count, rational, cv, knots, reason) in [
+        (
+            3,
+            3,
+            true,
+            vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 0.0, 0.5, 3.0, 0.0, 0.0, 1.0],
+            vec![0.0, 0.0, 1.0, 1.0],
+            "rational curve",
+        ),
+        (
+            2,
+            2,
+            false,
+            vec![0.0, 0.0, 1.0, 2.0, 3.0, 1.0],
+            vec![0.0, 1.0],
+            "non-World-XY",
+        ),
+        (
+            3,
+            4,
+            false,
+            vec![0.0, 0.0, 0.0, 1.0, 2.0, 0.0, 2.0, 3.0, 0.0, 4.0, 0.0, 0.0],
+            vec![0.0, 0.0, 0.5, 1.0, 1.0],
+            "non-Bezier",
+        ),
+    ] {
+        let mut doc = Document::new().unwrap();
+        let geom = build::nurbs_curve(3, rational, order, count, &cv, &knots).unwrap();
+        let object = doc.new_object(geom, doc.current_layer()).unwrap();
+        let mut tx = doc.begin("Create");
+        let id = tx.add_object(object).unwrap();
+        tx.commit();
+        for ext in ["svg", "pdf", "ai"] {
+            let file = scratch.file(&format!("existing.{ext}"));
+            std::fs::write(&file, b"unchanged").unwrap();
+            let error = doc.export_vector_exact(&[id], &file).unwrap_err();
+            assert!(error.message().contains(reason), "{error}");
+            assert_eq!(std::fs::read(&file).unwrap(), b"unchanged");
+        }
+    }
+}
+
+#[test]
+fn cdr_fixed_grid_roundtrip_is_actual_cubic_geometry_with_units_and_one_undo() {
+    if !require_opennurbs() {
+        return;
+    }
+    use narwhal_host_document::{
+        build,
+        display::{decode, DisplayGeometry},
+    };
+    let scratch = common::Scratch::new("cdr-exact");
+    for inches in [false, true] {
+        let mut doc = Document::new().unwrap();
+        if inches {
+            let mut tx = doc.begin("Units");
+            tx.set_units(narwhal_host_document::UNITS_INCHES, false)
+                .unwrap();
+            tx.commit();
+        }
+        // Multiples of five inches are integer millimetres. The line's exact
+        // cubic elevation is (0,0),(5,5),(10,10),(15,15); no grid quantization.
+        let controls = [
+            vec![[0.0, 0.0], [15.0, 15.0]],
+            vec![[0.0, 0.0], [5.0, 15.0], [10.0, 0.0], [15.0, 5.0]],
+            vec![[5.0, 5.0], [10.0, 15.0], [15.0, 0.0], [5.0, 5.0]],
+        ];
+        let mut ids = Vec::new();
+        for p in &controls {
+            let order = p.len() as i32;
+            let knots = if order == 2 {
+                vec![0.0, 1.0]
+            } else {
+                vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]
+            };
+            let cv: Vec<f64> = p.iter().flat_map(|p| [p[0], p[1], 0.0]).collect();
+            let geometry = build::nurbs_curve(3, false, order, order, &cv, &knots).unwrap();
+            let object = doc.new_object(geometry, doc.current_layer()).unwrap();
+            let mut tx = doc.begin("Create");
+            ids.push(tx.add_object(object).unwrap());
+            tx.commit();
+        }
+        let originals: Vec<_> = ids
+            .iter()
+            .map(|id| doc.geometry_archive(*id).unwrap())
+            .collect();
+        let out = scratch.file("actual.cdr");
+        assert!(doc
+            .export_cdr_exact(&ids, &out)
+            .unwrap()
+            .contains("CDR v15 fixed-grid subset"));
+        let bytes = std::fs::read(&out).unwrap();
+        assert!(bytes.starts_with(b"PK\x03\x04"));
+        let decoded = narwhal_cdr_core::decode_v15_subset(&bytes).unwrap();
+        assert_eq!((decoded.width_mm, decoded.height_mm), (210.0, 297.0));
+        let source_scale = if inches { 25.4 } else { 1.0 };
+        assert!((decoded.objects[1].paths[0].beziers[0][1][0] - 5.0 * source_scale).abs() < 1e-10);
+        let mut corrupt = bytes.clone();
+        let eocd = corrupt.len() - 22;
+        let central =
+            u32::from_le_bytes(corrupt[eocd + 16..eocd + 20].try_into().unwrap()) as usize;
+        corrupt[14] ^= 1;
+        corrupt[central + 16] ^= 1;
+        let crc_file = scratch.file("crc.cdr");
+        std::fs::write(&crc_file, &corrupt).unwrap();
+        let mut again = Document::new().unwrap();
+        assert!(again
+            .read_cdr(&crc_file)
+            .unwrap_err()
+            .message()
+            .contains("CRC"));
+        if inches {
+            let mut tx = again.begin("Units");
+            tx.set_units(narwhal_host_document::UNITS_INCHES, false)
+                .unwrap();
+            tx.commit();
+        }
+        let layer = again.current_layer();
+        let mut tx = again.begin("Import");
+        let (got, msg) = tx.import_foreign(&out, layer).unwrap();
+        tx.commit();
+        assert!(msg.contains("CDR v15 polynomial curve subset"));
+        assert_eq!(got.len(), 3);
+        let scale = 1.0;
+        for (index, &id) in got.iter().enumerate() {
+            let DisplayGeometry::Curve(c) = decode(&again.geometry_archive(id).unwrap()).unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!((c.order, c.cv_count(), c.rational), (4, 4, false));
+            for sample in 0..=32 {
+                let t = sample as f64 / 32.0;
+                let u = 1.0 - t;
+                let b = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+                let expected_basis = if index == 0 { vec![u, t] } else { b.to_vec() };
+                for axis in [0, 1] {
+                    let want = controls[index]
+                        .iter()
+                        .zip(&expected_basis)
+                        .map(|(p, b)| p[axis] * b * scale)
+                        .sum::<f64>();
+                    let actual = (0..4).map(|i| b[i] * c.cvs[4 * i + axis]).sum::<f64>();
+                    assert!(
+                        (want - actual).abs() < 1e-10,
+                        "CDR inches={inches} path={index} t={t}: {actual} != {want}"
+                    );
+                }
+            }
+        }
+        again.undo().unwrap();
+        assert!(again.object_ids().is_empty());
+        again.redo().unwrap();
+        assert_eq!(again.object_ids().len(), 3);
+        for (&id, original) in ids.iter().zip(originals) {
+            assert_eq!(doc.geometry_archive(id).unwrap(), original);
+        }
+        // The input parser's format and ZIP bounds are exercised on actual output,
+        // not a mocked decoder. Every damaged prefix refuses before publication.
+        for end in (0..64).chain([bytes.len() / 2, bytes.len() - 1]) {
+            let bad = scratch.file("bad.cdr");
+            std::fs::write(&bad, &bytes[..end]).unwrap();
+            let before = again.object_ids().to_vec();
+            let layer = again.current_layer();
+            let mut tx = again.begin("Bad import");
+            let error = tx.import_foreign(&bad, layer).unwrap_err();
+            assert!(error.message().contains("CDR import refused"), "{error}");
+            tx.cancel();
+            assert_eq!(again.object_ids(), before);
+        }
+    }
+}
+
+#[test]
+fn cdr_exact_export_refuses_quantization_and_rational_curves() {
+    if !require_opennurbs() {
+        return;
+    }
+    let scratch = common::Scratch::new("cdr-quantization");
+    let (doc, ids) = polynomial_document(false);
+    let out = scratch.file("existing.cdr");
+    std::fs::write(&out, b"unchanged").unwrap();
+    let error = doc.export_cdr_exact(&ids, &out).unwrap_err();
+    assert!(error.message().contains("fixed grid"), "{error}");
+    assert_eq!(std::fs::read(&out).unwrap(), b"unchanged");
+    let mut circle = Document::new().unwrap();
+    let layer = circle.current_layer();
+    let mut tx = circle.begin("Import");
+    let (ids, _) = tx.import_foreign(&fixture("mixed.svg"), layer).unwrap();
+    tx.commit();
+    let error = circle.export_cdr_exact(&[ids[3]], &out).unwrap_err();
+    assert!(error.message().contains("rational curve"), "{error}");
+    assert_eq!(std::fs::read(&out).unwrap(), b"unchanged");
+}

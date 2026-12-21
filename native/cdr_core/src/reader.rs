@@ -27,25 +27,25 @@ struct Node {
 
 #[derive(Serialize)]
 pub struct Drawing {
-    width_mm: f64,
-    height_mm: f64,
-    version: u16,
-    objects: Vec<Object>,
+    pub width_mm: f64,
+    pub height_mm: f64,
+    pub version: u16,
+    pub objects: Vec<Object>,
 }
 
 #[derive(Serialize)]
-struct Object {
-    paths: Vec<Path>,
-    layer: String,
-    rgb: [u8; 3],
-    width_mm: f64,
-    hairline: bool,
+pub struct Object {
+    pub paths: Vec<Path>,
+    pub layer: String,
+    pub rgb: [u8; 3],
+    pub width_mm: f64,
+    pub hairline: bool,
 }
 
 #[derive(Serialize)]
-struct Path {
-    beziers: Vec<Bezier>,
-    closed: bool,
+pub struct Path {
+    pub beziers: Vec<Bezier>,
+    pub closed: bool,
 }
 
 fn bytes<const N: usize>(data: &[u8], offset: usize) -> Result<[u8; N], String> {

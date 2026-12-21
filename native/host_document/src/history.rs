@@ -1549,6 +1549,7 @@ impl<'a> Transaction<'a> {
         let got = match ext.as_deref() {
             Some("dxf") => self.doc.read_dxf(path)?,
             Some("svg") => self.doc.read_svg(path)?,
+            Some("cdr") => self.doc.read_cdr(path)?,
             Some("pdf" | "ai") => self.doc.read_pdf_ai(path)?,
             _ => {
                 return Err(Error::new(format!(

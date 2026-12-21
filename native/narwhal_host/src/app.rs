@@ -11529,18 +11529,85 @@ mod exchange {
         assert!(part.exists(), "the selection is written as a new .3dm");
         let dxf = scratch("x.dxf");
         typed(&mut a, &format!("Export {}\n", dxf.display()));
-        // DXF writes the line exactly (#1139; export_commands._export_dxf's message).
+        // Native DXF defaults to exact R2018, not the legacy R12 approximation.
         assert!(
-            last(&a).starts_with("Exported 1 DXF entity to"),
+            last(&a).starts_with("Exported 1 exact DXF entities to"),
             "{}",
             last(&a)
         );
         assert!(std::fs::read_to_string(&dxf).unwrap().contains("\nLINE\n"));
         let svg = scratch("x.svg");
         typed(&mut a, &format!("Export {}\n", svg.display()));
-        assert!(last(&a).contains("not implemented yet"), "{}", last(&a));
+        assert!(
+            last(&a).contains("exact polynomial curve(s)"),
+            "{}",
+            last(&a)
+        );
+        assert!(std::fs::read_to_string(&svg).unwrap().contains("<svg "));
         typed(&mut a, "Import\n");
         assert!(last(&a).contains("Import <path>"), "{}", last(&a));
+    }
+
+    #[test]
+    fn native_cdr_subset_exports_imports_and_undoes_once() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n15,15,0\n");
+        typed(&mut a, "SelAll\n");
+        let path = scratch("native-subset.cdr");
+        typed(&mut a, &format!("Export {}\n", path.display()));
+        assert!(
+            last(&a).contains("CDR v15 fixed-grid subset"),
+            "{}",
+            last(&a)
+        );
+        assert!(std::fs::read(&path).unwrap().starts_with(b"PK\x03\x04"));
+        let before = doc(&a).object_ids().len();
+        typed(&mut a, &format!("Import {}\n", path.display()));
+        assert!(
+            last(&a).contains("CDR v15 polynomial curve subset"),
+            "{}",
+            last(&a)
+        );
+        assert_eq!(doc(&a).object_ids().len(), before + 1);
+        typed(&mut a, "Undo\n");
+        assert_eq!(doc(&a).object_ids().len(), before);
+        typed(&mut a, "Redo\n");
+        assert_eq!(doc(&a).object_ids().len(), before + 1);
+    }
+
+    #[test]
+    fn native_vector_export_uses_existing_encoders() {
+        let mut a = app();
+        typed(&mut a, "Line\n1,2,0\n7,5,0\n");
+        typed(&mut a, "SelAll\n");
+        for extension in ["svg", "pdf", "ai"] {
+            let file = scratch(&format!("native-vector.{extension}"));
+            typed(&mut a, &format!("Export {}\n", file.display()));
+            assert!(
+                last(&a).contains("1 exact polynomial curve(s)"),
+                "{}",
+                last(&a)
+            );
+            let bytes = std::fs::read(file).unwrap();
+            assert!(if extension == "svg" {
+                bytes.starts_with(b"<?xml")
+            } else {
+                bytes.starts_with(b"%PDF-")
+            });
+        }
+    }
+
+    #[test]
+    fn native_dxf_export_uses_exact_writer() {
+        let mut a = app();
+        typed(&mut a, "Curve\n0,0,0\n1,3,1\n4,-2,2\n6,1,3\n\n");
+        typed(&mut a, "SelAll\n");
+        let path = scratch("native-exact.dxf");
+        typed(&mut a, &format!("Export {}\n", path.display()));
+        assert!(last(&a).contains("exact DXF entities"), "{}", last(&a));
+        let bytes = std::fs::read_to_string(&path).unwrap();
+        assert!(bytes.contains("\nSPLINE\n"));
+        assert!(!bytes.contains("\nPOLYLINE\n"));
     }
 
     /// An exact cylinder exports to STEP with its cylindrical face analytic and imports
