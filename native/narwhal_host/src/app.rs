@@ -13972,3 +13972,5 @@ mod chrome_availability;
 #[cfg(test)]
 #[path = "app/intake_cancel_tests.rs"]
 mod intake_cancel_tests;
+#[cfg(test)]
+mod curve_producers;

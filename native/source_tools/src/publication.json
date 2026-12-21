@@ -3343,6 +3343,7 @@
       "native/host_document/tests/properties.rs",
       "native/host_document/tests/states.rs",
       "native/narwhal_host/src/app/annot.rs",
+      "native/narwhal_host/src/app/curve_producers.rs",
       "native/narwhal_host/src/app/docstate.rs",
       "native/narwhal_host/src/app/insert.rs",
       "native/narwhal_host/src/app/parts.rs",
