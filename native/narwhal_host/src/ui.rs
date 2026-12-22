@@ -453,6 +453,14 @@ fn title_key(name: &str) -> String {
     format!("title:{name}")
 }
 
+/// A pane title's glyph-extent height at scale `s` (today's `blf.dimensions` height):
+/// the cap height, plus the descender if any letter has one.
+pub fn title_text_h(label: &str, s: f64) -> f64 {
+    use narwhal_host_chrome::metrics as m;
+    let descends = label.chars().any(|c| "gjpqy,;".contains(c));
+    m::TITLE_FONT * s * (m::CAP_HEIGHT + if descends { m::DESCENDER } else { 0.0 })
+}
+
 /// Environment override of the interface scale, read like today's app.
 pub const UI_SCALE_ENV: &str = "NARWHAL3D_UI_SCALE";
 
@@ -755,14 +763,14 @@ impl HostUi {
             let v = r.viewport;
             // Today's panes stand PANE_GAP from the side panels and PANE_GAP_BOTTOM
             // above the status bar (MEASURED, see `viewchrome::PANE_GAP`).
-            use crate::viewchrome::{PANE_GAP as G, PANE_GAP_BOTTOM as GB};
+            use crate::viewchrome::{PANE_GAP as G, PANE_GAP_BOTTOM as GB, PANE_GAP_RIGHT as GR};
             return Bands {
                 status_h: r.status[3] - r.status[1],
                 console: r.console,
                 viewport: [
                     v[0] + G,
                     h - v[3],
-                    (v[2] - v[0] - 2.0 * G).max(1.0),
+                    (v[2] - v[0] - G - GR).max(1.0),
                     (v[3] - v[1] - GB).max(1.0),
                 ],
             };
@@ -955,8 +963,12 @@ impl HostUi {
     /// Visible viewport `i`'s title chip, arrow and corner button (window pixels).
     pub fn view_chrome(&self, i: usize) -> Option<crate::viewchrome::PaneChrome> {
         let (r, name) = self.marks.views.get(i)?;
-        // Today's pane title (MEASURED ui.py `_draw_pane_title`): TITLE_FONT at the
-        // interface scale, its chip as tall as the glyph's cap height plus the pads.
+        // Today's pane title (MEASURED ui.py `_draw_pane_title` and fresh captures at
+        // scale 1 and 1.3): TITLE_FONT at the interface scale, its chip as tall as the
+        // label's glyph extent (`blf.dimensions`: the cap height, plus the descender
+        // when the label has one -- "Front" 21 px, "Top" 24 px at scale 1) plus the
+        // pads, laid out in Blender's region, which is the pane's outline grown by
+        // TITLE_REGION_GROW px on every side.
         use narwhal_host_chrome::metrics as m;
         let s = self.chrome_state.scale;
         let w = self
@@ -965,8 +977,10 @@ impl HostUi {
             .copied()
             .unwrap_or(name.chars().count() as f64 * 0.6 * m::TITLE_FONT)
             * s;
-        let text_h = m::TITLE_FONT * s * m::CAP_HEIGHT;
-        let pc = crate::viewchrome::pane_chrome(*r, w, text_h, self.marks.maximized, s);
+        let text_h = title_text_h(name, s);
+        let g = crate::viewchrome::TITLE_REGION_GROW;
+        let region = [r[0] - g, r[1] - g, r[2] + 2.0 * g, r[3] + 2.0 * g];
+        let pc = crate::viewchrome::pane_chrome(region, w, text_h, self.marks.maximized, s);
         // OURS: a pane too small for its title beside its corner button, or not half
         // as tall again as the title, has no chrome (it would cover what little shows).
         use crate::viewchrome::{CORNER_INSET, CORNER_SIZE};
@@ -1379,7 +1393,7 @@ impl HostUi {
             let area = [
                 v[0] - vc::PANE_GAP,
                 v[1],
-                v[2] + 2.0 * vc::PANE_GAP,
+                v[2] + vc::PANE_GAP + vc::PANE_GAP_RIGHT,
                 v[3] + vc::PANE_GAP_BOTTOM,
             ];
             let panes: Vec<[f64; 4]> = self.marks.views.iter().map(|(r, _)| *r).collect();
@@ -2597,6 +2611,12 @@ mod tests {
         assert_eq!(interface_scale(None, None, 2560, 1348), 1.3);
         assert_eq!(interface_scale(None, None, 1280, 800), 0.65);
         assert_eq!(interface_scale(None, Some(0), 3840, 2096), 2.0);
+        // MEASURED on the owner's KDE desktop (2560 x 1440 logical at 140 %): through the
+        // welcome both today's Blender runtime and the native host run on Xwayland in a
+        // 3584 x 1887 physical window -- today's effective Blender scale is 1.79
+        // (`system.ui_scale`, view 0.9 at 129 dpi), the native host's 1.8. Launched on
+        // Wayland directly the same window is 2560 x 1348 logical at 1.3 (x 1.4 = 1.82).
+        assert_eq!(interface_scale(None, None, 3584, 1887), 1.8);
         // A saved percent wins over Automatic; the environment wins over both.
         assert_eq!(interface_scale(None, Some(150), 1280, 800), 1.5);
         assert_eq!(interface_scale(Some("1.25"), Some(150), 1280, 800), 1.25);

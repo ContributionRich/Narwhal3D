@@ -432,8 +432,12 @@ mod tests {
         a.cursor(-5000.0, y);
         a.release(-5000.0, y);
         assert!(
-            // The panes stand PANE_GAP inside the viewport region on both sides.
-            (a.scene.area[2] - (Chrome::DOCK_MIN_W - 2.0 * crate::viewchrome::PANE_GAP)).abs()
+            // The panes stand PANE_GAP / PANE_GAP_RIGHT inside the viewport region.
+            (a.scene.area[2]
+                - (Chrome::DOCK_MIN_W
+                    - crate::viewchrome::PANE_GAP
+                    - crate::viewchrome::PANE_GAP_RIGHT))
+                .abs()
                 < 1.0,
             "{}",
             a.scene.area[2]

@@ -8469,6 +8469,107 @@ mod tests {
         assert_eq!(a.hud.cmd.text(), "z");
     }
 
+    /// #15: a window resize keeps every view centred on its target, as today's does
+    /// (MEASURED: today at 1920 x 1048 -> 1400 x 900 keeps the world origin at the Top
+    /// pane's centre), and the zoom follows the pane's larger side (Blender's viewfac).
+    #[test]
+    fn views_stay_centred_on_window_resize() {
+        let mut a = App::new(
+            Scene::new(Document::default(), 10.0, 10.0),
+            Mode::Shaded,
+            1048,
+        );
+        a.width = 1920;
+        a.enable_chrome().unwrap();
+        a.resize(1920, 1048);
+        let before: Vec<(f64, [f64; 3])> = a
+            .scene
+            .views
+            .iter()
+            .map(|v| {
+                let c = &v.camera;
+                (c.pixels_per_unit() / c.width.max(c.height), c.target)
+            })
+            .collect();
+        for (w, h) in [(1400u32, 900u32), (2560, 1348), (1920, 1048)] {
+            a.resize(w, h);
+            for (v, (k, target)) in a.scene.views.iter().zip(&before) {
+                let c = &v.camera;
+                assert_eq!(&c.target, target, "{}: the target stays", v.name);
+                let (o, d) = c.ray(c.x0 + c.width / 2.0, c.y0 + c.height / 2.0);
+                // The ray through the pane's centre passes through the target.
+                let t = [0, 1, 2]
+                    .map(|i| (target[i] - o[i]) * d[i])
+                    .iter()
+                    .sum::<f64>();
+                let miss = [0, 1, 2].map(|i| o[i] + d[i] * t - target[i]);
+                assert!(
+                    miss.iter().all(|m| m.abs() < 1e-6),
+                    "{} at {w}x{h}: centre misses the target by {miss:?}",
+                    v.name
+                );
+                let k2 = c.pixels_per_unit() / c.width.max(c.height);
+                assert!(
+                    (k2 - k).abs() < 1e-9 * k.abs(),
+                    "{}: zoom follows max(w, h)",
+                    v.name
+                );
+            }
+        }
+    }
+
+    /// #15: every pane edge, gap and title chip where today's app draws them, MEASURED
+    /// on fresh captures of today's app at 1920 x 1048 (scale 1) and 2560 x 1348 (1.3):
+    /// outer pane edges (outline included) `[x0, y0, x1, y1)`, y down.
+    #[test]
+    fn panes_and_titles_sit_where_todays_app_draws_them() {
+        let frame = |w: u32, h: u32, s: f64| {
+            let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+            a.width = w;
+            a.hud.chrome_state.scale = s;
+            a.enable_chrome().unwrap();
+            a.resize(w, h);
+            a.hud.encode(w, h, &mut mono).unwrap();
+            a
+        };
+        let pane = |a: &App, name: &str| {
+            let c = &a
+                .scene
+                .views
+                .iter()
+                .find(|v| v.name == name)
+                .unwrap()
+                .camera;
+            [c.x0, c.y0, c.x0 + c.width, c.y0 + c.height].map(|v| v.round())
+        };
+        let a = frame(1920, 1048, 1.0);
+        assert_eq!(pane(&a, "Top"), [129.0, 180.0, 881.0, 592.0]);
+        assert_eq!(pane(&a, "Perspective"), [886.0, 180.0, 1637.0, 592.0]);
+        assert_eq!(pane(&a, "Front"), [129.0, 597.0, 881.0, 1010.0]);
+        assert_eq!(pane(&a, "Right"), [886.0, 597.0, 1637.0, 1010.0]);
+        let chip = |a: &App, name: &str| {
+            let i = a
+                .hud
+                .marks
+                .views
+                .iter()
+                .position(|(_, n)| n == name)
+                .unwrap();
+            a.hud.view_chrome(i).unwrap().chip.map(|v| v.round())
+        };
+        // Title chips: 10 px in from Blender's region (1 px outside the outline), as tall
+        // as the label's glyphs plus the pads -- "Top" 24 px, "Front" 21 px.
+        let top = chip(&a, "Top");
+        assert_eq!([top[0], top[1], top[3]], [134.0, 189.0, 213.0]);
+        let front = chip(&a, "Front");
+        assert_eq!([front[0], front[1], front[3]], [134.0, 606.0, 627.0]);
+        let a = frame(2560, 1348, 1.3);
+        assert_eq!(pane(&a, "Top"), [167.0, 232.0, 1178.0, 762.0]);
+        assert_eq!(pane(&a, "Right"), [1183.0, 767.0, 2193.0, 1299.0]);
+        let top = chip(&a, "Top");
+        assert_eq!([top[0], top[1], top[3]], [174.0, 244.0, 275.0]);
+    }
+
     #[test]
     fn chrome_regions_menus_and_toolbar_buttons_drive_the_host() {
         use narwhal_host_chrome::Target;
@@ -8479,19 +8580,20 @@ mod tests {
         a.resize(w, h);
         a.hud.encode(w, h, &mut mono).unwrap();
         let r = narwhal_host_chrome::Chrome::regions(w, h, 1.0);
-        assert_eq!(r.status[3] - r.status[1], 37.0);
+        // MEASURED: the dark band is 35 px of design.STATUS_H 37 (Blender's area edge).
+        assert_eq!(r.status[3] - r.status[1], 35.0);
         assert_eq!(r.console[3] - r.console[1], 75.0);
         let v = r.viewport;
         // Today's panes stand PANE_GAP inside the side panels, PANE_GAP_BOTTOM above
         // the status bar.
-        // MEASURED: 5 px each side, 2 px above the status bar, at every scale.
+        // MEASURED: 5 px left, 3 px right, 3 px above the status bar, at every scale.
         assert_eq!(
             a.scene.area,
             [
                 v[0] + 5.0,
                 h as f64 - v[3],
-                v[2] - v[0] - 10.0,
-                v[3] - v[1] - 2.0
+                v[2] - v[0] - 8.0,
+                v[3] - v[1] - 3.0
             ]
         );
         assert!(
@@ -10412,7 +10514,9 @@ mod mouse_selection {
     #[test]
     fn window_and_crossing_rectangles() {
         let mut a = two_lines();
-        let (p, q) = (at(&a, [-2.0, -2.0, 0.0]), at(&a, [5.0, 5.0, 0.0]));
+        // Corners well clear of both lines (a press within the pick aperture of a line
+        // is a pick, not a rectangle).
+        let (p, q) = (at(&a, [-2.0, -2.0, 0.0]), at(&a, [5.0, 6.0, 0.0]));
         // Window around line 0 entirely and line 1 only partly: line 0.
         a.press_with(p.0, p.1, false, false);
         a.cursor(q.0, q.1);
@@ -10440,7 +10544,7 @@ mod mouse_selection {
         // (line 0's automatic grips suppressed by PointsOff, so rectangles pick objects).
         a.scene.selected = vec![0];
         typed(&mut a, "PointsOff\n");
-        let (r, s) = (at(&a, [1.0, 1.5, 0.0]), at(&a, [8.0, 5.0, 0.0]));
+        let (r, s) = (at(&a, [0.0, 2.2, 0.0]), at(&a, [8.0, 5.0, 0.0]));
         drag(&mut a, r, s, true);
         assert_eq!(a.scene.selected, vec![0, 1]);
         // A plain window over nothing clears.
@@ -10475,7 +10579,7 @@ mod mouse_selection {
         );
         // From empty space, 5 px is a (tiny) rectangle, not a click on the line.
         a.alt = false;
-        let (u, v) = at(&a, [2.0, 1.5, 0.0]);
+        let (u, v) = at(&a, [-2.0, 1.5, 0.0]);
         a.scene.selected = vec![1];
         typed(&mut a, "PointsOff\n");
         drag(&mut a, (u, v), (u + 5.0, v + 5.0), false);

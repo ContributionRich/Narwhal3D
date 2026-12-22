@@ -307,18 +307,24 @@ impl Scene {
                 continue;
             }
             let r = self.rects.get(k).copied().unwrap_or([0.0, 0.0, 1.0, 1.0]);
-            let inset = |f: f64, lo: bool| match (f > 1e-9 && f < 1.0 - 1e-9, lo) {
+            let inset = |f: f64, lo: bool, before: f64, after: f64| match (
+                f > 1e-9 && f < 1.0 - 1e-9,
+                lo,
+            ) {
                 (false, _) => 0.0,
-                (true, true) => g_lo,
-                (true, false) => -g_hi,
+                (true, true) => after,
+                (true, false) => -before,
             };
+            // MEASURED today (1920 x 1048, 2560 x 1348): Blender splits in its own y-up
+            // frame, so across a horizontal divider the pane BELOW gives up the smaller
+            // half and the one above it the larger (the top pane ends 3 px early).
             let (l, t) = (
-                x0 + r[0] * w + inset(r[0], true),
-                y0 + r[1] * h + inset(r[1], true),
+                x0 + r[0] * w + inset(r[0], true, g_hi, g_lo),
+                y0 + r[1] * h + inset(r[1], true, g_lo, g_hi),
             );
             let (rr, b) = (
-                x0 + r[2] * w + inset(r[2], false),
-                y0 + r[3] * h + inset(r[3], false),
+                x0 + r[2] * w + inset(r[2], false, g_hi, g_lo),
+                y0 + r[3] * h + inset(r[3], false, g_lo, g_hi),
             );
             (c.x0, c.y0, c.width, c.height) = (l, t, (rr - l).max(1.0), (b - t).max(1.0));
         }
@@ -1902,7 +1908,12 @@ mod pane_modes {
         };
         // Pixel sizes from the rects: the left column gives up the smaller half of the
         // gap, Perspective (after the divider) the larger; Perspective is full height.
-        assert_eq!(size(&s, 0), ((100.0 - g) as u32, (60.0 - g) as u32));
+        // Across the horizontal divider the TOP pane gives up the larger half (today
+        // splits in Blender's y-up frame).
+        assert_eq!(
+            size(&s, 0),
+            ((100.0 - g) as u32, (60.0 - VIEW_GAP_AFTER) as u32)
+        );
         assert_eq!(size(&s, 1), ((100.0 - (VIEW_GAP - g)) as u32, 120));
         for v in &mut s.views {
             v.camera.zoom_extents([-8.0; 3], [8.0; 3]);
@@ -1933,7 +1944,10 @@ mod pane_modes {
         assert_eq!(size(&s, 3).0, (80.0 - VIEW_GAP) as u32);
         s.close_view().unwrap();
         assert_eq!(s.rects, layout::three());
-        assert_eq!(size(&s, 0), ((100.0 - g) as u32, (60.0 - g) as u32));
+        assert_eq!(
+            size(&s, 0),
+            ((100.0 - g) as u32, (60.0 - VIEW_GAP_AFTER) as u32)
+        );
         assert_eq!(
             s.views[1].camera.cplane,
             camera::CPLANE_RIGHT,
