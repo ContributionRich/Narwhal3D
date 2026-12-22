@@ -1135,6 +1135,9 @@ mod window {
         let el = EventLoop::new().map_err(|e| e.to_string())?;
         let opened = loaded.2.clone();
         let mut app = super::make_app(loaded, args.mode, args.size.1);
+        // The interface scale follows the window as in today's app (Automatic: 1.3 at
+        // 2560 x 1348). Only the headless path set this, so a real window stayed at 1.0.
+        app.hud.follow_interface_scale = true;
         app.dialogs = cfg!(feature = "dialogs");
         app.recent_store = Some(super::recent_store());
         if !args.bare {
