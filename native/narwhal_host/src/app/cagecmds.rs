@@ -1128,13 +1128,30 @@ mod tests {
             .iter()
             .find(|o| o.id_string() == bx)
             .unwrap();
-        let pts = captive_points(&o.geometry).unwrap();
-        let lo = (0..3).map(|i| pts.iter().map(|p| p[i]).fold(f64::INFINITY, f64::min));
-        let hi = (0..3).map(|i| pts.iter().map(|p| p[i]).fold(f64::NEG_INFINITY, f64::max));
-        let (lo, hi): (Vec<f64>, Vec<f64>) = (lo.collect(), hi.collect());
-        let (lo, hi) = ([lo[0], lo[1], lo[2]], [hi[0], hi[1], hi[2]]);
-        close(lo, [2.0, 0.0, 0.0]);
-        close(hi, [6.0, 1.0, 1.0]);
+        // The box is an exact recipe solid (6 PLANE faces): its exact bounds.
+        let Geometry::Solid(s) = &o.geometry else {
+            panic!("the box stays an exact solid")
+        };
+        let (lo, hi) = crate::exact::tight_bounds(s).unwrap();
+        // A stretched box is rebuilt on six planes whose vertices carry OCCT's 1e-7
+        // tolerance, which tight_bounds includes (geometry_core
+        // `rigid_move_scale_and_stretch_are_exact_and_singular_is_refused`).
+        for (g, w) in lo.iter().chain(&hi).zip([2.0, 0.0, 0.0, 6.0, 1.0, 1.0]) {
+            assert!((g - w).abs() <= 2e-7, "{lo:?} {hi:?}");
+        }
+        let id = narwhal_host_document::Id(o.id);
+        let summary = a
+            .history
+            .authority
+            .as_ref()
+            .unwrap()
+            .doc
+            .exact_solid_summary(id);
+        assert_eq!(
+            summary.unwrap(),
+            "6 faces: Plane 6, closed",
+            "still six planes"
+        );
         let o = a
             .scene
             .doc

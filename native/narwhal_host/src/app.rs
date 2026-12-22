@@ -3289,6 +3289,22 @@ impl App {
                 let g = Geometry::Curve(effects_curves::rounded_rectangle(c, r)?);
                 label(g, h, doc, "rounded rectangle")
             }
+            // GEOMETRY RULE: with OCCT the Box is an exact `box` recipe solid (6 PLANE
+            // faces), as `bridge.make_box` records one; an openNURBS box is six bilinear
+            // B-spline patches, which booleans, Properties and STEP then saw as BSPLINE.
+            Effect::Box(a, b, height, p) if cfg!(feature = "exact") => {
+                let c = geom::box_corners(a, b, height, p.x, p.y, p.z)
+                    .ok_or("the box has no volume")?;
+                let d = |k: usize| [0, 1, 2].map(|i| c[k][i] - c[0][i]);
+                let (e1, e2, e3) = (d(1), d(3), d(4));
+                let n = |v: [f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+                let (l1, l2, l3) = (n(e1), n(e2), n(e3));
+                let unit = |v: [f64; 3], l: f64| [v[0] / l, v[1] / l, v[2] / l];
+                let m = geom::from_columns([unit(e1, l1), unit(e2, l2), unit(e3, l3), c[0]]);
+                let recipe = serde_json::json!({"kind": "box", "dx": l1, "dy": l2, "dz": l3,
+                    "xform": m.to_vec()});
+                label(exact_solid("box", recipe)?, h, doc, "box")
+            }
             Effect::Box(a, b, height, p) => match geom::boxed(a, b, height, p.x, p.y, p.z) {
                 Some(g) => {
                     if let Some(auth) = h.authority.as_mut() {
@@ -7376,13 +7392,24 @@ mod tests {
         assert_eq!(cvs(&a, 2), (2, 5, false));
         typed(&mut a, "Box\n0,0,0\n3,2,0\n4\n");
         match &a.scene.doc.objects[3].geometry {
-            Geometry::Brep { faces, edges } => assert_eq!((faces.len(), edges.len()), (6, 12)),
+            // With OCCT the box is an exact `box` recipe solid (6 PLANE faces).
+            #[cfg(feature = "exact")]
+            Geometry::Solid(s) => {
+                let (lo, hi) = crate::exact::tight_bounds(s).unwrap();
+                for (g, w) in lo.iter().chain(&hi).zip([0.0, 0.0, 0.0, 3.0, 2.0, 4.0]) {
+                    assert!((g - w).abs() < 1e-9, "{lo:?} {hi:?}");
+                }
+            }
+            #[cfg(not(feature = "exact"))]
+            Geometry::Brep { faces, edges } => {
+                assert_eq!((faces.len(), edges.len()), (6, 12));
+                assert_eq!(
+                    geom::bounds(&a.scene.doc.objects[3].geometry),
+                    Some(([0.0; 3], [3.0, 2.0, 4.0]))
+                );
+            }
             g => panic!("{g:?}"),
         }
-        assert_eq!(
-            geom::bounds(&a.scene.doc.objects[3].geometry),
-            Some(([0.0; 3], [3.0, 2.0, 4.0]))
-        );
         assert!(!a.scene.shaded.triangles.is_empty(), "the box is displayed");
         // Each was one Undo record.
         for n in (0..4).rev() {
@@ -9575,6 +9602,61 @@ mod command_breadth {
             );
             assert!(a.scene.doc.objects.is_empty());
         }
+    }
+
+    /// GEOMETRY RULE (docs/KERNEL.md): every typed solid producer is ANALYTIC in the
+    /// exact master, after a .narwhal and a .3dm round trip, and in exported STEP: a Box
+    /// is 6 PLANE faces, never 6 B-spline patches. MEASURED defect: the typed Box was a
+    /// master-less openNURBS box (bilinear NURBS faces), so Properties, booleans and STEP
+    /// saw `BSPLINE 6`.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn typed_solids_are_analytic_in_master_files_and_step() {
+        let dir = std::env::temp_dir().join(format!("nw-analytic-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let check = |a: &mut App, what: &str, want: &str| {
+            let id = narwhal_host_document::Id(a.scene.doc.objects.last().unwrap().id);
+            let auth = a.history.authority.as_mut().unwrap();
+            let summary = auth.doc.exact_solid_summary(id).unwrap();
+            assert!(!summary.contains("BSPLINE"), "{what}: {summary}");
+            assert_eq!(summary, want, "{what} master");
+            let step = dir.join(format!("{what}.step"));
+            auth.export(&[id], &step).unwrap();
+            let text = std::fs::read_to_string(&step).unwrap();
+            assert!(
+                !text.contains("B_SPLINE_SURFACE"),
+                "{what}: STEP has B-spline faces"
+            );
+            for name in ["s.narwhal", "s.3dm"] {
+                let path = dir.join(format!("{what}-{name}"));
+                auth.save(&path).unwrap();
+                let (b, _) = crate::authority::Authority::open(&path).unwrap();
+                let m = b.doc.exact_solid_summary(id).unwrap();
+                assert_eq!(m, want, "{what} reopened from {name}");
+            }
+        };
+        let mut a = app();
+        typed(&mut a, "Box\n0,0,0\n3,2,0\n4\n");
+        check(&mut a, "box", "6 faces: Plane 6, closed");
+        let bx = a.scene.doc.objects.last().unwrap().id_string();
+        typed(&mut a, "Box\n0,0,0\n-3,-2,0\n4\n");
+        assert_eq!(a.scene.doc.objects.len(), 2, "a second box");
+        check(&mut a, "box-negative", "6 faces: Plane 6, closed");
+        typed(&mut a, "Cylinder\n1.5,1,-1\n0.5\n6\n");
+        check(&mut a, "cylinder", "3 faces: Plane 2, Cylinder 1, closed");
+        let cyl = a.scene.doc.objects.last().unwrap().id_string();
+        typed(&mut a, "Sphere\n10,0,0\n2\n");
+        check(&mut a, "sphere", "1 faces: Sphere 1, closed");
+        typed(&mut a, "Cone\n20,0,0\n2\n5\n");
+        check(&mut a, "cone", "2 faces: Plane 1, Cone 1, closed");
+        typed(&mut a, "Circle\n30,0,0\n2\n");
+        a.scene.selected = vec![(a.scene.doc.objects.len() - 1) as u32];
+        typed(&mut a, "ExtrudeCrv\nSolid=Yes\n5\n");
+        check(&mut a, "extrude", "3 faces: Plane 2, Cylinder 1, closed");
+        a.scene.selected.clear();
+        typed(&mut a, &format!("BooleanDifference\n{bx}\n\n{cyl}\n\n"));
+        check(&mut a, "difference", "7 faces: Plane 6, Cylinder 1, closed");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// An exact OCCT cylinder recipe in the active CPlane (3 faces in OCCT).
@@ -13699,8 +13781,13 @@ mod typed_selection {
         let mut a = four_views();
         typed(&mut a, "Plane\n0,0,0\n2,2,0\n");
         typed(&mut a, "Box\n20,0,0\n22,2,0\n2\n");
+        // With OCCT the box is an exact recipe solid; without, a master-less brep.
         assert!(
-            matches!(&a.scene.doc.objects[1].geometry, Geometry::Brep { faces, .. } if faces.len() == 6)
+            matches!(
+                &a.scene.doc.objects[1].geometry,
+                Geometry::Brep { faces, .. } if faces.len() == 6
+            ) || (cfg!(feature = "exact")
+                && matches!(&a.scene.doc.objects[1].geometry, Geometry::Solid(_)))
         );
         let sel = |a: &mut App, c: &str| {
             a.scene.selected.clear();
