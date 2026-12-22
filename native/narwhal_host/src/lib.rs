@@ -641,6 +641,20 @@ impl Scene {
         }
     }
 
+    /// What [`Scene::draw`] depends on besides the renderer's uploads: every visible
+    /// view's camera, display mode and grid, and the frame size. Hover and menu frames
+    /// leave it unchanged, so the cached viewport image is reused ([`SceneCache`]).
+    pub fn draw_key(&self, generation: u64, width: u32, height: u32) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (generation, width, height).hash(&mut h);
+        for k in self.visible_views() {
+            let v = &self.views[k];
+            format!("{:?}{:?}{:?}", v.camera, v.mode, v.grid_render()).hash(&mut h);
+        }
+        h.finish()
+    }
+
     /// View `k` rendered offscreen at its own size: (width, height, RGBA8 rows top
     /// first), as displayed (display mode, pictures, selection).
     pub fn capture(&self, gpu: &Gpu, k: usize) -> Result<(u32, u32, Vec<u8>), String> {
@@ -2077,5 +2091,85 @@ mod pane_modes {
             "coarse wire samples {} should lie strictly inside exact {want_zmax}",
             tess_hi[2]
         );
+    }
+}
+
+/// The viewports' image, kept between frames. Chrome-only frames (hover, menus, the
+/// command line, panels) copy it instead of redrawing every view: a full scene draw on
+/// each hover cost 500-1000 ms under load (owner report: dragging and curve creation lag).
+/// `generation` must be bumped whenever the renderer's uploads change
+/// ([`SceneCache::invalidate`]).
+#[derive(Default)]
+pub struct SceneCache {
+    texture: Option<(wgpu::Texture, u32, u32, wgpu::TextureFormat)>,
+    key: Option<u64>,
+    generation: u64,
+    /// How many times the scene was actually drawn (tests and tracing).
+    pub scene_draws: u64,
+}
+
+impl SceneCache {
+    pub fn invalidate(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    /// Draws `scene` into the cache when its [`Scene::draw_key`] changed, then copies the
+    /// cache to `target` (which needs `COPY_DST`, the same size, and a copy-compatible
+    /// format). `view_format` is the format the viewport draws through.
+    #[allow(clippy::too_many_arguments)]
+    pub fn present(
+        &mut self,
+        scene: &Scene,
+        gpu: &Gpu,
+        renderer: &Renderer,
+        depth: &wgpu::TextureView,
+        target: &wgpu::Texture,
+        view_format: Option<wgpu::TextureFormat>,
+    ) {
+        let (w, h, format) = (target.width(), target.height(), target.format());
+        let key = scene.draw_key(self.generation, w, h);
+        let fits = matches!(&self.texture, Some((_, tw, th, f)) if (*tw, *th, *f) == (w, h, format));
+        if !fits {
+            let views: Vec<wgpu::TextureFormat> = view_format.into_iter().collect();
+            let t = gpu.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("scene cache"),
+                size: wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &views,
+            });
+            self.texture = Some((t, w, h, format));
+            self.key = None;
+        }
+        let (tex, ..) = self.texture.as_ref().expect("cache texture");
+        if self.key != Some(key) {
+            let view = tex.create_view(&wgpu::TextureViewDescriptor {
+                format: view_format,
+                ..Default::default()
+            });
+            scene.draw(gpu, renderer, &view, depth);
+            self.key = Some(key);
+            self.scene_draws += 1;
+        }
+        let mut enc = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("scene cache copy") });
+        enc.copy_texture_to_texture(
+            tex.as_image_copy(),
+            target.as_image_copy(),
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+        );
+        gpu.queue.submit([enc.finish()]);
     }
 }

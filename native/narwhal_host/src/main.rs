@@ -389,6 +389,9 @@ mod window {
         renderer: Renderer,
         overlay: narwhal_host::ui::Overlay,
         depth: wgpu::TextureView,
+        /// The viewports' image between chrome-only frames (None: the surface cannot
+        /// be a copy destination, so every frame draws the scene).
+        cache: Option<narwhal_host::SceneCache>,
     }
 
     /// The system clipboard (arboard), falling back to an in-process one.
@@ -531,12 +534,18 @@ mod window {
                     c.geometry |= more.geometry;
                 }
                 if std::mem::take(&mut self.app.scene.preview_dirty) {
+                    if let Some(cache) = &mut live.cache {
+                        cache.invalidate();
+                    }
                     self.app
                         .scene
                         .upload_previews(&live.gpu, &mut live.renderer);
                     live.window.request_redraw();
                 }
                 if c.upload || c.geometry {
+                    if let Some(cache) = &mut live.cache {
+                        cache.invalidate();
+                    }
                     live.renderer.mode = self.app.mode;
                     self.app.scene.upload(&live.gpu, &mut live.renderer);
                 }
@@ -550,6 +559,9 @@ mod window {
             if let Some(live) = &mut self.live {
                 if self.app.scene.refresh_wires() {
                     self.app.scene.upload(&live.gpu, &mut live.renderer);
+                    if let Some(c) = &mut live.cache {
+                        c.invalidate();
+                    }
                 }
                 let frame = match live.surface.get_current_texture() {
                     wgpu::CurrentSurfaceTexture::Success(f)
@@ -564,9 +576,20 @@ mod window {
                     format: live.config.view_formats.first().copied(),
                     ..Default::default()
                 });
-                self.app
-                    .scene
-                    .draw(&live.gpu, &live.renderer, &viewport, &live.depth);
+                match &mut live.cache {
+                    Some(cache) => cache.present(
+                        &self.app.scene,
+                        &live.gpu,
+                        &live.renderer,
+                        &live.depth,
+                        &frame.texture,
+                        live.config.view_formats.first().copied(),
+                    ),
+                    None => self
+                        .app
+                        .scene
+                        .draw(&live.gpu, &live.renderer, &viewport, &live.depth),
+                }
                 let (w, h) = (live.config.width, live.config.height);
                 if let Err(e) = live
                     .overlay
@@ -713,8 +736,14 @@ mod window {
                         .flags
                         .contains(wgpu::DownlevelFlags::SURFACE_VIEW_FORMATS)
             });
+            // The viewport image is copied in from the scene cache on chrome-only frames.
+            let copy_in = caps.usages.contains(wgpu::TextureUsages::COPY_DST);
             let config = wgpu::SurfaceConfiguration {
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                usage: if copy_in {
+                    wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST
+                } else {
+                    wgpu::TextureUsages::RENDER_ATTACHMENT
+                },
                 format,
                 width: size.width.max(1),
                 height: size.height.max(1),
@@ -761,6 +790,7 @@ mod window {
                 renderer,
                 overlay,
                 depth,
+                cache: copy_in.then(narwhal_host::SceneCache::default),
             });
         }
 

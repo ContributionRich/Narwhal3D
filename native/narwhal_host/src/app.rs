@@ -2584,6 +2584,30 @@ impl App {
         self.runner.preview_points().last().copied()
     }
 
+    /// The nearest picked point of the running command within the snap radius, and its
+    /// pixel distance (`_in_progress_snap_targets`; End or Point snaps).
+    fn in_progress_snap(&self, camera: &crate::camera::Camera, x: f64, y: f64, modes: Modes) -> Option<(P3, f64)> {
+        if !modes.osnap {
+            return None;
+        }
+        let active = self.osnap.active(modes.suspend, modes.first_point);
+        if !(active.contains(narwhal_host_snaps::Mode::End)
+            || active.contains(narwhal_host_snaps::Mode::Point))
+        {
+            return None;
+        }
+        let mut picked = self.runner.preview_points();
+        picked.extend(self.crv3_picked());
+        picked
+            .into_iter()
+            .filter_map(|p| {
+                let s = snap::project(camera, p)?;
+                let d = (s.0 - x).hypot(s.1 - y);
+                (d <= self.osnap.radius_px).then_some((p, d))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
     fn snapped(&self, x: f64, y: f64) -> Option<Snapped> {
         let mut planar_camera = *self.view_camera(x, y)?;
         let from = self.runner.active_name().and(self.from());
@@ -2594,17 +2618,59 @@ impl App {
         }
         let camera = &planar_camera;
         let lock = from.and(self.lock);
-        snap::snap(
+        let modes = self.modes();
+        let hit = snap::snap(
             camera,
             &self.scene.doc,
             &self.scene.exact,
             self.mode.opaque().then_some(&self.scene.shaded),
             x,
             y,
-            self.modes(),
+            modes,
             (from, lock),
             &self.osnap,
-        )
+        );
+        // MEASURED ui.pick_point + snap_at: a step measuring along an axis (Box/Cylinder
+        // height, Vertical, an extrusion distance) projects the cursor onto that axis
+        // instead of the CPlane; an object snap still wins, and Grid snap rounds the
+        // distance along the axis (`_grid_snap_axis_point`).
+        // MEASURED ui._in_progress_snap_targets: the running command's picked points are
+        // End/Point targets (how a polyline closes on its own start); they are not in
+        // the document until the command finishes, so the document snapper cannot see
+        // them. The nearer of the two on screen wins (`osnap.best_on_screen`).
+        let hit = match self.in_progress_snap(camera, x, y, modes) {
+            Some((p, d)) => {
+                let doc_d = hit
+                    .filter(|h| matches!(h.kind, Some(snap::SnapKind::Osnap(_))))
+                    .and_then(|h| snap::project(camera, h.point))
+                    .map(|s| (s.0 - x).hypot(s.1 - y));
+                if doc_d.is_some_and(|dd| dd <= d) {
+                    hit
+                } else {
+                    Some(snap::Snapped {
+                        point: p,
+                        kind: Some(snap::SnapKind::Osnap(narwhal_host_snaps::Mode::End)),
+                    })
+                }
+            }
+            None => hit,
+        };
+        if hit.is_some_and(|h| matches!(h.kind, Some(snap::SnapKind::Osnap(_)))) {
+            return hit;
+        }
+        if let Some(axis) = self.runner.axis_constraint().or_else(|| self.crv3_axis()) {
+            let (o, d) = camera.ray(x, y);
+            if let Some(mut p) = snap::ray_axis_point(o, d, axis.0, axis.1) {
+                if modes.grid && modes.grid_spacing > 0.0 {
+                    p = snap::grid_along_axis(p, axis.0, axis.1, modes.grid_spacing);
+                }
+                return Some(snap::Snapped {
+                    point: p,
+                    kind: None,
+                });
+            }
+        }
+        hit
     }
 
     /// Recompute everything the UI shows from the current state.
@@ -3065,6 +3131,18 @@ impl App {
                 .or_else(|| self.runner.dynamic_preview(snapped.map(|s| s.point)))
                 .or_else(|| snapped.map(|s| vec![self.preview_shape(s.point)]))
                 .unwrap_or_default();
+            // MEASURED preview.preview_circle: at the Radius/Diameter prompt the rubber
+            // band runs from the centre to the cursor with the circle (mouse QA #8).
+            if let (Some("Circle"), Some(s), [c]) = (
+                self.runner.active_name(),
+                snapped,
+                self.runner.preview_points().as_slice(),
+            ) {
+                let p = self.runner.prompt().unwrap_or("");
+                if p.starts_with("Radius") || p.starts_with("Diameter") {
+                    wires.push(vec![*c, s.point]);
+                }
+            }
             if let Some(m) = &ghost {
                 wires.extend(self.ghost_wires(m));
             }
@@ -6517,8 +6595,9 @@ impl App {
     }
 }
 
-/// The Gumball (`host_gumball` + [`crate::gumball`]): shown on a selection when no
-/// command runs and the Gumball status pane is on; a drag previews and then applies
+/// The Gumball (`host_gumball` + [`crate::gumball`]): shown on a selection while the
+/// Gumball status pane is on -- also while a command picks points (MEASURED ui.py
+/// `draw_gumball` has no command check; only its hit-test does); a drag previews and then applies
 /// its matrix EXACTLY to the selection as ONE Undo record; a click on an arrow, arc or
 /// scale handle asks for a typed distance / angle / factor; Alt during a move drag
 /// copies (a tap toggles, a hold of 250 ms or more is momentary).
@@ -6528,7 +6607,6 @@ impl App {
             || (self.scene.selected.is_empty()
                 && self.sel_points.is_empty()
                 && self.sel_parts.is_empty())
-            || self.runner.active_name().is_some()
         {
             return None;
         }
@@ -6549,6 +6627,10 @@ impl App {
 
     /// A press on a Gumball handle begins its drag; true when the Gumball took it.
     fn gumball_press(&mut self, x: f64, y: f64, shift: bool, ctrl: bool) -> bool {
+        // MEASURED ui.py (gumball hover/press): no handle reacts while a command runs.
+        if self.runner.active_name().is_some() {
+            return false;
+        }
         let Some(view) = self.scene.view_at(x, y) else {
             return false;
         };
