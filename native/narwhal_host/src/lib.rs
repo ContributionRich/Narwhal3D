@@ -2130,7 +2130,8 @@ impl SceneCache {
     ) {
         let (w, h, format) = (target.width(), target.height(), target.format());
         let key = scene.draw_key(self.generation, w, h);
-        let fits = matches!(&self.texture, Some((_, tw, th, f)) if (*tw, *th, *f) == (w, h, format));
+        let fits =
+            matches!(&self.texture, Some((_, tw, th, f)) if (*tw, *th, *f) == (w, h, format));
         if !fits {
             let views: Vec<wgpu::TextureFormat> = view_format.into_iter().collect();
             let t = gpu.device.create_texture(&wgpu::TextureDescriptor {
@@ -2162,7 +2163,9 @@ impl SceneCache {
         }
         let mut enc = gpu
             .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("scene cache copy") });
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("scene cache copy"),
+            });
         enc.copy_texture_to_texture(
             tex.as_image_copy(),
             target.as_image_copy(),
@@ -2173,5 +2176,45 @@ impl SceneCache {
             },
         );
         gpu.queue.submit([enc.finish()]);
+    }
+}
+
+/// How the main window opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowStart {
+    pub maximized: bool,
+    /// Logical size: the restored (un-maximized) size, or the window's size when not
+    /// maximized.
+    pub size: (u32, u32),
+}
+
+/// The main window at startup. Today's app (Blender's main window) opens maximized on
+/// every start, direct or through the welcome window, and does not keep a size between
+/// sessions (DERIVED: Blender's default initial window state is maximized; the app saves
+/// no window geometry in its preferences). `--size W H` (scripted runs) opens at
+/// exactly that size. Before this the window opened at winit's 800 x 600 default.
+pub fn window_start(size: Option<(u32, u32)>) -> WindowStart {
+    match size {
+        Some(size) => WindowStart {
+            maximized: false,
+            size,
+        },
+        // OURS: the size it restores to when un-maximized.
+        None => WindowStart {
+            maximized: true,
+            size: (1280, 800),
+        },
+    }
+}
+
+#[cfg(test)]
+mod window_start_tests {
+    #[test]
+    fn the_window_opens_maximized_unless_a_size_is_given() {
+        let w = super::window_start(None);
+        assert!(w.maximized, "today's app opens maximized");
+        assert!(w.size.0 > 800 && w.size.1 > 600, "never winit's 800 x 600");
+        let s = super::window_start(Some((1600, 1000)));
+        assert_eq!((s.maximized, s.size), (false, (1600, 1000)));
     }
 }
