@@ -119,7 +119,7 @@ pub enum CommandId {
     /// `ArcBlend`: a two-arc blend between two curve ends (NEW: no compatibility twin).
     ArcBlend = 73,
     /// #1287: split multi-span NURBS curves into exact single-span Beziers.
-    ConvertToSingleSpans = 92,
+    ConvertToSingleSpans = 93,
     Join = 42,
     /// `Fillet` (curves): a tangent arc of a radius between two curves, trimming them.
     Fillet = 40,
@@ -217,7 +217,7 @@ impl CommandId {
             45 => Some(Self::Curvature),
             46 => Some(Self::CrvDeviation),
             73 => Some(Self::ArcBlend),
-            92 => Some(Self::ConvertToSingleSpans),
+            93 => Some(Self::ConvertToSingleSpans),
             57 => Some(Self::PlanarSrf),
             58 => Some(Self::EdgeSrf),
             59 => Some(Self::Cap),
@@ -1458,7 +1458,7 @@ pub enum EffectKind {
     CreateArcBlend = 68,
     /// One ConvertToSingleSpans run (#1287): names via `nc_session_effect_names`, exact
     /// single-span pieces via `nc_session_effect_curve`; `rows()` carries the piece counts.
-    ConvertToSingleSpans = 88,
+    ConvertToSingleSpans = 89,
     /// Surface commands (`surface_cmds`): names = inputs (Sweep1: rail then sections);
     /// points = `SurfaceRequest::rows`. APPLIED text = the created display names.
     CreatePlanarSrf = 55,

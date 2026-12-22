@@ -270,6 +270,31 @@ impl App {
         extra: Vec<hd::Object>,
         group: bool,
     ) -> Result<(Vec<String>, Option<String>), String> {
+        let made = made.into_iter().map(|m| (m, None)).collect();
+        self.commit_exact_layered_grouped(label, remove, made, layer, extra, group)
+    }
+
+    /// [`Self::commit_exact`] with a layer per new object (a `None` entry uses `layer`,
+    /// or the current layer when that is `None` too), still ONE Undo record.
+    fn commit_exact_layered(
+        &mut self,
+        label: &str,
+        remove: &[String],
+        made: Vec<(Made, Option<hd::Id>)>,
+    ) -> Result<Vec<String>, String> {
+        self.commit_exact_layered_grouped(label, remove, made, None, Vec::new(), false)
+            .map(|(names, _)| names)
+    }
+
+    fn commit_exact_layered_grouped(
+        &mut self,
+        label: &str,
+        remove: &[String],
+        made: Vec<(Made, Option<hd::Id>)>,
+        layer: Option<hd::Id>,
+        extra: Vec<hd::Object>,
+        group: bool,
+    ) -> Result<(Vec<String>, Option<String>), String> {
         let remove = remove
             .iter()
             .map(|n| self.id_named(n))
@@ -284,10 +309,10 @@ impl App {
             None => a.layer()?,
         };
         let mut objects = Vec::new();
-        for m in made {
+        for (m, own_layer) in made {
             objects.push(
                 a.doc
-                    .new_object(m.archive, layer)
+                    .new_object(m.archive, own_layer.unwrap_or(layer))
                     .map_err(|e| e.message().to_string())?,
             );
         }
@@ -1389,27 +1414,35 @@ impl App {
             return Err("ConvertToSingleSpans: one span count per curve is required".into());
         }
         let mut made = Vec::with_capacity(r.curves.len());
-        for out in &r.curves {
-            let Geometry::Curve(c) = curve_of(out)? else {
-                return Err("ConvertToSingleSpans: the output is not one curve".into());
+        let mut next = 0;
+        for (k, name) in r.names.iter().enumerate() {
+            // Each source's pieces go on that source's own layer.
+            let layer = match self.history.authority.as_ref() {
+                Some(a) => self
+                    .id_named(name)
+                    .ok()
+                    .and_then(|id| a.doc.object(id))
+                    .map(|o| o.attributes.layer),
+                None => None,
             };
-            made.push(nurbs(&c)?);
+            let end = next + r.spans[k];
+            for out in &r.curves[next..end] {
+                let Geometry::Curve(c) = curve_of(out)? else {
+                    return Err("ConvertToSingleSpans: the output is not one curve".into());
+                };
+                made.push((nurbs(&c)?, layer));
+            }
+            next = end;
+        }
+        if next != r.curves.len() {
+            return Err("ConvertToSingleSpans: one span count per curve is required".into());
         }
         let remove = if r.delete_input {
             r.names.clone()
         } else {
             Vec::new()
         };
-        // The pieces go where their first source curve lives.
-        let layer = match (self.history.authority.as_ref(), r.names.first()) {
-            (Some(a), Some(name)) => self
-                .id_named(name)
-                .ok()
-                .and_then(|id| a.doc.object(id))
-                .map(|o| o.attributes.layer),
-            _ => None,
-        };
-        self.commit_exact("ConvertToSingleSpans", &remove, made, layer, Vec::new())?;
+        self.commit_exact_layered("ConvertToSingleSpans", &remove, made)?;
         Ok((r.names.len().to_string(), true))
     }
 
@@ -2509,9 +2542,10 @@ mod tests {
     /// A curve already in single-span form is reported and left untouched.
     #[test]
     fn convert_to_single_spans_reports_an_already_single_span_curve() {
-        if !narwhal_host_document::opennurbs_available() {
-            return; // the document authority needs the openNURBS glue
-        }
+        assert!(
+            narwhal_host_document::opennurbs_available(),
+            "the document authority needs the openNURBS glue; this test must not skip"
+        );
         let mut a = app();
         typed(&mut a, "New\n");
         typed(&mut a, "Line\n0,0,0\n5,0,0\n");
@@ -2520,6 +2554,78 @@ mod tests {
         assert!(last(&a).contains("already single span"), "{}", last(&a));
         assert_eq!(a.scene.doc.objects.len(), 1);
         assert_eq!(names(&a), vec![name]);
+    }
+
+    /// Two multi-span curves on different layers: each source's pieces land on its own
+    /// source's layer, all in ONE Undo record.
+    #[test]
+    fn convert_to_single_spans_keeps_each_sources_layer_in_one_undo() {
+        assert!(
+            narwhal_host_document::opennurbs_available(),
+            "the document authority needs the openNURBS glue; this test must not skip"
+        );
+        let mut a = app();
+        typed(&mut a, "New\n");
+        let curve_text = "Curve\n0,0,0\n1,2,0\n2,-1,0\n3,2,0\n4,0,0\n\n";
+        typed(&mut a, curve_text);
+        let other = a
+            .history
+            .authority
+            .as_mut()
+            .unwrap()
+            .new_layer(narwhal_host_document::Id::NIL)
+            .unwrap();
+        a.history
+            .authority
+            .as_mut()
+            .unwrap()
+            .set_current_layer(other)
+            .unwrap();
+        typed(&mut a, "Curve\n0,10,0\n1,12,0\n2,9,0\n3,12,0\n4,10,0\n\n");
+        assert_eq!(a.scene.doc.objects.len(), 2, "{:?}", a.hud.cmd.transcript());
+        let n = names(&a);
+        let layer_of = |a: &super::App, k: usize| {
+            let auth = a.history.authority.as_ref().unwrap();
+            let id = narwhal_host_document::Id(a.scene.doc.objects[k].id);
+            auth.doc.object(id).unwrap().attributes.layer
+        };
+        let (home, second) = (layer_of(&a, 0), layer_of(&a, 1));
+        assert_ne!(home, second, "the two sources are on different layers");
+        let spans_of = |a: &super::App, k: usize| {
+            let Geometry::Curve(c) = &a.scene.doc.objects[k].geometry else {
+                panic!("not a curve")
+            };
+            let count = c.cvs.len() / 4;
+            let order = c.order;
+            (0..=count - order)
+                .filter(|&s| c.knots[s + order - 1] > c.knots[s + order - 2])
+                .count()
+        };
+        let (spans0, spans1) = (spans_of(&a, 0), spans_of(&a, 1));
+        assert!(spans0 > 1 && spans1 > 1, "{spans0} {spans1}");
+        typed(
+            &mut a,
+            &format!("ConvertToSingleSpans\n{}\n{}\n\n", n[0], n[1]),
+        );
+        let t = a.hud.cmd.transcript().join("\n");
+        assert_eq!(a.scene.doc.objects.len(), 2 + spans0 + spans1, "{t}");
+        let mut k = 2;
+        for _ in 0..spans0 {
+            assert_eq!(layer_of(&a, k), home, "piece {k} stays on source 0's layer");
+            k += 1;
+        }
+        for _ in 0..spans1 {
+            assert_eq!(
+                layer_of(&a, k),
+                second,
+                "piece {k} stays on source 1's layer"
+            );
+            k += 1;
+        }
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 2, "one Undo record");
+        assert_eq!(names(&a), n);
+        assert_eq!((layer_of(&a, 0), layer_of(&a, 1)), (home, second));
     }
 
     #[test]

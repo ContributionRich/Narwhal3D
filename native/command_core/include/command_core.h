@@ -117,7 +117,7 @@ extern "C" {
 #define NC_COMMAND_ARC_BLEND 73u /* two curves (with SubCrv), then each curve's data: two exact tangent arcs; CREATE_ARC_BLEND */
 #define NC_COMMAND_CURVATURE 45u /* #978: exact curve/surface curvature reporting and MarkCurvature */
 #define NC_COMMAND_EVALUATE_UV_PT 91u /* #979: surface (u,v) inverse evaluation, CreatePoint/Normalized options */
-#define NC_COMMAND_CONVERT_TO_SINGLE_SPANS 92u /* #1287: select multi-span curves (DeleteInput option, default No); each curve's exact NURBS form is fed with nc_session_feed_curve and split exactly at its interior knots into single-span Beziers; CREATE_CONVERT_TO_SINGLE_SPANS */
+#define NC_COMMAND_CONVERT_TO_SINGLE_SPANS 93u /* #1287: select multi-span curves (DeleteInput option, default No); each curve's exact NURBS form is fed with nc_session_feed_curve and split exactly at its interior knots into single-span Beziers; CREATE_CONVERT_TO_SINGLE_SPANS */
 
 #define NC_INPUT_ENTER 1u
 #define NC_INPUT_CANCEL 2u
@@ -470,7 +470,7 @@ extern "C" {
 #define NC_EFFECT_MOVE_EDGE 54u
 #define NC_EFFECT_CREATE_SWEEP2 67u
 #define NC_EFFECT_CREATE_ARC_BLEND 68u
-#define NC_EFFECT_CONVERT_TO_SINGLE_SPANS 88u
+#define NC_EFFECT_CONVERT_TO_SINGLE_SPANS 89u
 
 /* CrvDeviation: role 0/1 select first/second curve (option SubCrv), role 2 host feeds
  * both curves via nc_session_feed_curve, role 3 SubCrv picker active, role 4 markers

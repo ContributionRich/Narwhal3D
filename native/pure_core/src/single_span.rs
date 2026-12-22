@@ -158,9 +158,12 @@ fn insert_knot_once(p: usize, full: &mut Vec<f64>, cvs: &mut Vec<[f64; 4]>, u: f
 
 /// Splits a NURBS curve into its exact single-span Bezier pieces by knot insertion.
 ///
-/// `cvs` holds homogeneous `x*w, y*w, z*w, w` per control point (openNURBS form). Every
-/// interior knot is inserted to multiplicity `degree`, then each positive span is
-/// returned as one clamped Bezier curve of the same degree, in domain order.
+/// `cvs` holds homogeneous `x*w, y*w, z*w, w` per control point (openNURBS form). The
+/// domain ends and every interior knot are inserted to multiplicity `degree`, then
+/// each positive span is returned as one clamped Bezier curve of the same degree, in
+/// domain order. Raising the domain ends matters for unclamped and periodic curves:
+/// otherwise the first and last span's control points are de Boor points, not Bezier
+/// points.
 ///
 /// A curve with one span is returned unchanged with [`SingleSpanCurve::unchanged`] set.
 pub fn convert_to_single_spans(
@@ -198,8 +201,16 @@ pub fn convert_to_single_spans(
             insert_knot_once(p, &mut full, &mut points, u);
         }
     }
-    // With every interior knot at multiplicity `degree`, span `s` is the clamped Bezier
-    // with control points `points[s..=s + p]`.
+    // Clamp the domain ends too: unclamped and periodic curves start/end at a knot of
+    // multiplicity below `degree`, where the raw de Boor points of the first/last span
+    // are not its Bezier control points (and outer knots would still shape the span).
+    for u in [t0, t1] {
+        while multiplicity(&full, u) < p {
+            insert_knot_once(p, &mut full, &mut points, u);
+        }
+    }
+    // With the domain ends and every interior knot at multiplicity `degree`, span `s`
+    // is the clamped Bezier with control points `points[s..=s + p]`.
     let mut out = Vec::with_capacity(curve.span_count());
     for s in 0..=points.len() - p - 1 {
         let (a, b) = (full[s + p], full[s + p + 1]);
@@ -229,6 +240,7 @@ pub fn convert_to_single_spans(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::detmath::DetMath;
     use crate::nearest::Nurbs;
 
     fn w(p: [f64; 3]) -> [f64; 4] {
@@ -342,7 +354,7 @@ mod tests {
                 .collect();
             assert_eq!(got.len(), 4, "cubic piece {i}");
             for (g, w) in got.iter().zip(&want) {
-                let d = (0..3).map(|c| (g[c] - w[c]).powi(2)).sum::<f64>().sqrt();
+                let d = (0..3).map(|c| (g[c] - w[c]).dpowi(2)).sum::<f64>().sqrt();
                 assert!(d < 1e-12, "piece {i}: {g:?} != {w:?}");
             }
             assert_eq!(piece.knots, vec![a, a, a, b, b, b]);
@@ -352,10 +364,87 @@ mod tests {
                 let t = k as f64 / 4.0;
                 let u = a + t * (b - a);
                 let (ps, pf) = (source.point(u), fit.point(u));
-                let d = (0..3).map(|c| (ps[c] - pf[c]).powi(2)).sum::<f64>().sqrt();
+                let d = (0..3).map(|c| (ps[c] - pf[c]).dpowi(2)).sum::<f64>().sqrt();
                 assert!(d < 1e-12, "piece {i} at {t}: {pf:?} != {ps:?}");
             }
         }
+    }
+
+    /// Every piece of `pieces` is the source restricted to that piece's domain: at
+    /// equally spaced parameters inside each piece, the two curves agree to 1e-12.
+    fn assert_pieces_equal_source(
+        source: &Nurbs<'_>,
+        pieces: &[SingleSpanCurve],
+        expected_spans: &[(f64, f64)],
+    ) {
+        assert_eq!(pieces.len(), expected_spans.len());
+        for (i, (piece, &(a, b))) in pieces.iter().zip(expected_spans).enumerate() {
+            let p = piece.degree;
+            assert!(piece.is_single_span(), "piece {i} is not a clamped Bezier");
+            assert_eq!(
+                piece.knots,
+                std::iter::repeat_n(a, p)
+                    .chain(std::iter::repeat_n(b, p))
+                    .collect::<Vec<_>>(),
+                "piece {i} domain"
+            );
+            let fit = Nurbs::new(p + 1, &piece.knots, &piece.cvs, piece.rational).unwrap();
+            for k in 0..=8 {
+                let u = a + (b - a) * k as f64 / 8.0;
+                let (ps, pf) = (source.point(u), fit.point(u));
+                let d = (0..3).map(|c| (ps[c] - pf[c]).dpowi(2)).sum::<f64>().sqrt();
+                assert!(d < 1e-12, "piece {i} at {u}: {pf:?} != {ps:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn unclamped_cubic_splits_exactly_at_every_span() {
+        // openNURBS knots [0..7] with six control points: domain 2..5, three spans,
+        // and the domain ends have multiplicity 1 (not clamped).
+        let knots = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0];
+        let cvs = flat(&[
+            w([0.0, 0.0, 0.0]),
+            w([1.0, 3.0, 0.0]),
+            w([3.0, -1.0, 0.0]),
+            w([5.0, 4.0, 0.0]),
+            w([6.0, -2.0, 0.0]),
+            w([7.0, 1.0, 0.0]),
+        ]);
+        let source = Nurbs::new(4, &knots, &cvs, false).unwrap();
+        assert_eq!(source.domain(), (2.0, 5.0));
+        let pieces = convert_to_single_spans(3, &knots, &cvs).unwrap();
+        assert_pieces_equal_source(&source, &pieces, &[(2.0, 3.0), (3.0, 4.0), (4.0, 5.0)]);
+    }
+
+    #[test]
+    fn periodic_closed_cubic_splits_exactly_at_every_span() {
+        // A closed periodic uniform cubic: eight cyclic control points on a circle,
+        // wrapped by the first three at the end (eleven control points), openNURBS
+        // knots 1..13, domain 3..11 -> eight spans with unclamped ends.
+        let points: Vec<[f64; 3]> = (0..8)
+            .map(|k| {
+                let a = std::f64::consts::FRAC_PI_4 * k as f64;
+                [2.0 * a.dcos(), 2.0 * a.dsin(), 0.0]
+            })
+            .collect();
+        let wrapped: Vec<[f64; 4]> = (0..11).map(|k| w(points[k % 8])).collect();
+        let knots: Vec<f64> = (1..=13).map(|k| k as f64).collect();
+        let cvs = flat(&wrapped);
+        let source = Nurbs::new(4, &knots, &cvs, false).unwrap();
+        assert_eq!(source.domain(), (3.0, 11.0));
+        let (p0, p1) = (source.point(3.0), source.point(11.0));
+        let gap = (0..3).map(|c| (p0[c] - p1[c]).dpowi(2)).sum::<f64>().sqrt();
+        assert!(gap < 1e-12, "the source is closed: {p0:?} != {p1:?}");
+        let pieces = convert_to_single_spans(3, &knots, &cvs).unwrap();
+        let expected: Vec<(f64, f64)> = (3..11).map(|k| (k as f64, k as f64 + 1.0)).collect();
+        assert_pieces_equal_source(&source, &pieces, &expected);
+        // The pieces form the closed loop: first piece starts where the last ends.
+        let first = Nurbs::new(4, &pieces[0].knots, &pieces[0].cvs, false).unwrap();
+        let last = Nurbs::new(4, &pieces[7].knots, &pieces[7].cvs, false).unwrap();
+        let (s, e) = (first.point(3.0), last.point(11.0));
+        let gap = (0..3).map(|c| (s[c] - e[c]).dpowi(2)).sum::<f64>().sqrt();
+        assert!(gap < 1e-12, "the pieces close: {s:?} != {e:?}");
     }
 
     #[test]
@@ -379,7 +468,7 @@ mod tests {
             for k in 0..=5 {
                 let u = a + (b - a) * k as f64 / 5.0;
                 let (ps, pf) = (source.point(u), fit.point(u));
-                let d = (0..3).map(|c| (ps[c] - pf[c]).powi(2)).sum::<f64>().sqrt();
+                let d = (0..3).map(|c| (ps[c] - pf[c]).dpowi(2)).sum::<f64>().sqrt();
                 assert!(d < 1e-12, "{pf:?} != {ps:?}");
             }
         }
@@ -398,8 +487,8 @@ mod tests {
             // Even points lie on the circle; odd ones are the tangent intersection.
             let radius = if k % 2 == 0 { 1.0 } else { 1.0 / wq };
             cvs.extend([
-                radius * angle.cos() * weight,
-                radius * angle.sin() * weight,
+                radius * angle.dcos() * weight,
+                radius * angle.dsin() * weight,
                 0.0,
                 weight,
             ]);
@@ -417,7 +506,7 @@ mod tests {
             for k in 0..=8 {
                 let u = a + (b - a) * k as f64 / 8.0;
                 let (ps, pf) = (source.point(u), fit.point(u));
-                let d = (0..3).map(|c| (ps[c] - pf[c]).powi(2)).sum::<f64>().sqrt();
+                let d = (0..3).map(|c| (ps[c] - pf[c]).dpowi(2)).sum::<f64>().sqrt();
                 assert!(d < 1e-12, "piece {i} at {u}: {pf:?} != {ps:?}");
                 let radius = (pf[0] * pf[0] + pf[1] * pf[1]).sqrt();
                 assert!((radius - 1.0).abs() < 1e-12, "{pf:?} is not on the circle");
