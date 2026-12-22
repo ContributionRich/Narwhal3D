@@ -495,9 +495,12 @@ fn blend_ink(line: vec3<f32>) -> vec3<f32> {
   }
   minor *= vec2<f32>(density_fade(footprint.x, 1.0), density_fade(footprint.y, 1.0));
   majors *= vec2<f32>(density_fade(footprint.x, every), density_fade(footprint.y, every));
+  // MEASURED today's app (fresh-eyes #19, Top view pair): an axis is a 1 px line
+  // smoothed over 2 px (two pixels at half strength), not one hard pixel.
   let axis_half = 0.5 * g.params.w * pixel;
-  let u_line = interval_coverage(q.x, footprint.x, -axis_half.x, axis_half.x);
-  let v_line = interval_coverage(q.y, footprint.y, -axis_half.y, axis_half.y);
+  let soft = 2.0 * footprint;
+  let u_line = interval_coverage(q.x, soft.x, -axis_half.x, axis_half.x);
+  let v_line = interval_coverage(q.y, soft.y, -axis_half.y, axis_half.y);
   let pos_u = interval_coverage(q.x, footprint.x, 0.0, n);
   let pos_v = interval_coverage(q.y, footprint.y, 0.0, n);
   let neg_u = interval_coverage(q.x, footprint.x, -n, 0.0);

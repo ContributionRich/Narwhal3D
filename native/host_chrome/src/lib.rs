@@ -829,6 +829,11 @@ fn menu_hover_bg(theme: ThemeId) -> [f64; 4] {
     [c[0] / 255.0, c[1] / 255.0, c[2] / 255.0, 1.0]
 }
 
+/// MEASURED ui.py `_draw_pane_title`: the viewport corner button's maximize / restore
+/// icons (`v4-viewport-maximize.png` / `-restore.png`).
+pub const VIEWPORT_CORNER_ICONS: [&str; 2] =
+    ["v4-viewport-maximize.png", "v4-viewport-restore.png"];
+
 /// Host command prefix of View > Theme rows (`__view_theme:light` / `:dark`).
 pub const VIEW_THEME: &str = "__view_theme:";
 /// Host command prefix of View > Interface Scale rows (percent, 0 = Automatic).
@@ -970,6 +975,9 @@ impl Chrome {
             names.insert(tab.icon().to_owned());
         }
         names.insert(BRAND_ICON.to_owned());
+        for icon in VIEWPORT_CORNER_ICONS {
+            names.insert(icon.to_owned());
+        }
         let icon_ids = names
             .into_iter()
             .enumerate()
@@ -1226,6 +1234,17 @@ impl Chrome {
         }]
     }
     /// Every icon file the chrome may draw and the image id it draws it with.
+    /// Draws a registered icon into `l` (the host's viewport chrome uses the same
+    /// painter); false when the icon is not loaded, so the caller draws its fallback.
+    pub fn draw_icon(
+        &self,
+        l: &mut DrawList,
+        name: &str,
+        rect: Rect,
+        t: ThemeId,
+    ) -> Result<bool, DrawListError> {
+        self.icon(l, name, rect, t, true)
+    }
     pub fn icon_ids(&self) -> &BTreeMap<String, u32> {
         &self.icon_ids
     }

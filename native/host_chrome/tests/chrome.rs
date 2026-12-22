@@ -1331,3 +1331,13 @@ fn menu_keyboard_navigation() {
         ]
     );
 }
+
+/// MEASURED ui.py `_draw_pane_title`: the viewport corner button draws today's PNG
+/// icons, so the chrome registers both with the painter.
+#[test]
+fn viewport_corner_icons_are_registered() {
+    let c = Chrome::new(&registry()).unwrap();
+    for name in VIEWPORT_CORNER_ICONS {
+        assert!(c.icon_ids().contains_key(name), "{name}");
+    }
+}

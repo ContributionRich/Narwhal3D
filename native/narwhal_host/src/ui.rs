@@ -561,10 +561,13 @@ pub fn draw_status_chips(
                 // The cell text ends in "  \u{25be}"; the bundled font has no such glyph,
                 // so the arrow is drawn (the two spaces stay as the gap).
                 let text = text.trim_end_matches('\u{25be}');
-                let tx = x0 + m::STATUS_TEXT_PAD * s;
-                l.text(tx, base, font, 0, fade(ink), text.as_bytes())?;
-                let ax = tx + measure(text, font);
                 let half = m::STATUS_ARROW_HALF * s;
+                // MEASURED today (fresh-eyes #11 pair): Blender centres the pulldown's
+                // text and arrow in the cell (Units text at x 329, Tolerance at 1507).
+                let tw = measure(text, font);
+                let tx = ((x0 + x1 - tw - 2.0 * half) / 2.0).max(x0 + m::STATUS_TEXT_PAD * s);
+                l.text(tx, base, font, 0, fade(ink), text.as_bytes())?;
+                let ax = tx + tw;
                 let cy = (top + bottom) / 2.0;
                 l.tris(
                     &[
@@ -1489,7 +1492,25 @@ impl HostUi {
                 .iter()
                 .flat_map(|g| [g[0], h - g[1], g[2], h - g[3]].map(|v| v as f32))
                 .collect();
-            l.lines(&glyph, token("CHIP_TEXT"))?;
+            // MEASURED ui.py `_draw_pane_title`: the corner button draws the
+            // maximize / restore PNG at VIEWPORT_CONTROL_ICON_SIZE (13 px), centred.
+            let icon = narwhal_host_chrome::VIEWPORT_CORNER_ICONS
+                [usize::from(self.marks.maximized)];
+            let k = 13.0 * s / 2.0;
+            let (cx, cy) = ((pc.corner[0] + pc.corner[2]) / 2.0, (pc.corner[1] + pc.corner[3]) / 2.0);
+            let drawn = match self.chrome.as_ref() {
+                Some(c) => c.draw_icon(
+                    &mut l,
+                    icon,
+                    // `pc.corner` is window (y-down) pixels; the list is y-up.
+                    flip([cx - k, cy - k, cx + k, cy + k]),
+                    self.chrome_state.theme,
+                )?,
+                None => false,
+            };
+            if !drawn {
+                l.lines(&glyph, token("CHIP_TEXT"))?;
+            }
             l.text(
                 pc.text_at[0],
                 h - pc.text_at[1],
@@ -2653,6 +2674,45 @@ mod tests {
         // Width = ui_units_x Blender units minus the 1 px inset each side: MEASURED 5..66.
         let (a, b) = at("cplane");
         assert_eq!(b - a, 61.0);
+    }
+
+    /// MEASURED today (fresh-eyes #11 pair): the Units / Absolute Tolerance pulldowns
+    /// centre their text and arrow in the cell (Units text from x 329 in a 313..412
+    /// cell at 1920 px), never left-aligned at the cell's inset.
+    #[test]
+    fn status_menus_centre_their_text() {
+        let state = statusbar::screenshot_state();
+        let cells = statusbar::layout_cells(
+            state.as_object().unwrap(),
+            narwhal_host_chrome::metrics::COORDINATE_SLOT_W,
+            statusbar::STATUSBAR_UNITS_PER_CHAR,
+            &BTreeSet::new(),
+        )
+        .unwrap();
+        let spans = status_chip_spans(&cells, 1.0);
+        let mut l = DrawList::new(1920, 30, 1).unwrap();
+        let mut measure = |t: &str, px: f64| t.chars().count() as f64 * px * 0.5;
+        draw_status_chips(&mut l, &cells, 1920.0, 30.0, 1.0, &mut measure).unwrap();
+        let list = decode_v4(&l.finish().unwrap()).unwrap();
+        for id in ["units", "tolerance"] {
+            let k = cells.iter().position(|c| c["id"] == id).unwrap();
+            let text = cells[k]["text"].as_str().unwrap().trim_end_matches('\u{25be}');
+            let (x0, x1) = spans[k];
+            let x = list
+                .ops
+                .iter()
+                .find_map(|o| match o {
+                    narwhal_ui_paint_wgpu::PaintOp::Text { x, text: t, .. } if t == text => {
+                        Some(*x as f64)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{id} text"));
+            let w = measure(text, narwhal_host_chrome::metrics::STATUS_FONT)
+                + 2.0 * narwhal_host_chrome::metrics::STATUS_ARROW_HALF;
+            let centre = x + w / 2.0;
+            assert!(((x0 + x1) / 2.0 - centre).abs() <= 1.0, "{id}: {x} in {x0}..{x1}");
+        }
     }
 
     /// Today's framed console at scale 1.3: the box inset COMMAND_MARGIN, its newest

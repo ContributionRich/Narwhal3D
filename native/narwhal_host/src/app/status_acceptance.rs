@@ -202,19 +202,24 @@ fn status_units_and_tolerance_menus() {
     let mut a = app();
     // The Absolute Tolerance pane is the last one: give it a full-width bar.
     a.resize(1600, a.height);
+    // MEASURED today's app: a new document reads "Absolute Tolerance: 0.01".
+    a.ensure_authority().unwrap();
+    a.sync();
+    let bytes = status_bytes(&mut a);
+    assert!(text(&bytes, "Absolute Tolerance: 0.01"), "new-document tolerance");
     toggle(&mut a, "tolerance");
     let rows = a.hud.choose_popup.as_ref().map(|p| p.1.clone()).unwrap();
     assert_eq!(
         rows,
-        ["  0.0001", "* 0.001", "  0.01", "  0.1", "  1", "  Custom\u{2026}"],
+        ["  0.0001", "  0.001", "* 0.01", "  0.1", "  1", "  Custom\u{2026}"],
         "{:?}",
         a.hud.cmd.transcript()
     );
     let acts = a.popup_actions.take().unwrap();
-    a.popup_pick(acts, 2);
-    assert_eq!(a.history.authority.as_ref().unwrap().doc.units().1, 0.01, "{:?}", a.hud.cmd.transcript());
+    a.popup_pick(acts, 1);
+    assert_eq!(a.history.authority.as_ref().unwrap().doc.units().1, 0.001, "{:?}", a.hud.cmd.transcript());
     let bytes = status_bytes(&mut a);
-    assert!(text(&bytes, "Absolute Tolerance: 0.01"), "the pane shows the value");
+    assert!(text(&bytes, "Absolute Tolerance: 0.001"), "the pane shows the value");
     assert!(a.doc_prompt.is_none(), "the unit prompt was answered");
     // Custom…: the value dialog prefilled with the current tolerance; OK applies it.
     toggle(&mut a, "tolerance");
@@ -238,4 +243,46 @@ fn status_units_and_tolerance_menus() {
     assert_eq!(rows.len(), 6);
     assert!(rows.contains(&"* Millimeters".to_string()), "{rows:?}");
     assert!(!a.hud.cmd.transcript().iter().any(|l| l.contains("call_menu")));
+}
+
+/// MEASURED today's app (ui.py `_track_cursor` -> `pick_point`, fresh-eyes #11): the
+/// readout is the cursor ray on the view's CPlane with no object snap, so over a box's
+/// top in Perspective it still reads z 0.000 (native read the snapped top, z 20).
+#[test]
+fn status_readout_ignores_object_snaps() {
+    let mut a = app();
+    typed(&mut a, "Box\n-1,-1,0\n1,1,0\n2\n");
+    let pixel = crate::snap::project(a.scene.camera(), [1.0, 1.0, 2.0]).unwrap();
+    // The input must expose the bug: an object snap is live at this pixel (End, z 2).
+    let snapped_z = |a: &App| a.snapped(pixel.0, pixel.1).map(|s| s.point[2]);
+    if snapped_z(&a) != Some(2.0) {
+        a.hud.toggle("osnap");
+    }
+    assert_eq!(snapped_z(&a), Some(2.0), "the box corner snaps");
+    a.cursor(pixel.0, pixel.1);
+    a.sync();
+    let got = a.hud.coordinates().unwrap_or_else(|| panic!("a readout at {pixel:?}"));
+    assert!(got[2].abs() < 1e-9, "z on the CPlane: {got:?}");
+}
+
+/// MEASURED ui.py `_toolbar_cancel`: the Cancel button says so when nothing runs, and
+/// cancels a running command like Esc.
+#[test]
+fn the_cancel_button_is_esc() {
+    let mut a = app();
+    a.run_chrome_command("cancel");
+    assert_eq!(
+        a.hud.cmd.transcript().last().map(String::as_str),
+        Some("Cancel: no command is running")
+    );
+    typed(&mut a, "Line\n");
+    assert!(a.busy().is_some());
+    a.run_chrome_command("cancel");
+    assert!(a.busy().is_none(), "{:?}", a.hud.cmd.transcript());
+}
+
+/// MEASURED today's window title (mouse_qa `windows`).
+#[test]
+fn the_window_title_is_todays() {
+    assert_eq!(super::WINDOW_TITLE, "(Unsaved) - Narwhal 3D");
 }

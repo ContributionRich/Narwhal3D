@@ -138,6 +138,11 @@ fn every_toolbar_placement_enters_the_typed_handler() {
                 (PointerButton::Right, &b.right_command),
             ] {
                 let Some(key) = key else { continue };
+                // MEASURED ui.py TOOLBAR_UI_ACTIONS: Cancel is a UI action (Esc), not a
+                // typed command; `the_cancel_button_is_esc` holds it.
+                if key == "cancel" {
+                    continue;
+                }
                 placements += 1;
                 // A button whose macro / preset answers the prompts (today's
                 // `toolbars.activation_lines`) does more than the bare typed name; the
@@ -345,11 +350,12 @@ fn category_strip_scrolls_to_every_category_at_narrow_width() {
 fn host_run_toolbar_buttons_are_enabled() {
     let a = fixture();
     let c = a.hud.chrome.as_ref().unwrap();
-    for key in ["audit", "selbadobjects"] {
+    for key in ["audit", "selbadobjects", "cancel"] {
         let b = c
             .flyouts()
             .values()
             .flatten()
+            .chain(c.toolbar_tabs().iter().flat_map(|t| &t.1))
             .find(|b| b.command.as_deref() == Some(key))
             .unwrap_or_else(|| panic!("{key} button"));
         assert!(c.button_enabled(b, false), "{key} button disabled");

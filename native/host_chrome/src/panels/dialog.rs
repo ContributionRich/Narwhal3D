@@ -558,8 +558,7 @@ impl Units {
             ((h + ch) / 2.0).round(),
         ];
         let mut hits = vec![([0.0, 0.0, w, h], UnitsHit::Card)];
-        let mut scrim = rgba(t, "APP_BG");
-        scrim[3] = 0.55;
+        let scrim = modal_scrim(t);
         l.rect([0.0, 0.0, w, h], scrim)?;
         l.rect(card, rgba(t, "BORDER_STRONG"))?;
         l.rect(
@@ -705,6 +704,15 @@ pub(crate) fn button(
     )
 }
 
+/// MEASURED today's modal scrim (rebuild_popup.py `_palette`, a Save-changes pair:
+/// viewport 240 -> 171): rgb(18, 27, 41) at 31 % in Light, black at 56 % in Dark.
+pub(crate) fn modal_scrim(t: ThemeId) -> [f64; 4] {
+    match t {
+        ThemeId::Light => [18.0 / 255.0, 27.0 / 255.0, 41.0 / 255.0, 0.31],
+        _ => [0.0, 0.0, 0.0, 0.56],
+    }
+}
+
 /// A ui_core palette name (`question_dialog::draw_list`) as a theme colour.
 fn colour(t: ThemeId, v: &Value) -> Option<[f64; 4]> {
     let (name, alpha) = match v {
@@ -713,11 +721,7 @@ fn colour(t: ThemeId, v: &Value) -> Option<[f64; 4]> {
         _ => return None,
     };
     let mut c = match name {
-        "scrim" => {
-            let mut c = rgba(t, "APP_BG");
-            c[3] = 0.55;
-            return Some(c);
-        }
+        "scrim" => return Some(modal_scrim(t)),
         "panel" => rgba(t, "PANEL_BG"),
         "border_strong" => rgba(t, "BORDER_STRONG"),
         "text_strong" => rgba(t, "TEXT_STRONG"),

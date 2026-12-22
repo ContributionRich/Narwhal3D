@@ -786,7 +786,13 @@ pub const HOST_RUN_COMMANDS: [&str; 126] = [
 
 /// Chrome command keys the host runs itself (view commands and history), besides the
 /// native catalog's.
-pub const HOST_CHROME_KEYS: [&str; 31] = [
+/// MEASURED today's window (mouse_qa `windows`, 2026-12-22): Blender's title for the
+/// never-saved session file with the Narwhal branding patch.
+pub const WINDOW_TITLE: &str = "(Unsaved) - Narwhal 3D";
+
+pub const HOST_CHROME_KEYS: [&str; 32] = [
+    // MEASURED ui.py TOOLBAR_UI_ACTIONS: the Cancel button is what Esc does.
+    "cancel",
     "incrementalsave",
     "help",
     "options",
@@ -1537,6 +1543,19 @@ impl App {
     }
 
     fn run_chrome_command(&mut self, key: &str) -> Changed {
+        // MEASURED ui.py `_toolbar_cancel`: Esc for a running command or typed text,
+        // else "Cancel: no command is running".
+        if key.eq_ignore_ascii_case("cancel") {
+            if self.busy().is_none() && self.hud.cmd.text().is_empty() {
+                self.hud.cmd.message("Cancel: no command is running");
+                self.sync();
+                return Changed {
+                    redraw: true,
+                    ..Default::default()
+                };
+            }
+            return self.key(Key::Esc, 0, "");
+        }
         if !key.eq_ignore_ascii_case("undo")
             && !key.eq_ignore_ascii_case("redo")
             && self.runner.active_name().is_some()
@@ -3233,7 +3252,9 @@ impl App {
         let world = self.hud.readout_world();
         let coordinates = self.cursor.and_then(|(x, y)| {
             let camera = self.view_camera(x, y)?;
-            let p = snapped?.point;
+            // MEASURED ui.py `_track_cursor` -> `pick_point`: the readout is the cursor
+            // ray on the pane's CPlane, with no object snap (z 0 over a box in Perspective).
+            let p = snap::plane_point(camera, x, y)?;
             // MEASURED ui.py `statusbar_state`: the CPlane pane toggles the readout
             // between CPlane and World coordinates.
             if world {

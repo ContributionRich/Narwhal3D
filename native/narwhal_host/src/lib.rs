@@ -1122,8 +1122,14 @@ mod pane_modes {
                 }
             })
         };
-        assert!(best([5.5, 0.0, 0.0], shown("AXIS_X")) <= 6, "X axis");
-        assert!(best([0.0, 3.5, 0.0], shown("AXIS_Y")) <= 6, "Y axis");
+        // MEASURED today (fresh-eyes #19): an axis is a 1 px line smoothed over 2 px, so
+        // its strongest pixel is about half the axis colour over the background.
+        let soft = |n: &str| {
+            let (c, b) = (shown(n), bg);
+            [0, 1, 2, 3].map(|k| (c[k] + b[k]) / 2)
+        };
+        assert!(best([5.5, 0.0, 0.0], soft("AXIS_X")) <= 24, "X axis");
+        assert!(best([0.0, 3.5, 0.0], soft("AXIS_Y")) <= 24, "Y axis");
         assert!(best([-4.0, 2.5, 0.0], tok("WIRE")) <= 6, "black layer wire");
         let sel = rgb(render::SELECTED.map(|v| v as f64));
         assert_eq!(sel, [255, 217, 0, 255]);

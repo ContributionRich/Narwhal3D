@@ -761,7 +761,7 @@ mod window {
                 return;
             }
             let attrs =
-                Window::default_attributes().with_title("Narwhal 3D (native host prototype)");
+                Window::default_attributes().with_title(narwhal_host::app::WINDOW_TITLE);
             let window = match el.create_window(attrs) {
                 Ok(w) => Arc::new(w),
                 Err(e) => {

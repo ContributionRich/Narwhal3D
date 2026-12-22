@@ -255,8 +255,7 @@ impl Rebuild {
                 text.as_bytes(),
             )
         };
-        let mut scrim = rgba(t, "APP_BG");
-        scrim[3] = 0.55;
+        let scrim = super::dialog::modal_scrim(t);
         l.rect([0.0, 0.0, w, h], scrim)?;
         let d = b(&lay.dialog);
         l.rect(d, rgba(t, "BORDER_STRONG"))?;
