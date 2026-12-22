@@ -5383,8 +5383,8 @@ impl App {
                         !line.contains(' ')
                             && self.runner.catalog().get(&line.to_lowercase()).is_none()
                             && by_name_command(&line).is_none()
-                            && (line.eq_ignore_ascii_case("options") || (!HOST_RUN_COMMANDS.iter().any(|c| c.eq_ignore_ascii_case(&line))
-                            && !HOST_CHROME_KEYS.contains(&line.to_lowercase().as_str())))
+                            && !HOST_RUN_COMMANDS.iter().any(|c| c.eq_ignore_ascii_case(&line))
+                            && !HOST_CHROME_KEYS.contains(&line.to_lowercase().as_str())
                             && !n.is_empty()
                     })
                 {
