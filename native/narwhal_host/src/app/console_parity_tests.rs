@@ -134,3 +134,24 @@ fn toggles_report_like_today() {
     a.display_panel_mode("Wireframe");
     assert!(last(&a).ends_with(": Wireframe"), "{}", last(&a));
 }
+
+/// A Box height picked in the viewport is echoed as the raised point: the base's far
+/// corner lifted by the height (today's "> w34.39,-28.23,28.73").
+#[test]
+fn box_height_pick_echoes_the_raised_point() {
+    let mut a = app();
+    typed(&mut a, "Box\n0,0,0\n2,2,0\n");
+    let (x, y) = snap::project(a.scene.camera(), [2.0, 6.0, 0.0]).unwrap();
+    a.click(x, y);
+    let t = transcript(&a);
+    assert_eq!(last(&a), "Created Box1", "{t:?}");
+    let echo = &t[t.len() - 2];
+    let (lo, hi) = geom::bounds(&a.scene.doc.objects[0].geometry).unwrap();
+    let height = hi[2] - lo[2];
+    assert!(height > 0.0);
+    assert_eq!(
+        echo,
+        &format!("> {}", super::world_pick_text([2.0, 2.0, height])),
+        "{t:?}"
+    );
+}

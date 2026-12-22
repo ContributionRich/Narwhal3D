@@ -289,6 +289,8 @@ pub struct App {
     pub chooser: Option<file_dialogs::Chooser>,
     /// A system file chooser ran: the window should take the keyboard focus back.
     pub refocus: bool,
+    /// The raised height point of the Box just made (its pick echo).
+    box_top: Option<P3>,
     /// The recent-files store (`<data dir>/recent.json`, shared with today's app and
     /// the welcome window). None: no recent list (tests that do not opt in).
     pub recent_store: Option<std::path::PathBuf>,
@@ -1397,6 +1399,7 @@ impl App {
             dock_resize: None,
             chooser: None,
             refocus: false,
+            box_top: None,
             recent_store: None,
             print_settings: None,
             print_saved: None,
@@ -3335,6 +3338,11 @@ impl App {
             Effect::Curves(r) => return self.curves_effect(*r),
             e => e,
         };
+        // Box's height pick is echoed as the raised point (today: the base's far corner
+        // lifted by the height, "w34.4,-28.2,28.7").
+        if let Effect::Box(_, b, height, p) = &effect {
+            self.box_top = Some(std::array::from_fn(|i| b[i] + p.z[i] * height));
+        }
         if effects_curves::handles(&effect) {
             return self.curve_effect(effect);
         }
@@ -6046,8 +6054,15 @@ impl App {
                     self.hud
                         .cmd
                         .message(format!("> {}", world_pick_text(s.point)));
+                    let echo = self.hud.cmd.transcript().len() - 1;
+                    self.box_top = None;
                     let step = self.runner.feed(Input::Point(s.point));
-                    self.log(step)
+                    let c = self.log(step);
+                    if let Some(top) = self.box_top.take() {
+                        let text = format!("> {}", world_pick_text(top));
+                        self.hud.cmd.replace_line(echo, &text);
+                    }
+                    c
                 }
                 None => Changed::default(),
             },

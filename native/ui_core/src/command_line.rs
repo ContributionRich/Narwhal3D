@@ -118,6 +118,16 @@ impl CommandLine {
         }
     }
 
+    /// Replace transcript line `index` (a pick echo the command later resolved).
+    pub fn replace_line(&mut self, index: usize, line: &str) {
+        if let Some(l) = self.transcript.get_mut(index) {
+            *l = line.to_string();
+            if std::env::var_os("NARWHAL_QA_CONSOLE_LOG").is_some() {
+                eprintln!("[console] {line}");
+            }
+        }
+    }
+
     pub fn last_command(&self) -> Option<&str> {
         self.last.as_deref()
     }

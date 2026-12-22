@@ -479,6 +479,28 @@ mod window {
     }
 
     /// A shortcut key's keymap name ("S", "F1", "DEL"), when it can be one.
+    /// X11: give the window the keyboard focus directly. `focus_window` only asks the
+    /// window manager (_NET_ACTIVE_WINDOW); with none, or one that refuses, the keys
+    /// stayed with the closed chooser (today's app, Blender, sets the input focus itself).
+    #[cfg(target_os = "linux")]
+    fn take_x11_focus(window: &winit::window::Window) {
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use x11rb::connection::Connection;
+        use x11rb::protocol::xproto::{ConnectionExt, InputFocus};
+        let id = match window.window_handle().map(|h| h.as_raw()) {
+            Ok(RawWindowHandle::Xlib(h)) => h.window as u32,
+            Ok(RawWindowHandle::Xcb(h)) => h.window.get(),
+            _ => return,
+        };
+        if let Ok((conn, _)) = x11rb::connect(None) {
+            let _ = conn.set_input_focus(InputFocus::PARENT, id, x11rb::CURRENT_TIME);
+            let _ = conn.flush();
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn take_x11_focus(_: &winit::window::Window) {}
+
     fn shortcut_name(key: &Key) -> Option<String> {
         match key {
             Key::Character(c) if c.chars().count() == 1 => Some(c.to_uppercase()),
@@ -523,6 +545,7 @@ mod window {
             if std::mem::take(&mut self.app.refocus) {
                 if let Some(live) = &self.live {
                     live.window.focus_window();
+                    take_x11_focus(&live.window);
                 }
             }
             if let Some(live) = &mut self.live {
