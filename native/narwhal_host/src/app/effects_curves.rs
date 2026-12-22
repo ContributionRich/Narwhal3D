@@ -893,7 +893,12 @@ impl App {
     /// Offset: pure_core's exact offset of the named curve (each result object a curve,
     /// or one polycurve of its segments), added as one Undo record. APPLIED text as the
     /// app's `OffsetCmd.execute`: "Created <first>" plus pure_core's suffix.
-    fn offset(&mut self, r: offset::OffsetRequest) -> Result<(String, bool), String> {
+    /// The exact offset curves (as pure_core returns them) for `r`: shared by the commit
+    /// and the live preview so both draw the same curve.
+    pub(super) fn offset_result(
+        &self,
+        r: &offset::OffsetRequest,
+    ) -> Result<narwhal_pure_core::curve_offset::Run, String> {
         use narwhal_pure_core::curve_offset::{run, Options};
         use narwhal_pure_core::offset_corners as oc;
         let curve = match self
@@ -935,6 +940,19 @@ impl App {
             normal,
             &options,
         )?;
+        Ok(result)
+    }
+
+    /// MEASURED preview.preview_offset: the offset curve(s) a click at `cursor` would add,
+    /// computed by the same exact offset as the commit (display only).
+    pub(super) fn offset_preview(&self, cursor: crate::tess::P3) -> Option<Vec<NurbsCurve>> {
+        let r = self.runner.offset_preview_request(cursor)?;
+        let result = self.offset_result(&r).ok()?;
+        Some(result.objects.iter().flatten().map(curve_of_nc).collect())
+    }
+
+    fn offset(&mut self, r: offset::OffsetRequest) -> Result<(String, bool), String> {
+        let result = self.offset_result(&r)?;
         let made = result
             .objects
             .iter()

@@ -6539,8 +6539,9 @@ impl App {
     }
 }
 
-/// The Gumball (`host_gumball` + [`crate::gumball`]): shown on a selection when no
-/// command runs and the Gumball status pane is on; a drag previews and then applies
+/// The Gumball (`host_gumball` + [`crate::gumball`]): shown on a selection while the
+/// Gumball status pane is on -- also while a command picks points (MEASURED ui.py
+/// `draw_gumball` has no command check; only its hit-test does); a drag previews and then applies
 /// its matrix EXACTLY to the selection as ONE Undo record; a click on an arrow, arc or
 /// scale handle asks for a typed distance / angle / factor; Alt during a move drag
 /// copies (a tap toggles, a hold of 250 ms or more is momentary).
@@ -6550,7 +6551,6 @@ impl App {
             || (self.scene.selected.is_empty()
                 && self.sel_points.is_empty()
                 && self.sel_parts.is_empty())
-            || self.runner.active_name().is_some()
         {
             return None;
         }
@@ -6571,6 +6571,10 @@ impl App {
 
     /// A press on a Gumball handle begins its drag; true when the Gumball took it.
     fn gumball_press(&mut self, x: f64, y: f64, shift: bool, ctrl: bool) -> bool {
+        // MEASURED ui.py (gumball hover/press): no handle reacts while a command runs.
+        if self.runner.active_name().is_some() {
+            return false;
+        }
         let Some(view) = self.scene.view_at(x, y) else {
             return false;
         };

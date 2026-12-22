@@ -7133,6 +7133,25 @@ impl Session {
         self.dynamic_preview(Some(cursor))
     }
 
+    /// MEASURED preview.preview_offset: at "Side to offset" the request a click at
+    /// `cursor` would make (display only; nothing is fed).
+    pub fn offset_preview_request(&self, cursor: [f64; 3]) -> Option<offset::OffsetRequest> {
+        if self.state != State::Active
+            || self.command != Some(CommandId::Offset)
+            || self.protocol.step_index != offset::STEP_SIDE
+            || self.protocol.pending_option().is_some()
+        {
+            return None;
+        }
+        let mut p = self.protocol.clone();
+        p.args.truncate(offset::STEP_SIDE);
+        p.args.push(Arg::Point(cursor));
+        match self.offset.payload(&p, self.cplane.z).ok()? {
+            Payload::CreateOffsetCurve(r) => Some(r),
+            _ => None,
+        }
+    }
+
     /// The axis the current point step is constrained to, `(origin, unit direction)`, or
     /// `None` for the CPlane. MEASURED `Command.axis_constraint` + `ui.pick_point`: a
     /// HEIGHT/DISTANCE step measures along an axis, so the cursor (and the click) must be

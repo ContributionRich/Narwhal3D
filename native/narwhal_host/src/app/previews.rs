@@ -16,7 +16,9 @@ impl super::App {
         if let Some(r) = self.tracing.as_ref().filter(|r| !r.preview.is_empty()) {
             return Some(r.preview.clone());
         }
-        let curves = if let Some(degree) = self.runner.control_curve_degree() {
+        let curves = if let Some(c) = self.offset_preview(cursor) {
+            c
+        } else if let Some(degree) = self.runner.control_curve_degree() {
             let mut points = self.runner.preview_points();
             if points.is_empty() {
                 return Some(Vec::new());
@@ -672,5 +674,48 @@ mod tests {
         a.wheel(x, y, 1.0, 0);
         cache.present(&a.scene, &gpu, &renderer, &depth, &target, None);
         assert_eq!(cache.scene_draws, 2, "a zoom must redraw the viewports");
+    }
+
+    /// Mouse QA: today's app keeps drawing the Gumball on the selection while Rotate and
+    /// Scale pick their points (`draw_gumball` has no command check); its handles do not
+    /// react to a press until the command ends.
+    #[test]
+    fn the_gumball_stays_drawn_while_a_transform_picks_points() {
+        for cmd in ["Rotate", "Scale"] {
+            let mut a = four_views();
+            a.scene.active = 0;
+            if !a.hud.flag("gumball") {
+                a.hud.toggle("gumball");
+            }
+            typed(&mut a, "Line\n0,0,0\n4,0,0\n");
+            a.scene.selected = vec![0];
+            a.sync();
+            typed(&mut a, &format!("{cmd}\n"));
+            assert!(a.runner.active_name().is_some(), "{cmd}: {}", a.prompt());
+            let w = a.gumball_widget(0).expect("the Gumball is drawn during the command");
+            let (x, y) = snap::project(&a.scene.views[0].camera, w.frame.origin).unwrap();
+            assert!(!a.gumball_press(x, y, false, false), "{cmd}: a handle took the pick");
+        }
+    }
+
+    /// Mouse QA (offset_mouse pair): today draws the offset curve live at "Side to offset"
+    /// on the cursor's side at the Distance; it flips with the cursor and adds nothing.
+    #[test]
+    fn offset_previews_the_curve_on_the_cursor_side() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        if a.hud.flag("osnap") {
+            a.hud.toggle("osnap");
+        }
+        typed(&mut a, "Line\n-4,0,0\n4,0,0\n");
+        a.scene.selected = vec![0];
+        typed(&mut a, "Offset\nDistance=2\n");
+        assert!(a.prompt().starts_with("Side to offset"), "{}", a.prompt());
+        top_cursor(&mut a, [0.0, 3.0, 0.0]);
+        assert!(ghost_has(&a, [-4.0, 2.0, 0.0]) && ghost_has(&a, [4.0, 2.0, 0.0]), "above");
+        top_cursor(&mut a, [0.0, -3.0, 0.0]);
+        assert!(ghost_has(&a, [4.0, -2.0, 0.0]), "flips below");
+        assert!(!ghost_has(&a, [4.0, 2.0, 0.0]));
+        assert_eq!(a.scene.doc.objects.len(), 1, "display only");
     }
 }
