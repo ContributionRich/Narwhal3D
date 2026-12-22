@@ -785,6 +785,72 @@ uint8_t* nhd_geometry_what(const uint8_t* bytes, size_t n, size_t* size, char** 
     return r;
 }
 
+// bridge.brep_data's raw input for a brep or extrusion (rhino3dm ToBrep(False) =
+// BrepForm()): every edge's ToNurbsCurve (ON_BrepEdge::NurbsCurve), every face's
+// ToNurbsSurface (GetNurbForm at 0.0) with homogeneous CVs (GetCV, as rhino3dm's Points),
+// m_bRev, and each loop's outer flag and trims (m_ei, m_bRev3d). Nothing is resampled.
+uint8_t* nhd_brep_data_raw(const uint8_t* bytes, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto g = typed_from<ON_Geometry>(Bytes(bytes, bytes + n), "geometry");
+        std::unique_ptr<ON_Brep> owned;
+        const ON_Brep* brep = ON_Brep::Cast(g.get());
+        if (!brep) {
+            if (const ON_Extrusion* e = ON_Extrusion::Cast(g.get())) owned.reset(e->BrepForm());
+            brep = owned.get();
+        }
+        if (!brep) throw std::runtime_error("not a brep or extrusion");
+        Out o;
+        o.u32(static_cast<uint32_t>(brep->m_E.Count()));
+        for (int i = 0; i < brep->m_E.Count(); ++i) {
+            std::unique_ptr<ON_NurbsCurve> nc(brep->m_E[i].NurbsCurve());
+            if (!nc) throw std::runtime_error("an edge has no NURBS form");
+            o.u32(static_cast<uint32_t>(nc->Degree()));
+            o.u8(nc->IsRational() ? 1 : 0);
+            o.u8(nc->IsPeriodic() ? 1 : 0);
+            o.u32(static_cast<uint32_t>(nc->CVCount()));
+            for (int k = 0; k < nc->CVCount(); ++k) {
+                ON_4dPoint p; nc->GetCV(k, p);
+                o.f64(p.x); o.f64(p.y); o.f64(p.z); o.f64(p.w);
+            }
+            o.u32(static_cast<uint32_t>(nc->KnotCount()));
+            for (int k = 0; k < nc->KnotCount(); ++k) o.f64(nc->Knot(k));
+        }
+        o.u32(static_cast<uint32_t>(brep->m_F.Count()));
+        for (int fi = 0; fi < brep->m_F.Count(); ++fi) {
+            const ON_BrepFace& f = brep->m_F[fi];
+            ON_NurbsSurface ns;
+            if (!f.GetNurbForm(ns, 0.0)) throw std::runtime_error("a face has no NURBS form");
+            o.u32(static_cast<uint32_t>(ns.Degree(0))); o.u32(static_cast<uint32_t>(ns.Degree(1)));
+            o.u32(static_cast<uint32_t>(ns.CVCount(0))); o.u32(static_cast<uint32_t>(ns.CVCount(1)));
+            o.u8(ns.IsRational() ? 1 : 0);
+            o.u8(f.m_bRev ? 1 : 0);
+            for (int i = 0; i < ns.CVCount(0); ++i)
+                for (int j = 0; j < ns.CVCount(1); ++j) {
+                    ON_4dPoint p; ns.GetCV(i, j, p);
+                    o.f64(p.x); o.f64(p.y); o.f64(p.z); o.f64(p.w);
+                }
+            for (int d = 0; d < 2; ++d) {
+                o.u32(static_cast<uint32_t>(ns.KnotCount(d)));
+                for (int k = 0; k < ns.KnotCount(d); ++k) o.f64(ns.Knot(d, k));
+            }
+            o.u32(static_cast<uint32_t>(f.m_li.Count()));
+            for (int li = 0; li < f.m_li.Count(); ++li) {
+                const ON_BrepLoop& loop = brep->m_L[f.m_li[li]];
+                o.u8(loop.m_type == ON_BrepLoop::outer ? 1 : 0);
+                o.u32(static_cast<uint32_t>(loop.m_ti.Count()));
+                for (int ti = 0; ti < loop.m_ti.Count(); ++ti) {
+                    const ON_BrepTrim& t = brep->m_T[loop.m_ti[ti]];
+                    o.i32(t.m_ei);
+                    o.u8(t.m_bRev3d ? 1 : 0);
+                }
+            }
+        }
+        r = give(o.b, size);
+    });
+    return r;
+}
+
 // Set (value != null) or delete one geometry user string; returns the new exact archive.
 uint8_t* nhd_geometry_set_user_string(const uint8_t* bytes, size_t n, const char* key, const char* value,
                                        size_t* size, char** error) {

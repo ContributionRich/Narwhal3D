@@ -57,6 +57,9 @@ fn describe(o: &hd::Object) -> &'static str {
                 "analytic (exportable as surfaces; drawn via a display mesh)"
             }
         }
+        // An opened brep adopted as an exact master (open_parity): today's
+        // kernel.register_master tags it in memory; native leaves the file's bytes alone.
+        None if o.master.is_some() => "analytic (exportable as surfaces; drawn via a display mesh)",
         _ => "representation unknown",
     }
 }

@@ -61,9 +61,31 @@ impl History {
 
     /// A history over an authoritative document.
     pub fn with_authority(authority: crate::authority::Authority) -> Self {
-        Self {
+        let mut h = Self {
             authority: Some(authority),
             ..Default::default()
+        };
+        h.seed_counters_from_names();
+        h
+    }
+
+    /// commands.rebuild_display: keep `next_name` past every name the opened document
+    /// holds ("Box7" -> Box:7), so a new Box never reuses a name in the file.
+    fn seed_counters_from_names(&mut self) {
+        let Some(a) = self.authority.as_ref() else {
+            return;
+        };
+        for o in a.doc.objects() {
+            let name = &o.attributes.name;
+            let digits = name.len() - name.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+            if digits == 0 {
+                continue;
+            }
+            let (base, n) = name.split_at(name.len() - digits);
+            if let Ok(n) = n.parse::<u64>() {
+                let c = self.counters.entry(base.to_string()).or_insert(0);
+                *c = (*c).max(n);
+            }
         }
     }
 

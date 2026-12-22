@@ -539,8 +539,10 @@ pub(crate) fn save_plan(doc: &Document, overrides: &HashMap<Id, Arc<[u8]>>) -> V
     for id in &doc.order {
         let o = &doc.objects[id];
         w.id(*id);
+        // names given at open are written back as the file's own
+        let file_attrs = doc.file_attributes(id, &o.attributes);
         let attr_kind = match (&o.attributes.base, doc.base_objects.get(id)) {
-            (Payload::Source, Some(base)) if *base == o.attributes => 0,
+            (Payload::Source, Some(base)) if *base == *file_attrs => 0,
             (Payload::Source, _) => 2,
             (Payload::Archive(_), _) => 1,
         };
@@ -556,7 +558,7 @@ pub(crate) fn save_plan(doc: &Document, overrides: &HashMap<Id, Arc<[u8]>>) -> V
             (None, Payload::Source) => w.u8(0),
         }
         if attr_kind != 0 {
-            let a = &o.attributes;
+            let a: &crate::Attributes = &file_attrs;
             w.id(a.layer);
             w.str(&a.name);
             w.u8(a.mode);

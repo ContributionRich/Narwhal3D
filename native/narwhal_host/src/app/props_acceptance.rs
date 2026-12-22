@@ -1,6 +1,6 @@
 //! Executable Properties acceptance through the actual host, without a window.
 use super::*;
-use crate::{app::tests::typed, document::Document, render::Mode, Scene};
+use crate::{app::tests::{last, typed}, document::Document, render::Mode, Scene};
 
 fn host(tag: &str) -> (App, std::path::PathBuf) {
     let dir = std::env::temp_dir().join(format!("nw-properties-{tag}-{}", std::process::id()));
@@ -408,5 +408,128 @@ fn properties_curve_and_point_rows_are_todays() {
     let p = rows_of(&mut app, "Point\n1,2,3\n");
     assert_eq!(get(&p, "Type"), "point");
     assert_eq!(get(&p, "Description"), "Point at (1, 2, 3).");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// MEASURED today's Open (narwhal3d model.NarwhalModel.open on this fixture): unnamed
+/// objects get app names past the file's own numbers, a duplicate name gets " (2)", the
+/// file's names are written back on save, and an opened extrusion becomes an exact OCCT
+/// master that Properties describes and a boolean consumes exactly.
+#[cfg(feature = "exact")]
+#[test]
+fn opened_3dm_is_named_and_adopted_like_today() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../host_document/tests/fixtures/open_parity/mixed.3dm");
+    let dir = std::env::temp_dir().join(format!("nw-open-parity-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("mixed.3dm");
+    std::fs::copy(&fixture, &src).unwrap();
+    let mut app = App::new(
+        Scene::new(Document::default(), 10.0, 10.0),
+        Mode::Shaded,
+        800,
+    );
+    app.width = 1280;
+    app.enable_chrome().unwrap();
+    app.resize(1280, 800);
+    typed(&mut app, &format!("Open {}\n", src.display()));
+    let doc = &app.history.authority.as_ref().unwrap().doc;
+    let names: Vec<String> = doc.objects().map(|o| o.attributes.name.clone()).collect();
+    // MEASURED: today's assign_app_names on mixed.3dm.
+    assert_eq!(names, ["Line3", "Line4", "dup", "dup (2)", "Extrusion1", "Mesh1"]);
+    let ext = doc
+        .objects()
+        .find(|o| o.geometry.class == "ON_Extrusion")
+        .unwrap();
+    assert!(ext.master.is_some(), "the opened extrusion is adopted");
+    // The file's object itself is left as read (an unedited save rewrites nothing).
+    assert_eq!(ext.geometry.user_string(hd::REPRESENTATION_KEY), None);
+    let ext_id = ext.id;
+    // Properties: today's rows for the adopted extrusion.
+    let k = app
+        .scene
+        .doc
+        .objects
+        .iter()
+        .position(|o| o.id == ext_id.0)
+        .unwrap();
+    app.scene.selected = vec![k as u32];
+    app.sync();
+    let rows = app.hud.chrome_state.selection[0].geometry.clone();
+    let get = |k: &str| {
+        rows.iter()
+            .find(|(l, _)| l == k)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_else(|| panic!("{k} in {rows:?}"))
+    };
+    assert_eq!(get("Face types"), "PLANE 2, CYLINDER 1");
+    assert_eq!(get("Source"), "analytic master (OCCT)");
+    assert_eq!(
+        get("Representation"),
+        "analytic (exportable as surfaces; drawn via a display mesh)"
+    );
+    assert_eq!(get("End caps"), "start and end capped");
+    // A boolean on the opened extrusion stays exact.
+    let ext_name = app.scene.doc.objects[k].id_string();
+    // (Box is not yet an exact solid on this branch; a Cylinder is.)
+    typed(&mut app, "Cylinder\n0,0,6\n1\n4\n");
+    let bx = app.scene.doc.objects.last().unwrap().id_string();
+    typed(&mut app, &format!("BooleanUnion\n{ext_name}\n{bx}\n\n"));
+    assert!(last(&app).starts_with("Created "), "{}", last(&app));
+    let made = app.scene.doc.objects.last().unwrap().clone();
+    assert!(
+        matches!(made.geometry, crate::document::Geometry::Solid(_)),
+        "{:?}",
+        made.geometry
+    );
+    // The file's own names are written back on save (blank, the shared duplicate).
+    typed(&mut app, "Undo\n");
+    typed(&mut app, "Undo\n");
+    let out = dir.join("saved.3dm");
+    app.history
+        .authority
+        .as_mut()
+        .unwrap()
+        .doc
+        .save_3dm(&out)
+        .unwrap();
+    let reread = hd::Document::open_3dm(&out).unwrap();
+    let names: Vec<String> = reread.objects().map(|o| o.attributes.name.clone()).collect();
+    assert_eq!(names, ["Line3", "", "dup", "dup", "", ""]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// MEASURED today's Properties for a Picture (today_lib picture mode, a 40x20 PNG at
+/// 0,0,0 to 10,10,0): a one-face picture frame with no master and no recipe.
+#[test]
+fn properties_picture_rows_are_todays() {
+    let (mut app, dir) = host("picture");
+    let png = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../host_document/tests/fixtures/open_parity/picture.png");
+    typed(&mut app, &format!("Picture\n{}\n0,0,0\n10,10,0\n", png.display()));
+    let n = app.scene.doc.objects.len();
+    assert!(n > 0, "{}", last(&app));
+    app.scene.selected = vec![(n - 1) as u32];
+    app.sync();
+    let sel = &app.hud.chrome_state.selection[0];
+    let rows = sel.geometry.clone();
+    let get = |k: &str| {
+        rows.iter()
+            .find(|(l, _)| l == k)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_else(|| panic!("{k} in {rows:?}"))
+    };
+    for (k, v) in [
+        ("Type", "surface"),
+        ("Description", "surface"),
+        ("Faces", "1"),
+        ("Edges", "4"),
+        ("Vertices", "4"),
+        ("Airtight", "no"),
+        ("Representation", "representation unknown"),
+        ("Source", "its own faces (no master, no recipe)"),
+    ] {
+        assert_eq!(get(k), v, "{k}");
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }

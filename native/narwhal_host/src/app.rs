@@ -7955,7 +7955,8 @@ mod tests {
             .doc
             .objects
             .iter()
-            .find(|o| matches!(o.geometry, Geometry::Brep { .. }))
+            // today's Open adopts the file's brep as an exact master (drawn as a solid)
+            .find(|o| matches!(o.geometry, Geometry::Brep { .. } | Geometry::Solid(_)))
             .unwrap()
             .clone();
         let facts = |d: &hd::Document, id: [u8; 16]| {
@@ -8054,8 +8055,20 @@ mod tests {
         );
         typed(&mut a, "No\n");
         assert_eq!(a.scene.doc.objects.len(), 7);
-        assert!(a.scene.doc.objects.iter().any(|o| matches!(&o.geometry,
-            Geometry::Brep { faces, .. } if faces.len() == 6 && faces.iter().all(|f| f.outer_loop.len() == 4))));
+        // Today's Open adopts the saved 6-face brep as an exact master from its own
+        // faces: six planes, drawn as that solid (without OCCT it stays a drawn brep).
+        if cfg!(feature = "exact") {
+            let auth = &a.history.authority.as_ref().unwrap().doc;
+            let reopened = auth.object(hd::Id(brep.id)).unwrap();
+            let types = reopened.master.as_ref().expect("adopted").summary["face_types"].clone();
+            assert_eq!(types, serde_json::json!({"PLANE": 6}), "{types}");
+            assert!(a.scene.doc.objects.iter().any(|o| o.id == brep.id
+                && matches!(o.geometry, Geometry::Solid(_))));
+        } else {
+            assert!(a.scene.doc.objects.iter().any(|o| matches!(&o.geometry,
+                Geometry::Brep { faces, .. } if faces.len() == 6
+                    && faces.iter().all(|f| f.outer_loop.len() == 4))));
+        }
         let moved = facts(&saved, brep.id);
         assert_eq!(moved.1, before.1, "the brep keeps its faces");
         for k in 0..6 {
@@ -14292,6 +14305,11 @@ mod exchange {
                 );
                 let mut expected_attrs = original.attributes.clone();
                 expected_attrs.base = loaded.attributes.base.clone();
+                // MEASURED today's Open (model.assign_app_names): an unnamed
+                // polysurface is shown as Polysurface1; the file keeps its own name.
+                if original.attributes.name.is_empty() {
+                    expected_attrs.name = "Polysurface1".into();
+                }
                 assert_eq!(loaded.attributes, expected_attrs);
                 assert_eq!(
                     loaded.geometry.recipe(),
@@ -14456,7 +14474,29 @@ mod exchange {
         typed(&mut a, &format!("Open {}\n", path.display()));
         assert_eq!(doc(&a).object_ids(), disk.object_ids());
         for id in disk.object_ids() {
-            assert_eq!(doc(&a).object(*id).unwrap(), disk.object(*id).unwrap());
+            // Today's Open: geometry exactly as the file has it; an unnamed object gets
+            // an app name; a plain brep/extrusion is adopted as an exact master.
+            let (got, want) = (doc(&a).object(*id).unwrap(), disk.object(*id).unwrap());
+            assert_eq!(got.geometry, want.geometry);
+            let mut attrs = want.attributes.clone();
+            if attrs.name.is_empty() {
+                assert!(!got.attributes.name.is_empty(), "{id:?} is named on open");
+                attrs.name = got.attributes.name.clone();
+            }
+            assert_eq!(got.attributes, attrs);
+            if want.master.is_none()
+                && matches!(want.geometry.class.as_str(), "ON_Brep" | "ON_Extrusion")
+                && want.geometry.user_string(hd::MASTER_KEY).is_none()
+                && want.geometry.recipe().is_none()
+                && got.master.is_none()
+            {
+                assert_eq!(
+                    want.geometry.user_string(hd::DOCUMENT_FORM_KEY),
+                    Some("triangulated"),
+                    "{id:?}: only a triangulated stand-in is left without a master: {:?}",
+                    a.hud.cmd.transcript()
+                );
+            }
         }
         assert!(!doc(&a).is_modified() && !doc(&a).can_undo());
         let expected_missing = disk
