@@ -188,3 +188,39 @@ fn chrome_pixels() {
     let img = render(&mut chrome, &mut painter);
     assert!(!close(at(&img, probe.0, probe.1), tok("MENU_BG")));
 }
+
+/// MEASURED today in the dark theme (menu_hover, NARWHAL3D_THEME=dark): a hovered row is
+/// rgb(88, 88, 88) with BAR_TEXT_STRONG text.
+#[test]
+fn dark_menu_hover_pixels() {
+    let gpu = OffscreenGpu::new().expect("offscreen adapter");
+    let mut painter = gpu.painter(FontSet::bundled().unwrap());
+    let registry: BTreeSet<String> = ["new"].iter().map(|s| s.to_string()).collect();
+    let mut chrome = Chrome::new(&registry).unwrap();
+    let state = ChromeState {
+        theme: ThemeId::Dark,
+        ..Default::default()
+    };
+    let mut render = |chrome: &mut Chrome| {
+        let list = {
+            let mut m = |t: &str, px: f64| painter.measure(0, px as f32, t).unwrap_or(0.0) as f64;
+            chrome.paint_list(W, H, &state, &mut m).unwrap()
+        };
+        gpu.render(&mut painter, &list, [1.0, 0.0, 1.0, 1.0]).unwrap().0
+    };
+    let _ = render(&mut chrome);
+    let file = chrome.frame().rect_of(&Target::MenuTitle(0)).unwrap();
+    chrome.event(Input::PointerDown {
+        x: (file[0] + file[2]) / 2.0,
+        y: H as f64 - (file[1] + file[3]) / 2.0,
+        button: PointerButton::Left,
+    });
+    let _ = render(&mut chrome);
+    let row = chrome.frame().rect_of(&Target::MenuRow(vec![0, 0])).unwrap();
+    chrome.event(Input::PointerMove {
+        x: (row[0] + row[2]) / 2.0,
+        y: H as f64 - (row[1] + row[3]) / 2.0,
+    });
+    let img = render(&mut chrome);
+    assert!(close(at(&img, row[2] - 6.0, row[1] + 3.0), [88, 88, 88]));
+}

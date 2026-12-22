@@ -28,6 +28,12 @@ pub(super) enum Action {
     Run(String),
     /// Gumball menu row k.
     Gumball(usize),
+    /// Status bar Units menu: this unit.
+    StatusUnits(String),
+    /// Status bar Absolute Tolerance menu: this value (`.12g`).
+    StatusTolerance(String),
+    /// Status bar Absolute Tolerance menu: Custom… (today: a value dialog).
+    StatusToleranceCustom,
 }
 
 /// The three context menus (MEASURED names).
@@ -166,6 +172,18 @@ impl App {
                 self.key(Key::Ret, 0, "")
             }
             Some(Action::Gumball(k)) => self.gumball_menu_pick(k),
+            Some(Action::StatusUnits(u)) => {
+                self.close_popups();
+                self.status_units_pick(&u)
+            }
+            Some(Action::StatusTolerance(v)) => {
+                self.close_popups();
+                self.status_tolerance_pick(&v)
+            }
+            Some(Action::StatusToleranceCustom) => {
+                self.close_popups();
+                self.status_tolerance_custom()
+            }
             None => Changed {
                 redraw: true,
                 ..Default::default()

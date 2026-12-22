@@ -63,6 +63,7 @@ mod project;
 mod selcmds;
 mod session_prompt;
 mod setcmds;
+mod status_menus;
 mod tracecmd;
 mod viewcmds;
 pub use ai_panel::service_ai_capture;
@@ -792,8 +793,12 @@ pub const HOST_CHROME_KEYS: [&str; 31] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh, Untrim) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 131] = [
+pub const HOST_DISPATCH_KEYS: [&str; 133] = [
     "explode",
+    // Surface > Plane Through Points and Transform > Distribute: ui_core adds these
+    // rows only for a registered key (today's app registers both).
+    "planethroughpt",
+    "distribute",
     "cageedit",
     "3view",
     "addtogroup",
@@ -3000,9 +3005,15 @@ impl App {
             .iter()
             .position(|&k| k == self.scene.active);
         let snapped = self.cursor.and_then(|(x, y)| self.snapped(x, y));
+        let world = self.hud.readout_world();
         let coordinates = self.cursor.and_then(|(x, y)| {
             let camera = self.view_camera(x, y)?;
             let p = snapped?.point;
+            // MEASURED ui.py `statusbar_state`: the CPlane pane toggles the readout
+            // between CPlane and World coordinates.
+            if world {
+                return Some(p);
+            }
             let [origin, ax, ay, az] = camera.cplane;
             Some([ax, ay, az].map(|axis| (0..3).map(|i| (p[i] - origin[i]) * axis[i]).sum()))
         });
@@ -5805,6 +5816,9 @@ impl App {
         {
             self.osnap.disabled = self.hud.flag("osnap");
             self.hud.toggle("osnap");
+            // MEASURED ui.py `statusbar_click`: the "osnap" flag is the Disable state.
+            let on = if self.hud.flag("osnap") { "off" } else { "on" };
+            self.hud.cmd.message(format!("Osnap is {on}"));
             self.sync();
             return Changed {
                 redraw: true,
@@ -5847,6 +5861,7 @@ impl App {
             }
             Click::Review(allow) => return self.decide_review(allow),
             Click::Choose(_) | Click::Prop(_) => Changed::default(),
+            Click::StatusMenu(name) => return self.status_menu(&name, [x, y]),
             Click::Osnap(k) => {
                 self.toggle_osnap_row(k);
                 return Changed {
@@ -7862,6 +7877,40 @@ mod tests {
             Some(&[2usize][..]),
             "{t:?}"
         );
+    }
+
+    /// Surface > Plane Through Points and Transform > Distribute are in the menus and
+    /// run the host's commands (today's app registers both; ui_core adds their rows only
+    /// for a registered key).
+    #[test]
+    fn plane_through_points_and_distribute_are_on_the_menus() {
+        use narwhal_host_chrome::content::MenuRow;
+        let (w, h) = (1280u32, 800u32);
+        let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        a.width = w;
+        a.enable_chrome().unwrap();
+        a.resize(w, h);
+        fn find(rows: &[MenuRow], key: &str) -> Option<bool> {
+            rows.iter().find_map(|r| match r {
+                MenuRow::Item {
+                    command: Some(c),
+                    enabled,
+                    ..
+                } if c == key => Some(*enabled),
+                MenuRow::Submenu { rows, .. } => find(rows, key),
+                _ => None,
+            })
+        }
+        let menus = a.hud.chrome.as_ref().unwrap().menus().to_vec();
+        let menu = |t: &str| &menus.iter().find(|(n, _)| n == t).unwrap().1;
+        assert_eq!(find(menu("Surface"), "planethroughpt"), Some(true));
+        assert_eq!(find(menu("Transform"), "distribute"), Some(true));
+        let last = |a: &App| a.hud.cmd.transcript().last().cloned().unwrap_or_default();
+        a.run_chrome_command("distribute");
+        assert!(last(&a).starts_with("Select objects to distribute"), "{}", last(&a));
+        a.key(Key::Esc, 0, "");
+        a.run_chrome_command("planethroughpt");
+        assert!(last(&a).starts_with("Select three or more point objects"), "{}", last(&a));
     }
 
     /// The host's key route with a menubar menu open (Blender menus are modal): arrows,

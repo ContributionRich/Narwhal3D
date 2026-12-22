@@ -707,13 +707,14 @@ fn rgba(theme: ThemeId, name: &str) -> [f64; 4] {
     ]
 }
 
-/// A highlighted dropdown row's background. MEASURED today (light, menu_hover):
-/// rgb(211, 214, 217) for every row, built or not. Dark: OURS, not yet measured.
+/// A highlighted dropdown row's background, for every row, built or not. MEASURED
+/// today (menu_hover, NARWHAL3D_THEME light / dark): rgb(211, 214, 217) / rgb(88, 88, 88).
 fn menu_hover_bg(theme: ThemeId) -> [f64; 4] {
-    match theme {
-        ThemeId::Light => [211.0 / 255.0, 214.0 / 255.0, 217.0 / 255.0, 1.0],
-        _ => rgba(theme, "ACCENT_SOFT"),
-    }
+    let c = match theme {
+        ThemeId::Light => [211.0, 214.0, 217.0],
+        _ => [88.0, 88.0, 88.0],
+    };
+    [c[0] / 255.0, c[1] / 255.0, c[2] / 255.0, 1.0]
 }
 
 /// Host command prefix of View > Theme rows (`__view_theme:light` / `:dark`).
@@ -2979,15 +2980,17 @@ impl Chrome {
                         } else {
                             "TEXT_DISABLED"
                         };
-                        let text_rgba = match (lit, t) {
-                            // MEASURED today: a highlighted row's text (and shortcut) is
-                            // Blender's `text_sel`, BAR_TEXT_STRONG (white), on light.
-                            (true, ThemeId::Light) => rgba(t, "BAR_TEXT_STRONG"),
-                            _ => rgba(t, colour),
+                        // MEASURED today (both themes): a highlighted row's text and
+                        // shortcut are Blender's `text_sel`, BAR_TEXT_STRONG.
+                        let text_rgba = if lit {
+                            rgba(t, "BAR_TEXT_STRONG")
+                        } else {
+                            rgba(t, colour)
                         };
-                        let accel_rgba = match (lit, t) {
-                            (true, ThemeId::Light) => rgba(t, "BAR_TEXT_STRONG"),
-                            _ => rgba(t, "TEXT_MUTED"),
+                        let accel_rgba = if lit {
+                            rgba(t, "BAR_TEXT_STRONG")
+                        } else {
+                            rgba(t, "TEXT_MUTED")
                         };
                         if let MenuRow::Item {
                             command: Some(c), ..
