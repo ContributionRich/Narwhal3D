@@ -420,6 +420,10 @@ pub struct HostUi {
     /// The running command's prompt; `None` shows the idle "Command:".
     pub prompt: Option<String>,
     pub completions: Vec<String>,
+    /// The completion list is laid out (clicks still reach it) but not drawn: the
+    /// frame presented just before a command that may open a blocking system chooser
+    /// (today's list closes when a command starts or a dialog opens).
+    pub completions_hidden: bool,
     pub highlight: usize,
     pub marks: Marks,
     state: Map<String, Value>,
@@ -647,6 +651,7 @@ impl HostUi {
             cmd: CommandLine::new(),
             prompt: None,
             completions: Vec::new(),
+            completions_hidden: false,
             highlight: 0,
             marks: Marks::default(),
             state,
@@ -939,6 +944,21 @@ impl HostUi {
             Outcome::Undo => Action::Undo,
             Outcome::Redo => Action::Redo,
         }
+    }
+
+    /// Whether `(x, y)` (window pixels, y down) is on a row of the completion list as
+    /// last drawn: a click there runs that command.
+    pub fn completion_row_at(&self, x: f64, y: f64, height: u32) -> bool {
+        let popup_y = if self.chrome.is_some() {
+            height as f64 - y
+        } else {
+            y
+        };
+        self.layout
+            .as_ref()
+            .filter(|l| l.height == height)
+            .and_then(|l| l.popup.as_ref())
+            .is_some_and(|p| p.hit(x, popup_y).kind == completion::HIT_ROW)
     }
 
     /// The completion list as last drawn (what clicks and arrow keys act on).
@@ -2059,7 +2079,7 @@ impl HostUi {
         });
         // The bare band draws its list here; the chrome's floats over the panels and
         // panes, so it draws last (below).
-        if let Some(p) = popup.as_ref().filter(|_| !chrome) {
+        if let Some(p) = popup.as_ref().filter(|_| !chrome && !self.completions_hidden) {
             for item in &p.items {
                 let r = flip(item.rect);
                 match item.kind {
@@ -2144,7 +2164,7 @@ impl HostUi {
         // (MEASURED ui.py `draw_completion_overlay`: MENU_BG backdrop; the highlighted
         // row filled ACCENT with white text; other names CMD_COMPLETION; the divider
         // row left blank; text 12 px in from the row's left at 3 px above its bottom).
-        if chrome {
+        if chrome && !self.completions_hidden {
             if let Some(p) = self.layout.as_ref().and_then(|l| l.popup.as_ref()) {
                 for item in &p.items {
                     let r = item.rect;
@@ -2530,6 +2550,44 @@ mod tests {
             Click::Completion("LineThroughPoints".into())
         );
         assert_eq!(ui.click(x, 50.0, 640, 400), Click::Viewport);
+    }
+
+    /// The frame presented before a command that may open a blocking chooser draws no
+    /// completion list, yet the list stays laid out so a click on a row still runs it
+    /// (today: the list closes when a command starts or a dialog opens).
+    #[test]
+    fn hidden_completion_list_is_not_drawn_but_still_clicks() {
+        let names = |ui: &mut HostUi| -> Vec<String> {
+            let list = decode_v4(&ui.encode(640, 400, &mut mono).unwrap()).unwrap();
+            list.ops
+                .iter()
+                .filter_map(|o| match o {
+                    narwhal_ui_paint_wgpu::PaintOp::Text { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+                .filter(|t| t == "Open" || t == "SelOpenCrv")
+                .collect()
+        };
+        let mut ui = HostUi::new();
+        ui.completions = vec!["Open".into(), "SelOpenCrv".into()];
+        assert_eq!(names(&mut ui).len(), 2, "the list draws normally");
+        ui.completions_hidden = true;
+        assert!(names(&mut ui).is_empty(), "hidden: no rows drawn");
+        let band_top = 400.0 - band_height() as f64;
+        let x = PAD_X + 9.0 * 7.0 + 10.0;
+        assert!(ui.completion_row_at(x, band_top - 5.0, 400));
+        assert!(!ui.completion_row_at(x, 50.0, 400));
+        assert_eq!(
+            ui.click(x, band_top - 5.0, 640, 400),
+            Click::Completion("Open".into())
+        );
+        // The chrome's floating list (the real app) obeys the same flag.
+        let mut ui = HostUi::new();
+        ui.enable_chrome(&BTreeSet::new()).unwrap();
+        ui.completions = vec!["Open".into(), "SelOpenCrv".into()];
+        assert_eq!(names(&mut ui).len(), 2, "the chrome list draws normally");
+        ui.completions_hidden = true;
+        assert!(names(&mut ui).is_empty(), "hidden: no chrome rows drawn");
     }
 
     /// An input method's composition draws at the caret, between the typed text before

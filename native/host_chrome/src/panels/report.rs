@@ -32,8 +32,17 @@ pub const CHECKS: [&str; 5] = [
 /// The most characters a report holds (MEASURED bugreport.MAX_CHARS).
 pub const MAX_CHARS: usize = 8000;
 
+/// The notice under the checks while no result line replaces it (MEASURED ui.py
+/// `_draw_bug_report`).
+pub const NOTICE: &str =
+    "Saved locally. Review on GitHub before submitting. Attachments are not uploaded.";
+
+/// What an attachment check the host cannot honour adds to its label, longest first:
+/// the first that fits the panel is drawn (the label alone, greyed, when none does).
+pub const NOT_YET: [&str; 2] = [" (not in the native host yet)", " (not yet)"];
+
 /// The Bug Report panel's state, owned by the host.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ReportPanel {
     /// Index into [`CATEGORIES`].
     pub category: usize,
@@ -50,6 +59,44 @@ pub struct ReportPanel {
     pub available: [bool; 5],
     /// The last result line ("Saved report #3 ...", or why not).
     pub status: String,
+}
+
+/// MEASURED bugreport.ReportState: "Include screenshot" starts ticked, the rest not.
+impl Default for ReportPanel {
+    fn default() -> Self {
+        Self {
+            category: 0,
+            text: String::new(),
+            caret: 0,
+            anchor: None,
+            focused: false,
+            checks: [true, false, false, false, false],
+            available: [false; 5],
+            status: String::new(),
+        }
+    }
+}
+
+/// Words of `text` wrapped to `width` (a word wider than the line keeps its own line).
+fn wrap(text: &str, width: f64, px: f64, measure: &mut Measure) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for word in text.split_whitespace() {
+        let next = if cur.is_empty() {
+            word.to_string()
+        } else {
+            format!("{cur} {word}")
+        };
+        if !cur.is_empty() && measure(&next, px) > width {
+            lines.push(std::mem::replace(&mut cur, word.to_string()));
+        } else {
+            cur = next;
+        }
+    }
+    if !cur.is_empty() {
+        lines.push(cur);
+    }
+    lines
 }
 
 impl ReportPanel {
@@ -272,21 +319,28 @@ impl Chrome {
             lay.title[1] + 2.0 * s,
             font,
             0,
-            rgba(t, "TEXT_STRONG"),
-            b"Report a problem",
+            rgba(t, "TEXT_MUTED"),
+            b"Bug Report",
         )?;
         // Category.
         framed(l, lay.category, "BORDER", "FIELD_BG")?;
         let label = rp::category_label(r.category_key()).unwrap_or("?");
-        let cat = format!("Category: {label}");
+        // MEASURED today: the category's label alone, a down mark 17 px from the right
+        // (the bundled font has no U+25BE: a small triangle, as the Library draws).
         l.text(
             lay.category[0] + 8.0 * s,
             mid(lay.category),
             font,
             0,
             rgba(t, "TEXT"),
-            cat.as_bytes(),
+            label.as_bytes(),
         )?;
+        {
+            let x = (lay.category[2] - 17.0 * s + 0.3 * font) as f32;
+            let top = (mid(lay.category) + 0.42 * font) as f32;
+            let (hw, hh) = ((0.18 * font) as f32, (0.27 * font) as f32);
+            l.tris(&[x - hw, top, x + hw, top, x, top - hh], rgba(t, "TEXT"))?;
+        }
         hits.push((lay.category, Target::ReportCategory));
         self.dropdown_anchor.set(Some(lay.category));
         // The text box: lines wrapped to its width, the newest kept in view.
@@ -354,8 +408,8 @@ impl Chrome {
                 b[3] - rp::BOX_PAD * s - line_h + 4.0 * s,
                 font,
                 0,
-                rgba(t, "TEXT_DISABLED"),
-                b"Describe the problem",
+                rgba(t, "TEXT_MUTED"),
+                b"Describe the problem...",
             )?;
         } else {
             let sel = r.selection();
@@ -394,7 +448,8 @@ impl Chrome {
         for (k, c) in lay.checks.iter().enumerate() {
             let on = r.checks[k];
             let ok = r.available[k];
-            let side = 14.0 * s;
+            // MEASURED ui.py `_draw_bug_report`: a 12 px box, its label 5 px after it.
+            let side = 12.0 * s;
             let cy = (c[1] + c[3]) / 2.0;
             let sq = [c[0], cy - side / 2.0, c[0] + side, cy + side / 2.0];
             framed(
@@ -403,10 +458,15 @@ impl Chrome {
                 if ok { "BORDER_STRONG" } else { "BORDER" },
                 if on { "ACCENT" } else { "FIELD_BG" },
             )?;
+            let room = c[2] - (sq[2] + 5.0 * s);
             let text = if ok {
                 CHECKS[k].to_string()
             } else {
-                format!("{} (not in the native host yet)", CHECKS[k])
+                NOT_YET
+                    .iter()
+                    .map(|tail| format!("{}{tail}", CHECKS[k]))
+                    .find(|t| measure(t, 11.0 * s) <= room)
+                    .unwrap_or_else(|| CHECKS[k].to_string())
             };
             l.clip_push(
                 c[0] as i32,
@@ -415,7 +475,7 @@ impl Chrome {
                 (c[3] - c[1]).max(0.0) as i32,
             )?;
             l.text(
-                sq[2] + 7.0 * s,
+                sq[2] + 5.0 * s,
                 mid(*c),
                 11.0 * s,
                 0,
@@ -425,24 +485,35 @@ impl Chrome {
             l.clip_pop()?;
             hits.push((*c, Target::ReportCheck(k)));
         }
-        // Status and Submit.
-        if !r.status.is_empty() {
-            l.clip_push(
-                lay.status[0] as i32,
-                lay.status[1] as i32,
-                (lay.status[2] - lay.status[0]).max(0.0) as i32,
-                (lay.status[3] - lay.status[1]).max(0.0) as i32,
-            )?;
+        // Status and Submit. MEASURED ui.py `_draw_bug_report`: a CHIP_BG box with a
+        // 2 px BORDER_STRONG bar on its left holds the result line, else the notice,
+        // wrapped to at most four lines.
+        let sr = lay.status;
+        crate::round_rect(l, sr, 4.0 * s, rgba(t, "CHIP_BG"), None)?;
+        l.rect([sr[0], sr[1], sr[0] + 2.0 * s, sr[3]], rgba(t, "BORDER_STRONG"))?;
+        let notice = if r.status.is_empty() { NOTICE } else { &r.status };
+        l.clip_push(
+            sr[0] as i32,
+            sr[1] as i32,
+            (sr[2] - sr[0]).max(0.0) as i32,
+            (sr[3] - sr[1]).max(0.0) as i32,
+        )?;
+        let width = (sr[2] - sr[0] - 16.0 * s).max(1.0);
+        for (i, line) in wrap(notice, width, 11.0 * s, measure)
+            .iter()
+            .take(4)
+            .enumerate()
+        {
             l.text(
-                lay.status[0],
-                lay.status[3] - 14.0 * s,
+                sr[0] + 8.0 * s,
+                sr[3] - (i + 1) as f64 * 12.0 * s - 2.0 * s,
                 11.0 * s,
                 0,
                 rgba(t, "TEXT_MUTED"),
-                r.status.as_bytes(),
+                line.as_bytes(),
             )?;
-            l.clip_pop()?;
         }
+        l.clip_pop()?;
         framed(l, lay.submit, "ACCENT", "ACCENT")?;
         let label = "Submit report";
         let w = measure(label, font);

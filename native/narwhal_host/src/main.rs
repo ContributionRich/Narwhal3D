@@ -660,6 +660,19 @@ mod window {
             }
         }
 
+        /// Input that may start a command: present a frame with the completion list
+        /// closed first. A system chooser blocks this loop, so the frame on screen
+        /// while it is open is the last one presented; today's list closes when a
+        /// command starts or a dialog opens (MEASURED mouse_qa files/open_fixture 01).
+        fn present_without_completions(&mut self) {
+            if self.app.hud.completions.is_empty() || self.live.is_none() {
+                return;
+            }
+            self.app.hud.completions_hidden = true;
+            self.redraw();
+            self.app.hud.completions_hidden = false;
+        }
+
         fn redraw(&mut self) {
             if let Some(live) = &mut self.live {
                 if self.app.scene.refresh_wires() {
@@ -1022,6 +1035,9 @@ mod window {
                     if event.repeat {
                         mods |= narwhal_ui_core::routing::REPEAT;
                     }
+                    if key == RKey::Ret {
+                        self.present_without_completions();
+                    }
                     let c = self.app.key(key, mods, &text);
                     self.apply(c);
                 }
@@ -1105,6 +1121,12 @@ mod window {
                     (MouseButton::Left, ElementState::Pressed) => {
                         let (x, y) = self.cursor;
                         let (shift, ctrl) = (self.mods.shift_key(), self.mods.control_key());
+                        let on_row = self.live.as_ref().is_some_and(|l| {
+                            self.app.hud.completion_row_at(x, y, l.config.height)
+                        });
+                        if on_row {
+                            self.present_without_completions();
+                        }
                         let c = self.app.press_with(x, y, shift, ctrl);
                         self.apply(c);
                     }
