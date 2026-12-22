@@ -289,3 +289,49 @@ fn a_shaded_sphere_is_lit_like_todays_studio_light() {
     assert!((mid - 169).abs() <= 12, "centre {mid}, today 169");
     assert!((right - 111).abs() <= 15, "right {right}, today 111");
 }
+
+/// Parity shade/kinds: today draws no isocurves and no seams on a sphere (so no wires at
+/// all in Shaded), and outlines it by its silhouette in Wireframe.
+#[cfg(feature = "exact")]
+#[test]
+fn a_sphere_has_no_isocurves_or_seam_and_a_wireframe_silhouette() {
+    let gpu = Gpu::new(None, Gpu::instance()).expect("offscreen GPU");
+    let mut s = Scene::new(
+        Document {
+            objects: vec![Object {
+                id: [5; 16],
+                color: [0, 0, 0, 255],
+                geometry: Geometry::Solid(narwhal_host::exact::Source::Recipe(
+                    r#"{"kind":"sphere","radius":5}"#.into(),
+                )),
+            }],
+            ..Default::default()
+        },
+        640.0,
+        480.0,
+    );
+    assert!(s.wires.owner.is_empty(), "sphere wires: {}", s.wires.owner.len());
+    let top = s.views.iter().position(|v| v.name == "Top").unwrap();
+    s.views[top].mode = narwhal_host::render::Mode::Wireframe;
+    s.views[top].grid.show_grid = false;
+    s.views[top].grid.show_grid_axes = false;
+    s.views[top].camera.zoom_extents([-5.0; 3], [5.0; 3]);
+    let (w, h, px) = s.capture(&gpu, top).expect("capture");
+    let lum = |x: u32, y: u32| {
+        let i = ((y * w + x) * 4) as usize;
+        px[i] as i32 + px[i + 1] as i32 + px[i + 2] as i32
+    };
+    let bg = lum(2, 2);
+    // Ink along the horizontal through the centre: exactly the two silhouette crossings.
+    let row = h / 2 + 3;
+    let mut crossings = 0;
+    let mut inside = false;
+    for x in 0..w {
+        let ink = lum(x, row) + 120 < bg;
+        if ink && !inside {
+            crossings += 1;
+        }
+        inside = ink;
+    }
+    assert_eq!(crossings, 2, "the silhouette circle, no seam or isocurve between");
+}

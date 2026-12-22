@@ -1477,7 +1477,9 @@ mod pane_modes {
         let mut objects = vec![
             document::Object {
                 id: [1; 16],
-                color: [40, 90, 200, 255],
+                // A mid blue: under the key light every channel stays clear of the
+                // background, so Shaded, X-Ray and Ghosted separate in each.
+                color: [40, 90, 150, 255],
                 geometry: document::Geometry::Mesh {
                     vertices,
                     triangles,
@@ -1557,20 +1559,11 @@ mod pane_modes {
         // shaded face, nearer the face than Ghosted's.
         let bg = ui::token("VIEWPORT_BG").map(|v| (v * 255.0).round() as i32);
         let (x, g) = (shot_rgb(&xray, face), shot_rgb(&ghosted, face));
-        // A channel the face and its Ghosted blend barely separate (the key light
-        // brightens a blue face's blue towards the background's) is only required to
-        // lie between them; the others keep the 5-level margins.
         for k in (0..3).filter(|&k| (s[k] - bg[k]).abs() > 30) {
             assert!(
-                s[k].min(g[k]) <= x[k] && x[k] <= s[k].max(g[k]),
+                (x[k] - s[k]).abs() > 5 && (x[k] - s[k]).abs() + 5 < (g[k] - s[k]).abs(),
                 "channel {k}: X-Ray {x:?} between shaded {s:?} and Ghosted {g:?}"
             );
-            if (g[k] - s[k]).abs() > 15 {
-                assert!(
-                    (x[k] - s[k]).abs() > 5 && (x[k] - s[k]).abs() + 5 < (g[k] - s[k]).abs(),
-                    "channel {k}: X-Ray {x:?} between shaded {s:?} and Ghosted {g:?}"
-                );
-            }
         }
         // The major grid line at x = -10 under the box: behind the faces in both.
         // MEASURED (parity pair display_modes/04-ghosted): today's Ghosted box hides the

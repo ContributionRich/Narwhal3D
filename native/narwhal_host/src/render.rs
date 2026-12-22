@@ -302,6 +302,8 @@ struct LineVertex {
 /// MEASURED ui.py: `CURVE_WIRE_WIDTH` = `CURVE_SELECTED_WIDTH` = 1.0 px, drawn with the
 /// app's own anti-aliased line shader (`SMOOTH_LINES`).
 pub const WIRE_WIDTH_PX: f32 = 1.0;
+/// Wireframe silhouettes (MEASURED today's wireframe outline: near-black).
+const WIREFRAME_SILHOUETTE: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 /// MEASURED ui.py `_AA_LINE_CORNERS`: triangles (S+, S-, E-) and (S+, E-, E+).
 const AA_LINE_CORNERS: [f32; 6] = [1.0, -1.0, -2.0, 1.0, -2.0, 2.0];
 
@@ -1577,6 +1579,45 @@ impl Renderer {
             }
             _ => None,
         };
+        // MEASURED (parity pair shade/kinds/02-wireframe): today's Wireframe outlines a
+        // curved solid by its view silhouette (a sphere's circle, a torus' rims, a cone's
+        // sides); real edges are wires already, so only smooth (non-crease) silhouettes.
+        let silhouette = (mode == Mode::Wireframe && !self.outline_edges.is_empty()).then(|| {
+            let eye = [
+                (e[0] - o[0]) as f32,
+                (e[1] - o[1]) as f32,
+                (e[2] - o[2]) as f32,
+            ];
+            let f = cam.forward().map(|v| v as f32);
+            let facing = |n: [f32; 3], c: [f32; 3]| -> f32 {
+                let d = if cam.parallel {
+                    f
+                } else {
+                    [c[0] - eye[0], c[1] - eye[1], c[2] - eye[2]]
+                };
+                n[0] * d[0] + n[1] * d[1] + n[2] * d[2]
+            };
+            let mut v = Vec::new();
+            for g in &self.outline_edges {
+                if g.crease
+                    || facing(g.normals[0], g.centres[0]) * facing(g.normals[1], g.centres[1])
+                        >= 0.0
+                {
+                    continue;
+                }
+                let (p, q) = (g.ends[0], g.ends[1]);
+                for side in AA_LINE_CORNERS {
+                    let (pos, other) = if side.abs() > 1.5 { (q, p) } else { (p, q) };
+                    v.push(LineVertex {
+                        pos,
+                        other,
+                        side,
+                        color: WIREFRAME_SILHOUETTE,
+                    });
+                }
+            }
+            Self::upload(gpu, &v)
+        }).flatten();
         // MEASURED ui.py `grid_shown_in`: no grid in a Rendered pane. OURS: none on
         // a paper line mode either.
         let grid = (mode != Mode::Rendered && !style.is_some_and(|s| s.paper))
@@ -1769,6 +1810,10 @@ impl Renderer {
                 Mode::Rendered => &self.wires_rendered,
             };
             if let Some(b) = wires {
+                pass.set_vertex_buffer(0, b.buffer.slice(..));
+                pass.draw(0..b.count, 0..1);
+            }
+            if let Some(b) = &silhouette {
                 pass.set_vertex_buffer(0, b.buffer.slice(..));
                 pass.draw(0..b.count, 0..1);
             }

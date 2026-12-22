@@ -7483,8 +7483,8 @@ mod tests {
         let d = a.scene.exact.get(&o.id).unwrap();
         assert_eq!(d.faces.len(), 7);
         assert_eq!(d.faces.iter().filter(|f| f.surface_type == 1).count(), 1);
-        assert!(!d.isos.is_empty(), "isocurves are drawn");
-        assert!(a.scene.wires.owner.len() >= d.edges.len() + d.isos.len());
+        // Today's wires: real edges, no isocurves (parity shade/kinds).
+        assert!(!a.scene.wires.owner.is_empty() && a.scene.wires.owner.len() <= d.edges.len());
         assert!(
             !hits_down(&a, 5.1, 5.2),
             "a ray through the bore hits nothing"
