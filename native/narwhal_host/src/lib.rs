@@ -1557,11 +1557,20 @@ mod pane_modes {
         // shaded face, nearer the face than Ghosted's.
         let bg = ui::token("VIEWPORT_BG").map(|v| (v * 255.0).round() as i32);
         let (x, g) = (shot_rgb(&xray, face), shot_rgb(&ghosted, face));
+        // A channel the face and its Ghosted blend barely separate (the key light
+        // brightens a blue face's blue towards the background's) is only required to
+        // lie between them; the others keep the 5-level margins.
         for k in (0..3).filter(|&k| (s[k] - bg[k]).abs() > 30) {
             assert!(
-                (x[k] - s[k]).abs() > 5 && (x[k] - s[k]).abs() + 5 < (g[k] - s[k]).abs(),
+                s[k].min(g[k]) <= x[k] && x[k] <= s[k].max(g[k]),
                 "channel {k}: X-Ray {x:?} between shaded {s:?} and Ghosted {g:?}"
             );
+            if (g[k] - s[k]).abs() > 15 {
+                assert!(
+                    (x[k] - s[k]).abs() > 5 && (x[k] - s[k]).abs() + 5 < (g[k] - s[k]).abs(),
+                    "channel {k}: X-Ray {x:?} between shaded {s:?} and Ghosted {g:?}"
+                );
+            }
         }
         // The major grid line at x = -10 under the box: behind the faces in both.
         // MEASURED (parity pair display_modes/04-ghosted): today's Ghosted box hides the
@@ -1795,9 +1804,9 @@ mod pane_modes {
         }
     }
 
-    /// Shading is linear light: a 50 % grey (sRGB 128) face lit at cos 0.5 (factor
-    /// 0.35 + 0.65 * 0.5) shows sRGB(lin(128/255) * 0.675) = 107, not the gamma-space
-    /// 128 * 0.675 = 86. The
+    /// Shading is linear light: a 50 % grey (sRGB 128) face whose normal meets the key
+    /// light at 0.311 (factor KEY_AMBIENT + KEY_DIFFUSE * 0.311 = 0.867) shows
+    /// sRGB(lin(128/255) * 0.867) = 120, not the gamma-space 128 * 0.867 = 111. The
     /// shader-encoded fallback (a surface with no sRGB view) matches the sRGB target.
     #[test]
     fn shading_is_linear_light_on_both_target_kinds() {
@@ -1837,7 +1846,7 @@ mod pane_modes {
             shown.push(at(w / 2 + 6, h / 2 + 2) as i32);
         }
         for face in shown {
-            assert!((face - 107).abs() <= 2, "lit face {face}");
+            assert!((face - 120).abs() <= 2, "lit face {face}");
         }
     }
 

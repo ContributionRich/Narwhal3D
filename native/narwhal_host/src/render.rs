@@ -274,7 +274,18 @@ struct Uniforms {
     ink: [f32; 4],
     /// Anti-aliased wires: the view's size in pixels and, in `.z`, half the line width.
     viewport: [f32; 4],
+    /// Shaded key light (world, toward the light) and, in `.w`, unused.
+    key: [f32; 4],
 }
+
+/// MEASURED (parity sphere pair, today's Shaded = Blender studio light "studio.sl",
+/// view-space): least-squares fit over 11 points of a default-grey sphere in Top,
+/// linear light = 0.161 + 0.319 * max(0, n . L) with L = (-0.665, 0.070, 0.743) in view
+/// space (x right, y up, z toward the eye); residual 2.7e-4. Expressed per unit of the
+/// default grey's linear albedo (148/255 -> 0.300): ambient and key below.
+pub const KEY_LIGHT_VIEW: [f64; 3] = [-0.665, 0.070, 0.743];
+const KEY_AMBIENT: f32 = 0.536;
+const KEY_DIFFUSE: f32 = 1.063;
 
 /// One corner of an anti-aliased wire segment's quad (six per segment): this end, the
 /// other end, and the corner code (sign: side of the centre line; |code| 1 = START end,
@@ -295,7 +306,7 @@ pub const WIRE_WIDTH_PX: f32 = 1.0;
 const AA_LINE_CORNERS: [f32; 6] = [1.0, -1.0, -2.0, 1.0, -2.0, 2.0];
 
 const SHADER: &str = r#"
-struct U { view_proj: mat4x4<f32>, light: vec4<f32>, paint: vec4<f32>, ink: vec4<f32>, vp: vec4<f32> };
+struct U { view_proj: mat4x4<f32>, light: vec4<f32>, paint: vec4<f32>, ink: vec4<f32>, vp: vec4<f32>, key: vec4<f32> };
 @group(0) @binding(0) var<uniform> u: U;
 // Anti-aliased wires (today's ui.py aa_line.vert/frag.glsl): each segment is a screen-space
 // quad, half the width plus a 1 px fringe either side; alpha fades with the distance to
@@ -351,9 +362,13 @@ fn out(c: vec3<f32>, a: f32) -> vec4<f32> {
   return vec4<f32>(c, a);
 }
 @fragment fn fs_flat(v: V) -> @location(0) vec4<f32> { return out(to_linear(v.color.rgb), v.color.a); }
+// Today's studio key light (KEY_LIGHT_VIEW): the normal turned toward the eye, then
+// ambient + diffuse in linear light (key.w = ambient, vp.w = diffuse).
 @fragment fn fs_lit(v: V) -> @location(0) vec4<f32> {
-  let l = abs(dot(normalize(v.normal), u.light.xyz));
-  return out(to_linear(v.color.rgb) * (0.35 + 0.65 * l), v.color.a);
+  var n = normalize(v.normal);
+  if (dot(n, u.light.xyz) < 0.0) { n = -n; }
+  let l = max(dot(n, u.key.xyz), 0.0);
+  return out(to_linear(v.color.rgb) * (u.key.w + u.vp.w * l), v.color.a);
 }
 // Rendered: every object in the single colour white (ui.py set_display_mode).
 @fragment fn fs_white(v: V) -> @location(0) vec4<f32> {
@@ -1406,8 +1421,20 @@ impl Renderer {
                 cam.width as f32,
                 cam.height as f32,
                 0.5 * WIRE_WIDTH_PX,
-                0.0,
+                KEY_DIFFUSE,
             ],
+            key: {
+                let [x, y, z] = cam.view_axes();
+                let k = KEY_LIGHT_VIEW;
+                let w = [0, 1, 2].map(|i| x[i] * k[0] + y[i] * k[1] + z[i] * k[2]);
+                let n = (w[0] * w[0] + w[1] * w[1] + w[2] * w[2]).sqrt();
+                [
+                    (w[0] / n) as f32,
+                    (w[1] / n) as f32,
+                    (w[2] / n) as f32,
+                    KEY_AMBIENT,
+                ]
+            },
         };
         gpu.queue
             .write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&u));

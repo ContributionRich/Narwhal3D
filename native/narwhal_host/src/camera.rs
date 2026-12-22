@@ -272,6 +272,15 @@ impl Camera {
     }
 
     /// View direction (unit, toward the target).
+    /// The view's right, up and toward-the-eye axes in world space.
+    pub fn view_axes(&self) -> [P3; 3] {
+        [
+            rotate(self.rotation, [1.0, 0.0, 0.0]),
+            rotate(self.rotation, [0.0, 1.0, 0.0]),
+            rotate(self.rotation, [0.0, 0.0, 1.0]),
+        ]
+    }
+
     pub fn forward(&self) -> P3 {
         rotate(self.rotation, [0.0, 0.0, -1.0])
     }
