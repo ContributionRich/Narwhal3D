@@ -345,3 +345,49 @@ fn autocomplete_list_is_today_s_rows_place_and_keys() {
     a.key(Key::Up, 0, "");
     assert_eq!(a.hud.selected_completion(), Some("Box"));
 }
+
+/// QA console log (the parity harness's append-only stream) carries each line once, in
+/// its final text: a typed "E" accepted as EdgeSrf logs "> EdgeSrf" (never "> E"), and a
+/// Box height pick logs only the raised point (never the raw pick a second time).
+#[test]
+fn qa_console_log_matches_the_final_transcript() {
+    let mut a = app();
+    a.hud.cmd.qa_record = true;
+    typed(&mut a, "Box\n0,0,0\n2,2,0\n");
+    let (x, y) = snap::project(a.scene.camera(), [2.0, 6.0, 0.0]).unwrap();
+    a.click(x, y);
+    typed(&mut a, "Zoom\nE\n");
+    let t = transcript(&a);
+    assert_eq!(a.hud.cmd.qa_emitted, t, "QA log must equal the transcript");
+    assert!(t.iter().any(|l| l == "> EdgeSrf"), "{t:?}");
+}
+
+/// The first pick of a transform command (Move/Copy/Mirror/Rotate/Scale) on a selected
+/// box snaps to the box's corner with End, exactly like the later picks: today's app
+/// records w0,0,0 from a cursor a few pixels off the corner (run5 transform/*, step 01).
+#[test]
+fn first_transform_pick_snaps_to_the_selected_box_corner() {
+    for cmd in ["Move", "Copy", "Mirror", "Rotate", "Scale"] {
+        let mut a = super::tests::four_views();
+        a.scene.active = 0; // Top
+        if !a.hud.flag("osnap") {
+            a.hud.toggle("osnap"); // today's profile: Osnap on with End
+        }
+        typed(&mut a, "Box\n0,0,0\n20,20,0\n20\n");
+        typed(&mut a, "SelAll\n");
+        typed(&mut a, &format!("{cmd}\n"));
+        let cam = a.scene.views[0].camera;
+        let (x, y) = snap::project(&cam, [0.0, 0.0, 0.0]).unwrap();
+        let (x, y) = (x + 2.0, y - 3.0);
+        a.cursor(x, y);
+        a.press_with(x, y, false, false);
+        a.release(x, y);
+        let t = transcript(&a);
+        let want = format!("> {}", super::world_pick_text([0.0, 0.0, 0.0]));
+        assert!(
+            t.iter().any(|l| *l == want),
+            "{cmd}: {:?}",
+            &t[t.len().saturating_sub(4)..]
+        );
+    }
+}

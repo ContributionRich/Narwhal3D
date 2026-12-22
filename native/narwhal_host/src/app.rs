@@ -5314,6 +5314,15 @@ impl App {
     }
 
     pub fn key(&mut self, key: Key, mods: u32, text: &str) -> Changed {
+        // One key is one QA console event: an echo it resolves (Enter accepting a
+        // completion, "> E" -> "> EdgeSrf") is logged once, in its final text.
+        self.hud.cmd.qa_hold();
+        let c = self.key_event(key, mods, text);
+        self.hud.cmd.qa_release();
+        c
+    }
+
+    fn key_event(&mut self, key: Key, mods: u32, text: &str) -> Changed {
         if let Some(c) = self.dialog_key(key, mods, text) {
             return c;
         }
@@ -6247,6 +6256,15 @@ impl App {
 
     /// Left press with Shift / Ctrl (Alt comes from [`App::alt`]).
     pub fn press_with(&mut self, x: f64, y: f64, shift: bool, ctrl: bool) -> Changed {
+        // One press is one QA console event (a Box height pick is re-echoed as the
+        // box's top corner once the command resolves it: log only that).
+        self.hud.cmd.qa_hold();
+        let c = self.press_event(x, y, shift, ctrl);
+        self.hud.cmd.qa_release();
+        c
+    }
+
+    fn press_event(&mut self, x: f64, y: f64, shift: bool, ctrl: bool) -> Changed {
         self.cursor = Some((x, y));
         self.press = None;
         if let Some(c) = self.dialog_input(narwhal_host_chrome::DialogInput::Down { x, y }) {
@@ -6973,8 +6991,9 @@ impl App {
             // objects stay selected -- yellow, with the Gumball.
         } else if !self.scene.selected.is_empty() {
             // MEASURED commands.py PointsOff: a selection limits it to those objects,
-            // and suppresses the one selected object's automatic grips.
-            self.suppress_auto_points();
+            // and suppresses the one selected object's automatic grips. The explicit
+            // points go FIRST: a curve still in PointsOn shows no automatic grips, so
+            // suppressing before would leave its automatic grips up (run5 grips/03).
             let ids: Vec<[u8; 16]> = self
                 .scene
                 .selected
@@ -6983,6 +7002,7 @@ impl App {
                 .collect();
             self.points_on.retain(|id| !ids.contains(id));
             self.sel_points.retain(|(id, _)| !ids.contains(id));
+            self.suppress_auto_points();
         } else {
             self.points_on.clear();
             self.sel_points.clear();

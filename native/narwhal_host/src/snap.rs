@@ -144,6 +144,37 @@ pub fn visible(camera: &Camera, occluder: Option<&Shaded>, p: P3) -> bool {
     }
 }
 
+/// [`visible`] for an object snap on object `owner` (index in the document): a point
+/// hidden only by its OWN object's faces still snaps. MEASURED today osnap.py snaps by
+/// screen distance alone (run5 transform/*: a box's bottom corner under its own top face
+/// in shaded Top snaps to w0,0,0); a point hidden behind ANOTHER object stays hidden
+/// (OURS, the shaded-mode depth test).
+pub fn snap_visible(camera: &Camera, occluder: Option<&Shaded>, p: P3, owner: Option<u32>) -> bool {
+    let Some(shaded) = occluder else {
+        return true;
+    };
+    let (e, u) = camera.ray_to(p);
+    let dist = (0..3).map(|i| (p[i] - e[i]).powi(2)).sum::<f64>().sqrt();
+    if dist < 1e-12 {
+        return true;
+    }
+    let limit = dist * (1.0 - VISIBLE_TOLERANCE);
+    // The nearest face of any OTHER object along the ray decides.
+    let mut nearest_other: Option<f64> = None;
+    for (k, tri) in shaded.triangles.iter().enumerate() {
+        if Some(shaded.owner[k]) == owner {
+            continue;
+        }
+        let [a, b, c] = tri.map(|i| shaded.positions[i as usize]);
+        if let Some(t) = crate::pick::ray_triangle(e, u, a, b, c) {
+            if nearest_other.is_none_or(|n| t < n) {
+                nearest_other = Some(t);
+            }
+        }
+    }
+    nearest_other.is_none_or(|t| t >= limit)
+}
+
 /// Object snap candidates: point objects and curve / brep edge end points (block
 /// instance members included, already placed by the instance).
 pub fn candidates(doc: &Document) -> Vec<(P3, SnapKind)> {
@@ -263,7 +294,12 @@ pub fn snap(
             project: settings.project,
         };
         if let Ok(Some(hit)) = snapper(doc, exact).query(&q) {
-            if visible(camera, occluder, hit.on_object) {
+            let owner = doc
+                .objects
+                .iter()
+                .position(|o| u128::from_le_bytes(o.id) == hit.object)
+                .map(|k| k as u32);
+            if snap_visible(camera, occluder, hit.on_object, owner) {
                 return Some(Snapped {
                     point: hit.point,
                     kind: Some(SnapKind::Osnap(hit.mode)),

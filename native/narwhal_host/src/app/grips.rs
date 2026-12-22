@@ -413,6 +413,21 @@ mod tests {
         a.click(x, y);
         typed(&mut a, "PointsOff\n");
         assert_eq!(grips_drawn(&a), none, "suppressed");
+        // run5 grips/03: PointsOn then PointsOff on the same selected curve clears its
+        // grips too (the automatic grips must not reappear once PointsOn is gone).
+        // A fresh selection first, so no earlier suppression is in force.
+        let (ex, ey) = at(&a, [10.0, -6.0, 0.0]);
+        a.click(ex, ey);
+        a.click(x, y);
+        assert_eq!(a.scene.selected, vec![0]);
+        typed(&mut a, "PointsOn\n");
+        assert_eq!(grips_drawn(&a), none + 8, "PointsOn shows them");
+        typed(&mut a, "PointsOff\n");
+        assert_eq!(
+            grips_drawn(&a),
+            none,
+            "PointsOff after PointsOn clears them"
+        );
         let (ex, ey) = at(&a, [10.0, -6.0, 0.0]);
         a.click(ex, ey);
         assert!(a.scene.selected.is_empty(), "a click on nothing deselects");

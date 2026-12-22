@@ -21,7 +21,7 @@ pub struct Pick {
     pub by_wire: bool,
 }
 
-fn ray_triangle(o: P3, d: P3, a: P3, b: P3, c: P3) -> Option<f64> {
+pub(crate) fn ray_triangle(o: P3, d: P3, a: P3, b: P3, c: P3) -> Option<f64> {
     let s = |p: P3, q: P3| [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
     let x = |p: P3, q: P3| {
         [
