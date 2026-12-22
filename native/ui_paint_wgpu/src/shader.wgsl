@@ -58,6 +58,14 @@ fn rounded_box(p: vec2<f32>, half_size: vec2<f32>, r: f32) -> f32 {
 @fragment
 fn fs_solid(v: VsOut) -> @location(0) vec4<f32> {
     let mode = v.shape.z;
+    if (mode > 2.5) {
+        // Anti-aliased line (today's ui.py aa_line.frag.glsl): coverage by distance.
+        let cov = clamp(v.shape.x + 0.5 - abs(v.local.x), 0.0, 1.0);
+        if (cov <= 0.0) {
+            discard;
+        }
+        return vec4<f32>(v.color.rgb, v.color.a * cov);
+    }
     if (mode > 1.5) {
         let period = v.dash.y + v.dash.z;
         if (v.dash.z > 0.0 && period > 0.0) {

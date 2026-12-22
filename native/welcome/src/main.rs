@@ -1377,7 +1377,7 @@ fn spawn_runtime(
         eprintln!("[narwhal-welcome] runtime diagnostics: {}", path.display());
         file
     };
-    native_stacking::configure_child(&mut command, native_window);
+    native_stacking::configure_child(&mut command, native_window, config.native);
     let mut child = command
         .spawn()
         .map_err(|error| format!("could not start Narwhal: {error}"))?;

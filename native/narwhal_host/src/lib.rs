@@ -179,6 +179,9 @@ fn framing_bounds(doc: &Document, shaded: &Shaded, wires: &Wires) -> Option<(P3,
     out
 }
 
+/// Today's face-on Shaded grey for a black-layer solid (148 / 255), see [`Scene::colors`].
+pub const SHADED_FACE_GREY: f32 = 148.0 / 255.0;
+
 impl Scene {
     pub fn new(doc: Document, width: f64, height: f64) -> Self {
         let mut exact = exact::Cache::default();
@@ -584,7 +587,10 @@ impl Scene {
             .iter()
             .enumerate()
             .map(|(k, o)| {
-                if self.selected.contains(&(k as u32)) {
+                // MEASURED (today, parity pair gumball_drag/01-selected): a selected solid
+                // keeps its shaded faces; only its wires (edges, curves) turn SELECTED.
+                let face = !wires && !matches!(o.geometry, document::Geometry::Curve(_));
+                if self.selected.contains(&(k as u32)) && !face {
                     return render::SELECTED;
                 }
                 // MEASURED narwhal3d/ui.py `_curve_colour_map` / `WIRE_COLOR`: a wire on a
@@ -594,10 +600,12 @@ impl Scene {
                     return crate::ui::token("WIRE").map(|v| v as f32);
                 }
                 let c = o.color.map(|v| v as f32 / 255.0);
-                // OURS: black (the default layer colour) would shade as a silhouette; faces
-                // fall back to a neutral material grey.
+                // Black (the default layer colour) would shade as a silhouette; faces fall
+                // back to a neutral material grey. MEASURED (parity pair select_kinds
+                // 01-made): today's Shaded (studio.sl) draws a face that looks straight at
+                // the eye at grey 148, which the headlight gives at full light.
                 let c = if !wires && c[0] + c[1] + c[2] < 0.15 {
-                    [0.8, 0.8, 0.8, c[3]]
+                    [SHADED_FACE_GREY, SHADED_FACE_GREY, SHADED_FACE_GREY, c[3]]
                 } else {
                     c
                 };
@@ -1475,7 +1483,9 @@ mod pane_modes {
         let mut objects = vec![
             document::Object {
                 id: [1; 16],
-                color: [40, 90, 200, 255],
+                // A mid blue: under the key light every channel stays clear of the
+                // background, so Shaded, X-Ray and Ghosted separate in each.
+                color: [40, 90, 150, 255],
                 geometry: document::Geometry::Mesh {
                     vertices,
                     triangles,
@@ -1561,11 +1571,13 @@ mod pane_modes {
                 "channel {k}: X-Ray {x:?} between shaded {s:?} and Ghosted {g:?}"
             );
         }
-        // The major grid line at x = -10 under the box: through Ghosted, not through X-Ray.
+        // The major grid line at x = -10 under the box: behind the faces in both.
+        // MEASURED (parity pair display_modes/04-ghosted): today's Ghosted box hides the
+        // grid behind it; this test used to require the grid through Ghosted faces.
         let (on, off) = ([-10.0, -1.0, 2.0], [-9.5, -1.0, 2.0]);
         assert!(
-            shot_darkest(&ghosted, on) + 10 < sum(shot_rgb(&ghosted, off)),
-            "Ghosted shows the grid"
+            shot_darkest(&ghosted, on) + 4 >= sum(shot_rgb(&ghosted, off)),
+            "Ghosted keeps the grid behind the faces"
         );
         assert!(
             shot_darkest(&xray, on) + 4 >= sum(shot_rgb(&xray, off)),
@@ -1791,9 +1803,9 @@ mod pane_modes {
         }
     }
 
-    /// Shading is linear light: a 50 % grey (sRGB 128) face lit at cos 0.5 (factor
-    /// 0.35 + 0.65 * 0.5) shows sRGB(lin(128/255) * 0.675) = 107, not the gamma-space
-    /// 128 * 0.675 = 86. The
+    /// Shading is linear light: a 50 % grey (sRGB 128) face whose normal meets the key
+    /// light at 0.311 (factor KEY_AMBIENT + KEY_DIFFUSE * 0.311 = 0.867) shows
+    /// sRGB(lin(128/255) * 0.867) = 120, not the gamma-space 128 * 0.867 = 111. The
     /// shader-encoded fallback (a surface with no sRGB view) matches the sRGB target.
     #[test]
     fn shading_is_linear_light_on_both_target_kinds() {
@@ -1833,7 +1845,7 @@ mod pane_modes {
             shown.push(at(w / 2 + 6, h / 2 + 2) as i32);
         }
         for face in shown {
-            assert!((face - 107).abs() <= 2, "lit face {face}");
+            assert!((face - 120).abs() <= 2, "lit face {face}");
         }
     }
 
@@ -1881,9 +1893,11 @@ mod pane_modes {
             v.camera.zoom_extents([-8.0; 3], [8.0; 3]);
         }
         let top = s.capture(&gpu, 0).unwrap().2;
+        // Wires are anti-aliased (a 1 px line on a pixel boundary inks two pixels at
+        // half strength), so a pixel counts when clearly bluer than the grey ground.
         let blue = |px: &[u8]| {
             px.chunks(4)
-                .filter(|p| p[2] as i32 > p[1] as i32 + 60)
+                .filter(|p| p[2] as i32 > p[1] as i32 + 30)
                 .count()
         };
         assert!(blue(&top) > 20, "the quad shows in Top");
