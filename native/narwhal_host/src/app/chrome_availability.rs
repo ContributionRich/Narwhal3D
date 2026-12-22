@@ -93,12 +93,10 @@ fn has_handler(a: &App, key: &str, out: &Outcome) -> bool {
     // ... or Enter accepts the highlighted autocomplete row (ui.py SUBMIT), which
     // since fresh-eyes #14 is today's list -- exact-prefix rows, then fuzzy ones -- so
     // another command (Match -> MatchLayer, pan -> Plan) answered, not the key. Only a
-    // name with no handler of its own completes; a toolbar-only key (Options) does.
+    // name with no handler of its own completes.
     let completed = || {
         let k = key.to_ascii_lowercase();
-        let own = |n: &&str| {
-            n.eq_ignore_ascii_case(&k) && !super::TOOLBAR_ONLY_KEYS.contains(&k.as_str())
-        };
+        let own = |n: &&str| n.eq_ignore_ascii_case(&k);
         if a.runner.catalog().get(&k).is_some()
             || super::HOST_CHROME_KEYS.iter().any(|n| own(n))
             || super::HOST_RUN_COMMANDS.iter().any(|n| own(n))
@@ -208,9 +206,7 @@ fn every_menu_item_enablement_matches_the_typed_route() {
     for (key, enabled) in &items {
         // View > Theme / Interface Scale / Show Unavailable are host preferences, not
         // typed commands (ui.py operators); `app::view_preferences` clicks them.
-        // Options is a toolbar/menu action only (ui.py TOOLBAR_UI_ACTIONS): typed, it
-        // is OptionsExport, as today.
-        if key.starts_with("__view_") || super::TOOLBAR_ONLY_KEYS.contains(&key.as_str()) {
+        if key.starts_with("__view_") {
             assert!(*enabled, "{key}");
             continue;
         }
