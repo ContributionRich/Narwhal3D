@@ -285,7 +285,7 @@ def document_tolerance(model=None):
 
     `model` when given, else the app's open document (`narwhal3d.state.app_state.model`,
     looked up -- never imported -- so pure modules stay pure), else the documented default
-    (0.01). Previously, `arclength`, `nearest`, `extend`, and `project`
+    (0.01). Previously, arc length, `nearest`, `extend`, and `project`
     autoclose and Join all read `default_tolerances()["absolute_tolerance_mm"]` -- 0.01 in
     an INCH model too, i.e. 0.254 mm, 25x looser than the 0.01 mm meant, and blind to any
     tolerance the user set in DocumentProperties.

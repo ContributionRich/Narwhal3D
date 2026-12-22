@@ -337,8 +337,8 @@ def divide_run(lines, curve=None):
 
 def curve_lengths(ctx):
     import importlib
-    arclength = importlib.import_module("narwhal3d.arclength")
-    return [arclength.length_of(g) for g, base, _l, _d in ctx.added if base == "Curve"]
+    native_arclength = importlib.import_module("narwhal3d.native_arclength")
+    return [native_arclength.length_of(g) for g, base, _l, _d in ctx.added if base == "Curve"]
 
 
 ctx, msg, done = divide_run(["Split=Yes", "5"])

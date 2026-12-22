@@ -12,7 +12,11 @@
 //! NURBS curves, each with a user string and read from a .3dm. Captured twice,
 //! byte-identical.
 
-use narwhal_pure_core::arclength::{narwhal_pure_core_parameters_at_lengths_record, DONE, OUTSIDE};
+use narwhal_pure_core::arclength::{
+    narwhal_pure_core_curve_length_table_record_v1, narwhal_pure_core_parameters_at_lengths_record,
+    DONE, OUTSIDE, TABLE_HEADER,
+};
+use std::mem::MaybeUninit;
 
 fn f(s: &str) -> f64 {
     f64::from_bits(u64::from_str_radix(s, 16).unwrap())
@@ -546,4 +550,140 @@ fn test_17_fixture_pins_counts_schema_and_lf_sha256_and_rejects_tamper() {
         "a32c388b8b1465836d7838d4deae76fcf8494f79967c900e2d95ed673337a754",
         "arclength_golden.txt canonical LF SHA-256 drift"
     );
+}
+
+// ---- Issue #1301: Rust makes the length table the retired Python made ----
+
+/// `(status, count, written doubles)` for a curve's record, whole or over a range.
+fn table(record: &[u8], range: Option<(f64, f64)>, capacity: usize) -> (i32, usize, Vec<f64>) {
+    let mut out = vec![MaybeUninit::<f64>::uninit(); capacity];
+    let mut count = 0;
+    let (a, b) = range.unwrap_or((0.0, 0.0));
+    let code = unsafe {
+        narwhal_pure_core_curve_length_table_record_v1(
+            record.as_ptr(),
+            record.len(),
+            u8::from(range.is_none()),
+            a,
+            b,
+            out.as_mut_ptr().cast(),
+            capacity,
+            &mut count,
+        )
+    };
+    let written = if code == 0 { count } else { 0 };
+    let values = out[..written].iter().map(|v| unsafe { v.assume_init() });
+    (code, count, values.collect())
+}
+
+/// Every recorded curve's table: the Gauss-Legendre rule bit for bit, a line's and an arc's
+/// closed form and a NURBS curve's whole table bit for bit, and any other total to
+/// round-off.
+#[test]
+fn recorded_curves_get_the_retired_length_tables() {
+    let text = include_str!("fixtures/arclength_record_frozen_linux.txt");
+    let (nodes, weights) = frozen_gl24();
+    let mut rows = 0;
+    for line in text.lines().filter(|l| !l.starts_with('#')) {
+        let c: Vec<&str> = line.split('\t').collect();
+        let (code, count, v) = table(&decode_hex(c[3]), None, 4096);
+        assert_eq!(code, 0, "{} {}", c[0], c[2]);
+        assert_eq!(count, v.len());
+        let breaks = (count - TABLE_HEADER - 2) / 2;
+        assert_eq!((v[0], v[1]), (f(c[4]), f(c[5])));
+        assert_eq!((&v[4..28], &v[28..52]), (&nodes[..], &weights[..]));
+        let (old_breaks, old_cum, old) = (list(c[6]), list(c[7]), f(c[8]));
+        let new_breaks = &v[52..52 + breaks];
+        match c[2] {
+            "ArcCurve" | "LineCurve" => assert_eq!((v[2].to_bits(), v[3]), (old.to_bits(), 1.0)),
+            "NurbsCurve" => {
+                assert_eq!(new_breaks, old_breaks);
+                assert_eq!(&v[52 + breaks..], old_cum);
+            }
+            _ => {}
+        }
+        assert!(
+            (v[2] - old).abs() <= 1e-12 * old,
+            "{}: {} against {old}",
+            c[0],
+            v[2]
+        );
+        rows += 1;
+    }
+    assert_eq!(rows, 254);
+}
+
+#[test]
+fn a_circle_measured_by_rust_inverts_at_half_its_length() {
+    let circle = encode_circle_arc_record([1.0, 2.0, 3.0], 4.0, 0.0, 10.0);
+    let (code, count, v) = table(&circle, None, 128);
+    assert_eq!(
+        (code, count, v[2], v[3]),
+        (0, TABLE_HEADER + 2, 25.132741228718345, 1.0)
+    );
+    let (code, _, part) = table(&circle, Some((2.5, 5.0)), 128);
+    assert!(code == 0 && (part[2] - std::f64::consts::TAU).abs() < 1e-13 && part[3] == 0.0);
+    let (mut t, mut status) = (0.0, 9);
+    let code = unsafe {
+        narwhal_pure_core_parameters_at_lengths_record(
+            circle.as_ptr(),
+            circle.len(),
+            v[0],
+            v[1],
+            v[52..].as_ptr(),
+            0,
+            v[52..].as_ptr(),
+            v[2],
+            1,
+            v[4..].as_ptr(),
+            v[28..].as_ptr(),
+            24,
+            1e-9,
+            &12.566370614359172,
+            1,
+            &mut t,
+            &mut status,
+        )
+    };
+    assert!((code, status) == (0, DONE) && (t - 5.0).abs() < 1e-9, "{t}");
+}
+
+#[test]
+fn the_table_export_refuses_by_code_and_writes_nothing() {
+    let record = encode_polyline_record(
+        &[[0.0; 3], [3.0, 4.0, 0.0], [3.0, 4.0, 12.0]],
+        &[0.0, 1.0, 2.0],
+    );
+    let (code, count, v) = table(&record, None, 128);
+    assert_eq!((code, count), (0, TABLE_HEADER + 4));
+    for (got, want) in v[52..]
+        .iter()
+        .chain([&v[2]])
+        .zip([1.0, 0.0, 5.0, 17.0, 17.0])
+    {
+        assert!((got - want).abs() < 1e-13, "{got} {want}");
+    }
+    assert_eq!(table(&record, None, count - 1), (-3, count, vec![]));
+    assert_eq!(table(&record, None, count).0, 0);
+    assert_eq!(table(&record, Some((0.0, 2.5)), 128).0, -5);
+    assert_eq!(table(&record[..record.len() / 2], None, 128).0, 1);
+    let (mut out, mut n) = ([7.0; 64], 9);
+    let p = out.as_mut_ptr();
+    let call = narwhal_pure_core_curve_length_table_record_v1;
+    let (r, len) = (record.as_ptr(), record.len());
+    unsafe {
+        assert_eq!(call(std::ptr::null(), len, 1, 0.0, 0.0, p, 64, &mut n), -1);
+        assert_eq!(
+            call(r, len, 1, 0.0, 0.0, std::ptr::null_mut(), 64, &mut n),
+            -1
+        );
+        assert_eq!(call(r, len, 1, 0.0, 0.0, p, 64, std::ptr::null_mut()), -1);
+        assert_eq!(call(r, len, 2, 0.0, 0.0, p, 64, &mut n), -2);
+        assert_eq!(call(r, len, 1, 0.0, 0.0, p, 64, p.cast()), -2);
+        assert_eq!(
+            call(p.cast_const().cast(), 64, 1, 0.0, 0.0, p, 64, &mut n),
+            -2
+        );
+    }
+    assert_eq!((out, n), ([7.0; 64], 9));
 }

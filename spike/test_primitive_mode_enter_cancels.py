@@ -59,7 +59,7 @@ def _load(name, rel):
 
 
 for rel in ('cplane', 'coords', 'osnap', 'options', 'bridge', 'undo', 'model',
-            'analysis', 'arclength'):
+            'analysis', 'native_arclength'):
     _load(f'narwhal3d.{rel}', f'narwhal3d/{rel}.py')
 commands = _load('narwhal3d.commands', 'narwhal3d/commands.py')
 model = sys.modules['narwhal3d.model']

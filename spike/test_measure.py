@@ -36,7 +36,7 @@ def _load(name, rel):
 _load("narwhal3d.cplane", "narwhal3d/cplane.py")
 bridge = _load("narwhal3d.bridge", "narwhal3d/bridge.py")
 analysis = _load("narwhal3d.analysis", "narwhal3d/analysis.py")
-arclength = _load("narwhal3d.arclength", "narwhal3d/arclength.py")
+native_arclength = _load("narwhal3d.native_arclength", "narwhal3d/native_arclength.py")
 model = _load("narwhal3d.model", "narwhal3d/model.py")
 _load("narwhal3d.options", "narwhal3d/options.py")
 commands = _load("narwhal3d.commands", "narwhal3d/commands.py")
@@ -238,7 +238,7 @@ PTS = [(0, 0, 0), (6, -1, 0), (9, 4, 0), (5, 8, 0), (-1, 6, 0), (0, 0, 0)]
 prof = r3.NurbsCurve.CreateControlPointCurve([r3.Point3d(*p) for p in PTS], 3)
 H = 7.0
 V_EX = green_area(prof) * H
-A_EX = 2 * green_area(prof) + arclength.length_of(prof) * H
+A_EX = 2 * green_area(prof) + native_arclength.length_of(prof) * H
 if have_occt:
     ex = bridge.make_extrusion(prof, H)
     shape = occt_shape_of(ex) or bridge._occt_operand(ex)

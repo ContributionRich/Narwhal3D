@@ -1,4 +1,4 @@
-//! Point at arc length: `arclength.PreparedLength.parameter_at`.
+//! Arc length and point at arc length (`native_arclength.PreparedLength.parameter_at`).
 //!
 //! Mirrors the retired `arclength._invert` on a prepared table: the range check and
 //! clamps, the linear-in-t seed, and up to 60 bisection-guarded Newton steps on
@@ -9,8 +9,9 @@
 //! arithmetic step repeats the Python's order, so each parameter is bit-identical to the
 //! retired route's (frozen on Linux/glibc). The arithmetic is `+ - * /` and `sqrt` only.
 //!
-//! The table (interior knots, prefix sums, total) and the Gauss-Legendre nodes and
-//! weights come from the host as computed there, so nothing is re-derived here.
+//! `narwhal_pure_core_curve_length_table_record_v1` measures a curve, or a range of it,
+//! and makes that table; the host only carries it to the inversion, which takes the table
+//! and the Gauss-Legendre rule as given.
 //! `narwhal_pure_core_parameters_at_lengths` (NURBS arrays) hands a length outside the
 //! curve or the end branch back as PYTHON; the record export the host uses answers the
 //! end branch and marks an outside length OUTSIDE for the host to refuse by name. The
@@ -22,7 +23,8 @@ use std::mem::size_of;
 use std::sync::OnceLock;
 
 use crate::nearest::{Nurbs, MAX_ORDER};
-use crate::nearest_record::{self, Eval};
+use crate::nearest_record::{self, Eval, Shape};
+use crate::python_norm::dist3;
 
 const ERR_NULL: i32 = -1;
 const ERR_INPUT: i32 = -2;
@@ -505,7 +507,7 @@ fn bisect_left(values: &[f64], x: f64) -> usize {
 
 struct Prepared<'c, 'a> {
     curve: Speed<'c, 'a>,
-    /// The table's total is `_analytic_length` (a line's chord, an arc's radius times
+    /// The table's total is a closed form (a line's chord, an arc's radius times
     /// angle), which `length_of` returns for the whole curve; else the span sum.
     exact: bool,
     /// Answer `_length_to`'s end branch here (`length_of`) rather than hand it back.
@@ -563,16 +565,23 @@ pub(crate) fn integrate_speed_spans<F: Fn(f64) -> Option<f64>>(
     total.is_finite().then_some(total)
 }
 
-impl Prepared<'_, '_> {
-    /// `_speed`: `|C'(t)|`, `None` where openNURBS cannot evaluate.
-    fn speed(&self, t: f64) -> Option<f64> {
-        let v = match &self.curve {
+impl Speed<'_, '_> {
+    /// `|C'(t)|`, `None` where openNURBS cannot evaluate.
+    fn at(&self, t: f64) -> Option<f64> {
+        let v = match self {
             Speed::Nurbs(c) => c.point_and_tangent(t)[1],
             Speed::Record(e) => e.evaluate(t, 1)[1],
             Speed::Unevaluated => return None,
         };
         let s = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
         s.is_finite().then_some(s)
+    }
+}
+
+impl Prepared<'_, '_> {
+    /// `_speed`.
+    fn speed(&self, t: f64) -> Option<f64> {
+        self.curve.at(t)
     }
 
     /// `_gauss_span`.
@@ -751,7 +760,7 @@ pub(crate) fn gauss_legendre_24() -> &'static ([f64; GL_ORDER], [f64; GL_ORDER])
 }
 
 /// The arc-length table of one NURBS curve: the Gauss-Legendre integral of every knot span
-/// (`arclength._prepare`), prepared once for many parameter queries.
+/// (the retired `arclength._prepare`), prepared once for many parameter queries.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ArcLengthTable {
     t0: f64,
@@ -1007,7 +1016,7 @@ pub unsafe extern "C" fn narwhal_pure_core_parameters_at_lengths(
 /// curve is OUTSIDE (2), which the host refuses by name.
 ///
 /// The table (`t0`, `t1`, interior knots, prefix sums, total) and the Gauss-Legendre rule
-/// come from the host as it computed them. Returns 0; NOT_RECOGNISED (1) for a record not
+/// are [`narwhal_pure_core_curve_length_table_record_v1`]'s. Returns 0; NOT_RECOGNISED (1) for a record not
 /// read here, a domain that differs from the table's, or a non-finite evaluation
 /// (nothing written); ERR_INPUT (-2) for bad table values; ERR_NULL (-1) for a bad pointer.
 ///
@@ -1112,6 +1121,205 @@ pub unsafe extern "C" fn narwhal_pure_core_parameters_at_lengths_record(
         *t = value;
         *status = code;
     }
+    0
+}
+
+/// `out` holds fewer doubles than the table needs; the count needed is written.
+const ERR_SHORT: i32 = -3;
+/// The curve has a point where its speed, or its whole length, is not a finite number.
+const ERR_NOT_FINITE: i32 = -4;
+/// The asked range is not inside the curve's domain.
+const ERR_RANGE: i32 = -5;
+/// The doubles of a written table before its breaks: `t0`, `t1`, `total`, `exact`, then
+/// the Gauss-Legendre nodes and weights.
+pub const TABLE_HEADER: usize = 4 + 2 * GL_ORDER;
+/// The span table of one curve over `[t0, t1]`: the breaks between smooth pieces, the
+/// running sum of the pieces' lengths and the total.
+struct CurveTable {
+    t0: f64,
+    t1: f64,
+    exact: bool,
+    breaks: Vec<f64>,
+    cum: Vec<f64>,
+    total: f64,
+}
+
+impl CurveTable {
+    /// The table of `shape` over its whole domain, or over `range` inside it.
+    fn new(shape: &Shape, range: Option<(f64, f64)>) -> Result<Self, i32> {
+        let empty = |t0, t1| Self {
+            t0,
+            t1,
+            exact: false,
+            breaks: vec![],
+            cum: vec![0.0],
+            total: 0.0,
+        };
+        let Some((eval, t0, t1)) = shape.eval() else {
+            // A NURBS curve whose domain is a single parameter has no length to measure.
+            let Shape::Nurbs {
+                order,
+                rational,
+                knots,
+                cvs,
+            } = shape
+            else {
+                return Err(NOT_RECOGNISED);
+            };
+            let domain = Nurbs::new(*order, knots, cvs, *rational).map(|c| c.domain());
+            let Some((t0, t1)) = domain.filter(|(t0, t1)| t0 == t1 && range.is_none()) else {
+                return Err(NOT_RECOGNISED);
+            };
+            let mut table = empty(t0, t1);
+            table.cum.push(0.0);
+            return Ok(table);
+        };
+        let curve = match &eval {
+            Eval::Nurbs(c) => Speed::Nurbs(c),
+            other => Speed::Record(other),
+        };
+        let (nodes, weights) = gauss_legendre_24();
+        let integral = |lo, hi| gauss_span_with(lo, hi, nodes, weights, |t| curve.at(t));
+        let mut table = empty(t0, t1);
+        if t1 - t0 <= PARAM_EPS {
+            table.cum.push(0.0);
+        } else {
+            let mut cuts = vec![t0];
+            cuts.extend(
+                shape
+                    .interior_knots(t0, t1)
+                    .into_iter()
+                    .filter(|&k| t0 + PARAM_EPS < k && k < t1 - PARAM_EPS),
+            );
+            cuts.push(t1);
+            for (i, w) in cuts.windows(2).enumerate() {
+                if let [lo, hi] = *w {
+                    if i > 0 {
+                        table.breaks.push(lo);
+                    }
+                    table.total += integral(lo, hi).ok_or(ERR_NOT_FINITE)?;
+                    if !table.total.is_finite() {
+                        return Err(ERR_NOT_FINITE);
+                    }
+                    table.cum.push(table.total);
+                }
+            }
+        }
+        if let Some((a, b)) = range {
+            let slack = (t1 - t0) * PARAM_EPS;
+            if !(a <= b && a >= t0 - slack && b <= t1 + slack) {
+                return Err(ERR_RANGE);
+            }
+            let (a, b) = (a.max(t0), b.min(t1));
+            if a - t0 > PARAM_EPS || t1 - b > PARAM_EPS {
+                // Part of the curve: the same breaks, so a length from the start is what
+                // the inversion compares with.
+                let mut part = empty(a, b);
+                let mut lo = a;
+                let inside = table.breaks.iter().copied();
+                for hi in inside
+                    .filter(|&k| a + PARAM_EPS < k && k < b - PARAM_EPS)
+                    .chain([b])
+                {
+                    if lo != a {
+                        part.breaks.push(lo);
+                    }
+                    let length = if hi - lo > PARAM_EPS {
+                        integral(lo, hi)
+                    } else {
+                        Some(0.0)
+                    };
+                    part.total += length.ok_or(ERR_NOT_FINITE)?;
+                    part.cum.push(part.total);
+                    lo = hi;
+                }
+                return Ok(part);
+            }
+        }
+        // The closed forms: a line's chord and an arc's radius times angle.
+        let exact = match shape {
+            Shape::Line { line: l, .. } => Some(dist3([l[0], l[1], l[2]], [l[3], l[4], l[5]])),
+            Shape::Arc(arc) => Some((arc.angle.1 - arc.angle.0) * arc.radius),
+            _ => None,
+        };
+        if let Some(length) = exact.filter(|v| v.is_finite()) {
+            (table.exact, table.total) = (true, length);
+        }
+        Ok(table)
+    }
+}
+
+/// The length table of any curve read from its `Encode()` record (the classes of
+/// [`narwhal_pure_core_parameters_at_lengths_record`], which inverts it), over its whole
+/// domain, or over `[a, b]` inside it when `whole` is 0.
+///
+/// Writes `t0`, `t1`, the length, 1 where that length is a closed form (a line's chord, an
+/// arc's radius times angle) else 0, the 24 Gauss-Legendre nodes and weights, the `n`
+/// interior breaks and the `n + 2` running sums: `54 + 2 n` doubles, counted in
+/// `out_count`.
+///
+/// Returns 0; NOT_RECOGNISED (1) for a record not read here; ERR_NULL (-1) for a bad
+/// pointer; ERR_INPUT (-2) for a bad flag, size or overlapping buffers; ERR_SHORT (-3)
+/// when `out_capacity` is too small (only `out_count` is written); ERR_NOT_FINITE (-4)
+/// where the curve's speed is not finite; ERR_RANGE (-5) for a range outside the domain.
+///
+/// # Safety
+/// `record` must be readable for `record_len` bytes, `out` writable for `out_capacity`
+/// doubles and `out_count` for one count; none may overlap.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_curve_length_table_record_v1(
+    record: *const u8,
+    record_len: usize,
+    whole: u8,
+    a: f64,
+    b: f64,
+    out: *mut f64,
+    out_capacity: usize,
+    out_count: *mut usize,
+) -> i32 {
+    let (out_ro, count_ro) = (out.cast_const(), out_count.cast_const());
+    if out_count.is_null()
+        || !crate::raw_span_is_valid(record, record_len)
+        || !crate::raw_span_is_valid(out_ro, out_capacity)
+        || !crate::raw_span_is_valid(count_ro, 1)
+    {
+        return ERR_NULL;
+    }
+    if whole > 1
+        || record_len > MAX_RECORD
+        || spans_overlap(record, record_len, out_ro, out_capacity)
+        || spans_overlap(record, record_len, count_ro, 1)
+        || spans_overlap(out_ro, out_capacity, count_ro, 1)
+    {
+        return ERR_INPUT;
+    }
+    let Some(data) = crate::checked_slice(record, record_len) else {
+        return ERR_NULL;
+    };
+    let Some(shape) = crate::nurbs_record::without_user_data(data)
+        .and_then(|data| nearest_record::shape_from_record(&data, 0))
+    else {
+        return NOT_RECOGNISED;
+    };
+    let table = match CurveTable::new(&shape, (whole == 0).then_some((a, b))) {
+        Ok(table) => table,
+        Err(code) => return code,
+    };
+    let (nodes, weights) = gauss_legendre_24();
+    let mut values = vec![
+        table.t0,
+        table.t1,
+        table.total,
+        if table.exact { 1.0 } else { 0.0 },
+    ];
+    for part in [&nodes[..], &weights[..], &table.breaks, &table.cum] {
+        values.extend_from_slice(part);
+    }
+    out_count.write(values.len());
+    if values.len() > out_capacity {
+        return ERR_SHORT;
+    }
+    std::ptr::copy_nonoverlapping(values.as_ptr(), out, values.len());
     0
 }
 
@@ -1602,5 +1810,60 @@ mod tests {
         let cvs = [0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 2.0, 4.0, 0.0, 1.0];
         let length = nurbs_curve_length(3, &[0.0, 0.0, 1.0, 1.0], &cvs, false).unwrap();
         assert!((length - 4.646_783_762_432_936).abs() < 1e-13, "{length}");
+    }
+
+    fn nurbs(order: usize, cvs: &[[f64; 4]], knots: &[f64]) -> Shape {
+        Shape::Nurbs {
+            order,
+            rational: cvs.iter().any(|c| c[3] != 1.0),
+            knots: knots.to_vec(),
+            cvs: cvs.concat(),
+        }
+    }
+
+    /// `y = x^2` for `x = 2 t`, on `[0, 2]`, whose length to `x` is
+    /// `x / 2 sqrt(1 + 4 x^2) + asinh(2 x) / 4`.
+    fn parabola() -> Shape {
+        nurbs(
+            3,
+            &[
+                [0.0, 0.0, 0.0, 1.0],
+                [1.0, 0.0, 0.0, 1.0],
+                [2.0, 4.0, 0.0, 1.0],
+            ],
+            &[0.0, 0.0, 1.0, 1.0],
+        )
+    }
+
+    #[test]
+    fn curve_table_measures_a_line_and_a_parabola_whole_and_in_part() {
+        let line = Shape::Line {
+            line: [1.0, 2.0, 3.0, 4.0, 6.0, 15.0],
+            t0: -1.0,
+            t1: 3.0,
+        };
+        let whole = CurveTable::new(&line, None).unwrap();
+        assert_eq!((whole.total, whole.exact), (13.0, true));
+        let quarter = CurveTable::new(&line, Some((0.0, 1.0))).unwrap();
+        assert!((quarter.total - 3.25).abs() < 1e-14 && !quarter.exact);
+
+        let whole = CurveTable::new(&parabola(), None).unwrap();
+        assert!((whole.total - 4.646_783_762_432_936).abs() < 1e-14);
+        let start = CurveTable::new(&parabola(), Some((0.0, 0.3))).unwrap();
+        assert!((start.total - 0.722_608_264_099_322_2).abs() < 1e-14);
+        let rest = CurveTable::new(&parabola(), Some((0.3, 1.0))).unwrap();
+        assert!((start.total + rest.total - whole.total).abs() < 1e-14);
+        for outside in [(-0.1, 0.5), (0.5, 1.1), (0.6, 0.5), (f64::NAN, 0.5)] {
+            let refused = CurveTable::new(&parabola(), Some(outside));
+            assert_eq!(refused.err(), Some(ERR_RANGE), "{outside:?}");
+        }
+    }
+
+    #[test]
+    fn a_curve_on_a_single_parameter_has_no_length() {
+        let point = nurbs(2, &[[1.0, 1.0, 1.0, 1.0]; 2], &[2.0, 2.0]);
+        let table = CurveTable::new(&point, None).unwrap();
+        assert_eq!((table.t0, table.t1, table.total), (2.0, 2.0, 0.0));
+        assert_eq!(table.cum, [0.0, 0.0]);
     }
 }

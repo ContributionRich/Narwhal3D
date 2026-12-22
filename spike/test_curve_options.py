@@ -35,7 +35,7 @@ def _load(name, rel):
 cplane = _load("narwhal3d.cplane", "narwhal3d/cplane.py")
 bridge = _load("narwhal3d.bridge", "narwhal3d/bridge.py")
 analysis = _load("narwhal3d.analysis", "narwhal3d/analysis.py")
-arclength = _load("narwhal3d.arclength", "narwhal3d/arclength.py")
+native_arclength = _load("narwhal3d.native_arclength", "narwhal3d/native_arclength.py")
 model = _load("narwhal3d.model", "narwhal3d/model.py")
 _load("narwhal3d.options", "narwhal3d/options.py")
 commands = _load("narwhal3d.commands", "narwhal3d/commands.py")
@@ -116,7 +116,7 @@ def true_arc(c):
 
 
 def length(c):
-    return arclength.length_of(c) if c is not None else None
+    return native_arclength.length_of(c) if c is not None else None
 
 
 def verts(c):
