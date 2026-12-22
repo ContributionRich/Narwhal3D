@@ -757,7 +757,7 @@ impl Authority {
     ) -> Result<String, String> {
         if !has_ext(path, &["dxf", "svg", "pdf", "ai", "cdr"]) {
             let n = self.import_named(path, name)?;
-            return Ok(format!("Imported {n} object(s) from {}", path.display()));
+            return Ok(import_summary(path, n));
         }
         let layer = self.layer()?;
         let mut t = self.doc.begin("Import");
@@ -1763,6 +1763,33 @@ pub fn refresh_changed(
 
 #[cfg(test)]
 mod import_tests {
+    /// Import <file>.3dm prints today's message: the file's name (not its path) and the
+    /// names the file's Open gives its objects, counted (import_commands `_summary`).
+    #[test]
+    fn import_3dm_reports_the_apps_summary() {
+        if !narwhal_host_document::opennurbs_available() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("nw-host-import-sum-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sum.3dm");
+        narwhal_host_document::testing::write_fixture(&path).unwrap();
+        let mut a = super::Authority::new().unwrap();
+        let msg = a.import_message(&path).unwrap();
+        let n = a.doc.object_ids().len();
+        let head = format!("Imported {n} object(s) from sum.3dm: ");
+        assert!(msg.starts_with(&head), "{msg}");
+        assert!(msg.contains("1 box, 1 circle"), "sorted and lowercased: {msg}");
+        let mut total = 0;
+        for part in msg[head.len()..].split(", ") {
+            let (c, name) = part.split_once(' ').unwrap();
+            total += c.parse::<usize>().unwrap();
+            assert_eq!(name, name.to_lowercase(), "{msg}");
+        }
+        assert_eq!(total, n, "{msg}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Import <file>.dxf goes through host_document's DXF import, ONE Undo step, and
     /// prints the app's message.
     #[test]
@@ -1881,4 +1908,34 @@ pub(crate) fn placement(base: [f64; 3], to: [f64; 3], plane: [[f64; 3]; 4]) -> [
     }
     m[15] = 1.0;
     m
+}
+
+/// MEASURED import_commands.py `_summary`: "Imported <n> object(s) from <file name>", and
+/// for a .3dm ": <count> <name lowercased>[s]" over the names its Open gives the file's
+/// objects (`assign_app_names`), sorted by name.
+pub fn import_summary(path: &Path, n: usize) -> String {
+    let file = path
+        .file_name()
+        .map_or_else(|| path.display().to_string(), |f| f.to_string_lossy().into_owned());
+    let mut msg = format!("Imported {n} object(s) from {file}");
+    if has_ext(path, &["3dm"]) {
+        if let Ok(mut source) = hd::Document::open_3dm(path) {
+            source.assign_app_names();
+            let mut kinds = std::collections::BTreeMap::<String, usize>::new();
+            for id in source.object_ids() {
+                if let Some(o) = source.object(*id) {
+                    *kinds.entry(o.attributes.name.clone()).or_default() += 1;
+                }
+            }
+            let what: Vec<String> = kinds
+                .iter()
+                .map(|(b, c)| format!("{c} {}{}", b.to_lowercase(), if *c != 1 { "s" } else { "" }))
+                .collect();
+            if !what.is_empty() {
+                msg.push_str(": ");
+                msg.push_str(&what.join(", "));
+            }
+        }
+    }
+    msg
 }

@@ -70,6 +70,11 @@ pub const MENU_FONT: f64 = 11.0; // DERIVED Blender header pulldown text (11 pt)
                                  // border, the last 9 px above the bottom one, hover highlight 1 px inside each row, labels 32 px in from the border, the
                                  // shortcut's right edge 13 px in from the right border, width = widest row + 65 px.
 pub const MENU_ROW_H: f64 = 20.0; // MEASURED
+/// A dropdown row's height at scale `s`: Blender's `UI_UNIT_Y` ([`blender_unit`]).
+/// MEASURED today at scale 1.3 (2560x1348 menus): rows 25 px apart, not 26.
+pub fn menu_row_h(s: f64) -> f64 {
+    blender_unit(s)
+}
 pub const MENU_SEP_H: f64 = 7.0; // MEASURED
 pub const MENU_PAD_TOP: f64 = 4.0; // MEASURED (with MENU_TEXT_BASE)
 pub const MENU_PAD_BOTTOM: f64 = 4.0; // MEASURED (with MENU_TEXT_BASE)

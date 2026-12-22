@@ -2684,6 +2684,12 @@ impl App {
             .iter()
             .position(|l| Some(l.id) == current)
             .map(|k| k as u64 + 1);
+        // MEASURED today's status bar: the Layer pane names the current layer (an opened
+        // file's own, e.g. the fixture's "Layer 01").
+        if let Some(l) = current.and_then(|id| a.doc.layer(id)) {
+            let name = l.name.clone();
+            self.hud.set_layer_name(&name);
+        }
     }
 
     /// Performs one queued view/panel/layer action from the AI link.
@@ -9668,6 +9674,9 @@ mod tests {
             .collect();
         assert_eq!(rows, names);
         assert!(rows.len() >= 2, "{rows:?}");
+        // The status bar's Layer pane names the file's own current layer (not "Default").
+        let cur = doc.layer(doc.current_layer()).unwrap().name.clone();
+        assert_eq!(a.hud.layer_pane(), Some(cur.as_str()));
         // The layer of the first displayed object.
         let first = hd::Id(a.scene.doc.objects[0].id);
         let layer = doc.object(first).unwrap().attributes.layer;
@@ -9718,6 +9727,10 @@ mod tests {
             },
         );
         assert_eq!(a.hud.chrome_state.current_layer, Some(other));
+        let other_name = a.history.authority.as_ref().unwrap().doc.layers()[other as usize - 1]
+            .name
+            .clone();
+        assert_eq!(a.hud.layer_pane(), Some(other_name.as_str()));
         a.perform(Effect::Line([0.0; 3], [1.0, 0.0, 0.0])).unwrap();
         let doc = &a.history.authority.as_ref().unwrap().doc;
         let last = *doc.object_ids().last().unwrap();

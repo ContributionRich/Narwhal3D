@@ -573,6 +573,13 @@ fn hover_describes_both_clicks_and_the_linked_toolbar() {
     // Flyout icons describe themselves beside the flyout.
     press(&mut c, &Target::ToolFlyout(1), PointerButton::Left);
     lay(&mut c, &s);
+    // Once the flyout opens, the button's own tooltip is gone even while the pointer
+    // still rests on the button (MEASURED run4 left_toolbar/99-hold-flyout: it covered
+    // half the flyout's icons).
+    hover(&mut c, &Target::Tool(1));
+    assert!(c.open_flyout().is_some());
+    let t = texts(&lay(&mut c, &s));
+    assert!(!t.iter().any(|x| x == "Single point"), "{t:?}");
     hover(&mut c, &Target::FlyoutItem(0));
     let first = c.flyouts()["Point"][0].tooltip.clone();
     let t = texts(&lay(&mut c, &s));
