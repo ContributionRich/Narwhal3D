@@ -32,6 +32,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const READY_MARKER: &str = "[narwhal3d] first presentation released (ui-ready)";
 // MEASURED: final welcome.css refinement, not its superseded base rules.
 const WINDOW_SIZE: [f32; 2] = [640.0, 470.0];
+/// The right column's content box (`side_content` in the layout: 205 - 20 - 20 px wide,
+/// from 27 px under the header to 66 px above the footer).
+#[cfg_attr(not(test), allow(dead_code))]
+const SIDEBAR_SIZE: [f32; 2] = [165.0, 468.0 - 60.0 - 66.0 - 58.0 - 27.0];
+/// Space between the version panel and the Tips heading (was 23: the Tips line was cut off).
+const TIPS_GAP: f32 = 10.0;
 const MIN_VISIBLE_SECONDS: f32 = 1.8;
 const FADE_SECONDS: f32 = 0.38;
 const ATTENTION_GRACE_SECONDS: f32 = 0.75;
@@ -238,6 +244,8 @@ struct WelcomeApp {
     child_exited: bool,
     status: String,
     current_version: Option<String>,
+    /// The "Installed version" line ([`build_identity`]).
+    installed: Option<String>,
     update_check_started: bool,
     update_busy: bool,
     update_status: UpdateStatus,
@@ -402,6 +410,100 @@ fn current_version() -> Result<String, String> {
             Err("NARWHAL3D_VERSION is not valid Unicode".to_owned())
         }
     }
+}
+
+/// The installed build as the "Installed version" line shows it, read from files only,
+/// exactly as today's app names its build (narwhal3d/ui.py `_build_identity`, MEASURED):
+/// a packaged release reads the version and source revision stamped into its release
+/// manifest; a source checkout reads `.git/HEAD` ("<8 hex> (source checkout)"); otherwise
+/// the launcher's `NARWHAL3D_VERSION`. `None` only when none of these exist.
+fn build_identity(root: Option<&Path>, env_version: Option<&str>) -> Option<String> {
+    if let Some(root) = root {
+        let manifests = [
+            root.join("packaging").join("release-manifest.json"),
+            root.join("windows-release-manifest.json"),
+            root.parent()
+                .map(|p| p.join("windows-release-manifest.json"))
+                .unwrap_or_default(),
+        ];
+        for manifest in manifests {
+            let Ok(text) = fs::read_to_string(&manifest) else {
+                continue;
+            };
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+                continue;
+            };
+            let identity = &value["identity"];
+            let version = identity["version"]
+                .as_str()
+                .filter(|v| !v.is_empty())
+                .or(env_version)
+                .unwrap_or("?");
+            let revision: String = match &identity["source_revision"] {
+                serde_json::Value::String(r) => r.chars().take(8).collect(),
+                serde_json::Value::Null => String::new(),
+                other => other.to_string().chars().take(8).collect(),
+            };
+            return Some(format!("{version} {revision}").trim().to_owned());
+        }
+        if let Some(head) = checkout_head(&root.join(".git"), root) {
+            let short: String = head.chars().take(8).collect();
+            return Some(format!("{short} (source checkout)"));
+        }
+    }
+    env_version.map(str::to_owned)
+}
+
+/// The commit id of a source checkout's HEAD, resolved from files (no `git` program,
+/// owner rule 2026-12-14), as today's `_checkout_head` does: worktree `gitdir:` files,
+/// loose refs in the worktree or common dir, then `packed-refs`.
+fn checkout_head(git: &Path, root: &Path) -> Option<String> {
+    let git = if git.is_file() {
+        let text = fs::read_to_string(git).ok()?;
+        root.join(text.split_once("gitdir:")?.1.trim())
+    } else {
+        git.to_path_buf()
+    };
+    let head = fs::read_to_string(git.join("HEAD")).ok()?;
+    let head = head.trim();
+    let Some(reference) = head.strip_prefix("ref:") else {
+        return (!head.is_empty()).then(|| head.to_owned());
+    };
+    let reference = reference.trim();
+    let common = fs::read_to_string(git.join("commondir"))
+        .map(|c| git.join(c.trim()))
+        .unwrap_or_else(|_| git.clone());
+    for base in [&git, &common] {
+        if let Ok(id) = fs::read_to_string(base.join(reference)) {
+            return Some(id.trim().to_owned());
+        }
+    }
+    let packed = fs::read_to_string(common.join("packed-refs")).ok()?;
+    packed
+        .lines()
+        .find(|line| line.trim_end().ends_with(&format!(" {reference}")))
+        .and_then(|line| line.split(' ').next())
+        .map(str::to_owned)
+}
+
+/// The application root a launch belongs to: the nearest ancestor of the welcome
+/// executable (then of the runtime) holding a release manifest or a `.git`.
+fn application_root(runtime: &Path) -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok();
+    let found = [exe.as_deref(), Some(runtime)]
+        .into_iter()
+        .flatten()
+        .flat_map(|p| p.ancestors().skip(1).take(6))
+        .find(|dir| {
+            dir.join(".git").exists()
+                || dir
+                    .join("packaging")
+                    .join("release-manifest.json")
+                    .is_file()
+                || dir.join("windows-release-manifest.json").is_file()
+        })
+        .map(Path::to_path_buf);
+    found
 }
 
 fn parse_sha256(value: &str) -> Option<[u8; 32]> {
@@ -1418,6 +1520,10 @@ impl WelcomeApp {
         let (sender, events) = mpsc::channel();
         let (update_sender, update_events) = mpsc::channel();
         let current_version = current_version().ok();
+        let installed = build_identity(
+            application_root(&config.runtime).as_deref(),
+            std::env::var("NARWHAL3D_VERSION").ok().as_deref(),
+        );
         let theme = theme::Theme::load();
         theme.apply(&cc.egui_ctx);
         #[cfg(target_os = "linux")]
@@ -1455,6 +1561,7 @@ impl WelcomeApp {
             child_exited: false,
             status: "Preparing Narwhal 3D…".to_owned(),
             current_version,
+            installed,
             update_check_started: recovery_pending,
             update_busy: recovery_pending,
             update_status: UpdateStatus::Idle,
@@ -1637,8 +1744,12 @@ impl WelcomeApp {
         self.update_check_started = true;
         let Some(version) = self.current_version.clone() else {
             self.update_status = UpdateStatus::Unavailable;
-            self.update_message =
-                Some("The launcher did not provide a valid installed version.".to_owned());
+            // A source checkout is named by its commit (`installed`); it has no release to
+            // update from, and the extra lines would push the Tips out of the column.
+            self.update_message = self
+                .installed
+                .is_none()
+                .then(|| "The launcher did not provide a valid installed version.".to_owned());
             return;
         };
         let Some(platform) = UpdatePlatform::current() else {
@@ -1840,6 +1951,19 @@ impl WelcomeApp {
         }
     }
 
+    /// The right column: the version panel, then the Tips line. It must fit the column
+    /// without scrolling (SIDEBAR_SIZE), or the Tips line is cut off.
+    fn sidebar(&mut self, ui: &mut egui::Ui) {
+        self.version_panel(ui);
+        ui.add_space(TIPS_GAP);
+        ui.label(RichText::new("Tips").size(13.0).strong());
+        ui.label(
+            RichText::new("Use the viewport-title arrow to change display mode.")
+                .size(11.5)
+                .color(self.theme.palette().muted),
+        );
+    }
+
     fn version_panel(&mut self, ui: &mut egui::Ui) {
         let p = self.theme.palette();
         ui.label(RichText::new("Version").size(13.0).strong());
@@ -1847,7 +1971,13 @@ impl WelcomeApp {
         ui.label(RichText::new("Installed version").size(11.0).color(p.muted));
         ui.add_space(5.0);
         ui.label(
-            RichText::new(self.current_version.as_deref().unwrap_or("Not provided")).size(16.0),
+            RichText::new(
+                self.installed
+                    .as_deref()
+                    .or(self.current_version.as_deref())
+                    .unwrap_or("Not provided"),
+            )
+            .size(16.0),
         );
         ui.add_space(12.0);
         egui::Frame::new()
@@ -2242,11 +2372,7 @@ impl eframe::App for WelcomeApp {
                     bounds.right() - 20.0, footer_top - 66.0);
                 ui.scope_builder(egui::UiBuilder::new().max_rect(side_content), |ui| {
                     egui::ScrollArea::vertical().id_salt("welcome-sidebar").show(ui, |ui| {
-                        self.version_panel(ui);
-                        ui.add_space(23.0);
-                        ui.label(RichText::new("Tips").size(13.0).strong());
-                        ui.label(RichText::new("Use the viewport-title arrow to change display mode.")
-                            .size(11.5).color(palette.muted));
+                        self.sidebar(ui);
                     });
                 });
                 let branding = region(divider_x + 20.0, footer_top - 61.0,
@@ -2593,15 +2719,13 @@ mod tests {
         let root = temporary_dir("native-runtime-command");
         let document = root.join("part.3dm");
         fs::write(&document, b"x").unwrap();
-        let config = super::parse_args_from(
-            [
-                "--runtime".into(),
-                root.join("narwhal-host").into_os_string(),
-                "--native-host".into(),
-                "--".into(),
-                document.clone().into_os_string(),
-            ],
-        )
+        let config = super::parse_args_from([
+            "--runtime".into(),
+            root.join("narwhal-host").into_os_string(),
+            "--native-host".into(),
+            "--".into(),
+            document.clone().into_os_string(),
+        ])
         .unwrap();
         assert!(config.native);
         let command = super::runtime_command(&config);
@@ -2626,14 +2750,11 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
-    #[test]
-    fn recovery_completion_and_restart_modal_visibility() {
+    fn fixture_app(ctx: &super::egui::Context, root: &std::path::Path) -> super::WelcomeApp {
         use super::*;
-        let ctx = egui::Context::default();
         let (sender, events) = mpsc::channel();
         let (update_sender, update_events) = mpsc::channel();
-        let root = temporary_dir("recovery-ui");
-        let mut app = WelcomeApp {
+        WelcomeApp {
             theme: theme::Theme::Light,
             tab: Tab::Recent,
             recent: vec![],
@@ -2656,6 +2777,7 @@ mod tests {
             child_exited: false,
             status: String::new(),
             current_version: Some("0.4.99".into()),
+            installed: None,
             update_check_started: true,
             update_busy: true,
             update_status: UpdateStatus::Idle,
@@ -2671,7 +2793,61 @@ mod tests {
                 egui::ColorImage::new([1, 1], vec![egui::Color32::WHITE]),
                 egui::TextureOptions::LINEAR,
             ),
-        };
+        }
+    }
+
+    /// The right column fits without scrolling in the worst case the welcome shows at
+    /// start (a long dev identity, update check unavailable with its message), so the Tips
+    /// line is never cut off (fresh-eyes audit #2).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_sidebar_fits_its_column_so_tips_are_not_cut_off() {
+        use super::*;
+        let ctx = egui::Context::default();
+        let root = temporary_dir("sidebar");
+        let mut app = fixture_app(&ctx, &root);
+        app.theme.apply(&ctx);
+        app.current_version = None;
+        app.installed = Some("0579bcd1 (source checkout)".into());
+        app.update_status = UpdateStatus::Unavailable;
+        app.update_check_started = false;
+        app.update_busy = false;
+        app.start_update_check();
+        assert_eq!(
+            app.update_message, None,
+            "no launcher message for a named checkout"
+        );
+        let mut used = egui::Rect::NOTHING;
+        for _ in 0..2 {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let rect = egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    Vec2::new(SIDEBAR_SIZE[0], SIDEBAR_SIZE[1]),
+                );
+                ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                    app.sidebar(ui);
+                    used = ui.min_rect();
+                });
+            });
+            output.textures_delta.clear();
+        }
+        assert!(
+            // One spare line: the real window's text rasterises a little taller.
+            used.height() + 16.0 <= SIDEBAR_SIZE[1],
+            "sidebar content {} px tall in a {} px column",
+            used.height(),
+            SIDEBAR_SIZE[1]
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn recovery_completion_and_restart_modal_visibility() {
+        use super::*;
+        let ctx = egui::Context::default();
+        let root = temporary_dir("recovery-ui");
+        let mut app = fixture_app(&ctx, &root);
         app.lifetime.dismiss();
         app.update_sender
             .send(UpdateEvent::Recovered(Err("journal changed".into())))
@@ -2850,6 +3026,60 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
     use std::sync::{mpsc, Arc};
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+    /// "Installed version" names the build the way today's app does (ui.py
+    /// `_build_identity`): manifest, then the checkout's HEAD, then the launcher's variable.
+    #[test]
+    fn installed_version_reads_the_manifest_then_the_checkout_head() {
+        use super::build_identity;
+        let root = temporary_dir("identity");
+        assert_eq!(build_identity(Some(&root), None), None);
+        assert_eq!(
+            build_identity(Some(&root), Some("0.4.7")).as_deref(),
+            Some("0.4.7")
+        );
+        // A source checkout on a branch, the ref packed.
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::write(
+            root.join(".git/packed-refs"),
+            "# pack-refs\n0579bcd12aaaabbbbccccddddeeeeffff0000111 refs/heads/main\n",
+        )
+        .unwrap();
+        assert_eq!(
+            build_identity(Some(&root), None).as_deref(),
+            Some("0579bcd1 (source checkout)")
+        );
+        // A loose ref wins over the packed one.
+        fs::create_dir_all(root.join(".git/refs/heads")).unwrap();
+        fs::write(root.join(".git/refs/heads/main"), "83dd9c65b0000\n").unwrap();
+        assert_eq!(
+            build_identity(Some(&root), Some("0.4.7")).as_deref(),
+            Some("83dd9c65 (source checkout)")
+        );
+        // A worktree: `.git` is a file naming its git dir; detached HEAD.
+        let wt = root.join("wt");
+        fs::create_dir_all(root.join("gitdirs/wt")).unwrap();
+        fs::create_dir_all(&wt).unwrap();
+        fs::write(wt.join(".git"), "gitdir: ../gitdirs/wt\n").unwrap();
+        fs::write(root.join("gitdirs/wt/HEAD"), "c17dea1d7abc\n").unwrap();
+        assert_eq!(
+            build_identity(Some(&wt), None).as_deref(),
+            Some("c17dea1d (source checkout)")
+        );
+        // A packaged release: its manifest wins over the checkout.
+        fs::create_dir_all(root.join("packaging")).unwrap();
+        fs::write(
+            root.join("packaging/release-manifest.json"),
+            r#"{"identity":{"version":"0.4.15","source_revision":"afa61f7c0123"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            build_identity(Some(&root), None).as_deref(),
+            Some("0.4.15 afa61f7c")
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
 
     fn temporary_dir(label: &str) -> std::path::PathBuf {
         let stamp = SystemTime::now()
