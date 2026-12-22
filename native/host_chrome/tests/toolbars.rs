@@ -765,14 +765,18 @@ fn recent_files_survive_show_unavailable_toggle() {
     use narwhal_ui_core::theme::ThemeId;
     fn recent(rows: &[MenuRow]) -> Option<Vec<String>> {
         rows.iter().find_map(|r| match r {
-            MenuRow::Submenu { label, rows, .. } if label == "Recent File" => Some(
-                rows.iter()
-                    .filter_map(|r| match r {
-                        MenuRow::Item { label, .. } => Some(label.clone()),
-                        _ => None,
-                    })
-                    .collect(),
-            ),
+            MenuRow::Submenu { label, rows, .. }
+                if label == narwhal_host_chrome::RECENT_FILES_LABEL =>
+            {
+                Some(
+                    rows.iter()
+                        .filter_map(|r| match r {
+                            MenuRow::Item { label, .. } => Some(label.clone()),
+                            _ => None,
+                        })
+                        .collect(),
+                )
+            }
             MenuRow::Submenu { rows, .. } => recent(rows),
             _ => None,
         })

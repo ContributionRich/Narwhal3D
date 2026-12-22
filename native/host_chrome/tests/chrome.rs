@@ -354,9 +354,13 @@ fn menu_open_navigate_and_close() {
     let ops = lay(&mut c, &s);
     assert!(texts(&ops).contains(&"Save As...".to_string()));
     let new_row = c.frame().rect_of(&Target::MenuRow(vec![0, 0])).unwrap();
-    // The dropdown hangs below the title, left-aligned with it.
-    assert_eq!(new_row[0], file[0] + 1.0);
-    assert_eq!(new_row[3], file[1] - metrics::MENU_PAD_Y);
+    // MEASURED today: the panel's border is 1 px left of the title's inset highlight and
+    // overlaps the bar's last MENU_OVERLAP px; the first row starts MENU_PAD_TOP below.
+    assert_eq!(new_row[0], file[0] + metrics::MENU_TITLE_INSET_X);
+    assert_eq!(
+        new_row[3],
+        file[1] + metrics::MENU_OVERLAP - metrics::MENU_PAD_TOP
+    );
     // Disabled row: says not implemented, closes.
     let revert = c.frame().rect_of(&Target::MenuRow(vec![0, 2])).unwrap();
     assert_eq!(
@@ -1185,4 +1189,144 @@ fn library_tooltip_and_drag_ghost_draw() {
     });
     let g = ghost.expect("the ghost thumbnail at the pointer");
     assert!(((g[2] - g[0]) as f64 - 76.0).abs() < 1.0, "{g:?}");
+}
+
+/// Today's dropdown rows (menus_click / menu_hover pairs): unbuilt rows are greyed
+/// WITHOUT the "(Not implemented)" text, Window-keymap shortcuts are drawn right-aligned,
+/// popups are never greyed, and File's list reads "Recent Files".
+#[test]
+fn dropdown_rows_draw_like_today() {
+    let mut c = Chrome::new(&registry()).unwrap();
+    let s = state();
+    lay(&mut c, &s);
+    let f0 = c.frame().rect_of(&Target::MenuTitle(0)).unwrap();
+    click(&mut c, f0, PointerButton::Left);
+    let t = texts(&lay(&mut c, &s));
+    assert!(t.contains(&"Revert".to_string()), "{t:?}");
+    assert!(!t.iter().any(|x| x.contains("(Not implemented)")), "{t:?}");
+    for k in ["Ctrl N", "Ctrl O", "Ctrl S", "Ctrl P", "Ctrl Q"] {
+        assert!(t.contains(&k.to_string()), "{k}: {t:?}");
+    }
+    assert!(t.contains(&RECENT_FILES_LABEL.to_string()), "{t:?}");
+    // The shortcut is right-aligned MENU_ACCEL_RIGHT in from the panel's right edge.
+    let panel = c.frame().rect_of(&Target::MenuPanel).unwrap();
+    let new_row = c.frame().rect_of(&Target::MenuRow(vec![0, 0])).unwrap();
+    assert_eq!(new_row[2], panel[2] - 1.0);
+    // Every submenu is enabled, even one whose rows are all unbuilt.
+    fn subs(rows: &[MenuRow], out: &mut Vec<bool>) {
+        for r in rows {
+            if let MenuRow::Submenu { rows, enabled, .. } = r {
+                out.push(*enabled);
+                subs(rows, out);
+            }
+        }
+    }
+    let mut en = Vec::new();
+    for (_, rows) in c.menus() {
+        subs(rows, &mut en);
+    }
+    assert!(en.len() > 20 && en.iter().all(|e| *e));
+}
+
+/// An open menu is modal: the pointer over the tool panel hovers nothing (no tooltip),
+/// and leaving the rows clears their highlight.
+#[test]
+fn open_menu_hovers_nothing_outside_it() {
+    let mut c = Chrome::new(&registry()).unwrap();
+    let s = state();
+    lay(&mut c, &s);
+    let f0 = c.frame().rect_of(&Target::MenuTitle(0)).unwrap();
+    click(&mut c, f0, PointerButton::Left);
+    lay(&mut c, &s);
+    let (x, y) = centre(c.frame().rect_of(&Target::MenuRow(vec![0, 0])).unwrap());
+    c.event(Input::PointerMove { x, y });
+    assert_eq!(c.hover(), Some(&Target::MenuRow(vec![0, 0])));
+    let tool = c
+        .frame()
+        .hits
+        .iter()
+        .filter(|(_, t)| matches!(t, Target::Tool(_)))
+        .map(|(r, _)| *r)
+        .min_by(|a, b| a[1].total_cmp(&b[1]))
+        .unwrap();
+    let panel = c.frame().rect_of(&Target::MenuPanel).unwrap();
+    assert!(tool[3] < panel[1], "a tool below the open panel");
+    let (x, y) = centre(tool);
+    c.event(Input::PointerMove { x, y });
+    assert_eq!(c.hover(), None);
+}
+
+/// Keyboard navigation (Blender menus): Down highlights the first row, Right opens a
+/// submenu with its first row lit, Left closes it, Left/Right at the top switch titles,
+/// a row's underlined letter runs it, Enter runs the highlighted row.
+#[test]
+fn menu_keyboard_navigation() {
+    let mut c = Chrome::new(&registry()).unwrap();
+    let s = state();
+    lay(&mut c, &s);
+    c.set_recent_files(&[]);
+    assert!(
+        c.event(Input::MenuKey(MenuKey::Down)).is_empty(),
+        "no menu open"
+    );
+    let f0 = c.frame().rect_of(&Target::MenuTitle(0)).unwrap();
+    click(&mut c, f0, PointerButton::Left);
+    lay(&mut c, &s);
+    c.event(Input::MenuKey(MenuKey::Down));
+    assert_eq!(c.hover(), Some(&Target::MenuRow(vec![0, 0])));
+    c.event(Input::MenuKey(MenuKey::Up));
+    c.event(Input::MenuKey(MenuKey::Up));
+    let file = &c.menus()[0].1;
+    let last = file.len() - 1;
+    assert_eq!(
+        c.hover(),
+        Some(&Target::MenuRow(vec![0, last - 1])),
+        "wraps"
+    );
+    // Recent Files (second last) is a submenu: Right opens it.
+    assert!(matches!(file[last - 1], MenuRow::Submenu { .. }));
+    c.event(Input::MenuKey(MenuKey::Right));
+    assert_eq!(c.open_menu(), Some(&[0usize, last - 1][..]));
+    assert_eq!(c.hover(), Some(&Target::MenuRow(vec![0, last - 1, 0])));
+    c.event(Input::MenuKey(MenuKey::Left));
+    assert_eq!(c.open_menu(), Some(&[0usize][..]));
+    assert_eq!(
+        c.event(Input::MenuKey(MenuKey::Right)),
+        [Action::Redraw],
+        "Right on Recent Files reopens it"
+    );
+    c.event(Input::MenuKey(MenuKey::Left));
+    c.event(Input::MenuKey(MenuKey::Up)); // New... is not a submenu: Right switches title
+    c.event(Input::MenuKey(MenuKey::Down));
+    let _ = c.event(Input::MenuKey(MenuKey::Down));
+    let a = c.event(Input::MenuKey(MenuKey::Right));
+    assert_eq!(a, [Action::MenuOpened("Edit".into()), Action::Redraw]);
+    let a = c.event(Input::MenuKey(MenuKey::Left));
+    assert_eq!(a, [Action::MenuOpened("File".into()), Action::Redraw]);
+    // "v" is Save Small's letter (Sa_v_e Small): unbuilt, so it explains itself.
+    let a = c.event(Input::MenuKey(MenuKey::Letter('V')));
+    assert!(
+        matches!(
+            &a[..],
+            [
+                Action::NotImplemented(_),
+                Action::MenuClosed,
+                Action::Redraw
+            ]
+        ),
+        "{a:?}"
+    );
+    assert_eq!(c.open_menu(), None);
+    // Enter runs the highlighted row.
+    let f0 = c.frame().rect_of(&Target::MenuTitle(0)).unwrap();
+    click(&mut c, f0, PointerButton::Left);
+    c.event(Input::MenuKey(MenuKey::Down));
+    assert_eq!(
+        c.event(Input::MenuKey(MenuKey::Enter)),
+        [
+            Action::RunCommand("new".into()),
+            Action::MenuClosed,
+            Action::Redraw
+        ]
+    );
 }

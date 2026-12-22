@@ -22,6 +22,7 @@
 
 pub mod content;
 pub mod glyph;
+pub mod menu_text;
 pub mod metrics;
 pub mod panels;
 pub mod text_box;
@@ -419,6 +420,8 @@ pub enum Input {
         button: PointerButton,
     },
     Escape,
+    /// A key while a menubar menu is open (ignored otherwise).
+    MenuKey(MenuKey),
     /// One mouse-wheel notch at (x, y) (same coordinates as `PointerDown`); `down` is
     /// a wheel-down (toward the user) notch. Only the category strip takes it today.
     Wheel {
@@ -426,6 +429,19 @@ pub enum Input {
         y: f64,
         down: bool,
     },
+}
+
+/// Keyboard navigation of an open menubar menu (Blender `ui_handle_menu_event`, which
+/// today's menus are): arrows move the highlight (wrapping) and open / close submenus or
+/// step to the neighbouring menu title; Enter or a row's underlined letter activates it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuKey {
+    Up,
+    Down,
+    Left,
+    Right,
+    Enter,
+    Letter(char),
 }
 
 /// What the host should do.
@@ -691,10 +707,21 @@ fn rgba(theme: ThemeId, name: &str) -> [f64; 4] {
     ]
 }
 
+/// A highlighted dropdown row's background. MEASURED today (light, menu_hover):
+/// rgb(211, 214, 217) for every row, built or not. Dark: OURS, not yet measured.
+fn menu_hover_bg(theme: ThemeId) -> [f64; 4] {
+    match theme {
+        ThemeId::Light => [211.0 / 255.0, 214.0 / 255.0, 217.0 / 255.0, 1.0],
+        _ => rgba(theme, "ACCENT_SOFT"),
+    }
+}
+
 /// Host command prefix of View > Theme rows (`__view_theme:light` / `:dark`).
 pub const VIEW_THEME: &str = "__view_theme:";
 /// Host command prefix of View > Interface Scale rows (percent, 0 = Automatic).
 pub const VIEW_SCALE: &str = "__view_scale:";
+/// File > Recent Files: MEASURED today's row reads "Recent Files" (the resource label).
+pub const RECENT_FILES_LABEL: &str = "Recent Files";
 /// Host command of the View > Show Unavailable row (toggles).
 pub const VIEW_SHOW_UNAVAILABLE: &str = "__view_show_unavailable";
 /// MEASURED narwhal3d/uiscale.py `CHOICES`: the fixed Interface Scale percents.
@@ -986,13 +1013,14 @@ impl Chrome {
             for row in rows {
                 let recent = match row {
                     MenuRow::Item { label, command, .. } => {
-                        command.as_deref() == Some("__recent_files__") || label == "Recent File"
+                        command.as_deref() == Some("__recent_files__")
+                            || label == RECENT_FILES_LABEL
                     }
                     MenuRow::Submenu { label, rows, .. } => {
-                        if label != "Recent File" {
+                        if label != RECENT_FILES_LABEL {
                             walk(rows, files);
                         }
-                        label == "Recent File"
+                        label == RECENT_FILES_LABEL
                     }
                     MenuRow::Separator => false,
                 };
@@ -1013,7 +1041,7 @@ impl Chrome {
                         });
                     }
                     *row = MenuRow::Submenu {
-                        label: "Recent File".into(),
+                        label: RECENT_FILES_LABEL.into(),
                         rows: items,
                         enabled: true,
                     };
@@ -1288,10 +1316,20 @@ impl Chrome {
             let w = measure(title, font) + 2.0 * m::MENU_TITLE_PAD_X * s;
             let b = [x, bar[1] + 1.0, x + w, bar[3]];
             let hovered = self.hover == Some(Target::MenuTitle(i));
+            // MEASURED today: the open title's highlight is inset in the bar (x from
+            // the title's left + 2, y 4..21 of a 25 px bar); the hit box stays full.
+            let lit = [
+                b[0] + m::MENU_TITLE_INSET_X * s,
+                bar[1] + m::MENU_TITLE_INSET_BOTTOM * s,
+                b[2] - s,
+                bar[3] - m::MENU_TITLE_INSET_TOP * s,
+            ];
             if open_menu == Some(i) {
-                l.rect(b, rgba(t, "ACCENT_DEEP"))?;
+                l.rect(lit, rgba(t, "ACCENT_DEEP"))?;
             } else if hovered {
-                l.rect(b, rgba(t, "RIBBON_HOVER"))?;
+                // MEASURED today (menu_hover 04): a hovered title with every menu
+                // closed is lit like the open one.
+                l.rect(lit, rgba(t, "ACCENT_DEEP"))?;
             }
             let base = b[1] + ((b[3] - b[1]) - font) / 2.0 + 2.0 * s;
             l.text(
@@ -2841,21 +2879,45 @@ impl Chrome {
             return Ok(());
         };
         let font = m::MENU_FONT * s;
-        // Anchor: below the menu's title.
+        // Anchor: below the menu's title. MEASURED today's menus_click shots: the panel's
+        // border is one px left of the title's highlight and overlaps the bar's last
+        // MENU_OVERLAP px.
         let title =
             self.frame_title_box(&open, hits)
                 .unwrap_or([0.0, r.menubar[1], 0.0, r.menubar[3]]);
-        let (mut ax, mut atop) = (title[0], title[1]);
+        let (mut ax, mut atop) = (
+            title[0] + m::MENU_TITLE_INSET_X * s - 1.0,
+            title[1] + m::MENU_OVERLAP * s,
+        );
         for depth in 1..=open.len() {
             let path = &open[..depth];
             let Some(rows) = self.rows_at(path) else {
                 break;
             };
-            let text_w = rows
+            let accels: Vec<Option<String>> = rows
                 .iter()
-                .map(|row| measure(row.label(), font))
+                .map(|row| match row {
+                    MenuRow::Item {
+                        command: Some(c), ..
+                    } => menu_text::accel_text(c),
+                    _ => None,
+                })
+                .collect();
+            let keys = menu_text::key_accels(rows);
+            // MEASURED today: width = widest (label [+ gap + shortcut]) + text inset +
+            // right room (File 171 px, Edit 188 px, Curve 237 px at 100 %).
+            let content_w = rows
+                .iter()
+                .zip(&accels)
+                .map(|(row, a)| {
+                    let w = measure(menu_text::shown_label(row.label()), font);
+                    match a {
+                        Some(a) => w + m::MENU_ACCEL_GAP * s + measure(a, font),
+                        None => w,
+                    }
+                })
                 .fold(0.0, f64::max);
-            let w = (text_w + 2.0 * m::MENU_PAD_X * s + m::MENU_ARROW_W * s).max(m::MENU_MIN_W * s);
+            let w = (content_w + (m::MENU_TEXT_X + m::MENU_RIGHT_ROOM) * s).round();
             let h: f64 = rows
                 .iter()
                 .map(|row| match row {
@@ -2863,7 +2925,7 @@ impl Chrome {
                     _ => m::MENU_ROW_H * s,
                 })
                 .sum::<f64>()
-                + 2.0 * m::MENU_PAD_Y * s;
+                + (m::MENU_PAD_TOP + m::MENU_PAD_BOTTOM) * s;
             let mut x0 = ax;
             if x0 + w > width as f64 {
                 x0 = (width as f64 - w).max(0.0);
@@ -2884,7 +2946,7 @@ impl Chrome {
                 rgba(t, "MENU_BG"),
             )?;
             hits.push((panel, Target::MenuPanel));
-            let mut y = y1 - m::MENU_PAD_Y * s;
+            let mut y = y1 - m::MENU_PAD_TOP * s;
             let mut next_anchor = None;
             for (i, row) in rows.iter().enumerate() {
                 let mut row_path = path.to_vec();
@@ -2903,22 +2965,38 @@ impl Chrome {
                         let is_open_sub = open.get(depth) == Some(&i);
                         let hovered =
                             self.hover.as_ref() == Some(&Target::MenuRow(row_path.clone()));
-                        if row.enabled() && (hovered || is_open_sub) {
-                            l.rect(b, rgba(t, "ACCENT_SOFT"))?;
+                        // MEASURED ui.py `_todo_row`: an unbuilt row is only greyed
+                        // (`active = False`), so it highlights like any other row.
+                        let lit = hovered || is_open_sub;
+                        if lit {
+                            // MEASURED today (menu_hover): the highlight is inset 3 px
+                            // from the side borders and 1 px inside the row.
+                            let hb = [x0 + 3.0 * s, b[1] + s, x0 + w - 3.0 * s, b[3] - s];
+                            l.rect(hb, menu_hover_bg(t))?;
                         }
                         let colour = if row.enabled() {
                             "TEXT"
                         } else {
                             "TEXT_DISABLED"
                         };
+                        let text_rgba = match (lit, t) {
+                            // MEASURED today: a highlighted row's text (and shortcut) is
+                            // Blender's `text_sel`, BAR_TEXT_STRONG (white), on light.
+                            (true, ThemeId::Light) => rgba(t, "BAR_TEXT_STRONG"),
+                            _ => rgba(t, colour),
+                        };
+                        let accel_rgba = match (lit, t) {
+                            (true, ThemeId::Light) => rgba(t, "BAR_TEXT_STRONG"),
+                            _ => rgba(t, "TEXT_MUTED"),
+                        };
                         if let MenuRow::Item {
                             command: Some(c), ..
                         } = row
                         {
                             if self.checked.contains(c) {
-                                // OURS geometry: a tick in the row's left padding
+                                // OURS geometry: a tick in the row's icon column
                                 // (today's rows carry Blender's CHECKMARK icon).
-                                let (cx, cy, k) = (x0 + 6.0 * s, (b[1] + b[3]) / 2.0, 2.5 * s);
+                                let (cx, cy, k) = (x0 + 16.0 * s, (b[1] + b[3]) / 2.0, 2.5 * s);
                                 l.line_width((1.5 * s).max(1.0))?;
                                 l.lines(
                                     &[
@@ -2937,17 +3015,34 @@ impl Chrome {
                                 l.line_width(1.0)?;
                             }
                         }
-                        l.text(
-                            x0 + m::MENU_PAD_X * s,
-                            b[1] + m::TEXT_BASE * s,
-                            font,
-                            0,
-                            rgba(t, colour),
-                            row.label().as_bytes(),
-                        )?;
+                        let shown = menu_text::shown_label(row.label());
+                        let tx = x0 + m::MENU_TEXT_X * s;
+                        let base = b[1] + m::MENU_TEXT_BASE * s;
+                        l.text(tx, base, font, 0, text_rgba, shown.as_bytes())?;
+                        // MEASURED today: Blender underlines each row's accelerator
+                        // letter by drawing "_" at the letter, one px under the glyphs.
+                        if let Some((k, _)) = keys[i] {
+                            if let Some(pre) = shown.get(..k) {
+                                let ux = tx + measure(pre, font);
+                                let uw = measure("_", font).max(1.0);
+                                let uy = (base - s).round();
+                                l.rect([ux, uy, ux + uw, uy + s.max(1.0)], text_rgba)?;
+                            }
+                        }
+                        if let Some(a) = &accels[i] {
+                            let aw = measure(a, font);
+                            l.text(
+                                x0 + w - m::MENU_ACCEL_RIGHT * s - aw,
+                                base,
+                                font,
+                                0,
+                                accel_rgba,
+                                a.as_bytes(),
+                            )?;
+                        }
                         if matches!(row, MenuRow::Submenu { .. }) {
                             let (ax1, cy) = (b[2] - 8.0 * s, (b[1] + b[3]) / 2.0);
-                            let k = 3.5 * s;
+                            let k = 3.0 * s;
                             l.tris(
                                 &[
                                     (ax1 - k) as f32,
@@ -2960,7 +3055,7 @@ impl Chrome {
                                 rgba(t, colour),
                             )?;
                             if is_open_sub {
-                                next_anchor = Some((b[2], b[3] + m::MENU_PAD_Y * s));
+                                next_anchor = Some((b[2], b[3] + m::MENU_PAD_TOP * s));
                             }
                         }
                         hits.push((b, Target::MenuRow(row_path)));
@@ -3023,6 +3118,7 @@ impl Chrome {
                 self.category_scroll = next;
                 vec![Action::Redraw]
             }
+            Input::MenuKey(key) => self.menu_key(key),
             Input::Escape if self.open.is_none() && self.flyout.is_some() => {
                 self.flyout = None;
                 vec![Action::Redraw]
@@ -3067,6 +3163,14 @@ impl Chrome {
                         _ => {}
                     }
                 }
+                // An open menu is modal (Blender): nothing outside it hovers, so no
+                // toolbar tooltip or hover shows through, and a row loses its
+                // highlight when the pointer leaves it.
+                let target = match target {
+                    Some(Target::MenuTitle(_) | Target::MenuRow(_)) => target,
+                    _ if self.open.is_some() => None,
+                    _ => target,
+                };
                 if target != self.hover {
                     let tool = |t: &Option<Target>| match t {
                         Some(Target::Tool(i)) | Some(Target::ToolFlyout(i)) => Some(*i),
@@ -3149,6 +3253,104 @@ impl Chrome {
                 }
                 self.click(target, button)
             }
+        }
+    }
+
+    /// [`Input::MenuKey`]: acts on the deepest open panel.
+    fn menu_key(&mut self, key: MenuKey) -> Vec<Action> {
+        let Some(open) = self.open.clone() else {
+            return Vec::new();
+        };
+        let Some(rows) = self.rows_at(&open).map(<[MenuRow]>::to_vec) else {
+            return vec![Action::Consumed];
+        };
+        let current = match &self.hover {
+            Some(Target::MenuRow(p))
+                if p.len() == open.len() + 1 && p[..open.len()] == open[..] =>
+            {
+                p.last().copied()
+            }
+            _ => None,
+        };
+        let selectable = |i: usize| !matches!(rows.get(i), None | Some(MenuRow::Separator));
+        let n = rows.len();
+        let path_of = |i: usize| {
+            let mut p = open.clone();
+            p.push(i);
+            p
+        };
+        let titles = self.menus.len();
+        let switch_title = |this: &mut Self, step: isize| {
+            let i = (open[0] as isize + step).rem_euclid(titles as isize) as usize;
+            this.open = Some(vec![i]);
+            this.hover = None;
+            vec![Action::MenuOpened(this.menus[i].0.clone()), Action::Redraw]
+        };
+        // Enter / a letter on row `i`: a submenu opens with its first row highlighted,
+        // an item runs exactly as its click does.
+        let activate = |this: &mut Self, i: usize| match rows.get(i) {
+            Some(MenuRow::Submenu { rows: sub, .. }) => {
+                let mut p = path_of(i);
+                this.open = Some(p.clone());
+                let first = sub.iter().position(|r| !matches!(r, MenuRow::Separator));
+                this.hover = first.map(|f| {
+                    p.push(f);
+                    Target::MenuRow(p)
+                });
+                vec![Action::Redraw]
+            }
+            Some(MenuRow::Item { .. }) => {
+                this.hover = None;
+                this.click_with_menu_open(Some(Target::MenuRow(path_of(i))), PointerButton::Left)
+            }
+            _ => vec![Action::Consumed],
+        };
+        match key {
+            MenuKey::Up | MenuKey::Down if n > 0 => {
+                let down = key == MenuKey::Down;
+                let mut i = match (current, down) {
+                    (Some(c), true) => (c + 1) % n,
+                    (Some(c), false) => (c + n - 1) % n,
+                    (None, true) => 0,
+                    (None, false) => n - 1,
+                };
+                for _ in 0..n {
+                    if selectable(i) {
+                        break;
+                    }
+                    i = if down { (i + 1) % n } else { (i + n - 1) % n };
+                }
+                self.hover = Some(Target::MenuRow(path_of(i)));
+                vec![Action::Redraw]
+            }
+            MenuKey::Right => match current {
+                Some(i) if matches!(rows.get(i), Some(MenuRow::Submenu { .. })) => {
+                    activate(self, i)
+                }
+                _ if open.len() == 1 => switch_title(self, 1),
+                _ => vec![Action::Consumed],
+            },
+            MenuKey::Left if open.len() > 1 => {
+                self.hover = Some(Target::MenuRow(open.clone()));
+                let mut p = open;
+                p.pop();
+                self.open = Some(p);
+                vec![Action::Redraw]
+            }
+            MenuKey::Left => switch_title(self, -1),
+            MenuKey::Enter => match current {
+                Some(i) => activate(self, i),
+                None => vec![Action::Consumed],
+            },
+            MenuKey::Letter(c) => {
+                let c = c.to_ascii_lowercase();
+                let keys = menu_text::key_accels(&rows);
+                match keys.iter().position(|k| k.is_some_and(|(_, k)| k == c)) {
+                    Some(i) => activate(self, i),
+                    None => vec![Action::Consumed],
+                }
+            }
+            _ => vec![Action::Consumed],
         }
     }
 

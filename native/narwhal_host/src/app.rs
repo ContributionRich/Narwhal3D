@@ -4765,6 +4765,35 @@ impl App {
         if let Some(c) = self.popup_key(key, mods, text) {
             return c;
         }
+        // An open menubar menu owns the keyboard (Blender's menus are modal): arrows,
+        // Enter and the rows' underlined letters drive it; Escape closes it below; any
+        // other key is swallowed, never typed into the command line.
+        if key != Key::Esc
+            && self
+                .hud
+                .chrome
+                .as_ref()
+                .is_some_and(|c| c.open_menu().is_some())
+        {
+            use narwhal_host_chrome::MenuKey as M;
+            use narwhal_ui_core::routing::{ALT, CTRL};
+            let letter = text.chars().next().filter(|c| c.is_ascii_alphabetic());
+            let mk = match key {
+                Key::Up => Some(M::Up),
+                Key::Down => Some(M::Down),
+                Key::Left => Some(M::Left),
+                Key::Right => Some(M::Right),
+                Key::Ret | Key::NumpadEnter => Some(M::Enter),
+                _ if mods & (CTRL | ALT) == 0 => letter.map(M::Letter),
+                _ => None,
+            };
+            return match mk {
+                Some(mk) => self
+                    .chrome_input(ChromeInput::MenuKey(mk))
+                    .unwrap_or_default(),
+                None => Changed::default(),
+            };
+        }
         if self.picture_wait && key == Key::V && mods & crate::camera::MOD_CTRL != 0 {
             return self.picture_paste();
         }
@@ -7793,6 +7822,104 @@ mod tests {
         );
         let row = a.hud.chrome_state.osnap.iter().find(|r| r.2 == k).unwrap();
         assert_eq!(row.1, !before, "the panel shows the new state");
+    }
+
+    /// MEASURED native-mouse-qa #6: a menu title pressed right after a viewport click
+    /// opened nothing and printed "call_menu: not implemented". Real route: press_with +
+    /// release, as winit delivers them.
+    #[test]
+    fn a_title_click_after_a_viewport_click_opens_the_menu() {
+        use narwhal_host_chrome::Target;
+        let (w, h) = (1280u32, 800u32);
+        let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        a.width = w;
+        a.enable_chrome().unwrap();
+        a.resize(w, h);
+        a.hud.encode(w, h, &mut mono).unwrap();
+        let [vx, vy, vw, vh] = a.scene.area;
+        let (cx, cy) = (vx + vw * 0.3, vy + vh * 0.3);
+        a.cursor(cx, cy);
+        a.press_with(cx, cy, false, false);
+        a.release(cx, cy);
+        a.hud.encode(w, h, &mut mono).unwrap();
+        let q = a
+            .hud
+            .chrome
+            .as_ref()
+            .unwrap()
+            .frame()
+            .rect_of(&Target::MenuTitle(2))
+            .unwrap();
+        let (tx, ty) = ((q[0] + q[2]) / 2.0, h as f64 - (q[1] + q[3]) / 2.0);
+        a.cursor(tx, ty);
+        a.press_with(tx, ty, false, false);
+        a.release(tx, ty);
+        a.hud.encode(w, h, &mut mono).unwrap();
+        let t = a.hud.cmd.transcript().to_vec();
+        assert!(!t.iter().any(|l| l.contains("call_menu")), "{t:?}");
+        assert_eq!(
+            a.hud.chrome.as_ref().unwrap().open_menu(),
+            Some(&[2usize][..]),
+            "{t:?}"
+        );
+    }
+
+    /// The host's key route with a menubar menu open (Blender menus are modal): arrows,
+    /// Enter and the underlined letters drive the menu; other keys never reach the
+    /// command line; Escape still closes it.
+    #[test]
+    fn an_open_menu_owns_the_keyboard() {
+        use narwhal_host_chrome::Target;
+        let (w, h) = (1280u32, 800u32);
+        let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        a.width = w;
+        a.enable_chrome().unwrap();
+        a.resize(w, h);
+        a.hud.encode(w, h, &mut mono).unwrap();
+        let open = |a: &App| {
+            a.hud
+                .chrome
+                .as_ref()
+                .unwrap()
+                .open_menu()
+                .map(<[usize]>::to_vec)
+        };
+        let q = a
+            .hud
+            .chrome
+            .as_ref()
+            .unwrap()
+            .frame()
+            .rect_of(&Target::MenuTitle(0))
+            .unwrap();
+        a.click((q[0] + q[2]) / 2.0, h as f64 - (q[1] + q[3]) / 2.0);
+        a.hud.encode(w, h, &mut mono).unwrap();
+        assert_eq!(open(&a), Some(vec![0]));
+        // A letter that is no row's accelerator is swallowed, not typed.
+        a.key(Key::Other, 0, "z");
+        assert_eq!(a.hud.cmd.text(), "");
+        assert_eq!(open(&a), Some(vec![0]));
+        // Right on a plain row steps to the next title; Left comes back.
+        a.key(Key::Down, 0, "");
+        a.key(Key::Right, 0, "");
+        assert_eq!(open(&a), Some(vec![1]));
+        a.key(Key::Left, 0, "");
+        assert_eq!(open(&a), Some(vec![0]));
+        // "v" runs Save Small (unbuilt): the menu closes and says so.
+        a.key(Key::Other, 0, "v");
+        assert_eq!(open(&a), None);
+        assert!(
+            a.hud
+                .cmd
+                .transcript()
+                .iter()
+                .any(|l| l.contains("not implemented")),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        // With the menu closed, letters type again.
+        a.key(Key::Other, 0, "z");
+        assert_eq!(a.hud.cmd.text(), "z");
     }
 
     #[test]
