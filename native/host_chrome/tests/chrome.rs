@@ -1377,3 +1377,25 @@ fn regions_match_today_at_1920() {
     assert_eq!(r.right[2] - r.right[0], 280.0);
     assert_eq!(r.status[3] - r.status[1], 35.0);
 }
+
+/// MEASURED today's tooltip draws "◢ opens the ... toolbar" with Blender's font; the
+/// bundled Inter has no U+25E2 (it drew a missing-glyph box), so the mark is drawn
+/// as a triangle and the text never carries the glyph.
+#[test]
+fn tooltip_flyout_mark_is_drawn_not_a_missing_glyph() {
+    let mut c = Chrome::new(&registry()).unwrap();
+    let s = state();
+    lay(&mut c, &s);
+    let mut seen = false;
+    for i in 0..80 {
+        let Some(r) = c.frame().rect_of(&Target::Tool(i)) else {
+            continue;
+        };
+        let (x, y) = centre(r);
+        c.event(Input::PointerMove { x, y });
+        let t = texts(&lay(&mut c, &s));
+        assert!(t.iter().all(|x| !x.contains(FLYOUT_MARK)), "{t:?}");
+        seen |= t.iter().any(|x| x.starts_with(" opens the "));
+    }
+    assert!(seen, "the input must hover a button with a flyout link");
+}

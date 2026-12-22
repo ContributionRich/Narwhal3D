@@ -278,3 +278,4 @@ fn right_band_card_starts_where_today_draws_it() {
         }
     }
 }
+
