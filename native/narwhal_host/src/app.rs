@@ -3406,7 +3406,7 @@ impl App {
                                 (snap::project(cam, w[0]), snap::project(cam, w[1]))
                             {
                                 if let Some(seg) = clip(cam, a, b) {
-                                    marks.moved.push(seg);
+                                    marks.ghost.push(seg);
                                 }
                             }
                         }

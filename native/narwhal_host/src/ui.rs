@@ -331,6 +331,9 @@ pub struct Marks {
     /// `_gumball_defer` (parity gum/drag 07-mid-drag): the moved object keeps its own
     /// selected (yellow) edges while it moves.
     pub moved: Vec<[(f64, f64); 2]>,
+    /// A command's transform ghost (Move/Copy/Rotate/Scale/Mirror), in the selection
+    /// colour. MEASURED today `_draw_transform_ghost`: the flat (aliased) shader, 1 px.
+    pub ghost: Vec<[(f64, f64); 2]>,
     /// The Gumball: coloured segments and filled triangles (window pixels).
     pub gumball: Vec<(Rgba, [(f64, f64); 2])>,
     pub gumball_tris: Vec<(Rgba, [(f64, f64); 3])>,
@@ -1663,7 +1666,21 @@ impl HostUi {
         // MEASURED ui.py: curves (and so their previews) and the Gumball draw with the
         // app's anti-aliased line shader (`_line_shader`, SMOOTH_LINES); markers, snap
         // boxes and hover edges keep the flat raster shader.
+        // MEASURED today `_draw_transform_ghost` (parity transform/rotate_mouse/02: a
+        // one-pixel, fully yellow, un-smoothed line): the ghost first, flat, 1 px.
+        l.line_width(1.0)?;
+        for seg in &self.marks.ghost {
+            let [(x0, y0), (x1, y1)] = *seg;
+            l.lines(
+                &[x0 as f32, (h - y0) as f32, x1 as f32, (h - y1) as f32],
+                crate::render::SELECTED.map(|v| v as f64),
+            )?;
+        }
         l.line_smooth(true)?;
+        // MEASURED today `_line_width(shader, aa, CURVE_WIRE_WIDTH)` = 1.0: the preview
+        // band and ghost are 1 PHYSICAL px at every interface scale (parity
+        // transform/scale_mouse/02 at scale 1.3: native drew them 1.3 px).
+        l.line_width(1.0)?;
         // MEASURED today `draw_command_preview`: the ghost first, the band on top.
         for seg in &self.marks.moved {
             let [(x0, y0), (x1, y1)] = *seg;
@@ -1679,6 +1696,7 @@ impl HostUi {
                 token("PREVIEW"),
             )?;
         }
+        l.line_width(s)?;
         l.line_smooth(false)?;
         for ((x, y), c, text) in &self.marks.labels {
             for (k, line) in text.lines().enumerate() {

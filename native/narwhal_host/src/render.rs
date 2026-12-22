@@ -72,6 +72,10 @@ pub const PRESENT_MODE: wgpu::PresentMode = wgpu::PresentMode::AutoNoVsync;
 pub const SELECTED: [f32; 4] = [1.0, 0.85, 0.0, 1.0];
 /// OURS: a drag preview's shaded colour (the selection yellow).
 pub const PREVIEW: [f32; 4] = SELECTED;
+/// MEASURED (parity transform/mirror_mouse/02, Front): today's selected edge hidden
+/// behind another object is the selection yellow at ~1/3 alpha blended in linear light
+/// ((169,148,81) over (90,91,98): 0.338 / 0.332 / 0.344 per channel).
+pub const SELECTED_HIDDEN_ALPHA: f32 = 0.34;
 
 /// The viewport display modes the Blender app implements (MEASURED
 /// native/pure_core/src/display_modes.rs `POLICIES`, applied by narwhal3d/ui.py
@@ -380,6 +384,15 @@ fn out(c: vec3<f32>, a: f32) -> vec4<f32> {
   if (u.light.w > 0.5) { return vec4<f32>(to_srgb(c), a); }
   return vec4<f32>(c, a);
 }
+// The hidden-selected-edge mark: alpha 1 - coverage (min-blended into the target).
+@fragment fn fs_line_mark(v: L) -> @location(0) vec4<f32> {
+  var cov = clamp(u.vp.z + 0.5 - abs(v.d), 0.0, 1.0);
+  if (cov <= 0.0) { discard; }
+  if (u.light.w < 0.5) { cov = 1.0 - pow(1.0 - cov, 2.2); }
+  return vec4<f32>(0.0, 0.0, 0.0, 1.0 - v.color.a * cov);
+}
+// The selection colour (ui.py SELECT_COLOR), for `hidden_resolve`.
+@fragment fn fs_selected(v: V) -> @location(0) vec4<f32> { return out(to_linear(vec3<f32>(1.0, 0.85, 0.0)), 1.0); }
 @fragment fn fs_flat(v: V) -> @location(0) vec4<f32> { return out(to_linear(v.color.rgb), v.color.a); }
 // Blender Workbench get_world_lighting with studio.sl (see STUDIO_ROUGHNESS), in view
 // space; metallic 0, ambient 0.
@@ -759,6 +772,16 @@ pub struct Renderer {
     lines: wgpu::RenderPipeline,
     /// X-Ray: wires drawn through every face (no depth test).
     lines_through: wgpu::RenderPipeline,
+    /// Shaded: selected edges behind OTHER objects' faces (depth test Greater).
+    lines_hidden: wgpu::RenderPipeline,
+    /// Tints the pixels `lines_hidden` marked (full-pane triangle).
+    hidden_resolve: wgpu::RenderPipeline,
+    /// Per owner: selected ([`Renderer::set_selection`], before `set_scene`).
+    selected_owner: Vec<bool>,
+    /// Opaque shaded vertices of unselected objects come first: this many.
+    shaded_split: u32,
+    /// The selected objects' wires at [`SELECTED_HIDDEN_ALPHA`].
+    hidden_selected: Option<Buffer>,
     /// X-Ray: blended faces that write depth (the grid stays behind them).
     xray_glass: wgpu::RenderPipeline,
     /// Line modes: faces and the pane in the paint colour, lines in ink.
@@ -944,7 +967,11 @@ impl Renderer {
         // Wires: anti-aliased screen-space quads (blended), depth-tested unless X-Ray.
         let line_attrs =
             wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32, 3 => Float32x4];
-        let aa_lines = |depth: bool| {
+        let aa_lines_with = |depth: bool,
+                             compare: wgpu::CompareFunction,
+                             fragment: &str,
+                             blend: wgpu::BlendState,
+                             write_mask: wgpu::ColorWrites| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("aa wires"),
                 layout: Some(&pl),
@@ -960,11 +987,11 @@ impl Renderer {
                 },
                 fragment: Some(wgpu::FragmentState {
                     module: &module,
-                    entry_point: Some("fs_line"),
+                    entry_point: Some(fragment),
                     targets: &[Some(wgpu::ColorTargetState {
                         format,
-                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                        write_mask: wgpu::ColorWrites::ALL,
+                        blend: Some(blend),
+                        write_mask,
                     })],
                     compilation_options: Default::default(),
                 }),
@@ -975,11 +1002,7 @@ impl Renderer {
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: DEPTH,
                     depth_write_enabled: Some(depth),
-                    depth_compare: Some(if depth {
-                        wgpu::CompareFunction::LessEqual
-                    } else {
-                        wgpu::CompareFunction::Always
-                    }),
+                    depth_compare: Some(compare),
                     stencil: Default::default(),
                     bias: Default::default(),
                 }),
@@ -991,8 +1014,36 @@ impl Renderer {
                 cache: None,
             })
         };
-        let lines = aa_lines(true);
-        let lines_through = aa_lines(false);
+        let aa_lines = |depth: bool, compare: wgpu::CompareFunction| {
+            aa_lines_with(
+                depth,
+                compare,
+                "fs_line",
+                wgpu::BlendState::ALPHA_BLENDING,
+                wgpu::ColorWrites::ALL,
+            )
+        };
+        let lines = aa_lines(true, wgpu::CompareFunction::LessEqual);
+        let lines_through = aa_lines(false, wgpu::CompareFunction::Always);
+        // Selected edges where another object's faces are in FRONT of them: their
+        // coverage is MARKED in the target's alpha (the minimum, so coincident edges --
+        // a box's front and back edges in a parallel view -- count once), then
+        // `hidden_resolve` tints the marked pixels.
+        let min_alpha = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Min,
+        };
+        let lines_hidden = aa_lines_with(
+            false,
+            wgpu::CompareFunction::Greater,
+            "fs_line_mark",
+            wgpu::BlendState {
+                color: min_alpha,
+                alpha: min_alpha,
+            },
+            wgpu::ColorWrites::ALPHA,
+        );
         let xray_glass = blended_w(
             wgpu::PrimitiveTopology::TriangleList,
             "fs_lit",
@@ -1049,6 +1100,52 @@ impl Renderer {
             })
         };
         let fill = fill_with("fs_flat");
+        // result = SELECTED * (1 - mark) + scene * mark; the alpha is restored to 1.
+        let hidden_resolve = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("hidden selected edges"),
+            layout: Some(&pl),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_fill"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_selected"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::OneMinusDstAlpha,
+                            dst_factor: wgpu::BlendFactor::DstAlpha,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                        alpha: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::One,
+                            dst_factor: wgpu::BlendFactor::Zero,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: Default::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState {
+                count: SAMPLES,
+                ..Default::default()
+            },
+            multiview_mask: None,
+            cache: None,
+        });
         let paint_fill = fill_with("fs_paint");
         let (grid_pipelines, grid_uniforms, grid_bind, grid_quad) = grid_resources(device, format);
         let picture_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1153,6 +1250,11 @@ impl Renderer {
             glass_buffer: None,
             lines,
             lines_through,
+            lines_hidden,
+            hidden_resolve,
+            selected_owner: Vec::new(),
+            shaded_split: 0,
+            hidden_selected: None,
             xray_glass,
             paint_faces,
             paint_fill,
@@ -1195,6 +1297,20 @@ impl Renderer {
                 }),
             count: vertices.len() as u32,
         })
+    }
+
+    /// Marks the selected owners (call before [`Renderer::set_scene`] and
+    /// [`Renderer::set_wires`]): their faces are drawn after the others' so their
+    /// edges hidden behind OTHER objects can show dimmed.
+    pub fn set_selection(&mut self, selected: &[u32]) {
+        self.selected_owner.clear();
+        for &o in selected {
+            let o = o as usize;
+            if self.selected_owner.len() <= o {
+                self.selected_owner.resize(o + 1, false);
+            }
+            self.selected_owner[o] = true;
+        }
     }
 
     /// Uploads the shaded mesh; `origin` is the scene centre.
@@ -1265,6 +1381,7 @@ impl Renderer {
             Self::upload(gpu, &vertices).map(|buffer| (p[2], buffer))
         });
         let mut v = Vec::with_capacity(shaded.triangles.len() * 3);
+        let mut sel_v = Vec::new();
         self.glass_tris.clear();
         for (k, t) in shaded.triangles.iter().enumerate() {
             if skip.get(shaded.owner[k] as usize) == Some(&true) {
@@ -1281,10 +1398,14 @@ impl Renderer {
             });
             if c[3] < 1.0 {
                 self.glass_tris.push(tri);
+            } else if self.selected_owner.get(shaded.owner[k] as usize) == Some(&true) {
+                sel_v.extend(tri);
             } else {
                 v.extend(tri);
             }
         }
+        self.shaded_split = v.len() as u32;
+        v.extend(sel_v);
         self.shaded = Self::upload(gpu, &v);
         self.opaque_tris = v.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
         self.outline_edges = outline_edges(self.opaque_tris.iter().chain(&self.glass_tris));
@@ -1466,6 +1587,22 @@ impl Renderer {
         self.wires_ink = Self::upload(gpu, &wire_vertices(wires, shaded, self.origin));
         self.wires_wireframe = Self::upload(gpu, &aa_wire_vertices(wires, wireframe, self.origin));
         self.wires_rendered = None;
+        // The selected objects' wires again, dimmed, for where others hide them.
+        let v = aa_wire_vertices(wires, shaded, self.origin);
+        let (mut k, mut out) = (0, Vec::new());
+        for (i, &o) in wires.owner.iter().enumerate() {
+            let (a, b) = (wires.offsets[i] as usize, wires.offsets[i + 1] as usize);
+            let n = 6 * b.saturating_sub(a + 1);
+            if self.selected_owner.get(o as usize) == Some(&true) {
+                out.extend(v[k..k + n].iter().map(|lv| {
+                    let mut lv = *lv;
+                    lv.color[3] *= SELECTED_HIDDEN_ALPHA;
+                    lv
+                }));
+            }
+            k += n;
+        }
+        self.hidden_selected = Self::upload(gpu, &out);
     }
 
     /// Rendered mode's wires: those of the owners `keep` marks (curves), in `colors`
@@ -1893,9 +2030,24 @@ impl Renderer {
                     pass.draw(0..s.count, 0..1);
                 }
                 (Mode::Shaded, Some(s)) => {
+                    // MEASURED (parity transform/mirror_mouse/02): today shows a selected
+                    // object's edges THROUGH other objects in front of it, dimmed. The
+                    // others' faces first, then those edges where they are hidden (depth
+                    // Greater), then the selected faces (their own back edges stay hidden).
+                    let split = self.shaded_split.min(s.count);
                     pass.set_pipeline(&self.lit);
                     pass.set_vertex_buffer(0, s.buffer.slice(..));
-                    pass.draw(0..s.count, 0..1);
+                    pass.draw(0..split, 0..1);
+                    if let Some(h) = &self.hidden_selected {
+                        pass.set_pipeline(&self.lines_hidden);
+                        pass.set_vertex_buffer(0, h.buffer.slice(..));
+                        pass.draw(0..h.count, 0..1);
+                        pass.set_pipeline(&self.hidden_resolve);
+                        pass.draw(0..3, 0..1);
+                        pass.set_pipeline(&self.lit);
+                        pass.set_vertex_buffer(0, s.buffer.slice(..));
+                    }
+                    pass.draw(split..s.count, 0..1);
                 }
                 (Mode::Rendered, Some(s)) => {
                     pass.set_pipeline(&self.white);

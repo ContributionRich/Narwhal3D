@@ -58,10 +58,10 @@ mod tests {
         })
     }
 
-    /// The transform ghost, drawn in the selection colour (`marks.moved`).
+    /// The transform ghost, drawn in the selection colour (`marks.ghost`).
     fn yellow_ghost_has(a: &crate::app::App, view: usize, p: [f64; 3]) -> bool {
         let (x, y) = snap::project(&a.scene.views[view].camera, p).unwrap();
-        a.hud.marks.moved.iter().any(|s| {
+        a.hud.marks.ghost.iter().any(|s| {
             s.iter()
                 .any(|q| (q.0 - x).abs() < 1.5 && (q.1 - y).abs() < 1.5)
         })
@@ -93,7 +93,7 @@ mod tests {
             }
             typed(&mut a, "\u{1b}");
             top_cursor(&mut a, cursor);
-            assert!(a.hud.marks.moved.is_empty(), "{cmd:?} cancelled ghost");
+            assert!(a.hud.marks.ghost.is_empty(), "{cmd:?} cancelled ghost");
         }
     }
 
@@ -160,6 +160,80 @@ mod tests {
                 assert!(has(o, r), "Rotate keeps the reference line");
             }
         }
+    }
+
+    /// MEASURED today `_line_width(.., CURVE_WIRE_WIDTH = 1.0)` (parity
+    /// transform/scale_mouse/02 at interface scale 1.3): the preview band and the ghost
+    /// cover one physical pixel across at any interface scale.
+    #[test]
+    fn preview_lines_stay_one_pixel_at_interface_scale_2() {
+        let mut a = four_views();
+        a.hud.chrome_state.scale = 2.0;
+        let gpu = crate::render::Gpu::new(None, crate::render::Gpu::instance()).expect("GPU");
+        let mut overlay = crate::ui::Overlay::new(&gpu, crate::render::UI_FORMAT).unwrap();
+        let (w, h) = (super::super::tests::W, super::super::tests::H);
+        a.hud.marks = Default::default();
+        a.hud.marks.preview.push([(50.0, 100.5), (300.0, 100.5)]);
+        a.hud.marks.moved.push([(50.0, 140.5), (300.0, 140.5)]);
+        a.hud.marks.ghost.push([(50.0, 180.0), (300.0, 180.0)]);
+        let t = crate::render::Offscreen::new(&gpu, w, h);
+        overlay.paint(&gpu, &mut a.hud, &t.ui_view, w, h).unwrap();
+        let px = t.read(&gpu);
+        for y0 in [100u32, 140] {
+            let cover: u32 = (y0 - 4..y0 + 5)
+                .map(|y| px[((y * w + 200) * 4 + 3) as usize] as u32)
+                .sum();
+            assert!((240..=270).contains(&cover), "line at {y0}: coverage {cover}/255");
+        }
+        // The ghost: ONE fully covered pixel row, no anti-aliased fringe.
+        let rows: Vec<u8> = (176u32..186).map(|y| px[((y * w + 200) * 4 + 3) as usize]).collect();
+        assert_eq!(rows.iter().filter(|&&a| a > 0).count(), 1, "{rows:?}");
+        assert!(rows.contains(&255), "{rows:?}");
+    }
+
+    /// MEASURED parity transform/mirror_mouse/02 (Front): a selected object's edges
+    /// behind ANOTHER object's faces show through them, dimmed (the selection yellow at
+    /// ~1/3 alpha); an unselected object's do not, and the visible edges stay full yellow.
+    #[test]
+    fn selected_edges_show_dimmed_through_objects_in_front() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        // A (behind, y 10..12) and B (in front in Front, y 0..2, covering A).
+        typed(&mut a, "Box\n0,10,0\n4,12,0\n4\n");
+        typed(&mut a, "Box\n-3,0,-1\n7,2,0\n6\n");
+        assert_eq!(a.scene.doc.objects.len(), 2, "{:?}", a.hud.cmd.transcript());
+        let gpu = crate::render::Gpu::new(None, crate::render::Gpu::instance()).expect("GPU");
+        // The strongest yellow tint (red minus blue) near A's right edge at x=4, z=2.
+        let tint = |a: &crate::app::App| {
+            let (w, _h, px) = a.scene.capture(&gpu, 2).unwrap();
+            let cam = a.scene.views[2].camera;
+            let (x, y) = snap::project(&cam, [4.0, 10.0, 2.0]).unwrap();
+            let (x, y) = (x - cam.x0, y - cam.y0);
+            let mut best = (i32::MIN, 0u8);
+            for dx in -3i32..=3 {
+                let k = (((y as i32) as u32) * w + (x as i32 + dx) as u32) as usize * 4;
+                let t = px[k] as i32 - px[k + 2] as i32;
+                if t > best.0 {
+                    best = (t, px[k]);
+                }
+            }
+            best
+        };
+        let (t, _) = tint(&a);
+        assert!(t < 15, "unselected A: hidden, no tint ({t})");
+        a.scene.selected = vec![0];
+        a.sync();
+        let (t, r) = tint(&a);
+        assert!(t > 40, "selected A: its hidden edge shows ({t})");
+        // One layer at SELECTED_HIDDEN_ALPHA over B's face (~159 red); A's front and back
+        // edges coincide in Front and must not stack (two layers: ~197).
+        assert!(r < 180, "dimmed once, not full or stacked yellow (r {r}, tint {t})");
+        // B selected instead: A stays hidden; B's own back edges are not drawn dimmed
+        // over B's own faces (none behind another object).
+        a.scene.selected = vec![1];
+        a.sync();
+        let (t, _) = tint(&a);
+        assert!(t < 15, "A unselected again ({t})");
     }
 
     /// MEASURED parity transform/mirror_mouse/02 (today `_copy_set` leaves the selection
