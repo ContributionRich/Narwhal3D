@@ -2030,6 +2030,19 @@ impl App {
         self.curve3_say(Some(msg))
     }
 
+    /// MEASURED `_CoilCmd.axis_constraint`: Helix/Spiral Vertical's axis end rides the
+    /// CPlane normal through the start.
+    pub(super) fn crv3_axis(&self) -> Option<(P3, P3)> {
+        let r = self.crv3.as_ref()?;
+        if !r.coil.vertical || r.proto.step_index != 1 {
+            return None;
+        }
+        match r.proto.args.first()? {
+            Arg::Point(p) => Some((*p, self.runner.cplane.z)),
+            _ => None,
+        }
+    }
+
     /// The running curve tool's picked points (in-progress snap targets).
     pub(super) fn crv3_picked(&self) -> Vec<P3> {
         self.crv3

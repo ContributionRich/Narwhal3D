@@ -583,4 +583,40 @@ mod tests {
             }
         }
     }
+
+    /// `RectangleCmd.axis_constraint`: after a typed length the Width pick rides the far
+    /// side, so a Perspective click sets the width from the pointer.
+    #[test]
+    fn rectangle_width_rides_the_far_side_after_a_typed_length() {
+        let mut a = four_views();
+        if a.hud.flag("osnap") {
+            a.hud.toggle("osnap");
+        }
+        a.scene.active = 0;
+        typed(&mut a, "Rectangle\n0,0,0\n4\n");
+        let (x, y) = snap::project(&a.scene.views[0].camera, [7.0, 2.0, 0.0]).unwrap();
+        a.cursor(x, y);
+        let p = a.snapped(x, y).unwrap().point;
+        assert!((p[0] - 4.0).abs() < 1e-6 && (p[1] - 2.0).abs() < 1e-6, "{p:?} {}", a.prompt());
+        pointer_click(&mut a, (x, y));
+        let (_, max) = crate::geom::bounds(&a.scene.doc.objects[0].geometry).unwrap();
+        assert!((max[0] - 4.0).abs() < 1e-6 && (max[1] - 2.0).abs() < 1e-6, "{max:?}");
+    }
+
+    /// `_CoilCmd.axis_constraint`: Helix Vertical's axis end follows the pointer up the
+    /// CPlane normal in Perspective.
+    #[test]
+    fn helix_vertical_axis_follows_the_pointer_in_perspective() {
+        let mut a = four_views();
+        if a.hud.flag("osnap") {
+            a.hud.toggle("osnap");
+        }
+        typed(&mut a, "Helix\nVertical\n0,0,0\n");
+        a.scene.active = 1;
+        let before = a.hud.marks.preview.clone();
+        let (x, y) = persp_px(&a, [0.0, 0.0, 4.0]);
+        a.cursor(x, y);
+        let snapped = a.snapped(x, y).unwrap().point;
+        assert!((snapped[2] - 4.0).abs() < 1e-6 && snapped[0].abs() < 1e-6, "{snapped:?} {before:?}");
+    }
 }

@@ -7160,6 +7160,11 @@ impl Session {
             // BoxCmd: the HEIGHT prompt, through the last picked corner.
             CommandId::Box if self.protocol.step_index >= 2 => Some((*points.last()?, z)),
             // CylinderCmd "End of cylinder" / ConeCmd height: through the base point.
+            CommandId::Cylinder | CommandId::Cone
+                if self.prims.mode_height_axis(self.command?, &self.protocol, &self.cplane).is_some() =>
+            {
+                self.prims.mode_height_axis(self.command?, &self.protocol, &self.cplane)
+            }
             CommandId::Cylinder | CommandId::Cone => {
                 let prompt = self.protocol.prompt();
                 (prompt.starts_with("End of cylinder") || prompt.starts_with("End of cone"))
@@ -7177,6 +7182,16 @@ impl Session {
                     && kind == Some(StepKind::DistanceOrPoint) =>
             {
                 Some((*points.last()?, z))
+            }
+            // MoveCmd Normal: the distance rides the captured surface normal.
+            CommandId::Move if self.move_normal && self.protocol.args.len() == 3 => {
+                match self.protocol.args.get(2)? {
+                    Arg::Point(p) => Some((*p, self.move_normal_dir?)),
+                    _ => None,
+                }
+            }
+            CommandId::Rectangle | CommandId::Plane => {
+                self.rectangle.as_ref()?.width_axis(&self.cplane)
             }
             CommandId::Copy if self.copy_vertical && kind == Some(StepKind::Point) => {
                 Some((*points.first()?, z))
