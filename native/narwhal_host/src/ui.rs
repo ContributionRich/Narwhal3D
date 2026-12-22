@@ -898,7 +898,9 @@ impl HostUi {
             let delta = if key == Key::Down { down } else { -down };
             let drawn = self.layout.as_ref().and_then(|l| l.popup.as_ref());
             self.highlight = match drawn {
-                Some(p) if p.visible_rows > 0 => p.step(self.highlight as i64, delta).max(0) as usize,
+                Some(p) if p.visible_rows > 0 => {
+                    p.step(self.highlight as i64, delta).max(0) as usize
+                }
                 _ => {
                     let n = self.completions.len() as i64;
                     (self.highlight as i64 + delta).clamp(0, n - 1) as usize
@@ -945,7 +947,10 @@ impl HostUi {
             .filter(|r| r[2] > 4.0 && r[3] > 4.0)
             .collect();
         let ceiling = panes.iter().map(|r| r[1]).fold(f64::INFINITY, f64::min);
-        let row: Vec<&[f64; 4]> = panes.iter().filter(|r| (r[1] - ceiling).abs() <= 2.0).collect();
+        let row: Vec<&[f64; 4]> = panes
+            .iter()
+            .filter(|r| (r[1] - ceiling).abs() <= 2.0)
+            .collect();
         if row.is_empty() {
             return None;
         }
@@ -1200,9 +1205,9 @@ impl HostUi {
                 self.cmd.message(m);
             }
             "toggle_osnap_disabled" => {
-                // The "osnap" flag is the Disable state.
+                // The "osnap" flag is the pane's lit state (Osnap enabled).
                 self.toggle("osnap");
-                let m = format!("Osnap is {}", on_off(!self.flag("osnap")));
+                let m = format!("Osnap is {}", on_off(self.flag("osnap")));
                 self.cmd.message(m);
             }
             "toggle_cplane" => {
@@ -1558,10 +1563,13 @@ impl HostUi {
                 .collect();
             // MEASURED ui.py `_draw_pane_title`: the corner button draws the
             // maximize / restore PNG at VIEWPORT_CONTROL_ICON_SIZE (13 px), centred.
-            let icon = narwhal_host_chrome::VIEWPORT_CORNER_ICONS
-                [usize::from(self.marks.maximized)];
+            let icon =
+                narwhal_host_chrome::VIEWPORT_CORNER_ICONS[usize::from(self.marks.maximized)];
             let k = 13.0 * s / 2.0;
-            let (cx, cy) = ((pc.corner[0] + pc.corner[2]) / 2.0, (pc.corner[1] + pc.corner[3]) / 2.0);
+            let (cx, cy) = (
+                (pc.corner[0] + pc.corner[2]) / 2.0,
+                (pc.corner[1] + pc.corner[3]) / 2.0,
+            );
             let drawn = match self.chrome.as_ref() {
                 Some(c) => c.draw_icon(
                     &mut l,
@@ -1965,7 +1973,11 @@ impl HostUi {
                 .iter()
                 .map(|n| CompletionEntryInput {
                     label_width: measure(n, FONT_PX),
-                    flags: if n.is_empty() { 0 } else { completion::COMP_CLICKABLE },
+                    flags: if n.is_empty() {
+                        0
+                    } else {
+                        completion::COMP_CLICKABLE
+                    },
                     reserved: 0,
                 })
                 .collect();
@@ -2605,7 +2617,10 @@ mod tests {
         let px = t.read(&gpu);
         let at = |x: usize, y: usize| &px[(y * w as usize + x) * 4..(y * w as usize + x) * 4 + 4];
         let p = at(100, 100);
-        assert!(p[2] > 200 && p[0] < 60, "the point is on top of the Gumball: {p:?}");
+        assert!(
+            p[2] > 200 && p[0] < 60,
+            "the point is on top of the Gumball: {p:?}"
+        );
     }
 
     /// HiDPI (bug #161): marker sizes, dash lengths and line widths are LOGICAL px;
@@ -2851,7 +2866,10 @@ mod tests {
         let list = decode_v4(&l.finish().unwrap()).unwrap();
         for id in ["units", "tolerance"] {
             let k = cells.iter().position(|c| c["id"] == id).unwrap();
-            let text = cells[k]["text"].as_str().unwrap().trim_end_matches('\u{25be}');
+            let text = cells[k]["text"]
+                .as_str()
+                .unwrap()
+                .trim_end_matches('\u{25be}');
             let (x0, x1) = spans[k];
             let x = list
                 .ops
@@ -2866,7 +2884,10 @@ mod tests {
             let w = measure(text, narwhal_host_chrome::metrics::STATUS_FONT)
                 + 2.0 * narwhal_host_chrome::metrics::STATUS_ARROW_HALF;
             let centre = x + w / 2.0;
-            assert!(((x0 + x1) / 2.0 - centre).abs() <= 1.0, "{id}: {x} in {x0}..{x1}");
+            assert!(
+                ((x0 + x1) / 2.0 - centre).abs() <= 1.0,
+                "{id}: {x} in {x0}..{x1}"
+            );
         }
     }
 

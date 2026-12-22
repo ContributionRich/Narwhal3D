@@ -379,7 +379,11 @@ fn a_box_in_perspective_has_todays_three_face_greys() {
         640.0,
         480.0,
     );
-    let p = s.views.iter().position(|v| v.name == "Perspective").unwrap();
+    let p = s
+        .views
+        .iter()
+        .position(|v| v.name == "Perspective")
+        .unwrap();
     s.views[p].mode = narwhal_host::render::Mode::Shaded;
     s.views[p].grid.show_grid = false;
     s.views[p].grid.show_grid_axes = false;
@@ -391,7 +395,11 @@ fn a_box_in_perspective_has_todays_three_face_greys() {
         let (x, y) = ((x - cam.x0) as u32, (y - cam.y0) as u32);
         px[((y * w + x) * 4) as usize] as i32
     };
-    let faces = [grey([0.0, 0.0, 20.0]), grey([0.0, -10.0, 10.0]), grey([10.0, 0.0, 10.0])];
+    let faces = [
+        grey([0.0, 0.0, 20.0]),
+        grey([0.0, -10.0, 10.0]),
+        grey([10.0, 0.0, 10.0]),
+    ];
     eprintln!("perspective box top/front/side {faces:?}, today [131, 171, 92]");
     for (g, t) in faces.iter().zip([131, 171, 92]) {
         assert!((g - t).abs() <= 6, "face {g}, today {t}");

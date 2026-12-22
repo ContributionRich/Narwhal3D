@@ -1606,7 +1606,12 @@ pub(super) fn is_planar_surface(doc: &Document, name: &str) -> bool {
 /// The exact recipe a Gumball extrude makes of planar surface `name` along `dir` (the
 /// signed extrusion vector): as ExtrudeSrf, one boundary through the `extrusion` recipe
 /// (a disc gives {CYLINDER:1, PLANE:2}), a region with holes as the `prism` of the face.
-pub(super) fn surface_extrusion(doc: &Document, name: &str, dir: P3, solid: bool) -> Result<Value, String> {
+pub(super) fn surface_extrusion(
+    doc: &Document,
+    name: &str,
+    dir: P3,
+    solid: bool,
+) -> Result<Value, String> {
     let a = recipe_named(doc, name)?;
     if face_normal(&a).is_none() {
         return Err(format!(

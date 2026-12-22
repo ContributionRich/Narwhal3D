@@ -469,7 +469,12 @@ impl Runner {
         if typed.is_empty() {
             return Vec::new();
         }
-        let mut names: Vec<String> = self.catalog.entries().iter().map(|e| e.name.clone()).collect();
+        let mut names: Vec<String> = self
+            .catalog
+            .entries()
+            .iter()
+            .map(|e| e.name.clone())
+            .collect();
         // The host-run commands are today's commands too (`COMMANDS`); Options is not.
         for n in crate::app::HOST_RUN_COMMANDS {
             if !crate::app::TOOLBAR_ONLY_KEYS.contains(&n.to_lowercase().as_str())
@@ -478,7 +483,8 @@ impl Runner {
                 names.push(n.to_string());
             }
         }
-        let have: std::collections::HashSet<String> = names.iter().map(|n| n.to_lowercase()).collect();
+        let have: std::collections::HashSet<String> =
+            names.iter().map(|n| n.to_lowercase()).collect();
         for a in self.catalog.aliases() {
             if self.catalog.alias_implemented(a) && !have.contains(&a.name.to_lowercase()) {
                 names.push(a.name.clone());

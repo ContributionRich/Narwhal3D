@@ -75,11 +75,11 @@ mod history_cplanes;
 mod lifecycle;
 pub use lifecycle::{startup_jobs, sweep_stages, StartupJob};
 #[cfg(test)]
+mod gpu_bounded_tests;
+#[cfg(test)]
 mod lifecycle_tests;
 #[cfg(test)]
 mod load_open_tests;
-#[cfg(test)]
-mod gpu_bounded_tests;
 mod props;
 mod report;
 mod save_bg;
@@ -3192,7 +3192,8 @@ impl App {
         let completions = if active {
             Vec::new()
         } else {
-            self.runner.completions(&text, narwhal_ui_core::completion::MAX_COMPLETIONS)
+            self.runner
+                .completions(&text, narwhal_ui_core::completion::MAX_COMPLETIONS)
         };
         if completions != self.hud.completions {
             self.hud.highlight = 0;
@@ -4228,7 +4229,9 @@ impl App {
         // Today's app prints the command's help line when the command starts.
         let first = first.trim_start_matches(['_', '-', '!']);
         // A host-run name of its own (Options) never borrows a neighbour's line.
-        let own = HOST_RUN_COMMANDS.iter().any(|c| c.eq_ignore_ascii_case(first));
+        let own = HOST_RUN_COMMANDS
+            .iter()
+            .any(|c| c.eq_ignore_ascii_case(first));
         let help = crate::help_lines::help_line(first).or_else(|| {
             (!own).then_some(())?;
             self.runner
@@ -5278,6 +5281,17 @@ impl App {
         }
         // Escape cancels a load in flight first (#1136), then closes an open menu (its
         // submenus one at a time).
+        // MEASURED (pair selection/select_kinds step 07): Escape during a held selection
+        // drag abandons the rectangle -- today logs nothing at the release and the
+        // selection is unchanged. Only the drag goes; the rest of Esc waits for the next.
+        if key == Key::Esc && self.press.is_some() && self.hud.sel_rect.is_some() {
+            self.press = None;
+            self.hud.sel_rect = None;
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
+        }
         if key == Key::Esc && self.cancel_load() {
             return Changed {
                 redraw: true,
@@ -5507,7 +5521,9 @@ impl App {
                         !line.contains(' ')
                             && self.runner.catalog().get(&line.to_lowercase()).is_none()
                             && by_name_command(&line).is_none()
-                            && !HOST_RUN_COMMANDS.iter().any(|c| c.eq_ignore_ascii_case(&line))
+                            && !HOST_RUN_COMMANDS
+                                .iter()
+                                .any(|c| c.eq_ignore_ascii_case(&line))
                             && !HOST_CHROME_KEYS.contains(&line.to_lowercase().as_str())
                             && !n.is_empty()
                     })
@@ -5600,10 +5616,12 @@ impl App {
                     let step = self.runner.feed(Input::Cancel);
                     self.log(step)
                 } else {
-                    // MEASURED today's NARWHAL_OT_cancel (ui.py): an idle Esc drops only
-                    // the sub-object selection and otherwise passes through, so the
-                    // objects stay selected (parity transform/rotate_mouse/03, grips/02).
+                    // MEASURED ui.py ESCAPE (`_escape_command`, `clear_subobject_selection`,
+                    // `clear_control_point_selection`) and pairs selection/select_kinds +
+                    // probe esc_probe: idle Esc drops sub-object and control-point picks;
+                    // the OBJECT selection stays.
                     self.sel_parts.clear();
+                    self.sel_points.clear();
                     Changed {
                         redraw: true,
                         upload: true,
@@ -6030,7 +6048,7 @@ impl App {
         let Some((at, mods)) = self.press.take() else {
             return Changed::default();
         };
-        if !self.shown_points().is_empty() {
+        if !self.shown_points().is_empty() || self.one_object_grip_gate() {
             if let Some(c) = self.release_on_points(at, [x, y], mods) {
                 return c;
             }
@@ -6361,10 +6379,12 @@ impl App {
             .as_deref()
             == Some("osnap")
         {
-            self.osnap.disabled = self.hud.flag("osnap");
+            // The HUD "osnap" flag is the pane's lit state: Osnap ENABLED (see
+            // `("osnap", !p.osnap_disabled)`). MEASURED today (pair osnap_toggles): the
+            // click that turns it off logs "Osnap is off".
             self.hud.toggle("osnap");
-            // MEASURED ui.py `statusbar_click`: the "osnap" flag is the Disable state.
-            let on = if self.hud.flag("osnap") { "off" } else { "on" };
+            self.osnap.disabled = !self.hud.flag("osnap");
+            let on = if self.osnap.disabled { "off" } else { "on" };
             self.hud.cmd.message(format!("Osnap is {on}"));
             self.sync();
             return Changed {
@@ -6952,8 +6972,9 @@ impl App {
                 .cmd
                 .message(format!("{name} selection: {n} object{plural}"));
         }
-        // Automatic grips belong to the selection: keep it, or they would vanish.
-        if self.auto_points_id().is_none() {
+        // Automatic grips belong to the selection: keep it, or they would vanish (today
+        // keeps a one-object selection whatever its kind; see `one_object_grip_gate`).
+        if !self.one_object_grip_gate() {
             self.scene.selected.clear();
         }
         self.sync();
@@ -7133,9 +7154,20 @@ impl App {
         }
         let c = self.selection_centre_in(Some(aligned))?;
         let axes = self.gum_menu.turn.unwrap_or(aligned);
-        let mut w = crate::gumball::widget_with(cam, [c[0] + o[0], c[1] + o[1], c[2] + o[2]], axes)?;
+        let mut w = crate::gumball::widget_scaled(
+            cam,
+            [c[0] + o[0], c[1] + o[1], c[2] + o[2]],
+            axes,
+            self.hud.chrome_state.scale,
+        )?;
         if self.gumball_extrude_available() {
-            w.handles = narwhal_host_gumball::handles(w.frame.origin, w.frame.axes, w.size, Some(cam.forward()), true);
+            w.handles = narwhal_host_gumball::handles(
+                w.frame.origin,
+                w.frame.axes,
+                w.size,
+                Some(cam.forward()),
+                true,
+            );
         }
         Some(w)
     }
@@ -7148,14 +7180,20 @@ impl App {
         !self.scene.selected.is_empty()
             && self.sel_points.is_empty()
             && self.sel_parts.is_empty()
-            && self.scene.selected.iter().all(|&k| match doc.objects.get(k as usize) {
-                Some(o) => match &o.geometry {
-                    Geometry::Curve(_) => true,
-                    Geometry::Solid(_) => effects_surfaces::is_planar_surface(doc, &o.id_string()),
-                    _ => false,
-                },
-                None => false,
-            })
+            && self
+                .scene
+                .selected
+                .iter()
+                .all(|&k| match doc.objects.get(k as usize) {
+                    Some(o) => match &o.geometry {
+                        Geometry::Curve(_) => true,
+                        Geometry::Solid(_) => {
+                            effects_surfaces::is_planar_surface(doc, &o.id_string())
+                        }
+                        _ => false,
+                    },
+                    None => false,
+                })
     }
 
     /// A press on a Gumball handle begins its drag; true when the Gumball took it.
@@ -7274,7 +7312,11 @@ impl App {
         // (its own shading; the original is not left behind); an extrusion's sides stay
         // a preview beside the kept original.
         let moving = g.moved && g.extrude.is_none() && !g.copy;
-        let hidden = if moving { self.scene.selected.clone() } else { Vec::new() };
+        let hidden = if moving {
+            self.scene.selected.clone()
+        } else {
+            Vec::new()
+        };
         self.scene.preview_colored = moving;
         self.scene.set_drag_hidden(hidden);
         self.scene.set_preview(preview);
@@ -7363,7 +7405,11 @@ impl App {
         let copy = g.copy && narwhal_host_gumball::copy_is_available(g.drag.mode);
         // MEASURED today's `_gumball_begin` / `_gumball_end`: one Undo step named
         // "Gumball <handle label>" and the readout `gumball.drag_label` (ui_core port).
-        let previous = self.history.authority.as_ref().map(|a| a.edit_label.clone());
+        let previous = self
+            .history
+            .authority
+            .as_ref()
+            .map(|a| a.edit_label.clone());
         if !copy {
             self.history.set_label(&format!("Gumball {}", g.label));
         }
@@ -7391,11 +7437,13 @@ impl App {
             };
             if let Some(kind) = kind {
                 let axis = (g.handle_axis >= 0).then_some(g.handle_axis as i64);
-                self.hud.cmd.message(narwhal_ui_core::gumball_policy::drag_label(
-                    kind,
-                    axis,
-                    g.drag.total,
-                ));
+                self.hud
+                    .cmd
+                    .message(narwhal_ui_core::gumball_policy::drag_label(
+                        kind,
+                        axis,
+                        g.drag.total,
+                    ));
             }
         }
         // A Rotate drag turns the widget with the objects unless AutoReset is on.
@@ -7499,8 +7547,10 @@ impl App {
                     serde_json::json!({"kind": "extrusion", "profile": extrusion_profile(c),
                         "dir": v, "both": false, "solid": !open && closed_planar(c)}),
                 ),
-                Geometry::Solid(_) => effects_surfaces::surface_extrusion(doc, &o.id_string(), v, !open)
-                    .and_then(|r| exact_solid("extrusion", r)),
+                Geometry::Solid(_) => {
+                    effects_surfaces::surface_extrusion(doc, &o.id_string(), v, !open)
+                        .and_then(|r| exact_solid("extrusion", r))
+                }
                 _ => Err(format!(
                     "{}: extruding this kind of object is not implemented in the native host yet",
                     o.id_string()
@@ -7702,9 +7752,20 @@ impl App {
                         .handles
                         .iter()
                         .any(|h| h.kind == narwhal_host_gumball::KIND_EXTRUDE_HANDLE);
-                    if let Some(mut n) = crate::gumball::widget_with(cam, o, w.frame.axes) {
+                    if let Some(mut n) = crate::gumball::widget_scaled(
+                        cam,
+                        o,
+                        w.frame.axes,
+                        self.hud.chrome_state.scale,
+                    ) {
                         if dots {
-                            n.handles = narwhal_host_gumball::handles(o, n.frame.axes, n.size, Some(cam.forward()), true);
+                            n.handles = narwhal_host_gumball::handles(
+                                o,
+                                n.frame.axes,
+                                n.size,
+                                Some(cam.forward()),
+                                true,
+                            );
                         }
                         w = n;
                     }
@@ -10946,6 +11007,38 @@ mod mouse_selection {
         drag(&mut a, (u, v), (u + 5.0, v + 5.0), false);
         assert_eq!(a.scene.selected, vec![1]);
     }
+
+    /// MEASURED (pair selection/select_kinds, steps 05-08): with exactly one object
+    /// selected -- a solid box included -- today treats a rectangle as a control-point
+    /// window: "Window selection: 0 objects" and the box stays selected. Escape during the
+    /// held drag abandons it: nothing logged, nothing changed.
+    #[test]
+    fn one_selected_box_keeps_its_selection_and_escape_abandons_a_drag() {
+        let mut a = two_lines();
+        typed(&mut a, "Box\n8,0,0\n10,2,0\n2\n");
+        let boxk = a.scene.doc.objects.len() as u32 - 1;
+        a.scene.selected = vec![boxk];
+        a.sync();
+        let (p, q) = (at(&a, [-1.0, 4.0, 0.0]), at(&a, [7.0, -1.0, 0.0]));
+        drag(&mut a, p, q, false);
+        assert_eq!(a.scene.selected, vec![boxk], "the box stays selected");
+        assert_eq!(super::tests::last(&a), "Window selection: 0 objects");
+        let lines = a.hud.cmd.transcript().len();
+        a.press_with(p.0, p.1, false, false);
+        a.cursor(q.0, q.1);
+        assert!(a.hud.sel_rect.is_some());
+        a.key(Key::Esc, 0, "");
+        assert_eq!(a.hud.sel_rect, None);
+        a.cursor(q.0 + 3.0, q.1 + 3.0);
+        a.release(q.0 + 3.0, q.1 + 3.0);
+        assert_eq!(a.hud.cmd.transcript().len(), lines, "nothing logged");
+        assert_eq!(a.scene.selected, vec![boxk], "nothing changed");
+        // Two selected objects: rectangles pick objects as before.
+        a.scene.selected = vec![0, boxk];
+        a.sync();
+        drag(&mut a, p, q, false);
+        assert_eq!(a.scene.selected, vec![0, 1]);
+    }
 }
 
 #[cfg(test)]
@@ -11033,12 +11126,19 @@ mod gumball_wiring {
     #[test]
     fn extrude_dots_show_for_curves_and_surfaces_and_extrude_exactly() {
         let dots = |a: &App| {
-            a.gumball_widget(2)
-                .map_or(0, |w| w.handles.iter().filter(|h| h.kind == hg::KIND_EXTRUDE_HANDLE).count())
+            a.gumball_widget(2).map_or(0, |w| {
+                w.handles
+                    .iter()
+                    .filter(|h| h.kind == hg::KIND_EXTRUDE_HANDLE)
+                    .count()
+            })
         };
         for (cmd, kind) in [
             ("Circle\n0,0,0\n3\n", "curve"),
-            ("Rectangle\n0,0,0\n4,4,0\nPlanarSrf\n00000001-0000-0000-6e77-686f73744080\n\n", "surface"),
+            (
+                "Rectangle\n0,0,0\n4,4,0\nPlanarSrf\n00000001-0000-0000-6e77-686f73744080\n\n",
+                "surface",
+            ),
         ] {
             let mut a = four_views();
             a.scene.active = 0; // drawn on the Top CPlane
@@ -11064,9 +11164,19 @@ mod gumball_wiring {
             a.press_with(x, y, false, false);
             a.cursor(x, y - 40.0);
             a.release(x, y - 40.0);
-            assert_eq!(a.scene.doc.objects.len(), n_obj + 1, "{kind}: {:?}", a.hud.cmd.transcript());
-            assert_eq!(a.history.authority.as_ref().unwrap().doc.undo_count(), n + 1, "{kind}: one Undo");
-            let Geometry::Solid(crate::exact::Source::Recipe(j)) = &a.scene.doc.objects[n_obj].geometry
+            assert_eq!(
+                a.scene.doc.objects.len(),
+                n_obj + 1,
+                "{kind}: {:?}",
+                a.hud.cmd.transcript()
+            );
+            assert_eq!(
+                a.history.authority.as_ref().unwrap().doc.undo_count(),
+                n + 1,
+                "{kind}: one Undo"
+            );
+            let Geometry::Solid(crate::exact::Source::Recipe(j)) =
+                &a.scene.doc.objects[n_obj].geometry
             else {
                 panic!("{kind}: not an exact solid")
             };
@@ -11104,13 +11214,23 @@ mod gumball_wiring {
         let (x, y) = snap::project(&cam, line[line.len() / 2]).unwrap();
         a.press_with(x, y, false, false);
         a.cursor(x + 40.0, y);
-        assert_eq!(a.scene.drag_hidden, vec![0], "the original is not drawn at its start");
-        assert!(a.scene.preview_colored, "the moved display keeps its own colour");
+        assert_eq!(
+            a.scene.drag_hidden,
+            vec![0],
+            "the original is not drawn at its start"
+        );
+        assert!(
+            a.scene.preview_colored,
+            "the moved display keeps its own colour"
+        );
         assert!(
             !a.hud.marks.moved.is_empty() && a.hud.marks.preview.is_empty(),
             "the moved wires draw in the selection colour, not the preview ink"
         );
-        assert!(a.scene.upload_dirty, "the main draw re-uploads once without it");
+        assert!(
+            a.scene.upload_dirty,
+            "the main draw re-uploads once without it"
+        );
         assert!(!a.scene.preview.triangles.is_empty());
         a.release(x + 40.0, y);
         assert!(a.scene.drag_hidden.is_empty() && !a.scene.preview_colored);
@@ -11294,12 +11414,20 @@ mod gumball_wiring {
             a.cursor(cx + 0.1 * w0 * k as f64 / 16.0, cy);
         }
         a.release(cx + 0.1 * w0, cy);
-        eprintln!("after centre drag: {:?} sel={:?}", a.hud.cmd.transcript(), a.scene.selected);
+        eprintln!(
+            "after centre drag: {:?} sel={:?}",
+            a.hud.cmd.transcript(),
+            a.scene.selected
+        );
         a.scene.selected = vec![0];
         a.sync();
         let w = a.gumball_widget(0).expect("the Top gumball");
         let cam = a.scene.views[0].camera;
-        let h = w.handles.iter().find(|h| h.kind == hg::KIND_MOVE && h.axis == 0).expect("X arrow");
+        let h = w
+            .handles
+            .iter()
+            .find(|h| h.kind == hg::KIND_MOVE && h.axis == 0)
+            .expect("X arrow");
         let line = &h.hot[0];
         let (x, y) = snap::project(&cam, line[line.len() / 2]).unwrap();
         let n = a.history.authority.as_ref().unwrap().doc.undo_count();
@@ -11308,10 +11436,24 @@ mod gumball_wiring {
         for k in 1..=16 {
             a.cursor(x + 150.0 * k as f64 / 16.0, y);
         }
-        assert!(!a.scene.preview.triangles.is_empty() || !a.hud.marks.moved.is_empty(), "previewed");
+        assert!(
+            !a.scene.preview.triangles.is_empty() || !a.hud.marks.moved.is_empty(),
+            "previewed"
+        );
         a.release(x + 150.0, y);
-        assert_eq!(a.history.authority.as_ref().unwrap().doc.undo_count(), n + 1, "{:?}", a.hud.cmd.transcript());
-        let lo = a.scene.shaded.positions.iter().map(|q| q[0]).fold(f64::MAX, f64::min);
+        assert_eq!(
+            a.history.authority.as_ref().unwrap().doc.undo_count(),
+            n + 1,
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let lo = a
+            .scene
+            .shaded
+            .positions
+            .iter()
+            .map(|q| q[0])
+            .fold(f64::MAX, f64::min);
         assert!(lo > -10.0 + 1e-6, "moved along +X: {lo}");
     }
 
@@ -11335,7 +11477,12 @@ mod gumball_wiring {
                 .handles
                 .iter()
                 .find(|h| h.kind == kind && h.label == label)
-                .unwrap_or_else(|| panic!("{label}: {:?}", w.handles.iter().map(|h| &h.label).collect::<Vec<_>>()));
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{label}: {:?}",
+                        w.handles.iter().map(|h| &h.label).collect::<Vec<_>>()
+                    )
+                });
             let line = &h.hot[0];
             let (x, y) = snap::project(&cam, line[line.len() / 2]).unwrap();
             a.press_with(x, y, false, false);
@@ -11348,14 +11495,27 @@ mod gumball_wiring {
             let msg = t.last().unwrap().clone();
             let axis = label.chars().last().unwrap();
             let expect = match word {
-                "moved" => format!("Gumball: moved {} along {axis}", narwhal_ui_core::gumball_policy::format_python_g(g)),
-                "scaled" => format!("Gumball: scaled {} along {axis}", narwhal_ui_core::gumball_policy::format_python_g(g)),
-                _ => format!("Gumball: rotated {} deg about {axis}", narwhal_ui_core::gumball_policy::format_python_g(g.to_degrees())),
+                "moved" => format!(
+                    "Gumball: moved {} along {axis}",
+                    narwhal_ui_core::gumball_policy::format_python_g(g)
+                ),
+                "scaled" => format!(
+                    "Gumball: scaled {} along {axis}",
+                    narwhal_ui_core::gumball_policy::format_python_g(g)
+                ),
+                _ => format!(
+                    "Gumball: rotated {} deg about {axis}",
+                    narwhal_ui_core::gumball_policy::format_python_g(g.to_degrees())
+                ),
             };
             assert_eq!(msg, expect, "{t:?}");
             typed(&mut a, "Undo\n");
             let t = a.hud.cmd.transcript();
-            assert_eq!(t.last().unwrap(), &format!("Undoing Gumball {label}"), "{t:?}");
+            assert_eq!(
+                t.last().unwrap(),
+                &format!("Undoing Gumball {label}"),
+                "{t:?}"
+            );
             // The command label is restored: the next command's Undo is its own.
             typed(&mut a, "Line\n9,9,0\n10,10,0\nUndo\n");
             assert_eq!(a.hud.cmd.transcript().last().unwrap(), "Undoing Line");
@@ -11373,7 +11533,10 @@ mod gumball_wiring {
             crate::gumball::world_per_pixel(&a.scene.views[0].camera, [2.0, 0.0, 0.0]).unwrap();
         a.press_with(x, y, false, false);
         a.cursor(x + 40.0, y);
-        assert!(!a.hud.marks.moved.is_empty(), "the drag is previewed (in the selection colour)");
+        assert!(
+            !a.hud.marks.moved.is_empty(),
+            "the drag is previewed (in the selection colour)"
+        );
         a.release(x + 40.0, y);
         let d = 40.0 * upp;
         let p = cvs(&a, 0);
@@ -12083,7 +12246,10 @@ mod exact_solids {
         // Copy: the copy is the master transformed in OCCT (no recipe), one Undo.
         let n = undo(&a);
         let before: Vec<String> = a.scene.doc.objects.iter().map(|o| o.id_string()).collect();
-        typed(&mut a, &format!("SelNone\nCopy\n{cyl}\n\n0,0,0\n0,20,0\n\n"));
+        typed(
+            &mut a,
+            &format!("SelNone\nCopy\n{cyl}\n\n0,0,0\n0,20,0\n\n"),
+        );
         assert_eq!(undo(&a), n + 1, "{:?}", a.hud.cmd.transcript());
         let copy = a
             .scene
@@ -13854,6 +14020,22 @@ mod exact_solids {
         assert_eq!(face_types(&a), vec![1]);
     }
 
+    /// MEASURED (pairs gumball_drag at scale 1.0, cylinder_mouse at 2560 x 1348): today's
+    /// Gumball is `DEFAULT_SIZE_PX` interface-scaled pixels, so it grows with the scale.
+    #[test]
+    fn the_gumball_size_follows_the_interface_scale() {
+        let mut a = super::tests::four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Cylinder\n0,0,0\n1\n2\n");
+        a.scene.selected = vec![0];
+        a.sync();
+        a.hud.chrome_state.scale = 1.0;
+        let one = a.gumball_widget(0).unwrap().size;
+        a.hud.chrome_state.scale = 1.3;
+        let big = a.gumball_widget(0).unwrap().size;
+        assert!((big / one - 1.3).abs() < 1e-9, "{one} {big}");
+    }
+
     /// The Gumball moves an exact solid exactly: a typed 3 on the X arrow composes a
     /// translation into its recipe (still 3 OCCT faces), as one Undo step.
     #[test]
@@ -14446,8 +14628,8 @@ mod control_points {
         a.scene.selected = vec![0, 1];
         typed(&mut a, "PointsOn\n");
         a.scene.selected.clear(); // today's PointsOn keeps the selection; these tests work on the points alone
-        // Frame what is drawn (the curve and the line), so the 8 mm polygon spans enough
-        // pixels for several 4 px dashes at the viewport's field of view.
+                                  // Frame what is drawn (the curve and the line), so the 8 mm polygon spans enough
+                                  // pixels for several 4 px dashes at the viewport's field of view.
         a.scene.views[0]
             .camera
             .zoom_extents([0.0, -6.0, 0.0], [8.0, 8.0, 0.0]);
@@ -15466,10 +15648,18 @@ mod exchange {
         assert!(todo > 0, "unbuilt rows keep their mark");
         // MEASURED today: Tools > Preferences, Extensions, and Scripting is greyed (its
         // `options` key is a toolbar-only action there), although `options` runs here.
-        let tools = menus(&keys).unwrap().into_iter().find(|(t, _)| t == "Tools").unwrap().1;
+        let tools = menus(&keys)
+            .unwrap()
+            .into_iter()
+            .find(|(t, _)| t == "Tools")
+            .unwrap()
+            .1;
         let row = tools
             .iter()
-            .find(|r| r.label().starts_with("Preferences, Extensions, and Scripting"))
+            .find(|r| {
+                r.label()
+                    .starts_with("Preferences, Extensions, and Scripting")
+            })
             .expect("the row is in Tools");
         assert!(!row.enabled(), "greyed as today: {row:?}");
     }

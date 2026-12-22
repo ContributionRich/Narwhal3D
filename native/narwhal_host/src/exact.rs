@@ -896,6 +896,35 @@ pub fn face_plane(_: &Source, _: u32) -> Result<Option<[P3; 4]>, String> {
 mod tests {
     use super::*;
 
+    /// User report (2026-12-21): a cylinder's circle edges looked polygonal next to
+    /// today's app. 0.75 px deflection alone gave ~10 degree segments on a 200 px circle;
+    /// display edges now also turn at most 5 degrees per segment (display only).
+    #[cfg(feature = "exact")]
+    #[test]
+    fn circular_solid_edges_turn_at_most_five_degrees_per_segment() {
+        let s = Source::Recipe(r#"{"kind":"cylinder","radius":10,"height":4}"#.into());
+        // A 200 px radius: 10 units at 0.05 units per pixel.
+        let d = tessellate("c", &s, 0.05).unwrap();
+        let mut circles = 0;
+        for (i, e) in d.edges.iter().enumerate() {
+            if d.edge_seams[i] || e.len() < 3 {
+                continue;
+            }
+            circles += 1;
+            for w in e.windows(3) {
+                let u = [w[1][0] - w[0][0], w[1][1] - w[0][1]];
+                let v = [w[2][0] - w[1][0], w[2][1] - w[1][1]];
+                let turn = (u[0] * v[1] - u[1] * v[0]).atan2(u[0] * v[0] + u[1] * v[1]);
+                assert!(
+                    turn.abs().to_degrees() <= 5.0 + 1e-6,
+                    "{} deg",
+                    turn.to_degrees()
+                );
+            }
+        }
+        assert_eq!(circles, 2, "both circle edges sampled");
+    }
+
     #[test]
     fn translate_composes_into_the_outer_xform_exactly() {
         let s = Source::Recipe(r#"{"kind":"cylinder","radius":2,"height":4}"#.into());

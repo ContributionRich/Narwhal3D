@@ -189,8 +189,18 @@ fn status_toggles_say_what_they_did() {
     assert_eq!(last(&a), "Ortho off");
     toggle(&mut a, "grid_snap");
     assert!(last(&a).starts_with("Grid Snap "), "{}", last(&a));
+    // Today starts with Osnap on (the lit pane); the click that turns it off says so
+    // (MEASURED pair osnap/osnap_toggles), and the next turns it back on.
+    if !a.hud.flag("osnap") {
+        a.hud.toggle("osnap");
+        a.sync();
+    }
     toggle(&mut a, "osnap");
     assert_eq!(last(&a), "Osnap is off");
+    assert!(a.osnap.disabled && !a.hud.flag("osnap"));
+    toggle(&mut a, "osnap");
+    assert_eq!(last(&a), "Osnap is on");
+    assert!(!a.osnap.disabled && a.hud.flag("osnap"));
     toggle(&mut a, "cplane");
     assert_eq!(last(&a), "Coordinate readout: World");
     assert!(a.hud.readout_world());
@@ -210,7 +220,10 @@ fn status_units_and_tolerance_menus() {
     a.ensure_authority().unwrap();
     a.sync();
     let bytes = status_bytes(&mut a);
-    assert!(text(&bytes, "Absolute Tolerance: 0.01"), "new-document tolerance");
+    assert!(
+        text(&bytes, "Absolute Tolerance: 0.01"),
+        "new-document tolerance"
+    );
     toggle(&mut a, "tolerance");
     let rows = a.hud.choose_popup.as_ref().map(|p| p.1.clone()).unwrap();
     assert_eq!(
@@ -290,7 +303,10 @@ fn status_readout_ignores_object_snaps() {
     assert_eq!(snapped_z(&a), Some(2.0), "the box corner snaps");
     a.cursor(pixel.0, pixel.1);
     a.sync();
-    let got = a.hud.coordinates().unwrap_or_else(|| panic!("a readout at {pixel:?}"));
+    let got = a
+        .hud
+        .coordinates()
+        .unwrap_or_else(|| panic!("a readout at {pixel:?}"));
     assert!(got[2].abs() < 1e-9, "z on the CPlane: {got:?}");
 }
 
@@ -338,7 +354,11 @@ fn leaving_the_window_drops_the_toolbar_tooltip() {
         .expect("a toolbar button is drawn");
     a.cursor((r[0] + r[2]) / 2.0, h - (r[1] + r[3]) / 2.0);
     let hover = |a: &App| a.hud.chrome.as_ref().unwrap().hover().cloned();
-    assert_eq!(hover(&a), Some(Target::Tool(0)), "the input must hover a button");
+    assert_eq!(
+        hover(&a),
+        Some(Target::Tool(0)),
+        "the input must hover a button"
+    );
     assert!(a.cursor_left().redraw);
     assert_eq!(hover(&a), None);
 }

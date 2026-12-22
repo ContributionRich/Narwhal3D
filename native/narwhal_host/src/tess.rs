@@ -44,6 +44,9 @@ pub struct Wires {
     pub owner: Vec<u32>,
     /// Per polyline: a block-instance member's own resolved colour (None: the owner's).
     pub tint: Vec<Option<[u8; 4]>>,
+    /// Per polyline: an exact solid's edge (drawn lighter than a curve in shaded views;
+    /// see `render::SOLID_EDGE_ALPHA`). Empty or short means "not a solid edge".
+    pub solid_edge: Vec<bool>,
 }
 
 fn sub(a: P3, b: P3) -> P3 {
@@ -700,6 +703,8 @@ pub fn wires(doc: &Document, pixels_per_unit: f64, exact: &crate::exact::Cache) 
             Geometry::Point(_) | Geometry::Instance(_) => {}
         }
         out.tint.resize(out.owner.len(), tint);
+        out.solid_edge
+            .resize(out.owner.len(), matches!(geometry, Geometry::Solid(_)));
     }
     out
 }

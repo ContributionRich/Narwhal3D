@@ -92,7 +92,11 @@ mod tests {
     /// the transformed objects selected (yellow edges, Gumball), and so does their Undo.
     #[test]
     fn transforms_and_their_undo_keep_the_selection() {
-        for cmd in ["Move\n0,0,0\n5,0,0\n", "Rotate\n0,0,0\n90\n", "Scale\n0,0,0\n2\n"] {
+        for cmd in [
+            "Move\n0,0,0\n5,0,0\n",
+            "Rotate\n0,0,0\n90\n",
+            "Scale\n0,0,0\n2\n",
+        ] {
             let mut a = four_views();
             a.scene.active = 0;
             typed(&mut a, "Box\n0,0,0\n1,1,0\n1\n");
@@ -101,11 +105,22 @@ mod tests {
             a.scene.selected = vec![0];
             a.sync();
             typed(&mut a, cmd);
-            assert_eq!(a.scene.selected_ids(), vec![id], "{cmd:?} done: {:?}", a.hud.cmd.transcript());
-            assert!(!a.hud.marks.gumball.is_empty(), "{cmd:?}: the Gumball stays");
+            assert_eq!(
+                a.scene.selected_ids(),
+                vec![id],
+                "{cmd:?} done: {:?}",
+                a.hud.cmd.transcript()
+            );
+            assert!(
+                !a.hud.marks.gumball.is_empty(),
+                "{cmd:?}: the Gumball stays"
+            );
             typed(&mut a, "Undo\n");
             assert_eq!(a.scene.selected_ids(), vec![id], "{cmd:?} undone");
-            assert!(!a.hud.marks.gumball.is_empty(), "{cmd:?} undone: the Gumball stays");
+            assert!(
+                !a.hud.marks.gumball.is_empty(),
+                "{cmd:?} undone: the Gumball stays"
+            );
         }
     }
 
@@ -141,7 +156,10 @@ mod tests {
             typed(&mut a, cmd);
             top_cursor(&mut a, cursor);
             assert!(ghost_has(&a, at), "{cmd:?} at {:?}", a.prompt());
-            assert!(a.scene.preview.triangles.is_empty(), "{cmd:?}: wires only, no shaded ghost");
+            assert!(
+                a.scene.preview.triangles.is_empty(),
+                "{cmd:?}: wires only, no shaded ghost"
+            );
         }
     }
 

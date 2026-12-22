@@ -314,6 +314,11 @@ struct LineVertex {
 /// MEASURED ui.py: `CURVE_WIRE_WIDTH` = `CURVE_SELECTED_WIDTH` = 1.0 px, drawn with the
 /// app's own anti-aliased line shader (`SMOOTH_LINES`).
 pub const WIRE_WIDTH_PX: f32 = 1.0;
+/// MEASURED (parity pair select_kinds/01-made, a pixel-aligned box edge in Top): today
+/// draws a solid's edges in shaded views at #282D32 over the #A9B4C0 viewport, while a
+/// curve over the same background is black (#121315 core). In linear light that is the
+/// owner colour at alpha 0.94 (0.053 / 0.057 / 0.061 of the background left per channel).
+pub const SOLID_EDGE_ALPHA: f32 = 0.94;
 /// Wireframe silhouettes (MEASURED today's wireframe outline: near-black).
 const WIREFRAME_SILHOUETTE: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 /// MEASURED ui.py `_AA_LINE_CORNERS`: triangles (S+, S-, E-) and (S+, E-, E+).
@@ -1225,8 +1230,12 @@ impl Renderer {
                     })
                 })
                 .collect();
-            self.selected_outline
-                .extend(outline_edges(tris.iter()).into_iter().filter(|g| !g.crease).map(|g| (g, color)));
+            self.selected_outline.extend(
+                outline_edges(tris.iter())
+                    .into_iter()
+                    .filter(|g| !g.crease)
+                    .map(|g| (g, color)),
+            );
         }
     }
 
@@ -1450,7 +1459,10 @@ impl Renderer {
         shaded: &[[f32; 4]],
         wireframe: &[[f32; 4]],
     ) {
-        self.wires = Self::upload(gpu, &aa_wire_vertices(wires, shaded, self.origin));
+        self.wires = Self::upload(
+            gpu,
+            &solid_edges_faded(aa_wire_vertices(wires, shaded, self.origin), wires),
+        );
         self.wires_ink = Self::upload(gpu, &wire_vertices(wires, shaded, self.origin));
         self.wires_wireframe = Self::upload(gpu, &aa_wire_vertices(wires, wireframe, self.origin));
         self.wires_rendered = None;
@@ -1564,9 +1576,18 @@ impl Renderer {
                 0.5 * WIRE_WIDTH_PX,
                 0.0,
             ],
-            vx: { let [x, _, _] = cam.view_axes(); [x[0] as f32, x[1] as f32, x[2] as f32, 0.0] },
-            vy: { let [_, y, _] = cam.view_axes(); [y[0] as f32, y[1] as f32, y[2] as f32, 0.0] },
-            vz: { let [_, _, z] = cam.view_axes(); [z[0] as f32, z[1] as f32, z[2] as f32, 0.0] },
+            vx: {
+                let [x, _, _] = cam.view_axes();
+                [x[0] as f32, x[1] as f32, x[2] as f32, 0.0]
+            },
+            vy: {
+                let [_, y, _] = cam.view_axes();
+                [y[0] as f32, y[1] as f32, y[2] as f32, 0.0]
+            },
+            vz: {
+                let [_, _, z] = cam.view_axes();
+                [z[0] as f32, z[1] as f32, z[2] as f32, 0.0]
+            },
             eye: [
                 (e[0] - o[0]) as f32,
                 (e[1] - o[1]) as f32,
@@ -1720,66 +1741,73 @@ impl Renderer {
         // sides); real edges are wires already, so only smooth (non-crease) silhouettes.
         let silhouette = ((mode == Mode::Wireframe && !self.outline_edges.is_empty())
             || !self.selected_outline.is_empty())
-            .then(|| {
-                let eye = [
-                    (e[0] - o[0]) as f32,
-                    (e[1] - o[1]) as f32,
-                    (e[2] - o[2]) as f32,
-                ];
-                let f = cam.forward().map(|v| v as f32);
-                let facing = |n: [f32; 3], c: [f32; 3]| -> f32 {
-                    let d = if cam.parallel {
-                        f
-                    } else {
-                        [c[0] - eye[0], c[1] - eye[1], c[2] - eye[2]]
-                    };
-                    n[0] * d[0] + n[1] * d[1] + n[2] * d[2]
+        .then(|| {
+            let eye = [
+                (e[0] - o[0]) as f32,
+                (e[1] - o[1]) as f32,
+                (e[2] - o[2]) as f32,
+            ];
+            let f = cam.forward().map(|v| v as f32);
+            let facing = |n: [f32; 3], c: [f32; 3]| -> f32 {
+                let d = if cam.parallel {
+                    f
+                } else {
+                    [c[0] - eye[0], c[1] - eye[1], c[2] - eye[2]]
                 };
-                let mut v = Vec::new();
-                let unselected = if mode == Mode::Wireframe { &self.outline_edges[..] } else { &[] };
-                let edges = unselected
-                    .iter()
-                    .map(|g| (g, WIREFRAME_SILHOUETTE, false))
-                    .chain(self.selected_outline.iter().map(|(g, c)| (g, *c, true)));
-                for (g, color, lift) in edges {
-                    if g.crease
-                        || facing(g.normals[0], g.centres[0]) * facing(g.normals[1], g.centres[1])
-                            >= 0.0
-                    {
-                        continue;
-                    }
-                    // A selected rim drawn over its own shaded faces: lifted toward the eye
-                    // by its triangles' size so the faces beside it do not hide it.
-                    let c = g.centres;
-                    let by = if lift {
-                        (0..3).map(|k| (c[0][k] - c[1][k]).powi(2)).sum::<f32>().sqrt()
-                    } else {
-                        0.0
-                    };
-                    let up = |p: [f32; 3]| -> [f32; 3] {
-                        let d = if cam.parallel {
-                            f.map(|v| -v)
-                        } else {
-                            let d = [eye[0] - p[0], eye[1] - p[1], eye[2] - p[2]];
-                            let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-12);
-                            d.map(|v| v / l)
-                        };
-                        [0, 1, 2].map(|k| p[k] + d[k] * by)
-                    };
-                    let (p, q) = (up(g.ends[0]), up(g.ends[1]));
-                    for side in AA_LINE_CORNERS {
-                        let (pos, other) = if side.abs() > 1.5 { (q, p) } else { (p, q) };
-                        v.push(LineVertex {
-                            pos,
-                            other,
-                            side,
-                            color,
-                        });
-                    }
+                n[0] * d[0] + n[1] * d[1] + n[2] * d[2]
+            };
+            let mut v = Vec::new();
+            let unselected = if mode == Mode::Wireframe {
+                &self.outline_edges[..]
+            } else {
+                &[]
+            };
+            let edges = unselected
+                .iter()
+                .map(|g| (g, WIREFRAME_SILHOUETTE, false))
+                .chain(self.selected_outline.iter().map(|(g, c)| (g, *c, true)));
+            for (g, color, lift) in edges {
+                if g.crease
+                    || facing(g.normals[0], g.centres[0]) * facing(g.normals[1], g.centres[1])
+                        >= 0.0
+                {
+                    continue;
                 }
-                Self::upload(gpu, &v)
-            })
-            .flatten();
+                // A selected rim drawn over its own shaded faces: lifted toward the eye
+                // by its triangles' size so the faces beside it do not hide it.
+                let c = g.centres;
+                let by = if lift {
+                    (0..3)
+                        .map(|k| (c[0][k] - c[1][k]).powi(2))
+                        .sum::<f32>()
+                        .sqrt()
+                } else {
+                    0.0
+                };
+                let up = |p: [f32; 3]| -> [f32; 3] {
+                    let d = if cam.parallel {
+                        f.map(|v| -v)
+                    } else {
+                        let d = [eye[0] - p[0], eye[1] - p[1], eye[2] - p[2]];
+                        let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-12);
+                        d.map(|v| v / l)
+                    };
+                    [0, 1, 2].map(|k| p[k] + d[k] * by)
+                };
+                let (p, q) = (up(g.ends[0]), up(g.ends[1]));
+                for side in AA_LINE_CORNERS {
+                    let (pos, other) = if side.abs() > 1.5 { (q, p) } else { (p, q) };
+                    v.push(LineVertex {
+                        pos,
+                        other,
+                        side,
+                        color,
+                    });
+                }
+            }
+            Self::upload(gpu, &v)
+        })
+        .flatten();
         // MEASURED ui.py `grid_shown_in`: no grid in a Rendered pane. OURS: none on
         // a paper line mode either.
         let grid = (mode != Mode::Rendered && !style.is_some_and(|s| s.paper))
@@ -2085,6 +2113,22 @@ fn aa_wire_vertices(wires: &Wires, colors: &[[f32; 4]], origin: P3) -> Vec<LineV
                 });
             }
         }
+    }
+    v
+}
+
+/// Shaded views: an exact solid's edges at [`SOLID_EDGE_ALPHA`] (curves unchanged).
+fn solid_edges_faded(mut v: Vec<LineVertex>, wires: &Wires) -> Vec<LineVertex> {
+    let mut at = 0;
+    for k in 0..wires.owner.len() {
+        let (a, b) = (wires.offsets[k] as usize, wires.offsets[k + 1] as usize);
+        let n = 6 * b.saturating_sub(a + 1);
+        if wires.solid_edge.get(k).copied().unwrap_or(false) {
+            for x in &mut v[at..at + n] {
+                x.color[3] *= SOLID_EDGE_ALPHA;
+            }
+        }
+        at += n;
     }
     v
 }
@@ -2591,5 +2635,28 @@ mod gpu_error_tests {
             !gpu.take_out_of_memory(),
             "a validation error is not out-of-memory"
         );
+    }
+}
+
+#[cfg(test)]
+mod solid_edge_tests {
+    use super::*;
+
+    /// MEASURED today's shaded views: a solid's edges are lighter than a curve
+    /// (alpha [`SOLID_EDGE_ALPHA`]); curves keep the owner colour's own alpha.
+    #[test]
+    fn shaded_solid_edges_fade_and_curves_do_not() {
+        let w = Wires {
+            points: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0]],
+            offsets: vec![0, 2, 4],
+            owner: vec![0, 0],
+            tint: vec![None, None],
+            solid_edge: vec![false, true],
+        };
+        let v = solid_edges_faded(aa_wire_vertices(&w, &[[0.0, 0.0, 0.0, 1.0]], [0.0; 3]), &w);
+        assert_eq!(v.len(), 12);
+        assert!(v[..6].iter().all(|x| x.color[3] == 1.0));
+        assert!(v[6..].iter().all(|x| x.color[3] == SOLID_EDGE_ALPHA));
+        assert!(SOLID_EDGE_ALPHA < 1.0);
     }
 }

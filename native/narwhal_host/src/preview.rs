@@ -157,6 +157,7 @@ mod tests {
             offsets: vec![0, 3],
             owner: vec![4],
             tint: vec![None],
+            solid_edge: vec![],
         };
         let s = extruded(&w, &[4], [0.0, 0.0, 3.0]);
         assert_eq!(s.triangles.len(), 4);

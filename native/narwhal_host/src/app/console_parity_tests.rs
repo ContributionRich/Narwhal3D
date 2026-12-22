@@ -234,7 +234,11 @@ fn typed_options_opens_the_window_and_options_export_prompts_on_the_line() {
     let mut a = app();
     a.enable_chrome().unwrap();
     typed(&mut a, "Options");
-    assert!(!a.hud.completions.iter().any(|n| n == "Options"), "{:?}", a.hud.completions);
+    assert!(
+        !a.hud.completions.iter().any(|n| n == "Options"),
+        "{:?}",
+        a.hud.completions
+    );
     typed(&mut a, "\n");
     assert_eq!(a.hud.dialog.as_ref().map(|d| d.heading()), Some("Options"));
     typed(&mut a, "\u{1b}");
@@ -244,7 +248,13 @@ fn typed_options_opens_the_window_and_options_export_prompts_on_the_line() {
     assert_eq!(a.prompt(), "Alias file path:", "{t:?}");
     assert!(!t.iter().any(|l| l == "Alias file path:"), "{t:?}");
     typed(&mut a, "\u{1b}");
-    assert!(transcript(&a).iter().any(|l| l == "OptionsExport cancelled"), "{:?}", transcript(&a));
+    assert!(
+        transcript(&a)
+            .iter()
+            .any(|l| l == "OptionsExport cancelled"),
+        "{:?}",
+        transcript(&a)
+    );
 }
 
 /// Esc at an idle prompt keeps the typed text (today's cancel queues nothing with no
@@ -281,20 +291,39 @@ fn autocomplete_list_is_today_s_rows_place_and_keys() {
     let divider = rows.iter().position(String::is_empty).expect("a divider");
     assert_eq!(
         rows[..divider],
-        ["BooleanDifference", "BooleanIntersection", "BooleanUnion", "BoundingBox", "Box"]
+        [
+            "BooleanDifference",
+            "BooleanIntersection",
+            "BooleanUnion",
+            "BoundingBox",
+            "Box"
+        ]
     );
-    assert!(rows[divider + 1..].iter().all(|n| {
-        let l = n.to_lowercase();
-        !l.starts_with("bo") && l.find('b').is_some_and(|i| l[i..].contains('o'))
-    }), "{rows:?}");
+    assert!(
+        rows[divider + 1..].iter().all(|n| {
+            let l = n.to_lowercase();
+            !l.starts_with("bo") && l.find('b').is_some_and(|i| l[i..].contains('o'))
+        }),
+        "{rows:?}"
+    );
     let (w, h) = (1600u32, 1000u32);
     let ops = a.hud.encode(w, h, &mut super::tests::mono).unwrap();
     let list = narwhal_ui_paint_wgpu::decode_v4(&ops).unwrap();
     let p = a.hud.completion_popup().cloned().expect("drawn");
     let panes = &a.hud.marks.views;
-    let top = panes.iter().map(|(r, _)| r[1]).fold(f64::INFINITY, f64::min);
-    let left = panes.iter().map(|(r, _)| r[0]).fold(f64::INFINITY, f64::min);
-    let bd = p.items.iter().find(|i| i.kind == narwhal_ui_core::completion::ITEM_BACKDROP).unwrap();
+    let top = panes
+        .iter()
+        .map(|(r, _)| r[1])
+        .fold(f64::INFINITY, f64::min);
+    let left = panes
+        .iter()
+        .map(|(r, _)| r[0])
+        .fold(f64::INFINITY, f64::min);
+    let bd = p
+        .items
+        .iter()
+        .find(|i| i.kind == narwhal_ui_core::completion::ITEM_BACKDROP)
+        .unwrap();
     assert_eq!((bd.rect[0], bd.rect[2] - bd.rect[0]), (left, 260.0));
     assert_eq!(bd.rect[3], h as f64 - top, "hangs from the panes' top");
     assert_eq!(p.visible_rows, 12);
@@ -309,7 +338,10 @@ fn autocomplete_list_is_today_s_rows_place_and_keys() {
         a.key(Key::Down, 0, "");
         a.hud.encode(w, h, &mut super::tests::mono).unwrap();
     }
-    assert_eq!(a.hud.selected_completion(), Some(rows[divider + 1].as_str()));
+    assert_eq!(
+        a.hud.selected_completion(),
+        Some(rows[divider + 1].as_str())
+    );
     a.key(Key::Up, 0, "");
     assert_eq!(a.hud.selected_completion(), Some("Box"));
 }

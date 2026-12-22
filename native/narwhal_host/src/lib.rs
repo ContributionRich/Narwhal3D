@@ -800,7 +800,11 @@ impl Scene {
             .filter_map(|o| self.doc.pictures.get(&o.id).map(|p| &**p))
             .collect();
         renderer.set_pictures(gpu, &pictures);
-        renderer.set_selected_outline(&self.shaded, &self.selected, &hide(self.colors(Mode::Shaded, true)));
+        renderer.set_selected_outline(
+            &self.shaded,
+            &self.selected,
+            &hide(self.colors(Mode::Shaded, true)),
+        );
         renderer.set_wires(
             gpu,
             &self.wires,
@@ -813,13 +817,20 @@ impl Scene {
             .iter()
             .map(|o| matches!(o.geometry, document::Geometry::Curve(_)))
             .collect();
-        renderer.set_rendered_wires(gpu, &self.wires, &hide(self.colors(Mode::Shaded, true)), &curves);
+        renderer.set_rendered_wires(
+            gpu,
+            &self.wires,
+            &hide(self.colors(Mode::Shaded, true)),
+            &curves,
+        );
         self.upload_previews(gpu, renderer);
     }
 
     /// Upload only disposable helper layers after pointer motion (no geometry rebuild).
     pub fn upload_previews(&self, gpu: &Gpu, renderer: &mut Renderer) {
-        let colors = self.preview_colored.then(|| self.colors(renderer.mode, false));
+        let colors = self
+            .preview_colored
+            .then(|| self.colors(renderer.mode, false));
         renderer.set_preview(gpu, &self.preview, colors.as_deref());
         renderer.set_picture_preview(gpu, self.picture_preview.as_ref());
     }

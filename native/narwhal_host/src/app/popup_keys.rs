@@ -197,7 +197,11 @@ mod tests {
         );
         assert_eq!(a.hud.cmd.text(), "abc", "the line kept its text");
         a.key(Key::Esc, 0, "");
-        assert_eq!(a.hud.cmd.text(), "abc", "idle Esc keeps the text, like today");
+        assert_eq!(
+            a.hud.cmd.text(),
+            "abc",
+            "idle Esc keeps the text, like today"
+        );
         a.hud.cmd.clear();
         next_line_runs(&mut a);
     }

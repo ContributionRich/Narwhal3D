@@ -1847,14 +1847,20 @@ mod tests {
             "{}",
             last(&a)
         );
-        typed(&mut a, &format!("SelNone\nScale1D\n{l}\n\n0,0,0\n0.5\n1,0,0\n"));
+        typed(
+            &mut a,
+            &format!("SelNone\nScale1D\n{l}\n\n0,0,0\n0.5\n1,0,0\n"),
+        );
         assert_eq!(
             ends(&a, 0),
             ([1.0, 0.0, 1.0], [2.0, 0.0, 1.0]),
             "{}",
             last(&a)
         );
-        typed(&mut a, &format!("SelNone\nRotate3D\n{l}\n\n0,0,0\n0,0,1\n90\n"));
+        typed(
+            &mut a,
+            &format!("SelNone\nRotate3D\n{l}\n\n0,0,0\n0,0,1\n90\n"),
+        );
         let (p, q) = ends(&a, 0);
         assert!(
             near(p, [0.0, 1.0, 1.0]) && near(q, [0.0, 2.0, 1.0]),
@@ -2502,7 +2508,10 @@ mod tests {
         typed(&mut a, &format!("Arc\n0,0,0\n1,0,0\n-0.5,{h},0\n"));
         let n = names(&a)[0].clone();
         let (before, _) = curve(&a, 0);
-        typed(&mut a, &format!("SelNone\nScale\n{n}\n\nRigid=Yes\n0,0,0\n2\n"));
+        typed(
+            &mut a,
+            &format!("SelNone\nScale\n{n}\n\nRigid=Yes\n0,0,0\n2\n"),
+        );
         let t = a.hud.cmd.transcript().join("\n");
         let (after, _) = curve(&a, 0);
         assert!(near(after[0], [1.25, 0.5, 0.0]), "{after:?}\n{t}");
