@@ -825,6 +825,11 @@ uint8_t* nhd_brep_data_raw(const uint8_t* bytes, size_t n, size_t* size, char** 
             o.u32(static_cast<uint32_t>(ns.CVCount(0))); o.u32(static_cast<uint32_t>(ns.CVCount(1)));
             o.u8(ns.IsRational() ? 1 : 0);
             o.u8(f.m_bRev ? 1 : 0);
+            // kernel.facet_like_summary: the underlying surface IsPlanar() or degree <= 1
+            // in both directions (surface_is_bilinear).
+            const ON_Surface* us = f.SurfaceOf();
+            o.u8(us && us->IsPlanar() ? 1 : 0);
+            o.u8(us && us->Degree(0) <= 1 && us->Degree(1) <= 1 ? 1 : 0);
             for (int i = 0; i < ns.CVCount(0); ++i)
                 for (int j = 0; j < ns.CVCount(1); ++j) {
                     ON_4dPoint p; ns.GetCV(i, j, p);

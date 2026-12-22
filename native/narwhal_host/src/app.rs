@@ -15193,20 +15193,32 @@ mod exchange {
             let o = doc(&b).object(id).expect("legacy archive retained");
             assert_eq!(o.geometry, archived.geometry);
             assert_eq!(o.attributes, archived.attributes);
-            assert!(o.master.is_none(), "no fabricated/faceted exact master");
-            let said = b
-                .hud
-                .cmd
-                .transcript()
-                .iter()
-                .find(|line| line.contains("without an exact master"))
-                .expect("named refusal line");
-            assert!(
-                said.contains(label)
-                    && said.contains(reason)
-                    && said.contains("without an exact master"),
-                "{said}"
-            );
+            if recipe.is_none() {
+                // bridge.rehydrate_document: a recorded master with no recipe falls back
+                // to adoption from the object's own exact faces -- restored, not lost.
+                let m = o.master.as_ref().expect("adopted from its own faces");
+                assert!(m.summary["face_types"].get("PLANE").is_some(), "{:?}", m.summary);
+                assert!(
+                    !b.hud.cmd.transcript().iter().any(|l| l.contains("without an exact master")),
+                    "{:?}", b.hud.cmd.transcript()
+                );
+                let _ = reason;
+            } else {
+                assert!(o.master.is_none(), "no fabricated/faceted exact master");
+                let said = b
+                    .hud
+                    .cmd
+                    .transcript()
+                    .iter()
+                    .find(|line| line.contains("without an exact master"))
+                    .expect("named refusal line");
+                assert!(
+                    said.contains(label)
+                        && said.contains(reason)
+                        && said.contains("without an exact master"),
+                    "{said}"
+                );
+            }
             assert!(!doc(&b).is_modified() && !doc(&b).can_undo());
         }
     }
