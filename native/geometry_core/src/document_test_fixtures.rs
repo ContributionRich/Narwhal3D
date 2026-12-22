@@ -176,6 +176,15 @@ mod tests {
             assert_eq!(cleared.len(), face.len());
         }
         assert!(document_test_fixture(2, &face, &[6.]).is_err());
+        // The oracle clears recursively: a face marked inside a compound is cleared too,
+        // which top-level clearing alone would leave set.
+        let pair = document_test_fixture(6, &[], &[0., 2., 0., 4., 2., 4., 0., 4.]).unwrap();
+        let marked_inner = document_test_fixture(3, &pair, &[]).unwrap();
+        assert_ne!(marked_inner, pair);
+        assert_eq!(
+            document_test_fixture(4, &marked_inner, &[]).unwrap(),
+            document_test_fixture(4, &pair, &[]).unwrap()
+        );
     }
 
     #[test]
