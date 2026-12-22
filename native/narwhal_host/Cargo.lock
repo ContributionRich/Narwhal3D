@@ -151,9 +151,13 @@ dependencies = [
  "futures-channel",
  "futures-util",
  "rand",
+ "raw-window-handle",
  "serde",
  "serde_repr",
  "url",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
  "zbus",
 ]
 
@@ -1967,6 +1971,7 @@ dependencies = [
  "fontdb 0.24.0",
  "narwhal-platform-host",
  "pollster",
+ "raw-window-handle",
 ]
 
 [[package]]

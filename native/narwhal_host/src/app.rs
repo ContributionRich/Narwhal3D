@@ -1123,6 +1123,23 @@ pub(crate) fn typed_hint(command: &str) -> String {
     )
 }
 
+#[cfg(all(feature = "dialogs", target_os = "linux"))]
+thread_local! {
+    /// The main window, the parent of every system file chooser (set by the window
+    /// loop): the desktop returns the keyboard focus to it when a chooser closes.
+    static DIALOG_PARENT: std::cell::RefCell<Option<narwhal_platform_core::portal::Parent>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Make `parent` the parent window of the system file choosers (Linux portal).
+#[cfg(all(feature = "dialogs", target_os = "linux"))]
+pub fn set_dialog_parent(parent: Option<narwhal_platform_core::portal::Parent>) {
+    DIALOG_PARENT.with(|p| *p.borrow_mut() = parent);
+}
+
+#[cfg(not(all(feature = "dialogs", target_os = "linux")))]
+pub fn set_dialog_parent<T>(_: Option<T>) {}
+
 /// The system file chooser. `start` is a folder or a full suggested path.
 #[cfg(feature = "dialogs")]
 pub(crate) fn choose_file(
@@ -1146,7 +1163,9 @@ pub(crate) fn choose_file(
                 )
             })
             .collect();
-        match portal::show_file_dialog(save, title, &start.to_string_lossy(), &decoded) {
+        let parent = DIALOG_PARENT.with(|p| *p.borrow());
+        match portal::show_file_dialog_for(parent, save, title, &start.to_string_lossy(), &decoded)
+        {
             Ok(Some(p)) => Chosen::Path(p.into()),
             Ok(None) => Chosen::Cancelled,
             // A portal that answered with a failure, or none at all: no chooser was shown.

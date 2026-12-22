@@ -758,6 +758,22 @@ mod window {
             surface.configure(&gpu.device, &config);
             // Composed text (CJK, dead keys) arrives as Ime::Commit.
             window.set_ime_allowed(true);
+            // System file choosers are parented to this window (X11 or Wayland), so the
+            // desktop gives the keyboard back to it when one closes.
+            {
+                use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+                let w = window.window_handle().map(|h| h.as_raw()).ok();
+                let d = window.display_handle().map(|h| h.as_raw()).ok();
+                // Wayland only: there the compositor returns the focus to a parented
+                // chooser's parent. On X11 the window takes the focus back itself
+                // (`take_x11_focus`); MEASURED on a WM-less X screen, a parented KDE
+                // chooser took the focus with it when it closed after that.
+                let wayland = matches!(
+                    w,
+                    Some(winit::raw_window_handle::RawWindowHandle::Wayland(_))
+                );
+                narwhal_host::app::set_dialog_parent(w.filter(|_| wayland).map(|w| (w, d)));
+            }
             // HiDPI (bug #161): the window's scale factor scales markers, dashes and
             // line widths (and the chrome layout); `WindowEvent::ScaleFactorChanged` keeps it current.
             self.app.hud.chrome_state.scale = window.scale_factor();
