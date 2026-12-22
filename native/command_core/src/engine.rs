@@ -6851,6 +6851,9 @@ impl Session {
         let (x, y, z) = (self.cplane.x, self.cplane.y, self.cplane.z);
         let radius = match a.get(1) {
             Some(Arg::Number(v)) => self.prims.radius_from(*v),
+            // A PICKED radius stays the picked one while the height follows the cursor
+            // (Python's DISTANCE step holds it as its float; the commit reads it so too).
+            Some(Arg::Point(p)) => self.prims.radius_from(text::dist(c, *p)),
             _ => text::dist(c, cursor),
         };
         let circle = |o: [f64; 3]| {

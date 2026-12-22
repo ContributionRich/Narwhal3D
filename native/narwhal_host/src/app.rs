@@ -1279,7 +1279,10 @@ pub(crate) fn clip_tri_to_pane(
             }
             if inside(&a) != inside(&b) {
                 let t = (lim - a[axis]) / (b[axis] - a[axis]);
-                out.push([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]);
+                let mut p = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
+                // Exactly on the edge (rounding would leave it a hair outside).
+                p[axis] = lim;
+                out.push(p);
             }
         }
         poly = out;
@@ -1725,9 +1728,13 @@ impl App {
                     has_rest,
                 } => self.run_toolbar(&command, &answers, has_rest),
                 ChromeAction::NotImplemented(what) => {
-                    self.hud
-                        .cmd
-                        .message(format!("{what}: not implemented in the native host yet"));
+                    let msg = match self.toolbar_label(&what) {
+                        // MEASURED ui.py NarwhalToolbarButton.execute: an unbuilt
+                        // toolbar command logs "<button text> is not implemented yet".
+                        Some(label) => format!("{label} is not implemented yet"),
+                        None => format!("{what}: not implemented in the native host yet"),
+                    };
+                    self.hud.cmd.message(msg);
                     Changed::default()
                 }
                 ChromeAction::SetToolbarTab(t) => {
@@ -2730,6 +2737,19 @@ impl App {
 
     /// Makes the view under `(x, y)` active (reference application: clicking a viewport activates it)
     /// and hands its construction plane to commands; true when it changed.
+    /// The text of the toolbar button whose left or right command is `key`.
+    pub(crate) fn toolbar_label(&self, key: &str) -> Option<String> {
+        let chrome = self.hud.chrome.as_ref()?;
+        chrome.toolbar_tabs().iter().find_map(|(_, buttons)| {
+            buttons
+                .iter()
+                .find(|b| {
+                    b.command.as_deref() == Some(key) || b.right_command.as_deref() == Some(key)
+                })
+                .map(|b| b.text.clone())
+        })
+    }
+
     pub fn activate_at(&mut self, x: f64, y: f64) -> bool {
         let changed = match self.scene.view_at(x, y) {
             Some(k) if k != self.scene.active => {
@@ -6023,10 +6043,26 @@ impl App {
         let mut sel = narwhal_host_select::Selector::default();
         sel.selection.objects = self.scene.selected.iter().map(|&k| k as u128).collect();
         sel.selection.parts = self.parts_by_index();
+        // MEASURED ui.py (selection gesture "end"): a window / crossing drag reports
+        // "<Mode> selection: N object(s)" with the selection it leaves.
+        let rect =
+            (!narwhal_host_select::press_is_pick(at, [x, y], self.press_on_object(at), mods.alt))
+                .then(|| narwhal_ui_core::selection_gesture::drag_mode(at[0], x));
         match sel.release(&scene, &view, at, [x, y], mods) {
             narwhal_host_select::ClickResult::Selected(s) => {
                 self.set_selected(&s.objects);
                 self.sel_parts = self.parts_by_id(s.parts);
+                if let Some(mode) = rect {
+                    let n = s.objects.len();
+                    let name = match mode {
+                        narwhal_host_select::DragMode::Crossing => "Crossing",
+                        _ => "Window",
+                    };
+                    let plural = if n == 1 { "" } else { "s" };
+                    self.hud
+                        .cmd
+                        .message(format!("{name} selection: {n} object{plural}"));
+                }
             }
             narwhal_host_select::ClickResult::Menu { candidates, anchor } => {
                 let rows = candidates.iter().map(|c| c.label.clone()).collect();
@@ -6903,6 +6939,19 @@ impl App {
         }
         let action = g::modifier_action(mods.shift, mods.ctrl);
         self.sel_points = narwhal_host_select::apply(&self.sel_points, &hits, action);
+        if !click {
+            // MEASURED ui.py `_sel_drag_end` (DragControlPoints): the gesture's line
+            // counts the control points selected after it, in today's wording.
+            let n = self.sel_points.len();
+            let name = match g::drag_mode(at[0], end[0]) {
+                g::DragMode::Crossing => "Crossing",
+                _ => "Window",
+            };
+            let plural = if n == 1 { "" } else { "s" };
+            self.hud
+                .cmd
+                .message(format!("{name} selection: {n} object{plural}"));
+        }
         // Automatic grips belong to the selection: keep it, or they would vanish.
         if self.auto_points_id().is_none() {
             self.scene.selected.clear();
@@ -8753,7 +8802,7 @@ mod tests {
             .iter()
             .map(|v| {
                 let c = &v.camera;
-                (c.pixels_per_unit() / c.width.max(c.height), c.target)
+                (c.pixels_per_unit() / c.region().2, c.target)
             })
             .collect();
         for (w, h) in [(1400u32, 900u32), (2560, 1348), (1920, 1048)] {
@@ -8761,8 +8810,10 @@ mod tests {
             for (v, (k, target)) in a.scene.views.iter().zip(&before) {
                 let c = &v.camera;
                 assert_eq!(&c.target, target, "{}: the target stays", v.name);
-                let (o, d) = c.ray(c.x0 + c.width / 2.0, c.y0 + c.height / 2.0);
-                // The ray through the pane's centre passes through the target.
+                // The ray through the pane's centre (today's region centre, see
+                // `Camera::region`) passes through the target.
+                let (rdx, rdy, _) = c.region();
+                let (o, d) = c.ray(c.x0 + c.width / 2.0 + rdx, c.y0 + c.height / 2.0 + rdy);
                 let t = [0, 1, 2]
                     .map(|i| (target[i] - o[i]) * d[i])
                     .iter()
@@ -8773,7 +8824,7 @@ mod tests {
                     "{} at {w}x{h}: centre misses the target by {miss:?}",
                     v.name
                 );
-                let k2 = c.pixels_per_unit() / c.width.max(c.height);
+                let k2 = c.pixels_per_unit() / c.region().2;
                 assert!(
                     (k2 - k).abs() < 1e-9 * k.abs(),
                     "{}: zoom follows max(w, h)",
@@ -8786,6 +8837,36 @@ mod tests {
     /// #15: every pane edge, gap and title chip where today's app draws them, MEASURED
     /// on fresh captures of today's app at 1920 x 1048 (scale 1) and 2560 x 1348 (1.3):
     /// outer pane edges (outline included) `[x0, y0, x1, y1)`, y down.
+    /// Parity frame/pick (1920 x 1200 and 2560 x 1348): the same window pixel in the
+    /// default Top view picks the world point today's app picks (MEASURED, its console).
+    #[test]
+    fn the_same_pixel_picks_todays_world_point_in_top() {
+        let frame = |w: u32, h: u32, s: f64| {
+            let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+            a.width = w;
+            a.hud.chrome_state.scale = s;
+            a.enable_chrome().unwrap();
+            a.resize(w, h);
+            a.hud.encode(w, h, &mut mono).unwrap();
+            a
+        };
+        let check = |a: &App, px: f64, py: f64, want: [f64; 2]| {
+            let views = &a.scene.views;
+            let cam = &views.iter().find(|v| v.name == "Top").unwrap().camera;
+            let p = crate::snap::plane_point(cam, px, py).unwrap();
+            assert!(
+                (p[0] - want[0]).abs() < 2e-3 && (p[1] - want[1]).abs() < 2e-3,
+                "pixel ({px}, {py}): {p:?}, today {want:?}"
+            );
+        };
+        let a = frame(1920, 1200, 1.0);
+        check(&a, 300.0, 300.0, [-12.330276489257812, 7.398165225982666]);
+        check(&a, 700.0, 550.0, [11.728799819946289, -7.638756275177002]);
+        let a = frame(2560, 1348, 1.3);
+        check(&a, 400.0, 400.0, [-12.199649810791016, 4.297857761383057]);
+        check(&a, 1000.0, 700.0, [14.661964416503906, -9.13294792175293]);
+    }
+
     #[test]
     fn panes_and_titles_sit_where_todays_app_draws_them() {
         let frame = |w: u32, h: u32, s: f64| {
@@ -8933,7 +9014,8 @@ mod tests {
                 .cmd
                 .transcript()
                 .iter()
-                .any(|l| l.starts_with("twist: not implemented")),
+                // MEASURED ui.py NarwhalToolbarButton: "<button text> is not implemented yet".
+                .any(|l| l == "Twist is not implemented yet"),
             "{:?}",
             a.hud.cmd.transcript()
         );
@@ -10797,18 +10879,21 @@ mod mouse_selection {
         a.release(q.0, q.1);
         assert_eq!(a.hud.sel_rect, None);
         assert_eq!(a.scene.selected, vec![0]);
+        assert_eq!(super::tests::last(&a), "Window selection: 1 object");
         // With line 0 selected its automatic grips are visible, and a rectangle then
         // picks grips only (MEASURED ui_core selection_drag_end DragControlPoints):
         // both of line 0's grips, the object selection kept.
         drag(&mut a, q, p, false);
         assert_eq!(a.scene.selected, vec![0]);
         assert_eq!(a.sel_points.len(), 2);
+        assert_eq!(super::tests::last(&a), "Crossing selection: 2 objects");
         // The same rectangle dragged right to left from nothing selected is a
         // Crossing: both.
         a.scene.selected.clear();
         a.sync();
         drag(&mut a, q, p, false);
         assert_eq!(a.scene.selected, vec![0, 1]);
+        assert_eq!(super::tests::last(&a), "Crossing selection: 2 objects");
         // A window around line 1 only, with Shift, adds to an empty-then-0 selection
         // (line 0's automatic grips suppressed by PointsOff, so rectangles pick objects).
         a.scene.selected = vec![0];
@@ -10820,6 +10905,7 @@ mod mouse_selection {
         let (e, f) = (at(&a, [10.0, 10.0, 0.0]), at(&a, [12.0, 12.0, 0.0]));
         drag(&mut a, e, f, false);
         assert!(a.scene.selected.is_empty());
+        assert_eq!(super::tests::last(&a), "Window selection: 0 objects");
     }
 
     /// #1031: a press ON an object is a pick however the hand jitters (5 px here,
@@ -11678,6 +11764,9 @@ mod structures {
             5 + dim_strokes,
             "dimension line work, arrowheads and text are drawn"
         );
+        // Real-sized panes (the fixture's are 2-3 px, where today's 1 px region margin
+        // pushes the dot off them).
+        a.scene.set_area(0.0, 0.0, 1200.0, 800.0);
         a.sync();
         let labels: Vec<&str> = a.hud.marks.labels.iter().map(|l| l.2.as_str()).collect();
         assert!(

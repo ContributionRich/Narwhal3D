@@ -1009,9 +1009,14 @@ mod window {
                     (MouseButton::Right, ElementState::Pressed) => {
                         let (x, y) = self.cursor;
                         let right = narwhal_host_chrome::PointerButton::Right;
-                        if let Some(c) = self.app.nav_press(x, y, right) {
-                            self.apply(c);
-                            return;
+                        match self.app.nav_press_changed(x, y, right) {
+                            Err(c) => {
+                                self.apply(c);
+                                return;
+                            }
+                            // The press activated another pane: show it now (MEASURED
+                            // today: a right-button hold on Top makes Top active at once).
+                            Ok(c) => self.apply(c),
                         }
                         let now = self.now_ms();
                         self.buttons.press(Button::Right, x, y, now);
@@ -1028,9 +1033,14 @@ mod window {
                     (MouseButton::Middle, ElementState::Pressed) => {
                         let (x, y) = self.cursor;
                         let middle = narwhal_host_chrome::PointerButton::Middle;
-                        if let Some(c) = self.app.nav_press(x, y, middle) {
-                            self.apply(c);
-                            return;
+                        match self.app.nav_press_changed(x, y, middle) {
+                            Err(c) => {
+                                self.apply(c);
+                                return;
+                            }
+                            // The press activated another pane: show it now (MEASURED
+                            // today: a right-button hold on Top makes Top active at once).
+                            Ok(c) => self.apply(c),
                         }
                         let now = self.now_ms();
                         self.buttons.press(Button::Middle, x, y, now);

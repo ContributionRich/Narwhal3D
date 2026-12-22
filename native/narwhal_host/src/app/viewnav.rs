@@ -126,6 +126,39 @@ mod tests {
     use crate::snap;
     use narwhal_host_chrome::PointerButton;
 
+    /// Parity views/viewport_menus 09: a right-button press (a hold, before any release)
+    /// on Top makes Top active at once and asks for the redraw that shows it.
+    #[test]
+    fn a_right_press_on_another_pane_activates_it_and_redraws() {
+        let mut a = four_views();
+        // With the real chrome on, as the window has it.
+        a.width = 2560;
+        a.hud.chrome_state.scale = 1.3;
+        a.enable_chrome().unwrap();
+        a.resize(2560, 1348);
+        a.hud
+            .encode(2560, 1348, &mut crate::app::tests::mono)
+            .unwrap();
+        let p = a
+            .scene
+            .views
+            .iter()
+            .position(|v| v.name == "Perspective")
+            .unwrap();
+        let t = a.scene.views.iter().position(|v| v.name == "Top").unwrap();
+        a.scene.active = p;
+        let c = a.scene.views[t].camera;
+        let (x, y) = (c.x0 + c.width / 2.0, c.y0 + c.height / 2.0);
+        let got = a.nav_press_changed(x, y, PointerButton::Right);
+        assert_eq!(a.scene.active, t);
+        assert!(matches!(got, Ok(c) if c.redraw), "{got:?}");
+        let shown = a.scene.visible_views()[a.hud.marks.active_view.unwrap()];
+        assert_eq!(shown, t, "the Top title chip shows active");
+        // Pressing the already active pane again needs no redraw.
+        let again = a.nav_press_changed(x, y, PointerButton::Right);
+        assert!(matches!(again, Ok(c) if !c.redraw), "{again:?}");
+    }
+
     /// The window glue's event path (main.rs): press (chrome first, activates the
     /// pane), the click/drag tracker, a drag step per motion, release.
     fn rmb_drag(a: &mut App, from: (f64, f64), to: (f64, f64), mods: u32) {

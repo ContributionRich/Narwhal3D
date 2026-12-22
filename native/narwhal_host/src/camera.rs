@@ -324,6 +324,20 @@ impl Camera {
         VIEWPORT_ZOOM * SENSOR_MM / (2.0 * LENS_MM)
     }
 
+    /// MEASURED (parity frame/pick at 1920x1200 and 2560x1348: the same pixels pick the
+    /// same world points only with this): today's Blender region is the pane's outer
+    /// rectangle grown by 1 px on every side, in whole pixels, and its vertical centre
+    /// sits 1 px higher (Blender's y-up pixel rows). Returns the region centre's offset
+    /// from this rectangle's centre (pixels, y down) and the region's larger side, which
+    /// sets the scale (`ortho_pixsize`'s `viewfac`).
+    pub fn region(&self) -> (f64, f64, f64) {
+        let (l, r) = (self.x0.round() - 1.0, (self.x0 + self.width).round() + 1.0);
+        let (t, b) = (self.y0.round() - 1.0, (self.y0 + self.height).round() + 1.0);
+        let dx = (l + r) / 2.0 - (self.x0 + self.width / 2.0);
+        let dy = (t + b) / 2.0 - 1.0 - (self.y0 + self.height / 2.0);
+        (dx, dy, (r - l).max(b - t).max(1.0))
+    }
+
     fn clip(&self) -> (f64, f64) {
         (self.distance * 1e-3, self.distance * 1e3)
     }
@@ -354,11 +368,16 @@ impl Camera {
             1.0,
         ];
         let t = self.half_tan();
-        let (sx, sy) = if self.width >= self.height {
-            (1.0 / t, self.width / (self.height * t))
-        } else {
-            (self.height / (self.width * t), 1.0 / t)
-        };
+        let (rdx, rdy, viewfac) = self.region();
+        let (sx, sy) = (
+            viewfac / (self.width.max(1e-9) * t),
+            viewfac / (self.height.max(1e-9) * t),
+        );
+        // The region centre's offset in NDC (y up).
+        let (tx, ty) = (
+            2.0 * rdx / self.width.max(1e-9),
+            -2.0 * rdy / self.height.max(1e-9),
+        );
         if self.parallel {
             // Orthographic: the perspective scale at the target plane; depth spans
             // +-1000 distances around the eye so nothing in front or behind is clipped.
@@ -368,11 +387,11 @@ impl Camera {
                 ox,
                 0.0,
                 0.0,
-                0.0,
+                tx,
                 0.0,
                 oy,
                 0.0,
-                0.0,
+                ty,
                 0.0,
                 0.0,
                 -1.0 / (f - n),
@@ -388,11 +407,11 @@ impl Camera {
         let proj = [
             sx,
             0.0,
-            0.0,
+            -tx,
             0.0,
             0.0,
             sy,
-            0.0,
+            -ty,
             0.0,
             0.0,
             0.0,
@@ -411,12 +430,12 @@ impl Camera {
         if self.parallel {
             return 1.0 / self.pixels_per_unit();
         }
-        2.0 * self.half_tan() * depth / self.width.max(self.height)
+        2.0 * self.half_tan() * depth / self.region().2
     }
 
     /// Screen pixels per world unit at the target distance.
     pub fn pixels_per_unit(&self) -> f64 {
-        self.width.max(self.height) / (2.0 * self.half_tan() * self.distance)
+        self.region().2 / (2.0 * self.half_tan() * self.distance)
     }
 
     /// Fits a bounding box in view, keeping the direction.
@@ -525,9 +544,10 @@ impl Camera {
     pub fn ray(&self, px: f64, py: f64) -> (P3, P3) {
         let (px, py) = (px - self.x0, py - self.y0);
         let t = self.half_tan();
-        let m = self.width.max(self.height) / 2.0;
-        let sx = (px - self.width / 2.0) / m * t;
-        let sy = (self.height / 2.0 - py) / m * t;
+        let (rdx, rdy, viewfac) = self.region();
+        let m = viewfac / 2.0;
+        let sx = (px - self.width / 2.0 - rdx) / m * t;
+        let sy = (self.height / 2.0 + rdy - py) / m * t;
         if self.parallel {
             let on_target = rotate(self.rotation, [sx * self.distance, sy * self.distance, 0.0]);
             let p = [0, 1, 2].map(|i| self.target[i] + on_target[i]);
@@ -577,8 +597,11 @@ mod tests {
         let row = |r: usize| (0..4).map(|k| m[r * 4 + k] * p[k]).sum::<f64>();
         let w = row(3);
         assert!(w > 0.0);
-        assert!((row(0) / w).abs() < 1e-12 && (row(1) / w).abs() < 1e-12);
-        let (o, d) = c.ray(400.0, 300.0);
+        // The target sits at today's region centre (see `region`): 1 px up here.
+        let (rdx, rdy, _) = c.region();
+        assert_eq!((rdx, rdy), (0.0, -1.0));
+        assert!((row(0) / w).abs() < 1e-12 && (row(1) / w - 2.0 / 600.0).abs() < 1e-12);
+        let (o, d) = c.ray(400.0 + rdx, 300.0 + rdy);
         let to = [3.0 - o[0], 4.0 - o[1], 5.0 - o[2]];
         let n = (to[0] * to[0] + to[1] * to[1] + to[2] * to[2]).sqrt();
         assert!((to[0] / n - d[0]).abs() < 1e-12);
@@ -587,10 +610,11 @@ mod tests {
     #[test]
     fn default_views_frame_what_todays_app_frames() {
         // QA #6: the parallel scale is today's `ortho_pixsize` (Blender's viewport).
+        // Today's Blender region is the pane grown 1 px each side (see `region`).
         let top = Camera::named("Top", 600.0, 400.0).unwrap();
         let today = narwhal_ui_core::view_math::ortho_pixsize(
-            600.0,
-            400.0,
+            602.0,
+            402.0,
             ORTHO_DISTANCE,
             LENS_MM,
             SENSOR_MM,
@@ -598,7 +622,7 @@ mod tests {
         assert!((top.units_per_pixel_at(top.distance) / today - 1.0).abs() < 1e-9);
         // Perspective: half the larger side subtends atan(2 * 36 / (2 * 50)).
         let p = Camera::named("Perspective", 600.0, 400.0).unwrap();
-        let half = p.units_per_pixel_at(1.0) * 300.0;
+        let half = p.units_per_pixel_at(1.0) * 301.0;
         assert!((half - 0.72).abs() < 1e-9, "{half}");
     }
 
