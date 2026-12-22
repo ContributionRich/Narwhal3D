@@ -53,6 +53,8 @@ enum Ev {
     Drag(f64, f64, f64, f64),
     /// A left press with no release (a drag in progress when the frame is taken).
     Press(f64, f64),
+    /// A right press with no release (opens press-time menus, e.g. a Library tile's).
+    RPress(f64, f64),
     /// Let `ms` of wall time pass, then run the timed UI (hover tooltips).
     Wait(u64),
 }
@@ -64,6 +66,11 @@ fn replay(app: &mut App, events: &[Ev]) {
             Ev::Cursor(x, y) => app.cursor(*x, *y),
             Ev::Click(x, y) => app.click(*x, *y),
             Ev::Press(x, y) => app.press_with(*x, *y, false, false),
+            Ev::RPress(x, y) => {
+                app.cursor(*x, *y);
+                let right = narwhal_host_chrome::PointerButton::Right;
+                app.nav_press(*x, *y, right).unwrap_or_default()
+            }
             Ev::Wait(ms) => {
                 // The timed UI ticks at 1/60 s through the wait, like the window loop.
                 let end = Instant::now() + std::time::Duration::from_millis(*ms);
@@ -166,6 +173,10 @@ fn parse_from(arguments: impl IntoIterator<Item = std::ffi::OsString>) -> Result
             "--press" => {
                 let (x, y) = xy(&value()?, "--press")?;
                 a.events.push(Ev::Press(x, y))
+            }
+            "--rpress" => {
+                let (x, y) = xy(&value()?, "--rpress")?;
+                a.events.push(Ev::RPress(x, y))
             }
             "--wait" => a
                 .events
