@@ -18,11 +18,13 @@ panic = "abort"
 strip = "symbols"
 
 [features]
-default = []
-# Build against OCCT V8_0_1 with the occt_patches series applied (README there)
-# instead of the official source. OFF by default: the patched headers are not
-# ABI-compatible with the official libraries, so headers, libraries and every
-# linked adapter must all come from the patched build.
+default = ["patched-occt"]
+# Build against OCCT V8_0_1 with the occt_patches series applied (README there).
+# ON by default since the Python OCP bindings are gone (K1): the one kernel is the
+# patched one. The patched headers are not ABI-compatible with the official
+# libraries, so headers, libraries and every linked adapter must all come from the
+# patched build (scripts/build_patched_occt.sh). `--no-default-features` builds
+# against the official source for comparison only.
 patched-occt = []
 # Test-only C ABI exports (document fixtures, the local-move oracle) for the host
 # suites. OFF in release libraries; the gate builds its test library with it.

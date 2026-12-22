@@ -146,6 +146,7 @@
       "scripts/bootstrap_dev_linux.sh",
       "scripts/setup_dev_native.sh",
       "scripts/fast_checks.sh",
+      "scripts/build_patched_occt.sh",
       "scripts/build_blender_linux.sh",
       "scripts/release_policy.py",
       "scripts/capture_readme_demo.py",

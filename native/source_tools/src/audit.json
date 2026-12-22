@@ -1262,6 +1262,7 @@
       "scripts/capture_nearest_fixtures.py",
       "scripts/collect_windows_build_info.ps1",
       "scripts/fast_checks.sh",
+      "scripts/build_patched_occt.sh",
       "scripts/narwhal_mcp.py",
       "scripts/release_policy.py",
       "scripts/run_suite.sh",
@@ -3444,6 +3445,7 @@
       "scripts/build_blender_linux.sh",
       "scripts/build_readme_demo.sh",
       "scripts/setup_dev_native.sh",
+      "scripts/build_patched_occt.sh",
       "uishot.sh",
       "scripts/source_tools.sh"
     ]

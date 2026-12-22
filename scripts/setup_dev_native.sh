@@ -149,9 +149,13 @@ step "Selection core (verified and staged in artifacts/selection-core)"
 # artifact exists; without it they were silently skipped on a fresh clone.
 "$ROOT/scripts/source_tools.sh" selection-core build
 
-OCCT_LIBS="$PATCHED/5.2/python/lib/python3.13/site-packages/cadquery_ocp_novtk.libs"
-NARWHAL_OCCT_SOURCE_DIR="$OCCT_SOURCE" NARWHAL_OCCT_LIB_DIR="$OCCT_LIBS" LD_LIBRARY_PATH="$OCCT_LIBS" \
+step "Patched OCCT kernel (tools/occt-patched; the one kernel geometry_core uses)"
+"$ROOT/scripts/build_patched_occt.sh" --source "$OCCT_SOURCE"
+OCCT_LIBS="$ROOT/tools/occt-patched/lib"
+NARWHAL_OCCT_SOURCE_DIR="$ROOT/tools/occt-patched/src" NARWHAL_OCCT_LIB_DIR="$OCCT_LIBS" LD_LIBRARY_PATH="$OCCT_LIBS" \
   cargo +"$TOOLCHAIN" build --release --locked --manifest-path "$ROOT/native/geometry_core/Cargo.toml"
+# RUNPATH $ORIGIN/occt: the library finds the patched kernel wherever it is loaded from.
+ln -sfn "$OCCT_LIBS" "$ROOT/native/geometry_core/target/release/occt"
 
 step "PDF Picture rasterizer (staged in runtime/linux-x86_64/bin)"
 cargo +"$TOOLCHAIN" build --release --locked --manifest-path "$ROOT/native/picture_pdf/Cargo.toml"

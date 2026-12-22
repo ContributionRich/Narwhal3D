@@ -18,6 +18,8 @@
 // and any doubt (an invalid or open result, a moved volume, a wider tolerance) returns
 // the bevel's own result unchanged.
 
+#include <BRep_TFace.hxx>
+
 namespace canonical_walked_detail {
 
 constexpr double kExact = 1e-7;
@@ -1175,6 +1177,28 @@ TopoDS_Shape convert(const TopoDS_Shape& input, const TopoDS_Shape& built,
       }
     }
     set_vertex_tolerance(vertex, worst * 1.0001);
+  }
+  // Faces: OURS. A face beside a rebuilt edge whose every edge is now exact needs no
+  // wider tolerance than they have (a face's tolerance must not exceed its edges').
+  // MEASURED: the patched kernel's corner fillet leaves 1e-4 on such a face, which
+  // the local-move admission refuses at a 1e-3 scale (extent 0.034).
+  std::set<int> touched_faces;
+  TopTools_IndexedMapOfShape all_faces;
+  TopExp::MapShapes(result, TopAbs_FACE, all_faces);
+  for (const EdgePlan& plan : plans) {
+    const int index = faces_of.FindIndex(plan.edge);
+    for (TopTools_ListOfShape::Iterator it(faces_of(index)); it.More(); it.Next()) {
+      touched_faces.insert(all_faces.FindIndex(it.Value()));
+    }
+  }
+  for (const int index : touched_faces) {
+    const TopoDS_Face face = TopoDS::Face(all_faces(index));
+    if (BRep_Tool::Tolerance(face) <= kExact * 1.0001) continue;
+    bool exact = true;
+    for (TopExp_Explorer e(face, TopAbs_EDGE); exact && e.More(); e.Next()) {
+      exact = BRep_Tool::Tolerance(TopoDS::Edge(e.Current())) <= kExact * 1.0001;
+    }
+    if (exact) Handle(BRep_TFace)::DownCast(face.TShape())->Tolerance(kExact);
   }
   return result;
 }

@@ -100,22 +100,37 @@ To change the series, update this README and the pinned hash in the same commit.
 
 ## Status
 
-The trial is done and the gate runtime is unchanged. Narwhal still loads the
-unpatched OCCT libraries from the locked `cadquery-ocp-novtk` wheel. Shipping the
-patched kernel means building OCCT from this source plus the series, and loading
-those libraries in place of the wheel's (see the ABI note above). The release
-notices must then name these patches.
+The patched kernel is the DEFAULT (2026-12-22, K1 done: no Python file imports
+OCP). `patched-occt` is a default feature of geometry_core;
+`scripts/build_patched_occt.sh` builds the pinned source plus this series into
+`tools/occt-patched/{src,lib}` (unversioned sonames, only the toolkits `build.rs`
+links), and `scripts/setup_dev_native.sh` and `run_tests.sh` build and test against
+it. The test library finds it through its `$ORIGIN/occt` RUNPATH. Release
+packaging still ships the wheel's official libraries and must switch to these
+before the next release; the release notices must then name these patches.
+
+MEASURED behaviour changes against the official kernel (geometry_core suite):
+
+- The move fixture's corner fillet left a 1e-4 FACE tolerance after
+  `canonical_walked` had rebuilt every edge and vertex to 1e-7; at a 1e-3 scale the
+  local-move admission refused the whole solid. `canonical_walked` now gives such a
+  face (every edge exact) the confusion tolerance. Same refusals as before at that
+  scale (face 2, edge 5, vertex 1).
+- Moving the corner sphere's pole (vertex 8) is refused by the official kernel (no
+  exact candidate) and succeeds on the patched one; the independent local-move
+  oracle accepts the result in full.
+- Recipe replay goldens and the representation audit are unchanged.
 
 ### Building geometry_core against the patched kernel
 
-The kernel is chosen by the `patched-occt` cargo feature, OFF by default, never
-inferred. With it, `NARWHAL_OCCT_SOURCE_DIR` must hold V8_0_1 with this whole
+The kernel is chosen by the `patched-occt` cargo feature, ON by default, never
+inferred (`--no-default-features` selects the official source). With it, `NARWHAL_OCCT_SOURCE_DIR` must hold V8_0_1 with this whole
 series applied (`build.rs` checks for every file the series creates) and
 `NARWHAL_OCCT_LIB_DIR` the libraries built from that tree. Without it, a patched
 source is refused. The patched adapter references functions only the patched
 TKernel and TKFillet export, so pairing patched headers with official libraries
 fails to link. `narwhal_geometry_core_occt_patched()` is exported only by a
-patched build. The default switches only after the Python OCP bindings are gone.
+patched build.
 
 ### Local retrial with the patched-occt feature (2026-12-20)
 

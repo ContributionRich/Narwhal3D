@@ -387,9 +387,10 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // g43 K1: the five geometry-core movability/cap suites run cargo tests (reviewed replacements).
 // g44 K1: - spike/test_surfacing_probe.py (native witness; reviewed replacement).
 // K1 last: - spike/test_local_brep_move_oracle.py (Rust local_move_oracle tests); the
-// geometry-core release build adds --features test-fixtures (reviewed replacements).
+// geometry-core release build adds --features test-fixtures and the gate uses the patched
+// OCCT kernel from tools/occt-patched (reviewed replacements).
 const REVIEWED_DISPATCH_SHA: &str =
-    "9cb52ae77bca614ce6c4df63d43e60b8820c8b04e8cab2a9885c9d9f5bffb938";
+    "6e06a511e414e5cd4d08791cc08a4b5344a4ddb0bdccb5e98b04bf78f186e7c0";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
@@ -887,7 +888,27 @@ fi
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 59] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 61] = [
+    // K1 last: the gate builds and tests against the patched OCCT kernel (the one kernel),
+    // links it beside the test library for its $ORIGIN/occt RUNPATH, and still checks the
+    // series against the pinned official source.
+    (
+        r#"    # The one kernel: pinned OCCT plus the occt_patches series (scripts/build_patched_occt.sh).
+    OCCT_SOURCE="$ROOT/tools/occt-patched/src"
+    OCCT_LIBS="$ROOT/tools/occt-patched/lib"
+"#,
+        r#"    OCCT_SOURCE="$ROOT/vendor/occt-src"
+    OCCT_LIBS="$RUNTIME_ROOT/5.2/python/lib/python3.13/site-packages/cadquery_ocp_novtk.libs"
+"#,
+    ),
+    (
+        r#"        # geometry_core's RUNPATH is $ORIGIN/occt: every loader of the test library finds the patched kernel.
+        ln -sfn "$OCCT_LIBS" "$ROOT/native/geometry_core/target/release/occt"
+        run "OCCT patch series applies" scripts/source_tools.sh occt-patches check --source "$ROOT/vendor/occt-src"
+"#,
+        r#"        run "OCCT patch series applies" scripts/source_tools.sh occt-patches check --source "$OCCT_SOURCE"
+"#,
+    ),
     // K1 last: the gate's test library carries the test-only fixture/oracle exports.
     (
         "cargo +1.95.0 build --release --features test-fixtures --manifest-path native/geometry_core/Cargo.toml",

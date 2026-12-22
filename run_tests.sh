@@ -731,8 +731,9 @@ fi
 
 if command -v cargo >/dev/null 2>&1; then
 
-    OCCT_SOURCE="$ROOT/vendor/occt-src"
-    OCCT_LIBS="$RUNTIME_ROOT/5.2/python/lib/python3.13/site-packages/cadquery_ocp_novtk.libs"
+    # The one kernel: pinned OCCT plus the occt_patches series (scripts/build_patched_occt.sh).
+    OCCT_SOURCE="$ROOT/tools/occt-patched/src"
+    OCCT_LIBS="$ROOT/tools/occt-patched/lib"
     if [[ -d "$OCCT_SOURCE/src" && -d "$OCCT_LIBS" ]]; then
         gate_group geometry-build --after packaging --uses repo-tmp
         run "Rust geometry-core required source closure" "$PYTHON" -B -c \
@@ -753,7 +754,9 @@ if command -v cargo >/dev/null 2>&1; then
         run "Rust geometry-core release" env NARWHAL_OCCT_SOURCE_DIR="$OCCT_SOURCE" \
             NARWHAL_OCCT_LIB_DIR="$OCCT_LIBS" LD_LIBRARY_PATH="$OCCT_LIBS" \
             cargo +1.95.0 build --release --features test-fixtures --manifest-path native/geometry_core/Cargo.toml
-        run "OCCT patch series applies" scripts/source_tools.sh occt-patches check --source "$OCCT_SOURCE"
+        # geometry_core's RUNPATH is $ORIGIN/occt: every loader of the test library finds the patched kernel.
+        ln -sfn "$OCCT_LIBS" "$ROOT/native/geometry_core/target/release/occt"
+        run "OCCT patch series applies" scripts/source_tools.sh occt-patches check --source "$ROOT/vendor/occt-src"
         gate_group geometry-suites --after geometry-build,ui-core,observer --uses repo-tmp
         run "Rust native host document model (one Undo history, .3dm/.narwhal round trip, OCCT masters, display decode)" \
             env NARWHAL_HOSTDOC_REQUIRE_OPENNURBS=1 NARWHAL_HOSTDOC_REQUIRE_GEOMETRY_CORE=1 \
