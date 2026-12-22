@@ -1537,11 +1537,14 @@ mod pane_modes {
         );
         // MEASURED (parity display_modes/04-ghosted): a hidden line is dimmed by the
         // translucent face in front of it -- not drawn at full strength over it.
+        // Compared with the SAME curve at the SAME pixels unhidden (Wireframe, same
+        // camera), so where the line falls within a pixel cannot decide the result.
+        let wire = shot(Mode::Wireframe);
         assert!(
-            darkest(&ghosted, under) > darkest(&ghosted, [5.0, 3.5, 0.0]) + 60,
-            "hidden curve dimmed: {} vs open {}",
+            darkest(&ghosted, under) > darkest(&wire, under) + 60,
+            "hidden curve dimmed: {} vs unhidden {}",
             darkest(&ghosted, under),
-            darkest(&ghosted, [5.0, 3.5, 0.0])
+            darkest(&wire, under)
         );
         assert!(darkest(&shaded, under) + 6 >= sum(s), "Shaded hides it");
         assert!(
