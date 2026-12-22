@@ -763,6 +763,9 @@ pub struct Renderer {
     /// Line modes: display-mesh edges between two faces (silhouette and crease
     /// candidates) and their per-view line buffer.
     outline_edges: Vec<OutlineEdge>,
+    /// The selected objects' display-mesh edges, each with its selection wire colour:
+    /// their view silhouettes draw in that colour in every pane (a sphere's yellow rim).
+    selected_outline: Vec<(OutlineEdge, [f32; 4])>,
     outline_buffer: Option<wgpu::Buffer>,
     /// Rendered mode: white faces (opaque and glass) and the white pane fill.
     white: wgpu::RenderPipeline,
@@ -1150,6 +1153,7 @@ impl Renderer {
             paint_fill,
             ink,
             outline_edges: Vec::new(),
+            selected_outline: Vec::new(),
             outline_buffer: None,
             white,
             white_glass,
@@ -1191,6 +1195,39 @@ impl Renderer {
     /// Uploads the shaded mesh; `origin` is the scene centre.
     pub fn set_scene(&mut self, gpu: &Gpu, origin: P3, shaded: &Shaded, colors: &[[f32; 4]]) {
         self.set_scene_skipping(gpu, origin, shaded, colors, &[]);
+    }
+
+    /// MEASURED (parity creation/sphere_mouse/04): today outlines a SELECTED curved
+    /// surface by its view silhouette in the selection colour (a sphere's yellow circle).
+    /// `colors` are the per-object wire colours (the selection yellow for `selected`).
+    pub fn set_selected_outline(&mut self, shaded: &Shaded, selected: &[u32], colors: &[[f32; 4]]) {
+        self.selected_outline.clear();
+        for &owner in selected {
+            let Some(&color) = colors.get(owner as usize) else {
+                continue;
+            };
+            if color[3] <= 0.0 {
+                continue;
+            }
+            let tris: Vec<[Vertex; 3]> = shaded
+                .triangles
+                .iter()
+                .zip(&shaded.owner)
+                .filter(|(_, o)| **o == owner)
+                .map(|(t, _)| {
+                    t.map(|i| {
+                        let n = shaded.normals[i as usize];
+                        Vertex {
+                            pos: f32v(shaded.positions[i as usize], self.origin),
+                            normal: [n[0] as f32, n[1] as f32, n[2] as f32],
+                            color,
+                        }
+                    })
+                })
+                .collect();
+            self.selected_outline
+                .extend(outline_edges(tris.iter()).into_iter().filter(|g| !g.crease).map(|g| (g, color)));
+        }
     }
 
     /// [`Renderer::set_scene`] leaving out the faces of the objects `skip` marks (Pictures,
@@ -1681,7 +1718,8 @@ impl Renderer {
         // MEASURED (parity pair shade/kinds/02-wireframe): today's Wireframe outlines a
         // curved solid by its view silhouette (a sphere's circle, a torus' rims, a cone's
         // sides); real edges are wires already, so only smooth (non-crease) silhouettes.
-        let silhouette = (mode == Mode::Wireframe && !self.outline_edges.is_empty())
+        let silhouette = ((mode == Mode::Wireframe && !self.outline_edges.is_empty())
+            || !self.selected_outline.is_empty())
             .then(|| {
                 let eye = [
                     (e[0] - o[0]) as f32,
@@ -1698,21 +1736,44 @@ impl Renderer {
                     n[0] * d[0] + n[1] * d[1] + n[2] * d[2]
                 };
                 let mut v = Vec::new();
-                for g in &self.outline_edges {
+                let unselected = if mode == Mode::Wireframe { &self.outline_edges[..] } else { &[] };
+                let edges = unselected
+                    .iter()
+                    .map(|g| (g, WIREFRAME_SILHOUETTE, false))
+                    .chain(self.selected_outline.iter().map(|(g, c)| (g, *c, true)));
+                for (g, color, lift) in edges {
                     if g.crease
                         || facing(g.normals[0], g.centres[0]) * facing(g.normals[1], g.centres[1])
                             >= 0.0
                     {
                         continue;
                     }
-                    let (p, q) = (g.ends[0], g.ends[1]);
+                    // A selected rim drawn over its own shaded faces: lifted toward the eye
+                    // by its triangles' size so the faces beside it do not hide it.
+                    let c = g.centres;
+                    let by = if lift {
+                        (0..3).map(|k| (c[0][k] - c[1][k]).powi(2)).sum::<f32>().sqrt()
+                    } else {
+                        0.0
+                    };
+                    let up = |p: [f32; 3]| -> [f32; 3] {
+                        let d = if cam.parallel {
+                            f.map(|v| -v)
+                        } else {
+                            let d = [eye[0] - p[0], eye[1] - p[1], eye[2] - p[2]];
+                            let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-12);
+                            d.map(|v| v / l)
+                        };
+                        [0, 1, 2].map(|k| p[k] + d[k] * by)
+                    };
+                    let (p, q) = (up(g.ends[0]), up(g.ends[1]));
                     for side in AA_LINE_CORNERS {
                         let (pos, other) = if side.abs() > 1.5 { (q, p) } else { (p, q) };
                         v.push(LineVertex {
                             pos,
                             other,
                             side,
-                            color: WIREFRAME_SILHOUETTE,
+                            color,
                         });
                     }
                 }
@@ -1842,6 +1903,16 @@ impl Renderer {
                     pass.draw(0..b.count, 0..1);
                 }
             }
+            // MEASURED (parity display_modes/04-ghosted): today's Ghosted shows the hidden
+            // edges THROUGH the translucent faces, dimmed by them; the visible edges are
+            // drawn at full strength after the faces (below).
+            if mode == Mode::Ghosted {
+                if let Some(b) = &self.wires {
+                    pass.set_pipeline(&self.lines_through);
+                    pass.set_vertex_buffer(0, b.buffer.slice(..));
+                    pass.draw(0..b.count, 0..1);
+                }
+            }
             if let Some((b, n)) = glass {
                 pass.set_pipeline(if mode == Mode::Rendered {
                     &self.white_glass
@@ -1898,8 +1969,9 @@ impl Renderer {
                 pass.set_vertex_buffer(0, p.buffer.slice(..));
                 pass.draw(0..p.count, 0..1);
             }
-            // NEW X-Ray: every edge and curve shows through every face.
-            pass.set_pipeline(if matches!(mode, Mode::Ghosted | Mode::XRay) {
+            // NEW X-Ray: every edge and curve shows through every face (Ghosted: only the
+            // visible ones here; its hidden ones were drawn under the faces).
+            pass.set_pipeline(if mode == Mode::XRay {
                 &self.lines_through
             } else {
                 &self.lines

@@ -323,10 +323,11 @@ pub struct App {
         usize,
         narwhal_host_gumball::Frame,
     )>,
+    /// The last released Gumball drag's amount (tests).
+    #[cfg(test)]
+    gum_last: f64,
     /// When Alt went down during a Gumball drag (ms since the drag began).
     gum_alt: Option<std::time::Instant>,
-    /// A running transform command's shaded ghost is in `scene.preview`.
-    cmd_ghost: bool,
     /// The open "Choose object" menu's candidates and the gesture's modifiers.
     choosing: Option<(
         Vec<narwhal_host_select::Candidate>,
@@ -367,6 +368,8 @@ struct GumDrag {
     copy: bool,
     /// Extrude handles: the world extrusion vector so far.
     extrude: Option<P3>,
+    /// The pressed handle's label ("Move x"): today's Undo step is "Gumball <label>".
+    label: String,
 }
 
 /// A picked WORLD point as today's app echoes it (`coords.format_world`: "w" then the
@@ -1487,7 +1490,8 @@ impl App {
             gum: None,
             gum_typed: None,
             gum_alt: None,
-            cmd_ghost: false,
+            #[cfg(test)]
+            gum_last: 0.0,
             divider: None,
             float_drag: None,
             float_resize: None,
@@ -3436,14 +3440,8 @@ impl App {
         // The open property / Osnap / layer popup's keyboard row (drawn highlighted).
         marks.popup_row = self.popup_key_row();
         self.hud.marks = marks;
-        // The shaded ghost (display triangles only; the exact edit happens on the pick).
-        if let Some(m) = &ghost {
-            let shaded = crate::preview::transformed(&self.scene.shaded, &self.scene.selected, m);
-            self.scene.set_preview(shaded);
-            self.cmd_ghost = true;
-        } else if std::mem::take(&mut self.cmd_ghost) && self.gum.is_none() {
-            self.scene.set_preview(Default::default());
-        }
+        // MEASURED `ui._draw_transform_ghost` (parity transform/*_mouse): a command
+        // transform ghosts only the selection's WIRES; no shaded copy is drawn.
     }
 
     /// The selected objects' wireframes under `m`: the transform ghost (MEASURED
@@ -4021,7 +4019,29 @@ impl App {
         }
         if let Some(effect) = step.effect {
             let before: Vec<[u8; 16]> = self.scene.doc.objects.iter().map(|o| o.id).collect();
+            // MEASURED (parity transform/rotate_mouse/03): Move / Rotate / Scale in place
+            // leave the moved objects selected (yellow edges and the Gumball stay).
+            let kept: Vec<String> = match &effect {
+                Effect::Move(names, _)
+                | Effect::Transform {
+                    names, copy: false, ..
+                }
+                | Effect::Rigid {
+                    names, copy: false, ..
+                } => names.clone(),
+                _ => Vec::new(),
+            };
             let done = self.perform(effect);
+            if matches!(&done, Ok((_, true))) && !kept.is_empty() {
+                self.scene.keep_after_rebuild = self
+                    .scene
+                    .doc
+                    .objects
+                    .iter()
+                    .filter(|o| kept.contains(&o.id_string()))
+                    .map(|o| o.id)
+                    .collect();
+            }
             let made: Vec<String> = self
                 .scene
                 .doc
@@ -5136,6 +5156,7 @@ impl App {
         // MEASURED (today's UndoCmd/RedoCmd): the help line, then "Undoing <name>" /
         // "Redoing <name>", or "Nothing to undo" / "Nothing to redo.".
         let name = self.history.next_step_name(redo);
+        let kept = self.scene.selected_ids();
         let done = if redo {
             self.history.redo(&mut self.scene.doc)
         } else {
@@ -5157,6 +5178,11 @@ impl App {
             (true, false) => "Nothing to redo.".into(),
         };
         self.hud.cmd.message(msg);
+        // MEASURED (parity transform/rotate_mouse/04): Undo keeps the selection of the
+        // objects that still exist (found again by id after the rebuild).
+        if done {
+            self.scene.keep_after_rebuild = kept;
+        }
         self.scene.selected.clear();
         Changed {
             redraw: true,
@@ -5554,7 +5580,10 @@ impl App {
                     let step = self.runner.feed(Input::Cancel);
                     self.log(step)
                 } else {
-                    self.scene.selected.clear();
+                    // MEASURED today's NARWHAL_OT_cancel (ui.py): an idle Esc drops only
+                    // the sub-object selection and otherwise passes through, so the
+                    // objects stay selected (parity transform/rotate_mouse/03, grips/02).
+                    self.sel_parts.clear();
                     Changed {
                         redraw: true,
                         upload: true,
@@ -6746,8 +6775,8 @@ impl App {
             .collect()
     }
 
-    /// PointsOn turns on the selected curves' control points (the objects are
-    /// deselected); PointsOff turns all of them off.
+    /// PointsOn turns on the selected curves' control points (the objects stay
+    /// selected); PointsOff turns all of them off.
     fn points_command(&mut self, word: &str) -> Option<Changed> {
         let on = if word.eq_ignore_ascii_case("PointsOn") {
             true
@@ -6798,7 +6827,8 @@ impl App {
                     self.points_on.push(id);
                 }
             }
-            self.scene.selected.clear();
+            // MEASURED today's PointsOnCmd (commands.py) and parity grips/01: the
+            // objects stay selected -- yellow, with the Gumball.
         } else if !self.scene.selected.is_empty() {
             // MEASURED commands.py PointsOff: a selection limits it to those objects,
             // and suppresses the one selected object's automatic grips.
@@ -7026,6 +7056,11 @@ impl App {
 /// scale handle asks for a typed distance / angle / factor; Alt during a move drag
 /// copies (a tap toggles, a hold of 250 ms or more is momentary).
 impl App {
+    #[cfg(test)]
+    fn gum_last_total(&self) -> f64 {
+        self.gum_last
+    }
+
     fn gumball_widget(&self, view: usize) -> Option<crate::gumball::Widget> {
         if !self.hud.flag("gumball")
             || (self.scene.selected.is_empty()
@@ -7111,6 +7146,7 @@ impl App {
                     .message("Gumball: relocate with a move arrow, a Move 2D handle or the origin");
             }
             Ok((drag, axis)) => {
+                let label = widget.handles[i].label.clone();
                 self.gum = Some(GumDrag {
                     drag,
                     view,
@@ -7123,6 +7159,7 @@ impl App {
                     total: narwhal_host_gumball::IDENTITY,
                     copy: false,
                     extrude: None,
+                    label,
                 });
             }
             Err(m) => self.hud.cmd.message(m),
@@ -7275,7 +7312,43 @@ impl App {
             return redraw;
         }
         let copy = g.copy && narwhal_host_gumball::copy_is_available(g.drag.mode);
+        // MEASURED today's `_gumball_begin` / `_gumball_end`: one Undo step named
+        // "Gumball <handle label>" and the readout `gumball.drag_label` (ui_core port).
+        let previous = self.history.authority.as_ref().map(|a| a.edit_label.clone());
+        if !copy {
+            self.history.set_label(&format!("Gumball {}", g.label));
+        }
+        let undo_before = self.history.authority.as_ref().map(|a| a.doc.undo_count());
         let c = self.gumball_apply(g.total, copy);
+        if let Some(l) = previous {
+            self.history.set_label(&l);
+        }
+        let recorded = self.history.authority.as_ref().map(|a| a.doc.undo_count()) != undo_before;
+        #[cfg(test)]
+        {
+            self.gum_last = g.drag.total;
+        }
+        if recorded {
+            use narwhal_host_gumball::Mode as M;
+            let kind = match g.drag.mode {
+                M::Move => Some("move"),
+                M::Rotate => Some("rotate"),
+                M::Scale => Some("scale"),
+                M::Plane => Some("plane"),
+                M::Scale2D => Some("scale2d"),
+                M::Scale3D => Some("scale3d"),
+                M::Origin => Some("origin"),
+                _ => None,
+            };
+            if let Some(kind) = kind {
+                let axis = (g.handle_axis >= 0).then_some(g.handle_axis as i64);
+                self.hud.cmd.message(narwhal_ui_core::gumball_policy::drag_label(
+                    kind,
+                    axis,
+                    g.drag.total,
+                ));
+            }
+        }
         // A Rotate drag turns the widget with the objects unless AutoReset is on.
         if g.drag.mode == narwhal_host_gumball::Mode::Rotate && !copy {
             self.gum_menu.turn = (!self.gum_menu.autoreset).then(|| {
@@ -9770,7 +9843,7 @@ mod command_breadth {
     fn rotate_scale_and_mirror_are_exact_affine_maps_with_one_undo_each() {
         let (mut a, l) = with_line();
         let u = undos(&a);
-        typed(&mut a, &format!("Rotate\n{l}\n\n0,0,0\n90\n"));
+        typed(&mut a, &format!("SelNone\nRotate\n{l}\n\n0,0,0\n90\n"));
         assert_eq!(last(&a), "Rotated 1 object(s)");
         let (p, _) = curve(&a, 0);
         assert!(
@@ -9781,7 +9854,7 @@ mod command_breadth {
         typed(&mut a, "Undo\n");
         let (p, _) = curve(&a, 0);
         assert!(near(p[0], [1.0, 0.0, 0.0]), "{p:?}");
-        typed(&mut a, &format!("Scale\n{l}\n\n0,0,0\n2\n"));
+        typed(&mut a, &format!("SelNone\nScale\n{l}\n\n0,0,0\n2\n"));
         let (p, _) = curve(&a, 0);
         assert!(
             near(p[0], [2.0, 0.0, 0.0]) && near(p[1], [6.0, 0.0, 0.0]),
@@ -9800,7 +9873,7 @@ mod command_breadth {
         let src_layer = auth.doc.object(id).unwrap().attributes.layer;
         let other = auth.new_layer(narwhal_host_document::Id::NIL).unwrap();
         auth.set_current_layer(other).unwrap();
-        typed(&mut a, &format!("Mirror\n{l}\n\n0,0,0\n0,1,0\n"));
+        typed(&mut a, &format!("SelNone\nMirror\n{l}\n\n0,0,0\n0,1,0\n"));
         assert_eq!(a.scene.doc.objects.len(), 2);
         let auth = a.history.authority.as_ref().unwrap();
         let copy = narwhal_host_document::Id(a.scene.doc.objects[1].id);
@@ -9814,7 +9887,7 @@ mod command_breadth {
         typed(&mut a, "Circle\n0,0,0\n2\n");
         let c = a.scene.doc.objects[2].id_string();
         let (_, w0) = curve(&a, 2);
-        typed(&mut a, &format!("Rotate\n{c}\n\n5,0,0\n30\n"));
+        typed(&mut a, &format!("SelNone\nRotate\n{c}\n\n5,0,0\n30\n"));
         let (p, w) = curve(&a, 2);
         assert_eq!(w, w0);
         let centre = [
@@ -11117,6 +11190,92 @@ mod gumball_wiring {
         assert!(found, "the highlighted shaft is drawn");
     }
 
+    /// Parity gumball_drag/04-05: with Perspective active, the Top pane's X arrow
+    /// drags the selected box along X (one Undo record), with a live preview.
+    #[test]
+    fn a_top_arrow_drag_moves_the_box_while_perspective_is_active() {
+        let mut a = four_views();
+        typed(&mut a, "Box\n-10,-10,0\n10,10,0\n20\n");
+        a.scene.selected = vec![0];
+        a.scene.active = 1;
+        a.sync();
+        // The scenario's step before: a drag from the Perspective pane's centre.
+        let (cx, cy) = snap::project(&a.scene.views[1].camera, [0.0, 0.0, 10.0]).unwrap();
+        let w0 = 600.0;
+        a.cursor(cx, cy);
+        a.press_with(cx, cy, false, false);
+        for k in 1..=16 {
+            a.cursor(cx + 0.1 * w0 * k as f64 / 16.0, cy);
+        }
+        a.release(cx + 0.1 * w0, cy);
+        eprintln!("after centre drag: {:?} sel={:?}", a.hud.cmd.transcript(), a.scene.selected);
+        a.scene.selected = vec![0];
+        a.sync();
+        let w = a.gumball_widget(0).expect("the Top gumball");
+        let cam = a.scene.views[0].camera;
+        let h = w.handles.iter().find(|h| h.kind == hg::KIND_MOVE && h.axis == 0).expect("X arrow");
+        let line = &h.hot[0];
+        let (x, y) = snap::project(&cam, line[line.len() / 2]).unwrap();
+        let n = a.history.authority.as_ref().unwrap().doc.undo_count();
+        a.cursor(x, y);
+        a.press_with(x, y, false, false);
+        for k in 1..=16 {
+            a.cursor(x + 150.0 * k as f64 / 16.0, y);
+        }
+        assert!(!a.scene.preview.triangles.is_empty() || !a.hud.marks.moved.is_empty(), "previewed");
+        a.release(x + 150.0, y);
+        assert_eq!(a.history.authority.as_ref().unwrap().doc.undo_count(), n + 1, "{:?}", a.hud.cmd.transcript());
+        let lo = a.scene.shaded.positions.iter().map(|q| q[0]).fold(f64::MAX, f64::min);
+        assert!(lo > -10.0 + 1e-6, "moved along +X: {lo}");
+    }
+
+    /// MEASURED today's `_gumball_end` / `gumball.drag_label` and `begin_undo("Gumball
+    /// <label>")` (parity gumball_drag 05-06): the readout after a drag and the Undo name.
+    #[test]
+    fn a_gumball_drag_reports_its_amount_and_names_its_undo_step() {
+        for (kind, label, word) in [
+            (hg::KIND_MOVE, "Move x", "moved"),
+            (hg::KIND_ROTATE, "Rotate z", "rotated"),
+            (hg::KIND_SCALE, "Scale x", "scaled"),
+        ] {
+            let mut a = four_views();
+            a.scene.active = 0;
+            typed(&mut a, "Box\n0,0,0\n4,4,0\n4\n");
+            a.scene.selected = vec![0];
+            a.sync();
+            let w = a.gumball_widget(0).unwrap();
+            let cam = a.scene.views[0].camera;
+            let h = w
+                .handles
+                .iter()
+                .find(|h| h.kind == kind && h.label == label)
+                .unwrap_or_else(|| panic!("{label}: {:?}", w.handles.iter().map(|h| &h.label).collect::<Vec<_>>()));
+            let line = &h.hot[0];
+            let (x, y) = snap::project(&cam, line[line.len() / 2]).unwrap();
+            a.press_with(x, y, false, false);
+            a.cursor(x + 30.0, y + 20.0);
+            a.release(x + 30.0, y + 20.0);
+            let g = a.gum_last_total();
+            // The running label is restored (Alt-copies are named after it, not "Gumball").
+            assert_eq!(a.history.authority.as_ref().unwrap().edit_label, "Box");
+            let t = a.hud.cmd.transcript();
+            let msg = t.last().unwrap().clone();
+            let axis = label.chars().last().unwrap();
+            let expect = match word {
+                "moved" => format!("Gumball: moved {} along {axis}", narwhal_ui_core::gumball_policy::format_python_g(g)),
+                "scaled" => format!("Gumball: scaled {} along {axis}", narwhal_ui_core::gumball_policy::format_python_g(g)),
+                _ => format!("Gumball: rotated {} deg about {axis}", narwhal_ui_core::gumball_policy::format_python_g(g.to_degrees())),
+            };
+            assert_eq!(msg, expect, "{t:?}");
+            typed(&mut a, "Undo\n");
+            let t = a.hud.cmd.transcript();
+            assert_eq!(t.last().unwrap(), &format!("Undoing Gumball {label}"), "{t:?}");
+            // The command label is restored: the next command's Undo is its own.
+            typed(&mut a, "Line\n9,9,0\n10,10,0\nUndo\n");
+            assert_eq!(a.hud.cmd.transcript().last().unwrap(), "Undoing Line");
+        }
+    }
+
     /// Dragging the X arrow 40 px moves the selection by 40 px of world along X,
     /// exactly, as ONE Undo record; the Gumball is drawn and the drag previewed.
     #[test]
@@ -11821,7 +11980,7 @@ mod exact_solids {
         let undo = |a: &App| a.history.authority.as_ref().unwrap().doc.undo_count();
 
         let n = undo(&a);
-        typed(&mut a, &format!("Move\n{cyl}\n\n0,0,0\n10,0,0\n"));
+        typed(&mut a, &format!("SelNone\nMove\n{cyl}\n\n0,0,0\n10,0,0\n"));
         assert_eq!(undo(&a), n + 1, "{:?}", a.hud.cmd.transcript());
         let (g, m) = held(&a, &cyl);
         assert_eq!(shown(&g, &m), 3);
@@ -11835,7 +11994,7 @@ mod exact_solids {
         // Copy: the copy is the master transformed in OCCT (no recipe), one Undo.
         let n = undo(&a);
         let before: Vec<String> = a.scene.doc.objects.iter().map(|o| o.id_string()).collect();
-        typed(&mut a, &format!("Copy\n{cyl}\n\n0,0,0\n0,20,0\n\n"));
+        typed(&mut a, &format!("SelNone\nCopy\n{cyl}\n\n0,0,0\n0,20,0\n\n"));
         assert_eq!(undo(&a), n + 1, "{:?}", a.hud.cmd.transcript());
         let copy = a
             .scene
@@ -11962,11 +12121,11 @@ mod exact_solids {
         let undos = |a: &App| a.history.authority.as_ref().unwrap().doc.undo_count();
 
         // Moved to x in [8,12], then Rotate 90 about the origin: x bounds become y bounds.
-        typed(&mut a, &format!("Move\n{cyl}\n\n0,0,0\n10,0,0\n"));
+        typed(&mut a, &format!("SelNone\nMove\n{cyl}\n\n0,0,0\n10,0,0\n"));
         let (moved, m) = held(&a, &cyl);
         assert!((b(&m, 0) - 8.0).abs() < 1e-9, "{m:?}");
         let n = undos(&a);
-        typed(&mut a, &format!("Rotate\n{cyl}\n\n0,0,0\n90\n"));
+        typed(&mut a, &format!("SelNone\nRotate\n{cyl}\n\n0,0,0\n90\n"));
         assert_eq!(undos(&a), n + 1, "{:?}", a.hud.cmd.transcript());
         let (_, m) = held(&a, &cyl);
         assert_eq!(m["face_types"], cyl_types);
@@ -11984,7 +12143,7 @@ mod exact_solids {
         );
 
         // Scale 2 about the origin: exact, volume x8, still a true cylinder.
-        typed(&mut a, &format!("Scale\n{cyl}\n\n0,0,0\n2\n"));
+        typed(&mut a, &format!("SelNone\nScale\n{cyl}\n\n0,0,0\n2\n"));
         let (_, m) = held(&a, &cyl);
         assert_eq!(m["face_types"], cyl_types);
         assert!((b(&m, 0) - 16.0).abs() < 1e-9, "{m:?}");
@@ -11994,7 +12153,7 @@ mod exact_solids {
 
         // Mirror across the y-z plane through the origin: x in [-12, -8], airtight.
         // Mirror copies by default: the copy is a new master-only object.
-        typed(&mut a, &format!("Mirror\n{cyl}\n\n0,0,0\n0,1,0\n"));
+        typed(&mut a, &format!("SelNone\nMirror\n{cyl}\n\n0,0,0\n0,1,0\n"));
         assert_eq!(a.scene.doc.objects.len(), 2, "{:?}", a.hud.cmd.transcript());
         assert_eq!(
             held(&a, &cyl).0,
@@ -14053,6 +14212,7 @@ mod control_points {
         typed(&mut a, "Line\n0,0,0\n4,0,0\n");
         a.scene.selected = vec![0];
         typed(&mut a, "PointsOn\n");
+        a.scene.selected.clear(); // today's PointsOn keeps the selection; these tests work on the points alone
         a
     }
 
@@ -14077,7 +14237,6 @@ mod control_points {
         let mut a = top_line();
         let id = a.scene.doc.objects[0].id;
         assert_eq!(a.points_on, vec![id]);
-        assert!(a.scene.selected.is_empty(), "PointsOn deselects the object");
         a.sync();
         assert!(a.hud.marks.points.len() >= 2, "the points are drawn");
         let (x, y) = at(&a, [4.0, 0.0, 0.0]);
@@ -14117,6 +14276,7 @@ mod control_points {
         assert_eq!(auth.doc.object(id).unwrap().geometry.class, "ON_PolyCurve");
         a.scene.selected = vec![0];
         typed(&mut a, "PointsOn\n");
+        a.scene.selected.clear(); // today's PointsOn keeps the selection; these tests work on the points alone
         a.sync();
         let gpu = crate::render::Gpu::new(None, crate::render::Gpu::instance()).expect("GPU");
         let mut overlay = crate::ui::Overlay::new(&gpu, crate::render::UI_FORMAT).unwrap();
@@ -14196,6 +14356,7 @@ mod control_points {
         typed(&mut a, "Line\n0,-6,0\n8,-6,0\n");
         a.scene.selected = vec![0, 1];
         typed(&mut a, "PointsOn\n");
+        a.scene.selected.clear(); // today's PointsOn keeps the selection; these tests work on the points alone
         // Frame what is drawn (the curve and the line), so the 8 mm polygon spans enough
         // pixels for several 4 px dashes at the viewport's field of view.
         a.scene.views[0]
@@ -14592,6 +14753,7 @@ mod control_points {
         let id = a.scene.doc.objects[0].id;
         a.scene.selected = vec![0];
         typed(&mut a, "PointsOn\n");
+        a.scene.selected.clear(); // today's PointsOn keeps the selection; these tests work on the points alone
         assert_eq!(a.points_on, vec![id]);
         assert_eq!(a.control_points(&id).len(), 9);
         assert_eq!(a.control_polygon(&id).len(), 6, "3 rows and 3 columns");
@@ -14625,6 +14787,7 @@ mod control_points {
         let k = a.scene.doc.objects.len() as u32 - 1;
         a.scene.selected = vec![k];
         typed(&mut a, "PointsOn\n");
+        a.scene.selected.clear(); // today's PointsOn keeps the selection; these tests work on the points alone
         assert!(a.points_on.is_empty(), "{:?}", a.hud.cmd.transcript());
         assert!(a
             .hud
@@ -14692,6 +14855,7 @@ mod control_points {
         let count = a.history.authority.as_ref().unwrap().doc.undo_count();
         a.scene.selected = vec![0];
         typed(&mut a, "PointsOn\n");
+        a.scene.selected.clear(); // today's PointsOn keeps the selection; these tests work on the points alone
         assert_eq!(a.control_points(&id).len(), 9);
         assert_eq!(a.control_polygon(&id).len(), 6);
         for (k, h) in before.cvs.chunks_exact(4).enumerate() {
