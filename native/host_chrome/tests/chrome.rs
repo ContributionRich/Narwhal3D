@@ -439,7 +439,9 @@ fn properties_and_unbuilt_panels() {
     let mut s = state();
     s.dock_tab = DockTab::Properties;
     s.document_info = "Document: 8 objects, units 2".into();
-    assert!(texts(&lay(&mut c, &s)).contains(&s.document_info));
+    let t = texts(&lay(&mut c, &s));
+    assert!(t.contains(&"No object selected".to_string()), "today's empty state");
+    assert!(!t.contains(&s.document_info), "no raw document summary: {t:?}");
     s.selection = vec![SelectedObject {
         name: "Box".into(),
         type_name: "closed polysurface".into(),

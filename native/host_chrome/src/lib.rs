@@ -2599,8 +2599,10 @@ impl Chrome {
                 top - row_h + 8.0 * s,
                 font,
                 0,
-                rgba(t, "TEXT_MUTED"),
-                state.document_info.as_bytes(),
+                rgba(t, "TEXT"),
+                // MEASURED narwhal3d/ui.py properties_rows: today shows exactly this
+                // with nothing selected (no document summary).
+                b"No object selected",
             )?;
             l.clip_pop()?;
             return Ok(());
