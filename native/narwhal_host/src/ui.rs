@@ -1482,9 +1482,6 @@ impl HostUi {
             }
         }
 
-        // Viewport marks, anti-aliased like today's (ui.py `SMOOTH_LINES`: curves,
-        // previews and the Gumball share one AA line shader).
-        l.line_smooth(true)?;
         // Viewport marks.
         // The control polygon first (dashed, MEASURED ui.py: CONTROL_POLYGON at alpha
         // 0.9, dash 4 / gap 4 px carried across segments), then the markers on top.
@@ -1536,6 +1533,10 @@ impl HostUi {
                 l.lines(&o, c)?;
             }
         }
+        // MEASURED ui.py: curves (and so their previews) and the Gumball draw with the
+        // app's anti-aliased line shader (`_line_shader`, SMOOTH_LINES); markers, snap
+        // boxes and hover edges keep the flat raster shader.
+        l.line_smooth(true)?;
         for seg in &self.marks.preview {
             let [(x0, y0), (x1, y1)] = *seg;
             l.lines(
@@ -1543,6 +1544,7 @@ impl HostUi {
                 token("PREVIEW"),
             )?;
         }
+        l.line_smooth(false)?;
         for ((x, y), c, text) in &self.marks.labels {
             for (k, line) in text.lines().enumerate() {
                 l.text(
@@ -1579,6 +1581,7 @@ impl HostUi {
         for (x, y) in &self.marks.part_points {
             l.rect(flip([x - 4.0, y - 4.0, x + 4.0, y + 4.0]), sel)?;
         }
+        l.line_smooth(true)?;
         for (c, t) in &self.marks.gumball_tris {
             let v: Vec<f32> = t
                 .iter()
@@ -1596,6 +1599,7 @@ impl HostUi {
             }
             l.line_width(s)?;
         }
+        l.line_smooth(false)?;
         // MEASURED ui.py draw_hover_pick (ui_core `ui_hover_highlight_snapshot`):
         // vertex squares of half POINT_SQUARE_HALF_PX, faces at FACE_FILL_ALPHA, then
         // the lines, all in HOVER_PICK_COLOR.
@@ -1646,7 +1650,6 @@ impl HostUi {
             )?;
         }
 
-        l.line_smooth(false)?;
         let b = self.bands(width, height);
         if self.chrome.is_some() {
             let bs = narwhal_host_chrome::bar_scale(s);
