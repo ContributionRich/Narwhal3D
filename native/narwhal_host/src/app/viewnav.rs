@@ -30,11 +30,16 @@ impl App {
             Nav::Rotate => self.rotate_pivot(),
             _ => None,
         };
+        // DERIVED (Blender's turntable `viewrotate_apply`, which today's RMB rotate runs
+        // via `view3d.rotate`; source not on disk): the angle per pixel is the
+        // sensitivity divided by the UI scale, so a drag turns the view the same amount
+        // on a 2x screen as on a 1x one. Our pointer deltas are physical pixels.
+        let scale = self.hud.chrome_state.scale.max(1e-6);
         let cam = self.scene.camera_mut();
         match nav {
             Nav::Rotate => match pivot {
-                Some(p) => cam.orbit_about(p, dx, dy),
-                None => cam.orbit(dx, dy),
+                Some(p) => cam.orbit_about(p, dx / scale, dy / scale),
+                None => cam.orbit(dx / scale, dy / scale),
             },
             Nav::Pan => cam.pan(dx, dy),
             Nav::Zoom => cam.zoom(-dy / 40.0),
@@ -136,6 +141,54 @@ mod tests {
             a.cursor(x, y);
         }
         b.release(Button::Right, 10.0);
+    }
+
+    /// Today's app (Blender turntable, and ui.py `_step_pivot_orbit` with Blender's
+    /// y-up deltas): dragging right turns the scene WITH the pointer -- a point on the
+    /// near side of the target moves right -- and dragging down tips the far side up
+    /// toward the viewer, so the view looks more from above.
+    #[test]
+    fn perspective_rotate_drag_turns_the_scene_with_the_pointer() {
+        let mut a = four_views();
+        let (k, at) = pane(&a, "Perspective");
+        let cam = a.scene.views[k].camera;
+        let eye = cam.eye();
+        let near = [eye[0] * 0.3, eye[1] * 0.3, 0.0];
+        let x0 = snap::project(&cam, near).unwrap().0;
+        let fwd0 = cam.forward();
+        rmb_drag(&mut a, at, (at.0 + 40.0, at.1), 0);
+        let cam = a.scene.views[k].camera;
+        assert!(
+            snap::project(&cam, near).unwrap().0 > x0 + 5.0,
+            "near side follows right"
+        );
+        rmb_drag(&mut a, at, (at.0, at.1 + 40.0), 0);
+        let fwd1 = a.scene.views[k].camera.forward();
+        assert!(
+            fwd1[2] < fwd0[2] - 0.05,
+            "dragging down looks more from above: {fwd0:?} {fwd1:?}"
+        );
+    }
+
+    /// The same drag in physical pixels turns half as far at UI scale 2 (DERIVED from
+    /// Blender's turntable: sensitivity / UI scale).
+    #[test]
+    fn rotate_drag_angle_is_divided_by_the_ui_scale() {
+        let turn = |scale: f64| {
+            let mut a = four_views();
+            a.hud.chrome_state.scale = scale;
+            let (k, at) = pane(&a, "Perspective");
+            let f0 = a.scene.views[k].camera.forward();
+            rmb_drag(&mut a, at, (at.0 + 60.0, at.1), 0);
+            let f1 = a.scene.views[k].camera.forward();
+            (f0[0] * f1[0] + f0[1] * f1[1] + f0[2] * f1[2])
+                .clamp(-1.0, 1.0)
+                .acos()
+        };
+        let (one, two) = (turn(1.0), turn(2.0));
+        assert!((one / two - 2.0).abs() < 0.05, "{one} vs {two}");
+        // ~0.4 degree per pixel at scale 1, as Blender's default turntable.
+        assert!((one - 60.0 * 0.007).abs() < 0.12, "{one}");
     }
 
     /// The centre of the pane showing view `name`, made the four-view layout's pane.
@@ -292,5 +345,91 @@ mod tests {
             (p2.0 - p0.0).abs() < 1e-6 && (p2.1 - p0.1).abs() < 1e-6,
             "{p2:?} {p0:?}"
         );
+    }
+}
+
+/// The camera-drag freeze: with a solid selected, every pointer move during a camera
+/// drag rebuilt the Properties selection rows, asking the exact kernel for each
+/// selected solid's summary (~70 ms a move for one box, MEASURED 2026-12-21), so a drag
+/// queued seconds of work and the window looked frozen. Camera frames must only redraw.
+#[cfg(test)]
+mod drag_frame_budget {
+    use super::super::tests::{app, mono, typed, H, W};
+    use crate::buttons::{Button, Buttons};
+    use narwhal_host_chrome::PointerButton;
+
+    /// OURS: a pointer move during a camera drag (nav step + hover + HUD encode) stays
+    /// well inside one 60 Hz frame. Measured after the fix: ~0.1 ms.
+    const STEP_BUDGET_S: f64 = 0.008;
+
+    fn drag_step_seconds(boxes: usize) -> f64 {
+        let mut a = app();
+        for i in 0..boxes {
+            let (x, y) = ((i % 10) as f64 * 5.0, (i / 10) as f64 * 5.0);
+            typed(
+                &mut a,
+                &format!("Box\n{x},{y},0\n{},{},0\n3\n", x + 3.0, y + 3.0),
+            );
+        }
+        assert_eq!(a.scene.doc.objects.len(), boxes);
+        a.scene.selected = (0..boxes as u32).collect();
+        a.sync();
+        assert_eq!(
+            a.hud.chrome_state.selection.len(),
+            boxes,
+            "rows built for the selection"
+        );
+        let c = *a.scene.camera();
+        let (cx, cy) = (c.x0 + c.width / 2.0, c.y0 + c.height / 2.0);
+        let before = a.scene.camera().rotation;
+        // main.rs: RMB press -> Buttons tracker; each CursorMoved -> nav_drag + cursor;
+        // each redraw re-encodes the HUD.
+        let mut b = Buttons::default();
+        assert!(a.nav_press(cx, cy, PointerButton::Right).is_none());
+        b.press(Button::Right, cx, cy, 0.0);
+        let mut steps = Vec::new();
+        for k in 1..=30 {
+            let (x, y) = (cx + k as f64 * 3.0, cy + k as f64);
+            let t = std::time::Instant::now();
+            for (btn, dx, dy) in b.motion(x, y) {
+                a.nav_drag(btn, dx, dy, 0);
+            }
+            a.cursor(x, y);
+            a.scene.refresh_wires();
+            a.hud.encode(W, H, &mut mono).unwrap();
+            steps.push(t.elapsed().as_secs_f64());
+        }
+        b.release(Button::Right, 10.0);
+        assert_ne!(
+            a.scene.camera().rotation,
+            before,
+            "the drag rotated the view"
+        );
+        assert_eq!(a.hud.chrome_state.selection.len(), boxes, "rows kept");
+        // A window selection drag from an empty corner (left button) in the same scene.
+        let (x0, y0) = (c.x0 + 4.0, c.y0 + 4.0);
+        a.press_with(x0, y0, false, false);
+        for k in 1..=30 {
+            let (x, y) = (x0 + k as f64 * 6.0, y0 + k as f64 * 4.0);
+            let t = std::time::Instant::now();
+            a.cursor(x, y);
+            a.hud.encode(W, H, &mut mono).unwrap();
+            steps.push(t.elapsed().as_secs_f64());
+        }
+        assert!(a.hud.sel_rect.is_some(), "the window rectangle shows");
+        a.release(x0 + 180.0, y0 + 120.0);
+        steps.sort_by(f64::total_cmp);
+        steps[steps.len() / 2]
+    }
+
+    #[test]
+    fn camera_drag_with_selected_solids_stays_inside_a_frame() {
+        for n in [1, 10] {
+            let s = drag_step_seconds(n);
+            assert!(
+                s < STEP_BUDGET_S,
+                "{n} selected solids: median drag step {s:.4} s"
+            );
+        }
     }
 }

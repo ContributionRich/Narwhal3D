@@ -433,7 +433,9 @@ impl Camera {
             self.target,
             self.rotation,
             pivot,
-            -dx,
+            // ui_core takes the host's pointer delta with y UP (Blender's event
+            // coordinates, as ui.py `_step_pivot_orbit` passes them); ours is y down.
+            dx,
             -dy,
             DEFAULT_ORBIT_SENSITIVITY_RAD_PER_PX,
         ) {

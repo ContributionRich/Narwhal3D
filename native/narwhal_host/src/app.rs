@@ -154,6 +154,10 @@ pub struct App {
     layer_click: (f64, i64),
     /// The selection and document state the Properties Details rows were measured for.
     details_key: Option<(Vec<narwhal_host_document::Id>, usize)>,
+    /// What the Properties selection rows were last built for (ids, document revision):
+    /// building them asks the exact kernel about every selected solid, far too slow to
+    /// repeat on every pointer move (the camera-drag freeze).
+    pub(crate) selection_rows_key: Option<(Vec<narwhal_host_document::Id>, u64)>,
     /// SetObjectName / ChangeLayer waiting for their typed answer.
     prop_prompt: Option<&'static str>,
     /// LayerStateManager / NamedSelections / the recovery offer waiting for typed input.
@@ -1276,6 +1280,7 @@ impl App {
             renaming: None,
             layer_click: (0.0, -1),
             details_key: None,
+            selection_rows_key: None,
             prop_prompt: None,
             doc_prompt: None,
             exit_approved: false,

@@ -62,9 +62,17 @@ impl App {
         }
         let Some(a) = self.history.authority.as_ref() else {
             self.hud.chrome_state.selection.clear();
+            self.selection_rows_key = None;
             return;
         };
         let d = &a.doc;
+        // Every applied change bumps the revision, so unchanged ids at an unchanged
+        // revision describe exactly the rows already built.
+        let rows_key = (ids.clone(), d.revision());
+        if self.selection_rows_key.as_ref() == Some(&rows_key) {
+            return;
+        }
+        self.selection_rows_key = Some(rows_key);
         self.hud.chrome_state.document_info = format!(
             "Document: {} objects, units {}",
             d.object_ids().len(),
