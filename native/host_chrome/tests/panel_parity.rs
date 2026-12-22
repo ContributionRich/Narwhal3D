@@ -31,7 +31,12 @@ fn lay(c: &mut Chrome, s: &ChromeState) -> Vec<PaintOp> {
 }
 
 fn rgb(c: [u8; 3]) -> [f32; 4] {
-    [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0, 1.0]
+    [
+        c[0] as f32 / 255.0,
+        c[1] as f32 / 255.0,
+        c[2] as f32 / 255.0,
+        1.0,
+    ]
 }
 
 fn same(a: [f32; 4], b: [f32; 4]) -> bool {
@@ -47,9 +52,9 @@ fn tris_box(xy: &[f32]) -> ([f64; 4], bool) {
         xs.iter().cloned().fold(f32::MIN, f32::max),
         ys.iter().cloned().fold(f32::MIN, f32::max),
     ];
-    let corner = xy.chunks(2).any(|p| {
-        (p[0] - b[2]).abs() < 1e-3 && (p[1] - b[3]).abs() < 1e-3
-    });
+    let corner = xy
+        .chunks(2)
+        .any(|p| (p[0] - b[2]).abs() < 1e-3 && (p[1] - b[3]).abs() < 1e-3);
     (b.map(f64::from), !corner)
 }
 
@@ -81,8 +86,16 @@ fn ai_layout_is_todays_panel_layout() {
         assert!(near(got, w, 1e-6), "{got:?} != {w:?}");
     }
     let l = panel_layout([0.0, 0.0, 200.0, 300.0], 1.0);
-    assert!(near(l.transcript, [10.0, 179.0, 190.0, 227.0], 1e-6), "{:?}", l.transcript);
-    assert!(near(l.mode, [122.0, 268.0, 190.0, 288.0], 1e-6), "{:?}", l.mode);
+    assert!(
+        near(l.transcript, [10.0, 179.0, 190.0, 227.0], 1e-6),
+        "{:?}",
+        l.transcript
+    );
+    assert!(
+        near(l.mode, [122.0, 268.0, 190.0, 288.0], 1e-6),
+        "{:?}",
+        l.mode
+    );
 }
 
 #[test]
@@ -116,9 +129,16 @@ fn ai_panel_draws_todays_controls_where_panel_layout_puts_them() {
     let body = c.panel_body().expect("panel body");
     let lay = panel_layout(body, s.scale);
     let send = c.frame().rect_of(&Target::AiSend).expect("Send");
-    assert!(near(send, lay.buttons[0], 1.0), "{send:?} vs {:?}", lay.buttons[0]);
+    assert!(
+        near(send, lay.buttons[0], 1.0),
+        "{send:?} vs {:?}",
+        lay.buttons[0]
+    );
     let build = c.frame().rect_of(&Target::AiBuild).expect("Build switch");
-    assert!(build[2] <= lay.mode[2] + 1.0 && build[3] <= lay.title[3] + 1.0, "{build:?}");
+    assert!(
+        build[2] <= lay.mode[2] + 1.0 && build[3] <= lay.title[3] + 1.0,
+        "{build:?}"
+    );
     // The message box is a rounded field over the input rect.
     assert!(
         ops.iter().any(|o| matches!(o, PaintOp::Tris { xy, .. }
@@ -144,7 +164,10 @@ fn dock_is_an_inset_rounded_card_on_the_app_background() {
     );
     // The card stops short of the right edge by today's ~2 px, with rounded corners,
     // and spans the rail and the panel.
-    let tab = c.frame().rect_of(&Target::DockTab(DockTab::Properties)).expect("tab");
+    let tab = c
+        .frame()
+        .rect_of(&Target::DockTab(DockTab::Properties))
+        .expect("tab");
     let card = ops.iter().find_map(|o| match o {
         PaintOp::Tris { xy, .. } => {
             let (b, round) = tris_box(xy);
@@ -202,13 +225,19 @@ fn boxy() -> SelectedObject {
         material: "By Layer".into(),
         geometry: vec![
             ("Type".into(), "polysurface".into()),
-            ("Description".into(), "closed solid polysurface with 6 surfaces.".into()),
+            (
+                "Description".into(),
+                "closed solid polysurface with 6 surfaces.".into(),
+            ),
             ("Faces".into(), "6".into()),
             ("Edges".into(), "12".into()),
             ("Vertices".into(), "8".into()),
             ("Face types".into(), "PLANE 6".into()),
             ("Airtight".into(), "yes".into()),
-            ("Representation".into(), "analytic (exportable as surfaces)".into()),
+            (
+                "Representation".into(),
+                "analytic (exportable as surfaces)".into(),
+            ),
             ("Source".into(), "rebuilt from its recipe (OCCT)".into()),
         ],
         ..Default::default()
@@ -233,10 +262,30 @@ fn properties_rows_are_todays_rows_in_todays_order() {
     assert_eq!(
         labels(&rows),
         [
-            "Type", "Name", "Layer", "Display Color source", "Display Color", "Linetype",
-            "Linetype source", "Linetype scale", "Print source", "Print width source",
-            "Print color", "Print width", "No print", "Material", "", "Description", "Faces",
-            "Edges", "Vertices", "Face types", "Airtight", "Representation", "Source", "",
+            "Type",
+            "Name",
+            "Layer",
+            "Display Color source",
+            "Display Color",
+            "Linetype",
+            "Linetype source",
+            "Linetype scale",
+            "Print source",
+            "Print width source",
+            "Print color",
+            "Print width",
+            "No print",
+            "Material",
+            "",
+            "Description",
+            "Faces",
+            "Edges",
+            "Vertices",
+            "Face types",
+            "Airtight",
+            "Representation",
+            "Source",
+            "",
             "[Details]",
         ]
     );
@@ -256,7 +305,10 @@ fn properties_rows_are_todays_rows_in_todays_order() {
     let rows = property_rows(&[boxy(), other], &[]);
     let l = labels(&rows);
     assert_eq!(l[0], "Selected");
-    assert!(!l.contains(&"Description".to_string()), "no geometry block for many");
+    assert!(
+        !l.contains(&"Description".to_string()),
+        "no geometry block for many"
+    );
     let value = |k: &str| {
         rows.iter()
             .find_map(|r| match r {
@@ -281,9 +333,14 @@ fn properties_draw_dim_labels_and_muted_values() {
     let text = |want: &str| {
         ops.iter()
             .find_map(|o| match o {
-                PaintOp::Text { text, color, x, y, size, .. } if text == want => {
-                    Some((*color, *x, *y, *size))
-                }
+                PaintOp::Text {
+                    text,
+                    color,
+                    x,
+                    y,
+                    size,
+                    ..
+                } if text == want => Some((*color, *x, *y, *size)),
                 _ => None,
             })
             .unwrap_or_else(|| panic!("{want} drawn"))
@@ -297,5 +354,8 @@ fn properties_draw_dim_labels_and_muted_values() {
     assert!((vx - lx - 79.0).abs() < 1.0, "label column {}", vx - lx);
     // "12" is the Edges value, the row under Faces: one 26 px row apart.
     assert!((ly - vy - 26.0).abs() < 1e-3, "rows {ly} {vy}");
-    assert!(c.frame().rect_of(&Target::PropertiesDetails).is_some(), "Details button");
+    assert!(
+        c.frame().rect_of(&Target::PropertiesDetails).is_some(),
+        "Details button"
+    );
 }

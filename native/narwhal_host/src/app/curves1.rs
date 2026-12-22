@@ -2341,7 +2341,10 @@ mod tests {
         }
         typed(&mut a, "SelCrv\nDistribute\nXAxis\n");
         let t = a.hud.cmd.transcript().join("\n");
-        assert!(said(&a, "Distributed 3 item(s) along XAxis (Gap; moved 1)"), "{t}");
+        assert!(
+            said(&a, "Distributed 3 item(s) along XAxis (Gap; moved 1)"),
+            "{t}"
+        );
         let doc = &a.history.authority.as_ref().unwrap().doc;
         let mut centres: Vec<f64> = a
             .scene

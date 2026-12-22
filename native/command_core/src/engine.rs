@@ -7180,9 +7180,13 @@ impl Session {
             CommandId::Box if self.protocol.step_index >= 2 => Some((*points.last()?, z)),
             // CylinderCmd "End of cylinder" / ConeCmd height: through the base point.
             CommandId::Cylinder | CommandId::Cone
-                if self.prims.mode_height_axis(self.command?, &self.protocol, &self.cplane).is_some() =>
+                if self
+                    .prims
+                    .mode_height_axis(self.command?, &self.protocol, &self.cplane)
+                    .is_some() =>
             {
-                self.prims.mode_height_axis(self.command?, &self.protocol, &self.cplane)
+                self.prims
+                    .mode_height_axis(self.command?, &self.protocol, &self.cplane)
             }
             CommandId::Cylinder | CommandId::Cone => {
                 let prompt = self.protocol.prompt();

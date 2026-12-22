@@ -135,16 +135,20 @@ fn status_all_toggles_persist_without_document_changes() {
 }
 
 #[test]
-fn status_outside_viewport_clears_coordinates_and_displays_dash() {
+/// MEASURED today (ui.py `_track_cursor`; PARITY2 #10 pairs): over chrome or outside the
+/// views the readout keeps its last numbers ("v7 retains the last real model
+/// coordinates"); it reads "x - y - z -" only before the cursor has been over a view.
+fn status_outside_viewport_keeps_the_last_coordinates() {
     let mut a = app();
     top(&mut a);
+    assert!(text(&status_bytes(&mut a), "x -  y -  z -"));
     let c = a.scene.camera();
     let (x, y) = (c.x0 + c.width * 0.5, c.y0 + c.height * 0.5);
     a.cursor(x, y);
-    assert!(a.hud.coordinates().is_some());
+    let last = a.hud.coordinates();
+    assert!(last.is_some());
     a.cursor(-10.0, -10.0);
-    assert!(a.hud.coordinates().is_none());
-    assert!(text(&status_bytes(&mut a), "x -  y -  z -"));
+    assert_eq!(a.hud.coordinates(), last, "kept over chrome");
 }
 
 #[test]
@@ -211,22 +215,42 @@ fn status_units_and_tolerance_menus() {
     let rows = a.hud.choose_popup.as_ref().map(|p| p.1.clone()).unwrap();
     assert_eq!(
         rows,
-        ["  0.0001", "  0.001", "* 0.01", "  0.1", "  1", "  Custom\u{2026}"],
+        [
+            "  0.0001",
+            "  0.001",
+            "* 0.01",
+            "  0.1",
+            "  1",
+            "  Custom\u{2026}"
+        ],
         "{:?}",
         a.hud.cmd.transcript()
     );
     let acts = a.popup_actions.take().unwrap();
+    // A new document is today's 0.01 (ticked above); pick 0.001.
     a.popup_pick(acts, 1);
-    assert_eq!(a.history.authority.as_ref().unwrap().doc.units().1, 0.001, "{:?}", a.hud.cmd.transcript());
+    assert_eq!(
+        a.history.authority.as_ref().unwrap().doc.units().1,
+        0.001,
+        "{:?}",
+        a.hud.cmd.transcript()
+    );
     let bytes = status_bytes(&mut a);
-    assert!(text(&bytes, "Absolute Tolerance: 0.001"), "the pane shows the value");
+    assert!(
+        text(&bytes, "Absolute Tolerance: 0.001"),
+        "the pane shows the value"
+    );
     assert!(a.doc_prompt.is_none(), "the unit prompt was answered");
     // Custom…: the value dialog prefilled with the current tolerance; OK applies it.
     toggle(&mut a, "tolerance");
     let acts = a.popup_actions.take().unwrap();
     a.popup_pick(acts, 5);
     assert_eq!(
-        a.hud.dialog.as_ref().map(|d| d.heading().to_string()).as_deref(),
+        a.hud
+            .dialog
+            .as_ref()
+            .map(|d| d.heading().to_string())
+            .as_deref(),
         Some("Absolute Tolerance")
     );
     for _ in 0..5 {
@@ -242,7 +266,12 @@ fn status_units_and_tolerance_menus() {
     let rows = a.hud.choose_popup.as_ref().map(|p| p.1.clone()).unwrap();
     assert_eq!(rows.len(), 6);
     assert!(rows.contains(&"* Millimeters".to_string()), "{rows:?}");
-    assert!(!a.hud.cmd.transcript().iter().any(|l| l.contains("call_menu")));
+    assert!(!a
+        .hud
+        .cmd
+        .transcript()
+        .iter()
+        .any(|l| l.contains("call_menu")));
 }
 
 /// MEASURED today's app (ui.py `_track_cursor` -> `pick_point`, fresh-eyes #11): the

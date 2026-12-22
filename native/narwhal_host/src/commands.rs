@@ -458,36 +458,70 @@ impl Runner {
             .unwrap_or_default()
     }
 
-    /// Command names starting with `prefix` (case-insensitive), sorted: completion rows.
+    /// The autocomplete list for what is typed at an idle prompt, as today's
+    /// `ui._completion_names_for` builds it: every command name plus each implemented
+    /// alias that is not already a name, sorted; then `cmdbar.completion_lists` -- the
+    /// exact-prefix matches, an empty string standing for the blank-line divider (only
+    /// when both groups are non-empty), then the inexact (fuzzy) matches, both ranked
+    /// by pure_core `command_search`. A lone match equal to what is typed is no list.
     pub fn completions(&self, prefix: &str, limit: usize) -> Vec<String> {
-        let p = prefix.trim().to_lowercase();
-        if p.is_empty() {
+        let typed = prefix.trim();
+        if typed.is_empty() {
             return Vec::new();
         }
-        let mut names: Vec<String> = self
-            .catalog
-            .entries()
-            .iter()
-            .filter(|e| e.key.starts_with(&p))
-            .map(|e| e.name.clone())
-            .collect();
-        // Today's order (pure_core command_search `ranked_prefix`): the exact name, then
-        // case-sensitive prefixes, then the rest, each alphabetical (so "E" offers
-        // EdgeSrf before Exit, as today does).
-        let typed = prefix.trim();
-        names.sort_by_key(|n| {
-            let low = n.to_lowercase();
-            let rank = if low == p {
-                0
-            } else if n.starts_with(typed) {
-                1
-            } else {
-                2
-            };
-            (rank, low)
-        });
-        names.truncate(limit);
-        names
+        let mut names: Vec<String> = self.catalog.entries().iter().map(|e| e.name.clone()).collect();
+        // The host-run commands are today's commands too (`COMMANDS`); Options is not.
+        for n in crate::app::HOST_RUN_COMMANDS {
+            if !crate::app::TOOLBAR_ONLY_KEYS.contains(&n.to_lowercase().as_str())
+                && !names.iter().any(|m| m.eq_ignore_ascii_case(n))
+            {
+                names.push(n.to_string());
+            }
+        }
+        let have: std::collections::HashSet<String> = names.iter().map(|n| n.to_lowercase()).collect();
+        for a in self.catalog.aliases() {
+            if self.catalog.alias_implemented(a) && !have.contains(&a.name.to_lowercase()) {
+                names.push(a.name.clone());
+            }
+        }
+        names.sort();
+        let concat: Vec<u8> = names.iter().flat_map(|n| n.bytes()).collect();
+        let lens: Vec<i64> = names.iter().map(|n| n.len() as i64).collect();
+        let usage = vec![0i64; names.len()];
+        let mut out = vec![0u64; names.len()];
+        let (mut exact, mut count) = (0u64, 0u64);
+        // SAFETY: every span is a live, correctly sized local buffer; none overlap.
+        let status = unsafe {
+            narwhal_pure_core::command_search::narwhal_pure_core_command_fuzzy(
+                typed.as_ptr(),
+                typed.len(),
+                concat.as_ptr(),
+                concat.len(),
+                lens.as_ptr(),
+                usage.as_ptr(),
+                lens.len(),
+                out.as_mut_ptr(),
+                out.len(),
+                &mut exact,
+                &mut count,
+            )
+        };
+        if status != 0 {
+            return Vec::new();
+        }
+        let (exact, count) = (exact as usize, count as usize);
+        if count == 1 && names[out[0] as usize].eq_ignore_ascii_case(typed) {
+            return Vec::new();
+        }
+        let mut rows = Vec::with_capacity(count + 1);
+        for (k, &i) in out[..count].iter().enumerate() {
+            if k == exact && exact > 0 {
+                rows.push(String::new());
+            }
+            rows.push(names[i as usize].clone());
+        }
+        rows.truncate(limit);
+        rows
     }
 
     /// The command a typed name resolves to (Tab / Enter at an idle prompt).

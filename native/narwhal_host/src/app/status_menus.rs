@@ -7,8 +7,7 @@
 use super::ctxmenu::Action;
 use super::{App, Changed};
 use narwhal_ui_core::statusbar::{
-    decide_choose_tolerance, decide_choose_units, format_g, STATUS_TOLERANCES,
-    STATUS_UNIT_OPTIONS,
+    decide_choose_tolerance, decide_choose_units, format_g, STATUS_TOLERANCES, STATUS_UNIT_OPTIONS,
 };
 use serde_json::json;
 
@@ -112,7 +111,9 @@ impl App {
         }
         if let Some(tol) = self.history.authority.as_ref().map(|a| a.doc.units().1) {
             if let Ok(f) = narwhal_ui_core::statusbar::format_tolerance_readout(tol) {
-                self.hud.cmd.message(f["log"].as_str().unwrap_or("").to_string());
+                self.hud
+                    .cmd
+                    .message(f["log"].as_str().unwrap_or("").to_string());
             }
         }
         self.sync();
@@ -144,11 +145,7 @@ impl App {
         }
     }
 
-    fn status_decision(
-        &mut self,
-        d: &serde_json::Value,
-        line: impl FnOnce() -> String,
-    ) -> Changed {
+    fn status_decision(&mut self, d: &serde_json::Value, line: impl FnOnce() -> String) -> Changed {
         match d["action"].as_str().unwrap_or("none") {
             "message" => {
                 if let Some(m) = d["message"].as_str() {

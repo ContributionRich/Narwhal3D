@@ -92,10 +92,18 @@ fn geometry_rows(
                 "ON_LineCurve" => "Line".to_string(),
                 "ON_ArcCurve" => if c.circle { "Circle" } else { "Arc" }.to_string(),
                 "ON_PolylineCurve" => {
-                    format!("{} polyline with {} points.", words(closed), c.polyline_points)
+                    format!(
+                        "{} polyline with {} points.",
+                        words(closed),
+                        c.polyline_points
+                    )
                 }
                 "ON_PolyCurve" => {
-                    format!("{} polycurve with {} curve segments.", words(closed), c.segments)
+                    format!(
+                        "{} polycurve with {} curve segments.",
+                        words(closed),
+                        c.segments
+                    )
                 }
                 _ if c.circle => "NURBS circle".into(),
                 _ if c.arc => "NURBS arc".into(),
@@ -126,7 +134,11 @@ fn geometry_rows(
                     "Control points".into(),
                     format!(
                         "{}, count={}",
-                        if c.rational { "rational" } else { "non-rational" },
+                        if c.rational {
+                            "rational"
+                        } else {
+                            "non-rational"
+                        },
                         f.control_points[0]
                     ),
                 ));
@@ -162,7 +174,10 @@ fn geometry_rows(
                 };
                 let mut ex = vec![("End caps".to_string(), caps.to_string())];
                 if e.profiles >= 1 {
-                    let pc = e.profile_class.strip_prefix("ON_").unwrap_or(&e.profile_class);
+                    let pc = e
+                        .profile_class
+                        .strip_prefix("ON_")
+                        .unwrap_or(&e.profile_class);
                     let desc = if pc == "PolyCurve" {
                         format!(
                             "{} polycurve with {} curve segments.",
@@ -183,7 +198,10 @@ fn geometry_rows(
                     format!("{} to {}", pt3([p[0], p[1], p[2]]), pt3([p[3], p[4], p[5]])),
                 ));
                 // today: after Type and Description, before Faces
-                let at = rows.iter().position(|(k, _)| k == "Faces").unwrap_or(rows.len());
+                let at = rows
+                    .iter()
+                    .position(|(k, _)| k == "Faces")
+                    .unwrap_or(rows.len());
                 rows.splice(at..at, ex);
             }
             rows
@@ -192,7 +210,10 @@ fn geometry_rows(
             ("Type".into(), "point".into()),
             (
                 "Description".into(),
-                format!("Point at {}.", pt3([f.extents[0], f.extents[1], f.extents[2]])),
+                format!(
+                    "Point at {}.",
+                    pt3([f.extents[0], f.extents[1], f.extents[2]])
+                ),
             ),
         ],
         _ => vec![
@@ -216,7 +237,12 @@ fn pt3(p: [f64; 3]) -> String {
 }
 
 #[cfg(feature = "exact")]
-fn solid_rows(d: &hd::Document, id: hd::Id, o: &hd::Object, extrusion: bool) -> Vec<(String, String)> {
+fn solid_rows(
+    d: &hd::Document,
+    id: hd::Id,
+    o: &hd::Object,
+    extrusion: bool,
+) -> Vec<(String, String)> {
     let source = if o.master.is_some() {
         "analytic master (OCCT)"
     } else if o.geometry.recipe().is_some() {
@@ -224,7 +250,9 @@ fn solid_rows(d: &hd::Document, id: hd::Id, o: &hd::Object, extrusion: bool) -> 
     } else {
         "its own faces (no master, no recipe)"
     };
-    if o.master.is_none() && o.geometry.user_string(hd::REPRESENTATION_KEY) == Some(hd::ANALYTIC_MASTER) {
+    if o.master.is_none()
+        && o.geometry.user_string(hd::REPRESENTATION_KEY) == Some(hd::ANALYTIC_MASTER)
+    {
         let unknown = "unknown -- the analytic master is missing; this is only its display mesh";
         return vec![
             ("Type".into(), "polysurface".into()),
@@ -254,12 +282,25 @@ fn solid_rows(d: &hd::Document, id: hd::Id, o: &hd::Object, extrusion: bool) -> 
     let desc = if faces == 1 {
         if closed { "closed surface" } else { "surface" }.to_string()
     } else {
-        let phrase = if closed { "closed solid polysurface" } else { "open polysurface" };
+        let phrase = if closed {
+            "closed solid polysurface"
+        } else {
+            "open polysurface"
+        };
         format!("{phrase} with {faces} surfaces.")
     };
     const NAMES: [&str; 11] = [
-        "PLANE", "CYLINDER", "CONE", "SPHERE", "TORUS", "BEZIER", "BSPLINE", "REVOLUTION",
-        "EXTRUSION", "OFFSET", "OTHER",
+        "PLANE",
+        "CYLINDER",
+        "CONE",
+        "SPHERE",
+        "TORUS",
+        "BEZIER",
+        "BSPLINE",
+        "REVOLUTION",
+        "EXTRUSION",
+        "OFFSET",
+        "OTHER",
     ];
     let mut types: Vec<(&str, u64)> = NAMES
         .iter()
@@ -295,7 +336,10 @@ fn solid_rows(d: &hd::Document, id: hd::Id, o: &hd::Object, extrusion: bool) -> 
 fn solid_rows(_: &hd::Document, _: hd::Id, o: &hd::Object, _: bool) -> Vec<(String, String)> {
     vec![
         ("Type".into(), "polysurface".into()),
-        ("Description".into(), "not implemented yet: this build has no exact kernel".into()),
+        (
+            "Description".into(),
+            "not implemented yet: this build has no exact kernel".into(),
+        ),
         ("Representation".into(), describe(o).into()),
     ]
 }
@@ -367,7 +411,10 @@ impl App {
                 // Linetype: the object's own, or its layer's when the source is layer.
                 let lt_id = at.linetype;
                 let linetype = named(
-                    d.linetypes().iter().map(|l| (l.id, l.name.clone())).collect(),
+                    d.linetypes()
+                        .iter()
+                        .map(|l| (l.id, l.name.clone()))
+                        .collect(),
                     lt_id,
                     "Continuous",
                 );
@@ -611,7 +658,10 @@ mod tests {
         row(&mut a, PropField::PrintColor);
         pick(&mut a, 2);
         assert_eq!(attrs(&a).print_color_source, 2);
-        assert_eq!(a.hud.chrome_state.selection[0].print_color_source, "display");
+        assert_eq!(
+            a.hud.chrome_state.selection[0].print_color_source,
+            "display"
+        );
         row(&mut a, PropField::Material);
         pick(&mut a, 2);
         assert_eq!(attrs(&a).material_source, 1);

@@ -67,6 +67,15 @@ pub struct Scene {
     pub(crate) picture_preview: Option<preview::PicturePreview>,
     /// The preview changed since the renderer last took it.
     pub preview_dirty: bool,
+    /// A full re-upload is needed (the drag-hidden set changed).
+    pub upload_dirty: bool,
+    /// Objects a Gumball move drag shows only at their moved position (MEASURED
+    /// today's `_gumball_defer`: the object's own display follows the drag, so the
+    /// original is not drawn where it was).
+    pub drag_hidden: Vec<u32>,
+    /// The drag preview draws in the objects' own shaded colours (a Gumball move), not
+    /// the preview yellow.
+    pub preview_colored: bool,
     wire_ppu: f64,
 }
 
@@ -180,8 +189,8 @@ fn framing_bounds(doc: &Document, shaded: &Shaded, wires: &Wires) -> Option<(P3,
     out
 }
 
-/// Today's face-on Shaded grey for a black-layer solid (148 / 255), see [`Scene::colors`].
-pub const SHADED_FACE_GREY: f32 = 148.0 / 255.0;
+/// A black-layer solid's Shaded base colour: Blender's default material grey, linear 0.8 (see [`Scene::colors`]).
+pub const SHADED_FACE_GREY: f32 = 231.0 / 255.0;
 
 impl Scene {
     pub fn new(doc: Document, width: f64, height: f64) -> Self {
@@ -211,6 +220,9 @@ impl Scene {
             preview: Default::default(),
             picture_preview: None,
             preview_dirty: false,
+            upload_dirty: false,
+            drag_hidden: Vec::new(),
+            preview_colored: false,
             rects: layout::four(),
             exact,
             wire_ppu: 0.0,
@@ -307,18 +319,24 @@ impl Scene {
                 continue;
             }
             let r = self.rects.get(k).copied().unwrap_or([0.0, 0.0, 1.0, 1.0]);
-            let inset = |f: f64, lo: bool| match (f > 1e-9 && f < 1.0 - 1e-9, lo) {
+            let inset = |f: f64, lo: bool, before: f64, after: f64| match (
+                f > 1e-9 && f < 1.0 - 1e-9,
+                lo,
+            ) {
                 (false, _) => 0.0,
-                (true, true) => g_lo,
-                (true, false) => -g_hi,
+                (true, true) => after,
+                (true, false) => -before,
             };
+            // MEASURED today (1920 x 1048, 2560 x 1348): Blender splits in its own y-up
+            // frame, so across a horizontal divider the pane BELOW gives up the smaller
+            // half and the one above it the larger (the top pane ends 3 px early).
             let (l, t) = (
-                x0 + r[0] * w + inset(r[0], true),
-                y0 + r[1] * h + inset(r[1], true),
+                x0 + r[0] * w + inset(r[0], true, g_hi, g_lo),
+                y0 + r[1] * h + inset(r[1], true, g_lo, g_hi),
             );
             let (rr, b) = (
-                x0 + r[2] * w + inset(r[2], false),
-                y0 + r[3] * h + inset(r[3], false),
+                x0 + r[2] * w + inset(r[2], false, g_hi, g_lo),
+                y0 + r[3] * h + inset(r[3], false, g_lo, g_hi),
             );
             (c.x0, c.y0, c.width, c.height) = (l, t, (rr - l).max(1.0), (b - t).max(1.0));
         }
@@ -729,8 +747,19 @@ impl Scene {
             .doc
             .objects
             .iter()
-            .map(|o| self.doc.pictures.contains_key(&o.id))
+            .enumerate()
+            .map(|(k, o)| {
+                self.doc.pictures.contains_key(&o.id) || self.drag_hidden.contains(&(k as u32))
+            })
             .collect();
+        let hide = |mut c: Vec<[f32; 4]>| {
+            for &k in &self.drag_hidden {
+                if let Some(c) = c.get_mut(k as usize) {
+                    c[3] = 0.0;
+                }
+            }
+            c
+        };
         renderer.set_scene_skipping(
             gpu,
             self.centre(),
@@ -748,8 +777,8 @@ impl Scene {
         renderer.set_wires(
             gpu,
             &self.wires,
-            &self.colors(Mode::Shaded, true),
-            &self.colors(Mode::Wireframe, true),
+            &hide(self.colors(Mode::Shaded, true)),
+            &hide(self.colors(Mode::Wireframe, true)),
         );
         let curves: Vec<bool> = self
             .doc
@@ -757,13 +786,14 @@ impl Scene {
             .iter()
             .map(|o| matches!(o.geometry, document::Geometry::Curve(_)))
             .collect();
-        renderer.set_rendered_wires(gpu, &self.wires, &self.colors(Mode::Shaded, true), &curves);
+        renderer.set_rendered_wires(gpu, &self.wires, &hide(self.colors(Mode::Shaded, true)), &curves);
         self.upload_previews(gpu, renderer);
     }
 
     /// Upload only disposable helper layers after pointer motion (no geometry rebuild).
     pub fn upload_previews(&self, gpu: &Gpu, renderer: &mut Renderer) {
-        renderer.set_preview(gpu, &self.preview);
+        let colors = self.preview_colored.then(|| self.colors(renderer.mode, false));
+        renderer.set_preview(gpu, &self.preview, colors.as_deref());
         renderer.set_picture_preview(gpu, self.picture_preview.as_ref());
     }
 
@@ -778,6 +808,14 @@ impl Scene {
         if !unchanged {
             self.picture_preview = next;
             self.preview_dirty = true;
+        }
+    }
+
+    /// Hides `owners` from the main draw until cleared (a Gumball move drag).
+    pub fn set_drag_hidden(&mut self, owners: Vec<u32>) {
+        if self.drag_hidden != owners {
+            self.drag_hidden = owners;
+            self.upload_dirty = true;
         }
     }
 
@@ -1007,9 +1045,12 @@ mod pane_modes {
         };
         let red = [200, 0, 0, 255];
         let opaque = centre(vec![quad(0.0, red, 1), quad(1.0, [0, 0, 200, 255], 2)]);
+        // Exactly what the blue quad alone shows: the studio light's white specular
+        // tints every channel a little, so "no red" is "no more red than blue alone".
+        let blue_alone = centre(vec![quad(1.0, [0, 0, 200, 255], 2)]);
         assert!(
-            opaque[0] < 10 && opaque[2] > 60,
-            "opaque blue hides red: {opaque:?}"
+            opaque == blue_alone && opaque[2] > 60,
+            "opaque blue hides red: {opaque:?} vs blue alone {blue_alone:?}"
         );
         for objects in [
             vec![quad(0.0, red, 1), quad(1.0, [0, 0, 200, 128], 2)],
@@ -1022,8 +1063,10 @@ mod pane_modes {
             );
         }
         // Two glass layers: the nearer (green) must be blended last, so it dominates.
-        let green = [0, 200, 0, 128];
-        let redglass = [200, 0, 0, 128];
+        // Full-strength glass: under today's studio light a face-on face keeps about
+        // 0.37 of its colour, so a 200 channel no longer separates the two orders.
+        let green = [0, 255, 0, 128];
+        let redglass = [255, 0, 0, 128];
         for objects in [
             vec![quad(1.0, green, 1), quad(0.0, redglass, 2)],
             vec![quad(0.0, redglass, 2), quad(1.0, green, 1)],
@@ -1033,9 +1076,10 @@ mod pane_modes {
         }
         // Glass behind an opaque face is hidden by it (depth test still applies).
         let behind = centre(vec![quad(1.0, red, 1), quad(0.0, [0, 0, 200, 128], 2)]);
+        let red_alone = centre(vec![quad(1.0, red, 1)]);
         assert!(
-            behind[2] < 10 && behind[0] > 60,
-            "glass behind red is hidden: {behind:?}"
+            behind == red_alone && behind[0] > 60,
+            "glass behind red is hidden: {behind:?} vs red alone {red_alone:?}"
         );
     }
 
@@ -1573,9 +1617,14 @@ mod pane_modes {
         let face = [-5.5, 1.5, 2.0];
         // The line behind the box: hidden in Shaded, drawn over the face in X-Ray.
         let s = shot_rgb(&shaded, face);
+        // Compared with the face right beside the line: today's studio light (with its
+        // specular) shades a face unevenly across its width.
+        let beside = [-5.0, -1.5, 2.0];
         assert!(
-            shot_darkest(&shaded, behind) + 6 >= sum(s),
-            "Shaded hides it"
+            shot_darkest(&shaded, behind) + 6 >= sum(shot_rgb(&shaded, beside)),
+            "Shaded hides it: darkest {} vs face {}",
+            shot_darkest(&shaded, behind),
+            sum(shot_rgb(&shaded, beside))
         );
         assert!(
             shot_darkest(&xray, behind) + 100 < sum(shot_rgb(&xray, face)),
@@ -1824,10 +1873,12 @@ mod pane_modes {
         }
     }
 
-    /// Shading is linear light: a 50 % grey (sRGB 128) face whose normal meets the key
-    /// light at 0.311 (factor KEY_AMBIENT + KEY_DIFFUSE * 0.311 = 0.867) shows
-    /// sRGB(lin(128/255) * 0.867) = 120, not the gamma-space 128 * 0.867 = 111. The
-    /// shader-encoded fallback (a surface with no sRGB view) matches the sRGB target.
+    /// Shading is linear light: a 50 % grey (sRGB 128) face tilted 60 degrees, normal
+    /// (0, -0.866, 0.5) in view space, lit by today's Workbench studio.sl model
+    /// (render::STUDIO_ROUGHNESS) shows 65 when its colour is first decoded to linear
+    /// light, and 94 if the shader lit the sRGB value directly (both computed with the
+    /// same model). The shader-encoded fallback (a surface with no sRGB view) matches
+    /// the sRGB target.
     #[test]
     fn shading_is_linear_light_on_both_target_kinds() {
         let tilt = 60f64.to_radians();
@@ -1866,7 +1917,7 @@ mod pane_modes {
             shown.push(at(w / 2 + 6, h / 2 + 2) as i32);
         }
         for face in shown {
-            assert!((face - 120).abs() <= 2, "lit face {face}");
+            assert!((face - 65).abs() <= 2, "lit face {face}");
         }
     }
 
@@ -1879,11 +1930,14 @@ mod pane_modes {
             id: [1; 16],
             color: [50, 50, 200, 255],
             geometry: document::Geometry::Mesh {
+                // Half a unit above the CPlane (on z = 0 the face z-fights the grid) and
+                // 6 x 6 units, so the face itself -- not only its anti-aliased rim --
+                // shows in the small panes under today's dimmer studio light.
                 vertices: vec![
-                    [1.0, -1.0, 0.0],
-                    [7.0, -1.0, 0.0],
-                    [7.0, 1.0, 0.0],
-                    [1.0, 1.0, 0.0],
+                    [1.0, -3.0, 0.5],
+                    [7.0, -3.0, 0.5],
+                    [7.0, 3.0, 0.5],
+                    [1.0, 3.0, 0.5],
                 ],
                 triangles: vec![[0, 1, 2], [0, 2, 3]],
             },
@@ -1908,7 +1962,12 @@ mod pane_modes {
         };
         // Pixel sizes from the rects: the left column gives up the smaller half of the
         // gap, Perspective (after the divider) the larger; Perspective is full height.
-        assert_eq!(size(&s, 0), ((100.0 - g) as u32, (60.0 - g) as u32));
+        // Across the horizontal divider the TOP pane gives up the larger half (today
+        // splits in Blender's y-up frame).
+        assert_eq!(
+            size(&s, 0),
+            ((100.0 - g) as u32, (60.0 - VIEW_GAP_AFTER) as u32)
+        );
         assert_eq!(size(&s, 1), ((100.0 - (VIEW_GAP - g)) as u32, 120));
         for v in &mut s.views {
             v.camera.zoom_extents([-8.0; 3], [8.0; 3]);
@@ -1939,7 +1998,10 @@ mod pane_modes {
         assert_eq!(size(&s, 3).0, (80.0 - VIEW_GAP) as u32);
         s.close_view().unwrap();
         assert_eq!(s.rects, layout::three());
-        assert_eq!(size(&s, 0), ((100.0 - g) as u32, (60.0 - g) as u32));
+        assert_eq!(
+            size(&s, 0),
+            ((100.0 - g) as u32, (60.0 - VIEW_GAP_AFTER) as u32)
+        );
         assert_eq!(
             s.views[1].camera.cplane,
             camera::CPLANE_RIGHT,
@@ -2136,7 +2198,8 @@ impl SceneCache {
     ) {
         let (w, h, format) = (target.width(), target.height(), target.format());
         let key = scene.draw_key(self.generation, w, h);
-        let fits = matches!(&self.texture, Some((_, tw, th, f)) if (*tw, *th, *f) == (w, h, format));
+        let fits =
+            matches!(&self.texture, Some((_, tw, th, f)) if (*tw, *th, *f) == (w, h, format));
         if !fits {
             let views: Vec<wgpu::TextureFormat> = view_format.into_iter().collect();
             let t = gpu.device.create_texture(&wgpu::TextureDescriptor {
@@ -2168,7 +2231,9 @@ impl SceneCache {
         }
         let mut enc = gpu
             .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("scene cache copy") });
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("scene cache copy"),
+            });
         enc.copy_texture_to_texture(
             tex.as_image_copy(),
             target.as_image_copy(),
@@ -2179,5 +2244,45 @@ impl SceneCache {
             },
         );
         gpu.queue.submit([enc.finish()]);
+    }
+}
+
+/// How the main window opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowStart {
+    pub maximized: bool,
+    /// Logical size: the restored (un-maximized) size, or the window's size when not
+    /// maximized.
+    pub size: (u32, u32),
+}
+
+/// The main window at startup. Today's app (Blender's main window) opens maximized on
+/// every start, direct or through the welcome window, and does not keep a size between
+/// sessions (DERIVED: Blender's default initial window state is maximized; the app saves
+/// no window geometry in its preferences). `--size W H` (scripted runs) opens at
+/// exactly that size. Before this the window opened at winit's 800 x 600 default.
+pub fn window_start(size: Option<(u32, u32)>) -> WindowStart {
+    match size {
+        Some(size) => WindowStart {
+            maximized: false,
+            size,
+        },
+        // OURS: the size it restores to when un-maximized.
+        None => WindowStart {
+            maximized: true,
+            size: (1280, 800),
+        },
+    }
+}
+
+#[cfg(test)]
+mod window_start_tests {
+    #[test]
+    fn the_window_opens_maximized_unless_a_size_is_given() {
+        let w = super::window_start(None);
+        assert!(w.maximized, "today's app opens maximized");
+        assert!(w.size.0 > 800 && w.size.1 > 600, "never winit's 800 x 600");
+        let s = super::window_start(Some((1600, 1000)));
+        assert_eq!((s.maximized, s.size), (false, (1600, 1000)));
     }
 }

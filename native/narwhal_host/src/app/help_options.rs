@@ -189,7 +189,7 @@ mod tests {
         // Export via the prompt: every alias as alias=macro.
         let out = dir.join("out.txt");
         typed(&mut a, "OptionsExport\n");
-        assert!(last(&a).contains("Alias file path"), "{}", last(&a));
+        assert!(a.prompt().contains("Alias file path"), "{}", a.prompt());
         typed(&mut a, &format!("{}\n", out.display()));
         assert!(
             last(&a).contains(&format!("exported {} alias(es)", n0 + 2)),

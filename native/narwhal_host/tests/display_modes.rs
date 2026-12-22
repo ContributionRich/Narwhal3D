@@ -49,7 +49,11 @@ fn cylinder_wires_are_only_analytic_edges_and_isos() {
     assert!(!d.isos.is_empty());
     // MEASURED (parity shade/kinds): today draws the two circles, not the seam and
     // not the isocurves. (This test used to expect both.)
-    assert_eq!(d.edge_seams.iter().filter(|&&s| s).count(), 1, "OCCT: one seam");
+    assert_eq!(
+        d.edge_seams.iter().filter(|&&s| s).count(),
+        1,
+        "OCCT: one seam"
+    );
     let expected: Vec<_> = d
         .edges
         .iter()
@@ -216,7 +220,11 @@ fn a_real_edge_beside_a_seam_stays_drawn() {
         480.0,
     );
     let d = s.exact.get(&[1; 16]).expect("exact slotted cylinder");
-    assert_eq!(d.edge_seams.iter().filter(|&&s| s).count(), 1, "OCCT: one seam");
+    assert_eq!(
+        d.edge_seams.iter().filter(|&&s| s).count(),
+        1,
+        "OCCT: one seam"
+    );
     let drawn: Vec<&[[f64; 3]]> = (0..s.wires.owner.len())
         .map(|k| &s.wires.points[s.wires.offsets[k] as usize..s.wires.offsets[k + 1] as usize])
         .collect();
@@ -225,6 +233,9 @@ fn a_real_edge_beside_a_seam_stays_drawn() {
         drawn.iter().any(|l| on(l, 0.02)),
         "the slot's edge 0.02 beside the seam is a real edge and must be drawn"
     );
-    assert!(!drawn.iter().any(|l| on(l, 0.0)), "the seam itself is not drawn");
+    assert!(
+        !drawn.iter().any(|l| on(l, 0.0)),
+        "the seam itself is not drawn"
+    );
     assert_eq!(drawn.len(), d.edges.len() - 1, "every edge but the seam");
 }

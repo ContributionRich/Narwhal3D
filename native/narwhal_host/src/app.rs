@@ -10,6 +10,7 @@ use crate::geom;
 use crate::render::Mode;
 use crate::snap::{self, Modes, Snapped};
 use crate::tess::P3;
+#[allow(unused_imports)]
 use crate::ui::{self, Action, Click, HostUi, Marks};
 use crate::Scene;
 use narwhal_command_core::catalog::Executor;
@@ -784,6 +785,11 @@ pub const HOST_RUN_COMMANDS: [&str; 126] = [
     "Paste",
 ];
 
+/// Keys today has only as toolbar actions (ui.py `TOOLBAR_UI_ACTIONS["options"]`), so
+/// they stay out of the autocomplete list like today's. An exact typed `Options` still
+/// opens the Options window: a logged native extra (NEW-NATIVE-FEATURES).
+pub const TOOLBAR_ONLY_KEYS: [&str; 1] = ["options"];
+
 /// Chrome command keys the host runs itself (view commands and history), besides the
 /// native catalog's.
 /// MEASURED today's window (mouse_qa `windows`, 2026-12-22): Blender's title for the
@@ -1238,6 +1244,47 @@ fn ask_print_path(choose: FileChooser, destination: usize, start: &std::path::Pa
 fn unit(v: P3) -> Option<P3> {
     let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
     (n > 1e-12).then(|| v.map(|c| c / n))
+}
+
+/// `q` cut to the pane rectangle (Sutherland-Hodgman), as a fan of triangles.
+pub(crate) fn clip_tri_to_pane(
+    cam: &crate::camera::Camera,
+    q: [[f64; 2]; 3],
+) -> Vec<[(f64, f64); 3]> {
+    let (x0, y0, x1, y1) = (cam.x0, cam.y0, cam.x0 + cam.width, cam.y0 + cam.height);
+    let mut poly: Vec<[f64; 2]> = q.to_vec();
+    for (axis, lim, keep_le) in [
+        (0, x0, false),
+        (0, x1 - 1e-6, true),
+        (1, y0, false),
+        (1, y1 - 1e-6, true),
+    ] {
+        let inside = |p: &[f64; 2]| {
+            if keep_le {
+                p[axis] <= lim
+            } else {
+                p[axis] >= lim
+            }
+        };
+        let mut out = Vec::new();
+        for i in 0..poly.len() {
+            let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+            if inside(&a) {
+                out.push(a);
+            }
+            if inside(&a) != inside(&b) {
+                let t = (lim - a[axis]) / (b[axis] - a[axis]);
+                out.push([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]);
+            }
+        }
+        poly = out;
+        if poly.len() < 3 {
+            return Vec::new();
+        }
+    }
+    (1..poly.len() - 1)
+        .map(|i| [poly[0], poly[i], poly[i + 1]].map(|p| (p[0], p[1])))
+        .collect()
 }
 
 impl App {
@@ -2714,7 +2761,13 @@ impl App {
 
     /// The nearest picked point of the running command within the snap radius, and its
     /// pixel distance (`_in_progress_snap_targets`; End or Point snaps).
-    fn in_progress_snap(&self, camera: &crate::camera::Camera, x: f64, y: f64, modes: Modes) -> Option<(P3, f64)> {
+    fn in_progress_snap(
+        &self,
+        camera: &crate::camera::Camera,
+        x: f64,
+        y: f64,
+        modes: Modes,
+    ) -> Option<(P3, f64)> {
         if !modes.osnap {
             return None;
         }
@@ -2951,10 +3004,8 @@ impl App {
         let r = Chrome::regions_state(self.width, self.height, st);
         let rail_x = r.right[2] - RIGHT_RAIL_W * s;
         let min = Chrome::DOCK_MIN_W * s;
-        // The drawn band is narrower than the dock width by the area seam.
-        let seam = narwhal_host_chrome::metrics::area_seam(s);
-        let max = (rail_x - r.viewport[0] - min + seam).max(min);
-        let w = (rail_x - edge + seam).clamp(min, max) / s;
+        let max = (rail_x - r.viewport[0] - min).max(min);
+        let w = (rail_x - edge).clamp(min, max) / s;
         if (w - st.dock_width).abs() > 1e-9 {
             self.hud.chrome_state.dock_width = w;
             if self.width > 0 {
@@ -3116,7 +3167,7 @@ impl App {
         let completions = if active {
             Vec::new()
         } else {
-            self.runner.completions(&text, ui::MAX_COMPLETIONS)
+            self.runner.completions(&text, narwhal_ui_core::completion::MAX_COMPLETIONS)
         };
         if completions != self.hud.completions {
             self.hud.highlight = 0;
@@ -3252,7 +3303,14 @@ impl App {
             .position(|&k| k == self.scene.active);
         let snapped = self.cursor.and_then(|(x, y)| self.snapped(x, y));
         let world = self.hud.readout_world();
-        let coordinates = self.cursor.and_then(|(x, y)| {
+        // MEASURED ui.py `_track_cursor`: over chrome (toolbars, menus, the bars) the
+        // readout keeps its last numbers; inside the viewport area but off every pane it
+        // clears.
+        let [ax0, ay0, aw, ah] = self.scene.area;
+        let over_views = self
+            .cursor
+            .is_some_and(|(x, y)| x >= ax0 && x < ax0 + aw && y >= ay0 && y < ay0 + ah);
+        let coordinates = self.cursor.filter(|_| over_views).and_then(|(x, y)| {
             let camera = self.view_camera(x, y)?;
             // MEASURED ui.py `_track_cursor` -> `pick_point`: the readout is the cursor
             // ray on the pane's CPlane, with no object snap (z 0 over a box in Perspective).
@@ -3265,7 +3323,9 @@ impl App {
             let [origin, ax, ay, az] = camera.cplane;
             Some([ax, ay, az].map(|axis| (0..3).map(|i| (p[i] - origin[i]) * axis[i]).sum()))
         });
-        self.hud.set_coordinates(coordinates);
+        if over_views {
+            self.hud.set_coordinates(coordinates);
+        }
         let mut ghost = None;
         if active || self.crv3.is_some() {
             if let Some(s) = snapped {
@@ -4126,7 +4186,10 @@ impl App {
         }
         // Today's app prints the command's help line when the command starts.
         let first = first.trim_start_matches(['_', '-', '!']);
+        // A host-run name of its own (Options) never borrows a neighbour's line.
+        let own = HOST_RUN_COMMANDS.iter().any(|c| c.eq_ignore_ascii_case(first));
         let help = crate::help_lines::help_line(first).or_else(|| {
+            (!own).then_some(())?;
             self.runner
                 .resolve(first)
                 .and_then(|n| crate::help_lines::help_line(&n))
@@ -5036,6 +5099,22 @@ impl App {
         other.then(|| "A command".to_string())
     }
 
+    /// Whether a command or private intake owns the command line, i.e. Esc has
+    /// something to cancel (every `Action::Cancel` arm in `key` below).
+    fn prompt_owned(&self) -> bool {
+        self.running_label().is_some()
+            || self.objc.is_some()
+            || self.setc.is_some()
+            || self.zoomdyn.is_some()
+            || self.layc.is_some()
+            || self.cagec.is_some()
+            || self.selc.is_some()
+            || self.nzc.is_some()
+            || self.tracing.is_some()
+            || self.pick_for.is_some()
+            || self.selecting
+    }
+
     fn undo(&mut self, redo: bool) -> Changed {
         // No history step may race a held Gumball or grip drag: the first Undo
         // abandons it (nothing applied), like Esc.
@@ -5168,11 +5247,23 @@ impl App {
         if key == Key::Esc
             && self.hud.cmd.preedit().is_empty()
             && !self.hud.cmd.text().is_empty()
-            && self.running_label().is_some()
+            && self.prompt_owned()
         {
             self.hud.cmd.clear();
         }
-        let action = self.hud.key(key, mods, text);
+        // MEASURED ui.py ESCAPE -> AppState.cancel: with no command or prompt running,
+        // the controller's cancel queues nothing, so the typed text stays (only the
+        // rest of Esc happens).
+        let idle_keep = key == Key::Esc
+            && self.hud.cmd.preedit().is_empty()
+            && !self.hud.cmd.text().is_empty()
+            && !self.hud.cmd.active
+            && !self.prompt_owned();
+        let action = if idle_keep {
+            Action::Cancel
+        } else {
+            self.hud.key(key, mods, text)
+        };
         let mut changed = match action {
             Action::None => return Changed::default(),
             Action::Redraw => Changed {
@@ -5369,6 +5460,7 @@ impl App {
                         !line.contains(' ')
                             && self.runner.catalog().get(&line.to_lowercase()).is_none()
                             && by_name_command(&line).is_none()
+                            && !HOST_RUN_COMMANDS.iter().any(|c| c.eq_ignore_ascii_case(&line))
                             && !HOST_CHROME_KEYS.contains(&line.to_lowercase().as_str())
                             && !n.is_empty()
                     })
@@ -6062,7 +6154,14 @@ impl App {
         }
         // The viewport tab strip consumes its press: a tab (or "+") never activates
         // the pane under the strip first.
-        if popup_open || self.hud.view_tab_at(x, y).is_none() {
+        // A row of an open choice popup takes the press; it never activates the pane
+        // drawn under the menu (MEASURED today: picking a Gumball menu entry keeps the
+        // active pane, so the widget's frame does not jump).
+        let on_popup_row = self
+            .hud
+            .choose_layout()
+            .is_some_and(|(f, _, _)| x >= f[0] && x < f[0] + f[2] && y >= f[1] && y < f[1] + f[3]);
+        if !on_popup_row && (popup_open || self.hud.view_tab_at(x, y).is_none()) {
             self.activate_at(x, y);
         }
         if self.scene.view_at(x, y).is_some() {
@@ -6922,9 +7021,12 @@ impl App {
         }
         let cam = &self.scene.views[view].camera;
         let o = self.gum_menu.offset;
-        let [_, x, y, n] = cam.cplane;
+        // MEASURED ui.py gumball_frame: ONE world-space widget for every pane, framed
+        // by the ACTIVE pane's CPlane (or view); each pane only sizes it in pixels.
+        let active = &self.scene.views[self.scene.active.min(self.scene.views.len() - 1)].camera;
+        let [_, x, y, n] = active.cplane;
         // The box is taken in the alignment's frame (a turn changes only the axes).
-        let mut aligned = gumball_menu::align_axes(self.gum_menu.align, [x, y, n], cam.rotation);
+        let mut aligned = gumball_menu::align_axes(self.gum_menu.align, [x, y, n], active.rotation);
         if self.gum_menu.align == gumball_menu::Align::Object {
             if let Ok(Some((_, axes))) = self.object_alignment_frame() {
                 aligned = axes;
@@ -6932,7 +7034,29 @@ impl App {
         }
         let c = self.selection_centre_in(Some(aligned))?;
         let axes = self.gum_menu.turn.unwrap_or(aligned);
-        crate::gumball::widget_with(cam, [c[0] + o[0], c[1] + o[1], c[2] + o[2]], axes)
+        let mut w = crate::gumball::widget_with(cam, [c[0] + o[0], c[1] + o[1], c[2] + o[2]], axes)?;
+        if self.gumball_extrude_available() {
+            w.handles = narwhal_host_gumball::handles(w.frame.origin, w.frame.axes, w.size, Some(cam.forward()), true);
+        }
+        Some(w)
+    }
+
+    /// MEASURED ui.py `_extrude_handle_available`: the Extrude dots show for curves and
+    /// one-face (planar) surfaces -- never for a polysurface, a solid, a point or a mesh,
+    /// nor for grips or sub-object picks (picked faces: not in the native host yet).
+    fn gumball_extrude_available(&self) -> bool {
+        let doc = &self.scene.doc;
+        !self.scene.selected.is_empty()
+            && self.sel_points.is_empty()
+            && self.sel_parts.is_empty()
+            && self.scene.selected.iter().all(|&k| match doc.objects.get(k as usize) {
+                Some(o) => match &o.geometry {
+                    Geometry::Curve(_) => true,
+                    Geometry::Solid(_) => effects_surfaces::is_planar_surface(doc, &o.id_string()),
+                    _ => false,
+                },
+                None => false,
+            })
     }
 
     /// A press on a Gumball handle begins its drag; true when the Gumball took it.
@@ -7045,6 +7169,13 @@ impl App {
                 crate::preview::transformed(&self.scene.shaded, &self.scene.selected, &g.total)
             }
         };
+        // MEASURED today's `_gumball_defer`: a move drag moves the object's own display
+        // (its own shading; the original is not left behind); an extrusion's sides stay
+        // a preview beside the kept original.
+        let moving = g.moved && g.extrude.is_none() && !g.copy;
+        let hidden = if moving { self.scene.selected.clone() } else { Vec::new() };
+        self.scene.preview_colored = moving;
+        self.scene.set_drag_hidden(hidden);
         self.scene.set_preview(preview);
     }
 
@@ -7057,6 +7188,8 @@ impl App {
         }
         self.gum_alt = None;
         self.scene.set_preview(Default::default());
+        self.scene.set_drag_hidden(Vec::new());
+        self.scene.preview_colored = false;
         self.hud.cmd.message("Gumball drag cancelled");
         true
     }
@@ -7066,6 +7199,8 @@ impl App {
         let g = self.gum.take().expect("checked");
         self.gum_alt = None;
         self.scene.set_preview(Default::default());
+        self.scene.set_drag_hidden(Vec::new());
+        self.scene.preview_colored = false;
         let redraw = Changed {
             redraw: true,
             ..Default::default()
@@ -7206,32 +7341,33 @@ impl App {
             redraw: true,
             ..Default::default()
         };
-        let curves: Vec<crate::document::NurbsCurve> = self
+        // MEASURED ui.py `_extrude_commit` / bridge.gumball_extrude: a curve gives a
+        // capped solid when closed and planar (a surface otherwise); a planar surface its
+        // ExtrudeSrf solid, or the open sides with Ctrl (open). The originals stay.
+        let doc = &self.scene.doc;
+        let objs: Vec<&crate::document::Object> = self
             .scene
             .selected
             .iter()
-            .filter_map(|&k| self.scene.doc.objects.get(k as usize))
-            .filter_map(|o| match &o.geometry {
-                Geometry::Curve(c) => Some(c.clone()),
-                _ => None,
-            })
+            .filter_map(|&k| doc.objects.get(k as usize))
             .collect();
-        if curves.len() != self.scene.selected.len() || curves.is_empty() {
-            self.hud.cmd.message(
-                "Gumball: extruding surfaces and solids is not implemented in the native host yet"
-                    .to_string(),
-            );
+        if objs.is_empty() {
             return quiet;
         }
-        let made: Result<Vec<Geometry>, String> = curves
+        let made: Result<Vec<Geometry>, String> = objs
             .iter()
-            .map(|c| {
-                let solid = !open && closed_planar(c);
-                exact_solid(
+            .map(|o| match &o.geometry {
+                Geometry::Curve(c) => exact_solid(
                     "extrusion",
                     serde_json::json!({"kind": "extrusion", "profile": extrusion_profile(c),
-                        "dir": v, "both": false, "solid": solid}),
-                )
+                        "dir": v, "both": false, "solid": !open && closed_planar(c)}),
+                ),
+                Geometry::Solid(_) => effects_surfaces::surface_extrusion(doc, &o.id_string(), v, !open)
+                    .and_then(|r| exact_solid("extrusion", r)),
+                _ => Err(format!(
+                    "{}: extruding this kind of object is not implemented in the native host yet",
+                    o.id_string()
+                )),
             })
             .collect();
         let before: BTreeSet<[u8; 16]> = self.scene.doc.objects.iter().map(|o| o.id).collect();
@@ -7425,7 +7561,14 @@ impl App {
                 Some(g) => {
                     let mut w = g.widget.clone();
                     let o = narwhal_host_gumball::apply(&g.total, w.frame.origin);
-                    if let Some(n) = crate::gumball::widget(cam, o) {
+                    let dots = w
+                        .handles
+                        .iter()
+                        .any(|h| h.kind == narwhal_host_gumball::KIND_EXTRUDE_HANDLE);
+                    if let Some(mut n) = crate::gumball::widget_with(cam, o, w.frame.axes) {
+                        if dots {
+                            n.handles = narwhal_host_gumball::handles(o, n.frame.axes, n.size, Some(cam.forward()), true);
+                        }
                         w = n;
                     }
                     Some(w)
@@ -7457,19 +7600,17 @@ impl App {
                     }
                 }
                 for (q, shaded) in solids {
-                    let t = |a: [f64; 2]| (a[0], a[1]);
-                    // Lines are clipped to the pane; a solid outside it would draw in a
-                    // neighbouring pane (a stray triad), so only whole-inside ones draw.
-                    if !q.iter().all(|a| cam.contains(a[0], a[1])) {
-                        continue;
+                    // MEASURED ui.py draw_gumball: the pane's scissor cuts a cone that
+                    // pokes past the pane edge; it is never dropped whole, and never
+                    // spills into a neighbouring pane.
+                    for t in clip_tri_to_pane(cam, q) {
+                        marks.gumball_tris.push((shaded, t));
                     }
-                    marks
-                        .gumball_tris
-                        .push((shaded, [t(q[0]), t(q[1]), t(q[2])]));
                 }
             }
             // The preview: the selection's display wires under the running matrix.
             if let Some(g) = self.gum.as_ref().filter(|g| g.moved) {
+                let moving = g.extrude.is_none() && !g.copy;
                 let w = &self.scene.wires;
                 for (i, owner) in w.owner.iter().enumerate() {
                     if !self.scene.selected.contains(owner) {
@@ -7481,7 +7622,11 @@ impl App {
                         let b = narwhal_host_gumball::apply(&g.total, s[1]);
                         if let (Some(a), Some(b)) = (snap::project(cam, a), snap::project(cam, b)) {
                             if let Some(seg) = clip(cam, a, b) {
-                                marks.preview.push(seg);
+                                if moving {
+                                    marks.moved.push(seg);
+                                } else {
+                                    marks.preview.push(seg);
+                                }
                             }
                         }
                     }
@@ -7802,7 +7947,8 @@ mod tests {
         assert_eq!(a.hud.cmd.text(), "Line");
         // Unknown names say so (a refused catalog name says so too: `NATIVE_HOST_REFUSED`
         // is empty now, see refused_catalog_command_names_itself_and_changes_nothing).
-        typed(&mut a, "\u{1b}Qqqzzz\n");
+        a.hud.cmd.clear(); // idle Esc keeps typed text, like today
+        typed(&mut a, "Qqqzzz\n");
         assert_eq!(last(&a), "Unknown command: 'Qqqzzz'  (type Help)");
     }
 
@@ -8428,10 +8574,18 @@ mod tests {
         assert_eq!(find(menu("Transform"), "distribute"), Some(true));
         let last = |a: &App| a.hud.cmd.transcript().last().cloned().unwrap_or_default();
         a.run_chrome_command("distribute");
-        assert!(last(&a).starts_with("Select objects to distribute"), "{}", last(&a));
+        assert!(
+            last(&a).starts_with("Select objects to distribute"),
+            "{}",
+            last(&a)
+        );
         a.key(Key::Esc, 0, "");
         a.run_chrome_command("planethroughpt");
-        assert!(last(&a).starts_with("Select three or more point objects"), "{}", last(&a));
+        assert!(
+            last(&a).starts_with("Select three or more point objects"),
+            "{}",
+            last(&a)
+        );
     }
 
     /// The host's key route with a menubar menu open (Blender menus are modal): arrows,
@@ -8492,6 +8646,107 @@ mod tests {
         assert_eq!(a.hud.cmd.text(), "z");
     }
 
+    /// #15: a window resize keeps every view centred on its target, as today's does
+    /// (MEASURED: today at 1920 x 1048 -> 1400 x 900 keeps the world origin at the Top
+    /// pane's centre), and the zoom follows the pane's larger side (Blender's viewfac).
+    #[test]
+    fn views_stay_centred_on_window_resize() {
+        let mut a = App::new(
+            Scene::new(Document::default(), 10.0, 10.0),
+            Mode::Shaded,
+            1048,
+        );
+        a.width = 1920;
+        a.enable_chrome().unwrap();
+        a.resize(1920, 1048);
+        let before: Vec<(f64, [f64; 3])> = a
+            .scene
+            .views
+            .iter()
+            .map(|v| {
+                let c = &v.camera;
+                (c.pixels_per_unit() / c.width.max(c.height), c.target)
+            })
+            .collect();
+        for (w, h) in [(1400u32, 900u32), (2560, 1348), (1920, 1048)] {
+            a.resize(w, h);
+            for (v, (k, target)) in a.scene.views.iter().zip(&before) {
+                let c = &v.camera;
+                assert_eq!(&c.target, target, "{}: the target stays", v.name);
+                let (o, d) = c.ray(c.x0 + c.width / 2.0, c.y0 + c.height / 2.0);
+                // The ray through the pane's centre passes through the target.
+                let t = [0, 1, 2]
+                    .map(|i| (target[i] - o[i]) * d[i])
+                    .iter()
+                    .sum::<f64>();
+                let miss = [0, 1, 2].map(|i| o[i] + d[i] * t - target[i]);
+                assert!(
+                    miss.iter().all(|m| m.abs() < 1e-6),
+                    "{} at {w}x{h}: centre misses the target by {miss:?}",
+                    v.name
+                );
+                let k2 = c.pixels_per_unit() / c.width.max(c.height);
+                assert!(
+                    (k2 - k).abs() < 1e-9 * k.abs(),
+                    "{}: zoom follows max(w, h)",
+                    v.name
+                );
+            }
+        }
+    }
+
+    /// #15: every pane edge, gap and title chip where today's app draws them, MEASURED
+    /// on fresh captures of today's app at 1920 x 1048 (scale 1) and 2560 x 1348 (1.3):
+    /// outer pane edges (outline included) `[x0, y0, x1, y1)`, y down.
+    #[test]
+    fn panes_and_titles_sit_where_todays_app_draws_them() {
+        let frame = |w: u32, h: u32, s: f64| {
+            let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+            a.width = w;
+            a.hud.chrome_state.scale = s;
+            a.enable_chrome().unwrap();
+            a.resize(w, h);
+            a.hud.encode(w, h, &mut mono).unwrap();
+            a
+        };
+        let pane = |a: &App, name: &str| {
+            let c = &a
+                .scene
+                .views
+                .iter()
+                .find(|v| v.name == name)
+                .unwrap()
+                .camera;
+            [c.x0, c.y0, c.x0 + c.width, c.y0 + c.height].map(|v| v.round())
+        };
+        let a = frame(1920, 1048, 1.0);
+        assert_eq!(pane(&a, "Top"), [129.0, 180.0, 881.0, 592.0]);
+        assert_eq!(pane(&a, "Perspective"), [886.0, 180.0, 1637.0, 592.0]);
+        assert_eq!(pane(&a, "Front"), [129.0, 597.0, 881.0, 1010.0]);
+        assert_eq!(pane(&a, "Right"), [886.0, 597.0, 1637.0, 1010.0]);
+        let chip = |a: &App, name: &str| {
+            let i = a
+                .hud
+                .marks
+                .views
+                .iter()
+                .position(|(_, n)| n == name)
+                .unwrap();
+            a.hud.view_chrome(i).unwrap().chip.map(|v| v.round())
+        };
+        // Title chips: 10 px in from Blender's region (1 px outside the outline), as tall
+        // as the label's glyphs plus the pads -- "Top" 24 px, "Front" 21 px.
+        let top = chip(&a, "Top");
+        assert_eq!([top[0], top[1], top[3]], [134.0, 189.0, 213.0]);
+        let front = chip(&a, "Front");
+        assert_eq!([front[0], front[1], front[3]], [134.0, 606.0, 627.0]);
+        let a = frame(2560, 1348, 1.3);
+        assert_eq!(pane(&a, "Top"), [167.0, 232.0, 1178.0, 762.0]);
+        assert_eq!(pane(&a, "Right"), [1183.0, 767.0, 2193.0, 1299.0]);
+        let top = chip(&a, "Top");
+        assert_eq!([top[0], top[1], top[3]], [174.0, 244.0, 275.0]);
+    }
+
     #[test]
     fn chrome_regions_menus_and_toolbar_buttons_drive_the_host() {
         use narwhal_host_chrome::Target;
@@ -8502,20 +8757,20 @@ mod tests {
         a.resize(w, h);
         a.hud.encode(w, h, &mut mono).unwrap();
         let r = narwhal_host_chrome::Chrome::regions(w, h, 1.0);
-        // MEASURED drawn height: design 37 less the 2 px area seam.
+        // MEASURED: the dark band is 35 px of design.STATUS_H 37 (Blender's area edge).
         assert_eq!(r.status[3] - r.status[1], 35.0);
         assert_eq!(r.console[3] - r.console[1], 75.0);
         let v = r.viewport;
         // Today's panes stand PANE_GAP inside the side panels, PANE_GAP_BOTTOM above
         // the status bar.
-        // MEASURED: 5 px each side, 2 px above the status bar, at every scale.
+        // MEASURED: 5 px left, 3 px right, 3 px above the status bar, at every scale.
         assert_eq!(
             a.scene.area,
             [
                 v[0] + 5.0,
                 h as f64 - v[3],
-                v[2] - v[0] - 10.0,
-                v[3] - v[1] - 2.0
+                v[2] - v[0] - 8.0,
+                v[3] - v[1] - 3.0
             ]
         );
         assert!(
@@ -8756,8 +9011,12 @@ mod tests {
             let reopened = auth.object(hd::Id(brep.id)).unwrap();
             let types = reopened.master.as_ref().expect("adopted").summary["face_types"].clone();
             assert_eq!(types, serde_json::json!({"PLANE": 6}), "{types}");
-            assert!(a.scene.doc.objects.iter().any(|o| o.id == brep.id
-                && matches!(o.geometry, Geometry::Solid(_))));
+            assert!(a
+                .scene
+                .doc
+                .objects
+                .iter()
+                .any(|o| o.id == brep.id && matches!(o.geometry, Geometry::Solid(_))));
         } else {
             assert!(a.scene.doc.objects.iter().any(|o| matches!(&o.geometry,
                 Geometry::Brep { faces, .. } if faces.len() == 6
@@ -10436,7 +10695,9 @@ mod mouse_selection {
     #[test]
     fn window_and_crossing_rectangles() {
         let mut a = two_lines();
-        let (p, q) = (at(&a, [-2.0, -2.0, 0.0]), at(&a, [5.0, 5.0, 0.0]));
+        // Corners well clear of both lines (a press within the pick aperture of a line
+        // is a pick, not a rectangle).
+        let (p, q) = (at(&a, [-2.0, -2.0, 0.0]), at(&a, [5.0, 6.0, 0.0]));
         // Window around line 0 entirely and line 1 only partly: line 0.
         a.press_with(p.0, p.1, false, false);
         a.cursor(q.0, q.1);
@@ -10464,7 +10725,7 @@ mod mouse_selection {
         // (line 0's automatic grips suppressed by PointsOff, so rectangles pick objects).
         a.scene.selected = vec![0];
         typed(&mut a, "PointsOff\n");
-        let (r, s) = (at(&a, [1.0, 1.5, 0.0]), at(&a, [8.0, 5.0, 0.0]));
+        let (r, s) = (at(&a, [0.0, 2.2, 0.0]), at(&a, [8.0, 5.0, 0.0]));
         drag(&mut a, r, s, true);
         assert_eq!(a.scene.selected, vec![0, 1]);
         // A plain window over nothing clears.
@@ -10499,7 +10760,7 @@ mod mouse_selection {
         );
         // From empty space, 5 px is a (tiny) rectangle, not a click on the line.
         a.alt = false;
-        let (u, v) = at(&a, [2.0, 1.5, 0.0]);
+        let (u, v) = at(&a, [-2.0, 1.5, 0.0]);
         a.scene.selected = vec![1];
         typed(&mut a, "PointsOff\n");
         drag(&mut a, (u, v), (u + 5.0, v + 5.0), false);
@@ -10561,12 +10822,150 @@ mod gumball_wiring {
             });
             assert!(home, "a Gumball head straddles or leaves its pane: {t:?}");
         }
+        // MEASURED today (parity gum/kinds Front): a head crossing the pane edge is cut
+        // by the pane, not dropped whole.
+        let cut = a.hud.marks.gumball_tris.iter().any(|(_, t)| {
+            views.iter().any(|&k| {
+                let c = &a.scene.views[k].camera;
+                t.iter().any(|&(x, y)| {
+                    [y - c.y0, x - c.x0, y - c.y0 - c.height, x - c.x0 - c.width]
+                        .iter()
+                        .any(|d| d.abs() < 1e-5)
+                })
+            })
+        });
+        assert!(cut, "a head crossing a pane edge is clipped, not dropped");
         // Parity QA #1: the selected solid keeps its shaded face colour; only its
         // wires are drawn in the selection colour.
         let faces = a.scene.colors(crate::render::Mode::Shaded, false);
         let wires = a.scene.colors(crate::render::Mode::Shaded, true);
-        assert_ne!(faces[0], crate::render::SELECTED, "selected faces stay shaded");
-        assert_eq!(wires[0], crate::render::SELECTED, "selected edges highlight");
+        assert_ne!(
+            faces[0],
+            crate::render::SELECTED,
+            "selected faces stay shaded"
+        );
+        assert_eq!(
+            wires[0],
+            crate::render::SELECTED,
+            "selected edges highlight"
+        );
+    }
+
+    /// MEASURED ui.py `_extrude_handle_available` (parity gum/cp 03-curve): the Extrude
+    /// dots show for a curve and a planar surface, not for a solid; dragging a dot makes
+    /// the exact extrusion (a closed planar curve a capped solid, a surface its
+    /// ExtrudeSrf solid) as ONE Undo step, the original kept.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn extrude_dots_show_for_curves_and_surfaces_and_extrude_exactly() {
+        let dots = |a: &App| {
+            a.gumball_widget(2)
+                .map_or(0, |w| w.handles.iter().filter(|h| h.kind == hg::KIND_EXTRUDE_HANDLE).count())
+        };
+        for (cmd, kind) in [
+            ("Circle\n0,0,0\n3\n", "curve"),
+            ("Rectangle\n0,0,0\n4,4,0\nPlanarSrf\n00000001-0000-0000-6e77-686f73744080\n\n", "surface"),
+        ] {
+            let mut a = four_views();
+            a.scene.active = 0; // drawn on the Top CPlane
+            typed(&mut a, cmd);
+            a.scene.active = 2; // dragged in Front, whose CPlane Y is world Z
+            let k = a.scene.doc.objects.len() as u32 - 1;
+            a.scene.selected = vec![k];
+            a.sync();
+            // MEASURED today (gum/cp 03-curve Top): the dot on the axis that points at the
+            // eye is not drawn, so a parallel view shows two.
+            assert_eq!(dots(&a), 2, "{kind}: the two in-view Extrude dots");
+            let w = a.gumball_widget(2).unwrap();
+            let h = w
+                .handles
+                .iter()
+                .find(|h| h.kind == hg::KIND_EXTRUDE_HANDLE && h.axis == 1)
+                .expect("the CPlane-Y (world Z) dot");
+            let cam = a.scene.views[2].camera;
+            let line = &h.hot[0];
+            let (x, y) = snap::project(&cam, line[line.len() / 2]).unwrap();
+            let n_obj = a.scene.doc.objects.len();
+            let n = a.history.authority.as_ref().unwrap().doc.undo_count();
+            a.press_with(x, y, false, false);
+            a.cursor(x, y - 40.0);
+            a.release(x, y - 40.0);
+            assert_eq!(a.scene.doc.objects.len(), n_obj + 1, "{kind}: {:?}", a.hud.cmd.transcript());
+            assert_eq!(a.history.authority.as_ref().unwrap().doc.undo_count(), n + 1, "{kind}: one Undo");
+            let Geometry::Solid(crate::exact::Source::Recipe(j)) = &a.scene.doc.objects[n_obj].geometry
+            else {
+                panic!("{kind}: not an exact solid")
+            };
+            let v: serde_json::Value = serde_json::from_str(j).unwrap();
+            assert_eq!(v["kind"].as_str(), Some("extrusion"), "{kind}: {v}");
+            assert_eq!(v["solid"].as_bool(), Some(true), "{kind}: capped");
+        }
+        // A solid shows no dots.
+        let mut a = four_views();
+        a.scene.active = 2;
+        typed(&mut a, "Box\n0,0,0\n4\n4\n4\n");
+        a.scene.selected = vec![0];
+        a.sync();
+        assert_eq!(dots(&a), 0, "a box shows no Extrude dots");
+    }
+
+    /// MEASURED today's `_gumball_defer` (audit #12): a Gumball MOVE drag moves the
+    /// object's own display -- drawn in its own shaded colour, not the preview yellow,
+    /// and not left behind at its start -- until the release applies it.
+    #[test]
+    fn a_gumball_move_drag_moves_the_objects_own_display() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Box\n0,0,0\n4\n4\n4\n");
+        a.scene.selected = vec![0];
+        a.sync();
+        let cam = a.scene.views[0].camera;
+        let w = a.gumball_widget(0).unwrap();
+        let h = w
+            .handles
+            .iter()
+            .find(|h| h.kind == hg::KIND_MOVE && h.axis == 0)
+            .unwrap();
+        let line = &h.hot[0];
+        let (x, y) = snap::project(&cam, line[line.len() / 2]).unwrap();
+        a.press_with(x, y, false, false);
+        a.cursor(x + 40.0, y);
+        assert_eq!(a.scene.drag_hidden, vec![0], "the original is not drawn at its start");
+        assert!(a.scene.preview_colored, "the moved display keeps its own colour");
+        assert!(
+            !a.hud.marks.moved.is_empty() && a.hud.marks.preview.is_empty(),
+            "the moved wires draw in the selection colour, not the preview ink"
+        );
+        assert!(a.scene.upload_dirty, "the main draw re-uploads once without it");
+        assert!(!a.scene.preview.triangles.is_empty());
+        a.release(x + 40.0, y);
+        assert!(a.scene.drag_hidden.is_empty() && !a.scene.preview_colored);
+    }
+
+    /// MEASURED ui.py gumball_frame (parity gum/kinds): one widget for every pane,
+    /// framed by the ACTIVE pane's CPlane -- Front shows world Z up, not its own CPlane.
+    #[test]
+    fn every_pane_draws_the_active_panes_gumball_frame() {
+        let mut a = four_views();
+        typed(&mut a, "Box\n0,0,0\n20\n20\n20\n");
+        a.scene.selected = vec![0];
+        a.sync();
+        let active = a.gumball_widget(a.scene.active).unwrap().frame.axes;
+        for k in a.scene.visible_views() {
+            let axes = a.gumball_widget(k).unwrap().frame.axes;
+            assert_eq!(
+                axes, active,
+                "pane {k} frames the Gumball by its own CPlane"
+            );
+        }
+        assert!(
+            a.scene
+                .visible_views()
+                .iter()
+                .any(|&k| a.scene.views[k].camera.cplane[3]
+                    != a.scene.views[a.scene.active].camera.cplane[3]),
+            "fixture: panes with different CPlanes"
+        );
     }
 
     /// Screen position of a handle (`kind`, `axis`): its hot polyline's middle point.
@@ -10714,7 +11113,7 @@ mod gumball_wiring {
             crate::gumball::world_per_pixel(&a.scene.views[0].camera, [2.0, 0.0, 0.0]).unwrap();
         a.press_with(x, y, false, false);
         a.cursor(x + 40.0, y);
-        assert!(!a.hud.marks.preview.is_empty(), "the drag is previewed");
+        assert!(!a.hud.marks.moved.is_empty(), "the drag is previewed (in the selection colour)");
         a.release(x + 40.0, y);
         let d = 40.0 * upp;
         let p = cvs(&a, 0);
@@ -15221,10 +15620,19 @@ mod exchange {
                 // bridge.rehydrate_document: a recorded master with no recipe falls back
                 // to adoption from the object's own exact faces -- restored, not lost.
                 let m = o.master.as_ref().expect("adopted from its own faces");
-                assert!(m.summary["face_types"].get("PLANE").is_some(), "{:?}", m.summary);
                 assert!(
-                    !b.hud.cmd.transcript().iter().any(|l| l.contains("without an exact master")),
-                    "{:?}", b.hud.cmd.transcript()
+                    m.summary["face_types"].get("PLANE").is_some(),
+                    "{:?}",
+                    m.summary
+                );
+                assert!(
+                    !b.hud
+                        .cmd
+                        .transcript()
+                        .iter()
+                        .any(|l| l.contains("without an exact master")),
+                    "{:?}",
+                    b.hud.cmd.transcript()
                 );
                 let _ = reason;
             } else {

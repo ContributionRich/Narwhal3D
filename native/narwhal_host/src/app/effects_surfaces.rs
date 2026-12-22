@@ -1596,3 +1596,27 @@ mod tests {
         assert_eq!(a.scene.doc.objects.len(), 2);
     }
 }
+
+/// Whether `name` is a single planar surface the Gumball's extrude dots can extrude
+/// (MEASURED ui.py `_extrude_handle_available`: curves and one-face surfaces).
+pub(super) fn is_planar_surface(doc: &Document, name: &str) -> bool {
+    recipe_named(doc, name).is_ok_and(|a| face_normal(&a).is_some())
+}
+
+/// The exact recipe a Gumball extrude makes of planar surface `name` along `dir` (the
+/// signed extrusion vector): as ExtrudeSrf, one boundary through the `extrusion` recipe
+/// (a disc gives {CYLINDER:1, PLANE:2}), a region with holes as the `prism` of the face.
+pub(super) fn surface_extrusion(doc: &Document, name: &str, dir: P3, solid: bool) -> Result<Value, String> {
+    let a = recipe_named(doc, name)?;
+    if face_normal(&a).is_none() {
+        return Err(format!(
+            "{name}: only a planar surface can be extruded by the Gumball in the native host yet"
+        ));
+    }
+    let loops = a["loops"].as_array().map_or(0, Vec::len);
+    Ok(match a["loops"][0].as_array().filter(|l| l.len() == 1) {
+        Some(l) if loops == 1 => json!({"kind": "extrusion", "profile": l[0], "dir": dir,
+            "both": false, "solid": solid}),
+        _ => json!({"kind": "prism", "a": a, "dir": dir, "both": false, "solid": solid}),
+    })
+}

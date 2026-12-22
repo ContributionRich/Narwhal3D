@@ -206,7 +206,9 @@ fn dark_menu_hover_pixels() {
             let mut m = |t: &str, px: f64| painter.measure(0, px as f32, t).unwrap_or(0.0) as f64;
             chrome.paint_list(W, H, &state, &mut m).unwrap()
         };
-        gpu.render(&mut painter, &list, [1.0, 0.0, 1.0, 1.0]).unwrap().0
+        gpu.render(&mut painter, &list, [1.0, 0.0, 1.0, 1.0])
+            .unwrap()
+            .0
     };
     let _ = render(&mut chrome);
     let file = chrome.frame().rect_of(&Target::MenuTitle(0)).unwrap();
@@ -216,7 +218,10 @@ fn dark_menu_hover_pixels() {
         button: PointerButton::Left,
     });
     let _ = render(&mut chrome);
-    let row = chrome.frame().rect_of(&Target::MenuRow(vec![0, 0])).unwrap();
+    let row = chrome
+        .frame()
+        .rect_of(&Target::MenuRow(vec![0, 0]))
+        .unwrap();
     chrome.event(Input::PointerMove {
         x: (row[0] + row[2]) / 2.0,
         y: H as f64 - (row[1] + row[3]) / 2.0,

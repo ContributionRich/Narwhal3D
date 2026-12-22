@@ -186,7 +186,9 @@ impl Authority {
             // bridge.rehydrate_document: a recorded master that could not be restored
             // but whose own faces adopt is restored, not lost.
             lost.retain(|line| {
-                !adopted.iter().any(|id| line.contains(&format!("{id:?})")) || line.contains(&format!("object {id:?} ")))
+                !adopted.iter().any(|id| {
+                    line.contains(&format!("{id:?})")) || line.contains(&format!("object {id:?} "))
+                })
             });
             lost.extend(declined);
         }

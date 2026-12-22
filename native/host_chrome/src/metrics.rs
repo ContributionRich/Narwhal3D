@@ -17,19 +17,26 @@ pub const CATEGORY_WHEEL_STEP: f64 = 83.0; // MEASURED ui.py `_fpx(83)` per whee
 pub const COMMAND_BOX_H: f64 = 65.0; // MEASURED design.COMMAND_BOX_H
 pub const COMMAND_MARGIN: f64 = 5.0; // MEASURED design.COMMAND_MARGIN
 pub const CHIP_RADIUS: f64 = 4.0; // MEASURED design.CHIP_RADIUS
-pub const LEFT_PANEL_W: f64 = 126.0; // MEASURED design.LEFT_PANEL_W
+
+// MEASURED today's app at 1920 x 1048 and 2560 x 1348 (scale 1 and 1.3): the left
+// panel's card ends at 124 x scale (design.LEFT_PANEL_W is 126, but Blender's area edge
+// takes 2 px of it), and it starts LEFT_CARD_X physical px in from the window's edge.
+pub const LEFT_PANEL_W: f64 = 124.0;
+pub const LEFT_CARD_X: f64 = 3.0; // MEASURED physical px, every scale
+
+// MEASURED: the status bar's dark band is STATUS_H - STATUS_TRIM tall (Blender's area
+// edge takes 2 physical px of design.STATUS_H at every scale).
+pub const STATUS_TRIM: f64 = 2.0;
+// MEASURED: the side panels and viewport panes stop BODY_GAP_BOTTOM physical px above
+// the status bar, and start BODY_GAP_TOP physical px under the console box (its bottom
+// edge row included), at every scale.
+pub const BODY_GAP_BOTTOM: f64 = 3.0;
+pub const BODY_GAP_TOP: f64 = 6.0;
 pub const TOOL_CELL: f64 = 35.0; // MEASURED design.TOOL_CELL
 pub const TOOL_GAP: f64 = 3.0; // MEASURED design.TOOL_GAP
 pub const RIGHT_RAIL_W: f64 = 72.0; // MEASURED design.RIGHT_RAIL_W
 pub const RIGHT_PANEL_W: f64 = 208.0; // MEASURED design.RIGHT_PANEL_W
 pub const STATUS_H: f64 = 37.0; // MEASURED design.STATUS_H
-/// MEASURED today at 1920 x 1200: Blender's area seams take this from the left panel,
-/// right band and status bar widths (124 / 278 / 35 drawn for 126 / 280 / 37).
-pub const AREA_SEAM: f64 = 2.0;
-/// [`AREA_SEAM`] at `scale` (whole pixels per Blender's `U.pixelsize`).
-pub fn area_seam(scale: f64) -> f64 {
-    AREA_SEAM * scale.floor().max(1.0)
-}
 
 // narwhal3d/ui.py _draw_toolbar_tab_row / left panel
 pub const CATEGORY_INSET: f64 = 5.0; // MEASURED ui.py `pad = _fpx(5.0)`
@@ -124,6 +131,7 @@ pub const TITLE_CHIP_PAD_Y: f64 = 6.0; // MEASURED design.TITLE_CHIP_PAD_Y
 pub const TITLE_FONT: f64 = 13.0; // MEASURED ui.py pane title `_fpx(13)` (see VIEW_TITLE_FONT)
 pub const VIEWPORT_BORDER_W: f64 = 2.0; // MEASURED design.VIEWPORT_BORDER_W
 pub const CAP_HEIGHT: f64 = 0.727; // DERIVED Inter cap height / em (blf.dimensions height of a title)
+pub const DESCENDER: f64 = 0.2; // DERIVED today's title chips: "Top" 24 px vs "Front" 21 px at scale 1, 31 vs 28 at 1.3
 
 // Today's Osnap panel under the left tool grid (MEASURED fresh captures at scale 1:
 // header 24 px with a 1 px top line, rows 20 px from 34 px below the panel top,

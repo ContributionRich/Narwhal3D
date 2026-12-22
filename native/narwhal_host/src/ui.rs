@@ -45,8 +45,17 @@ pub const LINE_H: f64 = 18.0;
 pub const PAD_X: f64 = 8.0;
 pub const PAD_Y: f64 = 4.0;
 pub const FONT_PX: f64 = 12.0;
-/// OURS: completion popup rows.
-pub const MAX_COMPLETIONS: usize = 8;
+/// MEASURED ui.py `COMPLETION_OVERLAY_MAX_ROWS`: the autocomplete list shows at most
+/// 12 rows (the divider counts as one).
+pub const MAX_COMPLETIONS: usize = 12;
+/// MEASURED ui.py `COMPLETION_OVERLAY_WIDTH`: the floating list is 260 px wide.
+pub const COMPLETION_OVERLAY_WIDTH: f64 = 260.0;
+/// MEASURED cmdbar.py `LINE_H`: one autocomplete row.
+pub const COMPLETION_LINE_H: f64 = 16.0;
+/// MEASURED ui.py `COMPLETION_OVERLAY_FONT_SIZE`.
+pub const COMPLETION_FONT_PX: f64 = 13.0;
+/// MEASURED ui.py `CMD_COMPLETION`: an unhighlighted candidate's text.
+pub const CMD_COMPLETION: [f64; 4] = [0.12, 0.12, 0.12, 1.0];
 /// OURS: point object marker half-size in pixels.
 pub const POINT_HALF_PX: f64 = 2.5;
 /// MEASURED narwhal3d/pointdisplay.py: DEFAULT_SIZE_PX, CONTROL_POLYGON_DASH_PX / _GAP_PX.
@@ -318,6 +327,10 @@ pub struct Marks {
     pub polygon: Vec<([f64; 4], PolygonRun)>,
     /// Rubber-band segments of the running command.
     pub preview: Vec<[(f64, f64); 2]>,
+    /// A Gumball move drag's moved wires, in the selection colour. MEASURED today's
+    /// `_gumball_defer` (parity gum/drag 07-mid-drag): the moved object keeps its own
+    /// selected (yellow) edges while it moves.
+    pub moved: Vec<[(f64, f64); 2]>,
     /// The Gumball: coloured segments and filled triangles (window pixels).
     pub gumball: Vec<(Rgba, [(f64, f64); 2])>,
     pub gumball_tris: Vec<(Rgba, [(f64, f64); 3])>,
@@ -451,6 +464,14 @@ pub struct HostUi {
 /// px), apart from the tab labels measured at FONT_PX.
 fn title_key(name: &str) -> String {
     format!("title:{name}")
+}
+
+/// A pane title's glyph-extent height at scale `s` (today's `blf.dimensions` height):
+/// the cap height, plus the descender if any letter has one.
+pub fn title_text_h(label: &str, s: f64) -> f64 {
+    use narwhal_host_chrome::metrics as m;
+    let descends = label.chars().any(|c| "gjpqy,;".contains(c));
+    m::TITLE_FONT * s * (m::CAP_HEIGHT + if descends { m::DESCENDER } else { 0.0 })
 }
 
 /// Environment override of the interface scale, read like today's app.
@@ -758,14 +779,14 @@ impl HostUi {
             let v = r.viewport;
             // Today's panes stand PANE_GAP from the side panels and PANE_GAP_BOTTOM
             // above the status bar (MEASURED, see `viewchrome::PANE_GAP`).
-            use crate::viewchrome::{PANE_GAP as G, PANE_GAP_BOTTOM as GB};
+            use crate::viewchrome::{PANE_GAP as G, PANE_GAP_BOTTOM as GB, PANE_GAP_RIGHT as GR};
             return Bands {
                 status_h: r.status[3] - r.status[1],
                 console: r.console,
                 viewport: [
                     v[0] + G,
                     h - v[3],
-                    (v[2] - v[0] - 2.0 * G).max(1.0),
+                    (v[2] - v[0] - G - GR).max(1.0),
                     (v[3] - v[1] - GB).max(1.0),
                 ],
             };
@@ -870,11 +891,18 @@ impl HostUi {
             && matches!(key, Key::Up | Key::Down)
             && mods == 0
         {
-            let n = self.completions.len();
-            self.highlight = if key == Key::Up {
-                (self.highlight + 1).min(n - 1)
-            } else {
-                self.highlight.saturating_sub(1)
+            // The chrome's list drops downward, so Down walks down it, stepping over
+            // the divider and stopping at the drawn ends (ui.py UP/DOWN through the
+            // snapshot's `step`); the bare band's list rises, so Up walks up it.
+            let down = if self.chrome.is_some() { 1 } else { -1 };
+            let delta = if key == Key::Down { down } else { -down };
+            let drawn = self.layout.as_ref().and_then(|l| l.popup.as_ref());
+            self.highlight = match drawn {
+                Some(p) if p.visible_rows > 0 => p.step(self.highlight as i64, delta).max(0) as usize,
+                _ => {
+                    let n = self.completions.len() as i64;
+                    (self.highlight as i64 + delta).clamp(0, n - 1) as usize
+                }
             };
             return Action::Redraw;
         }
@@ -891,9 +919,39 @@ impl HostUi {
         }
     }
 
-    /// The highlighted completion, if the popup is open.
+    /// The completion list as last drawn (what clicks and arrow keys act on).
+    pub fn completion_popup(&self) -> Option<&completion::CompletionSnapshot> {
+        self.layout.as_ref()?.popup.as_ref()
+    }
+
+    /// The highlighted completion, if the popup is open (never the divider).
     pub fn selected_completion(&self) -> Option<&str> {
-        self.completions.get(self.highlight).map(String::as_str)
+        self.completions
+            .get(self.highlight)
+            .map(String::as_str)
+            .filter(|n| !n.is_empty())
+    }
+
+    /// The top row of panes as today's `_completion_overlay_geometry` reads it, in
+    /// list coordinates (y up): `(left, top, height)` -- the leftmost x and the top
+    /// edge of the panes whose top is the viewport area's top, and the shortest of
+    /// their heights. `None` with no panes.
+    fn completion_pane_area(&self, h: f64) -> Option<(f64, f64, f64)> {
+        let panes: Vec<[f64; 4]> = self
+            .marks
+            .views
+            .iter()
+            .map(|(r, _)| *r)
+            .filter(|r| r[2] > 4.0 && r[3] > 4.0)
+            .collect();
+        let ceiling = panes.iter().map(|r| r[1]).fold(f64::INFINITY, f64::min);
+        let row: Vec<&[f64; 4]> = panes.iter().filter(|r| (r[1] - ceiling).abs() <= 2.0).collect();
+        if row.is_empty() {
+            return None;
+        }
+        let x0 = row.iter().map(|r| r[0]).fold(f64::INFINITY, f64::min);
+        let usable = row.iter().map(|r| r[3]).fold(f64::INFINITY, f64::min);
+        Some((x0, h - ceiling, usable))
     }
 
     fn cells(&self) -> Vec<Value> {
@@ -958,8 +1016,12 @@ impl HostUi {
     /// Visible viewport `i`'s title chip, arrow and corner button (window pixels).
     pub fn view_chrome(&self, i: usize) -> Option<crate::viewchrome::PaneChrome> {
         let (r, name) = self.marks.views.get(i)?;
-        // Today's pane title (MEASURED ui.py `_draw_pane_title`): TITLE_FONT at the
-        // interface scale, its chip as tall as the glyph's cap height plus the pads.
+        // Today's pane title (MEASURED ui.py `_draw_pane_title` and fresh captures at
+        // scale 1 and 1.3): TITLE_FONT at the interface scale, its chip as tall as the
+        // label's glyph extent (`blf.dimensions`: the cap height, plus the descender
+        // when the label has one -- "Front" 21 px, "Top" 24 px at scale 1) plus the
+        // pads, laid out in Blender's region, which is the pane's outline grown by
+        // TITLE_REGION_GROW px on every side.
         use narwhal_host_chrome::metrics as m;
         let s = self.chrome_state.scale;
         let w = self
@@ -968,8 +1030,10 @@ impl HostUi {
             .copied()
             .unwrap_or(name.chars().count() as f64 * 0.6 * m::TITLE_FONT)
             * s;
-        let text_h = m::TITLE_FONT * s * m::CAP_HEIGHT;
-        let pc = crate::viewchrome::pane_chrome(*r, w, text_h, self.marks.maximized, s);
+        let text_h = title_text_h(name, s);
+        let g = crate::viewchrome::TITLE_REGION_GROW;
+        let region = [r[0] - g, r[1] - g, r[2] + 2.0 * g, r[3] + 2.0 * g];
+        let pc = crate::viewchrome::pane_chrome(region, w, text_h, self.marks.maximized, s);
         // OURS: a pane too small for its title beside its corner button, or not half
         // as tall again as the title, has no chrome (it would cover what little shows).
         use crate::viewchrome::{CORNER_INSET, CORNER_SIZE};
@@ -1382,7 +1446,7 @@ impl HostUi {
             let area = [
                 v[0] - vc::PANE_GAP,
                 v[1],
-                v[2] + 2.0 * vc::PANE_GAP,
+                v[2] + vc::PANE_GAP + vc::PANE_GAP_RIGHT,
                 v[3] + vc::PANE_GAP_BOTTOM,
             ];
             let panes: Vec<[f64; 4]> = self.marks.views.iter().map(|(r, _)| *r).collect();
@@ -1588,28 +1652,6 @@ impl HostUi {
                 l.clip_pop()?;
             }
         }
-        for &((x, y), c, style) in &self.marks.points {
-            let Some(st) = pd::Style::from_u32(style) else {
-                continue;
-            };
-            let Ok((fill, outline)) = pd::marker(st, x, h - y, MARKER_SIZE_PX * s) else {
-                continue;
-            };
-            if !fill.is_empty() {
-                let f: Vec<f32> = fill
-                    .iter()
-                    .flat_map(|p| [p[0] as f32, p[1] as f32])
-                    .collect();
-                l.tris(&f, if st.fill_is_white() { [1.0; 4] } else { c })?;
-            }
-            if !outline.is_empty() {
-                let o: Vec<f32> = outline
-                    .iter()
-                    .flat_map(|p| [p[0] as f32, p[1] as f32])
-                    .collect();
-                l.lines(&o, c)?;
-            }
-        }
         // MEASURED ui.py: curves (and so their previews) and the Gumball draw with the
         // app's anti-aliased line shader (`_line_shader`, SMOOTH_LINES); markers, snap
         // boxes and hover edges keep the flat raster shader.
@@ -1619,6 +1661,13 @@ impl HostUi {
             l.lines(
                 &[x0 as f32, (h - y0) as f32, x1 as f32, (h - y1) as f32],
                 token("PREVIEW"),
+            )?;
+        }
+        for seg in &self.marks.moved {
+            let [(x0, y0), (x1, y1)] = *seg;
+            l.lines(
+                &[x0 as f32, (h - y0) as f32, x1 as f32, (h - y1) as f32],
+                crate::render::SELECTED.map(|v| v as f64),
             )?;
         }
         l.line_smooth(false)?;
@@ -1677,6 +1726,30 @@ impl HostUi {
             l.line_width(s)?;
         }
         l.line_smooth(false)?;
+        // MEASURED ui_core draw_handlers: point markers are a POST_PIXEL pass, after
+        // the POST_VIEW previews and Gumball, so a point draws over the Gumball centre.
+        for &((x, y), c, style) in &self.marks.points {
+            let Some(st) = pd::Style::from_u32(style) else {
+                continue;
+            };
+            let Ok((fill, outline)) = pd::marker(st, x, h - y, MARKER_SIZE_PX * s) else {
+                continue;
+            };
+            if !fill.is_empty() {
+                let f: Vec<f32> = fill
+                    .iter()
+                    .flat_map(|p| [p[0] as f32, p[1] as f32])
+                    .collect();
+                l.tris(&f, if st.fill_is_white() { [1.0; 4] } else { c })?;
+            }
+            if !outline.is_empty() {
+                let o: Vec<f32> = outline
+                    .iter()
+                    .flat_map(|p| [p[0] as f32, p[1] as f32])
+                    .collect();
+                l.lines(&o, c)?;
+            }
+        }
         // MEASURED ui.py draw_hover_pick (ui_core `ui_hover_highlight_snapshot`):
         // vertex squares of half POINT_SQUARE_HALF_PX, faces at FACE_FILL_ALPHA, then
         // the lines, all in HOVER_PICK_COLOR.
@@ -1892,34 +1965,58 @@ impl HostUi {
                 .iter()
                 .map(|n| CompletionEntryInput {
                     label_width: measure(n, FONT_PX),
-                    flags: completion::COMP_CLICKABLE,
+                    flags: if n.is_empty() { 0 } else { completion::COMP_CLICKABLE },
                     reserved: 0,
                 })
                 .collect();
-            let p = CompletionLayoutParams {
-                flags: completion::REQ_AUTO_WIDTH
-                    | completion::REQ_CLAMP_X
-                    | completion::REQ_CLAMP_HIGHLIGHT,
-                anchor_x: input_x - 6.0,
-                anchor_y: band_top,
-                bounds_width: w,
-                bounds_height: band_top,
-                scale: 1.0,
-                line_h: LINE_H,
-                pad_x: 6.0,
-                min_width: 120.0,
-                max_rows: MAX_COMPLETIONS as u64,
-                highlighted_index: self.highlight as i64,
-                ..Default::default()
+            let p = match self.completion_pane_area(h) {
+                // MEASURED ui.py `_publish_completion_overlay`: the list hangs from the top
+                // of the top-row panes at their left edge, a fixed 260 px wide, rows of
+                // cmdbar.LINE_H, pad_x 12 / pad_y 3, at most 12 rows, clamp_highlight only.
+                Some((x0, top, usable)) if chrome => CompletionLayoutParams {
+                    flags: completion::REQ_CLAMP_HIGHLIGHT,
+                    anchor_x: x0,
+                    anchor_y: top,
+                    bounds_x: x0,
+                    bounds_y: top - usable,
+                    bounds_width: COMPLETION_OVERLAY_WIDTH,
+                    bounds_height: usable,
+                    scale: 1.0,
+                    line_h: COMPLETION_LINE_H,
+                    pad_x: 12.0,
+                    pad_y: 3.0,
+                    min_width: COMPLETION_OVERLAY_WIDTH,
+                    max_rows: MAX_COMPLETIONS as u64,
+                    highlighted_index: self.highlight as i64,
+                    ..Default::default()
+                },
+                _ => CompletionLayoutParams {
+                    flags: completion::REQ_AUTO_WIDTH
+                        | completion::REQ_CLAMP_X
+                        | completion::REQ_CLAMP_HIGHLIGHT,
+                    anchor_x: input_x - 6.0,
+                    anchor_y: band_top,
+                    bounds_width: w,
+                    bounds_height: band_top,
+                    scale: 1.0,
+                    line_h: LINE_H,
+                    pad_x: 6.0,
+                    min_width: 120.0,
+                    max_rows: MAX_COMPLETIONS as u64,
+                    highlighted_index: self.highlight as i64,
+                    ..Default::default()
+                },
             };
             completion::build_snapshot(0, &p, &entries)
         });
-        if let Some(p) = &popup {
+        // The bare band draws its list here; the chrome's floats over the panels and
+        // panes, so it draws last (below).
+        if let Some(p) = popup.as_ref().filter(|_| !chrome) {
             for item in &p.items {
-                let r = if chrome { item.rect } else { flip(item.rect) };
+                let r = flip(item.rect);
                 match item.kind {
                     completion::ITEM_BACKDROP => l.rect(r, token("CONSOLE_BG"))?,
-                    completion::ITEM_ROW => {
+                    completion::ITEM_ROW if item.flags & completion::ITEM_FLAG_CLICKABLE != 0 => {
                         if item.flags & completion::ITEM_FLAG_HIGHLIGHTED != 0 {
                             l.rect(r, token("ACCENT_SOFT"))?;
                         }
@@ -1993,6 +2090,40 @@ impl HostUi {
                 [b - t, c, b, d],
             ] {
                 l.rect(flip(q), stroke)?;
+            }
+        }
+        // The command-name autocomplete list, floating over the panes and panels
+        // (MEASURED ui.py `draw_completion_overlay`: MENU_BG backdrop; the highlighted
+        // row filled ACCENT with white text; other names CMD_COMPLETION; the divider
+        // row left blank; text 12 px in from the row's left at 3 px above its bottom).
+        if chrome {
+            if let Some(p) = self.layout.as_ref().and_then(|l| l.popup.as_ref()) {
+                for item in &p.items {
+                    let r = item.rect;
+                    match item.kind {
+                        completion::ITEM_BACKDROP => l.rect(r, token("MENU_BG"))?,
+                        completion::ITEM_ROW
+                            if item.flags & completion::ITEM_FLAG_CLICKABLE != 0 =>
+                        {
+                            let name = &self.completions[item.index as usize];
+                            let ink = if item.flags & completion::ITEM_FLAG_HIGHLIGHTED != 0 {
+                                l.rect(r, token("ACCENT"))?;
+                                [1.0, 1.0, 1.0, 1.0]
+                            } else {
+                                CMD_COMPLETION
+                            };
+                            l.text(
+                                r[0] + 12.0,
+                                r[1] + 3.0,
+                                COMPLETION_FONT_PX,
+                                0,
+                                ink,
+                                name.as_bytes(),
+                            )?;
+                        }
+                        _ => {}
+                    }
+                }
             }
         }
         // The "Choose object" menu, over the chrome.
@@ -2459,6 +2590,24 @@ mod tests {
         assert_eq!(ui.click(100.0, 100.0, 640, 400), Click::Viewport);
     }
 
+    /// MEASURED ui_core draw_handlers (parity gum/cp 04-point): a point marker is a
+    /// POST_PIXEL pass after the POST_VIEW Gumball, so it paints over a Gumball line.
+    #[test]
+    fn a_point_marker_draws_over_the_gumball() {
+        let gpu = crate::render::Gpu::new(None, crate::render::Gpu::instance()).expect("GPU");
+        let mut overlay = Overlay::new(&gpu, crate::render::UI_FORMAT).unwrap();
+        let (w, h) = (200u32, 200u32);
+        let mut ui = HostUi::new();
+        ui.marks.points = vec![((100.0, 100.0), [0.0, 0.0, 1.0, 1.0], 0)];
+        ui.marks.gumball = vec![([1.0, 0.0, 0.0, 1.0], [(60.0, 100.0), (140.0, 100.0)])];
+        let t = crate::render::Offscreen::new(&gpu, w, h);
+        overlay.paint(&gpu, &mut ui, &t.ui_view, w, h).unwrap();
+        let px = t.read(&gpu);
+        let at = |x: usize, y: usize| &px[(y * w as usize + x) * 4..(y * w as usize + x) * 4 + 4];
+        let p = at(100, 100);
+        assert!(p[2] > 200 && p[0] < 60, "the point is on top of the Gumball: {p:?}");
+    }
+
     /// HiDPI (bug #161): marker sizes, dash lengths and line widths are LOGICAL px;
     /// the host renders them `chrome_state.scale` (the window's scale factor) times
     /// larger in PHYSICAL px. Renders the same marks offscreen -- `Overlay::paint`
@@ -2618,6 +2767,12 @@ mod tests {
         assert_eq!(interface_scale(None, None, 2560, 1348), 1.3);
         assert_eq!(interface_scale(None, None, 1280, 800), 0.65);
         assert_eq!(interface_scale(None, Some(0), 3840, 2096), 2.0);
+        // MEASURED on the owner's KDE desktop (2560 x 1440 logical at 140 %): through the
+        // welcome both today's Blender runtime and the native host run on Xwayland in a
+        // 3584 x 1887 physical window -- today's effective Blender scale is 1.79
+        // (`system.ui_scale`, view 0.9 at 129 dpi), the native host's 1.8. Launched on
+        // Wayland directly the same window is 2560 x 1348 logical at 1.3 (x 1.4 = 1.82).
+        assert_eq!(interface_scale(None, None, 3584, 1887), 1.8);
         // A saved percent wins over Automatic; the environment wins over both.
         assert_eq!(interface_scale(None, Some(150), 1280, 800), 1.5);
         assert_eq!(interface_scale(Some("1.25"), Some(150), 1280, 800), 1.25);

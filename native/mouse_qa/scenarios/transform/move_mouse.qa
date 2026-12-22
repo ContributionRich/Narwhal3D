@@ -1,4 +1,4 @@
-# Move with mouse-picked points in Top, on a typed box selected with Ctrl+A.
+# Move with mouse-picked points in Top, on a typed box selected with SelAll (today ignores a scripted Ctrl+A).
 step make
 move @top
 sleep 200
@@ -15,7 +15,9 @@ type 20
 key Return
 sleep 500
 key Escape
-key ctrl+a
+type SelAll
+sleep 300
+key Return
 sleep 300
 step Move
 type Move

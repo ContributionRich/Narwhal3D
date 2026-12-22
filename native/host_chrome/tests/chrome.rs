@@ -99,7 +99,9 @@ fn the_osnap_panel_sits_under_the_tool_grid_and_toggles_rows() {
     assert!(["Osnap", "End", "Near", "Disable"]
         .iter()
         .all(|w| t.iter().any(|x| x == w)));
-    let left = Chrome::regions(W, H, 1.0).left;
+    let band = Chrome::regions(W, H, 1.0).left;
+    // The card inside the band (MEASURED: 3 px from the window edge, 3 above the bar).
+    let left = [band[0] + 3.0, band[1] + 3.0, band[2], band[3]];
     // MEASURED today's app at scale 1: header 24, rows 20 from 5 under it, pad 11.
     let top = left[1] + 24.0 + 3.0 * 20.0 + 11.0;
     let row = c.frame().rect_of(&Target::OsnapRow(5)).unwrap();
@@ -143,13 +145,12 @@ fn the_osnap_panel_sits_under_the_tool_grid_and_toggles_rows() {
 
 #[test]
 fn the_bars_never_shrink_below_scale_one() {
-    // MEASURED today's app at 1280 x 800: panels at ~0.65, menu bar 26; the status bar
-    // keeps its scale-1 height, 35 px drawn (design 37 less the area seam, MEASURED at
-    // 1920 x 1200).
+    // MEASURED today's app at 1280 x 800: panels at ~0.65, menu bar 26 and status 37
+    // (its dark band 35: Blender's area edge takes 2 px).
     let r = Chrome::regions(W, H, 0.65);
     assert_eq!(r.menubar[3] - r.menubar[1], 26.0);
     assert_eq!(r.status[3] - r.status[1], 35.0);
-    assert!(r.left[2] < 126.0, "the panels still shrink");
+    assert!(r.left[2] < 124.0, "the panels still shrink");
     let r = Chrome::regions(W, H, 1.3);
     assert!((r.menubar[3] - r.menubar[1] - 26.0 * 1.3).abs() < 1e-9);
 }
@@ -159,16 +160,27 @@ fn regions_match_the_app_metrics() {
     let r = Chrome::regions(W, H, 1.0);
     assert_eq!(r.menubar, [0.0, 874.0, 1600.0, 900.0]);
     assert_eq!(r.category, [0.0, 796.0, 1600.0, 874.0]);
-    // MEASURED drawn sizes (area seams): console 1 px lower, status 35, left 124,
-    // right band 278.
-    assert_eq!(r.console, [0.0, 720.0, 1600.0, 795.0]);
+    assert_eq!(r.console, [0.0, 721.0, 1600.0, 796.0]);
+    // MEASURED today's app at 1920 x 1048 and 2560 x 1348: the status bar's dark band
+    // is 35 px (x scale) of 37; the left panel ends at 124 px; the body (panels and
+    // panes) starts 6 px under the console box (its bottom margin 5 x scale).
     assert_eq!(r.status, [0.0, 0.0, 1600.0, 35.0]);
     assert_eq!(r.left, [0.0, 35.0, 124.0, 720.0]);
-    assert_eq!(r.right, [1322.0, 35.0, 1600.0, 720.0]);
-    assert_eq!(r.viewport, [124.0, 35.0, 1322.0, 720.0]);
+    assert_eq!(r.right, [1320.0, 35.0, 1600.0, 720.0]);
+    assert_eq!(r.viewport, [124.0, 35.0, 1320.0, 720.0]);
     let r2 = Chrome::regions(W * 2, H * 2, 2.0);
     assert_eq!(r2.menubar, [0.0, 1748.0, 3200.0, 1800.0]);
-    assert_eq!(r2.right, [2644.0, 70.0, 3200.0, 1440.0]);
+    assert_eq!(r2.right, [2640.0, 72.0, 3200.0, 1446.0]);
+    // Today at 1920 x 1048 (scale 1) and 2560 x 1348 (1.3): the body's top edge is at
+    // 180 and 232 px from the window top (y down), the left panel ends at 124 / 162.
+    let a = Chrome::regions(1920, 1048, 1.0);
+    assert_eq!(1048.0 - a.viewport[3], 180.0);
+    assert_eq!(1048.0 - a.status[3], 1013.0);
+    assert_eq!(a.left[2], 124.0);
+    let b = Chrome::regions(2560, 1348, 1.3);
+    assert_eq!(1348.0 - b.viewport[3], 232.0);
+    assert_eq!(b.left[2], 162.0);
+    assert_eq!((1348.0 - b.status[3]).round(), 1302.0);
     // A window narrower than both docks never inverts the viewport.
     let tiny = Chrome::regions(300, 400, 1.0);
     assert!(tiny.viewport[2] >= tiny.viewport[0]);
@@ -245,20 +257,20 @@ fn golden_boxes() {
         Some([90.0, 803.0, 170.0, 867.0])
     );
     // Tool grid: 30 px header, 4 px pad, 35 px cells, 3 px gaps, 3 columns.
-    assert_eq!(f.rect_of(&Target::Tool(0)), Some([4.0, 651.0, 39.0, 686.0]));
+    assert_eq!(f.rect_of(&Target::Tool(0)), Some([7.0, 651.0, 42.0, 686.0]));
     assert_eq!(
         f.rect_of(&Target::Tool(1)),
-        Some([42.0, 651.0, 77.0, 686.0])
+        Some([45.0, 651.0, 80.0, 686.0])
     );
-    assert_eq!(f.rect_of(&Target::Tool(3)), Some([4.0, 613.0, 39.0, 648.0]));
+    assert_eq!(f.rect_of(&Target::Tool(3)), Some([7.0, 613.0, 42.0, 648.0]));
     // Dock rail: 72 px wide, 63 px pitch from the band top.
     assert_eq!(
         f.rect_of(&Target::DockTab(DockTab::Layers)),
-        Some([1322.0, 657.0, 1392.0, 720.0])
+        Some([1320.0, 657.0, 1392.0, 720.0])
     );
     assert_eq!(
         f.rect_of(&Target::DockTab(DockTab::Properties)),
-        Some([1322.0, 594.0, 1392.0, 657.0])
+        Some([1320.0, 594.0, 1392.0, 657.0])
     );
     // Layers: below the 34 px title, the search field (26 px + 6 px pads, as the
     // Python app), a 24 px header, 26 px rows; columns from ui_core.
@@ -267,8 +279,8 @@ fn golden_boxes() {
     let eye = f.rect_of(&Target::LayerCell { id: 7, column: 3 }).unwrap();
     assert_eq!(eye, [1540.0, 572.0, 1560.0, 598.0]);
     let menu = f.rect_of(&Target::LayerCell { id: 9, column: 5 }).unwrap();
-    // The dock card stops 3 px (2.5 at scale 1, rounded) short of the window edge.
-    assert_eq!(menu, [1580.0, 546.0, 1597.0, 572.0]);
+    // The dock card stops 2 px short of the window edge (MEASURED at scale 1 and 1.3).
+    assert_eq!(menu, [1580.0, 546.0, 1598.0, 572.0]);
 }
 
 #[test]
@@ -449,8 +461,14 @@ fn properties_and_unbuilt_panels() {
     s.dock_tab = DockTab::Properties;
     s.document_info = "Document: 8 objects, units 2".into();
     let t = texts(&lay(&mut c, &s));
-    assert!(t.contains(&"No object selected".to_string()), "today's empty state");
-    assert!(!t.contains(&s.document_info), "no raw document summary: {t:?}");
+    assert!(
+        t.contains(&"No object selected".to_string()),
+        "today's empty state"
+    );
+    assert!(
+        !t.contains(&s.document_info),
+        "no raw document summary: {t:?}"
+    );
     s.selection = vec![SelectedObject {
         name: "Box".into(),
         type_name: "polysurface".into(),
@@ -501,7 +519,10 @@ fn properties_and_unbuilt_panels() {
     });
     let t = texts(&lay(&mut c, &s));
     assert!(t.contains(&"2 objects".to_string()));
-    assert!(!t.contains(&"PLANE 2, CYLINDER 1".to_string()), "no geometry block for many");
+    assert!(
+        !t.contains(&"PLANE 2, CYLINDER 1".to_string()),
+        "no geometry block for many"
+    );
     // Name, Type, Display Color source, Display Color differ.
     assert_eq!(t.iter().filter(|x| *x == "varies").count(), 4, "{t:?}");
     assert!(
@@ -754,8 +775,8 @@ fn icons_are_drawn_only_once_registered() {
             _ => None,
         })
         .collect();
-    // 24 px icon centred in the 35 px Cancel cell ([4, 651, 39, 686]): pad 5.5 -> rounded.
-    assert_eq!(drawn, [(id, [10.0, 657.0, 34.0, 681.0])]);
+    // 24 px icon centred in the 35 px Cancel cell ([7, 651, 42, 686]): pad 5.5 -> rounded.
+    assert_eq!(drawn, [(id, [13.0, 657.0, 37.0, 681.0])]);
 }
 
 /// The Bug Report panel: each control returns its action; typed keys edit the text only
@@ -1346,13 +1367,13 @@ fn viewport_corner_icons_are_registered() {
     }
 }
 
-/// MEASURED today at 1920 x 1200 (scale 1): left panel 124 px, right band 278 px,
-/// status bar 35 px, and the console stack 1 px below the category strip.
+/// MEASURED today at 1920 x 1200 (scale 1): left panel 124 px and status bar 35 px.
+/// The right band stays 280: today's panes end at 1637 at 1920 x 1048 (see
+/// narwhal_host `panes_and_titles_sit_where_todays_app_draws_them`).
 #[test]
 fn regions_match_today_at_1920() {
     let r = Chrome::regions(1920, 1200, 1.0);
     assert_eq!(r.left[2] - r.left[0], 124.0);
-    assert_eq!(r.right[2] - r.right[0], 278.0);
+    assert_eq!(r.right[2] - r.right[0], 280.0);
     assert_eq!(r.status[3] - r.status[1], 35.0);
-    assert_eq!(r.category[1] - r.console[3], 1.0);
 }

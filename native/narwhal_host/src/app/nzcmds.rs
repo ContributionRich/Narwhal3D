@@ -379,12 +379,16 @@ impl App {
         })
     }
 
-    fn nzc_ask(&mut self) {
-        let Some(r) = &self.nzc else { return };
+    /// The running command's prompt, shown on the command line like any command's
+    /// (today's prompt line), never logged into the history.
+    pub(super) fn nzc_prompt(&self) -> Option<String> {
+        let r = self.nzc.as_ref()?;
         let base = self.nzc_state(r.kind).map(|s| format!("{s}. New value:"));
-        let text = r.proto.prompt_with_base(base.as_deref());
+        Some(r.proto.prompt_with_base(base.as_deref()))
+    }
+
+    fn nzc_ask(&mut self) {
         self.sync();
-        self.hud.cmd.message(text);
     }
 
     fn nzc_end(&mut self, msg: Option<String>, changed: bool) -> Changed {
@@ -1215,8 +1219,9 @@ mod tests {
         let snap = a.hud.flag("grid_snap");
         typed(&mut a, "SetSnap\n");
         let state = if snap { "on" } else { "off" };
+        // The prompt line (today's), not a history line.
         assert_eq!(
-            last(&a),
+            a.prompt(),
             format!("Grid snap is {state}. New value ( On  Off  Toggle ):")
         );
         typed(&mut a, "Toggle\n");
@@ -1240,7 +1245,7 @@ mod tests {
         assert_eq!(last(&a), "Osnap projection is enabled.");
         typed(&mut a, "ProjectOsnap\n");
         assert_eq!(
-            last(&a),
+            a.prompt(),
             "Osnap projection is enabled. New value ( Enable  Disable  Toggle ):"
         );
         typed(&mut a, "Disable\n");

@@ -592,6 +592,10 @@ void nhd_free(void* p) { onfree(p); }
 
 void* nhd_new_model() {
     auto* m = new Model();
+    // MEASURED today's model.NarwhalModel.__init__: a new document is millimeters with
+    // the documented 0.01 mm absolute tolerance (a bare openNURBS model says 0.001).
+    m->model.m_settings.m_ModelUnitsAndTolerances.m_unit_system.SetUnitSystem(ON::LengthUnitSystem::Millimeters);
+    m->model.m_settings.m_ModelUnitsAndTolerances.m_absolute_tolerance = 0.01;
     m->model.AddDefaultLayer(L"Default", ON_Color::Black);
     return m;
 }

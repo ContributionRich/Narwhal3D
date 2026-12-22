@@ -34,6 +34,8 @@ struct Args {
     headless: bool,
     out: Option<PathBuf>,
     size: (u32, u32),
+    /// `--size` was given: the window opens at that size instead of maximized.
+    size_given: bool,
     mode: Mode,
     picks: Vec<(f64, f64)>,
     frames: u32,
@@ -108,6 +110,7 @@ fn parse_from(arguments: impl IntoIterator<Item = std::ffi::OsString>) -> Result
         headless: false,
         out: None,
         size: (1280, 800),
+        size_given: false,
         mode: Mode::Shaded,
         picks: Vec::new(),
         frames: 0,
@@ -139,6 +142,7 @@ fn parse_from(arguments: impl IntoIterator<Item = std::ffi::OsString>) -> Result
             "--size" => {
                 let v = value()?;
                 let (w, h) = v.split_once('x').ok_or("--size WxH")?;
+                a.size_given = true;
                 a.size = (
                     w.parse().map_err(|_| "bad width")?,
                     h.parse().map_err(|_| "bad height")?,
@@ -466,6 +470,8 @@ mod window {
         started: Instant,
         error: Option<String>,
         exit_after: Option<u32>,
+        size: (u32, u32),
+        size_given: bool,
         presented: u32,
         events: Vec<Ev>,
         instance: narwhal_platform_host::instance::Receiver,
@@ -603,6 +609,7 @@ mod window {
                         .upload_previews(&live.gpu, &mut live.renderer);
                     live.window.request_redraw();
                 }
+                c.upload |= std::mem::take(&mut self.app.scene.upload_dirty);
                 if c.upload || c.geometry {
                     if let Some(cache) = &mut live.cache {
                         cache.invalidate();
@@ -760,8 +767,11 @@ mod window {
             if self.live.is_some() {
                 return;
             }
-            let attrs =
-                Window::default_attributes().with_title(narwhal_host::app::WINDOW_TITLE);
+            let start = narwhal_host::window_start(self.size_given.then_some(self.size));
+            let attrs = Window::default_attributes()
+                .with_title(narwhal_host::app::WINDOW_TITLE)
+                .with_inner_size(winit::dpi::LogicalSize::new(start.size.0, start.size.1))
+                .with_maximized(start.maximized);
             let window = match el.create_window(attrs) {
                 Ok(w) => Arc::new(w),
                 Err(e) => {
@@ -900,6 +910,13 @@ mod window {
                 }
                 WindowEvent::Resized(size) => {
                     if let Some(live) = &mut self.live {
+                        // Startup diagnostics (the welcome logs the runtime's geometry too).
+                        eprintln!(
+                            "[narwhal-host] window {}x{} maximized={}",
+                            size.width,
+                            size.height,
+                            live.window.is_maximized()
+                        );
                         live.config.width = size.width.max(1);
                         live.config.height = size.height.max(1);
                         live.surface.configure(&live.gpu.device, &live.config);
@@ -1119,6 +1136,9 @@ mod window {
         let el = EventLoop::new().map_err(|e| e.to_string())?;
         let opened = loaded.2.clone();
         let mut app = super::make_app(loaded, args.mode, args.size.1);
+        // The interface scale follows the window as in today's app (Automatic: 1.3 at
+        // 2560 x 1348). Only the headless path set this, so a real window stayed at 1.0.
+        app.hud.follow_interface_scale = true;
         app.dialogs = cfg!(feature = "dialogs");
         app.recent_store = Some(super::recent_store());
         if !args.bare {
@@ -1172,6 +1192,8 @@ mod window {
             started: Instant::now(),
             error: None,
             exit_after: args.exit_after,
+            size: args.size,
+            size_given: args.size_given,
             presented: 0,
             events: args.events,
             instance,

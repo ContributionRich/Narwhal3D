@@ -206,16 +206,19 @@ fn public_app_offscreen_split_drag_close_and_camera_pixels() {
             let [_, _, aw, ah] = a.scene.area;
             // At a divider the pane after it gives up VIEW_GAP_AFTER, the one before
             // it the rest of VIEW_GAP.
-            let inset = |v: f64, after: bool| match (v > 0.0 && v < 1.0, after) {
+            // Across a horizontal divider the halves swap (today splits in Blender's
+            // y-up frame): the pane below gives up the smaller half, the one above the larger.
+            let inset = |v: f64, after: bool, vertical: bool| match (v > 0.0 && v < 1.0, after != vertical) {
                 (false, _) => 0.0,
                 (true, true) => VIEW_GAP_AFTER,
                 (true, false) => VIEW_GAP - VIEW_GAP_AFTER,
             };
-            let span = |a: f64, b: f64, n: f64| {
-                ((b * n - inset(b, false)) - (a * n + inset(a, true))).round() as u32
+            let span = |a: f64, b: f64, n: f64, vertical: bool| {
+                ((b * n - inset(b, false, vertical)) - (a * n + inset(a, true, vertical))).round()
+                    as u32
             };
-            assert_eq!(w, span(r[0], r[2], aw));
-            assert_eq!(h, span(r[1], r[3], ah));
+            assert_eq!(w, span(r[0], r[2], aw, false));
+            assert_eq!(h, span(r[1], r[3], ah, true));
             assert_eq!(px.len(), (w * h * 4) as usize);
         }
     }

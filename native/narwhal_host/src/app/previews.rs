@@ -432,23 +432,42 @@ mod tests {
         ] {
             let mut a = four_views();
             if a.hud.flag("osnap") {
-            a.hud.toggle("osnap");
-        }
+                a.hud.toggle("osnap");
+            }
             if a.hud.flag("grid_snap") {
                 a.hud.toggle("grid_snap");
             }
             typed(&mut a, cmd);
             a.scene.active = 1;
-            let at = if cmd.starts_with("Box") { [2.0, 1.0, 3.0] } else { [0.0, 0.0, 3.0] };
+            let at = if cmd.starts_with("Box") {
+                [2.0, 1.0, 3.0]
+            } else {
+                [0.0, 0.0, 3.0]
+            };
             let (x, y) = persp_px(&a, at);
             a.cursor(x, y);
-            assert!(persp_ghost_has(&a, top), "{cmd:?}: no lifted preview at {}", a.prompt());
+            assert!(
+                persp_ghost_has(&a, top),
+                "{cmd:?}: no lifted preview at {}",
+                a.prompt()
+            );
             assert!(a.scene.doc.objects.is_empty(), "{cmd:?}: display only");
             if !cmd.starts_with("Box") {
                 continue; // Cylinder/Cone effects need the exact (OCCT) build.
             }
             pointer_click(&mut a, (x, y));
-            assert_eq!(a.scene.doc.objects.len(), 1, "{cmd:?}: {:?}", a.hud.cmd.transcript().iter().rev().take(3).collect::<Vec<_>>());
+            assert_eq!(
+                a.scene.doc.objects.len(),
+                1,
+                "{cmd:?}: {:?}",
+                a.hud
+                    .cmd
+                    .transcript()
+                    .iter()
+                    .rev()
+                    .take(3)
+                    .collect::<Vec<_>>()
+            );
             let (_, max) = crate::geom::bounds(&a.scene.doc.objects[0].geometry).unwrap();
             assert!((max[2] - 3.0).abs() < 1e-6, "{cmd:?}: height {max:?}");
         }
@@ -470,7 +489,18 @@ mod tests {
         a.scene.active = 1;
         let px = persp_px(&a, [1.0, 0.0, 2.0]);
         pointer_click(&mut a, px);
-        assert_eq!(a.scene.doc.objects.len(), 2, "{:?}", a.hud.cmd.transcript().iter().rev().take(3).collect::<Vec<_>>());
+        assert_eq!(
+            a.scene.doc.objects.len(),
+            2,
+            "{:?}",
+            a.hud
+                .cmd
+                .transcript()
+                .iter()
+                .rev()
+                .take(3)
+                .collect::<Vec<_>>()
+        );
         let (_, max) = crate::geom::bounds(&a.scene.doc.objects.last().unwrap().geometry).unwrap();
         assert!((max[2] - 2.0).abs() < 1e-6, "extruded to {max:?}");
     }
@@ -496,17 +526,27 @@ mod tests {
             pointer_click(&mut a, first);
             let (x, y) = snap::project(&cam, [7.0, 5.0, 0.0]).unwrap();
             a.cursor(x + 3.0, y + 2.0);
-            assert!(a.hud.marks.snap.is_some(), "{cmd} view {view}: no snap marker after the first point");
             assert!(
-                a.hud.marks.preview.iter().flatten().any(|q| (q.0 - x).abs() < 1.5 && (q.1 - y).abs() < 1.5),
+                a.hud.marks.snap.is_some(),
+                "{cmd} view {view}: no snap marker after the first point"
+            );
+            assert!(
+                a.hud
+                    .marks
+                    .preview
+                    .iter()
+                    .flatten()
+                    .any(|q| (q.0 - x).abs() < 1.5 && (q.1 - y).abs() < 1.5),
                 "{cmd} view {view}: preview not at the snap"
             );
         }
     }
 
     /// Owner bug: Curve creation lagged while the mouse moved. One pointer move (the
-    /// full preview frame rebuild) must stay well inside a frame budget.
+    /// full preview frame rebuild) must stay well inside a frame budget. Release builds
+    /// only: the app ships optimised, and a debug build's timing says nothing about it.
     #[test]
+    #[cfg(not(debug_assertions))]
     fn a_curve_preview_frame_is_fast() {
         let mut a = four_views();
         a.scene.active = 0;
@@ -549,7 +589,10 @@ mod tests {
             }
             let (x, y) = snap::project(&a.scene.views[0].camera, [0.0, 0.0, 0.0]).unwrap();
             a.cursor(x + 4.0, y - 3.0);
-            assert!(a.hud.marks.snap.is_some(), "{cmd}: no snap to its own start");
+            assert!(
+                a.hud.marks.snap.is_some(),
+                "{cmd}: no snap to its own start"
+            );
             assert!(ghost_has(&a, [0.0, 0.0, 0.0]), "{cmd}: preview not closed");
         }
     }
@@ -573,13 +616,28 @@ mod tests {
                 a.cursor(x, y);
                 let near = |p: [f64; 3]| {
                     let (x, y) = px(p);
-                    a.hud.marks.preview.iter().flatten().any(|q| (q.0 - x).abs() < 2.0 && (q.1 - y).abs() < 2.0)
+                    a.hud
+                        .marks
+                        .preview
+                        .iter()
+                        .flatten()
+                        .any(|q| (q.0 - x).abs() < 2.0 && (q.1 - y).abs() < 2.0)
                 };
-                assert!(near([0.0, r, 0.0]), "view {view} r={r}: circle not through the cursor");
-                let (c, e) = (px([0.0, 0.0, 0.0]), (x, y));
-                let close = |q: (f64, f64), t: (f64, f64)| (q.0 - t.0).abs() < 2.0 && (q.1 - t.1).abs() < 2.0;
                 assert!(
-                    a.hud.marks.preview.iter().any(|s| (close(s[0], c) && close(s[1], e)) || (close(s[1], c) && close(s[0], e))),
+                    near([0.0, r, 0.0]),
+                    "view {view} r={r}: circle not through the cursor"
+                );
+                let (c, e) = (px([0.0, 0.0, 0.0]), (x, y));
+                let close = |q: (f64, f64), t: (f64, f64)| {
+                    (q.0 - t.0).abs() < 2.0 && (q.1 - t.1).abs() < 2.0
+                };
+                assert!(
+                    a.hud
+                        .marks
+                        .preview
+                        .iter()
+                        .any(|s| (close(s[0], c) && close(s[1], e))
+                            || (close(s[1], c) && close(s[0], e))),
                     "view {view} r={r}: no radius line"
                 );
             }
@@ -599,10 +657,17 @@ mod tests {
         let (x, y) = snap::project(&a.scene.views[0].camera, [7.0, 2.0, 0.0]).unwrap();
         a.cursor(x, y);
         let p = a.snapped(x, y).unwrap().point;
-        assert!((p[0] - 4.0).abs() < 1e-6 && (p[1] - 2.0).abs() < 1e-6, "{p:?} {}", a.prompt());
+        assert!(
+            (p[0] - 4.0).abs() < 1e-6 && (p[1] - 2.0).abs() < 1e-6,
+            "{p:?} {}",
+            a.prompt()
+        );
         pointer_click(&mut a, (x, y));
         let (_, max) = crate::geom::bounds(&a.scene.doc.objects[0].geometry).unwrap();
-        assert!((max[0] - 4.0).abs() < 1e-6 && (max[1] - 2.0).abs() < 1e-6, "{max:?}");
+        assert!(
+            (max[0] - 4.0).abs() < 1e-6 && (max[1] - 2.0).abs() < 1e-6,
+            "{max:?}"
+        );
     }
 
     /// `_CoilCmd.axis_constraint`: Helix Vertical's axis end follows the pointer up the
@@ -619,7 +684,10 @@ mod tests {
         let (x, y) = persp_px(&a, [0.0, 0.0, 4.0]);
         a.cursor(x, y);
         let snapped = a.snapped(x, y).unwrap().point;
-        assert!((snapped[2] - 4.0).abs() < 1e-6 && snapped[0].abs() < 1e-6, "{snapped:?} {before:?}");
+        assert!(
+            (snapped[2] - 4.0).abs() < 1e-6 && snapped[0].abs() < 1e-6,
+            "{snapped:?} {before:?}"
+        );
     }
 
     /// Owner/QA report: every hover or menu frame repainted the whole 3D scene (500-1000
@@ -646,7 +714,11 @@ mod tests {
         a.resize(w, h);
         let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: None,
-            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -692,9 +764,14 @@ mod tests {
             a.sync();
             typed(&mut a, &format!("{cmd}\n"));
             assert!(a.runner.active_name().is_some(), "{cmd}: {}", a.prompt());
-            let w = a.gumball_widget(0).expect("the Gumball is drawn during the command");
+            let w = a
+                .gumball_widget(0)
+                .expect("the Gumball is drawn during the command");
             let (x, y) = snap::project(&a.scene.views[0].camera, w.frame.origin).unwrap();
-            assert!(!a.gumball_press(x, y, false, false), "{cmd}: a handle took the pick");
+            assert!(
+                !a.gumball_press(x, y, false, false),
+                "{cmd}: a handle took the pick"
+            );
         }
     }
 
@@ -712,7 +789,10 @@ mod tests {
         typed(&mut a, "Offset\nDistance=2\n");
         assert!(a.prompt().starts_with("Side to offset"), "{}", a.prompt());
         top_cursor(&mut a, [0.0, 3.0, 0.0]);
-        assert!(ghost_has(&a, [-4.0, 2.0, 0.0]) && ghost_has(&a, [4.0, 2.0, 0.0]), "above");
+        assert!(
+            ghost_has(&a, [-4.0, 2.0, 0.0]) && ghost_has(&a, [4.0, 2.0, 0.0]),
+            "above"
+        );
         top_cursor(&mut a, [0.0, -3.0, 0.0]);
         assert!(ghost_has(&a, [4.0, -2.0, 0.0]), "flips below");
         assert!(!ghost_has(&a, [4.0, 2.0, 0.0]));

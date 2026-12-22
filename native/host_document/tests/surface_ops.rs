@@ -138,11 +138,11 @@ fn join_surfaces_sews_exactly_and_keeps_the_surfaces() {
     let b = add(&mut doc, plane(5.0, 10.0));
     let c = add(&mut doc, plane(50.0, 60.0));
     assert_eq!(
-        doc.join_surfaces(&[a, c], 0.002).unwrap().len(),
+        doc.join_surfaces(&[a, c], join_tol(&doc)).unwrap().len(),
         0,
         "apart: nothing joins"
     );
-    let joined = doc.join_surfaces(&[a, b], 0.002).unwrap();
+    let joined = doc.join_surfaces(&[a, b], join_tol(&doc)).unwrap();
     assert_eq!(joined.len(), 1);
     assert_eq!(joined[0].0, vec![a, b]);
     assert_eq!(xs(&joined[0].1, &doc).1, 2, "one polysurface of two faces");
@@ -157,7 +157,7 @@ fn join_surfaces_sews_exactly_and_keeps_the_surfaces() {
     }
     tx.commit();
     let mut before: Vec<_> = ids.iter().flat_map(|i| face_surfaces(&doc, *i)).collect();
-    let joined = doc.join_surfaces(&ids, 0.002).unwrap();
+    let joined = doc.join_surfaces(&ids, join_tol(&doc)).unwrap();
     assert_eq!(joined.len(), 1);
     let o = joined[0].1.clone();
     let id = o.id;
@@ -181,7 +181,7 @@ fn split_and_trim_a_polysurface_keep_connected_faces_together() {
     let mut doc = Document::new().unwrap();
     let a = add(&mut doc, plane(0.0, 5.0));
     let b = add(&mut doc, plane(5.0, 10.0));
-    let (_, joined) = doc.join_surfaces(&[a, b], 0.002).unwrap().remove(0);
+    let (_, joined) = doc.join_surfaces(&[a, b], join_tol(&doc)).unwrap().remove(0);
     let p = joined.id;
     let mut tx = doc.begin("Join");
     tx.add_object(joined).unwrap();
@@ -242,4 +242,10 @@ fn split_isocurve_cuts_along_the_surfaces_own_isocurves() {
         "{}",
         e.message()
     );
+}
+
+/// The app's Join tolerance: twice the document's absolute tolerance
+/// (narwhal_host effects_curves `join_surfaces(.., 2.0 * tol)`; a new document is 0.01).
+fn join_tol(doc: &Document) -> f64 {
+    2.0 * doc.units().1
 }

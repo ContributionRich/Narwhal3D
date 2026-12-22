@@ -113,7 +113,8 @@ impl CommandLine {
         if let Some(l) = self.transcript.last_mut().filter(|l| l.starts_with("> ")) {
             *l = format!("> {line}");
             if std::env::var_os("NARWHAL_QA_CONSOLE_LOG").is_some() {
-                eprintln!("[console] > {line}");
+                // QA log: the harness swaps this for the raw echo printed at submit.
+                eprintln!("[console-replace] > {line}");
             }
         }
     }

@@ -15,7 +15,9 @@ type 20
 key Return
 sleep 500
 key Escape
-key ctrl+a
+type SelAll
+sleep 300
+key Return
 sleep 300
 step Scale
 type Scale

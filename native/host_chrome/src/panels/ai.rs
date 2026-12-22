@@ -236,7 +236,14 @@ impl Chrome {
         if chrome.title_visible {
             let title = lay.title;
             let heading = head_fit("AI Assistant", chrome.heading_width, fs + s, measure);
-            l.text(title[0], title[1] + 2.0 * s, fs + s, 0, ink, heading.as_bytes())?;
+            l.text(
+                title[0],
+                title[1] + 2.0 * s,
+                fs + s,
+                0,
+                ink,
+                heading.as_bytes(),
+            )?;
             if chrome.mode_visible {
                 let m = lay.mode;
                 let px = fs - s;
@@ -260,7 +267,12 @@ impl Chrome {
                 )?;
                 crate::round_rect(
                     l,
-                    [chrome.thumb_x, cy - 4.0 * s, chrome.thumb_x + 8.0 * s, cy + 4.0 * s],
+                    [
+                        chrome.thumb_x,
+                        cy - 4.0 * s,
+                        chrome.thumb_x + 8.0 * s,
+                        cy + 4.0 * s,
+                    ],
                     4.0 * s,
                     rgba(t, "BAR_TEXT_STRONG"),
                     None,
@@ -286,7 +298,14 @@ impl Chrome {
                 "Ready to send"
             };
             let label = head_fit(label, chrome.connection_text_w, fs - s, measure);
-            l.text(chrome.connection_text_x, c[1] + 8.0 * s, fs - s, 0, muted, label.as_bytes())?;
+            l.text(
+                chrome.connection_text_x,
+                c[1] + 8.0 * s,
+                fs - s,
+                0,
+                muted,
+                label.as_bytes(),
+            )?;
         }
         let tr = lay.transcript;
         if tr[3] > tr[1] {
@@ -304,7 +323,11 @@ impl Chrome {
                 ib,
                 7.0 * s,
                 rgba(t, "FIELD_BG"),
-                Some(if focused { blue } else { rgba(t, "BORDER_STRONG") }),
+                Some(if focused {
+                    blue
+                } else {
+                    rgba(t, "BORDER_STRONG")
+                }),
             )?;
             hits.push((ib, Target::AiField(AiField::Message)));
             let shown = if focused && p.edit.text() == p.message {
@@ -356,7 +379,11 @@ impl Chrome {
             let edge = if send { blue } else { rgba(t, "BORDER") };
             crate::round_rect(l, *b, 6.0 * s, fill, Some(edge))?;
             let w = measure(label, fs);
-            let ink2 = if send { rgba(t, "BAR_TEXT_STRONG") } else { ink };
+            let ink2 = if send {
+                rgba(t, "BAR_TEXT_STRONG")
+            } else {
+                ink
+            };
             l.text(
                 (b[0] + b[2] - w) / 2.0,
                 (b[1] + b[3]) / 2.0 - 0.36 * fs,
@@ -374,7 +401,11 @@ impl Chrome {
             p.status.clone()
         };
         let lines = wrap_words(&msg, st[2] - st[0], fs - s, measure);
-        for (i, line) in lines.iter().take(chrome.status_max_lines as usize).enumerate() {
+        for (i, line) in lines
+            .iter()
+            .take(chrome.status_max_lines as usize)
+            .enumerate()
+        {
             let y = st[3] - (i + 1) as f64 * 12.0 * s;
             l.text(st[0], y, fs - s, 0, muted, line.as_bytes())?;
         }
@@ -411,7 +442,14 @@ impl Chrome {
             let lines = wrap_words(hint, (width - 20.0 * s).max(1.0), fs, measure);
             for (i, line) in lines.iter().enumerate() {
                 let y = rect[3] - (25.0 + 17.0 * i as f64) * s;
-                l.text(rect[0] + 10.0 * s, y, fs, 0, rgba(t, "TEXT_MUTED"), line.as_bytes())?;
+                l.text(
+                    rect[0] + 10.0 * s,
+                    y,
+                    fs,
+                    0,
+                    rgba(t, "TEXT_MUTED"),
+                    line.as_bytes(),
+                )?;
             }
             self.ai_max.set(0);
             return l.clip_pop();
@@ -473,7 +511,11 @@ impl Chrome {
                 let edge = if user { b[2] - 3.0 * s } else { b[0] };
                 l.rect([edge, b[1] + 7.0 * s, edge + 3.0 * s, b[3] - 7.0 * s], blue)?;
                 let left = rect[0] + item.left;
-                let ax = if user { left + item.width - 20.0 * s } else { left };
+                let ax = if user {
+                    left + item.width - 20.0 * s
+                } else {
+                    left
+                };
                 let avatar = [ax, top - 20.0 * s, ax + 20.0 * s, top];
                 crate::round_rect(l, avatar, 7.0 * s, pal("meta_bg"), Some(pal("user_border")))?;
                 let (glyph, label) = if user {
@@ -488,7 +530,14 @@ impl Chrome {
                 } else {
                     avatar[2] + 6.0 * s
                 };
-                l.text(lx, top - 14.0 * s, 10.0 * s, 0, pal("meta"), label.as_bytes())?;
+                l.text(
+                    lx,
+                    top - 14.0 * s,
+                    10.0 * s,
+                    0,
+                    pal("meta"),
+                    label.as_bytes(),
+                )?;
             }
             let colour = if status { rgba(t, "TEXT_MUTED") } else { ink };
             for (i, line) in lines.iter().enumerate() {
@@ -520,10 +569,21 @@ impl Chrome {
     ) -> Result<(), DrawListError> {
         let (t, s) = (state.theme, state.scale);
         let fs = 11.0 * s;
-        crate::round_rect(l, rect, 7.0 * s, rgba(t, "FIELD_BG"), Some(rgba(t, "ACCENT")))?;
+        crate::round_rect(
+            l,
+            rect,
+            7.0 * s,
+            rgba(t, "FIELD_BG"),
+            Some(rgba(t, "ACCENT")),
+        )?;
         let bw = ((rect[2] - rect[0] - 30.0 * s) / 2.0).max(0.0);
         let by = rect[1] + 10.0 * s;
-        let approve = [rect[0] + 10.0 * s, by, rect[0] + 10.0 * s + bw, by + 26.0 * s];
+        let approve = [
+            rect[0] + 10.0 * s,
+            by,
+            rect[0] + 10.0 * s + bw,
+            by + 26.0 * s,
+        ];
         let reject = [approve[2] + 10.0 * s, by, rect[2] - 10.0 * s, by + 26.0 * s];
         l.clip_push(
             rect[0] as i32,
@@ -537,7 +597,14 @@ impl Chrome {
             if y < reject[3] + 4.0 * s {
                 break;
             }
-            l.text(rect[0] + 10.0 * s, y, fs, 0, rgba(t, "TEXT"), line.as_bytes())?;
+            l.text(
+                rect[0] + 10.0 * s,
+                y,
+                fs,
+                0,
+                rgba(t, "TEXT"),
+                line.as_bytes(),
+            )?;
         }
         for (b, label, target) in [
             (approve, "Approve once", Target::AiDecide(true)),
@@ -548,7 +615,14 @@ impl Chrome {
             crate::round_rect(l, b, 5.0 * s, rgba(t, "CHIP_BG"), Some(edge))?;
             let w = measure(label, fs);
             let y = (b[1] + b[3]) / 2.0 - 0.36 * fs;
-            l.text((b[0] + b[2] - w) / 2.0, y, fs, 0, rgba(t, "TEXT"), label.as_bytes())?;
+            l.text(
+                (b[0] + b[2] - w) / 2.0,
+                y,
+                fs,
+                0,
+                rgba(t, "TEXT"),
+                label.as_bytes(),
+            )?;
             hits.push((b, target));
         }
         l.clip_pop()
@@ -1142,7 +1216,12 @@ fn palette(dark: bool, key: &str) -> [f64; 4] {
         (true, "notice") => [53, 53, 53],
         _ => [83, 83, 83],
     };
-    [c[0] as f64 / 255.0, c[1] as f64 / 255.0, c[2] as f64 / 255.0, 1.0]
+    [
+        c[0] as f64 / 255.0,
+        c[1] as f64 / 255.0,
+        c[2] as f64 / 255.0,
+        1.0,
+    ]
 }
 
 /// ui_core `ai_panel` status_messages by chrome status key.

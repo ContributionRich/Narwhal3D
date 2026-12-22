@@ -97,7 +97,8 @@ pub fn ray_axis_point(o: P3, d: P3, origin: P3, dir: P3) -> Option<P3> {
         return None;
     }
     let t = (a * dot(u, w) - b * dot(d, w)) / denom;
-    t.is_finite().then(|| [0, 1, 2].map(|i| origin[i] + u[i] * t))
+    t.is_finite()
+        .then(|| [0, 1, 2].map(|i| origin[i] + u[i] * t))
 }
 
 /// `p` moved to the nearest multiple of `spacing` along the axis (`_grid_snap_axis_point`).
