@@ -314,6 +314,11 @@ struct LineVertex {
 /// MEASURED ui.py: `CURVE_WIRE_WIDTH` = `CURVE_SELECTED_WIDTH` = 1.0 px, drawn with the
 /// app's own anti-aliased line shader (`SMOOTH_LINES`).
 pub const WIRE_WIDTH_PX: f32 = 1.0;
+/// MEASURED (parity pair select_kinds/01-made, a pixel-aligned box edge in Top): today
+/// draws a solid's edges in shaded views at #282D32 over the #A9B4C0 viewport, while a
+/// curve over the same background is black (#121315 core). In linear light that is the
+/// owner colour at alpha 0.94 (0.053 / 0.057 / 0.061 of the background left per channel).
+pub const SOLID_EDGE_ALPHA: f32 = 0.94;
 /// Wireframe silhouettes (MEASURED today's wireframe outline: near-black).
 const WIREFRAME_SILHOUETTE: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 /// MEASURED ui.py `_AA_LINE_CORNERS`: triangles (S+, S-, E-) and (S+, E-, E+).
@@ -1360,7 +1365,10 @@ impl Renderer {
         shaded: &[[f32; 4]],
         wireframe: &[[f32; 4]],
     ) {
-        self.wires = Self::upload(gpu, &aa_wire_vertices(wires, shaded, self.origin));
+        self.wires = Self::upload(
+            gpu,
+            &solid_edges_faded(aa_wire_vertices(wires, shaded, self.origin), wires),
+        );
         self.wires_ink = Self::upload(gpu, &wire_vertices(wires, shaded, self.origin));
         self.wires_wireframe = Self::upload(gpu, &aa_wire_vertices(wires, wireframe, self.origin));
         self.wires_rendered = None;
@@ -1964,6 +1972,22 @@ fn aa_wire_vertices(wires: &Wires, colors: &[[f32; 4]], origin: P3) -> Vec<LineV
     v
 }
 
+/// Shaded views: an exact solid's edges at [`SOLID_EDGE_ALPHA`] (curves unchanged).
+fn solid_edges_faded(mut v: Vec<LineVertex>, wires: &Wires) -> Vec<LineVertex> {
+    let mut at = 0;
+    for k in 0..wires.owner.len() {
+        let (a, b) = (wires.offsets[k] as usize, wires.offsets[k + 1] as usize);
+        let n = 6 * b.saturating_sub(a + 1);
+        if wires.solid_edge.get(k).copied().unwrap_or(false) {
+            for x in &mut v[at..at + n] {
+                x.color[3] *= SOLID_EDGE_ALPHA;
+            }
+        }
+        at += n;
+    }
+    v
+}
+
 /// Line-list vertices for `wires`, each coloured by its owner (`colors`).
 fn wire_vertices(wires: &Wires, colors: &[[f32; 4]], origin: P3) -> Vec<Vertex> {
     let mut v = Vec::new();
@@ -2427,5 +2451,28 @@ mod present_tests {
             super::PRESENT_MODE,
             wgpu::PresentMode::AutoVsync | wgpu::PresentMode::Fifo | wgpu::PresentMode::FifoRelaxed
         ));
+    }
+}
+
+#[cfg(test)]
+mod solid_edge_tests {
+    use super::*;
+
+    /// MEASURED today's shaded views: a solid's edges are lighter than a curve
+    /// (alpha [`SOLID_EDGE_ALPHA`]); curves keep the owner colour's own alpha.
+    #[test]
+    fn shaded_solid_edges_fade_and_curves_do_not() {
+        let w = Wires {
+            points: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0]],
+            offsets: vec![0, 2, 4],
+            owner: vec![0, 0],
+            tint: vec![None, None],
+            solid_edge: vec![false, true],
+        };
+        let v = solid_edges_faded(aa_wire_vertices(&w, &[[0.0, 0.0, 0.0, 1.0]], [0.0; 3]), &w);
+        assert_eq!(v.len(), 12);
+        assert!(v[..6].iter().all(|x| x.color[3] == 1.0));
+        assert!(v[6..].iter().all(|x| x.color[3] == SOLID_EDGE_ALPHA));
+        assert!(SOLID_EDGE_ALPHA < 1.0);
     }
 }

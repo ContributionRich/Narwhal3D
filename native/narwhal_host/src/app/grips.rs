@@ -52,6 +52,21 @@ impl App {
         (!self.auto_points_off.1.contains(&o.id)).then_some(o.id)
     }
 
+    /// MEASURED today (ui.py `effective_points_on` -> native_grip_visibility, pair
+    /// selection/select_kinds): automatic points are "on" for ANY exactly-one-object
+    /// selection, a box included (it simply draws no grips), so the selection gesture
+    /// treats a rectangle as DragControlPoints: 0 hits, the object selection kept.
+    pub(super) fn one_object_grip_gate(&self) -> bool {
+        let [k] = self.scene.selected[..] else {
+            return false;
+        };
+        self.scene
+            .doc
+            .objects
+            .get(k as usize)
+            .is_some_and(|o| !self.auto_points_off.1.contains(&o.id))
+    }
+
     /// Every object whose control points are drawn and pickable right now.
     pub(super) fn shown_points(&self) -> Vec<[u8; 16]> {
         let mut v = self.points_on.clone();
@@ -332,12 +347,17 @@ mod tests {
         a.click(x, y);
         typed(&mut a, "PointsOff\n");
         assert_eq!(grips_drawn(&a), none, "suppressed");
-        a.key(narwhal_ui_core::routing::Key::Esc, 0, "");
+        let (ex, ey) = at(&a, [10.0, -6.0, 0.0]);
+        a.click(ex, ey);
+        assert!(a.scene.selected.is_empty(), "a click on nothing deselects");
         a.click(x, y);
         assert_eq!(grips_drawn(&a), none + 8, "selection changed: back");
+        // MEASURED today: idle Esc keeps the object selection.
+        a.key(narwhal_ui_core::routing::Key::Esc, 0, "");
+        assert_eq!(a.scene.selected, vec![0]);
         // Explicit PointsOn stays after deselection.
         typed(&mut a, "PointsOn\n");
-        a.key(narwhal_ui_core::routing::Key::Esc, 0, "");
+        a.click(ex, ey);
         assert!(a.scene.selected.is_empty());
         assert_eq!(grips_drawn(&a), none + 8);
         // ... and the next command still runs.

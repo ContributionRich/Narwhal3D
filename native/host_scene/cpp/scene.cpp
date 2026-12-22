@@ -8,7 +8,7 @@
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepClass_FaceClassifier.hxx>
 #include <BRepCheck_Analyzer.hxx>
-#include <GCPnts_QuasiUniformDeflection.hxx>
+#include <GCPnts_TangentialDeflection.hxx>
 #include <Geom2dAPI_InterCurveCurve.hxx>
 #include <Geom2d_Line.hxx>
 #include <Geom_Surface.hxx>
@@ -29,10 +29,15 @@
 static_assert(OCC_VERSION_MAJOR == 8 && OCC_VERSION_MINOR == 0 && OCC_VERSION_MAINTENANCE == 1, "OCCT 8 required");
 using Output = std::vector<double>;
 static void point(Output& out, const gp_Pnt& p) { out.insert(out.end(), {p.X(),p.Y(),p.Z()}); }
+// DISPLAY ONLY. Chord deflection `tol` AND at most kAngle of turning per segment: the
+// deflection alone left a 200 px circle at ~10 degree corners that read as a polygon
+// (user report: jaggy solid edges vs today's app). 5 degrees = the host's
+// tess::CURVE_MAX_ANGLE_DEG used for curves.
+static constexpr double kAngle = 5.0*M_PI/180.0;
 static void curve(Output& out, const Handle(Geom_Curve)& c, double a, double b, double tol, const gp_Trsf& tr) {
     GeomAdaptor_Curve adapt(c,a,b);
-    GCPnts_QuasiUniformDeflection sample(adapt,tol,a,b);
-    if (!sample.IsDone() || sample.NbPoints()<2 || sample.NbPoints()>1000000) throw std::runtime_error("curve sampling failed");
+    GCPnts_TangentialDeflection sample(adapt,a,b,kAngle,tol,2,1.0e-9,tol*1.0e-3);
+    if (sample.NbPoints()<2 || sample.NbPoints()>1000000) throw std::runtime_error("curve sampling failed");
     if (out.size()+1+3*size_t(sample.NbPoints())>16000000) throw std::runtime_error("display output limit");
     out.push_back(sample.NbPoints());
     for(int i=1;i<=sample.NbPoints();++i) point(out,sample.Value(i).Transformed(tr));

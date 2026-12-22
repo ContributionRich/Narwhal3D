@@ -5221,6 +5221,17 @@ impl App {
         }
         // Escape cancels a load in flight first (#1136), then closes an open menu (its
         // submenus one at a time).
+        // MEASURED (pair selection/select_kinds step 07): Escape during a held selection
+        // drag abandons the rectangle -- today logs nothing at the release and the
+        // selection is unchanged. Only the drag goes; the rest of Esc waits for the next.
+        if key == Key::Esc && self.press.is_some() && self.hud.sel_rect.is_some() {
+            self.press = None;
+            self.hud.sel_rect = None;
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
+        }
         if key == Key::Esc && self.cancel_load() {
             return Changed {
                 redraw: true,
@@ -5543,7 +5554,12 @@ impl App {
                     let step = self.runner.feed(Input::Cancel);
                     self.log(step)
                 } else {
-                    self.scene.selected.clear();
+                    // MEASURED ui.py ESCAPE (`_escape_command`, `clear_subobject_selection`,
+                    // `clear_control_point_selection`) and pairs selection/select_kinds +
+                    // probe esc_probe: idle Esc drops sub-object and control-point picks;
+                    // the OBJECT selection stays.
+                    self.sel_parts.clear();
+                    self.sel_points.clear();
                     Changed {
                         redraw: true,
                         upload: true,
@@ -5956,7 +5972,7 @@ impl App {
         let Some((at, mods)) = self.press.take() else {
             return Changed::default();
         };
-        if !self.shown_points().is_empty() {
+        if !self.shown_points().is_empty() || self.one_object_grip_gate() {
             if let Some(c) = self.release_on_points(at, [x, y], mods) {
                 return c;
             }
@@ -6287,10 +6303,12 @@ impl App {
             .as_deref()
             == Some("osnap")
         {
-            self.osnap.disabled = self.hud.flag("osnap");
+            // The HUD "osnap" flag is the pane's lit state: Osnap ENABLED (see
+            // `("osnap", !p.osnap_disabled)`). MEASURED today (pair osnap_toggles): the
+            // click that turns it off logs "Osnap is off".
             self.hud.toggle("osnap");
-            // MEASURED ui.py `statusbar_click`: the "osnap" flag is the Disable state.
-            let on = if self.hud.flag("osnap") { "off" } else { "on" };
+            self.osnap.disabled = !self.hud.flag("osnap");
+            let on = if self.osnap.disabled { "off" } else { "on" };
             self.hud.cmd.message(format!("Osnap is {on}"));
             self.sync();
             return Changed {
@@ -6877,8 +6895,9 @@ impl App {
                 .cmd
                 .message(format!("{name} selection: {n} object{plural}"));
         }
-        // Automatic grips belong to the selection: keep it, or they would vanish.
-        if self.auto_points_id().is_none() {
+        // Automatic grips belong to the selection: keep it, or they would vanish (today
+        // keeps a one-object selection whatever its kind; see `one_object_grip_gate`).
+        if !self.one_object_grip_gate() {
             self.scene.selected.clear();
         }
         self.sync();
@@ -7053,7 +7072,12 @@ impl App {
         }
         let c = self.selection_centre_in(Some(aligned))?;
         let axes = self.gum_menu.turn.unwrap_or(aligned);
-        let mut w = crate::gumball::widget_with(cam, [c[0] + o[0], c[1] + o[1], c[2] + o[2]], axes)?;
+        let mut w = crate::gumball::widget_scaled(
+            cam,
+            [c[0] + o[0], c[1] + o[1], c[2] + o[2]],
+            axes,
+            self.hud.chrome_state.scale,
+        )?;
         if self.gumball_extrude_available() {
             w.handles = narwhal_host_gumball::handles(w.frame.origin, w.frame.axes, w.size, Some(cam.forward()), true);
         }
@@ -7584,7 +7608,7 @@ impl App {
                         .handles
                         .iter()
                         .any(|h| h.kind == narwhal_host_gumball::KIND_EXTRUDE_HANDLE);
-                    if let Some(mut n) = crate::gumball::widget_with(cam, o, w.frame.axes) {
+                    if let Some(mut n) = crate::gumball::widget_scaled(cam, o, w.frame.axes, self.hud.chrome_state.scale) {
                         if dots {
                             n.handles = narwhal_host_gumball::handles(o, n.frame.axes, n.size, Some(cam.forward()), true);
                         }
@@ -10828,6 +10852,38 @@ mod mouse_selection {
         drag(&mut a, (u, v), (u + 5.0, v + 5.0), false);
         assert_eq!(a.scene.selected, vec![1]);
     }
+
+    /// MEASURED (pair selection/select_kinds, steps 05-08): with exactly one object
+    /// selected -- a solid box included -- today treats a rectangle as a control-point
+    /// window: "Window selection: 0 objects" and the box stays selected. Escape during the
+    /// held drag abandons it: nothing logged, nothing changed.
+    #[test]
+    fn one_selected_box_keeps_its_selection_and_escape_abandons_a_drag() {
+        let mut a = two_lines();
+        typed(&mut a, "Box\n8,0,0\n10,2,0\n2\n");
+        let boxk = a.scene.doc.objects.len() as u32 - 1;
+        a.scene.selected = vec![boxk];
+        a.sync();
+        let (p, q) = (at(&a, [-1.0, 4.0, 0.0]), at(&a, [7.0, -1.0, 0.0]));
+        drag(&mut a, p, q, false);
+        assert_eq!(a.scene.selected, vec![boxk], "the box stays selected");
+        assert_eq!(super::tests::last(&a), "Window selection: 0 objects");
+        let lines = a.hud.cmd.transcript().len();
+        a.press_with(p.0, p.1, false, false);
+        a.cursor(q.0, q.1);
+        assert!(a.hud.sel_rect.is_some());
+        a.key(Key::Esc, 0, "");
+        assert_eq!(a.hud.sel_rect, None);
+        a.cursor(q.0 + 3.0, q.1 + 3.0);
+        a.release(q.0 + 3.0, q.1 + 3.0);
+        assert_eq!(a.hud.cmd.transcript().len(), lines, "nothing logged");
+        assert_eq!(a.scene.selected, vec![boxk], "nothing changed");
+        // Two selected objects: rectangles pick objects as before.
+        a.scene.selected = vec![0, boxk];
+        a.sync();
+        drag(&mut a, p, q, false);
+        assert_eq!(a.scene.selected, vec![0, 1]);
+    }
 }
 
 #[cfg(test)]
@@ -13648,6 +13704,22 @@ mod exact_solids {
         // A line parallel to the axis revolves to an analytic CYLINDER face.
         assert_eq!(v["profile"]["ctype"], "polyline");
         assert_eq!(face_types(&a), vec![1]);
+    }
+
+    /// MEASURED (pairs gumball_drag at scale 1.0, cylinder_mouse at 2560 x 1348): today's
+    /// Gumball is `DEFAULT_SIZE_PX` interface-scaled pixels, so it grows with the scale.
+    #[test]
+    fn the_gumball_size_follows_the_interface_scale() {
+        let mut a = super::tests::four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Cylinder\n0,0,0\n1\n2\n");
+        a.scene.selected = vec![0];
+        a.sync();
+        a.hud.chrome_state.scale = 1.0;
+        let one = a.gumball_widget(0).unwrap().size;
+        a.hud.chrome_state.scale = 1.3;
+        let big = a.gumball_widget(0).unwrap().size;
+        assert!((big / one - 1.3).abs() < 1e-9, "{one} {big}");
     }
 
     /// The Gumball moves an exact solid exactly: a typed 3 on the X arrow composes a

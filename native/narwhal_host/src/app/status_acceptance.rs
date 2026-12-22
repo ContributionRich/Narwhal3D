@@ -185,8 +185,18 @@ fn status_toggles_say_what_they_did() {
     assert_eq!(last(&a), "Ortho off");
     toggle(&mut a, "grid_snap");
     assert!(last(&a).starts_with("Grid Snap "), "{}", last(&a));
+    // Today starts with Osnap on (the lit pane); the click that turns it off says so
+    // (MEASURED pair osnap/osnap_toggles), and the next turns it back on.
+    if !a.hud.flag("osnap") {
+        a.hud.toggle("osnap");
+        a.sync();
+    }
     toggle(&mut a, "osnap");
     assert_eq!(last(&a), "Osnap is off");
+    assert!(a.osnap.disabled && !a.hud.flag("osnap"));
+    toggle(&mut a, "osnap");
+    assert_eq!(last(&a), "Osnap is on");
+    assert!(!a.osnap.disabled && a.hud.flag("osnap"));
     toggle(&mut a, "cplane");
     assert_eq!(last(&a), "Coordinate readout: World");
     assert!(a.hud.readout_world());

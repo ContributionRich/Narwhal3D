@@ -1197,9 +1197,9 @@ impl HostUi {
                 self.cmd.message(m);
             }
             "toggle_osnap_disabled" => {
-                // The "osnap" flag is the Disable state.
+                // The "osnap" flag is the pane's lit state (Osnap enabled).
                 self.toggle("osnap");
-                let m = format!("Osnap is {}", on_off(!self.flag("osnap")));
+                let m = format!("Osnap is {}", on_off(self.flag("osnap")));
                 self.cmd.message(m);
             }
             "toggle_cplane" => {

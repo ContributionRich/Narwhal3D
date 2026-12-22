@@ -53,7 +53,16 @@ pub fn widget(cam: &Camera, origin: P3) -> Option<Widget> {
 
 /// The Gumball at `origin` with the given axes (the menu's alignment or a turn).
 pub fn widget_with(cam: &Camera, origin: P3, axes: [P3; 3]) -> Option<Widget> {
-    let size = hg::DEFAULT_SIZE_PX * world_per_pixel(cam, origin)?;
+    widget_scaled(cam, origin, axes, 1.0)
+}
+
+/// [`widget_with`] at interface scale `ui_scale`: MEASURED (parity pair
+/// creation/cylinder_mouse at 2560 x 1348, interface scale ~1.29) today's Gumball arm is
+/// ~100 px where the 1920 x 1048 (scale 1.0) pair gumball_drag measures 80 px -- today's
+/// `DEFAULT_SIZE_PX` is in interface-scaled pixels.
+pub fn widget_scaled(cam: &Camera, origin: P3, axes: [P3; 3], ui_scale: f64) -> Option<Widget> {
+    let k = if ui_scale.is_finite() && ui_scale > 0.0 { ui_scale } else { 1.0 };
+    let size = hg::DEFAULT_SIZE_PX * k * world_per_pixel(cam, origin)?;
     Some(Widget {
         handles: hg::handles(origin, axes, size, Some(cam.forward()), false),
         frame: hg::Frame { origin, axes },
