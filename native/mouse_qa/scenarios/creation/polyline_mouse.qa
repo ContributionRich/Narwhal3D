@@ -1,0 +1,23 @@
+# Polyline with mouse-driven points in Top, preview shots between clicks.
+step Polyline
+move @top
+sleep 200
+click 1
+type Polyline
+key Return
+sleep 400
+move @top:0.4:0.4
+sleep 150
+click 1
+moveto @top:0.6:0.45 25 16
+snap 01-Polyline-preview1
+click 1
+moveto @top:0.55:0.7 25 16
+snap 02-Polyline-preview2
+click 1
+moveto @top:0.3:0.6 25 16
+snap 03-Polyline-preview3
+click 1
+key Return
+sleep 500
+snap 04-Polyline-done
