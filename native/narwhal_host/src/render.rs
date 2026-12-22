@@ -1676,7 +1676,9 @@ impl Renderer {
             if let Some((b, n)) = glass {
                 pass.set_pipeline(if mode == Mode::Rendered {
                     &self.white_glass
-                } else if mode == Mode::XRay {
+                } else if matches!(mode, Mode::XRay | Mode::Ghosted) {
+                    // MEASURED (parity display_modes/04-ghosted): today's Ghosted faces hide
+                    // the grid behind them, so they write depth like X-Ray's.
                     &self.xray_glass
                 } else {
                     &self.glass

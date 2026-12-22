@@ -138,3 +138,54 @@ fn a_face_on_shaded_face_is_todays_mid_grey() {
         "face-on Shaded grey {p:?}, today 148"
     );
 }
+
+/// Parity QA #9: Ghosted faces hide the grid behind them like today's (faces at half
+/// alpha write depth); the grid must not draw across a ghosted face.
+#[cfg(feature = "exact")]
+#[test]
+fn ghosted_faces_hide_the_grid_behind_them() {
+    let gpu = Gpu::new(None, Gpu::instance()).expect("offscreen GPU");
+    let mut s = Scene::new(
+        Document {
+            objects: vec![Object {
+                id: [9; 16],
+                color: [0, 0, 0, 255],
+                geometry: Geometry::Solid(narwhal_host::exact::Source::Recipe(
+                    r#"{"kind":"box","dx":10,"dy":10,"dz":10,"xform":[1,0,0,-5,0,1,0,-5,0,0,1,0,0,0,0,1]}"#
+                        .into(),
+                )),
+            }],
+            ..Default::default()
+        },
+        640.0,
+        480.0,
+    );
+    let top = s.views.iter().position(|v| v.name == "Top").unwrap();
+    s.views[top].mode = narwhal_host::render::Mode::Ghosted;
+    s.views[top].camera.zoom_extents([-5.0, -5.0, 0.0], [5.0, 5.0, 10.0]);
+    let (w, h, px) = s.capture(&gpu, top).expect("capture");
+    if let Ok(path) = std::env::var("NW_DUMP") {
+        let f = std::fs::File::create(path).unwrap();
+        let mut e = png::Encoder::new(f, w, h);
+        e.set_color(png::ColorType::Rgba);
+        e.write_header().unwrap().write_image_data(&px).unwrap();
+    }
+    // A quarter of the face, clear of its edges (Top: the face spans the middle).
+    let (cx, cy) = (w / 2 - 30, h / 2 - 30);
+    let mut block = Vec::new();
+    for y in cy - 15..cy + 15 {
+        for x in cx - 15..cx + 15 {
+            let i = ((y * w + x) * 4) as usize;
+            block.push([px[i] as i32, px[i + 1] as i32, px[i + 2] as i32]);
+        }
+    }
+    let mut sorted = block.clone();
+    sorted.sort();
+    let mode = sorted[sorted.len() / 2];
+    let off = block
+        .iter()
+        .filter(|p| (0..3).any(|k| (p[k] - mode[k]).abs() > 6))
+        .count();
+    eprintln!("ghosted face {mode:?}, {off} of {} pixels off it", block.len());
+    assert!(off < 10, "grid lines drawn across the ghosted face ({off} px)");
+}
