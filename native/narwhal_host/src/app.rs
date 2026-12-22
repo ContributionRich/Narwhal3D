@@ -2951,8 +2951,10 @@ impl App {
         let r = Chrome::regions_state(self.width, self.height, st);
         let rail_x = r.right[2] - RIGHT_RAIL_W * s;
         let min = Chrome::DOCK_MIN_W * s;
-        let max = (rail_x - r.viewport[0] - min).max(min);
-        let w = (rail_x - edge).clamp(min, max) / s;
+        // The drawn band is narrower than the dock width by the area seam.
+        let seam = narwhal_host_chrome::metrics::area_seam(s);
+        let max = (rail_x - r.viewport[0] - min + seam).max(min);
+        let w = (rail_x - edge + seam).clamp(min, max) / s;
         if (w - st.dock_width).abs() > 1e-9 {
             self.hud.chrome_state.dock_width = w;
             if self.width > 0 {
@@ -8500,7 +8502,8 @@ mod tests {
         a.resize(w, h);
         a.hud.encode(w, h, &mut mono).unwrap();
         let r = narwhal_host_chrome::Chrome::regions(w, h, 1.0);
-        assert_eq!(r.status[3] - r.status[1], 37.0);
+        // MEASURED drawn height: design 37 less the 2 px area seam.
+        assert_eq!(r.status[3] - r.status[1], 35.0);
         assert_eq!(r.console[3] - r.console[1], 75.0);
         let v = r.viewport;
         // Today's panes stand PANE_GAP inside the side panels, PANE_GAP_BOTTOM above

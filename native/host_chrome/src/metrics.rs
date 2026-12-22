@@ -23,6 +23,13 @@ pub const TOOL_GAP: f64 = 3.0; // MEASURED design.TOOL_GAP
 pub const RIGHT_RAIL_W: f64 = 72.0; // MEASURED design.RIGHT_RAIL_W
 pub const RIGHT_PANEL_W: f64 = 208.0; // MEASURED design.RIGHT_PANEL_W
 pub const STATUS_H: f64 = 37.0; // MEASURED design.STATUS_H
+/// MEASURED today at 1920 x 1200: Blender's area seams take this from the left panel,
+/// right band and status bar widths (124 / 278 / 35 drawn for 126 / 280 / 37).
+pub const AREA_SEAM: f64 = 2.0;
+/// [`AREA_SEAM`] at `scale` (whole pixels per Blender's `U.pixelsize`).
+pub fn area_seam(scale: f64) -> f64 {
+    AREA_SEAM * scale.floor().max(1.0)
+}
 
 // narwhal3d/ui.py _draw_toolbar_tab_row / left panel
 pub const CATEGORY_INSET: f64 = 5.0; // MEASURED ui.py `pad = _fpx(5.0)`

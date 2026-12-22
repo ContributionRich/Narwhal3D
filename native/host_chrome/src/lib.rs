@@ -1343,12 +1343,22 @@ impl Chrome {
             w,
             menubar[1],
         ];
+        // MEASURED today at 1920 x 1200 (coordinator pairs): Blender's area seams take
+        // 2 px from the design widths -- left panel 124 (design 126), right band 278
+        // (280), status bar 35 (37) -- and the console stack sits 1 px lower.
+        let seam = m::area_seam(s);
+        let drop = seam / 2.0;
         let console_h = (m::COMMAND_BOX_H + 2.0 * m::COMMAND_MARGIN) * s;
-        let console = [0.0, (category[1] - console_h).max(0.0), w, category[1]];
-        let status_top = (m::STATUS_H * bar_scale(s)).min(console[1]);
+        let console = [
+            0.0,
+            (category[1] - console_h - drop).max(0.0),
+            w,
+            (category[1] - drop).max(0.0),
+        ];
+        let status_top = (m::STATUS_H * bar_scale(s) - seam).max(0.0).min(console[1]);
         let status = [0.0, 0.0, w, status_top];
-        let left_x1 = (m::LEFT_PANEL_W * s).min(w);
-        let right_x0 = (w - (m::RIGHT_RAIL_W + panel_w) * s).max(left_x1);
+        let left_x1 = (m::LEFT_PANEL_W * s - seam).max(0.0).min(w);
+        let right_x0 = (w - (m::RIGHT_RAIL_W + panel_w) * s + seam).max(left_x1);
         Regions {
             menubar,
             category,
@@ -1918,7 +1928,8 @@ impl Chrome {
             band[2] - band[0],
             band[3] - band[1],
             0.0,
-            m::RIGHT_RAIL_W * s,
+            // The area seam comes off the rail, so the panel keeps its dock width.
+            m::RIGHT_RAIL_W * s - m::area_seam(s),
             m::TAB_PITCH * s,
             DockTab::ALL.len(),
         );

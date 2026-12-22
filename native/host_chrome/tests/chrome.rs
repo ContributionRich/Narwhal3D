@@ -143,10 +143,12 @@ fn the_osnap_panel_sits_under_the_tool_grid_and_toggles_rows() {
 
 #[test]
 fn the_bars_never_shrink_below_scale_one() {
-    // MEASURED today's app at 1280 x 800: panels at ~0.65, menu bar 26 and status 37.
+    // MEASURED today's app at 1280 x 800: panels at ~0.65, menu bar 26; the status bar
+    // keeps its scale-1 height, 35 px drawn (design 37 less the area seam, MEASURED at
+    // 1920 x 1200).
     let r = Chrome::regions(W, H, 0.65);
     assert_eq!(r.menubar[3] - r.menubar[1], 26.0);
-    assert_eq!(r.status[3] - r.status[1], 37.0);
+    assert_eq!(r.status[3] - r.status[1], 35.0);
     assert!(r.left[2] < 126.0, "the panels still shrink");
     let r = Chrome::regions(W, H, 1.3);
     assert!((r.menubar[3] - r.menubar[1] - 26.0 * 1.3).abs() < 1e-9);
@@ -157,14 +159,16 @@ fn regions_match_the_app_metrics() {
     let r = Chrome::regions(W, H, 1.0);
     assert_eq!(r.menubar, [0.0, 874.0, 1600.0, 900.0]);
     assert_eq!(r.category, [0.0, 796.0, 1600.0, 874.0]);
-    assert_eq!(r.console, [0.0, 721.0, 1600.0, 796.0]);
-    assert_eq!(r.status, [0.0, 0.0, 1600.0, 37.0]);
-    assert_eq!(r.left, [0.0, 37.0, 126.0, 721.0]);
-    assert_eq!(r.right, [1320.0, 37.0, 1600.0, 721.0]);
-    assert_eq!(r.viewport, [126.0, 37.0, 1320.0, 721.0]);
+    // MEASURED drawn sizes (area seams): console 1 px lower, status 35, left 124,
+    // right band 278.
+    assert_eq!(r.console, [0.0, 720.0, 1600.0, 795.0]);
+    assert_eq!(r.status, [0.0, 0.0, 1600.0, 35.0]);
+    assert_eq!(r.left, [0.0, 35.0, 124.0, 720.0]);
+    assert_eq!(r.right, [1322.0, 35.0, 1600.0, 720.0]);
+    assert_eq!(r.viewport, [124.0, 35.0, 1322.0, 720.0]);
     let r2 = Chrome::regions(W * 2, H * 2, 2.0);
     assert_eq!(r2.menubar, [0.0, 1748.0, 3200.0, 1800.0]);
-    assert_eq!(r2.right, [2640.0, 74.0, 3200.0, 1442.0]);
+    assert_eq!(r2.right, [2644.0, 70.0, 3200.0, 1440.0]);
     // A window narrower than both docks never inverts the viewport.
     let tiny = Chrome::regions(300, 400, 1.0);
     assert!(tiny.viewport[2] >= tiny.viewport[0]);
@@ -241,30 +245,30 @@ fn golden_boxes() {
         Some([90.0, 803.0, 170.0, 867.0])
     );
     // Tool grid: 30 px header, 4 px pad, 35 px cells, 3 px gaps, 3 columns.
-    assert_eq!(f.rect_of(&Target::Tool(0)), Some([4.0, 652.0, 39.0, 687.0]));
+    assert_eq!(f.rect_of(&Target::Tool(0)), Some([4.0, 651.0, 39.0, 686.0]));
     assert_eq!(
         f.rect_of(&Target::Tool(1)),
-        Some([42.0, 652.0, 77.0, 687.0])
+        Some([42.0, 651.0, 77.0, 686.0])
     );
-    assert_eq!(f.rect_of(&Target::Tool(3)), Some([4.0, 614.0, 39.0, 649.0]));
+    assert_eq!(f.rect_of(&Target::Tool(3)), Some([4.0, 613.0, 39.0, 648.0]));
     // Dock rail: 72 px wide, 63 px pitch from the band top.
     assert_eq!(
         f.rect_of(&Target::DockTab(DockTab::Layers)),
-        Some([1320.0, 658.0, 1392.0, 721.0])
+        Some([1322.0, 657.0, 1392.0, 720.0])
     );
     assert_eq!(
         f.rect_of(&Target::DockTab(DockTab::Properties)),
-        Some([1320.0, 595.0, 1392.0, 658.0])
+        Some([1322.0, 594.0, 1392.0, 657.0])
     );
     // Layers: below the 34 px title, the search field (26 px + 6 px pads, as the
     // Python app), a 24 px header, 26 px rows; columns from ui_core.
     let name = f.rect_of(&Target::LayerCell { id: 3, column: 0 }).unwrap();
-    assert_eq!(name, [1392.0, 599.0, 1500.0, 625.0]);
+    assert_eq!(name, [1392.0, 598.0, 1500.0, 624.0]);
     let eye = f.rect_of(&Target::LayerCell { id: 7, column: 3 }).unwrap();
-    assert_eq!(eye, [1540.0, 573.0, 1560.0, 599.0]);
+    assert_eq!(eye, [1540.0, 572.0, 1560.0, 598.0]);
     let menu = f.rect_of(&Target::LayerCell { id: 9, column: 5 }).unwrap();
     // The dock card stops 3 px (2.5 at scale 1, rounded) short of the window edge.
-    assert_eq!(menu, [1580.0, 547.0, 1597.0, 573.0]);
+    assert_eq!(menu, [1580.0, 546.0, 1597.0, 572.0]);
 }
 
 #[test]
@@ -750,8 +754,8 @@ fn icons_are_drawn_only_once_registered() {
             _ => None,
         })
         .collect();
-    // 24 px icon centred in the 35 px Cancel cell ([4, 652, 39, 687]): pad 5.5 -> rounded.
-    assert_eq!(drawn, [(id, [10.0, 658.0, 34.0, 682.0])]);
+    // 24 px icon centred in the 35 px Cancel cell ([4, 651, 39, 686]): pad 5.5 -> rounded.
+    assert_eq!(drawn, [(id, [10.0, 657.0, 34.0, 681.0])]);
 }
 
 /// The Bug Report panel: each control returns its action; typed keys edit the text only
@@ -1340,4 +1344,15 @@ fn viewport_corner_icons_are_registered() {
     for name in VIEWPORT_CORNER_ICONS {
         assert!(c.icon_ids().contains_key(name), "{name}");
     }
+}
+
+/// MEASURED today at 1920 x 1200 (scale 1): left panel 124 px, right band 278 px,
+/// status bar 35 px, and the console stack 1 px below the category strip.
+#[test]
+fn regions_match_today_at_1920() {
+    let r = Chrome::regions(1920, 1200, 1.0);
+    assert_eq!(r.left[2] - r.left[0], 124.0);
+    assert_eq!(r.right[2] - r.right[0], 278.0);
+    assert_eq!(r.status[3] - r.status[1], 35.0);
+    assert_eq!(r.category[1] - r.console[3], 1.0);
 }
