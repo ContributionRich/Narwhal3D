@@ -718,7 +718,7 @@ mod window {
                 format,
                 width: size.width.max(1),
                 height: size.height.max(1),
-                present_mode: wgpu::PresentMode::AutoVsync,
+                present_mode: narwhal_host::render::PRESENT_MODE,
                 desired_maximum_frame_latency: 2,
                 alpha_mode: caps.alpha_modes[0],
                 // The viewport draws through an sRGB view of the surface (linear light,

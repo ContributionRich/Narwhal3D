@@ -1147,6 +1147,7 @@ mod tests {
         print_click(&mut a, "orientation");
         print_click(&mut a, "item:1");
         print_click(&mut a, "Close");
+        a.wait_for_prefs_writer();
         let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&f).unwrap()).unwrap();
         assert_eq!(saved["print_settings"]["destination"], 2, "{saved}");
         assert_eq!(saved["theme"], "dark", "other keys kept");

@@ -209,6 +209,8 @@ pub struct App {
     /// headless runs) and the preferences last loaded or saved there.
     prefs_path: Option<std::path::PathBuf>,
     prefs_seen: Option<crate::prefs::Prefs>,
+    /// Writes the changed preferences [`Self::sync`] notices, off the UI thread.
+    prefs_writer: crate::prefs::Writer,
     /// The AI Assistant: its settings, its conversation (started on first Send) and
     /// the transport (None: the native HTTP transport; tests give a fake).
     pub ai_config: crate::ai::AiConfig,
@@ -1312,6 +1314,7 @@ impl App {
             selc_sticky: Vec::new(),
             autosave_settings: None,
             prefs_path: None,
+            prefs_writer: Default::default(),
             prefs_seen: None,
             ai_config: Default::default(),
             assistant: None,
@@ -2771,16 +2774,21 @@ impl App {
         }
     }
 
-    /// Writes changed preferences to the preferences file (no file: nothing). A failed
-    /// write is reported once per change and retried on the next change.
-    /// [`Self::save_prefs`], reporting a failure on the command line.
+    /// Queues changed preferences for the background writer, reporting a failure on
+    /// the command line (a failed write is retried on the next change).
     pub(crate) fn save_prefs_quietly(&mut self) {
-        if let Err(e) = self.save_prefs() {
+        if let Err(e) = self.save_prefs_in_background() {
             self.hud.cmd.message(format!("Preferences: {e}"));
         }
     }
 
     pub fn save_prefs(&mut self) -> Result<(), String> {
+        // A queued background write must land first, or it could overwrite this one.
+        self.prefs_writer.flush();
+        if let Some(e) = self.prefs_writer.take_error() {
+            self.prefs_seen = None;
+            return Err(e);
+        }
         let Some(path) = self.prefs_path.clone() else {
             return Ok(());
         };
@@ -2790,6 +2798,33 @@ impl App {
         }
         self.prefs_seen = Some(now.clone());
         crate::prefs::save(&path, &now)
+    }
+
+    /// Tests: waits for the background writer (no save of its own), as the next
+    /// session would find the file.
+    #[cfg(test)]
+    pub(crate) fn wait_for_prefs_writer(&self) {
+        self.prefs_writer.flush();
+    }
+
+    /// [`Self::save_prefs`] for the per-event [`Self::sync`]: a change is queued for the
+    /// background writer, so a click never waits for the disk; a failed background
+    /// write is reported on the next sync and retried on the next change.
+    fn save_prefs_in_background(&mut self) -> Result<(), String> {
+        if let Some(e) = self.prefs_writer.take_error() {
+            self.prefs_seen = None;
+            return Err(e);
+        }
+        let Some(path) = self.prefs_path.clone() else {
+            return Ok(());
+        };
+        let now = self.current_prefs();
+        if self.prefs_seen.as_ref() == Some(&now) {
+            return Ok(());
+        }
+        self.prefs_seen = Some(now.clone());
+        self.prefs_writer.queue(path, now);
+        Ok(())
     }
 
     pub fn sync(&mut self) {
@@ -2818,7 +2853,7 @@ impl App {
         if let Some(m) = crate::authority::undrawn_message(&crate::authority::take_undrawn()) {
             self.hud.cmd.message(m);
         }
-        if let Err(e) = self.save_prefs() {
+        if let Err(e) = self.save_prefs_in_background() {
             self.hud.cmd.message(format!("Preferences: {e}"));
         }
         // `mode` mirrors the active pane (picking and snapping follow what it shows).
@@ -7798,6 +7833,107 @@ mod tests {
         );
         let row = a.hud.chrome_state.osnap.iter().find(|r| r.2 == k).unwrap();
         assert_eq!(row.1, !before, "the panel shows the new state");
+    }
+
+    /// QA osnap_toggles (real pointer): Near, Int, then End clicked in turn through the
+    /// window's event route (move, press, release, a frame between) each flip once.
+    #[test]
+    fn osnap_panel_rows_clicked_in_turn_each_toggle() {
+        let (w, h) = (1920u32, 1200u32);
+        let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        a.width = w;
+        a.enable_chrome().unwrap();
+        a.resize(w, h);
+        a.sync();
+        a.hud.encode(w, h, &mut mono).unwrap();
+        for name in ["Near", "Int", "End"] {
+            let k = crate::ui::osnap_rows(&a.osnap)
+                .iter()
+                .position(|r| r.0 == name)
+                .unwrap();
+            let mode = narwhal_host_snaps::Mode::ALL[k];
+            let r = a
+                .hud
+                .chrome
+                .as_ref()
+                .unwrap()
+                .frame()
+                .rect_of(&narwhal_host_chrome::Target::OsnapRow(k))
+                .expect("the row is drawn");
+            let (x, y) = ((r[0] + r[2]) / 2.0, h as f64 - (r[1] + r[3]) / 2.0);
+            let before = a.osnap.enabled.contains(mode);
+            a.cursor(x, y);
+            a.hud.encode(w, h, &mut mono).unwrap();
+            a.press_with(x, y, false, false);
+            a.hud.encode(w, h, &mut mono).unwrap();
+            a.release(x, y);
+            a.hud.encode(w, h, &mut mono).unwrap();
+            assert_eq!(a.osnap.enabled.contains(mode), !before, "{name} toggled");
+        }
+    }
+
+    /// A click that changes a preference never waits for the disk (the file is synced
+    /// to disk on every write). Here the settings lock is held for 1.5 s (as a slow
+    /// disk holds the write); the click still returns at once, and the new state is in
+    /// the file once the writer catches up.
+    #[test]
+    fn an_osnap_click_does_not_wait_for_the_preferences_file() {
+        let (w, h) = (1920u32, 1200u32);
+        let dir = std::env::temp_dir().join(format!("nh-prefs-slow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("preferences.json");
+        let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        a.width = w;
+        a.enable_chrome().unwrap();
+        a.resize(w, h);
+        a.prefs_path = Some(file.clone());
+        a.sync();
+        a.save_prefs().unwrap();
+        a.hud.encode(w, h, &mut mono).unwrap();
+        let k = crate::ui::osnap_rows(&a.osnap)
+            .iter()
+            .position(|r| r.0 == "End")
+            .unwrap();
+        let end = narwhal_host_snaps::Mode::ALL[k];
+        let r = a
+            .hud
+            .chrome
+            .as_ref()
+            .unwrap()
+            .frame()
+            .rect_of(&narwhal_host_chrome::Target::OsnapRow(k))
+            .unwrap();
+        let (x, y) = ((r[0] + r[2]) / 2.0, h as f64 - (r[1] + r[3]) / 2.0);
+        let before = a.osnap.enabled.contains(end);
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let slow = std::thread::spawn({
+            let file = dir.join("other.json");
+            move || {
+                crate::prefs::update(&file, |_| {
+                    held_tx.send(()).unwrap();
+                    std::thread::sleep(std::time::Duration::from_millis(1500));
+                })
+                .unwrap();
+            }
+        });
+        held_rx.recv().unwrap();
+        let t = std::time::Instant::now();
+        a.click(x, y);
+        let took = t.elapsed();
+        assert_eq!(a.osnap.enabled.contains(end), !before);
+        assert!(
+            took.as_millis() < 500,
+            "the click waited {took:?} for the disk"
+        );
+        slow.join().unwrap();
+        a.save_prefs().unwrap();
+        assert_eq!(
+            crate::prefs::load(&file).osnap_modes.contains(end),
+            !before,
+            "written once the disk is free"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -14606,6 +14742,7 @@ mod preferences {
         a.osnap.set(narwhal_host_snaps::Mode::Near, true);
         // The next update writes the change (no explicit save needed).
         typed(&mut a, "\u{1b}");
+        a.wait_for_prefs_writer();
         let text = std::fs::read_to_string(&f).unwrap();
         let data: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(data["ortho"], true, "{text}");
