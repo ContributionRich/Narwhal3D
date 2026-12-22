@@ -17,6 +17,7 @@
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
+#include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
 #include <TopoDS.hxx>
 #include <Poly_Triangulation.hxx>
 #include <Standard_Version.hxx>
@@ -64,11 +65,17 @@ extern "C" Output* hs_tess(const unsigned char* bytes, size_t len, double tol, u
       for(int j=1;j<=mesh->NbTriangles();++j) { int a,b,c; mesh->Triangle(j).Get(a,b,c); if(face.Orientation()==TopAbs_REVERSED) std::swap(b,c); out.insert(out.end(),{double(a-1),double(b-1),double(c-1)}); }
     }
     // Stable unique topological edges, not triangulation boundaries (seams included).
+    // Each edge carries OCCT's seam flag: closed on one of its faces (both sides of
+    // that face's periodic boundary). Exact topology, never a mesh guess.
+    TopTools_IndexedDataMapOfShapeListOfShape edge_faces;
+    TopExp::MapShapesAndAncestors(shape,TopAbs_EDGE,TopAbs_FACE,edge_faces);
     size_t edge_slot=out.size(); out.push_back(0); unsigned edge_count=0;
     for(int i=1;i<=edges.Extent();++i) {
       auto edge=TopoDS::Edge(edges(i)); if(BRep_Tool::Degenerated(edge)) continue;
       TopLoc_Location loc; double a,b; auto c=BRep_Tool::Curve(edge,loc,a,b); if(c.IsNull()) return nullptr;
-      out.push_back(i-1); curve(out,c,a,b,tol,loc.Transformation()); ++edge_count;
+      bool seam=false; int k=edge_faces.FindIndex(edge);
+      if(k>0) for(const auto& f: edge_faces(k)) if(BRep_Tool::IsClosed(edge,TopoDS::Face(f))) { seam=true; break; }
+      out.push_back(i-1); out.push_back(seam?1.0:0.0); curve(out,c,a,b,tol,loc.Transformation()); ++edge_count;
     }
     out[edge_slot]=edge_count;
     size_t iso_slot=out.size(); out.push_back(0); unsigned n_isos=0;

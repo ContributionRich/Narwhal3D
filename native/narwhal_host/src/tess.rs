@@ -637,68 +637,6 @@ pub fn shade_face(face: &crate::document::Face, tol: f64, owner: u32, out: &mut 
     }
 }
 
-/// A seam edge: a closed face meets itself along it (a sphere's or cylinder's
-/// u = 0 / 2 pi, a torus' two circles). The face's display mesh is open along a seam on
-/// BOTH sides, so near the edge's middle two of that face's boundary segments (triangle
-/// sides used once) lie on top of each other; along a real edge there is one.
-pub fn is_seam(edge: &[P3], faces: &[crate::exact::FaceMesh]) -> bool {
-    if edge.len() < 2 {
-        return false;
-    }
-    let length: f64 = edge.windows(2).map(|w| norm(sub(w[1], w[0]))).sum();
-    if length <= 0.0 {
-        return false;
-    }
-    // The point halfway along the edge.
-    let mut left = 0.5 * length;
-    let mut p = edge[0];
-    for w in edge.windows(2) {
-        let l = norm(sub(w[1], w[0]));
-        if l >= left {
-            let t = if l > 0.0 { left / l } else { 0.0 };
-            p = [0, 1, 2].map(|k| w[0][k] + t * (w[1][k] - w[0][k]));
-            break;
-        }
-        left -= l;
-    }
-    let tol = 1e-3 * length;
-    let dist = |a: P3, b: P3| {
-        let ab = sub(b, a);
-        let t = (dot(sub(p, a), ab) / dot(ab, ab).max(1e-300)).clamp(0.0, 1.0);
-        norm(sub(p, [0, 1, 2].map(|k| a[k] + t * ab[k])))
-    };
-    // Also: a face's mesh holding two distinct vertices at every probe (the u = 0 and
-    // u = 2 pi copies), probing the ends of a straight seam.
-    let probe: Vec<P3> = if edge.len() > 2 { vec![edge[edge.len() / 2]] } else { edge.to_vec() };
-    let eps = 1e-6 * length.max(1.0);
-    let doubled = faces.iter().any(|f| {
-        probe.iter().all(|q| {
-            f.vertices.iter().filter(|v| norm(sub(**v, *q)) <= eps).count() >= 2
-        })
-    });
-    doubled || faces.iter().any(|f| {
-        let mut uses: std::collections::HashMap<(u32, u32), u32> = Default::default();
-        for t in &f.triangles {
-            for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
-                *uses.entry((a.min(b), a.max(b))).or_default() += 1;
-            }
-        }
-        // Two boundary segments at the point that share no vertex: the seam's two
-        // sides (a chain's neighbouring segments share their common vertex).
-        let near: Vec<(u32, u32)> = uses
-            .iter()
-            .filter(|(&(a, b), &n)| {
-                n == 1 && dist(f.vertices[a as usize], f.vertices[b as usize]) <= tol
-            })
-            .map(|(&k, _)| k)
-            .collect();
-        near.iter().any(|x| {
-            near.iter()
-                .any(|y| x.0 != y.0 && x.0 != y.1 && x.1 != y.0 && x.1 != y.1)
-        })
-    })
-}
-
 /// Builds the wires at the current view's density: curves, brep edges, and an exact
 /// solid's OCCT edges and trimmed isocurves.
 pub fn wires(doc: &Document, pixels_per_unit: f64, exact: &crate::exact::Cache) -> Wires {
@@ -726,8 +664,11 @@ pub fn wires(doc: &Document, pixels_per_unit: f64, exact: &crate::exact::Cache) 
                     // MEASURED (parity pair shade/kinds, every mode): today draws a
                     // solid's real edges only -- no isocurves, and no seam (a closed face's
                     // u = 0 / 2 pi edge, as on a sphere or cylinder side).
-                    for line in d.edges.iter().filter(|e| !is_seam(e, &d.faces)) {
-                        push(line.clone(), owner, &mut out);
+                    // Seam status is OCCT's (BRep_Tool::IsClosed), never a mesh guess.
+                    for (i, line) in d.edges.iter().enumerate() {
+                        if !d.edge_seams.get(i).copied().unwrap_or(false) {
+                            push(line.clone(), owner, &mut out);
+                        }
                     }
                 }
             }

@@ -38,7 +38,9 @@ fn filleted_box_native_wires_are_exact_edges_plus_explicit_isos() {
     let expected: Vec<_> = current
         .edges
         .iter()
-        .filter(|e| !narwhal_host::tess::is_seam(e, &current.faces))
+        .zip(&current.edge_seams)
+        .filter(|(_, &seam)| !seam)
+        .map(|(e, _)| e)
         .collect();
     assert_eq!(scene.wires.owner.len(), expected.len());
     for (k, expected) in expected.iter().enumerate() {

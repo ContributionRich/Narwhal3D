@@ -14,6 +14,9 @@ pub struct Face {
 #[derive(Debug, Clone)]
 pub struct Polyline {
     pub topology_index: u32,
+    /// OCCT `BRep_Tool::IsClosed(edge, face)` for one of the edge's faces: a periodic
+    /// surface's seam, not a real boundary. Always false for isocurves.
+    pub seam: bool,
     pub points: Vec<Point>,
 }
 #[derive(Debug, Clone)]
@@ -222,14 +225,16 @@ impl Read<'_> {
             .map(|_| Ok([self.number()?, self.number()?, self.number()?]))
             .collect()
     }
-    fn lines(&mut self) -> Result<Vec<Polyline>> {
+    fn lines(&mut self, flagged: bool) -> Result<Vec<Polyline>> {
         let n = self.count()?;
         (0..n)
             .map(|_| {
                 let topology_index = self.count()? as u32;
+                let seam = flagged && self.count()? == 1;
                 let n = self.count()?;
                 Ok(Polyline {
                     topology_index,
+                    seam,
                     points: self.points(n)?,
                 })
             })
@@ -267,8 +272,8 @@ fn tess_master(master: &Master, tol: f64, isos: u32) -> Result<Object> {
             triangles,
         });
     }
-    let edges = r.lines()?;
-    let isos = r.lines()?;
+    let edges = r.lines(true)?;
+    let isos = r.lines(false)?;
     let nv = r.count()?;
     let vertices = r.points(nv)?;
     if !r.0.is_empty() {

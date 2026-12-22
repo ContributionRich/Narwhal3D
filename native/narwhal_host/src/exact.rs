@@ -50,6 +50,8 @@ pub struct Display {
     pub edges: Vec<Vec<P3>>,
     /// Each drawn edge's `TopExp::MapShapes` index (degenerate edges are not drawn).
     pub edge_ids: Vec<u32>,
+    /// Per edge: OCCT says it is a periodic surface's seam (drawn by no display mode).
+    pub edge_seams: Vec<bool>,
     pub isos: Vec<Vec<P3>>,
     /// Topological vertices in `TopExp::MapShapes` order.
     pub vertices: Vec<P3>,
@@ -91,6 +93,7 @@ pub fn tessellate(id: &str, source: &Source, units_per_pixel: f64) -> Result<Dis
             .collect(),
         edges: o.boundary_wires().map(|e| e.points.clone()).collect(),
         edge_ids: o.boundary_wires().map(|e| e.topology_index).collect(),
+        edge_seams: o.boundary_wires().map(|e| e.seam).collect(),
         isos: o.isos.iter().map(|e| e.points.clone()).collect(),
         vertices: o.vertices.clone(),
     })
