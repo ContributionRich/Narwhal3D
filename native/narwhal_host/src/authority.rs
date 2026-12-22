@@ -179,7 +179,12 @@ impl Authority {
         // host_document open_parity).
         doc.assign_app_names();
         if !is_narwhal(path) {
-            let (_, declined) = doc.adopt_exact_masters();
+            let (adopted, declined) = doc.adopt_exact_masters();
+            // bridge.rehydrate_document: a recorded master that could not be restored
+            // but whose own faces adopt is restored, not lost.
+            lost.retain(|line| {
+                !adopted.iter().any(|id| line.contains(&format!("{id:?})")) || line.contains(&format!("object {id:?} ")))
+            });
             lost.extend(declined);
         }
         // MEASURED file_commands.OpenCmd._open: an interchange (.3dm) file opens as a NEW

@@ -45,9 +45,26 @@ fn admission(e: impl std::fmt::Debug) -> crate::Error {
     crate::Error::new(format!("exact admission rejected: {e:?}"))
 }
 
+/// What `bridge._adoption_candidate` measures on a brep before converting it.
+struct Shape {
+    faces: usize,
+    /// kernel.facet_like_summary: planar or bilinear faces.
+    facet_like: usize,
+    /// bridge._faces_are_mesh_facets: every face one loop of at most 4 trims.
+    mesh_facets: bool,
+}
+impl Shape {
+    /// kernel.looks_tessellated(brep) and bridge._faces_are_mesh_facets(brep).
+    fn tessellated(&self) -> bool {
+        self.faces >= TESSELLATION_FACES as usize
+            && self.facet_like as f64 / self.faces as f64 >= TESSELLATION_PLANAR
+            && self.mesh_facets
+    }
+}
+
 /// `bridge.brep_data`: a brep's (or extrusion's BrepForm) own edges and faces, each
 /// through pure_core exact admission, as the JSON `shape_from_brep_data` reads.
-fn brep_data_json(geometry: &[u8]) -> Result<Vec<u8>> {
+fn brep_data_json(geometry: &[u8]) -> Result<(Vec<u8>, Shape)> {
     use narwhal_pure_core::preview_compute_exact_admission::{
         prepare_curve_payload, prepare_face_payload,
     };
@@ -75,10 +92,13 @@ fn brep_data_json(geometry: &[u8]) -> Result<Vec<u8>> {
     }
     let nf = r.u32()?;
     let mut faces = Vec::with_capacity(nf);
+    let mut shape = Shape { faces: nf, facet_like: 0, mesh_facets: true };
     for _ in 0..nf {
         let (du, dv, cu, cv) = (r.u32()? as u32, r.u32()? as u32, r.u32()?, r.u32()?);
         let rational = r.u8()? != 0;
         let reversed = r.u8()? != 0;
+        let (planar, bilinear) = (r.u8()? != 0, r.u8()? != 0);
+        shape.facet_like += usize::from(planar || bilinear);
         let mut controls = r.f64s(cu * cv * 4)?;
         if !rational {
             controls.chunks_exact_mut(4).for_each(|c| c[3] = 1.0);
@@ -96,6 +116,9 @@ fn brep_data_json(geometry: &[u8]) -> Result<Vec<u8>> {
                 eis.push(r.i32()?);
                 revs.push(r.u8()?);
             }
+        }
+        if counts.len() != 1 || counts[0] > 4 {
+            shape.mesh_facets = false;
         }
         let p = prepare_face_payload(
             du, dv, cu, cv, rational, reversed, ne, &controls, &ku, &kv, &outer, &counts,
@@ -125,8 +148,9 @@ fn brep_data_json(geometry: &[u8]) -> Result<Vec<u8>> {
     if !r.0.is_empty() {
         return Err(crate::Error::new("brep data: trailing bytes"));
     }
-    serde_json::to_vec(&json!({"edges": edges, "faces": faces}))
-        .map_err(|e| crate::Error::new(format!("brep data: {e}")))
+    let json = serde_json::to_vec(&json!({"edges": edges, "faces": faces}))
+        .map_err(|e| crate::Error::new(format!("brep data: {e}")))?;
+    Ok((json, shape))
 }
 
 /// model.NarwhalModel._BASE_BY_TYPE, keyed by openNURBS class.
@@ -258,13 +282,13 @@ impl Document {
     /// tessellation -- gets an exact OCCT master built from its own faces, and is tagged
     /// ANALYTIC_MASTER. Returns (adopted, why any were declined). A closed brep that does
     /// not convert airtight, or a shape the kernel checker rejects, is declined by name.
-    /// OURS approximation: "tessellation" is measured on the converted shape's PLANE face
-    /// fraction (today also counts bilinear faces and requires 3-4-trim single-loop faces).
-    pub fn adopt_exact_masters(&mut self) -> (usize, Vec<String>) {
-        let (mut adopted, mut declined) = (0, Vec::new());
+    /// A stored master that `restore_masters` could not restore is adopted the same way
+    /// when the object has no recipe (bridge.rehydrate_document's fallback).
+    pub fn adopt_exact_masters(&mut self) -> (Vec<Id>, Vec<String>) {
+        let (mut adopted, mut declined) = (Vec::new(), Vec::new());
         for id in self.order.clone() {
             match self.adopt_one(id) {
-                Ok(true) => adopted += 1,
+                Ok(true) => adopted.push(id),
                 Ok(false) => {}
                 Err(e) => declined.push(e.message().to_string()),
             }
@@ -277,9 +301,6 @@ impl Document {
         let g = &o.geometry;
         if !matches!(g.class.as_str(), "ON_Brep" | "ON_Extrusion")
             || o.master.is_some()
-            // Today a recorded master that cannot be restored falls back to adoption
-            // (rehydrate_document); native keeps its restore_masters report (gap).
-            || g.user_string(crate::MASTER_KEY).is_some()
             || g.recipe().is_some()
             || g.user_string("Narwhal3D:Picture").is_some()
             || self.picture_image(id).ok().flatten().is_some()
@@ -288,34 +309,31 @@ impl Document {
         {
             return Ok(false);
         }
-        let label = if o.attributes.name.is_empty() {
-            g.class.clone()
-        } else {
-            o.attributes.name.clone()
-        };
         let solid = self.what(id)?.facts.solid;
-        // bridge.adopt_brep: shape_from_brep_data(brep_data(brep), sew_tolerance =
-        // max(file tolerance, 1e-6), analytic_tolerance = 1e-9).
-        let converted = brep_data_json(&self.geometry_archive(id)?).and_then(|json| {
-            crate::occt::shape_from_brep_data(&json, self.units().1.max(1e-6), 1e-9)
-        });
-        let (bintools, checked_airtight) = converted.map_err(|e| {
-            crate::Error::new(format!("{label} could not be converted: {}", e.message()))
-        })?;
-        let master = crate::Master::measure(bintools.into())?;
-        let s = &master.summary;
-        let types = s.get("face_types").and_then(|v| v.as_object());
-        let faces: u64 = types.map_or(0, |t| t.values().filter_map(|v| v.as_u64()).sum());
-        let planes = types
-            .and_then(|t| t.get("PLANE"))
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
-        if faces >= TESSELLATION_FACES && planes as f64 / faces as f64 >= TESSELLATION_PLANAR {
+        let (json, shape) = brep_data_json(&self.geometry_archive(id)?)?;
+        let faces = shape.faces;
+        if faces == 0 {
+            return Ok(false);
+        }
+        // bridge._adoption_candidate: looks_tessellated and _faces_are_mesh_facets.
+        if shape.tessellated() {
             return Err(crate::Error::new(format!(
                 "a {faces}-face brep that measures as a tessellation was left as it is -- \
                  it is not analytic geometry"
             )));
         }
+        // bridge._conversion_outcome: shape_from_brep_data(brep_data(brep), sew_tolerance
+        // = max(file tolerance, 1e-6), analytic_tolerance = 1e-9).
+        let (bintools, checked_airtight) =
+            crate::occt::shape_from_brep_data(&json, self.units().1.max(1e-6), 1e-9).map_err(
+                |e| {
+                    crate::Error::new(format!(
+                        "a {faces}-face brep could not be converted: {}",
+                        e.message()
+                    ))
+                },
+            )?;
+        let master = crate::Master::measure(bintools.into())?;
         let airtight = checked_airtight;
         if solid && !airtight {
             return Err(crate::Error::new(format!(

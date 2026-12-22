@@ -152,6 +152,10 @@ impl Document {
         out.units = self.units;
         out.layers = self.layers.clone();
         out.ref_bytes = self.ref_bytes.clone();
+        // Today's writers: open-time app names go out as the file's own, and an adopted
+        // object is written as the file had it (no master snapshot).
+        out.app_names = self.app_names.clone();
+        out.adopted = self.adopted.clone();
         for id in ids {
             let o = self
                 .object(*id)

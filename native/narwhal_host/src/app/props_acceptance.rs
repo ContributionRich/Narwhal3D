@@ -533,3 +533,58 @@ fn properties_picture_rows_are_todays() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// MEASURED today (kernel.looks_tessellated and bridge._faces_are_mesh_facets on this
+/// fixture: True, True): a brep made from a mesh of 36 WARPED quads -- bilinear, none
+/// planar -- is declined by name and keeps no master.
+#[cfg(feature = "exact")]
+#[test]
+fn opened_mesh_brep_is_declined_like_today() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../host_document/tests/fixtures/open_parity/warped_mesh_brep.3dm");
+    let mut app = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, 800);
+    typed(&mut app, &format!("Open {}\n", src.display()));
+    let doc = &app.history.authority.as_ref().unwrap().doc;
+    let o = doc.objects().next().unwrap();
+    assert!(o.master.is_none(), "a tessellation is never adopted");
+    let said = app.hud.cmd.transcript().join("\n");
+    assert!(
+        said.contains("a 36-face brep that measures as a tessellation was left as it is"),
+        "{said}"
+    );
+}
+
+/// An adopted extrusion exports exactly: STEP holds its CYLINDRICAL_SURFACE, the .3dm
+/// copy holds the file's own object unchanged, and STL/OBJ mesh it.
+#[cfg(feature = "exact")]
+#[test]
+fn opened_extrusion_exports_exactly() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../host_document/tests/fixtures/open_parity/mixed.3dm");
+    let dir = std::env::temp_dir().join(format!("nw-open-export-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut app = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, 800);
+    typed(&mut app, &format!("Open {}\n", fixture.display()));
+    let file = hd::Document::open_3dm(&fixture).unwrap();
+    let ext = file.objects().find(|o| o.geometry.class == "ON_Extrusion").unwrap().clone();
+    let k = app.scene.doc.objects.iter().position(|o| o.id == ext.id.0).unwrap();
+    app.scene.selected = vec![k as u32];
+    app.sync();
+    let step = dir.join("ext.step");
+    typed(&mut app, &format!("Export {}\n", step.display()));
+    let text = std::fs::read_to_string(&step).unwrap_or_else(|e| panic!("{e}: {}", last(&app)));
+    assert!(text.contains("CYLINDRICAL_SURFACE"), "{}", last(&app));
+    assert!(!text.contains("B_SPLINE_SURFACE"), "exact, not NURBS");
+    for ext_name in ["stl", "obj"] {
+        let p = dir.join(format!("ext.{ext_name}"));
+        typed(&mut app, &format!("Export {}\n", p.display()));
+        assert!(std::fs::metadata(&p).map(|m| m.len() > 100).unwrap_or(false), "{}", last(&app));
+    }
+    let copy = dir.join("ext.3dm");
+    typed(&mut app, &format!("Export {}\n", copy.display()));
+    let back = hd::Document::open_3dm(&copy).unwrap();
+    let o = back.object(ext.id).expect("exported");
+    assert_eq!(o.geometry, ext.geometry, "the file's own extrusion, no snapshot");
+    assert_eq!(o.attributes.name, "", "the file's own (empty) name, not Extrusion1");
+    std::fs::remove_dir_all(dir).unwrap();
+}
