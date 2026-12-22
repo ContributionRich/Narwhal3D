@@ -454,6 +454,46 @@ impl Camera {
         self.distance = r * 1.1 / t.atan().sin();
     }
 
+    /// Zoom Extents / Selected as today's app frames them. MEASURED (today's `Zoom`
+    /// runs Blender's `view3d.view_all(center=False)` / `view_selected`;
+    /// view3d_navigate_view_all.cc `view3d_from_minmax` + view3d_utils.cc
+    /// `ED_view3d_radius_to_dist`): the target is the box centre; the box's LARGEST
+    /// side (not its diagonal) times `VIEW3D_MARGIN = 1.4` is the diameter, the
+    /// distance is `radius / tan(fov/2)` with the viewport's 2x zoom (`half_tan`, the
+    /// same for parallel views: `radius / (sensor / lens)`), times the region's
+    /// long/short side ratio. A parallel view of a single point only recentres.
+    /// Blender's near-clip floor (`clip_start * 1.5`) is not applied: our near clip
+    /// follows the distance.
+    pub fn view_all(&mut self, lo: P3, hi: P3) {
+        self.target = [
+            (lo[0] + hi[0]) / 2.0,
+            (lo[1] + hi[1]) / 2.0,
+            (lo[2] + hi[2]) / 2.0,
+        ];
+        let size = (0..3).map(|i| hi[i] - lo[i]).fold(0.0, f64::max);
+        if self.parallel && size < 1e-4 {
+            return;
+        }
+        let radius = size / 2.0 * 1.4;
+        let (winx, winy) = self.region_size();
+        let aspect = if winx > 0.0 && winy > 0.0 {
+            (winx / winy).max(winy / winx)
+        } else {
+            1.0
+        };
+        let d = radius / self.half_tan() * aspect;
+        if d.is_finite() && d > 0.0 {
+            self.distance = d;
+        }
+    }
+
+    /// The Blender region's width and height in pixels (see `region`).
+    pub fn region_size(&self) -> (f64, f64) {
+        let (l, r) = (self.x0.round() - 1.0, (self.x0 + self.width).round() + 1.0);
+        let (t, b) = (self.y0.round() - 1.0, (self.y0 + self.height).round() + 1.0);
+        (r - l, b - t)
+    }
+
     pub fn orbit(&mut self, dx: f64, dy: f64) {
         let pivot = self.target;
         self.orbit_about(pivot, dx, dy);
@@ -586,6 +626,27 @@ mod tests {
         assert_eq!(rmb_action(true, 7), Nav::Lens);
         assert_eq!(scroll_action(0), Nav::Zoom);
         assert_eq!(scroll_action(MOD_ALT), Nav::Dolly);
+    }
+
+    /// Blender's view_all rule (see `view_all`), worked by hand for undo_history's three
+    /// r=5 circles at x = 0, 15, 30: box 40 x 10 x 0, so the largest side (40, not the
+    /// 41.2 diagonal) sets radius 28; region 1002 x 502 px.
+    #[test]
+    fn view_all_frames_the_largest_side_with_blender_margin() {
+        for parallel in [true, false] {
+            let mut c = Camera::new(1000.0, 500.0);
+            c.parallel = parallel;
+            c.view_all([-5.0, -5.0, 0.0], [35.0, 5.0, 0.0]);
+            assert_eq!(c.target, [15.0, 0.0, 0.0]);
+            let want = 28.0 / 0.72 * (1002.0 / 502.0);
+            assert!((c.distance - want).abs() < 1e-9, "{} vs {want}", c.distance);
+        }
+        // A parallel view of one point only recentres.
+        let mut c = Camera::new(1000.0, 500.0);
+        c.parallel = true;
+        let d0 = c.distance;
+        c.view_all([1.0, 2.0, 3.0], [1.0, 2.0, 3.0]);
+        assert_eq!((c.target, c.distance), ([1.0, 2.0, 3.0], d0));
     }
 
     #[test]

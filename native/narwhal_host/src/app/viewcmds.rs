@@ -253,7 +253,7 @@ impl App {
             vec![self.scene.active]
         };
         for p in panes {
-            self.scene.views[p].camera.zoom_extents(lo, hi);
+            self.scene.views[p].camera.view_all(lo, hi);
         }
         let what = if selected { "selection" } else { "extents" };
         if every {
@@ -367,6 +367,10 @@ mod tests {
         assert_eq!(last(&a), "Zoomed all viewports to extents");
         for v in &a.scene.views {
             assert!(narwhal_command_core::text::dist(v.camera.target, [52.0, 50.0, 0.0]) < 1e-9);
+            // today's Blender view_all distance (Camera::view_all): largest side 104.
+            let (w, h) = v.camera.region_size();
+            let want = 104.0 / 2.0 * 1.4 / 0.72 * (w / h).max(h / w);
+            assert!((v.camera.distance - want).abs() < 1e-9, "{}", v.camera.distance);
         }
         a.scene.selected.clear();
         typed(&mut a, "Zoom Selected\n");
