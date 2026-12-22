@@ -155,3 +155,73 @@ fn box_height_pick_echoes_the_raised_point() {
         "{t:?}"
     );
 }
+
+/// Every selection command with nothing selected prompts with today's exact text
+/// (its first `objects_multi` step) and then runs on what was picked, never refusing
+/// with "select objects first".
+#[test]
+fn selection_commands_prompt_for_objects_then_run() {
+    for (name, prompt) in super::select_first::SELECT_FIRST {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n5,0,0\n");
+        a.scene.selected.clear();
+        a.sync();
+        typed(&mut a, &format!("{name}\n"));
+        assert_eq!(a.prompt(), *prompt, "{name}: {:?}", transcript(&a));
+        // Enter with nothing selected says so and stays.
+        typed(&mut a, "\n");
+        assert_eq!(last(&a), "Nothing selected", "{name}");
+        assert_eq!(a.prompt(), *prompt, "{name}");
+        // A click picks the line; Enter runs the command on it.
+        let (x, y) = snap::project(a.scene.camera(), [2.5, 0.0, 0.0]).unwrap();
+        a.click(x, y);
+        assert_eq!(a.scene.selected, vec![0], "{name}");
+        let before = transcript(&a).len();
+        typed(&mut a, "\n");
+        assert_ne!(a.prompt(), *prompt, "{name}: still prompting");
+        let after = transcript(&a)[before..].join("\n");
+        assert!(!after.contains("select objects first"), "{name}: {after}");
+        let help = crate::help_lines::help_line(name).unwrap();
+        assert!(
+            !after.contains(&help),
+            "{name}: help printed twice: {after}"
+        );
+        let ran = match *name {
+            "Explode" => "not exploded",
+            "What" => "named \"Line1\"",
+            "SetObjectName" => "New object name:",
+            "ChangeLayer" => "Layer name or path",
+            "ChangeToCurrentLayer" => "Moved 1 object(s)",
+            "Export" => "Export",
+            _ => "Flipped 1 curve(s)",
+        };
+        assert!(after.contains(ran), "{name} did not run: {after}");
+    }
+    // Esc cancels by name; What then reports the typed object.
+    let mut a = app();
+    typed(&mut a, "Line\n0,0,0\n5,0,0\n");
+    a.scene.selected.clear();
+    typed(&mut a, "Explode\n\u{1b}");
+    assert_eq!(last(&a), "Explode cancelled");
+    assert_eq!(a.prompt(), "Command:");
+    typed(&mut a, "What\nLine1\n\n");
+    let t = transcript(&a).join("\n");
+    assert!(t.contains("> Line1"), "{t}");
+    assert!(!t.contains("select objects first"), "{t}");
+}
+
+/// Group and Ungroup have no select step in today's app: they refuse in its words.
+#[test]
+fn group_and_ungroup_refuse_like_today() {
+    let mut a = app();
+    typed(&mut a, "Group\n");
+    assert_eq!(
+        last(&a),
+        "Group: select the objects to group first (nothing is selected)"
+    );
+    typed(&mut a, "Ungroup\n");
+    assert_eq!(
+        last(&a),
+        "Ungroup: select the objects to ungroup first (nothing is selected)"
+    );
+}

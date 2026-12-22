@@ -61,6 +61,7 @@ mod previews;
 mod print_out;
 mod project;
 mod selcmds;
+mod select_first;
 mod session_prompt;
 mod setcmds;
 mod tracecmd;
@@ -289,6 +290,10 @@ pub struct App {
     pub chooser: Option<file_dialogs::Chooser>,
     /// A system file chooser ran: the window should take the keyboard focus back.
     pub refocus: bool,
+    /// A command waiting for its objects (today's first `objects_multi` step): the
+    /// command line to run on the selection, and the prompt.
+    pick_for: Option<(String, &'static str)>,
+    pick_resumed: bool,
     /// The raised height point of the Box just made (its pick echo).
     box_top: Option<P3>,
     /// The recent-files store (`<data dir>/recent.json`, shared with today's app and
@@ -1418,6 +1423,8 @@ impl App {
             dock_resize: None,
             chooser: None,
             refocus: false,
+            pick_for: None,
+            pick_resumed: false,
             box_top: None,
             recent_store: None,
             print_settings: None,
@@ -2958,6 +2965,7 @@ impl App {
             || self.nzc.is_some()
             || self.tracing.is_some()
             || self.selecting
+            || self.pick_for.is_some()
             || self.cagec.is_some();
         self.hud.prompt = self
             .runner
@@ -3950,10 +3958,15 @@ impl App {
                 .resolve(first)
                 .and_then(|n| crate::help_lines::help_line(&n))
         });
+        // A command resumed after its selection prompt already printed its help line.
+        let help = help.filter(|_| !std::mem::take(&mut self.pick_resumed));
         if let Some(help) = help {
             let name = help.split(':').next().unwrap_or("Edit").to_string();
             self.history.set_label(&name);
             self.hud.cmd.message(help);
+        }
+        if let Some(c) = self.select_first(line) {
+            return c;
         }
         if let Some(result) = self.subobject_filter_command(line) {
             self.hud.cmd.set_last(line.trim());
@@ -4156,6 +4169,11 @@ impl App {
             .collect();
         let done = match (self.history.authority.as_mut(), which) {
             (None, _) => Err("no document".to_string()),
+            // MEASURED (today's GroupCmd/UngroupCmd.execute, no select step).
+            (Some(_), "Group" | "Ungroup") if ids.is_empty() => Err(format!(
+                "{which}: select the objects to {} first (nothing is selected)",
+                which.to_lowercase()
+            )),
             (Some(_), _) if ids.is_empty() => Err(format!("{which}: select objects first")),
             (Some(a), "Group") => a
                 .group(&ids)
@@ -4323,16 +4341,35 @@ impl App {
         }
         let mut done = Vec::new();
         if !remove.is_empty() {
-            let n = made.len();
+            // MEASURED (today's ExplodeCmd): "Exploded 1 object(s) into 6 surfaces
+            // (analytic faces from the kernel)", "... into 3 segments".
+            let surfaces = made
+                .iter()
+                .filter(|g| matches!(g, Geometry::Solid(_)))
+                .count();
+            let segments = made.len() - surfaces;
+            let mut parts = Vec::new();
+            if segments > 0 {
+                parts.push(format!("{segments} segments"));
+            }
+            if surfaces > 0 {
+                parts.push(format!("{surfaces} surfaces"));
+            }
             self.history.replace(
                 &mut self.scene.doc,
                 &remove,
                 made,
                 crate::edit::DEFAULT_COLOR,
             )?;
+            let analytic = if surfaces > 0 {
+                " (analytic faces from the kernel)"
+            } else {
+                ""
+            };
             done.push(format!(
-                "Exploded {} object(s) into {n} pieces",
-                remove.len()
+                "Exploded {} object(s) into {}{analytic}",
+                remove.len(),
+                parts.join(", ")
             ));
         }
         if !rest.is_empty() {
@@ -5021,6 +5058,10 @@ impl App {
                 self.sync();
                 c
             }
+            Action::Run(line) if self.pick_for.is_some() => {
+                self.hud.cmd.clear();
+                self.pick_for_input(&line)
+            }
             Action::Run(line) if self.selecting => {
                 self.hud.cmd.clear();
                 self.select_input(&line)
@@ -5190,6 +5231,7 @@ impl App {
             Action::Cancel if self.selc.is_some() => self.selc_cancel(),
             Action::Cancel if self.nzc.is_some() => self.nzc_cancel(),
             Action::Cancel if self.tracing.is_some() => self.trace_cancel(),
+            Action::Cancel if self.pick_for.is_some() => self.pick_for_cancel(),
             Action::Cancel if self.selecting => self.select_cancel(),
             Action::Cancel if self.gum_menu.strength_prompt => {
                 self.gum_menu.strength_prompt = false;
@@ -6085,6 +6127,7 @@ impl App {
                 }
                 None => Changed::default(),
             },
+            Click::Viewport if self.pick_for.is_some() => self.pick_for_click(x, y),
             Click::Viewport if self.crv_tool.is_some() => {
                 let c = self.curve_tool_click(x, y);
                 self.sync();
@@ -14180,7 +14223,11 @@ mod exchange {
         let mut a = app();
         typed(&mut a, "Line\n0,0,0\n4,0,0\n");
         typed(&mut a, "What\n");
-        assert!(last(&a).contains("select objects first"), "{}", last(&a));
+        assert_eq!(
+            a.prompt(),
+            "Select objects for displaying detailed object properties:"
+        );
+        typed(&mut a, "\u{1b}");
         typed(&mut a, "SelAll\n");
         typed(&mut a, "What\n");
         let w = last(&a);
@@ -14273,7 +14320,9 @@ mod exchange {
         typed(&mut a, "Line\n0,0,0\n4,0,0\n");
         let stl = scratch("x.stl");
         typed(&mut a, &format!("Export {}\n", stl.display()));
-        assert!(last(&a).contains("select objects first"), "{}", last(&a));
+        // Nothing selected: today's first step asks for the objects.
+        assert_eq!(a.prompt(), "Select objects to export:");
+        typed(&mut a, "\u{1b}");
         typed(&mut a, "SelAll\n");
         typed(&mut a, &format!("Export {}\n", stl.display()));
         assert!(

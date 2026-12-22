@@ -257,6 +257,10 @@ pub(crate) mod tests {
     fn choosers_offer_todays_filters() {
         let (mut a, asked) = chooser_app(vec![None; 6]);
         for cmd in ["Open", "Save", "SaveAs", "Import", "Export", "Picture"] {
+            if cmd == "Export" {
+                // Export asks for objects first when nothing is selected.
+                typed(&mut a, "Point\n0,0,0\nSelAll\n");
+            }
             typed(&mut a, &format!("{cmd}\n"));
         }
         let r = asked.borrow();
