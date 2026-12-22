@@ -126,7 +126,7 @@ fn vcvars_path_with_spaces_stays_one_quoted_argument() {
 }
 
 #[test]
-fn linux_gcc_compile_command_is_unchanged() {
+fn linux_gcc_compile_command_links_origin_relative_native_abi() {
     let base = Path::new("/opt/nw-observer-fixture");
     let python_include = base.join("python/include");
     let source_tree = base.join("sdist");
@@ -189,12 +189,16 @@ fn linux_gcc_compile_command_is_unchanged() {
                 "-I{}",
                 resolve(&source_tree.join("src/lib/pybind11/include"))
             ),
+            &format!("-I{}", resolve(&base.join("native/document_observer"))),
             &resolve(&candidate),
             "-Wl,--start-group",
             &resolve(&archives[0]),
             &resolve(&archives[1]),
             "-Wl,--end-group",
             "-lpthread",
+            &format!("-L{}", resolve(library.parent().unwrap())),
+            "-lnarwhal_document_observer",
+            "-Wl,-rpath,$ORIGIN",
             "-o",
             &resolve(&library),
         ]
@@ -471,4 +475,18 @@ fn lifetime_children_prove_on_the_legacy_row_route() {
             .count(),
         1
     );
+}
+
+#[test]
+fn native_pic_root_is_independent_of_receipt_map_order() {
+    let archives = [
+        PathBuf::from("/pic/android_uuid/libandroid_uuid.a"),
+        PathBuf::from("/pic/libopennurbsStatic.a"),
+        PathBuf::from("/pic/zlib/libzlib.a"),
+    ];
+    assert_eq!(
+        qualify_cmd::native_pic_directory(&archives).unwrap(),
+        Path::new("/pic")
+    );
+    assert!(qualify_cmd::native_pic_directory(&archives[..1]).is_err());
 }

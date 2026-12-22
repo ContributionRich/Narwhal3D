@@ -140,6 +140,12 @@ fn build_opennurbs_glue(
         );
     }
     println!("cargo:rustc-link-lib=static={archive}");
+    // Once per build script: host_document builds two glue archives, and rustc refuses a
+    // library named twice with link modifiers (`static:-bundle=stdc++` on Windows).
+    static LIBS_EMITTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if LIBS_EMITTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
     for (kind, lib) in libs {
         emit_opennurbs_library(kind, lib);
     }

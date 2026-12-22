@@ -113,7 +113,7 @@ if '--regressions' in sys.argv:
 
 sys.path.insert(0, str(ROOT/'spike'))
 from test_surfacing_preparation import sources, prepare, assert_physical, assert_sections
-from test_surfacing_freeform import bridge, kernel, ob, sb, ng, r3, surface, assert_interior_equal, fixture
+from test_surfacing_freeform import bridge, kernel, ob, sb, ng, r3, witness, assert_interior_equal, fixture
 from narwhal3d import state, commands, solid_commands, selection_state
 from narwhal3d.model import NarwhalModel
 from unittest.mock import patch
@@ -137,7 +137,7 @@ def verify_document(model):
     assert geom.IsValid and len(geom.Faces) == 1 and not geom.IsSolid
     assert geom.GetUserString(kernel.DOCUMENT_FORM_KEY) == 'exact'
     assert kernel.honesty_problem(geom) is None
-    surface(kernel.master_of(geom))
+    witness(kernel.master_of(geom), 3)
     for actual in (kernel.master_of(geom), ob.from_recipe(recipe),
                    ob.shape_from_brep_data(bridge.brep_data(geom))):
         assert_interior_equal(actual, expected.shape, ob)
@@ -684,7 +684,7 @@ class CommandIntegrationTests(unittest.TestCase):
             self.assertFalse(any(imported[k] for k in ('shells', 'faces', 'edges')))
             reports.append(verify_roundtrip(prism, imported['solids'][0], imported['file_units'], unit))
         (out/'step.json').write_text(json.dumps(reports, indent=2))
-        surface(kernel.master_of(geom))
+        witness(kernel.master_of(geom), 3)
 
 
 def run_tests():

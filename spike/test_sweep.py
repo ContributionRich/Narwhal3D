@@ -294,18 +294,8 @@ if _m is not None:
     # that overshoots -- MEASURED, X came out +/-2.00559 for R=2 even with SetGap(0) -- so a
     # bbox cannot test an exact radius either way. The analytic surface knows its radius, which
     # is the whole point of having analytic geometry.
-    from OCP.BRepAdaptor import BRepAdaptor_Surface
-    from OCP.TopAbs import TopAbs_ShapeEnum
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
-
-    _radii = []
-    _exp = TopExp_Explorer(_m, TopAbs_ShapeEnum.TopAbs_FACE)
-    while _exp.More():
-        _ad = BRepAdaptor_Surface(TopoDS.Face(_exp.Current()))
-        if "Cylinder" in str(_ad.GetType()):
-            _radii.append(_ad.Cylinder().Radius())
-        _exp.Next()
+    probes = _load("native_shape_probes", "spike/native_shape_probes.py")
+    _radii = [f["p"][0] for f in probes.face_facts(_m) if f["type"] == probes.CYLINDER]
     check(len(_radii) == 1 and abs(_radii[0] - R_PIPE) < 1e-12,
           f"a straight pipe is exactly ONE CYLINDER face of radius {_radii} "
           f"(want [{R_PIPE}]) -- the skinned loft gave a degree-3 B-spline approximating it")

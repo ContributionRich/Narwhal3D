@@ -30,7 +30,7 @@ PURE_ADDITIONS = (
     'test_windows_build.py', 'test_release_harness.py', 'test_meshed_master_transform.py',
     'test_automation_bridge.py', 'test_automation_host.py', 'test_ai_settings_popup.py',
     'test_extrude_preview.py', 'test_fillet_preview_latency.py',
-    'test_surfacing_parallel.py', 'test_surfacing_probe.py', 'test_workspace_overlay.py',
+    'test_surfacing_parallel.py', 'test_workspace_overlay.py',
 )
 LIVE_SUITES = (
     'test_v4_live.py', 'test_shell_fixes_gui.py', 'test_render_quality_gui.py',
@@ -65,12 +65,13 @@ NEW_TESTS = (
     'document_exact_work', 'document_worker_bounds',
 
     'automation_bridge', 'automation_mcp', 'automation_live', 'automation_native',
-    'automation_host', 'automation_startup', 'surfacing_parallel', 'surfacing_probe',
+    'automation_host', 'automation_startup', 'surfacing_parallel',
     'surfacing_integration', 'ai_settings_popup', 'ai_settings_popup_gui',
     'extrude_preview', 'extrude_preview_gpu', 'fillet_preview_latency',
     'preview_responsiveness_gui', 'trim_box_gui',
 )
 NEW_SOURCES = (
+    'spike/surfacing_fixture.py', 'spike/surfacing_fixture.json',
     'blender_patches/apply_preclose.rs',
     'spike/test_preclose.rs',
     'spike/test_responsive_exit.py',
@@ -353,7 +354,9 @@ class HarnessTests(unittest.TestCase):
         self.assertEqual(commands.count(integration), 1)
         geometry = next(args for args in commands if args[:3] == ['+1.95.0', 'build', '--release']
                         and 'native/geometry_core/Cargo.toml' in args)
-        for args in (integration, ['spike/test_surfacing_parallel.py'], ['spike/test_surfacing_probe.py']):
+        probe = ['+1.95.0', 'test', '--manifest-path', 'native/geometry_core/Cargo.toml']
+        self.assertIn(probe, commands)
+        for args in (integration, ['spike/test_surfacing_parallel.py']):
             self.assertLess(commands.index(geometry), commands.index(args))
         forbidden = {'--timings', 'spike/test_automation_native.py',
                      'spike/test_automation_startup.py', 'spike/test_automation_live.py'}

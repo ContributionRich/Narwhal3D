@@ -145,12 +145,20 @@ pub fn recovery_file(folder: &Path, path: Option<&Path>, now: SystemTime) -> Res
 }
 
 fn write_recovery(snapshot: NarwhalSnapshot, file: PathBuf, origin: String) -> Result<()> {
-    let mut tmp = file.as_os_str().to_owned();
-    tmp.push(".tmp");
-    let tmp = PathBuf::from(tmp);
-    snapshot.write(&tmp)?;
-    std::fs::write(origin_file(&file), origin).map_err(|e| io("origin", e))?;
-    std::fs::rename(&tmp, &file).map_err(|e| io("rename", e))?;
+    // The container writer already synchronizes its temporary file, atomically
+    // replaces the destination and synchronizes the parent directory. Publishing
+    // it through another rename would lose that final directory durability.
+    // The origin is stable for this Autosave instance. Write and synchronize it
+    // before publishing the recovery container, including on Windows where rename
+    // does not replace an existing sidecar.
+    use std::io::Write;
+    let mut output = std::fs::File::create(origin_file(&file)).map_err(|e| io("origin", e))?;
+    output
+        .write_all(origin.as_bytes())
+        .map_err(|e| io("origin", e))?;
+    output.sync_all().map_err(|e| io("origin sync", e))?;
+    drop(output);
+    snapshot.write(&file)?;
     if let Some(folder) = file.parent() {
         prune(folder, KEEP)?;
     }
@@ -196,6 +204,13 @@ impl Autosave {
             failure: None,
         })
     }
+    /// Continue owning the admitted recovery file until a clean exit or a Save As.
+    /// Opening recovery is not a durable save of the recovered work.
+    pub fn resume(settings: AutosaveSettings, doc: &Document, recovery: &Recovery) -> Result<Self> {
+        let mut autosave = Self::new(settings, doc)?;
+        autosave.file = recovery.file.clone();
+        Ok(autosave)
+    }
     pub fn settings(&self) -> &AutosaveSettings {
         &self.settings
     }
@@ -225,8 +240,14 @@ impl Autosave {
             let result = self.worker.take().expect("worker").join();
             match result {
                 Ok(Ok(())) => {}
-                Ok(Err(e)) => self.failure = Some(e),
-                Err(_) => self.failure = Some(Error::new("autosave: the background save panicked")),
+                Ok(Err(e)) => {
+                    self.saved_revision = None;
+                    self.failure = Some(e);
+                }
+                Err(_) => {
+                    self.saved_revision = None;
+                    self.failure = Some(Error::new("autosave: the background save panicked"));
+                }
             }
         }
     }
@@ -262,8 +283,15 @@ impl Autosave {
     pub fn wait(&mut self) -> Result<()> {
         if let Some(w) = self.worker.take() {
             match w.join() {
-                Ok(r) => r?,
-                Err(_) => return Err(Error::new("autosave: the background save panicked")),
+                Ok(Err(e)) => {
+                    self.saved_revision = None;
+                    return Err(e);
+                }
+                Ok(Ok(())) => {}
+                Err(_) => {
+                    self.saved_revision = None;
+                    return Err(Error::new("autosave: the background save panicked"));
+                }
             }
         }
         self.failure.take().map_or(Ok(()), Err)
@@ -350,7 +378,13 @@ impl Document {
     /// and marked modified (the recovered work is not saved yet). Its Undo history starts
     /// empty.
     pub fn open_recovery(recovery: &Recovery) -> Result<Self> {
-        let mut doc = Document::open_narwhal(&recovery.file)?;
+        Self::open_recovery_staged(recovery, &recovery.file)
+    }
+
+    /// [`Document::open_recovery`] reading a verified staged copy of `recovery.file`
+    /// (the native load payload executor, #1136): the same reader and recovered state.
+    pub fn open_recovery_staged(recovery: &Recovery, stage: &Path) -> Result<Self> {
+        let mut doc = Document::open_narwhal(stage)?;
         doc.set_recovered(recovery.original.clone());
         Ok(doc)
     }

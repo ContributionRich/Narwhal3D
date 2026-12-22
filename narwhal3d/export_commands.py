@@ -101,13 +101,24 @@ def _export_step(model, objs, path):
     if step_unit is None:
         raise ValueError(f"STEP export of a {unit} model is not implemented yet (STEP "
                          f"has no unit for it here) -- nothing was written")
-    if not ob.available():
-        raise ValueError("STEP export needs the OCCT kernel (vendor/occt), which is "
-                         "not available")
     shapes, refused = [], []
+    legacy_checked = False
     for obj in objs:
         geom = obj.Geometry
         name = obj.Attributes.Name or "?"
+        try:
+            cold = _cold_step_operand(geom, kernel, ob)
+        except kernel.KernelError as e:
+            refused.append(f"{name} ({e})")
+            continue
+        if cold is not None:
+            shapes.append(cold)
+            continue
+        if not legacy_checked:
+            legacy_checked = True
+            if not ob.available():
+                raise ValueError("STEP export needs the OCCT kernel (vendor/occt), which is "
+                                 "not available")
         try:
             kernel.require_analytic(geom, "STEP export")
         except Exception as e:  # noqa: BLE001
@@ -128,11 +139,30 @@ def _export_step(model, objs, path):
         raise ValueError("STEP export REFUSED, nothing written: " + "; ".join(refused))
     if not shapes:
         raise ValueError("nothing to export")
-    shape = ob.compound(shapes)
     tmp = f"{path}.saving-{os.getpid()}.tmp.step"
-    ob.export_step(shape, tmp, unit=step_unit)
+    if any(type(shape) is bytes for shape in shapes):
+        parts = [shape if type(shape) is bytes else ob.shape_to_bytes(shape, triangles=False)
+                 for shape in shapes]
+        data = parts[0] if len(parts) == 1 else ob.compound_bytes(parts)
+        ob.export_step_bytes(data, tmp, unit=step_unit)
+    else:
+        ob.export_step(ob.compound(shapes), tmp, unit=step_unit)
     os.replace(tmp, path)
     return f"Exported {len(shapes)} solid(s) to {path} (analytic STEP, {unit})"
+
+
+def _cold_step_operand(geom, kernel, ob):
+    """Prove the cold producer's shape, not the display proxy or its tag alone."""
+    if kernel.representation_of(geom) != kernel.ANALYTIC_MASTER:
+        return None
+    cold = kernel.cold_master_brep(geom)
+    if cold is None:
+        return None
+    recipe = kernel.recipe_of(geom)
+    if not recipe or recipe.get("kind") not in ("tube", "extrusion"):
+        return None  # other master producers retain their existing export path
+    ob.verify_step_master(cold[0], recipe)
+    return cold[0]
 
 
 def _export_meshes(model, objs, tolerance, angle_deg):

@@ -15,6 +15,7 @@ impl App {
     /// retain its original action/path when another drop or instance arrives.
     pub fn file_entry_busy(&self) -> bool {
         self.doc_prompt.is_some()
+            || self.loading.is_some()
             || self.dialog_purpose.is_some()
             || self.runner.active_name().is_some()
     }
@@ -38,6 +39,24 @@ impl App {
             upload: true,
             geometry: true,
         }
+    }
+}
+impl App {
+    /// RT-06: a file named on the command line, after the window's document exists.
+    /// A foreign file imports into the new document (one Undo step, not dirty-guarded:
+    /// nothing is unsaved yet); a document was already opened by the loader. Returns
+    /// the failure, also shown on the command line, so the process can report it.
+    pub fn startup_import(&mut self, path: PathBuf) -> Result<(), String> {
+        let r = match classify(&path) {
+            Ok(Kind::Import) => self.exchange("import", Some(path)).map(|_| ()),
+            Ok(Kind::Open) => Ok(()),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = &r {
+            self.hud.cmd.message(e.clone());
+        }
+        self.sync();
+        r
     }
 }
 #[cfg(test)]
@@ -142,6 +161,71 @@ mod tests {
         assert!((volume - std::f64::consts::PI * 16.0).abs() < 1e-9);
         typed(&mut a, "Undo\n");
         assert!(a.scene.doc.objects.is_empty());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// RT-07 (MEASURED file_commands.write_document): SaveAs .3dm writes an interchange
+    /// copy; the document keeps its own .narwhal file, so a later Save goes there.
+    #[test]
+    fn rt07_saveas_3dm_is_a_copy_and_save_keeps_the_project() {
+        let d = scratch("rt07");
+        let project = d.join("p.narwhal");
+        let copy = d.join("copy.3dm");
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n1,0,0\n");
+        typed(&mut a, "Line\n0,1,0\n1,1,0\n");
+        typed(&mut a, &format!("SaveAs {}\n", project.display()));
+        assert!(!a.is_dirty(), "{}", last(&a));
+        typed(&mut a, "Line\n0,2,0\n1,2,0\n");
+        assert!(a.is_dirty());
+        typed(&mut a, &format!("SaveAs {}\n", copy.display()));
+        assert!(
+            last(&a).contains("the model's own file is unchanged"),
+            "{}",
+            last(&a)
+        );
+        assert!(
+            a.is_dirty(),
+            "an interchange copy does not save the document"
+        );
+        typed(&mut a, "Line\n0,3,0\n1,3,0\n");
+        typed(&mut a, "Save\n");
+        assert!(!a.is_dirty(), "{}", last(&a));
+        let count = |p: &std::path::Path| {
+            let mut b = app();
+            b.request_file(p.to_path_buf());
+            b.scene.doc.objects.len()
+        };
+        assert_eq!(count(&project), 4, "Save went to the project");
+        assert_eq!(count(&copy), 3, "the copy is unchanged by Save");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// RT-06: a startup foreign file is imported (not read as .3dm); an unsupported or
+    /// broken one is an error the caller turns into a failed run.
+    #[test]
+    fn rt06_startup_file_imports_or_fails_loudly() {
+        let d = scratch("rt06");
+        let svg = d.join("line.svg");
+        std::fs::write(
+            &svg,
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><line x1="0" y1="0" x2="50" y2="50" stroke="black"/></svg>"#,
+        )
+        .unwrap();
+        assert_eq!(classify(&svg), Ok(Kind::Import));
+        let mut a = app();
+        a.startup_import(svg).expect("imported");
+        assert_eq!(a.scene.doc.objects.len(), 1, "{}", last(&a));
+        let mut b = app();
+        let e = b.startup_import(d.join("x.exe")).unwrap_err();
+        assert!(
+            e.contains("unsupported file type") && e.contains("Import takes"),
+            "{e}"
+        );
+        assert_eq!(last(&b), e, "shown on the command line");
+        let broken = d.join("broken.svg");
+        std::fs::write(&broken, b"not svg").unwrap();
+        assert!(b.startup_import(broken).is_err());
         std::fs::remove_dir_all(d).unwrap();
     }
 }

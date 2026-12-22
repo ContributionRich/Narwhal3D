@@ -4,7 +4,7 @@ import rhino3dm as r3
 ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__)));pkg=types.ModuleType("narwhal3d");pkg.__path__=[os.path.join(ROOT,"narwhal3d")];sys.modules["narwhal3d"]=pkg
 def load(n):
  s=importlib.util.spec_from_file_location("narwhal3d."+n,os.path.join(ROOT,"narwhal3d",n+".py"));m=importlib.util.module_from_spec(s);sys.modules["narwhal3d."+n]=m;setattr(pkg,n,m);s.loader.exec_module(m);return m
-load("cplane");load("bridge");model=load("model");load("options");load("tween");commands=load("commands");checks=[]
+load("cplane");load("bridge");model=load("model");load("options");commands=load("commands");checks=[]
 def check(v,l):checks.append((bool(v),l))
 class Obj:
  def __init__(self,n):self.name=n

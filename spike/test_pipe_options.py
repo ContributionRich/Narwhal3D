@@ -6,8 +6,8 @@ Covers:
     Cap=Round, Thick, Multiple, radius stations resolved on a real rail, the named refusals
     (`FitRail`, `Output=SubD`, `ChainEdges`, Thick with stations), one Undo record per build
     and rollback of a failed multi-rail publication.
-  * Real OCCT exact geometry + recipe rebuild checks when `rhino3dm` and `OCP`
-    are available (Linux CI gate).
+  * Real OCCT exact geometry + recipe rebuild checks when `rhino3dm` and the native
+    geometry core are available (Linux CI gate).
 """
 from __future__ import annotations
 
@@ -526,6 +526,16 @@ class PipeCmdWiringTests(unittest.TestCase):
         self._run_with_mocked_host(body)
 
 
+def _shape_probes():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "native_shape_probes", ROOT / "spike" / "native_shape_probes.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def _has_occt_and_rhino3dm() -> bool:
     try:
         import rhino3dm  # noqa: F401
@@ -564,12 +574,7 @@ class PipeOcctExactGeometryTests(unittest.TestCase):
     def test_tapered_cap_round_cone_with_two_hemispheres_of_their_own_radii(self):
         from narwhal3d import bridge, kernel
         from narwhal3d.kernel import occt_backend as ob
-        from OCP.BRepAdaptor import BRepAdaptor_Surface
-        from OCP.GeomAbs import GeomAbs_Sphere
-        from OCP.TopAbs import TopAbs_FACE
-        from OCP.TopExp import TopExp_Explorer
-        from OCP.TopoDS import TopoDS
-
+        probes = _shape_probes()
         rail = bridge.make_line((0, 0, 0), (10, 0, 0))
         r0, r1, length = 2.0, 3.0, 10.0
         proxy = bridge.pipe_occt(rail, r0, end_radius=r1, cap_mode="Round")
@@ -588,15 +593,8 @@ class PipeOcctExactGeometryTests(unittest.TestCase):
 
         def dome_radii(shape):
             """{x of the sphere's centre: radius} read from the exact sphere faces."""
-            out = {}
-            ex = TopExp_Explorer(shape, TopAbs_FACE)
-            while ex.More():
-                surface = BRepAdaptor_Surface(TopoDS.Face(ex.Current()))
-                if surface.GetType() == GeomAbs_Sphere:
-                    sphere = surface.Sphere()
-                    out[round(sphere.Location().X(), 9)] = round(sphere.Radius(), 9)
-                ex.Next()
-            return out
+            return {round(f["p"][1], 9): round(f["p"][0], 9)
+                    for f in probes.face_facts(shape) if f["type"] == probes.SPHERE}
 
         # Each dome uses the radius of the end it closes: 2 at x = 0 and 3 at x = 10.
         self.assertEqual(dome_radii(master), {0.0: r0, length: r1})
@@ -671,27 +669,22 @@ class PipeOcctExactGeometryTests(unittest.TestCase):
     def test_variable_radius_pipe_stations_global_local_airtight_and_recipe_reload(self):
         from narwhal3d import bridge, kernel
         from narwhal3d.kernel import occt_backend as ob
-        from OCP.BRepAdaptor import BRepAdaptor_Curve
-        from OCP.BRepAlgoAPI import BRepAlgoAPI_Section
-        from OCP.gp import gp_Dir, gp_Pln, gp_Pnt
-        from OCP.TopAbs import TopAbs_EDGE
-        from OCP.TopExp import TopExp_Explorer
-        from OCP.TopoDS import TopoDS
+        probes = _shape_probes()
 
         def section_radius_at_x(shape, x):
-            plane = gp_Pln(gp_Pnt(x, 0.0, 0.0), gp_Dir(1.0, 0.0, 0.0))
-            sec = BRepAlgoAPI_Section(shape, plane)
-            sec.Build()
-            self.assertTrue(sec.IsDone(), f"section failed at x={x}")
+            square = [[x, y, z] for y, z in ((-50, -50), (50, -50), (50, 50), (-50, 50), (-50, -50))]
+            plane = ob.from_recipe({"kind": "planar_face",
+                                    "loops": [[{"ctype": "polyline", "points": square}]]})
             radii = []
-            ex = TopExp_Explorer(sec.Shape(), TopAbs_EDGE)
-            while ex.More():
-                c = BRepAdaptor_Curve(TopoDS.Edge(ex.Current()))
-                t0, t1 = c.FirstParameter(), c.LastParameter()
-                for k in range(9):
-                    pt = c.Value(t0 + (t1 - t0) * k / 8.0)
-                    radii.append(math.hypot(pt.Y(), pt.Z()))
-                ex.Next()
+            for curve in ob.shape_section(shape, plane):
+                edges = ob.wire_from_curve(curve)
+                for index in range(1, probes.edge_count(edges) + 1):
+                    head = probes.edge_probe(edges, index)
+                    t0, t1 = head["first"], head["last"]
+                    for pt in probes.edge_probe(edges, index,
+                                                [t0 + (t1 - t0) * k / 8.0 for k in range(9)])["points"]:
+                        self.assertLess(abs(pt[0] - x), 1e-6, f"section point off the plane x={x}")
+                        radii.append(math.hypot(pt[1], pt[2]))
             self.assertTrue(radii, f"no section edges at x={x}")
             self.assertLess(max(radii) - min(radii), 1e-6, f"non-circular section at x={x}")
             return sum(radii) / len(radii)

@@ -113,7 +113,7 @@ fn mock_inspect(path: &Path, platform_name: &str) -> Result<Value, String> {
             "sha256": digest,
             "abi": ABI_VERSION,
             "machine": "elf64-x86-64",
-            "exports": EXPECTED_EXPORTS,
+            "exports": EXPECTED_EXPORTS.as_slice(),
             "dependencies": LINUX_NEEDED,
             "max_glibc": "2.35",
             "abi_executed": true,
@@ -126,7 +126,7 @@ fn mock_inspect(path: &Path, platform_name: &str) -> Result<Value, String> {
             "sha256": digest,
             "abi": ABI_VERSION,
             "machine": "pe32plus-x86-64",
-            "exports": EXPECTED_EXPORTS,
+            "exports": EXPECTED_EXPORTS.as_slice(),
             "dependencies": WINDOWS_IMPORTS,
             "coff_timestamp": 0,
             "abi_executed": false,
@@ -554,7 +554,7 @@ fn activation_rpc_matches_the_library_and_refuses_bad_requests() {
     };
     let metadata = call(json!({"action": "metadata"})).unwrap();
     assert_eq!(metadata["manifest_name"], MANIFEST_NAME);
-    assert_eq!(metadata["expected_exports"], json!(EXPECTED_EXPORTS));
+    assert_eq!(metadata["expected_exports"], json!(EXPECTED_EXPORTS.as_slice()));
 
     let expected = source_inventory(&crate_dir()).unwrap();
     let records = call(json!({"action": "inventory"})).unwrap();

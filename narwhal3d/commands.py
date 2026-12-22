@@ -18,9 +18,6 @@ import rhino3dm as r3
 from . import bridge
 from . import curve_inputs
 from . import coil
-from . import conics
-from . import catenary
-from . import tween
 from . import handlecurve
 # a NURBS curve's order, knots and control points in one rhino3dm call (the Offset
 # preview's memo key reads them every frame).
@@ -41,6 +38,7 @@ from . import coords
 # has its own `options` attribute (the per-command tuple) and the two names would
 # otherwise read as the same thing.
 from . import native_array_linear
+from . import native_coil
 from . import native_command
 from . import native_document_adapter
 from . import native_extrude_plan
@@ -6604,8 +6602,8 @@ class ConicCmd(Command):
         return super()._parse(kind, text, ctx)
 
     def execute(self, ctx):
+        from . import native_conic_modes
         if self._constraint_mode is not None:
-            from . import native_conic_modes
             start_arg, end_arg, apex_guide, shape = self.args
             if self._constraint_end == "start":
                 curve_pick, other_end = start_arg, end_arg
@@ -6630,7 +6628,8 @@ class ConicCmd(Command):
                     apex_guide,
                     **kwargs,
                 )
-                curve = conics.make_rational_quadratic(p0, p1, p2, weights)
+                curve = native_conic_modes.net_curve(native_conic_modes.conic_net(
+                    native_conic_modes.CONIC_KIND_WEIGHTED, p0, p2, p1, scalar=weights[1]))
             except (ValueError, native_conic_modes.NativeConicModesError) as exc:
                 return f"Conic: {exc}", True
             _, display = ctx.add_geometry(curve, "Conic")
@@ -6644,8 +6643,10 @@ class ConicCmd(Command):
             start, end, apex, shape = self.args
         try:
             rho = (float(shape) if isinstance(shape, (int, float))
-                   else conics.rho_from_point(start, end, apex, shape))
-            curve = conics.make_conic(start, end, apex, rho)
+                   else native_conic_modes.conic_net(
+                       native_conic_modes.CONIC_KIND_RHO_FROM_POINT, start, end, apex, p3=shape)[5])
+            curve = native_conic_modes.net_curve(native_conic_modes.conic_net(
+                native_conic_modes.CONIC_KIND_CONIC, start, end, apex, scalar=rho))
         except ValueError as exc:
             return f"Conic: {exc}", True
         _, display = ctx.add_geometry(curve, "Conic")
@@ -6690,15 +6691,13 @@ class ParabolaCmd(Command):
         return super().on_mode(name, ctx)
 
     def execute(self, ctx):
+        from . import native_conic_modes
         try:
-            if self._construction == "Vertex":
-                curve, vertex, focus = conics.parabola_from_vertex(
-                    self.args[0], self.args[1], self.args[2],
-                    half=bool(self.opt.get("Half")))
-            else:
-                curve, vertex, focus = conics.parabola_from_focus(
-                    self.args[0], self.args[1], self.args[2],
-                    half=bool(self.opt.get("Half")))
+            net = native_conic_modes.conic_net(
+                native_conic_modes.CONIC_KIND_PARABOLA_VERTEX if self._construction == "Vertex"
+                else native_conic_modes.CONIC_KIND_PARABOLA_FOCUS,
+                *self.args[:3], half=bool(self.opt.get("Half")))
+            curve, vertex, focus = native_conic_modes.net_curve(net), net[3], net[4]
         except ValueError as exc:
             return f"Parabola: {exc}", True
         _, display = ctx.add_geometry(curve, "Parabola")
@@ -6716,7 +6715,7 @@ class Parabola3PtCmd(Command):
 
     MEASURED (research_preview_14 P50 and R5 Parabola3Pt): "Parabola start", "Point on
     parabola", "Parabola end", then "Parabola direction ( MarkFocus=No )"; the axis is parallel
-    to end -> direction (`conics.parabola_through_direction`, checked against six exact control
+    to end -> direction (`CONIC_KIND_PARABOLA_THROUGH_DIR`, checked against six exact control
     points). Mode=Vertex keeps the symmetric start / vertex / end construction (OURS: its
     prompts were not measured). Mode=Focus is the Parabola command's focus / direction /
     end construction; PickOrder does not apply to it and is refused by name."""
@@ -6772,10 +6771,13 @@ class Parabola3PtCmd(Command):
         return super().on_option_set(option, value, ctx)
 
     def execute(self, ctx):
+        from . import native_conic_modes
         mode = self.opt.get("Mode", "ThroughPoint")
         if mode == "Focus":
             try:
-                curve, _vertex, focus = conics.parabola_from_focus(*self.args[:3])
+                net = native_conic_modes.conic_net(
+                    native_conic_modes.CONIC_KIND_PARABOLA_FOCUS, *self.args[:3])
+                curve, focus = native_conic_modes.net_curve(net), net[4]
             except ValueError as exc:
                 return f"Parabola3Pt: {exc}", True
             _, display = ctx.add_geometry(curve, "Parabola")
@@ -6792,10 +6794,13 @@ class Parabola3PtCmd(Command):
             start, special, end = picks
         try:
             if mode == "ThroughPoint":
-                curve, focus = conics.parabola_through_direction(start, special, end,
-                                                                 self.args[3])
+                net = native_conic_modes.conic_net(
+                    native_conic_modes.CONIC_KIND_PARABOLA_THROUGH_DIR, start, special, end,
+                    p3=self.args[3])
             else:
-                curve, focus = conics.parabola_from_three(start, end, special)
+                net = native_conic_modes.conic_net(
+                    native_conic_modes.CONIC_KIND_PARABOLA_THREE, start, end, special)
+            curve, focus = native_conic_modes.net_curve(net), net[4]
         except ValueError as exc:
             return f"Parabola3Pt: {exc}", True
         _, display = ctx.add_geometry(curve, "Parabola")
@@ -6850,28 +6855,27 @@ class HyperbolaCmd(Command):
         return super().on_mode(name, ctx)
 
     def execute(self, ctx):
+        from . import native_conic_modes
         mode = getattr(self, "_mode", "Default")
         p_a, p_b, p_end = self.args
         try:
-            curve, sol = conics.hyperbola_from_mode(
+            sol = native_conic_modes.solve_hyperbola_mode(
                 mode, p_a, p_b, p_end,
                 coeff_a=float(self.opt.get("A", 1.0)),
                 coeff_b=float(self.opt.get("B", 1.0)),
             )
-        except conics.HyperbolaEndOnAxis as exc:
+            center, _axis, a, b, _c, p0, p1, p2, weight, focus1, focus2 = sol
+            centers = (None, center) if self.opt.get("BothBranches") else (None,)
+            curves = [native_conic_modes.net_curve(native_conic_modes.conic_net(
+                native_conic_modes.CONIC_KIND_WEIGHTED, p0, p2, p1, p3=c, scalar=weight))
+                for c in centers]
+        except native_conic_modes.HyperbolaEndOnAxis as exc:
             if mode == "Default":
                 return None, True  # MEASURED (#71 item 6): a silent return, nothing made
             return f"Hyperbola: {exc}", True
         except (ValueError, RuntimeError) as exc:
             return f"Hyperbola: {exc}", True
-        center, _axis, a, b, _c, p0, p1, p2, weight, focus1, focus2 = sol
-        displays = [ctx.add_geometry(curve, "Hyperbola")[1]]
-        if self.opt.get("BothBranches"):
-            ref = lambda pt: tuple(2.0 * center[i] - pt[i] for i in range(3))
-            other = conics.make_rational_quadratic(
-                ref(p0), ref(p1), ref(p2), (1.0, weight, 1.0)
-            )
-            displays.append(ctx.add_geometry(other, "Hyperbola")[1])
+        displays = [ctx.add_geometry(curve, "Hyperbola")[1] for curve in curves]
         if self.opt.get("MarkFoci"):
             ctx.add_geometry(bridge.make_point(focus1), "Point")
             ctx.add_geometry(bridge.make_point(focus2), "Point")
@@ -6936,14 +6940,13 @@ class CatenaryCmd(Command):
         mode = self.opt.get("Mode", "ThroughPoint")
         try:
             if mode == "ThroughPoint":
-                curve, deviation = catenary.make_curve(
-                    self.args[0], self.args[1], self.args[2], self.args[3],
-                    _document_tolerance(ctx))
+                planned = native_coil.catenary_plan(*self.args[:4], _document_tolerance(ctx))
                 apex = self.args[3]
             else:
-                curve, deviation, apex, _parameter, _length = catenary.make_mode_curve(
-                    mode, self.args[0], self.args[1], self.args[2], self.args[3],
-                    _document_tolerance(ctx))
+                planned = native_coil.catenary_mode_plan(
+                    mode, *self.args[:4], _document_tolerance(ctx))
+                apex = planned[4]
+            curve, deviation = coil.curve_from_plan(planned[:4]), planned[3]
         except ValueError as exc:
             return f"Catenary: {exc}", True
         output = self.opt.get("Output", "Smooth")
@@ -8706,15 +8709,17 @@ class TweenCurvesCmd(Command):
         number = int(number_value)
         if number != number_value or number < 1:
             return "TweenCurves: Number must be a whole number >= 1", True
+        from . import native_tween
+        settings = {}
         try:
             if method == "SamplePoints":
                 sample_value=float(self.opt.get("SampleNumber",100));sample_number=int(sample_value)
                 if sample_number!=sample_value:raise ValueError("SampleNumber must be a whole number")
-                curves=tween.sample_point_tweens(first,second,number,sample_number,flip=self._flip)
+                settings = {"sample_number": sample_number}
             elif method == "Refit":
-                curves = tween.refit_tweens(first, second, number, tolerance=_document_tolerance(ctx), flip=self._flip)
-            else:
-                curves = tween.compatible_tweens(first, second, number, flip=self._flip)
+                settings = {"sample_number": 200, "tolerance": _document_tolerance(ctx)}
+            curves = native_tween.tween_curves(first, second, number, method=method,
+                                               flip=self._flip, **settings)
         except ValueError as exc:
             return f"TweenCurves: {exc}", True
         output_layer = self.opt.get("OutputLayer", "CurrentLayer")
@@ -16778,13 +16783,9 @@ class AreaCmd(Command):
             if not geom.IsClosed:
                 return None
             exact = analysis.planar_curve_area_centroid(geom)
-            if exact is not None:
-                return abs(exact[0]), exact[1]
-            area = analysis.closed_curve_area(geom)
-            if area is None:
+            if exact is None:
                 return f"{name} is not a planar closed curve"
-            finer = analysis.closed_curve_area(geom, n=1024)
-            return area, max(abs(finer - area) * 4.0 / 3.0, abs(area) * 1e-12)
+            return abs(exact[0]), exact[1]
         mp = analysis.exact_mass(geom, solid=False)
         if mp is not None:
             return mp["area"], mp["area_err"]

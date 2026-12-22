@@ -24,7 +24,7 @@ pub const RUST_TOOLCHAIN: &str = "1.95.0";
 pub const ABI_VERSION: u32 = 1;
 pub const MAX_GLIBC: (u32, u32) = (2, 35);
 
-pub const EXPECTED_EXPORTS: [&str; 32] = [
+pub const EXPECTED_EXPORTS: [&str; 35] = [
     "narwhal_any_projected_segment_crosses_rect_f32",
     "narwhal_any_screen_segment_crosses_rect_f64",
     "narwhal_discrete_snap_survivors_f64",
@@ -56,6 +56,9 @@ pub const EXPECTED_EXPORTS: [&str; 32] = [
     "narwhal_subobject_nearest_polyline_v1",
     "narwhal_subobject_pick_part_v1",
     "narwhal_subobject_toggle_v1",
+    "narwhal_triangle_bvh_build_f64",
+    "narwhal_triangle_bvh_free",
+    "narwhal_triangle_bvh_ray_cast_f64",
     "narwhal_world_rect_hit_mask_f64",
 ];
 
@@ -1067,7 +1070,7 @@ pub fn verify_self_check(crate_dir: &Path) -> Result<String, String> {
     let sources = source_inventory(crate_dir)?;
     let aggregate = source_aggregate(&sources);
     let strictly_sorted = EXPECTED_EXPORTS.windows(2).all(|pair| pair[0] < pair[1]);
-    if !is_valid_sha256(&aggregate) || EXPECTED_EXPORTS.len() != 32 || !strictly_sorted {
+    if !is_valid_sha256(&aggregate) || EXPECTED_EXPORTS.len() != 35 || !strictly_sorted {
         return Err("selection-core verifier constants are invalid".into());
     }
     let toolchain = fs::read_to_string(crate_dir.join("rust-toolchain.toml"))
@@ -1117,7 +1120,7 @@ pub fn dispatch(request: &Value) -> Result<Value, String> {
     match request["action"].as_str() {
         Some("metadata") => Ok(json!({
             "manifest_name": MANIFEST_NAME,
-            "expected_exports": EXPECTED_EXPORTS,
+            "expected_exports": &EXPECTED_EXPORTS[..],
         })),
         Some("inventory") => Ok(source_inventory(&crate_dir)?
             .iter()

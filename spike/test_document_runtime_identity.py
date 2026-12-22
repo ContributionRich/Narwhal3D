@@ -68,7 +68,10 @@ class RuntimeTests(unittest.TestCase):
         self.stack = contextlib.ExitStack()
         self.addCleanup(self.stack.close)
         self.stack.enter_context(patch.dict(sys.modules, self.modules))
-        self.stack.enter_context(patch.object(backend, "_ocp", self.modules["OCP"]))
+        # K1: the exact kernel binding is the native geometry library recipe replay
+        # selected (occt_backend.document_kernel_binding), not an OCP extension.
+        self.stack.enter_context(patch.object(
+            backend, "document_kernel_binding", lambda: ("same-version", str(self.ocp))))
         self.stack.enter_context(patch.dict(os.environ))
         os.environ.pop("NARWHAL_GEOMETRY_CORE", None)
         self.stack.enter_context(patch.object(geometry, "__file__", str(self.source)))

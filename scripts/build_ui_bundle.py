@@ -44,7 +44,6 @@ ENTRY_POINTS = (
     "narwhal3d/colordialog.py", "launch/bootstrap.py",
 )
 EXTRA_SOURCE = (
-    "blender_patches/app_drawn.patch", "blender_patches/apply_app_drawn.py",
     "blender_patches/apply_window_overlay.rs",
     "blender_patches/apply_statusbar_height.rs",
     "blender_patches/apply_deferred_first_present.py",

@@ -206,8 +206,14 @@ impl Chrome {
             return Ok(());
         }
         let cell = (x1 - x0 - gap) / 2.0;
+        // Tile rows that fit; the rest scroll by whole rows (wheel over the panel).
+        let pitch = TILE_H * s + gap;
+        let rows_fit = (((y - body[1]) + gap) / pitch).max(0.0) as usize;
+        let max = shown.len().div_ceil(2).saturating_sub(rows_fit);
+        self.library_max.set(max);
+        let skip = state.library_scroll.min(max) * 2;
         let mut tiles = Vec::new();
-        for (k, a) in shown.iter().enumerate() {
+        for (k, a) in shown.iter().skip(skip).enumerate() {
             let (r, c) = (k / 2, k % 2);
             let top = y - r as f64 * (TILE_H * s + gap);
             if top - TILE_H * s < body[1] {

@@ -602,17 +602,21 @@ def document_revision_token(app_state, object_id):
     import importlib
     occt = importlib.import_module(".kernel.occt_backend", __package__)
 
-    master = kernel.master_of(obj.Geometry)
+    cold = kernel.cold_master_brep(obj.Geometry)
     master_bytes = ''
-    if master is not None:
-        # Decode to a private copy before normalizing analysis cache flags. Never
-        # mutate the live master (including its bookkeeping) to produce a witness.
-        raw = bytes(occt.shape_to_bytes(master, triangles=False))
+    if cold is not None:
+        if len(cold[0]) > 8 * 1024 * 1024:
+            return None
+        # Match the read/write normalization of legacy materialization before
+        # clearing flags, without constructing a Python shape.
+        raw = occt.document_master_bytes(cold[0], occt.document_current_binary_format())
+    else:
+        master = kernel.master_of(obj.Geometry)
+        raw = occt.shape_to_bytes(master, triangles=False) if master is not None else None
+    if raw is not None:
         if not raw or len(raw) > 8 * 1024 * 1024:
             return None
-        private = occt.shape_from_bytes(raw)
-        occt.document_clear_cache_flags(private)
-        canonical = bytes(occt.shape_to_bytes(private, triangles=False))
+        canonical = occt.document_canonical_brep(raw)
         if not canonical or len(canonical) > 8 * 1024 * 1024:
             return None
         master_bytes = canonical.hex()

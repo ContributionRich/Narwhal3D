@@ -1,4 +1,4 @@
-"""Required Rust Tween planning; Python owns ctypes and SDK buffer shapes only."""
+"""Required Rust Tween planning; Python owns ctypes and rhino3dm objects only."""
 from __future__ import annotations
 import array
 import ctypes as C
@@ -37,18 +37,22 @@ def _binding():
             if version() != 1:
                 raise NativeTweenError("required Tween native ABI version mismatch")
             dp, up = C.POINTER(C.c_double), C.POINTER(C.c_uint64)
+            st, sp, u8, f64 = C.c_size_t, C.POINTER(C.c_size_t), C.c_uint8, C.c_double
+            curves = [st, u8, dp, st, dp, st] * 2
             signatures = {
                 "plan": ([dp, dp, C.c_size_t, C.c_size_t, C.c_uint32, C.c_uint32,
                           dp, C.c_size_t, up], "tween_plan_v1"),
                 "knots": ([dp, dp, C.c_size_t], "tween_knots_v1"),
-                "lengths": ([C.c_double, C.c_size_t, dp, C.c_size_t, up], "tween_lengths_v1"),
+                "samples": (curves + [st, st, f64, dp, st, up], "tween_samples_v1"),
+                "refit": (curves + [st, st, f64, u8, st, f64, dp, st, dp, st, sp, sp],
+                          "tween_refit_nurbs_v2"),
             }
             functions = {}
             for key_name, (args, symbol) in signatures.items():
                 fn = getattr(lib, "narwhal_pure_core_" + symbol)
                 fn.argtypes, fn.restype = args, C.c_int32
                 functions[key_name] = fn
-            functions["library"] = lib
+            lib.narwhal_pure_core_tween_lengths_v1  # required by startup admission
         except (AttributeError, OSError) as exc:
             raise NativeTweenError(f"required Tween native library missing or stale: {path}: {exc}") from exc
         _cache = key, functions
@@ -71,6 +75,8 @@ def _error(rc):
         -20: "ControlPoint matching requires matching knot vectors",
         -21: "Refit could not converge within document tolerance",
         -4: "Refit curve fit is singular",
+        -23: "Number must be >=1 and SampleNumber must be 2..9999",
+        -24: "Number must be >= 1, SampleNumber must be 2..9999, and tolerance must be > 0",
     }
     if rc in messages:
         raise ValueError(messages[rc])
@@ -135,205 +141,109 @@ def matching_knots(first, second):
         _error(rc)
 
 
-def sample_lengths(total, sample_number):
-    binding = _binding()
-    if not 2 <= sample_number <= 9999:
-        raise ValueError("Number must be >=1 and SampleNumber must be 2..9999")
-    return _invoke(binding["lengths"], (total, sample_number), sample_number)
+def _curve_args(data):
+    """The ctypes arguments of one `nurbs_data.arrays` curve."""
+    order, rational, knots, cvs = data
+    knots, cvs = array.array("d", knots), array.array("d", cvs)
+    if not knots or not cvs or len(cvs) % 4:
+        raise ValueError("invalid Tween curve")
+    return int(order), int(bool(rational)), _view(knots), len(knots), _view(cvs), len(cvs) // 4
 
 
-def _refit_fn(binding):
-    fn = binding.get("refit")
-    if fn is not None:
-        return fn
-    try:
-        dp, sp = C.POINTER(C.c_double), C.POINTER(C.c_size_t)
-        fn = binding["library"].narwhal_pure_core_tween_refit_v1
-        fn.argtypes = [dp, dp, C.c_size_t, C.c_size_t, C.c_size_t, C.c_double, C.c_uint8,
-                       dp, C.c_size_t, dp, C.c_size_t, sp, sp]
-        fn.restype = C.c_int32
-    except (AttributeError, KeyError, OSError) as exc:
-        raise NativeTweenError(f"required Tween refit native export missing or stale: {exc}") from exc
-    binding["refit"] = fn
-    return fn
+def _length_tolerance():
+    from . import units
+    return float(units.document_tolerance())
 
 
-def refit(first, second, number, *, degree=3, tolerance=0.01, closed=False):
-    """Single Rust entry point: tween sample points and refit within tolerance."""
+def samples(a_data, b_data, number, sample_number):
+    """Rows of points blended between equal-arc-length samples of two curves."""
+    binding, number = _binding(), max(int(number), 0)
+    total = 3 * sample_number * number
+    if total > _MAX_VALUES:
+        raise ValueError("Tween output value limit exceeded (50000000)")
+    out = _invoke(binding["samples"], (*_curve_args(a_data), *_curve_args(b_data), number,
+                                       max(sample_number, 0), _length_tolerance()), max(total, 0))
+    points = iter(zip(*[iter(out)] * 3))
+    return [[next(points) for _ in range(sample_number)] for _ in range(number)]
+
+
+def refit_nurbs(a_data, b_data, number, *, degree=3, tolerance=0.01, closed=False, samples=200):
+    """Control points and knots refitted to the tweens of two curves within tolerance."""
     global _native_calls
-    binding = _binding()
-    fn = _refit_fn(binding)
-    number, degree = int(number), int(degree)
-    tolerance = float(tolerance)
-    n = len(first)
-    if not n or len(second) != n or number < 1 or degree < 1 or not math.isfinite(tolerance) or tolerance <= 0.0:
-        raise ValueError("invalid Tween refit inputs")
-    n_min = max(degree, 3) if closed else degree + 1
-    max_cv = min(256, max(n_min, n // 2)) + (degree if closed else 0)
-    ctrl_cap = number * max_cv * 3
-    knot_cap = max_cv + degree - 1
+    binding, number = _binding(), max(int(number), 0)
+    max_cv = 256 + (degree if closed else 0)
+    ctrl_cap, knot_cap = number * max_cv * 3, max_cv + degree - 1
     if ctrl_cap > _MAX_VALUES:
         raise ValueError("Tween output value limit exceeded (50000000)")
+    out_c, out_k = array.array("d", [0.0]) * ctrl_cap, array.array("d", [0.0]) * knot_cap
+    unset = C.c_size_t(-1).value
+    cv_count, knot_count = C.c_size_t(unset), C.c_size_t(unset)
+    args = (*_curve_args(a_data), *_curve_args(b_data), number, degree, float(tolerance),
+            int(bool(closed)), max(int(samples), 0), _length_tolerance())
     try:
-        if any(len(p) != 3 for p in first) or any(len(p) != 3 for p in second):
-            raise ValueError("invalid Tween point width")
-        a = array.array("d", (v for p in first for v in p))
-        b = array.array("d", (v for p in second for v in p))
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise ValueError(f"invalid Tween refit input: {exc}") from exc
-    out_c = array.array("d", [0.0]) * ctrl_cap
-    out_k = array.array("d", [0.0]) * knot_cap
-    cv_count = C.c_size_t(0xffffffffffffffff)
-    knot_count = C.c_size_t(0xffffffffffffffff)
-    try:
-        rc = fn(_view(a), _view(b), n, number, degree, tolerance, int(bool(closed)),
-                _view(out_c), ctrl_cap, _view(out_k), knot_cap,
-                C.byref(cv_count), C.byref(knot_count))
+        rc = binding["refit"](*args, _view(out_c), ctrl_cap, _view(out_k), knot_cap,
+                              C.byref(cv_count), C.byref(knot_count))
     except (C.ArgumentError, OSError, TypeError, ValueError) as exc:
         raise NativeTweenError(f"Tween refit native ABI call failed: {exc}") from exc
+    cv_n, knot_n = cv_count.value, knot_count.value
     if rc != 0:
-        if cv_count.value != 0xffffffffffffffff or knot_count.value != 0xffffffffffffffff:
+        if cv_n != unset or knot_n != unset:
             raise NativeTweenError("Tween refit native error changed output counts")
         _error(rc)
-    cv_n, knot_n = cv_count.value, knot_count.value
-    used_c = number * cv_n * 3
-    if (cv_n < degree + 1 or knot_n != cv_n + degree - 1
-            or used_c > ctrl_cap or knot_n > knot_cap
-            or any(not math.isfinite(x) for x in out_c[:used_c])
-            or any(not math.isfinite(x) for x in out_k[:knot_n])):
+    if (not degree < cv_n <= max_cv or knot_n != cv_n + degree - 1
+            or not all(map(math.isfinite, out_c[:number * cv_n * 3]))
+            or not all(map(math.isfinite, out_k[:knot_n]))):
         raise NativeTweenError("Tween refit native returned malformed output")
     _native_calls += 1
-    pts = iter(zip(*[iter(out_c[:used_c])] * 3))
-    return [[next(pts) for _ in range(cv_n)] for _ in range(number)], list(out_k[:knot_n])
+    pts = iter(zip(*[iter(out_c)] * 3))
+    return [[next(pts) for _ in range(cv_n)] for _ in range(number)], out_k[:knot_n].tolist()
 
 
-def _refit_nurbs_fn(binding):
-    fn = binding.get("refit_nurbs")
-    if fn is not None:
-        return fn
-    try:
-        dp, sp, u8 = C.POINTER(C.c_double), C.POINTER(C.c_size_t), C.c_uint8
-        st = C.c_size_t
-        fn = binding["library"].narwhal_pure_core_tween_refit_nurbs_v1
-        fn.argtypes = [
-            st, u8, dp, st, dp, st,
-            st, u8, dp, st, dp, st,
-            st, st, C.c_double, u8, st,
-            dp, st, dp, st,
-            dp, st, dp, st, sp, sp,
-        ]
-        fn.restype = C.c_int32
-    except (AttributeError, KeyError, OSError) as exc:
-        raise NativeTweenError(
-            f"required Tween refit_nurbs native export missing or stale: {exc}"
-        ) from exc
-    binding["refit_nurbs"] = fn
-    return fn
+def _curves(rows, degree, rational, knots):
+    from types import SimpleNamespace
+    from . import nurbs_data
+    curves = [nurbs_data.from_output(SimpleNamespace(
+        cvs=[v for p in row for v in p], degree=degree, rational=rational, knots=knots,
+        kind=0)) for row in rows]
+    if not all(curve.IsValid for curve in curves):
+        raise ValueError("tween construction produced an invalid curve")
+    return curves
 
 
-def _as_double_array(values):
-    if isinstance(values, array.array) and values.typecode == "d":
-        return values
-    return array.array("d", values)
+def tween_curves(first, second, number=1, *, method="None", flip=False, sample_number=100,
+                 tolerance=0.01):
+    """The rhino3dm tweens of two curves for a TweenCurves MatchMethod.
 
+    Python owns the SDK conversions and curve objects; Rust owns the sampling, blending,
+    refit and refusals."""
+    import rhino3dm as r3
+    from . import interpolate as interpolation, nurbs_data
 
-def refit_nurbs(
-    a_data,
-    b_data,
-    number,
-    *,
-    degree=3,
-    tolerance=0.01,
-    closed=False,
-    initial_samples=200,
-    candidate=None,
-):
-    """Adaptively qualify and refit tween curves against exact source NURBS data."""
-    global _native_calls
-    binding = _binding()
-    fn = _refit_nurbs_fn(binding)
-    number = int(number)
-    degree = int(degree)
-    initial_samples = int(initial_samples)
-    tolerance = float(tolerance)
-    order_a, rat_a, knots_a, cvs_a = a_data
-    order_b, rat_b, knots_b, cvs_b = b_data
-    order_a, order_b = int(order_a), int(order_b)
-    if (
-        number < 1
-        or degree < 1
-        or initial_samples < 2
-        or not math.isfinite(tolerance)
-        or tolerance <= 0.0
-    ):
-        raise ValueError("invalid Tween refit inputs")
-    try:
-        ka = _as_double_array(knots_a)
-        ca = _as_double_array(cvs_a)
-        kb = _as_double_array(knots_b)
-        cb = _as_double_array(cvs_b)
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise ValueError(f"invalid Tween refit NURBS input: {exc}") from exc
-    if not ka or not kb or not ca or not cb or len(ca) % 4 != 0 or len(cb) % 4 != 0:
-        raise ValueError("invalid Tween refit NURBS geometry")
-
-    if candidate is not None:
-        cand_rows, cand_k = candidate
-        if len(cand_rows) != number or not cand_rows or not cand_rows[0]:
-            raise ValueError("invalid Tween refit candidate")
-        cand_cv_n = len(cand_rows[0])
-        if any(len(row) != cand_cv_n for row in cand_rows):
-            raise ValueError("invalid Tween refit candidate")
-        cand_ctrl_arr = array.array("d", (v for row in cand_rows for p in row for v in p))
-        cand_knot_arr = array.array("d", cand_k)
-        cand_ctrl_ptr = _view(cand_ctrl_arr)
-        cand_knot_ptr = _view(cand_knot_arr)
-        cand_knot_n = len(cand_knot_arr)
-    else:
-        cand_ctrl_arr = cand_knot_arr = None
-        cand_ctrl_ptr = C.POINTER(C.c_double)()
-        cand_knot_ptr = C.POINTER(C.c_double)()
-        cand_cv_n = 0
-        cand_knot_n = 0
-
-    max_cv = 256 + (degree if closed else 0)
-    ctrl_cap = number * max_cv * 3
-    knot_cap = max_cv + degree - 1
-    if ctrl_cap > _MAX_VALUES:
-        raise ValueError("Tween output value limit exceeded (50000000)")
-    out_c = array.array("d", [0.0]) * ctrl_cap
-    out_k = array.array("d", [0.0]) * knot_cap
-    cv_count = C.c_size_t(0xffffffffffffffff)
-    knot_count = C.c_size_t(0xffffffffffffffff)
-    try:
-        rc = fn(
-            order_a, int(bool(rat_a)), _view(ka), len(ka), _view(ca), len(ca) // 4,
-            order_b, int(bool(rat_b)), _view(kb), len(kb), _view(cb), len(cb) // 4,
-            number, degree, tolerance, int(bool(closed)), initial_samples,
-            cand_ctrl_ptr, cand_cv_n, cand_knot_ptr, cand_knot_n,
-            _view(out_c), ctrl_cap, _view(out_k), knot_cap,
-            C.byref(cv_count), C.byref(knot_count),
-        )
-    except (C.ArgumentError, OSError, TypeError, ValueError) as exc:
-        raise NativeTweenError(f"Tween refit_nurbs native ABI call failed: {exc}") from exc
-    if rc != 0:
-        if cv_count.value != 0xffffffffffffffff or knot_count.value != 0xffffffffffffffff:
-            raise NativeTweenError("Tween refit_nurbs native error changed output counts")
-        _error(rc)
-    cv_n, knot_n = cv_count.value, knot_count.value
-    used_c = number * cv_n * 3
-    if (
-        cv_n < degree + 1
-        or knot_n != cv_n + degree - 1
-        or used_c > ctrl_cap
-        or knot_n > knot_cap
-        or any(not math.isfinite(x) for x in out_c[:used_c])
-        or any(not math.isfinite(x) for x in out_k[:knot_n])
-    ):
-        raise NativeTweenError("Tween refit_nurbs native returned malformed output")
-    _native_calls += 1
-    pts = iter(zip(*[iter(out_c[:used_c])] * 3))
-    return [[next(pts) for _ in range(cv_n)] for _ in range(number)], list(out_k[:knot_n])
+    a, b = first.ToNurbsCurve(), second.ToNurbsCurve()
+    if method == "None":
+        a.Domain = r3.Interval(0.0, 1.0)
+    if flip:
+        b.Reverse()
+    if method == "None":
+        b.Domain = r3.Interval(0.0, 1.0)
+    a_data, b_data = nurbs_data.arrays(a), nurbs_data.arrays(b)
+    if method == "SamplePoints":
+        return [interpolation.interpolate_curve(points, degree=3, style="Chord")
+                for points in samples(a_data, b_data, number, sample_number)]
+    if method == "Refit":
+        rows, knots = refit_nurbs(a_data, b_data, number, tolerance=tolerance,
+                                  closed=a.IsClosed and b.IsClosed, samples=sample_number)
+        return _curves([[(*p, 1.0) for p in row] for row in rows], 3, False, knots)
+    if int(number) < 1:
+        raise ValueError("Number must be at least 1")
+    (order_a, rational_a, knots_a, cvs_a), (order_b, rational_b, knots_b, cvs_b) = a_data, b_data
+    if order_a != order_b or len(cvs_a) != len(cvs_b):
+        raise ValueError("ControlPoint matching requires equal degree and control-point structure")
+    matching_knots(knots_a, knots_b)
+    rows = interpolate(*([tuple(cvs[i:i + 4]) for i in range(0, len(cvs), 4)]
+                         for cvs in (cvs_a, cvs_b)),
+                       number, mode=0, flags=int(rational_a) | int(rational_b) << 1)
+    return _curves(rows, order_a - 1, rational_a or rational_b, knots_a)
 
 
 def _reset_for_tests():

@@ -1120,6 +1120,300 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_pipe_thick(
   });
 }
 
+// Independent invalid/open topology fixtures, not constructed by the bridge.
+extern "C" int narwhal_occt_adapter_surfacing_fixture(
+    std::uint32_t mode, std::uint8_t* output, std::size_t capacity,
+    std::size_t* required) noexcept {
+  try {
+    const auto box = BRepPrimAPI_MakeBox(2.,3.,4.).Shape();
+    ShapeMap faces;
+    map_shapes(box, TopAbs_FACE, faces);
+    BRepBuilderAPI_Sewing sewing(1e-7);
+    for (int i = 1; i <= faces.Extent(); ++i)
+      if (mode == 0 ? (i == 1 || i == 3) : i < faces.Extent()) sewing.Add(faces.FindKey(i));
+    sewing.Perform();
+    const auto shell = TopoDS::Shell(sewing.SewedShape());
+    if (mode == 0) return copy_serialized(serialize_shape(shell),output,capacity,required);
+    const auto solid = BRepBuilderAPI_MakeSolid(shell).Solid();
+    return copy_serialized(serialize_shape(solid),output,capacity,required);
+  } catch (...) { return kUnexpectedFailure; }
+}
+
+extern "C" int narwhal_occt_adapter_surface_affine_witness(
+    const std::uint8_t* a, std::size_t na, const std::uint8_t* b, std::size_t nb,
+    const double* matrix, double* error) noexcept {
+  try {
+    const auto face = [](const std::uint8_t* bytes, std::size_t length) {
+      ShapeMap faces;
+      map_shapes(deserialize_shape(bytes,length),TopAbs_FACE,faces);
+      if (faces.Extent() != 1) throw std::invalid_argument("expected one face");
+      return BRep_Tool::Surface(TopoDS::Face(faces.FindKey(1)));
+    };
+    const auto old = face(a,na), moved = face(b,nb);
+    double u0,u1,v0,v1;
+    old->Bounds(u0,u1,v0,v1);
+    *error = 0.;
+    for (const auto& sample : {std::array<double,2>{.17,.23}, {.62,.47}, {.83,.91}}) {
+      const double u = u0+(u1-u0)*sample[0], v = v0+(v1-v0)*sample[1];
+      const auto p = old->Value(u,v);
+      const auto row = [&](int i) {
+        const double* m = matrix+4*i;
+        return m[0]*p.X()+m[1]*p.Y()+m[2]*p.Z()+m[3];
+      };
+      const double delta = gp_Pnt(row(0),row(1),row(2)).Distance(moved->Value(u,v));
+      if (!std::isfinite(delta)) return 1;
+      *error = std::max(*error,delta);
+    }
+    return 0;
+  } catch (...) { return 1; }
+}
+
+// Freeform test oracle: evaluate input Bernstein polynomials and exact circle
+// formulas independently of the wire builder and corrected-Frenet producer.
+extern "C" int narwhal_occt_adapter_freeform_witness(
+    const std::uint8_t* data, std::size_t length, std::uint32_t mode,
+    const double* inputs, std::size_t count, const double* matrix, double* report) noexcept {
+  try {
+    const auto shape = deserialize_shape(data, length);
+    if (mode == 2) return BRepAlgoAPI_Check(shape, true, true).IsValid() ? 0 : 1;
+    ShapeMap faces, edges, solids;
+    map_shapes(shape, TopAbs_FACE, faces);
+    map_shapes(shape, TopAbs_EDGE, edges);
+    map_shapes(shape, TopAbs_SOLID, solids);
+    if (faces.Extent() != 1 || edges.Extent() != 4 || solids.Extent() != 0 ||
+        !BRepCheck_Analyzer(shape).IsValid()) return 1;
+    const auto surface = Handle(Geom_BSplineSurface)::DownCast(
+        BRep_Tool::Surface(TopoDS::Face(faces.FindKey(1))));
+    if (surface.IsNull() || surface->UDegree() != 2 || surface->VDegree() < 2 ||
+        surface->NbUKnots() != 2 || (!surface->IsURational() && !surface->IsVRational())) return 2;
+    for (int i = 2; i < surface->NbVKnots(); ++i)
+      if (surface->VDegree() - surface->VMultiplicity(i) < 2) return 2;
+    std::fill_n(report, 3, 0.);
+    if (mode == 3) return 0;  // Topology/basis only, for the host command suite.
+    const auto max_error = [](double& max, double value) {
+      if (!std::isfinite(value)) throw std::invalid_argument("nonfinite oracle value");
+      max = std::max(max, value);
+    };
+    if (mode == 1) {
+      // Literal nonplanar cubic rail and its analytic first derivative.
+      for (int j = 0; j <= 64; ++j) {
+        const double t = j/64.;
+        const gp_Pnt origin(6*t*t-2*t*t*t, 3*t*t-4*t*t*t, 9*t);
+        const auto tangent = gp_Vec(12*t-6*t*t, 6*t-12*t*t, 9.).Normalized();
+        for (int i = 0; i <= 16; ++i)
+          max_error(report[0], std::abs(gp_Vec(origin, surface->Value(i/16.,t)).Dot(tangent)));
+      }
+      for (int k = 2; k < surface->NbVKnots(); ++k) {
+        const double t = surface->VKnot(k);
+        const double delta = std::min(t-surface->VKnot(k-1), surface->VKnot(k+1)-t)*1e-7;
+        for (int i = 0; i <= 16; ++i) {
+          const auto normal = [&](double v) {
+            gp_Pnt p;
+            gp_Vec du, dv;
+            surface->D1(i/16., v, p, du, dv);
+            return du.Crossed(dv);
+          };
+          const auto a = normal(t-delta), b = normal(t+delta);
+          if (!(a.Magnitude() > 1e-6 && b.Magnitude() > 1e-6)) return 3;
+          max_error(report[1], a.Angle(b));
+        }
+      }
+      return 0;
+    }
+    const auto point = [&](const double* row, double u) {
+      const double v = 1.-u;
+      gp_Pnt p;
+      if (row[0] == 0.) {
+        const double t = row[1]+u*(row[2]-row[1]);
+        const gp_Vec x(row[7],row[8],row[9]), n(row[10],row[11],row[12]);
+        p = gp_Pnt(row[4],row[5],row[6]).Translated(
+            (x.Multiplied(std::cos(t)) + n.Crossed(x).Multiplied(std::sin(t))).Multiplied(row[13]));
+      } else {
+        const int degree = row[0] == 2. ? 2 : 3;
+        const std::array<double, 4> basis = degree == 2 ?
+            std::array<double,4>{v*v,2*u*v,u*u,0.} : std::array<double,4>{v*v*v,3*u*v*v,3*u*u*v,u*u*u};
+        gp_XYZ sum(0.,0.,0.);
+        double weight = 0.;
+        for (int i = 0; i <= degree; ++i) {
+          const double* pole = row+4+4*i;
+          const double w = basis[i]*pole[3];
+          sum += gp_XYZ(pole[0],pole[1],pole[2])*w;
+          weight += w;
+        }
+        p = gp_Pnt(sum/weight);
+      }
+      if (!matrix) return p;
+      const auto row_value = [&](int i) {
+        const double* m = matrix + 4*i;
+        return m[0]*p.X()+m[1]*p.Y()+m[2]*p.Z()+m[3];
+      };
+      return gp_Pnt(row_value(0),row_value(1),row_value(2));
+    };
+    for (std::size_t j = 1; j < count; ++j) {
+      const double* row = inputs + 20*j;
+      const auto iso = surface->VIso(row[3]);
+      for (int i = 0; i <= 128; ++i) {
+        const auto expected = point(row, i/128.);
+        GeomAPI_ProjectPointOnCurve along_iso(expected, iso);
+        GeomAPI_ProjectPointOnSurf onto_surface(expected, surface);
+        if (along_iso.NbPoints() == 0 || !onto_surface.IsDone() || onto_surface.NbPoints() == 0) return 3;
+        max_error(report[0], along_iso.LowerDistance());
+        max_error(report[1], onto_surface.LowerDistance());
+      }
+    }
+    for (int i = 0; i <= 256; ++i) {
+      const double u = i/256., t = inputs[1]+u*(inputs[2]-inputs[1]);
+      max_error(report[2], point(inputs,u).Distance(surface->Value(0.,t)));
+    }
+    return 0;
+  } catch (...) { return 3; }
+}
+
+// Negative fixture only: move one pole whose basis support misses every
+// constrained station, then measure the actual boundary and interior geometry.
+extern "C" int narwhal_occt_adapter_interior_corruption(
+    const std::uint8_t* data, std::size_t length, std::uint8_t* output,
+    std::size_t capacity, std::size_t* required, double* witness) noexcept {
+  try {
+    const auto shape = deserialize_shape(data, length);
+    ShapeMap faces;
+    map_shapes(shape, TopAbs_FACE, faces);
+    if (faces.Extent() != 1) return kPolicyRefused;
+    const auto source = Handle(Geom_BSplineSurface)::DownCast(
+        BRep_Tool::Surface(TopoDS::Face(faces.FindKey(1))));
+    if (source.IsNull() || source->NbUPoles() < 3) return kPolicyRefused;
+    auto changed = Handle(Geom_BSplineSurface)::DownCast(source->Copy());
+    constexpr std::array<double, 3> stations{0., .45, 1.};
+    std::vector<double> full;
+    for (int i = 1; i <= source->NbVKnots(); ++i)
+      full.insert(full.end(), source->VMultiplicity(i), source->VKnot(i));
+    int j = 2;
+    for (; j < source->NbVPoles(); ++j) {
+      if (full.at(j-1) > stations[0] && full.at(j+source->VDegree()) < stations[1]) break;
+    }
+    if (j == source->NbVPoles()) return kPolicyRefused;
+    changed->SetPole(2, j, source->Pole(2, j).Translated(gp_Vec(.04, -.03, .02)), source->Weight(2, j));
+    const auto distance = [&](double u, double v) {
+      return source->Value(u, v).Distance(changed->Value(u, v));
+    };
+    for (double v : stations) for (int i = 0; i <= 64; ++i)
+      if (!(distance(i/64., v) < 1e-12)) return kPolicyRefused;
+    for (double u : {0., 1.}) for (int i = 0; i <= 128; ++i)
+      if (!(distance(u, i/128.) < 1e-12)) return kPolicyRefused;
+    *witness = 0.;
+    for (int i = 0; i <= 256; ++i) *witness = std::max(*witness, distance(.5, i/256.));
+    if (!(*witness > 1e-4)) return kPolicyRefused;
+    BRepBuilderAPI_MakeFace maker(changed, 1e-7);
+    if (!maker.IsDone()) return kKernelFailure;
+    auto face = maker.Face();
+    face.Orientation(shape.Orientation());
+    return copy_serialized(serialize_shape(face), output, capacity, required);
+  } catch (...) { return kUnexpectedFailure; }
+}
+
+// Independent coefficient oracle for exact Freeform persistence witnesses.
+extern "C" int narwhal_occt_adapter_compare_surface_coefficients(
+    const std::uint8_t* a, std::size_t na, const std::uint8_t* b, std::size_t nb,
+    const double* matrix, double* errors) noexcept {
+  try {
+    const auto support = [](const std::uint8_t* bytes, std::size_t size) {
+      auto shape = deserialize_shape(bytes, size);
+      ShapeMap faces;
+      map_shapes(shape, TopAbs_FACE, faces);
+      if (faces.Extent() != 1) return Handle(Geom_BSplineSurface){};
+      return Handle(Geom_BSplineSurface)::DownCast(
+          BRep_Tool::Surface(TopoDS::Face(faces.FindKey(1))));
+    };
+    const auto actual = support(a, na), expected = support(b, nb);
+    if (actual.IsNull() || expected.IsNull()) return 1;
+    if (actual->UDegree() != expected->UDegree() || actual->VDegree() != expected->VDegree() ||
+        actual->NbUPoles() != expected->NbUPoles() || actual->NbVPoles() != expected->NbVPoles() ||
+        actual->IsUPeriodic() != expected->IsUPeriodic() || actual->IsVPeriodic() != expected->IsVPeriodic() ||
+        actual->NbUKnots() != expected->NbUKnots() || actual->NbVKnots() != expected->NbVKnots()) return 1;
+    for (int i = 1; i <= actual->NbUKnots(); ++i) {
+      if (actual->UMultiplicity(i) != expected->UMultiplicity(i)) return 1;
+      if (!(std::abs(actual->UKnot(i) - expected->UKnot(i)) < 1e-12)) return 2;
+    }
+    for (int i = 1; i <= actual->NbVKnots(); ++i) {
+      if (actual->VMultiplicity(i) != expected->VMultiplicity(i)) return 1;
+      if (!(std::abs(actual->VKnot(i) - expected->VKnot(i)) < 1e-12)) return 2;
+    }
+    errors[0] = errors[1] = 0.;
+    for (int u = 1; u <= actual->NbUPoles(); ++u) for (int v = 1; v <= actual->NbVPoles(); ++v) {
+      const auto p = expected->Pole(u, v);
+      gp_Pnt target = p;
+      if (matrix) for (int k = 0; k < 3; ++k) {
+        const auto* row = matrix + 4*k;
+        target.SetCoord(k+1, row[0]*p.X() + row[1]*p.Y() + row[2]*p.Z() + row[3]);
+      }
+      const double pole = target.Distance(actual->Pole(u, v));
+      const double weight = std::abs(actual->Weight(u, v)/actual->Weight(1, 1) -
+                                    expected->Weight(u, v)/expected->Weight(1, 1));
+      if (!std::isfinite(pole) || !std::isfinite(weight)) return 3;
+      errors[0] = std::max(errors[0], pole);
+      errors[1] = std::max(errors[1], weight);
+    }
+    errors[2] = static_cast<double>(actual->NbUPoles()) * actual->NbVPoles();
+    return 0;
+  } catch (...) { return 3; }
+}
+
+// Regression witness for the rejected multi-section PipeShell Sweep1 candidate.
+// Measure the surface independently of PipeShell's reported fit error.
+extern "C" std::int32_t narwhal_occt_adapter_pipeshell_section_witness(
+    const double* rail, const double* sections, const double* stations, double* output) noexcept {
+  try {
+    const auto wire = [](const double* xyz, int degree, bool rational) {
+      TColgp_Array1OfPnt poles(1, degree + 1);
+      TColStd_Array1OfReal weights(1, degree + 1), knots(1, 2);
+      TColStd_Array1OfInteger multiplicities(1, 2);
+      for (int i = 0; i <= degree; ++i) {
+        poles.SetValue(i + 1, gp_Pnt(xyz[3*i], xyz[3*i+1], xyz[3*i+2]));
+        weights.SetValue(i + 1, rational && i == 1 ? std::sqrt(.5) : 1.);
+      }
+      knots.SetValue(1, 0.);
+      knots.SetValue(2, 1.);
+      multiplicities.Init(degree + 1);
+      Handle(Geom_BSplineCurve) curve =
+          new Geom_BSplineCurve(poles, weights, knots, multiplicities, degree);
+      return BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(curve).Edge()).Wire();
+    };
+    const auto spine = wire(rail, 3, false);
+    TopExp_Explorer edge(spine, TopAbs_EDGE);
+    const BRepAdaptor_Curve path(TopoDS::Edge(edge.Current()));
+    BRepOffsetAPI_MakePipeShell pipe(spine);
+    pipe.SetMode(false);
+    pipe.SetTolerance(1e-7, 1e-7, 1e-6);
+    pipe.SetMaxDegree(8);
+    pipe.SetMaxSegments(64);
+    std::array<TopoDS_Wire, 4> inputs;
+    inputs[3] = spine;
+    for (int i = 0; i < 3; ++i) {
+      inputs[i] = wire(sections + 9*i, 2, true);
+      pipe.Add(inputs[i], BRepBuilderAPI_MakeVertex(path.Value(stations[i])).Vertex(), false, false);
+    }
+    pipe.Build();
+    if (!pipe.IsDone()) return kKernelFailure;
+    TopExp_Explorer face(pipe.Shape(), TopAbs_FACE);
+    if (!face.More()) return kKernelFailure;
+    const auto surface = BRep_Tool::Surface(TopoDS::Face(face.Current()));
+    output[0] = pipe.ErrorOnSurface();
+    for (int i = 0; i < 4; ++i) {
+      TopExp_Explorer input(inputs[i], TopAbs_EDGE);
+      const BRepAdaptor_Curve curve(TopoDS::Edge(input.Current()));
+      double residual = 0.;
+      for (int j = 0; j <= 64; ++j) {
+        GeomAPI_ProjectPointOnSurf projection(curve.Value(j / 64.), surface);
+        if (!projection.IsDone() || projection.NbPoints() == 0) return kKernelFailure;
+        residual = std::max(residual, projection.LowerDistance());
+      }
+      output[i+1] = residual;
+    }
+    return kOk;
+  } catch (const Standard_Failure&) { return kKernelFailure;
+  } catch (...) { return kUnexpectedFailure; }
+}
+
 // sweep1 (retired Python make_sweep1): pops section then rail. binormal null = CorrectedFrenet.
 extern "C" std::int32_t narwhal_occt_adapter_replay_sweep1(void* const context,
                                                            const double* const binormal) noexcept {

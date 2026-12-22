@@ -1,0 +1,26 @@
+name: Blender dependency budget
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Scanner contracts
+        run: cargo test --locked --manifest-path native/source_tools/Cargo.toml --test blender_inventory
+      - name: Check tracked working tree
+        run: cargo run --locked --manifest-path native/source_tools/Cargo.toml --bin narwhal-source-tools -- blender-inventory check
+      - name: Enforce monotonic budget against PR base
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if git cat-file -e "$BASE:native/source_tools/fixtures/blender_inventory.json"; then
+            cargo run --locked --manifest-path native/source_tools/Cargo.toml --bin narwhal-source-tools -- blender-inventory check --base "$BASE"
+          else
+            echo 'Initial baseline bootstrap: review inventory; later PRs compare against base.'
+          fi

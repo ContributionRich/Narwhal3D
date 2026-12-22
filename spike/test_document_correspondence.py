@@ -19,6 +19,8 @@ sys.path.insert(0, str(ROOT))
 import rhino3dm as r3
 from narwhal3d import bridge, document_worker as worker, kernel, narwhal_document as doc
 from narwhal3d.kernel import occt_backend as ob
+sys.path.insert(0, str(ROOT / 'spike'))
+import native_test_fixtures as nf  # noqa: E402
 
 
 def saddle(reverse=False):
@@ -152,32 +154,17 @@ class CorrespondenceTests(unittest.TestCase):
             self.assertIn('recipe', message)
 
     def test_native_open_edges_and_trimmed_surfaces(self):
-        from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge, BRepBuilderAPI_MakeFace
-        from OCP.Geom import Geom_BezierCurve
-        from OCP.collections import Array1_gp_Pnt as TColgp_Array1OfPnt
-        from OCP.gp import gp_Pnt, gp_Pln
-        from OCP.BRep import BRep_Builder
-        from OCP.TopoDS import TopoDS_Compound
-        def edge(x):
-            points = TColgp_Array1OfPnt(1, 3)
-            for index, point in enumerate(((0,0,0), (x,4,0), (4,0,0)), 1):
-                points.SetValue(index, gp_Pnt(*point))
-            return BRepBuilderAPI_MakeEdge(Geom_BezierCurve(points)).Edge()
-        a, b = edge(1), edge(3)
+        a, b = nf.bezier_edge(1), nf.bezier_edge(3)
         for pa, pb in zip(ob.tight_bbox(a), ob.tight_bbox(b)):
             for va, vb in zip(pa, pb):
                 self.assertAlmostEqual(va, vb, places=8)
         self.assertFalse(ob.document_same_open_support(a, b))
         copy = ob.shape_from_bytes(bytes(ob.shape_to_bytes(a, triangles=False)))
         self.assertTrue(ob.document_same_open_support(a, copy))
-        full = BRepBuilderAPI_MakeFace(gp_Pln(), 0, 4, 0, 4).Face()
-        builder = BRep_Builder()
-        split = TopoDS_Compound()
-        builder.MakeCompound(split)
-        for low, high in ((0, 2), (2, 4)):
-            builder.Add(split, BRepBuilderAPI_MakeFace(gp_Pln(), low, high, 0, 4).Face())
+        full = nf.rectangles((0, 4, 0, 4))
+        split = nf.rectangles((0, 2, 0, 4), (2, 4, 0, 4))
         self.assertTrue(ob.document_same_open_support(full, split))
-        half = BRepBuilderAPI_MakeFace(gp_Pln(), 0, 2, 0, 4).Face()
+        half = nf.rectangles((0, 2, 0, 4))
         self.assertFalse(ob.document_same_open_support(full, half))
         self.assertFalse(ob.document_same_open_support(half, full))
         side = next(face for face in ob.unique_faces(ob.from_recipe({"kind": "cylinder", "radius": 2, "height": 4}))
@@ -204,11 +191,7 @@ class CorrespondenceTests(unittest.TestCase):
             changed = ob.from_recipe({"kind": "box", "dx": 2, "dy": 3, "dz": 6})
             worker._corresponds(a, changed, True, 24, proofs)
             self.assertEqual(native.call_count, 1)
-        from OCP.gp import gp_Trsf, gp_Vec
-        from OCP.TopLoc import TopLoc_Location
-        move = gp_Trsf()
-        move.SetTranslation(gp_Vec(10, 0, 0))
-        a.Move(TopLoc_Location(move))
+        a.Move(ob.NativePlacement((1, 0, 0, 10, 0, 1, 0, 0, 0, 0, 1, 0)))
         with patch.object(worker, '_exclusive_volume_pair', return_value=(1.0, 1.0)) as native:
             self.assertFalse(worker._corresponds(a, b, True, 24, proofs))
             self.assertEqual(native.call_count, 1)  # mutable wrapper identity is not a witness
@@ -221,11 +204,9 @@ class CorrespondenceTests(unittest.TestCase):
         # MEASURED: an adopted master and its rebuilt proxy differed only in OCCT cache
         # flags, so a 1,500-face pair went to a Boolean needing 12 GB (segfault under the
         # worker limit). Flag-only differences are proven by exact re-encoding instead.
-        from OCP.BRepMesh import BRepMesh_IncrementalMesh
         shape = ob.from_recipe({"kind": "cylinder", "radius": 2, "height": 4})
         data = bytes(ob.shape_to_bytes(shape, triangles=False))
-        drawn = ob.shape_from_bytes(data)
-        BRepMesh_IncrementalMesh(drawn, 0.01, False, 0.5, True)
+        drawn = nf.meshed(ob.shape_from_bytes(data))
         flagged = bytes(ob.shape_to_bytes(drawn, triangles=False))
         self.assertNotEqual(flagged, data)  # the input must expose the old behaviour
         self.assertEqual(len(flagged), len(data))
@@ -245,19 +226,35 @@ class CorrespondenceTests(unittest.TestCase):
         shape = ob.from_recipe({"kind": "cylinder", "radius": 2, "height": 4})
         data = bytes(ob.shape_to_bytes(shape, triangles=False))
         for flag in ('Closed', 'Convex', 'Orientable', 'Infinite'):
-            changed = ob.shape_from_bytes(data)
-            getattr(changed, flag)(not getattr(changed, flag)())
+            changed = nf.toggled(ob.shape_from_bytes(data), flag)
             encoded = bytes(ob.shape_to_bytes(changed, triangles=False))
             self.assertNotEqual(data, encoded, flag)
             self.assertFalse(worker._same_native_value(data, encoded), flag)
             self.assertEqual(encoded, bytes(ob.shape_to_bytes(changed, triangles=False)), flag)
         for flag in ('Checked', 'Modified'):
-            changed = ob.shape_from_bytes(data)
-            getattr(changed, flag)(not getattr(changed, flag)())
+            changed = nf.toggled(ob.shape_from_bytes(data), flag)
             encoded = bytes(ob.shape_to_bytes(changed, triangles=False))
             self.assertNotEqual(data, encoded, flag)
             self.assertTrue(worker._same_native_value(data, encoded), flag)
             self.assertEqual(encoded, bytes(ob.shape_to_bytes(changed, triangles=False)), flag)
+
+    def test_cache_normalization_matches_independent_bintools_encoding(self):
+        # The first face analysed and edited in place, and an independent native oracle
+        # that clears Checked/Modified on the shape and every sub-shape.
+        shape = nf.fixture(3, ob.from_recipe({"kind": "cylinder", "radius": 2, "height": 4}),
+                           as_type="TopoDS_Solid")
+        source = ob.shape_to_bytes(shape, triangles=False)
+        expected_shape = nf.fixture(4, ob.shape_from_bytes(source), as_type="TopoDS_Solid")
+        for version in (1, 2, 3, 4):
+            with self.subTest(version=version):
+                wire = ob.shape_to_bytes(shape, triangles=False, format_version=version)
+                expected = ob.shape_to_bytes(expected_shape, triangles=False, format_version=version)
+                self.assertNotEqual(wire, expected)
+                self.assertEqual(ob.document_canonical_brep(
+                    wire, format_version=version, wrapper_type="TopoDS_Solid"), expected)
+        self.assertEqual(ob.shape_to_bytes(shape, triangles=False), source)
+        with self.assertRaisesRegex(ob.KernelError, "cache normalization refused"):
+            ob.document_canonical_brep(source, wrapper_type="TopoDS_Face")
 
     def test_native_failure_never_publishes_receipts(self):
         geometry, reflected, shape = cavity_pair()
@@ -474,12 +471,12 @@ def mutations():
             print('MUTATION RED:', label, flush=True)
         finally:
             setattr(worker, target, original)
-    original_clear = worker._clear_cache_state
-    def clear_topology_too(shape):
-        result = original_clear(shape)
+    original_clear = ob.document_canonical_brep
+    def clear_topology_too(data):
+        result = ob.shape_from_bytes(original_clear(data))
         result.Closed(False)
-        return result
-    with patch.object(worker, '_clear_cache_state', side_effect=clear_topology_too):
+        return ob.shape_to_bytes(result, triangles=False)
+    with patch.object(ob, 'document_canonical_brep', side_effect=clear_topology_too):
         assert not run_tests(['test_cache_normalization_keeps_topology_flags_and_inputs']).wasSuccessful()
         print('MUTATION RED: topology flags normalized away', flush=True)
     main_source = inspect.getsource(worker.main)
@@ -592,11 +589,8 @@ def diagnose_archive(source):
                 continue
             print('DIAGNOSE', obj.Attributes.Name, record['object_id'],
                   ob.face_types(master), ob.face_types(recipe), flush=True)
-            from OCP.BRep import BRep_Builder
-            from OCP.TopoDS import TopoDS_Compound, TopoDS_Iterator
-            empty = TopoDS_Compound()
-            BRep_Builder().MakeCompound(empty)
-            print('EMPTY VALIDITY', ob.is_valid(empty), 'has children', TopoDS_Iterator(empty).More(), flush=True)
+            empty = nf.fixture(7, as_type='TopoDS_Compound')
+            print('EMPTY VALIDITY', ob.is_valid(empty), 'faces', ob.face_count(empty), flush=True)
             # Diagnostic-only: the native proof, with and without the forced retry seam.
             for label, flags in (('native', 0), ('forced-retry', 1)):
                 start = time.perf_counter()

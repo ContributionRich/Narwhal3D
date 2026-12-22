@@ -15,13 +15,9 @@ import time
 import unittest
 from unittest.mock import patch
 
-from test_surfacing_probe import fixture, ob
+from surfacing_fixture import fixture
+from narwhal3d.kernel import occt_backend as ob
 from narwhal3d import bridge, kernel, native_geometry as ng, surfacing_backend as sb
-from OCP.BRep import BRep_Tool
-from OCP.BRepAdaptor import BRepAdaptor_Curve
-from OCP.Geom import Geom_TrimmedCurve
-from OCP.GeomAPI import GeomAPI_ProjectPointOnCurve, GeomAPI_ProjectPointOnSurf
-from OCP.gp import gp_Pnt, gp_Vec
 import rhino3dm as r3
 from test_surfacing_interior import assert_interior_equal, change_only_interior
 
@@ -33,48 +29,42 @@ def build(inputs=None, **kw):
     return sb.sweep1_freeform_approx(rail,sections,stations,**kw)
 
 
-def exact_curve(recipe):
-    return BRepAdaptor_Curve(ob._unique_edges(ob.wire_from_curve(recipe))[0])
+def curve_record(recipe, station=0.):
+    if recipe['ctype'] == 'arc':
+        row = [0, recipe['start'], recipe['end'], station, *recipe['center'],
+               *recipe['xaxis'], *recipe['normal'], recipe['radius']]
+    else:
+        assert recipe['ctype'] == 'nurbs' and recipe['degree'] in (2, 3)
+        row = [recipe['degree'], recipe['knots'][0], recipe['knots'][-1], station]
+        for pole, weight in zip(recipe['poles'], recipe['weights']):
+            row.extend((*pole, weight))
+    return row + [0.] * (20-len(row))
 
 
-def surface(shape):
-    assert ob.is_valid(shape) and not ob.is_airtight(shape)
-    assert ob.face_types(shape)=={'BSPLINE':1}
-    assert len(ob._unique_edges(shape))==4
-    s=BRep_Tool.Surface_s(ob.unique_faces(shape)[0])
-    assert s.UDegree()==2 and s.VDegree()>=2
-    assert s.IsURational() or s.IsVRational()
-    assert s.NbUKnots()==2
-    assert all(s.VDegree()-s.VMultiplicity(i)>=2 for i in range(2,s.NbVKnots()))
-    return s
-
-
-def placed(p, matrix=None):
-    if matrix is None: return p
-    xyz=p.Coord()
-    return gp_Pnt(*[sum(matrix[4*k+j]*xyz[j] for j in range(3))+matrix[4*k+3] for k in range(3)])
+def witness(shape, mode, rows=(), matrix=None):
+    data = ob.shape_to_bytes(shape, triangles=False)
+    report = (ctypes.c_double * 3)()
+    pointer = ctypes.POINTER(ctypes.c_double)
+    with ng._lock:
+        fn = ng._load_locked().library.narwhal_geometry_core_freeform_witness_v1
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint32, pointer,
+                       ctypes.c_size_t, pointer, pointer]
+        fn.restype = ctypes.c_int32
+        values = (ctypes.c_double * (20*len(rows)))(*(x for row in rows for x in row)) if rows else None
+        status = fn(data, len(data), mode, values, len(rows),
+                    None if matrix is None else (ctypes.c_double * 12)(*matrix[:12]), report)
+    assert status == 0, f'Freeform independent geometry oracle refused ({status})'
+    return report
 
 
 def verify(shape, inputs=None, matrix=None):
-    rail,sections,stations=fixture() if inputs is None else inputs
-    s=surface(shape)
-    worst=0.
-    for recipe,t in zip(sections,stations):
-        cc=exact_curve(recipe)
-        iso=s.VIso(t)
-        for i in range(129):
-            native=cc.FirstParameter()+(cc.LastParameter()-cc.FirstParameter())*i/128
-            expected=placed(cc.Value(native),matrix)
-            # Pin correspondence to the requested V iso, not any point elsewhere
-            # on the surface. Arc conversion may change U parameterization exactly.
-            worst=max(worst,GeomAPI_ProjectPointOnCurve(expected,iso).LowerDistance())
-            assert GeomAPI_ProjectPointOnSurf(expected,s).LowerDistance()<2e-7
-    rc=exact_curve(rail)
-    rail_error=max(placed(rc.Value(rc.FirstParameter()+(rc.LastParameter()-rc.FirstParameter())*i/256),matrix).Distance(
-        s.Value(0,rc.FirstParameter()+(rc.LastParameter()-rc.FirstParameter())*i/256)) for i in range(257))
-    assert worst<2e-7,('section iso agreement',worst)
-    assert rail_error<2e-7,('rail agreement',rail_error)
-    return dict(section_iso_error=worst,rail_error=rail_error)
+    rail, sections, stations = fixture() if inputs is None else inputs
+    rows = [curve_record(rail), *(curve_record(section, t) for section, t in zip(sections, stations))]
+    iso, projection, rail_error = witness(shape, 0, rows, matrix)
+    assert iso < 2e-7, ('section iso agreement', iso)
+    assert projection < 2e-7, ('independent projection', projection)
+    assert rail_error < 2e-7, ('rail agreement', rail_error)
+    return dict(section_iso_error=iso, rail_error=rail_error)
 
 
 def publish(result):
@@ -125,15 +115,20 @@ def arc_inputs():
 
 
 def count_inputs(count, update=0):
-    rail,_,_=fixture(); curve=exact_curve(rail)
+    rail,_,_=fixture()
     stations=[i/(count-1) for i in range(count)]; sections=[]
     for t in stations:
-        p,tan=gp_Pnt(),gp_Vec(); curve.D1(t,p,tan)
-        x=tan.Crossed(gp_Vec(0,1,0)).Normalized(); y=tan.Normalized().Crossed(x)
+        p = (6*t*t-2*t*t*t, 3*t*t-4*t*t*t, 9*t)
+        dx, dy, dz = 12*t-6*t*t, 6*t-12*t*t, 9.
+        cross = math.hypot(dx, dz)
+        length = math.hypot(dx, dy, dz)
+        x = (-dz/cross, 0., dx/cross)
+        y = (dy*x[2]/length, (dz*x[0]-dx*x[2])/length, -dy*x[0]/length)
         radius=1.+.3*t+update*.01*(1.+t)
-        poles=[p,p.Translated(x.Multiplied(radius)),p.Translated(x.Added(y).Multiplied(radius))]
+        poles = [list(p), [a+radius*b for a,b in zip(p,x)],
+                 [a+radius*(b+c) for a,b,c in zip(p,x,y)]]
         sections.append(dict(ctype='nurbs',degree=2,knots=[0,0,1,1],weights=[1,math.sqrt(.5),1],
-                             poles=[list(q.Coord()) for q in poles]))
+                             poles=poles))
     return rail,sections,stations
 
 
@@ -169,21 +164,7 @@ class FreeformTests(unittest.TestCase):
         print('MEASURED Freeform',json.dumps(dict(evidence,**result.report)))
 
     def test_true_moving_frame_and_c2(self):
-        s=surface(build().shape); rail=exact_curve(fixture()[0])
-        error=0.; jump=0.
-        for j in range(65):
-            t=j/64; p,tan=gp_Pnt(),gp_Vec(); rail.D1(t,p,tan); tan.Normalize()
-            for i in range(17):
-                error=max(error,abs(gp_Vec(p,s.Value(i/16,t)).Dot(tan)))
-        for k in range(2,s.NbVKnots()):
-            t=s.VKnot(k); delta=min(t-s.VKnot(k-1),s.VKnot(k+1)-t)*1e-7
-            for i in range(17):
-                normals=[]
-                for v in [t-delta,t+delta]:
-                    p,du,dv=gp_Pnt(),gp_Vec(),gp_Vec(); s.D1(i/16,v,p,du,dv)
-                    self.assertGreater(du.Crossed(dv).Magnitude(),1e-6)
-                    normals.append(du.Crossed(dv))
-                jump=max(jump,normals[0].Angle(normals[1]))
+        error, jump, _ = witness(build().shape, 1)
         self.assertLess(error,1e-7)
         self.assertLess(jump,1e-5)
         print('MEASURED normal-plane error / knot normal jump',error,jump)
@@ -259,12 +240,11 @@ class FreeformTests(unittest.TestCase):
         # Transform exact inputs before construction, not merely the result.
         r,secs,ts=fixture()
         for c in [r]+secs:
-            c['poles']=[list(placed(gp_Pnt(*p),rigid).Coord()) for p in c['poles']]
+            c['poles']=[[-y+5, x-2, z+7] for x,y,z in c['poles']]
         verify(build((r,secs,ts)).shape,matrix=rigid)
 
     def test_nested_operations_and_step(self):
         result=build()
-        from OCP.BRepAlgoAPI import BRepAlgoAPI_Check
         for folded_direction in ([0,0,.2],[.13,.27,.09]):
             with self.assertRaisesRegex(ValueError,'self-intersecting'):
                 bridge.make_extrude_srf(publish(result),1,direction=folded_direction)
@@ -276,7 +256,7 @@ class FreeformTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'^ExtrudeSrf: the extrusion distance is zero$'):
             bridge.make_extrude_srf(publish(result),1,direction=[0,0,0])
         self.assertTrue(ob.is_valid(prism)); self.assertTrue(ob.is_airtight(prism))
-        self.assertTrue(BRepAlgoAPI_Check(prism,True,True).IsValid())
+        witness(prism, 2)
         self.assertGreater(ob.volume(prism),0.)
         recipe=dict(kind='prism',a=result.recipe,dir=direction,solid=True)
         self.assertAlmostEqual(ob.volume(ob.from_recipe(recipe)),ob.volume(prism),places=8)

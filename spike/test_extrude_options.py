@@ -463,20 +463,18 @@ check(m is not None and ob.is_airtight(m) and ft.get("PLANE") == 6
 # the DEFINING property of a round corner: at height z, a corner face's points are z tan(a)
 # from the ORIGINAL square's corner (a cone about that corner's vertical line)
 if m is not None:
-    from OCP.BRepAdaptor import BRepAdaptor_Surface  # noqa: E402
-    from OCP.GeomAbs import GeomAbs_SurfaceOfRevolution  # noqa: E402
+    probes = _load("native_shape_probes", "spike/native_shape_probes.py")
     worst = 0.0
-    for f in ob.unique_faces(m):
-        ad = BRepAdaptor_Surface(f)
-        if ad.GetType() != GeomAbs_SurfaceOfRevolution:
+    for index, facts in enumerate(probes.face_facts(m), 1):
+        if facts["type"] != probes.REVOLUTION:
             continue
-        for i in range(9):
-            for j in range(9):
-                p = ad.Value(ad.FirstUParameter() + (ad.LastUParameter() - ad.FirstUParameter()) * i / 8,
-                             ad.FirstVParameter() + (ad.LastVParameter() - ad.FirstVParameter()) * j / 8)
-                cx = 0.0 if p.X() < 5 else 10.0
-                cy = 0.0 if p.Y() < 5 else 10.0
-                worst = max(worst, abs(math.hypot(p.X() - cx, p.Y() - cy) - p.Z() * t))
+        (u0, u1), (v0, v1) = facts["u"], facts["v"]
+        grid = [(u0 + (u1 - u0) * i / 8, v0 + (v1 - v0) * j / 8) for i in range(9) for j in range(9)]
+        for sample in probes.face_eval(m, index, grid):
+            x, y, z = sample["point"]
+            cx = 0.0 if x < 5 else 10.0
+            cy = 0.0 if y < 5 else 10.0
+            worst = max(worst, abs(math.hypot(x - cx, y - cy) - z * t))
     check(worst < 1e-9, f"...each round corner is the cone r = z tan(a) about its corner "
                         f"(max {worst:.1e})")
 g, m, msg, _ = run("extrudecrvtapered", [("Prof", SQ)],
@@ -487,43 +485,45 @@ check(m is not None and ob.is_airtight(m) and ft_sm.get("PLANE") == 6
       f"Corners=Smooth (10x10, h=5, draft=5): airtight solid with 6 planes + 4 NURBS blends "
       f"({ft_sm}; {msg!r})")
 if m is not None:
-    from OCP.BRepAdaptor import BRepAdaptor_Surface  # noqa: E402
-    from OCP.BRepLProp import BRepLProp_SLProps  # noqa: E402
-    from OCP.GeomAbs import GeomAbs_BSplineSurface, GeomAbs_Plane  # noqa: E402
-    from OCP.gp import gp_Vec  # noqa: E402
+    probes = _load("native_shape_probes", "spike/native_shape_probes.py")
+
+    def _dot(a, b):
+        return sum(x * y for x, y in zip(a, b))
+
+    def _cross_len(a, b):
+        return math.sqrt((a[1] * b[2] - a[2] * b[1]) ** 2 + (a[2] * b[0] - a[0] * b[2]) ** 2
+                         + (a[0] * b[1] - a[1] * b[0]) ** 2)
+
     sm_degs = []
     max_ang = 0.0
     max_kn = 0.0
     checked_seams = 0
-    for f in ob.unique_faces(m):
-        ad = BRepAdaptor_Surface(f)
-        if ad.GetType() != GeomAbs_BSplineSurface:
+    sm_facts = probes.face_facts(m)
+    planes = [f["p"][:6] for f in sm_facts if f["type"] == probes.PLANE]
+    for index, facts in enumerate(sm_facts, 1):
+        if facts["type"] != probes.BSPLINE:
             continue
-        sm_degs.append(ad.UDegree())
-        for u_val in (ad.FirstUParameter(), ad.LastUParameter()):
-            p_mid = ad.Value(u_val, 0.5 * (ad.FirstVParameter() + ad.LastVParameter()))
+        sm_degs.append(facts["degrees"][0])
+        (v0, v1) = facts["v"]
+        for u_val in facts["u"]:
+            p_mid = probes.face_eval(m, index, [(u_val, 0.5 * (v0 + v1))])[0]["point"]
             # Match adjacent planar side face containing p_mid
             plane_n = None
-            for pf in ob.unique_faces(m):
-                pad = BRepAdaptor_Surface(pf)
-                if pad.GetType() != GeomAbs_Plane:
-                    continue
-                pln = pad.Plane()
-                if abs(pln.Distance(p_mid)) < 1e-5 and abs(pln.Axis().Direction().Z()) < 0.9:
-                    d_p = pln.Axis().Direction()
-                    plane_n = gp_Vec(d_p.X(), d_p.Y(), d_p.Z())
+            for plane in planes:
+                loc, normal = plane[:3], plane[3:6]
+                if (abs(_dot([p - q for p, q in zip(p_mid, loc)], normal)) < 1e-5
+                        and abs(normal[2]) < 0.9):
+                    plane_n = normal
                     break
             if plane_n is not None:
                 checked_seams += 1
-                v0, v1 = ad.FirstVParameter(), ad.LastVParameter()
-                for k in range(5):
-                    v_val = v0 + (v1 - v0) * (k + 0.5) / 5.0
-                    slp = BRepLProp_SLProps(ad, u_val, v_val, 2, 1e-9)
-                    nb = gp_Vec(slp.Normal().X(), slp.Normal().Y(), slp.Normal().Z())
-                    ang = math.atan2(nb.Crossed(plane_n).Magnitude(), abs(nb.Dot(plane_n)))
+                samples = probes.face_eval(
+                    m, index, [(u_val, v0 + (v1 - v0) * (k + 0.5) / 5.0) for k in range(5)])
+                for slp in samples:
+                    nb = slp["normal"]
+                    ang = math.atan2(_cross_len(nb, plane_n), abs(_dot(nb, plane_n)))
                     max_ang = max(max_ang, ang)
-                    d1u, d2u = slp.D1U(), slp.D2U()
-                    kn = abs(d2u.Dot(nb) / d1u.SquareMagnitude())
+                    kn = abs(_dot(slp["d2u"], nb) / _dot(slp["d1u"], slp["d1u"]))
                     max_kn = max(max_kn, kn)
     check(len(sm_degs) == 4 and all(deg >= 3 for deg in sm_degs),
           f"Corners=Smooth corner faces are single NURBS of degree >= 3 ({sm_degs})")

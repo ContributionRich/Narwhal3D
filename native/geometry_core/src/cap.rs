@@ -124,6 +124,164 @@ pub unsafe extern "C" fn narwhal_geometry_core_verify_cap_v1(
     .unwrap_or(ERROR_UNEXPECTED_FAILURE as i32)
 }
 
+/// Read independent degree/rationality or seam-geometry witnesses from trusted B-reps.
+///
+/// # Safety
+/// Input spans must be live and disjoint from `out`, which holds eight doubles.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_cap_surface_witness_v1(
+    a: *const u8,
+    na: usize,
+    b: *const u8,
+    nb: usize,
+    mode: u32,
+    out: *mut f64,
+) -> i32 {
+    extern "C" {
+        fn narwhal_occt_adapter_cap_surface_witness(
+            a: *const u8,
+            na: usize,
+            b: *const u8,
+            nb: usize,
+            mode: u32,
+            out: *mut f64,
+        ) -> i32;
+    }
+    if mode > 1
+        || na == 0
+        || nb == 0
+        || na > MAX_BUFFER_BYTES
+        || nb > MAX_BUFFER_BYTES
+        || !span_metadata_is_valid(a, na)
+        || !span_metadata_is_valid(b, nb)
+        || !span_metadata_is_valid(out.cast_const(), 8)
+        || spans_overlap(a, na, out.cast(), 64)
+        || spans_overlap(b, nb, out.cast(), 64)
+    {
+        return -1;
+    }
+    unsafe { narwhal_occt_adapter_cap_surface_witness(a, na, b, nb, mode, out) }
+}
+
+/// Construct one independent exact quarter of a trusted loft face.
+///
+/// # Safety
+/// Input/output spans must be live and disjoint. Never pass unchecked archive bytes.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_cap_loft_patch_v1(
+    data: *const u8,
+    length: usize,
+    index: u32,
+    output: *mut u8,
+    capacity: usize,
+) -> i64 {
+    extern "C" {
+        fn narwhal_occt_adapter_cap_loft_patch(
+            data: *const u8,
+            length: usize,
+            index: u32,
+            output: *mut u8,
+            capacity: usize,
+            required: *mut usize,
+        ) -> i32;
+    }
+    if index >= 4
+        || length == 0
+        || length > MAX_BUFFER_BYTES
+        || capacity > MAX_BUFFER_BYTES
+        || !span_metadata_is_valid(data, length)
+        || !output_metadata_is_valid(output, capacity)
+        || spans_overlap(data, length, output, capacity)
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    let mut required = 0;
+    let status = unsafe {
+        narwhal_occt_adapter_cap_loft_patch(data, length, index, output, capacity, &mut required)
+    };
+    if status != ADAPTER_OK && status != ADAPTER_BUFFER_TOO_SMALL {
+        return adapter_error(status);
+    }
+    if required > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    required as i64
+}
+
+/// Reuse exact Cap fixture constructors with the host test's original seed.
+///
+/// # Safety
+/// Input is trusted seed B-rep only; input/output spans must be live and disjoint.
+/// Hostile output must be decoded only in the supervised worker.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_cap_host_fixture_v1(
+    kind: u32,
+    seed: *const u8,
+    length: usize,
+    output: *mut u8,
+    capacity: usize,
+) -> i64 {
+    extern "C" {
+        fn narwhal_occt_adapter_cap_host_fixture(
+            kind: u32,
+            seed: *const u8,
+            length: usize,
+            output: *mut u8,
+            capacity: usize,
+            required: *mut usize,
+        ) -> i32;
+    }
+    if !matches!(kind, 1 | 4 | 8..=11)
+        || length > MAX_BUFFER_BYTES
+        || capacity > MAX_BUFFER_BYTES
+        || (kind != 1 && length == 0)
+        || !span_metadata_is_valid(seed, length)
+        || !output_metadata_is_valid(output, capacity)
+        || spans_overlap(seed, length, output, capacity)
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    let mut required = 0;
+    let status = unsafe {
+        narwhal_occt_adapter_cap_host_fixture(kind, seed, length, output, capacity, &mut required)
+    };
+    if status != ADAPTER_OK && status != ADAPTER_BUFFER_TOO_SMALL {
+        return adapter_error(status);
+    }
+    if required > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    required as i64
+}
+
+/// Stock OCCT centroid witness, independent of Narwhal measurement and replay.
+///
+/// # Safety
+/// Trusted exact BinTools input, disjoint from three writable doubles.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_cap_raw_centroid_v1(
+    data: *const u8,
+    length: usize,
+    out: *mut f64,
+) -> i32 {
+    extern "C" {
+        fn narwhal_occt_adapter_cap_raw_centroid(
+            data: *const u8,
+            length: usize,
+            out: *mut f64,
+        ) -> i32;
+    }
+    if length == 0
+        || length > MAX_BUFFER_BYTES
+        || !span_metadata_is_valid(data, length)
+        || !span_metadata_is_valid(out.cast_const(), 3)
+        || spans_overlap(data, length, out.cast(), 24)
+    {
+        return ERROR_INVALID_ARGUMENT as i32;
+    }
+    unsafe { narwhal_occt_adapter_cap_raw_centroid(data, length, out) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

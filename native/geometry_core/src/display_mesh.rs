@@ -8,6 +8,16 @@ use std::ffi::c_void;
 use std::sync::Mutex;
 
 extern "C" {
+    fn narwhal_occt_adapter_exact_face_part(
+        input: *const u8,
+        length: usize,
+        index: u32,
+        output: *mut u8,
+        capacity: usize,
+        required: *mut usize,
+        face_count: *mut u32,
+    ) -> i32;
+
     fn narwhal_occt_adapter_display_mesh(
         data: *const u8,
         length: usize,
@@ -1029,6 +1039,208 @@ pub fn kink_parameters(brep: &[u8]) -> Result<Vec<f64>, i64> {
     }
 }
 
+/// Stock OCCT surface integral for the historical compatibility witness.
+///
+/// # Safety
+/// Trusted exact input and four writable doubles; spans must be disjoint.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_crease_raw_area_v1(
+    data: *const u8,
+    length: usize,
+    eps: f64,
+    out: *mut f64,
+) -> i32 {
+    extern "C" {
+        fn narwhal_occt_adapter_crease_raw_area(
+            data: *const u8,
+            length: usize,
+            eps: f64,
+            out: *mut f64,
+        ) -> i32;
+    }
+    if length == 0
+        || length > MAX_BUFFER_BYTES
+        || !eps.is_finite()
+        || eps <= 0.
+        || !span_metadata_is_valid(data, length)
+        || !span_metadata_is_valid(out.cast_const(), 4)
+        || spans_overlap(data, length, out.cast(), 32)
+    {
+        return ERROR_INVALID_ARGUMENT as i32;
+    }
+    unsafe { narwhal_occt_adapter_crease_raw_area(data, length, eps, out) }
+}
+
+/// Construct an exact OCCT comparison fixture from the original area catalog.
+///
+/// # Safety
+/// Input and output must be live and disjoint; the input is a trusted cap B-rep.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_crease_area_fixture_v1(
+    kind: u32,
+    cap: *const u8,
+    length: usize,
+    output: *mut u8,
+    capacity: usize,
+) -> i64 {
+    extern "C" {
+        fn narwhal_occt_adapter_crease_area_fixture(
+            kind: u32,
+            cap: *const u8,
+            length: usize,
+            output: *mut u8,
+            capacity: usize,
+            required: *mut usize,
+        ) -> i32;
+    }
+    if kind > 9
+        || length == 0
+        || length > MAX_BUFFER_BYTES
+        || capacity > MAX_BUFFER_BYTES
+        || !span_metadata_is_valid(cap, length)
+        || !output_metadata_is_valid(output, capacity)
+        || spans_overlap(cap, length, output, capacity)
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    let mut required = 0;
+    let status = unsafe {
+        narwhal_occt_adapter_crease_area_fixture(kind, cap, length, output, capacity, &mut required)
+    };
+    if status != ADAPTER_OK && status != ADAPTER_BUFFER_TOO_SMALL {
+        return adapter_error(status);
+    }
+    if required > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    required as i64
+}
+
+/// Inspect exact wrapped B-spline domains as `[edge first, edge last, spline first, spline last]`.
+///
+/// # Safety
+/// Trusted BinTools input and four writable doubles; spans must be disjoint.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_wrapped_edge_domain_v1(
+    data: *const u8,
+    length: usize,
+    out: *mut f64,
+) -> i32 {
+    extern "C" {
+        fn narwhal_occt_adapter_wrapped_edge_domain(
+            data: *const u8,
+            length: usize,
+            out: *mut f64,
+        ) -> i32;
+    }
+    if length == 0
+        || length > MAX_BUFFER_BYTES
+        || !span_metadata_is_valid(data, length)
+        || !span_metadata_is_valid(out.cast_const(), 4)
+        || spans_overlap(data, length, out.cast(), 32)
+    {
+        return ERROR_INVALID_ARGUMENT as i32;
+    }
+    unsafe { narwhal_occt_adapter_wrapped_edge_domain(data, length, out) }
+}
+
+/// Exact pcurve regression fixtures for crease clipping.
+///
+/// # Safety
+/// Trusted BinTools input; spans must be live and disjoint. `facts` holds five doubles.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_crease_trim_fixture_v1(
+    data: *const u8,
+    length: usize,
+    mode: u32,
+    output: *mut u8,
+    capacity: usize,
+    facts: *mut f64,
+) -> i64 {
+    extern "C" {
+        fn narwhal_occt_adapter_crease_trim_fixture(
+            data: *const u8,
+            length: usize,
+            mode: u32,
+            output: *mut u8,
+            capacity: usize,
+            required: *mut usize,
+            facts: *mut f64,
+        ) -> i32;
+    }
+    if mode > 3
+        || length == 0
+        || length > MAX_BUFFER_BYTES
+        || capacity > MAX_BUFFER_BYTES
+        || !span_metadata_is_valid(data, length)
+        || !span_metadata_is_valid(facts.cast_const(), 5)
+        || !output_metadata_is_valid(output, capacity)
+        || spans_overlap(data, length, output, capacity)
+        || spans_overlap(data, length, facts.cast(), 40)
+        || spans_overlap(output, capacity, facts.cast(), 40)
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    let mut required = 0;
+    let status = unsafe {
+        narwhal_occt_adapter_crease_trim_fixture(
+            data,
+            length,
+            mode,
+            output,
+            capacity,
+            &mut required,
+            facts,
+        )
+    };
+    if status != ADAPTER_OK && status != ADAPTER_BUFFER_TOO_SMALL {
+        return adapter_error(status);
+    }
+    if required > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    required as i64
+}
+
+/// Independent exact distance to the trimmed faces of a crease fixture.
+///
+/// # Safety
+/// All spans must be live and disjoint. `points` holds `3 * count` doubles and
+/// `distances` holds `count` doubles. Decode trusted exact B-rep bytes only.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_crease_membership_v1(
+    data: *const u8,
+    length: usize,
+    points: *const f64,
+    count: usize,
+    distances: *mut f64,
+) -> i32 {
+    extern "C" {
+        fn narwhal_occt_adapter_crease_membership(
+            data: *const u8,
+            length: usize,
+            points: *const f64,
+            count: usize,
+            distances: *mut f64,
+        ) -> i32;
+    }
+    if length == 0
+        || length > MAX_BUFFER_BYTES
+        || !(1..=256).contains(&count)
+        || !span_metadata_is_valid(data, length)
+        || !span_metadata_is_valid(points, count * 3)
+        || !span_metadata_is_valid(distances.cast_const(), count)
+        || spans_overlap(data, length, distances.cast(), count * 8)
+        || spans_overlap(points.cast(), count * 24, distances.cast(), count * 8)
+        || unsafe { std::slice::from_raw_parts(points, count * 3) }
+            .iter()
+            .any(|x| !x.is_finite())
+    {
+        return ERROR_INVALID_ARGUMENT as i32;
+    }
+    unsafe { narwhal_occt_adapter_crease_membership(data, length, points, count, distances) }
+}
+
 /// [`kink_parameters`]: returns the break count, writing them when it fits `output_capacity`
 /// (query with capacity 0), or a negative error.
 /// # Safety
@@ -1156,6 +1368,53 @@ pub fn subshapes(brep: &[u8], kind: u32) -> Result<Vec<Vec<u8>>, Refusal> {
         });
     }
     Ok(parts)
+}
+
+/// Select one exact face in the unique native map without encoding its siblings.
+/// Returns the required byte count, or zero for out-of-range with `face_count` set.
+/// # Safety
+/// Input, output and face-count pointers must refer to live, disjoint spans.
+/// Decode trusted B-rep bytes only, or run under the decoder supervisor.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_exact_face_part_v1(
+    input: *const u8,
+    length: usize,
+    index: u32,
+    output: *mut u8,
+    capacity: usize,
+    face_count: *mut u32,
+) -> i64 {
+    if length == 0 || length > MAX_BUFFER_BYTES || capacity > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if !span_metadata_is_valid(input, length)
+        || !output_metadata_is_valid(output, capacity)
+        || !span_metadata_is_valid(face_count.cast_const(), 1)
+        || spans_overlap(input, length, output, capacity)
+        || spans_overlap(input, length, face_count.cast::<u8>(), 4)
+        || spans_overlap(output, capacity, face_count.cast::<u8>(), 4)
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    let mut required = 0;
+    let status = unsafe {
+        narwhal_occt_adapter_exact_face_part(
+            input,
+            length,
+            index,
+            output,
+            capacity,
+            &mut required,
+            face_count,
+        )
+    };
+    if status != ADAPTER_OK && status != ADAPTER_BUFFER_TOO_SMALL {
+        return adapter_error(status);
+    }
+    if required > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    required as i64
 }
 
 /// Every [`subshapes`] blob packed as `[u64 LE length][bytes]...` (the `compound_v1` input
@@ -1657,6 +1916,35 @@ mod tests {
     use super::*;
     use narwhal_detmath::DetMath;
 
+    #[test]
+    fn exact_face_part_matches_the_ordered_native_map() {
+        let cylinder = replayed(r#"{"kind":"cylinder","radius":2,"height":4}"#);
+        let expected = subshapes(&cylinder, 1).unwrap();
+        let mut count = 0;
+        let mut query = |index, out, cap| unsafe {
+            narwhal_geometry_core_exact_face_part_v1(
+                cylinder.as_ptr(),
+                cylinder.len(),
+                index,
+                out,
+                cap,
+                &mut count,
+            )
+        };
+        for (i, bytes) in expected.iter().enumerate() {
+            let index = i as u32 + 1;
+            assert_eq!(query(index, ptr::null_mut(), 0), bytes.len() as i64);
+            let mut out = vec![0; bytes.len()];
+            assert_eq!(
+                query(index, out.as_mut_ptr(), out.len()),
+                bytes.len() as i64
+            );
+            assert_eq!(out, *bytes, "face {index} retains map order");
+        }
+        assert_eq!(query(4, ptr::null_mut(), 0), 0);
+        assert_eq!(count, 3);
+    }
+
     fn replayed(json: &str) -> Vec<u8> {
         crate::recipe::replay_recipe(json.as_bytes(), 0).expect("the recipe replays")
     }
@@ -1852,6 +2140,93 @@ mod tests {
             .filter(|&e| matches!(edge_ends(&cone, e), Err((ERROR_POLICY_REFUSED, 3))))
             .count();
         assert_eq!(refused, 1);
+    }
+
+    #[test]
+    fn exact_extrusion_kinks_distinguish_stationary_spans() {
+        use serde_json::json;
+        extern "C" {
+            fn narwhal_occt_adapter_stationary_derivative_orders(
+                data: *const u8,
+                length: usize,
+                knot: f64,
+                orders: *mut u32,
+            ) -> i32;
+        }
+        let p = |x, y| [x, y, 0];
+        let z = p(0, 0);
+        let left2 = [p(-2, 0), p(-1, 0), z, z];
+        let left3 = [p(-2, 0), z, z, z];
+        let right2 = [z, p(1, 0), p(2, 0)];
+        let right3 = [z, z, p(2, 0)];
+        for [start, mid, end] in [[2.0, 5.0, 8.0], [-8.0, -5.0, -2.0]] {
+            let query = |degree, multiplicity, poles: &[[i32; 3]], expected_orders| {
+                let knots = [
+                    vec![start; degree],
+                    vec![mid; multiplicity],
+                    vec![end; degree],
+                ]
+                .concat();
+                let profile = json!({
+                    "ctype": "nurbs", "degree": degree, "poles": poles,
+                    "knots": knots, "weights": vec![1.0; poles.len()],
+                });
+                let wire =
+                    crate::recipe_profiles::wire_bytes(profile.to_string().as_bytes(), false)
+                        .expect("exact stationary profile");
+                let mut orders = [u32::MAX; 2];
+                assert_eq!(
+                    unsafe {
+                        narwhal_occt_adapter_stationary_derivative_orders(
+                            wire.as_ptr(),
+                            wire.len(),
+                            mid,
+                            orders.as_mut_ptr(),
+                        )
+                    },
+                    ADAPTER_OK
+                );
+                assert_eq!(
+                    orders, expected_orders,
+                    "independent LocalDN orders at {mid}"
+                );
+                kink_parameters(&wire)
+            };
+            for (label, left, right, kink, orders) in [
+                ("smooth order 2", left2, right2, false, [2, 2]),
+                ("kink order 2", left2, [z, p(0, 1), p(0, 2)], true, [2, 2]),
+                (
+                    "cusp order 2",
+                    [p(2, 0), p(1, 0), z, z],
+                    right2,
+                    true,
+                    [2, 2],
+                ),
+                ("smooth order 3", left3, right3, false, [3, 3]),
+                ("kink order 3", left3, [z, z, p(0, 2)], true, [3, 3]),
+                ("mixed orders", left2, right3, false, [2, 3]),
+            ] {
+                let expected = if kink { vec![mid] } else { vec![] };
+                assert_eq!(
+                    query(3, 3, &[&left[..], &right[..]].concat(), orders),
+                    Ok(expected),
+                    "{label}"
+                );
+            }
+            // The simple knots are C1/C2, but the zero derivative still matters.
+            assert_eq!(
+                query(2, 1, &[p(1, 0), z, z, p(1, 0)], [2, 2]),
+                Ok(vec![mid])
+            );
+            assert_eq!(
+                query(3, 1, &[p(-1, 0), z, z, z, p(1, 0)], [3, 3]),
+                Ok(vec![])
+            );
+            assert_eq!(
+                query(3, 3, &[z, z, z, z, z, p(1, 0), p(2, 0)], [0, 2]),
+                Err(ERROR_POLICY_REFUSED),
+            );
+        }
     }
 
     #[test]

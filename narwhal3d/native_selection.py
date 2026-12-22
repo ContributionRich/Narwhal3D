@@ -76,6 +76,9 @@ _REQUIRED_EXPORTS = (
     "narwhal_subobject_nearest_polyline_v1",
     "narwhal_subobject_toggle_v1",
     "narwhal_occlusion_ray_f64",
+    "narwhal_triangle_bvh_build_f64",
+    "narwhal_triangle_bvh_ray_cast_f64",
+    "narwhal_triangle_bvh_free",
 )
 
 
@@ -1865,6 +1868,53 @@ def occlusion_ray(origin, direction, limit, lower, upper):
         return None, None, out[4]
     # Inputs come from finite view rays and drawn bounds: a refusal is a defect.
     raise SelectionCoreFault(f"narwhal_occlusion_ray_f64 refused its input (code {code}): {path}")
+
+
+class TriangleBvh:
+    """Ray caster over display triangles (Rust selection core).
+
+    Replaces the Blender Python BVH tree (``FromPolygons`` + ``ray_cast``) for picking:
+    two-sided triangles, nearest hit with ``0 <= t <= limit`` along the normalised
+    direction. ``vertices`` is a flat sequence of triangle corners (3 per triangle).
+    """
+
+    def __init__(self, vertices):
+        import numpy as np
+        binding = _require()
+        self._library, path = binding[0], binding[-1]
+        build = self._library.narwhal_triangle_bvh_build_f64
+        if getattr(build, "argtypes", None) is None:
+            build.argtypes = [_DoubleP, ctypes.c_size_t]
+            build.restype = ctypes.c_void_p
+            cast = self._library.narwhal_triangle_bvh_ray_cast_f64
+            cast.argtypes = [ctypes.c_void_p, _DoubleP, _DoubleP, ctypes.c_double, _DoubleP]
+            cast.restype = ctypes.c_int32
+            free = self._library.narwhal_triangle_bvh_free
+            free.argtypes = [ctypes.c_void_p]
+            free.restype = None
+        array = np.ascontiguousarray(vertices, dtype=np.float64).reshape(-1, 9)
+        self._handle = build(array.ctypes.data_as(_DoubleP), len(array))
+        if not self._handle:
+            raise SelectionCoreFault(f"narwhal_triangle_bvh_build_f64 refused its input: {path}")
+        self._path = path
+
+    def ray_cast(self, origin, direction, limit):
+        """Nearest hit point as a tuple, or None."""
+        vector = ctypes.c_double * 3
+        out = vector()
+        code = self._library.narwhal_triangle_bvh_ray_cast_f64(
+            self._handle, vector(*origin), vector(*direction), float(limit), out)
+        if code == 1:
+            return (out[0], out[1], out[2])
+        if code == 0:
+            return None
+        raise SelectionCoreFault(
+            f"narwhal_triangle_bvh_ray_cast_f64 refused its input (code {code}): {self._path}")
+
+    def __del__(self):
+        handle, self._handle = getattr(self, "_handle", None), None
+        if handle:
+            self._library.narwhal_triangle_bvh_free(handle)
 
 
 def reached_screen_rect_indices(rects, has_extent, mouse, radius, margin=4.0):

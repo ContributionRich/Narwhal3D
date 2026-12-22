@@ -13,6 +13,7 @@
 #include <BRepCheck_Shell.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepOffsetAPI_ThruSections.hxx>
+#include <BRepOffsetAPI_MakeDraft.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepPrimAPI_MakeRevol.hxx>
 #include <BRepAdaptor_Surface.hxx>
@@ -598,6 +599,81 @@ extern "C" std::int32_t narwhal_occt_adapter_replay_prism(
         replay_make_prism_shape(base, d, both, solid, split_at_tangents, out, reason);
     if (status != kOk) return status;
     replay.stack.push_back(out);
+    return kOk;
+  });
+}
+
+// ExtrudeSrfTapered (#1219): draft the outer wire of the top face operand along `d`
+// by `angle` radians. sharp: 1 RightCorner, 0 RoundCorner; inward: the draft shrinks
+// the profile; solid: cap a closed wire. Pushes the shell and reports whether its
+// planar cap is still needed. reason: 0 none, 1 not one planar face, 2 hole wires,
+// 3 open outer wire, 4 the draft collapses the profile.
+extern "C" std::int32_t narwhal_occt_adapter_replay_draft_prism(
+    void* const context, const double* const d, const double angle,
+    const std::uint32_t sharp, const std::uint32_t inward, const std::uint32_t solid,
+    std::uint32_t* const needs_cap, std::uint32_t* const reason) noexcept {
+  if (reason != nullptr) *reason = 0;
+  if (d == nullptr || needs_cap == nullptr || sharp > 1 || inward > 1 || solid > 1) {
+    return kInvalidArgument;
+  }
+  *needs_cap = 0;
+  const double half_pi = 0.5 * std::acos(-1.0);
+  if (!std::isfinite(angle) || !(angle > 0.0) || angle >= half_pi) return kInvalidArgument;
+  return replay_guard(context, [&](RecipeReplay& replay) {
+    auto refuse_with = [&](const std::uint32_t code) -> std::int32_t {
+      if (reason != nullptr) *reason = code;
+      return kPolicyRefused;
+    };
+    const TopoDS_Shape base = pop_shape(replay);
+    if (base.IsNull() || base.ShapeType() != TopAbs_FACE) return refuse_with(1);
+    const TopoDS_Face face = TopoDS::Face(base);
+    if (BRepAdaptor_Surface(face).GetType() != GeomAbs_Plane) {
+      return refuse_with(1);  // only a planar face has a well-defined draft
+    }
+    std::size_t wires = 0;
+    for (TopExp_Explorer explorer(face, TopAbs_WIRE); explorer.More(); explorer.Next()) ++wires;
+    if (wires != 1) return refuse_with(2);  // hole wires are not drafted yet
+    const TopoDS_Wire wire = BRepTools::OuterWire(face);
+    if (wire.IsNull() || !wire.Closed()) return refuse_with(3);
+    const double length = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    if (!std::isfinite(length) || length <= 1e-12) return kInvalidArgument;
+    // A shrunken top collapses once the lateral growth reaches the profile's
+    // inradius. The bbox centre projected onto the face plane is the reference;
+    // for a concave profile this is conservative (it can refuse early, never
+    // build a collapsed solid).
+    if (inward == 1) {
+      Bnd_Box box;
+      BRepBndLib::AddOptimal(wire, box, false, false);
+      if (box.IsVoid()) return kKernelFailure;
+      Standard_Real xmin, ymin, zmin, xmax, ymax, zmax;
+      box.Get(xmin, ymin, zmin, xmax, ymax, zmax);
+      gp_Pnt center(0.5 * (xmin + xmax), 0.5 * (ymin + ymax), 0.5 * (zmin + zmax));
+      const gp_Pln plane = BRepAdaptor_Surface(face).Plane();
+      const gp_Dir normal = plane.Axis().Direction();
+      const gp_Vec to_plane(plane.Location(), center);
+      center.Translate(gp_Vec(normal) * -to_plane.Dot(gp_Vec(normal)));
+      BRepExtrema_DistShapeShape distance(BRepBuilderAPI_MakeVertex(center).Vertex(), wire);
+      if (!distance.Perform() || distance.NbSolution() < 1) return kKernelFailure;
+      const double inradius = distance.Value();
+      if (!std::isfinite(inradius) || inradius <= 0.0) return refuse_with(4);
+      if (length * std::tan(angle) >= inradius - 1e-12) return refuse_with(4);
+    }
+    bool cap = false;
+    if (solid == 1) {
+      try {
+        BRepBuilderAPI_MakeFace make(wire, true);
+        cap = make.IsDone();
+      } catch (...) {
+        cap = false;
+      }
+    }
+    BRepOffsetAPI_MakeDraft draft(wire, gp_Dir(d[0], d[1], d[2]), angle);
+    draft.SetOptions(sharp == 1 ? BRepBuilderAPI_RightCorner : BRepBuilderAPI_RoundCorner);
+    draft.SetDraft(inward == 1);
+    draft.Perform(length / std::cos(angle));
+    if (!draft.IsDone()) return kKernelFailure;
+    replay.stack.push_back(draft.Shape());
+    *needs_cap = cap ? 1 : 0;
     return kOk;
   });
 }

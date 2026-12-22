@@ -27,7 +27,7 @@ from narwhal3d import native_geometry as native  # noqa: E402
 from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_MakePolygon  # noqa: E402
 from OCP.BRepTools import BRepTools  # noqa: E402
 from OCP.BRepAdaptor import BRepAdaptor_Surface  # noqa: E402
-from OCP.GeomAbs import GeomAbs_BSplineSurface  # noqa: E402
+from OCP.GeomAbs import GeomAbs_BSplineSurface, GeomAbs_Cylinder  # noqa: E402
 from OCP.TopAbs import TopAbs_EDGE  # noqa: E402
 from OCP.TopoDS import TopoDS  # noqa: E402
 from OCP.gp import gp_Pnt, gp_Vec  # noqa: E402
@@ -154,7 +154,7 @@ def negative_controls():
     for kind, index in (("face", 2), ("edge", 20), ("vertex", 1)):
         fails(parent, parent, kind, index, VECTOR, "selected",
               f"unmoved {kind}{index} claimed as moved")
-    faces = ob.unique_faces(parent)
+    faces = [orc.ocp(face) for face in ob.unique_faces(parent)]
     check(not orc.independent_part_matches(faces[0], faces[1], "face", VECTOR,
                                            orc.independent_tolerance(parent)),
           "a different face is not a translated match")
@@ -185,7 +185,8 @@ def negative_controls():
                            (0, 10)])
     check(not orc.independent_part_matches(square, notched, "face", (0.0, 0.0, 0.0), 1e-7),
           "an equal-area face covering every sample is still rejected (both directions)")
-    curved = next(face for face in faces if ob._face_type_name(face) == "CYLINDER")
+    curved = next(face for face in faces
+                  if BRepAdaptor_Surface(face).GetType() == GeomAbs_Cylinder)
     wire = BRepTools.OuterWire_s(curved)
     interior = [p for p in orc.face_samples(curved)
                 if orc.point_shape_distance((p.X(), p.Y(), p.Z()), wire) > 0.05]
@@ -250,8 +251,8 @@ def native_contract():
         for vector in vectors:
             moved = native_move(base, kind, index, vector)[1]
             jumps = [jump for face in ob.unique_faces(moved)
-                     if BRepAdaptor_Surface(face).GetType() == GeomAbs_BSplineSurface
-                     for jump in knot_normal_jumps(BRepAdaptor_Surface(face).BSpline())]
+                     if BRepAdaptor_Surface(orc.ocp(face)).GetType() == GeomAbs_BSplineSurface
+                     for jump in knot_normal_jumps(BRepAdaptor_Surface(orc.ocp(face)).BSpline())]
             measured_jumps.extend(jumps)
             check(all(jump <= NORMAL_JUMP_LIMIT for jump in jumps),
                   f"{kind}{index} {vector}: no interior knot crease in a rebuilt face "
@@ -280,12 +281,12 @@ def native_contract():
                                                         "dz": 2.0}, "edges": [1, 2], "size": 0.4})
     for label, solid in (("box", box), ("filleted box", filleted)):
         own_faces, own_edges, own_vertices = orc.topology(solid)
-        same = ([orc.point(v) for v in ob._unique_vertices(solid)]
+        same = ([orc.point(orc.ocp(v)) for v in ob._unique_vertices(solid)]
                 == [orc.point(v) for v in own_vertices]
                 and [ob.tight_bbox(e) for e in ob._unique_edges(solid)]
-                == [ob.tight_bbox(e) for e in own_edges]
+                == [ob.tight_bbox(orc.native(e)) for e in own_edges]
                 and [ob.surface_centroid(f) for f in ob.unique_faces(solid)]
-                == [ob.surface_centroid(f) for f in own_faces])
+                == [ob.surface_centroid(orc.native(f)) for f in own_faces])
         check(same, f"{label}: native unique faces/edges/vertices follow the MapShapes order")
         edges_of_1 = ob.incident_ids(solid, "face", 1, "edge")
         own = [next(i for i, e in enumerate(own_edges, 1) if e.IsSame(child))

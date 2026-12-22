@@ -4,10 +4,10 @@
 Runs Python ctypes adapter failure checks and mocked SplitCmd state-machine
 checks everywhere (including Windows hosts via ``--native-only``), and runs
 full NarwhalModel / OCCT exact surface-split, Shrink=Yes domain-trimming,
-recipe rebuild, and single-Undo-step tests when rhino3dm + OCP are available.
+recipe rebuild, and single-Undo-step tests when rhino3dm is available.
 Pure planner parity and refusal cases live in Rust (`split_isocurve.rs`).
 
-Missing rhino3dm/OCP in default mode fails loudly rather than silently skipping
+Missing rhino3dm in default mode fails loudly rather than silently skipping
 full surface-split verification.
 """
 from __future__ import annotations
@@ -534,6 +534,23 @@ def _build_full_sdk_tests():
     from narwhal3d import bridge, commands, kernel, model, undo
     from narwhal3d.kernel import occt_backend as ob
 
+    def face_domain(shape, index=1):
+        """Native witness (`face_domain_witness_v1`): ``(surface bounds, trimmed UV bounds,
+        edge uses, edge uses missing a pcurve)`` of face `index` of `shape`."""
+        import ctypes
+        from narwhal3d import native_geometry
+        data = ob.shape_to_bytes(shape, triangles=False)
+        out = (ctypes.c_double * 10)()
+        with native_geometry._lock:
+            fn = native_geometry._load_locked().library.narwhal_geometry_core_face_domain_witness_v1
+            fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint32,
+                           ctypes.POINTER(ctypes.c_double)]
+            fn.restype = ctypes.c_int64
+            status = fn(data, len(data), index, out)
+        if status != 0:
+            raise AssertionError(f"native face-domain witness refused ({status})")
+        return tuple(out[0:4]), tuple(out[4:8]), int(out[8]), int(out[9])
+
     class _Ctx:
         def __init__(self):
             self.model = model.NarwhalModel()
@@ -695,9 +712,6 @@ def _build_full_sdk_tests():
             self.assertIsNotNone(ctx.geom_by_name("Planar"))
 
         def test_curved_nurbs_patch_isocurve_shrink_vs_no_shrink_and_recipe_rebuild(self):
-            from OCP.BRep import BRep_Tool
-            from OCP.BRepTools import BRepTools
-
             # Default Direction=U at (4, 3, 0) splits along constant v=3 (U isocurve).
             # Shrink=No keeps full [0, 10] underlying V bounds on each piece.
             ctx_no = _Ctx()
@@ -714,8 +728,7 @@ def _build_full_sdk_tests():
                 master = kernel.master_of(obj.Geometry)
                 self.assertIsNotNone(master)
                 self.assertEqual(ob.face_types(master), {"BSPLINE": 1})
-                face = ob.unique_faces(master)[0]
-                _su0, _su1, sv0, sv1 = BRep_Tool.Surface_s(face).Bounds()
+                (_su0, _su1, sv0, sv1), _trim, _uses, _missing = face_domain(master)
                 self.assertAlmostEqual(sv0, 0.0, places=5)
                 self.assertAlmostEqual(sv1, 10.0, places=5)
 
@@ -735,17 +748,14 @@ def _build_full_sdk_tests():
                 master = kernel.master_of(obj.Geometry)
                 self.assertIsNotNone(master)
                 self.assertEqual(ob.face_types(master), {"BSPLINE": 1})
-                face = ob.unique_faces(master)[0]
-                tu0, tu1, tv0, tv1 = BRepTools.UVBounds_s(face)
-                su0, su1, sv0, sv1 = BRep_Tool.Surface_s(face).Bounds()
+                (su0, su1, sv0, sv1), (tu0, tu1, tv0, tv1), uses, missing = face_domain(master)
                 self.assertAlmostEqual(su0, tu0, places=5)
                 self.assertAlmostEqual(su1, tu1, places=5)
                 self.assertAlmostEqual(sv0, tv0, places=5)
                 self.assertAlmostEqual(sv1, tv1, places=5)
                 self.assertLess(sv1 - sv0, 9.5)
                 rebuilt = ob.from_recipe(kernel.recipe_of(obj.Geometry))
-                rface = ob.unique_faces(rebuilt)[0]
-                rsu0, rsu1, rsv0, rsv1 = BRep_Tool.Surface_s(rface).Bounds()
+                (rsu0, rsu1, rsv0, rsv1), _trim, _uses, _missing = face_domain(rebuilt)
                 self.assertAlmostEqual(rsu0, su0, places=5)
                 self.assertAlmostEqual(rsu1, su1, places=5)
                 self.assertAlmostEqual(rsv0, sv0, places=5)
@@ -757,12 +767,6 @@ def _build_full_sdk_tests():
             self.assertAlmostEqual(area_sum, orig_area, places=4)
 
         def test_cylinder_isocurve_split_preserves_analytic_cylinder_and_shrinks(self):
-            from OCP.BRep import BRep_Tool
-            from OCP.BRepTools import BRepTools
-            from OCP.TopAbs import TopAbs_EDGE, TopAbs_FORWARD, TopAbs_REVERSED
-            from OCP.TopExp import TopExp_Explorer
-            from OCP.TopoDS import TopoDS
-
             cyl = bridge.make_revolve(
                 bridge.make_line((5, 0, 0), (5, 0, 10)), (0, 0, 0), (0, 0, 1)
             )
@@ -779,35 +783,20 @@ def _build_full_sdk_tests():
             for obj in objs:
                 master = kernel.master_of(obj.Geometry)
                 self.assertEqual(ob.face_types(master), {"CYLINDER": 1})
-                face = ob.unique_faces(master)[0]
-                ff = TopoDS.Face(face.Oriented(TopAbs_FORWARD))
-                tu0, tu1, tv0, tv1 = BRepTools.UVBounds_s(face)
-                su0, su1, sv0, sv1 = BRep_Tool.Surface_s(face).Bounds()
+                (su0, su1, sv0, sv1), (tu0, tu1, tv0, tv1), uses, missing = face_domain(master)
                 self.assertAlmostEqual(sv0, tv0, places=5)
                 self.assertAlmostEqual(sv1, tv1, places=5)
                 self.assertAlmostEqual(su0, tu0, places=5)
                 self.assertAlmostEqual(su1, tu1, places=5)
-                # Every boundary edge (including seam edges) must keep valid pcurves.
-                exp = TopExp_Explorer(ff, TopAbs_EDGE)
-                while exp.More():
-                    edge = TopoDS.Edge(exp.Current())
-                    exp.Next()
-                    first, last = BRep_Tool.Range_s(edge)
-                    if BRep_Tool.IsClosed_s(edge, ff):
-                        self.assertIsNotNone(BRep_Tool.CurveOnSurface_s(
-                            TopoDS.Edge(edge.Oriented(TopAbs_FORWARD)), ff, first, last))
-                        self.assertIsNotNone(BRep_Tool.CurveOnSurface_s(
-                            TopoDS.Edge(edge.Oriented(TopAbs_REVERSED)), ff, first, last))
-                    else:
-                        self.assertIsNotNone(BRep_Tool.CurveOnSurface_s(edge, ff, first, last))
+                # Every boundary edge (a seam in BOTH orientations) must keep its pcurve.
+                self.assertGreater(uses, 0)
+                self.assertEqual(missing, 0)
 
             # Replay Shrink=Yes piece natively and confirm shrunk bounds survive save/reload.
             piece_geom = objs[0].Geometry
             recipe = kernel.recipe_of(piece_geom)
             rebuilt = ob.from_recipe(recipe)
-            rface = ob.unique_faces(rebuilt)[0]
-            rtu0, rtu1, rtv0, rtv1 = BRepTools.UVBounds_s(rface)
-            rsu0, rsu1, rsv0, rsv1 = BRep_Tool.Surface_s(rface).Bounds()
+            (rsu0, rsu1, rsv0, rsv1), (rtu0, rtu1, rtv0, rtv1), _uses, _missing = face_domain(rebuilt)
             self.assertAlmostEqual(rsu0, rtu0, places=5)
             self.assertAlmostEqual(rsu1, rtu1, places=5)
             self.assertAlmostEqual(rsv0, rtv0, places=5)
@@ -828,9 +817,6 @@ def _build_full_sdk_tests():
                     self.assertAlmostEqual(a, b, places=5)
 
         def test_cutter_split_with_shrink_yes_on_curved_surface(self):
-            from OCP.BRep import BRep_Tool
-            from OCP.BRepTools import BRepTools
-
             ctx = _Ctx()
             ctx.add(_make_nurbs_patch(), "Patch")
             ctx.add(bridge.make_line((4, -1, 0), (4, 11, 0)), "Cut")
@@ -843,16 +829,13 @@ def _build_full_sdk_tests():
             for obj in objs:
                 master = kernel.master_of(obj.Geometry)
                 self.assertEqual(ob.face_types(master), {"BSPLINE": 1})
-                face = ob.unique_faces(master)[0]
-                tu0, tu1, _, _ = BRepTools.UVBounds_s(face)
-                su0, su1, _, _ = BRep_Tool.Surface_s(face).Bounds()
+                (su0, su1, _, _), (tu0, tu1, _, _), _uses, _missing = face_domain(master)
                 self.assertAlmostEqual(su0, tu0, places=5)
                 self.assertAlmostEqual(su1, tu1, places=5)
                 self.assertLess(su1 - su0, 9.5)
                 # Native replay of split_piece with shrink=true preserves shrunk bounds
                 rebuilt = ob.from_recipe(kernel.recipe_of(obj.Geometry))
-                rface = ob.unique_faces(rebuilt)[0]
-                rsu0, rsu1, _, _ = BRep_Tool.Surface_s(rface).Bounds()
+                (rsu0, rsu1, _, _), _trim, _uses, _missing = face_domain(rebuilt)
                 self.assertAlmostEqual(rsu0, su0, places=5)
                 self.assertAlmostEqual(rsu1, su1, places=5)
 
@@ -910,10 +893,9 @@ def main():
     else:
         try:
             import rhino3dm  # noqa: F401
-            import OCP  # noqa: F401
         except ImportError as exc:
             raise SystemExit(
-                f"rhino3dm and OCP are required for full surface-split tests ({exc}); "
+                f"rhino3dm is required for full surface-split tests ({exc}); "
                 "pass --native-only for Rust DLL + mocked SplitCmd tests"
             ) from exc
         import rhino3dm as r3_mod

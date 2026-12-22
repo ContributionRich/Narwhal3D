@@ -33,16 +33,39 @@ colour, label-placement or hit-test fallback.
    **off by default** (`ViewCubeOptions::default().enabled == false`), and both
    drawing and the FFI switch reflect that.
 
-## Follow-up (not in this change)
+## Native host wiring (#1099)
 
-`native/narwhal_host` does not exist in this checkout (nor on `main`), so the
-native host wiring is deliberately split out rather than guessed:
+`native/narwhal_host/src/view_cube.rs` is the thin ABI adapter. It uses
+`narwhal_ui_view_cube_draw`'s two-pass bytes and the existing painter decoder;
+`Overlay::list` composes those paint operations before the rest of the chrome,
+so menus, autocomplete and modal cards remain above the widget. It does not
+reconstruct face geometry, theme colours or label positions.
 
-- a follow-up issue will paint the `narwhal_ui_view_cube_draw` bytes through
-  `ui_paint_wgpu` in `native/narwhal_host`, route the click through
-  `narwhal_ui_view_cube_hit`, and add the View-options toggle to that host;
-- in the meantime this change is the self-contained Rust part requested by the
-  direction note: no new Python panel and no `ui.py`/`shell_input.py` drawing.
+**View > View options > View cube (toggle)** changes the per-App option (off
+by default). The adapter scopes ABI 1's global enabled switch under a lock and
+restores its prior state, so multiple headless Apps do not share the preference.
+The option is session-local, not a new saved document or user-preference key.
+
+Each visible pane uses its own camera quaternion and the core's box placement,
+translated into frame coordinates. Clicking a face centre uses the native
+`Camera::axis_view` operator (parallel view and aligned construction grid,
+unchanged target/distance). Edge/corner clicks apply the core quaternion and
+leave projection/CPlane unchanged. Input is consumed before selection or command
+point placement, but after popup/chrome decisions.
+
+**OURS feature policy, not claimed reference-application parity:** the View-options menu entry,
+a title-height top-right reservation, and axis-centre grid alignment implement
+#1099's stated contract. McNeel's local `commands/setview.htm` describes standard
+views and configurable projection/CPlane reset; `commands/cplane.htm` describes
+independent per-viewport construction planes. Neither is evidence of reference-application
+implementing this project's cube or its exact interaction policy.
+
+Qualification and known integration boundary:
+[`VIEW_CUBE_QUALIFICATION.md`](../native/narwhal_host/VIEW_CUBE_QUALIFICATION.md).
+The later, unmerged PR #1309 replaces the core API with an axis gizmo and leaves
+host wiring to #1099. This cube checkpoint targets the pinned predecessor API;
+it must not be represented as compatible with that replacement without porting
+and requalification.
 
 ## Mutation evidence
 

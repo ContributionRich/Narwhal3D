@@ -383,7 +383,13 @@ pub const HOST_GATED: &[(Provider, &str, CommandId)] = &[
 /// them (the reference application documents ArcBlend, but the registry this catalog
 /// mirrors never registered it), so they can never be catalog entries -- the host's
 /// name dispatch owns them and `tests/catalog.rs` excludes them from its coverage.
-pub const HOST_ONLY: &[CommandId] = &[CommandId::ArcBlend];
+/// The unified Extrude (#1219) is one too: the measured registry has no entry for it,
+/// so the native host starts it by name (#1303).
+pub const HOST_ONLY: &[CommandId] = &[CommandId::ArcBlend, CommandId::Extrude];
+
+/// Native commands with no catalog row yet and no native-host effect handler. Empty
+/// since the native host runs the unified Extrude (#1303); a new entry must say why.
+pub const NATIVE_ONLY: &[CommandId] = &[];
 
 fn executor_for(
     provider: Provider,

@@ -154,6 +154,9 @@ pub enum CommandId {
     MoveFace = 55,
     MoveEdge = 56,
     Sweep2 = 69,
+    /// The unified Extrude: curves and surfaces, straight or tapered, with the
+    /// popup's parameters planned by `narwhal_pure_core::extrude_plan`.
+    Extrude = 92,
 }
 
 impl CommandId {
@@ -245,6 +248,7 @@ impl CommandId {
             53 => Some(Self::TruncatedPyramid),
             54 => Some(Self::Tube),
             91 => Some(Self::EvaluateUVPt),
+            92 => Some(Self::Extrude),
             _ => None,
         }
     }
@@ -356,6 +360,7 @@ impl CommandId {
             })
         };
         static EXTRUDE_CRV: OnceLock<Arc<Descriptor>> = OnceLock::new();
+        static EXTRUDE: OnceLock<Arc<Descriptor>> = OnceLock::new();
         static LOFT: OnceLock<Arc<Descriptor>> = OnceLock::new();
         static BOOLEAN_UNION: OnceLock<Arc<Descriptor>> = OnceLock::new();
         static BOOLEAN_DIFFERENCE: OnceLock<Arc<Descriptor>> = OnceLock::new();
@@ -763,6 +768,66 @@ impl CommandId {
                                 OptionKind::Toggle,
                                 Some(Value::Bool(false)),
                             ),
+                            mode("SetBasePoint"),
+                        ],
+                        preselect_names: 1,
+                        cancel_on_empty_set: false,
+                        silent_empty_cancel: false,
+                        mode_switches: Vec::new(),
+                        step_options: Vec::new(),
+                    })
+                })
+                .clone(),
+            // The unified Extrude (#1219): one command for curves and surfaces, straight
+            // or tapered. The options are the popup's parameter set.
+            Self::Extrude => EXTRUDE
+                .get_or_init(|| {
+                    let option =
+                        |name: &str, kind: OptionKind, default: Option<Value>| OptionSpec {
+                            name: name.into(),
+                            kind,
+                            default,
+                        };
+                    let mode = |name: &str| option(name, OptionKind::Mode, None);
+                    Arc::new(Descriptor {
+                        name: "Extrude".into(),
+                        steps: vec![
+                            (
+                                "Select curves or surfaces to Extrude:".into(),
+                                StepKind::ObjectsMulti,
+                            ),
+                            ("Extrusion distance:".into(), StepKind::DistanceOrPoint),
+                        ],
+                        variable_points: false,
+                        options: vec![
+                            option(
+                                "Mode",
+                                OptionKind::Enum(vec!["Straight".into(), "Tapered".into()]),
+                                Some(Value::Text("Straight".into())),
+                            ),
+                            mode("Direction"),
+                            option("BothSides", OptionKind::Toggle, Some(Value::Bool(false))),
+                            // Solid defaults No, as ExtrudeSrf today (MEASURED: "Solid=No  DeleteInput=No").
+                            option("Solid", OptionKind::Toggle, Some(Value::Bool(false))),
+                            option("DeleteInput", OptionKind::Toggle, Some(Value::Bool(false))),
+                            option(
+                                "DraftAngle",
+                                OptionKind::NumberValue,
+                                Some(Value::Number(5.0)),
+                            ),
+                            option(
+                                "Corners",
+                                OptionKind::Enum(vec![
+                                    "Sharp".into(),
+                                    "Round".into(),
+                                    "Smooth".into(),
+                                ]),
+                                Some(Value::Text("Sharp".into())),
+                            ),
+                            option("FlipAngle", OptionKind::Toggle, Some(Value::Bool(false))),
+                            // OURS: KeepOriginal is not a reference option; it vetoes DeleteInput
+                            // (ExtrudeCommandRequest::removes_input).
+                            option("KeepOriginal", OptionKind::Toggle, Some(Value::Bool(false))),
                             mode("SetBasePoint"),
                         ],
                         preselect_names: 1,
@@ -1413,6 +1478,10 @@ pub enum EffectKind {
     MoveFace = 53,
     MoveEdge = 54,
     CreateSweep2 = 67,
+    /// The unified Extrude (#1219): `nc_session_effect_names` gives the profiles in
+    /// selection order; `nc_session_effect_points` gives `[[distance, flags, taper_deg],
+    /// unit direction]` (`EXTRUDE_CMD_*`; corners in bits 8-9).
+    Extrude = 88,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -1621,6 +1690,8 @@ pub enum Payload {
     EvaluateUVPt(EvaluateUvPtRequest),
     /// One curve command's exact build (`curve_cmds`).
     Curves(Box<curve_cmds::CurveRequest>),
+    /// One unified Extrude build: names, direction, distance and popup parameters.
+    Extrude(extrude::ExtrudeCommandRequest),
     Execute(Vec<Arg>),
 }
 
@@ -1697,6 +1768,7 @@ impl Effect {
             Payload::Surface(ref r) => r.kind(),
             Payload::EvaluateUVPt(_) => EffectKind::EvaluateUVPt,
             Payload::Curves(ref r) => r.kind(),
+            Payload::Extrude(_) => EffectKind::Extrude,
             Payload::Execute(_) => EffectKind::Execute,
         }
     }
@@ -2121,7 +2193,13 @@ impl Session {
             },
             line_mode: None,
             polyline: crate::polyline::PolylineState::default(),
-            extrude: extrude::ExtrudeState::new(extrude_distance),
+            extrude: {
+                let mut extrude = extrude::ExtrudeState::new(extrude_distance);
+                if command == Some(CommandId::Extrude) {
+                    extrude.set_unified_active(true);
+                }
+                extrude
+            },
             pipe: pipe::PipeState::default(),
             revolve: revolve::RevolveState::default(),
             array: array::ArrayState::default(),
@@ -2485,6 +2563,8 @@ impl Session {
                     self.polygon.step_prompt(&self.protocol),
                     Some(&polygon::SHOWN_OPTIONS),
                 )
+            } else if self.command == Some(CommandId::Offset) {
+                self.offset.prompt(&self.protocol)
             } else if let Some(p) = self.bevel_pending_prompt() {
                 p
             } else if let Some(p) = (self.command == Some(CommandId::Extend))
@@ -2516,7 +2596,10 @@ impl Session {
                 self.protocol
                     .prompt_with_base_and_options(self.first_prompt(), Some(shown))
             } else {
-                let dynamic = if self.command == Some(CommandId::ExtrudeCrv) {
+                let dynamic = if matches!(
+                    self.command,
+                    Some(CommandId::ExtrudeCrv | CommandId::Extrude)
+                ) {
                     self.extrude.prompt(&self.protocol)
                 } else if self.command == Some(CommandId::ArrayLinear) {
                     self.array_linear.prompt(&self.protocol)
@@ -2918,6 +3001,21 @@ impl Session {
                     },
                     Some(CommandId::ExtrudeCrv) => {
                         match self.extrude.payload(&self.protocol, self.normal) {
+                            Ok(payload) => payload,
+                            Err(reason) => {
+                                self.state = State::Finished;
+                                let reply = self.reply(
+                                    request,
+                                    Transition::Cancelled,
+                                    Some(reason),
+                                    clear_selection,
+                                );
+                                return (self, reply);
+                            }
+                        }
+                    }
+                    Some(CommandId::Extrude) => {
+                        match self.extrude.unified_payload(&self.protocol, self.normal) {
                             Ok(payload) => payload,
                             Err(reason) => {
                                 self.state = State::Finished;
@@ -4453,6 +4551,8 @@ impl Session {
             Some(CommandId::Chamfer) => &["Distances"],
             // MEASURED `OffsetSrfCmd._sticky_distance`.
             Some(CommandId::OffsetSrf) => &["Distance"],
+            // #502: "Remember the chosen value for the session".
+            Some(CommandId::Offset) => &["OutputLayer"],
             // MEASURED `_DupEdgesBase._sticky_output_layer` (per command).
             Some(CommandId::DupEdge | CommandId::DupBorder) => &["OutputLayer"],
             // MEASURED `CurveCmd._recorded`: the degree persists after a commit.
@@ -4672,7 +4772,10 @@ impl Session {
 
     /// Live `ExtrudeCrv` state for the host's preview and pick constraint (#229).
     pub fn extrude_state(&self) -> Result<extrude::ExtrudeSnapshot, Error> {
-        if self.command != Some(CommandId::ExtrudeCrv) {
+        if !matches!(
+            self.command,
+            Some(CommandId::ExtrudeCrv | CommandId::Extrude)
+        ) {
             return Err(Error::Unsupported);
         }
         if self.state == State::Finished {
@@ -5514,7 +5617,12 @@ impl Session {
                 if (self.rectangle.is_none()
                     && !matches!(
                         self.command,
-                        Some(CommandId::ExtrudeCrv | CommandId::Pipe | CommandId::Revolve)
+                        Some(
+                            CommandId::ExtrudeCrv
+                                | CommandId::Extrude
+                                | CommandId::Pipe
+                                | CommandId::Revolve
+                        )
                     ))
                     || !p.iter().chain(t.iter()).all(|v| v.is_finite()) =>
             {
@@ -5523,7 +5631,7 @@ impl Session {
             _ => {}
         }
         // OURS: only Box, Rectangle/Plane (the side of a typed length or width), ExtrudeCrv,
-        // Extend (the pick point of an object answer) Fillet and Curvature read the live cursor; every other family
+        // Extend (the pick point of an object answer) Fillet, Curvature and Extrude read the live cursor; every other family
         // sees the typed line.
         let input = match input {
             Input::TextWithCursor(t, _)
@@ -5537,6 +5645,7 @@ impl Session {
                             | CommandId::Extend
                             | CommandId::Curvature
                             | CommandId::Fillet
+                            | CommandId::Extrude
                     )
                 ) =>
             {
@@ -5555,8 +5664,14 @@ impl Session {
         if self.command == Some(CommandId::Curvature) {
             return next.feed_curvature(request, input, ctx);
         }
-        if self.command == Some(CommandId::ExtrudeCrv) {
+        if matches!(
+            self.command,
+            Some(CommandId::ExtrudeCrv | CommandId::Extrude)
+        ) {
             let step = next.extrude.feed(&mut next.protocol, input, ctx)?;
+            if self.command == Some(CommandId::Extrude) {
+                next.extrude.sync_unified(&next.protocol);
+            }
             return Ok(next.after(request, step));
         }
         if self.command == Some(CommandId::Polyline) {
@@ -6358,6 +6473,7 @@ impl Session {
                 std::slice::from_ref(&b.owner_name)
             }
             Payload::ExtrudeCrv(extrude::ExtrudeRequest { names, .. }) => names,
+            Payload::Extrude(request) => &request.names,
             Payload::CreateLoft { names, .. } => names,
             Payload::CreatePipe(request) => &request.names,
             Payload::CreateRevolve(request) => std::slice::from_ref(&request.name),
@@ -6471,6 +6587,14 @@ impl Session {
             }
             Payload::ExtrudeCrv(ref request) => vec![
                 [request.distance, f64::from(request.flags), 0.0],
+                request.direction,
+            ],
+            Payload::Extrude(ref request) => vec![
+                [
+                    request.distance,
+                    f64::from(request.flags),
+                    request.taper_deg,
+                ],
                 request.direction,
             ],
             Payload::CreateLoft {
@@ -7031,6 +7155,17 @@ impl Session {
         if self.command == Some(CommandId::Cylinder) {
             return Some(self.cylinder_preview(cursor));
         }
+        // #1140: Rectangle/Plane and Box draw the same polylines as `preview_curves`,
+        // straight from the live cursor (display only; nothing is stored).
+        match (self.command, &self.rectangle) {
+            (Some(CommandId::Rectangle | CommandId::Plane), Some(rect)) => {
+                return Some(rect.preview_polylines(cursor, &self.cplane));
+            }
+            (Some(CommandId::Box), _) if cursor.iter().all(|v| v.is_finite()) => {
+                return Some(self.box_preview(cursor));
+            }
+            _ => {}
+        }
         let c = self.command.filter(|c| crate::primitives::owns(*c))?;
         self.prims.preview(c, &self.protocol, cursor, &self.cplane)
     }
@@ -7417,6 +7552,19 @@ impl Session {
                 let message = extrude::applied_message(request, text).ok_or(Error::Malformed)?;
                 next.revision = revision;
                 next.extrude.acknowledge(request);
+                (Transition::Done, message)
+            }
+            (_, Outcome::Applied { revision, text }) if pending.kind() == EffectKind::Extrude => {
+                let Payload::Extrude(request) = &pending.payload else {
+                    return Err(Error::Malformed);
+                };
+                if revision <= pending.base_revision || !valid_text(text) {
+                    return Err(Error::Malformed);
+                }
+                let message =
+                    extrude::unified_applied_message(request, text).ok_or(Error::Malformed)?;
+                next.revision = revision;
+                next.extrude.remember_distance(request.distance);
                 (Transition::Done, message)
             }
             (_, Outcome::Applied { revision, text })

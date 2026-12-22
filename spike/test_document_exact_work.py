@@ -18,41 +18,12 @@ from narwhal3d.kernel import occt_backend as ob
 import rhino3dm as r3
 
 
-def profile_pair(a, b, use_obb):
-    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
-    from OCP.BOPAlgo import BOPAlgo_PaveFiller
-    from OCP.collections import List_TopoDS_Shape
-    args = List_TopoDS_Shape()
-    args.Append(a)
-    args.Append(b)
-    filler = BOPAlgo_PaveFiller()
-    filler.SetArguments(args)
-    filler.SetNonDestructive(True)
-    filler.SetRunParallel(True)
-    filler.SetUseOBB(use_obb)
+def profile_pair(a, b):
+    """Diagnostic timing of the native shared-intersection exclusive-volume proof."""
     start = time.perf_counter()
-    filler.Perform()
-    assert not filler.HasErrors()
-    phases = {'intersections': time.perf_counter() - start}
-    values = []
-    for index, (source, tool) in enumerate(((a, b), (b, a))):
-        sources, tools = List_TopoDS_Shape(), List_TopoDS_Shape()
-        sources.Append(source)
-        tools.Append(tool)
-        start = time.perf_counter()
-        cut = BRepAlgoAPI_Cut(filler)
-        cut.SetArguments(sources)
-        cut.SetTools(tools)
-        cut.SetNonDestructive(True)
-        cut.SetRunParallel(True)
-        cut.Build()
-        assert cut.IsDone()
-        phases['cut' + str(index)] = time.perf_counter() - start
-        result = cut.Shape()
-        start = time.perf_counter()
-        values.append(0.0 if result.IsNull() else abs(ob.document_schema1_volume(result)))
-        phases['volume' + str(index)] = time.perf_counter() - start
-    return values, phases
+    result = ob._document_differences(a, b, 0)
+    return list(result.volumes), {'native_pair': time.perf_counter() - start,
+                                  'retried': result.retried}
 
 
 def profile_archive(source):
@@ -73,9 +44,9 @@ def profile_archive(source):
                                           sew_tolerance=document.Settings.ModelAbsoluteTolerance)
             correlation = ob._nurbs_convert(master)
             print('PROFILE OBJECT', obj.Attributes.Name, ob.face_types(master), flush=True)
-            for use_obb in (() if '--bounds-only' in sys.argv else (True, False)):
-                values, phases = profile_pair(correlation, proxy, use_obb)
-                print('PAIR', obj.Attributes.Name, 'OBB', use_obb, values, phases, flush=True)
+            if '--bounds-only' not in sys.argv:
+                values, phases = profile_pair(correlation, proxy)
+                print('PAIR', obj.Attributes.Name, values, phases, flush=True)
             for label, shape in (('master', master), ('proxy', proxy),
                                  ('recipe', ob.from_recipe(kernel.recipe_of(obj.Geometry)))):
                 encoded = bytes(ob.shape_to_bytes(shape, triangles=False))
@@ -103,24 +74,17 @@ def profile_open(source):
 
 class ExactBoundsTests(unittest.TestCase):
     def test_native_results_and_mutation(self):
-        from OCP.BRepPrimAPI import BRepPrimAPI_MakeSphere
-        from OCP.BRepBuilderAPI import BRepBuilderAPI_GTransform
-        from OCP.gp import gp_GTrsf, gp_Trsf, gp_Vec
-        from OCP.TopLoc import TopLoc_Location
         ob.document_validation_threads()
-        matrix = gp_GTrsf()
-        for index, scale in enumerate((2.0, 3.0, 4.0), 1):
-            matrix.SetValue(index, index, scale)
-        shape = BRepBuilderAPI_GTransform(BRepPrimAPI_MakeSphere(1.0).Shape(), matrix, True).Shape()
+        # A non-uniform scale goes through OCCT's general (GTransform) route natively.
+        shape = ob.transform(ob.from_recipe({"kind": "sphere", "radius": 1.0}),
+                             (2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 0, 0, 0, 0, 1), recognise=False)
         serial = ob.tight_bbox(shape)
         parallel = ob.tight_bbox(shape, parallel=True)
         for actual, expected in zip((*parallel[0], *parallel[1]), (-2, -3, -4, 2, 3, 4)):
             self.assertAlmostEqual(actual, expected, places=6)
         for a, b in zip((*serial[0], *serial[1]), (*parallel[0], *parallel[1])):
             self.assertAlmostEqual(a, b, places=10)
-        move = gp_Trsf()
-        move.SetTranslation(gp_Vec(10, -20, 30))
-        shape.Move(TopLoc_Location(move))
+        shape.Move(ob.NativePlacement((1, 0, 0, 10, 0, 1, 0, -20, 0, 0, 1, 30)))
         moved = ob.tight_bbox(shape, parallel=True)
         for point, original in zip(moved, parallel):
             for actual, expected, delta in zip(point, original, (10, -20, 30)):

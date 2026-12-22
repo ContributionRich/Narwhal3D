@@ -3,6 +3,8 @@
 // statics are process-global, so they are set and restored around every transfer.
 
 #include <BRep_Builder.hxx>
+#include <BRepClass3d_SolidClassifier.hxx>
+#include <BRepCheck_Shell.hxx>
 #include <IFSelect_ReturnStatus.hxx>
 #include <Interface_Static.hxx>
 #include <STEPControl_StepModelType.hxx>
@@ -321,4 +323,177 @@ extern "C" void* narwhal_occt_adapter_step_import(const char* const path,
     *status = kUnexpectedFailure;
   }
   return nullptr;
+}
+
+// STEP regression oracle. Inspect the actual writer/reader output, without
+// reconstructing surfaces, using producer reports, or matching STEP entity order.
+namespace {
+struct StepWitnessFailure { int code; };
+void step_require(bool ok, int code) { if (!ok) throw StepWitnessFailure{code}; }
+struct StepSplineWitness {
+  std::vector<int> signature;
+  std::vector<double> basis, poles;
+  std::vector<int> edges;
+};
+struct StepShapeWitness {
+  std::vector<StepSplineWitness> faces, edges;
+};
+StepShapeWitness step_splines(const TopoDS_Shape& shape) {
+  ShapeMap faces, edges;
+  map_shapes(shape, TopAbs_FACE, faces);
+  map_shapes(shape, TopAbs_EDGE, edges);
+  StepShapeWitness data;
+  for (int i = 1; i <= faces.Extent(); ++i) {
+    const auto face = TopoDS::Face(faces.FindKey(i));
+    const auto s = Handle(Geom_BSplineSurface)::DownCast(BRep_Tool::Surface(face));
+    step_require(!s.IsNull(), 4);
+    StepSplineWitness f;
+    f.signature = {s->UDegree(), s->VDegree(), s->NbUPoles(), s->NbVPoles(),
+                   s->IsUPeriodic(), s->IsVPeriodic(), s->NbUKnots(), s->NbVKnots()};
+    for (int k = 1; k <= s->NbUKnots(); ++k) {
+      f.signature.push_back(s->UMultiplicity(k)); f.basis.push_back(s->UKnot(k));
+    }
+    for (int k = 1; k <= s->NbVKnots(); ++k) {
+      f.signature.push_back(s->VMultiplicity(k)); f.basis.push_back(s->VKnot(k));
+    }
+    for (int u = 1; u <= s->NbUPoles(); ++u) for (int v = 1; v <= s->NbVPoles(); ++v) {
+      f.basis.push_back(s->Weight(u,v));
+      const auto p = s->Pole(u,v); f.poles.insert(f.poles.end(), {p.X(),p.Y(),p.Z()});
+    }
+    double u0,u1,v0,v1;
+    BRepTools::UVBounds(face,u0,u1,v0,v1);
+    f.basis.insert(f.basis.end(), {u0,u1,v0,v1});
+    ShapeMap incident;
+    map_shapes(face, TopAbs_EDGE, incident);
+    for (int j = 1; j <= incident.Extent(); ++j) {
+      const int k = edges.FindIndex(incident.FindKey(j));
+      step_require(k > 0, 8);
+      f.edges.push_back(k-1);
+    }
+    data.faces.push_back(std::move(f));
+  }
+  for (int i = 1; i <= edges.Extent(); ++i) {
+    const BRepAdaptor_Curve adaptor(TopoDS::Edge(edges.FindKey(i)));
+    const auto s = adaptor.BSpline();
+    step_require(!s.IsNull(), 4);
+    StepSplineWitness e;
+    e.signature = {s->Degree(),s->NbPoles(),s->IsPeriodic(),s->NbKnots()};
+    for (int k = 1; k <= s->NbKnots(); ++k) {
+      e.signature.push_back(s->Multiplicity(k)); e.basis.push_back(s->Knot(k));
+    }
+    for (int j = 1; j <= s->NbPoles(); ++j) {
+      e.basis.push_back(s->Weight(j));
+      const auto p = s->Pole(j); e.poles.insert(e.poles.end(), {p.X(),p.Y(),p.Z()});
+    }
+    e.basis.insert(e.basis.end(), {adaptor.FirstParameter(),adaptor.LastParameter()});
+    data.edges.push_back(std::move(e));
+  }
+  return data;
+}
+
+double step_error(const std::vector<double>& a, const std::vector<double>& b, double factor) {
+  step_require(a.size() == b.size(), 4);
+  double worst = 0.;
+  for (std::size_t i = 0; i < a.size(); ++i) {
+    const double error = std::abs(a[i]*factor-b[i]);
+    step_require(std::isfinite(error), 4);
+    worst = std::max(worst, error);
+  }
+  return worst;
+}
+
+std::vector<int> step_match(const std::vector<StepSplineWitness>& before,
+                            const std::vector<StepSplineWitness>& after, double factor,
+                            int pole_code, double& poles, double& basis) {
+  step_require(before.size() == after.size(), 4);
+  std::vector<int> mapping;
+  std::vector<bool> used(after.size());
+  for (const auto& source : before) {
+    int best = -1;
+    double error = std::numeric_limits<double>::infinity();
+    for (std::size_t j = 0; j < after.size(); ++j) {
+      if (used[j] || source.signature != after[j].signature) continue;
+      const double candidate = step_error(source.poles, after[j].poles, factor);
+      if (candidate < error) { best = static_cast<int>(j); error = candidate; }
+    }
+    step_require(best >= 0, 4);
+    poles = std::max(poles, error);
+    step_require(error < 2e-8, pole_code);
+    basis = std::max(basis, step_error(source.basis, after[best].basis, 1.));
+    step_require(basis < 2e-11, 7);
+    used[best] = true;
+    mapping.push_back(best);
+  }
+  return mapping;
+}
+
+std::vector<double> step_bounds(const TopoDS_Shape& shape) {
+  Bnd_Box box;
+  BRepBndLib::AddOptimal(shape, box, false, false);
+  const auto lo = box.CornerMin(), hi = box.CornerMax();
+  return {lo.X(),lo.Y(),lo.Z(),hi.X(),hi.Y(),hi.Z()};
+}
+void step_topology(const TopoDS_Shape& shape) {
+  step_require(BRepCheck_Analyzer(shape).IsValid() && BRepAlgoAPI_Check(shape,true,true).IsValid(), 1);
+  ShapeMap solids, shells, faces, edges;
+  map_shapes(shape, TopAbs_SOLID, solids); map_shapes(shape, TopAbs_SHELL, shells);
+  map_shapes(shape, TopAbs_FACE, faces); map_shapes(shape, TopAbs_EDGE, edges);
+  step_require(solids.Extent() == 1 && shells.Extent() == 1 &&
+      BRepCheck_Shell(TopoDS::Shell(shells.FindKey(1))).Closed() == BRepCheck_NoError, 1);
+  BRepClass3d_SolidClassifier classifier(shape);
+  classifier.PerformInfinitePoint(1e-7);
+  step_require(classifier.State() == TopAbs_OUT && faces.Extent() == 6 && edges.Extent() == 12, 1);
+  for (int i = 1; i <= faces.Extent(); ++i) {
+    const auto face = TopoDS::Face(faces.FindKey(i));
+    ShapeMap wires, incident;
+    map_shapes(face, TopAbs_WIRE, wires); map_shapes(face, TopAbs_EDGE, incident);
+    step_require(wires.Extent() == 1 && incident.Extent() == 4 &&
+        BRepAdaptor_Surface(face).GetType() == GeomAbs_BSplineSurface, 1);
+  }
+}
+}
+
+extern "C" int narwhal_occt_adapter_step_witness(
+    const std::uint8_t* source, std::size_t ns, const std::uint8_t* actual,
+    std::size_t na, double factor, std::uint32_t mode, double* report) noexcept {
+  try {
+    std::fill_n(report, 15, 0.);
+    const auto b = deserialize_shape(actual, na);
+    if (mode != 1) step_topology(b);
+    if (mode == 2) return 0;
+    const auto a = deserialize_shape(source, ns);
+    if (mode == 0) {
+      const auto bbox = step_bounds(b);
+      report[7] = step_error(step_bounds(a),bbox,factor);
+      step_require(report[7] < 2e-8+(factor+1)*1e-7, 2);
+      const gp_Pnt anchor(13*factor,-4*factor,2*factor);
+      double distance = std::numeric_limits<double>::infinity();
+      for (TopExp_Explorer it(b,TopAbs_VERTEX); it.More(); it.Next())
+        distance = std::min(distance, anchor.Distance(BRep_Tool::Pnt(TopoDS::Vertex(it.Current()))));
+      step_require(distance < 2e-8, 3);
+      std::copy(bbox.begin(),bbox.end(),report+9);
+    }
+    const auto before = step_splines(a), after = step_splines(b);
+    const auto faces = step_match(before.faces,after.faces,factor,5,report[0],report[2]);
+    const auto edges = step_match(before.edges,after.edges,factor,6,report[1],report[2]);
+    for (std::size_t i = 0; i < faces.size(); ++i) {
+      std::vector<int> x, y = after.faces[faces[i]].edges;
+      for (const int e : before.faces[i].edges) x.push_back(edges.at(e));
+      std::sort(x.begin(),x.end()); std::sort(y.begin(),y.end());
+      step_require(x == y, 8);
+    }
+    report[3] = static_cast<double>(faces.size()); report[4] = static_cast<double>(edges.size());
+    if (mode == 1) return 0;
+    GProp_GProps pa,pb;
+    BRepGProp::VolumeProperties(a,pa,1e-13); BRepGProp::VolumeProperties(b,pb,1e-13);
+    report[5] = pb.Mass();
+    step_require(pa.Mass() > 0. && pb.Mass() > 0., 9);
+    report[6] = std::abs(pb.Mass()/(pa.Mass()*factor*factor*factor)-1.);
+    step_require(report[6] < 2e-10, 9);
+    const auto ca = pa.CentreOfMass(), cb = pb.CentreOfMass();
+    report[8] = step_error({ca.X(),ca.Y(),ca.Z()},{cb.X(),cb.Y(),cb.Z()},factor);
+    step_require(report[8] < 2e-8, 10);
+    return 0;
+  } catch (const StepWitnessFailure& error) { return error.code;
+  } catch (...) { return -1; }
 }

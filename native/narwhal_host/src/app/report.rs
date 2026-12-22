@@ -147,7 +147,10 @@ impl App {
         if st.checks[0] {
             let rel = format!("shots/{num:04}.png");
             let _ = std::fs::create_dir_all(folder.join("shots"));
-            if self.request_capture(Some(folder.join(&rel))).is_ok() {
+            if self
+                .request_capture(super::picture::Capture::viewport(folder.join(&rel)))
+                .is_ok()
+            {
                 shot_rel = Some(rel);
             }
         }

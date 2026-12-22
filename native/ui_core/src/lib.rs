@@ -138,7 +138,7 @@ pub mod user_keymap;
 #[cfg(test)]
 mod user_keymap_tests;
 pub mod view_cube;
-mod view_cube_ffi;
+pub mod view_cube_ffi;
 #[cfg(test)]
 mod view_cube_tests;
 pub mod view_gizmo;

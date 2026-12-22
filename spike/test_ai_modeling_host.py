@@ -2019,29 +2019,13 @@ def clock_geometry_evidence(app):
     from narwhal3d.kernel import occt_backend as occt
     shapes = [bridge._occt_operand(o.Geometry) for o in app.model.file.Objects]
     assert shapes and all(s is not None and occt.is_airtight(s) for s in shapes)
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopAbs import TopAbs_FACE, TopAbs_IN
-    from OCP.TopoDS import TopoDS
-    from OCP.BRepAdaptor import BRepAdaptor_Surface
-    from OCP.GeomAbs import GeomAbs_Cylinder
-    from OCP.BRepClass3d import BRepClass3d_SolidClassifier
-    from OCP.gp import gp_Pnt
+    import native_test_fixtures as nf
     tol = app.model.absolute_tolerance()
-    cylinders = []
-    for shape in shapes:
-        exp = TopExp_Explorer(shape, TopAbs_FACE)
-        while exp.More():
-            face = TopoDS.Face(exp.Current())
-            surf = BRepAdaptor_Surface(face)
-            if surf.GetType() == GeomAbs_Cylinder:
-                cyl = surf.Cylinder()
-                if abs(cyl.Axis().Direction().Z()) > 0.999999:
-                    lo, hi = occt.tight_bbox(face)
-                    loc = cyl.Location()
-                    cylinders.append(dict(x=loc.X(), y=loc.Y(), radius=cyl.Radius(), low=lo[2], high=hi[2]))
-            exp.Next()
+    # Stock OCCT facts read natively: every Z-axis cylindrical face, and solid point states.
+    cylinders = [dict(x=x, y=y, radius=radius, low=low, high=high)
+                 for shape in shapes for x, y, radius, low, high in nf.z_cylinders(shape)]
     def inside(x, y, z):
-        return any(BRepClass3d_SolidClassifier(s, gp_Pnt(x,y,z), tol).State() == TopAbs_IN for s in shapes)
+        return any(nf.point_states(s, [(x, y, z)], tol) == [0] for s in shapes)
     raised = [c for c in cylinders if abs(c['low']-12)<tol and c['high']>12+tol]
     assert 12 <= len(raised) <= 20, ('raised_marker_faces', cylinders)
     ring = None

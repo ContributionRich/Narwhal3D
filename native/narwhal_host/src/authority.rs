@@ -149,16 +149,28 @@ impl Authority {
     pub fn open_reported(
         path: &Path,
     ) -> Result<(Self, crate::document::Document, Vec<String>), String> {
+        Self::open_staged(path, path)
+    }
+
+    /// Hydration of a staged load payload (#1310): reads `stage` with the reader `path`'s
+    /// kind selects (exactly [`Authority::open_reported`]'s reader and recipe replay) and
+    /// rehomes the document to `path`, the file the user asked for.
+    pub fn open_staged(
+        stage: &Path,
+        path: &Path,
+    ) -> Result<(Self, crate::document::Document, Vec<String>), String> {
         let mut lost = Vec::new();
         let doc = if is_narwhal(path) {
-            hd::Document::open_narwhal(path)
+            hd::Document::open_narwhal(stage)
         } else {
-            hd::Document::open_3dm(path).map(|mut d| {
+            hd::Document::open_3dm(stage).map(|mut d| {
                 lost = d.restore_masters(crate::exact::replay);
                 d
             })
         }
         .map_err(err)?;
+        let mut doc = doc;
+        doc.rehome_loaded(path);
         let shown = display_cache(&doc)?;
         Ok((
             Self {
@@ -630,6 +642,25 @@ impl Authority {
         .map_err(err)
     }
 
+    /// RT-07: once the document is a `.narwhal` project, a `.3dm` target is an
+    /// interchange copy -- the project keeps its own file and saved state, so a later
+    /// Save still goes to the project (the app's `file_commands.write_document` `.3dm`
+    /// route). An Untitled or opened-`.3dm` document still saves as that `.3dm`
+    /// (native policy kept: an open owner decision). Returns whether it was a copy.
+    pub fn save_or_copy(&mut self, path: &Path) -> Result<bool, String> {
+        let project = self.doc.path().is_some_and(is_narwhal);
+        if is_narwhal(path) {
+            self.doc.save_narwhal(path).map_err(err)?;
+            Ok(false)
+        } else if project {
+            self.doc.save_3dm_copy(path).map_err(err)?;
+            Ok(true)
+        } else {
+            self.doc.save_3dm(path).map_err(err)?;
+            Ok(false)
+        }
+    }
+
     /// Import a file as ONE Undo step: STEP (.step/.stp) as exact OCCT masters on the
     /// current layer, or another .3dm/.narwhal as loose objects keeping their layer paths
     /// (host_document's Insert rules). Returns how many objects arrived.
@@ -647,10 +678,10 @@ impl Authority {
         let layer = self.layer()?;
         let step = has_ext(path, &["step", "stp"]);
         let mesh = has_ext(path, &["stl", "obj"]);
-        let vector = has_ext(path, &["dxf", "svg", "pdf", "ai"]);
+        let vector = has_ext(path, &["dxf", "svg", "pdf", "ai", "cdr"]);
         if !step && !mesh && !vector && !has_ext(path, &["3dm", "narwhal"]) {
             return Err(format!(
-                "refused: importing {} is not implemented yet (STEP, STL, OBJ, DXF, SVG, PDF, AI, .3dm and .narwhal are)",
+                "refused: importing {} is not implemented yet (STEP, STL, OBJ, DXF, SVG, PDF, AI, CDR v15 curve subset, .3dm and .narwhal are)",
                 path.display()
             ));
         }
@@ -678,7 +709,7 @@ impl Authority {
         }
     }
 
-    /// Import as the app's Import command words it: a foreign vector file (.dxf, .svg, .pdf, .ai) through
+    /// Import as the app's Import command words it: a foreign vector file (.dxf, .svg, .pdf, .ai, .cdr subset) through
     /// host_document's `import_foreign`, ONE Undo step, returning the app's message; every
     /// other format through [`Authority::import`].
     pub fn import_message(&mut self, path: &Path) -> Result<String, String> {
@@ -691,7 +722,7 @@ impl Authority {
         path: &Path,
         name: &mut dyn FnMut(&str) -> String,
     ) -> Result<String, String> {
-        if !has_ext(path, &["dxf", "svg", "pdf", "ai"]) {
+        if !has_ext(path, &["dxf", "svg", "pdf", "ai", "cdr"]) {
             let n = self.import_named(path, name)?;
             return Ok(format!("Imported {n} object(s) from {}", path.display()));
         }
@@ -790,11 +821,18 @@ impl Authority {
                 .export_mesh_file(ids, path, None, None)
                 .map(Some)
                 .map_err(err)
+        } else if has_ext(path, &["cdr"]) {
+            self.doc.export_cdr_exact(ids, path).map(Some).map_err(err)
+        } else if has_ext(path, &["svg", "pdf", "ai"]) {
+            self.doc
+                .export_vector_exact(ids, path)
+                .map(Some)
+                .map_err(err)
         } else if has_ext(path, &["dxf"]) {
-            self.doc.export_dxf(ids, path, None).map(Some).map_err(err)
+            self.doc.export_dxf_exact(ids, path).map(Some).map_err(err)
         } else {
             Err(format!(
-                "refused: exporting {} is not implemented yet (.3dm, STEP, STL, OBJ and DXF are)",
+                "refused: exporting {} is not implemented yet (.3dm, STEP, STL, OBJ, DXF, SVG/PDF/AI polynomial curves and CDR v15 fixed-grid curves are)",
                 path.display()
             ))
         }
@@ -1533,22 +1571,42 @@ thread_local! {
     pub static DECODED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// Recipe-vs-master replays run on this thread (the check is cached).
     pub static REPLAYS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    /// Shown objects the host cannot draw yet, by openNURBS class (see [`take_undrawn`]).
-    static UNDRAWN: std::cell::RefCell<std::collections::BTreeMap<String, usize>> =
+    /// Shown objects the host cannot draw yet, by openNURBS class, each by name (see
+    /// [`take_undrawn`]).
+    static UNDRAWN: std::cell::RefCell<std::collections::BTreeMap<String, Vec<String>>> =
         const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
 }
 
 /// The objects decoded on this thread since the last call that could not be drawn
-/// (point clouds, unsupported classes), counted by class. Never silently dropped: the
-/// app reports them.
-pub fn take_undrawn() -> Vec<(String, usize)> {
+/// (point clouds, unsupported classes), by class, each by name (its id when unnamed).
+/// Never silently dropped: the app reports them.
+pub fn take_undrawn() -> Vec<(String, Vec<String>)> {
     UNDRAWN.with(|u| std::mem::take(&mut *u.borrow_mut()).into_iter().collect())
 }
 
-/// The report for [`take_undrawn`]'s counts (None: everything was drawn).
-pub fn undrawn_message(counts: &[(String, usize)]) -> Option<String> {
+/// How many undrawn objects of one class the report names (OURS: a readable line).
+pub const UNDRAWN_NAMED: usize = 5;
+
+/// The report for [`take_undrawn`]: count and class, then the objects by name (the
+/// first [`UNDRAWN_NAMED`] of each class). None: everything was drawn.
+pub fn undrawn_message(counts: &[(String, Vec<String>)]) -> Option<String> {
     (!counts.is_empty()).then(|| {
-        let list: Vec<String> = counts.iter().map(|(c, n)| format!("{n} {c}")).collect();
+        let list: Vec<String> = counts
+            .iter()
+            .map(|(c, names)| {
+                let mut shown: Vec<&str> = names
+                    .iter()
+                    .take(UNDRAWN_NAMED)
+                    .map(String::as_str)
+                    .collect();
+                let more = names.len().saturating_sub(UNDRAWN_NAMED);
+                let tail = format!("{more} more");
+                if more > 0 {
+                    shown.push(&tail);
+                }
+                format!("{} {c} ({})", names.len(), shown.join(", "))
+            })
+            .collect();
         format!(
             "Not drawn (not supported by the native host yet): {}",
             list.join(", ")
@@ -1574,7 +1632,17 @@ pub fn display_object(doc: &hd::Document, id: hd::Id) -> Result<Option<Object>, 
     }
     DECODED.with(|n| n.set(n.get() + 1));
     let Some(geometry) = display_of(doc, id)? else {
-        UNDRAWN.with(|u| *u.borrow_mut().entry(o.geometry.class.clone()).or_default() += 1);
+        let name = if o.attributes.name.is_empty() {
+            id.to_uuid_string()
+        } else {
+            format!("\"{}\"", o.attributes.name)
+        };
+        UNDRAWN.with(|u| {
+            u.borrow_mut()
+                .entry(o.geometry.class.clone())
+                .or_default()
+                .push(name)
+        });
         return Ok(None);
     };
     // By layer / object / material / parent (host_document `object_color`; "by

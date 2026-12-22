@@ -90,7 +90,7 @@ def _same_native_value(data_a, data_b):
     MEASURED: an adopted master and the proxy shape rebuilt here from the same stored
     faces encoded to the same length with different bytes, and to identical bytes once
     both had their flags cleared (the live master had been analysed and drawn in the
-    parent; see `occt_backend.document_clear_cache_flags`). Without this the proof fell
+    parent; see `occt_backend.document_canonical_brep`). Without this the proof fell
     to a bidirectional Boolean of two identical 1,500-face solids: 12 GB resident (a
     segfault under the 4 GiB worker limit), and on one such solid 595 s returning the
     whole volume both ways. Each stream is decoded, its flags cleared on that private
@@ -101,17 +101,11 @@ def _same_native_value(data_a, data_b):
     if len(data_a) != len(data_b):
         return False  # the flags occupy fixed bytes; any other change is not ours to skip
     try:
-        canonical = [bytes(occt_backend.shape_to_bytes(
-            _clear_cache_state(occt_backend.shape_from_bytes(data)), triangles=False))
+        canonical = [occt_backend.document_canonical_brep(data)
             for data in (data_a, data_b)]
     except Exception:  # noqa: BLE001 -- an unreadable stream proves nothing
         return False
     return all(canonical) and canonical[0] == canonical[1]
-
-
-def _clear_cache_state(shape):
-    """Worker-local copy with only OCCT cache-state flags cleared (see the backend)."""
-    return occt_backend.document_clear_cache_flags(shape)
 
 
 _IDENTITY_XFORM = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0,
@@ -153,9 +147,8 @@ def _recipe_encoding_matches(data, recipe_shape, wire_format, wrapper_type="Topo
         return False
     try:
         def canonical(stream):
-            local = _clear_cache_state(occt_backend.shape_from_bytes(stream, wrapper_type))
-            return bytes(occt_backend.shape_to_bytes(
-                local, triangles=False, format_version=wire_format))
+            return occt_backend.document_canonical_brep(
+                stream, format_version=wire_format, wrapper_type=wrapper_type)
         return canonical(data) == canonical(expected)
     except Exception:  # noqa: BLE001 -- an unreadable stream proves nothing
         return False

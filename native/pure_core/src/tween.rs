@@ -5,6 +5,8 @@ const ERR_INPUT: i32 = -2;
 const ERR_SIZE: i32 = -3;
 const ERR_SINGULAR: i32 = -4;
 const ERR_NOT_CONVERGED: i32 = -21;
+const ERR_SAMPLES: i32 = -23;
+const ERR_REFIT_REQUEST: i32 = -24;
 const MAX_VALUES: usize = 50_000_000;
 const MAX_REFIT_SAMPLES: usize = 100_000;
 const MAX_REFIT_CV: usize = 256;
@@ -1675,13 +1677,153 @@ pub(crate) fn tween_refit_nurbs_core(
     Err(ERR_NOT_CONVERGED)
 }
 
-/// Owned Tween Refit NURBS v1: adaptively qualifies and refits against exact source NURBS.
+/// Sample counts the TweenCurves command accepts.
+const SAMPLE_RANGE: std::ops::RangeInclusive<usize> = 2..=9999;
+
+/// A curve handed over in openNURBS form.
 ///
-/// When `cand_cv_count > 0`, qualifies the caller-provided candidate refit against the
-/// exact equal-arc-length tween of `(curve_a, curve_b)` (across span interiors and
-/// adaptive sagitta subdivisions); if it passes within `tolerance`, returns it directly.
-/// Otherwise (or when `cand_cv_count == 0`), adaptively refines samples on the exact
-/// curves and refits until qualification passes or refuses with `ERR_NOT_CONVERGED`.
+/// # Safety
+/// Both pointers are readable for their counts.
+unsafe fn source_nurbs<'a>(
+    order: usize,
+    rational: u8,
+    knots: *const f64,
+    knot_count: usize,
+    cvs: *const f64,
+    cv_doubles: usize,
+) -> Result<crate::nearest::Nurbs<'a>, i32> {
+    let (Some(knots), Some(cvs)) = (
+        crate::checked_slice(knots, knot_count),
+        crate::checked_slice(cvs, cv_doubles),
+    ) else {
+        return Err(ERR_NULL);
+    };
+    if knots.iter().chain(cvs).any(|v| !v.is_finite()) {
+        return Err(-12);
+    }
+    crate::nearest::Nurbs::new(order, knots, cvs, rational == 1).ok_or(ERR_INPUT)
+}
+
+/// `count` points of `curve` at equal arc lengths from its start to its end, each length
+/// met to `tolerance` as `arclength.PreparedLength.parameters_at` meets it.
+fn equal_arc_samples(
+    curve: &crate::nearest::Nurbs<'_>,
+    count: usize,
+    tolerance: f64,
+) -> Result<Vec<P3>, i32> {
+    let table = crate::arclength::ArcLengthTable::new(curve).ok_or(-12)?;
+    (0..count)
+        .map(|i| {
+            let length = table.total() * i as f64 / (count - 1) as f64;
+            let point = curve.point(table.param_at(curve, length, tolerance).ok_or(ERR_INPUT)?);
+            let finite = point.iter().all(|v| v.is_finite());
+            finite.then_some(point).ok_or(-12)
+        })
+        .collect()
+}
+
+/// Owned Tween Samples v1: for each of `number` tweens, `samples` points blended between
+/// the equal-arc-length points of two exact NURBS curves (xyz, curve-major).
+///
+/// -23: number or samples out of range. All errors leave the outputs untouched.
+///
+/// # Safety
+/// Input spans are readable for their declared counts; `output` is writable for
+/// `capacity` values and `out_values` for one, apart from the inputs and each other.
+#[allow(clippy::too_many_arguments)]
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_tween_samples_v1(
+    order_a: usize,
+    rational_a: u8,
+    knots_a: *const f64,
+    knot_count_a: usize,
+    cvs_a: *const f64,
+    cv_count_a: usize,
+    order_b: usize,
+    rational_b: u8,
+    knots_b: *const f64,
+    knot_count_b: usize,
+    cvs_b: *const f64,
+    cv_count_b: usize,
+    number: usize,
+    samples: usize,
+    length_tolerance: f64,
+    output: *mut f64,
+    capacity: usize,
+    out_values: *mut u64,
+) -> i32 {
+    if !crate::raw_span_is_valid(out_values, 1) || !crate::raw_span_is_valid(output, capacity) {
+        return ERR_NULL;
+    }
+    let (Some(doubles_a), Some(doubles_b)) = (cv_count_a.checked_mul(4), cv_count_b.checked_mul(4))
+    else {
+        return -13;
+    };
+    let (Some(ka), Some(ca), Some(kb), Some(cb), Some(out), Some(used)) = (
+        crate::nearest::region(knots_a, knot_count_a),
+        crate::nearest::region(cvs_a, doubles_a),
+        crate::nearest::region(knots_b, knot_count_b),
+        crate::nearest::region(cvs_b, doubles_b),
+        crate::nearest::region(output.cast_const(), capacity),
+        crate::nearest::region(out_values.cast_const(), 1),
+    ) else {
+        return ERR_NULL;
+    };
+    if !crate::nearest::separate(&[ka, ca, kb, cb], &[out, used]) {
+        return ERR_NULL;
+    }
+    if rational_a > 1 || rational_b > 1 {
+        return ERR_INPUT;
+    }
+    if number == 0 || !SAMPLE_RANGE.contains(&samples) {
+        return ERR_SAMPLES;
+    }
+    let Some(total) = number
+        .checked_mul(samples * 3)
+        .filter(|&total| total <= MAX_VALUES)
+    else {
+        return -13;
+    };
+    if capacity < total {
+        return ERR_SIZE;
+    }
+    let (a, b) = match (
+        source_nurbs(order_a, rational_a, knots_a, knot_count_a, cvs_a, doubles_a),
+        source_nurbs(order_b, rational_b, knots_b, knot_count_b, cvs_b, doubles_b),
+    ) {
+        (Ok(a), Ok(b)) => (a, b),
+        (Err(code), _) | (_, Err(code)) => return code,
+    };
+    let (a, b) = match (
+        equal_arc_samples(&a, samples, length_tolerance),
+        equal_arc_samples(&b, samples, length_tolerance),
+    ) {
+        (Ok(a), Ok(b)) => (a, b),
+        (Err(code), _) | (_, Err(code)) => return code,
+    };
+    let mut rows = Vec::with_capacity(total);
+    for curve in 0..number {
+        let t = (curve + 1) as f64 / (number as f64 + 1.0);
+        for (p, q) in a.iter().zip(&b) {
+            rows.extend((0..3).map(|i| p[i] + t * (q[i] - p[i])));
+        }
+    }
+    if rows.iter().any(|v| !v.is_finite()) {
+        return -11;
+    }
+    std::ptr::copy_nonoverlapping(rows.as_ptr(), output, total);
+    std::ptr::write(out_values, total as u64);
+    0
+}
+
+/// Owned Tween Refit NURBS v2: refits the tweens of two exact NURBS curves.
+///
+/// First fits `samples` equal-arc-length points of each curve (see [`equal_arc_samples`]),
+/// then qualifies that fit against the exact equal-arc-length tween of the curves (across
+/// span interiors and adaptive sagitta subdivisions). A fit that passes within `tolerance`
+/// is returned; otherwise, or when the points cannot be fitted, adaptively refines samples
+/// on the exact curves and refits until qualification passes or refuses with
+/// `ERR_NOT_CONVERGED`. -24: number, samples or tolerance out of range.
 ///
 /// All errors leave `out_ctrl`, `out_knots`, `out_cv_count`, and `out_knot_count`
 /// untouched. Caller-owned output buffers may be uninitialized.
@@ -1691,7 +1833,7 @@ pub(crate) fn tween_refit_nurbs_core(
 /// their declared capacities and non-overlapping with inputs and each other.
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(feature = "c-abi", no_mangle)]
-pub unsafe extern "C" fn narwhal_pure_core_tween_refit_nurbs_v1(
+pub unsafe extern "C" fn narwhal_pure_core_tween_refit_nurbs_v2(
     order_a: usize,
     rational_a: u8,
     knots_a: *const f64,
@@ -1708,11 +1850,8 @@ pub unsafe extern "C" fn narwhal_pure_core_tween_refit_nurbs_v1(
     degree: usize,
     tolerance: f64,
     closed: u8,
-    initial_samples: usize,
-    cand_ctrl: *const f64,
-    cand_cv_count: usize,
-    cand_knots: *const f64,
-    cand_knot_count: usize,
+    samples: usize,
+    length_tolerance: f64,
     out_ctrl: *mut f64,
     ctrl_capacity: usize,
     out_knots: *mut f64,
@@ -1735,29 +1874,11 @@ pub unsafe extern "C" fn narwhal_pure_core_tween_refit_nurbs_v1(
     let Some(cv_doubles_b) = cv_count_b.checked_mul(4) else {
         return -13;
     };
-    let cand_ctrl_len = if cand_cv_count > 0 {
-        let Some(v) = number
-            .checked_mul(cand_cv_count)
-            .and_then(|x| x.checked_mul(3))
-        else {
-            return -13;
-        };
-        v
-    } else {
-        0
-    };
-    let cand_knot_len = if cand_cv_count > 0 {
-        cand_knot_count
-    } else {
-        0
-    };
     let (
         Some(ra_k),
         Some(ra_c),
         Some(rb_k),
         Some(rb_c),
-        Some(rc_c),
-        Some(rc_k),
         Some(ro_c),
         Some(ro_k),
         Some(ro_cv),
@@ -1767,8 +1888,6 @@ pub unsafe extern "C" fn narwhal_pure_core_tween_refit_nurbs_v1(
         crate::nearest::region(cvs_a, cv_doubles_a),
         crate::nearest::region(knots_b, knot_count_b),
         crate::nearest::region(cvs_b, cv_doubles_b),
-        crate::nearest::region(cand_ctrl, cand_ctrl_len),
-        crate::nearest::region(cand_knots, cand_knot_len),
         crate::nearest::region(out_ctrl.cast_const(), ctrl_capacity),
         crate::nearest::region(out_knots.cast_const(), knot_capacity),
         crate::nearest::region(out_cv_count.cast_const(), 1),
@@ -1777,82 +1896,54 @@ pub unsafe extern "C" fn narwhal_pure_core_tween_refit_nurbs_v1(
     else {
         return ERR_NULL;
     };
-    if !crate::nearest::separate(
-        &[ra_k, ra_c, rb_k, rb_c, rc_c, rc_k],
-        &[ro_c, ro_k, ro_cv, ro_kn],
+    if !crate::nearest::separate(&[ra_k, ra_c, rb_k, rb_c], &[ro_c, ro_k, ro_cv, ro_kn]) {
+        return ERR_NULL;
+    }
+
+    if rational_a > 1 || rational_b > 1 || closed > 1 || !(1..=MAX_REFIT_DEGREE).contains(&degree) {
+        return ERR_INPUT;
+    }
+    if number == 0 || !SAMPLE_RANGE.contains(&samples) || !tolerance.is_finite() || tolerance <= 0.0
+    {
+        return ERR_REFIT_REQUEST;
+    }
+
+    let (na, nb) = match (
+        source_nurbs(
+            order_a,
+            rational_a,
+            knots_a,
+            knot_count_a,
+            cvs_a,
+            cv_doubles_a,
+        ),
+        source_nurbs(
+            order_b,
+            rational_b,
+            knots_b,
+            knot_count_b,
+            cvs_b,
+            cv_doubles_b,
+        ),
     ) {
-        return ERR_NULL;
-    }
-
-    if rational_a > 1
-        || rational_b > 1
-        || closed > 1
-        || number == 0
-        || !(1..=MAX_REFIT_DEGREE).contains(&degree)
-        || !tolerance.is_finite()
-        || tolerance <= 0.0
-        || initial_samples < 2
-        || (cand_cv_count == 0 && cand_knot_count != 0)
-    {
-        return ERR_INPUT;
-    }
-
-    let (Some(ka), Some(ca), Some(kb), Some(cb)) = (
-        crate::checked_slice(knots_a, knot_count_a),
-        crate::checked_slice(cvs_a, cv_doubles_a),
-        crate::checked_slice(knots_b, knot_count_b),
-        crate::checked_slice(cvs_b, cv_doubles_b),
-    ) else {
-        return ERR_NULL;
+        (Ok(na), Ok(nb)) => (na, nb),
+        (Err(code), _) | (_, Err(code)) => return code,
     };
-    if ka
-        .iter()
-        .chain(ca)
-        .chain(kb)
-        .chain(cb)
-        .any(|v| !v.is_finite())
-    {
-        return -12;
-    }
-    let Some(na) = crate::nearest::Nurbs::new(order_a, ka, ca, rational_a == 1) else {
-        return ERR_INPUT;
+    let (pa, pb) = match (
+        equal_arc_samples(&na, samples, length_tolerance),
+        equal_arc_samples(&nb, samples, length_tolerance),
+    ) {
+        (Ok(pa), Ok(pb)) => (pa, pb),
+        (Err(code), _) | (_, Err(code)) => return code,
     };
-    let Some(nb) = crate::nearest::Nurbs::new(order_b, kb, cb, rational_b == 1) else {
-        return ERR_INPUT;
-    };
-
-    let candidate = if cand_cv_count > 0 {
-        let (Some(cc), Some(ck)) = (
-            crate::checked_slice(cand_ctrl, cand_ctrl_len),
-            crate::checked_slice(cand_knots, cand_knot_len),
-        ) else {
-            return ERR_NULL;
-        };
-        if cc.iter().chain(ck).any(|v| !v.is_finite()) {
-            return -12;
-        }
-        if cand_knot_count != cand_cv_count + degree - 1 {
-            return ERR_INPUT;
-        }
-        let mut rows = Vec::with_capacity(number);
-        for chunk in cc.chunks_exact(cand_cv_count * 3) {
-            let pts: Vec<P3> = chunk
-                .chunks_exact(3)
-                .filter_map(|p| Some([*p.first()?, *p.get(1)?, *p.get(2)?]))
-                .collect();
-            rows.push(pts);
-        }
-        Some((rows, ck.to_vec()))
-    } else {
-        None
-    };
+    let candidate = tween_refit_core(&pa, &pb, number, degree, tolerance, closed == 1).ok();
 
     let spec = RefitSpec {
         number,
         degree,
         tolerance,
         closed: closed == 1,
-        initial_samples,
+        initial_samples: samples,
     };
     let (ctrls, knots) = match tween_refit_nurbs_core(&na, &nb, spec, candidate) {
         Ok(res) => res,
@@ -2439,7 +2530,7 @@ mod tests {
         let mut cv_count = MaybeUninit::<usize>::new(777);
         let mut knot_count = MaybeUninit::<usize>::new(888);
         let rc = unsafe {
-            narwhal_pure_core_tween_refit_nurbs_v1(
+            narwhal_pure_core_tween_refit_nurbs_v2(
                 4,
                 0,
                 ka.as_ptr(),
@@ -2457,10 +2548,7 @@ mod tests {
                 0.01,
                 0,
                 200,
-                std::ptr::null(),
-                0,
-                std::ptr::null(),
-                0,
+                0.01,
                 small_c.as_mut_ptr().cast::<f64>(),
                 small_c.len(),
                 big_k.as_mut_ptr().cast::<f64>(),
@@ -2477,7 +2565,7 @@ mod tests {
         let mut out_c = [MaybeUninit::<f64>::uninit(); 256 * 3];
         let mut out_k = [MaybeUninit::<f64>::uninit(); 260];
         let rc_overlap = unsafe {
-            narwhal_pure_core_tween_refit_nurbs_v1(
+            narwhal_pure_core_tween_refit_nurbs_v2(
                 4,
                 0,
                 ka.as_ptr(),
@@ -2495,10 +2583,7 @@ mod tests {
                 0.01,
                 0,
                 200,
-                std::ptr::null(),
-                0,
-                std::ptr::null(),
-                0,
+                0.01,
                 out_c.as_mut_ptr().cast::<f64>(),
                 out_c.len(),
                 out_k.as_mut_ptr().cast::<f64>(),
@@ -2511,7 +2596,7 @@ mod tests {
 
         // OK case writes valid initialized outputs into MaybeUninit buffers.
         let rc_ok = unsafe {
-            narwhal_pure_core_tween_refit_nurbs_v1(
+            narwhal_pure_core_tween_refit_nurbs_v2(
                 4,
                 0,
                 ka.as_ptr(),
@@ -2529,10 +2614,7 @@ mod tests {
                 0.01,
                 0,
                 200,
-                std::ptr::null(),
-                0,
-                std::ptr::null(),
-                0,
+                0.01,
                 out_c.as_mut_ptr().cast::<f64>(),
                 out_c.len(),
                 out_k.as_mut_ptr().cast::<f64>(),

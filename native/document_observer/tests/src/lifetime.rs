@@ -7,8 +7,8 @@
 
 /// Environment of every lifetime child. The scratch adapter builds its Observer
 /// WITHOUT the receipt's compact proof, so the compact Linux default would refuse it
-/// by name: lifetime is proven on the legacy row route here, and the product lifetime
-/// suites then run the staged pair under compact.
+/// by name. All lifetime children explicitly use the legacy row route; compact
+/// behavior is independently qualified against the same binary pair.
 pub fn lifetime_child_env(core: &str) -> [(&'static str, String); 3] {
     [
         ("NARWHAL_APPLICATION_CORE", core.to_string()),
@@ -280,7 +280,7 @@ pub fn run_lifetime(args: &LifetimeArgs) -> Result<(), String> {
         return Err("Rust decoder differs from ordinary qualification".into());
     }
 
-    let watched = vec![
+    let mut watched = vec![
         here.join("observer.cpp"),
         here.join("lifetime_fixture.py"),
         here.join("test_master_lifetime.py"),
@@ -292,6 +292,17 @@ pub fn run_lifetime(args: &LifetimeArgs) -> Result<(), String> {
         root.join("narwhal3d/kernel/__init__.py"),
         root.join("narwhal3d/model.py"),
     ];
+    watched.push(lib_parent.join("libnarwhal_document_observer.so"));
+    for rel in [
+        "Cargo.toml",
+        "Cargo.lock",
+        "build.rs",
+        "native_sdk.cpp",
+        "observer_abi.h",
+        "src/lib.rs",
+    ] {
+        watched.push(here.join(rel));
+    }
     let mut frozen = BTreeMap::new();
     for path in &watched {
         frozen.insert(path.to_string_lossy().into_owned(), sha256_file(path)?);
@@ -532,6 +543,7 @@ pub fn run_lifetime(args: &LifetimeArgs) -> Result<(), String> {
         fs::write(&candidate, cpp_source.replacen(old, new, 1))
             .map_err(|err| format!("failed to write candidate cpp: {err}"))?;
         let mutated_library = directory.join("_narwhal_document_observer.so");
+        crate::qualify_cmd::build_native_variant(&root, &candidate, &source_tree, &archives)?;
         let build_cmd = linux_compile_command(&LinuxCompileInputs {
             candidate_source: &candidate,
             library: &mutated_library,
@@ -567,6 +579,7 @@ pub fn run_lifetime(args: &LifetimeArgs) -> Result<(), String> {
                     "label": "control",
                     "status": "GREEN",
                     "sha256": sha256_file(&mutated_library)?,
+                    "native_abi_sha256": sha256_file(&directory.join("libnarwhal_document_observer.so"))?,
                 }]),
             );
         }
@@ -641,6 +654,7 @@ pub fn run_lifetime(args: &LifetimeArgs) -> Result<(), String> {
         "abi": 1,
         "platform": "linux-x86_64",
         "library_sha256": sha256_file(&args.library)?,
+        "native_abi_sha256": sha256_file(&lib_parent.join("libnarwhal_document_observer.so"))?,
         "host_sha256": proof_host_sha256,
         "source_sha256": source_sha,
         "loader_sha256": loader_sha,
@@ -727,6 +741,11 @@ pub fn run_lifetime(args: &LifetimeArgs) -> Result<(), String> {
             .ok_or_else(|| "invalid library filename".to_string())?;
         fs::copy(&args.library, pair.join(lib_name))
             .map_err(|err| format!("failed to copy library: {err}"))?;
+        fs::copy(
+            lib_parent.join("libnarwhal_document_observer.so"),
+            pair.join("libnarwhal_document_observer.so"),
+        )
+        .map_err(|e| e.to_string())?;
         fs::copy(&qualified, pair.join("build.json"))
             .map_err(|err| format!("failed to copy qualified build.json: {err}"))?;
         let assembly = unique_dir(dest_parent, ".lifetime-assembly-")?;

@@ -232,43 +232,34 @@ except ImportError:
 
 try:
     import rhino3dm as r3
-    from OCP.BRepAdaptor import BRepAdaptor_Surface
-    from OCP.GeomAbs import GeomAbs_CurveType, GeomAbs_SurfaceType
-    from OCP.TopAbs import TopAbs_ShapeEnum
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
-
     bridge = _load("narwhal3d.bridge", "narwhal3d/bridge.py")
     sweep = _load("narwhal3d.sweep", "narwhal3d/sweep.py")
+    probes = _load("native_shape_probes", "spike/native_shape_probes.py")
 
     def master_faces(shape):
-        out, exp = [], TopExp_Explorer(shape, TopAbs_ShapeEnum.TopAbs_FACE)
-        while exp.More():
-            out.append(BRepAdaptor_Surface(TopoDS.Face(exp.Current())))
-            exp.Next()
-        return out
+        return probes.face_facts(shape)
 
     R, r_sec = 10.0, 2.0
     arc = bridge.make_arc((R, 0, 0), (R * math.cos(math.pi / 4), R * math.sin(math.pi / 4), 0), (0, R, 0))
     circle = r3.NurbsCurve.CreateFromCircle(r3.Circle(r_sec))
     swept_m = bridge._kernel().master_of(sweep.sweep1(arc, circle))
     faces = master_faces(swept_m) if swept_m is not None else []
-    rev = len(faces) == 1 and faces[0].GetType() == GeomAbs_SurfaceType.GeomAbs_SurfaceOfRevolution
-    sec = faces[0].BasisCurve() if rev else None
-    check(rev and sec is not None and sec.GetType() == GeomAbs_CurveType.GeomAbs_Circle
-          and abs(sec.Circle().Radius() - r_sec) < 1e-12, "sweep1 arc SurfaceOfRevolution")
+    rev = len(faces) == 1 and faces[0]["type"] == probes.REVOLUTION
+    sec = faces[0]["p"] if rev else None
+    check(rev and sec is not None and sec[0] == probes.CIRCLE
+          and abs(sec[1] - r_sec) < 1e-12, "sweep1 arc SurfaceOfRevolution")
 
     torus_m = bridge._kernel().master_of(sweep.pipe(arc, r_sec, cap="None"))
     check(torus_m is not None, f"pipe arc analytic ({bridge.last_occt_decline()})")
     if torus_m is not None:
-        tor = master_faces(torus_m)[0].Torus()
+        tor = master_faces(torus_m)[0]["p"]
         check(bridge._occt().face_types(torus_m) == {"TORUS": 1}
-              and abs(tor.MajorRadius() - R) < 1e-12 and abs(tor.MinorRadius() - r_sec) < 1e-12, "exact TORUS")
+              and abs(tor[0] - R) < 1e-12 and abs(tor[1] - r_sec) < 1e-12, "exact TORUS")
 
     straight = r3.LineCurve(r3.Point3d(0, 0, 0), r3.Point3d(0, 0, 10)).ToNurbsCurve()
     cyl_f = master_faces(bridge._kernel().master_of(sweep.sweep1(straight, circle)))
-    check(len(cyl_f) == 1 and cyl_f[0].GetType() == GeomAbs_SurfaceType.GeomAbs_Cylinder
-          and abs(cyl_f[0].Cylinder().Radius() - r_sec) < 1e-12, "sweep1 straight cylinder")
+    check(len(cyl_f) == 1 and cyl_f[0]["type"] == probes.CYLINDER
+          and abs(cyl_f[0]["p"][0] - r_sec) < 1e-12, "sweep1 straight cylinder")
 
     c1 = r3.NurbsCurve.CreateFromCircle(r3.Circle(5.0))
     c2 = r3.NurbsCurve.CreateFromCircle(r3.Circle(3.0))

@@ -9,6 +9,7 @@
 //! faces for the same answer).
 
 use crate::camera::Camera;
+use crate::pick_index::{Window, CHUNK, GROUP};
 use crate::tess::{Shaded, Wires, P3};
 use narwhal_selection_core::narwhal_nearest_projected_polylines_f64;
 
@@ -21,7 +22,7 @@ pub struct Pick {
     pub by_wire: bool,
 }
 
-fn ray_triangle(o: P3, d: P3, a: P3, b: P3, c: P3) -> Option<f64> {
+pub(crate) fn ray_triangle(o: P3, d: P3, a: P3, b: P3, c: P3) -> Option<f64> {
     let s = |p: P3, q: P3| [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
     let x = |p: P3, q: P3| {
         [
@@ -57,26 +58,74 @@ pub fn pick_face(cam: &Camera, shaded: &Shaded, x: f64, y: f64) -> Option<(u32, 
     first_hit(shaded, o, d)
 }
 
-pub fn first_hit(shaded: &Shaded, o: P3, d: P3) -> Option<(u32, f64)> {
-    let mut best: Option<(u32, f64)> = None;
-    for (k, t) in shaded.triangles.iter().enumerate() {
-        let [a, b, c] = t.map(|i| shaded.positions[i as usize]);
-        if let Some(hit) = ray_triangle(o, d, a, b, c) {
-            if best.is_none_or(|(_, bt)| hit < bt) {
-                best = Some((shaded.owner[k], hit));
+/// Calls `f` with each triangle the unit ray meets within `far`, in order; `f` returns
+/// the new `far`. Triangles in boxes the ray misses are skipped. (A ray in a triangle's
+/// own plane has no meaningful hit there; one reported outside the triangle's box by
+/// rounding alone is not found.)
+fn each_hit(shaded: &Shaded, o: P3, d: P3, mut far: f64, mut f: impl FnMut(u32, f64) -> f64) {
+    let boxes = shaded.boxes();
+    let part = CHUNK * GROUP;
+    for (g, group) in shaded.triangles.chunks(part).enumerate() {
+        if boxes.is_some_and(|b| !b.groups[g].ray_may_hit(o, d, far)) {
+            continue;
+        }
+        for (c, chunk) in group.chunks(CHUNK).enumerate() {
+            if boxes.is_some_and(|b| !b.chunks[g * GROUP + c].ray_may_hit(o, d, far)) {
+                continue;
+            }
+            for (k, t) in chunk.iter().enumerate() {
+                let [a, b, c3] = t.map(|i| shaded.positions[i as usize]);
+                if let Some(hit) = ray_triangle(o, d, a, b, c3).filter(|t| *t < far) {
+                    far = f(shaded.owner[g * part + c * CHUNK + k], hit);
+                }
             }
         }
     }
+}
+
+/// The nearest triangle along the unit ray, the first of equals.
+pub fn first_hit(shaded: &Shaded, o: P3, d: P3) -> Option<(u32, f64)> {
+    let mut best = None;
+    each_hit(shaded, o, d, f64::INFINITY, |owner, t| {
+        best = Some((owner, t));
+        t
+    });
     best
+}
+
+/// Whether a triangle meets the unit ray nearer than `far`; stops at the first.
+pub fn blocked(shaded: &Shaded, o: P3, d: P3, far: f64) -> bool {
+    let mut any = false;
+    each_hit(shaded, o, d, far, |_, _| {
+        any = true;
+        f64::NEG_INFINITY
+    });
+    any
 }
 
 /// Picks the object under window pixel `(x, y)` (y down). `shaded` enables occlusion.
 pub fn pick(cam: &Camera, shaded: &Shaded, wires: &Wires, x: f64, y: f64) -> Option<Pick> {
-    let face = pick_face(cam, shaded, x, y);
-    let n = wires.owner.len();
+    // Only the polylines that may be drawn within the aperture, in document order.
+    let near: Vec<usize> = match wires.boxes() {
+        Some(b) if !b.finite => Vec::new(),
+        Some(b) => {
+            let window = Window::new(cam, [x, y], [x, y], CURVE_PICK_PX);
+            (0..wires.owner.len())
+                .filter(|&k| window.may_touch(&b.lines[k]))
+                .collect()
+        }
+        None => (0..wires.owner.len()).collect(),
+    };
+    let n = near.len();
     if n > 0 {
         let matrix = cam.view_projection();
-        let flat: Vec<f64> = wires.points.iter().flatten().copied().collect();
+        let mut flat: Vec<f64> = Vec::new();
+        let mut offsets = vec![0u64];
+        for &k in &near {
+            let line = &wires.points[wires.offsets[k] as usize..wires.offsets[k + 1] as usize];
+            flat.extend(line.iter().flatten());
+            offsets.push((flat.len() / 3) as u64);
+        }
         let mouse = [x - cam.x0, cam.height - (y - cam.y0)];
         let (mut seg, mut par, mut dist, mut valid) =
             (vec![0u64; n], vec![0.0; n], vec![0.0; n], vec![0u8; n]);
@@ -85,8 +134,8 @@ pub fn pick(cam: &Camera, shaded: &Shaded, wires: &Wires, x: f64, y: f64) -> Opt
             narwhal_nearest_projected_polylines_f64(
                 matrix.as_ptr(),
                 flat.as_ptr(),
-                wires.points.len(),
-                wires.offsets.as_ptr(),
+                flat.len() / 3,
+                offsets.as_ptr(),
                 n,
                 cam.width,
                 cam.height,
@@ -98,36 +147,31 @@ pub fn pick(cam: &Camera, shaded: &Shaded, wires: &Wires, x: f64, y: f64) -> Opt
             )
         };
         if status == 0 {
-            let mut best: Option<(usize, f64)> = None;
-            for k in 0..n {
-                if valid[k] == 0 || dist[k] > CURVE_PICK_PX {
-                    continue;
-                }
-                // Occlusion: the wire point's distance against the first face hit.
-                let start = wires.offsets[k] as usize + seg[k] as usize;
+            // The nearest visible one, the first of equals: nearest first, so that hidden
+            // wires farther from the pixel than the answer cost no occlusion ray.
+            let mut order: Vec<usize> = (0..n)
+                .filter(|&k| valid[k] != 0 && dist[k] <= CURVE_PICK_PX)
+                .collect();
+            order.sort_by(|&a, &b| dist[a].total_cmp(&dist[b]));
+            let seen = order.into_iter().find(|&k| {
+                // Occlusion: the wire point's distance against the faces before it.
+                let start = wires.offsets[near[k]] as usize + seg[k] as usize;
                 let (a, b) = (wires.points[start], wires.points[start + 1]);
                 let p = [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * par[k]);
                 let (eye, dir) = cam.ray_to(p);
                 let depth = (0..3).map(|i| (p[i] - eye[i]).powi(2)).sum::<f64>().sqrt();
-                if let Some((_, t)) = first_hit(shaded, eye, dir) {
-                    // OURS: 1e-4 relative slack; an edge lies on its own faces.
-                    if t < depth * (1.0 - 1e-4) {
-                        continue;
-                    }
-                }
-                if best.is_none_or(|(_, bd)| dist[k] < bd) {
-                    best = Some((k, dist[k]));
-                }
-            }
-            if let Some((k, _)) = best {
+                // OURS: 1e-4 relative slack; an edge lies on its own faces.
+                !blocked(shaded, eye, dir, depth * (1.0 - 1e-4))
+            });
+            if let Some(k) = seen {
                 return Some(Pick {
-                    object: wires.owner[k],
+                    object: wires.owner[near[k]],
                     by_wire: true,
                 });
             }
         }
     }
-    face.map(|(object, _)| Pick {
+    pick_face(cam, shaded, x, y).map(|(object, _)| Pick {
         object,
         by_wire: false,
     })

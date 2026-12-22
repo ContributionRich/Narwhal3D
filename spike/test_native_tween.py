@@ -18,10 +18,9 @@ from narwhal3d import native_tween as native
 
 try:
     import rhino3dm as r3
-    from narwhal3d import tween
 except ImportError:
     r3 = None
-    tween = None
+tween = native.tween_curves
 
 
 def bits(x):
@@ -56,15 +55,16 @@ class TweenHost(unittest.TestCase):
                 a, b = r3.CommonObject.Decode(case["a"]), r3.CommonObject.Decode(case["b"])
                 self.assertTrue(a.IsValid and b.IsValid)
                 before = native._native_calls
-                out = (tween.sample_point_tweens(a, b, case["number"], case["samples"], case["flip"])
-                       if case["samples"] else tween.compatible_tweens(a, b, case["number"], case["flip"]))
+                out = tween(a, b, case["number"], flip=case["flip"],
+                            **(dict(method="SamplePoints", sample_number=case["samples"])
+                               if case["samples"] else {}))
                 self.assertGreater(native._native_calls, before)
                 self.assertEqual([snapshot(c) for c in out], case["expected"])
 
     @unittest.skipIf(r3 is None, "rhino3dm unavailable")
     def test_small_production_requires_native(self):
         before = native._native_calls
-        self.assertEqual(len(tween.compatible_tweens(curve(), curve(10))), 1)
+        self.assertEqual(len(tween(curve(), curve(10))), 1)
         self.assertEqual(native._native_calls, before + 1)
 
     @unittest.skipIf(r3 is None, "rhino3dm unavailable")
@@ -78,12 +78,12 @@ class TweenHost(unittest.TestCase):
         kb = ka.Duplicate()
         kb.Knots[3] = kb.Knots[3] + .1
         ops = {
-            "number": lambda: tween.compatible_tweens(a, b, 0),
-            "structure": lambda: tween.compatible_tweens(a, mismatch),
-            "sample-number": lambda: tween.sample_point_tweens(a, b, 0, 4),
-            "sample-range": lambda: tween.sample_point_tweens(a, b, 1, 1),
-            "zero-weight": lambda: tween.compatible_tweens(zero, r3.Circle(2).ToNurbsCurve()),
-            "knots": lambda: tween.compatible_tweens(ka, kb),
+            "number": lambda: tween(a, b, 0),
+            "structure": lambda: tween(a, mismatch),
+            "sample-number": lambda: tween(a, b, 0, method="SamplePoints", sample_number=4),
+            "sample-range": lambda: tween(a, b, 1, method="SamplePoints", sample_number=1),
+            "zero-weight": lambda: tween(zero, r3.Circle(2).ToNurbsCurve()),
+            "knots": lambda: tween(ka, kb),
         }
         self.assertEqual(len(data["errors"]), 6)
         for expected in data["errors"]:
@@ -93,9 +93,9 @@ class TweenHost(unittest.TestCase):
                 self.assertIs(type(caught.exception), ValueError)
                 self.assertEqual(str(caught.exception), expected["message"])
         with self.assertRaisesRegex(ValueError, "SampleNumber must be 2..9999"):
-            tween.sample_point_tweens(a, b, 1, 10000)
+            tween(a, b, 1, method="SamplePoints", sample_number=10000)
         with self.assertRaisesRegex(ValueError, "requires equal degree and control-point structure"):
-            tween.compatible_tweens(a, r3.Circle(2).ToNurbsCurve())
+            tween(a, r3.Circle(2).ToNurbsCurve())
 
     def test_python_marshalling_shape_refusals(self):
         for first, second in [([], []), ([(0, 0, 1)], [(0, 0, 1)]), ([(0, 0, 0, 1)], [])]:
@@ -143,14 +143,13 @@ class TweenHost(unittest.TestCase):
     def test_no_curve_construction_after_failure(self):
         a, b = curve(), curve(1)
         with patch.object(native, "interpolate", side_effect=RuntimeError("native unavailable")), \
-                patch.object(tween.r3, "NurbsCurve", side_effect=AssertionError("must not construct")):
+                patch.object(r3, "NurbsCurve", side_effect=AssertionError("must not construct")):
             with self.assertRaisesRegex(RuntimeError, "native unavailable"):
-                tween.compatible_tweens(a, b)
-        with patch.object(tween, "_equal_arc_samples", return_value=[(float(i), 0.0, 0.0) for i in range(10)]), \
-                patch.object(native, "refit", side_effect=RuntimeError("native unavailable")), \
-                patch.object(tween.r3, "NurbsCurve", side_effect=AssertionError("must not construct")):
+                tween(a, b)
+        with patch.object(native, "refit_nurbs", side_effect=RuntimeError("native unavailable")), \
+                patch.object(r3, "NurbsCurve", side_effect=AssertionError("must not construct")):
             with self.assertRaisesRegex(RuntimeError, "native unavailable"):
-                tween.refit_tweens(a, b, 1, tolerance=0.01)
+                tween(a, b, 1, method="Refit", sample_number=200, tolerance=0.01)
 
     @unittest.skipIf(r3 is None, "rhino3dm unavailable")
     def test_refit_incompatible_curves_tolerance_structure_and_monotonicity(self):
@@ -166,7 +165,7 @@ class TweenHost(unittest.TestCase):
             b.Knots[i] = v
         tol = 0.01
         before = native._native_calls
-        refitted = tween.refit_tweens(a, b, 1, tolerance=tol)[0]
+        refitted = tween(a, b, 1, method="Refit", sample_number=200, tolerance=tol)[0]
         self.assertGreater(native._native_calls, before)
         self.assertTrue(refitted.IsValid)
         self.assertEqual(refitted.Degree, 3)
@@ -176,7 +175,7 @@ class TweenHost(unittest.TestCase):
         self.assertTrue(all(abs(x) < 1e-10 for x in k[:3]))
         self.assertTrue(all(abs(x - 1.0) < 1e-10 for x in k[3 + inner:]))
         self.assertTrue(all(abs(k[3 + i] - (i + 1) / (inner + 1)) < 1e-10 for i in range(inner)))
-        sampled = tween.sample_point_tweens(a, b, 1, 100)[0]
+        sampled = tween(a, b, 1, method="SamplePoints", sample_number=100)[0]
         prep_s = nearest.PreparedCurve(sampled)
         ref_len = arclength.length_of(refitted)
         max_dev = max(
@@ -184,7 +183,7 @@ class TweenHost(unittest.TestCase):
             for i in range(200)
         )
         self.assertLessEqual(max_dev, tol)
-        tweens3 = tween.refit_tweens(a, b, 3, tolerance=tol)
+        tweens3 = tween(a, b, 3, method="Refit", sample_number=200, tolerance=tol)
         self.assertEqual(len(tweens3), 3)
         prep_a = nearest.PreparedCurve(a)
         for i in range(50):
@@ -194,19 +193,7 @@ class TweenHost(unittest.TestCase):
             self.assertLess(d0, d1)
             self.assertLess(d1, d2)
         with self.assertRaises(ValueError):
-            tween.refit_tweens(a, b, 1, tolerance=0.0)
-
-    def test_refit_closed_degree1_n4_and_jagged_width(self):
-        tri_a = [(0.0, 0.0, 0.0), (2.0, 0.0, 0.0), (1.0, 2.0, 0.0), (0.0, 0.0, 0.0)]
-        tri_b = [(0.0, 0.0, 2.0), (2.0, 0.0, 2.0), (1.0, 2.0, 2.0), (0.0, 0.0, 2.0)]
-        ctrls, knots = native.refit(tri_a, tri_b, 1, degree=1, tolerance=0.01, closed=True)
-        self.assertEqual(len(ctrls), 1)
-        self.assertEqual(len(ctrls[0]), 4)
-        self.assertEqual(len(knots), 4)
-        self.assertTrue(all(abs(pt[2] - 1.0) < 1e-10 for pt in ctrls[0]))
-        jagged = [(0.0, 0.0), (1.0, 0.0, 0.0, 0.0), (2.0, 0.0, 0.0), (3.0, 0.0, 0.0)]
-        with self.assertRaisesRegex(ValueError, "invalid Tween point width"):
-            native.refit(jagged, tri_b, 1, degree=1, tolerance=0.01, closed=True)
+            tween(a, b, 1, method="Refit", sample_number=200, tolerance=0.0)
 
     @staticmethod
     def _lobe_nurbs_data(lobes, y_base, amp):
@@ -230,31 +217,23 @@ class TweenHost(unittest.TestCase):
         return (4, False, knots, cvs)
 
     def test_refit_nurbs_between_samples_excursion_and_adaptive_refit(self):
-        # 199 translated lobes with 200 equal-length samples: straight-line candidate y=5.0
+        # 199 translated lobes with 200 equal-length samples: the first fit, a straight line y=5.0,
         # has zero sampled error on 200 trough points, yet exact qualification must reject it.
         a199 = self._lobe_nurbs_data(199, 0.0, 1.5)
         b199 = self._lobe_nurbs_data(199, 10.0, 1.5)
-        straight_cand = (
-            [[(0.0, 5.0, 0.0), (66.0, 5.0, 0.0), (133.0, 5.0, 0.0), (199.0, 5.0, 0.0)]],
-            [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
-        )
         with self.assertRaisesRegex(ValueError, "Refit could not converge within document tolerance"):
             native.refit_nurbs(
                 a199, b199, 1, degree=3, tolerance=0.01, closed=False,
-                initial_samples=200, candidate=straight_cand,
+                samples=200,
             )
 
-        # 19 translated lobes with 20 equal-length samples: straight-line candidate y=5.0
+        # 19 translated lobes with 20 equal-length samples: the first fit, a straight line y=5.0,
         # must be rejected and adaptively refined to capture the 0.8-unit excursions.
         a19 = self._lobe_nurbs_data(19, 0.0, 0.8)
         b19 = self._lobe_nurbs_data(19, 10.0, 0.8)
-        straight19 = (
-            [[(0.0, 5.0, 0.0), (6.0, 5.0, 0.0), (13.0, 5.0, 0.0), (19.0, 5.0, 0.0)]],
-            [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
-        )
         ctrls, knots = native.refit_nurbs(
             a19, b19, 1, degree=3, tolerance=0.01, closed=False,
-            initial_samples=20, candidate=straight19,
+            samples=20,
         )
         self.assertGreater(len(ctrls[0]), 4)
         self.assertEqual(len(knots), len(ctrls[0]) + 2)
@@ -275,12 +254,12 @@ class TweenHost(unittest.TestCase):
         a199 = make_lobe_curve(199, 0.0, 1.5)
         b199 = make_lobe_curve(199, 10.0, 1.5)
         with self.assertRaisesRegex(ValueError, "Refit could not converge within document tolerance"):
-            tween.refit_tweens(a199, b199, 1, tolerance=0.01)
+            tween(a199, b199, 1, method="Refit", sample_number=200, tolerance=0.01)
 
         a19 = make_lobe_curve(19, 0.0, 0.8)
         b19 = make_lobe_curve(19, 10.0, 0.8)
         tol = 0.01
-        refitted = tween.refit_tweens(a19, b19, 1, tolerance=tol, sample_number=20)[0]
+        refitted = tween(a19, b19, 1, method="Refit", sample_number=20, tolerance=tol)[0]
         self.assertGreater(len(refitted.Points), 4)
         prep_r = nearest.PreparedCurve(refitted)
         for k in range(19):

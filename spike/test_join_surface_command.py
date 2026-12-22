@@ -133,10 +133,14 @@ def touching_curves():
 
 def coplanar_pair(gap):
     """Two coplanar unit squares in the z=0 plane, `gap` apart in u (worker-style)."""
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
-    from OCP.gp import gp_Pln, gp_Ax3
-    first = BRepBuilderAPI_MakeFace(gp_Pln(gp_Ax3()), 0., 1., 0., 1.).Face()
-    second = BRepBuilderAPI_MakeFace(gp_Pln(gp_Ax3()), 1.0 + gap, 2.0, 0., 1.).Face()
+    def square(u0, u1):
+        corners = [(u0, 0., 0.), (u1, 0., 0.), (u1, 1., 0.), (u0, 1., 0.)]
+        loop = [{"ctype": "line", "a": list(corners[i]), "b": list(corners[(i + 1) % 4])}
+                for i in range(4)]
+        face = occt.from_recipe({"kind": "planar_face", "loops": [loop]})
+        assert occt.face_types(face) == {"PLANE": 1}
+        return face
+    first, second = square(0., 1.), square(1.0 + gap, 2.0)
     return [("left", bridge.occt_backed(first, occt.native_master_recipe(first))),
             ("right", bridge.occt_backed(second, occt.native_master_recipe(second)))]
 
@@ -187,14 +191,11 @@ def doc(ctx):
 
 
 def exact_payload(geom):
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
     master = kernel.master_of(geom)
     if master is None:
         return geom.Encode()
-    # Use the existing kernel policy on a PRIVATE copy, not live source faces.
-    copy = BRepBuilderAPI_Copy(master, True, False).Shape()
-    occt.document_clear_cache_flags(copy)
-    return occt.shape_to_bytes(copy, triangles=False)
+    # Serialization only reads the native master; the canonical form is the kernel policy.
+    return occt.document_canonical_brep(occt.shape_to_bytes(master, triangles=False))
 
 
 def history_doc(ctx):

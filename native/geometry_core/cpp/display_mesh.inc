@@ -667,6 +667,22 @@ bool topology_kind(const std::uint32_t kind, TopAbs_ShapeEnum& type) {
 // its own BinTools blob (the map key: its location and orientation as first met).
 // Kinds 4 (solid occurrences in explorer order), 5 (a compound's direct children) and 6 (a
 // face's outer wire) are traversals, not unique maps.
+extern "C" std::int32_t narwhal_occt_adapter_exact_face_part(
+    const std::uint8_t* input, std::size_t length, std::uint32_t index,
+    std::uint8_t* output, std::size_t capacity, std::size_t* required,
+    std::uint32_t* face_count) noexcept {
+  try {
+    ShapeMap faces;
+    map_shapes(decoded_distance_shape(input, length), TopAbs_FACE, faces);
+    *face_count = static_cast<std::uint32_t>(faces.Extent());
+    *required = 0;
+    if (index == 0 || index > *face_count) return kOk;
+    return copy_serialized(serialize_shape(faces.FindKey(static_cast<int>(index))), output, capacity, required);
+  } catch (const std::invalid_argument&) { return kMalformedBrep;
+  } catch (const Standard_Failure&) { return kKernelFailure;
+  } catch (...) { return kUnexpectedFailure; }
+}
+
 extern "C" std::int32_t narwhal_occt_adapter_subshapes(
     const std::uint8_t* data, const std::size_t length, const std::uint32_t kind,
     void* const sink_context, void (*const sink)(void*, const std::uint8_t*, std::size_t)) noexcept {
@@ -878,6 +894,222 @@ extern "C" std::int32_t narwhal_occt_adapter_validation_threads(const std::int32
   } catch (...) {
     return kUnexpectedFailure;
   }
+}
+
+// Independent stock OCCT integration, not the application's span-safe rule.
+extern "C" int narwhal_occt_adapter_crease_raw_area(
+    const std::uint8_t* data, std::size_t length, double eps, double* out) noexcept {
+  try {
+    const auto shape = deserialize_shape(data,length);
+    GProp_GProps props;
+    BRepGProp::SurfaceProperties(shape,props,eps);
+    const auto centre = props.CentreOfMass();
+    out[0] = props.Mass(); out[1] = centre.X(); out[2] = centre.Y(); out[3] = centre.Z();
+    for (int i = 0; i < 4; ++i) if (!std::isfinite(out[i])) return kKernelFailure;
+    return kOk;
+  } catch (...) { return kKernelFailure; }
+}
+
+// Preserve the original probe's OCCT constructors, independently of recipe
+// replay. These exact fixtures exercise the bit-identical unknotted fast path.
+extern "C" int narwhal_occt_adapter_crease_area_fixture(
+    std::uint32_t kind, const std::uint8_t* cap, std::size_t length,
+    std::uint8_t* output, std::size_t capacity, std::size_t* required) noexcept {
+  try {
+    TopoDS_Shape shape;
+    switch (kind) {
+      case 0: shape = BRepPrimAPI_MakeBox(4,4,4).Shape(); break;
+      case 1: shape = BRepPrimAPI_MakeCylinder(2,5).Shape(); break;
+      case 2: shape = BRepPrimAPI_MakeCone(5,3,6).Shape(); break;
+      case 3: shape = BRepPrimAPI_MakeSphere(3).Shape(); break;
+      case 4: shape = BRepPrimAPI_MakeTorus(5,1).Shape(); break;
+      case 5: shape = BRepAlgoAPI_Cut(BRepPrimAPI_MakeBox(4,4,4).Shape(),
+          BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(2,2,-1),gp_Dir(0,0,1)),1,6).Shape()).Shape(); break;
+      case 6: {
+        const auto box = BRepPrimAPI_MakeBox(4,4,4).Shape();
+        BRepFilletAPI_MakeFillet fillet(box);
+        for (TopExp_Explorer it(box,TopAbs_EDGE);it.More();it.Next()) fillet.Add(.5,TopoDS::Edge(it.Current()));
+        shape = fillet.Shape(); break;
+      }
+      case 7: {
+        BRepOffsetAPI_ThruSections ruled(true,true);
+        for (int i = 0; i < 2; ++i) {
+          const gp_Circ circle(gp_Ax2(gp_Pnt(2*i,0,5*i),gp_Dir(0,0,1)),2);
+          ruled.AddWire(BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(circle).Edge()).Wire());
+        }
+        ruled.Build();
+        if (!ruled.IsDone()) return kKernelFailure;
+        shape = ruled.Shape(); break;
+      }
+      case 8: {
+        const auto face = deserialize_shape(cap,length);
+        if (face.ShapeType() != TopAbs_FACE) return kInvalidArgument;
+        shape = BRepPrimAPI_MakeRevol(face,gp_Ax1(gp_Pnt(-1,0,0),gp_Dir(0,1,0)),
+                                     std::acos(-1.)/2.).Shape(); break;
+      }
+      case 9: shape = BRepPrimAPI_MakePrism(BRepBuilderAPI_MakeFace(gp_Pln(),0,2,0,3).Face(),
+                                           gp_Vec(0,0,1)).Shape(); break;
+      default: return kInvalidArgument;
+    }
+    if (shape.IsNull()) return kKernelFailure;
+    return copy_serialized(serialize_shape(shape),output,capacity,required);
+  } catch (...) { return kKernelFailure; }
+}
+
+// Read both active topology range and spline support from the exact edge.
+extern "C" int narwhal_occt_adapter_wrapped_edge_domain(
+    const std::uint8_t* data, std::size_t length, double* out) noexcept {
+  try {
+    ShapeMap edges;
+    map_shapes(deserialize_shape(data,length),TopAbs_EDGE,edges);
+    if (edges.Extent() != 1) return kInvalidArgument;
+    const BRepAdaptor_Curve edge(TopoDS::Edge(edges.FindKey(1)));
+    if (edge.GetType() != GeomAbs_BSplineCurve) return kInvalidArgument;
+    const auto curve = edge.BSpline();
+    out[0] = edge.FirstParameter(); out[1] = edge.LastParameter();
+    out[2] = curve->FirstParameter(); out[3] = curve->LastParameter();
+    return kOk;
+  } catch (...) { return kKernelFailure; }
+}
+
+// Exact extrusion fixtures with real pcurve trims. The literal UV geometry
+// and the independent TopExp/classifier checks do not use the crease hatcher.
+extern "C" int narwhal_occt_adapter_crease_trim_fixture(
+    const std::uint8_t* data, std::size_t length, std::uint32_t mode,
+    std::uint8_t* output, std::size_t capacity, std::size_t* required,
+    double* facts) noexcept {
+  try {
+    const auto shape = deserialize_shape(data, length);
+    Handle(Geom_SurfaceOfLinearExtrusion) surface;
+    for (TopExp_Explorer face(shape, TopAbs_FACE); face.More(); face.Next()) {
+      surface = Handle(Geom_SurfaceOfLinearExtrusion)::DownCast(
+          BRep_Tool::Surface(TopoDS::Face(face.Current())));
+      if (!surface.IsNull()) break;
+    }
+    if (surface.IsNull()) return kInvalidArgument;
+    if (mode == 3) return copy_serialized(serialize_shape(
+        BRepBuilderAPI_MakeEdge(surface->BasisCurve()).Edge()),output,capacity,required);
+    const auto line = [](const gp_Pnt2d& a, const gp_Pnt2d& b) -> Handle(Geom2d_Line) {
+      return new Geom2d_Line(a,gp_Dir2d(gp_Vec2d(a,b)));
+    };
+    const auto loop = [&](const std::array<gp_Pnt2d,4>& points) {
+      BRepBuilderAPI_MakeWire wire;
+      for (std::size_t i = 0; i < points.size(); ++i) {
+        const auto& a = points[i]; const auto& b = points[(i+1)%points.size()];
+        wire.Add(BRepBuilderAPI_MakeEdge(line(a,b),surface,0.,a.Distance(b)).Edge());
+      }
+      return wire.Wire();
+    };
+    TopoDS_Face face;
+    if (mode < 2) {
+      auto outer = loop({gp_Pnt2d(0,0),gp_Pnt2d(2,0),gp_Pnt2d(2,2),gp_Pnt2d(0,3)});
+      auto hole = loop({gp_Pnt2d(.75,.8),gp_Pnt2d(.75,1.4),gp_Pnt2d(1.25,1.4),gp_Pnt2d(1.25,.8)});
+      BRepBuilderAPI_MakeFace maker(surface,outer,true);
+      maker.Add(hole);
+      face = maker.Face();
+      BRepLib::BuildCurves3d(face);
+      if (!BRepCheck_Analyzer(face).IsValid()) return kKernelFailure;
+      ShapeMap wires;
+      map_shapes(face,TopAbs_WIRE,wires);
+      if (wires.Extent() != 2 ||
+          BRepClass_FaceClassifier(face,gp_Pnt2d(1.,1.1),1e-9).State() != TopAbs_OUT ||
+          BRepClass_FaceClassifier(face,gp_Pnt2d(1.,.4),1e-9).State() != TopAbs_IN ||
+          BRepClass_FaceClassifier(face,gp_Pnt2d(1.,2.),1e-9).State() != TopAbs_IN) return kPolicyRefused;
+      gp_Vec offset(0.,0.,0.);
+      if (mode == 1) {
+        offset = gp_Vec(17.,-11.,4.);
+        gp_Trsf transform;
+        transform.SetTranslation(offset);
+        face = TopoDS::Face(face.Moved(TopLoc_Location(transform)));
+      }
+      const auto base = surface->Value(1.,0.).Translated(offset);
+      const auto gap = surface->Value(1.,1.1).Translated(offset);
+      facts[0] = base.Z(); facts[1] = surface->Direction().Z();
+      facts[2] = gap.X(); facts[3] = gap.Y(); facts[4] = gap.Z();
+    } else {
+      const std::array<gp_Pnt2d,4> corners{gp_Pnt2d(1,0),gp_Pnt2d(2,0),
+          gp_Pnt2d(2+4e-6,2),gp_Pnt2d(1-6e-7,2)};
+      std::array<TopoDS_Vertex,4> vertices;
+      BRep_Builder builder;
+      TopoDS_Wire wire;
+      builder.MakeWire(wire);
+      for (int i = 0; i < 4; ++i) {
+        vertices[i] = BRepBuilderAPI_MakeVertex(surface->Value(corners[i].X(),corners[i].Y())).Vertex();
+        builder.UpdateVertex(vertices[i],1e-5);
+      }
+      const std::array<gp_Pnt2d,4> exact{gp_Pnt2d(1,0),gp_Pnt2d(2,0),gp_Pnt2d(2,2),gp_Pnt2d(1,2)};
+      for (int i = 0; i < 4; ++i) {
+        const int j = (i+1)%4;
+        if (i == 2) {
+          TColgp_Array1OfPnt2d poles(1,3);
+          poles.SetValue(1,corners[2]); poles.SetValue(2,gp_Pnt2d(1.5,2.1)); poles.SetValue(3,corners[3]);
+          TColStd_Array1OfReal knots(1,2); knots.SetValue(1,0.); knots.SetValue(2,1.);
+          TColStd_Array1OfInteger mult(1,2); mult.Init(3);
+          Handle(Geom2d_BSplineCurve) top = new Geom2d_BSplineCurve(poles,knots,mult,2);
+          builder.Add(wire,BRepBuilderAPI_MakeEdge(top,surface,vertices[i],vertices[j],0.,1.).Edge());
+        } else {
+          builder.Add(wire,BRepBuilderAPI_MakeEdge(line(exact[i],exact[j]),surface,
+              vertices[i],vertices[j],0.,exact[i].Distance(exact[j])).Edge());
+        }
+      }
+      face = BRepBuilderAPI_MakeFace(surface,wire,true).Face();
+      BRepLib::BuildCurves3d(face);
+      double v0,v1;
+      BRepTools::UVBounds(face,facts[0],facts[1],v0,v1);
+    }
+    return copy_serialized(serialize_shape(face),output,capacity,required);
+  } catch (...) { return kKernelFailure; }
+}
+
+// Regression witness independent of the crease generator. A face compound
+// measures the trimmed boundary, not zero distance to a solid's interior.
+extern "C" int narwhal_occt_adapter_crease_membership(
+    const std::uint8_t* data, std::size_t length, const double* points,
+    std::size_t count, double* distances) noexcept {
+  try {
+    const auto shape = deserialize_shape(data, length);
+    ShapeMap faces;
+    map_shapes(shape, TopAbs_FACE, faces);
+    if (faces.Extent() == 0) return kInvalidArgument;
+    BRep_Builder builder;
+    TopoDS_Compound boundary;
+    builder.MakeCompound(boundary);
+    for (int i = 1; i <= faces.Extent(); ++i) builder.Add(boundary, faces.FindKey(i));
+    for (std::size_t i = 0; i < count; ++i) {
+      const auto* p = points + 3*i;
+      const auto vertex = BRepBuilderAPI_MakeVertex(gp_Pnt(p[0],p[1],p[2])).Vertex();
+      BRepExtrema_DistShapeShape distance(vertex, boundary);
+      distance.Perform();
+      if (!distance.IsDone() || !std::isfinite(distance.Value())) return kKernelFailure;
+      distances[i] = distance.Value();
+    }
+    return kOk;
+  } catch (...) { return kKernelFailure; }
+}
+
+// Independent fixture check: no tangent normalization or orientation decisions.
+extern "C" int narwhal_occt_adapter_stationary_derivative_orders(
+    const std::uint8_t* data, std::size_t length, double expected_knot,
+    std::uint32_t* orders) noexcept {
+  try {
+    ShapeMap edges;
+    map_shapes(deserialize_shape(data, length), TopAbs_EDGE, edges);
+    if (edges.Extent() != 1) return kInvalidArgument;
+    double first = 0., last = 0.;
+    const auto curve = Handle(Geom_BSplineCurve)::DownCast(
+        BRep_Tool::Curve(TopoDS::Edge(edges.FindKey(1)), first, last));
+    if (curve.IsNull() || curve->NbKnots() != 3 || curve->Knot(2) != expected_knot)
+      return kInvalidArgument;
+    for (int side = 0; side < 2; ++side) {
+      orders[side] = 0;
+      for (int order = 1; order <= curve->Degree(); ++order) {
+        const double magnitude = curve->LocalDN(expected_knot, 1+side, 2+side, order).Magnitude();
+        if (!std::isfinite(magnitude)) return kKernelFailure;
+        if (magnitude != 0.) { orders[side] = static_cast<std::uint32_t>(order); break; }
+      }
+    }
+    return kOk;
+  } catch (...) { return kKernelFailure; }
 }
 
 // occt_backend.extrusion_kink_parameters: the exact interior G1 breaks (extrusion_kinks, the

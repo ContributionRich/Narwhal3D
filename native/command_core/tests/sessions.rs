@@ -3655,6 +3655,10 @@ use narwhal_command_core::extrude::{
     EXTRUDE_BOTH_SIDES, EXTRUDE_DELETE_INPUT, EXTRUDE_SOLID, EXTRUDE_SPLIT_AT_TANGENTS,
     EXTRUDE_TO_BOUNDARY,
 };
+use narwhal_command_core::extrude::{
+    EXTRUDE_CMD_BOTH_SIDES, EXTRUDE_CMD_CLAMPED, EXTRUDE_CMD_DELETE_INPUT,
+    EXTRUDE_CMD_KEEP_ORIGINAL, EXTRUDE_CMD_SOLID, EXTRUDE_CMD_SPLIT_HALVES,
+};
 
 /// The remembered distance is process state, so ExtrudeCrv tests run one at a time and this
 /// holds the value they expect.
@@ -4194,6 +4198,118 @@ fn extrude_crv_refusals_stay_at_the_base_revision_and_state_is_validated() {
         "ExtrudeCrv: pick the base point for extrusion distance"
     );
     nc_session_destroy(s);
+}
+
+#[test]
+fn unified_extrude_plans_straight_and_tapered_surfaces() {
+    let mut default = remembered();
+    let (s, first) = create_command(92, 0, ptr::null());
+    assert_eq!(first.transition, 1);
+    assert!(
+        first
+            .prompt
+            .starts_with("Select curves or surfaces to Extrude"),
+        "{}",
+        first.prompt
+    );
+    assert_eq!(feed(s, &text(1, 0, "Prof")).unwrap().transition, 1);
+    let framed = feed(s, &curve_point(2, [0.0; 3], "0,0,1")).unwrap();
+    assert_eq!((framed.transition, framed.message.as_str()), (1, ""));
+    let eff = feed(s, &text(3, 0, "5")).unwrap();
+    assert_eq!(
+        (eff.transition, eff.effect_kind, eff.effect_revision),
+        (2, 88, 0),
+        "{}",
+        eff.message
+    );
+    // Solid defaults No, as ExtrudeSrf: no flag bits at all by default.
+    assert_eq!(eff.point, [5.0, 0.0, 0.0]);
+    assert_eq!(effect_names(s, 3, eff.effect).unwrap(), vec!["Prof"]);
+    assert_eq!(
+        effect_points(s, 3, eff.effect).unwrap(),
+        [[5.0, 0.0, 0.0], [0.0, 0.0, 1.0]]
+    );
+    let claimed = claim(s, 3, eff.effect, 0).unwrap();
+    assert_eq!((claimed.effect_kind, claimed.effect_revision), (88, 0));
+    let done = resolve(
+        s,
+        &outcome(3, eff.effect, 1, OUTCOME_APPLIED, "Extrusion_1"),
+    )
+    .unwrap();
+    assert_eq!(
+        (done.transition, done.message.as_str()),
+        (3, "Created Extrusion_1 (h=5)")
+    );
+    *default = 5.0;
+    nc_session_destroy(s);
+
+    // Tapered: the popup's Mode and DraftAngle; 100 degrees is clamped to 89 and flagged.
+    let (s, _) = create_command(92, 0, ptr::null());
+    feed(s, &text(1, 0, "Prof")).unwrap();
+    feed(s, &curve_point(2, [0.0; 3], "0,0,1")).unwrap();
+    assert_eq!(feed(s, &text(3, 0, "Mode=Tapered")).unwrap().transition, 1);
+    assert_eq!(
+        feed(s, &text(4, 0, "DraftAngle=100")).unwrap().transition,
+        1
+    );
+    let eff = feed(s, &text(5, 0, "10")).unwrap();
+    let points = effect_points(s, 5, eff.effect).unwrap();
+    assert_eq!(points[0][2], 89.0);
+    assert!((points[0][1] as u32) & EXTRUDE_CMD_CLAMPED != 0);
+    nc_session_destroy(s);
+
+    // BothSides with a taper asks the host to build and join two halves.
+    let (s, _) = create_command(92, 0, ptr::null());
+    feed(s, &text(1, 0, "Prof")).unwrap();
+    feed(s, &curve_point(2, [0.0; 3], "0,0,1")).unwrap();
+    feed(s, &text(3, 0, "Mode=Tapered")).unwrap();
+    feed(s, &text(4, 0, "BothSides=Yes")).unwrap();
+    let eff = feed(s, &text(5, 0, "4")).unwrap();
+    let flags = effect_points(s, 5, eff.effect).unwrap()[0][1] as u32;
+    assert_eq!(
+        flags & (EXTRUDE_CMD_BOTH_SIDES | EXTRUDE_CMD_SPLIT_HALVES),
+        EXTRUDE_CMD_BOTH_SIDES | EXTRUDE_CMD_SPLIT_HALVES
+    );
+    nc_session_destroy(s);
+}
+
+#[test]
+fn unified_extrude_keep_original_vetoes_delete_input() {
+    // OURS: KeepOriginal is not a reference option; with DeleteInput=Yes it keeps the input.
+    let run = |opts: &[&str]| {
+        let (s, _) = create_command(92, 0, ptr::null());
+        feed(s, &text(1, 0, "Prof")).unwrap();
+        feed(s, &curve_point(2, [0.0; 3], "0,0,1")).unwrap();
+        let mut seq = 3;
+        for o in opts {
+            assert_eq!(feed(s, &text(seq, 0, o)).unwrap().transition, 1, "{o}");
+            seq += 1;
+        }
+        let eff = feed(s, &text(seq, 0, "5")).unwrap();
+        let flags = effect_points(s, seq, eff.effect).unwrap()[0][1] as u32;
+        nc_session_destroy(s);
+        let request = narwhal_command_core::extrude::ExtrudeCommandRequest {
+            names: vec!["Prof".into()],
+            direction: [0.0, 0.0, 1.0],
+            distance: 5.0,
+            taper_deg: 0.0,
+            flags,
+        };
+        (flags, request.removes_input())
+    };
+    let (flags, removes) = run(&[]);
+    assert_eq!(flags & (EXTRUDE_CMD_SOLID | EXTRUDE_CMD_DELETE_INPUT), 0);
+    assert!(!removes, "the input stays by default");
+    let (flags, removes) = run(&["Solid=Yes"]);
+    assert_ne!(flags & EXTRUDE_CMD_SOLID, 0);
+    assert!(!removes);
+    let (_, removes) = run(&["DeleteInput=Yes"]);
+    assert!(removes, "DeleteInput alone removes the input");
+    let (flags, removes) = run(&["DeleteInput=Yes", "KeepOriginal=Yes"]);
+    assert_ne!(flags & EXTRUDE_CMD_KEEP_ORIGINAL, 0);
+    assert!(!removes, "KeepOriginal keeps the input despite DeleteInput");
+    let (_, removes) = run(&["KeepOriginal=Yes"]);
+    assert!(!removes);
 }
 
 fn loft(revision: u64) -> SessionHandle {
@@ -5326,8 +5442,8 @@ fn reserved_command_ids_and_effect_kinds_are_refused_and_never_collide() {
     // Defined and reserved values together cover 1..=N with no gap and no overlap, so an
     // implemented family keeps its reserved number and nobody can claim a reserved one.
     for (table, used, last) in [
-        (RESERVED_COMMAND_IDS, &commands, 91),
-        (RESERVED_EFFECT_KINDS, &effects, 87),
+        (RESERVED_COMMAND_IDS, &commands, 92),
+        (RESERVED_EFFECT_KINDS, &effects, 88),
     ] {
         let mut all: Vec<u32> = used.clone();
         for &(value, name) in table {

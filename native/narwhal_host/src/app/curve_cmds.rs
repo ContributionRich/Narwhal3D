@@ -28,7 +28,7 @@ fn curve(ctrl: &[P3], knots: Vec<f64>, degree: usize) -> NurbsCurve {
     }
 }
 
-/// Python `conics.make_rational_quadratic(p0, p1, p2, weights)`: one exact rational
+/// The same net as pure_core's `conic_from_weight`: one exact rational
 /// quadratic NURBS -- order 3, clamped knots `[0, 0, 1, 1]`, homogeneous CVs `p * w`.
 fn rational_quadratic(p: &[[f64; 3]; 3], w: &[f64; 3]) -> NurbsCurve {
     NurbsCurve {
@@ -509,7 +509,7 @@ impl App {
         ))
     }
 
-    /// MEASURED `CatenaryCmd.execute` (`catenary.make_curve` / `make_mode_curve` are the
+    /// MEASURED `CatenaryCmd.execute` (`catenary_plan` / `catenary_mode_plan` call the same
     /// pure_core planners; tolerance = the document's 0.01).
     fn catenary(&mut self, r: &CurveRequest) -> Result<(String, bool), String> {
         use narwhal_pure_core::{catenary as cm, coil};
@@ -566,7 +566,7 @@ impl App {
         ))
     }
 
-    /// MEASURED `ConicCmd.execute` (`conics.make_conic` / `rho_from_point`, pure_core).
+    /// MEASURED `ConicCmd.execute` (`conic_from_rho` / `conic_rho_from_point`, pure_core).
     fn conic(&mut self, r: &CurveRequest) -> Result<(String, bool), String> {
         use narwhal_pure_core::conic_modes as cm;
         if !r.conic_constraint.is_empty() {
@@ -601,7 +601,7 @@ impl App {
     /// MEASURED `ConicCmd.execute` constrained path (Python twin): the constrained pick
     /// resolves the nearest document curve at the pick, `conic_modes.solve_conic_mode`
     /// places the apex as the exact intersection of the constrained tangent line and the
-    /// opposite-end tangent guide line, and `conics.make_rational_quadratic` builds the
+    /// opposite-end tangent guide line, and `rational_quadratic` builds the
     /// exact rational quadratic -- no polyline, no faceting anywhere.
     ///
     /// OURS: Python validates the curve constraint when the constrained point is PICKED

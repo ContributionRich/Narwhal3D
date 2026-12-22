@@ -280,6 +280,90 @@ mod tests {
         ));
     }
 
+    /// A recipe-backed cylinder retains its recipe, exact master and three analytic
+    /// faces through cross-document Paste and both document formats.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn exact_recipes_and_faces_travel_and_reopen() {
+        use crate::document::Geometry;
+        let mut a = app();
+        let recipe = r#"{"kind":"cylinder","radius":2,"height":4}"#;
+        let bytes = crate::exact::replay(recipe).unwrap();
+        a.history
+            .add(
+                &mut a.scene.doc,
+                Geometry::Solid(crate::exact::Source::Recipe(recipe.into())),
+            )
+            .unwrap();
+        a.scene.rebuild();
+        a.sync();
+        a.scene.selected = vec![0];
+        typed(&mut a, "CopyToClipboard\n");
+        let src = doc(&a)
+            .object(hd::Id(a.scene.doc.objects[0].id))
+            .unwrap()
+            .clone();
+        let m = src.master.clone().expect("a master");
+        let mut b = app();
+        b.clipboard = Box::new(MemoryClipboard(a.clipboard.get()));
+        typed(&mut b, "Paste\n");
+        assert_eq!(b.scene.doc.objects.len(), 1, "{}", last(&b));
+        let o = doc(&b).object(hd::Id(b.scene.doc.objects[0].id)).unwrap();
+        let n = o.master.as_ref().expect("the master travelled");
+        assert_eq!(n.sha256, m.sha256);
+        assert_eq!(n.bintools, m.bintools);
+        assert_eq!(n.bintools.as_ref(), bytes);
+        assert_eq!(o.geometry.recipe(), Some(recipe));
+        assert_eq!(o.geometry.recipe(), src.geometry.recipe());
+        let display = crate::exact::tessellate(
+            "pasted",
+            &crate::exact::Source::Master(n.bintools.to_vec()),
+            0.01,
+        )
+        .unwrap();
+        let mut types: Vec<_> = display.faces.iter().map(|f| f.surface_type).collect();
+        types.sort();
+        assert_eq!(
+            types,
+            [0, 0, 1],
+            "two planes and one exact cylindrical face"
+        );
+        let pasted_id = o.id;
+        let dir = std::env::temp_dir().join(format!("h1137-solid-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for extension in ["3dm", "narwhal"] {
+            let path = dir.join(format!("pasted.{extension}"));
+            b.history.authority.as_mut().unwrap().save(&path).unwrap();
+            let (reopened, _, lost) = crate::authority::Authority::open_reported(&path).unwrap();
+            assert!(lost.is_empty(), "{lost:?}");
+            let saved = reopened.doc.object(pasted_id).unwrap();
+            assert_eq!(saved.geometry.recipe(), Some(recipe));
+            let master = saved.master.as_ref().expect("reopened analytic master");
+            let d = crate::exact::tessellate(
+                "reopened",
+                &crate::exact::Source::Master(master.bintools.to_vec()),
+                0.01,
+            )
+            .unwrap();
+            let mut t: Vec<_> = d.faces.iter().map(|f| f.surface_type).collect();
+            t.sort();
+            assert_eq!(t, [0, 0, 1]);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+        let o = doc(&b).object(pasted_id).unwrap();
+        // The master key is re-keyed on paste; the representation stays exact.
+        let tag = |g: &hd::Geometry| {
+            g.user_string("Narwhal3D:Representation")
+                .map(str::to_string)
+        };
+        assert_eq!(tag(&o.geometry).as_deref(), Some("analytic-master"));
+        assert_eq!(tag(&o.geometry), tag(&src.geometry));
+        assert!(matches!(
+            b.scene.doc.objects[0].geometry,
+            Geometry::Solid(crate::exact::Source::Recipe(_))
+        ));
+    }
+
     /// The keys: with an idle empty line Ctrl+C/Ctrl+V act on objects; with text on the
     /// line, or ordinary text on the clipboard, they stay the command line's.
     #[test]

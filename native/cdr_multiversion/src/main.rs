@@ -425,14 +425,34 @@ fn decode(package: &[u8]) -> Result<Decoded, String> {
 }
 
 fn write_v17(request_path: &PathBuf, output: &PathBuf) -> Result<(), String> {
-    use tracedraw_core::{BezPath, Color, Document, Layer, Shape, ShapeKind, Size, Stroke};
-
     let bytes =
         fs::read(request_path).map_err(|error| format!("cannot read write request: {error}"))?;
+    let package = encode_v17(&bytes)?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(output)
+        .map_err(|error| format!("cannot create CDR output: {error}"))?;
+    file.write_all(&package)
+        .and_then(|_| file.sync_all())
+        .map_err(|error| format!("cannot write CDR output: {error}"))
+}
+
+/// The version and shape count of a CorelDRAW v16-v18 package, by the strict reader
+/// (the reopen certification).
+pub fn reopen(package: &[u8]) -> Result<(u16, usize), String> {
+    decode(package).map(|d| (d.version, d.report.shapes))
+}
+
+/// The `write17` request (JSON) as a strictly reopened CDR v17 package: the bytes the
+/// helper writes. Also the native host's Print (through the library target).
+pub fn encode_v17(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    use tracedraw_core::{BezPath, Color, Document, Layer, Shape, ShapeKind, Size, Stroke};
+
     if bytes.len() as u64 > MAX_PACKAGE_BYTES {
         return Err("CDR write request exceeds the input limit".to_owned());
     }
-    let request: WriteRequest = serde_json::from_slice(&bytes)
+    let request: WriteRequest = serde_json::from_slice(bytes)
         .map_err(|error| format!("invalid CDR write request: {error}"))?;
     if !request.page_w_mm.is_finite()
         || !request.page_h_mm.is_finite()
@@ -527,14 +547,7 @@ fn write_v17(request_path: &PathBuf, output: &PathBuf) -> Result<(), String> {
     if checked.version != 17 || checked.report.shapes != expected_shapes {
         return Err("CDR v17 output failed strict reopen certification".to_owned());
     }
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(output)
-        .map_err(|error| format!("cannot create CDR output: {error}"))?;
-    file.write_all(&package)
-        .and_then(|_| file.sync_all())
-        .map_err(|error| format!("cannot write CDR output: {error}"))
+    Ok(package)
 }
 
 fn run() -> Result<(), String> {

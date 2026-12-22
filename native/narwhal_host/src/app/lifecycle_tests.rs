@@ -1,0 +1,232 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! #1136: ordered, cancellable startup jobs, the non-blocking Open and the ordered
+//! shutdown (cancel load, prefs, autosave finish).
+use super::lifecycle::{startup_jobs, sweep_stages, StartupJob};
+use super::load_open_tests::{public_fixture, scratch};
+use super::tests::{app, last, typed};
+use super::*;
+use narwhal_host_document::autosave::{pending_recoveries, AutosaveSettings};
+use narwhal_ui_core::routing::Key;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+fn last_stage() -> PathBuf {
+    crate::load_open::LAST_STAGE
+        .with(|s| s.borrow().clone())
+        .expect("a load ran on this thread")
+}
+
+/// Runs the job turn until nothing is pending (bounded).
+fn drain(a: &mut App) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while a.jobs_pending() {
+        a.service_jobs();
+        assert!(Instant::now() < deadline, "jobs did not finish");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn direct_count(file: &Path) -> usize {
+    crate::authority::Authority::open_reported(file)
+        .unwrap()
+        .1
+        .objects
+        .len()
+}
+
+/// A recovery file left by a "crashed" session, in its own AutoSave folder.
+fn crashed_recovery() -> AutosaveSettings {
+    let dir = scratch("autosave").parent().unwrap().join("autosave");
+    std::fs::create_dir_all(&dir).unwrap();
+    let settings = AutosaveSettings::resolve(None, &dir, Some("0.000001"));
+    let mut a = app();
+    a.autosave_settings = Some(settings.clone());
+    a.autosave_tick(Instant::now()).unwrap();
+    typed(&mut a, "Line\n0,0,0\n4,0,0\n");
+    std::thread::sleep(Duration::from_millis(5));
+    assert!(a.autosave_tick(Instant::now()).unwrap());
+    a.autosave.as_mut().unwrap().2.wait().unwrap();
+    drop(a); // crash: the recovery file stays
+    assert_eq!(pending_recoveries(&settings.folder).unwrap().len(), 1);
+    settings
+}
+
+#[test]
+fn startup_order_is_sweep_then_file_or_recovery_offer() {
+    let s = AutosaveSettings::resolve(None, Path::new("/x"), None);
+    let f = PathBuf::from("/a.3dm");
+    let with = startup_jobs(Some(f.clone()), &s);
+    assert!(matches!(with[0], StartupJob::SweepStages));
+    assert!(matches!(&with[1], StartupJob::Open(p) if *p == f));
+    assert_eq!(
+        with.len(),
+        2,
+        "a given file: no recovery offer (today's rule)"
+    );
+    let without = startup_jobs(None, &s);
+    assert!(matches!(without[1], StartupJob::OfferRecovery(_)));
+}
+
+/// Async Open returns at once; the document is committed only by the job turn.
+#[test]
+fn async_open_returns_before_commit_then_commits() {
+    let file = public_fixture("dxf_export/curves.3dm");
+    let mut a = app();
+    a.async_open = true;
+    typed(&mut a, &format!("Open {}\n", file.display()));
+    assert!(last(&a).starts_with("Opening"), "{}", last(&a));
+    assert!(a.loading(), "the load is in flight, not waited for");
+    assert_eq!(a.scene.doc.objects.len(), 0, "nothing committed yet");
+    drain(&mut a);
+    assert!(last(&a).starts_with("Opened"), "{}", last(&a));
+    assert_eq!(a.scene.doc.objects.len(), direct_count(&file));
+    assert!(!last_stage().exists(), "stage removed");
+}
+
+/// A typed command after an async Open runs on the opened document.
+#[test]
+fn command_after_async_open_runs_after_it() {
+    let file = public_fixture("dxf_export/curves.3dm");
+    let mut a = app();
+    a.async_open = true;
+    typed(&mut a, &format!("Open {}\nSelAll\n", file.display()));
+    assert!(!a.loading());
+    let n = direct_count(&file);
+    assert!(n > 0);
+    assert_eq!(a.scene.doc.objects.len(), n);
+    assert_eq!(a.scene.selected.len(), n, "SelAll saw the opened objects");
+}
+
+/// Esc cancels a startup Open: stage removed, document untouched, the queue goes on.
+#[test]
+fn esc_cancels_startup_open_and_the_queue_continues() {
+    let file = public_fixture("dxf_export/curves.3dm");
+    let settings = crashed_recovery();
+    let mut a = app();
+    a.async_open = true;
+    a.queue_startup(vec![
+        StartupJob::Open(file),
+        StartupJob::OfferRecovery(settings.clone()),
+    ]);
+    let job = a.startup.pop_front().unwrap();
+    a.run_startup_job(job);
+    assert!(a.loading());
+    a.key(Key::Esc, 0, "");
+    assert!(last(&a).starts_with("Open cancelled"), "{}", last(&a));
+    assert!(!a.loading());
+    assert!(
+        !last_stage().exists(),
+        "cancelled stage drained and removed"
+    );
+    drain(&mut a);
+    assert_eq!(
+        a.scene.doc.objects.len(),
+        0,
+        "the cancelled file never committed"
+    );
+    assert!(
+        matches!(a.doc_prompt, Some(super::docstate::DocPrompt::Recover(_))),
+        "the next startup job (recovery offer) still ran"
+    );
+    std::fs::remove_dir_all(&settings.folder).ok();
+}
+
+/// Queued startup jobs run in order, one at a time: the last Open wins.
+#[test]
+fn startup_jobs_run_in_queue_order() {
+    let first = public_fixture("dxf_export/curves.3dm");
+    let second = scratch("solids.3dm");
+    narwhal_host_document::testing::write_fixture(&second).unwrap();
+    let mut a = app();
+    a.async_open = true;
+    a.queue_startup(vec![
+        StartupJob::Open(first),
+        StartupJob::Open(second.clone()),
+    ]);
+    drain(&mut a);
+    assert!(
+        last(&a).contains(&second.display().to_string()),
+        "{}",
+        last(&a)
+    );
+    assert_eq!(a.scene.doc.objects.len(), direct_count(&second));
+}
+
+/// Accepting recovery goes through the executor too; Esc cancels and keeps the file.
+#[test]
+fn async_recovery_is_cancellable_then_accepted() {
+    let settings = crashed_recovery();
+    let mut a = app();
+    a.async_open = true;
+    assert!(a.offer_recovery(&settings));
+    typed(&mut a, "Yes\n");
+    assert!(a.loading(), "{}", last(&a));
+    a.key(Key::Esc, 0, "");
+    assert!(last(&a).starts_with("Recovery cancelled"), "{}", last(&a));
+    assert_eq!(pending_recoveries(&settings.folder).unwrap().len(), 1);
+    assert!(a.offer_recovery(&settings));
+    typed(&mut a, "Yes\n");
+    drain(&mut a);
+    assert!(last(&a).starts_with("Recovered 1"), "{}", last(&a));
+    assert_eq!(a.scene.doc.objects.len(), 1);
+    a.shutdown();
+    assert!(pending_recoveries(&settings.folder).unwrap().is_empty());
+    std::fs::remove_dir_all(&settings.folder).ok();
+}
+
+/// Shutdown, in order: queue dropped, load in flight cancelled (stage removed),
+/// preferences written, autosave finished (recovery file deleted).
+#[test]
+fn shutdown_cancels_load_writes_prefs_and_finishes_autosave() {
+    let dir = scratch("x").parent().unwrap().to_path_buf();
+    let settings = AutosaveSettings::resolve(None, &dir.join("as"), Some("0.000001"));
+    let mut a = app();
+    a.autosave_settings = Some(settings.clone());
+    a.autosave_tick(Instant::now()).unwrap();
+    typed(&mut a, "Line\n0,0,0\n4,0,0\n");
+    std::thread::sleep(Duration::from_millis(5));
+    assert!(a.autosave_tick(Instant::now()).unwrap());
+    let prefs = dir.join("prefs.json");
+    a.load_prefs(prefs.clone());
+    a.hud.toggle("ortho"); // a changed preference is written at exit
+    a.async_open = true;
+    a.queue_startup(vec![StartupJob::Open(public_fixture(
+        "dxf_export/curves.3dm",
+    ))]);
+    let job = a.startup.pop_front().unwrap();
+    a.run_startup_job(job);
+    a.queue_startup(vec![StartupJob::SweepStages]);
+    assert!(a.loading());
+    let errors = a.shutdown();
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(!a.jobs_pending(), "queue dropped, load cancelled");
+    assert!(!last_stage().exists(), "stage drained");
+    assert!(prefs.exists(), "preferences written");
+    assert!(
+        pending_recoveries(&settings.folder).unwrap().is_empty(),
+        "clean exit deletes the recovery file"
+    );
+    assert_eq!(
+        a.scene.doc.objects.len(),
+        1,
+        "document untouched by the cancelled load"
+    );
+}
+
+#[test]
+fn sweep_removes_only_dead_sessions_stages() {
+    let root = scratch("x").parent().unwrap().join("tmp");
+    std::fs::create_dir_all(&root).unwrap();
+    let dead = root.join("narwhal-load-4000000000-0");
+    std::fs::create_dir_all(&dead).unwrap();
+    std::fs::write(dead.join("a.stage"), b"x").unwrap();
+    let mine = root.join(format!("narwhal-load-{}-7", std::process::id()));
+    std::fs::create_dir_all(&mine).unwrap();
+    let other = root.join("narwhal-loader-1-0");
+    std::fs::create_dir_all(&other).unwrap();
+    assert_eq!(sweep_stages(&root), 1);
+    assert!(!dead.exists());
+    assert!(mine.exists(), "this session's stage kept");
+    assert!(other.exists(), "unrelated directory kept");
+    std::fs::remove_dir_all(&root).ok();
+}

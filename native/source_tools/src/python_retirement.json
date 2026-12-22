@@ -524,9 +524,9 @@
       ],
       "bytes": 2704,
       "native_adapter": "narwhal3d/native_nearest.py",
-      "native_replacement": "native/pure_core/src/planar_area.rs narwhal_pure_core_planar_area_centroid, narwhal_pure_core_curve_plane_v1, narwhal_pure_core_closed_curve_area_v1, narwhal_pure_core_combine_centroids_v1, narwhal_pure_core_angle_between_v1",
+      "native_replacement": "native/pure_core/src/planar_area.rs narwhal_pure_core_planar_area_centroid, narwhal_pure_core_curve_plane_v1, narwhal_pure_core_combine_centroids_v1, narwhal_pure_core_angle_between_v1",
       "status": "retired",
-      "reachable": "none: planar_curve_area_centroid, curve_plane, closed_curve_area, combine_centroids and angle_between require pure_core on all platforms with no Python fallback",
+      "reachable": "none: planar_curve_area_centroid, curve_plane, combine_centroids and angle_between require pure_core on all platforms with no Python fallback",
       "evidence": {
         "tests": [
           "spike/test_planar_area.py",
@@ -552,7 +552,7 @@
       ],
       "bytes": 4380,
       "native_adapter": "narwhal3d/native_nearest.py",
-      "native_replacement": "native/pure_core/src/surface_mass.rs narwhal_pure_core_nurbs_surface_mass_v1, narwhal_pure_core_nurbs_surface_mass_record_v1",
+      "native_replacement": "native/pure_core/src/surface_mass.rs narwhal_pure_core_nurbs_surface_mass_v1, narwhal_pure_core_nurbs_surface_mass_record_v1, narwhal_pure_core_surface_mass_total_v1",
       "status": "retired",
       "reachable": "none: surface_area, solid_volume, surface_area_with_error, solid_volume_with_error and grid_centroid require pure_core Gauss-Legendre NURBS quadrature with no Python grid fallback; trimmed faces without an exact OCCT shape are refused by name",
       "evidence": {
@@ -3289,8 +3289,8 @@
           "spike/test_extrusion_display_mesh.py"
         ],
         "mutants": [
-          "first derivative only: test_extrusion_creases stationary tangents RED",
-          "left one-sided tangent never reversed: test_extrusion_creases stationary tangents RED",
+          "first derivative only: exact_extrusion_kinks_distinguish_stationary_spans RED",
+          "left one-sided tangent never reversed: exact_extrusion_kinks_distinguish_stationary_spans RED",
           "only near-reversals count as breaks: kink_parameters_find_the_exact_g1_breaks_of_one_edge RED",
           "support knots outside the active domain kept: test_extrusion_creases support-knot check RED"
         ]
@@ -6172,7 +6172,7 @@
       "symbols": [
         "CatenaryCmd"
       ],
-      "bytes": 4257,
+      "bytes": 4194,
       "native_adapter": null,
       "native_replacement": "native/command_core/src/catenary_command_v1.rs CatenarySessionV1",
       "status": "twin",
@@ -6187,7 +6187,7 @@
         ]
       },
       "issue": 693,
-      "note": "Offline V1 command-session and typed-packet foundation for Catenary (#693); 0 B retired pending qualified SDK curve/point consumer and actual-host Undo/reload checks. Exact CatenaryCmd AST segment = 4257 bytes (on_option_set 190 B, _enter_default 847 B, execute 1496 B, class/steps/options 1724 B)."
+      "note": "Offline V1 command-session and typed-packet foundation for Catenary (#693); 0 B retired pending qualified SDK curve/point consumer and actual-host Undo/reload checks. Exact CatenaryCmd AST segment = 4194 bytes (on_option_set 190 B, _enter_default 847 B, execute 1433 B, class/steps/options 1724 B)."
     },
     {
       "id": "purge-layers-groups-materials-session",
@@ -12689,6 +12689,137 @@
       },
       "issue": 723,
       "note": "Offline V1 acknowledged ordering foundation for CopyToClipboard/Cut/Paste (#723); AST byte sum 2851 B (811 + 834 + 1206), 0 B retired pending qualified host activation."
+    },
+    {
+      "id": "closed-curve-area-sampling",
+      "python_file": "narwhal3d/analysis.py",
+      "symbols": [
+        "closed_curve_area"
+      ],
+      "bytes": 361,
+      "native_adapter": "narwhal3d/native_nearest.py",
+      "native_replacement": "native/pure_core/src/planar_area.rs narwhal_pure_core_planar_area_centroid",
+      "status": "retired",
+      "reachable": "none: planar_curve_area_centroid is the only curve area route and raises NativeNearestError when the library is missing; its Rust decides whether the curve is planar",
+      "evidence": {
+        "tests": [
+          "spike/test_planar_area.py",
+          "spike/test_geometry.py",
+          "spike/test_surface_mass.py",
+          "native/pure_core/src/planar_area.rs",
+          "native/pure_core/src/surface_mass.rs",
+          "native/pure_core/src/arclength.rs"
+        ],
+        "mutants": [
+          "native/pure_core/src/planar_area.rs control point check dropped: a_control_point_off_the_plane_between_the_samples_is_seen RED, restored GREEN",
+          "native/pure_core/src/surface_mass.rs volume totalled from the area columns, centroid error without its mass term: faces_total_to_the_hand_worked_area_volume_and_centroids and a_total_carries_errors_and_refuses_bad_input_untouched RED, restored GREEN",
+          "native/pure_core/src/arclength.rs unconverged span not halved: a_sharply_weighted_span_is_measured_to_its_chord RED, restored GREEN",
+          "narwhal3d/native_nearest.py IsPlanar check put back, solid flag ignored: spike/test_planar_area.py and spike/test_surface_mass.py RED, restored GREEN"
+        ]
+      },
+      "issue": 1238,
+      "note": "The 512-point polygon stood in when IsPlanar rejected a planar curve far from the origin; the exact integral now answers. Its Rust shoelace export and the native_nearest.py wrapper (571 bytes) are gone too. The per-face totals of _nurbs_mass and the centroid of grid_centroid moved to narwhal_pure_core_surface_mass_total_v1. OURS: nurbs_curve_length, behind the Length command, halves a knot span its 24-point rule has not converged on."
+    },
+    {
+      "id": "tween-construction-module",
+      "python_file": "narwhal3d/tween.py",
+      "symbols": [
+        "_data",
+        "_equal_arc_samples",
+        "sample_point_tweens",
+        "refit_tweens",
+        "compatible_tweens"
+      ],
+      "bytes": 4365,
+      "native_adapter": "narwhal3d/native_tween.py",
+      "native_replacement": "native/pure_core/src/tween.rs narwhal_pure_core_tween_samples_v1 and narwhal_pure_core_tween_refit_nurbs_v2, with the existing narwhal_pure_core_tween_plan_v1 and narwhal_pure_core_tween_knots_v1",
+      "status": "retired",
+      "reachable": "none: the whole module is deleted; TweenCurvesCmd calls native_tween.tween_curves, which raises NativeTweenError when the library is missing or incompatible",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/tween_golden.rs",
+          "spike/test_native_tween.py",
+          "spike/test_tween_curves.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/tween.rs equal parameters instead of equal lengths: tweens_of_lines_circles_and_splines_match_hand_values RED, restored GREEN",
+          "native/pure_core/src/tween.rs blend fraction (k+1)/number: tweens_of_lines_circles_and_splines_match_hand_values RED, restored GREEN",
+          "native/pure_core/src/tween.rs second refit curve replaced by the first: tweens_of_lines_circles_and_splines_match_hand_values RED, restored GREEN",
+          "native/pure_core/src/tween.rs sample range check dropped: sampled_and_refitted_tweens_refuse_bad_requests_untouched RED, restored GREEN"
+        ]
+      },
+      "issue": 1297,
+      "note": "The equal-length sampling, the first fit of a refit and the range checks were Python and now run in Rust. native_tween.tween_curves keeps the rhino3dm conversions and curve objects. native_tween.sample_lengths, refit and the caller-supplied refit candidate went with it. Expected values are worked out by hand, except one refit captured from the retired module before deletion."
+    },
+    {
+      "id": "conics-construction-module",
+      "python_file": "narwhal3d/conics.py",
+      "symbols": [
+        "_curve_from_net",
+        "rho_from_point",
+        "parabola_from_vertex",
+        "parabola_from_three",
+        "parabola_through_direction",
+        "parabola_from_focus",
+        "hyperbola_from_mode",
+        "make_rational_quadratic",
+        "make_conic"
+      ],
+      "bytes": 3748,
+      "native_adapter": "narwhal3d/native_conic_modes.py",
+      "native_replacement": "native/pure_core/src/conic_modes.rs narwhal_pure_core_conic_net_v1, with kind 7 (conic_from_weight) for a solved conic's weight and the other hyperbola branch",
+      "status": "retired",
+      "reachable": "none: the whole module is deleted; ConicCmd, ParabolaCmd, Parabola3PtCmd, HyperbolaCmd and preview.preview_parabola3pt call native_conic_modes.conic_net, which raises NativeConicModesError when the library is missing or incompatible",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/conics_net.rs",
+          "spike/test_conic.py",
+          "spike/test_conic_modes.py",
+          "spike/test_parabola.py",
+          "spike/test_parabola3pt.py",
+          "spike/test_hyperbola.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/conic_modes.rs reflection about the centre halved: hyperbola_branches_from_vertex_and_focus_worked_out_by_hand RED, restored GREEN",
+          "native/pure_core/src/conic_modes.rs middle weight not applied to x: hyperbola_branches_from_vertex_and_focus_worked_out_by_hand RED, restored GREEN",
+          "native/pure_core/src/conic_modes.rs weight sign check dropped: hyperbola_branches_from_vertex_and_focus_worked_out_by_hand RED, restored GREEN",
+          "native/pure_core/src/conic_modes.rs parabola middle point on the wrong side of the vertex: parabola_control_points_from_vertex_and_focus_worked_out_by_hand RED, restored GREEN",
+          "native/pure_core/src/conic_modes.rs half parabola middle point doubled: parabola_control_points_from_vertex_and_focus_worked_out_by_hand RED, restored GREEN"
+        ]
+      },
+      "issue": 1300,
+      "note": "Most of the module forwarded to native_conic_modes.conic_net. The weight check, the point times weight products and the BothBranches reflection in HyperbolaCmd were Python and now run in Rust. native_conic_modes.net_curve keeps only the rhino3dm curve object, built by nurbs_data.from_output. Expected values are worked out by hand from y^2 = 8x and x^2/9 - y^2/16 = 1."
+    },
+    {
+      "id": "catenary-planning-module",
+      "python_file": "narwhal3d/catenary.py",
+      "symbols": [
+        "plan",
+        "make_curve",
+        "plan_mode",
+        "make_mode_curve"
+      ],
+      "bytes": 1337,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/coil.rs narwhal_pure_core_catenary_plan_v2, with native/pure_core/src/catenary.rs narwhal_pure_core_catenary_mode_plan_v1",
+      "status": "retired",
+      "reachable": "none: the whole module is deleted; CatenaryCmd calls native_coil.catenary_plan and native_coil.catenary_mode_plan, which raise a named RuntimeError when the library is missing or incompatible",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/catenary_boundary.rs",
+          "native/pure_core/tests/catenary_golden.rs",
+          "spike/test_catenary_owned.py",
+          "spike/test_catenary_modes.py",
+          "spike/test_catenary.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/coil.rs sag added against gravity: unit_catenary_from_span_and_sag_matches_the_closed_form RED, restored GREEN",
+          "native/pure_core/src/coil.rs cosh replaced by the parabola of the same sag: unit_catenary_from_span_and_sag_matches_the_closed_form RED, restored GREEN",
+          "native/pure_core/src/coil.rs sinh tangents replaced by x / a: unit_catenary_from_span_and_sag_matches_the_closed_form RED, restored GREEN"
+        ]
+      },
+      "issue": 1299,
+      "note": "The module only forwarded to native_coil and built the curve with coil.curve_from_plan; its force_native no-op is gone. Expected values are cosh 1, sinh 1 and cosh 0.5 for a chain of span 2 and parameter 1, not captured output."
     }
   ],
   "tooling_entries": [
@@ -12897,6 +13028,155 @@
         ]
       },
       "issue": 338
+    },
+    {
+      "id": "k1-tooling-test-bug110-ocp-oracle",
+      "python_file": "spike/test_bug110.py",
+      "symbols": [
+        "worst_jacobian_ratio"
+      ],
+      "bytes": 7437,
+      "original_sha256": "917756a0ab9d33d9f7e544205e40fa64c7c445533c04323c44fc959116655482",
+      "original_git_ref": "8ba7d501",
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/movability_matrix_tests.rs",
+      "status": "retired",
+      "reachable": "none: deleted test whose only Python was an OCP Jacobian/validity oracle around the native move; the same 400-move matrix now runs in Rust with a C++ OCCT measurement probe (cpp/surface_quality.inc)",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/movability_matrix_tests.rs::bug110_multi_arc_extrusion_moves_every_part"
+        ],
+        "mutants": [
+          "Production occt_adapter.cpp keep_tangent[end] forced false (tangent arcs lose kept tangents): vertex moves across the cap plane refused -7, e.g. vertex 3 and 4 at +-5 mm Z (RED, exit 101); restored control GREEN."
+        ]
+      },
+      "issue": null
+    },
+    {
+      "id": "k1-tooling-test-bug108-ocp-oracle",
+      "python_file": "spike/test_bug108.py",
+      "symbols": [
+        "load",
+        "lobe_curve",
+        "shape_of",
+        "topology",
+        "edges_of",
+        "cap_of",
+        "cap_quality",
+        "face_area",
+        "assert_tolerances_bound_true_gaps",
+        "lift"
+      ],
+      "bytes": 10471,
+      "original_sha256": "16ff8743b64187d690f50493a33ffd64dc63d6e2d2846e9b9a473865d7f5ecd2",
+      "original_git_ref": "142cb8f4",
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/cap_edit_tests.rs",
+      "status": "retired",
+      "reachable": "none: deleted test whose Python was an OCP cap-quality/edge-gap/pole oracle around the native move; the same moves, bounds and recipe replays now run in Rust with C++ OCCT probes (cpp/surface_quality.inc); bridge.move_subobject recipe/honesty tags stay covered by spike/test_bug106.py, test_bug104_subobject_move.py and test_move_regression_07.py",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/cap_edit_tests.rs::bug108_lifting_a_six_edge_cap_corner_gives_the_reference_smooth_cap"
+        ],
+        "mutants": [
+          "Production occt_adapter.cpp Greville ramp squared on the moved end (weights = ramp*ramp): lifted lobe edge rise [0, 0.012, 0.399, 2.46, ...] vs reference [0, 0.485, 2.826, 7.02, ...] (RED, exit 101); restored control GREEN."
+        ]
+      },
+      "issue": null
+    },
+    {
+      "id": "k1-tooling-test-bug109-ocp-oracle",
+      "python_file": "spike/test_bug109.py",
+      "symbols": [
+        "load",
+        "shape_of",
+        "topology",
+        "vertex_index",
+        "cap_of",
+        "cap_quality",
+        "face_area",
+        "assert_tolerances_bound_true_gaps",
+        "move"
+      ],
+      "bytes": 10777,
+      "original_sha256": "f2c6f9b64a2b45497579fc70355b8003792c3b1966854f88297ff94081b909de",
+      "original_git_ref": "142cb8f4",
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/cap_edit_tests.rs",
+      "status": "retired",
+      "reachable": "none: deleted test whose Python was an OCP cap-quality/edge-gap/pole oracle around the native move; the same moves, bounds and recipe replays now run in Rust with C++ OCCT probes (cpp/surface_quality.inc); bridge.move_subobject recipe/honesty tags stay covered by spike/test_bug106.py, test_bug104_subobject_move.py and test_move_regression_07.py",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/cap_edit_tests.rs::bug109_sequential_six_edge_cap_edits_stay_smooth_exact_and_fast"
+        ],
+        "mutants": [
+          "Production occt_adapter.cpp height_field_frame refusing B-spline sources (no reuse of the original cap plane on a second edit): moving the other lobe end by -15 mm refused -7 (RED, exit 101); restored control GREEN."
+        ]
+      },
+      "issue": null
+    },
+    {
+      "id": "k1-tooling-test-movability-catalog-ocp-oracle",
+      "python_file": "spike/test_movability_catalog.py",
+      "symbols": [
+        "load",
+        "polyline",
+        "keyhole",
+        "slot",
+        "dome_profile",
+        "box",
+        "has_degenerate_edge",
+        "worst_jacobian_ratio"
+      ],
+      "bytes": 10063,
+      "original_sha256": "ab78e4e3c3341e6d613e60167a574c1fb8566764e55862ebc66e9d73b97db321",
+      "original_git_ref": "35757a56",
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/movability_catalog_tests.rs",
+      "status": "retired",
+      "reachable": "none: deleted test whose Python was an OCP Jacobian/validity oracle around the native move; the same 20 producer recipes (movability_fixtures.json, captured from bridge.make_* and replayed natively to the same topology) and 2,094 moves with the same KNOWN ellipsoid refusals and limits now run in Rust with C++ OCCT probes (cpp/surface_quality.inc)",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/movability_catalog_tests.rs::catalog_every_solid_moves_every_part"
+        ],
+        "mutants": [
+          "Production occt_adapter.cpp ruled_seam_option replaced by std::nullopt (seamed walls cannot be rebuilt): NARWHAL_CATALOG_ONLY=cylinder,cone vertex moves refused -7 reason 4, e.g. (cylinder, vertex, 1, [-3,0,0]) (RED, exit 101); restored control GREEN (84 moves)."
+        ]
+      },
+      "issue": null
+    },
+    {
+      "id": "k1-tooling-test-surface-movability-ocp-oracle",
+      "python_file": "spike/test_surface_movability.py",
+      "symbols": [
+        "load",
+        "polyline",
+        "arc",
+        "ring_profile",
+        "first",
+        "free_edge_count",
+        "has_degenerate_edge",
+        "worst_jacobian_ratio",
+        "distance_to",
+        "moved_rim"
+      ],
+      "bytes": 13301,
+      "original_sha256": "667430b9862e8d5f6c87203a2b559381a83d692272ff8444bac7edd7862be6ea",
+      "original_git_ref": "35757a56",
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/movability_catalog_tests.rs",
+      "status": "retired",
+      "reachable": "none: deleted test whose Python was an OCP free-edge/Jacobian/distance/bounds oracle around the native move; the 15 surface recipes captured from the producers replay natively and the 1,008 moves, revolve exactness (PLANE:2 CYLINDER:2, volume 1e-6), open-cone/quarter openness, start-angle bounds and rim-curvature checks run in Rust; make_revolve honesty stays covered by spike/audit_representation.py",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/movability_catalog_tests.rs::surface_every_open_surface_moves_every_part",
+          "native/geometry_core/src/movability_catalog_tests.rs::surface_revolve_is_exact_and_rims_keep_their_curvature"
+        ],
+        "mutants": [
+          "Production occt_adapter.cpp ruled_seam_option replaced by std::nullopt: open cone / open circle extrusion moves refused -7 (RED, exit 101); end_stretch_option skipped (rim stretch rebuilt as a ruled wall): revolved arc bulge distance 4 > 0.6 (RED, exit 101); restored controls GREEN."
+        ]
+      },
+      "issue": null
     }
   ]
 }

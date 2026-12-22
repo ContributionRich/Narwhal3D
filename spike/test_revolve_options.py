@@ -954,46 +954,34 @@ def _assert_tangent_revolve_geometry_exact(test_case, shape, tol=1e-12):
     directly against the exact analytic cylinder and torus equations rather than
     relying on BRepGProp quadrature of a NURBS-converted SurfaceOfRevolution.
     """
-    from OCP.BRepAdaptor import BRepAdaptor_Surface
-    from OCP.TopAbs import TopAbs_FACE
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
+    probes = _shape_probes()
+    from narwhal3d.kernel import occt_backend as ob
 
-    faces = []
-    exp = TopExp_Explorer(shape, TopAbs_FACE)
-    while exp.More():
-        faces.append(TopoDS.Face(exp.Current()))
-        exp.Next()
-    test_case.assertEqual(len(faces), 1)
+    facts = probes.face_facts(shape)
+    test_case.assertEqual(len(facts), 1)
+    test_case.assertEqual(facts[0]["type"], probes.REVOLUTION)
 
-    surf = BRepAdaptor_Surface(faces[0])
-    test_case.assertEqual(surf.GetType().name, "GeomAbs_SurfaceOfRevolution")
-
-    u0, u1 = surf.FirstUParameter(), surf.LastUParameter()
-    v0, v1 = surf.FirstVParameter(), surf.LastVParameter()
+    (u0, u1), (v0, v1) = facts[0]["u"], facts[0]["v"]
     test_case.assertLess(abs((u1 - u0) - 2.0 * math.pi), tol)
 
-    basis = surf.BasisCurve()
+    basis = probes.basis_edge(ob.unique_faces(shape)[0])
+    basis_facts = probes.edge_probe(basis)
+    knots = basis_facts["knots"] if basis_facts["type"] == probes.CURVE_BSPLINE else []
     v_samples = [v0 + (v1 - v0) * i / 128.0 for i in range(129)]
-    if basis.GetType().name == "GeomAbs_BSplineCurve":
-        bs = basis.BSpline()
-        for k in range(1, bs.NbKnots() + 1):
-            kv = bs.Knot(k)
-            if v0 <= kv <= v1:
-                v_samples.append(kv)
+    v_samples += [kv for kv in knots if v0 <= kv <= v1]
+
+    def basis_points(vs):
+        return probes.edge_probe(basis, 1, vs)["points"]
 
     # Check basis curve endpoints, join, span coverage, and exact distance to line+arc.
-    p_start = basis.Value(v0)
-    p_end = basis.Value(v1)
-    test_case.assertLess(math.dist((p_start.X(), p_start.Y(), p_start.Z()), (5.0, 0.0, 0.0)), tol)
-    test_case.assertLess(math.dist((p_end.X(), p_end.Y(), p_end.Z()), (4.0, 0.0, 5.0)), tol)
+    p_start, p_end = basis_points([v0, v1])
+    test_case.assertLess(math.dist(p_start, (5.0, 0.0, 0.0)), tol)
+    test_case.assertLess(math.dist(p_end, (4.0, 0.0, 5.0)), tol)
 
     hit_join = False
     has_line_interior = False
     has_arc_interior = False
-    for v in v_samples:
-        p = basis.Value(v)
-        x, y, z = p.X(), p.Y(), p.Z()
+    for v, (x, y, z) in zip(v_samples, basis_points(v_samples)):
         if math.dist((x, y, z), (5.0, 0.0, 4.0)) < tol:
             hit_join = True
         if z <= 4.0 + 1e-9:
@@ -1018,40 +1006,39 @@ def _assert_tangent_revolve_geometry_exact(test_case, shape, tol=1e-12):
     min_z = float("inf")
     max_z = float("-inf")
     grid_v = [v0 + (v1 - v0) * i / 64.0 for i in range(65)]
-    if basis.GetType().name == "GeomAbs_BSplineCurve":
-        bs = basis.BSpline()
-        for k in range(1, bs.NbKnots() + 1):
-            kv = bs.Knot(k)
-            if v0 <= kv <= v1:
-                grid_v.append(kv)
-    for ui in range(24):
-        u = u0 + (u1 - u0) * ui / 24.0
-        for v in grid_v:
-            p = surf.Value(u, v)
-            x, y, z = p.X(), p.Y(), p.Z()
-            min_z = min(min_z, z)
-            max_z = max(max_z, z)
-            rho = math.hypot(x, y)
-            if z <= 4.0 + 1e-9:
-                test_case.assertLess(abs(rho - 5.0), tol, f"cylinder rho err at u={u}, v={v}")
-                test_case.assertGreaterEqual(z, -tol)
-            else:
-                torus_err = abs(math.hypot(rho - 4.0, z - 4.0) - 1.0)
-                test_case.assertLess(torus_err, tol, f"torus err {torus_err:e} at u={u}, v={v}")
-                test_case.assertLessEqual(z, 5.0 + tol)
+    grid_v += [kv for kv in knots if v0 <= kv <= v1]
+    grid = [(u0 + (u1 - u0) * ui / 24.0, v) for ui in range(24) for v in grid_v]
+    for (u, v), sample in zip(grid, probes.face_eval(shape, 1, grid)):
+        x, y, z = sample["point"]
+        min_z = min(min_z, z)
+        max_z = max(max_z, z)
+        rho = math.hypot(x, y)
+        if z <= 4.0 + 1e-9:
+            test_case.assertLess(abs(rho - 5.0), tol, f"cylinder rho err at u={u}, v={v}")
+            test_case.assertGreaterEqual(z, -tol)
+        else:
+            torus_err = abs(math.hypot(rho - 4.0, z - 4.0) - 1.0)
+            test_case.assertLess(torus_err, tol, f"torus err {torus_err:e} at u={u}, v={v}")
+            test_case.assertLessEqual(z, 5.0 + tol)
     test_case.assertLess(abs(min_z - 0.0), tol)
     test_case.assertLess(abs(max_z - 5.0), tol)
 
 
-def _have_ocp():
-    try:
-        from OCP.BRepPrimAPI import BRepPrimAPI_MakeRevol  # noqa: F401
-        return True
-    except ImportError:
-        return False
+def _shape_probes():
+    spec = importlib.util.spec_from_file_location(
+        "native_shape_probes", ROOT / "spike" / "native_shape_probes.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
-@unittest.skipUnless(_HAVE_RHINO3DM and _have_ocp(), "requires rhino3dm and OCP")
+# GeomAbs_SurfaceType names, as the original OCCT-binding checks spelled them.
+_SURFACE_NAMES = ("PLANE", "CYLINDER", "CONE", "SPHERE", "TORUS", "BEZIERSURFACE",
+                  "BSPLINESURFACE", "SURFACEOFREVOLUTION", "SURFACEOFEXTRUSION",
+                  "OFFSETSURFACE", "OTHERSURFACE")
+
+
+@unittest.skipUnless(_HAVE_RHINO3DM, "requires rhino3dm")
 class RevolveSplitAtTangentsOcpRecipeTests(unittest.TestCase):
     """Cross-platform exact OCCT verification of SplitAtTangents profile recipes (#344)."""
 
@@ -1059,104 +1046,29 @@ class RevolveSplitAtTangentsOcpRecipeTests(unittest.TestCase):
     def setUpClass(cls):
         cls.bridge = _load_pkg_module("bridge", "narwhal3d/bridge.py")
 
-    @staticmethod
-    def _wire_from_profile_recipe(profile):
-        from OCP.BRepBuilderAPI import (
-            BRepBuilderAPI_MakeEdge,
-            BRepBuilderAPI_MakePolygon,
-            BRepBuilderAPI_MakeWire,
-        )
-        from OCP.Geom import Geom_BSplineCurve, Geom_Circle, Geom_TrimmedCurve
-        from OCP.collections import Array1_double, Array1_gp_Pnt, Array1_int
-        from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
-
-        ctype = profile["ctype"]
-        if ctype == "polycurve":
-            mw = BRepBuilderAPI_MakeWire()
-            for seg in profile["segments"]:
-                mw.Add(RevolveSplitAtTangentsOcpRecipeTests._wire_from_profile_recipe(seg))
-            return mw.Wire()
-        if ctype == "polyline":
-            poly = BRepBuilderAPI_MakePolygon()
-            for pt in profile["points"]:
-                poly.Add(gp_Pnt(*pt))
-            return poly.Wire()
-        if ctype == "arc":
-            ax2 = gp_Ax2(
-                gp_Pnt(*profile["center"]),
-                gp_Dir(*profile["normal"]),
-                gp_Dir(*profile["xaxis"]),
-            )
-            trimmed = Geom_TrimmedCurve(
-                Geom_Circle(ax2, profile["radius"]), profile["start"], profile["end"]
-            )
-            return BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(trimmed).Edge()).Wire()
-        if ctype == "nurbs":
-            poles = profile["poles"]
-            weights = profile["weights"]
-            knots = profile["knots"]
-            uniq = []
-            for k in knots:
-                if not uniq or abs(k - uniq[-1][0]) > 1e-12:
-                    uniq.append([float(k), 1])
-                else:
-                    uniq[-1][1] += 1
-            uniq[0][1] += 1
-            uniq[-1][1] += 1
-            pa = Array1_gp_Pnt(1, len(poles))
-            wa = Array1_double(1, len(weights))
-            for i, (p, wt) in enumerate(zip(poles, weights), 1):
-                pa.SetValue(i, gp_Pnt(*p))
-                wa.SetValue(i, wt)
-            ka = Array1_double(1, len(uniq))
-            ma = Array1_int(1, len(uniq))
-            for i, (k, m) in enumerate(uniq, 1):
-                ka.SetValue(i, k)
-                ma.SetValue(i, m)
-            bsc = Geom_BSplineCurve(pa, wa, ka, ma, int(profile["degree"]), False)
-            return BRepBuilderAPI_MakeWire(BRepBuilderAPI_MakeEdge(bsc).Edge()).Wire()
-        raise AssertionError(f"unexpected ctype {ctype!r}")
-
     @classmethod
     def _revolve_and_measure(cls, profile_recipe):
-        from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
-        from OCP.BRepGProp import BRepGProp
-        from OCP.BRepPrimAPI import BRepPrimAPI_MakeRevol
-        from OCP.GProp import GProp_GProps
-        from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
-        from OCP.TopExp import TopExp_Explorer
-        from OCP.TopoDS import TopoDS
-        from OCP.gp import gp_Ax1, gp_Dir, gp_Pnt
+        """Production replay of a full-turn revolve about Z, measured natively."""
+        from narwhal3d.kernel import occt_backend as ob
 
-        wire = cls._wire_from_profile_recipe(profile_recipe)
-        ax1 = gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1))
-        shape = BRepPrimAPI_MakeRevol(wire, ax1, 2.0 * math.pi, True).Shape()
-
+        probes = _shape_probes()
+        shape = ob.from_recipe({"kind": "revolve", "profile": profile_recipe,
+                                "origin": (0.0, 0.0, 0.0), "axis": (0.0, 0.0, 1.0),
+                                "angle": 360.0})
         faces = {}
-        exp = TopExp_Explorer(shape, TopAbs_FACE)
-        while exp.More():
-            st = BRepAdaptor_Surface(TopoDS.Face(exp.Current())).GetType().name
-            short = st.replace("GeomAbs_", "").upper()
+        for facts in probes.face_facts(shape):
+            short = _SURFACE_NAMES[facts["type"]]
             faces[short] = faces.get(short, 0) + 1
-            exp.Next()
 
         circle_edges_z4 = 0
-        seen = []
-        eexp = TopExp_Explorer(shape, TopAbs_EDGE)
-        while eexp.More():
-            edge = TopoDS.Edge(eexp.Current())
-            if not any(edge.IsSame(prev) for prev in seen):
-                seen.append(edge)
-                ac = BRepAdaptor_Curve(edge)
-                if ac.GetType().name == "GeomAbs_Circle":
-                    c = ac.Circle().Location()
-                    if abs(c.X()) < 1e-6 and abs(c.Y()) < 1e-6 and abs(c.Z() - 4.0) < 1e-6:
-                        circle_edges_z4 += 1
-            eexp.Next()
+        for index in range(1, probes.edge_count(shape) + 1):
+            edge = probes.edge_probe(shape, index)
+            if edge["type"] == probes.CIRCLE:
+                cx, cy, cz = edge["center"]
+                if abs(cx) < 1e-6 and abs(cy) < 1e-6 and abs(cz - 4.0) < 1e-6:
+                    circle_edges_z4 += 1
 
-        props = GProp_GProps()
-        BRepGProp.SurfaceProperties_s(shape, props, 1e-13)
-        return faces, props.Mass(), circle_edges_z4, shape
+        return faces, ob._surface_properties(shape, 1e-13)[0], circle_edges_z4, shape
 
     def test_tangent_fixture_yes_vs_no_area_and_edges(self):
         # Line (5,0,0)->(5,0,4) joined G1 to quarter arc center (4,0,4) from (5,0,4) to (4,0,5).

@@ -24,17 +24,11 @@ class CapCommand(unittest.TestCase):
         if nonplanar:
             geometry = bridge.make_srf_pt([(0,0,0),(2,0,0),(2,2,1),(0,2,0)])
         else:
-            recipe = dict(kind="cylinder",radius=2,height=3)
-            index,face = next((i,f) for i,f in enumerate(backend.unique_faces(backend.from_recipe(recipe)),1)
-                              if backend.face_types(f)=={"CYLINDER":1})
-            from OCP.BRep import BRep_Builder
-            from OCP.TopAbs import TopAbs_VERTEX
-            from OCP.TopExp import TopExp_Explorer
-            from OCP.TopoDS import TopoDS
-            explorer=TopExp_Explorer(face,TopAbs_VERTEX)
-            while explorer.More():
-                BRep_Builder().UpdateVertex(TopoDS.Vertex(explorer.Current()),.005)
-                explorer.Next()
+            # Native fixture: the CYLINDER wall of the r=2, h=3 cylinder recipe with every
+            # vertex tolerance raised to 0.005 (written once; read without Python bindings).
+            with open(ROOT/"spike"/"fixtures"/"cap_command_loose_vertex_cylinder_wall.brep","rb") as f:
+                face=backend.shape_from_bytes(f.read(),"TopoDS_Face")
+            self.assertEqual(backend.face_types(face),{"CYLINDER":1})
             geometry=bridge.occt_backed(face,backend.native_master_recipe(face))
         ctx.model.add_object(geometry,"Source",0)
         ctx.rebuild_display()

@@ -14,6 +14,7 @@ pub mod cap;
 pub mod delete_faces;
 pub mod display_mesh;
 pub mod document_master;
+pub mod document_test_fixtures;
 pub mod exact_conversion;
 pub mod face_points;
 pub mod freeform;
@@ -28,6 +29,8 @@ pub mod recipe_bevels;
 pub mod recipe_composite;
 pub mod recipe_profiles;
 pub mod recipe_surfaces;
+pub mod shape_probes;
+pub mod split_isocurve_witness;
 pub mod step;
 pub mod surface_split;
 pub mod surfacing;
@@ -292,6 +295,12 @@ extern "C" {
         required: *mut usize,
     ) -> i32;
     #[cfg(test)]
+    fn narwhal_occt_adapter_isolated_copy_map_mismatches(
+        input: *const u8,
+        input_length: usize,
+        policy: *const AdapterMovePolicy,
+    ) -> i64;
+    #[cfg(test)]
     fn narwhal_occt_adapter_make_local_move_fixture(
         output: *mut u8,
         capacity: usize,
@@ -480,6 +489,21 @@ fn lookup_session(handle: u64) -> Result<Arc<SessionEntry>, i64> {
         return Err(ERROR_INVALID_HANDLE);
     }
     slot.entry.clone().ok_or(ERROR_INVALID_HANDLE)
+}
+
+#[cfg(occt_patched)]
+extern "C" {
+    fn narwhal_occt_adapter_patched_kernel() -> i32;
+}
+
+/// Return 1: this build uses the patched OCCT kernel (feature `patched-occt`).
+/// The adapter references functions only the patched libraries export, so a
+/// build against the official libraries cannot link. Absent from official builds.
+#[cfg(occt_patched)]
+#[no_mangle]
+pub extern "C" fn narwhal_geometry_core_occt_patched() -> u32 {
+    // SAFETY: argument-free adapter function without side effects.
+    u32::from(unsafe { narwhal_occt_adapter_patched_kernel() } == 1)
 }
 
 /// Return the stable geometry-core C ABI version.
@@ -1084,7 +1108,31 @@ pub unsafe extern "C" fn narwhal_geometry_core_edit_session_move(
 }
 
 #[cfg(test)]
+mod movability_matrix_tests;
+
+#[cfg(test)]
+mod movability_catalog_tests;
+
+#[cfg(test)]
+mod cap_edit_tests;
+
+#[cfg(test)]
+mod master_codec_oracle_tests;
+
+#[cfg(test)]
+mod meshed_master_transform_tests;
+
+#[cfg(test)]
+mod cplane_located_frame_tests;
+
+#[cfg(test)]
 mod tests {
+    #[test]
+    #[cfg(occt_patched)]
+    fn patched_kernel_is_linked() {
+        assert_eq!(super::narwhal_geometry_core_occt_patched(), 1);
+    }
+
     use super::*;
     use std::sync::MutexGuard;
     use std::thread;
@@ -2678,6 +2726,23 @@ mod tests {
             required
         );
         assert!(output.iter().all(|byte| *byte == 0xA5));
+    }
+
+    #[test]
+    fn move_sources_key_sub_shapes_forward_in_every_path() {
+        // MEASURED (K2): the stateless source keyed 26 sub-shapes REVERSED and the commit
+        // copy keyed them FORWARD, so with OCCT patch 1521 a session move differed from the
+        // stateless one. Both must key every sub-shape FORWARD.
+        let fixture = unsafe { make_fixture() };
+        let policy = move_policy();
+        let mismatches = unsafe {
+            narwhal_occt_adapter_isolated_copy_map_mismatches(
+                fixture.as_ptr(),
+                fixture.len(),
+                &policy,
+            )
+        };
+        assert_eq!(mismatches, 0);
     }
 
     #[test]

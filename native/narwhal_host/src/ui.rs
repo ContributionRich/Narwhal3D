@@ -108,7 +108,7 @@ pub fn theme() -> ThemeId {
         let env = std::env::var("NARWHAL3D_THEME").ok();
         let saved = crate::prefs::path()
             .ok()
-            .map(|p| narwhal_application_core::user_settings::read_preferences(&p))
+            .map(|p| crate::prefs::read(&p))
             .and_then(|m| m.get("theme").and_then(|v| v.as_str()).map(str::to_owned));
         resolve_theme(env.as_deref(), saved.as_deref())
     })
@@ -284,6 +284,8 @@ struct Layout {
 pub const THUMB_ID_BASE: u32 = 50_000;
 
 pub struct HostUi {
+    pub view_cube_enabled: bool,
+    pub view_cubes: Vec<(usize, crate::view_cube::Cube)>,
     pub cmd: CommandLine,
     /// The running command's prompt; `None` shows the idle "Command:".
     pub prompt: Option<String>,
@@ -330,6 +332,8 @@ impl HostUi {
             .cloned()
             .unwrap_or_default();
         Self {
+            view_cube_enabled: false,
+            view_cubes: Vec::new(),
             cmd: CommandLine::new(),
             prompt: None,
             completions: Vec::new(),
@@ -380,7 +384,12 @@ impl HostUi {
     pub fn bands(&self, width: u32, height: u32) -> Bands {
         let (w, h) = (width as f64, height as f64);
         if self.chrome.is_some() {
-            let r = Chrome::regions(width, height, self.chrome_state.scale);
+            let r = Chrome::regions_dock(
+                width,
+                height,
+                self.chrome_state.scale,
+                self.chrome_state.docked_open(),
+            );
             let v = r.viewport;
             return Bands {
                 status_h: r.status[3] - r.status[1],
@@ -1302,7 +1311,19 @@ impl Overlay {
         let bytes = ui
             .encode(width, height, &mut measure)
             .map_err(|e| format!("ui draw list: {e:?}"))?;
-        decode_v4(&bytes).map_err(|e| format!("ui decode: {e:?}"))
+        Self::compose(ui, &bytes)
+    }
+
+    /// Cube bytes pass through the same validated painter decoder as the chrome.
+    pub fn compose(ui: &HostUi, bytes: &[u8]) -> Result<PaintList, String> {
+        let mut list = decode_v4(bytes).map_err(|e| format!("ui decode: {e:?}"))?;
+        let mut ops = Vec::new();
+        for (_, cube) in &ui.view_cubes {
+            ops.extend(cube.list()?.ops);
+        }
+        ops.append(&mut list.ops);
+        list.ops = ops;
+        Ok(list)
     }
 
     /// Paints into `view` (`width` x `height`, the painter's format), loading what the

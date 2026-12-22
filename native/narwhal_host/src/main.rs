@@ -183,13 +183,21 @@ type Loaded = (Scene, Option<Authority>, Option<String>);
 fn load(args: &Args) -> Result<Loaded, String> {
     let t = Instant::now();
     let (mut doc, authority, error) = match &args.file {
-        Some(f) => match Authority::open(f) {
-            Ok((a, shown)) => (shown, Some(a), None),
-            Err(e) => (
-                document::Document::default(),
-                None,
-                Some(format!("Open: {e}")),
-            ),
+        // RT-06: deliberate Open vs Import; a foreign file is imported after the app
+        // exists (App::startup_import), never handed to the .3dm reader.
+        Some(f) => match narwhal_host::file_entry::classify(f) {
+            Err(e) => (document::Document::default(), None, Some(e)),
+            Ok(narwhal_host::file_entry::Kind::Import) => {
+                (document::Document::default(), None, None)
+            }
+            Ok(narwhal_host::file_entry::Kind::Open) => match Authority::open(f) {
+                Ok((a, shown)) => (shown, Some(a), None),
+                Err(e) => (
+                    document::Document::default(),
+                    None,
+                    Some(format!("Open: {}: {e}", f.display())),
+                ),
+            },
         },
         None => (document::Document::default(), None, None),
     };
@@ -220,6 +228,18 @@ fn load(args: &Args) -> Result<Loaded, String> {
         t.elapsed().as_secs_f64() * 1e3
     );
     Ok((scene, authority, error))
+}
+
+/// RT-06: finishes the startup file once the app exists: `opened` is the loader's
+/// Open failure (already on the command line); a foreign file is imported now.
+fn startup_file(app: &mut App, args: &Args, opened: Option<String>) -> Result<(), String> {
+    if let Some(e) = opened {
+        return Err(e);
+    }
+    match &args.file {
+        Some(f) => app.startup_import(f.clone()),
+        None => Ok(()),
+    }
 }
 
 /// OURS: the Save preview is rendered at this size; narwhal-document-core scales it to
@@ -283,10 +303,13 @@ fn headless(args: Args, started: Instant) -> Result<(), String> {
         "adapter {} ({:?})",
         gpu.adapter_info.name, gpu.adapter_info.backend
     );
+    let opened = loaded.2.clone();
     let mut app = make_app(loaded, args.mode, args.size.1);
     if !args.bare {
         app.enable_chrome()?;
     }
+    // RT-06: a startup file that failed fails the run (non-zero exit), not exit 0.
+    startup_file(&mut app, &args, opened)?;
     app.resize(args.size.0, args.size.1);
     let target = Offscreen::new(&gpu, args.size.0, args.size.1);
     let mut overlay = narwhal_host::ui::Overlay::new(&gpu, narwhal_host::render::UI_FORMAT)?;
@@ -503,8 +526,9 @@ mod window {
                     c.geometry |= more.geometry;
                 }
                 if std::mem::take(&mut self.app.scene.preview_dirty) {
-                    live.renderer
-                        .set_preview(&live.gpu, &self.app.scene.preview);
+                    self.app
+                        .scene
+                        .upload_previews(&live.gpu, &mut live.renderer);
                     live.window.request_redraw();
                 }
                 if c.upload || c.geometry {
@@ -593,6 +617,11 @@ mod window {
                         Instant::now() + std::time::Duration::from_millis(50),
                     ));
                 }
+            }
+            // Startup jobs and a load in flight (#1136): polled, never waited for.
+            if self.app.jobs_pending() {
+                let c = self.app.service_jobs();
+                self.apply(c);
             }
             if let Err(e) = self.app.autosave_tick(Instant::now()) {
                 self.app.hud.cmd.message(format!("AutoSave: {e}"));
@@ -745,14 +774,6 @@ mod window {
                     self.app.alt = alt;
                     self.app.shift = self.mods.shift_key();
                 }
-                WindowEvent::KeyboardInput { event, .. }
-                    if event.state.is_pressed()
-                        && self.mods.control_key()
-                        && matches!(&event.logical_key, winit::keyboard::Key::Character(c) if c.eq_ignore_ascii_case("m")) =>
-                {
-                    let c = self.app.toggle_maximize();
-                    self.apply(c);
-                }
                 WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
                     // Application shortcuts first (Ctrl+S, F1, Delete on an idle line...).
                     if let Some(name) = shortcut_name(&event.logical_key) {
@@ -797,28 +818,28 @@ mod window {
                     if let Some(live) = &self.live {
                         // MEASURED ui.py `_wanted_pick_cursor`: CROSSHAIR while a point
                         // is wanted over a viewport.
-                        live.window
-                            .set_cursor(if self.app.pick_cursor(position.x, position.y) {
-                                winit::window::CursorIcon::Crosshair
-                            } else {
-                                winit::window::CursorIcon::Default
-                            });
+                        // RT-04: resize shapes over / while dragging a viewport divider.
+                        use narwhal_host::app::PointerShape as P;
+                        use winit::window::CursorIcon as C;
+                        live.window.set_cursor(
+                            match self.app.pointer_shape(position.x, position.y) {
+                                P::Crosshair => C::Crosshair,
+                                P::ResizeColumns => C::ColResize,
+                                P::ResizeRows => C::RowResize,
+                                P::ResizeAll => C::Move,
+                                P::Default => C::Default,
+                            },
+                        );
                     }
                 }
                 WindowEvent::MouseInput { state, button, .. } => match (button, state) {
                     (MouseButton::Right, ElementState::Pressed) => {
                         let (x, y) = self.cursor;
-                        let input = narwhal_host_chrome::Input::PointerDown {
-                            x,
-                            y,
-                            button: narwhal_host_chrome::PointerButton::Right,
-                        };
-                        if let Some(c) = self.app.chrome_input(input) {
+                        let right = narwhal_host_chrome::PointerButton::Right;
+                        if let Some(c) = self.app.nav_press(x, y, right) {
                             self.apply(c);
                             return;
                         }
-                        // Navigating a viewport makes it the active one.
-                        self.app.activate_at(x, y);
                         let now = self.now_ms();
                         self.buttons.press(Button::Right, x, y, now);
                     }
@@ -833,8 +854,11 @@ mod window {
                     }
                     (MouseButton::Middle, ElementState::Pressed) => {
                         let (x, y) = self.cursor;
-                        // Navigating a viewport makes it the active one.
-                        self.app.activate_at(x, y);
+                        let middle = narwhal_host_chrome::PointerButton::Middle;
+                        if let Some(c) = self.app.nav_press(x, y, middle) {
+                            self.apply(c);
+                            return;
+                        }
                         let now = self.now_ms();
                         self.buttons.press(Button::Middle, x, y, now);
                     }
@@ -863,7 +887,20 @@ mod window {
                         MouseScrollDelta::LineDelta(_, y) => y as f64,
                         MouseScrollDelta::PixelDelta(p) => p.y / 40.0,
                     };
-                    if matches!(scroll_action(self.mods()), Nav::Zoom | Nav::Dolly) {
+                    // UI-06: a wheel over the category strip scrolls it, not the camera.
+                    if notches != 0.0 {
+                        let (x, y) = self.cursor;
+                        let down = notches < 0.0;
+                        let wheel = narwhal_host_chrome::Input::Wheel { x, y, down };
+                        if let Some(c) = self.app.chrome_input(wheel) {
+                            self.apply(c);
+                            return;
+                        }
+                    }
+                    let (wx, wy) = self.cursor;
+                    if let Some(c) = self.app.chrome_wheel(wx, wy, notches) {
+                        self.apply(c);
+                    } else if matches!(scroll_action(self.mods()), Nav::Zoom | Nav::Dolly) {
                         let (x, y) = self.cursor;
                         self.app.activate_at(x, y);
                         self.app.scene.camera_mut().zoom(notches);
@@ -931,13 +968,18 @@ mod window {
         loaded: Loaded,
         args: Args,
         instance: narwhal_platform_host::instance::Receiver,
+        file: Option<std::path::PathBuf>,
     ) -> Result<(), String> {
         let el = EventLoop::new().map_err(|e| e.to_string())?;
+        let opened = loaded.2.clone();
         let mut app = super::make_app(loaded, args.mode, args.size.1);
         app.dialogs = cfg!(feature = "dialogs");
         if !args.bare {
             app.enable_chrome()?;
         }
+        // RT-06: the failure stays visible on the command line; a frame-limited
+        // (scripted) run also exits non-zero.
+        let startup_failed = super::startup_file(&mut app, &args, opened).err();
         let version = std::env::var("NARWHAL3D_VERSION")
             .unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_string());
         match narwhal_host::automation::Automation::from_env(&version) {
@@ -945,13 +987,13 @@ mod window {
             Some(Err(e)) => eprintln!("narwhal automation: {e}"),
             None => {}
         }
-        // A real session autosaves (frame-limited test runs do not) and, opened without a
-        // file, offers the newest recovery file a crashed session left.
+        // A real session autosaves (frame-limited test runs do not) and runs the ordered
+        // startup jobs (#1136): opens its file, or, opened without one, offers the newest
+        // recovery file a crashed session left.
         if args.exit_after.is_none() {
             let settings = narwhal_host_document::autosave::AutosaveSettings::from_app();
-            if args.file.is_none() {
-                app.offer_recovery(&settings);
-            }
+            app.async_open = true;
+            app.queue_startup(narwhal_host::app::startup_jobs(file, &settings));
             app.autosave_settings = Some(settings);
             match narwhal_host::prefs::path() {
                 Ok(path) => app.load_prefs(path),
@@ -977,12 +1019,13 @@ mod window {
             instance,
         };
         el.run_app(&mut win).map_err(|e| e.to_string())?;
-        // A clean exit: preferences written, the recovery file finished (deleted).
-        if let Err(e) = win.app.save_prefs() {
-            eprintln!("narwhal-host: Preferences: {e}");
+        // A clean exit (#1136, in order): a load in flight cancelled, preferences
+        // written, the recovery file finished (deleted).
+        for e in win.app.shutdown() {
+            eprintln!("narwhal-host: {e}");
         }
-        if let Err(e) = win.app.autosave_finish() {
-            eprintln!("narwhal-host: AutoSave: {e}");
+        if let (Some(e), Some(_), None) = (&startup_failed, args.exit_after, &win.error) {
+            return Err(e.clone());
         }
         win.error.map_or(Ok(()), Err)
     }
@@ -1018,8 +1061,17 @@ fn main() {
                             .map_err(|e| format!("Single instance: {e}"))
                     }
                     narwhal_platform_host::instance::Role::Primary(receiver) => {
+                        // #1136: a real session opens its file as an ordered startup
+                        // job through the load executor (the window draws meanwhile);
+                        // frame-limited runs keep reading it before the first frame.
+                        let mut args = args;
+                        let file = if args.exit_after.is_none() {
+                            args.file.take()
+                        } else {
+                            None
+                        };
                         let loaded = load(&args)?;
-                        window::run(loaded, args, receiver)
+                        window::run(loaded, args, receiver, file)
                     }
                 }
             }

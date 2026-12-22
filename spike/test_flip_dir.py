@@ -443,25 +443,16 @@ print("3. Real OCCT + native geometry_core end-to-end tests")
 if not occt.available():
     skip("real OCCT master flip/reverse/reload/undo", occt.unavailable_reason())
 else:
-    from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
-    from OCP.gp import gp_Pnt, gp_Vec
-    from OCP.TopAbs import TopAbs_EDGE, TopAbs_REVERSED
-    from OCP.TopExp import TopExp_Explorer
-    from OCP.TopoDS import TopoDS
+    # The arc extrusion's mid point (quarter arc r=4 about Z, height 4): angle pi/4, z=2.
+    ARC_MID = (2.0 * math.sqrt(2.0), 2.0 * math.sqrt(2.0), 2.0)
 
     def master_center_normal(shape):
-        face = occt.unique_faces(shape)[0]
-        sa = BRepAdaptor_Surface(face)
-        u = 0.5 * (sa.FirstUParameter() + sa.LastUParameter())
-        v = 0.5 * (sa.FirstVParameter() + sa.LastVParameter())
-        p, du, dv = gp_Pnt(), gp_Vec(), gp_Vec()
-        sa.D1(u, v, p, du, dv)
-        n = du.Crossed(dv)
-        if face.Orientation() == TopAbs_REVERSED:
-            n.Reverse()
-        mag = n.Magnitude()
-        return (n.X() / mag, n.Y() / mag, n.Z() / mag)
+        """Exact oriented master normal at the face's mid point (native nearest-face query)."""
+        dist, _foot, n = occt.closest_point_and_normal_on_shape(shape, ARC_MID)
+        if dist > 1e-9:
+            raise AssertionError(f"the mid point is not on the master face ({dist})")
+        mag = math.hypot(*n)
+        return (n[0] / mag, n[1] / mag, n[2] / mag)
 
     def proxy_master_agreement(brep, shape):
         """Dot of the proxy's oriented normal and the exact master normal at the SAME point.
@@ -477,13 +468,11 @@ else:
         return dot3(proxy_face_normal(brep), mn)
 
     def master_edge_endpoints(shape):
-        exp = TopExp_Explorer(shape, TopAbs_EDGE)
-        edge = TopoDS.Edge(exp.Current())
-        ad = BRepAdaptor_Curve(edge)
-        p0 = ad.Value(ad.FirstParameter())
-        p1 = ad.Value(ad.LastParameter())
-        return ((round(p0.X(), 9) + 0.0, round(p0.Y(), 9) + 0.0, round(p0.Z(), 9) + 0.0),
-                (round(p1.X(), 9) + 0.0, round(p1.Y(), 9) + 0.0, round(p1.Z(), 9) + 0.0))
+        """Start/end of the first master edge in its walking direction (native serializer)."""
+        line = occt.edge_at(shape, 1)
+        if line.get("ctype") != "line":
+            raise AssertionError(f"expected an exact line edge, got {line.get('ctype')!r}")
+        return tuple(tuple(round(c, 9) + 0.0 for c in line[k]) for k in ("a", "b"))
 
     ctx3 = real_ctx()
     arc = make_open_arc()
@@ -556,7 +545,8 @@ else:
 
     # Master-bearing curve: Dir reverses both master edge and proxy curve.
     line_proxy = bridge.make_line((0, 0, 0), (10, 0, 0))
-    edge_master = BRepBuilderAPI_MakeEdge(gp_Pnt(0.0, 0.0, 0.0), gp_Pnt(10.0, 0.0, 0.0)).Edge()
+    edge_master = occt._unique_edges(
+        occt.wire_from_curve({"ctype": "line", "a": [0.0, 0.0, 0.0], "b": [10.0, 0.0, 0.0]}))[0]
     kernel.record_recipe(line_proxy, occt.native_master_recipe(edge_master))
     kernel.register_master(line_proxy, edge_master)
     ctx3_3.model.add_object(line_proxy, "MasterLine")

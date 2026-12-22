@@ -2,7 +2,47 @@
 //! Raw BinTools callers must isolate untrusted decoding; live SDK handles are serialized by the caller.
 use crate::*;
 
+type CageMap = unsafe extern "C" fn(*mut f64, usize) -> i32;
+type CageEmit = unsafe extern "C" fn(*const u8, usize) -> i32;
+
 extern "C" {
+    fn narwhal_occt_adapter_master_brep_kind(
+        input: *const u8,
+        length: usize,
+        max_faces: u64,
+        max_edges: u64,
+        max_vertices: u64,
+        kind: *mut u32,
+    ) -> i32;
+
+    fn narwhal_occt_adapter_cage_pole_map(
+        input: *const u8,
+        length: usize,
+        degree: i32,
+        level: i32,
+        map: CageMap,
+        emit: CageEmit,
+        worst: *mut f64,
+        detail: *mut u8,
+        detail_size: usize,
+    ) -> i32;
+
+    fn narwhal_occt_adapter_nurbs_control_points(
+        input: *const u8,
+        length: usize,
+        output: *mut f64,
+        capacity: usize,
+        count: *mut usize,
+    ) -> i32;
+    fn narwhal_occt_adapter_document_cache_flags(
+        input: *const u8,
+        length: usize,
+        version: u32,
+        expected_type: u32,
+        output: *mut u8,
+        capacity: usize,
+        required: *mut usize,
+    ) -> i32;
     fn narwhal_occt_adapter_nurbs_convert_seam_safe(
         input: *const u8,
         length: usize,
@@ -256,6 +296,179 @@ pub unsafe extern "C" fn narwhal_geometry_core_nurbs_convert_seam_safe_v1(
             }
         } else if status == ADAPTER_BUFFER_TOO_SMALL {
             ERROR_BUFFER_TOO_SMALL
+        } else {
+            adapter_error(status)
+        }
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+/// Admit trusted replay or already-supervised BinTools bytes without rewriting
+/// them. Returns TopAbs kind 0..7, or a negative status. `expected` is 8 for any.
+/// # Safety
+/// Input is readable and immutable; do not pass unsupervised archive data to OCCT.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_master_brep_kind_v1(
+    input: *const u8,
+    length: usize,
+    expected: u32,
+) -> i64 {
+    if length == 0 || length > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if expected > 8 || !span_metadata_is_valid(input, length) {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    let mut kind = 8;
+    let status = unsafe {
+        narwhal_occt_adapter_master_brep_kind(
+            input,
+            length,
+            MAX_DECODED_FACES,
+            MAX_DECODED_EDGES,
+            MAX_DECODED_VERTICES,
+            &mut kind,
+        )
+    };
+    if status != ADAPTER_OK {
+        return adapter_error(status);
+    }
+    if kind >= 8 {
+        return ERROR_MALFORMED_BREP;
+    }
+    if expected != 8 && kind != expected {
+        return ERROR_POLICY_REFUSED;
+    }
+    i64::from(kind)
+}
+
+/// XYZ triples from the exact seam-safe NURBS conversion output, in face, edge,
+/// and vertex map order. Returns the number of doubles; short outputs are untouched.
+/// # Safety
+/// Input and output spans must be valid and disjoint. Use trusted B-rep bytes or
+/// invoke under the kernel decoder supervisor.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_nurbs_control_points_v1(
+    input: *const u8,
+    length: usize,
+    output: *mut f64,
+    capacity: usize,
+) -> i64 {
+    if length == 0 || length > MAX_BUFFER_BYTES || capacity > MAX_BUFFER_BYTES / 8 {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if !span_metadata_is_valid(input, length)
+        || (capacity != 0 && !span_metadata_is_valid(output.cast_const(), capacity))
+        || spans_overlap(input, length, output.cast::<u8>(), capacity * 8)
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut count = 0;
+        let status = unsafe {
+            narwhal_occt_adapter_nurbs_control_points(input, length, output, capacity, &mut count)
+        };
+        if status == ADAPTER_OK || status == ADAPTER_BUFFER_TOO_SMALL {
+            count as i64
+        } else {
+            adapter_error(status)
+        }
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+/// Apply the existing cage pole-map pass to privately converted NURBS bytes.
+/// # Safety
+/// Spans must be live and disjoint. The callbacks must not unwind across the ABI
+/// or retain borrowed pointers. Input is trusted, seam-safe converted B-rep data.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_cage_pole_map_v1(
+    input: *const u8,
+    length: usize,
+    degree: i32,
+    level: i32,
+    map: Option<CageMap>,
+    emit: Option<CageEmit>,
+    worst: *mut f64,
+    detail: *mut u8,
+    detail_size: usize,
+) -> i64 {
+    if length == 0 || length > MAX_BUFFER_BYTES || detail_size > 4096 {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    let (Some(map), Some(emit)) = (map, emit) else {
+        return ERROR_INVALID_ARGUMENT;
+    };
+    if !span_metadata_is_valid(input, length)
+        || !span_metadata_is_valid(worst.cast_const(), 1)
+        || !output_metadata_is_valid(detail, detail_size)
+        || !(-25..=25).contains(&degree)
+        || !(0..=8).contains(&level)
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    let status = unsafe {
+        narwhal_occt_adapter_cage_pole_map(
+            input,
+            length,
+            degree,
+            level,
+            map,
+            emit,
+            worst,
+            detail,
+            detail_size,
+        )
+    };
+    if status == ADAPTER_OK {
+        0
+    } else {
+        adapter_error(status)
+    }
+}
+
+/// Re-encode an exact B-rep without triangulation or the Checked/Modified flags.
+/// Version 0 means current; expected type 8 admits any TopoDS shape.
+/// # Safety
+/// Input/output spans must be live and disjoint. Decode only trusted bytes or
+/// use the document worker's process limits for archive data.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_document_cache_flags_v1(
+    input: *const u8,
+    length: usize,
+    version: u32,
+    expected_type: u32,
+    output: *mut u8,
+    capacity: usize,
+) -> i64 {
+    if length == 0 || length > MAX_BUFFER_BYTES || capacity > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if !span_metadata_is_valid(input, length)
+        || (capacity != 0 && !span_metadata_is_valid(output.cast_const(), capacity))
+        || spans_overlap(input, length, output, capacity)
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut required = 0;
+        let status = unsafe {
+            narwhal_occt_adapter_document_cache_flags(
+                input,
+                length,
+                version,
+                expected_type,
+                output,
+                capacity,
+                &mut required,
+            )
+        };
+        if status == ADAPTER_OK || status == ADAPTER_BUFFER_TOO_SMALL {
+            if required > MAX_BUFFER_BYTES {
+                ERROR_LIMIT_EXCEEDED
+            } else {
+                required as i64
+            }
         } else {
             adapter_error(status)
         }
@@ -1439,6 +1652,88 @@ mod tests {
         assert_eq!(data, [0x5a; 8]);
     }
 
+    #[test]
+    fn master_brep_admission_checks_the_exact_wrapper_and_stream() {
+        let solid = box_bytes(2., 3., 4.);
+        let admit = |bytes: &[u8], kind| unsafe {
+            narwhal_geometry_core_master_brep_kind_v1(bytes.as_ptr(), bytes.len(), kind)
+        };
+        assert_eq!(admit(&solid, 8), 2);
+        assert_eq!(admit(&solid, 2), 2);
+        assert_eq!(admit(&solid, 4), ERROR_POLICY_REFUSED);
+        let mut extra = solid;
+        extra.push(0);
+        assert_eq!(admit(&extra, 8), ERROR_MALFORMED_BREP);
+    }
+
+    #[test]
+    fn cage_maps_every_exact_box_face_edge_and_vertex_batch() {
+        use std::cell::{Cell, RefCell};
+        thread_local! {
+            static CALLS: Cell<usize> = const { Cell::new(0) };
+            static RESULT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+        }
+        unsafe extern "C" fn map(data: *mut f64, count: usize) -> i32 {
+            CALLS.with(|calls| calls.set(calls.get() + 1));
+            for row in
+                unsafe { std::slice::from_raw_parts_mut(data, 3 * count) }.chunks_exact_mut(3)
+            {
+                row[0] += 7.;
+            }
+            0
+        }
+        unsafe extern "C" fn emit(data: *const u8, count: usize) -> i32 {
+            RESULT.with(|result| {
+                result
+                    .borrow_mut()
+                    .extend_from_slice(unsafe { std::slice::from_raw_parts(data, count) })
+            });
+            0
+        }
+        let box_bytes = box_bytes(2., 3., 4.);
+        let convert = |output, capacity| unsafe {
+            narwhal_geometry_core_nurbs_convert_seam_safe_v1(
+                box_bytes.as_ptr(),
+                box_bytes.len(),
+                output,
+                capacity,
+            )
+        };
+        let required = convert(ptr::null_mut(), 0);
+        assert!(required > 0);
+        let mut input = vec![0; required as usize];
+        assert_eq!(convert(input.as_mut_ptr(), input.len()), required);
+        let mut tolerance = -1.;
+        let mut detail = [0; 128];
+        let status = unsafe {
+            narwhal_geometry_core_cage_pole_map_v1(
+                input.as_ptr(),
+                input.len(),
+                3,
+                1,
+                Some(map),
+                Some(emit),
+                &mut tolerance,
+                detail.as_mut_ptr(),
+                detail.len(),
+            )
+        };
+        assert_eq!(status, 0, "{detail:?}");
+        assert_eq!(
+            CALLS.with(Cell::get),
+            19,
+            "6 faces, 12 edges, one vertex batch"
+        );
+        let output = RESULT.with(|out| out.take());
+        assert_eq!(&facts(&output).1[..4], &[1, 1, 1, 6]);
+        let (status, bounds) = bbox(&output, 0);
+        assert_eq!(status, 0);
+        for (actual, expected) in bounds.into_iter().zip([7., 0., 0., 9., 3., 4.]) {
+            assert!((actual - expected).abs() < 1e-10, "{bounds:?}");
+        }
+        assert!((0. ..=1e-6).contains(&tolerance));
+    }
+
     fn box_bytes(dx: f64, dy: f64, dz: f64) -> Vec<u8> {
         let n =
             unsafe { crate::narwhal_geometry_core_make_box_brep(dx, dy, dz, ptr::null_mut(), 0) };
@@ -1571,6 +1866,57 @@ mod tests {
             narwhal_geometry_core_shape_facts_v1(bytes.as_ptr(), bytes.len(), out.as_mut_ptr())
         };
         (status, out)
+    }
+
+    #[test]
+    fn nurbs_control_points_include_face_edge_and_vertex_rows() {
+        let source = box_bytes(2., 3., 4.);
+        let convert = |out: &mut [u8]| unsafe {
+            narwhal_geometry_core_nurbs_convert_seam_safe_v1(
+                source.as_ptr(),
+                source.len(),
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        };
+        let n = convert(&mut []);
+        assert!(n > 0);
+        let mut converted = vec![0; n as usize];
+        assert_eq!(convert(&mut converted), n);
+        let points = |out: &mut [f64]| unsafe {
+            narwhal_geometry_core_nurbs_control_points_v1(
+                converted.as_ptr(),
+                converted.len(),
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        };
+        // Six four-pole planes, twelve two-pole edges and eight vertices.
+        let required = 3 * (6 * 4 + 12 * 2 + 8);
+        assert_eq!(points(&mut []), required as i64);
+        let mut short = [-123.; 3];
+        assert_eq!(points(&mut short), required as i64);
+        assert_eq!(short, [-123.; 3]);
+        let mut output = vec![0.; required];
+        assert_eq!(points(&mut output), required as i64);
+        let mut vertices: Vec<_> = output[3 * 48..]
+            .chunks_exact(3)
+            .map(|p| (p[0] as i32, p[1] as i32, p[2] as i32))
+            .collect();
+        vertices.sort_unstable();
+        assert_eq!(
+            vertices,
+            [
+                (0, 0, 0),
+                (0, 0, 4),
+                (0, 3, 0),
+                (0, 3, 4),
+                (2, 0, 0),
+                (2, 0, 4),
+                (2, 3, 0),
+                (2, 3, 4)
+            ]
+        );
     }
 
     fn replayed(json: &str) -> Vec<u8> {

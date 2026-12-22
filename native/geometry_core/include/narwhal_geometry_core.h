@@ -105,6 +105,11 @@ enum NarwhalGeometryQualityScope {
 /* Live-shape NURBS conversion with exact angular endpoint support construction.
  * Raw untrusted BinTools decoding requires the same supervised boundary. */
 int64_t narwhal_geometry_core_nurbs_convert_seam_safe_v1(const uint8_t*, size_t, uint8_t*, size_t);
+int64_t narwhal_geometry_core_master_brep_kind_v1(const uint8_t*, size_t, uint32_t);
+int64_t narwhal_geometry_core_nurbs_control_points_v1(const uint8_t*, size_t, double*, size_t);
+int64_t narwhal_geometry_core_cage_pole_map_v1(const uint8_t*, size_t, int32_t, int32_t,
+    int32_t (*)(double*, size_t), int32_t (*)(const uint8_t*, size_t), double*, uint8_t*, size_t);
+int64_t narwhal_geometry_core_document_cache_flags_v1(const uint8_t*, size_t, uint32_t, uint32_t, uint8_t*, size_t);
 typedef struct { double volumes[2]; int32_t support; int32_t detail; int32_t retried; int32_t converted; } NarwhalDocumentDifferencesV1;
 int64_t narwhal_geometry_core_document_differences_v1(const uint8_t*, size_t, const uint8_t*, size_t, uint32_t, uint32_t, NarwhalDocumentDifferencesV1*);
 int64_t narwhal_geometry_core_face_covers_translated_v1(const uint8_t*, size_t, const uint8_t*, size_t, const double*, int32_t*);
@@ -163,6 +168,7 @@ int64_t narwhal_geometry_core_planar_normalized_types_v1(const uint8_t*, size_t,
 /* occt_backend.unique_faces/_unique_edges/_unique_vertices: (brep, len, kind 1 face | 2 edge |
  * 3 vertex, out, capacity) -> packed [u64 LE length][BinTools bytes] per unique sub-shape in
  * TopExp::MapShapes order; returns the packed length (written only when capacity holds it). */
+int64_t narwhal_geometry_core_exact_face_part_v1(const uint8_t*, size_t, uint32_t, uint8_t*, size_t, uint32_t*);
 int64_t narwhal_geometry_core_subshapes_v1(const uint8_t*, size_t, uint32_t, uint8_t*, size_t);
 /* occt_backend.incident_ids: (brep, len, kind, 1-based index, other kind, out ids, capacity,
  * detail, detail_cap) -> id count: parts of `other` below the part in first-met order, or
@@ -255,6 +261,11 @@ int64_t narwhal_geometry_core_part_transform_v1(const uint8_t*, size_t, uint32_t
  * 4 parametrization, 5 trim, 6 invalid result. */
 int64_t narwhal_geometry_core_face_points_v1(const uint8_t*, size_t, const double*, size_t, uint32_t, uint8_t*, size_t, int32_t*);
 /* Document masters (native host): schema-1 summary (24 doubles) and exact similarity transform. */
+const char* narwhal_geometry_core_kernel_version_v1(void);
+int64_t narwhal_geometry_core_shape_value_v1(const uint8_t*, size_t, uint32_t, uint32_t,
+                                             uint32_t, const double*, double*, uint8_t*, size_t);
+int64_t narwhal_geometry_core_reencode_document_master_v1(const uint8_t*, size_t, uint32_t, uint8_t*, size_t);
+int64_t narwhal_geometry_core_document_summary_json_v1(const uint8_t*, size_t, uint8_t*, size_t);
 int32_t narwhal_geometry_core_shape_summary_v1(const uint8_t*, size_t, double*);
 int64_t narwhal_geometry_core_transform_brep_v1(const uint8_t*, size_t, const double*, uint32_t, uint8_t*, size_t);
 int64_t narwhal_geometry_core_faces_from_nurbs_v1(const uint8_t*, size_t, uint32_t, uint8_t*, size_t);
@@ -279,6 +290,7 @@ int32_t narwhal_geometry_core_verify_cap_v1(const uint8_t*, size_t, const uint8_
  * faces stay analytic) in `unit` (MM CM M KM INCH FT UM MI MIL UIN), declared and assumed;
  * process-global unit statics are restored. Caller-owned two-pass output. */
 #define NARWHAL_GEOMETRY_CAPABILITY_STEP_EXPORT (UINT64_C(1) << 12)
+int64_t narwhal_geometry_core_verify_step_master_v1(const uint8_t*, size_t, const uint8_t*, size_t);
 int64_t narwhal_geometry_core_step_export_v1(const uint8_t *brep, size_t length,
                                              const char *unit, uint8_t *output,
                                              size_t capacity);

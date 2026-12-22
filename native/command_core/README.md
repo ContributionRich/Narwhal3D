@@ -576,6 +576,34 @@ Direction and SetBasePoint step indices, curve names, accepted points) for the p
 and pick axis. The host claims the effect, builds exactly its rows with the existing exact kernel
 route, and publishes in one Undo record (no kernel, recipe or `bridge` changes: native exact
 publication is #234).
+
+## `Extrude` (#1219)
+
+The unified Extrude: curves and surfaces, straight or tapered, with the popup's parameter
+set. `NC_COMMAND_EXTRUDE` 92, `NC_EFFECT_EXTRUDE` 88. It is **native-only for now**: the
+host opens it by its typed ID, and it has no catalog entry (the Python registry does not
+list it yet, so `catalog::NATIVE` has no row and the catalog test allows exactly this ID).
+
+Steps: "Select curves or surfaces to Extrude:" (`OBJECTS_MULTI`, `preselect_names = 1`)
+and "Extrusion distance:" (`DistanceOrPoint`). Options, in popup order: `Mode=Straight`
+(`Straight`/`Tapered`), `Direction`, `BothSides=No`, `Solid=Yes`, `DeleteInput=No`,
+`DraftAngle=5` (degrees), `Corners=Sharp` (`Sharp`/`Round`/`Smooth`), `FlipAngle=No`,
+`KeepOriginal=No`, `SetBasePoint`.
+
+The parameters are `narwhal_pure_core::extrude_plan::ExtrudeParams`; the session plans
+them with `plan_extrusion` (direction resolution, taper clamp at ±89°, BothSides halves).
+The popup's taper sign is positive-growing-outward; the exact kernel's `extrusion`/`prism`
+draft sign is positive-inward, so the host negates it when it writes the recipe.
+`profile_extent` is unknown in the session (the host owns the profile), so the early
+collapse refusal is skipped there and the exact kernel refuses a collapsed draft.
+
+`Direction` and `SetBasePoint` behave as in `ExtrudeCrv`; the frame comes from
+`NC_INPUT_CURVE_POINT` (profile start and plane normal). Effect rows:
+`nc_session_effect_names` = the profiles; `nc_session_effect_points` =
+`[[distance, flags, taper_deg], unit direction]` with the `NC_EXTRUDE_CMD_*` bits and the
+corner style in bits 8-9. APPLIED text is "Created `<name>` (h=`<%g>`[, draft=`<%g>°`])"
+or the plural "Created `<n>` extrusions: `<names>` (...)".
+
 ## `Loft` (#230)
 
 MEASURED from `commands.py` `LoftCmd`: one OBJECTS_MULTI step "Select curves to loft:"

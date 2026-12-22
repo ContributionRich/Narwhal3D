@@ -24,7 +24,7 @@ def load(name):
 
 load("cplane")
 load("bridge")
-conics = load("conics")
+native_conic_modes = load("native_conic_modes")
 model = load("model")
 load("options")
 preview = load("preview")

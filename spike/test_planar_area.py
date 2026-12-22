@@ -9,12 +9,12 @@ Verifies:
   runtime parity witnesses (`PLANAR_AREA_QUALIFIED_PLATFORMS`, `_planar_area_witnesses`,
   `_planar_area_parity`) are retired;
 - Independent closed forms for circle, rectangle, L-shape centroid, clockwise winding,
-  non-planar refusal, tilted-square Newell normal, shoelace area, centroid combination
+  non-planar refusal, tilted-square Newell normal, planarity, centroid combination
   with error propagation, and `angle_between`;
 - Frozen witness capture probe (`PURE_CORE_PLANAR_AREA_PROBE`) and platform qualification
   record (`linux/x86_64` and `win32/AMD64` qualified);
 - Missing library raises `NativeNearestError` with no Python fallback;
-- Malformed C ABI calls to all five exports are refused without writing output buffers.
+- Malformed C ABI calls to all four exports are refused without writing output buffers.
 """
 import base64
 import importlib.util
@@ -121,7 +121,7 @@ line = r3.LineCurve(r3.Point3d(0, 0, 0), r3.Point3d(2, 1, 0))
 check(analysis.planar_curve_area_centroid(line) is None,
       "open LineCurve returns None")
 
-print("\n-- curve_plane, closed_curve_area, combine_centroids, angle_between --")
+print("\n-- curve_plane, planarity, combine_centroids, angle_between --")
 u = (1.0 / math.sqrt(2.0), -1.0 / math.sqrt(2.0), 0.0)
 v = (1.0 / math.sqrt(6.0), 1.0 / math.sqrt(6.0), -2.0 / math.sqrt(6.0))
 pt = lambda a, b: r3.Point3d(a * u[0] + b * v[0], a * u[1] + b * v[1], a * u[2] + b * v[2])
@@ -137,10 +137,18 @@ check(plane_ccw is not None and plane_cw is not None
       "curve_plane normal flips sign for clockwise winding")
 check(analysis.curve_plane(saddle) is None, "curve_plane refuses non-planar curve")
 
-area_sh = analysis.closed_curve_area(circle)
-check(area_sh is not None and abs(area_sh - math.pi * 6.25) < 1e-3,
-      f"closed_curve_area on circle ({area_sh})")
-check(analysis.closed_curve_area(line) is None, "closed_curve_area refuses open curve")
+# A tilted ellipse-like loop far from the origin: rounding puts it off its plane by more than
+# the SDK's IsPlanar allows, and the area is still the exact one.
+far = r3.Circle(r3.Point3d(0, 0, 0), 2.5).ToNurbsCurve()
+far.Transform(r3.Transform.Rotation(0.7, r3.Vector3d(1, 2, 0.5), r3.Point3d(3, 0, 0)))
+far.Transform(r3.Transform.Translation(r3.Vector3d(4.1e6, -7.3e6, 2.9e6)))
+got = analysis.planar_curve_area_centroid(far)
+check(got is not None and abs(got[0] - math.pi * 6.25) < 1e-6 and not far.IsPlanar(),
+      f"a circle far from the origin, which IsPlanar rejects, keeps its area ({got and got[0]})")
+raised = far.Duplicate()
+p = raised.Points[3]
+raised.Points[3] = r3.Point4d(p.X, p.Y, p.Z + 0.5, p.W)
+check(analysis.planar_curve_area_centroid(raised) is None, "one raised control point: not planar")
 
 comb = analysis.combine_centroids([
     (2.0, 0.1, (0.0, 0.0, 0.0), (0.01, 0.01, 0.01)),
@@ -187,7 +195,6 @@ try:
     for label, fn in (
         ("planar_curve_area_centroid", lambda: analysis.planar_curve_area_centroid(circle)),
         ("curve_plane", lambda: analysis.curve_plane(rect_poly)),
-        ("closed_curve_area", lambda: analysis.closed_curve_area(circle)),
         ("combine_centroids", lambda: analysis.combine_centroids(
             [(1.0, 0.0, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0))])),
         ("angle_between", lambda: analysis.angle_between((1, 0, 0), (0, 1, 0))),
@@ -197,7 +204,7 @@ try:
             missing_ok = False
         except native.NativeNearestError:
             pass
-    check(missing_ok, "missing library raises NativeNearestError on all five entrypoints")
+    check(missing_ok, "missing library raises NativeNearestError on all four entrypoints")
 finally:
     if saved_env is None:
         os.environ.pop("NARWHAL_PURE_CORE", None)
@@ -205,7 +212,7 @@ finally:
         os.environ["NARWHAL_PURE_CORE"] = saved_env
     native._planar_area_cache = None
 
-print("\n-- malformed calls to all five exports are refused, writing nothing (child process) --")
+print("\n-- malformed calls to all four exports are refused, writing nothing (child process) --")
 PROBE = r"""
 import ctypes as c, json, sys
 lib = c.CDLL(sys.argv[1])
@@ -221,10 +228,6 @@ f_area.restype = c.c_int32
 f_plane = lib.narwhal_pure_core_curve_plane_v1
 f_plane.argtypes = [c.c_void_p, c.c_size_t, c.c_void_p]
 f_plane.restype = c.c_int32
-
-f_shoe = lib.narwhal_pure_core_closed_curve_area_v1
-f_shoe.argtypes = [c.c_void_p, c.c_size_t, c.c_void_p]
-f_shoe.restype = c.c_int32
 
 f_comb = lib.narwhal_pure_core_combine_centroids_v1
 f_comb.argtypes = [c.c_void_p, c.c_size_t, c.c_void_p]
@@ -244,8 +247,6 @@ got = {
     "area_overlap": f_area(None, 0, buf, len(rec), c.cast(buf, c.c_void_p)),
     "plane_null_out": f_plane(pts, 3, None),
     "plane_overlap": f_plane(od, 3, od),
-    "shoe_null_out": f_shoe(pts, 3, None),
-    "shoe_overlap": f_shoe(od, 3, od),
     "comb_null_out": f_comb(None, 0, None),
     "comb_empty": f_comb(None, 0, od),
     "ang_null_out": f_ang(u, v, None),
@@ -263,7 +264,6 @@ result = json.loads(child.stdout or "{}")
 want = {
     "area_not_record": 1, "area_null_out": -1, "area_overlap": -1,
     "plane_null_out": -1, "plane_overlap": -1,
-    "shoe_null_out": -1, "shoe_overlap": -1,
     "comb_null_out": -1, "comb_empty": 3,
     "ang_null_out": -1, "ang_overlap": -1,
 }

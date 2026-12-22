@@ -5,6 +5,29 @@
 //! at release (AGENTS.md rule 0: a viewport mesh only draws).
 use crate::tess::{Shaded, Wires, P3};
 
+/// A disposable draw layer, deliberately not a document object or geometry archive.
+/// Only Scene::set_preview replaces it; callers may read it for GPU upload, but
+/// cannot insert objects or mutate the authoritative scene through this layer.
+#[derive(Clone, Debug, Default)]
+pub struct TransientPreview(Shaded);
+
+impl std::ops::Deref for TransientPreview {
+    type Target = Shaded;
+    fn deref(&self) -> &Shaded {
+        &self.0
+    }
+}
+
+impl TransientPreview {
+    pub(crate) fn replace(&mut self, next: Shaded) -> bool {
+        if next.triangles.is_empty() && self.0.triangles.is_empty() {
+            return false;
+        }
+        self.0 = next;
+        true
+    }
+}
+
 fn apply(m: &[f64; 16], p: P3) -> P3 {
     [0, 1, 2].map(|r| m[4 * r] * p[0] + m[4 * r + 1] * p[1] + m[4 * r + 2] * p[2] + m[4 * r + 3])
 }
@@ -97,6 +120,7 @@ mod tests {
             triangles: vec![[0, 1, 2]],
             owner: vec![owner],
             tint: vec![None],
+            ..Default::default()
         }
     }
 
@@ -134,6 +158,7 @@ mod tests {
             offsets: vec![0, 3],
             owner: vec![4],
             tint: vec![None],
+            ..Default::default()
         };
         let s = extruded(&w, &[4], [0.0, 0.0, 3.0]);
         assert_eq!(s.triangles.len(), 4);
@@ -144,4 +169,12 @@ mod tests {
         assert_eq!(s.normals[0], [0.0, -1.0, 0.0]);
         assert!(extruded(&w, &[0], [0.0, 0.0, 3.0]).triangles.is_empty());
     }
+}
+
+/// A live Picture placement: shared decoded image and disposable world-space corners.
+/// It has no object ID and is neither saved nor considered by document picking.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PicturePreview {
+    pub image: std::sync::Arc<crate::document::Picture>,
+    pub corners: [[f64; 3]; 4],
 }

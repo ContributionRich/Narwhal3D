@@ -80,14 +80,13 @@ print("PUBLIC_LOADED_BACKEND", ob.__file__)
 # plus the straight span's stationary start at knot 20. Its end at 21 is already
 # one of the rotated handles. The domain seam is smooth but remains a wire seam.
 expected_kinks = set(range(1, 44, 4)) | {20}
-from OCP.BRep import BRep_Tool
-from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface
+sys.path.insert(0, os.path.join(ROOT, "spike"))
+import native_shape_probes as probes  # noqa: E402
+
 source_wire = ob.wire_from_curve(bridge.curve_recipe(curve))
 source_edge = ob._unique_edges(source_wire)[0]
-adaptor = BRepAdaptor_Curve(source_edge)
-source_curve = BRep_Tool.Curve_s(source_edge, adaptor.FirstParameter(), adaptor.LastParameter())
-from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeEdge
-check(set(ob.extrusion_kink_parameters(BRepBuilderAPI_MakeEdge(source_curve).Edge()))
+head = probes.edge_probe(source_edge)
+check(set(ob.extrusion_kink_parameters(probes.trimmed_edge(source_edge, head["first"], head["last"])))
       == expected_kinks,
       "all twelve exact trace creases survive stationary span endpoints")
 side_faces = len(expected_kinks) + 1
@@ -149,10 +148,10 @@ legacy_master = ob.from_recipe(legacy_recipe)
 legacy_geom = bridge.occt_backed(legacy_master, legacy_recipe)
 check(ob.face_types(legacy_master) == {"EXTRUSION": 1, "PLANE": 2}
       and ob.is_airtight(legacy_master), "legacy traced extrusion remains exact, airtight and three-faced")
-legacy_side = next(face for face in ob.unique_faces(legacy_master)
-                   if hasattr(BRepAdaptor_Surface(face).Surface().Surface(), "BasisCurve"))
-legacy_basis = BRepAdaptor_Surface(legacy_side).Surface().Surface().BasisCurve()
-check(set(ob.extrusion_kink_parameters(BRepBuilderAPI_MakeEdge(legacy_basis).Edge()))
+legacy_side = next(face for face, facts in zip(ob.unique_faces(legacy_master),
+                                               probes.face_facts(legacy_master))
+                   if facts["type"] in (probes.REVOLUTION, probes.EXTRUSION))
+check(set(ob.extrusion_kink_parameters(probes.basis_edge(legacy_side)))
       == expected_kinks,
       "valid stationary legacy surface retains all twelve exact G1 break parameters")
 start = time.perf_counter()

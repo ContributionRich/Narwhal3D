@@ -469,9 +469,7 @@ def join_cap_fixtures():
     from narwhal3d import bridge, kernel
     from narwhal3d.kernel import occt_backend as backend
     import rhino3dm as r3
-    from OCP.BRep import BRep_Tool
-    from OCP.BRepTools import BRepTools
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
+    import native_test_fixtures as nf
     def step(key, action, publish=False):
         return dict(id=key, name=key, publish=publish, replace=None, action=action)
     circles = [step('section'+str(i), dict(op='circle', center=[120,0,z], radius=rad))
@@ -483,11 +481,9 @@ def join_cap_fixtures():
               for z,rad in [(0,2),(3,3),(7,2.5),(10,2)]]
     geometry = bridge.loft_brep(curves,style='Normal')
     face = backend.unique_faces(kernel.master_of(geometry))[0]
-    surface = BRep_Tool.Surface_s(face)
-    u0,u1,v0,v1 = BRepTools.UVBounds_s(face)
     ids=[]
     for i in range(4):
-        patch = BRepBuilderAPI_MakeFace(surface,u0+(u1-u0)*i/4,u0+(u1-u0)*(i+1)/4,v0,v1,1e-7).Face()
+        patch = nf.surface_patch(face,i,4)
         geom=bridge.occt_backed(patch,backend.native_master_recipe(patch))
         oid,_=ui.app_state.ctx.add_geometry(geom,'JoinCapFixture')
         ids.append(str(oid))

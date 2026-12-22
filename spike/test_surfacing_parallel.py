@@ -16,12 +16,9 @@ import time
 import unittest
 from unittest.mock import patch
 
-from test_surfacing_probe import fixture, ob, ROOT
+from surfacing_fixture import fixture, ROOT
+from narwhal3d.kernel import occt_backend as ob
 from narwhal3d import bridge, kernel, native_geometry as ng, surfacing_backend as sb
-from OCP.BRep import BRep_Tool
-from OCP.BRepAdaptor import BRepAdaptor_Curve
-from OCP.GeomAPI import GeomAPI_ProjectPointOnSurf
-from OCP.gp import gp_Pnt, gp_Vec
 import rhino3dm as r3
 
 AXIS = [0., 0., 1.]
@@ -35,49 +32,26 @@ def build(rail=None, sections=None, parameters=None, **kw):
                              axis=kw.pop('axis', AXIS), across=kw.pop('across', ACROSS), **kw)
 
 
-def surface(shape):
-    assert ob.is_valid(shape)
-    assert not ob.is_airtight(shape)
-    assert ob.face_types(shape) == {'BSPLINE': 1}
-    assert len(ob._unique_edges(shape)) == 4
-    s = BRep_Tool.Surface_s(ob.unique_faces(shape)[0])
-    assert (s.UDegree(), s.VDegree(), s.NbUKnots(), s.NbVKnots()) == (2, 3, 2, 2)
-    # OCCT names rationality for the iso-curve family, not the varying coordinate.
-    # MEASURED IsURational=False, IsVRational=True for these U-varying weights.
-    assert s.IsURational() or s.IsVRational()
-    assert abs(s.Weight(2,1)-math.sqrt(.5))<1e-14
-    return s
-
-
-def curve_value(recipe, t):
-    # Independent closed-form Bernstein evaluation, not native implementation data.
-    n = recipe['degree']
-    coefficients = [math.comb(n,i) * t**i * (1-t)**(n-i) * w
-                    for i,w in enumerate(recipe['weights'])]
-    return [sum(b*p[k] for b,p in zip(coefficients, recipe['poles'])) / sum(coefficients)
-            for k in range(3)]
+def witness(shape, mode=0, matrix=None):
+    data = ob.shape_to_bytes(shape, triangles=False)
+    pointer = ctypes.POINTER(ctypes.c_double)
+    output = (ctypes.c_double * 5)()
+    with ng._lock:
+        fn = ng._load_locked().library.narwhal_geometry_core_parallel_witness_v1
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint32, pointer, pointer]
+        fn.restype = ctypes.c_int32
+        status = fn(data, len(data), mode,
+                    None if matrix is None else (ctypes.c_double * 12)(*matrix[:12]), output)
+    assert status == 0, f'parallel geometry oracle refused ({status})'
+    return output
 
 
 def verify(shape, matrix=None):
-    s = surface(shape)
-    rail, sections, stations = fixture(parallel=True)
-    def placed(p):
-        if matrix is None:
-            return p
-        return [sum(matrix[4*k+i]*p[i] for i in range(3))+matrix[4*k+3] for k in range(3)]
-    section_error = 0.
-    projected_error = 0.
-    for section,t in zip(sections, stations):
-        for i in range(129):
-            p = placed(curve_value(section,i/128))
-            section_error = max(section_error, math.dist(p, s.Value(i/128,t).Coord()))
-            projected_error = max(projected_error, GeomAPI_ProjectPointOnSurf(gp_Pnt(*p),s).LowerDistance())
-    rail_error = max(math.dist(placed(curve_value(rail,i/256)),s.Value(0,i/256).Coord())
-                     for i in range(257))
-    assert section_error < 1e-7, ('section agreement', section_error)
-    assert projected_error < 1e-7, ('independent projection', projected_error)
-    assert rail_error < 1e-7, ('rail agreement', rail_error)
-    return dict(section_error=section_error, projection_error=projected_error, rail_error=rail_error)
+    section, projection, rail, _, _ = witness(shape, matrix=matrix)
+    assert section < 1e-7, ('section agreement', section)
+    assert projection < 1e-7, ('independent projection', projection)
+    assert rail < 1e-7, ('rail agreement', rail)
+    return dict(section_error=section, projection_error=projection, rail_error=rail)
 
 
 def document_geometry(result):
@@ -141,21 +115,7 @@ class SweepTests(unittest.TestCase):
         print('MEASURED',json.dumps(dict(evidence, elapsed_seconds=elapsed, **result.report)))
 
     def test_continuity(self):
-        s = surface(build().shape)
-        min_jacobian = math.inf
-        max_normal_jump = 0.
-        for i in range(33):
-            u = i/32
-            for j in range(33):
-                p, du, dv = gp_Pnt(), gp_Vec(), gp_Vec()
-                s.D1(u,j/32,p,du,dv)
-                min_jacobian = min(min_jacobian,du.Crossed(dv).Magnitude())
-            normals=[]
-            for t in [.45-1e-8,.45+1e-8]:
-                p,du,dv=gp_Pnt(),gp_Vec(),gp_Vec()
-                s.D1(u,t,p,du,dv)
-                normals.append(du.Crossed(dv).Normalized())
-            max_normal_jump=max(max_normal_jump,normals[0].Angle(normals[1]))
+        _, _, _, min_jacobian, max_normal_jump = witness(build().shape, mode=3)
         self.assertGreater(min_jacobian,1.)
         self.assertLess(max_normal_jump,1e-6)
         print('MEASURED continuity',min_jacobian,max_normal_jump,
@@ -205,20 +165,18 @@ class SweepTests(unittest.TestCase):
     def test_two_and_four_sections(self):
         r,s,p=fixture(parallel=True)
         two=build(sections=[s[0],s[-1]],parameters=[0.,1.])
-        surface(two.shape)
+        witness(two.shape, mode=1)
         r,s,p=fixture(parallel=True)
         # Four unequal linear-radius sections, independently constructed.
         sections=[]
         for t in [0.,.3,.7,1.]:
-            anchor=curve_value(r,t); radius=1.+t
+            anchor=[6*t*t-2*t*t*t, 3*t*t-4*t*t*t, 9*t]; radius=1.+t
             q=copy.deepcopy(s[0])
             q['poles']=[anchor,[anchor[0]+radius,anchor[1],anchor[2]],
                        [anchor[0]+radius,anchor[1]+radius,anchor[2]]]
             sections.append(q)
         out=build(sections=sections,parameters=[0.,.3,.7,1.])
-        surf=surface(out.shape)
-        for section,t in zip(sections,[0.,.3,.7,1.]):
-            self.assertLess(math.dist(curve_value(section,.37),surf.Value(.37,t).Coord()),1e-10)
+        self.assertLess(witness(out.shape, mode=2)[0], 1e-10)
 
     def test_native_buffer_contract(self):
         packed=[]

@@ -20,17 +20,21 @@ pub mod file_entry;
 pub mod geom;
 pub mod gumball;
 pub mod layout;
+pub mod load_open;
 pub mod mouse;
 pub mod pick;
+pub mod pick_index;
 pub mod prefs;
 pub mod preview;
 pub mod render;
 pub mod select;
+mod shadow;
 pub mod snap;
 pub mod strokefont;
 pub mod supervised;
 pub mod tess;
 pub mod ui;
+pub mod view_cube;
 
 use camera::Camera;
 use document::Document;
@@ -58,7 +62,8 @@ pub struct Scene {
     /// Each view's rectangle as fractions of the area ([`layout`]), parallel to `views`.
     pub rects: Vec<layout::Rect>,
     /// A running drag's shaded preview (display only; see [`preview`]).
-    pub preview: tess::Shaded,
+    pub preview: preview::TransientPreview,
+    pub(crate) picture_preview: Option<preview::PicturePreview>,
     /// The preview changed since the renderer last took it.
     pub preview_dirty: bool,
     wire_ppu: f64,
@@ -178,6 +183,7 @@ impl Scene {
             area: [0.0, 0.0, width, height],
             selected: Vec::new(),
             preview: Default::default(),
+            picture_preview: None,
             preview_dirty: false,
             rects: layout::four(),
             exact,
@@ -593,20 +599,50 @@ impl Scene {
     /// View `k` rendered offscreen at its own size: (width, height, RGBA8 rows top
     /// first), as displayed (display mode, pictures, selection).
     pub fn capture(&self, gpu: &Gpu, k: usize) -> Result<(u32, u32, Vec<u8>), String> {
+        let cam = self.views.get(k).ok_or("no such view")?.camera;
+        let size = |v: f64| v.round().max(1.0) as u32;
+        self.capture_sized(gpu, k, size(cam.width), size(cam.height))
+    }
+
+    /// View `k` as [`Scene::capture`] gives it, rendered at `width` x `height` pixels
+    /// (never a resampled viewport frame). OURS: the frame shows what the viewport would
+    /// show if it were that size, so the field of view spans the larger side.
+    pub fn capture_sized(
+        &self,
+        graphics: &Gpu,
+        k: usize,
+        width: u32,
+        height: u32,
+    ) -> Result<(u32, u32, Vec<u8>), String> {
         let v = self.views.get(k).ok_or("no such view")?;
+        capture_fits(
+            width,
+            height,
+            graphics.device.limits().max_texture_dimension_2d,
+        )?;
         let mut cam = v.camera;
-        let (w, h) = (
-            cam.width.round().max(1.0) as u32,
-            cam.height.round().max(1.0) as u32,
-        );
         cam.x0 = 0.0;
         cam.y0 = 0.0;
-        let mut renderer = Renderer::new(gpu, render::viewport_format(gpu));
+        cam.width = width as f64;
+        cam.height = height as f64;
+        // Without scopes a failed allocation is an uncaptured error, which ends the app.
+        let memory = graphics
+            .device
+            .push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let invalid = graphics
+            .device
+            .push_error_scope(wgpu::ErrorFilter::Validation);
+        let mut renderer = Renderer::new(graphics, render::viewport_format(graphics));
         renderer.mode = v.mode;
-        self.upload(gpu, &mut renderer);
-        let t = render::Offscreen::new(gpu, w, h);
-        renderer.draw_view(gpu, &cam, v.mode, &t.color_view, &t.depth_view, true);
-        Ok((w, h, t.read(gpu)))
+        self.upload(graphics, &mut renderer);
+        let t = render::Offscreen::new(graphics, width, height);
+        renderer.draw_view(graphics, &cam, v.mode, &t.color_view, &t.depth_view, true);
+        let invalid = pollster::block_on(invalid.pop());
+        let memory = pollster::block_on(memory.pop());
+        if let Some(e) = memory.or(invalid) {
+            return Err(format!("the GPU cannot render {width} x {height}: {e}"));
+        }
+        Ok((width, height, t.read(graphics)))
     }
 
     /// View `k` rendered offscreen as [`Scene::capture`] does, plus its depth: (width,
@@ -676,13 +712,32 @@ impl Scene {
             .map(|o| matches!(o.geometry, document::Geometry::Curve(_)))
             .collect();
         renderer.set_rendered_wires(gpu, &self.wires, &self.colors(Mode::Shaded, true), &curves);
+        self.upload_previews(gpu, renderer);
+    }
+
+    /// Upload only disposable helper layers after pointer motion (no geometry rebuild).
+    pub fn upload_previews(&self, gpu: &Gpu, renderer: &mut Renderer) {
         renderer.set_preview(gpu, &self.preview);
+        renderer.set_picture_preview(gpu, self.picture_preview.as_ref());
+    }
+
+    pub(crate) fn set_picture_preview(&mut self, next: Option<preview::PicturePreview>) {
+        let unchanged = match (&self.picture_preview, &next) {
+            (None, None) => true,
+            (Some(a), Some(b)) => {
+                std::sync::Arc::ptr_eq(&a.image, &b.image) && a.corners == b.corners
+            }
+            _ => false,
+        };
+        if !unchanged {
+            self.picture_preview = next;
+            self.preview_dirty = true;
+        }
     }
 
     /// Sets the drag preview (empty: none).
     pub fn set_preview(&mut self, preview: tess::Shaded) {
-        if !(preview.triangles.is_empty() && self.preview.triangles.is_empty()) {
-            self.preview = preview;
+        if self.preview.replace(preview) {
             self.preview_dirty = true;
         }
     }
@@ -720,6 +775,28 @@ impl Scene {
         let cam = &self.views[self.view_at(x, y).unwrap_or(self.active)].camera;
         pick::pick(cam, &self.shaded, &self.wires, x, y)
     }
+}
+
+/// OURS: the largest capture, in pixels (8K UHD, 7680 x 4320). The 4x multisampled
+/// colour and depth targets of a frame this size already take about 1 GB.
+pub const CAPTURE_MAX_PIXELS: u64 = 7680 * 4320;
+
+/// Refuses a capture size before anything is allocated for it.
+fn capture_fits(width: u32, height: u32, max_side: u32) -> Result<(), String> {
+    if width == 0 || height == 0 {
+        return Err(format!("{width} x {height} has no pixels"));
+    }
+    if width > max_side || height > max_side {
+        return Err(format!(
+            "{width} x {height} is too large: this GPU renders at most {max_side} pixels a side"
+        ));
+    }
+    if width as u64 * height as u64 > CAPTURE_MAX_PIXELS {
+        return Err(format!(
+            "{width} x {height} is too large: at most {CAPTURE_MAX_PIXELS} pixels in all"
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

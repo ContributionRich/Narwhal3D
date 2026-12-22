@@ -361,9 +361,8 @@ check(bshape is not None and occt.is_airtight(bshape) and occt.face_count(bshape
       and occt.face_types(bshape) == {"BSPLINE": 6},
       f"box with a moved cage corner: airtight, still 6 faces, each a NURBS surface "
       f"({bshape is not None and occt.face_types(bshape)})")
-from OCP.BRep import BRep_Tool  # noqa: E402
-corners = sorted(tuple(round(c, 9) for c in (lambda q: (q.X(), q.Y(), q.Z()))(BRep_Tool.Pnt_s(v)))
-                 for v in occt._unique_vertices(bshape)) if bshape is not None else []
+corners = sorted(tuple(round(c, 9) for c in occt.vertex_at(bshape, i))
+                 for i in range(1, len(occt._unique_vertices(bshape)) + 1)) if bshape is not None else []
 check((12.0, 12.0, 13.0) in corners and (0.0, 0.0, 0.0) in corners and len(corners) == 8,
       f"the moved cage corner carries the box corner to exactly (12, 12, 13) ({corners[-1:]})")
 vol = occt.volume(bshape) if bshape is not None else 0.0

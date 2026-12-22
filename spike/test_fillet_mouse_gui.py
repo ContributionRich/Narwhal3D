@@ -257,6 +257,22 @@ def held_drag(cmd, amount=.8):
           'held drag retains radius subedit and pointer capture')
 
 
+def blend_degrees(shape):
+    """Native oracle (`cap_surface_witness_v1` mode 0): ``(u, v)`` degrees of the ONE B-spline
+    face of `shape`; refused when there is none or more than one."""
+    import ctypes
+    from narwhal3d import native_geometry
+    data = ob.shape_to_bytes(shape, triangles=False)
+    out = (ctypes.c_double * 8)()
+    with native_geometry._lock:
+        fn = native_geometry._load_locked().library.narwhal_geometry_core_cap_surface_witness_v1
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
+                       ctypes.c_uint32, ctypes.POINTER(ctypes.c_double)]
+        fn.restype = ctypes.c_int32
+        status = fn(data, len(data), data, len(data), 0, out)
+    return (out[0], out[1]) if status == 0 else (0, 0)
+
+
 def single_case():
     cmd = yield from start_single()
     yield from painted('first_rmb', 'Select fillet handle to edit.', ('NextRadius',), True)
@@ -309,11 +325,7 @@ def single_case():
     check(shape is not None and ob.is_valid(shape) and ob.is_airtight(shape)
           and ob.face_count(shape) == 7 and ob.face_types(shape) == {'PLANE': 6, 'BSPLINE': 1}
           and not kernel.honesty_problem(geom), 'committed variable fillet is seven exact faces, one BSPLINE, airtight')
-    from OCP.BRepAdaptor import BRepAdaptor_Surface
-    from OCP.GeomAbs import GeomAbs_BSplineSurface
-    surface = next(BRepAdaptor_Surface(f) for f in ob.unique_faces(shape)
-                   if BRepAdaptor_Surface(f).GetType() == GeomAbs_BSplineSurface)
-    check(surface.UDegree() >= 2 and surface.VDegree() >= 2, 'variable blend is smooth in both directions')
+    check(min(blend_degrees(shape)) >= 2, 'variable blend is smooth in both directions')
     RESULT['final_geometry'] = {'faces': ob.face_count(shape), 'types': ob.face_types(shape),
                                 'airtight': ob.is_airtight(shape), 'radii': cmd._edge_radii[A[0]],
                                 'volume': ob.volume(shape)}

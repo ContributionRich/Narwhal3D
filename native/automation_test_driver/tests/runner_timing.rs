@@ -384,8 +384,11 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // g39: + #1098 view-cube cell mutation cargo test (UI-core block) and the #1051
 // curve-ops host suite now present in BLENDER_SUITES; #1307 adds the separate
 // view-gizmo depth/axis mutation command alongside the cube test; base unchanged.
+// #1253: - the obsolete CAD boundary-wire patcher compile/test.
+// g43 K1: the five geometry-core movability/cap suites run cargo tests (reviewed replacements).
+// g44 K1: - spike/test_surfacing_probe.py (native witness; reviewed replacement).
 const REVIEWED_DISPATCH_SHA: &str =
-    "c7242692c8574c405f6f2db2262fe65123e3186031289a498426e4dae79a2363";
+    "6d322f57fcb273ff998bb3e7f9788a172d2348ecd5c866dda70037ad65aca5d7";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
@@ -415,7 +418,7 @@ const REVIEWED_DISPATCH_SHA: &str =
 // g37-hooks: + native hooks harness (R1-R3) and the R4 command-bar UI-core paint suite.
 // #381: + Rust UI-core gumball policy suite.
 // #1051: + curve offset/split/trim modeling batch host suite (BLENDER_SUITES).
-const REVIEWED_ADDITIONS: [&str; 163] = [
+const REVIEWED_ADDITIONS: [&str; 161] = [
     r#"    run "Rust welcome entry build" cargo +1.95.0 build --release \
         --manifest-path native/welcome/Cargo.toml --locked --offline
 "#,
@@ -466,11 +469,6 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
     r#"    spike/test_dir_display.py
 "#,
     r#"    run "Dir arrows, click flip and hover live" "$PYTHON" -B spike/test_dir_gui.py --launch
-"#,
-    r#"run "Rust CAD boundary-wire patcher compilation" rustc +1.95.0 --edition=2024 --test \
-    blender_patches/boundary_wire_patcher.rs -o "$HOST_CORE_TEST_DIR/boundary-patcher"
-"#,
-    r#"run "Rust CAD boundary-wire patcher tests" "$HOST_CORE_TEST_DIR/boundary-patcher"
 "#,
     // Keep this complete inserted entry separate from the existing adjacency witnesses.
     r#"    spike/test_changedegree_lower.py
@@ -893,7 +891,48 @@ fi
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 52] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 58] = [
+    // g44 K1: the surfacing probe suite is a native witness now (removed from PURE_SUITES).
+    (
+        "    spike/test_extrude_preview.py\n    spike/test_surfacing_parallel.py",
+        "    spike/test_extrude_preview.py\n    spike/test_surfacing_probe.py\n    spike/test_surfacing_parallel.py",
+    ),
+    // g43 K1: the bug108/109/110 and movability suites run the Rust ports (names unchanged).
+    (
+        r#"            LD_LIBRARY_PATH="$OCCT_LIBS" cargo +1.95.0 test --release --locked --offline \
+            --manifest-path native/geometry_core/Cargo.toml --lib -- --ignored --exact \
+            cap_edit_tests::bug108_lifting_a_six_edge_cap_corner_gives_the_reference_smooth_cap"#,
+        r#"            NARWHAL_GEOMETRY_CORE="$ROOT/native/geometry_core/target/release/libnarwhal_geometry_core.so" \
+            LD_LIBRARY_PATH="$OCCT_LIBS" "$PYTHON" spike/test_bug108.py"#,
+    ),
+    (
+        r#"            LD_LIBRARY_PATH="$OCCT_LIBS" cargo +1.95.0 test --release --locked --offline \
+            --manifest-path native/geometry_core/Cargo.toml --lib -- --ignored --exact \
+            cap_edit_tests::bug109_sequential_six_edge_cap_edits_stay_smooth_exact_and_fast"#,
+        r#"            NARWHAL_GEOMETRY_CORE="$ROOT/native/geometry_core/target/release/libnarwhal_geometry_core.so" \
+            LD_LIBRARY_PATH="$OCCT_LIBS" "$PYTHON" spike/test_bug109.py"#,
+    ),
+    (
+        r#"            LD_LIBRARY_PATH="$OCCT_LIBS" cargo +1.95.0 test --release --locked --offline \
+            --manifest-path native/geometry_core/Cargo.toml --lib -- --ignored --exact \
+            movability_matrix_tests::bug110_multi_arc_extrusion_moves_every_part"#,
+        r#"            NARWHAL_GEOMETRY_CORE="$ROOT/native/geometry_core/target/release/libnarwhal_geometry_core.so" \
+            LD_LIBRARY_PATH="$OCCT_LIBS" "$PYTHON" spike/test_bug110.py"#,
+    ),
+    (
+        r#"            LD_LIBRARY_PATH="$OCCT_LIBS" cargo +1.95.0 test --release --locked --offline \
+            --manifest-path native/geometry_core/Cargo.toml --lib -- --ignored --exact \
+            movability_catalog_tests::catalog_every_solid_moves_every_part"#,
+        r#"            NARWHAL_GEOMETRY_CORE="$ROOT/native/geometry_core/target/release/libnarwhal_geometry_core.so" \
+            LD_LIBRARY_PATH="$OCCT_LIBS" "$PYTHON" spike/test_movability_catalog.py"#,
+    ),
+    (
+        r#"            LD_LIBRARY_PATH="$OCCT_LIBS" cargo +1.95.0 test --release --locked --offline \
+            --manifest-path native/geometry_core/Cargo.toml --lib -- --ignored \
+            movability_catalog_tests::surface_"#,
+        r#"            NARWHAL_GEOMETRY_CORE="$ROOT/native/geometry_core/target/release/libnarwhal_geometry_core.so" \
+            LD_LIBRARY_PATH="$OCCT_LIBS" "$PYTHON" spike/test_surface_movability.py"#,
+    ),
     // g38-lean-gate: the gate profile selector and lean skip in `run`, and the lean
     // source-tools contracts split; the full profile runs exactly the base suites.
     (

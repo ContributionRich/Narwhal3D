@@ -1,6 +1,7 @@
 """Real-curve station fidelity and immutable preparation; no command/UI activation."""
 import copy
 import json
+import ctypes
 import math
 import os
 from pathlib import Path
@@ -11,9 +12,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from test_surfacing_freeform import bridge, kernel, ob, sb, ng, r3, surface, exact_curve, fixture
-from OCP.GeomAPI import GeomAPI_ProjectPointOnCurve
-from OCP.gp import gp_Pnt
+from test_surfacing_freeform import bridge, kernel, ob, sb, ng, r3, fixture, witness
 from narwhal3d.model import NarwhalModel
 
 
@@ -65,21 +64,35 @@ def prepare(case):
     return sb.prepare_freeform(curves[0],curves[1:],source_ids=ids,station_points=points,reverse=reverse)
 
 
+def measure_points(shape, samples, mode):
+    data = ob.shape_to_bytes(shape, triangles=False)
+    rows = (ctypes.c_double * (4*len(samples)))(*(x for t, p in samples for x in (t,p.X,p.Y,p.Z)))
+    pointer = ctypes.POINTER(ctypes.c_double)
+    error = ctypes.c_double()
+    with ng._lock:
+        fn = ng._load_locked().library.narwhal_geometry_core_preparation_witness_v1
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint32, pointer, ctypes.c_size_t, pointer]
+        fn.restype = ctypes.c_int32
+        status = fn(data, len(data), mode, rows, len(samples), ctypes.byref(error))
+    assert status == 0, f'preparation native oracle refused ({status})'
+    return error.value
+
+
+def rail_wire(prepared):
+    return ob.wire_from_curve(json.loads(prepared._inputs_json)[0])
+
+
 def assert_physical(prepared,points):
-    native=exact_curve(json.loads(prepared._inputs_json)[0])
-    errors=[native.Value(t).Distance(gp_Pnt(p.X,p.Y,p.Z)) for t,p in zip(prepared.parameters,points)]
-    assert max(errors)<1e-10,f'physical station mapping error {max(errors):.9g}'
-    return max(errors)
+    error = measure_points(rail_wire(prepared), list(zip(prepared.parameters, points)), 0)
+    assert error<1e-10,f'physical station mapping error {error:.9g}'
+    return error
 
 
 def assert_sections(result,prepared,curves):
-    surf=surface(result.shape)
-    error=0.
-    for curve,t in zip(curves[1:],prepared.parameters):
-        iso=surf.VIso(t)
-        for i in range(65):
-            p=curve.PointAt(curve.Domain.T0+(curve.Domain.T1-curve.Domain.T0)*i/64)
-            error=max(error,GeomAPI_ProjectPointOnCurve(gp_Pnt(p.X,p.Y,p.Z),iso).LowerDistance())
+    witness(result.shape, 3)
+    samples = [(t, curve.PointAt(curve.Domain.T0+(curve.Domain.T1-curve.Domain.T0)*i/64))
+               for curve,t in zip(curves[1:],prepared.parameters) for i in range(65)]
+    error = measure_points(result.shape, samples, 1)
     assert error<1e-7,f'prepared source-section error {error:.9g}'
     return error
 
@@ -93,9 +106,8 @@ class PreparationTests(unittest.TestCase):
         self.assertEqual(bridge.curve_recipe(curves[0])['ctype'],'arc')
         prepared=prepare(case)
         point_error=assert_physical(prepared,points)
-        native=exact_curve(json.loads(prepared._inputs_json)[0])
         wrong=prepared.native_domain[0]+.27*(prepared.native_domain[1]-prepared.native_domain[0])
-        wrong_error=native.Value(wrong).Distance(gp_Pnt(points[1].X,points[1].Y,points[1].Z))
+        wrong_error=measure_points(rail_wire(prepared), [(wrong, points[1])], 0)
         self.assertGreater(wrong_error,.01)  # Endpoint-only/affine fixtures cannot prove this.
         result=sb.build_prepared_freeform(prepared,resolve_sources=resolve)
         section_error=assert_sections(result,prepared,curves)

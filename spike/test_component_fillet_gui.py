@@ -247,17 +247,28 @@ def cached_draw(cmd):
           'draw getters retain cached geometry identities')
 
 
+def blend_degrees(shape):
+    """Native oracle (`cap_surface_witness_v1` mode 0): ``(u, v)`` degrees of the ONE B-spline
+    face of `shape`; refused when there is none or more than one."""
+    import ctypes
+    from narwhal3d import native_geometry
+    data = ob.shape_to_bytes(shape, triangles=False)
+    out = (ctypes.c_double * 8)()
+    with native_geometry._lock:
+        fn = native_geometry._load_locked().library.narwhal_geometry_core_cap_surface_witness_v1
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
+                       ctypes.c_uint32, ctypes.POINTER(ctypes.c_double)]
+        fn.restype = ctypes.c_int32
+        status = fn(data, len(data), data, len(data), 0, out)
+    return (out[0], out[1]) if status == 0 else (0, 0)
+
+
 def smooth_master(geom, anchors, radii):
-    from OCP.BRep import BRep_Tool
-    from OCP.BRepAdaptor import BRepAdaptor_Surface
-    from OCP.GeomAbs import GeomAbs_BSplineSurface
     shape = kernel.master_of(geom)
     check(shape is not None and ob.is_valid(shape) and ob.is_airtight(shape), 'valid airtight analytic fillet master')
     check(ob.face_types(shape) == {'PLANE': 6, 'BSPLINE': 1}, 'variable fillet is one curved face, not facets')
-    surface = next(BRepAdaptor_Surface(f) for f in ob.unique_faces(shape)
-                   if BRepAdaptor_Surface(f).GetType() == GeomAbs_BSplineSurface)
-    check(surface.UDegree() >= 2 and surface.VDegree() >= 2, 'variable blend smooth in both surface directions')
-    vertices = [BRep_Tool.Pnt_s(v).Coord() for v in ob._unique_vertices(shape)]
+    check(min(blend_degrees(shape)) >= 2, 'variable blend smooth in both surface directions')
+    vertices = [tuple(ob.vertex_at(shape, i)) for i in range(1, len(ob._unique_vertices(shape)) + 1)]
     axis = [(anchors[1][i]-anchors[0][i])/math.dist(*anchors) for i in range(3)]
     for anchor, radius in zip(anchors, radii):
         cap = [p for p in vertices if abs(sum((p[i]-anchor[i])*axis[i] for i in range(3))) < 1e-6]

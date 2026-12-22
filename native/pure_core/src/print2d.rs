@@ -442,6 +442,78 @@ pub fn piecewise_bezier_to_cubics(
     Ok(())
 }
 
+/// `NurbsCurve.MakePiecewiseBezier(True)` + its homogeneous `Points`: an openNURBS curve
+/// (`order`, `knots` without the two superfluous end knots, homogeneous `cvs` `[x*w, y*w,
+/// z*w, w]`) as consecutive Bezier spans sharing end points -- `degree * spans + 1`
+/// homogeneous points over its domain, the input [`piecewise_bezier_to_cubics`] takes.
+/// Exact (Boehm knot insertion of every knot to full multiplicity). None for a curve
+/// that is not a valid NURBS.
+pub fn nurbs_bezier_points(order: usize, knots: &[f64], cvs: &[f64]) -> Option<Vec<f64>> {
+    let n = cvs.len() / 4;
+    if order < 2 || !cvs.len().is_multiple_of(4) || n < order || knots.len() != n + order - 2 {
+        return None;
+    }
+    let p = order - 1;
+    // The full knot vector (n + order values).
+    let mut u: Vec<f64> = Vec::with_capacity(n + order + 4 * p);
+    u.push(knots[0]);
+    u.extend_from_slice(knots);
+    u.push(knots[knots.len() - 1]);
+    if u.iter().any(|k| !k.is_finite()) || u.windows(2).any(|w| w[1] < w[0]) {
+        return None;
+    }
+    let mut pts: Vec<[f64; 4]> = cvs
+        .chunks_exact(4)
+        .map(|c| [c[0], c[1], c[2], c[3]])
+        .collect();
+    let (a, b) = (u[p], u[n]);
+    if b <= a {
+        return None;
+    }
+    // Every distinct knot value in [a, b], in order.
+    let mut values: Vec<f64> = u.iter().copied().filter(|&k| k >= a && k <= b).collect();
+    values.dedup();
+    for &v in &values {
+        loop {
+            let mult = u.iter().filter(|&&k| k == v).count();
+            if mult >= p {
+                break;
+            }
+            // The span to insert in: U[k] <= v < U[k+1] at the start, U[k] < v <= U[k+1]
+            // elsewhere (both keep every alpha's denominator positive).
+            let k = if v == a {
+                (0..u.len() - 1)
+                    .rev()
+                    .find(|&k| u[k] <= v && v < u[k + 1])?
+            } else {
+                (0..u.len() - 1).find(|&k| u[k] < v && v <= u[k + 1])?
+            };
+            if k < p {
+                return None;
+            }
+            let mut q = Vec::with_capacity(pts.len() + 1);
+            q.extend_from_slice(&pts[..=k - p]);
+            for i in k - p + 1..=k {
+                let alpha = (v - u[i]) / (u[i + p] - u[i]);
+                let (lo, hi) = (pts[i - 1], pts[i]);
+                q.push(std::array::from_fn(|c| {
+                    alpha * hi[c] + (1.0 - alpha) * lo[c]
+                }));
+            }
+            q.extend_from_slice(&pts[k..]);
+            pts = q;
+            u.insert(k + 1, v);
+        }
+    }
+    // P_i is the curve point at a knot when U[i+1..=i+p] all equal it.
+    let at = |v: f64| (0..pts.len()).find(|&i| i + p < u.len() && (1..=p).all(|j| u[i + j] == v));
+    let (first, last) = (at(a)?, at(b)?);
+    if last <= first || (last - first) % p != 0 {
+        return None;
+    }
+    Some(pts[first..=last].iter().flatten().copied().collect())
+}
+
 // ---------------------------------------------------------------------------
 // View projection and full page layout
 // ---------------------------------------------------------------------------
@@ -477,6 +549,10 @@ pub struct LayoutOutput {
     pub paper_unit: u8,
     pub seg_counts: Vec<usize>,
     pub beziers_2d: Vec<Cubic2>,
+    /// The view-plane point at the page centre: a view point `(u, v)` lies on the
+    /// page at `(width_mm / 2 + (u - origin_uv[0]) * scale, height_mm / 2 +
+    /// (v - origin_uv[1]) * scale)`, the map every curve above went through.
+    pub origin_uv: [f64; 2],
 }
 
 /// Lay packed piecewise-Bezier curves out onto a 2-D page:
@@ -676,6 +752,7 @@ pub fn layout_page(
         paper_unit: p_unit,
         seg_counts,
         beziers_2d,
+        origin_uv: [cu, cv],
     })
 }
 
@@ -2428,5 +2505,66 @@ resolve_objects\tprint_color_3obj\tPrintColor,0.13,1;1;1;0;1;1,1;1;1;0;0;0;0;2;0
             ),
             [1.0, 0.0, 0.0]
         );
+    }
+}
+
+#[cfg(test)]
+mod bezier_points_tests {
+    use super::*;
+
+    fn at(pts: &[f64], degree: usize, t: f64) -> Vec3 {
+        // The first span's rational point at t.
+        let h: Vec<Vec4> = pts[..4 * (degree + 1)]
+            .chunks_exact(4)
+            .map(|c| [c[0], c[1], c[2], c[3]])
+            .collect();
+        eval_rational(&h, t)
+    }
+
+    /// The openNURBS unit circle (degree 2, 9 CVs, interior knots doubled) is 4 exact
+    /// quarter arcs; an unclamped/uniform cubic is split at every knot; the result
+    /// sits on the curve (the circle's span midpoints at radius 1).
+    #[test]
+    fn piecewise_bezier_points_are_exact() {
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let xy = [
+            (1., 0., 1.),
+            (1., 1., w),
+            (0., 1., 1.),
+            (-1., 1., w),
+            (-1., 0., 1.),
+            (-1., -1., w),
+            (0., -1., 1.),
+            (1., -1., w),
+            (1., 0., 1.),
+        ];
+        let cvs: Vec<f64> = xy
+            .iter()
+            .flat_map(|&(x, y, w)| [x * w, y * w, 0.0, w])
+            .collect();
+        let knots = [0., 0., 1., 1., 2., 2., 3., 3., 4., 4.];
+        let pts = nurbs_bezier_points(3, &knots, &cvs).unwrap();
+        assert_eq!(pts.len() / 4, 9, "4 spans of degree 2");
+        for s in 0..4 {
+            let p = at(&pts[8 * s..], 2, 0.5);
+            assert!(
+                ((p[0] * p[0] + p[1] * p[1]).sqrt() - 1.0).abs() < 1e-12,
+                "{p:?}"
+            );
+        }
+        // A uniform cubic with 6 CVs: knots 0..7 (domain [2, 5], 3 spans).
+        let cvs: Vec<f64> = (0..6)
+            .flat_map(|i| [i as f64, (i * i) as f64, 0.0, 1.0])
+            .collect();
+        let knots: Vec<f64> = (0..8).map(f64::from).collect();
+        let pts = nurbs_bezier_points(4, &knots, &cvs).unwrap();
+        assert_eq!(pts.len() / 4, 10, "3 cubic spans");
+        // The curve start (t = 2): (P0 + 4 P1 + P2) / 6.
+        let s = at(&pts, 3, 0.0);
+        assert!(
+            (s[0] - 1.0).abs() < 1e-12 && (s[1] - 4.0 / 3.0).abs() < 1e-12,
+            "{s:?}"
+        );
+        assert!(nurbs_bezier_points(4, &knots[..7], &cvs).is_none());
     }
 }

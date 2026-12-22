@@ -12,6 +12,7 @@ name = "narwhal_host_document"
 path = "src/lib.rs"
 
 [dependencies]
+narwhal-cdr-core = { path = "../cdr_core" }
 narwhal-document-core = { path = "../document_core" }
 # the app's settings-file and data-folder locations (shared with application_core)
 narwhal-app-paths = { path = "../app_paths" }
