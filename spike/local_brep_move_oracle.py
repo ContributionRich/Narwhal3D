@@ -29,6 +29,7 @@ Limits, stated precisely:
 Indices are 1-based in the kernel's unique-shape-map order (``ob.unique_faces``,
 ``ob._unique_edges``, ``ob._unique_vertices``), the same order the native core uses.
 """
+import io
 import math
 import os
 import sys
@@ -42,6 +43,7 @@ if "narwhal3d" not in sys.modules:
 
 from narwhal3d.kernel import occt_backend as ob  # noqa: E402
 from OCP.BRep import BRep_Tool  # noqa: E402
+from OCP.BinTools import BinTools  # noqa: E402
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Check  # noqa: E402
 from OCP.BRepAdaptor import BRepAdaptor_Curve, BRepAdaptor_Surface  # noqa: E402
 from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeVertex  # noqa: E402
@@ -60,8 +62,25 @@ from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_IN, TopAbs_VERTEX  # noq
 from OCP.TopExp import TopExp, TopExp_Explorer  # noqa: E402
 from OCP.collections import (  # noqa: E402
     IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher as _ShapeMap)
-from OCP.TopoDS import TopoDS  # noqa: E402
+from OCP.TopoDS import TopoDS, TopoDS_Shape  # noqa: E402
 from OCP.gp import gp_Pnt, gp_Pnt2d  # noqa: E402
+
+
+def ocp(shape):
+    """The oracle's own OCP copy of a kernel shape. The kernel hands back native shape
+    values (K1), so the independent OCP reads start from its exact BinTools bytes."""
+    if isinstance(shape, TopoDS_Shape):
+        return shape
+    copy = TopoDS_Shape()
+    BinTools.Read_s(copy, io.BytesIO(ob.shape_to_bytes(shape, triangles=False)))
+    return copy
+
+
+def native(shape):
+    """A native kernel value for an OCP shape the oracle built (the reverse of `ocp`)."""
+    stream = io.BytesIO()
+    BinTools.Write_s(shape, stream)
+    return ob.shape_from_bytes(stream.getvalue())
 
 
 def distance(a, b):
@@ -86,13 +105,14 @@ def independent_tolerance(shape):
 
 def stored_tolerance(shape):
     """The shape's own largest stored vertex/edge/face tolerance."""
+    shape = ocp(shape)
     return max(BRep_Tool.MaxTolerance_s(shape, kind)
                for kind in (TopAbs_VERTEX, TopAbs_EDGE, TopAbs_FACE))
 
 
 def _unique(shape, kind, cast):
     found = _ShapeMap()
-    TopExp.MapShapes_s(shape, kind, found)
+    TopExp.MapShapes_s(ocp(shape), kind, found)
     return [cast(found.FindKey(i)) for i in range(1, found.Extent() + 1)]
 
 
@@ -195,7 +215,7 @@ def independent_part_matches(old, candidate, kind, vector, tolerance):
     """Same family, same length/area within noise, and every sample of each part,
     translated by +vector / -vector, lies within `tolerance` of the other part."""
     if kind == "face":
-        if ob._face_type_name(old) != ob._face_type_name(candidate):
+        if BRepAdaptor_Surface(old).GetType() != BRepAdaptor_Surface(candidate).GetType():
             return False
         old_samples, candidate_samples = face_samples(old), face_samples(candidate)
     else:
@@ -287,7 +307,7 @@ def exact_face_subset(shape):
     """Only PLANE/CYLINDER/SPHERE/BSPLINE faces, BSplines at most degree 8."""
     if not set(ob.face_types(shape)) <= {"PLANE", "CYLINDER", "SPHERE", "BSPLINE"}:
         return False
-    for face in ob.unique_faces(shape):
+    for face in topology(shape)[0]:
         adaptor = BRepAdaptor_Surface(face)
         if adaptor.GetType() == GeomAbs_BSplineSurface:
             surface = adaptor.BSpline()
@@ -307,7 +327,7 @@ def verdicts(before, after, kind, index, vector):
         "unchanged": unchanged_faces_preserved(before, after, kind, index),
         "face_subset": exact_face_subset(after),
         "positive_volume": ob.volume(after) > 0.0,
-        "self_intersection": BRepAlgoAPI_Check(after).IsValid(),
+        "self_intersection": BRepAlgoAPI_Check(ocp(after)).IsValid(),
     }
 
 
