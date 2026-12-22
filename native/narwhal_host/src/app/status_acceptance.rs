@@ -208,8 +208,8 @@ fn status_units_and_tolerance_menus() {
         rows,
         [
             "  0.0001",
-            "* 0.001",
-            "  0.01",
+            "  0.001",
+            "* 0.01",
             "  0.1",
             "  1",
             "  Custom\u{2026}"
@@ -218,16 +218,17 @@ fn status_units_and_tolerance_menus() {
         a.hud.cmd.transcript()
     );
     let acts = a.popup_actions.take().unwrap();
-    a.popup_pick(acts, 2);
+    // A new document is today's 0.01 (ticked above); pick 0.001.
+    a.popup_pick(acts, 1);
     assert_eq!(
         a.history.authority.as_ref().unwrap().doc.units().1,
-        0.01,
+        0.001,
         "{:?}",
         a.hud.cmd.transcript()
     );
     let bytes = status_bytes(&mut a);
     assert!(
-        text(&bytes, "Absolute Tolerance: 0.01"),
+        text(&bytes, "Absolute Tolerance: 0.001"),
         "the pane shows the value"
     );
     assert!(a.doc_prompt.is_none(), "the unit prompt was answered");
