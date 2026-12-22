@@ -25,6 +25,9 @@ pub const ARROW_H: f64 = 4.0;
 /// MEASURED views.py `CORNER_BUTTON`, `CORNER_INSET`.
 pub const CORNER_SIZE: f64 = 20.0;
 pub const CORNER_INSET: f64 = 6.0;
+/// MEASURED (fresh captures at scale 1 and 1.3): today's title chip and corner button are
+/// laid out in the Blender region, 1 px outside the pane's outline on every side.
+pub const TITLE_REGION_GROW: f64 = 1.0;
 /// MEASURED design.py `VIEWPORT_BORDER_W`: every pane is outlined.
 pub const BORDER_W: f64 = 2.0;
 
@@ -211,8 +214,11 @@ pub fn tab_order(labels: &[&str]) -> Vec<usize> {
 /// physical px at every interface scale (Blender's area gap does not follow the UI
 /// scale).
 pub const PANE_GAP: f64 = 5.0;
-/// MEASURED: below the tab strip the status bar is 2 px away.
-pub const PANE_GAP_BOTTOM: f64 = 2.0;
+/// MEASURED at 1920 x 1048 and 2560 x 1348: the rightmost panes stop 3 px short of the
+/// dock band (4 px of APP_BG before the dock card, whose edge is 1 px inside the band).
+pub const PANE_GAP_RIGHT: f64 = 3.0;
+/// MEASURED: below the tab strip the status bar is 3 px away.
+pub const PANE_GAP_BOTTOM: f64 = narwhal_host_chrome::metrics::BODY_GAP_BOTTOM;
 /// MEASURED: a pane's corners are rounded 4 px at scale 1 (Blender's area corner).
 pub const PANE_RADIUS: f64 = 4.0;
 /// MEASURED: the pane outline is 1 px at scale 1, 2 px at 1.3 (ceil of the scale).

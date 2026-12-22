@@ -807,7 +807,9 @@ struct Flyout {
 
 /// Today's dock card: inset from the window edge and status bar, corner radius
 /// (px at scale 1; MEASURED from today's 0.8-scale screenshots: 2 px, 6 px).
-const DOCK_CARD_INSET: f64 = 2.5;
+/// MEASURED physical px at scale 1 and 1.3 (today's card ends 2 px from the window's
+/// right edge and 2 px above the status bar).
+const DOCK_CARD_INSET: f64 = 2.0;
 const DOCK_CARD_RADIUS: f64 = 7.5;
 
 /// First image id the chrome uses (hosts keep lower ids for their own images).
@@ -1351,18 +1353,27 @@ impl Chrome {
         ];
         let console_h = (m::COMMAND_BOX_H + 2.0 * m::COMMAND_MARGIN) * s;
         let console = [0.0, (category[1] - console_h).max(0.0), w, category[1]];
-        let status_top = (m::STATUS_H * bar_scale(s)).min(console[1]);
+        let status_top = (m::STATUS_H * bar_scale(s) - m::STATUS_TRIM)
+            .max(0.0)
+            .min(console[1]);
         let status = [0.0, 0.0, w, status_top];
-        let left_x1 = (m::LEFT_PANEL_W * s).min(w);
+        // MEASURED: the body (side panels, panes) starts BODY_GAP_TOP px under the
+        // console BOX, not under its margin: 180 px down at scale 1, 232 at 1.3.
+        // Blender lays its areas out in whole pixels: MEASURED 232 (not 232.2) at 1.3.
+        let body_top = (console[1] + m::COMMAND_MARGIN * s - m::BODY_GAP_TOP)
+            .round()
+            .clamp(status_top, console[3]);
+        // MEASURED: the left panel's card ends at 162 px at 1.3 (124 x 1.3 = 161.2).
+        let left_x1 = (m::LEFT_PANEL_W * s).ceil().min(w);
         let right_x0 = (w - (m::RIGHT_RAIL_W + panel_w) * s).max(left_x1);
         Regions {
             menubar,
             category,
             console,
-            left: [0.0, status_top, left_x1, console[1]],
-            right: [right_x0, status_top, w, console[1]],
+            left: [0.0, status_top, left_x1, body_top],
+            right: [right_x0, status_top, w, body_top],
             status,
-            viewport: [left_x1, status_top, right_x0, console[1]],
+            viewport: [left_x1, status_top, right_x0, body_top],
         }
     }
 
@@ -1380,6 +1391,13 @@ impl Chrome {
         let t = state.theme;
         let regions = Self::regions_state(width, height, state);
         let mut hits: Vec<(Rect, Target)> = Vec::new();
+        // MEASURED: the row(s) between the console band and the body are APP_BG.
+        if regions.viewport[3] < regions.console[1] {
+            l.rect(
+                [0.0, regions.viewport[3], width as f64, regions.console[1]],
+                rgba(t, "APP_BG"),
+            )?;
+        }
 
         self.draw_menubar(l, &regions, state, measure, &mut hits)?;
         self.draw_category(l, &regions, state, measure, &mut hits)?;
@@ -1625,11 +1643,20 @@ impl Chrome {
         hits: &mut Vec<(Rect, Target)>,
     ) -> Result<(), DrawListError> {
         let (t, s) = (state.theme, state.scale);
-        let panel = r.left;
+        // MEASURED: today's card stands LEFT_CARD_X px in from the window edge and
+        // BODY_GAP_BOTTOM px above the status bar, on APP_BG.
+        let band = r.left;
+        let panel = [
+            (band[0] + m::LEFT_CARD_X).min(band[2]),
+            (band[1] + m::BODY_GAP_BOTTOM).min(band[3]),
+            band[2],
+            band[3],
+        ];
         if panel[2] <= panel[0] || panel[3] <= panel[1] {
             self.tool_buttons.clear();
             return Ok(());
         }
+        l.rect(band, rgba(t, "APP_BG"))?;
         l.rect(panel, rgba(t, "PANEL_BG"))?;
         hits.push((panel, Target::Surface));
         let header_h = (m::CONTEXT_HEADER_H * s).min(panel[3] - panel[1]);
@@ -1918,7 +1945,7 @@ impl Chrome {
         // 2 px in from the window's right edge and from the status bar (MEASURED
         // from today's screenshots, 1500x950 at 0.8: card x..1497, y..912).
         l.rect(band, rgba(t, "APP_BG"))?;
-        let inset = (DOCK_CARD_INSET * s).round();
+        let inset = DOCK_CARD_INSET;
         let band = [band[0], band[1] + inset, band[2] - inset, band[3]];
         let dock = ui_right_dock::dock_layout(
             band[2] - band[0],
@@ -1938,7 +1965,8 @@ impl Chrome {
         };
         let strip = at(dock.strip);
         let body = at(dock.body);
-        let card = [strip[0], band[1], band[2], band[3]];
+        // MEASURED: the card's left edge is 1 px inside the band, its top 1 px above it.
+        let card = [strip[0] + 1.0, band[1], band[2], band[3] + 1.0];
         let radius = DOCK_CARD_RADIUS * s;
         round_rect(l, card, radius, rgba(t, "RAIL_BG"), Some(rgba(t, "BORDER")))?;
         if state.docked_open() {
