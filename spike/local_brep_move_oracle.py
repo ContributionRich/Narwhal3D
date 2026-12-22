@@ -119,7 +119,9 @@ def _unique(shape, kind, cast):
 def topology(shape):
     """The oracle's OWN unique-shape maps (TopExp::MapShapes, the order production ids use):
     the parts share topology with `shape`, so `IsSame` relates them. Production's
-    `unique_faces` hands back independent copies and is not used here."""
+    `unique_faces` hands back independent copies and is not used here. One OCP copy
+    serves all three maps so their parts share topology."""
+    shape = ocp(shape)
     return (_unique(shape, TopAbs_FACE, TopoDS.Face), _unique(shape, TopAbs_EDGE, TopoDS.Edge),
             _unique(shape, TopAbs_VERTEX, TopoDS.Vertex))
 
