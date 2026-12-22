@@ -10533,6 +10533,17 @@ mod structures {
 #[cfg(all(test, feature = "exact"))]
 mod exact_solids {
     use super::tests::{app, last, typed};
+
+    /// Frames the 4 mm test box (0..4 on each axis, with a box's width of margin) in the
+    /// active view, so a pick at a face's middle is more than the 10 px sub-object
+    /// aperture from its edges at the viewport's field of view (today's x2 viewport zoom
+    /// made the old +-10 framing show the top face so small that an edge fell inside it).
+    fn frame_box(a: &mut App) {
+        a.scene
+            .camera_mut()
+            .zoom_extents([-2.0, -2.0, -2.0], [6.0, 6.0, 6.0]);
+        a.sync();
+    }
     use super::*;
 
     /// The last object's recipe and its exact OCCT face count.
@@ -10907,6 +10918,7 @@ mod exact_solids {
         a.history.add(&mut a.scene.doc, solid).unwrap();
         a.scene.rebuild();
         a.sync();
+        frame_box(&mut a);
         let held = |a: &App| {
             let id = narwhal_host_document::Id(a.scene.doc.objects[0].id);
             let o = a
@@ -11058,6 +11070,7 @@ mod exact_solids {
         a.history.add(&mut a.scene.doc, solid).unwrap();
         a.scene.rebuild();
         a.sync();
+        frame_box(&mut a);
         let cam = *a.scene.camera();
         let (x, y) = snap::project(&cam, [2.0, 2.0, 4.0]).unwrap();
         a.click_with(x, y, true, true);
@@ -11198,6 +11211,7 @@ mod exact_solids {
         a.history.add(&mut a.scene.doc, solid).unwrap();
         a.scene.rebuild();
         a.sync();
+        frame_box(&mut a);
         let cam = *a.scene.camera();
         let (x, y) = snap::project(&cam, [2.0, 2.0, 4.0]).unwrap();
         a.click_with(x, y, true, true);
@@ -11264,6 +11278,7 @@ mod exact_solids {
         a.history.add(&mut a.scene.doc, solid).unwrap();
         a.scene.rebuild();
         a.sync();
+        frame_box(&mut a);
         let cam = *a.scene.camera();
         let at = |p: P3| snap::project(&cam, p).unwrap();
         // The top face's middle.
@@ -11863,6 +11878,7 @@ mod exact_solids {
         a.history.add(&mut a.scene.doc, solid).unwrap();
         a.scene.rebuild();
         a.sync();
+        frame_box(&mut a);
         typed(&mut a, "SubObjectFilter Edges\n");
         let got = pick_part(&mut a, [2.0, 0.0, 4.0]);
         assert!(a.hud.choose_popup.is_none());
@@ -11910,6 +11926,7 @@ mod exact_solids {
         });
         a.scene.rebuild();
         a.sync();
+        frame_box(&mut a);
         let k = a.scene.doc.objects.len() - 1;
         let sc = crate::mouse::scene(&a.scene, false, &[]);
         let count = |kind| {
@@ -12975,6 +12992,11 @@ mod control_points {
         typed(&mut a, "Line\n0,-6,0\n8,-6,0\n");
         a.scene.selected = vec![0, 1];
         typed(&mut a, "PointsOn\n");
+        // Frame what is drawn (the curve and the line), so the 8 mm polygon spans enough
+        // pixels for several 4 px dashes at the viewport's field of view.
+        a.scene.views[0]
+            .camera
+            .zoom_extents([0.0, -6.0, 0.0], [8.0, 8.0, 0.0]);
         a.sync();
         let gpu = crate::render::Gpu::new(None, crate::render::Gpu::instance()).expect("GPU");
         let mut overlay = crate::ui::Overlay::new(&gpu, crate::render::UI_FORMAT).unwrap();
@@ -13023,9 +13045,11 @@ mod control_points {
                 len = 1;
             }
         }
-        assert!(runs.len() >= 4, "dashes and gaps: {runs:?}");
+        // The scan starts at an arbitrary dash phase, so its first run is a cut-off piece
+        // (the last one is never pushed); every whole run in between is measured.
+        assert!(runs.len() >= 5, "dashes and gaps: {runs:?}");
         assert!(
-            runs.iter().all(|r| (2..=6).contains(r)),
+            runs[1..].iter().all(|r| (2..=6).contains(r)),
             "4 px dashes and gaps: {runs:?}"
         );
         // The degree-1 line: its points are drawn, its polygon is not.
