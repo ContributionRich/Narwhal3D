@@ -786,6 +786,7 @@ impl Scene {
             }
             c
         };
+        renderer.set_selection(&self.selected);
         renderer.set_scene_skipping(
             gpu,
             self.centre(),

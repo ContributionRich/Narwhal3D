@@ -1151,6 +1151,19 @@ pub(crate) fn unavailable_hint() -> &'static str {
 
 /// The unavailable hint plus the typed form of the command (Python keeps the command
 /// open for a typed name; the native command line takes it as `<Command> <path>`).
+/// More than one face and airtight (MEASURED today `extrude_preview`: such a shape is
+/// refused as a whole-polysurface extrusion source).
+#[cfg(feature = "exact")]
+fn closed_polysurface(src: &crate::exact::Source) -> bool {
+    crate::exact::brep_bytes(src)
+        .and_then(|b| effects_surfaces::inspect_brep(&b))
+        .is_ok_and(|i| i.face_count > 1 && i.airtight == 1)
+}
+#[cfg(not(feature = "exact"))]
+fn closed_polysurface(_: &crate::exact::Source) -> bool {
+    false
+}
+
 pub(crate) fn typed_hint(command: &str) -> String {
     format!(
         "{} Type \"{} <path>\".",
@@ -3382,8 +3395,23 @@ impl App {
                     wires.push(vec![*c, s.point]);
                 }
             }
+            // MEASURED today `ui.GHOST_COLOR` = SELECT_COLOR (parity transform/*_mouse
+            // 01/02): the transform ghost draws in the selection yellow; only the band
+            // keeps the preview colour.
             if let Some(m) = &ghost {
-                wires.extend(self.ghost_wires(m));
+                for cam in &cams {
+                    for line in self.ghost_wires(m) {
+                        for w in line.windows(2) {
+                            if let (Some(a), Some(b)) =
+                                (snap::project(cam, w[0]), snap::project(cam, w[1]))
+                            {
+                                if let Some(seg) = clip(cam, a, b) {
+                                    marks.ghost.push(seg);
+                                }
+                            }
+                        }
+                    }
+                }
             }
             if snapped.is_some() {
                 wires.extend(self.array_ghost_wires());
@@ -3557,6 +3585,13 @@ impl App {
                     .chain([last])
                     .collect()
             }
+            // MEASURED preview.preview_rotate (parity transform/rotate_mouse/02): after the
+            // first reference point, the reference line and the line to the cursor, both
+            // from the centre.
+            ("Rotate", 2) => vec![pts[1], pts[0], at],
+            // MEASURED preview.preview_scale (parity transform/scale_mouse/02): one line
+            // from the BASE point to the cursor at every step.
+            ("Scale" | "Scale1D" | "Scale2D", _) => vec![pts[0], at],
             // Every placed segment plus the rubber band to the cursor.
             ("Polyline", _) => pts.iter().copied().chain([at]).collect(),
             _ => vec![last, at],
@@ -4042,14 +4077,12 @@ impl App {
             let before: Vec<[u8; 16]> = self.scene.doc.objects.iter().map(|o| o.id).collect();
             // MEASURED (parity transform/rotate_mouse/03): Move / Rotate / Scale in place
             // leave the moved objects selected (yellow edges and the Gumball stay).
+            // MEASURED (parity transform/mirror_mouse/02, today `_copy_set` leaves the
+            // selection alone): with Copy=Yes (Mirror's default) the ORIGINALS stay.
             let kept: Vec<String> = match &effect {
                 Effect::Move(names, _)
-                | Effect::Transform {
-                    names, copy: false, ..
-                }
-                | Effect::Rigid {
-                    names, copy: false, ..
-                } => names.clone(),
+                | Effect::Transform { names, .. }
+                | Effect::Rigid { names, .. } => names.clone(),
                 _ => Vec::new(),
             };
             let done = self.perform(effect);
@@ -7218,7 +7251,16 @@ impl App {
             self.sync();
             return true;
         }
-        match crate::gumball::begin(&cam, &widget, i, [x, y], shift, ctrl) {
+        let begun = crate::gumball::begin(&cam, &widget, i, [x, y], shift, ctrl);
+        if let Some(m) = begun
+            .as_ref()
+            .ok()
+            .and_then(|(d, _)| self.closed_extrude_refusal(d.mode))
+        {
+            self.hud.cmd.message(m);
+            return true;
+        }
+        match begun {
             Ok((drag, _))
                 if self.gum_menu.relocating
                     && !matches!(
@@ -7252,6 +7294,40 @@ impl App {
             Err(m) => self.hud.cmd.message(m),
         }
         true
+    }
+
+    /// MEASURED today `_gumball_press` -> `extrude_preview` (parity
+    /// selection/shift_ctrl_click/04): a Ctrl (extrude) press with whole closed
+    /// polysurfaces selected starts no drag; the log names the first such preview job
+    /// (sorted names, 1-based).
+    fn closed_extrude_refusal(&self, mode: narwhal_host_gumball::Mode) -> Option<String> {
+        use narwhal_host_gumball::Mode as M;
+        if !matches!(
+            mode,
+            M::ExtrudeAxis | M::ExtrudeScale | M::ExtrudePlane | M::ExtrudeOpen
+        ) || !self.sel_parts.is_empty()
+        {
+            return None;
+        }
+        let mut objs: Vec<&crate::document::Object> = self
+            .scene
+            .selected
+            .iter()
+            .filter_map(|&k| self.scene.doc.objects.get(k as usize))
+            .collect();
+        objs.sort_by_key(|o| o.id_string());
+        objs.iter().enumerate().find_map(|(k, o)| {
+            let Geometry::Solid(src) = &o.geometry else {
+                return None;
+            };
+            closed_polysurface(src).then(|| {
+                format!(
+                    "Gumball extrusion preview unavailable: extrusion preview job {}: whole \
+                     polysurface extrusion needs an open polysurface or one selected face",
+                    k + 1
+                )
+            })
+        })
     }
 
     fn gumball_drag(&mut self, x: f64, y: f64) {
@@ -7742,6 +7818,16 @@ impl App {
 
     /// The Gumball's strokes in every visible view, and the dragged selection's preview.
     fn gumball_marks(&self, marks: &mut Marks) {
+        let hover_key = self
+            .cursor
+            .filter(|_| self.gum.is_none())
+            .and_then(|(x, y)| {
+                let k = self.scene.view_at(x, y)?;
+                let cam = &self.scene.views[k].camera;
+                let w = self.gumball_widget(k)?;
+                let i = crate::gumball::pick(cam, &w, [x, y])?;
+                Some((w.handles[i].kind, w.handles[i].axis))
+            });
         for k in self.scene.visible_views() {
             let cam = &self.scene.views[k].camera;
             let widget = match &self.gum {
@@ -7776,16 +7862,17 @@ impl App {
             let Some(mut w) = widget else { continue };
             // MEASURED narwhal3d/ui.py gumball draw: the dragged handle, else the one
             // under the cursor, draws in gumball.HIGHLIGHT_COLOR.
-            let active = match &self.gum {
-                Some(g) => w
-                    .handles
-                    .iter()
-                    .position(|h| h.kind == g.kind && h.axis == g.handle_axis),
-                None => self
-                    .cursor
-                    .filter(|&(x, y)| self.scene.view_at(x, y) == Some(k))
-                    .and_then(|(x, y)| crate::gumball::pick(cam, &w, [x, y])),
+            // MEASURED today `draw_gumball`: the hover key (handle kind + axis) found in
+            // the pane under the cursor highlights that handle in EVERY pane.
+            let key = match &self.gum {
+                Some(g) => Some((g.kind, g.handle_axis)),
+                None => hover_key,
             };
+            let active = key.and_then(|(kind, axis)| {
+                w.handles
+                    .iter()
+                    .position(|h| h.kind == kind && h.axis == axis)
+            });
             if let Some(i) = active {
                 w.handles[i].color = crate::gumball::HIGHLIGHT_COLOR;
             }
@@ -11394,6 +11481,61 @@ mod gumball_wiring {
             })
         });
         assert!(found, "the highlighted shaft is drawn");
+    }
+
+    /// MEASURED today `draw_gumball` (parity gumball/gumball_drag/05): the hover key
+    /// found in the pane under the cursor highlights that handle in EVERY pane.
+    #[test]
+    fn the_hovered_handle_is_highlighted_in_every_pane() {
+        let mut a = selected_line();
+        let hi = crate::gumball::HIGHLIGHT_COLOR;
+        let (x, y) = handle(&a, hg::KIND_MOVE, 0);
+        a.cursor(x, y);
+        for k in a.scene.visible_views() {
+            let cam = &a.scene.views[k].camera;
+            let lit = a.hud.marks.gumball.iter().any(|(c, seg)| {
+                *c == hi && seg.iter().all(|&(px, py)| cam.contains(px, py))
+            });
+            // The X arrow is edge-on in Right (k = 3): it has no visible shaft there.
+            if k != 3 {
+                assert!(lit, "pane {k}: the hovered X arrow is highlighted");
+            }
+        }
+    }
+
+    /// MEASURED today `_gumball_press` -> `extrude_preview` (parity
+    /// selection/shift_ctrl_click/04): Ctrl on a move arrow of a selected closed box
+    /// starts no drag and logs why; it never asks for a typed value.
+    #[test]
+    #[cfg(feature = "exact")]
+    fn ctrl_on_an_arrow_of_a_closed_box_reports_the_whole_polysurface_refusal() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Box\n0,0,0\n4,4,0\n4\n");
+        a.scene.selected = vec![0];
+        a.sync();
+        let cam = a.scene.views[0].camera;
+        let w = a.gumball_widget(0).expect("widget");
+        let h = w
+            .handles
+            .iter()
+            .find(|h| h.kind == hg::KIND_MOVE && h.axis == 0)
+            .expect("X arrow");
+        let line = &h.hot[0];
+        let (x, y) = snap::project(&cam, line[line.len() / 2]).unwrap();
+        a.cursor(x, y);
+        a.click_with(x, y, false, true);
+        let t = a.hud.cmd.transcript();
+        assert!(
+            t.iter().any(|l| l
+                == "Gumball extrusion preview unavailable: extrusion preview job 1: whole \
+                    polysurface extrusion needs an open polysurface or one selected face"),
+            "{t:?}"
+        );
+        assert!(!t.iter().any(|l| l.contains("takes no typed value")), "{t:?}");
+        assert!(a.gum.is_none() && a.gum_typed.is_none());
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        assert_eq!(a.scene.selected, vec![0]);
     }
 
     /// Parity gumball_drag/04-05: with Perspective active, the Top pane's X arrow
