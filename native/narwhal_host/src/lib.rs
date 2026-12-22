@@ -1964,7 +1964,8 @@ mod pane_modes {
             let mut scene = Scene::new(doc, 64.0, 64.0);
             scene.active = 0;
             scene.maximize(true);
-            scene.views[0].camera.zoom_extents([-8.0; 3], [8.0; 3]);
+            // Framed tighter since the views frame twice as wide (camera::VIEWPORT_ZOOM).
+            scene.views[0].camera.zoom_extents([-4.0; 3], [4.0; 3]);
             let (w, h, rgba, depth) = scene.render_readback(&gpu, 0).unwrap();
             assert_eq!(depth.len(), (w * h) as usize);
             assert_eq!(

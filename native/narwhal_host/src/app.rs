@@ -3564,7 +3564,7 @@ impl App {
                 let m = geom::from_columns([unit(e1, l1), unit(e2, l2), unit(e3, l3), c[0]]);
                 let recipe = serde_json::json!({"kind": "box", "dx": l1, "dy": l2, "dz": l3,
                     "xform": m.to_vec()});
-                label(exact_solid("box", recipe)?, h, doc, "box")
+                label(exact_solid("box", recipe)?, h, doc, "Box")
             }
             Effect::Box(a, b, height, p) => match geom::boxed(a, b, height, p.x, p.y, p.z) {
                 Some(g) => {
