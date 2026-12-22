@@ -5629,6 +5629,20 @@ impl App {
         }
     }
 
+    /// The pointer left the window: hover (and its toolbar tooltip) ends, as in
+    /// today's app where leaving a button drops its tooltip (PARITY2 a: a stale
+    /// tooltip stayed when the pointer left over the window edge).
+    pub fn cursor_left(&mut self) -> Changed {
+        let _ = self.chrome_input(ChromeInput::PointerMove {
+            x: -1.0e6,
+            y: -1.0e6,
+        });
+        Changed {
+            redraw: true,
+            ..Default::default()
+        }
+    }
+
     pub fn cursor(&mut self, x: f64, y: f64) -> Changed {
         if self.hud.cmd.pointer_dragging() {
             self.hud.command_pointer(x, y, self.height, true);

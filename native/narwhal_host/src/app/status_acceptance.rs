@@ -315,3 +315,30 @@ fn the_cancel_button_is_esc() {
 fn the_window_title_is_todays() {
     assert_eq!(super::WINDOW_TITLE, "(Unsaved) - Narwhal 3D");
 }
+
+/// PARITY2 (a): a toolbar tooltip must not outlive the pointer. Leaving the window
+/// from a button (the left toolbar sits on the window edge) ends the hover, so its
+/// tooltip goes, as in today's app.
+#[test]
+fn leaving_the_window_drops_the_toolbar_tooltip() {
+    use narwhal_host_chrome::Target;
+    let mut a = app();
+    a.width = 1920;
+    a.enable_chrome().unwrap();
+    a.resize(1920, 1048);
+    status_bytes(&mut a);
+    let h = a.height as f64;
+    let r = a
+        .hud
+        .chrome
+        .as_ref()
+        .unwrap()
+        .frame()
+        .rect_of(&Target::Tool(0))
+        .expect("a toolbar button is drawn");
+    a.cursor((r[0] + r[2]) / 2.0, h - (r[1] + r[3]) / 2.0);
+    let hover = |a: &App| a.hud.chrome.as_ref().unwrap().hover().cloned();
+    assert_eq!(hover(&a), Some(Target::Tool(0)), "the input must hover a button");
+    assert!(a.cursor_left().redraw);
+    assert_eq!(hover(&a), None);
+}

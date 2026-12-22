@@ -968,6 +968,10 @@ mod window {
                     let c = self.app.key(key, mods, &text);
                     self.apply(c);
                 }
+                WindowEvent::CursorLeft { .. } => {
+                    let c = self.app.cursor_left();
+                    self.apply(c);
+                }
                 WindowEvent::CursorMoved { position, .. } => {
                     self.cursor = (position.x, position.y);
                     for (b, dx, dy) in self.buttons.motion(position.x, position.y) {
