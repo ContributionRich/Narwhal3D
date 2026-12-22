@@ -1,0 +1,14 @@
+# Open a copied real .3dm via the Open command, typing the path into the dialog / command line.
+step open
+move @persp
+sleep 200
+click 1
+type Open
+sleep 400
+key Return
+sleep 1500
+snap 01-open-dialog
+type /tmp/nw-qa-fixture.3dm
+key Return
+sleep 4000
+snap 02-opened

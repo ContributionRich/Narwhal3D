@@ -1,0 +1,51 @@
+# Each viewport title dropdown, maximize by double-click on the title, wheel zoom, pan, rotate.
+step persp-title-menu
+move @persp:0.08:0.04
+sleep 250
+click 1
+sleep 500
+snap 01-persp-title-menu
+key Escape
+sleep 300
+step top-title-menu
+move @top:0.07:0.04
+sleep 250
+click 1
+sleep 500
+snap 02-top-title-menu
+key Escape
+sleep 300
+step maximize
+move @top:0.07:0.04
+sleep 250
+dclick 1
+sleep 600
+snap 03-top-dclick-title
+dclick 1
+sleep 600
+snap 04-top-dclick-again
+step wheel
+wheel up 5 @persp
+sleep 300
+snap 05-persp-wheel-in
+wheel down 10 @persp
+sleep 300
+snap 06-persp-wheel-out
+step rotate
+mark
+drag 3 @persp:0.5:0.5 @persp:0.7:0.4 25 16
+waitchange 2000
+snap 07-persp-rmb-rotate
+step pan
+keydown shift
+drag 3 @persp:0.5:0.5 @persp:0.6:0.6 25 16
+keyup shift
+snap 08-persp-shift-rmb-pan
+step rmb-click
+move @top
+sleep 200
+down 3
+sleep 600
+snap 09-top-rmb-hold-menu
+up 3
+key Escape

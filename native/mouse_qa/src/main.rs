@@ -399,7 +399,7 @@ mod imp {
         }
 
         fn expand(&self, line: &str) -> Result<String, String> {
-            if line.starts_with("type ") || line.starts_with("echo ") {
+            if line.starts_with("type ") || line.starts_with("echo ") || line.starts_with('#') {
                 return Ok(line.to_string());
             }
             let mut out = Vec::new();
@@ -666,17 +666,31 @@ mod imp {
                     self.step_t = Some(Instant::now());
                 }
                 "snap" => {
-                    // settle then screenshot as <out>/<name>.png
+                    // MEASURED 2026-12-21: on the headless QA screens both apps present a click's
+                    // result 0.2-1.2 s late and the stale frame is stable, so a plain "two equal
+                    // frames" settle snapped the previous state. Wait a floor first, then require
+                    // the frame to hold across 3 checks 250 ms apart.
                     let name = a.first().ok_or("snap: name")?;
                     let t = Instant::now();
+                    let floor = std::env::var("QA_SNAP_FLOOR_MS")
+                        .ok()
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(2500);
+                    std::thread::sleep(Duration::from_millis(floor));
                     let mut prev = self.hash();
+                    let mut same = 0;
                     let mut settled = false;
-                    while t.elapsed() < Duration::from_millis(4000) {
-                        std::thread::sleep(Duration::from_millis(120));
+                    while t.elapsed() < Duration::from_millis(9000) {
+                        std::thread::sleep(Duration::from_millis(250));
                         let h = self.hash();
                         if h == prev {
-                            settled = true;
-                            break;
+                            same += 1;
+                            if same >= 3 {
+                                settled = true;
+                                break;
+                            }
+                        } else {
+                            same = 0;
                         }
                         prev = h;
                     }

@@ -1,0 +1,23 @@
+# Options/preferences and units.
+step options
+move @persp
+sleep 200
+click 1
+type Options
+sleep 400
+key Return
+sleep 1500
+snap 01-options
+key Escape
+sleep 400
+step units
+move @sb.gridsnap
+sleep 200
+click 1
+sleep 400
+snap 02-gridsnap-toggled
+move @sb.ortho
+sleep 200
+click 1
+sleep 400
+snap 03-ortho-toggled

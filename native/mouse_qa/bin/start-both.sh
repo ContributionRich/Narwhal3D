@@ -5,7 +5,7 @@ L=$QA_STATE/logs; mkdir -p "$L"
 "$QA_BIN/stop-both.sh"
 rm -rf "$QA_STATE/home-today" "$QA_STATE/home-native"
 # a fresh X server per run: no input/pointer state leaks between scenarios
-for a in today native; do systemctl --user stop nw-qa-x-$a.scope 2>/dev/null; rm -f "$QA_STATE/qa-kwin/display-$a"; "$QA_BIN/qa-display.sh" $a >/dev/null; done
+for a in today native; do rm -f "$QA_STATE/qa-kwin/display-$a"; "$QA_BIN/qa-display.sh" $a >/dev/null; done
 (setsid -f systemd-run --user --scope --slice=nw-cap.slice -q "$QA_BIN/launch-today.sh" > "$L/today.log" 2>&1 &)
 (setsid -f systemd-run --user --scope --slice=nw-cap.slice -q "$QA_BIN/launch-native.sh" "$@" > "$L/native.log" 2>&1 &)
 for i in $(seq 120); do grep -q "layout presentation ready" "$L/today.log" && grep -q "first presentation released" "$L/native.log" && break; sleep 1; done

@@ -1,0 +1,38 @@
+# Copy with mouse-picked points in Top, on a typed box selected with Ctrl+A.
+step make
+move @top
+sleep 200
+click 1
+type Box
+sleep 400
+key Return
+sleep 300
+type 0,0,0
+key Return
+type 20,20,0
+key Return
+type 20
+key Return
+sleep 500
+key Escape
+key ctrl+a
+sleep 300
+step Copy
+type Copy
+sleep 400
+key Return
+sleep 400
+move @top:0.5:0.5
+sleep 150
+click 1
+moveto @top:0.65:0.4 25 16
+snap 01-Copy-preview
+click 1
+moveto @top:0.7:0.6 25 16
+snap 02-Copy-second-preview
+click 1
+sleep 300
+key Escape
+snap 03-Copy-done
+key ctrl+z
+snap 04-undo

@@ -1,7 +1,7 @@
 # Shared settings for the parity harness. Override any of these in the environment.
 : "${QA_STATE:=$HOME/.cache/nw-uiqa}"                       # displays, homes, logs
 : "${TODAY_SRC:=$HOME/.cache/nw-parity2/today/src}"          # READ-ONLY copy of today's app tree
-: "${NATIVE_BIN:=$HOME/.cache/nw-ui-all/target/release/narwhal-host}"
+: "${NATIVE_BIN:=$HOME/.cache/nw-uiqa/target-host/release/narwhal-host}"   # c-ui-all + the opt-in console echo; build with --features exact,dialogs like the release
 : "${NATIVE_ENV:=$HOME/.cache/nw-ui-all/env.sh}"              # provides NW_LD for the native host
 : "${MOUSE_QA:=$HOME/.cache/nw-uiqa/target/release/mouse-qa}"
 : "${QA_W:=1920}" "${QA_H:=1200}"
