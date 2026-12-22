@@ -58,6 +58,45 @@ mod tests {
         })
     }
 
+    /// The transform ghost, drawn in the selection colour (`marks.moved`).
+    fn yellow_ghost_has(a: &crate::app::App, view: usize, p: [f64; 3]) -> bool {
+        let (x, y) = snap::project(&a.scene.views[view].camera, p).unwrap();
+        a.hud.marks.moved.iter().any(|s| {
+            s.iter()
+                .any(|q| (q.0 - x).abs() < 1.5 && (q.1 - y).abs() < 1.5)
+        })
+    }
+
+    /// MEASURED today `ui.GHOST_COLOR` = SELECT_COLOR (parity transform/move_mouse/01,
+    /// copy/rotate/scale_mouse/02): Move, Copy, Rotate and Scale ghost the selection in
+    /// the selection yellow in every pane, never in the (black) band colour.
+    #[test]
+    fn transform_ghosts_draw_in_the_selection_colour_in_every_view() {
+        // (command, cursor, the ghost of corner (1,1,0), the ghost of corner (1,1,1))
+        for (cmd, cursor, corner, up) in [
+            ("Move\n0,0,0\n", [5.0, 3.0, 0.0], [6.0, 4.0, 0.0], [6.0, 4.0, 1.0]),
+            ("Copy\n0,0,0\n", [5.0, 3.0, 0.0], [6.0, 4.0, 0.0], [6.0, 4.0, 1.0]),
+            ("Rotate\n0,0,0\n1,0,0\n", [0.0, 3.0, 0.0], [-1.0, 1.0, 0.0], [-1.0, 1.0, 1.0]),
+            ("Scale\n0,0,0\n1,0,0\n", [2.0, 0.0, 0.0], [2.0, 2.0, 0.0], [2.0, 2.0, 2.0]),
+        ] {
+            let mut a = four_views();
+            a.scene.active = 0;
+            typed(&mut a, "Box\n0,0,0\n1,1,0\n1\n");
+            a.scene.selected = vec![0];
+            a.sync();
+            typed(&mut a, cmd);
+            top_cursor(&mut a, cursor);
+            assert!(yellow_ghost_has(&a, 0, corner), "{cmd:?} Top: {}", a.prompt());
+            assert!(!ghost_has(&a, corner), "{cmd:?}: ghost not in the band colour");
+            for v in 1..a.scene.views.len() {
+                assert!(yellow_ghost_has(&a, v, up), "{cmd:?} view {v}");
+            }
+            typed(&mut a, "\u{1b}");
+            top_cursor(&mut a, cursor);
+            assert!(a.hud.marks.moved.is_empty(), "{cmd:?} cancelled ghost");
+        }
+    }
+
     #[test]
     fn move_ghosts_the_selection_until_the_pick_and_cancel_leaves_no_trace() {
         let mut a = four_views();
@@ -73,7 +112,7 @@ mod tests {
         typed(&mut a, "0,0,0\n");
         top_cursor(&mut a, [5.0, 3.0, 0.0]);
         // The wire ghost: the box's corner (1,1,0) drawn at (6,4,0).
-        assert!(ghost_has(&a, [6.0, 4.0, 0.0]), "{:?}", a.prompt());
+        assert!(yellow_ghost_has(&a, 0, [6.0, 4.0, 0.0]), "{:?}", a.prompt());
         // MEASURED `ui._draw_transform_ghost` (parity transform/move_mouse/01): only the
         // wire ghost; no shaded (selection-yellow) copy of the solid.
         assert!(a.scene.preview.triangles.is_empty(), "no shaded ghost");
@@ -85,7 +124,59 @@ mod tests {
         top_cursor(&mut a, [5.0, 3.0, 0.0]);
         assert!(a.scene.preview.triangles.is_empty());
         assert!(!ghost_has(&a, [6.0, 4.0, 0.0]));
+        assert!(!yellow_ghost_has(&a, 0, [6.0, 4.0, 0.0]));
         assert_eq!(a.scene.doc.objects[0].geometry, before);
+    }
+
+    /// MEASURED today `preview.preview_scale` / `preview_rotate` (parity
+    /// transform/scale_mouse/02, rotate_mouse/02): after a reference point the band runs
+    /// from the BASE point to the cursor (Rotate also keeps the base-to-reference line),
+    /// never from the last picked point.
+    #[test]
+    fn scale_and_rotate_bands_start_at_the_base_point() {
+        for (cmd, cursor) in [
+            ("Scale\n0,0,0\n3,0,0\n", [4.0, 2.0, 0.0]),
+            ("Rotate\n0,0,0\n3,0,0\n", [0.0, 3.0, 0.0]),
+        ] {
+            let mut a = four_views();
+            a.scene.active = 0;
+            typed(&mut a, "Box\n0,0,0\n1,1,0\n1\n");
+            a.scene.selected = vec![0];
+            a.sync();
+            typed(&mut a, cmd);
+            top_cursor(&mut a, cursor);
+            let cam = &a.scene.views[0].camera;
+            let px = |p: [f64; 3]| snap::project(cam, p).unwrap();
+            let near = |q: (f64, f64), r: (f64, f64)| (q.0 - r.0).abs() < 1.5 && (q.1 - r.1).abs() < 1.5;
+            let (o, c, r) = (px([0.0; 3]), px(cursor), px([3.0, 0.0, 0.0]));
+            let has = |a0, b0| {
+                a.hud.marks.preview.iter().any(|s| {
+                    (near(s[0], a0) && near(s[1], b0)) || (near(s[0], b0) && near(s[1], a0))
+                })
+            };
+            assert!(has(o, c), "{cmd:?}: base-to-cursor band");
+            assert!(!has(r, c), "{cmd:?}: no band from the reference point");
+            if cmd.starts_with("Rotate") {
+                assert!(has(o, r), "Rotate keeps the reference line");
+            }
+        }
+    }
+
+    /// MEASURED parity transform/mirror_mouse/02 (today `_copy_set` leaves the selection
+    /// alone): Mirror with its default Copy=Yes keeps the ORIGINAL selected, with its
+    /// Gumball; the mirrored copy is not selected.
+    #[test]
+    fn mirror_copy_keeps_the_original_selected() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Box\n0,0,0\n1,1,0\n1\n");
+        let id = a.scene.doc.objects[0].id;
+        a.scene.selected = vec![0];
+        a.sync();
+        typed(&mut a, "Mirror\n0,0,0\n0,1,0\n");
+        assert_eq!(a.scene.doc.objects.len(), 2, "{:?}", a.hud.cmd.transcript());
+        assert_eq!(a.scene.selected_ids(), vec![id]);
+        assert!(!a.hud.marks.gumball.is_empty(), "the Gumball stays");
     }
 
     /// MEASURED parity transform/rotate_mouse 03-04: Move / Rotate / Scale in place keep
@@ -155,7 +246,7 @@ mod tests {
             a.sync();
             typed(&mut a, cmd);
             top_cursor(&mut a, cursor);
-            assert!(ghost_has(&a, at), "{cmd:?} at {:?}", a.prompt());
+            assert!(yellow_ghost_has(&a, 0, at), "{cmd:?} at {:?}", a.prompt());
             assert!(
                 a.scene.preview.triangles.is_empty(),
                 "{cmd:?}: wires only, no shaded ghost"

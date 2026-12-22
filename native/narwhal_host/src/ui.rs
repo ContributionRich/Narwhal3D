@@ -1664,18 +1664,19 @@ impl HostUi {
         // app's anti-aliased line shader (`_line_shader`, SMOOTH_LINES); markers, snap
         // boxes and hover edges keep the flat raster shader.
         l.line_smooth(true)?;
-        for seg in &self.marks.preview {
-            let [(x0, y0), (x1, y1)] = *seg;
-            l.lines(
-                &[x0 as f32, (h - y0) as f32, x1 as f32, (h - y1) as f32],
-                token("PREVIEW"),
-            )?;
-        }
+        // MEASURED today `draw_command_preview`: the ghost first, the band on top.
         for seg in &self.marks.moved {
             let [(x0, y0), (x1, y1)] = *seg;
             l.lines(
                 &[x0 as f32, (h - y0) as f32, x1 as f32, (h - y1) as f32],
                 crate::render::SELECTED.map(|v| v as f64),
+            )?;
+        }
+        for seg in &self.marks.preview {
+            let [(x0, y0), (x1, y1)] = *seg;
+            l.lines(
+                &[x0 as f32, (h - y0) as f32, x1 as f32, (h - y1) as f32],
+                token("PREVIEW"),
             )?;
         }
         l.line_smooth(false)?;
