@@ -78,6 +78,8 @@ pub use lifecycle::{startup_jobs, sweep_stages, StartupJob};
 mod lifecycle_tests;
 #[cfg(test)]
 mod load_open_tests;
+#[cfg(test)]
+mod gpu_bounded_tests;
 mod props;
 mod report;
 mod save_bg;

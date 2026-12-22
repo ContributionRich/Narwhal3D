@@ -904,6 +904,11 @@ impl Painter {
                 height: h,
             },
         );
+        // Only this paint's glyphs are in use: without the trim every glyph ever drawn
+        // stays pinned and the atlas only grows (to the adapter's texture limit; MEASURED
+        // `wgpu error: Out of Memory` after a toolbar hover sweep). Each paint is
+        // submitted before the next one prepares, so the previous paint's glyphs may go.
+        self.atlas.trim();
         while self.renderers.len() < segments.len() {
             self.renderers.push(TextRenderer::new(
                 &mut self.atlas,
