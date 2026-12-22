@@ -265,8 +265,12 @@ fn a_shaded_sphere_is_lit_like_todays_studio_light() {
             }],
             ..Default::default()
         },
-        640.0,
-        480.0,
+        // Today's Top pane at 1920 x 1200 (752 x 488): the +4 px sample offsets below
+        // are pixels, so they only hit today's normals on a disc of today's size. (At
+        // 640 x 480 the disc is 54 px and 4 px is 0.07 of its radius: the samples land
+        // on other normals, and the exact studio.sl port reads 8-9 levels off.)
+        1508.0,
+        980.0,
     );
     let top = s.views.iter().position(|v| v.name == "Top").unwrap();
     s.views[top].mode = narwhal_host::render::Mode::Shaded;

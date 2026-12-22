@@ -148,6 +148,30 @@ impl App {
     /// A right or middle press. The chrome (menus, toolbars, the dock) takes it first;
     /// otherwise the viewport under it becomes active (navigating a viewport activates
     /// it) and the caller starts its drag-or-click tracking. `Some`: the chrome took it.
+    /// [`Self::nav_press`] for the event loop: `Err` when the chrome consumed the press,
+    /// else `Ok` with a redraw when the press activated another pane.
+    pub fn nav_press_changed(
+        &mut self,
+        x: f64,
+        y: f64,
+        button: narwhal_host_chrome::PointerButton,
+    ) -> Result<Changed, Changed> {
+        let before = self.scene.active;
+        if let Some(c) = self.nav_press(x, y, button) {
+            return Err(c);
+        }
+        let moved = self.scene.active != before;
+        if moved {
+            // The title chips and the status readouts follow the active pane.
+            self.sync();
+        }
+        Ok(Changed {
+            redraw: moved,
+            upload: moved,
+            ..Default::default()
+        })
+    }
+
     pub fn nav_press(
         &mut self,
         x: f64,

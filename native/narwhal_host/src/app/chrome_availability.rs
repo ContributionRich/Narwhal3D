@@ -168,8 +168,10 @@ fn every_toolbar_placement_enters_the_typed_handler() {
                     .entry(key.clone())
                     .or_insert_with(|| typed(key))
                     .clone();
-                let named_refusal = clicked.0.len() == 1
-                    && clicked.0[0] == format!("{key}: not implemented in the native host yet");
+                // Today's wording for an unbuilt toolbar command names the button
+                // ("<text> is not implemented yet").
+                let named_refusal =
+                    clicked.0.len() == 1 && clicked.0[0].ends_with(" is not implemented yet");
                 if named_refusal {
                     if has_handler(&a, key, &want) {
                         bad.push(format!("{tab}/{key}: chrome refuses, typed {want:?}"));
@@ -355,4 +357,44 @@ fn host_run_toolbar_buttons_are_enabled() {
             .unwrap_or_else(|| panic!("{key} button"));
         assert!(c.button_enabled(b, false), "{key} button disabled");
     }
+}
+
+/// Parity osnap/osnap_toggles 01: the unbuilt History button logs today's wording,
+/// "History settings is not implemented yet" (MEASURED ui.py NarwhalToolbarButton).
+#[test]
+fn an_unbuilt_toolbar_button_logs_todays_message() {
+    let tabs = fixture()
+        .hud
+        .chrome
+        .as_ref()
+        .unwrap()
+        .toolbar_tabs()
+        .to_vec();
+    let (tab, i) = tabs
+        .iter()
+        .find_map(|(t, bs)| {
+            let i = bs
+                .iter()
+                .position(|b| b.command.as_deref() == Some("history"))?;
+            Some((t.clone(), i))
+        })
+        .expect("a History settings button");
+    let mut a = fixture();
+    let cat = center(&a, &Target::Category(tab), H).expect("category drawn");
+    a.chrome_input(CI::PointerDown {
+        x: cat.0,
+        y: cat.1,
+        button: PointerButton::Left,
+    });
+    a.hud.encode(W, H, &mut measure).unwrap();
+    let (x, y) = center(&a, &Target::Tool(i), H).expect("button drawn");
+    a.chrome_input(CI::PointerDown {
+        x,
+        y,
+        button: PointerButton::Left,
+    });
+    assert_eq!(
+        super::tests::last(&a),
+        "History settings is not implemented yet"
+    );
 }

@@ -1907,8 +1907,9 @@ mod pane_modes {
             let px = t.read(&gpu);
             let at = |x: u32, y: u32| px[((y * w + x) * 4) as usize];
             // Inside the face, clear of its edges and the grid (which shows through no
-            // opaque face).
-            shown.push(at(w / 2 + 6, h / 2 + 2) as i32);
+            // opaque face); one row above its lower edge's anti-aliased fringe, which
+            // today's 1 px region framing (`Camera::region`) brings up to row h/2 + 2.
+            shown.push(at(w / 2 + 6, h / 2 + 1) as i32);
         }
         for face in shown {
             assert!((face - 65).abs() <= 2, "lit face {face}");
