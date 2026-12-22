@@ -321,6 +321,9 @@ pub struct App {
         usize,
         narwhal_host_gumball::Frame,
     )>,
+    /// The last released Gumball drag's amount (tests).
+    #[cfg(test)]
+    gum_last: f64,
     /// When Alt went down during a Gumball drag (ms since the drag began).
     gum_alt: Option<std::time::Instant>,
     /// The open "Choose object" menu's candidates and the gesture's modifiers.
@@ -363,6 +366,8 @@ struct GumDrag {
     copy: bool,
     /// Extrude handles: the world extrusion vector so far.
     extrude: Option<P3>,
+    /// The pressed handle's label ("Move x"): today's Undo step is "Gumball <label>".
+    label: String,
 }
 
 /// A picked WORLD point as today's app echoes it (`coords.format_world`: "w" then the
@@ -1477,6 +1482,8 @@ impl App {
             gum: None,
             gum_typed: None,
             gum_alt: None,
+            #[cfg(test)]
+            gum_last: 0.0,
             divider: None,
             float_drag: None,
             float_resize: None,
@@ -7004,6 +7011,11 @@ impl App {
 /// scale handle asks for a typed distance / angle / factor; Alt during a move drag
 /// copies (a tap toggles, a hold of 250 ms or more is momentary).
 impl App {
+    #[cfg(test)]
+    fn gum_last_total(&self) -> f64 {
+        self.gum_last
+    }
+
     fn gumball_widget(&self, view: usize) -> Option<crate::gumball::Widget> {
         if !self.hud.flag("gumball")
             || (self.scene.selected.is_empty()
@@ -7089,6 +7101,7 @@ impl App {
                     .message("Gumball: relocate with a move arrow, a Move 2D handle or the origin");
             }
             Ok((drag, axis)) => {
+                let label = widget.handles[i].label.clone();
                 self.gum = Some(GumDrag {
                     drag,
                     view,
@@ -7101,6 +7114,7 @@ impl App {
                     total: narwhal_host_gumball::IDENTITY,
                     copy: false,
                     extrude: None,
+                    label,
                 });
             }
             Err(m) => self.hud.cmd.message(m),
@@ -7253,7 +7267,43 @@ impl App {
             return redraw;
         }
         let copy = g.copy && narwhal_host_gumball::copy_is_available(g.drag.mode);
+        // MEASURED today's `_gumball_begin` / `_gumball_end`: one Undo step named
+        // "Gumball <handle label>" and the readout `gumball.drag_label` (ui_core port).
+        let previous = self.history.authority.as_ref().map(|a| a.edit_label.clone());
+        if !copy {
+            self.history.set_label(&format!("Gumball {}", g.label));
+        }
+        let undo_before = self.history.authority.as_ref().map(|a| a.doc.undo_count());
         let c = self.gumball_apply(g.total, copy);
+        if let Some(l) = previous {
+            self.history.set_label(&l);
+        }
+        let recorded = self.history.authority.as_ref().map(|a| a.doc.undo_count()) != undo_before;
+        #[cfg(test)]
+        {
+            self.gum_last = g.drag.total;
+        }
+        if recorded {
+            use narwhal_host_gumball::Mode as M;
+            let kind = match g.drag.mode {
+                M::Move => Some("move"),
+                M::Rotate => Some("rotate"),
+                M::Scale => Some("scale"),
+                M::Plane => Some("plane"),
+                M::Scale2D => Some("scale2d"),
+                M::Scale3D => Some("scale3d"),
+                M::Origin => Some("origin"),
+                _ => None,
+            };
+            if let Some(kind) = kind {
+                let axis = (g.handle_axis >= 0).then_some(g.handle_axis as i64);
+                self.hud.cmd.message(narwhal_ui_core::gumball_policy::drag_label(
+                    kind,
+                    axis,
+                    g.drag.total,
+                ));
+            }
+        }
         // A Rotate drag turns the widget with the objects unless AutoReset is on.
         if g.drag.mode == narwhal_host_gumball::Mode::Rotate && !copy {
             self.gum_menu.turn = (!self.gum_menu.autoreset).then(|| {
@@ -11132,6 +11182,53 @@ mod gumball_wiring {
         assert_eq!(a.history.authority.as_ref().unwrap().doc.undo_count(), n + 1, "{:?}", a.hud.cmd.transcript());
         let lo = a.scene.shaded.positions.iter().map(|q| q[0]).fold(f64::MAX, f64::min);
         assert!(lo > -10.0 + 1e-6, "moved along +X: {lo}");
+    }
+
+    /// MEASURED today's `_gumball_end` / `gumball.drag_label` and `begin_undo("Gumball
+    /// <label>")` (parity gumball_drag 05-06): the readout after a drag and the Undo name.
+    #[test]
+    fn a_gumball_drag_reports_its_amount_and_names_its_undo_step() {
+        for (kind, label, word) in [
+            (hg::KIND_MOVE, "Move x", "moved"),
+            (hg::KIND_ROTATE, "Rotate z", "rotated"),
+            (hg::KIND_SCALE, "Scale x", "scaled"),
+        ] {
+            let mut a = four_views();
+            a.scene.active = 0;
+            typed(&mut a, "Box\n0,0,0\n4,4,0\n4\n");
+            a.scene.selected = vec![0];
+            a.sync();
+            let w = a.gumball_widget(0).unwrap();
+            let cam = a.scene.views[0].camera;
+            let h = w
+                .handles
+                .iter()
+                .find(|h| h.kind == kind && h.label == label)
+                .unwrap_or_else(|| panic!("{label}: {:?}", w.handles.iter().map(|h| &h.label).collect::<Vec<_>>()));
+            let line = &h.hot[0];
+            let (x, y) = snap::project(&cam, line[line.len() / 2]).unwrap();
+            a.press_with(x, y, false, false);
+            a.cursor(x + 30.0, y + 20.0);
+            a.release(x + 30.0, y + 20.0);
+            let g = a.gum_last_total();
+            // The running label is restored (Alt-copies are named after it, not "Gumball").
+            assert_eq!(a.history.authority.as_ref().unwrap().edit_label, "Box");
+            let t = a.hud.cmd.transcript();
+            let msg = t.last().unwrap().clone();
+            let axis = label.chars().last().unwrap();
+            let expect = match word {
+                "moved" => format!("Gumball: moved {} along {axis}", narwhal_ui_core::gumball_policy::format_python_g(g)),
+                "scaled" => format!("Gumball: scaled {} along {axis}", narwhal_ui_core::gumball_policy::format_python_g(g)),
+                _ => format!("Gumball: rotated {} deg about {axis}", narwhal_ui_core::gumball_policy::format_python_g(g.to_degrees())),
+            };
+            assert_eq!(msg, expect, "{t:?}");
+            typed(&mut a, "Undo\n");
+            let t = a.hud.cmd.transcript();
+            assert_eq!(t.last().unwrap(), &format!("Undoing Gumball {label}"), "{t:?}");
+            // The command label is restored: the next command's Undo is its own.
+            typed(&mut a, "Line\n9,9,0\n10,10,0\nUndo\n");
+            assert_eq!(a.hud.cmd.transcript().last().unwrap(), "Undoing Line");
+        }
     }
 
     /// Dragging the X arrow 40 px moves the selection by 40 px of world along X,
