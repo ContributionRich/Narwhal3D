@@ -192,7 +192,7 @@ def _load_isolated_commands_inner():
     _set_mod("narwhal3d.kernel", kernel_stub)
 
     for dummy_name in (
-        "curve_inputs", "coil", "conics", "catenary", "native_coil", "handlecurve",
+        "curve_inputs", "coil", "native_coil", "handlecurve",
         "nurbs_data", "gumball", "native_extrude_plan", "native_metadata",
         "native_primitive_modes", "native_project", "native_revolve",
         "native_transform_normal", "model", "undo",

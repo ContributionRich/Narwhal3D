@@ -161,8 +161,6 @@ def _run_command_wiring_tests():
     stub_names = [
         "narwhal3d.curve_inputs",
         "narwhal3d.coil",
-        "narwhal3d.conics",
-        "narwhal3d.catenary",
         "narwhal3d.native_coil",
         "narwhal3d.handlecurve",
         "narwhal3d.nurbs_data",
@@ -534,7 +532,7 @@ def _run_native_extrude_session_tests():
     stub_bridge.__getattr__ = lambda name: ("Default",) if name.isupper() else (lambda *a, **kw: None)
 
     stub_names = [
-        "narwhal3d.curve_inputs", "narwhal3d.coil", "narwhal3d.conics", "narwhal3d.catenary",
+        "narwhal3d.curve_inputs", "narwhal3d.coil",
         "narwhal3d.native_coil", "narwhal3d.handlecurve",
         "narwhal3d.nurbs_data", "narwhal3d.gumball", "narwhal3d.osnap",
         "narwhal3d.native_document_adapter", "narwhal3d.native_metadata",

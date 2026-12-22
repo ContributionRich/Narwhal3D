@@ -18,8 +18,6 @@ import rhino3dm as r3
 from . import bridge
 from . import curve_inputs
 from . import coil
-from . import conics
-from . import catenary
 from . import handlecurve
 # a NURBS curve's order, knots and control points in one rhino3dm call (the Offset
 # preview's memo key reads them every frame).
