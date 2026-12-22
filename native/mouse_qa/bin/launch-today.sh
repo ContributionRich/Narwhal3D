@@ -14,4 +14,4 @@ export NARWHAL3D_SETTINGS_FILE=$H/preferences.json NARWHAL3D_DEFER_FIRST_PRESENT
   NARWHAL_PLATFORM_CORE=$N/libnarwhal_platform_core.so NARWHAL_PURE_CORE=$N/libnarwhal_pure_core.so \
   NARWHAL_SELECTION_CORE=$N/libnarwhal_selection_core.so NARWHAL_UI_CORE_LIBRARY=$N/libnarwhal_ui_core.so \
   LD_LIBRARY_PATH=$S/tools/blender-patched/5.2/python/lib/python3.13/site-packages/cadquery_ocp_novtk.libs
-exec dbus-run-session -- nice -n 10 "$S/tools/blender-patched/blender" --factory-startup --python "$S/launch/bootstrap.py" -- "$@"
+exec dbus-run-session -- nice -n 10 "$S/tools/blender-patched/blender" --factory-startup --python "$S/launch/bootstrap.py" --python "$QA_BIN/today_console_hook.py" -- "$@"

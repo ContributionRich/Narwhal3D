@@ -4,6 +4,7 @@ move @persp
 sleep 200
 click 1
 type Options
+sleep 400
 key Return
 sleep 1500
 snap 01-options

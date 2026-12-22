@@ -4,6 +4,7 @@ move @persp
 sleep 200
 click 1
 type Box
+sleep 400
 key Return
 sleep 300
 type -10,-10,0

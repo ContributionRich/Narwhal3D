@@ -113,7 +113,13 @@ impl CommandLine {
 
     pub fn message(&mut self, line: impl Into<String>) {
         self.history_selection.clear();
-        self.transcript.push(line.into());
+        let line = line.into();
+        // QA parity harness (native/mouse_qa): opt-in console echo so scripted runs can
+        // compare the transcript with today's app. Off unless the variable is set.
+        if std::env::var_os("NARWHAL_QA_CONSOLE_LOG").is_some() {
+            eprintln!("[console] {line}");
+        }
+        self.transcript.push(line);
         if self.transcript.len() > TRANSCRIPT_LIMIT {
             let extra = self.transcript.len() - TRANSCRIPT_LIMIT;
             self.transcript.drain(..extra);

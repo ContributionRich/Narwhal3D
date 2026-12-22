@@ -1,0 +1,18 @@
+# Toggle Osnap checkboxes in the left panel, then the Osnap status-bar button.
+step toggles
+move @os.near
+sleep 200
+click 1
+move @os.int
+sleep 200
+click 1
+move @os.end
+sleep 200
+click 1
+snap 01-near-int-on-end-off
+move @sb.osnap
+sleep 200
+click 1
+snap 02-osnap-button-off
+click 1
+snap 03-osnap-button-on

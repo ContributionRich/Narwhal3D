@@ -4,6 +4,7 @@ move @top
 sleep 200
 click 1
 type Box
+sleep 400
 key Return
 sleep 300
 type 0,0,0
@@ -14,6 +15,7 @@ type 20
 key Return
 sleep 500
 type Box
+sleep 400
 key Return
 sleep 300
 type 40,0,0
@@ -24,6 +26,7 @@ type 10
 key Return
 sleep 500
 type Circle
+sleep 400
 key Return
 sleep 300
 type -30,10,0
@@ -33,6 +36,7 @@ key Return
 sleep 500
 key Escape
 type ZoomExtents
+sleep 400
 key Return
 sleep 500
 key Escape

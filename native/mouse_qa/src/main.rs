@@ -672,11 +672,15 @@ mod imp {
                     // the frame to hold across 3 checks 250 ms apart.
                     let name = a.first().ok_or("snap: name")?;
                     let t = Instant::now();
-                    std::thread::sleep(Duration::from_millis(1300));
+                    let floor = std::env::var("QA_SNAP_FLOOR_MS")
+                        .ok()
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(2500);
+                    std::thread::sleep(Duration::from_millis(floor));
                     let mut prev = self.hash();
                     let mut same = 0;
                     let mut settled = false;
-                    while t.elapsed() < Duration::from_millis(6000) {
+                    while t.elapsed() < Duration::from_millis(9000) {
                         std::thread::sleep(Duration::from_millis(250));
                         let h = self.hash();
                         if h == prev {

@@ -33,5 +33,13 @@ for SC in "$@"; do
     sn=$(grep "RESULT snap $s " "$D/native/run.txt" | sed 's/.*settle=\([^ ]*\).*/\1/')
     echo "| $area | $name | $s | $st | $sn | $px | $D/$s.pair.png |" >> "$IDX"
   done
+  # console transcripts (opt-in echo in both apps), in step order, and their diff
+  for app in today native; do
+    : > "$D/console.$app.txt"
+    for l in $(ls "$D/$app"/*.log 2>/dev/null | sort); do
+      grep -h '^\[console\] ' "$l" | sed "s|^\[console\] |$(basename "$l" .log): |" >> "$D/console.$app.txt"
+    done
+  done
+  diff "$D/console.today.txt" "$D/console.native.txt" > "$D/console.diff" && rm -f "$D/console.diff"
   for app in today native; do grep -E "^(mouse-qa|EXIT [^0]|APP pid=GONE)" "$D/$app/run.txt" | sed "s/^/| $area | $name | $app: /;s/$/ | | | | |/" >> "$IDX"; done
 done

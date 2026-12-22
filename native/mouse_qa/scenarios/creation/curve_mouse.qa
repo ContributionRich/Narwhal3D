@@ -4,6 +4,7 @@ move @top
 sleep 200
 click 1
 type Curve
+sleep 400
 key Return
 sleep 400
 move @top:0.4:0.4

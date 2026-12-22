@@ -1,0 +1,39 @@
+# A typed line, then a mouse Line whose first pick is 6 px off the line's end (End snap),
+# whose second pick is near the midpoint (Mid snap). Shots show the snap marker mid-command.
+step make
+move @top
+sleep 200
+click 1
+type Line
+sleep 400
+key Return
+sleep 300
+type -20,-10,0
+key Return
+type 20,-10,0
+key Return
+sleep 500
+type Zoom
+sleep 400
+key Return
+type E
+sleep 400
+key Return
+sleep 500
+key Escape
+snap 01-made
+step snap-end
+type Line
+sleep 400
+key Return
+sleep 400
+move @top:0.6:0.6
+sleep 150
+moveto @top:0.5:0.5 20 16
+snap 02-hover-before-first-pick
+click 1
+moveto @top:0.52:0.3 25 16
+snap 03-rubberband-after-first-pick
+click 1
+key Escape
+snap 04-done
