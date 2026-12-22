@@ -36,7 +36,7 @@ def validate(shape, before, kind, index, label, expected=None):
     cutter = oracle.translated_sphere((10.0, 5.0, 16.0), 0.2)
     cut = ob.boolean(shape, cutter, "DIFFERENCE")
     assert ob.is_airtight(cut), f"{label}: downstream cut is not airtight"
-    assert oracle.BRepAlgoAPI_Check(cut).IsValid(), f"{label}: downstream cut is invalid"
+    assert oracle.BRepAlgoAPI_Check(oracle.ocp(cut)).IsValid(), f"{label}: downstream cut is invalid"
     assert "SPHERE" in ob.face_types(cut), f"{label}: downstream spherical face missing"
     measurements = {"volume": ob.volume(shape), "cut_volume": ob.volume(cut)}
     assert 0.0 < measurements["cut_volume"] < measurements["volume"], (
