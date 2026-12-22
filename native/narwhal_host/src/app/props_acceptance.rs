@@ -55,19 +55,48 @@ fn properties_exact_cylinder_ignores_proxy_and_cached_summary() {
         .unwrap();
     app.scene.selected = vec![u32::try_from(index).unwrap()];
     app.sync();
-    assert_eq!(
-        app.hud.chrome_state.selection[0].exact_summary,
-        "3 faces: Plane 2, Cylinder 1, closed"
-    );
-    assert!(!app.hud.chrome_state.selection[0].type_name.is_empty());
+    // Today's geometry block, from the exact kernel (not the stale cached summary).
+    let geometry = app.hud.chrome_state.selection[0].geometry.clone();
+    let row = |k: &str| {
+        geometry
+            .iter()
+            .find(|(l, _)| l == k)
+            .map(|(_, v)| v.as_str())
+            .unwrap_or_else(|| panic!("{k} in {geometry:?}"))
+            .to_string()
+    };
+    assert_eq!(row("Faces"), "3");
+    assert_eq!(row("Face types"), "PLANE 2, CYLINDER 1");
+    assert_eq!(row("Airtight"), "yes");
+    assert_eq!(row("Description"), "closed solid polysurface with 3 surfaces.");
+    assert_eq!(row("Source"), "analytic master (OCCT)");
+    assert_eq!(app.hud.chrome_state.selection[0].type_name, "polysurface");
     app.hud.chrome_state.dock_tab = narwhal_host_chrome::DockTab::Properties;
     let bytes = app
         .hud
         .encode(1280, 800, &mut |t: &str, _: f64| t.len() as f64 * 7.0)
         .unwrap();
-    assert!(bytes
-        .windows(b"3 faces: Plane 2, Cylinder 1, closed".len())
-        .any(|w| w == b"3 faces: Plane 2, Cylinder 1, closed"));
+    assert!(bytes.windows(b"Face types".len()).any(|w| w == b"Face types"));
+    // The kernel is asked only when the selection or the document changes: a frame
+    // with neither re-reads nothing (the panel froze the app when it re-ran per frame).
+    app.hud.chrome_state.selection[0].geometry = vec![("sentinel".into(), "kept".into())];
+    app.sync();
+    assert_eq!(
+        app.hud.chrome_state.selection[0].geometry,
+        vec![("sentinel".to_string(), "kept".to_string())],
+        "unchanged selection and revision: no re-read"
+    );
+    let doc = &mut app.history.authority.as_mut().unwrap().doc;
+    let mut object = doc.object(id).unwrap().clone();
+    object.attributes.name = "Touched".into();
+    let mut tx = doc.begin("Touch");
+    tx.replace_object(object).unwrap();
+    tx.commit();
+    app.sync();
+    assert!(
+        app.hud.chrome_state.selection[0].geometry.iter().any(|(k, _)| k == "Faces"),
+        "a new revision re-reads"
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -191,7 +220,7 @@ fn properties_mixed_layers_show_varies_and_edit_as_one_undo() {
         .hud
         .encode(1280, 800, &mut |t: &str, _: f64| t.len() as f64 * 7.0)
         .unwrap();
-    assert!(bytes.windows(b"(varies)".len()).any(|w| w == b"(varies)"));
+    assert!(bytes.windows(b"varies".len()).any(|w| w == b"varies"));
     let before: Vec<_> = ids
         .iter()
         .map(|id| {

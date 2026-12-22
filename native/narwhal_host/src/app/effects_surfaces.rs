@@ -972,16 +972,18 @@ fn face_normal(a: &Value) -> Option<P3> {
 /// geometry_core's ABI-1 inspection record (`NarwhalBrepInspectionV1`).
 #[repr(C)]
 #[derive(Default, Debug)]
-struct Inspection {
+pub(super) struct Inspection {
     struct_size: u32,
     abi_version: u32,
     valid: u32,
-    airtight: u32,
-    face_count: u64,
-    edge_count: u64,
-    vertex_count: u64,
+    pub(super) airtight: u32,
+    pub(super) face_count: u64,
+    pub(super) edge_count: u64,
+    pub(super) vertex_count: u64,
     volume: f64,
-    kinds: [u64; 11],
+    /// Faces per surface type: plane, cylinder, cone, sphere, torus, bezier, bspline,
+    /// revolution, extrusion, offset, other.
+    pub(super) kinds: [u64; 11],
 }
 #[cfg(feature = "exact")]
 extern "C" {
@@ -989,7 +991,7 @@ extern "C" {
 }
 
 #[cfg(feature = "exact")]
-fn inspect_brep(bytes: &[u8]) -> Result<Inspection, String> {
+pub(super) fn inspect_brep(bytes: &[u8]) -> Result<Inspection, String> {
     let mut i = Inspection {
         struct_size: std::mem::size_of::<Inspection>() as u32,
         abi_version: 1,

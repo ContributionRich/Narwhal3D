@@ -154,6 +154,9 @@ pub struct App {
     layer_click: (f64, i64),
     /// The selection and document state the Properties Details rows were measured for.
     details_key: Option<(Vec<narwhal_host_document::Id>, usize)>,
+    /// The Properties rows' source: (selection, document revision) they were read for.
+    /// Reading them asks the exact kernel, so it happens only when either changes.
+    props_key: Option<(Vec<narwhal_host_document::Id>, u64)>,
     /// SetObjectName / ChangeLayer waiting for their typed answer.
     prop_prompt: Option<&'static str>,
     /// LayerStateManager / NamedSelections / the recovery offer waiting for typed input.
@@ -1276,6 +1279,7 @@ impl App {
             renaming: None,
             layer_click: (0.0, -1),
             details_key: None,
+            props_key: None,
             prop_prompt: None,
             doc_prompt: None,
             exit_approved: false,

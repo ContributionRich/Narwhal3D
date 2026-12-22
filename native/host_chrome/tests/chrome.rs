@@ -445,29 +445,29 @@ fn properties_and_unbuilt_panels() {
     assert!(!t.contains(&s.document_info), "no raw document summary: {t:?}");
     s.selection = vec![SelectedObject {
         name: "Box".into(),
-        type_name: "closed polysurface".into(),
-        exact_summary: "3 faces: Plane 2, Cylinder 1, closed".into(),
+        type_name: "polysurface".into(),
         layer: "Layer 01".into(),
         color: [200, 30, 30],
-        color_source: "By Layer".into(),
+        display_color_source: "layer".into(),
         linetype: "Dashed".into(),
-        print_width: "0.35 mm".into(),
+        print_width: "0.35".into(),
+        geometry: vec![("Face types".into(), "PLANE 2, CYLINDER 1".into())],
         ..Default::default()
     }];
     let t = texts(&lay(&mut c, &s));
     for want in [
         "Box",
-        "closed polysurface",
-        "3 faces: Plane 2, Cylinder 1, closed",
+        "polysurface",
+        "PLANE 2, CYLINDER 1",
         "Layer 01",
-        "#C81E1E By Layer",
+        "(200, 30, 30)",
         "Dashed",
-        "0.35 mm",
+        "0.35",
         "Print width",
     ] {
         assert!(t.contains(&want.to_string()), "{want} in {t:?}");
     }
-    // Every row is clickable: a click asks the host to edit that field.
+    // Every editable row is clickable: a click asks the host to edit that field.
     for field in [
         PropField::Name,
         PropField::Layer,
@@ -488,23 +488,14 @@ fn properties_and_unbuilt_panels() {
         layer: "Layer 01".into(),
         color: [0, 0, 0],
         linetype: "Dashed".into(),
-        print_width: "0.35 mm".into(),
+        print_width: "0.35".into(),
         ..Default::default()
     });
     let t = texts(&lay(&mut c, &s));
     assert!(t.contains(&"2 objects".to_string()));
-    assert!(!t.contains(&"Geometry".to_string()), "no note, no row");
-    for o in &mut s.selection {
-        o.geometry_note = "faceted legacy geometry".into();
-    }
-    let t = texts(&lay(&mut c, &s));
-    assert!(t.contains(&"faceted legacy geometry".to_string()), "{t:?}");
-    s.selection[1].geometry_note.clear();
-    let t = texts(&lay(&mut c, &s));
-    assert_eq!(t.iter().filter(|x| *x == "(varies)").count(), 5, "{t:?}");
-    s.selection[0].geometry_note.clear();
-    let t = texts(&lay(&mut c, &s));
-    assert_eq!(t.iter().filter(|x| *x == "(varies)").count(), 4, "{t:?}");
+    assert!(!t.contains(&"PLANE 2, CYLINDER 1".to_string()), "no geometry block for many");
+    // Name, Type, Display Color source, Display Color differ.
+    assert_eq!(t.iter().filter(|x| *x == "varies").count(), 4, "{t:?}");
     assert!(
         t.contains(&"Layer 01".to_string()),
         "a shared value is shown"
