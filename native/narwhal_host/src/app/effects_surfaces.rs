@@ -1503,7 +1503,7 @@ mod tests {
         let mut a = app();
         typed(&mut a, "Circle\n0,0,0\n2\n");
         let c = name(&a, 0);
-        typed(&mut a, &format!("Extrude\n{c}\n3\n"));
+        typed(&mut a, &format!("Extrude\n{c}\nSolid=Yes\n3\n"));
         assert_eq!(a.scene.doc.objects.len(), 2, "{}", last(&a));
         let (v, i) = last_solid(&a);
         assert_eq!(v["kind"], "extrusion", "{}", last(&a));
@@ -1551,7 +1551,7 @@ mod tests {
         let mut a = app();
         typed(&mut a, "Polyline\n0,0,0\n4,0,0\n4,4,0\n0,4,0\nC\n");
         let c = name(&a, 0);
-        typed(&mut a, &format!("Extrude\n{c}\nMode=Tapered\n2\n"));
+        typed(&mut a, &format!("Extrude\n{c}\nMode=Tapered\nSolid=Yes\n2\n"));
         let (v, i) = last_solid(&a);
         assert_eq!(v["draft"], -5.0, "{:?}", a.hud.cmd.transcript());
         assert_eq!((i.airtight, i.face_count, planes(&i)), (1, 6, 6), "{i:?}");
@@ -1582,7 +1582,7 @@ mod tests {
         let c = name(&a, 0);
         typed(&mut a, &format!("PlanarSrf\n{c}\n\n"));
         let s = name(&a, 1);
-        typed(&mut a, &format!("Extrude\n{s}\n3\n"));
+        typed(&mut a, &format!("Extrude\n{s}\nSolid=Yes\n3\n"));
         assert_eq!(a.scene.doc.objects.len(), 3, "{:?}", a.hud.cmd.transcript());
         let (_, i) = last_solid(&a);
         assert_eq!(

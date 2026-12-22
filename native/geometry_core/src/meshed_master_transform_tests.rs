@@ -10,6 +10,7 @@
 
 use crate::document_master::{narwhal_geometry_core_shape_summary_v1, SUMMARY_VALUES};
 use crate::recipe::{general_transform, replay_recipe};
+use narwhal_detmath::DetMath;
 use std::ptr;
 
 extern "C" {
@@ -97,7 +98,7 @@ fn assert_extrusion(label: &str, b: &[u8], s: [f64; 3], shear: f64) {
     );
     assert_eq!(facts[22], 3.0, "{label}: three faces");
     assert_eq!(facts[3], 2.0, "{label}: two planar caps");
-    let rx = 3.0 * s[0].hypot(shear);
+    let rx = 3.0 * s[0].dhypot(shear);
     let ry = 3.0 * s[1].abs();
     let want = [-rx, -ry, 0.0, rx, ry, 5.0 * s[2]];
     for (i, (got, want)) in facts[15..21].iter().zip(want).enumerate() {
