@@ -397,4 +397,190 @@ mod tests {
             "one Undo restores"
         );
     }
+
+    /// Owner bug (native app, Perspective): moving the mouse at Box's height prompt did
+    /// nothing. The height step is an AXIS step (`HeightAxisMixin`): the cursor rides the
+    /// CPlane normal through the base, so a Perspective cursor above the base lifts the
+    /// preview, and the click through the same pointer route (press + release) commits
+    /// that height.
+    fn persp_px(a: &crate::app::App, p: [f64; 3]) -> (f64, f64) {
+        snap::project(&a.scene.views[1].camera, p).unwrap()
+    }
+
+    fn persp_ghost_has(a: &crate::app::App, p: [f64; 3]) -> bool {
+        let (x, y) = persp_px(a, p);
+        a.hud.marks.preview.iter().any(|s| {
+            s.iter()
+                .any(|q| (q.0 - x).abs() < 1.5 && (q.1 - y).abs() < 1.5)
+        })
+    }
+
+    fn pointer_click(a: &mut crate::app::App, (x, y): (f64, f64)) {
+        a.cursor(x, y);
+        a.press_with(x, y, false, false);
+        a.release(x, y);
+    }
+
+    #[test]
+    fn height_prompts_follow_the_pointer_in_perspective() {
+        for (cmd, top) in [
+            ("Box\n0,0,0\n2,1,0\n", [0.0, 0.0, 3.0]),
+            ("Cylinder\n0,0,0\n1\n", [1.0, 0.0, 3.0]),
+            ("Cone\n0,0,0\n1\n", [0.0, 0.0, 3.0]),
+        ] {
+            let mut a = four_views();
+            if a.hud.flag("osnap") {
+            a.hud.toggle("osnap");
+        }
+            if a.hud.flag("grid_snap") {
+                a.hud.toggle("grid_snap");
+            }
+            typed(&mut a, cmd);
+            a.scene.active = 1;
+            let at = if cmd.starts_with("Box") { [2.0, 1.0, 3.0] } else { [0.0, 0.0, 3.0] };
+            let (x, y) = persp_px(&a, at);
+            a.cursor(x, y);
+            assert!(persp_ghost_has(&a, top), "{cmd:?}: no lifted preview at {}", a.prompt());
+            assert!(a.scene.doc.objects.is_empty(), "{cmd:?}: display only");
+            if !cmd.starts_with("Box") {
+                continue; // Cylinder/Cone effects need the exact (OCCT) build.
+            }
+            pointer_click(&mut a, (x, y));
+            assert_eq!(a.scene.doc.objects.len(), 1, "{cmd:?}: {:?}", a.hud.cmd.transcript().iter().rev().take(3).collect::<Vec<_>>());
+            let (_, max) = crate::geom::bounds(&a.scene.doc.objects[0].geometry).unwrap();
+            assert!((max[2] - 3.0).abs() < 1e-6, "{cmd:?}: height {max:?}");
+        }
+    }
+
+    #[cfg(feature = "exact")]
+    #[test]
+    fn extrudecrv_distance_follows_the_pointer_in_perspective() {
+        let mut a = four_views();
+        if a.hud.flag("osnap") {
+            a.hud.toggle("osnap");
+        }
+        if a.hud.flag("grid_snap") {
+            a.hud.toggle("grid_snap");
+        }
+        typed(&mut a, "Circle\n0,0,0\n1\n");
+        a.scene.selected = vec![0];
+        typed(&mut a, "ExtrudeCrv\n");
+        a.scene.active = 1;
+        let px = persp_px(&a, [1.0, 0.0, 2.0]);
+        pointer_click(&mut a, px);
+        assert_eq!(a.scene.doc.objects.len(), 2, "{:?}", a.hud.cmd.transcript().iter().rev().take(3).collect::<Vec<_>>());
+        let (_, max) = crate::geom::bounds(&a.scene.doc.objects.last().unwrap().geometry).unwrap();
+        assert!((max[2] - 2.0).abs() < 1e-6, "extruded to {max:?}");
+    }
+
+    /// Owner bug: object snaps stopped once a curve was started. Every next point of
+    /// Line / Polyline / Curve must still snap (today's app: `snap_at` on every hover).
+    #[test]
+    fn osnaps_keep_working_after_the_first_point() {
+        for (cmd, view) in ["Line", "Polyline", "Curve", "InterpCrv"]
+            .into_iter()
+            .flat_map(|c| [(c, 0usize), (c, 1usize)])
+        {
+            let mut a = four_views();
+            a.scene.active = view;
+            typed(&mut a, "Line\n5,5,0\n7,5,0\n");
+            if !a.hud.flag("osnap") {
+                a.hud.toggle("osnap");
+            }
+            typed(&mut a, &format!("{cmd}\n"));
+            // The first point is a real pointer click, as in the app.
+            let cam = a.scene.views[view].camera;
+            let first = snap::project(&cam, [0.0, 0.0, 0.0]).unwrap();
+            pointer_click(&mut a, first);
+            let (x, y) = snap::project(&cam, [7.0, 5.0, 0.0]).unwrap();
+            a.cursor(x + 3.0, y + 2.0);
+            assert!(a.hud.marks.snap.is_some(), "{cmd} view {view}: no snap marker after the first point");
+            assert!(
+                a.hud.marks.preview.iter().flatten().any(|q| (q.0 - x).abs() < 1.5 && (q.1 - y).abs() < 1.5),
+                "{cmd} view {view}: preview not at the snap"
+            );
+        }
+    }
+
+    /// Owner bug: Curve creation lagged while the mouse moved. One pointer move (the
+    /// full preview frame rebuild) must stay well inside a frame budget.
+    #[test]
+    fn a_curve_preview_frame_is_fast() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        for k in 0..20 {
+            let x = -9.0 + k as f64;
+            typed(&mut a, &format!("Line\n{x},-9,0\n{x},9,0\n"));
+        }
+        let mut cmd = String::from("Curve\n");
+        for k in 0..30 {
+            cmd += &format!("{},{},0\n", k as f64 * 0.3 - 4.0, (k % 2) as f64);
+        }
+        typed(&mut a, &cmd);
+        let (x, y) = snap::project(&a.scene.views[0].camera, [5.0, 5.0, 0.0]).unwrap();
+        a.cursor(x, y);
+        let t = std::time::Instant::now();
+        let n = 40;
+        for k in 0..n {
+            a.cursor(x + k as f64, y);
+        }
+        let per = t.elapsed().as_secs_f64() * 1000.0 / n as f64;
+        assert!(!a.hud.marks.preview.is_empty());
+        assert!(per < 16.0, "pointer move took {per:.2} ms");
+    }
+
+    /// `_in_progress_snap_targets`: a polyline closes on its own start point -- the picked
+    /// points of the running command are End snaps before they reach the document.
+    #[test]
+    fn a_running_curve_snaps_to_its_own_picked_points() {
+        for cmd in ["Polyline", "Curve", "InterpCrv"] {
+            let mut a = four_views();
+            a.scene.active = 0;
+            if !a.hud.flag("osnap") {
+                a.hud.toggle("osnap");
+            }
+            typed(&mut a, cmd);
+            typed(&mut a, "\n");
+            for p in [[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [4.0, 4.0, 0.0]] {
+                let px = snap::project(&a.scene.views[0].camera, p).unwrap();
+                pointer_click(&mut a, px);
+            }
+            let (x, y) = snap::project(&a.scene.views[0].camera, [0.0, 0.0, 0.0]).unwrap();
+            a.cursor(x + 4.0, y - 3.0);
+            assert!(a.hud.marks.snap.is_some(), "{cmd}: no snap to its own start");
+            assert!(ghost_has(&a, [0.0, 0.0, 0.0]), "{cmd}: preview not closed");
+        }
+    }
+
+    /// Mouse QA #8: after a CLICKED centre, Circle's preview is the circle through the
+    /// cursor plus the radius line (today's rubber band), in Top and Perspective.
+    #[test]
+    fn circle_preview_follows_the_pointer_after_a_clicked_centre() {
+        for view in [0usize, 1] {
+            let mut a = four_views();
+            a.scene.active = view;
+            if a.hud.flag("osnap") {
+                a.hud.toggle("osnap");
+            }
+            typed(&mut a, "Circle\n");
+            let cam = a.scene.views[view].camera;
+            let px = |p| snap::project(&cam, p).unwrap();
+            pointer_click(&mut a, px([0.0, 0.0, 0.0]));
+            for r in [3.0, 6.0] {
+                let (x, y) = px([r, 0.0, 0.0]);
+                a.cursor(x, y);
+                let near = |p: [f64; 3]| {
+                    let (x, y) = px(p);
+                    a.hud.marks.preview.iter().flatten().any(|q| (q.0 - x).abs() < 2.0 && (q.1 - y).abs() < 2.0)
+                };
+                assert!(near([0.0, r, 0.0]), "view {view} r={r}: circle not through the cursor");
+                let (c, e) = (px([0.0, 0.0, 0.0]), (x, y));
+                let close = |q: (f64, f64), t: (f64, f64)| (q.0 - t.0).abs() < 2.0 && (q.1 - t.1).abs() < 2.0;
+                assert!(
+                    a.hud.marks.preview.iter().any(|s| (close(s[0], c) && close(s[1], e)) || (close(s[1], c) && close(s[0], e))),
+                    "view {view} r={r}: no radius line"
+                );
+            }
+        }
+    }
 }

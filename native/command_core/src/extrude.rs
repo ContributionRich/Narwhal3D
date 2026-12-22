@@ -323,6 +323,17 @@ impl ExtrudeState {
         }
     }
 
+    /// The axis a picked distance is constrained to (`ExtrudeCmd.axis_constraint`): the
+    /// distance origin and unit extrusion direction, once the host answered the frame.
+    pub fn distance_axis(
+        &self,
+        protocol: &Protocol,
+        cplane_z: [f64; 3],
+    ) -> Option<([f64; 3], [f64; 3])> {
+        self.frame?;
+        Some((self.origin(protocol)?, self.axis(protocol, cplane_z).ok()?))
+    }
+
     /// Where a picked distance is measured from: SetBasePoint, else the curve's start.
     fn origin(&self, protocol: &Protocol) -> Option<[f64; 3]> {
         self.base_index

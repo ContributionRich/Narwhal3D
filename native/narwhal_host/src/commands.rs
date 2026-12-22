@@ -424,6 +424,15 @@ impl Runner {
         self.active.as_ref()?.session.array_preview_offsets()
     }
 
+    /// The axis the current point step is constrained to (`Session::axis_constraint`).
+    pub fn axis_constraint(&self) -> Option<([f64; 3], [f64; 3])> {
+        let a = self.active.as_ref()?;
+        if a.effect.is_some() {
+            return None;
+        }
+        a.session.axis_constraint()
+    }
+
     /// Display-only wireframe preview for an optional cursor (`None` when outside a viewport).
     pub fn dynamic_preview(&self, at: Option<[f64; 3]>) -> Option<Vec<Vec<[f64; 3]>>> {
         self.active.as_ref()?.session.dynamic_preview(at)

@@ -7133,6 +7133,66 @@ impl Session {
         self.dynamic_preview(Some(cursor))
     }
 
+    /// The axis the current point step is constrained to, `(origin, unit direction)`, or
+    /// `None` for the CPlane. MEASURED `Command.axis_constraint` + `ui.pick_point`: a
+    /// HEIGHT/DISTANCE step measures along an axis, so the cursor (and the click) must be
+    /// projected onto that axis, not flattened onto the CPlane -- in Perspective the CPlane
+    /// is world XY, so a Box/Cylinder/Cone height or an extrusion distance was always 0.
+    /// Covered: `HeightAxisMixin` (Box, Cylinder, Cone), Line/Move/Copy `Vertical`, and
+    /// `_ExtrudeAxisMixin` / `ExtrudeSrfCmd` (the extrusion axis through the distance
+    /// origin).
+    pub fn axis_constraint(&self) -> Option<([f64; 3], [f64; 3])> {
+        if self.state != State::Active || self.protocol.pending_option().is_some() {
+            return None;
+        }
+        let z = self.cplane.z;
+        let points: Vec<[f64; 3]> = self
+            .protocol
+            .args
+            .iter()
+            .filter_map(|a| match a {
+                Arg::Point(p) => Some(*p),
+                _ => None,
+            })
+            .collect();
+        let kind = self.protocol.current_kind();
+        match self.command? {
+            // BoxCmd: the HEIGHT prompt, through the last picked corner.
+            CommandId::Box if self.protocol.step_index >= 2 => Some((*points.last()?, z)),
+            // CylinderCmd "End of cylinder" / ConeCmd height: through the base point.
+            CommandId::Cylinder | CommandId::Cone => {
+                let prompt = self.protocol.prompt();
+                (prompt.starts_with("End of cylinder") || prompt.starts_with("End of cone"))
+                    .then_some((*points.first()?, z))
+            }
+            // LineCmd Vertical: the end rides the CPlane normal through the start.
+            CommandId::Line
+                if matches!(self.line_mode, Some(LineMode::Vertical)) && points.len() == 1 =>
+            {
+                Some((points[0], z))
+            }
+            // MoveCmd Vertical: the last step, through the from point.
+            CommandId::Move
+                if self.protocol.active_mode() == Some("Vertical")
+                    && kind == Some(StepKind::DistanceOrPoint) =>
+            {
+                Some((*points.last()?, z))
+            }
+            CommandId::Copy if self.copy_vertical && kind == Some(StepKind::Point) => {
+                Some((*points.first()?, z))
+            }
+            CommandId::ExtrudeCrv
+            | CommandId::ExtrudeCrvTapered
+            | CommandId::ExtrudeSrf
+            | CommandId::Extrude
+                if matches!(kind, Some(StepKind::Distance | StepKind::DistanceOrPoint)) =>
+            {
+                self.extrude.distance_axis(&self.protocol, self.normal)
+            }
+            _ => None,
+        }
+    }
+
     /// Display-only wireframe preview for an optional `cursor` (`None` when the cursor
     /// is outside a viewport, used by `Fillet Dynamic=Yes` before picking radius points).
     pub fn dynamic_preview(&self, cursor: Option<[f64; 3]>) -> Option<Vec<Vec<[f64; 3]>>> {

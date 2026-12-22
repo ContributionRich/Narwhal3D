@@ -2030,6 +2030,23 @@ impl App {
         self.curve3_say(Some(msg))
     }
 
+    /// The running curve tool's picked points (in-progress snap targets).
+    pub(super) fn crv3_picked(&self) -> Vec<P3> {
+        self.crv3
+            .as_ref()
+            .map(|r| {
+                r.proto
+                    .args
+                    .iter()
+                    .filter_map(|a| match a {
+                        Arg::Point(p) => Some(*p),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// `preview.py`'s live preview for the running command at `cursor` (display only).
     pub(super) fn curve3_preview(&self, cursor: P3) -> Option<Vec<Vec<P3>>> {
         let r = self.crv3.as_ref()?;
