@@ -181,7 +181,8 @@ pub struct ChromeState {
     /// list; the reference panel is a scrolling list). Clamped when drawn.
     pub layers_scroll: usize,
     /// Library tile grid scroll, in tile rows. Clamped when drawn.
-    pub library_scroll: usize,
+    /// The Library grid scroll (px at the current scale, today's `_scroll`).
+    pub library_scroll: f64,
     /// The Layers search field (the Python app's `layer_search`): its text filters the
     /// rows case-insensitively (ui_core `filter_layer_indices`); `layer_search_focused`
     /// is whether it has the keyboard.
@@ -280,7 +281,7 @@ impl Default for ChromeState {
             ai: AiPanel::default(),
             osnap: Vec::new(),
             layers_scroll: 0,
-            library_scroll: 0,
+            library_scroll: 0.0,
             layer_query: String::new(),
             layer_search_focused: false,
             layer_edit: None,
@@ -367,6 +368,8 @@ pub enum Target {
     LibraryAdd,
     LibrarySearch,
     LibraryAsset(String),
+    /// A Library tile's "..." button: the asset's menu.
+    LibraryAssetMore(String),
     /// Library header "..." (the Library menu: packages, categories).
     LibraryManage,
     /// Library form (P-E3/E4): name box, category box, "+" new category, Submit, Cancel.
@@ -624,7 +627,7 @@ pub struct Chrome {
     /// The AI transcript's largest scroll (lines), as drawn.
     ai_max: std::cell::Cell<usize>,
     layers_max: std::cell::Cell<usize>,
-    library_max: std::cell::Cell<usize>,
+    library_max: std::cell::Cell<f64>,
     /// Category strip horizontal scroll (physical px) and the strip/limit last drawn.
     category_scroll: f64,
     category_strip: Rect,
@@ -870,7 +873,7 @@ impl Chrome {
             ai_max: std::cell::Cell::new(0),
             report_rows: std::cell::RefCell::new(Vec::new()),
             layers_max: std::cell::Cell::new(0),
-            library_max: std::cell::Cell::new(0),
+            library_max: std::cell::Cell::new(0.0),
         })
     }
 
@@ -1125,6 +1128,12 @@ impl Chrome {
     pub fn open_menu(&self) -> Option<&[usize]> {
         self.open.as_deref()
     }
+    /// The open dock panel's body (below its title row) as last drawn, list
+    /// coordinates.
+    pub fn panel_body(&self) -> Option<Rect> {
+        self.panel_body.get()
+    }
+
     pub fn frame(&self) -> &Frame {
         &self.frame
     }
@@ -1226,7 +1235,7 @@ impl Chrome {
             self.draw_dropdowns(l, width, &regions, t, bar_scale(s), measure, &mut hits)?;
         }
         // P-E6: Library tooltip and drag ghost, over everything.
-        self.draw_library_overlay(l, state, measure)?;
+        self.draw_library_overlay(l, width, height, state, measure, &mut hits)?;
         self.frame = Frame {
             width,
             height,
@@ -1915,6 +1924,12 @@ impl Chrome {
         self.panel_body.set(Some(content));
         self.dropdown_anchor.set(None);
         self.ai_models_anchor.set(None);
+        // Library: today's title-row "+" (Add to Library) and "..." (Library menu),
+        // ui_core plan_draw add_rect / manage_rect, left of the window buttons.
+        if state.dock_tab == DockTab::Library {
+            let (add, manage) = panels::library::title_buttons(title, swap[0] - 3.0 * s, s);
+            self.library_title_buttons(l, add, manage, state, measure, hits)?;
+        }
         match state.dock_tab {
             DockTab::Layers => self.draw_layers(l, content, state, hits)?,
             DockTab::Properties => self.draw_properties(l, content, state, hits)?,
@@ -1926,7 +1941,12 @@ impl Chrome {
         if state.dock_tab == DockTab::AiAssistant {
             self.dropdown_anchor.set(self.ai_models_anchor.get());
         }
-        if let (true, Some(a)) = (state.dropdown_open, self.dropdown_anchor.get()) {
+        // The Library's menus draw over everything (draw_library_overlay).
+        if let (true, Some(a), false) = (
+            state.dropdown_open,
+            self.dropdown_anchor.get(),
+            state.dock_tab == DockTab::Library,
+        ) {
             self.draw_dropdown(l, a, state, hits)?;
         }
         Ok(())
@@ -2065,8 +2085,13 @@ impl Chrome {
             DockTab::Layers => {
                 state.layers_scroll = step(state.layers_scroll, 3, self.layers_max.get())
             }
+            // ui_core library_panel WHEEL_STEP_PX per notch, clamped by the layout.
             DockTab::Library => {
-                state.library_scroll = step(state.library_scroll, 1, self.library_max.get())
+                let by = narwhal_ui_core::library_panel::WHEEL_STEP_PX * state.scale;
+                let max = self.library_max.get();
+                state.library_scroll = (state.library_scroll.min(max)
+                    - notches.signum() * notches.abs().round().max(1.0) * by)
+                    .clamp(0.0, max);
             }
             // The transcript: up shows older lines (scroll counts from the newest).
             DockTab::AiAssistant => {
@@ -3329,6 +3354,7 @@ impl Chrome {
             | Target::LibraryManage
             | Target::LibrarySearch
             | Target::LibraryAsset(_)
+            | Target::LibraryAssetMore(_)
             | Target::LibraryFormName
             | Target::LibraryFormCategory
             | Target::LibraryFormNewCategory

@@ -895,9 +895,8 @@ fn library_panel_lists_and_acts() {
     );
     let t = texts(&ops);
     for want in [
-        "Category: All",
+        "All assets",
         "+",
-        "\u{2026}",
         "Search your library\u{2026}",
         "Bolt",
         "Plate",
@@ -957,7 +956,7 @@ fn library_panel_lists_and_acts() {
     s.library.next_category();
     assert_eq!(s.library.category_id(), Some("c1"));
     let t = texts(&lay(&mut c, &s));
-    assert!(t.contains(&"Category: Fixtures".to_string()), "{t:?}");
+    assert!(t.contains(&"Fixtures".to_string()), "{t:?}");
     assert!(
         t.contains(&"Bolt".to_string()) && !t.contains(&"Plate".to_string()),
         "{t:?}"
@@ -1111,7 +1110,8 @@ fn layers_and_library_scroll_with_the_wheel() {
         .rect_of(&Target::LibraryAsset("a0".into()))
         .unwrap();
     let (x, y) = centre(tile);
-    for _ in 0..30 {
+    // Today's step is 65 px a notch (ui_core library_panel WHEEL_STEP_PX).
+    for _ in 0..60 {
         assert!(c.wheel(x, y, -1.0, &mut s));
         lay(&mut c, &s);
     }
