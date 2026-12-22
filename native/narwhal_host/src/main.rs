@@ -609,6 +609,7 @@ mod window {
                         .upload_previews(&live.gpu, &mut live.renderer);
                     live.window.request_redraw();
                 }
+                c.upload |= std::mem::take(&mut self.app.scene.upload_dirty);
                 if c.upload || c.geometry {
                     if let Some(cache) = &mut live.cache {
                         cache.invalidate();

@@ -97,9 +97,8 @@ fn a_shallow_curve_is_drawn_anti_aliased_not_as_a_staircase() {
 }
 
 /// Parity QA #7: a default-layer (black) solid face seen straight on in a Shaded Top
-/// view is today's grey, not a light grey. MEASURED: today's flat box face 148, its
-/// sphere centre 169 (same normal; Blender's studio light is not purely diffuse); the
-/// fitted key light gives 169, so a face-on face lies between.
+/// view is today's grey, not a light grey. MEASURED: today's flat box face 148 in every
+/// parallel view (parity gum/kinds 03).
 #[cfg(feature = "exact")]
 #[test]
 fn a_face_on_shaded_face_is_todays_mid_grey() {
@@ -136,8 +135,8 @@ fn a_face_on_shaded_face_is_todays_mid_grey() {
     let p = &face[..];
     eprintln!("face-on grey {p:?}");
     assert!(
-        p.iter().all(|&v| (148..=172).contains(&(v as i32))),
-        "face-on Shaded grey {p:?}, today 148..169"
+        p.iter().all(|&v| (145..=151).contains(&(v as i32))),
+        "face-on Shaded grey {p:?}, today 148 (MEASURED box faces in Top/Front/Right)"
     );
 }
 
@@ -247,9 +246,10 @@ fn display_normals_are_smooth_across_seams_and_sharp_between_faces() {
     assert!(cube > 80.0, "box edges stay sharp ({cube:.1} deg)");
 }
 
-/// Parity sweep: today's Shaded is lit by a key light from the upper left in view space
-/// (studio.sl), not by a headlight. MEASURED on today's default-grey sphere in Top
-/// (sRGB): centre 169, left edge (n.x = -0.8) 181, right edge (n.x = +0.8) 111.
+/// Parity sweep: today's Shaded is Blender Workbench with studio.sl (three view-space
+/// lights, specular), not a headlight. MEASURED profile of today's default-grey sphere
+/// in Top below. (An earlier version of this test held 181 / 169 / 111, numbers taken
+/// from a one-light fit rather than from today's pixels.)
 #[cfg(feature = "exact")]
 #[test]
 fn a_shaded_sphere_is_lit_like_todays_studio_light() {
@@ -293,11 +293,13 @@ fn a_shaded_sphere_is_lit_like_todays_studio_light() {
         let i = ((((cy + 4.0) as u32) * w + (cx + u * r + 4.0) as u32) * 4) as usize;
         px[i] as i32
     };
-    let (left, mid, right) = (grey(-0.8), grey(0.0), grey(0.8));
-    eprintln!("sphere left {left} centre {mid} right {right} (today 181 / 169 / 111)");
-    assert!((left - 181).abs() <= 12, "left {left}, today 181");
-    assert!((mid - 169).abs() <= 12, "centre {mid}, today 169");
-    assert!((right - 111).abs() <= 15, "right {right}, today 111");
+    // MEASURED today (parity shade/sphere 01-sphere, Top, same +4 px offsets).
+    let today = [(-0.8, 188), (-0.4, 182), (0.0, 146), (0.4, 113), (0.8, 92)];
+    let got: Vec<i32> = today.iter().map(|&(u, _)| grey(u)).collect();
+    eprintln!("sphere profile {got:?}, today {today:?}");
+    for (&(u, t), g) in today.iter().zip(&got) {
+        assert!((g - t).abs() <= 8, "sphere at u = {u}: {g}, today {t}");
+    }
 }
 
 /// Parity shade/kinds: today draws no isocurves and no seams on a sphere (so no wires at
@@ -351,4 +353,43 @@ fn a_sphere_has_no_isocurves_or_seam_and_a_wireframe_silhouette() {
         crossings, 2,
         "the silhouette circle, no seam or isocurve between"
     );
+}
+
+/// MEASURED today (parity gum/kinds 03, Perspective, 20 mm box on the origin): the three
+/// visible faces are top 131, front 171 and side 92 (Blender Workbench, studio.sl).
+#[cfg(feature = "exact")]
+#[test]
+fn a_box_in_perspective_has_todays_three_face_greys() {
+    let gpu = Gpu::new(None, Gpu::instance()).expect("offscreen GPU");
+    let mut s = Scene::new(
+        Document {
+            objects: vec![Object {
+                id: [5; 16],
+                color: [0, 0, 0, 255],
+                geometry: Geometry::Solid(narwhal_host::exact::Source::Recipe(
+                    r#"{"kind":"box","dx":20,"dy":20,"dz":20,"xform":[1,0,0,-10,0,1,0,-10,0,0,1,0,0,0,0,1]}"#.into(),
+                )),
+            }],
+            ..Default::default()
+        },
+        640.0,
+        480.0,
+    );
+    let p = s.views.iter().position(|v| v.name == "Perspective").unwrap();
+    s.views[p].mode = narwhal_host::render::Mode::Shaded;
+    s.views[p].grid.show_grid = false;
+    s.views[p].grid.show_grid_axes = false;
+    let (w, _h, px) = s.capture(&gpu, p).expect("capture");
+    // Each visible face's centre (top, front -Y, side +X), sampled where it projects.
+    let cam = s.views[p].camera;
+    let grey = |q: [f64; 3]| {
+        let (x, y) = narwhal_host::snap::project(&cam, q).expect("in front");
+        let (x, y) = ((x - cam.x0) as u32, (y - cam.y0) as u32);
+        px[((y * w + x) * 4) as usize] as i32
+    };
+    let faces = [grey([0.0, 0.0, 20.0]), grey([0.0, -10.0, 10.0]), grey([10.0, 0.0, 10.0])];
+    eprintln!("perspective box top/front/side {faces:?}, today [131, 171, 92]");
+    for (g, t) in faces.iter().zip([131, 171, 92]) {
+        assert!((g - t).abs() <= 6, "face {g}, today {t}");
+    }
 }

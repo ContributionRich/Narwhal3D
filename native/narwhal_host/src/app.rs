@@ -7004,7 +7004,29 @@ impl App {
         }
         let c = self.selection_centre_in(Some(aligned))?;
         let axes = self.gum_menu.turn.unwrap_or(aligned);
-        crate::gumball::widget_with(cam, [c[0] + o[0], c[1] + o[1], c[2] + o[2]], axes)
+        let mut w = crate::gumball::widget_with(cam, [c[0] + o[0], c[1] + o[1], c[2] + o[2]], axes)?;
+        if self.gumball_extrude_available() {
+            w.handles = narwhal_host_gumball::handles(w.frame.origin, w.frame.axes, w.size, Some(cam.forward()), true);
+        }
+        Some(w)
+    }
+
+    /// MEASURED ui.py `_extrude_handle_available`: the Extrude dots show for curves and
+    /// one-face (planar) surfaces -- never for a polysurface, a solid, a point or a mesh,
+    /// nor for grips or sub-object picks (picked faces: not in the native host yet).
+    fn gumball_extrude_available(&self) -> bool {
+        let doc = &self.scene.doc;
+        !self.scene.selected.is_empty()
+            && self.sel_points.is_empty()
+            && self.sel_parts.is_empty()
+            && self.scene.selected.iter().all(|&k| match doc.objects.get(k as usize) {
+                Some(o) => match &o.geometry {
+                    Geometry::Curve(_) => true,
+                    Geometry::Solid(_) => effects_surfaces::is_planar_surface(doc, &o.id_string()),
+                    _ => false,
+                },
+                None => false,
+            })
     }
 
     /// A press on a Gumball handle begins its drag; true when the Gumball took it.
@@ -7117,6 +7139,13 @@ impl App {
                 crate::preview::transformed(&self.scene.shaded, &self.scene.selected, &g.total)
             }
         };
+        // MEASURED today's `_gumball_defer`: a move drag moves the object's own display
+        // (its own shading; the original is not left behind); an extrusion's sides stay
+        // a preview beside the kept original.
+        let moving = g.moved && g.extrude.is_none() && !g.copy;
+        let hidden = if moving { self.scene.selected.clone() } else { Vec::new() };
+        self.scene.preview_colored = moving;
+        self.scene.set_drag_hidden(hidden);
         self.scene.set_preview(preview);
     }
 
@@ -7129,6 +7158,8 @@ impl App {
         }
         self.gum_alt = None;
         self.scene.set_preview(Default::default());
+        self.scene.set_drag_hidden(Vec::new());
+        self.scene.preview_colored = false;
         self.hud.cmd.message("Gumball drag cancelled");
         true
     }
@@ -7138,6 +7169,8 @@ impl App {
         let g = self.gum.take().expect("checked");
         self.gum_alt = None;
         self.scene.set_preview(Default::default());
+        self.scene.set_drag_hidden(Vec::new());
+        self.scene.preview_colored = false;
         let redraw = Changed {
             redraw: true,
             ..Default::default()
@@ -7278,32 +7311,33 @@ impl App {
             redraw: true,
             ..Default::default()
         };
-        let curves: Vec<crate::document::NurbsCurve> = self
+        // MEASURED ui.py `_extrude_commit` / bridge.gumball_extrude: a curve gives a
+        // capped solid when closed and planar (a surface otherwise); a planar surface its
+        // ExtrudeSrf solid, or the open sides with Ctrl (open). The originals stay.
+        let doc = &self.scene.doc;
+        let objs: Vec<&crate::document::Object> = self
             .scene
             .selected
             .iter()
-            .filter_map(|&k| self.scene.doc.objects.get(k as usize))
-            .filter_map(|o| match &o.geometry {
-                Geometry::Curve(c) => Some(c.clone()),
-                _ => None,
-            })
+            .filter_map(|&k| doc.objects.get(k as usize))
             .collect();
-        if curves.len() != self.scene.selected.len() || curves.is_empty() {
-            self.hud.cmd.message(
-                "Gumball: extruding surfaces and solids is not implemented in the native host yet"
-                    .to_string(),
-            );
+        if objs.is_empty() {
             return quiet;
         }
-        let made: Result<Vec<Geometry>, String> = curves
+        let made: Result<Vec<Geometry>, String> = objs
             .iter()
-            .map(|c| {
-                let solid = !open && closed_planar(c);
-                exact_solid(
+            .map(|o| match &o.geometry {
+                Geometry::Curve(c) => exact_solid(
                     "extrusion",
                     serde_json::json!({"kind": "extrusion", "profile": extrusion_profile(c),
-                        "dir": v, "both": false, "solid": solid}),
-                )
+                        "dir": v, "both": false, "solid": !open && closed_planar(c)}),
+                ),
+                Geometry::Solid(_) => effects_surfaces::surface_extrusion(doc, &o.id_string(), v, !open)
+                    .and_then(|r| exact_solid("extrusion", r)),
+                _ => Err(format!(
+                    "{}: extruding this kind of object is not implemented in the native host yet",
+                    o.id_string()
+                )),
             })
             .collect();
         let before: BTreeSet<[u8; 16]> = self.scene.doc.objects.iter().map(|o| o.id).collect();
@@ -7497,7 +7531,14 @@ impl App {
                 Some(g) => {
                     let mut w = g.widget.clone();
                     let o = narwhal_host_gumball::apply(&g.total, w.frame.origin);
-                    if let Some(n) = crate::gumball::widget_with(cam, o, w.frame.axes) {
+                    let dots = w
+                        .handles
+                        .iter()
+                        .any(|h| h.kind == narwhal_host_gumball::KIND_EXTRUDE_HANDLE);
+                    if let Some(mut n) = crate::gumball::widget_with(cam, o, w.frame.axes) {
+                        if dots {
+                            n.handles = narwhal_host_gumball::handles(o, n.frame.axes, n.size, Some(cam.forward()), true);
+                        }
                         w = n;
                     }
                     Some(w)
@@ -7539,6 +7580,7 @@ impl App {
             }
             // The preview: the selection's display wires under the running matrix.
             if let Some(g) = self.gum.as_ref().filter(|g| g.moved) {
+                let moving = g.extrude.is_none() && !g.copy;
                 let w = &self.scene.wires;
                 for (i, owner) in w.owner.iter().enumerate() {
                     if !self.scene.selected.contains(owner) {
@@ -7550,7 +7592,11 @@ impl App {
                         let b = narwhal_host_gumball::apply(&g.total, s[1]);
                         if let (Some(a), Some(b)) = (snap::project(cam, a), snap::project(cam, b)) {
                             if let Some(seg) = clip(cam, a, b) {
-                                marks.preview.push(seg);
+                                if moving {
+                                    marks.moved.push(seg);
+                                } else {
+                                    marks.preview.push(seg);
+                                }
                             }
                         }
                     }
@@ -10775,6 +10821,97 @@ mod gumball_wiring {
         );
     }
 
+    /// MEASURED ui.py `_extrude_handle_available` (parity gum/cp 03-curve): the Extrude
+    /// dots show for a curve and a planar surface, not for a solid; dragging a dot makes
+    /// the exact extrusion (a closed planar curve a capped solid, a surface its
+    /// ExtrudeSrf solid) as ONE Undo step, the original kept.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn extrude_dots_show_for_curves_and_surfaces_and_extrude_exactly() {
+        let dots = |a: &App| {
+            a.gumball_widget(2)
+                .map_or(0, |w| w.handles.iter().filter(|h| h.kind == hg::KIND_EXTRUDE_HANDLE).count())
+        };
+        for (cmd, kind) in [
+            ("Circle\n0,0,0\n3\n", "curve"),
+            ("Rectangle\n0,0,0\n4,4,0\nPlanarSrf\n00000001-0000-0000-6e77-686f73744080\n\n", "surface"),
+        ] {
+            let mut a = four_views();
+            a.scene.active = 0; // drawn on the Top CPlane
+            typed(&mut a, cmd);
+            a.scene.active = 2; // dragged in Front, whose CPlane Y is world Z
+            let k = a.scene.doc.objects.len() as u32 - 1;
+            a.scene.selected = vec![k];
+            a.sync();
+            // MEASURED today (gum/cp 03-curve Top): the dot on the axis that points at the
+            // eye is not drawn, so a parallel view shows two.
+            assert_eq!(dots(&a), 2, "{kind}: the two in-view Extrude dots");
+            let w = a.gumball_widget(2).unwrap();
+            let h = w
+                .handles
+                .iter()
+                .find(|h| h.kind == hg::KIND_EXTRUDE_HANDLE && h.axis == 1)
+                .expect("the CPlane-Y (world Z) dot");
+            let cam = a.scene.views[2].camera;
+            let line = &h.hot[0];
+            let (x, y) = snap::project(&cam, line[line.len() / 2]).unwrap();
+            let n_obj = a.scene.doc.objects.len();
+            let n = a.history.authority.as_ref().unwrap().doc.undo_count();
+            a.press_with(x, y, false, false);
+            a.cursor(x, y - 40.0);
+            a.release(x, y - 40.0);
+            assert_eq!(a.scene.doc.objects.len(), n_obj + 1, "{kind}: {:?}", a.hud.cmd.transcript());
+            assert_eq!(a.history.authority.as_ref().unwrap().doc.undo_count(), n + 1, "{kind}: one Undo");
+            let Geometry::Solid(crate::exact::Source::Recipe(j)) = &a.scene.doc.objects[n_obj].geometry
+            else {
+                panic!("{kind}: not an exact solid")
+            };
+            let v: serde_json::Value = serde_json::from_str(j).unwrap();
+            assert_eq!(v["kind"].as_str(), Some("extrusion"), "{kind}: {v}");
+            assert_eq!(v["solid"].as_bool(), Some(true), "{kind}: capped");
+        }
+        // A solid shows no dots.
+        let mut a = four_views();
+        a.scene.active = 2;
+        typed(&mut a, "Box\n0,0,0\n4\n4\n4\n");
+        a.scene.selected = vec![0];
+        a.sync();
+        assert_eq!(dots(&a), 0, "a box shows no Extrude dots");
+    }
+
+    /// MEASURED today's `_gumball_defer` (audit #12): a Gumball MOVE drag moves the
+    /// object's own display -- drawn in its own shaded colour, not the preview yellow,
+    /// and not left behind at its start -- until the release applies it.
+    #[test]
+    fn a_gumball_move_drag_moves_the_objects_own_display() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Box\n0,0,0\n4\n4\n4\n");
+        a.scene.selected = vec![0];
+        a.sync();
+        let cam = a.scene.views[0].camera;
+        let w = a.gumball_widget(0).unwrap();
+        let h = w
+            .handles
+            .iter()
+            .find(|h| h.kind == hg::KIND_MOVE && h.axis == 0)
+            .unwrap();
+        let line = &h.hot[0];
+        let (x, y) = snap::project(&cam, line[line.len() / 2]).unwrap();
+        a.press_with(x, y, false, false);
+        a.cursor(x + 40.0, y);
+        assert_eq!(a.scene.drag_hidden, vec![0], "the original is not drawn at its start");
+        assert!(a.scene.preview_colored, "the moved display keeps its own colour");
+        assert!(
+            !a.hud.marks.moved.is_empty() && a.hud.marks.preview.is_empty(),
+            "the moved wires draw in the selection colour, not the preview ink"
+        );
+        assert!(a.scene.upload_dirty, "the main draw re-uploads once without it");
+        assert!(!a.scene.preview.triangles.is_empty());
+        a.release(x + 40.0, y);
+        assert!(a.scene.drag_hidden.is_empty() && !a.scene.preview_colored);
+    }
+
     /// MEASURED ui.py gumball_frame (parity gum/kinds): one widget for every pane,
     /// framed by the ACTIVE pane's CPlane -- Front shows world Z up, not its own CPlane.
     #[test]
@@ -10946,7 +11083,7 @@ mod gumball_wiring {
             crate::gumball::world_per_pixel(&a.scene.views[0].camera, [2.0, 0.0, 0.0]).unwrap();
         a.press_with(x, y, false, false);
         a.cursor(x + 40.0, y);
-        assert!(!a.hud.marks.preview.is_empty(), "the drag is previewed");
+        assert!(!a.hud.marks.moved.is_empty(), "the drag is previewed (in the selection colour)");
         a.release(x + 40.0, y);
         let d = 40.0 * upp;
         let p = cvs(&a, 0);
