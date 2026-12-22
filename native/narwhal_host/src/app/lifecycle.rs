@@ -164,7 +164,10 @@ impl App {
         if !self.async_open {
             return self.finish_load();
         }
-        Ok(format!("Opening {} ... (Esc cancels)", path.display()))
+        // MEASURED today (parity pair open_fixture, console): its background Open prints
+        // nothing until "Opened ..."; Esc still cancels the load in flight.
+        let _ = path;
+        Ok(String::new())
     }
 
     /// Waits for the load in flight (if any) and commits it, reporting on the command

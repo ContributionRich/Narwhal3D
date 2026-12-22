@@ -74,7 +74,14 @@ fn async_open_returns_before_commit_then_commits() {
     let mut a = app();
     a.async_open = true;
     typed(&mut a, &format!("Open {}\n", file.display()));
-    assert!(last(&a).starts_with("Opening"), "{}", last(&a));
+    // MEASURED today's console: no "Opening ..." line, only "Opened ..." on commit.
+    let t = a.hud.cmd.transcript();
+    assert!(!t.iter().any(|l| l.starts_with("Opening")), "{t:?}");
+    assert!(!t.iter().any(|l| l.starts_with("Opened")), "{t:?}");
+    assert!(
+        !t.iter().any(|l| l.trim().is_empty()),
+        "no blank line: {t:?}"
+    );
     assert!(a.loading(), "the load is in flight, not waited for");
     assert_eq!(a.scene.doc.objects.len(), 0, "nothing committed yet");
     drain(&mut a);
