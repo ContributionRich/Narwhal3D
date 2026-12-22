@@ -6,8 +6,12 @@ L=$QA_STATE/logs; mkdir -p "$L"
 rm -rf "$QA_STATE/home-today" "$QA_STATE/home-native"
 # a fresh X server per run: no input/pointer state leaks between scenarios
 for a in today native; do rm -f "$QA_STATE/qa-kwin/display-$a"; "$QA_BIN/qa-display.sh" $a >/dev/null; done
-(setsid -f systemd-run --user --scope --slice=nw-cap.slice -q "$QA_BIN/launch-today.sh" > "$L/today.log" 2>&1 &)
-(setsid -f systemd-run --user --scope --slice=nw-cap.slice -q "$QA_BIN/launch-native.sh" "$@" > "$L/native.log" 2>&1 &)
+# Append mode (O_APPEND): the native host and the runtime it re-launches share the log; a
+# plain truncating redirect let each write at its own offset over the other's lines, so
+# applog's per-step deltas came out empty (MEASURED: 26/34 native console captures).
+: > "$L/today.log"; : > "$L/native.log"
+(setsid -f systemd-run --user --scope --slice=nw-cap.slice -q "$QA_BIN/launch-today.sh" >> "$L/today.log" 2>&1 &)
+(setsid -f systemd-run --user --scope --slice=nw-cap.slice -q "$QA_BIN/launch-native.sh" "$@" >> "$L/native.log" 2>&1 &)
 for i in $(seq 120); do grep -q "layout presentation ready" "$L/today.log" && grep -q "first presentation released" "$L/native.log" && break; sleep 1; done
 grep -q "layout presentation ready" "$L/today.log" || { echo "today app did not start"; tail "$L/today.log"; exit 1; }
 grep -q "first presentation released" "$L/native.log" || { echo "native app did not start"; tail "$L/native.log"; exit 1; }
