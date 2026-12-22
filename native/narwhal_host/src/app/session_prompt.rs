@@ -11,6 +11,9 @@ impl App {
         if let Some(p) = self.pick_for_prompt() {
             return Some(p);
         }
+        if let Some(p) = self.nzc_prompt() {
+            return Some(p);
+        }
         if let Some((_, first)) = self.sel_rect_cmd {
             return Some(match first {
                 None => "First corner of the selection rectangle:".into(),

@@ -225,3 +225,67 @@ fn group_and_ungroup_refuse_like_today() {
         "Ungroup: select the objects to ungroup first (nothing is selected)"
     );
 }
+
+/// Fresh-eyes #8: today has no typed Options command; Options + Enter takes the
+/// highlighted autocomplete row, OptionsExport, and never opens the Options window.
+#[test]
+fn typed_options_enter_runs_options_export_like_today() {
+    let mut a = app();
+    a.enable_chrome().unwrap();
+    typed(&mut a, "Options\n");
+    assert!(a.hud.dialog.is_none(), "no Options window: {:?}", transcript(&a));
+    let t = transcript(&a);
+    assert!(t.iter().any(|l| l == "> OptionsExport"), "{t:?}");
+    assert!(!t.iter().any(|l| l == "> Options"), "the echo is the accepted row: {t:?}");
+    // Today's prompt line, not a history line.
+    assert_eq!(a.prompt(), "Alias file path:", "{t:?}");
+    assert!(!t.iter().any(|l| l == "Alias file path:"), "{t:?}");
+    typed(&mut a, "\u{1b}");
+    assert!(transcript(&a).iter().any(|l| l == "OptionsExport cancelled"), "{:?}", transcript(&a));
+}
+
+/// Fresh-eyes #14: the autocomplete list is today's -- exact-prefix rows, a blank
+/// divider, then the fuzzy rows -- hangs from the top-left of the top-row panes, 260
+/// wide in 16 px rows, draws over the side panels, and Down steps over the divider.
+#[test]
+fn autocomplete_list_is_today_s_rows_place_and_keys() {
+    let mut a = app();
+    a.enable_chrome().unwrap();
+    a.resize(1600, 1000);
+    typed(&mut a, "Bo");
+    let rows = a.hud.completions.clone();
+    let divider = rows.iter().position(String::is_empty).expect("a divider");
+    assert_eq!(
+        rows[..divider],
+        ["BooleanDifference", "BooleanIntersection", "BooleanUnion", "BoundingBox", "Box"]
+    );
+    assert!(rows[divider + 1..].iter().all(|n| {
+        let l = n.to_lowercase();
+        !l.starts_with("bo") && l.find('b').is_some_and(|i| l[i..].contains('o'))
+    }), "{rows:?}");
+    let (w, h) = (1600u32, 1000u32);
+    let ops = a.hud.encode(w, h, &mut super::tests::mono).unwrap();
+    let list = narwhal_ui_paint_wgpu::decode_v4(&ops).unwrap();
+    let p = a.hud.completion_popup().cloned().expect("drawn");
+    let panes = &a.hud.marks.views;
+    let top = panes.iter().map(|(r, _)| r[1]).fold(f64::INFINITY, f64::min);
+    let left = panes.iter().map(|(r, _)| r[0]).fold(f64::INFINITY, f64::min);
+    let bd = p.items.iter().find(|i| i.kind == narwhal_ui_core::completion::ITEM_BACKDROP).unwrap();
+    assert_eq!((bd.rect[0], bd.rect[2] - bd.rect[0]), (left, 260.0));
+    assert_eq!(bd.rect[3], h as f64 - top, "hangs from the panes' top");
+    assert_eq!(p.visible_rows, 12);
+    // The last text drawn is a completion row: the list is over every panel.
+    let last_text = list.ops.iter().rev().find_map(|o| match o {
+        narwhal_ui_paint_wgpu::PaintOp::Text { text, .. } => Some(text.clone()),
+        _ => None,
+    });
+    assert!(rows.contains(&last_text.unwrap()), "list drawn last");
+    use narwhal_ui_core::routing::Key;
+    for _ in 0..5 {
+        a.key(Key::Down, 0, "");
+        a.hud.encode(w, h, &mut super::tests::mono).unwrap();
+    }
+    assert_eq!(a.hud.selected_completion(), Some(rows[divider + 1].as_str()));
+    a.key(Key::Up, 0, "");
+    assert_eq!(a.hud.selected_completion(), Some("Box"));
+}

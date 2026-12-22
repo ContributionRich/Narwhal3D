@@ -189,7 +189,7 @@ mod tests {
         // Export via the prompt: every alias as alias=macro.
         let out = dir.join("out.txt");
         typed(&mut a, "OptionsExport\n");
-        assert!(last(&a).contains("Alias file path"), "{}", last(&a));
+        assert!(a.prompt().contains("Alias file path"), "{}", a.prompt());
         typed(&mut a, &format!("{}\n", out.display()));
         assert!(
             last(&a).contains(&format!("exported {} alias(es)", n0 + 2)),
@@ -228,7 +228,7 @@ mod tests {
                 a.key(Key::BackSpace, 0, "");
             }
         };
-        typed(&mut a, "Options\n");
+        a.run_toolbar("options", &[], false); // its toolbar button: typed Options is OptionsExport (today)
         assert_eq!(a.hud.dialog.as_ref().map(|d| d.heading()), Some("Options"));
         typed(&mut a, "\u{1b}");
         assert!(a.hud.dialog.is_none());
@@ -237,7 +237,7 @@ mod tests {
             before,
             "Esc saves nothing"
         );
-        typed(&mut a, "Options\n");
+        a.run_toolbar("options", &[], false); // its toolbar button: typed Options is OptionsExport (today)
         clear(&mut a);
         typed(&mut a, "0\t");
         clear(&mut a);

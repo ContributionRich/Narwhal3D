@@ -10,6 +10,7 @@ use crate::geom;
 use crate::render::Mode;
 use crate::snap::{self, Modes, Snapped};
 use crate::tess::P3;
+#[allow(unused_imports)]
 use crate::ui::{self, Action, Click, HostUi, Marks};
 use crate::Scene;
 use narwhal_command_core::catalog::Executor;
@@ -783,6 +784,12 @@ pub const HOST_RUN_COMMANDS: [&str; 126] = [
     "Cut",
     "Paste",
 ];
+
+/// Chrome keys that are toolbar actions only, never typed commands: today's Options
+/// window opens from its toolbar button (ui.py `TOOLBAR_UI_ACTIONS["options"]`) and
+/// `Options` is no command, so typed `Options` + Enter takes the highlighted
+/// autocomplete row (OptionsExport), exactly as today does.
+pub const TOOLBAR_ONLY_KEYS: [&str; 1] = ["options"];
 
 /// Chrome command keys the host runs itself (view commands and history), besides the
 /// native catalog's.
@@ -3142,7 +3149,7 @@ impl App {
         let completions = if active {
             Vec::new()
         } else {
-            self.runner.completions(&text, ui::MAX_COMPLETIONS)
+            self.runner.completions(&text, narwhal_ui_core::completion::MAX_COMPLETIONS)
         };
         if completions != self.hud.completions {
             self.hud.highlight = 0;
@@ -5393,7 +5400,12 @@ impl App {
                         !line.contains(' ')
                             && self.runner.catalog().get(&line.to_lowercase()).is_none()
                             && by_name_command(&line).is_none()
-                            && !HOST_CHROME_KEYS.contains(&line.to_lowercase().as_str())
+                            && !HOST_RUN_COMMANDS.iter().any(|c| {
+                                c.eq_ignore_ascii_case(&line)
+                                    && !TOOLBAR_ONLY_KEYS.contains(&c.to_lowercase().as_str())
+                            })
+                            && (!HOST_CHROME_KEYS.contains(&line.to_lowercase().as_str())
+                                || TOOLBAR_ONLY_KEYS.contains(&line.to_lowercase().as_str()))
                             && !n.is_empty()
                     })
                 {
