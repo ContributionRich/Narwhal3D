@@ -1482,6 +1482,9 @@ impl HostUi {
             }
         }
 
+        // Viewport marks, anti-aliased like today's (ui.py `SMOOTH_LINES`: curves,
+        // previews and the Gumball share one AA line shader).
+        l.line_smooth(true)?;
         // Viewport marks.
         // The control polygon first (dashed, MEASURED ui.py: CONTROL_POLYGON at alpha
         // 0.9, dash 4 / gap 4 px carried across segments), then the markers on top.
@@ -1643,6 +1646,7 @@ impl HostUi {
             )?;
         }
 
+        l.line_smooth(false)?;
         let b = self.bands(width, height);
         if self.chrome.is_some() {
             let bs = narwhal_host_chrome::bar_scale(s);

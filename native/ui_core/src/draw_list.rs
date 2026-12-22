@@ -82,6 +82,9 @@ pub const OP_TEXT_RAW: u32 = 9;
 pub const OP_TEXT_CLIP: u32 = 10;
 pub const OP_PROJECTED: u32 = 11;
 pub const OP_LINE_WIDTH: u32 = 12;
+/// OURS (native host only): `font` 1 draws the following LINES and TRIS anti-aliased
+/// (today's ui.py `SMOOTH_LINES` line shader), 0 back to the pixel raster rule.
+pub const OP_LINE_SMOOTH: u32 = 13;
 /// Floats per PROJECTED vertex: world x, y, z, pixel offset x, y, dash phase.
 pub const PROJECTED_STRIDE: usize = 6;
 /// Upper bound of a LINE_WIDTH record (pixels).
@@ -484,6 +487,18 @@ impl DrawList {
         )
     }
 
+    /// Anti-aliased (`true`) or pixel-raster lines and triangles for what follows.
+    pub fn line_smooth(&mut self, on: bool) -> Result<(), DrawListError> {
+        self.push(
+            Record {
+                op: OP_LINE_SMOOTH,
+                font: u32::from(on),
+                ..Record::default()
+            },
+            &[],
+        )
+    }
+
     /// Line width (pixels) for the lines that follow.
     pub fn line_width(&mut self, width: f64) -> Result<(), DrawListError> {
         if !(width.is_finite() && width > 0.0 && width as f32 <= MAX_LINE_WIDTH) {
@@ -688,6 +703,11 @@ pub fn validate(bytes: &[u8]) -> Result<Summary, DrawListError> {
                     .all(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]).is_finite())
                 {
                     return Err(BadArg);
+                }
+            }
+            OP_LINE_SMOOTH => {
+                if offset != 0 || count != 0 || font > 1 || f.iter().any(|v| *v != 0.0) {
+                    return Err(Malformed);
                 }
             }
             OP_LINE_WIDTH => {

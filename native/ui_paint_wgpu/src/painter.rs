@@ -54,6 +54,36 @@ struct Vertex {
 
 const MODE_ROUNDED: f32 = 1.0;
 const MODE_DASHED: f32 = 2.0;
+/// Anti-aliased line/edge: `local.x` = signed distance (px) from the centre line,
+/// `shape.x` = half the width (today's ui.py aa_line.frag.glsl coverage).
+const MODE_AA_LINE: f32 = 3.0;
+
+/// Today's anti-aliased line as quads: per segment, sideways half the width plus a 1 px
+/// fringe, lengthways half the width (ui.py aa_line.vert.glsl). `half` 0 = an edge fringe.
+fn push_aa_segments(vertices: &mut Vec<Vertex>, pts: &[(f32, f32)], color: [f32; 4], half: f32) {
+    for seg in pts.chunks(2) {
+        let (a, b) = (seg[0], seg[1]);
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let len = (dx * dx + dy * dy).sqrt();
+        let (tx, ty) = if len > 1e-6 { (dx / len, dy / len) } else { (1.0, 0.0) };
+        let (nx, ny) = (-ty, tx);
+        let side = half + 1.0;
+        let mk = |p: (f32, f32), along: f32, d: f32| Vertex {
+            pos: [p.0 + tx * along + nx * d, p.1 + ty * along + ny * d],
+            color,
+            local: [d, 0.0],
+            shape: [half, 0.0, MODE_AA_LINE, 0.0],
+            ..Default::default()
+        };
+        let q = [
+            mk(a, -half, side),
+            mk(b, half, side),
+            mk(b, half, -side),
+            mk(a, -half, -side),
+        ];
+        vertices.extend_from_slice(&[q[0], q[1], q[2], q[0], q[2], q[3]]);
+    }
+}
 /// See the LINES op: boundary rows resolve like the host's raster rule.
 const LINE_ROW_NUDGE: f32 = 1.0 / 64.0;
 
@@ -481,6 +511,7 @@ impl Painter {
         let mut clips: Vec<Scissor> = vec![full];
         let mut blend = true;
         let mut line_width = 1.0f32;
+        let mut smooth = false;
         let mut text_clip: HashMap<u32, [f32; 4]> = HashMap::new();
         let mut vertices: Vec<Vertex> = Vec::new();
         let mut steps: Vec<Step> = Vec::new();
@@ -585,6 +616,10 @@ impl Painter {
                     blend = *on;
                     continue;
                 }
+                PaintOp::LineSmooth(on) => {
+                    smooth = *on;
+                    continue;
+                }
                 PaintOp::LineWidth(width) => {
                     line_width = *width;
                     continue;
@@ -654,10 +689,23 @@ impl Painter {
                     for p in xy.chunks(2) {
                         vertices.push(solid(px(p[0]), py(p[1]), *color));
                     }
+                    if smooth {
+                        // A soft 1 px fringe along every edge (filled shapes such as the
+                        // Gumball heads get the lines' anti-aliasing too).
+                        let mut edges = Vec::with_capacity(xy.len() * 2);
+                        for t in xy.chunks(6) {
+                            let v = [(t[0], t[1]), (t[2], t[3]), (t[4], t[5])];
+                            for (i, j) in [(0, 1), (1, 2), (2, 0)] {
+                                edges.push((px(v[i].0), py(v[i].1)));
+                                edges.push((px(v[j].0), py(v[j].1)));
+                            }
+                        }
+                        push_aa_segments(&mut vertices, &edges, *color, 0.0);
+                    }
                     add_geo(
                         &mut steps,
                         Kind::Tris,
-                        blend,
+                        blend || smooth,
                         scissor,
                         start,
                         vertices.len() as u32,
@@ -674,11 +722,18 @@ impl Painter {
                         .chunks(2)
                         .map(|p| (px(p[0]), py(p[1]) + LINE_ROW_NUDGE, 0.0))
                         .collect();
-                    let kind = push_lines(&mut vertices, &pts, *color, px(line_width), None);
+                    let kind = if smooth {
+                        let xy: Vec<(f32, f32)> =
+                            xy.chunks(2).map(|p| (px(p[0]), py(p[1]))).collect();
+                        push_aa_segments(&mut vertices, &xy, *color, 0.5 * px(line_width));
+                        Kind::Tris
+                    } else {
+                        push_lines(&mut vertices, &pts, *color, px(line_width), None)
+                    };
                     add_geo(
                         &mut steps,
                         kind,
-                        blend,
+                        blend || smooth,
                         scissor,
                         start,
                         vertices.len() as u32,

@@ -7,7 +7,7 @@
 
 use narwhal_ui_core::draw_list::{
     self, DrawListError, HEADER_BYTES, OP_BLEND, OP_CLIP_POP, OP_CLIP_PUSH, OP_IMAGE, OP_LINES,
-    OP_LINE_WIDTH, OP_PROJECTED, OP_RECT, OP_TEXT, OP_TEXT_CLIP, OP_TEXT_RAW, OP_TRIS,
+    OP_LINE_SMOOTH, OP_LINE_WIDTH, OP_PROJECTED, OP_RECT, OP_TEXT, OP_TEXT_CLIP, OP_TEXT_RAW, OP_TRIS,
     PROJECTED_STRIDE, RECORD_BYTES,
 };
 
@@ -82,6 +82,8 @@ pub enum PaintOp {
     },
     Blend(bool),
     LineWidth(f32),
+    /// Anti-aliased LINES and TRIS from here on (`true`), as today's ui.py line shader.
+    LineSmooth(bool),
     /// World-space geometry projected with `persmat` (column-major), vertices of
     /// `PROJECTED_STRIDE` floats; `lines` false = triangles. `dash`/`gap` 0 = solid.
     Projected {
@@ -177,6 +179,7 @@ pub fn decode_v4(bytes: &[u8]) -> Result<PaintList, DrawListError> {
             },
             OP_BLEND => PaintOp::Blend(font == 1),
             OP_LINE_WIDTH => PaintOp::LineWidth(f[0]),
+            OP_LINE_SMOOTH => PaintOp::LineSmooth(font == 1),
             OP_PROJECTED => {
                 let all = arena_floats(16 + count * PROJECTED_STRIDE);
                 let mut persmat = [0.0; 16];
