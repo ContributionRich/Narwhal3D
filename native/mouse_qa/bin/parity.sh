@@ -37,7 +37,10 @@ for SC in "$@"; do
   for app in today native; do
     : > "$D/console.$app.txt"
     for l in $(ls "$D/$app"/*.log 2>/dev/null | sort); do
-      grep -h '^\[console\] ' "$l" | sed "s|^\[console\] |$(basename "$l" .log): |" >> "$D/console.$app.txt"
+      # "[console-replace]": Enter accepted a completion; the line replaces the raw echo.
+      awk -v p="$(basename "$l" .log): " '/^\[console\] /{sub(/^\[console\] /,""); a[++n]=$0}
+        /^\[console-replace\] /{sub(/^\[console-replace\] /,""); if(n) a[n]=$0; else a[++n]=$0}
+        END{for(i=1;i<=n;i++) print p a[i]}' "$l" >> "$D/console.$app.txt"
     done
   done
   diff "$D/console.today.txt" "$D/console.native.txt" > "$D/console.diff" && rm -f "$D/console.diff"
