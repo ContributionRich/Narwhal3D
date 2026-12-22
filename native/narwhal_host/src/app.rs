@@ -4258,6 +4258,13 @@ impl App {
                 let target = alias.command.clone();
                 return self.run_name(&format!("{target}{rest}"));
             }
+            // `ZE` = `'_Zoom _Extents` (and ZS, ZEA, ZSA): Zoom takes its options on
+            // the same line (`zoom_plan_command`), so the alias runs as typed in full.
+            if alias.command.eq_ignore_ascii_case("Zoom") {
+                let rest = line.trim_start()[first.len()..].to_string();
+                let full = format!("Zoom {}{rest}", alias.options.join(" "));
+                return self.run_name(&full);
+            }
         }
         // Today's app prints the command's help line when the command starts.
         let first = first.trim_start_matches(['_', '-', '!']);
@@ -7994,6 +8001,20 @@ mod tests {
             "{alias:?}"
         );
         assert_eq!(alias, run("PointsOn"));
+    }
+
+    /// ZE/ZS/ZEA reach Zoom with their options (select_kinds: native refused ZE).
+    #[test]
+    fn zoom_aliases_run_zoom_with_their_options() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n4,0,0\n");
+        typed(&mut a, "ZE\n");
+        assert_eq!(last(&a), "Zoomed to extents");
+        typed(&mut a, "ZEA\n");
+        assert_eq!(last(&a), "Zoomed all viewports to extents");
+        a.scene.selected = vec![0];
+        typed(&mut a, "ZS\n");
+        assert_eq!(last(&a), "Zoomed to selection");
     }
 
     /// A catalog command with no host path is refused by name and changes nothing
