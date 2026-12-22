@@ -32,6 +32,8 @@ pub(super) enum Purpose {
     LayerColor(u64),
     /// The Options window (AutoSave).
     Options,
+    /// Status bar Absolute Tolerance > Custom…: the value dialog.
+    StatusTolerance,
     /// Library "Import library — replace": Yes replaces the catalogue from this file.
     LibraryReplace(std::path::PathBuf),
 }
@@ -235,6 +237,11 @@ impl App {
         self.hud.dialog = None;
         let purpose = self.dialog_purpose.take();
         match (purpose, outcome) {
+            (Some(Purpose::StatusTolerance), Outcome::Value(v)) => {
+                let mut c = self.status_tolerance_pick(v.trim());
+                c.redraw = true;
+                c
+            }
             (Some(Purpose::Unsaved), Outcome::Answer(a)) => {
                 let word = match a {
                     Answer::Yes => "yes",

@@ -51,12 +51,23 @@ pub const SWATCH_HALF: f64 = 6.0; // MEASURED layers panel `half = min(_fpx(6.0)
 // OURS: the Blender host drew these with Blender's menu widgets.
 pub const MENU_TITLE_PAD_X: f64 = 7.5; // MEASURED ~21 px between title texts at scale 1.3
 pub const MENU_FONT: f64 = 11.0; // DERIVED Blender header pulldown text (11 pt); MEASURED widths at 1.3
-pub const MENU_ROW_H: f64 = 22.0; // OURS
-pub const MENU_SEP_H: f64 = 7.0; // OURS
-pub const MENU_PAD_X: f64 = 12.0; // OURS
-pub const MENU_ARROW_W: f64 = 18.0; // OURS
-pub const MENU_MIN_W: f64 = 160.0; // OURS
-pub const MENU_PAD_Y: f64 = 4.0; // OURS
+                                 // MEASURED today's dropdowns (mouse_qa menus_click, 100 % scale, panel border at
+                                 // x=25 y=22): rows 20 px apart, separators 7 px, the first baseline 18 px below the top
+                                 // border, the last 9 px above the bottom one, hover highlight 1 px inside each row, labels 32 px in from the border, the
+                                 // shortcut's right edge 13 px in from the right border, width = widest row + 65 px.
+pub const MENU_ROW_H: f64 = 20.0; // MEASURED
+pub const MENU_SEP_H: f64 = 7.0; // MEASURED
+pub const MENU_PAD_TOP: f64 = 4.0; // MEASURED (with MENU_TEXT_BASE)
+pub const MENU_PAD_BOTTOM: f64 = 4.0; // MEASURED (with MENU_TEXT_BASE)
+pub const MENU_TEXT_BASE: f64 = 6.0; // MEASURED baseline above a row's bottom
+pub const MENU_TEXT_X: f64 = 32.0; // MEASURED label x from the panel's left edge
+pub const MENU_RIGHT_ROOM: f64 = 33.0; // MEASURED width - widest row - MENU_TEXT_X
+pub const MENU_ACCEL_RIGHT: f64 = 13.0; // MEASURED shortcut right edge from panel right
+pub const MENU_ACCEL_GAP: f64 = 20.0; // OURS min gap between a label and its shortcut
+pub const MENU_TITLE_INSET_X: f64 = 2.0; // MEASURED title highlight inset (left)
+pub const MENU_TITLE_INSET_TOP: f64 = 4.0; // MEASURED title highlight y 4..21 in a 25 px bar
+pub const MENU_TITLE_INSET_BOTTOM: f64 = 4.0; // MEASURED (above the bar's 1 px bottom border)
+pub const MENU_OVERLAP: f64 = 3.0; // MEASURED the panel overlaps the bar's last 3 px
 pub const TEXT_BASE: f64 = 7.0; // OURS baseline above a row's bottom for 12 px text
 pub const PROPS_ROW_H: f64 = 26.0; // OURS (layers ROW_H)
 pub const PROPS_LABEL_W: f64 = 84.0; // OURS

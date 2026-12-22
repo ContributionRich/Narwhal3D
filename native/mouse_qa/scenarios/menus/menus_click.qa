@@ -1,0 +1,151 @@
+# Open every top menu with a real click (move, press, release), snap, close with a click on the empty menubar.
+step menu-file
+move @m.file
+sleep 300
+click 1
+sleep 900
+snap 01-click-file
+move 1100 12
+sleep 300
+click 1
+sleep 600
+step menu-edit
+move @m.edit
+sleep 300
+click 1
+sleep 900
+snap 02-click-edit
+move 1100 12
+sleep 300
+click 1
+sleep 600
+step menu-view
+move @m.view
+sleep 300
+click 1
+sleep 900
+snap 03-click-view
+move 1100 12
+sleep 300
+click 1
+sleep 600
+step menu-curve
+move @m.curve
+sleep 300
+click 1
+sleep 900
+snap 04-click-curve
+move 1100 12
+sleep 300
+click 1
+sleep 600
+step menu-surface
+move @m.surface
+sleep 300
+click 1
+sleep 900
+snap 05-click-surface
+move 1100 12
+sleep 300
+click 1
+sleep 600
+step menu-subd
+move @m.subd
+sleep 300
+click 1
+sleep 900
+snap 06-click-subd
+move 1100 12
+sleep 300
+click 1
+sleep 600
+step menu-solid
+move @m.solid
+sleep 300
+click 1
+sleep 900
+snap 07-click-solid
+move 1100 12
+sleep 300
+click 1
+sleep 600
+step menu-mesh
+move @m.mesh
+sleep 300
+click 1
+sleep 900
+snap 08-click-mesh
+move 1100 12
+sleep 300
+click 1
+sleep 600
+step menu-drafting
+move @m.drafting
+sleep 300
+click 1
+sleep 900
+snap 09-click-drafting
+move 1100 12
+sleep 300
+click 1
+sleep 600
+step menu-transform
+move @m.transform
+sleep 300
+click 1
+sleep 900
+snap 10-click-transform
+move 1100 12
+sleep 300
+click 1
+sleep 600
+step menu-analyze
+move @m.analyze
+sleep 300
+click 1
+sleep 900
+snap 11-click-analyze
+move 1100 12
+sleep 300
+click 1
+sleep 600
+step menu-render
+move @m.render
+sleep 300
+click 1
+sleep 900
+snap 12-click-render
+move 1100 12
+sleep 300
+click 1
+sleep 600
+step menu-tools
+move @m.tools
+sleep 300
+click 1
+sleep 900
+snap 13-click-tools
+move 1100 12
+sleep 300
+click 1
+sleep 600
+step menu-window
+move @m.window
+sleep 300
+click 1
+sleep 900
+snap 14-click-window
+move 1100 12
+sleep 300
+click 1
+sleep 600
+step menu-help
+move @m.help
+sleep 300
+click 1
+sleep 900
+snap 15-click-help
+move 1100 12
+sleep 300
+click 1
+sleep 600

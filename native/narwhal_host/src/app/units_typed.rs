@@ -120,7 +120,7 @@ fn unit_code(name: &str) -> Option<u32> {
 }
 
 /// The name of an openNURBS unit code (CustomUnits 11, else "None").
-fn code_name(code: u32) -> &'static str {
+pub(super) fn code_name(code: u32) -> &'static str {
     match code {
         11 => "CustomUnits",
         c => CODES

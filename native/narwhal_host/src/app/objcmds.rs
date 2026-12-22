@@ -262,6 +262,7 @@ impl App {
                 return self.objc_end(Some(refusal), false);
             }
         }
+        let kept: Vec<[u8; 16]> = self.selected_ids().iter().map(|i| i.0).collect();
         let result = match &request {
             Request::PlaneThroughPt { names } => self.objc_plane_through(names),
             Request::ProjectToCPlane {
@@ -274,8 +275,23 @@ impl App {
         match result {
             Ok(msg) => {
                 oc::remember(&mut self.objc_sticky, &request);
+                // MEASURED (mouse_qa geom_ptp_dist): today's PlaneThroughPt keeps the
+                // picked points selected, so a repeat (Enter) fits them again at once.
                 self.scene.selected.clear();
-                self.objc_end(Some(msg), true)
+                if !matches!(request, Request::PlaneThroughPt { .. }) {
+                    return self.objc_end(Some(msg), true);
+                }
+                for (k, o) in self.scene.doc.objects.iter().enumerate() {
+                    if kept.contains(&o.id) {
+                        self.scene.selected.push(k as _);
+                    }
+                }
+                // `objc_publish` already rebuilt the display: no second rebuild (which
+                // would clear the kept selection), only the upload.
+                Changed {
+                    geometry: false,
+                    ..self.objc_end(Some(msg), true)
+                }
             }
             Err(e) => self.objc_end(Some(e), false),
         }
@@ -901,6 +917,32 @@ mod tests {
         assert_eq!(d.edges.len(), 4, "a rectangle");
         typed(&mut a, "Undo\n");
         assert_eq!(a.scene.doc.objects.len(), before, "one Undo step");
+    }
+
+    /// MEASURED in today's app (mouse_qa geom_ptp_dist): points (0,0,0) (10,1,0)
+    /// (9,8,2) (1,7,-1) (5,3,1), SelPt, PlaneThroughPt, Enter -> "Created Plane1
+    /// (planar surface, area 89.4748)", and the repeat makes Plane2 from the still
+    /// selected points.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn plane_through_pt_matches_today_and_repeats_on_the_kept_selection() {
+        let mut a = app();
+        for q in [
+            [0.0, 0.0, 0.0],
+            [10.0, 1.0, 0.0],
+            [9.0, 8.0, 2.0],
+            [1.0, 7.0, -1.0],
+            [5.0, 3.0, 1.0],
+        ] {
+            add(&mut a, Geometry::Point(q));
+        }
+        typed(&mut a, "SelPt\nPlaneThroughPt\n");
+        assert!(last(&a).ends_with("(planar surface, area 89.4748)"), "{}", last(&a));
+        let before = a.scene.doc.objects.len();
+        assert_eq!(a.scene.selected.len(), 5, "the points stay selected");
+        typed(&mut a, "\n");
+        assert_eq!(a.scene.doc.objects.len(), before + 1, "{:?}", a.hud.cmd.transcript());
+        assert!(last(&a).ends_with("(planar surface, area 89.4748)"), "{}", last(&a));
     }
 
     #[test]

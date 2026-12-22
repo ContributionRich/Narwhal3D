@@ -116,8 +116,22 @@ fn chrome_pixels() {
     ));
     // Menu closed: the area under File is the category strip.
     let file = f.rect_of(&Target::MenuTitle(0)).unwrap();
-    let probe = (file[0] + 40.0, file[1] - 30.0);
+    // Between the label column and the shortcut column of the second row ("Open...").
+    let probe = (file[0] + 120.0, file[1] - 30.0);
     assert!(!close(at(&img, probe.0, probe.1), tok("MENU_BG")));
+
+    // MEASURED today (menu_hover 04): a hovered title with every menu closed is lit
+    // like an open one.
+    let edit = f.rect_of(&Target::MenuTitle(1)).unwrap();
+    chrome.event(Input::PointerMove {
+        x: (edit[0] + edit[2]) / 2.0,
+        y: H as f64 - (edit[1] + edit[3]) / 2.0,
+    });
+    let img = render(&mut chrome, &mut painter);
+    assert!(
+        close(at(&img, edit[0] + 4.0, edit[1] + 6.0), tok("ACCENT_DEEP")),
+        "hovered closed title"
+    );
 
     // Open File: a white dropdown appears below the title; the title turns accent.
     let (x, y) = (
@@ -143,15 +157,17 @@ fn chrome_pixels() {
         "dropdown is open"
     );
     assert!(
-        close(at(&img, file[0] + 2.0, file[1] + 2.0), tok("ACCENT_DEEP")),
+        close(at(&img, file[0] + 4.0, file[1] + 6.0), tok("ACCENT_DEEP")),
         "open title"
     );
-    // The hovered row ("Save", registered) is highlighted.
+    // The hovered row ("Save", registered) is highlighted: MEASURED today, light grey.
+    let hover = [211, 214, 217];
     assert!(
-        close(at(&img, row[2] - 6.0, row[1] + 3.0), tok("ACCENT_SOFT")),
+        close(at(&img, row[2] - 6.0, row[1] + 3.0), hover),
         "hovered Save"
     );
-    // A disabled row is never highlighted, even under the pointer.
+    // MEASURED today (menu_hover 02): an unbuilt row is only greyed, so it highlights
+    // under the pointer like any other.
     let revert = chrome
         .frame()
         .rect_of(&Target::MenuRow(vec![0, 2]))
@@ -163,12 +179,48 @@ fn chrome_pixels() {
     chrome.event(Input::PointerMove { x: rx, y: ry });
     let img2 = render(&mut chrome, &mut painter);
     assert!(
-        close(at(&img2, revert[2] - 6.0, revert[1] + 3.0), tok("MENU_BG")),
-        "disabled Revert"
+        close(at(&img2, revert[2] - 6.0, revert[1] + 3.0), hover),
+        "unbuilt Revert"
     );
 
     // Escape closes it again.
     chrome.event(Input::Escape);
     let img = render(&mut chrome, &mut painter);
     assert!(!close(at(&img, probe.0, probe.1), tok("MENU_BG")));
+}
+
+/// MEASURED today in the dark theme (menu_hover, NARWHAL3D_THEME=dark): a hovered row is
+/// rgb(88, 88, 88) with BAR_TEXT_STRONG text.
+#[test]
+fn dark_menu_hover_pixels() {
+    let gpu = OffscreenGpu::new().expect("offscreen adapter");
+    let mut painter = gpu.painter(FontSet::bundled().unwrap());
+    let registry: BTreeSet<String> = ["new"].iter().map(|s| s.to_string()).collect();
+    let mut chrome = Chrome::new(&registry).unwrap();
+    let state = ChromeState {
+        theme: ThemeId::Dark,
+        ..Default::default()
+    };
+    let mut render = |chrome: &mut Chrome| {
+        let list = {
+            let mut m = |t: &str, px: f64| painter.measure(0, px as f32, t).unwrap_or(0.0) as f64;
+            chrome.paint_list(W, H, &state, &mut m).unwrap()
+        };
+        gpu.render(&mut painter, &list, [1.0, 0.0, 1.0, 1.0]).unwrap().0
+    };
+    let _ = render(&mut chrome);
+    let file = chrome.frame().rect_of(&Target::MenuTitle(0)).unwrap();
+    chrome.event(Input::PointerDown {
+        x: (file[0] + file[2]) / 2.0,
+        y: H as f64 - (file[1] + file[3]) / 2.0,
+        button: PointerButton::Left,
+    });
+    let _ = render(&mut chrome);
+    let row = chrome.frame().rect_of(&Target::MenuRow(vec![0, 0])).unwrap();
+    chrome.event(Input::PointerMove {
+        x: (row[0] + row[2]) / 2.0,
+        y: H as f64 - (row[1] + row[3]) / 2.0,
+    });
+    let img = render(&mut chrome);
+    assert!(close(at(&img, row[2] - 6.0, row[1] + 3.0), [88, 88, 88]));
 }

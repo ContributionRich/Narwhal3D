@@ -1,0 +1,15 @@
+[package]
+name = "narwhal-mouse-qa"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+description = "Real-input QA driver: replays pointer/keyboard scripts through XTEST on a hidden X display, screenshots and measures responsiveness"
+
+[[bin]]
+name = "mouse-qa"
+path = "src/main.rs"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "=0.13.2", default-features = false, features = ["xtest"] }
+png = "=0.17.16"

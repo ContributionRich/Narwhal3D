@@ -144,7 +144,10 @@ fn rows_from(v: &Value, registered: &BTreeSet<String>) -> Vec<MenuRow> {
             }
             "popup" => {
                 let rows = rows_from(&row[3], registered);
-                let enabled = rows.iter().any(MenuRow::enabled);
+                // MEASURED ui.py `_draw_menu_items`: a popup row is `layout.menu`, never
+                // greyed, even when every row inside it is unbuilt (Edit > Visibility
+                // Commands, Help > Learning and Reference open to grey rows).
+                let enabled = true;
                 out.push(MenuRow::Submenu {
                     label,
                     rows,

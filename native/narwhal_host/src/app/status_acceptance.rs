@@ -172,3 +172,70 @@ fn status_planar_sets_the_next_pick_elevation_and_f9_changes_grid_snap() {
         "combined constraints {point:?}"
     );
 }
+
+/// MEASURED ui.py `statusbar_click`: each toggle pane logs its new state, and the CPlane
+/// pane switches the coordinate readout between CPlane and World.
+#[test]
+fn status_toggles_say_what_they_did() {
+    let mut a = app();
+    let last = |a: &App| a.hud.cmd.transcript().last().cloned().unwrap_or_default();
+    toggle(&mut a, "ortho");
+    assert_eq!(last(&a), "Ortho on");
+    toggle(&mut a, "ortho");
+    assert_eq!(last(&a), "Ortho off");
+    toggle(&mut a, "grid_snap");
+    assert!(last(&a).starts_with("Grid Snap "), "{}", last(&a));
+    toggle(&mut a, "osnap");
+    assert_eq!(last(&a), "Osnap is off");
+    toggle(&mut a, "cplane");
+    assert_eq!(last(&a), "Coordinate readout: World");
+    assert!(a.hud.readout_world());
+    toggle(&mut a, "cplane");
+    assert_eq!(last(&a), "Coordinate readout: CPlane");
+}
+
+/// The Units and Absolute Tolerance panes open today's menus (ui.py
+/// `NARWHAL_MT_status_units` / `_tolerance`); a row changes the document through
+/// `-Units` as today's glue does, never "call_menu: not implemented".
+#[test]
+fn status_units_and_tolerance_menus() {
+    let mut a = app();
+    // The Absolute Tolerance pane is the last one: give it a full-width bar.
+    a.resize(1600, a.height);
+    toggle(&mut a, "tolerance");
+    let rows = a.hud.choose_popup.as_ref().map(|p| p.1.clone()).unwrap();
+    assert_eq!(
+        rows,
+        ["  0.0001", "* 0.001", "  0.01", "  0.1", "  1", "  Custom\u{2026}"],
+        "{:?}",
+        a.hud.cmd.transcript()
+    );
+    let acts = a.popup_actions.take().unwrap();
+    a.popup_pick(acts, 2);
+    assert_eq!(a.history.authority.as_ref().unwrap().doc.units().1, 0.01, "{:?}", a.hud.cmd.transcript());
+    let bytes = status_bytes(&mut a);
+    assert!(text(&bytes, "Absolute Tolerance: 0.01"), "the pane shows the value");
+    assert!(a.doc_prompt.is_none(), "the unit prompt was answered");
+    // Custom…: the value dialog prefilled with the current tolerance; OK applies it.
+    toggle(&mut a, "tolerance");
+    let acts = a.popup_actions.take().unwrap();
+    a.popup_pick(acts, 5);
+    assert_eq!(
+        a.hud.dialog.as_ref().map(|d| d.heading().to_string()).as_deref(),
+        Some("Absolute Tolerance")
+    );
+    for _ in 0..5 {
+        a.key(narwhal_ui_core::routing::Key::BackSpace, 0, "");
+    }
+    for ch in "0.05".chars() {
+        a.key(narwhal_ui_core::routing::Key::Other, 0, &ch.to_string());
+    }
+    a.key(narwhal_ui_core::routing::Key::Ret, 0, "");
+    assert_eq!(a.history.authority.as_ref().unwrap().doc.units().1, 0.05);
+    // Units: the six choices with the current one ticked.
+    toggle(&mut a, "units");
+    let rows = a.hud.choose_popup.as_ref().map(|p| p.1.clone()).unwrap();
+    assert_eq!(rows.len(), 6);
+    assert!(rows.contains(&"* Millimeters".to_string()), "{rows:?}");
+    assert!(!a.hud.cmd.transcript().iter().any(|l| l.contains("call_menu")));
+}

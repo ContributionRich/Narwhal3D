@@ -337,3 +337,21 @@ fn category_strip_scrolls_to_every_category_at_narrow_width() {
     }
     assert!(drawn(&a, &tabs[0]).is_some());
 }
+
+/// Today's toolbars carry Audit and Select bad objects buttons (content.json); the
+/// host runs both, so the buttons must be enabled, and the 12 host-run commands with no
+/// menu row in today's app stay reachable by typing.
+#[test]
+fn host_run_toolbar_buttons_are_enabled() {
+    let a = fixture();
+    let c = a.hud.chrome.as_ref().unwrap();
+    for key in ["audit", "selbadobjects"] {
+        let b = c
+            .flyouts()
+            .values()
+            .flatten()
+            .find(|b| b.command.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("{key} button"));
+        assert!(c.button_enabled(b, false), "{key} button disabled");
+    }
+}

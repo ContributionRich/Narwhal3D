@@ -2325,6 +2325,34 @@ mod tests {
         assert!((start_x(&a, 1.0) - 2.0).abs() < 1e-12);
     }
 
+    /// MEASURED in today's app (mouse_qa geom_ptp_dist): circles r=1 at x=20, 23, 40,
+    /// SelCrv, Distribute, XAxis -> "Distributed 3 item(s) along XAxis (Gap; moved 1)";
+    /// the gap is (41 - 19 - 6) / 2 = 8, so the middle circle's centre lands at x=30.
+    #[test]
+    fn distribute_circles_like_today() {
+        let mut a = app();
+        for x in [20, 23, 40] {
+            typed(&mut a, &format!("Circle\n{x},0,0\n1\n"));
+        }
+        typed(&mut a, "SelCrv\nDistribute\nXAxis\n");
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(said(&a, "Distributed 3 item(s) along XAxis (Gap; moved 1)"), "{t}");
+        let doc = &a.history.authority.as_ref().unwrap().doc;
+        let mut centres: Vec<f64> = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .map(|o| doc.exact_bounds(hd::Id(o.id)).unwrap())
+            .map(|b| (b[0] + b[3]) / 2.0)
+            .collect();
+        centres.sort_by(f64::total_cmp);
+        assert_eq!(centres.len(), 3);
+        for (c, want) in centres.iter().zip([20.0, 30.0, 40.0]) {
+            assert!((c - want).abs() < 1e-9, "{centres:?}");
+        }
+    }
+
     #[test]
     fn distribute_gap_along_x() {
         let mut a = app();

@@ -172,7 +172,14 @@ impl App {
         let (x, y) = self.cursor?;
         let pane = self.hud.status_pane_at(x, y, self.width, self.height)?;
         if pane != "gumball" {
-            return None;
+            // MEASURED ui.py `_statusbar_button_context_menu`: every other clickable pane
+            // shows a disabled "<Label> menu: not implemented yet" row.
+            let d = narwhal_ui_core::statusbar::decide_context_menu(&pane);
+            let label = d["label"].as_str()?.to_string();
+            self.hud.choose_popup = Some(([x, y], vec![format!("  {label}")]));
+            self.popup_actions = Some(vec![super::ctxmenu::Action::Disabled]);
+            self.sync();
+            return Some(redraw());
         }
         self.gumball_menu([x, y]);
         self.sync();

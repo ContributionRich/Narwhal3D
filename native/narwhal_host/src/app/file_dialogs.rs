@@ -457,7 +457,7 @@ pub(crate) mod tests {
             .iter()
             .find_map(|r| match r {
                 narwhal_host_chrome::content::MenuRow::Submenu { label, rows, .. }
-                    if label == "Recent File" =>
+                    if label == narwhal_host_chrome::RECENT_FILES_LABEL =>
                 {
                     Some(rows.clone())
                 }

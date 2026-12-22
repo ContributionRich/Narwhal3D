@@ -63,6 +63,7 @@ mod project;
 mod selcmds;
 mod session_prompt;
 mod setcmds;
+mod status_menus;
 mod tracecmd;
 mod viewcmds;
 pub use ai_panel::service_ai_capture;
@@ -798,8 +799,15 @@ pub const HOST_CHROME_KEYS: [&str; 31] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh, Untrim) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 131] = [
+pub const HOST_DISPATCH_KEYS: [&str; 135] = [
     "explode",
+    // Surface > Plane Through Points and Transform > Distribute: ui_core adds these
+    // rows only for a registered key (today's app registers both).
+    "planethroughpt",
+    "distribute",
+    // Today's Analyze toolbar buttons Audit / Select bad objects: the host runs both.
+    "audit",
+    "selbadobjects",
     "cageedit",
     "3view",
     "addtogroup",
@@ -2925,7 +2933,9 @@ impl App {
         // `mode` mirrors the active pane (picking and snapping follow what it shows).
         self.mode = self.scene.views[self.scene.active].mode;
         if let Some(a) = self.history.authority.as_ref() {
-            self.hud.set_units(a.doc.units().0);
+            let (units, tol) = a.doc.units();
+            self.hud.set_units(units);
+            self.hud.set_tolerance(tol);
         }
         self.sync_layers();
         self.sync_properties();
@@ -3106,9 +3116,15 @@ impl App {
             .iter()
             .position(|&k| k == self.scene.active);
         let snapped = self.cursor.and_then(|(x, y)| self.snapped(x, y));
+        let world = self.hud.readout_world();
         let coordinates = self.cursor.and_then(|(x, y)| {
             let camera = self.view_camera(x, y)?;
             let p = snapped?.point;
+            // MEASURED ui.py `statusbar_state`: the CPlane pane toggles the readout
+            // between CPlane and World coordinates.
+            if world {
+                return Some(p);
+            }
             let [origin, ax, ay, az] = camera.cplane;
             Some([ax, ay, az].map(|axis| (0..3).map(|i| (p[i] - origin[i]) * axis[i]).sum()))
         });
@@ -4899,6 +4915,35 @@ impl App {
         if let Some(c) = self.popup_key(key, mods, text) {
             return c;
         }
+        // An open menubar menu owns the keyboard (Blender's menus are modal): arrows,
+        // Enter and the rows' underlined letters drive it; Escape closes it below; any
+        // other key is swallowed, never typed into the command line.
+        if key != Key::Esc
+            && self
+                .hud
+                .chrome
+                .as_ref()
+                .is_some_and(|c| c.open_menu().is_some())
+        {
+            use narwhal_host_chrome::MenuKey as M;
+            use narwhal_ui_core::routing::{ALT, CTRL};
+            let letter = text.chars().next().filter(|c| c.is_ascii_alphabetic());
+            let mk = match key {
+                Key::Up => Some(M::Up),
+                Key::Down => Some(M::Down),
+                Key::Left => Some(M::Left),
+                Key::Right => Some(M::Right),
+                Key::Ret | Key::NumpadEnter => Some(M::Enter),
+                _ if mods & (CTRL | ALT) == 0 => letter.map(M::Letter),
+                _ => None,
+            };
+            return match mk {
+                Some(mk) => self
+                    .chrome_input(ChromeInput::MenuKey(mk))
+                    .unwrap_or_default(),
+                None => Changed::default(),
+            };
+        }
         if self.picture_wait && key == Key::V && mods & crate::camera::MOD_CTRL != 0 {
             return self.picture_paste();
         }
@@ -5910,6 +5955,9 @@ impl App {
         {
             self.osnap.disabled = self.hud.flag("osnap");
             self.hud.toggle("osnap");
+            // MEASURED ui.py `statusbar_click`: the "osnap" flag is the Disable state.
+            let on = if self.hud.flag("osnap") { "off" } else { "on" };
+            self.hud.cmd.message(format!("Osnap is {on}"));
             self.sync();
             return Changed {
                 redraw: true,
@@ -5952,6 +6000,7 @@ impl App {
             }
             Click::Review(allow) => return self.decide_review(allow),
             Click::Choose(_) | Click::Prop(_) => Changed::default(),
+            Click::StatusMenu(name) => return self.status_menu(&name, [x, y]),
             Click::Osnap(k) => {
                 self.toggle_osnap_row(k);
                 return Changed {
@@ -8048,6 +8097,138 @@ mod tests {
             "written once the disk is free"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// MEASURED native-mouse-qa #6: a menu title pressed right after a viewport click
+    /// opened nothing and printed "call_menu: not implemented". Real route: press_with +
+    /// release, as winit delivers them.
+    #[test]
+    fn a_title_click_after_a_viewport_click_opens_the_menu() {
+        use narwhal_host_chrome::Target;
+        let (w, h) = (1280u32, 800u32);
+        let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        a.width = w;
+        a.enable_chrome().unwrap();
+        a.resize(w, h);
+        a.hud.encode(w, h, &mut mono).unwrap();
+        let [vx, vy, vw, vh] = a.scene.area;
+        let (cx, cy) = (vx + vw * 0.3, vy + vh * 0.3);
+        a.cursor(cx, cy);
+        a.press_with(cx, cy, false, false);
+        a.release(cx, cy);
+        a.hud.encode(w, h, &mut mono).unwrap();
+        let q = a
+            .hud
+            .chrome
+            .as_ref()
+            .unwrap()
+            .frame()
+            .rect_of(&Target::MenuTitle(2))
+            .unwrap();
+        let (tx, ty) = ((q[0] + q[2]) / 2.0, h as f64 - (q[1] + q[3]) / 2.0);
+        a.cursor(tx, ty);
+        a.press_with(tx, ty, false, false);
+        a.release(tx, ty);
+        a.hud.encode(w, h, &mut mono).unwrap();
+        let t = a.hud.cmd.transcript().to_vec();
+        assert!(!t.iter().any(|l| l.contains("call_menu")), "{t:?}");
+        assert_eq!(
+            a.hud.chrome.as_ref().unwrap().open_menu(),
+            Some(&[2usize][..]),
+            "{t:?}"
+        );
+    }
+
+    /// Surface > Plane Through Points and Transform > Distribute are in the menus and
+    /// run the host's commands (today's app registers both; ui_core adds their rows only
+    /// for a registered key).
+    #[test]
+    fn plane_through_points_and_distribute_are_on_the_menus() {
+        use narwhal_host_chrome::content::MenuRow;
+        let (w, h) = (1280u32, 800u32);
+        let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        a.width = w;
+        a.enable_chrome().unwrap();
+        a.resize(w, h);
+        fn find(rows: &[MenuRow], key: &str) -> Option<bool> {
+            rows.iter().find_map(|r| match r {
+                MenuRow::Item {
+                    command: Some(c),
+                    enabled,
+                    ..
+                } if c == key => Some(*enabled),
+                MenuRow::Submenu { rows, .. } => find(rows, key),
+                _ => None,
+            })
+        }
+        let menus = a.hud.chrome.as_ref().unwrap().menus().to_vec();
+        let menu = |t: &str| &menus.iter().find(|(n, _)| n == t).unwrap().1;
+        assert_eq!(find(menu("Surface"), "planethroughpt"), Some(true));
+        assert_eq!(find(menu("Transform"), "distribute"), Some(true));
+        let last = |a: &App| a.hud.cmd.transcript().last().cloned().unwrap_or_default();
+        a.run_chrome_command("distribute");
+        assert!(last(&a).starts_with("Select objects to distribute"), "{}", last(&a));
+        a.key(Key::Esc, 0, "");
+        a.run_chrome_command("planethroughpt");
+        assert!(last(&a).starts_with("Select three or more point objects"), "{}", last(&a));
+    }
+
+    /// The host's key route with a menubar menu open (Blender menus are modal): arrows,
+    /// Enter and the underlined letters drive the menu; other keys never reach the
+    /// command line; Escape still closes it.
+    #[test]
+    fn an_open_menu_owns_the_keyboard() {
+        use narwhal_host_chrome::Target;
+        let (w, h) = (1280u32, 800u32);
+        let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        a.width = w;
+        a.enable_chrome().unwrap();
+        a.resize(w, h);
+        a.hud.encode(w, h, &mut mono).unwrap();
+        let open = |a: &App| {
+            a.hud
+                .chrome
+                .as_ref()
+                .unwrap()
+                .open_menu()
+                .map(<[usize]>::to_vec)
+        };
+        let q = a
+            .hud
+            .chrome
+            .as_ref()
+            .unwrap()
+            .frame()
+            .rect_of(&Target::MenuTitle(0))
+            .unwrap();
+        a.click((q[0] + q[2]) / 2.0, h as f64 - (q[1] + q[3]) / 2.0);
+        a.hud.encode(w, h, &mut mono).unwrap();
+        assert_eq!(open(&a), Some(vec![0]));
+        // A letter that is no row's accelerator is swallowed, not typed.
+        a.key(Key::Other, 0, "z");
+        assert_eq!(a.hud.cmd.text(), "");
+        assert_eq!(open(&a), Some(vec![0]));
+        // Right on a plain row steps to the next title; Left comes back.
+        a.key(Key::Down, 0, "");
+        a.key(Key::Right, 0, "");
+        assert_eq!(open(&a), Some(vec![1]));
+        a.key(Key::Left, 0, "");
+        assert_eq!(open(&a), Some(vec![0]));
+        // "v" runs Save Small (unbuilt): the menu closes and says so.
+        a.key(Key::Other, 0, "v");
+        assert_eq!(open(&a), None);
+        assert!(
+            a.hud
+                .cmd
+                .transcript()
+                .iter()
+                .any(|l| l.contains("not implemented")),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        // With the menu closed, letters type again.
+        a.key(Key::Other, 0, "z");
+        assert_eq!(a.hud.cmd.text(), "z");
     }
 
     #[test]

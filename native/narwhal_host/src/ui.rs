@@ -251,6 +251,9 @@ pub enum Click {
     Choose(usize),
     /// A row of the Properties picker.
     Prop(usize),
+    /// A status-bar pane that opens a menu (ui.py `bpy.ops.wm.call_menu`): its Blender
+    /// menu name (`NARWHAL_MT_status_units`, `NARWHAL_MT_status_tolerance`).
+    StatusMenu(String),
 }
 
 /// An open Properties picker: its top-left and its rows (label, optional swatch).
@@ -794,6 +797,21 @@ impl HostUi {
             .and_then(|(c, _)| c["id"].as_str().map(str::to_string))
     }
 
+    /// The current layer's name for the Layer pane's click message (None: no layers).
+    fn current_layer_name(&self) -> Option<String> {
+        let id = self.chrome_state.current_layer?;
+        self.chrome_state
+            .layers
+            .iter()
+            .find(|l| l.id == id)
+            .map(|l| l.name.clone())
+    }
+
+    /// The coordinate readout is in World coordinates (status CPlane pane toggled).
+    pub fn readout_world(&self) -> bool {
+        self.state.get("cplane").and_then(Value::as_str) == Some("World")
+    }
+
     pub fn flag(&self, key: &str) -> bool {
         match self.state.get(key) {
             Some(Value::Bool(b)) => *b,
@@ -819,6 +837,13 @@ impl HostUi {
             .map(str::to_owned)
             .unwrap_or_else(|| format!("Unit system {units}"));
         self.state.insert("units".into(), label.into());
+    }
+
+    /// MEASURED ui.py `_statusbar_state`: the pane reads "Absolute Tolerance: <.6g>".
+    pub fn set_tolerance(&mut self, tol: f64) {
+        if let Ok(f) = statusbar::format_tolerance_readout(tol) {
+            self.state.insert("tolerance".into(), f["readout"].clone());
+        }
     }
 
     pub fn coordinates(&self) -> Option<[f64; 3]> {
@@ -1087,12 +1112,43 @@ impl HostUi {
             self.toggle("planar");
             return Click::Band;
         }
-        let d = statusbar::decide_click(&id, true, true, Some("Default"), &self.unimplemented);
+        let layer = self.current_layer_name();
+        let d = statusbar::decide_click(&id, true, true, layer.as_deref(), &self.unimplemented);
+        let on_off = |on: bool| if on { "on" } else { "off" };
+        // MEASURED ui.py `statusbar_click`: every toggle logs its new state.
         match d["action"].as_str().unwrap_or("none") {
-            "toggle_grid_snap" => self.toggle("grid_snap"),
-            "toggle_ortho" => self.toggle("ortho"),
-            "toggle_gumball" => self.toggle("gumball"),
-            "toggle_osnap_disabled" => self.toggle("osnap"),
+            "toggle_grid_snap" => {
+                self.toggle("grid_snap");
+                let m = format!("Grid Snap {}", on_off(self.flag("grid_snap")));
+                self.cmd.message(m);
+            }
+            "toggle_ortho" => {
+                self.toggle("ortho");
+                let m = format!("Ortho {}", on_off(self.flag("ortho")));
+                self.cmd.message(m);
+            }
+            "toggle_gumball" => {
+                self.toggle("gumball");
+                let m = format!("Gumball is {}", on_off(self.flag("gumball")));
+                self.cmd.message(m);
+            }
+            "toggle_osnap_disabled" => {
+                // The "osnap" flag is the Disable state.
+                self.toggle("osnap");
+                let m = format!("Osnap is {}", on_off(!self.flag("osnap")));
+                self.cmd.message(m);
+            }
+            "toggle_cplane" => {
+                let world = self.state.get("cplane").and_then(Value::as_str) == Some("CPlane");
+                let now = if world { "World" } else { "CPlane" };
+                self.state.insert("cplane".into(), now.into());
+                self.cmd.message(format!("Coordinate readout: {now}"));
+            }
+            "call_menu" => {
+                if let Some(name) = d["menu_name"].as_str() {
+                    return Click::StatusMenu(name.to_string());
+                }
+            }
             "none" => {}
             other => {
                 let msg = d["message"]
