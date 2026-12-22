@@ -354,6 +354,10 @@ impl LayerEdit {
                 self.all_selected = true;
                 return;
             }
+            // A modifier (the Shift before a capital) or other key that edits nothing
+            // keeps the selection, so typing still replaces the name (parity pair
+            // layers_ops 03-renamed: native appended "QA" after Shift).
+            lp::KEY_ACTION_NOOP_HANDLED | lp::KEY_ACTION_UNHANDLED => return,
             lp::KEY_ACTION_INSERT => {
                 if let Some(c) = ch {
                     if self.all_selected {

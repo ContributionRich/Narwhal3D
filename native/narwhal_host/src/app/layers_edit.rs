@@ -158,7 +158,12 @@ impl App {
             let old = a.doc.layer(id).map(|l| l.name.clone()).unwrap_or_default();
             if !new.is_empty() && new != old {
                 match a.rename_layer(id, new) {
-                    Ok(()) => msgs.push(format!("Renamed layer to {new:?}")),
+                    // MEASURED today's layer_commands.rename_layer message.
+                    Ok(()) => msgs.push(format!(
+                        "Renamed layer {} to {}",
+                        narwhal_command_core::text::repr(&old),
+                        narwhal_command_core::text::repr(new)
+                    )),
                     Err(err) => result = Err(err),
                 }
             }
@@ -320,6 +325,9 @@ mod tests {
             (e.row, e.text.as_str(), e.all_selected),
             (1, old.as_str(), true)
         );
+        // A real keyboard sends Shift before a capital (parity pair layers_ops: the
+        // native edit appended): a modifier keeps the text selected.
+        a.key(narwhal_ui_core::routing::Key::LeftShift, 0, "");
         typed(&mut a, "Walls");
         assert_eq!(
             a.hud.chrome_state.layer_edit.as_ref().unwrap().text,
@@ -333,6 +341,13 @@ mod tests {
         hit(&mut a, &name);
         typed(&mut a, "Walls\t");
         assert_eq!(names(&a)[0], "Walls", "{}", last(&a));
+        // MEASURED today (layer_commands.rename_layer via ui.py's rename commit).
+        let said = format!("Renamed layer '{old}' to 'Walls'");
+        assert!(
+            a.hud.cmd.transcript().iter().any(|l| l.starts_with(&said)),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
         assert_eq!(names(&a).len(), n + 1, "Tab creates the next layer");
         let e = a
             .hud

@@ -222,3 +222,61 @@ fn recipe_masters_match_the_direct_reader() {
     );
     assert_same_as_direct(&file);
 }
+
+/// Parity pair files/open_fixture 02-opened: today's Open draws the file and fits every
+/// view on it; the native Open drew nothing and kept the old cameras.
+#[test]
+fn open_draws_the_file_and_frames_every_view() {
+    let file = scratch("drawn.3dm");
+    hd::testing::write_fixture(&file).unwrap();
+    let mut a = app();
+    let before: Vec<_> = a.scene.views.iter().map(|v| v.camera.target).collect();
+    typed(&mut a, &format!("Open {}\n", file.display()));
+    assert!(last(&a).starts_with("Opened"), "{}", last(&a));
+    let (lo, hi) = crate::tess::bounds(&a.scene.shaded, &a.scene.wires)
+        .expect("the opened objects are tessellated for display");
+    let mid = [0, 1, 2].map(|i| (lo[i] + hi[i]) / 2.0);
+    let r = (0..3).map(|i| (hi[i] - lo[i]).powi(2)).sum::<f64>().sqrt() / 2.0;
+    assert!(r > 0.0);
+    for (k, v) in a.scene.views.iter().enumerate() {
+        let d = (0..3)
+            .map(|i| (v.camera.target[i] - mid[i]).powi(2))
+            .sum::<f64>()
+            .sqrt();
+        assert!(
+            d < 0.25 * r,
+            "view {} is framed on the file ({:?} vs {mid:?}, was {:?})",
+            v.name,
+            v.camera.target,
+            before[k]
+        );
+        assert!(
+            v.camera.distance < 20.0 * r,
+            "view {} fits the file",
+            v.name
+        );
+    }
+    assert!(a.scene.upload_dirty, "the new display is uploaded");
+}
+
+/// A file whose object names layer index -1 (written by rhino3dm, `ObjectAttributes`
+/// LayerIndex = -1): today's Open shows it; the native host refused the whole file.
+/// It opens, with that object on the file's default (first) layer.
+#[test]
+fn object_on_layer_minus_one_opens_on_the_default_layer() {
+    let file = public_fixture("open_parity/layer_minus1.3dm");
+    let mut a = app();
+    typed(&mut a, &format!("Open {}\n", file.display()));
+    assert!(last(&a).starts_with("Opened"), "{}", last(&a));
+    assert_eq!(a.scene.doc.objects.len(), 2);
+    let d = authority(&a);
+    let names: Vec<String> = d
+        .object_ids()
+        .iter()
+        .map(|&id| {
+            let l = d.object(id).unwrap().attributes.layer;
+            d.layer(l).unwrap().name.clone()
+        })
+        .collect();
+    assert_eq!(names, ["Default", "Second"]);
+}

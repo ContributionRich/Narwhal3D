@@ -557,6 +557,26 @@ impl Scene {
         self.wire_ppu = ppu;
     }
 
+    /// Swaps in an opened document (Open / Recover): re-tessellates it and frames every
+    /// view on it, as today's Open draws and shows the new file (MEASURED parity pair).
+    /// A layout saved with the file is restored afterwards and wins.
+    pub fn replace_document(&mut self, doc: Document) {
+        self.doc = doc;
+        self.selected.clear();
+        self.exact = exact::Cache::default();
+        self.exact.update(&self.doc, BOOTSTRAP_UNITS_PER_PIXEL);
+        self.wires = tess::wires(&self.doc, 0.0, &self.exact);
+        self.shaded = tess::shade(&self.doc, &self.exact, 0.0);
+        if let Some((lo, hi)) = framing_bounds(&self.doc, &self.shaded, &self.wires) {
+            for v in &mut self.views {
+                v.camera.zoom_extents(lo, hi);
+            }
+        }
+        self.wire_ppu = 0.0;
+        self.retessellate();
+        self.upload_dirty = true;
+    }
+
     /// Re-tessellates after a document edit (display data only), keeping the view.
     pub fn rebuild(&mut self) {
         self.retessellate();

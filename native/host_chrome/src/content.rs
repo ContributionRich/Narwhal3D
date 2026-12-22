@@ -180,8 +180,19 @@ pub fn plain_label(label: &str) -> String {
     out
 }
 
+/// Keys today runs only as toolbar actions (ui.py `TOOLBAR_UI_ACTIONS`, not in
+/// `COMMANDS`), so its menus do not register them: Tools > "Preferences, Extensions, and
+/// Scripting" (command `options`) stays greyed (MEASURED parity pair, Tools menu).
+pub const MENU_UNREGISTERED: [&str; 1] = ["options"];
+
 /// The expanded menu bar for a command registry: `(title, rows)` left to right.
 pub fn menus(registered: &BTreeSet<String>) -> Result<Vec<(String, Vec<MenuRow>)>, String> {
+    let registered: BTreeSet<String> = registered
+        .iter()
+        .filter(|k| !MENU_UNREGISTERED.contains(&k.as_str()))
+        .cloned()
+        .collect();
+    let registered = &registered;
     let keys: Vec<&String> = registered.iter().collect();
     let v = read(OP_EXPANDED_MENUS, &json!({ "registered": keys }))?;
     Ok(v.as_array()
