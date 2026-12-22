@@ -357,6 +357,54 @@ fn clicks_become_actions() {
     );
 }
 
+/// MEASURED today at 2560 x 1348 (scale 1.3, menus/01 File): dropdown rows are 25 px
+/// apart (Blender's UI_UNIT_Y = round(18 x 1.3) + 2), not 20 x 1.3 = 26.
+#[test]
+fn dropdown_rows_follow_blenders_unit_at_scale_1_3() {
+    let mut c = Chrome::new(&registry()).unwrap();
+    let s = ChromeState {
+        scale: 1.3,
+        ..state()
+    };
+    lay(&mut c, &s);
+    let file = c.frame().rect_of(&Target::MenuTitle(0)).unwrap();
+    click(&mut c, file, PointerButton::Left);
+    lay(&mut c, &s);
+    let new_row = c.frame().rect_of(&Target::MenuRow(vec![0, 0])).unwrap();
+    let open_row = c.frame().rect_of(&Target::MenuRow(vec![0, 1])).unwrap();
+    assert_eq!(new_row[3] - new_row[1], 25.0);
+    assert_eq!(new_row[1] - open_row[1], 25.0);
+    assert_eq!(metrics::menu_row_h(1.0), 20.0, "scale 1 keeps the measured 20 px");
+}
+
+/// MEASURED today (menus/03 View at scale 1.3): a submenu arrow is Blender's filled
+/// right arrow, about 8 px tall and 6.5 px wide, the text colour at 56 % opacity.
+#[test]
+fn submenu_arrows_are_todays_soft_triangles() {
+    let mut c = Chrome::new(&registry()).unwrap();
+    let s = ChromeState {
+        scale: 1.3,
+        ..state()
+    };
+    lay(&mut c, &s);
+    let view = c.frame().rect_of(&Target::MenuTitle(2)).unwrap();
+    click(&mut c, view, PointerButton::Left);
+    let ops = lay(&mut c, &s);
+    let arrows: Vec<(f32, f32)> = ops
+        .iter()
+        .filter_map(|o| match o {
+            PaintOp::Tris { xy, color } if xy.len() == 6 && (color[3] - 0.56).abs() < 0.01 => {
+                Some((xy[4] - xy[0], xy[1] - xy[3]))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(!arrows.is_empty(), "View has submenus");
+    for (w, h) in arrows {
+        assert!((w - 6.5).abs() < 0.01 && (h - 7.8).abs() < 0.01, "{w} x {h}");
+    }
+}
+
 #[test]
 fn menu_open_navigate_and_close() {
     let mut c = Chrome::new(&registry()).unwrap();
@@ -1398,4 +1446,27 @@ fn tooltip_flyout_mark_is_drawn_not_a_missing_glyph() {
         seen |= t.iter().any(|x| x.starts_with(" opens the "));
     }
     assert!(seen, "the input must hover a button with a flyout link");
+}
+
+/// MEASURED today (layers_ops 02, light theme): the in-place rename is a white field
+/// with the selected name on #B2D1FF and the caret after it.
+#[test]
+fn layer_rename_field_is_white_with_todays_selection_and_caret() {
+    let mut c = Chrome::new(&registry()).unwrap();
+    let mut s = state();
+    s.dock_tab = DockTab::Layers;
+    s.layer_edit = Some(LayerEdit {
+        row: 7,
+        text: "Layer 01".into(),
+        all_selected: true,
+    });
+    let ops = lay(&mut c, &s);
+    let fill = |rgb: [f32; 3]| {
+        ops.iter().any(|o| {
+            matches!(o, PaintOp::Rect { color, .. }
+                if (0..3).all(|k| (color[k] - rgb[k]).abs() < 0.003))
+        })
+    };
+    assert!(fill([0xB2 as f32 / 255.0, 0xD1 as f32 / 255.0, 1.0]), "selection blue");
+    assert!(texts(&ops).contains(&"Layer 01|".to_string()), "caret after the selection");
 }

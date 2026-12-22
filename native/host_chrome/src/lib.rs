@@ -862,6 +862,10 @@ fn menu_hover_bg(theme: ThemeId) -> [f64; 4] {
 
 /// MEASURED ui.py `_draw_pane_title`: the viewport corner button's maximize / restore
 /// icons (`v4-viewport-maximize.png` / `-restore.png`).
+/// MEASURED today's submenu arrow: the text colour at this opacity (#858C95 over white
+/// from TEXT #253343).
+pub const MENU_ARROW_ALPHA: f64 = 0.56;
+
 /// The flyout mark that starts a tooltip's link line (`toolbar::sidebar_tooltip_lines`).
 pub const FLYOUT_MARK: char = '\u{25E2}';
 /// Its advance in em, MEASURED on today's tooltip (the mark plus its gap to the text).
@@ -2501,6 +2505,10 @@ impl Chrome {
     ) -> Result<(), DrawListError> {
         let rect_of = |target: &Target| hits.iter().find(|(_, t)| t == target).map(|(r, _)| *r);
         let (b, flyout_cell) = match &self.hover {
+            // Rhino and today hide a button's tooltip once its flyout is open.
+            Some(Target::Tool(_)) | Some(Target::ToolFlyout(_)) if self.flyout.is_some() => {
+                (None, None)
+            }
             Some(Target::Tool(i)) | Some(Target::ToolFlyout(i)) => {
                 (self.tool_buttons.get(*i), None)
             }
@@ -2754,21 +2762,21 @@ impl Chrome {
                 Some(e) => {
                     let f = [name[0] + 2.0, row[1] + 2.0, name[2] - 2.0, row[3] - 2.0];
                     l.rect(f, rgba(t, "ACCENT"))?;
+                    // MEASURED today (layers_ops 02, light theme): a white field, the
+                    // selected name on Blender's text-selection blue #B2D1FF, and the
+                    // caret after the text while it is selected too.
                     l.rect(
                         [f[0] + 1.0, f[1] + 1.0, f[2] - 1.0, f[3] - 1.0],
-                        rgba(t, "FIELD_BG"),
+                        rgba(t, "MENU_BG"),
                     )?;
-                    let shown = if e.all_selected {
-                        e.text.clone()
-                    } else {
-                        format!("{}|", e.text)
-                    };
+                    let shown = format!("{}|", e.text);
                     if e.all_selected && !e.text.is_empty() {
                         let w = (e.text.chars().count() as f64 * 6.6 * s).min(f[2] - f[0] - 8.0);
-                        l.rect(
-                            [f[0] + 4.0, f[1] + 3.0, f[0] + 4.0 + w, f[3] - 3.0],
-                            rgba(t, "ACCENT_SOFT"),
-                        )?;
+                        let select = match t {
+                            ThemeId::Light => rgb8([0xB2, 0xD1, 0xFF]),
+                            ThemeId::Dark => rgba(t, "ACCENT_SOFT"),
+                        };
+                        l.rect([f[0] + 4.0, f[1] + 3.0, f[0] + 4.0 + w, f[3] - 3.0], select)?;
                     }
                     l.text(
                         f[0] + 5.0 * s,
@@ -2977,7 +2985,7 @@ impl Chrome {
                 .iter()
                 .map(|row| match row {
                     MenuRow::Separator => m::MENU_SEP_H * s,
-                    _ => m::MENU_ROW_H * s,
+                    _ => m::menu_row_h(s),
                 })
                 .sum::<f64>()
                 + (m::MENU_PAD_TOP + m::MENU_PAD_BOTTOM) * s;
@@ -3016,7 +3024,7 @@ impl Chrome {
                         y -= m::MENU_SEP_H * s;
                     }
                     _ => {
-                        let b = [x0 + 1.0, y - m::MENU_ROW_H * s, x0 + w - 1.0, y];
+                        let b = [x0 + 1.0, y - m::menu_row_h(s), x0 + w - 1.0, y];
                         let is_open_sub = open.get(depth) == Some(&i);
                         let hovered =
                             self.hover.as_ref() == Some(&Target::MenuRow(row_path.clone()));
@@ -3098,25 +3106,30 @@ impl Chrome {
                             )?;
                         }
                         if matches!(row, MenuRow::Submenu { .. }) {
+                            // MEASURED today (menus/03 View, scale 1.3): Blender's
+                            // right-arrow icon, ~8 px tall and ~6.5 px wide, the row's
+                            // text colour at 56 % over the menu background.
                             let (ax1, cy) = (b[2] - 8.0 * s, (b[1] + b[3]) / 2.0);
-                            let k = 3.0 * s;
+                            let (k, kw) = (3.0 * s, 5.0 * s);
+                            let mut ink = rgba(t, colour);
+                            ink[3] *= MENU_ARROW_ALPHA;
                             l.tris(
                                 &[
-                                    (ax1 - k) as f32,
+                                    (ax1 - kw) as f32,
                                     (cy + k) as f32,
-                                    (ax1 - k) as f32,
+                                    (ax1 - kw) as f32,
                                     (cy - k) as f32,
                                     ax1 as f32,
                                     cy as f32,
                                 ],
-                                rgba(t, colour),
+                                ink,
                             )?;
                             if is_open_sub {
                                 next_anchor = Some((b[2], b[3] + m::MENU_PAD_TOP * s));
                             }
                         }
                         hits.push((b, Target::MenuRow(row_path)));
-                        y -= m::MENU_ROW_H * s;
+                        y -= m::menu_row_h(s);
                     }
                 }
             }
