@@ -1840,21 +1840,21 @@ mod tests {
         let mut a = app();
         typed(&mut a, "Line\n1,0,1\n2,0,1\n");
         let l = names(&a)[0].clone();
-        typed(&mut a, &format!("Scale2D\n{l}\n\n0,0,0\n2\n"));
+        typed(&mut a, &format!("SelNone\nScale2D\n{l}\n\n0,0,0\n2\n"));
         assert_eq!(
             ends(&a, 0),
             ([2.0, 0.0, 1.0], [4.0, 0.0, 1.0]),
             "{}",
             last(&a)
         );
-        typed(&mut a, &format!("Scale1D\n{l}\n\n0,0,0\n0.5\n1,0,0\n"));
+        typed(&mut a, &format!("SelNone\nScale1D\n{l}\n\n0,0,0\n0.5\n1,0,0\n"));
         assert_eq!(
             ends(&a, 0),
             ([1.0, 0.0, 1.0], [2.0, 0.0, 1.0]),
             "{}",
             last(&a)
         );
-        typed(&mut a, &format!("Rotate3D\n{l}\n\n0,0,0\n0,0,1\n90\n"));
+        typed(&mut a, &format!("SelNone\nRotate3D\n{l}\n\n0,0,0\n0,0,1\n90\n"));
         let (p, q) = ends(&a, 0);
         assert!(
             near(p, [0.0, 1.0, 1.0]) && near(q, [0.0, 2.0, 1.0]),
@@ -2502,7 +2502,7 @@ mod tests {
         typed(&mut a, &format!("Arc\n0,0,0\n1,0,0\n-0.5,{h},0\n"));
         let n = names(&a)[0].clone();
         let (before, _) = curve(&a, 0);
-        typed(&mut a, &format!("Scale\n{n}\n\nRigid=Yes\n0,0,0\n2\n"));
+        typed(&mut a, &format!("SelNone\nScale\n{n}\n\nRigid=Yes\n0,0,0\n2\n"));
         let t = a.hud.cmd.transcript().join("\n");
         let (after, _) = curve(&a, 0);
         assert!(near(after[0], [1.25, 0.5, 0.0]), "{after:?}\n{t}");
@@ -2525,7 +2525,7 @@ mod tests {
         // Copy=Yes: the copy moves, the source stays.
         typed(
             &mut a,
-            &format!("Scale\n{n}\n\nCopy=Yes\nRigid=Yes\n0,0,0\n2\n\n"),
+            &format!("SelNone\nScale\n{n}\n\nCopy=Yes\nRigid=Yes\n0,0,0\n2\n\n"),
         );
         assert_eq!(a.scene.doc.objects.len(), 2, "{:?}", a.hud.cmd.transcript());
         assert!(near(curve(&a, 0).0[0], before[0]));

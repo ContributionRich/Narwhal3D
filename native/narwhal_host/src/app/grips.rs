@@ -33,18 +33,17 @@ pub(super) struct GripDrag {
 }
 
 impl App {
-    /// The one selected object that shows automatic grips, if any: a curve or a
-    /// single (possibly trimmed) surface, not already in `PointsOn`, not suppressed by
+    /// The one selected object that shows automatic grips, if any: a curve, not already in `PointsOn`, not suppressed by
     /// a `PointsOff` made with this very selection.
     pub(super) fn auto_points_id(&self) -> Option<[u8; 16]> {
         let [k] = self.scene.selected[..] else {
             return None;
         };
         let o = self.scene.doc.objects.get(k as usize)?;
-        let eligible = matches!(o.geometry, Geometry::Curve(_))
-            || matches!(&o.geometry, Geometry::Brep { faces, edges }
-                if crate::authority::surface_object(faces, edges))
-            || self.trimmed_surface(&o.id).is_some();
+        // MEASURED today's `bridge.control_points` (curves only) and parity
+        // creation/sphere_mouse/04: a selected surface shows no automatic grips -- it
+        // draws its yellow selection wires (PointsOn still shows a surface's points).
+        let eligible = matches!(o.geometry, Geometry::Curve(_));
         if !eligible || self.points_on.contains(&o.id) {
             return None;
         }
@@ -277,6 +276,67 @@ mod tests {
     use super::super::tests::{four_views, typed};
     use super::*;
 
+    /// MEASURED today's PointsOnCmd and parity grips/01: the polyline stays selected
+    /// (yellow, with the Gumball) while its points are on.
+    #[test]
+    fn points_on_keeps_the_polyline_selected_with_the_gumball() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Polyline\n0,0,0\n20,0,0\n20,20,0\n\n");
+        a.scene.selected = vec![0];
+        typed(&mut a, "PointsOn\n");
+        assert_eq!(a.scene.selected, vec![0], "{:?}", a.hud.cmd.transcript());
+        assert!(!a.hud.marks.gumball.is_empty(), "the Gumball is drawn");
+        assert!(!a.hud.marks.points.is_empty(), "the points are drawn");
+    }
+
+    /// MEASURED parity creation/sphere_mouse/04: a selected sphere draws its view
+    /// silhouette (the rim circle) in the selection yellow; unselected, no yellow rim.
+    #[test]
+    fn a_selected_sphere_draws_a_yellow_silhouette() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Sphere\n0,0,0\n5\n");
+        let gpu = crate::render::Gpu::new(None, crate::render::Gpu::instance()).expect("GPU");
+        let yellow_near_rim = |a: &App| {
+            let (w, _h, px) = a.scene.capture(&gpu, 0).unwrap();
+            let cam = a.scene.views[0].camera;
+            let mut hits = 0;
+            for deg in (0..360).step_by(15) {
+                let t = (deg as f64).to_radians();
+                let (x, y) = crate::snap::project(&cam, [5.0 * t.cos(), 5.0 * t.sin(), 0.0]).unwrap();
+                let (x, y) = (x - cam.x0, y - cam.y0);
+                let found = (-2i32..=2).any(|dy| {
+                    (-2i32..=2).any(|dx| {
+                        let k = (((y as i32 + dy) as u32) * w + (x as i32 + dx) as u32) as usize * 4;
+                        px[k] > 180 && px[k + 1] > 140 && (px[k + 2] as i32) < 110
+                    })
+                });
+                hits += found as u32;
+            }
+            hits
+        };
+        assert_eq!(yellow_near_rim(&a), 0, "unselected: no yellow rim");
+        a.scene.selected = vec![0];
+        a.sync();
+        assert!(yellow_near_rim(&a) >= 20, "selected: a yellow rim, {}", yellow_near_rim(&a));
+    }
+
+    /// MEASURED today's `bridge.control_points` (curves only) and parity
+    /// creation/sphere_mouse/04: a selected sphere shows no automatic grips.
+    #[test]
+    fn a_selected_sphere_shows_no_automatic_grips() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Sphere\n0,0,0\n5\n");
+        assert_eq!(a.scene.doc.objects.len(), 1, "{:?}", a.hud.cmd.transcript());
+        a.scene.selected = vec![0];
+        a.sync();
+        assert!(a.shown_points().is_empty());
+        assert!(a.hud.marks.points.is_empty() && a.hud.marks.polygon.is_empty());
+        assert!(!a.hud.marks.gumball.is_empty(), "the Gumball is drawn");
+    }
+
     fn top_line() -> App {
         let mut a = four_views();
         a.scene.active = 0;
@@ -332,12 +392,12 @@ mod tests {
         a.click(x, y);
         typed(&mut a, "PointsOff\n");
         assert_eq!(grips_drawn(&a), none, "suppressed");
-        a.key(narwhal_ui_core::routing::Key::Esc, 0, "");
+        typed(&mut a, "SelNone\n"); // today's idle Esc keeps objects selected
         a.click(x, y);
         assert_eq!(grips_drawn(&a), none + 8, "selection changed: back");
         // Explicit PointsOn stays after deselection.
         typed(&mut a, "PointsOn\n");
-        a.key(narwhal_ui_core::routing::Key::Esc, 0, "");
+        typed(&mut a, "SelNone\n");
         assert!(a.scene.selected.is_empty());
         assert_eq!(grips_drawn(&a), none + 8);
         // ... and the next command still runs.
@@ -425,6 +485,7 @@ mod tests {
         a.scene.rebuild();
         a.scene.selected = vec![0];
         typed(&mut a, "PointsOn\n");
+        a.scene.selected.clear(); // today's PointsOn keeps the selection; these tests work on the points alone
         a.sync();
         a
     }

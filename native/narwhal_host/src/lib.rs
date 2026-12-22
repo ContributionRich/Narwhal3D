@@ -58,6 +58,9 @@ pub struct Scene {
     pub area: [f64; 4],
     /// Selected object indices (sorted, unique).
     pub selected: Vec<u32>,
+    /// Ids the next `rebuild` selects again (a finished in-place transform or an Undo
+    /// keeps its selection, MEASURED parity transform/rotate_mouse 03-04).
+    pub keep_after_rebuild: Vec<[u8; 16]>,
     /// Display data of exact OCCT solids at the current view scale.
     pub exact: exact::Cache,
     /// Each view's rectangle as fractions of the area ([`layout`]), parallel to `views`.
@@ -217,6 +220,7 @@ impl Scene {
             maximized: false,
             area: [0.0, 0.0, width, height],
             selected: Vec::new(),
+            keep_after_rebuild: Vec::new(),
             preview: Default::default(),
             picture_preview: None,
             preview_dirty: false,
@@ -560,8 +564,13 @@ impl Scene {
     /// Re-tessellates after a document edit (display data only), keeping the view.
     pub fn rebuild(&mut self) {
         self.retessellate();
-        // Edits reorder objects (a modified object is re-appended): clear it.
+        // Edits reorder objects (a modified object is re-appended): clear it, then find
+        // again by id what the edit asked to keep.
         self.selected.clear();
+        let keep = std::mem::take(&mut self.keep_after_rebuild);
+        if !keep.is_empty() {
+            self.reselect(&keep);
+        }
     }
 
     /// The selected objects' ids (stable across edits that re-list objects).
@@ -774,6 +783,7 @@ impl Scene {
             .filter_map(|o| self.doc.pictures.get(&o.id).map(|p| &**p))
             .collect();
         renderer.set_pictures(gpu, &pictures);
+        renderer.set_selected_outline(&self.shaded, &self.selected, &hide(self.colors(Mode::Shaded, true)));
         renderer.set_wires(
             gpu,
             &self.wires,
@@ -1490,6 +1500,14 @@ mod pane_modes {
         assert!(
             darkest(&ghosted, under) + 40 < sum(g),
             "curve through the face"
+        );
+        // MEASURED (parity display_modes/04-ghosted): a hidden line is dimmed by the
+        // translucent face in front of it -- not drawn at full strength over it.
+        assert!(
+            darkest(&ghosted, under) > darkest(&ghosted, [5.0, 3.5, 0.0]) + 60,
+            "hidden curve dimmed: {} vs open {}",
+            darkest(&ghosted, under),
+            darkest(&ghosted, [5.0, 3.5, 0.0])
         );
         assert!(darkest(&shaded, under) + 6 >= sum(s), "Shaded hides it");
         assert!(

@@ -3,7 +3,7 @@
 //!
 //! Transform commands (Move, Copy, Rotate, Scale, Mirror) ghost the selection under
 //! command_core's `transform_preview` matrix -- the wireframe today's app draws
-//! (`ui._draw_transform_ghost`) and the selection's shaded display triangles.
+//! (`ui._draw_transform_ghost`); no shaded copy (today draws none).
 
 impl super::App {
     /// Sample exact construction data only for drawing. Neither these curves nor their
@@ -74,13 +74,10 @@ mod tests {
         top_cursor(&mut a, [5.0, 3.0, 0.0]);
         // The wire ghost: the box's corner (1,1,0) drawn at (6,4,0).
         assert!(ghost_has(&a, [6.0, 4.0, 0.0]), "{:?}", a.prompt());
-        // The shaded ghost: the box's display triangles, moved.
-        let p = &a.scene.preview;
-        assert_eq!(p.triangles.len(), tris);
-        assert!(p
-            .positions
-            .iter()
-            .any(|q| (q[0] - 6.0).abs() < 1e-9 && (q[1] - 4.0).abs() < 1e-9));
+        // MEASURED `ui._draw_transform_ghost` (parity transform/move_mouse/01): only the
+        // wire ghost; no shaded (selection-yellow) copy of the solid.
+        assert!(a.scene.preview.triangles.is_empty(), "no shaded ghost");
+        assert_eq!(a.scene.shaded.triangles.len(), tris);
         // Display only: the document has not moved.
         assert_eq!(a.scene.doc.objects[0].geometry, before);
         // Esc: no ghost, no change.
@@ -89,6 +86,40 @@ mod tests {
         assert!(a.scene.preview.triangles.is_empty());
         assert!(!ghost_has(&a, [6.0, 4.0, 0.0]));
         assert_eq!(a.scene.doc.objects[0].geometry, before);
+    }
+
+    /// MEASURED parity transform/rotate_mouse 03-04: Move / Rotate / Scale in place keep
+    /// the transformed objects selected (yellow edges, Gumball), and so does their Undo.
+    #[test]
+    fn transforms_and_their_undo_keep_the_selection() {
+        for cmd in ["Move\n0,0,0\n5,0,0\n", "Rotate\n0,0,0\n90\n", "Scale\n0,0,0\n2\n"] {
+            let mut a = four_views();
+            a.scene.active = 0;
+            typed(&mut a, "Box\n0,0,0\n1,1,0\n1\n");
+            typed(&mut a, "Line\n5,5,0\n6,6,0\n");
+            let id = a.scene.doc.objects[0].id;
+            a.scene.selected = vec![0];
+            a.sync();
+            typed(&mut a, cmd);
+            assert_eq!(a.scene.selected_ids(), vec![id], "{cmd:?} done: {:?}", a.hud.cmd.transcript());
+            assert!(!a.hud.marks.gumball.is_empty(), "{cmd:?}: the Gumball stays");
+            typed(&mut a, "Undo\n");
+            assert_eq!(a.scene.selected_ids(), vec![id], "{cmd:?} undone");
+            assert!(!a.hud.marks.gumball.is_empty(), "{cmd:?} undone: the Gumball stays");
+        }
+    }
+
+    /// MEASURED today's NARWHAL_OT_cancel: an idle Esc keeps the selected objects.
+    #[test]
+    fn an_idle_esc_keeps_the_selected_objects() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Box\n0,0,0\n1,1,0\n1\n");
+        a.scene.selected = vec![0];
+        a.sync();
+        typed(&mut a, "\u{1b}");
+        assert_eq!(a.scene.selected, vec![0]);
+        assert!(!a.hud.marks.gumball.is_empty(), "the Gumball stays");
     }
 
     #[test]
@@ -110,7 +141,7 @@ mod tests {
             typed(&mut a, cmd);
             top_cursor(&mut a, cursor);
             assert!(ghost_has(&a, at), "{cmd:?} at {:?}", a.prompt());
-            assert!(!a.scene.preview.triangles.is_empty(), "{cmd:?} shaded");
+            assert!(a.scene.preview.triangles.is_empty(), "{cmd:?}: wires only, no shaded ghost");
         }
     }
 
