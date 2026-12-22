@@ -17,6 +17,8 @@ pub(super) const DOUBLE_CLICK_SECONDS: f64 = 0.5;
 /// One row of the title menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Row {
+    /// The header: the view's name (MEASURED today's caption menu, first row).
+    Header,
     /// Maximize / Restore the pane.
     Maximize,
     /// A display mode by name (MEASURED ui.py `_caption_popup_rows`: the catalog modes
@@ -26,7 +28,7 @@ pub(super) enum Row {
     Command(&'static str, &'static str),
     /// The "Pan, Zoom, and Rotate" popup (its rows: [`SUB_ROWS`]).
     PanZoomRotate,
-    /// Close the pane (NEW natively: the Blender app greys this row).
+    /// Close the pane: greyed as in today's menu (typed CloseViewport closes it).
     Close,
     /// A row today's app also lists greyed: reports "not implemented yet" by name.
     Todo(&'static str),
@@ -38,7 +40,8 @@ pub(super) enum Row {
 /// display-mode catalog (views.DISPLAY_MODES). Routing is views.CAPTION_ACTIONS plus
 /// the modes and Close Viewport the native host builds (NEW). Split Horizontal /
 /// Split Vertical live in the "+" tab's menu, as in today's app (views.TAB_ADD_MENU).
-pub(super) const ROWS: [Row; 33] = [
+pub(super) const ROWS: [Row; 34] = [
+    Row::Header,
     Row::Maximize,
     Row::Todo("Restore Named View"),
     Row::Separator,
@@ -128,16 +131,31 @@ impl App {
         };
         rows.iter()
             .map(|r| match *r {
+                Row::Header => format!("{}{}", crate::ui::POPUP_HEADER, v.camera.label()),
                 Row::Maximize if self.scene.maximized => lab(false, true, "Restore"),
                 Row::Maximize => lab(false, true, "Maximize"),
                 Row::Display(n) => lab(v.mode.name() == n, crate::render::parse_mode(n).is_ok(), n),
                 Row::Command(l, c) => lab(false, runs(c), l),
                 Row::PanZoomRotate => lab(false, true, "Pan, Zoom, and Rotate  >"),
-                Row::Close => lab(false, true, "Close Viewport"),
+                // MEASURED today's caption menu greys Close Viewport; the typed
+                // CloseViewport command still closes the pane.
+                Row::Close => lab(false, false, "Close Viewport"),
                 Row::Todo(l) => lab(false, false, l),
                 Row::Separator => crate::ui::POPUP_SEPARATOR.to_string(),
             })
             .collect()
+    }
+
+    /// The title double-click / corner button: maximize or restore, with today's
+    /// console line (MEASURED ui.py `maximize_pane` / `restore_panes`).
+    fn toggle_maximize_logged(&mut self) {
+        let on = !self.scene.maximized;
+        self.scene.maximize(on);
+        self.hud.cmd.message(if on {
+            "Viewport maximized (double-click the title to restore)"
+        } else {
+            "Viewport layout restored"
+        });
     }
 
     /// A left press on a viewport title: activates that viewport and nothing else.
@@ -159,8 +177,7 @@ impl App {
                 // set_active_pane + toggle_maximize
                 self.last_title = None;
                 self.scene.active = k;
-                let on = !self.scene.maximized;
-                self.scene.maximize(on);
+                self.toggle_maximize_logged();
                 self.mode = self.scene.views[k].mode;
                 self.sync_cplane();
                 self.sync();
@@ -182,8 +199,7 @@ impl App {
         if double {
             self.last_title = None;
             self.scene.active = k;
-            let on = !self.scene.maximized;
-            self.scene.maximize(on);
+            self.toggle_maximize_logged();
         } else {
             self.last_title = Some((now, k));
         }
@@ -234,7 +250,8 @@ impl App {
                 None
             }
             Some(Row::Maximize) => Some("MaxViewport"),
-            Some(Row::Close) => Some("CloseViewport"),
+            // Greyed as in today's menu: picking it closes nothing (typed CloseViewport does).
+            Some(Row::Close) => None,
             Some(Row::PanZoomRotate) => {
                 // The submenu opens beside its row (OURS: to the right, top-aligned).
                 let all = self.view_menu_rows(k, &all_rows());
@@ -274,7 +291,7 @@ impl App {
                     .message(format!("{label} is not implemented yet"));
                 None
             }
-            Some(Row::Separator) | None => None,
+            Some(Row::Separator) | Some(Row::Header) | None => None,
         };
         if let Some(Some(Err(msg))) = line.map(|l| self.view_command(l)) {
             self.hud.cmd.message(msg);
@@ -291,7 +308,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{four_views, typed};
+    use super::super::tests::{four_views, last, typed};
     use super::*;
     use crate::render::Mode;
 
@@ -335,8 +352,9 @@ mod tests {
         open(&mut a, 0);
         assert_eq!(a.scene.active, 0);
         let rows = a.hud.choose_popup.clone().unwrap().1;
-        assert_eq!(rows[0], "  Maximize");
-        assert_eq!(rows[4], "* Shaded");
+        assert_eq!(rows[0], "^Top", "the header names the view");
+        assert_eq!(rows[1], "  Maximize");
+        assert_eq!(rows[5], "* Shaded");
         pick(&mut a, Row::Display("Wireframe"));
         assert!(a.hud.choose_popup.is_none());
         let modes: Vec<Mode> = a.scene.views.iter().map(|v| v.mode).collect();
@@ -354,12 +372,16 @@ mod tests {
         pick(&mut a, Row::Maximize);
         assert!(a.scene.maximized);
         open(&mut a, 0);
-        assert_eq!(a.hud.choose_popup.clone().unwrap().1[0], "  Restore");
+        assert_eq!(a.hud.choose_popup.clone().unwrap().1[1], "  Restore");
         pick(&mut a, Row::Maximize);
         assert!(!a.scene.maximized);
         open(&mut a, 0);
+        let rows = a.hud.choose_popup.clone().unwrap().1;
+        let k = all_rows().iter().position(|r| *r == Row::Close).unwrap();
+        assert_eq!(rows[k], "~  Close Viewport", "greyed as in today's menu");
         pick(&mut a, Row::Close);
-        assert_eq!(a.scene.views.len(), 3);
+        assert_eq!(a.scene.views.len(), 4, "a greyed row closes nothing");
+        a.hud.choose_popup = None;
         // A click outside the menu closes it and changes nothing.
         open(&mut a, 0);
         let json = a.scene.layout_json();
@@ -398,6 +420,11 @@ mod tests {
         a.title_press_at(x, y, t0 + Duration::from_millis(1000))
             .unwrap();
         assert!(a.scene.maximized);
+        assert_eq!(
+            last(&a),
+            "Viewport maximized (double-click the title to restore)",
+            "today's console line"
+        );
         assert_eq!(a.scene.active, 2);
         assert_eq!(a.scene.visible_views(), [2]);
         let c = a.scene.views[2].camera;
@@ -413,6 +440,7 @@ mod tests {
         a.title_press_at(x, y, t0 + Duration::from_millis(2300))
             .unwrap();
         assert!(!a.scene.maximized);
+        assert_eq!(last(&a), "Viewport layout restored");
         assert_eq!(a.scene.active, 2);
         a.scene.active = 1;
         assert_eq!(a.scene.layout_json(), before, "the layout returns exactly");
@@ -474,7 +502,7 @@ mod tests {
         open(&mut a, 0);
         let rows = a.hud.choose_popup.clone().unwrap().1;
         assert_eq!(
-            rows[3..13],
+            rows[4..14],
             [
                 "  Wireframe",
                 "* Shaded",
@@ -541,6 +569,7 @@ mod tests {
             })
             .collect();
         let today = [
+            "^Top",
             "Maximize",
             "Restore Named View",
             "-",
@@ -582,10 +611,10 @@ mod tests {
             "Viewport Properties...",
         ];
         assert_eq!(plain, today);
-        assert!(rows[1].starts_with('~'), "Restore Named View is greyed");
-        assert!(!rows[23].starts_with('~'), "Set CPlane runs");
+        assert!(rows[2].starts_with('~'), "Restore Named View is greyed");
+        assert!(!rows[24].starts_with('~'), "Set CPlane runs");
         assert_eq!(
-            rows[30].starts_with('~'),
+            rows[31].starts_with('~'),
             crate::commands::refusal("grid").is_some()
         );
         // A greyed row reports by name and changes nothing.
@@ -599,6 +628,12 @@ mod tests {
             .transcript()
             .iter()
             .any(|l| l.contains("Set Camera is not implemented yet")));
+        // The header picks nothing.
+        open(&mut a, 0);
+        let n = a.hud.cmd.transcript().len();
+        pick(&mut a, Row::Header);
+        assert_eq!(a.scene.layout_json(), json);
+        assert_eq!(a.hud.cmd.transcript().len(), n, "the header runs nothing");
         // A separator does nothing.
         open(&mut a, 0);
         pick(&mut a, Row::Separator);

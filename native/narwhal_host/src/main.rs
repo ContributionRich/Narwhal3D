@@ -477,6 +477,12 @@ mod window {
         instance: narwhal_platform_host::instance::Receiver,
         /// P-H9: the welcome window's request file, when the welcome started this host.
         welcome: Option<narwhal_host::app::WelcomeChannel>,
+        /// Keep taking the X keyboard focus back until then after a system chooser
+        /// closed: the portal's dialog closes asynchronously after it answers, so one
+        /// request right after the answer can be undone (MEASURED mouse_qa save_import,
+        /// no window manager: Ctrl+S and Import typed 2.5 s after SaveAs reached no
+        /// window in 1 of 2 runs with a single request).
+        refocus_until: Option<Instant>,
     }
 
     /// winit key -> ui_core routing key and its typed text.
@@ -525,23 +531,53 @@ mod window {
     /// window manager (_NET_ACTIVE_WINDOW); with none, or one that refuses, the keys
     /// stayed with the closed chooser (today's app, Blender, sets the input focus itself).
     #[cfg(target_os = "linux")]
-    fn take_x11_focus(window: &winit::window::Window) {
+    /// `retry`: a later re-take after a chooser closed, done only on a screen with no
+    /// window manager (with one, `focus_window` already asked it, and re-taking could
+    /// pull the keyboard from a window the person moved to).
+    fn take_x11_focus(window: &winit::window::Window, retry: bool) {
         use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
         use x11rb::connection::Connection;
-        use x11rb::protocol::xproto::{ConnectionExt, InputFocus};
+        use x11rb::protocol::xproto::{AtomEnum, ConnectionExt, InputFocus};
         let id = match window.window_handle().map(|h| h.as_raw()) {
             Ok(RawWindowHandle::Xlib(h)) => h.window as u32,
             Ok(RawWindowHandle::Xcb(h)) => h.window.get(),
             _ => return,
         };
-        if let Ok((conn, _)) = x11rb::connect(None) {
-            let _ = conn.set_input_focus(InputFocus::PARENT, id, x11rb::CURRENT_TIME);
-            let _ = conn.flush();
+        if let Ok((conn, screen)) = x11rb::connect(None) {
+            if retry {
+                let root = conn.setup().roots[screen].root;
+                let wm = conn
+                    .intern_atom(true, b"_NET_SUPPORTING_WM_CHECK")
+                    .ok()
+                    .and_then(|c| c.reply().ok())
+                    .filter(|a| a.atom != 0)
+                    .and_then(|a| {
+                        conn.get_property(false, root, a.atom, AtomEnum::WINDOW, 0, 1)
+                            .ok()?
+                            .reply()
+                            .ok()
+                    })
+                    .is_some_and(|r| r.value_len > 0);
+                if wm {
+                    return;
+                }
+            }
+            // Only when the focus is elsewhere: a needless SetInputFocus still sends the
+            // window focus events.
+            let now = conn
+                .get_input_focus()
+                .ok()
+                .and_then(|c| c.reply().ok())
+                .map(|r| r.focus);
+            if now != Some(id) {
+                let _ = conn.set_input_focus(InputFocus::PARENT, id, x11rb::CURRENT_TIME);
+                let _ = conn.flush();
+            }
         }
     }
 
     #[cfg(not(target_os = "linux"))]
-    fn take_x11_focus(_: &winit::window::Window) {}
+    fn take_x11_focus(_: &winit::window::Window, _: bool) {}
 
     fn shortcut_name(key: &Key) -> Option<String> {
         match key {
@@ -587,8 +623,9 @@ mod window {
             if std::mem::take(&mut self.app.refocus) {
                 if let Some(live) = &self.live {
                     live.window.focus_window();
-                    take_x11_focus(&live.window);
+                    take_x11_focus(&live.window, false);
                 }
+                self.refocus_until = Some(Instant::now() + std::time::Duration::from_secs(10));
             }
             if let Some(live) = &mut self.live {
                 // ViewCaptureToFile: rendered offscreen with the window's GPU.
@@ -697,6 +734,13 @@ mod window {
         /// The AI link is serviced every loop turn; while one is attached the loop wakes
         /// at least every 50 ms (OURS) so requests are answered without input events.
         fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+            if let Some(until) = self.refocus_until {
+                if Instant::now() >= until {
+                    self.refocus_until = None;
+                } else if let Some(live) = &self.live {
+                    take_x11_focus(&live.window, true);
+                }
+            }
             // Poll the private mailbox even when idle; never overwrite a save prompt.
             if !self.app.file_entry_busy() && self.presented > 0 {
                 let lines = self.welcome.as_mut().and_then(|w| w.poll());
@@ -951,6 +995,12 @@ mod window {
                     self.app.alt = alt;
                     self.app.shift = self.mods.shift_key();
                 }
+                // A synthetic press is winit's report of a key already held when the window
+                // gained focus (MEASURED mouse_qa open_fixture: the Enter that closed the
+                // Open chooser arrived so and repeated Open); it is not typed.
+                WindowEvent::KeyboardInput {
+                    is_synthetic: true, ..
+                } => {}
                 WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
                     // Application shortcuts first (Ctrl+S, F1, Delete on an idle line...).
                     if let Some(name) = shortcut_name(&event.logical_key) {
@@ -1219,6 +1269,7 @@ mod window {
             events: args.events,
             instance,
             welcome: narwhal_host::app::WelcomeChannel::from_env(),
+            refocus_until: None,
         };
         el.run_app(&mut win).map_err(|e| e.to_string())?;
         // A clean exit: a running Save finished, preferences written, the recovery file

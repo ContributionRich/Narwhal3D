@@ -159,6 +159,9 @@ pub const POPUP_SEPARATOR: &str = "-";
 /// A choose-popup label starting with this mark draws greyed (MEASURED ui.py
 /// `_caption_popup_rows`: rows the app cannot run are listed but disabled).
 pub const POPUP_GREYED: char = '~';
+/// A choose-popup label starting with this mark is a header row: small, muted, never
+/// highlights or picks (MEASURED today's viewport title menu opens with the view's name).
+pub const POPUP_HEADER: char = '^';
 
 /// MEASURED ui_core popup.rs `layout`: a separator row is 9 px tall (items 22).
 pub const POPUP_SEPARATOR_H: f64 = 9.0;
@@ -759,7 +762,11 @@ impl HostUi {
         boxes
             .iter()
             .position(|r| x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3])
-            .filter(|&k| rows[k] != POPUP_SEPARATOR && !rows[k].starts_with(POPUP_GREYED))
+            .filter(|&k| {
+                rows[k] != POPUP_SEPARATOR
+                    && !rows[k].starts_with(POPUP_GREYED)
+                    && !rows[k].starts_with(POPUP_HEADER)
+            })
     }
 
     /// Turns the chrome on; `registered` are the command keys the host can run.
@@ -861,6 +868,16 @@ impl HostUi {
             .map(str::to_owned)
             .unwrap_or_else(|| format!("Unit system {units}"));
         self.state.insert("units".into(), label.into());
+    }
+
+    /// The status bar's Layer pane: the current layer's name.
+    pub fn set_layer_name(&mut self, name: &str) {
+        self.state.insert("layer".into(), name.into());
+    }
+
+    /// The status bar's Layer pane text.
+    pub fn layer_pane(&self) -> Option<&str> {
+        self.state.get("layer").and_then(Value::as_str)
     }
 
     /// MEASURED ui.py `_statusbar_state`: the pane reads "Absolute Tolerance: <.6g>".
@@ -2161,6 +2178,19 @@ impl HostUi {
                     l.rect(
                         r([q[0] + 6.0 * ps, m, q[2] - 12.0 * ps, ps.round().max(1.0)]),
                         token("CONSOLE_BORDER"),
+                    )?;
+                    continue;
+                }
+                if let Some(head) = label.strip_prefix(POPUP_HEADER) {
+                    // MEASURED today's caption menu: the view name, smaller and muted,
+                    // left of the item column.
+                    l.text(
+                        q[0] + 8.0 * ps,
+                        h - (q[1] + 15.0 * ps),
+                        (FONT_PX - 1.0) * ps,
+                        0,
+                        token("TEXT_DISABLED"),
+                        head.as_bytes(),
                     )?;
                     continue;
                 }
