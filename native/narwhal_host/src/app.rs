@@ -792,7 +792,13 @@ pub const TOOLBAR_ONLY_KEYS: [&str; 1] = ["options"];
 
 /// Chrome command keys the host runs itself (view commands and history), besides the
 /// native catalog's.
-pub const HOST_CHROME_KEYS: [&str; 31] = [
+/// MEASURED today's window (mouse_qa `windows`, 2026-12-22): Blender's title for the
+/// never-saved session file with the Narwhal branding patch.
+pub const WINDOW_TITLE: &str = "(Unsaved) - Narwhal 3D";
+
+pub const HOST_CHROME_KEYS: [&str; 32] = [
+    // MEASURED ui.py TOOLBAR_UI_ACTIONS: the Cancel button is what Esc does.
+    "cancel",
     "incrementalsave",
     "help",
     "options",
@@ -1584,6 +1590,19 @@ impl App {
     }
 
     fn run_chrome_command(&mut self, key: &str) -> Changed {
+        // MEASURED ui.py `_toolbar_cancel`: Esc for a running command or typed text,
+        // else "Cancel: no command is running".
+        if key.eq_ignore_ascii_case("cancel") {
+            if self.busy().is_none() && self.hud.cmd.text().is_empty() {
+                self.hud.cmd.message("Cancel: no command is running");
+                self.sync();
+                return Changed {
+                    redraw: true,
+                    ..Default::default()
+                };
+            }
+            return self.key(Key::Esc, 0, "");
+        }
         if !key.eq_ignore_ascii_case("undo")
             && !key.eq_ignore_ascii_case("redo")
             && self.runner.active_name().is_some()
@@ -3284,9 +3303,18 @@ impl App {
             .position(|&k| k == self.scene.active);
         let snapped = self.cursor.and_then(|(x, y)| self.snapped(x, y));
         let world = self.hud.readout_world();
-        let coordinates = self.cursor.and_then(|(x, y)| {
+        // MEASURED ui.py `_track_cursor`: over chrome (toolbars, menus, the bars) the
+        // readout keeps its last numbers; inside the viewport area but off every pane it
+        // clears.
+        let [ax0, ay0, aw, ah] = self.scene.area;
+        let over_views = self
+            .cursor
+            .is_some_and(|(x, y)| x >= ax0 && x < ax0 + aw && y >= ay0 && y < ay0 + ah);
+        let coordinates = self.cursor.filter(|_| over_views).and_then(|(x, y)| {
             let camera = self.view_camera(x, y)?;
-            let p = snapped?.point;
+            // MEASURED ui.py `_track_cursor` -> `pick_point`: the readout is the cursor
+            // ray on the pane's CPlane, with no object snap (z 0 over a box in Perspective).
+            let p = snap::plane_point(camera, x, y)?;
             // MEASURED ui.py `statusbar_state`: the CPlane pane toggles the readout
             // between CPlane and World coordinates.
             if world {
@@ -3295,7 +3323,9 @@ impl App {
             let [origin, ax, ay, az] = camera.cplane;
             Some([ax, ay, az].map(|axis| (0..3).map(|i| (p[i] - origin[i]) * axis[i]).sum()))
         });
-        self.hud.set_coordinates(coordinates);
+        if over_views {
+            self.hud.set_coordinates(coordinates);
+        }
         let mut ghost = None;
         if active || self.crv3.is_some() {
             if let Some(s) = snapped {
@@ -5593,6 +5623,20 @@ impl App {
                 self.hud.cmd.message("Direction locked");
             }
         }
+        Changed {
+            redraw: true,
+            ..Default::default()
+        }
+    }
+
+    /// The pointer left the window: hover (and its toolbar tooltip) ends, as in
+    /// today's app where leaving a button drops its tooltip (PARITY2 a: a stale
+    /// tooltip stayed when the pointer left over the window edge).
+    pub fn cursor_left(&mut self) -> Changed {
+        let _ = self.chrome_input(ChromeInput::PointerMove {
+            x: -1.0e6,
+            y: -1.0e6,
+        });
         Changed {
             redraw: true,
             ..Default::default()

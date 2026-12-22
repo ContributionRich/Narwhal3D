@@ -856,6 +856,15 @@ fn menu_hover_bg(theme: ThemeId) -> [f64; 4] {
     [c[0] / 255.0, c[1] / 255.0, c[2] / 255.0, 1.0]
 }
 
+/// MEASURED ui.py `_draw_pane_title`: the viewport corner button's maximize / restore
+/// icons (`v4-viewport-maximize.png` / `-restore.png`).
+/// The flyout mark that starts a tooltip's link line (`toolbar::sidebar_tooltip_lines`).
+pub const FLYOUT_MARK: char = '\u{25E2}';
+/// Its advance in em, MEASURED on today's tooltip (the mark plus its gap to the text).
+pub const FLYOUT_MARK_ADVANCE: f64 = 0.62;
+pub const VIEWPORT_CORNER_ICONS: [&str; 2] =
+    ["v4-viewport-maximize.png", "v4-viewport-restore.png"];
+
 /// Host command prefix of View > Theme rows (`__view_theme:light` / `:dark`).
 pub const VIEW_THEME: &str = "__view_theme:";
 /// Host command prefix of View > Interface Scale rows (percent, 0 = Automatic).
@@ -997,6 +1006,9 @@ impl Chrome {
             names.insert(tab.icon().to_owned());
         }
         names.insert(BRAND_ICON.to_owned());
+        for icon in VIEWPORT_CORNER_ICONS {
+            names.insert(icon.to_owned());
+        }
         let icon_ids = names
             .into_iter()
             .enumerate()
@@ -1253,6 +1265,17 @@ impl Chrome {
         }]
     }
     /// Every icon file the chrome may draw and the image id it draws it with.
+    /// Draws a registered icon into `l` (the host's viewport chrome uses the same
+    /// painter); false when the icon is not loaded, so the caller draws its fallback.
+    pub fn draw_icon(
+        &self,
+        l: &mut DrawList,
+        name: &str,
+        rect: Rect,
+        t: ThemeId,
+    ) -> Result<bool, DrawListError> {
+        self.icon(l, name, rect, t, true)
+    }
     pub fn icon_ids(&self) -> &BTreeMap<String, u32> {
         &self.icon_ids
     }
@@ -2508,7 +2531,13 @@ impl Chrome {
             )
         } else {
             let font = m::TIP_FONT * s;
-            let widths: Vec<f64> = lines.iter().map(|x| measure(x, font)).collect();
+            let widths: Vec<f64> = lines
+                .iter()
+                .map(|x| match x.strip_prefix(FLYOUT_MARK) {
+                    Some(rest) => FLYOUT_MARK_ADVANCE * font + measure(rest, font),
+                    None => measure(x, font),
+                })
+                .collect();
             let Some(anchor) = self.tip_anchor else {
                 return Ok(());
             };
@@ -2535,14 +2564,23 @@ impl Chrome {
             rgba(t, "MENU_BG"),
         )?;
         for (k, line) in lines.iter().take(6).enumerate() {
-            l.text(
-                box_[0] + pad_x,
-                box_[3] - top_pad - font - k as f64 * line_h,
-                font,
-                0,
-                rgba(t, "TEXT"),
-                line.as_bytes(),
-            )?;
+            let (x, y) = (box_[0] + pad_x, box_[3] - top_pad - font - k as f64 * line_h);
+            // The bundled font (Inter) has no U+25E2, so the flyout mark is drawn: a
+            // lower-right triangle on the baseline band, as Blender's font draws it.
+            let text = match line.strip_prefix(FLYOUT_MARK) {
+                Some(rest) => {
+                    let (a, b) = (x, x + 0.58 * font);
+                    let (y0, y1) = (y, y + 0.52 * font);
+                    l.tris(
+                        &[a, y0, b, y0, b, y1].map(|v| v as f32),
+                        rgba(t, "TEXT"),
+                    )?;
+                    l.text(x + FLYOUT_MARK_ADVANCE * font, y, font, 0, rgba(t, "TEXT"), rest.as_bytes())?;
+                    continue;
+                }
+                None => line,
+            };
+            l.text(x, y, font, 0, rgba(t, "TEXT"), text.as_bytes())?;
         }
         Ok(())
     }

@@ -769,7 +769,7 @@ mod window {
             }
             let start = narwhal_host::window_start(self.size_given.then_some(self.size));
             let attrs = Window::default_attributes()
-                .with_title("Narwhal 3D (native host prototype)")
+                .with_title(narwhal_host::app::WINDOW_TITLE)
                 .with_inner_size(winit::dpi::LogicalSize::new(start.size.0, start.size.1))
                 .with_maximized(start.maximized);
             let window = match el.create_window(attrs) {
@@ -966,6 +966,10 @@ mod window {
                         mods |= narwhal_ui_core::routing::REPEAT;
                     }
                     let c = self.app.key(key, mods, &text);
+                    self.apply(c);
+                }
+                WindowEvent::CursorLeft { .. } => {
+                    let c = self.app.cursor_left();
                     self.apply(c);
                 }
                 WindowEvent::CursorMoved { position, .. } => {

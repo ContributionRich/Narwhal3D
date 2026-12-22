@@ -1356,3 +1356,46 @@ fn menu_keyboard_navigation() {
         ]
     );
 }
+
+/// MEASURED ui.py `_draw_pane_title`: the viewport corner button draws today's PNG
+/// icons, so the chrome registers both with the painter.
+#[test]
+fn viewport_corner_icons_are_registered() {
+    let c = Chrome::new(&registry()).unwrap();
+    for name in VIEWPORT_CORNER_ICONS {
+        assert!(c.icon_ids().contains_key(name), "{name}");
+    }
+}
+
+/// MEASURED today at 1920 x 1200 (scale 1): left panel 124 px and status bar 35 px.
+/// The right region is 280; its drawn card is 278 (the first 2 px are app background),
+/// held by pixels.rs `right_band_card_starts_where_today_draws_it`.
+#[test]
+fn regions_match_today_at_1920() {
+    let r = Chrome::regions(1920, 1200, 1.0);
+    assert_eq!(r.left[2] - r.left[0], 124.0);
+    assert_eq!(r.right[2] - r.right[0], 280.0);
+    assert_eq!(r.status[3] - r.status[1], 35.0);
+}
+
+/// MEASURED today's tooltip draws "◢ opens the ... toolbar" with Blender's font; the
+/// bundled Inter has no U+25E2 (it drew a missing-glyph box), so the mark is drawn
+/// as a triangle and the text never carries the glyph.
+#[test]
+fn tooltip_flyout_mark_is_drawn_not_a_missing_glyph() {
+    let mut c = Chrome::new(&registry()).unwrap();
+    let s = state();
+    lay(&mut c, &s);
+    let mut seen = false;
+    for i in 0..80 {
+        let Some(r) = c.frame().rect_of(&Target::Tool(i)) else {
+            continue;
+        };
+        let (x, y) = centre(r);
+        c.event(Input::PointerMove { x, y });
+        let t = texts(&lay(&mut c, &s));
+        assert!(t.iter().all(|x| !x.contains(FLYOUT_MARK)), "{t:?}");
+        seen |= t.iter().any(|x| x.starts_with(" opens the "));
+    }
+    assert!(seen, "the input must hover a button with a flyout link");
+}

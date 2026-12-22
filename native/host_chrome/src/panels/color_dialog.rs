@@ -176,8 +176,7 @@ impl ColorDialog {
             ((h + ch) / 2.0).round(),
         ];
         let mut hits = vec![([0.0, 0.0, w, h], ColorHit::Card)];
-        let mut scrim = rgba(t, "APP_BG");
-        scrim[3] = 0.55;
+        let scrim = super::dialog::modal_scrim(t);
         l.rect([0.0, 0.0, w, h], scrim)?;
         l.rect(card, rgba(t, "BORDER_STRONG"))?;
         l.rect(

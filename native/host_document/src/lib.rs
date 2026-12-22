@@ -685,6 +685,10 @@ impl Document {
     pub fn new() -> Result<Self> {
         let native = ffi::Model::new()?;
         let mut doc = Self::from_native(native, None)?;
+        // MEASURED today's app (model.py, units.htm): a new document is millimetres with
+        // absolute tolerance 0.01; a bare openNURBS model says 0.001.
+        doc.units = UNITS_MILLIMETERS;
+        doc.tolerance = 0.01;
         doc.base_layers.clear(); // nothing is on disk yet: every layer is new at save
         doc.base_groups.clear();
         doc.base_materials.clear();
