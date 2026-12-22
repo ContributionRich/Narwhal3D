@@ -1234,6 +1234,35 @@ fn unit(v: P3) -> Option<P3> {
     (n > 1e-12).then(|| v.map(|c| c / n))
 }
 
+/// `q` cut to the pane rectangle (Sutherland-Hodgman), as a fan of triangles.
+pub(crate) fn clip_tri_to_pane(cam: &crate::camera::Camera, q: [[f64; 2]; 3]) -> Vec<[(f64, f64); 3]> {
+    let (x0, y0, x1, y1) = (cam.x0, cam.y0, cam.x0 + cam.width, cam.y0 + cam.height);
+    let mut poly: Vec<[f64; 2]> = q.to_vec();
+    for (axis, lim, keep_le) in [(0, x0, false), (0, x1 - 1e-6, true), (1, y0, false), (1, y1 - 1e-6, true)] {
+        let inside = |p: &[f64; 2]| if keep_le { p[axis] <= lim } else { p[axis] >= lim };
+        let mut out = Vec::new();
+        for i in 0..poly.len() {
+            let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+            if inside(&a) {
+                out.push(a);
+            }
+            if inside(&a) != inside(&b) {
+                let t = (lim - a[axis]) / (b[axis] - a[axis]);
+                out.push([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]);
+            }
+        }
+        poly = out;
+        if poly.len() < 3 {
+            return Vec::new();
+        }
+    }
+    (1..poly.len() - 1)
+        .map(|i| {
+            [poly[0], poly[i], poly[i + 1]].map(|p| (p[0], p[1]))
+        })
+        .collect()
+}
+
 impl App {
     /// A host over a NEW authoritative document holding `scene`'s objects (exact OCCT
     /// solids as masters). Without the openNURBS glue there is no document of record:
@@ -6039,7 +6068,14 @@ impl App {
         }
         // The viewport tab strip consumes its press: a tab (or "+") never activates
         // the pane under the strip first.
-        if popup_open || self.hud.view_tab_at(x, y).is_none() {
+        // A row of an open choice popup takes the press; it never activates the pane
+        // drawn under the menu (MEASURED today: picking a Gumball menu entry keeps the
+        // active pane, so the widget's frame does not jump).
+        let on_popup_row = self
+            .hud
+            .choose_layout()
+            .is_some_and(|(f, _, _)| x >= f[0] && x < f[0] + f[2] && y >= f[1] && y < f[1] + f[3]);
+        if !on_popup_row && (popup_open || self.hud.view_tab_at(x, y).is_none()) {
             self.activate_at(x, y);
         }
         if self.scene.view_at(x, y).is_some() {
@@ -6899,9 +6935,13 @@ impl App {
         }
         let cam = &self.scene.views[view].camera;
         let o = self.gum_menu.offset;
-        let [_, x, y, n] = cam.cplane;
+        // MEASURED ui.py gumball_frame: ONE world-space widget for every pane, framed
+        // by the ACTIVE pane's CPlane (or view); each pane only sizes it in pixels.
+        let active = &self.scene.views[self.scene.active.min(self.scene.views.len() - 1)].camera;
+        let [_, x, y, n] = active.cplane;
         // The box is taken in the alignment's frame (a turn changes only the axes).
-        let mut aligned = gumball_menu::align_axes(self.gum_menu.align, [x, y, n], cam.rotation);
+        let mut aligned =
+            gumball_menu::align_axes(self.gum_menu.align, [x, y, n], active.rotation);
         if self.gum_menu.align == gumball_menu::Align::Object {
             if let Ok(Some((_, axes))) = self.object_alignment_frame() {
                 aligned = axes;
@@ -7402,7 +7442,7 @@ impl App {
                 Some(g) => {
                     let mut w = g.widget.clone();
                     let o = narwhal_host_gumball::apply(&g.total, w.frame.origin);
-                    if let Some(n) = crate::gumball::widget(cam, o) {
+                    if let Some(n) = crate::gumball::widget_with(cam, o, w.frame.axes) {
                         w = n;
                     }
                     Some(w)
@@ -7434,15 +7474,12 @@ impl App {
                     }
                 }
                 for (q, shaded) in solids {
-                    let t = |a: [f64; 2]| (a[0], a[1]);
-                    // Lines are clipped to the pane; a solid outside it would draw in a
-                    // neighbouring pane (a stray triad), so only whole-inside ones draw.
-                    if !q.iter().all(|a| cam.contains(a[0], a[1])) {
-                        continue;
+                    // MEASURED ui.py draw_gumball: the pane's scissor cuts a cone that
+                    // pokes past the pane edge; it is never dropped whole, and never
+                    // spills into a neighbouring pane.
+                    for t in clip_tri_to_pane(cam, q) {
+                        marks.gumball_tris.push((shaded, t));
                     }
-                    marks
-                        .gumball_tris
-                        .push((shaded, [t(q[0]), t(q[1]), t(q[2])]));
                 }
             }
             // The preview: the selection's display wires under the running matrix.
@@ -10537,12 +10574,44 @@ mod gumball_wiring {
             });
             assert!(home, "a Gumball head straddles or leaves its pane: {t:?}");
         }
+        // MEASURED today (parity gum/kinds Front): a head crossing the pane edge is cut
+        // by the pane, not dropped whole.
+        let cut = a.hud.marks.gumball_tris.iter().any(|(_, t)| {
+            views.iter().any(|&k| {
+                let c = &a.scene.views[k].camera;
+                t.iter().any(|&(x, y)| {
+                    [y - c.y0, x - c.x0, y - c.y0 - c.height, x - c.x0 - c.width]
+                        .iter()
+                        .any(|d| d.abs() < 1e-5)
+                })
+            })
+        });
+        assert!(cut, "a head crossing a pane edge is clipped, not dropped");
         // Parity QA #1: the selected solid keeps its shaded face colour; only its
         // wires are drawn in the selection colour.
         let faces = a.scene.colors(crate::render::Mode::Shaded, false);
         let wires = a.scene.colors(crate::render::Mode::Shaded, true);
         assert_ne!(faces[0], crate::render::SELECTED, "selected faces stay shaded");
         assert_eq!(wires[0], crate::render::SELECTED, "selected edges highlight");
+    }
+
+    /// MEASURED ui.py gumball_frame (parity gum/kinds): one widget for every pane,
+    /// framed by the ACTIVE pane's CPlane -- Front shows world Z up, not its own CPlane.
+    #[test]
+    fn every_pane_draws_the_active_panes_gumball_frame() {
+        let mut a = four_views();
+        typed(&mut a, "Box\n0,0,0\n20\n20\n20\n");
+        a.scene.selected = vec![0];
+        a.sync();
+        let active = a.gumball_widget(a.scene.active).unwrap().frame.axes;
+        for k in a.scene.visible_views() {
+            let axes = a.gumball_widget(k).unwrap().frame.axes;
+            assert_eq!(axes, active, "pane {k} frames the Gumball by its own CPlane");
+        }
+        assert!(
+            a.scene.visible_views().iter().any(|&k| a.scene.views[k].camera.cplane[3] != a.scene.views[a.scene.active].camera.cplane[3]),
+            "fixture: panes with different CPlanes"
+        );
     }
 
     /// Screen position of a handle (`kind`, `axis`): its hot polyline's middle point.
