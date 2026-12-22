@@ -1368,8 +1368,8 @@ fn viewport_corner_icons_are_registered() {
 }
 
 /// MEASURED today at 1920 x 1200 (scale 1): left panel 124 px and status bar 35 px.
-/// The right band stays 280: today's panes end at 1637 at 1920 x 1048 (see
-/// narwhal_host `panes_and_titles_sit_where_todays_app_draws_them`).
+/// The right region is 280; its drawn card is 278 (the first 2 px are app background),
+/// held by pixels.rs `right_band_card_starts_where_today_draws_it`.
 #[test]
 fn regions_match_today_at_1920() {
     let r = Chrome::regions(1920, 1200, 1.0);
