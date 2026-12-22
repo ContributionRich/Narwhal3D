@@ -72,29 +72,144 @@ fn geometry_rows(
 ) -> Vec<(String, String)> {
     let f = &w.facts;
     let yes = |b: bool| if b { "yes" } else { "no" }.to_string();
+    let words = |closed: bool| if closed { "Closed" } else { "Open" };
+    // rhino3dm's Python class name: openNURBS minus "ON_" (ON_InstanceRef ->
+    // InstanceReference).
+    let class = match f.class.as_str() {
+        "ON_InstanceRef" => "InstanceReference".to_string(),
+        c => c.strip_prefix("ON_").unwrap_or(c).to_string(),
+    };
     match f.kind {
-        1 => vec![
-            ("Type".into(), "curve".into()),
-            ("Degree".into(), f.degree[0].to_string()),
-            ("Closed".into(), yes(f.closed[0])),
-        ],
+        1 => {
+            let Some(c) = &f.curve else {
+                return vec![("Type".into(), "curve".into())];
+            };
+            let closed = f.closed[0];
+            let desc = match f.class.as_str() {
+                "ON_LineCurve" => "Line".to_string(),
+                "ON_ArcCurve" => if c.circle { "Circle" } else { "Arc" }.to_string(),
+                "ON_PolylineCurve" => {
+                    format!("{} polyline with {} points.", words(closed), c.polyline_points)
+                }
+                "ON_PolyCurve" => {
+                    format!("{} polycurve with {} curve segments.", words(closed), c.segments)
+                }
+                _ if c.circle => "NURBS circle".into(),
+                _ if c.arc => "NURBS arc".into(),
+                _ if f.periodic[0] => "Periodic NURBS curve".into(),
+                _ => format!("{} NURBS curve", words(closed)),
+            };
+            let shape = if c.circle {
+                "circle"
+            } else if c.arc {
+                "arc"
+            } else if c.ellipse {
+                "ellipse"
+            } else if c.linear {
+                "line"
+            } else if c.polyline {
+                "polyline"
+            } else {
+                "free-form"
+            };
+            let mut rows = vec![
+                ("Type".into(), "curve".into()),
+                ("Description".into(), desc),
+                ("Shape".into(), shape.into()),
+            ];
+            if f.degree[0] >= 0 {
+                rows.push(("Degree".into(), f.degree[0].to_string()));
+                rows.push((
+                    "Control points".into(),
+                    format!(
+                        "{}, count={}",
+                        if c.rational { "rational" } else { "non-rational" },
+                        f.control_points[0]
+                    ),
+                ));
+            }
+            if (c.circle || c.arc) && c.radius >= 0.0 {
+                rows.push(("Center".into(), pt3(c.center)));
+                rows.push(("Radius".into(), num(c.radius)));
+            }
+            rows.push(("Closed".into(), yes(closed)));
+            rows
+        }
         5 => vec![
             ("Type".into(), "mesh".into()),
             (
                 "Description".into(),
                 format!(
                     "{} polygon mesh: {} vertices, {} faces",
-                    if f.closed[0] { "Closed" } else { "Open" },
+                    words(f.closed[0]),
                     f.vertices,
                     f.faces
                 ),
             ),
             ("Closed".into(), yes(f.closed[0])),
         ],
-        2..=4 => solid_rows(d, id, o, f.kind == 4),
-        6 => vec![("Type".into(), "point".into())],
-        _ => vec![("Type".into(), w.type_name.into())],
+        2..=4 => {
+            let mut rows = solid_rows(d, id, o, f.kind == 4);
+            if let Some(e) = &f.extrusion {
+                let caps = match (e.capped_top, e.capped_bottom) {
+                    (true, true) => "start and end capped",
+                    (false, true) => "start capped",
+                    (true, false) => "end capped",
+                    _ => "not capped",
+                };
+                let mut ex = vec![("End caps".to_string(), caps.to_string())];
+                if e.profiles >= 1 {
+                    let pc = e.profile_class.strip_prefix("ON_").unwrap_or(&e.profile_class);
+                    let desc = if pc == "PolyCurve" {
+                        format!(
+                            "{} polycurve with {} curve segments.",
+                            words(e.profile_closed),
+                            e.profile_segments
+                        )
+                    } else {
+                        format!("{} {pc}", words(e.profile_closed))
+                    };
+                    ex.push(("Outer profile".into(), desc));
+                }
+                if e.profiles > 1 {
+                    ex.push(("Inner profiles".into(), (e.profiles - 1).to_string()));
+                }
+                let p = e.path;
+                ex.push((
+                    "Path".into(),
+                    format!("{} to {}", pt3([p[0], p[1], p[2]]), pt3([p[3], p[4], p[5]])),
+                ));
+                // today: after Type and Description, before Faces
+                let at = rows.iter().position(|(k, _)| k == "Faces").unwrap_or(rows.len());
+                rows.splice(at..at, ex);
+            }
+            rows
+        }
+        6 => vec![
+            ("Type".into(), "point".into()),
+            (
+                "Description".into(),
+                format!("Point at {}.", pt3([f.extents[0], f.extents[1], f.extents[2]])),
+            ),
+        ],
+        _ => vec![
+            ("Type".into(), class),
+            (
+                "Description".into(),
+                "details for this object type are not implemented yet".into(),
+            ),
+        ],
     }
+}
+
+/// bridge._num: 12 significant digits, -0 as 0 (Python `f"{v + 0.0:.12g}"`).
+fn num(v: f64) -> String {
+    narwhal_ui_core::statusbar::format_g(v + 0.0, 12)
+}
+
+/// bridge._pt3: "(x, y, z)".
+fn pt3(p: [f64; 3]) -> String {
+    format!("({}, {}, {})", num(p[0]), num(p[1]), num(p[2]))
 }
 
 #[cfg(feature = "exact")]
@@ -155,17 +270,22 @@ fn solid_rows(d: &hd::Document, id: hd::Id, o: &hd::Object, extrusion: bool) -> 
         .map(|(k, n)| format!("{k} {n}"))
         .collect::<Vec<_>>()
         .join(", ");
-    vec![
+    let mut rows = vec![
         ("Type".into(), kind.into()),
         ("Description".into(), desc),
         ("Faces".into(), faces.to_string()),
         ("Edges".into(), i.edge_count.to_string()),
         ("Vertices".into(), i.vertex_count.to_string()),
-        ("Face types".into(), types),
-        ("Airtight".into(), if closed { "yes" } else { "no" }.into()),
-        ("Representation".into(), describe(o).into()),
-        ("Source".into(), source.into()),
-    ]
+    ];
+    // today classifies face types only on an OCCT shape (master or recipe), not on a
+    // brep described from its own faces.
+    if o.master.is_some() || o.geometry.recipe().is_some() {
+        rows.push(("Face types".into(), types));
+    }
+    rows.push(("Airtight".into(), if closed { "yes" } else { "no" }.into()));
+    rows.push(("Representation".into(), describe(o).into()));
+    rows.push(("Source".into(), source.into()));
+    rows
 }
 
 #[cfg(not(feature = "exact"))]

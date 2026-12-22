@@ -277,6 +277,8 @@ fn properties_mixed_layers_show_varies_and_edit_as_one_undo() {
 fn properties_details_button_measures_and_refreshes() {
     use narwhal_host_chrome::Target;
     let (mut app, dir) = host("details");
+    // Tall enough for today's full curve rows (the panel does not scroll, as today's).
+    app.resize(1280, 1000);
     let mut mono = |t: &str, _: f64| t.len() as f64 * 7.0;
     typed(&mut app, "Line\n0,0,0\n3,4,0\n");
     let id = *app
@@ -299,7 +301,7 @@ fn properties_details_button_measures_and_refreshes() {
     app.sync();
     app.show_dock(narwhal_host_chrome::DockTab::Properties);
     let press = |app: &mut App, mono: &mut dyn FnMut(&str, f64) -> f64| {
-        app.hud.encode(1280, 800, mono).unwrap();
+            app.hud.encode(1280, 1000, mono).unwrap();
         let r = app
             .hud
             .chrome
@@ -308,7 +310,7 @@ fn properties_details_button_measures_and_refreshes() {
             .frame()
             .rect_of(&Target::PropertiesDetails);
         let r = r.expect("the Details button is drawn for one object");
-        app.click((r[0] + r[2]) / 2.0, 800.0 - (r[1] + r[3]) / 2.0);
+        app.click((r[0] + r[2]) / 2.0, 1000.0 - (r[1] + r[3]) / 2.0);
     };
     let sel = &app.hud.chrome_state.selection[0];
     assert_eq!(sel.no_print, "No");
@@ -330,7 +332,7 @@ fn properties_details_button_measures_and_refreshes() {
     // The exact bounds (as BoundingBox measures them: OCCT's box, its 1e-7 gap kept).
     assert!(get(&rows, "Size").starts_with("3 x 4 x "), "{rows:?}");
     // The button gives way to the rows.
-    app.hud.encode(1280, 800, &mut mono).unwrap();
+    app.hud.encode(1280, 1000, &mut mono).unwrap();
     assert!(app
         .hud
         .chrome
@@ -371,4 +373,40 @@ fn properties_details_button_measures_and_refreshes() {
     app.sync();
     assert_eq!(app.hud.chrome_state.selection[0].no_print, "Yes");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Today's curve and point rows (bridge._curve_details / object_details), read from the
+/// openNURBS What report of the document object, never the display wire.
+#[test]
+fn properties_curve_and_point_rows_are_todays() {
+    let (mut app, dir) = host("curves");
+    let rows_of = |app: &mut App, typed_text: &str| {
+        typed(app, typed_text);
+        let n = app.scene.doc.objects.len();
+        app.scene.selected = vec![(n - 1) as u32];
+        app.sync();
+        app.hud.chrome_state.selection[0].geometry.clone()
+    };
+    let get = |rows: &[(String, String)], k: &str| {
+        rows.iter()
+            .find(|(l, _)| l == k)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_else(|| panic!("{k} in {rows:?}"))
+    };
+    let c = rows_of(&mut app, "Circle\n1,2,0\n5\n");
+    assert_eq!(get(&c, "Type"), "curve");
+    assert_eq!(get(&c, "Shape"), "circle");
+    assert_eq!(get(&c, "Center"), "(1, 2, 0)");
+    assert_eq!(get(&c, "Radius"), "5");
+    assert_eq!(get(&c, "Closed"), "yes");
+    assert!(get(&c, "Control points").starts_with("rational, count="), "{c:?}");
+    let l = rows_of(&mut app, "Line\n0,0,0\n10,5,0\n");
+    assert_eq!(get(&l, "Shape"), "line");
+    assert_eq!(get(&l, "Degree"), "1");
+    assert_eq!(get(&l, "Control points"), "non-rational, count=2");
+    assert!(!l.iter().any(|(k, _)| k == "Radius"), "{l:?}");
+    let p = rows_of(&mut app, "Point\n1,2,3\n");
+    assert_eq!(get(&p, "Type"), "point");
+    assert_eq!(get(&p, "Description"), "Point at (1, 2, 3).");
+    std::fs::remove_dir_all(dir).unwrap();
 }

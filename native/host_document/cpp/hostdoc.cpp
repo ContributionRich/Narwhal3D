@@ -739,6 +739,47 @@ uint8_t* nhd_geometry_what(const uint8_t* bytes, size_t n, size_t* size, char** 
         ON_BoundingBox box = g->BoundingBox();
         for (int i = 0; i < 3; ++i) o.f64(box.m_min[i]);
         for (int i = 0; i < 3; ++i) o.f64(box.m_max[i]);
+        // Curve shape facts, as rhino3dm's IsCircle()/IsArc()/IsEllipse()/IsLinear()/
+        // IsPolyline() (ON_ZERO_TOLERANCE), TryGetCircle/TryGetArc(1e-9), IsRational,
+        // PolylineCurve.PointCount, PolyCurve.SegmentCount (narwhal3d bridge._curve_details).
+        if (const ON_Curve* c = ON_Curve::Cast(g.get())) {
+            // rhino3dm: IsCircle() = IsArc(tol) && arc.IsCircle(); TryGet*(1e-9).
+            uint8_t flags = 0;
+            ON_Arc probe;
+            if (c->IsArc(nullptr, &probe, ON_ZERO_TOLERANCE)) { flags |= 2; if (probe.IsCircle()) flags |= 1; }
+            if (c->IsEllipse(nullptr, nullptr, ON_ZERO_TOLERANCE)) flags |= 4;
+            if (c->IsLinear(ON_ZERO_TOLERANCE)) flags |= 8;
+            if (c->IsPolyline(nullptr, nullptr)) flags |= 16;
+            ON_NurbsCurve nc;
+            if (c->GetNurbForm(nc) >= 1 && nc.IsRational()) flags |= 32;
+            double center[3] = {0, 0, 0}, radius = -1;
+            ON_Arc arc;
+            if ((flags & 2) && c->IsArc(nullptr, &arc, 1e-9) && ((flags & 1) == 0 || arc.IsCircle())) {
+                for (int i = 0; i < 3; ++i) center[i] = arc.Center()[i];
+                radius = arc.Radius();
+            }
+            o.u8(flags);
+            for (double v : center) o.f64(v);
+            o.f64(radius);
+            const ON_PolylineCurve* pl = ON_PolylineCurve::Cast(c);
+            const ON_PolyCurve* pc = ON_PolyCurve::Cast(c);
+            o.i32(pl ? pl->PointCount() : -1);
+            o.i32(pc ? pc->Count() : -1);
+        }
+        // Extrusion facts (bridge._extrusion_rows): caps, profiles, path.
+        if (const ON_Extrusion* e = ON_Extrusion::Cast(g.get())) {
+            o.u8(e->IsCapped() == 3 || e->IsCapped() == 2 ? 1 : 0);  // top (end)
+            o.u8(e->IsCapped() == 3 || e->IsCapped() == 1 ? 1 : 0);  // bottom (start)
+            const int n = e->ProfileCount();
+            o.i32(n);
+            std::unique_ptr<ON_Curve> prof(n >= 1 ? e->Profile3d(0, 0.0) : nullptr);
+            o.str(prof ? ON_wString(prof->ClassId()->ClassName()) : ON_wString());
+            o.u8(prof && prof->IsClosed() ? 1 : 0);
+            const ON_PolyCurve* ppc = prof ? ON_PolyCurve::Cast(prof.get()) : nullptr;
+            o.i32(ppc ? ppc->Count() : -1);
+            for (int i = 0; i < 3; ++i) o.f64(e->PathStart()[i]);
+            for (int i = 0; i < 3; ++i) o.f64(e->PathEnd()[i]);
+        }
         r = give(o.b, size);
     });
     return r;

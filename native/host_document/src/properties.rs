@@ -26,6 +26,40 @@ pub struct GeometryFacts {
     pub solid: bool,
     /// Bounding box: min xyz, max xyz.
     pub extents: [f64; 6],
+    /// A curve's shape facts (rhino3dm IsCircle/IsArc/... as narwhal3d reads them).
+    pub curve: Option<CurveFacts>,
+    /// An extrusion's caps, outer profile and path.
+    pub extrusion: Option<ExtrusionFacts>,
+}
+
+/// rhino3dm's curve shape tests (ON_ZERO_TOLERANCE) and TryGetArc/Circle(1e-9).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CurveFacts {
+    pub circle: bool,
+    pub arc: bool,
+    pub ellipse: bool,
+    pub linear: bool,
+    pub polyline: bool,
+    pub rational: bool,
+    /// Center and radius of the circle or arc (radius < 0 when none).
+    pub center: [f64; 3],
+    pub radius: f64,
+    /// ON_PolylineCurve point count, ON_PolyCurve segment count (-1 when another class).
+    pub polyline_points: i32,
+    pub segments: i32,
+}
+
+/// ON_Extrusion facts (bridge._extrusion_rows).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExtrusionFacts {
+    pub capped_top: bool,
+    pub capped_bottom: bool,
+    pub profiles: i32,
+    /// The outer profile's openNURBS class, closed flag and polycurve segment count.
+    pub profile_class: String,
+    pub profile_closed: bool,
+    pub profile_segments: i32,
+    pub path: [f64; 6],
 }
 
 /// What the geometry is, as the panel says it.
