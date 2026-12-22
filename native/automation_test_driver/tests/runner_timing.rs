@@ -385,8 +385,9 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // curve-ops host suite now present in BLENDER_SUITES; base unchanged.
 // #1253: - the obsolete CAD boundary-wire patcher compile/test.
 // g43 K1: the five geometry-core movability/cap suites run cargo tests (reviewed replacements).
+// g44 K1: - spike/test_surfacing_probe.py (native witness; reviewed replacement).
 const REVIEWED_DISPATCH_SHA: &str =
-    "be1020d1c113208c01315dd78edf67de7b90dcc5a2a78c0f80a67f1c9a1b2300";
+    "39b28722ba9d22791c78dcce7fef496989525978fe7e6f6d3469060ff349cf61";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
@@ -884,7 +885,12 @@ fi
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 57] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 58] = [
+    // g44 K1: the surfacing probe suite is a native witness now (removed from PURE_SUITES).
+    (
+        "    spike/test_extrude_preview.py\n    spike/test_surfacing_parallel.py",
+        "    spike/test_extrude_preview.py\n    spike/test_surfacing_probe.py\n    spike/test_surfacing_parallel.py",
+    ),
     // g43 K1: the bug108/109/110 and movability suites run the Rust ports (names unchanged).
     (
         r#"            LD_LIBRARY_PATH="$OCCT_LIBS" cargo +1.95.0 test --release --locked --offline \
