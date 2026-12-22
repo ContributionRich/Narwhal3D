@@ -505,8 +505,10 @@ mod tests {
     }
 
     /// Owner bug: Curve creation lagged while the mouse moved. One pointer move (the
-    /// full preview frame rebuild) must stay well inside a frame budget.
+    /// full preview frame rebuild) must stay well inside a frame budget. Release builds
+    /// only: the app ships optimised, and a debug build's timing says nothing about it.
     #[test]
+    #[cfg(not(debug_assertions))]
     fn a_curve_preview_frame_is_fast() {
         let mut a = four_views();
         a.scene.active = 0;
