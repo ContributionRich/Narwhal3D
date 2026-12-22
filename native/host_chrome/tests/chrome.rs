@@ -263,7 +263,8 @@ fn golden_boxes() {
     let eye = f.rect_of(&Target::LayerCell { id: 7, column: 3 }).unwrap();
     assert_eq!(eye, [1540.0, 573.0, 1560.0, 599.0]);
     let menu = f.rect_of(&Target::LayerCell { id: 9, column: 5 }).unwrap();
-    assert_eq!(menu, [1580.0, 547.0, 1600.0, 573.0]);
+    // The dock card stops 3 px (2.5 at scale 1, rounded) short of the window edge.
+    assert_eq!(menu, [1580.0, 547.0, 1597.0, 573.0]);
 }
 
 #[test]
@@ -443,32 +444,34 @@ fn properties_and_unbuilt_panels() {
     let mut s = state();
     s.dock_tab = DockTab::Properties;
     s.document_info = "Document: 8 objects, units 2".into();
-    assert!(texts(&lay(&mut c, &s)).contains(&s.document_info));
+    let t = texts(&lay(&mut c, &s));
+    assert!(t.contains(&"No object selected".to_string()), "today's empty state");
+    assert!(!t.contains(&s.document_info), "no raw document summary: {t:?}");
     s.selection = vec![SelectedObject {
         name: "Box".into(),
-        type_name: "closed polysurface".into(),
-        exact_summary: "3 faces: Plane 2, Cylinder 1, closed".into(),
+        type_name: "polysurface".into(),
         layer: "Layer 01".into(),
         color: [200, 30, 30],
-        color_source: "By Layer".into(),
+        display_color_source: "layer".into(),
         linetype: "Dashed".into(),
-        print_width: "0.35 mm".into(),
+        print_width: "0.35".into(),
+        geometry: vec![("Face types".into(), "PLANE 2, CYLINDER 1".into())],
         ..Default::default()
     }];
     let t = texts(&lay(&mut c, &s));
     for want in [
         "Box",
-        "closed polysurface",
-        "3 faces: Plane 2, Cylinder 1, closed",
+        "polysurface",
+        "PLANE 2, CYLINDER 1",
         "Layer 01",
-        "#C81E1E By Layer",
+        "(200, 30, 30)",
         "Dashed",
-        "0.35 mm",
+        "0.35",
         "Print width",
     ] {
         assert!(t.contains(&want.to_string()), "{want} in {t:?}");
     }
-    // Every row is clickable: a click asks the host to edit that field.
+    // Every editable row is clickable: a click asks the host to edit that field.
     for field in [
         PropField::Name,
         PropField::Layer,
@@ -489,23 +492,14 @@ fn properties_and_unbuilt_panels() {
         layer: "Layer 01".into(),
         color: [0, 0, 0],
         linetype: "Dashed".into(),
-        print_width: "0.35 mm".into(),
+        print_width: "0.35".into(),
         ..Default::default()
     });
     let t = texts(&lay(&mut c, &s));
     assert!(t.contains(&"2 objects".to_string()));
-    assert!(!t.contains(&"Geometry".to_string()), "no note, no row");
-    for o in &mut s.selection {
-        o.geometry_note = "faceted legacy geometry".into();
-    }
-    let t = texts(&lay(&mut c, &s));
-    assert!(t.contains(&"faceted legacy geometry".to_string()), "{t:?}");
-    s.selection[1].geometry_note.clear();
-    let t = texts(&lay(&mut c, &s));
-    assert_eq!(t.iter().filter(|x| *x == "(varies)").count(), 5, "{t:?}");
-    s.selection[0].geometry_note.clear();
-    let t = texts(&lay(&mut c, &s));
-    assert_eq!(t.iter().filter(|x| *x == "(varies)").count(), 4, "{t:?}");
+    assert!(!t.contains(&"PLANE 2, CYLINDER 1".to_string()), "no geometry block for many");
+    // Name, Type, Display Color source, Display Color differ.
+    assert_eq!(t.iter().filter(|x| *x == "varies").count(), 4, "{t:?}");
     assert!(
         t.contains(&"Layer 01".to_string()),
         "a shared value is shown"
@@ -527,11 +521,18 @@ fn ai_panel_converses_and_asks_before_changes() {
         ("assistant".into(), "Building it.".into()),
     ];
     let t = texts(&lay(&mut c, &s));
-    for want in ["Settings", "You: make a box", "AI: Building it.", "Send"] {
+    for want in [
+        "Settings",
+        "You",
+        "make a box",
+        "AI \u{b7} unverified",
+        "Building it.",
+        "Send",
+    ] {
         assert!(t.contains(&want.to_string()), "{want} in {t:?}");
     }
     assert!(
-        !t.iter().any(|x| x == "Approve"),
+        !t.iter().any(|x| x == "Approve once"),
         "no card without a change"
     );
     let f = c.frame().clone();
@@ -560,7 +561,7 @@ fn ai_panel_converses_and_asks_before_changes() {
     // The approval card.
     s.ai.review = Some("Approve AI change: Box (box Box)".into());
     let t = texts(&lay(&mut c, &s));
-    for want in ["Approve", "Decline"] {
+    for want in ["Approve once", "Reject"] {
         assert!(t.contains(&want.to_string()), "{want} in {t:?}");
     }
     assert!(
@@ -899,9 +900,8 @@ fn library_panel_lists_and_acts() {
     );
     let t = texts(&ops);
     for want in [
-        "Category: All",
+        "All assets",
         "+",
-        "\u{2026}",
         "Search your library\u{2026}",
         "Bolt",
         "Plate",
@@ -961,7 +961,7 @@ fn library_panel_lists_and_acts() {
     s.library.next_category();
     assert_eq!(s.library.category_id(), Some("c1"));
     let t = texts(&lay(&mut c, &s));
-    assert!(t.contains(&"Category: Fixtures".to_string()), "{t:?}");
+    assert!(t.contains(&"Fixtures".to_string()), "{t:?}");
     assert!(
         t.contains(&"Bolt".to_string()) && !t.contains(&"Plate".to_string()),
         "{t:?}"
@@ -1115,7 +1115,8 @@ fn layers_and_library_scroll_with_the_wheel() {
         .rect_of(&Target::LibraryAsset("a0".into()))
         .unwrap();
     let (x, y) = centre(tile);
-    for _ in 0..30 {
+    // Today's step is 65 px a notch (ui_core library_panel WHEEL_STEP_PX).
+    for _ in 0..60 {
         assert!(c.wheel(x, y, -1.0, &mut s));
         lay(&mut c, &s);
     }

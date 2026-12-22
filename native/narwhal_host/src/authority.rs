@@ -177,6 +177,14 @@ impl Authority {
         }
         .map_err(err)?;
         let mut doc = doc;
+        // MEASURED narwhal3d model.NarwhalModel.open: unnamed objects get app names, and a
+        // .3dm's plain breps and extrusions are adopted as exact masters (see
+        // host_document open_parity).
+        doc.assign_app_names();
+        if !is_narwhal(path) {
+            let (_, declined) = doc.adopt_exact_masters();
+            lost.extend(declined);
+        }
         // MEASURED file_commands.OpenCmd._open: an interchange (.3dm) file opens as a NEW
         // Untitled model; only a .narwhal project is adopted as the document's own file.
         if is_narwhal(path) {

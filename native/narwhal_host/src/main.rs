@@ -51,6 +51,12 @@ enum Ev {
     Click(f64, f64),
     /// A left drag: press at the first point, move, release at the second.
     Drag(f64, f64, f64, f64),
+    /// A left press with no release (a drag in progress when the frame is taken).
+    Press(f64, f64),
+    /// A right press with no release (opens press-time menus, e.g. a Library tile's).
+    RPress(f64, f64),
+    /// Let `ms` of wall time pass, then run the timed UI (hover tooltips).
+    Wait(u64),
 }
 
 fn replay(app: &mut App, events: &[Ev]) {
@@ -59,6 +65,22 @@ fn replay(app: &mut App, events: &[Ev]) {
             Ev::Type(t) => app.type_text(t),
             Ev::Cursor(x, y) => app.cursor(*x, *y),
             Ev::Click(x, y) => app.click(*x, *y),
+            Ev::Press(x, y) => app.press_with(*x, *y, false, false),
+            Ev::RPress(x, y) => {
+                app.cursor(*x, *y);
+                let right = narwhal_host_chrome::PointerButton::Right;
+                app.nav_press(*x, *y, right).unwrap_or_default()
+            }
+            Ev::Wait(ms) => {
+                // The timed UI ticks at 1/60 s through the wait, like the window loop.
+                let end = Instant::now() + std::time::Duration::from_millis(*ms);
+                let mut c = app.library_tick(Instant::now());
+                while Instant::now() < end {
+                    std::thread::sleep(std::time::Duration::from_millis(16));
+                    c = app.library_tick(Instant::now());
+                }
+                c
+            }
             Ev::Drag(x0, y0, x1, y1) => {
                 app.press_with(*x0, *y0, false, false);
                 app.cursor(*x1, *y1);
@@ -148,6 +170,17 @@ fn parse_from(arguments: impl IntoIterator<Item = std::ffi::OsString>) -> Result
                 let (x, y) = xy(&value()?, "--click")?;
                 a.events.push(Ev::Click(x, y))
             }
+            "--press" => {
+                let (x, y) = xy(&value()?, "--press")?;
+                a.events.push(Ev::Press(x, y))
+            }
+            "--rpress" => {
+                let (x, y) = xy(&value()?, "--rpress")?;
+                a.events.push(Ev::RPress(x, y))
+            }
+            "--wait" => a
+                .events
+                .push(Ev::Wait(value()?.parse().map_err(|_| "bad --wait")?)),
             "--drag" => {
                 let v = value()?;
                 let (a0, b0) = v.split_once(';').ok_or("--drag x0,y0;x1,y1")?;
@@ -699,6 +732,12 @@ mod window {
             // P-E6: the Library tile tooltip after the hover delay.
             let c = self.app.library_tick(Instant::now());
             self.apply(c);
+            if self.app.library_animating() {
+                // The hover fade steps at 1/60 s (ui_core HOVER_TICK_INTERVAL_S).
+                el.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(
+                    Instant::now() + std::time::Duration::from_millis(16),
+                ));
+            }
             // Startup jobs and a load in flight (#1136): polled, never waited for.
             if self.app.jobs_pending() {
                 let c = self.app.service_jobs();

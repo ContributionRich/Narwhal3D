@@ -7,7 +7,6 @@
 //! * the left tool panel: the active category's buttons (`build_context_scroll_snapshot`);
 //! * the right dock: tab rail (`ui_right_dock::dock_layout`), the Layers panel
 //!   (`layers_panel::list_layout`, `click_action`, ui_core glyphs) and the Properties
-//!   panel (`object_properties::aggregate_values`).
 //!
 //! The chrome draws into a ui_core [`DrawList`] (ABI 4) that `narwhal_ui_paint_wgpu`
 //! paints, records the boxes it drew, and hit-tests input against exactly those boxes,
@@ -32,7 +31,6 @@ use glyph::Glyph;
 use metrics as m;
 use narwhal_ui_core::draw_list::{DrawList, DrawListError};
 use narwhal_ui_core::layers_panel::{self, LayersMetrics};
-use narwhal_ui_core::object_properties::{aggregate_values, AggregateState};
 use narwhal_ui_core::theme::{token_rgb, ThemeId};
 use narwhal_ui_core::{toolbar, ui_right_dock};
 pub use panels::ai::{AiField, AiPanel};
@@ -40,7 +38,6 @@ pub use panels::dialog::{Answer, Dialog, DialogInput, DialogKey, Outcome};
 pub use panels::display::DisplayPanel;
 pub use panels::library::{LibraryAsset, LibraryPanel};
 pub use panels::report::ReportPanel;
-use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// `[x0, y0, x1, y1]`, list coordinates (y up).
@@ -113,28 +110,135 @@ pub struct LayerRow {
     pub locked: bool,
 }
 
-/// One selected object's displayed properties.
+/// One selected object's displayed properties, in today's words (narwhal3d
+/// `ui._object_properties`): sources are `layer`/`custom`/`material`/`display`/`parent`,
+/// colours `(r, g, b)`, and an empty value reads "unavailable".
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SelectedObject {
     pub name: String,
+    /// Today's kind word: point, curve, surface, polysurface, extrusion, mesh.
     pub type_name: String,
-    pub exact_summary: String,
     pub layer: String,
-    /// The colour it draws with, and its source ("By Layer", "" for its own).
+    pub display_color_source: String,
+    /// The colour it draws with.
     pub color: [u8; 3],
-    pub color_source: String,
     pub linetype: String,
-    pub material: String,
-    /// The print colour, and its source.
-    pub print_color: [u8; 3],
-    pub print_color_source: String,
-    pub print_width: String,
-    /// What the geometry is when that matters ("faceted legacy geometry"); "" for none.
-    pub geometry_note: String,
-    /// "Yes" when the object is not printed (openNURBS: a print width below 0), "No".
-    pub no_print: String,
-    /// The linetype pattern scale, or why it is not shown.
+    pub linetype_source: String,
     pub linetype_scale: String,
+    pub print_color_source: String,
+    pub print_width_source: String,
+    pub print_color: [u8; 3],
+    pub print_width: String,
+    pub no_print: String,
+    /// OURS (native extra, editable): the render material; today has no Material row.
+    pub material: String,
+    /// The exact-geometry rows after the attributes (bridge.object_details without
+    /// measuring): Description, Faces, Edges, Vertices, Face types, Airtight,
+    /// Representation, Source for a solid; computed by the host from the exact kernel.
+    pub geometry: Vec<(String, String)>,
+}
+
+/// `text` cut to fit `width` px at `size`, ending in an ellipsis when cut (today's
+/// `ui._clip_text`).
+fn clip_text(text: &str, width: f64, size: f64, measure: &mut Measure) -> String {
+    if width <= 0.0 {
+        return String::new();
+    }
+    if measure(text, size) <= width {
+        return text.to_string();
+    }
+    let mut cut: Vec<char> = text.chars().collect();
+    while !cut.is_empty() && measure(&format!("{}…", cut.iter().collect::<String>()), size) > width {
+        cut.pop();
+    }
+    if cut.is_empty() {
+        String::new()
+    } else {
+        format!("{}…", cut.iter().collect::<String>())
+    }
+}
+
+/// One Properties row, as today's `ui.properties_rows` lists them.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PropRow {
+    /// A label (may be empty) and its value; `field` is what a click edits.
+    Text {
+        label: String,
+        value: String,
+        field: Option<PropField>,
+    },
+    /// An empty spacer row.
+    Blank,
+    /// The Details button (measuring is deferred until asked).
+    Details,
+}
+
+/// Today's Properties rows for `selection` (`rightpanel.property_rows` + the single-object
+/// geometry block of `ui.properties_rows`), `details` the measured rows once asked for.
+pub fn property_rows(selection: &[SelectedObject], details: &[(String, String)]) -> Vec<PropRow> {
+    let text = |l: &str, v: String, f: Option<PropField>| PropRow::Text {
+        label: l.into(),
+        value: v,
+        field: f,
+    };
+    if selection.is_empty() {
+        return vec![text("", "No object selected".into(), None)];
+    }
+    let mut rows = Vec::new();
+    if selection.len() > 1 {
+        rows.push(text("Selected", format!("{} objects", selection.len()), None));
+    }
+    let agg = |f: &dyn Fn(&SelectedObject) -> String| {
+        let first = f(&selection[0]);
+        if selection.iter().skip(1).any(|o| f(o) != first) {
+            "varies".to_string()
+        } else if first.is_empty() {
+            "unavailable".to_string()
+        } else {
+            first
+        }
+    };
+    let rgb = |c: [u8; 3]| format!("({}, {}, {})", c[0], c[1], c[2]);
+    use PropField as F;
+    let ordered: [(&str, &dyn Fn(&SelectedObject) -> String, Option<PropField>); 14] = [
+        ("Type", &|o| o.type_name.clone(), None),
+        ("Name", &|o| o.name.clone(), Some(F::Name)),
+        ("Layer", &|o| o.layer.clone(), Some(F::Layer)),
+        ("Display Color source", &|o| o.display_color_source.clone(), Some(F::Color)),
+        ("Display Color", &|o| rgb(o.color), Some(F::Color)),
+        ("Linetype", &|o| o.linetype.clone(), Some(F::Linetype)),
+        ("Linetype source", &|o| o.linetype_source.clone(), Some(F::Linetype)),
+        ("Linetype scale", &|o| o.linetype_scale.clone(), None),
+        ("Print source", &|o| o.print_color_source.clone(), Some(F::PrintColor)),
+        ("Print width source", &|o| o.print_width_source.clone(), Some(F::PrintWidth)),
+        ("Print color", &|o| rgb(o.print_color), Some(F::PrintColor)),
+        ("Print width", &|o| o.print_width.clone(), Some(F::PrintWidth)),
+        ("No print", &|o| o.no_print.clone(), None),
+        // OURS: native keeps its editable Material row after today's rows.
+        ("Material", &|o| o.material.clone(), Some(F::Material)),
+    ];
+    for (label, f, field) in ordered {
+        if label == "Name" && selection.iter().all(|o| o.name.is_empty()) {
+            rows.push(text(label, String::new(), field));
+            continue;
+        }
+        rows.push(text(label, agg(f), field));
+    }
+    if let [one] = selection {
+        rows.push(PropRow::Blank);
+        for (k, v) in &one.geometry {
+            if !matches!(k.as_str(), "Type" | "Name" | "Layer") {
+                rows.push(text(k, v.clone(), None));
+            }
+        }
+        rows.push(PropRow::Blank);
+        if details.is_empty() {
+            rows.push(PropRow::Details);
+        } else {
+            rows.extend(details.iter().map(|(k, v)| text(k, v.clone(), None)));
+        }
+    }
+    rows
 }
 
 /// An editable Properties row.
@@ -182,7 +286,8 @@ pub struct ChromeState {
     /// list; the reference panel is a scrolling list). Clamped when drawn.
     pub layers_scroll: usize,
     /// Library tile grid scroll, in tile rows. Clamped when drawn.
-    pub library_scroll: usize,
+    /// The Library grid scroll (px at the current scale, today's `_scroll`).
+    pub library_scroll: f64,
     /// The Layers search field (the Python app's `layer_search`): its text filters the
     /// rows case-insensitively (ui_core `filter_layer_indices`); `layer_search_focused`
     /// is whether it has the keyboard.
@@ -281,7 +386,7 @@ impl Default for ChromeState {
             ai: AiPanel::default(),
             osnap: Vec::new(),
             layers_scroll: 0,
-            library_scroll: 0,
+            library_scroll: 0.0,
             layer_query: String::new(),
             layer_search_focused: false,
             layer_edit: None,
@@ -368,6 +473,8 @@ pub enum Target {
     LibraryAdd,
     LibrarySearch,
     LibraryAsset(String),
+    /// A Library tile's "..." button: the asset's menu.
+    LibraryAssetMore(String),
     /// Library header "..." (the Library menu: packages, categories).
     LibraryManage,
     /// Library form (P-E3/E4): name box, category box, "+" new category, Submit, Cancel.
@@ -640,7 +747,7 @@ pub struct Chrome {
     /// The AI transcript's largest scroll (lines), as drawn.
     ai_max: std::cell::Cell<usize>,
     layers_max: std::cell::Cell<usize>,
-    library_max: std::cell::Cell<usize>,
+    library_max: std::cell::Cell<f64>,
     /// Category strip horizontal scroll (physical px) and the strip/limit last drawn.
     category_scroll: f64,
     category_strip: Rect,
@@ -672,6 +779,11 @@ struct Flyout {
     source: usize,
     buttons: Vec<Button>,
 }
+
+/// Today's dock card: inset from the window edge and status bar, corner radius
+/// (px at scale 1; MEASURED from today's 0.8-scale screenshots: 2 px, 6 px).
+const DOCK_CARD_INSET: f64 = 2.5;
+const DOCK_CARD_RADIUS: f64 = 7.5;
 
 /// First image id the chrome uses (hosts keep lower ids for their own images).
 pub const ICON_ID_BASE: u32 = 1000;
@@ -898,7 +1010,7 @@ impl Chrome {
             ai_max: std::cell::Cell::new(0),
             report_rows: std::cell::RefCell::new(Vec::new()),
             layers_max: std::cell::Cell::new(0),
-            library_max: std::cell::Cell::new(0),
+            library_max: std::cell::Cell::new(0.0),
         })
     }
 
@@ -1154,6 +1266,12 @@ impl Chrome {
     pub fn open_menu(&self) -> Option<&[usize]> {
         self.open.as_deref()
     }
+    /// The open dock panel's body (below its title row) as last drawn, list
+    /// coordinates.
+    pub fn panel_body(&self) -> Option<Rect> {
+        self.panel_body.get()
+    }
+
     pub fn frame(&self) -> &Frame {
         &self.frame
     }
@@ -1255,7 +1373,7 @@ impl Chrome {
             self.draw_dropdowns(l, width, &regions, t, bar_scale(s), measure, &mut hits)?;
         }
         // P-E6: Library tooltip and drag ghost, over everything.
-        self.draw_library_overlay(l, state, measure)?;
+        self.draw_library_overlay(l, width, height, state, measure, &mut hits)?;
         self.frame = Frame {
             width,
             height,
@@ -1771,6 +1889,12 @@ impl Chrome {
             return Ok(());
         }
         hits.push((band, Target::Surface));
+        // Today's dock is one rounded card (rail + panel) on the app background,
+        // 2 px in from the window's right edge and from the status bar (MEASURED
+        // from today's screenshots, 1500x950 at 0.8: card x..1497, y..912).
+        l.rect(band, rgba(t, "APP_BG"))?;
+        let inset = (DOCK_CARD_INSET * s).round();
+        let band = [band[0], band[1] + inset, band[2] - inset, band[3]];
         let dock = ui_right_dock::dock_layout(
             band[2] - band[0],
             band[3] - band[1],
@@ -1787,10 +1911,16 @@ impl Chrome {
                 b[3] + band[1],
             ]
         };
-        l.rect(at(dock.strip), rgba(t, "RAIL_BG"))?;
+        let strip = at(dock.strip);
         let body = at(dock.body);
+        let card = [strip[0], band[1], band[2], band[3]];
+        let radius = DOCK_CARD_RADIUS * s;
+        round_rect(l, card, radius, rgba(t, "RAIL_BG"), Some(rgba(t, "BORDER")))?;
         if state.docked_open() {
-            l.rect(body, rgba(t, "PANEL_BG"))?;
+            // The panel's right corners follow the card; its left edge meets the rail.
+            let inner = [body[0], card[1] + 1.0, card[2] - 1.0, card[3] - 1.0];
+            round_rect(l, inner, (radius - 1.0).max(0.0), rgba(t, "PANEL_BG"), None)?;
+            l.rect([inner[0], inner[1], inner[0] + radius, inner[3]], rgba(t, "PANEL_BG"))?;
         }
         l.rect(
             [body[0], body[1], body[0] + 1.0, body[3]],
@@ -1802,7 +1932,10 @@ impl Chrome {
             let b = at(*b);
             let active = state.dock_open && *tab == state.dock_tab;
             if active {
-                l.rect(b, rgba(t, "PANEL_BG"))?;
+                // MEASURED narwhal3d/ui.py right band: a soft accent fill (to the rail's
+                // border) with a 3 px accent bar on the tab's left edge.
+                l.rect([b[0], b[1], b[2] - 1.0, b[3]], rgba(t, "ACCENT_SOFT"))?;
+                l.rect([b[0], b[1], b[0] + 3.0 * s, b[3]], rgba(t, "ACCENT"))?;
             } else if self.hover == Some(Target::DockTab(*tab)) {
                 l.rect(b, rgba(t, "TOOL_HOVER"))?;
             }
@@ -1824,7 +1957,7 @@ impl Chrome {
             let colour = if active {
                 "RAIL_ACTIVE_TEXT"
             } else {
-                "TEXT_MUTED"
+                "TEXT"
             };
             l.text(
                 cx - tw / 2.0,
@@ -1954,9 +2087,15 @@ impl Chrome {
         self.panel_body.set(Some(content));
         self.dropdown_anchor.set(None);
         self.ai_models_anchor.set(None);
+        // Library: today's title-row "+" (Add to Library) and "..." (Library menu),
+        // ui_core plan_draw add_rect / manage_rect, left of the window buttons.
+        if state.dock_tab == DockTab::Library {
+            let (add, manage) = panels::library::title_buttons(title, swap[0] - 3.0 * s, s);
+            self.library_title_buttons(l, add, manage, state, measure, hits)?;
+        }
         match state.dock_tab {
             DockTab::Layers => self.draw_layers(l, content, state, hits)?,
-            DockTab::Properties => self.draw_properties(l, content, state, hits)?,
+            DockTab::Properties => self.draw_properties(l, content, state, measure, hits)?,
             DockTab::Display => self.draw_display(l, content, state, hits)?,
             DockTab::BugReport => self.draw_report(l, content, state, measure, hits)?,
             DockTab::Library => self.draw_library(l, content, state, measure, hits)?,
@@ -1965,7 +2104,12 @@ impl Chrome {
         if state.dock_tab == DockTab::AiAssistant {
             self.dropdown_anchor.set(self.ai_models_anchor.get());
         }
-        if let (true, Some(a)) = (state.dropdown_open, self.dropdown_anchor.get()) {
+        // The Library's menus draw over everything (draw_library_overlay).
+        if let (true, Some(a), false) = (
+            state.dropdown_open,
+            self.dropdown_anchor.get(),
+            state.dock_tab == DockTab::Library,
+        ) {
             self.draw_dropdown(l, a, state, hits)?;
         }
         Ok(())
@@ -2104,8 +2248,13 @@ impl Chrome {
             DockTab::Layers => {
                 state.layers_scroll = step(state.layers_scroll, 3, self.layers_max.get())
             }
+            // ui_core library_panel WHEEL_STEP_PX per notch, clamped by the layout.
             DockTab::Library => {
-                state.library_scroll = step(state.library_scroll, 1, self.library_max.get())
+                let by = narwhal_ui_core::library_panel::WHEEL_STEP_PX * state.scale;
+                let max = self.library_max.get();
+                state.library_scroll = (state.library_scroll.min(max)
+                    - notches.signum() * notches.abs().round().max(1.0) * by)
+                    .clamp(0.0, max);
             }
             // The transcript: up shows older lines (scroll counts from the newest).
             DockTab::AiAssistant => {
@@ -2589,266 +2738,64 @@ impl Chrome {
         Ok(())
     }
 
+    /// Today's `ui._draw_properties_panel`: label/value rows top-down at 11 px, labels
+    /// in LAYER_DIM grey clipped to min(42 %, 84 px), values in TEXT_MUTED, one 26 px row
+    /// each; the Details button is a grey bordered box.
     fn draw_properties(
         &self,
         l: &mut DrawList,
         body: Rect,
         state: &ChromeState,
+        measure: &mut Measure,
         hits: &mut Vec<(Rect, Target)>,
     ) -> Result<(), DrawListError> {
         let (t, s) = (state.theme, state.scale);
-        let x = body[0] + m::HEADER_TEXT_X * s;
-        let row_h = m::PROPS_ROW_H * s;
-        let mut top = body[3] - 4.0 * s;
-        let font = 12.0 * s;
+        let size = 11.0 * s;
+        let line_h = m::PROPS_ROW_H * s;
+        let pad = 5.0 * s;
+        let label_w = ((body[2] - body[0]) * 0.42).min(m::PROPS_LABEL_W * s);
+        let dim = rgb8([0x9A, 0x9A, 0x9A]); // views.LAYER_DIM
+        let ink = rgba(t, "TEXT_MUTED");
         l.clip_push(
             body[0] as i32,
             body[1] as i32,
             (body[2] - body[0]) as i32,
             (body[3] - body[1]).max(0.0) as i32,
         )?;
-        if state.selection.is_empty() {
-            l.text(
-                x,
-                top - row_h + 8.0 * s,
-                font,
-                0,
-                rgba(t, "TEXT_MUTED"),
-                state.document_info.as_bytes(),
-            )?;
-            l.clip_pop()?;
-            return Ok(());
-        }
-        if state.selection.len() > 1 {
-            let head = format!("{} objects", state.selection.len());
-            l.text(
-                x,
-                top - row_h + 8.0 * s,
-                font,
-                0,
-                rgba(t, "TEXT_STRONG"),
-                head.as_bytes(),
-            )?;
-            top -= row_h;
-        }
-        let agg = |f: &dyn Fn(&SelectedObject) -> serde_json::Value| {
-            let values: Vec<_> = state.selection.iter().map(f).collect();
-            aggregate_values(&values)
-        };
-        for (label, value) in [
-            ("Type", agg(&|o| json!(o.type_name))),
-            ("Exact geometry", agg(&|o| json!(o.exact_summary))),
-        ] {
-            let text = if value.state == AggregateState::Same {
-                value
-                    .value
-                    .and_then(|v| v.as_str().map(str::to_owned))
-                    .unwrap_or_default()
-            } else {
-                "(varies)".into()
-            };
-            let y0 = top - row_h;
-            l.text(
-                x,
-                y0 + 8.0 * s,
-                font,
-                0,
-                rgba(t, "TEXT_MUTED"),
-                label.as_bytes(),
-            )?;
-            l.text(
-                x + m::PROPS_LABEL_W * s,
-                y0 + 8.0 * s,
-                font,
-                0,
-                rgba(t, "TEXT"),
-                text.as_bytes(),
-            )?;
-            top -= row_h;
-        }
-        let swatch = |c: [u8; 3], src: &str| json!([c[0], c[1], c[2], src]);
-        let fields: [(&str, PropField, _); 7] = [
-            ("Name", PropField::Name, agg(&|o| json!(o.name))),
-            ("Layer", PropField::Layer, agg(&|o| json!(o.layer))),
-            (
-                "Color",
-                PropField::Color,
-                agg(&|o| swatch(o.color, &o.color_source)),
-            ),
-            ("Linetype", PropField::Linetype, agg(&|o| json!(o.linetype))),
-            ("Material", PropField::Material, agg(&|o| json!(o.material))),
-            (
-                "Print color",
-                PropField::PrintColor,
-                agg(&|o| swatch(o.print_color, &o.print_color_source)),
-            ),
-            (
-                "Print width",
-                PropField::PrintWidth,
-                agg(&|o| json!(o.print_width)),
-            ),
-        ];
-        for (label, field, value) in fields {
-            let y0 = top - row_h;
-            hits.push(([body[0], y0, body[2], y0 + row_h], Target::Property(field)));
-            l.text(
-                x,
-                y0 + 8.0 * s,
-                font,
-                0,
-                rgba(t, "TEXT_MUTED"),
-                label.as_bytes(),
-            )?;
-            let vx = x + m::PROPS_LABEL_W * s;
-            match value.state {
-                AggregateState::Same
-                    if matches!(field, PropField::Color | PropField::PrintColor) =>
-                {
-                    let c = value.value.clone().unwrap_or_default();
-                    let c = [0, 1, 2].map(|k| c[k].as_u64().unwrap_or(0) as u8);
-                    let sw = [vx, y0 + 6.0 * s, vx + 28.0 * s, y0 + row_h - 6.0 * s];
-                    l.rect(sw, rgba(t, "BORDER_STRONG"))?;
-                    l.rect(
-                        [sw[0] + 1.0, sw[1] + 1.0, sw[2] - 1.0, sw[3] - 1.0],
-                        rgb8(c),
-                    )?;
-                    let src = value
-                        .value
-                        .as_ref()
-                        .and_then(|v| v[3].as_str())
-                        .unwrap_or("");
-                    let hex = format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]);
-                    let hex = if src.is_empty() {
-                        hex
-                    } else {
-                        format!("{hex} {src}")
-                    };
-                    l.text(
-                        sw[2] + 6.0 * s,
-                        y0 + 8.0 * s,
-                        font,
-                        0,
-                        rgba(t, "TEXT"),
-                        hex.as_bytes(),
-                    )?;
-                }
-                AggregateState::Same => {
-                    let v = value.value.clone().unwrap_or_default();
-                    let text = v.as_str().unwrap_or("");
-                    l.text(vx, y0 + 8.0 * s, font, 0, rgba(t, "TEXT"), text.as_bytes())?;
-                }
-                _ => {
-                    l.text(
-                        vx,
-                        y0 + 8.0 * s,
-                        font,
-                        0,
-                        rgba(t, "TEXT_MUTED"),
-                        b"(varies)",
-                    )?;
-                }
+        let mut y = body[3] - pad - size;
+        for row in property_rows(&state.selection, &state.properties_details) {
+            if y < body[1] + pad {
+                break;
             }
-            top = y0;
-        }
-        // Read-only: Linetype scale and No print (the Python app's conditional rows).
-        for (label, value) in [
-            ("Linetype scale", agg(&|o| json!(o.linetype_scale))),
-            ("No print", agg(&|o| json!(o.no_print))),
-        ] {
-            let text = match value.state {
-                AggregateState::Same => value
-                    .value
-                    .and_then(|v| v.as_str().map(str::to_string))
-                    .unwrap_or_default(),
-                _ => "(varies)".to_string(),
-            };
-            let y0 = top - row_h;
-            l.text(
-                x,
-                y0 + 8.0 * s,
-                font,
-                0,
-                rgba(t, "TEXT_MUTED"),
-                label.as_bytes(),
-            )?;
-            l.text(
-                x + m::PROPS_LABEL_W * s,
-                y0 + 8.0 * s,
-                font,
-                0,
-                rgba(t, "TEXT"),
-                text.as_bytes(),
-            )?;
-            top = y0;
-        }
-        // Read-only: what the geometry is, when the selection carries a note.
-        let note = agg(&|o| json!(o.geometry_note));
-        let note = match note.state {
-            AggregateState::Same => note
-                .value
-                .and_then(|v| v.as_str().map(str::to_string))
-                .unwrap_or_default(),
-            _ => "(varies)".to_string(),
-        };
-        if !note.is_empty() {
-            let y0 = top - row_h;
-            hits.push(([body[0], y0, body[2], y0 + row_h], Target::Surface));
-            l.text(x, y0 + 8.0 * s, font, 0, rgba(t, "TEXT_MUTED"), b"Geometry")?;
-            l.text(
-                x + m::PROPS_LABEL_W * s,
-                y0 + 8.0 * s,
-                font,
-                0,
-                rgba(t, "TEXT"),
-                note.as_bytes(),
-            )?;
-            top = y0;
-        }
-        // One object: its Details measurements, or the button that asks for them
-        // (measuring is deferred until asked, as the Python app's DETAILS_BUTTON).
-        if state.selection.len() == 1 {
-            top -= row_h / 2.0;
-            if state.properties_details.is_empty() {
-                let b = [x, top - row_h + 3.0 * s, x + 96.0 * s, top - 3.0 * s];
-                let hover = self.hover == Some(Target::PropertiesDetails);
-                l.rect(b, rgba(t, "BORDER"))?;
-                l.rect(
-                    [b[0] + 1.0, b[1] + 1.0, b[2] - 1.0, b[3] - 1.0],
-                    rgba(t, if hover { "TOOL_HOVER" } else { "LIST_BG" }),
-                )?;
-                l.text(
-                    b[0] + 10.0 * s,
-                    b[1] + 6.0 * s,
-                    font,
-                    0,
-                    rgba(t, "TEXT"),
-                    b"Details...",
-                )?;
-                hits.push((b, Target::PropertiesDetails));
-            } else {
-                for (label, value) in &state.properties_details {
-                    let y0 = top - row_h;
-                    l.text(
-                        x,
-                        y0 + 8.0 * s,
-                        font,
-                        0,
-                        rgba(t, "TEXT_MUTED"),
-                        label.as_bytes(),
-                    )?;
-                    l.text(
-                        x + m::PROPS_LABEL_W * s,
-                        y0 + 8.0 * s,
-                        font,
-                        0,
-                        rgba(t, "TEXT"),
-                        value.as_bytes(),
-                    )?;
-                    top = y0;
+            match row {
+                PropRow::Blank => y -= line_h,
+                PropRow::Details => {
+                    let bw = measure("Details", size) + 4.0 * pad;
+                    let b = [body[0] + pad, y - pad, body[0] + pad + bw, y + size + pad];
+                    let hover = self.hover == Some(Target::PropertiesDetails);
+                    l.rect(b, rgb8([140, 140, 148]))?;
+                    let fill = if hover { rgb8([232, 232, 236]) } else { rgb8([219, 219, 224]) };
+                    l.rect([b[0] + 1.0, b[1] + 1.0, b[2] - 1.0, b[3] - 1.0], fill)?;
+                    l.text(b[0] + 2.0 * pad, y, size, 0, rgb8([26, 26, 26]), b"Details")?;
+                    hits.push((b, Target::PropertiesDetails));
+                    y -= line_h + pad;
+                }
+                PropRow::Text { label, value, field } => {
+                    if let Some(f) = field {
+                        let r = [body[0], y - (line_h - size) / 2.0, body[2], y + size + (line_h - size) / 2.0];
+                        hits.push((r, Target::Property(f)));
+                    }
+                    if !label.is_empty() {
+                        let lt = clip_text(&label, label_w - pad, size, measure);
+                        l.text(body[0] + pad, y, size, 0, dim, lt.as_bytes())?;
+                    }
+                    let vx = body[0] + if label.is_empty() { pad } else { label_w };
+                    let vt = clip_text(&value, body[2] - vx - pad, size, measure);
+                    l.text(vx, y, size, 0, ink, vt.as_bytes())?;
+                    y -= line_h;
                 }
             }
         }
-        let _ = top;
         l.clip_pop()?;
         Ok(())
     }
@@ -3534,6 +3481,7 @@ impl Chrome {
             | Target::LibraryManage
             | Target::LibrarySearch
             | Target::LibraryAsset(_)
+            | Target::LibraryAssetMore(_)
             | Target::LibraryFormName
             | Target::LibraryFormCategory
             | Target::LibraryFormNewCategory

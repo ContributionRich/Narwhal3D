@@ -132,6 +132,12 @@ mod sys {
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
+        pub fn nhd_brep_data_raw(
+            bytes: *const u8,
+            n: usize,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
         pub fn nhd_geometry_what(
             bytes: *const u8,
             n: usize,
@@ -572,6 +578,10 @@ mod imp {
     }
     pub fn geometry_validity(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         call!(nhd_geometry_validity(bytes.as_ptr(), bytes.len()))
+    }
+    /// A brep's or extrusion's raw edges, faces and loops (`nhd_brep_data_raw`).
+    pub fn brep_data_raw(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        call!(nhd_brep_data_raw(bytes.as_ptr(), bytes.len()))
     }
     pub fn geometry_what(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         call!(nhd_geometry_what(bytes.as_ptr(), bytes.len()))

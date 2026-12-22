@@ -739,6 +739,113 @@ uint8_t* nhd_geometry_what(const uint8_t* bytes, size_t n, size_t* size, char** 
         ON_BoundingBox box = g->BoundingBox();
         for (int i = 0; i < 3; ++i) o.f64(box.m_min[i]);
         for (int i = 0; i < 3; ++i) o.f64(box.m_max[i]);
+        // Curve shape facts, as rhino3dm's IsCircle()/IsArc()/IsEllipse()/IsLinear()/
+        // IsPolyline() (ON_ZERO_TOLERANCE), TryGetCircle/TryGetArc(1e-9), IsRational,
+        // PolylineCurve.PointCount, PolyCurve.SegmentCount (narwhal3d bridge._curve_details).
+        if (const ON_Curve* c = ON_Curve::Cast(g.get())) {
+            // rhino3dm: IsCircle() = IsArc(tol) && arc.IsCircle(); TryGet*(1e-9).
+            uint8_t flags = 0;
+            ON_Arc probe;
+            if (c->IsArc(nullptr, &probe, ON_ZERO_TOLERANCE)) { flags |= 2; if (probe.IsCircle()) flags |= 1; }
+            if (c->IsEllipse(nullptr, nullptr, ON_ZERO_TOLERANCE)) flags |= 4;
+            if (c->IsLinear(ON_ZERO_TOLERANCE)) flags |= 8;
+            if (c->IsPolyline(nullptr, nullptr)) flags |= 16;
+            ON_NurbsCurve nc;
+            if (c->GetNurbForm(nc) >= 1 && nc.IsRational()) flags |= 32;
+            double center[3] = {0, 0, 0}, radius = -1;
+            ON_Arc arc;
+            if ((flags & 2) && c->IsArc(nullptr, &arc, 1e-9) && ((flags & 1) == 0 || arc.IsCircle())) {
+                for (int i = 0; i < 3; ++i) center[i] = arc.Center()[i];
+                radius = arc.Radius();
+            }
+            o.u8(flags);
+            for (double v : center) o.f64(v);
+            o.f64(radius);
+            const ON_PolylineCurve* pl = ON_PolylineCurve::Cast(c);
+            const ON_PolyCurve* pc = ON_PolyCurve::Cast(c);
+            o.i32(pl ? pl->PointCount() : -1);
+            o.i32(pc ? pc->Count() : -1);
+        }
+        // Extrusion facts (bridge._extrusion_rows): caps, profiles, path.
+        if (const ON_Extrusion* e = ON_Extrusion::Cast(g.get())) {
+            o.u8(e->IsCapped() == 3 || e->IsCapped() == 2 ? 1 : 0);  // top (end)
+            o.u8(e->IsCapped() == 3 || e->IsCapped() == 1 ? 1 : 0);  // bottom (start)
+            const int n = e->ProfileCount();
+            o.i32(n);
+            std::unique_ptr<ON_Curve> prof(n >= 1 ? e->Profile3d(0, 0.0) : nullptr);
+            o.str(prof ? ON_wString(prof->ClassId()->ClassName()) : ON_wString());
+            o.u8(prof && prof->IsClosed() ? 1 : 0);
+            const ON_PolyCurve* ppc = prof ? ON_PolyCurve::Cast(prof.get()) : nullptr;
+            o.i32(ppc ? ppc->Count() : -1);
+            for (int i = 0; i < 3; ++i) o.f64(e->PathStart()[i]);
+            for (int i = 0; i < 3; ++i) o.f64(e->PathEnd()[i]);
+        }
+        r = give(o.b, size);
+    });
+    return r;
+}
+
+// bridge.brep_data's raw input for a brep or extrusion (rhino3dm ToBrep(False) =
+// BrepForm()): every edge's ToNurbsCurve (ON_BrepEdge::NurbsCurve), every face's
+// ToNurbsSurface (GetNurbForm at 0.0) with homogeneous CVs (GetCV, as rhino3dm's Points),
+// m_bRev, and each loop's outer flag and trims (m_ei, m_bRev3d). Nothing is resampled.
+uint8_t* nhd_brep_data_raw(const uint8_t* bytes, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto g = typed_from<ON_Geometry>(Bytes(bytes, bytes + n), "geometry");
+        std::unique_ptr<ON_Brep> owned;
+        const ON_Brep* brep = ON_Brep::Cast(g.get());
+        if (!brep) {
+            if (const ON_Extrusion* e = ON_Extrusion::Cast(g.get())) owned.reset(e->BrepForm());
+            brep = owned.get();
+        }
+        if (!brep) throw std::runtime_error("not a brep or extrusion");
+        Out o;
+        o.u32(static_cast<uint32_t>(brep->m_E.Count()));
+        for (int i = 0; i < brep->m_E.Count(); ++i) {
+            std::unique_ptr<ON_NurbsCurve> nc(brep->m_E[i].NurbsCurve());
+            if (!nc) throw std::runtime_error("an edge has no NURBS form");
+            o.u32(static_cast<uint32_t>(nc->Degree()));
+            o.u8(nc->IsRational() ? 1 : 0);
+            o.u8(nc->IsPeriodic() ? 1 : 0);
+            o.u32(static_cast<uint32_t>(nc->CVCount()));
+            for (int k = 0; k < nc->CVCount(); ++k) {
+                ON_4dPoint p; nc->GetCV(k, p);
+                o.f64(p.x); o.f64(p.y); o.f64(p.z); o.f64(p.w);
+            }
+            o.u32(static_cast<uint32_t>(nc->KnotCount()));
+            for (int k = 0; k < nc->KnotCount(); ++k) o.f64(nc->Knot(k));
+        }
+        o.u32(static_cast<uint32_t>(brep->m_F.Count()));
+        for (int fi = 0; fi < brep->m_F.Count(); ++fi) {
+            const ON_BrepFace& f = brep->m_F[fi];
+            ON_NurbsSurface ns;
+            if (!f.GetNurbForm(ns, 0.0)) throw std::runtime_error("a face has no NURBS form");
+            o.u32(static_cast<uint32_t>(ns.Degree(0))); o.u32(static_cast<uint32_t>(ns.Degree(1)));
+            o.u32(static_cast<uint32_t>(ns.CVCount(0))); o.u32(static_cast<uint32_t>(ns.CVCount(1)));
+            o.u8(ns.IsRational() ? 1 : 0);
+            o.u8(f.m_bRev ? 1 : 0);
+            for (int i = 0; i < ns.CVCount(0); ++i)
+                for (int j = 0; j < ns.CVCount(1); ++j) {
+                    ON_4dPoint p; ns.GetCV(i, j, p);
+                    o.f64(p.x); o.f64(p.y); o.f64(p.z); o.f64(p.w);
+                }
+            for (int d = 0; d < 2; ++d) {
+                o.u32(static_cast<uint32_t>(ns.KnotCount(d)));
+                for (int k = 0; k < ns.KnotCount(d); ++k) o.f64(ns.Knot(d, k));
+            }
+            o.u32(static_cast<uint32_t>(f.m_li.Count()));
+            for (int li = 0; li < f.m_li.Count(); ++li) {
+                const ON_BrepLoop& loop = brep->m_L[f.m_li[li]];
+                o.u8(loop.m_type == ON_BrepLoop::outer ? 1 : 0);
+                o.u32(static_cast<uint32_t>(loop.m_ti.Count()));
+                for (int ti = 0; ti < loop.m_ti.Count(); ++ti) {
+                    const ON_BrepTrim& t = brep->m_T[loop.m_ti[ti]];
+                    o.i32(t.m_ei);
+                    o.u8(t.m_bRev3d ? 1 : 0);
+                }
+            }
+        }
         r = give(o.b, size);
     });
     return r;

@@ -45,8 +45,9 @@ pub mod states;
 pub mod vector_import;
 pub use audit::{AuditIssue, AuditKind};
 pub use io::{step_unit, DEFAULT_MESH_ANGLE_DEG, MESH_DERIVED};
-pub use properties::{GeometryFacts, Representation, WhatReport};
+pub use properties::{CurveFacts, ExtrusionFacts, GeometryFacts, Representation, WhatReport};
 mod narwhal;
+mod open_parity;
 mod occt;
 mod recipe;
 
@@ -671,6 +672,12 @@ pub struct Document {
     /// sha256 hex -> exact master bytes, for `native_master_ref` recipes (never pruned:
     /// Undo may bring back a recipe naming any of them, as kernel._REF_BYTES).
     pub(crate) ref_bytes: HashMap<String, Arc<[u8]>>,
+    /// Names given at open (`assign_app_names`): id -> (the file's name, the app's).
+    pub(crate) app_names: HashMap<Id, (String, String)>,
+    /// Masters adopted at open from a file object's own faces (`adopt_exact_masters`):
+    /// id -> the master's sha256. While the object still has that master, a .3dm save
+    /// writes the file's object as it was (today: a reopened file adopts it again).
+    pub(crate) adopted: HashMap<Id, [u8; 32]>,
 }
 
 impl Document {
@@ -830,6 +837,8 @@ impl Document {
             saved_state: Some(0),
             contract: None,
             ref_bytes: HashMap::new(),
+            app_names: HashMap::new(),
+            adopted: HashMap::new(),
         };
         for object in export.objects {
             if doc.objects.contains_key(&object.id) {
@@ -1838,7 +1847,12 @@ impl Document {
             // A master with no recipe at all (a STEP import, a local edit, a Boolean of
             // masters): a plain .3dm carries its exact bytes as a `native_master` recipe,
             // as the app's occt_backend.native_master_recipe, so Open restores the master.
-            if let (false, Some(master), None) = (narwhal, &object.master, object.geometry.recipe())
+            let adopted_unchanged = object
+                .master
+                .as_ref()
+                .is_some_and(|m| self.adopted.get(&object.id) == Some(&m.sha256));
+            if let (false, Some(master), None, false) =
+                (narwhal, &object.master, object.geometry.recipe(), adopted_unchanged)
             {
                 let base = match &bytes {
                     Some(b) => b.clone(),
@@ -2340,6 +2354,8 @@ mod settings_unit_tests {
             saved_state: Some(0),
             contract: None,
             ref_bytes: HashMap::new(),
+            app_names: HashMap::new(),
+            adopted: HashMap::new(),
         }
     }
 

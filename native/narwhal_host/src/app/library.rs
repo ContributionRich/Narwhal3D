@@ -659,7 +659,10 @@ impl App {
                 .chrome
                 .as_ref()
                 .and_then(|c| match c.frame().hit(x, h - y) {
-                    Some(narwhal_host_chrome::Target::LibraryAsset(id)) => Some(id.clone()),
+                    Some(
+                        narwhal_host_chrome::Target::LibraryAsset(id)
+                        | narwhal_host_chrome::Target::LibraryAssetMore(id),
+                    ) => Some(id.clone()),
                     _ => None,
                 })
         } else {
@@ -673,6 +676,64 @@ impl App {
     /// The hover tooltip shows once the pointer has rested `HOVER_TOOLTIP_DELAY_S` on a
     /// tile (and no drag, form or dropdown is up). Redraws when it just appeared.
     pub fn library_tick(&mut self, now: std::time::Instant) -> Changed {
+        let fade = self.library_fade(now);
+        let tip = self.library_tooltip_tick(now);
+        Changed {
+            redraw: fade.redraw || tip.redraw,
+            ..Default::default()
+        }
+    }
+
+    /// The tile the hover fade climbs toward (ui_core `hover_tick` target): the
+    /// hovered tile while no form, drag or dropdown is up.
+    fn library_fade_target(&self) -> Option<String> {
+        let st = &self.hud.chrome_state;
+        let ok = st.library.form.is_none()
+            && self.library_drag.is_none()
+            && !st.dropdown_open
+            && st.dock_tab == narwhal_host_chrome::DockTab::Library;
+        self.library_ui
+            .hover
+            .as_ref()
+            .filter(|_| ok)
+            .map(|(id, _, _)| id.clone())
+    }
+
+    /// The hover fade wants the next tick within 1/60 s.
+    pub fn library_animating(&self) -> bool {
+        let target = self.library_fade_target();
+        self.hud
+            .chrome_state
+            .library
+            .hover_animating(target.as_deref())
+    }
+
+    /// Steps the hover fade one frame per `HOVER_TICK_INTERVAL_S` (ui_core
+    /// `hover_tick`; Python `_hover_tick` at 1/60 s).
+    fn library_fade(&mut self, now: std::time::Instant) -> Changed {
+        use narwhal_ui_core::library_panel::HOVER_TICK_INTERVAL_S;
+        let target = self.library_fade_target();
+        let lib = &mut self.hud.chrome_state.library;
+        if !lib.hover_animating(target.as_deref()) {
+            self.library_ui.fade_step = None;
+            return Changed::default();
+        }
+        let due = self
+            .library_ui
+            .fade_step
+            .is_none_or(|t| now.duration_since(t).as_secs_f64() >= HOVER_TICK_INTERVAL_S * 0.9);
+        if !due {
+            return Changed::default();
+        }
+        self.library_ui.fade_step = Some(now);
+        if lib.hover_step(target.as_deref()) {
+            redraw()
+        } else {
+            Changed::default()
+        }
+    }
+
+    fn library_tooltip_tick(&mut self, now: std::time::Instant) -> Changed {
         use narwhal_ui_core::library_panel::HOVER_TOOLTIP_DELAY_S;
         let st = &mut self.hud.chrome_state;
         let Some((id, at, since)) = &self.library_ui.hover else {
@@ -1490,4 +1551,6 @@ pub(crate) struct LibUi {
     pub moved: bool,
     /// The hovered tile, the pointer (chrome coordinates, y up) and when it last moved.
     pub hover: Option<(String, [f64; 2], std::time::Instant)>,
+    /// When the hover fade last stepped (one frame per `HOVER_TICK_INTERVAL_S`).
+    pub fade_step: Option<std::time::Instant>,
 }

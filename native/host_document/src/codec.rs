@@ -539,8 +539,10 @@ pub(crate) fn save_plan(doc: &Document, overrides: &HashMap<Id, Arc<[u8]>>) -> V
     for id in &doc.order {
         let o = &doc.objects[id];
         w.id(*id);
+        // names given at open are written back as the file's own
+        let file_attrs = doc.file_attributes(id, &o.attributes);
         let attr_kind = match (&o.attributes.base, doc.base_objects.get(id)) {
-            (Payload::Source, Some(base)) if *base == o.attributes => 0,
+            (Payload::Source, Some(base)) if *base == *file_attrs => 0,
             (Payload::Source, _) => 2,
             (Payload::Archive(_), _) => 1,
         };
@@ -556,7 +558,7 @@ pub(crate) fn save_plan(doc: &Document, overrides: &HashMap<Id, Arc<[u8]>>) -> V
             (None, Payload::Source) => w.u8(0),
         }
         if attr_kind != 0 {
-            let a = &o.attributes;
+            let a: &crate::Attributes = &file_attrs;
             w.id(a.layer);
             w.str(&a.name);
             w.u8(a.mode);
@@ -662,7 +664,41 @@ pub(crate) fn parse_what(bytes: &[u8]) -> Result<crate::properties::GeometryFact
     for v in &mut extents {
         *v = r.f64()?;
     }
+    let more = |r: &Reader| r.at < r.b.len();
+    let curve = if kind == 1 && more(&r) {
+        let f = r.u8()?;
+        let center = [r.f64()?, r.f64()?, r.f64()?];
+        Some(crate::properties::CurveFacts {
+            circle: f & 1 != 0,
+            arc: f & 2 != 0,
+            ellipse: f & 4 != 0,
+            linear: f & 8 != 0,
+            polyline: f & 16 != 0,
+            rational: f & 32 != 0,
+            center,
+            radius: r.f64()?,
+            polyline_points: r.i32()?,
+            segments: r.i32()?,
+        })
+    } else {
+        None
+    };
+    let extrusion = if kind == 4 && more(&r) {
+        Some(crate::properties::ExtrusionFacts {
+            capped_top: r.u8()? != 0,
+            capped_bottom: r.u8()? != 0,
+            profiles: r.i32()?,
+            profile_class: r.str()?,
+            profile_closed: r.u8()? != 0,
+            profile_segments: r.i32()?,
+            path: [r.f64()?, r.f64()?, r.f64()?, r.f64()?, r.f64()?, r.f64()?],
+        })
+    } else {
+        None
+    };
     Ok(crate::properties::GeometryFacts {
+        curve,
+        extrusion,
         class,
         kind,
         degree,

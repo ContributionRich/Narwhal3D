@@ -30,6 +30,276 @@ fn source_label(source: u8, own: &str) -> String {
     }
 }
 
+/// Today's source words (ui._enum_name): 0 layer, 1 custom, 2 `two`, 3 parent.
+fn source_word(source: u8, two: &str) -> String {
+    match source {
+        0 => "layer".into(),
+        1 => "custom".into(),
+        2 if !two.is_empty() => two.into(),
+        3 => "parent".into(),
+        _ => String::new(),
+    }
+}
+
+/// Today's kernel.describe for the object's representation tag.
+fn describe(o: &hd::Object) -> &'static str {
+    match o.geometry.user_string(hd::REPRESENTATION_KEY) {
+        Some("analytic") => "analytic (exportable as surfaces)",
+        Some("mesh-derived") => "mesh-derived (faceted; curved faces are approximated)",
+        Some(hd::ANALYTIC_MASTER) if o.master.is_none() => {
+            "BROKEN: claims an analytic master, but none is registered"
+        }
+        Some(hd::ANALYTIC_MASTER) => {
+            if o.geometry.user_string(hd::DOCUMENT_FORM_KEY) == Some("triangulated") {
+                "analytic, but FACETED in the file (no openNURBS brep writer: a saved \
+                 .3dm holds triangles; STEP export is still exact)"
+            } else {
+                "analytic (exportable as surfaces; drawn via a display mesh)"
+            }
+        }
+        // An opened brep adopted as an exact master (open_parity): today's
+        // kernel.register_master tags it in memory; native leaves the file's bytes alone.
+        None if o.master.is_some() => "analytic (exportable as surfaces; drawn via a display mesh)",
+        _ => "representation unknown",
+    }
+}
+
+/// Today's bridge.object_details(measure=False) rows for one object, from the exact
+/// kernel (the master, else the recipe's or the brep's exact shape; never the display
+/// mesh). Curves and points: not implemented yet beyond the What facts.
+fn geometry_rows(
+    d: &hd::Document,
+    id: hd::Id,
+    o: &hd::Object,
+    w: &hd::WhatReport,
+) -> Vec<(String, String)> {
+    let f = &w.facts;
+    let yes = |b: bool| if b { "yes" } else { "no" }.to_string();
+    let words = |closed: bool| if closed { "Closed" } else { "Open" };
+    // rhino3dm's Python class name: openNURBS minus "ON_" (ON_InstanceRef ->
+    // InstanceReference).
+    let class = match f.class.as_str() {
+        "ON_InstanceRef" => "InstanceReference".to_string(),
+        c => c.strip_prefix("ON_").unwrap_or(c).to_string(),
+    };
+    match f.kind {
+        1 => {
+            let Some(c) = &f.curve else {
+                return vec![("Type".into(), "curve".into())];
+            };
+            let closed = f.closed[0];
+            let desc = match f.class.as_str() {
+                "ON_LineCurve" => "Line".to_string(),
+                "ON_ArcCurve" => if c.circle { "Circle" } else { "Arc" }.to_string(),
+                "ON_PolylineCurve" => {
+                    format!("{} polyline with {} points.", words(closed), c.polyline_points)
+                }
+                "ON_PolyCurve" => {
+                    format!("{} polycurve with {} curve segments.", words(closed), c.segments)
+                }
+                _ if c.circle => "NURBS circle".into(),
+                _ if c.arc => "NURBS arc".into(),
+                _ if f.periodic[0] => "Periodic NURBS curve".into(),
+                _ => format!("{} NURBS curve", words(closed)),
+            };
+            let shape = if c.circle {
+                "circle"
+            } else if c.arc {
+                "arc"
+            } else if c.ellipse {
+                "ellipse"
+            } else if c.linear {
+                "line"
+            } else if c.polyline {
+                "polyline"
+            } else {
+                "free-form"
+            };
+            let mut rows = vec![
+                ("Type".into(), "curve".into()),
+                ("Description".into(), desc),
+                ("Shape".into(), shape.into()),
+            ];
+            if f.degree[0] >= 0 {
+                rows.push(("Degree".into(), f.degree[0].to_string()));
+                rows.push((
+                    "Control points".into(),
+                    format!(
+                        "{}, count={}",
+                        if c.rational { "rational" } else { "non-rational" },
+                        f.control_points[0]
+                    ),
+                ));
+            }
+            if (c.circle || c.arc) && c.radius >= 0.0 {
+                rows.push(("Center".into(), pt3(c.center)));
+                rows.push(("Radius".into(), num(c.radius)));
+            }
+            rows.push(("Closed".into(), yes(closed)));
+            rows
+        }
+        5 => vec![
+            ("Type".into(), "mesh".into()),
+            (
+                "Description".into(),
+                format!(
+                    "{} polygon mesh: {} vertices, {} faces",
+                    words(f.closed[0]),
+                    f.vertices,
+                    f.faces
+                ),
+            ),
+            ("Closed".into(), yes(f.closed[0])),
+        ],
+        2..=4 => {
+            let mut rows = solid_rows(d, id, o, f.kind == 4);
+            if let Some(e) = &f.extrusion {
+                let caps = match (e.capped_top, e.capped_bottom) {
+                    (true, true) => "start and end capped",
+                    (false, true) => "start capped",
+                    (true, false) => "end capped",
+                    _ => "not capped",
+                };
+                let mut ex = vec![("End caps".to_string(), caps.to_string())];
+                if e.profiles >= 1 {
+                    let pc = e.profile_class.strip_prefix("ON_").unwrap_or(&e.profile_class);
+                    let desc = if pc == "PolyCurve" {
+                        format!(
+                            "{} polycurve with {} curve segments.",
+                            words(e.profile_closed),
+                            e.profile_segments
+                        )
+                    } else {
+                        format!("{} {pc}", words(e.profile_closed))
+                    };
+                    ex.push(("Outer profile".into(), desc));
+                }
+                if e.profiles > 1 {
+                    ex.push(("Inner profiles".into(), (e.profiles - 1).to_string()));
+                }
+                let p = e.path;
+                ex.push((
+                    "Path".into(),
+                    format!("{} to {}", pt3([p[0], p[1], p[2]]), pt3([p[3], p[4], p[5]])),
+                ));
+                // today: after Type and Description, before Faces
+                let at = rows.iter().position(|(k, _)| k == "Faces").unwrap_or(rows.len());
+                rows.splice(at..at, ex);
+            }
+            rows
+        }
+        6 => vec![
+            ("Type".into(), "point".into()),
+            (
+                "Description".into(),
+                format!("Point at {}.", pt3([f.extents[0], f.extents[1], f.extents[2]])),
+            ),
+        ],
+        _ => vec![
+            ("Type".into(), class),
+            (
+                "Description".into(),
+                "details for this object type are not implemented yet".into(),
+            ),
+        ],
+    }
+}
+
+/// bridge._num: 12 significant digits, -0 as 0 (Python `f"{v + 0.0:.12g}"`).
+fn num(v: f64) -> String {
+    narwhal_ui_core::statusbar::format_g(v + 0.0, 12)
+}
+
+/// bridge._pt3: "(x, y, z)".
+fn pt3(p: [f64; 3]) -> String {
+    format!("({}, {}, {})", num(p[0]), num(p[1]), num(p[2]))
+}
+
+#[cfg(feature = "exact")]
+fn solid_rows(d: &hd::Document, id: hd::Id, o: &hd::Object, extrusion: bool) -> Vec<(String, String)> {
+    let source = if o.master.is_some() {
+        "analytic master (OCCT)"
+    } else if o.geometry.recipe().is_some() {
+        "rebuilt from its recipe (OCCT)"
+    } else {
+        "its own faces (no master, no recipe)"
+    };
+    if o.master.is_none() && o.geometry.user_string(hd::REPRESENTATION_KEY) == Some(hd::ANALYTIC_MASTER) {
+        let unknown = "unknown -- the analytic master is missing; this is only its display mesh";
+        return vec![
+            ("Type".into(), "polysurface".into()),
+            ("Description".into(), unknown.into()),
+            ("Faces".into(), unknown.into()),
+            ("Edges".into(), unknown.into()),
+            ("Vertices".into(), unknown.into()),
+            ("Representation".into(), describe(o).into()),
+        ];
+    }
+    let i = match d
+        .exact_shape_of(id)
+        .map_err(|e| e.message().to_string())
+        .and_then(|b| super::effects_surfaces::inspect_brep(&b))
+    {
+        Ok(i) => i,
+        Err(e) => return vec![("Details".into(), format!("unavailable: {e}"))],
+    };
+    let (faces, closed) = (i.face_count, i.airtight != 0);
+    let kind = if extrusion {
+        "extrusion"
+    } else if faces == 1 {
+        "surface"
+    } else {
+        "polysurface"
+    };
+    let desc = if faces == 1 {
+        if closed { "closed surface" } else { "surface" }.to_string()
+    } else {
+        let phrase = if closed { "closed solid polysurface" } else { "open polysurface" };
+        format!("{phrase} with {faces} surfaces.")
+    };
+    const NAMES: [&str; 11] = [
+        "PLANE", "CYLINDER", "CONE", "SPHERE", "TORUS", "BEZIER", "BSPLINE", "REVOLUTION",
+        "EXTRUSION", "OFFSET", "OTHER",
+    ];
+    let mut types: Vec<(&str, u64)> = NAMES
+        .iter()
+        .zip(i.kinds)
+        .filter(|(_, n)| *n > 0)
+        .map(|(k, n)| (*k, n))
+        .collect();
+    types.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    let types = types
+        .iter()
+        .map(|(k, n)| format!("{k} {n}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut rows = vec![
+        ("Type".into(), kind.into()),
+        ("Description".into(), desc),
+        ("Faces".into(), faces.to_string()),
+        ("Edges".into(), i.edge_count.to_string()),
+        ("Vertices".into(), i.vertex_count.to_string()),
+    ];
+    // today classifies face types only on an OCCT shape (master or recipe), not on a
+    // brep described from its own faces.
+    if o.master.is_some() || o.geometry.recipe().is_some() {
+        rows.push(("Face types".into(), types));
+    }
+    rows.push(("Airtight".into(), if closed { "yes" } else { "no" }.into()));
+    rows.push(("Representation".into(), describe(o).into()));
+    rows.push(("Source".into(), source.into()));
+    rows
+}
+
+#[cfg(not(feature = "exact"))]
+fn solid_rows(_: &hd::Document, _: hd::Id, o: &hd::Object, _: bool) -> Vec<(String, String)> {
+    vec![
+        ("Type".into(), "polysurface".into()),
+        ("Description".into(), "not implemented yet: this build has no exact kernel".into()),
+        ("Representation".into(), describe(o).into()),
+    ]
+}
+
 fn width_label(w: f64) -> String {
     if w == 0.0 {
         "Default".into()
@@ -88,64 +358,55 @@ impl App {
                         .find(|(i, _)| *i == id && id != hd::Id::NIL)
                         .map_or(none.to_string(), |(_, n)| n)
                 };
-                let linetypes = d
-                    .linetypes()
-                    .iter()
-                    .map(|l| (l.id, l.name.clone()))
-                    .collect();
                 let materials = d
                     .materials()
                     .iter()
                     .map(|m| (m.id, m.name.clone()))
                     .collect();
+                let layer = d.layer(at.layer);
+                // Linetype: the object's own, or its layer's when the source is layer.
+                let lt_id = at.linetype;
+                let linetype = named(
+                    d.linetypes().iter().map(|l| (l.id, l.name.clone())).collect(),
+                    lt_id,
+                    "Continuous",
+                );
                 let color = d.object_color(*id, None).map(rgb).unwrap_or_default();
-                let report = d.what(*id);
-                let exact_summary = match &report {
-                    Ok(w) if matches!(w.facts.kind, 2..=4) => d
-                        .exact_solid_summary(*id)
-                        .unwrap_or_else(|e| format!("Exact summary unavailable: {e}")),
-                    _ => String::new(),
-                };
+                let report = d.what(*id).ok();
+                let geometry = report
+                    .as_ref()
+                    .map(|w| geometry_rows(d, *id, o, w))
+                    .unwrap_or_default();
+                let type_name = geometry
+                    .iter()
+                    .find(|(k, _)| k == "Type")
+                    .map(|(_, v)| v.clone())
+                    .unwrap_or_default();
                 Some(SelectedObject {
                     name: at.name.clone(),
-                    type_name: report
-                        .map(|w| w.type_name.to_string())
-                        .unwrap_or_else(|e| e.to_string()),
-                    exact_summary,
-                    layer: d
-                        .layer(at.layer)
-                        .map(|l| l.name.clone())
-                        .unwrap_or_default(),
+                    type_name,
+                    layer: layer.map(|l| l.name.clone()).unwrap_or_default(),
+                    display_color_source: source_word(at.color_source, "material"),
                     color,
-                    color_source: match at.color_source {
-                        2 => "By Material".into(),
-                        s => source_label(s, ""),
+                    linetype,
+                    linetype_source: match source_word(at.linetype_source, "") {
+                        w if w == "custom" => "specified".into(),
+                        w => w,
                     },
-                    linetype: source_label(
-                        at.linetype_source,
-                        &named(linetypes, at.linetype, "Continuous"),
-                    ),
+                    // Python shows the float as read (str(float): "1.0", "2.5").
+                    linetype_scale: format!("{:?}", at.linetype_scale),
+                    print_color_source: source_word(at.print_color_source, "display"),
+                    print_width_source: source_word(at.print_width_source, ""),
+                    print_color: rgb(at.print_color),
+                    print_width: format!("{:?}", at.print_width),
+                    // openNURBS has no separate NoPlot flag: a print width below 0 is
+                    // "do not print" (ON_3dmObjectAttributes::PlotWeight).
+                    no_print: if at.print_width < 0.0 { "Yes" } else { "No" }.into(),
                     material: source_label(
                         at.material_source,
                         &named(materials, at.material, "Default"),
                     ),
-                    print_color: match at.print_color_source {
-                        2 => color,
-                        _ => rgb(at.print_color),
-                    },
-                    print_color_source: match at.print_color_source {
-                        2 => "By Display".into(),
-                        s => source_label(s, ""),
-                    },
-                    print_width: source_label(at.print_width_source, &width_label(at.print_width)),
-                    geometry_note: crate::authority::geometry_note(o)
-                        .unwrap_or_default()
-                        .to_string(),
-                    // openNURBS has no separate NoPlot flag: a print width below 0 is
-                    // "do not print" (ON_3dmObjectAttributes::PlotWeight).
-                    no_print: if at.print_width < 0.0 { "Yes" } else { "No" }.into(),
-                    // Python shows the float as read (str(float): "1.0", "2.5").
-                    linetype_scale: format!("{:?}", at.linetype_scale),
+                    geometry,
                 })
             })
             .collect();
@@ -340,15 +601,17 @@ mod tests {
             (attrs(&a).print_width_source, attrs(&a).print_width),
             (1, 0.35)
         );
-        assert_eq!(a.hud.chrome_state.selection[0].print_width, "0.35 mm");
+        // today shows the stored float (str(PlotWeight))
+        assert_eq!(a.hud.chrome_state.selection[0].print_width, "0.35");
         // Linetype By Parent; print colour By Display; material Default.
         row(&mut a, PropField::Linetype);
         pick(&mut a, 1);
         assert_eq!(attrs(&a).linetype_source, 3);
-        assert_eq!(a.hud.chrome_state.selection[0].linetype, "By Parent");
+        assert_eq!(a.hud.chrome_state.selection[0].linetype_source, "parent");
         row(&mut a, PropField::PrintColor);
         pick(&mut a, 2);
         assert_eq!(attrs(&a).print_color_source, 2);
+        assert_eq!(a.hud.chrome_state.selection[0].print_color_source, "display");
         row(&mut a, PropField::Material);
         pick(&mut a, 2);
         assert_eq!(attrs(&a).material_source, 1);

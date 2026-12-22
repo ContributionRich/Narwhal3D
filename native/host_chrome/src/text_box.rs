@@ -198,6 +198,50 @@ impl TextBox {
 /// Draws `b` (one text line, clipped) at baseline `y`: selection highlight, the text,
 /// and a caret bar when `focused`. `placeholder` shows muted when empty and unfocused.
 #[allow(clippy::too_many_arguments)]
+/// [`draw`] with explicit text, placeholder and caret colours (the Library panel
+/// draws its placeholder in the text ink and an accent caret, like today's panel).
+#[allow(clippy::too_many_arguments)]
+pub fn draw_with(
+    l: &mut DrawList,
+    b: &TextBox,
+    x: f64,
+    y: f64,
+    px: f64,
+    focused: bool,
+    placeholder: &str,
+    ink: [f64; 4],
+    placeholder_ink: [f64; 4],
+    caret: [f64; 4],
+    theme: narwhal_ui_core::theme::ThemeId,
+    measure: &mut Measure,
+) -> Result<(), DrawListError> {
+    let text = b.text();
+    if text.is_empty() && !focused {
+        return l.text(x, y, px, 0, placeholder_ink, placeholder.as_bytes());
+    }
+    let at = |k: usize, measure: &mut Measure| {
+        let s: String = text.chars().take(k).collect();
+        if s.is_empty() {
+            0.0
+        } else {
+            measure(&s, px)
+        }
+    };
+    if let (true, Some((a, z))) = (focused, b.selection()) {
+        let (xa, xz) = (x + at(a, measure), x + at(z, measure));
+        l.rect(
+            [xa, y - px * 0.35, xz, y + px * 0.95],
+            rgba(theme, "ACCENT_SOFT"),
+        )?;
+    }
+    l.text(x, y, px, 0, ink, text.as_bytes())?;
+    if focused {
+        let cx = x + at(b.caret(), measure);
+        l.rect([cx, y - px * 0.3, cx + px / 11.0, y + px * 0.95], caret)?;
+    }
+    Ok(())
+}
+
 pub fn draw(
     l: &mut DrawList,
     b: &TextBox,
