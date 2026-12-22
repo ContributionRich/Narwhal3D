@@ -15,6 +15,13 @@ fn obj(name: &str, kind: u32, flags: u32, faces: u32) -> ObjectFacts {
         user_text: Vec::new(),
         layer: 0,
         fingerprint: None,
+        color_source: SOURCE_UNKNOWN,
+        material_source: SOURCE_UNKNOWN,
+        object_color: None,
+        layer_color: None,
+        object_material_color: None,
+        layer_material_color: None,
+        parent: None,
     }
 }
 
@@ -1685,4 +1692,632 @@ fn c_abi_rejects_null_unaligned_wrap_overflow_and_overlapping_spans() {
     r.rows = (&mut r as *mut SelectionRequest).cast::<u32>();
     r.rows_capacity = 1;
     assert_eq!(unsafe { nc_selection_compute(&mut r) }, MALFORMED);
+}
+
+// ---- SelColor (#1004): raw color facts resolved natively in selection.rs.
+
+#[allow(clippy::too_many_arguments)]
+fn colored_facts(
+    name: &str,
+    kind: u32,
+    flags: u32,
+    groups: &[u32],
+    color_source: u32,
+    object_color: Option<[u8; 4]>,
+    layer_color: Option<[u8; 4]>,
+    object_material_color: Option<[u8; 4]>,
+    parent: Option<usize>,
+) -> ObjectFacts {
+    ObjectFacts {
+        groups: groups.to_vec(),
+        color_source,
+        object_color,
+        layer_color,
+        material_source: SOURCE_OBJECT,
+        object_material_color,
+        parent,
+        ..obj(name, kind, flags, 0)
+    }
+}
+
+#[test]
+fn selcolor_resolves_every_color_source_and_never_falls_back_on_missing_facts() {
+    let red = [255, 0, 0, 255];
+    let blue = [0, 0, 255, 255];
+    let green = [0, 255, 0, 255];
+    let gold = [255, 200, 0, 255];
+    let objects = vec![
+        // 0: ColorFromLayer uses layer_color (even when object_color differs)
+        colored_facts(
+            "ByLayer",
+            OBJECT_CURVE,
+            0,
+            &[],
+            SOURCE_LAYER,
+            Some(blue),
+            Some(red),
+            Some(green),
+            None,
+        ),
+        // 1: ColorFromObject uses object_color (even when layer_color differs)
+        colored_facts(
+            "ByObject",
+            OBJECT_POINT,
+            0,
+            &[],
+            SOURCE_OBJECT,
+            Some(red),
+            Some(blue),
+            Some(green),
+            None,
+        ),
+        // 2: ColorFromMaterial uses the material (even when object & layer differ)
+        colored_facts(
+            "ByMaterial",
+            OBJECT_BREP,
+            0,
+            &[],
+            COLOR_SOURCE_MATERIAL,
+            Some(blue),
+            Some(green),
+            Some(gold),
+            None,
+        ),
+        // 3: ColorFromParent outside a block instance resolves to layer_color
+        colored_facts(
+            "ByParentTopLevel",
+            OBJECT_CURVE,
+            0,
+            &[],
+            SOURCE_PARENT,
+            Some(blue),
+            Some(red),
+            None,
+            None,
+        ),
+        // 4: Block instance on Red layer (not directly selectable, acts as parent)
+        colored_facts(
+            "BlockInst",
+            OBJECT_OTHER,
+            OBJECT_ABNORMAL,
+            &[],
+            SOURCE_LAYER,
+            Some(blue),
+            Some(red),
+            None,
+            None,
+        ),
+        // 5: Object inside BlockInst with ColorFromParent and BLUE layer_color:
+        // must resolve to BlockInst's color (RED), NOT its own layer_color (BLUE)!
+        colored_facts(
+            "MemberByParent",
+            OBJECT_CURVE,
+            OBJECT_IN_INSTANCE | OBJECT_ABNORMAL,
+            &[],
+            SOURCE_PARENT,
+            Some(green),
+            Some(blue),
+            None,
+            Some(4),
+        ),
+        // 6: Nested block instance inheriting from BlockInst (4)
+        colored_facts(
+            "NestedInst",
+            OBJECT_OTHER,
+            OBJECT_IN_INSTANCE | OBJECT_ABNORMAL,
+            &[],
+            SOURCE_PARENT,
+            Some(blue),
+            Some(green),
+            None,
+            Some(4),
+        ),
+        // 7: Object inside NestedInst inheriting transitively from BlockInst -> Red
+        colored_facts(
+            "NestedMember",
+            OBJECT_CURVE,
+            OBJECT_IN_INSTANCE | OBJECT_ABNORMAL,
+            &[],
+            SOURCE_PARENT,
+            Some(blue),
+            Some(green),
+            None,
+            Some(6),
+        ),
+        // 8..12: Missing/unreadable facts must return None, never substitute object_color!
+        colored_facts(
+            "MissingLayer",
+            OBJECT_CURVE,
+            0,
+            &[],
+            SOURCE_LAYER,
+            Some(red),
+            None,
+            None,
+            None,
+        ),
+        colored_facts(
+            "MissingObject",
+            OBJECT_CURVE,
+            0,
+            &[],
+            SOURCE_OBJECT,
+            None,
+            Some(red),
+            None,
+            None,
+        ),
+        colored_facts(
+            "MissingMaterial",
+            OBJECT_CURVE,
+            0,
+            &[],
+            COLOR_SOURCE_MATERIAL,
+            Some(red),
+            Some(red),
+            None,
+            None,
+        ),
+        colored_facts(
+            "InInstanceMissingParent",
+            OBJECT_CURVE,
+            OBJECT_IN_INSTANCE,
+            &[],
+            SOURCE_PARENT,
+            Some(red),
+            Some(red),
+            None,
+            None,
+        ),
+        colored_facts(
+            "UnknownSource",
+            OBJECT_CURVE,
+            0,
+            &[],
+            SOURCE_UNKNOWN,
+            Some(red),
+            Some(red),
+            Some(red),
+            None,
+        ),
+        // 13..18: Parent using ObjectColor, MaterialColor, and unresolved parent layer.
+        colored_facts(
+            "ObjInst",
+            OBJECT_OTHER,
+            OBJECT_ABNORMAL,
+            &[],
+            SOURCE_OBJECT,
+            Some(green),
+            Some(blue),
+            None,
+            None,
+        ),
+        colored_facts(
+            "MemberOfObjInst",
+            OBJECT_CURVE,
+            OBJECT_IN_INSTANCE | OBJECT_ABNORMAL,
+            &[],
+            SOURCE_PARENT,
+            Some(red),
+            Some(blue),
+            None,
+            Some(13),
+        ),
+        colored_facts(
+            "MatInst",
+            OBJECT_OTHER,
+            OBJECT_ABNORMAL,
+            &[],
+            COLOR_SOURCE_MATERIAL,
+            Some(blue),
+            Some(blue),
+            Some(gold),
+            None,
+        ),
+        colored_facts(
+            "MemberOfMatInst",
+            OBJECT_CURVE,
+            OBJECT_IN_INSTANCE | OBJECT_ABNORMAL,
+            &[],
+            SOURCE_PARENT,
+            Some(red),
+            Some(blue),
+            None,
+            Some(15),
+        ),
+        colored_facts(
+            "UnresolvedInst",
+            OBJECT_OTHER,
+            OBJECT_ABNORMAL,
+            &[],
+            SOURCE_LAYER,
+            Some(red),
+            None,
+            None,
+            None,
+        ),
+        colored_facts(
+            "MemberOfUnresolvedInst",
+            OBJECT_CURVE,
+            OBJECT_IN_INSTANCE | OBJECT_ABNORMAL,
+            &[],
+            SOURCE_PARENT,
+            Some(red),
+            Some(blue),
+            None,
+            Some(17),
+        ),
+    ];
+
+    assert_eq!(objects[0].resolved_display_color(&objects), Some(red));
+    assert_eq!(objects[1].resolved_display_color(&objects), Some(red));
+    assert_eq!(objects[2].resolved_display_color(&objects), Some(gold));
+    assert_eq!(objects[3].resolved_display_color(&objects), Some(red));
+    assert_eq!(objects[4].resolved_display_color(&objects), Some(red));
+    assert_eq!(objects[5].resolved_display_color(&objects), Some(red));
+    assert_eq!(objects[6].resolved_display_color(&objects), Some(red));
+    assert_eq!(objects[7].resolved_display_color(&objects), Some(red));
+    assert_eq!(objects[8].resolved_display_color(&objects), None);
+    assert_eq!(objects[9].resolved_display_color(&objects), None);
+    assert_eq!(objects[10].resolved_display_color(&objects), None);
+    assert_eq!(objects[11].resolved_display_color(&objects), None);
+    assert_eq!(objects[12].resolved_display_color(&objects), None);
+    assert_eq!(objects[13].resolved_display_color(&objects), Some(green));
+    assert_eq!(objects[14].resolved_display_color(&objects), Some(green));
+    assert_eq!(objects[15].resolved_display_color(&objects), Some(gold));
+    assert_eq!(objects[16].resolved_display_color(&objects), Some(gold));
+    assert_eq!(objects[17].resolved_display_color(&objects), None);
+    assert_eq!(objects[18].resolved_display_color(&objects), None);
+
+    // Cycle protection on parent links: returns None instead of recursing forever.
+    let cycle = vec![
+        colored_facts(
+            "A",
+            OBJECT_CURVE,
+            OBJECT_IN_INSTANCE,
+            &[],
+            SOURCE_PARENT,
+            Some(red),
+            Some(red),
+            None,
+            Some(1),
+        ),
+        colored_facts(
+            "B",
+            OBJECT_CURVE,
+            OBJECT_IN_INSTANCE,
+            &[],
+            SOURCE_PARENT,
+            Some(red),
+            Some(red),
+            None,
+            Some(0),
+        ),
+    ];
+    assert_eq!(cycle[0].resolved_display_color(&cycle), None);
+}
+
+#[test]
+fn selcolor_selects_visible_unlocked_non_instance_by_resolved_color() {
+    let red = Some([255, 0, 0, 255]);
+    let blue = Some([0, 0, 255, 255]);
+    let gold = Some([255, 200, 0, 255]);
+    let semi_red = Some([255, 0, 0, 128]);
+    let objects = vec![
+        colored_facts(
+            "LayerRed",
+            OBJECT_CURVE,
+            0,
+            &[],
+            SOURCE_LAYER,
+            blue,
+            red,
+            None,
+            None,
+        ),
+        colored_facts(
+            "ObjRed",
+            OBJECT_POINT,
+            0,
+            &[],
+            SOURCE_OBJECT,
+            red,
+            blue,
+            None,
+            None,
+        ),
+        colored_facts(
+            "MatGold",
+            OBJECT_BREP,
+            0,
+            &[],
+            COLOR_SOURCE_MATERIAL,
+            blue,
+            blue,
+            gold,
+            None,
+        ),
+        colored_facts(
+            "LayerBlue",
+            OBJECT_CURVE,
+            0,
+            &[],
+            SOURCE_LAYER,
+            red,
+            blue,
+            None,
+            None,
+        ),
+        colored_facts(
+            "HiddenRed",
+            OBJECT_CURVE,
+            OBJECT_HIDDEN,
+            &[],
+            SOURCE_LAYER,
+            None,
+            red,
+            None,
+            None,
+        ),
+        colored_facts(
+            "LockedRed",
+            OBJECT_CURVE,
+            OBJECT_LOCKED,
+            &[],
+            SOURCE_LAYER,
+            None,
+            red,
+            None,
+            None,
+        ),
+        colored_facts(
+            "InstanceRed",
+            OBJECT_OTHER,
+            OBJECT_ABNORMAL,
+            &[],
+            SOURCE_LAYER,
+            None,
+            red,
+            None,
+            None,
+        ),
+        // A grouped object is selected like any other (the other filters do the same).
+        colored_facts(
+            "GroupedRed",
+            OBJECT_CURVE,
+            0,
+            &[0],
+            SOURCE_LAYER,
+            None,
+            red,
+            None,
+            None,
+        ),
+        colored_facts(
+            "SemiRed",
+            OBJECT_MESH,
+            0,
+            &[],
+            SOURCE_OBJECT,
+            semi_red,
+            None,
+            None,
+            None,
+        ),
+        // Missing layer color must NOT fall back to object_color (red)!
+        colored_facts(
+            "UnreadableLayer",
+            OBJECT_CURVE,
+            0,
+            &[],
+            SOURCE_LAYER,
+            red,
+            None,
+            None,
+            None,
+        ),
+        // Missing material color must NOT fall back to object_color (red)!
+        colored_facts(
+            "UnreadableMat",
+            OBJECT_CURVE,
+            0,
+            &[],
+            COLOR_SOURCE_MATERIAL,
+            red,
+            red,
+            None,
+            None,
+        ),
+        // Unknown color source must NOT fall back to object_color (red)!
+        colored_facts(
+            "UnreadableSrc",
+            OBJECT_CURVE,
+            0,
+            &[],
+            SOURCE_UNKNOWN,
+            red,
+            red,
+            red,
+            None,
+        ),
+        // OBJECT_IN_INSTANCE or parent: Some(...) alone excludes the object without OBJECT_ABNORMAL.
+        colored_facts(
+            "InInstanceFlagOnly",
+            OBJECT_CURVE,
+            OBJECT_IN_INSTANCE,
+            &[],
+            SOURCE_LAYER,
+            None,
+            red,
+            None,
+            None,
+        ),
+        colored_facts(
+            "InInstanceParentOnly",
+            OBJECT_CURVE,
+            0,
+            &[],
+            SOURCE_PARENT,
+            None,
+            blue,
+            None,
+            Some(0),
+        ),
+    ];
+    let run = |typed: &str, before: &[&str]| {
+        picked(
+            &objects,
+            before,
+            select_property(SELECT_COLOR, &objects, before, &[], &[typed]).unwrap(),
+        )
+    };
+    // Acceptance: by-layer red and by-object red selected; by-layer blue, hidden, locked,
+    // instance, semi-transparent (when alpha=255), and unreadable facts are not.
+    assert_eq!(
+        run("255,0,0,255", &[]),
+        Ok(vec![
+            "LayerRed".into(),
+            "ObjRed".into(),
+            "GroupedRed".into()
+        ])
+    );
+    assert_eq!(run("255,200,0,255", &[]), Ok(vec!["MatGold".into()]));
+    // RGB query matches any alpha.
+    assert_eq!(
+        run(" 255 , 0 , 0 ", &[]),
+        Ok(vec![
+            "LayerRed".into(),
+            "ObjRed".into(),
+            "GroupedRed".into(),
+            "SemiRed".into()
+        ])
+    );
+    assert_eq!(
+        run("#ff0000", &[]),
+        Ok(vec![
+            "LayerRed".into(),
+            "ObjRed".into(),
+            "GroupedRed".into(),
+            "SemiRed".into()
+        ])
+    );
+    assert_eq!(run("#FF000080", &[]), Ok(vec!["SemiRed".into()]));
+    assert_eq!(run("255 0 0 128", &[]), Ok(vec!["SemiRed".into()]));
+
+    // Combines with existing selection first, no duplicates (case-insensitive).
+    assert_eq!(
+        run("0,0,255", &["ObjRed"]),
+        Ok(vec!["ObjRed".into(), "LayerBlue".into()])
+    );
+    assert_eq!(
+        run("255,0,0,255", &["layerred"]),
+        Ok(vec![
+            "layerred".into(),
+            "ObjRed".into(),
+            "GroupedRed".into()
+        ])
+    );
+
+    // Report counts newly added objects only.
+    let rows = select_property(SELECT_COLOR, &objects, &["LayerRed"], &[], &["255,0,0,255"])
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        report(SELECT_COLOR, &objects, &["LayerRed"], &rows, &[]).unwrap(),
+        "2 objects added to selection."
+    );
+    let rows = select_property(SELECT_COLOR, &objects, &[], &[], &["255,0,0,255"])
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        report(SELECT_COLOR, &objects, &[], &rows, &[]).unwrap(),
+        "3 objects added to selection."
+    );
+
+    // Non-matching color and invalid inputs refuse cleanly.
+    assert_eq!(
+        run("0,255,0", &["LayerBlue"]),
+        Err("No objects added to selection.".into())
+    );
+    assert_eq!(run("  ", &[]), Err("SelColor: no color given".into()));
+    for bad in [
+        "red",
+        "255,0",
+        "255,0,0,0,1",
+        "256,0,0",
+        "-1,0,0",
+        "255.0,0,0",
+        "#12345",
+        "#gggggg",
+    ] {
+        let err = run(bad, &[]).unwrap_err();
+        assert!(err.starts_with("SelColor: "), "{bad}: {err}");
+    }
+}
+
+/// A color taken from a material: which material is it? One color per slot, so that a
+/// wrong choice shows.
+#[test]
+fn selcolor_resolves_every_material_source_through_nested_instances() {
+    let own = [10, 0, 0, 255];
+    let on_layer = [20, 0, 0, 255];
+    let row = |name: &str, flags: u32, material_source: u32, parent: Option<usize>| ObjectFacts {
+        color_source: COLOR_SOURCE_MATERIAL,
+        material_source,
+        object_color: Some([1, 1, 1, 255]),
+        layer_color: Some([2, 2, 2, 255]),
+        object_material_color: Some(own),
+        layer_material_color: Some(on_layer),
+        parent,
+        ..obj(name, OBJECT_CURVE, flags, 0)
+    };
+    let inside = OBJECT_IN_INSTANCE;
+    let gold = [255, 200, 0, 255];
+    let green = [0, 90, 0, 255];
+    let mut objects = vec![
+        row("FromLayer", 0, SOURCE_LAYER, None),
+        row("FromObject", 0, SOURCE_OBJECT, None),
+        // Outside every block there is no parent: the layer's material.
+        row("FromParentTopLevel", 0, SOURCE_PARENT, None),
+        // A block whose material is its own, a block in it, and a member of that one.
+        row("Outer", 0, SOURCE_OBJECT, None),
+        row("Inner", inside, SOURCE_PARENT, Some(3)),
+        row("Member", inside, SOURCE_PARENT, Some(4)),
+        // A block that takes its layer's material, and its member.
+        row("LayerBlock", 0, SOURCE_LAYER, None),
+        row("LayerMember", inside, SOURCE_PARENT, Some(6)),
+        // The color comes from the parent, the parent's from its material.
+        row("ColorMember", inside, SOURCE_OBJECT, Some(4)),
+        row("UnknownParent", inside, SOURCE_PARENT, None),
+        row("UnknownSource", 0, SOURCE_UNKNOWN, None),
+        row("NoMaterial", 0, SOURCE_OBJECT, None),
+        row("LoopA", inside, SOURCE_PARENT, Some(13)),
+        row("LoopB", inside, SOURCE_PARENT, Some(12)),
+        // A color source is not a material source.
+        row("NotAMaterialSource", 0, COLOR_SOURCE_MATERIAL, None),
+    ];
+    objects[3].object_material_color = Some(gold);
+    objects[6].layer_material_color = Some(green);
+    objects[8].color_source = SOURCE_PARENT;
+    objects[11].object_material_color = None;
+    let expected = [
+        Some(on_layer),
+        Some(own),
+        Some(on_layer),
+        Some(gold),
+        Some(gold),
+        Some(gold),
+        Some(green),
+        Some(green),
+        Some(gold),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    ];
+    for (o, want) in objects.iter().zip(expected) {
+        assert_eq!(o.resolved_display_color(&objects), want, "{}", o.name);
+    }
 }

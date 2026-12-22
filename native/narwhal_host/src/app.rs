@@ -543,7 +543,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 78] = [
+pub const HOST_RUN_COMMANDS: [&str; 79] = [
     "Text",
     "Leader",
     "Dim",
@@ -579,6 +579,7 @@ pub const HOST_RUN_COMMANDS: [&str; 78] = [
     "SelCrossing",
     "SelLast",
     "SelPrev",
+    "SelColor",
     "Length",
     "Area",
     "Volume",
@@ -662,7 +663,7 @@ pub const HOST_CHROME_KEYS: [&str; 26] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh, Untrim) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 95] = [
+pub const HOST_DISPATCH_KEYS: [&str; 96] = [
     "explode",
     // #1303: the host curve commands (curves3).
     "parabola3pt",
@@ -730,6 +731,7 @@ pub const HOST_DISPATCH_KEYS: [&str; 95] = [
     "selclosedcrv",
     "selclosedpolysrf",
     "selclosedsrf",
+    "selcolor",
     "selcrv",
     "selextrusion",
     "sellast",
@@ -3349,6 +3351,10 @@ impl App {
         if let Some(c) = self.sel_more_command(word) {
             return c;
         }
+        if word.eq_ignore_ascii_case("SelColor") {
+            let typed = line.trim().split_once(char::is_whitespace);
+            return self.sel_color(typed.map_or("", |(_, color)| color.trim()));
+        }
         if let Some(c) = self.points_command(word) {
             return c;
         }
@@ -3904,6 +3910,62 @@ impl App {
         Some(redraw)
     }
 
+    /// SelColor (#1004): adds the objects whose display color is the typed one. Without a
+    /// color, or with one that cannot be read, it asks (again).
+    fn sel_color(&mut self, typed: &str) -> Changed {
+        use narwhal_command_core::selection as sel;
+        let changed = Changed {
+            redraw: true,
+            upload: true,
+            ..Default::default()
+        };
+        let Some(authority) = self.history.authority.as_ref() else {
+            self.hud.cmd.message("SelColor: no document");
+            return changed;
+        };
+        let refused = if typed.is_empty() {
+            None
+        } else if typed.eq_ignore_ascii_case("Color") {
+            Some("the Color picker is not implemented yet; type the color".to_string())
+        } else {
+            sel::parse_color(typed).err()
+        };
+        if typed.is_empty() || refused.is_some() {
+            if let Some(reason) = refused {
+                self.hud.cmd.message(format!("SelColor: {reason}"));
+            }
+            self.prop_prompt = Some("SelColor");
+            self.sync();
+            self.hud
+                .cmd
+                .message("Color to select (R,G,B or R,G,B,A or #RRGGBB):");
+            return changed;
+        }
+        let locked: Vec<[u8; 16]> = self.scene.doc.locked.iter().copied().collect();
+        let mut facts = crate::select::facts(&self.scene.doc, &locked);
+        crate::select::add_color_facts(&mut facts, &self.scene.doc, &authority.doc);
+        let before = self.selection_names();
+        let before_ref: Vec<&str> = before.iter().map(String::as_str).collect();
+        let line = match sel::select_property(sel::SELECT_COLOR, &facts, &before_ref, &[], &[typed])
+        {
+            Some(Ok(rows)) => {
+                let chosen = rows.iter().filter(|&&r| r < facts.len()).map(|&r| r as u32);
+                self.scene.selected.extend(chosen);
+                self.scene.selected.sort_unstable();
+                self.scene.selected.dedup();
+                sel::report(sel::SELECT_COLOR, &facts, &before_ref, &rows, &[])
+            }
+            Some(Err(line)) => Some(line),
+            None => None,
+        };
+        if let Some(line) = line {
+            self.hud.cmd.message(line);
+        }
+        self.hud.cmd.set_last("SelColor");
+        self.sync();
+        changed
+    }
+
     /// The selected sub-objects, projected into every view (clipped to it).
     fn part_marks(&self, marks: &mut Marks, cams: &[&crate::camera::Camera]) {
         use narwhal_host_select::PartKind;
@@ -4204,6 +4266,18 @@ impl App {
             Action::Run(line) if self.doc_prompt.is_some() => {
                 self.hud.cmd.clear();
                 self.doc_prompt_input(&line)
+            }
+            Action::Run(line) if self.prop_prompt == Some("SelColor") => {
+                self.prop_prompt = None;
+                self.hud.cmd.clear();
+                if line.trim().is_empty() {
+                    self.hud.cmd.message("SelColor: cancelled");
+                    return Changed {
+                        redraw: true,
+                        ..Default::default()
+                    };
+                }
+                self.sel_color(line.trim())
             }
             Action::Run(line) if self.prop_prompt.is_some() => {
                 let which = self.prop_prompt.take().expect("checked");
@@ -9038,6 +9112,113 @@ mod structures {
         assert_eq!(green, [0.0, 1.0, 0.0, 1.0]);
         let sel = crate::render::tinted(crate::render::SELECTED, Some(&Some([0, 255, 0, 255])));
         assert_eq!(sel, crate::render::SELECTED);
+    }
+
+    /// SelColor (#1004) in a document: `opened` with a gold material on its only layer,
+    /// "Default" (0, 128, 0). Point 1 is in group Pair and colored by material.
+    fn colored() -> App {
+        let mut a = opened();
+        let d = &mut a.history.authority.as_mut().unwrap().doc;
+        let layer = d.current_layer();
+        let mut t = d.begin("Gold");
+        let gold = t.add_material("Gold", [255, 200, 0, 255]).unwrap();
+        t.set_layer_material(layer, Some(gold)).unwrap();
+        t.commit();
+        a
+    }
+
+    fn tags(a: &App) -> Vec<u8> {
+        let shown = &a.scene.doc.objects;
+        a.scene
+            .selected
+            .iter()
+            .map(|&k| shown[k as usize].id[15])
+            .collect()
+    }
+
+    fn by_color(a: &mut App, color: &str) -> Vec<u8> {
+        a.scene.selected.clear();
+        a.sync();
+        typed(a, &format!("SelColor\n{color}\n"));
+        assert!(a.prop_prompt.is_none(), "{color}: still asking");
+        tags(a)
+    }
+
+    #[test]
+    fn selcolor_selects_a_grouped_object_by_its_own_material() {
+        let mut a = colored();
+        let d = &a.history.authority.as_ref().unwrap().doc;
+        assert_eq!(d.object(hd::Id(tag(1))).unwrap().attributes.groups.len(), 1);
+        assert_eq!(by_color(&mut a, "200,10,10"), [1]);
+        // Its material decides, not the layer's color or the layer's material.
+        assert!(by_color(&mut a, "255,200,0").is_empty());
+    }
+
+    #[test]
+    fn selcolor_follows_a_material_from_parent() {
+        let mut a = colored();
+        let d = &mut a.history.authority.as_mut().unwrap().doc;
+        let red = d.materials().iter().find(|m| m.name == "Red").unwrap().id;
+        // From parent, outside a block: the layer's material, not the object's own.
+        let mut t = d.begin("Material");
+        t.set_object_material(hd::Id(tag(1)), hd::SOURCE_PARENT, red)
+            .unwrap();
+        t.commit();
+        assert_eq!(by_color(&mut a, "255,200,0"), [1]);
+        assert!(by_color(&mut a, "200,10,10").is_empty());
+    }
+
+    #[test]
+    fn selcolor_reads_layer_and_object_colors_and_skips_locked_and_blocks() {
+        let mut a = colored();
+        // On the layer's color: the four annotations. Point 3 is locked, point 2 hidden,
+        // and 5 is a block instance.
+        assert_eq!(by_color(&mut a, "0,128,0"), [6, 7, 8, 9]);
+        assert_eq!(by_color(&mut a, "#008000"), [6, 7, 8, 9]);
+        // Instance 4 has this color itself.
+        assert!(by_color(&mut a, "1,2,3").is_empty());
+        let d = &mut a.history.authority.as_mut().unwrap().doc;
+        let mut t = d.begin("Color");
+        t.set_object_color(hd::Id(tag(9)), hd::SOURCE_OBJECT, [7, 8, 9, 255])
+            .unwrap();
+        t.set_object_color(hd::Id(tag(8)), hd::SOURCE_PARENT, [7, 8, 9, 255])
+            .unwrap();
+        t.commit();
+        assert_eq!(by_color(&mut a, "7,8,9"), [9]);
+        assert_eq!(by_color(&mut a, "0,128,0"), [6, 7, 8]);
+        assert_eq!(by_color(&mut a, "7,8,9,255"), [9]);
+        assert!(by_color(&mut a, "7,8,9,254").is_empty());
+    }
+
+    /// It adds to the selection, asks again for a color it cannot read, takes the color on
+    /// the command's own line, and never touches the document.
+    #[test]
+    fn selcolor_adds_asks_again_and_records_no_undo() {
+        let mut a = colored();
+        let undos = |a: &App| a.history.authority.as_ref().unwrap().doc.undo_count();
+        let n = undos(&a);
+        typed(&mut a, "SelColor 200,10,10\n");
+        assert_eq!(tags(&a), [1]);
+        typed(&mut a, "SelColor\n300,0,0\n");
+        assert_eq!(a.prop_prompt, Some("SelColor"), "asks again");
+        typed(&mut a, "Color\n");
+        assert_eq!(a.prop_prompt, Some("SelColor"), "the picker is refused");
+        let said = a.hud.cmd.transcript().join("\n");
+        assert!(said.contains("out of range 0..255"), "{said}");
+        assert!(said.contains("picker is not implemented yet"), "{said}");
+        typed(&mut a, "0,128,0\n");
+        assert_eq!(tags(&a), [1, 6, 7, 8, 9]);
+        // Nothing has this color: the selection stays.
+        typed(&mut a, "SelColor\n9,9,9\n");
+        assert_eq!(tags(&a), [1, 6, 7, 8, 9]);
+        // Esc and an empty line leave the prompt.
+        typed(&mut a, "SelColor\n");
+        a.key(Key::Esc, 0, "");
+        assert!(a.prop_prompt.is_none());
+        typed(&mut a, "SelColor\n\n");
+        assert!(a.prop_prompt.is_none());
+        assert_eq!(tags(&a), [1, 6, 7, 8, 9]);
+        assert_eq!(undos(&a), n, "no Undo record");
     }
 
     /// Text, dimensions, leaders and dots draw: line work as wires with arrowheads of
