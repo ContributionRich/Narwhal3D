@@ -2576,18 +2576,25 @@ impl Chrome {
             rgba(t, "MENU_BG"),
         )?;
         for (k, line) in lines.iter().take(6).enumerate() {
-            let (x, y) = (box_[0] + pad_x, box_[3] - top_pad - font - k as f64 * line_h);
+            let (x, y) = (
+                box_[0] + pad_x,
+                box_[3] - top_pad - font - k as f64 * line_h,
+            );
             // The bundled font (Inter) has no U+25E2, so the flyout mark is drawn: a
             // lower-right triangle on the baseline band, as Blender's font draws it.
             let text = match line.strip_prefix(FLYOUT_MARK) {
                 Some(rest) => {
                     let (a, b) = (x, x + 0.58 * font);
                     let (y0, y1) = (y, y + 0.52 * font);
-                    l.tris(
-                        &[a, y0, b, y0, b, y1].map(|v| v as f32),
+                    l.tris(&[a, y0, b, y0, b, y1].map(|v| v as f32), rgba(t, "TEXT"))?;
+                    l.text(
+                        x + FLYOUT_MARK_ADVANCE * font,
+                        y,
+                        font,
+                        0,
                         rgba(t, "TEXT"),
+                        rest.as_bytes(),
                     )?;
-                    l.text(x + FLYOUT_MARK_ADVANCE * font, y, font, 0, rgba(t, "TEXT"), rest.as_bytes())?;
                     continue;
                 }
                 None => line,

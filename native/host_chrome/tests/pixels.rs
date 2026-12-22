@@ -260,7 +260,9 @@ fn render_at(w: u32, h: u32, scale: f64) -> RgbaImage {
         let mut m = |t: &str, px: f64| painter.measure(0, px as f32, t).unwrap_or(0.0) as f64;
         chrome.paint_list(w, h, &state, &mut m).unwrap()
     };
-    gpu.render(&mut painter, &list, [1.0, 0.0, 1.0, 1.0]).unwrap().0
+    gpu.render(&mut painter, &list, [1.0, 0.0, 1.0, 1.0])
+        .unwrap()
+        .0
 }
 
 /// MEASURED fresh full-screen captures of today (band-1920x1200, band-2560x1348): the
@@ -268,7 +270,10 @@ fn render_at(w: u32, h: u32, scale: f64) -> RgbaImage {
 /// card (the 278 px band) starts at 1642 / 2198 and the rail ends at 1712 at 1920.
 #[test]
 fn right_band_card_starts_where_today_draws_it() {
-    for (w, h, s, card, rail_end) in [(1920u32, 1200u32, 1.0, 1642u32, Some(1712u32)), (2560, 1348, 1.3, 2198, None)] {
+    for (w, h, s, card, rail_end) in [
+        (1920u32, 1200u32, 1.0, 1642u32, Some(1712u32)),
+        (2560, 1348, 1.3, 2198, None),
+    ] {
         let img = render_at(w, h, s);
         let e = edges(&img, h / 2 + 37, w - 420, w);
         let first_card = e.iter().find(|(_, p)| p[0] >= 228).map(|(x, _)| *x);
@@ -278,4 +283,3 @@ fn right_band_card_starts_where_today_draws_it() {
         }
     }
 }
-

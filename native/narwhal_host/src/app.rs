@@ -11527,9 +11527,12 @@ mod gumball_wiring {
         a.cursor(x, y);
         for k in a.scene.visible_views() {
             let cam = &a.scene.views[k].camera;
-            let lit = a.hud.marks.gumball.iter().any(|(c, seg)| {
-                *c == hi && seg.iter().all(|&(px, py)| cam.contains(px, py))
-            });
+            let lit = a
+                .hud
+                .marks
+                .gumball
+                .iter()
+                .any(|(c, seg)| *c == hi && seg.iter().all(|&(px, py)| cam.contains(px, py)));
             // The X arrow is edge-on in Right (k = 3): it has no visible shaft there.
             if k != 3 {
                 assert!(lit, "pane {k}: the hovered X arrow is highlighted");
@@ -11566,7 +11569,10 @@ mod gumball_wiring {
                     polysurface extrusion needs an open polysurface or one selected face"),
             "{t:?}"
         );
-        assert!(!t.iter().any(|l| l.contains("takes no typed value")), "{t:?}");
+        assert!(
+            !t.iter().any(|l| l.contains("takes no typed value")),
+            "{t:?}"
+        );
         assert!(a.gum.is_none() && a.gum_typed.is_none());
         assert_eq!(a.scene.doc.objects.len(), 1);
         assert_eq!(a.scene.selected, vec![0]);

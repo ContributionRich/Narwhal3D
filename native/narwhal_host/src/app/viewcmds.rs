@@ -370,7 +370,11 @@ mod tests {
             // today's Blender view_all distance (Camera::view_all): largest side 104.
             let (w, h) = v.camera.region_size();
             let want = 104.0 / 2.0 * 1.4 / 0.72 * (w / h).max(h / w);
-            assert!((v.camera.distance - want).abs() < 1e-9, "{}", v.camera.distance);
+            assert!(
+                (v.camera.distance - want).abs() < 1e-9,
+                "{}",
+                v.camera.distance
+            );
         }
         a.scene.selected.clear();
         typed(&mut a, "Zoom Selected\n");

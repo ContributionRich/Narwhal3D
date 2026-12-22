@@ -74,10 +74,30 @@ mod tests {
     fn transform_ghosts_draw_in_the_selection_colour_in_every_view() {
         // (command, cursor, the ghost of corner (1,1,0), the ghost of corner (1,1,1))
         for (cmd, cursor, corner, up) in [
-            ("Move\n0,0,0\n", [5.0, 3.0, 0.0], [6.0, 4.0, 0.0], [6.0, 4.0, 1.0]),
-            ("Copy\n0,0,0\n", [5.0, 3.0, 0.0], [6.0, 4.0, 0.0], [6.0, 4.0, 1.0]),
-            ("Rotate\n0,0,0\n1,0,0\n", [0.0, 3.0, 0.0], [-1.0, 1.0, 0.0], [-1.0, 1.0, 1.0]),
-            ("Scale\n0,0,0\n1,0,0\n", [2.0, 0.0, 0.0], [2.0, 2.0, 0.0], [2.0, 2.0, 2.0]),
+            (
+                "Move\n0,0,0\n",
+                [5.0, 3.0, 0.0],
+                [6.0, 4.0, 0.0],
+                [6.0, 4.0, 1.0],
+            ),
+            (
+                "Copy\n0,0,0\n",
+                [5.0, 3.0, 0.0],
+                [6.0, 4.0, 0.0],
+                [6.0, 4.0, 1.0],
+            ),
+            (
+                "Rotate\n0,0,0\n1,0,0\n",
+                [0.0, 3.0, 0.0],
+                [-1.0, 1.0, 0.0],
+                [-1.0, 1.0, 1.0],
+            ),
+            (
+                "Scale\n0,0,0\n1,0,0\n",
+                [2.0, 0.0, 0.0],
+                [2.0, 2.0, 0.0],
+                [2.0, 2.0, 2.0],
+            ),
         ] {
             let mut a = four_views();
             a.scene.active = 0;
@@ -86,8 +106,15 @@ mod tests {
             a.sync();
             typed(&mut a, cmd);
             top_cursor(&mut a, cursor);
-            assert!(yellow_ghost_has(&a, 0, corner), "{cmd:?} Top: {}", a.prompt());
-            assert!(!ghost_has(&a, corner), "{cmd:?}: ghost not in the band colour");
+            assert!(
+                yellow_ghost_has(&a, 0, corner),
+                "{cmd:?} Top: {}",
+                a.prompt()
+            );
+            assert!(
+                !ghost_has(&a, corner),
+                "{cmd:?}: ghost not in the band colour"
+            );
             for v in 1..a.scene.views.len() {
                 assert!(yellow_ghost_has(&a, v, up), "{cmd:?} view {v}");
             }
@@ -147,7 +174,8 @@ mod tests {
             top_cursor(&mut a, cursor);
             let cam = &a.scene.views[0].camera;
             let px = |p: [f64; 3]| snap::project(cam, p).unwrap();
-            let near = |q: (f64, f64), r: (f64, f64)| (q.0 - r.0).abs() < 1.5 && (q.1 - r.1).abs() < 1.5;
+            let near =
+                |q: (f64, f64), r: (f64, f64)| (q.0 - r.0).abs() < 1.5 && (q.1 - r.1).abs() < 1.5;
             let (o, c, r) = (px([0.0; 3]), px(cursor), px([3.0, 0.0, 0.0]));
             let has = |a0, b0| {
                 a.hud.marks.preview.iter().any(|s| {
@@ -183,10 +211,15 @@ mod tests {
             let cover: u32 = (y0 - 4..y0 + 5)
                 .map(|y| px[((y * w + 200) * 4 + 3) as usize] as u32)
                 .sum();
-            assert!((240..=270).contains(&cover), "line at {y0}: coverage {cover}/255");
+            assert!(
+                (240..=270).contains(&cover),
+                "line at {y0}: coverage {cover}/255"
+            );
         }
         // The ghost: ONE fully covered pixel row, no anti-aliased fringe.
-        let rows: Vec<u8> = (176u32..186).map(|y| px[((y * w + 200) * 4 + 3) as usize]).collect();
+        let rows: Vec<u8> = (176u32..186)
+            .map(|y| px[((y * w + 200) * 4 + 3) as usize])
+            .collect();
         assert_eq!(rows.iter().filter(|&&a| a > 0).count(), 1, "{rows:?}");
         assert!(rows.contains(&255), "{rows:?}");
     }
@@ -227,7 +260,10 @@ mod tests {
         assert!(t > 40, "selected A: its hidden edge shows ({t})");
         // One layer at SELECTED_HIDDEN_ALPHA over B's face (~159 red); A's front and back
         // edges coincide in Front and must not stack (two layers: ~197).
-        assert!(r < 180, "dimmed once, not full or stacked yellow (r {r}, tint {t})");
+        assert!(
+            r < 180,
+            "dimmed once, not full or stacked yellow (r {r}, tint {t})"
+        );
         // B selected instead: A stays hidden; B's own back edges are not drawn dimmed
         // over B's own faces (none behind another object).
         a.scene.selected = vec![1];

@@ -374,7 +374,11 @@ fn dropdown_rows_follow_blenders_unit_at_scale_1_3() {
     let open_row = c.frame().rect_of(&Target::MenuRow(vec![0, 1])).unwrap();
     assert_eq!(new_row[3] - new_row[1], 25.0);
     assert_eq!(new_row[1] - open_row[1], 25.0);
-    assert_eq!(metrics::menu_row_h(1.0), 20.0, "scale 1 keeps the measured 20 px");
+    assert_eq!(
+        metrics::menu_row_h(1.0),
+        20.0,
+        "scale 1 keeps the measured 20 px"
+    );
 }
 
 /// MEASURED today (menus/03 View at scale 1.3): a submenu arrow is Blender's filled
@@ -401,7 +405,10 @@ fn submenu_arrows_are_todays_soft_triangles() {
         .collect();
     assert!(!arrows.is_empty(), "View has submenus");
     for (w, h) in arrows {
-        assert!((w - 6.5).abs() < 0.01 && (h - 7.8).abs() < 0.01, "{w} x {h}");
+        assert!(
+            (w - 6.5).abs() < 0.01 && (h - 7.8).abs() < 0.01,
+            "{w} x {h}"
+        );
     }
 }
 
@@ -1467,6 +1474,12 @@ fn layer_rename_field_is_white_with_todays_selection_and_caret() {
                 if (0..3).all(|k| (color[k] - rgb[k]).abs() < 0.003))
         })
     };
-    assert!(fill([0xB2 as f32 / 255.0, 0xD1 as f32 / 255.0, 1.0]), "selection blue");
-    assert!(texts(&ops).contains(&"Layer 01|".to_string()), "caret after the selection");
+    assert!(
+        fill([0xB2 as f32 / 255.0, 0xD1 as f32 / 255.0, 1.0]),
+        "selection blue"
+    );
+    assert!(
+        texts(&ops).contains(&"Layer 01|".to_string()),
+        "caret after the selection"
+    );
 }

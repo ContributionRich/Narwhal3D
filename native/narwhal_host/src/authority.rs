@@ -1779,7 +1779,10 @@ mod import_tests {
         let n = a.doc.object_ids().len();
         let head = format!("Imported {n} object(s) from sum.3dm: ");
         assert!(msg.starts_with(&head), "{msg}");
-        assert!(msg.contains("1 box, 1 circle"), "sorted and lowercased: {msg}");
+        assert!(
+            msg.contains("1 box, 1 circle"),
+            "sorted and lowercased: {msg}"
+        );
         let mut total = 0;
         for part in msg[head.len()..].split(", ") {
             let (c, name) = part.split_once(' ').unwrap();
@@ -1914,9 +1917,10 @@ pub(crate) fn placement(base: [f64; 3], to: [f64; 3], plane: [[f64; 3]; 4]) -> [
 /// for a .3dm ": <count> <name lowercased>[s]" over the names its Open gives the file's
 /// objects (`assign_app_names`), sorted by name.
 pub fn import_summary(path: &Path, n: usize) -> String {
-    let file = path
-        .file_name()
-        .map_or_else(|| path.display().to_string(), |f| f.to_string_lossy().into_owned());
+    let file = path.file_name().map_or_else(
+        || path.display().to_string(),
+        |f| f.to_string_lossy().into_owned(),
+    );
     let mut msg = format!("Imported {n} object(s) from {file}");
     if has_ext(path, &["3dm"]) {
         if let Ok(mut source) = hd::Document::open_3dm(path) {
