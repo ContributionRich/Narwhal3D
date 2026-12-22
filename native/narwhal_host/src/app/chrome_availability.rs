@@ -90,23 +90,26 @@ fn has_handler(a: &App, key: &str, out: &Outcome) -> bool {
         .resolve(key)
         .filter(|n| !n.eq_ignore_ascii_case(key))
         .is_some_and(|n| typed(&n) == *out);
-    // ... or Enter accepts the highlighted completion (ui.py SUBMIT): a host-run
-    // command the key is a prefix of (Match -> MatchLayer) answered, not the key.
-    // Only a name that is not itself a catalog command completes.
+    // ... or Enter accepts the highlighted autocomplete row (ui.py SUBMIT), which
+    // since fresh-eyes #14 is today's list -- exact-prefix rows, then fuzzy ones -- so
+    // another command (Match -> MatchLayer, pan -> Plan) answered, not the key. Only a
+    // name with no handler of its own completes; a toolbar-only key (Options) does.
     let completed = || {
         let k = key.to_ascii_lowercase();
+        let own = |n: &&str| {
+            n.eq_ignore_ascii_case(&k) && !super::TOOLBAR_ONLY_KEYS.contains(&k.as_str())
+        };
         if a.runner.catalog().get(&k).is_some()
-            || super::HOST_CHROME_KEYS.contains(&k.as_str())
-            || super::HOST_RUN_COMMANDS
-                .iter()
-                .any(|n| n.eq_ignore_ascii_case(&k))
+            || super::HOST_CHROME_KEYS.iter().any(|n| own(n))
+            || super::HOST_RUN_COMMANDS.iter().any(|n| own(n))
         {
             return false;
         }
-        super::HOST_RUN_COMMANDS.iter().any(|n| {
-            let l = n.to_ascii_lowercase();
-            l != k && l.starts_with(&k) && typed(n) == *out
-        })
+        a.runner
+            .completions(key, usize::MAX)
+            .into_iter()
+            .find(|n| !n.is_empty())
+            .is_some_and(|n| !n.eq_ignore_ascii_case(key) && typed(&n) == *out)
     };
     !refused(&out.0) && !neighbour && !completed()
 }
@@ -205,7 +208,9 @@ fn every_menu_item_enablement_matches_the_typed_route() {
     for (key, enabled) in &items {
         // View > Theme / Interface Scale / Show Unavailable are host preferences, not
         // typed commands (ui.py operators); `app::view_preferences` clicks them.
-        if key.starts_with("__view_") {
+        // Options is a toolbar/menu action only (ui.py TOOLBAR_UI_ACTIONS): typed, it
+        // is OptionsExport, as today.
+        if key.starts_with("__view_") || super::TOOLBAR_ONLY_KEYS.contains(&key.as_str()) {
             assert!(*enabled, "{key}");
             continue;
         }

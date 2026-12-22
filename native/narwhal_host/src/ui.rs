@@ -45,8 +45,17 @@ pub const LINE_H: f64 = 18.0;
 pub const PAD_X: f64 = 8.0;
 pub const PAD_Y: f64 = 4.0;
 pub const FONT_PX: f64 = 12.0;
-/// OURS: completion popup rows.
-pub const MAX_COMPLETIONS: usize = 8;
+/// MEASURED ui.py `COMPLETION_OVERLAY_MAX_ROWS`: the autocomplete list shows at most
+/// 12 rows (the divider counts as one).
+pub const MAX_COMPLETIONS: usize = 12;
+/// MEASURED ui.py `COMPLETION_OVERLAY_WIDTH`: the floating list is 260 px wide.
+pub const COMPLETION_OVERLAY_WIDTH: f64 = 260.0;
+/// MEASURED cmdbar.py `LINE_H`: one autocomplete row.
+pub const COMPLETION_LINE_H: f64 = 16.0;
+/// MEASURED ui.py `COMPLETION_OVERLAY_FONT_SIZE`.
+pub const COMPLETION_FONT_PX: f64 = 13.0;
+/// MEASURED ui.py `CMD_COMPLETION`: an unhighlighted candidate's text.
+pub const CMD_COMPLETION: [f64; 4] = [0.12, 0.12, 0.12, 1.0];
 /// OURS: point object marker half-size in pixels.
 pub const POINT_HALF_PX: f64 = 2.5;
 /// MEASURED narwhal3d/pointdisplay.py: DEFAULT_SIZE_PX, CONTROL_POLYGON_DASH_PX / _GAP_PX.
@@ -867,11 +876,18 @@ impl HostUi {
             && matches!(key, Key::Up | Key::Down)
             && mods == 0
         {
-            let n = self.completions.len();
-            self.highlight = if key == Key::Up {
-                (self.highlight + 1).min(n - 1)
-            } else {
-                self.highlight.saturating_sub(1)
+            // The chrome's list drops downward, so Down walks down it, stepping over
+            // the divider and stopping at the drawn ends (ui.py UP/DOWN through the
+            // snapshot's `step`); the bare band's list rises, so Up walks up it.
+            let down = if self.chrome.is_some() { 1 } else { -1 };
+            let delta = if key == Key::Down { down } else { -down };
+            let drawn = self.layout.as_ref().and_then(|l| l.popup.as_ref());
+            self.highlight = match drawn {
+                Some(p) if p.visible_rows > 0 => p.step(self.highlight as i64, delta).max(0) as usize,
+                _ => {
+                    let n = self.completions.len() as i64;
+                    (self.highlight as i64 + delta).clamp(0, n - 1) as usize
+                }
             };
             return Action::Redraw;
         }
@@ -888,9 +904,39 @@ impl HostUi {
         }
     }
 
-    /// The highlighted completion, if the popup is open.
+    /// The completion list as last drawn (what clicks and arrow keys act on).
+    pub fn completion_popup(&self) -> Option<&completion::CompletionSnapshot> {
+        self.layout.as_ref()?.popup.as_ref()
+    }
+
+    /// The highlighted completion, if the popup is open (never the divider).
     pub fn selected_completion(&self) -> Option<&str> {
-        self.completions.get(self.highlight).map(String::as_str)
+        self.completions
+            .get(self.highlight)
+            .map(String::as_str)
+            .filter(|n| !n.is_empty())
+    }
+
+    /// The top row of panes as today's `_completion_overlay_geometry` reads it, in
+    /// list coordinates (y up): `(left, top, height)` -- the leftmost x and the top
+    /// edge of the panes whose top is the viewport area's top, and the shortest of
+    /// their heights. `None` with no panes.
+    fn completion_pane_area(&self, h: f64) -> Option<(f64, f64, f64)> {
+        let panes: Vec<[f64; 4]> = self
+            .marks
+            .views
+            .iter()
+            .map(|(r, _)| *r)
+            .filter(|r| r[2] > 4.0 && r[3] > 4.0)
+            .collect();
+        let ceiling = panes.iter().map(|r| r[1]).fold(f64::INFINITY, f64::min);
+        let row: Vec<&[f64; 4]> = panes.iter().filter(|r| (r[1] - ceiling).abs() <= 2.0).collect();
+        if row.is_empty() {
+            return None;
+        }
+        let x0 = row.iter().map(|r| r[0]).fold(f64::INFINITY, f64::min);
+        let usable = row.iter().map(|r| r[3]).fold(f64::INFINITY, f64::min);
+        Some((x0, h - ceiling, usable))
     }
 
     fn cells(&self) -> Vec<Value> {
@@ -1871,34 +1917,58 @@ impl HostUi {
                 .iter()
                 .map(|n| CompletionEntryInput {
                     label_width: measure(n, FONT_PX),
-                    flags: completion::COMP_CLICKABLE,
+                    flags: if n.is_empty() { 0 } else { completion::COMP_CLICKABLE },
                     reserved: 0,
                 })
                 .collect();
-            let p = CompletionLayoutParams {
-                flags: completion::REQ_AUTO_WIDTH
-                    | completion::REQ_CLAMP_X
-                    | completion::REQ_CLAMP_HIGHLIGHT,
-                anchor_x: input_x - 6.0,
-                anchor_y: band_top,
-                bounds_width: w,
-                bounds_height: band_top,
-                scale: 1.0,
-                line_h: LINE_H,
-                pad_x: 6.0,
-                min_width: 120.0,
-                max_rows: MAX_COMPLETIONS as u64,
-                highlighted_index: self.highlight as i64,
-                ..Default::default()
+            let p = match self.completion_pane_area(h) {
+                // MEASURED ui.py `_publish_completion_overlay`: the list hangs from the top
+                // of the top-row panes at their left edge, a fixed 260 px wide, rows of
+                // cmdbar.LINE_H, pad_x 12 / pad_y 3, at most 12 rows, clamp_highlight only.
+                Some((x0, top, usable)) if chrome => CompletionLayoutParams {
+                    flags: completion::REQ_CLAMP_HIGHLIGHT,
+                    anchor_x: x0,
+                    anchor_y: top,
+                    bounds_x: x0,
+                    bounds_y: top - usable,
+                    bounds_width: COMPLETION_OVERLAY_WIDTH,
+                    bounds_height: usable,
+                    scale: 1.0,
+                    line_h: COMPLETION_LINE_H,
+                    pad_x: 12.0,
+                    pad_y: 3.0,
+                    min_width: COMPLETION_OVERLAY_WIDTH,
+                    max_rows: MAX_COMPLETIONS as u64,
+                    highlighted_index: self.highlight as i64,
+                    ..Default::default()
+                },
+                _ => CompletionLayoutParams {
+                    flags: completion::REQ_AUTO_WIDTH
+                        | completion::REQ_CLAMP_X
+                        | completion::REQ_CLAMP_HIGHLIGHT,
+                    anchor_x: input_x - 6.0,
+                    anchor_y: band_top,
+                    bounds_width: w,
+                    bounds_height: band_top,
+                    scale: 1.0,
+                    line_h: LINE_H,
+                    pad_x: 6.0,
+                    min_width: 120.0,
+                    max_rows: MAX_COMPLETIONS as u64,
+                    highlighted_index: self.highlight as i64,
+                    ..Default::default()
+                },
             };
             completion::build_snapshot(0, &p, &entries)
         });
-        if let Some(p) = &popup {
+        // The bare band draws its list here; the chrome's floats over the panels and
+        // panes, so it draws last (below).
+        if let Some(p) = popup.as_ref().filter(|_| !chrome) {
             for item in &p.items {
-                let r = if chrome { item.rect } else { flip(item.rect) };
+                let r = flip(item.rect);
                 match item.kind {
                     completion::ITEM_BACKDROP => l.rect(r, token("CONSOLE_BG"))?,
-                    completion::ITEM_ROW => {
+                    completion::ITEM_ROW if item.flags & completion::ITEM_FLAG_CLICKABLE != 0 => {
                         if item.flags & completion::ITEM_FLAG_HIGHLIGHTED != 0 {
                             l.rect(r, token("ACCENT_SOFT"))?;
                         }
@@ -1972,6 +2042,40 @@ impl HostUi {
                 [b - t, c, b, d],
             ] {
                 l.rect(flip(q), stroke)?;
+            }
+        }
+        // The command-name autocomplete list, floating over the panes and panels
+        // (MEASURED ui.py `draw_completion_overlay`: MENU_BG backdrop; the highlighted
+        // row filled ACCENT with white text; other names CMD_COMPLETION; the divider
+        // row left blank; text 12 px in from the row's left at 3 px above its bottom).
+        if chrome {
+            if let Some(p) = self.layout.as_ref().and_then(|l| l.popup.as_ref()) {
+                for item in &p.items {
+                    let r = item.rect;
+                    match item.kind {
+                        completion::ITEM_BACKDROP => l.rect(r, token("MENU_BG"))?,
+                        completion::ITEM_ROW
+                            if item.flags & completion::ITEM_FLAG_CLICKABLE != 0 =>
+                        {
+                            let name = &self.completions[item.index as usize];
+                            let ink = if item.flags & completion::ITEM_FLAG_HIGHLIGHTED != 0 {
+                                l.rect(r, token("ACCENT"))?;
+                                [1.0, 1.0, 1.0, 1.0]
+                            } else {
+                                CMD_COMPLETION
+                            };
+                            l.text(
+                                r[0] + 12.0,
+                                r[1] + 3.0,
+                                COMPLETION_FONT_PX,
+                                0,
+                                ink,
+                                name.as_bytes(),
+                            )?;
+                        }
+                        _ => {}
+                    }
+                }
             }
         }
         // The "Choose object" menu, over the chrome.
