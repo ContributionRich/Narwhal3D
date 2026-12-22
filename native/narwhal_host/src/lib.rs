@@ -231,7 +231,9 @@ impl Scene {
                 let c = &v.camera;
                 let near = c.distance * 1e-3;
                 let far = c.distance * 1e3;
-                let half = if c.parallel { c.distance } else { near } * camera::SENSOR_MM
+                let half = if c.parallel { c.distance } else { near }
+                    * camera::VIEWPORT_ZOOM
+                    * camera::SENSOR_MM
                     / (2.0 * camera::LENS_MM);
                 let scale = c.width.max(c.height);
                 let x = half * c.width / scale;
@@ -801,6 +803,16 @@ impl Scene {
 
 #[cfg(test)]
 mod pane_modes {
+    /// Frames the test strip (-12..12 x -6..6) at exactly 6 px per unit, so the lines
+    /// and samples these tests place on whole and half units fall on pixel centres of
+    /// the odd-sized view at any viewport field of view (the x2 viewport zoom moved them
+    /// between pixels, where multisampling halves a 1 px line).
+    fn frame_6px(cam: &mut crate::camera::Camera) {
+        cam.zoom_extents([-12.0, -6.0, 0.0], [12.0, 6.0, 0.0]);
+        assert!(cam.parallel);
+        cam.distance *= cam.pixels_per_unit() / 6.0;
+    }
+
     use super::*;
 
     /// Each pane draws in its own display mode: the same pane renders differently when
@@ -1033,9 +1045,7 @@ mod pane_modes {
         scene.active = 0;
         scene.maximize(true);
         scene.views[0].mode = Mode::Wireframe;
-        scene.views[0]
-            .camera
-            .zoom_extents([-12.0, -6.0, 0.0], [12.0, 6.0, 0.0]);
+        frame_6px(&mut scene.views[0].camera);
         scene.selected = vec![1];
         let gpu = Gpu::new(None, Gpu::instance()).expect("a GPU adapter");
         let (w, _h, px) = scene.capture(&gpu, 0).unwrap();
@@ -1148,9 +1158,7 @@ mod pane_modes {
             scene.active = 0;
             scene.maximize(true);
             scene.views[0].mode = Mode::Wireframe;
-            scene.views[0]
-                .camera
-                .zoom_extents([-12.0, -6.0, 0.0], [12.0, 6.0, 0.0]);
+            frame_6px(&mut scene.views[0].camera);
             let gpu = Gpu::new(None, Gpu::instance()).expect("a GPU adapter");
             let (w, _h, px) = scene.capture(&gpu, 0).unwrap();
             let cam = scene.views[0].camera;
@@ -1205,9 +1213,7 @@ mod pane_modes {
             scene.views[0].camera.parallel = true;
             scene.views[0].camera.rotation = camera::VIEW_TOP;
             scene.views[0].camera.cplane = camera::CPLANE_TOP;
-            scene.views[0]
-                .camera
-                .zoom_extents([-12.0, -6.0, 0.0], [12.0, 6.0, 0.0]);
+            frame_6px(&mut scene.views[0].camera);
             setup(&mut scene.views[0].camera);
             let gpu = Gpu::new(None, Gpu::instance()).expect("a GPU adapter");
             let (w, _h, px) = scene.capture(&gpu, 0).unwrap();

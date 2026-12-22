@@ -36,6 +36,48 @@ pub struct View {
 
 impl View {
     /// Pixel position and depth (clip z / w, smaller is nearer); None behind the eye.
+    /// Homogeneous clip coordinates `(x, y, z, w)` of a world point.
+    fn clip(&self, p: P3) -> [f64; 4] {
+        let m = &self.matrix;
+        let row =
+            |r: usize| m[r * 4] * p[0] + m[r * 4 + 1] * p[1] + m[r * 4 + 2] * p[2] + m[r * 4 + 3];
+        [row(0), row(1), row(2), row(3)]
+    }
+
+    /// Window pixel + depth of a clip-space point in front of the eye.
+    fn to_screen(&self, c: [f64; 4]) -> Option<[f64; 3]> {
+        if !(c[3] > 1e-12) {
+            return None;
+        }
+        let s = [
+            self.x0 + (c[0] / c[3] + 1.0) * self.width / 2.0,
+            self.y0 + (1.0 - c[1] / c[3]) * self.height / 2.0,
+            c[2] / c[3],
+        ];
+        s.iter().all(|v| v.is_finite()).then_some(s)
+    }
+
+    /// A world polygon clipped to the near plane (clip `z >= 0`, the GPU's depth 0..1
+    /// convention the host's matrices use), in window pixels + depth. A face reaching
+    /// behind the camera (a close zoom on a large face) keeps the part the view draws
+    /// instead of being dropped whole.
+    fn project_clipped(&self, poly: &[P3]) -> Vec<[f64; 3]> {
+        let c: Vec<[f64; 4]> = poly.iter().map(|&p| self.clip(p)).collect();
+        let mut out = Vec::with_capacity(c.len() + 1);
+        for i in 0..c.len() {
+            let (a, b) = (c[i], c[(i + 1) % c.len()]);
+            let (ia, ib) = (a[2] >= 0.0, b[2] >= 0.0);
+            if ia {
+                out.push(a);
+            }
+            if ia != ib {
+                let t = a[2] / (a[2] - b[2]);
+                out.push([0, 1, 2, 3].map(|k| a[k] + (b[k] - a[k]) * t));
+            }
+        }
+        out.into_iter().filter_map(|q| self.to_screen(q)).collect()
+    }
+
     pub fn project(&self, p: P3) -> Option<[f64; 3]> {
         let m = &self.matrix;
         let row =
@@ -179,6 +221,21 @@ fn tri_depth(p: [f64; 2], t: [[f64; 3]; 3]) -> Option<f64> {
 
 /// Nearest screen distance and its depth from `mouse` to a display, and a face-interior
 /// hit (distance 0) when the cursor lies on a projected triangle.
+/// Depth of a world triangle under the pixel `p`, nearest of its visible parts. A
+/// triangle partly behind the eye is clipped to the part in front of it (a fan over the
+/// clipped polygon) rather than skipped: skipping made a large face unpickable -- and
+/// stopped it hiding what lies behind it -- once a close zoom put a corner behind the
+/// camera.
+fn tri_hit(v: &View, t: &[P3; 3], p: [f64; 2]) -> Option<f64> {
+    if let (Some(a), Some(b), Some(c)) = (v.project(t[0]), v.project(t[1]), v.project(t[2])) {
+        return tri_depth(p, [a, b, c]);
+    }
+    let q = v.project_clipped(t);
+    (1..q.len().saturating_sub(1))
+        .filter_map(|k| tri_depth(p, [q[0], q[k], q[k + 1]]))
+        .min_by(f64::total_cmp)
+}
+
 fn measure(d: &Display, v: &View, mouse: [f64; 2]) -> Option<(f64, f64, [f64; 2])> {
     let mut best: Option<(f64, f64, [f64; 2])> = None;
     let mut take = |dist: f64, depth: f64, at: [f64; 2]| {
@@ -213,10 +270,8 @@ fn measure(d: &Display, v: &View, mouse: [f64; 2]) -> Option<(f64, f64, [f64; 2]
         }
     }
     for t in &d.triangles {
-        if let (Some(a), Some(b), Some(c)) = (v.project(t[0]), v.project(t[1]), v.project(t[2])) {
-            if let Some(z) = tri_depth(mouse, [a, b, c]) {
-                take(0.0, z, mouse);
-            }
+        if let Some(z) = tri_hit(v, t, mouse) {
+            take(0.0, z, mouse);
         }
     }
     best
@@ -244,12 +299,8 @@ impl Scene {
         let mut front: Option<f64> = None;
         for o in self.objects.iter().filter(|o| !o.hidden) {
             for t in &o.display.triangles {
-                if let (Some(a), Some(b), Some(c)) =
-                    (v.project(t[0]), v.project(t[1]), v.project(t[2]))
-                {
-                    if let Some(z) = tri_depth(at, [a, b, c]) {
-                        front = Some(front.map_or(z, |f: f64| f.min(z)));
-                    }
+                if let Some(z) = tri_hit(v, t, at) {
+                    front = Some(front.map_or(z, |f: f64| f.min(z)));
                 }
             }
         }

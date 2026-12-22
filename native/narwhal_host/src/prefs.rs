@@ -304,3 +304,69 @@ mod tests {
         std::fs::remove_dir_all(&d).ok();
     }
 }
+
+/// Writes preferences off the UI thread. The atomic replace syncs the file and its
+/// folder to disk, which on a busy disk can hold the UI thread for as long as the disk
+/// takes (OURS: a click that changes a preference never waits for it). The newest pending snapshot wins
+/// (older unwritten ones are dropped); [`Writer::flush`] waits until it is on disk, so
+/// a synchronous save never races an older background one.
+#[derive(Default)]
+pub struct Writer {
+    shared: std::sync::Arc<(std::sync::Mutex<WriterState>, std::sync::Condvar)>,
+    started: bool,
+}
+
+#[derive(Default)]
+struct WriterState {
+    pending: Option<(PathBuf, Prefs)>,
+    busy: bool,
+    error: Option<String>,
+}
+
+impl Writer {
+    /// Queues `prefs` for `path`, replacing any snapshot not yet written.
+    pub fn queue(&mut self, path: PathBuf, prefs: Prefs) {
+        let (m, cv) = &*self.shared;
+        m.lock().unwrap_or_else(|e| e.into_inner()).pending = Some((path, prefs));
+        cv.notify_all();
+        if !self.started {
+            self.started = true;
+            let shared = self.shared.clone();
+            std::thread::Builder::new()
+                .name("prefs-writer".into())
+                .spawn(move || loop {
+                    let (m, cv) = &*shared;
+                    let mut s = m.lock().unwrap_or_else(|e| e.into_inner());
+                    while s.pending.is_none() {
+                        s = cv.wait(s).unwrap_or_else(|e| e.into_inner());
+                    }
+                    let (path, prefs) = s.pending.take().expect("pending");
+                    s.busy = true;
+                    drop(s);
+                    let r = save(&path, &prefs);
+                    let mut s = m.lock().unwrap_or_else(|e| e.into_inner());
+                    s.busy = false;
+                    if let Err(e) = r {
+                        s.error = Some(e);
+                    }
+                    cv.notify_all();
+                })
+                .expect("spawn the preferences writer");
+        }
+    }
+
+    /// Waits until every queued snapshot is written.
+    pub fn flush(&self) {
+        let (m, cv) = &*self.shared;
+        let mut s = m.lock().unwrap_or_else(|e| e.into_inner());
+        while s.pending.is_some() || s.busy {
+            s = cv.wait(s).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    /// A background write's failure, once.
+    pub fn take_error(&self) -> Option<String> {
+        let (m, _) = &*self.shared;
+        m.lock().unwrap_or_else(|e| e.into_inner()).error.take()
+    }
+}

@@ -154,6 +154,10 @@ pub struct App {
     layer_click: (f64, i64),
     /// The selection and document state the Properties Details rows were measured for.
     details_key: Option<(Vec<narwhal_host_document::Id>, usize)>,
+    /// What the Properties selection rows were last built for (ids, document revision):
+    /// building them asks the exact kernel about every selected solid, far too slow to
+    /// repeat on every pointer move (the camera-drag freeze).
+    pub(crate) selection_rows_key: Option<(Vec<narwhal_host_document::Id>, u64)>,
     /// SetObjectName / ChangeLayer waiting for their typed answer.
     prop_prompt: Option<&'static str>,
     /// LayerStateManager / NamedSelections / the recovery offer waiting for typed input.
@@ -205,6 +209,8 @@ pub struct App {
     /// headless runs) and the preferences last loaded or saved there.
     prefs_path: Option<std::path::PathBuf>,
     prefs_seen: Option<crate::prefs::Prefs>,
+    /// Writes the changed preferences [`Self::sync`] notices, off the UI thread.
+    prefs_writer: crate::prefs::Writer,
     /// The AI Assistant: its settings, its conversation (started on first Send) and
     /// the transport (None: the native HTTP transport; tests give a fake).
     pub ai_config: crate::ai::AiConfig,
@@ -1276,6 +1282,7 @@ impl App {
             renaming: None,
             layer_click: (0.0, -1),
             details_key: None,
+            selection_rows_key: None,
             prop_prompt: None,
             doc_prompt: None,
             exit_approved: false,
@@ -1307,6 +1314,7 @@ impl App {
             selc_sticky: Vec::new(),
             autosave_settings: None,
             prefs_path: None,
+            prefs_writer: Default::default(),
             prefs_seen: None,
             ai_config: Default::default(),
             assistant: None,
@@ -2766,16 +2774,21 @@ impl App {
         }
     }
 
-    /// Writes changed preferences to the preferences file (no file: nothing). A failed
-    /// write is reported once per change and retried on the next change.
-    /// [`Self::save_prefs`], reporting a failure on the command line.
+    /// Queues changed preferences for the background writer, reporting a failure on
+    /// the command line (a failed write is retried on the next change).
     pub(crate) fn save_prefs_quietly(&mut self) {
-        if let Err(e) = self.save_prefs() {
+        if let Err(e) = self.save_prefs_in_background() {
             self.hud.cmd.message(format!("Preferences: {e}"));
         }
     }
 
     pub fn save_prefs(&mut self) -> Result<(), String> {
+        // A queued background write must land first, or it could overwrite this one.
+        self.prefs_writer.flush();
+        if let Some(e) = self.prefs_writer.take_error() {
+            self.prefs_seen = None;
+            return Err(e);
+        }
         let Some(path) = self.prefs_path.clone() else {
             return Ok(());
         };
@@ -2785,6 +2798,33 @@ impl App {
         }
         self.prefs_seen = Some(now.clone());
         crate::prefs::save(&path, &now)
+    }
+
+    /// Tests: waits for the background writer (no save of its own), as the next
+    /// session would find the file.
+    #[cfg(test)]
+    pub(crate) fn wait_for_prefs_writer(&self) {
+        self.prefs_writer.flush();
+    }
+
+    /// [`Self::save_prefs`] for the per-event [`Self::sync`]: a change is queued for the
+    /// background writer, so a click never waits for the disk; a failed background
+    /// write is reported on the next sync and retried on the next change.
+    fn save_prefs_in_background(&mut self) -> Result<(), String> {
+        if let Some(e) = self.prefs_writer.take_error() {
+            self.prefs_seen = None;
+            return Err(e);
+        }
+        let Some(path) = self.prefs_path.clone() else {
+            return Ok(());
+        };
+        let now = self.current_prefs();
+        if self.prefs_seen.as_ref() == Some(&now) {
+            return Ok(());
+        }
+        self.prefs_seen = Some(now.clone());
+        self.prefs_writer.queue(path, now);
+        Ok(())
     }
 
     pub fn sync(&mut self) {
@@ -2813,7 +2853,7 @@ impl App {
         if let Some(m) = crate::authority::undrawn_message(&crate::authority::take_undrawn()) {
             self.hud.cmd.message(m);
         }
-        if let Err(e) = self.save_prefs() {
+        if let Err(e) = self.save_prefs_in_background() {
             self.hud.cmd.message(format!("Preferences: {e}"));
         }
         // `mode` mirrors the active pane (picking and snapping follow what it shows).
@@ -7822,6 +7862,107 @@ mod tests {
         assert_eq!(row.1, !before, "the panel shows the new state");
     }
 
+    /// QA osnap_toggles (real pointer): Near, Int, then End clicked in turn through the
+    /// window's event route (move, press, release, a frame between) each flip once.
+    #[test]
+    fn osnap_panel_rows_clicked_in_turn_each_toggle() {
+        let (w, h) = (1920u32, 1200u32);
+        let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        a.width = w;
+        a.enable_chrome().unwrap();
+        a.resize(w, h);
+        a.sync();
+        a.hud.encode(w, h, &mut mono).unwrap();
+        for name in ["Near", "Int", "End"] {
+            let k = crate::ui::osnap_rows(&a.osnap)
+                .iter()
+                .position(|r| r.0 == name)
+                .unwrap();
+            let mode = narwhal_host_snaps::Mode::ALL[k];
+            let r = a
+                .hud
+                .chrome
+                .as_ref()
+                .unwrap()
+                .frame()
+                .rect_of(&narwhal_host_chrome::Target::OsnapRow(k))
+                .expect("the row is drawn");
+            let (x, y) = ((r[0] + r[2]) / 2.0, h as f64 - (r[1] + r[3]) / 2.0);
+            let before = a.osnap.enabled.contains(mode);
+            a.cursor(x, y);
+            a.hud.encode(w, h, &mut mono).unwrap();
+            a.press_with(x, y, false, false);
+            a.hud.encode(w, h, &mut mono).unwrap();
+            a.release(x, y);
+            a.hud.encode(w, h, &mut mono).unwrap();
+            assert_eq!(a.osnap.enabled.contains(mode), !before, "{name} toggled");
+        }
+    }
+
+    /// A click that changes a preference never waits for the disk (the file is synced
+    /// to disk on every write). Here the settings lock is held for 1.5 s (as a slow
+    /// disk holds the write); the click still returns at once, and the new state is in
+    /// the file once the writer catches up.
+    #[test]
+    fn an_osnap_click_does_not_wait_for_the_preferences_file() {
+        let (w, h) = (1920u32, 1200u32);
+        let dir = std::env::temp_dir().join(format!("nh-prefs-slow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("preferences.json");
+        let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        a.width = w;
+        a.enable_chrome().unwrap();
+        a.resize(w, h);
+        a.prefs_path = Some(file.clone());
+        a.sync();
+        a.save_prefs().unwrap();
+        a.hud.encode(w, h, &mut mono).unwrap();
+        let k = crate::ui::osnap_rows(&a.osnap)
+            .iter()
+            .position(|r| r.0 == "End")
+            .unwrap();
+        let end = narwhal_host_snaps::Mode::ALL[k];
+        let r = a
+            .hud
+            .chrome
+            .as_ref()
+            .unwrap()
+            .frame()
+            .rect_of(&narwhal_host_chrome::Target::OsnapRow(k))
+            .unwrap();
+        let (x, y) = ((r[0] + r[2]) / 2.0, h as f64 - (r[1] + r[3]) / 2.0);
+        let before = a.osnap.enabled.contains(end);
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let slow = std::thread::spawn({
+            let file = dir.join("other.json");
+            move || {
+                crate::prefs::update(&file, |_| {
+                    held_tx.send(()).unwrap();
+                    std::thread::sleep(std::time::Duration::from_millis(1500));
+                })
+                .unwrap();
+            }
+        });
+        held_rx.recv().unwrap();
+        let t = std::time::Instant::now();
+        a.click(x, y);
+        let took = t.elapsed();
+        assert_eq!(a.osnap.enabled.contains(end), !before);
+        assert!(
+            took.as_millis() < 500,
+            "the click waited {took:?} for the disk"
+        );
+        slow.join().unwrap();
+        a.save_prefs().unwrap();
+        assert_eq!(
+            crate::prefs::load(&file).osnap_modes.contains(end),
+            !before,
+            "written once the disk is free"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn chrome_regions_menus_and_toolbar_buttons_drive_the_host() {
         use narwhal_host_chrome::Target;
@@ -10610,6 +10751,17 @@ mod structures {
 #[cfg(all(test, feature = "exact"))]
 mod exact_solids {
     use super::tests::{app, last, typed};
+
+    /// Frames the 4 mm test box (0..4 on each axis, with a box's width of margin) in the
+    /// active view, so a pick at a face's middle is more than the 10 px sub-object
+    /// aperture from its edges at the viewport's field of view (today's x2 viewport zoom
+    /// made the old +-10 framing show the top face so small that an edge fell inside it).
+    fn frame_box(a: &mut App) {
+        a.scene
+            .camera_mut()
+            .zoom_extents([-2.0, -2.0, -2.0], [6.0, 6.0, 6.0]);
+        a.sync();
+    }
     use super::*;
 
     /// The last object's recipe and its exact OCCT face count.
@@ -10984,6 +11136,7 @@ mod exact_solids {
         a.history.add(&mut a.scene.doc, solid).unwrap();
         a.scene.rebuild();
         a.sync();
+        frame_box(&mut a);
         let held = |a: &App| {
             let id = narwhal_host_document::Id(a.scene.doc.objects[0].id);
             let o = a
@@ -11135,6 +11288,7 @@ mod exact_solids {
         a.history.add(&mut a.scene.doc, solid).unwrap();
         a.scene.rebuild();
         a.sync();
+        frame_box(&mut a);
         let cam = *a.scene.camera();
         let (x, y) = snap::project(&cam, [2.0, 2.0, 4.0]).unwrap();
         a.click_with(x, y, true, true);
@@ -11275,6 +11429,7 @@ mod exact_solids {
         a.history.add(&mut a.scene.doc, solid).unwrap();
         a.scene.rebuild();
         a.sync();
+        frame_box(&mut a);
         let cam = *a.scene.camera();
         let (x, y) = snap::project(&cam, [2.0, 2.0, 4.0]).unwrap();
         a.click_with(x, y, true, true);
@@ -11341,6 +11496,7 @@ mod exact_solids {
         a.history.add(&mut a.scene.doc, solid).unwrap();
         a.scene.rebuild();
         a.sync();
+        frame_box(&mut a);
         let cam = *a.scene.camera();
         let at = |p: P3| snap::project(&cam, p).unwrap();
         // The top face's middle.
@@ -11940,6 +12096,7 @@ mod exact_solids {
         a.history.add(&mut a.scene.doc, solid).unwrap();
         a.scene.rebuild();
         a.sync();
+        frame_box(&mut a);
         typed(&mut a, "SubObjectFilter Edges\n");
         let got = pick_part(&mut a, [2.0, 0.0, 4.0]);
         assert!(a.hud.choose_popup.is_none());
@@ -11987,6 +12144,7 @@ mod exact_solids {
         });
         a.scene.rebuild();
         a.sync();
+        frame_box(&mut a);
         let k = a.scene.doc.objects.len() - 1;
         let sc = crate::mouse::scene(&a.scene, false, &[]);
         let count = |kind| {
@@ -13052,6 +13210,11 @@ mod control_points {
         typed(&mut a, "Line\n0,-6,0\n8,-6,0\n");
         a.scene.selected = vec![0, 1];
         typed(&mut a, "PointsOn\n");
+        // Frame what is drawn (the curve and the line), so the 8 mm polygon spans enough
+        // pixels for several 4 px dashes at the viewport's field of view.
+        a.scene.views[0]
+            .camera
+            .zoom_extents([0.0, -6.0, 0.0], [8.0, 8.0, 0.0]);
         a.sync();
         let gpu = crate::render::Gpu::new(None, crate::render::Gpu::instance()).expect("GPU");
         let mut overlay = crate::ui::Overlay::new(&gpu, crate::render::UI_FORMAT).unwrap();
@@ -13100,9 +13263,11 @@ mod control_points {
                 len = 1;
             }
         }
-        assert!(runs.len() >= 4, "dashes and gaps: {runs:?}");
+        // The scan starts at an arbitrary dash phase, so its first run is a cut-off piece
+        // (the last one is never pushed); every whole run in between is measured.
+        assert!(runs.len() >= 5, "dashes and gaps: {runs:?}");
         assert!(
-            runs.iter().all(|r| (2..=6).contains(r)),
+            runs[1..].iter().all(|r| (2..=6).contains(r)),
             "4 px dashes and gaps: {runs:?}"
         );
         // The degree-1 line: its points are drawn, its polygon is not.
@@ -14664,6 +14829,7 @@ mod preferences {
         a.osnap.set(narwhal_host_snaps::Mode::Near, true);
         // The next update writes the change (no explicit save needed).
         typed(&mut a, "\u{1b}");
+        a.wait_for_prefs_writer();
         let text = std::fs::read_to_string(&f).unwrap();
         let data: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(data["ortho"], true, "{text}");

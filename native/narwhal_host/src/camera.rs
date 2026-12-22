@@ -13,6 +13,12 @@ pub type M4 = [f64; 16];
 /// OURS: 50 mm lens on a 36 mm sensor across the larger viewport side.
 pub const LENS_MM: f64 = 50.0;
 pub const SENSOR_MM: f64 = 36.0;
+/// MEASURED (ui_core `view_math::ortho_pixsize`, the formula today's app projects with:
+/// `ortho_scale = dist * sensor / lens`, then `* 2.0`; Blender's viewport applies the
+/// same `CAMERA_PARAM_ZOOM_INIT_PERSP = 2` to perspective views): a viewport frames
+/// twice what a 50 mm lens on a 36 mm sensor would. Without it every default view showed
+/// half the width of today's app (QA #6: a circle today shows was off-screen).
+pub const VIEWPORT_ZOOM: f64 = 2.0;
 /// OURS: one wheel notch scales the view distance by this factor.
 pub const WHEEL_ZOOM_FACTOR: f64 = 1.2;
 
@@ -306,7 +312,7 @@ impl Camera {
 
     /// Tangent of half the field of view across the larger side.
     fn half_tan(&self) -> f64 {
-        SENSOR_MM / (2.0 * LENS_MM)
+        VIEWPORT_ZOOM * SENSOR_MM / (2.0 * LENS_MM)
     }
 
     fn clip(&self) -> (f64, f64) {
@@ -433,7 +439,9 @@ impl Camera {
             self.target,
             self.rotation,
             pivot,
-            -dx,
+            // ui_core takes the host's pointer delta with y UP (Blender's event
+            // coordinates, as ui.py `_step_pivot_orbit` passes them); ours is y down.
+            dx,
             -dy,
             DEFAULT_ORBIT_SENSITIVITY_RAD_PER_PX,
         ) {
@@ -565,6 +573,24 @@ mod tests {
         let to = [3.0 - o[0], 4.0 - o[1], 5.0 - o[2]];
         let n = (to[0] * to[0] + to[1] * to[1] + to[2] * to[2]).sqrt();
         assert!((to[0] / n - d[0]).abs() < 1e-12);
+    }
+
+    #[test]
+    fn default_views_frame_what_todays_app_frames() {
+        // QA #6: the parallel scale is today's `ortho_pixsize` (Blender's viewport).
+        let top = Camera::named("Top", 600.0, 400.0).unwrap();
+        let today = narwhal_ui_core::view_math::ortho_pixsize(
+            600.0,
+            400.0,
+            ORTHO_DISTANCE,
+            LENS_MM,
+            SENSOR_MM,
+        );
+        assert!((top.units_per_pixel_at(top.distance) / today - 1.0).abs() < 1e-9);
+        // Perspective: half the larger side subtends atan(2 * 36 / (2 * 50)).
+        let p = Camera::named("Perspective", 600.0, 400.0).unwrap();
+        let half = p.units_per_pixel_at(1.0) * 300.0;
+        assert!((half - 0.72).abs() < 1e-9, "{half}");
     }
 
     #[test]

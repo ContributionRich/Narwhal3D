@@ -496,6 +496,7 @@ mod tests {
         );
         assert_eq!((g[2], g[3]), (f[2] + 60.0, f[3] + 40.0), "resized");
         // Written on release, without another change.
+        a.wait_for_prefs_writer();
         let saved: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         assert_eq!(saved["right_dock_float"][2], g[2], "{saved}");

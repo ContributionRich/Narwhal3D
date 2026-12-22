@@ -61,6 +61,14 @@ fn theme_f32(name: &str) -> [f32; 4] {
 }
 /// MEASURED narwhal3d/ui.py `SELECT_COLOR` (1.0, 0.85, 0.0): selected objects, curves
 /// and sub-objects.
+/// The window's present mode. MEASURED 2026-12-21 (real pointer, mouse_qa, Xwayland):
+/// with `AutoVsync` (FIFO) a frame drawn for a click reached the screen only 0.7-2 s
+/// later -- an Osnap row click showed after ~1.5 s while today's app showed it in
+/// ~0.2 s -- and with `AutoNoVsync` (Mailbox, else Immediate) in the first capture
+/// after the click. The window redraws only on demand (an event or a running
+/// animation), so not waiting for vertical sync does not spin the GPU.
+pub const PRESENT_MODE: wgpu::PresentMode = wgpu::PresentMode::AutoNoVsync;
+
 pub const SELECTED: [f32; 4] = [1.0, 0.85, 0.0, 1.0];
 /// OURS: a drag preview's shaded colour (the selection yellow).
 pub const PREVIEW: [f32; 4] = SELECTED;
@@ -2149,5 +2157,17 @@ pub fn tinted(owner: [f32; 4], tint: Option<&Option<[u8; 4]>>) -> [f32; 4] {
     match tint {
         Some(Some(c)) if owner != SELECTED => c.map(|v| v as f32 / 255.0),
         _ => owner,
+    }
+}
+
+#[cfg(test)]
+mod present_tests {
+    /// A frame must not queue behind vertical sync (see [`super::PRESENT_MODE`]).
+    #[test]
+    fn frames_do_not_wait_for_vertical_sync() {
+        assert!(!matches!(
+            super::PRESENT_MODE,
+            wgpu::PresentMode::AutoVsync | wgpu::PresentMode::Fifo | wgpu::PresentMode::FifoRelaxed
+        ));
     }
 }
