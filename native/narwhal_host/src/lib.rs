@@ -179,6 +179,9 @@ fn framing_bounds(doc: &Document, shaded: &Shaded, wires: &Wires) -> Option<(P3,
     out
 }
 
+/// Today's face-on Shaded grey for a black-layer solid (148 / 255), see [`Scene::colors`].
+pub const SHADED_FACE_GREY: f32 = 148.0 / 255.0;
+
 impl Scene {
     pub fn new(doc: Document, width: f64, height: f64) -> Self {
         let mut exact = exact::Cache::default();
@@ -582,7 +585,10 @@ impl Scene {
             .iter()
             .enumerate()
             .map(|(k, o)| {
-                if self.selected.contains(&(k as u32)) {
+                // MEASURED (today, parity pair gumball_drag/01-selected): a selected solid
+                // keeps its shaded faces; only its wires (edges, curves) turn SELECTED.
+                let face = !wires && !matches!(o.geometry, document::Geometry::Curve(_));
+                if self.selected.contains(&(k as u32)) && !face {
                     return render::SELECTED;
                 }
                 // MEASURED narwhal3d/ui.py `_curve_colour_map` / `WIRE_COLOR`: a wire on a
@@ -592,10 +598,12 @@ impl Scene {
                     return crate::ui::token("WIRE").map(|v| v as f32);
                 }
                 let c = o.color.map(|v| v as f32 / 255.0);
-                // OURS: black (the default layer colour) would shade as a silhouette; faces
-                // fall back to a neutral material grey.
+                // Black (the default layer colour) would shade as a silhouette; faces fall
+                // back to a neutral material grey. MEASURED (parity pair select_kinds
+                // 01-made): today's Shaded (studio.sl) draws a face that looks straight at
+                // the eye at grey 148, which the headlight gives at full light.
                 let c = if !wires && c[0] + c[1] + c[2] < 0.15 {
-                    [0.8, 0.8, 0.8, c[3]]
+                    [SHADED_FACE_GREY, SHADED_FACE_GREY, SHADED_FACE_GREY, c[3]]
                 } else {
                     c
                 };
@@ -1875,9 +1883,11 @@ mod pane_modes {
             v.camera.zoom_extents([-8.0; 3], [8.0; 3]);
         }
         let top = s.capture(&gpu, 0).unwrap().2;
+        // Wires are anti-aliased (a 1 px line on a pixel boundary inks two pixels at
+        // half strength), so a pixel counts when clearly bluer than the grey ground.
         let blue = |px: &[u8]| {
             px.chunks(4)
-                .filter(|p| p[2] as i32 > p[1] as i32 + 60)
+                .filter(|p| p[2] as i32 > p[1] as i32 + 30)
                 .count()
         };
         assert!(blue(&top) > 20, "the quad shows in Top");

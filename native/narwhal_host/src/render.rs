@@ -272,11 +272,68 @@ struct Uniforms {
     paint: [f32; 4],
     /// Line modes: the ink colour (sRGB).
     ink: [f32; 4],
+    /// Anti-aliased wires: the view's size in pixels and, in `.z`, half the line width.
+    viewport: [f32; 4],
 }
 
+/// One corner of an anti-aliased wire segment's quad (six per segment): this end, the
+/// other end, and the corner code (sign: side of the centre line; |code| 1 = START end,
+/// 2 = END end). MEASURED port of today's ui.py `_aa_line_arrays` / aa_line.*.glsl.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct LineVertex {
+    pos: [f32; 3],
+    other: [f32; 3],
+    side: f32,
+    color: [f32; 4],
+}
+
+/// MEASURED ui.py: `CURVE_WIRE_WIDTH` = `CURVE_SELECTED_WIDTH` = 1.0 px, drawn with the
+/// app's own anti-aliased line shader (`SMOOTH_LINES`).
+pub const WIRE_WIDTH_PX: f32 = 1.0;
+/// MEASURED ui.py `_AA_LINE_CORNERS`: triangles (S+, S-, E-) and (S+, E-, E+).
+const AA_LINE_CORNERS: [f32; 6] = [1.0, -1.0, -2.0, 1.0, -2.0, 2.0];
+
 const SHADER: &str = r#"
-struct U { view_proj: mat4x4<f32>, light: vec4<f32>, paint: vec4<f32>, ink: vec4<f32> };
+struct U { view_proj: mat4x4<f32>, light: vec4<f32>, paint: vec4<f32>, ink: vec4<f32>, vp: vec4<f32> };
 @group(0) @binding(0) var<uniform> u: U;
+// Anti-aliased wires (today's ui.py aa_line.vert/frag.glsl): each segment is a screen-space
+// quad, half the width plus a 1 px fringe either side; alpha fades with the distance to
+// the centre line.
+struct L { @builtin(position) pos: vec4<f32>, @location(0) d: f32, @location(1) color: vec4<f32> };
+@vertex fn vs_line(@location(0) p: vec3<f32>, @location(1) q: vec3<f32>, @location(2) side: f32, @location(3) c: vec4<f32>) -> L {
+  var o: L;
+  o.color = c;
+  let halfw = u.vp.z;
+  var a = u.view_proj * vec4<f32>(p, 1.0);
+  var b = u.view_proj * vec4<f32>(q, 1.0);
+  let perp = select(-1.0, 1.0, side > 0.0);
+  o.d = perp * (halfw + 1.0);
+  // Clip to the near plane (z >= 0 here) before projecting.
+  let da = a.z;
+  let db = b.z;
+  if (da < 0.0 && db < 0.0) { o.pos = vec4<f32>(0.0, 0.0, 2.0, 1.0); return o; }
+  if (da < 0.0) { a = mix(a, b, da / (da - db)); }
+  if (db < 0.0) { b = mix(b, a, db / (db - da)); }
+  let hv = 0.5 * u.vp.xy;
+  let sa = a.xy / a.w * hv;
+  let sb = b.xy / b.w * hv;
+  var away = sa - sb;
+  let len = length(away);
+  away = select(vec2<f32>(1.0, 0.0), away / len, len > 1e-6);
+  let t = select(-away, away, abs(side) > 1.5);
+  let n = vec2<f32>(-t.y, t.x);
+  let off = n * o.d + away * halfw;
+  o.pos = vec4<f32>((sa + off) / hv, a.z / a.w, 1.0);
+  return o;
+}
+@fragment fn fs_line(v: L) -> @location(0) vec4<f32> {
+  var cov = clamp(u.vp.z + 0.5 - abs(v.d), 0.0, 1.0);
+  if (cov <= 0.0) { discard; }
+  // An sRGB target blends in linear light: this alpha blends a dark line as in sRGB.
+  if (u.light.w < 0.5) { cov = 1.0 - pow(1.0 - cov, 2.2); }
+  return out(to_linear(v.color.rgb), v.color.a * cov);
+}
 struct V { @builtin(position) pos: vec4<f32>, @location(0) normal: vec3<f32>, @location(1) color: vec4<f32> };
 @vertex fn vs(@location(0) p: vec3<f32>, @location(1) n: vec3<f32>, @location(2) c: vec4<f32>) -> V {
   var o: V; o.pos = u.view_proj * vec4<f32>(p, 1.0); o.normal = n; o.color = c; return o;
@@ -610,8 +667,11 @@ pub struct Renderer {
     bind: wgpu::BindGroup,
     origin: P3,
     shaded: Option<Buffer>,
-    /// Wires coloured for shaded views and for wireframe views (per-pane display mode).
+    /// Wires coloured for shaded views and for wireframe views (per-pane display mode),
+    /// as anti-aliased quads ([`LineVertex`]).
     wires: Option<Buffer>,
+    /// The same wires as a plain line list, for the line modes' ink offsets.
+    wires_ink: Option<Buffer>,
     wires_wireframe: Option<Buffer>,
     /// A drag's shaded preview (drawn in every display mode, OURS colour).
     preview: Option<Buffer>,
@@ -758,8 +818,57 @@ impl Renderer {
             true,
             true,
         );
-        let lines = pipeline(wgpu::PrimitiveTopology::LineList, "fs_flat", 0, true);
-        let lines_through = pipeline(wgpu::PrimitiveTopology::LineList, "fs_flat", 0, false);
+        // Wires: anti-aliased screen-space quads (blended), depth-tested unless X-Ray.
+        let line_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32, 3 => Float32x4];
+        let aa_lines = |depth: bool| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("aa wires"),
+                layout: Some(&pl),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vs_line"),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<LineVertex>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &line_attrs,
+                    })],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some("fs_line"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(depth),
+                    depth_compare: Some(if depth {
+                        wgpu::CompareFunction::LessEqual
+                    } else {
+                        wgpu::CompareFunction::Always
+                    }),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: SAMPLES,
+                    ..Default::default()
+                },
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let lines = aa_lines(true);
+        let lines_through = aa_lines(false);
         let xray_glass = blended_w(
             wgpu::PrimitiveTopology::TriangleList,
             "fs_lit",
@@ -942,6 +1051,7 @@ impl Renderer {
             shaded: None,
             preview: None,
             wires: None,
+            wires_ink: None,
             wires_wireframe: None,
             mode: Mode::Shaded,
             format,
@@ -949,7 +1059,7 @@ impl Renderer {
         }
     }
 
-    fn upload(gpu: &Gpu, vertices: &[Vertex]) -> Option<Buffer> {
+    fn upload<T: Pod>(gpu: &Gpu, vertices: &[T]) -> Option<Buffer> {
         (!vertices.is_empty()).then(|| Buffer {
             buffer: gpu
                 .device
@@ -1183,8 +1293,10 @@ impl Renderer {
         shaded: &[[f32; 4]],
         wireframe: &[[f32; 4]],
     ) {
-        self.wires = Self::upload(gpu, &wire_vertices(wires, shaded, self.origin));
-        self.wires_wireframe = Self::upload(gpu, &wire_vertices(wires, wireframe, self.origin));
+        self.wires = Self::upload(gpu, &aa_wire_vertices(wires, shaded, self.origin));
+        self.wires_ink = Self::upload(gpu, &wire_vertices(wires, shaded, self.origin));
+        self.wires_wireframe =
+            Self::upload(gpu, &aa_wire_vertices(wires, wireframe, self.origin));
         self.wires_rendered = None;
     }
 
@@ -1198,12 +1310,12 @@ impl Renderer {
         colors: &[[f32; 4]],
         keep: &[bool],
     ) {
-        let mut v = wire_vertices(wires, colors, self.origin);
+        let mut v = aa_wire_vertices(wires, colors, self.origin);
         let mut k = 0;
         let mut out = Vec::with_capacity(v.len());
         for (i, &o) in wires.owner.iter().enumerate() {
             let (a, b) = (wires.offsets[i] as usize, wires.offsets[i + 1] as usize);
-            let n = 2 * b.saturating_sub(a + 1);
+            let n = 6 * b.saturating_sub(a + 1);
             if keep.get(o as usize).copied().unwrap_or(false) {
                 out.extend_from_slice(&v[k..k + n]);
             }
@@ -1289,6 +1401,12 @@ impl Renderer {
                 (d[1] / n) as f32,
                 (d[2] / n) as f32,
                 if self.format.is_srgb() { 0.0 } else { 1.0 },
+            ],
+            viewport: [
+                cam.width as f32,
+                cam.height as f32,
+                0.5 * WIRE_WIDTH_PX,
+                0.0,
             ],
         };
         gpu.queue
@@ -1586,7 +1704,7 @@ impl Renderer {
                         0.0,
                         1.0,
                     );
-                    if let Some(b) = &self.wires {
+                    if let Some(b) = &self.wires_ink {
                         pass.set_vertex_buffer(0, b.buffer.slice(..));
                         pass.draw(0..b.count, 0..1);
                     }
@@ -1696,6 +1814,29 @@ fn outline_edges<'a>(tris: impl Iterator<Item = &'a [Vertex; 3]>) -> Vec<Outline
         }
     }
     out
+}
+
+/// Anti-aliased quad vertices for `wires` (six per segment, [`AA_LINE_CORNERS`]), each
+/// coloured by its owner (`colors`).
+fn aa_wire_vertices(wires: &Wires, colors: &[[f32; 4]], origin: P3) -> Vec<LineVertex> {
+    let mut v = Vec::new();
+    for k in 0..wires.owner.len() {
+        let color = tinted(colors[wires.owner[k] as usize], wires.tint.get(k));
+        let (a, b) = (wires.offsets[k] as usize, wires.offsets[k + 1] as usize);
+        for s in a..b.saturating_sub(1) {
+            let (p, q) = (f32v(wires.points[s], origin), f32v(wires.points[s + 1], origin));
+            for side in AA_LINE_CORNERS {
+                let (pos, other) = if side.abs() > 1.5 { (q, p) } else { (p, q) };
+                v.push(LineVertex {
+                    pos,
+                    other,
+                    side,
+                    color,
+                });
+            }
+        }
+    }
+    v
 }
 
 /// Line-list vertices for `wires`, each coloured by its owner (`colors`).

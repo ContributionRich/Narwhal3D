@@ -15,6 +15,52 @@ use std::path::{Path, PathBuf};
 /// The stderr line the welcome waits for before it fades out (welcome READY_MARKER).
 pub const READY_MARKER: &str = "[narwhal3d] first presentation released (ui-ready)";
 
+/// The opt-out for a direct start (scripted runs that must not show the welcome).
+pub const NO_WELCOME_ENV: &str = "NARWHAL3D_NO_WELCOME";
+
+/// The welcome entry's file name beside narwhal-host.
+pub const WELCOME_ENTRY: &str = if cfg!(windows) {
+    "narwhal-welcome.exe"
+} else {
+    "narwhal-welcome"
+};
+
+/// Startup window at launch. Today's app always starts through the welcome
+/// (narwhal3d.sh -> narwhal-welcome, docs/NATIVE_STARTUP.md), which shows its window
+/// (recent files, New/Open, units) and fades out on [`READY_MARKER`]. narwhal-host
+/// started DIRECTLY by a user (no request channel, at most a document argument) hands
+/// over to the welcome beside it: `(welcome, its arguments)` =
+/// `narwhal-welcome --runtime <this host> --native-host -- [document]`, as the welcome's
+/// own native start (welcome launch.rs `native_start`). `None` (start as asked) when the
+/// welcome started us (`started_by_welcome`), on any `--` option (headless, scripted
+/// and test runs), with [`NO_WELCOME_ENV`] set, or when no welcome is installed beside
+/// the host.
+pub fn welcome_handover(
+    args: &[std::ffi::OsString],
+    started_by_welcome: bool,
+    opted_out: bool,
+    host: &Path,
+) -> Option<(PathBuf, Vec<std::ffi::OsString>)> {
+    if started_by_welcome || opted_out {
+        return None;
+    }
+    if args.len() > 1 || args.iter().any(|a| a.as_encoded_bytes().starts_with(b"-")) {
+        return None;
+    }
+    let welcome = host.parent()?.join(WELCOME_ENTRY);
+    if !welcome.is_file() {
+        return None;
+    }
+    let mut out: Vec<std::ffi::OsString> = vec![
+        "--runtime".into(),
+        host.as_os_str().to_owned(),
+        "--native-host".into(),
+        "--".into(),
+    ];
+    out.extend(args.iter().cloned());
+    Some((welcome, out))
+}
+
 /// The welcome request file, polled from the event loop.
 pub struct WelcomeChannel {
     path: PathBuf,
@@ -150,6 +196,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn a_direct_start_hands_over_to_the_welcome_beside_the_host() {
+        let d = dir("handover");
+        let host = d.join("narwhal-host");
+        let os = |v: &[&str]| v.iter().map(std::ffi::OsString::from).collect::<Vec<_>>();
+        // No welcome installed: start as asked.
+        assert!(welcome_handover(&[], false, false, &host).is_none());
+        std::fs::write(d.join(WELCOME_ENTRY), b"").unwrap();
+        let (welcome, args) = welcome_handover(&[], false, false, &host).expect("handover");
+        assert_eq!(welcome, d.join(WELCOME_ENTRY));
+        assert_eq!(
+            args,
+            vec![
+                std::ffi::OsString::from("--runtime"),
+                host.clone().into_os_string(),
+                "--native-host".into(),
+                "--".into()
+            ]
+        );
+        let (_, args) = welcome_handover(&os(&["m.3dm"]), false, false, &host).unwrap();
+        assert_eq!(args.last().unwrap(), "m.3dm", "the document is forwarded");
+        // Started by the welcome, opted out, or a scripted/headless run: no handover.
+        assert!(welcome_handover(&[], true, false, &host).is_none());
+        assert!(welcome_handover(&[], false, true, &host).is_none());
+        assert!(welcome_handover(&os(&["--headless"]), false, false, &host).is_none());
+        assert!(welcome_handover(&os(&["a.3dm", "b.3dm"]), false, false, &host).is_none());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// The final published choice is claimed once; `.closed` ends polling.

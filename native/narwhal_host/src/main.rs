@@ -1081,6 +1081,43 @@ mod window {
     }
 }
 
+/// A direct start shows the startup window like today's app: hand over to the welcome
+/// beside this host ([`narwhal_host::app::welcome_handover`]); it starts us again with
+/// its request channel. Returns only when there is nothing to hand over to.
+fn start_through_welcome() {
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let Ok(host) = std::env::current_exe() else {
+        return;
+    };
+    let Some((welcome, arguments)) = narwhal_host::app::welcome_handover(
+        &args,
+        std::env::var_os("NARWHAL3D_WELCOME_REQUEST").is_some(),
+        std::env::var_os(narwhal_host::app::NO_WELCOME_ENV).is_some_and(|v| !v.is_empty()),
+        &host,
+    ) else {
+        return;
+    };
+    let mut command = std::process::Command::new(&welcome);
+    command.args(&arguments);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let error = command.exec();
+        eprintln!(
+            "narwhal-host: could not start the welcome {}: {error}; starting directly",
+            welcome.display()
+        );
+    }
+    #[cfg(not(unix))]
+    match command.status() {
+        Ok(status) => std::process::exit(status.code().unwrap_or(2)),
+        Err(error) => eprintln!(
+            "narwhal-host: could not start the welcome {}: {error}; starting directly",
+            welcome.display()
+        ),
+    }
+}
+
 fn main() {
     if std::env::args_os().nth(1).as_deref()
         == Some(std::ffi::OsStr::new(narwhal_host::supervised::WORKER_ARG))
@@ -1088,6 +1125,7 @@ fn main() {
         narwhal_host::supervised::serve();
     }
     let started = Instant::now();
+    start_through_welcome();
     let result = parse().and_then(|args| {
         if let Some(path) = &args.fixture {
             return document::write_fixture(path);

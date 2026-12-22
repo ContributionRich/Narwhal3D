@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Curves draw anti-aliased like today's app (ui.py `SMOOTH_LINES`: a 1 px line with
+//! a 1 px coverage fringe, aa_line.*.glsl). An aliased line is a staircase: the ink
+//! centre of each pixel column jumps by whole pixels, so it strays up to half a pixel
+//! from the true line. A smooth line's coverage moves its column centre sub-pixel.
+use narwhal_host::{
+    document::{Document, Geometry, NurbsCurve, Object},
+    render::Gpu,
+    Scene,
+};
+
+fn line(a: [f64; 3], b: [f64; 3]) -> Object {
+    Object {
+        id: [7; 16],
+        color: [0, 0, 0, 255],
+        geometry: Geometry::Curve(NurbsCurve {
+            order: 2,
+            knots: vec![0.0, 1.0],
+            cvs: vec![a[0], a[1], a[2], 1.0, b[0], b[1], b[2], 1.0],
+            rational: false,
+        }),
+    }
+}
+
+fn lum(p: &[u8]) -> f64 {
+    0.299 * p[0] as f64 + 0.587 * p[1] as f64 + 0.114 * p[2] as f64
+}
+
+/// RMS distance (pixels) of each column's ink centre from the best straight line, over
+/// the middle of the drawn line, and the mean ink pixels per column.
+fn staircase_rms(w: u32, h: u32, px: &[u8]) -> (f64, f64, usize) {
+    let bg = lum(&px[0..4]);
+    let (mut xs, mut cs, mut inks) = (Vec::new(), Vec::new(), 0.0);
+    for x in (w / 4)..(3 * w / 4) {
+        let (mut sw, mut sy) = (0.0, 0.0);
+        for y in 0..h {
+            let i = ((y * w + x) * 4) as usize;
+            let ink = ((bg - lum(&px[i..i + 4])) / bg).max(0.0);
+            if ink > 0.02 {
+                sw += ink;
+                sy += ink * y as f64;
+            }
+        }
+        if sw > 0.0 {
+            xs.push(x as f64);
+            cs.push(sy / sw);
+            inks += sw;
+        }
+    }
+    let n = xs.len() as f64;
+    let (mx, my) = (xs.iter().sum::<f64>() / n, cs.iter().sum::<f64>() / n);
+    let sxy: f64 = xs.iter().zip(&cs).map(|(x, y)| (x - mx) * (y - my)).sum();
+    let sxx: f64 = xs.iter().map(|x| (x - mx) * (x - mx)).sum();
+    let k = sxy / sxx;
+    let rms = (xs
+        .iter()
+        .zip(&cs)
+        .map(|(x, y)| (y - my - k * (x - mx)).powi(2))
+        .sum::<f64>()
+        / n)
+        .sqrt();
+    (rms, inks / n, xs.len())
+}
+
+#[test]
+fn a_shallow_curve_is_drawn_anti_aliased_not_as_a_staircase() {
+    let Ok(gpu) = Gpu::new(None, Gpu::instance()) else {
+        panic!("offscreen GPU required");
+    };
+    let mut s = Scene::new(
+        Document {
+            objects: vec![line([-8.0, -0.7, 0.0], [8.0, 0.9, 0.0])],
+            ..Default::default()
+        },
+        640.0,
+        480.0,
+    );
+    let top = s
+        .views
+        .iter()
+        .position(|v| v.name == "Top")
+        .expect("Top view");
+    s.views[top].grid.show_grid = false;
+    s.views[top].grid.show_grid_axes = false;
+    let (w, h, px) = s.capture(&gpu, top).expect("capture");
+    let (rms, ink, cols) = staircase_rms(w, h, &px);
+    eprintln!("columns={cols} rms={rms:.4} px ink/column={ink:.3}");
+    assert!(cols as u32 > w / 3, "the line crosses the measured columns");
+    // MEASURED (RTX 3080, Vulkan): the 4x-MSAA hardware line 0.079 px; the
+    // anti-aliased quad 0.003 px.
+    assert!(
+        rms < 0.03,
+        "curve column centres stray {rms:.3} px from straight: aliased staircase"
+    );
+    // A 1 px line: about one pixel of ink per column, never a smeared band.
+    assert!((0.6..1.8).contains(&ink), "ink per column {ink:.3}");
+}
+
+/// Parity QA #7: a default-layer (black) solid face seen straight on in a Shaded Top
+/// view is today's mid grey (MEASURED 148, studio.sl), not a light grey.
+#[cfg(feature = "exact")]
+#[test]
+fn a_face_on_shaded_face_is_todays_mid_grey() {
+    let gpu = Gpu::new(None, Gpu::instance()).expect("offscreen GPU");
+    let quad = Object {
+        id: [8; 16],
+        color: [0, 0, 0, 255],
+        geometry: Geometry::Solid(narwhal_host::exact::Source::Recipe(
+            r#"{"kind":"box","dx":10,"dy":10,"dz":10}"#.into(),
+        )),
+    };
+    let mut s = Scene::new(
+        Document {
+            objects: vec![quad],
+            ..Default::default()
+        },
+        640.0,
+        480.0,
+    );
+    let top = s.views.iter().position(|v| v.name == "Top").unwrap();
+    s.views[top].mode = narwhal_host::render::Mode::Shaded;
+    s.views[top].grid.show_grid = false;
+    s.views[top].grid.show_grid_axes = false;
+    let (w, h, px) = s.capture(&gpu, top).expect("capture");
+    // The face: the commonest colour that is not the background.
+    let _ = h;
+    let bg = &px[0..3];
+    let mut count = std::collections::HashMap::<[u8; 3], usize>::new();
+    for q in px.chunks(4).filter(|q| &q[..3] != bg) {
+        *count.entry([q[0], q[1], q[2]]).or_default() += 1;
+    }
+    let (face, n) = count.into_iter().max_by_key(|e| e.1).expect("a face");
+    assert!(n as u32 > w * 4, "the face covers an area ({n} px)");
+    let p = &face[..];
+    eprintln!("face-on grey {p:?}");
+    assert!(
+        p.iter().all(|&v| (v as i32 - 148).abs() <= 6),
+        "face-on Shaded grey {p:?}, today 148"
+    );
+}

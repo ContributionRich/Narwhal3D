@@ -84,7 +84,7 @@ mod viewmenu;
 mod viewnav;
 mod viewtabs;
 mod welcome;
-pub use welcome::{WelcomeChannel, READY_MARKER};
+pub use welcome::{welcome_handover, WelcomeChannel, NO_WELCOME_ENV, READY_MARKER, WELCOME_ENTRY};
 
 /// Where copied text goes. The window uses the system clipboard when it can.
 pub trait Clipboard {
@@ -7010,6 +7010,11 @@ impl App {
                 }
                 for (q, shaded) in solids {
                     let t = |a: [f64; 2]| (a[0], a[1]);
+                    // Lines are clipped to the pane; a solid outside it would draw in a
+                    // neighbouring pane (a stray triad), so only whole-inside ones draw.
+                    if !q.iter().all(|a| cam.contains(a[0], a[1])) {
+                        continue;
+                    }
                     marks
                         .gumball_tris
                         .push((shaded, [t(q[0]), t(q[1]), t(q[2])]));
@@ -9772,6 +9777,35 @@ mod gumball_wiring {
         a.scene.selected = vec![0];
         a.sync();
         a
+    }
+
+    /// Parity QA #2: a Gumball whose origin lies outside a pane (here Front/Right,
+    /// above their panes) must not draw its filled heads into the neighbouring pane.
+    #[test]
+    fn gumball_heads_draw_only_inside_their_own_pane() {
+        let mut a = four_views();
+        typed(&mut a, "Box\n0,0,0\n20\n20\n20\n");
+        for v in &mut a.scene.views {
+            // Zoomed in so the Gumball's origin is off some panes.
+            v.camera.zoom_extents([0.0; 3], [8.0, 8.0, 8.0]);
+        }
+        a.scene.selected = vec![0];
+        a.sync();
+        assert!(!a.hud.marks.gumball_tris.is_empty(), "heads drawn");
+        let views = a.scene.visible_views();
+        for (_, t) in &a.hud.marks.gumball_tris {
+            let home = views.iter().any(|&k| {
+                let c = &a.scene.views[k].camera;
+                t.iter().all(|&(x, y)| c.contains(x, y))
+            });
+            assert!(home, "a Gumball head straddles or leaves its pane: {t:?}");
+        }
+        // Parity QA #1: the selected solid keeps its shaded face colour; only its
+        // wires are drawn in the selection colour.
+        let faces = a.scene.colors(crate::render::Mode::Shaded, false);
+        let wires = a.scene.colors(crate::render::Mode::Shaded, true);
+        assert_ne!(faces[0], crate::render::SELECTED, "selected faces stay shaded");
+        assert_eq!(wires[0], crate::render::SELECTED, "selected edges highlight");
     }
 
     /// Screen position of a handle (`kind`, `axis`): its hot polyline's middle point.
