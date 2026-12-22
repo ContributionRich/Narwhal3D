@@ -567,7 +567,9 @@ fn hover_describes_both_clicks_and_the_linked_toolbar() {
     assert!(t
         .iter()
         .any(|x| x == "right-click: Multiple points - not implemented yet"));
-    assert!(t.iter().any(|x| x == "\u{25E2} opens the Point toolbar"));
+    // The flyout mark is drawn as a triangle (host_chrome 21403da15), not a glyph.
+    assert!(t.iter().any(|x| x == " opens the Point toolbar"), "{t:?}");
+    assert!(t.iter().all(|x| !x.contains('\u{25E2}')), "{t:?}");
     // Flyout icons describe themselves beside the flyout.
     press(&mut c, &Target::ToolFlyout(1), PointerButton::Left);
     lay(&mut c, &s);
