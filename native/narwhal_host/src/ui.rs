@@ -839,6 +839,13 @@ impl HostUi {
         self.state.insert("units".into(), label.into());
     }
 
+    /// MEASURED ui.py `_statusbar_state`: the pane reads "Absolute Tolerance: <.6g>".
+    pub fn set_tolerance(&mut self, tol: f64) {
+        if let Ok(f) = statusbar::format_tolerance_readout(tol) {
+            self.state.insert("tolerance".into(), f["readout"].clone());
+        }
+    }
+
     pub fn coordinates(&self) -> Option<[f64; 3]> {
         statusbar::parse_coords(self.state.get("coordinates"))
             .ok()

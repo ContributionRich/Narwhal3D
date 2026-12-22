@@ -213,6 +213,8 @@ fn status_units_and_tolerance_menus() {
     let acts = a.popup_actions.take().unwrap();
     a.popup_pick(acts, 2);
     assert_eq!(a.history.authority.as_ref().unwrap().doc.units().1, 0.01, "{:?}", a.hud.cmd.transcript());
+    let bytes = status_bytes(&mut a);
+    assert!(text(&bytes, "Absolute Tolerance: 0.01"), "the pane shows the value");
     assert!(a.doc_prompt.is_none(), "the unit prompt was answered");
     // Custom…: the value dialog prefilled with the current tolerance; OK applies it.
     toggle(&mut a, "tolerance");

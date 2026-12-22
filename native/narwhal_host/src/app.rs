@@ -793,12 +793,15 @@ pub const HOST_CHROME_KEYS: [&str; 31] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh, Untrim) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 133] = [
+pub const HOST_DISPATCH_KEYS: [&str; 135] = [
     "explode",
     // Surface > Plane Through Points and Transform > Distribute: ui_core adds these
     // rows only for a registered key (today's app registers both).
     "planethroughpt",
     "distribute",
+    // Today's Analyze toolbar buttons Audit / Select bad objects: the host runs both.
+    "audit",
+    "selbadobjects",
     "cageedit",
     "3view",
     "addtogroup",
@@ -2824,7 +2827,9 @@ impl App {
         // `mode` mirrors the active pane (picking and snapping follow what it shows).
         self.mode = self.scene.views[self.scene.active].mode;
         if let Some(a) = self.history.authority.as_ref() {
-            self.hud.set_units(a.doc.units().0);
+            let (units, tol) = a.doc.units();
+            self.hud.set_units(units);
+            self.hud.set_tolerance(tol);
         }
         self.sync_layers();
         self.sync_properties();

@@ -642,14 +642,17 @@ mod tests {
         assert_eq!(rows.len(), ENTRIES.len());
         a.hud.choose_popup = None;
         a.popup_actions = None;
-        // Elsewhere on the status bar a right click is still Enter (no menu).
+        // MEASURED: another clickable pane shows its disabled "menu: not implemented yet"
+        // row (ui.py `_statusbar_button_context_menu`), never the Gumball menu.
         let other = (0..w)
             .map(|x| x as f64)
             .find(|&x| matches!(a.hud.status_pane_at(x, y, w, h).as_deref(), Some(p) if p != "gumball"))
             .unwrap();
         a.cursor(other, y);
         a.right_click();
-        assert!(a.hud.choose_popup.is_none());
+        let rows = a.hud.choose_popup.clone().expect("the pane's label menu").1;
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].ends_with(" menu: not implemented yet"), "{rows:?}");
     }
 
     /// MEASURED: the origin is the box centre in the alignment's frame. An L polyline

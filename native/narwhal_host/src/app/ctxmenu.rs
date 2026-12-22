@@ -34,6 +34,8 @@ pub(super) enum Action {
     StatusTolerance(String),
     /// Status bar Absolute Tolerance menu: Custom… (today: a value dialog).
     StatusToleranceCustom,
+    /// A disabled label row (status pane right-click): choosing it does nothing.
+    Disabled,
 }
 
 /// The three context menus (MEASURED names).
@@ -180,6 +182,10 @@ impl App {
                 self.close_popups();
                 self.status_tolerance_pick(&v)
             }
+            Some(Action::Disabled) => Changed {
+                redraw: true,
+                ..Default::default()
+            },
             Some(Action::StatusToleranceCustom) => {
                 self.close_popups();
                 self.status_tolerance_custom()
