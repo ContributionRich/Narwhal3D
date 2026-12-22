@@ -102,6 +102,7 @@ fn every_special_intake_is_retired_by_one_esc() {
     let cmds = [
         "SelWindow",
         "SelCrossing",
+        "SelVisible",
         "CPlane",
         "Text",
         "Hatch",

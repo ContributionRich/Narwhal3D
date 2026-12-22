@@ -772,6 +772,7 @@
       "native/command_core/src/controller_abi.rs",
       "native/command_core/tests/controller_abi.rs",
       "native/command_core/src/selection.rs",
+      "native/command_core/src/selection_visibility.rs",
       "native/command_core/tests/selection.rs",
       "native/command_core/src/other_commands/mod.rs",
       "native/command_core/src/other_commands/area_moments.rs",

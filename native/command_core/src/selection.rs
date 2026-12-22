@@ -76,6 +76,10 @@ pub const SELECT_SMALL: u32 = 34;
 pub const SELECT_BAD_OBJECTS: u32 = 35;
 /// SelNonManifold (#1010): visible, unlocked, non-abnormal non-manifold polysurfaces and meshes.
 pub const SELECT_NON_MANIFOLD: u32 = 36;
+/// SelVisible (#1020): visible, unlocked surfaces, polysurfaces, extrusions and meshes in
+/// the crossing window that show at a pixel of it (`visible_pixels`). Only the native host
+/// runs it; the C interface has no field for its facts. 37 is left for SelColor.
+pub const SELECT_VISIBLE: u32 = 38;
 
 /// The later type filters (#1002-#1019), decided by [`ObjectFacts`] like 4-9.
 const TYPE_FILTERS: &[u32] = &[
@@ -123,8 +127,10 @@ pub const OBJECT_SHAPE_UNKNOWN: u32 = 512;
 pub const OBJECT_INVALID: u32 = 1024;
 /// A brep or mesh with at least one edge shared by three or more faces.
 pub const OBJECT_NON_MANIFOLD: u32 = 2048;
-/// Every flag the host may report.
+/// Every flag a C host may report.
 pub const OBJECT_FLAGS: u32 = 4095;
+/// SelVisible: the object is inside or crosses the window. Native host only.
+pub const OBJECT_IN_CROSSING_WINDOW: u32 = 8192;
 
 /// How the host applies the selection: through the viewport session (refusing
 /// without one, as `SelAll` always has) or straight on the document context.
@@ -154,6 +160,9 @@ pub struct ObjectFacts {
     /// A host text fact: SelDup's shape-and-position fingerprint, or SelID's object ID text;
     /// `None` when unreadable (or not asked for).
     pub fingerprint: Option<String>,
+    /// SelVisible: how many pixels of the window looked at show the object
+    /// (`selection_visibility::visible_pixels`).
+    pub visible_pixels: u32,
 }
 
 impl ObjectFacts {
@@ -228,6 +237,11 @@ impl ObjectFacts {
             }
             SELECT_BAD_OBJECTS => self.flags & OBJECT_INVALID != 0,
             SELECT_NON_MANIFOLD => self.non_manifold(),
+            SELECT_VISIBLE => {
+                (self.surface_like() || self.kind == OBJECT_MESH)
+                    && self.flags & OBJECT_IN_CROSSING_WINDOW != 0
+                    && self.visible_pixels > 0
+            }
             _ => false,
         }
     }
@@ -278,7 +292,7 @@ pub fn select(
             distinct(&|o| o.selectable() && !selected.contains(&o.name.as_str())),
             APPLY_VIEWPORT,
         ),
-        c if is_type_filter(c) || c == SELECT_BAD_OBJECTS => (
+        c if is_type_filter(c) || c == SELECT_BAD_OBJECTS || c == SELECT_VISIBLE => (
             (0..objects.len())
                 .filter(|&i| objects[i].selectable() && objects[i].matches(command))
                 .collect(),
@@ -1148,6 +1162,7 @@ unsafe fn objects(rows: &[SelectionObject], mutable: &[Span]) -> Result<Vec<Obje
                 faces: r.faces,
                 layer: r.layer,
                 fingerprint,
+                visible_pixels: 0,
                 groups: slice(r.groups, r.group_count, mutable)?.to_vec(),
                 user_text: user
                     .chunks(2)

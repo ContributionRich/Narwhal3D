@@ -50,6 +50,7 @@ pub mod protocol;
 pub mod rectangle;
 pub mod revolve;
 pub mod selection;
+pub mod selection_visibility;
 pub mod split;
 pub mod surface_cmds;
 pub mod text;
