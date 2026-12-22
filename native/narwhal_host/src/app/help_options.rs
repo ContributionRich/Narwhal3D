@@ -228,7 +228,7 @@ mod tests {
                 a.key(Key::BackSpace, 0, "");
             }
         };
-        a.run_toolbar("options", &[], false); // its toolbar button: typed Options is OptionsExport (today)
+        typed(&mut a, "Options\n");
         assert_eq!(a.hud.dialog.as_ref().map(|d| d.heading()), Some("Options"));
         typed(&mut a, "\u{1b}");
         assert!(a.hud.dialog.is_none());
@@ -237,7 +237,7 @@ mod tests {
             before,
             "Esc saves nothing"
         );
-        a.run_toolbar("options", &[], false); // its toolbar button: typed Options is OptionsExport (today)
+        typed(&mut a, "Options\n");
         clear(&mut a);
         typed(&mut a, "0\t");
         clear(&mut a);

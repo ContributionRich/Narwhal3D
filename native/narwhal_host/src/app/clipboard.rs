@@ -743,7 +743,7 @@ mod tests {
         a.scene.selected = vec![0];
         typed(&mut a, "Lin");
         assert!(a.shortcut("C", MOD_CTRL).is_none(), "the line's copy");
-        typed(&mut a, "\u{1b}");
+        a.hud.cmd.clear(); // idle Esc keeps typed text, like today
         a.clipboard.set("plain".into());
         assert!(
             a.shortcut("V", MOD_CTRL).is_none(),

@@ -226,22 +226,46 @@ fn group_and_ungroup_refuse_like_today() {
     );
 }
 
-/// Fresh-eyes #8: today has no typed Options command; Options + Enter takes the
-/// highlighted autocomplete row, OptionsExport, and never opens the Options window.
+/// Fresh-eyes #8: an exact typed Options + Enter opens the Options window (a native
+/// extra; today lacks the command), while Options stays out of the autocomplete list
+/// like today's and OptionsExport shows its prompt on the prompt line.
 #[test]
-fn typed_options_enter_runs_options_export_like_today() {
+fn typed_options_opens_the_window_and_options_export_prompts_on_the_line() {
     let mut a = app();
     a.enable_chrome().unwrap();
-    typed(&mut a, "Options\n");
-    assert!(a.hud.dialog.is_none(), "no Options window: {:?}", transcript(&a));
+    typed(&mut a, "Options");
+    assert!(!a.hud.completions.iter().any(|n| n == "Options"), "{:?}", a.hud.completions);
+    typed(&mut a, "\n");
+    assert_eq!(a.hud.dialog.as_ref().map(|d| d.heading()), Some("Options"));
+    typed(&mut a, "\u{1b}");
+    assert!(a.hud.dialog.is_none());
+    typed(&mut a, "OptionsExport\n");
     let t = transcript(&a);
-    assert!(t.iter().any(|l| l == "> OptionsExport"), "{t:?}");
-    assert!(!t.iter().any(|l| l == "> Options"), "the echo is the accepted row: {t:?}");
-    // Today's prompt line, not a history line.
     assert_eq!(a.prompt(), "Alias file path:", "{t:?}");
     assert!(!t.iter().any(|l| l == "Alias file path:"), "{t:?}");
     typed(&mut a, "\u{1b}");
     assert!(transcript(&a).iter().any(|l| l == "OptionsExport cancelled"), "{:?}", transcript(&a));
+}
+
+/// Esc at an idle prompt keeps the typed text (today's cancel queues nothing with no
+/// command running); with a command running, Esc cancels it and the text goes.
+#[test]
+fn idle_escape_keeps_typed_text_running_escape_clears_it() {
+    let mut a = app();
+    typed(&mut a, "Bo");
+    typed(&mut a, "\u{1b}");
+    assert_eq!(a.hud.cmd.text(), "Bo");
+    typed(&mut a, "x");
+    assert_eq!(a.hud.cmd.text(), "Box");
+    a.hud.cmd.clear();
+    typed(&mut a, "Line\n12");
+    typed(&mut a, "\u{1b}");
+    assert_eq!(a.hud.cmd.text(), "");
+    assert!(a.runner.active_name().is_none());
+    typed(&mut a, "SetSnap\nTo");
+    typed(&mut a, "\u{1b}");
+    assert_eq!(a.hud.cmd.text(), "", "a prompt running: Esc cancels it");
+    assert!(a.nzc.is_none());
 }
 
 /// Fresh-eyes #14: the autocomplete list is today's -- exact-prefix rows, a blank

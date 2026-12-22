@@ -309,7 +309,7 @@ mod tests {
         a.scene.selected = vec![0];
         typed(&mut a, "ab");
         assert!(a.shortcut("DEL", 0).is_none(), "text: the line deletes");
-        typed(&mut a, "\u{1b}");
+        a.hud.cmd.clear(); // idle Esc keeps typed text, like today
         a.scene.selected = vec![0];
         assert!(a.shortcut("DEL", 0).is_some());
         assert!(

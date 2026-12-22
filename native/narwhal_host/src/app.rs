@@ -785,10 +785,9 @@ pub const HOST_RUN_COMMANDS: [&str; 126] = [
     "Paste",
 ];
 
-/// Chrome keys that are toolbar actions only, never typed commands: today's Options
-/// window opens from its toolbar button (ui.py `TOOLBAR_UI_ACTIONS["options"]`) and
-/// `Options` is no command, so typed `Options` + Enter takes the highlighted
-/// autocomplete row (OptionsExport), exactly as today does.
+/// Keys today has only as toolbar actions (ui.py `TOOLBAR_UI_ACTIONS["options"]`), so
+/// they stay out of the autocomplete list like today's. An exact typed `Options` still
+/// opens the Options window: a logged native extra (NEW-NATIVE-FEATURES).
 pub const TOOLBAR_ONLY_KEYS: [&str; 1] = ["options"];
 
 /// Chrome command keys the host runs itself (view commands and history), besides the
@@ -4157,7 +4156,10 @@ impl App {
         }
         // Today's app prints the command's help line when the command starts.
         let first = first.trim_start_matches(['_', '-', '!']);
+        // A host-run name of its own (Options) never borrows a neighbour's line.
+        let own = HOST_RUN_COMMANDS.iter().any(|c| c.eq_ignore_ascii_case(first));
         let help = crate::help_lines::help_line(first).or_else(|| {
+            (!own).then_some(())?;
             self.runner
                 .resolve(first)
                 .and_then(|n| crate::help_lines::help_line(&n))
@@ -5067,6 +5069,22 @@ impl App {
         other.then(|| "A command".to_string())
     }
 
+    /// Whether a command or private intake owns the command line, i.e. Esc has
+    /// something to cancel (every `Action::Cancel` arm in `key` below).
+    fn prompt_owned(&self) -> bool {
+        self.running_label().is_some()
+            || self.objc.is_some()
+            || self.setc.is_some()
+            || self.zoomdyn.is_some()
+            || self.layc.is_some()
+            || self.cagec.is_some()
+            || self.selc.is_some()
+            || self.nzc.is_some()
+            || self.tracing.is_some()
+            || self.pick_for.is_some()
+            || self.selecting
+    }
+
     fn undo(&mut self, redo: bool) -> Changed {
         // No history step may race a held Gumball or grip drag: the first Undo
         // abandons it (nothing applied), like Esc.
@@ -5199,11 +5217,23 @@ impl App {
         if key == Key::Esc
             && self.hud.cmd.preedit().is_empty()
             && !self.hud.cmd.text().is_empty()
-            && self.running_label().is_some()
+            && self.prompt_owned()
         {
             self.hud.cmd.clear();
         }
-        let action = self.hud.key(key, mods, text);
+        // MEASURED ui.py ESCAPE -> AppState.cancel: with no command or prompt running,
+        // the controller's cancel queues nothing, so the typed text stays (only the
+        // rest of Esc happens).
+        let idle_keep = key == Key::Esc
+            && self.hud.cmd.preedit().is_empty()
+            && !self.hud.cmd.text().is_empty()
+            && !self.hud.cmd.active
+            && !self.prompt_owned();
+        let action = if idle_keep {
+            Action::Cancel
+        } else {
+            self.hud.key(key, mods, text)
+        };
         let mut changed = match action {
             Action::None => return Changed::default(),
             Action::Redraw => Changed {
@@ -5400,12 +5430,8 @@ impl App {
                         !line.contains(' ')
                             && self.runner.catalog().get(&line.to_lowercase()).is_none()
                             && by_name_command(&line).is_none()
-                            && !HOST_RUN_COMMANDS.iter().any(|c| {
-                                c.eq_ignore_ascii_case(&line)
-                                    && !TOOLBAR_ONLY_KEYS.contains(&c.to_lowercase().as_str())
-                            })
-                            && (!HOST_CHROME_KEYS.contains(&line.to_lowercase().as_str())
-                                || TOOLBAR_ONLY_KEYS.contains(&line.to_lowercase().as_str()))
+                            && !HOST_RUN_COMMANDS.iter().any(|c| c.eq_ignore_ascii_case(&line))
+                            && !HOST_CHROME_KEYS.contains(&line.to_lowercase().as_str())
                             && !n.is_empty()
                     })
                 {
@@ -7845,7 +7871,8 @@ mod tests {
         assert_eq!(a.hud.cmd.text(), "Line");
         // Unknown names say so (a refused catalog name says so too: `NATIVE_HOST_REFUSED`
         // is empty now, see refused_catalog_command_names_itself_and_changes_nothing).
-        typed(&mut a, "\u{1b}Qqqzzz\n");
+        a.hud.cmd.clear(); // idle Esc keeps typed text, like today
+        typed(&mut a, "Qqqzzz\n");
         assert_eq!(last(&a), "Unknown command: 'Qqqzzz'  (type Help)");
     }
 
