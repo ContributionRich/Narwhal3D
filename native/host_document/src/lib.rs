@@ -47,8 +47,8 @@ pub use audit::{AuditIssue, AuditKind};
 pub use io::{step_unit, DEFAULT_MESH_ANGLE_DEG, MESH_DERIVED};
 pub use properties::{CurveFacts, ExtrusionFacts, GeometryFacts, Representation, WhatReport};
 mod narwhal;
-mod open_parity;
 mod occt;
+mod open_parity;
 mod recipe;
 
 use narwhal_document_core::{png::Rgba, preview};
@@ -1851,9 +1851,12 @@ impl Document {
                 .master
                 .as_ref()
                 .is_some_and(|m| self.adopted.get(&object.id) == Some(&m.sha256));
-            if let (false, Some(master), None, false) =
-                (narwhal, &object.master, object.geometry.recipe(), adopted_unchanged)
-            {
+            if let (false, Some(master), None, false) = (
+                narwhal,
+                &object.master,
+                object.geometry.recipe(),
+                adopted_unchanged,
+            ) {
                 let base = match &bytes {
                     Some(b) => b.clone(),
                     None => self.geometry_archive(object.id)?,

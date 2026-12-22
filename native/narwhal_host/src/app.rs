@@ -1235,11 +1235,25 @@ fn unit(v: P3) -> Option<P3> {
 }
 
 /// `q` cut to the pane rectangle (Sutherland-Hodgman), as a fan of triangles.
-pub(crate) fn clip_tri_to_pane(cam: &crate::camera::Camera, q: [[f64; 2]; 3]) -> Vec<[(f64, f64); 3]> {
+pub(crate) fn clip_tri_to_pane(
+    cam: &crate::camera::Camera,
+    q: [[f64; 2]; 3],
+) -> Vec<[(f64, f64); 3]> {
     let (x0, y0, x1, y1) = (cam.x0, cam.y0, cam.x0 + cam.width, cam.y0 + cam.height);
     let mut poly: Vec<[f64; 2]> = q.to_vec();
-    for (axis, lim, keep_le) in [(0, x0, false), (0, x1 - 1e-6, true), (1, y0, false), (1, y1 - 1e-6, true)] {
-        let inside = |p: &[f64; 2]| if keep_le { p[axis] <= lim } else { p[axis] >= lim };
+    for (axis, lim, keep_le) in [
+        (0, x0, false),
+        (0, x1 - 1e-6, true),
+        (1, y0, false),
+        (1, y1 - 1e-6, true),
+    ] {
+        let inside = |p: &[f64; 2]| {
+            if keep_le {
+                p[axis] <= lim
+            } else {
+                p[axis] >= lim
+            }
+        };
         let mut out = Vec::new();
         for i in 0..poly.len() {
             let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
@@ -1257,9 +1271,7 @@ pub(crate) fn clip_tri_to_pane(cam: &crate::camera::Camera, q: [[f64; 2]; 3]) ->
         }
     }
     (1..poly.len() - 1)
-        .map(|i| {
-            [poly[0], poly[i], poly[i + 1]].map(|p| (p[0], p[1]))
-        })
+        .map(|i| [poly[0], poly[i], poly[i + 1]].map(|p| (p[0], p[1])))
         .collect()
 }
 
@@ -2724,7 +2736,13 @@ impl App {
 
     /// The nearest picked point of the running command within the snap radius, and its
     /// pixel distance (`_in_progress_snap_targets`; End or Point snaps).
-    fn in_progress_snap(&self, camera: &crate::camera::Camera, x: f64, y: f64, modes: Modes) -> Option<(P3, f64)> {
+    fn in_progress_snap(
+        &self,
+        camera: &crate::camera::Camera,
+        x: f64,
+        y: f64,
+        modes: Modes,
+    ) -> Option<(P3, f64)> {
         if !modes.osnap {
             return None;
         }
@@ -6940,8 +6958,7 @@ impl App {
         let active = &self.scene.views[self.scene.active.min(self.scene.views.len() - 1)].camera;
         let [_, x, y, n] = active.cplane;
         // The box is taken in the alignment's frame (a turn changes only the axes).
-        let mut aligned =
-            gumball_menu::align_axes(self.gum_menu.align, [x, y, n], active.rotation);
+        let mut aligned = gumball_menu::align_axes(self.gum_menu.align, [x, y, n], active.rotation);
         if self.gum_menu.align == gumball_menu::Align::Object {
             if let Ok(Some((_, axes))) = self.object_alignment_frame() {
                 aligned = axes;
@@ -8442,10 +8459,18 @@ mod tests {
         assert_eq!(find(menu("Transform"), "distribute"), Some(true));
         let last = |a: &App| a.hud.cmd.transcript().last().cloned().unwrap_or_default();
         a.run_chrome_command("distribute");
-        assert!(last(&a).starts_with("Select objects to distribute"), "{}", last(&a));
+        assert!(
+            last(&a).starts_with("Select objects to distribute"),
+            "{}",
+            last(&a)
+        );
         a.key(Key::Esc, 0, "");
         a.run_chrome_command("planethroughpt");
-        assert!(last(&a).starts_with("Select three or more point objects"), "{}", last(&a));
+        assert!(
+            last(&a).starts_with("Select three or more point objects"),
+            "{}",
+            last(&a)
+        );
     }
 
     /// The host's key route with a menubar menu open (Blender menus are modal): arrows,
@@ -8769,8 +8794,12 @@ mod tests {
             let reopened = auth.object(hd::Id(brep.id)).unwrap();
             let types = reopened.master.as_ref().expect("adopted").summary["face_types"].clone();
             assert_eq!(types, serde_json::json!({"PLANE": 6}), "{types}");
-            assert!(a.scene.doc.objects.iter().any(|o| o.id == brep.id
-                && matches!(o.geometry, Geometry::Solid(_))));
+            assert!(a
+                .scene
+                .doc
+                .objects
+                .iter()
+                .any(|o| o.id == brep.id && matches!(o.geometry, Geometry::Solid(_))));
         } else {
             assert!(a.scene.doc.objects.iter().any(|o| matches!(&o.geometry,
                 Geometry::Brep { faces, .. } if faces.len() == 6
@@ -10591,8 +10620,16 @@ mod gumball_wiring {
         // wires are drawn in the selection colour.
         let faces = a.scene.colors(crate::render::Mode::Shaded, false);
         let wires = a.scene.colors(crate::render::Mode::Shaded, true);
-        assert_ne!(faces[0], crate::render::SELECTED, "selected faces stay shaded");
-        assert_eq!(wires[0], crate::render::SELECTED, "selected edges highlight");
+        assert_ne!(
+            faces[0],
+            crate::render::SELECTED,
+            "selected faces stay shaded"
+        );
+        assert_eq!(
+            wires[0],
+            crate::render::SELECTED,
+            "selected edges highlight"
+        );
     }
 
     /// MEASURED ui.py gumball_frame (parity gum/kinds): one widget for every pane,
@@ -10606,10 +10643,17 @@ mod gumball_wiring {
         let active = a.gumball_widget(a.scene.active).unwrap().frame.axes;
         for k in a.scene.visible_views() {
             let axes = a.gumball_widget(k).unwrap().frame.axes;
-            assert_eq!(axes, active, "pane {k} frames the Gumball by its own CPlane");
+            assert_eq!(
+                axes, active,
+                "pane {k} frames the Gumball by its own CPlane"
+            );
         }
         assert!(
-            a.scene.visible_views().iter().any(|&k| a.scene.views[k].camera.cplane[3] != a.scene.views[a.scene.active].camera.cplane[3]),
+            a.scene
+                .visible_views()
+                .iter()
+                .any(|&k| a.scene.views[k].camera.cplane[3]
+                    != a.scene.views[a.scene.active].camera.cplane[3]),
             "fixture: panes with different CPlanes"
         );
     }
@@ -15266,10 +15310,19 @@ mod exchange {
                 // bridge.rehydrate_document: a recorded master with no recipe falls back
                 // to adoption from the object's own exact faces -- restored, not lost.
                 let m = o.master.as_ref().expect("adopted from its own faces");
-                assert!(m.summary["face_types"].get("PLANE").is_some(), "{:?}", m.summary);
                 assert!(
-                    !b.hud.cmd.transcript().iter().any(|l| l.contains("without an exact master")),
-                    "{:?}", b.hud.cmd.transcript()
+                    m.summary["face_types"].get("PLANE").is_some(),
+                    "{:?}",
+                    m.summary
+                );
+                assert!(
+                    !b.hud
+                        .cmd
+                        .transcript()
+                        .iter()
+                        .any(|l| l.contains("without an exact master")),
+                    "{:?}",
+                    b.hud.cmd.transcript()
                 );
                 let _ = reason;
             } else {

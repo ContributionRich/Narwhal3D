@@ -148,7 +148,8 @@ fn clip_text(text: &str, width: f64, size: f64, measure: &mut Measure) -> String
         return text.to_string();
     }
     let mut cut: Vec<char> = text.chars().collect();
-    while !cut.is_empty() && measure(&format!("{}…", cut.iter().collect::<String>()), size) > width {
+    while !cut.is_empty() && measure(&format!("{}…", cut.iter().collect::<String>()), size) > width
+    {
         cut.pop();
     }
     if cut.is_empty() {
@@ -186,7 +187,11 @@ pub fn property_rows(selection: &[SelectedObject], details: &[(String, String)])
     }
     let mut rows = Vec::new();
     if selection.len() > 1 {
-        rows.push(text("Selected", format!("{} objects", selection.len()), None));
+        rows.push(text(
+            "Selected",
+            format!("{} objects", selection.len()),
+            None,
+        ));
     }
     let agg = |f: &dyn Fn(&SelectedObject) -> String| {
         let first = f(&selection[0]);
@@ -204,15 +209,35 @@ pub fn property_rows(selection: &[SelectedObject], details: &[(String, String)])
         ("Type", &|o| o.type_name.clone(), None),
         ("Name", &|o| o.name.clone(), Some(F::Name)),
         ("Layer", &|o| o.layer.clone(), Some(F::Layer)),
-        ("Display Color source", &|o| o.display_color_source.clone(), Some(F::Color)),
+        (
+            "Display Color source",
+            &|o| o.display_color_source.clone(),
+            Some(F::Color),
+        ),
         ("Display Color", &|o| rgb(o.color), Some(F::Color)),
         ("Linetype", &|o| o.linetype.clone(), Some(F::Linetype)),
-        ("Linetype source", &|o| o.linetype_source.clone(), Some(F::Linetype)),
+        (
+            "Linetype source",
+            &|o| o.linetype_source.clone(),
+            Some(F::Linetype),
+        ),
         ("Linetype scale", &|o| o.linetype_scale.clone(), None),
-        ("Print source", &|o| o.print_color_source.clone(), Some(F::PrintColor)),
-        ("Print width source", &|o| o.print_width_source.clone(), Some(F::PrintWidth)),
+        (
+            "Print source",
+            &|o| o.print_color_source.clone(),
+            Some(F::PrintColor),
+        ),
+        (
+            "Print width source",
+            &|o| o.print_width_source.clone(),
+            Some(F::PrintWidth),
+        ),
         ("Print color", &|o| rgb(o.print_color), Some(F::PrintColor)),
-        ("Print width", &|o| o.print_width.clone(), Some(F::PrintWidth)),
+        (
+            "Print width",
+            &|o| o.print_width.clone(),
+            Some(F::PrintWidth),
+        ),
         ("No print", &|o| o.no_print.clone(), None),
         // OURS: native keeps its editable Material row after today's rows.
         ("Material", &|o| o.material.clone(), Some(F::Material)),
@@ -1920,7 +1945,10 @@ impl Chrome {
             // The panel's right corners follow the card; its left edge meets the rail.
             let inner = [body[0], card[1] + 1.0, card[2] - 1.0, card[3] - 1.0];
             round_rect(l, inner, (radius - 1.0).max(0.0), rgba(t, "PANEL_BG"), None)?;
-            l.rect([inner[0], inner[1], inner[0] + radius, inner[3]], rgba(t, "PANEL_BG"))?;
+            l.rect(
+                [inner[0], inner[1], inner[0] + radius, inner[3]],
+                rgba(t, "PANEL_BG"),
+            )?;
         }
         l.rect(
             [body[0], body[1], body[0] + 1.0, body[3]],
@@ -1954,11 +1982,7 @@ impl Chrome {
                 true,
             )?;
             let tw = measure(tab.name(), label_px);
-            let colour = if active {
-                "RAIL_ACTIVE_TEXT"
-            } else {
-                "TEXT"
-            };
+            let colour = if active { "RAIL_ACTIVE_TEXT" } else { "TEXT" };
             l.text(
                 cx - tw / 2.0,
                 b[1] + m::TAB_LABEL_INSET * s + 6.0 * s,
@@ -2774,15 +2798,28 @@ impl Chrome {
                     let b = [body[0] + pad, y - pad, body[0] + pad + bw, y + size + pad];
                     let hover = self.hover == Some(Target::PropertiesDetails);
                     l.rect(b, rgb8([140, 140, 148]))?;
-                    let fill = if hover { rgb8([232, 232, 236]) } else { rgb8([219, 219, 224]) };
+                    let fill = if hover {
+                        rgb8([232, 232, 236])
+                    } else {
+                        rgb8([219, 219, 224])
+                    };
                     l.rect([b[0] + 1.0, b[1] + 1.0, b[2] - 1.0, b[3] - 1.0], fill)?;
                     l.text(b[0] + 2.0 * pad, y, size, 0, rgb8([26, 26, 26]), b"Details")?;
                     hits.push((b, Target::PropertiesDetails));
                     y -= line_h + pad;
                 }
-                PropRow::Text { label, value, field } => {
+                PropRow::Text {
+                    label,
+                    value,
+                    field,
+                } => {
                     if let Some(f) = field {
-                        let r = [body[0], y - (line_h - size) / 2.0, body[2], y + size + (line_h - size) / 2.0];
+                        let r = [
+                            body[0],
+                            y - (line_h - size) / 2.0,
+                            body[2],
+                            y + size + (line_h - size) / 2.0,
+                        ];
                         hits.push((r, Target::Property(f)));
                     }
                     if !label.is_empty() {

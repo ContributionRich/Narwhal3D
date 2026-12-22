@@ -164,7 +164,9 @@ fn ghosted_faces_hide_the_grid_behind_them() {
     );
     let top = s.views.iter().position(|v| v.name == "Top").unwrap();
     s.views[top].mode = narwhal_host::render::Mode::Ghosted;
-    s.views[top].camera.zoom_extents([-5.0, -5.0, 0.0], [5.0, 5.0, 10.0]);
+    s.views[top]
+        .camera
+        .zoom_extents([-5.0, -5.0, 0.0], [5.0, 5.0, 10.0]);
     let (w, h, px) = s.capture(&gpu, top).expect("capture");
     if let Ok(path) = std::env::var("NW_DUMP") {
         let f = std::fs::File::create(path).unwrap();
@@ -188,8 +190,14 @@ fn ghosted_faces_hide_the_grid_behind_them() {
         .iter()
         .filter(|p| (0..3).any(|k| (p[k] - mode[k]).abs() > 6))
         .count();
-    eprintln!("ghosted face {mode:?}, {off} of {} pixels off it", block.len());
-    assert!(off < 10, "grid lines drawn across the ghosted face ({off} px)");
+    eprintln!(
+        "ghosted face {mode:?}, {off} of {} pixels off it",
+        block.len()
+    );
+    assert!(
+        off < 10,
+        "grid lines drawn across the ghosted face ({off} px)"
+    );
 }
 
 /// Parity sweep: a sphere shades smooth across its seam and poles like today's display
@@ -217,7 +225,9 @@ fn display_normals_are_smooth_across_seams_and_sharp_between_faces() {
         let sh = &s.shaded;
         let mut by: std::collections::HashMap<[i64; 3], Vec<[f64; 3]>> = Default::default();
         for (p, n) in sh.positions.iter().zip(&sh.normals) {
-            by.entry(p.map(|v| (v * 1e6).round() as i64)).or_default().push(*n);
+            by.entry(p.map(|v| (v * 1e6).round() as i64))
+                .or_default()
+                .push(*n);
         }
         let mut w = 0.0f64;
         for ns in by.values() {
@@ -310,7 +320,11 @@ fn a_sphere_has_no_isocurves_or_seam_and_a_wireframe_silhouette() {
         640.0,
         480.0,
     );
-    assert!(s.wires.owner.is_empty(), "sphere wires: {}", s.wires.owner.len());
+    assert!(
+        s.wires.owner.is_empty(),
+        "sphere wires: {}",
+        s.wires.owner.len()
+    );
     let top = s.views.iter().position(|v| v.name == "Top").unwrap();
     s.views[top].mode = narwhal_host::render::Mode::Wireframe;
     s.views[top].grid.show_grid = false;
@@ -333,5 +347,8 @@ fn a_sphere_has_no_isocurves_or_seam_and_a_wireframe_silhouette() {
         }
         inside = ink;
     }
-    assert_eq!(crossings, 2, "the silhouette circle, no seam or isocurve between");
+    assert_eq!(
+        crossings, 2,
+        "the silhouette circle, no seam or isocurve between"
+    );
 }

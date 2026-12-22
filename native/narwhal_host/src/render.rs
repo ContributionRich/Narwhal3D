@@ -844,7 +844,8 @@ impl Renderer {
             true,
         );
         // Wires: anti-aliased screen-space quads (blended), depth-tested unless X-Ray.
-        let line_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32, 3 => Float32x4];
+        let line_attrs =
+            wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32, 3 => Float32x4];
         let aa_lines = |depth: bool| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("aa wires"),
@@ -1320,8 +1321,7 @@ impl Renderer {
     ) {
         self.wires = Self::upload(gpu, &aa_wire_vertices(wires, shaded, self.origin));
         self.wires_ink = Self::upload(gpu, &wire_vertices(wires, shaded, self.origin));
-        self.wires_wireframe =
-            Self::upload(gpu, &aa_wire_vertices(wires, wireframe, self.origin));
+        self.wires_wireframe = Self::upload(gpu, &aa_wire_vertices(wires, wireframe, self.origin));
         self.wires_rendered = None;
     }
 
@@ -1590,42 +1590,44 @@ impl Renderer {
         // MEASURED (parity pair shade/kinds/02-wireframe): today's Wireframe outlines a
         // curved solid by its view silhouette (a sphere's circle, a torus' rims, a cone's
         // sides); real edges are wires already, so only smooth (non-crease) silhouettes.
-        let silhouette = (mode == Mode::Wireframe && !self.outline_edges.is_empty()).then(|| {
-            let eye = [
-                (e[0] - o[0]) as f32,
-                (e[1] - o[1]) as f32,
-                (e[2] - o[2]) as f32,
-            ];
-            let f = cam.forward().map(|v| v as f32);
-            let facing = |n: [f32; 3], c: [f32; 3]| -> f32 {
-                let d = if cam.parallel {
-                    f
-                } else {
-                    [c[0] - eye[0], c[1] - eye[1], c[2] - eye[2]]
+        let silhouette = (mode == Mode::Wireframe && !self.outline_edges.is_empty())
+            .then(|| {
+                let eye = [
+                    (e[0] - o[0]) as f32,
+                    (e[1] - o[1]) as f32,
+                    (e[2] - o[2]) as f32,
+                ];
+                let f = cam.forward().map(|v| v as f32);
+                let facing = |n: [f32; 3], c: [f32; 3]| -> f32 {
+                    let d = if cam.parallel {
+                        f
+                    } else {
+                        [c[0] - eye[0], c[1] - eye[1], c[2] - eye[2]]
+                    };
+                    n[0] * d[0] + n[1] * d[1] + n[2] * d[2]
                 };
-                n[0] * d[0] + n[1] * d[1] + n[2] * d[2]
-            };
-            let mut v = Vec::new();
-            for g in &self.outline_edges {
-                if g.crease
-                    || facing(g.normals[0], g.centres[0]) * facing(g.normals[1], g.centres[1])
-                        >= 0.0
-                {
-                    continue;
+                let mut v = Vec::new();
+                for g in &self.outline_edges {
+                    if g.crease
+                        || facing(g.normals[0], g.centres[0]) * facing(g.normals[1], g.centres[1])
+                            >= 0.0
+                    {
+                        continue;
+                    }
+                    let (p, q) = (g.ends[0], g.ends[1]);
+                    for side in AA_LINE_CORNERS {
+                        let (pos, other) = if side.abs() > 1.5 { (q, p) } else { (p, q) };
+                        v.push(LineVertex {
+                            pos,
+                            other,
+                            side,
+                            color: WIREFRAME_SILHOUETTE,
+                        });
+                    }
                 }
-                let (p, q) = (g.ends[0], g.ends[1]);
-                for side in AA_LINE_CORNERS {
-                    let (pos, other) = if side.abs() > 1.5 { (q, p) } else { (p, q) };
-                    v.push(LineVertex {
-                        pos,
-                        other,
-                        side,
-                        color: WIREFRAME_SILHOUETTE,
-                    });
-                }
-            }
-            Self::upload(gpu, &v)
-        }).flatten();
+                Self::upload(gpu, &v)
+            })
+            .flatten();
         // MEASURED ui.py `grid_shown_in`: no grid in a Rendered pane. OURS: none on
         // a paper line mode either.
         let grid = (mode != Mode::Rendered && !style.is_some_and(|s| s.paper))
@@ -1906,7 +1908,10 @@ fn aa_wire_vertices(wires: &Wires, colors: &[[f32; 4]], origin: P3) -> Vec<LineV
         let color = tinted(colors[wires.owner[k] as usize], wires.tint.get(k));
         let (a, b) = (wires.offsets[k] as usize, wires.offsets[k + 1] as usize);
         for s in a..b.saturating_sub(1) {
-            let (p, q) = (f32v(wires.points[s], origin), f32v(wires.points[s + 1], origin));
+            let (p, q) = (
+                f32v(wires.points[s], origin),
+                f32v(wires.points[s + 1], origin),
+            );
             for side in AA_LINE_CORNERS {
                 let (pos, other) = if side.abs() > 1.5 { (q, p) } else { (p, q) };
                 v.push(LineVertex {

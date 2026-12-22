@@ -445,8 +445,14 @@ fn properties_and_unbuilt_panels() {
     s.dock_tab = DockTab::Properties;
     s.document_info = "Document: 8 objects, units 2".into();
     let t = texts(&lay(&mut c, &s));
-    assert!(t.contains(&"No object selected".to_string()), "today's empty state");
-    assert!(!t.contains(&s.document_info), "no raw document summary: {t:?}");
+    assert!(
+        t.contains(&"No object selected".to_string()),
+        "today's empty state"
+    );
+    assert!(
+        !t.contains(&s.document_info),
+        "no raw document summary: {t:?}"
+    );
     s.selection = vec![SelectedObject {
         name: "Box".into(),
         type_name: "polysurface".into(),
@@ -497,7 +503,10 @@ fn properties_and_unbuilt_panels() {
     });
     let t = texts(&lay(&mut c, &s));
     assert!(t.contains(&"2 objects".to_string()));
-    assert!(!t.contains(&"PLANE 2, CYLINDER 1".to_string()), "no geometry block for many");
+    assert!(
+        !t.contains(&"PLANE 2, CYLINDER 1".to_string()),
+        "no geometry block for many"
+    );
     // Name, Type, Display Color source, Display Color differ.
     assert_eq!(t.iter().filter(|x| *x == "varies").count(), 4, "{t:?}");
     assert!(

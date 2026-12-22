@@ -937,12 +937,25 @@ mod tests {
             add(&mut a, Geometry::Point(q));
         }
         typed(&mut a, "SelPt\nPlaneThroughPt\n");
-        assert!(last(&a).ends_with("(planar surface, area 89.4748)"), "{}", last(&a));
+        assert!(
+            last(&a).ends_with("(planar surface, area 89.4748)"),
+            "{}",
+            last(&a)
+        );
         let before = a.scene.doc.objects.len();
         assert_eq!(a.scene.selected.len(), 5, "the points stay selected");
         typed(&mut a, "\n");
-        assert_eq!(a.scene.doc.objects.len(), before + 1, "{:?}", a.hud.cmd.transcript());
-        assert!(last(&a).ends_with("(planar surface, area 89.4748)"), "{}", last(&a));
+        assert_eq!(
+            a.scene.doc.objects.len(),
+            before + 1,
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert!(
+            last(&a).ends_with("(planar surface, area 89.4748)"),
+            "{}",
+            last(&a)
+        );
     }
 
     #[test]

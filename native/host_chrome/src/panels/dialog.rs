@@ -416,7 +416,10 @@ impl ValueDialog {
             ((w + cw) / 2.0).round(),
             ((h + ch) / 2.0).round(),
         ];
-        let mut hits = vec![([0.0, 0.0, w, h], ValueHit::Outside), (card, ValueHit::Card)];
+        let mut hits = vec![
+            ([0.0, 0.0, w, h], ValueHit::Outside),
+            (card, ValueHit::Card),
+        ];
         l.rect(card, rgba(t, "BORDER_STRONG"))?;
         l.rect(
             [card[0] + 1.0, card[1] + 1.0, card[2] - 1.0, card[3] - 1.0],
@@ -424,19 +427,52 @@ impl ValueDialog {
         )?;
         let (x0, x1) = (card[0] + pad, card[2] - pad);
         let mut y = card[3] - pad - 22.0 * s;
-        l.text(x0, y + 4.0 * s, 13.0 * s, 0, rgba(t, "TEXT_STRONG"), self.heading.as_bytes())?;
+        l.text(
+            x0,
+            y + 4.0 * s,
+            13.0 * s,
+            0,
+            rgba(t, "TEXT_STRONG"),
+            self.heading.as_bytes(),
+        )?;
         y -= 20.0 * s;
-        l.text(x0, y + 5.0 * s, font, 0, rgba(t, "TEXT_MUTED"), self.note.as_bytes())?;
+        l.text(
+            x0,
+            y + 5.0 * s,
+            font,
+            0,
+            rgba(t, "TEXT_MUTED"),
+            self.note.as_bytes(),
+        )?;
         y -= row;
         let lw = measure(&self.label, font) + 10.0 * s;
-        l.text(x0, y + 8.0 * s, font, 0, rgba(t, "TEXT"), self.label.as_bytes())?;
+        l.text(
+            x0,
+            y + 8.0 * s,
+            font,
+            0,
+            rgba(t, "TEXT"),
+            self.label.as_bytes(),
+        )?;
         let field = [x0 + lw, y, x1, y + row - 4.0 * s];
         l.rect(field, rgba(t, "BORDER"))?;
         l.rect(
-            [field[0] + 1.0, field[1] + 1.0, field[2] - 1.0, field[3] - 1.0],
+            [
+                field[0] + 1.0,
+                field[1] + 1.0,
+                field[2] - 1.0,
+                field[3] - 1.0,
+            ],
             rgba(t, "FIELD_BG"),
         )?;
-        l.text(field[0] + 6.0 * s, y + 8.0 * s, font, 0, rgba(t, "TEXT"), self.text.as_bytes())?;
+        l.text(
+            field[0] + 6.0 * s,
+            y + 8.0 * s,
+            font,
+            0,
+            rgba(t, "TEXT"),
+            self.text.as_bytes(),
+        )?;
         y -= UNITS_GAP * s + row;
         let ok = [x0, y, x1, y + row - 4.0 * s];
         l.rect(ok, rgba(t, "ACCENT"))?;

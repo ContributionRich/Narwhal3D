@@ -206,22 +206,41 @@ fn status_units_and_tolerance_menus() {
     let rows = a.hud.choose_popup.as_ref().map(|p| p.1.clone()).unwrap();
     assert_eq!(
         rows,
-        ["  0.0001", "* 0.001", "  0.01", "  0.1", "  1", "  Custom\u{2026}"],
+        [
+            "  0.0001",
+            "* 0.001",
+            "  0.01",
+            "  0.1",
+            "  1",
+            "  Custom\u{2026}"
+        ],
         "{:?}",
         a.hud.cmd.transcript()
     );
     let acts = a.popup_actions.take().unwrap();
     a.popup_pick(acts, 2);
-    assert_eq!(a.history.authority.as_ref().unwrap().doc.units().1, 0.01, "{:?}", a.hud.cmd.transcript());
+    assert_eq!(
+        a.history.authority.as_ref().unwrap().doc.units().1,
+        0.01,
+        "{:?}",
+        a.hud.cmd.transcript()
+    );
     let bytes = status_bytes(&mut a);
-    assert!(text(&bytes, "Absolute Tolerance: 0.01"), "the pane shows the value");
+    assert!(
+        text(&bytes, "Absolute Tolerance: 0.01"),
+        "the pane shows the value"
+    );
     assert!(a.doc_prompt.is_none(), "the unit prompt was answered");
     // Custom…: the value dialog prefilled with the current tolerance; OK applies it.
     toggle(&mut a, "tolerance");
     let acts = a.popup_actions.take().unwrap();
     a.popup_pick(acts, 5);
     assert_eq!(
-        a.hud.dialog.as_ref().map(|d| d.heading().to_string()).as_deref(),
+        a.hud
+            .dialog
+            .as_ref()
+            .map(|d| d.heading().to_string())
+            .as_deref(),
         Some("Absolute Tolerance")
     );
     for _ in 0..5 {
@@ -237,5 +256,10 @@ fn status_units_and_tolerance_menus() {
     let rows = a.hud.choose_popup.as_ref().map(|p| p.1.clone()).unwrap();
     assert_eq!(rows.len(), 6);
     assert!(rows.contains(&"* Millimeters".to_string()), "{rows:?}");
-    assert!(!a.hud.cmd.transcript().iter().any(|l| l.contains("call_menu")));
+    assert!(!a
+        .hud
+        .cmd
+        .transcript()
+        .iter()
+        .any(|l| l.contains("call_menu")));
 }

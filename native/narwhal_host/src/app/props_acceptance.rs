@@ -1,6 +1,11 @@
 //! Executable Properties acceptance through the actual host, without a window.
 use super::*;
-use crate::{app::tests::{last, typed}, document::Document, render::Mode, Scene};
+use crate::{
+    app::tests::{last, typed},
+    document::Document,
+    render::Mode,
+    Scene,
+};
 
 fn host(tag: &str) -> (App, std::path::PathBuf) {
     let dir = std::env::temp_dir().join(format!("nw-properties-{tag}-{}", std::process::id()));
@@ -68,7 +73,10 @@ fn properties_exact_cylinder_ignores_proxy_and_cached_summary() {
     assert_eq!(row("Faces"), "3");
     assert_eq!(row("Face types"), "PLANE 2, CYLINDER 1");
     assert_eq!(row("Airtight"), "yes");
-    assert_eq!(row("Description"), "closed solid polysurface with 3 surfaces.");
+    assert_eq!(
+        row("Description"),
+        "closed solid polysurface with 3 surfaces."
+    );
     assert_eq!(row("Source"), "analytic master (OCCT)");
     assert_eq!(app.hud.chrome_state.selection[0].type_name, "polysurface");
     app.hud.chrome_state.dock_tab = narwhal_host_chrome::DockTab::Properties;
@@ -76,7 +84,9 @@ fn properties_exact_cylinder_ignores_proxy_and_cached_summary() {
         .hud
         .encode(1280, 800, &mut |t: &str, _: f64| t.len() as f64 * 7.0)
         .unwrap();
-    assert!(bytes.windows(b"Face types".len()).any(|w| w == b"Face types"));
+    assert!(bytes
+        .windows(b"Face types".len())
+        .any(|w| w == b"Face types"));
     // The kernel is asked only when the selection or the document changes: a frame
     // with neither re-reads nothing (the panel froze the app when it re-ran per frame).
     app.hud.chrome_state.selection[0].geometry = vec![("sentinel".into(), "kept".into())];
@@ -94,7 +104,10 @@ fn properties_exact_cylinder_ignores_proxy_and_cached_summary() {
     tx.commit();
     app.sync();
     assert!(
-        app.hud.chrome_state.selection[0].geometry.iter().any(|(k, _)| k == "Faces"),
+        app.hud.chrome_state.selection[0]
+            .geometry
+            .iter()
+            .any(|(k, _)| k == "Faces"),
         "a new revision re-reads"
     );
     std::fs::remove_dir_all(dir).unwrap();
@@ -194,7 +207,9 @@ fn properties_empty_selection_replaces_selected_values_with_document_info() {
         .encode(1280, 800, &mut |t: &str, _: f64| t.len() as f64 * 7.0)
         .unwrap();
     // Today's app draws "No object selected" here, not the raw document line.
-    assert!(bytes.windows(b"No object selected".len()).any(|w| w == b"No object selected"));
+    assert!(bytes
+        .windows(b"No object selected".len())
+        .any(|w| w == b"No object selected"));
     assert!(!bytes.windows(b"Document:".len()).any(|w| w == b"Document:"));
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -301,7 +316,7 @@ fn properties_details_button_measures_and_refreshes() {
     app.sync();
     app.show_dock(narwhal_host_chrome::DockTab::Properties);
     let press = |app: &mut App, mono: &mut dyn FnMut(&str, f64) -> f64| {
-            app.hud.encode(1280, 1000, mono).unwrap();
+        app.hud.encode(1280, 1000, mono).unwrap();
         let r = app
             .hud
             .chrome
@@ -399,7 +414,10 @@ fn properties_curve_and_point_rows_are_todays() {
     assert_eq!(get(&c, "Center"), "(1, 2, 0)");
     assert_eq!(get(&c, "Radius"), "5");
     assert_eq!(get(&c, "Closed"), "yes");
-    assert!(get(&c, "Control points").starts_with("rational, count="), "{c:?}");
+    assert!(
+        get(&c, "Control points").starts_with("rational, count="),
+        "{c:?}"
+    );
     let l = rows_of(&mut app, "Line\n0,0,0\n10,5,0\n");
     assert_eq!(get(&l, "Shape"), "line");
     assert_eq!(get(&l, "Degree"), "1");
@@ -436,7 +454,10 @@ fn opened_3dm_is_named_and_adopted_like_today() {
     let doc = &app.history.authority.as_ref().unwrap().doc;
     let names: Vec<String> = doc.objects().map(|o| o.attributes.name.clone()).collect();
     // MEASURED: today's assign_app_names on mixed.3dm.
-    assert_eq!(names, ["Line3", "Line4", "dup", "dup (2)", "Extrusion1", "Mesh1"]);
+    assert_eq!(
+        names,
+        ["Line3", "Line4", "dup", "dup (2)", "Extrusion1", "Mesh1"]
+    );
     let ext = doc
         .objects()
         .find(|o| o.geometry.class == "ON_Extrusion")
@@ -494,7 +515,10 @@ fn opened_3dm_is_named_and_adopted_like_today() {
         .save_3dm(&out)
         .unwrap();
     let reread = hd::Document::open_3dm(&out).unwrap();
-    let names: Vec<String> = reread.objects().map(|o| o.attributes.name.clone()).collect();
+    let names: Vec<String> = reread
+        .objects()
+        .map(|o| o.attributes.name.clone())
+        .collect();
     assert_eq!(names, ["Line3", "", "dup", "dup", "", ""]);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -506,7 +530,10 @@ fn properties_picture_rows_are_todays() {
     let (mut app, dir) = host("picture");
     let png = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../host_document/tests/fixtures/open_parity/picture.png");
-    typed(&mut app, &format!("Picture\n{}\n0,0,0\n10,10,0\n", png.display()));
+    typed(
+        &mut app,
+        &format!("Picture\n{}\n0,0,0\n10,10,0\n", png.display()),
+    );
     let n = app.scene.doc.objects.len();
     assert!(n > 0, "{}", last(&app));
     app.scene.selected = vec![(n - 1) as u32];
@@ -542,7 +569,11 @@ fn properties_picture_rows_are_todays() {
 fn opened_mesh_brep_is_declined_like_today() {
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../host_document/tests/fixtures/open_parity/warped_mesh_brep.3dm");
-    let mut app = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, 800);
+    let mut app = App::new(
+        Scene::new(Document::default(), 10.0, 10.0),
+        Mode::Shaded,
+        800,
+    );
     typed(&mut app, &format!("Open {}\n", src.display()));
     let doc = &app.history.authority.as_ref().unwrap().doc;
     let o = doc.objects().next().unwrap();
@@ -563,11 +594,25 @@ fn opened_extrusion_exports_exactly() {
         .join("../host_document/tests/fixtures/open_parity/mixed.3dm");
     let dir = std::env::temp_dir().join(format!("nw-open-export-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let mut app = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, 800);
+    let mut app = App::new(
+        Scene::new(Document::default(), 10.0, 10.0),
+        Mode::Shaded,
+        800,
+    );
     typed(&mut app, &format!("Open {}\n", fixture.display()));
     let file = hd::Document::open_3dm(&fixture).unwrap();
-    let ext = file.objects().find(|o| o.geometry.class == "ON_Extrusion").unwrap().clone();
-    let k = app.scene.doc.objects.iter().position(|o| o.id == ext.id.0).unwrap();
+    let ext = file
+        .objects()
+        .find(|o| o.geometry.class == "ON_Extrusion")
+        .unwrap()
+        .clone();
+    let k = app
+        .scene
+        .doc
+        .objects
+        .iter()
+        .position(|o| o.id == ext.id.0)
+        .unwrap();
     app.scene.selected = vec![k as u32];
     app.sync();
     let step = dir.join("ext.step");
@@ -578,13 +623,25 @@ fn opened_extrusion_exports_exactly() {
     for ext_name in ["stl", "obj"] {
         let p = dir.join(format!("ext.{ext_name}"));
         typed(&mut app, &format!("Export {}\n", p.display()));
-        assert!(std::fs::metadata(&p).map(|m| m.len() > 100).unwrap_or(false), "{}", last(&app));
+        assert!(
+            std::fs::metadata(&p)
+                .map(|m| m.len() > 100)
+                .unwrap_or(false),
+            "{}",
+            last(&app)
+        );
     }
     let copy = dir.join("ext.3dm");
     typed(&mut app, &format!("Export {}\n", copy.display()));
     let back = hd::Document::open_3dm(&copy).unwrap();
     let o = back.object(ext.id).expect("exported");
-    assert_eq!(o.geometry, ext.geometry, "the file's own extrusion, no snapshot");
-    assert_eq!(o.attributes.name, "", "the file's own (empty) name, not Extrusion1");
+    assert_eq!(
+        o.geometry, ext.geometry,
+        "the file's own extrusion, no snapshot"
+    );
+    assert_eq!(
+        o.attributes.name, "",
+        "the file's own (empty) name, not Extrusion1"
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }

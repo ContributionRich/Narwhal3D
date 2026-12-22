@@ -4,9 +4,7 @@
 //! the file's own by every writer (`file_names_written`, codec::save_plan), and plain breps and extrusions with no
 //! master and no recipe are adopted as exact OCCT masters built from their own faces
 //! (`bridge.adopt_brep`). The document object stays exactly as the file had it.
-use crate::{
-    ffi, Document, Id, Result, DOCUMENT_FORM_KEY, REPRESENTATION_KEY,
-};
+use crate::{ffi, Document, Id, Result, DOCUMENT_FORM_KEY, REPRESENTATION_KEY};
 
 /// kernel.TESSELLATION_FACE_THRESHOLD / TESSELLATION_PLANAR_FRACTION.
 const TESSELLATION_FACES: u64 = 24;
@@ -34,7 +32,10 @@ impl Raw<'_> {
     }
     fn f64s(&mut self, n: usize) -> Result<Vec<f64>> {
         Ok(self
-            .take(n.checked_mul(8).ok_or_else(|| crate::Error::new("brep data: too large"))?)?
+            .take(
+                n.checked_mul(8)
+                    .ok_or_else(|| crate::Error::new("brep data: too large"))?,
+            )?
             .chunks_exact(8)
             .map(|c| f64::from_le_bytes(c.try_into().unwrap()))
             .collect())
@@ -92,7 +93,11 @@ fn brep_data_json(geometry: &[u8]) -> Result<(Vec<u8>, Shape)> {
     }
     let nf = r.u32()?;
     let mut faces = Vec::with_capacity(nf);
-    let mut shape = Shape { faces: nf, facet_like: 0, mesh_facets: true };
+    let mut shape = Shape {
+        faces: nf,
+        facet_like: 0,
+        mesh_facets: true,
+    };
     for _ in 0..nf {
         let (du, dv, cu, cv) = (r.u32()? as u32, r.u32()? as u32, r.u32()?, r.u32()?);
         let rational = r.u8()? != 0;
@@ -121,8 +126,8 @@ fn brep_data_json(geometry: &[u8]) -> Result<(Vec<u8>, Shape)> {
             shape.mesh_facets = false;
         }
         let p = prepare_face_payload(
-            du, dv, cu, cv, rational, reversed, ne, &controls, &ku, &kv, &outer, &counts,
-            &eis, &revs,
+            du, dv, cu, cv, rational, reversed, ne, &controls, &ku, &kv, &outer, &counts, &eis,
+            &revs,
         )
         .map_err(admission)?;
         let poles: Vec<Value> = (0..cu)
@@ -132,7 +137,9 @@ fn brep_data_json(geometry: &[u8]) -> Result<(Vec<u8>, Shape)> {
                     .collect::<Vec<_>>())
             })
             .collect();
-        let weights: Vec<Value> = (0..cu).map(|i| json!(&p.weights[i * cv..(i + 1) * cv])).collect();
+        let weights: Vec<Value> = (0..cu)
+            .map(|i| json!(&p.weights[i * cv..(i + 1) * cv]))
+            .collect();
         let loops: Vec<Value> = (0..p.loop_outer.len())
             .map(|li| {
                 let trims: Vec<Value> = (p.loop_offsets[li]..p.loop_offsets[li + 1])
@@ -141,9 +148,11 @@ fn brep_data_json(geometry: &[u8]) -> Result<(Vec<u8>, Shape)> {
                 json!({"outer": p.loop_outer[li] != 0, "trims": trims})
             })
             .collect();
-        faces.push(json!({"surface": {"degree_u": p.degree_u, "degree_v": p.degree_v,
+        faces.push(
+            json!({"surface": {"degree_u": p.degree_u, "degree_v": p.degree_v,
             "poles": poles, "weights": weights, "knots_u": p.knots_u, "knots_v": p.knots_v},
-            "reversed": p.face_reversed, "loops": loops}));
+            "reversed": p.face_reversed, "loops": loops}),
+        );
     }
     if !r.0.is_empty() {
         return Err(crate::Error::new("brep data: trailing bytes"));
@@ -222,7 +231,11 @@ impl Document {
                         .map(str::to_string)
                         .unwrap_or_else(|| python_class(class))
                 };
-                let base = if base.is_empty() { "Object".into() } else { base };
+                let base = if base.is_empty() {
+                    "Object".into()
+                } else {
+                    base
+                };
                 let k = counters.entry(base.to_lowercase()).or_insert(0);
                 let cand = loop {
                     *k += 1;

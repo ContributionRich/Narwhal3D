@@ -972,19 +972,34 @@ pub fn exact_shape_from_nhf2(_: &[u8], _: f64) -> Result<Vec<u8>> {
 /// NURBS recognised as the analytic surface it is within `analytic_tolerance`. Returns the
 /// BinTools bytes and whether the result is a solid checked airtight.
 #[cfg(has_geometry_core)]
-pub fn shape_from_brep_data(json: &[u8], tolerance: f64, analytic_tolerance: f64) -> Result<(Vec<u8>, bool)> {
+pub fn shape_from_brep_data(
+    json: &[u8],
+    tolerance: f64,
+    analytic_tolerance: f64,
+) -> Result<(Vec<u8>, bool)> {
     let mut report = [0f64; 2];
     let mut detail = vec![0u8; 1024];
     let call = |o: *mut u8, c: usize, r: &mut [f64; 2], d: &mut [u8]| unsafe {
         sys::narwhal_geometry_core_shape_from_brep_data_v1(
-            json.as_ptr(), json.len(), tolerance, analytic_tolerance, o, c,
-            r.as_mut_ptr(), d.as_mut_ptr(), d.len(),
+            json.as_ptr(),
+            json.len(),
+            tolerance,
+            analytic_tolerance,
+            o,
+            c,
+            r.as_mut_ptr(),
+            d.as_mut_ptr(),
+            d.len(),
         )
     };
     let refused = |k: i64, d: &[u8]| {
         let end = d.iter().position(|&b| b == 0).unwrap_or(d.len());
         let msg = String::from_utf8_lossy(&d[..end]).into_owned();
-        Error::new(if msg.is_empty() { format!("brep conversion: geometry-core failure {k}") } else { msg })
+        Error::new(if msg.is_empty() {
+            format!("brep conversion: geometry-core failure {k}")
+        } else {
+            msg
+        })
     };
     let n = call(std::ptr::null_mut(), 0, &mut report, &mut detail);
     if n <= 0 {
