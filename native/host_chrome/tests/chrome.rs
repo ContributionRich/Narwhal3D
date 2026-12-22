@@ -263,7 +263,8 @@ fn golden_boxes() {
     let eye = f.rect_of(&Target::LayerCell { id: 7, column: 3 }).unwrap();
     assert_eq!(eye, [1540.0, 573.0, 1560.0, 599.0]);
     let menu = f.rect_of(&Target::LayerCell { id: 9, column: 5 }).unwrap();
-    assert_eq!(menu, [1580.0, 547.0, 1600.0, 573.0]);
+    // The dock card stops 3 px (2.5 at scale 1, rounded) short of the window edge.
+    assert_eq!(menu, [1580.0, 547.0, 1597.0, 573.0]);
 }
 
 #[test]
@@ -525,11 +526,18 @@ fn ai_panel_converses_and_asks_before_changes() {
         ("assistant".into(), "Building it.".into()),
     ];
     let t = texts(&lay(&mut c, &s));
-    for want in ["Settings", "You: make a box", "AI: Building it.", "Send"] {
+    for want in [
+        "Settings",
+        "You",
+        "make a box",
+        "AI \u{b7} unverified",
+        "Building it.",
+        "Send",
+    ] {
         assert!(t.contains(&want.to_string()), "{want} in {t:?}");
     }
     assert!(
-        !t.iter().any(|x| x == "Approve"),
+        !t.iter().any(|x| x == "Approve once"),
         "no card without a change"
     );
     let f = c.frame().clone();
@@ -558,7 +566,7 @@ fn ai_panel_converses_and_asks_before_changes() {
     // The approval card.
     s.ai.review = Some("Approve AI change: Box (box Box)".into());
     let t = texts(&lay(&mut c, &s));
-    for want in ["Approve", "Decline"] {
+    for want in ["Approve once", "Reject"] {
         assert!(t.contains(&want.to_string()), "{want} in {t:?}");
     }
     assert!(

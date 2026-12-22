@@ -660,6 +660,11 @@ struct Flyout {
     buttons: Vec<Button>,
 }
 
+/// Today's dock card: inset from the window edge and status bar, corner radius
+/// (px at scale 1; MEASURED from today's 0.8-scale screenshots: 2 px, 6 px).
+const DOCK_CARD_INSET: f64 = 2.5;
+const DOCK_CARD_RADIUS: f64 = 7.5;
+
 /// First image id the chrome uses (hosts keep lower ids for their own images).
 pub const ICON_ID_BASE: u32 = 1000;
 
@@ -1741,6 +1746,12 @@ impl Chrome {
             return Ok(());
         }
         hits.push((band, Target::Surface));
+        // Today's dock is one rounded card (rail + panel) on the app background,
+        // 2 px in from the window's right edge and from the status bar (MEASURED
+        // from today's screenshots, 1500x950 at 0.8: card x..1497, y..912).
+        l.rect(band, rgba(t, "APP_BG"))?;
+        let inset = (DOCK_CARD_INSET * s).round();
+        let band = [band[0], band[1] + inset, band[2] - inset, band[3]];
         let dock = ui_right_dock::dock_layout(
             band[2] - band[0],
             band[3] - band[1],
@@ -1757,10 +1768,16 @@ impl Chrome {
                 b[3] + band[1],
             ]
         };
-        l.rect(at(dock.strip), rgba(t, "RAIL_BG"))?;
+        let strip = at(dock.strip);
         let body = at(dock.body);
+        let card = [strip[0], band[1], band[2], band[3]];
+        let radius = DOCK_CARD_RADIUS * s;
+        round_rect(l, card, radius, rgba(t, "RAIL_BG"), Some(rgba(t, "BORDER")))?;
         if state.docked_open() {
-            l.rect(body, rgba(t, "PANEL_BG"))?;
+            // The panel's right corners follow the card; its left edge meets the rail.
+            let inner = [body[0], card[1] + 1.0, card[2] - 1.0, card[3] - 1.0];
+            round_rect(l, inner, (radius - 1.0).max(0.0), rgba(t, "PANEL_BG"), None)?;
+            l.rect([inner[0], inner[1], inner[0] + radius, inner[3]], rgba(t, "PANEL_BG"))?;
         }
         l.rect(
             [body[0], body[1], body[0] + 1.0, body[3]],

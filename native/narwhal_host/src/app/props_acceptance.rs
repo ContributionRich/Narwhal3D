@@ -164,7 +164,9 @@ fn properties_empty_selection_replaces_selected_values_with_document_info() {
         .hud
         .encode(1280, 800, &mut |t: &str, _: f64| t.len() as f64 * 7.0)
         .unwrap();
-    assert!(bytes.windows(b"Document:".len()).any(|w| w == b"Document:"));
+    // Today's app draws "No object selected" here, not the raw document line.
+    assert!(bytes.windows(b"No object selected".len()).any(|w| w == b"No object selected"));
+    assert!(!bytes.windows(b"Document:".len()).any(|w| w == b"Document:"));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

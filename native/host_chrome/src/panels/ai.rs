@@ -180,7 +180,382 @@ const GAP: f64 = 6.0; // OURS
 const LINE: f64 = 16.0; // OURS
 
 impl Chrome {
+    /// The AI panel as today's `_draw_ai_panel` (ui.py): title with the Build switch,
+    /// the connection chip, the rounded transcript (bubbles, or the hint when empty),
+    /// the composer, Send / New Chat / Settings and the status line, on
+    /// `ai_assistant.panel_layout` boxes and ui_core `ai_panel` chrome metrics.
     pub(crate) fn draw_ai(
+        &self,
+        l: &mut DrawList,
+        body: Rect,
+        state: &ChromeState,
+        measure: &mut Measure,
+        hits: &mut Vec<(Rect, Target)>,
+    ) -> Result<(), DrawListError> {
+        use narwhal_ui_core::ai_panel as ap;
+        let p = &state.ai;
+        if p.settings_open {
+            return self.draw_ai_settings(l, body, state, measure, hits);
+        }
+        let (t, s) = (state.theme, state.scale);
+        let lay = panel_layout(body, s);
+        let fs = 11.0 * s;
+        let ink = rgba(t, "TEXT");
+        let muted = rgba(t, "TEXT_MUTED");
+        let blue = rgba(t, "ACCENT");
+        let status_code = if p.review.is_some() {
+            ap::AI_STATUS_AWAITING_REVIEW
+        } else if p.busy {
+            ap::AI_STATUS_SENDING
+        } else if !p.model.is_empty() {
+            ap::AI_STATUS_CONNECTED
+        } else {
+            ap::AI_STATUS_OTHER
+        };
+        let chrome = ap::eval_panel_chrome(ap::PanelChromeInput {
+            scale: s,
+            title_rect: lay.title,
+            mode_rect: lay.mode,
+            connection_rect: lay.connection,
+            input_rect: lay.input,
+            status_rect: lay.status,
+            transcript_width: lay.transcript[2] - lay.transcript[0],
+            region_x: 0.0,
+            region_y: 0.0,
+            has_settings_rect: false,
+            settings_rect: [0.0; 4],
+            window_w: 0.0,
+            window_h: 0.0,
+            fallback_dx: 0.0,
+            fallback_dy: 0.0,
+            building: p.building,
+            has_error: false,
+            ai_status: status_code,
+            has_action_pending: p.review.is_some(),
+        });
+        if chrome.title_visible {
+            let title = lay.title;
+            let heading = head_fit("AI Assistant", chrome.heading_width, fs + s, measure);
+            l.text(title[0], title[1] + 2.0 * s, fs + s, 0, ink, heading.as_bytes())?;
+            if chrome.mode_visible {
+                let m = lay.mode;
+                let px = fs - s;
+                let lw = measure("Build", px);
+                let lx1 = chrome.switch_left - 4.0 * s;
+                l.text(
+                    (m[0] + lx1 - lw) / 2.0,
+                    (m[1] + m[3]) / 2.0 - 0.36 * px,
+                    px,
+                    0,
+                    if p.building { ink } else { muted },
+                    b"Build",
+                )?;
+                let cy = chrome.switch_cy;
+                crate::round_rect(
+                    l,
+                    [chrome.switch_left, cy - 5.0 * s, m[2], cy + 5.0 * s],
+                    5.0 * s,
+                    if p.building { blue } else { rgba(t, "BORDER") },
+                    None,
+                )?;
+                crate::round_rect(
+                    l,
+                    [chrome.thumb_x, cy - 4.0 * s, chrome.thumb_x + 8.0 * s, cy + 4.0 * s],
+                    4.0 * s,
+                    rgba(t, "BAR_TEXT_STRONG"),
+                    None,
+                )?;
+                hits.push((m, Target::AiBuild));
+            }
+        }
+        if chrome.connection_visible {
+            let c = lay.connection;
+            crate::round_rect(l, c, 6.0 * s, rgba(t, "LIST_BG"), Some(rgba(t, "BORDER")))?;
+            let (dx, dy) = (chrome.connection_dot_x, chrome.connection_dot_y);
+            crate::round_rect(
+                l,
+                [dx, dy, dx + 7.0 * s, dy + 7.0 * s],
+                3.5 * s,
+                if p.model.is_empty() { muted } else { blue },
+                None,
+            )?;
+            // ai_assistant.connection_label
+            let label = if p.model.is_empty() {
+                "Choose a model in Settings"
+            } else {
+                "Ready to send"
+            };
+            let label = head_fit(label, chrome.connection_text_w, fs - s, measure);
+            l.text(chrome.connection_text_x, c[1] + 8.0 * s, fs - s, 0, muted, label.as_bytes())?;
+        }
+        let tr = lay.transcript;
+        if tr[3] > tr[1] {
+            if let Some(card) = &p.review {
+                self.draw_ai_review(l, tr, card, state, measure, hits)?;
+            } else {
+                self.draw_ai_transcript(l, tr, state, measure)?;
+            }
+        }
+        if chrome.input_visible {
+            let ib = lay.input;
+            let focused = p.focus == Some(AiField::Message);
+            crate::round_rect(
+                l,
+                ib,
+                7.0 * s,
+                rgba(t, "FIELD_BG"),
+                Some(if focused { blue } else { rgba(t, "BORDER_STRONG") }),
+            )?;
+            hits.push((ib, Target::AiField(AiField::Message)));
+            let shown = if focused && p.edit.text() == p.message {
+                p.edit.clone()
+            } else {
+                TextBox::new(&p.message, true, None)
+            };
+            let room = ib[2] - ib[0] - 16.0 * s;
+            let start = shown.scroll_start(room, fs, measure);
+            let shown = shown.view(start);
+            l.clip_push(
+                ib[0] as i32,
+                ib[1] as i32,
+                (ib[2] - ib[0]) as i32,
+                (ib[3] - ib[1]) as i32,
+            )?;
+            crate::text_box::draw(
+                l,
+                &shown,
+                ib[0] + 8.0 * s,
+                ib[3] - 8.0 * s - 16.72 * s + 3.0 * s,
+                fs,
+                focused,
+                "Type a message...",
+                t,
+                measure,
+            )?;
+            l.clip_pop()?;
+        }
+        for (k, b) in lay.buttons.iter().enumerate() {
+            if b[3] - b[1] < 20.0 * s {
+                continue;
+            }
+            let send = k == 0;
+            let (label, target) = match k {
+                0 if chrome.send_is_cancel => ("Cancel", Target::AiSend),
+                0 => ("Send", Target::AiSend),
+                1 => ("New Chat", Target::AiNewChat),
+                _ => ("Settings", Target::AiSettings),
+            };
+            let hover = self.hover.as_ref() == Some(&target);
+            let fill = if send {
+                blue
+            } else if hover {
+                rgba(t, "TOOL_HOVER")
+            } else {
+                rgba(t, "CHIP_BG")
+            };
+            let edge = if send { blue } else { rgba(t, "BORDER") };
+            crate::round_rect(l, *b, 6.0 * s, fill, Some(edge))?;
+            let w = measure(label, fs);
+            let ink2 = if send { rgba(t, "BAR_TEXT_STRONG") } else { ink };
+            l.text(
+                (b[0] + b[2] - w) / 2.0,
+                (b[1] + b[3]) / 2.0 - 0.36 * fs,
+                fs,
+                0,
+                ink2,
+                label.as_bytes(),
+            )?;
+            hits.push((*b, target));
+        }
+        let st = lay.status;
+        let msg = if p.status.is_empty() {
+            status_message(chrome.status_text_key).to_string()
+        } else {
+            p.status.clone()
+        };
+        let lines = wrap_words(&msg, st[2] - st[0], fs - s, measure);
+        for (i, line) in lines.iter().take(chrome.status_max_lines as usize).enumerate() {
+            let y = st[3] - (i + 1) as f64 * 12.0 * s;
+            l.text(st[0], y, fs - s, 0, muted, line.as_bytes())?;
+        }
+        Ok(())
+    }
+
+    /// `_draw_ai_transcript`: the canvas, the empty hint, or role bubbles with their
+    /// "You" / "AI · unverified" meta rows (ui_core `layout_transcript`).
+    fn draw_ai_transcript(
+        &self,
+        l: &mut DrawList,
+        rect: Rect,
+        state: &ChromeState,
+        measure: &mut Measure,
+    ) -> Result<(), DrawListError> {
+        use narwhal_ui_core::ai_panel as ap;
+        let (t, s) = (state.theme, state.scale);
+        let p = &state.ai;
+        let dark = t == narwhal_ui_core::theme::ThemeId::Dark;
+        let pal = |k: &str| palette(dark, k);
+        let fs = 11.0 * s;
+        let blue = rgba(t, "ACCENT");
+        let ink = rgba(t, "TEXT_STRONG");
+        crate::round_rect(l, rect, 8.0 * s, pal("canvas"), Some(rgba(t, "BORDER")))?;
+        l.clip_push(
+            (rect[0] + 1.0) as i32,
+            (rect[1] + 1.0) as i32,
+            (rect[2] - rect[0] - 2.0).max(0.0) as i32,
+            (rect[3] - rect[1] - 2.0).max(0.0) as i32,
+        )?;
+        let width = (rect[2] - rect[0]).max(1.0);
+        if p.lines.is_empty() {
+            let hint = "Describe a design to build, or ask about selected objects.";
+            let lines = wrap_words(hint, (width - 20.0 * s).max(1.0), fs, measure);
+            for (i, line) in lines.iter().enumerate() {
+                let y = rect[3] - (25.0 + 17.0 * i as f64) * s;
+                l.text(rect[0] + 10.0 * s, y, fs, 0, rgba(t, "TEXT_MUTED"), line.as_bytes())?;
+            }
+            self.ai_max.set(0);
+            return l.clip_pop();
+        }
+        let (wn, ws) = ap::transcript_wrap_widths(width, s);
+        let mut wrapped = Vec::new();
+        let mut items = Vec::new();
+        for (role, text) in &p.lines {
+            let code = match role.as_str() {
+                "user" => ap::ROLE_USER,
+                "assistant" => ap::ROLE_ASSISTANT,
+                _ => ap::ROLE_STATUS,
+            };
+            let w = if code == ap::ROLE_STATUS { ws } else { wn };
+            let lines = wrap_words_keep(text, w, fs, measure);
+            let widest = lines.iter().map(|x| measure(x, fs)).fold(0.0, f64::max);
+            items.push(ap::TranscriptItemIn {
+                role: code,
+                line_count: lines.len().max(1) as u32,
+                max_line_width: widest,
+            });
+            wrapped.push(lines);
+        }
+        let Some((out, total)) = ap::layout_transcript(width, s, &items) else {
+            return l.clip_pop();
+        };
+        // Newest at the bottom; the wheel scrolls up by transcript lines (16.72 px).
+        let height = rect[3] - rect[1];
+        let max_off = (total - height).max(0.0);
+        let step = 16.72 * s;
+        self.ai_max.set((max_off / step).ceil() as usize);
+        let up = (p.scroll as f64 * step).min(max_off);
+        // Content y runs down from the top; content y = 0 sits at `origin`.
+        let origin = rect[3] + max_off - up;
+        for (item, lines) in out.iter().zip(&wrapped) {
+            let b = [
+                rect[0] + item.bubble[0],
+                origin - item.bubble[3],
+                rect[0] + item.bubble[2],
+                origin - item.bubble[1],
+            ];
+            let top = origin - item.top;
+            if b[3] < rect[1] || top - 20.0 * s > rect[3] {
+                continue;
+            }
+            let status = item.role == ap::ROLE_STATUS;
+            let user = item.role == ap::ROLE_USER;
+            let tone = if status {
+                "notice"
+            } else if user {
+                "user"
+            } else {
+                "assistant"
+            };
+            let radius = if status { 6.0 } else { 10.0 } * s;
+            let border = pal(&format!("{tone}_border"));
+            crate::round_rect(l, b, radius, pal(tone), Some(border))?;
+            if !status {
+                let edge = if user { b[2] - 3.0 * s } else { b[0] };
+                l.rect([edge, b[1] + 7.0 * s, edge + 3.0 * s, b[3] - 7.0 * s], blue)?;
+                let left = rect[0] + item.left;
+                let ax = if user { left + item.width - 20.0 * s } else { left };
+                let avatar = [ax, top - 20.0 * s, ax + 20.0 * s, top];
+                crate::round_rect(l, avatar, 7.0 * s, pal("meta_bg"), Some(pal("user_border")))?;
+                let (glyph, label) = if user {
+                    ("Y", "You")
+                } else {
+                    ("AI", "AI \u{b7} unverified")
+                };
+                let gx = (avatar[0] + avatar[2] - measure(glyph, 10.0 * s)) / 2.0;
+                l.text(gx, top - 14.0 * s, 10.0 * s, 0, blue, glyph.as_bytes())?;
+                let lx = if user {
+                    ax - 6.0 * s - measure(label, 10.0 * s)
+                } else {
+                    avatar[2] + 6.0 * s
+                };
+                l.text(lx, top - 14.0 * s, 10.0 * s, 0, pal("meta"), label.as_bytes())?;
+            }
+            let colour = if status { rgba(t, "TEXT_MUTED") } else { ink };
+            for (i, line) in lines.iter().enumerate() {
+                let base = b[3] - item.padding - (i + 1) as f64 * item.line_h + 3.0 * s;
+                l.text(b[0] + item.padding, base, fs, 0, colour, line.as_bytes())?;
+            }
+        }
+        l.clip_pop()?;
+        if max_off > 0.0 {
+            let th = (height * height / total).max(18.0 * s).min(height);
+            let pos = (max_off - up) / max_off;
+            let y1 = rect[3] - pos * (height - th);
+            let thumb = [rect[2] - 5.0 * s, y1 - th, rect[2] - 2.0 * s, y1];
+            crate::round_rect(l, thumb, 1.5 * s, rgba(t, "BORDER_STRONG"), None)?;
+        }
+        Ok(())
+    }
+
+    /// `_ai_draw_action_review`: the pending change in an accent-edged box with
+    /// "Approve once" and "Reject".
+    fn draw_ai_review(
+        &self,
+        l: &mut DrawList,
+        rect: Rect,
+        card: &str,
+        state: &ChromeState,
+        measure: &mut Measure,
+        hits: &mut Vec<(Rect, Target)>,
+    ) -> Result<(), DrawListError> {
+        let (t, s) = (state.theme, state.scale);
+        let fs = 11.0 * s;
+        crate::round_rect(l, rect, 7.0 * s, rgba(t, "FIELD_BG"), Some(rgba(t, "ACCENT")))?;
+        let bw = ((rect[2] - rect[0] - 30.0 * s) / 2.0).max(0.0);
+        let by = rect[1] + 10.0 * s;
+        let approve = [rect[0] + 10.0 * s, by, rect[0] + 10.0 * s + bw, by + 26.0 * s];
+        let reject = [approve[2] + 10.0 * s, by, rect[2] - 10.0 * s, by + 26.0 * s];
+        l.clip_push(
+            rect[0] as i32,
+            rect[1] as i32,
+            (rect[2] - rect[0]) as i32,
+            (rect[3] - rect[1]) as i32,
+        )?;
+        let lines = wrap_words_keep(card, rect[2] - rect[0] - 20.0 * s, fs, measure);
+        for (i, line) in lines.iter().enumerate() {
+            let y = rect[3] - 10.0 * s - (i + 1) as f64 * 16.0 * s;
+            if y < reject[3] + 4.0 * s {
+                break;
+            }
+            l.text(rect[0] + 10.0 * s, y, fs, 0, rgba(t, "TEXT"), line.as_bytes())?;
+        }
+        for (b, label, target) in [
+            (approve, "Approve once", Target::AiDecide(true)),
+            (reject, "Reject", Target::AiDecide(false)),
+        ] {
+            let hover = self.hover.as_ref() == Some(&target);
+            let edge = rgba(t, if hover { "ACCENT" } else { "BORDER_STRONG" });
+            crate::round_rect(l, b, 5.0 * s, rgba(t, "CHIP_BG"), Some(edge))?;
+            let w = measure(label, fs);
+            let y = (b[1] + b[3]) / 2.0 - 0.36 * fs;
+            l.text((b[0] + b[2] - w) / 2.0, y, fs, 0, rgba(t, "TEXT"), label.as_bytes())?;
+            hits.push((b, target));
+        }
+        l.clip_pop()
+    }
+
+    /// The settings view (OURS: inline in the panel; today opens a settings popup).
+    fn draw_ai_settings(
         &self,
         l: &mut DrawList,
         body: Rect,
@@ -665,4 +1040,144 @@ fn head_fit(text: &str, width: f64, px: f64, measure: &mut Measure) -> String {
         s.pop();
     }
     format!("{s}\u{2026}")
+}
+
+/// `ai_assistant.panel_layout` boxes (y up): the Python app's responsive AI layout.
+pub struct AiLayout {
+    pub title: Rect,
+    pub mode: Rect,
+    pub connection: Rect,
+    pub transcript: Rect,
+    pub input: Rect,
+    pub status: Rect,
+    /// Send, New Chat, Settings.
+    pub buttons: [Rect; 3],
+}
+
+/// MEASURED narwhal3d/ai_assistant.py `panel_layout` (same numbers, same fallbacks).
+pub fn panel_layout(body: Rect, scale: f64) -> AiLayout {
+    let [x0, y0, x1, y1] = body;
+    let s = scale.max(0.5);
+    let pad = (10.0 * s).min((x1 - x0).max(0.0) / 2.0);
+    let gap = 7.0 * s;
+    let (left, right) = (x0 + pad, (x1 - pad).max(x0 + pad));
+    let height = (y1 - y0).max(0.0);
+    let (top_pad, bottom_pad) = ((9.0 * s).min(height / 2.0), (11.0 * s).min(height / 2.0));
+    let available = (height - top_pad - bottom_pad).max(0.0);
+    // Order: title, connection, transcript, input, status, buttons.
+    let mut h = [23.0 * s, 27.0 * s, 0.0, 86.0 * s, 29.0 * s, 32.0 * s];
+    let mut active = [true; 6];
+    let required = |h: &[f64; 6], a: &[bool; 6]| {
+        let n = a.iter().filter(|x| **x).count();
+        h.iter().sum::<f64>() + n.saturating_sub(1) as f64 * gap
+    };
+    h[3] -= (50.0 * s).min((required(&h, &active) - available).max(0.0));
+    for k in [0usize, 1, 4, 3] {
+        if required(&h, &active) <= available {
+            break;
+        }
+        h[k] = 0.0;
+        active[k] = false;
+    }
+    if required(&h, &active) > available {
+        active[2] = false;
+        h[5] = (32.0 * s).min(available);
+    }
+    h[2] = (available - required(&h, &active)).max(0.0);
+    let last = (0..6).rev().find(|k| active[*k]).unwrap_or(5);
+    let mut out = [[0.0; 4]; 6];
+    let mut top = y1 - top_pad;
+    for k in 0..6 {
+        let bottom = top - h[k];
+        out[k] = [left, bottom, right, top];
+        if active[k] {
+            top = bottom - if k != last { gap } else { 0.0 };
+        }
+    }
+    let width = (right - left).max(0.0);
+    let bgap = (6.0 * s).min(width / 2.0);
+    let bw = ((width - 2.0 * bgap) / 3.0).max(0.0);
+    let bb = out[5];
+    let button = |i: f64| {
+        let x = left + i * (bw + bgap);
+        [x, bb[1], x + bw, bb[3]]
+    };
+    let title = out[0];
+    let mode = if width >= 112.0 * s {
+        let top = title[3].min(title[1] + 20.0 * s);
+        [right - (68.0 * s).min(width * 0.42), title[1], right, top]
+    } else {
+        [right, title[1], right, title[1]]
+    };
+    AiLayout {
+        title,
+        mode,
+        connection: out[1],
+        transcript: out[2],
+        input: out[3],
+        status: out[4],
+        buttons: [button(0.0), button(1.0), button(2.0)],
+    }
+}
+
+/// ui_core `ai_panel::tables_json` palettes.
+fn palette(dark: bool, key: &str) -> [f64; 4] {
+    let c: [u8; 3] = match (dark, key) {
+        (false, "canvas") => [238, 243, 249],
+        (false, "assistant") => [255, 255, 255],
+        (false, "assistant_border") => [214, 225, 239],
+        (false, "user") => [226, 237, 255],
+        (false, "user_border") => [187, 210, 242],
+        (false, "meta") => [82, 103, 126],
+        (false, "meta_bg") => [229, 238, 250],
+        (false, "notice") => [244, 247, 250],
+        (false, "notice_border") => [220, 228, 238],
+        (true, "canvas") => [41, 41, 41],
+        (true, "assistant") => [57, 57, 57],
+        (true, "assistant_border") => [80, 80, 80],
+        (true, "user") => [38, 63, 91],
+        (true, "user_border") => [67, 101, 139],
+        (true, "meta") => [186, 197, 211],
+        (true, "meta_bg") => [41, 67, 95],
+        (true, "notice") => [53, 53, 53],
+        _ => [83, 83, 83],
+    };
+    [c[0] as f64 / 255.0, c[1] as f64 / 255.0, c[2] as f64 / 255.0, 1.0]
+}
+
+/// ui_core `ai_panel` status_messages by chrome status key.
+pub fn status_message(key: u32) -> &'static str {
+    use narwhal_ui_core::ai_panel as ap;
+    match key {
+        ap::STATUS_TEXT_CONNECTED_BUILD => {
+            "Build on \u{b7} requested modeling steps run automatically"
+        }
+        ap::STATUS_TEXT_CONNECTED_REVIEW => {
+            "Review mode \u{b7} approve each modeling batch before it runs"
+        }
+        ap::STATUS_TEXT_SENDING => "Waiting for the provider...",
+        ap::STATUS_TEXT_AWAITING_REVIEW => {
+            "Review one action above. Esc rejects; Cancel abandons the request."
+        }
+        _ => "Describe a design \u{b7} Build off means review before applying",
+    }
+}
+
+/// Word wrap keeping paragraphs and breaking over-long words.
+fn wrap_words_keep(text: &str, width: f64, px: f64, measure: &mut Measure) -> Vec<String> {
+    let mut out = Vec::new();
+    for para in text.split('\n') {
+        let words = wrap_words(para, width, px, measure);
+        if words.is_empty() {
+            out.push(String::new());
+        }
+        for w in words {
+            if measure(&w, px) > width {
+                out.extend(wrap(&w, width, px, measure));
+            } else {
+                out.push(w);
+            }
+        }
+    }
+    out
 }
