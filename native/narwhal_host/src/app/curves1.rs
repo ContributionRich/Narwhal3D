@@ -626,7 +626,12 @@ impl App {
         let r = self.crv_tool.as_ref().expect("running");
         if r.kind.wants_points(r) {
             return match self.snapped(x, y) {
-                Some(s) => self.curve_tool_point(s.point),
+                Some(s) => {
+                    self.hud
+                        .cmd
+                        .message(format!("> {}", super::world_pick_text(s.point)));
+                    self.curve_tool_point(s.point)
+                }
                 None => Changed::default(),
             };
         }

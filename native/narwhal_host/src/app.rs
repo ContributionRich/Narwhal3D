@@ -61,6 +61,7 @@ mod previews;
 mod print_out;
 mod project;
 mod selcmds;
+mod select_first;
 mod session_prompt;
 mod setcmds;
 mod status_menus;
@@ -294,6 +295,14 @@ pub struct App {
     dock_resize: Option<f64>,
     /// Answers the file choosers instead of the desktop's (tests). None: the desktop's.
     pub chooser: Option<file_dialogs::Chooser>,
+    /// A system file chooser ran: the window should take the keyboard focus back.
+    pub refocus: bool,
+    /// A command waiting for its objects (today's first `objects_multi` step): the
+    /// command line to run on the selection, and the prompt.
+    pick_for: Option<(String, &'static str)>,
+    pick_resumed: bool,
+    /// The raised height point of the Box just made (its pick echo).
+    box_top: Option<P3>,
     /// The recent-files store (`<data dir>/recent.json`, shared with today's app and
     /// the welcome window). None: no recent list (tests that do not opt in).
     pub recent_store: Option<std::path::PathBuf>,
@@ -355,6 +364,25 @@ struct GumDrag {
     copy: bool,
     /// Extrude handles: the world extrusion vector so far.
     extrude: Option<P3>,
+}
+
+/// A picked WORLD point as today's app echoes it (`coords.format_world`: "w" then the
+/// shortest round-trip floats, "w1.5,-2.0,0.0").
+pub(crate) fn world_pick_text(p: [f64; 3]) -> String {
+    format!("w{:?},{:?},{:?}", p[0], p[1], p[2])
+}
+
+/// MEASURED (today's layer_commands): "Created layer 'Layer 01' (index 1)".
+fn created_layer_message(
+    doc: &narwhal_host_document::Document,
+    n: narwhal_host_document::Id,
+) -> String {
+    let name = doc.layer(n).map(|l| l.name.clone()).unwrap_or_default();
+    let index = doc.layers().iter().position(|l| l.id == n).unwrap_or(0);
+    format!(
+        "Created layer {} (index {index})",
+        narwhal_command_core::text::repr(&name)
+    )
 }
 
 /// The named curve as a geometry_core recipe profile (`{"ctype": "nurbs", ...}`):
@@ -972,13 +1000,30 @@ fn copy_each(
     let color = originals
         .first()
         .map_or(crate::edit::DEFAULT_COLOR, |o| o.2);
+    // MEASURED (today's `_copy_set(ctx, names, xform, self.name)`): each copy is named
+    // after the running command ("Mirror1", "Copy1") and reported by that name.
+    let base = h
+        .authority
+        .as_ref()
+        .map(|a| a.edit_label.clone())
+        .filter(|l| !l.is_empty())
+        .unwrap_or_else(|| "Copy".into());
+    let attrs = h.named(&base, vec![None; copies.len()]);
+    let shown: Vec<String> = attrs.iter().filter_map(|a| a.name.clone()).collect();
+    h.set_new_attrs(attrs, Vec::new());
     let made = h.add_all(doc, copies, color);
     if let Some(a) = h.authority.as_mut() {
         a.pending_copies.clear();
+        a.pending_attrs.clear();
     }
     let made = made?;
     let changed = !made.is_empty();
-    Ok((made.join(", "), changed))
+    let shown = if shown.len() == made.len() {
+        shown
+    } else {
+        made
+    };
+    Ok((shown.join(", "), changed))
 }
 
 /// The host's own commands, ahead of the catalog. `SetDisplayMode` is the reference application's command;
@@ -1097,6 +1142,23 @@ pub(crate) fn typed_hint(command: &str) -> String {
     )
 }
 
+#[cfg(all(feature = "dialogs", target_os = "linux"))]
+thread_local! {
+    /// The main window, the parent of every system file chooser (set by the window
+    /// loop): the desktop returns the keyboard focus to it when a chooser closes.
+    static DIALOG_PARENT: std::cell::RefCell<Option<narwhal_platform_core::portal::Parent>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Make `parent` the parent window of the system file choosers (Linux portal).
+#[cfg(all(feature = "dialogs", target_os = "linux"))]
+pub fn set_dialog_parent(parent: Option<narwhal_platform_core::portal::Parent>) {
+    DIALOG_PARENT.with(|p| *p.borrow_mut() = parent);
+}
+
+#[cfg(not(all(feature = "dialogs", target_os = "linux")))]
+pub fn set_dialog_parent<T>(_: Option<T>) {}
+
 /// The system file chooser. `start` is a folder or a full suggested path.
 #[cfg(feature = "dialogs")]
 pub(crate) fn choose_file(
@@ -1120,7 +1182,9 @@ pub(crate) fn choose_file(
                 )
             })
             .collect();
-        match portal::show_file_dialog(save, title, &start.to_string_lossy(), &decoded) {
+        let parent = DIALOG_PARENT.with(|p| *p.borrow());
+        match portal::show_file_dialog_for(parent, save, title, &start.to_string_lossy(), &decoded)
+        {
             Ok(Some(p)) => Chosen::Path(p.into()),
             Ok(None) => Chosen::Cancelled,
             // A portal that answered with a failure, or none at all: no chooser was shown.
@@ -1374,6 +1438,10 @@ impl App {
             float_resize: None,
             dock_resize: None,
             chooser: None,
+            refocus: false,
+            pick_for: None,
+            pick_resumed: false,
+            box_top: None,
             recent_store: None,
             print_settings: None,
             print_saved: None,
@@ -1476,7 +1544,8 @@ impl App {
             let step = self.runner.feed(Input::Cancel);
             let _ = self.log(step);
         }
-        self.hud.cmd.message(format!("> {key}"));
+        // Today's app echoes no "> name" for a toolbar or menu command; the command's
+        // help line shows instead.
         let mut changed = self.run_name(key);
         if changed.geometry {
             self.scene.rebuild();
@@ -1637,8 +1706,12 @@ impl App {
                     if let (Some(id), Some(a)) =
                         (self.layer_of(row), self.history.authority.as_mut())
                     {
+                        let name = a.doc.layer(id).map(|l| l.name.clone()).unwrap_or_default();
                         let done = a.set_current_layer(id);
-                        return Some(self.after_layer_edit(done.map(|_| String::new())));
+                        // MEASURED (today): "Default is the current layer".
+                        return Some(self.after_layer_edit(
+                            done.map(|_| format!("{name} is the current layer")),
+                        ));
                     }
                     Changed::default()
                 }
@@ -2244,6 +2317,16 @@ impl App {
         } else {
             a.set_layer_flags(id, None, Some(!l.locked))
         };
+        // MEASURED (today's _dispatch_layer_action): "Default is off", "... is locked".
+        if done.is_ok() {
+            let state = match visible {
+                true if l.visible => "off",
+                true => "on",
+                false if l.locked => "unlocked",
+                false => "locked",
+            };
+            self.hud.cmd.message(format!("{} is {state}", l.name));
+        }
         let all = done.and_then(|_| self.history.refresh_all(&mut self.scene.doc));
         self.scene.selected.clear();
         self.scene.rebuild();
@@ -2288,15 +2371,35 @@ impl App {
     fn toggle_osnap(&mut self, k: usize) {
         use narwhal_host_snaps::Mode;
         let s = &mut self.osnap;
-        match k {
+        // MEASURED (today's osnap_panel_click): "End off", "Osnap is off", "Project is on".
+        let msg = match k {
             k if k < Mode::ALL.len() => {
                 let m = Mode::ALL[k];
                 let on = !s.enabled.contains(m);
                 s.set(m, on);
+                Some(format!("{} {}", m.label(), if on { "on" } else { "off" }))
             }
-            k if k == Mode::ALL.len() => s.disabled = !s.disabled,
-            k if k == Mode::ALL.len() + 1 => s.project = !s.project,
-            _ => s.snap_to_locked = !s.snap_to_locked,
+            k if k == Mode::ALL.len() => {
+                s.disabled = !s.disabled;
+                Some(format!(
+                    "Osnap is {}",
+                    if s.disabled { "off" } else { "on" }
+                ))
+            }
+            k if k == Mode::ALL.len() + 1 => {
+                s.project = !s.project;
+                Some(format!(
+                    "Project is {}",
+                    if s.project { "on" } else { "off" }
+                ))
+            }
+            _ => {
+                s.snap_to_locked = !s.snap_to_locked;
+                None
+            }
+        };
+        if let Some(msg) = msg {
+            self.hud.cmd.message(msg);
         }
         self.hud.chrome_state.osnap = crate::ui::osnap_panel_rows(&self.osnap);
     }
@@ -2425,10 +2528,8 @@ impl App {
             }
             MenuItem::NewLayer => a
                 .new_layer(narwhal_host_document::Id::NIL)
-                .map(|n| format!("Created layer {:?}", a.doc.layer(n).unwrap().name)),
-            MenuItem::NewSublayer => a
-                .new_layer(id)
-                .map(|n| format!("Created layer {:?}", a.doc.layer(n).unwrap().name)),
+                .map(|n| created_layer_message(&a.doc, n)),
+            MenuItem::NewSublayer => a.new_layer(id).map(|n| created_layer_message(&a.doc, n)),
             MenuItem::Delete => a.delete_layer(id),
             MenuItem::Rename => {
                 let old = a.doc.layer(id).expect("listed").name.clone();
@@ -2700,6 +2801,18 @@ impl App {
         } else {
             self.set_mode(mode);
         }
+        // MEASURED (today's set_display_mode): "<viewport>: <mode>", joined by "; ".
+        let panes: Vec<usize> = if self.hud.chrome_state.display.all {
+            (0..self.scene.views.len()).collect()
+        } else {
+            vec![self.scene.active]
+        };
+        let msg: Vec<String> = panes
+            .into_iter()
+            .filter_map(|k| self.scene.views.get(k))
+            .map(|v| format!("{}: {}", v.name, mode.name()))
+            .collect();
+        self.hud.cmd.message(msg.join("; "));
         Changed::default()
     }
 
@@ -2968,6 +3081,7 @@ impl App {
             || self.nzc.is_some()
             || self.tracing.is_some()
             || self.selecting
+            || self.pick_for.is_some()
             || self.cagec.is_some();
         self.hud.prompt = self
             .runner
@@ -3385,14 +3499,27 @@ impl App {
             Effect::Curves(r) => return self.curves_effect(*r),
             e => e,
         };
+        // Box's height pick is echoed as the raised point (today: the base's far corner
+        // lifted by the height, "w34.4,-28.2,28.7").
+        if let Effect::Box(_, b, height, p) = &effect {
+            self.box_top = Some(std::array::from_fn(|i| b[i] + p.z[i] * height));
+        }
         if effects_curves::handles(&effect) {
             return self.curve_effect(effect);
         }
         let doc = &mut self.scene.doc;
         let h = &mut self.history;
+        // MEASURED `ctx.add_geometry(geom, base_name)`: the new object is named
+        // `<Base><n>` and reported by that name ("Created Box1").
         let label = |g: Geometry, h: &mut History, doc: &mut crate::document::Document, l: &str| {
+            let attrs = h.named(l, [None]);
+            let name = attrs
+                .first()
+                .and_then(|a| a.name.clone())
+                .unwrap_or_default();
+            h.set_new_attrs(attrs, Vec::new());
             h.add(doc, g)?;
-            Ok((l.to_string(), true))
+            Ok((name, true))
         };
         match effect {
             // applied above by effects_curves
@@ -3406,22 +3533,22 @@ impl App {
             | Effect::ArcBlend(_)
             | Effect::MarkCurvature { .. }
             | Effect::EvaluateUVPt(_) => Err("a curve effect outside its handler".into()),
-            Effect::Point(p) => label(Geometry::Point(p), h, doc, "point"),
-            Effect::Line(a, b) => label(Geometry::Curve(line_curve(a, b)), h, doc, "line"),
-            Effect::Polyline(p) => label(Geometry::Curve(geom::polyline(&p)), h, doc, "polyline"),
+            Effect::Point(p) => label(Geometry::Point(p), h, doc, "Point"),
+            Effect::Line(a, b) => label(Geometry::Curve(line_curve(a, b)), h, doc, "Line"),
+            Effect::Polyline(p) => label(Geometry::Curve(geom::polyline(&p)), h, doc, "Polyline"),
             Effect::Circle(c, r, [x, y]) => {
-                label(Geometry::Curve(geom::circle(c, r, x, y)), h, doc, "circle")
+                label(Geometry::Curve(geom::circle(c, r, x, y)), h, doc, "Circle")
             }
             Effect::Arc(a, m, b) => match geom::arc3(a, m, b) {
-                Some(c) => label(Geometry::Curve(c), h, doc, "arc"),
+                Some(c) => label(Geometry::Curve(c), h, doc, "Arc"),
                 None => Err("the arc points are collinear".into()),
             },
             Effect::Rectangle(c, None) => {
-                label(Geometry::Curve(geom::rectangle(c)), h, doc, "rectangle")
+                label(Geometry::Curve(geom::rectangle(c)), h, doc, "Rectangle")
             }
             Effect::Rectangle(c, Some(r)) => {
                 let g = Geometry::Curve(effects_curves::rounded_rectangle(c, r)?);
-                label(g, h, doc, "rounded rectangle")
+                label(g, h, doc, "Rectangle")
             }
             // GEOMETRY RULE: with OCCT the Box is an exact `box` recipe solid (6 PLANE
             // faces), as `bridge.make_box` records one; an openNURBS box is six bilinear
@@ -3448,7 +3575,7 @@ impl App {
                                 .map_err(|e| e.message().to_string())?,
                         );
                     }
-                    label(g, h, doc, "box")
+                    label(g, h, doc, "Box")
                 }
                 None => Err("the box has no volume".into()),
             },
@@ -3770,7 +3897,7 @@ impl App {
                 let shown = match what {
                     "sphere" => "Sphere",
                     // the native Cylinder's label before the port
-                    "cylinder" => "cylinder",
+                    "cylinder" => "Cylinder",
                     "cone" => "Cone",
                     "torus" => "Torus",
                     "ellipsoid" => "Ellipsoid",
@@ -3795,7 +3922,7 @@ impl App {
                 });
                 let s = crate::exact::Source::Recipe(json.to_string());
                 crate::exact::tessellate("cylinder", &s, 1.0)?;
-                label(Geometry::Solid(s), h, doc, "cylinder")
+                label(Geometry::Solid(s), h, doc, "Cylinder")
             }
         }
     }
@@ -3974,6 +4101,23 @@ impl App {
                 return self.run_name(&format!("{target}{rest}"));
             }
         }
+        // Today's app prints the command's help line when the command starts.
+        let first = first.trim_start_matches(['_', '-', '!']);
+        let help = crate::help_lines::help_line(first).or_else(|| {
+            self.runner
+                .resolve(first)
+                .and_then(|n| crate::help_lines::help_line(&n))
+        });
+        // A command resumed after its selection prompt already printed its help line.
+        let help = help.filter(|_| !std::mem::take(&mut self.pick_resumed));
+        if let Some(help) = help {
+            let name = help.split(':').next().unwrap_or("Edit").to_string();
+            self.history.set_label(&name);
+            self.hud.cmd.message(help);
+        }
+        if let Some(c) = self.select_first(line) {
+            return c;
+        }
         if let Some(result) = self.subobject_filter_command(line) {
             self.hud.cmd.set_last(line.trim());
             match result {
@@ -4147,7 +4291,11 @@ impl App {
             }
             None => {
                 let name = line.split_whitespace().next().unwrap_or(line);
-                self.hud.cmd.message(format!("Unknown command: {name}"));
+                // MEASURED (today): "Unknown command: 'QA'  (type Help)".
+                self.hud.cmd.message(format!(
+                    "Unknown command: {}  (type Help)",
+                    narwhal_command_core::text::repr(name)
+                ));
             }
         }
         changed
@@ -4171,6 +4319,11 @@ impl App {
             .collect();
         let done = match (self.history.authority.as_mut(), which) {
             (None, _) => Err("no document".to_string()),
+            // MEASURED (today's GroupCmd/UngroupCmd.execute, no select step).
+            (Some(_), "Group" | "Ungroup") if ids.is_empty() => Err(format!(
+                "{which}: select the objects to {} first (nothing is selected)",
+                which.to_lowercase()
+            )),
             (Some(_), _) if ids.is_empty() => Err(format!("{which}: select objects first")),
             (Some(a), "Group") => a
                 .group(&ids)
@@ -4338,16 +4491,35 @@ impl App {
         }
         let mut done = Vec::new();
         if !remove.is_empty() {
-            let n = made.len();
+            // MEASURED (today's ExplodeCmd): "Exploded 1 object(s) into 6 surfaces
+            // (analytic faces from the kernel)", "... into 3 segments".
+            let surfaces = made
+                .iter()
+                .filter(|g| matches!(g, Geometry::Solid(_)))
+                .count();
+            let segments = made.len() - surfaces;
+            let mut parts = Vec::new();
+            if segments > 0 {
+                parts.push(format!("{segments} segments"));
+            }
+            if surfaces > 0 {
+                parts.push(format!("{surfaces} surfaces"));
+            }
             self.history.replace(
                 &mut self.scene.doc,
                 &remove,
                 made,
                 crate::edit::DEFAULT_COLOR,
             )?;
+            let analytic = if surfaces > 0 {
+                " (analytic faces from the kernel)"
+            } else {
+                ""
+            };
             done.push(format!(
-                "Exploded {} object(s) into {n} pieces",
-                remove.len()
+                "Exploded {} object(s) into {}{analytic}",
+                remove.len(),
+                parts.join(", ")
             ));
         }
         if !rest.is_empty() {
@@ -4464,13 +4636,10 @@ impl App {
                 if self.hud.flag("osnap") == self.osnap.disabled {
                     self.hud.toggle("osnap");
                 }
+                // MEASURED (today's status bar): "Osnap is off" / "Osnap is on".
                 Ok(format!(
-                    "Object snaps {}",
-                    if self.osnap.disabled {
-                        "disabled"
-                    } else {
-                        "enabled"
-                    }
+                    "Osnap is {}",
+                    if self.osnap.disabled { "off" } else { "on" }
                 ))
             }
             "Ortho" => {
@@ -4482,11 +4651,11 @@ impl App {
                 Ok(String::new())
             }
             "Snap" => {
-                toggle(self, "grid_snap", "Grid snap");
+                toggle(self, "grid_snap", "Grid Snap");
                 Ok(String::new())
             }
             "Gumball" => {
-                toggle(self, "gumball", "Gumball");
+                toggle(self, "gumball", "Gumball is");
                 Ok(String::new())
             }
             "Flip" => {
@@ -4861,17 +5030,28 @@ impl App {
         if self.running_label().is_some() {
             return self.key(Key::Esc, 0, "");
         }
+        // MEASURED (today's UndoCmd/RedoCmd): the help line, then "Undoing <name>" /
+        // "Redoing <name>", or "Nothing to undo" / "Nothing to redo.".
+        let name = self.history.next_step_name(redo);
         let done = if redo {
             self.history.redo(&mut self.scene.doc)
         } else {
             self.history.undo(&mut self.scene.doc)
         };
-        // OURS: transcript wording.
+        let help = if redo {
+            "Redo: Re-apply the most recently undone change."
+        } else {
+            "Undo: Reverse the most recent change."
+        };
+        if self.hud.cmd.transcript().last().map(String::as_str) != Some(help) {
+            self.hud.cmd.message(help);
+        }
+        let name = name.unwrap_or_else(|| "Edit".into());
         let msg = match (redo, done) {
-            (false, true) => "Undo",
-            (false, false) => "Nothing to undo",
-            (true, true) => "Redo",
-            (true, false) => "Nothing to redo",
+            (false, true) => format!("Undoing {name}"),
+            (false, false) => "Nothing to undo".into(),
+            (true, true) => format!("Redoing {name}"),
+            (true, false) => "Nothing to redo.".into(),
         };
         self.hud.cmd.message(msg);
         self.scene.selected.clear();
@@ -5057,6 +5237,10 @@ impl App {
                 self.sync();
                 c
             }
+            Action::Run(line) if self.pick_for.is_some() => {
+                self.hud.cmd.clear();
+                self.pick_for_input(&line)
+            }
             Action::Run(line) if self.selecting => {
                 self.hud.cmd.clear();
                 self.select_input(&line)
@@ -5144,6 +5328,12 @@ impl App {
                         None if line.is_empty() => Input::Enter,
                         None => Input::Text(&line),
                     };
+                    if matches!(
+                        self.runner.step_kind(),
+                        Some(StepKind::Objects | StepKind::ObjectsMulti)
+                    ) {
+                        self.runner.selection = self.selection_names();
+                    }
                     let step = self.runner.feed(input);
                     self.log(step)
                 } else if let Some(name) = self
@@ -5160,6 +5350,7 @@ impl App {
                             && !n.is_empty()
                     })
                 {
+                    self.hud.cmd.replace_echo(&name);
                     self.run_name(&name)
                 } else if line.is_empty() {
                     Changed::default()
@@ -5219,6 +5410,7 @@ impl App {
             Action::Cancel if self.selc.is_some() => self.selc_cancel(),
             Action::Cancel if self.nzc.is_some() => self.nzc_cancel(),
             Action::Cancel if self.tracing.is_some() => self.trace_cancel(),
+            Action::Cancel if self.pick_for.is_some() => self.pick_for_cancel(),
             Action::Cancel if self.selecting => self.select_cancel(),
             Action::Cancel if self.gum_menu.strength_prompt => {
                 self.gum_menu.strength_prompt = false;
@@ -5450,6 +5642,20 @@ impl App {
     }
 
     /// Names of the selected objects.
+    /// The object's name as today's app shows it ("Box1"), else its id.
+    pub(crate) fn object_display_name(&self, k: usize) -> String {
+        let Some(o) = self.scene.doc.objects.get(k) else {
+            return String::new();
+        };
+        self.history
+            .authority
+            .as_ref()
+            .and_then(|a| a.doc.object(narwhal_host_document::Id(o.id)))
+            .map(|d| d.attributes.name.clone())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| o.id_string())
+    }
+
     pub fn selection_names(&self) -> Vec<String> {
         let mut names: Vec<String> = self
             .scene
@@ -6021,12 +6227,33 @@ impl App {
                 ) =>
             {
                 match self.pick_object(x, y) {
+                    // Today's app (ui._answer_objects_step_with_click): a set step keeps
+                    // the click as SELECTION -- a click toggles the object, nothing is
+                    // printed, and Enter takes the selection.
+                    Some(k) if self.runner.step_kind() == Some(StepKind::ObjectsMulti) => {
+                        if let Some(at) = self.scene.selected.iter().position(|&s| s == k) {
+                            self.scene.selected.remove(at);
+                        } else {
+                            self.scene.selected.push(k);
+                            self.scene.selected.sort_unstable();
+                        }
+                        self.runner.selection = self.selection_names();
+                        self.sync();
+                        Changed {
+                            redraw: true,
+                            upload: true,
+                            ..Default::default()
+                        }
+                    }
+                    // A single-object step takes the pick at once, echoed by its name.
                     Some(k) => {
                         if !self.scene.selected.contains(&k) {
                             self.scene.selected.push(k);
                             self.scene.selected.sort_unstable();
                         }
                         let name = self.scene.doc.objects[k as usize].id_string();
+                        let shown = self.object_display_name(k as usize);
+                        self.hud.cmd.message(format!("> {shown}"));
                         let step = self.runner.feed(Input::Text(&name));
                         let mut c = self.log(step);
                         c.upload = true;
@@ -6065,11 +6292,22 @@ impl App {
             },
             Click::Viewport if self.runner.active_name().is_some() => match self.snapped(x, y) {
                 Some(s) => {
+                    self.hud
+                        .cmd
+                        .message(format!("> {}", world_pick_text(s.point)));
+                    let echo = self.hud.cmd.transcript().len() - 1;
+                    self.box_top = None;
                     let step = self.runner.feed(Input::Point(s.point));
-                    self.log(step)
+                    let c = self.log(step);
+                    if let Some(top) = self.box_top.take() {
+                        let text = format!("> {}", world_pick_text(top));
+                        self.hud.cmd.replace_line(echo, &text);
+                    }
+                    c
                 }
                 None => Changed::default(),
             },
+            Click::Viewport if self.pick_for.is_some() => self.pick_for_click(x, y),
             Click::Viewport if self.crv_tool.is_some() => {
                 let c = self.curve_tool_click(x, y);
                 self.sync();
@@ -7329,7 +7567,7 @@ mod tests {
         }
         let mut a = app();
         typed(&mut a, "Qqqzzz\n");
-        assert_eq!(last(&a), "Unknown command: Qqqzzz");
+        assert_eq!(last(&a), "Unknown command: 'Qqqzzz'  (type Help)");
         assert!(a.scene.doc.objects.is_empty());
         assert!(a.scene.selected.is_empty());
         assert!(a.runner.active_name().is_none());
@@ -7351,7 +7589,7 @@ mod tests {
         click_at(&mut a, [4.9, -2.1, 0.0]);
         assert_eq!(a.scene.doc.objects.len(), 1);
         assert_eq!(line_of(&a, 0), ([1.0, 2.0, 0.0], [5.0, -2.0, 0.0]));
-        assert_eq!(last(&a), "Created line");
+        assert_eq!(last(&a), "Created Line1");
         assert_eq!(a.prompt(), "Command:");
         assert!(a.hud.marks.preview.is_empty());
         a.key(Key::Z, CTRL, "z");
@@ -7542,7 +7780,7 @@ mod tests {
         // Unknown names say so (a refused catalog name says so too: `NATIVE_HOST_REFUSED`
         // is empty now, see refused_catalog_command_names_itself_and_changes_nothing).
         typed(&mut a, "\u{1b}Qqqzzz\n");
-        assert_eq!(last(&a), "Unknown command: Qqqzzz");
+        assert_eq!(last(&a), "Unknown command: 'Qqqzzz'  (type Help)");
     }
 
     fn cvs(a: &App, k: usize) -> (usize, usize, bool) {
@@ -7557,7 +7795,7 @@ mod tests {
         let mut a = app();
         typed(&mut a, "Circle\n0,0,0\n2\n");
         assert_eq!(cvs(&a, 0), (3, 9, true));
-        assert_eq!(last(&a), "Created circle (r=2)");
+        assert_eq!(last(&a), "Created Circle1 (r=2)");
         typed(&mut a, "Arc\n0,0,0\n2,0,0\n0,2,0\n");
         assert_eq!(
             cvs(&a, 1),
@@ -7598,7 +7836,7 @@ mod tests {
     fn polyline_is_exact_degree_one_with_close_autoclose_preview_and_one_undo() {
         let mut a = app();
         typed(&mut a, "Polyline\n0,0,0\n4,0,0\n4,3,0\nClose\n");
-        assert_eq!(last(&a), "Created polyline (4 pts, closed)");
+        assert_eq!(last(&a), "Created Polyline1 (4 pts, closed)");
         let Geometry::Curve(c) = &a.scene.doc.objects[0].geometry else {
             panic!()
         };
@@ -7620,7 +7858,7 @@ mod tests {
         assert_eq!(a.preview_shape([1.0, 1.0, 0.0]).len(), 4);
         let (x, y) = at(&a, [10.0, 0.0, 0.0]);
         a.click(x, y);
-        assert_eq!(last(&a), "Created polyline (4 pts, closed)");
+        assert_eq!(last(&a), "Created Polyline2 (4 pts, closed)");
         assert_eq!(a.runner.active_name(), None);
         let Geometry::Curve(c) = &a.scene.doc.objects[1].geometry else {
             panic!()
@@ -9549,49 +9787,49 @@ mod command_breadth {
                 "Sphere\nAroundCurve\n{L}\n3,1,0\n2\n",
                 32.0 * PI / 3.0,
                 [1.0, -2.0, -2.0],
-                "Created Sphere (r=2)",
+                "Created Sphere1 (r=2)",
             ),
             (
                 "Cylinder\nAroundCurve\n{L}\n3,1,0\n1\n4\n",
                 4.0 * PI,
                 [3.0, -1.0, -1.0],
-                "Created cylinder",
+                "Created Cylinder1",
             ),
             (
                 "Cone\nAroundCurve\n{L}\n3,1,0\n1\n6\n",
                 2.0 * PI,
                 [3.0, -1.0, -1.0],
-                "Created Cone",
+                "Created Cone1",
             ),
             (
                 "Sphere\nFitPoints\n1,0,0\n-1,0,0\n0,1,0\n0,0,1\n\n",
                 4.0 * PI / 3.0,
                 [-1.0, -1.0, -1.0],
-                "Created Sphere (r=1)",
+                "Created Sphere1 (r=1)",
             ),
             (
                 "Cone\nFitPoints\n2,0,0\n0,2,0\n-2,0,0\n\n5\n",
                 20.0 * PI / 3.0,
                 [-2.0, -2.0, 0.0],
-                "Created Cone",
+                "Created Cone1",
             ),
             (
                 "Cylinder\nFitPoints\n{P}\n\n3\n",
                 12.0 * PI,
                 [-2.0, -2.0, 0.0],
-                "Created cylinder",
+                "Created Cylinder1",
             ),
             (
                 "Cylinder\n2Point\n0,0,0\n4,0,0\n3\n",
                 12.0 * PI,
                 [0.0, -2.0, 0.0],
-                "Created cylinder",
+                "Created Cylinder1",
             ),
             (
                 "Cylinder\nVertical\n0,0,0\n2\n5,0,0\n3\n",
                 12.0 * PI,
                 [-2.0, -2.0, 0.0],
-                "Created cylinder",
+                "Created Cylinder1",
             ),
         ] {
             let mut a = app();
@@ -9655,7 +9893,7 @@ mod command_breadth {
             assert_eq!(a.runner.prompt().unwrap().to_string(), prompt);
         }
         typed(&mut a, "w0,0,1\n");
-        assert_eq!(last(&a), "Created Sphere (r=1)");
+        assert_eq!(last(&a), "Created Sphere1 (r=1)");
         assert_eq!(a.scene.doc.objects.len(), 1);
         let mut a = app();
         typed(&mut a, "Sphere\n0,0,0\n");
@@ -9664,7 +9902,7 @@ mod command_breadth {
             "Radius <1.000> ( Diameter  Orientation  Circumference  Area ):"
         );
         typed(&mut a, "\n");
-        assert_eq!(last(&a), "Created Sphere (r=1)");
+        assert_eq!(last(&a), "Created Sphere1 (r=1)");
     }
 
     #[cfg(feature = "exact")]
@@ -9673,7 +9911,7 @@ mod command_breadth {
         let mut a = app();
         // 9 + z² = (9 - z)² gives z = 4, r = 5, not the section radius 3.
         typed(&mut a, "Sphere\n4Point\n3,0,0\n0,3,0\n-3,0,0\n0,0,9\n");
-        assert_eq!(last(&a), "Created Sphere (r=5)");
+        assert_eq!(last(&a), "Created Sphere1 (r=5)");
         let o = a.scene.doc.objects.last().unwrap();
         let Geometry::Solid(crate::exact::Source::Recipe(j)) = &o.geometry else {
             panic!()
@@ -9731,49 +9969,49 @@ mod command_breadth {
             (
                 "Sphere\n2Point\n0,0,0\n4,0,0\n",
                 32.0 * PI / 3.0,
-                "Created Sphere (r=2)",
+                "Created Sphere1 (r=2)",
                 0.0,
             ),
             (
                 "Sphere\n3Point\n1,0,0\n0,1,0\n-1,0,0\n",
                 4.0 * PI / 3.0,
-                "Created Sphere (r=1)",
+                "Created Sphere1 (r=1)",
                 -1.0,
             ),
             (
                 "Sphere\nOrientation\n0,0,0\n0,0,5\n2\n",
                 32.0 * PI / 3.0,
-                "Created Sphere (r=2)",
+                "Created Sphere1 (r=2)",
                 -2.0,
             ),
             (
                 "Cone\n2Point\n0,0,0\n4,0,0\n6\n",
                 8.0 * PI,
-                "Created Cone",
+                "Created Cone1",
                 0.0,
             ),
             (
                 "Cone\n2Point\n0,0,0\n4,0,0\n2,0,6\n",
                 8.0 * PI,
-                "Created Cone",
+                "Created Cone1",
                 0.0,
             ),
             (
                 "Cone\n2Point\n0,0,0\n4,0,0\n\n",
                 40.0 * PI / 3.0,
-                "Created Cone",
+                "Created Cone1",
                 0.0,
             ),
             (
                 "Cone\n3Point\n1,0,0\n0,1,0\n-1,0,0\n3\n",
                 PI,
-                "Created Cone",
+                "Created Cone1",
                 -1.0,
             ),
             (
                 "Cone\nVertical\n0,0,0\n2\n5,0,0\n3\n",
                 4.0 * PI,
-                "Created Cone",
+                "Created Cone1",
                 -2.0,
             ),
         ] {
@@ -9875,91 +10113,91 @@ mod command_breadth {
                 serde_json::json!({"SPHERE": 1}),
                 Some(true),
                 4.0 / 3.0 * PI * 8.0,
-                "Created Sphere (r=2)",
+                "Created Sphere1 (r=2)",
             ),
             (
                 "Sphere\nDiameter\n1,2,3\n6\n",
                 serde_json::json!({"SPHERE": 1}),
                 Some(true),
                 4.0 / 3.0 * PI * 27.0,
-                "Created Sphere (r=3)",
+                "Created Sphere1 (r=3)",
             ),
             (
                 "Cone\n0,0,0\n2\n5\n",
                 serde_json::json!({"CONE": 1, "PLANE": 1}),
                 Some(true),
                 PI * 4.0 * 5.0 / 3.0,
-                "Created Cone",
+                "Created Cone1",
             ),
             (
                 "Cone\n0,0,0\n\n\n",
                 serde_json::json!({"CONE": 1, "PLANE": 1}),
                 Some(true),
                 PI * 10.0 / 3.0,
-                "Created Cone",
+                "Created Cone1",
             ),
             (
                 "Torus\n0,0,0\n5\n1.5\n",
                 serde_json::json!({"TORUS": 1}),
                 Some(true),
                 2.0 * PI * PI * 5.0 * 2.25,
-                "Created Torus",
+                "Created Torus1",
             ),
             (
                 "Ellipsoid\n0,0,0\n2,0,0\n3\n4\n",
                 serde_json::json!({"BSPLINE": 1}),
                 Some(true),
                 4.0 / 3.0 * PI * 24.0,
-                "Created Ellipsoid",
+                "Created Ellipsoid1",
             ),
             (
                 "TruncatedCone\n0,0,0\n2\n8\n1\n",
                 serde_json::json!({"CONE": 1, "PLANE": 2}),
                 Some(true),
                 PI * 8.0 * (4.0 + 2.0 + 1.0) / 3.0,
-                "Created TruncatedCone",
+                "Created TruncatedCone1",
             ),
             (
                 "Tube\n0,0,0\n3\n4\n7\n",
                 serde_json::json!({"CYLINDER": 2, "PLANE": 2}),
                 Some(true),
                 PI * 7.0 * (16.0 - 9.0),
-                "Created Tube",
+                "Created Tube1",
             ),
             (
                 "Pyramid\n0,0,0\n2\n\n3\n",
                 serde_json::json!({"PLANE": 6}),
                 Some(true),
                 pent(2.0) * 3.0 / 3.0,
-                "Created Pyramid",
+                "Created Pyramid1",
             ),
             (
                 "Pyramid\nNumSides\n4\n0,0,0\n1,1,0\n6\n",
                 serde_json::json!({"PLANE": 5}),
                 Some(true),
                 4.0 * 6.0 / 3.0,
-                "Created Pyramid",
+                "Created Pyramid1",
             ),
             (
                 "TruncatedPyramid\n0,0,0\n2\n\n3\n1\n",
                 serde_json::json!({"PLANE": 7}),
                 Some(true),
                 3.0 / 3.0 * (pent(2.0) + pent(1.0) + (pent(2.0) * pent(1.0)).sqrt()),
-                "Created TruncatedPyramid",
+                "Created TruncatedPyramid1",
             ),
             (
                 "Pyramid\nSolid\nNo\n0,0,0\n2\n\n3\n",
                 serde_json::json!({"PLANE": 5}),
                 Some(false),
                 0.0,
-                "Created Pyramid",
+                "Created Pyramid1",
             ),
             (
                 "Cone\nSolid\nNo\n0,0,0\n2\n5\n",
                 serde_json::json!({"CONE": 1}),
                 Some(false),
                 0.0,
-                "Created Cone",
+                "Created Cone1",
             ),
         ];
         for (script, faces, airtight, volume, message) in cases {
@@ -14531,7 +14769,11 @@ mod exchange {
         let mut a = app();
         typed(&mut a, "Line\n0,0,0\n4,0,0\n");
         typed(&mut a, "What\n");
-        assert!(last(&a).contains("select objects first"), "{}", last(&a));
+        assert_eq!(
+            a.prompt(),
+            "Select objects for displaying detailed object properties:"
+        );
+        typed(&mut a, "\u{1b}");
         typed(&mut a, "SelAll\n");
         typed(&mut a, "What\n");
         let w = last(&a);
@@ -14624,7 +14866,9 @@ mod exchange {
         typed(&mut a, "Line\n0,0,0\n4,0,0\n");
         let stl = scratch("x.stl");
         typed(&mut a, &format!("Export {}\n", stl.display()));
-        assert!(last(&a).contains("select objects first"), "{}", last(&a));
+        // Nothing selected: today's first step asks for the objects.
+        assert_eq!(a.prompt(), "Select objects to export:");
+        typed(&mut a, "\u{1b}");
         typed(&mut a, "SelAll\n");
         typed(&mut a, &format!("Export {}\n", stl.display()));
         assert!(
@@ -15882,6 +16126,9 @@ mod helper_acceptance;
 
 #[cfg(test)]
 mod chrome_availability;
+#[cfg(test)]
+#[path = "app/console_parity_tests.rs"]
+mod console_parity_tests;
 #[cfg(test)]
 #[path = "app/intake_cancel_tests.rs"]
 mod intake_cancel_tests;

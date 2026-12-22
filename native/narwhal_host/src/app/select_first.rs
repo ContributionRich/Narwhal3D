@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Commands that act on the selection prompt for one when nothing is selected, as
+//! today's app does (its first step is an `objects_multi` step), instead of refusing:
+//! a click toggles an object, a typed name adds it, Enter runs the command on the
+//! selection, Esc cancels.
+use super::{App, Changed};
+
+/// MEASURED (today's `COMMANDS[...].steps[0]`): the commands whose first step selects
+/// objects and that the native host runs on the selection, with their exact prompts.
+pub(super) const SELECT_FIRST: &[(&str, &str)] = &[
+    ("Explode", "Select objects to explode:"),
+    (
+        "What",
+        "Select objects for displaying detailed object properties:",
+    ),
+    ("SetObjectName", "Select objects:"),
+    ("ChangeLayer", "Select objects to change layer:"),
+    (
+        "ChangeToCurrentLayer",
+        "Select objects to change to the current layer:",
+    ),
+    ("Export", "Select objects to export:"),
+    ("Flip", "Select objects:"),
+];
+
+fn redraw() -> Changed {
+    Changed {
+        redraw: true,
+        upload: true,
+        ..Default::default()
+    }
+}
+
+impl App {
+    /// With nothing selected, start the selection prompt for `line`'s command (if it
+    /// is one of [`SELECT_FIRST`]); `None` lets the command run.
+    pub(super) fn select_first(&mut self, line: &str) -> Option<Changed> {
+        if !self.scene.selected.is_empty() || !self.sel_points.is_empty() {
+            return None;
+        }
+        let word = line
+            .split_whitespace()
+            .next()?
+            .trim_start_matches(['_', '-', '!']);
+        let (name, prompt) = SELECT_FIRST
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(word))?;
+        self.hud.cmd.set_last(name);
+        let rest = line.trim_start()[line.trim_start().len().min(word.len())..].to_string();
+        self.pick_for = Some((format!("{name}{rest}"), prompt));
+        self.sync();
+        Some(redraw())
+    }
+
+    pub(super) fn pick_for_prompt(&self) -> Option<String> {
+        self.pick_for.as_ref().map(|(_, p)| p.to_string())
+    }
+
+    /// A typed line at the selection prompt: an object name adds it; Enter runs the
+    /// command on the selection (with nothing selected it says so and stays).
+    pub(super) fn pick_for_input(&mut self, line: &str) -> Changed {
+        let text = line.trim();
+        if !text.is_empty() {
+            match self.object_named(text) {
+                Some((k, _)) => {
+                    if !self.scene.selected.contains(&k) {
+                        self.scene.selected.push(k);
+                        self.scene.selected.sort_unstable();
+                    }
+                }
+                None => self.hud.cmd.message(format!("No object named '{text}'")),
+            }
+            self.sync();
+            return redraw();
+        }
+        if self.scene.selected.is_empty() {
+            self.hud.cmd.message("Nothing selected".to_string());
+            self.sync();
+            return redraw();
+        }
+        let (cmd, _) = self.pick_for.take().expect("pick_for is running");
+        self.pick_resumed = true;
+        let mut c = self.run_name(&cmd);
+        self.pick_resumed = false;
+        if c.geometry {
+            self.scene.rebuild();
+            c.upload = true;
+        }
+        self.sync();
+        c.redraw = true;
+        c
+    }
+
+    /// A click at the selection prompt toggles the object under the cursor.
+    pub(super) fn pick_for_click(&mut self, x: f64, y: f64) -> Changed {
+        if let Some(k) = self.pick_object(x, y) {
+            if let Some(at) = self.scene.selected.iter().position(|&s| s == k) {
+                self.scene.selected.remove(at);
+            } else {
+                self.scene.selected.push(k);
+                self.scene.selected.sort_unstable();
+            }
+        }
+        self.sync();
+        redraw()
+    }
+
+    pub(super) fn pick_for_cancel(&mut self) -> Changed {
+        if let Some((cmd, _)) = self.pick_for.take() {
+            let name = cmd.split_whitespace().next().unwrap_or("").to_string();
+            self.hud.cmd.message(format!("{name} cancelled"));
+        }
+        self.sync();
+        redraw()
+    }
+}

@@ -402,6 +402,9 @@ mod tests {
             ("Import", "Import cancelled"),
             ("Export", "Export cancelled"),
         ] {
+            if cmd == "Export" {
+                typed(&mut a, "SelAll\n");
+            }
             typed(&mut a, &format!("{cmd}\n"));
             assert_eq!(last(&a), want);
         }

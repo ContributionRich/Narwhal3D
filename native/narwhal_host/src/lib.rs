@@ -19,6 +19,7 @@ pub mod exact;
 pub mod file_entry;
 pub mod geom;
 pub mod gumball;
+pub mod help_lines;
 pub mod layout;
 pub mod load_open;
 pub mod mouse;

@@ -482,6 +482,28 @@ mod window {
     }
 
     /// A shortcut key's keymap name ("S", "F1", "DEL"), when it can be one.
+    /// X11: give the window the keyboard focus directly. `focus_window` only asks the
+    /// window manager (_NET_ACTIVE_WINDOW); with none, or one that refuses, the keys
+    /// stayed with the closed chooser (today's app, Blender, sets the input focus itself).
+    #[cfg(target_os = "linux")]
+    fn take_x11_focus(window: &winit::window::Window) {
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use x11rb::connection::Connection;
+        use x11rb::protocol::xproto::{ConnectionExt, InputFocus};
+        let id = match window.window_handle().map(|h| h.as_raw()) {
+            Ok(RawWindowHandle::Xlib(h)) => h.window as u32,
+            Ok(RawWindowHandle::Xcb(h)) => h.window.get(),
+            _ => return,
+        };
+        if let Ok((conn, _)) = x11rb::connect(None) {
+            let _ = conn.set_input_focus(InputFocus::PARENT, id, x11rb::CURRENT_TIME);
+            let _ = conn.flush();
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn take_x11_focus(_: &winit::window::Window) {}
+
     fn shortcut_name(key: &Key) -> Option<String> {
         match key {
             Key::Character(c) if c.chars().count() == 1 => Some(c.to_uppercase()),
@@ -523,6 +545,12 @@ mod window {
         }
 
         fn apply(&mut self, mut c: Changed) {
+            if std::mem::take(&mut self.app.refocus) {
+                if let Some(live) = &self.live {
+                    live.window.focus_window();
+                    take_x11_focus(&live.window);
+                }
+            }
             if let Some(live) = &mut self.live {
                 // ViewCaptureToFile: rendered offscreen with the window's GPU.
                 narwhal_host::app::service_capture(&mut self.app, &live.gpu);
@@ -759,6 +787,22 @@ mod window {
             surface.configure(&gpu.device, &config);
             // Composed text (CJK, dead keys) arrives as Ime::Commit.
             window.set_ime_allowed(true);
+            // System file choosers are parented to this window (X11 or Wayland), so the
+            // desktop gives the keyboard back to it when one closes.
+            {
+                use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+                let w = window.window_handle().map(|h| h.as_raw()).ok();
+                let d = window.display_handle().map(|h| h.as_raw()).ok();
+                // Wayland only: there the compositor returns the focus to a parented
+                // chooser's parent. On X11 the window takes the focus back itself
+                // (`take_x11_focus`); MEASURED on a WM-less X screen, a parented KDE
+                // chooser took the focus with it when it closed after that.
+                let wayland = matches!(
+                    w,
+                    Some(winit::raw_window_handle::RawWindowHandle::Wayland(_))
+                );
+                narwhal_host::app::set_dialog_parent(w.filter(|_| wayland).map(|w| (w, d)));
+            }
             // HiDPI (bug #161): the window's scale factor scales markers, dashes and
             // line widths (and the chrome layout); `WindowEvent::ScaleFactorChanged` keeps it current.
             self.app.hud.chrome_state.scale = window.scale_factor();

@@ -142,7 +142,11 @@ impl App {
             Some(n) => req.start_dir.join(n),
             None => req.start_dir.clone(),
         };
-        (self.file_chooser)(!req.open, &req.title, &start, &filters)
+        let chosen = (self.file_chooser)(!req.open, &req.title, &start, &filters);
+        // The system chooser was a separate window: the main window takes the keyboard
+        // back when it closes (without a window manager nothing returns it).
+        self.refocus = true;
+        chosen
     }
 
     /// [`App::choose_full`] where "no chooser" counts as Cancel. `None`: cancelled.
@@ -253,6 +257,10 @@ pub(crate) mod tests {
     fn choosers_offer_todays_filters() {
         let (mut a, asked) = chooser_app(vec![None; 6]);
         for cmd in ["Open", "Save", "SaveAs", "Import", "Export", "Picture"] {
+            if cmd == "Export" {
+                // Export asks for objects first when nothing is selected.
+                typed(&mut a, "Point\n0,0,0\nSelAll\n");
+            }
             typed(&mut a, &format!("{cmd}\n"));
         }
         let r = asked.borrow();
