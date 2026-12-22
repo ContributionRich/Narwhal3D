@@ -1,0 +1,6 @@
+# First screen after launch, then the pointer resting over the Perspective view.
+step startup
+snap 01-launch
+move @persp
+sleep 300
+snap 02-pointer-in-perspective

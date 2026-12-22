@@ -1,0 +1,34 @@
+# Mouse-driven creation: a Line in Top, then a Box in Perspective with a dragged height.
+step line
+move @top
+sleep 200
+click 1
+type Line
+key Return
+sleep 300
+move @top:0.3:0.3
+sleep 150
+click 1
+moveto @top:0.6:0.5 20 16
+snap 01-line-rubberband
+click 1
+snap 02-line-done
+step box
+type Box
+key Return
+sleep 300
+move @persp:0.4:0.6
+sleep 150
+click 1
+moveto @persp:0.6:0.7 20 16
+snap 03-box-base-rubberband
+click 1
+moveto @persp:0.6:0.45 20 16
+snap 04-box-height-preview
+click 1
+snap 05-box-done
+step undo
+key ctrl+z
+snap 06-after-undo
+key ctrl+y
+snap 07-after-redo
