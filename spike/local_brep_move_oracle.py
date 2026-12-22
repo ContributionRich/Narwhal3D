@@ -73,7 +73,9 @@ def ocp(shape):
         return shape
     copy = TopoDS_Shape()
     BinTools.Read_s(copy, io.BytesIO(ob.shape_to_bytes(shape, triangles=False)))
-    return copy
+    cast = {TopAbs_FACE: TopoDS.Face, TopAbs_EDGE: TopoDS.Edge,
+            TopAbs_VERTEX: TopoDS.Vertex}.get(copy.ShapeType())
+    return cast(copy) if cast else copy
 
 
 def native(shape):
@@ -216,6 +218,7 @@ def part_measure(part, kind):
 def independent_part_matches(old, candidate, kind, vector, tolerance):
     """Same family, same length/area within noise, and every sample of each part,
     translated by +vector / -vector, lies within `tolerance` of the other part."""
+    old, candidate = ocp(old), ocp(candidate)
     if kind == "face":
         if BRepAdaptor_Surface(old).GetType() != BRepAdaptor_Surface(candidate).GetType():
             return False
