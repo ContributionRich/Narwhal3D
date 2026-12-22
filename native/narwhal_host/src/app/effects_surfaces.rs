@@ -1551,7 +1551,10 @@ mod tests {
         let mut a = app();
         typed(&mut a, "Polyline\n0,0,0\n4,0,0\n4,4,0\n0,4,0\nC\n");
         let c = name(&a, 0);
-        typed(&mut a, &format!("Extrude\n{c}\nMode=Tapered\nSolid=Yes\n2\n"));
+        typed(
+            &mut a,
+            &format!("Extrude\n{c}\nMode=Tapered\nSolid=Yes\n2\n"),
+        );
         let (v, i) = last_solid(&a);
         assert_eq!(v["draft"], -5.0, "{:?}", a.hud.cmd.transcript());
         assert_eq!((i.airtight, i.face_count, planes(&i)), (1, 6, 6), "{i:?}");
