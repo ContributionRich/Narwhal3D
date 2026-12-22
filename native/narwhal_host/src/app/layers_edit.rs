@@ -125,8 +125,10 @@ impl App {
             return changed;
         }
         if let (Some(id), Some(a)) = (self.layer_of(row), self.history.authority.as_mut()) {
+            let name = a.doc.layer(id).map(|l| l.name.clone()).unwrap_or_default();
             let done = a.set_current_layer(id);
-            return self.after_layer_edit(done.map(|_| String::new()));
+            // MEASURED (today's _dispatch_layer_action): "Default is the current layer".
+            return self.after_layer_edit(done.map(|_| format!("{name} is the current layer")));
         }
         changed
     }
@@ -166,7 +168,7 @@ impl App {
             if let Some(a) = self.history.authority.as_mut() {
                 match a.new_layer(narwhal_host_document::Id::NIL) {
                     Ok(n) => {
-                        msgs.push(format!("Created layer {:?}", a.doc.layer(n).unwrap().name));
+                        msgs.push(super::created_layer_message(&a.doc, n));
                         fresh = a.doc.layers().iter().position(|l| l.id == n);
                     }
                     Err(err) => result = Err(err),
@@ -187,7 +189,7 @@ impl App {
         };
         let done = a
             .new_layer(narwhal_host_document::Id::NIL)
-            .map(|n| format!("Created layer {:?}", a.doc.layer(n).unwrap().name));
+            .map(|n| super::created_layer_message(&a.doc, n));
         self.after_layer_edit(done)
     }
 }

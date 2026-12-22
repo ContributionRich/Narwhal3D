@@ -142,7 +142,11 @@ impl App {
             Some(n) => req.start_dir.join(n),
             None => req.start_dir.clone(),
         };
-        (self.file_chooser)(!req.open, &req.title, &start, &filters)
+        let chosen = (self.file_chooser)(!req.open, &req.title, &start, &filters);
+        // The system chooser was a separate window: the main window takes the keyboard
+        // back when it closes (without a window manager nothing returns it).
+        self.refocus = true;
+        chosen
     }
 
     /// [`App::choose_full`] where "no chooser" counts as Cancel. `None`: cancelled.

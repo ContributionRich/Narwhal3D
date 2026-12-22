@@ -107,13 +107,29 @@ impl CommandLine {
         &self.transcript
     }
 
+    /// Re-echo the line just submitted as `line` (Enter accepted a completion: today's
+    /// app echoes the completed name, "> EdgeSrf" for a typed "E").
+    pub fn replace_echo(&mut self, line: &str) {
+        if let Some(l) = self.transcript.last_mut().filter(|l| l.starts_with("> ")) {
+            *l = format!("> {line}");
+            if std::env::var_os("NARWHAL_QA_CONSOLE_LOG").is_some() {
+                eprintln!("[console] > {line}");
+            }
+        }
+    }
+
     pub fn last_command(&self) -> Option<&str> {
         self.last.as_deref()
     }
 
     pub fn message(&mut self, line: impl Into<String>) {
         self.history_selection.clear();
-        self.transcript.push(line.into());
+        let line = line.into();
+        // Opt-in QA echo (the real-input parity harness compares console transcripts).
+        if std::env::var_os("NARWHAL_QA_CONSOLE_LOG").is_some() {
+            eprintln!("[console] {line}");
+        }
+        self.transcript.push(line);
         if self.transcript.len() > TRANSCRIPT_LIMIT {
             let extra = self.transcript.len() - TRANSCRIPT_LIMIT;
             self.transcript.drain(..extra);
@@ -192,16 +208,19 @@ impl CommandLine {
         let line = line.trim().to_string();
         if self.active {
             // Inside a command an empty Enter is the command's own (accept/cancel step).
+            // A typed answer is echoed, as today's app does ("> 0,0,0").
+            if !line.is_empty() {
+                self.message(format!("> {line}"));
+            }
             return Outcome::Run(line);
         }
-        let line = if line.is_empty() {
-            match &self.last {
-                Some(l) => l.clone(),
-                None => return Outcome::Edited,
-            }
-        } else {
-            line
-        };
+        if line.is_empty() {
+            // A repeat is not echoed (today prints only the command's help line).
+            return match &self.last {
+                Some(l) => Outcome::Run(l.clone()),
+                None => Outcome::Edited,
+            };
+        }
         self.message(format!("> {line}"));
         Outcome::Run(line)
     }
@@ -425,6 +444,19 @@ mod tests {
         c.set_last("Box");
         assert_eq!(c.key(Key::Ret, 0, ""), Outcome::Run("Box".into()));
         assert_eq!(c.key(Key::Space, 0, " "), Outcome::Run("Box".into()));
+        // Today's app: a repeat prints no "> Box"; a typed answer inside a command does.
+        let echoes = c.transcript().iter().filter(|l| *l == "> Box").count();
+        assert_eq!(echoes, 1, "{:?}", c.transcript());
+        c.active = true;
+        typed(&mut c, "0,0,0");
+        assert_eq!(c.key(Key::Ret, 0, ""), Outcome::Run("0,0,0".into()));
+        assert_eq!(c.transcript().last().unwrap(), "> 0,0,0");
+        c.key(Key::Ret, 0, "");
+        assert_eq!(
+            c.transcript().last().unwrap(),
+            "> 0,0,0",
+            "an empty Enter is not echoed"
+        );
     }
 
     #[test]

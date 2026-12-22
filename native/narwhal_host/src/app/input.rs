@@ -64,6 +64,19 @@ impl App {
         if key == "M" && mods == narwhal_ui_core::keymap_policy::MOD_CTRL {
             return Some(self.toggle_maximize());
         }
+        // Ctrl+A on an empty, idle command line selects every object (the SelAll
+        // shortcut); with text on the line it stays the line's select-all-text.
+        if key == "A"
+            && mods == narwhal_ui_core::keymap_policy::MOD_CTRL
+            && self.hud.cmd.text().is_empty()
+            && self.busy().is_none()
+        {
+            let mut c = self.run_name("SelAll");
+            self.sync();
+            c.redraw = true;
+            c.upload = true;
+            return Some(c);
+        }
         let command = if key == "F9" && mods == 0 {
             "Snap"
         } else {
@@ -95,7 +108,7 @@ impl App {
             self.sync();
             return Some(redraw());
         }
-        self.hud.cmd.message(format!("> {command}"));
+        // Today's app echoes no "> name" for a shortcut; the command's help line shows.
         let mut c = self.run_name(command);
         if c.geometry {
             self.scene.rebuild();

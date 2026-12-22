@@ -1058,7 +1058,12 @@ impl App {
             return self.curve3_select_curve(&name);
         }
         match self.snapped(x, y) {
-            Some(s) => self.curve3_point(s.point),
+            Some(s) => {
+                self.hud
+                    .cmd
+                    .message(format!("> {}", super::world_pick_text(s.point)));
+                self.curve3_point(s.point)
+            }
             None => Changed::default(),
         }
     }
@@ -2353,7 +2358,7 @@ mod tests {
     /// rail's object id (the native host's object reference).
     fn rail(a: &mut App) -> String {
         typed(a, "Line\n0,0,0\n0,0,10\n");
-        assert_eq!(last(a), "Created line");
+        assert_eq!(last(a), "Created Line1");
         a.scene.doc.objects[0].id_string()
     }
 

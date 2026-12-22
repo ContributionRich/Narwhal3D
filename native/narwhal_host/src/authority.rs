@@ -58,6 +58,8 @@ pub struct Authority {
     pub pending_attrs: std::collections::VecDeque<NewAttrs>,
     /// New groups made by the next edit (indexed by [`NewAttrs::group`]), same Undo step.
     pub pending_groups: Vec<String>,
+    /// The Undo name of plain edits (the running command's; empty: "Edit").
+    pub edit_label: String,
 }
 
 fn err(e: hd::Error) -> String {
@@ -136,6 +138,7 @@ impl Authority {
             pending_edits: Vec::new(),
             pending_attrs: Default::default(),
             pending_groups: Vec::new(),
+            edit_label: String::new(),
             suggested: None,
         })
     }
@@ -193,6 +196,7 @@ impl Authority {
                 pending_edits: Vec::new(),
                 pending_attrs: Default::default(),
                 pending_groups: Vec::new(),
+                edit_label: String::new(),
                 suggested: (!is_narwhal(path)).then(|| path.with_extension("narwhal")),
             },
             shown,
@@ -212,6 +216,7 @@ impl Authority {
             pending_edits: Vec::new(),
             pending_attrs: Default::default(),
             pending_groups: Vec::new(),
+            edit_label: String::new(),
             suggested: None,
         }
     }
@@ -613,7 +618,12 @@ impl Authority {
             object.id = id;
             objects.push(object);
         }
-        let mut t = self.doc.begin("Edit");
+        let label = if self.edit_label.is_empty() {
+            "Edit".to_string()
+        } else {
+            self.edit_label.clone()
+        };
+        let mut t = self.doc.begin(&label);
         for o in removed {
             if !added.iter().any(|a| a.id == o.id) {
                 t.delete_object(hd::Id(o.id)).map_err(err)?;

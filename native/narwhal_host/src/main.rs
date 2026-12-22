@@ -520,6 +520,11 @@ mod window {
         }
 
         fn apply(&mut self, mut c: Changed) {
+            if std::mem::take(&mut self.app.refocus) {
+                if let Some(live) = &self.live {
+                    live.window.focus_window();
+                }
+            }
             if let Some(live) = &mut self.live {
                 // ViewCaptureToFile: rendered offscreen with the window's GPU.
                 narwhal_host::app::service_capture(&mut self.app, &live.gpu);

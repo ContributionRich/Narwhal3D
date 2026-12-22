@@ -450,7 +450,21 @@ impl Runner {
             .filter(|e| e.key.starts_with(&p))
             .map(|e| e.name.clone())
             .collect();
-        names.sort_by_key(|n| (n.len(), n.to_lowercase()));
+        // Today's order (pure_core command_search `ranked_prefix`): the exact name, then
+        // case-sensitive prefixes, then the rest, each alphabetical (so "E" offers
+        // EdgeSrf before Exit, as today does).
+        let typed = prefix.trim();
+        names.sort_by_key(|n| {
+            let low = n.to_lowercase();
+            let rank = if low == p {
+                0
+            } else if n.starts_with(typed) {
+                1
+            } else {
+                2
+            };
+            (rank, low)
+        });
         names.truncate(limit);
         names
     }

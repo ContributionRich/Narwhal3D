@@ -1089,9 +1089,23 @@ impl HostUi {
         }
         let d = statusbar::decide_click(&id, true, true, Some("Default"), &self.unimplemented);
         match d["action"].as_str().unwrap_or("none") {
-            "toggle_grid_snap" => self.toggle("grid_snap"),
-            "toggle_ortho" => self.toggle("ortho"),
-            "toggle_gumball" => self.toggle("gumball"),
+            // MEASURED (today's statusbar_click): "Grid Snap on", "Ortho off",
+            // "Gumball is on".
+            "toggle_grid_snap" => {
+                self.toggle("grid_snap");
+                let on = if self.flag("grid_snap") { "on" } else { "off" };
+                self.cmd.message(format!("Grid Snap {on}"));
+            }
+            "toggle_ortho" => {
+                self.toggle("ortho");
+                let on = if self.flag("ortho") { "on" } else { "off" };
+                self.cmd.message(format!("Ortho {on}"));
+            }
+            "toggle_gumball" => {
+                self.toggle("gumball");
+                let on = if self.flag("gumball") { "on" } else { "off" };
+                self.cmd.message(format!("Gumball is {on}"));
+            }
             "toggle_osnap_disabled" => self.toggle("osnap"),
             "none" => {}
             other => {

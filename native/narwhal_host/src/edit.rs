@@ -112,6 +112,14 @@ impl History {
         }
     }
 
+    /// The Undo name of the next document edits (the running command's name, as today's
+    /// "Undoing Box"); the label stays until another command starts.
+    pub fn set_label(&mut self, name: &str) {
+        if let Some(a) = self.authority.as_mut() {
+            a.edit_label = name.to_string();
+        }
+    }
+
     /// Python `NarwhalContext.next_name`: `base` + a per-session counter per base.
     pub fn next_name(&mut self, base: &str) -> String {
         let n = self.counters.entry(base.to_string()).or_insert(0);
@@ -290,6 +298,16 @@ impl History {
 
     pub fn redo(&mut self, doc: &mut Document) -> bool {
         self.step(doc, true)
+    }
+
+    /// The name of the step Undo (or Redo) would take next.
+    pub fn next_step_name(&self, redo: bool) -> Option<String> {
+        let a = self.authority.as_ref()?;
+        if redo {
+            a.doc.redo_name().map(str::to_string)
+        } else {
+            a.doc.undo_name().map(str::to_string)
+        }
     }
 
     fn step(&mut self, doc: &mut Document, redo: bool) -> bool {

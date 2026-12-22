@@ -58,7 +58,12 @@ impl App {
             generation: self.generation,
             note,
         });
-        Ok(format!("Saving {} ...", path.display()))
+        // MEASURED (today's save queue): "Saving <file name>…".
+        let shown = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        Ok(format!("Saving {shown}\u{2026}"))
     }
 
     /// The idle loop's check: finishes a background Save whose write is done (message,
