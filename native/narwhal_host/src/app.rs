@@ -2108,6 +2108,13 @@ impl App {
                 .and_then(|x| x.to_str())
                 .is_some_and(|x| x.eq_ignore_ascii_case(e))
         });
+        // The document's objects before an Import: the ones after it that are new are
+        // what arrived, and today's Import selects them (import_commands `select_by_names`).
+        let before: std::collections::HashSet<[u8; 16]> = if word == "import" {
+            self.scene.doc.objects.iter().map(|o| o.id).collect()
+        } else {
+            Default::default()
+        };
         let done = if word == "import" {
             self.history.import_message(&path)
         } else if word == "export" && flat && !ids.is_empty() {
@@ -2129,6 +2136,19 @@ impl App {
             self.history.refresh_all(&mut self.scene.doc)?;
             self.scene.selected.clear();
             self.scene.rebuild();
+            if word == "import" {
+                let arrived: Vec<[u8; 16]> = self
+                    .scene
+                    .doc
+                    .objects
+                    .iter()
+                    .map(|o| o.id)
+                    .filter(|id| !before.contains(id))
+                    .collect();
+                self.scene.reselect(&arrived);
+                // The command loop rebuilds after a file command; keep them selected.
+                self.scene.keep_after_rebuild = arrived;
+            }
         }
         Ok(done)
     }
@@ -2684,10 +2704,30 @@ impl App {
             .iter()
             .position(|l| Some(l.id) == current)
             .map(|k| k as u64 + 1);
-        // MEASURED today's status bar: the Layer pane names the current layer (an opened
-        // file's own, e.g. the fixture's "Layer 01").
-        if let Some(l) = current.and_then(|id| a.doc.layer(id)) {
-            let name = l.name.clone();
+        // MEASURED today's status bar (ui.py `_statusbar_layer_name` ->
+        // statusbar.resolve_layer_name): with a selection the Layer pane names the selected
+        // objects' layer, or "varies" across several; with none, the current layer (an
+        // opened file's own, e.g. the fixture's "Layer 01").
+        let picked: std::collections::BTreeSet<narwhal_host_document::Id> = self
+            .scene
+            .selected
+            .iter()
+            .filter_map(|&k| self.scene.doc.objects.get(k as usize))
+            .filter_map(|o| a.doc.object(narwhal_host_document::Id(o.id)))
+            .map(|o| o.attributes.layer)
+            .collect();
+        let name = match picked.len() {
+            0 => current
+                .and_then(|id| a.doc.layer(id))
+                .map(|l| l.name.clone()),
+            1 => picked
+                .iter()
+                .next()
+                .and_then(|&id| a.doc.layer(id))
+                .map(|l| l.name.clone()),
+            _ => Some("varies".to_string()),
+        };
+        if let Some(name) = name {
             self.hud.set_layer_name(&name);
         }
     }
@@ -9643,6 +9683,52 @@ mod tests {
             );
         }
         assert!((area - 84.0).abs() < 1e-9, "area {area}");
+    }
+
+    /// Today's Import selects what arrived (import_commands `select_by_names`) and the
+    /// status bar's Layer pane follows the selection: its layer, "varies" across several,
+    /// the current layer with none.
+    #[test]
+    fn import_selects_the_arrived_objects_and_the_layer_pane_follows() {
+        use narwhal_host_document as hd;
+        let dir = std::env::temp_dir().join(format!("nw-host-importsel-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("arrive.3dm");
+        hd::testing::write_fixture(&src).unwrap();
+        let (w, h) = (1280u32, 800u32);
+        let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        a.width = w;
+        a.enable_chrome().unwrap();
+        a.resize(w, h);
+        a.perform(Effect::Line([0.0; 3], [1.0, 0.0, 0.0])).unwrap();
+        let old = a.scene.doc.objects[0].id;
+        typed(&mut a, &format!("Import {}\n", src.display()));
+        a.sync();
+        let n = a.scene.doc.objects.len();
+        assert!(n >= 2, "the fixture brought objects");
+        let picked = a.scene.selected_ids();
+        assert_eq!(picked.len(), n - 1, "every arrived object is selected");
+        assert!(!picked.contains(&old), "the object already there is not");
+        let doc = &a.history.authority.as_ref().unwrap().doc;
+        let layers: std::collections::BTreeSet<hd::Id> = picked
+            .iter()
+            .map(|&id| doc.object(hd::Id(id)).unwrap().attributes.layer)
+            .collect();
+        let want = if layers.len() == 1 {
+            doc.layer(*layers.iter().next().unwrap())
+                .unwrap()
+                .name
+                .clone()
+        } else {
+            "varies".to_string()
+        };
+        assert_eq!(a.hud.layer_pane(), Some(want.as_str()));
+        // Selecting only the old object names its layer (the current one at the time).
+        let cur = doc.layer(doc.current_layer()).unwrap().name.clone();
+        a.scene.reselect(&[old]);
+        a.sync();
+        assert_eq!(a.hud.layer_pane(), Some(cur.as_str()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The Layers panel shows the document's layer table; hiding a layer is one Undo
