@@ -215,6 +215,12 @@ fn every_menu_item_enablement_matches_the_typed_route() {
             assert!(*enabled, "{key}");
             continue;
         }
+        // Today greys these menu rows (toolbar-only actions there) although the
+        // typed name runs here (a logged native extra): they must stay greyed.
+        if narwhal_host_chrome::content::MENU_UNREGISTERED.contains(&key.as_str()) {
+            assert!(!*enabled, "{key} is greyed in today's menus");
+            continue;
+        }
         let want = typed(key);
         if *enabled != has_handler(&a, key, &want) {
             bad.push(format!("{key}: enabled={enabled} typed {want:?}"));

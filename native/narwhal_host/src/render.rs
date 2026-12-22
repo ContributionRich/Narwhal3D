@@ -617,6 +617,39 @@ pub struct Gpu {
     pub adapter_info: wgpu::AdapterInfo,
     instance: wgpu::Instance,
     adapter: wgpu::Adapter,
+    errors: std::sync::Arc<GpuErrors>,
+}
+
+/// wgpu errors no scope caught. wgpu's default handler PANICS (MEASURED: `wgpu error:
+/// Out of Memory` killed the host on a nearly full GPU); the host logs them instead and
+/// degrades (see [`Gpu::take_out_of_memory`]).
+#[derive(Default)]
+pub struct GpuErrors {
+    count: std::sync::atomic::AtomicU64,
+    out_of_memory: std::sync::atomic::AtomicBool,
+}
+
+/// Uncaptured errors logged in full; later ones are only counted (a failing frame
+/// repeats its error every frame).
+const GPU_ERRORS_LOGGED: u64 = 20;
+
+impl GpuErrors {
+    pub fn record(&self, e: &wgpu::Error) {
+        use std::sync::atomic::Ordering;
+        if matches!(e, wgpu::Error::OutOfMemory { .. }) {
+            self.out_of_memory.store(true, Ordering::SeqCst);
+        }
+        let n = self.count.fetch_add(1, Ordering::SeqCst) + 1;
+        if n <= GPU_ERRORS_LOGGED {
+            eprintln!("[narwhal-host] GPU error (continuing): {e}");
+        } else if n.is_power_of_two() {
+            eprintln!("[narwhal-host] {n} GPU errors so far (continuing)");
+        }
+    }
+
+    pub fn count(&self) -> u64 {
+        self.count.load(std::sync::atomic::Ordering::SeqCst)
+    }
 }
 
 /// Serializes process-global GPU driver setup (instance creation, adapter
@@ -646,12 +679,16 @@ impl Gpu {
             ..Default::default()
         }))
         .map_err(|e| format!("no GPU device: {e}"))?;
+        let errors = std::sync::Arc::new(GpuErrors::default());
+        let sink = errors.clone();
+        device.on_uncaptured_error(std::sync::Arc::new(move |e| sink.record(&e)));
         Ok(Self {
             adapter_info: adapter.get_info(),
             device,
             queue,
             instance,
             adapter,
+            errors,
         })
     }
 
@@ -677,6 +714,19 @@ impl Gpu {
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle_from_env(
             display,
         ))
+    }
+
+    /// The uncaptured GPU errors seen so far.
+    pub fn errors(&self) -> &GpuErrors {
+        &self.errors
+    }
+
+    /// True once after the device ran out of memory: the caller frees what it can
+    /// rebuild (the scene cache) and keeps running.
+    pub fn take_out_of_memory(&self) -> bool {
+        self.errors
+            .out_of_memory
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
     }
 
     pub fn adapter(&self) -> &wgpu::Adapter {
@@ -2430,5 +2480,44 @@ mod present_tests {
             super::PRESENT_MODE,
             wgpu::PresentMode::AutoVsync | wgpu::PresentMode::Fifo | wgpu::PresentMode::FifoRelaxed
         ));
+    }
+}
+
+#[cfg(test)]
+mod gpu_error_tests {
+    use super::Gpu;
+
+    /// MEASURED 2026-12-22: `wgpu error: Out of Memory` (wgpu_core.rs:1637) panicked the
+    /// host. An uncaptured GPU error is logged and counted; the host keeps running.
+    #[test]
+    fn an_uncaptured_gpu_error_does_not_panic() {
+        let gpu = match Gpu::new(None, Gpu::instance()) {
+            Ok(g) => g,
+            Err(e) => {
+                eprintln!("{e}: skipped");
+                return;
+            }
+        };
+        let too_big = gpu.device.limits().max_texture_dimension_2d + 1;
+        let _bad = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("deliberately invalid"),
+            size: wgpu::Extent3d {
+                width: too_big,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        assert_eq!(gpu.errors().count(), 1, "the error was recorded");
+        assert!(
+            !gpu.take_out_of_memory(),
+            "a validation error is not out-of-memory"
+        );
     }
 }

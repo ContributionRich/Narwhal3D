@@ -631,6 +631,12 @@ mod window {
                         c.invalidate();
                     }
                 }
+                if live.gpu.take_out_of_memory() {
+                    // Degrade, never panic: drop the cached scene image (it is rebuilt
+                    // on demand) and keep drawing the scene directly.
+                    eprintln!("[narwhal-host] GPU out of memory: scene cache dropped");
+                    live.cache = None;
+                }
                 let frame = match live.surface.get_current_texture() {
                     wgpu::CurrentSurfaceTexture::Success(f)
                     | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
@@ -663,6 +669,7 @@ mod window {
                     .overlay
                     .paint(&live.gpu, &mut self.app.hud, &view, w, h)
                 {
+                    eprintln!("[narwhal-host] {e}");
                     self.error.get_or_insert(e);
                 }
                 live.gpu.queue.present(frame);

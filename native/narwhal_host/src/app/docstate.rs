@@ -431,11 +431,9 @@ impl App {
         let path = doc.path().map(std::path::Path::to_path_buf);
         let authority = crate::authority::Authority::from_document(doc);
         let n = shown.objects.len();
-        self.scene.doc = shown;
-        self.scene.selected.clear();
         self.history = crate::edit::History::with_authority(authority);
         self.generation += 1;
-        self.scene.rebuild();
+        self.scene.replace_document(shown);
         self.autosave = Some((self.generation, path, resumed));
         Ok(format!("Recovered {n} object(s); save to keep them"))
     }

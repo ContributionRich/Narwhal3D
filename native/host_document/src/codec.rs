@@ -193,11 +193,22 @@ pub(crate) fn parse_export(bytes: &[u8]) -> Result<Export> {
         let id = r.id()?;
         let class = r.str()?;
         let layer_index = r.i32()?;
-        let layer = *by_index.get(&layer_index).ok_or_else(|| {
-            Error::new(format!(
-                "object {id:?} names layer index {layer_index}, which the file does not hold"
-            ))
-        })?;
+        // MEASURED today's Open (rhino3dm keeps the index; openNURBS
+        // ONX_Model::LayerFromIndex answers its default layer for one the table does not
+        // hold): such an object still opens. Here it goes to the file's default layer, the
+        // lowest index (today's model.py keeps its default layer at index 0).
+        let layer = match by_index.get(&layer_index) {
+            Some(l) => *l,
+            None => *by_index
+                .iter()
+                .min_by_key(|(i, _)| **i)
+                .map(|(_, l)| l)
+                .ok_or_else(|| {
+                    Error::new(format!(
+                        "object {id:?} names layer index {layer_index}, and the file holds no layer"
+                    ))
+                })?,
+        };
         let attributes = Attributes {
             layer,
             name: r.str()?,

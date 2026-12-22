@@ -222,3 +222,58 @@ fn recipe_masters_match_the_direct_reader() {
     );
     assert_same_as_direct(&file);
 }
+
+/// Parity pair files/open_fixture 02-opened: today's Open draws the file and keeps
+/// every view's camera (its Top view clips the fixture's sphere); the native Open drew
+/// nothing.
+#[test]
+fn open_draws_the_file_and_keeps_the_cameras() {
+    let file = scratch("drawn.3dm");
+    hd::testing::write_fixture(&file).unwrap();
+    let mut a = app();
+    let before: Vec<_> = a
+        .scene
+        .views
+        .iter()
+        .map(|v| (v.camera.target, v.camera.distance, v.camera.rotation))
+        .collect();
+    typed(&mut a, &format!("Open {}\n", file.display()));
+    assert!(last(&a).starts_with("Opened"), "{}", last(&a));
+    assert!(
+        crate::tess::bounds(&a.scene.shaded, &a.scene.wires).is_some(),
+        "the opened objects are tessellated for display"
+    );
+    let after: Vec<_> = a
+        .scene
+        .views
+        .iter()
+        .map(|v| (v.camera.target, v.camera.distance, v.camera.rotation))
+        .collect();
+    assert_eq!(
+        after, before,
+        "Open does not zoom (today's Open keeps the cameras)"
+    );
+    assert!(a.scene.upload_dirty, "the new display is uploaded");
+}
+
+/// A file whose object names layer index -1 (written by rhino3dm, `ObjectAttributes`
+/// LayerIndex = -1): today's Open shows it; the native host refused the whole file.
+/// It opens, with that object on the file's default (first) layer.
+#[test]
+fn object_on_layer_minus_one_opens_on_the_default_layer() {
+    let file = public_fixture("open_parity/layer_minus1.3dm");
+    let mut a = app();
+    typed(&mut a, &format!("Open {}\n", file.display()));
+    assert!(last(&a).starts_with("Opened"), "{}", last(&a));
+    assert_eq!(a.scene.doc.objects.len(), 2);
+    let d = authority(&a);
+    let names: Vec<String> = d
+        .object_ids()
+        .iter()
+        .map(|&id| {
+            let l = d.object(id).unwrap().attributes.layer;
+            d.layer(l).unwrap().name.clone()
+        })
+        .collect();
+    assert_eq!(names, ["Default", "Second"]);
+}

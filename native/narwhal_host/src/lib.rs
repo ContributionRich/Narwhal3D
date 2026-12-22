@@ -557,6 +557,23 @@ impl Scene {
         self.wire_ppu = ppu;
     }
 
+    /// Swaps in an opened document (Open / Recover) and re-tessellates it. The views
+    /// keep their cameras: MEASURED today's Open (file_commands `_publish` ->
+    /// `rebuild_display`) never zooms; parity pair open_fixture 02-opened shows today's
+    /// Top view clipping the fixture's sphere at the default camera. A layout saved
+    /// with the file is restored afterwards and wins.
+    pub fn replace_document(&mut self, doc: Document) {
+        self.doc = doc;
+        self.selected.clear();
+        self.exact = exact::Cache::default();
+        self.exact.update(&self.doc, BOOTSTRAP_UNITS_PER_PIXEL);
+        self.wires = tess::wires(&self.doc, 0.0, &self.exact);
+        self.shaded = tess::shade(&self.doc, &self.exact, 0.0);
+        self.wire_ppu = 0.0;
+        self.retessellate();
+        self.upload_dirty = true;
+    }
+
     /// Re-tessellates after a document edit (display data only), keeping the view.
     pub fn rebuild(&mut self) {
         self.retessellate();

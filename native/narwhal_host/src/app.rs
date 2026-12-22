@@ -78,6 +78,8 @@ pub use lifecycle::{startup_jobs, sweep_stages, StartupJob};
 mod lifecycle_tests;
 #[cfg(test)]
 mod load_open_tests;
+#[cfg(test)]
+mod gpu_bounded_tests;
 mod props;
 mod report;
 mod save_bg;
@@ -2143,9 +2145,8 @@ impl App {
             self.hud.cmd.message(format!("Open: {line}"));
         }
         let n = h.shown.objects.len();
-        self.scene.doc = h.shown;
-        self.scene.selected.clear();
         self.history = History::with_authority(h.authority);
+        self.scene.replace_document(h.shown);
         self.generation += 1;
         self.restore_saved_layout();
         Ok(format!("Opened {} ({n} objects)", h.path.display()))
@@ -15210,6 +15211,14 @@ mod exchange {
         }
         assert!(bad.is_empty(), "enabled rows still marked: {bad:?}");
         assert!(todo > 0, "unbuilt rows keep their mark");
+        // MEASURED today: Tools > Preferences, Extensions, and Scripting is greyed (its
+        // `options` key is a toolbar-only action there), although `options` runs here.
+        let tools = menus(&keys).unwrap().into_iter().find(|(t, _)| t == "Tools").unwrap().1;
+        let row = tools
+            .iter()
+            .find(|r| r.label().starts_with("Preferences, Extensions, and Scripting"))
+            .expect("the row is in Tools");
+        assert!(!row.enabled(), "greyed as today: {row:?}");
     }
 
     /// What reports the selection; SetObjectName, ChangeLayer and ChangeToCurrentLayer
