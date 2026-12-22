@@ -619,4 +619,58 @@ mod tests {
         let snapped = a.snapped(x, y).unwrap().point;
         assert!((snapped[2] - 4.0).abs() < 1e-6 && snapped[0].abs() < 1e-6, "{snapped:?} {before:?}");
     }
+
+    /// Owner/QA report: every hover or menu frame repainted the whole 3D scene (500-1000
+    /// ms under load). With a loaded scene a chrome-only frame must reuse the cached
+    /// viewport image (no scene draw) within a frame budget, and a camera change must
+    /// draw the scene again.
+    #[test]
+    fn a_chrome_only_frame_reuses_the_viewport_image() {
+        use crate::render::Gpu;
+        let mut a = four_views();
+        for k in 0..60 {
+            let x = (k % 10) as f64 * 3.0 - 15.0;
+            let y = (k / 10) as f64 * 3.0 - 9.0;
+            typed(&mut a, &format!("Circle\n{x},{y},0\n1\n"));
+        }
+        let Ok(gpu) = Gpu::new(None, Gpu::instance()) else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let format = crate::render::viewport_format(&gpu);
+        let mut renderer = crate::render::Renderer::new(&gpu, format);
+        a.scene.upload(&gpu, &mut renderer);
+        let (w, h) = (1280u32, 800u32);
+        a.resize(w, h);
+        let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let depth = crate::render::depth_view(&gpu, w, h);
+        let mut cache = crate::SceneCache::default();
+        cache.present(&a.scene, &gpu, &renderer, &depth, &target, None);
+        gpu.device.poll(wgpu::PollType::wait_indefinitely()).ok();
+        assert_eq!(cache.scene_draws, 1);
+        // Chrome-only frames: hover over the menubar and the toolbar.
+        let t = std::time::Instant::now();
+        for k in 0..20 {
+            a.cursor(20.0 + k as f64 * 15.0, 8.0);
+            cache.present(&a.scene, &gpu, &renderer, &depth, &target, None);
+        }
+        gpu.device.poll(wgpu::PollType::wait_indefinitely()).ok();
+        let per = t.elapsed().as_secs_f64() * 1000.0 / 20.0;
+        assert_eq!(cache.scene_draws, 1, "a hover frame redrew the scene");
+        assert!(per < 16.0, "chrome-only frame took {per:.2} ms");
+        // A camera change draws the scene again.
+        let (x, y) = snap::project(&a.scene.views[0].camera, [0.0, 0.0, 0.0]).unwrap();
+        a.wheel(x, y, 1.0, 0);
+        cache.present(&a.scene, &gpu, &renderer, &depth, &target, None);
+        assert_eq!(cache.scene_draws, 2, "a zoom must redraw the viewports");
+    }
 }
