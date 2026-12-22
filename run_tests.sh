@@ -752,7 +752,7 @@ if command -v cargo >/dev/null 2>&1; then
             cargo +1.95.0 test --manifest-path native/geometry_core/Cargo.toml
         run "Rust geometry-core release" env NARWHAL_OCCT_SOURCE_DIR="$OCCT_SOURCE" \
             NARWHAL_OCCT_LIB_DIR="$OCCT_LIBS" LD_LIBRARY_PATH="$OCCT_LIBS" \
-            cargo +1.95.0 build --release --manifest-path native/geometry_core/Cargo.toml
+            cargo +1.95.0 build --release --features test-fixtures --manifest-path native/geometry_core/Cargo.toml
         run "OCCT patch series applies" scripts/source_tools.sh occt-patches check --source "$OCCT_SOURCE"
         gate_group geometry-suites --after geometry-build,ui-core,observer --uses repo-tmp
         run "Rust native host document model (one Undo history, .3dm/.narwhal round trip, OCCT masters, display decode)" \
@@ -942,7 +942,6 @@ PURE_SUITES=(
     spike/test_document_registry_model.py
     spike/test_kernel.py
     spike/test_native_local_brep_replay.py
-    spike/test_local_brep_move_oracle.py
     spike/test_meshed_master_transform.py
     spike/test_document_runtime_identity.py
     spike/test_curve_inputs.py

@@ -4,6 +4,72 @@
   "measured_at": "46296c44",
   "entries": [
     {
+      "id": "spike-helper-native-test-fixtures",
+      "python_file": "spike/native_test_fixtures.py",
+      "symbols": [
+        "fixture_bytes",
+        "fixture",
+        "doubles"
+      ],
+      "bytes": 3225,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/document_test_fixtures.rs narwhal_geometry_core_document_test_fixture_v1 (feature test-fixtures)",
+      "status": "twin",
+      "reachable": "test-only ctypes glue for the Python document/AI host suites; retires when those suites move to Rust",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/document_test_fixtures.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 789
+    },
+    {
+      "id": "spike-helper-native-shape-probes",
+      "python_file": "spike/native_shape_probes.py",
+      "symbols": [
+        "face_facts",
+        "face_eval",
+        "edge_probe",
+        "seam_continuity"
+      ],
+      "bytes": 4629,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/shape_probes.rs narwhal_geometry_core_probe_face_facts_v1",
+      "status": "twin",
+      "reachable": "test-only ctypes glue for the Python profile/sweep/extrusion host suites; retires when those suites move to Rust",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/shape_probes.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 789
+    },
+    {
+      "id": "spike-helper-local-brep-move-oracle",
+      "python_file": "spike/local_brep_move_oracle.py",
+      "symbols": [
+        "verdicts",
+        "validate_result",
+        "independent_translated_matches",
+        "stored_tolerance",
+        "check_valid"
+      ],
+      "bytes": 4995,
+      "native_adapter": null,
+      "native_replacement": "native/geometry_core/src/local_move_oracle.rs narwhal_geometry_core_local_move_oracle_v1 (feature test-fixtures)",
+      "status": "twin",
+      "reachable": "test-only ctypes glue over the C++ local-move oracle for the Python bug103/104/105, move_regression_07 and native_local_brep_replay host suites",
+      "evidence": {
+        "tests": [
+          "native/geometry_core/src/local_move_oracle.rs"
+        ],
+        "mutants": []
+      },
+      "issue": 789
+    },
+    {
       "id": "cdr-python-riff-writer",
       "python_file": "narwhal3d/cdr_writer.py",
       "symbols": [
@@ -3029,7 +3095,7 @@
       "evidence": {
         "tests": [
           "native/geometry_core/src/recipe_bevels.rs",
-          "spike/test_local_brep_move_oracle.py",
+          "native/geometry_core/src/local_move_oracle.rs",
           "spike/test_bug104_subobject_move.py"
         ],
         "mutants": [
@@ -3055,7 +3121,7 @@
       "evidence": {
         "tests": [
           "native/geometry_core/src/recipe_bevels.rs",
-          "spike/test_local_brep_move_oracle.py"
+          "native/geometry_core/src/local_move_oracle.rs"
         ],
         "mutants": [
           "G1/C1 names swapped: test_local_brep_move_oracle RED (6 checks)",
@@ -3083,7 +3149,7 @@
       "evidence": {
         "tests": [
           "native/geometry_core/src/display_mesh.rs",
-          "spike/test_local_brep_move_oracle.py",
+          "native/geometry_core/src/local_move_oracle.rs",
           "spike/test_extrude_preview.py"
         ],
         "mutants": [
@@ -3168,7 +3234,7 @@
         "tests": [
           "native/geometry_core/src/recipe.rs",
           "spike/test_meshed_master_transform.py",
-          "spike/test_local_brep_move_oracle.py"
+          "native/geometry_core/src/local_move_oracle.rs"
         ],
         "mutants": [
           "similarity routed through GTransform: recipe.rs general_transform test RED (cylinder no longer a CYLINDER)",
@@ -3195,7 +3261,7 @@
       "evidence": {
         "tests": [
           "native/geometry_core/src/display_mesh.rs",
-          "spike/test_local_brep_move_oracle.py",
+          "native/geometry_core/src/local_move_oracle.rs",
           "spike/test_meshed_master_transform.py"
         ],
         "mutants": [
@@ -3228,7 +3294,7 @@
       "evidence": {
         "tests": [
           "native/geometry_core/src/display_mesh.rs",
-          "spike/test_local_brep_move_oracle.py"
+          "native/geometry_core/src/local_move_oracle.rs"
         ],
         "mutants": [
           "degenerated edge never flagged: part_info_reads_types_points_and_midpoints RED",
@@ -3434,7 +3500,7 @@
           "recipe_surfaces.inc polyhedron: BRepAlgoAPI_Check validity refusal disabled -> Rust kernel_rejections_fail_explicitly RED (apex-through octahedron built)"
         ],
         "tests": [
-          "spike/test_local_brep_move_oracle.py",
+          "native/geometry_core/src/local_move_oracle.rs",
           "native/geometry_core/src/recipe_surfaces.rs"
         ]
       },

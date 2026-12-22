@@ -13,6 +13,7 @@ import types
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "spike"))
 pkg = types.ModuleType("narwhal3d")
 pkg.__path__ = [str(ROOT / "narwhal3d")]
 sys.modules["narwhal3d"] = pkg
@@ -21,15 +22,18 @@ from narwhal3d import bridge, commands, kernel, model, solid_commands as solid
 from narwhal3d.kernel import KernelError
 from narwhal3d.kernel import occt_backend as ob
 from narwhal3d.undo import UndoStack
+import native_shape_probes as probes  # noqa: E402
 
 
 def ends(shape):
-    """Independent oracle: ``{edge index: (end xyz, end xyz)}`` from each edge's own bounding
-    vertices (native topology incidence), never from the chain walk under test."""
+    """Independent oracle: ``{edge index: (start xyz, end xyz)}`` -- each edge's own curve
+    evaluated at its first and last parameter (stock BRepAdaptor_Curve through the native
+    shape probe), so the edge DIRECTION is part of the check, never the chain walk's."""
     rows = {}
     for k in range(1, len(ob._unique_edges(shape)) + 1):
-        vs = [tuple(ob.vertex_at(shape, v)) for v in ob.incident_ids(shape, "edge", k, "vertex")]
-        rows[k] = (vs[0], vs[-1])
+        span = probes.edge_probe(shape, k)
+        points = probes.edge_probe(shape, k, (span["first"], span["last"]))["points"]
+        rows[k] = (points[0], points[1])
     return rows
 
 
@@ -133,6 +137,12 @@ class ChainWalkTests(unittest.TestCase):
         self.assertEqual(sorted(both), top, "both = the ring, each edge once")
         self.assertTrue(contiguous(both, rows))
         self.assertTrue(contiguous(back, rows))
+        # Direction is the picked edge's own curve direction (MEASURED on every top edge):
+        # Forward leaves through its END, Backward through its START.
+        first, last = rows[start]
+        self.assertTrue(any(near(last, p, 1e-6) for p in rows[fwd[1]]), "forward leaves via the end")
+        self.assertFalse(any(near(first, p, 1e-6) for p in rows[fwd[1]]))
+        self.assertTrue(any(near(first, p, 1e-6) for p in rows[back[-2]]), "backward via the start")
 
     def test_gap_tolerance_bridges_a_small_gap(self):
         a = line_edge((0, 0, 0), (10, 0, 0))

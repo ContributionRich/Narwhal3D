@@ -24,6 +24,9 @@ default = []
 # ABI-compatible with the official libraries, so headers, libraries and every
 # linked adapter must all come from the patched build.
 patched-occt = []
+# Test-only C ABI exports (document fixtures, the local-move oracle) for the host
+# suites. OFF in release libraries; the gate builds its test library with it.
+test-fixtures = []
 
 [dependencies]
 narwhal-detmath = { path = "../detmath" }

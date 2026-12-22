@@ -1025,7 +1025,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/platform_host/Cargo.toml",
             "native/platform_host/src/lib.rs",
             "native/platform_host/src/instance.rs",
-            "spike/test_local_brep_move_oracle.py",
+            "native/geometry_core/src/local_move_oracle.rs",
             "spike/test_native_geometry.py",
             "spike/test_native_recipe_replay.py",
             "spike/test_native_platform.py",

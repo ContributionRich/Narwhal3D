@@ -386,8 +386,10 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // #1253: - the obsolete CAD boundary-wire patcher compile/test.
 // g43 K1: the five geometry-core movability/cap suites run cargo tests (reviewed replacements).
 // g44 K1: - spike/test_surfacing_probe.py (native witness; reviewed replacement).
+// K1 last: - spike/test_local_brep_move_oracle.py (Rust local_move_oracle tests); the
+// geometry-core release build adds --features test-fixtures (reviewed replacements).
 const REVIEWED_DISPATCH_SHA: &str =
-    "39b28722ba9d22791c78dcce7fef496989525978fe7e6f6d3469060ff349cf61";
+    "9cb52ae77bca614ce6c4df63d43e60b8820c8b04e8cab2a9885c9d9f5bffb938";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
@@ -885,7 +887,12 @@ fi
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 58] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 59] = [
+    // K1 last: the gate's test library carries the test-only fixture/oracle exports.
+    (
+        "cargo +1.95.0 build --release --features test-fixtures --manifest-path native/geometry_core/Cargo.toml",
+        "cargo +1.95.0 build --release --manifest-path native/geometry_core/Cargo.toml",
+    ),
     // g44 K1: the surfacing probe suite is a native witness now (removed from PURE_SUITES).
     (
         "    spike/test_extrude_preview.py\n    spike/test_surfacing_parallel.py",
@@ -1196,7 +1203,6 @@ done
     (
         r#"    spike/test_kernel.py
     spike/test_native_local_brep_replay.py
-    spike/test_local_brep_move_oracle.py
 "#,
         r#"    spike/test_kernel.py
     spike/test_local_brep_move.py
