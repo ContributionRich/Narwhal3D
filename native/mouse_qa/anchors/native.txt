@@ -45,3 +45,5 @@ dp.wire 1757 330
 dp.shaded 1865 330
 dp.rendered 1757 366
 dp.ghosted 1865 366
+boxA 519 410
+boxB 340 390

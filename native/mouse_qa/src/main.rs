@@ -399,7 +399,7 @@ mod imp {
         }
 
         fn expand(&self, line: &str) -> Result<String, String> {
-            if line.starts_with("type ") || line.starts_with("echo ") {
+            if line.starts_with("type ") || line.starts_with("echo ") || line.starts_with('#') {
                 return Ok(line.to_string());
             }
             let mut out = Vec::new();
