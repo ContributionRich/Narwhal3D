@@ -282,18 +282,22 @@ struct Uniforms {
     ink: [f32; 4],
     /// Anti-aliased wires: the view's size in pixels and, in `.z`, half the line width.
     viewport: [f32; 4],
-    /// Shaded key light (world, toward the light) and, in `.w`, unused.
-    key: [f32; 4],
+    /// World -> view rotation rows (view x right, y up, z toward the eye).
+    vx: [f32; 4],
+    vy: [f32; 4],
+    vz: [f32; 4],
+    /// The eye in shifted mesh coordinates; `.w` 1 for perspective, 0 for parallel.
+    eye: [f32; 4],
 }
 
-/// MEASURED (parity sphere pair, today's Shaded = Blender studio light "studio.sl",
-/// view-space): least-squares fit over 11 points of a default-grey sphere in Top,
-/// linear light = 0.161 + 0.319 * max(0, n . L) with L = (-0.665, 0.070, 0.743) in view
-/// space (x right, y up, z toward the eye); residual 2.7e-4. Expressed per unit of the
-/// default grey's linear albedo (148/255 -> 0.300): ambient and key below.
-pub const KEY_LIGHT_VIEW: [f64; 3] = [-0.665, 0.070, 0.743];
-const KEY_AMBIENT: f32 = 0.536;
-const KEY_DIFFUSE: f32 = 1.063;
+/// MEASURED: today's Shaded is Blender's Workbench in SOLID / STUDIO light with
+/// `studio.sl` (ui.py set_display_mode; the file is Blender's datafiles/studiolights/
+/// studio/studio.sl), lights in VIEW space, specular on. Ported in `fs_lit` from
+/// Workbench's `get_world_lighting`. Fitted against today's pixels: a default-grey
+/// sphere in Top is matched at rms 1.8 / max 3 grey levels with roughness 0.6 and
+/// base colour 0.8 (Blender's default material grey); box faces in Perspective
+/// 129/168/90 vs today's 131/171/92, face-on in any parallel view 149 vs 148.
+pub const STUDIO_ROUGHNESS: f32 = 0.6;
 
 /// One corner of an anti-aliased wire segment's quad (six per segment): this end, the
 /// other end, and the corner code (sign: side of the centre line; |code| 1 = START end,
@@ -316,7 +320,7 @@ const WIREFRAME_SILHOUETTE: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 const AA_LINE_CORNERS: [f32; 6] = [1.0, -1.0, -2.0, 1.0, -2.0, 2.0];
 
 const SHADER: &str = r#"
-struct U { view_proj: mat4x4<f32>, light: vec4<f32>, paint: vec4<f32>, ink: vec4<f32>, vp: vec4<f32>, key: vec4<f32> };
+struct U { view_proj: mat4x4<f32>, light: vec4<f32>, paint: vec4<f32>, ink: vec4<f32>, vp: vec4<f32>, vx: vec4<f32>, vy: vec4<f32>, vz: vec4<f32>, eye: vec4<f32> };
 @group(0) @binding(0) var<uniform> u: U;
 // Anti-aliased wires (today's ui.py aa_line.vert/frag.glsl): each segment is a screen-space
 // quad, half the width plus a 1 px fringe either side; alpha fades with the distance to
@@ -355,9 +359,9 @@ struct L { @builtin(position) pos: vec4<f32>, @location(0) d: f32, @location(1) 
   if (u.light.w < 0.5) { cov = 1.0 - pow(1.0 - cov, 2.2); }
   return out(to_linear(v.color.rgb), v.color.a * cov);
 }
-struct V { @builtin(position) pos: vec4<f32>, @location(0) normal: vec3<f32>, @location(1) color: vec4<f32> };
+struct V { @builtin(position) pos: vec4<f32>, @location(0) normal: vec3<f32>, @location(1) color: vec4<f32>, @location(2) world: vec3<f32> };
 @vertex fn vs(@location(0) p: vec3<f32>, @location(1) n: vec3<f32>, @location(2) c: vec4<f32>) -> V {
-  var o: V; o.pos = u.view_proj * vec4<f32>(p, 1.0); o.normal = n; o.color = c; return o;
+  var o: V; o.pos = u.view_proj * vec4<f32>(p, 1.0); o.normal = n; o.color = c; o.world = p; return o;
 }
 // Colours arrive sRGB-encoded (as displayed) and are lit in linear light. light.w is 1
 // when the target cannot encode (a non-sRGB surface): the shader encodes instead.
@@ -372,13 +376,46 @@ fn out(c: vec3<f32>, a: f32) -> vec4<f32> {
   return vec4<f32>(c, a);
 }
 @fragment fn fs_flat(v: V) -> @location(0) vec4<f32> { return out(to_linear(v.color.rgb), v.color.a); }
-// Today's studio key light (KEY_LIGHT_VIEW): the normal turned toward the eye, then
-// ambient + diffuse in linear light (key.w = ambient, vp.w = diffuse).
+// Blender Workbench get_world_lighting with studio.sl (see STUDIO_ROUGHNESS), in view
+// space; metallic 0, ambient 0.
+fn wrapped(nl: f32, w: f32) -> f32 { return clamp((nl + w) / ((w + 1.0) * (w + 1.0)), 0.0, 1.0); }
+fn studio(base: vec3<f32>, n: vec3<f32>, i: vec3<f32>) -> vec3<f32> {
+  let dirs = array<vec3<f32>, 3>(vec3<f32>(-0.854701, 0.111111, 0.507091), vec3<f32>(0.058607, -0.987943, -0.143295), vec3<f32>(0.972202, 0.075846, -0.221518));
+  let cols = array<vec3<f32>, 3>(vec3<f32>(0.723042), vec3<f32>(0.0631, 0.069978, 0.067951), vec3<f32>(0.157432, 0.163405, 0.214035));
+  let specs = array<vec3<f32>, 3>(vec3<f32>(0.685956), vec3<f32>(0.145797, 0.162642, 0.157673), vec3<f32>(0.246195, 0.225308, 0.225308));
+  let wraps = array<f32, 3>(0.2, 0.719626, 0.28125);
+  let rough = 0.6;
+  let r = -reflect(i, n);
+  var diff = vec3<f32>(0.0);
+  var spec = vec3<f32>(0.0);
+  for (var k = 0; k < 3; k++) {
+    let l = dirs[k]; let w = wraps[k];
+    let h = normalize(l + i);
+    let sa = clamp(dot(h, n), 0.0, 1.0);
+    let nl = clamp(dot(l, n), 0.0, 1.0);
+    let sh = exp2(10.0 * (1.0 - rough) * (1.0 - w) + 1.0);
+    var s = pow(sa, sh) * nl * (sh * 0.125 + 1.0);
+    let env = wrapped(dot(l, r), mix(w, 1.0, rough));
+    s = mix(s, env, w * w);
+    spec += s * specs[k];
+    diff += wrapped(dot(l, n), w) * cols[k];
+  }
+  let nv = clamp(dot(n, i), 0.0, 1.0);
+  let fr = exp2(-8.35 * nv) * (1.0 - rough);
+  let sc = mix(vec3<f32>(0.05), vec3<f32>(1.0), fr);
+  let e = dot(sc, vec3<f32>(1.0 / 3.0));
+  return diff * base * (1.0 - e) + spec * sc;
+}
 @fragment fn fs_lit(v: V) -> @location(0) vec4<f32> {
   var n = normalize(v.normal);
   if (dot(n, u.light.xyz) < 0.0) { n = -n; }
-  let l = max(dot(n, u.key.xyz), 0.0);
-  return out(to_linear(v.color.rgb) * (u.key.w + u.vp.w * l), v.color.a);
+  let nv = normalize(vec3<f32>(dot(u.vx.xyz, n), dot(u.vy.xyz, n), dot(u.vz.xyz, n)));
+  var i = vec3<f32>(0.0, 0.0, 1.0);
+  if (u.eye.w > 0.5) {
+    let d = u.eye.xyz - v.world;
+    i = normalize(vec3<f32>(dot(u.vx.xyz, d), dot(u.vy.xyz, d), dot(u.vz.xyz, d)));
+  }
+  return out(studio(to_linear(v.color.rgb), nv, i), v.color.a);
 }
 // Rendered: every object in the single colour white (ui.py set_display_mode).
 @fragment fn fs_white(v: V) -> @location(0) vec4<f32> {
@@ -1293,16 +1330,20 @@ impl Renderer {
         Some((Buffer { buffer, count: 6 }, bind))
     }
 
-    /// Uploads a drag's shaded preview (OURS: the selection highlight yellow, lit).
-    pub fn set_preview(&mut self, gpu: &Gpu, preview: &Shaded) {
+    /// Uploads a drag's shaded preview: in each owner's own colour from `colors` (a
+    /// Gumball move, as today's moving display) or, without, the selection yellow (OURS).
+    pub fn set_preview(&mut self, gpu: &Gpu, preview: &Shaded, colors: Option<&[[f32; 4]]>) {
         let mut v = Vec::with_capacity(preview.triangles.len() * 3);
-        for t in &preview.triangles {
+        for (k, t) in preview.triangles.iter().enumerate() {
+            let color = colors
+                .and_then(|c| c.get(*preview.owner.get(k)? as usize).copied())
+                .unwrap_or(PREVIEW);
             for &i in t {
                 let n = preview.normals[i as usize];
                 v.push(Vertex {
                     pos: f32v(preview.positions[i as usize], self.origin),
                     normal: [n[0] as f32, n[1] as f32, n[2] as f32],
-                    color: PREVIEW,
+                    color,
                 });
             }
         }
@@ -1431,20 +1472,17 @@ impl Renderer {
                 cam.width as f32,
                 cam.height as f32,
                 0.5 * WIRE_WIDTH_PX,
-                KEY_DIFFUSE,
+                0.0,
             ],
-            key: {
-                let [x, y, z] = cam.view_axes();
-                let k = KEY_LIGHT_VIEW;
-                let w = [0, 1, 2].map(|i| x[i] * k[0] + y[i] * k[1] + z[i] * k[2]);
-                let n = (w[0] * w[0] + w[1] * w[1] + w[2] * w[2]).sqrt();
-                [
-                    (w[0] / n) as f32,
-                    (w[1] / n) as f32,
-                    (w[2] / n) as f32,
-                    KEY_AMBIENT,
-                ]
-            },
+            vx: { let [x, _, _] = cam.view_axes(); [x[0] as f32, x[1] as f32, x[2] as f32, 0.0] },
+            vy: { let [_, y, _] = cam.view_axes(); [y[0] as f32, y[1] as f32, y[2] as f32, 0.0] },
+            vz: { let [_, _, z] = cam.view_axes(); [z[0] as f32, z[1] as f32, z[2] as f32, 0.0] },
+            eye: [
+                (e[0] - o[0]) as f32,
+                (e[1] - o[1]) as f32,
+                (e[2] - o[2]) as f32,
+                if cam.parallel { 0.0 } else { 1.0 },
+            ],
         };
         gpu.queue
             .write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&u));

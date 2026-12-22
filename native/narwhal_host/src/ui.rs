@@ -318,6 +318,10 @@ pub struct Marks {
     pub polygon: Vec<([f64; 4], PolygonRun)>,
     /// Rubber-band segments of the running command.
     pub preview: Vec<[(f64, f64); 2]>,
+    /// A Gumball move drag's moved wires, in the selection colour. MEASURED today's
+    /// `_gumball_defer` (parity gum/drag 07-mid-drag): the moved object keeps its own
+    /// selected (yellow) edges while it moves.
+    pub moved: Vec<[(f64, f64); 2]>,
     /// The Gumball: coloured segments and filled triangles (window pixels).
     pub gumball: Vec<(Rgba, [(f64, f64); 2])>,
     pub gumball_tris: Vec<(Rgba, [(f64, f64); 3])>,
@@ -1567,28 +1571,6 @@ impl HostUi {
                 l.clip_pop()?;
             }
         }
-        for &((x, y), c, style) in &self.marks.points {
-            let Some(st) = pd::Style::from_u32(style) else {
-                continue;
-            };
-            let Ok((fill, outline)) = pd::marker(st, x, h - y, MARKER_SIZE_PX * s) else {
-                continue;
-            };
-            if !fill.is_empty() {
-                let f: Vec<f32> = fill
-                    .iter()
-                    .flat_map(|p| [p[0] as f32, p[1] as f32])
-                    .collect();
-                l.tris(&f, if st.fill_is_white() { [1.0; 4] } else { c })?;
-            }
-            if !outline.is_empty() {
-                let o: Vec<f32> = outline
-                    .iter()
-                    .flat_map(|p| [p[0] as f32, p[1] as f32])
-                    .collect();
-                l.lines(&o, c)?;
-            }
-        }
         // MEASURED ui.py: curves (and so their previews) and the Gumball draw with the
         // app's anti-aliased line shader (`_line_shader`, SMOOTH_LINES); markers, snap
         // boxes and hover edges keep the flat raster shader.
@@ -1598,6 +1580,13 @@ impl HostUi {
             l.lines(
                 &[x0 as f32, (h - y0) as f32, x1 as f32, (h - y1) as f32],
                 token("PREVIEW"),
+            )?;
+        }
+        for seg in &self.marks.moved {
+            let [(x0, y0), (x1, y1)] = *seg;
+            l.lines(
+                &[x0 as f32, (h - y0) as f32, x1 as f32, (h - y1) as f32],
+                crate::render::SELECTED.map(|v| v as f64),
             )?;
         }
         l.line_smooth(false)?;
@@ -1656,6 +1645,30 @@ impl HostUi {
             l.line_width(s)?;
         }
         l.line_smooth(false)?;
+        // MEASURED ui_core draw_handlers: point markers are a POST_PIXEL pass, after
+        // the POST_VIEW previews and Gumball, so a point draws over the Gumball centre.
+        for &((x, y), c, style) in &self.marks.points {
+            let Some(st) = pd::Style::from_u32(style) else {
+                continue;
+            };
+            let Ok((fill, outline)) = pd::marker(st, x, h - y, MARKER_SIZE_PX * s) else {
+                continue;
+            };
+            if !fill.is_empty() {
+                let f: Vec<f32> = fill
+                    .iter()
+                    .flat_map(|p| [p[0] as f32, p[1] as f32])
+                    .collect();
+                l.tris(&f, if st.fill_is_white() { [1.0; 4] } else { c })?;
+            }
+            if !outline.is_empty() {
+                let o: Vec<f32> = outline
+                    .iter()
+                    .flat_map(|p| [p[0] as f32, p[1] as f32])
+                    .collect();
+                l.lines(&o, c)?;
+            }
+        }
         // MEASURED ui.py draw_hover_pick (ui_core `ui_hover_highlight_snapshot`):
         // vertex squares of half POINT_SQUARE_HALF_PX, faces at FACE_FILL_ALPHA, then
         // the lines, all in HOVER_PICK_COLOR.
@@ -2436,6 +2449,24 @@ mod tests {
             .unwrap()
             .contains("not implemented"));
         assert_eq!(ui.click(100.0, 100.0, 640, 400), Click::Viewport);
+    }
+
+    /// MEASURED ui_core draw_handlers (parity gum/cp 04-point): a point marker is a
+    /// POST_PIXEL pass after the POST_VIEW Gumball, so it paints over a Gumball line.
+    #[test]
+    fn a_point_marker_draws_over_the_gumball() {
+        let gpu = crate::render::Gpu::new(None, crate::render::Gpu::instance()).expect("GPU");
+        let mut overlay = Overlay::new(&gpu, crate::render::UI_FORMAT).unwrap();
+        let (w, h) = (200u32, 200u32);
+        let mut ui = HostUi::new();
+        ui.marks.points = vec![((100.0, 100.0), [0.0, 0.0, 1.0, 1.0], 0)];
+        ui.marks.gumball = vec![([1.0, 0.0, 0.0, 1.0], [(60.0, 100.0), (140.0, 100.0)])];
+        let t = crate::render::Offscreen::new(&gpu, w, h);
+        overlay.paint(&gpu, &mut ui, &t.ui_view, w, h).unwrap();
+        let px = t.read(&gpu);
+        let at = |x: usize, y: usize| &px[(y * w as usize + x) * 4..(y * w as usize + x) * 4 + 4];
+        let p = at(100, 100);
+        assert!(p[2] > 200 && p[0] < 60, "the point is on top of the Gumball: {p:?}");
     }
 
     /// HiDPI (bug #161): marker sizes, dash lengths and line widths are LOGICAL px;
