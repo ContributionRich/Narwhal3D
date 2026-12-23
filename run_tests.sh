@@ -951,9 +951,6 @@ PURE_SUITES=(
     spike/test_project_to_cplane_delete.py
     spike/test_cplane_options.py
     spike/test_offset_shell.py
-    spike/test_line_samples.py
-    spike/test_polyline_samples.py
-    spike/test_polycurve_samples.py
     spike/test_offset_fit.py
     spike/test_dxf_approx.py
     spike/test_surface_offset.py
@@ -1100,9 +1097,6 @@ PURE_SUITES=(
     spike/test_coil_owned.py
     spike/test_native_intersect.py
     spike/test_surface_intersect.py
-    spike/test_pure_core_line_samples_gate.py
-    spike/test_pure_core_polyline_samples_gate.py
-    spike/test_pure_core_polycurve_samples_gate.py
     spike/test_pure_core_line_modes.py
     spike/test_native_coil_preview.py
     spike/test_preview_curve_native.py

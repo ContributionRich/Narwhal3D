@@ -10,10 +10,10 @@ Parity is exact: on a `NurbsCurve`, `bridge.sample_curve_xyz` returns the points
 `PointAt` gives, bit for bit. Rust evaluates the curve with the Near snap's port
 of openNURBS's `ON_NurbsCurve::Evaluate` (`native/pure_core/src/nearest.rs`) at the
 parameters Python computes, `T0 + (T1 - T0) * i / n`, on the curve's own `Domain`.
-A `LineCurve` takes the Rust line route (spike/test_line_samples.py), with the same bits, and
-so do a `PolylineCurve` (spike/test_polyline_samples.py) and a `PolyCurve` or `ArcCurve`
-(spike/test_polycurve_samples.py). There is no `PointAt` route: any other curve, or a missing
-library, is refused by name.
+A `LineCurve`, `PolylineCurve`, `PolyCurve`, `ArcCurve` and `BrepEdge` take their own Rust
+routes, with the same bits; those routes' numeric tests are Rust
+(native/pure_core/tests/line_samples_host_cases.rs and sample_witnesses.rs). There is no
+`PointAt` route: any other curve, or a missing library, is refused by name.
 """
 import importlib.util
 import math
@@ -132,6 +132,58 @@ before = native._native_arc_sample_calls
 check(bridge.sample_curve_xyz(arc, 12) == python_samples(arc, 12)
       and native._native_arc_sample_calls == before + 1,
       "ArcCurve: PointAt's bits, through Rust")
+
+print("\n-- BrepEdge: sampled from its Brep's record, PointAt's points --")
+
+
+def agrees(got, want, ulps=8):
+    """Within `ulps` units in the last place of the largest coordinate. A circular edge's sine
+    and cosine are correctly rounded in Rust (native/pure_core/tests/fixtures/PORTABLE_MATH.md)
+    and the host C library's in rhino3dm, whose last bit differs by platform."""
+    tol = ulps * math.ulp(max(abs(c) for p in want for c in p))
+    return len(got) == len(want) and all(abs(a - b) <= tol for p, q in zip(got, want)
+                                         for a, b in zip(p, q))
+
+
+P = r3.Point3d
+cylinder = r3.Cylinder(r3.Circle(2.5), 4.0).ToBrep(True, True)
+box = r3.Brep.CreateFromBoundingBox(r3.BoundingBox(P(-1, -2, -3), P(4, 5, 6)))
+sphere = r3.Sphere(P(1, 2, 3), 1.75).ToBrep()
+edges = differ = 0
+before = native._native_edge_sample_calls
+for brep in (cylinder, box, sphere):
+    owner = native.BrepRecord(brep)
+    for edge in brep.Edges:
+        for n in (1, 7, 64):
+            edges += 1
+            differ += not agrees(native.sample(edge, n, owner), python_samples(edge, n))
+check(edges and not differ and native._native_edge_sample_calls == before + edges,
+      f"{edges} edge samples of a cylinder, a box and a sphere: {differ} differ from PointAt")
+
+print("\n-- what Rust does not sample is refused by name --")
+
+
+def refused(fn):
+    try:
+        fn()
+    except (native.NativeNearestError, native.NearestInputError) as exc:
+        return str(exc).startswith("display sampling refused")
+    return False
+
+
+check(refused(lambda: native.sample(cylinder.Edges[0], 8)),
+      "a BrepEdge without its Brep's record is refused by name")
+check(refused(lambda: native.sample(object(), 4)),
+      "an object of a class Rust does not sample is refused by name")
+check(all(refused(lambda: native.sample(seg, n))
+          for n in (0, -3, native.SAMPLE_MAX_INTERVALS + 1)),
+      "a sample count outside 1..SAMPLE_MAX_INTERVALS is refused by name")
+for wide in (r3.LineCurve(P(0, 0, 0), P(2, 4, 8)),
+             r3.PolylineCurve([P(0, 0, 0), P(2, 4, 8), P(3, 1, 0)]), polycurve()):
+    wide.Domain = r3.Interval(-1e308, 1e308)
+    check(refused(lambda: bridge.sample_curve_xyz(wide, 4))
+          and bridge.curve_snap_target(wide, name="c") is None,
+          f"{type(wide).__name__} on an overflowing domain: refused by name, no snap target")
 
 print("\n-- random curves: degrees 1-5, rational, multiple knots, shifted domains --")
 

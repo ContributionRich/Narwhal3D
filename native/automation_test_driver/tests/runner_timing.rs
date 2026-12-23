@@ -386,8 +386,9 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // #1253: - the obsolete CAD boundary-wire patcher compile/test.
 // g43 K1: the five geometry-core movability/cap suites run cargo tests (reviewed replacements).
 // g44 K1: - spike/test_surfacing_probe.py (native witness; reviewed replacement).
+// #312: - the three curve sample suites and their three export gates (reviewed replacements).
 const REVIEWED_DISPATCH_SHA: &str =
-    "39b28722ba9d22791c78dcce7fef496989525978fe7e6f6d3469060ff349cf61";
+    "0f5d42a86e802e0f3d774ea3b54058ca7a4614c3d14ad11a0b2c3abf3936a61f";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
@@ -885,7 +886,17 @@ fi
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 58] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 60] = [
+    // #312: the line, polyline and polycurve sample suites and their export gates are Rust
+    // tests now (native/pure_core/tests/line_samples_host_cases.rs, sample_witnesses.rs).
+    (
+        "    spike/test_offset_fit.py\n    spike/test_dxf_approx.py\n",
+        "    spike/test_line_samples.py\n    spike/test_polyline_samples.py\n    spike/test_polycurve_samples.py\n    spike/test_offset_fit.py\n    spike/test_dxf_approx.py\n",
+    ),
+    (
+        "    spike/test_native_coil_preview.py\n",
+        "    spike/test_pure_core_line_samples_gate.py\n    spike/test_pure_core_polyline_samples_gate.py\n    spike/test_pure_core_polycurve_samples_gate.py\n    spike/test_native_coil_preview.py\n",
+    ),
     // g44 K1: the surfacing probe suite is a native witness now (removed from PURE_SUITES).
     (
         "    spike/test_extrude_preview.py\n    spike/test_surfacing_parallel.py",
