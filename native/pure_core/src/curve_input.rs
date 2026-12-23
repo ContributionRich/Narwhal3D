@@ -9,6 +9,9 @@
 //! found and copies the exact curve; it decides none of the refusals. A display proxy's
 //! facets are never an edge source, and an ambiguous selection order is refused, not
 //! guessed.
+//!
+//! C ABI: text is UTF-8 with its byte length, lists come with their count, and every other
+//! number is an `i64`, so the host needs one marshaller for all the rules.
 
 use crate::{checked_slice, raw_span_is_valid};
 use std::collections::BTreeSet;
@@ -40,6 +43,8 @@ pub const EDGE_CLASS: i32 = 1;
 pub const EDGE_NO_EXACT_SOURCE: i32 = 2;
 /// The current topology has no edge with this id.
 pub const EDGE_ID: i32 = 3;
+/// Not a refusal: the object is a display proxy, whose edges need its exact shape.
+pub const EDGE_PROXY: i32 = 4;
 
 pub const PICK_DOCUMENT: i32 = 1;
 pub const PICK_MISSING: i32 = 2;
@@ -56,12 +61,9 @@ pub const ORDER_MISMATCH: i32 = 4;
 /// The sequence was already refused.
 pub const ORDER_REFUSED: i32 = 5;
 
-const FLAG_BATCH: u32 = 1;
-const FLAG_REFUSED: u32 = 2;
-const FLAG_RESTORED: u32 = 4;
-
-const MAX_TEXT_BYTES: usize = 1 << 20;
 const MAX_ITEMS: usize = 1 << 24;
+/// Ends every id of an id list, so an empty list and an empty id stay apart.
+const ID_END: char = '\0';
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RefForm {
@@ -159,7 +161,7 @@ pub fn check_edge_source(proxy: bool, source: Option<&str>, has_topology: bool) 
 
 /// May edge `id` be taken from this topology? Ids need not be contiguous (a cone's are 2
 /// and 3), so membership decides, never the count.
-pub fn check_edge(proxy: bool, source: Option<&str>, ids: &[u64], id: u64) -> Result<(), i32> {
+pub fn check_edge(proxy: bool, source: Option<&str>, ids: &[i64], id: i64) -> Result<(), i32> {
     if !ids.contains(&id) {
         return Err(EDGE_ID);
     }
@@ -184,13 +186,12 @@ pub enum PickAction {
     Other,
 }
 
-/// One selection event as the host saw it. Ids are any numbers that are equal exactly for
-/// equal objects.
+/// One selection event as the host saw it, with the objects' document ids.
 #[derive(Clone, Copy, Debug)]
 pub struct PickEvent<'a> {
-    pub accepted: &'a [u32],
-    pub selected: &'a [u32],
-    pub picked: Option<u32>,
+    pub accepted: &'a [&'a str],
+    pub selected: &'a [&'a str],
+    pub picked: Option<&'a str>,
     pub action: PickAction,
     /// Several objects were selected at once.
     pub batch: bool,
@@ -211,7 +212,7 @@ pub fn observe_pick(event: &PickEvent) -> (Vec<usize>, i32) {
     if event.batch {
         return (unchanged(), ORDER_BATCH);
     }
-    let selected: BTreeSet<u32> = event.selected.iter().copied().collect();
+    let selected: BTreeSet<&str> = event.selected.iter().copied().collect();
     let picked = event.picked.filter(|id| selected.contains(id));
     let order: Vec<usize> = if event.action == PickAction::Replace {
         picked
@@ -233,7 +234,7 @@ pub fn observe_pick(event: &PickEvent) -> (Vec<usize>, i32) {
         }
         kept
     };
-    let accepted: BTreeSet<u32> = order
+    let accepted: BTreeSet<&str> = order
         .iter()
         .filter_map(|&i| known.get(i).copied().or(picked))
         .collect();
@@ -247,8 +248,8 @@ pub fn observe_pick(event: &PickEvent) -> (Vec<usize>, i32) {
 
 /// May the accepted order be used for the present selection?
 pub fn check_order(
-    accepted: &[u32],
-    selected: &[u32],
+    accepted: &[&str],
+    selected: &[&str],
     refused: bool,
     restored: bool,
 ) -> Result<(), i32> {
@@ -268,30 +269,32 @@ fn code(result: Result<(), i32>) -> i32 {
 
 /// Null is `Ok(None)`: the host has no such text.
 unsafe fn text<'a>(data: *const u8, len: usize) -> Result<Option<&'a str>, i32> {
-    if data.is_null() {
-        return if len == 0 {
-            Ok(None)
-        } else {
-            Err(ERR_PROTOCOL)
-        };
+    if data.is_null() && len == 0 {
+        return Ok(None);
     }
-    if len > MAX_TEXT_BYTES {
-        return Err(ERR_PROTOCOL);
-    }
-    let bytes = unsafe { checked_slice(data, len) }.ok_or(ERR_PROTOCOL)?;
+    let bytes = unsafe { items(data, len)? };
     std::str::from_utf8(bytes)
         .map(Some)
         .map_err(|_| ERR_PROTOCOL)
 }
 
 unsafe fn items<'a, T>(data: *const T, len: usize) -> Result<&'a [T], i32> {
-    if len > MAX_ITEMS {
+    if data.is_null() || len > MAX_ITEMS {
         return Err(ERR_PROTOCOL);
     }
     unsafe { checked_slice(data, len) }.ok_or(ERR_PROTOCOL)
 }
 
-fn flag(value: u32) -> Result<bool, i32> {
+unsafe fn ids<'a>(data: *const u8, len: usize) -> Result<Vec<&'a str>, i32> {
+    let list = unsafe { text(data, len)? }.ok_or(ERR_PROTOCOL)?;
+    if list.is_empty() {
+        return Ok(Vec::new());
+    }
+    let list = list.strip_suffix(ID_END).ok_or(ERR_PROTOCOL)?;
+    Ok(list.split(ID_END).collect())
+}
+
+fn flag(value: i64) -> Result<bool, i32> {
     match value {
         0 => Ok(false),
         1 => Ok(true),
@@ -313,12 +316,12 @@ fn overlap<A, B>(a: *const A, a_len: usize, b: *const B, b_len: usize) -> bool {
 /// Each non-null text must span its byte length.
 #[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_curve_input_reference_v1(
-    form: u32,
+    form: i64,
     kind: *const u8,
     kind_len: usize,
     owner: *const u8,
     owner_len: usize,
-    has_index: u32,
+    has_index: i64,
     index: i64,
 ) -> i32 {
     let run = || {
@@ -334,43 +337,42 @@ pub unsafe extern "C" fn narwhal_pure_core_curve_input_reference_v1(
     code(run())
 }
 
-/// Check segment `index`. `class` is 1 for a joined curve of `count` segments (`vertices`
-/// null), 2 for a polyline and 3 for a NURBS curve of `degree`, both with `count` xyz
-/// `vertices` (null when unreadable), and 0 for anything else. Writes a straight segment's two ends to `ends`; a
-/// joined curve writes nothing. Returns 0, a `SEGMENT_*` code or -1; `ends` is untouched
-/// on error.
+/// Check segment `index`. `degree` is 0 for a joined curve of `count` segments, 1 for a
+/// polyline or degree-1 NURBS curve through the xyz `vertices` (`numbers` values, null when
+/// unreadable) and anything else for a curve without segments. Writes a straight segment's
+/// two ends to the 6 `ends`; a joined curve writes nothing. Returns 0, a `SEGMENT_*` code
+/// or -1; `ends` is untouched on error.
 ///
 /// # Safety
-/// Non-null `vertices` must reference `3 * count` readable `f64`, and `ends` 6 writable
+/// Non-null `vertices` must reference `numbers` readable `f64`, and `ends` 6 writable
 /// `f64` that do not overlap them.
 #[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_curve_input_segment_v1(
-    class: u32,
-    degree: u32,
-    count: usize,
+    degree: i64,
+    count: i64,
     vertices: *const f64,
-    index: u64,
+    numbers: usize,
+    index: i64,
     ends: *mut f64,
 ) -> i32 {
     let run = || {
-        if !raw_span_is_valid(ends.cast_const(), 6) || count > MAX_ITEMS {
+        if !raw_span_is_valid(ends.cast_const(), 6) {
             return Err(ERR_PROTOCOL);
         }
-        let source = match class {
-            0 => SegmentSource::Other,
-            // Only a degree-1 NURBS curve is made of straight runs.
-            3 if degree != 1 => SegmentSource::Other,
-            1 => SegmentSource::Joined(count),
-            2 | 3 if vertices.is_null() => SegmentSource::Vertices(None),
-            2 | 3 => {
-                let flat = unsafe { items(vertices, 3 * count)? };
-                if overlap(vertices, 3 * count, ends.cast_const(), 6) {
+        let source = match degree {
+            0 => SegmentSource::Joined(usize::try_from(count).map_err(|_| ERR_PROTOCOL)?),
+            1 if vertices.is_null() && numbers == 0 => SegmentSource::Vertices(None),
+            1 => {
+                let flat = unsafe { items(vertices, numbers)? };
+                let (points, rest) = flat.as_chunks::<3>();
+                if !rest.is_empty() || overlap(vertices, numbers, ends.cast_const(), 6) {
                     return Err(ERR_PROTOCOL);
                 }
-                SegmentSource::Vertices(Some(flat.as_chunks::<3>().0))
+                SegmentSource::Vertices(Some(points))
             }
-            _ => return Err(ERR_PROTOCOL),
+            _ => SegmentSource::Other,
         };
+        let index = u64::try_from(index).map_err(|_| ERR_PROTOCOL)?;
         if let Some(found) = segment(source, index)? {
             let flat = found.as_flattened();
             unsafe { std::ptr::copy_nonoverlapping(flat.as_ptr(), ends, 6) };
@@ -380,46 +382,42 @@ pub unsafe extern "C" fn narwhal_pure_core_curve_input_segment_v1(
     code(run())
 }
 
-/// Is this object a display proxy, whose edges must come from its exact shape? Writes 0 or
-/// 1 to `proxy`. Returns 0, `EDGE_CLASS` or -1; `proxy` is untouched on error.
+/// Is this object a display proxy, whose edges must come from its exact shape? Returns 0
+/// for no, `EDGE_PROXY` for yes, `EDGE_CLASS` or -1.
 ///
 /// # Safety
-/// `representation` must span its byte length and `proxy` must be writable.
+/// A non-null `representation` must span its byte length.
 #[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_curve_input_edge_owner_v1(
-    has_edges: u32,
-    has_master_key: u32,
+    has_edges: i64,
+    has_master_key: i64,
     representation: *const u8,
     representation_len: usize,
-    proxy: *mut u32,
 ) -> i32 {
     let run = || {
-        if !raw_span_is_valid(proxy.cast_const(), 1) {
-            return Err(ERR_PROTOCOL);
-        }
         let tag = unsafe { text(representation, representation_len)? }.unwrap_or("");
-        let found = is_proxy(flag(has_edges)?, flag(has_master_key)?, tag)?;
-        unsafe { proxy.write(u32::from(found)) };
-        Ok(())
+        match is_proxy(flag(has_edges)?, flag(has_master_key)?, tag)? {
+            true => Err(EDGE_PROXY),
+            false => Ok(()),
+        }
     };
     code(run())
 }
 
-/// May `source` ("master", "recipe", "brep" or null) supply this object's edges? The host
-/// asks before it reads any topology. Returns 0, `EDGE_NO_EXACT_SOURCE` or -1.
+/// May `source` ("master", "recipe", "brep" or null) supply a display proxy's edges? The
+/// host asks before it reads any topology. Returns 0, `EDGE_NO_EXACT_SOURCE` or -1.
 ///
 /// # Safety
 /// A non-null `source` must span its byte length.
 #[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_curve_input_edge_source_v1(
-    proxy: u32,
     source: *const u8,
     source_len: usize,
-    has_topology: u32,
+    has_topology: i64,
 ) -> i32 {
     let run = || {
         let source = unsafe { text(source, source_len)? };
-        check_edge_source(flag(proxy)?, source, flag(has_topology)?)
+        check_edge_source(true, source, flag(has_topology)?)
     };
     code(run())
 }
@@ -428,15 +426,15 @@ pub unsafe extern "C" fn narwhal_pure_core_curve_input_edge_source_v1(
 /// `EDGE_NO_EXACT_SOURCE` or -1.
 ///
 /// # Safety
-/// `ids` must reference `count` readable `u64`; a non-null `source` must span its length.
+/// `ids` must reference `count` readable `i64`; a non-null `source` must span its length.
 #[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_curve_input_edge_v1(
-    proxy: u32,
+    proxy: i64,
     source: *const u8,
     source_len: usize,
-    ids: *const u64,
+    ids: *const i64,
     count: usize,
-    id: u64,
+    id: i64,
 ) -> i32 {
     let run = || {
         let (source, ids) = unsafe { (text(source, source_len)?, items(ids, count)?) };
@@ -452,7 +450,7 @@ pub unsafe extern "C" fn narwhal_pure_core_curve_input_edge_v1(
 /// Each non-null text must span its byte length.
 #[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_curve_input_pick_v1(
-    same_document: u32,
+    same_document: i64,
     current: *const u8,
     current_len: usize,
     picked: *const u8,
@@ -465,72 +463,61 @@ pub unsafe extern "C" fn narwhal_pure_core_curve_input_pick_v1(
     code(run())
 }
 
-/// Accept or refuse one selection event. `picked` is -1 for none; `action` is 0 replace,
-/// 1 add, 2 anything else; `flags` are 1 several at once, 2 already refused, 4 selection
-/// changed outside the sequence. Writes the accepted order as positions in `accepted`
-/// (`accepted_count` is the new pick) to `order`, and its length to `order_count`, also
-/// when the order is refused. Returns 0, an `ORDER_*` code or -1, which writes nothing.
+/// Accept or refuse one selection event. `accepted` and `selected` are id lists, each id
+/// ended by a zero byte; `picked` is null for none; `action` is "replace", "add" or
+/// anything else. The flags say that several objects were selected at once, that the
+/// sequence was already refused and that the selection changed outside it. Writes the
+/// accepted order as positions in `accepted` (its length is the new pick) to `order`, with
+/// -1 in every unused slot, also when the order is refused. Returns 0, an `ORDER_*` code
+/// or -1, which writes nothing.
 ///
 /// # Safety
-/// `accepted` and `selected` must reference their counts of readable `u32`; `order` must
-/// have room for `accepted_count + 1` `u32`; no output may overlap an input or the other.
+/// Each non-null text must span its byte length; `order` must have room for one `i64` more
+/// than there are accepted ids and must not overlap an input.
 #[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_curve_input_observe_v1(
-    accepted: *const u32,
-    accepted_count: usize,
-    selected: *const u32,
-    selected_count: usize,
-    picked: i64,
-    action: u32,
-    flags: u32,
-    order: *mut u32,
-    order_count: *mut usize,
+    accepted: *const u8,
+    accepted_len: usize,
+    selected: *const u8,
+    selected_len: usize,
+    picked: *const u8,
+    picked_len: usize,
+    action: *const u8,
+    action_len: usize,
+    batch: i64,
+    refused: i64,
+    restored: i64,
+    order: *mut i64,
 ) -> i32 {
     let run = || {
-        let (known, chosen) = unsafe {
-            (
-                items(accepted, accepted_count)?,
-                items(selected, selected_count)?,
-            )
-        };
-        let (out, length, room) = (
-            order.cast_const(),
-            order_count.cast_const(),
-            known.len() + 1,
-        );
+        let (known, chosen) =
+            unsafe { (ids(accepted, accepted_len)?, ids(selected, selected_len)?) };
+        let (picked, action) = unsafe { (text(picked, picked_len)?, text(action, action_len)?) };
+        let (out, room) = (order.cast_const(), known.len() + 1);
         if !raw_span_is_valid(out, room)
-            || !raw_span_is_valid(length, 1)
-            || overlap(accepted, accepted_count, out, room)
-            || overlap(selected, selected_count, out, room)
-            || overlap(accepted, accepted_count, length, 1)
-            || overlap(selected, selected_count, length, 1)
-            || overlap(out, room, length, 1)
-            || flags & !(FLAG_BATCH | FLAG_REFUSED | FLAG_RESTORED) != 0
+            || overlap(accepted, accepted_len, out, room)
+            || overlap(selected, selected_len, out, room)
         {
             return Err(ERR_PROTOCOL);
         }
         let event = PickEvent {
-            accepted: known,
-            selected: chosen,
-            picked: match picked {
-                -1 => None,
-                id => Some(u32::try_from(id).map_err(|_| ERR_PROTOCOL)?),
+            accepted: &known,
+            selected: &chosen,
+            picked,
+            action: match action.ok_or(ERR_PROTOCOL)? {
+                "replace" => PickAction::Replace,
+                "add" => PickAction::Add,
+                _ => PickAction::Other,
             },
-            action: match action {
-                0 => PickAction::Replace,
-                1 => PickAction::Add,
-                2 => PickAction::Other,
-                _ => return Err(ERR_PROTOCOL),
-            },
-            batch: flags & FLAG_BATCH != 0,
-            refused: flags & FLAG_REFUSED != 0,
-            restored: flags & FLAG_RESTORED != 0,
+            batch: flag(batch)?,
+            refused: flag(refused)?,
+            restored: flag(restored)?,
         };
         let (kept, outcome) = observe_pick(&event);
-        for (slot, position) in kept.iter().enumerate() {
-            unsafe { order.add(slot).write(*position as u32) };
+        for slot in 0..room {
+            let position = kept.get(slot).map_or(-1, |&i| i as i64);
+            unsafe { order.add(slot).write(position) };
         }
-        unsafe { order_count.write(kept.len()) };
         if outcome == OK {
             Ok(())
         } else {
@@ -540,36 +527,25 @@ pub unsafe extern "C" fn narwhal_pure_core_curve_input_observe_v1(
     code(run())
 }
 
-/// May the accepted order be used for the present selection? `flags` are 2 already
-/// refused, 4 selection changed outside the sequence. Returns 0, `ORDER_REFUSED`,
+/// May the accepted order be used for the present selection? The id lists and flags are
+/// `narwhal_pure_core_curve_input_observe_v1`'s. Returns 0, `ORDER_REFUSED`,
 /// `ORDER_RESTORED` or -1.
 ///
 /// # Safety
-/// `accepted` and `selected` must reference their counts of readable `u32`.
+/// `accepted` and `selected` must span their byte lengths.
 #[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_curve_input_order_v1(
-    accepted: *const u32,
-    accepted_count: usize,
-    selected: *const u32,
-    selected_count: usize,
-    flags: u32,
+    accepted: *const u8,
+    accepted_len: usize,
+    selected: *const u8,
+    selected_len: usize,
+    refused: i64,
+    restored: i64,
 ) -> i32 {
     let run = || {
-        let (known, chosen) = unsafe {
-            (
-                items(accepted, accepted_count)?,
-                items(selected, selected_count)?,
-            )
-        };
-        if flags & !(FLAG_REFUSED | FLAG_RESTORED) != 0 {
-            return Err(ERR_PROTOCOL);
-        }
-        check_order(
-            known,
-            chosen,
-            flags & FLAG_REFUSED != 0,
-            flags & FLAG_RESTORED != 0,
-        )
+        let (known, chosen) =
+            unsafe { (ids(accepted, accepted_len)?, ids(selected, selected_len)?) };
+        check_order(&known, &chosen, flag(refused)?, flag(restored)?)
     };
     code(run())
 }
@@ -703,32 +679,32 @@ mod tests {
     #[test]
     fn picks_keep_the_order_they_were_made_in() {
         let first = PickEvent {
-            selected: &[9],
-            picked: Some(9),
+            selected: &["9"],
+            picked: Some("9"),
             action: PickAction::Replace,
             ..PLAIN
         };
         assert_eq!(observe_pick(&first), (vec![0], OK));
         // 9 was picked before 4, whatever order the selection reports.
         let second = PickEvent {
-            accepted: &[9],
-            selected: &[4, 9],
-            picked: Some(4),
+            accepted: &["9"],
+            selected: &["4", "9"],
+            picked: Some("4"),
             ..PLAIN
         };
         assert_eq!(observe_pick(&second), (vec![0, 1], OK));
         let removed = PickEvent {
-            accepted: &[9, 4, 7],
-            selected: &[9, 7],
-            picked: Some(4),
+            accepted: &["9", "4", "7"],
+            selected: &["9", "7"],
+            picked: Some("4"),
             action: PickAction::Other,
             ..PLAIN
         };
         assert_eq!(observe_pick(&removed), (vec![0, 2], OK));
         let again = PickEvent {
-            accepted: &[9, 4],
-            selected: &[4, 9],
-            picked: Some(9),
+            accepted: &["9", "4"],
+            selected: &["4", "9"],
+            picked: Some("9"),
             ..PLAIN
         };
         assert_eq!(observe_pick(&again), (vec![0, 1], OK));
@@ -737,9 +713,9 @@ mod tests {
     #[test]
     fn replacing_starts_over_but_keeps_an_earlier_pick_of_the_same_object() {
         let replace = PickEvent {
-            accepted: &[9, 4],
-            selected: &[4],
-            picked: Some(4),
+            accepted: &["9", "4"],
+            selected: &["4"],
+            picked: Some("4"),
             action: PickAction::Replace,
             refused: true,
             restored: true,
@@ -753,7 +729,7 @@ mod tests {
         };
         assert_eq!(observe_pick(&cleared), (vec![], OK));
         let missed = PickEvent {
-            selected: &[9],
+            selected: &["9"],
             ..replace
         };
         assert_eq!(observe_pick(&missed), (vec![], ORDER_MISMATCH));
@@ -762,9 +738,9 @@ mod tests {
     #[test]
     fn an_order_nobody_picked_is_refused() {
         let base = PickEvent {
-            accepted: &[9],
-            selected: &[4, 9],
-            picked: Some(4),
+            accepted: &["9"],
+            selected: &["4", "9"],
+            picked: Some("4"),
             ..PLAIN
         };
         let batch = PickEvent {
@@ -783,7 +759,7 @@ mod tests {
         };
         assert_eq!(observe_pick(&restored), (vec![0], ORDER_UNACCEPTED));
         let stranger = PickEvent {
-            selected: &[4, 5, 9],
+            selected: &["4", "5", "9"],
             ..base
         };
         assert_eq!(observe_pick(&stranger), (vec![0], ORDER_UNACCEPTED));
@@ -797,15 +773,15 @@ mod tests {
 
     #[test]
     fn the_order_is_used_only_for_the_selection_it_was_made_for() {
-        assert_eq!(check_order(&[9, 4], &[4, 9], false, false), Ok(()));
+        assert_eq!(check_order(&["9", "4"], &["4", "9"], false, false), Ok(()));
         assert_eq!(check_order(&[], &[], false, false), Ok(()));
-        let restored = check_order(&[9], &[9], false, true);
+        let restored = check_order(&["9"], &["9"], false, true);
         assert_eq!(restored, Err(ORDER_RESTORED));
-        for selected in [&[9, 4][..], &[4][..], &[][..]] {
-            let other = check_order(&[9], selected, false, false);
+        for selected in [&["9", "4"][..], &["4"][..], &[][..]] {
+            let other = check_order(&["9"], selected, false, false);
             assert_eq!(other, Err(ORDER_RESTORED));
         }
-        let refused = check_order(&[9], &[9], true, true);
+        let refused = check_order(&["9"], &["9"], true, true);
         assert_eq!(refused, Err(ORDER_REFUSED));
     }
 
@@ -818,62 +794,64 @@ mod tests {
             assert_eq!(reference(1, edge, el, cone, cl, 1, 3), OK);
             assert_eq!(reference(1, edge, el, cone, cl, 0, 3), REF_INDEX);
             assert_eq!(reference(1, null(), 0, cone, cl, 1, 3), REF_KIND);
+            assert_eq!(reference(2, edge, el, cone, cl, 1, 3), REF_KIND);
             assert_eq!(reference(0, null(), 0, cone, cl, 0, 0), OK);
 
             let mut ends = [7.0; 6];
             let points = [0., 0., 0., 2., 0., 0., 2., 3., 0.];
             let segment = narwhal_pure_core_curve_input_segment_v1;
-            assert_eq!(
-                segment(2, 1, 3, points.as_ptr(), 2, ends.as_mut_ptr()),
-                SEGMENT_RANGE
-            );
-            assert_eq!(segment(1, 0, 2, null(), 1, ends.as_mut_ptr()), OK);
-            assert_eq!(
-                segment(2, 1, 3, null(), 1, ends.as_mut_ptr()),
-                SEGMENT_NO_VERTICES
-            );
+            let (p, out) = (points.as_ptr(), ends.as_mut_ptr());
+            assert_eq!(segment(1, 0, p, 9, 2, out), SEGMENT_RANGE);
+            assert_eq!(segment(0, 2, null(), 0, 1, out), OK);
+            assert_eq!(segment(0, 2, null(), 0, 2, out), SEGMENT_RANGE);
+            assert_eq!(segment(1, 0, null(), 0, 1, out), SEGMENT_NO_VERTICES);
+            assert_eq!(segment(2, 0, p, 9, 1, out), SEGMENT_CLASS);
+            assert_eq!(segment(-1, 0, null(), 0, 0, out), SEGMENT_CLASS);
             assert_eq!(ends, [7.0; 6]);
-            assert_eq!(
-                segment(3, 2, 3, points.as_ptr(), 1, ends.as_mut_ptr()),
-                SEGMENT_CLASS
-            );
-            assert_eq!(ends, [7.0; 6]);
-            assert_eq!(segment(3, 1, 3, points.as_ptr(), 1, ends.as_mut_ptr()), OK);
+            assert_eq!(segment(1, 0, p, 9, 1, ends.as_mut_ptr()), OK);
             assert_eq!(ends, [2., 0., 0., 2., 3., 0.]);
 
-            let mut proxy = 7;
             let owner = narwhal_pure_core_curve_input_edge_owner_v1;
-            assert_eq!(owner(0, 1, brep, bl, &mut proxy), EDGE_CLASS);
-            assert_eq!(proxy, 7);
-            assert_eq!(owner(1, 1, brep, bl, &mut proxy), OK);
-            assert_eq!(proxy, 1);
+            assert_eq!(owner(0, 1, brep, bl), EDGE_CLASS);
+            assert_eq!(owner(1, 0, null(), 0), OK);
+            assert_eq!(owner(1, 1, brep, bl), EDGE_PROXY);
             let source = narwhal_pure_core_curve_input_edge_source_v1;
-            assert_eq!(source(1, brep, bl, 1), EDGE_NO_EXACT_SOURCE);
-            assert_eq!(source(0, brep, bl, 1), OK);
+            assert_eq!(source(brep, bl, 1), EDGE_NO_EXACT_SOURCE);
+            let (master, ml) = t("master");
+            assert_eq!(source(master, ml, 1), OK);
+            assert_eq!(source(master, ml, 0), EDGE_NO_EXACT_SOURCE);
             let pick_edge = narwhal_pure_core_curve_input_edge_v1;
-            assert_eq!(pick_edge(0, brep, bl, [2, 3].as_ptr(), 2, 3), OK);
-            assert_eq!(pick_edge(0, brep, bl, [2, 3].as_ptr(), 2, 1), EDGE_ID);
+            let cone_ids = [2_i64, 3];
+            assert_eq!(pick_edge(0, brep, bl, cone_ids.as_ptr(), 2, 3), OK);
+            assert_eq!(pick_edge(0, brep, bl, cone_ids.as_ptr(), 2, 1), EDGE_ID);
 
             let pick = narwhal_pure_core_curve_input_pick_v1;
             assert_eq!(pick(1, cone, cl, cone, cl), OK);
             assert_eq!(pick(1, null(), 0, cone, cl), PICK_MISSING);
             assert_eq!(pick(0, cone, cl, cone, cl), PICK_DOCUMENT);
 
-            let (known, chosen) = ([9_u32, 4], [4_u32, 7]);
-            let (mut order, mut count) = ([0_u32; 3], 0_usize);
+            let ((k, kl), (s, sl), (new, nl)) = (t("z9\0a4\0"), t("a4\0m7\0"), t("m7"));
+            let ((add, al), (replace, rl)) = (t("add"), t("replace"));
+            let mut order = [7_i64; 3];
+            let o = order.as_mut_ptr();
             let observe = narwhal_pure_core_curve_input_observe_v1;
-            let (k, s, o) = (known.as_ptr(), chosen.as_ptr(), order.as_mut_ptr());
-            assert_eq!(observe(k, 2, s, 2, 7, 1, 0, o, &mut count), OK);
-            assert_eq!((&order[..count], count), (&[1, 2][..], 2));
-            assert_eq!(
-                observe(k, 2, s, 2, -1, 1, 0, order.as_mut_ptr(), &mut count),
-                ORDER_UNACCEPTED
-            );
-            assert_eq!((&order[..count], count), (&[0, 1][..], 2));
+            assert_eq!(observe(k, kl, s, sl, new, nl, add, al, 0, 0, 0, o), OK);
+            assert_eq!(order, [1, 2, -1]);
+            let refused = observe(k, kl, s, sl, null(), 0, add, al, 0, 0, 0, o);
+            assert_eq!((refused, order), (ORDER_UNACCEPTED, [0, 1, -1]));
+            let batch = observe(k, kl, s, sl, new, nl, add, al, 1, 0, 0, o);
+            assert_eq!(batch, ORDER_BATCH);
+            let earlier = observe(k, kl, s, sl, new, nl, add, al, 0, 1, 0, o);
+            assert_eq!(earlier, ORDER_UNACCEPTED);
+            let outside = observe(k, kl, s, sl, new, nl, add, al, 0, 0, 1, o);
+            assert_eq!(outside, ORDER_UNACCEPTED);
+            let empty = observe(k, 0, new, 0, null(), 0, replace, rl, 0, 1, 1, o);
+            assert_eq!((empty, order), (OK, [-1, 1, -1]));
             let accept = narwhal_pure_core_curve_input_order_v1;
-            assert_eq!(accept(k, 2, k, 2, 0), OK);
-            assert_eq!(accept(k, 2, k, 2, FLAG_RESTORED), ORDER_RESTORED);
-            assert_eq!(accept(k, 2, k, 2, FLAG_REFUSED), ORDER_REFUSED);
+            assert_eq!(accept(k, kl, k, kl, 0, 0), OK);
+            assert_eq!(accept(k, kl, s, sl, 0, 0), ORDER_RESTORED);
+            assert_eq!(accept(k, kl, k, kl, 0, 1), ORDER_RESTORED);
+            assert_eq!(accept(k, kl, k, kl, 1, 0), ORDER_REFUSED);
         }
     }
 
@@ -887,40 +865,42 @@ mod tests {
             assert_eq!(reference(0, null(), 0, null(), 2, 0, 0), ERR_PROTOCOL);
             assert_eq!(reference(1, null(), 0, null(), 0, 2, 0), ERR_PROTOCOL);
 
-            let mut points = [0.0_f64; 9];
+            let (mut points, mut ends) = ([0.0_f64; 9], [0.0_f64; 6]);
             let segment = narwhal_pure_core_curve_input_segment_v1;
-            assert_eq!(segment(1, 0, 2, null(), 0, null_mut()), ERR_PROTOCOL);
-            let shared = points.as_mut_ptr();
-            assert_eq!(segment(2, 1, 3, shared, 0, shared.add(3)), ERR_PROTOCOL);
-            assert_eq!(
-                segment(4, 1, 3, shared, 0, [0.0; 6].as_mut_ptr()),
-                ERR_PROTOCOL
-            );
-            assert_eq!(
-                segment(2, 1, usize::MAX, shared, 0, [0.0; 6].as_mut_ptr()),
-                ERR_PROTOCOL
-            );
+            let (shared, out) = (points.as_mut_ptr(), ends.as_mut_ptr());
+            assert_eq!(segment(0, 2, null(), 0, 0, null_mut()), ERR_PROTOCOL);
+            assert_eq!(segment(0, -1, null(), 0, 0, out), ERR_PROTOCOL);
+            assert_eq!(segment(0, 2, null(), 0, -1, out), ERR_PROTOCOL);
+            assert_eq!(segment(1, 0, shared, 9, 0, shared.add(3)), ERR_PROTOCOL);
+            assert_eq!(segment(1, 0, shared, 8, 0, out), ERR_PROTOCOL);
+            assert_eq!(segment(1, 0, null(), 9, 0, out), ERR_PROTOCOL);
+            assert_eq!(segment(1, 0, shared, usize::MAX, 0, out), ERR_PROTOCOL);
 
-            let owner = narwhal_pure_core_curve_input_edge_owner_v1;
-            assert_eq!(owner(1, 0, null(), 0, null_mut()), ERR_PROTOCOL);
             let edge = narwhal_pure_core_curve_input_edge_v1;
             assert_eq!(edge(0, null(), 0, null(), 1, 1), ERR_PROTOCOL);
             let pick = narwhal_pure_core_curve_input_pick_v1;
             assert_eq!(pick(1, null(), 0, null(), 0), ERR_PROTOCOL);
 
-            let (ids, mut order, mut count) = ([1_u32], [5_u32; 2], 5_usize);
-            let observe = narwhal_pure_core_curve_input_observe_v1;
-            let (i, c) = (ids.as_ptr(), &raw mut count);
+            let mut order = [5_i64; 3];
             let o = order.as_mut_ptr();
-            assert_eq!(observe(i, 1, i, 1, -2, 1, 0, o, c), ERR_PROTOCOL);
-            assert_eq!(observe(i, 1, i, 1, 1, 3, 0, o, c), ERR_PROTOCOL);
-            assert_eq!(observe(i, 1, i, 1, 1, 1, 8, o, c), ERR_PROTOCOL);
-            assert_eq!(observe(i, 1, i, 1, 1, 1, 0, null_mut(), c), ERR_PROTOCOL);
-            assert_eq!(observe(i, 1, i, 1, 1, 1, 0, o, null_mut()), ERR_PROTOCOL);
-            assert_eq!(observe(o, 1, i, 1, 1, 1, 0, o, c), ERR_PROTOCOL);
-            assert_eq!((order, count), ([5, 5], 5));
+            let ids = [b'a', 0];
+            let (list, add) = (ids.as_ptr(), b"add".as_ptr());
+            let observe = narwhal_pure_core_curve_input_observe_v1;
+            let refused = [
+                observe(list, 1, list, 2, null(), 0, add, 3, 0, 0, 0, o),
+                observe(null(), 0, list, 2, null(), 0, add, 3, 0, 0, 0, o),
+                observe(list, 2, list, 2, null(), 0, null(), 0, 0, 0, 0, o),
+                observe(list, 2, list, 2, null(), 0, add, 3, 2, 0, 0, o),
+                observe(list, 2, list, 2, null(), 0, add, 3, 0, 0, 0, null_mut()),
+            ];
+            assert_eq!(refused, [ERR_PROTOCOL; 5]);
+            assert_eq!(order, [5; 3]);
+            let mut shared = [0_i64; 2];
+            let (same, o) = (shared.as_ptr().cast(), shared.as_mut_ptr());
+            let clash = observe(same, 1, list, 2, null(), 0, add, 3, 0, 0, 0, o);
+            assert_eq!(clash, ERR_PROTOCOL);
             let accept = narwhal_pure_core_curve_input_order_v1;
-            assert_eq!(accept(i, 1, i, 1, FLAG_BATCH), ERR_PROTOCOL);
+            assert_eq!(accept(list, 2, list, 2, 0, 2), ERR_PROTOCOL);
         }
     }
 }

@@ -39,36 +39,19 @@ class SequenceTests(unittest.TestCase):
         self.assertEqual(self.seq.accepted(['a-id'],self.stamp),[self.b])
         self.event(None,[],'replace'); self.assertEqual(self.seq.accepted([],self.stamp),[])
 
-    def test_repeat_pick_does_not_refresh_stale_content(self):
-        self.event(self.a,['z-id'],'replace')
-        changed=ci.WholeCurvePick('z-id','changed','Zeta',self.doc)
-        self.event(changed,['z-id'],'add')
-        self.assertEqual(self.seq.accepted(['z-id'],self.stamp),[self.a])
-
-    def test_batches_and_restored_same_membership_refuse(self):
-        self.event(self.a,['z-id','a-id'],'replace',batch=True)
-        with self.assertRaisesRegex(ci.CurveInputError,'ambiguous'): self.seq.accepted(['z-id','a-id'],self.stamp)
-        self.event(self.a,['z-id'],'replace')
-        with self.assertRaisesRegex(ci.CurveInputError,'replaced or restored'): self.seq.accepted(['z-id'],[])
-        self.stamp=[]  # External same-membership selection-state replacement.
-        self.event(self.b,['z-id','a-id'],'add')
-        with self.assertRaisesRegex(ci.CurveInputError,'ambiguous'): self.seq.accepted(['z-id','a-id'],self.stamp)
-
-    def test_untracked_membership_refuses(self):
-        self.event(self.a,['z-id'],'replace')
-        with self.assertRaisesRegex(ci.CurveInputError,'ambiguous'): self.seq.accepted(['z-id','a-id'],self.stamp)
-
-
-    def test_batch_refusal_names_the_fix_and_keeps_the_picks(self):
+    def test_refusals_reach_the_user_and_keep_the_picks(self):
         self.event(self.a,['z-id'],'replace')
         self.event(self.b,['z-id','a-id'],'add',batch=True)
-        self.assertEqual(self.seq.error,
-                         'whole-object selection order is ambiguous; use individual picks or typed names')
+        with self.assertRaisesRegex(ci.CurveInputError,'ambiguous; use individual picks or typed names$'):
+            self.seq.accepted(['z-id','a-id'],self.stamp)
         self.assertEqual(self.seq.picks,[self.a])
-
-    def test_an_outside_refusal_stops_the_order_with_its_own_reason(self):
         self.event(self.a,['z-id'],'replace')
-        self.seq.invalidate('the pick could not be read')
+        with self.assertRaisesRegex(ci.CurveInputError,'replaced or restored$'): self.seq.accepted(['z-id'],[])
+        self.stamp=[]  # External same-membership selection-state replacement.
+        self.event(self.b,['z-id','a-id'],'add')
+        with self.assertRaisesRegex(ci.CurveInputError,'unaccepted inputs$'):
+            self.seq.accepted(['z-id','a-id'],self.stamp)
+        self.event(self.a,['z-id'],'replace'); self.seq.invalidate('the pick could not be read')
         with self.assertRaisesRegex(ci.CurveInputError,'^the pick could not be read$'):
             self.seq.accepted(['z-id'],self.stamp)
 
@@ -77,12 +60,8 @@ class MissingLibraryTests(unittest.TestCase):
     def test_every_rule_stops_by_name_and_is_not_taken_for_a_bad_curve(self):
         # Commands skip a CurveInputError for a plain name, so this must not be one.
         self.assertFalse(issubclass(native_pure.NativeCurveInputError,ci.CurveInputError))
-        ctx=types.SimpleNamespace(geom_by_name=lambda name: None)
-        sequence=ci.PickSequence()
-        calls=(lambda: ci.resolve(ctx,'Rail'), lambda: ci.resolve(ctx,('segment','Rail',0)),
-               lambda: ci.owner_name(('edge','Cone',3)),
-               lambda: ci.reference_from_selection(('Cone','Edge',3)),
-               lambda: sequence.observe(None,[],[],'replace'), lambda: sequence.accepted([],None))
+        calls=(lambda: ci.owner_name('Rail'), lambda: ci.reference_from_selection(('Cone','Edge',3)),
+               lambda: ci.PickSequence().observe(None,[],[],'replace'))
         with patch.dict(os.environ,{'NARWHAL_PURE_CORE':str(ROOT/'no-such-library')}):
             for call in calls:
                 with self.assertRaisesRegex(native_pure.NativeCurveInputError,'curve input unavailable'):

@@ -12,11 +12,13 @@ Bridge imports are late so command registration can import this module safely.
 """
 from __future__ import annotations
 
+import ctypes
 from dataclasses import dataclass, field
 
 import rhino3dm as r3
 
 from . import native_pure
+from .native_pure import curve_input
 
 
 @dataclass(frozen=True)
@@ -71,30 +73,33 @@ class PickSequence:
         self.error = reason
 
     def observe(self, pick, selected_ids, stamp, action, batch=False, previous_stamp=None):
-        code, order = native_pure.curve_input_observe(
-            [p.object_id for p in self.picks], selected_ids, pick and pick.object_id, action, batch,
-            bool(self.error), self.stamp is not None and self.stamp is not previous_stamp)
-        self.picks = [[*self.picks, pick][i] for i in order]
-        self.error = f"whole-object selection order is ambiguous; {_ORDER[code]}" if code else None
+        order = (ctypes.c_int64 * (len(self.picks) + 1))()
+        code = curve_input("observe", _ids(self.picks), _ids(selected_ids), pick and pick.object_id,
+                           action, bool(batch), bool(self.error),
+                           self.stamp is not None and self.stamp is not previous_stamp, order)
+        self.picks = [[*self.picks, pick][i] for i in order if i >= 0]
+        self.error = _ORDER[code]
         if not code:
             self.stamp = stamp
 
     def accepted(self, selected_ids, stamp):
-        code = native_pure.curve_input_order(
-            [p.object_id for p in self.picks], selected_ids, bool(self.error), self.stamp is not stamp)
+        code = curve_input("order", _ids(self.picks), _ids(selected_ids), bool(self.error),
+                           self.stamp is not stamp)
         if code:
-            raise CurveInputError(
-                self.error or f"whole-object selection order is ambiguous; {_ORDER[code]}")
+            raise CurveInputError(self.error or _ORDER[code])
         return list(self.picks)
 
 
-#: Why `curve_input.rs` refused an order; code 5 is an earlier refusal, whose own text stands.
-_ORDER = {1: "use individual picks or typed names",
-          2: "selection was replaced or restored",
-          3: "selection contains unaccepted inputs",
-          4: "selection is not an individual-pick sequence"}
-_STALE = {1: "stale picked document", 2: "stale picked source UUID is missing",
-          3: "stale picked source geometry changed"}
+def _ids(items):
+    return "".join(f"{getattr(item, 'object_id', item)}\0" for item in items)
+
+
+#: What each code of `curve_input.rs` means to the user.
+_ORDER = [None, *("whole-object selection order is ambiguous; " + why for why in (
+    "use individual picks or typed names", "selection was replaced or restored",
+    "selection contains unaccepted inputs", "selection is not an individual-pick sequence"))]
+_STALE = (None, "stale picked document", "stale picked source UUID is missing",
+          "stale picked source geometry changed")
 
 
 class CurveInputError(ValueError):
@@ -102,19 +107,18 @@ class CurveInputError(ValueError):
 
 
 def _checked(form, kind, owner, index):
-    """Raise the named refusal of a malformed reference; Rust decides, this only words it."""
-    code = native_pure.curve_input_reference(form, kind, owner, index)
-    if code == 1:
-        raise CurveInputError("curve input needs a non-empty object name")
-    if code == 2:
-        raise CurveInputError(f"{kind!r} selection is not a curve segment or BRep edge" if form == 2
-                              else f"unknown curve input kind {kind!r}; expected segment or edge")
-    if code == 3:
-        raise CurveInputError("curve input owner must be a non-empty object name")
+    """Raise the refusal of a malformed name (form 0), stored (1) or viewport (2) reference."""
+    whole = type(index) is int
+    code = curve_input("reference", form, kind if isinstance(kind, str) else None,
+                       owner if isinstance(owner, str) else None, whole, index if whole else 0)
     if code:
-        kind = kind.lower()
-        raise CurveInputError(f"{kind} of {owner}: index {index!r} must be an integer >= "
-                              f"{0 if kind == 'segment' else 1}")
+        first = 0 if kind in ("segment", "Segment") else 1
+        raise CurveInputError((
+            "curve input needs a non-empty object name",
+            f"{kind!r} selection is not a curve segment or BRep edge" if form == 2
+            else f"unknown curve input kind {kind!r}; expected segment or edge",
+            "curve input owner must be a non-empty object name",
+            f"{str(kind).lower()} of {owner}: index {index!r} must be an integer >= {first}")[code - 1])
 
 
 def _validated(ref):
@@ -181,50 +185,46 @@ def _detached(curve):
 def _segment(geom, index):
     from . import bridge
 
-    if isinstance(geom, r3.PolyCurve):
-        kind, count, vertices = 1, geom.SegmentCount, None
-    else:
-        kind = 2 if isinstance(geom, r3.PolylineCurve) else 3 if isinstance(geom, r3.NurbsCurve) else 0
-        vertices = bridge._polyline_vertices(geom) if kind else None
-        count = len(vertices or ())
-    code, ends = native_pure.curve_input_segment(
-        kind, geom.Degree if kind == 3 else 0, count, vertices, index)
-    if code == 1:
-        raise CurveInputError("Segment requires a polycurve, polyline, or degree-1 NURBS curve")
-    if code == 2:
-        raise CurveInputError("exact polyline vertices are unavailable")
-    if code == 3:
-        count = count if kind == 1 else max(0, count - 1)
-        raise CurveInputError(f"segment index {index} out of range; {count} segments")
+    joined, vertices = isinstance(geom, r3.PolyCurve), None
+    degree = 0 if joined else 1 if isinstance(geom, r3.PolylineCurve) else (
+        geom.Degree if isinstance(geom, r3.NurbsCurve) else -1)
+    if degree == 1:
+        vertices = bridge._polyline_vertices(geom)
+    count = geom.SegmentCount if joined else max(0, len(vertices or ()) - 1)
+    ends = (ctypes.c_double * 6)()
+    code = curve_input("segment", degree, count,
+                       vertices and [float(c) for p in vertices for c in p], index, ends)
     if code:
-        raise CurveInputError(f"segment index {index} is zero-length")
-    return _detached(geom.SegmentCurve(index) if ends is None else
-                     r3.LineCurve(r3.Point3d(*ends[0]), r3.Point3d(*ends[1])))
+        raise CurveInputError((
+            "Segment requires a polycurve, polyline, or degree-1 NURBS curve",
+            "exact polyline vertices are unavailable",
+            f"segment index {index} out of range; {count} segments",
+            f"segment index {index} is zero-length")[code - 1])
+    return _detached(geom.SegmentCurve(index) if joined else
+                     r3.LineCurve(r3.Point3d(*ends[:3]), r3.Point3d(*ends[3:])))
 
 
 def _edge(geom, index):
     from . import bridge, kernel
 
     has_edges = isinstance(geom, (r3.Brep, r3.Extrusion, r3.Surface))
-    code, proxy = native_pure.curve_input_edge_owner(
-        has_edges, has_edges and bool(kernel.master_key_of(geom)),
-        kernel.representation_of(geom) if has_edges else None)
-    if code:
-        raise CurveInputError("Edge requires a surface or BRep, not a whole curve or mesh")
+    code = curve_input("edge_owner", has_edges, has_edges and bool(kernel.master_key_of(geom)),
+                       kernel.representation_of(geom) if has_edges else None)
+    proxy = code == 4
     if proxy:
         # MEASURED bridge._subobject_source can return 'brep' for a stranded
         # master proxy. Ask BEFORE subobject_parts can traverse its facets.
         source, topology = bridge._subobject_source(geom)
-        code = native_pure.curve_input_edge_source(True, source, topology is not None)
+        code = curve_input("edge_source", source, topology is not None)
     if not code:
         # Hit-test polylines are NEVER inputs: only the ids and the source are read.
         parts = bridge.subobject_parts(geom) or {"edges": (), "source": None}
-        code = native_pure.curve_input_edge(
-            proxy, parts["source"], [edge_id for edge_id, _ in parts["edges"]], index)
-    if code == 3:
-        raise CurveInputError(f"edge id {index} is unavailable in the current topology")
+        code = curve_input("edge", proxy, parts["source"], [i for i, _ in parts["edges"]], index)
     if code:
-        raise CurveInputError("analytic edge source is unavailable; refusing display proxy edges")
+        raise CurveInputError((
+            "Edge requires a surface or BRep, not a whole curve or mesh",
+            "analytic edge source is unavailable; refusing display proxy edges",
+            f"edge id {index} is unavailable in the current topology")[code - 1])
     return _detached(bridge.extract_subobject(geom, "edge", index))
 
 
@@ -250,7 +250,7 @@ def resolve(ctx, ref):
             same = ctx.model.file is ref.document
             owner = ctx.model.file.Objects.FindId(ref.object_id) if same else None
             current = None if owner is None else bridge._freeform_source_hash(owner.Geometry)
-            code = native_pure.curve_input_pick(same, current, ref.fingerprint)
+            code = curve_input("pick", same, current, ref.fingerprint)
             if code:
                 raise CurveInputError(_STALE[code])
             return _detached(owner.Geometry)

@@ -298,13 +298,13 @@ def mutation_checks():
     mutations = [
         ("alias instead of duplicate", "result = curve.Duplicate()", "result = curve",
          "test_whole_name_duplicate"),
-        ("shift original segment indices", "count, vertices, index)",
-         "count, vertices, max(0, index - 1))", "test_polyline_original_indices"),
+        ("shift original segment indices", "index, ends)",
+         "max(0, index - 1), ends)", "test_polyline_original_indices"),
         ("replace rational segment with chord", "_detached(geom.SegmentCurve(index) if",
          "_detached(r3.LineCurve(geom.SegmentCurve(index).PointAtStart, "
          "geom.SegmentCurve(index).PointAtEnd) if", "test_rational_arc_segment_detached"),
-        ("renumber noncontiguous edges", '[edge_id for edge_id, _ in parts["edges"]]',
-         'range(1, len(parts["edges"]) + 1)', "test_cone_noncontiguous_edge_ids"),
+        ("renumber noncontiguous edges", '[i for i, _ in parts["edges"]]',
+         'list(range(1, len(parts["edges"]) + 1))', "test_cone_noncontiguous_edge_ids"),
         ("allow proxy fallback", "if proxy:", "if False:",
          "test_proxy_without_backend_refused_before_topology"),
     ]
@@ -314,6 +314,7 @@ def mutation_checks():
                 raise AssertionError(f"mutation anchor changed: {label}")
             mutant = types.ModuleType("narwhal3d._curve_inputs_mutation")
             mutant.__package__ = "narwhal3d"
+            sys.modules[mutant.__name__] = mutant  # dataclasses look their module up
             exec(compile(source.replace(old, new, 1), original.__file__, "exec"), mutant.__dict__)
             ci = mutant
             output = io.StringIO()
