@@ -99,7 +99,8 @@ impl Prefs {
                     // corrupt; kept, it pushed a coordinate past the painter's range
                     // and the WHOLE chrome stopped drawing (MEASURED 2026-12-23: no
                     // menus, toolbars or command line, "ui draw list: BadArg" each frame).
-                    (r.iter().all(|c| c.is_finite() && c.abs() <= DOCK_FLOAT_LIMIT)
+                    (r.iter()
+                        .all(|c| c.is_finite() && c.abs() <= DOCK_FLOAT_LIMIT)
                         && r[2] > 0.0
                         && r[3] > 0.0)
                         .then_some(r)
@@ -294,7 +295,10 @@ mod tests {
             float(json!([1628.8, 468.4, 280.8, 944.84])),
             Some([1628.8, 468.4, 280.8, 944.84])
         );
-        assert_eq!(float(json!([5000.0, 3000.0, 280.0, 944.0])).map(|r| r[0]), Some(5000.0));
+        assert_eq!(
+            float(json!([5000.0, 3000.0, 280.0, 944.0])).map(|r| r[0]),
+            Some(5000.0)
+        );
         assert_eq!(float(json!([99999, -99999, 10, 1e308])), None);
         assert_eq!(float(json!([1e7, 0, 280, 900])), None);
         assert_eq!(float(json!([0, 0, 280, 0])), None);
