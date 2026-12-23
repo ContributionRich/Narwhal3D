@@ -3,7 +3,7 @@
 Python retains ``rhino3dm`` SDK operations (``Curve.Trim``, ``PolyCurve.Append``,
 ``curve_curve`` intersection hits, and ``nearest`` closest-point queries);
 Rust (``native/pure_core/src/curvex_cut_policy.rs``) owns cutter-end snapping,
-overlap departure cuts, parameter deduplication, end-filtering, closed-curve
+overlap detection and departure cuts, parameter deduplication, end-filtering, closed-curve
 seam opening, and nearest-piece Trim selection.
 
 No Python fallback exists when the native library is missing, stale, or refuses
@@ -20,7 +20,6 @@ import threading
 
 _ABI_VERSION = 1
 _ENV_PATH = "NARWHAL_PURE_CORE"
-_DEFAULT_OVERLAP_SAMPLES = 120
 
 _OK = 0
 _ERR_SHORT = 1
@@ -142,11 +141,19 @@ def _bindings():
                 _SIZEP,
             ]
             trim_fn.restype = ctypes.c_int32
+
+            near_fn = lib.narwhal_pure_core_cut_policy_overlap_candidates_v1
+            near_fn.argtypes = [_F64P, ctypes.c_size_t, _F64P, ctypes.c_double, _SIZEP, _SIZEP]
+            near_fn.restype = ctypes.c_int32
+            run_fn = lib.narwhal_pure_core_cut_policy_overlap_run_v1
+            run_fn.argtypes = [ctypes.c_double] * 3 + [
+                ctypes.c_size_t, _SIZEP, _F64P, ctypes.c_size_t, _F64P, _U8P]
+            run_fn.restype = ctypes.c_int32
         except (AttributeError, OSError) as exc:
             raise NativeCutPolicyError(
                 f"required cut-policy native library missing or stale: {path}: {exc}"
             ) from exc
-        _cache = (signature, (snap_fn, overlap_fn, plan_fn, trim_fn))
+        _cache = (signature, (snap_fn, overlap_fn, plan_fn, trim_fn, near_fn, run_fn))
         return _cache[1]
 
 
@@ -275,6 +282,25 @@ def overlap_cut_params(
     _check_code(code, "overlap_cuts")
     _native_calls += 1
     return list(out_buf[: out_len.value])
+
+
+def overlap_candidates(points, box, tol) -> list[int]:
+    """Indices of the `points` that can lie on a curve with bounding `box` (6 numbers)."""
+    flat, flat_ptr, _ = _pack_f64(c for p in points for c in p)
+    out, count = (ctypes.c_size_t * len(points))(), ctypes.c_size_t()
+    _check_code(_bindings()[4](flat_ptr, len(points), (ctypes.c_double * 6)(*box), tol, out,
+                               ctypes.byref(count)), "overlap_candidates")
+    return out[:count.value]
+
+
+def overlap_run(t0, t1, tol, samples, near, distances):
+    """``(start, end)`` parameters of the overlap, or None when the curves only touch."""
+    n = len(near)
+    ends, found = (ctypes.c_double * 2)(), ctypes.c_ubyte()
+    _check_code(_bindings()[5](t0, t1, tol, samples, (ctypes.c_size_t * n)(*near),
+                               (ctypes.c_double * n)(*distances), n, ends,
+                               ctypes.byref(found)), "overlap_run")
+    return tuple(ends) if found.value else None
 
 
 def plan_splits(

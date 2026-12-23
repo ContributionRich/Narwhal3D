@@ -104,6 +104,8 @@ class NativeCutPolicyTests(unittest.TestCase):
                 self.ncp.overlap_cut_params(0.0, math.tau, 1e-6, 0.21, 0.99, 120, [], [(0.2, 0.0), (1.0, 0.0)])
             with self.assertRaises(self.ncp.NativeCutPolicyError):
                 self.ncp.trim_select([2.0, 0.1, 3.0])
+            with self.assertRaises(self.ncp.NativeCutPolicyError):
+                self.ncp.overlap_run(0.0, 1.0, 1e-6, 3, [0, 1, 2], [0.0] * 3)
 
     def test_report_146_corner_snap_to_exact_6(self):
         # Report #146: grazing solver hit at 6.000000108 on [0, 8] snaps to exact 6.0
@@ -168,7 +170,8 @@ class NativeCutPolicyTests(unittest.TestCase):
             for node in tree.body
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
         }
-        for retired in ("_overlap_cut_params", "_snap_to_cutter_ends", "_departure", "_dedupe_params"):
+        for retired in ("_overlap_cut_params", "_snap_to_cutter_ends", "_departure", "_dedupe_params",
+                        "_beyond_box", "_distances"):
             self.assertNotIn(retired, top_defs)
         for kept in ("split_curve_at", "split_curve_by", "split_curve_at_params", "trim_curve_by"):
             self.assertIn(kept, top_defs)

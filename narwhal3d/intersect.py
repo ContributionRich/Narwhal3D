@@ -111,19 +111,6 @@ def _native():
 # overlap detection
 # ---------------------------------------------------------------------------
 
-def _beyond_box(p, box, tol):
-    """True when `p` (``(x, y, z)``) lies more than `tol` outside `box` along some axis.
-
-    `box` is the ``(min, max)`` corners of rhino3dm's ``GetBoundingBox`` of a curve, which
-    contains the whole curve (for a NURBS curve it is the control hull). Such a point is
-    therefore more than `tol` from the curve, and the closest-point solve would also answer
-    "not on it".
-    """
-    lo, hi = box
-    return (p[0] < lo[0] - tol or p[0] > hi[0] + tol or p[1] < lo[1] - tol
-            or p[1] > hi[1] + tol or p[2] < lo[2] - tol or p[2] > hi[2] + tol)
-
-
 def _samples(curve, n):
     """``curve.PointAt(T0 + (T1 - T0) * i / n)`` for i = 0..n, as ``(x, y, z)``, from Rust
     (`native_nearest.sample`), bit-identical; a curve Rust does not sample is refused by
@@ -135,14 +122,6 @@ def _samples(curve, n):
     return native_nearest.sample(curve, n)
 
 
-def _distances(curve, points, prepared):
-    """``_dist_point_to_curve(curve, p, prepared=prepared)`` for each of `points`, in one
-    `PreparedCurve.closest_many` native call. Refusals raise by name."""
-    if not points:
-        return []
-    return [r.distance for r in prepared.closest_many(points)]
-
-
 def _prepared(curve):
     """A `nearest.PreparedCurve` of `curve`, packed once for one operation's many queries."""
     return _nearest().PreparedCurve(curve)
@@ -151,45 +130,24 @@ def _prepared(curve):
 _OVERLAP_SAMPLES = 120
 
 
-def _detect_overlap(a, b, tol, samples=_OVERLAP_SAMPLES, run=3):
-    """Return one overlap CurveX if a contiguous run of `a` lies on `b`, else None.
+def _detect_overlap(a, b, tol):
+    """One overlap `CurveX` when a stretch of `a` lies on `b`, else None.
 
-    A crossing or a tangency touches `b` at an isolated parameter (a run of 1),
-    so requiring a run of >= `run` samples distinguishes a genuine overlap from a
-    mere touch. Short overlaps below the sample spacing are missed (documented).
-    The overlap ends are sample parameters, each within one sample step of the true end.
+    Rust (`curvex_cut_policy.rs`) picks the samples of `a` worth measuring and decides
+    whether enough of them in a row lie on `b`; this reads the curves for it.
     """
-    da = a.Domain
-    prepared = _prepared(b)
-    bb = b.GetBoundingBox()
-    box = (_pt(bb.Min), _pt(bb.Max))
-    points = _samples(a, samples)
-    # a sample too far from b to lie on it needs no closest-point solve
-    near = [i for i, p in enumerate(points) if not _beyond_box(p, box, tol)]
-    on = [False] * (samples + 1)
-    for i, dist in zip(near, _distances(b, [points[i] for i in near], prepared)):
-        on[i] = dist <= tol
-    # longest contiguous run of True
-    best_i = best_len = cur_i = cur_len = 0
-    for i, flag in enumerate(on):
-        if flag:
-            if cur_len == 0:
-                cur_i = i
-            cur_len += 1
-            if cur_len > best_len:
-                best_len, best_i = cur_len, cur_i
-        else:
-            cur_len = 0
-    if best_len < run:
+    policy, prepared, box = _native_cut_policy(), _prepared(b), b.GetBoundingBox()
+    points = _samples(a, _OVERLAP_SAMPLES)
+    near = policy.overlap_candidates(points, _pt(box.Min) + _pt(box.Max), tol)
+    found = prepared.closest_many([points[i] for i in near]) if near else []
+    d = a.Domain
+    run = policy.overlap_run(d.T0, d.T1, tol, _OVERLAP_SAMPLES, near,
+                             [r.distance for r in found])
+    if run is None:
         return None
-    t0 = da.T0 + (da.T1 - da.T0) * best_i / samples
-    t1 = da.T0 + (da.T1 - da.T0) * (best_i + best_len - 1) / samples
-    pa0 = a.PointAt(t0)
-    tb0 = _closest_param(b, (pa0.X, pa0.Y, pa0.Z), prepared=prepared)
-    pa1 = a.PointAt(t1)
-    tb1 = _closest_param(b, (pa1.X, pa1.Y, pa1.Z), prepared=prepared)
-    return CurveX((pa0.X, pa0.Y, pa0.Z), t0, tb0, overlap=True,
-                  t_a_end=t1, t_b_end=tb1)
+    start, end = (_pt(a.PointAt(t)) for t in run)
+    return CurveX(start, run[0], _closest_param(b, start, prepared), overlap=True,
+                  t_a_end=run[1], t_b_end=_closest_param(b, end, prepared))
 
 
 def _dist_point_to_curve(curve, p, prepared=None):

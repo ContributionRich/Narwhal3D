@@ -2019,6 +2019,62 @@
       "issue": 308
     },
     {
+      "id": "intersect-overlap-helpers",
+      "python_file": "narwhal3d/intersect.py",
+      "native_adapter": "narwhal3d/native_cut_policy.py",
+      "status": "retired",
+      "symbols": [
+        "_beyond_box",
+        "_distances"
+      ],
+      "bytes": 892,
+      "native_replacement": "native/pure_core/src/curvex_cut_policy.rs narwhal_pure_core_cut_policy_overlap_candidates_v1",
+      "reachable": "none: intersect._detect_overlap calls native_cut_policy.overlap_candidates and PreparedCurve.closest_many; a missing or stale pure_core raises NativeCutPolicyError with no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/pure_core/src/curvex_cut_policy.rs::overlap_candidates_keep_points_up_to_the_tolerance_outside_the_box",
+          "native/pure_core/src/curvex_cut_policy.rs::overlap_exports_answer_and_leave_outputs_alone_when_refused",
+          "spike/test_trim_split_once.py",
+          "spike/test_cut_policy.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/curvex_cut_policy.rs overlap_candidates(): the box not widened by tol on either side, a point exactly at the tolerance dropped on either side, or the z axis not checked: overlap_candidates_keep_points_up_to_the_tolerance_outside_the_box RED each time, restored GREEN",
+          "narwhal3d/intersect.py _detect_overlap: box corners swapped, or every sample searched: spike/test_trim_split_once.py RED each time, restored GREEN"
+        ]
+      },
+      "issue": 306
+    },
+    {
+      "id": "intersect-overlap-run-inline",
+      "python_file": "narwhal3d/intersect.py",
+      "native_adapter": "narwhal3d/native_cut_policy.py",
+      "status": "retired",
+      "symbols": [
+        "_detect_overlap"
+      ],
+      "bytes": 765,
+      "native_replacement": "native/pure_core/src/curvex_cut_policy.rs narwhal_pure_core_cut_policy_overlap_run_v1",
+      "reachable": "none: the longest-run search, its three-sample rule and the end parameters come only from native_cut_policy.overlap_run",
+      "evidence": {
+        "tests": [
+          "native/pure_core/src/curvex_cut_policy.rs::overlap_run_needs_three_samples_in_a_row_on_the_curve",
+          "native/pure_core/src/curvex_cut_policy.rs::overlap_run_takes_the_longest_run_and_the_first_of_equals",
+          "native/pure_core/src/curvex_cut_policy.rs::overlap_run_refuses_samples_that_are_not_ascending_or_in_range",
+          "native/pure_core/src/curvex_cut_policy.rs::overlap_exports_answer_and_leave_outputs_alone_when_refused",
+          "spike/test_trim_split_once.py",
+          "spike/test_cut_policy.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/curvex_cut_policy.rs overlap_run(): two samples enough, the tolerance made exclusive, a distance that is not a number accepted, gaps ignored, or the end one step late: overlap_run_needs_three_samples_in_a_row_on_the_curve RED each time, restored GREEN",
+          "native/pure_core/src/curvex_cut_policy.rs overlap_run(): the last of equal runs taken: overlap_run_takes_the_longest_run_and_the_first_of_equals RED, restored GREEN",
+          "narwhal3d/intersect.py _detect_overlap: domain ends swapped, either end reported twice, or 60 samples: spike/test_trim_split_once.py RED each time, restored GREEN"
+        ]
+      },
+      "issue": 306,
+      "note": "Inline retirement: _detect_overlap stays as the host glue that reads the domain, bounding box, samples and closest points through the SDK.",
+      "inline": true
+    },
+    {
       "id": "intersect-cut-policy-inline",
       "python_file": "narwhal3d/intersect.py",
       "symbols": [

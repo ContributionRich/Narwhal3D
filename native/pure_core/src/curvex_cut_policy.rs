@@ -10,7 +10,9 @@
 //! * overlap departure cut selection (`overlap_cut_params`),
 //! * near-coincident parameter deduplication (`dedupe_params`),
 //! * ignoring cuts at the curve's own ends and closed-curve seam opening (`plan_splits`),
-//! * nearest-piece selection for Trim (`trim_select`).
+//! * nearest-piece selection for Trim (`trim_select`),
+//! * which samples of one curve can lie on another, and the stretch of them that makes an
+//!   overlap rather than a touch (`overlap_candidates`, `overlap_run`; Issue #306).
 
 use crate::{checked_slice, curvex, raw_span_is_valid};
 use std::mem::size_of;
@@ -23,6 +25,9 @@ pub const ERR_INPUT: i32 = -2;
 
 pub const DEFAULT_OVERLAP_SAMPLES: usize = 120;
 pub const MAX_CUT_PARAMS: usize = 262_144;
+/// Consecutive samples that must lie on the other curve before it is an overlap: a crossing
+/// or a tangency touches it at one isolated parameter.
+pub const OVERLAP_MIN_RUN: usize = 3;
 
 const SPAN_DEDUPE_REL: f64 = 1e-7;
 const END_SNAP_REL: f64 = 1e-6;
@@ -602,6 +607,56 @@ pub fn trim_select(distances: &[f64]) -> Result<TrimSelection, CutPolicyError> {
     })
 }
 
+/// Indices of the `points` that can lie within `tol` of a curve whose bounding box is
+/// `lo`..`hi`.
+///
+/// The box contains the whole curve, so a point more than `tol` outside it along any axis is
+/// more than `tol` from the curve and needs no closest-point search. A point exactly `tol`
+/// outside is kept, and so is one that cannot be compared (NaN): the search answers those.
+#[must_use]
+pub fn overlap_candidates(points: &[[f64; 3]], lo: [f64; 3], hi: [f64; 3], tol: f64) -> Vec<usize> {
+    let beyond = |p: &[f64; 3]| (0..3).any(|k| p[k] < lo[k] - tol || p[k] > hi[k] + tol);
+    (0..points.len()).filter(|&i| !beyond(&points[i])).collect()
+}
+
+/// The parameters where one curve starts and stops lying on another, or `None` when it only
+/// touches it.
+///
+/// The curve on `t0`..`t1` was sampled at `samples + 1` even steps. `near` holds ascending
+/// sample indices and `distances` how far each is from the other curve; every other sample
+/// is off it. The longest run of consecutive samples within `tol` wins, the first of equals,
+/// and it must hold [`OVERLAP_MIN_RUN`] samples. Both ends are sample parameters, so each is
+/// within one step of the true end.
+pub fn overlap_run(
+    t0: f64,
+    t1: f64,
+    tol: f64,
+    samples: usize,
+    near: &[usize],
+    distances: &[f64],
+) -> Result<Option<(f64, f64)>, CutPolicyError> {
+    if samples == 0
+        || near.len() != distances.len()
+        || near.windows(2).any(|w| w[0] >= w[1])
+        || near.last().is_some_and(|&i| i > samples)
+    {
+        return Err(CutPolicyError::InvalidInput);
+    }
+    let (mut best, mut current) = ((0, 0), (0, 0)); // (first sample, length)
+    for (&i, _) in near.iter().zip(distances).filter(|(_, &d)| d <= tol) {
+        current = if current.1 > 0 && current.0 + current.1 == i {
+            (current.0, current.1 + 1)
+        } else {
+            (i, 1)
+        };
+        if current.1 > best.1 {
+            best = current;
+        }
+    }
+    let at = |i: usize| t0 + (t1 - t0) * i as f64 / samples as f64;
+    Ok((best.1 >= OVERLAP_MIN_RUN).then(|| (at(best.0), at(best.0 + best.1 - 1))))
+}
+
 fn byte_span<T>(ptr: *const T, len: usize) -> Option<(usize, usize)> {
     if len == 0 {
         return Some((0, 0));
@@ -985,6 +1040,114 @@ pub unsafe extern "C" fn narwhal_pure_core_cut_policy_trim_select_v1(
         if need > 0 {
             ptr::copy_nonoverlapping(sel.kept_indices.as_ptr(), out_kept_indices, need);
         }
+    }
+    OK
+}
+
+/// Write the indices of the points that can lie on a curve, given its bounding box
+/// (`min` then `max`), across the C ABI. See [`overlap_candidates`].
+///
+/// # Safety
+/// `points` must be readable for `3 * count` values and `bbox` for 6; `out_indices` must be
+/// writable for `count` values and `out_len` for one. The outputs must be disjoint from the
+/// inputs and from each other.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_cut_policy_overlap_candidates_v1(
+    points: *const f64,
+    count: usize,
+    bbox: *const f64,
+    tol: f64,
+    out_indices: *mut usize,
+    out_len: *mut usize,
+) -> i32 {
+    if count > MAX_CUT_PARAMS
+        || !raw_span_is_valid(points, 3 * count)
+        || !raw_span_is_valid(bbox, 6)
+        || !raw_span_is_valid(out_indices.cast_const(), count)
+        || !raw_span_is_valid(out_len.cast_const(), 1)
+    {
+        return ERR_ABI;
+    }
+    let (Some(points_span), Some(box_span), Some(out_span), Some(len_span)) = (
+        byte_span(points, 3 * count),
+        byte_span(bbox, 6),
+        byte_span(out_indices.cast_const(), count),
+        byte_span(out_len.cast_const(), 1),
+    ) else {
+        return ERR_ABI;
+    };
+    if has_buffer_overlap(&[points_span, box_span], &[out_span, len_span]) {
+        return ERR_ABI;
+    }
+    let (Some(flat), Some(b)) = (unsafe { checked_slice(points, 3 * count) }, unsafe {
+        checked_slice(bbox, 6)
+    }) else {
+        return ERR_ABI;
+    };
+    let points: Vec<[f64; 3]> = flat.chunks_exact(3).map(|p| [p[0], p[1], p[2]]).collect();
+    let near = overlap_candidates(&points, [b[0], b[1], b[2]], [b[3], b[4], b[5]], tol);
+    unsafe {
+        if !near.is_empty() {
+            ptr::copy_nonoverlapping(near.as_ptr(), out_indices, near.len());
+        }
+        ptr::write(out_len, near.len());
+    }
+    OK
+}
+
+/// Write the overlap's start and end parameters, or only `out_found = 0`, across the C ABI.
+/// See [`overlap_run`].
+///
+/// # Safety
+/// `near` and `distances` must be readable for `count` values; `out_ends` must be writable
+/// for two values and `out_found` for one. The outputs must be disjoint from the inputs and
+/// from each other.
+#[cfg_attr(feature = "c-abi", no_mangle)]
+pub unsafe extern "C" fn narwhal_pure_core_cut_policy_overlap_run_v1(
+    t0: f64,
+    t1: f64,
+    tol: f64,
+    samples: usize,
+    near: *const usize,
+    distances: *const f64,
+    count: usize,
+    out_ends: *mut f64,
+    out_found: *mut u8,
+) -> i32 {
+    if count > MAX_CUT_PARAMS
+        || !raw_span_is_valid(near, count)
+        || !raw_span_is_valid(distances, count)
+        || !raw_span_is_valid(out_ends.cast_const(), 2)
+        || !raw_span_is_valid(out_found.cast_const(), 1)
+    {
+        return ERR_ABI;
+    }
+    let (Some(near_span), Some(dist_span), Some(ends_span), Some(found_span)) = (
+        byte_span(near, count),
+        byte_span(distances, count),
+        byte_span(out_ends.cast_const(), 2),
+        byte_span(out_found.cast_const(), 1),
+    ) else {
+        return ERR_ABI;
+    };
+    if has_buffer_overlap(&[near_span, dist_span], &[ends_span, found_span]) {
+        return ERR_ABI;
+    }
+    let (Some(near), Some(distances)) = (unsafe { checked_slice(near, count) }, unsafe {
+        checked_slice(distances, count)
+    }) else {
+        return ERR_ABI;
+    };
+    let run = match overlap_run(t0, t1, tol, samples, near, distances) {
+        Ok(run) => run,
+        Err(err) => return err.code(),
+    };
+    unsafe {
+        if let Some((start, end)) = run {
+            ptr::write(out_ends, start);
+            ptr::write(out_ends.add(1), end);
+        }
+        ptr::write(out_found, u8::from(run.is_some()));
     }
     OK
 }
@@ -1389,6 +1552,123 @@ mod tests {
         assert_eq!(out_len, 777);
         assert_eq!(rejoin, 0x55u8);
         assert_eq!(out_buf[0].to_bits(), 0xDEAD_BEEF_DEAD_BEEFu64);
+    }
+
+    // Expected values below are worked out by hand from the rule, not taken from any output.
+
+    #[test]
+    fn overlap_candidates_keep_points_up_to_the_tolerance_outside_the_box() {
+        let (lo, hi) = ([0.0; 3], [1.0; 3]);
+        // tol = 1/8 and both limits, -1/8 and 9/8, are exact doubles.
+        for axis in 0..3 {
+            for (limit, outside) in [
+                (-0.125, (-0.125f64).next_down()),
+                (1.125, 1.125f64.next_up()),
+            ] {
+                let mut at = [0.5; 3];
+                at[axis] = limit;
+                let mut past = at;
+                past[axis] = outside;
+                assert_eq!(overlap_candidates(&[past, at, past], lo, hi, 0.125), [1]);
+            }
+        }
+        // A curve that lies in the plane z = 0 has a flat box. A second curve that touches it
+        // from 1e-7 above is inside a 1e-6 tolerance and must still be searched.
+        let flat = [1.0, 1.0, 0.0];
+        assert_eq!(overlap_candidates(&[[0.5, 0.5, 1e-7]], lo, flat, 1e-6), [0]);
+        assert!(overlap_candidates(&[[0.5, 0.5, 1e-7]], lo, flat, 0.0).is_empty());
+        assert_eq!(overlap_candidates(&[[f64::NAN; 3]], lo, hi, 0.125), [0]);
+        assert!(overlap_candidates(&[], lo, hi, 0.125).is_empty());
+    }
+
+    #[test]
+    fn overlap_run_needs_three_samples_in_a_row_on_the_curve() {
+        // The domain 2..12 in 10 steps puts sample i at 2 + i.
+        let run = |near: &[usize], d: &[f64]| overlap_run(2.0, 12.0, 0.5, 10, near, d).unwrap();
+        assert_eq!(run(&[4, 5, 6], &[0.0; 3]), Some((6.0, 8.0)));
+        assert_eq!(run(&[4, 5], &[0.0; 2]), None); // a touch
+        assert_eq!(run(&[1, 2, 4, 5], &[0.0; 4]), None); // sample 3 is off the curve
+        assert_eq!(run(&[], &[]), None);
+        // On the curve at exactly the tolerance, off it one step beyond, and off it when the
+        // distance is not a number.
+        assert_eq!(run(&[4, 5, 6], &[0.5; 3]), Some((6.0, 8.0)));
+        assert_eq!(run(&[4, 5, 6], &[0.0, 0.5f64.next_up(), 0.0]), None);
+        assert_eq!(run(&[4, 5, 6], &[0.0, f64::NAN, 0.0]), None);
+        // Both curve ends count, and a curve on the other all along gives its whole domain.
+        let all: Vec<usize> = (0..=10).collect();
+        assert_eq!(run(&all, &[0.0; 11]), Some((2.0, 12.0)));
+    }
+
+    #[test]
+    fn overlap_run_takes_the_longest_run_and_the_first_of_equals() {
+        let run =
+            |near: &[usize]| overlap_run(0.0, 10.0, 0.5, 10, near, &vec![0.0; near.len()]).unwrap();
+        assert_eq!(run(&[0, 1, 2, 5, 6, 7, 8]), Some((5.0, 8.0)));
+        assert_eq!(run(&[0, 1, 2, 3, 6, 7, 8]), Some((0.0, 3.0)));
+        assert_eq!(run(&[1, 2, 3, 6, 7, 8]), Some((1.0, 3.0)));
+    }
+
+    #[test]
+    fn overlap_run_refuses_samples_that_are_not_ascending_or_in_range() {
+        for (samples, near, d) in [
+            (0, &[][..], &[][..]),
+            (10, &[1, 2], &[0.0]),
+            (10, &[2, 1], &[0.0; 2]),
+            (10, &[2, 2], &[0.0; 2]),
+            (10, &[11], &[0.0]),
+        ] {
+            let got = overlap_run(0.0, 1.0, 0.5, samples, near, d);
+            assert_eq!(got, Err(CutPolicyError::InvalidInput), "{samples} {near:?}");
+        }
+    }
+
+    #[test]
+    fn overlap_exports_answer_and_leave_outputs_alone_when_refused() {
+        let points = [0.5, 0.5, 0.5, 9.0, 0.5, 0.5, 1.0, 1.0, 1.0];
+        let bbox = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        let (mut indices, mut len) = ([77usize; 3], 77usize);
+        let candidates = |points: *const f64, count, indices: *mut usize, len: *mut usize| unsafe {
+            narwhal_pure_core_cut_policy_overlap_candidates_v1(
+                points,
+                count,
+                bbox.as_ptr(),
+                0.0,
+                indices,
+                len,
+            )
+        };
+        let null = ptr::null();
+        assert_eq!(candidates(null, 3, indices.as_mut_ptr(), &mut len), ERR_ABI);
+        let too_many = MAX_CUT_PARAMS + 1;
+        let refused = candidates(points.as_ptr(), too_many, indices.as_mut_ptr(), &mut len);
+        assert_eq!((refused, indices, len), (ERR_ABI, [77; 3], 77));
+        let first = indices.as_mut_ptr();
+        assert_eq!(candidates(points.as_ptr(), 3, first, first), ERR_ABI);
+        assert_eq!(candidates(points.as_ptr(), 3, first, &mut len), OK);
+        assert_eq!((indices, len), ([0, 2, 77], 2));
+
+        let (mut ends, mut found) = ([77.0; 2], 77u8);
+        let run = |near: &[usize], ends: *mut f64, found: *mut u8| unsafe {
+            let zeros = [0.0; 4];
+            narwhal_pure_core_cut_policy_overlap_run_v1(
+                2.0,
+                12.0,
+                0.5,
+                10,
+                near.as_ptr(),
+                zeros.as_ptr(),
+                near.len(),
+                ends,
+                found,
+            )
+        };
+        assert_eq!(run(&[4, 3], ends.as_mut_ptr(), &mut found), ERR_INPUT);
+        assert_eq!(run(&[4], ptr::null_mut(), &mut found), ERR_ABI);
+        assert_eq!((ends, found), ([77.0; 2], 77));
+        assert_eq!(run(&[4, 5], ends.as_mut_ptr(), &mut found), OK);
+        assert_eq!((ends, found), ([77.0; 2], 0));
+        assert_eq!(run(&[4, 5, 6], ends.as_mut_ptr(), &mut found), OK);
+        assert_eq!((ends, found), ([6.0, 8.0], 1));
     }
 
     fn line_shape(from: [f64; 3], to: [f64; 3]) -> curvex::Shape {

@@ -414,5 +414,7 @@ library retains the existing recursion/callback route. Windows execution of
 these new direct polyline routes is not qualified and remains disabled, even when
 the exports are compiled. Bit parity on the recorded witnesses is not a claim of
 complete CAD-command equivalence or certified global intersection/distance error.
-The overlap test batches existing nearest-point queries, preserving strict box
-pruning at tolerance, boundary samples and the per-query fallback on refusal.
+The overlap test is Rust's (`curvex_cut_policy.rs`): it keeps the samples within
+tolerance of the other curve's box, the limit included, and calls three or more
+in a row on that curve an overlap. The nearest points between those two steps come
+from one batch query, and a refusal raises by name.
