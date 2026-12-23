@@ -12,20 +12,14 @@ while everything that touches the model stays on the main thread:
   2. VALIDATE + PACK (background thread, `narwhal_document._validate_and_pack`). The
      thread only waits on subprocesses, which releases the GIL. `pack` writes the
      target atomically, so a target is never partial.
-  3. FINISH (main thread, from `poll`): Rust decides what the result means and this
-     applies it. The document is marked saved AS OF THE STAGED STATE -- if it was
-     edited meanwhile it stays modified. A refusal is repaired by
-     `narwhal_document._recover_from_refusal` on the current model, exactly as
+  3. FINISH (main thread, from `poll`): the document is marked saved AS OF THE STAGED
+     STATE -- if it was edited meanwhile it stays modified. A refusal is repaired as
      `save_model` does, then re-staged and validated again in the background.
 
-Rust application-core (`save_jobs.rs`) owns request order (one active save and one newest
-pending user save; busy AutoSave declines), each job's state, the bound on re-staging,
-what a finished save marks as saved, failures and the state an AutoSave protects.
-Python retains only opaque host payloads, Blender scheduling and exact-kernel repair
-callbacks. There is no Python queue policy.
-The original Python coordinator is backed up outside application imports.
-AutoSave never queues behind a user save (the caller retries later). Application Exit
-polls the native shutdown policy without joining workers. Native exit_pre remains
+Rust (`application_core/src/save_jobs.rs`) decides request order, what a finished save
+means and marks as saved, re-staging, failures and what an AutoSave protects. Python
+keeps host payloads, Blender scheduling and exact-kernel repair callbacks.
+Application Exit polls the native shutdown policy without joining workers. exit_pre is
 a synchronous last resort: that host callback cannot defer or cancel shutdown.
 
 Headless (no `install`) nothing here runs: `file_commands` saves synchronously.
@@ -116,7 +110,7 @@ class _Job:
         self.notes = []
         self.attempts = {}
         self.limits = {}
-        self.snapshot = None         # the staged state Rust decides against
+        self.snapshot = None
         self.preview = None          # file_preview.Content of the staged state
         self.saved = None            # file_preview.stamp of the packed file
         self.staged = None
@@ -175,11 +169,9 @@ def _mark_saved(app, job, action):
         app.mark_saved(job.target)
         return
     app.doc_path = job.target
-    if action == 'saved_staged':
-        # The same three fields `AppState.mark_saved` writes, as of the staged state.
-        marks = job.snapshot
-        app._saved_serial, app._saved_history_state, app._saved_uncertain_generation = (
-            marks['serial'], marks['state'], marks['generation'])
+    if action == 'saved_staged':        # what `mark_saved` writes, as of the staged state
+        _, app._saved_serial, app._saved_history_state, app._saved_uncertain_generation = (
+            job.snapshot.values())
 
 
 def request_save(target, kind=USER):
@@ -326,7 +318,6 @@ def _complete(job):
         _fail(job, narwhal_document.NarwhalDocumentError(
             f"{exc} (the document was closed before it could be repaired)"))
     elif action == 'restage':
-        # Edited while it was being validated: what was refused no longer exists.
         _stage_and_launch(job)
     elif action == 'repair':
         try:
@@ -426,7 +417,7 @@ def poll():
 
 def drain(timeout=None):
     """Finish every save on THIS (the main) thread: the running one, any repair and
-    re-validation it needs, then a queued USER save. Rust never queues an AutoSave behind busy work. Returns False if `timeout` seconds pass first --
+    re-validation it needs, then a queued USER save. Returns False if `timeout` seconds pass first --
     the running save is then left to finish on its own; nothing is half-written."""
     deadline = None if timeout is None else time.monotonic() + timeout
     while busy():
