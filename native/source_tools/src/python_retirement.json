@@ -12820,6 +12820,66 @@
       },
       "issue": 1299,
       "note": "The module only forwarded to native_coil and built the curve with coil.curve_from_plan; its force_native no-op is gone. Expected values are cosh 1, sinh 1 and cosh 0.5 for a chain of span 2 and parameter 1, not captured output."
+    },
+    {
+      "id": "pick-view-ray",
+      "python_file": "narwhal3d/pick_candidates.py",
+      "symbols": [
+        "_view_ray"
+      ],
+      "bytes": 662,
+      "native_adapter": "narwhal3d/native_selection.py",
+      "native_replacement": "native/selection_core/src/pick_order.rs",
+      "status": "retired",
+      "reachable": "none: libnarwhal_selection_core is required (every pick decision raises SelectionCoreUnavailable by name when the library is missing or lacks an export, and SelectionCoreFault when it refuses its input); no Python ordering, depth comparison or view ray remains",
+      "evidence": {
+        "tests": [
+          "native/selection_core/src/pick_order.rs::orthographic_ray_runs_from_near_to_far_plane",
+          "native/selection_core/src/pick_order.rs::perspective_ray_starts_on_the_near_plane"
+        ],
+        "mutants": [
+          "native/selection_core/src/pick_order.rs view_ray starting before the near plane (clip z -3): both view-ray tests and faces_before_the_near_plane_and_hits_outside_the_region_do_not_count RED"
+        ]
+      },
+      "issue": 1232
+    },
+    {
+      "id": "overlap-pick-decisions",
+      "python_file": "narwhal3d/pick_candidates.py",
+      "symbols": [
+        "_reached_solids",
+        "at",
+        "rect_crossings"
+      ],
+      "bytes": 5460,
+      "native_adapter": "narwhal3d/native_selection.py",
+      "native_replacement": "native/selection_core/src/pick_order.rs narwhal_pick_hits_v1, narwhal_pick_padded_bounds_f64 and narwhal_pick_crossing_touched_v1",
+      "status": "retired",
+      "reachable": "none: libnarwhal_selection_core is required (every pick decision raises SelectionCoreUnavailable by name when the library is missing or lacks an export, and SelectionCoreFault when it refuses its input); no Python ordering, depth comparison or view ray remains",
+      "evidence": {
+        "tests": [
+          "native/selection_core/src/pick_order.rs::kind_beats_distance_beats_depth_beats_index",
+          "native/selection_core/src/pick_order.rs::a_candidate_counts_once_by_its_best_visible_hit",
+          "native/selection_core/src/pick_order.rs::depth_tolerance_is_relative_with_a_floor_and_widened_by_slack",
+          "native/selection_core/src/pick_order.rs::stacked_faces_offer_the_front_one_shaded_and_all_in_wireframe",
+          "native/selection_core/src/pick_order.rs::a_hit_is_hidden_by_what_covers_it_and_not_by_what_covers_the_cursor",
+          "native/selection_core/src/pick_order.rs::faces_before_the_near_plane_and_hits_outside_the_region_do_not_count",
+          "native/selection_core/src/pick_order.rs::crossing_window_inside_a_face_touches_it_and_an_empty_hole_does_not",
+          "native/selection_core/src/pick_order.rs::padded_bounds_follow_the_world_matrix",
+          "spike/test_pick_candidates.py",
+          "spike/test_pick_click_local.py"
+        ],
+        "mutants": [
+          "native/selection_core/src/pick_order.rs rank: kind order reversed, farther pixel first, deeper first, or later candidate first: kind_beats_distance_beats_depth_beats_index RED each time",
+          "native/selection_core/src/pick_order.rs nothing hidden, or occlusion judged at the cursor instead of the hit: a_hit_is_hidden_by_what_covers_it_and_not_by_what_covers_the_cursor RED",
+          "native/selection_core/src/occlusion.rs hidden: equal depths hidden, or ray slack ignored: depth_tolerance_is_relative_with_a_floor_and_widened_by_slack RED",
+          "native/selection_core/src/pick_order.rs crossing: missing evidence drops a shape, or the ray cast at the window edge: crossing_window_inside_a_face_touches_it_and_an_empty_hole_does_not RED",
+          "native/selection_core/src/pick_order.rs no reach padding, or the world translation dropped: padded_bounds_follow_the_world_matrix RED"
+        ]
+      },
+      "issue": 1232,
+      "note": "Inline retirement: the per-hit occlusion rays and depth comparison, the best-hit and priority sort (at), the padded bounds loop and REACH_PAD (_reached_solids) and the missed-shape loop (rect_crossings) were deleted. The host functions remain to read Blender display data, cache it and build candidates. The narwhal_occlusion_ray_f64 export and its adapter are gone; the clip is internal to the pick.",
+      "inline": true
     }
   ],
   "tooling_entries": [
@@ -13177,66 +13237,6 @@
         ]
       },
       "issue": null
-    },
-    {
-      "id": "pick-view-ray",
-      "python_file": "narwhal3d/pick_candidates.py",
-      "symbols": [
-        "_view_ray"
-      ],
-      "bytes": 662,
-      "native_adapter": "narwhal3d/native_selection.py",
-      "native_replacement": "native/selection_core/src/pick_order.rs",
-      "status": "retired",
-      "reachable": "none: libnarwhal_selection_core is required (every pick decision raises SelectionCoreUnavailable by name when the library is missing or lacks an export, and SelectionCoreFault when it refuses its input); no Python ordering, depth comparison or view ray remains",
-      "evidence": {
-        "tests": [
-          "native/selection_core/src/pick_order.rs::orthographic_ray_runs_from_near_to_far_plane",
-          "native/selection_core/src/pick_order.rs::perspective_ray_starts_on_the_near_plane"
-        ],
-        "mutants": [
-          "native/selection_core/src/pick_order.rs view_ray starting before the near plane (clip z -3): both view-ray tests and faces_before_the_near_plane_and_hits_outside_the_region_do_not_count RED"
-        ]
-      },
-      "issue": 1232
-    },
-    {
-      "id": "overlap-pick-decisions",
-      "python_file": "narwhal3d/pick_candidates.py",
-      "symbols": [
-        "_reached_solids",
-        "at",
-        "rect_crossings"
-      ],
-      "bytes": 5460,
-      "native_adapter": "narwhal3d/native_selection.py",
-      "native_replacement": "native/selection_core/src/pick_order.rs narwhal_pick_hits_v1, narwhal_pick_padded_bounds_f64 and narwhal_pick_crossing_touched_v1",
-      "status": "retired",
-      "reachable": "none: libnarwhal_selection_core is required (every pick decision raises SelectionCoreUnavailable by name when the library is missing or lacks an export, and SelectionCoreFault when it refuses its input); no Python ordering, depth comparison or view ray remains",
-      "evidence": {
-        "tests": [
-          "native/selection_core/src/pick_order.rs::kind_beats_distance_beats_depth_beats_index",
-          "native/selection_core/src/pick_order.rs::a_candidate_counts_once_by_its_best_visible_hit",
-          "native/selection_core/src/pick_order.rs::depth_tolerance_is_relative_with_a_floor_and_widened_by_slack",
-          "native/selection_core/src/pick_order.rs::stacked_faces_offer_the_front_one_shaded_and_all_in_wireframe",
-          "native/selection_core/src/pick_order.rs::a_hit_is_hidden_by_what_covers_it_and_not_by_what_covers_the_cursor",
-          "native/selection_core/src/pick_order.rs::faces_before_the_near_plane_and_hits_outside_the_region_do_not_count",
-          "native/selection_core/src/pick_order.rs::crossing_window_inside_a_face_touches_it_and_an_empty_hole_does_not",
-          "native/selection_core/src/pick_order.rs::padded_bounds_follow_the_world_matrix",
-          "spike/test_pick_candidates.py",
-          "spike/test_pick_click_local.py"
-        ],
-        "mutants": [
-          "native/selection_core/src/pick_order.rs rank: kind order reversed, farther pixel first, deeper first, or later candidate first: kind_beats_distance_beats_depth_beats_index RED each time",
-          "native/selection_core/src/pick_order.rs nothing hidden, or occlusion judged at the cursor instead of the hit: a_hit_is_hidden_by_what_covers_it_and_not_by_what_covers_the_cursor RED",
-          "native/selection_core/src/occlusion.rs hidden: equal depths hidden, or ray slack ignored: depth_tolerance_is_relative_with_a_floor_and_widened_by_slack RED",
-          "native/selection_core/src/pick_order.rs crossing: missing evidence drops a shape, or the ray cast at the window edge: crossing_window_inside_a_face_touches_it_and_an_empty_hole_does_not RED",
-          "native/selection_core/src/pick_order.rs no reach padding, or the world translation dropped: padded_bounds_follow_the_world_matrix RED"
-        ]
-      },
-      "issue": 1232,
-      "note": "Inline retirement: the per-hit occlusion rays and depth comparison, the best-hit and priority sort (at), the padded bounds loop and REACH_PAD (_reached_solids) and the missed-shape loop (rect_crossings) were deleted. The host functions remain to read Blender display data, cache it and build candidates. The narwhal_occlusion_ray_f64 export and its adapter are gone; the clip is internal to the pick.",
-      "inline": true
     }
   ]
 }
