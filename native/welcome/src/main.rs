@@ -76,6 +76,31 @@ enum RuntimeEvent {
     StartupRejected(String),
     Exited(i32),
     Failed(String),
+    /// A runtime stderr line that explains a failure (`runtime_diagnostic`).
+    Diagnostic(String),
+}
+
+/// The text the user should see if the runtime dies: its own `narwhal-host: ...` error
+/// line (the runtime's fatal-error form), else any non-log line. Bracketed log lines
+/// (`[narwhal-host] ...`) are progress, not reasons.
+fn runtime_diagnostic(line: &str) -> Option<String> {
+    let line = line.trim();
+    if line.is_empty() || line.starts_with('[') {
+        return None;
+    }
+    Some(
+        line.strip_prefix("narwhal-host: ")
+            .unwrap_or(line)
+            .to_owned(),
+    )
+}
+
+/// The welcome's status line for a runtime that exited before it was ready.
+fn closed_during_startup(code: i32, diagnostic: Option<&str>) -> String {
+    match diagnostic {
+        Some(reason) => format!("Narwhal could not start: {reason}"),
+        None => format!("Narwhal closed during startup (status {code})"),
+    }
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -222,6 +247,8 @@ impl PendingRequest {
 }
 
 struct WelcomeApp {
+    /// The runtime's last explanatory stderr line (shown if it exits during startup).
+    last_diagnostic: Option<String>,
     theme: theme::Theme,
     tab: Tab,
     recent: Vec<PathBuf>,
@@ -1489,7 +1516,7 @@ fn spawn_runtime(
         .take()
         .ok_or("could not monitor Narwhal startup")?;
     let ready_sender = sender.clone();
-    std::thread::spawn(move || {
+    let reader_thread = std::thread::spawn(move || {
         let reader = BufReader::new(stderr);
         let mut readiness = RuntimeReadiness::default();
         for line in reader.lines().map_while(Result::ok) {
@@ -1500,13 +1527,30 @@ fn spawn_runtime(
                 )));
             }
             eprintln!("{line}");
+            if let Some(reason) = runtime_diagnostic(&line) {
+                let _ = ready_sender.send(RuntimeEvent::Diagnostic(reason));
+            }
             if readiness.observe(&line) {
                 eprintln!("[narwhal-welcome] runtime ready");
                 let _ = ready_sender.send(RuntimeEvent::Ready);
             }
         }
     });
-    std::thread::spawn(move || supervise_child(child, sender, cancel_child, exit_code));
+    // The exit is forwarded only after stderr is drained (bounded), so the reason the
+    // runtime printed reaches the welcome before its exit status does.
+    let (exit_sender, exits) = mpsc::channel();
+    std::thread::spawn(move || supervise_child(child, exit_sender, cancel_child, exit_code));
+    std::thread::spawn(move || {
+        for event in exits {
+            if matches!(event, RuntimeEvent::Exited(_)) {
+                let until = Instant::now() + Duration::from_secs(2);
+                while !reader_thread.is_finished() && Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+            let _ = sender.send(event);
+        }
+    });
     Ok(())
 }
 
@@ -1560,6 +1604,7 @@ impl WelcomeApp {
             ready: false,
             child_exited: false,
             status: "Preparing Narwhal 3D…".to_owned(),
+            last_diagnostic: None,
             current_version,
             installed,
             update_check_started: recovery_pending,
@@ -1719,9 +1764,10 @@ impl WelcomeApp {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                     }
                     if self.lifetime.fade_started.is_none() {
-                        self.status = format!("Narwhal closed during startup (status {code})");
+                        self.status = closed_during_startup(code, self.last_diagnostic.as_deref());
                     }
                 }
+                RuntimeEvent::Diagnostic(line) => self.last_diagnostic = Some(line),
                 RuntimeEvent::Failed(error) => {
                     self.status = error.clone();
                     self.update_message = Some(error);
@@ -2776,6 +2822,7 @@ mod tests {
             ready: false,
             child_exited: false,
             status: String::new(),
+            last_diagnostic: None,
             current_version: Some("0.4.99".into()),
             installed: None,
             update_check_started: true,
@@ -2838,6 +2885,40 @@ mod tests {
             used.height(),
             SIDEBAR_SIZE[1]
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    /// Realenv hunt #2: a runtime that dies during startup showed only "status 1"; the
+    /// welcome now shows the runtime's own error line.
+    #[test]
+    fn startup_failure_shows_the_runtime_s_own_error() {
+        use super::*;
+        assert_eq!(runtime_diagnostic("[narwhal-host] ui ready"), None);
+        assert_eq!(runtime_diagnostic("  "), None);
+        let ctx = egui::Context::default();
+        let root = temporary_dir("startup-error");
+        let mut app = fixture_app(&ctx, &root);
+        for line in [
+            "[narwhal-host] starting",
+            "narwhal-host: Single instance: Permission denied (os error 13)",
+            "[narwhal-host] exiting",
+        ] {
+            if let Some(reason) = runtime_diagnostic(line) {
+                app.sender.send(RuntimeEvent::Diagnostic(reason)).unwrap();
+            }
+        }
+        app.sender.send(RuntimeEvent::Exited(1)).unwrap();
+        app.poll_runtime(&ctx);
+        assert_eq!(
+            app.status,
+            "Narwhal could not start: Single instance: Permission denied (os error 13)"
+        );
+        // Nothing explanatory printed: the status code is all there is.
+        let mut quiet = fixture_app(&ctx, &root);
+        quiet.sender.send(RuntimeEvent::Exited(1)).unwrap();
+        quiet.poll_runtime(&ctx);
+        assert_eq!(quiet.status, "Narwhal closed during startup (status 1)");
         fs::remove_dir_all(root).unwrap();
     }
 
