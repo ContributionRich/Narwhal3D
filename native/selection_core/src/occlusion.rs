@@ -77,83 +77,8 @@ pub(crate) fn occlusion_ray(
 }
 
 /// The shaded-pick rule: is a candidate at `depth` hidden behind `front_depth`?
-#[cfg(test)]
 pub(crate) fn hidden(depth: f64, front_depth: f64, slack: f64) -> bool {
     depth > front_depth + (1e-5 * front_depth.abs().max(1.0)).max(slack)
-}
-
-fn finite3(values: &[f64]) -> Option<[f64; 3]> {
-    if values.iter().all(|value| value.is_finite()) {
-        Some([values[0], values[1], values[2]])
-    } else {
-        None
-    }
-}
-
-/// C ABI for [`occlusion_ray`]. Writes `out[0..5] = origin xyz, limit, slack`.
-///
-/// Returns 1 when the caller must cast the clipped ray, 0 when nothing can occlude
-/// (only `out[4]`, the slack, is written), and a negative error for invalid input.
-///
-/// # Safety
-///
-/// `origin`, `direction`, `lower` and `upper` must each point to 3 readable f64
-/// values and `out` to 5 writable f64 values, correctly aligned and non-overlapping.
-#[no_mangle]
-pub unsafe extern "C" fn narwhal_occlusion_ray_f64(
-    origin_ptr: *const f64,
-    direction_ptr: *const f64,
-    limit: f64,
-    lower_ptr: *const f64,
-    upper_ptr: *const f64,
-    out_ptr: *mut f64,
-) -> i32 {
-    if origin_ptr.is_null()
-        || direction_ptr.is_null()
-        || lower_ptr.is_null()
-        || upper_ptr.is_null()
-        || out_ptr.is_null()
-    {
-        return crate::ERR_NULL;
-    }
-    let read = |pointer: *const f64| finite3(std::slice::from_raw_parts(pointer, 3));
-    let (Some(origin), Some(direction), Some(lower), Some(upper)) = (
-        read(origin_ptr),
-        read(direction_ptr),
-        read(lower_ptr),
-        read(upper_ptr),
-    ) else {
-        return crate::ERR_INPUT;
-    };
-    let length = direction
-        .iter()
-        .map(|value| value * value)
-        .sum::<f64>()
-        .sqrt();
-    if !limit.is_finite()
-        || limit < 0.0
-        || length.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater)
-        || (0..3).any(|axis| lower[axis] > upper[axis])
-    {
-        return crate::ERR_INPUT;
-    }
-    let out = std::slice::from_raw_parts_mut(out_ptr, 5);
-    match occlusion_ray(origin, direction, limit, lower, upper) {
-        Some(ray) => {
-            out[..3].copy_from_slice(&ray.origin);
-            out[3] = ray.limit;
-            out[4] = ray.slack;
-            1
-        }
-        None => {
-            let magnitude = lower
-                .iter()
-                .chain(upper.iter())
-                .fold(0.0_f64, |acc, value| acc.max(value.abs()));
-            out[4] = f32_slack(magnitude);
-            0
-        }
-    }
 }
 
 #[cfg(test)]
@@ -300,61 +225,5 @@ mod tests {
         assert_eq!(occlusion_ray(far_off, direction, limit, LOWER, UPPER), None);
         // A ray that stops before the bounds cannot be occluded either.
         assert_eq!(occlusion_ray(origin, direction, 10.0, LOWER, UPPER), None);
-    }
-
-    #[test]
-    fn abi_rejects_invalid_input_and_reports_rays() {
-        let (origin, direction, limit, _eye) = scene(1e5, [310.0, 310.0, 10.0]);
-        let mut out = [f64::NAN; 5];
-        unsafe {
-            let call = |o: &[f64; 3],
-                        d: &[f64; 3],
-                        l: f64,
-                        lo: &[f64; 3],
-                        hi: &[f64; 3],
-                        out: &mut [f64; 5]| {
-                narwhal_occlusion_ray_f64(
-                    o.as_ptr(),
-                    d.as_ptr(),
-                    l,
-                    lo.as_ptr(),
-                    hi.as_ptr(),
-                    out.as_mut_ptr(),
-                )
-            };
-            assert_eq!(
-                call(&origin, &direction, limit, &LOWER, &UPPER, &mut out),
-                1
-            );
-            assert_eq!(
-                out[3],
-                occlusion_ray(origin, direction, limit, LOWER, UPPER)
-                    .unwrap()
-                    .limit
-            );
-            assert_eq!(
-                call(&origin, &[0.0; 3], limit, &LOWER, &UPPER, &mut out),
-                crate::ERR_INPUT
-            );
-            assert_eq!(
-                call(&origin, &direction, f64::NAN, &LOWER, &UPPER, &mut out),
-                crate::ERR_INPUT
-            );
-            assert_eq!(
-                call(&origin, &direction, limit, &UPPER, &LOWER, &mut out),
-                crate::ERR_INPUT
-            );
-            assert_eq!(
-                narwhal_occlusion_ray_f64(
-                    std::ptr::null(),
-                    direction.as_ptr(),
-                    limit,
-                    LOWER.as_ptr(),
-                    UPPER.as_ptr(),
-                    out.as_mut_ptr()
-                ),
-                crate::ERR_NULL
-            );
-        }
     }
 }

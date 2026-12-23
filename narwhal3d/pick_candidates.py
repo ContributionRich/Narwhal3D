@@ -1,11 +1,10 @@
 """Display-only overlap candidates; exact document geometry is never changed.
 
-Python adapts Blender/document APIs and labels. Existing Rust batch projection /
-polyline distance does the numerical hit testing. Face-interior ray hits
-(including holes in the display triangulation) come from the Rust triangle BVH
-(`native_selection.TriangleBvh`); view rays use numpy.
-No kernel construction occurs on popup hover/draw. The existing scalar picker helpers are
-used only as a complete compatibility fallback without the optional Rust core.
+Python adapts Blender/document APIs and labels. The required Rust selection core does
+the numerical hit testing (batch projection / polyline distance, and the triangle BVH for
+face interiors, holes included) and every pick decision: what is hidden, the order of
+overlapping candidates, reach bounds and what a crossing window touches.
+No kernel construction occurs on popup hover/draw.
 """
 from dataclasses import dataclass
 
@@ -108,10 +107,6 @@ def _mesh_display(ob):
     return (edges, [tuple(vertices[i] for i in t.vertices) for t in mesh.loop_triangles])
 
 
-#: World padding of a solid's display bounds, as a fraction of its diagonal, before the
-#: reach test. Exact parts (edge samples, face triangles) and the display mesh are both
-#: inscribed in the same exact surfaces at display deflection, so they differ by far less.
-REACH_PAD = 0.02
 _bounds = {}
 
 
@@ -121,7 +116,7 @@ def _reached_solids(ui, names, display_keys, reach):
 
     Lets a pick extract exact parts only where it can possibly hit: a solid whose screen
     rectangle misses the aperture can neither be picked nor occlude the view ray through
-    it. Projection and the rectangle query are the Rust selection core's.
+    it. Padding, projection and the rectangle query are the Rust selection core's.
     """
     import bpy
     import numpy as np
@@ -138,13 +133,8 @@ def _reached_solids(ui, names, display_keys, reach):
             box = getattr(ob, 'bound_box', None) if ob is not None else None
             if key is None or key[0] is None or key[0][1] is None or box is None:
                 return None
-            world = np.asarray(ob.matrix_world, dtype=np.float64)
-            corners = np.asarray(box, dtype=np.float64) @ world[:3, :3].T + world[:3, 3]
-            lo = [min(c[i] for c in corners) for i in range(3)]
-            hi = [max(c[i] for c in corners) for i in range(3)]
-            pad = REACH_PAD * max(1e-9, sum((hi[i] - lo[i]) ** 2 for i in range(3)) ** 0.5) + 1e-6
-            known = (key, [v - pad for v in lo], [v + pad for v in hi])
-            _bounds[name] = known
+            known = _bounds[name] = (
+                key, *native_selection.padded_bounds(ob.matrix_world, box))
         lower.append(known[1])
         upper.append(known[2])
     rects = native_selection.screen_rects_from_aabbs(
@@ -339,37 +329,16 @@ def collect(ui, mode, reach=None):
     from .native_selection import TriangleBvh
     import numpy as np
     depth_tree = TriangleBvh(vertices) if vertices else None
-    # The occluders' bounds let the Rust core start each occlusion ray where it enters
-    # them, so the binary32 BVH works at scene magnitude, not at the clip distance.
-    depth_bounds = ((tuple(np.min(vertices, axis=0)), tuple(np.max(vertices, axis=0)))
-                    if vertices else None)
     lower = np.asarray([c.bounds[0] for c in out], dtype=np.float64).reshape(-1, 3)
     upper = np.asarray([c.bounds[1] for c in out], dtype=np.float64).reshape(-1, 3)
     packed_segments = (np.concatenate(arrays) if arrays else np.zeros((0, 2, 3)))
     result = (tuple(out), tuple(polylines), tuple(indices))
     _cache.update(rows=rows, revision=revision, signature=signature, candidates=result, depth_tree=depth_tree,
-                  depth_bounds=depth_bounds,
                   lower=lower, upper=upper, surface_view=None, local_key=None,
                   segment_lower=packed_segments.min(axis=1), segment_upper=packed_segments.max(axis=1),
                   segment_extent=np.ones(len(polylines), dtype=np.uint8),
                   candidate_extent=np.ones(len(out), dtype=np.uint8))
     return result
-
-
-def _view_ray(inverse, region, xy):
-    """``(origin, direction, length)`` of the view ray through region pixel ``xy``.
-
-    ``inverse`` is the inverted perspective matrix as a 4x4 numpy array."""
-    import numpy as np
-    # Start at the near clip plane, not behind clipped foreground geometry; the far
-    # plane bounds traversal too.
-    nx, ny = xy[0] * 2 / region.width - 1, xy[1] * 2 / region.height - 1
-    a = inverse @ np.array((nx, ny, -1.0, 1.0))
-    b = inverse @ np.array((nx, ny, 1.0, 1.0))
-    origin, end = a[:3] / a[3], b[:3] / b[3]
-    delta = end - origin
-    length = float(np.linalg.norm(delta))
-    return origin, delta / length, length
 
 
 def at(ui, area, space, region, x, y, mode='object'):
@@ -379,7 +348,6 @@ def at(ui, area, space, region, x, y, mode='object'):
     has no opaque face depth; shaded picks, including curves/points, cannot see
     through opaque display faces. Document geometry remains untouched.
     """
-    import numpy as np
     from . import native_selection
     rv = getattr(space, 'region_3d', None)
     if (rv is None or region is None
@@ -419,89 +387,14 @@ def at(ui, area, space, region, x, y, mode='object'):
         with_distances=True, clipped=True)
     if measured is None:  # the required core declined this view's data: no edge hits
         measured = (None,) * len(lines)
-    depth_tree = _cache['depth_tree'] if space.shading.type != 'WIREFRAME' else None
-    distances = {}
-    inverse = np.linalg.inv(np.asarray(rv.perspective_matrix, dtype=np.float64))
-
-    def ray_at(xy):
-        return _view_ray(inverse, region, xy)
-
-    bounds = _cache.get('depth_bounds')
-
-    def occlusion_hit(origin, direction, limit):
-        # MEASURED: from an orthographic near plane clip_end/2 away, Blender's binary32
-        # BVH misplaced an edge's own face by up to 19x the depth tolerance and culled
-        # it (FilletEdge one-click). Rust clips the ray to the occluders first.
-        start, length, slack = native_selection.occlusion_ray(
-            origin, direction, limit, *bounds)
-        if start is None:
-            return None, slack
-        return depth_tree.ray_cast(start, direction, length), slack
-
-    def record(index, point, distance, front=None):
-        # ``front``: ``(depth-BVH hit, slack)`` already cast along the very ray that found
-        # ``point``. A face-interior hit must be judged on that ray: re-projecting it and
-        # unprojecting a second binary32 ray lands elsewhere on an oblique face, and the
-        # face then hid itself (MEASURED: 1 of 4 face-centre clicks on a lone cube missed).
-        projected = ui._project_with_depth(region, rv, point)
-        if (projected is None or not (0 <= projected[0] < region.width
-                                     and 0 <= projected[1] < region.height)):
-            return
-        # Raycast at the actual tolerance hit, not the cursor centre. A tiny
-        # foreground face may cover one but not the other.
-        depth = ui._view_depth(rv, point)
-        if depth_tree is not None and front is not None:
-            front, ray_slack = front
-            if front is not None:
-                ray_depth = ui._view_depth(rv, front)
-                if depth > ray_depth + max(1e-5 * max(1.0, abs(ray_depth)), ray_slack):
-                    return
-        elif depth_tree is not None:
-            xy = projected[:2]
-            origin, direction, limit = ray_at(xy)
-            if not rv.is_perspective:
-                # Orthographic rays are parallel. Anchor the Blender BVH ray to
-                # its known world hit, avoiding the binary32 screen/unprojection
-                # round-trip that can put an edge behind its own face. Preserve
-                # the near plane, direction, far limit and occlusion tolerance.
-                target = np.asarray(point, dtype=np.float64)
-                origin = origin + target - (origin + direction * np.dot(target - origin, direction))
-            front, slack = occlusion_hit(origin, direction, limit)
-            if front is not None:
-                front_depth = ui._view_depth(rv, front)
-                # Equal depths must compare equal: an edge ON its own face is visible.
-                if depth > front_depth + max(1e-5 * max(1.0, abs(front_depth)), slack):
-                    return
-        old = distances.get(index)
-        if old is None or (distance, depth) < old:
-            distances[index] = (distance, depth)
-
-    for index, hit in zip(indices, measured):
-        if hit is not None and hit[1] <= tolerance:
-            record(index, hit[0], hit[1])
-
-    # Only a real triangle intersection can establish a face-interior hit.
-    origin, direction, limit = ray_at((x, y))
-    if bounds is not None:
-        # The face-interior hit is compared with the depth BVH: cast it from the same
-        # clipped start, or its own binary32 error could hide the face behind itself.
-        start, length, slack = native_selection.occlusion_ray(
-            origin, direction, limit, *bounds)
-        origin, limit = (np.asarray(start), length) if start is not None else (origin, None)
-    front = None
-    if depth_tree is not None and limit is not None:
-        # The nearest drawn face on the cursor ray, cast exactly like the candidates below.
-        front = (depth_tree.ray_cast(origin, direction, limit), slack)
-    for index in (reached if limit is not None else ()):
-        if candidates[index].tree is None or candidates[index].key[1] == 'Occluder':
-            continue
-        point = candidates[index].tree.ray_cast(origin, direction, limit)
-        if point is not None:
-            record(index, point, 0.0, front)
-    priority = {'Vertex': 0, 'Segment': 1, 'Edge': 2, 'Face': 3, 'Object': 4}
-    hits = [(index, distance, depth) for index, (distance, depth) in distances.items()]
-    hits.sort(key=lambda row: (priority[candidates[row[0]].key[1]], row[1], row[2], row[0]))
-    return [candidates[index] for index, _distance, _depth in hits]
+    edges = [(index, candidates[index].key[1], hit[1], hit[0])
+             for index, hit in zip(indices, measured)
+             if hit is not None and hit[1] <= tolerance]
+    faces = [(index, candidates[index].key[1], candidates[index].tree) for index in reached
+             if candidates[index].tree is not None and candidates[index].key[1] != 'Occluder']
+    return [candidates[index] for index in native_selection.pick_hits(
+        rv, region, (x, y), space.shading.type != 'WIREFRAME', edges, faces,
+        _cache['depth_tree'])]
 
 
 def rect_crossings(ui, region, rv, names, rect):
@@ -539,15 +432,7 @@ def rect_crossings(ui, region, rv, names, rect):
         region.width, region.height, rect)
     if statuses is None or len(statuses) != len(order):
         return names
-    x0, y0, x1, y1 = rect
-    import numpy as np
-    origin, direction, limit = _view_ray(
-        np.linalg.inv(np.asarray(rv.perspective_matrix, dtype=np.float64)), region, ((x0 + x1) / 2, (y0 + y1) / 2))
-    missed = set()
-    for name, status in zip(order, statuses):
-        if status != native_selection.RECT_MISS:
-            continue
-        tree = shapes[name].tree
-        if tree is None or tree.ray_cast(origin, direction, limit) is None:
-            missed.add(name)
+    touched = native_selection.crossing_touched(
+        rv, region, rect, statuses, [shapes[name].tree for name in order])
+    missed = {name for name, hit in zip(order, touched) if not hit}
     return [name for name in names if name not in missed]

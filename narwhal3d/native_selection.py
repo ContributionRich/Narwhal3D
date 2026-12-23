@@ -75,7 +75,9 @@ _REQUIRED_EXPORTS = (
     "narwhal_subobject_pick_part_v1",
     "narwhal_subobject_nearest_polyline_v1",
     "narwhal_subobject_toggle_v1",
-    "narwhal_occlusion_ray_f64",
+    "narwhal_pick_hits_v1",
+    "narwhal_pick_padded_bounds_f64",
+    "narwhal_pick_crossing_touched_v1",
     "narwhal_triangle_bvh_build_f64",
     "narwhal_triangle_bvh_ray_cast_f64",
     "narwhal_triangle_bvh_free",
@@ -1845,29 +1847,62 @@ def screen_rects_from_aabbs(lower, upper, matrix, width, height):
             f"narwhal_screen_rects_from_aabbs_f64 adapter fault: {exc}") from exc
 
 
-def occlusion_ray(origin, direction, limit, lower, upper):
-    """Clip a shaded-pick occlusion ray to the occluder bounds (Rust selection core).
-
-    Returns ``(origin, limit, slack)`` for the ray to cast against the binary32 depth
-    BVH, or ``(None, None, slack)`` when the ray never meets the bounds (nothing can
-    occlude). ``slack`` is the binary32 depth slack the comparison must allow.
-    """
+def _pick_call(name, *args, restype=ctypes.c_int32):
+    """Call a pick-decision export; a refused input is a defect, never a cue for Python."""
     binding = _require()
-    library, _project, _rect_query, _batch_query, _nearest_curve, path = binding
-    clip = library.narwhal_occlusion_ray_f64
-    if getattr(clip, "argtypes", None) is None:
-        clip.argtypes = [_DoubleP, _DoubleP, ctypes.c_double, _DoubleP, _DoubleP, _DoubleP]
-        clip.restype = ctypes.c_int32
-    vector = ctypes.c_double * 3
-    out = (ctypes.c_double * 5)()
-    code = clip(vector(*origin), vector(*direction), float(limit),
-                vector(*lower), vector(*upper), out)
-    if code == 1:
-        return (out[0], out[1], out[2]), out[3], out[4]
-    if code == 0:
-        return None, None, out[4]
-    # Inputs come from finite view rays and drawn bounds: a refusal is a defect.
-    raise SelectionCoreFault(f"narwhal_occlusion_ray_f64 refused its input (code {code}): {path}")
+    function = getattr(binding[0], name)
+    function.restype = restype
+    code = function(*args)
+    if code < 0:
+        raise SelectionCoreFault(f"{name} refused its input (code {code}): {binding[-1]}")
+    return code
+
+
+def _doubles(*values):
+    return (ctypes.c_double * len(values))(*values)
+
+
+def _handles(trees):
+    return (ctypes.c_void_p * len(trees))(*(tree and tree._handle for tree in trees))
+
+
+def pick_hits(rv, region, cursor, shaded, measured, faces, drawn):
+    """Candidates to offer under ``cursor``, best first (the Rust core's visibility and
+    order). ``measured``: ``(candidate, kind, pixel distance, point)``; ``faces``:
+    ``(candidate, kind, tree)``; ``drawn``: the tree of every drawn face, or None."""
+    rows = [*measured, *faces]
+    out = (ctypes.c_uint32 * len(rows))()
+    kinds = ("Vertex", "Segment", "Edge", "Face", "Object")
+    count = _pick_call(
+        "narwhal_pick_hits_v1",
+        _doubles(*(v for row in rv.perspective_matrix for v in row), *rv.view_matrix[2],
+                 region.width, region.height, *cursor),
+        bool(shaded),
+        (ctypes.c_uint32 * len(rows))(*(row[0] for row in rows)),
+        bytes(kinds.index(row[1]) for row in rows),
+        _doubles(*(v for row in measured for v in (row[2], *row[3]))),
+        ctypes.c_size_t(len(measured)), _handles([row[2] for row in faces]),
+        ctypes.c_size_t(len(faces)), ctypes.c_void_p(drawn and drawn._handle), out,
+        restype=ctypes.c_int64)
+    return out[:count]
+
+
+def padded_bounds(world, corners):
+    """``(lower, upper)`` world bounds of a display box's 8 corners, padded for reach."""
+    out = _doubles(*[0.0] * 6)
+    _pick_call("narwhal_pick_padded_bounds_f64", _doubles(*(v for row in world for v in row)),
+               _doubles(*(v for corner in corners for v in corner)), out)
+    return out[:3], out[3:]
+
+
+def crossing_touched(rv, region, rect, statuses, trees):
+    """Per shape, 1 when a crossing window touches its boundary or its `TriangleBvh`."""
+    out = (ctypes.c_ubyte * len(trees))()
+    _pick_call("narwhal_pick_crossing_touched_v1",
+               _doubles(*(v for row in rv.perspective_matrix for v in row)),
+               ctypes.c_double(region.width), ctypes.c_double(region.height), _doubles(*rect),
+               bytes(statuses), _handles(trees), ctypes.c_size_t(len(trees)), out)
+    return out[:]
 
 
 class TriangleBvh:
