@@ -364,3 +364,23 @@ fn gumball_handle_clicks_echo_todays_prompts() {
     }
     assert_eq!(seen, 5, "every handle kind was clicked");
 }
+
+/// Edge hunt (keys/during_command/07): Ctrl+Z with text typed on the idle command line
+/// clears the text and leaves the drawing; the next command runs clean, and the next
+/// Ctrl+Z undoes. Through the real key route.
+#[test]
+fn ctrl_z_with_typed_text_clears_it_and_keeps_the_drawing() {
+    use narwhal_ui_core::routing::CTRL;
+    let mut a = app();
+    typed(&mut a, "Box\n0,0,0\n20,20,0\n20\n");
+    assert_eq!(a.scene.doc.objects.len(), 1, "{}", last(&a));
+    typed(&mut a, "50,0,0");
+    a.key(Key::Z, CTRL, "z");
+    assert_eq!(a.scene.doc.objects.len(), 1, "the Box stays: {}", last(&a));
+    assert_eq!(a.hud.cmd.text(), "");
+    typed(&mut a, "Line\n");
+    assert!(a.prompt().starts_with("Start of line"), "{}", last(&a));
+    typed(&mut a, "\u{1b}");
+    a.key(Key::Z, CTRL, "z");
+    assert_eq!(a.scene.doc.objects.len(), 0, "{}", last(&a));
+}

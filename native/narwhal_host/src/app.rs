@@ -4349,6 +4349,7 @@ impl App {
             }
             return changed;
         }
+        let generation = self.generation;
         if let Some(result) = self.file_command(line) {
             self.hud.cmd.set_last(line.trim());
             self.sync();
@@ -4362,7 +4363,11 @@ impl App {
             let word = word
                 .trim_start_matches(['_', '-', '!'])
                 .to_ascii_lowercase();
-            if !matches!(word.as_str(), "export" | "save" | "saveas") {
+            // New/Open/Close/Exit that only asked (or were cancelled) left the document:
+            // the selection and Gumball stay (MEASURED today, edge hunt keys/leak_keys/16).
+            let replaced = self.generation != generation;
+            let replacing = matches!(word.as_str(), "new" | "open" | "close" | "exit");
+            if !matches!(word.as_str(), "export" | "save" | "saveas") && (replaced || !replacing) {
                 changed.geometry = true;
                 changed.upload = true;
             }
@@ -4877,8 +4882,11 @@ impl App {
                 ))
             }
             "Ortho" => {
-                toggle(self, "ortho", "Ortho");
-                Ok(String::new())
+                // MEASURED commands.OrthoCmd (research_preview_14 R7): "Ortho is on." /
+                // "Ortho is off." (the status pane's click keeps its own "Ortho on").
+                self.hud.toggle("ortho");
+                let on = self.hud.flag("ortho");
+                Ok(format!("Ortho is {}.", if on { "on" } else { "off" }))
             }
             "Planar" => {
                 toggle(self, "planar", "Planar");
@@ -5279,6 +5287,17 @@ impl App {
         // second press navigates history.
         if self.running_label().is_some() {
             return self.key(Key::Esc, 0, "");
+        }
+        // Edge hunt (keys/during_command/07): text typed on an idle command line is
+        // what the first Undo cancels (the #1252 contract above); undoing the document
+        // under it left the text to merge with the next command ("50,0,0Line").
+        if !self.hud.cmd.text().is_empty() {
+            self.hud.cmd.clear();
+            self.sync();
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
         }
         // MEASURED (today's UndoCmd/RedoCmd): the help line, then "Undoing <name>" /
         // "Redoing <name>", or "Nothing to undo" / "Nothing to redo.".

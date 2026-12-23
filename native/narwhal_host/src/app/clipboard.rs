@@ -32,7 +32,13 @@ impl App {
                 });
             }
         }
-        applies.then(|| self.object_clipboard(command))
+        // MEASURED today: the shortcut runs the command, whose help line shows first.
+        applies.then(|| {
+            if let Some(help) = crate::help_lines::help_line(command) {
+                self.hud.cmd.message(help);
+            }
+            self.object_clipboard(command)
+        })
     }
 
     /// A typed clipboard command (`None`: not one).
@@ -74,6 +80,12 @@ impl App {
                     return Err("the clipboard holds no objects".into());
                 }
                 let (made, lost) = crate::clip::paste(&mut a.doc, &text)?;
+                // MEASURED commands.PasteCmd: "Pasted N object(s): <names>".
+                let names: Vec<String> = made
+                    .iter()
+                    .filter_map(|id| a.doc.object(*id))
+                    .map(|o| o.attributes.name.clone())
+                    .collect();
                 self.history.refresh_all(&mut self.scene.doc)?;
                 self.scene.rebuild();
                 // The pasted objects become the selection (after the rebuild, which
@@ -83,7 +95,7 @@ impl App {
                     .collect();
                 self.scene.selected = pasted;
                 self.sel_parts.clear();
-                let mut m = format!("Pasted {} object(s)", made.len());
+                let mut m = format!("Pasted {} object(s): {}", made.len(), names.join(", "));
                 for line in lost {
                     m.push_str("; ");
                     m.push_str(&line);
@@ -101,7 +113,8 @@ impl App {
                 }
                 self.clipboard.set(text);
                 let verb = if command == "Cut" { "Cut" } else { "Copied" };
-                format!("{verb} {} object(s) to the clipboard", ids.len())
+                // MEASURED commands.CopyToClipboardCmd / CutCmd.
+                format!("{verb} {} object(s) to the document clipboard", ids.len())
             }
         };
         Ok(done)
@@ -568,7 +581,7 @@ mod tests {
         let mut b = app();
         b.clipboard = Box::new(MemoryClipboard(Some(TODAY.to_string())));
         typed(&mut b, "Paste\n");
-        assert_eq!(last(&b), "Pasted 2 object(s)");
+        assert_eq!(last(&b), "Pasted 2 object(s): bolt, ring");
         let d = doc(&b);
         let by_name = |n: &str| {
             d.objects()
@@ -638,7 +651,7 @@ mod tests {
         let mut b = app();
         b.clipboard = Box::new(MemoryClipboard(Some(TODAY.to_string())));
         typed(&mut b, "Paste\n");
-        assert_eq!(last(&b), "Pasted 2 object(s)");
+        assert_eq!(last(&b), "Pasted 2 object(s): bolt, ring");
         let d = doc(&b);
         let bolt = d.objects().find(|o| o.attributes.name == "bolt").unwrap();
         let m = bolt.master.as_ref().expect("the master was rebuilt");
@@ -734,7 +747,7 @@ mod tests {
         let mut b = app();
         b.clipboard = Box::new(MemoryClipboard(Some(today)));
         typed(&mut b, "Paste\n");
-        assert_eq!(last(&b), "Pasted 1 object(s)");
+        assert_eq!(last(&b), "Pasted 1 object(s): Brep");
         let o = doc(&b).object(hd::Id(b.scene.doc.objects[0].id)).unwrap();
         assert_eq!(o.geometry.recipe(), Some(recipe));
         let (m, n) = (src.master.unwrap(), o.master.clone().expect("exact master"));
@@ -766,5 +779,59 @@ mod tests {
         let n = a.scene.doc.objects.len();
         assert!(a.shortcut("V", MOD_CTRL).is_some());
         assert_eq!(a.scene.doc.objects.len(), n + 1);
+    }
+
+    /// Edge hunt (lifecycle/clipboard): Ctrl+C / Ctrl+V / Ctrl+X print today's console
+    /// lines -- the command's help line, "... to the document clipboard", and the pasted
+    /// objects' names (MEASURED commands.CopyToClipboardCmd / PasteCmd / CutCmd).
+    #[test]
+    fn shortcuts_say_what_todays_commands_say() {
+        use narwhal_ui_core::keymap_policy::MOD_CTRL;
+        let mut a = app();
+        typed(&mut a, "Box\n0,0,0\n2,2,0\n2\nBox\n-6,0,0\n-4,2,0\n2\n");
+        a.scene.selected = vec![0];
+        let tail = |a: &App, n: usize| {
+            let t = a.hud.cmd.transcript();
+            t[t.len() - n..].to_vec()
+        };
+        a.shortcut("C", MOD_CTRL).expect("Ctrl+C");
+        assert_eq!(
+            tail(&a, 2),
+            [
+                "CopyToClipboard: Copy selected document objects to the clipboard.",
+                "Copied 1 object(s) to the document clipboard"
+            ]
+        );
+        a.shortcut("V", MOD_CTRL).expect("Ctrl+V");
+        assert_eq!(
+            tail(&a, 2),
+            [
+                "Paste: Paste a Narwhal3D document fragment from the clipboard.",
+                "Pasted 1 object(s): Box1 Copy"
+            ]
+        );
+        let id = doc(&a)
+            .objects()
+            .find(|o| o.attributes.name == "Box2")
+            .unwrap()
+            .id;
+        let box2 = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .position(|o| hd::Id(o.id) == id)
+            .unwrap();
+        a.scene.selected = vec![box2 as u32];
+        a.shortcut("X", MOD_CTRL).expect("Ctrl+X");
+        assert_eq!(
+            tail(&a, 2),
+            [
+                "Cut: Copy selected document objects to the clipboard, then delete them.",
+                "Cut 1 object(s) to the document clipboard"
+            ]
+        );
+        a.shortcut("V", MOD_CTRL).expect("Ctrl+V");
+        assert_eq!(last(&a), "Pasted 1 object(s): Box2");
     }
 }

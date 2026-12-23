@@ -87,6 +87,12 @@ impl App {
             command,
             "Ortho" | "Snap" | "Planar" | "Gumball" | "DisableOsnap"
         ) {
+            // MEASURED today: F8 runs Ortho, whose help line shows first.
+            if command == "Ortho" {
+                if let Some(help) = crate::help_lines::help_line(command) {
+                    self.hud.cmd.message(help);
+                }
+            }
             let c = self.mode_command(command)?;
             self.sync();
             return Some(c);
@@ -498,6 +504,41 @@ mod tests {
         );
     }
 
+    /// Edge hunt (lifecycle/cancel_midway/07): a right click at Circle's radius prompt is
+    /// Enter, which accepts the shown default radius (MEASURED today: "Created Circle1
+    /// (r=1)"), never cancels.
+    #[test]
+    fn right_click_at_a_default_prompt_accepts_it() {
+        let mut a = app();
+        typed(&mut a, "Circle\n0,8,0\n");
+        assert!(a.prompt().starts_with("Radius"), "{}", a.prompt());
+        a.right_click();
+        assert_eq!(
+            last(&a),
+            "Created Circle1 (r=1)",
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!(a.prompt(), "Command:");
+        // The default is the radius last used (typed 2.5), shown and taken by Enter.
+        typed(&mut a, "Circle\n0,0,0\n2.5\nCircle\n5,0,0\n");
+        assert!(a.prompt().starts_with("Radius <2.500>"), "{}", a.prompt());
+        a.right_click();
+        assert_eq!(last(&a), "Created Circle3 (r=2.5)");
+        // 2Point leaves it alone; the Diameter size mode shows no default.
+        typed(
+            &mut a,
+            "Circle\n2Point\n0,0,0\n9,0,0\nCircle\n0,0,0\nDiameter\n",
+        );
+        assert!(
+            a.prompt().starts_with("Diameter (") && !a.prompt().contains('<'),
+            "{}",
+            a.prompt()
+        );
+        typed(&mut a, "Radius\n");
+        assert!(a.prompt().starts_with("Radius <2.500>"), "{}", a.prompt());
+    }
+
     #[test]
     fn a_focused_text_field_takes_shortcuts_and_ime_text() {
         use narwhal_host_chrome::DockTab;
@@ -518,6 +559,40 @@ mod tests {
         a.hud.chrome_state.report.focused = false;
         assert!(a.shortcut("DEL", 0).is_some());
         assert!(a.scene.doc.objects.is_empty());
+    }
+
+    /// Edge hunt (keys/fkeys_display/05, 06): F8 prints Ortho's help line and "Ortho is
+    /// on." / "Ortho is off." (MEASURED commands.OrthoCmd), as typed Ortho does.
+    #[test]
+    fn f8_says_what_todays_ortho_says() {
+        let mut a = app();
+        let help = "Ortho: Toggle ortho: restrict picks to multiples of the ortho angle.";
+        let tail = |a: &App| a.hud.cmd.transcript()[a.hud.cmd.transcript().len() - 2..].to_vec();
+        a.shortcut("F8", 0).expect("F8");
+        assert_eq!(tail(&a), [help, "Ortho is on."]);
+        a.shortcut("F8", 0).expect("F8");
+        assert_eq!(tail(&a), [help, "Ortho is off."]);
+        typed(&mut a, "Ortho\n");
+        assert_eq!(tail(&a), [help, "Ortho is on."]);
+    }
+
+    /// Edge hunt (keys/leak_keys/16, 18): while Ctrl+N asks "Save changes?" and after
+    /// Esc cancels it, the selection and its Gumball stay (MEASURED today).
+    #[test]
+    fn the_unsaved_question_keeps_the_selection_and_gumball() {
+        let (mut a, _) = chrome_app();
+        typed(&mut a, "Box\n0,0,0\n2,2,0\n2\nSelAll\n");
+        assert_eq!(a.scene.selected, vec![0]);
+        assert!(!a.hud.marks.gumball.is_empty());
+        a.shortcut("N", MOD_CTRL).expect("Ctrl+N");
+        assert!(a.hud.dialog.is_some(), "{}", last(&a));
+        assert_eq!(a.scene.selected, vec![0], "while asking");
+        assert!(!a.hud.marks.gumball.is_empty(), "Gumball while asking");
+        a.key(Key::Esc, 0, "");
+        assert!(a.hud.dialog.is_none());
+        assert_eq!(last(&a), "New cancelled");
+        assert_eq!(a.scene.selected, vec![0], "after Esc");
+        assert!(!a.hud.marks.gumball.is_empty(), "Gumball after Esc");
     }
 
     /// A chrome app and the window point at the middle of `t`'s box.

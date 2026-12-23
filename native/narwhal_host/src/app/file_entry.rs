@@ -98,8 +98,8 @@ impl App {
         let state = a.doc.edit_state();
         a.doc.mark_saved(state);
         a.suggested = Some(path.with_extension("narwhal"));
-        self.scene.doc = crate::authority::display_cache(&a.doc)?;
-        self.scene.selected.clear();
+        let shown = crate::authority::display_cache(&a.doc)?;
+        self.scene.replace_document(shown);
         self.generation += 1;
         self.recent_add(path);
         Ok(msg)

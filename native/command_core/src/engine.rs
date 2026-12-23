@@ -1873,6 +1873,11 @@ struct CircleState {
     pending_size_value: Option<f64>,
     locked_radius: Option<f64>,
     vertical_result: Option<([f64; 3], f64, [[f64; 3]; 2])>,
+    /// MEASURED `_StickySizeMixin` (`_sticky_defaults = {1: 1.0}`): the plain Radius
+    /// step's `<default>`, the radius last USED by Circle. The host keeps it and opts in
+    /// with `set_primitive_sticky`; without it Enter at the radius cancels (a host that
+    /// substitutes its own default before feeding).
+    sticky: Option<f64>,
 }
 
 impl Default for CircleState {
@@ -1883,6 +1888,7 @@ impl Default for CircleState {
             pending_size_value: None,
             locked_radius: None,
             vertical_result: None,
+            sticky: None,
         }
     }
 }
@@ -2221,7 +2227,7 @@ impl Session {
         session.after(0, step)
     }
 
-    /// Set the host's sticky `(radius, height)` `<default>`s for Sphere, Cone or Cylinder
+    /// Set the host's sticky `(radius, height)` `<default>`s for Sphere, Cone, Cylinder or Circle (radius)
     /// (MEASURED `_StickySizeMixin`: the values last USED by that command).
     pub fn set_primitive_sticky(&self, radius: f64, height: f64) -> Result<Self, Error> {
         if self.command == Some(CommandId::Cylinder) {
@@ -2229,6 +2235,14 @@ impl Session {
         }
         if self.state == State::Finished {
             return Err(Error::Closed);
+        }
+        if self.command == Some(CommandId::Circle) {
+            if !(radius.is_finite() && radius > 0.0) {
+                return Err(Error::Malformed);
+            }
+            let mut next = self.clone();
+            next.circle.sticky = Some(radius);
+            return Ok(next);
         }
         if !matches!(self.command, Some(CommandId::Sphere | CommandId::Cone)) {
             return Err(Error::Unsupported);
@@ -2560,6 +2574,10 @@ impl Session {
                     self.polygon.step_prompt(&self.protocol),
                     Some(&polygon::SHOWN_OPTIONS),
                 )
+            } else if let Some(v) = self.circle_enter_default() {
+                // MEASURED `_StickySizeMixin.prompt`: "Radius <1.000> ( ... ):".
+                self.protocol
+                    .prompt_with_base(Some(&format!("Radius <{v:.3}>:")))
             } else if self.command == Some(CommandId::Offset) {
                 self.offset.prompt(&self.protocol)
             } else if let Some(p) = self.bevel_pending_prompt() {
@@ -3257,6 +3275,41 @@ impl Session {
 
     /// MEASURED `LineCmd._sync_middle_prompt`: with BothSides on, the first prompt of
     /// the plain line is "Middle of line".
+    /// MEASURED `_StickySizeMixin._sticky_key` / `_enter_default`: Circle's own plain
+    /// Radius step (centre-radius flow, radius size mode, no option sub-prompt) shows
+    /// and accepts on Enter the radius last used.
+    fn circle_enter_default(&self) -> Option<f64> {
+        (self.state == State::Active
+            && self.command == Some(CommandId::Circle)
+            && self.circle.mode == CircleMode::CenterRadius
+            && self.circle.size_mode == CircleSizeMode::Radius
+            && self.circle.vertical_result.is_none()
+            && self.protocol.step_index == 1
+            && !self.protocol.has_pending_option()
+            && self.protocol.steps().get(1).map(|(l, _)| l.as_str()) == Some("Radius:"))
+        .then_some(self.circle.sticky)
+        .flatten()
+    }
+
+    /// The radius Circle remembers for its next `<default>` once this effect applies:
+    /// MEASURED `_StickySizeMixin._feed` records only the plain flow's typed or picked
+    /// size (not 2Point/3Point/Vertical).
+    pub fn circle_remembers(&self) -> Option<f64> {
+        if self.command != Some(CommandId::Circle)
+            || self.circle.mode != CircleMode::CenterRadius
+            || self.circle.vertical_result.is_some()
+        {
+            return None;
+        }
+        match &self.state {
+            State::Awaiting(e) => match e.payload {
+                Payload::CreateCircle(_, r, _, false) if r.is_finite() => Some(r.abs()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     fn first_prompt(&self) -> Option<&'static str> {
         if let Some(rect) = &self.rectangle {
             return rect.current_prompt();
@@ -6072,6 +6125,19 @@ impl Session {
                     Input::Cancel => {}
                 }
             }
+            // MEASURED `_enter_default`: Enter at the plain Radius step takes the default.
+            let default_text = next.circle_enter_default().map(|v| format!("{v}"));
+            let blank = match input {
+                Input::Enter => true,
+                Input::Text(t) | Input::TextWithCursor(t, _) => {
+                    crate::protocol::strip(t).is_empty()
+                }
+                _ => false,
+            };
+            let input = match (&default_text, blank) {
+                (Some(t), true) => Input::Text(t.as_str()),
+                _ => input,
+            };
             let (mut step, event) = match input {
                 // Refused before dispatch: only Rectangle accepts a curve point (#564).
                 Input::CurvePoint(..) => return Err(Error::Malformed),
