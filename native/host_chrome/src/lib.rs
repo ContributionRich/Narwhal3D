@@ -866,6 +866,18 @@ fn menu_hover_bg(theme: ThemeId) -> [f64; 4] {
 /// from TEXT #253343).
 pub const MENU_ARROW_ALPHA: f64 = 0.56;
 
+/// MEASURED today's greyed menu rows (mouse_qa menus/menus 01, light theme): the
+/// darkest ink of "Revert" is #8F969E over white, TEXT #253343 at half opacity
+/// (Blender draws an inactive row's text at 0.5 alpha).
+pub const MENU_DISABLED_ALPHA: f64 = 0.5;
+
+/// A greyed dropdown row's label colour: the row text at [`MENU_DISABLED_ALPHA`].
+pub fn menu_disabled_ink(theme: ThemeId) -> [f64; 4] {
+    let mut ink = rgba(theme, "TEXT");
+    ink[3] *= MENU_DISABLED_ALPHA;
+    ink
+}
+
 /// The flyout mark that starts a tooltip's link line (`toolbar::sidebar_tooltip_lines`).
 pub const FLYOUT_MARK: char = '\u{25E2}';
 /// Its advance in em, MEASURED on today's tooltip (the mark plus its gap to the text).
@@ -3053,8 +3065,10 @@ impl Chrome {
                         // shortcut are Blender's `text_sel`, BAR_TEXT_STRONG.
                         let text_rgba = if lit {
                             rgba(t, "BAR_TEXT_STRONG")
-                        } else {
+                        } else if row.enabled() {
                             rgba(t, colour)
+                        } else {
+                            menu_disabled_ink(t)
                         };
                         let accel_rgba = if lit {
                             rgba(t, "BAR_TEXT_STRONG")

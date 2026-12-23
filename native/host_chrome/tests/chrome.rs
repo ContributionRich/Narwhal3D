@@ -412,6 +412,33 @@ fn submenu_arrows_are_todays_soft_triangles() {
     }
 }
 
+/// MEASURED today (menus/menus 01): a greyed row's label is the row text at half
+/// opacity (#8F969E over white), not the paler TEXT_DISABLED; enabled rows keep TEXT.
+#[test]
+fn greyed_menu_rows_are_todays_half_opacity_text() {
+    let mut c = Chrome::new(&registry()).unwrap();
+    let s = state();
+    lay(&mut c, &s);
+    let file = c.frame().rect_of(&Target::MenuTitle(0)).unwrap();
+    click(&mut c, file, PointerButton::Left);
+    let ops = lay(&mut c, &s);
+    let colour = |want: &str| {
+        ops.iter()
+            .find_map(|o| match o {
+                PaintOp::Text { text, color, .. } if text.replace('&', "") == want => Some(*color),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{want} drawn"))
+    };
+    let text = narwhal_ui_core::theme::token_rgb(s.theme, "TEXT").unwrap();
+    let rgb = |c: [f32; 4]| [c[0], c[1], c[2]].map(|v| (v * 255.0).round() as u8);
+    let revert = colour("Revert");
+    assert_eq!(rgb(revert), text, "greyed: the row text colour");
+    assert!((revert[3] - 0.5).abs() < 1e-6, "at half opacity: {revert:?}");
+    let new = colour("New...");
+    assert_eq!((rgb(new), new[3]), (text, 1.0), "enabled rows unchanged");
+}
+
 #[test]
 fn menu_open_navigate_and_close() {
     let mut c = Chrome::new(&registry()).unwrap();
@@ -845,16 +872,75 @@ fn report_panel_controls_and_typing() {
     s.report.available = [false, true, false, true, false];
     let t = texts(&lay(&mut c, &s));
     for want in [
-        "Report a problem",
-        "Category: Bug",
-        "Describe the problem",
+        "Bug Report",
+        "Bug",
+        "Describe the problem...",
         "Include session log",
         "Include current file",
-        "Include screenshot (not in the native host yet)",
+        "Include screenshot (not yet)",
         "Submit report",
     ] {
         assert!(t.contains(&want.to_string()), "{want} in {t:?}");
     }
+    // The subheading reads "Bug Report" too (MEASURED today), besides the tab and the
+    // panel title.
+    assert_eq!(t.iter().filter(|x| *x == "Bug Report").count(), 3, "{t:?}");
+    // MEASURED today's notice, with no result line yet, wrapped in its box.
+    let first = t.iter().position(|x| x.starts_with("Saved locally.")).expect("notice");
+    let notice = narwhal_host_chrome::panels::report::NOTICE;
+    let mut joined = String::new();
+    for line in &t[first..] {
+        if joined.len() >= notice.len() {
+            break;
+        }
+        if !joined.is_empty() {
+            joined.push(' ');
+        }
+        joined.push_str(line);
+    }
+    assert_eq!(
+        joined,
+        "Saved locally. Review on GitHub before submitting. Attachments are not uploaded."
+    );
+    // An unavailable check says so in a label that fits inside the panel (today's
+    // labels never run past its edge).
+    {
+        let ops = lay(&mut c, &s);
+        let f = c.frame().clone();
+        for k in [0usize, 4] {
+            let row = f.rect_of(&Target::ReportCheck(k)).expect("check drawn");
+            let (x, size, color, text) = ops
+                .iter()
+                .find_map(|o| match o {
+                    PaintOp::Text {
+                        x,
+                        size,
+                        color,
+                        text,
+                        ..
+                    } if text.starts_with(narwhal_host_chrome::panels::report::CHECKS[k]) => {
+                        Some((*x as f64, *size as f64, *color, text.clone()))
+                    }
+                    _ => None,
+                })
+                .expect("label drawn");
+            let grey = narwhal_ui_core::theme::token_rgb(s.theme, "TEXT_DISABLED").unwrap();
+            assert_eq!(
+                [color[0], color[1], color[2]].map(|v| (v * 255.0).round() as u8),
+                grey,
+                "{text} greyed"
+            );
+            // Here the short note fits the screenshot's label but not the usage one,
+            // which is then greyed alone rather than cut off.
+            assert_eq!(text.contains("(not yet)"), k == 0, "{text}");
+            assert!(x + measure(&text, size) <= row[2] + 1e-6, "{text} fits");
+        }
+    }
+    // MEASURED bugreport.ReportState: the screenshot starts ticked, the rest not.
+    assert_eq!(
+        narwhal_host_chrome::panels::report::ReportPanel::default().checks,
+        [true, false, false, false, false]
+    );
     let f = c.frame().clone();
     let r = |t: Target| f.rect_of(&t).expect("drawn");
     for (target, want) in [
@@ -923,7 +1009,7 @@ fn report_panel_controls_and_typing() {
     s.report.category = 3;
     let t = texts(&lay(&mut c, &s));
     assert!(
-        t.contains(&"Category: Missing feature".to_string()),
+        t.contains(&"Missing feature".to_string()),
         "{t:?}"
     );
     assert!(t.contains(&"c".to_string()), "the last line drawn: {t:?}");

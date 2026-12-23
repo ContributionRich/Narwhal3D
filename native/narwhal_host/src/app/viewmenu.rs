@@ -105,6 +105,17 @@ fn runs(line: &str) -> bool {
     crate::commands::refusal(&key).is_none()
 }
 
+/// Where the title menu's frame opens: MEASURED (mouse_qa views/viewport_menus 01/02,
+/// 2560x1348 at scale 1.3) today's menu border sits on the title chip's left edge and
+/// 4 px (3 at scale 1) below its bottom, wherever on the chip or arrow the click was.
+/// Without a drawn chip it opens at the pointer.
+pub(crate) fn title_menu_anchor(chip: Option<[f64; 4]>, at: [f64; 2], s: f64) -> [f64; 2] {
+    match chip {
+        Some(c) => [c[0], c[3] + (3.0 * s).round()],
+        None => at,
+    }
+}
+
 impl App {
     /// The rows of the open title menu (the submenu while it is open).
     fn view_menu_list(&self) -> Vec<Row> {
@@ -221,13 +232,14 @@ impl App {
         self.view_menu_sub = false;
         let rows = self.view_menu_rows(k, &all_rows());
         let at = crate::ui::choose_fit(
-            [x, y],
+            title_menu_anchor(self.hud.view_chrome(i).map(|c| c.chip), [x, y], self.hud.chrome_state.scale),
             &rows,
             self.width,
             self.height,
             self.hud.chrome_state.scale,
         );
         self.hud.choose_popup = Some((at, rows));
+        self.hud.choose_menu = None;
         self.view_menu = Some(k);
         Some(Changed {
             redraw: true,
@@ -266,6 +278,7 @@ impl App {
                     self.hud.chrome_state.scale,
                 );
                 self.hud.choose_popup = Some((at, sub));
+                self.hud.choose_menu = None;
                 self.view_menu = Some(k);
                 self.sync();
                 return Changed {
@@ -480,7 +493,30 @@ mod tests {
             a.hud.choose_popup.clone().unwrap().1.len(),
             all_rows().len()
         );
+        // MEASURED today: the menu opens on the chip's left edge just below it, not
+        // at the arrow the click was on.
+        let chip = a.hud.view_chrome(3).unwrap().chip;
+        let s = a.hud.chrome_state.scale;
+        let (at, rows) = a.hud.choose_popup.clone().unwrap();
+        let fit = crate::ui::choose_fit(
+            [chip[0], chip[3] + (3.0 * s).round()],
+            &rows,
+            a.width,
+            a.height,
+            s,
+        );
+        assert_eq!(at, fit, "kept on screen from below the chip's left edge");
+        assert_eq!(at[0], chip[0]);
         assert!(!a.scene.maximized);
+    }
+
+    /// The anchor at the parity screen's scale: 4 px below the chip (MEASURED 1.3).
+    #[test]
+    fn title_menu_anchor_is_below_the_chip_left() {
+        let chip = Some([1190.0, 233.0, 1320.0, 275.0]);
+        assert_eq!(title_menu_anchor(chip, [1322.0, 260.0], 1.3), [1190.0, 279.0]);
+        assert_eq!(title_menu_anchor(chip, [1322.0, 260.0], 1.0), [1190.0, 278.0]);
+        assert_eq!(title_menu_anchor(None, [5.0, 6.0], 1.3), [5.0, 6.0]);
     }
 
     /// Off a title, a right click is still Enter (repeats the last command).

@@ -207,7 +207,11 @@ impl App {
 
     /// A click on the menu ball: the Gumball menu at the cursor.
     pub(super) fn gumball_menu(&mut self, at: [f64; 2]) {
-        self.hud.choose_popup = Some((at, self.gumball_menu_rows()));
+        let rows = self.gumball_menu_rows();
+        let s = self.hud.chrome_state.scale;
+        let at = crate::ui::popup_fit(at, &rows, self.width, self.height, s);
+        self.hud.choose_popup = Some((at, rows));
+        self.hud.choose_menu = None;
         self.popup_actions = Some(
             (0..ENTRIES.len())
                 .map(super::ctxmenu::Action::Gumball)

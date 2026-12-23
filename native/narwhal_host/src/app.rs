@@ -77,6 +77,8 @@ pub use lifecycle::{startup_jobs, sweep_stages, StartupJob};
 #[cfg(test)]
 mod gpu_bounded_tests;
 #[cfg(test)]
+mod popup_fit_tests;
+#[cfg(test)]
 mod lifecycle_tests;
 #[cfg(test)]
 mod load_open_tests;
@@ -1833,8 +1835,8 @@ impl App {
                 }
                 ChromeAction::OpenLayerMenu(row) => {
                     if self.layer_of(row).is_some() {
-                        let at = self.popup_at(pointer);
-                        self.hud.layer_popup = Some(crate::ui::LayerPopup { row, at });
+                        let at = self.layer_menu_at(pointer);
+                        return Some(self.open_layer_menu(row, at));
                     }
                     Changed::default()
                 }
@@ -1869,8 +1871,8 @@ impl App {
                 }
                 ChromeAction::OpenCurrentLayerMenu => {
                     if let Some(row) = self.hud.chrome_state.current_layer {
-                        let at = self.popup_at(pointer);
-                        self.hud.layer_popup = Some(crate::ui::LayerPopup { row, at });
+                        let at = self.layer_menu_at(pointer);
+                        return Some(self.open_layer_menu(row, at));
                     }
                     Changed::default()
                 }
@@ -2451,9 +2453,15 @@ impl App {
         }
     }
 
-    /// Where a layer popup opens: at the clicked cell, kept inside the window (to the
-    /// cell's left when it would leave the right edge, as the Layers dock is on the
-    /// right; raised when it would leave the bottom). OURS: no reference placement.
+    /// The anchor of a Layers row menu: the clicked cell (no pointer: the viewport's
+    /// top-left inset); `open_layer_menu` keeps it inside through `ui::popup_fit`.
+    fn layer_menu_at(&self, pointer: Option<[f64; 2]>) -> [f64; 2] {
+        match pointer {
+            Some(p) => p,
+            None => self.popup_at(None),
+        }
+    }
+
     fn popup_at(&self, pointer: Option<[f64; 2]>) -> [f64; 2] {
         use narwhal_ui_core::layer_popup::menu_frame;
         let Some([x, y]) = pointer else {
@@ -4375,12 +4383,22 @@ impl App {
         if let Some(result) = host_command(line) {
             match result {
                 Ok((mode, all)) => {
+                    // MEASURED ui.py `set_display_mode` / `set_display_mode_scope`: each
+                    // pane set logs "<pane>: <mode>", joined by "; " for Viewport=All
+                    // (edge/keys fkeys_display: Ctrl+Alt+W -> "Top: Wireframe").
+                    let mut said = Vec::new();
                     if all {
                         for v in &mut self.scene.views {
                             v.mode = mode;
+                            said.push(format!("{}: {}", v.name, mode.name()));
                         }
+                    } else if let Some(v) = self.scene.views.get(self.scene.active) {
+                        said.push(format!("{}: {}", v.name, mode.name()));
                     }
                     self.set_mode(mode);
+                    if !said.is_empty() {
+                        self.hud.cmd.message(said.join("; "));
+                    }
                     changed.upload = true;
                 }
                 Err(msg) => self.hud.cmd.message(msg),
@@ -6178,8 +6196,11 @@ impl App {
                 }
             }
             narwhal_host_select::ClickResult::Menu { candidates, anchor } => {
-                let rows = candidates.iter().map(|c| c.label.clone()).collect();
-                self.hud.choose_popup = Some((anchor, rows));
+                let rows: Vec<String> = candidates.iter().map(|c| c.label.clone()).collect();
+                let s = self.hud.chrome_state.scale;
+                let at = crate::ui::popup_fit(anchor, &rows, self.width, self.height, s);
+                self.hud.choose_popup = Some((at, rows));
+                self.hud.choose_menu = None;
                 self.choosing = Some((candidates, mods));
             }
             narwhal_host_select::ClickResult::Unchanged => {}
@@ -6332,7 +6353,6 @@ impl App {
         let popup_open = self.hud.choose_popup.is_some()
             || self.hud.prop_popup.is_some()
             || self.hud.osnap_popup.is_some()
-            || self.hud.layer_popup.is_some()
             || self
                 .hud
                 .chrome
@@ -6374,7 +6394,6 @@ impl App {
         if self.hud.choose_popup.is_none()
             && self.hud.prop_popup.is_none()
             && self.hud.osnap_popup.is_none()
-            && self.hud.layer_popup.is_none()
             && self.hud.review.is_none()
             && self.hud.command_pointer(x, y, self.height, false)
         {
@@ -6454,15 +6473,6 @@ impl App {
                 ..Default::default()
             };
         }
-        if self.hud.layer_popup.is_some() {
-            return match self.hud.click(x, y, self.width, self.height) {
-                Click::LayerMenu(row, item) => self.layer_menu(row, item),
-                _ => Changed {
-                    redraw: true,
-                    ..Default::default()
-                },
-            };
-        }
         let input = ChromeInput::PointerDown {
             x,
             y,
@@ -6540,7 +6550,6 @@ impl App {
                     ..Default::default()
                 };
             }
-            Click::LayerMenu(row, item) => return self.layer_menu(row, item),
             Click::Completion(name) => {
                 self.hud.cmd.clear();
                 self.hud.cmd.message(format!("> {name}"));
@@ -9848,13 +9857,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The open Layers row menu's rect for `item` (by its label, in the choose popup).
+    fn layer_menu_row(a: &App, item: narwhal_ui_core::layer_popup::MenuItem) -> [f64; 4] {
+        use narwhal_ui_core::layer_popup::MENU;
+        let label = MENU.iter().find(|m| m.0 == item).unwrap().1;
+        let (_, rows) = a.hud.choose_popup.as_ref().expect("the layer menu is open");
+        assert_eq!(rows[0], "^Layer");
+        let k = rows.iter().position(|r| r == label).unwrap();
+        a.hud.choose_layout().unwrap().1[k]
+    }
+
     /// P-C5: the layer menu's Select Objects, Change Object Layer and One Layer On
     /// (the Python app's LAYER_MENU) act on the clicked layer through real clicks.
     #[test]
     fn layer_menu_select_change_and_one_layer_on() {
         use narwhal_host_chrome::Target;
         use narwhal_host_document as hd;
-        use narwhal_ui_core::layer_popup::{self, MenuItem, MENU};
+        use narwhal_ui_core::layer_popup::MenuItem;
         use narwhal_ui_core::layers_panel::COL_MENU;
         let dir = std::env::temp_dir().join(format!("nw-host-layermenu3-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -9875,9 +9894,7 @@ mod tests {
             };
             let q = a.hud.chrome.as_ref().unwrap().frame().rect_of(&t).unwrap();
             a.click((q[0] + q[2]) / 2.0, h as f64 - (q[1] + q[3]) / 2.0);
-            let at = a.hud.layer_popup.expect("the menu is open").at;
-            let k = MENU.iter().position(|m| m.0 == item).unwrap();
-            let r = layer_popup::menu_row(at, k);
+            let r = layer_menu_row(a, item);
             a.click(r[0] + 5.0, r[1] + r[3] / 2.0);
         };
         let lay = |a: &App| a.history.authority.as_ref().unwrap().doc.layers().to_vec();
@@ -9928,7 +9945,7 @@ mod tests {
     fn layer_colour_picker_and_layer_menu_are_transactions() {
         use narwhal_host_chrome::Target;
         use narwhal_host_document as hd;
-        use narwhal_ui_core::layer_popup::{self, MenuItem, MENU, PALETTE};
+        use narwhal_ui_core::layer_popup::{self, MenuItem, PALETTE};
         use narwhal_ui_core::layers_panel::{COL_COLOR, COL_MENU};
         let dir = std::env::temp_dir().join(format!("nw-host-layermenu-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -9952,7 +9969,6 @@ mod tests {
             let q = a.hud.chrome.as_ref().unwrap().frame().rect_of(&t).unwrap();
             a.click((q[0] + q[2]) / 2.0, h as f64 - (q[1] + q[3]) / 2.0);
         };
-        let at = |a: &App| a.hud.layer_popup.expect("a popup is open").at;
         let lay = |a: &App| a.history.authority.as_ref().unwrap().doc.layers().to_vec();
         let uc = |a: &App| a.history.authority.as_ref().unwrap().doc.undo_count();
         let first = lay(&a)[0].clone();
@@ -9960,7 +9976,7 @@ mod tests {
         // Colour (P-C6): the swatch opens the arbitrary colour dialog; Esc / Cancel
         // leave the layer untouched; a colour + OK is ONE Undo step.
         use narwhal_host_chrome::panels::color_dialog::{cell_color, ColorHit};
-        let _ = (layer_popup::color_frame, &at);
+        let _ = layer_popup::color_frame;
         let part = |a: &mut App, p: ColorHit| {
             a.hud.encode(w, h, &mut mono).unwrap();
             let Some(narwhal_host_chrome::Dialog::Color(d)) = a.hud.dialog.as_ref() else {
@@ -10006,9 +10022,7 @@ mod tests {
         assert_eq!(lay(&a)[0], first);
         let menu = |a: &mut App, item: MenuItem| {
             cell(a, COL_MENU);
-            assert!(a.hud.layer_popup.is_some());
-            let k = MENU.iter().position(|m| m.0 == item).unwrap();
-            let r = layer_popup::menu_row(at(a), k);
+            let r = layer_menu_row(a, item);
             a.click(r[0] + 5.0, r[1] + 5.0);
         };
         // New Layer (top level) and New Sublayer (under row 1), unique names.
@@ -10044,10 +10058,7 @@ mod tests {
         let empty = lay(&a).len() as u64; // the new top-level layer is last
         let gone = lay(&a)[empty as usize - 1].id;
         cell_of(&mut a, empty, COL_MENU);
-        let r = layer_popup::menu_row(
-            at(&a),
-            MENU.iter().position(|m| m.0 == MenuItem::Delete).unwrap(),
-        );
+        let r = layer_menu_row(&a, MenuItem::Delete);
         a.click(r[0] + 5.0, r[1] + 5.0);
         assert_eq!(lay(&a).len(), n - 1, "{}", last(&a));
         assert!(lay(&a).iter().all(|l| l.id != gone));

@@ -256,11 +256,16 @@ mod tests {
         hit(&mut a, &Target::LayerNew);
         assert_eq!(names(&a).len(), n + 2, "{}", last(&a));
         let fresh = names(&a)[n + 1].clone();
-        assert!(a.hud.layer_popup.is_none());
+        assert!(a.hud.choose_popup.is_none());
         hit(&mut a, &Target::LayerTitleMenu);
-        let p = a.hud.layer_popup.expect("the current layer's menu is open");
-        assert_eq!(Some(p.row), a.hud.chrome_state.current_layer);
-        a.hud.layer_popup = None;
+        let (_, rows) = a.hud.choose_popup.clone().expect("the current layer's menu is open");
+        assert_eq!(rows[0], "^Layer");
+        let row = a.popup_actions.as_ref().unwrap().iter().find_map(|x| match x {
+            crate::app::ctxmenu::Action::Layer(r, _) => Some(*r),
+            _ => None,
+        });
+        assert_eq!(row, a.hud.chrome_state.current_layer);
+        a.close_popups();
         // Search: click the field, type the last layer's name -> only that row drawn.
         hit(&mut a, &Target::LayerSearch);
         assert!(a.hud.chrome_state.layer_search_focused);

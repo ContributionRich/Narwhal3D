@@ -80,6 +80,7 @@ fn replay(app: &mut App, events: &[Ev]) {
                 while Instant::now() < end {
                     std::thread::sleep(std::time::Duration::from_millis(16));
                     c = app.library_tick(Instant::now());
+                    app.menu_tip_tick(Instant::now());
                 }
                 c
             }
@@ -618,6 +619,12 @@ mod window {
                 (MouseButton::Left, ElementState::Pressed) => {
                     let (x, y) = self.cursor;
                     let (shift, ctrl) = (self.mods.shift_key(), self.mods.control_key());
+                    let on_row = self.live.as_ref().is_some_and(|l| {
+                        self.app.hud.completion_row_at(x, y, l.config.height)
+                    });
+                    if on_row {
+                        self.present_without_completions();
+                    }
                     let c = self.app.press_with(x, y, shift, ctrl);
                     self.apply(c);
                 }
@@ -669,6 +676,19 @@ mod window {
                     live.window.request_redraw();
                 }
             }
+        }
+
+        /// Input that may start a command: present a frame with the completion list
+        /// closed first. A system chooser blocks this loop, so the frame on screen
+        /// while it is open is the last one presented; today's list closes when a
+        /// command starts or a dialog opens (MEASURED mouse_qa files/open_fixture 01).
+        fn present_without_completions(&mut self) {
+            if self.app.hud.completions.is_empty() || self.live.is_none() {
+                return;
+            }
+            self.app.hud.completions_hidden = true;
+            self.redraw();
+            self.app.hud.completions_hidden = false;
         }
 
         fn redraw(&mut self) {
@@ -812,6 +832,9 @@ mod window {
             }
             // P-E6: the Library tile tooltip after the hover delay.
             let c = self.app.library_tick(Instant::now());
+            self.apply(c);
+            // A menu row's tooltip after Blender's delay.
+            let c = self.app.menu_tip_tick(Instant::now());
             self.apply(c);
             if self.app.library_animating() {
                 // The hover fade steps at 1/60 s (ui_core HOVER_TICK_INTERVAL_S).
@@ -1046,6 +1069,9 @@ mod window {
                         };
                         keys::log(|| keys::describe(&p, what, &self.app.key_focus_name()));
                         return;
+                    }
+                    if keys::route_key(&p.logical, None).0 == narwhal_ui_core::routing::Key::Ret {
+                        self.present_without_completions();
                     }
                     let focus = keys::logging().then(|| self.app.key_focus_name());
                     let (c, handler) = keys::press(&mut self.app, &p);

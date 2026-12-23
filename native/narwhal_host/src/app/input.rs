@@ -252,12 +252,27 @@ impl App {
             // shows a disabled "<Label> menu: not implemented yet" row.
             let d = narwhal_ui_core::statusbar::decide_context_menu(&pane);
             let label = d["label"].as_str()?.to_string();
-            self.hud.choose_popup = Some(([x, y], vec![format!("  {label}")]));
+            // Upward from the pane like the Units/Tolerance menus (DERIVED: today's
+            // Blender menus are clipped inside the window, so none opens below the bar).
+            let rows = vec![format!("  {label}")];
+            let at = self
+                .hud
+                .status_popup_at(x, &rows, self.width, self.height, None);
+            self.hud.choose_popup = Some((at, rows));
+            self.hud.choose_menu = None;
             self.popup_actions = Some(vec![super::ctxmenu::Action::Disabled]);
             self.sync();
             return Some(redraw());
         }
         self.gumball_menu([x, y]);
+        if let Some((_, rows)) = self.hud.choose_popup.as_mut() {
+            let rows = rows.clone();
+            let at = self
+                .hud
+                .status_popup_at(x, &rows, self.width, self.height, None);
+            self.hud.choose_popup = Some((at, rows));
+            self.hud.choose_menu = None;
+        }
         self.sync();
         Some(redraw())
     }
@@ -354,13 +369,36 @@ mod tests {
         assert!(c.redraw);
         assert_eq!(a.mode, crate::render::Mode::Wireframe);
         assert_eq!(a.hud.cmd.text(), "");
+        assert_eq!(a.scene.views[a.scene.active].mode, crate::render::Mode::Wireframe);
+        // MEASURED today (edge/keys fkeys_display): "<pane>: <mode>" after the help line.
+        let pane = a.scene.views[a.scene.active].name.clone();
+        assert_eq!(last(&a), format!("{pane}: Wireframe"));
+        a.shortcut("R", MOD_CTRL | MOD_ALT).expect("a shortcut");
+        assert_eq!(a.scene.views[a.scene.active].mode, crate::render::Mode::Rendered);
+        assert_eq!(last(&a), format!("{pane}: Rendered"));
         // Ctrl+Q with nothing unsaved: exits.
         assert!(a.shortcut("Q", MOD_CTRL).is_some());
         assert!(a.exit_approved());
         // The command line's own keys are not taken.
         assert!(a.shortcut("Z", MOD_CTRL).is_none());
-        assert!(a.shortcut("C", MOD_CTRL).is_none());
         assert!(a.shortcut("S", 0).is_none());
+        // MEASURED today (edge/keys clipboard 07/08): Ctrl+C / Ctrl+X with nothing
+        // selected on an idle line print the help line and nothing else.
+        assert!(a.scene.selected.is_empty());
+        assert!(a.shortcut("C", MOD_CTRL).is_some());
+        assert_eq!(
+            last(&a),
+            "CopyToClipboard: Copy selected document objects to the clipboard."
+        );
+        assert!(a.shortcut("X", MOD_CTRL).is_some());
+        assert_eq!(
+            last(&a),
+            "Cut: Copy selected document objects to the clipboard, then delete them."
+        );
+        // With text on the line the keys stay the line's.
+        a.hud.cmd.paste("Li");
+        assert!(a.shortcut("C", MOD_CTRL).is_none());
+        assert!(a.shortcut("X", MOD_CTRL).is_none());
     }
 
     #[test]

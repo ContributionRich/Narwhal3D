@@ -20,6 +20,18 @@ impl App {
         } else {
             !self.scene.selected.is_empty()
         };
+        if !applies && command != "Paste" {
+            // MEASURED today (edge/keys clipboard 07/08): Ctrl+C / Ctrl+X with nothing
+            // selected on an idle, empty line print the command's help line, nothing else.
+            if let Some(help) = crate::help_lines::help_line(command) {
+                self.hud.cmd.message(help);
+                self.sync();
+                return Some(Changed {
+                    redraw: true,
+                    ..Default::default()
+                });
+            }
+        }
         applies.then(|| self.object_clipboard(command))
     }
 

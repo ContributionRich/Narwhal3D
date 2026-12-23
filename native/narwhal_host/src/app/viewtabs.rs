@@ -95,6 +95,7 @@ impl App {
                     self.hud.chrome_state.scale,
                 );
                 self.hud.choose_popup = Some((at, rows));
+                self.hud.choose_menu = None;
                 self.tab_add_menu = true;
                 self.sync();
             }

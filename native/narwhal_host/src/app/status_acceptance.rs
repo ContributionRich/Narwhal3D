@@ -229,12 +229,13 @@ fn status_units_and_tolerance_menus() {
     assert_eq!(
         rows,
         [
-            "  0.0001",
-            "  0.001",
-            "* 0.01",
-            "  0.1",
-            "  1",
-            "  Custom\u{2026}"
+            "0.0001",
+            "0.001",
+            "\u{2713}0.01",
+            "0.1",
+            "1",
+            "-",
+            "Custom\u{2026}"
         ],
         "{:?}",
         a.hud.cmd.transcript()
@@ -257,7 +258,7 @@ fn status_units_and_tolerance_menus() {
     // Custom…: the value dialog prefilled with the current tolerance; OK applies it.
     toggle(&mut a, "tolerance");
     let acts = a.popup_actions.take().unwrap();
-    a.popup_pick(acts, 5);
+    a.popup_pick(acts, 6); // after the separator
     assert_eq!(
         a.hud
             .dialog
@@ -278,7 +279,7 @@ fn status_units_and_tolerance_menus() {
     toggle(&mut a, "units");
     let rows = a.hud.choose_popup.as_ref().map(|p| p.1.clone()).unwrap();
     assert_eq!(rows.len(), 6);
-    assert!(rows.contains(&"* Millimeters".to_string()), "{rows:?}");
+    assert!(rows.contains(&"\u{2713}Millimeters".to_string()), "{rows:?}");
     assert!(!a
         .hud
         .cmd
