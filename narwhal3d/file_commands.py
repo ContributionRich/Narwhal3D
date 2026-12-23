@@ -639,14 +639,13 @@ _exit_ready_callback = None
 _exit_cancel_callback = None
 _exit_polling = False
 _exit_guard = None
-_exit_failures = None
 _exit_phase = None
 _exit_wait_started = None
 _exit_commit = None
 
 
 def request_exit(*, on_ready=None, on_cancel=None):
-    global _exit_polling, _exit_guard, _exit_failures, _exit_phase
+    global _exit_polling, _exit_guard, _exit_phase
     global _exit_wait_started, _exit_commit
     global _exit_ready_callback, _exit_cancel_callback
     from . import save_queue
@@ -660,7 +659,6 @@ def request_exit(*, on_ready=None, on_cancel=None):
     _exit_ready_callback = on_ready or quitter
     _exit_cancel_callback = on_cancel
     _exit_guard = None
-    _exit_failures = save_queue.failure_serial()
     _exit_phase = None
     _exit_wait_started = None
     _exit_commit = None
@@ -715,7 +713,7 @@ def _exit_tick():
         wait_ms = int(1000 * (time.monotonic() - _exit_wait_started)) if busy else 0
         protected = not app.doc_modified()
         action = save_queue.shutdown_request('shutdown_tick', modified=bool(app.doc_modified()), protected=protected,
-            failed=save_queue.failure_serial() != _exit_failures, wait_ms=wait_ms)
+            wait_ms=wait_ms)
         if action != _exit_phase:
             if action == 'wait':
                 app.log("Finishing Save before Exit -- UI remains available; Esc cancels Exit")

@@ -130,7 +130,9 @@ fn app_pe(overrides: &[(&str, u32)], missing: &[&str]) -> Vec<u8> {
             let v = overrides
                 .iter()
                 .find(|(k, _)| k == n)
-                .map_or(1, |(_, v)| *v);
+                .map(|(_, v)| *v)
+                .or((n == "narwhal_save_jobs_abi").then_some(2))
+                .unwrap_or(1);
             (n.as_str(), v)
         })
         .collect();
@@ -161,6 +163,7 @@ fn application_core_pe_wrong_abi_and_missing_export() {
         app_pe(&[("narwhal_object_registry_abi", 2)], &[]),
         app_pe(&[("narwhal_object_observation_abi", 2)], &[]),
         app_pe(&[("narwhal_clipboard_envelope_abi", 2)], &[]),
+        app_pe(&[("narwhal_save_jobs_abi", 1)], &[]),
         app_pe(&[], &["narwhal_history_abi", "narwhal_history_json"]),
         app_pe(&[], &APPLICATION_CORE_REGISTRY_EXPORTS),
         nop_leaves(app_pe(&[], &[]), 1),

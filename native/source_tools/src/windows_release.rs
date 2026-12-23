@@ -1015,7 +1015,7 @@ pub const APPLICATION_CORE_CONSTANT_EXPORTS: [(&str, u32); 10] = [
     ("narwhal_session_abi", APPLICATION_CORE_ABI as u32),
     ("narwhal_history_abi", APPLICATION_CORE_HISTORY_ABI as u32),
     ("narwhal_load_jobs_abi", 1),
-    ("narwhal_save_jobs_abi", 1),
+    ("narwhal_save_jobs_abi", 2),
     ("narwhal_runtime_hash_abi", 1),
     ("narwhal_clipboard_envelope_abi", 1),
     ("narwhal_recent_files_abi", 1),

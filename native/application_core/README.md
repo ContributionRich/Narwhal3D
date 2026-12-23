@@ -442,7 +442,7 @@ to this slice. End-to-end host restoration remains Main's integration gate.
   installed library, staging, commit or other-agent files were changed.
 
 
-## Native file-job coordination (additive ABI1)
+## Native file-job coordination (load ABI1, save ABI2)
 
 `src/load_jobs.rs` and `src/save_jobs.rs` own persistent load/save scheduling.
 See [file I/O architecture and job protocol](../../docs/FILE_IO.md).
@@ -453,4 +453,6 @@ to64 live owners, each with at most one active and one pending payload ID.
 Load guards are checked during incremental hydration and again before commit;
 a successful file worker is not permission to replace an edited document.
 Save never replaces its active job; busy AutoSave declines and newest pending
-user Save wins. Repairs/revalidation retain the same active save job.
+user Save wins. Repairs/revalidation retain the same active save job. The save queue also decides what a
+finished worker means (saved state, repair, bounded re-staging or failure), counts
+failures for Exit and holds the state the newest AutoSave protects.

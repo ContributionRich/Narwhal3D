@@ -447,7 +447,7 @@ pub fn build_with_ops(
         history_abi: 1,
         object_registry_abi: 1,
         load_jobs_abi: 1,
-        save_jobs_abi: 1,
+        save_jobs_abi: 2,
         qualification: QUALIFICATION_NOTE.to_string(),
     };
     Ok((library, receipt))
@@ -463,7 +463,7 @@ pub fn stage_with_ops(
         || receipt.history_abi != 1
         || receipt.object_registry_abi != 1
         || receipt.load_jobs_abi != 1
-        || receipt.save_jobs_abi != 1
+        || receipt.save_jobs_abi != 2
     {
         return Err(
             "metadata, history, object registry and I/O job ABIs must be qualified before staging"

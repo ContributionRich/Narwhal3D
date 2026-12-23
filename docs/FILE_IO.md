@@ -79,7 +79,7 @@ in the lightweight worker. Archive metadata and ambient environment claims do no
 supply those witnesses. Existing fresh-worker bounds proofs still require the
 same decoder/kernel/helper identity and exact native witnesses.
 
-## Native job ABI1
+## Native job ABI (load 1, save 2)
 
 The existing application-core library exports separate pairs:
 
@@ -95,7 +95,14 @@ Load operations: `create`, `request`, `tick`, `complete`, `hydrated`, `cancel`,
 `close`. Rust replies with `start`, `wait`, `hydrate`, `commit`, `cancel`, `error`
 or `idle` actions. A load cannot commit merely because its file worker finished.
 
-Save operations: `create`, `enqueue`, `next`, `finish`, `info`, `intended`, `close`.
+Save operations: `create`, `enqueue`, `next`, `staged`, `validated`, `finish`,
+`protected`, `info`, `intended`, `close` and the shutdown operations.
+`staged` records the history position the files hold. `validated` decides once what the
+finished worker means: `saved` (nothing changed since), `saved_staged` (edited since: the
+document stays modified), `saved_path` (the position cannot be compared), `saved_closed`
+(another document is open, and is not marked), `autosaved`, `restage` (at most three times
+per save), `repair`, `failed` or `failed_closed`. Only a written file can `finish` without
+`failed`. `protected` tells whether the newest AutoSave holds exactly the current state.
 `info` reports the active and pending opaque payload IDs; `intended` selects the
 newest user-save target ID. No geometry or host pointer is dereferenced by Rust.
 

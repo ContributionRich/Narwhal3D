@@ -12,14 +12,17 @@ while everything that touches the model stays on the main thread:
   2. VALIDATE + PACK (background thread, `narwhal_document._validate_and_pack`). The
      thread only waits on subprocesses, which releases the GIL. `pack` writes the
      target atomically, so a target is never partial.
-  3. FINISH (main thread, from `poll`): the document is marked saved AS OF THE STAGED
-     STATE -- if it was edited meanwhile it stays modified. A refusal is repaired by
+  3. FINISH (main thread, from `poll`): Rust decides what the result means and this
+     applies it. The document is marked saved AS OF THE STAGED STATE -- if it was
+     edited meanwhile it stays modified. A refusal is repaired by
      `narwhal_document._recover_from_refusal` on the current model, exactly as
      `save_model` does, then re-staged and validated again in the background.
 
-Rust application-core owns request order: one active save and one newest pending
-user save. Busy AutoSave declines natively. Python retains only opaque host payloads,
-Blender scheduling and exact-kernel repair callbacks. There is no Python queue policy.
+Rust application-core (`save_jobs.rs`) owns request order (one active save and one newest
+pending user save; busy AutoSave declines), each job's state, the bound on re-staging,
+what a finished save marks as saved, failures and the state an AutoSave protects.
+Python retains only opaque host payloads, Blender scheduling and exact-kernel repair
+callbacks. There is no Python queue policy.
 The original Python coordinator is backed up outside application imports.
 AutoSave never queues behind a user save (the caller retries later). Application Exit
 polls the native shutdown policy without joining workers. Native exit_pre remains
@@ -38,8 +41,6 @@ USER = "save"
 AUTOSAVE = "autosave"
 #: seconds between main-thread checks of a running save
 POLL_INTERVAL = 0.1
-#: OURS: a save re-staged because objects it refused were deleted meanwhile -- bounded.
-MAX_RESTAGES = 3
 
 #: callable(fn): call `fn()` on the main thread until it returns None. None = disabled.
 _scheduler = None
@@ -49,26 +50,19 @@ _coordinator = None
 _payloads = {}
 #: optional UI hook (redraw the command line) after a save starts or finishes
 on_change = None
-# Host completion evidence only; scheduling/approval decisions remain in Rust.
-_failure_serial = 0
-_recovery_state = None
+#: path of the newest finished AutoSave; Rust holds the state it protects
+_recovery = None
 
 
 def shutdown_request(operation, **arguments):
     return _coordinator.request(operation, **arguments)['action']
 
 
-def failure_serial():
-    return _failure_serial
-
-
 def recovery_for_current_state():
-    if _recovery_state is not None:
-        model, snapshot, path = _recovery_state
-        if (model is _app().model and snapshot is not None
-                and snapshot == _snapshot(_app()) and os.path.isfile(path)):
-            return path
-    return None
+    if _recovery is None or _coordinator is None:
+        return None
+    action = _coordinator.request('protected', current=_snapshot(_app()))['action']
+    return _recovery if action == 'protected' and os.path.isfile(_recovery) else None
 
 
 def _app():
@@ -122,8 +116,7 @@ class _Job:
         self.notes = []
         self.attempts = {}
         self.limits = {}
-        self.restages = 0
-        self.snapshot = None
+        self.snapshot = None         # the staged state Rust decides against
         self.preview = None          # file_preview.Content of the staged state
         self.saved = None            # file_preview.stamp of the packed file
         self.staged = None
@@ -162,29 +155,31 @@ def _ensure_polling():
 
 
 def _snapshot(app):
-    """The app's saved-state fields as `AppState.mark_saved` would record them now."""
+    """The history position `AppState.mark_saved` would record now, as Rust compares it."""
     try:
         undo = app.ctx.undo
-        return (app.ctx, undo.top_serial, undo.state_id,
-                undo.generation if undo.uncertain else None)
+        return {'context': undo.native_identity, 'serial': undo.top_serial,
+                'state': undo.state_id,
+                'generation': undo.generation if undo.uncertain else None}
     except Exception:  # noqa: BLE001 -- unreadable history never certifies a save
         return None
 
 
-def _mark_saved_as_staged(app, job):
-    """Record the file as saved -- as of the STAGED state. Unchanged since staging: the
-    ordinary `mark_saved`. Edited meanwhile: the saved markers point at the staged state
-    (as `mark_saved` would have recorded them then), so the document stays modified,
-    and undoing back to the staged state reads unmodified again."""
-    if job.snapshot is not None and _snapshot(app) == job.snapshot:
+def _mark_saved(app, job, action):
+    """Apply Rust's decision on what the written file marks as saved."""
+    if action == 'saved_closed':
+        return
+    job.model.path = job.target
+    app.suggested_name = None
+    if action == 'saved':
         app.mark_saved(job.target)
-        return True
+        return
     app.doc_path = job.target
-    if job.snapshot is not None and job.snapshot[0] is app.ctx:
-        # The same three fields `AppState.mark_saved` writes, captured at stage time.
-        (_ctx, app._saved_serial, app._saved_history_state,
-         app._saved_uncertain_generation) = job.snapshot
-    return False
+    if action == 'saved_staged':
+        # The same three fields `AppState.mark_saved` writes, as of the staged state.
+        marks = job.snapshot
+        app._saved_serial, app._saved_history_state, app._saved_uncertain_generation = (
+            marks['serial'], marks['state'], marks['generation'])
 
 
 def request_save(target, kind=USER):
@@ -265,6 +260,11 @@ def _stage_and_launch(job):
             return
     job.snapshot = _snapshot(_app()) if _app().model is job.model else None
     job.error = None
+    try:
+        _coordinator.request('staged', job=job.native_id, marks=job.snapshot)
+    except Exception as exc:  # noqa: BLE001 -- never leave a job active without a worker
+        _fail(job, exc)
+        return
     job.thread = threading.Thread(target=_run, args=(job,), name="narwhal-save", daemon=True)
     job.thread.start()
     _ensure_polling()
@@ -310,51 +310,52 @@ def _complete(job):
                 exc = OSError("the native document writer reported failure")
         except OSError as error:
             exc = error
+    app = _app()
     if exc is None:
-        _succeed(job)
-        return
-    if not isinstance(exc, narwhal_document.NarwhalDocumentError):
+        worker = 'written'
+    elif not isinstance(exc, narwhal_document.NarwhalDocumentError):
+        worker = 'error'
+    else:
+        worker = 'refused_deleted' if _missing_refused(job, exc) else 'refused'
+    action = _coordinator.request(
+        'validated', job=job.native_id, worker=worker, same_document=app.model is job.model,
+        current=_snapshot(app))['action']
+    if action == 'failed':
         _fail(job, exc)
-        return
-    if job.model is not _app().model:
+    elif action == 'failed_closed':
         _fail(job, narwhal_document.NarwhalDocumentError(
             f"{exc} (the document was closed before it could be repaired)"))
-        return
-    if _missing_refused(job, exc) and job.restages < MAX_RESTAGES:
+    elif action == 'restage':
         # Edited while it was being validated: what was refused no longer exists.
-        job.restages += 1
         _stage_and_launch(job)
-        return
-    try:
-        job.limits = narwhal_document._recover_from_refusal(
-            job.model, job.target, exc, job.notes, job.attempts, job.limits)
-    except Exception as final:  # noqa: BLE001
-        _fail(job, final)
-        return
-    _stage_and_launch(job)
+    elif action == 'repair':
+        try:
+            job.limits = narwhal_document._recover_from_refusal(
+                job.model, job.target, exc, job.notes, job.attempts, job.limits)
+        except Exception as final:  # noqa: BLE001
+            _fail(job, final)
+            return
+        _stage_and_launch(job)
+    else:
+        _succeed(job, action)
 
 
-def _succeed(job):
-    global _recovery_state
+def _succeed(job, action):
+    global _recovery
     from . import file_commands
 
-    app = _app()
-    if job.kind == USER:
-        unchanged = True
-        if app.model is job.model:
-            job.model.path = job.target
-            unchanged = _mark_saved_as_staged(app, job)
-            app.suggested_name = None
+    if action != 'autosaved':
+        _mark_saved(_app(), job, action)
         file_commands.recent_add(job.target)
         job.model.last_save_warnings = job.notes
         for note in job.notes:
             _log(job, f"Save note: {note}")
         _log(job, f"Saved {job.target}")
-        if not unchanged:
+        if action in ('saved_staged', 'saved_path'):
             _log(job, "Changes made while saving are not in that file yet -- Save again "
                       "to keep them.")
     else:
-        _recovery_state = (job.model, job.snapshot, job.target)
+        _recovery = job.target
         folder = os.path.dirname(job.target)
         try:
             from . import autosave
@@ -369,12 +370,10 @@ def _succeed(job):
     if job.preview is not None:
         from . import file_preview
         file_preview.schedule(job.target, job.preview, job.saved)
-    _end(job)
+    _end(job, failed=False)
 
 
 def _fail(job, exc):
-    global _failure_serial
-    _failure_serial += 1
     if job.staged is not None:
         job.staged.cleanup()
         job.staged = None
@@ -383,13 +382,13 @@ def _fail(job, exc):
     else:
         _log(job, f"Autosave failed: {exc}")
         print(f"[narwhal3d] autosave failed: {exc!r}")
-    _end(job)
+    _end(job, failed=True)
 
 
-def _end(job):
+def _end(job, *, failed):
     global _job
     if _job is job:
-        _coordinator.request('finish',job=job.native_id)
+        _coordinator.request('finish', job=job.native_id, failed=failed)
         _payloads.pop(job.native_id)
         _job = None
     _changed()
@@ -436,7 +435,7 @@ def drain(timeout=None):
             _start_pending()
             continue
         if job.thread is None:          # cannot happen; never spin on it
-            _end(job)
+            _end(job, failed=True)
             continue
         remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
         job.thread.join(remaining)

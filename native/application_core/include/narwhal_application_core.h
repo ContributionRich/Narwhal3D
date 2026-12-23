@@ -49,7 +49,7 @@ uint32_t narwhal_object_observation_abi(void); /* 1 */
 ptrdiff_t narwhal_object_registry_observe(const uint8_t *header, size_t header_length,
                                          const uint8_t *observation, size_t observation_length,
                                          uint8_t *output, size_t capacity);
-/* Load/save jobs ABI1: Rust scheduling only, no geometry or host pointers.
+/* Load jobs ABI1, save jobs ABI2: Rust scheduling only, no geometry or host pointers.
  * JSON input/output <=64 KiB, minimum output4096; compact mutations never retry.
  * Load guard validation runs before hydration and again before publication.
  * Save never cancels its active job; queued user requests replace only pending work.

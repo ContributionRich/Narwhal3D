@@ -534,7 +534,7 @@ def run():
             import inspect
             source=inspect.getsource(file_commands._exit_tick)
             old=("action = save_queue.shutdown_request('shutdown_tick', modified=bool(app.doc_modified()), protected=protected,\n"
-                 "            failed=save_queue.failure_serial() != _exit_failures, wait_ms=wait_ms)")
+                 "            wait_ms=wait_ms)")
             f.check(source.count(old) == 1, "unique actual shutdown guard mutation anchor")
             namespace={}
             exec(compile(source.replace(old, 'action = "commit"', 1),
