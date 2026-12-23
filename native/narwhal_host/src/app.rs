@@ -65,6 +65,8 @@ mod load_open_tests;
 mod pick_latency;
 mod props;
 mod report;
+#[cfg(test)]
+mod select_visible_tests;
 mod unsaved;
 mod viewmenu;
 
@@ -99,6 +101,14 @@ pub struct Changed {
     pub geometry: bool,
     /// Display mode or selection changed: re-upload colours.
     pub upload: bool,
+}
+
+/// What a running two-corner selection command does with its rectangle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RectSelect {
+    Window,
+    Crossing,
+    Visible,
 }
 
 pub struct App {
@@ -201,8 +211,8 @@ pub struct App {
     pub part_kinds: [bool; 3],
     /// Selected control points: object id and control-point index.
     pub sel_points: Vec<([u8; 16], usize)>,
-    /// A running SelWindow (false) / SelCrossing (true): its first corner once given.
-    sel_rect_cmd: Option<(bool, Option<P3>)>,
+    /// A running SelWindow / SelCrossing / SelVisible: its first corner once given.
+    sel_rect_cmd: Option<(RectSelect, Option<P3>)>,
     /// The objects the last command created (SelLast), by name.
     last_created: Vec<String>,
     /// The selection before the current one (SelPrev) and the current one.
@@ -547,7 +557,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 78] = [
+pub const HOST_RUN_COMMANDS: [&str; 79] = [
     "Text",
     "Leader",
     "Dim",
@@ -581,6 +591,7 @@ pub const HOST_RUN_COMMANDS: [&str; 78] = [
     "PointsOff",
     "SelWindow",
     "SelCrossing",
+    "SelVisible",
     "SelLast",
     "SelPrev",
     "Length",
@@ -3638,7 +3649,8 @@ impl App {
     /// MEASURED narwhal3d/ui.py `_wanted_pick_cursor` / `_wants_point`: the pointer is
     /// PICK_CURSOR ("CROSSHAIR") over a viewport while the running command takes a
     /// clicked point there (commands.CLICKABLE_KINDS: POINT and DISTANCE steps; the
-    /// SelWindow / SelCrossing corners are POINT steps there), else the default arrow.
+    /// SelWindow / SelCrossing / SelVisible corners are POINT steps there), else the
+    /// default arrow.
     pub fn pick_cursor(&self, x: f64, y: f64) -> bool {
         let clickable = self.sel_rect_cmd.is_some()
             || matches!(
@@ -3845,7 +3857,7 @@ impl App {
         Ok(format!("{name}: {n} object(s) changed"))
     }
 
-    /// SelWindow / SelCrossing (typed or clicked corners), SelLast and SelPrev.
+    /// SelWindow / SelCrossing / SelVisible (typed or clicked corners), SelLast and SelPrev.
     fn sel_more_command(&mut self, word: &str) -> Option<Changed> {
         use narwhal_command_core::selection as sel;
         let is = |w: &str| w.eq_ignore_ascii_case(word);
@@ -3854,11 +3866,16 @@ impl App {
             upload: true,
             ..Default::default()
         };
-        if is("SelWindow") || is("SelCrossing") {
+        let rect = [
+            ("SelWindow", RectSelect::Window),
+            ("SelCrossing", RectSelect::Crossing),
+            ("SelVisible", RectSelect::Visible),
+        ];
+        if let Some((_, what)) = rect.into_iter().find(|(name, _)| is(name)) {
             self.hud
                 .cmd
                 .message("First corner of the selection rectangle:".to_string());
-            self.sel_rect_cmd = Some((is("SelCrossing"), None));
+            self.sel_rect_cmd = Some((what, None));
             return Some(redraw);
         }
         let command = if is("SelLast") {
@@ -3963,15 +3980,16 @@ impl App {
         self.scene.selected = v;
     }
 
-    /// A SelWindow / SelCrossing corner. The second corner adds what the rectangle
-    /// catches (Window: wholly inside; Crossing: touching) in the active view; a
-    /// rectangle that catches nothing keeps the existing selection.
+    /// A SelWindow / SelCrossing / SelVisible corner. The second corner adds what the
+    /// rectangle catches (Window: wholly inside; Crossing: touching; SelVisible: touching
+    /// and not hidden, [`App::select_visible`]) in the active view; a rectangle that
+    /// catches nothing keeps the existing selection.
     fn sel_rect_point(&mut self, p: P3) -> Changed {
-        let Some((crossing, first)) = self.sel_rect_cmd else {
+        let Some((what, first)) = self.sel_rect_cmd else {
             return Changed::default();
         };
         let Some(a) = first else {
-            self.sel_rect_cmd = Some((crossing, Some(p)));
+            self.sel_rect_cmd = Some((what, Some(p)));
             self.hud.cmd.message("Opposite corner:".to_string());
             return Changed {
                 redraw: true,
@@ -3983,15 +4001,17 @@ impl App {
         let (Some(sa), Some(sb)) = (snap::project(&cam, a), snap::project(&cam, p)) else {
             return Changed::default();
         };
-        let mode = if crossing {
-            narwhal_host_select::DragMode::Crossing
-        } else {
-            narwhal_host_select::DragMode::Window
+        let mode = match what {
+            RectSelect::Window => narwhal_host_select::DragMode::Window,
+            _ => narwhal_host_select::DragMode::Crossing,
         };
         let (sa, sb) = ([sa.0, sa.1], [sb.0, sb.1]);
         let hits = self
             .select_scene(Gesture::Rectangle(&cam, sa, sb, mode))
             .rectangle(&crate::mouse::view(&cam), sa, sb, mode);
+        if what == RectSelect::Visible {
+            return self.select_visible(&cam, sa, sb, &hits);
+        }
         let before = self.scene.selected.len();
         for h in hits {
             let k = h as u32;
@@ -4014,28 +4034,73 @@ impl App {
     }
 
     fn select_command(&mut self, line: &str) -> Option<Changed> {
-        use narwhal_command_core::selection as sel;
         let word = line.split_whitespace().next()?;
         let name = self.runner.resolve(word)?;
         let command = crate::select::command(&name)?;
         let locked: Vec<[u8; 16]> = self.scene.doc.locked.iter().copied().collect();
         let facts = crate::select::facts(&self.scene.doc, &locked);
+        self.apply_filter(&name, command, &facts)
+    }
+
+    /// SelVisible: what shows of the objects the crossing window caught (`hits`).
+    fn select_visible(
+        &mut self,
+        cam: &crate::camera::Camera,
+        a: [f64; 2],
+        b: [f64; 2],
+        hits: &[u128],
+    ) -> Changed {
+        use narwhal_command_core::selection as sel;
+        let locked: Vec<[u8; 16]> = self.scene.doc.locked.iter().copied().collect();
+        let mut facts = crate::select::facts(&self.scene.doc, &locked);
+        let mut caught = vec![false; facts.len()];
+        for &hit in hits {
+            if let Some(c) = caught.get_mut(hit as usize) {
+                *c = true;
+            }
+        }
+        // As for picking: faces hide what is behind them only in the modes that fill them.
+        let shows = if self.mode.opaque() {
+            crate::select::visible_pixels(cam, &self.scene.shaded, a, b, &caught)
+        } else {
+            caught.iter().map(|&c| u32::from(c)).collect()
+        };
+        for ((fact, caught), shows) in facts.iter_mut().zip(caught).zip(shows) {
+            if caught {
+                fact.flags |= sel::OBJECT_IN_CROSSING_WINDOW;
+            }
+            fact.visible_pixels = shows;
+        }
+        self.apply_filter("SelVisible", sel::SELECT_VISIBLE, &facts)
+            .unwrap_or_default()
+    }
+
+    /// Selects the rows a filter of the selection policy takes, and reports them.
+    fn apply_filter(
+        &mut self,
+        name: &str,
+        command: u32,
+        facts: &[narwhal_command_core::selection::ObjectFacts],
+    ) -> Option<Changed> {
+        use narwhal_command_core::selection as sel;
         let before = self.selection_names();
         let before_ref: Vec<&str> = before.iter().map(String::as_str).collect();
-        let (rows, _) = sel::select(command, &facts, &before_ref)?;
+        let (rows, _) = sel::select(command, facts, &before_ref)?;
         let shown = self.scene.doc.objects.len();
-        self.scene.selected = rows
-            .iter()
-            .filter(|&&r| r < shown)
-            .map(|&r| r as _)
-            .collect();
+        // SelVisible adds, as SelWindow and SelCrossing do; a type filter replaces.
+        if command != sel::SELECT_VISIBLE {
+            self.scene.selected.clear();
+        }
+        let chosen = rows.iter().filter(|&&r| r < shown).map(|&r| r as u32);
+        self.scene.selected.extend(chosen);
         self.scene.selected.sort_unstable();
+        self.scene.selected.dedup();
         let found: Vec<String> = self.selection_names();
         let found_ref: Vec<&str> = found.iter().map(String::as_str).collect();
-        if let Some(m) = sel::report(command, &facts, &before_ref, &rows, &found_ref) {
+        if let Some(m) = sel::report(command, facts, &before_ref, &rows, &found_ref) {
             self.hud.cmd.message(m);
         }
-        self.hud.cmd.set_last(&name);
+        self.hud.cmd.set_last(name);
         self.sync();
         Some(Changed {
             redraw: true,

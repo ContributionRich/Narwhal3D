@@ -4,8 +4,11 @@
 //! this module only reports one fact row per document object and applies the rows it
 //! returns. Hidden and locked objects are reported so the policy can skip them.
 
+use crate::camera::Camera;
 use crate::document::{Document, Geometry, NurbsCurve};
+use crate::tess::Shaded;
 use narwhal_command_core::selection::{self as sel, ObjectFacts};
+use narwhal_command_core::selection_visibility as visibility;
 
 /// The command_core selection command for a catalog name.
 pub fn command(name: &str) -> Option<u32> {
@@ -32,6 +35,63 @@ pub fn command(name: &str) -> Option<u32> {
         "SelTrimmedSrf" => sel::SELECT_TRIMMED_SURFACES,
         "SelUntrimmedSrf" => sel::SELECT_UNTRIMMED_SURFACES,
         _ => return None,
+    })
+}
+
+/// SelVisible: for each object, how many pixels of the window between `a` and `b` show it.
+/// Every shaded object hides what is behind it; only the `caught` ones are looked for.
+pub fn visible_pixels(
+    cam: &Camera,
+    shaded: &Shaded,
+    a: [f64; 2],
+    b: [f64; 2],
+    caught: &[bool],
+) -> Vec<u32> {
+    let view = [cam.x0, cam.y0, cam.x0 + cam.width, cam.y0 + cam.height];
+    // The pixels a rectangle touches, inside the view.
+    let pixels = |r: [f64; 4]| {
+        [
+            r[0].max(view[0]).floor() as u32,
+            r[1].max(view[1]).floor() as u32,
+            r[2].min(view[2]).ceil() as u32,
+            r[3].min(view[3]).ceil() as u32,
+        ]
+    };
+    const EMPTY: [f64; 4] = [
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    ];
+    let mut boxes: Vec<Option<[f64; 4]>> = vec![None; caught.len()];
+    for (triangle, &owner) in shaded.triangles.iter().zip(&shaded.owner) {
+        let k = owner as usize;
+        if !caught.get(k).is_some_and(|&c| c) {
+            continue;
+        }
+        let Some(own) = boxes.get_mut(k) else {
+            continue;
+        };
+        let own = own.get_or_insert(EMPTY);
+        for &i in triangle {
+            let at = shaded.positions.get(i as usize);
+            // A corner behind the eye has no place on the screen: look in the whole view.
+            *own = match at.and_then(|p| crate::snap::project(cam, *p)) {
+                Some((x, y)) => [own[0].min(x), own[1].min(y), own[2].max(x), own[3].max(y)],
+                None => view,
+            };
+        }
+    }
+    let boxes: Vec<_> = boxes.into_iter().map(|b| b.map(pixels)).collect();
+    let window = pixels([
+        a[0].min(b[0]),
+        a[1].min(b[1]),
+        a[0].max(b[0]),
+        a[1].max(b[1]),
+    ]);
+    visibility::visible_pixels(window, &boxes, |x, y| {
+        let (o, d) = cam.ray(f64::from(x) + 0.5, f64::from(y) + 0.5);
+        crate::pick::first_hit(shaded, o, d).map(|(owner, _)| owner as usize)
     })
 }
 
@@ -158,6 +218,7 @@ pub fn facts(doc: &Document, locked: &[[u8; 16]]) -> Vec<ObjectFacts> {
                 user_text: Vec::new(),
                 layer: 0,
                 fingerprint: None,
+                visible_pixels: 0,
             }
         })
         .collect()

@@ -15,6 +15,7 @@ fn obj(name: &str, kind: u32, flags: u32, faces: u32) -> ObjectFacts {
         user_text: Vec::new(),
         layer: 0,
         fingerprint: None,
+        visible_pixels: 0,
     }
 }
 
@@ -1685,4 +1686,63 @@ fn c_abi_rejects_null_unaligned_wrap_overflow_and_overlapping_spans() {
     r.rows = (&mut r as *mut SelectionRequest).cast::<u32>();
     r.rows_capacity = 1;
     assert_eq!(unsafe { nc_selection_compute(&mut r) }, MALFORMED);
+}
+
+// ---- SelVisible (#1020)
+
+fn vis_obj(name: &str, kind: u32, flags: u32, faces: u32, visible_pixels: u32) -> ObjectFacts {
+    ObjectFacts {
+        visible_pixels,
+        ..obj(name, kind, flags, faces)
+    }
+}
+
+#[test]
+fn selvisible_selects_unoccluded_surfaces_and_meshes_in_crossing_window() {
+    let cw = OBJECT_IN_CROSSING_WINDOW;
+    let f = vec![
+        vis_obj("Srf", OBJECT_BREP, cw, 1, 24),
+        vis_obj("Polysrf", OBJECT_BREP, cw, 6, 1),
+        vis_obj("Ext", OBJECT_EXTRUSION, cw, 0, 5),
+        vis_obj("Mesh", OBJECT_MESH, cw, 0, 100),
+        // Excluded: occluded (visible_pixels == 0)
+        vis_obj("OccludedSrf", OBJECT_BREP, cw, 1, 0),
+        vis_obj("OccludedMesh", OBJECT_MESH, cw, 0, 0),
+        // Excluded: outside crossing window even with visible_pixels > 0
+        vis_obj("OutsideSrf", OBJECT_BREP, 0, 1, 40),
+        vis_obj("OutsideMesh", OBJECT_MESH, 0, 0, 40),
+        // Excluded: curves, points, and other non-surface/non-mesh types
+        vis_obj("Crv", OBJECT_CURVE, cw, 0, 15),
+        vis_obj("Pt", OBJECT_POINT, cw, 0, 10),
+        vis_obj("Other", OBJECT_OTHER, cw, 0, 10),
+        // Excluded: hidden or locked
+        vis_obj("HiddenSrf", OBJECT_BREP, cw | OBJECT_HIDDEN, 1, 10),
+        vis_obj("LockedMesh", OBJECT_MESH, cw | OBJECT_LOCKED, 0, 10),
+    ];
+    let (rows, apply) = select(SELECT_VISIBLE, &f, &[]).unwrap();
+    assert_eq!(apply, APPLY_DOCUMENT);
+    let selected: Vec<&str> = rows.iter().map(|&i| f[i].name.as_str()).collect();
+    assert_eq!(selected, ["Srf", "Polysrf", "Ext", "Mesh"]);
+    assert_eq!(
+        report(SELECT_VISIBLE, &f, &[], &rows, &[]).as_deref(),
+        Some("4 objects added to selection.")
+    );
+    assert_eq!(
+        report(SELECT_VISIBLE, &f, &["srf", "polysrf", "ext"], &rows, &[]).as_deref(),
+        Some("1 mesh added to selection.")
+    );
+    // Single-surface and empty reports
+    let only_srf = vec![vis_obj("S1", OBJECT_BREP, cw, 1, 3)];
+    let (s_rows, _) = select(SELECT_VISIBLE, &only_srf, &[]).unwrap();
+    assert_eq!(
+        report(SELECT_VISIBLE, &only_srf, &[], &s_rows, &[]).as_deref(),
+        Some("1 surface added to selection.")
+    );
+    let all_occluded = vec![vis_obj("Occ", OBJECT_MESH, cw, 0, 0)];
+    let (occ_rows, _) = select(SELECT_VISIBLE, &all_occluded, &[]).unwrap();
+    assert!(occ_rows.is_empty());
+    assert_eq!(
+        report(SELECT_VISIBLE, &all_occluded, &[], &occ_rows, &[]).as_deref(),
+        Some("No objects added to selection.")
+    );
 }
