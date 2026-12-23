@@ -15,7 +15,7 @@ use std::ptr;
 use crate::arclength::station_params_by_arclength;
 use crate::nearest::Nurbs;
 
-/// Maximum automatic station count (matches `sweep.SWEEP_MAX_STATIONS`).
+/// Maximum automatic station count: never flood the loft, however curved the rail.
 pub const SWEEP_MAX_STATIONS: usize = 96;
 /// Approximate turning angle per automatic station in degrees.
 pub const SWEEP_STATION_ANGLE_DEG: f64 = 5.0;
@@ -77,22 +77,22 @@ pub struct Sweep2Result {
 }
 
 #[inline]
-fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+pub(crate) fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
 #[inline]
-fn scale(a: [f64; 3], s: f64) -> [f64; 3] {
+pub(crate) fn scale(a: [f64; 3], s: f64) -> [f64; 3] {
     [a[0] * s, a[1] * s, a[2] * s]
 }
 
 #[inline]
-fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+pub(crate) fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
 #[inline]
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+pub(crate) fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [
         a[1] * b[2] - a[2] * b[1],
         a[2] * b[0] - a[0] * b[2],
@@ -106,7 +106,7 @@ fn norm(a: [f64; 3]) -> f64 {
 }
 
 #[inline]
-fn unit(a: [f64; 3]) -> Option<[f64; 3]> {
+pub(crate) fn unit(a: [f64; 3]) -> Option<[f64; 3]> {
     let n = norm(a);
     if !n.is_finite() || n < 1e-15 {
         return None;
@@ -116,7 +116,7 @@ fn unit(a: [f64; 3]) -> Option<[f64; 3]> {
 }
 
 #[inline]
-fn finite3(p: [f64; 3]) -> bool {
+pub(crate) fn finite3(p: [f64; 3]) -> bool {
     p[0].is_finite() && p[1].is_finite() && p[2].is_finite()
 }
 
@@ -195,7 +195,7 @@ pub fn rail_up(points: &[[f64; 3]]) -> [f64; 3] {
 /// Default Roadlike up-axis sampled directly along `curve`, independent of
 /// requested station count (so `stations == 2` on a planar curve still finds
 /// the rail's plane normal).
-fn curve_rail_up(curve: &Nurbs<'_>) -> Option<[f64; 3]> {
+pub(crate) fn curve_rail_up(curve: &Nurbs<'_>) -> Option<[f64; 3]> {
     let (t0, t1) = curve.domain();
     let mut pts = Vec::with_capacity(DEFAULT_PROBE_COUNT + 1);
     for i in 0..=DEFAULT_PROBE_COUNT {
@@ -410,7 +410,7 @@ pub fn compute_sweep2(
 // FFI pointer, span, and pairwise overlap validation (no &mut [T] over uninit)
 // ---------------------------------------------------------------------------
 
-fn byte_range<T>(ptr: *const T, len: usize) -> Option<(usize, usize)> {
+pub(crate) fn byte_range<T>(ptr: *const T, len: usize) -> Option<(usize, usize)> {
     if len == 0 {
         return Some((0, 0));
     }
@@ -434,7 +434,7 @@ fn ranges_overlap(a: (usize, usize), b: (usize, usize)) -> bool {
     a.0 < b.1 && b.0 < a.1
 }
 
-fn has_any_overlap(outputs: &[(usize, usize)], inputs: &[(usize, usize)]) -> bool {
+pub(crate) fn has_any_overlap(outputs: &[(usize, usize)], inputs: &[(usize, usize)]) -> bool {
     for i in 0..outputs.len() {
         for j in (i + 1)..outputs.len() {
             if ranges_overlap(outputs[i], outputs[j]) {
@@ -450,7 +450,7 @@ fn has_any_overlap(outputs: &[(usize, usize)], inputs: &[(usize, usize)]) -> boo
     false
 }
 
-fn parse_nurbs<'a>(
+pub(crate) fn parse_nurbs<'a>(
     order: usize,
     knots: &'a [f64],
     cvs: &'a [f64],
