@@ -111,20 +111,10 @@ REQUIRED_PURE_EXPORTS['narwhal_pure_core_conic_net_v1'] = 'conics'
 PROTOCOL_EXPORTS['narwhal_pure_core_conic_net_v1'] = 'conics'
 
 REQUIRED_PURE_EXPORTS.update({
-    'narwhal_pure_core_sweep_style_v1': 'sweep_frames',
-    'narwhal_pure_core_sweep1_route_v1': 'sweep_frames',
-    'narwhal_pure_core_sweep_pipe_plan_v1': 'sweep_frames',
-    'narwhal_pure_core_sweep_pipe_circle_v1': 'sweep_frames',
-    'narwhal_pure_core_sweep_transforms_v1': 'sweep_frames',
     'narwhal_pure_core_sweep1_frames_v1': 'sweep_frames',
     'narwhal_pure_core_sweep2_frames_v1': 'sweep_frames',
 })
 PROTOCOL_EXPORTS.update({
-    'narwhal_pure_core_sweep_style_v1': 'sweep_frames',
-    'narwhal_pure_core_sweep1_route_v1': 'sweep_frames',
-    'narwhal_pure_core_sweep_pipe_plan_v1': 'sweep_frames',
-    'narwhal_pure_core_sweep_pipe_circle_v1': 'sweep_frames',
-    'narwhal_pure_core_sweep_transforms_v1': 'sweep_frames',
     'narwhal_pure_core_sweep1_frames_v1': 'sweep_frames',
     'narwhal_pure_core_sweep2_frames_v1': 'sweep_frames',
 })
