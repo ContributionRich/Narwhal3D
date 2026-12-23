@@ -12901,11 +12901,14 @@
         "tests": [
           "native/pure_core/tests/catenary_boundary.rs",
           "native/pure_core/tests/catenary_golden.rs",
+          "native/pure_core/src/catenary.rs",
           "spike/test_catenary_owned.py",
-          "spike/test_catenary_modes.py",
           "spike/test_catenary.py"
         ],
         "mutants": [
+          "native/pure_core/src/catenary.rs solved arc length a*cosh -> a*sinh: parameter_mode_symmetric_and_inclined_match_analytic_curve and length_mode_recovers_exact_length_and_refuses_short_length RED, restored GREEN (spike/test_catenary_modes.py retired; its geometry checks are these unit tests)",
+          "native/pure_core/src/catenary.rs length <= chord reports Parameter instead of Length: length_mode_recovers_exact_length_and_refuses_short_length RED, restored GREEN",
+          "narwhal3d/native_coil.py catenary_mode_plan reason 5 message changed: spike/test_catenary_owned.py mode-adapter section RED, restored GREEN",
           "native/pure_core/src/coil.rs sag added against gravity: unit_catenary_from_span_and_sag_matches_the_closed_form RED, restored GREEN",
           "native/pure_core/src/coil.rs cosh replaced by the parabola of the same sag: unit_catenary_from_span_and_sag_matches_the_closed_form RED, restored GREEN",
           "native/pure_core/src/coil.rs sinh tangents replaced by x / a: unit_catenary_from_span_and_sag_matches_the_closed_form RED, restored GREEN"

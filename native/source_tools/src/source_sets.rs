@@ -904,7 +904,6 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "scripts/capture_nearest_fixtures.py",
             "spike/test_cage_controllers.py",
             "spike/test_catenary.py",
-            "spike/test_catenary_modes.py",
             "spike/test_circle_modes.py",
             "spike/test_plane_through_pt.py",
             "spike/test_arc_native.py",

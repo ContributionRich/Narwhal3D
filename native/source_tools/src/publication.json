@@ -434,7 +434,6 @@
       "spike/test_parabola3pt.py",
       "spike/test_hyperbola.py",
       "spike/test_catenary.py",
-      "spike/test_catenary_modes.py",
       "spike/test_curve_through_pt.py",
       "spike/test_tween_curves.py",
       "spike/test_bounding_box_command.py",

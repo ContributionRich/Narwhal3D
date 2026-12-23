@@ -390,8 +390,10 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // K1 last: - spike/test_local_brep_move_oracle.py (Rust local_move_oracle tests); the
 // geometry-core release build adds --features test-fixtures and the gate uses the patched
 // OCCT kernel from tools/occt-patched (reviewed replacements).
+// pyret-b: - spike/test_catenary_modes.py (catenary.rs mode unit tests; adapter checks in
+// spike/test_catenary_owned.py).
 const REVIEWED_DISPATCH_SHA: &str =
-    "0746b42c91d29d07ef8b6cf6e649572e10d81ff4185199fba771905591daccef";
+    "cd11fe5ce937cd5955143ffd2b2dee8f42c7214b19fc7f929078b71f637698ce";
 // g45 #1320: geometry-core release cargo suites carry NARWHAL_OCCT_SOURCE_DIR/LIB_DIR.
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
@@ -422,7 +424,7 @@ const REVIEWED_DISPATCH_SHA: &str =
 // g37-hooks: + native hooks harness (R1-R3) and the R4 command-bar UI-core paint suite.
 // #381: + Rust UI-core gumball policy suite.
 // #1051: + curve offset/split/trim modeling batch host suite (BLENDER_SUITES).
-const REVIEWED_ADDITIONS: [&str; 160] = [
+const REVIEWED_ADDITIONS: [&str; 159] = [
     r#"    run "Rust welcome entry build" cargo +1.95.0 build --release \
         --manifest-path native/welcome/Cargo.toml --locked --offline
 "#,
@@ -643,8 +645,6 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
     r#"    spike/test_gumball_align_object_ui.py
 "#,
     r#"    spike/test_ellipse_around_curve.py
-"#,
-    r#"    spike/test_catenary_modes.py
 "#,
     r#"    spike/test_revolve_options.py
 "#,
