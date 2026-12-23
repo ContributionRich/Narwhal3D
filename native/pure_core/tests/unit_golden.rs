@@ -262,7 +262,7 @@ fn static_before_fixture_counts_and_fingerprints() {
     );
     assert_eq!(
         fnv(include_bytes!("fixtures/unit_table.txt")),
-        0x38051c7163a066e5,
+        0x3462b5bc5826358e,
         "unit_table.txt"
     );
 }

@@ -64,10 +64,6 @@ fn unit(v: Vec3) -> Option<Vec3> {
 }
 
 /// Millimetres per unit; `Some(None)` for a document without a physical unit.
-///
-/// `UNIT_SYSTEM_MM` is not used for the pica and the three astronomical units: its
-/// values for them (25.4 / 12, and metres instead of millimetres) disagree with
-/// openNURBS, so an asset would change size by 2 or 1000.
 fn millimetres(name: &str, custom_metres: Option<f64>) -> Option<Option<f64>> {
     Some(Some(match name {
         "None" => return Some(None),
@@ -75,10 +71,6 @@ fn millimetres(name: &str, custom_metres: Option<f64>) -> Option<Option<f64>> {
             None => return Some(None),
             Some(metres) => validate_custom_unit_scale(metres)?,
         },
-        "PrinterPicas" => 25.4 / 6.0,
-        "AstronomicalUnits" => 1.4959787e14,
-        "LightYears" => 9.4607304725808e18,
-        "Parsecs" => 3.08567758e19,
         _ => UNIT_SYSTEM_MM.iter().find(|(known, _)| *known == name)?.1,
     }))
 }

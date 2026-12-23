@@ -198,72 +198,6 @@ def _valid_macro_json(payload: bytes, lossless: bool) -> bool:
     return _validate_macro_json(payload, lossless)
 
 
-def _validate_macro_plan_json(payload: bytes) -> bool:
-    """Strictly validate native planner JSON before accepting success."""
-    try:
-        actions = _json_without_duplicate_keys(payload)
-    except (TypeError, ValueError, UnicodeError, json.JSONDecodeError):
-        return False
-    if not isinstance(actions, list):
-        return False
-    extra_flags = {"history_lock_off", "repeat", "suppress_options",
-                   "history_on", "history_off"}
-    for action in actions:
-        if not isinstance(action, dict) or not isinstance(action.get("action"), str):
-            return False
-        kind = action["action"]
-        if kind == "cancel":
-            if set(action) != {"action", "prefixes"} or action["prefixes"] != ["!"]:
-                return False
-        elif kind == "command":
-            required = {"action", "name", "prefixes", "dash", "underscore",
-                        "transparent"}
-            if not _has_exact_keys(action, required, extra_flags):
-                return False
-            if (not isinstance(action["name"], str) or not action["name"]
-                    or not action["name"][0].isalpha()
-                    or not _valid_prefixes(action["prefixes"])):
-                return False
-            if not all(_is_bool(action[k]) for k in
-                       {"dash", "underscore", "transparent"}):
-                return False
-            if not all(_is_bool(action[k]) for k in extra_flags if k in action):
-                return False
-        elif kind in {"pause", "enter"}:
-            if set(action) != {"action", "special", "prefixes"}:
-                return False
-            allowed = ({"pause", "multipause"} if kind == "pause"
-                       else {"enter", "enterend"})
-            if (not isinstance(action["special"], str)
-                    or action["special"].casefold() not in allowed
-                    or not _valid_prefixes(action["prefixes"])):
-                return False
-        elif kind == "text":
-            if (set(action) != {"action", "value"}
-                    or not isinstance(action["value"], str)):
-                return False
-        elif kind == "option":
-            if (set(action) != {"action", "name", "value", "prefixes"}
-                    or not isinstance(action["name"], str) or not action["name"]
-                    or not isinstance(action["value"], str)
-                    or not _valid_prefixes(action["prefixes"])):
-                return False
-        else:
-            return False
-    return True
-
-
-@functools.lru_cache(maxsize=128)
-def _cached_macro_plan_json(payload: bytes) -> bool:
-    return _validate_macro_plan_json(payload)
-
-
-def _valid_macro_plan_json(payload: bytes) -> bool:
-    if len(payload) <= 64 * 1024:
-        return _cached_macro_plan_json(payload)
-    return _validate_macro_plan_json(payload)
-
-
 def _library_name() -> str:
     if sys.platform == "win32":
         return "narwhal_pure_core.dll"
@@ -1115,7 +1049,6 @@ def _reset_for_tests() -> None:
         _incsave_signature = None
         _incsave_binding = None
         _cached_macro_json.cache_clear()
-        _cached_macro_plan_json.cache_clear()
 
 
 class NativePureError(RuntimeError):
@@ -1268,42 +1201,37 @@ _LIBRARY_REFUSALS = {
 }
 
 
+def _library(name, *args):
+    """Call one `library_asset.rs` decision; a refusal is a ``ValueError`` with its reason."""
+    code = _pure_fn(f"narwhal_pure_core_library_{name}_v1", None, f"Library {name}")(*args)
+    if code in _LIBRARY_REFUSALS:
+        raise ValueError(_LIBRARY_REFUSALS[code])
+    if code != 0:
+        raise NativePureError(f"Library {name} native protocol failure ({code})")
+
+
 def library_insertion(bounds, units, frame):
     """``(factor, placement rows)`` that put a Library asset on ``frame``; Rust decides both.
 
     ``bounds`` is ``min.xyz + max.xyz``; ``units`` the asset's and the document's
     ``(unit name, metres per custom unit or None)``; ``frame`` ``origin, x axis, y axis``.
     """
-    fn = _pure_fn("narwhal_pure_core_library_insertion_v1",
-                  [_DoubleP, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
-                   _DoubleP, _DoubleP, _DoubleP], "Library insertion")
-    (source, source_metres), (target, target_metres) = units
-    source, target = source.encode(), target.encode()
-    metres = [math.nan if m is None else m for m in (source_metres, target_metres)]
+    names = [arg for name, _ in units
+             for arg in (name.encode(), ctypes.c_size_t(len(name.encode())))]
+    metres = [math.nan if scale is None else scale for _, scale in units]
     out = (ctypes.c_double * 16)()
-    code = fn((ctypes.c_double * 6)(*bounds), source, len(source), target, len(target),
-              (ctypes.c_double * 2)(*metres),
-              (ctypes.c_double * 9)(*(c for x, y, z in frame for c in (x, y, z))), out)
-    if code in _LIBRARY_REFUSALS:
-        raise ValueError(_LIBRARY_REFUSALS[code])
-    if code != 0:
-        raise NativePureError(f"Library insertion native protocol failure ({code})")
-    return out[0], tuple(out[4:])
+    _library("insertion", (ctypes.c_double * 6)(*bounds), *names, (ctypes.c_double * 2)(*metres),
+             (ctypes.c_double * 9)(*(c for x, y, z in frame for c in (x, y, z))), out)
+    return out[0], out[4:]
 
 
 def library_subset(objects, selected):
     """One bool per object UUID: whether an asset copy keeps it (``selected`` None: all)."""
-    fn = _pure_fn("narwhal_pure_core_library_subset_v1",
-                  [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
-                   ctypes.c_ubyte, _ByteP], "Library subset")
-    ids = b"".join(oid.bytes for oid in objects)
-    wanted = b"".join(uuid.UUID(oid).bytes for oid in selected or ())
+    wanted = [uuid.UUID(oid) for oid in selected or ()]
     keep = (ctypes.c_ubyte * len(objects))()
-    code = fn(ids, len(objects), wanted, len(wanted) // 16, selected is not None, keep)
-    if code in _LIBRARY_REFUSALS:
-        raise ValueError(_LIBRARY_REFUSALS[code])
-    if code != 0:
-        raise NativePureError(f"Library subset native protocol failure ({code})")
+    spans = [arg for ids in (objects, wanted)
+             for arg in (b"".join(i.bytes for i in ids), ctypes.c_size_t(len(ids)))]
+    _library("subset", *spans, ctypes.c_ubyte(selected is not None), keep)
     return [bool(kept) for kept in keep]
 
 

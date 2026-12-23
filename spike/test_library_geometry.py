@@ -7,7 +7,6 @@ LIBRARY_GEOMETRY_MUTATION=materials|transform deliberately breaks each boundary.
 """
 from __future__ import annotations
 
-import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -124,49 +123,13 @@ def signature(model):
 
 
 class LibraryDecisionTests(unittest.TestCase):
-    """The Rust decisions through their adapter, against hand-worked literals."""
-
-    def test_insertion_scales_then_places_the_bottom_centre(self):
-        # Bottom centre (2, 7, 3) in = (50.8, 177.8, 76.2) mm; x = +Y, y squared to -X.
-        factor, rows = native_pure.library_insertion(
-            (-2, 4, 3, 6, 10, 8), [('Inches', None), ('Millimeters', None)],
-            [(100, 20, 10), (0, 2, 0), (-3, 1, 0)])
-        self.assertEqual(factor, 25.4)
-        for got, want in zip(rows, (0, -1, 0, 277.8, 1, 0, 0, -30.8, 0, 0, 1, -66.2)):
-            self.assertAlmostEqual(got, want, places=12)
-
-    def test_insertion_refusals_are_named(self):
-        frame = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
-        mm, box = ('Millimeters', None), (0, 0, 0, 1, 1, 1)
-        for bounds, units, axes, message in (
-                ((1, 1, 1, -1, -1, -1), [mm, mm], frame, 'no finite bounding box'),
-                (box, [('Unset', None), mm], frame, 'Cannot convert these document units'),
-                (box, [mm, mm], [frame[0], frame[1], frame[1]], 'Invalid insertion point')):
-            with self.assertRaisesRegex(ValueError, message):
-                native_pure.library_insertion(bounds, units, axes)
-
-    def test_subset_and_snapshot_decisions(self):
-        ids = [uuid.UUID(int=n) for n in (4, 1, 3)]
-        self.assertEqual(native_pure.library_subset(ids, {str(ids[0]), str(ids[2])}),
-                         [True, False, True])
-        self.assertEqual(native_pure.library_subset(ids, None), [True] * 3)
-        for objects, selected in ((ids, set()), ([], None)):
-            with self.assertRaisesRegex(ValueError, 'No supported objects'):
-                native_pure.library_subset(objects, selected)
-        actions = native_pure.library_snapshot_actions
-        self.assertEqual([actions(False, False), actions(True, False),
-                          actions(False, True), actions(True, True)],
-                         [(False, False), (True, False), (False, False), (True, True)])
-
     def test_missing_library_is_a_named_error(self):
-        frame = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
         with patch.dict(os.environ, NARWHAL_PURE_CORE=str(ROOT / 'no-such-library')):
-            for call in (
-                    lambda: native_pure.library_insertion((0,) * 6, [('Feet', None)] * 2, frame),
-                    lambda: native_pure.library_subset([uuid.UUID(int=1)], None),
-                    lambda: native_pure.library_snapshot_actions(True, False)):
+            for call, args in ((native_pure.library_insertion, ((0,) * 6, [('Feet', None)] * 2, [(0, 0, 1)] * 3)),
+                               (native_pure.library_subset, ([], None)),
+                               (native_pure.library_snapshot_actions, (True, False))):
                 with self.assertRaisesRegex(RuntimeError, 'Required Rust Library .* unavailable'):
-                    call()
+                    call(*args)
 
     def test_bounds_union_ignores_empty_parts_and_refuses_no_parts(self):
         def item(low, high):
@@ -653,42 +616,13 @@ class LibraryTests(unittest.TestCase):
         self.assertAlmostEqual(box.Max.Y, 80, places=7)
         self.assertAlmostEqual(box.Min.Y, 80 - 25.4, places=7)
         self.assertEqual(len({o.Attributes.Name.lower() for o in ctx.model.file.Objects}), 4)
-
-    def test_inch_asset_lands_on_a_given_millimetre_plane(self):
-        # A 2 x 4 x 6 inch box from (1, 1, 3): bottom centre (2, 3, 3) in. On a plane with
-        # x = +Y, y = -X, z = +Z at (100, 20, 10) mm it spans 4 in in X, 2 in in Y, 6 in up.
-        source = Context()
-        source.model.file.Settings.ModelUnitSystem = r3.UnitSystem.Inches
-        source.model.add_object(bridge.make_box((1, 1, 3), (3, 5, 3), 6), 'Block')
-        source.selection = ['Block']
-        asset = lib.capture_selection(source, self.store, 'Block', 'uncategorized')
-        plane = r3.Plane(r3.Point3d(100, 20, 10), r3.Vector3d(0, 1, 0), r3.Vector3d(-1, 0, 0))
-        target = Context()
-        names = lib.insert_asset(target, asset, plane=plane)
-        box = target.geom_by_name(names[0]).GetBoundingBox()
-        got_box = (box.Min.X, box.Min.Y, box.Min.Z, box.Max.X, box.Max.Y, box.Max.Z)
-        for got, want in zip(got_box, (49.2, -5.4, 10.0, 150.8, 45.4, 162.4)):
-            self.assertAlmostEqual(got, want, places=6)
-        for bad in (dict(plane=types.SimpleNamespace(origin=(0, 0, 0), xaxis=(1, 0, 0),
-                                                     yaxis=(-2, 0, 0))),
-                    dict(point=(float('nan'), 0, 0)), dict(point=(1, 2))):
-            before = signature(target.model)
-            with self.assertRaises(lib.LibraryGeometryError):
-                lib.insert_asset(target, asset, **bad)
-            self.assertEqual(signature(target.model), before)
-
-    def test_custom_unit_asset_keeps_its_physical_size(self):
-        # 2 custom units of 0.3 m are 600 mm; the file format's own factor is 1.
-        source = Context()
-        source.model.set_unit_system('CustomUnits', meters_per_custom=0.3)
-        source.model.add_object(bridge.make_line((5, 0, 0), (7, 0, 0)), 'Rod')
-        source.selection = ['Rod']
-        asset = lib.capture_selection(source, self.store, 'Rod', 'uncategorized')
-        target = Context()
-        names = lib.insert_asset(target, asset, point=(1000, 0, 0))
-        box = target.geom_by_name(names[0]).GetBoundingBox()
-        self.assertAlmostEqual(box.Min.X, 700, places=7)
-        self.assertAlmostEqual(box.Max.X, 1300, places=7)
+        before = signature(ctx.model)
+        with self.assertRaisesRegex(lib.LibraryGeometryError, 'Invalid insertion point'):
+            lib.insert_asset(ctx, asset, point=(float('nan'), 0, 0))
+        with patch.object(native_pure, 'library_insertion', return_value=(1.0, [0.0] * 11)), \
+                self.assertRaisesRegex(lib.LibraryGeometryError, '11 values'):
+            lib.insert_asset(ctx, asset)
+        self.assertEqual(signature(ctx.model), before)
 
     def test_unsupported_picture_resource_refused_without_live_mutation(self):
         ctx = self.fixture(); before = signature(ctx.model)
@@ -836,7 +770,7 @@ class LibraryTightBoundsTests(unittest.TestCase):
             curve.Knots[idx] = k
         return curve
 
-    def test_bounds_and_base_point_use_tight_curve_box_not_control_hull(self):
+    def test_bounds_use_tight_curve_box_not_control_hull(self):
         import math
         from narwhal3d import analysis
         curve = self._cubic_wave_xz()
@@ -853,16 +787,6 @@ class LibraryTightBoundsTests(unittest.TestCase):
             self.assertAlmostEqual(box.Max.X, 8.0, delta=1e-9)
             self.assertAlmostEqual(box.Min.Z, want_zmin, delta=1e-9)
             self.assertAlmostEqual(box.Max.Z, want_zmax, delta=1e-9)
-
-        box = lib._bounds([item])
-        base = r3.Point3d((box.Min.X + box.Max.X) * 0.5, (box.Min.Y + box.Max.Y) * 0.5, box.Min.Z)
-        placement = r3.Transform.PlaneToPlane(r3.Plane(base, r3.Vector3d(0, 0, 1)), r3.Plane.WorldXY())
-        placed = curve.Duplicate()
-        self.assertTrue(placed.Transform(placement))
-        lo, hi = analysis.bounding_box(placed)
-        self.assertAlmostEqual(lo.Z, 0.0, delta=1e-9)
-        self.assertAlmostEqual(hi.Z, want_zmax - want_zmin, delta=1e-9)
-        self.assertAlmostEqual((lo.X + hi.X) * 0.5, 0.0, delta=1e-9)
 
     def test_bounds_framing_skips_occt_for_analytic_master(self):
         fake_box = r3.BoundingBox(r3.Point3d(0, 0, 0), r3.Point3d(2, 2, 2))

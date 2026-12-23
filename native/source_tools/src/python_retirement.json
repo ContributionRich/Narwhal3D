@@ -12838,6 +12838,7 @@
       "evidence": {
         "tests": [
           "native/pure_core/src/library_asset.rs",
+          "native/pure_core/src/numparse.rs",
           "spike/test_library_geometry.py",
           "spike/test_native_master_store.py"
         ],
@@ -12846,8 +12847,8 @@
           "native/pure_core/src/library_asset.rs base point at the box centre in Z: inch_asset_lands_on_a_rotated_millimetre_frame RED, restored GREEN",
           "native/pure_core/src/library_asset.rs base point not scaled in Y: inch_asset_lands_on_a_rotated_millimetre_frame RED, restored GREEN",
           "native/pure_core/src/library_asset.rs unit factor inverted: unit_factors_match_the_legal_and_astronomical_definitions RED, restored GREEN",
-          "native/pure_core/src/library_asset.rs pica taken as 25.4 / 12 mm: unit_factors_match_the_legal_and_astronomical_definitions RED, restored GREEN",
-          "native/pure_core/src/library_asset.rs light year taken in metres: unit_factors_match_the_legal_and_astronomical_definitions RED, restored GREEN",
+          "native/pure_core/src/numparse.rs pica taken as 25.4 / 12 mm: unit_factors_match_the_legal_and_astronomical_definitions RED, restored GREEN",
+          "native/pure_core/src/numparse.rs light year taken in metres: unit_factors_match_the_legal_and_astronomical_definitions RED, restored GREEN",
           "native/pure_core/src/library_asset.rs custom unit scale ignored: custom_and_missing_units RED, restored GREEN",
           "native/pure_core/src/library_asset.rs unknown unit taken 1:1: custom_and_missing_units RED, restored GREEN",
           "native/pure_core/src/library_asset.rs y axis not squared to x: inch_asset_lands_on_a_rotated_millimetre_frame RED, restored GREEN",
@@ -12862,7 +12863,32 @@
         ]
       },
       "issue": 1235,
-      "note": "Inline retirement: the base point, unit factor, placement frame, kept-object and snapshot decisions and the box union were deleted from the host functions, which still read exact boxes and copy rhino3dm/OCCT geometry. A custom-unit document's stored metres per unit is now used; ON::UnitScale ignored it and took 1:1. A plane with parallel axes is now refused; PlaneToPlane called it valid and flattened the asset. Expected values are worked out by hand; the astronomical unit and parsec are ON::UnitScale's own values, captured before deletion."
+      "note": "Inline retirement: the base point, unit factor, placement frame, kept-object and snapshot decisions and the box union were deleted from the host functions, which still read exact boxes and copy rhino3dm/OCCT geometry. A custom-unit document's stored metres per unit is now used; ON::UnitScale ignored it and took 1:1. A plane with parallel axes is now refused; PlaneToPlane called it valid and flattened the asset. Expected values are worked out by hand; the astronomical unit and parsec are ON::UnitScale's own values, captured before deletion. The bytes are the source lines deleted from this file; counting the adapters and tests that were added, tracked Python falls by 169 bytes overall. The pica, astronomical unit, light year and parsec are corrected in the shared UNIT_SYSTEM_MM table, so every reader of the table agrees with ON::UnitScale."
+    },
+    {
+      "id": "unused-macro-plan-validator",
+      "python_file": "narwhal3d/native_pure.py",
+      "symbols": [
+        "_validate_macro_plan_json",
+        "_cached_macro_plan_json",
+        "_valid_macro_plan_json"
+      ],
+      "bytes": 2846,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/macro_plan.rs",
+      "status": "retired",
+      "reachable": "none: nothing called the validator; the macro_plan.py host and its adapter were deleted earlier",
+      "evidence": {
+        "tests": [
+          "native/pure_core/src/macro_plan.rs",
+          "native/pure_core/tests/macro_golden.rs"
+        ],
+        "mutants": [
+          "deletion of an uncalled validator: nothing in production can observe it; the planner's cases run in the Rust tests"
+        ]
+      },
+      "issue": 1235,
+      "note": "Unused check of the planner's JSON removed; the native export stays."
     }
   ],
   "tooling_entries": [

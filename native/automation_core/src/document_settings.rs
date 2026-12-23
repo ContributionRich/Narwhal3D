@@ -48,11 +48,11 @@ pub const UNIT_SCALE_MM: [(&str, f64); 24] = [
     ("Yards", 914.4),
     ("Miles", 1_609_344.0),
     ("PrinterPoints", 25.4 / 72.0),
-    ("PrinterPicas", 25.4 / 12.0),
+    ("PrinterPicas", 25.4 / 6.0),
     ("NauticalMiles", 1_852_000.0),
-    ("AstronomicalUnits", 1.495978707e11),
-    ("LightYears", 9.4607304725808e15),
-    ("Parsecs", 3.085677581491367e16),
+    ("AstronomicalUnits", 1.4959787e14),
+    ("LightYears", 9.4607304725808e18),
+    ("Parsecs", 3.08567758e19),
 ];
 
 /// OURS: Document-level tolerance admission bounds.
