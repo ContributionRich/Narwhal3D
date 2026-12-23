@@ -112,11 +112,58 @@ check(tuple(old_pack.cvs) == snap and tuple(native.pack(edited).cvs) != snap,
       "packed NURBS owns snapshot across control-point edits")
 
 ccache = nearest.NearCache(circle)
-check(ccache.analytic is not None and ccache.analytic[0] == "circle", "circle recognised once")
+check(ccache.primitive is not None and ccache.primitive[0] == "circle", "circle recognised once")
 on_axis = nearest.closest_point_on_curve(circle, (1.0, 2.0, 7.0), TOL)
 check(on_axis.ambiguous and on_axis.t == circle.Domain.T0
       and nearest.near_point(circle, (1.0, 2.0, 7.0), ccache, TOL) == on_axis.point,
       "circle on-axis query is ambiguous domain start")
+
+# Literal answers worked out by hand: (query, t, point, distance, method, at_end).
+quarter = r3.ArcCurve.CreateFromArc(r3.Arc(P(5, 0, 0), P(3, 4, 0), P(0, 5, 0)))
+uneven = cpc([(0, 0, 0), (1, 0, 0), (2, 0, 0), (10, 0, 0)])  # straight, x = 3t + 7t^3
+parabola = cpc([(-1, 1, 0), (0, -1, 0), (1, 1, 0)], 2)      # y = x^2, x = 2t - 1
+straight = r3.LineCurve(P(1, 1, 0), P(5, 4, 0))
+straight.Domain = r3.Interval(0, 5)
+ring = r3.ArcCurve.CreateFromCircle(r3.Circle(P(1, 2, 0), 5.0))
+ring.Domain = r3.Interval(0, 4)                             # a quarter turn per unit
+for label, curve, query, t, point, distance, method, at_end in (
+    ("line foot", straight, (2.6, 2.2, 7), 2, (2.6, 2.2, 0), 7, "line", False),
+    ("line past its end", straight, (13, 10, 0), 5, (5, 4, 0), 10, "line", True),
+    ("line with uneven spacing", uneven, (2.375, 3, 0), 0.5, (2.375, 0, 0), 3, "line", False),
+    ("circle", ring, (1, 14, 5), 1, (1, 7, 0), math.sqrt(74), "circle", False),
+    ("circle at its seam", ring, (9, 2, 0), 0, (6, 2, 0), 3, "circle", False),
+    ("arc", quarter, (6, 8, 0), None, (3, 4, 0), 5, "arc", False),
+    ("arc past its end", quarter, (-3, 9, 0), quarter.Domain.T1, (0, 5, 0), 5, "arc", True),
+    ("spline (normal at x = 1/2)", parabola, (2.5, -1.75, 0), 0.75, (0.5, 0.25, 0),
+     math.sqrt(8), "nurbs", False),
+):
+    for route in (nearest.closest_point_on_curve(curve, query, TOL),
+                  nearest.PreparedCurve(curve).closest(query, TOL)):
+        check(route.method == method and route.at_end == at_end and not route.ambiguous
+              and math.dist(route.point, point) < 1e-9 and abs(route.distance - distance) < 1e-9
+              and (t is None or abs(route.t - t) < 1e-8), f"literal closest point: {label}")
+    check(math.dist(nearest.near_point(curve, query, nearest.NearCache(curve), TOL), point) < 1e-9,
+          f"literal Near point: {label}")
+check(native.accept((3, 4, 0), (0, 0, 0), (0, 0, 12), 5.0) == (True, 13.0)
+      and native.accept((3, 4, 0), (0, 0, 0), (0, 0, 12), 4.9) == (False, 13.0),
+      "the adapter reports whether the target was reached")
+with patch.object(native, "search", wraps=native.search) as searched:
+    nearest.closest_point_on_curve(straight, (2.6, 2.2, 7), TOL)
+    check(searched.call_count == 1 and math.dist(searched.call_args.args[1], (2.6, 2.2, 0)) < 1e-9,
+          "the search looks for the line's own target")
+with patch.object(native, "accept", side_effect=lambda f, t, q, tol: (False, math.dist(f, q))):
+    out = nearest.closest_point_on_curve(straight, (2.6, 2.2, 7), TOL)
+    check(out.method == "nurbs" and math.dist(out.point, (2.6, 2.2, 0)) < 1e-9,
+          "a target the search did not reach is dropped for the original point")
+for bad in ((math.nan, 0, 0), (0, math.inf, 0), (1e308, 0, 0)):
+    for ask in (lambda: nearest.closest_point_on_curve(ring, bad),
+                lambda: nearest.near_point(ring, bad, nearest.NearCache(ring))):
+        try:
+            ask()
+            check(False, f"circle query {bad} must refuse")
+        except native.NearestInputError:
+            pass
+check(True, "nonfinite and overflowing circle queries refuse by name")
 
 st = osnap.SnapTarget(points=[(0, 0, 0), (10, 3, 0)], curve=cubic12)
 before = native._native_calls
@@ -260,8 +307,11 @@ check(fields(prep_line.closest((0.5, 2, 0))) == before_f
       and fields(nearest.closest_point_on_curve(snap_line, (0.5, 2, 0))) != before_f,
       "PreparedCurve owns non-NURBS snapshot across Domain edits")
 check(not hasattr(nearest, "_newton") and not hasattr(nearest, "_seed_params")
-      and callable(nearest.closest_point_on_surface),
-      "no Python curve search engine; surface nearest intact")
+      and callable(nearest.closest_point_on_surface)
+      and not any(hasattr(nearest, name) for name in (
+          "_analytic_target", "_circle_target", "_arc_target", "_line_target", "_radial_length",
+          "_search_target", "_search", "_curve_distance", "_is_general_nurbs")),
+      "no Python curve search or target arithmetic; surface nearest intact")
 
 failed = sum(not ok for ok, _ in checks)
 print(f"\n{len(checks) - failed}/{len(checks)} passed")

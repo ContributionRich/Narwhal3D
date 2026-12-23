@@ -2314,6 +2314,59 @@
       "issue": 319
     },
     {
+      "id": "nearest-line-arc-circle-targets",
+      "python_file": "narwhal3d/nearest.py",
+      "symbols": [
+        "_analytic_target",
+        "_circle_target",
+        "_arc_target",
+        "_line_target",
+        "_radial_length",
+        "_search_target",
+        "_search",
+        "_curve_distance",
+        "_is_general_nurbs",
+        "_sub",
+        "_dot",
+        "_dist",
+        "_p3",
+        "_knots",
+        "_is_closed",
+        "_is_linear",
+        "SAMPLES_PER_SPAN",
+        "MAX_NEWTON",
+        "PARAM_EPS",
+        "_PACK_ON_DEMAND"
+      ],
+      "bytes": 5493,
+      "native_adapter": "narwhal3d/native_nearest.py",
+      "native_replacement": "native/pure_core/src/nearest_primitive.rs narwhal_pure_core_nearest_primitive_target_v1 and narwhal_pure_core_nearest_accept_v1",
+      "status": "retired",
+      "reachable": "none: closest_point_on_curve, PreparedCurve and near_point call required native_nearest.primitive_target / accept; a missing or stale pure_core raises NativeNearestError with no Python fallback",
+      "evidence": {
+        "tests": [
+          "native/pure_core/src/nearest_primitive.rs::a_line_target_is_the_foot_on_the_chord_and_stops_at_its_ends",
+          "native/pure_core/src/nearest_primitive.rs::a_circle_target_is_radial_and_ignores_height_above_the_plane",
+          "native/pure_core/src/nearest_primitive.rs::a_query_on_the_axis_is_ambiguous_up_to_the_tolerance",
+          "native/pure_core/src/nearest_primitive.rs::an_arc_target_stops_at_the_nearer_end",
+          "native/pure_core/src/nearest_primitive.rs::an_arc_may_cross_the_zero_angle_or_start_beyond_a_full_turn",
+          "native/pure_core/src/nearest_primitive.rs::a_spline_and_an_uneven_line_are_solved_for_their_own_parameter",
+          "native/pure_core/src/nearest_primitive.rs::a_search_is_accepted_only_when_it_reached_the_target",
+          "native/pure_core/src/nearest_primitive.rs::the_host_interface_reads_each_shape_and_refuses_bad_input",
+          "spike/test_native_nearest.py",
+          "spike/test_rebuild_performance.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/nearest_primitive.rs target(): the foot not clamped to the chord, or a zero-length chord used: a_line_target_is_the_foot_on_the_chord_and_stops_at_its_ends RED each time, restored GREEN",
+          "native/pure_core/src/nearest_primitive.rs target(): the axis never detected, detected only strictly inside the tolerance, or measured in space instead of in the plane: a_query_on_the_axis_is_ambiguous_up_to_the_tolerance RED each time, restored GREEN",
+          "native/pure_core/src/nearest_primitive.rs clamp_to_arc(): the arc's angles ignored, or a gap always ending at the end angle: an_arc_target_stops_at_the_nearer_end RED each time, restored GREEN; the angle not wrapped: an_arc_may_cross_the_zero_angle_or_start_beyond_a_full_turn RED, restored GREEN",
+          "native/pure_core/src/nearest_primitive.rs accept(): every search accepted, or the distance measured from the target: a_search_is_accepted_only_when_it_reached_the_target RED each time, restored GREEN"
+        ]
+      },
+      "issue": 1239,
+      "note": "The host reads the shape the SDK recognises (_primitive, _round). closest_point_on_curve, PreparedCurve, NearCache and near_point remain as host entry points."
+    },
+    {
       "id": "nearest-python-surface-solver",
       "python_file": "narwhal3d/nearest.py",
       "symbols": [

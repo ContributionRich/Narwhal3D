@@ -105,6 +105,7 @@ pub mod macro_parse;
 pub mod macro_plan;
 mod metadata_ffi;
 pub mod nearest;
+pub mod nearest_primitive;
 pub mod nearest_record;
 pub mod non_manifold;
 pub mod numparse;

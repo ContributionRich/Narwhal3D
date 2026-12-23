@@ -2035,6 +2035,7 @@
       "native/pure_core/src/curve_fillet.rs",
       "native/pure_core/src/curvex_polyline_cases.rs",
       "native/pure_core/src/nearest_polyline_cases.rs",
+      "native/pure_core/src/nearest_primitive.rs",
       "native/pure_core/src/nearest_record.rs",
       "native/pure_core/src/nurbs_record.rs",
       "native/pure_core/src/line_modes.rs",

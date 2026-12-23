@@ -73,6 +73,8 @@ pub const PURE_EXPORTS: &[&str] = &[
     "narwhal_pure_core_nearest_on_nurbs",
     "narwhal_pure_core_nearest_on_callbacks_v1",
     "narwhal_pure_core_nearest_on_curve_record",
+    "narwhal_pure_core_nearest_primitive_target_v1",
+    "narwhal_pure_core_nearest_accept_v1",
     "narwhal_pure_core_options_abi",
     "narwhal_pure_core_options_resolve",
     "narwhal_pure_core_options_prompt",
