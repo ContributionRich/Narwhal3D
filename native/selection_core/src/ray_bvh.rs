@@ -71,6 +71,11 @@ impl TriangleBvh {
         TriangleBvh { triangles, nodes }
     }
 
+    /// Bounds of every triangle; `None` without any.
+    pub(crate) fn bounds(&self) -> Option<(V3, V3)> {
+        self.nodes.last().map(Node::bounds)
+    }
+
     /// Nearest hit point of the ray `origin + t * unit(direction)`, `0 <= t <= limit`.
     pub fn ray_cast(&self, origin: V3, direction: V3, limit: f64) -> Option<V3> {
         let length = dot(direction, direction).sqrt();

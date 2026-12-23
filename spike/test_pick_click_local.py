@@ -239,35 +239,19 @@ def mutations():
     original = base.picker
     source = base.SOURCES['pick_candidates']
     probes = (
-        # The ortho anchoring and the occlusion-ray clip guarded binary32 Blender BVH
-        # error, which the binary64 Rust BVH does not have (removing both stays GREEN).
-        # What keeps the edge now is that equal depths compare equal.
-        ('if depth > front_depth + max(1e-5 * max(1.0, abs(front_depth)), slack):',
-         'if depth > front_depth - 1e-9:',
-         'test_translated_orthographic_edge_does_not_occlude_itself'),
-        ("depth_tree = _cache['depth_tree'] if space.shading.type != 'WIREFRAME' else None",
-         'depth_tree = None', 'test_rear_visible_far_left_is_not_visible_at_center'),
-        ('xy = projected[:2]', 'xy = (x, y)',
-         'test_actual_offset_hit_occluded_while_center_ray_is_clear'),
-        ('xy = projected[:2]', 'xy = (x, y)',
-         'test_offset_hit_visible_while_center_ray_is_occluded'),
+        # Hits hidden or clear away from the cursor, equal depths, and faces before the near
+        # plane are decided in Rust: see the breaks of native/selection_core/src/pick_order.rs.
+        ("space.shading.type != 'WIREFRAME'", 'False',
+         'test_rear_visible_far_left_is_not_visible_at_center'),
         ('with_distances=True, clipped=True)', 'with_distances=True, clipped=False)',
          'test_perspective_hit_has_correct_world_depth'),
         ("and _cache.get('signature') == signature", 'and True',
          'test_display_revision_invalidates_visibility_without_doc_change'),
-        ('origin, end = a[:3] / a[3], b[:3] / b[3]',
-         'origin, end = 2 * a[:3] / a[3] - b[:3] / b[3], b[:3] / b[3]',
-         'test_clipped_front_does_not_occlude_visible_hit'),
         ('if local is None:', 'if True:',
          'test_large_scene_only_local_rows_reach_native_distance'),
-        ('point = candidates[index].tree.ray_cast(origin, direction, limit)',
-         'point = (0, 0, 0)', 'test_sparse_mesh_bounds_do_not_fill_empty_center'),
-        ('for index, hit in zip(indices, measured):',
-         'for index, hit in dict(reversed(tuple(zip(indices, measured)))).items():',
+        ('for index, hit in zip(indices, measured)',
+         'for index, hit in dict(reversed(tuple(zip(indices, measured)))).items()',
          'test_visible_branch_survives_occluded_nearest_branch'),
-        ("        if candidates[index].tree is None or candidates[index].key[1] == 'Occluder':\n            continue",
-         "        if candidates[index].tree is None:\n            record(index, (0, 0, 0), 0.0)\n            continue\n        if candidates[index].key[1] == 'Occluder':\n            continue",
-         'test_sparse_large_bounds_are_not_geometry'),
     )
     try:
         for old, new, test in probes:

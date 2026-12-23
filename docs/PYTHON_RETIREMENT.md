@@ -153,3 +153,9 @@ Blender's Python BVH tree, `bmesh` or `mathutils`. Face-interior and occlusion r
 display edges are counted from loop edge indices; view rays and bounds use numpy.
 Inventory 4827 -> 4818. Two mutation probes that targeted binary32 BVH error no longer
 go RED under binary64 and were replaced or dropped with a note in the test.
+
+Retirement 2026-12-23 (overlapping picks, #1232): what a click or crossing window takes from
+overlapping objects is decided in `native/selection_core/src/pick_order.rs`: view rays,
+visibility at each hit, candidate order, padded reach bounds and crossing touches. Python
+reads the display data and builds the candidates. Depths are binary64 instead of
+Blender's binary32, so parts that rounding hid on their own silhouette stay pickable.

@@ -24,7 +24,7 @@ pub const RUST_TOOLCHAIN: &str = "1.95.0";
 pub const ABI_VERSION: u32 = 1;
 pub const MAX_GLIBC: (u32, u32) = (2, 35);
 
-pub const EXPECTED_EXPORTS: [&str; 35] = [
+pub const EXPECTED_EXPORTS: [&str; 37] = [
     "narwhal_any_projected_segment_crosses_rect_f32",
     "narwhal_any_screen_segment_crosses_rect_f64",
     "narwhal_discrete_snap_survivors_f64",
@@ -38,9 +38,11 @@ pub const EXPECTED_EXPORTS: [&str; 35] = [
     "narwhal_nearest_projected_polylines_f64",
     "narwhal_nearest_projected_sample_f64",
     "narwhal_nearest_screen_polyline_f64",
-    "narwhal_occlusion_ray_f64",
     "narwhal_ordered_selection_apply_u32",
     "narwhal_oriented_bbox_center_f64",
+    "narwhal_pick_crossing_touched_v1",
+    "narwhal_pick_hits_v1",
+    "narwhal_pick_padded_bounds_f64",
     "narwhal_project_display_points_f64",
     "narwhal_project_points_f32",
     "narwhal_projected_curves_rect_query_f32",
@@ -1070,7 +1072,7 @@ pub fn verify_self_check(crate_dir: &Path) -> Result<String, String> {
     let sources = source_inventory(crate_dir)?;
     let aggregate = source_aggregate(&sources);
     let strictly_sorted = EXPECTED_EXPORTS.windows(2).all(|pair| pair[0] < pair[1]);
-    if !is_valid_sha256(&aggregate) || EXPECTED_EXPORTS.len() != 35 || !strictly_sorted {
+    if !is_valid_sha256(&aggregate) || EXPECTED_EXPORTS.len() != 37 || !strictly_sorted {
         return Err("selection-core verifier constants are invalid".into());
     }
     let toolchain = fs::read_to_string(crate_dir.join("rust-toolchain.toml"))
