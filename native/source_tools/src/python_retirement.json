@@ -12820,6 +12820,49 @@
       },
       "issue": 1299,
       "note": "The module only forwarded to native_coil and built the curve with coil.curve_from_plan; its force_native no-op is gone. Expected values are cosh 1, sinh 1 and cosh 0.5 for a chain of span 2 and parameter 1, not captured output."
+    },
+    {
+      "id": "library-asset-placement-and-subset",
+      "python_file": "narwhal3d/library_geometry.py",
+      "symbols": [
+        "_insert_prepared",
+        "_clone_subset",
+        "_bounds"
+      ],
+      "bytes": 2013,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/library_asset.rs narwhal_pure_core_library_insertion_v1, narwhal_pure_core_library_subset_v1 and narwhal_pure_core_library_snapshot_actions_v1; the box union is native/pure_core/src/bounding_box.rs narwhal_pure_core_bounding_box_union_v1",
+      "status": "retired",
+      "inline": true,
+      "reachable": "none: the three host functions call native_pure.library_insertion, library_subset, library_snapshot_actions and bounding_boxes.union_bounds, which raise a named error when the library is missing; no Python arithmetic or decision remains behind them",
+      "evidence": {
+        "tests": [
+          "native/pure_core/src/library_asset.rs",
+          "spike/test_library_geometry.py",
+          "spike/test_native_master_store.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/library_asset.rs base point at the box minimum in X: inch_asset_lands_on_a_rotated_millimetre_frame RED, restored GREEN",
+          "native/pure_core/src/library_asset.rs base point at the box centre in Z: inch_asset_lands_on_a_rotated_millimetre_frame RED, restored GREEN",
+          "native/pure_core/src/library_asset.rs base point not scaled in Y: inch_asset_lands_on_a_rotated_millimetre_frame RED, restored GREEN",
+          "native/pure_core/src/library_asset.rs unit factor inverted: unit_factors_match_the_legal_and_astronomical_definitions RED, restored GREEN",
+          "native/pure_core/src/library_asset.rs pica taken as 25.4 / 12 mm: unit_factors_match_the_legal_and_astronomical_definitions RED, restored GREEN",
+          "native/pure_core/src/library_asset.rs light year taken in metres: unit_factors_match_the_legal_and_astronomical_definitions RED, restored GREEN",
+          "native/pure_core/src/library_asset.rs custom unit scale ignored: custom_and_missing_units RED, restored GREEN",
+          "native/pure_core/src/library_asset.rs unknown unit taken 1:1: custom_and_missing_units RED, restored GREEN",
+          "native/pure_core/src/library_asset.rs y axis not squared to x: inch_asset_lands_on_a_rotated_millimetre_frame RED, restored GREEN",
+          "native/pure_core/src/library_asset.rs frame normal reversed: inch_asset_lands_on_a_rotated_millimetre_frame RED, restored GREEN",
+          "native/pure_core/src/library_asset.rs base point not subtracted: inch_asset_lands_on_a_rotated_millimetre_frame RED, restored GREEN",
+          "native/pure_core/src/library_asset.rs parallel axes accepted: unusable_boxes_and_frames_are_refused_by_kind RED, restored GREEN",
+          "native/pure_core/src/library_asset.rs inside-out box accepted: unusable_boxes_and_frames_are_refused_by_kind RED, restored GREEN",
+          "native/pure_core/src/library_asset.rs selection inverted: a_subset_keeps_exactly_the_selected_objects RED, restored GREEN",
+          "native/pure_core/src/library_asset.rs empty asset accepted: a_subset_keeps_exactly_the_selected_objects RED, restored GREEN",
+          "native/pure_core/src/library_asset.rs extrusion keeps the SDK proxy: only_master_backed_copies_are_rebased RED, restored GREEN",
+          "native/pure_core/src/library_asset.rs master recipe not rebased: only_master_backed_copies_are_rebased RED, restored GREEN"
+        ]
+      },
+      "issue": 1235,
+      "note": "Inline retirement: the base point, unit factor, placement frame, kept-object and snapshot decisions and the box union were deleted from the host functions, which still read exact boxes and copy rhino3dm/OCCT geometry. A custom-unit document's stored metres per unit is now used; ON::UnitScale ignored it and took 1:1. A plane with parallel axes is now refused; PlaneToPlane called it valid and flattened the asset. Expected values are worked out by hand; the astronomical unit and parsec are ON::UnitScale's own values, captured before deletion."
     }
   ],
   "tooling_entries": [
