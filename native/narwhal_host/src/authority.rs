@@ -86,6 +86,15 @@ pub fn encode(g: &Geometry) -> Result<std::sync::Arc<[u8]>, String> {
                 .map_err(err)
         }
         Geometry::Point(p) => hd::build::point(*p).map_err(err),
+        // A mesh object (#1223): stored as its triangles (a triangle repeats
+        // its last index in the four-wide face record).
+        Geometry::Mesh {
+            vertices,
+            triangles,
+        } => {
+            let faces: Vec<[u32; 4]> = triangles.iter().map(|t| [t[0], t[1], t[2], t[2]]).collect();
+            hd::build::mesh(vertices, &faces).map_err(err)
+        }
         // A surface object (one untrimmed face, no edges): its exact NURBS surface.
         Geometry::Brep { faces, edges } if surface_object(faces, edges) => {
             let s = &faces[0].surface;
@@ -106,7 +115,7 @@ pub fn encode(g: &Geometry) -> Result<std::sync::Arc<[u8]>, String> {
         }
         other => Err(format!(
             "{}: the native document cannot store it yet (host_document builds curves, \
-             points and boxes only)",
+             points, meshes and boxes only)",
             match other {
                 Geometry::Point(_) => unreachable!(),
                 Geometry::Brep { .. } => "a brep",
