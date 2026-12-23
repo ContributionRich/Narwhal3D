@@ -11,7 +11,6 @@ import base64
 from collections import OrderedDict
 import hashlib
 import json
-import math
 import os
 from pathlib import Path
 import tempfile
@@ -20,7 +19,7 @@ import uuid
 
 import rhino3dm as r3
 
-from . import bridge, kernel, narwhal_document
+from . import bounding_boxes, bridge, kernel, narwhal_document, native_pure
 from .model import NarwhalModel
 
 SUPPORTED_FILTERS = (
@@ -76,25 +75,26 @@ def _clone_subset(source, ids=None):
     candidate.path = source.path
     if candidate.file is None:
         raise LibraryGeometryError('Could not copy the source document')
-    for item in list(candidate.file.Objects):
+    items = list(candidate.file.Objects)
+    try:
+        kept = native_pure.library_subset([item.Attributes.Id for item in items], ids)
+    except ValueError as exc:
+        raise LibraryGeometryError(str(exc)) from exc
+    for item, keep in zip(items, kept):
         oid = str(item.Attributes.Id)
-        if ids is not None and oid not in ids:
+        if not keep:
             candidate.file.Objects.Delete(oid)
             continue
         _check_geometry(item.Geometry, item.Attributes.Name or oid)
         candidate.replace_geometry(oid, _copy_geometry(item.Geometry))
         stored = candidate.file.Objects.FindId(oid)
         master = kernel.master_of(stored.Geometry)
-        if master is not None:
-            if isinstance(stored.Geometry, r3.Extrusion):
-                # Avoid fragile coincident-surface proofs of the SDK expansion.
-                narwhal_document._rebuild_proxy(candidate, stored, master)
-            # Every master-backed library object is an independent exact snapshot,
-            # including Breps produced by editing/scaling imported extrusions.
-            # Its source history need not replay to preserve the master's geometry.
+        rebase, rebuild = native_pure.library_snapshot_actions(
+            master is not None, isinstance(stored.Geometry, r3.Extrusion))
+        if rebuild:
+            narwhal_document._rebuild_proxy(candidate, stored, master)
+        if rebase:
             narwhal_document._rebase_recipe(candidate.file.Objects.FindId(oid).Geometry, master)
-    if not candidate.object_count():
-        raise LibraryGeometryError('No supported objects were selected or imported')
     return candidate
 
 
@@ -234,7 +234,7 @@ def _bounds(items, *, framing=False):
     box. Geometry-facing callers keep the exact default."""
     from . import analysis
 
-    box = None
+    parts = []
     for item in items:
         geom = item.Geometry
         if framing and not isinstance(geom, r3.Curve):
@@ -249,10 +249,14 @@ def _bounds(items, *, framing=False):
             else:
                 low, high = analysis.bounding_box(geom)
                 part = r3.BoundingBox(low, high)
-        box = part if box is None else r3.BoundingBox.Union(box, part)
-    if box is None or not box.IsValid:
-        raise LibraryGeometryError('Asset has no finite bounding box')
-    return box
+        if part.IsValid:
+            parts.append(((part.Min.X, part.Min.Y, part.Min.Z),
+                          (part.Max.X, part.Max.Y, part.Max.Z)))
+    try:
+        low, high = bounding_boxes.union_bounds(parts)
+    except ValueError as exc:
+        raise LibraryGeometryError('Asset has no finite bounding box') from exc
+    return r3.BoundingBox(r3.Point3d(*low), r3.Point3d(*high))
 
 
 def _thumbnail(model, path, items=None, size=(256, 256)):
@@ -602,28 +606,26 @@ def _insert_prepared(ctx, asset, prepared, point, plane):
     _admit_table_resources(candidate)
     _admit_table_resources(ctx.model)
     box = _bounds(candidate.file.Objects)
-    factor = r3.UnitSystem.UnitScale(candidate.file.Settings.ModelUnitSystem,
-                                     ctx.model.file.Settings.ModelUnitSystem)
-    if not math.isfinite(factor) or factor <= 0:
-        raise LibraryGeometryError('Cannot convert these document units')
-    base = r3.Point3d((box.Min.X + box.Max.X) * 0.5 * factor,
-                      (box.Min.Y + box.Max.Y) * 0.5 * factor, box.Min.Z * factor)
     if plane is None:
         plane = ctx.active_cplane()
     if plane is None:
-        destination = r3.Plane.WorldXY()
+        frame = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
     elif isinstance(plane, r3.Plane):
-        destination = r3.Plane(plane.Origin, plane.XAxis, plane.YAxis)
+        frame = [(v.X, v.Y, v.Z) for v in (plane.Origin, plane.XAxis, plane.YAxis)]
     else:
-        # CPlane is host metadata; openNURBS constructs the actual frame.
-        destination = r3.Plane(r3.Point3d(*plane.origin),
-                               r3.Vector3d(*plane.xaxis), r3.Vector3d(*plane.yaxis))
+        frame = [plane.origin, plane.xaxis, plane.yaxis]
     if point is not None:
-        destination.Origin = point if isinstance(point, r3.Point3d) else r3.Point3d(*point)
+        frame[0] = (point.X, point.Y, point.Z) if isinstance(point, r3.Point3d) else point
+    try:
+        factor, rows = native_pure.library_insertion(
+            (box.Min.X, box.Min.Y, box.Min.Z, box.Max.X, box.Max.Y, box.Max.Z),
+            [(m.unit_system(), m.custom_unit_scale()) for m in (candidate, ctx.model)], frame)
+    except ValueError as exc:
+        raise LibraryGeometryError(str(exc)) from exc
     scaled = r3.Transform.Scale(r3.Point3d(0, 0, 0), factor)
-    placement = r3.Transform.PlaneToPlane(r3.Plane(base, r3.Vector3d(0, 0, 1)), destination)
-    if not placement.IsValid:
-        raise LibraryGeometryError('Invalid insertion point or plane')
+    placement = r3.Transform(1.0)
+    for index, value in enumerate(rows):
+        setattr(placement, f'M{index // 4}{index % 4}', value)
     plan = []
     attribute_holder = r3.File3dm()
     for item in candidate.file.Objects:

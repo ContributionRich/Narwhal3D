@@ -3105,6 +3105,7 @@
       "native/pure_core/src/preview_compute_cone.rs",
       "native/pure_core/tests/leader_exact.rs",
       "native/pure_core/src/leader.rs",
+      "native/pure_core/src/library_asset.rs",
       "native/pure_core/src/preview_compute_arraypolar.rs",
       "native/pure_core/tests/preview_compute_arraypolar.rs",
       "native/pure_core/src/preview_compute_revolve.rs",

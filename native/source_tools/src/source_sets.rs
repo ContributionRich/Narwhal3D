@@ -897,6 +897,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/src/curvature.rs",
             "native/pure_core/tests/curvature.rs",
             "native/pure_core/src/leader.rs",
+            "native/pure_core/src/library_asset.rs",
             "native/pure_core/tests/leader_exact.rs",
             "native/pure_core/src/dim_diameter.rs",
             "native/pure_core/tests/dim_diameter.rs",

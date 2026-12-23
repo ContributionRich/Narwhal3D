@@ -34,6 +34,7 @@ import os
 import struct
 import sys
 import threading
+import uuid
 from pathlib import Path
 from typing import Any, Optional
 
@@ -1257,6 +1258,63 @@ def _pure_fn(sym: str, argtypes, label: str):
             raise RuntimeError(f"Required Rust {label} unavailable; build or reinstall the current pure core") from exc
         _pure_exports[sym] = fn
         return fn
+
+
+_LIBRARY_REFUSALS = {
+    1: "Asset has no finite bounding box",
+    2: "Cannot convert these document units",
+    3: "Invalid insertion point or plane",
+    4: "No supported objects were selected or imported",
+}
+
+
+def library_insertion(bounds, units, frame):
+    """``(factor, placement rows)`` that put a Library asset on ``frame``; Rust decides both.
+
+    ``bounds`` is ``min.xyz + max.xyz``; ``units`` the asset's and the document's
+    ``(unit name, metres per custom unit or None)``; ``frame`` ``origin, x axis, y axis``.
+    """
+    fn = _pure_fn("narwhal_pure_core_library_insertion_v1",
+                  [_DoubleP, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
+                   _DoubleP, _DoubleP, _DoubleP], "Library insertion")
+    (source, source_metres), (target, target_metres) = units
+    source, target = source.encode(), target.encode()
+    metres = [math.nan if m is None else m for m in (source_metres, target_metres)]
+    out = (ctypes.c_double * 16)()
+    code = fn((ctypes.c_double * 6)(*bounds), source, len(source), target, len(target),
+              (ctypes.c_double * 2)(*metres),
+              (ctypes.c_double * 9)(*(c for x, y, z in frame for c in (x, y, z))), out)
+    if code in _LIBRARY_REFUSALS:
+        raise ValueError(_LIBRARY_REFUSALS[code])
+    if code != 0:
+        raise NativePureError(f"Library insertion native protocol failure ({code})")
+    return out[0], tuple(out[4:])
+
+
+def library_subset(objects, selected):
+    """One bool per object UUID: whether an asset copy keeps it (``selected`` None: all)."""
+    fn = _pure_fn("narwhal_pure_core_library_subset_v1",
+                  [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
+                   ctypes.c_ubyte, _ByteP], "Library subset")
+    ids = b"".join(oid.bytes for oid in objects)
+    wanted = b"".join(uuid.UUID(oid).bytes for oid in selected or ())
+    keep = (ctypes.c_ubyte * len(objects))()
+    code = fn(ids, len(objects), wanted, len(wanted) // 16, selected is not None, keep)
+    if code in _LIBRARY_REFUSALS:
+        raise ValueError(_LIBRARY_REFUSALS[code])
+    if code != 0:
+        raise NativePureError(f"Library subset native protocol failure ({code})")
+    return [bool(kept) for kept in keep]
+
+
+def library_snapshot_actions(has_master, is_extrusion):
+    """``(rebase the recipe, rebuild the proxy)`` for one copied Library object."""
+    fn = _pure_fn("narwhal_pure_core_library_snapshot_actions_v1", [ctypes.c_uint32],
+                  "Library snapshot")
+    code = fn(has_master | is_extrusion << 1)
+    if code & ~3:
+        raise NativePureError(f"Library snapshot native protocol failure ({code})")
+    return bool(code & 1), bool(code & 2)
 
 
 def _required_weld_binding():

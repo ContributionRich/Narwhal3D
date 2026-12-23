@@ -981,6 +981,7 @@
       "native/pure_core/src/transform_normal.rs",
       "native/pure_core/src/preview_compute_cone.rs",
       "native/pure_core/src/leader.rs",
+      "native/pure_core/src/library_asset.rs",
       "native/pure_core/src/tween.rs",
       "native/pure_core/src/vector_export.rs",
       "native/pure_core/src/vector_export_job.rs",
