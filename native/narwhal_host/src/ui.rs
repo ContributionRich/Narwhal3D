@@ -215,6 +215,22 @@ pub fn choose_fit(at: [f64; 2], rows: &[String], width: u32, height: u32, s: f64
     ]
 }
 
+/// The ONE placement rule for a popup anchored at window point `at` (a click, a held
+/// right button, the menu ball, a selection anchor): it opens downward from `at` when
+/// it fits, upward (its bottom at `at`) when it would cross the window's bottom, and is
+/// then kept inside the window by [`choose_fit`]. MEASURED today: Blender clips every
+/// popup inside the window (context menu at the bottom-right moves up; edge-hunt
+/// ctx_edges/01 pair), so no menu ever runs off an edge.
+pub fn popup_fit(at: [f64; 2], rows: &[String], width: u32, height: u32, s: f64) -> [f64; 2] {
+    let h = choose_view_h(rows, height as f64, s);
+    let y = if at[1] + h > height as f64 - 4.0 {
+        at[1] - h
+    } else {
+        at[1]
+    };
+    choose_fit([at[0], y], rows, width, height, s)
+}
+
 pub fn token(name: &str) -> [f64; 4] {
     let c = token_rgb(theme(), name).unwrap_or([255, 0, 255]);
     [
@@ -834,6 +850,41 @@ impl HostUi {
             .zip(spans)
             .find(|(_, (a, b))| (*a..*b).contains(&x))
             .and_then(|(c, _)| c["id"].as_str().map(str::to_string))
+    }
+
+    /// The chip span `(x0, x1)` of the status pane under window x `x` (None off a pane).
+    pub fn status_pane_span(&self, x: f64) -> Option<(f64, f64)> {
+        let cells = self.cells();
+        let spans = if self.chrome.is_some() {
+            status_chip_spans(
+                &cells,
+                narwhal_host_chrome::bar_scale(self.chrome_state.scale),
+            )
+        } else {
+            golden::statusbar_spans(&cells)
+        };
+        spans.into_iter().find(|(a, b)| (*a..*b).contains(&x))
+    }
+
+    /// Where a status-bar menu of `rows` opens when the pane under window x `x` is
+    /// clicked: UPWARD, its bottom edge on the chip's top outline row and its left edge
+    /// on the chip's left outline, then kept inside the window with choose_fit's 4 px
+    /// margin. MEASURED today at 2560x1348 / 1.3 (Blender pulldowns in the bottom bar
+    /// open up): Units frame x 390, bottom border row 1312 (chip outline 390, top 1312);
+    /// Tolerance frame x 1840, bottom row 1312. Off a pane the pointer x is the left edge.
+    pub fn status_popup_at(&self, x: f64, rows: &[String], width: u32, height: u32) -> [f64; 2] {
+        let s = self.chrome_state.scale;
+        let status_top = height as f64 - self.bands(width, height).status_h;
+        let chip_s = if self.chrome.is_some() {
+            narwhal_host_chrome::bar_scale(s)
+        } else {
+            1.0
+        };
+        let bottom =
+            (status_top + narwhal_host_chrome::metrics::STATUS_CHIP_TOP * chip_s).floor() + 1.0;
+        let h = choose_view_h(rows, height as f64, s);
+        let left = self.status_pane_span(x).map_or(x, |(a, _)| a);
+        choose_fit([left, bottom - h], rows, width, height, s)
     }
 
     /// The current layer's name for the Layer pane's click message (None: no layers).

@@ -36,6 +36,11 @@ pub(super) enum Action {
     StatusToleranceCustom,
     /// A disabled label row (status pane right-click): choosing it does nothing.
     Disabled,
+    /// A Layers-panel context-menu entry on layer row `.0`.
+    Layer(u64, narwhal_ui_core::layer_popup::MenuItem),
+    /// A row today shows but does not implement (ui.py `narwhal.menu_todo`):
+    /// logs "<label> is not implemented yet".
+    Todo(String),
 }
 
 /// The three context menus (MEASURED names).
@@ -102,9 +107,22 @@ impl App {
         }
     }
 
-    fn open_popup(&mut self, rows: Vec<(String, Action)>) -> Changed {
+    pub(super) fn open_popup(&mut self, rows: Vec<(String, Action)>) -> Changed {
         let at = self.cursor.map_or([0.0, 0.0], |(x, y)| [x, y]);
         let (labels, actions): (Vec<String>, Vec<Action>) = rows.into_iter().unzip();
+        self.place_popup(at, labels, actions)
+    }
+
+    /// Opens `labels` as the choose popup at `at` through [`crate::ui::popup_fit`]
+    /// (inside the window, upward near the bottom), `actions` row for row.
+    pub(super) fn place_popup(
+        &mut self,
+        at: [f64; 2],
+        labels: Vec<String>,
+        actions: Vec<Action>,
+    ) -> Changed {
+        let s = self.hud.chrome_state.scale;
+        let at = crate::ui::popup_fit(at, &labels, self.width, self.height, s);
         self.hud.choose_popup = Some((at, labels));
         self.popup_actions = Some(actions);
         self.sync();
@@ -114,10 +132,62 @@ impl App {
         }
     }
 
+    /// The Layers row context menu on layer row `row` at `at`: ui.py
+    /// `NARWHAL_MT_layer_context` (title "Layer", `LAYER_MENU` rows and separators, in
+    /// the standard popup), placed by [`crate::ui::popup_fit`]. Rows today leaves to
+    /// `narwhal.menu_todo` say "not implemented yet"; New Sublayer works natively.
+    pub(super) fn open_layer_menu(&mut self, row: u64, at: [f64; 2]) -> Changed {
+        use narwhal_ui_core::layer_popup::MenuItem as M;
+        // MEASURED ui.py LAYER_MENU (None = a separator).
+        let menu: [Option<(&str, Option<M>)>; 15] = [
+            Some(("Select Objects", Some(M::SelectObjects))),
+            Some(("Select Sublayer Objects", None)),
+            Some(("Change Object Layer", Some(M::ChangeObjectLayer))),
+            Some(("Copy Objects to Layer", None)),
+            None,
+            Some(("New Layer", Some(M::NewLayer))),
+            Some(("New Sublayer", Some(M::NewSublayer))),
+            Some(("Duplicate Layer", None)),
+            Some(("Duplicate Layer and Objects", None)),
+            None,
+            Some(("One Layer On", Some(M::OneLayerOn))),
+            Some(("Match Properties", None)),
+            None,
+            Some(("Delete", Some(M::Delete))),
+            Some(("Rename", Some(M::Rename))),
+        ];
+        let mut labels = vec![format!("{}Layer", crate::ui::POPUP_HEADER)];
+        let mut actions = vec![Action::Disabled];
+        for m in menu {
+            match m {
+                None => {
+                    labels.push(crate::ui::POPUP_SEPARATOR.into());
+                    actions.push(Action::Disabled);
+                }
+                Some((label, item)) => {
+                    labels.push(label.into());
+                    actions.push(match item {
+                        Some(i) => Action::Layer(row, i),
+                        None => Action::Todo(label.into()),
+                    });
+                }
+            }
+        }
+        self.place_popup(at, labels, actions)
+    }
+
     /// A right click held for the context-menu delay: the menu for the selection.
     pub fn context_menu(&mut self) -> Changed {
         if let Some(c) = self.status_gumball_menu() {
             return c;
+        }
+        // MEASURED today (edge-hunt ctx_edges/03): a held right button on a viewport
+        // title opens that view's title menu, not the Viewport context menu.
+        if let Some((x, y)) = self.cursor {
+            if let Some(c) = self.title_menu(x, y) {
+                self.sync();
+                return c;
+            }
         }
         let kind = self.context_menu_kind();
         let last = self.hud.cmd.last_command().map(str::to_string);
@@ -181,6 +251,19 @@ impl App {
             Some(Action::StatusTolerance(v)) => {
                 self.close_popups();
                 self.status_tolerance_pick(&v)
+            }
+            Some(Action::Layer(row, item)) => {
+                self.close_popups();
+                self.layer_menu(row, item)
+            }
+            Some(Action::Todo(label)) => {
+                self.close_popups();
+                self.hud.cmd.message(format!("{label} is not implemented yet"));
+                self.sync();
+                Changed {
+                    redraw: true,
+                    ..Default::default()
+                }
             }
             Some(Action::Disabled) => Changed {
                 redraw: true,

@@ -62,6 +62,11 @@ impl App {
             }
         };
         let (labels, actions): (Vec<String>, Vec<Action>) = rows.into_iter().unzip();
+        // Opens upward from the pane, inside the window (MEASURED today, see
+        // `HostUi::status_popup_at`): never below the status bar.
+        let at = self
+            .hud
+            .status_popup_at(at[0], &labels, self.width, self.height);
         self.hud.choose_popup = Some((at, labels));
         self.popup_actions = Some(actions);
         self.sync();
@@ -167,5 +172,102 @@ impl App {
                 self.key(narwhal_ui_core::routing::Key::Ret, 0, "")
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::app::App;
+    use crate::document::Document;
+    use crate::render::Mode;
+    use crate::Scene;
+
+    /// A chrome app at `w` x `h` and interface scale `s` (the maximized window sizes).
+    fn app(w: u32, h: u32, s: f64) -> App {
+        let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        a.width = w;
+        a.enable_chrome().unwrap();
+        a.resize(w, h);
+        a.hud.follow_interface_scale = false;
+        a.hud.chrome_state.scale = s;
+        a
+    }
+
+    /// The window x of the middle of status pane `id`, and the status bar's middle y.
+    fn pane(a: &App, id: &str) -> (f64, f64) {
+        let y = a.height as f64 - a.hud.bands(a.width, a.height).status_h / 2.0;
+        let xs: Vec<f64> = (0..a.width)
+            .map(f64::from)
+            .filter(|&x| a.hud.status_pane_at(x, y, a.width, a.height).as_deref() == Some(id))
+            .collect();
+        assert!(!xs.is_empty(), "{id} pane drawn");
+        ((xs[0] + xs[xs.len() - 1]) / 2.0, y)
+    }
+
+    /// Clicks pane `id` and returns the open popup's frame `[x, y, w, h]`.
+    fn open(a: &mut App, id: &str) -> [f64; 4] {
+        let (x, y) = pane(a, id);
+        a.press_with(x, y, false, false);
+        a.release(x, y);
+        let (f, _, _) = a.hud.choose_layout().expect("the status menu opened");
+        f
+    }
+
+    fn inside(a: &App, f: [f64; 4]) {
+        let (w, h) = (a.width as f64, a.height as f64);
+        assert!(
+            f[0] >= 0.0 && f[1] >= 0.0 && f[0] + f[2] <= w && f[1] + f[3] <= h,
+            "{f:?} inside {w}x{h}"
+        );
+        let status_top = h - a.hud.bands(a.width, a.height).status_h;
+        assert!(
+            f[1] + f[3] <= status_top + 12.0 * a.hud.chrome_state.scale,
+            "{f:?} above the bar"
+        );
+    }
+
+    /// MEASURED today, maximized at 2560x1348 / 1.3 (status_popups.qa run0): the Units
+    /// menu's frame starts at x 390 and its bottom border is row 1312 (bottom edge 1313,
+    /// on the chip's top outline); Tolerance starts at x 1840, bottom edge 1313.
+    #[test]
+    fn status_menus_open_upward_inside_a_maximized_2560_window() {
+        let mut a = app(2560, 1348, 1.3);
+        let f = open(&mut a, "units");
+        inside(&a, f);
+        assert_eq!((f[0], f[1] + f[3]), (390.0, 1313.0), "{f:?}");
+        a.close_popups();
+        let f = open(&mut a, "tolerance");
+        inside(&a, f);
+        // On the native chip's left outline: today's is x 1840, but the native Tolerance
+        // CHIP itself lays out 4 px right of today's (status_chip_spans drift, a
+        // separate parity item), so the menu follows the chip.
+        let span = a.hud.status_pane_span(pane(&a, "tolerance").0).unwrap();
+        assert_eq!(span.0, 1844.0, "native tolerance chip left");
+        assert_eq!((f[0], f[1] + f[3]), (span.0, 1313.0), "{f:?}");
+    }
+
+    /// 1920x1048 at 1.0: same rule (chip top = status top + 8 px), still inside.
+    #[test]
+    fn status_menus_open_upward_inside_a_1920_window_at_scale_1() {
+        let mut a = app(1920, 1048, 1.0);
+        let status_top = 1048.0 - a.hud.bands(1920, 1048).status_h;
+        for id in ["units", "tolerance"] {
+            let f = open(&mut a, id);
+            inside(&a, f);
+            let span = a.hud.status_pane_span(pane(&a, id).0).unwrap();
+            assert_eq!(
+                (f[0], f[1] + f[3]),
+                (span.0, status_top + 9.0),
+                "{id} {f:?}"
+            );
+            a.close_popups();
+        }
+        // The Gumball pane's right-click menu opens upward and inside too.
+        let (x, y) = pane(&a, "gumball");
+        a.cursor = Some((x, y));
+        assert!(a.status_gumball_menu().is_some());
+        let (f, _, _) = a.hud.choose_layout().unwrap();
+        inside(&a, f);
+        assert_eq!(f[1] + f[3], status_top + 9.0);
     }
 }

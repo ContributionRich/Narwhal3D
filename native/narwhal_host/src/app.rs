@@ -77,6 +77,8 @@ pub use lifecycle::{startup_jobs, sweep_stages, StartupJob};
 #[cfg(test)]
 mod gpu_bounded_tests;
 #[cfg(test)]
+mod popup_fit_tests;
+#[cfg(test)]
 mod lifecycle_tests;
 #[cfg(test)]
 mod load_open_tests;
@@ -1833,8 +1835,8 @@ impl App {
                 }
                 ChromeAction::OpenLayerMenu(row) => {
                     if self.layer_of(row).is_some() {
-                        let at = self.popup_at(pointer);
-                        self.hud.layer_popup = Some(crate::ui::LayerPopup { row, at });
+                        let at = self.layer_menu_at(pointer);
+                        return Some(self.open_layer_menu(row, at));
                     }
                     Changed::default()
                 }
@@ -1869,8 +1871,8 @@ impl App {
                 }
                 ChromeAction::OpenCurrentLayerMenu => {
                     if let Some(row) = self.hud.chrome_state.current_layer {
-                        let at = self.popup_at(pointer);
-                        self.hud.layer_popup = Some(crate::ui::LayerPopup { row, at });
+                        let at = self.layer_menu_at(pointer);
+                        return Some(self.open_layer_menu(row, at));
                     }
                     Changed::default()
                 }
@@ -2454,6 +2456,13 @@ impl App {
     /// Where a layer popup opens: at the clicked cell, kept inside the window (to the
     /// cell's left when it would leave the right edge, as the Layers dock is on the
     /// right; raised when it would leave the bottom). OURS: no reference placement.
+    fn layer_menu_at(&self, pointer: Option<[f64; 2]>) -> [f64; 2] {
+        match pointer {
+            Some(p) => p,
+            None => self.popup_at(None),
+        }
+    }
+
     fn popup_at(&self, pointer: Option<[f64; 2]>) -> [f64; 2] {
         use narwhal_ui_core::layer_popup::menu_frame;
         let Some([x, y]) = pointer else {
@@ -6169,8 +6178,10 @@ impl App {
                 }
             }
             narwhal_host_select::ClickResult::Menu { candidates, anchor } => {
-                let rows = candidates.iter().map(|c| c.label.clone()).collect();
-                self.hud.choose_popup = Some((anchor, rows));
+                let rows: Vec<String> = candidates.iter().map(|c| c.label.clone()).collect();
+                let s = self.hud.chrome_state.scale;
+                let at = crate::ui::popup_fit(anchor, &rows, self.width, self.height, s);
+                self.hud.choose_popup = Some((at, rows));
                 self.choosing = Some((candidates, mods));
             }
             narwhal_host_select::ClickResult::Unchanged => {}

@@ -214,12 +214,21 @@ impl App {
             // shows a disabled "<Label> menu: not implemented yet" row.
             let d = narwhal_ui_core::statusbar::decide_context_menu(&pane);
             let label = d["label"].as_str()?.to_string();
-            self.hud.choose_popup = Some(([x, y], vec![format!("  {label}")]));
+            // Upward from the pane like the Units/Tolerance menus (DERIVED: today's
+            // Blender menus are clipped inside the window, so none opens below the bar).
+            let rows = vec![format!("  {label}")];
+            let at = self.hud.status_popup_at(x, &rows, self.width, self.height);
+            self.hud.choose_popup = Some((at, rows));
             self.popup_actions = Some(vec![super::ctxmenu::Action::Disabled]);
             self.sync();
             return Some(redraw());
         }
         self.gumball_menu([x, y]);
+        if let Some((_, rows)) = self.hud.choose_popup.as_mut() {
+            let rows = rows.clone();
+            let at = self.hud.status_popup_at(x, &rows, self.width, self.height);
+            self.hud.choose_popup = Some((at, rows));
+        }
         self.sync();
         Some(redraw())
     }
