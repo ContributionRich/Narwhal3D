@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
 """Focused check: a curve Trim intersects its target once, and keeps the old pieces.
 
-Runs the real `TrimCmd.execute` against a minimal fake document. The synthetic fixture is
-a line cut by two crossing lines, so the expected pieces are known exactly. The old
-implementation split the curve twice (once to check it crosses, once to trim); the
-intersection call count is the observable that tells the two apart.
+Runs the real native `TrimCmd` session against a minimal fake document. The synthetic
+fixture is a line cut by two crossing lines, so the expected pieces are known exactly.
 """
 from __future__ import annotations
 
@@ -21,7 +19,7 @@ sys.path.insert(0, str(ROOT))
 
 import rhino3dm as r3  # noqa: E402
 
-from narwhal3d import analysis, bridge, commands, intersect  # noqa: E402
+from narwhal3d import analysis, commands, intersect  # noqa: E402
 
 checks = 0
 failures = []
@@ -76,11 +74,51 @@ def ends(curve):
     return round(a.X, 6), round(b.X, 6)
 
 
+# Native Trim (command_core; the Python protocol was retired, #200): the session owns the
+# steps, the cut parameters and the piece under the pick; the host picks the object, cuts the
+# kept spans from the curve itself (its class kept) and the session continues.
+
+from narwhal3d import coords  # noqa: E402
+
+
+class NativeContext(FakeContext):
+    """FakeContext whose document really replaces objects and advances a revision."""
+
+    def __init__(self, objects):
+        super().__init__(objects if isinstance(objects, list) else list(objects))
+        self.revision = 0
+        objs = self.model.file.Objects
+
+        def remove_object(name):
+            objs[:] = [o for o in objs if o.Attributes.Name.lower() != name.lower()]
+            self.revision += 1
+
+        self.model.object_id_by_name = lambda name: name if self.geom_by_name(name) else None
+        self.model.remove_object = remove_object
+        self.model.snapshot = lambda: None
+        self.model.object_registry_revision = lambda: {"revision": self.revision}
+
+    def add_geometry(self, geom, base_name, layer_index=None):
+        oid, display = super().add_geometry(geom, base_name, layer_index)
+        self.model.file.Objects.append(scene_object(display, geom))
+        self.revision += 1
+        return oid, display
+
+
+def native_feed(cmd, ctx, *lines):
+    out = None
+    for text in lines:
+        if isinstance(text, tuple):
+            text = coords.format_world(text)
+        out = cmd.feed(text, ctx)
+    return out
+
+
 def run_trim(objects, cutters, pick):
-    ctx = FakeContext(objects)
+    ctx = NativeContext(objects)
     cmd = commands.TrimCmd()
-    cmd.args = [cutters, pick]
-    message, _done = cmd.execute(ctx)
+    cmd.begin(ctx)
+    message, _done = native_feed(cmd, ctx, *cutters, "", pick)
     return message, ctx.added
 
 
@@ -91,49 +129,20 @@ pick = (1.0, 0.0, 0.0)
 objects = [scene_object("Target", target), scene_object("CutA", cut_a),
            scene_object("CutB", cut_b)]
 
-expected = bridge.trim_curve(target, [cut_a, cut_b], pick)
-expected_ends = sorted(ends(c) for c in expected)
-
-real_curve_curve = intersect.curve_curve
-calls = []
-
-
-def counting_curve_curve(a, b, *args, **kwargs):
-    calls.append((a, b))
-    return real_curve_curve(a, b, *args, **kwargs)
-
-
-intersect.curve_curve = counting_curve_curve
-try:
-    calls.clear()
-    message, added = run_trim(objects, ["CutA", "CutB"], pick)
-finally:
-    intersect.curve_curve = real_curve_curve
-
-check(len(calls) == 2,
-      "a curve Trim intersects the target once per cutter, not once to check and again to trim",
-      f"{len(calls)} intersection call(s)")
-check(sorted(ends(c) for c in added) == expected_ends,
-      "the surviving pieces are exactly the pieces bridge.trim_curve keeps",
-      f"got {sorted(ends(c) for c in added)}, want {expected_ends}")
+message, added = run_trim(objects, ["CutA", "CutB"], pick)
 # Report #128: Trim removes only the picked piece; the rest is ONE curve, not a piece
 # per crossing (a leftover piece touching the cutters only at its ends could not be
-# trimmed again).
-check(expected_ends == [(3.0, 10.0)],
-      "the fixture's closed-form remainder is the single curve [3,10]", repr(expected_ends))
+# trimmed again). The closed-form remainder of the fixture is the single curve [3,10].
+check(sorted(ends(c) for c in added) == [(3.0, 10.0)],
+      "the surviving piece is the closed-form remainder [3,10], one curve",
+      repr(sorted(ends(c) for c in added)))
 check(message.startswith("Trimmed Target"), "the command reports the trimmed target", message)
 
-intersect.curve_curve = counting_curve_curve
-try:
-    calls.clear()
-    far = line((0, 50, 0), (10, 50, 0))
-    refused, nothing = run_trim(
-        [scene_object("Target", target), scene_object("Far", far)], ["Far"], pick)
-finally:
-    intersect.curve_curve = real_curve_curve
+far = line((0, 50, 0), (10, 50, 0))
+refused, nothing = run_trim(
+    [scene_object("Target", target), scene_object("Far", far)], ["Far"], pick)
 check(refused == "Trim: the cutting objects do not cross Target" and nothing == [],
       "cutters that miss the target are refused and change nothing", repr(refused))
-check(len(calls) == 1, "the refusal path also intersects once", f"{len(calls)} call(s)")
 
 # Report #156: picking the trim target walked the whole object table once per visible
 # name (geom_by_name per name), O(objects^2) per pick -- ~1.2 s on the holder's 245-object
@@ -383,47 +392,6 @@ finally:
 check(not box_calls, "a clear hit or a clear miss never measures the tight box",
       f"{len(box_calls)} tight-box measurement(s)")
 
-# Native Trim (command_core, the default; NARWHAL_PYTHON_TRIM=1 reverts): the session owns
-# the steps, the cut parameters and the piece under the pick; the host picks the object, cuts
-# the kept spans from the curve itself (its class kept) and the session continues.
-import os  # noqa: E402
-
-from narwhal3d import coords  # noqa: E402
-
-
-class NativeContext(FakeContext):
-    """FakeContext whose document really replaces objects and advances a revision."""
-
-    def __init__(self, objects):
-        super().__init__(list(objects))
-        self.revision = 0
-        objs = self.model.file.Objects
-
-        def remove_object(name):
-            objs[:] = [o for o in objs if o.Attributes.Name.lower() != name.lower()]
-            self.revision += 1
-
-        self.model.object_id_by_name = lambda name: name if self.geom_by_name(name) else None
-        self.model.remove_object = remove_object
-        self.model.snapshot = lambda: None
-        self.model.object_registry_revision = lambda: {"revision": self.revision}
-
-    def add_geometry(self, geom, base_name, layer_index=None):
-        oid, display = super().add_geometry(geom, base_name, layer_index)
-        self.model.file.Objects.append(scene_object(display, geom))
-        self.revision += 1
-        return oid, display
-
-
-def native_feed(cmd, ctx, *lines):
-    out = None
-    for text in lines:
-        if isinstance(text, tuple):
-            text = coords.format_world(text)
-        out = cmd.feed(text, ctx)
-    return out
-
-
 def arc_circle(r):
     return r3.ArcCurve.CreateFromCircle(r3.Circle(r3.Point3d(0, 0, 0), r))
 
@@ -483,15 +451,6 @@ last = ctx.added[-1]
 check(not done and msg.startswith("Trimmed Post -> Curve 2")
       and abs(last.PointAtStart.Y + 5.0) <= 1e-12 and abs(last.PointAtEnd.Y) <= 1e-9,
       "native: Post is trimmed by Rail's piece, (5,-5) -> (5,0) remains", repr(msg))
-
-# Revert switch: the Python protocol.
-os.environ[commands.PYTHON_TRIM_ENV] = "1"
-try:
-    cmd = commands.TrimCmd()
-    cmd.begin(types.SimpleNamespace(model=None))
-    check(cmd._native is None, "revert switch: NARWHAL_PYTHON_TRIM=1 runs the Python protocol")
-finally:
-    del os.environ[commands.PYTHON_TRIM_ENV]
 
 if failures:
     raise SystemExit(f"FAIL: {len(failures)}/{checks}: {failures}")

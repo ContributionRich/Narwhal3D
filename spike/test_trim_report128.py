@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT))
 
 import rhino3dm as r3  # noqa: E402
 
-from narwhal3d import bridge, commands, intersect, nearest  # noqa: E402
+from narwhal3d import bridge, commands, coords, intersect, nearest  # noqa: E402
 
 checks = 0
 failures = []
@@ -97,13 +97,17 @@ check(not any(close(xyz(k.PointAtStart), ov_end) and close(xyz(k.PointAtEnd), cr
 
 
 class FakeContext:
-    """The document surface TrimCmd and _replace_curve use, nothing more."""
+    """The document surface the native TrimCmd session and _replace_curve use, nothing more."""
 
     def __init__(self, objects):
         self.model = types.SimpleNamespace(
             file=types.SimpleNamespace(Objects=objects),
-            object_id_by_name=lambda name: None)
+            object_id_by_name=lambda name: name if self.geom_by_name(name) else None,
+            remove_object=lambda name: self.remove(name),
+            snapshot=lambda: None,
+            object_registry_revision=lambda: {"revision": self.revision})
         self.added = []
+        self.revision = 0
 
     def geom_by_name(self, name):
         for obj in self.model.file.Objects:
@@ -119,7 +123,13 @@ class FakeContext:
 
     def add_geometry(self, geom, base_name, layer_index=None):
         self.added.append(geom)
+        self.revision += 1
         return len(self.added), f"{base_name} {len(self.added)}"
+
+    def remove(self, name):
+        objs = self.model.file.Objects
+        objs[:] = [o for o in objs if o.Attributes.Name.lower() != name.lower()]
+        self.revision += 1
 
 
 def scene_object(name, geom):
@@ -127,11 +137,21 @@ def scene_object(name, geom):
         Attributes=types.SimpleNamespace(Name=name, Mode=None, LayerIndex=0), Geometry=geom)
 
 
+
+
+def native_trim(ctx, cutters, picks):
+    """One native Trim session: the cutters, Enter, then each pick; returns the messages."""
+    cmd = commands.TrimCmd()
+    cmd.begin(ctx)
+    for name in cutters:
+        cmd.feed(name, ctx)
+    cmd.feed("", ctx)
+    return [cmd.feed(coords.format_world(tuple(p)), ctx)[0] for p in picks]
+
+
 ctx = FakeContext([scene_object("Target", target), scene_object("CutA", cut_a),
                    scene_object("CutB", cut_b)])
-cmd = commands.TrimCmd()
-cmd.args = [["CutA", "CutB"], (pick.X, pick.Y, pick.Z)]
-message, _done = cmd.execute(ctx)
+message = native_trim(ctx, ["CutA", "CutB"], [(pick.X, pick.Y, pick.Z)])[0]
 check(message.startswith("Trimmed Target"), "the command trims the target", message)
 # Only the two crossings bracketing the pick cut: the other three pieces stay ONE curve.
 check(len(ctx.added) == 1, "the command keeps the rest of the closed curve as one curve",
@@ -168,12 +188,12 @@ class NamedContext(FakeContext):
         name = f"{base_name}{self.serial}"
         self.model.file.Objects.append(scene_object(name, geom))
         self.added.append(geom)
+        self.revision += 1
         return self.serial, name
 
 
 def replace_in(ctx, name, pieces, **_kw):
-    ctx.model.file.Objects[:] = [o for o in ctx.model.file.Objects
-                                 if o.Attributes.Name.lower() != name.lower()]
+    ctx.remove(name)
     return [ctx.add_geometry(p, "Curve")[1] for p in pieces]
 
 
@@ -186,17 +206,13 @@ def on(curve, point, tol=1e-9):
 
 
 def trim_sequence(objects, cutters, picks):
-    """Run TrimCmd once per pick, as one command session; returns (messages, ctx)."""
+    """Run the native Trim once per pick, as one command session; returns (messages, ctx)."""
     ctx = NamedContext(objects)
-    cmd = commands.TrimCmd()
-    messages = []
     real_replace, real_visible = commands._replace_curve, commands._visible_names
     commands._replace_curve = replace_in
     commands._visible_names = lambda c: [o.Attributes.Name for o in c.model.file.Objects]
     try:
-        for p in picks:
-            cmd.args = [cmd.args[0] if cmd.args else cutters, p]
-            messages.append(cmd.execute(ctx)[0])
+        messages = native_trim(ctx, cutters, picks)
     finally:
         commands._replace_curve, commands._visible_names = real_replace, real_visible
     return messages, ctx

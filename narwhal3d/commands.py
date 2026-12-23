@@ -20594,27 +20594,6 @@ class SplitCmd(Command):
         raise native_command.CommandError("Split executes through its native session")
 
 
-_TRIM_EVIDENCE_NAMES = 8
-
-
-def _trim_evidence(pick, target, cutters, removed):
-    """One transcript fragment for a curve Trim (#128): the click, the cutters used, and the
-    removed piece's end points, so a bug report shows which piece the pick chose."""
-    px, py, pz = (pick.X, pick.Y, pick.Z) if hasattr(pick, "X") else (float(c) for c in pick)
-    shown = ", ".join(cutters[:_TRIM_EVIDENCE_NAMES])
-    if len(cutters) > _TRIM_EVIDENCE_NAMES:
-        shown += f" (+{len(cutters) - _TRIM_EVIDENCE_NAMES} more)"
-    ends = "; ".join(
-        f"({a.X:.3f}, {a.Y:.3f}, {a.Z:.3f}) to ({b.X:.3f}, {b.Y:.3f}, {b.Z:.3f})"
-        for a, b in ((p.PointAtStart, p.PointAtEnd) for p in removed)) or "none"
-    return (f" | pick ({px:.3f}, {py:.3f}, {pz:.3f}) on {target}; cutters {shown or 'none'}; "
-            f"removed {ends}")
-
-
-#: Revert switch: "1" puts Trim back on its Python protocol (`TrimCmd.execute`).
-PYTHON_TRIM_ENV = "NARWHAL_PYTHON_TRIM"
-
-
 def _native_trim_pieces(geom, nurbs, spans, joined):
     """The kept spans of a native Trim, cut from `geom` itself with `Curve.Trim` (exact; the
     class is kept). `spans` are ``[a, b, _]`` rows on `nurbs`, `geom`'s fed NURBS form; a line
@@ -20685,16 +20664,13 @@ class TrimCmd(Command):
                     help="Draw a temporary line to use for the cutting object."),
     )
 
-    # Native by default (revert: NARWHAL_PYTHON_TRIM=1): command_core owns the steps, options,
+    # Native only (the Python protocol was retired, #200): command_core owns the steps, options,
     # every refusal, the cut parameters on the fed exact NURBS forms, the piece under the pick
     # and the message (native/command_core/src/trim.rs). Python feeds exact data, resolves
     # WHICH object lies under a pick (host picking), cuts the kept spans from the curve itself
     # (its class kept, exact) or trims a picked single surface with the exact surface kernel.
     _native = None
     _native_prompt = None
-
-    def _native_enabled(self):
-        return os.environ.get(PYTHON_TRIM_ENV) != "1"
 
     def _native_state(self):
         try:
@@ -20703,8 +20679,6 @@ class TrimCmd(Command):
             return None                 # the session is over
 
     def begin(self, ctx):
-        if not self._native_enabled():
-            return super().begin(ctx)
         getter = getattr(ctx, "selected_objects", None)
         names = [o.name for o in (getter() or [])] if callable(getter) else []
         self._native = native_command.Session(
@@ -20810,85 +20784,19 @@ class TrimCmd(Command):
     def prompt(self):
         if self._native is not None:
             return self._native_prompt
-        base = super().prompt
-        if self.step_index == 1 and getattr(self, "_trimmed", 0) and base.startswith(self.TRIM_PROMPT[:-1]):
-            label = self.TRIM_PROMPT[:-1]
-            return label + ". Press Enter when done" + base[len(label):]
-        return base
-
-    def on_option_set(self, option, value, ctx):
-        if option.name in ("ExtendCuttingLines", "ApparentIntersections") \
-                and value != option.default:
-            self.opt[option.name] = option.default
-            return f"Trim: {option.name}={'Yes' if value else 'No'} is not implemented yet", False
-        return super().on_option_set(option, value, ctx)
+        return super().prompt
 
     def __init__(self):
         super().__init__()
         self._trimmed = 0
 
     def _feed(self, text, ctx):
-        if self._native is not None:
-            if self._native_state() is None:
-                return f"{self.name} cancelled", True
-            reply = self._native.feed(native_command.INPUT_TEXT, (text or "").strip(),
-                                      _registry_revision(ctx), self._active_cplane(ctx),
-                                      coords.MODEL_UNIT)
-            return self._native_settle(ctx, reply)
-        if (not text.strip() and self.pending_option is None and self.step_index == 1):
-            return (f"Trimmed {self._trimmed} time(s)" if self._trimmed else None), True
-        return super()._feed(text, ctx)
-
-    def execute(self, ctx: NarwhalContext):
-        cutters = self.args[0]
-        pick = self.args[1]
-        self.args = [cutters]                 # ready for the next pick
-        self.step_index = 1
-        for nm in cutters:
-            g = ctx.geom_by_name(nm)
-            if g is not None and not isinstance(g, r3.Curve):
-                return (f"Trim: {nm} is not a curve -- trimming with a surface is not "
-                        f"implemented yet"), True
-        name, geom = _curve_under_pick(ctx, pick)
-        if name is None:
-            # not on a curve -- is it on a surface? That trims exactly.
-            sname, sgeom = _planar_surface_under_pick(ctx, pick)
-            if sname is None:
-                return (f"Trim: {geom} -- " + _SURFACE_REFUSAL.format(
-                    cmd="Trim", what="trimming", verb="trimmer").split(": ", 1)[1]), False
-            curves = [ctx.geom_by_name(n) for n in cutters]
-            curves = [c for c in curves if isinstance(c, r3.Curve)]
-            try:
-                pieces, _how = bridge.trim_surface(sgeom, curves, pick, _cplane_z(self, ctx))
-            except ValueError as e:
-                return f"Trim: {e}", False
-            if len(pieces) == 1 and pieces[0] is sgeom:
-                return f"Trim: the cutting objects do not separate {sname}", False
-            new = _replace_curve(ctx, sname, pieces, base="Surface",
-                                 keep_selection=True)
-            self._trimmed += 1
-            return f"Trimmed {sname} -> {', '.join(new) if new else 'nothing left'}", False
-        mine = [ctx.geom_by_name(n) for n in cutters if n.lower() != name.lower()]
-        mine = [c for c in mine if c is not None]
-        if not mine:
-            return f"Trim: {name} is the only cutting object -- it cannot cut itself", False
-        # One split: bridge.trim_curve would intersect the curve with the cutters a second time.
-        try:
-            split = bridge.split_curve(geom, mine)
-        except ValueError as e:         # a curve pair the intersection refuses, by name
-            return f"Trim: {name}: {e}", False
-        if len(split) < 2:
-            return f"Trim: the cutting objects do not cross {name}", False
-        # only the picked piece goes; the rest stays whole, so later picks still cross (#128)
-        pieces, removed = bridge.trim_split_pieces(geom, split, pick)
-        new = _replace_curve(ctx, name, pieces, keep_selection=True)
-        # a trimmed CUTTER keeps cutting (the reference CAD application trims "the cutting objects themselves")
-        if any(n.lower() == name.lower() for n in cutters):
-            self.args = [[n for n in cutters if n.lower() != name.lower()] + new]
-        self._trimmed += 1
-        used = [n for n in cutters if n.lower() != name.lower()]
-        return (f"Trimmed {name} -> {', '.join(new) if new else 'nothing left'}"
-                + _trim_evidence(pick, name, used, removed)), False
+        if self._native is None or self._native_state() is None:
+            return f"{self.name} cancelled", True
+        reply = self._native.feed(native_command.INPUT_TEXT, (text or "").strip(),
+                                  _registry_revision(ctx), self._active_cplane(ctx),
+                                  coords.MODEL_UNIT)
+        return self._native_settle(ctx, reply)
 
 
 class IntersectCmd(Command):
