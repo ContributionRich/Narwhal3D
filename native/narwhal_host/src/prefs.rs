@@ -41,6 +41,10 @@ pub struct Prefs {
     pub print_settings: Option<Map<String, Value>>,
 }
 
+/// OURS: the largest saved floating-panel coordinate or size (window pixels) taken as
+/// real; far beyond any screen, far below the painter's coordinate limit.
+pub const DOCK_FLOAT_LIMIT: f64 = 1e6;
+
 impl Default for Prefs {
     /// The shared defaults (preferences.py DEFAULTS).
     fn default() -> Self {
@@ -91,7 +95,14 @@ impl Prefs {
                 .and_then(|a| {
                     let v: Vec<f64> = a.iter().filter_map(Value::as_f64).collect();
                     let r: [f64; 4] = v.try_into().ok()?;
-                    (r.iter().all(|c| c.is_finite()) && r[2] > 0.0 && r[3] > 0.0).then_some(r)
+                    // OURS: a rectangle no screen holds (|c| > DOCK_FLOAT_LIMIT) is
+                    // corrupt; kept, it pushed a coordinate past the painter's range
+                    // and the WHOLE chrome stopped drawing (MEASURED 2026-12-23: no
+                    // menus, toolbars or command line, "ui draw list: BadArg" each frame).
+                    (r.iter().all(|c| c.is_finite() && c.abs() <= DOCK_FLOAT_LIMIT)
+                        && r[2] > 0.0
+                        && r[3] > 0.0)
+                        .then_some(r)
                 }),
             print_settings: data
                 .get("print_settings")
@@ -269,6 +280,24 @@ mod tests {
             Prefs::from_map(&m).osnap_modes,
             Modes::of(&[Snap::Near, Snap::Tan])
         );
+    }
+
+    /// Real-HOME hunt: a saved floating panel no screen could hold is ignored (the
+    /// panel docks) instead of blanking the whole chrome; an ordinary one, even off a
+    /// smaller screen, is kept for `Chrome::float_rect` to pull back on screen.
+    #[test]
+    fn an_impossible_floating_panel_rectangle_is_ignored() {
+        let float = |v: serde_json::Value| {
+            Prefs::from_map(json!({ "right_dock_float": v }).as_object().unwrap()).dock_float
+        };
+        assert_eq!(
+            float(json!([1628.8, 468.4, 280.8, 944.84])),
+            Some([1628.8, 468.4, 280.8, 944.84])
+        );
+        assert_eq!(float(json!([5000.0, 3000.0, 280.0, 944.0])).map(|r| r[0]), Some(5000.0));
+        assert_eq!(float(json!([99999, -99999, 10, 1e308])), None);
+        assert_eq!(float(json!([1e7, 0, 280, 900])), None);
+        assert_eq!(float(json!([0, 0, 280, 0])), None);
     }
 
     #[test]

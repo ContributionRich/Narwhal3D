@@ -32,6 +32,30 @@ pub struct Request {
 
 /// Directory must be the local user's private application directory (or a private
 /// test directory). A persistent empty lock file is intentional, not stale state.
+/// [`claim`] in the first of `directories` that works, returning the one used. A real
+/// HOME can hold an instance folder this user cannot write (MEASURED 2026-12-23: a
+/// read-only `instance.lock`, as a `sudo` launch leaves root-owned, made every later
+/// launch exit "Single instance: Permission denied" behind a welcome that only said
+/// "closed during startup (status 1)"). Every launch walks the same list, so a primary
+/// and its secondaries still meet in the same folder. The last error is returned when
+/// none works.
+pub fn claim_first(directories: &[PathBuf]) -> io::Result<(Role, PathBuf)> {
+    let mut last = io::Error::new(io::ErrorKind::NotFound, "no instance directory");
+    for directory in directories {
+        match claim(directory) {
+            Ok(role) => return Ok((role, directory.clone())),
+            Err(e) => {
+                eprintln!(
+                    "[narwhal-host] instance folder {} unusable ({e}); trying the next",
+                    directory.display()
+                );
+                last = e;
+            }
+        }
+    }
+    Err(last)
+}
+
 pub fn claim(directory: &Path) -> io::Result<Role> {
     fs::create_dir_all(directory)?;
     #[cfg(unix)]
@@ -374,6 +398,34 @@ mod tests {
         assert!(receiver.receive().unwrap().is_none());
         drop(receiver);
         fs::remove_dir_all(d).unwrap();
+    }
+    #[cfg(unix)]
+    #[test]
+    fn realenv_unwritable_instance_folder_falls_back_and_secondaries_follow() {
+        use std::os::unix::fs::PermissionsExt;
+        let bad = directory("ro");
+        let lock = bad.join("instance.lock");
+        fs::write(&lock, b"").unwrap();
+        fs::set_permissions(&lock, fs::Permissions::from_mode(0o444)).unwrap();
+        if OpenOptions::new().write(true).open(&lock).is_ok() {
+            // Running as root: permissions cannot make the folder unusable.
+            fs::remove_dir_all(bad).unwrap();
+            return;
+        }
+        let good = directory("fallback");
+        let list = [bad.clone(), good.clone()];
+        let (Role::Primary(primary), used) = claim_first(&list).unwrap() else {
+            panic!("primary")
+        };
+        assert_eq!(used, good, "the unusable folder is skipped");
+        let (role, used) = claim_first(&list).unwrap();
+        assert!(matches!(role, Role::Secondary(_)), "a second launch finds the first");
+        assert_eq!(used, good);
+        drop(primary);
+        assert!(claim_first(&[bad.clone()]).is_err(), "no usable folder is an error");
+        fs::set_permissions(&lock, fs::Permissions::from_mode(0o644)).unwrap();
+        fs::remove_dir_all(bad).unwrap();
+        fs::remove_dir_all(good).unwrap();
     }
     #[test]
     fn b6_unresponsive_primary_is_error_not_second_instance() {
