@@ -411,6 +411,9 @@ struct Layout {
 pub const THUMB_ID_BASE: u32 = 50_000;
 
 pub struct HostUi {
+    /// Elements left out of the last frame for invalid coordinates (see `encode`).
+    pub skipped_items: u32,
+    skip_logged: bool,
     /// Where an input method's composition starts on the command line (window pixels,
     /// `[x0, y0, x1, y1]`, y down), from the last frame: the IME cursor area (I-F10).
     pub ime_caret: Option<[f64; 4]>,
@@ -641,6 +644,8 @@ impl HostUi {
         );
         state.insert("info".into(), serde_json::json!("Info"));
         Self {
+            skipped_items: 0,
+            skip_logged: false,
             ime_caret: None,
             view_cube_enabled: false,
             view_cubes: Vec::new(),
@@ -1450,6 +1455,9 @@ impl HostUi {
         measure: &mut dyn FnMut(&str, f64) -> f64,
     ) -> Result<Vec<u8>, DrawListError> {
         let mut l = DrawList::new(width, height, 1)?;
+        // One element with an impossible coordinate must not blank every panel: it is
+        // left out and reported once (`skipped_items`) -- the realenv hunt's float rect.
+        l.skip_invalid_items(true);
         let (w, h) = (width as f64, height as f64);
         // HiDPI (bug #161): `chrome_state.scale` is the window's scale factor; marker
         // sizes, dash lengths and line widths are LOGICAL pixels and render as this
@@ -2315,6 +2323,14 @@ impl HostUi {
         let (theme, scale) = (self.chrome_state.theme, self.chrome_state.scale);
         if let Some(d) = self.dialog.as_mut() {
             d.paint(&mut l, width, height, theme, scale, measure)?;
+        }
+        self.skipped_items = l.skipped();
+        if l.skipped() > 0 && !self.skip_logged {
+            self.skip_logged = true;
+            eprintln!(
+                "[narwhal-host] ui draw list: left out {} element(s) with invalid coordinates",
+                l.skipped()
+            );
         }
         l.finish()
     }

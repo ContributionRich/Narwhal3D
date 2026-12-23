@@ -8040,6 +8040,28 @@ mod tests {
         }
     }
 
+    /// Realenv hunt #3, deeper fix: ONE element with an impossible coordinate (a
+    /// floating dock at 1e308) used to fail the whole chrome frame (BadArg), so every
+    /// menu, toolbar and the command line vanished. It is now left out alone.
+    #[test]
+    fn one_impossible_element_never_blanks_the_chrome() {
+        let mut a = App::new(Scene::new(Document::default(), 1280.0, 800.0), Mode::Shaded, 800);
+        a.width = 1280;
+        a.enable_chrome().unwrap();
+        a.resize(1280, 800);
+        let ok = a.hud.encode(1280, 800, &mut mono).unwrap();
+        assert_eq!(a.hud.skipped_items, 0, "a sane frame skips nothing");
+        a.set_dock_open(true);
+        a.hud.chrome_state.dock_float = Some([99999.0, -99999.0, 10.0, 1e308]);
+        let bytes = a.hud.encode(1280, 800, &mut mono).expect("chrome still draws");
+        assert!(a.hud.skipped_items > 0, "the bad element was left out");
+        let has = |b: &[u8], t: &[u8]| b.windows(t.len()).any(|w| w == t);
+        for t in [&b"File"[..], b"Command"] {
+            assert!(has(&ok, t), "baseline has {:?}", std::str::from_utf8(t));
+            assert!(has(&bytes, t), "chrome kept {:?}", std::str::from_utf8(t));
+        }
+    }
+
     pub(super) fn last(a: &App) -> String {
         a.hud.cmd.transcript().last().cloned().unwrap_or_default()
     }
