@@ -154,7 +154,9 @@ impl Host for Fake {
                     NATIVE_LIBRARY_ABIS
                         .iter()
                         .find(|(f, s, _)| *f == file && s == symbol)
-                        .map_or(1, |(_, _, a)| *a)
+                        .map(|(_, _, a)| *a)
+                        .or((symbol == "narwhal_save_jobs_abi").then_some(2))
+                        .unwrap_or(1)
                 });
             out.insert(name.clone(), json!(abi));
         }
@@ -697,6 +699,7 @@ fn verifier_refuses_wrong_or_missing_executed_abis() {
         (SO, "narwhal_runtime_hash_abi", 0),
         (SO, "narwhal_clipboard_envelope_abi", 2),
         (SO, "narwhal_load_jobs_abi", 2),
+        (SO, "narwhal_save_jobs_abi", 1),
         (
             "libnarwhal_geometry_core.so",
             "narwhal_geometry_core_abi_version",
@@ -818,7 +821,7 @@ fn assembler_records_executed_abis_history_and_exports() {
         (SO, "narwhal_session_abi", 2),
         (SO, "narwhal_runtime_hash_abi", 2),
         (SO, "narwhal_clipboard_envelope_abi", 2),
-        (SO, "narwhal_save_jobs_abi", 2),
+        (SO, "narwhal_save_jobs_abi", 1),
         (
             "libnarwhal_selection_core.so",
             "narwhal_selection_core_abi_version",

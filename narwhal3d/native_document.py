@@ -175,21 +175,21 @@ def compare_display_proxies(left: Path, right: Path) -> bool:
 
 class _FileJobs:
     """Opaque ABI adapter; Rust owns every queue transition and commit decision."""
-    def __init__(self, kind):
+    def __init__(self, kind, version=1):
         import ctypes as c
         from .native_document_session import load_library
         self.library = load_library()
         try:
             abi = getattr(self.library, f'narwhal_{kind}_jobs_abi')
             abi.argtypes, abi.restype = [], c.c_uint32
-            if abi() != 1:
-                raise DocumentCoreError(f'native {kind}-jobs ABI1 is required')
+            if abi() != version:
+                raise DocumentCoreError(f'native {kind}-jobs ABI{version} is required')
             self.call = getattr(self.library, f'narwhal_{kind}_jobs_json')
             self.call.argtypes = [c.POINTER(c.c_ubyte), c.c_size_t,
                                   c.POINTER(c.c_ubyte), c.c_size_t]
             self.call.restype = c.c_ssize_t
         except AttributeError as exc:
-            raise DocumentCoreError(f'matching application-core {kind}-jobs ABI1 is required; rebuild the native core') from exc
+            raise DocumentCoreError(f'matching application-core {kind}-jobs ABI{version} is required; rebuild the native core') from exc
         self.queue = None
         self.queue = self.request('create')['queue']
 
@@ -219,7 +219,8 @@ class _FileJobs:
                 or any(value is not None and (type(value) is not int or not 0<value<1<<64)
                        for value in (reply['job'],reply['replaced']))
                 or reply['action'] not in ('created','queued','start','wait','hydrate','hydrated','commit',
-                    'cancel','error','idle','completed','discard','cancelled','closed','declined','finished','busy','intended')):
+                    'cancel','error','idle','completed','discard','cancelled','closed','declined','finished','busy','intended',
+                    'saved','saved_staged','saved_path','saved_closed','autosaved','protected','restage','repair','failed','failed_closed')):
             raise DocumentCoreError('invalid native file-job reply values; request was not replayed')
         return reply
 
@@ -231,4 +232,4 @@ class LoadJobs(_FileJobs):
 
 class SaveJobs(_FileJobs):
     def __init__(self):
-        super().__init__('save')
+        super().__init__('save', 2)

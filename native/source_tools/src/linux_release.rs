@@ -125,6 +125,7 @@ pub const PACKAGED_ACCELERATORS: [&str; 6] = [
     "libnarwhal_ui_core.so",
 ];
 pub const APPLICATION_CORE_HISTORY_ABI: u64 = 1;
+pub const APPLICATION_CORE_SAVE_JOBS_ABI: u64 = 2;
 /// `(library, ABI symbol, ABI)`.
 pub const NATIVE_LIBRARY_ABIS: [(&str, &str, u64); 7] = [
     ("libnarwhal_application_core.so", "narwhal_session_abi", 1),
@@ -1315,7 +1316,11 @@ pub fn verify_native_library_abis(
             symbol.into(),
             exports.clone(),
         ));
-        expected.insert(name.into(), json!(1));
+        let abi = match symbol {
+            "narwhal_save_jobs_abi" => APPLICATION_CORE_SAVE_JOBS_ABI,
+            _ => 1,
+        };
+        expected.insert(name.into(), json!(abi));
     }
     let actual = host
         .abi_probe(&specs, env)

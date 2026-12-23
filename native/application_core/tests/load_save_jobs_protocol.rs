@@ -203,7 +203,7 @@ fn load_jobs_abi_invalid_requests_preserve_pending_job() {
 #[test]
 fn save_jobs_abi_running_retained_and_pending_replaced() {
     let _protocol = SAVE_PROTOCOL.lock().unwrap();
-    assert_eq!(unsafe { narwhal_save_jobs_abi() }, 1);
+    assert_eq!(unsafe { narwhal_save_jobs_abi() }, 2);
     let q = SaveQueue::new();
     let first = q.ok(json!({"op": "enqueue", "autosave": false}));
     let second = q.ok(json!({"op": "enqueue", "autosave": false}));
@@ -213,9 +213,9 @@ fn save_jobs_abi_running_retained_and_pending_replaced() {
     assert_eq!(q.ok(json!({"op": "info"}))["job"], first["job"]);
     assert_eq!(q.ok(json!({"op": "intended"}))["job"], newest["job"]);
     q.err(json!({"op": "close"}));
-    q.ok(json!({"op": "finish", "job": first["job"]}));
+    q.ok(json!({"op": "finish", "job": first["job"], "failed": true}));
     assert_eq!(q.ok(json!({"op": "next"}))["job"], newest["job"]);
-    q.ok(json!({"op": "finish", "job": newest["job"]}));
+    q.ok(json!({"op": "finish", "job": newest["job"], "failed": true}));
 }
 
 #[test]
@@ -228,7 +228,7 @@ fn save_jobs_abi_busy_autosave_cannot_replace_user_save() {
         "declined"
     );
     assert_eq!(q.ok(json!({"op": "info"}))["job"], first["job"]);
-    q.ok(json!({"op": "finish", "job": first["job"]}));
+    q.ok(json!({"op": "finish", "job": first["job"], "failed": true}));
     assert_eq!(q.ok(json!({"op": "info"}))["action"], "idle");
 }
 

@@ -29,7 +29,7 @@ class NativeJobsHostSmokeTests(unittest.TestCase):
         try:
             first = saves.request('enqueue', autosave=False)
             self.assertEqual(first['action'], 'start')
-            saves.request('finish', job=first['job'])
+            saves.request('finish', job=first['job'], failed=True)
             self.assertEqual(saves.request('info')['action'], 'idle')
         finally:
             saves.request('close')

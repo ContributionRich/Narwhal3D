@@ -10270,25 +10270,59 @@
       "id": "save-coordinator-staged-markers-receipts",
       "python_file": "narwhal3d/save_queue.py",
       "symbols": [
-        "_snapshot",
         "_mark_saved_as_staged"
       ],
-      "bytes": 1169,
-      "native_adapter": null,
-      "native_replacement": "native/application_core/src/save_state_receipts.rs narwhal_save_state_receipts_capture_v1 / narwhal_save_state_receipts_complete_v1 / narwhal_save_state_receipts_read_v1 / narwhal_save_state_receipts_release_v1",
-      "status": "twin",
-      "reachable": "runtime activation is deferred; Python narwhal3d/save_queue.py::_snapshot and _mark_saved_as_staged still compare staged context/history tuples and assign saved markers pending qualified host integration",
+      "bytes": 804,
+      "native_adapter": "narwhal3d/native_document.py",
+      "native_replacement": "native/application_core/src/save_jobs.rs (narwhal_save_jobs_json `staged` / `validated`)",
+      "status": "retired",
+      "reachable": "none: libnarwhal_application_core with save-jobs ABI 2 is required (install raises DocumentCoreError by name when it is absent or older); no Python outcome, retry or saved-state decision remains",
       "evidence": {
         "tests": [
-          "native/application_core/tests/save_state_receipts.rs",
+          "native/application_core/src/save_jobs.rs::a_written_save_marks_the_staged_state_and_never_a_later_edit",
+          "native/application_core/src/save_jobs.rs::a_worker_result_counts_once_and_only_for_the_running_job",
           "spike/test_save_queue.py"
         ],
         "mutants": [
-          "native/application_core/src/save_state_receipts.rs evaluate_decision uses completion current_markers (state11) instead of receipt.staged_markers (state10): stage_d_state10_edit11_complete_marks_10_modified_and_undo10_reads_unmodified, uncertain_generation_markers_survive_capture_and_clear, and safe_rust_wrapper_and_concurrent_receipts_preserve_isolation RED (3 failed, 6 passed), restored GREEN (9 passed)"
+          "native/application_core/src/save_jobs.rs saved(): a closed document marked saved, a later edit marked saved, or another history given these positions: a_written_save_marks_the_staged_state_and_never_a_later_edit RED each time",
+          "native/application_core/src/save_jobs.rs validated(): a written file not recorded: a_worker_result_counts_once_and_only_for_the_running_job RED"
         ]
       },
-      "issue": 686,
-      "note": "Offline V1 foundation for A1 save-coordinator staged-history markers and native completion receipts (#686); 0 B Python retired pending qualified host activation and spike/test_save_queue.py runtime verification."
+      "issue": 1233,
+      "note": "The host still reads the undo position (_snapshot) and assigns the three saved fields (_mark_saved) that Rust selects. native/application_core/src/save_state_receipts.rs (#686) remains an unused foundation: it reads history handles itself and refuses while an edit is open, which the live save does not."
+    },
+    {
+      "id": "save-queue-outcomes",
+      "python_file": "narwhal3d/save_queue.py",
+      "symbols": [
+        "failure_serial",
+        "MAX_RESTAGES",
+        "_failure_serial",
+        "_recovery_state"
+      ],
+      "bytes": 109,
+      "native_adapter": "narwhal3d/native_document.py",
+      "native_replacement": "native/application_core/src/save_jobs.rs (narwhal_save_jobs_json `validated` / `finish` / `protected` / `shutdown_tick`)",
+      "status": "retired",
+      "reachable": "none: libnarwhal_application_core with save-jobs ABI 2 is required (install raises DocumentCoreError by name when it is absent or older); no Python outcome, retry or saved-state decision remains",
+      "evidence": {
+        "tests": [
+          "native/application_core/src/save_jobs.rs::a_failed_save_never_reads_as_saved_and_only_a_written_one_finishes_well",
+          "native/application_core/src/save_jobs.rs::deleted_refusals_restage_three_times_then_are_repaired_on_the_newest_state",
+          "native/application_core/src/save_jobs.rs::autosave_protects_exactly_its_staged_state_and_marks_nothing_saved",
+          "native/application_core/src/save_jobs.rs::exit_stops_for_a_save_that_fails_after_it_was_requested",
+          "spike/test_save_queue.py",
+          "spike/test_responsive_exit.py"
+        ],
+        "mutants": [
+          "native/application_core/src/save_jobs.rs: an unwritten file finishes as a success, a disk error repaired, or a closed document repaired: a_failed_save_never_reads_as_saved_and_only_a_written_one_finishes_well RED each time",
+          "native/application_core/src/save_jobs.rs: unbounded, uncounted or one fewer re-staging: deleted_refusals_restage_three_times_then_are_repaired_on_the_newest_state RED each time",
+          "native/application_core/src/save_jobs.rs: AutoSave protecting a later edit, another document or an unreadable state: autosave_protects_exactly_its_staged_state_and_marks_nothing_saved RED each time",
+          "native/application_core/src/save_jobs.rs: failures not counted, or old failures blocking Exit: exit_stops_for_a_save_that_fails_after_it_was_requested RED each time"
+        ]
+      },
+      "issue": 1233,
+      "note": "Also deleted: the outcome branches inside _complete and _succeed, the recovery comparison in recovery_for_current_state, and file_commands._exit_failures. Those host functions remain to stage, repair, log and prune."
     },
     {
       "id": "history-table-bundles-ownership",
