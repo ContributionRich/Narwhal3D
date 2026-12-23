@@ -4,8 +4,8 @@
 Run with the bundled runtime (it carries rhino3dm):
   scripts/run_suite.sh spike/test_surface_offset.py
 
-`offset.surface_offset` hands a `NurbsSurface`'s `Encode()` record to Rust
-(native/pure_core/src/surface_offset.rs, through `native_nearest.surface_offset_fit`). The Python
+`native_nearest.surface_offset_fit` hands a `NurbsSurface`'s `Encode()` record to Rust
+(native/pure_core/src/surface_offset.rs). The Python
 twin is retired: its answers are frozen as Rust fixtures
 (native/pure_core/tests/fixtures/surface_offset_random_linux.txt, replayed bit for bit by
 `the_export_reproduces_the_retired_python_route`). This suite checks the host side: fits, the
@@ -39,10 +39,9 @@ def load(name):
     return module
 
 
-for name in ("nurbs_data", "native_nearest", "offset"):
+for name in ("nurbs_data", "native_nearest"):
     load(name)
 native = sys.modules["narwhal3d.native_nearest"]
-off = sys.modules["narwhal3d.offset"]
 checks = []
 
 
@@ -52,9 +51,9 @@ def check(ok, label):
 
 
 def routed(surface, distance, tolerance, max_refine=6):
-    """(result, whether the Rust export ran once)."""
+    """((surface, deviation or reason, within tolerance), whether the Rust export ran once)."""
     before = native._native_surface_offset_calls
-    result = off.surface_offset(surface, distance, tolerance, max_refine)
+    result = native.surface_offset_fit(surface, distance, tolerance, max_refine)
     return result, native._native_surface_offset_calls == before + 1
 
 
@@ -72,45 +71,46 @@ def grid(nu, nv, z, order=4, rational=False, weight=None):
 
 print("\n-- fits --")
 bump = grid(6, 6, lambda i, j: 1.0 if 2 <= i < 4 and 2 <= j < 4 else 0.0)
-got, by_rust = routed(bump, 0.3, 1e-2)
-check(by_rust and isinstance(got.curve, r3.NurbsSurface) and not got.warning
-      and 0 < got.max_deviation <= 1e-2 and got.curve.Points.CountU > 6,
-      f"a bump is refined to the tolerance in Rust (deviation {got.max_deviation:.2e})")
-got, by_rust = routed(bump, 0.3, 1e-9, 1)
-check(by_rust and got.curve is not None and "approximated" in got.warning,
+(got, dev, within), by_rust = routed(bump, 0.3, 1e-2)
+check(by_rust and isinstance(got, r3.NurbsSurface) and within
+      and 0 < dev <= 1e-2 and got.Points.CountU > 6,
+      f"a bump is refined to the tolerance in Rust (deviation {dev:.2e})")
+(got, dev, within), by_rust = routed(bump, 0.3, 1e-9, 1)
+check(by_rust and got is not None and not within and dev > 1e-9,
       "a tolerance no round meets keeps the last round's surface and says so")
 big = grid(10, 10, lambda i, j: math.sin(i) * math.cos(j) * 1.5)
-got, by_rust = routed(big, 0.5, 1e-3)
-check(by_rust and got.curve.Points.CountU * got.curve.Points.CountV * 24 > (1 << 19),
-      f"a surface larger than the first buffer ({got.curve.Points.CountU} x "
-      f"{got.curve.Points.CountV} controls) is fetched again at its size")
-got, by_rust = routed(big, -6.0, 1e-2)
-check(by_rust and got.curve is None and "inverts" in got.warning,
+(got, dev, within), by_rust = routed(big, 0.5, 1e-3)
+check(by_rust and got.Points.CountU * got.Points.CountV * 24 > (1 << 19),
+      f"a surface larger than the first buffer ({got.Points.CountU} x "
+      f"{got.Points.CountV} controls) is fetched again at its size")
+(got, reason, within), by_rust = routed(big, -6.0, 1e-2)
+check(by_rust and got is None and not within and reason == native.SURFACE_OFFSET_FOLDED
+      and reason.startswith("offset inverts the surface (|distance| exceeds the radius of"),
       "an offset past the radius of curvature is refused as a fold")
 plane = grid(2, 2, lambda i, j: 1.0, order=2)
-got, by_rust = routed(plane, 0.25, 1e-3)
-check(by_rust and got.exact and got.max_deviation < 1e-12
-      and all(abs(got.curve.Points[i, j].Z - 1.25) < 1e-12 for i in range(2) for j in range(2)),
-      "a plane offsets exactly, and is reported exact")
-got, by_rust = routed(r3.Sphere(r3.Point3d(1, 2, 3), 4.0).ToNurbsSurface(), 0.5, 1e-2)
-check(by_rust and got.curve is not None and got.curve.IsRational,
+(got, dev, within), by_rust = routed(plane, 0.25, 1e-3)
+check(by_rust and within and dev < 1e-12
+      and all(abs(got.Points[i, j].Z - 1.25) < 1e-12 for i in range(2) for j in range(2)),
+      "a plane offsets exactly")
+(got, dev, within), by_rust = routed(r3.Sphere(r3.Point3d(1, 2, 3), 4.0).ToNurbsSurface(), 0.5, 1e-2)
+check(by_rust and got is not None and got.IsRational,
       "a rational sphere (singular poles) offsets in Rust")
 
-print("\n-- named refusals (OffsetSrf reports the warning) --")
+print("\n-- named refusals (OffsetSrf reports the reason) --")
 weightless = grid(2, 2, lambda i, j: 0.0, order=2, rational=True,
                   weight=lambda i, j: 0.0 if (i, j) == (0, 0) else 1.0)
-got, by_rust = routed(weightless, 0.3, 1e-2)
-check(by_rust and got.curve is None and got.warning == native.SURFACE_OFFSET_DECLINED,
-      f"a zero weight is refused by name: {got.warning!r}")
+(got, reason, within), by_rust = routed(weightless, 0.3, 1e-2)
+check(by_rust and got is None and reason == native.SURFACE_OFFSET_DECLINED,
+      f"a zero weight is refused by name: {reason!r}")
 real_fn = native._surface_offset_binding()
 try:
     native._surface_offset_fn = lambda *args: -3
-    got, by_rust = routed(bump, 0.3, 1e-2)
-    check(by_rust and got.curve is None and got.warning == native.SURFACE_OFFSET_TOO_LARGE,
-          f"a refinement past the control point limit is refused by name: {got.warning!r}")
+    (got, reason, within), by_rust = routed(bump, 0.3, 1e-2)
+    check(by_rust and got is None and reason == native.SURFACE_OFFSET_TOO_LARGE,
+          f"a refinement past the control point limit is refused by name: {reason!r}")
     native._surface_offset_fn = lambda *args: 2
     try:
-        off.surface_offset(bump, 0.3, 1e-2)
+        native.surface_offset_fit(bump, 0.3, 1e-2, 6)
         raised = False
     except native.NativeNearestError:
         raised = True
@@ -125,7 +125,8 @@ for bad in ((bump, float("nan"), 1e-2, 6), (bump, 0.3, float("nan"), 6), (bump, 
     except ValueError:
         raised = True
     check(raised, f"surface_offset_fit refuses {type(bad[0]).__name__} {bad[1:]}")
-check(not hasattr(off, "_python_surface_offset") and not hasattr(native, "surface_offset_capability")
+check(not os.path.exists(os.path.join(ROOT, "narwhal3d", "offset.py"))  # retired (#1236)
+      and not hasattr(native, "surface_offset_capability")
       and not hasattr(native, "SURFACE_OFFSET_QUALIFIED_PLATFORMS")
       and not hasattr(native, "_surface_offset_parity"),
       "the Python twin, its parity check and the platform gate are gone")
@@ -136,7 +137,7 @@ try:
     os.environ["NARWHAL_PURE_CORE"] = os.path.join(ROOT, "no-such-library.so")
     native._surface_offset_fn = None
     try:
-        off.surface_offset(bump, 0.3, 1e-2)
+        native.surface_offset_fit(bump, 0.3, 1e-2, 6)
         raised = False
     except native.NativeNearestError:
         raised = True

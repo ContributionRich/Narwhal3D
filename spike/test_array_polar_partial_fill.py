@@ -196,7 +196,7 @@ def _load_isolated_commands_inner():
         "nurbs_data", "gumball", "native_extrude_plan", "native_metadata",
         "native_primitive_modes", "native_project", "native_revolve",
         "native_transform_normal", "model", "undo",
-        "divide", "project", "trim", "offset", "intersect", "fillet",
+        "divide", "project", "trim", "intersect", "fillet",
         "blend", "curve_bool", "planar_area", "user_text",
         "named_cplanes", "isolate_state", "layer_states",
         "alias_table", "document_clipboard",

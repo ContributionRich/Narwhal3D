@@ -11916,7 +11916,7 @@
       "symbols": [
         "OffsetSrfCmd"
       ],
-      "bytes": 11129,
+      "bytes": 11146,
       "native_adapter": null,
       "native_replacement": "native/command_core/src/surface_cmds.rs (CommandId::OffsetSrf session; the native host runs it through NATIVE_HOST_COMMANDS)",
       "status": "twin",
@@ -12996,6 +12996,49 @@
       },
       "issue": 1298,
       "note": "The module only forwarded to native_coil and built the rhino3dm curve; its force_native no-op is gone. native_coil.plan_curve keeps only the rhino3dm curve object, built by nurbs_data.from_output. Expected poles are worked out by hand for a half turn in three 60 degree spans, not captured output."
+    },
+    {
+      "id": "offset-host-module",
+      "python_file": "narwhal3d/offset.py",
+      "symbols": [
+        "OffsetResult",
+        "_result",
+        "curve_offset",
+        "offset_curve",
+        "run",
+        "surface_offset"
+      ],
+      "bytes": 6465,
+      "native_adapter": "narwhal3d/native_nearest.py",
+      "native_replacement": "native/pure_core/src/curve_offset.rs narwhal_pure_core_curve_offset_v1, native/pure_core/src/surface_offset.rs narwhal_pure_core_surface_offset and native/pure_core/src/offset_shell.rs narwhal_pure_core_offset_srf_distances_v1",
+      "status": "retired",
+      "reachable": "none: the whole module is deleted; OffsetCmd and bridge.offset_curve call native_nearest.curve_offset, OffsetSrfCmd calls native_offset_shell.offset_srf_distances and native_nearest.surface_offset_fit, and each raises a named error when the library is missing",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/curve_offset.rs",
+          "native/pure_core/tests/surface_offset_host_cases.rs",
+          "spike/test_offset_fit.py",
+          "spike/test_surface_offset.py",
+          "spike/test_offset_shell.py",
+          "spike/test_offset_native_host.py",
+          "spike/test_offsetsrf_both_sides_host.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/offset_corners.rs smooth handle 4/3 -> 5/3: a_right_angle_offsets_to_hand_worked_values_in_every_corner_style RED, restored GREEN",
+          "native/pure_core/src/offset_corners.rs chamfer built as sharp: a_right_angle_offsets_to_hand_worked_values_in_every_corner_style RED, restored GREEN",
+          "native/pure_core/src/offset_corners.rs round arc middle point at 0.9 of the distance: a_right_angle_offsets_to_hand_worked_values_in_every_corner_style RED, restored GREEN",
+          "native/pure_core/src/offset_corners.rs inner and outer corner sides swapped: a_right_angle_offsets_to_hand_worked_values_in_every_corner_style RED, restored GREEN",
+          "native/pure_core/src/offset_corners.rs sharp intersection at half the parameter: a_right_angle_offsets_to_hand_worked_values_in_every_corner_style RED, restored GREEN",
+          "native/pure_core/src/curve_offset.rs offset direction reversed: a_line_an_arc_and_a_circle_offset_to_hand_worked_values_in_every_corner_style RED, restored GREEN",
+          "native/pure_core/src/curve_offset.rs concentric scale inverted: a_line_an_arc_and_a_circle_offset_to_hand_worked_values_in_every_corner_style RED, restored GREEN",
+          "native/pure_core/src/curve_offset.rs line end not moved: a_line_an_arc_and_a_circle_offset_to_hand_worked_values_in_every_corner_style RED, restored GREEN",
+          "narwhal3d/commands.py OFFSET_BOTH_SIDES dropped, or corner and cap ignored: spike/test_offset_fit.py RED, restored GREEN",
+          "narwhal3d/bridge.py OFFSET_SIGNED sent as OFFSET_RAW_NORMAL: spike/test_offset_fit.py RED (protocol error), restored GREEN",
+          "narwhal3d/native_nearest.py FOLDED reported as DECLINED: spike/test_surface_offset.py RED, restored GREEN"
+        ]
+      },
+      "issue": 1236,
+      "note": "The module only forwarded to native_nearest and shaped the answer. bridge.curve_offset had no production caller and is gone too. OffsetSrf at distance 0 on one side made a coincident copy; Rust's distance rule, already used for BothSides and by the native host, now refuses it by name. Expected values for a line, an arc, a circle and a right angle in each corner style are worked out by hand, not captured output."
     }
   ],
   "tooling_entries": [

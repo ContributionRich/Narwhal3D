@@ -754,7 +754,7 @@ def join_chain(members, tolerance):
 
 
 # Surface offsets (narwhal_pure_core_surface_offset, native/pure_core/src/surface_offset.rs):
-# `offset.surface_offset`'s refinement loop for a NurbsSurface read from its Encode() record,
+# OffsetSrf's refinement loop for a NurbsSurface read from its Encode() record,
 # with openNURBS's Evaluate, EvNormal and InsertKnot (eb92af3) in Rust. This is the only route:
 # the Python twin is retired, and its answers on rhino3dm 8.35.0 Linux x86_64 are frozen as Rust
 # fixtures (tests/fixtures/surface_offset_random_linux.txt). The library is required; a surface
@@ -764,6 +764,8 @@ _SURFACE_OFFSET_LIMIT = 1 << 28    # bytes of the largest record taken from the 
                                    # rational control points, MAX_SURFACE_CVS)
 _SURFACE_FIT, _SURFACE_DECLINED, _SURFACE_FOLDED, _SURFACE_ROOM, _SURFACE_APPROXIMATE = 0, 1, 3, 4, 5
 _SURFACE_TOO_LARGE = -3
+SURFACE_OFFSET_FOLDED = ("offset inverts the surface (|distance| exceeds the radius of "
+                         "curvature); refused")
 SURFACE_OFFSET_DECLINED = ("surface offset refused: the surface has a zero weight, an "
                            "evaluation that is not finite, or a shape the exact route does "
                            "not read")
@@ -797,10 +799,9 @@ def _surface_offset_binding():
 
 
 def surface_offset_fit(surface, distance, tolerance, max_refine):
-    """`offset.surface_offset`'s refinement loop for a `NurbsSurface`, in Rust: ``(offset
-    surface, deviation, within tolerance)``; ``(None, 0.0, False)`` when the offset inverts
-    the surface; or ``(None, warning, False)`` when Rust refuses it by name
-    (SURFACE_OFFSET_DECLINED / SURFACE_OFFSET_TOO_LARGE)."""
+    """OffsetSrf's fitted offset of a `NurbsSurface` along its normal, in Rust: ``(offset
+    surface, deviation, within tolerance)``, or ``(None, reason, False)`` when Rust refuses it
+    by name (SURFACE_OFFSET_FOLDED / SURFACE_OFFSET_DECLINED / SURFACE_OFFSET_TOO_LARGE)."""
     global _native_surface_offset_calls
     distance, tolerance, max_refine = float(distance), float(tolerance), int(max_refine)
     if (not isinstance(surface, r3.NurbsSurface) or not math.isfinite(distance)
@@ -824,7 +825,7 @@ def surface_offset_fit(surface, distance, tolerance, max_refine):
         room = length.value
     _native_surface_offset_calls += 1
     if code == _SURFACE_FOLDED:
-        return None, 0.0, False
+        return None, SURFACE_OFFSET_FOLDED, False
     if code == _SURFACE_DECLINED:
         return None, SURFACE_OFFSET_DECLINED, False
     if code == _SURFACE_TOO_LARGE:

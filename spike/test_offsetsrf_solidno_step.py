@@ -2,9 +2,9 @@
 """BH-0021 regression test: OffsetSrf Solid=No output must survive STEP export.
 
 The Solid=No branch of `OffsetSrfCmd.execute` (commands.py:9415-9418) wraps
-`offset.surface_offset(...)` with `r3.Brep.CreateFromSurface(res.curve)` and
+`native_nearest.surface_offset_fit(...)` with `r3.Brep.CreateFromSurface(res.curve)` and
 registers NO master, NO recipe and NO representation tag. The output is an
-exact surface (for planar input `surface_offset` reports `.exact=True`;
+exact surface (for planar input the fit is exact;
 MEASURED max_deviation 2.2e-16), yet it enters the document with
 `representation='unknown'`, no recipe and no master.
 

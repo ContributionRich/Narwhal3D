@@ -620,3 +620,121 @@ fn the_abi_serializes_the_objects_and_the_result_line() {
     assert_eq!(out[n - 3], 1.0);
     assert!((out[n - 1] - 7.0).abs() < 1e-12, "radius {}", out[n - 1]);
 }
+
+const STYLES: [u32; 4] = [CORNER_SHARP, CORNER_ROUND, CORNER_SMOOTH, CORNER_CHAMFER];
+
+/// The control points of `c` are `want`, and its weights `weights`, to 1e-12.
+fn assert_net(c: &Nc, want: &[P3], weights: &[f64]) {
+    assert_eq!((c.cvs.len() / 4, want.len()), (want.len(), weights.len()));
+    for ((p, cv), (q, w)) in points(c)
+        .iter()
+        .zip(c.cvs.chunks_exact(4))
+        .zip(want.iter().zip(weights))
+    {
+        assert!(dist(*p, *q) < 1e-12, "{p:?} is not {q:?}");
+        assert!((cv[3] - w).abs() < 1e-12, "weight {} is not {w}", cv[3]);
+    }
+}
+
+/// #1236. A line, an arc and a circle have no corner, so every corner style gives the same
+/// curve. Worked out by hand:
+/// * the line (0,0)-(3,4) has unit direction (3,4)/5 and left normal (-4,3)/5, so at 5 it
+///   moves by (-4,3);
+/// * the clockwise half circle (0,0)-(1,1)-(2,0) about (1,0) has its outside on the left, so
+///   at 0.5 its radius is 1.5: two quarters with corner weights cos 45;
+/// * the counterclockwise circle of radius 5 about (10,0) has its centre on the left, so 2
+///   gives radius 3 and -2 gives radius 7: four quarters with corner weights cos 45.
+#[test]
+fn a_line_an_arc_and_a_circle_offset_to_hand_worked_values_in_every_corner_style() {
+    let w = FRAC_1_SQRT_2;
+    let half = arc([0.0; 3], [1.0, 1.0, 0.0], [2.0, 0.0, 0.0]);
+    let full = circle([10.0, 0.0, 0.0], 5.0);
+    for corner in STYLES {
+        let of = |c: &Nc, d: f64| {
+            let r = curve_offset(c, d, Z, &opts(corner)).unwrap();
+            assert!(r.exact && r.deviation == 0.0 && r.warning.is_empty());
+            let o = one(&r.objects).clone();
+            assert_eq!(o.len(), 1);
+            (o[0].clone(), r.circle_radius)
+        };
+        let (line, _) = of(&polyline(&[[0.0; 3], [3.0, 4.0, 0.0]]), 5.0);
+        assert_eq!((line.degree, line.rational), (1, false));
+        assert_net(&line, &[[-4.0, 3.0, 0.0], [-1.0, 7.0, 0.0]], &[1.0; 2]);
+
+        let (outer, _) = of(&half, 0.5);
+        assert_eq!((outer.degree, outer.rational), (2, true));
+        let net = [[-0.5, 0.0], [-0.5, 1.5], [1.0, 1.5], [2.5, 1.5], [2.5, 0.0]];
+        assert_net(
+            &outer,
+            &net.map(|p| [p[0], p[1], 0.0]),
+            &[1.0, w, 1.0, w, 1.0],
+        );
+
+        for (d, r) in [(2.0, 3.0), (-2.0, 7.0)] {
+            let (ring, radius) = of(&full, d);
+            assert!((radius.unwrap() - r).abs() < 1e-12);
+            assert_eq!((ring.degree, ring.rational), (2, true));
+            let (l, h) = (10.0 - r, 10.0 + r);
+            let net = [
+                [h, 0.0],
+                [h, r],
+                [10.0, r],
+                [l, r],
+                [l, 0.0],
+                [l, -r],
+                [10.0, -r],
+                [h, -r],
+                [h, 0.0],
+            ];
+            assert_net(
+                &ring,
+                &net.map(|p| [p[0], p[1], 0.0]),
+                &[1.0, w, 1.0, w, 1.0, w, 1.0, w, 1.0],
+            );
+        }
+    }
+}
+
+/// #1236. The corner (0,0)-(4,0)-(4,4), worked out by hand. On its outer side at 1 the two
+/// legs lie on y = -1 and x = 5, ending at (4,-1) and (5,0):
+/// * Sharp extends both to (5,-1);
+/// * Chamfer joins the two ends with a line;
+/// * Round joins them with the quarter circle about (4,0), whose middle control point is
+///   (5,-1) with weight cos 45;
+/// * Smooth joins them with a cubic whose handles are 4/3 tan(22.5) = 4 (sqrt 2 - 1) / 3.
+///
+/// On the inner side every style trims both legs at (3,1).
+#[test]
+fn a_right_angle_offsets_to_hand_worked_values_in_every_corner_style() {
+    let (a, b) = ([4.0, -1.0, 0.0], [5.0, 0.0, 0.0]);
+    let (start, end, apex) = ([0.0, -1.0, 0.0], [5.0, 4.0, 0.0], [5.0, -1.0, 0.0]);
+    let h = 4.0 * (2.0_f64.sqrt() - 1.0) / 3.0;
+    for corner in STYLES {
+        let outer = curve_offset(&polyline(&L), -1.0, Z, &opts(corner)).unwrap();
+        assert!(outer.exact && outer.warning.is_empty());
+        let o = one(&outer.objects);
+        if corner == CORNER_SHARP {
+            assert_eq!(o.len(), 1);
+            assert_net(&o[0], &[start, apex, end], &[1.0; 3]);
+        } else if corner == CORNER_CHAMFER {
+            assert_eq!(o.len(), 1);
+            assert_net(&o[0], &[start, a, b, end], &[1.0; 4]);
+        } else {
+            assert_eq!(o.len(), 3);
+            assert_net(&o[0], &[start, a], &[1.0; 2]);
+            assert_net(&o[2], &[b, end], &[1.0; 2]);
+            if corner == CORNER_ROUND {
+                assert_net(&o[1], &[a, apex, b], &[1.0, FRAC_1_SQRT_2, 1.0]);
+            } else {
+                let handles = [[4.0 + h, -1.0, 0.0], [5.0, -h, 0.0]];
+                assert_net(&o[1], &[a, handles[0], handles[1], b], &[1.0; 4]);
+            }
+        }
+        let inner = curve_offset(&polyline(&L), 1.0, Z, &opts(corner)).unwrap();
+        assert!(inner.exact);
+        let o = one(&inner.objects);
+        assert_eq!(o.len(), 1);
+        let want = [[0.0, 1.0, 0.0], [3.0, 1.0, 0.0], [3.0, 4.0, 0.0]];
+        assert_net(&o[0], &want, &[1.0; 3]);
+    }
+}

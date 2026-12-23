@@ -9042,7 +9042,7 @@ class OffsetSrfCmd(Command):
     between all of the matching edges") EXACTLY for a single surface -- OCCT
     MakeThickSolidBySimple; "When a plane, torus, sphere, open cylinder, or open cone surface
     is offset, the resulting surface is exact". Solid=No on a single surface uses
-    `offset.surface_offset`. Joined polysurfaces and closed solids are offset as one
+    `native_nearest.surface_offset_fit`. Joined polysurfaces and closed solids are offset as one
     analytic OCCT shape via `bridge.offset_polysurface_occt` (`BRepOffset_MakeOffset`,
     sharp corner mode) with a durable `offset` recipe node so results rebuild after
     save/reload; proxy-only breps are refused by name. `ThroughPoint` (at the flip prompt)
@@ -9201,17 +9201,14 @@ class OffsetSrfCmd(Command):
                 else "Polysurface"
             )
         else:
-            if both_sides:
-                from . import native_offset_shell
+            from . import native_offset_shell
 
-                try:
-                    distances = native_offset_shell.offset_srf_distances(
-                        distance, both_sides=True, tolerance=_document_tolerance(ctx)
-                    )
-                except ValueError as e:
-                    return f"OffsetSrf: {e}", True
-            else:
-                distances = (distance,)
+            try:
+                distances = native_offset_shell.offset_srf_distances(
+                    distance, both_sides=both_sides,
+                    tolerance=_document_tolerance(ctx) if both_sides else 0.0)
+            except ValueError as e:
+                return f"OffsetSrf: {e}", True
             if self.opt.get("Solid"):
                 try:
                     solids = [bridge.offset_surface_solid(geom, d) for d in distances]
@@ -9228,15 +9225,16 @@ class OffsetSrfCmd(Command):
                 outputs = [out]
                 base = "Solid"
             else:
-                from . import offset as _offset
+                from . import native_nearest
 
                 ns = geom.Faces[0].ToNurbsSurface()
                 outputs = []
                 for d in distances:
-                    res = _offset.surface_offset(ns, d)
-                    if res.curve is None:
-                        return f"OffsetSrf: {res.warning or 'the offset failed'}", True
-                    piece = r3.Brep.CreateFromSurface(res.curve)
+                    # 1e-2 and 6 rounds: OffsetSrf's fit tolerance and refinement limit.
+                    offset, reason, _ = native_nearest.surface_offset_fit(ns, d, 1e-2, 6)
+                    if offset is None:
+                        return f"OffsetSrf: {reason}", True
+                    piece = r3.Brep.CreateFromSurface(offset)
                     bridge.register_exact_output(piece)
                     outputs.append(piece)
                 base = "Surface"
@@ -9587,11 +9585,6 @@ class LoftCmd(_NativeCreationCommand):
         _, display_name = ctx.add_geometry(brep, "Loft")
         return session.resolve(reply, native_command.APPLIED, _published_revision(ctx),
                                display_name).message
-
-
-def _offset_module():
-    from . import offset
-    return offset
 
 
 def _offset_input_key(geom):
@@ -9972,11 +9965,15 @@ class OffsetCmd(Command):
             layer_index = _layer_index_of(ctx, name)
         else:
             layer_index = None
+        from . import native_nearest
+
+        flags = ((native_nearest.OFFSET_LOOSE if loose else 0)
+                 | (native_nearest.OFFSET_TRIM if trim else 0)
+                 | (native_nearest.OFFSET_BOTH_SIDES if both_sides else 0))
         try:
-            curves, suffix = _offset_module().run(
-                geom, dist, self._side_point, both_sides=both_sides,
-                plane_normal=self._offset_plane_normal(ctx), corner=corner, tolerance=tol,
-                loose=loose, trim=trim, cap=cap)
+            curves, suffix, *_ = native_nearest.curve_offset(
+                geom, dist, normal=self._offset_plane_normal(ctx), side=self._side_point,
+                corner=corner, cap=cap, flags=flags, tolerance=tol)
         except ValueError as e:
             return str(e), True
         names = [ctx.add_geometry(crv, "Offset", layer_index)[1] for crv in curves]

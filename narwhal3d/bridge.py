@@ -14,6 +14,7 @@ import logging
 from collections import OrderedDict
 
 import math
+from types import SimpleNamespace
 
 import rhino3dm as r3
 
@@ -561,32 +562,22 @@ def curve_curve_intersections(a, b, tol: float = 1e-6):
     return intersect.curve_curve(a, b, tol)
 
 
-def _offset():
-    try:
-        from . import offset
-    except ImportError:  # support direct-file loading outside the package
-        import offset
-    return offset
-
-
-def curve_offset(curve, distance, normal=(0.0, 0.0, 1.0), corner="Sharp",
-                 tolerance=1e-3, *, loose=False, trim=True, cap="None"):
-    """`offset.curve_offset`: the Rust offset in the plane of `normal` (an `OffsetResult`)."""
-    return _offset().curve_offset(curve, distance, normal, corner, tolerance,
-                                  loose=loose, trim=trim, cap=cap)
-
-
 def offset_curve(curve, distance, plane_normal=None, corner="Sharp", tolerance=1e-3,
                  *, loose=False, trim=True, cap="None"):
-    """THE curve offset for the Offset command (`offset.offset_curve`, all in Rust): exact for
-    lines, arcs, circles, polylines and line/arc polycurves; a free-form curve is fitted and
+    """THE curve offset for the Offset command (all in Rust, `native_nearest.curve_offset`): exact
+    for lines, arcs, circles, polylines and line/arc polycurves; a free-form curve is fitted and
     `.exact` is False with a `.warning` starting "approx" (Loose: "loose"). The offset lies in
     the curve's own plane (its normal turned to face +Z, then +Y, then +X; world Z for a
     straight or non-planar curve) or in `plane_normal`'s (InCPlane); positive is LEFT of
     travel seen from the normal, OUTWARD for a closed planar curve. Raises ValueError naming
     the reason when there is no offset."""
-    return _offset().offset_curve(curve, distance, plane_normal, corner, tolerance,
-                                  loose=loose, trim=trim, cap=cap)
+    native = _native_nearest()
+    objects, warning, exact, deviation, _ = native.curve_offset(
+        curve, distance, normal=plane_normal, corner=corner, cap=cap, tolerance=tolerance,
+        flags=native.OFFSET_SIGNED | (native.OFFSET_LOOSE if loose else 0)
+        | (native.OFFSET_TRIM if trim else 0))
+    return SimpleNamespace(curve=objects[0], curves=tuple(objects), exact=exact,
+                           max_deviation=deviation, warning=warning)
 
 
 def split_curve(curve, cutters, tol: float = 1e-6):

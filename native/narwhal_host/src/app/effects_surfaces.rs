@@ -656,7 +656,7 @@ impl App {
                         out.push(exact_solid("OffsetSrf", recipe)?);
                     } else {
                         // OURS: the exact OCCT offset face, where Python fits a NURBS
-                        // approximation (`offset.surface_offset`, exact only for planes).
+                        // approximation (`native_nearest.surface_offset_fit`, exact only for planes).
                         for d in ds {
                             out.push(exact_solid(
                                 "OffsetSrf",

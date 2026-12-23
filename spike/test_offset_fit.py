@@ -38,11 +38,10 @@ def load(name):
     return module
 
 
-for name in ("cplane", "nurbs_data", "native_nearest", "offset", "bridge", "model", "options",
+for name in ("cplane", "nurbs_data", "native_nearest", "bridge", "model", "options",
              "commands"):
     load(name)
 native = sys.modules["narwhal3d.native_nearest"]
-off = sys.modules["narwhal3d.offset"]
 bridge = sys.modules["narwhal3d.bridge"]
 commands = sys.modules["narwhal3d.commands"]
 checks = []
@@ -53,6 +52,18 @@ P = r3.Point3d
 def check(ok, label):
     checks.append((bool(ok), label))
     print(f"  {'ok  ' if ok else 'FAIL'} {label}")
+
+
+def in_plane(curve, distance, normal=Z, corner="Sharp", cap="None"):
+    """One Rust offset in the plane of `normal`; a refusal has no curve and names its reason."""
+    try:
+        objects, warning, exact, deviation, _ = native.curve_offset(
+            curve, distance, normal=normal, corner=corner, cap=cap,
+            flags=native.OFFSET_RAW_NORMAL | native.OFFSET_TRIM)
+    except ValueError as exc:
+        return types.SimpleNamespace(curve=None, exact=False, max_deviation=0.0, warning=str(exc))
+    return types.SimpleNamespace(curve=objects[0], exact=exact, max_deviation=deviation,
+                                 warning=warning)
 
 
 def true_offset_error(curve, fit, distance, samples=2000):
@@ -78,12 +89,12 @@ def xyz(p):
 
 print("\n-- exact classes come back as their rhino3dm types --")
 L = r3.PolylineCurve([P(0, 0, 0), P(10, 0, 0), P(10, 10, 0)])
-res = off.curve_offset(L, -1.0, Z, "Sharp")
+res = in_plane(L, -1.0, Z, "Sharp")
 check(isinstance(res.curve, r3.PolylineCurve) and res.exact
       and [xyz(res.curve.Point(i)) for i in range(3)]
       == [(0.0, -1.0, 0.0), (11.0, -1.0, 0.0), (11.0, 10.0, 0.0)],
       "an L polyline offsets to the exact Sharp polyline")
-res = off.curve_offset(L, -1.0, Z, "Round")
+res = in_plane(L, -1.0, Z, "Round")
 segs = [res.curve.SegmentCurve(i) for i in range(res.curve.SegmentCount)] \
     if isinstance(res.curve, r3.PolyCurve) else []
 corner = [s for s in segs if not s.IsLinear() and s.TryGetArc(1e-9) is not None]
@@ -95,10 +106,10 @@ res = bridge.offset_curve(circle, 2.0)
 c = res.curve.TryGetCircle(1e-9) if res.curve is not None else None
 check(c is not None and abs(c.Radius - 7.0) < 1e-12 and res.exact,
       "a closed circle offsets OUTWARD to the exact concentric r=7 circle")
-res = bridge.curve_offset(r3.LineCurve(P(0, 0, 0), P(4, 0, 0)), 1.0, cap="Flat")
+res = in_plane(r3.LineCurve(P(0, 0, 0), P(4, 0, 0)), 1.0, cap="Flat")
 check(res.curve is not None and res.curve.IsClosed and res.exact,
       "Cap=Flat closes an open offset into one closed curve")
-res = bridge.curve_offset(circle, 1.0, cap="Flat")
+res = in_plane(circle, 1.0, cap="Flat")
 check(res.curve is None and res.warning == "Offset: Cap cannot be applied to a closed curve",
       "a cap on a closed curve is refused by name")
 
@@ -107,13 +118,13 @@ smooth = r3.NurbsCurve.Create(True, 3, [
     P((4 + 0.3 * math.cos(3 * a)) * math.cos(a), (2 + 0.15 * math.sin(2 * a)) * math.sin(a), 0)
     for a in (2 * math.pi * i / 14 for i in range(14))])
 for distance in (.25, -.25):
-    got = off.curve_offset(smooth, distance, Z)
+    got = in_plane(smooth, distance, Z)
     check(got.curve is not None and got.curve.IsClosed and got.curve.IsValid and not got.exact
           and got.max_deviation <= 1e-3
           and true_offset_error(smooth, got.curve, distance) <= 1e-3,
           f"a closed cubic at {distance}: a closed valid fit within tolerance")
 zigzag = r3.PolylineCurve([P(i, 0.5 * (i % 2), 0) for i in range(1200)])
-got = off.curve_offset(zigzag, 0.1, Z)
+got = in_plane(zigzag, 0.1, Z)
 check(got.curve is not None and got.curve.PointCount == 1200 and got.exact
       and abs(got.curve.Point(600).Y - 0.0 - 0.1 / math.cos(math.atan(0.5))) < 1e-12,
       f"a result larger than the first buffer is fetched again at its size "
@@ -123,12 +134,12 @@ for i, (x, y) in enumerate(((0, 0), (1, 1), (2, 1), (3, 0), (4, 1), (5, 1), (6, 
     square.Points[i] = r3.Point4d(x, y, 0.0, 1.0)
 for i, k in enumerate((0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0)):
     square.Knots[i] = k
-got = off.curve_offset(square, 0.5, Z, "Chamfer")
+got = in_plane(square, 0.5, Z, "Chamfer")
 check(got.curve is None and "Corner=Chamfer on non-polyline curves is not implemented yet"
       in got.warning, f"Chamfer on a kinked free-form curve is refused by name ({got.warning})")
 stuck = r3.NurbsCurve.CreateControlPointCurve(
     [P(0, 0, 0), P(3, 2, 0), P(6, 0, 0), P(6, 0, 0), P(6, 0, 0), P(9, 3, 0), P(12, 1, 0)], 3)
-got = off.curve_offset(stuck, 0.3, Z)
+got = in_plane(stuck, 0.3, Z)
 check(got.curve is None and got.warning.startswith("free-form offset refused: the curve has a "
                                                    "point where neither derivative"),
       f"three coincident control points (no tangent) are refused by name ({got.warning})")
@@ -210,7 +221,7 @@ real_fn, real_env = native._offset_fn, os.environ.get("NARWHAL_PURE_CORE")
 native._offset_fn = None
 os.environ["NARWHAL_PURE_CORE"] = os.path.join(ROOT, "no-such-library.so")
 try:
-    off.curve_offset(L, 1.0, Z)
+    in_plane(L, 1.0, Z)
     check(False, "a missing library raises NativeNearestError")
 except native.NativeNearestError:
     check(True, "a missing library raises NativeNearestError")
@@ -218,7 +229,8 @@ finally:
     native._offset_fn = real_fn
     os.environ["NARWHAL_PURE_CORE"] = real_env
 check(not os.path.exists(os.path.join(ROOT, "narwhal3d", "native_offset_corners.py"))
-      and not hasattr(off, "_compact_offset") and not hasattr(native, "offset_fit")
+      and not os.path.exists(os.path.join(ROOT, "narwhal3d", "offset.py"))  # retired (#1236)
+      and not hasattr(native, "offset_fit")
       and not hasattr(bridge, "cap_offset_curves"),
       "the Python dispatch, its corner adapter and its fit adapter are retired")
 

@@ -43,14 +43,14 @@ try:
     from narwhal3d import commands as _commands
     from narwhal3d import kernel as _kernel
     from narwhal3d import model as _model
+    from narwhal3d import native_nearest as _native_nearest
     from narwhal3d import nearest as _nearest
-    from narwhal3d import offset as _offset
     from narwhal3d import undo as _undo
 
     _HAVE_RHINO3DM = True
 except ImportError:
     r3 = None
-    _bridge = _commands = _kernel = _model = _nearest = _offset = _undo = None
+    _bridge = _commands = _kernel = _model = _native_nearest = _nearest = _undo = None
     _HAVE_RHINO3DM = False
 
 
@@ -386,17 +386,15 @@ class CommandWiringTests(unittest.TestCase):
             self.offset_calls.append(("solid", geom, float(distance)))
             return _make_recipe_brep({"kind": "thick_surface", "distance": float(distance)})
 
-        def _fake_surface_offset(ns, distance):
+        def _fake_surface_offset(ns, distance, tolerance, max_refine):
+            self.assertEqual((tolerance, max_refine), (1e-2, 6))
             self.offset_calls.append(("surface", ns, float(distance)))
             plane = r3.Plane(
                 r3.Point3d(0, 0, float(distance)),
                 r3.Vector3d(1, 0, 0),
                 r3.Vector3d(0, 1, 0),
             )
-            return types.SimpleNamespace(
-                curve=r3.PlaneSurface(plane, r3.Interval(0, 4), r3.Interval(0, 4)),
-                warning="",
-            )
+            return r3.PlaneSurface(plane, r3.Interval(0, 4), r3.Interval(0, 4)), 0.0, True
 
         patchers = [
             patch.object(_bridge, "_occt", side_effect=lambda: None if self.occt_fail["missing"] else fake_occt),
@@ -404,7 +402,7 @@ class CommandWiringTests(unittest.TestCase):
             patch.object(_bridge, "occt_backed", side_effect=lambda _shape, rec: _make_recipe_brep(rec)),
             patch.object(_bridge, "shell_occt", side_effect=_fake_shell_occt),
             patch.object(_bridge, "offset_surface_solid", side_effect=_fake_offset_surface_solid),
-            patch.object(_offset, "surface_offset", side_effect=_fake_surface_offset),
+            patch.object(_native_nearest, "surface_offset_fit", side_effect=_fake_surface_offset),
             # The fake kernel has no registry; exact registration of the Solid=No output
             # is proven against the real kernel by spike/test_offsetsrf_solidno_step.py.
             patch.object(_bridge, "register_exact_output", return_value=None),
@@ -667,16 +665,15 @@ class CommandWiringTests(unittest.TestCase):
                 raise ValueError(solid_neg_fail)
             return _make_recipe_brep({"kind": "thick_surface", "distance": float(distance)})
 
-        def _surface(ns, distance):
+        def _surface(ns, distance, tolerance, max_refine):
+            self.assertEqual((tolerance, max_refine), (1e-2, 6))
             self.offset_calls.append(("surface", ns, float(distance)))
             if float(distance) < 0.0 and surface_neg_fail:
-                return types.SimpleNamespace(curve=None, warning=surface_neg_fail)
+                return None, surface_neg_fail, False
             plane = r3.Plane(
                 r3.Point3d(0, 0, float(distance)), r3.Vector3d(1, 0, 0), r3.Vector3d(0, 1, 0)
             )
-            return types.SimpleNamespace(
-                curve=r3.PlaneSurface(plane, r3.Interval(0, 4), r3.Interval(0, 4)), warning=""
-            )
+            return r3.PlaneSurface(plane, r3.Interval(0, 4), r3.Interval(0, 4)), 0.0, True
 
         def _boolean(geom_a, geom_b, operation):
             self.boolean_calls.append((operation, geom_a, geom_b))
@@ -689,7 +686,7 @@ class CommandWiringTests(unittest.TestCase):
 
         for p in (
             patch.object(_bridge, "offset_surface_solid", side_effect=_solid),
-            patch.object(_offset, "surface_offset", side_effect=_surface),
+            patch.object(_native_nearest, "surface_offset_fit", side_effect=_surface),
             patch.object(_bridge, "boolean_occt", side_effect=_boolean),
             patch.object(_bridge, "last_occt_decline", return_value=boolean_decline, create=True),
         ):
@@ -699,6 +696,21 @@ class CommandWiringTests(unittest.TestCase):
     @staticmethod
     def _z(geom):
         return geom.GetBoundingBox().Min.Z
+
+    def test_offsetsrf_zero_distance_is_refused_by_name_on_every_route(self):
+        """#1236: Rust's distance rule covers one side too; nothing is offset or added."""
+        for options in ({"Solid": False}, {"Solid": True}, {"Solid": False, "BothSides": True}):
+            with self.subTest(options=options):
+                ctx = _DocCtx()
+                ctx.model.add_object(_make_planar_surface_brep(z=0.0), name="P")
+                cmd = _commands.OffsetSrfCmd()
+                cmd.opt.update(options)
+                cmd.args = ["P", "0"]
+                message, done = cmd.execute(ctx)
+                self.assertTrue(done)
+                self.assertEqual(message, "OffsetSrf: the offset distance must not be zero")
+                self.assertEqual((self.offset_calls, ctx.added), ([], []))
+                self.assertIsNotNone(ctx.geom_by_name("P"))
 
     def test_offsetsrf_both_sides_surface_and_solid_slab_single_undo(self):
         self._patch_both_sides()
@@ -1085,7 +1097,8 @@ class RealRhino3dmOffsetBothSidesTests(unittest.TestCase):
         native_offset_shell._reset_for_tests()
 
     def test_plane_and_cylinder_real_rhino3dm_both_sides_and_curvature_refusal(self):
-        from narwhal3d import offset as _offset
+        def fit(surface, distance):
+            return _native_nearest.surface_offset_fit(surface, distance, 1e-2, 6)
 
         # 10x10 plane at z=0 with d=2 -> two planes at z=+2 and z=-2
         plane_srf = r3.PlaneSurface(
@@ -1093,9 +1106,9 @@ class RealRhino3dmOffsetBothSidesTests(unittest.TestCase):
         ).ToNurbsSurface()
         dists = native_offset_shell.offset_srf_distances(2.0, both_sides=True, tolerance=1e-6)
         self.assertEqual(dists, (2.0, -2.0))
-        plane_outs = [_offset.surface_offset(plane_srf, d) for d in dists]
-        self.assertTrue(all(res.curve is not None for res in plane_outs))
-        bbs = [res.curve.GetBoundingBox() for res in plane_outs]
+        plane_outs = [fit(plane_srf, d)[0] for d in dists]
+        self.assertTrue(all(res is not None for res in plane_outs))
+        bbs = [res.GetBoundingBox() for res in plane_outs]
         self.assertAlmostEqual(bbs[0].Min.Z, 2.0, places=9)
         self.assertAlmostEqual(bbs[0].Max.Z, 2.0, places=9)
         self.assertAlmostEqual(bbs[1].Min.Z, -2.0, places=9)
@@ -1107,25 +1120,25 @@ class RealRhino3dmOffsetBothSidesTests(unittest.TestCase):
             line, r3.Line(r3.Point3d(0.0, 0.0, 0.0), r3.Point3d(0.0, 0.0, 10.0)), 0.0, 2.0 * math.pi
         )
         cyl_ns = r3.Brep.CreateFromSurface(rev).Faces[0].ToNurbsSurface()
-        cyl_outs = [_offset.surface_offset(cyl_ns, d) for d in dists]
-        self.assertTrue(all(res.curve is not None for res in cyl_outs))
+        cyl_outs = [fit(cyl_ns, d)[0] for d in dists]
+        self.assertTrue(all(res is not None for res in cyl_outs))
         for res, want_r in zip(cyl_outs, (7.0, 3.0)):
-            brep = r3.Brep.CreateFromSurface(res.curve)
+            brep = r3.Brep.CreateFromSurface(res)
             self.assertEqual(len(brep.Faces), 1)
             self.assertFalse(brep.Faces[0].IsPlanar())
-            du, dv = res.curve.Domain(0), res.curve.Domain(1)
+            du, dv = res.Domain(0), res.Domain(1)
             for k in range(8):
                 u = du.T0 + (du.T1 - du.T0) * (k / 8.0)
-                pt = res.curve.PointAt(u, 0.5 * (dv.T0 + dv.T1))
+                pt = res.PointAt(u, 0.5 * (dv.T0 + dv.T1))
                 self.assertAlmostEqual(math.hypot(pt.X, pt.Y), want_r, delta=1e-2)
 
         # d=6 > curvature radius (5) on the inside offset is refused by name
         dists_big = native_offset_shell.offset_srf_distances(6.0, both_sides=True, tolerance=1e-6)
-        res_pos = _offset.surface_offset(cyl_ns, dists_big[0])
-        res_neg = _offset.surface_offset(cyl_ns, dists_big[1])
-        self.assertIsNotNone(res_pos.curve)
-        self.assertIsNone(res_neg.curve)
-        self.assertIn("radius of curvature", res_neg.warning)
+        res_pos = fit(cyl_ns, dists_big[0])
+        res_neg = fit(cyl_ns, dists_big[1])
+        self.assertIsNotNone(res_pos[0])
+        self.assertIsNone(res_neg[0])
+        self.assertIn("radius of curvature", res_neg[1])
 
 
 if __name__ == "__main__":
