@@ -177,8 +177,20 @@ pub const POPUP_MAX_H_FRAC: f64 = 0.8;
 /// [`POPUP_SEPARATOR_H`]; the popup is at least [`POPUP_MIN_W`] wide and widens to fit
 /// its longest label (estimated 0.6 em per char, + 2 x 16 px). Unscrolled.
 pub fn choose_rows(at: [f64; 2], rows: &[String], s: f64) -> Vec<[f64; 4]> {
+    choose_rows_w(at, rows, s, None)
+}
+
+/// [`choose_rows`] with the popup's minimum width `min_w` in window px (None: the
+/// standard [`POPUP_MIN_W`]). A pulldown opened from a button takes that button's width
+/// as its minimum (Blender `ui_block_func_PULLDOWN`; MEASURED today: the Tolerance menu
+/// is exactly its 273 px cell at 1.3), still widening to fit its labels.
+pub fn choose_rows_w(at: [f64; 2], rows: &[String], s: f64, min_w: Option<f64>) -> Vec<[f64; 4]> {
     let longest = rows.iter().map(|r| r.chars().count()).max().unwrap_or(0) as f64;
-    let w = (POPUP_MIN_W.max(longest * 0.6 * FONT_PX + 32.0) * s).round();
+    let content = longest * 0.6 * FONT_PX + 32.0;
+    let w = match min_w {
+        Some(m) => m.max((content * s).round()),
+        None => (POPUP_MIN_W.max(content) * s).round(),
+    };
     let mut y = at[1];
     rows.iter()
         .map(|r| {
@@ -205,7 +217,19 @@ pub fn choose_view_h(rows: &[String], height: f64, s: f64) -> f64 {
 /// 4 px margin (MEASURED ui_core popup.rs `layout` clamps the same way; a popup taller
 /// than [`POPUP_MAX_H_FRAC`] of the window fits at that height and scrolls).
 pub fn choose_fit(at: [f64; 2], rows: &[String], width: u32, height: u32, s: f64) -> [f64; 2] {
-    let r = choose_rows([0.0, 0.0], rows, s);
+    choose_fit_w(at, rows, width, height, s, None)
+}
+
+/// [`choose_fit`] for a popup of minimum width `min_w` (see [`choose_rows_w`]).
+pub fn choose_fit_w(
+    at: [f64; 2],
+    rows: &[String],
+    width: u32,
+    height: u32,
+    s: f64,
+    min_w: Option<f64>,
+) -> [f64; 2] {
+    let r = choose_rows_w([0.0, 0.0], rows, s, min_w);
     let w = r.first().map_or(0.0, |q| q[2]);
     let h = choose_view_h(rows, height as f64, s);
     let m = 4.0;
@@ -271,8 +295,6 @@ pub enum Click {
     /// The AI approval card: Allow (`true`) or Deny.
     Review(bool),
 
-    /// A layer context-menu entry: layer row, entry.
-    LayerMenu(u64, layer_popup::MenuItem),
     /// A row of the Osnap popup (see [`osnap_rows`]).
     Osnap(usize),
     /// A row of the "Choose object" menu.
@@ -319,13 +341,6 @@ pub fn osnap_panel_rows(s: &narwhal_host_snaps::Settings) -> Vec<(String, bool, 
             Some((label.to_string(), rows[k].1, k))
         })
         .collect()
-}
-
-/// An open Layers-panel popup: the colour picker or the context menu of `row`.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct LayerPopup {
-    pub row: u64,
-    pub at: [f64; 2],
 }
 
 /// Display-only marks over the viewport, in frame pixels (y down).
@@ -455,8 +470,6 @@ pub struct HostUi {
     pub pending_images: Vec<(u32, u32, u32, Vec<u8>)>,
     /// Image ids the painter refused: never drawn (their tiles fall back to plain).
     pub failed_images: std::collections::BTreeSet<u32>,
-    /// The open layer colour picker or layer context menu.
-    pub layer_popup: Option<LayerPopup>,
     /// The open Osnap popup: its top-left and the rows it shows.
     pub osnap_popup: Option<OsnapPopup>,
     /// The open "Choose object" menu: its top-left and row labels.
@@ -464,6 +477,10 @@ pub struct HostUi {
     /// The choose popup's scroll: the popup anchor it belongs to and its offset in px
     /// (an offset for another anchor is stale: a new popup starts at the top).
     pub choose_scroll: ([f64; 2], f64),
+    /// The choose popup's minimum width in window px and the anchor it belongs to (a
+    /// status-bar pulldown is at least its cell wide); None or another anchor: the
+    /// standard [`POPUP_MIN_W`].
+    pub choose_min_w: Option<([f64; 2], f64)>,
     /// The window height the popup must fit (set on every resize).
     pub win_h: f64,
     /// The open Properties picker: its top-left and rows (label, optional swatch).
@@ -519,20 +536,26 @@ pub fn interface_scale(env: Option<&str>, percent: Option<i64>, w: u32, h: u32) 
     theme::chosen_scale(percent.unwrap_or(0), true, w as f64, h as f64)
 }
 
-/// Horizontal chip extent `(x0, x1)` of each status cell at scale `s`, the way today's
+/// Horizontal chip extent `[x0, x1)` of each status cell at scale `s`, the way today's
 /// Blender row lays them out (DERIVED from Blender's `row(align=False)` and MEASURED on
-/// a scale-1.3 capture of today's app: a cell is `ui_units_x` Blender units wide, cells are
-/// STATUS_CELL_GAP apart, from STATUS_PAD_X; the chip is inset one px each side).
+/// a scale-1.3 capture of today's app, status_popups run0: CPlane 5..68, Default
+/// 526..652, Gumball ..1245, Tolerance from 1840). Blender places widgets at integer
+/// x with integer widths (uiDefBut takes `short` sizes, so `ui_units_x * UI_UNIT_X`
+/// truncates, in float) STATUS_CELL_GAP apart, the first one px past STATUS_PAD_X; the chip fills
+/// its cell. Summing the fractional widths drifted the Tolerance chip 4 px right.
 pub fn status_chip_spans(cells: &[Value], s: f64) -> Vec<(f64, f64)> {
     use narwhal_host_chrome::metrics as m;
-    let mut x = m::STATUS_PAD_X * s;
+    let mut x = (m::STATUS_PAD_X * s).round() + 1.0;
+    let gap = (m::STATUS_CELL_GAP * s).round();
     cells
         .iter()
         .map(|cell| {
-            let w = cell["ui_units_x"].as_f64().unwrap_or(1.0) * m::blender_unit(s);
-            // Blender insets a widget one px inside its cell on each side.
-            let span = (x.round() + 1.0, (x + w).round() - 1.0);
-            x += w + (m::STATUS_CELL_GAP * s).round();
+            // Blender keeps `ui_units_x` as a C float and multiplies in float before
+            // truncating: SmartTrack's 4.2 units are 104 px at 1.3, not 105 (MEASURED).
+            let units = cell["ui_units_x"].as_f64().unwrap_or(1.0) as f32;
+            let w = f64::from((units * m::blender_unit(s) as f32).floor());
+            let span = (x, x + w);
+            x += w + gap;
             span
         })
         .collect()
@@ -685,10 +708,10 @@ impl HostUi {
             review: None,
             pending_images: Vec::new(),
             failed_images: Default::default(),
-            layer_popup: None,
             osnap_popup: None,
             choose_popup: None,
             choose_scroll: ([f64::NAN; 2], 0.0),
+            choose_min_w: None,
             win_h: 0.0,
             prop_popup: None,
             title_widths: Default::default(),
@@ -718,7 +741,8 @@ impl HostUi {
     pub fn choose_layout(&self) -> Option<([f64; 4], Vec<[f64; 4]>, f64)> {
         let (at, rows) = self.choose_popup.as_ref()?;
         let s = self.chrome_state.scale;
-        let full = choose_rows(*at, rows, s);
+        let min_w = self.choose_min_w.filter(|(a, _)| a == at).map(|(_, w)| w);
+        let full = choose_rows_w(*at, rows, s, min_w);
         let view_h = if self.win_h > 0.0 {
             choose_view_h(rows, self.win_h, s)
         } else {
@@ -872,7 +896,15 @@ impl HostUi {
     /// margin. MEASURED today at 2560x1348 / 1.3 (Blender pulldowns in the bottom bar
     /// open up): Units frame x 390, bottom border row 1312 (chip outline 390, top 1312);
     /// Tolerance frame x 1840, bottom row 1312. Off a pane the pointer x is the left edge.
-    pub fn status_popup_at(&self, x: f64, rows: &[String], width: u32, height: u32) -> [f64; 2] {
+    /// `min_w`: the popup's minimum width (see [`choose_rows_w`]; None: standard).
+    pub fn status_popup_at(
+        &self,
+        x: f64,
+        rows: &[String],
+        width: u32,
+        height: u32,
+        min_w: Option<f64>,
+    ) -> [f64; 2] {
         let s = self.chrome_state.scale;
         let status_top = height as f64 - self.bands(width, height).status_h;
         let chip_s = if self.chrome.is_some() {
@@ -884,7 +916,7 @@ impl HostUi {
             (status_top + narwhal_host_chrome::metrics::STATUS_CHIP_TOP * chip_s).floor() + 1.0;
         let h = choose_view_h(rows, height as f64, s);
         let left = self.status_pane_span(x).map_or(x, |(a, _)| a);
-        choose_fit([left, bottom - h], rows, width, height, s)
+        choose_fit_w([left, bottom - h], rows, width, height, s, min_w)
     }
 
     /// The current layer's name for the Layer pane's click message (None: no layers).
@@ -1225,13 +1257,6 @@ impl HostUi {
                     return Click::Osnap(k);
                 }
             }
-            return Click::Band;
-        }
-        if let Some(p) = self.layer_popup.take() {
-            if let Some(item) = layer_popup::menu_hit(p.at, x, y) {
-                return Click::LayerMenu(p.row, item);
-            }
-            // Any other click closes the popup and does nothing else.
             return Click::Band;
         }
         let b = self.bands(width, height);
@@ -2365,23 +2390,6 @@ impl HostUi {
                 )?;
             }
         }
-        // The open layer popup, over the chrome (it opens on the Layers dock).
-        if let Some(p) = self.layer_popup {
-            let r = |q: [f64; 4]| flip([q[0], q[1], q[0] + q[2], q[1] + q[3]]);
-            l.rect(r(layer_popup::menu_frame(p.at)), token("CONSOLE_BG"))?;
-            for (k, (_, label)) in layer_popup::MENU.iter().enumerate() {
-                let q = layer_popup::menu_row(p.at, k);
-                let ink = self.popup_row_ink(&mut l, r(q), k)?;
-                l.text(
-                    q[0] + 10.0,
-                    h - (q[1] + 16.0),
-                    FONT_PX,
-                    0,
-                    ink,
-                    label.as_bytes(),
-                )?;
-            }
-        }
         // A modal dialog over everything.
         let (theme, scale) = (self.chrome_state.theme, self.chrome_state.scale);
         if let Some(d) = self.dialog.as_mut() {
@@ -2968,9 +2976,11 @@ mod tests {
         );
     }
 
-    /// Chip extents MEASURED on today's 2560 x 1348 capture at scale 1.3 (outline x):
-    /// CPlane 5..66, Default 527..650, Grid Snap 663..754, Ortho 767..816,
-    /// Gumball 1078..1243 (within 3 px: Blender rounds fractional unit widths).
+    /// Chip extents `[x0, x1)` MEASURED on today's 2560 x 1348 capture at scale 1.3
+    /// (status_popups run0, middle row 1325; Default's outline columns are 526 and 651):
+    /// CPlane 5..68, Default 526..652, Grid Snap 662..756, Ortho 766..818, SmartTrack 963..1067, Gumball
+    /// 1077..1245, Units cell from 390 (its pressed fill 391..515) and Tolerance from
+    /// 1840 to 2113 (pressed fill 1841..2112; its menu frame is 1840..2112, 273 wide).
     #[test]
     fn status_chips_sit_where_today_draws_them() {
         let state = statusbar::screenshot_state();
@@ -2987,21 +2997,17 @@ mod tests {
             spans[k]
         };
         for (id, want) in [
-            ("cplane", (5.0, 66.0)),
-            ("layer", (527.0, 650.0)),
-            ("grid_snap", (663.0, 754.0)),
-            ("ortho", (767.0, 816.0)),
-            ("gumball", (1078.0, 1243.0)),
+            ("cplane", (5.0, 68.0)),
+            ("layer", (526.0, 652.0)),
+            ("grid_snap", (662.0, 756.0)),
+            ("ortho", (766.0, 818.0)),
+            ("smarttrack", (963.0, 1067.0)),
+            ("gumball", (1077.0, 1245.0)),
+            ("units", (390.0, 516.0)),
+            ("tolerance", (1840.0, 2113.0)),
         ] {
-            let (a, b) = at(id);
-            assert!(
-                (a - want.0).abs() <= 3.0 && (b - want.1).abs() <= 3.0,
-                "{id}: ({a}, {b}) vs today {want:?}"
-            );
+            assert_eq!(at(id), want, "{id} vs today");
         }
-        // Width = ui_units_x Blender units minus the 1 px inset each side: MEASURED 5..66.
-        let (a, b) = at("cplane");
-        assert_eq!(b - a, 61.0);
     }
 
     /// MEASURED today (fresh-eyes #11 pair): the Units / Absolute Tolerance pulldowns

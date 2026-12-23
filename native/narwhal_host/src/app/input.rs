@@ -217,7 +217,9 @@ impl App {
             // Upward from the pane like the Units/Tolerance menus (DERIVED: today's
             // Blender menus are clipped inside the window, so none opens below the bar).
             let rows = vec![format!("  {label}")];
-            let at = self.hud.status_popup_at(x, &rows, self.width, self.height);
+            let at = self
+                .hud
+                .status_popup_at(x, &rows, self.width, self.height, None);
             self.hud.choose_popup = Some((at, rows));
             self.popup_actions = Some(vec![super::ctxmenu::Action::Disabled]);
             self.sync();
@@ -226,7 +228,9 @@ impl App {
         self.gumball_menu([x, y]);
         if let Some((_, rows)) = self.hud.choose_popup.as_mut() {
             let rows = rows.clone();
-            let at = self.hud.status_popup_at(x, &rows, self.width, self.height);
+            let at = self
+                .hud
+                .status_popup_at(x, &rows, self.width, self.height, None);
             self.hud.choose_popup = Some((at, rows));
         }
         self.sync();

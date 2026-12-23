@@ -173,3 +173,18 @@ fn a_popup_near_the_bottom_opens_upward_from_its_anchor() {
     let p = a.hud.choose_popup.as_ref().unwrap().0;
     assert_eq!(p, [400.0, y - mh], "upward from {y}");
 }
+
+/// Enter on a keyboard-highlighted Layer menu row picks THAT row, though the menu has a
+/// header and separators shorter than a row.
+#[test]
+fn enter_on_a_layer_menu_row_picks_that_row() {
+    let mut a = app(1280, 800, 1.0);
+    a.open_layer_menu(1, [400.0, 300.0]);
+    let (at, rows) = a.hud.choose_popup.clone().unwrap();
+    let k = rows.iter().position(|r| r == "Match Properties").unwrap();
+    a.popup_row = Some((k, at));
+    a.key(narwhal_ui_core::routing::Key::Ret, 0, "");
+    assert!(a.hud.choose_popup.is_none());
+    let t = a.hud.cmd.transcript().join("\n");
+    assert!(t.contains("Match Properties is not implemented yet"), "{t}");
+}

@@ -258,7 +258,9 @@ impl App {
             }
             Some(Action::Todo(label)) => {
                 self.close_popups();
-                self.hud.cmd.message(format!("{label} is not implemented yet"));
+                self.hud
+                    .cmd
+                    .message(format!("{label} is not implemented yet"));
                 self.sync();
                 Changed {
                     redraw: true,

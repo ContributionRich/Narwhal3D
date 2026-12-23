@@ -63,11 +63,15 @@ impl App {
         };
         let (labels, actions): (Vec<String>, Vec<Action>) = rows.into_iter().unzip();
         // Opens upward from the pane, inside the window (MEASURED today, see
-        // `HostUi::status_popup_at`): never below the status bar.
+        // `HostUi::status_popup_at`): never below the status bar. A pulldown is at least
+        // its cell wide (MEASURED today: Tolerance 273 px = its cell at 1.3; Units
+        // widens past its 126 px cell to fit its labels), not the 200 px popup minimum.
+        let min_w = self.hud.status_pane_span(at[0]).map(|(a, b)| b - a);
         let at = self
             .hud
-            .status_popup_at(at[0], &labels, self.width, self.height);
+            .status_popup_at(at[0], &labels, self.width, self.height, min_w);
         self.hud.choose_popup = Some((at, labels));
+        self.hud.choose_min_w = min_w.map(|w| (at, w));
         self.popup_actions = Some(actions);
         self.sync();
         Changed {
@@ -235,15 +239,16 @@ mod tests {
         let f = open(&mut a, "units");
         inside(&a, f);
         assert_eq!((f[0], f[1] + f[3]), (390.0, 1313.0), "{f:?}");
+        // MEASURED today 154 px: wider than its 126 px cell (its labels set the width),
+        // far narrower than the 260 px (200 x 1.3) standard popup minimum. The native
+        // label estimate gives 163 (no font metrics at layout time).
+        assert_eq!(f[2], 163.0, "{f:?}");
         a.close_popups();
         let f = open(&mut a, "tolerance");
         inside(&a, f);
-        // On the native chip's left outline: today's is x 1840, but the native Tolerance
-        // CHIP itself lays out 4 px right of today's (status_chip_spans drift, a
-        // separate parity item), so the menu follows the chip.
-        let span = a.hud.status_pane_span(pane(&a, "tolerance").0).unwrap();
-        assert_eq!(span.0, 1844.0, "native tolerance chip left");
-        assert_eq!((f[0], f[1] + f[3]), (span.0, 1313.0), "{f:?}");
+        // MEASURED today: the Tolerance frame is x 1840..2112 (273 px, its cell's
+        // width), bottom edge 1313.
+        assert_eq!((f[0], f[1] + f[3], f[2]), (1840.0, 1313.0, 273.0), "{f:?}");
     }
 
     /// 1920x1048 at 1.0: same rule (chip top = status top + 8 px), still inside.
@@ -260,6 +265,15 @@ mod tests {
                 (span.0, status_top + 9.0),
                 "{id} {f:?}"
             );
+            // A pulldown is its cell's width unless its labels need more; never the
+            // 200 px popup minimum (Tolerance: its 218 px cell; Units: 126 px of labels
+            // past its 100 px cell).
+            let want = if id == "tolerance" {
+                span.1 - span.0
+            } else {
+                126.0
+            };
+            assert_eq!(f[2], want, "{id} {f:?} cell {span:?}");
             a.close_popups();
         }
         // The Gumball pane's right-click menu opens upward and inside too.
