@@ -94,7 +94,160 @@ pub(super) fn rows(menu: Menu, last: Option<&str>) -> Vec<(String, Action)> {
     out
 }
 
+/// MEASURED ui.py `NARWHAL_MT_context_*` bl_label: the menu's title row.
+fn title(menu: Menu) -> &'static str {
+    match menu {
+        Menu::Viewport => "Viewport",
+        Menu::Object => "Object",
+        Menu::ControlPoint => "Control Point",
+    }
+}
+
+/// Blender's key text for a keymap key and ui_core MOD_* bits ("Ctrl X", "F11").
+fn key_text(key: &str, mods: u32) -> String {
+    use narwhal_ui_core::keymap_policy::{MOD_ALT, MOD_CTRL, MOD_SHIFT};
+    let mut out = String::new();
+    for (bit, name) in [(MOD_SHIFT, "Shift "), (MOD_CTRL, "Ctrl "), (MOD_ALT, "Alt ")] {
+        if mods & bit != 0 {
+            out.push_str(name);
+        }
+    }
+    out.push_str(match key {
+        "SPACE" => "Space Bar",
+        "DEL" => "Delete",
+        k => k,
+    });
+    out
+}
+
+/// The shortcut Blender shows beside a row: the application keymap's binding of the
+/// same operator and command (`keymap_policy::SHORTCUTS`). MEASURED today's Viewport
+/// menu: Enter "Space Bar", Cut "Ctrl X", Copy "Ctrl C", Paste "Ctrl V", Points Off
+/// "F11".
+fn shortcut_of(action: &Action) -> String {
+    use narwhal_ui_core::keymap_policy::SHORTCUTS;
+    match action {
+        Action::Repeat => "Space Bar".into(),
+        Action::Run(cmd) => SHORTCUTS
+            .iter()
+            .find(|s| s.idname == "narwhal.run_command" && s.command == Some(cmd.as_str()))
+            .map(|s| key_text(s.key, s.mods))
+            .unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
+/// The operator description Blender shows as a row's tooltip (MEASURED ui.py:
+/// `narwhal.repeat_last` bl_description; `narwhal.menu_todo` bl_description).
+fn tip_of(action: &Action) -> Option<String> {
+    match action {
+        Action::Repeat => Some("Repeat the last Narwhal 3D command".into()),
+        Action::Customise => Some("This Narwhal 3D command is not implemented yet".into()),
+        _ => None,
+    }
+}
+
+/// Today's whole context menu (navigate.py `context_menu_items` drawn by
+/// `_draw_context_menu`): the title, then Repeat/Enter, separator, the user block,
+/// separator, Cut/Copy/Paste, separator, the menu's own rows (the Object menu has a
+/// separator before Object Properties). Rows, actions, shortcuts, tooltips.
+pub(super) fn menu(menu: Menu, last: Option<&str>) -> (Vec<String>, Vec<Action>, crate::ui::MenuLook) {
+    let plain = rows(menu, last);
+    let mut labels = vec![format!("{}{}", crate::ui::POPUP_HEADER, title(menu))];
+    let mut actions = vec![Action::Disabled];
+    let sep = |labels: &mut Vec<String>, actions: &mut Vec<Action>| {
+        labels.push(crate::ui::POPUP_SEPARATOR.into());
+        actions.push(Action::Disabled);
+    };
+    // Blender draws a separator under a menu's title.
+    sep(&mut labels, &mut actions);
+    for (label, action) in plain {
+        let before = matches!(&action, Action::Run(c) if c == "Cut"
+            || c == "ShowSelected" || c == "Hide" || c == "HidePt" || c == "Properties")
+            || (action == Action::Customise && menu != Menu::ControlPoint)
+            || matches!(&action, Action::Run(c) if c == "SelConnected");
+        if before {
+            sep(&mut labels, &mut actions);
+        }
+        labels.push(label);
+        actions.push(action);
+    }
+    let look = crate::ui::MenuLook {
+        pane: None,
+        shortcuts: actions.iter().map(shortcut_of).collect(),
+        tips: actions.iter().map(tip_of).collect(),
+    };
+    (labels, actions, look)
+}
+
 impl App {
+    /// Opens a Blender-look menu at the pointer the way today's Blender places one
+    /// ([`crate::ui::menu_fit`]).
+    pub(super) fn open_menu(
+        &mut self,
+        labels: Vec<String>,
+        actions: Vec<Action>,
+        look: crate::ui::MenuLook,
+    ) -> Changed {
+        let at = self.cursor.map_or([0.0, 0.0], |(x, y)| [x, y]);
+        let s = self.hud.chrome_state.scale;
+        let at = crate::ui::menu_fit(at, &labels, self.width, self.height, s, &look);
+        self.hud.choose_popup = Some((at, labels));
+        self.hud.choose_menu = Some((at, look));
+        self.popup_actions = Some(actions);
+        self.sync();
+        Changed {
+            redraw: true,
+            ..Default::default()
+        }
+    }
+
+    /// A Blender-look menu row's tooltip: shown once the pointer has rested on the row
+    /// for Blender's tooltip delay (`U.tooltip_delay` 0.5 s), gone when it leaves.
+    /// Redraws when the tooltip appears or goes.
+    pub fn menu_tip_tick(&mut self, now: std::time::Instant) -> Changed {
+        const DELAY_S: f64 = 0.5;
+        let hover = if self.hud.menu_look().is_some() {
+            self.cursor.and_then(|(x, y)| self.hud.choose_row_at(x, y))
+        } else {
+            None
+        };
+        let had = self.hud.menu_tip.is_some();
+        let Some(k) = hover else {
+            self.hud.menu_tip_since = None;
+            self.hud.menu_tip = None;
+            return Changed {
+                redraw: had,
+                ..Default::default()
+            };
+        };
+        match self.hud.menu_tip_since {
+            Some((row, _)) if row == k => {}
+            _ => {
+                self.hud.menu_tip_since = Some((k, now));
+                self.hud.menu_tip = None;
+                return Changed {
+                    redraw: had,
+                    ..Default::default()
+                };
+            }
+        }
+        let since = self.hud.menu_tip_since.map_or(now, |(_, t)| t);
+        if had || now.duration_since(since).as_secs_f64() < DELAY_S {
+            return Changed::default();
+        }
+        let tip = self
+            .hud
+            .menu_look()
+            .and_then(|m| m.tips.get(k).cloned().flatten());
+        let x = self.cursor.map_or(0.0, |c| c.0);
+        self.hud.menu_tip = tip.map(|t| (k, t, x));
+        Changed {
+            redraw: self.hud.menu_tip.is_some(),
+            ..Default::default()
+        }
+    }
+
     /// Which context menu the selection raises (control points win over objects: an
     /// object with its points on is still selected).
     pub(super) fn context_menu_kind(&self) -> Menu {
@@ -124,6 +277,7 @@ impl App {
         let s = self.hud.chrome_state.scale;
         let at = crate::ui::popup_fit(at, &labels, self.width, self.height, s);
         self.hud.choose_popup = Some((at, labels));
+        self.hud.choose_menu = None;
         self.popup_actions = Some(actions);
         self.sync();
         Changed {
@@ -191,7 +345,8 @@ impl App {
         }
         let kind = self.context_menu_kind();
         let last = self.hud.cmd.last_command().map(str::to_string);
-        self.open_popup(rows(kind, last.as_deref()))
+        let (labels, actions, look) = menu(kind, last.as_deref());
+        self.open_menu(labels, actions, look)
     }
 
     /// A stationary middle click: the recent-commands popup, most recent first.
@@ -296,8 +451,19 @@ mod tests {
     fn pick(a: &mut App, label: &str) {
         let (at, rows) = a.hud.choose_popup.clone().expect("a popup");
         let k = rows.iter().position(|r| r == label).expect(label);
-        let r = menu_row(at, k);
+        let r = match a.hud.choose_layout() {
+            Some((_, boxes, _)) => boxes[k],
+            None => menu_row(at, k),
+        };
         a.press_with(r[0] + 5.0, r[1] + r[3] / 2.0, false, false);
+    }
+
+    /// Labels without the title and separators.
+    fn items(a: &App) -> Vec<String> {
+        labels(a)
+            .into_iter()
+            .filter(|l| l != crate::ui::POPUP_SEPARATOR && !l.starts_with(crate::ui::POPUP_HEADER))
+            .collect()
     }
 
     fn line() -> App {
@@ -318,7 +484,7 @@ mod tests {
         a.sync();
         a.context_menu();
         assert_eq!(
-            labels(&a),
+            items(&a),
             [
                 "Repeat Line",
                 "Add items to this menu...",
@@ -337,7 +503,7 @@ mod tests {
         a.scene.selected = vec![0];
         a.sync();
         a.context_menu();
-        let rows = labels(&a);
+        let rows = items(&a);
         assert_eq!(
             rows[5..],
             [
@@ -367,6 +533,115 @@ mod tests {
         a.sel_points = vec![Default::default()];
         assert_eq!(a.context_menu_kind(), Menu::ControlPoint);
         assert_eq!(rows_of(Menu::ControlPoint)[1], "Select connected points");
+    }
+
+    /// MEASURED today (ctx_edges pairs, ui.py `NARWHAL_MT_context_*`): the menu is a
+    /// Blender menu titled with its kind, separators between Repeat, the user block,
+    /// the clipboard rows and the menu's own rows, and the keymap's shortcuts at the
+    /// right; placed with the pointer at 0.8 of its width on the first item's middle.
+    #[test]
+    fn context_menu_has_todays_title_separators_shortcuts_and_placement() {
+        use crate::ui::{POPUP_HEADER as H, POPUP_SEPARATOR as S};
+        let (labels, _, look) = menu(Menu::Viewport, None);
+        let want: Vec<String> = [
+            &format!("{H}Viewport") as &str,
+            S,
+            "Enter",
+            S,
+            "Add items to this menu...",
+            S,
+            "Cut",
+            "Copy",
+            "Paste",
+            S,
+            "Show Selected Objects",
+            "Unlock Selected Objects",
+            "Show Hidden Points",
+            "Points Off",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert_eq!(labels, want);
+        let sc: Vec<(&str, &str)> = labels
+            .iter()
+            .zip(&look.shortcuts)
+            .filter(|(_, s)| !s.is_empty())
+            .map(|(l, s)| (l.as_str(), s.as_str()))
+            .collect();
+        assert_eq!(
+            sc,
+            [
+                ("Enter", "Space Bar"),
+                ("Cut", "Ctrl X"),
+                ("Copy", "Ctrl C"),
+                ("Paste", "Ctrl V"),
+                ("Points Off", "F11")
+            ]
+        );
+        assert_eq!(look.tips[2].as_deref(), Some("Repeat the last Narwhal 3D command"));
+        let (labels, _, _) = menu(Menu::Object, Some("Line"));
+        assert_eq!(labels[0], format!("{H}Object"));
+        let k = labels.iter().position(|l| l == "Object Properties").unwrap();
+        assert_eq!(labels[k - 1], S, "a separator before Object Properties");
+        let (labels, _, _) = menu(Menu::ControlPoint, None);
+        assert_eq!(labels[0], format!("{H}Control Point"));
+        assert_eq!(labels[1..4], [S, "Enter", S].map(String::from));
+        assert_eq!(labels[4..6], ["Select connected points", "Add items to this menu..."]);
+
+        // Today at 2560x1348 / 1.3, pointer (2177, 497) on the Perspective pane's right
+        // edge: frame x 1993, top 447, ~228 wide, 297 tall -- it may cross the pane's
+        // edge, never the window's (/01: pushed up 13 px above the bottom).
+        let mut a = super::super::tests::four_views();
+        a.width = 2560;
+        a.enable_chrome().unwrap();
+        a.resize(2560, 1348);
+        a.hud.follow_interface_scale = false;
+        a.hud.chrome_state.scale = 1.3;
+        a.cursor = Some((2177.0, 497.0));
+        a.scene.selected.clear();
+        let (labels, actions, look) = menu(Menu::Viewport, None);
+        a.open_menu(labels, actions, look);
+        let (f, boxes, _) = a.hud.choose_layout().unwrap();
+        assert!((f[3] - 297.0).abs() <= 2.0, "{f:?}");
+        assert!((f[2] - 228.0).abs() <= 12.0, "{f:?}");
+        assert!((f[1] - 447.0).abs() <= 3.0, "{f:?}");
+        assert!((f[0] + 0.8 * f[2] - 2177.0).abs() <= 1.0, "{f:?}");
+        let enter = boxes[2];
+        assert!(enter[1] <= 497.0 && 497.0 < enter[1] + enter[3], "pointer on Enter");
+        a.close_popups();
+        a.cursor = Some((2162.0, 1249.0));
+        let (labels, actions, look) = menu(Menu::Viewport, None);
+        a.open_menu(labels, actions, look);
+        let (f, _, _) = a.hud.choose_layout().unwrap();
+        assert!((f[1] + f[3] - 1335.0).abs() <= 2.0, "{f:?}");
+    }
+
+    /// MEASURED today (ctx_edges/05): resting on Enter shows "Repeat the last Narwhal 3D
+    /// command" below the row after Blender's delay; leaving the row drops it.
+    #[test]
+    fn context_menu_row_tooltip_after_the_delay() {
+        let mut a = super::super::tests::four_views();
+        a.cursor = Some((300.0, 200.0));
+        let (labels, actions, look) = menu(Menu::Viewport, None);
+        a.open_menu(labels, actions, look);
+        let (_, boxes, _) = a.hud.choose_layout().unwrap();
+        let q = boxes[2];
+        a.cursor = Some((q[0] + 40.0, q[1] + q[3] / 2.0));
+        let t0 = std::time::Instant::now();
+        a.menu_tip_tick(t0);
+        a.menu_tip_tick(t0 + std::time::Duration::from_millis(300));
+        assert!(a.hud.menu_tip.is_none(), "not before the delay");
+        let c = a.menu_tip_tick(t0 + std::time::Duration::from_millis(600));
+        assert!(c.redraw);
+        let tip = a.hud.menu_tip.clone().expect("the tooltip");
+        assert_eq!((tip.0, tip.1.as_str()), (2, "Repeat the last Narwhal 3D command"));
+        // Another row with no description: the tooltip goes.
+        let q = boxes[6];
+        a.cursor = Some((q[0] + 40.0, q[1] + q[3] / 2.0));
+        let c = a.menu_tip_tick(t0 + std::time::Duration::from_millis(700));
+        assert!(c.redraw && a.hud.menu_tip.is_none());
+        a.menu_tip_tick(t0 + std::time::Duration::from_millis(1500));
+        assert!(a.hud.menu_tip.is_none(), "Cut has no tooltip");
     }
 
     fn rows_of(m: Menu) -> Vec<String> {

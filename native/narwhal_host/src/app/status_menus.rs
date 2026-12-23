@@ -11,10 +11,14 @@ use narwhal_ui_core::statusbar::{
 };
 use serde_json::json;
 
-/// MEASURED ui.py: ticked rows carry Blender's CHECKMARK icon, the rest BLANK1; the
-/// host's choose popup marks them the way the Gumball menu does.
+/// MEASURED ui.py: ticked rows carry Blender's CHECKMARK icon, the rest BLANK1 (the
+/// menu look draws the icon in its check column).
 fn ticked(on: bool, label: &str) -> String {
-    format!("{}{label}", if on { "* " } else { "  " })
+    if on {
+        format!("{}{label}", crate::ui::POPUP_CHECK)
+    } else {
+        label.to_string()
+    }
 }
 
 impl App {
@@ -47,7 +51,8 @@ impl App {
                         (ticked(*v == tol, &text), Action::StatusTolerance(text))
                     })
                     .collect();
-                rows.push(("  Custom\u{2026}".into(), Action::StatusToleranceCustom));
+                rows.push((crate::ui::POPUP_SEPARATOR.into(), Action::Disabled));
+                rows.push(("Custom\u{2026}".into(), Action::StatusToleranceCustom));
                 rows
             }
             other => {
@@ -67,11 +72,25 @@ impl App {
         // its cell wide (MEASURED today: Tolerance 273 px = its cell at 1.3; Units
         // widens past its 126 px cell to fit its labels), not the 200 px popup minimum.
         let min_w = self.hud.status_pane_span(at[0]).map(|(a, b)| b - a);
-        let at = self
-            .hud
-            .status_popup_at(at[0], &labels, self.width, self.height, min_w);
+        // Today's pulldowns are Blender menus: their row metrics, check column and
+        // mnemonics, and the pane draws pressed while open.
+        let look = crate::ui::MenuLook {
+            pane: self
+                .hud
+                .status_pane_at(at[0], at[1], self.width, self.height),
+            ..Default::default()
+        };
+        let at = self.hud.status_popup_at_m(
+            at[0],
+            &labels,
+            self.width,
+            self.height,
+            min_w,
+            Some(&look),
+        );
         self.hud.choose_popup = Some((at, labels));
         self.hud.choose_min_w = min_w.map(|w| (at, w));
+        self.hud.choose_menu = Some((at, look));
         self.popup_actions = Some(actions);
         self.sync();
         Changed {
@@ -239,16 +258,60 @@ mod tests {
         let f = open(&mut a, "units");
         inside(&a, f);
         assert_eq!((f[0], f[1] + f[3]), (390.0, 1313.0), "{f:?}");
-        // MEASURED today 154 px: wider than its 126 px cell (its labels set the width),
+        // MEASURED today 153 px: wider than its 126 px cell (its labels set the width),
         // far narrower than the 260 px (200 x 1.3) standard popup minimum. The native
-        // label estimate gives 163 (no font metrics at layout time).
-        assert_eq!(f[2], 163.0, "{f:?}");
+        // Blender-menu label estimate gives 148 (no font metrics at layout time).
+        assert_eq!(f[2], 148.0, "{f:?}");
         a.close_popups();
         let f = open(&mut a, "tolerance");
         inside(&a, f);
         // MEASURED today: the Tolerance frame is x 1840..2112 (273 px, its cell's
         // width), bottom edge 1313.
         assert_eq!((f[0], f[1] + f[3], f[2]), (1840.0, 1313.0, 273.0), "{f:?}");
+    }
+
+    /// MEASURED today (status_popups pair, 2560x1348 / 1.3): the pulldowns are Blender
+    /// menus -- six Units rows 159 px tall, Tolerance's five values, a separator and
+    /// "Custom…" 167 px; the current row ticked with the check icon (not '*'); the
+    /// letters Blender underlines; the pane a pressed chip while its menu is open.
+    #[test]
+    fn status_menus_look_like_todays_blender_menus() {
+        use crate::ui::{menu_accels, menu_label, POPUP_CHECK, POPUP_SEPARATOR};
+        let mut a = app(2560, 1348, 1.3);
+        let f = open(&mut a, "units");
+        assert!((f[3] - 159.0).abs() <= 1.0, "{f:?}");
+        let rows = a.hud.choose_popup.clone().unwrap().1;
+        assert_eq!(rows[1], format!("{POPUP_CHECK}Millimeters"));
+        assert!(rows.iter().all(|r| !r.contains('*')));
+        let under: Vec<char> = menu_accels(&rows)
+            .iter()
+            .zip(&rows)
+            .map(|(i, r)| menu_label(r).chars().nth(i.unwrap()).unwrap())
+            .collect();
+        assert_eq!(under, ['M', 'l', 'C', 'e', 'I', 'F']);
+        let open_cell = |a: &App| {
+            a.hud
+                .cells()
+                .iter()
+                .filter(|c| c["open"].as_bool() == Some(true))
+                .map(|c| c["id"].as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(open_cell(&a), ["units"]);
+        // Its mnemonic picks a row: "e" is Meters.
+        let c = a.key(narwhal_ui_core::routing::Key::Other, 0, "e");
+        assert!(c.redraw);
+        assert!(a.hud.choose_popup.is_none(), "the row ran and closed the menu");
+        assert_eq!(a.history.authority.as_ref().unwrap().doc.units().0, 4, "meters");
+        assert!(open_cell(&a).is_empty(), "closed: the chip is not pressed");
+        let f = open(&mut a, "tolerance");
+        assert!((f[3] - 167.0).abs() <= 1.0, "{f:?}");
+        let rows = a.hud.choose_popup.clone().unwrap().1;
+        let n = rows.len();
+        assert_eq!(rows[n - 2], POPUP_SEPARATOR);
+        assert_eq!(rows[n - 1], "Custom\u{2026}");
+        assert_eq!(rows[2], format!("{POPUP_CHECK}0.01"));
+        assert_eq!(open_cell(&a), ["tolerance"]);
     }
 
     /// 1920x1048 at 1.0: same rule (chip top = status top + 8 px), still inside.
@@ -266,12 +329,12 @@ mod tests {
                 "{id} {f:?}"
             );
             // A pulldown is its cell's width unless its labels need more; never the
-            // 200 px popup minimum (Tolerance: its 218 px cell; Units: 126 px of labels
-            // past its 100 px cell).
+            // 200 px popup minimum (Tolerance: its 218 px cell; Units: 114 px of labels
+            // past its 100 px cell, the Blender-menu label estimate).
             let want = if id == "tolerance" {
                 span.1 - span.0
             } else {
-                126.0
+                114.0
             };
             assert_eq!(f[2], want, "{id} {f:?} cell {span:?}");
             a.close_popups();

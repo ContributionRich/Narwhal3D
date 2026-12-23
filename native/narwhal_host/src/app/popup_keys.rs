@@ -54,6 +54,8 @@ impl App {
     pub(crate) fn close_popups(&mut self) {
         self.hud.choose_popup = None;
         self.hud.choose_min_w = None;
+        self.hud.choose_menu = None;
+        self.hud.menu_tip = None;
         self.hud.prop_popup = None;
         self.hud.osnap_popup = None;
         self.hud.marks.choose_hover = None;
@@ -66,8 +68,35 @@ impl App {
 
     /// The open popup's key handling: `Some` whenever a popup is open (it consumes
     /// every key), `None` otherwise.
-    pub(super) fn popup_key(&mut self, key: Key, _mods: u32, _text: &str) -> Option<Changed> {
+    pub(super) fn popup_key(&mut self, key: Key, mods: u32, text: &str) -> Option<Changed> {
         let (at, n) = self.popup_rows()?;
+        // A Blender-look menu's mnemonic letter chooses its row (MEASURED today: the
+        // underlined letters, Blender `ui_menu_block_set_keyaccels`).
+        if self.hud.menu_look().is_some() && mods & !narwhal_ui_core::routing::SHIFT == 0 {
+            let letter = match key {
+                Key::A => Some('a'),
+                Key::C => Some('c'),
+                Key::V => Some('v'),
+                Key::X => Some('x'),
+                Key::Y => Some('y'),
+                Key::Z => Some('z'),
+                Key::Other => {
+                    let mut it = text.chars();
+                    it.next().filter(|c| c.is_ascii_alphabetic() && it.next().is_none())
+                }
+                _ => None,
+            };
+            if let Some(ch) = letter {
+                let rows = self.hud.choose_popup.as_ref().map(|p| p.1.clone())?;
+                return match crate::ui::menu_accel_row(&rows, ch) {
+                    Some(k) => {
+                        self.popup_row = Some((k, at));
+                        self.popup_key(Key::Ret, 0, "")
+                    }
+                    None => Some(Changed::default()),
+                };
+            }
+        }
         match key {
             Key::Esc => {
                 self.close_popups();

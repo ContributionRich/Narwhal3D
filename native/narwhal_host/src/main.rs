@@ -80,6 +80,7 @@ fn replay(app: &mut App, events: &[Ev]) {
                 while Instant::now() < end {
                     std::thread::sleep(std::time::Duration::from_millis(16));
                     c = app.library_tick(Instant::now());
+                    app.menu_tip_tick(Instant::now());
                 }
                 c
             }
@@ -802,6 +803,9 @@ mod window {
             }
             // P-E6: the Library tile tooltip after the hover delay.
             let c = self.app.library_tick(Instant::now());
+            self.apply(c);
+            // A menu row's tooltip after Blender's delay.
+            let c = self.app.menu_tip_tick(Instant::now());
             self.apply(c);
             if self.app.library_animating() {
                 // The hover fade steps at 1/60 s (ui_core HOVER_TICK_INTERVAL_S).

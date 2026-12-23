@@ -143,8 +143,9 @@ impl App {
         match self.doc_guard.guard.request(action.action(), &title) {
             Ok(dg::Effect::Proceed(_)) => self.replace_now(action),
             Ok(dg::Effect::Prompt(p)) => {
+                let asked = action.clone();
                 self.doc_prompt = Some(DocPrompt::Unsaved { action });
-                self.ask_unsaved(&p);
+                self.ask_unsaved(&asked, &p);
                 Ok(String::new())
             }
             Ok(other) => {
@@ -177,11 +178,21 @@ impl App {
         format!("{} (Yes/No/Cancel)", p.text)
     }
 
-    fn ask_unsaved(&mut self, p: &dg::Prompt) {
+    fn ask_unsaved(&mut self, action: &Replace, p: &dg::Prompt) {
         self.sync();
-        self.hud.cmd.message(format!("{} (Yes/No/Cancel)", p.text));
         // With the window the question is a modal dialog (Y / N / Esc answer it there).
-        if self.hud.chrome.is_some() {
+        // MEASURED file_commands.py `_settle_unsaved`: while today's in-app question is
+        // up, New and Open end with "<verb>: answer the Save changes question" on the
+        // command line. Without a dialog the line itself asks (OURS).
+        let dialog = self.hud.chrome.is_some();
+        if dialog && matches!(action, Replace::New | Replace::Open(_)) {
+            self.hud
+                .cmd
+                .message(format!("{}: answer the Save changes question", action.title()));
+        } else {
+            self.hud.cmd.message(format!("{} (Yes/No/Cancel)", p.text));
+        }
+        if dialog {
             self.open_dialog(
                 narwhal_host_chrome::Dialog::question_labeled(
                     &p.text,
@@ -245,8 +256,9 @@ impl App {
     }
 
     fn ask_again(&mut self, action: Replace, p: &dg::Prompt) -> Changed {
+        let asked = action.clone();
         self.doc_prompt = Some(DocPrompt::Unsaved { action });
-        self.ask_unsaved(p);
+        self.ask_unsaved(&asked, p);
         quiet()
     }
 
@@ -272,6 +284,13 @@ impl App {
             Ok(dg::Effect::Save(ticket)) => self.save_then_go_on(action, ticket, save_to),
             _ => {
                 self.doc_guard.guard.cancel();
+                // MEASURED today (edge/popups unsaved_prompts 03): the answered question
+                // runs New/Open again, so its help line shows before "<verb> cancelled".
+                if self.hud.chrome.is_some() && matches!(action, Replace::New | Replace::Open(_)) {
+                    if let Some(help) = crate::help_lines::help_line(title) {
+                        self.hud.cmd.message(help);
+                    }
+                }
                 self.hud.cmd.message(format!("{title} cancelled"));
                 self.sync();
                 quiet()
@@ -625,6 +644,33 @@ mod tests {
         assert_eq!(body, "Your changes will be lost if you don't save them.");
         assert_eq!(labels, &["Cancel", "Don't Save", "Save"].map(String::from));
         std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// MEASURED today (edge/popups unsaved_prompts): with the window's question up, New
+    /// and Open say "<verb>: answer the Save changes question"; Esc runs the command
+    /// again, so its help line shows before "<verb> cancelled".
+    #[test]
+    fn window_question_wording_matches_today_for_new_and_open() {
+        for cmd in ["New", "Open"] {
+            let mut a = dirty_app();
+            a.width = 1280;
+            a.enable_chrome().unwrap();
+            a.resize(1280, 800);
+            typed(&mut a, &format!("{cmd}\n"));
+            assert!(a.hud.dialog.is_some(), "{cmd}: the question");
+            assert_eq!(last(&a), format!("{cmd}: answer the Save changes question"));
+            a.key(narwhal_ui_core::routing::Key::Esc, 0, "");
+            assert!(a.hud.dialog.is_none(), "{cmd}: Esc answers Cancel");
+            let t = a.hud.cmd.transcript();
+            let n = t.len();
+            assert_eq!(t[n - 1], format!("{cmd} cancelled"));
+            assert_eq!(
+                Some(t[n - 2].clone()),
+                crate::help_lines::help_line(cmd),
+                "{cmd}: help line first"
+            );
+            assert!(a.is_dirty(), "{cmd}: work kept");
+        }
     }
 
     /// Save goes through the guard: after a good Save, Exit needs no question; a failed

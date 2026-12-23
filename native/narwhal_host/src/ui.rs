@@ -207,10 +207,183 @@ pub fn choose_rows_w(at: [f64; 2], rows: &[String], s: f64, min_w: Option<f64>) 
 
 /// The visible height of a choose popup of `rows` in a window `height` px tall.
 pub fn choose_view_h(rows: &[String], height: f64, s: f64) -> f64 {
-    let full = choose_rows([0.0, 0.0], rows, s)
+    choose_view_h_m(rows, height, s, None)
+}
+
+/// [`choose_view_h`] for a popup drawn as a Blender menu (`menu`: see [`MenuLook`]).
+pub fn choose_view_h_m(rows: &[String], height: f64, s: f64, menu: Option<&MenuLook>) -> f64 {
+    let pad = menu.map_or(0.0, |_| MENU_PAD * s);
+    let full = choose_rows_m([0.0, 0.0], rows, s, None, menu)
         .last()
-        .map_or(0.0, |q| q[1] + q[3]);
+        .map_or(0.0, |q| q[1] + q[3] + pad);
     full.min((POPUP_MAX_H_FRAC * height).floor())
+}
+
+/// A choose-popup label starting with this mark is a ticked row: a menu-look popup
+/// draws Blender's CHECKMARK icon in its check column (MEASURED ui.py status menus).
+pub const POPUP_CHECK: char = '\u{2713}';
+
+/// MEASURED today's Blender menus at 2560x1348 / 1.3 (status_popups and ctx_edges
+/// pairs): items 25.6 px apart (19.7 logical), separators 8.2 (6.3), a title row 3 px
+/// taller than an item, 2.6 px (2) above the first and below the last row; Units' six
+/// rows are 159 px, Tolerance's six and a separator 167, the Viewport menu 297.
+pub const MENU_ROW_H: f64 = 19.7;
+pub const MENU_SEP_H: f64 = 6.3;
+pub const MENU_HEAD_H: f64 = 22.0;
+pub const MENU_PAD: f64 = 2.0;
+/// MEASURED: labels start 41-43 px (32 logical) right of the frame (the check/icon
+/// column); a title starts at 8.
+pub const MENU_INDENT: f64 = 32.0;
+/// DERIVED from today's widths (Units 153 px, Viewport 228 px at 1.3; "Centimeters"
+/// 79 px and "Add items to this menu..." 165 px of text at 15.6 px): a per-character
+/// advance estimate in em (no font metrics at layout time), plus the indent and a
+/// 21 px right margin.
+fn menu_text_em(t: &str) -> f64 {
+    0.93 * t
+        .chars()
+        .map(|c| match c {
+            'i' | 'l' | 'j' | 't' | 'f' | 'r' | '.' | ',' | ':' | ';' | '!' | '\'' | '|' | 'I'
+            | ' ' => 0.3,
+            'm' | 'w' | 'M' | 'W' => 0.85,
+            c if c.is_ascii_uppercase() => 0.66,
+            c if c.is_ascii_digit() => 0.6,
+            _ => 0.55,
+        })
+        .sum::<f64>()
+}
+const MENU_RIGHT: f64 = 21.0;
+
+/// What makes a choose popup look like today's Blender menus: the row metrics above,
+/// a check column, mnemonic underlines, a right-aligned shortcut column and per-row
+/// hover tooltips. `pane`: the status pane whose pulldown this is (its chip draws
+/// pressed while the menu is open).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MenuLook {
+    pub pane: Option<String>,
+    pub shortcuts: Vec<String>,
+    pub tips: Vec<Option<String>>,
+}
+
+/// A label without its row marks (check, greyed, header).
+pub fn menu_label(label: &str) -> &str {
+    label
+        .strip_prefix(POPUP_CHECK)
+        .or_else(|| label.strip_prefix(POPUP_GREYED))
+        .or_else(|| label.strip_prefix(POPUP_HEADER))
+        .unwrap_or(label)
+}
+
+/// Blender's automatic menu accelerators (`ui_menu_block_set_keyaccels`): a first pass
+/// gives each item the first letter of one of its words not yet taken, a second pass
+/// any letter not yet taken, case-insensitively, a-z only; titles, separators and
+/// disabled rows get none. `Some(char index)` into [`menu_label`] of each row.
+/// MEASURED today: Microns M, Millimeters l, Centimeters C, Meters e, Inches I, Feet F;
+/// Enter E, Cut C, Copy y, Paste P, Show Hidden Points H, Points Off O.
+pub fn menu_accels(rows: &[String]) -> Vec<Option<usize>> {
+    let mut used = [false; 26];
+    let mut out = vec![None; rows.len()];
+    let eligible = |r: &String| {
+        r != POPUP_SEPARATOR && !r.starts_with(POPUP_GREYED) && !r.starts_with(POPUP_HEADER)
+    };
+    for pass in 0..2 {
+        for (k, r) in rows.iter().enumerate() {
+            if out[k].is_some() || !eligible(r) {
+                continue;
+            }
+            let chars: Vec<char> = menu_label(r).chars().collect();
+            for (i, c) in chars.iter().enumerate() {
+                let word_start = i == 0 || chars[i - 1] == ' ';
+                if pass == 0 && !word_start {
+                    continue;
+                }
+                let l = c.to_ascii_lowercase();
+                if l.is_ascii_lowercase() && !used[(l as u8 - b'a') as usize] {
+                    used[(l as u8 - b'a') as usize] = true;
+                    out[k] = Some(i);
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The row whose accelerator is letter `ch` (case-insensitive).
+pub fn menu_accel_row(rows: &[String], ch: char) -> Option<usize> {
+    let want = ch.to_ascii_lowercase();
+    menu_accels(rows).iter().enumerate().find_map(|(k, a)| {
+        let i = (*a)?;
+        (menu_label(&rows[k]).chars().nth(i)?.to_ascii_lowercase() == want).then_some(k)
+    })
+}
+
+/// [`choose_rows_w`] for a popup that may be drawn as a Blender menu.
+pub fn choose_rows_m(
+    at: [f64; 2],
+    rows: &[String],
+    s: f64,
+    min_w: Option<f64>,
+    menu: Option<&MenuLook>,
+) -> Vec<[f64; 4]> {
+    let Some(look) = menu else {
+        return choose_rows_w(at, rows, s, min_w);
+    };
+    let content = rows
+        .iter()
+        .enumerate()
+        .map(|(k, r)| {
+            if r == POPUP_SEPARATOR {
+                return 0.0;
+            }
+            let label = menu_text_em(menu_label(r)) * FONT_PX;
+            let sc = look.shortcuts.get(k).map_or("", String::as_str);
+            let sc = if sc.is_empty() {
+                0.0
+            } else {
+                16.0 + menu_text_em(sc) * FONT_PX
+            };
+            MENU_INDENT + label + sc + MENU_RIGHT
+        })
+        .fold(0.0, f64::max);
+    let w = min_w.unwrap_or(0.0).max((content * s).round());
+    let mut y = at[1] + MENU_PAD * s;
+    rows.iter()
+        .map(|r| {
+            let h = if r == POPUP_SEPARATOR {
+                MENU_SEP_H
+            } else if r.starts_with(POPUP_HEADER) {
+                MENU_HEAD_H
+            } else {
+                MENU_ROW_H
+            } * s;
+            y += h;
+            [at[0], y - h, w, h]
+        })
+        .collect()
+}
+
+/// Where today's Blender places a context menu opened at the pointer `at`
+/// (`UI_block_bounds_set_popup` with the mouse offset of `ui_popup_menu_create`): the
+/// pointer at 0.8 of the menu's width and on the middle of its first item that can be
+/// chosen, then kept inside the window 10 px (scaled) from its edges. MEASURED
+/// ctx_edges/05 (pointer 2177,497 -> frame x 1993, top 447, 228 wide) and /01
+/// (pointer 2162,1249 -> x 1977, bottom 1336: pushed up from the window bottom).
+pub fn menu_fit(at: [f64; 2], rows: &[String], width: u32, height: u32, s: f64, look: &MenuLook) -> [f64; 2] {
+    let r = choose_rows_m([0.0, 0.0], rows, s, None, Some(look));
+    let w = r.first().map_or(0.0, |q| q[2]);
+    let h = choose_view_h_m(rows, height as f64, s, Some(look));
+    let first = rows
+        .iter()
+        .position(|l| {
+            l != POPUP_SEPARATOR && !l.starts_with(POPUP_HEADER) && !l.starts_with(POPUP_GREYED)
+        })
+        .unwrap_or(0);
+    let mid = r.get(first).map_or(0.0, |q| q[1] + q[3] / 2.0);
+    let m = 10.0 * s;
+    [
+        (at[0] - 0.8 * w).min(width as f64 - m - w).max(m).round(),
+        (at[1] - mid).min(height as f64 - m - h).max(m).round(),
+    ]
 }
 
 /// `at` moved so a choose popup of `rows` fits a `width` x `height` window with a
@@ -481,6 +654,13 @@ pub struct HostUi {
     /// status-bar pulldown is at least its cell wide); None or another anchor: the
     /// standard [`POPUP_MIN_W`].
     pub choose_min_w: Option<([f64; 2], f64)>,
+    /// The choose popup's Blender-menu look and the anchor it belongs to (another
+    /// anchor: stale, the plain popup).
+    pub choose_menu: Option<([f64; 2], MenuLook)>,
+    /// The menu row tooltip on show: row, its text and the pointer x it opened at.
+    pub menu_tip: Option<(usize, String, f64)>,
+    /// The menu row the pointer rests on and since when (the tooltip's delay).
+    pub menu_tip_since: Option<(usize, std::time::Instant)>,
     /// The window height the popup must fit (set on every resize).
     pub win_h: f64,
     /// The open Properties picker: its top-left and rows (label, optional swatch).
@@ -628,6 +808,21 @@ pub fn draw_status_chips(
                 l.text(tx, base, font, 0, fade(ink), text.as_bytes())?;
             }
             "menu" => {
+                // MEASURED today (status_popups pair): while its pulldown is open the
+                // pane is a pressed chip -- ACCENT filling the cell, strong text.
+                let open = cell["open"].as_bool().unwrap_or(false);
+                let ink = if open {
+                    narwhal_host_chrome::round_rect(
+                        l,
+                        [x0, bottom, x1, top],
+                        m::STATUS_CHIP_RADIUS * s,
+                        token("ACCENT"),
+                        None,
+                    )?;
+                    token("BAR_TEXT_STRONG")
+                } else {
+                    ink
+                };
                 // The cell text ends in "  \u{25be}"; the bundled font has no such glyph,
                 // so the arrow is drawn (the two spaces stay as the gap).
                 let text = text.trim_end_matches('\u{25be}');
@@ -712,6 +907,9 @@ impl HostUi {
             choose_popup: None,
             choose_scroll: ([f64::NAN; 2], 0.0),
             choose_min_w: None,
+            choose_menu: None,
+            menu_tip: None,
+            menu_tip_since: None,
             win_h: 0.0,
             prop_popup: None,
             title_widths: Default::default(),
@@ -742,13 +940,15 @@ impl HostUi {
         let (at, rows) = self.choose_popup.as_ref()?;
         let s = self.chrome_state.scale;
         let min_w = self.choose_min_w.filter(|(a, _)| a == at).map(|(_, w)| w);
-        let full = choose_rows_w(*at, rows, s, min_w);
+        let look = self.menu_look();
+        let pad = look.map_or(0.0, |_| MENU_PAD * s);
+        let full = choose_rows_m(*at, rows, s, min_w, look);
         let view_h = if self.win_h > 0.0 {
-            choose_view_h(rows, self.win_h, s)
+            choose_view_h_m(rows, self.win_h, s, look)
         } else {
-            full.last().map_or(0.0, |q| q[1] + q[3] - at[1])
+            full.last().map_or(0.0, |q| q[1] + q[3] + pad - at[1])
         };
-        let total = full.last().map_or(0.0, |q| q[1] + q[3] - at[1]);
+        let total = full.last().map_or(0.0, |q| q[1] + q[3] + pad - at[1]);
         let off = if self.choose_scroll.0 == *at {
             self.choose_scroll.1.clamp(0.0, (total - view_h).max(0.0))
         } else {
@@ -760,6 +960,15 @@ impl HostUi {
             .map(|q| [q[0], q[1] - off, q[2], q[3]])
             .collect();
         Some(([at[0], at[1], w, view_h], boxes, off))
+    }
+
+    /// The open choose popup's Blender-menu look (None: the plain popup).
+    pub fn menu_look(&self) -> Option<&MenuLook> {
+        let (at, _) = self.choose_popup.as_ref()?;
+        self.choose_menu
+            .as_ref()
+            .filter(|(a, _)| a == at)
+            .map(|(_, m)| m)
     }
 
     /// Scrolls the open choose popup by `notches` wheel notches (positive: up) when
@@ -905,6 +1114,19 @@ impl HostUi {
         height: u32,
         min_w: Option<f64>,
     ) -> [f64; 2] {
+        self.status_popup_at_m(x, rows, width, height, min_w, None)
+    }
+
+    /// [`Self::status_popup_at`] for a pulldown drawn as a Blender menu.
+    pub fn status_popup_at_m(
+        &self,
+        x: f64,
+        rows: &[String],
+        width: u32,
+        height: u32,
+        min_w: Option<f64>,
+        look: Option<&MenuLook>,
+    ) -> [f64; 2] {
         let s = self.chrome_state.scale;
         let status_top = height as f64 - self.bands(width, height).status_h;
         let chip_s = if self.chrome.is_some() {
@@ -914,9 +1136,16 @@ impl HostUi {
         };
         let bottom =
             (status_top + narwhal_host_chrome::metrics::STATUS_CHIP_TOP * chip_s).floor() + 1.0;
-        let h = choose_view_h(rows, height as f64, s);
+        let h = choose_view_h_m(rows, height as f64, s, look);
         let left = self.status_pane_span(x).map_or(x, |(a, _)| a);
-        choose_fit_w([left, bottom - h], rows, width, height, s, min_w)
+        let w = choose_rows_m([0.0, 0.0], rows, s, min_w, look)
+            .first()
+            .map_or(0.0, |q| q[2]);
+        let m = 4.0;
+        [
+            left.min(width as f64 - m - w).max(m),
+            (bottom - h).min(height as f64 - m - h).max(m),
+        ]
     }
 
     /// The current layer's name for the Layer pane's click message (None: no layers).
@@ -1082,20 +1311,29 @@ impl HostUi {
         Some((x0, h - ceiling, usable))
     }
 
-    fn cells(&self) -> Vec<Value> {
+    pub(crate) fn cells(&self) -> Vec<Value> {
         // MEASURED design.COORDINATE_SLOT_W in the chrome; the bare band keeps the golden 200.
         let coords = if self.chrome.is_some() {
             narwhal_host_chrome::metrics::COORDINATE_SLOT_W
         } else {
             200.0
         };
-        statusbar::layout_cells(
+        let mut cells = statusbar::layout_cells(
             &self.state,
             coords,
             statusbar::STATUSBAR_UNITS_PER_CHAR,
             &self.unimplemented,
         )
-        .unwrap_or_default()
+        .unwrap_or_default();
+        // MEASURED today: the pane whose pulldown is open draws pressed (ACCENT).
+        if let Some(pane) = self.menu_look().and_then(|m| m.pane.as_deref()) {
+            for c in &mut cells {
+                if c["id"].as_str() == Some(pane) {
+                    c["open"] = Value::Bool(true);
+                }
+            }
+        }
+        cells
     }
 
     /// Hit-test the same command rows and glyph widths used by painting.
@@ -1347,6 +1585,141 @@ impl HostUi {
             }
         }
         Click::Band
+    }
+
+    /// The rows of a popup drawn as today's Blender menu (see [`MenuLook`]): a title in
+    /// the text colour at the left, separators, a check column, labels indented past it
+    /// with their mnemonic letter underlined, and the shortcut right-aligned, muted.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_menu_rows(
+        &self,
+        l: &mut DrawList,
+        h: f64,
+        rows: &[String],
+        boxes: &[[f64; 4]],
+        frame: [f64; 4],
+        look: &MenuLook,
+        measure: &mut dyn FnMut(&str, f64) -> f64,
+    ) -> Result<(), DrawListError> {
+        let flip = |r: [f64; 4]| [r[0], h - r[3], r[2], h - r[1]];
+        let r = |q: [f64; 4]| flip([q[0], q[1], q[0] + q[2], q[1] + q[3]]);
+        let ps = self.chrome_state.scale;
+        let font = FONT_PX * ps;
+        let accels = menu_accels(rows);
+        for (k, label) in rows.iter().enumerate() {
+            let q = boxes[k];
+            if q[1] + q[3] <= frame[1] || q[1] >= frame[1] + frame[3] {
+                continue;
+            }
+            let base = h - (q[1] + q[3] / 2.0 + 0.36 * font);
+            if label == POPUP_SEPARATOR {
+                let m = (q[1] + q[3] / 2.0).floor();
+                l.rect(
+                    r([q[0] + 6.0 * ps, m, q[2] - 12.0 * ps, ps.round().max(1.0)]),
+                    token("CONSOLE_BORDER"),
+                )?;
+                continue;
+            }
+            if let Some(head) = label.strip_prefix(POPUP_HEADER) {
+                l.text(q[0] + 8.0 * ps, base, font, 0, token("CONSOLE_TEXT"), head.as_bytes())?;
+                continue;
+            }
+            let greyed = label.starts_with(POPUP_GREYED);
+            let text = menu_label(label);
+            let ink = if greyed {
+                token("TEXT_DISABLED")
+            } else if self.marks.choose_hover == Some(k) {
+                l.rect(r(q), token("ACCENT"))?;
+                token("BAR_TEXT_STRONG")
+            } else {
+                token("CONSOLE_TEXT")
+            };
+            if label.starts_with(POPUP_CHECK) {
+                // Blender's CHECKMARK icon: a short and a long stroke, 2 px (scaled).
+                let (cx, cy) = (q[0] + 16.0 * ps, q[1] + q[3] / 2.0);
+                let pts = [
+                    [cx - 5.0 * ps, cy],
+                    [cx - 1.5 * ps, cy + 3.5 * ps],
+                    [cx + 5.0 * ps, cy - 4.0 * ps],
+                ];
+                let t = 1.0 * ps;
+                let mut tris = Vec::new();
+                for seg in pts.windows(2) {
+                    let (a, b) = (seg[0], seg[1]);
+                    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+                    let n = (dx * dx + dy * dy).sqrt().max(1e-9);
+                    let (nx, ny) = (-dy / n * t, dx / n * t);
+                    let c = |p: [f64; 2], sx: f64| [p[0] + sx * nx, h - (p[1] + sx * ny)];
+                    let (a0, a1, b0, b1) = (c(a, 1.0), c(a, -1.0), c(b, 1.0), c(b, -1.0));
+                    for p in [a0, a1, b0, b0, a1, b1] {
+                        tris.push(p[0] as f32);
+                        tris.push(p[1] as f32);
+                    }
+                }
+                l.tris(&tris, ink)?;
+            }
+            let tx = q[0] + MENU_INDENT * ps;
+            l.text(tx, base, font, 0, ink, text.as_bytes())?;
+            if let Some(i) = accels[k] {
+                let pre: String = text.chars().take(i).collect();
+                let ch: String = text.chars().skip(i).take(1).collect();
+                let x0 = tx + measure(&pre, font);
+                let cw = measure(&ch, font).max(ps);
+                let t = ps.round().max(1.0);
+                l.rect([x0, base - 2.0 * ps - t, x0 + cw, base - 2.0 * ps], ink)?;
+            }
+            if let Some(sc) = look.shortcuts.get(k).filter(|t| !t.is_empty()) {
+                let sw = measure(sc, font);
+                l.text(
+                    q[0] + q[2] - 10.0 * ps - sw,
+                    base,
+                    font,
+                    0,
+                    if self.marks.choose_hover == Some(k) && !greyed {
+                        ink
+                    } else {
+                        token("TEXT_DISABLED")
+                    },
+                    sc.as_bytes(),
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A menu row's tooltip (MEASURED today ctx_edges/05: below the hovered row, its left
+    /// edge a little left of the pointer, one line in a bordered box).
+    fn draw_menu_tip(
+        &self,
+        l: &mut DrawList,
+        h: f64,
+        row: [f64; 4],
+        x: f64,
+        tip: &str,
+        measure: &mut dyn FnMut(&str, f64) -> f64,
+    ) -> Result<(), DrawListError> {
+        let ps = self.chrome_state.scale;
+        let font = FONT_PX * ps;
+        let w = measure(tip, font) + 16.0 * ps;
+        let bh = 28.0 * ps;
+        let win_w = self.scale_window.0 as f64;
+        let x0 = (x - 28.0 * ps).min(win_w - w - 4.0).max(4.0);
+        let mut y0 = row[1] + row[3] + 9.0 * ps;
+        if y0 + bh > h - 4.0 {
+            y0 = row[1] - 9.0 * ps - bh;
+        }
+        let r = [x0, h - (y0 + bh), x0 + w, h - y0];
+        l.rect(r, token("CONSOLE_BORDER"))?;
+        l.rect([r[0] + 1.0, r[1] + 1.0, r[2] - 1.0, r[3] - 1.0], token("CONSOLE_BG"))?;
+        l.text(
+            x0 + 8.0 * ps,
+            h - (y0 + bh / 2.0 + 0.36 * font),
+            font,
+            0,
+            token("CONSOLE_TEXT"),
+            tip.as_bytes(),
+        )?;
+        Ok(())
     }
 
     /// A popup row's text colour; the keyboard row is filled in ACCENT first with its
@@ -2283,7 +2656,14 @@ impl HostUi {
                 frame[2].ceil() as i32,
                 frame[3].ceil() as i32,
             )?;
+            let look = self.menu_look().cloned();
+            if let Some(look) = &look {
+                self.draw_menu_rows(&mut l, h, rows, &boxes, frame, look, measure)?;
+            }
             for (k, label) in rows.iter().enumerate() {
+                if look.is_some() {
+                    break;
+                }
                 let q = boxes[k];
                 if q[1] + q[3] <= frame[1] || q[1] >= frame[1] + frame[3] {
                     continue;
@@ -2334,6 +2714,12 @@ impl HostUi {
                 )?;
             }
             l.clip_pop()?;
+            if let (Some(look), Some((k, tip, x))) = (&look, &self.menu_tip) {
+                if let Some(q) = boxes.get(*k) {
+                    self.draw_menu_tip(&mut l, h, *q, *x, tip, measure)?;
+                    let _ = look;
+                }
+            }
             // A scrolling popup shows its position (OURS: a thin bar at the right edge).
             let total = boxes.last().map_or(0.0, |q| q[1] + q[3] + off - frame[1]);
             if total > frame[3] + 0.5 {

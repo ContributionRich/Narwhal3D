@@ -4383,12 +4383,22 @@ impl App {
         if let Some(result) = host_command(line) {
             match result {
                 Ok((mode, all)) => {
+                    // MEASURED ui.py `set_display_mode` / `set_display_mode_scope`: each
+                    // pane set logs "<pane>: <mode>", joined by "; " for Viewport=All
+                    // (edge/keys fkeys_display: Ctrl+Alt+W -> "Top: Wireframe").
+                    let mut said = Vec::new();
                     if all {
                         for v in &mut self.scene.views {
                             v.mode = mode;
+                            said.push(format!("{}: {}", v.name, mode.name()));
                         }
+                    } else if let Some(v) = self.scene.views.get(self.scene.active) {
+                        said.push(format!("{}: {}", v.name, mode.name()));
                     }
                     self.set_mode(mode);
+                    if !said.is_empty() {
+                        self.hud.cmd.message(said.join("; "));
+                    }
                     changed.upload = true;
                 }
                 Err(msg) => self.hud.cmd.message(msg),
@@ -6181,6 +6191,7 @@ impl App {
                 let s = self.hud.chrome_state.scale;
                 let at = crate::ui::popup_fit(anchor, &rows, self.width, self.height, s);
                 self.hud.choose_popup = Some((at, rows));
+                self.hud.choose_menu = None;
                 self.choosing = Some((candidates, mods));
             }
             narwhal_host_select::ClickResult::Unchanged => {}

@@ -211,6 +211,7 @@ impl App {
         let s = self.hud.chrome_state.scale;
         let at = crate::ui::popup_fit(at, &rows, self.width, self.height, s);
         self.hud.choose_popup = Some((at, rows));
+        self.hud.choose_menu = None;
         self.popup_actions = Some(
             (0..ENTRIES.len())
                 .map(super::ctxmenu::Action::Gumball)

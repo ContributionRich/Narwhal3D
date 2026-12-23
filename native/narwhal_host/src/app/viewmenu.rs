@@ -239,6 +239,7 @@ impl App {
             self.hud.chrome_state.scale,
         );
         self.hud.choose_popup = Some((at, rows));
+        self.hud.choose_menu = None;
         self.view_menu = Some(k);
         Some(Changed {
             redraw: true,
@@ -277,6 +278,7 @@ impl App {
                     self.hud.chrome_state.scale,
                 );
                 self.hud.choose_popup = Some((at, sub));
+                self.hud.choose_menu = None;
                 self.view_menu = Some(k);
                 self.sync();
                 return Changed {
