@@ -91,6 +91,16 @@ impl App {
             self.sync();
             return Some(c);
         }
+        // MEASURED today (mouse_qa selection/delete_key 06-07): a clicked Gumball handle's
+        // waiting "Distance" value does not hold Delete back -- on an empty line, Delete
+        // drops that value prompt and deletes the selection.
+        if command == "Delete" && self.hud.cmd.text().is_empty() && !self.scene.selected.is_empty()
+        {
+            let typed = self.gum_typed.take();
+            if typed.is_some() && self.busy().is_some() {
+                self.gum_typed = typed;
+            }
+        }
         let idle_line = self.hud.cmd.text().is_empty() && self.busy().is_none();
         if let Some(c) = self.clipboard_shortcut(command, idle_line) {
             return Some(c);
@@ -341,6 +351,57 @@ mod tests {
             "{:?}",
             a.hud.cmd.transcript()
         );
+    }
+
+    /// MEASURED today (mouse_qa selection/delete_key 06-07): a click on a selected box's
+    /// Gumball arrow waits for a typed Distance, and Delete -- routed as the window does,
+    /// shortcut first, then the command line -- still deletes the box as one Undo step.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn delete_key_deletes_after_a_click_on_a_gumball_arrow() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Box\n0,0,0\n4\n4\n4\n");
+        a.scene.selected = vec![0];
+        a.sync();
+        let cam = a.scene.views[0].camera;
+        let w = a.gumball_widget(0).unwrap();
+        let h = w
+            .handles
+            .iter()
+            .find(|h| h.kind == narwhal_host_gumball::KIND_MOVE && h.axis == 0)
+            .unwrap();
+        let line = &h.hot[0];
+        let (x, y) = crate::snap::project(&cam, line[line.len() / 2]).unwrap();
+        a.press_with(x, y, false, false);
+        a.release(x, y);
+        assert!(a.gum_typed.is_some(), "{:?}", a.hud.cmd.transcript());
+        let n = a.history.authority.as_ref().unwrap().doc.undo_count();
+        // main.rs KeyboardInput: the application shortcut first, else the command line.
+        if a.shortcut("DEL", 0).is_none() {
+            a.key(Key::Del, 0, "");
+        }
+        assert!(
+            a.scene.doc.objects.is_empty(),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert!(a.gum_typed.is_none(), "the Distance prompt is dropped");
+        assert_eq!(
+            a.history.authority.as_ref().unwrap().doc.undo_count(),
+            n + 1
+        );
+        assert!(
+            a.hud
+                .cmd
+                .transcript()
+                .iter()
+                .any(|l| l == "Deleted 1 object(s)"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 1);
     }
 
     #[test]
