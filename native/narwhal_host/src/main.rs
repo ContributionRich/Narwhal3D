@@ -769,7 +769,8 @@ mod window {
                     let c = self.app.welcome_request(&lines, w);
                     self.apply(c);
                 } else if take {
-                    self.apply(Changed::default());
+                    let c = self.app.welcome_closed();
+                    self.apply(c);
                 }
             }
             if !self.app.file_entry_busy() {

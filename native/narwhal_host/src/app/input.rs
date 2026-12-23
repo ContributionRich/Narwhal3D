@@ -36,19 +36,24 @@ impl App {
         if let Some(name) = self.runner.active_name() {
             return Some(name.to_string());
         }
-        let waiting = self.doc_prompt.is_some()
-            || self.prop_prompt.is_some()
-            || self.renaming.is_some()
-            || self.inserting.is_some()
-            || self.picturing.is_some()
-            || self.picture_wait
-            || self.annotating.is_some()
-            || self.tooling.is_some()
-            || self.gum_typed.is_some()
-            || self.gum_menu.strength_prompt
-            || self.sel_rect_cmd.is_some()
-            || self.pick_for.is_some();
-        waiting.then(|| "a prompt".to_string())
+        let flags = [
+            ("doc_prompt", self.doc_prompt.is_some()),
+            ("prop_prompt", self.prop_prompt.is_some()),
+            ("renaming", self.renaming.is_some()),
+            ("inserting", self.inserting.is_some()),
+            ("picturing", self.picturing.is_some()),
+            ("picture_wait", self.picture_wait),
+            ("annotating", self.annotating.is_some()),
+            ("tooling", self.tooling.is_some()),
+            ("gum_typed", self.gum_typed.is_some()),
+            ("gum_strength", self.gum_menu.strength_prompt),
+            ("sel_rect_cmd", self.sel_rect_cmd.is_some()),
+            ("pick_for", self.pick_for.is_some()),
+        ];
+        flags
+            .iter()
+            .find(|f| f.1)
+            .map(|f| format!("a prompt ({})", f.0))
     }
 
     /// An application shortcut, or `None` when the key is not one (or is the command

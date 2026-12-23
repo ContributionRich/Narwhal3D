@@ -106,7 +106,7 @@ impl App {
     pub(super) fn doc_prompt_cancel(&mut self) -> Changed {
         let was = self.doc_prompt.take();
         let what = match was {
-            Some(DocPrompt::Recover(r)) => format!("Recovery file kept: {}", r.file.display()),
+            Some(DocPrompt::Recover(r)) => self.recovery_notice(&r),
             Some(DocPrompt::Unsaved { action }) => {
                 return self.unsaved_input(action, "cancel");
             }
@@ -128,12 +128,18 @@ impl App {
             DocPrompt::Unsaved { action } => self.unsaved_input(action, line),
             DocPrompt::Units(u) => self.units_input(u, line),
             DocPrompt::Recover(r) => {
-                if line.is_empty()
-                    || line.eq_ignore_ascii_case("no")
-                    || line.eq_ignore_ascii_case("n")
-                {
+                let yes = ["yes", "y", "reopen"]
+                    .iter()
+                    .any(|w| line.eq_ignore_ascii_case(w));
+                if !yes {
                     self.doc_prompt = Some(DocPrompt::Recover(r));
-                    return self.doc_prompt_cancel();
+                    let c = self.doc_prompt_cancel();
+                    let no = line.is_empty()
+                        || line.eq_ignore_ascii_case("no")
+                        || line.eq_ignore_ascii_case("n");
+                    // Today's app never holds the command line for the recovery notice:
+                    // a typed command runs (after the notice) instead of answering it.
+                    return if no { c } else { self.run_name(line) };
                 }
                 let msg = self
                     .reopen_recovery(&r)
@@ -389,6 +395,77 @@ impl App {
         self.doc_prompt = Some(DocPrompt::Recover(r));
         self.ask_states();
         true
+    }
+
+    /// MEASURED file_commands.recovery_notice: today's one command-line line about the
+    /// recovery copies an earlier session left.
+    pub(super) fn recovery_notice(&self, r: &Recovery) -> String {
+        let folder = self
+            .autosave_settings
+            .as_ref()
+            .map(|s| s.folder.clone())
+            .or_else(|| r.file.parent().map(std::path::Path::to_path_buf));
+        let count = folder
+            .and_then(|f| pending_recoveries(&f).ok())
+            .map_or(1, |v| v.len().max(1));
+        format!(
+            "Unsaved work from an earlier session was kept: {} ({count} recovery file(s)) -- Open it to continue",
+            r.file.display()
+        )
+    }
+
+    /// Another command starts (toolbar, menu, typed or a viewport pick): every prompt
+    /// still waiting is cancelled first, with its own Esc message, so no prompt stays
+    /// silently pending behind the new command (the recovery offer once held every
+    /// later shortcut "busy").
+    pub(super) fn retire_prompts(&mut self) {
+        if self.doc_prompt.is_some() {
+            let _ = self.doc_prompt_cancel();
+        }
+        if self.inserting.is_some() {
+            let _ = self.insert_cancel();
+        }
+        if self.picturing.is_some() || self.picture_wait {
+            let _ = self.picture_cancel();
+        }
+        if self.annotating.is_some() {
+            let _ = self.annotation_cancel();
+        }
+        if self.tooling.is_some() {
+            let _ = self.tool_cancel();
+        }
+        if self.sel_rect_cmd.take().is_some() {
+            self.hud.sel_rect = None;
+            self.hud.cmd.message("Selection cancelled".to_string());
+        }
+        if self.gum_typed.take().is_some() {
+            self.hud.cmd.message("Gumball: cancelled");
+        }
+        if let Some(which) = self.prop_prompt.take() {
+            self.hud.cmd.message(format!("{which}: cancelled"));
+        }
+        if self.renaming.take().is_some() {
+            self.hud.cmd.message("Rename layer: cancelled");
+        }
+        if self.pick_for.is_some() {
+            let _ = self.pick_for_cancel();
+        }
+        if self.gum_menu.strength_prompt {
+            self.gum_menu.strength_prompt = false;
+            self.hud.cmd.message("Gumball: drag strength unchanged");
+        }
+    }
+
+    /// The welcome window closed: a document prompt asked behind it is asked again on
+    /// the now-visible command line.
+    pub fn welcome_closed(&mut self) -> Changed {
+        if self.doc_prompt.is_some() {
+            self.ask_states();
+        }
+        Changed {
+            redraw: true,
+            ..Default::default()
+        }
     }
 
     /// Accepting the recovery offer: the recovery file is staged by the load executor
