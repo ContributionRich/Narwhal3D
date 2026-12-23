@@ -1,13 +1,15 @@
 """Command-local individual-pick provenance; no fake chronology from a selected set."""
+import os
 import sys
 import types
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 ROOT=Path(__file__).resolve().parents[1]
 pkg=types.ModuleType('narwhal3d'); pkg.__path__=[str(ROOT/'narwhal3d')]
 sys.modules.setdefault('narwhal3d',pkg)
-from narwhal3d import curve_inputs as ci
+from narwhal3d import curve_inputs as ci, native_pure
 
 
 class SequenceTests(unittest.TestCase):
@@ -55,6 +57,36 @@ class SequenceTests(unittest.TestCase):
     def test_untracked_membership_refuses(self):
         self.event(self.a,['z-id'],'replace')
         with self.assertRaisesRegex(ci.CurveInputError,'ambiguous'): self.seq.accepted(['z-id','a-id'],self.stamp)
+
+
+    def test_batch_refusal_names_the_fix_and_keeps_the_picks(self):
+        self.event(self.a,['z-id'],'replace')
+        self.event(self.b,['z-id','a-id'],'add',batch=True)
+        self.assertEqual(self.seq.error,
+                         'whole-object selection order is ambiguous; use individual picks or typed names')
+        self.assertEqual(self.seq.picks,[self.a])
+
+    def test_an_outside_refusal_stops_the_order_with_its_own_reason(self):
+        self.event(self.a,['z-id'],'replace')
+        self.seq.invalidate('the pick could not be read')
+        with self.assertRaisesRegex(ci.CurveInputError,'^the pick could not be read$'):
+            self.seq.accepted(['z-id'],self.stamp)
+
+
+class MissingLibraryTests(unittest.TestCase):
+    def test_every_rule_stops_by_name_and_is_not_taken_for_a_bad_curve(self):
+        # Commands skip a CurveInputError for a plain name, so this must not be one.
+        self.assertFalse(issubclass(native_pure.NativeCurveInputError,ci.CurveInputError))
+        ctx=types.SimpleNamespace(geom_by_name=lambda name: None)
+        sequence=ci.PickSequence()
+        calls=(lambda: ci.resolve(ctx,'Rail'), lambda: ci.resolve(ctx,('segment','Rail',0)),
+               lambda: ci.owner_name(('edge','Cone',3)),
+               lambda: ci.reference_from_selection(('Cone','Edge',3)),
+               lambda: sequence.observe(None,[],[],'replace'), lambda: sequence.accepted([],None))
+        with patch.dict(os.environ,{'NARWHAL_PURE_CORE':str(ROOT/'no-such-library')}):
+            for call in calls:
+                with self.assertRaisesRegex(native_pure.NativeCurveInputError,'curve input unavailable'):
+                    call()
 
 
 class IdentityTests(unittest.TestCase):

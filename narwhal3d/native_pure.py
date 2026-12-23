@@ -1497,3 +1497,102 @@ def next_incremental_save_name(
             f"IncrementalSave: {reasons.get(rc, f'native computation failed (code {rc})')}"
         )
     raise NativeIncrementalSaveError("IncrementalSave: output buffer sizing failed")
+
+
+class NativeCurveInputError(NativePureError):
+    """The required Rust curve-input rules are missing, stale, or broke their protocol."""
+
+
+_TEXT = (ctypes.c_char_p, ctypes.c_size_t)
+_I64_MAX = (1 << 63) - 1
+
+
+def _curve_input(name, argtypes, *args):
+    """Call one curve-input rule: 0, or the code of its refusal."""
+    try:
+        code = _pure_fn(f"narwhal_pure_core_curve_input_{name}_v1", argtypes, "curve input")(*args)
+    except RuntimeError as exc:
+        raise NativeCurveInputError(str(exc)) from exc
+    if code < 0:
+        raise NativeCurveInputError(f"curve input {name}: native protocol failure ({code})")
+    return code
+
+
+def _text(value):
+    """``value`` as UTF-8 and its length; null when it is not text."""
+    if not isinstance(value, str):
+        return None, 0
+    data = value.encode("utf-8", "replace")
+    return data, len(data)
+
+
+def curve_input_reference(form, kind, owner, index):
+    """Check a reference: ``form`` 0 object name, 1 stored reference, 2 viewport selection."""
+    whole = type(index) is int
+    bounded = max(-_I64_MAX, min(index, _I64_MAX)) if whole else 0
+    return _curve_input("reference", [ctypes.c_uint32, *_TEXT, *_TEXT, ctypes.c_uint32, ctypes.c_int64],
+                        form, *_text(kind), *_text(owner), whole, bounded)
+
+
+def curve_input_segment(kind, degree, count, vertices, index):
+    """``(refusal, (start, end) or None)`` for one segment; see `curve_input.rs`."""
+    ends = (ctypes.c_double * 6)(*[math.nan] * 6)
+    flat = None if vertices is None else (ctypes.c_double * (3 * count))(*(c for p in vertices for c in p))
+    code = _curve_input("segment", [ctypes.c_uint32, ctypes.c_uint32, ctypes.c_size_t, _DoubleP,
+                                    ctypes.c_uint64, _DoubleP],
+                        kind, degree, count, flat, min(index, _I64_MAX), ends)
+    return code, (tuple(ends[:3]), tuple(ends[3:])) if code == 0 and flat is not None else None
+
+
+def curve_input_edge_owner(has_edges, has_master_key, representation):
+    """``(refusal, is a display proxy)`` for an object an edge is picked on."""
+    proxy = ctypes.c_uint32()
+    code = _curve_input("edge_owner", [ctypes.c_uint32, ctypes.c_uint32, *_TEXT, _UInt32P],
+                        has_edges, has_master_key, *_text(representation), ctypes.byref(proxy))
+    return code, bool(proxy.value)
+
+
+def curve_input_edge_source(proxy, source, has_topology):
+    """May ``source`` supply the edges? Asked before any topology is read."""
+    return _curve_input("edge_source", [ctypes.c_uint32, *_TEXT, ctypes.c_uint32],
+                        proxy, *_text(source), has_topology)
+
+
+def curve_input_edge(proxy, source, ids, index):
+    """May edge ``index`` be taken from a topology with these edge ``ids``?"""
+    return _curve_input("edge", [ctypes.c_uint32, *_TEXT, ctypes.POINTER(ctypes.c_uint64),
+                                 ctypes.c_size_t, ctypes.c_uint64],
+                        proxy, *_text(source), (ctypes.c_uint64 * len(ids))(*ids), len(ids),
+                        min(index, _I64_MAX))
+
+
+def curve_input_pick(same_document, current, picked):
+    """Is a remembered pick stale? ``current`` is its present fingerprint, None when gone."""
+    return _curve_input("pick", [ctypes.c_uint32, *_TEXT, *_TEXT],
+                        same_document, *_text(current), *_text(picked))
+
+
+def _numbered(*groups):
+    """The groups as arrays of small numbers that are equal exactly for equal ids."""
+    numbers = {}
+    return [(ctypes.c_uint32 * len(group))(*(numbers.setdefault(i, len(numbers)) for i in group))
+            for group in groups]
+
+
+def curve_input_observe(accepted, selected, picked, action, batch, refused, restored):
+    """``(refusal, order)``: positions in ``accepted``, where its length is the new pick."""
+    known, chosen, new = _numbered(accepted, selected, [] if picked is None else [picked])
+    order, count = (ctypes.c_uint32 * (len(known) + 1))(), ctypes.c_size_t()
+    code = _curve_input("observe", [_UInt32P, ctypes.c_size_t, _UInt32P, ctypes.c_size_t, ctypes.c_int64,
+                                    ctypes.c_uint32, ctypes.c_uint32, _UInt32P, _SizeP],
+                        known, len(known), chosen, len(chosen), new[0] if len(new) else -1,
+                        {"replace": 0, "add": 1}.get(action, 2),
+                        bool(batch) | bool(refused) << 1 | bool(restored) << 2, order, ctypes.byref(count))
+    return code, order[:count.value]
+
+
+def curve_input_order(accepted, selected, refused, restored):
+    """May the accepted order be used for the present selection?"""
+    known, chosen = _numbered(accepted, selected)
+    return _curve_input("order", [_UInt32P, ctypes.c_size_t, _UInt32P, ctypes.c_size_t, ctypes.c_uint32],
+                        known, len(known), chosen, len(chosen), bool(refused) << 1 | bool(restored) << 2)
