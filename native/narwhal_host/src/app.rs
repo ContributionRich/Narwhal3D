@@ -250,6 +250,9 @@ pub struct App {
     startup: std::collections::VecDeque<StartupJob>,
     /// The load in flight (Open or accepted recovery) and what it becomes when ready.
     loading: Option<(crate::load_open::Pending, lifecycle::LoadKind)>,
+    /// An Open whose staged file is being read and its exact solids rebuilt on a worker
+    /// thread (OCCT sewing of a big file takes minutes; the window keeps drawing).
+    hydrating: Option<lifecycle::Hydrating>,
     /// Open polls from the event loop instead of waiting (the live window sets it).
     pub async_open: bool,
     autosave: Option<(
@@ -1484,6 +1487,7 @@ impl App {
             autosave: None,
             startup: Default::default(),
             loading: None,
+            hydrating: None,
             async_open: false,
             press: None,
             choosing: None,
@@ -2189,6 +2193,15 @@ impl App {
     /// history (no Undo step back to the previous document) and an unmodified document.
     /// Refused, with nothing changed, if the host moved on since the load was requested.
     pub fn commit_loaded(&mut self, h: crate::load_open::Hydrated) -> Result<String, String> {
+        self.commit_loaded_with(h, None)
+    }
+
+    /// [`App::commit_loaded`] with display data already built off the event loop.
+    pub(crate) fn commit_loaded_with(
+        &mut self,
+        h: crate::load_open::Hydrated,
+        display: Option<crate::PreparedDisplay>,
+    ) -> Result<String, String> {
         if h.requested != self.load_revision() {
             return Err(
                 "Open: the document changed while the file was loading; nothing was opened".into(),
@@ -2199,7 +2212,10 @@ impl App {
         }
         let n = h.shown.objects.len();
         self.history = History::with_authority(h.authority);
-        self.scene.replace_document(h.shown);
+        match display {
+            Some(p) => self.scene.install_document(h.shown, p),
+            None => self.scene.replace_document(h.shown),
+        }
         self.generation += 1;
         self.restore_saved_layout();
         Ok(format!("Opened {} ({n} objects)", h.path.display()))
@@ -8145,6 +8161,35 @@ pub(crate) mod tests {
                 ([cvs[0], cvs[1], cvs[2]], [cvs[4], cvs[5], cvs[6]])
             }
             g => panic!("not a line: {g:?}"),
+        }
+    }
+
+    /// Realenv hunt #3, deeper fix: ONE element with an impossible coordinate (a
+    /// floating dock at 1e308) used to fail the whole chrome frame (BadArg), so every
+    /// menu, toolbar and the command line vanished. It is now left out alone.
+    #[test]
+    fn one_impossible_element_never_blanks_the_chrome() {
+        let mut a = App::new(
+            Scene::new(Document::default(), 1280.0, 800.0),
+            Mode::Shaded,
+            800,
+        );
+        a.width = 1280;
+        a.enable_chrome().unwrap();
+        a.resize(1280, 800);
+        let ok = a.hud.encode(1280, 800, &mut mono).unwrap();
+        assert_eq!(a.hud.skipped_items, 0, "a sane frame skips nothing");
+        a.set_dock_open(true);
+        a.hud.chrome_state.dock_float = Some([99999.0, -99999.0, 10.0, 1e308]);
+        let bytes = a
+            .hud
+            .encode(1280, 800, &mut mono)
+            .expect("chrome still draws");
+        assert!(a.hud.skipped_items > 0, "the bad element was left out");
+        let has = |b: &[u8], t: &[u8]| b.windows(t.len()).any(|w| w == t);
+        for t in [&b"File"[..], b"Command"] {
+            assert!(has(&ok, t), "baseline has {:?}", std::str::from_utf8(t));
+            assert!(has(&bytes, t), "chrome kept {:?}", std::str::from_utf8(t));
         }
     }
 

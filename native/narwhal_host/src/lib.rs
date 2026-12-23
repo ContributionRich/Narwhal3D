@@ -43,6 +43,15 @@ use document::Document;
 use render::{Gpu, Mode, Renderer};
 use tess::{Shaded, Wires, P3};
 
+/// An opened document's display data, built off the event loop
+/// ([`Scene::prepare_display`]).
+pub struct PreparedDisplay {
+    exact: exact::Cache,
+    shaded: Shaded,
+    wires: Wires,
+    ppu: f64,
+}
+
 /// A loaded document with its display data and view.
 pub struct Scene {
     pub doc: Document,
@@ -568,14 +577,59 @@ impl Scene {
     /// Top view clipping the fixture's sphere at the default camera. A layout saved
     /// with the file is restored afterwards and wins.
     pub fn replace_document(&mut self, doc: Document) {
+        let prepared = Self::prepare_display(&doc, &self.display_cameras());
+        self.install_document(doc, prepared);
+    }
+
+    /// The cameras an opened document's display is built for (the visible views).
+    pub fn display_cameras(&self) -> Vec<camera::Camera> {
+        self.visible_views()
+            .into_iter()
+            .map(|k| self.views[k].camera)
+            .collect()
+    }
+
+    /// The display data `replace_document` builds for `doc` seen by `cameras`, without a
+    /// scene: an Open runs it on its reader thread (exact solids and their tessellation
+    /// of a big file took seconds to minutes on the event loop). Exactly the sequence
+    /// `replace_document` + `retessellate` ran: a bootstrap pass for the bounds, then the
+    /// view-scaled one.
+    pub fn prepare_display(doc: &Document, cameras: &[camera::Camera]) -> PreparedDisplay {
+        let mut exact = exact::Cache::default();
+        exact.update(doc, BOOTSTRAP_UNITS_PER_PIXEL);
+        let wires = tess::wires(doc, 0.0, &exact);
+        let shaded = tess::shade(doc, &exact, 0.0);
+        let bounds = tess::bounds(&shaded, &wires);
+        let upp = cameras
+            .iter()
+            .map(|cam| match bounds {
+                Some((lo, hi)) => exact::units_per_pixel(cam, lo, hi),
+                None => 1.0 / cam.pixels_per_unit(),
+            })
+            .fold(f64::INFINITY, f64::min);
+        exact.update(doc, upp);
+        let ppu = cameras
+            .iter()
+            .map(|c| c.pixels_per_unit())
+            .fold(0.0, f64::max);
+        let shaded = tess::shade(doc, &exact, crate::exact::TOLERANCE_PX / ppu);
+        let wires = tess::wires(doc, ppu, &exact);
+        PreparedDisplay {
+            exact,
+            shaded,
+            wires,
+            ppu,
+        }
+    }
+
+    /// Swaps in `doc` with display data from [`Scene::prepare_display`].
+    pub fn install_document(&mut self, doc: Document, p: PreparedDisplay) {
         self.doc = doc;
         self.selected.clear();
-        self.exact = exact::Cache::default();
-        self.exact.update(&self.doc, BOOTSTRAP_UNITS_PER_PIXEL);
-        self.wires = tess::wires(&self.doc, 0.0, &self.exact);
-        self.shaded = tess::shade(&self.doc, &self.exact, 0.0);
-        self.wire_ppu = 0.0;
-        self.retessellate();
+        self.exact = p.exact;
+        self.shaded = p.shaded;
+        self.wires = p.wires;
+        self.wire_ppu = p.ppu;
         self.upload_dirty = true;
     }
 

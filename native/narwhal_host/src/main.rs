@@ -1351,10 +1351,10 @@ fn main() {
             headless(args, started)
         } else {
             {
-                let directory = instance_directory()?;
-                match narwhal_platform_host::instance::claim(&directory)
-                    .map_err(|e| format!("Single instance: {e}"))?
-                {
+                let (role, _) =
+                    narwhal_platform_host::instance::claim_first(&instance_directories()?)
+                        .map_err(|e| format!("Single instance: {e}"))?;
+                match role {
                     narwhal_platform_host::instance::Role::Secondary(sender) => {
                         let path = args
                             .file
@@ -1413,6 +1413,27 @@ fn instance_directory() -> Result<PathBuf, String> {
         .and_then(|os| os.data_dir("narwhal3d", |key| std::env::var(key).ok()))
         .map(|p| p.join("native-instance"))
         .map_err(|e| e.to_string())
+}
+
+/// Where the single-instance mailbox may live, in order: the private data folder,
+/// then (when that is unusable, see `instance::claim_first`) the per-user runtime
+/// folder -- `$XDG_RUNTIME_DIR` (0700, per user) on Linux, the per-user temporary
+/// folder on Windows. Never a shared public temporary folder.
+fn instance_directories() -> Result<Vec<PathBuf>, String> {
+    let mut list = vec![instance_directory()?];
+    if std::env::var_os("NARWHAL_HOST_INSTANCE_DIR").is_none() {
+        let runtime = if cfg!(windows) {
+            Some(std::env::temp_dir())
+        } else {
+            std::env::var_os("XDG_RUNTIME_DIR")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        };
+        if let Some(r) = runtime {
+            list.push(r.join("narwhal3d").join("native-instance"));
+        }
+    }
+    Ok(list)
 }
 
 #[cfg(test)]

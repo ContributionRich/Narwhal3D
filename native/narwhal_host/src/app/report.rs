@@ -32,13 +32,27 @@ use std::path::PathBuf;
 /// The attachments the native host can honour, in `panels::report::CHECKS` order.
 pub(super) const AVAILABLE: [bool; 5] = [true, true, true, true, false];
 
-/// The report folder: `NARWHAL3D_REPORT_DIR`, else the source tree's `bug_reports`.
+/// The report folder: `NARWHAL3D_REPORT_DIR`, else `bug_reports` beside the user's
+/// preferences file (the per-user folder resolved at run time, so a packaged or
+/// scratch build never files reports into the tree it was compiled in).
 pub(super) fn report_dir() -> PathBuf {
-    std::env::var_os("NARWHAL3D_REPORT_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bug_reports")
-        })
+    report_dir_from(
+        std::env::var_os("NARWHAL3D_REPORT_DIR").map(PathBuf::from),
+        crate::prefs::path().ok(),
+    )
+}
+
+/// `report_dir` from its inputs. Without a resolvable per-user folder (no HOME), the
+/// working folder's `bug_reports` -- never a path baked in at build time.
+fn report_dir_from(override_dir: Option<PathBuf>, prefs_file: Option<PathBuf>) -> PathBuf {
+    if let Some(dir) = override_dir.filter(|d| !d.as_os_str().is_empty()) {
+        return dir;
+    }
+    prefs_file
+        .as_deref()
+        .and_then(std::path::Path::parent)
+        .map(|d| d.join("bug_reports"))
+        .unwrap_or_else(|| PathBuf::from("bug_reports"))
 }
 
 fn redraw() -> Changed {
@@ -368,6 +382,28 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_report_folder_is_the_user_s_not_the_build_tree_s() {
+        use super::report_dir_from;
+        use std::path::PathBuf;
+        let prefs = Some(PathBuf::from("/home/u/.config/narwhal3d/preferences.json"));
+        assert_eq!(
+            report_dir_from(None, prefs.clone()),
+            PathBuf::from("/home/u/.config/narwhal3d/bug_reports")
+        );
+        assert_eq!(
+            report_dir_from(Some("/tmp/r".into()), prefs.clone()),
+            PathBuf::from("/tmp/r")
+        );
+        assert_eq!(
+            report_dir_from(Some("".into()), prefs),
+            PathBuf::from("/home/u/.config/narwhal3d/bug_reports")
+        );
+        let none = report_dir_from(None, None);
+        assert_eq!(none, PathBuf::from("bug_reports"));
+        assert!(!none.starts_with(env!("CARGO_MANIFEST_DIR")));
+    }
+
     use super::super::tests::typed;
     use super::*;
     use crate::document::Document;
