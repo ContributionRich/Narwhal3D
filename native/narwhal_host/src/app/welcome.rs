@@ -121,6 +121,15 @@ impl WelcomeChannel {
         None
     }
 
+    /// [`poll`](Self::poll), and whether this window should take the keyboard now:
+    /// a published request or the close both hide the welcome window, which held it.
+    pub fn poll_keyboard(&mut self) -> (Option<Vec<String>>, bool) {
+        let was_done = self.done;
+        let lines = self.poll();
+        let take = lines.is_some() || (!was_done && self.done);
+        (lines, take)
+    }
+
     pub fn is_done(&self) -> bool {
         self.done
     }

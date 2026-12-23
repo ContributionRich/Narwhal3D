@@ -21,18 +21,7 @@ impl App {
             });
         }
         if let Some((mode, axis, _)) = &self.gum_typed {
-            use narwhal_host_gumball::Mode as M;
-            // MEASURED ui_core gumball_policy::numeric_prompt (today's
-            // GumballNumericCmd prompt), e.g. "Distance (x):".
-            let name = match mode {
-                M::Move => "move",
-                M::Rotate => "rotate",
-                M::Scale => "scale",
-                M::Scale2D => "scale2d",
-                M::Scale3D => "scale3d",
-                M::Plane => "plane",
-                _ => "",
-            };
+            let name = gumball_mode_name(*mode);
             return Some(
                 narwhal_ui_core::gumball_policy::numeric_prompt(name, Some(*axis as i64))
                     .unwrap_or_else(|| "Value:".into()),
@@ -45,6 +34,29 @@ impl App {
             ));
         }
         None
+    }
+}
+
+/// Today's gumball.py mode name (MOVE = "move", ...), the key of its ui_core
+/// gumball_policy prompts and messages.
+pub(super) fn gumball_mode_name(mode: narwhal_host_gumball::Mode) -> &'static str {
+    use narwhal_host_gumball::Mode as M;
+    match mode {
+        M::Move => "move",
+        M::Rotate => "rotate",
+        M::Scale => "scale",
+        M::Origin => "origin",
+        M::Plane => "plane",
+        M::Scale2D => "scale2d",
+        M::Scale3D => "scale3d",
+        M::Menu => "menu",
+        M::Extrude => "extrude",
+        M::ExtrudeAxis => "extrude_axis",
+        M::ExtrudePlane => "extrude_plane",
+        M::ExtrudeScale => "extrude_scale",
+        M::ExtrudeOpen => "extrude_open",
+        M::ExtrudeBoth => "extrude_both",
+        M::Cut => "cut",
     }
 }
 

@@ -411,11 +411,11 @@ mod window {
     use narwhal_host::app::{Changed, Clipboard};
     use narwhal_host::buttons::{Button, Release};
     use narwhal_host::camera::{MOD_ALT, MOD_CTRL, MOD_SHIFT};
-    use narwhal_ui_core::routing::Key as RKey;
+    use narwhal_host::keys;
     use winit::application::ApplicationHandler;
     use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
     use winit::event_loop::{ActiveEventLoop, EventLoop};
-    use winit::keyboard::{Key, ModifiersState, NamedKey};
+    use winit::keyboard::ModifiersState;
     use winit::window::{Window, WindowId};
 
     struct Live {
@@ -483,50 +483,10 @@ mod window {
         /// no window manager: Ctrl+S and Import typed 2.5 s after SaveAs reached no
         /// window in 1 of 2 runs with a single request).
         refocus_until: Option<Instant>,
+        /// The window has the keyboard focus (winit Focused events).
+        focused: bool,
     }
 
-    /// winit key -> ui_core routing key and its typed text.
-    fn route_key(key: &Key, text: Option<&str>) -> (RKey, String) {
-        let text = text.unwrap_or("").to_string();
-        let k = match key {
-            Key::Named(n) => match n {
-                NamedKey::Enter => RKey::Ret,
-                NamedKey::Tab => RKey::Tab,
-                NamedKey::Escape => RKey::Esc,
-                NamedKey::ArrowUp => RKey::Up,
-                NamedKey::ArrowDown => RKey::Down,
-                NamedKey::ArrowLeft => RKey::Left,
-                NamedKey::ArrowRight => RKey::Right,
-                NamedKey::Home => RKey::Home,
-                NamedKey::End => RKey::End,
-                NamedKey::Backspace => RKey::BackSpace,
-                NamedKey::Delete => RKey::Del,
-                NamedKey::Space => RKey::Space,
-                NamedKey::Insert => RKey::Insert,
-                NamedKey::F2 => RKey::F2,
-                _ => RKey::Other,
-            },
-            Key::Character(c) => match c.to_ascii_lowercase().as_str() {
-                "a" => RKey::A,
-                "c" => RKey::C,
-                "v" => RKey::V,
-                "x" => RKey::X,
-                "y" => RKey::Y,
-                "z" => RKey::Z,
-                _ => RKey::Other,
-            },
-            _ => RKey::Other,
-        };
-        // Control characters (Enter's "\r", Backspace's "\u{8}") are not typed text.
-        let text = if text.chars().any(char::is_control) {
-            String::new()
-        } else {
-            text
-        };
-        (k, text)
-    }
-
-    /// A shortcut key's keymap name ("S", "F1", "DEL"), when it can be one.
     /// X11: give the window the keyboard focus directly. `focus_window` only asks the
     /// window manager (_NET_ACTIVE_WINDOW); with none, or one that refuses, the keys
     /// stayed with the closed chooser (today's app, Blender, sets the input focus itself).
@@ -579,44 +539,95 @@ mod window {
     #[cfg(not(target_os = "linux"))]
     fn take_x11_focus(_: &winit::window::Window, _: bool) {}
 
-    fn shortcut_name(key: &Key) -> Option<String> {
-        match key {
-            Key::Character(c) if c.chars().count() == 1 => Some(c.to_uppercase()),
-            Key::Named(NamedKey::Delete) => Some("DEL".into()),
-            Key::Named(n) => {
-                let f = format!("{n:?}");
-                (f.len() <= 3 && f.starts_with('F') && f[1..].parse::<u8>().is_ok()).then_some(f)
-            }
-            _ => None,
-        }
-    }
-
     impl Win {
         fn now_ms(&self) -> f64 {
             self.started.elapsed().as_secs_f64() * 1e3
-        }
-
-        /// ui_core keymap MOD_* bits.
-        fn shortcut_mods(&self) -> u32 {
-            use narwhal_ui_core::keymap_policy::{MOD_ALT, MOD_CTRL, MOD_OSKEY, MOD_SHIFT};
-            (if self.mods.control_key() { MOD_CTRL } else { 0 })
-                | (if self.mods.shift_key() { MOD_SHIFT } else { 0 })
-                | (if self.mods.alt_key() { MOD_ALT } else { 0 })
-                | (if self.mods.super_key() { MOD_OSKEY } else { 0 })
-        }
-
-        fn routing_mods(&self) -> u32 {
-            use narwhal_ui_core::routing::{ALT, CTRL, OSKEY, SHIFT};
-            (if self.mods.control_key() { CTRL } else { 0 })
-                | (if self.mods.shift_key() { SHIFT } else { 0 })
-                | (if self.mods.alt_key() { ALT } else { 0 })
-                | (if self.mods.super_key() { OSKEY } else { 0 })
         }
 
         fn mods(&self) -> u32 {
             (if self.mods.control_key() { MOD_CTRL } else { 0 })
                 | (if self.mods.shift_key() { MOD_SHIFT } else { 0 })
                 | (if self.mods.alt_key() { MOD_ALT } else { 0 })
+        }
+
+        /// A press in the window while it lacks the keyboard: take it. A window manager
+        /// focuses on click itself; with none (or after the welcome window, which held
+        /// the keyboard, hid) nothing did, and every key -- Delete included -- went
+        /// nowhere (MEASURED: launched through narwhal-welcome on a WM-less X screen,
+        /// the X focus fell back to PointerRoot and no key reached the host even after
+        /// clicking its viewport).
+        fn focus_on_press(&mut self) {
+            if self.focused {
+                return;
+            }
+            keys::log(|| "press while unfocused: taking the keyboard".into());
+            if let Some(live) = &self.live {
+                live.window.focus_window();
+                take_x11_focus(&live.window, false);
+            }
+        }
+
+        fn mouse_input(&mut self, button: MouseButton, state: ElementState) {
+            match (button, state) {
+                (MouseButton::Right, ElementState::Pressed) => {
+                    let (x, y) = self.cursor;
+                    let right = narwhal_host_chrome::PointerButton::Right;
+                    match self.app.nav_press_changed(x, y, right) {
+                        Err(c) => {
+                            self.apply(c);
+                            return;
+                        }
+                        // The press activated another pane: show it now (MEASURED
+                        // today: a right-button hold on Top makes Top active at once).
+                        Ok(c) => self.apply(c),
+                    }
+                    let now = self.now_ms();
+                    self.buttons.press(Button::Right, x, y, now);
+                }
+                (MouseButton::Right, ElementState::Released) => {
+                    let now = self.now_ms();
+                    let c = match self.buttons.release(Button::Right, now) {
+                        Release::Enter => self.app.right_click(),
+                        Release::ContextMenu => self.app.context_menu(),
+                        _ => return,
+                    };
+                    self.apply(c);
+                }
+                (MouseButton::Middle, ElementState::Pressed) => {
+                    let (x, y) = self.cursor;
+                    let middle = narwhal_host_chrome::PointerButton::Middle;
+                    match self.app.nav_press_changed(x, y, middle) {
+                        Err(c) => {
+                            self.apply(c);
+                            return;
+                        }
+                        // The press activated another pane: show it now (MEASURED
+                        // today: a right-button hold on Top makes Top active at once).
+                        Ok(c) => self.apply(c),
+                    }
+                    let now = self.now_ms();
+                    self.buttons.press(Button::Middle, x, y, now);
+                }
+                (MouseButton::Middle, ElementState::Released) => {
+                    let now = self.now_ms();
+                    if self.buttons.release(Button::Middle, now) == Release::MiddleClick {
+                        let c = self.app.middle_click();
+                        self.apply(c);
+                    }
+                }
+                (MouseButton::Left, ElementState::Pressed) => {
+                    let (x, y) = self.cursor;
+                    let (shift, ctrl) = (self.mods.shift_key(), self.mods.control_key());
+                    let c = self.app.press_with(x, y, shift, ctrl);
+                    self.apply(c);
+                }
+                (MouseButton::Left, ElementState::Released) => {
+                    let (x, y) = self.cursor;
+                    let c = self.app.release(x, y);
+                    self.apply(c);
+                }
+                _ => {}
+            }
         }
 
         fn apply(&mut self, mut c: Changed) {
@@ -743,10 +754,22 @@ mod window {
             }
             // Poll the private mailbox even when idle; never overwrite a save prompt.
             if !self.app.file_entry_busy() && self.presented > 0 {
-                let lines = self.welcome.as_mut().and_then(|w| w.poll());
+                let (lines, take) = self
+                    .welcome
+                    .as_mut()
+                    .map_or((None, false), |w| w.poll_keyboard());
+                if take {
+                    // The welcome window held the keyboard and hides now: take it back
+                    // (not every window manager gives it to this window, and none does
+                    // without a window manager).
+                    keys::log(|| "welcome request/close: taking the keyboard".into());
+                    self.app.refocus = true;
+                }
                 if let (Some(lines), Some(w)) = (lines, self.welcome.as_ref()) {
                     let c = self.app.welcome_request(&lines, w);
                     self.apply(c);
+                } else if take {
+                    self.apply(Changed::default());
                 }
             }
             if !self.app.file_entry_busy() {
@@ -988,6 +1011,7 @@ mod window {
                 }
                 WindowEvent::ModifiersChanged(m) => {
                     self.mods = m.state();
+                    keys::log(|| format!("modifiers {:?}", self.mods));
                     let alt = self.mods.alt_key();
                     if alt != self.app.alt {
                         self.app.gumball_alt(alt, std::time::Instant::now());
@@ -999,30 +1023,33 @@ mod window {
                 // gained focus (MEASURED mouse_qa open_fixture: the Enter that closed the
                 // Open chooser arrived so and repeated Open); it is not typed.
                 WindowEvent::KeyboardInput {
-                    is_synthetic: true, ..
-                } => {}
-                WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
-                    // Application shortcuts first (Ctrl+S, F1, Delete on an idle line...).
-                    if let Some(name) = shortcut_name(&event.logical_key) {
-                        if let Some(c) = self.app.shortcut(&name, self.shortcut_mods()) {
-                            self.apply(c);
-                            return;
-                        }
+                    event,
+                    is_synthetic,
+                    ..
+                } => {
+                    let p = narwhal_host::keys::Press {
+                        logical: event.logical_key.clone(),
+                        physical: event.physical_key,
+                        text: event.text.as_ref().map(|t| t.to_string()),
+                        mods: self.mods,
+                        repeat: event.repeat,
+                        preedit: self.preedit,
+                    };
+                    // A synthetic press is winit's report of a key already held when the
+                    // window gained focus (MEASURED mouse_qa open_fixture: the Enter that
+                    // closed the Open chooser arrived so and repeated Open); not typed.
+                    if is_synthetic || !event.state.is_pressed() {
+                        let what = if is_synthetic {
+                            "synthetic (dropped)"
+                        } else {
+                            "release"
+                        };
+                        keys::log(|| keys::describe(&p, what, &self.app.key_focus_name()));
+                        return;
                     }
-                    let (key, mut text) = route_key(&event.logical_key, event.text.as_deref());
-                    // A chord's text is not typed (Alt+X is not "x"), nor a composing key.
-                    if self.mods.control_key()
-                        || self.mods.alt_key()
-                        || self.mods.super_key()
-                        || self.preedit
-                    {
-                        text.clear();
-                    }
-                    let mut mods = self.routing_mods();
-                    if event.repeat {
-                        mods |= narwhal_ui_core::routing::REPEAT;
-                    }
-                    let c = self.app.key(key, mods, &text);
+                    let focus = keys::logging().then(|| self.app.key_focus_name());
+                    let (c, handler) = keys::press(&mut self.app, &p);
+                    keys::log(|| keys::describe(&p, &handler, focus.as_deref().unwrap_or("")));
                     self.apply(c);
                 }
                 WindowEvent::CursorLeft { .. } => {
@@ -1055,66 +1082,12 @@ mod window {
                         );
                     }
                 }
-                WindowEvent::MouseInput { state, button, .. } => match (button, state) {
-                    (MouseButton::Right, ElementState::Pressed) => {
-                        let (x, y) = self.cursor;
-                        let right = narwhal_host_chrome::PointerButton::Right;
-                        match self.app.nav_press_changed(x, y, right) {
-                            Err(c) => {
-                                self.apply(c);
-                                return;
-                            }
-                            // The press activated another pane: show it now (MEASURED
-                            // today: a right-button hold on Top makes Top active at once).
-                            Ok(c) => self.apply(c),
-                        }
-                        let now = self.now_ms();
-                        self.buttons.press(Button::Right, x, y, now);
+                WindowEvent::MouseInput { state, button, .. } => {
+                    if state == ElementState::Pressed {
+                        self.focus_on_press();
                     }
-                    (MouseButton::Right, ElementState::Released) => {
-                        let now = self.now_ms();
-                        let c = match self.buttons.release(Button::Right, now) {
-                            Release::Enter => self.app.right_click(),
-                            Release::ContextMenu => self.app.context_menu(),
-                            _ => return,
-                        };
-                        self.apply(c);
-                    }
-                    (MouseButton::Middle, ElementState::Pressed) => {
-                        let (x, y) = self.cursor;
-                        let middle = narwhal_host_chrome::PointerButton::Middle;
-                        match self.app.nav_press_changed(x, y, middle) {
-                            Err(c) => {
-                                self.apply(c);
-                                return;
-                            }
-                            // The press activated another pane: show it now (MEASURED
-                            // today: a right-button hold on Top makes Top active at once).
-                            Ok(c) => self.apply(c),
-                        }
-                        let now = self.now_ms();
-                        self.buttons.press(Button::Middle, x, y, now);
-                    }
-                    (MouseButton::Middle, ElementState::Released) => {
-                        let now = self.now_ms();
-                        if self.buttons.release(Button::Middle, now) == Release::MiddleClick {
-                            let c = self.app.middle_click();
-                            self.apply(c);
-                        }
-                    }
-                    (MouseButton::Left, ElementState::Pressed) => {
-                        let (x, y) = self.cursor;
-                        let (shift, ctrl) = (self.mods.shift_key(), self.mods.control_key());
-                        let c = self.app.press_with(x, y, shift, ctrl);
-                        self.apply(c);
-                    }
-                    (MouseButton::Left, ElementState::Released) => {
-                        let (x, y) = self.cursor;
-                        let c = self.app.release(x, y);
-                        self.apply(c);
-                    }
-                    _ => {}
-                },
+                    self.mouse_input(button, state);
+                }
                 WindowEvent::MouseWheel { delta, .. } => {
                     let notches = match delta {
                         MouseScrollDelta::LineDelta(_, y) => y as f64,
@@ -1143,7 +1116,13 @@ mod window {
                     let c = self.app.cursor(x, y);
                     self.apply(c);
                 }
+                WindowEvent::Focused(true) => {
+                    keys::log(|| "focused".into());
+                    self.focused = true;
+                }
                 WindowEvent::Focused(false) => {
+                    keys::log(|| "unfocused".into());
+                    self.focused = false;
                     // Releases and modifier changes will not arrive while unfocused.
                     self.buttons.clear();
                     self.mods = ModifiersState::empty();
@@ -1151,7 +1130,10 @@ mod window {
                     let c = self.app.focus_lost();
                     self.apply(c);
                 }
-                WindowEvent::Ime(ime) => match ime {
+                WindowEvent::Ime(ime) => match {
+                    keys::log(|| format!("ime {ime:?}"));
+                    ime
+                } {
                     Ime::Preedit(text, _) => {
                         self.preedit = !text.is_empty();
                         let c = self.app.preedit(&text);
@@ -1270,6 +1252,7 @@ mod window {
             instance,
             welcome: narwhal_host::app::WelcomeChannel::from_env(),
             refocus_until: None,
+            focused: false,
         };
         el.run_app(&mut win).map_err(|e| e.to_string())?;
         // A clean exit: a running Save finished, preferences written, the recovery file

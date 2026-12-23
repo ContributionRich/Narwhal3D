@@ -7505,22 +7505,23 @@ impl App {
             return redraw;
         }
         if !g.moved {
-            // A click on a handle: its typed value (gumball.numeric_kind).
-            use narwhal_host_gumball::Numeric;
+            // A click on a handle: its typed value (gumball.numeric_kind). MEASURED
+            // today's ui._gumball_numeric_begin: the prompt echoes with
+            // " (Shift+Enter reverses)"; a handle with none says why
+            // (gumball.numeric_not_available_message).
+            use narwhal_ui_core::gumball_policy as gp;
+            let name = session_prompt::gumball_mode_name(g.drag.mode);
             match narwhal_host_gumball::numeric_kind(g.drag.mode) {
-                Some(n) => {
-                    let what = match n {
-                        Numeric::Distance => "Distance",
-                        Numeric::Angle => "Angle",
-                        Numeric::Factor => "Scale factor",
-                    };
-                    self.hud.cmd.message(format!("Gumball: type the {what}"));
+                Some(_) => {
+                    let p = gp::numeric_prompt(name, Some(g.axis as i64))
+                        .unwrap_or_else(|| "Value:".into());
+                    self.hud.cmd.message(format!("{p} (Shift+Enter reverses)"));
                     self.gum_typed = Some((g.drag.mode, g.axis, g.widget.frame));
                 }
                 None => self
                     .hud
                     .cmd
-                    .message("Gumball: this handle takes no typed value"),
+                    .message(gp::numeric_not_available_message(name)),
             }
             self.sync();
             return redraw;
@@ -17367,6 +17368,9 @@ mod chrome_availability;
 #[cfg(test)]
 #[path = "app/console_parity_tests.rs"]
 mod console_parity_tests;
+#[cfg(test)]
+#[path = "app/delete_key_tests.rs"]
+mod delete_key_tests;
 #[cfg(test)]
 #[path = "app/intake_cancel_tests.rs"]
 mod intake_cancel_tests;

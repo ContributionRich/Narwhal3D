@@ -132,6 +132,34 @@ impl App {
 
     /// A dialog or a dock text field (Bug Report text, AI field, Library search) has
     /// the keyboard focus, so typing and shortcuts are that field's.
+    /// NARWHAL_LOG_KEYS: where a key would go first, and the state that gates Delete.
+    pub fn key_focus_name(&self) -> String {
+        let target = if self.hud.dialog.is_some() {
+            "dialog"
+        } else if self.text_field_focused() {
+            "dock text field"
+        } else if !self.hud.cmd.preedit().is_empty() {
+            "ime preedit"
+        } else if self.popup_open() {
+            "popup"
+        } else if self
+            .hud
+            .chrome
+            .as_ref()
+            .is_some_and(|c| c.open_menu().is_some())
+        {
+            "menu"
+        } else {
+            "command line"
+        };
+        format!(
+            "{target} line={:?} busy={:?} selected={}",
+            self.hud.cmd.text(),
+            self.busy(),
+            self.scene.selected.len()
+        )
+    }
+
     pub fn text_field_focused(&self) -> bool {
         use narwhal_host_chrome::DockTab;
         let st = &self.hud.chrome_state;
