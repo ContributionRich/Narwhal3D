@@ -60,6 +60,17 @@ impl App {
         if self.text_field_focused() || !self.hud.cmd.preedit().is_empty() || self.popup_open() {
             return None;
         }
+        // An open menubar menu is modal (Blender's menus): it swallows every global
+        // shortcut (MEASURED edge-hunt keys menus_open 09: File open, Ctrl+S opened no
+        // Save in today's app). The menu's own key handling in `App::key` takes it.
+        if self
+            .hud
+            .chrome
+            .as_ref()
+            .is_some_and(|c| c.open_menu().is_some())
+        {
+            return None;
+        }
         // Ctrl+M: maximize or restore the active viewport (a view change; it may run
         // during a command).
         if key == "M" && mods == narwhal_ui_core::keymap_policy::MOD_CTRL {
@@ -241,6 +252,21 @@ impl App {
             return c;
         }
         if let Some((x, y)) = self.cursor {
+            // MEASURED today's `claim_shell_band_right_click`: a right click on the
+            // command line or on the status bar outside a pane is claimed and does
+            // nothing (edge hunt mouse #3: native repeated the last command).
+            if self.hud.chrome.is_some() {
+                let r = narwhal_host_chrome::Chrome::regions_state(
+                    self.width,
+                    self.height,
+                    &self.hud.chrome_state,
+                );
+                let ly = self.height as f64 - y;
+                let inside = |q: [f64; 4]| x >= q[0] && x < q[2] && ly >= q[1] && ly < q[3];
+                if inside(r.console) || inside(r.status) {
+                    return Changed::default();
+                }
+            }
             if let Some(c) = self.title_menu(x, y) {
                 return c;
             }

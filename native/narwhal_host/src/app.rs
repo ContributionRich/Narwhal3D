@@ -159,6 +159,9 @@ pub struct App {
     renaming: Option<narwhal_host_document::Id>,
     /// (time, row) of the last press on a layer NAME (double-click timing).
     layer_click: (f64, i64),
+    /// (time, what) of the last press on a toolbar button or status pane: the second
+    /// press of a double-click there is ignored (edge hunt mouse #8).
+    pub(crate) chrome_click: (f64, String),
     /// The selection and document state the Properties Details rows were measured for.
     details_key: Option<(Vec<narwhal_host_document::Id>, usize)>,
     /// What the Properties selection rows were last built for (ids, document revision):
@@ -1429,6 +1432,7 @@ impl App {
             lock: None,
             renaming: None,
             layer_click: (0.0, -1),
+            chrome_click: (0.0, String::new()),
             details_key: None,
             selection_rows_key: None,
             prop_prompt: None,
@@ -5833,6 +5837,7 @@ impl App {
     /// today's app where leaving a button drops its tooltip (PARITY2 a: a stale
     /// tooltip stayed when the pointer left over the window edge).
     pub fn cursor_left(&mut self) -> Changed {
+        self.hud.status_tip = None;
         let _ = self.chrome_input(ChromeInput::PointerMove {
             x: -1.0e6,
             y: -1.0e6,
@@ -5844,6 +5849,21 @@ impl App {
     }
 
     pub fn cursor(&mut self, x: f64, y: f64) -> Changed {
+        let mut c = self.cursor_moved(x, y);
+        // Today's status-pane tooltip follows the pointer onto a button pane, and goes
+        // with any press, menu or popup.
+        let tip = (self.hud.chrome.as_ref().is_some_and(|c| c.open_menu().is_none())
+            && self.hud.choose_popup.is_none()
+            && self.hud.status_button_at(x, y, self.width, self.height))
+        .then_some((x, y));
+        if tip.is_some() != self.hud.status_tip.is_some() {
+            c.redraw = true;
+        }
+        self.hud.status_tip = tip;
+        c
+    }
+
+    fn cursor_moved(&mut self, x: f64, y: f64) -> Changed {
         if self.hud.cmd.pointer_dragging() {
             self.hud.command_pointer(x, y, self.height, true);
             return Changed {
@@ -6295,6 +6315,38 @@ impl App {
     }
 
     /// Left press with Shift / Ctrl (Alt comes from [`App::alt`]).
+    /// MEASURED (edge hunt mouse clicks_multi): today's toolbar buttons and status
+    /// panes act on the first press of a double-click only -- Blender sends the second
+    /// as a DOUBLE_CLICK -- so a double-click on Ortho toggles it once, and one on a
+    /// command button does not cancel the command it started (today's console shows
+    /// only its help line again, no "cancelled": edge hunt clicks_multi 10). Returns
+    /// what was double-pressed ("tool:<i>" / "status:<pane>").
+    fn double_press_ignored(&mut self, x: f64, y: f64) -> Option<String> {
+        let ly = self.height as f64 - y;
+        let what = match self.hud.chrome.as_ref().and_then(|c| c.frame().hit(x, ly)) {
+            Some(
+                narwhal_host_chrome::Target::Tool(i) | narwhal_host_chrome::Target::ToolFlyout(i),
+            ) => Some(format!("tool:{i}")),
+            Some(_) => None,
+            None => self
+                .hud
+                .status_pane_at(x, y, self.width, self.height)
+                .map(|p| format!("status:{p}")),
+        };
+        let Some(what) = what else {
+            self.chrome_click = (0.0, String::new());
+            return None;
+        };
+        let t = layers_edit::now();
+        let (t0, last) = std::mem::replace(&mut self.chrome_click, (t, what.clone()));
+        if last == what && t - t0 <= 0.5 {
+            // A third press starts a new click.
+            self.chrome_click = (0.0, String::new());
+            return Some(what);
+        }
+        None
+    }
+
     pub fn press_with(&mut self, x: f64, y: f64, shift: bool, ctrl: bool) -> Changed {
         // One press is one QA console event (a Box height pick is re-echoed as the
         // box's top corner once the command resolves it: log only that).
@@ -6305,6 +6357,9 @@ impl App {
     }
 
     fn press_event(&mut self, x: f64, y: f64, shift: bool, ctrl: bool) -> Changed {
+        // Every press counts toward the double-click timing (a popup row picked in
+        // between is a different click).
+        let double = self.double_press_ignored(x, y);
         self.cursor = Some((x, y));
         self.press = None;
         if let Some(c) = self.dialog_input(narwhal_host_chrome::DialogInput::Down { x, y }) {
@@ -6491,6 +6546,23 @@ impl App {
                 redraw: true,
                 ..Default::default()
             };
+        }
+        if let Some(what) = double {
+            // A command button: its running command says its help line again.
+            let name = self.runner.active_name().map(str::to_string);
+            if let (true, Some(name)) = (what.starts_with("tool:"), name) {
+                let pre = format!("{name}: ");
+                let help = self.hud.cmd.transcript().iter().rev().find(|l| l.starts_with(&pre)).cloned();
+                if let Some(help) = help {
+                    self.hud.cmd.message(help);
+                    self.sync();
+                    return Changed {
+                        redraw: true,
+                        ..Default::default()
+                    };
+                }
+            }
+            return Changed::default();
         }
         let input = ChromeInput::PointerDown {
             x,
@@ -8024,7 +8096,7 @@ impl App {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::document::{Document, NurbsCurve};
     use narwhal_ui_core::routing::{CTRL, SHIFT};
@@ -8032,11 +8104,11 @@ mod tests {
     pub(super) const W: u32 = 640;
     pub(super) const H: u32 = 400;
 
-    pub(super) fn mono(t: &str, _: f64) -> f64 {
+    pub(crate) fn mono(t: &str, _: f64) -> f64 {
         t.chars().count() as f64 * 7.0
     }
 
-    pub(super) fn app() -> App {
+    pub(crate) fn app() -> App {
         let mut scene = Scene::new(Document::default(), W as f64, ui::viewport_height(H) as f64);
         // The single-view tests run in the maximized Perspective view.
         scene.maximize(true);
@@ -8048,7 +8120,7 @@ mod tests {
         a
     }
 
-    pub(super) fn typed(a: &mut App, s: &str) {
+    pub(crate) fn typed(a: &mut App, s: &str) {
         a.type_text(s);
         a.hud.encode(W, H, &mut mono).unwrap();
     }

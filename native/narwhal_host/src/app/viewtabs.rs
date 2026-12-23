@@ -109,7 +109,12 @@ impl App {
 
     /// The wheel over the strip: the next / previous viewport tab; `None` off the strip.
     pub(super) fn tab_wheel(&mut self, x: f64, y: f64, notches: f64) -> Option<Changed> {
-        self.hud.view_tab_at(x, y)?;
+        if self.hud.view_tab_at(x, y).is_none() {
+            // MEASURED (edge hunt mouse wheel_regions 06): a wheel over the empty strip
+            // after the tabs changes nothing in today's app -- it neither cycles the
+            // tabs nor zooms (or activates) the pane under the strip.
+            return self.hud.in_view_tab_strip(x, y).then(Changed::default);
+        }
         let views: Vec<usize> = self.hud.marks.tabs.iter().filter_map(|t| t.1).collect();
         let pos = views.iter().position(|&k| k == self.scene.active)?;
         let n = views.len() as i64;
@@ -152,6 +157,26 @@ mod tests {
         let i = a.hud.marks.tabs.iter().position(|t| t.0 == label).unwrap();
         let r = a.hud.view_tab_boxes()[i];
         ((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0)
+    }
+
+    /// Edge hunt mouse #6: a wheel notch over the empty tab strip after "+" leaves the
+    /// active view and every camera alone (native activated and zoomed Front).
+    #[test]
+    fn wheel_over_the_empty_tab_strip_changes_nothing() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        let plus = a.hud.view_tab_boxes().last().copied().unwrap();
+        let (x, y) = (plus[2] + 200.0, (plus[1] + plus[3]) / 2.0);
+        assert!(a.hud.view_tab_at(x, y).is_none());
+        assert!(a.scene.view_at(x, y).is_some(), "a pane lies under the strip");
+        let cams: Vec<_> = a.scene.views.iter().map(|v| v.camera).collect();
+        for n in [-1.0, 1.0] {
+            a.cursor(x, y);
+            a.wheel(x, y, n, 0);
+        }
+        assert_eq!(a.scene.active, 0);
+        let after: Vec<_> = a.scene.views.iter().map(|v| v.camera).collect();
+        assert!(cams == after, "no camera moved");
     }
 
     #[test]

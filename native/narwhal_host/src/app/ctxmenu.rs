@@ -349,8 +349,16 @@ impl App {
         self.open_menu(labels, actions, look)
     }
 
-    /// A stationary middle click: the recent-commands popup, most recent first.
+    /// A stationary middle click. MEASURED today's `NARWHAL_OT_navigate_mmb`: in the
+    /// default "Manipulate view" mode a click is a pan that did not move -- nothing
+    /// happens (no popup, no message). The recent-commands popup is the other MMB
+    /// mode ([`Self::recent_commands_popup`]), not the default.
     pub fn middle_click(&mut self) -> Changed {
+        Changed::default()
+    }
+
+    /// The recent-commands popup (the "popup menu" MMB mode), most recent first.
+    pub fn recent_commands_popup(&mut self) -> Changed {
         let recent = self.hud.cmd.recent().to_vec();
         if recent.is_empty() {
             self.hud.cmd.message("No recent commands yet");
@@ -657,12 +665,17 @@ mod tests {
         a.cursor(300.0, 200.0);
         // A fresh command line has nothing to list: no popup, a message.
         a.hud.cmd = crate::cmdline::CommandLine::new();
-        a.middle_click();
+        a.recent_commands_popup();
         assert!(a.hud.choose_popup.is_none(), "nothing to list yet");
         typed(&mut a, "Line\n0,0,0\n4,0,0\n");
         typed(&mut a, "Circle\n0,0,0\n2\n");
         typed(&mut a, "Line\n0,1,0\n4,1,0\n");
-        a.middle_click();
+        // Edge hunt mouse #2: a plain middle click (default mode) does nothing.
+        let said = a.hud.cmd.transcript().len();
+        assert_eq!(a.middle_click(), Changed::default());
+        assert!(a.hud.choose_popup.is_none(), "no popup by default");
+        assert_eq!(a.hud.cmd.transcript().len(), said, "no message");
+        a.recent_commands_popup();
         assert_eq!(labels(&a), ["Line", "Circle"]);
         pick(&mut a, "Circle");
         assert_eq!(a.runner.active_name(), Some("Circle"));
