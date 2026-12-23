@@ -41,6 +41,14 @@ pub(super) enum LoadKind {
 
 /// An Open being hydrated off the event-loop thread: the worker's result and the file.
 /// Dropping it (Esc, shutdown, another Open) discards the result when it arrives.
+///
+/// Thread safety (why no kernel lock is needed): the worker owns everything it builds
+/// until the hand-off through the channel, so the event loop makes no kernel call on
+/// those objects before then. geometry_core is byte-in/byte-out -- every call decodes
+/// its own OCCT shapes and no shape handle outlives a call or crosses threads; its
+/// result caches hold bytes behind mutexes, keyed by the full input. openNURBS runs
+/// behind host_document's one process lock; supervised replays are separate processes.
+/// `main_thread_kernel_work_during_a_heavy_open_is_unchanged` holds this.
 pub(crate) struct Hydrating {
     result: std::sync::mpsc::Receiver<HydrateResult>,
     path: PathBuf,

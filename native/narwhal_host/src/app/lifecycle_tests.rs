@@ -245,22 +245,7 @@ fn sweep_removes_only_dead_sessions_stages() {
 #[cfg(feature = "exact")]
 #[test]
 fn a_heavy_open_never_blocks_the_event_loop() {
-    let file = scratch("heavy.3dm");
-    let mut src = app();
-    for k in 0..HEAVY_SOLIDS {
-        let x = (k % 20) as f64 * 10.0;
-        let y = (k / 20) as f64 * 10.0;
-        typed(
-            &mut src,
-            &format!("Box\n{x},{y},0\n{},{},0\n4\n", x + 3.0, y + 2.0),
-        );
-        typed(
-            &mut src,
-            &format!("Cylinder\n{},{},-1\n0.5\n6\n", x + 1.5, y + 1.0),
-        );
-    }
-    let auth = src.history.authority.as_mut().unwrap();
-    auth.save(&file).unwrap();
+    let file = heavy_file("heavy.3dm");
     let n = direct_count(&file);
     assert_eq!(n, 2 * HEAVY_SOLIDS);
     // The blocking Open (scripts, tests): read + display build on the calling thread.
@@ -294,6 +279,100 @@ fn a_heavy_open_never_blocks_the_event_loop() {
         longest * 4 < blocking,
         "a job turn took {longest:?} of the {blocking:?} read: the reader ran on the event loop"
     );
+    std::fs::remove_dir_all(file.parent().unwrap()).ok();
+}
+
+/// Builds the synthetic heavy .3dm (boxes and cylinders, exact masters).
+#[cfg(feature = "exact")]
+fn heavy_file(name: &str) -> PathBuf {
+    let file = scratch(name);
+    let mut src = app();
+    for k in 0..HEAVY_SOLIDS {
+        let x = (k % 20) as f64 * 10.0;
+        let y = (k / 20) as f64 * 10.0;
+        typed(
+            &mut src,
+            &format!("Box\n{x},{y},0\n{},{},0\n4\n", x + 3.0, y + 2.0),
+        );
+        typed(
+            &mut src,
+            &format!("Cylinder\n{},{},-1\n0.5\n6\n", x + 1.5, y + 1.0),
+        );
+    }
+    src.history.authority.as_mut().unwrap().save(&file).unwrap();
+    file
+}
+
+/// The background Open shares no kernel state with the event loop: geometry_core is
+/// byte-in/byte-out (every call builds its own shapes; its caches hold bytes behind
+/// mutexes), openNURBS is behind host_document's one lock, and the opened objects stay on
+/// the reader until hand-off. So main-thread kernel work while an Open is in flight --
+/// re-tessellating an existing exact solid at two view scales, replaying a recipe --
+/// gives exactly the bytes it gives alone, every time.
+#[cfg(feature = "exact")]
+#[test]
+fn main_thread_kernel_work_during_a_heavy_open_is_unchanged() {
+    let file = heavy_file("heavy-concurrent.3dm");
+    // The main thread's own document: an exact sphere and cylinder.
+    let mut b = app();
+    typed(&mut b, "Sphere\n0,0,0\n2\n");
+    typed(&mut b, "Cylinder\n5,0,0\n1\n3\n");
+    let zoom = |b: &mut App, far: bool| {
+        let r = if far { 200.0 } else { 3.0 };
+        b.scene.camera_mut().zoom_extents([-r, -r, -r], [r, r, r]);
+        assert!(b.scene.refresh_wires(), "the view change re-tessellates");
+        (
+            b.scene.shaded.positions.clone(),
+            b.scene.wires.points.clone(),
+        )
+    };
+    let near = zoom(&mut b, false);
+    let far = zoom(&mut b, true);
+    assert_ne!(
+        near.0.len(),
+        far.0.len(),
+        "the two scales tessellate differently"
+    );
+    let recipe = b
+        .history
+        .authority
+        .as_ref()
+        .unwrap()
+        .doc
+        .objects()
+        .find_map(|o| o.geometry.recipe().map(str::to_owned))
+        .expect("an exact solid records its recipe");
+    let replayed = crate::exact::replay(&recipe).unwrap();
+
+    let mut a = app();
+    a.async_open = true;
+    typed(&mut a, &format!("Open {}\n", file.display()));
+    let mut overlapped = 0;
+    let deadline = Instant::now() + Duration::from_secs(300);
+    while a.jobs_pending() {
+        if a.hydrating.is_some() {
+            assert_eq!(
+                zoom(&mut b, false),
+                near,
+                "near re-tessellation during the open"
+            );
+            assert_eq!(
+                zoom(&mut b, true),
+                far,
+                "far re-tessellation during the open"
+            );
+            assert_eq!(crate::exact::replay(&recipe).unwrap(), replayed);
+            overlapped += 1;
+        }
+        a.service_jobs();
+        assert!(Instant::now() < deadline, "the open did not finish");
+    }
+    assert!(
+        overlapped >= 3,
+        "kernel work overlapped the reader {overlapped} times"
+    );
+    assert!(last(&a).starts_with("Opened"), "{}", last(&a));
+    assert_eq!(a.scene.doc.objects.len(), 2 * HEAVY_SOLIDS);
     std::fs::remove_dir_all(file.parent().unwrap()).ok();
 }
 
