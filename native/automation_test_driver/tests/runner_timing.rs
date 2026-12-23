@@ -386,8 +386,9 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // #1253: - the obsolete CAD boundary-wire patcher compile/test.
 // g43 K1: the five geometry-core movability/cap suites run cargo tests (reviewed replacements).
 // g44 K1: - spike/test_surfacing_probe.py (native witness; reviewed replacement).
+// #1237: - spike/test_native_fillet.py (its adapter is retired; command_core/tests/fillet.rs).
 const REVIEWED_DISPATCH_SHA: &str =
-    "39b28722ba9d22791c78dcce7fef496989525978fe7e6f6d3469060ff349cf61";
+    "8771008bf364e96c14a5574b3f4094b89b173f7f165507950c848cce8068726b";
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
@@ -417,7 +418,7 @@ const REVIEWED_DISPATCH_SHA: &str =
 // g37-hooks: + native hooks harness (R1-R3) and the R4 command-bar UI-core paint suite.
 // #381: + Rust UI-core gumball policy suite.
 // #1051: + curve offset/split/trim modeling batch host suite (BLENDER_SUITES).
-const REVIEWED_ADDITIONS: [&str; 160] = [
+const REVIEWED_ADDITIONS: [&str; 159] = [
     r#"    run "Rust welcome entry build" cargo +1.95.0 build --release \
         --manifest-path native/welcome/Cargo.toml --locked --offline
 "#,
@@ -728,8 +729,6 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
     r#"    spike/test_ground_shadow.py
 "#,
     r#"    spike/test_cut_policy.py
-"#,
-    r#"    spike/test_native_fillet.py
 "#,
     r#"    spike/test_tangent_circle.py
 "#,

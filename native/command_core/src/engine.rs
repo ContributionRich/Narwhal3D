@@ -6698,6 +6698,12 @@ impl Session {
                 Some(cursor) => polyline_curves(self.box_preview(cursor)),
                 None => Vec::new(),
             },
+            // Fillet Dynamic=Yes: the arc, then the trimmed curves.
+            (_, Some(CommandId::Fillet)) => polyline_curves(
+                self.corner
+                    .preview(&self.protocol, self.preview_cursor)
+                    .unwrap_or_default(),
+            ),
             _ => Vec::new(),
         }
     }
@@ -6755,7 +6761,7 @@ impl Session {
         let mut next = self.clone();
         match self.command {
             Some(CommandId::Extend) => next.extend.set_preview_cursor(cursor)?,
-            Some(CommandId::Rectangle | CommandId::Plane | CommandId::Box) => {
+            Some(CommandId::Rectangle | CommandId::Plane | CommandId::Box | CommandId::Fillet) => {
                 if cursor.iter().any(|v| !v.is_finite()) {
                     return Err(Error::Malformed);
                 }
