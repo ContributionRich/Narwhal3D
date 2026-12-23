@@ -665,8 +665,9 @@ class LibraryTests(unittest.TestCase):
         plane = r3.Plane(r3.Point3d(100, 20, 10), r3.Vector3d(0, 1, 0), r3.Vector3d(-1, 0, 0))
         target = Context()
         names = lib.insert_asset(target, asset, plane=plane)
-        low, high = occt.tight_bbox(kernel.master_of(target.geom_by_name(names[0])))
-        for got, want in zip((*low, *high), (49.2, -5.4, 10.0, 150.8, 45.4, 162.4)):
+        box = target.geom_by_name(names[0]).GetBoundingBox()
+        got_box = (box.Min.X, box.Min.Y, box.Min.Z, box.Max.X, box.Max.Y, box.Max.Z)
+        for got, want in zip(got_box, (49.2, -5.4, 10.0, 150.8, 45.4, 162.4)):
             self.assertAlmostEqual(got, want, places=6)
         for bad in (dict(plane=types.SimpleNamespace(origin=(0, 0, 0), xaxis=(1, 0, 0),
                                                      yaxis=(-2, 0, 0))),
