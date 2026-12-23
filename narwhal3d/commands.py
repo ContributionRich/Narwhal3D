@@ -17,7 +17,6 @@ import rhino3dm as r3
 
 from . import bridge
 from . import curve_inputs
-from . import coil
 from . import handlecurve
 # a NURBS curve's order, knots and control points in one rhino3dm call (the Offset
 # preview's memo key reads them every frame).
@@ -6946,7 +6945,7 @@ class CatenaryCmd(Command):
                 planned = native_coil.catenary_mode_plan(
                     mode, *self.args[:4], _document_tolerance(ctx))
                 apex = planned[4]
-            curve, deviation = coil.curve_from_plan(planned[:4]), planned[3]
+            curve, deviation = native_coil.plan_curve(planned), planned[3]
         except ValueError as exc:
             return f"Catenary: {exc}", True
         output = self.opt.get("Output", "Smooth")
@@ -7079,8 +7078,8 @@ class _CoilCmd(Command):
                 raise ValueError("Pitch must be greater than zero")
         else:
             turns_or_pitch = float(self.opt.get("Turns", self.DEFAULT_TURNS))
-            if not math.isfinite(turns_or_pitch) or turns_or_pitch <= 0.0 or turns_or_pitch > coil.MAX_TURNS:
-                raise ValueError(f"Turns must be greater than zero and at most {coil.MAX_TURNS:g}")
+            if not math.isfinite(turns_or_pitch) or turns_or_pitch <= 0.0 or turns_or_pitch > native_coil.MAX_TURNS:
+                raise ValueError(f"Turns must be greater than zero and at most {native_coil.MAX_TURNS:g}")
         tol = _document_tolerance(ctx)
         return order, knots, cvs, rational, radial, turns_or_pitch, use_pitch, tol
 
@@ -7341,9 +7340,10 @@ class HelixCmd(_StickySizeMixin, _CoilCmd):
                 radius = self._radius(self.args[1])
                 order, knots, cvs, rational, radial, turns_or_pitch, use_pitch, tol = (
                     self._prepare_around_curve(ctx))
-                curve, deviation, axis_length, turns = coil.make_curve_around_curve(
+                planned = native_coil.plan_around_curve(
                     order, knots, cvs, rational, radial, radius, radius,
                     turns_or_pitch, use_pitch, self._reverse_twist, tol)
+                axis_length, turns = planned[4:]
             else:
                 start, end = self._axis_end(ctx)
                 axis_length = math.dist(start, end)
@@ -7352,9 +7352,10 @@ class HelixCmd(_StickySizeMixin, _CoilCmd):
                 radius = self._radius(self.args[2])
                 turns = self._turn_count(axis_length)
                 radial = self._radial_direction(ctx, start, end)
-                curve, deviation = coil.make_curve(
+                planned = native_coil.plan(
                     start, end, radial, radius, radius, turns,
                     self._reverse_twist, _document_tolerance(ctx))
+            curve, deviation = native_coil.plan_curve(planned), planned[3]
         except ValueError as exc:
             return f"Helix: {exc}", True
         _, display_name = ctx.add_geometry(curve, "Helix")
@@ -7458,9 +7459,10 @@ class SpiralCmd(_StickySizeMixin, _CoilCmd):
                 radius1 = self._radius(self.args[2], self._around_size_modes.get(2))
                 order, knots, cvs, rational, radial, turns_or_pitch, use_pitch, tol = (
                     self._prepare_around_curve(ctx))
-                curve, deviation, axis_length, turns = coil.make_curve_around_curve(
+                planned = native_coil.plan_around_curve(
                     order, knots, cvs, rational, radial, radius0, radius1,
                     turns_or_pitch, use_pitch, self._reverse_twist, tol)
+                axis_length, turns = planned[4:]
             else:
                 start, end = self._axis_end(ctx)
                 axis_length = math.dist(start, end)
@@ -7472,9 +7474,10 @@ class SpiralCmd(_StickySizeMixin, _CoilCmd):
                 radius1 = self._radius(self.args[3])
                 turns = self._turn_count(axis_length)
                 radial = self._radial_direction(ctx, start, end)
-                curve, deviation = coil.make_curve(
+                planned = native_coil.plan(
                     start, end, radial, radius0, radius1, turns,
                     self._reverse_twist, _document_tolerance(ctx), self._flat)
+            curve, deviation = native_coil.plan_curve(planned), planned[3]
         except ValueError as exc:
             return f"Spiral: {exc}", True
         _, display_name = ctx.add_geometry(curve, "Spiral")

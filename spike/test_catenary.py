@@ -25,7 +25,6 @@ def load(name):
 
 load("cplane")
 load("bridge")
-load("coil")
 native_coil = load("native_coil")
 model = load("model")
 load("options")

@@ -17,7 +17,7 @@ import rhino3dm as r3
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from narwhal3d import bridge, coil, kernel, narwhal_document, native_document  # noqa: E402
+from narwhal3d import bridge, kernel, narwhal_document, native_coil, native_document  # noqa: E402
 from narwhal3d.kernel import occt_backend  # noqa: E402
 from narwhal3d.model import NarwhalModel  # noqa: E402
 
@@ -395,10 +395,10 @@ with tempfile.TemporaryDirectory(prefix="narwhal-document-") as directory:
 with tempfile.TemporaryDirectory(prefix="narwhal-coils-") as directory:
     root = Path(directory)
     source = NarwhalModel()
-    helix, _ = coil.make_curve((0, 0, 0), (0, 0, 5), (1, 0, 0),
-                               1.0, 1.0, 2.0, tolerance=0.001)
-    spiral, _ = coil.make_curve((10, 0, 0), (10, 0, 5), (1, 0, 0),
-                                1.0, 3.0, 2.0, tolerance=0.001)
+    helix = native_coil.plan_curve(native_coil.plan(
+        (0, 0, 0), (0, 0, 5), (1, 0, 0), 1.0, 1.0, 2.0, False, 0.001))
+    spiral = native_coil.plan_curve(native_coil.plan(
+        (10, 0, 0), (10, 0, 5), (1, 0, 0), 1.0, 3.0, 2.0, False, 0.001))
     source.add_object(helix, "HelixAcceptance", 0)
     source.add_object(spiral, "SpiralAcceptance", 0)
     three_dm = root / "coils.3dm"

@@ -115,10 +115,10 @@ pub const DEFAULT_RADIUS0: f64 = 1.0;
 /// MEASURED (`SpiralCmd._sticky_defaults`): initial second radius display default.
 pub const DEFAULT_RADIUS1: f64 = 0.0;
 
-/// MEASURED (`narwhal3d/coil.py`): default NURBS fitting tolerance.
+/// MEASURED (`narwhal3d/native_coil.py`): default NURBS fitting tolerance.
 pub const DEFAULT_TOLERANCE: f64 = 0.01;
 
-/// MEASURED (`narwhal3d/coil.py::MAX_TURNS`): maximum supported coil turns.
+/// MEASURED (`narwhal3d/native_coil.py::MAX_TURNS`): maximum supported coil turns.
 pub const MAX_TURNS: f64 = 1_000.0;
 
 /// MEASURED (`narwhal3d/commands.py`): degenerate axis length threshold.

@@ -6172,7 +6172,7 @@
       "symbols": [
         "CatenaryCmd"
       ],
-      "bytes": 4194,
+      "bytes": 4192,
       "native_adapter": null,
       "native_replacement": "native/command_core/src/catenary_command_v1.rs CatenarySessionV1",
       "status": "twin",
@@ -6187,7 +6187,7 @@
         ]
       },
       "issue": 693,
-      "note": "Offline V1 command-session and typed-packet foundation for Catenary (#693); 0 B retired pending qualified SDK curve/point consumer and actual-host Undo/reload checks. Exact CatenaryCmd AST segment = 4194 bytes (on_option_set 190 B, _enter_default 847 B, execute 1433 B, class/steps/options 1724 B)."
+      "note": "Offline V1 command-session and typed-packet foundation for Catenary (#693); 0 B retired pending qualified SDK curve/point consumer and actual-host Undo/reload checks. Exact CatenaryCmd AST segment = 4192 bytes (on_option_set 190 B, _enter_default 847 B, execute 1431 B, class/steps/options 1724 B)."
     },
     {
       "id": "purge-layers-groups-materials-session",
@@ -8934,7 +8934,7 @@
         "HelixCmd",
         "SpiralCmd"
       ],
-      "bytes": 24946,
+      "bytes": 25128,
       "native_adapter": null,
       "native_replacement": "native/command_core/src/coil_command_v1.rs coil_command_v1::Session",
       "status": "twin",
@@ -12819,7 +12819,46 @@
         ]
       },
       "issue": 1299,
-      "note": "The module only forwarded to native_coil and built the curve with coil.curve_from_plan; its force_native no-op is gone. Expected values are cosh 1, sinh 1 and cosh 0.5 for a chain of span 2 and parameter 1, not captured output."
+      "note": "The module only forwarded to native_coil and built the curve with coil.curve_from_plan (native_coil.plan_curve since #1298); its force_native no-op is gone. Expected values are cosh 1, sinh 1 and cosh 0.5 for a chain of span 2 and parameter 1, not captured output."
+    },
+    {
+      "id": "coil-planning-module",
+      "python_file": "narwhal3d/coil.py",
+      "symbols": [
+        "MAX_TURNS",
+        "MAX_SPANS_PER_TURN",
+        "plan",
+        "curve_from_plan",
+        "make_curve",
+        "plan_around_curve",
+        "make_curve_around_curve"
+      ],
+      "bytes": 2690,
+      "native_adapter": "narwhal3d/native_coil.py",
+      "native_replacement": "native/pure_core/src/coil.rs narwhal_pure_core_coil_plan and narwhal_pure_core_coil_around_curve_plan",
+      "status": "retired",
+      "reachable": "none: the whole module is deleted; HelixCmd and SpiralCmd call native_coil.plan and native_coil.plan_around_curve, which raise a named RuntimeError when the library is missing or incompatible",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/coil_golden.rs",
+          "spike/test_coil_owned.py",
+          "spike/test_coil_around_curve.py",
+          "spike/test_catenary_owned.py",
+          "spike/test_helix.py",
+          "spike/test_spiral.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/coil.rs span handles a quarter of the span instead of a third: half_turn_helix_poles_and_knots_worked_out_by_hand and half_turn_spiral_poles_and_knots_worked_out_by_hand RED, restored GREEN",
+          "native/pure_core/src/coil.rs axial part of the radial direction kept: half_turn_helix_poles_and_knots_worked_out_by_hand and half_turn_spiral_poles_and_knots_worked_out_by_hand RED, restored GREEN",
+          "native/pure_core/src/coil.rs reverse ignored: half_turn_spiral_poles_and_knots_worked_out_by_hand RED, restored GREEN",
+          "native/pure_core/src/coil.rs flat ignored: half_turn_spiral_poles_and_knots_worked_out_by_hand RED, restored GREEN",
+          "native/pure_core/src/coil.rs radius change left out of the derivative: half_turn_spiral_poles_and_knots_worked_out_by_hand RED, restored GREEN",
+          "native/pure_core/src/coil.rs interior knots divided by spans + 1: half_turn_helix_poles_and_knots_worked_out_by_hand and half_turn_spiral_poles_and_knots_worked_out_by_hand RED, restored GREEN",
+          "narwhal3d/native_coil.py plan_curve weights 2.0, knots squared, or rational=True: spike/test_coil_owned.py RED each time, restored GREEN"
+        ]
+      },
+      "issue": 1298,
+      "note": "The module only forwarded to native_coil and built the rhino3dm curve; its force_native no-op is gone. native_coil.plan_curve keeps only the rhino3dm curve object, built by nurbs_data.from_output. Expected poles are worked out by hand for a half turn in three 60 degree spans, not captured output."
     }
   ],
   "tooling_entries": [

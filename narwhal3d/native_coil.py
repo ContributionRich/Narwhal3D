@@ -1,4 +1,9 @@
-"""Required Rust coil planner; optional independent catenary/preview adapters."""
+"""Required Rust coil planner; optional independent catenary/preview adapters.
+
+A finite NURBS cannot be a circular helix exactly, so Rust plans cubic Hermite spans on
+the analytic curve and reports the largest deviation it measured. The document geometry
+is that one NURBS curve, never the sampled viewport polyline.
+"""
 from __future__ import annotations
 
 import array
@@ -11,8 +16,8 @@ import threading
 
 _ABI = 1
 _ENV = "NARWHAL_PURE_CORE"
-_MAX_TURNS = 1000.0
-_MAX_SPANS_PER_TURN = 96
+MAX_TURNS = 1000.0
+MAX_SPANS_PER_TURN = 96
 _lock = threading.Lock()
 _signature = None
 _binding = None
@@ -216,10 +221,10 @@ def plan(start, end, radial, radius0, radius1, turns, reverse, tolerance, flat=F
     values = start + end + radial + (radius0, radius1, turns, tolerance)
     if (len(start) != 3 or len(end) != 3 or len(radial) != 3
             or not all(math.isfinite(value) for value in values)
-            or turns <= 0.0 or turns > _MAX_TURNS or tolerance <= 0.0):
+            or turns <= 0.0 or turns > MAX_TURNS or tolerance <= 0.0):
         raise ValueError("coil parameters must be finite; turns and tolerance must be positive")
     try:
-        maximum_spans = max(1, math.ceil(turns * _MAX_SPANS_PER_TURN))
+        maximum_spans = max(1, math.ceil(turns * MAX_SPANS_PER_TURN))
         pole_capacity = 3 * (3 * maximum_spans + 1)
         knot_capacity = 3 * maximum_spans + 3
         inputs = [array.array("d", point) for point in (start, end, radial)]
@@ -501,8 +506,8 @@ def plan_around_curve(spine_order, spine_knots, spine_cvs, spine_rational, radia
     scv_view = (ctypes.c_double * len(cvs_arr)).from_buffer(cvs_arr)
     radial_arr = array.array("d", radial)
     rad_view = (ctypes.c_double * 3).from_buffer(radial_arr)
-    if not use_pitch and math.isfinite(turns_or_pitch) and 0.0 < turns_or_pitch <= _MAX_TURNS:
-        maximum_spans = max(16, math.ceil(turns_or_pitch * _MAX_SPANS_PER_TURN))
+    if not use_pitch and math.isfinite(turns_or_pitch) and 0.0 < turns_or_pitch <= MAX_TURNS:
+        maximum_spans = max(16, math.ceil(turns_or_pitch * MAX_SPANS_PER_TURN))
     else:
         maximum_spans = 1024
     pole_capacity = 3 * (3 * maximum_spans + 1)
@@ -578,6 +583,21 @@ def plan_around_curve(spine_order, spine_knots, spine_cvs, spine_rational, radia
         raise RuntimeError("required around-curve coil native planner returned an invalid plan")
     _native_around_calls += 1
     return tuple(poles[:npoles]), used_knots, nspans, achieved, resolved_len, resolved_turns
+
+
+def plan_curve(planned):
+    """The rhino3dm curve for one coil or catenary plan (host objects cannot be made in Rust)."""
+    from types import SimpleNamespace
+    from . import nurbs_data
+    poles, knots = planned[:2]
+    cvs = array.array("d")
+    for i in range(0, len(poles), 3):
+        cvs.extend((*poles[i:i + 3], 1.0))
+    curve = nurbs_data.from_output(SimpleNamespace(
+        cvs=cvs, knots=knots, rational=False, degree=3, kind=0))
+    if not curve.IsValid:
+        raise ValueError("coil NURBS construction failed")
+    return curve
 
 
 def _reset_for_tests():
