@@ -146,10 +146,6 @@ def legacy_scan_bytes(path, blob):
     return _scan('legacy_scan_bytes', path, blob)
 
 
-def code_provenance_scan(path, blob):
-    return _scan('code_provenance_scan', path, blob)
-
-
 def frozen_dxf23_scan(path, blob):
     return _scan('frozen_dxf23_scan', path, blob)
 
@@ -168,10 +164,6 @@ def frozen_nearest_scan(path, blob):
 
 def frozen_json_scan(path, blob):
     return _scan('frozen_json_scan', path, blob)
-
-
-def frozen_data_scan(path, blob):
-    return _scan('frozen_data_scan', path, blob)
 
 
 def require_root_commit(root, ref):
