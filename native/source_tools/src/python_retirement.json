@@ -12894,7 +12894,7 @@
       "native_adapter": null,
       "native_replacement": "native/pure_core/src/sweep_frames.rs compute_sweep1 and curve_rail_up; native/pure_core/src/sweep_plan.rs frame_style and rail_route",
       "status": "retired",
-      "reachable": "none: the only caller, sweep._sweep1_occt, now asks for the route and gets the rail's plane normal with it",
+      "reachable": "none: sweep._sweep1_occt now asks for the route and gets the rail's plane normal with it, and the startup check in launch/check_native.py probes the five sweep_plan exports the adapter binds instead",
       "evidence": {
         "tests": [
           "native/pure_core/tests/sweep_frames.rs",
@@ -12905,7 +12905,7 @@
         ]
       },
       "issue": 1230,
-      "note": "Adapter removed; the native export narwhal_pure_core_sweep_rail_stations_v1 stays."
+      "note": "Adapter removed; the native export narwhal_pure_core_sweep_rail_stations_v1 stays in the library but is no longer required at startup or by the release checks, which now require the five exports that replace it."
     }
   ],
   "tooling_entries": [

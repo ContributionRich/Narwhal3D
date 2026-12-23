@@ -61,7 +61,9 @@ POLYLINE_EXPORTS = ("narwhal_pure_core_curve_curve_record_hits", "narwhal_pure_c
                     "narwhal_pure_core_offset_fit", "narwhal_pure_core_surface_offset", "narwhal_pure_core_surface_grid", "narwhal_pure_core_surface_display_params", "narwhal_pure_core_dxf_approx_points", "narwhal_pure_core_planar_area_centroid",
                     "narwhal_pure_core_curve_plane_v1", "narwhal_pure_core_surface_mass_total_v1", "narwhal_pure_core_combine_centroids_v1", "narwhal_pure_core_angle_between_v1",
                     "narwhal_pure_core_divide_abi_version", "narwhal_pure_core_divide_polyline_v1",
-                    "narwhal_pure_core_sweep_rail_stations_v1", "narwhal_pure_core_sweep1_frames_v1", "narwhal_pure_core_sweep2_frames_v1",
+                    "narwhal_pure_core_sweep_style_v1", "narwhal_pure_core_sweep1_route_v1", "narwhal_pure_core_sweep_pipe_plan_v1",
+                    "narwhal_pure_core_sweep_pipe_circle_v1", "narwhal_pure_core_sweep_transforms_v1",
+                    "narwhal_pure_core_sweep1_frames_v1", "narwhal_pure_core_sweep2_frames_v1",
                     "narwhal_pure_core_conic_net_v1")
 
 

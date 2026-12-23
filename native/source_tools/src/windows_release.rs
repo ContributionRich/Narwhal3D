@@ -226,7 +226,7 @@ pub const PURE_CORE_CONSTANT_EXPORTS: [(&str, u32); 10] = [
     ("narwhal_pure_core_divide_abi_version", 1),
 ];
 /// Additive pure-core owners required by name (no constant-leaf claim).
-pub const PURE_CORE_ADDITIVE_EXPORTS: [&str; 23] = [
+pub const PURE_CORE_ADDITIVE_EXPORTS: [&str; 27] = [
     "narwhal_pure_core_curve_curve_record_hits",
     "narwhal_pure_core_nearest_on_polyline",
     "narwhal_pure_core_line_samples",
@@ -246,7 +246,11 @@ pub const PURE_CORE_ADDITIVE_EXPORTS: [&str; 23] = [
     "narwhal_pure_core_angle_between_v1",
     "narwhal_pure_core_divide_abi_version",
     "narwhal_pure_core_divide_polyline_v1",
-    "narwhal_pure_core_sweep_rail_stations_v1",
+    "narwhal_pure_core_sweep_style_v1",
+    "narwhal_pure_core_sweep1_route_v1",
+    "narwhal_pure_core_sweep_pipe_plan_v1",
+    "narwhal_pure_core_sweep_pipe_circle_v1",
+    "narwhal_pure_core_sweep_transforms_v1",
     "narwhal_pure_core_sweep1_frames_v1",
     "narwhal_pure_core_sweep2_frames_v1",
     "narwhal_pure_core_conic_net_v1",
