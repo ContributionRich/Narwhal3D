@@ -1387,7 +1387,7 @@ impl Renderer {
             if skip.get(shaded.owner[k] as usize) == Some(&true) {
                 continue;
             }
-            let c = tinted(colors[shaded.owner[k] as usize], shaded.tint.get(k));
+            let c = tinted(owner_color(colors, shaded.owner[k]), shaded.tint.get(k));
             let tri = t.map(|i| {
                 let n = shaded.normals[i as usize];
                 Vertex {
@@ -2243,12 +2243,25 @@ fn outline_edges<'a>(tris: impl Iterator<Item = &'a [Vertex; 3]>) -> Vec<Outline
     out
 }
 
+/// The colour of display owner `o`. Display data and colours are built from the same
+/// document; an owner without a colour is an out-of-step display (the crash after New ->
+/// No discarded a document while the old shaded faces stayed). Debug builds fail loudly;
+/// release draws the stale piece black for one frame instead of killing the window.
+fn owner_color(colors: &[[f32; 4]], o: u32) -> [f32; 4] {
+    debug_assert!(
+        (o as usize) < colors.len(),
+        "display owner {o} has no colour ({} colours): display out of step with the document",
+        colors.len()
+    );
+    colors.get(o as usize).copied().unwrap_or([0.0, 0.0, 0.0, 1.0])
+}
+
 /// Anti-aliased quad vertices for `wires` (six per segment, [`AA_LINE_CORNERS`]), each
 /// coloured by its owner (`colors`).
 fn aa_wire_vertices(wires: &Wires, colors: &[[f32; 4]], origin: P3) -> Vec<LineVertex> {
     let mut v = Vec::new();
     for k in 0..wires.owner.len() {
-        let color = tinted(colors[wires.owner[k] as usize], wires.tint.get(k));
+        let color = tinted(owner_color(colors, wires.owner[k]), wires.tint.get(k));
         let (a, b) = (wires.offsets[k] as usize, wires.offsets[k + 1] as usize);
         for s in a..b.saturating_sub(1) {
             let (p, q) = (
@@ -2289,9 +2302,9 @@ fn solid_edges_faded(mut v: Vec<LineVertex>, wires: &Wires) -> Vec<LineVertex> {
 fn wire_vertices(wires: &Wires, colors: &[[f32; 4]], origin: P3) -> Vec<Vertex> {
     let mut v = Vec::new();
     for k in 0..wires.owner.len() {
-        let c = tinted(colors[wires.owner[k] as usize], wires.tint.get(k));
+        let c = tinted(owner_color(colors, wires.owner[k]), wires.tint.get(k));
         let (a, b) = (wires.offsets[k] as usize, wires.offsets[k + 1] as usize);
-        for s in a..b - 1 {
+        for s in a..b.saturating_sub(1) {
             for p in [wires.points[s], wires.points[s + 1]] {
                 v.push(Vertex {
                     pos: f32v(p, origin),

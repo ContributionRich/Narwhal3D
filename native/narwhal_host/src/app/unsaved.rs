@@ -217,9 +217,12 @@ impl App {
 
     fn new_document(&mut self) -> Result<String, String> {
         let a = crate::authority::Authority::new().map_err(|e| format!("New: {e}"))?;
-        self.scene.doc = crate::authority::display_cache(&a.doc)?;
-        self.scene.selected.clear();
+        let shown = crate::authority::display_cache(&a.doc)?;
         self.history = crate::edit::History::with_authority(a);
+        // The whole display (wires, shaded faces, exact cache, selection) is rebuilt with
+        // the document: a bare `scene.doc =` left the old shaded owners indexing the new,
+        // empty colour list (render.rs set_scene panic after New -> No).
+        self.scene.replace_document(shown);
         self.generation += 1;
         Ok("New document".into())
     }
@@ -438,6 +441,77 @@ mod tests {
             Chosen::Cancelled
         };
         typed(&mut a, "SaveAs\n");
+    }
+
+    /// The display data the renderer draws (shaded faces, wires) only names objects the
+    /// document has, and the colour lists the renderer indexes cover them. A document
+    /// replace that kept the old display panicked in render.rs (New -> No, edge hunt).
+    fn assert_display_in_step(a: &App, when: &str) {
+        let n = a.scene.doc.objects.len();
+        for (what, owners) in [
+            ("shaded", &a.scene.shaded.owner),
+            ("wires", &a.scene.wires.owner),
+        ] {
+            assert!(
+                owners.iter().all(|&o| (o as usize) < n),
+                "{when}: {what} display names objects the {n}-object document lacks"
+            );
+        }
+        for wires in [false, true] {
+            assert_eq!(a.scene.colors(crate::Mode::Shaded, wires).len(), n, "{when}");
+        }
+        assert!(a.scene.upload_dirty, "{when}: the new display is uploaded");
+        assert!(
+            a.scene.selected.iter().all(|&k| (k as usize) < n),
+            "{when}: selection names objects the document lacks"
+        );
+    }
+
+    /// Edge hunt crash: two boxes, New, No -> the renderer indexed the old shaded owners
+    /// into the new empty document's colours. Typed through the real command line.
+    #[test]
+    fn new_discard_rebuilds_the_display() {
+        let mut a = app();
+        typed(&mut a, "Box\n0,0,0\n2,2,0\n2\nBox\n-6,0,0\n-4,2,0\n2\nSelAll\n");
+        assert_eq!(a.scene.doc.objects.len(), 2);
+        assert!(!a.scene.shaded.owner.is_empty());
+        a.scene.upload_dirty = false;
+        typed(&mut a, "New\n");
+        assert_eq!(last(&a), "Save changes to Untitled? (Yes/No/Cancel)");
+        typed(&mut a, "No\n");
+        assert_eq!(a.scene.doc.objects.len(), 0, "{}", last(&a));
+        assert_display_in_step(&a, "New -> No");
+        assert!(a.scene.shaded.owner.is_empty() && a.scene.wires.owner.is_empty());
+    }
+
+    /// New after Open (a .3dm through the loader and a foreign file through the import
+    /// route) leaves no display of the opened objects behind.
+    #[test]
+    fn new_after_open_rebuilds_the_display() {
+        use super::super::load_open_tests::public_fixture;
+        for f in ["dxf_export/curves.3dm", "dxf_import/mixed.dxf"] {
+            let mut a = app();
+            typed(&mut a, &format!("Open {}\n", public_fixture(f).display()));
+            assert!(!a.scene.doc.objects.is_empty(), "{f}: {}", last(&a));
+            assert_display_in_step(&a, f);
+            typed(&mut a, "Box\n0,0,0\n2,2,0\n2\nSelAll\n");
+            a.scene.upload_dirty = false;
+            typed(&mut a, "New\nNo\n");
+            assert_eq!(a.scene.doc.objects.len(), 0, "{f}: {}", last(&a));
+            assert_display_in_step(&a, &format!("{f} then New"));
+        }
+    }
+
+    /// Copy, New -> No, Paste: the pasted object draws with the new document's display.
+    #[test]
+    fn paste_after_new_draws_in_the_new_document() {
+        let mut a = app();
+        typed(&mut a, "Box\n0,0,0\n2,2,0\n2\nBox\n-6,0,0\n-4,2,0\n2\nSelAll\nCopyToClipboard\n");
+        typed(&mut a, "New\nNo\n");
+        assert_display_in_step(&a, "after New");
+        typed(&mut a, "Paste\n");
+        assert_eq!(a.scene.doc.objects.len(), 2, "{}", last(&a));
+        assert_display_in_step(&a, "after Paste");
     }
 
     #[test]
