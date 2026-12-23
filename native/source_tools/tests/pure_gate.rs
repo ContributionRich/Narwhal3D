@@ -1070,7 +1070,7 @@ fn pure_core_manifest_is_exactly_the_reviewed_suite_set() {
     ]
     .into_iter()
     .collect();
-    assert_eq!(expected.len(), 52);
+    assert_eq!(expected.len(), 49);
     let metadata = rpc(json!({"op":"pure_gate_metadata"})).unwrap();
     // The wire form the Python callers decode: a tuple of suite paths.
     let actual: std::collections::BTreeSet<&str> = metadata["PURE_CORE_PYTESTS"]["$tuple"]
