@@ -157,6 +157,9 @@ pub struct App {
     renaming: Option<narwhal_host_document::Id>,
     /// (time, row) of the last press on a layer NAME (double-click timing).
     layer_click: (f64, i64),
+    /// (time, what) of the last press on a toolbar button or status pane: the second
+    /// press of a double-click there is ignored (edge hunt mouse #8).
+    pub(crate) chrome_click: (f64, String),
     /// The selection and document state the Properties Details rows were measured for.
     details_key: Option<(Vec<narwhal_host_document::Id>, usize)>,
     /// What the Properties selection rows were last built for (ids, document revision):
@@ -1427,6 +1430,7 @@ impl App {
             lock: None,
             renaming: None,
             layer_click: (0.0, -1),
+            chrome_click: (0.0, String::new()),
             details_key: None,
             selection_rows_key: None,
             prop_prompt: None,
@@ -5800,6 +5804,7 @@ impl App {
     /// today's app where leaving a button drops its tooltip (PARITY2 a: a stale
     /// tooltip stayed when the pointer left over the window edge).
     pub fn cursor_left(&mut self) -> Changed {
+        self.hud.status_tip = None;
         let _ = self.chrome_input(ChromeInput::PointerMove {
             x: -1.0e6,
             y: -1.0e6,
@@ -5811,6 +5816,21 @@ impl App {
     }
 
     pub fn cursor(&mut self, x: f64, y: f64) -> Changed {
+        let mut c = self.cursor_moved(x, y);
+        // Today's status-pane tooltip follows the pointer onto a button pane, and goes
+        // with any press, menu or popup.
+        let tip = (self.hud.chrome.as_ref().is_some_and(|c| c.open_menu().is_none())
+            && self.hud.choose_popup.is_none()
+            && self.hud.status_button_at(x, y, self.width, self.height))
+        .then_some((x, y));
+        if tip.is_some() != self.hud.status_tip.is_some() {
+            c.redraw = true;
+        }
+        self.hud.status_tip = tip;
+        c
+    }
+
+    fn cursor_moved(&mut self, x: f64, y: f64) -> Changed {
         if self.hud.cmd.pointer_dragging() {
             self.hud.command_pointer(x, y, self.height, true);
             return Changed {
@@ -6259,7 +6279,40 @@ impl App {
     }
 
     /// Left press with Shift / Ctrl (Alt comes from [`App::alt`]).
+    /// MEASURED (edge hunt mouse clicks_multi): today's toolbar buttons and status
+    /// panes act on the first press of a double-click only -- Blender sends the second
+    /// as a DOUBLE_CLICK, which those handlers ignore -- so a double-click on a command
+    /// button does not restart the command and one on Ortho toggles it once.
+    fn double_press_ignored(&mut self, x: f64, y: f64) -> bool {
+        let ly = self.height as f64 - y;
+        let what = match self.hud.chrome.as_ref().and_then(|c| c.frame().hit(x, ly)) {
+            Some(
+                narwhal_host_chrome::Target::Tool(i) | narwhal_host_chrome::Target::ToolFlyout(i),
+            ) => Some(format!("tool:{i}")),
+            Some(_) => None,
+            None => self
+                .hud
+                .status_pane_at(x, y, self.width, self.height)
+                .map(|p| format!("status:{p}")),
+        };
+        let Some(what) = what else {
+            self.chrome_click = (0.0, String::new());
+            return false;
+        };
+        let t = layers_edit::now();
+        let (t0, last) = std::mem::replace(&mut self.chrome_click, (t, what.clone()));
+        if last == what && t - t0 <= 0.5 {
+            // A third press starts a new click.
+            self.chrome_click = (0.0, String::new());
+            return true;
+        }
+        false
+    }
+
     pub fn press_with(&mut self, x: f64, y: f64, shift: bool, ctrl: bool) -> Changed {
+        // Every press counts toward the double-click timing (a popup row picked in
+        // between is a different click).
+        let double = self.double_press_ignored(x, y);
         self.cursor = Some((x, y));
         self.press = None;
         if let Some(c) = self.dialog_input(narwhal_host_chrome::DialogInput::Down { x, y }) {
@@ -6457,6 +6510,9 @@ impl App {
                     ..Default::default()
                 },
             };
+        }
+        if double {
+            return Changed::default();
         }
         let input = ChromeInput::PointerDown {
             x,

@@ -437,6 +437,9 @@ pub struct HostUi {
     pub failed_images: std::collections::BTreeSet<u32>,
     /// The open layer colour picker or layer context menu.
     pub layer_popup: Option<LayerPopup>,
+    /// The pointer (window pixels) while it rests on a status-bar button pane: today's
+    /// Blender tooltip "Narwhal 3D status bar pane." shows above it.
+    pub status_tip: Option<(f64, f64)>,
     /// The open Osnap popup: its top-left and the rows it shows.
     pub osnap_popup: Option<OsnapPopup>,
     /// The open "Choose object" menu: its top-left and row labels.
@@ -503,6 +506,9 @@ pub fn interface_scale(env: Option<&str>, percent: Option<i64>, w: u32, h: u32) 
 /// Blender row lays them out (DERIVED from Blender's `row(align=False)` and MEASURED on
 /// a scale-1.3 capture of today's app: a cell is `ui_units_x` Blender units wide, cells are
 /// STATUS_CELL_GAP apart, from STATUS_PAD_X; the chip is inset one px each side).
+/// MEASURED today's status-pane tooltip text (Blender's default for the header buttons).
+pub const STATUS_TIP: &str = "Narwhal 3D status bar pane.";
+
 pub fn status_chip_spans(cells: &[Value], s: f64) -> Vec<(f64, f64)> {
     use narwhal_host_chrome::metrics as m;
     let mut x = m::STATUS_PAD_X * s;
@@ -665,6 +671,7 @@ impl HostUi {
             pending_images: Vec::new(),
             failed_images: Default::default(),
             layer_popup: None,
+            status_tip: None,
             osnap_popup: None,
             choose_popup: None,
             choose_scroll: ([f64::NAN; 2], 0.0),
@@ -829,6 +836,19 @@ impl HostUi {
             .zip(spans)
             .find(|(_, (a, b))| (*a..*b).contains(&x))
             .and_then(|(c, _)| c["id"].as_str().map(str::to_string))
+    }
+
+    /// A status-bar BUTTON pane (an operator chip, not a pulldown or a readout) is at
+    /// window pixel `x, y`: MEASURED today (edge hunt hover_tips 01/02 vs 03), those
+    /// show Blender's tooltip, the Units pulldown does not.
+    pub fn status_button_at(&self, x: f64, y: f64, width: u32, height: u32) -> bool {
+        let Some(id) = self.status_pane_at(x, y, width, height) else {
+            return false;
+        };
+        self.cells()
+            .iter()
+            .find(|c| c["id"].as_str() == Some(id.as_str()))
+            .is_some_and(|c| c["widget"].as_str() == Some("operator"))
     }
 
     /// The current layer's name for the Layer pane's click message (None: no layers).
@@ -1102,6 +1122,16 @@ impl HostUi {
         self.view_tab_boxes()
             .iter()
             .position(|r| r[0] <= x && x < r[2] && r[1] <= y && y <= r[3])
+    }
+
+    /// Window pixel `x, y` is on the viewport tab strip's row (on a tab or on the empty
+    /// strip after the last one).
+    pub fn in_view_tab_strip(&self, x: f64, y: f64) -> bool {
+        let boxes = self.view_tab_boxes();
+        let a = self.marks.tab_area;
+        boxes.first().is_some_and(|b| {
+            b[1] <= y && y <= b[3] && a[0] <= x && x < a[0] + a[2]
+        })
     }
 
     /// The visible viewport (index into `marks.views`) whose title chip or arrow is at
@@ -2310,6 +2340,19 @@ impl HostUi {
                     label.as_bytes(),
                 )?;
             }
+        }
+        // Today's status-pane tooltip (MEASURED hover_tips 01 at 2560 x 1348, scale 1.3:
+        // a white box 27 px tall standing on the bar, starting 38 px left of the pointer).
+        if let (Some((px, _)), true) = (self.status_tip, self.chrome.is_some()) {
+            let k = narwhal_host_chrome::bar_scale(s);
+            let font = 12.0 * k;
+            let tw = measure(STATUS_TIP, font);
+            let x0 = (px - 29.0 * k).max(0.0);
+            let x1 = (x0 + tw + 16.0 * k).min(w);
+            let y0 = b.status_h + 1.0;
+            let y1 = y0 + 21.0 * k;
+            l.rect([x0, y0, x1, y1], token("MENU_BG"))?;
+            l.text(x0 + 8.0 * k, y0 + 7.0 * k, font, 0, token("TEXT"), STATUS_TIP.as_bytes())?;
         }
         // A modal dialog over everything.
         let (theme, scale) = (self.chrome_state.theme, self.chrome_state.scale);

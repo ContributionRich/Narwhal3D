@@ -24,6 +24,8 @@ fn toggle(a: &mut App, pane: &str) {
                 == Some(pane)
         })
         .unwrap_or_else(|| panic!("actual clickable status pane {pane}"));
+    // Separate clicks, not a double-click (the window's clock would have moved on).
+    a.chrome_click.0 = f64::NEG_INFINITY;
     a.click(x as f64, y);
     a.sync();
 }

@@ -472,10 +472,10 @@ fn menu_open_navigate_and_close() {
         undo[3], history[3],
         "submenu's first row lines up with its parent row"
     );
-    // Escape pops the submenu, then the menu.
-    assert_eq!(c.event(Input::Escape), [Action::Redraw]);
-    assert_eq!(c.open_menu(), Some(&[1usize][..]));
+    // Escape closes the submenu AND the menu (MEASURED today, edge hunt mouse
+    // wheel_regions 10: a hover-opened submenu + Escape leaves no menu open).
     assert_eq!(c.event(Input::Escape), [Action::MenuClosed, Action::Redraw]);
+    assert_eq!(c.open_menu(), None);
     assert_eq!(c.event(Input::Escape), []);
     // Reopen to History > Undo and click it.
     lay(&mut c, &s);
@@ -1466,6 +1466,7 @@ fn layer_rename_field_is_white_with_todays_selection_and_caret() {
         row: 7,
         text: "Layer 01".into(),
         all_selected: true,
+        ..Default::default()
     });
     let ops = lay(&mut c, &s);
     let fill = |rgb: [f32; 3]| {

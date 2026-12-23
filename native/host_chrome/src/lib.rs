@@ -337,19 +337,62 @@ pub struct LayerEdit {
     pub text: String,
     /// The whole text is selected (the edit starts that way): typing replaces it.
     pub all_selected: bool,
+    /// The caret, in characters (`None`: after the last one). Today's editor is a
+    /// TextField: Home/End/Left/Right move it, typing and Delete act at it.
+    pub caret: Option<usize>,
 }
 
 impl LayerEdit {
+    fn at(&self) -> usize {
+        let n = self.text.chars().count();
+        self.caret.map_or(n, |c| c.min(n))
+    }
+
+    fn byte(&self, i: usize) -> usize {
+        self.text.char_indices().nth(i).map_or(self.text.len(), |(b, _)| b)
+    }
+
+    /// The text with today's `|` caret drawn at the caret.
+    pub fn shown(&self) -> String {
+        let mut s = self.text.clone();
+        s.insert(self.byte(self.at()), '|');
+        s
+    }
+
     /// One key in the editor, as ui_core `rename_key_step` routed it.
     pub fn apply(&mut self, action: u32, ch: Option<char>) {
         use narwhal_ui_core::layers_panel as lp;
         match action {
             lp::KEY_ACTION_BACKSPACE | lp::KEY_ACTION_DELETE if self.all_selected => {
                 self.text.clear();
+                self.caret = None;
             }
             lp::KEY_ACTION_BACKSPACE => {
-                self.text.pop();
+                let at = self.at();
+                if at > 0 {
+                    let b = self.byte(at - 1);
+                    self.text.remove(b);
+                    self.caret = Some(at - 1);
+                }
             }
+            lp::KEY_ACTION_DELETE => {
+                let at = self.at();
+                if at < self.text.chars().count() {
+                    let b = self.byte(at);
+                    self.text.remove(b);
+                }
+            }
+            lp::KEY_ACTION_MOVE_LEFT => {
+                // A selection collapses to its start (TextField.move).
+                let at = if self.all_selected { 1 } else { self.at() };
+                self.caret = Some(at.saturating_sub(1));
+            }
+            lp::KEY_ACTION_MOVE_RIGHT => {
+                let n = self.text.chars().count();
+                self.caret = Some((self.at() + 1).min(n));
+            }
+            lp::KEY_ACTION_HOME => self.caret = Some(0),
+            lp::KEY_ACTION_END => self.caret = None,
             lp::KEY_ACTION_SELECT_ALL => {
                 self.all_selected = true;
                 return;
@@ -362,9 +405,13 @@ impl LayerEdit {
                 if let Some(c) = ch {
                     if self.all_selected {
                         self.text.clear();
+                        self.caret = None;
                     }
                     if self.text.chars().count() < 255 {
-                        self.text.push(c);
+                        let at = self.at();
+                        let b = self.byte(at);
+                        self.text.insert(b, c);
+                        self.caret = Some(at + 1);
                     }
                 }
             }
@@ -2776,7 +2823,7 @@ impl Chrome {
                         [f[0] + 1.0, f[1] + 1.0, f[2] - 1.0, f[3] - 1.0],
                         rgba(t, "MENU_BG"),
                     )?;
-                    let shown = format!("{}|", e.text);
+                    let shown = e.shown();
                     if e.all_selected && !e.text.is_empty() {
                         let w = (e.text.chars().count() as f64 * 6.6 * s).min(f[2] - f[0] - 8.0);
                         let select = match t {
@@ -3200,11 +3247,10 @@ impl Chrome {
                 self.flyout = None;
                 vec![Action::Redraw]
             }
+            // MEASURED (edge hunt mouse wheel_regions 10): Escape with a submenu open
+            // (hover opened Modeling Aids) closes the whole menu in today's app --
+            // Blender's cancel closes every level, only Left steps back one.
             Input::Escape => match self.open.as_mut() {
-                Some(path) if path.len() > 1 => {
-                    path.pop();
-                    vec![Action::Redraw]
-                }
                 Some(_) => {
                     self.open = None;
                     vec![Action::MenuClosed, Action::Redraw]

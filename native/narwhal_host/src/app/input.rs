@@ -208,6 +208,21 @@ impl App {
             return c;
         }
         if let Some((x, y)) = self.cursor {
+            // MEASURED today's `claim_shell_band_right_click`: a right click on the
+            // command line or on the status bar outside a pane is claimed and does
+            // nothing (edge hunt mouse #3: native repeated the last command).
+            if self.hud.chrome.is_some() {
+                let r = narwhal_host_chrome::Chrome::regions_state(
+                    self.width,
+                    self.height,
+                    &self.hud.chrome_state,
+                );
+                let ly = self.height as f64 - y;
+                let inside = |q: [f64; 4]| x >= q[0] && x < q[2] && ly >= q[1] && ly < q[3];
+                if inside(r.console) || inside(r.status) {
+                    return Changed::default();
+                }
+            }
             if let Some(c) = self.title_menu(x, y) {
                 return c;
             }

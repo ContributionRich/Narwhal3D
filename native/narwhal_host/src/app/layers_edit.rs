@@ -20,7 +20,7 @@ fn redraw() -> Changed {
     }
 }
 
-fn now() -> f64 {
+pub(super) fn now() -> f64 {
     static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     EPOCH
         .get_or_init(std::time::Instant::now)
@@ -140,6 +140,7 @@ impl App {
                 row,
                 text: l.name.clone(),
                 all_selected: true,
+                caret: None,
             });
             st.layer_search_focused = false;
         }
@@ -287,6 +288,50 @@ mod tests {
         assert!(a.hud.chrome_state.layer_query.is_empty());
         assert!(!a.hud.chrome_state.layer_search_focused);
         assert_eq!(a.hud.chrome_state.shown_layers().len(), n + 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Edge hunt keys #6: the rename field is today's TextField -- Home / End /
+    /// Left / Right move a caret (through the real winit key path) and Delete,
+    /// BackSpace and typing act at it. Today: "Default", End, BackSpace x2, Home,
+    /// Delete -> "efau".
+    #[test]
+    fn rename_field_caret_keys() {
+        use winit::keyboard::{Key as WKey, ModifiersState, NamedKey};
+        let (mut a, dir) = open("rename_caret");
+        let name = Target::LayerCell { id: 1, column: 0 };
+        hit(&mut a, &name);
+        a.layer_click.0 = super::now();
+        hit(&mut a, &name);
+        let old = a.hud.chrome_state.layer_edit.clone().unwrap().text;
+        let k = |a: &mut App, n: NamedKey, ctrl: bool| {
+            let mut m = ModifiersState::empty();
+            m.set(ModifiersState::CONTROL, ctrl);
+            crate::keys::press(a, &WKey::Named(n), None, m, false, false);
+        };
+        k(&mut a, NamedKey::End, false);
+        k(&mut a, NamedKey::Backspace, false);
+        k(&mut a, NamedKey::Backspace, false);
+        k(&mut a, NamedKey::Home, false);
+        k(&mut a, NamedKey::Delete, false);
+        let n = old.chars().count();
+        let want: String = old.chars().skip(1).take(n - 3).collect();
+        let e = a.hud.chrome_state.layer_edit.clone().unwrap();
+        assert_eq!(e.text, want);
+        assert_eq!(e.shown(), format!("|{want}"));
+        // Right, then a typed letter goes in at the caret; End then types at the end.
+        k(&mut a, NamedKey::ArrowRight, true);
+        crate::keys::press(&mut a, &WKey::Character("Q".into()), Some("Q"), ModifiersState::empty(), false, false);
+        k(&mut a, NamedKey::End, false);
+        crate::keys::press(&mut a, &WKey::Character("z".into()), Some("z"), ModifiersState::empty(), false, false);
+        let mut c = want.chars();
+        let first = c.next().unwrap();
+        let rest: String = c.collect();
+        assert_eq!(
+            a.hud.chrome_state.layer_edit.as_ref().unwrap().text,
+            format!("{first}Q{rest}z")
+        );
+        typed(&mut a, "\u{1b}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

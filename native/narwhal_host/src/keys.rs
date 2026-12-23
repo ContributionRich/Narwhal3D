@@ -223,4 +223,180 @@ mod tests {
         );
         assert_ne!(a.hud.flag("ortho"), ortho);
     }
+
+    /// Edge hunt mouse #3: a right click on the command line or on an empty part of
+    /// the status bar does nothing (today claims it); in a viewport it still repeats.
+    #[test]
+    fn right_click_on_command_line_or_empty_status_bar_does_nothing() {
+        let mut a = chrome_app();
+        typed(&mut a, "Line\n0,0,0\n1,0,0\n");
+        let n = a.scene.doc.objects.len();
+        let r = narwhal_host_chrome::Chrome::regions_state(1280, 800, &a.hud.chrome_state);
+        let cmd = ((r.console[0] + r.console[2]) / 2.0, 800.0 - (r.console[1] + r.console[3]) / 2.0);
+        let sy = 800.0 - (r.status[1] + r.status[3]) / 2.0;
+        let sx = (0..1280)
+            .rev()
+            .map(f64::from)
+            .find(|&x| a.hud.status_pane_at(x, sy, 1280, 800).is_none())
+            .expect("an empty status-bar spot");
+        let rclick = |a: &mut App, (x, y): (f64, f64)| {
+            a.cursor(x, y);
+            if let Ok(c) = a.nav_press_changed(x, y, narwhal_host_chrome::PointerButton::Right) {
+                let _ = c;
+                a.right_click();
+            }
+        };
+        for p in [cmd, (sx, sy)] {
+            rclick(&mut a, p);
+            assert_eq!(a.prompt(), "Command:", "{p:?} repeated the last command");
+            assert!(a.hud.choose_popup.is_none());
+        }
+        assert_eq!(a.scene.doc.objects.len(), n);
+        let v = ((r.viewport[0] + r.viewport[2]) / 2.0, 800.0 - (r.viewport[1] + r.viewport[3]) / 2.0);
+        rclick(&mut a, v);
+        assert!(a.prompt().starts_with("Start of line"), "{}", a.prompt());
+    }
+
+    /// Edge hunt mouse #5: wheel notches inside the open View menu, then Escape (the
+    /// real key path) closes it, and the wheel never zoomed the camera under it.
+    #[test]
+    fn escape_closes_the_view_menu_after_wheeling_in_it() {
+        use narwhal_host_chrome::Target;
+        let mut a = chrome_app();
+        let view = a.hud.chrome.as_ref().unwrap().menus().iter().position(|m| m.0 == "View").unwrap();
+        let (x, y) = centre(&a, &Target::MenuTitle(view));
+        a.click(x, y);
+        assert!(menu_open(&a));
+        a.hud.encode(1280, 800, &mut crate::app::tests::mono).unwrap();
+        // The pointer rests on a submenu row (today's run: Modeling Aids), which opens it.
+        let sub = a.hud.chrome.as_ref().unwrap().menus()[view]
+            .1
+            .iter()
+            .position(|r| matches!(r, narwhal_host_chrome::content::MenuRow::Submenu { .. }))
+            .unwrap();
+        let (mx, my) = centre(&a, &Target::MenuRow(vec![view, sub]));
+        a.cursor(mx, my);
+        assert_eq!(
+            a.hud.chrome.as_ref().unwrap().open_menu(),
+            Some(&[view, sub][..]),
+            "hover opened the submenu"
+        );
+        let cams: Vec<_> = a.scene.views.iter().map(|v| format!("{:?}", v.camera)).collect();
+        for _ in 0..3 {
+            a.cursor(mx, my);
+            a.wheel(mx, my, -1.0, 0);
+        }
+        assert!(menu_open(&a), "a wheel inside the menu keeps it open");
+        let after: Vec<_> = a.scene.views.iter().map(|v| format!("{:?}", v.camera)).collect();
+        assert_eq!(cams, after, "the wheel did not reach a camera");
+        press(&mut a, &Key::Named(NamedKey::Escape), None, chord(false, false, false), false, false);
+        assert!(!menu_open(&a), "Escape closes the menu");
+    }
+
+    /// Edge hunt mouse #8: the second press of a double-click on a toolbar button does
+    /// not cancel and restart its command, and one on the Ortho pane toggles it once.
+    #[test]
+    fn double_click_on_toolbar_button_or_status_pane_acts_once() {
+        use narwhal_host_chrome::Target;
+        let mut a = chrome_app();
+        // The first toolbar button whose press starts a prompting command.
+        let (x, y) = (0..40)
+            .filter_map(|i| {
+                a.hud.chrome.as_ref().unwrap().frame().rect_of(&Target::Tool(i))?;
+                Some(centre(&a, &Target::Tool(i)))
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .find(|&(x, y)| {
+                // The window draws a frame between clicks.
+                a.hud.encode(1280, 800, &mut crate::app::tests::mono).unwrap();
+                a.press_with(x, y, false, false);
+                a.release(x, y);
+                let started = a.prompt() != "Command:";
+                typed(&mut a, "\u{1b}\u{1b}");
+                // Let the next press count as a new click.
+                a.chrome_click.0 = 0.0;
+                started
+            })
+            .expect("a command button");
+        a.hud.encode(1280, 800, &mut crate::app::tests::mono).unwrap();
+        a.press_with(x, y, false, false);
+        a.release(x, y);
+        let started = a.prompt();
+        let lines = a.hud.cmd.transcript().len();
+        assert_ne!(started, "Command:", "the first press starts the tool's command");
+        a.hud.encode(1280, 800, &mut crate::app::tests::mono).unwrap();
+        a.press_with(x, y, false, false);
+        a.release(x, y);
+        assert_eq!(a.prompt(), started);
+        assert_eq!(a.hud.cmd.transcript().len(), lines, "no cancel / restart");
+        typed(&mut a, "\u{1b}\u{1b}");
+        let sy = 800.0 - 5.0;
+        let sx = (0..1280)
+            .map(f64::from)
+            .find(|&x| a.hud.status_pane_at(x, sy, 1280, 800).as_deref() == Some("ortho"))
+            .expect("the Ortho pane");
+        let ortho = a.hud.flag("ortho");
+        a.press_with(sx, sy, false, false);
+        a.release(sx, sy);
+        a.press_with(sx, sy, false, false);
+        a.release(sx, sy);
+        assert_ne!(a.hud.flag("ortho"), ortho, "toggled once, not twice");
+    }
+
+    /// Edge hunt mouse #8 (tooltip): resting on a status-bar button pane shows today's
+    /// "Narwhal 3D status bar pane." tip (drawn), the Units pulldown shows none, and
+    /// leaving the bar drops it.
+    #[test]
+    fn status_button_panes_show_todays_tooltip() {
+        let mut a = chrome_app();
+        let sy = 800.0 - 5.0;
+        let pane = |a: &App, id: &str| {
+            (0..1280)
+                .map(f64::from)
+                .find(|&x| a.hud.status_pane_at(x, sy, 1280, 800).as_deref() == Some(id))
+                .unwrap_or_else(|| panic!("{id} pane"))
+        };
+        let (ortho, units) = (pane(&a, "ortho"), pane(&a, "units"));
+        let drawn = |a: &mut App| {
+            let bytes = a.hud.encode(1280, 800, &mut crate::app::tests::mono).unwrap();
+            let needle = crate::ui::STATUS_TIP.as_bytes();
+            bytes.windows(needle.len()).any(|w| w == needle)
+        };
+        assert!(a.cursor(ortho, sy).redraw);
+        assert_eq!(a.hud.status_tip, Some((ortho, sy)));
+        assert!(drawn(&mut a), "the tip is drawn");
+        a.cursor(units, sy);
+        assert_eq!(a.hud.status_tip, None, "the Units pulldown has no tip");
+        assert!(!drawn(&mut a));
+        a.cursor(ortho, sy);
+        a.cursor(640.0, 400.0);
+        assert_eq!(a.hud.status_tip, None);
+    }
+
+    /// Edge hunt mouse #7: the QA drag at the real window size -- 2560 x 1348 at
+    /// scale 1.3, press on the dock's left edge (x 2195), 20 motion steps to x 1995,
+    /// release -- widens the docked panel by those 200 px.
+    #[test]
+    fn dragging_the_dock_left_edge_at_the_qa_window_size_resizes_it() {
+        use crate::{document::Document, render::Mode, Scene};
+        let (w, h) = (2560u32, 1348u32);
+        let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        a.width = w;
+        a.hud.chrome_state.scale = 1.3;
+        a.enable_chrome().unwrap();
+        a.resize(w, h);
+        a.hud.encode(w, h, &mut crate::app::tests::mono).unwrap();
+        let before = a.hud.chrome_state.dock_width;
+        a.cursor(2195.0, 900.0);
+        a.press_with(2195.0, 900.0, false, false);
+        for k in 1..=20 {
+            let x = 2195.0 - 10.0 * f64::from(k);
+            a.cursor(x, 900.0);
+            a.hud.encode(w, h, &mut crate::app::tests::mono).unwrap();
+        }
+        a.release(1995.0, 900.0);
+        let grew = (a.hud.chrome_state.dock_width - before) * 1.3;
+        assert!((grew - 200.0).abs() < 1.0, "the dock grew {grew} px");
+    }
 }
