@@ -1,7 +1,7 @@
 """the curve tools whose kernels already existed -- Fillet, Chamfer, Split, Trim,
 Intersect -- wired as commands.
 
-found "the kernel is ahead of the wiring": `fillet.fillet_curves`, `chamfer_curves`,
+found "the kernel is ahead of the wiring": the corner solvers,
 `intersect.split_curve_by` / `trim_curve_by` / `curve_curve` were built and tested, and no
 command reached them. Every gate below drives the COMMAND through `begin` / `feed` on a
 real `NarwhalModel`, and checks the DOCUMENT afterwards against a closed form.
@@ -44,6 +44,7 @@ native_arclength = _load("narwhal3d.native_arclength", "narwhal3d/native_arcleng
 model = _load("narwhal3d.model", "narwhal3d/model.py")
 _load("narwhal3d.options", "narwhal3d/options.py")
 commands = _load("narwhal3d.commands", "narwhal3d/commands.py")
+preview = _load("narwhal3d.preview", "narwhal3d/preview.py")
 
 checks = 0
 failures = []
@@ -152,138 +153,31 @@ for key in ("fillet", "chamfer", "split", "trim", "intersect"):
     check(key in commands.COMMANDS, f"`{key}` is a registered command")
 
 # ===========================================================================
-# Fillet
+# Fillet / Chamfer (command_core fillet.rs owns the policy and the geometry)
 # ===========================================================================
-print("\n-- Fillet --")
-# The compatibility protocol first (the revert switch); the native default follows Chamfer.
-os.environ[commands.PYTHON_FILLET_ENV] = "1"
-ctx = FakeCtx()
-ctx.add(line((0, 0, 0), (10, 0, 0)), "LX")
-ctx.add(line((0, 0, 0), (0, 10, 0)), "LY")
-c, msgs, done = drive(ctx, "fillet", ["Radius=2", "LX", "LY"])
-proto = commands.COMMANDS.get("fillet")
-# MEASURED (research_preview_14 R5 Fillet): Radius is sticky, so the 2 above would carry
-# over -- the first-use default is checked from a reset state.
-check(proto is not None and "Radius=2" in type(proto)().prompt,
-      "the typed Radius=2 carries to the next Fillet (sticky)")
-if proto is not None:
-    type(proto)._sticky_radius[0] = 1.0
-check(proto is not None and type(proto)().prompt.startswith("Select first curve to fillet"),
-      "Fillet's prompt is the reference CAD application's `Select first curve to fillet`")
-check(proto is not None and "Radius=1" in type(proto)().prompt
-      and "Trim=Yes" in type(proto)().prompt,
-      f"...showing `Radius=1` and `Trim=Yes` ({proto and type(proto)().prompt!r})")
-check(done and "fillet R2" in last(msgs), f"Fillet R2 on an L corner reports ({last(msgs)!r})")
-arcs = [g for g in ctx.geoms() if g.TryGetArc() is not None]
-check(len(arcs) == 1 and is_true_arc(arcs[0], 2.0, (2, 2, 0)),
-      "the fillet is a TRUE arc: rational degree 2, R2, centred (2,2)")
-lx, ly = ctx.geom_by_name("LX"), ctx.geom_by_name("LY")
-lines_now = [g for g in ctx.geoms() if g.IsLinear()]
-check(lx is None and ly is None and len(ctx.geoms()) == 3
-      and {frozenset(ends(g)) for g in lines_now}
-      == {frozenset({(2.0, 0.0, 0.0), (10.0, 0.0, 0.0)}),
-          frozenset({(0.0, 2.0, 0.0), (0.0, 10.0, 0.0)})},
-      f"Trim=Yes: both lines now END at the tangent points (2,0) and (0,2) "
-      f"({[sorted(ends(g)) for g in lines_now]})")
-
-# Trim=No keeps the inputs; preselected curves answer the two prompts on Enter
-ctx = FakeCtx()
-ctx.add(line((0, 0, 0), (10, 0, 0)), "LX")
-ctx.add(line((0, 0, 0), (0, 10, 0)), "LY")
-c, msgs, done = drive(ctx, "fillet", ["Trim=No", "", ""], select=["LX", "LY"])
-check(done and ctx.geom_by_name("LX") is not None and ctx.geom_by_name("LY") is not None
-      and len(ctx.geoms()) == 3,
-      f"Trim=No + a preselection: inputs kept, one arc added ({last(msgs)!r})")
-check(ends(ctx.geom_by_name("LX")) == {(0.0, 0.0, 0.0), (10.0, 0.0, 0.0)},
-      "...and LX is untouched")
-
-# Join=Yes: ONE curve, length 8 + 8 + quarter circle of R2 (pi)
-ctx = FakeCtx()
-ctx.add(line((0, 0, 0), (10, 0, 0)), "LX")
-ctx.add(line((0, 0, 0), (0, 10, 0)), "LY")
-c, msgs, done = drive(ctx, "fillet", ["Radius=2", "Join=Yes", "LX", "LY"])
-gs = ctx.geoms()
-L = native_arclength.length_of(gs[0]) if len(gs) == 1 else None
-check(len(gs) == 1 and L is not None and abs(L - (16 + math.pi)) < 1e-9,
-      f"Join=Yes: ONE joined curve of length 16 + pi ({len(gs)} objects, L={L!r}; "
-      f"{last(msgs)!r})")
-
-# a radius too big: the reference CAD application's own refusal, and nothing changes
-ctx = FakeCtx()
-ctx.add(line((0, 0, 0), (3, 0, 0)), "SX")
-ctx.add(line((0, 0, 0), (0, 3, 0)), "SY")
-c, msgs, done = drive(ctx, "fillet", ["Radius=5", "SX", "SY"])
-check(last(msgs).startswith("Unable to fillet the curves.") and len(ctx.geoms()) == 2
-      and ends(ctx.geom_by_name("SX")) == {(0.0, 0.0, 0.0), (3.0, 0.0, 0.0)},
-      f"R5 in a 3-unit corner is refused in the reference CAD application's words, document unchanged "
-      f"({last(msgs)[:60]!r})")
-c, msgs, done = drive(ctx, "fillet", ["SX", "SX"])
-check("Select a different curve" in " ".join(m or "" for m in msgs)
-      or "DIFFERENT" in last(msgs),
-      f"the same curve twice is refused ({last(msgs)!r})")
-
-# line + circle: the closed-form line/arc path. Line y=7 tangent-free above a R5 circle;
-# a R1 fillet centre is 1 below the line (y=6) and 6 from the origin -> x = +-sqrt(36-36)?
-# use y=6: centre y=5, |c|=6 -> x = sqrt(11). The arc is R1, tangent to both.
-ctx = FakeCtx()
-ctx.add(bridge.make_circle((0, 0, 0), 5.0), "C5")
-ctx.add(line((0, 6, 0), (10, 6, 0)), "L6")
-c, msgs, done = drive(ctx, "fillet", ["Radius=1", "Trim=No", "C5", "L6"])
-arcs = [g for g in ctx.geoms() if g.TryGetArc() is not None
-        and abs(g.TryGetArc().Radius - 1.0) < 1e-9]
-check(len(arcs) == 1 and is_true_arc(arcs[0], 1.0, (math.sqrt(11), 5, 0)),
-      f"circle + line: a true R1 arc centred (sqrt 11, 5) -- tangent to both "
-      f"({last(msgs)!r})")
-
-# ===========================================================================
-# Chamfer
-# ===========================================================================
-print("\n-- Chamfer --")
-ctx = FakeCtx()
-ctx.add(line((0, 0, 0), (10, 0, 0)), "LX")
-ctx.add(line((0, 0, 0), (0, 10, 0)), "LY")
-c, msgs, done = drive(ctx, "chamfer", ["Distances", "2", "3", "LX", "LY"])
-proto = commands.COMMANDS.get("chamfer")
-check(proto is not None and type(proto)().prompt.startswith("Select first curve to chamfer"),
-      "Chamfer's prompt is the reference CAD application's `Select first curve to chamfer`")
-check(len(msgs) > 1 and (msgs[1] or "") == "" and c is not None
-      and "First chamfer distance" in (c.steps[0][0] if c.steps else ""
-                                       ) or done,
-      "Distances asks the reference CAD application's `First chamfer distance` / `Second chamfer distance`")
-segs = [g for g in ctx.geoms() if g.IsLinear()]
-cut = [g for g in segs if ends(g) == {(2.0, 0.0, 0.0), (0.0, 3.0, 0.0)}]
-check(done and len(cut) == 1,
-      f"chamfer 2,3: the cut runs (2,0) -> (0,3) -- the FIRST distance on the FIRST curve "
-      f"({[sorted(ends(g)) for g in segs]})")
-check(ctx.geom_by_name("LX") is None and len(ctx.geoms()) == 3,
-      "...and the inputs were trimmed to it")
-c, msgs, done = drive(ctx, "chamfer", ["Distances", "-1"])
-check("negative" in last(msgs), f"a negative distance is refused ({last(msgs)!r})")
-
-# ===========================================================================
-# Fillet / Chamfer on the native session (command_core fillet.rs; the default)
-# ===========================================================================
-print("\n-- Fillet / Chamfer (native) --")
-del os.environ[commands.PYTHON_FILLET_ENV]
+print("\n-- Fillet / Chamfer --")
+check(type(commands.COMMANDS["fillet"])().prompt.startswith("Select first curve to fillet")
+      and type(commands.COMMANDS["chamfer"])().prompt.startswith("Select first curve to chamfer"),
+      "both first prompts are the reference CAD application's")
 ctx = FakeCtx()
 ctx.add(line((0, 0, 0), (10, 0, 0)), "LineX")
 ctx.add(line((0, 0, 0), (0, 10, 0)), "LineY")
 c, msgs, done = drive(ctx, "fillet", ["Radius=2", "LineX", "LineY"])
-check(c is not None and c._native is not None, "native: Fillet runs on its native session")
+check(c is not None and c._native is not None, "Fillet runs on its native session")
 check(done and last(msgs).startswith("Fillet: fillet R2 -> Fillet_")
-      and last(msgs).endswith(" (inputs trimmed)"), f"native: the measured message ({last(msgs)!r})")
+      and last(msgs).endswith(" (inputs trimmed)"), f"the measured message ({last(msgs)!r})")
 arcs = [g for g in ctx.geoms() if g.TryGetArc() is not None]
 lines_now = [g for g in ctx.geoms() if g.IsLinear()]
 check(len(arcs) == 1 and is_true_arc(arcs[0], 2.0, (2, 2, 0)) and len(ctx.geoms()) == 3
       and {frozenset(ends(g)) for g in lines_now}
       == {frozenset({(2.0, 0.0, 0.0), (10.0, 0.0, 0.0)}),
           frozenset({(0.0, 2.0, 0.0), (0.0, 10.0, 0.0)})},
-      "native: a TRUE R2 arc centred (2,2), both lines trimmed to the tangent points")
+      "a TRUE R2 arc centred (2,2), both lines trimmed to the tangent points")
 check(all(isinstance(g, r3.LineCurve) for g in lines_now),
-      "native: a trimmed line stays a line object")
+      "a trimmed line stays a line object")
 nxt = type(commands.COMMANDS["fillet"])()
 nxt.begin(ctx)
-check("Radius=2" in (nxt.prompt or ""), f"native: the radius is sticky ({nxt.prompt!r})")
+check("Radius=2" in (nxt.prompt or ""), f"the radius is sticky ({nxt.prompt!r})")
 
 ctx = FakeCtx()
 ctx.add(line((0, 0, 0), (10, 0, 0)), "LineX")
@@ -293,7 +187,7 @@ gs = ctx.geoms()
 L = native_arclength.length_of(gs[0]) if len(gs) == 1 else None
 check(len(gs) == 1 and L is not None and abs(L - (16 + math.pi)) < 1e-9
       and last(msgs).startswith("Fillet: fillet R2 and joined -> "),
-      f"native Join=Yes: ONE curve of length 16 + pi ({len(gs)}, L={L!r}; {last(msgs)!r})")
+      f"Join=Yes: ONE curve of length 16 + pi ({len(gs)}, L={L!r}; {last(msgs)!r})")
 
 ctx = FakeCtx()
 ctx.add(line((0, 0, 0), (10, 0, 0)), "LineX")
@@ -301,14 +195,14 @@ ctx.add(line((0, 0, 0), (0, 10, 0)), "LineY")
 c, msgs, done = drive(ctx, "fillet", ["Trim=No", "", ""], select=["LineX", "LineY"])
 check(done and len(ctx.geoms()) == 3
       and ends(ctx.geom_by_name("LineX")) == {(0.0, 0.0, 0.0), (10.0, 0.0, 0.0)},
-      f"native Trim=No + a preselection: inputs kept, one arc added ({last(msgs)!r})")
+      f"Trim=No + a preselection: inputs kept, one arc added ({last(msgs)!r})")
 
 ctx = FakeCtx()
 ctx.add(line((0, 0, 0), (3, 0, 0)), "ShortX")
 ctx.add(line((0, 0, 0), (0, 3, 0)), "ShortY")
 c, msgs, done = drive(ctx, "fillet", ["Radius=5", "ShortX", "ShortY"])
 check(done and last(msgs).startswith("Unable to fillet the curves.") and len(ctx.geoms()) == 2,
-      f"native: R5 in a 3-unit corner is refused, document unchanged ({last(msgs)[:70]!r})")
+      f"R5 in a 3-unit corner is refused, document unchanged ({last(msgs)[:70]!r})")
 
 ctx = FakeCtx()
 ctx.add(bridge.make_circle((0, 0, 0), 5.0), "CircleFive")
@@ -317,7 +211,7 @@ c, msgs, done = drive(ctx, "fillet", ["Radius=1", "Trim=No", "CircleFive", "Line
 arcs = [g for g in ctx.geoms() if g.TryGetArc() is not None
         and abs(g.TryGetArc().Radius - 1.0) < 1e-9]
 check(len(arcs) == 1 and is_true_arc(arcs[0], 1.0, (math.sqrt(11), 5, 0)),
-      f"native circle + line: a true R1 arc centred (sqrt 11, 5) ({last(msgs)!r})")
+      f"circle + line: a true R1 arc centred (sqrt 11, 5) ({last(msgs)!r})")
 
 # Both picks on ONE polyline round the picked corner and keep it one curve.
 ctx = FakeCtx()
@@ -334,7 +228,7 @@ gs = ctx.geoms()
 L = native_arclength.length_of(gs[0]) if len(gs) == 1 else None
 check(done and len(gs) == 1 and abs(L - (16 + math.pi)) < 1e-9
       and msg.startswith("Fillet: fillet R2 at the corner of segments 1 and 2 of PolyOne -> "),
-      f"native: two picks on one polyline round its corner, one curve 16 + pi ({L!r}; {msg!r})")
+      f"two picks on one polyline round its corner, one curve 16 + pi ({L!r}; {msg!r})")
 
 ctx = FakeCtx()
 ctx.add(line((0, 0, 0), (10, 0, 0)), "LineX")
@@ -343,16 +237,49 @@ c, msgs, done = drive(ctx, "chamfer", ["Distances", "2", "3", "LineX", "LineY"])
 cut = [g for g in ctx.geoms() if ends(g) == {(2.0, 0.0, 0.0), (0.0, 3.0, 0.0)}]
 check(c._native is not None and done and len(cut) == 1 and len(ctx.geoms()) == 3
       and last(msgs).startswith("Chamfer: chamfer 2,3 -> "),
-      f"native chamfer 2,3: the cut runs (2,0) -> (0,3), inputs trimmed ({last(msgs)!r})")
+      f"chamfer 2,3: the cut runs (2,0) -> (0,3), inputs trimmed ({last(msgs)!r})")
 
-os.environ[commands.PYTHON_FILLET_ENV] = "1"
+# Dynamic=Yes: the third step takes a typed or picked radius and the arc follows the cursor.
 ctx = FakeCtx()
 ctx.add(line((0, 0, 0), (10, 0, 0)), "LineX")
 ctx.add(line((0, 0, 0), (0, 10, 0)), "LineY")
-c, msgs, done = drive(ctx, "fillet", ["LineX", "LineY"])
-check(c._native is None and done and "fillet R" in last(msgs),
-      f"revert switch: NARWHAL_PYTHON_FILLET=1 runs the Python protocol ({last(msgs)!r})")
-del os.environ[commands.PYTHON_FILLET_ENV]
+c, msgs, done = drive(ctx, "fillet", ["Dynamic=Yes", "Radius=1", "LineX", "LineY"])
+
+
+def wires(cursor):
+    return preview.segments("fillet", c.args, cursor, cplane.WORLD_TOP,
+                            resolve=ctx.geom_by_name, cmd=c)
+
+
+check(not done and c.steps[c.step_index][1] == commands.DISTANCE and len(ctx.geoms()) == 2,
+      f"Dynamic: both curves picked, the radius step accepts a click ({c.prompt!r})")
+c.feed("1,1,0", ctx)
+segs = wires((3.5, 1.0, 0.0))
+check(c._distance_base() == (1.0, 1.0, 0.0) and len(segs) == 3 and len(ctx.geoms()) == 2
+      and all(abs(math.dist(p, (2.5, 2.5, 0)) - 2.5) < 1e-9 for p in segs[0]),
+      f"Dynamic: a cursor 2.5 from the first point previews the R2.5 arc and both trims "
+      f"({len(segs)} wires)")
+check(wires((51.0, 1.0, 0.0)) == [], "Dynamic: a radius that does not fit previews nothing")
+msg, done = c.feed("3.5,1,0", ctx)
+arcs = [g for g in ctx.geoms() if g.TryGetArc() is not None]
+check(done and len(arcs) == 1 and is_true_arc(arcs[0], 2.5, (2.5, 2.5, 0)),
+      f"Dynamic: the second point commits the previewed arc ({msg!r})")
+
+old_core = os.environ.get("NARWHAL_APPLICATION_CORE")
+commands.native_command._library = None
+os.environ["NARWHAL_APPLICATION_CORE"] = os.path.join(ROOT, "no-such-library")
+for key in ("fillet", "chamfer"):
+    try:
+        type(commands.COMMANDS[key])().begin(ctx)
+        named = None
+    except RuntimeError as exc:
+        named = f"{type(exc).__name__}: {exc}"
+    check(named is not None and "application-core" in named,
+          f"{key}: without the native library it stops with a named error ({named})")
+if old_core is None:
+    del os.environ["NARWHAL_APPLICATION_CORE"]
+else:
+    os.environ["NARWHAL_APPLICATION_CORE"] = old_core
 
 # ===========================================================================
 # Split

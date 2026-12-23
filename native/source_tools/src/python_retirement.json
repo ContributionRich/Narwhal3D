@@ -2142,7 +2142,7 @@
       "reachable": "none: fillet_lines, chamfer_lines, fillet_curves, chamfer_curves, _fillet_general, _fillet_newton, _chamfer_general, corner_for_picks, and fillet_adjacent_segments require native_fillet with no Python fallback",
       "evidence": {
         "tests": [
-          "spike/test_native_fillet.py",
+          "native/command_core/tests/fillet.rs",
           "spike/test_curve_tools.py"
         ],
         "mutants": [
@@ -2181,7 +2181,7 @@
         "tests": [
           "native/pure_core/src/tangent_circle.rs",
           "spike/test_tangent_circle.py",
-          "spike/test_native_fillet.py"
+          "native/command_core/tests/fillet.rs"
         ],
         "mutants": [
           "native/pure_core/src/tangent_circle.rs THREE_LINE_SIGNS[1] flipped ([1.0, 1.0, -1.0] -> [1.0, 1.0, 1.0]): three_four_five_incircle_and_all_three_excircles RED (ex_b.radius assertion failed)"
@@ -10023,17 +10023,26 @@
         "ChamferCmd._enter_default",
         "_TwoCurveCmd._feed_objects_step",
         "_TwoCurveCmd._curves",
-        "_TwoCurveCmd._commit"
+        "_TwoCurveCmd._commit",
+        "PYTHON_FILLET_ENV",
+        "FilletCmd._feed",
+        "FilletCmd._sync_dynamic_step",
+        "FilletCmd._compute_two_curve_result",
+        "FilletCmd._arc_points3",
+        "FilletCmd._trim_preview_row",
+        "ChamferCmd._feed"
       ],
-      "bytes": 0,
+      "bytes": 20571,
       "native_adapter": null,
       "native_replacement": "native/command_core/src/fillet.rs (CommandId 40 Fillet / 41 Chamfer, EffectKind 39 CreateFilletCurves / 40 CreateChamferCurves); native/pure_core/src/nurbs_trim.rs trimmed/reversed",
-      "status": "twin",
-      "reachable": "Native is the default for Fillet and Chamfer; the Python protocol, routing, trims, extensions, joins and segment picking remain reachable only through the revert switch NARWHAL_PYTHON_FILLET=1 and through suites that call fillet.py directly.",
+      "status": "retired",
+      "reachable": "none: Fillet and Chamfer run only on the command_core session; a missing library raises SessionUnavailable by name",
       "evidence": {
         "tests": [
           "native/command_core/tests/fillet.rs",
-          "spike/test_curve_tools.py"
+          "spike/test_curve_tools.py",
+          "spike/test_fillet_segments.py",
+          "spike/test_fillet_extend_arcs_host.py"
         ],
         "mutants": [
           "trimmed line built tan->far instead of in its own direction: a_line_corner_fillet_is_an_exact_arc_and_trims_both_lines_in_their_own_direction RED; restored GREEN",
@@ -10045,13 +10054,17 @@
           "a refused radius is kept: a_radius_that_is_not_positive_is_refused_and_the_old_one_kept RED; restored GREEN",
           "a free-form piece is the whole curve: a_free_form_curve_is_trimmed_as_an_exact_piece_of_itself RED; restored GREEN",
           "nurbs_trim::trimmed returns the whole curve: trimmed_and_reversed_keep_the_exact_curve RED; restored GREEN",
-          "revert switch ignored: host 'revert switch: NARWHAL_PYTHON_FILLET=1 runs the Python protocol' RED; restored GREEN",
-          "host PolyCurve join of a group's pieces dropped: host 'native Join=Yes: ONE curve of length 16 + pi' RED; restored GREEN",
-          "joined curve's segments not fed: host 'native: two picks on one polyline round its corner' RED; restored GREEN"
+          "host PolyCurve join of a group's pieces dropped: host 'Join=Yes: ONE curve of length 16 + pi' RED; restored GREEN",
+          "joined curve's segments not fed: host 'two picks on one polyline round its corner' RED; restored GREEN",
+          "arc line extension built on the wrong end, or left out: extend_arcs_by_line_runs_the_arc_on_along_its_tangent_from_either_end RED; restored GREEN",
+          "extended arc keeps the wrong end: extend_arcs_by_arc_runs_the_arc_on_along_its_circle_or_refuses RED; restored GREEN",
+          "free-form extension always a line, always smooth, or joined at the start: a_free_form_curve_is_extended_by_its_tangent_line_or_smoothly RED; restored GREEN",
+          "Fillet draws no preview curves: the_dynamic_fillet_is_drawn_through_the_shared_preview_curves RED; restored GREEN",
+          "host radius step mirrored as a typed number, first radius point not reported, or Fillet preview not registered: spike/test_curve_tools.py Dynamic checks RED; restored GREEN"
         ]
       },
-      "issue": 200,
-      "note": "Retire after one gate qualifies the native default: remove the revert switch and the symbols above together (native_fillet.py's solver bindings go with them; _flat_segments and the host apply stay as host glue)."
+      "issue": 1237,
+      "note": "Retired with the revert switch. The host keeps feeding the exact curves and publishing the output in one Undo record. The live Dynamic preview and the clickable radius step, which had only worked on the Python route, now come from the session. A closed curve that meets a free-form or joined one stays whole; the Python route cut it open at its start point."
     },
     {
       "id": "fillet-chamfer-curves-python-protocol-kernel",
@@ -10069,17 +10082,24 @@
         "_apply_smooth_trim",
         "segment_near",
         "corner_for_picks",
-        "fillet_adjacent_segments"
+        "fillet_adjacent_segments",
+        "fillet_lines",
+        "chamfer_lines",
+        "CornerResult",
+        "_primitive",
+        "_nurbs_pack"
       ],
-      "bytes": 0,
+      "bytes": 19247,
       "native_adapter": null,
       "native_replacement": "native/command_core/src/fillet.rs (CommandId 40 Fillet / 41 Chamfer, EffectKind 39 CreateFilletCurves / 40 CreateChamferCurves); native/pure_core/src/nurbs_trim.rs trimmed/reversed",
-      "status": "twin",
-      "reachable": "Native is the default for Fillet and Chamfer; the Python protocol, routing, trims, extensions, joins and segment picking remain reachable only through the revert switch NARWHAL_PYTHON_FILLET=1 and through suites that call fillet.py directly.",
+      "status": "retired",
+      "reachable": "none: Fillet and Chamfer run only on the command_core session; a missing library raises SessionUnavailable by name",
       "evidence": {
         "tests": [
           "native/command_core/tests/fillet.rs",
-          "spike/test_curve_tools.py"
+          "spike/test_curve_tools.py",
+          "spike/test_fillet_segments.py",
+          "spike/test_fillet_extend_arcs_host.py"
         ],
         "mutants": [
           "trimmed line built tan->far instead of in its own direction: a_line_corner_fillet_is_an_exact_arc_and_trims_both_lines_in_their_own_direction RED; restored GREEN",
@@ -10091,13 +10111,17 @@
           "a refused radius is kept: a_radius_that_is_not_positive_is_refused_and_the_old_one_kept RED; restored GREEN",
           "a free-form piece is the whole curve: a_free_form_curve_is_trimmed_as_an_exact_piece_of_itself RED; restored GREEN",
           "nurbs_trim::trimmed returns the whole curve: trimmed_and_reversed_keep_the_exact_curve RED; restored GREEN",
-          "revert switch ignored: host 'revert switch: NARWHAL_PYTHON_FILLET=1 runs the Python protocol' RED; restored GREEN",
-          "host PolyCurve join of a group's pieces dropped: host 'native Join=Yes: ONE curve of length 16 + pi' RED; restored GREEN",
-          "joined curve's segments not fed: host 'native: two picks on one polyline round its corner' RED; restored GREEN"
+          "host PolyCurve join of a group's pieces dropped: host 'Join=Yes: ONE curve of length 16 + pi' RED; restored GREEN",
+          "joined curve's segments not fed: host 'two picks on one polyline round its corner' RED; restored GREEN",
+          "arc line extension built on the wrong end, or left out: extend_arcs_by_line_runs_the_arc_on_along_its_tangent_from_either_end RED; restored GREEN",
+          "extended arc keeps the wrong end: extend_arcs_by_arc_runs_the_arc_on_along_its_circle_or_refuses RED; restored GREEN",
+          "free-form extension always a line, always smooth, or joined at the start: a_free_form_curve_is_extended_by_its_tangent_line_or_smoothly RED; restored GREEN",
+          "Fillet draws no preview curves: the_dynamic_fillet_is_drawn_through_the_shared_preview_curves RED; restored GREEN",
+          "host radius step mirrored as a typed number, first radius point not reported, or Fillet preview not registered: spike/test_curve_tools.py Dynamic checks RED; restored GREEN"
         ]
       },
-      "issue": 200,
-      "note": "Retire after one gate qualifies the native default: remove the revert switch and the symbols above together (native_fillet.py's solver bindings go with them; _flat_segments and the host apply stay as host glue)."
+      "issue": 1237,
+      "note": "The whole module is deleted with its adapter narwhal3d/native_fillet.py (26118 bytes); the curve reads tangent_circle.py borrowed now live there. The pure_core exports stay, as does the solver command_core calls directly."
     },
     {
       "id": "fillet-chamfer-curves-python-protocol-bridge",
@@ -10106,15 +10130,17 @@
         "fillet_curves",
         "chamfer_curves"
       ],
-      "bytes": 0,
+      "bytes": 1656,
       "native_adapter": null,
       "native_replacement": "native/command_core/src/fillet.rs (CommandId 40 Fillet / 41 Chamfer, EffectKind 39 CreateFilletCurves / 40 CreateChamferCurves); native/pure_core/src/nurbs_trim.rs trimmed/reversed",
-      "status": "twin",
-      "reachable": "Native is the default for Fillet and Chamfer; the Python protocol, routing, trims, extensions, joins and segment picking remain reachable only through the revert switch NARWHAL_PYTHON_FILLET=1 and through suites that call fillet.py directly.",
+      "status": "retired",
+      "reachable": "none: Fillet and Chamfer run only on the command_core session; a missing library raises SessionUnavailable by name",
       "evidence": {
         "tests": [
           "native/command_core/tests/fillet.rs",
-          "spike/test_curve_tools.py"
+          "spike/test_curve_tools.py",
+          "spike/test_fillet_segments.py",
+          "spike/test_fillet_extend_arcs_host.py"
         ],
         "mutants": [
           "trimmed line built tan->far instead of in its own direction: a_line_corner_fillet_is_an_exact_arc_and_trims_both_lines_in_their_own_direction RED; restored GREEN",
@@ -10126,13 +10152,17 @@
           "a refused radius is kept: a_radius_that_is_not_positive_is_refused_and_the_old_one_kept RED; restored GREEN",
           "a free-form piece is the whole curve: a_free_form_curve_is_trimmed_as_an_exact_piece_of_itself RED; restored GREEN",
           "nurbs_trim::trimmed returns the whole curve: trimmed_and_reversed_keep_the_exact_curve RED; restored GREEN",
-          "revert switch ignored: host 'revert switch: NARWHAL_PYTHON_FILLET=1 runs the Python protocol' RED; restored GREEN",
-          "host PolyCurve join of a group's pieces dropped: host 'native Join=Yes: ONE curve of length 16 + pi' RED; restored GREEN",
-          "joined curve's segments not fed: host 'native: two picks on one polyline round its corner' RED; restored GREEN"
+          "host PolyCurve join of a group's pieces dropped: host 'Join=Yes: ONE curve of length 16 + pi' RED; restored GREEN",
+          "joined curve's segments not fed: host 'two picks on one polyline round its corner' RED; restored GREEN",
+          "arc line extension built on the wrong end, or left out: extend_arcs_by_line_runs_the_arc_on_along_its_tangent_from_either_end RED; restored GREEN",
+          "extended arc keeps the wrong end: extend_arcs_by_arc_runs_the_arc_on_along_its_circle_or_refuses RED; restored GREEN",
+          "free-form extension always a line, always smooth, or joined at the start: a_free_form_curve_is_extended_by_its_tangent_line_or_smoothly RED; restored GREEN",
+          "Fillet draws no preview curves: the_dynamic_fillet_is_drawn_through_the_shared_preview_curves RED; restored GREEN",
+          "host radius step mirrored as a typed number, first radius point not reported, or Fillet preview not registered: spike/test_curve_tools.py Dynamic checks RED; restored GREEN"
         ]
       },
-      "issue": 200,
-      "note": "Retire after one gate qualifies the native default: remove the revert switch and the symbols above together (native_fillet.py's solver bindings go with them; _flat_segments and the host apply stay as host glue)."
+      "issue": 1237,
+      "note": "Thin wrappers over fillet.py with no caller left. spike/audit_representation.py's two rows are covered by spike/test_curve_tools.py."
     },
     {
       "id": "mcp-private-lifecycle",

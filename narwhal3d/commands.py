@@ -19753,33 +19753,24 @@ def _within_pick_range(geom, d, pick_fraction):
     return d <= max(pick_fraction * diagonal((lo.X, lo.Y, lo.Z), (hi.X, hi.Y, hi.Z)), 1e-9)
 
 
-#: Revert switch: "1" puts Fillet and Chamfer back on their Python protocol.
-PYTHON_FILLET_ENV = "NARWHAL_PYTHON_FILLET"
-
-
 class _TwoCurveCmd(Command):
-    """Shared by `Fillet` / `Chamfer`: two `OBJECTS` steps, answered by two DIFFERENT
-    curves.
+    """Shared by `Fillet` / `Chamfer`: two `OBJECTS` steps, answered by two DIFFERENT curves
+    (or, for Fillet, two picks on one joined curve).
 
-    NOT filled from a preselection at start (`preselect_names = 0`): the reference CAD application shows these
-    commands' options -- `Radius=1`, `Trim=Yes` -- at the first curve prompt, and running
-    straight off a selection would take the radius away before it could be typed. A
-    selection still answers each prompt on Enter; the base `OBJECTS` confirm takes
-    `selected[0]` every time, which would hand the SAME curve to both steps, so a confirm
-    here takes the first selected curve not already chosen."""
+    command_core owns the steps, options, sticky values, refusals, segment picking, corner
+    solvers, trims, extensions, joins, live preview and message
+    (`native/command_core/src/fillet.rs`). Python feeds each curve's exact NURBS form (a joined
+    curve's segments first) and publishes the exact output curves in one Undo record.
+
+    NOT filled from a preselection at start (`preselect_names = 0`): the reference CAD
+    application shows the options at the first curve prompt. A selection answers each prompt on
+    Enter instead."""
 
     preselect_names = 0
-
-    # Native by default (revert: NARWHAL_PYTHON_FILLET=1): command_core owns the steps, options,
-    # refusals, segment picking, the corner solvers, the trims, extensions and joins, and the
-    # message (native/command_core/src/fillet.rs). Python feeds each curve's exact NURBS form
-    # (a joined curve's segments first) and replaces / adds the exact output curves.
     _native = None
     _native_prompt = None
 
     def begin(self, ctx):
-        if os.environ.get(PYTHON_FILLET_ENV) == "1":
-            return super().begin(ctx)
         command = native_command.COMMAND_CHAMFER if self.name == "Chamfer" \
             else native_command.COMMAND_FILLET
         self._native = native_command.Session(command, _registry_revision(ctx),
@@ -19789,7 +19780,7 @@ class _TwoCurveCmd(Command):
 
     def _native_state(self):
         try:
-            return self._native.divide_state()
+            return self._native.divide_state() if self._native is not None else None
         except native_command.CommandError:
             return None                 # the session is over
 
@@ -19798,8 +19789,6 @@ class _TwoCurveCmd(Command):
         return self._native_prompt if self._native is not None else super().prompt
 
     def _feed(self, text, ctx):
-        if self._native is None:
-            return super()._feed(text, ctx)
         if self._native_state() is None:
             return f"{self.name} cancelled", True
         pick = (getattr(self, "pick_points", None) or {}).pop(self.step_index, None)
@@ -19826,9 +19815,11 @@ class _TwoCurveCmd(Command):
             self._native_prompt = reply.prompt
             state = self._native_state()
             if state is not None:
-                # Mirror the step kind the viewport reads (an object pick or a typed number).
+                # Mirror the step kind the viewport reads: an object pick, a typed number, or
+                # Fillet's Dynamic radius (its third step), typed or picked as two points.
+                value = DISTANCE if self.name == "Fillet" and state.step_index == 2 else NUMBER
                 self.steps = [(reply.prompt if i == state.step_index else "",
-                               NUMBER if i == state.step_index and state.role == 1 else OBJECTS)
+                               value if i == state.step_index and state.role == 1 else OBJECTS)
                               for i in range(state.step_count)]
                 self.step_index = state.step_index
             if reply.transition != n.PROMPT:
@@ -19903,87 +19894,13 @@ class _TwoCurveCmd(Command):
                 out.append(g)
         return out
 
-    def _feed_objects_step(self, text, ctx):
-        if not text:
-            try:
-                sel = [o.name for o in (ctx.selected_objects() or [])]
-            except Exception:  # noqa: BLE001
-                sel = []
-            chosen = [a for a in self.args if isinstance(a, str)]
-            fresh = [n for n in sel if n not in chosen]
-            if not fresh:
-                return ("Select a different curve" if sel else "Nothing selected"), False
-            text = fresh[0]
-        return super()._feed_objects_step(text, ctx)
-
-    def _curves(self, ctx):
-        """``((name_a, a), (name_b, b))`` or a refusal string."""
-        names = [a for a in self.args if isinstance(a, str)]
-        if len(names) < 2:
-            return f"{self.name}: select two curves"
-        if names[0].lower() == names[1].lower():
-            return f"{self.name}: select two DIFFERENT curves"
-        out = []
-        for nm in names[:2]:
-            geom = ctx.geom_by_name(nm)
-            if geom is None:
-                return f"No object named {nm!r}"
-            if not isinstance(geom, r3.Curve):
-                return f"{self.name}: {nm} is not a curve"
-            out.append((nm, geom))
-        return tuple(out)
-
-    def _commit(self, ctx, pair, result, what):
-        """Apply a `fillet.CornerResult` per the Trim / Join options."""
-        (na, _a), (nb, _b) = pair
-        trim, join = bool(self.opt.get("Trim", True)), bool(self.opt.get("Join", False))
-        if join:
-            pieces = [result.trimmed_a, result.curve, result.trimmed_b] if trim \
-                else [result.curve]
-            joined = bridge.join_curves(list(enumerate(pieces)), self._autoclose_tolerance(ctx))
-            if trim and len(joined) == 1 and len(joined[0][0]) == 3:
-                _replace_curve(ctx, nb, [])
-                (new,) = _replace_curve(ctx, na, [joined[0][1]])
-                return f"{self.name}: {what} and joined -> {new}"
-            if trim:
-                return (f"{self.name}: the {what.split()[0].lower()} did not join to the "
-                        f"trimmed curves (nothing changed)")
-            # Join with Trim=No: the reference CAD application joins the arc to UNtrimmed curves only where they
-            # meet it -- they generally do not, so this is reported, not faked
-            return (f"{self.name}: Join needs Trim=Yes (an untrimmed curve does not end at "
-                    f"the {what.split()[0].lower()})")
-        layer = _layer_index_of(ctx, na)
-        if trim:
-            _replace_curve(ctx, na, [result.trimmed_a])
-            _replace_curve(ctx, nb, [result.trimmed_b])
-        _n, new = ctx.add_geometry(result.curve, self.name, layer)
-        return f"{self.name}: {what} -> {new}" + (" (inputs trimmed)" if trim else "")
-
 
 class FilletCmd(_TwoCurveCmd):
-    """`Fillet` (curves) -- the command behavior.
+    """`Fillet` (curves) -- the command behavior, run by command_core (see `_TwoCurveCmd`).
 
-    steps: "Select the first curve near the end. Select the second curve near the
-    end." Options built: `Radius`, `Join`, `Trim`, `ExtendOtherCurvesBy` (`Line`, `Smooth`),
-    `ExtendArcsBy` (`Arc` keeps existing behavior; `Line` extends a short arc with a tangent
-    line joined to the arc, per `commands/fillet.htm`: "Line - Extends an arc with a line
-    segment, which is joined to the arc."), `Dynamic` (`Yes`/`No` live preview while
-    picking two radius points or typing the radius).
-
-    The kernel is `fillet.fillet_curves`: exact for lines and arcs, Newton on the exact
-    distance for free-form curves; the arc is a rational degree-2 NURBS, never a polyline.
-    with no pick location, WHICH corner is rounded is the kernel's rule (the arms
-    run away from the intersection; the smallest-sweep arc wins), not "near the end".
-
-     WHERE a joined curve is picked says which SEGMENT is meant. The viewport
-    records it in `pick_points[step]`, and a typed name has none.
-    * two picks on the SAME polyline/polycurve fillet the corner between the picked
-      segments, and the result stays ONE joined curve (it replaces the input);
-    * picks on two different joined curves use the picked segment of each, and each
-      curve is rebuilt around its trimmed segment. A fillet that would cut a curve in two
-      (an interior segment) is refused, not done;
-    * no pick points: the behaviour above, unchanged.
-    """
+    Picks on a joined curve mean the picked SEGMENT: two picks on the same curve round the
+    corner between them and keep it one curve. `Dynamic=Yes` previews the arc while the radius
+    is typed or picked as two points."""
 
     name = "Fillet"
     description = "Round the corner between two curves with a tangent arc."
@@ -19997,7 +19914,7 @@ class FilletCmd(_TwoCurveCmd):
         opts.Option("Trim", opts.TOGGLE, default=True,
                     help="Trims the input curves to the fillet arc."),
         # MEASURED (research_preview_14 R5 Fillet): "ExtendArcsBy=Arc  ExtendOtherCurvesBy=Line
-        # Dynamic=No" -- the values are shown; only the defaults are built.
+        # Dynamic=No" -- the values are shown.
         opts.Option("ExtendArcsBy", opts.ENUM, choices=("Arc", "Line"), default="Arc",
                     help="How an arc is extended to meet the fillet arc."),
         opts.Option("ExtendOtherCurvesBy", opts.ENUM, choices=("Line", "Smooth"),
@@ -20006,308 +19923,19 @@ class FilletCmd(_TwoCurveCmd):
         opts.Option("Dynamic", opts.TOGGLE, default=False,
                     help="Interactive preview while picking or typing the radius."),
     )
-    #: MEASURED (R5 Fillet item 5): a typed Radius stays for the next fillet.
-    _sticky_radius = [1.0]
-
-    def __init__(self):
-        super().__init__()
-        self.opt["Radius"] = FilletCmd._sticky_radius[0]
-        self._radius_base = None
-
-    def _radius_prompt(self):
-        if getattr(self, "_radius_base", None) is not None:
-            return "Second point for radius:"
-        return (f"Specify fillet radius, or pick two points "
-                f"<{float(self.opt.get('Radius', 1.0)):.3f}>:")
-
-    def _sync_dynamic_step(self):
-        if bool(self.opt.get("Dynamic", False)):
-            step = (self._radius_prompt(), globals().get("DISTANCE", "distance"))
-            if len(self.steps) == 2:
-                self.steps.append(step)
-            else:
-                self.steps[2] = step
-        elif self.step_index < 2 and len(self.steps) > 2:
-            del self.steps[2:]
 
     def _distance_base(self):
-        return getattr(self, "_radius_base", None)
-
-    def _enter_default(self, ctx):
-        if self.step_index == 2 and getattr(self, "_radius_base", None) is None:
-            return float(self.opt.get("Radius", 1.0))
-        return super()._enter_default(ctx)
-
-    def on_option_set(self, option, value, ctx):
-        if option.name == "Radius":
-            try:
-                r = float(value)
-            except (TypeError, ValueError):
-                r = -1.0
-            if not r > 0.0:
-                self.opt["Radius"] = FilletCmd._sticky_radius[0]
-                return "Fillet: the radius must be positive", False
-            FilletCmd._sticky_radius[0] = r
-            self._sync_dynamic_step()
-            return None
-        if option.name == "Dynamic":
-            if not value:
-                self._radius_base = None
-                if self.step_index >= 2:
-                    del self.steps[2:]
-                    self.step_index = len(self.steps)
-                    return self.execute(ctx)
-            self._sync_dynamic_step()
-            return None
-        return super().on_option_set(option, value, ctx)
-
-    def _feed(self, text, ctx):
-        if self.step_index != 2 or self.pending_option is not None:
-            return super()._feed(text, ctx)
-        raw = (text or "").strip()
-        if not raw or (self.options and not self._numeric_input_wins(raw)
-                       and self._match_visible(raw).status != opts.NONE):
-            return super()._feed(text, ctx)
-        try:
-            value = parse_number(raw)
-        except ValueError:
-            value = None
-        if value is not None:
-            if not value > 0.0:
-                return "Fillet: the radius must be positive", False
-            self.opt["Radius"] = float(value)
-            FilletCmd._sticky_radius[0] = float(value)
-            self._radius_base = None
-            self.args.append(float(value))
-            self.step_index = len(self.steps)
-            return self.execute(ctx)
-        base = self._distance_base() or self._last_point()
-        try:
-            point = parse_point(raw, self._active_cplane(ctx), base)
-        except ValueError as e:
-            return str(e), False
-        pt = tuple(float(c) for c in point)
-        if self._radius_base is None:
-            self._radius_base = pt
-            self._sync_dynamic_step()
-            return None, False
-        from . import native_preview
-        r = native_preview.fillet_dynamic_radius(
-            True, self._radius_base, pt, float(self.opt.get("Radius", 1.0))
-        )
-        if r is None or not r > 0.0:
-            return "Fillet: the radius must be positive", False
-        self.opt["Radius"] = r
-        FilletCmd._sticky_radius[0] = r
-        self._radius_base = None
-        self.args.append(r)
-        self.step_index = len(self.steps)
-        return self.execute(ctx)
-
-    #: the reference CAD application's own refusal names both causes in the command UI
-    UNABLE = ("Unable to fillet the curves. The fillet radius may be too big or the curves "
-              "may not be on the same plane near the fillet.")
-
-    def _picked_segment(self, geom, step):
-        """``(segments, index)`` when `geom` is a JOINED curve picked at a point on step
-        `step`; None for a single-segment curve or a typed name (no pick point)."""
-        point = (getattr(self, "pick_points", None) or {}).get(step)
-        if point is None:
-            return None
-        segments = self._flat_segments(geom)
-        if len(segments) < 2:
-            return None
-        from . import fillet as _fillet
-
-        return segments, _fillet.segment_near(segments, point)
-
-    def _rejoin(self, ctx, picked, trimmed):
-        """The joined curve rebuilt around its trimmed segment, or None if it would not
-        stay ONE curve (the trim cut it in two)."""
-        segments, index = picked
-        pieces = [s for k, s in enumerate(segments) if k != index] + [trimmed]
-        joined = bridge.join_curves(list(enumerate(pieces)), self._autoclose_tolerance(ctx))
-        if len(joined) == 1 and len(joined[0][0]) == len(pieces):
-            return joined[0][1]
-        return None
-
-    def _fillet_one_curve(self, ctx, name, radius, trim):
-        """both picks on ONE joined curve -- round the corner between the picked
-        segments, and keep the curve one curve."""
-        from . import fillet as _fillet
-
-        geom = ctx.geom_by_name(name)
-        if not isinstance(geom, r3.Curve):
-            return f"{self.name}: {name} is not a curve"
-        picked = self._picked_segment(geom, 0)
-        if picked is None:
-            return f"{self.name}: select two DIFFERENT curves"
-        segments, _i = picked
-        p0, p1 = self.pick_points[0], self.pick_points[1]
-        near = tuple((a + b) / 2.0 for a, b in zip(p0, p1))
-        try:
-            i, j = _fillet.corner_for_picks(segments, bool(geom.IsClosed), p0, p1)
-            arc, pieces = _fillet.fillet_adjacent_segments(
-                segments, bool(geom.IsClosed), i, j, radius, trim, near,
-                extend_arcs_by=self.opt.get("ExtendArcsBy", "Arc"))
-        except ValueError as e:
-            return f"{self.UNABLE} ({e})"
-        if not trim:
-            _n, new = ctx.add_geometry(arc, self.name, _layer_index_of(ctx, name))
-            return f"{self.name}: fillet R{_num(radius)} -> {new}"
-        joined = bridge.join_curves(list(enumerate(pieces)), self._autoclose_tolerance(ctx))
-        if len(joined) != 1 or len(joined[0][0]) != len(pieces):
-            return (f"{self.name}: the fillet did not join back into one curve "
-                    f"(nothing changed)")
-        (new,) = _replace_curve(ctx, name, [joined[0][1]])
-        return (f"{self.name}: fillet R{_num(radius)} at the corner of segments {i + 1} and "
-                f"{j + 1} of {name} -> {new}")
-
-    @staticmethod
-    def _arc_points3(arc):
-        if hasattr(arc, "PointAt") and hasattr(arc, "Domain"):
-            dom = arc.Domain
-            p0 = arc.PointAtStart
-            pm = arc.PointAt(0.5 * (dom.T0 + dom.T1))
-            p1 = arc.PointAtEnd
-            return ((p0.X, p0.Y, p0.Z), (pm.X, pm.Y, pm.Z), (p1.X, p1.Y, p1.Z))
-        import math as _m
-
-        a = arc.TryGetArc()
-        p0, p1 = a.StartPoint, a.EndPoint
-        ang = 0.5 * (float(a.StartAngle) + float(a.EndAngle))
-        c, x, y, r = a.Center, a.Plane.XAxis, a.Plane.YAxis, float(a.Radius)
-        ca, sa = _m.cos(ang), _m.sin(ang)
-        pm = (c.X + r * (ca * x.X + sa * y.X),
-              c.Y + r * (ca * x.Y + sa * y.Y),
-              c.Z + r * (ca * x.Z + sa * y.Z))
-        return ((p0.X, p0.Y, p0.Z), pm, (p1.X, p1.Y, p1.Z))
-
-    @staticmethod
-    def _trim_preview_row(curve):
-        if curve is None:
-            return None
-        fn = getattr(bridge, "overlay_curve_points", None)
-        if callable(fn):
-            pts = fn(curve)
-            return pts if len(pts) >= 2 else None
-        if isinstance(curve, r3.LineCurve):
-            a, b = curve.PointAtStart, curve.PointAtEnd
-            return [(a.X, a.Y, a.Z), (b.X, b.Y, b.Z)]
-        return None
-
-    def _compute_two_curve_result(self, resolve, radius, trim, ctx=None):
-        """Compute exact two-curve `CornerResult` via `bridge.fillet_curves` without mutating document."""
-        names = [a for a in self.args if isinstance(a, str)]
-        if len(names) < 2:
-            return f"{self.name}: select two curves"
-        if names[0].lower() == names[1].lower():
-            return f"{self.name}: select two DIFFERENT curves"
-        pair = []
-        for nm in names[:2]:
-            geom = resolve(nm)
-            if geom is None:
-                return f"No object named {nm!r}"
-            if not isinstance(geom, r3.Curve):
-                return f"{self.name}: {nm} is not a curve"
-            pair.append((nm, geom))
-        (na, a), (nb, b) = pair
-        sa, sb = self._picked_segment(a, 0), self._picked_segment(b, 1)
-        ca = sa[0][sa[1]] if sa else a
-        cb = sb[0][sb[1]] if sb else b
-        extend_other = str(self.opt.get("ExtendOtherCurvesBy", "Line"))
-        try:
-            res = bridge.fillet_curves(
-                ca, cb, radius, trim, extend_other=extend_other,
-                extend_arcs_by=self.opt.get("ExtendArcsBy", "Arc"))
-        except ValueError as e:
-            return f"{self.UNABLE} ({e})"
-        if trim and (sa or sb):
-            from . import fillet as _fillet
-
-            new_a = self._rejoin(ctx, sa, res.trimmed_a) if sa else res.trimmed_a
-            new_b = self._rejoin(ctx, sb, res.trimmed_b) if sb else res.trimmed_b
-            if new_a is None or new_b is None:
-                which = na if new_a is None else nb
-                return (f"{self.name}: filleting that segment would cut {which} in two -- "
-                        f"not implemented yet (nothing changed)")
-            res = _fillet.CornerResult(res.curve, new_a, new_b)
-        return tuple(pair), res
+        """The first Dynamic radius point, once picked."""
+        points = self._native.preview_points() if self._native_state() is not None else ()
+        return points[0] if points else None
 
     def preview_curves(self, resolve, cursor):
-        """Display-only dynamic fillet arc (and trimmed curves when Trim=Yes)."""
-        from . import fillet as _fillet
-        from . import native_preview
-
-        radius = native_preview.fillet_dynamic_radius(
-            bool(self.opt.get("Dynamic", False)),
-            getattr(self, "_radius_base", None),
-            cursor,
-            float(self.opt.get("Radius", 1.0)),
-        )
-        if radius is None or not callable(resolve):
-            return []
-        names = [a for a in self.args if isinstance(a, str)]
-        if len(names) < 2:
-            return []
-        trim = bool(self.opt.get("Trim", True))
-        picks = getattr(self, "pick_points", None) or {}
-        if names[0].lower() == names[1].lower() and 0 in picks and 1 in picks:
-            geom = resolve(names[0])
-            if not isinstance(geom, r3.Curve):
-                return []
-            picked = self._picked_segment(geom, 0)
-            if picked is None:
-                return []
-            segments, _i = picked
-            p0, p1 = picks[0], picks[1]
-            near = tuple((a + b) / 2.0 for a, b in zip(p0, p1))
-            try:
-                i, j = _fillet.corner_for_picks(segments, bool(geom.IsClosed), p0, p1)
-                arc, pieces = _fillet.fillet_adjacent_segments(
-                    segments, bool(geom.IsClosed), i, j, radius, trim, near,
-                    extend_arcs_by=self.opt.get("ExtendArcsBy", "Arc"))
-            except ValueError:
-                return []
-            trim_curves = [p for p in pieces if p is not arc] if trim else []
-        else:
-            solved = self._compute_two_curve_result(resolve, radius, trim)
-            if isinstance(solved, str):
-                return []
-            _pair, res = solved
-            arc = res.curve
-            trim_curves = [res.trimmed_a, res.trimmed_b] if trim else []
-        t1, mid, t2 = self._arc_points3(arc)
-        trim_rows = [row for row in (self._trim_preview_row(c) for c in trim_curves) if row]
-        return native_preview.fillet_arc(True, t1, mid, t2, trim_rows=trim_rows)
-
-    def execute(self, ctx: NarwhalContext):
-        radius = float(self.opt.get("Radius", 1.0))
-        trim = bool(self.opt.get("Trim", True))
-        names = [a for a in self.args if isinstance(a, str)]
-        picks = getattr(self, "pick_points", None) or {}
-        if (len(names) >= 2 and names[0].lower() == names[1].lower()
-                and 0 in picks and 1 in picks):
-            return self._fillet_one_curve(ctx, names[0], radius, trim), True
-        solved = self._compute_two_curve_result(ctx.geom_by_name, radius, trim, ctx=ctx)
-        if isinstance(solved, str):
-            return solved, True
-        pair, res = solved
-        return self._commit(ctx, pair, res, f"fillet R{_num(radius)}"), True
+        """Display-only Dynamic fillet: the arc, then the trimmed curves."""
+        return _native_preview_lines(self._native, cursor)
 
 
 class ChamferCmd(_TwoCurveCmd):
-    """`Chamfer` (curves) -- the command behavior.
-
-    steps: "Select the first curve near the end for the chamfer. Select the
-    second curve...". Options built: `Distances` (the reference CAD application's two prompts "First chamfer
-    distance" / "Second chamfer distance"), `Join`, `Trim`, `ExtendOtherCurvesBy` (`Line`, `Smooth`),
-    `ExtendArcsBy` (`Arc` keeps existing behavior; `Line` extends a short arc with a tangent
-    line joined to the arc, per `commands/chamfer.htm`: "Line - Extends an arc with a line
-    segment, which is joined to the arc."). The kernel is `fillet.chamfer_curves` (exact
-    for lines; arc-length walk-back for any other curve).
-    the default distances are 1, 1 (the reference CAD application's are document settings we do not have).
-    """
+    """`Chamfer` (curves) -- the command behavior, run by command_core (see `_TwoCurveCmd`)."""
 
     name = "Chamfer"
     description = "Cut the corner between two curves with a straight line."
@@ -20327,77 +19955,6 @@ class ChamferCmd(_TwoCurveCmd):
                     default="Line",
                     help="How a curve that is not a line or arc is extended."),
     )
-    #: MEASURED (research_preview_14 R5 Chamfer): "Distances=1,1" in the prompt, sticky;
-    #: "First chamfer distance <1.000>", then "Second chamfer distance <first>".
-    _sticky_distances = [1.0, 1.0]
-
-    def __init__(self):
-        super().__init__()
-        self.distances = list(ChamferCmd._sticky_distances)
-
-    @property
-    def prompt(self):
-        base = super().prompt
-        if self._native is not None:
-            return base
-        shown = f"Distances={_num(self.distances[0])},{_num(self.distances[1])}"
-        return base.replace("( Distances  ", f"( {shown}  ").replace("( Distances )", f"( {shown} )")
-
-    def on_option_set(self, option, value, ctx):
-        # Every Chamfer option (ExtendOtherCurvesBy and ExtendArcsBy) is implemented.
-        return super().on_option_set(option, value, ctx)
-
-    def _enter_default(self, ctx):
-        if self.step_index < len(self.steps) and self.steps[self.step_index][1] == NUMBER:
-            return float(self.distances[0])
-        return super()._enter_default(ctx)
-
-    def on_mode(self, name, ctx):
-        if name == "Distances":
-            # the two numbers are asked for HERE, before the curve still to pick
-            at = self.step_index
-            self.steps[at:at] = [(f"First chamfer distance <{self.distances[0]:.3f}>:", NUMBER),
-                                 ("Second chamfer distance:", NUMBER)]
-            return None, False
-        return super().on_mode(name, ctx)
-
-    def _feed(self, text, ctx):
-        if self._native is not None:
-            return super()._feed(text, ctx)
-        at = self.step_index
-        kind = self.steps[at][1] if at < len(self.steps) else None
-        out = super()._feed(text, ctx)
-        if kind == NUMBER and self.step_index == at + 1 and self.args \
-                and isinstance(self.args[-1], float):
-            label = self.steps[at][0]
-            value = self.args.pop()
-            del self.steps[at]
-            self.step_index = at
-            if value < 0:
-                self.steps[at:at] = [(label, NUMBER)]
-                return "Chamfer: a distance cannot be negative", False
-            first = label.startswith("First")
-            self.distances[0 if first else 1] = value
-            ChamferCmd._sticky_distances[:] = self.distances
-            if first and at < len(self.steps) and self.steps[at][0].startswith("Second"):
-                # MEASURED: the second default is the first distance just typed
-                self.steps[at] = (f"Second chamfer distance <{value:.3f}>:", NUMBER)
-        return out
-
-    def execute(self, ctx: NarwhalContext):
-        pair = self._curves(ctx)
-        if isinstance(pair, str):
-            return pair, True
-        (_na, a), (_nb, b) = pair
-        d1, d2 = self.distances
-        extend_other = str(self.opt.get("ExtendOtherCurvesBy", "Line"))
-        try:
-            res = bridge.chamfer_curves(
-                a, b, d1, d2, bool(self.opt.get("Trim", True)), extend_other=extend_other,
-                extend_arcs_by=self.opt.get("ExtendArcsBy", "Arc"))
-        except ValueError as e:
-            return f"Unable to chamfer the curves: {e}", True
-        return self._commit(ctx, pair, res, f"chamfer {_num(d1)},{_num(d2)}"), True
 
 
 def _cplane_z(cmd, ctx):

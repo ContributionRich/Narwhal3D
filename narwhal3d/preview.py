@@ -246,8 +246,8 @@ def preview_circle(args, cursor, plane):
 
 
 def preview_native_session(args, cursor, plane, cmd=None):
-    """`Box`, `Rectangle`, `Plane`: the live wireframe the running command's native session
-    builds from the cursor (display only)."""
+    """`Box`, `Rectangle`, `Plane`, `Fillet`: the live wireframe the running command's native
+    session builds from the cursor (display only)."""
     fn = getattr(cmd, "preview_curves", None)
     return fn(None, cursor) if callable(fn) else []
 
@@ -1143,6 +1143,7 @@ PREVIEWS_WITH_CMD = {
     "box": preview_native_session,
     "rectangle": preview_native_session,
     "plane": preview_native_session,
+    "fillet": preview_native_session,
     "dir": preview_dir,
     "arc": preview_arc,
     "curve": preview_curve,
@@ -1182,14 +1183,6 @@ def preview_extend(args, cursor, plane, resolve, cmd=None):
     """`Extend` -- display-only live dynamic extension while picking the end point."""
     fn = getattr(cmd, "preview_curves", None)
     return fn(resolve, cursor) if callable(fn) else []
-
-
-def preview_fillet(args, cursor, plane, resolve, cmd=None):
-    """`Fillet` (`Dynamic=Yes`): display-only fillet arc and trimmed curve preview."""
-    fn = getattr(cmd, "preview_curves", None)
-    if not callable(fn) or not args or len(args) < 2:
-        return []
-    return fn(resolve, cursor)
 
 
 def preview_trace_picture(args, cursor, plane, resolve, cmd=None):
@@ -1324,7 +1317,6 @@ PREVIEWS_WITH_DOC = {
     "divide": preview_divide,
     "crvdeviation": preview_divide,
     "extend": preview_extend,
-    "fillet": preview_fillet,
     "tracepicture": preview_trace_picture,
     "extrudecrv": preview_extrudecrv,
     "extrudecrvtapered": preview_extrudecrv,
