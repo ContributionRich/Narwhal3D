@@ -2218,7 +2218,6 @@
       "native/source_tools/fixtures/pure_abi_v1/blobs/b0c45303f7f11848cb5e6e5b2af2fb2aecd0b72c28748b88b583ab6bb76df174",
       "native/source_tools/fixtures/pure_abi_v1/blobs/b0faf5e42d75a99ed44699ef01481d0db2cad0c73e979b5a0ee0f61cbac079d4",
       "native/source_tools/fixtures/pure_abi_v1/blobs/b1535c7783ea8829b6b0cf67704539798b4d16c39bf0bfe09494c5d9f12eee30",
-      "native/source_tools/fixtures/pure_abi_v1/blobs/b2ce4dff91e14f7316a21be42463d1396bd2e6dfc31624896d4d2dbe618985b4",
       "native/source_tools/fixtures/pure_abi_v1/blobs/b338a7e0d0b3b748d083705de371dd796155aab1562c74553c5391303df2d60b",
       "native/source_tools/fixtures/pure_abi_v1/blobs/b3a03dc9c864b7202ff1960a3082b77e66ead931be3f1ff584ee1133386843b0",
       "native/source_tools/fixtures/pure_abi_v1/blobs/b3d1e5d5ea17c74eb95e66d47375dc4ef5d856877bf2fc46477f254b0d1b06a9",
@@ -2263,6 +2262,7 @@
       "native/source_tools/fixtures/pure_abi_v1/blobs/c3bca276ec046f831935479ef9a1aae35f80e75f695fc0dfac4c58d531072add",
       "native/source_tools/fixtures/pure_abi_v1/blobs/c410a8b3ed193b6ccad2a884a0df5131faf28f764a45f0f0db15c92251326ae1",
       "native/source_tools/fixtures/pure_abi_v1/blobs/c419a92c7dce5225606f604f79d0d07009ebd882b5d5d41d234b71617b691774",
+      "native/source_tools/fixtures/pure_abi_v1/blobs/c42ccf7f5ba66c59034a3a8a7d694bd9b4dbdaa44511f9e3c98900a697bc5301",
       "native/source_tools/fixtures/pure_abi_v1/blobs/c4b61c90e9c2b8bb7a16e98665b694f7aa58b47655908f077af6bbc50711e889",
       "native/source_tools/fixtures/pure_abi_v1/blobs/c62e78f744bf2c56c06b80f75929045fa8b2ee18ceccd36997edccab24dca133",
       "native/source_tools/fixtures/pure_abi_v1/blobs/c6c8ee7e80a569a63bcbe7186a8bcf4328acb543c315b881c430e1a7e78227e6",
@@ -5880,10 +5880,6 @@
       "bytes": 16,
       "sha256": "b1535c7783ea8829b6b0cf67704539798b4d16c39bf0bfe09494c5d9f12eee30"
     },
-    "native/source_tools/fixtures/pure_abi_v1/blobs/b2ce4dff91e14f7316a21be42463d1396bd2e6dfc31624896d4d2dbe618985b4": {
-      "bytes": 192,
-      "sha256": "b2ce4dff91e14f7316a21be42463d1396bd2e6dfc31624896d4d2dbe618985b4"
-    },
     "native/source_tools/fixtures/pure_abi_v1/blobs/b338a7e0d0b3b748d083705de371dd796155aab1562c74553c5391303df2d60b": {
       "bytes": 246,
       "sha256": "b338a7e0d0b3b748d083705de371dd796155aab1562c74553c5391303df2d60b"
@@ -6059,6 +6055,10 @@
     "native/source_tools/fixtures/pure_abi_v1/blobs/c419a92c7dce5225606f604f79d0d07009ebd882b5d5d41d234b71617b691774": {
       "bytes": 102,
       "sha256": "c419a92c7dce5225606f604f79d0d07009ebd882b5d5d41d234b71617b691774"
+    },
+    "native/source_tools/fixtures/pure_abi_v1/blobs/c42ccf7f5ba66c59034a3a8a7d694bd9b4dbdaa44511f9e3c98900a697bc5301": {
+      "bytes": 192,
+      "sha256": "c42ccf7f5ba66c59034a3a8a7d694bd9b4dbdaa44511f9e3c98900a697bc5301"
     },
     "native/source_tools/fixtures/pure_abi_v1/blobs/c4b61c90e9c2b8bb7a16e98665b694f7aa58b47655908f077af6bbc50711e889": {
       "bytes": 192,
@@ -6686,11 +6686,11 @@
     },
     "native/source_tools/fixtures/pure_abi_v1/cases.json": {
       "bytes": 1794605,
-      "sha256": "bc3593f4c1749d3a55f46b5e321847f45d2cb8c907ca7869b99ff19c5da1edde"
+      "sha256": "994cd8552f25b13fd1416abc7ce871613d968dff65a1c1033c9462b7bc870f40"
     },
     "native/source_tools/fixtures/pure_abi_v1/counterexamples.json": {
       "bytes": 190882,
-      "sha256": "16d1941f7bfbee26798fee52f2b59ad7b7a7d84e8dd30e5dd52d5a267f630371"
+      "sha256": "a5c776a248db3842dc6350ac79090ee2b59033bda1c342b3da01b82b678a2417"
     },
     "native/source_tools/fixtures/pure_abi_v1/platforms.json": {
       "bytes": 35417,
@@ -6698,7 +6698,7 @@
     },
     "native/source_tools/fixtures/pure_abi_v1/provenance.json": {
       "bytes": 433,
-      "sha256": "87ad2ac370c4fbfdbcf338fd56aeba7eb57a6722d33822f83353388a0b0eeea1"
+      "sha256": "c671eca99298c78d28cfa6ef1699eafc6d3dc1dd2f553c02e50b00f3f30eb57f"
     }
   }
 }

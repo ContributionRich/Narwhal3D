@@ -2,7 +2,7 @@
   "format": "fixed-typed-C-ABI-input-output-witnesses-v1",
   "original_python_source_sha256": "da2a323827b7fc7b8c8a069f54c318616f9f8d30f3df82fe5dc1d32b4b0ff5fa",
   "reference_binary_sha256": "c827f8018f7844291a399ba433b198ff3b91aea089d918bae5c19fe82d7fd618",
-  "catalog_sha256": "bc3593f4c1749d3a55f46b5e321847f45d2cb8c907ca7869b99ff19c5da1edde",
+  "catalog_sha256": "994cd8552f25b13fd1416abc7ce871613d968dff65a1c1033c9462b7bc870f40",
   "groups": 20,
   "calls": 417,
   "blobs": 618,
