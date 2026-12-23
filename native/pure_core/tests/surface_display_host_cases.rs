@@ -654,3 +654,195 @@ fn malformed_surface_grid_calls_refuse_without_writing() {
     assert!(pts[..36].iter().all(|&v| v != -9.0));
     assert!(pts[36..].iter().all(|&v| v == -9.0));
 }
+
+const WINDOWS_CAPTURE: &str = include_str!("fixtures/surface_grid_windows_msvc.txt");
+
+/// A record `surface_grid_windows_msvc.txt` holds by name.
+fn windows_record(label: &str) -> Vec<u8> {
+    let line = WINDOWS_CAPTURE
+        .lines()
+        .find(|l| l.starts_with(&format!("record\t{label}\t")))
+        .unwrap();
+    decode_hex(line.split('\t').nth(2).unwrap())
+}
+
+/// Largest difference, how many values differ in any bit, and the largest expected magnitude
+/// (at least 1, so unit normals and points near the origin share one scale rule).
+fn compare(got: &[f64], want: &[f64]) -> (f64, usize, f64) {
+    let gap = got
+        .iter()
+        .zip(want)
+        .map(|(g, w)| (g - w).abs())
+        .fold(0.0, f64::max);
+    let differ = got
+        .iter()
+        .zip(want)
+        .filter(|(g, w)| g.to_bits() != w.to_bits())
+        .count();
+    let scale = want.iter().map(|w| w.abs()).fold(1.0, f64::max);
+    (gap, differ, scale)
+}
+
+/// A second capture platform for the display grids: rhino3dm on Windows MSVC (the other grid
+/// fixtures are Linux captures). Planes, NURBS surfaces and extrusions use no sin or cos, so
+/// Rust must give their exact bits. A revolved surface does, and the Windows C library rounds
+/// some of those one last bit away from `detmath` (fixtures/PORTABLE_MATH.md), so there each
+/// value must agree within 4 rounding units of the row's largest coordinate (1.5 measured).
+#[test]
+fn analytic_and_userdata_surface_grids_match_the_windows_capture() {
+    let row = |text: &'static str, row: usize| -> Vec<&'static str> {
+        text.lines()
+            .filter(|l| !l.starts_with('#'))
+            .nth(row)
+            .unwrap()
+            .split('\t')
+            .collect()
+    };
+    let mut wrong = Vec::new();
+    let (mut exact, mut revolved) = (0usize, 0usize);
+    for line in WINDOWS_CAPTURE.lines().filter(|l| l.starts_with("grid\t")) {
+        let f: Vec<&str> = line.split('\t').collect();
+        assert_eq!(f.len(), 7, "bad grid capture row");
+        let (file, index) = f[1].split_once(':').unwrap();
+        let index: usize = index.parse().unwrap();
+        let (source, column) = match file {
+            "frozen" => (
+                row(
+                    include_str!("fixtures/surface_records_frozen_linux.txt"),
+                    index,
+                ),
+                1,
+            ),
+            "more" => (
+                row(
+                    include_str!("fixtures/surface_records_more_linux.txt"),
+                    index,
+                ),
+                2,
+            ),
+            other => panic!("unknown source {other}"),
+        };
+        let label = f[2];
+        assert_eq!(source[0], label, "{}: label", f[1]);
+        let rec = decode_hex(source[column]);
+        let (us, vs) = (decode_f64_le(f[3]), decode_f64_le(f[4]));
+        let (want_pts, want_nrm) = (decode_f64_le(f[5]), decode_f64_le(f[6]));
+        assert_eq!((us.len(), vs.len()), (6, 5), "{label}: grid size");
+        assert_eq!((want_pts.len(), want_nrm.len()), (90, 90), "{label}");
+        let (mut pts, mut nrm) = (vec![-9.0f64; 96], vec![-9.0f64; 96]);
+        let rc = unsafe {
+            narwhal_pure_core_surface_grid(
+                rec.as_ptr(),
+                rec.len(),
+                us.as_ptr(),
+                us.len(),
+                vs.as_ptr(),
+                vs.len(),
+                pts.as_mut_ptr(),
+                nrm.as_mut_ptr(),
+                pts.len(),
+            )
+        };
+        let uses_sin_cos =
+            !(label.starts_with("ext-") || matches!(label, "plane" | "ud-plane" | "ud-nurbs"));
+        if uses_sin_cos {
+            revolved += 1;
+        } else {
+            exact += 1;
+        }
+        if rc != 0 {
+            wrong.push(format!("{} {label}: status {rc}", f[1]));
+            continue;
+        }
+        for (what, got, want) in [
+            ("points", &pts[..90], &want_pts),
+            ("normals", &nrm[..90], &want_nrm),
+        ] {
+            let (gap, differ, scale) = compare(got, want);
+            let agrees = if uses_sin_cos {
+                gap <= 4.0 * f64::EPSILON * scale
+            } else {
+                differ == 0
+            };
+            if !agrees || !got.iter().all(|v| v.is_finite()) {
+                wrong.push(format!(
+                    "{} {label} {what}: {differ} values differ, by up to {gap:e}",
+                    f[1]
+                ));
+            }
+        }
+        assert!(pts[90..].iter().chain(&nrm[90..]).all(|&v| v == -9.0));
+    }
+    assert!(wrong.is_empty(), "{} differ: {wrong:#?}", wrong.len());
+    assert_eq!((exact, revolved), (8, 13));
+}
+
+/// A flat surface over uneven knots 0, 1, 2.5, 3, 4, worked out by hand. It is straight along u,
+/// so it needs one segment: just the domain ends when its knots are hidden. Where the object
+/// shows its knots, each interior knot has a line, and the four spans share four segments by
+/// width: 1, 1.5, 0.5 and 1. The 1.5 rounds to two, so that span is also split at 1.75.
+#[test]
+fn a_flat_surface_has_a_line_on_each_visible_interior_knot() {
+    let rec = windows_record("flat-knots");
+    for (visible, want) in [
+        (1u8, &[0.0, 1.0, 1.75, 2.5, 3.0, 4.0][..]),
+        (0, &[0.0, 4.0][..]),
+    ] {
+        let mut out = [-9.0f64; 16];
+        let mut count = 0usize;
+        let rc = unsafe {
+            narwhal_pure_core_surface_display_params(
+                rec.as_ptr(),
+                rec.len(),
+                0,
+                0.01,
+                visible,
+                out.as_mut_ptr(),
+                out.len(),
+                &mut count,
+            )
+        };
+        assert_eq!((rc, &out[..count]), (0, want), "knots visible {visible}");
+    }
+}
+
+/// A bare extrusion of a 2-D arc is a record Rust does not read: both exports say so (status 1)
+/// and write nothing, so the display draws no guessed grid.
+#[test]
+fn an_extrusion_of_a_2d_arc_is_refused_as_unread() {
+    let rec = windows_record("extrusion-of-2d-arc");
+    let mut out = [-9.0f64; 64];
+    let mut count = 7usize;
+    for direction in 0..2 {
+        let rc = unsafe {
+            narwhal_pure_core_surface_display_params(
+                rec.as_ptr(),
+                rec.len(),
+                direction,
+                0.01,
+                0,
+                out.as_mut_ptr(),
+                out.len(),
+                &mut count,
+            )
+        };
+        assert_eq!((rc, count), (1, 7), "direction {direction}");
+    }
+    let params = [0.25f64, 0.5];
+    let mut nrm = [-9.0f64; 64];
+    let rc = unsafe {
+        narwhal_pure_core_surface_grid(
+            rec.as_ptr(),
+            rec.len(),
+            params.as_ptr(),
+            2,
+            params.as_ptr(),
+            2,
+            out.as_mut_ptr(),
+            nrm.as_mut_ptr(),
+            64,
+        )
+    };
+    assert_eq!(rc, 1);
+    assert!(out.iter().chain(&nrm).all(|&v| v == -9.0));
+}
