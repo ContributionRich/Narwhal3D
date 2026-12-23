@@ -60,6 +60,17 @@ impl App {
         if self.text_field_focused() || !self.hud.cmd.preedit().is_empty() || self.popup_open() {
             return None;
         }
+        // An open menubar menu is modal (Blender's menus): it swallows every global
+        // shortcut (MEASURED edge-hunt keys menus_open 09: File open, Ctrl+S opened no
+        // Save in today's app). The menu's own key handling in `App::key` takes it.
+        if self
+            .hud
+            .chrome
+            .as_ref()
+            .is_some_and(|c| c.open_menu().is_some())
+        {
+            return None;
+        }
         // Ctrl+M: maximize or restore the active viewport (a view change; it may run
         // during a command).
         if key == "M" && mods == narwhal_ui_core::keymap_policy::MOD_CTRL {

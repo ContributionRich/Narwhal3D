@@ -4381,6 +4381,19 @@ impl App {
                         }
                     }
                     self.set_mode(mode);
+                    // MEASURED today ui.py set_display_mode_scope: "<pane>: <Mode>" per
+                    // pane set, joined by "; " (edge-hunt keys 07: "Top: Wireframe").
+                    let panes: Vec<usize> = if all {
+                        self.scene.visible_views()
+                    } else {
+                        vec![self.scene.active]
+                    };
+                    let msg = panes
+                        .iter()
+                        .map(|&k| format!("{}: {}", self.scene.views[k].name, mode.name()))
+                        .collect::<Vec<_>>()
+                        .join("; ");
+                    self.hud.cmd.message(msg);
                     changed.upload = true;
                 }
                 Err(msg) => self.hud.cmd.message(msg),
@@ -7975,7 +7988,7 @@ impl App {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::document::{Document, NurbsCurve};
     use narwhal_ui_core::routing::{CTRL, SHIFT};
@@ -7983,11 +7996,11 @@ mod tests {
     pub(super) const W: u32 = 640;
     pub(super) const H: u32 = 400;
 
-    pub(super) fn mono(t: &str, _: f64) -> f64 {
+    pub(crate) fn mono(t: &str, _: f64) -> f64 {
         t.chars().count() as f64 * 7.0
     }
 
-    pub(super) fn app() -> App {
+    pub(crate) fn app() -> App {
         let mut scene = Scene::new(Document::default(), W as f64, ui::viewport_height(H) as f64);
         // The single-view tests run in the maximized Perspective view.
         scene.maximize(true);
@@ -7999,7 +8012,7 @@ mod tests {
         a
     }
 
-    pub(super) fn typed(a: &mut App, s: &str) {
+    pub(crate) fn typed(a: &mut App, s: &str) {
         a.type_text(s);
         a.hud.encode(W, H, &mut mono).unwrap();
     }

@@ -411,11 +411,10 @@ mod window {
     use narwhal_host::app::{Changed, Clipboard};
     use narwhal_host::buttons::{Button, Release};
     use narwhal_host::camera::{MOD_ALT, MOD_CTRL, MOD_SHIFT};
-    use narwhal_ui_core::routing::Key as RKey;
     use winit::application::ApplicationHandler;
     use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
     use winit::event_loop::{ActiveEventLoop, EventLoop};
-    use winit::keyboard::{Key, ModifiersState, NamedKey};
+    use winit::keyboard::ModifiersState;
     use winit::window::{Window, WindowId};
 
     struct Live {
@@ -485,47 +484,6 @@ mod window {
         refocus_until: Option<Instant>,
     }
 
-    /// winit key -> ui_core routing key and its typed text.
-    fn route_key(key: &Key, text: Option<&str>) -> (RKey, String) {
-        let text = text.unwrap_or("").to_string();
-        let k = match key {
-            Key::Named(n) => match n {
-                NamedKey::Enter => RKey::Ret,
-                NamedKey::Tab => RKey::Tab,
-                NamedKey::Escape => RKey::Esc,
-                NamedKey::ArrowUp => RKey::Up,
-                NamedKey::ArrowDown => RKey::Down,
-                NamedKey::ArrowLeft => RKey::Left,
-                NamedKey::ArrowRight => RKey::Right,
-                NamedKey::Home => RKey::Home,
-                NamedKey::End => RKey::End,
-                NamedKey::Backspace => RKey::BackSpace,
-                NamedKey::Delete => RKey::Del,
-                NamedKey::Space => RKey::Space,
-                NamedKey::Insert => RKey::Insert,
-                NamedKey::F2 => RKey::F2,
-                _ => RKey::Other,
-            },
-            Key::Character(c) => match c.to_ascii_lowercase().as_str() {
-                "a" => RKey::A,
-                "c" => RKey::C,
-                "v" => RKey::V,
-                "x" => RKey::X,
-                "y" => RKey::Y,
-                "z" => RKey::Z,
-                _ => RKey::Other,
-            },
-            _ => RKey::Other,
-        };
-        // Control characters (Enter's "\r", Backspace's "\u{8}") are not typed text.
-        let text = if text.chars().any(char::is_control) {
-            String::new()
-        } else {
-            text
-        };
-        (k, text)
-    }
-
     /// A shortcut key's keymap name ("S", "F1", "DEL"), when it can be one.
     /// X11: give the window the keyboard focus directly. `focus_window` only asks the
     /// window manager (_NET_ACTIVE_WINDOW); with none, or one that refuses, the keys
@@ -579,38 +537,9 @@ mod window {
     #[cfg(not(target_os = "linux"))]
     fn take_x11_focus(_: &winit::window::Window, _: bool) {}
 
-    fn shortcut_name(key: &Key) -> Option<String> {
-        match key {
-            Key::Character(c) if c.chars().count() == 1 => Some(c.to_uppercase()),
-            Key::Named(NamedKey::Delete) => Some("DEL".into()),
-            Key::Named(n) => {
-                let f = format!("{n:?}");
-                (f.len() <= 3 && f.starts_with('F') && f[1..].parse::<u8>().is_ok()).then_some(f)
-            }
-            _ => None,
-        }
-    }
-
     impl Win {
         fn now_ms(&self) -> f64 {
             self.started.elapsed().as_secs_f64() * 1e3
-        }
-
-        /// ui_core keymap MOD_* bits.
-        fn shortcut_mods(&self) -> u32 {
-            use narwhal_ui_core::keymap_policy::{MOD_ALT, MOD_CTRL, MOD_OSKEY, MOD_SHIFT};
-            (if self.mods.control_key() { MOD_CTRL } else { 0 })
-                | (if self.mods.shift_key() { MOD_SHIFT } else { 0 })
-                | (if self.mods.alt_key() { MOD_ALT } else { 0 })
-                | (if self.mods.super_key() { MOD_OSKEY } else { 0 })
-        }
-
-        fn routing_mods(&self) -> u32 {
-            use narwhal_ui_core::routing::{ALT, CTRL, OSKEY, SHIFT};
-            (if self.mods.control_key() { CTRL } else { 0 })
-                | (if self.mods.shift_key() { SHIFT } else { 0 })
-                | (if self.mods.alt_key() { ALT } else { 0 })
-                | (if self.mods.super_key() { OSKEY } else { 0 })
         }
 
         fn mods(&self) -> u32 {
@@ -1002,27 +931,14 @@ mod window {
                     is_synthetic: true, ..
                 } => {}
                 WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
-                    // Application shortcuts first (Ctrl+S, F1, Delete on an idle line...).
-                    if let Some(name) = shortcut_name(&event.logical_key) {
-                        if let Some(c) = self.app.shortcut(&name, self.shortcut_mods()) {
-                            self.apply(c);
-                            return;
-                        }
-                    }
-                    let (key, mut text) = route_key(&event.logical_key, event.text.as_deref());
-                    // A chord's text is not typed (Alt+X is not "x"), nor a composing key.
-                    if self.mods.control_key()
-                        || self.mods.alt_key()
-                        || self.mods.super_key()
-                        || self.preedit
-                    {
-                        text.clear();
-                    }
-                    let mut mods = self.routing_mods();
-                    if event.repeat {
-                        mods |= narwhal_ui_core::routing::REPEAT;
-                    }
-                    let c = self.app.key(key, mods, &text);
+                    let c = narwhal_host::keys::press(
+                        &mut self.app,
+                        &event.logical_key,
+                        event.text.as_deref(),
+                        self.mods,
+                        event.repeat,
+                        self.preedit,
+                    );
                     self.apply(c);
                 }
                 WindowEvent::CursorLeft { .. } => {
