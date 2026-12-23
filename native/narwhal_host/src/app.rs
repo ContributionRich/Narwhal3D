@@ -1631,6 +1631,9 @@ impl App {
             }
             return self.key(Key::Esc, 0, "");
         }
+        if !key.eq_ignore_ascii_case("undo") && !key.eq_ignore_ascii_case("redo") {
+            self.retire_prompts();
+        }
         if !key.eq_ignore_ascii_case("undo")
             && !key.eq_ignore_ascii_case("redo")
             && self.runner.active_name().is_some()
@@ -6620,6 +6623,11 @@ impl App {
                     upload: true,
                     ..Default::default()
                 };
+            }
+            // Today's app shows the recovery offer as a notice, never a held prompt: a
+            // pick in the viewport moves on from it.
+            if matches!(self.doc_prompt, Some(docstate::DocPrompt::Recover(_))) {
+                let _ = self.doc_prompt_cancel();
             }
         }
         let mut changed = match click {
@@ -17473,6 +17481,9 @@ mod console_parity_tests;
 #[cfg(test)]
 #[path = "app/delete_key_tests.rs"]
 mod delete_key_tests;
+#[cfg(test)]
+#[path = "app/prompt_leak_tests.rs"]
+mod prompt_leak_tests;
 #[cfg(test)]
 #[path = "app/intake_cancel_tests.rs"]
 mod intake_cancel_tests;
