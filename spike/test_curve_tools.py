@@ -40,7 +40,7 @@ def _load(name, rel):
 cplane = _load("narwhal3d.cplane", "narwhal3d/cplane.py")
 bridge = _load("narwhal3d.bridge", "narwhal3d/bridge.py")
 _load("narwhal3d.analysis", "narwhal3d/analysis.py")
-arclength = _load("narwhal3d.arclength", "narwhal3d/arclength.py")
+native_arclength = _load("narwhal3d.native_arclength", "narwhal3d/native_arclength.py")
 model = _load("narwhal3d.model", "narwhal3d/model.py")
 _load("narwhal3d.options", "narwhal3d/options.py")
 commands = _load("narwhal3d.commands", "narwhal3d/commands.py")
@@ -203,7 +203,7 @@ ctx.add(line((0, 0, 0), (10, 0, 0)), "LX")
 ctx.add(line((0, 0, 0), (0, 10, 0)), "LY")
 c, msgs, done = drive(ctx, "fillet", ["Radius=2", "Join=Yes", "LX", "LY"])
 gs = ctx.geoms()
-L = arclength.length_of(gs[0]) if len(gs) == 1 else None
+L = native_arclength.length_of(gs[0]) if len(gs) == 1 else None
 check(len(gs) == 1 and L is not None and abs(L - (16 + math.pi)) < 1e-9,
       f"Join=Yes: ONE joined curve of length 16 + pi ({len(gs)} objects, L={L!r}; "
       f"{last(msgs)!r})")
@@ -290,7 +290,7 @@ ctx.add(line((0, 0, 0), (10, 0, 0)), "LineX")
 ctx.add(line((0, 0, 0), (0, 10, 0)), "LineY")
 c, msgs, done = drive(ctx, "fillet", ["Join=Yes", "LineX", "LineY"])
 gs = ctx.geoms()
-L = arclength.length_of(gs[0]) if len(gs) == 1 else None
+L = native_arclength.length_of(gs[0]) if len(gs) == 1 else None
 check(len(gs) == 1 and L is not None and abs(L - (16 + math.pi)) < 1e-9
       and last(msgs).startswith("Fillet: fillet R2 and joined -> "),
       f"native Join=Yes: ONE curve of length 16 + pi ({len(gs)}, L={L!r}; {last(msgs)!r})")
@@ -331,7 +331,7 @@ c.feed("PolyOne", ctx)
 c.pick_points = {1: (9.9, 5.0, 0.0)}
 msg, done = c.feed("PolyOne", ctx)
 gs = ctx.geoms()
-L = arclength.length_of(gs[0]) if len(gs) == 1 else None
+L = native_arclength.length_of(gs[0]) if len(gs) == 1 else None
 check(done and len(gs) == 1 and abs(L - (16 + math.pi)) < 1e-9
       and msg.startswith("Fillet: fillet R2 at the corner of segments 1 and 2 of PolyOne -> "),
       f"native: two picks on one polyline round its corner, one curve 16 + pi ({L!r}; {msg!r})")
@@ -368,7 +368,7 @@ check(proto is not None and type(proto)().prompt.startswith("Select objects to s
 halves = [g for g in ctx.geoms() if not g.IsLinear()]
 check(done and ctx.geom_by_name("C5") is None and len(halves) == 2
       and all(is_true_arc(h, 5.0, (0, 0, 0)) for h in halves)
-      and all(abs(arclength.length_of(h) - 5 * math.pi) < 1e-9 for h in halves),
+      and all(abs(native_arclength.length_of(h) - 5 * math.pi) < 1e-9 for h in halves),
       f"a circle split by a diameter line -> two TRUE R5 half-arcs of length 5pi "
       f"({last(msgs)!r})")
 # A closed curve cut AWAY from its seam (t=0 at (5,0)): N cuts give N pieces, the piece
@@ -381,7 +381,7 @@ c, msgs, done = drive(ctx, "split", ["Vert", ""], select=["C5"])
 halves = [g for g in ctx.geoms() if not g.IsLinear()]
 check(done and ctx.geom_by_name("C5") is None and len(halves) == 2
       and not any(h.IsClosed for h in halves)
-      and sorted(round(arclength.length_of(h), 9) for h in halves) == [round(5 * math.pi, 9)] * 2
+      and sorted(round(native_arclength.length_of(h), 9) for h in halves) == [round(5 * math.pi, 9)] * 2
       and last(msgs) == "One curve split into 2 pieces.",
       f"a circle cut by a diameter away from its seam -> 2 half circles, the seam piece "
       f"rejoined ({len(halves)}; {last(msgs)!r})")
@@ -397,7 +397,7 @@ ctx.add(line((0, 0, 0), (10, 0, 0)), "H")
 ctx.add(line((2, -1, 0), (2, 1, 0)), "V1")
 ctx.add(line((7, -1, 0), (7, 1, 0)), "V2")
 c, msgs, done = drive(ctx, "split", ["V1", "V2", ""], select=["H"])
-lens = sorted(round(arclength.length_of(g), 9) for g in ctx.geoms()
+lens = sorted(round(native_arclength.length_of(g), 9) for g in ctx.geoms()
               if abs(g.PointAtStart.Y) < 1e-12 and abs(g.PointAtEnd.Y) < 1e-12)
 check(lens == [2.0, 3.0, 5.0], f"a line cut by two lines -> pieces 2, 5, 3 ({lens})")
 ctx.add(bridge.make_box((20, 0, 0), (22, 2, 0), 2.0), "Box")

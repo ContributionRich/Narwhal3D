@@ -167,7 +167,7 @@ class RealSdkSubCrvTests(unittest.TestCase):
         cls._iso_cm = _isolated_narwhal_modules()
         cls._iso_cm.__enter__()
         cls.ci = importlib.import_module("narwhal3d.curve_inputs")
-        cls.arclength = importlib.import_module("narwhal3d.arclength")
+        cls.native_arclength = importlib.import_module("narwhal3d.native_arclength")
         cls.commands = importlib.import_module("narwhal3d.commands")
 
     @classmethod
@@ -235,7 +235,7 @@ class RealSdkSubCrvTests(unittest.TestCase):
         t_joint, _, _ = self.ci.project_point_to_curve(poly, (10.0, 0.0, 0.0))
         sub = self.ci.trim_subcurve(poly, poly.Domain.T0, t_joint, source_name="NonUniformClosed")
         self.assertTrue(sub.wrapped)
-        self.assertAlmostEqual(self.arclength.length_of(sub.curve), 10.0, places=4)
+        self.assertAlmostEqual(self.native_arclength.length_of(sub.curve), 10.0, places=4)
 
     def test_command_subcrv_prompt_and_refusal_smoke(self):
         cmd = self.commands.DivideCmd()

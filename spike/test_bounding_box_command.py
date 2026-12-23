@@ -275,7 +275,7 @@ class BoundingBoxCommandHostTests(unittest.TestCase):
             ("cplane", "narwhal3d/cplane.py"),
             ("bridge", "narwhal3d/bridge.py"),
             ("analysis", "narwhal3d/analysis.py"),
-            ("arclength", "narwhal3d/arclength.py"),
+            ("native_arclength", "narwhal3d/native_arclength.py"),
             ("model", "narwhal3d/model.py"),
             ("options", "narwhal3d/options.py"),
             ("undo", "narwhal3d/undo.py"),

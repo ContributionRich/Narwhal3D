@@ -12886,6 +12886,75 @@
       },
       "issue": 1299,
       "note": "The module only forwarded to native_coil and built the curve with coil.curve_from_plan; its force_native no-op is gone. Expected values are cosh 1, sinh 1 and cosh 0.5 for a chain of span 2 and parameter 1, not captured output."
+    },
+    {
+      "id": "arclength-module",
+      "python_file": "narwhal3d/arclength.py",
+      "symbols": [
+        "default_tolerance",
+        "length_of",
+        "parameter_at_length",
+        "PreparedLength",
+        "_native_arclength",
+        "_native_pack",
+        "_spans",
+        "_interior_knots",
+        "_gauss_span",
+        "_speed",
+        "_Table",
+        "_prepare",
+        "_gauss_legendre",
+        "_analytic_length"
+      ],
+      "bytes": 8192,
+      "native_adapter": "narwhal3d/native_arclength.py",
+      "native_replacement": "native/pure_core/src/arclength.rs narwhal_pure_core_curve_length_table_record_v1, with the existing narwhal_pure_core_parameters_at_lengths_record",
+      "status": "retired",
+      "reachable": "none: the whole module is deleted; every caller uses native_arclength.length_of or PreparedLength, which raise NativeArcLengthError when the library is missing and ArcLengthRefused, by name, for a curve Rust does not read or a range outside the curve",
+      "evidence": {
+        "tests": [
+          "native/pure_core/src/arclength.rs",
+          "native/pure_core/tests/arclength_record_frozen.rs",
+          "native/pure_core/tests/arclength_golden.rs",
+          "spike/test_native_arclength.py",
+          "spike/test_native_rebuild_fit.py",
+          "spike/test_rebuild_performance.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/arclength.rs an unconverged piece split instead of one rule per piece: recorded_curves_get_the_retired_length_tables RED, restored GREEN",
+          "narwhal3d/native_arclength.py openNURBS closed form not applied: spike/test_native_arclength.py and spike/test_native_rebuild_fit.py (circle) RED, restored GREEN",
+          "native/pure_core/src/arclength.rs closed forms of a line and an arc ignored: curve_table_measures_a_line_and_a_parabola_whole_and_in_part, recorded_curves_get_the_retired_length_tables and a_circle_measured_by_rust_inverts_at_half_its_length RED, restored GREEN",
+          "native/pure_core/src/arclength.rs end of a range ignored: curve_table_measures_a_line_and_a_parabola_whole_and_in_part and a_circle_measured_by_rust_inverts_at_half_its_length RED, restored GREEN",
+          "native/pure_core/src/arclength.rs the curve's own breaks ignored: recorded_curves_get_the_retired_length_tables and the_table_export_refuses_by_code_and_writes_nothing RED, restored GREEN",
+          "native/pure_core/src/arclength.rs range check dropped: curve_table_measures_a_line_and_a_parabola_whole_and_in_part and the_table_export_refuses_by_code_and_writes_nothing RED, restored GREEN",
+          "narwhal3d/native_arclength.py edge not converted, no second call for a large table, range ignored, outside length not refused: spike/test_native_arclength.py RED, restored GREEN",
+          "narwhal3d/native_arclength.py a part of an edge measured with the edge's parameters used on its NURBS form, a range that spans the whole curve not taken as the whole, a range past an edge's end not refused: spike/test_native_arclength.py RED, restored GREEN"
+        ]
+      },
+      "issue": 1301,
+      "note": "The Gauss-Legendre rule, one 24-point rule per piece between the breaks, the span integrals, partial lengths and the closed forms of a LineCurve and an ArcCurve were Python and now run in Rust. On the 254 recorded curves every line, arc and NURBS table keeps its bits and every other total agrees to 1e-12. A whole curve of another class that openNURBS reads as a line or an arc, such as a NURBS circle, keeps openNURBS's own closed form (IsLinear, TryGetArc) in native_arclength._sdk_closed_form, host glue, as the retired route did; Rebuild's recorded results depend on it to the last bit. An edge is measured on its NURBS form, whole or in part; the ends of a part are first mapped to that form's parameters (GetNurbsFormParameterFromCurveParameter), because an arc's NURBS form runs at another speed."
+    },
+    {
+      "id": "bridge-curve-length-estimate",
+      "python_file": "narwhal3d/bridge.py",
+      "symbols": [
+        "_curve_length_estimate"
+      ],
+      "bytes": 1102,
+      "native_adapter": null,
+      "native_replacement": "none: nothing called it",
+      "status": "retired",
+      "reachable": "none: git grep finds no caller in the app, the tests or the scripts",
+      "evidence": {
+        "tests": [
+          "spike/test_native_arclength.py"
+        ],
+        "mutants": [
+          "dead code with no behaviour to break; retired symbol reintroduced is covered by the contract test reintroducing_any_retired_symbol_is_red"
+        ]
+      },
+      "issue": 1301,
+      "note": "A chord-sum wrapper over arclength.length_of, deleted with it."
     }
   ],
   "tooling_entries": [

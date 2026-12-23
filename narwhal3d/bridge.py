@@ -324,31 +324,6 @@ CURVE_DISPLAY_TOL_KEY = "narwhal_curve_display_tolerance"
 SURFACE_MAX_SEGMENTS = 200
 
 
-def _curve_length_estimate(curve, samples: int = 64) -> float:
-    """Curve length for sizing the display tessellation, EXACT to tolerance.
-
-    Was a 64-chord sum that under-estimated a curved input (and disagreed with
-    `analysis.curve_length`'s 1024-chord version). Now delegates to
-    `arclength.length_of` (Gauss-Legendre per knot span). A longer, more accurate
-    length means a slightly higher `curve_segments_for` count -- never lower --
-    so the display cannot regress to coarser. `samples` is kept for signature
-    compatibility; the chord sum survives only as the fallback when the exact
-    route raises.
-    """
-    try:
-        from . import arclength
-    except ImportError:  # support direct-file loading outside the package
-        import os as _os
-        import sys as _sys
-        _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
-        import arclength
-    try:
-        return arclength.length_of(curve)
-    except Exception:  # noqa: BLE001
-        pts = sample_curve_xyz(curve, samples)
-        return sum(_dist3(a, b) for a, b in zip(pts[:-1], pts[1:]))
-
-
 def curve_display_segments(curve, tolerance: float = CURVE_CHORD_TOL) -> int:
     """Adaptive display segment count for a smooth curve: exactly the number of
     segments `_curve_display_points` walks it with (see `_display_params`)."""
@@ -7385,10 +7360,10 @@ def refit_rail_curve(rail, tolerance):
     unconverged. Python also enforces a defensive ``max_iters`` upper bound so a
     stale or ABI-mismatched library can never hang the UI.
     """
-    from . import arclength, native_sweep_options, rebuild
+    from . import native_arclength, native_sweep_options, rebuild
 
     tol = float(tolerance)
-    rail_len = float(arclength.length_of(rail))
+    rail_len = float(native_arclength.length_of(rail))
     pts = native_sweep_options.refit_initial_point_count(rail_len, tol)
     max_iters = 16
     for _ in range(max_iters):

@@ -6703,11 +6703,11 @@ class ParabolaCmd(Command):
         _, display = ctx.add_geometry(curve, "Parabola")
         if self.opt.get("MarkFocus"):
             ctx.add_geometry(bridge.make_point(focus), "Point")
-        from . import arclength
+        from . import native_arclength
         # MEASURED (research_preview_14 P49): "Focus to vertex distance = 2.18744, length =
         # 24.7567" -- six significant figures.
         return (f"Focus to vertex distance = {math.dist(focus, vertex):.6g}, "
-                f"length = {arclength.length_of(curve):.6g}"), True
+                f"length = {native_arclength.length_of(curve):.6g}"), True
 
 
 class Parabola3PtCmd(Command):
@@ -23458,12 +23458,14 @@ def _selection_facts(fobj, selector=0):
 def _selection_measure(geom, kind, selector):
     """Exact arc length (33, curves) or tight bounding-box diagonal (34) as text, else None.
     Host glue: the exact curve and the analytic master are reachable only from this host."""
-    from . import analysis, arclength
+    from . import analysis, native_arclength
     try:
         if selector == 33:
-            return repr(float(arclength.length_of(geom))) if kind == 1 else None
+            return repr(float(native_arclength.length_of(geom))) if kind == 1 else None
         lo, hi = analysis.bounding_box(geom)
         return repr(math.dist((lo.X, lo.Y, lo.Z), (hi.X, hi.Y, hi.Z)))
+    except native_arclength.NativeArcLengthError:
+        raise
     except Exception:  # noqa: BLE001 -- an unreadable size matches nothing
         return None
 
@@ -26037,7 +26039,7 @@ class PipeCmd(Command):
 
     def _rail_point(self, ctx, state, text, plane):
         """The host's one geometry query: `(foot, t, d)` of a typed/picked point."""
-        from . import arclength, nearest
+        from . import native_arclength, nearest
         rail = self._first_rail(ctx, state)
         if rail is None:
             return "Pipe: there is no rail to measure the radius from"
@@ -26054,10 +26056,10 @@ class PipeCmd(Command):
         except ValueError as exc:
             return str(exc)
         cp = nearest.closest_point_on_curve(rail, point)
-        total = float(arclength.length_of(rail))
+        total = float(native_arclength.length_of(rail))
         if not total > 0.0:
             return "Pipe: rail curve has zero length"
-        t = float(arclength.length_of(rail, dom.T0, cp.t)) / total
+        t = float(native_arclength.length_of(rail, dom.T0, cp.t)) / total
         d = float(nearest.distance_to_curve(rail, point))     # solved, not sampled
         return tuple(cp.point), t, d
 

@@ -89,7 +89,7 @@ if "narwhal3d" not in sys.modules:
     sys.modules["narwhal3d"] = _pkg
 
 import rhino3dm as r3
-from narwhal3d import ai_assistant as ai, ai_modeling, ai_workspace, arclength, bridge, commands, model
+from narwhal3d import ai_assistant as ai, ai_modeling, ai_workspace, native_arclength, bridge, commands, model
 from narwhal3d.native_document_observer import ObservationUnavailable
 import test_ai_workflow as base
 
@@ -334,7 +334,7 @@ class CurveOpsHostTests(unittest.TestCase):
             self.assertAlmostEqual(circle.Center.X, 2.0, places=9)
             self.assertAlmostEqual(circle.Center.Y, 3.0, places=9)
             self.assertAlmostEqual(circle.Center.Z, 0.0, places=9)
-            self.assertAlmostEqual(arclength.length_of(geom), 2.0 * math.pi * expected_r, places=6)
+            self.assertAlmostEqual(native_arclength.length_of(geom), 2.0 * math.pi * expected_r, places=6)
 
     def test_offset_curve_refuses_degenerate_inward_and_plane_mismatch(self):
         base_out = self._apply([step("c", dict(op="circle", center=[0, 0, 0], radius=5.0))])
@@ -422,13 +422,13 @@ class CurveOpsHostTests(unittest.TestCase):
         # Cross-check against direct offset(poly, 2.0): same exact vertices.
         expected = bridge.offset_curve(poly, 2.0, plane_normal=(0.0, 0.0, 1.0)).curve
         self.assertAlmostEqual(
-            arclength.length_of(chain_geom), arclength.length_of(expected), places=6
+            native_arclength.length_of(chain_geom), native_arclength.length_of(expected), places=6
         )
 
     def test_split_closed_circle_single_cut_opens_seam(self):
         circ_out = self._apply([step("c", dict(op="circle", center=[0, 0, 0], radius=5.0))])
         circ_id = circ_out["objects"][0]["object_id"]
-        orig_len = arclength.length_of(self.m.file.Objects.FindId(circ_id).Geometry)
+        orig_len = native_arclength.length_of(self.m.file.Objects.FindId(circ_id).Geometry)
 
         split_out = self._apply([
             step("sp1", dict(op="split_curve", source=circ_id, parameters=[0.5])),
@@ -442,7 +442,7 @@ class CurveOpsHostTests(unittest.TestCase):
         self.assertAlmostEqual(opened.PointAtStart.Y, 0.0, places=6)
         self.assertAlmostEqual(opened.PointAtEnd.X, -5.0, places=6)
         self.assertAlmostEqual(opened.PointAtEnd.Y, 0.0, places=6)
-        self.assertAlmostEqual(arclength.length_of(opened), orig_len, delta=1e-6)
+        self.assertAlmostEqual(native_arclength.length_of(opened), orig_len, delta=1e-6)
 
     def test_split_refuses_nearly_coincident_parameters(self):
         if not self.build_enabled:
@@ -523,7 +523,7 @@ class CurveOpsHostTests(unittest.TestCase):
         ])
         self.assertEqual(len(out["objects"]), 2)
         total = sum(
-            arclength.length_of(self.m.file.Objects.FindId(row["object_id"]).Geometry)
+            native_arclength.length_of(self.m.file.Objects.FindId(row["object_id"]).Geometry)
             for row in out["objects"]
         )
         self.assertAlmostEqual(total, 10.0, delta=1e-6)
@@ -629,8 +629,8 @@ class CurveOpsHostTests(unittest.TestCase):
         circ_id = src_out["objects"][1]["object_id"]
         spline_geom = self.m.file.Objects.FindId(spline_id).Geometry
         circ_geom = self.m.file.Objects.FindId(circ_id).Geometry
-        orig_spline_len = arclength.length_of(spline_geom)
-        orig_circ_len = arclength.length_of(circ_geom)
+        orig_spline_len = native_arclength.length_of(spline_geom)
+        orig_circ_len = native_arclength.length_of(circ_geom)
 
         split_out = self._apply([
             step("sp", dict(op="split_curve", source=spline_id, parameters=[0.25, 0.7])),
@@ -644,7 +644,7 @@ class CurveOpsHostTests(unittest.TestCase):
             self.assertIsInstance(piece, r3.NurbsCurve)
             self.assertNotIsInstance(piece, r3.PolylineCurve)
             self.assertEqual(piece.Degree, 3)
-            joined_spline_len += arclength.length_of(piece)
+            joined_spline_len += native_arclength.length_of(piece)
         self.assertAlmostEqual(joined_spline_len, orig_spline_len, delta=1e-6)
 
         circ_split_out = self._apply([
@@ -652,7 +652,7 @@ class CurveOpsHostTests(unittest.TestCase):
         ])
         self.assertEqual(len(circ_split_out["objects"]), 2)
         joined_circ_len = sum(
-            arclength.length_of(self.m.file.Objects.FindId(row["object_id"]).Geometry)
+            native_arclength.length_of(self.m.file.Objects.FindId(row["object_id"]).Geometry)
             for row in circ_split_out["objects"]
         )
         self.assertAlmostEqual(joined_circ_len, orig_circ_len, delta=1e-6)
@@ -692,7 +692,7 @@ class CurveOpsHostTests(unittest.TestCase):
             arc = geom.TryGetArc()
             self.assertIsNotNone(arc)
             self.assertAlmostEqual(arc.Radius, 5.0, places=9)
-            self.assertAlmostEqual(arclength.length_of(geom), 5.0 * math.pi, places=6)
+            self.assertAlmostEqual(native_arclength.length_of(geom), 5.0 * math.pi, places=6)
             mid = geom.PointAt(0.5 * (geom.Domain.T0 + geom.Domain.T1))
             self.assertGreater(mid.Y * sign, 4.9)
 

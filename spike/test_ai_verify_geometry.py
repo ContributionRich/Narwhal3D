@@ -178,9 +178,9 @@ class VerifyGeometryTests(unittest.TestCase):
         app = make_app({UUID_A: types.SimpleNamespace(Attributes=types.SimpleNamespace(Id=UUID_A), Geometry=proxy)})
         fake_r3 = types.SimpleNamespace(Mesh=FakeMesh, Brep=FakeBrep, Extrusion=FakeBrep, Curve=FakeCurve)
         fake_occt = FakeOcct()
-        fake_arclength = types.SimpleNamespace(length_of=lambda c, tolerance=None: c._length)
+        fake_arclength = types.SimpleNamespace(length_of=lambda c: c._length)
 
-        with patch.dict(sys.modules, {"rhino3dm": fake_r3, "narwhal3d.kernel.occt_backend": fake_occt, "narwhal3d.arclength": fake_arclength}):
+        with patch.dict(sys.modules, {"rhino3dm": fake_r3, "narwhal3d.kernel.occt_backend": fake_occt, "narwhal3d.native_arclength": fake_arclength}):
             rev = self.tools.document_revision_token(app, UUID_A)
             reader = self.tools.ApplicationReader(app, "test")
             out = self._run_verify(reader, {
@@ -271,9 +271,9 @@ class VerifyGeometryTests(unittest.TestCase):
         curve = FakeCurve(length=12.5, bounds=((0.0, 0.0, 0.0), (12.5, 0.0, 0.0)))
         app = make_app({UUID_A: types.SimpleNamespace(Attributes=types.SimpleNamespace(Id=UUID_A), Geometry=curve)})
         fake_r3 = types.SimpleNamespace(Mesh=FakeMesh, Brep=FakeBrep, Extrusion=FakeBrep, Curve=FakeCurve)
-        fake_arclength = types.SimpleNamespace(length_of=lambda c, tolerance=None: c._length)
+        fake_arclength = types.SimpleNamespace(length_of=lambda c: c._length)
 
-        with patch.dict(sys.modules, {"rhino3dm": fake_r3, "narwhal3d.arclength": fake_arclength}):
+        with patch.dict(sys.modules, {"rhino3dm": fake_r3, "narwhal3d.native_arclength": fake_arclength}):
             rev = self.tools.document_revision_token(app, UUID_A)
             reader = self.tools.ApplicationReader(app, "test")
             ok_out = self._run_verify(reader, {

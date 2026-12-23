@@ -16030,7 +16030,7 @@ def _curve_length_for_density(geom):
     except Exception:  # noqa: BLE001
         pass
     # On large imported documents the exact
-    # `arclength.length_of` here cost 27.4 s on the first redraw after Open. This number
+    # arc length here cost 27.4 s on the first redraw after Open. This number
     # only picks a DISPLAY density, so an estimate is enough: the chord length through
     # 17 samples (a circle reads 0.6 % short -- far inside `should_retessellate`'s
     # hysteresis), cached per curve and re-measured when its start, middle or end moves.

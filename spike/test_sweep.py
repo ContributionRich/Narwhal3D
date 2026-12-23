@@ -44,7 +44,7 @@ def as_bmesh(spec, via=None):
 
 sweep = _load("narwhal3d.sweep", "narwhal3d/sweep.py")
 nearest = _load("narwhal3d.nearest", "narwhal3d/nearest.py")
-arclength = _load("narwhal3d.arclength", "narwhal3d/arclength.py")
+native_arclength = _load("narwhal3d.native_arclength", "narwhal3d/native_arclength.py")
 
 failures = []
 checks = 0
@@ -354,8 +354,8 @@ arc_b = r3.NurbsCurve.CreateFromArc(
     r3.Arc(r3.Point3d(0, 4, 0), r3.Vector3d(0, 1, 0), r3.Point3d(3, 4, 3)))   # shorter
 SEC2 = _line((0, 0, 0), (0, 4, 0))
 secs2 = sweep.sweep2_sections(arc_a, arc_b, SEC2, stations=7)
-La = arclength.length_of(arc_a)
-Lb = arclength.length_of(arc_b)
+La = native_arclength.length_of(arc_a)
+Lb = native_arclength.length_of(arc_b)
 worst_off = worst_frac = 0.0
 for i, s in enumerate(secs2):
     f = i / (len(secs2) - 1)
@@ -364,7 +364,7 @@ for i, s in enumerate(secs2):
     ra_hit = nearest.closest_point_on_curve(arc_a, sa)
     rb_hit = nearest.closest_point_on_curve(arc_b, se)
     worst_off = max(worst_off, ra_hit.distance, rb_hit.distance)
-    frac_a = arclength.length_of(arc_a, arc_a.Domain.T0, ra_hit.t) / La
+    frac_a = native_arclength.length_of(arc_a, arc_a.Domain.T0, ra_hit.t) / La
     worst_frac = max(worst_frac, abs(frac_a - f))
 check(worst_off < 1e-6,
       f"a sweep2 section endpoint strays off its rail: worst {worst_off:.2e}")

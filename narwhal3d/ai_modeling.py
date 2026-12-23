@@ -2085,7 +2085,7 @@ def _construct_offset_curve(action, resolve, tolerance):
 
 def _construct_split_curve(action, resolve, tolerance):
     """Host glue for `split_curve`: delegates exact domain cuts to `intersect.split_curve_at_params`."""
-    from . import arclength, intersect
+    from . import intersect, native_arclength
     import rhino3dm as r3
 
     source = resolve(action['source'])
@@ -2130,8 +2130,8 @@ def _construct_split_curve(action, resolve, tolerance):
             raise ValueError('split_curve_failed')
         if not source_is_polyline and isinstance(piece, r3.PolylineCurve):
             raise ValueError('exact_curve_required')
-    source_length = float(arclength.length_of(source, tolerance=tolerance))
-    piece_lengths = [float(arclength.length_of(piece, tolerance=tolerance)) for piece in pieces]
+    source_length = float(native_arclength.length_of(source))
+    piece_lengths = [float(native_arclength.length_of(piece)) for piece in pieces]
     if abs(sum(piece_lengths) - source_length) > max(tolerance, 1e-6 * max(1.0, source_length)):
         raise ValueError('split_curve_failed')
     return pieces, source_length, piece_lengths, source_is_polyline, source_closed, seam_opened
@@ -3114,7 +3114,7 @@ def publish_steps(app, workflow, descriptor, document_session, scope_check):
             row.update(inspect_object(app, row['object_id'], surface_net=False, curve_detail=not is_split))
             if is_split:
                 import rhino3dm as r3
-                from . import arclength
+                from . import native_arclength
                 persisted = file.Objects.FindId(row['object_id'])
                 if persisted is None or not isinstance(persisted.Geometry, r3.Curve):
                     raise ValueError('modeling_curve_unverified')
@@ -3127,7 +3127,7 @@ def publish_steps(app, workflow, descriptor, document_session, scope_check):
                             prep_piece.PointAt(0.5 * (prep_piece.Domain.T0 + prep_piece.Domain.T1))
                         ) > pt_tol):
                     raise ValueError('modeling_curve_unverified')
-                actual_len = float(arclength.length_of(p_geom, tolerance=expected['tolerance']))
+                actual_len = float(native_arclength.length_of(p_geom))
                 prep_len = float(row['length'])
                 if abs(actual_len - prep_len) > max(expected['tolerance'], 1e-6, prep_len * 1e-6):
                     raise ValueError('modeling_curve_unverified')
