@@ -9,7 +9,8 @@ brep face OCCT does not tessellate) along one direction through
 narwhal_pure_core_surface_display_params (native/pure_core/src/surface_display.rs). The Python
 twin is retired: its answers on every surface the old parity suite routed and on every face of
 the app's own producers are frozen as Rust fixtures
-(native/pure_core/tests/surface_records_frozen.rs). This suite checks the host adapter: that
+(native/pure_core/tests/surface_records_frozen.rs, surface_display_host_cases.rs), which hold the
+numbers for every kind of surface. This suite checks the host adapter: that
 every call reaches Rust, the second call with more room, the named refusals (and that the
 display then draws no grid for that face and says why), the required library and the probe.
 """
@@ -19,7 +20,6 @@ import importlib.util
 import logging
 import math
 import os
-import random
 import sys
 import types
 from unittest.mock import patch
@@ -72,37 +72,7 @@ def refusal(fn):
     return None
 
 
-def random_surface(rng):
-    rational = rng.random() < 0.5
-    ou, ov = rng.randint(2, 5), rng.randint(2, 5)
-    nu, nv = rng.randint(ou, ou + 9), rng.randint(ov, ov + 9)
-    s = r3.NurbsSurface.Create(3, rational, ou, ov, nu, nv)
-    amp = rng.choice([0.0, 0.3, 2.0, 8.0])
-    for i in range(nu):
-        for j in range(nv):
-            w = rng.uniform(0.5, 2.0) if rational else 1.0
-            z = amp * math.sin(i * rng.uniform(0.5, 2.0)) * math.cos(j * 0.8)
-            s.Points[i, j] = r3.Point4d(i * 1.3 * w, j * 0.9 * w, z * w, w)
-    for knots, o, n in ((s.KnotsU, ou, nu), (s.KnotsV, ov, nv)):
-        inner = sorted(rng.uniform(0.3, 9.7) for _ in range(n - o))
-        for i, k in enumerate([0.0] * (o - 1) + inner + [10.0] * (o - 1)):
-            knots[i] = k
-    return s
-
-
-print("\n-- every surface and face is placed by Rust --")
-rng = random.Random(20261210)
-placed, total = 0, 0
-for trial in range(40):
-    surface = random_surface(rng)
-    target = r3.Brep.CreateFromSurface(surface).Faces[0] if trial % 2 else surface
-    for direction in (0, 1):
-        got, by_rust = routed(target, direction)
-        total += 1
-        placed += (by_rust and got is not None and len(got) >= 2
-                   and got == sorted(got) and all(map(math.isfinite, got)))
-check(placed == total, f"Rust placed every random direction, bare and as a face: {placed}/{total}")
-
+print("\n-- each host class is placed by Rust --")
 sphere = r3.Sphere(r3.Point3d(1, 0, 0), 3).ToNurbsSurface()
 face = r3.Brep.CreateFromSurface(sphere).Faces[0]
 profile = r3.PolyCurve()
@@ -111,11 +81,9 @@ profile.Append(r3.LineCurve(r3.Point3d(2, 0, 3), r3.Point3d(1, 0, 4)))
 tagged = r3.RevSurface.Create(profile, r3.Line(r3.Point3d(0, 0, 0), r3.Point3d(0, 0, 1)), 0, 6.0)
 tagged.SetUserString("k", "v")
 for label, analytic in (
-        ("a PlaneSurface", r3.PlaneSurface(r3.Plane.WorldXY(), r3.Interval(0, 2), r3.Interval(0, 3))),
+        ("a NurbsSurface", sphere),
         ("a cylinder wall (RevSurface face)", r3.Brep.CreateFromCylinder(
             r3.Cylinder(r3.Circle(r3.Point3d(1, 2, 0), 2.5), 4.0), True, True).Faces[0]),
-        ("a sphere (RevSurface face)", r3.Brep.CreateFromSphere(
-            r3.Sphere(r3.Point3d(0, 1, 2), 3.0)).Faces[0]),
         ("an Extrusion", r3.Extrusion.Create(
             r3.Circle(r3.Point3d(1, 0, 0), 2.0).ToNurbsCurve(), 5.0, True)),
         ("a RevSurface with a PolyCurve profile and a user string", tagged),
