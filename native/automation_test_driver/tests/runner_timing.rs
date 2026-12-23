@@ -391,7 +391,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // geometry-core release build adds --features test-fixtures and the gate uses the patched
 // OCCT kernel from tools/occt-patched (reviewed replacements).
 const REVIEWED_DISPATCH_SHA: &str =
-    "db79e174b31cbc4215ae3de56a7e50152345540cda49938fd3f615b73abbd302";
+    "0746b42c91d29d07ef8b6cf6e649572e10d81ff4185199fba771905591daccef";
 // g45 #1320: geometry-core release cargo suites carry NARWHAL_OCCT_SOURCE_DIR/LIB_DIR.
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
@@ -900,6 +900,7 @@ const REVIEWED_REPLACEMENTS: [(&str, &str); 68] = [
     (
         "    spike/test_native_coil_preview.py\n",
         "    spike/test_pure_core_line_samples_gate.py\n    spike/test_pure_core_polyline_samples_gate.py\n    spike/test_pure_core_polycurve_samples_gate.py\n    spike/test_native_coil_preview.py\n",
+    ),
     // #1320: the release-mode geometry-core cargo suites get the same patched kernel env as
     // the crate's other steps, so cargo never rebuilds against a different kernel.
     (
