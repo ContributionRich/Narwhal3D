@@ -44,7 +44,7 @@ _binding = A.Binding(
         "narwhal_pure_core_sweep_style_v1": "i32: *u8 usize *u32",
         "narwhal_pure_core_sweep1_route_v1":
             f"i32: {_NURBS} u32 u8 *f64 u8 u8 f64 *u32 *f64",
-        "narwhal_pure_core_sweep_pipe_plan_v1": "i32: f64 *u8 usize u32 u8 u8 *u32",
+        "narwhal_pure_core_sweep_pipe_plan_v1": "i32: f64 *u8 usize *u8 usize u8 u8 *u32",
         "narwhal_pure_core_sweep_pipe_circle_v1": "i32: f64 *f64 *f64 *f64",
         "narwhal_pure_core_sweep_transforms_v1": "i32: *f64 *f64 usize *f64 usize u8 *f64 usize",
     },
@@ -55,9 +55,8 @@ _binding = A.Binding(
 )
 
 
-def _bindings():
-    lib = _binding()
-    return (*_binding.fns, lib)
+def _export(name):
+    return getattr(_binding(), f"narwhal_pure_core_{name}_v1")
 
 
 def _doubles(values):
@@ -170,8 +169,8 @@ def _text(value):
     return (C.c_uint8 * len(data)).from_buffer_copy(data), len(data)
 
 
-def _plan(index, *args, **named):
-    rc = _bindings()[index](*args)
+def _plan(name, *args, **named):
+    rc = _export(name)(*args)
     if rc != _STATUS_OK:
         _raise_error(rc, **named)
 
@@ -179,7 +178,7 @@ def _plan(index, *args, **named):
 def style_code(style):
     """Return Rust's code for a frame style, or refuse the style by name."""
     out = C.c_uint32()
-    _plan(2, *_text(style), C.byref(out), style=style)
+    _plan("sweep_style", *_text(style), C.byref(out), style=style)
     return out.value
 
 
@@ -196,7 +195,7 @@ def sweep1_route_raw(spec, style, up, planar, sampled, tolerance=1e-9):
     code = style_code(style)
     native_rail, _keep = _rail(spec)
     route, binormal = C.c_uint32(), (C.c_double * 3)()
-    _plan(3, *native_rail, code, *_up_axis(code, up), sampled, planar, tolerance,
+    _plan("sweep1_route", *native_rail, code, *_up_axis(code, up), sampled, planar, tolerance,
           C.byref(route), binormal)
     return route.value != 0, list(binormal) if route.value == 2 else None
 
@@ -209,15 +208,16 @@ def sweep1_route(rail, style, up, planar, sampled):
 def pipe_plan(radius, cap, style, has_up, has_stations):
     """Return ``(exact, flat_caps)`` for a pipe, or refuse its options by name."""
     out = C.c_uint32()
-    _plan(4, radius, *_text(cap), style_code(style), has_up, has_stations, C.byref(out),
-          radius=radius, cap=cap)
+    _plan("sweep_pipe_plan", radius, *_text(style), *_text(cap), has_up, has_stations,
+          C.byref(out), style=style, radius=radius, cap=cap)
     return bool(out.value & 1), bool(out.value & 2)
 
 
 def pipe_circle_transform(radius, point, tangent):
     """Return the matrix that carries a circle about the origin to the rail's start."""
     out = (C.c_double * _XFORM_STRIDE)()
-    _plan(5, radius, (C.c_double * 3)(*point), (C.c_double * 3)(*tangent), out, radius=radius)
+    _plan("sweep_pipe_circle", radius, (C.c_double * 3)(*point), (C.c_double * 3)(*tangent), out,
+          radius=radius)
     return tuple(out)
 
 
@@ -228,7 +228,7 @@ def section_transforms(base, frames, widths=(), maintain_height=False):
     _f, frames_ptr = _doubles(v for frame in frames for axis in frame for v in axis)
     _w, widths_ptr = _doubles(widths)
     out = (C.c_double * (len(frames) * _XFORM_STRIDE))()
-    _plan(6, base_ptr, frames_ptr, len(frames), widths_ptr, len(widths), maintain_height,
+    _plan("sweep_transforms", base_ptr, frames_ptr, len(frames), widths_ptr, len(widths), maintain_height,
           out, len(out))
     return [tuple(out[i:i + _XFORM_STRIDE]) for i in range(0, len(out), _XFORM_STRIDE)]
 
@@ -239,7 +239,7 @@ def sweep1_frames_raw(order, rational, knots, cvs, is_linear=False, style="Freef
     global _native_calls
     code = style_code(style)
     req = _validated_req(stations)
-    s1_fn = _bindings()[0]
+    s1_fn = _export("sweep1_frames")
     rail, _keep = _rail((order, rational, knots, cvs, is_linear))
     has_up, u_ptr = _up_axis(code, up)
     rc, n, (f_arr, p_arr) = _sized(
@@ -262,7 +262,7 @@ def sweep2_frames_raw(spec_a, spec_b, section_start, section_end, stations=None,
     """Return ``(base_frame, frames, scales)`` from raw NURBS specs via Rust."""
     global _native_calls
     req = _validated_req(stations)
-    s2_fn = _bindings()[1]
+    s2_fn = _export("sweep2_frames")
     rail_a, _keep_a = _rail(spec_a)
     rail_b, _keep_b = _rail(spec_b)
     s0_arr, s0_ptr = _doubles(tuple(float(section_start[i]) for i in range(3)))

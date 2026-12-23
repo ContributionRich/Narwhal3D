@@ -68,15 +68,17 @@ pub fn planar_route(style: u32, up: Option<[f64; 3]>, normal: [f64; 3]) -> u32 {
     }
 }
 
-/// A pipe's construction: `(exact, flat_caps)`.
+/// A pipe's construction: `(exact, flat_caps)`. Of several bad options the radius is
+/// reported first, then the frame style, then the cap.
 pub fn pipe_plan(
     radius: f64,
+    style: &str,
     cap: &str,
-    style: u32,
     has_up: bool,
     has_stations: bool,
 ) -> Result<(bool, bool), i32> {
     check_radius(radius)?;
+    let style = frame_style(style).ok_or(ERR_STYLE)?;
     let flat = match cap.to_lowercase().as_str() {
         "none" => false,
         "flat" => true,
@@ -397,14 +399,15 @@ pub unsafe extern "C" fn narwhal_pure_core_sweep1_route_v1(
 /// the exact route, bit 1 flat caps. `out_plan` is untouched on error.
 ///
 /// # Safety
-/// `cap` must reference `cap_len` initialized bytes and `out_plan` one writable
-/// aligned `u32` outside them.
+/// `style` and `cap` must reference their lengths of initialized bytes and
+/// `out_plan` one writable aligned `u32` outside them.
 #[cfg_attr(feature = "c-abi", no_mangle)]
 pub unsafe extern "C" fn narwhal_pure_core_sweep_pipe_plan_v1(
     radius: f64,
+    style: *const u8,
+    style_len: usize,
     cap: *const u8,
     cap_len: usize,
-    style: u32,
     has_up: u8,
     has_stations: u8,
     out_plan: *mut u32,
@@ -412,17 +415,19 @@ pub unsafe extern "C" fn narwhal_pure_core_sweep_pipe_plan_v1(
     if has_up > 1 || has_stations > 1 {
         return ERR_INPUT;
     }
-    if style != STYLE_FREEFORM && style != STYLE_ROADLIKE {
-        return ERR_STYLE;
-    }
-    let (Some(input), Some(output)) = (byte_range(cap, cap_len), byte_range(out_plan, 1)) else {
+    let (Some(first), Some(second), Some(output)) = (
+        byte_range(style, style_len),
+        byte_range(cap, cap_len),
+        byte_range(out_plan, 1),
+    ) else {
         return ERR_NULL;
     };
-    if has_any_overlap(&[output], &[input]) {
+    if has_any_overlap(&[output], &[first, second]) {
         return ERR_NULL;
     }
+    let style = unsafe { name(style, style_len) }.unwrap_or("");
     let cap = unsafe { name(cap, cap_len) }.unwrap_or("");
-    match pipe_plan(radius, cap, style, has_up == 1, has_stations == 1) {
+    match pipe_plan(radius, style, cap, has_up == 1, has_stations == 1) {
         Ok((exact, flat)) => {
             unsafe { ptr::write(out_plan, u32::from(exact) | u32::from(flat) << 1) };
             STATUS_OK
@@ -559,7 +564,7 @@ mod tests {
 
     #[test]
     fn pipe_options_choose_route_and_caps_or_refuse() {
-        let plan = |radius, cap| pipe_plan(radius, cap, STYLE_FREEFORM, false, false);
+        let plan = |radius, cap| pipe_plan(radius, "Freeform", cap, false, false);
         assert_eq!(plan(2.0, "None"), Ok((true, false)));
         assert_eq!(plan(2.0, "FLAT"), Ok((true, true)));
         assert_eq!(plan(2.0, "Round"), Err(ERR_CAP_ROUND));
@@ -568,12 +573,21 @@ mod tests {
             assert_eq!(plan(radius, "Flat"), Err(ERR_PIPE_RADIUS));
         }
         let sampled = Ok((false, true));
-        assert_eq!(
-            pipe_plan(2.0, "Flat", STYLE_ROADLIKE, false, false),
-            sampled
-        );
-        assert_eq!(pipe_plan(2.0, "Flat", STYLE_FREEFORM, true, false), sampled);
-        assert_eq!(pipe_plan(2.0, "Flat", STYLE_FREEFORM, false, true), sampled);
+        assert_eq!(pipe_plan(2.0, "Roadlike", "Flat", false, false), sampled);
+        assert_eq!(pipe_plan(2.0, "Freeform", "Flat", true, false), sampled);
+        assert_eq!(pipe_plan(2.0, "Freeform", "Flat", false, true), sampled);
+    }
+
+    #[test]
+    fn of_several_bad_pipe_options_the_radius_is_named_then_the_style_then_the_cap() {
+        let plan = |radius, style, cap| pipe_plan(radius, style, cap, false, false);
+        for cap in ["Round", "Dome"] {
+            assert_eq!(plan(-1.0, "Sideways", cap), Err(ERR_PIPE_RADIUS));
+            assert_eq!(plan(-1.0, "Freeform", cap), Err(ERR_PIPE_RADIUS));
+            assert_eq!(plan(1.0, "Sideways", cap), Err(ERR_STYLE));
+        }
+        assert_eq!(plan(-1.0, "Sideways", "Flat"), Err(ERR_PIPE_RADIUS));
+        assert_eq!(plan(1.0, "Freeform", "Dome"), Err(ERR_CAP_UNKNOWN));
     }
 
     #[test]
@@ -726,7 +740,16 @@ mod tests {
         let mut pipe = |cap: &str, has_up| {
             let (text, len) = (cap.as_ptr(), cap.len());
             let code = unsafe {
-                narwhal_pure_core_sweep_pipe_plan_v1(1.0, text, len, 0, has_up, 0, &mut plan)
+                narwhal_pure_core_sweep_pipe_plan_v1(
+                    1.0,
+                    b"Freeform".as_ptr(),
+                    8,
+                    text,
+                    len,
+                    has_up,
+                    0,
+                    &mut plan,
+                )
             };
             (code, plan)
         };

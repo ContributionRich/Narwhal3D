@@ -36,7 +36,7 @@ pub struct Core {
     pub development_slots: Option<&'static str>,
 }
 
-/// Exports bound by the pure-core adapters and probed by `launch/check_native.py`.
+/// Exports bound by the pure-core adapters. `launch/check_native.py` also calls most of them.
 pub const PURE_EXPORTS: &[&str] = &[
     "narwhal_pure_core_interpolate_helper_v1",
     "narwhal_pure_core_interpolate",
@@ -502,6 +502,11 @@ mod tests {
             pure.extend(quoted_names(&text, "narwhal_pure_core_"));
         }
         pure.remove(PURE.abi_symbol);
+        // This launcher alone requires the sweep planning rules: no Python probe repeats it.
+        let rules =
+            fs::read_to_string(repository().join("native/pure_core/src/sweep_plan.rs")).unwrap();
+        let exported = rules.split("extern \"C\" fn ").skip(1);
+        pure.extend(exported.map(|rest| rest.split('(').next().unwrap().to_owned()));
         assert_eq!(set(PURE_EXPORTS), pure);
         for (path, constant, core) in [
             ("narwhal3d/native_pure.py", "_ABI_VERSION = ", PURE),

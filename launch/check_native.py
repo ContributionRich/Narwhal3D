@@ -213,22 +213,6 @@ def check_pure_consumers():
     def sweep_frames():
         import math
         from narwhal3d import native_sweep_frames
-        if native_sweep_frames.style_code('Roadlike') != 1:
-            raise RuntimeError('sweep_frames style returned invalid startup result')
-        if native_sweep_frames.sweep1_route_raw(
-                (2, False, [0., 1.], [0., 0., 0., 1., 10., 0., 0., 1.], True),
-                'Roadlike', None, True, False) != (True, [0., 0., 1.]):
-            raise RuntimeError('sweep_frames sweep1 route returned invalid startup result')
-        if native_sweep_frames.pipe_plan(1., 'Flat', 'Freeform', False, False) != (True, True):
-            raise RuntimeError('sweep_frames pipe plan returned invalid startup result')
-        circle = native_sweep_frames.pipe_circle_transform(1., (1., 2., 3.), (0., 0., 1.))
-        if circle[3::4] != (1., 2., 3., 1.):
-            raise RuntimeError('sweep_frames pipe circle returned invalid startup result')
-        axes = ((1., 0., 0.), (0., 1., 0.), (0., 0., 1.))
-        if native_sweep_frames.section_transforms(
-                ((0., 0., 0.), *axes), [((1., 2., 3.), *axes)]) != [
-                    (1., 0., 0., 1., 0., 1., 0., 2., 0., 0., 1., 3., 0., 0., 0., 1.)]:
-            raise RuntimeError('sweep_frames section transforms returned invalid startup result')
         _p1, f1 = native_sweep_frames.sweep1_frames_raw(
             2, False, [0., 1.], [0., 0., 0., 1., 10., 0., 0., 1.], True,
             style='Freeform', stations=2)

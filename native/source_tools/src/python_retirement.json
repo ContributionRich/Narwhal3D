@@ -13144,7 +13144,7 @@
         "_station_params",
         "_frame_plane"
       ],
-      "bytes": 1517,
+      "bytes": 6127,
       "native_adapter": "narwhal3d/native_sweep_frames.py",
       "native_replacement": "native/pure_core/src/sweep_plan.rs narwhal_pure_core_sweep_style_v1, narwhal_pure_core_sweep1_route_v1, narwhal_pure_core_sweep_pipe_plan_v1, narwhal_pure_core_sweep_pipe_circle_v1 and narwhal_pure_core_sweep_transforms_v1; stations and frames stay in native/pure_core/src/sweep_frames.rs",
       "status": "retired",
@@ -13180,11 +13180,13 @@
           "native/pure_core/src/sweep_plan.rs explicit stations ignored by the Sweep1 route: exports_answer_and_leave_outputs_alone_on_refusal RED, restored GREEN",
           "native/pure_core/src/sweep_plan.rs non-planar rail swept exactly: exports_answer_and_leave_outputs_alone_on_refusal RED, restored GREEN",
           "native/pure_core/src/sweep_plan.rs binormal dropped: exports_answer_and_leave_outputs_alone_on_refusal RED, restored GREEN",
-          "native/pure_core/src/sweep_plan.rs output overlap accepted: exports_answer_and_leave_outputs_alone_on_refusal RED, restored GREEN"
+          "native/pure_core/src/sweep_plan.rs output overlap accepted: exports_answer_and_leave_outputs_alone_on_refusal RED, restored GREEN",
+          "native/pure_core/src/sweep_plan.rs pipe style reported before the radius: of_several_bad_pipe_options_the_radius_is_named_then_the_style_then_the_cap RED, restored GREEN",
+          "native/pure_core/src/sweep_plan.rs pipe cap reported before the style: of_several_bad_pipe_options_the_radius_is_named_then_the_style_then_the_cap RED, restored GREEN"
         ]
       },
       "issue": 1230,
-      "note": "The decisions written inline in sweep1_sections, sweep1, _sweep1_occt, _perp_circle, pipe and sweep2_sections (style, exact or sampled route, start circle, cap, station matrices) moved with the helpers listed here. The matrices repeat openNURBS' plane, plane-to-plane and scale arithmetic, so placed sections have the same coordinates bit for bit. A pipe with several bad options may name a different one of them first; no command calls pipe."
+      "note": "The decisions written inline in sweep1_sections, sweep1, _sweep1_occt, _perp_circle, pipe and sweep2_sections (style, exact or sampled route, start circle, cap, station matrices) moved with the helpers listed here. The matrices repeat openNURBS' plane, plane-to-plane and scale arithmetic, so placed sections have the same coordinates bit for bit. Of several bad pipe options the radius is named first, then the style, then the cap, as before. bytes counts the source lines deleted from sweep.py, which goes from 17703 to 14593 bytes; the adapter's own removed symbols (rail_stations, rail_stations_raw, _STYLE_CODES) are in unused-adapter-sweep-rail-stations. All tracked Python shrinks by 4094 bytes."
     },
     {
       "id": "unused-adapter-sweep-rail-stations",
@@ -13198,7 +13200,7 @@
       "native_adapter": null,
       "native_replacement": "native/pure_core/src/sweep_frames.rs compute_sweep1 and curve_rail_up; native/pure_core/src/sweep_plan.rs frame_style and rail_route",
       "status": "retired",
-      "reachable": "none: sweep._sweep1_occt now asks for the route and gets the rail's plane normal with it, and the startup check in launch/check_native.py probes the five sweep_plan exports the adapter binds instead",
+      "reachable": "none: sweep._sweep1_occt now asks for the route and gets the rail's plane normal with it; no startup check calls it",
       "evidence": {
         "tests": [
           "native/pure_core/tests/sweep_frames.rs",
@@ -13209,7 +13211,7 @@
         ]
       },
       "issue": 1230,
-      "note": "Adapter removed; the native export narwhal_pure_core_sweep_rail_stations_v1 stays in the library but is no longer required at startup or by the release checks, which now require the five exports that replace it."
+      "note": "Adapter removed; the native export narwhal_pure_core_sweep_rail_stations_v1 stays in the library but is no longer required at startup or by the release checks. The launcher and the release check require the five exports that replace it."
     }
   ],
   "tooling_entries": [
