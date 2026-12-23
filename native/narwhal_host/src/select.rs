@@ -219,7 +219,42 @@ pub fn facts(doc: &Document, locked: &[[u8; 16]]) -> Vec<ObjectFacts> {
                 layer: 0,
                 fingerprint: None,
                 visible_pixels: 0,
+                // Read only for SelColor, by `add_color_facts`.
+                color_source: sel::SOURCE_UNKNOWN,
+                material_source: sel::SOURCE_UNKNOWN,
+                object_color: None,
+                layer_color: None,
+                object_material_color: None,
+                layer_material_color: None,
+                parent: None,
             }
         })
         .collect()
+}
+
+/// SelColor: each row's raw color facts from the document (`rows` as [`facts`] gives them).
+/// Which color counts is decided by `command_core`.
+pub fn add_color_facts(
+    rows: &mut [ObjectFacts],
+    shown: &Document,
+    document: &narwhal_host_document::Document,
+) {
+    for (row, object) in rows.iter_mut().zip(&shown.objects) {
+        // OURS: a block instance is skipped like its members, which are never rows here;
+        // it can show several colors.
+        if matches!(object.geometry, Geometry::Instance(_)) {
+            row.flags |= sel::OBJECT_IN_INSTANCE;
+        }
+        let Some(o) = document.object(narwhal_host_document::Id(object.id)) else {
+            continue;
+        };
+        let own = &o.attributes;
+        let material = document.materials().iter().find(|m| m.id == own.material);
+        row.color_source = own.color_source.into();
+        row.material_source = own.material_source.into();
+        row.object_color = Some(own.color);
+        row.layer_color = document.layer(own.layer).map(|l| l.color);
+        row.object_material_color = material.map(|m| m.diffuse);
+        row.layer_material_color = document.layer_material(own.layer).map(|m| m.diffuse);
+    }
 }

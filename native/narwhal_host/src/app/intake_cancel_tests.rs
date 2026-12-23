@@ -103,6 +103,7 @@ fn every_special_intake_is_retired_by_one_esc() {
         "SelWindow",
         "SelCrossing",
         "SelVisible",
+        "SelColor",
         "CPlane",
         "Text",
         "Hatch",

@@ -80,6 +80,11 @@ pub const SELECT_NON_MANIFOLD: u32 = 36;
 /// the crossing window that show at a pixel of it (`visible_pixels`). Only the native host
 /// runs it; the C interface has no field for its facts. 37 is left for SelColor.
 pub const SELECT_VISIBLE: u32 = 38;
+/// SelColor (#1004): `arguments[0]` = the chosen RGB/RGBA color (`R,G,B`, `R,G,B,A`, `#RRGGBB`,
+/// or `#RRGGBBAA`); each row carries raw color facts (`color_source`, `object_color`,
+/// `material_source`, the layer, object and material colors, `parent`), resolved here.
+/// Only the native host runs it; the C interface has no fields for its facts.
+pub const SELECT_COLOR: u32 = 37;
 
 /// The later type filters (#1002-#1019), decided by [`ObjectFacts`] like 4-9.
 const TYPE_FILTERS: &[u32] = &[
@@ -131,6 +136,19 @@ pub const OBJECT_NON_MANIFOLD: u32 = 2048;
 pub const OBJECT_FLAGS: u32 = 4095;
 /// SelVisible: the object is inside or crosses the window. Native host only.
 pub const OBJECT_IN_CROSSING_WINDOW: u32 = 8192;
+/// SelColor: a block instance or a member of a block, which it does not select. Native
+/// host only.
+pub const OBJECT_IN_INSTANCE: u32 = 4096;
+
+/// Where an object takes its color or its material from, for `SelColor`
+/// (`ON::object_color_source`, `ON::object_material_source`).
+pub const SOURCE_LAYER: u32 = 0;
+pub const SOURCE_OBJECT: u32 = 1;
+/// A color source only: the color is the material's diffuse color.
+pub const COLOR_SOURCE_MATERIAL: u32 = 2;
+pub const SOURCE_PARENT: u32 = 3;
+/// The host could not read the source (or saw an unknown value); matches nothing.
+pub const SOURCE_UNKNOWN: u32 = 4;
 
 /// How the host applies the selection: through the viewport session (refusing
 /// without one, as `SelAll` always has) or straight on the document context.
@@ -163,6 +181,19 @@ pub struct ObjectFacts {
     /// SelVisible: how many pixels of the window looked at show the object
     /// (`selection_visibility::visible_pixels`).
     pub visible_pixels: u32,
+    /// SelColor: where the object takes its color and its material from (`SOURCE_*`).
+    pub color_source: u32,
+    pub material_source: u32,
+    /// The object's own color `[r, g, b, a]`.
+    pub object_color: Option<[u8; 4]>,
+    /// Its layer's color; `None` when the layer is missing.
+    pub layer_color: Option<[u8; 4]>,
+    /// The diffuse color of the object's own material and of its layer's material; `None`
+    /// without one.
+    pub object_material_color: Option<[u8; 4]>,
+    pub layer_material_color: Option<[u8; 4]>,
+    /// Row index in `objects` of the owning block instance when inside a block instance.
+    pub parent: Option<usize>,
 }
 
 impl ObjectFacts {
@@ -242,7 +273,66 @@ impl ObjectFacts {
                     && self.flags & OBJECT_IN_CROSSING_WINDOW != 0
                     && self.visible_pixels > 0
             }
+            SELECT_COLOR => self.normal() && !self.in_instance(),
             _ => false,
+        }
+    }
+    fn in_instance(&self) -> bool {
+        self.flags & OBJECT_IN_INSTANCE != 0 || self.parent.is_some()
+    }
+    /// Follow a "from parent" attribute (`source` reads it from a row) up the block
+    /// instances: the row that decides it and that row's own source. A row outside every
+    /// block has no parent, so its layer decides. `None` for a member whose instance is
+    /// unknown and for a loop of parents.
+    fn inherited<'a>(
+        &'a self,
+        objects: &'a [ObjectFacts],
+        source: fn(&ObjectFacts) -> u32,
+    ) -> Option<(&'a ObjectFacts, u32)> {
+        let mut row = self;
+        // A chain without a loop visits each row at most once.
+        for _ in 0..=objects.len() {
+            match (source(row), row.parent) {
+                (SOURCE_PARENT, Some(parent)) => row = objects.get(parent)?,
+                (SOURCE_PARENT, None) if row.in_instance() => return None,
+                (SOURCE_PARENT, None) => return Some((row, SOURCE_LAYER)),
+                (own, _) => return Some((row, own)),
+            }
+        }
+        None
+    }
+    /// This object's display color `[r, g, b, a]` from the raw host facts. All precedence
+    /// is decided here: the color source, the material source and what
+    /// block members take from their instance. A missing fact gives `None`; no other color
+    /// is put in its place.
+    pub fn resolved_display_color(&self, objects: &[ObjectFacts]) -> Option<[u8; 4]> {
+        let (row, source) = self.inherited(objects, |o| o.color_source)?;
+        match source {
+            SOURCE_LAYER => row.layer_color,
+            SOURCE_OBJECT => row.object_color,
+            COLOR_SOURCE_MATERIAL => {
+                let (row, source) = row.inherited(objects, |o| o.material_source)?;
+                match source {
+                    SOURCE_LAYER => row.layer_material_color,
+                    SOURCE_OBJECT => row.object_material_color,
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+    /// True when `SelColor` may select this object (visible, unlocked and not in a block;
+    /// grouped or not, as for the other filters) and its display color matches `target`.
+    pub fn matches_color(&self, objects: &[ObjectFacts], target: ColorQuery) -> bool {
+        if !self.matches(SELECT_COLOR) {
+            return false;
+        }
+        let Some([r, g, b, a]) = self.resolved_display_color(objects) else {
+            return false;
+        };
+        match target {
+            ColorQuery::Rgb(rgb) => [r, g, b] == rgb,
+            ColorQuery::Rgba(rgba) => [r, g, b, a] == rgba,
         }
     }
     /// SelShortCrv's arc length / SelSmall's bounding-box diagonal, reported by the host
@@ -482,6 +572,83 @@ fn canonical_object_id(text: &str) -> Option<String> {
     ok.then(|| t.to_ascii_lowercase())
 }
 
+/// Target color for `SELECT_COLOR`: RGB (matches any alpha) or explicit RGBA.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColorQuery {
+    Rgb([u8; 3]),
+    Rgba([u8; 4]),
+}
+
+/// Parse `R,G,B`, `R,G,B,A` (comma or whitespace separated) or `#RRGGBB` / `#RRGGBBAA`.
+pub fn parse_color(text: &str) -> Result<ColorQuery, String> {
+    let s = strip_py(text);
+    if s.is_empty() {
+        return Err("no color given".into());
+    }
+    if let Some(hex) = s.strip_prefix('#') {
+        let bytes: Vec<u8> = match hex.len() {
+            6 | 8 if hex.is_ascii() => hex
+                .as_bytes()
+                .chunks_exact(2)
+                .map(|pair| {
+                    std::str::from_utf8(pair)
+                        .ok()
+                        .and_then(|digits| u8::from_str_radix(digits, 16).ok())
+                })
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| format!("invalid hex color {}", crate::text::repr(s)))?,
+            _ => {
+                return Err(format!(
+                    "invalid hex color {} (expected #RRGGBB or #RRGGBBAA)",
+                    crate::text::repr(s)
+                ))
+            }
+        };
+        return match *bytes.as_slice() {
+            [r, g, b] => Ok(ColorQuery::Rgb([r, g, b])),
+            [r, g, b, a] => Ok(ColorQuery::Rgba([r, g, b, a])),
+            _ => Err(format!(
+                "invalid hex color {} (expected #RRGGBB or #RRGGBBAA)",
+                crate::text::repr(s)
+            )),
+        };
+    }
+    let parts: Vec<&str> = if s.contains(',') {
+        s.split(',').map(strip_py).collect()
+    } else {
+        s.split_whitespace().collect()
+    };
+    let mut channels = Vec::with_capacity(parts.len());
+    for p in &parts {
+        if parts.len() != 3 && parts.len() != 4 {
+            break;
+        }
+        if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(format!(
+                "invalid color component {} in {} (expected integer 0..255)",
+                crate::text::repr(p),
+                crate::text::repr(s)
+            ));
+        }
+        let val: u8 = p.parse().map_err(|_| {
+            format!(
+                "color component {} out of range 0..255 in {}",
+                crate::text::repr(p),
+                crate::text::repr(s)
+            )
+        })?;
+        channels.push(val);
+    }
+    match *channels.as_slice() {
+        [r, g, b] => Ok(ColorQuery::Rgb([r, g, b])),
+        [r, g, b, a] => Ok(ColorQuery::Rgba([r, g, b, a])),
+        _ => Err(format!(
+            "invalid color {} (expected R,G,B, R,G,B,A, or #RRGGBB)",
+            crate::text::repr(s)
+        )),
+    }
+}
+
 /// The property family: `Ok(rows)` (indices into `objects`, then `before`, for
 /// [`APPLY_ADD`]) or `Err(refusal line)`. `groups` is the document group table.
 pub fn select_property(
@@ -538,6 +705,27 @@ pub fn select_property(
                 return Some(Err(format!(
                     "SelID: the object with ID {quoted} is hidden or locked and cannot be selected"
                 )));
+            }
+            rows
+        }
+        SELECT_COLOR => {
+            let typed = arg(0);
+            if strip_py(typed).is_empty() {
+                return Some(Err("SelColor: no color given".into()));
+            }
+            let target = match parse_color(typed) {
+                Ok(color) => color,
+                Err(reason) => return Some(Err(format!("SelColor: {reason}"))),
+            };
+            let rows: Vec<usize> = (0..objects.len())
+                .filter(|&i| {
+                    objects
+                        .get(i)
+                        .is_some_and(|o| o.matches_color(objects, target))
+                })
+                .collect();
+            if rows.is_empty() {
+                return Some(Err("No objects added to selection.".into()));
             }
             rows
         }
@@ -1163,6 +1351,14 @@ unsafe fn objects(rows: &[SelectionObject], mutable: &[Span]) -> Result<Vec<Obje
                 layer: r.layer,
                 fingerprint,
                 visible_pixels: 0,
+                // The C interface has no color facts: only the native host runs SelColor.
+                color_source: SOURCE_UNKNOWN,
+                material_source: SOURCE_UNKNOWN,
+                object_color: None,
+                layer_color: None,
+                object_material_color: None,
+                layer_material_color: None,
+                parent: None,
                 groups: slice(r.groups, r.group_count, mutable)?.to_vec(),
                 user_text: user
                     .chunks(2)
