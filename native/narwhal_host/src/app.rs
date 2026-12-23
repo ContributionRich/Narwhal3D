@@ -245,6 +245,9 @@ pub struct App {
     startup: std::collections::VecDeque<StartupJob>,
     /// The load in flight (Open or accepted recovery) and what it becomes when ready.
     loading: Option<(crate::load_open::Pending, lifecycle::LoadKind)>,
+    /// An Open whose staged file is being read and its exact solids rebuilt on a worker
+    /// thread (OCCT sewing of a big file takes minutes; the window keeps drawing).
+    hydrating: Option<lifecycle::Hydrating>,
     /// Open polls from the event loop instead of waiting (the live window sets it).
     pub async_open: bool,
     autosave: Option<(
@@ -1478,6 +1481,7 @@ impl App {
             autosave: None,
             startup: Default::default(),
             loading: None,
+            hydrating: None,
             async_open: false,
             press: None,
             choosing: None,
@@ -2180,6 +2184,15 @@ impl App {
     /// history (no Undo step back to the previous document) and an unmodified document.
     /// Refused, with nothing changed, if the host moved on since the load was requested.
     pub fn commit_loaded(&mut self, h: crate::load_open::Hydrated) -> Result<String, String> {
+        self.commit_loaded_with(h, None)
+    }
+
+    /// [`App::commit_loaded`] with display data already built off the event loop.
+    pub(crate) fn commit_loaded_with(
+        &mut self,
+        h: crate::load_open::Hydrated,
+        display: Option<crate::PreparedDisplay>,
+    ) -> Result<String, String> {
         if h.requested != self.load_revision() {
             return Err(
                 "Open: the document changed while the file was loading; nothing was opened".into(),
@@ -2190,7 +2203,10 @@ impl App {
         }
         let n = h.shown.objects.len();
         self.history = History::with_authority(h.authority);
-        self.scene.replace_document(h.shown);
+        match display {
+            Some(p) => self.scene.install_document(h.shown, p),
+            None => self.scene.replace_document(h.shown),
+        }
         self.generation += 1;
         self.restore_saved_layout();
         Ok(format!("Opened {} ({n} objects)", h.path.display()))

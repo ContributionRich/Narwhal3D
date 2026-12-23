@@ -237,3 +237,65 @@ fn sweep_removes_only_dead_sessions_stages() {
     assert!(other.exists(), "unrelated directory kept");
     std::fs::remove_dir_all(&root).ok();
 }
+
+/// Realenv hunt #4: opening a big document froze the window for minutes -- reading the
+/// staged file (openNURBS + the OCCT rebuild of every exact solid) ran on the event-loop
+/// thread. A SYNTHETIC heavy .3dm (never a user file) now opens while every job turn
+/// returns at once; the reader runs on a worker.
+#[cfg(feature = "exact")]
+#[test]
+fn a_heavy_open_never_blocks_the_event_loop() {
+    let file = scratch("heavy.3dm");
+    let mut src = app();
+    for k in 0..HEAVY_SOLIDS {
+        let x = (k % 20) as f64 * 10.0;
+        let y = (k / 20) as f64 * 10.0;
+        typed(
+            &mut src,
+            &format!("Box\n{x},{y},0\n{},{},0\n4\n", x + 3.0, y + 2.0),
+        );
+        typed(
+            &mut src,
+            &format!("Cylinder\n{},{},-1\n0.5\n6\n", x + 1.5, y + 1.0),
+        );
+    }
+    let auth = src.history.authority.as_mut().unwrap();
+    auth.save(&file).unwrap();
+    let n = direct_count(&file);
+    assert_eq!(n, 2 * HEAVY_SOLIDS);
+    // The blocking Open (scripts, tests): read + display build on the calling thread.
+    let mut sync = app();
+    let t = Instant::now();
+    typed(&mut sync, &format!("Open {}\n", file.display()));
+    let blocking = t.elapsed();
+    assert!(last(&sync).starts_with("Opened"), "{}", last(&sync));
+    let mut a = app();
+    a.async_open = true;
+    typed(&mut a, &format!("Open {}\n", file.display()));
+    let mut longest = Duration::ZERO;
+    let deadline = Instant::now() + Duration::from_secs(300);
+    while a.jobs_pending() {
+        let t = Instant::now();
+        a.service_jobs();
+        longest = longest.max(t.elapsed());
+        assert!(Instant::now() < deadline, "the open did not finish");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    eprintln!("heavy open: blocking {blocking:?}, longest job turn {longest:?}");
+    assert!(last(&a).starts_with("Opened"), "{}", last(&a));
+    assert_eq!(a.scene.doc.objects.len(), n);
+    // The display built on the reader is the one the blocking Open builds.
+    let (x, y) = (&a.scene, &sync.scene);
+    assert_eq!(x.shaded.positions, y.shaded.positions);
+    assert_eq!(x.shaded.triangles, y.shaded.triangles);
+    assert_eq!(x.wires.points, y.wires.points);
+    assert_eq!(x.wires.offsets, y.wires.offsets);
+    assert!(
+        longest * 4 < blocking,
+        "a job turn took {longest:?} of the {blocking:?} read: the reader ran on the event loop"
+    );
+    std::fs::remove_dir_all(file.parent().unwrap()).ok();
+}
+
+#[cfg(feature = "exact")]
+const HEAVY_SOLIDS: usize = 60;

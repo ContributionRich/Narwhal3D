@@ -39,6 +39,41 @@ pub(super) enum LoadKind {
     Recover(Recovery),
 }
 
+/// An Open being hydrated off the event-loop thread: the worker's result and the file.
+/// Dropping it (Esc, shutdown, another Open) discards the result when it arrives.
+pub(crate) struct Hydrating {
+    result: std::sync::mpsc::Receiver<HydrateResult>,
+    path: PathBuf,
+}
+
+type HydrateResult = Result<(crate::load_open::Hydrated, crate::PreparedDisplay), String>;
+
+impl Hydrating {
+    /// Starts reading the staged payload of `pending` (already READY) on a worker, and
+    /// building its display for `cameras` there too.
+    fn start(
+        pending: crate::load_open::Pending,
+        now: crate::load_open::Revision,
+        cameras: Vec<crate::camera::Camera>,
+    ) -> Self {
+        let path = pending.path().to_path_buf();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("narwhal-open".into())
+            .spawn(move || {
+                let r = pending.finish(now).map(|h| {
+                    let display = crate::Scene::prepare_display(&h.shown, &cameras);
+                    (h, display)
+                });
+                let _ = tx.send(r);
+            });
+        if let Err(e) = spawned {
+            eprintln!("[narwhal-host] open worker: {e}");
+        }
+        Self { result: rx, path }
+    }
+}
+
 /// The ordered startup queue for a session: `file` is the command-line document.
 pub fn startup_jobs(file: Option<PathBuf>, autosave: &AutosaveSettings) -> Vec<StartupJob> {
     let mut jobs = vec![StartupJob::SweepStages];
@@ -91,12 +126,12 @@ impl App {
 
     /// Startup jobs still queued or a load still in flight.
     pub fn jobs_pending(&self) -> bool {
-        !self.startup.is_empty() || self.loading.is_some()
+        !self.startup.is_empty() || self.loading()
     }
 
     /// A load is in flight.
     pub fn loading(&self) -> bool {
-        self.loading.is_some()
+        self.loading.is_some() || self.hydrating.is_some()
     }
 
     /// The event loop's job turn: polls a load in flight (committing it when ready)
@@ -104,9 +139,30 @@ impl App {
     pub fn service_jobs(&mut self) -> Changed {
         let mut c = Changed::default();
         loop {
-            if let Some((pending, _)) = &self.loading {
+            if let Some(h) = &self.hydrating {
+                match h.result.try_recv() {
+                    Err(std::sync::mpsc::TryRecvError::Empty) => return c,
+                    r => {
+                        let r = r.unwrap_or_else(|_| Err("Open: the reader stopped".into()));
+                        self.hydrating = None;
+                        let m = r.and_then(|(h, d)| self.commit_loaded_with(h, Some(d)));
+                        c = merge(c, self.report_load(m));
+                        continue;
+                    }
+                }
+            }
+            if let Some((pending, kind)) = &self.loading {
                 match pending.poll(self.load_revision()) {
                     Ok(false) => return c,
+                    // Staged: an Open reads it (openNURBS + OCCT rebuild) on a worker so
+                    // the window keeps drawing; a recovery file is read here.
+                    Ok(true) if matches!(kind, LoadKind::Open) => {
+                        let (pending, _) = self.loading.take().expect("matched above");
+                        let cameras = self.scene.display_cameras();
+                        self.hydrating =
+                            Some(Hydrating::start(pending, self.load_revision(), cameras));
+                        continue;
+                    }
                     Ok(true) => {}
                     Err(_) => {} // finish reports the failure and drains the stage
                 }
@@ -149,6 +205,7 @@ impl App {
     /// Submits a load to the executor. With `async_open` off (tests, scripts, headless
     /// runs) it is settled at once, exactly a blocking Open.
     pub(super) fn begin_load(&mut self, path: PathBuf, kind: LoadKind) -> Result<String, String> {
+        self.hydrating = None;
         if let Some((old, _)) = self.loading.take() {
             old.cancel();
         }
@@ -173,10 +230,26 @@ impl App {
     /// Waits for the load in flight (if any) and commits it, reporting on the command
     /// line. Called before any typed command, so commands run after the Open they follow.
     pub(super) fn settle_load(&mut self) -> Changed {
+        if let Some(h) = self.hydrating.take() {
+            let r = h
+                .result
+                .recv()
+                .unwrap_or_else(|_| Err("Open: the reader stopped".into()));
+            let m = r.and_then(|(h, d)| self.commit_loaded_with(h, Some(d)));
+            let c = self.report_load(m);
+            if self.loading.is_none() {
+                return c;
+            }
+        }
         if self.loading.is_none() {
             return Changed::default();
         }
         let msg = self.finish_load();
+        self.report_load(msg)
+    }
+
+    /// Shows a finished load's outcome on the command line.
+    fn report_load(&mut self, msg: Result<String, String>) -> Changed {
         match msg {
             Ok(m) | Err(m) if !m.is_empty() => self.hud.cmd.message(m),
             _ => {}
@@ -217,6 +290,15 @@ impl App {
 
     /// Esc while a load is in flight: cancel it, remove its stage, keep the document.
     pub fn cancel_load(&mut self) -> bool {
+        if let Some(h) = self.hydrating.take() {
+            // The reader cannot be interrupted inside the kernel: its result is dropped
+            // when it arrives (the worker drains the stage itself).
+            self.hud
+                .cmd
+                .message(format!("Open cancelled: {}", h.path.display()));
+            self.sync();
+            return true;
+        }
         let Some((pending, kind)) = self.loading.take() else {
             return false;
         };
@@ -236,6 +318,7 @@ impl App {
     pub fn shutdown(&mut self) -> Vec<String> {
         let mut errors = Vec::new();
         self.startup.clear();
+        self.hydrating = None;
         if let Some((pending, _)) = self.loading.take() {
             pending.cancel();
         }
