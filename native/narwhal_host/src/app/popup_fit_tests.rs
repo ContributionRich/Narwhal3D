@@ -149,3 +149,27 @@ fn right_hold_on_a_title_opens_the_title_menu() {
         "the title menu, not the Viewport menu"
     );
 }
+
+/// The placement rule itself: downward from the anchor when the popup fits below it,
+/// upward (its bottom on the anchor) when it would cross the window's bottom -- not
+/// merely clamped against the bottom edge.
+#[test]
+fn a_popup_near_the_bottom_opens_upward_from_its_anchor() {
+    let (w, h) = (1280u32, 800u32);
+    let mut a = app(w, h, 1.0);
+    let m = rows(Menu::Viewport, Some("Line"));
+    let labels: Vec<String> = m.iter().map(|r| r.0.clone()).collect();
+    let mh = crate::ui::choose_view_h(&labels, h as f64, 1.0);
+    assert!(mh > 120.0, "the Viewport menu is {mh} px tall");
+    // Room below: the top sits on the anchor.
+    a.cursor = Some((400.0, 100.0));
+    a.open_popup(m.clone());
+    assert_eq!(a.hud.choose_popup.as_ref().unwrap().0, [400.0, 100.0]);
+    a.close_popups();
+    // 100 px above the bottom: the bottom sits on the anchor.
+    let y = h as f64 - 100.0;
+    a.cursor = Some((400.0, y));
+    a.open_popup(m);
+    let p = a.hud.choose_popup.as_ref().unwrap().0;
+    assert_eq!(p, [400.0, y - mh], "upward from {y}");
+}
