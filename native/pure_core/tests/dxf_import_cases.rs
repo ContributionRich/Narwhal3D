@@ -409,7 +409,7 @@ fn survey_units_parsecs_and_unrecognized_insunits_handling() {
         },
     )
     .expect("parsecs override");
-    assert!((parsecs_override.unit_scale - 3.085677581491367e16).abs() < 1.0);
+    assert!((parsecs_override.unit_scale / 3.08567758e19 - 1.0).abs() < 1e-15);
 
     let unknown_dxf = dxf_doc("9\n$INSUNITS\n70\n99\n", "", "");
     assert_eq!(

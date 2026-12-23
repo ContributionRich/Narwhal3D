@@ -249,7 +249,7 @@ def _bounds(items, *, framing=False):
             else:
                 low, high = analysis.bounding_box(geom)
                 part = r3.BoundingBox(low, high)
-        if part.IsValid:
+        if part.IsValid:  # A part without extent (an empty mesh) adds nothing; none valid is refused.
             parts.append(((part.Min.X, part.Min.Y, part.Min.Z),
                           (part.Max.X, part.Max.Y, part.Max.Z)))
     try:
@@ -623,6 +623,8 @@ def _insert_prepared(ctx, asset, prepared, point, plane):
     except ValueError as exc:
         raise LibraryGeometryError(str(exc)) from exc
     scaled = r3.Transform.Scale(r3.Point3d(0, 0, 0), factor)
+    if len(rows) != 12:
+        raise LibraryGeometryError(f'Native placement has {len(rows)} values, not an affine 3x4')
     placement = r3.Transform(1.0)
     for index, value in enumerate(rows):
         setattr(placement, f'M{index // 4}{index % 4}', value)
