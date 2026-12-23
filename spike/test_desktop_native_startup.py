@@ -199,6 +199,9 @@ class DesktopNativeStartup(unittest.TestCase):
             'libnarwhal_cdr_core.so':Path(os.environ.get('NARWHAL_CDR_CORE',ROOT/'native/cdr_core/target/release/libnarwhal_cdr_core.so')),
         }
         for name,source in libraries.items():shutil.copy2(source,self.root/'narwhal3d/native'/name)
+        # geometry_core's RUNPATH is $ORIGIN/occt (the patched kernel): its copy keeps that neighbour.
+        kernel=libraries['libnarwhal_geometry_core.so'].parent/'occt'
+        if kernel.is_dir():(self.root/'narwhal3d/native/occt').symlink_to(kernel.resolve())
         shutil.copytree(ROOT/'artifacts/document-observer/linux-x86_64',
                         self.root/'narwhal3d/native/document-observer')
         runtime=self.root/'tools/blender-patched/blender'
