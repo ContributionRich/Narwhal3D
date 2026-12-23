@@ -260,7 +260,7 @@ def _install_isolated_commands(test_case):
     for dummy_name in (
         "curve_inputs", "coil", "native_coil", "handlecurve",
         "nurbs_data", "gumball", "native_metadata", "native_revolve", "model", "undo",
-        "divide", "project", "extend", "trim", "offset", "intersect", "fillet",
+        "divide", "project", "extend", "trim", "intersect", "fillet",
         "blend", "curve_bool", "planar_area", "user_text",
         "named_cplanes", "layer_states",
         "alias_table", "document_clipboard",

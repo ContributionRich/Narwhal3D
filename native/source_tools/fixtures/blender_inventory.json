@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "count": 4830,
+  "count": 4829,
   "sites": [
     {
       "file": "blender_patches/apply_deferred_first_present.py",
@@ -5384,11 +5384,6 @@
     },
     {
       "file": "narwhal3d/obj_reader.py",
-      "symbol": "bpy",
-      "occurrence": 1
-    },
-    {
-      "file": "narwhal3d/offset.py",
       "symbol": "bpy",
       "occurrence": 1
     },

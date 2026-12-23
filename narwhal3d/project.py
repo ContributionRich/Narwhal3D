@@ -92,7 +92,7 @@ def project_curve(curve, plane, direction=None, tolerance=None):
 # ---------------------------------------------------------------------------
 
 class PullResult:
-    """The fitted pull of a curve onto a surface (mirrors offset.OffsetResult)."""
+    """The fitted pull of a curve onto a surface (the fields of `bridge.offset_curve`)."""
 
     __slots__ = ("curve", "exact", "max_deviation", "warning")
 
