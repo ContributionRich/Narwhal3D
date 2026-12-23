@@ -101,6 +101,14 @@ pub const PURE_EXPORTS: &[&str] = &[
     "narwhal_pure_core_sweep1_frames_v1",
     "narwhal_pure_core_sweep2_frames_v1",
     "narwhal_pure_core_conic_net_v1",
+    "narwhal_pure_core_curve_input_reference_v1",
+    "narwhal_pure_core_curve_input_segment_v1",
+    "narwhal_pure_core_curve_input_edge_owner_v1",
+    "narwhal_pure_core_curve_input_edge_source_v1",
+    "narwhal_pure_core_curve_input_edge_v1",
+    "narwhal_pure_core_curve_input_pick_v1",
+    "narwhal_pure_core_curve_input_observe_v1",
+    "narwhal_pure_core_curve_input_order_v1",
 ];
 
 /// `narwhal3d/native_selection.py` `_REQUIRED_EXPORTS`, in the same order.

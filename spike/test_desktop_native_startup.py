@@ -111,6 +111,19 @@ REQUIRED_PURE_EXPORTS['narwhal_pure_core_conic_net_v1'] = 'conics'
 PROTOCOL_EXPORTS['narwhal_pure_core_conic_net_v1'] = 'conics'
 
 REQUIRED_PURE_EXPORTS.update({
+    'narwhal_pure_core_curve_input_reference_v1': 'curve input',
+    'narwhal_pure_core_curve_input_segment_v1': 'curve input',
+    'narwhal_pure_core_curve_input_edge_owner_v1': 'curve input',
+    'narwhal_pure_core_curve_input_edge_source_v1': 'curve input',
+    'narwhal_pure_core_curve_input_edge_v1': 'curve input',
+    'narwhal_pure_core_curve_input_pick_v1': 'curve input',
+    'narwhal_pure_core_curve_input_observe_v1': 'curve input',
+    'narwhal_pure_core_curve_input_order_v1': 'curve input',
+})
+PROTOCOL_EXPORTS.update({name: owner for name, owner in REQUIRED_PURE_EXPORTS.items()
+                         if owner == 'curve input'})
+
+REQUIRED_PURE_EXPORTS.update({
     'narwhal_pure_core_sweep_rail_stations_v1': 'sweep_frames',
     'narwhal_pure_core_sweep1_frames_v1': 'sweep_frames',
     'narwhal_pure_core_sweep2_frames_v1': 'sweep_frames',
@@ -362,7 +375,7 @@ class DesktopNativeStartup(unittest.TestCase):
                  'earclip':'earclip', 'control preview':'control_preview',
                  'preview':'preview', 'DXF reader':'dxf_reader',
                  'nearest':'nearest', 'options':'option_framework', 'joint':'joint',
-                 'sweep_frames':'sweep_frames', 'conics':'conics'}
+                 'sweep_frames':'sweep_frames', 'conics':'conics', 'curve input':'curve_input'}
         for symbol,owner in REQUIRED_PURE_EXPORTS.items():
             with self.subTest(symbol=symbol):
                 marker = "('"+owner+"', "+names[owner]+")"

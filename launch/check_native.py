@@ -237,6 +237,33 @@ def check_pure_consumers():
         if not is_rat or knots != (0.0, 0.0, 1.0, 1.0) or homog[7] != 1.0 or rho != 0.5:
             raise RuntimeError('required conic control-net native support returned invalid startup data')
 
+    def curve_input():
+        # Each answer differs from a zero status with nothing written.
+        from narwhal3d import native_pure as rules
+        answers = {
+            'narwhal_pure_core_curve_input_reference_v1': (
+                rules.curve_input_reference(1, 'edge', 'Cone', 0), 4),
+            'narwhal_pure_core_curve_input_segment_v1': (
+                rules.curve_input_segment(2, 0, 2, [(0., 0., 0.), (1., 2., 3.)], 0),
+                (0, ((0., 0., 0.), (1., 2., 3.)))),
+            'narwhal_pure_core_curve_input_edge_owner_v1': (
+                rules.curve_input_edge_owner(True, True, 'unknown'), (0, True)),
+            'narwhal_pure_core_curve_input_edge_source_v1': (
+                rules.curve_input_edge_source(True, 'brep', True), 2),
+            'narwhal_pure_core_curve_input_edge_v1': (
+                rules.curve_input_edge(False, 'brep', [2, 3], 1), 3),
+            'narwhal_pure_core_curve_input_pick_v1': (
+                rules.curve_input_pick(True, None, 'picked'), 2),
+            'narwhal_pure_core_curve_input_observe_v1': (
+                rules.curve_input_observe(['a'], ['b', 'a'], 'b', 'add', False, False, False),
+                (0, [0, 1])),
+            'narwhal_pure_core_curve_input_order_v1': (
+                rules.curve_input_order(['a'], ['a'], False, True), 2),
+        }
+        for name, (got, expected) in answers.items():
+            if got != expected:
+                raise RuntimeError(f'{name} returned invalid startup result')
+
     for owner, probe in (('interpolation', interpolation), ('coil', coil),
                          ('catenary', catenary), ('STL', stl), ('OBJ', obj),
                          ('vector', vector), ('DXF', dxf), ('Tween', tween),
@@ -244,7 +271,7 @@ def check_pure_consumers():
                          ('preview', preview), ('DXF reader', dxf_reader),
                          ('joint', joint), ('nearest', nearest), ('options', option_framework),
                          ('sweep_frames', sweep_frames),
-                         ('conics', conics)):
+                         ('conics', conics), ('curve input', curve_input)):
         try:
             probe()
         except Exception as error:

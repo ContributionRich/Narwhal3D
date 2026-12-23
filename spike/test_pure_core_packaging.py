@@ -62,7 +62,10 @@ POLYLINE_EXPORTS = ("narwhal_pure_core_curve_curve_record_hits", "narwhal_pure_c
                     "narwhal_pure_core_curve_plane_v1", "narwhal_pure_core_surface_mass_total_v1", "narwhal_pure_core_combine_centroids_v1", "narwhal_pure_core_angle_between_v1",
                     "narwhal_pure_core_divide_abi_version", "narwhal_pure_core_divide_polyline_v1",
                     "narwhal_pure_core_sweep_rail_stations_v1", "narwhal_pure_core_sweep1_frames_v1", "narwhal_pure_core_sweep2_frames_v1",
-                    "narwhal_pure_core_conic_net_v1")
+                    "narwhal_pure_core_conic_net_v1",
+                    "narwhal_pure_core_curve_input_reference_v1", "narwhal_pure_core_curve_input_segment_v1", "narwhal_pure_core_curve_input_edge_owner_v1",
+                    "narwhal_pure_core_curve_input_edge_source_v1", "narwhal_pure_core_curve_input_edge_v1", "narwhal_pure_core_curve_input_pick_v1",
+                    "narwhal_pure_core_curve_input_observe_v1", "narwhal_pure_core_curve_input_order_v1")
 
 
 def pe_fixture(*, parser_abi=2, missing="", svg_abi=14, alias_abi=1, dxf_abi=2, reader_abi=1):
