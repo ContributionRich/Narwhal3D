@@ -592,7 +592,11 @@ impl Runner {
         if narwhal_command_core::primitives::owns(id) {
             session = session.enable_primitive_modes();
         }
-        if let Some(&(_, [r, h])) = self.sticky.iter().find(|(c, _)| *c == id) {
+        let remembered = self.sticky.iter().find(|(c, _)| *c == id).map(|&(_, v)| v);
+        // MEASURED `CircleCmd._sticky_defaults = {1: 1.0}`: this host supplies Circle's
+        // Enter default (first use 1.0).
+        let first = (id == CommandId::Circle).then_some([1.0, 0.0]);
+        if let Some([r, h]) = remembered.or(first) {
             if let Ok(s) = session.set_primitive_sticky(r, h) {
                 session = s;
             }
@@ -627,6 +631,7 @@ impl Runner {
                 a.remember = match &e.payload {
                     Payload::CreatePrimitive(r) => r.sticky,
                     Payload::CreateCylinder(_, r, h, _) => Some([*r, *h]),
+                    Payload::CreateCircle(..) => a.session.circle_remembers().map(|r| [r, 0.0]),
                     _ => None,
                 };
                 step.effect = match e.payload {
