@@ -61,6 +61,19 @@ def _vec(p):
     return (p.X, p.Y, p.Z)
 
 
+def _dot(a, b):
+    return sum(i * j for i, j in zip(a, b))
+
+
+def _unit(a):
+    n = math.sqrt(_dot(a, a))
+    return tuple(i / n for i in a) if n else None
+
+
+def _station_params(rail, n):
+    return sweep._sweep_frames().sweep1_frames(rail, stations=n)[0]
+
+
 def section_fit(sec, n=48):
     """(unit normal, mean radius, centroid) of a planar closed section curve."""
     d = sec.Domain
@@ -69,19 +82,18 @@ def section_fit(sec, n=48):
          sum(p[2] for p in pts) / n)
     nx = ny = nz = 0.0
     for i in range(n):
-        a = sweep._sub(pts[i], c)
-        b = sweep._sub(pts[(i + 1) % n], c)
-        cr = sweep._cross(a, b)
-        nx += cr[0]
-        ny += cr[1]
-        nz += cr[2]
-    normal = sweep._unit((nx, ny, nz)) or (0.0, 0.0, 1.0)
+        a = [p - q for p, q in zip(pts[i], c)]
+        b = [p - q for p, q in zip(pts[(i + 1) % n], c)]
+        nx += a[1] * b[2] - a[2] * b[1]
+        ny += a[2] * b[0] - a[0] * b[2]
+        nz += a[0] * b[1] - a[1] * b[0]
+    normal = _unit((nx, ny, nz)) or (0.0, 0.0, 1.0)
     radius = sum(math.dist(p, c) for p in pts) / n
     return normal, radius, c
 
 
 def tangent(rail, t):
-    return sweep._tan(rail, t)
+    return _unit(_vec(rail.TangentAt(t)))
 
 
 # ===========================================================================
@@ -99,7 +111,7 @@ cyl_secs = sweep.sweep1_sections(rail_line, circ_cyl, style="Roadlike", up=(0, 1
 for i, s in enumerate(cyl_secs):
     n, r, c = section_fit(s)
     check(abs(r - R_CYL) < 1e-9, f"cylinder station {i}: radius {r:.6f} != {R_CYL}")
-    check(abs(abs(sweep._dot(n, (0, 0, 1))) - 1.0) < 1e-9,
+    check(abs(abs(_dot(n, (0, 0, 1))) - 1.0) < 1e-9,
           f"cylinder station {i}: section not perpendicular to the Z rail")
 print(f"cylinder: {len(cyl_secs)} stations, radius {R_CYL}, open tube")
 
@@ -115,14 +127,14 @@ rail_curve = r3.NurbsCurve.CreateControlPointCurve(
 circ_tube = r3.Circle(r3.Point3d(0, 0, 0), R_TUBE).ToNurbsCurve()
 for style, up in (("Freeform", None), ("Roadlike", (0, 1, 0))):
     secs = sweep.sweep1_sections(rail_curve, circ_tube, style=style, up=up)
-    params = sweep._station_params(rail_curve, len(secs))
+    params = _station_params(rail_curve, len(secs))
     dots, rads, offs = [], [], []
     for i, s in enumerate(secs):
         n, r, c = section_fit(s)
         t = tangent(rail_curve, params[i])
-        dots.append(abs(sweep._dot(n, t)))
+        dots.append(abs(_dot(n, t)))
         rads.append(r)
-        offs.append(math.dist(c, sweep._pt(rail_curve, params[i])))
+        offs.append(math.dist(c, _vec(rail_curve.PointAt(params[i]))))
     check(max(rads) - min(rads) < 1e-9 and abs(rads[0] - R_TUBE) < 1e-9,
           f"{style}: section radius wandered {min(rads):.6f}..{max(rads):.6f}")
     check(min(dots) > 1.0 - 1e-6,
@@ -271,12 +283,12 @@ for style in ("Developable", "AlignWithSurface", "RoadlikeTop"):
 # ===========================================================================
 R_PIPE = 2.0
 pipe_secs = sweep.pipe_sections(rail_curve, R_PIPE, style="Freeform")
-ppar = sweep._station_params(rail_curve, len(pipe_secs))
+ppar = _station_params(rail_curve, len(pipe_secs))
 p_rads, p_dots = [], []
 for i, s in enumerate(pipe_secs):
     n, r, c = section_fit(s)
     p_rads.append(r)
-    p_dots.append(abs(sweep._dot(n, tangent(rail_curve, ppar[i]))))
+    p_dots.append(abs(_dot(n, tangent(rail_curve, ppar[i]))))
 check(max(p_rads) - min(p_rads) < 1e-9 and abs(p_rads[0] - R_PIPE) < 1e-9,
       f"pipe radius wandered {min(p_rads):.6f}..{max(p_rads):.6f} (want {R_PIPE})")
 check(min(p_dots) > 1.0 - 1e-6,

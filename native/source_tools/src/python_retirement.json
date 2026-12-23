@@ -12820,6 +12820,92 @@
       },
       "issue": 1299,
       "note": "The module only forwarded to native_coil and built the curve with coil.curve_from_plan; its force_native no-op is gone. Expected values are cosh 1, sinh 1 and cosh 0.5 for a chain of span 2 and parameter 1, not captured output."
+    },
+    {
+      "id": "sweep-frame-and-route-decisions",
+      "python_file": "narwhal3d/sweep.py",
+      "symbols": [
+        "SWEEP_MAX_STATIONS",
+        "SWEEP_STATION_ANGLE_DEG",
+        "_sub",
+        "_add",
+        "_scale",
+        "_dot",
+        "_cross",
+        "_norm",
+        "_unit",
+        "_tan",
+        "_pt",
+        "_any_perp",
+        "_station_params",
+        "_frame_plane"
+      ],
+      "bytes": 1517,
+      "native_adapter": "narwhal3d/native_sweep_frames.py",
+      "native_replacement": "native/pure_core/src/sweep_plan.rs narwhal_pure_core_sweep_style_v1, narwhal_pure_core_sweep1_route_v1, narwhal_pure_core_sweep_pipe_plan_v1, narwhal_pure_core_sweep_pipe_circle_v1 and narwhal_pure_core_sweep_transforms_v1; stations and frames stay in native/pure_core/src/sweep_frames.rs",
+      "status": "retired",
+      "reachable": "none: sweep1, sweep2 and pipe ask native_sweep_frames for the style, route, caps, start circle and station matrices, and it raises NativeSweepFramesUnavailable when the library is missing; Python only calls the host and the kernel",
+      "evidence": {
+        "tests": [
+          "native/pure_core/src/sweep_plan.rs",
+          "spike/test_sweep_frames_native.py",
+          "spike/test_sweep.py",
+          "spike/test_sweep_options.py"
+        ],
+        "mutants": [
+          "native/pure_core/src/sweep_plan.rs style name case-sensitive: styles_are_named_in_any_case_and_no_other_is_accepted RED, restored GREEN",
+          "native/pure_core/src/sweep_plan.rs Freeform sampled on a planar rail: a_planar_rail_is_exact_unless_the_roadlike_up_leaves_its_normal RED, restored GREEN",
+          "native/pure_core/src/sweep_plan.rs any Roadlike up accepted as exact: a_planar_rail_is_exact_unless_the_roadlike_up_leaves_its_normal RED, restored GREEN",
+          "native/pure_core/src/sweep_plan.rs up opposite the normal refused: a_planar_rail_is_exact_unless_the_roadlike_up_leaves_its_normal RED, restored GREEN",
+          "native/pure_core/src/sweep_plan.rs up tolerance 1e-8: a_planar_rail_is_exact_unless_the_roadlike_up_leaves_its_normal RED, restored GREEN",
+          "native/pure_core/src/sweep_plan.rs zero pipe radius accepted: pipe_options_choose_route_and_caps_or_refuse RED, restored GREEN",
+          "native/pure_core/src/sweep_plan.rs Flat caps left open: pipe_options_choose_route_and_caps_or_refuse RED, restored GREEN",
+          "native/pure_core/src/sweep_plan.rs Round cap reported as unknown: pipe_options_choose_route_and_caps_or_refuse RED, restored GREEN",
+          "native/pure_core/src/sweep_plan.rs explicit up ignored by the pipe route: pipe_options_choose_route_and_caps_or_refuse RED, restored GREEN",
+          "native/pure_core/src/sweep_plan.rs station count ignored by the pipe route: pipe_options_choose_route_and_caps_or_refuse RED, restored GREEN",
+          "native/pure_core/src/sweep_plan.rs Roadlike pipe swept exactly: pipe_options_choose_route_and_caps_or_refuse RED, restored GREEN",
+          "native/pure_core/src/sweep_plan.rs start circle y axis reversed: a_pipe_starts_on_a_circle_across_the_rail RED, restored GREEN",
+          "native/pure_core/src/sweep_plan.rs y axis not squared to x: matrices_equal_the_host_constructors_bit_for_bit RED, restored GREEN",
+          "native/pure_core/src/sweep_plan.rs plain vector length: matrices_equal_the_host_constructors_bit_for_bit RED, restored GREEN",
+          "native/pure_core/src/sweep_plan.rs plane-to-plane turn inverted: a_pipe_starts_on_a_circle_across_the_rail, stations_turn_move_and_widen_the_section RED, restored GREEN",
+          "native/pure_core/src/sweep_plan.rs scale about the world origin: stations_turn_move_and_widen_the_section RED, restored GREEN",
+          "native/pure_core/src/sweep_plan.rs matrix products regrouped: matrices_equal_the_host_constructors_bit_for_bit RED, restored GREEN",
+          "native/pure_core/src/sweep_plan.rs MaintainHeight scales the height: stations_turn_move_and_widen_the_section RED, restored GREEN",
+          "native/pure_core/src/sweep_plan.rs height always kept: stations_turn_move_and_widen_the_section RED, restored GREEN",
+          "native/pure_core/src/sweep_plan.rs missing station width accepted: stations_turn_move_and_widen_the_section RED, restored GREEN",
+          "native/pure_core/src/sweep_plan.rs explicit stations ignored by the Sweep1 route: exports_answer_and_leave_outputs_alone_on_refusal RED, restored GREEN",
+          "native/pure_core/src/sweep_plan.rs non-planar rail swept exactly: exports_answer_and_leave_outputs_alone_on_refusal RED, restored GREEN",
+          "native/pure_core/src/sweep_plan.rs binormal dropped: exports_answer_and_leave_outputs_alone_on_refusal RED, restored GREEN",
+          "native/pure_core/src/sweep_plan.rs output overlap accepted: exports_answer_and_leave_outputs_alone_on_refusal RED, restored GREEN"
+        ]
+      },
+      "issue": 1230,
+      "note": "The decisions written inline in sweep1_sections, sweep1, _sweep1_occt, _perp_circle, pipe and sweep2_sections (style, exact or sampled route, start circle, cap, station matrices) moved with the helpers listed here. The matrices repeat openNURBS' plane, plane-to-plane and scale arithmetic, so placed sections have the same coordinates bit for bit. A pipe with several bad options may name a different one of them first; no command calls pipe."
+    },
+    {
+      "id": "unused-adapter-sweep-rail-stations",
+      "python_file": "narwhal3d/native_sweep_frames.py",
+      "symbols": [
+        "rail_stations_raw",
+        "rail_stations",
+        "_STYLE_CODES"
+      ],
+      "bytes": 1001,
+      "native_adapter": null,
+      "native_replacement": "native/pure_core/src/sweep_frames.rs compute_sweep1 and curve_rail_up; native/pure_core/src/sweep_plan.rs frame_style and rail_route",
+      "status": "retired",
+      "reachable": "none: the only caller, sweep._sweep1_occt, now asks for the route and gets the rail's plane normal with it",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/sweep_frames.rs",
+          "spike/test_sweep_frames_native.py"
+        ],
+        "mutants": [
+          "deletion of an uncalled adapter: nothing in production can observe it; the rail's plane normal and world-Z default are still checked through the Roadlike frames"
+        ]
+      },
+      "issue": 1230,
+      "note": "Adapter removed; the native export narwhal_pure_core_sweep_rail_stations_v1 stays."
     }
   ],
   "tooling_entries": [

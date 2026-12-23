@@ -371,8 +371,8 @@ class SweepCommandOptionsTests(unittest.TestCase):
         orig_sections = sweep.sweep1_sections
         try:
             sweep._bridge = lambda: stub_bridge
-            sweep._sweep1_occt = lambda r, s, st, up: (
-                occt_calls.append((r, s, st, up)),
+            sweep._sweep1_occt = lambda *a: (
+                occt_calls.append(a),
                 exact_brep,
             )[1]
             sweep.sweep1_sections = lambda *a, **kw: (
@@ -383,7 +383,7 @@ class SweepCommandOptionsTests(unittest.TestCase):
             out = sweep.sweep1(orig_rail, sec, refit_tolerance=0.01)
             self.assertIs(out, exact_brep)
             self.assertEqual(refit_calls, [(orig_rail, 0.01)])
-            self.assertEqual(occt_calls, [(refit_rail, sec, "freeform", None)])
+            self.assertEqual(occt_calls, [(refit_rail, sec, "Freeform", None, None)])
             self.assertEqual(section_calls, [])
             self.assertEqual(loft_calls, [])
 
