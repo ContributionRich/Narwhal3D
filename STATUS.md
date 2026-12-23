@@ -1,6 +1,6 @@
 # Narwhal 3D project status
 
-Narwhal 3D is an extremely early public prerelease. This page records what currently works and what remains incomplete so visible UI does not imply unsupported behavior. Package versions remain on the `0.4.x` line until the project owner explicitly lifts that cap.
+Narwhal 3D is an extremely early public prerelease. All new development happens in the Rust native host; the Python/Blender-hosted application is being retired and accepts only removals. This page records what currently works and what remains incomplete so visible UI does not imply unsupported behavior. Package versions remain on the `0.4.x` line until the project owner explicitly lifts that cap.
 
 ## Current source and 0.4.15 release
 

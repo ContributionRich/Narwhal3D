@@ -107,7 +107,7 @@ Some solids cannot yet be exported as exact `.3dm` geometry. Use STEP for exact 
 
 **Have an idea or want to contribute?** Feedback, testing, documentation, design, and code are welcome. Start with the [contribution guide](CONTRIBUTING.md) or [support information](SUPPORT.md).
 
-**Code contributions are Rust-first.** New computation, parsing, iteration and regression engines belong in Rust. Python additions require a concrete host-API reason; do not add duplicate fallback algorithms. See [implementation and retirement policy](CONTRIBUTING.md#implementation-policy-rust-first).
+**Code contributions target the native host only.** New features and fixes belong in the Rust native application (`native/narwhal_host` and the shared crates under `native/`), with Rust tests. Do not add new Python or Blender-host code: the Python application is being retired, and changes there are limited to removing it. Exact geometry stays in Open CASCADE/openNURBS. See the [contribution policy](CONTRIBUTING.md#native-host-only).
 
 **Using an AI coding assistant?** Point it at this repository and at the [AI contributor guide](docs/contributing-with-ai.md). Issues labelled [`agent-ready`](https://github.com/ContributionRich/Narwhal3D/issues?q=is%3Aissue+is%3Aopen+label%3Aagent-ready) are fully specified for autonomous work.
 
