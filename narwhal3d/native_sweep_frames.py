@@ -190,15 +190,20 @@ def _up_axis(code, up):
     return 1, (C.c_double * 3)(*(float(up[i]) for i in range(3)))
 
 
-def sweep1_route(rail, style, up, planar, sampled):
+def sweep1_route_raw(spec, style, up, planar, sampled, tolerance=1e-9):
     """Return ``(exact, binormal)``: whether the kernel sweeps the section itself, and
     about which constant binormal (``None`` for a rotation-minimising sweep)."""
     code = style_code(style)
-    native_rail, _keep = _rail(_curve_spec(rail))
+    native_rail, _keep = _rail(spec)
     route, binormal = C.c_uint32(), (C.c_double * 3)()
-    _plan(3, *native_rail, code, *_up_axis(code, up), sampled, planar, _default_tol(),
+    _plan(3, *native_rail, code, *_up_axis(code, up), sampled, planar, tolerance,
           C.byref(route), binormal)
     return route.value != 0, list(binormal) if route.value == 2 else None
+
+
+def sweep1_route(rail, style, up, planar, sampled):
+    """`sweep1_route_raw` for a host rail curve at the document tolerance."""
+    return sweep1_route_raw(_curve_spec(rail), style, up, planar, sampled, _default_tol())
 
 
 def pipe_plan(radius, cap, style, has_up, has_stations):
