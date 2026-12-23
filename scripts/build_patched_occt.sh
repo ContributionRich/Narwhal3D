@@ -9,6 +9,8 @@
 # geometry_core links, NARWHAL_OCCT_LIB_DIR). Sonames are unversioned (libTKernel.so) so
 # one directory serves the linker and the loader. Rebuilt only when the pinned source
 # revision or the series changes (DEST/STAMP). Only the toolkits build.rs links are built.
+# Each toolkit carries RUNPATH $ORIGIN (CMAKE_BUILD_RPATH_USE_ORIGIN), so the toolkits find each
+# other wherever DEST/lib is linked from, without LD_LIBRARY_PATH.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -29,7 +31,7 @@ command -v cmake >/dev/null && command -v ninja >/dev/null || {
   echo "error: building the patched OCCT kernel needs cmake and ninja" >&2; exit 2; }
 
 REVISION="$(git -C "$SOURCE" rev-parse HEAD 2>/dev/null || echo unknown)"
-STAMP="revision $REVISION series $(sha256sum "$SERIES" | cut -d' ' -f1)"
+STAMP="revision $REVISION series $(sha256sum "$SERIES" | cut -d' ' -f1) rpath origin"
 if [[ -f "$DEST/STAMP" && "$(cat "$DEST/STAMP")" == "$STAMP" && -f "$DEST/lib/libTKernel.so" ]]; then
   echo "patched OCCT is current: $DEST"
   exit 0
@@ -46,7 +48,7 @@ TOOLKITS=(TKernel TKMath TKG2d TKG3d TKGeomBase TKBRep TKGeomAlgo TKTopAlgo TKPr
 cmake -G Ninja -S "$DEST/src" -B "$DEST/build" -DCMAKE_BUILD_TYPE=Release \
   -DBUILD_MODULE_Visualization=OFF -DBUILD_MODULE_Draw=OFF -DUSE_FREETYPE=OFF -DUSE_TK=OFF \
   -DUSE_TCL=OFF -DUSE_OPENGL=OFF -DUSE_XLIB=OFF -DBUILD_DOC_Overview=OFF \
-  -DCMAKE_PLATFORM_NO_VERSIONED_SONAME=ON \
+  -DCMAKE_PLATFORM_NO_VERSIONED_SONAME=ON -DCMAKE_BUILD_RPATH_USE_ORIGIN=ON \
   -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-Bsymbolic-functions" >/dev/null
 ninja -C "$DEST/build" -j "$JOBS" "${TOOLKITS[@]}"
 ln -sfn build/lin64/gcc/lib "$DEST/lib"
