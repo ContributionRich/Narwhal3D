@@ -386,6 +386,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // #1253: - the obsolete CAD boundary-wire patcher compile/test.
 // g43 K1: the five geometry-core movability/cap suites run cargo tests (reviewed replacements).
 // g44 K1: - spike/test_surfacing_probe.py (native witness; reviewed replacement).
+// #312: - the three curve sample suites and their three export gates (reviewed replacements).
 // K1 last: - spike/test_local_brep_move_oracle.py (Rust local_move_oracle tests); the
 // geometry-core release build adds --features test-fixtures and the gate uses the patched
 // OCCT kernel from tools/occt-patched (reviewed replacements).
@@ -889,7 +890,16 @@ fi
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 66] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 68] = [
+    // #312: the line, polyline and polycurve sample suites and their export gates are Rust
+    // tests now (native/pure_core/tests/line_samples_host_cases.rs, sample_witnesses.rs).
+    (
+        "    spike/test_offset_fit.py\n    spike/test_dxf_approx.py\n",
+        "    spike/test_line_samples.py\n    spike/test_polyline_samples.py\n    spike/test_polycurve_samples.py\n    spike/test_offset_fit.py\n    spike/test_dxf_approx.py\n",
+    ),
+    (
+        "    spike/test_native_coil_preview.py\n",
+        "    spike/test_pure_core_line_samples_gate.py\n    spike/test_pure_core_polyline_samples_gate.py\n    spike/test_pure_core_polycurve_samples_gate.py\n    spike/test_native_coil_preview.py\n",
     // #1320: the release-mode geometry-core cargo suites get the same patched kernel env as
     // the crate's other steps, so cargo never rebuilds against a different kernel.
     (
