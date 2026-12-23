@@ -3212,12 +3212,17 @@ impl Chrome {
             // MEASURED today's app (ui.py PTR_SCROLL_CATEGORY_STRIP): a wheel notch over
             // the category strip scrolls it 83 logical px, down = toward later tabs,
             // clamped to the strip's overflow; anywhere else the chrome declines it.
-            // MEASURED (edge hunt mouse wheel_regions 10): with a menu open the wheel
-            // steps the highlight like Up/Down (Blender's menu handler) in the panel
-            // under the pointer -- a hover-opened submenu closes back to its row.
+            // MEASURED (probe menu_wheel, today 2026-12-23): with a menu open the wheel
+            // steps the highlight like Up/Down (Blender's menu handler). Resting on
+            // Modeling Aids (its submenu hover-opened), the first notch closed the
+            // submenu and lit the panel's FIRST row (Zoom / Frame); two more lit row 2.
             Input::Wheel { down, .. } if self.open.is_some() => {
                 if let Some(Target::MenuRow(p)) = self.hover.clone() {
-                    self.open = Some(p[..p.len() - 1].to_vec());
+                    let panel = p[..p.len() - 1].to_vec();
+                    if self.open.as_ref().is_some_and(|o| o.len() > panel.len()) {
+                        self.open = Some(panel);
+                        self.hover = None;
+                    }
                 }
                 self.menu_key(if down { MenuKey::Down } else { MenuKey::Up })
             }

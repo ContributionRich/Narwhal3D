@@ -282,19 +282,17 @@ mod tests {
             "hover opened the submenu"
         );
         let cams: Vec<_> = a.scene.views.iter().map(|v| format!("{:?}", v.camera)).collect();
+        // Three notches with the pointer at rest (no motion between them).
         for _ in 0..3 {
-            a.cursor(mx, my);
             a.wheel(mx, my, -1.0, 0);
         }
         assert!(menu_open(&a), "a wheel inside the menu keeps it open");
-        // Today's wheel steps the highlight down the View menu (Blender: like Down),
-        // closing the hover-opened submenu back to its own panel.
+        // MEASURED today (probe menu_wheel): the first notch closes the hover-opened
+        // submenu and lights the View menu's first row, each further notch steps down
+        // (Blender: like Down) -- three notches light row 2.
         let c = a.hud.chrome.as_ref().unwrap();
         assert_eq!(c.open_menu(), Some(&[view][..]));
-        match c.hover() {
-            Some(Target::MenuRow(p)) => assert!(p.len() == 2 && p[1] > sub, "{p:?}"),
-            h => panic!("{h:?}"),
-        }
+        assert_eq!(c.hover(), Some(&Target::MenuRow(vec![view, 2])));
         let after: Vec<_> = a.scene.views.iter().map(|v| format!("{:?}", v.camera)).collect();
         assert_eq!(cams, after, "the wheel did not reach a camera");
         press(&mut a, &Key::Named(NamedKey::Escape), None, chord(false, false, false), false, false);
