@@ -269,6 +269,65 @@ fn roadlike_uses_plane_normal_for_planar_rail_and_world_z_for_nonplanar() {
     }
 }
 
+/// Worked out by hand, signs included: Roadlike x is `tangent x up`, y is `x x tangent`.
+#[test]
+fn straight_and_roadlike_frames_equal_the_hand_worked_axes() {
+    let (o, k, c, r) = line_nurbs([1.0, 2.0, 3.0], [1.0, 2.0, 13.0]);
+    let line = Nurbs::new(o, &k, &c, r).unwrap();
+    let (o, k, c, r) = quarter_circle_xy(10.0);
+    let arc = Nurbs::new(o, &k, &c, r).unwrap();
+    let s = FRAC_1_SQRT_2;
+    let along_z = [[1.0, 2.0, 3.0], [1.0, 2.0, 8.0], [1.0, 2.0, 13.0]];
+    let round = [
+        [10.0, 0.0, 0.0],
+        [10.0 * s, 10.0 * s, 0.0],
+        [0.0, 10.0, 0.0],
+    ];
+    let (px, py, pz) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+    let nx = [-1.0, 0.0, 0.0];
+    let up = Some([0.0, 5.0, 0.0]);
+    for (label, curve, linear, style, up, origins, axes) in [
+        // Z x X = Y, then Z x Y = -X; a straight rail never turns the frame.
+        (
+            "straight Freeform",
+            &line,
+            true,
+            STYLE_FREEFORM,
+            None,
+            along_z,
+            [[py, nx, pz]; 3],
+        ),
+        // x = Z x Y = -X; y = -X x Z = Y.
+        (
+            "straight Roadlike",
+            &line,
+            true,
+            STYLE_ROADLIKE,
+            up,
+            along_z,
+            [[nx, py, pz]; 3],
+        ),
+        // The up defaults to the arc's plane normal +Z, so x points outward.
+        (
+            "arc Roadlike",
+            &arc,
+            false,
+            STYLE_ROADLIKE,
+            None,
+            round,
+            [[px, pz, py], [[s, s, 0.0], pz, [-s, s, 0.0]], [py, pz, nx]],
+        ),
+    ] {
+        let (_, frames) = compute_sweep1(curve, linear, style, up, 3, 1e-10).unwrap();
+        assert_eq!(frames.len(), 3, "{label}");
+        for ((fr, origin), [x, y, z]) in frames.iter().zip(origins).zip(axes) {
+            for (got, want) in [(fr.origin, origin), (fr.x, x), (fr.y, y), (fr.z, z)] {
+                assert!(dist(got, want) < 1e-9, "{label}: {got:?} != {want:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn sweep2_scales_and_corresponds_by_normalised_arclength() {
     // Rail A: quarter circle of radius 10 in XY (length = 5*pi).

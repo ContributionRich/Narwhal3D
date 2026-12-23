@@ -183,6 +183,19 @@ if r3 is not None:
                        ((None, False, False), (False, None))):
         got = nsf.sweep1_route(rail, "Roadlike", *args)
         check(got == want, f"route {args}: {got} != {want}")
+    # Without the library every sweep and pipe is refused by name; nothing is built.
+    kept = os.environ.get("NARWHAL_PURE_CORE", "")
+    os.environ["NARWHAL_PURE_CORE"] = str(ROOT / "nonexistent_pure_core_library.bin")
+    nsf._reset_for_tests()
+    for fn, args in ((sweep.sweep1, (rail, sec)), (sweep.pipe, (rail, 1.0)),
+                     (sweep.pipe_sections, (rail, 1.0)), (sweep.sweep2, (rail, rail, sec))):
+        try:
+            got = fn(*args)
+        except RuntimeError as exc:
+            got = str(exc)
+        check("native library missing or stale" in str(got), f"{fn.__name__}: {got!r}")
+    os.environ["NARWHAL_PURE_CORE"] = kept
+    nsf._reset_for_tests()
 
 print(f"{checks - len(failures)}/{checks} checks passed")
 if failures:
