@@ -826,23 +826,28 @@ if command -v cargo >/dev/null 2>&1; then
             NARWHAL_GEOMETRY_CORE="$ROOT/native/geometry_core/target/release/libnarwhal_geometry_core.so" \
             LD_LIBRARY_PATH="$OCCT_LIBS" "$PYTHON" spike/test_bug106.py
         run "Rust geometry-core smooth six-edge cap (reference parity)" env \
+            NARWHAL_OCCT_SOURCE_DIR="$OCCT_SOURCE" NARWHAL_OCCT_LIB_DIR="$OCCT_LIBS" \
             LD_LIBRARY_PATH="$OCCT_LIBS" cargo +1.95.0 test --release --locked --offline \
             --manifest-path native/geometry_core/Cargo.toml --lib -- --ignored --exact \
             cap_edit_tests::bug108_lifting_a_six_edge_cap_corner_gives_the_reference_smooth_cap
         run "Rust geometry-core sequential six-edge cap edits" env \
+            NARWHAL_OCCT_SOURCE_DIR="$OCCT_SOURCE" NARWHAL_OCCT_LIB_DIR="$OCCT_LIBS" \
             LD_LIBRARY_PATH="$OCCT_LIBS" cargo +1.95.0 test --release --locked --offline \
             --manifest-path native/geometry_core/Cargo.toml --lib -- --ignored --exact \
             cap_edit_tests::bug109_sequential_six_edge_cap_edits_stay_smooth_exact_and_fast
         gate_group movability --after geometry-build,ui-core,observer --uses solo
         run "Rust geometry-core multi-arc extrusion movability matrix" env \
+            NARWHAL_OCCT_SOURCE_DIR="$OCCT_SOURCE" NARWHAL_OCCT_LIB_DIR="$OCCT_LIBS" \
             LD_LIBRARY_PATH="$OCCT_LIBS" cargo +1.95.0 test --release --locked --offline \
             --manifest-path native/geometry_core/Cargo.toml --lib -- --ignored --exact \
             movability_matrix_tests::bug110_multi_arc_extrusion_moves_every_part
         run "Rust geometry-core movability catalog (every solid, every part)" env \
+            NARWHAL_OCCT_SOURCE_DIR="$OCCT_SOURCE" NARWHAL_OCCT_LIB_DIR="$OCCT_LIBS" \
             LD_LIBRARY_PATH="$OCCT_LIBS" cargo +1.95.0 test --release --locked --offline \
             --manifest-path native/geometry_core/Cargo.toml --lib -- --ignored --exact \
             movability_catalog_tests::catalog_every_solid_moves_every_part
         run "Rust geometry-core surface movability (every open surface, every part)" env \
+            NARWHAL_OCCT_SOURCE_DIR="$OCCT_SOURCE" NARWHAL_OCCT_LIB_DIR="$OCCT_LIBS" \
             LD_LIBRARY_PATH="$OCCT_LIBS" cargo +1.95.0 test --release --locked --offline \
             --manifest-path native/geometry_core/Cargo.toml --lib -- --ignored \
             movability_catalog_tests::surface_

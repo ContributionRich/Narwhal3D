@@ -390,7 +390,8 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // geometry-core release build adds --features test-fixtures and the gate uses the patched
 // OCCT kernel from tools/occt-patched (reviewed replacements).
 const REVIEWED_DISPATCH_SHA: &str =
-    "6e06a511e414e5cd4d08791cc08a4b5344a4ddb0bdccb5e98b04bf78f186e7c0";
+    "db79e174b31cbc4215ae3de56a7e50152345540cda49938fd3f615b73abbd302";
+// g45 #1320: geometry-core release cargo suites carry NARWHAL_OCCT_SOURCE_DIR/LIB_DIR.
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
@@ -888,7 +889,44 @@ fi
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 61] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 66] = [
+    // #1320: the release-mode geometry-core cargo suites get the same patched kernel env as
+    // the crate's other steps, so cargo never rebuilds against a different kernel.
+    (
+        r#"        run "Rust geometry-core smooth six-edge cap (reference parity)" env \
+            NARWHAL_OCCT_SOURCE_DIR="$OCCT_SOURCE" NARWHAL_OCCT_LIB_DIR="$OCCT_LIBS" \
+"#,
+        r#"        run "Rust geometry-core smooth six-edge cap (reference parity)" env \
+"#,
+    ),
+    (
+        r#"        run "Rust geometry-core sequential six-edge cap edits" env \
+            NARWHAL_OCCT_SOURCE_DIR="$OCCT_SOURCE" NARWHAL_OCCT_LIB_DIR="$OCCT_LIBS" \
+"#,
+        r#"        run "Rust geometry-core sequential six-edge cap edits" env \
+"#,
+    ),
+    (
+        r#"        run "Rust geometry-core multi-arc extrusion movability matrix" env \
+            NARWHAL_OCCT_SOURCE_DIR="$OCCT_SOURCE" NARWHAL_OCCT_LIB_DIR="$OCCT_LIBS" \
+"#,
+        r#"        run "Rust geometry-core multi-arc extrusion movability matrix" env \
+"#,
+    ),
+    (
+        r#"        run "Rust geometry-core movability catalog (every solid, every part)" env \
+            NARWHAL_OCCT_SOURCE_DIR="$OCCT_SOURCE" NARWHAL_OCCT_LIB_DIR="$OCCT_LIBS" \
+"#,
+        r#"        run "Rust geometry-core movability catalog (every solid, every part)" env \
+"#,
+    ),
+    (
+        r#"        run "Rust geometry-core surface movability (every open surface, every part)" env \
+            NARWHAL_OCCT_SOURCE_DIR="$OCCT_SOURCE" NARWHAL_OCCT_LIB_DIR="$OCCT_LIBS" \
+"#,
+        r#"        run "Rust geometry-core surface movability (every open surface, every part)" env \
+"#,
+    ),
     // K1 last: the gate builds and tests against the patched OCCT kernel (the one kernel),
     // links it beside the test library for its $ORIGIN/occt RUNPATH, and still checks the
     // series against the pinned official source.
