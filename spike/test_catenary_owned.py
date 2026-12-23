@@ -4,6 +4,7 @@ All 42 frozen numeric cases (Linux & Windows MSVC), 13x3 non-finite/overflow/nul
 boundaries, analytic cosh locus, and C1 knot continuity live in Rust (`catenary_golden.rs`,
 `catenary_boundary.rs`, `curve_construction_host_cases.rs`).
 """
+import importlib.util
 import os
 import platform
 import sys
@@ -12,7 +13,7 @@ import tempfile
 import types
 from unittest.mock import patch
 
-from test_coil_owned import ROOT, coil, native, load, doubles, packed, raises
+from test_coil_owned import ROOT, native, load, doubles, packed, raises
 
 plan = native.catenary_plan
 FIXTURES = ROOT / "native/pure_core/tests/fixtures"
@@ -38,11 +39,11 @@ def main():
     assert not (ROOT / "narwhal3d/catenary.py").exists()  # retired (#1299)
 
     # Live rhino3dm curve evaluation smoke when rhino3dm is present.
-    if getattr(coil, "r3", None) is not None:
+    if importlib.util.find_spec("rhino3dm") is not None:
         host_row = next(r for r in (FIXTURES / f"catenary_host_{suffix}.txt").read_text().splitlines()
                         if r.startswith("frame_0_0|"))
         _, params, points, derivatives = host_row.split("|")
-        curve = coil.curve_from_plan(plan(*args))
+        curve = native.plan_curve(plan(*args))
         assert curve.IsValid and curve.Degree == 3 and not curve.IsPolyline()
         xyz, dxyz = [], []
         for u in doubles(params):

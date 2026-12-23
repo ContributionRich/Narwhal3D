@@ -180,7 +180,7 @@ fn controls_and_error(coil: &Coil, spans: usize) -> (Vec<V3>, f64) {
 /// Control points, openNURBS knots and the achieved deviation of a planned coil.
 pub type CoilCurve = (Vec<[f64; 3]>, Vec<f64>, f64);
 
-/// An axis-based helix or spiral (`coil.make_curve`): the cubic's control points, its
+/// An axis-based helix or spiral (`native_coil.plan`): the cubic's control points, its
 /// openNURBS knots (`3 * spans + 3`) and the achieved deviation; Err is this module's code
 /// (-2 bad axis/radial or parameters, -4 tolerance not achieved).
 #[allow(clippy::too_many_arguments)]
