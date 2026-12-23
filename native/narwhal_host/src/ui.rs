@@ -2342,17 +2342,18 @@ impl HostUi {
             }
         }
         // Today's status-pane tooltip (MEASURED hover_tips 01 at 2560 x 1348, scale 1.3:
-        // a white box 27 px tall standing on the bar, starting 38 px left of the pointer).
+        // a white box starting 38 px left of the pointer).
         if let (Some((px, _)), true) = (self.status_tip, self.chrome.is_some()) {
             let k = narwhal_host_chrome::bar_scale(s);
             let font = 12.0 * k;
             let tw = measure(STATUS_TIP, font);
             let x0 = (px - 29.0 * k).max(0.0);
             let x1 = (x0 + tw + 16.0 * k).min(w);
-            let y0 = b.status_h + 1.0;
-            let y1 = y0 + 21.0 * k;
+            // MEASURED pair hover_tips 01: 30 px tall, its foot 3 px into the bar.
+            let y0 = (b.status_h - 2.3 * k).max(0.0);
+            let y1 = y0 + 23.0 * k;
             l.rect([x0, y0, x1, y1], token("MENU_BG"))?;
-            l.text(x0 + 8.0 * k, y0 + 7.0 * k, font, 0, token("TEXT"), STATUS_TIP.as_bytes())?;
+            l.text(x0 + 8.0 * k, y0 + 7.5 * k, font, 0, token("TEXT"), STATUS_TIP.as_bytes())?;
         }
         // A modal dialog over everything.
         let (theme, scale) = (self.chrome_state.theme, self.chrome_state.scale);

@@ -6281,9 +6281,11 @@ impl App {
     /// Left press with Shift / Ctrl (Alt comes from [`App::alt`]).
     /// MEASURED (edge hunt mouse clicks_multi): today's toolbar buttons and status
     /// panes act on the first press of a double-click only -- Blender sends the second
-    /// as a DOUBLE_CLICK, which those handlers ignore -- so a double-click on a command
-    /// button does not restart the command and one on Ortho toggles it once.
-    fn double_press_ignored(&mut self, x: f64, y: f64) -> bool {
+    /// as a DOUBLE_CLICK -- so a double-click on Ortho toggles it once, and one on a
+    /// command button does not cancel the command it started (today's console shows
+    /// only its help line again, no "cancelled": edge hunt clicks_multi 10). Returns
+    /// what was double-pressed ("tool:<i>" / "status:<pane>").
+    fn double_press_ignored(&mut self, x: f64, y: f64) -> Option<String> {
         let ly = self.height as f64 - y;
         let what = match self.hud.chrome.as_ref().and_then(|c| c.frame().hit(x, ly)) {
             Some(
@@ -6297,16 +6299,16 @@ impl App {
         };
         let Some(what) = what else {
             self.chrome_click = (0.0, String::new());
-            return false;
+            return None;
         };
         let t = layers_edit::now();
         let (t0, last) = std::mem::replace(&mut self.chrome_click, (t, what.clone()));
         if last == what && t - t0 <= 0.5 {
             // A third press starts a new click.
             self.chrome_click = (0.0, String::new());
-            return true;
+            return Some(what);
         }
-        false
+        None
     }
 
     pub fn press_with(&mut self, x: f64, y: f64, shift: bool, ctrl: bool) -> Changed {
@@ -6511,7 +6513,21 @@ impl App {
                 },
             };
         }
-        if double {
+        if let Some(what) = double {
+            // A command button: its running command says its help line again.
+            let name = self.runner.active_name().map(str::to_string);
+            if let (true, Some(name)) = (what.starts_with("tool:"), name) {
+                let pre = format!("{name}: ");
+                let help = self.hud.cmd.transcript().iter().rev().find(|l| l.starts_with(&pre)).cloned();
+                if let Some(help) = help {
+                    self.hud.cmd.message(help);
+                    self.sync();
+                    return Changed {
+                        redraw: true,
+                        ..Default::default()
+                    };
+                }
+            }
             return Changed::default();
         }
         let input = ChromeInput::PointerDown {

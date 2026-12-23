@@ -287,6 +287,14 @@ mod tests {
             a.wheel(mx, my, -1.0, 0);
         }
         assert!(menu_open(&a), "a wheel inside the menu keeps it open");
+        // Today's wheel steps the highlight down the View menu (Blender: like Down),
+        // closing the hover-opened submenu back to its own panel.
+        let c = a.hud.chrome.as_ref().unwrap();
+        assert_eq!(c.open_menu(), Some(&[view][..]));
+        match c.hover() {
+            Some(Target::MenuRow(p)) => assert!(p.len() == 2 && p[1] > sub, "{p:?}"),
+            h => panic!("{h:?}"),
+        }
         let after: Vec<_> = a.scene.views.iter().map(|v| format!("{:?}", v.camera)).collect();
         assert_eq!(cams, after, "the wheel did not reach a camera");
         press(&mut a, &Key::Named(NamedKey::Escape), None, chord(false, false, false), false, false);
@@ -294,7 +302,8 @@ mod tests {
     }
 
     /// Edge hunt mouse #8: the second press of a double-click on a toolbar button does
-    /// not cancel and restart its command, and one on the Ortho pane toggles it once.
+    /// not cancel its command (only its help line shows again, as in today's console),
+    /// and one on the Ortho pane toggles it once.
     #[test]
     fn double_click_on_toolbar_button_or_status_pane_acts_once() {
         use narwhal_host_chrome::Target;
@@ -329,7 +338,11 @@ mod tests {
         a.press_with(x, y, false, false);
         a.release(x, y);
         assert_eq!(a.prompt(), started);
-        assert_eq!(a.hud.cmd.transcript().len(), lines, "no cancel / restart");
+        // MEASURED today (clicks_multi 10): the help line again, no "cancelled".
+        let t = a.hud.cmd.transcript();
+        assert_eq!(t.len(), lines + 1, "{t:?}");
+        assert_eq!(t[lines], t[lines - 1], "the help line repeats");
+        assert!(!t[lines..].iter().any(|l| l.ends_with(" cancelled")), "{t:?}");
         typed(&mut a, "\u{1b}\u{1b}");
         let sy = 800.0 - 5.0;
         let sx = (0..1280)
