@@ -16,6 +16,7 @@ pub mod close_curves_command_v1;
 pub mod coil_command_v1;
 pub mod controller;
 pub mod controller_abi;
+pub mod convert_to_single_spans;
 pub mod create_control_curve_v1;
 pub mod create_interpolated_curve_v1;
 pub mod crv_deviation;
@@ -1353,6 +1354,7 @@ pub unsafe extern "C" fn nc_session_claim(session: SessionHandle, claim: *mut Cl
             engine::Payload::CreateFilletCurves(request)
             | engine::Payload::CreateChamferCurves(request) => request.rows()[0],
             engine::Payload::CreateArcBlend(request) => request.rows()[0],
+            engine::Payload::ConvertToSingleSpans(request) => request.rows()[0],
             engine::Payload::CreateArrayLinear(request) => {
                 request.offsets.first().copied().unwrap_or([0.0; 3])
             }

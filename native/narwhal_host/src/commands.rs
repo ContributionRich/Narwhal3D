@@ -252,6 +252,10 @@ pub enum Effect {
     },
     /// ArcBlend: two tangent arcs blending two curves (command_core's exact request).
     ArcBlend(narwhal_command_core::arc_blend::ArcBlendRequest),
+    /// ConvertToSingleSpans: exact single-span pieces for multi-span curves.
+    ConvertToSingleSpans(
+        narwhal_command_core::convert_to_single_spans::ConvertToSingleSpansRequest,
+    ),
     /// Object mode for the named objects (1 hidden, 2 locked).
     SetMode(Vec<String>, u8),
     /// Every object in mode `.0` back to normal (Show: 1, Unlock: 2).
@@ -697,6 +701,9 @@ impl Runner {
                         request,
                     }),
                     Payload::CreateArcBlend(request) => Some(Effect::ArcBlend(request)),
+                    Payload::ConvertToSingleSpans(request) => {
+                        Some(Effect::ConvertToSingleSpans(request))
+                    }
                     Payload::ExtrudeCrv(r) => Some(Effect::ExtrudeCrv(r)),
                     Payload::Extrude(r) => Some(Effect::Extrude(r)),
                     Payload::CreateRevolve(r) => Some(Effect::Revolve(r)),
@@ -827,12 +834,17 @@ impl Runner {
         step
     }
 
-    /// The curve the running command needs next as exact data (Divide and Extend ask
-    /// for the selected curves' NURBS forms), if any.
+    /// The curve the running command needs next as exact data (Divide, Extend and
+    /// ConvertToSingleSpans ask for the selected curves' NURBS forms), if any.
     pub fn wanted_curve(&self) -> Option<String> {
         let a = self.active.as_ref()?;
         if a.effect.is_some() {
             return None;
+        }
+        if let Ok(st) = a.session.convert_to_single_spans_state() {
+            if st.role == narwhal_command_core::convert_to_single_spans::ROLE_CURVES {
+                return st.names.get(st.curve_count).cloned();
+            }
         }
         let st = a.session.divide_state().ok()?;
         (st.role == narwhal_command_core::divide::ROLE_CURVES)
@@ -1138,6 +1150,89 @@ mod tests {
             }
             other => panic!("expected an ArcBlend effect, got {other:?}"),
         }
+    }
+
+    /// A four-span cubic (see the pure_core `single_span` tests): the wavy chain the
+    /// conversion must split into four spans.
+    fn four_span_cubic(name: &str) -> narwhal_command_core::curve_input::CurveData {
+        narwhal_command_core::curve_input::CurveData::new(
+            name,
+            0,
+            3,
+            0,
+            &[0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0, 4.0],
+            &[
+                0.0, 0.0, 0.0, 1.0, 1.0, 4.0, 0.0, 1.0, 2.0, -2.0, 0.0, 1.0, 3.0, 5.0, 0.0, 1.0,
+                4.0, -1.0, 0.0, 1.0, 5.0, 3.0, 0.0, 1.0, 6.0, 0.0, 0.0, 1.0,
+            ],
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn convert_to_single_spans_feeds_the_curve_and_plans_every_span() {
+        let mut r = Runner::new();
+        r.selection = vec!["c1".into()];
+        r.start_native(CommandId::ConvertToSingleSpans, "ConvertToSingleSpans")
+            .expect("a named command always starts");
+        assert_eq!(r.active_name(), Some("ConvertToSingleSpans"));
+        // The preselection filled the object step; the session now asks for the curve.
+        assert_eq!(r.wanted_curve().as_deref(), Some("c1"));
+        let s = r.feed_curve(four_span_cubic("c1"));
+        match s.effect {
+            Some(Effect::ConvertToSingleSpans(req)) => {
+                assert_eq!(req.names, ["c1"]);
+                assert_eq!(req.spans, [4]);
+                assert_eq!(req.curves.len(), 4);
+                for c in &req.curves {
+                    assert_eq!(c.degree(), 3, "the same degree");
+                    assert_eq!(c.cvs().len() / 4, 4, "degree + 1 CVs");
+                }
+                assert!(!req.delete_input, "the input is kept by default");
+                assert!(req.unchanged.is_empty());
+            }
+            other => panic!("expected a ConvertToSingleSpans effect, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn convert_to_single_spans_delete_input_option_reaches_the_request() {
+        let mut r = Runner::new();
+        r.start_native(CommandId::ConvertToSingleSpans, "ConvertToSingleSpans");
+        // Toggle DeleteInput at the selection step, then state the curve.
+        r.feed(Input::Text("DeleteInput"));
+        r.feed(Input::Text("c1"));
+        r.feed(Input::Enter);
+        assert_eq!(r.wanted_curve().as_deref(), Some("c1"));
+        let s = r.feed_curve(four_span_cubic("c1"));
+        match s.effect {
+            Some(Effect::ConvertToSingleSpans(req)) => assert!(req.delete_input),
+            other => panic!("expected a ConvertToSingleSpans effect, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn convert_to_single_spans_reports_an_already_single_span_curve() {
+        let line = narwhal_command_core::curve_input::CurveData::new(
+            "l",
+            0,
+            1,
+            0,
+            &[0.0, 1.0],
+            &[0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0],
+        )
+        .unwrap();
+        let mut r = Runner::new();
+        r.selection = vec!["l".into()];
+        r.start_native(CommandId::ConvertToSingleSpans, "ConvertToSingleSpans");
+        assert_eq!(r.wanted_curve().as_deref(), Some("l"));
+        let s = r.feed_curve(line);
+        assert!(s.effect.is_none(), "nothing to convert");
+        assert!(
+            s.messages.iter().any(|m| m.contains("already single span")),
+            "{:?}",
+            s.messages
+        );
     }
 
     /// Runs on some host path other than a `command_core` session: the app's own
