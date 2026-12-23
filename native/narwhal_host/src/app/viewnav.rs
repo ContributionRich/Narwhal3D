@@ -81,6 +81,11 @@ impl App {
         if self.scene.view_at(x, y).is_none() {
             return Changed::default();
         }
+        // A wheel over a viewport's title chip neither activates that pane nor moves its
+        // camera (today's title is a Blender header button, which takes the wheel).
+        if self.hud.view_title_at(x, y).is_some() {
+            return Changed::default();
+        }
         self.activate_at(x, y);
         let cam = self.scene.camera_mut();
         match scroll_action(mods) {
@@ -157,6 +162,38 @@ mod tests {
         // Pressing the already active pane again needs no redraw.
         let again = a.nav_press_changed(x, y, PointerButton::Right);
         assert!(matches!(again, Ok(c) if !c.redraw), "{again:?}");
+    }
+
+    /// A wheel over another pane's title chip does not make that pane active (today
+    /// does not) nor zoom it; the same wheel in the pane's body still does both.
+    #[test]
+    fn a_wheel_over_a_viewport_title_does_not_activate_it() {
+        let mut a = four_views();
+        a.width = 2560;
+        a.hud.chrome_state.scale = 1.3;
+        a.enable_chrome().unwrap();
+        a.resize(2560, 1348);
+        a.hud
+            .encode(2560, 1348, &mut crate::app::tests::mono)
+            .unwrap();
+        let p = a.scene.views.iter().position(|v| v.name == "Perspective").unwrap();
+        let t = a.scene.views.iter().position(|v| v.name == "Top").unwrap();
+        a.scene.active = p;
+        let c = a.scene.views[t].camera;
+        let (x0, y0, w) = (c.x0 as i32, c.y0 as i32, c.width as i32);
+        let (x, y) = (x0..x0 + w)
+            .flat_map(|x| (y0..y0 + 80).map(move |y| (f64::from(x), f64::from(y))))
+            .find(|&(x, y)| {
+                a.hud.view_title_at(x, y).is_some() && a.scene.view_at(x, y) == Some(t)
+            })
+            .expect("the Top title chip");
+        let before = format!("{:?}", a.scene.views[t].camera);
+        a.wheel(x, y, 1.0, 0);
+        assert_eq!(a.scene.active, p, "the title wheel left Perspective active");
+        assert_eq!(format!("{:?}", a.scene.views[t].camera), before, "no zoom");
+        let (bx, by) = (c.x0 + c.width / 2.0, c.y0 + c.height / 2.0);
+        a.wheel(bx, by, 1.0, 0);
+        assert_eq!(a.scene.active, t, "the body wheel activates Top");
     }
 
     /// The window glue's event path (main.rs): press (chrome first, activates the

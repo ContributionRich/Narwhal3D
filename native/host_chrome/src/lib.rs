@@ -318,6 +318,9 @@ pub struct ChromeState {
     /// is whether it has the keyboard.
     pub layer_query: String,
     pub layer_search_focused: bool,
+    /// The search field's caret, in characters (`None`: after the last one); the field
+    /// is a TextField like the rename editor (Home/End/Left/Right/Delete/BackSpace).
+    pub layer_search_caret: Option<usize>,
     /// An in-place layer name edit (double-click a name): the row and its text.
     pub layer_edit: Option<LayerEdit>,
     /// The Properties "Details" measurements of the one selected object (the Python
@@ -422,6 +425,29 @@ impl LayerEdit {
 }
 
 impl ChromeState {
+    /// The search field as an editor (its text and caret, nothing selected).
+    pub fn layer_search_edit(&self) -> LayerEdit {
+        LayerEdit {
+            row: 0,
+            text: self.layer_query.clone(),
+            all_selected: false,
+            caret: self.layer_search_caret,
+        }
+    }
+
+    /// One key in the search field, as ui_core `search_key_step` routed it: the
+    /// rename editor's TextField rules at the caret (80 characters at most).
+    pub fn layer_search_apply(&mut self, action: u32, ch: Option<char>) {
+        use narwhal_ui_core::layers_panel as lp;
+        if action == lp::KEY_ACTION_INSERT && self.layer_query.chars().count() >= 80 {
+            return;
+        }
+        let mut e = self.layer_search_edit();
+        e.apply(action, ch);
+        self.layer_query = e.text;
+        self.layer_search_caret = e.caret;
+    }
+
     /// Indices into `layers` the search shows, in order.
     pub fn shown_layers(&self) -> Vec<usize> {
         let names: Vec<&str> = self.layers.iter().map(|l| l.name.as_str()).collect();
@@ -465,6 +491,7 @@ impl Default for ChromeState {
             library_scroll: 0.0,
             layer_query: String::new(),
             layer_search_focused: false,
+            layer_search_caret: None,
             layer_edit: None,
             properties_details: Vec::new(),
             dropdown_open: false,
@@ -2733,7 +2760,7 @@ impl Chrome {
             let (text, ink) = if state.layer_query.is_empty() && !focus {
                 ("Search layers...".to_string(), rgba(t, "TEXT_MUTED"))
             } else if focus {
-                (format!("{}|", state.layer_query), rgba(t, "TEXT"))
+                (state.layer_search_edit().shown(), rgba(t, "TEXT"))
             } else {
                 (state.layer_query.clone(), rgba(t, "TEXT"))
             };

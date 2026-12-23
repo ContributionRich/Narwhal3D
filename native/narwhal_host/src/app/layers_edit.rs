@@ -79,18 +79,16 @@ impl App {
             lp::KEY_ACTION_BLUR => st.layer_search_focused = false,
             lp::KEY_ACTION_CLEAR_AND_BLUR => {
                 st.layer_query.clear();
+                st.layer_search_caret = None;
                 st.layer_search_focused = false;
             }
-            lp::KEY_ACTION_BACKSPACE => {
-                st.layer_query.pop();
-            }
-            lp::KEY_ACTION_INSERT => {
-                if let Some(c) = ch {
-                    if st.layer_query.chars().count() < 80 {
-                        st.layer_query.push(c);
-                    }
-                }
-            }
+            lp::KEY_ACTION_BACKSPACE
+            | lp::KEY_ACTION_DELETE
+            | lp::KEY_ACTION_MOVE_LEFT
+            | lp::KEY_ACTION_MOVE_RIGHT
+            | lp::KEY_ACTION_HOME
+            | lp::KEY_ACTION_END
+            | lp::KEY_ACTION_INSERT => st.layer_search_apply(out.action, ch),
             _ => {}
         }
         // The filter changed: back to the top of the (new) list.
@@ -337,6 +335,52 @@ mod tests {
             format!("{first}Q{rest}z")
         );
         typed(&mut a, "\u{1b}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The search field is a TextField like the rename editor: Home / End / Left /
+    /// Right move a caret (through the real winit key path), Delete, BackSpace and
+    /// typing act at it, and the drawn field shows the caret there.
+    #[test]
+    fn search_field_caret_keys() {
+        use winit::keyboard::{Key as WKey, ModifiersState, NamedKey};
+        let (mut a, dir) = open("search_caret");
+        hit(&mut a, &Target::LayerSearch);
+        assert!(a.hud.chrome_state.layer_search_focused);
+        let k = |a: &mut App, n: NamedKey| {
+            crate::keys::press_key(a, &WKey::Named(n), None, ModifiersState::empty(), false, false);
+        };
+        let ch = |a: &mut App, c: &str| {
+            crate::keys::press_key(a, &WKey::Character(c.into()), Some(c), ModifiersState::empty(), false, false);
+        };
+        for c in ["a", "b", "c", "d"] {
+            ch(&mut a, c);
+        }
+        k(&mut a, NamedKey::End);
+        k(&mut a, NamedKey::Backspace);
+        k(&mut a, NamedKey::Home);
+        k(&mut a, NamedKey::Delete);
+        assert_eq!(a.hud.chrome_state.layer_query, "bc");
+        assert_eq!(a.hud.chrome_state.layer_search_edit().shown(), "|bc");
+        k(&mut a, NamedKey::ArrowRight);
+        ch(&mut a, "Q");
+        assert_eq!(a.hud.chrome_state.layer_query, "bQc");
+        k(&mut a, NamedKey::ArrowLeft);
+        k(&mut a, NamedKey::ArrowLeft);
+        ch(&mut a, "z");
+        assert_eq!(a.hud.chrome_state.layer_query, "zbQc");
+        k(&mut a, NamedKey::End);
+        ch(&mut a, "y");
+        assert_eq!(a.hud.chrome_state.layer_query, "zbQcy");
+        // The drawn field shows the caret where it is.
+        k(&mut a, NamedKey::Home);
+        let bytes = a.hud.encode(W, H, &mut mono).unwrap();
+        let needle = b"|zbQcy";
+        assert!(bytes.windows(needle.len()).any(|w| w == needle), "caret drawn at Home");
+        // Esc clears the field and its caret.
+        typed(&mut a, "\u{1b}");
+        assert!(a.hud.chrome_state.layer_query.is_empty());
+        assert_eq!(a.hud.chrome_state.layer_search_caret, None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
