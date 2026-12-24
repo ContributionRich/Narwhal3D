@@ -97,6 +97,7 @@ fn mesh_sphere_prompt_flow_emits_the_validated_request() {
         )
         .unwrap();
     assert_eq!(done.transition, Transition::Done);
+    assert_eq!(done.message, "Created MeshSphere");
     assert!(s.finished());
 }
 
@@ -220,7 +221,7 @@ fn mesh_sphere_c_abi_effect_layout() {
         size: size_of::<EffectResult>() as u32,
         request: 4,
         effect: reply.effect,
-        document_revision: 3,
+        document_revision: 4,
         outcome: OUTCOME_APPLIED,
         reserved: 0,
         text: b"MeshSphere".as_ptr(),

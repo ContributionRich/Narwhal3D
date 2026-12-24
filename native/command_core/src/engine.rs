@@ -7343,6 +7343,7 @@ impl Session {
                 | EffectKind::CreateRectangle
                 | EffectKind::CreatePlanarSurface
                 | EffectKind::MarkCurvature
+                | EffectKind::CreateMeshSphere
         );
         let (transition, message) = match (&pending.payload, outcome) {
             (
