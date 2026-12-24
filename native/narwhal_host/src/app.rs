@@ -557,7 +557,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 80] = [
+pub const HOST_RUN_COMMANDS: [&str; 81] = [
     "Text",
     "Leader",
     "Dim",
@@ -622,6 +622,7 @@ pub const HOST_RUN_COMMANDS: [&str; 80] = [
     "CloseCrv",
     "MatchCrvDir",
     "InsertKnot",
+    "InsertKink",
     "JoinCopy",
     "Radius",
     "Diameter",
@@ -678,7 +679,7 @@ pub const HOST_CHROME_KEYS: [&str; 26] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh, Untrim) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 97] = [
+pub const HOST_DISPATCH_KEYS: [&str; 98] = [
     "explode",
     // #1287: ConvertToSingleSpans, started by name (catalog::HOST_ONLY).
     "converttosinglespans",
@@ -720,6 +721,7 @@ pub const HOST_DISPATCH_KEYS: [&str; 97] = [
     "hatch",
     "helix",
     "hideswap",
+    "insertkink",
     "insertknot",
     "interpcrv",
     "intersect",
@@ -4515,6 +4517,7 @@ impl App {
             }
             let name = by_name_command(&text)
                 .map(|(_, n)| n.to_string())
+                .or_else(|| curves1::exact_name(&text).map(str::to_string))
                 .or_else(|| self.hud.selected_completion().map(str::to_string))
                 .or_else(|| self.runner.resolve(&text));
             let Some(name) = name else {
