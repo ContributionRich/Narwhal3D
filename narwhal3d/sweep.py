@@ -13,43 +13,40 @@ sections. Two frame styles are worth having and are built here:
 
 Any other style raises with its own name.
 
-Stations are evenly spaced by arc length and framed in Rust (`native_sweep_frames`),
-and the surface is built by lofting the swept sections through `bridge.loft_brep`.
+Styles, routes, pipe options, stations, frames and the matrix that places the section at
+each station are decided in Rust (`native_sweep_frames`); this module calls the host, and
+the surface is built by lofting the swept sections through `bridge.loft_brep`.
 """
-import math
+import importlib
+import os
+import sys
 
 try:
     import rhino3dm as r3
 except ImportError:  # pragma: no cover
     r3 = None
 
-SWEEP_MAX_STATIONS = 96          # never flood the loft, however curved the rail
-SWEEP_STATION_ANGLE_DEG = 5.0    # approximately one station per 5° of rail turning
+
+def _sibling(name):
+    if __package__:
+        return importlib.import_module(f"{__package__}.{name}")
+    # APPENDED, never inserted first: this directory holds `select.py`, and ahead of the
+    # stdlib it shadows `select` -- MEASURED, `subprocess` then fails to import and the
+    # supervised kernel worker cannot start.
+    sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+    return importlib.import_module(name)
 
 
 def _native_sweep_options():
-    try:
-        from . import native_sweep_options
-    except ImportError:
-        import os
-        import sys
-        # APPENDED, never inserted first: this directory holds `select.py`, and ahead of the
-        # stdlib it shadows `select` -- MEASURED, `subprocess` then fails to import and the
-        # supervised kernel worker cannot start.
-        sys.path.append(os.path.dirname(os.path.abspath(__file__)))
-        import native_sweep_options
-    return native_sweep_options
+    return _sibling("native_sweep_options")
 
 
 def _sweep_frames():
-    try:
-        from . import native_sweep_frames
-    except ImportError:
-        import os
-        import sys
-        sys.path.append(os.path.dirname(os.path.abspath(__file__)))
-        import native_sweep_frames
-    return native_sweep_frames
+    return _sibling("native_sweep_frames")
+
+
+def _bridge():
+    return _sibling("bridge")
 
 
 class ExactSweepRefused(ValueError):
@@ -68,77 +65,12 @@ class ExactSweepRefused(ValueError):
                          f"built (no sampled substitute)")
 
 
-def _bridge():
-    try:
-        from . import bridge
-    except ImportError:
-        import os
-        import sys
-        sys.path.append(os.path.dirname(os.path.abspath(__file__)))
-        import bridge
-    return bridge
-
-
-# --- small vector helpers (tuples) ------------------------------------------
-def _sub(a, b):
-    return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
-
-
-def _add(a, b):
-    return (a[0] + b[0], a[1] + b[1], a[2] + b[2])
-
-
-def _scale(a, s):
-    return (a[0] * s, a[1] * s, a[2] * s)
-
-
-def _dot(a, b):
-    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-
-
-def _cross(a, b):
-    return (a[1] * b[2] - a[2] * b[1],
-            a[2] * b[0] - a[0] * b[2],
-            a[0] * b[1] - a[1] * b[0])
-
-
-def _norm(a):
-    return math.sqrt(_dot(a, a))
-
-
-def _unit(a):
-    n = _norm(a)
-    if n < 1e-15:
-        return None
-    return (a[0] / n, a[1] / n, a[2] / n)
-
-
-def _tan(rail, t):
-    v = rail.TangentAt(t)
-    return _unit((v.X, v.Y, v.Z))
-
-
-def _pt(rail, t):
-    p = rail.PointAt(t)
-    return (p.X, p.Y, p.Z)
-
-
-def _any_perp(z):
-    """A unit vector perpendicular to `z`, chosen from the world axis least aligned
-    with it (so the cross product never degenerates)."""
-    ax = min(((abs(z[0]), (1.0, 0.0, 0.0)), (abs(z[1]), (0.0, 1.0, 0.0)),
-              (abs(z[2]), (0.0, 0.0, 1.0))), key=lambda kv: kv[0])[1]
-    return _unit(_cross(z, ax))
-
-
-def _station_params(rail, n):
-    """Station parameters evenly spaced by normalised arc length, via Rust."""
-    return _sweep_frames().rail_stations(rail, stations=n)[0]
-
-
-def _frame_plane(frame):
-    o, x, y, _z = frame
-    return r3.Plane(r3.Point3d(*o), r3.Vector3d(*x), r3.Vector3d(*y))
+def _xform(matrix):
+    """The host transform holding a row-major 4x4 ``matrix`` from Rust."""
+    out = r3.Transform(1.0)
+    for i, value in enumerate(matrix):
+        setattr(out, f"M{i // 4}{i % 4}", value)
+    return out
 
 
 def sweep1_sections(rail, section, style="Freeform", up=None, stations=None, *,
@@ -151,11 +83,7 @@ def sweep1_sections(rail, section, style="Freeform", up=None, stations=None, *,
     `RefitRail` rail refitting). Unimplemented options (`closed=True`, `start_point`,
     `end_point`) are refused by name in Rust (`native_sweep_options`).
     """
-    st = str(style).lower()
-    if st not in ("freeform", "roadlike"):
-        raise ValueError(
-            f"sweep frame style '{style}' not implemented; only 'Freeform' "
-            f"(rotation-minimising) and 'Roadlike' (fixed up-axis) are built")
+    _sweep_frames().style_code(style)   # refuses an unbuilt style by name
     plan = _native_sweep_options().validate_sweep_options(
         rail_count=1,
         section_count=0 if section is None else 1,
@@ -168,15 +96,11 @@ def sweep1_sections(rail, section, style="Freeform", up=None, stations=None, *,
     b = _bridge()
     if plan.refit_enabled:
         rail = b.refit_rail_curve(rail, plan.refit_tolerance)
-    _params, frames = _sweep_frames().sweep1_frames(
-        rail, style=style, up=up, stations=stations)
+    native = _sweep_frames()
+    _params, frames = native.sweep1_frames(rail, style=style, up=up, stations=stations)
     base = section if isinstance(section, r3.NurbsCurve) else section.ToNurbsCurve()
-    plane0 = _frame_plane(frames[0])
-    out = []
-    for fr in frames:
-        xf = r3.Transform.PlaneToPlane(plane0, _frame_plane(fr))
-        out.append(b.transform_geometry(base.Duplicate(), xf))
-    return out
+    return [b.transform_geometry(base.Duplicate(), _xform(m))
+            for m in native.section_transforms(frames[0], frames)]
 
 
 def sweep1(rail, section, style="Freeform", up=None, stations=None, *,
@@ -199,9 +123,7 @@ def sweep1(rail, section, style="Freeform", up=None, stations=None, *,
     invalid/unsupported option, and `ExactSweepRefused` when the exact route applies but
     cannot run.
     """
-    st = str(style).lower()
-    if st not in ("freeform", "roadlike"):
-        sweep1_sections(rail, section, style=style, up=up, stations=2)   # raises by name
+    _sweep_frames().style_code(style)   # refuses an unbuilt style by name
     plan = _native_sweep_options().validate_sweep_options(
         rail_count=1,
         section_count=0 if section is None else 1,
@@ -221,19 +143,18 @@ def sweep1(rail, section, style="Freeform", up=None, stations=None, *,
     # applies -- never downgrade an exact sweep to a sampled skin.
     active_rail = (_bridge().refit_rail_curve(rail, plan.refit_tolerance)
                    if plan.refit_enabled else rail)
-    if stations is None:
-        exact = _sweep1_occt(active_rail, section, st, up)
-        if exact is not None:
-            return exact
+    exact = _sweep1_occt(active_rail, section, style, up, stations)
+    if exact is not None:
+        return exact
     sections = sweep1_sections(
         active_rail, section, style=style, up=up, stations=stations,
     )
     return _bridge().loft_brep(sections, style="Smooth", align=False)
 
 
-def _sweep1_occt(rail, section, style, up):
-    """The OCCT sweep; None ONLY when the exact route does not apply (a non-planar rail, or
-    a Roadlike up that is not the rail-plane normal), which keeps the documented sampled
+def _sweep1_occt(rail, section, style, up, stations):
+    """The OCCT sweep; None ONLY when the exact route does not apply (an explicit station
+    count, a non-planar rail, or a Roadlike up that is not the rail-plane normal), which keeps the documented sampled
     construction. Where it applies, any failure raises `ExactSweepRefused`.
     Freeform = corrected Frenet (rotation-minimising); Roadlike = a constant binormal, which
     IS sweep1.htm's construction (x = tangent x up, y = x x tangent: y is `up` projected
@@ -245,17 +166,9 @@ def _sweep1_occt(rail, section, style, up):
         planar = bool(rail.IsPlanar())
     except Exception:  # noqa: BLE001
         planar = False
-    if not planar:
+    exact, binormal = _sweep_frames().sweep1_route(rail, style, up, planar, stations is not None)
+    if not exact:
         return None
-    _, normal = _sweep_frames().rail_stations(rail)
-    if normal is None:
-        return None
-    binormal = None
-    if style == "roadlike":
-        axis = normal if up is None else _unit((up[0], up[1], up[2]))
-        if axis is None or abs(abs(_dot(axis, normal)) - 1.0) > 1e-9:
-            return None              # an up that is not the plane normal: OCCT differs
-        binormal = list(normal)
     occt = b._occt()
     if occt is None:
         b._decline("sweep1: the OCCT kernel is unavailable")
@@ -282,19 +195,12 @@ def _perp_circle(rail, radius):
     """A circle of `radius` centred on the rail's START, in the plane PERPENDICULAR
     to the rail there. A circle is rotationally symmetric, so any perpendicular plane
     gives the same pipe; the sweep then keeps it perpendicular along the rail."""
-    if radius <= 0:
-        raise ValueError(f"pipe radius must be positive (got {radius})")
     t0 = rail.Domain.T0
-    z = _tan(rail, t0)
-    if z is None:
-        raise ValueError("pipe: the rail has no tangent at its start")
-    o = _pt(rail, t0)
-    x = _any_perp(z)
-    y = _unit(_cross(z, x))
+    p, v = rail.PointAt(t0), rail.TangentAt(t0)
+    placed = _xform(_sweep_frames().pipe_circle_transform(
+        radius, (p.X, p.Y, p.Z), (v.X, v.Y, v.Z)))
     base = r3.Circle(float(radius)).ToNurbsCurve()           # XY plane, centre origin
-    xy = r3.Plane(r3.Point3d(0, 0, 0), r3.Vector3d(1, 0, 0), r3.Vector3d(0, 1, 0))
-    target = r3.Plane(r3.Point3d(*o), r3.Vector3d(*x), r3.Vector3d(*y))
-    base.Transform(r3.Transform.PlaneToPlane(xy, target))
+    base.Transform(placed)
     return base
 
 
@@ -314,27 +220,19 @@ def pipe(rail, radius, cap="None", style="Freeform", up=None, stations=None):
     is a closed solid (`IsSolid == True`); `None` is not. Radius is constant (a
     tapered start/end radius is a separate the reference CAD application option, not built here).
     """
-    cp = str(cap).lower()
-    if up is None and stations is None and str(style).lower() == "freeform":
-        if cp in ("none", "flat"):
-            b = _bridge()
-            analytic = b.pipe_occt(rail, radius, cap=(cp == "flat"))
-            if analytic is not None:
-                return analytic
-            raise ExactSweepRefused("pipe", "the OCCT kernel is unavailable"
-                                    if b._occt() is None
-                                    else b.last_occt_decline() or "the kernel declined")
+    exact, flat = _sweep_frames().pipe_plan(radius, cap, style, up is not None,
+                                            stations is not None)
+    b = _bridge()
+    if exact:
+        analytic = b.pipe_occt(rail, radius, cap=flat)
+        if analytic is not None:
+            return analytic
+        raise ExactSweepRefused("pipe", "the OCCT kernel is unavailable"
+                                if b._occt() is None
+                                else b.last_occt_decline() or "the kernel declined")
     brep = sweep1(rail, _perp_circle(rail, radius), style=style, up=up,
                   stations=stations)
-    if cp == "none":
-        return brep
-    if cp == "flat":
-        return _bridge().cap_planar_holes(brep).brep
-    if cp == "round":
-        raise ValueError(
-            "pipe Cap=Round (hemispherical) not implemented; only 'None' and 'Flat' "
-            "are built")
-    raise ValueError(f"pipe cap '{cap}' unknown; use 'None', 'Flat' or 'Round'")
+    return b.cap_planar_holes(brep).brep if flat else brep
 
 
 # ---------------------------------------------------------------------------
@@ -371,19 +269,12 @@ def sweep2_sections(rail_a, rail_b, section, stations=None, *,
     p1 = base.PointAtEnd
     P0 = (p0.X, p0.Y, p0.Z)
     P1 = (p1.X, p1.Y, p1.Z)
-    base_frame, frames, scales = _sweep_frames().sweep2_frames(
+    native = _sweep_frames()
+    base_frame, frames, scales = native.sweep2_frames(
         rail_a, rail_b, P0, P1, stations=stations)
-    plane0 = _frame_plane(base_frame)
-    anchor = r3.Point3d(*P0)
-    out = []
-    for fr, sx in zip(frames, scales):
-        sc = (r3.Transform.Scale(plane0, sx, 1.0, 1.0)
-              if plan.maintain_height
-              else r3.Transform.Scale(anchor, sx))
-        xf = r3.Transform.Multiply(
-            r3.Transform.PlaneToPlane(plane0, _frame_plane(fr)), sc)
-        out.append(b.transform_geometry(base.Duplicate(), xf))
-    return out
+    return [b.transform_geometry(base.Duplicate(), _xform(m))
+            for m in native.section_transforms(base_frame, frames, scales,
+                                               plan.maintain_height)]
 
 
 def sweep2(rail_a, rail_b, section, stations=None, maintain_height=False,

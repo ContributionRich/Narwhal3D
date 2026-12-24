@@ -114,12 +114,10 @@ REQUIRED_PURE_EXPORTS['narwhal_pure_core_conic_net_v1'] = 'conics'
 PROTOCOL_EXPORTS['narwhal_pure_core_conic_net_v1'] = 'conics'
 
 REQUIRED_PURE_EXPORTS.update({
-    'narwhal_pure_core_sweep_rail_stations_v1': 'sweep_frames',
     'narwhal_pure_core_sweep1_frames_v1': 'sweep_frames',
     'narwhal_pure_core_sweep2_frames_v1': 'sweep_frames',
 })
 PROTOCOL_EXPORTS.update({
-    'narwhal_pure_core_sweep_rail_stations_v1': 'sweep_frames',
     'narwhal_pure_core_sweep1_frames_v1': 'sweep_frames',
     'narwhal_pure_core_sweep2_frames_v1': 'sweep_frames',
 })

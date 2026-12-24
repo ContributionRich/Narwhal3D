@@ -218,10 +218,6 @@ def check_pure_consumers():
     def sweep_frames():
         import math
         from narwhal3d import native_sweep_frames
-        params, up = native_sweep_frames.rail_stations_raw(
-            2, False, [0., 1.], [0., 0., 0., 1., 10., 0., 0., 1.], True, stations=3)
-        if len(params) != 3 or up != (0.0, 0.0, 1.0):
-            raise RuntimeError('sweep_frames rail_stations returned invalid startup result')
         _p1, f1 = native_sweep_frames.sweep1_frames_raw(
             2, False, [0., 1.], [0., 0., 0., 1., 10., 0., 0., 1.], True,
             style='Freeform', stations=2)

@@ -1,9 +1,9 @@
 """Required Rust-backed Sweep1/Sweep2 station frames and scaling adapter.
 
 Python owns only curve extraction (`nurbs_data`), ctypes marshalling, and host
-error mapping. All arc-length stationing, Freeform double-reflection RMF,
-Roadlike fixed-up framing, and Sweep2 correspondence/scaling execute in
-``native/pure_core/src/sweep_frames.rs``; no Python fallback remains.
+error mapping. Stationing, framing and Sweep2 correspondence execute in
+``native/pure_core/src/sweep_frames.rs``; style, route, pipe options and section
+placement in ``sweep_plan.rs``. No Python fallback remains.
 """
 from __future__ import annotations
 
@@ -19,7 +19,8 @@ _FRAME_STRIDE = 12
 _MAX_EXPLICIT_STATIONS = 4096
 _STATUS_OK = 0
 _STATUS_SHORT = 1
-_STYLE_CODES = {"freeform": 0, "roadlike": 1}
+_ROADLIKE = 1
+_XFORM_STRIDE = 16
 _DP = C.POINTER(C.c_double)
 _native_calls = 0
 
@@ -36,12 +37,16 @@ _NURBS = "usize *f64 usize *f64 usize u8 u8"
 _binding = A.Binding(
     NativeSweepFramesUnavailable, A.pure_core(NativeSweepFramesUnavailable, _ENV_PATH),
     {
-        "narwhal_pure_core_sweep_rail_stations_v1":
-            f"i32: {_NURBS} usize f64 *f64 usize *f64 usize *usize",
         "narwhal_pure_core_sweep1_frames_v1":
             f"i32: {_NURBS} u32 u8 *f64 usize f64 *f64 usize *f64 usize *usize",
         "narwhal_pure_core_sweep2_frames_v1":
             f"i32: {_NURBS} {_NURBS} *f64 *f64 usize f64 *f64 usize *f64 usize *f64 usize *usize",
+        "narwhal_pure_core_sweep_style_v1": "i32: *u8 usize *u32",
+        "narwhal_pure_core_sweep1_route_v1":
+            f"i32: {_NURBS} u32 u8 *f64 u8 u8 f64 *u32 *f64",
+        "narwhal_pure_core_sweep_pipe_plan_v1": "i32: f64 *u8 usize *u8 usize u8 u8 *u32",
+        "narwhal_pure_core_sweep_pipe_circle_v1": "i32: f64 *f64 *f64 *f64",
+        "narwhal_pure_core_sweep_transforms_v1": "i32: *f64 *f64 usize *f64 usize u8 *f64 usize",
     },
     abi=(("narwhal_pure_core_abi_version", _ABI_VERSION),),
     unavailable="required sweep_frames native library missing or stale: {exc}",
@@ -50,9 +55,8 @@ _binding = A.Binding(
 )
 
 
-def _bindings():
-    lib = _binding()
-    return (*_binding.fns, lib)
+def _export(name):
+    return getattr(_binding(), f"narwhal_pure_core_{name}_v1")
 
 
 def _doubles(values):
@@ -69,7 +73,7 @@ def _unpack_frame(buf, offset=0):
     )
 
 
-def _raise_error(code, style=None):
+def _raise_error(code, style=None, radius=None, cap=None):
     if code == -4:
         raise ValueError(
             f"sweep frame style '{style}' not implemented; only 'Freeform' "
@@ -83,6 +87,10 @@ def _raise_error(code, style=None):
         -8: "sweep2: the section's endpoints coincide, so it cannot span two rails "
             "(its start follows rail A and its end follows rail B)",
         -9: "sweep2: the two rails meet at a station, so the section has zero width there",
+        -10: f"pipe radius must be positive (got {radius})",
+        -11: "pipe: the rail has no tangent at its start",
+        -12: "pipe Cap=Round (hemispherical) not implemented; only 'None' and 'Flat' are built",
+        -13: f"pipe cap '{cap}' unknown; use 'None', 'Flat' or 'Round'",
     }
     if code in messages:
         raise ValueError(messages[code])
@@ -156,47 +164,87 @@ def _rail(spec):
     return (order, k_ptr, len(k_arr), c_ptr, len(c_arr) // 4, int(bool(rational)), int(bool(is_linear))), (k_arr, c_arr)
 
 
-def rail_stations_raw(order, rational, knots, cvs, is_linear=False, stations=None, tolerance=1e-9):
-    """Return ``(params, rail_up)`` from raw NURBS arrays via Rust."""
-    global _native_calls
-    req = _validated_req(stations)
-    st_fn = _bindings()[0]
-    rail, _keep = _rail((order, rational, knots, cvs, is_linear))
-    up_arr = _nan(3)
-    rc, n, (p_arr,) = _sized(
-        lambda *out: st_fn(*rail, req, float(tolerance), *out[:2], _buf(up_arr), 3, out[2]), (1,), req)
+def _text(value):
+    data = str(value).encode("utf-8", "replace")
+    return (C.c_uint8 * len(data)).from_buffer_copy(data), len(data)
+
+
+def _plan(name, *args, **named):
+    rc = _export(name)(*args)
     if rc != _STATUS_OK:
-        _raise_error(rc)
-    _native_calls += 1
-    return list(p_arr[:n]), (up_arr[0], up_arr[1], up_arr[2])
+        _raise_error(rc, **named)
 
 
-def rail_stations(rail, stations=None, tolerance=None):
-    """Return ``(params, rail_up)`` for a host curve via Rust."""
-    order, rational, knots, cvs, is_linear = _curve_spec(rail)
-    tol = _default_tol() if tolerance is None else float(tolerance)
-    return rail_stations_raw(order, rational, knots, cvs, is_linear, stations, tol)
+def style_code(style):
+    """Return Rust's code for a frame style, or refuse the style by name."""
+    out = C.c_uint32()
+    _plan("sweep_style", *_text(style), C.byref(out), style=style)
+    return out.value
+
+
+def _up_axis(code, up):
+    """``(has_up, pointer)``: only a Roadlike frame reads an up axis."""
+    if code != _ROADLIKE or up is None:
+        return 0, _DP()
+    return 1, (C.c_double * 3)(*(float(up[i]) for i in range(3)))
+
+
+def sweep1_route_raw(spec, style, up, planar, sampled, tolerance=1e-9):
+    """Return ``(exact, binormal)``: whether the kernel sweeps the section itself, and
+    about which constant binormal (``None`` for a rotation-minimising sweep)."""
+    code = style_code(style)
+    native_rail, _keep = _rail(spec)
+    route, binormal = C.c_uint32(), (C.c_double * 3)()
+    _plan("sweep1_route", *native_rail, code, *_up_axis(code, up), sampled, planar, tolerance,
+          C.byref(route), binormal)
+    return route.value != 0, list(binormal) if route.value == 2 else None
+
+
+def sweep1_route(rail, style, up, planar, sampled):
+    """`sweep1_route_raw` for a host rail curve at the document tolerance."""
+    return sweep1_route_raw(_curve_spec(rail), style, up, planar, sampled, _default_tol())
+
+
+def pipe_plan(radius, cap, style, has_up, has_stations):
+    """Return ``(exact, flat_caps)`` for a pipe, or refuse its options by name."""
+    out = C.c_uint32()
+    _plan("sweep_pipe_plan", radius, *_text(style), *_text(cap), has_up, has_stations,
+          C.byref(out), style=style, radius=radius, cap=cap)
+    return bool(out.value & 1), bool(out.value & 2)
+
+
+def pipe_circle_transform(radius, point, tangent):
+    """Return the matrix that carries a circle about the origin to the rail's start."""
+    out = (C.c_double * _XFORM_STRIDE)()
+    _plan("sweep_pipe_circle", radius, (C.c_double * 3)(*point), (C.c_double * 3)(*tangent), out,
+          radius=radius)
+    return tuple(out)
+
+
+def section_transforms(base, frames, widths=(), maintain_height=False):
+    """Return the row-major matrix that carries the section from ``base`` to each frame,
+    widened by ``widths`` (Sweep2) in every direction or along the span only."""
+    _b, base_ptr = _doubles(v for axis in base for v in axis)
+    _f, frames_ptr = _doubles(v for frame in frames for axis in frame for v in axis)
+    _w, widths_ptr = _doubles(widths)
+    out = (C.c_double * (len(frames) * _XFORM_STRIDE))()
+    _plan("sweep_transforms", base_ptr, frames_ptr, len(frames), widths_ptr, len(widths), maintain_height,
+          out, len(out))
+    return [tuple(out[i:i + _XFORM_STRIDE]) for i in range(0, len(out), _XFORM_STRIDE)]
 
 
 def sweep1_frames_raw(order, rational, knots, cvs, is_linear=False, style="Freeform",
                       up=None, stations=None, tolerance=1e-9):
     """Return ``(params, frames)`` from raw NURBS arrays via Rust."""
     global _native_calls
-    st_key = str(style).lower()
-    if st_key not in _STYLE_CODES:
-        _raise_error(-4, style=style)
+    code = style_code(style)
     req = _validated_req(stations)
-    s1_fn = _bindings()[1]
+    s1_fn = _export("sweep1_frames")
     rail, _keep = _rail((order, rational, knots, cvs, is_linear))
-    if st_key == "roadlike" and up is not None:
-        u_arr, u_ptr = _doubles((float(up[0]), float(up[1]), float(up[2])))
-        has_up = 1
-    else:
-        u_arr, u_ptr, has_up = None, _DP(), 0
+    has_up, u_ptr = _up_axis(code, up)
     rc, n, (f_arr, p_arr) = _sized(
-        lambda *out: s1_fn(*rail, _STYLE_CODES[st_key], has_up, u_ptr, req, float(tolerance), *out),
+        lambda *out: s1_fn(*rail, code, has_up, u_ptr, req, float(tolerance), *out),
         (_FRAME_STRIDE, 1), req)
-    del u_arr
     if rc != _STATUS_OK:
         _raise_error(rc, style=style)
     _native_calls += 1
@@ -205,9 +253,6 @@ def sweep1_frames_raw(order, rational, knots, cvs, is_linear=False, style="Freef
 
 def sweep1_frames(rail, style="Freeform", up=None, stations=None, tolerance=None):
     """Return ``(params, frames)`` for a host rail curve via Rust."""
-    st_key = str(style).lower()
-    if st_key not in _STYLE_CODES:
-        _raise_error(-4, style=style)
     order, rational, knots, cvs, is_linear = _curve_spec(rail)
     tol = _default_tol() if tolerance is None else float(tolerance)
     return sweep1_frames_raw(order, rational, knots, cvs, is_linear, style, up, stations, tol)
@@ -217,7 +262,7 @@ def sweep2_frames_raw(spec_a, spec_b, section_start, section_end, stations=None,
     """Return ``(base_frame, frames, scales)`` from raw NURBS specs via Rust."""
     global _native_calls
     req = _validated_req(stations)
-    s2_fn = _bindings()[2]
+    s2_fn = _export("sweep2_frames")
     rail_a, _keep_a = _rail(spec_a)
     rail_b, _keep_b = _rail(spec_b)
     s0_arr, s0_ptr = _doubles(tuple(float(section_start[i]) for i in range(3)))
