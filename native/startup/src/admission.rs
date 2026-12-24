@@ -107,6 +107,14 @@ pub const PURE_EXPORTS: &[&str] = &[
     "narwhal_pure_core_sweep1_frames_v1",
     "narwhal_pure_core_sweep2_frames_v1",
     "narwhal_pure_core_conic_net_v1",
+    "narwhal_pure_core_curve_input_reference_v1",
+    "narwhal_pure_core_curve_input_segment_v1",
+    "narwhal_pure_core_curve_input_edge_owner_v1",
+    "narwhal_pure_core_curve_input_edge_source_v1",
+    "narwhal_pure_core_curve_input_edge_v1",
+    "narwhal_pure_core_curve_input_pick_v1",
+    "narwhal_pure_core_curve_input_observe_v1",
+    "narwhal_pure_core_curve_input_order_v1",
 ];
 
 /// `narwhal3d/native_selection.py` `_REQUIRED_EXPORTS`, in the same order.
@@ -504,11 +512,16 @@ mod tests {
             pure.extend(quoted_names(&text, "narwhal_pure_core_"));
         }
         pure.remove(PURE.abi_symbol);
-        // This launcher alone requires the sweep planning rules: no Python probe repeats it.
-        let rules =
-            fs::read_to_string(repository().join("native/pure_core/src/sweep_plan.rs")).unwrap();
-        let exported = rules.split("extern \"C\" fn ").skip(1);
-        pure.extend(exported.map(|rest| rest.split('(').next().unwrap().to_owned()));
+        // This launcher alone requires the sweep planning and curve input rules: no Python
+        // probe repeats them.
+        for rules_file in [
+            "native/pure_core/src/sweep_plan.rs",
+            "native/pure_core/src/curve_input.rs",
+        ] {
+            let rules = fs::read_to_string(repository().join(rules_file)).unwrap();
+            let exported = rules.split("extern \"C\" fn ").skip(1);
+            pure.extend(exported.map(|rest| rest.split('(').next().unwrap().to_owned()));
+        }
         assert_eq!(set(PURE_EXPORTS), pure);
         for (path, constant, core) in [
             ("narwhal3d/native_pure.py", "_ABI_VERSION = ", PURE),

@@ -714,6 +714,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "narwhal3d/native_cplane_ops.py",
             "narwhal3d/native_dxf_export_plan.py",
             "native/pure_core/src/curve_fillet.rs",
+            "native/pure_core/src/curve_input.rs",
             "native/pure_core/src/curvex.rs",
             "native/pure_core/src/curvex_cut_policy.rs",
             "native/pure_core/src/curvex_polyline_cases.rs",

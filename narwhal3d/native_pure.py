@@ -1483,3 +1483,33 @@ def next_incremental_save_name(
             f"IncrementalSave: {reasons.get(rc, f'native computation failed (code {rc})')}"
         )
     raise NativeIncrementalSaveError("IncrementalSave: output buffer sizing failed")
+
+
+class NativeCurveInputError(NativePureError):
+    """The required Rust curve-input rules are missing, stale, or broke their protocol."""
+
+
+def curve_input(rule, *args):
+    """Ask one rule of `curve_input.rs`: 0, or the code of its refusal.
+
+    Text and lists go as pointer and length, None as null, any other number as i64.
+    """
+    sent, limit = [], (1 << 63) - 1
+    for arg in args:
+        if isinstance(arg, int):
+            sent.append(ctypes.c_int64(max(-limit, min(arg, limit))))
+        elif isinstance(arg, ctypes.Array):
+            sent.append(arg)
+        elif isinstance(arg, list):
+            kind = ctypes.c_double if arg and isinstance(arg[0], float) else ctypes.c_int64
+            sent += (kind * len(arg))(*arg), ctypes.c_size_t(len(arg))
+        else:
+            data = arg if arg is None else arg.encode("utf-8", "replace")
+            sent += ctypes.c_char_p(data), ctypes.c_size_t(len(data or b""))
+    try:
+        code = _pure_fn(f"narwhal_pure_core_curve_input_{rule}_v1", None, "curve input")(*sent)
+    except RuntimeError as exc:
+        raise NativeCurveInputError(str(exc)) from exc
+    if code < 0:
+        raise NativeCurveInputError(f"curve input {rule}: native protocol failure ({code})")
+    return code
