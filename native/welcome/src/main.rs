@@ -278,6 +278,10 @@ struct WelcomeApp {
     update_status: UpdateStatus,
     available_release: Option<AvailableRelease>,
     update_message: Option<String>,
+    /// The [`Self::update_message`] that only explains why no update check runs (no
+    /// installed version, a platform without updates): shown, but it never holds the
+    /// welcome open the way a pending update or an error does.
+    update_note: Option<String>,
     restart_ready: bool,
     #[cfg(target_os = "linux")]
     pending_image: Option<LinuxImage>,
@@ -1612,6 +1616,7 @@ impl WelcomeApp {
             update_status: UpdateStatus::Idle,
             available_release: None,
             update_message: None,
+            update_note: None,
             restart_ready: false,
             #[cfg(target_os = "linux")]
             pending_image: None,
@@ -1673,6 +1678,18 @@ impl WelcomeApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             }
         }
+    }
+
+    /// The runtime is ready and nothing about updates needs the user: the welcome may
+    /// fade. An informational [`Self::update_note`] does not hold it (OURS, run6
+    /// splitters_window/small_window: a build without an installed version kept the
+    /// welcome mapped behind the app forever, exposed when the window shrank).
+    fn fade_permitted(&self) -> bool {
+        self.ready
+            && self.available_release.is_none()
+            && !self.update_busy
+            && !self.restart_ready
+            && (self.update_message.is_none() || self.update_message == self.update_note)
     }
 
     fn mark_closed(&self) {
@@ -1796,12 +1813,14 @@ impl WelcomeApp {
                 .installed
                 .is_none()
                 .then(|| "The launcher did not provide a valid installed version.".to_owned());
+            self.update_note = self.update_message.clone();
             return;
         };
         let Some(platform) = UpdatePlatform::current() else {
             self.update_status = UpdateStatus::Unavailable;
             self.update_message =
                 Some("Use the release page for updates on this platform.".to_owned());
+            self.update_note = self.update_message.clone();
             return;
         };
         self.update_status = UpdateStatus::Checking;
@@ -2334,11 +2353,7 @@ impl eframe::App for WelcomeApp {
             .map(|painted| now.saturating_duration_since(painted))
             .unwrap_or_default();
         self.lifetime.maybe_start_auto_fade(
-            self.ready
-                && self.available_release.is_none()
-                && !self.update_busy
-                && !self.restart_ready
-                && self.update_message.is_none(),
+            self.fade_permitted(),
             visible_for,
             now,
         );
@@ -2830,6 +2845,7 @@ mod tests {
             update_status: UpdateStatus::Idle,
             available_release: None,
             update_message: None,
+            update_note: None,
             restart_ready: false,
             pending_image: None,
             recovery_pending: true,
@@ -2864,6 +2880,15 @@ mod tests {
             app.update_message, None,
             "no launcher message for a named checkout"
         );
+        // Without even a checkout name the note shows, but the ready welcome still fades.
+        app.installed = None;
+        app.update_check_started = false;
+        app.start_update_check();
+        assert!(app.update_message.is_some());
+        app.ready = true;
+        assert!(app.fade_permitted(), "an informational note never pins the welcome");
+        app.update_message = Some("Downloading update… 10%".into());
+        assert!(!app.fade_permitted(), "real update work still holds it");
         let mut used = egui::Rect::NOTHING;
         for _ in 0..2 {
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {

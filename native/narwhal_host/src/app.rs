@@ -221,6 +221,9 @@ pub struct App {
     prefs_seen: Option<crate::prefs::Prefs>,
     /// Writes the changed preferences [`Self::sync`] notices, off the UI thread.
     prefs_writer: crate::prefs::Writer,
+    /// A failed preferences write was already reported this session: the command line
+    /// says so once, not on every later event (the write is still retried).
+    prefs_write_warned: bool,
     /// The AI Assistant: its settings, its conversation (started on first Send) and
     /// the transport (None: the native HTTP transport; tests give a fake).
     pub ai_config: crate::ai::AiConfig,
@@ -1473,6 +1476,7 @@ impl App {
             autosave_settings: None,
             prefs_path: None,
             prefs_writer: Default::default(),
+            prefs_write_warned: false,
             prefs_seen: None,
             ai_config: Default::default(),
             assistant: None,
@@ -1614,7 +1618,7 @@ impl App {
         self.hud.sync_view_prefs();
         if let Some(path) = self.prefs_path.clone() {
             if let Err(e) = crate::prefs::save_key(&path, saved.0, saved.1) {
-                self.hud.cmd.message(format!("Preferences: {e}"));
+                self.report_prefs_write_error(e);
             }
         }
         self.sync();
@@ -3156,6 +3160,15 @@ impl App {
     /// the command line (a failed write is retried on the next change).
     pub(crate) fn save_prefs_quietly(&mut self) {
         if let Err(e) = self.save_prefs_in_background() {
+            self.report_prefs_write_error(e);
+        }
+    }
+
+    /// A failed preferences write, said on the command line once per session: an
+    /// unwritable file otherwise repeats on every event and hides the real feedback
+    /// (run6 realenv/prefs_unwritable). Writes are still retried on the next change.
+    fn report_prefs_write_error(&mut self, e: String) {
+        if !std::mem::replace(&mut self.prefs_write_warned, true) {
             self.hud.cmd.message(format!("Preferences: {e}"));
         }
     }
@@ -3232,7 +3245,7 @@ impl App {
             self.hud.cmd.message(m);
         }
         if let Err(e) = self.save_prefs_in_background() {
-            self.hud.cmd.message(format!("Preferences: {e}"));
+            self.report_prefs_write_error(e);
         }
         // `mode` mirrors the active pane (picking and snapping follow what it shows).
         self.mode = self.scene.views[self.scene.active].mode;
@@ -16835,6 +16848,29 @@ mod exchange {
 #[cfg(test)]
 mod preferences {
     use super::tests::{app, typed};
+
+    /// An unwritable preferences file is reported once per session, not on every
+    /// event (run6 realenv/prefs_unwritable showed it ~25 times over real feedback).
+    #[test]
+    fn unwritable_prefs_warn_once() {
+        let dir = std::env::temp_dir().join(format!("nh-app-prefs-ro-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // A directory where the file belongs: every write fails, even as root.
+        let f = dir.join("preferences.json");
+        std::fs::create_dir_all(&f).unwrap();
+        let mut a = app();
+        a.load_prefs(f.clone());
+        for _ in 0..4 {
+            a.hud.toggle("ortho");
+            typed(&mut a, "\u{1b}");
+            a.wait_for_prefs_writer();
+            typed(&mut a, "\u{1b}");
+        }
+        let said = a.hud.cmd.transcript().join("\n");
+        let n = said.matches("could not be written").count();
+        assert_eq!(n, 1, "{said}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// A real session's settings live in the preferences file: changes are written
     /// back (other keys kept) and the next session starts with them.
