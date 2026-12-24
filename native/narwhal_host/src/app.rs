@@ -3127,6 +3127,21 @@ impl App {
                 crate::exact::tessellate("cylinder", &s, 1.0)?;
                 label(Geometry::Solid(s), h, doc, "cylinder")
             }
+            Effect::MeshSphere(r) => {
+                // #1223: the exact closed mesh (shared vertices on the typed
+                // sphere), stored as the document's triangle mesh.
+                let mesh = r.mesh()?;
+                let triangles = mesh.triangles();
+                label(
+                    Geometry::Mesh {
+                        vertices: mesh.vertices,
+                        triangles,
+                    },
+                    h,
+                    doc,
+                    "MeshSphere",
+                )
+            }
         }
     }
 
@@ -6358,6 +6373,35 @@ mod tests {
         );
         a.key(Key::Y, CTRL, "y");
         assert_eq!(a.scene.doc.objects.len(), 2, "same Redo history");
+    }
+
+    /// MeshSphere (#1223): typed centre/radius/counts create one closed mesh
+    /// object on the typed sphere; radius 0 creates nothing and names itself.
+    #[cfg(has_opennurbs)]
+    #[test]
+    fn mesh_sphere_typed_flow_creates_a_closed_mesh() {
+        let mut a = app();
+        typed(&mut a, "MeshSphere\n1,2,3\n2.5\n4\n8\n");
+        assert_eq!(a.scene.doc.objects.len(), 1, "{}", last(&a));
+        assert_eq!(last(&a), "Created MeshSphere");
+        match &a.scene.doc.objects[0].geometry {
+            Geometry::Mesh {
+                vertices,
+                triangles,
+            } => {
+                assert_eq!(vertices.len(), 26);
+                assert_eq!(triangles.len(), 48);
+                for v in vertices {
+                    let d =
+                        ((v[0] - 1.0).powi(2) + (v[1] - 2.0).powi(2) + (v[2] - 3.0).powi(2)).sqrt();
+                    assert!((d - 2.5).abs() <= 1e-9, "vertex {v:?} at {d}");
+                }
+            }
+            other => panic!("expected a mesh object, got {other:?}"),
+        }
+        typed(&mut a, "MeshSphere\n0,0,0\n0\n4\n8\n");
+        assert_eq!(a.scene.doc.objects.len(), 1, "radius 0 creates nothing");
+        assert!(last(&a).contains("radius must be positive"), "{}", last(&a));
     }
 
     #[test]

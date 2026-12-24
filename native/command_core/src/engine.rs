@@ -160,6 +160,8 @@ pub enum CommandId {
     /// The unified Extrude: curves and surfaces, straight or tapered, with the
     /// popup's parameters planned by `narwhal_pure_core::extrude_plan`.
     Extrude = 92,
+    /// #1223: a mesh sphere from centre and radius with vertical/around counts.
+    MeshSphere = 94,
 }
 
 impl CommandId {
@@ -253,6 +255,7 @@ impl CommandId {
             54 => Some(Self::Tube),
             91 => Some(Self::EvaluateUVPt),
             92 => Some(Self::Extrude),
+            94 => Some(Self::MeshSphere),
             _ => None,
         }
     }
@@ -1210,6 +1213,7 @@ impl CommandId {
             Self::Arc => crate::arc::descriptor(),
             Self::Curvature => curvature::descriptor(false),
             Self::EvaluateUVPt => evaluate_uv_pt::descriptor(EvaluateUvPtOptions::default()),
+            Self::MeshSphere => crate::mesh_sphere::descriptor(),
         }
     }
 }
@@ -1491,6 +1495,10 @@ pub enum EffectKind {
     /// selection order; `nc_session_effect_points` gives `[[distance, flags, taper_deg],
     /// unit direction]` (`EXTRUDE_CMD_*`; corners in bits 8-9).
     Extrude = 88,
+    /// A mesh sphere (#1223): `nc_session_effect_points` gives
+    /// `{center, x, y, z, {radius, vertical_count, around_count}}`;
+    /// reply/claim `point` is the center.
+    CreateMeshSphere = 90,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -1703,6 +1711,8 @@ pub enum Payload {
     Curves(Box<curve_cmds::CurveRequest>),
     /// One unified Extrude build: names, direction, distance and popup parameters.
     Extrude(extrude::ExtrudeCommandRequest),
+    /// One mesh sphere (#1223): centre, frame, radius and vertical/around counts.
+    CreateMeshSphere(crate::mesh_sphere::MeshSphereRequest),
     Execute(Vec<Arg>),
 }
 
@@ -1781,6 +1791,7 @@ impl Effect {
             Payload::EvaluateUVPt(_) => EffectKind::EvaluateUVPt,
             Payload::Curves(ref r) => r.kind(),
             Payload::Extrude(_) => EffectKind::Extrude,
+            Payload::CreateMeshSphere(_) => EffectKind::CreateMeshSphere,
             Payload::Execute(_) => EffectKind::Execute,
         }
     }
@@ -3229,6 +3240,21 @@ impl Session {
                     Some(CommandId::EvaluateUVPt) => {
                         match evaluate_uv_pt::build_request(&self.protocol) {
                             Ok(req) => Payload::EvaluateUVPt(req),
+                            Err(reason) => {
+                                self.state = State::Finished;
+                                let reply = self.reply(
+                                    request,
+                                    Transition::Cancelled,
+                                    Some(reason),
+                                    clear_selection,
+                                );
+                                return (self, reply);
+                            }
+                        }
+                    }
+                    Some(CommandId::MeshSphere) => {
+                        match crate::mesh_sphere::build_request(&self.protocol, &self.cplane) {
+                            Ok(req) => Payload::CreateMeshSphere(req),
                             Err(reason) => {
                                 self.state = State::Finished;
                                 let reply = self.reply(
@@ -6698,6 +6724,7 @@ impl Session {
             ],
             Payload::CreateArcBlend(ref request) => request.rows(),
             Payload::ConvertToSingleSpans(ref request) => request.rows(),
+            Payload::CreateMeshSphere(ref request) => request.rows(),
             Payload::CreateRectangle(corners, radius) => {
                 let mut pts = corners.to_vec();
                 if let Some(r) = radius {

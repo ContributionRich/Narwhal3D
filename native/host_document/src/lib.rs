@@ -2061,6 +2061,24 @@ pub mod build {
         }
         Ok(ffi::build_poly_curve(&plan)?.into())
     }
+    /// A mesh object (ON_Mesh): `faces` holds four indices per face and a
+    /// triangle repeats its last index (`[a, b, c, c]`), as `ffi::build_mesh`
+    /// archives it. Vertices are stored single-precision, as openNURBS does.
+    pub fn mesh(vertices: &[[f64; 3]], faces: &[[u32; 4]]) -> Result<Arc<[u8]>> {
+        if vertices.is_empty() || faces.is_empty() {
+            return Err(Error::new("a mesh needs vertices and faces"));
+        }
+        if vertices.iter().flatten().any(|v| !v.is_finite()) {
+            return Err(Error::new("a mesh needs finite coordinates"));
+        }
+        let count = vertices.len() as u32;
+        if faces.iter().flatten().any(|&i| i >= count) {
+            return Err(Error::new("a mesh face names a missing vertex"));
+        }
+        let flat: Vec<f64> = vertices.iter().flatten().copied().collect();
+        let quads: Vec<u32> = faces.iter().flatten().copied().collect();
+        Ok(ffi::build_mesh(&flat, &quads)?.into())
+    }
     /// A point object (ON_Point).
     pub fn point(p: [f64; 3]) -> Result<Arc<[u8]>> {
         if p.iter().any(|v| !v.is_finite()) {

@@ -30,7 +30,7 @@ fn boolean(op: &'static str, names: Vec<String>, delete_input: bool) -> Effect {
     }
 }
 
-pub const NATIVE_HOST_COMMANDS: [CommandId; 79] = [
+pub const NATIVE_HOST_COMMANDS: [CommandId; 80] = [
     CommandId::Point,
     CommandId::Hide,
     CommandId::Lock,
@@ -110,6 +110,7 @@ pub const NATIVE_HOST_COMMANDS: [CommandId; 79] = [
     CommandId::MoveEdge,
     CommandId::Sweep2,
     CommandId::EvaluateUVPt,
+    CommandId::MeshSphere,
 ];
 
 /// The named refusal for a catalog command the native host does not run yet.
@@ -246,6 +247,9 @@ pub enum Effect {
     /// EvaluateUVPt: report the exact (u, v) at the picked point, optionally
     /// creating a point there (`create_point`) as one Undo step.
     EvaluateUVPt(EvaluateUvPtRequest),
+    /// MeshSphere (#1223): the validated centre, frame, radius and counts; the
+    /// exact mesh is built by `MeshSphereRequest::mesh` as it is performed.
+    MeshSphere(narwhal_command_core::mesh_sphere::MeshSphereRequest),
     Corner {
         chamfer: bool,
         request: narwhal_command_core::fillet::CornerRequest,
@@ -377,9 +381,11 @@ impl Runner {
             native_polyline: true,
             ..Default::default()
         });
-        // EvaluateUVPt is registered ahead of the reference app's UI menu, so the
-        // measured registry dump has no row for it; the native catalog exposes it.
+        // EvaluateUVPt and MeshSphere are registered ahead of the reference app's UI
+        // menu, so the measured registry dump has no row for them; the native
+        // catalog exposes them.
         catalog.register(Provider::Commands, "EvaluateUVPt");
+        catalog.register(Provider::Commands, "MeshSphere");
         Self {
             catalog,
             active: None,
@@ -731,6 +737,7 @@ impl Runner {
                         chamfer: true,
                         bevel,
                     }),
+                    Payload::CreateMeshSphere(request) => Some(Effect::MeshSphere(request)),
                     Payload::TranslateObjects(n, v) => Some(Effect::Move(n, v)),
                     Payload::CopyObjects(n, v) => Some(Effect::Copy(n, v)),
                     Payload::BooleanUnion {
@@ -1349,6 +1356,44 @@ mod tests {
             }
             other => panic!("expected an EvaluateUVPt effect, got {other:?}"),
         }
+    }
+
+    /// MeshSphere (#1223) runs its session and emits the mesh request; a zero
+    /// radius changes nothing and names the radius.
+    #[test]
+    fn mesh_sphere_emits_its_effect_and_refuses_zero_radius() {
+        let mut r = Runner::new();
+        r.start("MeshSphere").expect("catalogued");
+        assert_eq!(r.active_name(), Some("MeshSphere"));
+        r.feed(Input::Text("1,2,3"));
+        r.feed(Input::Text("2.5"));
+        r.feed(Input::Text("4"));
+        let s = r.feed(Input::Text("8"));
+        match s.effect {
+            Some(Effect::MeshSphere(req)) => {
+                assert_eq!(req.center, [1.0, 2.0, 3.0]);
+                assert_eq!(req.radius, 2.5);
+                assert_eq!(req.vertical_count, 4);
+                assert_eq!(req.around_count, 8);
+            }
+            other => panic!("expected a MeshSphere effect, got {other:?}"),
+        }
+
+        let mut r = Runner::new();
+        r.start("MeshSphere").unwrap();
+        r.feed(Input::Text("0,0,0"));
+        r.feed(Input::Text("0"));
+        r.feed(Input::Text("4"));
+        let s = r.feed(Input::Text("8"));
+        assert_eq!(s.effect, None);
+        assert!(
+            s.messages
+                .iter()
+                .any(|m| m.contains("radius must be positive")),
+            "messages: {:?}",
+            s.messages
+        );
+        assert_eq!(r.active_name(), None);
     }
 
     #[test]
