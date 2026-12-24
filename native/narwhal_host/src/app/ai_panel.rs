@@ -336,10 +336,10 @@ impl App {
             else {
                 break;
             };
-            let answer = if kind == "frame_objects" {
-                self.ai_frame_objects(&args)
-            } else {
-                self.ai_select_objects(&args)
+            let answer = match kind {
+                "frame_objects" => self.ai_frame_objects(&args),
+                "create_box" => self.ai_create_box(&args),
+                _ => self.ai_select_objects(&args),
             };
             let facts = self.host_facts();
             let (Some(ai), Some(auth)) = (self.assistant.as_mut(), self.history.authority.as_mut())
@@ -387,6 +387,102 @@ impl App {
     /// MEASURED ai_modeling.py `select_objects`: the session plans the selection from the
     /// current selection, the requested objects' state and the layer table; the App
     /// selects exactly the planned objects. No camera, geometry or Undo change.
+    /// Creates one approved AI box (MEASURED ai_box.publish): the live context must still
+    /// equal the approved one, the box is the Box command's exact solid at the approved
+    /// world origin and size (world axes), named `Box<n>`, as ONE Undo record "AI Box";
+    /// unless it measures as an airtight solid of exactly six PLANE faces it is taken
+    /// back out and nothing is published.
+    fn ai_create_box(&mut self, approved: &Value) -> Result<Value, String> {
+        if approved["status"] != "approved_box" {
+            return Err("box_approval_required".into());
+        }
+        let (expected, args) = (&approved["context"], &approved["arguments"]);
+        let facts = self.host_facts();
+        let current = match (self.assistant.as_ref(), self.history.authority.as_ref()) {
+            (Some(ai), Some(auth)) => ai.box_context(&auth.doc, &facts),
+            _ => return Err("box_document_changed".into()),
+        };
+        if &current != expected {
+            return Err("box_context_stale".into());
+        }
+        let three = |v: &Value| -> Option<[f64; 3]> {
+            let a = v.as_array().filter(|a| a.len() == 3)?;
+            let n: Vec<f64> = a.iter().filter_map(Value::as_f64).collect();
+            (n.len() == 3 && n.iter().all(|x| x.is_finite())).then(|| [n[0], n[1], n[2]])
+        };
+        let (Some(o), Some(d)) = (three(&args["origin"]), three(&args["size"])) else {
+            return Err("invalid_box_arguments".into());
+        };
+        let world = narwhal_command_core::protocol::CPlane {
+            origin: o,
+            x: [1.0, 0.0, 0.0],
+            y: [0.0, 1.0, 0.0],
+            z: [0.0, 0.0, 1.0],
+        };
+        let previous = self
+            .history
+            .authority
+            .as_ref()
+            .map(|a| a.edit_label.clone());
+        let before = self.history.authority.as_ref().map(|a| a.doc.undo_count());
+        self.history.set_label("AI Box");
+        let made = self.perform(crate::commands::Effect::Box(
+            o,
+            [o[0] + d[0], o[1] + d[1], o[2]],
+            d[2],
+            world,
+        ));
+        if let Some(l) = previous {
+            self.history.set_label(&l);
+        }
+        let (name, _) = made?;
+        let auth = self
+            .history
+            .authority
+            .as_mut()
+            .ok_or("box_document_changed")?;
+        let id = auth
+            .doc
+            .object_ids()
+            .iter()
+            .rev()
+            .copied()
+            .find(|id| {
+                auth.doc
+                    .object(*id)
+                    .is_some_and(|o| o.attributes.name == name)
+            })
+            .ok_or("box_publication_failed")?;
+        let measured = auth
+            .doc
+            .exact_shape_of(id)
+            .and_then(hd::Master::measure)
+            .map(|m| m.summary);
+        let volume = match &measured {
+            Ok(m)
+                if m.get("airtight") == Some(&json!(true))
+                    && m.get("face_types") == Some(&json!({"PLANE":6})) =>
+            {
+                m.get("volume").and_then(Value::as_f64)
+            }
+            _ => None,
+        };
+        let Some(volume) = volume.filter(|v| v.is_finite() && *v > 0.0) else {
+            // Never publish an unverified box: take the record back out.
+            if Some(auth.doc.undo_count()) != before {
+                let _ = auth.doc.undo();
+            }
+            let _ = self.refresh_display();
+            return Err("box_geometry_verification_failed".into());
+        };
+        Ok(
+            json!({"object_id":id.to_uuid_string(),"name":name,"operation":"box",
+            "created":true,"origin":args["origin"],"size":args["size"],
+            "units":expected["units"],"closed_solid":true,"face_types":{"PLANE":6},
+            "volume":volume,"undo":"AI Box"}),
+        )
+    }
+
     fn ai_select_objects(&mut self, args: &Value) -> Result<Value, String> {
         const MAX_SCAN: usize = 10_000;
         const MAX_SELECTION: usize = 64;
@@ -824,6 +920,138 @@ mod tests {
         settle(&mut a);
         assert_eq!(objects(&a), 1, "built without Approve");
         assert!(a.hud.chrome_state.ai.review.is_none());
+    }
+
+    /// An AI box (MEASURED ai_box.publish): nothing until the card is approved, even
+    /// with Build on; Approve creates ONE exact solid (six PLANE faces, airtight, the
+    /// closed-form volume) named `Box<n>` at the approved world origin, as ONE Undo
+    /// record "AI Box", and the model gets the receipt; Undo removes it.
+    #[test]
+    fn an_approved_ai_box_is_one_exact_solid_and_one_undo_record() {
+        let mut a = app();
+        a.hud.chrome_state.dock_tab = DockTab::AiAssistant;
+        a.ai_action(&ChromeAction::AiToggleSettings).unwrap();
+        a.ai_action(&ChromeAction::AiToggleConsent).unwrap();
+        a.hud.chrome_state.ai.model = "m".into();
+        a.ai_action(&ChromeAction::AiSaveSettings).unwrap();
+        a.ai_action(&ChromeAction::AiToggleBuild).unwrap();
+        let fake = Arc::new(Fake(
+            Mutex::new(vec![
+                wire("Done.", &[]),
+                wire(
+                    "Proposing.",
+                    &[(
+                        "bx",
+                        "narwhal_create_box",
+                        json!({"origin":[1,2,3],"size":[4,5,6]}),
+                    )],
+                ),
+            ]),
+            Mutex::new(Vec::new()),
+        ));
+        a.ai_transport = Some(fake.clone());
+        a.hud.chrome_state.ai.message = "a box".into();
+        a.ai_action(&ChromeAction::AiSend).unwrap();
+        settle(&mut a);
+        assert_eq!(objects(&a), 0, "Build mode never approves a box card");
+        let card = a.hud.chrome_state.ai.review.clone().unwrap_or_default();
+        assert!(card.starts_with("Create this box?"), "{card}");
+        let undos = a.history.authority.as_ref().unwrap().doc.undo_count();
+        let c = a.ai_action(&ChromeAction::AiDecide(true)).unwrap();
+        assert!(c.upload, "the display is refreshed");
+        assert_eq!(objects(&a), 1);
+        assert_eq!(a.scene.doc.objects.len(), 1, "the viewport shows it");
+        let auth = a.history.authority.as_ref().unwrap();
+        assert_eq!(auth.doc.undo_count(), undos + 1, "one Undo record");
+        let id = auth.doc.object_ids()[0];
+        let o = auth.doc.object(id).unwrap();
+        assert_eq!(o.attributes.name, "Box1");
+        let m = hd::Master::measure(auth.doc.exact_shape_of(id).unwrap()).unwrap();
+        assert_eq!(m.summary["face_types"], json!({"PLANE":6}));
+        assert_eq!(m.summary["airtight"], json!(true));
+        let v = m.summary["volume"].as_f64().unwrap();
+        assert!((v - 120.0).abs() < 1e-9, "{v}");
+        let b: Vec<f64> = serde_json::from_value(m.summary["bounds"].clone()).unwrap();
+        for (got, want) in b.iter().zip([1.0, 2.0, 3.0, 5.0, 7.0, 9.0]) {
+            assert!((got - want).abs() < 1e-6, "{b:?}");
+        }
+        assert_eq!(
+            a.history.authority.as_ref().unwrap().edit_label,
+            "",
+            "label restored"
+        );
+        settle(&mut a);
+        let p = &a.hud.chrome_state.ai;
+        assert!(p.review.is_none());
+        assert!(
+            p.lines
+                .contains(&("status".into(), "Created Box1. Undo: AI Box.".into())),
+            "{:?}",
+            p.lines
+        );
+        assert!(
+            p.lines.contains(&("assistant".into(), "Done.".into())),
+            "{:?}",
+            p.lines
+        );
+        let body = fake.1.lock().unwrap()[1].to_string();
+        for want in [
+            r#"\"operation\":\"box\""#,
+            r#"\"undo\":\"AI Box\""#,
+            r#"\"face_types\":{\"PLANE\":6}"#,
+            r#"\"name\":\"Box1\""#,
+        ] {
+            assert!(body.contains(want), "{want} in {body}");
+        }
+        let doc = &mut a.history.authority.as_mut().unwrap().doc;
+        assert_eq!(doc.undo_name(), Some("AI Box"));
+        doc.undo().unwrap();
+        assert_eq!(doc.object_ids().len(), 0, "Undo removes it");
+    }
+
+    /// An approval whose context no longer matches the live document (another change,
+    /// another layer) creates nothing (MEASURED ai_box.publish `box_context_stale`).
+    #[test]
+    fn a_stale_ai_box_approval_creates_nothing() {
+        let mut a = app();
+        let fake = Arc::new(Fake(
+            Mutex::new(vec![wire("ok", &[])]),
+            Mutex::new(Vec::new()),
+        ));
+        a.ai_transport = Some(fake);
+        a.hud.chrome_state.dock_tab = DockTab::AiAssistant;
+        a.ai_action(&ChromeAction::AiToggleSettings).unwrap();
+        a.ai_action(&ChromeAction::AiToggleConsent).unwrap();
+        a.hud.chrome_state.ai.model = "m".into();
+        a.ai_action(&ChromeAction::AiSaveSettings).unwrap();
+        a.hud.chrome_state.ai.message = "hi".into();
+        a.ai_action(&ChromeAction::AiSend).unwrap();
+        settle(&mut a);
+        let facts = a.host_facts();
+        let live = a
+            .assistant
+            .as_ref()
+            .unwrap()
+            .box_context(&a.history.authority.as_ref().unwrap().doc, &facts);
+        let mut stale = live.clone();
+        stale["tolerance"] = json!(0.5);
+        let approved = |c: &Value| {
+            json!({"status":"approved_box","context":c,
+                "arguments":{"origin":[0.0,0.0,0.0],"size":[1.0,1.0,1.0]}})
+        };
+        assert_eq!(
+            a.ai_create_box(&approved(&stale)),
+            Err("box_context_stale".to_string())
+        );
+        let mut not_approved = approved(&live);
+        not_approved["status"] = json!("rejected");
+        assert!(a.ai_create_box(&not_approved).is_err());
+        assert_eq!(objects(&a), 0);
+        assert!(
+            a.ai_create_box(&approved(&live)).is_ok(),
+            "the live context creates it"
+        );
+        assert_eq!(objects(&a), 1);
     }
 
     /// P-G5: a pasted multi-line message is edited mid-text, Shift-selected, copied
