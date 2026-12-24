@@ -1,5 +1,6 @@
 //! OURS: opt-in read-only Narwhal tools over the official MCP SDK.
 //! Public protocol/security runs here; Blender sees only bounded metadata requests.
+mod mcp_launcher;
 mod policy;
 mod protocol;
 
@@ -549,6 +550,12 @@ impl ServerHandler for Server {
 }
 
 fn main() {
+    // `--mcp-launch`: the trusted stdio launcher (replaces scripts/narwhal_mcp.py's
+    // Unix launcher): starts one visible native host and this server on its channel.
+    let all: Vec<String> = std::env::args().skip(1).collect();
+    if all.first().map(String::as_str) == Some(mcp_launcher::CLI_FLAG) {
+        std::process::exit(mcp_launcher::run_cli(&all[1..]));
+    }
     // Bounded launcher-policy modes:
     // - `--windows-mcp-supervisor` (or `windows-mcp-supervisor`): Windows
     //   authenticated loopback relay and bounded child supervisor. Checked first
