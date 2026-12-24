@@ -51,6 +51,7 @@ use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 
 mod reads;
+mod sections;
 
 /// `(id, label)` in the Blender host's order (MEASURED ai_assistant.PROVIDERS).
 pub const PROVIDERS: [(&str, &str); 4] = [
@@ -661,6 +662,25 @@ impl Assistant {
                     | "recipe_lineage"),
                 ) => {
                     let row = self.exact_read(doc, facts, &call.id, kind, &plan["arguments"]);
+                    self.rows.push(row);
+                }
+                Some("loft_input_report") => {
+                    // MEASURED ai_assistant.py read_tool_result: any failure is
+                    // `loft_input_report_unavailable`.
+                    let before = self.auto.modeling_context(doc, facts);
+                    let after = || self.auto.modeling_context(doc, facts);
+                    let row = match sections::loft_input_report(
+                        self.handle,
+                        doc,
+                        &before,
+                        after,
+                        &plan["arguments"],
+                    ) {
+                        Ok(v) => json!({"call_id":call.id,"output":v,"is_error":false}),
+                        Err(_) => json!({"call_id":call.id,
+                            "output":{"code":"loft_input_report_unavailable","available":false},
+                            "is_error":true}),
+                    };
                     self.rows.push(row);
                 }
                 other => {
@@ -2150,5 +2170,54 @@ pub(crate) mod tests {
         );
         let i = tool_result(&fake, "i");
         assert_eq!(i["output"]["code"], "not_implemented_in_native_host", "{i}");
+    }
+
+    /// MEASURED ai_modeling.py loft_input_report: each section's exact curve facts, in
+    /// the owner's order; a non-curve section makes the whole read unavailable.
+    #[test]
+    fn loft_input_reports_read_the_exact_sections() {
+        let mut doc = crate::authority::Authority::new().unwrap().doc;
+        let open =
+            hd::build::nurbs_curve(3, false, 2, 2, &[3.0, 0.0, 1.0, 4.0, 0.0, 1.0], &[0.0, 1.0])
+                .unwrap();
+        let ids = add(
+            &mut doc,
+            &[circle(2.0, 0.0), circle(1.0, 3.0), open, cube(9.0, 1.0)],
+        );
+        let fake = run(
+            &mut doc,
+            "0000000000000000000000000000ae04",
+            &[
+                (
+                    "a",
+                    "narwhal_loft_input_report",
+                    json!({"sections":[ids[0], ids[1]]}),
+                ),
+                (
+                    "b",
+                    "narwhal_loft_input_report",
+                    json!({"sections":[ids[1], ids[2]], "sample_count":8}),
+                ),
+                (
+                    "c",
+                    "narwhal_loft_input_report",
+                    json!({"sections":[ids[0], ids[3]]}),
+                ),
+            ],
+        );
+        let a = tool_result(&fake, "a");
+        assert_eq!(a["is_error"], false, "{a}");
+        let o = &a["output"];
+        assert_eq!(o["section_order"], json!([ids[0], ids[1]]), "{o}");
+        assert_eq!(o["sample_count"], 16, "{o}");
+        assert_eq!(o["mixed_open_closed"], false, "{o}");
+        assert_eq!(o["has_unavailable_detail"], false, "{o}");
+        let b = tool_result(&fake, "b");
+        assert_eq!(b["is_error"], false, "{b}");
+        assert_eq!(b["output"]["mixed_open_closed"], true, "{b}");
+        assert_eq!(b["output"]["sample_count"], 8, "{b}");
+        let c = tool_result(&fake, "c");
+        assert_eq!(c["is_error"], true, "{c}");
+        assert_eq!(c["output"]["code"], "loft_input_report_unavailable", "{c}");
     }
 }
