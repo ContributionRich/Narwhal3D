@@ -49,7 +49,7 @@ extern "C" {
 #define NC_COMMAND_CIRCLE 13u /* #220: exact circles, size/2Point/3Point/Vertical modes; Deformable/Tangent: host */
 #define NC_COMMAND_FILLET_EDGE 24u  /* #232: every option native; the host answers geometry queries with NC_BEVEL_OP_* */
 #define NC_COMMAND_CHAMFER_EDGE 25u /* #232: as FILLET_EDGE, one distance per edge */
-#define NC_COMMAND_BOX 14u    /* #487: corner, other corner or length/width, height; Diagonal/3Point/Vertical/Center: host */
+#define NC_COMMAND_BOX 14u    /* #487: corner, other corner or length/width, height; #221: Diagonal, 3Point, EdgeMidpoint, Vertical, Center */
 #define NC_COMMAND_CYLINDER 15u /* #488: base, radius/diameter, end and sticky defaults in the active CPlane; construction modes: host */
 #define NC_COMMAND_ARC 16u /* #322: Center, StartPoint, ThroughPoint, Direction, Midpoint; Tangent: host */
 #define NC_COMMAND_POLYGON 19u /* #321: Inscribed/Circumscribed, Edge/Flip, Star/Enter-auto; Vertical/AroundCurve unimplemented */
