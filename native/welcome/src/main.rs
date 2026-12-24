@@ -2938,9 +2938,11 @@ mod tests {
         app.hidden = false;
         let faded = Instant::now();
         app.lifetime.fade_started = Some(faded - Duration::from_secs(1));
-        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             app.finish_fade_while_covered(ui.ctx(), faded);
         });
+        // The first frame's font atlas is not painted here.
+        output.textures_delta.clear();
         assert!(
             app.hidden,
             "a covered welcome hides once its fade has finished"

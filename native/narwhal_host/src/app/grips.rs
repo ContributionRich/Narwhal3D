@@ -307,6 +307,7 @@ mod tests {
 
     /// MEASURED parity creation/sphere_mouse/04: a selected sphere draws its view
     /// silhouette (the rim circle) in the selection yellow; unselected, no yellow rim.
+    #[cfg(feature = "exact")] // Sphere needs the OCCT kernel.
     #[test]
     fn a_selected_sphere_draws_a_yellow_silhouette() {
         let mut a = four_views();
@@ -345,6 +346,7 @@ mod tests {
 
     /// MEASURED today's `bridge.control_points` (curves only) and parity
     /// creation/sphere_mouse/04: a selected sphere shows no automatic grips.
+    #[cfg(feature = "exact")] // Sphere needs the OCCT kernel.
     #[test]
     fn a_selected_sphere_shows_no_automatic_grips() {
         let mut a = four_views();

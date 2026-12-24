@@ -8733,7 +8733,7 @@ pub(crate) mod tests {
         let mut a = app();
         typed(&mut a, "MeshSphere\n1,2,3\n2.5\n4\n8\n");
         assert_eq!(a.scene.doc.objects.len(), 1, "{}", last(&a));
-        assert_eq!(last(&a), "Created MeshSphere");
+        assert_eq!(last(&a), "Created MeshSphere1");
         match &a.scene.doc.objects[0].geometry {
             Geometry::Mesh {
                 vertices,

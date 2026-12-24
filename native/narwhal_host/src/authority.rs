@@ -190,7 +190,9 @@ impl Authority {
         // .3dm's plain breps and extrusions are adopted as exact masters (see
         // host_document open_parity).
         doc.assign_app_names();
-        if !is_narwhal(path) {
+        // Only an `exact` host can edit an OCCT master, so without it a plain brep
+        // stays a drawn brep (moved and saved as before) instead of a frozen master.
+        if !is_narwhal(path) && cfg!(feature = "exact") {
             let (adopted, declined) = doc.adopt_exact_masters();
             // bridge.rehydrate_document: a recorded master that could not be restored
             // but whose own faces adopt is restored, not lost.

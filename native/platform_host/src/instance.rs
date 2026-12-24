@@ -426,7 +426,7 @@ mod tests {
         assert_eq!(used, good);
         drop(primary);
         assert!(
-            claim_first(&[bad.clone()]).is_err(),
+            claim_first(std::slice::from_ref(&bad)).is_err(),
             "no usable folder is an error"
         );
         fs::set_permissions(&lock, fs::Permissions::from_mode(0o644)).unwrap();

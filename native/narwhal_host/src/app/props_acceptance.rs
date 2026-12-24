@@ -525,6 +525,8 @@ fn opened_3dm_is_named_and_adopted_like_today() {
 
 /// MEASURED today's Properties for a Picture (today_lib picture mode, a 40x20 PNG at
 /// 0,0,0 to 10,10,0): a one-face picture frame with no master and no recipe.
+// Face/edge counts need the exact kernel (`props::solid_rows`).
+#[cfg(feature = "exact")]
 #[test]
 fn properties_picture_rows_are_todays() {
     let (mut app, dir) = host("picture");

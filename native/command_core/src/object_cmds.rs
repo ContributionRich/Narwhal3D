@@ -561,7 +561,7 @@ impl Curve {
 
     fn valid(&self) -> bool {
         self.order >= 2
-            && self.cvs.len() % 4 == 0
+            && self.cvs.len().is_multiple_of(4)
             && self.count() >= self.order
             && self.knots.len() == self.count() + self.order - 2
     }
@@ -657,9 +657,9 @@ pub fn derivatives(c: &Curve, t: f64, k: usize) -> Option<Vec<P3>> {
         }
     }
     let mut fac = p as f64;
-    for kk in 1..=k.min(p) {
-        for j in 0..=p {
-            ders[kk][j] *= fac;
+    for (kk, row) in ders.iter_mut().enumerate().take(k.min(p) + 1).skip(1) {
+        for d in row.iter_mut().take(p + 1) {
+            *d *= fac;
         }
         fac *= (p - kk) as f64;
     }
