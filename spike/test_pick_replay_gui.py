@@ -21,7 +21,7 @@ selection, and could click the maximize corner then reuse destroyed pane handles
 Completing setup and excluding chrome is necessary before diagnosing pick math.
 The synthetic mode writes 27 exact box BReps through the rhino3dm host API.
 
-The model file is the owner's and is never committed: pass it with --file. Launcher follows
+The model file is private and is never committed: pass it with --file. Launcher follows
 test_selection_menu_gui.py: fresh HOME/settings, shared GUI lock, 4G/no swap, 240s timeout.
 """
 import json

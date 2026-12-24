@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The viewport title menu. MEASURED (help: user_interface/rhino_window, "Viewport
+//! The viewport title menu. MEASURED (help: user interface, main window, "Viewport
 //! title"): each viewport is titled at its upper left; clicking the title activates the
 //! viewport without deselecting objects, and a right click on the title shows the menu
 //! of view management commands. The rows here are the ones the native host implements

@@ -217,7 +217,7 @@ pub(super) fn sweep1_freeform(doc: &Document, r: &SurfaceRequest) -> Result<Geom
     super::exact_solid("Sweep1", recipe).map_err(fail)
 }
 
-/// Rhino `IsLinear(1e-9)`: every control point on the chord of the first and last.
+/// openNURBS `IsLinear(1e-9)`: every control point on the chord of the first and last.
 fn is_linear(c: &NurbsCurve) -> bool {
     let p: Vec<P3> = c
         .cvs

@@ -195,7 +195,7 @@ Root-cause attempt (MEASURED 2026-12-20, all 584 patches, `v584` variant; UNRESO
 Neither path is shown to be geometrically wrong: the stateless volume equals the
 unpatched kernel's, and the session's differs by 2e-6 relative. The six patches stay out.
 
-Root cause FOUND (MEASURED 2026-12-20, K2 round 3): it was our map orientation, not the
+Root cause FOUND (MEASURED 2026-12-20, K2 step 3): it was our map orientation, not the
 kernel. `TopExp::MapShapes` keys each sub-shape as first met, so the stateless source held
 7 faces, 10 edges and 9 vertices of the fixture REVERSED, while the commit copy
 (`BRepBuilderAPI_Copy::ModifiedShape`) held all of them FORWARD. Copy-then-prepare gave the
@@ -231,7 +231,7 @@ the patched kernel: 1 of 400), so not attributed to the patches. `test_boolean_m
 the patched headers and libraries): all test binaries pass, 417 + 1 ignored in the
 library, identical counts to the official kernel.
 
-### All 584 patches (2026-12-20, K2 round 4)
+### All 584 patches (2026-12-20, K2 step 4)
 
 Owner decision: keep every recommended patch, including the six above, now that the
 move-source orientation bug is fixed. The series was regenerated from MitCad commit

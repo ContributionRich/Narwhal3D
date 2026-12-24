@@ -99,7 +99,7 @@ def refused_sets():
     ctx.undo.begin("Mirror")
     copy_set(ctx, refuse="Src B")
     check(ctx.where() == START and ctx.undo.recording,
-          "in a fresh record: no copy is left and the record is still its owner's", ctx.where())
+          "in a fresh record: no copy is left and the record still belongs to its object", ctx.where())
     ctx.undo.end()
     check(ctx.undo.undo_names() == [], "in a fresh record: the set left nothing to undo",
           ctx.undo.undo_names())

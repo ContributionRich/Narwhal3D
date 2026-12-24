@@ -11363,7 +11363,7 @@ class MoveCmd(_NativeTransformFamily, _NativeEffectCommand, _FromToTransformCmd)
         try:
             result = super().feed(text, ctx)
         except native_command.Unsupported:
-            # Compatibility handoff: close the native session and replay typed lines.
+            # Compatibility switch: close the native session and replay typed lines.
             # When objects were selected in the viewport post-begin, super().begin(ctx)
             # consumes ctx.selected_objects() and advances step_index past 0, so skip the
             # recorded step-0 selection inputs instead of replaying "" onto the FROM step.

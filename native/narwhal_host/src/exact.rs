@@ -5,7 +5,7 @@
 //! BinTools master blob. `native/host_scene` replays/decodes it in OCCT and tessellates
 //! trimmed faces (holes included), unique edges and trimmed isocurves for the current
 //! view scale. Those meshes and polylines only draw, pick and depth-test; they are never
-//! saved, measured or used as the solid (AGENTS.md rule 0).
+//! saved, measured or used as the solid (the exact-geometry rule).
 //!
 //! Built without the `exact` feature (no OCCT), every solid refuses by name instead of
 //! drawing something else.

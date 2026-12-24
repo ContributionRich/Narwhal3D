@@ -33,7 +33,7 @@ pub struct Shaded {
     pub normals: Vec<P3>,
     pub triangles: Vec<[u32; 3]>,
     pub owner: Vec<u32>,
-    /// Per triangle: a block-instance member's own resolved colour (None: the owner's).
+    /// Per triangle: a block-instance member's own resolved colour (None: the owning object's).
     pub tint: Vec<Option<[u8; 4]>>,
     pub(crate) index: Lazy<Triangles>,
 }
@@ -44,7 +44,7 @@ pub struct Wires {
     pub points: Vec<P3>,
     pub offsets: Vec<u64>,
     pub owner: Vec<u32>,
-    /// Per polyline: a block-instance member's own resolved colour (None: the owner's).
+    /// Per polyline: a block-instance member's own resolved colour (None: the owning object's).
     pub tint: Vec<Option<[u8; 4]>>,
     pub(crate) index: Lazy<Lines>,
 }

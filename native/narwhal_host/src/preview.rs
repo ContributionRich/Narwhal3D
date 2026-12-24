@@ -2,7 +2,7 @@
 //! Shaded DRAG previews (display only, never geometry): the selection's display
 //! triangles under the running Gumball matrix, and a Gumball extrusion's side strips.
 //! They are rebuilt from the display mesh on every pointer move; the exact edit happens
-//! at release (AGENTS.md rule 0: a viewport mesh only draws).
+//! at release (the exact-geometry rule: a viewport mesh only draws).
 use crate::tess::{Shaded, Wires, P3};
 
 /// A disposable draw layer, deliberately not a document object or geometry archive.

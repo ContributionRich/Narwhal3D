@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The viewport context menu (right button held) and the middle-button popup menu.
 //!
-//! MEASURED (help: user_interface/rhino_window): "One of the three context menus
+//! MEASURED (help: user interface, main window): "One of the three context menus
 //! appears when you click, hold, and release the right mouse button in a viewport" --
 //! the Viewport menu with nothing selected, the Object menu with objects selected, the
 //! Control Point menu with control points selected. The rows and their order are the

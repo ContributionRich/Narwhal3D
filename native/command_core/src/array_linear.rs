@@ -2,7 +2,7 @@
 //!
 //! `ArrayLinear`: copies of the selected objects spaced along one reference vector.
 //!
-//! MEASURED (round 08 R29, `docs/measured/COMMAND_RESEARCH_LIVE_GEN21.md`): select the
+//! MEASURED (research R29, `docs/measured/COMMAND_RESEARCH_LIVE_GEN21.md`): select the
 //! objects and Enter, `Number of items <2>:`, `First reference point ( Number=4 Preview=Yes ):`,
 //! `Second reference point ( Number=4 Preview=Yes ):`; the second click creates at once
 //! (there is no accept step). The count includes the original, so `Number=4` makes three

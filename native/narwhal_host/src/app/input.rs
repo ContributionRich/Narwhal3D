@@ -149,7 +149,7 @@ impl App {
         self.key(Key::Ret, 0, "")
     }
 
-    /// MEASURED (help: user_interface/rhino_window, "Gumball pane"): "Right-click the
+    /// MEASURED (help: user interface, main window, "Gumball pane"): "Right-click the
     /// pane to show the Gumball menu."
     pub(super) fn status_gumball_menu(&mut self) -> Option<Changed> {
         let (x, y) = self.cursor?;

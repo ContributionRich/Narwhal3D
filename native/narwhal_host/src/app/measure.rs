@@ -7,7 +7,7 @@
 //! RemoveFromGroupCmd, SetGroupNameCmd, UngroupAllCmd): the same prompts and the same
 //! report lines (`_measured`, `_centroid_line`, `bounding_boxes.report`).
 //!
-//! Every number is measured on the EXACT geometry (AGENTS.md rule 0): surfaces, polysurfaces
+//! Every number is measured on the EXACT geometry (the exact-geometry rule): surfaces, polysurfaces
 //! and solids by OCCT's mass properties on the object's exact shape (its master or exact
 //! brep form, geometry_core), curves by Gauss-Legendre quadrature on the exact NURBS
 //! (pure_core `nurbs_curve_length`). A display mesh is never measured.

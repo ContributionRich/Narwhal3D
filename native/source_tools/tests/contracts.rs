@@ -84,6 +84,19 @@ fn privacy_secrets_and_modes() {
         .any(|e| e.contains("symlinks")));
 }
 #[test]
+fn owner_index_identifiers_are_code_only() {
+    let r = root();
+    let c = config();
+    let own = ["own", "er"].concat();
+    let code = format!("pub struct S {{\n    pub {own}: Vec<u32>,\n}}\nfn f({own}: u32) {{}}\n");
+    let prose = format!("// {own}: said so\n");
+    let listed = "native/narwhal_host/src/tess.rs";
+    let got = audit_entries(&r, &one(listed, code.as_bytes()), false, &c);
+    assert!(got.is_empty(), "{got:?}");
+    assert!(!audit_entries(&r, &one(listed, prose.as_bytes()), false, &c).is_empty());
+    assert!(!audit_entries(&r, &one("native/other/src/lib.rs", code.as_bytes()), false, &c).is_empty());
+}
+#[test]
 fn syntactic_provenance() {
     let r = root();
     let c = config();

@@ -4,7 +4,7 @@
 //! `narwhal_ui_content_read` entry point (content ABI 1). This crate links ui_core as an
 //! rlib and calls that entry point directly, so menu expansion (core menus, service
 //! groups, toolbar-derived groups, the "(Not implemented)" suffix) has exactly ONE
-//! owner: nothing here re-derives a menu.
+//! source; nothing here re-derives a menu.
 
 use serde_json::{json, Value};
 use std::collections::BTreeSet;

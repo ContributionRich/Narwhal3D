@@ -118,8 +118,8 @@ def count_inputs(count, update=0):
     rail,_,_=fixture()
     stations=[i/(count-1) for i in range(count)]; sections=[]
     for t in stations:
-        p = (6*t*t-2*t*t*t, 3*t*t-4*t*t*t, 9*t)
-        dx, dy, dz = 12*t-6*t*t, 6*t-12*t*t, 9.
+        p = (6*t*t - 2*t*t*t, 3*t*t - 4*t*t*t, 9*t)
+        dx, dy, dz = 12*t - 6*t*t, 6*t - 12*t*t, 9.
         cross = math.hypot(dx, dz)
         length = math.hypot(dx, dy, dz)
         x = (-dz/cross, 0., dx/cross)

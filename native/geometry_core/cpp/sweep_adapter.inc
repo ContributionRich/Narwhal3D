@@ -58,7 +58,7 @@ extern "C" int narwhal_occt_adapter_parallel_witness(
         surface->NbUKnots() != 2 || surface->NbVKnots() != 2 ||
         (!surface->IsURational() && !surface->IsVRational()) ||
         !(std::abs(surface->Weight(2, 1) - w) < 1e-14)) return 2;
-    const auto rail = [](double t) { return gp_Pnt(6*t*t-2*t*t*t, 3*t*t-4*t*t*t, 9*t); };
+    const auto rail = [](double t) { return gp_Pnt(6*t*t - 2*t*t*t, 3*t*t - 4*t*t*t, 9*t); };
     const auto place = [&](const gp_Pnt& p) {
       if (!matrix) return p;
       const auto row = [&](int i) {

@@ -2899,7 +2899,7 @@
         ]
       },
       "issue": null,
-      "note": "Deleted the OCP build of shape_from_brep_data and its helpers. Parity with the retired Python on 402 real breps from the owner's files (PineappleClock, Manu o Ku, Complex Setting, Flow Ring) at each file's tolerance: identical airtight/collapsed reports, shape types, face types, airtightness and BinTools length for all 402; 61 BinTools images differ only in last-mantissa bytes (worst face-area relative difference 9.7e-16, tight boxes identical), the known Python-OCP vs native OCCT build difference. spike/test_adopt_degenerate_edges.py 29/29 through the native path."
+      "note": "Deleted the OCP build of shape_from_brep_data and its helpers. Parity with the retired Python on 402 real breps from four private production models at each file's tolerance: identical airtight/collapsed reports, shape types, face types, airtightness and BinTools length for all 402; 61 BinTools images differ only in last-mantissa bytes (worst face-area relative difference 9.7e-16, tight boxes identical), the known Python-OCP vs native OCCT build difference. spike/test_adopt_degenerate_edges.py 29/29 through the native path."
     },
     {
       "id": "occt-python-wire-from-curve",
@@ -2924,7 +2924,7 @@
         ]
       },
       "issue": null,
-      "note": "Deleted the OCP bodies of wire_from_curve and wire_from_curves and the _knot_arrays helper. Parity with the retired Python on 5,603 curves from the owner's files plus synthetic circle/arc/line/polyline/nurbs/kinked/polycurve/refused cases and 3 joined lists: identical shape types, edge counts, byte lengths and the same 8 refusals (messages reworded by the native builder); 918 wires differ only in BinTools bits: edge types, orientations and parameter ranges identical, worst sampled point 3.2e-14."
+      "note": "Deleted the OCP bodies of wire_from_curve and wire_from_curves and the _knot_arrays helper. Parity with the retired Python on 5,603 curves from private production models plus synthetic circle/arc/line/polyline/nurbs/kinked/polycurve/refused cases and 3 joined lists: identical shape types, edge counts, byte lengths and the same 8 refusals (messages reworded by the native builder); 918 wires differ only in BinTools bits: edge types, orientations and parameter ranges identical, worst sampled point 3.2e-14."
     },
     {
       "id": "occt-python-general-transform",
@@ -4683,7 +4683,7 @@
         "mutants": []
       },
       "issue": 224,
-      "note": "Records the remaining Python bridge for Move Normal (#224): surface pick, surface-normal evaluation at the picked point, refusal messages, and the typed-line replay on handoff stay in MoveCmd.feed. The native session owns the Normal step policy and the translation. This change retires 0 Python bytes; the bridge goes when the surface-normal evaluation has a native host entry point."
+      "note": "Records the remaining Python bridge for Move Normal (#224): surface pick, surface-normal evaluation at the picked point, refusal messages, and the typed-line replay on hand-over stay in MoveCmd.feed. The native session owns the Normal step policy and the translation. This change retires 0 Python bytes; the bridge goes when the surface-normal evaluation has a native host entry point."
     },
     {
       "id": "command-field-text-layout-inline",
@@ -13407,7 +13407,7 @@
           "native/pure_core/src/curve_input.rs last vertex counted as a segment: the_c_abi_reports_the_same_decisions (aborts) RED, restored GREEN",
           "native/pure_core/src/curve_input.rs segment index shifted by one: a_segment_keeps_its_original_index_past_a_zero_length_run RED, restored GREEN",
           "native/pure_core/src/curve_input.rs zero-length segment accepted: a_segment_keeps_its_original_index_past_a_zero_length_run RED, restored GREEN",
-          "native/pure_core/src/curve_input.rs curve or mesh accepted as an edge owner: a_proxy_takes_edges_only_from_its_exact_shape RED, restored GREEN",
+          "native/pure_core/src/curve_input.rs curve or mesh accepted as an edge source, a_proxy_takes_edges_only_from_its_exact_shape RED, restored GREEN",
           "native/pure_core/src/curve_input.rs master key ignored: a_proxy_takes_edges_only_from_its_exact_shape RED, restored GREEN",
           "native/pure_core/src/curve_input.rs representation tag ignored: a_proxy_takes_edges_only_from_its_exact_shape RED, restored GREEN",
           "native/pure_core/src/curve_input.rs display facets accepted as edge source: a_proxy_takes_edges_only_from_its_exact_shape RED, restored GREEN",

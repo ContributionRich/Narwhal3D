@@ -3129,7 +3129,14 @@
       "native/ui_paint_wgpu/tests/golden/shapes.png",
       "native/ui_paint_wgpu/tests/golden/statusbar.png",
       "native/ui_paint_wgpu/tests/golden/text_dark.png",
-      "native/ui_paint_wgpu/tests/golden/text_light.png"
+      "native/ui_paint_wgpu/tests/golden/text_light.png",
+      "native/host_document/tests/fixtures/vector_import/mixed.svg",
+      "native/narwhal_host/tests/golden/screen_ghosted_max.png",
+      "native/narwhal_host/tests/golden/screen_shaded_box_selall.png",
+      "native/narwhal_host/tests/golden/screen_wireframe_box.png",
+      "native/narwhal_host/tests/goldens/b7-ghosted.png",
+      "native/narwhal_host/tests/goldens/b7-shaded.png",
+      "native/narwhal_host/tests/goldens/b7-wireframe.png"
     ]
   },
   "IMAGE_SUFFIXES": {
@@ -3431,6 +3438,7 @@
   "PROVENANCE_SCAN_EXEMPT": {
     "$set": [
       ".gitignore",
+      "native/geometry_core/occt_patches/mitcad-occt-8.0.1.series",
       "native/picture_trace/crates/vectorcraft-pathops/src/pathfinder.rs",
       "native/picture_trace/crates/vectorcraft-trace/src/logo/pipeline.rs",
       "native/vendor/tracedraw/core/src/document.rs"

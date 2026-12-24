@@ -569,7 +569,7 @@ Bytes canonical(const ON_Object& object) {
     if (copy && a.WriteObject(*copy)) return a.take();
     Out o;
     // RDK render content (materials, environments, textures) does not write standalone
-    // (MEASURED on the owner's corpus): compare its complete XML, children included.
+    // (MEASURED on a real-model corpus): compare its complete XML, children included.
     if (const auto* rc = dynamic_cast<const ON_RenderContent*>(&object)) {
         o.bytes("XML:", 4);
         o.str(ON_wString(object.ClassId()->ClassName()));
@@ -1485,7 +1485,7 @@ int nhd_save(const void* model, const uint8_t* plan, size_t n, const char* path,
 // Comparison records of a file: NHR1 | settings | per table: type, count, [key, bytes].
 // Keys are component ids; history records (fresh id on every read, MEASURED by the native
 // save work), id-less dimension styles and embedded files (fresh id on every read, MEASURED
-// on the owner's corpus) are keyed by their order and compared without their id. Properties (revision
+// on a real-model corpus) are keyed by their order and compared without their id. Properties (revision
 // history, application) are re-save noise and are not compared.
 uint8_t* nhd_records(const char* path, size_t* size, char** error) {
     uint8_t* r = nullptr;

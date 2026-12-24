@@ -1,6 +1,6 @@
 //! Independent input/transition traces for the native `ArrayLinear`.
 //!
-//! Expected values come from the measured round 08 R29 flow
+//! Expected values come from the measured R29 flow
 //! (`docs/measured/COMMAND_RESEARCH_LIVE_GEN21.md`): `Number of items <2>:`, then
 //! `First reference point ( Number=4  Preview=Yes ):` and `Second reference point ( ... )`; the
 //! second click creates three copies at 1x, 2x and 3x the reference vector (3.011, 6.022,

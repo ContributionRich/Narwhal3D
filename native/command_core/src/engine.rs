@@ -989,7 +989,7 @@ impl CommandId {
             // MEASURED: commands.py FilletCmd / ChamferCmd; `fillet::CornerState` owns them.
             Self::Fillet => fillet::fillet_descriptor(),
             Self::Chamfer => fillet::chamfer_descriptor(),
-            // MEASURED round 08 R29; `array_linear::ArrayLinearState` owns the steps.
+            // MEASURED (research R29); `array_linear::ArrayLinearState` owns the steps.
             Self::ArrayLinear => array_linear::descriptor(),
             Self::CrvDeviation => crv_deviation::descriptor(),
             // NEW: the reference app's page documents the command; `arc_blend::ArcBlendState` owns the steps.

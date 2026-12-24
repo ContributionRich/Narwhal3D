@@ -2638,8 +2638,8 @@ mod tests {
 
     #[test]
     fn sanitizer_strips_paths_usernames_and_raw_os_errors() {
-        let scratch = Path::new("/tmp/narwhal-shadow-q-123-1-1-0");
-        let raw = "OSError: [Errno 13] failed reading /home/alice/SecretProject/doc.3dm and C:\\Users\\alice\\Desktop\\MyPart.3dm inside /tmp/narwhal-shadow-q-123-1-1-0/rhino3dm.3dm";
+        let scratch = Path::new("/tmp/narwhal-shadow-q123-1-1-0");
+        let raw = "OSError: [Errno 13] failed reading /home/alice/SecretProject/doc.3dm and C:\\Users\\alice\\Desktop\\MyPart.3dm inside /tmp/narwhal-shadow-q123-1-1-0/rhino3dm.3dm";
         let cleaned = sanitize_reason(raw, Some(scratch));
         assert!(!cleaned.contains("alice"), "{cleaned}");
         assert!(!cleaned.contains("SecretProject"), "{cleaned}");

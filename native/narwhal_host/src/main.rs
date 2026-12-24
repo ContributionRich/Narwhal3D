@@ -588,14 +588,14 @@ mod window {
                             self.apply(c);
                         }
                         if let Err(e) = request.acknowledge() {
-                            eprintln!("file handoff: {e}");
+                            eprintln!("file open request: {e}");
                         }
                         if let Some(live) = &self.live {
                             live.window.focus_window();
                         }
                     }
                     Ok(None) => {}
-                    Err(e) => self.app.hud.cmd.message(format!("File handoff: {e}")),
+                    Err(e) => self.app.hud.cmd.message(format!("File open request: {e}")),
                 }
             }
             el.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(

@@ -369,7 +369,7 @@ fn conic_steps(apex_first: bool) -> Vec<(String, StepKind)> {
 /// MEASURED `ConicCmd.on_mode` (Tangent/Perpendicular): the relabeled steps while a
 /// curve constraint is active. OURS (the Python twin's flow, tagged OURS there): the
 /// constraint curve is the nearest document curve at the constrained pick -- there is
-/// no separate "Select curve:" step. Rhino 8's VM-measured prompt DOES show
+/// no separate "Select curve:" step. The reference application's measured prompt DOES show
 /// `Select curve:` after the Tangent/Perpendicular token; the narwhal3d twin this
 /// native port mirrors never had it, so the twin governs here.
 fn conic_constraint_steps(name: &str, start: bool) -> Vec<(String, StepKind)> {

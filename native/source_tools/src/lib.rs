@@ -769,6 +769,25 @@ pub fn code_provenance_scan(root: &Path, path: &str, blob: &[u8]) -> Vec<u8> {
             spans.push((m.start(), m.end()));
         }
     } else if [
+        "native/command_core/tests/surface_cmds.rs",
+        "native/narwhal_host/src/app/effects_curves.rs",
+        "native/narwhal_host/src/app/helper_acceptance.rs",
+        "native/narwhal_host/src/pick_index.rs",
+        "native/narwhal_host/src/preview.rs",
+        "native/narwhal_host/src/render.rs",
+        "native/narwhal_host/src/tess.rs",
+        "native/pure_core/src/curve_input.rs",
+    ]
+    .contains(&path)
+    {
+        // A per-triangle/per-pick owner index is an identifier here: only code (comments
+        // and strings masked) is exempt, so prose in these files is still scanned.
+        let code = rust_code_mask(blob);
+        for m in BytesRegex::new(r"\b(owner)\s*:").unwrap().captures_iter(&code) {
+            let m = m.get(1).unwrap();
+            spans.push((m.start(), m.end()));
+        }
+    } else if [
         "narwhal3d/native_transcript.py",
         "spike/test_ui_transcript_model.py",
     ]

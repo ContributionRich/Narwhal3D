@@ -130,7 +130,7 @@ impl Buttons {
 }
 
 /// The middle button's navigation for the modifiers (ui_core MOD_* bits), in the
-/// project's default middle-button mode (ui_core: Pan; OURS until Rhino's default is
+/// project's default middle-button mode (ui_core: Pan; OURS until the reference default is
 /// decoded, docs/SOURCE_DATA.md).
 pub fn middle_action(mods: u32) -> crate::camera::Nav {
     use crate::camera::Nav;
