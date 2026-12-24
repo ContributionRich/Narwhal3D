@@ -603,7 +603,7 @@ void* nhd_new_model() {
 void* nhd_open(const char* path, char** error) {
     Model* result = nullptr;
     guard(error, [&] {
-        FILE* fp = ON::OpenFile(path, "rb");
+        FILE* fp = ON::OpenFile(ON_wString(path), L"rb");
         if (!fp) throw std::runtime_error("the file cannot be opened");
         auto m = std::make_unique<Model>();
         char buf[1 << 16];
@@ -1600,7 +1600,7 @@ int nhd_save(const void* model, const uint8_t* plan, size_t n, const char* path,
             if (ref.IsEmpty()) throw std::runtime_error("openNURBS refused an object (duplicate id?)");
         }
         ON_wString text; ON_TextLog log(text);
-        if (!fresh.Write(path, 8, &log)) throw std::runtime_error("native write failed: " + log_string(text));
+        if (!fresh.Write(ON_wString(path), 8, &log)) throw std::runtime_error("native write failed: " + log_string(text));
     });
 }
 
@@ -1614,7 +1614,7 @@ uint8_t* nhd_records(const char* path, size_t* size, char** error) {
     guard(error, [&] {
         ONX_Model m;
         ON_wString text; ON_TextLog log(text);
-        if (!m.Read(path, &log)) throw std::runtime_error("openNURBS cannot read the file: " + log_string(text));
+        if (!m.Read(ON_wString(path), &log)) throw std::runtime_error("openNURBS cannot read the file: " + log_string(text));
         Out o;
         o.bytes("NHR1", 4);
         {
