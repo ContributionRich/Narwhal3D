@@ -794,14 +794,16 @@ try:
         st.cancel()
         check(placed == [["Line2"], (1.0, 1.0, 0.0), (3.0, 2.0, 0.0)], "Copy: the placed copy stays in the band",
               placed)
-        # Revert switch: NARWHAL_PYTHON_TRANSFORMS=1 puts the family back on Python.
-        os.environ[commands.PYTHON_TRANSFORMS_ENV] = "1"
+        # The retired revert switch NARWHAL_PYTHON_TRANSFORMS=1 no longer reaches Python.
+        check(not hasattr(commands, "PYTHON_TRANSFORMS_ENV"), "the transform revert switch constant is gone")
+        os.environ["NARWHAL_PYTHON_TRANSFORMS"] = "1"
         try:
             st.start_command("Scale1D")
-            check(st.active_command._native is None, "revert switch: Scale1D runs its Python protocol")
+            check(st.active_command._native is not None,
+                  "the retired revert switch no longer puts Scale1D on its Python protocol")
             st.cancel()
         finally:
-            del os.environ[commands.PYTHON_TRANSFORMS_ENV]
+            del os.environ["NARWHAL_PYTHON_TRANSFORMS"]
         # A remembered axis answers both axis prompts on the compatibility path, in one record.
         edit("Rotate3D UseLastAxis (handed)", "Rotate3D", ["u", "131"], "Rotated 1 object(s)",
              undo="Rotate3D", python=True, handed=True, select=["Line2"], expect=lambda: {"Line2": xf("Line2", rot3d)})

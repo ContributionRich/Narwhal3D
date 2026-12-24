@@ -9792,7 +9792,7 @@
       "native_adapter": null,
       "native_replacement": "native/command_core/src/engine.rs Session::transform and Session::transform_preview (nc_session_transform_preview)",
       "status": "twin",
-      "reachable": "Native is the default for Move, Copy, Rotate, Rotate3D, Scale, Scale1D, Scale2D and Mirror; the Python protocol, matrices and live preview remain reachable only through the revert switch NARWHAL_PYTHON_TRANSFORMS=1 and through the host hand-offs (Rotate3D SurfaceNormal / remembered UseLastAxis, Move Normal surface, Circle-style Unsupported replays).",
+      "reachable": "Native is the only route for Move, Copy, Rotate, Rotate3D, Scale, Scale1D, Scale2D and Mirror (the NARWHAL_PYTHON_TRANSFORMS revert switch is retired, see transform-revert-switch); the Python protocol, matrices and live preview remain reachable only through the live host hand-offs: Rotate3D SurfaceNormal / remembered UseLastAxis, Move Normal surface, and the NC_UNSUPPORTED replays in _NativeTransformCmd.feed and MoveCmd.feed.",
       "evidence": {
         "tests": [
           "native/command_core/tests/sessions.rs",
@@ -9808,6 +9808,31 @@
       },
       "issue": 200,
       "note": "Retire after one gate qualifies the native default: remove the revert switch and the symbols above together."
+    },
+    {
+      "id": "transform-revert-switch",
+      "python_file": "narwhal3d/commands.py",
+      "symbols": [
+        "_NativeTransformFamily._native_enabled"
+      ],
+      "bytes": 197,
+      "native_adapter": null,
+      "native_replacement": "native/command_core/src/engine.rs Session::transform and Session::transform_preview (nc_session_transform_preview)",
+      "status": "retired",
+      "reachable": "none: Move, Copy, Rotate, Rotate3D, Scale, Scale1D, Scale2D and Mirror always open the native command_core session; the Python protocol is reached only through the host hand-offs listed in transform-family-python-protocol",
+      "evidence": {
+        "tests": [
+          "native/command_core/tests/sessions.rs",
+          "spike/test_native_document_adapter_host.py",
+          "spike/test_transform_normal_options.py"
+        ],
+        "mutants": [
+          "commands.py _NativeTransformFamily._native_enabled honouring NARWHAL_PYTHON_TRANSFORMS=1 again: host 'the retired revert switch no longer puts Scale1D on its Python protocol' RED; restored GREEN"
+        ]
+      },
+      "issue": 200,
+      "note": "Inline retirement after gates 39-46 qualified the native default: the PYTHON_TRANSFORMS_ENV constant and the revert-switch test in _NativeTransformFamily._native_enabled were deleted; the fake-context suites now drive the hand-off Python protocol by patching _native_enabled instead of setting the switch.",
+      "inline": true
     },
     {
       "id": "trim-curves-python-protocol",

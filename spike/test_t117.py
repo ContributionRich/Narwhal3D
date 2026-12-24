@@ -41,10 +41,6 @@ import sys
 import types
 
 import rhino3dm as r3
-import os as _os_transforms  # noqa: E402
-# The transform family is native by default; this suite drives the Python protocol (the
-# NARWHAL_PYTHON_TRANSFORMS=1 revert path) because it inspects the Python step state on a fake context.
-_os_transforms.environ.setdefault("NARWHAL_PYTHON_TRANSFORMS", "1")
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ADDON = os.path.join(ROOT, "narwhal3d")
@@ -74,6 +70,8 @@ _load("narwhal3d.undo", "undo.py")
 _load("narwhal3d.named_cplanes", "named_cplanes.py")
 model = _load("narwhal3d.model", "model.py")
 commands = _load("narwhal3d.commands", "commands.py")
+# Drive the Python protocol the native transform sessions hand off to (no Undo/document here).
+commands._NativeTransformFamily._native_enabled = lambda self: False
 
 checks = 0
 failures = []

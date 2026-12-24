@@ -34,10 +34,8 @@ _load("narwhal3d.options", "narwhal3d/options.py")
 commands = _load("narwhal3d.commands", "narwhal3d/commands.py")
 from narwhal3d import kernel  # noqa: E402
 from narwhal3d.kernel import occt_backend as ob  # noqa: E402
-import os as _os_transforms  # noqa: E402
-# The transform family is native by default; this suite drives the Python protocol (the
-# NARWHAL_PYTHON_TRANSFORMS=1 revert path) because its fake context has no Undo/document.
-_os_transforms.environ.setdefault("NARWHAL_PYTHON_TRANSFORMS", "1")
+# Drive the Python protocol the native transform sessions hand off to (no Undo/document here).
+commands._NativeTransformFamily._native_enabled = lambda self: False
 
 checks = []
 
