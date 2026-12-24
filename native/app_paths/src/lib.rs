@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Where the app keeps its preferences file and its data folder. One implementation, used by
 //! application_core (user settings ABI) and host_document (AutoSave options), so the two
-//! can never disagree. Only Windows and Linux are supported.
+//! can never disagree. Windows, Linux and macOS are supported; macOS follows the
+//! Linux XDG/`HOME` conventions, matching platform_host and the welcome launcher.
 #![forbid(unsafe_code)]
 use std::path::{Path, PathBuf};
 
@@ -10,12 +11,19 @@ use std::path::{Path, PathBuf};
 pub enum Platform {
     Windows,
     Linux,
+    Macos,
 }
 
 impl Platform {
     /// The platform this build runs on.
     pub fn current() -> Self {
-        if cfg!(windows) { Platform::Windows } else { Platform::Linux }
+        if cfg!(windows) {
+            Platform::Windows
+        } else if cfg!(target_os = "macos") {
+            Platform::Macos
+        } else {
+            Platform::Linux
+        }
     }
 }
 
@@ -39,7 +47,7 @@ pub fn resolve_home(explicit: Option<&str>, platform: Platform) -> Option<PathBu
             }
             env_nonempty("HOME").map(PathBuf::from)
         }
-        Platform::Linux => env_nonempty("HOME").map(PathBuf::from),
+        Platform::Linux | Platform::Macos => env_nonempty("HOME").map(PathBuf::from),
     }
 }
 
@@ -63,7 +71,7 @@ pub fn expand_user(raw: &str, home: Option<&Path>, platform: Platform) -> Result
 
 /// The preferences file: `NARWHAL3D_SETTINGS_FILE` (or `override_path`), else
 /// `%APPDATA%\Narwhal3D\preferences.json` on Windows or
-/// `$XDG_CONFIG_HOME/narwhal3d/preferences.json` (default `~/.config`) on Linux. Each
+/// `$XDG_CONFIG_HOME/narwhal3d/preferences.json` (default `~/.config`) on Linux and macOS. Each
 /// `Option` argument overrides its environment variable when given (empty: unset).
 pub fn settings_path(
     platform: Platform,
@@ -92,7 +100,7 @@ pub fn settings_path(
             };
             Ok(base.join("Narwhal3D").join("preferences.json"))
         }
-        Platform::Linux => {
+        Platform::Linux | Platform::Macos => {
             let explicit_xdg = match xdg_config_home {
                 Some(value) => (!value.is_empty()).then(|| PathBuf::from(value)),
                 None => env_nonempty("XDG_CONFIG_HOME").map(PathBuf::from),
@@ -138,6 +146,14 @@ mod tests {
         assert_eq!(settings_path(Platform::Windows, Some(""), Some("C:/u"), Some("D:/a"), Some("")).unwrap(),
                    PathBuf::from("D:/a").join("Narwhal3D").join("preferences.json"));
         assert_eq!(settings_path(Platform::Linux, Some(""), Some(""), Some(""), Some("")), Err("home_not_found"));
+        assert_eq!(settings_path(Platform::Macos, Some(""), Some("/h"), Some(""), Some("")).unwrap(),
+                   PathBuf::from("/h/.config/narwhal3d/preferences.json"));
+        assert_eq!(settings_path(Platform::Macos, Some(""), Some("/h"), Some(""), Some("/x")).unwrap(),
+                   PathBuf::from("/x/narwhal3d/preferences.json"));
+        assert_eq!(settings_path(Platform::Macos, Some(""), Some("/h"), Some(""), Some("relative")).unwrap(),
+                   PathBuf::from("/h/.config/narwhal3d/preferences.json"));
+        assert_eq!(settings_path(Platform::Macos, Some(""), Some(""), Some(""), Some("")), Err("home_not_found"));
+        assert_eq!(Platform::current() == Platform::Macos, cfg!(target_os = "macos"));
     }
 
     #[test]
