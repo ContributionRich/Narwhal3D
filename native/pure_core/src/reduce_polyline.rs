@@ -73,6 +73,7 @@ pub fn reduce_polyline(points: &[P3], tolerance: f64) -> Option<Reduction> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use narwhal_detmath::DetMath;
 
     fn kept(points: &[P3], tolerance: f64) -> Vec<usize> {
         match reduce_polyline(points, tolerance) {
@@ -110,7 +111,7 @@ mod tests {
         let coil: Vec<P3> = (0..400)
             .map(|i| {
                 let a = f64::from(i) * 0.05;
-                [(3.0 + 0.1 * a) * a.cos(), 3.0 * a.sin(), 0.02 * a * a]
+                [(3.0 + 0.1 * a) * a.dcos(), 3.0 * a.dsin(), 0.02 * a * a]
             })
             .collect();
         let mut counts = Vec::new();
