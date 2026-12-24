@@ -759,6 +759,7 @@ pub const HOST_RUN_COMMANDS: [&str; 129] = [
     "SetGroupName",
     "UngroupAll",
     "ChangeDegree",
+    "ReducePolyline",
     "Rebuild",
     "Intersect",
     "Project",
@@ -964,6 +965,7 @@ pub const HOST_DISPATCH_KEYS: [&str; 138] = [
     "project",
     "radius",
     "rebuild",
+    "reducepolyline",
     "removefromgroup",
     "selall",
     "selclosedcrv",
@@ -6180,7 +6182,12 @@ impl App {
                 .map(|(_, n)| n.to_string())
                 .or_else(|| curves1::exact_name(&text).map(str::to_string))
                 .or_else(|| self.hud.selected_completion().map(str::to_string))
-                .or_else(|| self.runner.resolve(&text));
+                .or_else(|| self.runner.resolve(&text))
+                // A host command without a catalog row, typed in full (#1210).
+                .or_else(|| {
+                    let exact = |n: &&&str| n.eq_ignore_ascii_case(text.trim());
+                    HOST_RUN_COMMANDS.iter().find(exact).map(|n| n.to_string())
+                });
             let Some(name) = name else {
                 return Changed::default();
             };
