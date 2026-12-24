@@ -581,10 +581,15 @@ impl App {
     }
 
     fn ask_curve_tool(&mut self) {
-        let Some(r) = &self.crv_tool else { return };
-        let text = prompt(r.kind.base_prompt(r), &r.kind.options(r));
+        // MEASURED today (QA run8 mouse/buttons_nav 01): the step's prompt shows on the
+        // prompt line (`session_prompt`), never as a history line.
         self.sync();
-        self.hud.cmd.message(text);
+    }
+
+    /// The running tool's prompt, for the prompt line.
+    pub(super) fn curve_tool_prompt(&self) -> Option<String> {
+        let r = self.crv_tool.as_ref()?;
+        Some(prompt(r.kind.base_prompt(r), &r.kind.options(r)))
     }
 
     pub(super) fn curve_tool_end(&mut self, msg: String, changed: bool) -> Changed {
@@ -619,6 +624,18 @@ impl App {
             .and_then(Running::dir_session)
             .is_some_and(|d| d.committed);
         self.curve_tool_end("Cancelled".into(), changed)
+    }
+
+    /// Esc. MEASURED today (buttons_nav 02): "Lines cancelled", the controller's
+    /// "<name> cancelled" (`Machine::cancel`).
+    pub(super) fn curve_tool_escape(&mut self) -> Changed {
+        let name = self.crv_tool.as_ref().map_or("", |r| r.kind.name());
+        let changed = self
+            .crv_tool
+            .as_ref()
+            .and_then(Running::dir_session)
+            .is_some_and(|d| d.committed);
+        self.curve_tool_end(format!("{name} cancelled"), changed)
     }
 
     /// A viewport click: a point for the point steps, else an object for the set steps.
@@ -1852,6 +1869,7 @@ mod tests {
 
     fn said(a: &App, line: &str) -> bool {
         a.hud.cmd.transcript().iter().any(|l| l.starts_with(line))
+            || a.prompts_seen.iter().any(|l| l.starts_with(line))
     }
 
     fn curve(a: &App, k: usize) -> NurbsCurve {

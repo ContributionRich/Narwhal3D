@@ -608,6 +608,19 @@ mod tests {
         assert_eq!(a.scene.selected, vec![0]);
     }
 
+    /// QA run8 mouse/buttons_nav 01-02, MEASURED today: Lines shows "Start of line" on the
+    /// prompt line only (no history line) and Esc logs "Lines cancelled".
+    #[test]
+    fn lines_prompt_stays_off_the_history_and_cancels_by_name() {
+        let mut a = app();
+        typed(&mut a, "Lines\n");
+        assert!(a.prompt().starts_with("Start of line"), "{}", a.prompt());
+        let t = a.hud.cmd.transcript();
+        assert!(!t.iter().any(|l| l.starts_with("Start of line")), "{t:?}");
+        a.key(Key::Esc, 0, "");
+        assert_eq!(last(&a), "Lines cancelled");
+    }
+
     #[test]
     fn a_focused_text_field_takes_shortcuts_and_ime_text() {
         use narwhal_host_chrome::DockTab;

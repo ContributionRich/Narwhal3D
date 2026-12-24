@@ -193,6 +193,9 @@ pub struct App {
     tooling: Option<measure::Pending>,
     evaluate_options: curves1::EvaluateOptions,
     crv_tool: Option<curves1::Running>,
+    /// Tests: every prompt-line text shown, in order (prompts are not history lines).
+    #[cfg(test)]
+    pub(crate) prompts_seen: Vec<String>,
     crv3: Option<curves3::Running>,
     crv3_sticky: curves3::Sticky,
     cplaning: Option<cplane::Pending>,
@@ -1458,6 +1461,8 @@ impl App {
             tooling: None,
             evaluate_options: Default::default(),
             crv_tool: None,
+            #[cfg(test)]
+            prompts_seen: Vec::new(),
             crv3: None,
             crv3_sticky: Default::default(),
             cplaning: None,
@@ -3304,6 +3309,12 @@ impl App {
             .prompt()
             .map(str::to_string)
             .or_else(|| self.session_prompt());
+        #[cfg(test)]
+        if let Some(p) = &self.hud.prompt {
+            if self.prompts_seen.last() != Some(p) {
+                self.prompts_seen.push(p.clone());
+            }
+        }
         if !active {
             self.lock = None;
         }
@@ -4206,17 +4217,10 @@ impl App {
                 _ => Vec::new(),
             };
             // MEASURED (QA run8 lifecycle/cancel_midway 07, today's CircleCmd adds the
-            // curve without touching the selection): drawing a new object leaves the
+            // curve without touching the selection): drawing a circle leaves the
             // earlier selection selected.
-            let creates = matches!(
-                &effect,
-                Effect::Point(..)
-                    | Effect::Line(..)
-                    | Effect::Polyline(..)
-                    | Effect::Circle(..)
-                    | Effect::Arc(..)
-                    | Effect::Rectangle(..)
-            );
+            // Only Circle is measured; the others keep their current behaviour.
+            let creates = matches!(&effect, Effect::Circle(..));
             let prior = self.scene.selected_ids();
             let done = self.perform(effect);
             if creates && matches!(&done, Ok((_, true))) && !prior.is_empty() {
@@ -5791,7 +5795,7 @@ impl App {
             }
             Action::Cancel if self.annotating.is_some() => self.annotation_cancel(),
             Action::Cancel if self.tooling.is_some() => self.tool_cancel(),
-            Action::Cancel if self.crv_tool.is_some() => self.curve_tool_cancel(),
+            Action::Cancel if self.crv_tool.is_some() => self.curve_tool_escape(),
             Action::Cancel if self.crv3.is_some() => self.curve3_cancel(),
             Action::Cancel if self.cplaning.is_some() => self.cplane_cancel(),
             // Esc retires every private intake: the next typed command is a command.
@@ -9270,7 +9274,11 @@ pub(crate) mod tests {
         let menu = |t: &str| &menus.iter().find(|(n, _)| n == t).unwrap().1;
         assert_eq!(find(menu("Surface"), "planethroughpt"), Some(true));
         assert_eq!(find(menu("Transform"), "distribute"), Some(true));
-        let last = |a: &App| a.hud.cmd.transcript().last().cloned().unwrap_or_default();
+        // Prompts are on the prompt line, not history lines.
+        let last = |a: &App| match a.prompt().as_str() {
+            "Command:" => a.hud.cmd.transcript().last().cloned().unwrap_or_default(),
+            p => p.to_string(),
+        };
         a.run_chrome_command("distribute");
         assert!(
             last(&a).starts_with("Select objects to distribute"),
