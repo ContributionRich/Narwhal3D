@@ -8184,6 +8184,10 @@ impl App {
         };
         if self.hud.choose_popup.is_some() {
             let still = self.popup_still.flatten().is_some() && self.popup_still == Some(self.cursor);
+            marks.choose_still = self
+                .cursor
+                .filter(|_| still)
+                .and_then(|(x, y)| self.hud.choose_row_at(x, y));
             marks.choose_hover = self.popup_key_row().or_else(|| {
                 self.cursor
                     .filter(|_| !still)

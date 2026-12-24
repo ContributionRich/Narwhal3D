@@ -558,6 +558,10 @@ pub struct Marks {
     pub hover_points: Vec<(f64, f64)>,
     /// The "Choose object" row under the cursor (drawn highlighted).
     pub choose_hover: Option<usize>,
+    /// The row under a pointer that has not moved since the menu opened: MEASURED
+    /// today (run9-fix rmb_hold_edges 03, ctx_edges 05) draws it in Blender's grey
+    /// "not yet active" look (#D3D6D9 fill, light text), not the blue hover.
+    pub choose_still: Option<usize>,
     /// The keyboard row of an open property / Osnap / layer popup (drawn highlighted
     /// like a hovered row; a colour swatch gets an accent frame).
     pub popup_row: Option<usize>,
@@ -1679,7 +1683,10 @@ impl HostUi {
             }
             let greyed = label.starts_with(POPUP_GREYED);
             let text = menu_label(label);
-            let ink = if greyed {
+            let ink = if self.marks.choose_still == Some(k) {
+                l.rect(r(q), [0xD3 as f64 / 255.0, 0xD6 as f64 / 255.0, 0xD9 as f64 / 255.0, 1.0])?;
+                token("BAR_TEXT_STRONG")
+            } else if greyed {
                 token("TEXT_DISABLED")
             } else if self.marks.choose_hover == Some(k) {
                 l.rect(r(q), token("ACCENT"))?;

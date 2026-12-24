@@ -313,7 +313,15 @@ impl App {
             let label = d["label"].as_str()?.to_string();
             // Upward from the pane like the Units/Tolerance menus (DERIVED: today's
             // Blender menus are clipped inside the window, so none opens below the bar).
-            let (rows, actions) = status_pane_menu_rows(&pane, &label);
+            // MEASURED today (run9-fix status_rclick 05): the title is the pane's shown text
+            // ("Default" on the Layer pane), Blender's button-menu title.
+            let shown = self
+                .hud
+                .cells()
+                .iter()
+                .find(|c| c["id"].as_str() == Some(pane.as_str()))
+                .and_then(|c| c["text"].as_str().map(str::to_string));
+            let (rows, actions) = status_pane_menu_rows(shown.as_deref().unwrap_or(&pane), &label);
             let at = self
                 .hud
                 .status_popup_at(x, &rows, self.width, self.height, None);
@@ -1464,14 +1472,12 @@ mod divider_events {
 /// pages/submenus that have no native equivalent yet, so they say so by name
 /// (`Action::Todo`), never silently.
 pub(super) fn status_pane_menu_rows(
-    pane: &str,
+    pane: &str, // the title: the pane's shown text
     label: &str,
 ) -> (Vec<String>, Vec<super::ctxmenu::Action>) {
     use super::ctxmenu::Action;
     use crate::ui::{POPUP_GREYED, POPUP_HEADER, POPUP_SEPARATOR};
-    let title = narwhal_ui_core::statusbar::lookup_pane(pane)
-        .map(|p| p.label.to_string())
-        .unwrap_or_else(|_| pane.to_string());
+    let title = pane;
     let rows = vec![
         format!("{POPUP_HEADER}{title}"),
         POPUP_SEPARATOR.to_string(),
