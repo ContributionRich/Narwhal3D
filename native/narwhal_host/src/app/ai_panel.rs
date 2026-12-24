@@ -706,7 +706,7 @@ fn ask_export_destination(ext: &str) -> crate::ai::Pick {
         true,
         "AI export -- choose a NEW destination",
         &start,
-        &[("STEP exact geometry", &[ext])],
+        &[(crate::ai_export::Format::label_for_extension(ext), &[ext])],
     ) {
         super::Chosen::Path(p) => crate::ai::Pick::Path(p),
         super::Chosen::Cancelled => crate::ai::Pick::Cancelled,
