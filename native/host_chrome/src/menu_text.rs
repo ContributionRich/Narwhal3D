@@ -15,6 +15,18 @@ pub fn shown_label(label: &str) -> &str {
     label.strip_suffix(TODO_SUFFIX).unwrap_or(label)
 }
 
+/// MEASURED ui.py `NARWHAL_OT_menu_todo.execute`: an unbuilt menu row names its
+/// shown label, plus `(command)` when both are set and differ ignoring case.
+pub fn todo_subject(label: &str, command: &str) -> String {
+    let label = shown_label(label);
+    match (label.is_empty(), command.is_empty()) {
+        (false, false) if !label.eq_ignore_ascii_case(command) => format!("{label} ({command})"),
+        (false, _) => label.to_string(),
+        (true, false) => command.to_string(),
+        (true, true) => "that".to_string(),
+    }
+}
+
 /// MEASURED today's menus: Blender shows, right-aligned, the Window-keymap hotkey whose
 /// `narwhal.run_command` `command` property equals the row's command (File > New
 /// "Ctrl N", Edit > Cut "Ctrl X", Help > Command Guide "F1"); the first binding wins
@@ -131,5 +143,18 @@ mod tests {
         assert_eq!(accel_text("redo").as_deref(), Some("Ctrl Y"));
         assert_eq!(accel_text("delete"), None, "3D View binding");
         assert_eq!(shown_label("Revert (Not implemented)"), "Revert");
+    }
+
+    /// MEASURED ui.py NARWHAL_OT_menu_todo: "Create and Convert Meshes (mesh) is not
+    /// implemented yet"; the command is dropped when it equals the label ignoring case.
+    #[test]
+    fn todo_subject_names_label_and_differing_command() {
+        assert_eq!(
+            todo_subject("Create and Convert Meshes (Not implemented)", "mesh"),
+            "Create and Convert Meshes (mesh)"
+        );
+        assert_eq!(todo_subject("Revert (Not implemented)", "revert"), "Revert");
+        assert_eq!(todo_subject("Notes (Not implemented)", ""), "Notes");
+        assert_eq!(todo_subject("", "notes"), "notes");
     }
 }

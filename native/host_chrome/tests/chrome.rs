@@ -465,7 +465,7 @@ fn menu_open_navigate_and_close() {
     assert_eq!(
         click(&mut c, revert, PointerButton::Left),
         [
-            Action::NotImplemented("revert".into()),
+            Action::MenuNotImplemented("Revert".into()),
             Action::MenuClosed,
             Action::Redraw
         ]
@@ -1477,7 +1477,7 @@ fn menu_keyboard_navigation() {
         matches!(
             &a[..],
             [
-                Action::NotImplemented(_),
+                Action::MenuNotImplemented(_),
                 Action::MenuClosed,
                 Action::Redraw
             ]

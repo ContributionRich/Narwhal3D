@@ -669,6 +669,14 @@ pub enum Action {
     },
     /// The user chose something that is not implemented: say so (rule 4).
     NotImplemented(String),
+    /// An unbuilt (greyed) menu row was clicked. The payload is what to name, as
+    /// ui.py `NARWHAL_OT_menu_todo` names it ([`menu_text::todo_subject`]); the host
+    /// logs "<subject> is not implemented yet".
+    MenuNotImplemented(String),
+    /// A toolbar button with nothing bound to the clicked side; the payload is its
+    /// label as ui.py `sidebar_click` names it. The host logs "<label>: nothing bound
+    /// to that button".
+    Unbound(String),
     MenuOpened(String),
     MenuClosed,
     SetToolbarTab(String),
@@ -1348,7 +1356,11 @@ impl Chrome {
     fn activate(&self, b: &Button, right: bool) -> Vec<Action> {
         let (lines, has_rest) = content::activation(b, right);
         let Some(command) = lines.first().cloned() else {
-            return vec![Action::Consumed];
+            // MEASURED ui.py sidebar_click: `(right_tooltip if right else tooltip) or
+            // text`, then "<label>: nothing bound to that button".
+            let tip = if right { &b.right_tooltip } else { &b.tooltip };
+            let label = if tip.is_empty() { &b.text } else { tip };
+            return vec![Action::Unbound(label.clone())];
         };
         if !self.button_enabled(b, right) {
             return vec![Action::NotImplemented(command)];
@@ -3577,8 +3589,10 @@ impl Chrome {
                         self.open = None;
                         let first = match (enabled, command) {
                             (true, Some(c)) => Action::RunCommand(c),
-                            (_, Some(c)) => Action::NotImplemented(c),
-                            (_, None) => Action::NotImplemented(label),
+                            (_, c) => Action::MenuNotImplemented(menu_text::todo_subject(
+                                &label,
+                                c.as_deref().unwrap_or(""),
+                            )),
                         };
                         vec![first, Action::MenuClosed, Action::Redraw]
                     }

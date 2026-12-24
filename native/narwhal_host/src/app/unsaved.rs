@@ -58,6 +58,14 @@ pub(super) struct DocGuard {
     seen: Option<(u64, u64)>,
 }
 
+/// MEASURED file_commands.py NewCmd.begin.
+pub(super) const NEW_DONE: &str = "New model (Untitled). Templates are not implemented yet -- \
+this is the reference CAD application's \"No template\": the internal defaults.";
+/// MEASURED file_commands.py request_exit (the window's Save question is up).
+const EXIT_PREPARING: &str = "Preparing to exit -- Esc cancels Exit without interrupting Save";
+/// MEASURED file_commands.py cancel_exit.
+const EXIT_CANCELLED: &str = "Exit cancelled; any Save in progress continues";
+
 fn quiet() -> Changed {
     Changed {
         redraw: true,
@@ -189,6 +197,9 @@ impl App {
             self.hud
                 .cmd
                 .message(format!("{}: answer the Save changes question", action.title()));
+        } else if dialog && *action == Replace::Exit {
+            // MEASURED file_commands.py request_exit.
+            self.hud.cmd.message(EXIT_PREPARING);
         } else {
             self.hud.cmd.message(format!("{} (Yes/No/Cancel)", p.text));
         }
@@ -235,7 +246,7 @@ impl App {
         // empty colour list (render.rs set_scene panic after New -> No).
         self.scene.replace_document(shown);
         self.generation += 1;
-        Ok("New document".into())
+        Ok(NEW_DONE.into())
     }
 
     /// An ordinary Save / SaveAs through the guard: only the content the save captured
@@ -275,6 +286,13 @@ impl App {
         let title = action.title();
         match effect {
             Ok(dg::Effect::Proceed(_)) => {
+                // MEASURED today (new_unsaved 08): the answered question runs New/Open
+                // again, so its help line shows before the result.
+                if self.hud.chrome.is_some() && matches!(action, Replace::New | Replace::Open(_)) {
+                    if let Some(help) = crate::help_lines::help_line(title) {
+                        self.hud.cmd.message(help);
+                    }
+                }
                 let done = self.replace_now(action);
                 self.report(done)
             }
@@ -294,7 +312,12 @@ impl App {
                         self.hud.cmd.message(help);
                     }
                 }
-                self.hud.cmd.message(format!("{title} cancelled"));
+                if self.hud.chrome.is_some() && action == Replace::Exit {
+                    // MEASURED file_commands.py cancel_exit.
+                    self.hud.cmd.message(EXIT_CANCELLED);
+                } else {
+                    self.hud.cmd.message(format!("{title} cancelled"));
+                }
                 self.sync();
                 quiet()
             }
@@ -611,7 +634,7 @@ mod tests {
         typed(&mut a, "New\n");
         assert_eq!(last(&a), "Save changes to kept.narwhal? (Yes/No/Cancel)");
         typed(&mut a, "y\n");
-        assert_eq!(last(&a), "New document");
+        assert_eq!(last(&a), NEW_DONE);
         assert!(a.scene.doc.objects.is_empty() && !a.is_dirty());
         let saved = narwhal_host_document::Document::open_narwhal(&good).unwrap();
         assert_eq!(saved.object_ids().len(), 2);
@@ -745,6 +768,33 @@ mod tests {
             );
             assert!(a.is_dirty(), "{cmd}: work kept");
         }
+    }
+
+    /// MEASURED today (new_unsaved 04/05/08): with the window's question up, Exit says
+    /// "Preparing to exit ..." and Esc "Exit cancelled; any Save in progress continues";
+    /// New answered Don't Save runs again (help line) then names today's result.
+    #[test]
+    fn window_question_wording_matches_today_for_exit_and_new_done() {
+        use narwhal_ui_core::routing::Key;
+        let mut a = dirty_app();
+        a.width = 1280;
+        a.enable_chrome().unwrap();
+        a.resize(1280, 800);
+        typed(&mut a, "Exit\n");
+        assert!(a.hud.dialog.is_some(), "the question");
+        assert_eq!(last(&a), EXIT_PREPARING);
+        a.key(Key::Esc, 0, "");
+        assert!(a.hud.dialog.is_none() && !a.exit_approved());
+        assert_eq!(last(&a), EXIT_CANCELLED);
+        typed(&mut a, "New\n");
+        assert!(a.hud.dialog.is_some(), "New: the question");
+        a.key(Key::Other, 0, "n");
+        assert!(a.hud.dialog.is_none(), "N answers Don't Save");
+        let t = a.hud.cmd.transcript();
+        let n = t.len();
+        assert_eq!(t[n - 1], NEW_DONE);
+        assert_eq!(Some(t[n - 2].clone()), crate::help_lines::help_line("New"));
+        assert!(!a.is_dirty());
     }
 
     /// Save goes through the guard: after a good Save, Exit needs no question; a failed

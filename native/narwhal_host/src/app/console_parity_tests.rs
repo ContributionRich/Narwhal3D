@@ -346,6 +346,44 @@ fn autocomplete_list_is_today_s_rows_place_and_keys() {
     assert_eq!(a.hud.selected_completion(), Some("Box"));
 }
 
+/// MEASURED run6 cmdline_editing 12/13 (2560 x 1348, interface scale 1.3): today's
+/// rows are 16 * 1.3 px with 13 * 1.3 px names, still 260 wide; "ci" lists today's
+/// commands only (CrvDeviation yes, the native extra SelCrossing no).
+#[test]
+fn autocomplete_list_scales_rows_and_font_and_lists_today_s_commands() {
+    let mut a = app();
+    a.enable_chrome().unwrap();
+    a.resize(2560, 1348);
+    a.hud.chrome_state.scale = 1.3;
+    typed(&mut a, "ci");
+    let rows = a.hud.completions.clone();
+    assert!(rows.iter().any(|n| n == "CrvDeviation"), "{rows:?}");
+    assert!(!rows.iter().any(|n| n == "SelCrossing"), "{rows:?}");
+    let (w, h) = (2560u32, 1348u32);
+    let ops = a.hud.encode(w, h, &mut super::tests::mono).unwrap();
+    let list = narwhal_ui_paint_wgpu::decode_v4(&ops).unwrap();
+    let p = a.hud.completion_popup().cloned().expect("drawn");
+    let row = p
+        .items
+        .iter()
+        .find(|i| i.kind == narwhal_ui_core::completion::ITEM_ROW)
+        .unwrap();
+    assert!(((row.rect[3] - row.rect[1]) - 16.0 * 1.3).abs() < 1e-6, "{:?}", row.rect);
+    let bd = p
+        .items
+        .iter()
+        .find(|i| i.kind == narwhal_ui_core::completion::ITEM_BACKDROP)
+        .unwrap();
+    assert_eq!(bd.rect[2] - bd.rect[0], 260.0);
+    let size = list.ops.iter().rev().find_map(|o| match o {
+        narwhal_ui_paint_wgpu::PaintOp::Text { size, text, .. } if rows.contains(text) => {
+            Some(*size)
+        }
+        _ => None,
+    });
+    assert!((size.unwrap() as f64 - 13.0 * 1.3).abs() < 1e-3, "{size:?}");
+}
+
 /// QA console log (the parity harness's append-only stream) carries each line once, in
 /// its final text: a typed "E" accepted as EdgeSrf logs "> EdgeSrf" (never "> E"), and a
 /// Box height pick logs only the raised point (never the raw pick a second time).

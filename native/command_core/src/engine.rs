@@ -7934,7 +7934,13 @@ impl Session {
                         reason.to_owned()
                     };
                     (Transition::Failed, message)
-                } else if matches!(pending.payload, Payload::Curves(_)) && !reason.is_empty() {
+                } else if !reason.is_empty()
+                    && (matches!(pending.payload, Payload::Curves(_))
+                        || matches!(&pending.payload, Payload::Surface(r)
+                            if r.command == CommandId::EdgeSrf))
+                {
+                    // EdgeSrf's host checks (MEASURED commands.py EdgeSrfCmd.execute:
+                    // "EdgeSrf: only curves can be edges (Box1)") answer verbatim too.
                     // MEASURED: the Python curve commands answer their refusal verbatim.
                     (Transition::Failed, reason.to_owned())
                 } else {
