@@ -34,6 +34,9 @@ PYTHON="$RUNTIME_ROOT/5.2/python/bin/python3.13"
     exit 2
 }
 [[ -n "$GATE_MODE" ]] || echo "runtime: $RUNTIME_ROOT"
+# The native host is the launcher's default; the Blender-host suites launch Blender by
+# explicit opt-in until the Blender app is removed.
+export NARWHAL3D_HOST="${NARWHAL3D_HOST:-blender}"
 # Exact-Brep suites need the openNURBS helper; use the one scripts/setup_dev_native.sh built.
 DEV_BREP_WRITER="$ROOT/artifacts/brep-writer/linux-x86_64/brep_writer-linux-x86_64"
 if [[ -z "${NARWHAL3D_BREP_WRITER:-}" && -x "$DEV_BREP_WRITER" ]]; then
@@ -794,7 +797,7 @@ if command -v cargo >/dev/null 2>&1; then
             NARWHAL_OCCT_LIB_DIR="$OCCT_LIBS" \
             NARWHAL_CONVERTER_SUPERVISOR="$ROOT/native/converter_supervisor/target/release/narwhal-converter-supervisor" \
             LD_LIBRARY_PATH="$OCCT_LIBS:$ROOT/native/geometry_core/target/release" \
-            cargo +1.95.0 test --manifest-path native/narwhal_host/Cargo.toml --features exact --locked --offline --jobs 2
+            cargo +1.95.0 test --manifest-path native/narwhal_host/Cargo.toml --features exact,dialogs --locked --offline --jobs 2
         run "Rust native host AI/MCP service (MCP tool calls end to end on a headless document, refusals)" \
             env NARWHAL_HOSTDOC_REQUIRE_OPENNURBS=1 NARWHAL_HOSTDOC_REQUIRE_GEOMETRY_CORE=1 \
             NARWHAL_OPENNURBS_TREE="$OBSERVER_WORK/rhino3dm-8.35.0" NARWHAL_OPENNURBS_BUILD="$OBSERVER_WORK/on-observe-pic" \

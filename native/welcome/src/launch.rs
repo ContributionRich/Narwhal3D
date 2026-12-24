@@ -6,12 +6,13 @@
 //! preflight. Then the entry hands over to itself as the supervising welcome window
 //! (`--runtime R --bootstrap B -- <arguments>`), replacing this process.
 //!
-//! `NARWHAL3D_HOST=native` (OURS, opt-in while the Blender host stays the default)
-//! starts the native host instead: after the same refusal, environment and desktop
-//! steps, the launch becomes `narwhal-host <arguments>` from
-//! `artifacts/narwhal_host/<platform>-<arch>/` (development) or
-//! `runtime/<platform>-<arch>/bin/` (packaged). A missing native host is an error, never
-//! a silent fall back to the Blender host; an unknown value is refused by name.
+//! The native host is the default (OURS; `NARWHAL3D_HOST` unset, empty or `native`):
+//! after the same refusal, environment and desktop steps, the launch becomes
+//! `narwhal-host <arguments>` from `artifacts/narwhal_host/<platform>-<arch>/`
+//! (development) or `runtime/<platform>-<arch>/bin/` (packaged), once its own native
+//! preflight (`narwhal-host --preflight`) passed. A missing or failing native host is an
+//! error, never a silent fall back to the Blender host. `NARWHAL3D_HOST=blender` is the
+//! explicit opt-in to the Blender host; an unknown value is refused by name.
 use crate::{desktop, launch_env, native_paths};
 use std::ffi::OsString;
 use std::io::Write;
@@ -140,12 +141,12 @@ fn handover_command(h: &Handover) -> std::process::Command {
     c
 }
 
-/// Which modeling host `NARWHAL3D_HOST` selects: `Ok(false)` the Blender host (unset,
-/// empty or `blender`), `Ok(true)` the native host (`native`).
+/// Which modeling host `NARWHAL3D_HOST` selects: `Ok(true)` the native host (unset,
+/// empty or `native`, the default), `Ok(false)` the Blender host (`blender`, opt-in).
 pub fn native_host_selected(value: Option<&str>) -> Result<bool, String> {
     match value.unwrap_or("") {
-        "" | "blender" => Ok(false),
-        "native" => Ok(true),
+        "" | "native" => Ok(true),
+        "blender" => Ok(false),
         other => Err(format!(
             "NARWHAL3D_HOST={other}: unknown host (use \"blender\" or \"native\")"
         )),
@@ -172,8 +173,10 @@ pub fn native_host(root: &Path, platform: &str, arch: &str) -> Option<PathBuf> {
     .find(|p| executable(p))
 }
 
-/// The native host's start when `NARWHAL3D_HOST` selects it: `Ok(None)` the Blender
-/// host, `Ok(Some(Err(1)))` selected but not built (reported), `Err` an unknown value.
+/// The native host's start unless `NARWHAL3D_HOST` opts into Blender: `Ok(None)` the
+/// Blender host, `Ok(Some(Err(1)))` not built (reported), `Ok(Some(Err(2)))` its native
+/// preflight failed (reported and logged as the Blender route's check is), `Err` an
+/// unknown value.
 pub fn native_start(
     env: &impl Fn(&str) -> Option<String>,
     welcome: &Path,
@@ -187,11 +190,15 @@ pub fn native_start(
     }
     let Some(entry) = native_host(root, platform, arch) else {
         eprintln!(
-            "[narwhal3d] error: NARWHAL3D_HOST=native but the native host (narwhal-host) is not built for {platform}-{arch} under {}/artifacts/narwhal_host or {0}/runtime; no modeling window was opened",
+            "[narwhal3d] error: the native host (narwhal-host) is not built for {platform}-{arch} under {}/artifacts/narwhal_host or {0}/runtime (build it with scripts/setup_dev_native.sh; NARWHAL3D_HOST=blender starts the Blender host); no modeling window was opened",
             root.display()
         );
         return Ok(Some(Err(1)));
     };
+    if !native_preflight(&entry) {
+        report_startup_failure(env);
+        return Ok(Some(Err(2)));
+    }
     Ok(Some(Ok(Handover {
         native: true,
         entry: welcome.to_path_buf(),
@@ -346,6 +353,17 @@ fn run_inner(
         bootstrap: Path::new(&root).join("launch/bootstrap.py"),
         forwarded: forwarded.to_vec(),
     }))
+}
+
+/// The native host checks its own required components (`narwhal-host --preflight`:
+/// linked cores, exact OCCT kernel, supervised Cap, file dialogs). It prints its own
+/// reason; a missing shared library is reported by the system loader before it runs.
+fn native_preflight(host: &Path) -> bool {
+    std::process::Command::new(host)
+        .arg("--preflight")
+        .stdin(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 const PREFLIGHT_ENV: &str = "NARWHAL3D_WELCOME_PREFLIGHT";
@@ -524,6 +542,18 @@ mod tests {
         }
     }
 
+    /// A stand-in native host whose `--preflight` exits `status` (any other use: 99).
+    fn host(path: PathBuf, status: i32) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            format!("#!/bin/sh\n[ \"$*\" = --preflight ] || exit 99\nexit {status}\n"),
+        )
+        .unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
     fn exec(path: PathBuf) {
         use std::os::unix::fs::PermissionsExt;
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -549,7 +579,8 @@ mod tests {
         let forwarded = [OsString::from(first), OsString::from("more")];
         let mut seen = None;
         // Only what the launcher was given: the test process's own variables do not leak in.
-        let code = run_with(&args, &forwarded, &|_: &str| None, &mut |h| {
+        let env = |k: &str| (k == "NARWHAL3D_HOST").then(|| "blender".to_string());
+        let code = run_with(&args, &forwarded, &env, &mut |h| {
             seen = Some(h);
             7
         });
@@ -588,20 +619,27 @@ mod tests {
         );
     }
 
-    /// `NARWHAL3D_HOST=native` starts the native host with only the launcher's
-    /// arguments; a missing build is an error (no Blender fall back); an unknown value
-    /// is refused by name; unset stays on the Blender host. (Tested on `native_start`,
-    /// which `run_inner` calls before the runtime check: `run_with` sets this process's
-    /// PATH, which other tests spawning tools would race with.)
+    /// The native host is the default (unset, empty or `native`) and starts with only the
+    /// launcher's arguments once its preflight passed; a missing build is an error (no
+    /// Blender fall back); `blender` is the explicit opt-in; an unknown value is refused
+    /// by name. (Tested on `native_start`, which `run_inner` calls before the runtime
+    /// check: `run_with` sets this process's PATH, which other tests spawning tools would
+    /// race with.)
     #[test]
     fn the_native_host_switch() {
         let t = Tree(std::env::temp_dir().join(format!("nw-launch-nh-{}", std::process::id())));
         let _ = fs::remove_dir_all(&t.0);
         fs::create_dir_all(&t.0).unwrap();
         let r = &t.0;
+        let data = r.join("data");
         let go = |host: Option<&str>| {
             let host = host.map(str::to_string);
-            let env = move |k: &str| (k == "NARWHAL3D_HOST").then(|| host.clone()).flatten();
+            let data = data.to_string_lossy().into_owned();
+            let env = move |k: &str| match k {
+                "NARWHAL3D_HOST" => host.clone(),
+                "NARWHAL3D_DATA_DIR" => Some(data.clone()),
+                _ => None,
+            };
             native_start(
                 &env,
                 Path::new("/welcome"),
@@ -611,31 +649,39 @@ mod tests {
                 &[OsString::from("m.3dm")],
             )
         };
-        assert!(
-            matches!(go(Some("native")), Ok(Some(Err(1)))),
-            "not built: no fall back"
-        );
+        for default in [None, Some(""), Some("native")] {
+            assert!(
+                matches!(go(default), Ok(Some(Err(1)))),
+                "{default:?}: the native host is the default; not built: no fall back"
+            );
+        }
         assert!(go(Some("qt")).unwrap_err().contains("NARWHAL3D_HOST=qt"));
-        assert!(go(None).unwrap().is_none());
-        assert!(go(Some("blender")).unwrap().is_none());
+        assert!(
+            go(Some("blender")).unwrap().is_none(),
+            "Blender only when asked for"
+        );
         let packaged = r.join("runtime/windows-x86_64/bin/narwhal-host.exe");
-        exec(packaged.clone());
-        let h = go(Some("native")).unwrap().unwrap().unwrap();
+        host(packaged.clone(), 0);
+        let h = go(None).unwrap().unwrap().unwrap();
         assert_eq!((h.native, &h.runtime), (true, &packaged));
         assert_eq!(
             h.entry,
             Path::new("/welcome"),
             "the welcome shows first (P-H9)"
         );
+        assert!(
+            !data.join("startup-error.log").exists(),
+            "a passing preflight logs nothing"
+        );
         let dev = r.join("artifacts/narwhal_host/windows-x86_64/narwhal-host.exe");
-        exec(dev.clone());
+        host(dev.clone(), 0);
         let h = go(Some("native")).unwrap().unwrap().unwrap();
         assert_eq!(h.runtime, dev, "the development build first");
         let args: Vec<_> = handover_command(&h)
             .get_args()
             .map(|a| a.to_owned())
             .collect();
-        let dev_s = dev.into_os_string();
+        let dev_s = dev.clone().into_os_string();
         assert_eq!(
             args,
             [
@@ -646,6 +692,22 @@ mod tests {
                 "m.3dm".into()
             ],
             "the welcome supervises the native host with only the launcher's arguments"
+        );
+        // A failing native preflight opens no window and is logged as the Blender
+        // route's failed check is.
+        host(dev.clone(), 2);
+        assert!(matches!(go(None), Ok(Some(Err(2)))));
+        let log = fs::read_to_string(data.join("startup-error.log")).unwrap();
+        assert!(log.ends_with(&format!(" {STARTUP_ERROR}\n")), "{log}");
+        // A host the system cannot run (e.g. a missing library) fails the same way.
+        exec(dev);
+        assert!(matches!(go(None), Ok(Some(Err(2)))));
+        assert_eq!(
+            fs::read_to_string(data.join("startup-error.log"))
+                .unwrap()
+                .lines()
+                .count(),
+            2
         );
         let b = Handover {
             native: false,
