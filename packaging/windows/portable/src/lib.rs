@@ -10,6 +10,13 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fmt;
 
+/// The portable package's launch entry points (audit A3): the outer launcher, the
+/// welcome supervisor and the native modeling host it starts. The welcome's packaged
+/// lookup (`native/welcome/src/launch.rs` `native_host`) is `app/runtime/windows-x86_64/bin`.
+pub const WELCOME_EXE: &str = "app/runtime/windows-x86_64/bin/narwhal-welcome.exe";
+pub const NATIVE_HOST_EXE: &str = "app/runtime/windows-x86_64/bin/narwhal-host.exe";
+pub const ENTRYPOINTS: [&str; 3] = ["Narwhal3D.exe", WELCOME_EXE, NATIVE_HOST_EXE];
+
 pub mod cache;
 #[cfg(windows)]
 pub mod install;
@@ -237,12 +244,7 @@ pub fn admit(
             }
         }
     }
-    for required in [
-        "Narwhal3D.exe",
-        "runtime/blender.exe",
-        "app/launch/bootstrap.py",
-        "app/runtime/windows-x86_64/bin/narwhal-welcome.exe",
-    ] {
+    for required in ENTRYPOINTS {
         if !manifest
             .files
             .iter()
@@ -283,9 +285,9 @@ mod tests {
             archive_size: 100,
             files: [
                 "Narwhal3D.exe",
-                "runtime/blender.exe",
-                "app/launch/bootstrap.py",
+                NATIVE_HOST_EXE,
                 "app/runtime/windows-x86_64/bin/narwhal-welcome.exe",
+                "app/LICENSE",
             ]
             .into_iter()
             .map(|path| FileRecord {
@@ -362,7 +364,10 @@ mod tests {
 
     #[test]
     fn exact_and_casefold_duplicates_fail() {
-        for path in ["runtime/blender.exe", "RUNTIME/BLENDER.EXE"] {
+        for path in [
+            NATIVE_HOST_EXE,
+            "APP/RUNTIME/WINDOWS-X86_64/BIN/NARWHAL-HOST.EXE",
+        ] {
             let mut m = fixture();
             m.files.push(FileRecord {
                 path: path.into(),
@@ -520,7 +525,7 @@ mod tests {
 
     #[test]
     fn every_entrypoint_must_be_present_nonempty_and_canonical() {
-        for index in 0..4 {
+        for index in 0..ENTRYPOINTS.len() {
             let mut m = fixture();
             m.files.remove(index);
             assert_eq!(check(&m), Err(Error::MissingEntrypoint));
@@ -531,5 +536,69 @@ mod tests {
             m.files[index].path = m.files[index].path.to_ascii_uppercase();
             assert_eq!(check(&m), Err(Error::MissingEntrypoint));
         }
+    }
+}
+
+/// The verified package's start command (audit A3): the welcome supervisor with the
+/// native host as its runtime (`--runtime <narwhal-host.exe> --native-host -- <args>`,
+/// the welcome's native-host contract), started in the caller's CWD with OS strings
+/// intact. The Blender-only launcher test modes (`version`, `headless`) are refused by
+/// name: the native host has neither a version banner nor a bootstrap to run.
+pub fn launch_command(
+    package: &std::path::Path,
+    test_mode: &str,
+    arguments: &[std::ffi::OsString],
+) -> Result<std::process::Command, String> {
+    if !test_mode.is_empty() {
+        return Err(format!(
+            "NARWHAL3D_LAUNCHER_TEST={test_mode} is not implemented for the native host"
+        ));
+    }
+    let mut command = std::process::Command::new(package.join(WELCOME_EXE));
+    command
+        .arg("--runtime")
+        .arg(package.join(NATIVE_HOST_EXE))
+        .arg("--native-host")
+        .arg("--")
+        .args(arguments);
+    Ok(command)
+}
+
+#[cfg(test)]
+mod launch_tests {
+    use super::*;
+    use std::ffi::OsString;
+
+    #[test]
+    fn the_package_starts_the_native_host_through_the_welcome() {
+        let root = std::path::Path::new("/pkg");
+        let doc = OsString::from("part ü.3dm");
+        let c = launch_command(root, "", std::slice::from_ref(&doc)).unwrap();
+        assert_eq!(c.get_program(), root.join(WELCOME_EXE).as_os_str());
+        let args: Vec<_> = c.get_args().collect();
+        let host = root.join(NATIVE_HOST_EXE);
+        assert_eq!(
+            args,
+            [
+                "--runtime".as_ref(),
+                host.as_os_str(),
+                "--native-host".as_ref(),
+                "--".as_ref(),
+                doc.as_os_str()
+            ]
+        );
+        assert!(!args.iter().any(|a| a.to_string_lossy().contains("blender")
+            || a.to_string_lossy().contains("bootstrap")));
+        for mode in ["version", "headless", "other"] {
+            assert!(launch_command(root, mode, &[]).unwrap_err().contains(mode));
+        }
+    }
+
+    #[test]
+    fn the_native_host_is_a_required_entrypoint() {
+        assert!(ENTRYPOINTS.contains(&NATIVE_HOST_EXE) && ENTRYPOINTS.contains(&WELCOME_EXE));
+        assert!(!ENTRYPOINTS
+            .iter()
+            .any(|p| p.contains("blender") || p.ends_with(".py")));
     }
 }

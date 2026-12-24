@@ -295,9 +295,9 @@ mod tests {
         fs::create_dir(&root).unwrap();
         for name in [
             "Narwhal3D.exe",
-            "runtime/blender.exe",
-            "app/launch/bootstrap.py",
+            "app/runtime/windows-x86_64/bin/narwhal-host.exe",
             "app/runtime/windows-x86_64/bin/narwhal-welcome.exe",
+            "app/LICENSE",
         ] {
             let path = root.join(name);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -332,7 +332,7 @@ mod tests {
         let error = assemble(&stub, &root, &output, "0.4.8", &"5".repeat(40)).unwrap_err();
         assert!(error.to_string().contains("outside the input tree"));
         assert!(!output.exists());
-        assert_eq!(fs::read_dir(&root).unwrap().count(), 3);
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
     }
     #[test]
     fn output_collision_and_signed_stub_are_refused() {
@@ -355,7 +355,7 @@ mod tests {
         let temp = Temp::new();
         let (stub, root) = setup(&temp);
         let output = temp.0.join("application.exe");
-        let path = root.join("runtime/blender.exe");
+        let path = root.join("app/runtime/windows-x86_64/bin/narwhal-host.exe");
         fs::remove_file(&path).unwrap();
         std::os::unix::fs::symlink("../../private-file", path).unwrap();
         assert!(assemble(&stub, &root, &output, "0.4.8", &"5".repeat(40)).is_err());
