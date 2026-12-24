@@ -1360,6 +1360,21 @@ fn main() {
     {
         narwhal_host::supervised::serve();
     }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--preflight")) {
+        // The launcher's native-component check: no window, no document.
+        match narwhal_host::preflight::run() {
+            Ok(()) => {
+                println!("{}", narwhal_host::preflight::PASSED);
+                std::process::exit(0)
+            }
+            Err(e) => {
+                eprintln!(
+                    "[narwhal3d] Cannot start: {e}. Install/build matching native components; no fallback UI was launched."
+                );
+                std::process::exit(2)
+            }
+        }
+    }
     let started = Instant::now();
     start_through_welcome();
     let result = parse().and_then(|args| {
