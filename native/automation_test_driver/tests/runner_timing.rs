@@ -258,8 +258,9 @@ const PREFLIGHTS: [(&str, &str); 0] = [];
 // g49: re-based on the merged wave (c-launch .. #1345) and c-blender-out: the native GUI
 // gate group (A8), the exact,dialogs host test and the Blender patcher/owned-GUI and
 // Blender-host suites removed (no suite launches Blender; the gui group folded into gui-heavy).
+// g49: the memory-bound suite stays (spike/memory_bound.py is still the Rust gates' bound).
 const REVIEWED_BASE_DISPATCH_SHA: &str =
-    "41d4237a44efda7da697611d28268f040aa0af65028ba3a10bfd858de1c05f16";
+    "cdd271502a684333242468aaae9a34afb1c0a4a4f13b75805f3c31b10ad9428c";
 // The mirror host suites run under the installed snapshot SDK (the only host the mirror
 // admits): its install, the disposable app copy with its SDK-qualified observer, the adapter
 // qualification under that SDK and the hook-mutation SDK options are additions; the four
@@ -389,7 +390,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // A8: + the native GUI gate group (mouse-qa tests/build, host release build, scenario).
 // g49: pinned with the base (see REVIEWED_BASE_DISPATCH_SHA).
 const REVIEWED_DISPATCH_SHA: &str =
-    "41d4237a44efda7da697611d28268f040aa0af65028ba3a10bfd858de1c05f16";
+    "cdd271502a684333242468aaae9a34afb1c0a4a4f13b75805f3c31b10ad9428c";
 // g45 #1320: geometry-core release cargo suites carry NARWHAL_OCCT_SOURCE_DIR/LIB_DIR.
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
