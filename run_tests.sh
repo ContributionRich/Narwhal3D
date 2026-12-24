@@ -108,6 +108,11 @@ gate_note() {
         printf "$@"
     fi
 }
+# Suites a remote gate host cannot run (its GPU driver SIGSEGVs in wgpu offscreen, g45/g46).
+# Only when NARWHAL_GATE_LOCAL_LANE_FILE is set (the remote gate) are they deferred: each is
+# written there with its group, and the gate verdict then requires a passing run of that group
+# in the local NVIDIA lane (composite PASS). Ordinary runs always execute them.
+LOCAL_LANE_LABELS="Rust UI wgpu painter ops and golden (offscreen)"
 # Gate profiles (NW_GATE_PROFILE): `full` runs every suite; `lean` (the default for parallel
 # gates, NARWHAL_GATE_LANES>1) skips Blender build, packaging, platform and release
 # qualification -- the rhino3dm document mirror groups, the Windows/Linux release builds and
@@ -159,6 +164,13 @@ run() {
         return 0
     fi
     gate_live || return 0
+    if [[ -n "${NARWHAL_GATE_LOCAL_LANE_FILE:-}" ]] && grep -qxF -- "$label" <<<"$LOCAL_LANE_LABELS"; then
+        # Remote lane only: recorded for the required local GPU lane, never counted as a pass there.
+        printf '%s\t%s\n' "$label" "${GATE_CURRENT:-}" >> "$NARWHAL_GATE_LOCAL_LANE_FILE"
+        printf '%s\t0\t0\n' "$label" >> "$TEST_TIMINGS_FILE"
+        printf '\nLOCAL LANE REQUIRED (not run on this host): %s\n' "$label"
+        return 0
+    fi
     local started=$SECONDS status elapsed
     printf '\n==> %s\n' "$label"
     if "$@"; then
