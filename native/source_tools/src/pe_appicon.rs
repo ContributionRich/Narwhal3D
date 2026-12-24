@@ -287,7 +287,7 @@ pub fn dispatch(q: &Value) -> Result<Value, String> {
     let path = q["path"].as_str().ok_or("PE path missing")?;
     let root = Path::new(q["root"].as_str().ok_or("source root missing")?);
     let bundle: Value = serde_json::from_slice(&bounded_file(
-        &root.join("blender_patches/narwhal3d_window_icons.json"),
+        &root.join("launch/narwhal3d_window_icons.json"),
         4 * MAX_RESOURCE,
     )?)
     .map_err(|e| e.to_string())?;
@@ -322,10 +322,9 @@ mod tests {
         b[o..o + 4].copy_from_slice(&v.to_le_bytes());
     }
     fn bundled() -> Vec<u8> {
-        let q: Value = serde_json::from_str(include_str!(
-            "../../../blender_patches/narwhal3d_window_icons.json"
-        ))
-        .unwrap();
+        let q: Value =
+            serde_json::from_str(include_str!("../../../launch/narwhal3d_window_icons.json"))
+                .unwrap();
         STANDARD
             .decode(q["icons"]["windows"]["base64"].as_str().unwrap())
             .unwrap()

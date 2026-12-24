@@ -419,7 +419,7 @@ pub fn runtime_archive_problem(root: &Path, blob: &[u8]) -> Option<String> {
 }
 pub fn required_public_paths(root: &Path, entries: &Entries, c: &Value) -> BTreeSet<String> {
     let mut req: BTreeSet<_> = strings(&c["REQUIRED"]).into_iter().collect();
-    let mut pending = vec!["run_tests.sh".to_string(), "uishot.sh".to_string()];
+    let mut pending = vec!["run_tests.sh".to_string()];
     pending.extend(req.iter().filter(|p| p.starts_with("spike/")).cloned());
     let mut visited = BTreeSet::new();
     let source =

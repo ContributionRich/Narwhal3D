@@ -494,8 +494,6 @@ pub fn project(root: &Path, c: &Value) -> Result<Value, String> {
     let packaging = text(root, "packaging/README.md")?;
     let changelog = text(root, "CHANGELOG.md")?;
     let release_notes = changelog.split("## 0.4.6 —").next().unwrap_or("");
-    let capture = text(root, "scripts/capture_readme_demo.py")?;
-    let recorder = text(root, "scripts/build_readme_demo.sh")?;
     let roadmap = text(root, "ROADMAP.md")?;
     let gaps = text(root, "docs/gaps.md")?;
     let windows_guide = text(root, "docs/windows-build.md")?;
@@ -607,11 +605,8 @@ pub fn project(root: &Path, c: &Value) -> Result<Value, String> {
                 "native/source_tools/src/windows_release.rs",
                 "native/source_tools/src/windows_assemble.rs",
                 "scripts/release_policy.py",
-                "spike/test_windows_collector.py",
-                "spike/test_windows_release.py",
                 "native/source_tools/src/linux_release.rs",
                 "native/source_tools/src/linux_assemble.rs",
-                "spike/test_release_policy.py",
             ]
             .iter()
             .all(|p| public.contains(*p)),

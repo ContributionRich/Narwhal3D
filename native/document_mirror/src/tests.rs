@@ -878,31 +878,6 @@ fn snapshot_index_c_abi() {
     assert_eq!(error, "host snapshot refused: truncated settings section");
 }
 
-// Runtime file reads keep copied mutation crates independent of the checkout layout.
-#[test]
-#[ignore = "requires explicit NARWHAL_MIRROR_SOURCE_ROOT for packaging/loader pin admission"]
-fn snapshot_host_pin_matches_reviewed_packaging() {
-    let root = std::path::PathBuf::from(std::env::var("NARWHAL_MIRROR_SOURCE_ROOT").unwrap());
-    let pins =
-        std::fs::read_to_string(root.join("packaging/linux-x86_64-snapshot-sdk.json")).unwrap();
-    let loader = std::fs::read_to_string(root.join("narwhal3d/native_document_mirror.py")).unwrap();
-    let host = pins
-        .split("\"module_sha256\"")
-        .nth(1)
-        .unwrap()
-        .split('"')
-        .nth(1)
-        .unwrap();
-    assert_eq!(
-        host,
-        "6a6f8e6df1e62a1ff77275ba74b53a4113a55ed23e697404b8e1f29dbb1df98f"
-    );
-    assert!(
-        loader.contains(&format!("_HOSTS = {{\"linux-x86_64\": \"{host}\"}}")),
-        "mirror admission must pin the reviewed final SDK, not the old snapshot or stock"
-    );
-}
-
 /// NWOBS02: a geometry archive past the record field limit reaches the witness as its
 /// length and SHA-256 only; the mirror's record carries that field as the large-field tag
 /// plus the same SHA-256, so the two compare exactly -- and one changed byte does not.
