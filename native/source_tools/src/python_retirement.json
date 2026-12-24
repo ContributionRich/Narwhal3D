@@ -9817,15 +9817,17 @@
         "TrimCmd.on_option_set",
         "_trim_evidence"
       ],
-      "bytes": 0,
+      "bytes": 4938,
       "native_adapter": null,
       "native_replacement": "native/command_core/src/trim.rs (CommandId 43 Trim, EffectKind 42 TrimCurves, Transition::Continue)",
-      "status": "twin",
-      "reachable": "Native is the default for Trim; the Python protocol, cut planning and piece choice remain reachable only through the revert switch NARWHAL_PYTHON_TRIM=1 and through suites that call TrimCmd.execute directly.",
+      "status": "retired",
+      "reachable": "none: Trim always opens its command_core session (begin) and feeds every line to it (_feed); the revert switch NARWHAL_PYTHON_TRIM, the Python execute (cut planning, piece choice, cutter carry-over, transcript evidence) and the Python option refusals were deleted. A missing application-core raises by name; there is no Python fallback.",
       "evidence": {
         "tests": [
           "native/command_core/tests/trim.rs",
-          "spike/test_trim_split_once.py"
+          "spike/test_trim_split_once.py",
+          "spike/test_trim_report128.py",
+          "spike/test_picture.py"
         ],
         "mutants": [
           "closed-curve kept spans not joined: a_closed_curve_keeps_one_curve_joined_across_the_seam RED; restored GREEN",
@@ -9833,7 +9835,10 @@
           "APPLIED resolves with Done instead of Continue: a_middle_pick_keeps_both_outer_spans_and_the_session_continues RED; restored GREEN",
           "trimmed cutter not replaced by its pieces: a_trimmed_cutter_keeps_cutting_as_its_pieces RED; restored GREEN",
           "host seam join dropped: 'native: a closed curve keeps one exact arc curve' RED; restored GREEN",
-          "revert switch ignored: host 'revert switch: NARWHAL_PYTHON_TRIM=1 runs the Python protocol' RED; restored GREEN"
+          "revert switch ignored: host 'revert switch: NARWHAL_PYTHON_TRIM=1 runs the Python protocol' RED; restored GREEN",
+          "retirement (c-pyret-a): native/command_core/src/trim.rs choose: seam-wrapping pick never wraps (|| -> &&): a_closed_curve_keeps_one_curve_joined_across_the_seam RED; restored GREEN",
+          "retirement (c-pyret-a): host _native_trim_pieces seam join disabled: spike/test_trim_report128.py closed-ring checks RED (3) and spike/test_trim_split_once.py RED (the circle check finds two pieces, not one PolyCurve); restored GREEN",
+          "retirement (c-pyret-a): host _native_apply drops the last kept span (rows[1:count]): spike/test_trim_split_once.py RED (3) and spike/test_trim_report128.py RED (11); restored GREEN"
         ]
       },
       "issue": 200,
@@ -9990,7 +9995,7 @@
       "native_adapter": null,
       "native_replacement": "native/command_core/src/trim.rs (CommandId 43 Trim, EffectKind 42 TrimCurves, Transition::Continue)",
       "status": "twin",
-      "reachable": "Native is the default for Trim; the Python protocol, cut planning and piece choice remain reachable only through the revert switch NARWHAL_PYTHON_TRIM=1 and through suites that call TrimCmd.execute directly.",
+      "reachable": "no production caller since the Trim protocol retirement (entry trim-curves-python-protocol); still called by spike/audit_representation.py (trim_curve row), spike/test_trim_report128.py (the #146 split mechanism) and spike/test_trim_live_performance_gui.py (a timing wrapper); retire with those callers (bridge.py is touched by open PRs).",
       "evidence": {
         "tests": [
           "native/command_core/tests/trim.rs",
