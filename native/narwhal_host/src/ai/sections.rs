@@ -17,7 +17,7 @@ const DETAIL_POINTS: usize = 64;
 const DETAIL_KNOTS: usize = 70;
 
 /// rhino3dm's Python class name (`type(geom).__name__`) for an openNURBS class.
-fn type_name(class: &str) -> String {
+pub(super) fn type_name(class: &str) -> String {
     match class {
         "ON_InstanceRef" => "InstanceReference".into(),
         c => c.strip_prefix("ON_").unwrap_or(c).to_string(),
