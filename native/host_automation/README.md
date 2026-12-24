@@ -42,6 +42,7 @@ auto.decide(&mut doc, &facts, allow)?;
 | `document_settings` op in `narwhal.model` (#1048) | `automation_core::document_settings` validation, scaling plan & receipt check; `host_document` atomic unit/tolerance update (with optional `scale_geometry`) in one Undo record, full rollback on refusal/failure |
 | EXTENSION (OURS) `ungroup` op in `narwhal.model` | `{op:"ungroup", sources:[uuid...]}`: locked or ungrouped objects refused before review; the card lists each object's groups; one Undo record |
 | EXTENSION `narwhal.object_attributes` (#1259) | read-only: name, layer, colour and user text for up to 32 object UUIDs; unknown UUIDs reported per row |
+| EXTENSION (OURS) `undo_to` op in `narwhal.model` (#1258) | `{op:"undo_to", step_id}` (an ID from `narwhal.history`): Undo or Redo to that step after local approval, over records this session published only. If any record in between is a user edit or from another session, the op is refused as `step_crosses_record_not_made_by_this_session`, so an approved `undo_to` never undoes a user edit. A step no longer in the history is `stale_step_id`, the current one `step_already_current`. If a step fails partway, the steps already taken are reversed; the result gives `steps_applied` and `rollback_confirmed` |
 | EXTENSION `narwhal.history` (#1258) | read-only: Undo/Redo records with stable step IDs and the current position |
 | EXTENSION `narwhal.view` (#1046), `narwhal.show_panel` + `narwhal.ui_state` (#1049) | view-only: queued `HostAction`s, no Undo |
 

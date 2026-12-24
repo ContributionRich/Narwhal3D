@@ -7,6 +7,8 @@
 //!   and only while the document has not changed since. MEASURED difference: the Blender
 //!   MCP path refuses every external undo (`undo_requires_explicit_request_and_latest_ai_record`,
 //!   because only an in-app turn can set the Gate's undo intent).
+//! * `undo_to` (#1258): `{op:"undo_to", step_id}`, publish=true, replace=null. Undo or Redo to a
+//!   `narwhal.history` step, over records this session published only; all steps or none.
 //! * `delete` (#1037): `{op:"delete", sources:[uuid,...]}` 1-64 distinct non-nil UUIDs,
 //!   publish=false, replace=null. Locked objects (object or effective layer) refused by name.
 //! * `ungroup` (OURS, the reference application's Ungroup): `{op:"ungroup", sources:[uuid,...]}` 1-64 distinct
@@ -31,7 +33,7 @@ use narwhal_command_core::engine::{
 use narwhal_command_core::protocol::{CPlane, Context as CmdContext};
 use narwhal_host_document::{Document, Id};
 use serde_json::{Map, Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The commands `{op:"command"}` may run: fully typed inputs, no interactive picking.
 pub const COMMAND_ALLOWLIST: [CommandId; 6] = [
@@ -95,6 +97,8 @@ fn opt_bool(v: Option<&Value>) -> Result<Option<bool>, &'static str> {
 pub(crate) enum Ext {
     Undo,
     Redo,
+    /// #1258: return to the document state a `narwhal.history` step ID names.
+    UndoTo(u64),
     /// #1039: null/absent preserves.
     UpdateLayer {
         layer: Id,
@@ -144,6 +148,9 @@ pub(crate) struct Records {
     last_publish: Option<(u64, usize)>,
     /// The document revision right after OUR undo (redo is allowed only from there).
     last_undo: Option<u64>,
+    /// The history step IDs of every record THIS session published (`undo_to` crosses no
+    /// other). IDs are never reused within a document, and a new document revokes the session.
+    own: BTreeSet<u64>,
 }
 
 impl Records {
@@ -220,6 +227,7 @@ pub(crate) fn parse(args: &Map<String, Value>) -> Result<Option<ExtBatch>, &'sta
                     matches!(
                         *op,
                         "undo"
+                            | "undo_to"
                             | "redo"
                             | "delete"
                             | "ungroup"
@@ -386,6 +394,13 @@ pub(crate) fn parse(args: &Map<String, Value>) -> Result<Option<ExtBatch>, &'sta
         "offset_curve" | "split_curve" | "trim_curve" => {
             Ext::Unavailable("native_curve_edit_unavailable")
         }
+        "undo_to" if publish && action.len() == 2 && only(&["op", "step_id"]) => {
+            let id = action["step_id"]
+                .as_u64()
+                .filter(|_| action["step_id"].is_u64())
+                .ok_or("invalid_arguments")?;
+            Ext::UndoTo(id)
+        }
         "undo" | "redo" if publish && action.len() == 1 => {
             if op == "undo" {
                 Ext::Undo
@@ -506,6 +521,7 @@ impl HostAutomation {
         let early = match &b.ext {
             Ext::Undo => self.undo_allowed(doc).err(),
             Ext::Redo => self.redo_allowed(doc).err(),
+            Ext::UndoTo(id) => self.undo_to_target(doc, *id).err(),
             Ext::Delete(ids) => ids.iter().find_map(|id| deletable(doc, *id).err()),
             Ext::Ungroup(ids) => ids.iter().find_map(|id| ungroupable(doc, *id).err()),
             Ext::Command { objects, .. } => objects
@@ -534,6 +550,11 @@ impl HostAutomation {
         let summary = match &b.ext {
             Ext::Undo => json!({"op":"undo","record":doc.undo_name()}),
             Ext::Redo => json!({"op":"redo","record":doc.redo_name()}),
+            Ext::UndoTo(id) => {
+                let (steps, forward) = self.undo_to_target(doc, *id)?;
+                json!({"op":"undo_to","step_id":id,"direction":if forward {"redo"} else {"undo"},
+                    "records":steps})
+            }
             // #1037: the card lists every object that will be deleted.
             Ext::Delete(ids) => json!({"op":"delete","objects":ids.iter().map(|id| json!({
                 "object_id":id.to_uuid_string(),"name":doc.object(*id).map(|o| o.attributes.name.clone())})).collect::<Vec<_>>()}),
@@ -613,11 +634,88 @@ impl HostAutomation {
             _ => Err("redo_requires_latest_ai_undo"),
         }
     }
-    /// Remember a record this session published (any path), for undo eligibility.
-    pub(crate) fn note_published(&mut self, doc: &Document) {
+    fn undo_to_target(&self, doc: &Document, id: u64) -> Result<(Vec<String>, bool), &'static str> {
+        let (undo, redo) = doc.history_steps();
+        history_target(&undo, &redo, &self.ext.own, id)
+    }
+    /// Remember a record this session published (any path), for undo eligibility. `before` is
+    /// the document's edit state before the publication: when it is unchanged nothing was
+    /// recorded, and the latest record is not this session's to claim.
+    pub(crate) fn note_published(&mut self, doc: &Document, before: u64) {
+        if doc.edit_state() == before {
+            return;
+        }
+        self.ext.own.insert(doc.edit_state());
         self.ext.last_publish = Some((doc.revision(), doc.undo_count()));
         self.ext.last_undo = None;
     }
+}
+
+/// The records between the current position and the history step `id`, and whether they are
+/// Redo records. `undo` is oldest first, `redo` in the order Redo applies them. A step that is
+/// not in the history any more is `stale_step_id`; the current step is `step_already_current`;
+/// a record in between that is not in `own` refuses the whole move.
+fn history_target(
+    undo: &[(u64, &str)],
+    redo: &[(u64, &str)],
+    own: &BTreeSet<u64>,
+    id: u64,
+) -> Result<(Vec<String>, bool), &'static str> {
+    let (crossed, forward): (Vec<_>, bool) =
+        if let Some(i) = undo.iter().position(|(s, _)| *s == id) {
+            (undo[i + 1..].iter().rev().collect(), false)
+        } else if let Some(i) = redo.iter().position(|(s, _)| *s == id) {
+            (redo[..=i].iter().collect(), true)
+        } else {
+            return Err("stale_step_id");
+        };
+    if crossed.is_empty() {
+        return Err("step_already_current");
+    }
+    if crossed.iter().any(|(s, _)| !own.contains(s)) {
+        return Err("step_crosses_record_not_made_by_this_session");
+    }
+    Ok((
+        crossed.iter().map(|(_, n)| (*n).to_string()).collect(),
+        forward,
+    ))
+}
+
+/// One step through a history.
+trait Steps {
+    fn step(&mut self, forward: bool) -> Result<(), &'static str>;
+}
+impl Steps for Document {
+    fn step(&mut self, forward: bool) -> Result<(), &'static str> {
+        if forward {
+            self.redo().map(drop).map_err(|_| "redo_failed")
+        } else {
+            self.undo().map(drop).map_err(|_| "undo_failed")
+        }
+    }
+}
+
+/// A walk that stopped partway: why, and how many steps are still applied after the steps
+/// taken were reversed (0: the document is back where it started).
+#[derive(Debug, PartialEq)]
+struct WalkFailure {
+    code: &'static str,
+    steps_applied: usize,
+}
+
+fn walk(history: &mut impl Steps, count: usize, forward: bool) -> Result<(), WalkFailure> {
+    for taken in 0..count {
+        if let Err(code) = history.step(forward) {
+            let reversed = (0..taken)
+                .take_while(|_| history.step(!forward).is_ok())
+                .count();
+            return Err(WalkFailure {
+                code,
+                steps_applied: taken - reversed,
+            });
+        }
+    }
+    Ok(())
 }
 
 fn refused(auto: &HostAutomation, request_id: &str, code: &str) -> Value {
@@ -629,6 +727,7 @@ fn ext_json(e: &Ext) -> Value {
     match e {
         Ext::Undo => json!("undo"),
         Ext::Redo => json!("redo"),
+        Ext::UndoTo(id) => json!({"undo_to": id}),
         Ext::Delete(ids) => {
             json!({"delete": ids.iter().map(Id::to_uuid_string).collect::<Vec<_>>()})
         }
@@ -704,6 +803,8 @@ pub(crate) fn decide(
         .unwrap_or_default()
         .to_string();
     let before = doc.revision();
+    let state = doc.edit_state();
+    let mut walk_failure = None;
     let outcome: Result<Value, &'static str> = match ext {
         Ext::Undo => auto.undo_allowed(doc).and_then(|_| doc.undo().map_err(|_| "undo_failed")).map(|name| {
             auto.ext.last_publish = None;
@@ -711,25 +812,40 @@ pub(crate) fn decide(
             json!({"applied":true,"objects":[],"undo_performed":true,"label":format!("Undo {name}")})
         }),
         Ext::Redo => auto.redo_allowed(doc).and_then(|_| doc.redo().map_err(|_| "redo_failed")).map(|name| {
-            auto.note_published(doc);
+            auto.note_published(doc, state);
             json!({"applied":true,"objects":[],"redo_performed":true,"label":format!("Redo {name}")})
         }),
-        Ext::Delete(ids) => delete(doc, &ids, &label).inspect(|_| auto.note_published(doc)),
-        Ext::Ungroup(ids) => ungroup(doc, &ids, &label).inspect(|_| auto.note_published(doc)),
+        Ext::UndoTo(id) => auto.undo_to_target(doc, id).and_then(|(names, forward)| {
+            walk(doc, names.len(), forward).map_err(|f| {
+                let code = f.code;
+                walk_failure = Some(f);
+                code
+            })?;
+            if forward {
+                auto.note_published(doc, state);
+            } else {
+                auto.ext.last_publish = None;
+                auto.ext.last_undo = Some(doc.revision());
+            }
+            Ok(json!({"applied":true,"objects":[],"step_id":id,"direction":if forward {"redo"} else {"undo"},
+                "records":names,"label":format!("Return to step {id}")}))
+        }),
+        Ext::Delete(ids) => delete(doc, &ids, &label).inspect(|_| auto.note_published(doc, state)),
+        Ext::Ungroup(ids) => ungroup(doc, &ids, &label).inspect(|_| auto.note_published(doc, state)),
         Ext::Command { id, name, options, points, objects } => {
             run_command(auto, doc, facts, id, &name, &options, &points, &objects, &label)
-                .inspect(|_| auto.note_published(doc))
+                .inspect(|_| auto.note_published(doc, state))
         }
         Ext::UpdateLayer { layer, name, color, visible, locked, make_current } => {
             update_layer(auto, doc, facts, layer, name, color, visible, locked, make_current, &label)
         }
         Ext::Mirror { source, origin, normal } => {
             copies(doc, source, &[mirror_matrix(origin, normal)], &label, &component, &token)
-                .inspect(|_| auto.note_published(doc))
+                .inspect(|_| auto.note_published(doc, state))
         }
         Ext::Array { source, count, kind } => {
             let ms: Vec<[f64; 16]> = (1..count).map(|i| array_matrix(&kind, i as f64)).collect();
-            copies(doc, source, &ms, &label, &component, &token).inspect(|_| auto.note_published(doc))
+            copies(doc, source, &ms, &label, &component, &token).inspect(|_| auto.note_published(doc, state))
         }
         Ext::Unavailable(code) => Err(code),
     };
@@ -739,12 +855,16 @@ pub(crate) fn decide(
             out["revision_after"] = json!(doc.revision());
             auto.ext.finish(&id, out, false)
         }
-        Err(code) => auto.ext.finish(
-            &id,
-            json!({"code":code,"applied":false,"retry_safe":false,
-            "failed_step":staged.batch["step"]}),
-            true,
-        ),
+        Err(code) => {
+            let mut out = json!({"code":code,"applied":false,"retry_safe":false,
+                "failed_step":staged.batch["step"]});
+            if let Some(f) = walk_failure {
+                out["applied"] = json!(f.steps_applied > 0);
+                out["steps_applied"] = json!(f.steps_applied);
+                out["rollback_confirmed"] = json!(f.steps_applied == 0);
+            }
+            auto.ext.finish(&id, out, true)
+        }
     };
     Ok(json!({"status":"modeling_recorded","result":result}))
 }
@@ -1203,11 +1323,12 @@ fn update_layer(
         l.locked = k;
     }
     let row = json!({"layer_id":l.id.to_uuid_string(),"name":l.name,"color":l.color,"visible":l.visible,"locked":l.locked});
+    let state = doc.edit_state();
     let mut tx = doc.begin(&format!("AI {label}"));
     tx.set_layer(l).map_err(|_| "layer_not_found")?;
     let recorded = tx.commit();
     if recorded {
-        auto.note_published(doc);
+        auto.note_published(doc, state);
     }
     // The current layer is host state (not document history): a queued host action.
     if make_current {
@@ -1298,4 +1419,111 @@ fn copies(
     }
     tx.commit();
     Ok(json!({"applied":true,"objects":rows,"undo":format!("AI {label}")}))
+}
+
+#[cfg(test)]
+mod tests {
+    //! These need no openNURBS glue: `Document` steps through the same `Steps` trait.
+    use super::*;
+
+    /// A history position; `fails` lists the step calls (counted from 0) that are refused.
+    struct Fake {
+        at: i32,
+        calls: usize,
+        fails: Vec<usize>,
+    }
+    impl Steps for Fake {
+        fn step(&mut self, forward: bool) -> Result<(), &'static str> {
+            let call = self.calls;
+            self.calls += 1;
+            if self.fails.contains(&call) {
+                return Err(if forward {
+                    "redo_failed"
+                } else {
+                    "undo_failed"
+                });
+            }
+            self.at += if forward { 1 } else { -1 };
+            Ok(())
+        }
+    }
+    fn fake(fails: &[usize]) -> Fake {
+        Fake {
+            at: 10,
+            calls: 0,
+            fails: fails.to_vec(),
+        }
+    }
+
+    #[test]
+    fn walk_steps_the_requested_way() {
+        for (forward, end) in [(false, 7), (true, 13)] {
+            let mut h = fake(&[]);
+            assert_eq!(walk(&mut h, 3, forward), Ok(()));
+            assert_eq!((h.at, h.calls), (end, 3));
+        }
+    }
+
+    #[test]
+    fn a_walk_that_fails_partway_is_reversed() {
+        for (forward, code) in [(false, "undo_failed"), (true, "redo_failed")] {
+            let mut h = fake(&[2]);
+            let failure = walk(&mut h, 4, forward).unwrap_err();
+            assert_eq!((failure.code, failure.steps_applied), (code, 0));
+            assert_eq!(h.at, 10, "back at the start");
+        }
+    }
+
+    #[test]
+    fn a_walk_that_cannot_be_reversed_reports_the_steps_left_applied() {
+        // Steps 0-2 succeed, 3 fails, one reversal succeeds, the next fails.
+        let mut h = fake(&[3, 5]);
+        let failure = walk(&mut h, 4, false).unwrap_err();
+        assert_eq!((failure.code, failure.steps_applied), ("undo_failed", 2));
+        assert_eq!(h.at, 8);
+    }
+
+    #[test]
+    fn history_target_names_the_crossed_records_and_the_direction() {
+        let undo = [(1, "a"), (2, "b"), (3, "c")];
+        let redo = [(4, "d"), (5, "e")];
+        let own = BTreeSet::from([2, 3, 4, 5]);
+        let names = |v: &[&str]| v.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let target = |own: &BTreeSet<u64>, id| history_target(&undo, &redo, own, id);
+        // Step 1 is not this session's; going back TO it crosses only 3 and 2.
+        assert_eq!(target(&own, 1), Ok((names(&["c", "b"]), false)));
+        assert_eq!(target(&own, 5), Ok((names(&["d", "e"]), true)));
+        assert_eq!(target(&own, 3), Err("step_already_current"));
+        assert_eq!(target(&own, 9), Err("stale_step_id"));
+        let foreign = Err("step_crosses_record_not_made_by_this_session");
+        for (missing, id) in [(2, 1), (3, 1), (4, 5), (5, 5)] {
+            let mut own = own.clone();
+            own.remove(&missing);
+            assert_eq!(target(&own, id), foreign, "{missing}");
+        }
+    }
+
+    #[test]
+    fn a_publication_that_recorded_nothing_claims_no_record() {
+        // Only this test needs a real document, and so the glue.
+        if !narwhal_host_document::opennurbs_available() {
+            return;
+        }
+        let mut doc = Document::new().unwrap();
+        let mut auto = HostAutomation::new("test", &"0".repeat(32), true).unwrap();
+        let mut layer = doc.layers()[0].clone();
+        layer.id = Id::new_random();
+        layer.name = "User layer".into();
+        let before = doc.edit_state();
+        let mut tx = doc.begin("User layer");
+        tx.add_layer(layer).unwrap();
+        assert!(tx.commit());
+        auto.note_published(&doc, doc.edit_state());
+        assert!(auto.ext.own.is_empty());
+        assert!(auto.undo_allowed(&doc).is_err());
+        // The same record, seen as new since `before`, is claimed.
+        auto.note_published(&doc, before);
+        assert!(auto.ext.own.contains(&doc.edit_state()));
+        assert!(auto.undo_allowed(&doc).is_ok());
+    }
 }
