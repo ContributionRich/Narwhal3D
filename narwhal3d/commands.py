@@ -9609,7 +9609,6 @@ def _offset_input_key(geom):
 
 #: Revert switch: "1" puts Offset back on its Python protocol (native/command_core otherwise).
 PYTHON_OFFSET_ENV = "NARWHAL_PYTHON_OFFSET"
-PYTHON_JOIN_ENV = "NARWHAL_PYTHON_JOIN"
 _OFFSET_CORNERS = ("Sharp", "Round", "Smooth", "Chamfer")
 _OFFSET_CAPS = ("None", "Flat", "Round")
 
@@ -13752,7 +13751,7 @@ class JoinCmd(Command):
             if model.before_change is before_insert:
                 model.before_change = previous_hook
 
-    # Native by default (revert: NARWHAL_PYTHON_JOIN=1): command_core owns the selection step,
+    # Native (the revert switch is retired): command_core owns the selection step,
     # its preselection, the empty-confirm cancel and the two-object refusal
     # (native/command_core/src/join.rs). The host keeps the exact joins (curves through Rust
     # joinchain, surfaces through the native exact sewing join) and publishing in one Undo
@@ -13772,7 +13771,7 @@ class JoinCmd(Command):
             return []
 
     def begin(self, ctx):
-        if self._keep_inputs or os.environ.get(PYTHON_JOIN_ENV) == "1":
+        if self._keep_inputs:
             return super().begin(ctx)
         model = getattr(ctx, "model", None)
         if model is not None:
