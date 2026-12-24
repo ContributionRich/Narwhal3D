@@ -453,34 +453,32 @@ impl App {
                 // MEASURED `_selected_surface_edges`: the selection in sorted name order, the
                 // EXACT edges of each solid (curves and points have none), DupBorder keeping
                 // only the closed ones.
-                if r.corners == "Input" {
-                    return Err(format!(
-                        "{}: OutputLayer=Input is not implemented in the native host yet",
-                        if r.command == CommandId::DupEdge {
-                            "DupEdge"
-                        } else {
-                            "DupBorder"
-                        }
-                    ));
-                }
+                // MEASURED `_DupEdgesBase.execute`: OutputLayer=Input puts each curve on
+                // its input object's layer (`native_project.resolve_output_layer`).
+                let input_layer = r.corners == "Input";
                 let mut names = r.names.clone();
                 names.sort();
                 names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
                 let mut curves = Vec::new();
+                let mut layers = Vec::new();
                 for n in &names {
-                    let Some(Geometry::Solid(src)) = doc
-                        .objects
-                        .iter()
-                        .find(|o| o.id_string() == *n)
-                        .map(|o| &o.geometry)
-                    else {
+                    let Some(o) = doc.objects.iter().find(|o| o.id_string() == *n) else {
                         continue;
+                    };
+                    let Geometry::Solid(src) = &o.geometry else {
+                        continue;
+                    };
+                    let layer = if input_layer {
+                        self.layer_id_of(narwhal_host_document::Id(o.id))
+                    } else {
+                        None
                     };
                     for c in crate::exact::edge_curves(src)? {
                         if r.command == CommandId::DupBorder && !closed(&c) {
                             continue;
                         }
                         curves.push(Geometry::Curve(c));
+                        layers.push(layer);
                     }
                 }
                 if curves.is_empty() {
@@ -494,6 +492,17 @@ impl App {
                     .into());
                 }
                 let n = curves.len();
+                if input_layer {
+                    let attrs = layers
+                        .into_iter()
+                        .map(|layer| crate::authority::NewAttrs {
+                            layer,
+                            name: None,
+                            group: None,
+                        })
+                        .collect();
+                    self.history.set_new_attrs(attrs, Vec::new());
+                }
                 self.history.replace(
                     &mut self.scene.doc,
                     &[],
@@ -1160,6 +1169,43 @@ mod tests {
         typed(&mut a, &format!("DupBorder\n{bx}\n\n"));
         assert!(last(&a).contains("have no closed boundary"), "{}", last(&a));
         assert_eq!(a.scene.doc.objects.len(), edges + 2);
+    }
+
+    /// MEASURED `_DupEdgesBase.execute`: OutputLayer=Input puts each edge curve on its
+    /// input's layer; Current keeps the current layer. One Undo record.
+    #[test]
+    fn dupedge_output_layer_input_uses_each_inputs_layer() {
+        use narwhal_host_document as hd;
+        let mut a = app();
+        let cyl = solid(&mut a, r#"{"kind":"cylinder","radius":2,"height":5}"#);
+        let id = hd::Id(a.scene.doc.objects[0].id);
+        let au = a.history.authority.as_mut().unwrap();
+        let current = au.layer().unwrap();
+        let settings = au.doc.layers()[0].clone();
+        let mut t = au.doc.begin("Layer");
+        let other = t.add_layer_path("Other", &settings).unwrap();
+        t.commit();
+        au.set_properties(&[id], None, Some(other)).unwrap();
+        a.scene.selected.clear();
+        a.sync();
+        typed(&mut a, &format!("DupBorder\nOutputLayer=Input\n{cyl}\n\n"));
+        assert_eq!(
+            last(&a),
+            "Duplicate Border -- 2 curve(s) from the selection"
+        );
+        assert_eq!(a.scene.doc.objects.len(), 3);
+        for k in 1..3 {
+            let e = hd::Id(a.scene.doc.objects[k].id);
+            assert_eq!(a.layer_id_of(e), Some(other));
+        }
+        assert!(a.history.undo(&mut a.scene.doc));
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        typed(
+            &mut a,
+            &format!("DupBorder\nOutputLayer=Current\n{cyl}\n\n"),
+        );
+        let e = hd::Id(a.scene.doc.objects[2].id);
+        assert_eq!(a.layer_id_of(e), Some(current));
     }
 
     #[test]
