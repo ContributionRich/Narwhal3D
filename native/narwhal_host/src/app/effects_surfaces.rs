@@ -543,15 +543,12 @@ impl App {
             CommandId::ExtrudeSrf => {
                 let mut out = Vec::new();
                 for n in &r.names {
-                    let a = recipe_named(doc, n)?;
-                    let normal = face_normal(&a).ok_or_else(|| {
-                        format!("ExtrudeSrf: {n}: only a planar surface can be extruded in the native host yet")
-                    })?;
-                    let d = narwhal_pure_core::extrude_plan::default_direction(
-                        Some(normal),
-                        r.cplane_z,
-                    )
-                    .map_err(|_| "ExtrudeSrf: the extrusion direction is not finite")?;
+                    // MEASURED `make_extrude_srf` / `ExtrudeSrfCmd.direction_for`: a planar
+                    // surface extrudes along its plane normal, anything else along the
+                    // CPlane Z -- always the exact OCCT `prism` of the face, never facets.
+                    let (a, normal) = surface_operand(doc, n)?;
+                    let d = narwhal_pure_core::extrude_plan::default_direction(normal, r.cplane_z)
+                        .map_err(|_| "ExtrudeSrf: the extrusion direction is not finite")?;
                     let dir = d.map(|v| v * r.distance);
                     let (both, solid) = (r.flag(sc::SURFACE_BOTH_SIDES), r.flag(sc::SURFACE_SOLID));
                     // A region with one boundary extrudes through ExtrudeCrv's `extrusion`
@@ -565,7 +562,11 @@ impl App {
                         _ => json!({"kind": "prism", "a": a, "dir": dir, "both": both,
                             "solid": solid}),
                     };
-                    out.push(exact_solid("ExtrudeSrf", recipe)?);
+                    out.push(closed_if_solid(
+                        "ExtrudeSrf",
+                        exact_solid("ExtrudeSrf", recipe)?,
+                        solid,
+                    )?);
                 }
                 if r.flag(sc::SURFACE_DELETE_INPUT) {
                     remove = r.names.clone();
@@ -1238,6 +1239,65 @@ mod tests {
         assert!(i.volume < 32.0 && i.volume > 25.0, "{}", i.volume);
     }
 
+    /// An arch: an open 120-degree cylindrical face of radius 2 in the XZ plane, 5 long in Y.
+    const ARCH: &str = r#"{"kind":"extrusion","profile":{"ctype":"arc","center":[0,0,0],
+        "normal":[0,-1,0],"xaxis":[1,0,0],"radius":2,"start":0.5235987755982988,
+        "end":2.6179938779914944},"dir":[0,5,0],"both":false,"solid":false}"#;
+
+    /// The arch swept 2 along Z: {CYLINDER:2, PLANE:4}, airtight, volume = its XY shadow
+    /// (2 r cos 30deg x 5) x 2 -- the exact prism, no B-spline or faceted face.
+    fn assert_exact_arch_prism(a: &App, dir: [f64; 3]) {
+        let (v, i) = last_solid(a);
+        assert_eq!(v["kind"], "prism", "{}", last(a));
+        assert_eq!(
+            v["a"]["kind"], "extrusion",
+            "the operand's recipe is nested"
+        );
+        let d: Vec<f64> = (0..3).map(|k| v["dir"][k].as_f64().unwrap()).collect();
+        assert_eq!(d, dir);
+        assert_eq!(
+            (i.airtight, i.face_count, i.kinds[0], i.kinds[1]),
+            (1, 6, 4, 2),
+            "{i:?}"
+        );
+        assert_eq!(i.kinds[5] + i.kinds[6] + i.kinds[10], 0, "{i:?}");
+        let want = 2.0 * 2.0 * (std::f64::consts::PI / 6.0).cos() * 5.0 * 2.0;
+        assert!(
+            (i.volume - want).abs() < 1e-6 * want,
+            "{} vs {want}",
+            i.volume
+        );
+    }
+
+    /// MEASURED `make_extrude_srf`: a non-planar surface extrudes along the CPlane Z as the
+    /// exact `prism` of its face.
+    #[test]
+    fn extrudesrf_of_a_curved_surface_is_the_exact_prism_along_cplane_z() {
+        let mut a = app();
+        let s = solid(&mut a, ARCH);
+        typed(&mut a, &format!("ExtrudeSrf\n{s}\nSolid=Yes\n2\n"));
+        assert_eq!(a.scene.doc.objects.len(), 2, "{:?}", a.hud.cmd.transcript());
+        assert_exact_arch_prism(&a, [0.0, 0.0, 2.0]);
+    }
+
+    /// The Gumball's Extrude dots show for a one-face curved surface, and a drag makes the
+    /// same exact prism along the dragged axis.
+    #[test]
+    fn gumball_extrude_of_a_curved_surface_is_the_exact_prism() {
+        let mut a = app();
+        solid(&mut a, ARCH);
+        a.scene.selected = vec![0];
+        assert!(a.gumball_extrude_available());
+        a.gumball_extrude([0.0, 0.0, 2.0], false);
+        assert_eq!(a.scene.doc.objects.len(), 2, "{:?}", a.hud.cmd.transcript());
+        assert_exact_arch_prism(&a, [0.0, 0.0, 2.0]);
+        // A closed solid shows no dots.
+        let mut b = app();
+        solid(&mut b, r#"{"kind":"box","dx":1,"dy":1,"dz":1}"#);
+        b.scene.selected = vec![0];
+        assert!(!b.gumball_extrude_available());
+    }
+
     #[test]
     fn extrudesrf_and_offsetsrf_and_cap_stay_exact() {
         let mut a = app();
@@ -1648,15 +1708,71 @@ mod tests {
     }
 }
 
-/// Whether `name` is a single planar surface the Gumball's extrude dots can extrude
+/// Whether `name` is a one-face surface the Gumball's extrude dots can extrude
 /// (MEASURED ui.py `_extrude_handle_available`: curves and one-face surfaces).
-pub(super) fn is_planar_surface(doc: &Document, name: &str) -> bool {
-    recipe_named(doc, name).is_ok_and(|a| face_normal(&a).is_some())
+pub(super) fn is_one_face_surface(doc: &Document, name: &str) -> bool {
+    recipe_named(doc, name)
+        .is_ok_and(|a| face_normal(&a).is_some() || exact_face_count(&a) == Some(1))
 }
 
-/// The exact recipe a Gumball extrude makes of planar surface `name` along `dir` (the
-/// signed extrusion vector): as ExtrudeSrf, one boundary through the `extrusion` recipe
-/// (a disc gives {CYLINDER:1, PLANE:2}), a region with holes as the `prism` of the face.
+/// A surface operand's recipe and its exact plane normal (None: not one planar face).
+fn surface_operand(doc: &Document, name: &str) -> Result<(Value, Option<P3>), String> {
+    let a = recipe_named(doc, name)?;
+    if let Some(n) = face_normal(&a) {
+        return Ok((a, Some(n)));
+    }
+    let n = exact_face_normal(&a)?;
+    Ok((a, n))
+}
+
+/// The face count of a recipe's exact shape (None when it cannot be built here).
+#[cfg(feature = "exact")]
+fn exact_face_count(a: &Value) -> Option<u64> {
+    let s = crate::exact::Source::Recipe(a.to_string());
+    let b = crate::exact::brep_bytes(&s).ok()?;
+    inspect_brep(&b).ok().map(|i| i.face_count)
+}
+#[cfg(not(feature = "exact"))]
+fn exact_face_count(_: &Value) -> Option<u64> {
+    None
+}
+
+/// The exact plane normal of a one-face shape (OCCT topology, not its display mesh).
+#[cfg(feature = "exact")]
+fn exact_face_normal(a: &Value) -> Result<Option<P3>, String> {
+    if exact_face_count(a) != Some(1) {
+        return Ok(None);
+    }
+    let s = crate::exact::Source::Recipe(a.to_string());
+    Ok(crate::exact::face_plane(&s, 0)?.map(|f| f[3]))
+}
+#[cfg(not(feature = "exact"))]
+fn exact_face_normal(_: &Value) -> Result<Option<P3>, String> {
+    Ok(None)
+}
+
+/// MEASURED `make_extrude_srf`: a solid result must be closed, else it is refused by name.
+#[cfg(feature = "exact")]
+pub(super) fn closed_if_solid(what: &str, g: Geometry, solid: bool) -> Result<Geometry, String> {
+    if solid {
+        if let Geometry::Solid(s) = &g {
+            let i = inspect_brep(&crate::exact::brep_bytes(s)?)?;
+            if i.airtight != 1 {
+                return Err(format!("{what}: the result is not a closed solid"));
+            }
+        }
+    }
+    Ok(g)
+}
+#[cfg(not(feature = "exact"))]
+pub(super) fn closed_if_solid(_: &str, g: Geometry, _: bool) -> Result<Geometry, String> {
+    Ok(g)
+}
+
+/// The exact recipe a Gumball extrude makes of one-face surface `name` along `dir` (the
+/// signed extrusion vector): as ExtrudeSrf, a planar region with one boundary through the
+/// `extrusion` recipe (a disc gives {CYLINDER:1, PLANE:2}); anything else -- holes, or a
+/// curved face -- as the exact `prism` of the face.
 pub(super) fn surface_extrusion(
     doc: &Document,
     name: &str,
@@ -1665,9 +1781,12 @@ pub(super) fn surface_extrusion(
 ) -> Result<Value, String> {
     let a = recipe_named(doc, name)?;
     if face_normal(&a).is_none() {
-        return Err(format!(
-            "{name}: only a planar surface can be extruded by the Gumball in the native host yet"
-        ));
+        if exact_face_count(&a) != Some(1) {
+            return Err(format!(
+                "{name}: the Gumball extrudes curves and one-face surfaces only"
+            ));
+        }
+        return Ok(json!({"kind": "prism", "a": a, "dir": dir, "both": false, "solid": solid}));
     }
     let loops = a["loops"].as_array().map_or(0, Vec::len);
     Ok(match a["loops"][0].as_array().filter(|l| l.len() == 1) {
