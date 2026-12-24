@@ -2358,6 +2358,7 @@ mod settings_unit_tests {
             document_text: Vec::new(),
             cplanes: Vec::new(),
             views: Vec::new(),
+            viewport_views: Vec::new(),
             base: SettingsBase {
                 document_text: Vec::new(),
                 cplanes: Vec::new(),
