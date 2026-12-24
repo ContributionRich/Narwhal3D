@@ -348,9 +348,10 @@ fn autocomplete_list_is_today_s_rows_place_and_keys() {
 
 /// MEASURED run6 cmdline_editing 12/13 (2560 x 1348, interface scale 1.3): today's
 /// rows are 16 * 1.3 px with 13 * 1.3 px names, still 260 wide; "ci" lists today's
-/// commands only (CrvDeviation yes, the native extra SelCrossing no).
+/// commands (CrvDeviation) and keeps native-only extras (SelCrossing) offered: native
+/// extras are never dropped for parity.
 #[test]
-fn autocomplete_list_scales_rows_and_font_and_lists_today_s_commands() {
+fn autocomplete_list_scales_rows_and_font_and_keeps_native_extras() {
     let mut a = app();
     a.enable_chrome().unwrap();
     a.resize(2560, 1348);
@@ -358,7 +359,7 @@ fn autocomplete_list_scales_rows_and_font_and_lists_today_s_commands() {
     typed(&mut a, "ci");
     let rows = a.hud.completions.clone();
     assert!(rows.iter().any(|n| n == "CrvDeviation"), "{rows:?}");
-    assert!(!rows.iter().any(|n| n == "SelCrossing"), "{rows:?}");
+    assert!(rows.iter().any(|n| n == "SelCrossing"), "{rows:?}");
     let (w, h) = (2560u32, 1348u32);
     let ops = a.hud.encode(w, h, &mut super::tests::mono).unwrap();
     let list = narwhal_ui_paint_wgpu::decode_v4(&ops).unwrap();
