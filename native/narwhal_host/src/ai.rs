@@ -1199,8 +1199,8 @@ impl Assistant {
     /// An export to a NEW local file the person picks (MEASURED ai_modeling.py
     /// `export_with_local_destination`): the session grants one attempt and writes its
     /// receipt; the provider never supplies or receives a path. STEP is written from the
-    /// exact masters; a 3dm of selected objects is not implemented in the native host
-    /// and finishes as `unavailable`.
+    /// exact masters; a 3dm of the selected objects as `_export_3dm` writes it
+    /// (`crate::ai_export`).
     fn export(
         &mut self,
         doc: &mut hd::Document,
@@ -1232,32 +1232,24 @@ impl Assistant {
         let expected = self.auto.modeling_context(doc, facts);
         let (outcome, size) = match ids {
             Some(ids) if ids.len() == wanted && wanted > 0 => {
-                if request["format"] == "step" {
-                    self.say(
-                        "status",
-                        "Export requires a local NEW destination. Existing files will not \
+                let format = crate::ai_export::Format::of_request(&request["format"]);
+                self.say(
+                    "status",
+                    "Export requires a local NEW destination. Existing files will not \
                          be overwritten; Cancel skips export.",
-                    );
-                    let pick = match self.export_picker.as_mut() {
-                        Some(p) => p("step"),
-                        None => Pick::Unavailable,
-                    };
-                    if self.auto.modeling_context(doc, facts) != expected {
-                        ("stale_context", 0)
-                    } else {
-                        match pick {
-                            Pick::Cancelled => ("declined", 0),
-                            Pick::Unavailable => ("unavailable", 0),
-                            Pick::Path(path) => write_new_step(doc, &ids, &path),
-                        }
-                    }
+                );
+                let pick = match self.export_picker.as_mut() {
+                    Some(p) => p(format.extension()),
+                    None => Pick::Unavailable,
+                };
+                if self.auto.modeling_context(doc, facts) != expected {
+                    ("stale_context", 0)
                 } else {
-                    self.say(
-                        "status",
-                        "Export not completed: a 3dm of selected objects is not implemented \
-                         in the native host yet",
-                    );
-                    ("unavailable", 0)
+                    match pick {
+                        Pick::Cancelled => ("declined", 0),
+                        Pick::Unavailable => ("unavailable", 0),
+                        Pick::Path(path) => crate::ai_export::write_new(doc, &ids, &path, format),
+                    }
                 }
             }
             _ => ("failed", 0),
@@ -1283,51 +1275,6 @@ impl Assistant {
             Err(code) => json!({"call_id":call,"output":{"code":code},"is_error":true}),
         }
     }
-}
-
-/// Writes a STEP of `ids` to `path` only if `path` does not exist, never replacing a
-/// file (a private staging file is hard-linked into place). (outcome, bytes).
-fn write_new_step(
-    doc: &hd::Document,
-    ids: &[hd::Id],
-    path: &std::path::Path,
-) -> (&'static str, u64) {
-    let ext_ok = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("step"));
-    if !ext_ok {
-        return ("failed", 0);
-    }
-    if path.symlink_metadata().is_ok() {
-        return ("existing_destination", 0);
-    }
-    let Some(parent) = path.parent().filter(|p| p.is_dir()) else {
-        return ("failed", 0);
-    };
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let folder = parent.join(format!(".narwhal-ai-export-{}-{nanos}", std::process::id()));
-    if std::fs::create_dir(&folder).is_err() {
-        return ("failed", 0);
-    }
-    let staged = folder.join("export.step");
-    let r = match doc.export_step(ids, &staged) {
-        Err(_) => ("failed", 0),
-        Ok(()) => match std::fs::metadata(&staged).map(|m| m.len()) {
-            Ok(n) if n > 0 && n <= 1_073_741_824 => match std::fs::hard_link(&staged, path) {
-                Ok(()) => ("exported", n),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    ("existing_destination", 0)
-                }
-                Err(_) => ("failed", 0),
-            },
-            _ => ("failed", 0),
-        },
-    };
-    let _ = std::fs::remove_dir_all(&folder);
-    r
 }
 
 /// A rendered view (RGBA8 rows, top first) as the bounded `viewport_image` the session
@@ -1648,6 +1595,71 @@ pub(crate) mod tests {
         let second = fake.1.lock().unwrap()[1].to_string();
         assert!(second.contains("viewport_sharing_declined"), "{second}");
         assert!(!second.contains("data:image/jpeg"), "{second}");
+    }
+
+    /// A 3dm export of the selected objects (MEASURED ai_modeling.py `.3dm` branch, the
+    /// app's `_export_3dm`): asked with the 3dm extension, written only to a NEW file,
+    /// and reopening it gives the same exact geometry, name and layer.
+    #[test]
+    fn a_3dm_export_reopens_with_the_same_exact_geometry() {
+        let (mut doc, uuid) = doc_with_box();
+        let id = doc.object_ids()[0];
+        let dir = std::env::temp_dir().join(format!("nw-ai-export3dm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let args = json!({"object_ids":[uuid],"format":"three_dm"});
+        let path = dir.join("part.3dm");
+        let run = |doc: &mut hd::Document, pick: Pick, n: u8| {
+            let facts = facts_for(doc);
+            let (mut a, fake) = asked(
+                &format!("0000000000000000000000000000ad0{n}"),
+                vec![
+                    wire("ok", &[]),
+                    wire("", &[("ex", "narwhal_export", args.clone())]),
+                ],
+            );
+            let mut once = Some(pick);
+            a.set_export_picker(Box::new(move |ext| {
+                assert_eq!(ext, "3dm");
+                once.take().unwrap_or(Pick::Cancelled)
+            }));
+            settle(&mut a, doc, &facts);
+            answer(&fake, "\"ex\"")
+        };
+        let row = run(&mut doc, Pick::Path(path.clone()), 1);
+        assert!(row.contains("exported"), "{row}");
+        let bytes = std::fs::read(&path).unwrap();
+        let back = hd::Document::open_3dm(&path).unwrap();
+        let ids: Vec<hd::Id> = back.objects().map(|o| o.id).collect();
+        assert_eq!(ids, [id], "only the selection");
+        let (a, b) = (doc.object(id).unwrap(), back.object(id).unwrap());
+        assert_eq!(a.geometry.class, b.geometry.class);
+        assert_eq!(a.attributes.name, b.attributes.name);
+        assert_eq!(a.attributes.layer, b.attributes.layer);
+        let (ma, mb) = (
+            doc.exact_master(id).unwrap(),
+            back.exact_master(id).unwrap(),
+        );
+        assert_eq!(ma.summary["face_types"], mb.summary["face_types"]);
+        assert_eq!(ma.summary["airtight"], mb.summary["airtight"]);
+        let va = ma.summary["volume"].as_f64().unwrap();
+        let vb = mb.summary["volume"].as_f64().unwrap();
+        assert!(
+            (va - 1.0).abs() < 1e-9 && (va - vb).abs() < 1e-12,
+            "{va} {vb}"
+        );
+        let row = run(&mut doc, Pick::Path(path.clone()), 2);
+        assert!(row.contains("existing_destination"), "{row}");
+        assert_eq!(std::fs::read(&path).unwrap(), bytes, "never replaced");
+        let wrong = dir.join("part.step");
+        let row = run(&mut doc, Pick::Path(wrong.clone()), 3);
+        assert!(row.contains("failed") && !wrong.exists(), "{row}");
+        let names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names.len(), 1, "no staging left behind: {names:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// An export writes only to a NEW file the person picks; cancelling declines it and

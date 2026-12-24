@@ -5,6 +5,7 @@
 //! geometry is never replaced by the meshes and polylines drawn here.
 
 pub mod ai;
+pub mod ai_export;
 pub mod app;
 pub mod authority;
 pub mod automation;
