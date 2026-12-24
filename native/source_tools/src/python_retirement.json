@@ -13186,7 +13186,7 @@
         ]
       },
       "issue": 1230,
-      "note": "The decisions written inline in sweep1_sections, sweep1, _sweep1_occt, _perp_circle, pipe and sweep2_sections (style, exact or sampled route, start circle, cap, station matrices) moved with the helpers listed here. The matrices repeat openNURBS' plane, plane-to-plane and scale arithmetic, so placed sections have the same coordinates bit for bit. Of several bad pipe options the radius is named first, then the style, then the cap, as before. bytes counts the source lines deleted from sweep.py, which goes from 17703 to 14593 bytes; the adapter's own removed symbols (rail_stations, rail_stations_raw, _STYLE_CODES) are in unused-adapter-sweep-rail-stations. All tracked Python shrinks by 4094 bytes."
+      "note": "The decisions written inline in sweep1_sections, sweep1, _sweep1_occt, _perp_circle, pipe and sweep2_sections (style, exact or sampled route, start circle, cap, station matrices) moved with the helpers listed here. The matrices repeat openNURBS' plane, plane-to-plane and scale arithmetic, so placed sections have the same coordinates bit for bit. Of several bad pipe options the radius is named first, then the style, then the cap, as before. bytes counts the source lines deleted from sweep.py, which goes from 17703 to 14593 bytes; the adapter's own removed symbols (rail_stations, rail_stations_raw, _STYLE_CODES) are in unused-adapter-sweep-rail-stations. All tracked Python shrinks by 3413 bytes."
     },
     {
       "id": "unused-adapter-sweep-rail-stations",
