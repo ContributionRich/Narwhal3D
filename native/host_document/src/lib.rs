@@ -371,6 +371,15 @@ pub struct Geometry {
     /// A block instance: its definition and placement.
     pub instance: Option<Instance>,
 }
+/// [`Document::surface_snapshot`]: the exact source surface and its domains.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SurfaceSnapshot {
+    pub domain_u: [f64; 2],
+    pub domain_v: [f64; 2],
+    /// The source surface's openNURBS archive (as `ON_Surface` subclass, not NURBS form).
+    pub archive: Vec<u8>,
+}
+
 /// A block instance's definition and row-major 4x4 placement.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Instance {
@@ -1135,6 +1144,31 @@ impl Document {
             Payload::Archive(bytes) => Ok(bytes.clone()),
             Payload::Source => Ok(self.native.object_archive(&id.0, false)?.into()),
         }
+    }
+    /// The single untrimmed surface an object is (MEASURED ai_modeling.py
+    /// `_single_untrimmed_surface_snapshot`): its exact source surface archive (a one-face
+    /// untrimmed brep's underlying surface, or the surface / extrusion itself) and its
+    /// `[u0, u1]`, `[v0, v1]` domains. Refused by name: `invalid_geometry`,
+    /// `requires_single_untrimmed_surface`, or `surface_display_transposed` when the face
+    /// does not evaluate as its surface.
+    pub fn surface_snapshot(&self, id: Id) -> Result<SurfaceSnapshot> {
+        let out = ffi::surface_snapshot(&self.geometry_archive(id)?)?;
+        let code = match out.first() {
+            Some(0) => None,
+            Some(1) => Some("invalid_geometry"),
+            Some(3) => Some("surface_display_transposed"),
+            _ => Some("requires_single_untrimmed_surface"),
+        };
+        if let Some(code) = code {
+            return Err(Error::new(code));
+        }
+        let f = |i: usize| f64::from_le_bytes(out[1 + 8 * i..9 + 8 * i].try_into().unwrap());
+        let len = u32::from_le_bytes(out[33..37].try_into().unwrap()) as usize;
+        Ok(SurfaceSnapshot {
+            domain_u: [f(0), f(1)],
+            domain_v: [f(2), f(3)],
+            archive: out[37..37 + len].to_vec(),
+        })
     }
     fn attributes_archive(&self, id: Id) -> Result<Arc<[u8]>> {
         let object = self

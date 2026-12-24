@@ -273,6 +273,12 @@ mod sys {
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
+        pub fn nhd_surface_snapshot(
+            bytes: *const u8,
+            n: usize,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
         pub fn nhd_build_planar_face(
             bytes: *const u8,
             n: usize,
@@ -683,6 +689,9 @@ mod imp {
     pub fn build_surface_brep(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         call!(nhd_build_surface_brep(bytes.as_ptr(), bytes.len()))
     }
+    pub fn surface_snapshot(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        call!(nhd_surface_snapshot(bytes.as_ptr(), bytes.len()))
+    }
     pub fn build_planar_face(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         call!(nhd_build_planar_face(bytes.as_ptr(), bytes.len()))
     }
@@ -934,6 +943,9 @@ mod imp {
         no()
     }
     pub fn build_surface_brep(_: &[u8]) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn surface_snapshot(_: &[u8]) -> Result<Vec<u8>, Error> {
         no()
     }
     pub fn build_planar_face(_: &[u8]) -> Result<Vec<u8>, Error> {

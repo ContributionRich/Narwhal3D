@@ -28,13 +28,14 @@
 //!   host does;
 //! * `frame_objects` / `select_objects` wait for the App, which owns the views and the
 //!   selection ([`Assistant::host_request`], [`Assistant::deliver_host`]);
+//! * `loft_input_report` and `surface_samples` read the exact document geometry
+//!   ([`sections`], [`surfaces`]);
 //! * any other kind is answered as not implemented in the native host (never faked):
 //!   `verify_geometry` (its measurement must carry the Blender host's per-object document
 //!   revision witness, which the native host does not produce -- `narwhal.object_summary`
 //!   reports `revision_token: null`), `geometry_inspection` (the closed-profile solid
-//!   probe and the surface-net read are not ported), `surface_samples`,
-//!   `loft_input_report`, `pinned_read`, `resume_reconciliation` and
-//!   `context_pack_request` (their document readers are not ported).
+//!   probe and the surface-net read are not ported), `pinned_read`,
+//!   `resume_reconciliation` and `context_pack_request` (their document readers are not ported).
 //!
 //! Settings are the Blender host's `ai_config` preference (provider, model, endpoint,
 //! the NAME of the environment variable holding the API key, insecure-remote opt-in).
@@ -52,6 +53,7 @@ use std::sync::Arc;
 
 mod reads;
 mod sections;
+mod surfaces;
 
 /// `(id, label)` in the Blender host's order (MEASURED ai_assistant.PROVIDERS).
 pub const PROVIDERS: [(&str, &str); 4] = [
@@ -679,6 +681,25 @@ impl Assistant {
                         Ok(v) => json!({"call_id":call.id,"output":v,"is_error":false}),
                         Err(_) => json!({"call_id":call.id,
                             "output":{"code":"loft_input_report_unavailable","available":false},
+                            "is_error":true}),
+                    };
+                    self.rows.push(row);
+                }
+                Some("surface_samples") => {
+                    // MEASURED ai_assistant.py read_tool_result: any failure is
+                    // `surface_samples_unavailable`.
+                    let before = self.auto.modeling_context(doc, facts);
+                    let after = || self.auto.modeling_context(doc, facts);
+                    let row = match surfaces::surface_samples(
+                        self.handle,
+                        doc,
+                        &before,
+                        after,
+                        &plan["arguments"],
+                    ) {
+                        Ok(v) => json!({"call_id":call.id,"output":v,"is_error":false}),
+                        Err(_) => json!({"call_id":call.id,
+                            "output":{"code":"surface_samples_unavailable","available":false},
                             "is_error":true}),
                     };
                     self.rows.push(row);
@@ -2219,5 +2240,84 @@ pub(crate) mod tests {
         let c = tool_result(&fake, "c");
         assert_eq!(c["is_error"], true, "{c}");
         assert_eq!(c["output"]["code"], "loft_input_report_unavailable", "{c}");
+    }
+    /// MEASURED ai_modeling.py sample_surface: the exact single untrimmed surface (a bare
+    /// surface or a one-face untrimmed brep) is evaluated at the mapped raw parameters; a
+    /// closed solid or a trimmed disc is `surface_samples_unavailable`.
+    #[test]
+    fn surface_samples_read_the_exact_surface() {
+        let mut doc = crate::authority::Authority::new().unwrap().doc;
+        // A rational quarter cylinder of radius 3 (u: the arc on [0, 2]; v: z on [0, 5]).
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let mut cv = vec![];
+        for (x, y, wt) in [(3.0, 0.0, 1.0), (3.0, 3.0, w), (0.0, 3.0, 1.0)] {
+            for z in [0.0, 5.0] {
+                cv.extend([x * wt, y * wt, z * wt, wt]);
+            }
+        }
+        let quarter = hd::build::nurbs_surface(
+            true,
+            [3, 2],
+            [3, 2],
+            &cv,
+            &[0.0, 0.0, 2.0, 2.0],
+            &[0.0, 5.0],
+        )
+        .unwrap();
+        let face = hd::build::brep_from_surface(&quarter).unwrap();
+        // One face, but trimmed by its circle: not an untrimmed surface.
+        let disc = hd::build::planar_face(&circle(1.0, 0.0), &[]).unwrap();
+        let ids = add(&mut doc, &[quarter, face, cube(9.0, 1.0), disc]);
+        let uv = json!([[0.5, 0.5], [0.25, 1.0]]);
+        let fake = run(
+            &mut doc,
+            "0000000000000000000000000000ae05",
+            &[
+                (
+                    "s",
+                    "narwhal_surface_samples",
+                    json!({"object_id":ids[0],"uv_pairs":uv}),
+                ),
+                (
+                    "f",
+                    "narwhal_surface_samples",
+                    json!({"object_id":ids[1],"uv_pairs":uv}),
+                ),
+                (
+                    "c",
+                    "narwhal_surface_samples",
+                    json!({"object_id":ids[2],"uv_pairs":uv}),
+                ),
+                (
+                    "r",
+                    "narwhal_surface_samples",
+                    json!({"object_id":ids[3],"uv_pairs":uv}),
+                ),
+            ],
+        );
+        for call in ["s", "f"] {
+            let r = tool_result(&fake, call);
+            assert_eq!(r["is_error"], false, "{r}");
+            let rows = r["output"]["samples"].as_array().expect("samples");
+            assert_eq!(rows.len(), 2, "{r}");
+            assert_eq!(rows[0]["raw_uv"], json!([1.0, 2.5]), "{r}");
+            assert_eq!(rows[1]["raw_uv"], json!([0.5, 5.0]), "{r}");
+            for row in rows {
+                let p: Vec<f64> = serde_json::from_value(row["point"].clone()).unwrap();
+                let rad = (p[0] * p[0] + p[1] * p[1]).sqrt();
+                assert!((rad - 3.0).abs() < 1e-12, "on the exact cylinder: {row}");
+            }
+            let p: Vec<f64> = serde_json::from_value(rows[0]["point"].clone()).unwrap();
+            // The rational arc's parameter midpoint is the 45-degree point.
+            assert!(
+                (p[0] - p[1]).abs() < 1e-12 && (p[2] - 2.5).abs() < 1e-12,
+                "{r}"
+            );
+        }
+        for call in ["c", "r"] {
+            let r = tool_result(&fake, call);
+            assert_eq!(r["is_error"], true, "{r}");
+            assert_eq!(r["output"]["code"], "surface_samples_unavailable", "{r}");
+        }
     }
 }

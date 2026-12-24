@@ -560,3 +560,50 @@ extern "C" uint8_t* nhd_build_dxf_curve(int kind, const double* v, size_t n, siz
     });
     return r;
 }
+
+// The single untrimmed surface `narwhal_surface_samples` evaluates (MEASURED
+// narwhal3d/ai_modeling.py `_single_untrimmed_surface_snapshot` and native_nearest.py
+// `surface_samples_v1` / `_face_is_its_surface`). Out: u8 status -- 0 ok, 1 invalid
+// geometry, 2 not a single untrimmed surface, 3 the face is held transposed from its
+// surface -- then (status 0) the source surface's domains (u0 u1 v0 v1) and its archive.
+extern "C" uint8_t* nhd_surface_snapshot(const uint8_t* bytes, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto g = typed_from<ON_Geometry>(Bytes(bytes, bytes + n), "geometry");
+        Out o;
+        const ON_Surface* source = nullptr;
+        const ON_BrepFace* face = nullptr;
+        if (!g->IsValid()) {
+            o.u8(1);
+        } else if (const ON_Brep* b = ON_Brep::Cast(g.get())) {
+            if (b->m_F.Count() != 1 || !b->IsSurface()) o.u8(2);
+            else { face = &b->m_F[0]; source = face->SurfaceOf(); if (!source) o.u8(2); }
+        } else if (const ON_Surface* s = ON_Surface::Cast(g.get())) {
+            source = s;   // ON_Extrusion is an ON_Surface
+        } else {
+            o.u8(2);
+        }
+        if (source && face) {
+            bool same = true;
+            for (int d = 0; d < 2 && same; ++d) {
+                const ON_Interval a = face->Domain(d), s = source->Domain(d);
+                same = a[0] == s[0] && a[1] == s[1] && face->IsClosed(d) == source->IsClosed(d);
+            }
+            const ON_Interval du = source->Domain(0), dv = source->Domain(1);
+            const double fr[2][2] = {{0.3, 0.7}, {0.6, 0.15}};
+            for (int k = 0; k < 2 && same; ++k) {
+                const double u = du[0] + (du[1] - du[0]) * fr[k][0];
+                const double v = dv[0] + (dv[1] - dv[0]) * fr[k][1];
+                same = face->PointAt(u, v) == source->PointAt(u, v);
+            }
+            if (!same) { o.u8(3); source = nullptr; }
+        }
+        if (source) {
+            o.u8(0);
+            for (int d = 0; d < 2; ++d) { const ON_Interval i = source->Domain(d); o.f64(i[0]); o.f64(i[1]); }
+            o.blob(archive_of(*source));
+        }
+        r = give(o.b, size);
+    });
+    return r;
+}
