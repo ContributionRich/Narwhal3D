@@ -14,6 +14,8 @@
 //! Knots are openNURBS's (`order + cv_count - 2` values) and control points are
 //! homogeneous `(x*w, y*w, z*w, w)`, as `narwhal3d/nurbs_data.py` returns them.
 
+use crate::single_span::{insert_knot_once, multiplicity};
+
 /// `ON_DEFAULT_ANGLE_TOLERANCE_COSINE`: cos(1 degree) to openNURBS's digits.
 pub const DEFAULT_COS_TOLERANCE: f64 = 0.999_847_695_156_391_3;
 
@@ -69,6 +71,84 @@ pub fn kink_parameters(order: usize, knots: &[f64], cvs: &[f64], cos_tol: f64) -
         k += m;
     }
     Some(out)
+}
+
+/// What [`insert_kink`] did at a parameter. The parameter is the one used: a parameter
+/// within rounding of a knot is that knot.
+#[derive(Clone, Debug, PartialEq)]
+pub enum InsertedKink {
+    /// The same curve with a knot of multiplicity `degree` at `t`: its new knots and
+    /// homogeneous control points.
+    Inserted {
+        t: f64,
+        knots: Vec<f64>,
+        cvs: Vec<f64>,
+    },
+    /// The knot at this parameter already has multiplicity `degree` or more.
+    AlreadySharp(f64),
+    /// The parameter is an end of the domain (or outside it), where no knot can go.
+    AtEnd(f64),
+}
+
+/// Makes `t` a kink (`InsertKink`, #1209): exact knot insertion raises the knot there to
+/// multiplicity `degree`, so the curve passes through a control point of its own at `t`
+/// that can be moved to make a corner. Shape, degree and domain stay the same. `None` for
+/// malformed input.
+///
+/// OURS: a parameter closer than `sqrt(f64::EPSILON)` of the domain to a knot or an end
+/// counts as that knot or end, so a point picked on a kink finds the kink.
+pub fn insert_kink(
+    order: usize,
+    knots: &[f64],
+    cvs: &[f64],
+    rational: bool,
+    t: f64,
+) -> Option<InsertedKink> {
+    let (t0, t1) = crate::nearest::Nurbs::new(order, knots, cvs, rational)?.domain();
+    if !t.is_finite() || t1 <= t0 {
+        return None;
+    }
+    let near = f64::EPSILON.sqrt() * (t1 - t0);
+    for end in [t0, t1] {
+        if (t - end).abs() <= near {
+            return Some(InsertedKink::AtEnd(end));
+        }
+    }
+    if t < t0 || t > t1 {
+        return Some(InsertedKink::AtEnd(t));
+    }
+    let gap = |k: &f64| (k - t).abs();
+    let t = knots
+        .iter()
+        .copied()
+        .filter(|k| gap(k) <= near)
+        .min_by(|a, b| gap(a).total_cmp(&gap(b)))
+        .unwrap_or(t);
+    let degree = order - 1;
+    // The textbook knot vector: openNURBS omits the first and last knot.
+    let mut full = Vec::with_capacity(knots.len() + 2 + degree);
+    full.push(knots[0]);
+    full.extend_from_slice(knots);
+    full.push(knots[knots.len() - 1]);
+    if multiplicity(&full, t) >= degree {
+        return Some(InsertedKink::AlreadySharp(t));
+    }
+    let mut points: Vec<[f64; 4]> = cvs
+        .chunks_exact(4)
+        .map(|h| [h[0], h[1], h[2], h[3]])
+        .collect();
+    while multiplicity(&full, t) < degree {
+        insert_knot_once(degree, &mut full, &mut points, t);
+    }
+    if !rational {
+        // Averages of ones can round; a non-rational curve's weights are exactly 1.
+        points.iter_mut().for_each(|p| p[3] = 1.0);
+    }
+    Some(InsertedKink::Inserted {
+        t,
+        knots: full[1..full.len() - 1].to_vec(),
+        cvs: points.concat(),
+    })
 }
 
 /// C ABI for [`kink_parameters`]. Writes the count to `count` and up to `capacity`
@@ -185,5 +265,132 @@ mod tests {
     fn malformed_input_is_refused() {
         assert!(kink_parameters(3, &[0., 0., 1.], &[0.; 12], DEFAULT_COS_TOLERANCE).is_none());
         assert!(kink_parameters(1, &[], &[0.; 4], DEFAULT_COS_TOLERANCE).is_none());
+    }
+
+    /// The kinked curve, checked to be the same curve at 101 parameters of one domain.
+    fn kinked(
+        order: usize,
+        knots: &[f64],
+        cvs: &[f64],
+        rational: bool,
+        t: f64,
+    ) -> (f64, Vec<f64>, Vec<f64>) {
+        use crate::nearest::Nurbs;
+        let Some(InsertedKink::Inserted {
+            t,
+            knots: k,
+            cvs: v,
+        }) = insert_kink(order, knots, cvs, rational, t)
+        else {
+            panic!("no kink inserted at {t}");
+        };
+        let a = Nurbs::new(order, knots, cvs, rational).unwrap();
+        let b = Nurbs::new(order, &k, &v, rational).unwrap();
+        assert_eq!(a.domain(), b.domain());
+        let (t0, t1) = a.domain();
+        for i in 0..=100 {
+            let s = t0 + (t1 - t0) * f64::from(i) / 100.0;
+            let (p, q) = (a.point(s), b.point(s));
+            assert!(
+                (0..3).all(|c| (p[c] - q[c]).abs() < 1e-9),
+                "{s}: {p:?} {q:?}"
+            );
+        }
+        assert_eq!(k.iter().filter(|x| **x == t).count(), order - 1);
+        (t, k, v)
+    }
+
+    fn assert_near(got: &[f64], want: &[f64]) {
+        assert_eq!(got.len(), want.len());
+        assert!(
+            got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-12),
+            "{got:?} is not {want:?}"
+        );
+    }
+
+    const ARCH: [[f64; 3]; 4] = [[0., 0., 0.], [0., 6., 0.], [6., 6., 0.], [6., 0., 0.]];
+
+    // Expected control points by hand: halving a Bezier curve averages neighbouring
+    // control points, then those averages, until one point is left.
+    #[test]
+    fn a_kink_in_a_cubic_gets_hand_derived_control_points() {
+        let cvs = h(&ARCH, &[1.; 4]);
+        let (t, knots, got) = kinked(4, &[0., 0., 0., 1., 1., 1.], &cvs, false, 0.5);
+        assert_eq!(t, 0.5);
+        assert_eq!(knots, [0., 0., 0., 0.5, 0.5, 0.5, 1., 1., 1.]);
+        let want = [
+            [0., 0., 0.],
+            [0., 3., 0.],
+            [1.5, 4.5, 0.],
+            [3., 4.5, 0.],
+            [4.5, 4.5, 0.],
+            [6., 3., 0.],
+            [6., 0., 0.],
+        ];
+        assert_near(&got, &h(&want, &[1.; 7]));
+        assert!(got.chunks_exact(4).all(|p| p[3] == 1.0));
+        // Moving the new control point turns the smooth point into a real corner.
+        let mut corner = got.clone();
+        corner[13] += 3.0;
+        let kinks = |cvs: &[f64]| kink_parameters(4, &knots, cvs, DEFAULT_COS_TOLERANCE).unwrap();
+        assert!(kinks(&got).is_empty());
+        assert_eq!(kinks(&corner), [0.5]);
+    }
+
+    #[test]
+    fn a_kink_halves_a_rational_quarter_circle_exactly() {
+        // Homogeneous (1, 0, 1), (w, w, w), (0, 1, 1) halved: the new points are the
+        // averages of neighbours, and the middle one is on the circle at 45 degrees.
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let cvs = h(&[[1., 0., 0.], [1., 1., 0.], [0., 1., 0.]], &[1., w, 1.]);
+        let (_, _, got) = kinked(3, &[0., 0., 1., 1.], &cvs, true, 0.5);
+        let m = (1.0 + w) / 2.0;
+        assert_near(&got[4..8], &[m, w / 2.0, 0., m]);
+        assert_near(&got[12..16], &[w / 2.0, m, 0., m]);
+        assert_near(&got[8..12], &[w * m, w * m, 0., m]);
+    }
+
+    #[test]
+    fn a_knot_already_there_is_raised_not_doubled() {
+        // A cubic with one simple knot at 1: two more make it full.
+        let p = [
+            [0., 0., 0.],
+            [1., 4., 0.],
+            [3., 5., 1.],
+            [6., 1., 2.],
+            [8., 0., 0.],
+        ];
+        let cvs = h(&p, &[1.; 5]);
+        let knots = [0., 0., 0., 1., 3., 3., 3.];
+        let (t, got, _) = kinked(4, &knots, &cvs, false, 1.0 + 1e-12);
+        assert_eq!(t, 1.0, "rounding of the picked parameter finds the knot");
+        assert_eq!(got, [0., 0., 0., 1., 1., 1., 3., 3., 3.]);
+        kinked(4, &knots, &cvs, false, 2.2);
+    }
+
+    #[test]
+    fn a_kink_goes_into_a_periodic_curve_near_its_start() {
+        let p: Vec<[f64; 3]> = (0..7).map(|i| ARCH[i % 4]).collect();
+        let knots: Vec<f64> = (-2..7).map(f64::from).collect();
+        for t in [0.25, 1.0, 3.75] {
+            kinked(4, &knots, &h(&p, &[1.; 7]), false, t);
+        }
+    }
+
+    #[test]
+    fn a_full_knot_and_the_ends_are_reported() {
+        let cvs = h(&ARCH, &[1.; 4]);
+        let ends = [0., 0., 0., 1., 1., 1.];
+        let (_, knots, got) = kinked(4, &ends, &cvs, false, 0.5);
+        for t in [0.5, 0.5 - 1e-12, 0.5 + 1e-12] {
+            let again = insert_kink(4, &knots, &got, false, t);
+            assert_eq!(again, Some(InsertedKink::AlreadySharp(0.5)));
+        }
+        for (t, end) in [(0., 0.), (1e-12, 0.), (1., 1.), (1. - 1e-12, 1.), (2., 2.)] {
+            let at = insert_kink(4, &ends, &cvs, false, t);
+            assert_eq!(at, Some(InsertedKink::AtEnd(end)));
+        }
+        assert_eq!(insert_kink(4, &ends[1..], &cvs, false, 0.5), None);
+        assert_eq!(insert_kink(4, &ends, &cvs, false, f64::NAN), None);
     }
 }

@@ -126,13 +126,13 @@ impl<'a> Curve<'a> {
 }
 
 /// How many times `u` appears in the textbook knot vector.
-fn multiplicity(full: &[f64], u: f64) -> usize {
+pub(crate) fn multiplicity(full: &[f64], u: f64) -> usize {
     full.iter().filter(|&&k| k == u).count()
 }
 
 /// Inserts `u` once (Boehm): `full` is the textbook knot vector and `cvs` the homogeneous
 /// control points; both grow by one and the curve is unchanged.
-fn insert_knot_once(p: usize, full: &mut Vec<f64>, cvs: &mut Vec<[f64; 4]>, u: f64) {
+pub(crate) fn insert_knot_once(p: usize, full: &mut Vec<f64>, cvs: &mut Vec<[f64; 4]>, u: f64) {
     let m = cvs.len() - 1;
     // Largest k with full[k] <= u: the insertion point after any equal knot.
     let mut k = p;
