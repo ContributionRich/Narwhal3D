@@ -927,6 +927,7 @@ mod tests {
     /// recipe solids -- airtight, exactly their analytic faces, closed-form volumes --
     /// approved as ONE Undo record; nothing is tessellated into geometry.
     #[test]
+    #[cfg(feature = "exact")]
     fn ai_batch_spheres_cylinders_and_cones_are_exact_solids() {
         let mut a = app();
         a.hud.chrome_state.dock_tab = DockTab::AiAssistant;
@@ -1014,6 +1015,7 @@ mod tests {
     /// closed-form volume) named `Box<n>` at the approved world origin, as ONE Undo
     /// record "AI Box", and the model gets the receipt; Undo removes it.
     #[test]
+    #[cfg(feature = "exact")]
     fn an_approved_ai_box_is_one_exact_solid_and_one_undo_record() {
         let mut a = app();
         a.hud.chrome_state.dock_tab = DockTab::AiAssistant;
@@ -1104,6 +1106,7 @@ mod tests {
     /// An approval whose context no longer matches the live document (another change,
     /// another layer) creates nothing (MEASURED ai_box.publish `box_context_stale`).
     #[test]
+    #[cfg(feature = "exact")]
     fn a_stale_ai_box_approval_creates_nothing() {
         let mut a = app();
         let fake = Arc::new(Fake(
