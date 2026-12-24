@@ -40,10 +40,7 @@ pub const FORBIDDEN_SUFFIXES: [&str; 8] = [
 pub const ADMITTED_SUFFIXES: [&str; 7] = [".png", ".svg", ".md", ".ttf", ".otf", ".woff", ".woff2"];
 
 /// Extra authored assets outside the recursive roots, exact literals from the Python module.
-const EXTRA_ASSETS: [&str; 2] = [
-    "launch/narwhal3d.png",
-    "blender_patches/narwhal3d_app_icon.svg",
-];
+const EXTRA_ASSETS: [&str; 2] = ["launch/narwhal3d.png", "launch/narwhal3d_app_icon.svg"];
 
 /// Normalize a posix path lexically like `PurePosixPath.as_posix()`: collapse `//`,
 /// drop `.` segments, pop on `..`, empty result becomes `.`. Returns None for empty input.

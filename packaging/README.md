@@ -45,8 +45,8 @@ The build applies all current Narwhal native patches:
 - `blender_patches/apply_narwhal3d_branding.py`
 - `blender_patches/apply_deferred_first_present.py`
 - `blender_patches/apply_statusbar_height.rs`
-- `blender_patches/narwhal3d_app_icon.svg`
-- `blender_patches/narwhal3d_window_icons.json`
+- `launch/narwhal3d_app_icon.svg`
+- `launch/narwhal3d_window_icons.json`
 - `blender_patches/apply_window_overlay.rs`
 
 After installation, the script requires a version banner beginning `Narwhal 3D 5.2.2`, compiled window-title and quit markers, and writes `.narwhal3d-native-runtime.json`. The marker records the exact Blender commit, each patch input hash, a deterministic aggregate, installed binary hash, build timestamp, and optional `build_source_date_epoch` supplied through `--source-date-epoch`. A native runtime may legitimately predate the final public source commit, so this build epoch is independent of the AppImage manifest's required `source_date_epoch`, which controls public-source identity and AppDir normalization.

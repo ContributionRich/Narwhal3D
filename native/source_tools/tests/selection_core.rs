@@ -554,7 +554,10 @@ fn activation_rpc_matches_the_library_and_refuses_bad_requests() {
     };
     let metadata = call(json!({"action": "metadata"})).unwrap();
     assert_eq!(metadata["manifest_name"], MANIFEST_NAME);
-    assert_eq!(metadata["expected_exports"], json!(EXPECTED_EXPORTS.as_slice()));
+    assert_eq!(
+        metadata["expected_exports"],
+        json!(EXPECTED_EXPORTS.as_slice())
+    );
 
     let expected = source_inventory(&crate_dir()).unwrap();
     let records = call(json!({"action": "inventory"})).unwrap();

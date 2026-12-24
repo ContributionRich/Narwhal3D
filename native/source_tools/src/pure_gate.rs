@@ -954,29 +954,6 @@ pub fn decode_probe_reply(
     Ok(reply["value"].clone())
 }
 
-fn python_top_level_def_body<'a>(source: &'a str, name: &str) -> Result<Vec<&'a str>, String> {
-    let header = format!("def {name}(");
-    let mut lines = source.lines();
-    let mut found = false;
-    for line in &mut lines {
-        if line.starts_with(&header) {
-            found = true;
-            break;
-        }
-    }
-    if !found {
-        return Err(format!("missing startup admission function: {name}"));
-    }
-    let mut body = Vec::new();
-    for line in lines {
-        if !line.is_empty() && !line.starts_with(' ') && !line.starts_with('\t') {
-            break;
-        }
-        body.push(line);
-    }
-    Ok(body)
-}
-
 /// The code of a Python source with every comment and every string literal's
 /// contents replaced by spaces. Line breaks and byte offsets are kept, so the
 /// line-structured checks below still see the same lines; only text that the
@@ -1059,25 +1036,6 @@ fn is_ident(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
-/// Every identifier token of Python code (run `python_code_only` first).
-fn python_identifiers(code: &str) -> BTreeSet<&str> {
-    let b = code.as_bytes();
-    let mut out = BTreeSet::new();
-    let mut i = 0;
-    while i < b.len() {
-        if is_ident_start(b[i]) && (i == 0 || !is_ident(b[i - 1])) {
-            let s = i;
-            while i < b.len() && is_ident(b[i]) {
-                i += 1;
-            }
-            out.insert(&code[s..i]);
-        } else {
-            i += 1;
-        }
-    }
-    out
-}
-
 /// The `(name, attribute)` pairs of every call `name.attribute(...)` in Python
 /// code (run `python_code_only` first) whose receiver is a bare name, as the
 /// AST `Call(func=Attribute(value=Name))` contract required: a renamed
@@ -1127,104 +1085,4 @@ pub fn python_attribute_calls(code: &str) -> BTreeSet<(String, String)> {
         }
     }
     out
-}
-
-/// Verifies `launch/check_native.py` startup admission contracts without importing
-/// developer scripts or test helpers.
-pub fn verify_startup_admission_source(source: &str) -> Result<(), String> {
-    if source.contains("check_pure_core") {
-        return Err("startup admission must not reference check_pure_core".into());
-    }
-    let code = python_code_only(source);
-    for (raw, line) in source.lines().zip(code.lines()) {
-        let mut words = line.split_whitespace();
-        if words.next() == Some("from") {
-            if let Some(module) = words.next() {
-                let root = module.split('.').next().unwrap_or("");
-                if root == "scripts" || root == "spike" {
-                    return Err(format!(
-                        "startup admission must not import developer scripts or tests: {}",
-                        raw.trim()
-                    ));
-                }
-            }
-        }
-    }
-    let check_body = python_top_level_def_body(&code, "check")?;
-    let mut top_calls = Vec::new();
-    for line in &check_body {
-        if let Some(rest) = line.strip_prefix("    ") {
-            if !rest.starts_with(' ') && !rest.starts_with('#') {
-                if let Some((callee, _)) = rest.split_once('(') {
-                    let callee = callee.trim_end();
-                    if !callee.is_empty()
-                        && callee
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                    {
-                        top_calls.push(callee);
-                    }
-                }
-            }
-        }
-    }
-    let print_idx = top_calls
-        .iter()
-        .position(|c| *c == "print")
-        .ok_or("startup admission check() missing success print")?;
-    for required_call in ["check_pure_consumers", "check_geometry_consumers"] {
-        let idx = top_calls
-            .iter()
-            .position(|c| *c == required_call)
-            .ok_or_else(|| format!("startup admission check() missing {required_call}"))?;
-        if idx >= print_idx {
-            return Err(format!(
-                "startup admission must call {required_call} before success print"
-            ));
-        }
-    }
-    let geom_code = python_top_level_def_body(&code, "check_geometry_consumers")?.join("\n");
-    let geom_names = python_identifiers(&geom_code);
-    for symbol in [
-        "join_exact_available",
-        "join_breps",
-        "from_recipe",
-        "is_airtight",
-        "face_types",
-        "volume",
-    ] {
-        if !geom_names.contains(symbol) {
-            return Err(format!(
-                "startup geometry admission missing required call: {symbol}"
-            ));
-        }
-    }
-    let geom_raw = python_top_level_def_body(source, "check_geometry_consumers")?.join("\n");
-    if geom_raw.contains("test_join") {
-        return Err("startup geometry admission must not call test_join".into());
-    }
-    let calls = python_attribute_calls(&code);
-    if source.contains("dxf_reader.read_dxf(")
-        || calls.contains(&("dxf_reader".to_owned(), "read_dxf".to_owned()))
-    {
-        return Err("startup admission must not call legacy dxf_reader.read_dxf".into());
-    }
-    for (module, method) in [
-        ("native_tessellate", "ear_clip"),
-        ("native_tessellate", "signed_area"),
-        ("native_bspline", "control_point_curve_polyline"),
-        ("native_preview", "rectangle"),
-        ("native_preview", "ring"),
-        ("native_dxf_reader", "decode_dxf"),
-        ("native_nearest", "PackedCurve"),
-        ("native_nearest", "search"),
-        ("native_nearest", "pack"),
-    ] {
-        if !calls.contains(&(module.to_owned(), method.to_owned())) {
-            return Err(format!(
-                "startup admission missing direct runtime consumer call: {module}.{method}("
-            ));
-        }
-    }
-    Ok(())
 }

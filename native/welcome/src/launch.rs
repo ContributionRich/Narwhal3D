@@ -140,14 +140,18 @@ fn handover_command(h: &Handover) -> std::process::Command {
     c
 }
 
-/// Which modeling host `NARWHAL3D_HOST` selects: `Ok(false)` the Blender host (unset,
-/// empty or `blender`), `Ok(true)` the native host (`native`).
+/// Which modeling host `NARWHAL3D_HOST` selects: the native host is the only one
+/// (unset, empty or `native`). `blender` names the removed Blender host and is refused
+/// by name, as is any unknown value.
 pub fn native_host_selected(value: Option<&str>) -> Result<bool, String> {
     match value.unwrap_or("") {
-        "" | "blender" => Ok(false),
-        "native" => Ok(true),
+        "" | "native" => Ok(true),
+        "blender" => Err(
+            "NARWHAL3D_HOST=blender: the Blender host has been removed; Narwhal 3D runs the native host only"
+                .into(),
+        ),
         other => Err(format!(
-            "NARWHAL3D_HOST={other}: unknown host (use \"blender\" or \"native\")"
+            "NARWHAL3D_HOST={other}: unknown host (the native host is the only host)"
         )),
     }
 }
@@ -172,8 +176,9 @@ pub fn native_host(root: &Path, platform: &str, arch: &str) -> Option<PathBuf> {
     .find(|p| executable(p))
 }
 
-/// The native host's start when `NARWHAL3D_HOST` selects it: `Ok(None)` the Blender
-/// host, `Ok(Some(Err(1)))` selected but not built (reported), `Err` an unknown value.
+/// The native host's start: `Ok(Some(Err(1)))` not built (reported, no other host to
+/// fall back to), `Err` a refused `NARWHAL3D_HOST` value. `Ok(None)` is never returned
+/// now that the Blender host is gone; the `Option` keeps the call shape.
 pub fn native_start(
     env: &impl Fn(&str) -> Option<String>,
     welcome: &Path,
@@ -315,159 +320,7 @@ fn run_inner(
             Err(code) => code,
         });
     }
-    let blender = lines
-        .iter()
-        .find(|(k, _)| k == "BLENDER")
-        .map(|(_, v)| v.clone())
-        .unwrap_or_default();
-    if !executable(Path::new(&blender)) {
-        eprintln!("[narwhal3d] error: application runtime not found at {blender}");
-        return Ok(1);
-    }
-    if platform == "linux" {
-        match preflight(Path::new(&root), Path::new(&blender), env) {
-            Preflight::HandedToWelcome(python) => {
-                // The AppImage welcome shows preparation/recovery while it runs the check.
-                std::env::set_var(PREFLIGHT_ENV, &python);
-            }
-            Preflight::Passed => {}
-            Preflight::Failed => {
-                report_startup_failure(env);
-                return Ok(2);
-            }
-        }
-    }
-    let entry = welcome;
-    let _ = std::io::stdout().flush();
-    Ok(handover(Handover {
-        native: false,
-        entry,
-        runtime: PathBuf::from(blender),
-        bootstrap: Path::new(&root).join("launch/bootstrap.py"),
-        forwarded: forwarded.to_vec(),
-    }))
-}
-
-const PREFLIGHT_ENV: &str = "NARWHAL3D_WELCOME_PREFLIGHT";
-/// Shown on stderr and appended to the startup log when the native check fails.
-pub const STARTUP_ERROR: &str = "Narwhal 3D cannot start because required native components \
-are missing or incompatible. Rebuild or reinstall matching components. No modeling window was opened.";
-
-enum Preflight {
-    HandedToWelcome(String),
-    Passed,
-    Failed,
-}
-
-/// Native-only owners must match before the modeling runtime starts: the runtime's
-/// own interpreter runs launch/check_native.py, or an AppImage welcome runs it itself.
-fn preflight(root: &Path, blender: &Path, env: &impl Fn(&str) -> Option<String>) -> Preflight {
-    let python = blender
-        .parent()
-        .unwrap_or(Path::new(""))
-        .join("5.2/python/bin/python3.13");
-    if env("NARWHAL3D_APPIMAGE").as_deref() == Some("1") {
-        return Preflight::HandedToWelcome(python.to_string_lossy().into_owned());
-    }
-    let passed = executable(&python)
-        && std::process::Command::new(&python)
-            .args(["-I", "-B"])
-            .arg(root.join("launch/check_native.py"))
-            .status()
-            .is_ok_and(|s| s.success());
-    if passed {
-        Preflight::Passed
-    } else {
-        Preflight::Failed
-    }
-}
-
-/// The startup log a desktop launch can be read from (no host dialog program).
-pub fn startup_log(env: &impl Fn(&str) -> Option<String>) -> std::path::PathBuf {
-    match env("NARWHAL3D_DATA_DIR").filter(|v| !v.is_empty()) {
-        Some(dir) => Path::new(&dir).join("startup-error.log"),
-        None => Path::new(&env("HOME").unwrap_or_default())
-            .join(".local/share/narwhal3d/startup-error.log"),
-    }
-}
-
-/// `YYYY-MM-DDTHH:MM:SS+hhmm` in local time (strftime `%Y-%m-%dT%H:%M:%S%z`).
-pub fn local_timestamp(unix_seconds: i64) -> String {
-    let (fields, offset) = local_fields(unix_seconds);
-    let [y, mo, d, h, mi, s] = fields;
-    let sign = if offset < 0 { '-' } else { '+' };
-    let minutes = offset.unsigned_abs() / 60;
-    format!(
-        "{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}{sign}{:02}{:02}",
-        minutes / 60,
-        minutes % 60
-    )
-}
-
-#[cfg(unix)]
-fn local_fields(unix_seconds: i64) -> ([i64; 6], i64) {
-    let time: libc::time_t = unix_seconds as libc::time_t;
-    // SAFETY: localtime_r writes only into the zeroed tm we own.
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    let ok = !unsafe { libc::localtime_r(&time, &mut tm) }.is_null();
-    if !ok {
-        return (utc_fields(unix_seconds), 0);
-    }
-    (
-        [
-            tm.tm_year as i64 + 1900,
-            tm.tm_mon as i64 + 1,
-            tm.tm_mday as i64,
-            tm.tm_hour as i64,
-            tm.tm_min as i64,
-            tm.tm_sec as i64,
-        ],
-        tm.tm_gmtoff as i64,
-    )
-}
-
-#[cfg(not(unix))]
-fn local_fields(unix_seconds: i64) -> ([i64; 6], i64) {
-    (utc_fields(unix_seconds), 0)
-}
-
-/// Civil UTC date and time (days-from-civil inverse).
-fn utc_fields(unix_seconds: i64) -> [i64; 6] {
-    let days = unix_seconds.div_euclid(86_400);
-    let secs = unix_seconds.rem_euclid(86_400);
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    [y, m, d, secs / 3600, secs % 3600 / 60, secs % 60]
-}
-
-fn report_startup_failure(env: &impl Fn(&str) -> Option<String>) {
-    eprintln!("[narwhal3d] required native startup check failed; graphical runtime not launched");
-    eprintln!("[narwhal3d] {STARTUP_ERROR}");
-    let log = startup_log(env);
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or_default();
-    let line = format!("{} {STARTUP_ERROR}\n", local_timestamp(now));
-    let written = log
-        .parent()
-        .is_some_and(|dir| std::fs::create_dir_all(dir).is_ok())
-        && std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&log)
-            .and_then(|mut f| f.write_all(line.as_bytes()))
-            .is_ok();
-    if written {
-        eprintln!("[narwhal3d] written to {}", log.display());
-    }
+    Err("the native host start declined without a reason (no other host exists)".into())
 }
 
 #[cfg(test)]
@@ -568,29 +421,33 @@ mod tests {
         // A launch without an exact-save helper is refused before anything else.
         assert_eq!(launch(r, "model.3dm"), (2, None));
         exec(r.join("narwhal3d/kernel/bin/brep_writer-windows-x86_64"));
-        // ...then a missing runtime ends it with status 1.
+        // ...then a native host that is not built ends it with status 1 (there is no
+        // Blender host to fall back to, even when its old runtime is still on disk).
         assert_eq!(launch(r, "model.3dm"), (1, None));
         exec(r.join(launch_env::STOCK_RUNTIME));
-        let stock = r.join(launch_env::STOCK_RUNTIME);
-        // ...otherwise the entry takes over as the supervisor, with the arguments intact.
+        assert_eq!(launch(r, "model.3dm"), (1, None));
+        let host = r.join("artifacts/narwhal_host/windows-x86_64/narwhal-host.exe");
+        exec(host.clone());
+        // ...otherwise the entry takes over as the supervisor of the native host, with
+        // the arguments intact.
         assert_eq!(
             launch(r, "model.3dm"),
             (
                 7,
                 Some(Handover {
-                    native: false,
+                    native: true,
                     entry: "/entry".into(),
-                    runtime: stock,
-                    bootstrap: r.join("launch/bootstrap.py"),
+                    runtime: host,
+                    bootstrap: PathBuf::new(),
                     forwarded: vec!["model.3dm".into(), "more".into()],
                 })
             )
         );
     }
 
-    /// `NARWHAL3D_HOST=native` starts the native host with only the launcher's
-    /// arguments; a missing build is an error (no Blender fall back); an unknown value
-    /// is refused by name; unset stays on the Blender host. (Tested on `native_start`,
+    /// The native host is the only host: unset, empty or `NARWHAL3D_HOST=native` starts
+    /// it with only the launcher's arguments; a missing build is an error (no fall
+    /// back); `blender` names the removed host and an unknown value is refused by name. (Tested on `native_start`,
     /// which `run_inner` calls before the runtime check: `run_with` sets this process's
     /// PATH, which other tests spawning tools would race with.)
     #[test]
@@ -615,9 +472,15 @@ mod tests {
             matches!(go(Some("native")), Ok(Some(Err(1)))),
             "not built: no fall back"
         );
+        assert!(
+            matches!(go(None), Ok(Some(Err(1)))),
+            "unset selects the native host"
+        );
+        assert!(matches!(go(Some("")), Ok(Some(Err(1)))));
         assert!(go(Some("qt")).unwrap_err().contains("NARWHAL3D_HOST=qt"));
-        assert!(go(None).unwrap().is_none());
-        assert!(go(Some("blender")).unwrap().is_none());
+        assert!(go(Some("blender"))
+            .unwrap_err()
+            .contains("the Blender host has been removed"));
         let packaged = r.join("runtime/windows-x86_64/bin/narwhal-host.exe");
         exec(packaged.clone());
         let h = go(Some("native")).unwrap().unwrap().unwrap();
@@ -662,53 +525,5 @@ mod tests {
             args,
             ["--runtime", "/rt", "--bootstrap", "/b.py", "--", "m.3dm"]
         );
-    }
-
-    #[test]
-    fn utc_civil_fields_and_offset_format() {
-        assert_eq!(utc_fields(0), [1970, 1, 1, 0, 0, 0]);
-        assert_eq!(utc_fields(951_825_599), [2000, 2, 29, 11, 59, 59]);
-        assert_eq!(utc_fields(-1), [1969, 12, 31, 23, 59, 59]);
-        // The local offset comes from the C library, as bash's printf %(...)T does.
-        let stamp = local_timestamp(0);
-        assert_eq!(stamp.len(), "1970-01-01T00:00:00+0000".len(), "{stamp}");
-        assert!(matches!(stamp.as_bytes()[19], b'+' | b'-'), "{stamp}");
-    }
-
-    #[test]
-    fn startup_log_follows_the_data_dir_else_home() {
-        let env = |k: &str| match k {
-            "HOME" => Some("/h".to_string()),
-            "NARWHAL3D_DATA_DIR" => Some("/d".to_string()),
-            _ => None,
-        };
-        assert_eq!(startup_log(&env), Path::new("/d/startup-error.log"));
-        let empty = |k: &str| match k {
-            "HOME" => Some("/h".to_string()),
-            "NARWHAL3D_DATA_DIR" => Some(String::new()),
-            _ => None,
-        };
-        assert_eq!(
-            startup_log(&empty),
-            Path::new("/h/.local/share/narwhal3d/startup-error.log")
-        );
-    }
-
-    #[test]
-    fn local_timestamp_matches_strftime_in_this_time_zone() {
-        // GNU date formats with the same C library rules bash's printf %(...)T uses.
-        for t in [0i64, 1_000_000_000, 1_782_000_000] {
-            let Ok(out) = std::process::Command::new("date")
-                .arg(format!("--date=@{t}"))
-                .arg("+%Y-%m-%dT%H:%M:%S%z")
-                .output()
-            else {
-                return;
-            };
-            assert_eq!(
-                String::from_utf8_lossy(&out.stdout).trim(),
-                local_timestamp(t)
-            );
-        }
     }
 }

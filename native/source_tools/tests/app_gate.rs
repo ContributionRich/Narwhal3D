@@ -801,15 +801,11 @@ fn native_crate_and_host_closure_in_public_manifest() {
         );
     }
     for required in [
-        "narwhal3d/document_metadata.py",
-        "narwhal3d/native_document_session.py",
         "native/source_tools/src/app_gate.rs",
         "native/source_tools/src/registry_mutations.rs",
         "native/source_tools/tests/app_gate.rs",
         "native/source_tools/tests/registry_mutations.rs",
         "scripts/test_release_application_core.py",
-        "spike/test_document_session_abi.py",
-        "spike/test_document_session_integration.py",
     ] {
         assert!(
             manifest.contains(required),

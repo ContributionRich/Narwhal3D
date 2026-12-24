@@ -109,13 +109,11 @@ gate_note() {
     fi
 }
 # Gate profiles (NW_GATE_PROFILE): `full` runs every suite; `lean` (the default for parallel
-# gates, NARWHAL_GATE_LANES>1) skips Blender build, packaging, platform and release
-# qualification -- the rhino3dm document mirror groups, the Windows/Linux release builds and
-# the release-qualification source-tools contracts -- and keeps only a Blender GUI smoke
-# set (startup, draw, pick, one command, save/reopen, the exact-geometry audits). Nothing
-# is deleted: a skipped suite is planned as `K` (never `S`), printed as
-# "SKIPPED (lean profile)" and never counted as passed. The Blender self-check runs in lean
-# only when blender_patches/ changed since NW_GATE_BASE (unset: it always runs).
+# gates, NARWHAL_GATE_LANES>1) skips packaging, platform and release qualification -- the
+# rhino3dm document mirror groups, the Windows/Linux release builds and the
+# release-qualification source-tools contracts -- and keeps only the GUI smoke labels in
+# the GUI groups. Nothing is deleted: a skipped suite is planned as `K` (never `S`),
+# printed as "SKIPPED (lean profile)" and never counted as passed.
 if [[ -z "${NW_GATE_PROFILE:-}" ]]; then
     if [[ -n "${GATE_MODE:-}" || "${GATE_LANES:-1}" != 1 ]]; then NW_GATE_PROFILE=lean; else NW_GATE_PROFILE=full; fi
 fi
@@ -124,21 +122,18 @@ case "$NW_GATE_PROFILE" in
     *) echo "error: unknown NW_GATE_PROFILE: $NW_GATE_PROFILE" >&2; exit 2 ;;
 esac
 LEAN_SKIP_GROUPS=" mirror-build mirror-mutations mirror-app mirror-hosts adapter-snapshot "
-LEAN_SMOKE_GROUPS=" gui gui-heavy gui-display gui-sweep history surfacing-sweep "
+LEAN_SMOKE_GROUPS=" gui gui-heavy "
 LEAN_SKIP_LABELS=$'packaging: assemble Windows release\npreflight: Windows build contracts\nRust platform-core Windows release\nRust platform-core Linux release\nsource-tools Rust release-qualification contracts'
-LEAN_SMOKE_LABELS=$'spike/ui_smoke.py\nspike/test_startup_layout.py\nspike/test_app_drawn.py\nspike/test_group_pick.py\nspike/addon_e2e.py\nspike/test_file_commands.py\nspike/audit_representation.py\nspike/test_tessellate.py\nspike/test_boolean.py\nspike/test_boolean_multiple.py\nexact Join command publication mutations'
+LEAN_SMOKE_LABELS=$'Rust UI-core pre-GUI source binding'
 lean_skips() {
     local label=$1 group=${GATE_CURRENT:-}
     [[ "$NW_GATE_PROFILE" == lean ]] || return 1
     [[ "$LEAN_SKIP_GROUPS" != *" $group "* ]] || return 0
-    if [[ "$LEAN_SMOKE_GROUPS" == *" $group "* || "$group" == blender-* ]]; then
+    if [[ "$LEAN_SMOKE_GROUPS" == *" $group "* ]]; then
         grep -qxF -- "$label" <<<"$LEAN_SMOKE_LABELS" && return 1
         return 0
     fi
     grep -qxF -- "$label" <<<"$LEAN_SKIP_LABELS" && return 0
-    if [[ "$label" == "packaging: Blender build" && -n "${NW_GATE_BASE:-}" ]]; then
-        git -C "$ROOT" diff --quiet "$NW_GATE_BASE" HEAD -- blender_patches && return 0
-    fi
     return 1
 }
 run() {
@@ -179,7 +174,7 @@ run() {
 
 # One per-run scratch root owns every disposable target and tempfile, and dies with
 # the run: unowned per-run temporary dirs once filled the disk. Deliberately reused
-# caches (OBSERVER_WORK, UI_CORE_TARGET, AI_REVIEW_TARGET) keep their fixed paths.
+# caches (OBSERVER_WORK, UI_CORE_TARGET) keep their fixed paths.
 # Never inside the checkout: the automation driver refuses in-repository targets.
 HOST_TMPDIR="${TMPDIR-}"
 RUN_SCRATCH_BASE="${TMPDIR:-/var/tmp}"
@@ -227,12 +222,6 @@ mkdir -p "$ROOT/tmp"
 export NARWHAL3D_DATA_DIR="$RUN_SCRATCH/owner-isolation/data"
 export NARWHAL3D_LOG_DIR="$RUN_SCRATCH/owner-isolation/logs"
 export NARWHAL_RUN_TESTS_ISOLATED=1
-# The automation host suites execute the Rust launch planner staged by the
-# automation-core group; in a cargo-capable qualification run their
-# planner-dependent tests must execute, never pass by skipping.
-if command -v cargo >/dev/null 2>&1; then
-    export NARWHAL_REQUIRE_MCP_LAUNCH_PLANNER=1
-fi
 mkdir -p "$NARWHAL3D_DATA_DIR" "$NARWHAL3D_LOG_DIR"
 [[ -n "${GATE_MODE:-}" ]] || printf 'Run scratch: %s\n' "$RUN_SCRATCH"
 # GUI drivers derive the shared GUI lock from ${NARWHAL_LOCK_DIR:-${TMPDIR:-/tmp}}. Pin
@@ -280,18 +269,13 @@ run "packaging: assemble Windows release" scripts/source_tools.sh windows-releas
 run "packaging: release package contracts" "$PYTHON" scripts/test_release_packages.py
 run "packaging: native automation coverage" "$PYTHON" scripts/test_release_automation.py
 run "packaging: application-core coverage" "$PYTHON" scripts/test_release_application_core.py
-run "packaging: native-only parser coverage" "$PYTHON" spike/test_pure_core_packaging.py
 run "packaging: UI-core editor/popup coverage" env TMPDIR="${TMPDIR:-/var/tmp}" \
     "$PYTHON" scripts/test_release_ui_core.py
 run "packaging: public-tree audit" scripts/source_tools.sh audit --self-check
-run "native-only retirement policy + mutations" "$PYTHON" -B spike/test_native_only_policy.py
 run "Python retirement ledger" scripts/source_tools.sh python-retirement
 run "public project organization" scripts/source_tools.sh project
 # Cheap cross-platform/source contracts first: catch integration drift before
 # expensive native mutation campaigns. Their later full-suite runs stay intact.
-run "preflight: exact native provenance" "$PYTHON" -B spike/test_native_runtime_provenance.py
-run "preflight: native presentation provenance" "$PYTHON" -B spike/test_deferred_present_patch.py
-run "preflight: Windows build contracts" "$PYTHON" -B spike/test_windows_build.py
 gate_group source-tools --after packaging
 if [[ "$NW_GATE_PROFILE" == lean ]]; then
     # One compile, then the slow test binaries run as parallel groups from it.
@@ -311,9 +295,6 @@ if [[ "$NW_GATE_PROFILE" == lean ]]; then
 fi
 gate_group host-native --after packaging
 run "packaging: bootstrap" scripts/bootstrap_dev_linux.sh --self-check
-run "development setup: runtime, headers and pinned inputs" "$PYTHON" -B spike/test_dev_setup.py
-run "memory bound: systemd user scope or RLIMIT_AS" "$PYTHON" -B spike/test_memory_bound.py
-run "packaging: Blender build" scripts/build_blender_linux.sh --self-check
 PRECLOSE_TEST_DIR="$RUN_SCRATCH/preclose"
 mkdir -p "$PRECLOSE_TEST_DIR"
 run "Rust preclose patcher compilation" rustc +1.95.0 --edition=2021 --test \
@@ -394,7 +375,6 @@ if [[ -n "${NARWHAL_BLENDER_SOURCE:-}" ]]; then
     run "Native preclose default/approval and mutation contracts" env \
         NARWHAL_SHUTDOWN_ARTIFACTS="$PRECLOSE_TEST_DIR/native-results" "$PRECLOSE_TEST_DIR/native-contract"
 fi
-run "native presentation: OpenGL and Metal-only guards" "$PYTHON" scripts/test_present_backends.py
 
 # Required parsers and document sessions must be ready before UI caller imports.
 command -v cargo >/dev/null 2>&1 || { printf 'ERROR: required native source compiler unavailable\n' >&2; exit 2; }
@@ -438,9 +418,6 @@ OBSERVER_TARGET="${NARWHAL_OBSERVER_PROBE_TARGET:-$OBSERVER_WORK/target}"
 run "compact observer actual-host large fixture, provider and rollback mutations" \
     "$RUN_SCRATCH/compact-tools/debug/qualify" "$ROOT" "$PYTHON" "$OBSERVER_WORK" "$OBSERVER_INCLUDE" \
     "$NARWHAL_APPLICATION_CORE" "$RUN_SCRATCH/compact-observer" "$OBSERVER_TARGET/debug/examples/observation_check"
-run "compact observer packaged (source-free) admission and stray-source closure" "$PYTHON" -B \
-    spike/test_compact_package_admission.py --library "$OBSERVER_DIR/_narwhal_document_observer.so" \
-    --core "$NARWHAL_APPLICATION_CORE" --mutations
 run "document observer lifetime qualification" "$RUN_SCRATCH/compact-tools/debug/observer-qualify-lifetime" \
     --root "$ROOT" --receipt "$OBSERVER_DIR/build.json" --library "$OBSERVER_DIR/_narwhal_document_observer.so" \
     --python "$PYTHON" --python-include "$OBSERVER_INCLUDE" --core "$NARWHAL_APPLICATION_CORE" \
@@ -469,7 +446,6 @@ run "document adapter contracts (claim, create, delete, modes, move, copy, rotat
     --fault-library "$ADAPTER_BUILD/build-compensation/_narwhal_document_adapter.so"
 run "document adapter compiled mutations" native/document_adapter/mutate.sh \
     --core "$NARWHAL_APPLICATION_CORE" --python "$PYTHON" --work "$ADAPTER_BUILD/mutants"
-run "live document registry mutations" "$PYTHON" -B spike/test_document_registry_model.py --mutations
 
 gate_group ui-core --after app-core,library-pure,geometry-build --uses heavy
 # UI core source qualification (no deployment).
@@ -487,36 +463,9 @@ if [[ -d "$ROOT/native/ui_core" ]] && command -v cargo >/dev/null 2>&1; then
         run "Rust UI-core $suite" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
             "$PYTHON" -B "spike/test_ui_core_$suite.py"
     done
-    run "Rust UI-core cmdbar layout" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
-        "$PYTHON" -B spike/test_ui_cmdbar_layout.py
-    run "Rust UI-core keymap policy" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
-        "$PYTHON" -B spike/test_ui_keymap_policy.py
-    run "Rust UI-core selection gesture" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
-        "$PYTHON" -B spike/test_ui_selection_gesture.py
-    run "Rust UI-core curve pass" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
-        "$PYTHON" -B spike/test_ui_curve_pass.py
-    run "Rust UI-core navigation and view math" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
-        "$PYTHON" -B spike/test_ui_navigate_views.py
-    run "Rust UI-core toolbar layout" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
-        "$PYTHON" -B spike/test_ui_toolbars.py
-    run "Rust UI-core viewport chrome" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
-        "$PYTHON" -B spike/test_ui_viewport_chrome.py
     run "Rust UI-core view-cube cell mutation (red/green)" cargo +1.95.0 test \
         --manifest-path native/ui_core/Cargo.toml --test view_cube_cell_mutations \
         --locked --offline -- --ignored --nocapture
-    run "Rust UI-core grip visibility" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
-        "$PYTHON" -B spike/test_ui_grip_visibility.py
-    run "Rust UI-core text metrics" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
-        "$PYTHON" -B spike/test_ui_core_text_metrics.py
-    run "Rust UI-core theme ABI" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
-        "$PYTHON" -B spike/test_ui_theme_abi.py
-    run "Rust UI-core statusbar" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
-        "$PYTHON" -B spike/test_ui_statusbar.py
-    run "UI line-width restore (#161)" "$PYTHON" -B spike/test_line_width_restore.py
-    run "Rust UI-core sweep markers" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
-        "$PYTHON" -B spike/test_ui_sweep_markers.py
-    run "Rust UI-core gumball policy" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
-        "$PYTHON" -B spike/test_gumball_policy.py
     run "Rust UI-core post-test source binding" scripts/source_tools.sh ui-gate --library "$UI_CORE_LIBRARY"
     UI_CORE_READY=1
 else
@@ -541,22 +490,6 @@ run "Rust UI wgpu painter Clippy" cargo +1.95.0 clippy --manifest-path native/ui
     --target-dir "$UI_PAINT_WGPU_TARGET" --all-targets --offline --locked -- -D warnings
 run "Rust UI wgpu painter ops and golden (offscreen)" cargo +1.95.0 test \
     --manifest-path native/ui_paint_wgpu/Cargo.toml --target-dir "$UI_PAINT_WGPU_TARGET" --offline --locked
-gate_group desktop-startup --after ui-core,observer
-run "desktop native startup/preflight" "$PYTHON" -B spike/test_desktop_native_startup.py
-run "native admission and cache ownership" "$PYTHON" -B spike/test_native_admission_owned.py
-run "AI generic exit cleanup" "$PYTHON" -B spike/test_ai_v8_exit.py
-gate_group desktop --after ui-core,observer,adapter-build --uses gui
-run "Rust document-session integration" "$PYTHON" spike/test_document_session_integration.py --launch
-run "native Point command pilot (Blender host, one Undo record)" \
-    "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_native_point_pilot.py
-run "native Rectangle command (Blender host, exact curve, one Undo record, published revision)" \
-    "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_rectangle_command_core.py
-run "Layer colour popup (in-app Blender colour picker, no host program)" \
-    "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_layer_color_popup.py
-run "native document adapter host proof (create, delete, modes, move, copy, rotate, scale, mirror; one Undo record)" \
-    env NARWHAL_DOCUMENT_ADAPTER="$ADAPTER_BUILD/build/_narwhal_document_adapter.so" \
-    "$BLENDER" -b --factory-startup --python-exit-code 1 --python spike/test_native_document_adapter_host.py
-
 gate_group selection --after ui-core,observer
 run "Rust selection-core tests (static, random, registration)" cargo +1.95.0 test \
     --manifest-path native/selection_core/Cargo.toml --locked --offline --jobs 2 \
@@ -570,34 +503,6 @@ SELECTION_CORE="$ROOT/artifacts/selection-core/linux-x86_64/libnarwhal_selection
 if [[ -f "$SELECTION_CORE" ]]; then
     run "Rust selection-core artifact verification" scripts/source_tools.sh \
         selection-core verify artifacts/selection-core
-    run "Rust selection-core ABI" env NARWHAL_SELECTION_CORE="$SELECTION_CORE" \
-        "$PYTHON" spike/test_rust_selection_core.py
-    run "Rust selection-core retirement and refusal" env NARWHAL_SELECTION_CORE="$SELECTION_CORE" \
-        "$PYTHON" spike/test_selection_core_retirement.py
-    run "Rust selection adapter/UI" env NARWHAL_SELECTION_CORE="$SELECTION_CORE" \
-        "$BLENDER" -b --factory-startup --python-exit-code 1 \
-        --python spike/test_native_selection.py
-    run "overlap pick candidates (native selection core)" env NARWHAL_SELECTION_CORE="$SELECTION_CORE" \
-        "$BLENDER" -b --factory-startup --python-exit-code 1 \
-        --python spike/test_pick_candidates.py
-    run "click-local selection (native/fallback/mutations)" env NARWHAL_SELECTION_CORE="$SELECTION_CORE" \
-        "$BLENDER" -b --factory-startup --python-exit-code 1 \
-        --python spike/test_pick_click_local.py -- --mutations
-    run "solid part hover culling (exact/budget/fresh)" env NARWHAL_SELECTION_CORE="$SELECTION_CORE" \
-        "$BLENDER" -b --factory-startup --python-exit-code 1 \
-        --python spike/test_brep_pick_culling.py
-    run "Gumball handle picking (native selection core)" env NARWHAL_SELECTION_CORE="$SELECTION_CORE" \
-        "$BLENDER" -b --factory-startup --python-exit-code 1 \
-        --python spike/test_gumball_native_pick.py
-    run "object snaps (native selection core vs retired-Python capture)" env NARWHAL_SELECTION_CORE="$SELECTION_CORE" \
-        "$BLENDER" -b --factory-startup --python-exit-code 1 \
-        --python spike/test_osnap_native_parity.py
-    run "snap index master-source reuse (exact/bounded)" \
-        "$BLENDER" -b --factory-startup --python-exit-code 1 \
-        --python spike/test_snap_source_memo.py
-    run "snap cache exactness (gumball release, undo, transforms)" \
-        "$BLENDER" -b --factory-startup --python-exit-code 1 \
-        --python spike/test_snap_cache.py
 else
     gate_note '\nSKIP: Rust selection-core runtime checks (no local artifact)\n'
 fi
@@ -638,19 +543,9 @@ if command -v cargo >/dev/null 2>&1; then
             --manifest-path native/automation_core/Cargo.toml --target-dir "$AUTOMATION_TARGET" \
             --locked --offline --test native_pump_actual -- --ignored --nocapture
     fi
-    run "automation source protocol" timeout --kill-after=5s 60s "$PYTHON" \
-        spike/test_automation_mcp.py --server "$AUTOMATION_SERVER"
-    run "automation modern source protocol" timeout --kill-after=5s 90s "$PYTHON" \
-        spike/test_automation_modern.py --server "$AUTOMATION_SERVER"
-    run "automation combined lifecycle" timeout --kill-after=5s 60s "$PYTHON" \
-        spike/test_automation_lifecycle.py --server "$AUTOMATION_SERVER"
     run "AI native conversation workflow" "$PYTHON" spike/test_ai_workflow.py --library "$AUTOMATION_LIBRARY"
     run "AI native HTTP physical cancellation + mutations" "$PYTHON" spike/test_ai_http_cancel_native.py --library "$AUTOMATION_LIBRARY" --mutations
     run "AI Responses normalization and replay" "$PYTHON" spike/test_ai_responses.py --library "$AUTOMATION_LIBRARY"
-    run "AI workspace snapshots" "$PYTHON" spike/test_ai_workspace.py --library "$AUTOMATION_LIBRARY"
-    run "AI bounded group discovery" "$PYTHON" spike/test_group_discovery.py --library "$AUTOMATION_LIBRARY"
-    run "AI native CAD reads and proposal policy" "$PYTHON" spike/test_ai_cad.py --library "$AUTOMATION_LIBRARY"
-    run "MCP one-use locally approved viewport sharing" "$PYTHON" spike/test_mcp_visual_consent.py --library "$AUTOMATION_LIBRARY"
     run "AI bounded organic control-net variation (in-app and MCP)" "$PYTHON" spike/test_ai_organic_control_net.py --library "$AUTOMATION_LIBRARY"
     # The driver owns the shared heavy lock; never wrap these calls in another flock.
     AUTOMATION_DRIVER_TARGET="$RUN_SCRATCH/automation-driver"
@@ -681,34 +576,6 @@ if command -v cargo >/dev/null 2>&1; then
             "$AUTOMATION_DRIVER_TARGET/debug/automation-test-driver" --suite "$suite" --mutations \
             --target-dir "$AUTOMATION_DRIVER_TARGET/runs" --python "$PYTHON"
     done
-    gate_group ai --after automation-core,automation-driver-build --uses heavy:shared,gui
-    run "AI current geometry verification" "$PYTHON" spike/test_ai_verify_geometry.py --library "$AUTOMATION_LIBRARY" \
-        --observer-library "$OBSERVER_DIR/_narwhal_document_observer.so" --observer-receipt "$OBSERVER_DIR/build.json" --mutations
-    # Consume exactly the fresh source-qualified compact pair from this run, never staged defaults.
-    COMPACT_VERIFY_RECEIPTS=("$RUN_SCRATCH"/compact-observer/qualification/qualify-*/receipt.json)
-    if gate_live; then
-        [[ ${#COMPACT_VERIFY_RECEIPTS[@]} -eq 1 && -f "${COMPACT_VERIFY_RECEIPTS[0]}" ]] || { echo "missing/ambiguous compact verification receipt" >&2; exit 1; }
-    fi
-    run "AI compact current geometry verification" "$PYTHON" spike/test_ai_verify_geometry.py --library "$AUTOMATION_LIBRARY" \
-        --observer-library "${COMPACT_VERIFY_RECEIPTS[0]%/receipt.json}/control/_narwhal_document_observer.so" \
-        --observer-receipt "${COMPACT_VERIFY_RECEIPTS[0]}" --compact --large-fixture "$RUN_SCRATCH/compact-observer/large.3dm" --mutations
-    run "AI disabled primitive prototype policy" "$PYTHON" spike/test_ai_primitives.py --library "$AUTOMATION_LIBRARY"
-    run "AI sustained lifecycle" "$PYTHON" spike/test_ai_sustained_lifecycle.py --library "$AUTOMATION_LIBRARY"
-    run "AI UI orchestration" "$PYTHON" spike/test_ai_ui_workflow.py --library "$AUTOMATION_LIBRARY"
-    # The finished review drivers discover this exact source-qualified target.
-    AI_REVIEW_TARGET="/var/tmp/narwhal3d-ai-sustained-v4"
-    run "AI accepted-review native fixture" "$PYTHON" spike/test_ai_accepted_review_native.py --target-dir "$AI_REVIEW_TARGET" --build --self-test
-    run "AI accepted-review actual publisher" "$PYTHON" spike/test_ai_v5_publisher.py --target-dir "$AI_REVIEW_TARGET"
-    run "AI visible-review presentation + mutations" "$PYTHON" spike/test_ai_v7_presentation.py
-    run "AI visible-review resource contracts" "$PYTHON" spike/test_ai_v7_resources.py
-    run "AI review reachability" "$PYTHON" -B spike/test_ai_v8_reachability.py
-    run "AI review presentation" "$PYTHON" -B spike/test_ai_v8_presentation.py
-    run "AI display eviction and mutations" "$PYTHON" -B spike/test_ai_v9_eviction.py
-    run "AI narrow review refusal and mutations" "$PYTHON" -B spike/test_ai_v9_refusal.py
-    run "AI Unicode input and mutations" "$PYTHON" -B spike/test_ai_v9_unicode.py
-    run "AI provider adverse protocol and mutations" "$PYTHON" -B spike/test_ai_v9_protocol.py --adverse-mutation
-    run "automation source live bridge (background Blender)" timeout --kill-after=5s 120s "$PYTHON" \
-        spike/test_automation_mcp.py --server "$AUTOMATION_SERVER" --live "$BLENDER"
 else
     gate_note '\nSKIP: Rust automation source/protocol/live checks (cargo is unavailable)\n'
 fi
@@ -788,17 +655,11 @@ if command -v cargo >/dev/null 2>&1; then
             NARWHAL_OPENNURBS_TREE="$OBSERVER_WORK/rhino3dm-8.35.0" NARWHAL_OPENNURBS_BUILD="$OBSERVER_WORK/on-observe-pic" \
             NARWHAL_GEOMETRY_CORE_DIR="$ROOT/native/geometry_core/target/release" LD_LIBRARY_PATH="$OCCT_LIBS:$ROOT/native/geometry_core/target/release" \
             cargo +1.95.0 test --manifest-path native/host_automation/Cargo.toml --locked --offline --jobs 2
-        run "Rust geometry-core Python boundary" env \
-            NARWHAL_GEOMETRY_CORE="$ROOT/native/geometry_core/target/release/libnarwhal_geometry_core.so" \
-            LD_LIBRARY_PATH="$OCCT_LIBS" "$PYTHON" spike/test_native_geometry.py
         run "Rust application-core real-kernel STEP export job" env \
             NARWHAL_GEOMETRY_CORE="$ROOT/native/geometry_core/target/release/libnarwhal_geometry_core.so" \
             LD_LIBRARY_PATH="$OCCT_LIBS" cargo +1.95.0 test --manifest-path native/application_core/Cargo.toml \
             --target-dir "$PRECLOSE_TEST_DIR/application-step" --offline --locked \
             --test step_export_job -- --ignored
-        run "Rust geometry-core native recipe replay parity" env \
-            NARWHAL_GEOMETRY_CORE="$ROOT/native/geometry_core/target/release/libnarwhal_geometry_core.so" \
-            LD_LIBRARY_PATH="$OCCT_LIBS" "$PYTHON" spike/test_native_recipe_replay.py
         run "Rust geometry-core exact Join SDK admission" env \
             NARWHAL_GEOMETRY_CORE="$ROOT/native/geometry_core/target/release/libnarwhal_geometry_core.so" \
             LD_LIBRARY_PATH="$OCCT_LIBS" "$PYTHON" -B -c \
@@ -807,24 +668,6 @@ if command -v cargo >/dev/null 2>&1; then
             NARWHAL_GEOMETRY_CORE="$ROOT/native/geometry_core/target/release/libnarwhal_geometry_core.so" \
             LD_LIBRARY_PATH="$OCCT_LIBS" "$PYTHON" -B -c \
             "import sys; sys.path.insert(0, \"spike\"); from test_cap_surfaces import run_admission_probe; assert run_admission_probe()"
-        run "exact Join command SDK compatibility" env \
-            NARWHAL_GEOMETRY_CORE="$ROOT/native/geometry_core/target/release/libnarwhal_geometry_core.so" \
-            LD_LIBRARY_PATH="$OCCT_LIBS" "$PYTHON" -B spike/test_join_surface_command.py
-        run "Rust geometry-core local-move scale" env \
-            NARWHAL_GEOMETRY_CORE="$ROOT/native/geometry_core/target/release/libnarwhal_geometry_core.so" \
-            LD_LIBRARY_PATH="$OCCT_LIBS" "$PYTHON" spike/test_local_move_scale.py
-        run "Rust geometry-core nested curved local move" env \
-            NARWHAL_GEOMETRY_CORE="$ROOT/native/geometry_core/target/release/libnarwhal_geometry_core.so" \
-            LD_LIBRARY_PATH="$OCCT_LIBS" "$PYTHON" spike/test_bug103_curved_move.py
-        run "Rust geometry-core creased solid and Sweep1 local move" env \
-            NARWHAL_GEOMETRY_CORE="$ROOT/native/geometry_core/target/release/libnarwhal_geometry_core.so" \
-            LD_LIBRARY_PATH="$OCCT_LIBS" "$PYTHON" spike/test_bug104_subobject_move.py
-        run "Rust geometry-core general extrusion-part movement" env \
-            NARWHAL_GEOMETRY_CORE="$ROOT/native/geometry_core/target/release/libnarwhal_geometry_core.so" \
-            LD_LIBRARY_PATH="$OCCT_LIBS" "$PYTHON" spike/test_bug105.py
-        run "Rust geometry-core six-edge extrusion-cap movement" env \
-            NARWHAL_GEOMETRY_CORE="$ROOT/native/geometry_core/target/release/libnarwhal_geometry_core.so" \
-            LD_LIBRARY_PATH="$OCCT_LIBS" "$PYTHON" spike/test_bug106.py
         run "Rust geometry-core smooth six-edge cap (reference parity)" env \
             NARWHAL_OCCT_SOURCE_DIR="$OCCT_SOURCE" NARWHAL_OCCT_LIB_DIR="$OCCT_LIBS" \
             LD_LIBRARY_PATH="$OCCT_LIBS" cargo +1.95.0 test --release --locked --offline \
@@ -870,7 +713,6 @@ if command -v cargo >/dev/null 2>&1; then
             --manifest-path native/platform_core/Cargo.toml
         run "Rust platform-core Windows release" cargo +1.95.0 build --release \
             --target x86_64-pc-windows-gnu --manifest-path native/platform_core/Cargo.toml
-        run "Rust platform-core Python boundary" "$PYTHON" spike/test_native_platform.py
     else
         gate_note '\nSKIP: Rust geometry-core gate (pinned OCCT source/runtime unavailable)\n'
     fi
@@ -878,354 +720,8 @@ else
     gate_note '\nSKIP: Rust source gates (cargo is unavailable)\n'
 fi
 
-PURE_SUITES=(
-    spike/test_geometry.py
-    spike/test_fast_checks.py
-    spike/test_native_cage_safety.py
-    spike/test_cage_boundary.py
-    spike/test_cage_controllers.py
-    spike/test_undo.py
-    spike/test_clear_undo.py
-    spike/test_visibility.py
-    spike/test_isolate.py
-    spike/test_preselect.py
-    spike/test_sel_dup.py
-    spike/test_research13_selection.py
-    spike/test_native_selection_state.py
-    spike/test_set_group_name.py
-    spike/test_purge.py
-    spike/test_pipe_options.py
-    spike/test_purge_groups.py
-    spike/test_matchcrvdir.py
-    spike/test_flip_dir.py
-    spike/test_dir_display.py
-    spike/test_gumball_align_object.py
-    spike/test_gumball_rotate_view.py
-    spike/test_loft_closed_point.py
-    spike/test_sweep_options.py
-    spike/test_sweep_frames_native.py
-    spike/test_gumball_extrude_face.py
-    spike/test_move_face_edge_constraints.py
-    spike/test_measure.py
-    spike/test_bounding_box_command.py
-    spike/test_edge_length.py
-    spike/test_run_suite.py
-    spike/test_transform_cmds.py
-    spike/test_copy_set_rollback.py
-    spike/test_distribute.py
-    spike/test_transform_normal_options.py
-    spike/test_array_linear_spacing.py
-    spike/test_array_polar_partial_fill.py
-    spike/test_line_modes.py
-    spike/test_line_native.py
-    spike/test_pyramid_preview.py
-    spike/test_solid_previews.py
-    spike/test_primitive_modes.py
-    spike/test_closec_endpoints_not_closed.py
-    spike/test_primitive_mode_enter_cancels.py
-    spike/test_fitpoints_typed_dropped.py
-    spike/test_cylinder_vertical_semantics.py
-    spike/test_revolve_tangent_default_fails.py
-    spike/test_undo_identity_phantoms.py
-    spike/test_polygon_automatic_ignored.py
-    spike/test_deformable_silent_noop.py
-    spike/test_ellipse_markfoci_ignored.py
-    spike/test_t117.py
-    spike/test_divide_split_equal_chord.py
-    spike/test_extend_host_session.py
-    spike/test_research13_commands.py
-    spike/test_what.py
-    spike/test_curve_tools.py
-    spike/test_changedegree_lower.py
-    spike/test_split_isocurve_shrink.py
-    spike/test_planar_face_step_export.py
-    spike/test_cut_policy.py
-    spike/test_changedegree.py
-    spike/test_insertknot.py
-    spike/test_join.py
-    spike/test_explode.py
-    spike/test_explode_primitive_step_export.py
-    spike/test_document_registry_tracking.py
-    spike/test_document_registry_baseline.py
-    spike/test_document_registry_model.py
-    spike/test_kernel.py
-    spike/test_native_local_brep_replay.py
-    spike/test_meshed_master_transform.py
-    spike/test_document_runtime_identity.py
-    spike/test_curve_inputs.py
-    spike/test_subcrv_input.py
-    spike/test_project_cmd.py
-    spike/test_project_to_cplane_delete.py
-    spike/test_cplane_options.py
-    spike/test_offset_shell.py
-    spike/test_offset_fit.py
-    spike/test_dxf_approx.py
-    spike/test_surface_offset.py
-    spike/test_rebuild_surface.py
-    spike/test_rebuild_surface_step_export.py
-    spike/test_planar_area.py
-    spike/test_surface_mass.py
-    spike/test_surface_grid.py
-    spike/test_surface_display_params.py
-    spike/test_offsetsrf_solidno_step.py
-    spike/test_report121_124.py
-    spike/test_extrusion_creases.py
-    spike/test_sweep1_mouse_inputs.py
-    spike/test_curve_consumer_inputs.py
-    spike/test_variable_edge_fillet.py
-    spike/test_fillet_handle_input.py
-    spike/test_fillet_segments.py
-    spike/test_fillet_preview_latency.py
-    spike/test_fillet_chain_edges.py
-    spike/test_fillet_chamfer_options.py
-    spike/test_solid_commands.py
-    spike/test_primitives.py
-    spike/test_picture.py
-    spike/test_native_picture_frame.py
-    spike/test_ground_shadow.py
-    spike/test_picture_edge_midpoint.py
-    spike/test_picture_around_curve.py
-    spike/test_cmdbar_hits.py
-    spike/test_extrude_distance.py
-    spike/test_extrude_plan_options.py
-    spike/test_extrude_options.py
-    spike/test_extrude_tapered_smooth.py
-    spike/test_extrude_preview.py
-    spike/test_surfacing_parallel.py
-    spike/test_surfacing_freeform.py
-    spike/test_surfacing_preparation.py
-    spike/test_surfacing_step_roundtrip.py
-    spike/test_curve_options.py
-    spike/test_ellipse_around_curve.py
-    spike/test_rectangle_plane_around_curve.py
-    spike/test_circle_modes.py
-    spike/test_plane_through_pt.py
-    spike/test_ellipse_native.py
-    spike/test_arc_native.py
-    spike/review_v4/test_curve_degree.py
-    spike/test_polygon_behavior.py
-    spike/test_helix.py
-    spike/test_spiral.py
-    spike/test_coil_around_curve.py
-    spike/test_curve_through_polyline.py
-    spike/test_curve_through_pt.py
-    spike/test_tween_curves.py
-    spike/test_sequential_object_steps.py
-    spike/test_blend_crv_options.py
-    spike/test_handlecurve.py
-    spike/test_trace_picture.py
-    spike/test_curve_through_srf_control_pt.py
-    spike/test_conic.py
-    spike/test_conic_modes.py
-    spike/test_parabola.py
-    spike/test_parabola3pt.py
-    spike/test_hyperbola.py
-    spike/test_catenary.py
-    spike/test_catenary_owned.py
-    spike/test_coil_preview.py
-    spike/test_boolean_extrusion.py
-    spike/test_boolean_delete_input.py
-    spike/branding_test.py
-    spike/test_deferred_present_patch.py
-    spike/test_native_runtime_provenance.py
-    spike/test_welcome.py
-    spike/test_welcome_v44.py
-    spike/test_toolbars.py
-    spike/test_menubar.py
-    spike/test_design.py
-    spike/test_v4_assets.py
-    spike/test_ui_v44_icons.py
-    spike/test_ui_v44_panels.py
-    spike/test_theme_bindings.py
-    spike/test_preferences.py
-    spike/test_grid_render.py
-    spike/test_shell_popup.py
-    spike/test_selection_menu.py
-    spike/test_ui_bundle.py
-    spike/portfolio_review/test_bundle_drafts.py
-    spike/test_shell_input.py
-    spike/test_textfield.py
-    spike/portfolio_review/test_wrap_progress.py
-    spike/test_views.py
-    spike/test_display_modes_ghosted_xray.py
-    spike/test_zoom_options.py
-    spike/test_menubar_resource.py
-    spike/test_rightpanel.py
-    spike/test_object_properties_native.py
-    spike/test_linetype_lifetime.py
-    spike/test_library_store.py
-    spike/test_colordialog.py
-    spike/test_glyphs.py
-    spike/test_statusbar.py
-    spike/test_aliases.py
-    spike/test_document_clipboard.py
-    spike/test_set_document_user_text.py
-    spike/test_get_document_user_text.py
-    spike/test_set_user_text_object.py
-    spike/test_sessionlog.py
-    spike/test_bugreport.py
-    spike/test_usage_monitor.py
-    spike/test_x11_errors.py
-    spike/test_ai_assistant.py
-    spike/review_v4/test_ai_evidence.py
-    spike/test_ai_responses_settings.py
-    spike/test_ai_transport.py
-    spike/test_ai_workflow_transport.py
-    spike/test_automation_context.py
-    spike/test_group_discovery.py
-    spike/test_ai_settings_popup.py
-    spike/test_automation_bridge.py
-    spike/test_automation_host.py
-    spike/test_automation_windows_transport.py
-    spike/test_printdialog.py
-    spike/test_printdialog_layout.py
-    spike/test_workspace_overlay.py
-    spike/test_import_dialog.py
-    spike/test_dxf_reader24_boundaries.py
-    spike/test_dxf_writer_owned.py
-    spike/test_native_dxf.py
-    spike/test_native_obj.py
-    spike/test_native_stl.py
-    spike/test_stl_import_boundary.py
-    spike/test_numparse_owned.py
-    spike/test_native_coords.py
-    spike/test_native_pickconstraint.py
-    spike/test_native_blend.py
-    spike/test_native_gridsnap.py
-    spike/test_macro.py
-    spike/test_svg_import_native.py
-    spike/test_native_joinchain.py
-    spike/test_interpolate.py
-    spike/test_native_vector_export.py
-    spike/test_native_print2d.py
-    spike/test_print_export_units.py
-    spike/test_native_search02_adapter.py
-    spike/test_coil_owned.py
-    spike/test_native_intersect.py
-    spike/test_surface_intersect.py
-    spike/test_pure_core_line_modes.py
-    spike/test_native_coil_preview.py
-    spike/test_preview_curve_native.py
-    spike/test_preview24_boundaries.py
-    spike/test_preview_layer_color.py
-    spike/test_native_tessellate.py
-    spike/test_native_unit_table.py
-    spike/test_native_nearest.py
-    spike/test_surface_nearest.py
-    spike/test_native_curve_samples.py
-    spike/test_nurbs_data.py
-    spike/test_native_display_samples.py
-    spike/test_pointdisplay.py
-    spike/test_native_rebuild_fit.py
-    spike/test_native_arclength.py
-    spike/test_tangent_circle.py
-    spike/test_rebuild_performance.py
-    spike/test_native_tween.py
-    spike/test_tracedraw.py
-    spike/test_cdr.py
-    spike/test_native_cdr.py
-    spike/test_embedded_cdr.py
-    spike/test_converter_supervisor.py
-    spike/test_runtime_tools.py
-    spike/test_windows_collector.py
-    spike/test_windows_build.py
-    spike/test_windows_release.py
-    spike/test_release_policy.py
-    spike/test_release_harness.py
-    spike/test_onbrep_public.py
-    spike/test_grid_settings_native.py
-)
-
-BLENDER_SUITES=(
-    spike/test_cap_command.py
-    spike/test_loft_command_host.py
-    spike/test_changedegree_host.py
-    spike/test_offset_native_host.py
-    spike/test_offsetsrf_both_sides_host.py
-    spike/test_ai_join_cap_host.py
-    spike/test_join_surface_command.py
-    spike/test_ai_modeling_host.py
-    spike/test_ai_curve_ops_host.py
-    spike/test_ai_nurbs_surface_host.py
-    spike/test_async_display_host.py
-    spike/test_native_scene_publish.py
-    spike/test_library_geometry.py
-    spike/audit_representation.py
-    spike/test_boolean.py
-    spike/test_boolean_multiple.py
-    spike/test_report141_snap.py
-    spike/test_curve_display_copy_explode.py
-    spike/test_typed_object_sets.py
-    spike/test_brep_picker_source_cache.py
-    spike/test_properties_source_cache.py
-    spike/test_polycurve_joint_delete.py
-    spike/test_responsive_exit.py
-    spike/test_tessellate.py
-    spike/test_extrusion_display_mesh.py
-    spike/test_trim.py
-    spike/test_trim_drag.py
-    spike/test_trim_split_once.py
-    spike/test_trim_report128.py
-    spike/test_picture.py
-    spike/test_picture_pdf.py
-    spike/test_picture_display.py
-    spike/test_display_modes_blender.py
-    spike/test_rebuild_dialog.py
-    spike/test_rebuild_popup.py
-    spike/test_group_pick.py
-    spike/test_group_copy.py
-    spike/test_extend_dynamic_host.py
-    spike/test_gumball_region_extrude.py
-    spike/test_gumball_alt_copy_perf.py
-    spike/test_drag_redraw_scope.py
-    spike/test_drag_grip_cache.py
-    spike/test_grip_drag_first_move.py
-    spike/test_drag_undo_precapture.py
-    spike/test_gumball_align_object_ui.py
-    spike/test_extrude_mixed_profiles.py
-    spike/test_bug102_live.py
-    spike/test_control_point_osnap.py
-    spike/test_sweep.py
-    spike/test_revolve_options.py
-    spike/test_plane_through_pt_host.py
-    spike/test_layer_commands_host.py
-    spike/test_primitive_edge_midpoint_host.py
-    spike/test_fillet_extend_arcs_host.py
-    spike/test_fillet_handle_input.py
-    spike/test_loft.py
-    spike/test_interpolate.py
-    spike/test_length_cmd.py
-    spike/test_surface_cmds.py
-    spike/test_cage_edit.py
-    spike/ui_smoke.py
-    spike/test_startup_layout.py
-    spike/addon_e2e.py
-    spike/test_app_drawn.py
-    spike/test_file_commands.py
-    spike/test_toolbar_ui_actions.py
-    spike/test_background_load.py
-    spike/test_import.py
-    spike/test_import_narwhal.py
-    spike/test_import_3dm_resources.py
-    spike/test_export_cmd.py
-    spike/test_print_cmd.py
-    spike/test_print_active_view.py
-    spike/test_document_admission.py
-    spike/test_document_shape_summary.py
-    spike/test_document_correspondence.py
-    spike/test_document_native_encoding_identity.py
-    spike/test_document_save_repair.py
-    spike/test_native_master_store.py
-    spike/test_document_save_never_blocked.py
-    spike/test_adopt_degenerate_edges.py
-    spike/test_save_after_open_summary_reuse.py
-    spike/test_save_preview_framing.py
-    spike/test_save_preview_deferred.py
-    spike/test_save_queue.py
-    spike/test_crash_recovery.py
-    spike/test_document_exact_work.py
-    spike/test_document_worker_bounds.py
-)
+# The Blender host Python suites (PURE_SUITES, BLENDER_SUITES) were deleted with the
+# Blender host; the AI Python that remains is reference only and is not run.
 
 gate_group native-products --after packaging
 run "native CDR core build" cargo +1.95.0 build --release --locked \
@@ -1247,23 +743,7 @@ export NARWHAL_CDR_CORE="$ROOT/native/cdr_core/target/release/libnarwhal_cdr_cor
 export NARWHAL_CDR_MULTIVERSION="$ROOT/native/cdr_multiversion/target/release/narwhal-cdr-multiversion"
 export NARWHAL_CONVERTER_SUPERVISOR="$ROOT/native/converter_supervisor/target/release/narwhal-converter-supervisor"
 
-gate_index=0
-for suite in "${PURE_SUITES[@]}"; do
-    if ((gate_index % 40 == 0)); then
-        gate_uses=""
-        ((gate_index > 0)) || gate_uses="--uses repo-tmp"
-        gate_group "pure-$((gate_index / 40 + 1))" --after native-products,ui-core,observer,automation-core $gate_uses
-    fi
-    gate_index=$((gate_index + 1))
-    run "$suite" "$PYTHON" "$suite"
-done
-
 # Fail on a stale/missing surfacing capability, rather than passing with native cases skipped.
-gate_group surfacing-sweep --after native-products,ui-core,observer --uses heavy,gui
-run "surfacing bridge integration (native required)" "$PYTHON" \
-    spike/test_surfacing_integration.py --require-native
-run "ordered mouse and typed Sweep1 command" "$PYTHON" spike/test_sweep1_interaction_checks.py --launch
-
 gate_group document-core --after native-products,ui-core,observer,welcome
 run "native document core build" cargo +1.95.0 build --release --locked \
     --manifest-path native/document_core/Cargo.toml
@@ -1271,18 +751,6 @@ run "native document core and file previews (Rust)" env \
     NARWHAL_WELCOME_BIN="$ROOT/native/welcome/target/release/narwhal-welcome" \
     cargo +1.95.0 test --locked --offline --manifest-path native/document_core/Cargo.toml
 DOCUMENT_CORE="$ROOT/native/document_core/target/release/narwhal-document-core"
-run "native document round trip" env PYTHONPATH="$ROOT/vendor/occt" \
-    NARWHAL_DOCUMENT_CORE="$DOCUMENT_CORE" "$BLENDER" -b --factory-startup --python-exit-code 1 \
-    --python spike/test_narwhal_document.py
-run "native document historical compatibility" env PYTHONPATH="$ROOT/vendor/occt" \
-    NARWHAL_DOCUMENT_CORE="$DOCUMENT_CORE" "$BLENDER" -b --factory-startup --python-exit-code 1 \
-    --python spike/test_document_compatibility.py
-run "native_master_ref recipes and every older save" env PYTHONPATH="$ROOT/vendor/occt" \
-    NARWHAL_DOCUMENT_CORE="$DOCUMENT_CORE" "$BLENDER" -b --factory-startup --python-exit-code 1 \
-    --python spike/test_native_master_ref.py
-run "custom unit fields in saved files, and layer-state import" env \
-    NARWHAL_DOCUMENT_CORE="$DOCUMENT_CORE" "$PYTHON" \
-    spike/test_units_custom_and_layer_state_import.py
 # Stage-1/3 native document mirror (#234 plan): Linux development only, OFF by default,
 # never staged into releases. rhino3dm stays the document authority.
 MIRROR_WORK="$RUN_SCRATCH/document-mirror"
@@ -1362,57 +830,15 @@ run "document adapter compiled mutations against the snapshot SDK" env PYTHONPAT
     native/document_adapter/mutate.sh --core "$NARWHAL_APPLICATION_CORE" --python "$PYTHON" \
     --work "$ADAPTER_BUILD/mutants-snapshot" --reuse-builds "$ADAPTER_BUILD/mutants"
 gate_group mirror-hosts --after mirror-mutations,mirror-app,adapter-build --uses repo-tmp
-run "native document mirror host exit test (Python edits)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
-    NARWHAL_MIRROR_TEST_ROOT="$MIRROR_APP" NARWHAL_MIRROR_TEST_SDK="$SNAPSHOT_SDK" PYTHONNOUSERSITE=1 \
-    PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" "$BLENDER" -b --factory-startup --python-use-system-env \
-    --python-exit-code 1 --python spike/test_native_document_mirror_host.py
-run "native document mirror host exit test (adapter)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
-    NARWHAL_DOCUMENT_ADAPTER="$ADAPTER_BUILD/build/_narwhal_document_adapter.so" \
-    NARWHAL_MIRROR_TEST_ROOT="$MIRROR_APP" NARWHAL_MIRROR_TEST_SDK="$SNAPSHOT_SDK" PYTHONNOUSERSITE=1 \
-    PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" "$BLENDER" -b --factory-startup --python-use-system-env \
-    --python-exit-code 1 --python spike/test_native_document_mirror_host.py
-for fault in after_insert compensation; do
-    run "native document mirror host exit test (adapter $fault fault)" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
-        NARWHAL_DOCUMENT_ADAPTER="$ADAPTER_BUILD/build-$fault/_narwhal_document_adapter.so" \
-        NARWHAL_MIRROR_HOST_FAULT="$fault" \
-        NARWHAL_MIRROR_TEST_ROOT="$MIRROR_APP" NARWHAL_MIRROR_TEST_SDK="$SNAPSHOT_SDK" PYTHONNOUSERSITE=1 \
-        PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" "$BLENDER" -b --factory-startup --python-use-system-env \
-        --python-exit-code 1 --python spike/test_native_document_mirror_host.py
-done
 # The app side runs on the stock rhino3dm like the holder's app; only the out-of-process
 # shadow/native-writer job gets the snapshot SDK.
-run "native document save shadow and native writer (stages S2/S4, out of process)" env \
-    NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" NARWHAL_DOCUMENT_MIRROR_SDK="$SNAPSHOT_SDK" \
-    NARWHAL_DOCUMENT_CORE="$DOCUMENT_CORE" "$PYTHON" -B spike/test_native_document_mirror_shadow.py
 run "native document save shadow and native writer mutations" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
     NARWHAL_DOCUMENT_MIRROR_SDK="$SNAPSHOT_SDK" NARWHAL_DOCUMENT_CORE="$DOCUMENT_CORE" \
     NARWHAL_MIRROR_WORK="$MIRROR_WORK" native/document_mirror/mutate_shadow.sh --python "$PYTHON"
-run "native document mirror hook mutations" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
-    NARWHAL_MIRROR_WORK="$MIRROR_WORK" native/document_mirror/mutate_hooks.sh --blender "$BLENDER" \
-    --rhino3dm "$SNAPSHOT_SDK" --observer-dir "$SNAPSHOT_OBSERVER" \
-    --adapter "$ADAPTER_BUILD/build/_narwhal_document_adapter.so" \
-    --fault-adapter "$ADAPTER_BUILD/build-compensation/_narwhal_document_adapter.so"
-gate_group history --after native-products,ui-core,observer --uses gui
-run "Rust unified history integration" "$PYTHON" spike/test_rust_history_integration.py --launch
-run "Exact polygon component movement" "$BLENDER" -b -t 1 --factory-startup \
-    --python-exit-code 1 --python spike/test_move_regression_07.py
-
-gate_index=0
-for suite in "${BLENDER_SUITES[@]}"; do
-    if ((gate_index % 32 == 0)); then
-        gate_uses=""
-        ((gate_index > 0)) || gate_uses="--uses repo-tmp"
-        gate_group "blender-$((gate_index / 32 + 1))" --after native-products,ui-core,observer,automation-core $gate_uses
-    fi
-    gate_index=$((gate_index + 1))
-    run "$suite" "$BLENDER" -b --factory-startup --python-exit-code 1 --python "$suite"
-done
-
 if [[ -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
     # GUI slices run in file order; only the slices whose drivers take the heavy-build
     # lock exclusively hold heavy.
-    gate_group gui --after ai,native-products,ui-core,observer --uses gui
-    run "UI screenshot suite" host_tmpdir ./uishot.sh
+    gate_group gui --after native-products,ui-core,observer --uses gui
     if [[ -n "${NARWHAL_GUI_CANDIDATE:-}" ]]; then
         run "Rust isolated native-close GUI qualifier build" cargo +1.95.0 build \
             --manifest-path native/application_core/Cargo.toml --release --locked --offline \
@@ -1422,77 +848,18 @@ if [[ -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
             NARWHAL_HISTORY_CORE="${NARWHAL_GUI_APPLICATION_CORE:-$NARWHAL_APPLICATION_CORE}" \
             "$PRECLOSE_TEST_DIR/application/release/examples/qualify_preclose_gui"
     fi
-    run "exact Join command publication mutations" "$PYTHON" -B spike/test_join_surface_command_mutation.py --blender "$BLENDER"
-    run "v4 real UI interactions" host_tmpdir bash spike/v4_live_gui.sh
     gate_group gui-heavy --after gui --uses heavy,gui
     # These drivers acquire their own GUI (and sometimes heavy-build) locks.
     # Never invoke them inside v4's lock or as Blender --python payloads.
     # UI core drivers own both locks; no outer flock.
     if [[ "$UI_CORE_READY" == 1 ]]; then
         run "Rust UI-core pre-GUI source binding" scripts/source_tools.sh ui-gate --library "$UI_CORE_LIBRARY"
-        run "Rust UI-core editor live" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" TMPDIR="${UI_CORE_TARGET%/*}" \
-            "$PYTHON" -B spike/test_ui_core_review_gui.py --launch
-        run "Rust UI-core popup live" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
-            "$PYTHON" -B spike/test_ui_core_popup_gui.py --launch
-        run "Rust UI-core popup failure recovery live" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
-            "$PYTHON" -B spike/test_ui_core_popup_failure_gui.py --launch
-        run "Custom shell empty-space right-click routing live" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
-            "$PYTHON" -B spike/test_right_dock_rmb_gui.py --launch
-        run "Rust UI-core viewport RMB/MMB navigation live" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
-            "$PYTHON" -B spike/test_ui_navigate_views_gui.py --launch
-
     else
         printf '\nERROR: required UI-core not source-qualified\n' >&2
         exit 2
     fi
+    # The Blender-host GUI drivers (gui-display, gui-sweep) were deleted with the host.
     # End UI core GUI drivers.
-    # This transcript driver reuses the popup launcher's own locks/resource guard.
-    run "Rust transcript actual startup/recall live" "$PYTHON" -B spike/test_ui_transcript_gui.py --launch
-    run "AI settings popup live" "$PYTHON" spike/test_ai_settings_popup_gui.py --launch
-    if [[ -f "$ROOT/artifacts/automation/linux-x86_64/libnarwhal_automation.so" && -f "$ROOT/artifacts/automation/linux-x86_64/narwhal-automation" ]]; then
-        run "installed AI workflow live" "$PYTHON" spike/test_ai_ui_workflow_gui.py --launch --modeling --installed
-    else
-        gate_note '\nSKIP: installed AI GUI acceptance (stage reviewed automation executable/library first)\n'
-    fi
-    run "preview responsiveness live" "$PYTHON" spike/test_preview_responsiveness_gui.py --run integration
-    run "Library actual capture, insertion, drag and Undo" "$PYTHON" spike/test_library_gui.py --launch
-    run "Native painter exact pixels live (Draw-list ABI 4)" "$PYTHON" spike/test_native_painter_gui.py --launch
-    run "Command bar painted by the UI core (R4)" "$PYTHON" spike/test_cmdbar_native_paint_gui.py --launch
-    run "drawing constraints live" "$PYTHON" spike/test_drawing_behavior_gui.py --launch
-    run "Zoom reference-scale actual projection live" "$PYTHON" spike/test_zoom_projection_gui.py --launch
-    run "Plan parallel CPlane view live" "$PYTHON" spike/test_plan_gui.py --launch
-    run "Dir arrows, click flip and hover live" "$PYTHON" -B spike/test_dir_gui.py --launch
-    run "Curve degree and AI evidence live" "$PYTHON" spike/review_v4/test_curve_degree_gui.py --launch
-    run "Polygon direction and constraints live" "$PYTHON" spike/test_polygon_behavior_gui.py --launch
-    gate_group gui-display --after gui-heavy --uses gui
-    run "Trim box live" "$PYTHON" spike/test_trim_box_gui.py --launch --baseline
-    run "overlap selection menu live" "$PYTHON" spike/test_selection_menu_gui.py --launch
-    run "command-bar text selection live" "$PYTHON" spike/test_cmdbar_select_gui.py --launch
-    run "click-local selection menu live" "$PYTHON" spike/test_selection_menu_gui.py --launch --scenario click-local
-    for first in vertex edge face object; do
-        run "first overlap chooser visible: $first" "$PYTHON" spike/test_selection_visibility_07.py --launch --first "$first"
-    done
-    run "gumball release latency and exact geometry" "$PYTHON" spike/test_gumball_release_profile_07.py --run --case all --enforce-budget
-    if [[ -n "${AI_REVIEW_TARGET:-}" ]]; then
-        run "AI visible approval and fresh geometry round-trip" "$PYTHON" spike/test_ai_v7_visible.py --launch --target-dir "$AI_REVIEW_TARGET"
-        run "AI close-test UI source binding" scripts/source_tools.sh ui-gate --library "$UI_CORE_LIBRARY"
-        UI_CORE_SHA256=""  # hashed only where this process runs these suites (after the UI-core gate)
-        gate_live && UI_CORE_SHA256=$("$PYTHON" -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$UI_CORE_LIBRARY")
-        for close_case in close_review close_request; do
-            run "AI actual window close: $close_case" "$PYTHON" -B spike/test_ai_v8_visible.py --launch \
-                --case "$close_case" --ui-library "$UI_CORE_LIBRARY" --ui-sha256 "$UI_CORE_SHA256"
-        done
-        for ai_case in close_replaced_review close_replaced_request open_pending open_request units_pending unsaved_no_dialog resized_focus eviction_visible editor_after_replies invalid_settings sustained_eviction invalid_dimension long_settings_error long_plan_review normal_box_invalid; do
-            run "AI integrated lifecycle: $ai_case" "$PYTHON" -B spike/test_ai_v8_visible.py --launch \
-                --case "$ai_case" --ui-library "$UI_CORE_LIBRARY" --ui-sha256 "$UI_CORE_SHA256"
-        done
-    fi
-    gate_group gui-sweep --after gui-display --uses heavy,gui
-    run "typed multi-section Sweep1 live" "$PYTHON" spike/test_sweep1_command_gui.py --launch
-    run "ordered mouse Sweep1 live" "$PYTHON" spike/test_sweep1_interaction_gui.py --launch
-    # The actual CLI resolves staged artifacts, not AUTOMATION_SERVER. Do not overwrite them.
-    gate_note '\nSKIP: staged-product automation startup acceptance; run python3 -B spike/test_automation_startup.py separately after staging the reviewed server\n'
-    run "startup layout via the welcome's X11 route" host_tmpdir spike/startup_layout_gui.sh
 else
     gate_note '\nSKIP: UI screenshot suite (no display)\n'
 fi

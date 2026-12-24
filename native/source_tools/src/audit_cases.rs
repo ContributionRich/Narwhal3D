@@ -44,13 +44,6 @@ pub fn self_check(root: &Path, c: &Value) -> Result<Value, String> {
         ),
     );
     safe.insert(
-        "uishot.sh".into(),
-        (
-            "100755".into(),
-            ["#!/bin/sh\nexit 0\n"].concat().into_bytes(),
-        ),
-    );
-    safe.insert(
         "spike/fixtures/numparse_golden.json".into(),
         (
             "100644".into(),

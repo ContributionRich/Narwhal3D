@@ -951,7 +951,7 @@ mod tests {
             "assets/branding/narwhal3d.png"
         );
         assert_eq!(
-            asset_destination("blender_patches/narwhal3d_app_icon.svg"),
+            asset_destination("launch/narwhal3d_app_icon.svg"),
             "assets/branding/narwhal3d_app_icon.svg"
         );
         // The paired generated-panel-library files exist under both icon roots;

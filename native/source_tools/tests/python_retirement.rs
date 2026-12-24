@@ -103,7 +103,16 @@ fn dropping_any_adapter_entry_is_red() {
             continue;
         }
         let read = tree(BTreeMap::new());
-        let has_markers = !fallback_markers(&read(adapter).unwrap()).is_empty();
+        // Adapters deleted with the Blender host have no fallback left to drop; only a
+        // host-removed entry may name an absent adapter.
+        let Some(source) = read(adapter) else {
+            assert_eq!(
+                entry["status"], "host-removed",
+                "only a host-removed entry may name the absent adapter {adapter}"
+            );
+            continue;
+        };
+        let has_markers = !fallback_markers(&source).is_empty();
         let others = entries
             .iter()
             .enumerate()
@@ -135,16 +144,23 @@ fn dropping_any_adapter_entry_is_red() {
     );
     // With no live fallback left, keep the rule exercised: a fallback marker added to a
     // real adapter that no ledger entry covers must be RED.
-    let adapter = adapters()
-        .into_iter()
-        .next()
-        .expect("at least one native adapter");
-    let original = tree(BTreeMap::new())(&adapter).unwrap();
+    // The Blender host removal deleted every narwhal3d/native_*.py adapter, so a
+    // reintroduced one is the case to catch: it must be RED as soon as it shows a
+    // fallback marker, even with no ledger entry naming it.
+    let mut all = adapters();
+    let adapter = all
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "narwhal3d/native_reintroduced.py".to_string());
+    if all.is_empty() {
+        all.push(adapter.clone());
+    }
+    let original = tree(BTreeMap::new())(&adapter).unwrap_or_default();
     let revived = format!(
         "{original}\n\ndef _revived():\n    \"\"\"Return a validated native drawing dictionary, or None for Python fallback.\"\"\"\n"
     );
     let read = tree(BTreeMap::from([(adapter.clone(), Some(revived))]));
-    let problems = evaluate(&base, &read, &adapters());
+    let problems = evaluate(&base, &read, &all);
     assert!(
         problems
             .iter()
@@ -244,7 +260,15 @@ fn deleting_a_retired_entrys_evidence_is_red() {
         .as_array()
         .unwrap()
         .iter()
-        .position(|e| e["status"] == "retired")
+        .position(|e| {
+            // An evidence test the host removal deleted is already absent; pick one
+            // that is still on disk so deleting it is a real change.
+            e["status"] == "retired"
+                && !base["host_removal"]["removed_tests"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&e["evidence"]["tests"][0])
+        })
         .unwrap();
     let test = base["entries"][i]["evidence"]["tests"][0]
         .as_str()
@@ -351,7 +375,24 @@ fn reviewed_ui_inline_policy_is_ledgered() {
         );
         let entry = found.unwrap();
         assert_eq!(entry["status"], "retired");
-        assert_eq!(entry["inline"], true);
+        // An inline retirement stays inline while its host file exists; once the Blender
+        // host deleted that file the whole host is gone and the entry must say so.
+        let host = entry["python_file"].as_str().unwrap();
+        if root().join(host).exists() {
+            assert_eq!(entry["inline"], true);
+        } else {
+            assert!(
+                entry.get("inline").is_none(),
+                "{id}: inline flag on a deleted host"
+            );
+            assert!(
+                entry["note"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Host file deleted with the Blender host"),
+                "{id}: host deletion unrecorded"
+            );
+        }
         assert_eq!(entry["issue"], issue);
     }
 }
@@ -646,4 +687,93 @@ fn observer_tooling_ledger_covers_all_seven_deleted_files() {
             "{file}"
         );
     }
+}
+
+fn first_host_removed(ledger: &Value) -> usize {
+    ledger["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|e| e["status"] == "host-removed")
+        .expect("the Blender host removal flips its twins to host-removed")
+}
+
+#[test]
+fn host_removed_twin_whose_python_returns_is_red() {
+    let base = ledger();
+    let i = first_host_removed(&base);
+    let file = base["entries"][i]["python_file"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let read = tree(BTreeMap::from([(file.clone(), Some(String::new()))]));
+    let problems = evaluate(&base, &read, &adapters());
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.contains(&format!("`host-removed` python_file {file} still exists"))),
+        "{problems:#?}"
+    );
+}
+
+#[test]
+fn host_removed_needs_the_removal_record_an_issue_and_a_native_replacement() {
+    let base = ledger();
+    let i = first_host_removed(&base);
+    let mut no_record = base.clone();
+    no_record.as_object_mut().unwrap().remove("host_removal");
+    let problems = evaluate(&no_record, &tree(BTreeMap::new()), &adapters());
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.contains("needs the ledger's `host_removal` record")),
+        "{problems:#?}"
+    );
+    let mut no_issue = base.clone();
+    no_issue["entries"][i]["issue"] = json!(0);
+    let problems = evaluate(&no_issue, &tree(BTreeMap::new()), &adapters());
+    assert!(
+        problems.iter().any(|p| p.contains("has no tracking issue")),
+        "{problems:#?}"
+    );
+    let mut dead = base.clone();
+    dead["entries"][i]["native_replacement"] = json!(format!("{DEAD_CODE} unreachable"));
+    let problems = evaluate(&dead, &tree(BTreeMap::new()), &adapters());
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.contains("only a `retired` entry may name no native replacement")),
+        "{problems:#?}"
+    );
+}
+
+#[test]
+fn a_removed_test_that_still_exists_or_an_unlisted_missing_test_is_red() {
+    let base = ledger();
+    let removed = base["host_removal"]["removed_tests"][0]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let read = tree(BTreeMap::from([(removed.clone(), Some(String::new()))]));
+    let problems = evaluate(&base, &read, &adapters());
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.contains(&format!("removed test `{removed}` still exists"))),
+        "{problems:#?}"
+    );
+    // Dropping a path from removed_tests makes the entries citing it RED again.
+    let mut unlisted = base.clone();
+    unlisted["host_removal"]["removed_tests"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|t| t != &json!(removed));
+    let problems = evaluate(&unlisted, &tree(BTreeMap::new()), &adapters());
+    assert!(
+        problems.iter().any(
+            |p| p.contains(&format!("evidence test `{removed}` does not exist"))
+                || p.contains("requires existing parity tests")
+        ),
+        "{problems:#?}"
+    );
 }

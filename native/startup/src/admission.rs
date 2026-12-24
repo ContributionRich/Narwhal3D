@@ -460,31 +460,23 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
     }
 
-    /// Quoted identifiers starting with `prefix`, e.g. `'narwhal_x'` or `"narwhal_x"`.
-    fn quoted_names(text: &str, prefix: &str) -> BTreeSet<String> {
-        let mut names = BTreeSet::new();
-        for quote in ['"', '\''] {
-            let opening = format!("{quote}{prefix}");
-            for (index, _) in text.match_indices(&opening) {
-                let rest = &text[index + 1..];
-                let length = rest
-                    .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-                    .unwrap_or(rest.len());
-                if rest[length..].starts_with(quote) {
-                    names.insert(rest[..length].to_owned());
-                }
-            }
-        }
-        names
+    /// Rows of `kind` in the values frozen from the Python loaders and preflight at
+    /// 69762cddf, when the Blender host's Python was deleted (without the kind column).
+    fn frozen(kind: &str) -> Vec<Vec<String>> {
+        let text = fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/python_frozen.tsv"),
+        )
+        .unwrap();
+        text.lines()
+            .filter(|line| !line.starts_with('#'))
+            .map(|line| line.split('\t').map(str::to_owned).collect::<Vec<_>>())
+            .filter(|row| row[0] == kind)
+            .map(|row| row[1..].to_vec())
+            .collect()
     }
 
-    fn python_tuple(path: &str, name: &str) -> BTreeSet<String> {
-        let text = fs::read_to_string(repository().join(path))
-            .unwrap()
-            .replace("\r\n", "\n");
-        let start = text.find(&format!("\n{name} = (")).unwrap();
-        let end = start + text[start..].find("\n)").unwrap();
-        quoted_names(&text[start..end], "narwhal_")
+    fn frozen_set(kind: &str) -> BTreeSet<String> {
+        frozen(kind).into_iter().map(|row| row[0].clone()).collect()
     }
 
     fn set(names: &[&str]) -> BTreeSet<String> {
@@ -493,27 +485,14 @@ mod tests {
 
     #[test]
     fn export_lists_match_the_python_loaders_and_preflight() {
-        assert_eq!(
-            set(SELECTION_EXPORTS),
-            python_tuple("narwhal3d/native_selection.py", "_REQUIRED_EXPORTS")
-        );
-        assert_eq!(
-            set(CDR_EXPORTS),
-            python_tuple("narwhal3d/native_cdr.py", "_REQUIRED_EXPORTS")
-        );
-        // The pure core's required set is spread over check_native.py's probes and the
-        // launcher contract test; both must stay inside the native list and vice versa.
-        let mut pure = BTreeSet::new();
-        for path in [
-            "launch/check_native.py",
-            "spike/test_desktop_native_startup.py",
-        ] {
-            let text = fs::read_to_string(repository().join(path)).unwrap();
-            pure.extend(quoted_names(&text, "narwhal_pure_core_"));
-        }
+        assert_eq!(set(SELECTION_EXPORTS), frozen_set("selection_export"));
+        assert_eq!(set(CDR_EXPORTS), frozen_set("cdr_export"));
+        // The pure core's required set was spread over check_native.py's probes and the
+        // launcher contract test; both stay inside the native list and vice versa.
+        let mut pure = frozen_set("pure_probe");
         pure.remove(PURE.abi_symbol);
         // This launcher alone requires the sweep planning and curve input rules: no Python
-        // probe repeats them.
+        // probe repeated them.
         for rules_file in [
             "native/pure_core/src/sweep_plan.rs",
             "native/pure_core/src/curve_input.rs",
@@ -523,25 +502,14 @@ mod tests {
             pure.extend(exported.map(|rest| rest.split('(').next().unwrap().to_owned()));
         }
         assert_eq!(set(PURE_EXPORTS), pure);
-        for (path, constant, core) in [
-            ("narwhal3d/native_pure.py", "_ABI_VERSION = ", PURE),
-            (
-                "narwhal3d/native_selection.py",
-                "_ABI_VERSION = ",
-                SELECTION,
-            ),
-            ("narwhal3d/native_cdr.py", "_ABI = ", CDR),
+        let abi = frozen("abi");
+        for (path, core) in [
+            ("narwhal3d/native_pure.py", PURE),
+            ("narwhal3d/native_selection.py", SELECTION),
+            ("narwhal3d/native_cdr.py", CDR),
         ] {
-            let text = fs::read_to_string(repository().join(path)).unwrap();
-            let line = text
-                .lines()
-                .find(|line| line.starts_with(constant))
-                .unwrap();
-            assert_eq!(
-                line[constant.len()..].trim(),
-                core.abi.to_string(),
-                "{path}"
-            );
+            let row = abi.iter().find(|row| row[0] == path).unwrap();
+            assert_eq!(row[1], core.abi.to_string(), "{path}");
         }
     }
 
