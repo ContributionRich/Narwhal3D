@@ -191,6 +191,124 @@ fn archive_refusal() {
     }
     assert!(runtime_archive_problem(&root(), b"from . import native_history\n").is_none())
 }
+// #790: archive-path, runtime-payload and selection assertions retired from
+// spike/test_native_only_policy.py. `archive_refusal` above and
+// `selection_refuses_nested_archive` already hold the other rows.
+#[test]
+fn test_28_archive_paths_are_refused_and_similar_names_are_not() {
+    for path in [
+        "legacy/retired-python-old/ui/notes.md",
+        "app/narwhal3d/legacy/x.py",
+        "usr/lib/narwhal3d/legacy/x.py",
+        "runtime/linux-x86_64/bin/retired-python-old/core.so",
+        "app\\narwhal3d\\legacy\\x.py",
+    ] {
+        assert!(retirement_path_problem(path).is_some(), "{path}");
+        assert!(!audit(path, b"safe\n").is_empty(), "{path}");
+    }
+    for path in [
+        "narwhal3d/native_textfield.py",
+        HOST_DATA,
+        "narwhal3d/legacy_units.py",
+        "docs/not-legacy/x.md",
+        "spike/fixtures/Textfield_168212d4.py",
+    ] {
+        assert_eq!(retirement_path_problem(path), None, "{path}");
+    }
+}
+
+#[test]
+fn test_28_runtime_payloads_may_not_name_the_archive() {
+    for blob in [
+        b"from legacy import old\n".as_slice(),
+        b"p = root / \"legacy\" / \"retired-python-old\"\n",
+        b"p = \"legacy/retired-python-old/undo.py\"\n",
+        b"p = b\"legacy/undo.py\"\n",
+    ] {
+        let label = String::from_utf8_lossy(blob);
+        assert!(runtime_archive_problem(&root(), blob).is_some(), "{label}");
+        assert!(
+            !audit("app/narwhal3d/native/payload.so", blob).is_empty(),
+            "{label}"
+        );
+    }
+    for blob in [
+        b"\x7fELF\0normal artifact\0".as_slice(),
+        b"from . import legacy_units\n",
+    ] {
+        let problem = runtime_archive_problem(&root(), blob);
+        assert_eq!(problem, None, "{}", String::from_utf8_lossy(blob));
+    }
+}
+
+#[test]
+fn test_28_the_root_archive_is_ignored_by_git_and_by_analysis() {
+    let ignored = |rules: &str| {
+        let tmp = Scratch::new();
+        git(&tmp.0, &["init", "--quiet"]);
+        tmp.put(".gitignore", rules.as_bytes());
+        Command::new("git")
+            .args(["check-ignore", "--no-index", "--quiet"])
+            .arg("legacy/retired-python-old/closure/MANIFEST.json")
+            .current_dir(&tmp.0)
+            .status()
+            .unwrap()
+            .code()
+    };
+    let rules = fs::read_to_string(root().join(".gitignore")).unwrap();
+    assert_eq!(ignored(&rules), Some(0));
+    // Only the anchored rule hides the archive: without it Git would offer the files.
+    let without: Vec<_> = rules.lines().filter(|l| *l != "/legacy/").collect();
+    assert_eq!(without.len() + 1, rules.lines().count());
+    assert_eq!(ignored(&without.join("\n")), Some(1));
+
+    let analysis = fs::read(root().join("pyrightconfig.json")).unwrap();
+    let analysis: Value = serde_json::from_slice(&analysis).unwrap();
+    let excluded = strings(&analysis["exclude"]);
+    for path in ["legacy", "tmp", "native/**/target"] {
+        assert!(excluded.iter().any(|p| p == path), "{path}");
+    }
+}
+
+#[test]
+fn test_28_selection_leaves_out_the_root_archive_and_changes_nothing() {
+    let tmp = Scratch::new();
+    let mut c = config();
+    for k in [
+        "LAUNCH_FILES",
+        "WELCOME_FILES",
+        "NATIVE_FILES",
+        "RUNTIME_FILES",
+        "PATCH_FILES",
+        "SCRIPT_FILES",
+        "TEST_FILES",
+    ] {
+        c[k] = json!([]);
+    }
+    c["ROOT_FILES"] = json!(["README.md"]);
+    for dir in [
+        "narwhal3d",
+        "packaging",
+        "licenses",
+        ".github",
+        "artwork",
+        "native/vendor/tracedraw",
+        "native/picture_trace",
+    ] {
+        fs::create_dir_all(tmp.0.join(dir)).unwrap();
+    }
+    tmp.put("README.md", b"public\n");
+    tmp.put("legacy/old.py", b"local only\n");
+    git(&tmp.0, &["init", "--quiet"]);
+    git(&tmp.0, &["add", "README.md"]);
+    let index = fs::read(tmp.0.join(".git/index")).unwrap();
+    assert_eq!(public_files(&tmp.0, &c).unwrap(), ["README.md"]);
+    tmp.put("narwhal3d/legacy/old.py", b"local only\n");
+    let refusal = public_files(&tmp.0, &c).unwrap_err();
+    assert!(refusal.contains("narwhal3d/legacy/old.py"), "{refusal}");
+    assert_eq!(fs::read(tmp.0.join(".git/index")).unwrap(), index);
+}
+
 #[test]
 fn recursive_import_closure() {
     let r = root();

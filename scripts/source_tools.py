@@ -131,10 +131,6 @@ def path_problem(path):
     return _rpc('path_problem', path=path)
 
 
-def runtime_archive_problem(blob):
-    return _rpc('runtime_archive_problem', blob=blob)
-
-
 def _scan(name, path, blob):
     try:
         return _rpc(name, path=path, blob=blob)
