@@ -11589,7 +11589,7 @@ mod command_breadth {
         }
     }
 
-    /// GEOMETRY RULE (docs/KERNEL.md): every typed solid producer is ANALYTIC in the
+    /// GEOMETRY RULE (exact geometry): every typed solid producer is ANALYTIC in the
     /// exact master, after a .narwhal and a .3dm round trip, and in exported STEP: a Box
     /// is 6 PLANE faces, never 6 B-spline patches. MEASURED defect: the typed Box was a
     /// master-less openNURBS box (bilinear NURBS faces), so Properties, booleans and STEP

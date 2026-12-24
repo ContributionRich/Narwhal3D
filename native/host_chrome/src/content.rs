@@ -249,7 +249,7 @@ impl Button {
     }
 }
 
-/// MEASURED ICON_MAPPING.csv (v4.4 handoff), ported from `ui_icon_data.TOOL_ICONS`:
+/// MEASURED ICON_MAPPING.csv (v4.4 delivery), ported from `ui_icon_data.TOOL_ICONS`:
 /// (category, visible slot) -> (authored label, authored PNG, approved PNG).
 const TOOL_ICONS: &[(&str, usize, &str, &str, &str)] = &[
     (

@@ -2612,7 +2612,7 @@ impl Chrome {
     ) -> Result<(), DrawListError> {
         let rect_of = |target: &Target| hits.iter().find(|(_, t)| t == target).map(|(r, _)| *r);
         let (b, flyout_cell) = match &self.hover {
-            // Rhino and today hide a button's tooltip once its flyout is open.
+            // The reference app and today hide a button's tooltip once its flyout is open.
             Some(Target::Tool(_)) | Some(Target::ToolFlyout(_)) if self.flyout.is_some() => {
                 (None, None)
             }

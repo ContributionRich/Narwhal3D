@@ -775,6 +775,7 @@ pub fn code_provenance_scan(root: &Path, path: &str, blob: &[u8]) -> Vec<u8> {
         "native/narwhal_host/src/pick_index.rs",
         "native/narwhal_host/src/preview.rs",
         "native/narwhal_host/src/render.rs",
+        "native/narwhal_host/src/snap.rs",
         "native/narwhal_host/src/tess.rs",
         "native/pure_core/src/curve_input.rs",
     ]

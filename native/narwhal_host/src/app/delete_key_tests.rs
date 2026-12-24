@@ -186,7 +186,7 @@ fn shortcuts_replace_a_running_command_like_todays_keymap() {
         M::CONTROL,
         Some("z"),
     );
-    // Ctrl+Z cancelling Polyline is the owner's issue #1252 contract, not today's refusal.
+    // Ctrl+Z cancelling Polyline is issue #1252's contract, not today's refusal.
     typed(&mut a, "\u{1b}");
     press_key(
         &mut a,

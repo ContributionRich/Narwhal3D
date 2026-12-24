@@ -3465,7 +3465,7 @@ mod tests {
         assert_eq!(interface_scale(None, None, 2560, 1348), 1.3);
         assert_eq!(interface_scale(None, None, 1280, 800), 0.65);
         assert_eq!(interface_scale(None, Some(0), 3840, 2096), 2.0);
-        // MEASURED on the owner's KDE desktop (2560 x 1440 logical at 140 %): through the
+        // MEASURED on a KDE desktop (2560 x 1440 logical at 140 %): through the
         // welcome both today's Blender runtime and the native host run on Xwayland in a
         // 3584 x 1887 physical window -- today's effective Blender scale is 1.79
         // (`system.ui_scale`, view 0.9 at 129 dpi), the native host's 1.8. Launched on

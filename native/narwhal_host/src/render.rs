@@ -776,7 +776,7 @@ pub struct Renderer {
     lines_hidden: wgpu::RenderPipeline,
     /// Tints the pixels `lines_hidden` marked (full-pane triangle).
     hidden_resolve: wgpu::RenderPipeline,
-    /// Per owner: selected ([`Renderer::set_selection`], before `set_scene`).
+    /// Per owning object: selected ([`Renderer::set_selection`], before `set_scene`).
     selected_owner: Vec<bool>,
     /// Opaque shaded vertices of unselected objects come first: this many.
     shaded_split: u32,
@@ -1551,7 +1551,7 @@ impl Renderer {
         Some((Buffer { buffer, count: 6 }, bind))
     }
 
-    /// Uploads a drag's shaded preview: in each owner's own colour from `colors` (a
+    /// Uploads a drag's shaded preview: in each owning object's own colour from `colors` (a
     /// Gumball move, as today's moving display) or, without, the selection yellow (OURS).
     pub fn set_preview(&mut self, gpu: &Gpu, preview: &Shaded, colors: Option<&[[f32; 4]]>) {
         let mut v = Vec::with_capacity(preview.triangles.len() * 3);

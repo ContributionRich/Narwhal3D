@@ -3130,6 +3130,7 @@
       "native/ui_paint_wgpu/tests/golden/statusbar.png",
       "native/ui_paint_wgpu/tests/golden/text_dark.png",
       "native/ui_paint_wgpu/tests/golden/text_light.png",
+      "native/host_document/tests/fixtures/open_parity/picture.png",
       "native/host_document/tests/fixtures/vector_import/mixed.svg",
       "native/narwhal_host/tests/golden/screen_ghosted_max.png",
       "native/narwhal_host/tests/golden/screen_shaded_box_selall.png",

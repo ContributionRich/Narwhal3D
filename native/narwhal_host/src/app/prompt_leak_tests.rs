@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! No prompt stays silently pending behind another command. MEASURED on the owner's
+//! No prompt stays silently pending behind another command. MEASURED on a real
 //! desktop: a leftover AutoSave recovery file left the startup offer waiting behind the
 //! welcome, so Box ran beside it and every later shortcut (Delete) said "busy". Each
 //! waiting flag `busy()` reports is retired when a toolbar command starts.
@@ -244,7 +244,7 @@ fn busy_names_the_waiting_prompt() {
 /// MEASURED file_commands.recovery_notice / write_recovery: today names only the newest
 /// recovery file, with the count of all of them, and prunes the folder to the kept number
 /// (`autosave_keep`, default 10) when the next recovery copy is written -- never at
-/// startup. The owner's real folder held 19.
+/// startup. A real folder held 19.
 #[test]
 fn many_leftover_recoveries_offer_the_newest_with_the_count_then_prune_on_write() {
     let settings = leftover_recovery("many");
