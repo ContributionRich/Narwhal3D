@@ -131,63 +131,6 @@ class PolicyTests(unittest.TestCase):
     def test_finished_lane_public_dependencies(self):
         self.native_case('finished_lane_public_dependencies')
 
-    def test_owner_code_normalization_is_syntactic_and_file_scoped(self):
-        # Construct policy-negative tokens so this test source receives the same audit.
-        subjects = {
-            'narwhal3d/native_transcript.py': b'class subject:\n    pass\n'.replace(b'subject', b'Owner'),
-            'spike/test_ui_transcript_model.py': b'with manager() as subject:\n    pass\n'.replace(b'subject', b'owner'),
-            'native/ui_core/src/transcript_ffi.rs': (
-                b'struct Snapshot {\n    subject: u64,\n}\n'
-                b'fn reply(handle: u64, subject: &Transcript) -> Reply { todo!() }\n'
-                b'fn store() { let s = Snapshot {\n    subject: handle,\n}; }\n').replace(b'subject', b'owner'),
-        }
-        for path in ('native/application_core/src/live_objects.rs',
-                     'native/application_core/src/object_registry.rs',
-                     'native/application_core/src/object_registry_tests.rs',
-                     'native/application_core/tests/object_registry_protocol.rs'):
-            subjects[path] = (b'fn check(subject: u64) {}\nfn close(subject: &Value) {}\n'
-                              b'let r = Request { subject: owner_id };\n').replace(b'subject', b'owner')
-        for path, blob in subjects.items():
-            with self.subTest(path=path):
-                self.assertEqual(audit.audit_entries({path: ('100644', blob)}, require_manifest=False), [])
-                self.assertEqual(len(audit.code_provenance_scan(path, blob)), len(blob))
-                other = 'unapproved.py' if path.endswith('.py') else 'unapproved.rs'
-                self.assertTrue(audit.audit_entries({other: ('100644', blob)}, require_manifest=False))
-
-    def test_owner_comments_strings_and_unapproved_syntax_remain_private(self):
-        for path, sources in {
-            'narwhal3d/native_transcript.py': (
-                b'# class subject:\n', b'text = "class subject:"\n',
-                b'class subject:\n    """subject: private attribution"""\n',
-                b'class subject:  # subject: private attribution\n    pass\n',
-                b'subject: Base\n'),
-            'spike/test_ui_transcript_model.py': (
-                b'# with manager() as subject:\n', b'text = "as subject:"\n',
-                b'with manager() as subject:  # subject: private attribution\n    pass\n',
-                b'def unrelated(subject: int):\n    pass\n'),
-            'native/application_core/src/object_registry.rs': (
-                b'// subject: u64\n', b'/* subject: u64 */',
-                b'const NOTE: &str = "subject: private";',
-                b'const NOTE: &str = r#"subject: private"#;',
-                b'fn check(subject: u64) {} // subject: private\n',
-                b'struct Other { subject: Person }'),
-            'native/ui_core/src/transcript_ffi.rs': (
-                b'// subject: u64,\n', b'/* struct Snapshot {\n subject: u64,\n} */',
-                b'/* outer /* nested */ struct Snapshot { subject: u64, } */',
-                b'const X: &str = "struct Snapshot { subject: u64, }";',
-                b'const X: &str = r###"struct Snapshot { subject: u64, }"###;',
-                b'const X: &[u8] = br#"fn reply(handle: u64, subject: &Transcript) -> Reply { }"#;',
-                b'struct Snapshot { subject: u64, // subject: private attribution\n}',
-                b'struct Other { subject: u64, }', b'struct Snapshot { subject: i32, }',
-                b'fn other(handle: u64, subject: &Transcript) -> Reply { }',
-                b'fn store() { let s = Snapshot { subject: other_handle, }; }'),
-        }.items():
-            for blob in sources:
-                blob = blob.replace(b'subject', b'Owner' if path == 'narwhal3d/native_transcript.py' else b'owner')
-                with self.subTest(path=path, blob=blob):
-                    problems = audit.audit_entries({path: ('100644', blob)}, require_manifest=False)
-                    self.assertTrue(any('private/legacy marker' in p for p in problems), problems)
-
     def test_ui_documentation_describes_mandatory_native_policy(self):
         self.native_case('ui_documentation_describes_mandatory_native_policy')
 
@@ -206,20 +149,6 @@ class PolicyTests(unittest.TestCase):
 
     def test_finished_lane_harness_order_and_modes(self):
         self.native_case('finished_lane_harness_order_and_modes')
-
-    def test_audit_data_literal_is_not_a_file_exemption(self):
-        path = 'spike/ui_golden_data.py'
-        token = 'g' + '-9'
-        safe = b'import json\nDATA = json.loads("[]")\n'
-        self.assertEqual(audit.frozen_data_scan(path, safe), safe)
-        self.assertEqual(audit.audit_entries({path: ('100644', safe)}, require_manifest=False), [])
-        marked = safe + ('\n# ' + token + '\n').encode()
-        self.assertEqual(audit.frozen_data_scan(path, marked), marked)
-        self.assertTrue(audit.audit_entries({path: ('100644', marked)}, require_manifest=False))
-        for retired in ('spike/test_ui_core_golden.py', 'spike/test_rust_history_trace.py'):
-            self.assertIsNotNone(audit.retirement_path_problem(retired))
-            self.assertFalse((ROOT / retired).exists())
-            self.assertNotIn(retired, public.TEST_FILES)
 
     def test_public_selection_rejects_nested_archive_without_copying_root_archive(self):
         with tempfile.TemporaryDirectory(prefix='native-publish-') as tmp:
@@ -295,8 +224,6 @@ class MutationTests(unittest.TestCase):
              'test_finished_lane_harness_order_and_modes'),
             ('archive path admitted', patch.object(audit, 'retirement_path_problem', return_value=None),
              'test_source_and_app_payload_paths_are_rejected'),
-            ('DATA exemption hides code', patch.object(audit, 'frozen_data_scan', return_value=b''),
-             'test_audit_data_literal_is_not_a_file_exemption'),
             ('runtime archive admitted', patch.object(audit, 'runtime_archive_problem', return_value=None),
              'test_runtime_archive_imports_and_artifacts_are_rejected'),
             ('root ignore removed', patch.dict(globals(), source=lambda p: original(p).replace('/legacy/\n', '') if p == '.gitignore' else original(p)),

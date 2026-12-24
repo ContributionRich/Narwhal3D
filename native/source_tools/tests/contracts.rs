@@ -1741,3 +1741,99 @@ fn test_29_public_data_fixtures_are_registered_non_executable_json() {
     }
     assert_registered(&c, "ROOT_FILES", "docs/reviews/2026-10-31-native-only.md");
 }
+
+// #792: owner-syntax and data-literal assertions retired from
+// spike/test_native_only_policy.py. `syntactic_provenance` and
+// `provenance_is_not_whole_file_exemption` already hold the transcript rows; these add the
+// rest. "subject" stands for the policy word, so this file passes the same audit.
+#[test]
+fn test_30_registry_owner_fields_are_accepted_only_in_their_files() {
+    let source = "fn check(subject: u64) {}\nfn close(subject: &Value) {}\n\
+                  let r = Request { subject: owner_id };\n";
+    let blob = source.replace("subject", "owner").into_bytes();
+    // Only the three field names are renamed; `owner_id` stays.
+    let normalized = source.replace("subject", "value").into_bytes();
+    for path in [
+        "native/application_core/src/live_objects.rs",
+        "native/application_core/src/object_registry.rs",
+        "native/application_core/src/object_registry_tests.rs",
+        "native/application_core/tests/object_registry_protocol.rs",
+    ] {
+        assert_eq!(audit(path, &blob), Vec::<String>::new(), "{path}");
+        let scanned = code_provenance_scan(&root(), path, &blob);
+        assert_eq!(scanned, normalized, "{path}");
+    }
+    assert!(!audit("unapproved.rs", &blob).is_empty());
+}
+
+#[test]
+fn test_30_owner_comments_strings_and_other_syntax_stay_private() {
+    let rows: [(&str, &str, &[&str]); 4] = [
+        (
+            "narwhal3d/native_transcript.py",
+            "Owner",
+            &[
+                "# class subject:\n",
+                "text = \"class subject:\"\n",
+                "class subject:\n    \"\"\"subject: private attribution\"\"\"\n",
+                "class subject:  # subject: private attribution\n    pass\n",
+                "subject: Base\n",
+            ],
+        ),
+        (
+            "spike/test_ui_transcript_model.py",
+            "owner",
+            &[
+                "# with manager() as subject:\n",
+                "text = \"as subject:\"\n",
+                "with manager() as subject:  # subject: private attribution\n    pass\n",
+                "def unrelated(subject: int):\n    pass\n",
+            ],
+        ),
+        (
+            "native/application_core/src/object_registry.rs",
+            "owner",
+            &[
+                "// subject: u64\n",
+                "/* subject: u64 */",
+                "const NOTE: &str = \"subject: private\";",
+                "const NOTE: &str = r#\"subject: private\"#;",
+                "fn check(subject: u64) {} // subject: private\n",
+                "struct Other { subject: Person }",
+            ],
+        ),
+        (
+            "native/ui_core/src/transcript_ffi.rs",
+            "owner",
+            &["const X: &[u8] = br#\"fn reply(handle: u64, subject: &Transcript) -> Reply { }\"#;"],
+        ),
+    ];
+    for (path, word, sources) in rows {
+        for source in sources {
+            let problems = audit(path, source.replace("subject", word).as_bytes());
+            assert!(
+                problems.iter().any(|p| p.contains("private/legacy marker")),
+                "{path}: {source:?} gave {problems:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn test_30_a_data_literal_does_not_exempt_its_file() {
+    let (path, c) = ("spike/ui_golden_data.py", config());
+    let safe = b"import json\nDATA = json.loads(\"[]\")\n";
+    assert_eq!(audit(path, safe), Vec::<String>::new());
+    let marked = [safe.as_slice(), ["\n# g", "-9\n"].concat().as_bytes()].concat();
+    let scanned = frozen_scan("frozen_data_scan", path, &marked, &c).unwrap();
+    assert_eq!(scanned, marked);
+    assert!(!audit(path, &marked).is_empty());
+    for retired in [
+        "spike/test_ui_core_golden.py",
+        "spike/test_rust_history_trace.py",
+    ] {
+        assert!(retirement_path_problem(retired).is_some(), "{retired}");
+        assert!(!root().join(retired).exists(), "{retired}");
+        assert!(!registered(&c, "TEST_FILES", retired), "{retired}");
+    }
+}

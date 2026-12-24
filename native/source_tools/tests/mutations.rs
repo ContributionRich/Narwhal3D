@@ -152,6 +152,23 @@ fn producer_faults_are_assertion_red_restored_green() {
             replace_body(&before, "code_provenance_scan", "Vec::new()"),
         ),
         (
+            "whole registry file exemption",
+            "test_30_owner_comments_strings_and_other_syntax_stay_private",
+            before.replacen(
+                "let mut out = blob.to_vec();",
+                "let mut out = if path.contains(\"object_registry\") { Vec::new() } else { blob.to_vec() };",
+                1,
+            ),
+        ),
+        (
+            "data file exemption",
+            "test_30_a_data_literal_does_not_exempt_its_file",
+            before.replace(
+                "if name == \"frozen_data_scan\" {\n        return Ok(blob.to_vec());",
+                "if name == \"frozen_data_scan\" {\n        return Ok(Vec::new());",
+            ),
+        ),
+        (
             "publisher archive admitted",
             "selection_refuses_nested_archive",
             replace_body(&before, "retirement_path_problem", "None"),
