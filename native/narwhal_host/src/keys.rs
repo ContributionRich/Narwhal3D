@@ -558,6 +558,12 @@ mod tests {
         let grid = pane(&a, "grid_snap");
         a.cursor(grid, sy);
         assert!(a.hud.status_tip.is_some(), "another pane shows its tip");
+        // run9 wheel_regions 07: wheeling over the pane hides the tip like a press.
+        a.wheel(grid, sy, -1.0, 0);
+        assert_eq!(a.hud.status_tip, None, "no tip while wheeling");
+        a.cursor(grid + 1.0, sy);
+        assert_eq!(a.hud.status_tip, None, "it stays away on that pane");
+        a.cursor(grid, sy);
         // run7 hover_tips 03/05: a hovered Units pulldown and title arrow highlight.
         let open = |a: &App, id: &str| {
             a.hud

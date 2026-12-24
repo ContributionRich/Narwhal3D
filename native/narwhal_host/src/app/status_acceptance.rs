@@ -180,6 +180,11 @@ fn status_planar_sets_the_next_pick_elevation_and_f9_changes_grid_snap() {
     let grid = a.hud.flag("grid_snap");
     a.shortcut("F9", 0).unwrap();
     assert_eq!(a.hud.flag("grid_snap"), !grid);
+    // MEASURED today's SnapCmd: its help line, then "GridSnap is On"/"Off".
+    let t = a.hud.cmd.transcript();
+    let want = format!("GridSnap is {}", if grid { "Off" } else { "On" });
+    assert_eq!(t.last().map(String::as_str), Some(want.as_str()), "{t:?}");
+    assert_eq!(t[t.len() - 2], "Snap: Toggle Grid Snap mode.", "{t:?}");
     a.shortcut("F9", 0).unwrap();
     assert_eq!(a.hud.flag("grid_snap"), grid);
     toggle(&mut a, "planar");

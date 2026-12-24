@@ -4,6 +4,11 @@
 //! grid, a hex field (`#rrggbb`, any 24-bit colour) and a before/after preview;
 //! OK applies, Cancel / Esc leave the document untouched (the draft lifecycle of
 //! the Python `colordialog`: opening and cancelling change nothing). Layout is OURS.
+//!
+//! KNOWN DIFFERENCE (run9 popups/layer_menus 03): today's app opens Blender's colour
+//! picker popup at the swatch -- an HSV wheel with a value strip and Hex/RGB fields --
+//! where this dialog shows a swatch grid and a hex field. Both choose any 24-bit
+//! colour with the same apply/cancel lifecycle; a wheel layout is not built yet.
 
 use super::dialog::{button, DialogInput, DialogKey, Outcome};
 use crate::{rgba, Measure, Rect};

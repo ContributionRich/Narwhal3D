@@ -655,8 +655,24 @@ mod tests {
         a.cursor(other, y);
         a.right_click();
         let rows = a.hud.choose_popup.clone().expect("the pane's label menu").1;
-        assert_eq!(rows.len(), 1);
-        assert!(rows[0].ends_with(" menu: not implemented yet"), "{rows:?}");
+        // MEASURED today: Blender's button context menu rows around it.
+        assert_eq!(rows.len(), 7, "{rows:?}");
+        assert!(rows[0].starts_with(crate::ui::POPUP_HEADER), "{rows:?}");
+        assert!(rows.iter().any(|r| r == "Online Manual"), "{rows:?}");
+        assert!(rows.iter().any(|r| r == "Header"), "{rows:?}");
+        assert!(rows.iter().any(|r| r.ends_with("Add to Quick Favorites")), "{rows:?}");
+        assert!(rows[6].ends_with(" menu: not implemented yet"), "{rows:?}");
+        // The title is the pane's shown text (the Layer pane shows the layer name).
+        let layer = (0..w)
+            .map(|x| x as f64)
+            .find(|&x| a.hud.status_pane_at(x, y, w, h).as_deref() == Some("layer"))
+            .unwrap();
+        a.hud.choose_popup = None;
+        a.popup_actions = None;
+        a.cursor(layer, y);
+        a.right_click();
+        let rows = a.hud.choose_popup.clone().expect("the Layer pane menu").1;
+        assert_eq!(rows[0], format!("{}Default", crate::ui::POPUP_HEADER), "{rows:?}");
     }
 
     /// MEASURED: the origin is the box centre in the alignment's frame. An L polyline
