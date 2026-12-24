@@ -1472,7 +1472,11 @@ fn menu_keyboard_navigation() {
     let _ = c.event(Input::MenuKey(MenuKey::Down));
     let lit = c.hover().cloned();
     let a = c.event(Input::MenuKey(MenuKey::Right));
-    assert_eq!(a, [Action::Consumed], "Right never steps to Edit (MEASURED run9)");
+    assert_eq!(
+        a,
+        [Action::Consumed],
+        "Right never steps to Edit (MEASURED run9)"
+    );
     assert_eq!(c.open_menu(), Some(&[0usize][..]));
     assert_eq!(c.hover().cloned(), lit);
     // "v" is Save Small's letter (Sa_v_e Small): unbuilt, so it explains itself.

@@ -508,7 +508,10 @@ mod tests {
         typed(&mut a, "Open\n");
         let t = a.hud.cmd.transcript().to_vec();
         assert!(t.iter().any(|l| l == "> Open"), "{t:?}");
-        assert!(t.iter().any(|l| l.starts_with("Open: ")), "the help line: {t:?}");
+        assert!(
+            t.iter().any(|l| l.starts_with("Open: ")),
+            "the help line: {t:?}"
+        );
         assert_eq!(ASKED.load(Ordering::SeqCst), 0, "no chooser yet");
         assert!(a.deferred_file.is_some());
         a.run_deferred_file();

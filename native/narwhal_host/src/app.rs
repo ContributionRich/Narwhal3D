@@ -8405,7 +8405,8 @@ impl App {
             }
         };
         if self.hud.choose_popup.is_some() {
-            let still = self.popup_still.flatten().is_some() && self.popup_still == Some(self.cursor);
+            let still =
+                self.popup_still.flatten().is_some() && self.popup_still == Some(self.cursor);
             marks.choose_still = self
                 .cursor
                 .filter(|_| still)

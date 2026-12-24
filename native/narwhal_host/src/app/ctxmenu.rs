@@ -690,8 +690,15 @@ mod tests {
         a.cursor = Some(p);
         a.popup_still = Some(Some(p));
         a.sync();
-        assert_eq!(a.hud.marks.choose_hover, None, "no row lit before the pointer moves");
-        assert_eq!(a.hud.marks.choose_still, Some(2), "drawn in the grey resting look");
+        assert_eq!(
+            a.hud.marks.choose_hover, None,
+            "no row lit before the pointer moves"
+        );
+        assert_eq!(
+            a.hud.marks.choose_still,
+            Some(2),
+            "drawn in the grey resting look"
+        );
         a.cursor(p.0 + 2.0, p.1);
         a.sync();
         assert_eq!(a.hud.marks.choose_hover, Some(2), "lit once it moves");

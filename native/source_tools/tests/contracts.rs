@@ -94,7 +94,13 @@ fn owner_index_identifiers_are_code_only() {
     let got = audit_entries(&r, &one(listed, code.as_bytes()), false, &c);
     assert!(got.is_empty(), "{got:?}");
     assert!(!audit_entries(&r, &one(listed, prose.as_bytes()), false, &c).is_empty());
-    assert!(!audit_entries(&r, &one("native/other/src/lib.rs", code.as_bytes()), false, &c).is_empty());
+    assert!(!audit_entries(
+        &r,
+        &one("native/other/src/lib.rs", code.as_bytes()),
+        false,
+        &c
+    )
+    .is_empty());
 }
 #[test]
 fn syntactic_provenance() {
