@@ -197,72 +197,6 @@ def _valid_macro_json(payload: bytes, lossless: bool) -> bool:
     return _validate_macro_json(payload, lossless)
 
 
-def _validate_macro_plan_json(payload: bytes) -> bool:
-    """Strictly validate native planner JSON before accepting success."""
-    try:
-        actions = _json_without_duplicate_keys(payload)
-    except (TypeError, ValueError, UnicodeError, json.JSONDecodeError):
-        return False
-    if not isinstance(actions, list):
-        return False
-    extra_flags = {"history_lock_off", "repeat", "suppress_options",
-                   "history_on", "history_off"}
-    for action in actions:
-        if not isinstance(action, dict) or not isinstance(action.get("action"), str):
-            return False
-        kind = action["action"]
-        if kind == "cancel":
-            if set(action) != {"action", "prefixes"} or action["prefixes"] != ["!"]:
-                return False
-        elif kind == "command":
-            required = {"action", "name", "prefixes", "dash", "underscore",
-                        "transparent"}
-            if not _has_exact_keys(action, required, extra_flags):
-                return False
-            if (not isinstance(action["name"], str) or not action["name"]
-                    or not action["name"][0].isalpha()
-                    or not _valid_prefixes(action["prefixes"])):
-                return False
-            if not all(_is_bool(action[k]) for k in
-                       {"dash", "underscore", "transparent"}):
-                return False
-            if not all(_is_bool(action[k]) for k in extra_flags if k in action):
-                return False
-        elif kind in {"pause", "enter"}:
-            if set(action) != {"action", "special", "prefixes"}:
-                return False
-            allowed = ({"pause", "multipause"} if kind == "pause"
-                       else {"enter", "enterend"})
-            if (not isinstance(action["special"], str)
-                    or action["special"].casefold() not in allowed
-                    or not _valid_prefixes(action["prefixes"])):
-                return False
-        elif kind == "text":
-            if (set(action) != {"action", "value"}
-                    or not isinstance(action["value"], str)):
-                return False
-        elif kind == "option":
-            if (set(action) != {"action", "name", "value", "prefixes"}
-                    or not isinstance(action["name"], str) or not action["name"]
-                    or not isinstance(action["value"], str)
-                    or not _valid_prefixes(action["prefixes"])):
-                return False
-        else:
-            return False
-    return True
-
-
-@functools.lru_cache(maxsize=128)
-def _cached_macro_plan_json(payload: bytes) -> bool:
-    return _validate_macro_plan_json(payload)
-
-
-def _valid_macro_plan_json(payload: bytes) -> bool:
-    if len(payload) <= 64 * 1024:
-        return _cached_macro_plan_json(payload)
-    return _validate_macro_plan_json(payload)
-
-
 def _library_name() -> str:
     if sys.platform == "win32":
         return "narwhal_pure_core.dll"
@@ -1114,7 +1048,6 @@ def _reset_for_tests() -> None:
         _incsave_signature = None
         _incsave_binding = None
         _cached_macro_json.cache_clear()
-        _cached_macro_plan_json.cache_clear()
 
 
 class NativePureError(RuntimeError):

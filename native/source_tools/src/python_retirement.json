@@ -7572,7 +7572,7 @@
       "evidence": {
         "tests": [
           "native/source_tools/tests/python_retirement.rs",
-          "spike/test_printwidths_owned.py"
+          "native/pure_core/tests/printwidths_host_cases.rs"
         ],
         "mutants": [
           "retired symbol reintroduced (contract test reintroducing_any_retired_symbol_is_red, every symbol): ledger check RED",
@@ -13124,6 +13124,127 @@
       "issue": 1232,
       "note": "Inline retirement: the per-hit occlusion rays and depth comparison, the best-hit and priority sort (at), the padded bounds loop and REACH_PAD (_reached_solids) and the missed-shape loop (rect_crossings) were deleted. The host functions remain to read Blender display data, cache it and build candidates. The narwhal_occlusion_ray_f64 export and its adapter are gone; the clip is internal to the pick.",
       "inline": true
+    },
+    {
+      "id": "printwidths-host-module",
+      "python_file": "narwhal3d/printwidths.py",
+      "symbols": [
+        "read_widths",
+        "_native_metadata"
+      ],
+      "bytes": 3153,
+      "native_adapter": null,
+      "native_replacement": "none: dead code. No production caller of read_widths anywhere in the tracked tree (only spike/test_printwidths_owned.py, deleted with it); the parse itself is native/pure_core/src/printwidths.rs narwhal_pure_core_printwidths, kept for Rust users",
+      "status": "retired",
+      "reachable": "none: the whole module is deleted; nothing imported narwhal3d.printwidths",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/printwidths_host_cases.rs",
+          "native/pure_core/src/printwidths.rs",
+          "native/source_tools/tests/python_retirement.rs"
+        ],
+        "mutants": [
+          "native/pure_core/src/printwidths.rs dedup dropped (keep equal widths): printwidths_host_cases RED, restored GREEN",
+          "retired symbol reintroduced: reintroducing_any_retired_symbol_is_red RED"
+        ]
+      },
+      "issue": 0,
+      "note": "Whole module deleted with its only test spike/test_printwidths_owned.py (5534 bytes). bytes MEASURED as the deleted file size. policy_sets.rs now holds printwidths in DELETED_HOST_WRAPPERS so the module stays absent."
+    },
+    {
+      "id": "native-metadata-widths-route",
+      "python_file": "narwhal3d/native_metadata.py",
+      "symbols": [
+        "widths_from_text",
+        "_bindings",
+        "_MAX_OUTPUT"
+      ],
+      "bytes": 3063,
+      "native_adapter": null,
+      "native_replacement": "none: dead code, its only caller narwhal3d/printwidths.py was itself unreachable from the application",
+      "status": "retired",
+      "reachable": "none: only narwhal3d/printwidths.py called it",
+      "evidence": {
+        "tests": [
+          "native/pure_core/tests/printwidths_host_cases.rs",
+          "native/pure_core/src/printwidths.rs",
+          "native/source_tools/tests/python_retirement.rs"
+        ],
+        "mutants": [
+          "native/pure_core/src/printwidths.rs dedup dropped (keep equal widths): printwidths_host_cases RED, restored GREEN",
+          "retired symbol reintroduced: reintroducing_any_retired_symbol_is_red RED"
+        ]
+      },
+      "issue": 0,
+      "note": "The ctypes width binding, its report decoder and the widths call counter were deleted; _load now returns only the library for the ACI and user-text routes, which remain as host adapters. bytes MEASURED as the net file shrink (12226 -> 9163)."
+    },
+    {
+      "id": "native-pure-macro-plan-validator",
+      "python_file": "narwhal3d/native_pure.py",
+      "symbols": [
+        "_validate_macro_plan_json",
+        "_cached_macro_plan_json",
+        "_valid_macro_plan_json"
+      ],
+      "bytes": 2892,
+      "native_adapter": null,
+      "native_replacement": "none: dead code. Its only callers were the macro_plan/native_macro_plan host wrappers, already deleted (policy_sets.rs DELETED_HOST_WRAPPERS); the planner itself is Rust",
+      "status": "retired",
+      "reachable": "none: _valid_macro_plan_json occurred only at its own definition and the other two only inside it (and one cache_clear in _reset_for_tests)",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs"
+        ],
+        "mutants": [
+          "retired symbol reintroduced in native_pure.py: committed_ledger_passes_against_this_tree RED"
+        ]
+      },
+      "issue": 0,
+      "note": "Found by a word-level reference count over every tracked text file (excluding Markdown and this ledger). bytes MEASURED as the net file shrink, including the cache_clear line."
+    },
+    {
+      "id": "text-layout-line-span-x",
+      "python_file": "narwhal3d/native_text_layout.py",
+      "symbols": [
+        "SingleLineTextLayout.line_span_x"
+      ],
+      "bytes": 533,
+      "native_adapter": null,
+      "native_replacement": "none: dead code; the selection span is native/ui_core selection_rects, still reached through the remaining SingleLineTextLayout methods",
+      "status": "retired",
+      "reachable": "none: no caller anywhere in the tracked tree",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs"
+        ],
+        "mutants": [
+          "retired symbol reintroduced: committed_ledger_passes_against_this_tree RED"
+        ]
+      },
+      "issue": 0,
+      "note": "Found by a word-level reference count over every tracked text file (excluding Markdown and this ledger): the name occurred only at its own definition. bytes MEASURED as the net file shrink."
+    },
+    {
+      "id": "rightpanel-format-property-rows-alias",
+      "python_file": "narwhal3d/rightpanel.py",
+      "symbols": [
+        "format_property_rows"
+      ],
+      "bytes": 90,
+      "native_adapter": null,
+      "native_replacement": "none: dead alias of property_rows, which stays",
+      "status": "retired",
+      "reachable": "none: no caller anywhere in the tracked tree",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/python_retirement.rs"
+        ],
+        "mutants": [
+          "retired symbol reintroduced: committed_ledger_passes_against_this_tree RED"
+        ]
+      },
+      "issue": 0,
+      "note": "Found by a word-level reference count over every tracked text file (excluding Markdown and this ledger): the name occurred only at its own definition. bytes MEASURED as the net file shrink."
     }
   ],
   "tooling_entries": [

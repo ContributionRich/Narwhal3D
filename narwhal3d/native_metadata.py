@@ -1,22 +1,17 @@
 """Checked native metadata adapters; Python owns file/ABI orchestration only.
 
-Width failures return None plus a recorded reason to the native-only host,
-which raises explicitly. No caller may replay a Python width parser.
-RGB nearest-color conversion also requires the native export.
+ACI display colours and object user-text policy require their native exports;
+there is no Python fallback.
 """
 import ctypes
 from functools import lru_cache
-import math
 import os
 from pathlib import Path
-import struct
 import sys
-import unicodedata
 
 _MAX_INPUT = 1024 * 1024
-_MAX_OUTPUT = 64 * 1024 * 1024
 _STATUS = {}
-_CALLS = {"widths": 0, "user_text": 0}
+_CALLS = {"user_text": 0}
 
 ATTACH_ATTRIBUTES = 0
 ATTACH_OBJECT = 1
@@ -76,21 +71,10 @@ def _load(path):
         version.argtypes = []
         version.restype = ctypes.c_uint32
         if version() != 1:
-            return None, None
+            return None
     except (OSError, ValueError, AttributeError):
-        return None, None
-    try:
-        widths = library.narwhal_pure_core_printwidths
-        widths.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_void_p,
-                           ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
-        widths.restype = ctypes.c_int32
-    except AttributeError:
-        widths = None
-    return library, widths
-
-
-def _bindings():
-    return _load(os.environ.get("NARWHAL_PURE_CORE") or _PACKAGED_LIBRARY)
+        return None
+    return library
 
 
 def status():
@@ -99,7 +83,9 @@ def status():
 
 @lru_cache(maxsize=4)
 def _aci_binding(path):
-    library = _load(path)[0]
+    library = _load(path)
+    if library is None:
+        return None
     try:
         function = library.narwhal_pure_core_aci_display_rgb
     except AttributeError:
@@ -123,65 +109,6 @@ def aci_display_rgb(index):
     if value >> 24 != 1:
         raise RuntimeError("narwhal_pure_core_aci_display_rgb returned an invalid result")
     return (value >> 16) & 255, (value >> 8) & 255, value & 255
-
-
-def widths_from_text(text):
-    if type(text) is not str:
-        _STATUS["widths"] = "native required: non-exact string"
-        return None
-    if unicodedata.unidata_version != "15.1.0" and not text.isascii():
-        _STATUS["widths"] = "native required: Unicode table version mismatch"
-        return None
-    try:
-        data = text.encode("utf-8")
-    except UnicodeEncodeError:
-        _STATUS["widths"] = "native required: surrogate text"
-        return None
-    if len(data) > _MAX_INPUT:
-        _STATUS["widths"] = "native required: native size bound"
-        return None
-    function = _bindings()[1]
-    if function is None:
-        _STATUS["widths"] = "native required: native export unavailable"
-        return None
-    capacity = min(_MAX_OUTPUT, max(64, len(data) * 64 + 64))
-    output = ctypes.create_string_buffer(capacity)
-    needed = ctypes.c_size_t()
-    try:
-        code = function(data, len(data), output, capacity, ctypes.byref(needed))
-        if code != 0 or not 8 <= needed.value <= capacity:
-            raise ValueError("native report refused or out of bounds")
-        packed = ctypes.string_at(output, needed.value)
-        count = struct.unpack_from("<I", packed)[0]
-        if count > (len(packed) - 8) // 8:
-            raise ValueError("width count out of bounds")
-        widths = list(struct.unpack_from(f"<{count}d", packed, 4))
-        previous = 0.0
-        for width in widths:
-            if not math.isfinite(width) or width <= previous:
-                raise ValueError("invalid widths")
-            previous = width
-        offset = 4 + 8 * count
-        count = struct.unpack_from("<I", packed, offset)[0]
-        offset += 4
-        if count > (len(packed) - offset) // 4:
-            raise ValueError("warning count out of bounds")
-        warnings = []
-        for _ in range(count):
-            size = struct.unpack_from("<I", packed, offset)[0]
-            offset += 4
-            if size > len(packed) - offset:
-                raise ValueError("warning length out of bounds")
-            warnings.append(packed[offset:offset + size].decode("utf-8"))
-            offset += size
-        if offset != len(packed):
-            raise ValueError("trailing native report bytes")
-    except (OSError, ValueError, UnicodeError, struct.error, ctypes.ArgumentError):
-        _STATUS["widths"] = "native required: rejected native report"
-        return None
-    _CALLS["widths"] += 1
-    _STATUS["widths"] = "native"
-    return widths, warnings
 
 
 @lru_cache(maxsize=4)

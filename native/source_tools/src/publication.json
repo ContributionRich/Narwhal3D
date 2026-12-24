@@ -660,7 +660,6 @@
       "spike/test_rust_history_abi.py",
       "spike/test_rust_history_integration.py",
       "spike/test_numparse_owned.py",
-      "spike/test_printwidths_owned.py",
       "spike/test_set_document_user_text.py",
       "spike/test_get_document_user_text.py",
       "spike/test_set_user_text_object.py",
