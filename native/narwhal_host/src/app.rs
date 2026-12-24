@@ -631,6 +631,10 @@ fn by_name_command(word: &str) -> Option<(narwhal_command_core::engine::CommandI
             narwhal_command_core::engine::CommandId::ConvertToSingleSpans,
             "ConvertToSingleSpans",
         ),
+        (
+            narwhal_command_core::engine::CommandId::MakeNonPeriodic,
+            "MakeNonPeriodic",
+        ),
     ]
     .into_iter()
     .find(|(_, n)| bare.eq_ignore_ascii_case(n))
@@ -880,7 +884,7 @@ pub const HOST_CHROME_KEYS: [&str; 32] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh, Untrim) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 137] = [
+pub const HOST_DISPATCH_KEYS: [&str; 138] = [
     "explode",
     // #1287: ConvertToSingleSpans, started by name (catalog::HOST_ONLY).
     "converttosinglespans",
@@ -938,6 +942,7 @@ pub const HOST_DISPATCH_KEYS: [&str; 137] = [
     "length",
     "lines",
     "lockswap",
+    "makenonperiodic",
     "matchcrvdir",
     "namedselections",
     "ortho",
@@ -3827,6 +3832,7 @@ impl App {
             | Effect::Extend(_)
             | Effect::ArcBlend(_)
             | Effect::ConvertToSingleSpans(_)
+            | Effect::MakeNonPeriodic(_)
             | Effect::MarkCurvature { .. }
             | Effect::EvaluateUVPt(_) => Err("a curve effect outside its handler".into()),
             Effect::Point(p) => label(Geometry::Point(p), h, doc, "Point"),

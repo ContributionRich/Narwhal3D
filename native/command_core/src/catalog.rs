@@ -390,6 +390,7 @@ pub const HOST_ONLY: &[CommandId] = &[
     CommandId::ArcBlend,
     CommandId::Extrude,
     CommandId::ConvertToSingleSpans,
+    CommandId::MakeNonPeriodic,
 ];
 
 /// Native commands with no catalog row yet and no native-host effect handler. Empty
