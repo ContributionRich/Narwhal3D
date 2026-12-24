@@ -17,6 +17,8 @@
 
 use crate::document::{Face, Geometry, NurbsCurve, NurbsSurface, Object};
 use narwhal_host_document as hd;
+
+mod import_3dm;
 use std::path::{Path, PathBuf};
 
 /// Attributes for one NEW object of the next edit (Python `add_geometry`'s name and
@@ -766,6 +768,10 @@ impl Authority {
         path: &Path,
         name: &mut dyn FnMut(&str) -> String,
     ) -> Result<String, String> {
+        if has_ext(path, &["3dm"]) {
+            // today's _read_3dm/_merge_3dm, the preflight deciding used sets and names
+            return self.import_3dm_message(path);
+        }
         if !has_ext(path, &["dxf", "svg", "pdf", "ai", "cdr"]) {
             let n = self.import_named(path, name)?;
             return Ok(import_summary(path, n));
@@ -1795,7 +1801,9 @@ mod import_tests {
             "sorted and lowercased: {msg}"
         );
         let mut total = 0;
-        for part in msg[head.len()..].split(", ") {
+        // the kinds end where `_summary` appends the notes (". " + "; ".join(notes))
+        let kinds = msg[head.len()..].split(". ").next().unwrap();
+        for part in kinds.split(", ") {
             let (c, name) = part.split_once(' ').unwrap();
             total += c.parse::<usize>().unwrap();
             assert_eq!(name, name.to_lowercase(), "{msg}");

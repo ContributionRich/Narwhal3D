@@ -1377,6 +1377,22 @@ impl Document {
             .map_or(0.0, |m| m.transparency))
     }
 
+    /// Every file embedded in the document, in table order.
+    pub fn embedded_files(&self) -> &[EmbeddedFile] {
+        &self.embedded
+    }
+
+    /// Every document user text entry in table order, the app's reserved entries
+    /// included (rhino3dm `File3dm.Strings`, as today's 3DM Import reports them).
+    pub fn document_text_entries(&self) -> &[(String, String)] {
+        &self.document_text
+    }
+
+    /// The model unit system as the rhino3dm UnitSystem name the app prints.
+    pub fn unit_system_name(&self) -> &'static str {
+        crate::io::unit_name(self.units)
+    }
+
     /// A file embedded in the document, by name.
     pub fn embedded_file(&self, name: &str) -> Option<&EmbeddedFile> {
         self.embedded.iter().find(|e| e.name == name)
