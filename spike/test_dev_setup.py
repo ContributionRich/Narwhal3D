@@ -65,8 +65,9 @@ try:
 
         # run_tests.sh: execute its real runtime-selection block against the synthetic tree.
         text = (ROOT / "run_tests.sh").read_text(encoding="utf-8")
-        block = text[text.index("# Prefer the patched runtime"):text.index('echo "runtime: $RUNTIME_ROOT"')]
-        script = f'ROOT={json.dumps(str(root))}\n{block}\necho "$RUNTIME_ROOT"\n'
+        # The whole selection block, through the runtime check (GATE_MODE keeps it quiet).
+        block = text[text.index("# Prefer the patched runtime"):text.index("# The native host is the launcher's default")]
+        script = f'ROOT={json.dumps(str(root))}\nGATE_MODE=1\n{block}\necho "$RUNTIME_ROOT"\n'
         chosen = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
         check(chosen.returncode == 0 and chosen.stdout.strip() == str(patched),
               "run_tests.sh selects the patched runtime when present")

@@ -289,7 +289,9 @@ fn protocol_roundtrip_large_capacity_negotiation_corrupt_and_for_write_refusal()
 
     // macOS resolves like Linux; an unknown platform is refused.
     assert_eq!(
-        call_json(json!({"op": "settings_path", "platform": "darwin", "home": "/tmp/h"})),
+        call_json(
+            json!({"op": "settings_path", "platform": "darwin", "home": "/tmp/h", "override_path": "", "xdg_config_home": ""})
+        ),
         json!({"status": "ok", "path": "/tmp/h/.config/narwhal3d/preferences.json"})
     );
     assert_eq!(
