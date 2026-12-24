@@ -652,15 +652,22 @@ mod tests {
             PathBuf::from(home).join("custom/prefs.json")
         );
         assert_eq!(
-            resolve_settings_path(Some("darwin"), Some(""), Some(home), Some(""), Some("")).unwrap(),
+            resolve_settings_path(Some("darwin"), Some(""), Some(home), Some(""), Some(""))
+                .unwrap(),
             PathBuf::from(home)
                 .join(".config")
                 .join("narwhal3d")
                 .join("preferences.json")
         );
         assert_eq!(
-            resolve_settings_path(Some("macos"), Some(""), Some(home), Some(""), Some("/tmp/xdg"))
-                .unwrap(),
+            resolve_settings_path(
+                Some("macos"),
+                Some(""),
+                Some(home),
+                Some(""),
+                Some("/tmp/xdg")
+            )
+            .unwrap(),
             PathBuf::from("/tmp/xdg")
                 .join("narwhal3d")
                 .join("preferences.json")
