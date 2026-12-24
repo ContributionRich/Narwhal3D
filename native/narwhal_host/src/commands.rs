@@ -120,56 +120,7 @@ pub const NOT_YET: &str = "not available in the native host yet";
 /// order. Exactly one row per refused entry: a new catalog command fails the coverage
 /// test until it is wired or listed here, and a wired one fails until its row is
 /// removed. Wiring these command families is the rest of #1303.
-pub const NATIVE_HOST_REFUSED: &[&str] = &[
-    "tweencurves",
-    "planethroughpt",
-    "projecttocplane",
-    "select",
-    "zoom",
-    "plan",
-    "seldup",
-    "selname",
-    "selid",
-    "selgroup",
-    "selkey",
-    "selvalue",
-    "selkeyvalue",
-    "sellayer",
-    "selbadobjects",
-    "selnonmanifold",
-    "showselected",
-    "unlockselected",
-    "rename",
-    "gumballalignment",
-    "setsnap",
-    "setortho",
-    "namedcplane",
-    "help",
-    "layer",
-    "optionsimport",
-    "optionsexport",
-    "setusertext",
-    "getusertext",
-    "setdocumentusertext",
-    "getdocumentusertext",
-    "grid",
-    "snapsize",
-    "tracepicture",
-    "blendcrv",
-    "projectosnap",
-    "snaptolocked",
-    "selshortcrv",
-    "selsmall",
-    "cageedit",
-    "incrementalsave",
-    "setlayertoobject",
-    "onelayeroff",
-    "matchlayer",
-    "sellayernumber",
-    "onelayeron",
-    "copytolayer",
-    "duplayer",
-];
+pub const NATIVE_HOST_REFUSED: &[&str] = &[];
 
 /// The named refusal for a catalog key, or `None` when the host runs it.
 pub fn refusal(key: &str) -> Option<&'static str> {
@@ -399,8 +350,18 @@ impl Runner {
         }
     }
 
+    /// The catalog to change (OptionsImport adds aliases).
+    pub fn catalog_mut(&mut self) -> &mut Catalog {
+        &mut self.catalog
+    }
+
     pub fn catalog(&self) -> &Catalog {
         &self.catalog
+    }
+
+    /// Replaces the command catalog (OptionsImport's atomic alias import).
+    pub fn set_catalog(&mut self, catalog: Catalog) {
+        self.catalog = catalog;
     }
 
     pub fn active_name(&self) -> Option<&str> {
@@ -473,6 +434,27 @@ impl Runner {
         self.active.as_ref()?.session.array_preview_offsets()
     }
 
+    /// Offset's live request at the side prompt (`Session::offset_preview_request`).
+    pub fn offset_preview_request(
+        &self,
+        at: [f64; 3],
+    ) -> Option<narwhal_command_core::offset::OffsetRequest> {
+        let a = self.active.as_ref()?;
+        if a.effect.is_some() {
+            return None;
+        }
+        a.session.offset_preview_request(at)
+    }
+
+    /// The axis the current point step is constrained to (`Session::axis_constraint`).
+    pub fn axis_constraint(&self) -> Option<([f64; 3], [f64; 3])> {
+        let a = self.active.as_ref()?;
+        if a.effect.is_some() {
+            return None;
+        }
+        a.session.axis_constraint()
+    }
+
     /// Display-only wireframe preview for an optional cursor (`None` when outside a viewport).
     pub fn dynamic_preview(&self, at: Option<[f64; 3]>) -> Option<Vec<Vec<[f64; 3]>>> {
         self.active.as_ref()?.session.dynamic_preview(at)
@@ -486,22 +468,78 @@ impl Runner {
             .unwrap_or_default()
     }
 
-    /// Command names starting with `prefix` (case-insensitive), sorted: completion rows.
+    /// The autocomplete list for what is typed at an idle prompt, as today's
+    /// `ui._completion_names_for` builds it: every command name plus each implemented
+    /// alias that is not already a name, sorted; then `cmdbar.completion_lists` -- the
+    /// exact-prefix matches, an empty string standing for the blank-line divider (only
+    /// when both groups are non-empty), then the inexact (fuzzy) matches, both ranked
+    /// by pure_core `command_search`. A lone match equal to what is typed is no list.
     pub fn completions(&self, prefix: &str, limit: usize) -> Vec<String> {
-        let p = prefix.trim().to_lowercase();
-        if p.is_empty() {
+        let typed = prefix.trim();
+        if typed.is_empty() {
             return Vec::new();
         }
         let mut names: Vec<String> = self
             .catalog
             .entries()
             .iter()
-            .filter(|e| e.key.starts_with(&p))
             .map(|e| e.name.clone())
             .collect();
-        names.sort_by_key(|n| (n.len(), n.to_lowercase()));
-        names.truncate(limit);
-        names
+        // The host-run commands are today's commands too (`COMMANDS`); Options is not.
+        for n in crate::app::HOST_RUN_COMMANDS {
+            if !crate::app::TOOLBAR_ONLY_KEYS.contains(&n.to_lowercase().as_str())
+                && !names.iter().any(|m| m.eq_ignore_ascii_case(n))
+            {
+                names.push(n.to_string());
+            }
+        }
+        // Native extras (SelWindow, SelCrossing, Dim*, Hatch, Text, ...) stay offered:
+        // native-only commands are never dropped for parity.
+        let have: std::collections::HashSet<String> =
+            names.iter().map(|n| n.to_lowercase()).collect();
+        for a in self.catalog.aliases() {
+            if self.catalog.alias_implemented(a) && !have.contains(&a.name.to_lowercase()) {
+                names.push(a.name.clone());
+            }
+        }
+        names.sort();
+        let concat: Vec<u8> = names.iter().flat_map(|n| n.bytes()).collect();
+        let lens: Vec<i64> = names.iter().map(|n| n.len() as i64).collect();
+        let usage = vec![0i64; names.len()];
+        let mut out = vec![0u64; names.len()];
+        let (mut exact, mut count) = (0u64, 0u64);
+        // SAFETY: every span is a live, correctly sized local buffer; none overlap.
+        let status = unsafe {
+            narwhal_pure_core::command_search::narwhal_pure_core_command_fuzzy(
+                typed.as_ptr(),
+                typed.len(),
+                concat.as_ptr(),
+                concat.len(),
+                lens.as_ptr(),
+                usage.as_ptr(),
+                lens.len(),
+                out.as_mut_ptr(),
+                out.len(),
+                &mut exact,
+                &mut count,
+            )
+        };
+        if status != 0 {
+            return Vec::new();
+        }
+        let (exact, count) = (exact as usize, count as usize);
+        if count == 1 && names[out[0] as usize].eq_ignore_ascii_case(typed) {
+            return Vec::new();
+        }
+        let mut rows = Vec::with_capacity(count + 1);
+        for (k, &i) in out[..count].iter().enumerate() {
+            if k == exact && exact > 0 {
+                rows.push(String::new());
+            }
+            rows.push(names[i as usize].clone());
+        }
+        rows.truncate(limit);
+        rows
     }
 
     /// The command a typed name resolves to (Tab / Enter at an idle prompt).
@@ -566,7 +604,11 @@ impl Runner {
         if narwhal_command_core::primitives::owns(id) {
             session = session.enable_primitive_modes();
         }
-        if let Some(&(_, [r, h])) = self.sticky.iter().find(|(c, _)| *c == id) {
+        let remembered = self.sticky.iter().find(|(c, _)| *c == id).map(|&(_, v)| v);
+        // MEASURED `CircleCmd._sticky_defaults = {1: 1.0}`: this host supplies Circle's
+        // Enter default (first use 1.0).
+        let first = (id == CommandId::Circle).then_some([1.0, 0.0]);
+        if let Some([r, h]) = remembered.or(first) {
             if let Ok(s) = session.set_primitive_sticky(r, h) {
                 session = s;
             }
@@ -601,6 +643,7 @@ impl Runner {
                 a.remember = match &e.payload {
                     Payload::CreatePrimitive(r) => r.sticky,
                     Payload::CreateCylinder(_, r, h, _) => Some([*r, *h]),
+                    Payload::CreateCircle(..) => a.session.circle_remembers().map(|r| [r, 0.0]),
                     _ => None,
                 };
                 step.effect = match e.payload {
@@ -1323,7 +1366,8 @@ mod tests {
             .filter(|e| matches!(e.executor, Executor::HostCompatibility) && !runs_in_the_app(e))
             .map(|e| (e.name.clone(), e.key.clone()))
             .collect();
-        assert!(!refused.is_empty());
+        // #1303 slices A-C wired every one: the refused set is exactly the listed one.
+        assert_eq!(refused.len(), NATIVE_HOST_REFUSED.len(), "{refused:?}");
         for (name, key) in refused {
             let mut r = Runner::new();
             let before = r.revision;

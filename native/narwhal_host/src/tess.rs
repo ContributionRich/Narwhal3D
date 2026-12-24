@@ -46,6 +46,9 @@ pub struct Wires {
     pub owner: Vec<u32>,
     /// Per polyline: a block-instance member's own resolved colour (None: the owning object's).
     pub tint: Vec<Option<[u8; 4]>>,
+    /// Per polyline: an exact solid's edge (drawn lighter than a curve in shaded views;
+    /// see `render::SOLID_EDGE_ALPHA`). Empty or short means "not a solid edge".
+    pub solid_edge: Vec<bool>,
     pub(crate) index: Lazy<Lines>,
 }
 
@@ -241,17 +244,29 @@ impl Shaded {
     /// Appends an indexed mesh with area-weighted vertex normals (smooth within it).
     pub(crate) fn push_mesh(&mut self, vertices: &[P3], triangles: &[[u32; 3]], owner: u32) {
         let base = self.positions.len() as u32;
-        let mut normals = vec![[0.0; 3]; vertices.len()];
+        // Vertices at the same place share one normal: a face's seam (a sphere's or a
+        // cylinder's u = 0 / 2 pi) and its poles are duplicated in the display mesh and
+        // would otherwise shade as a visible crease. Faces are pushed one at a time, so
+        // the edges BETWEEN faces stay sharp. MEASURED (parity sphere pair): today's
+        // display mesh is smooth across the seam.
+        let key = |p: P3| p.map(|v| (v * 1e6).round() as i64);
+        let mut slot: std::collections::HashMap<[i64; 3], usize> = Default::default();
+        let at: Vec<usize> = vertices
+            .iter()
+            .enumerate()
+            .map(|(i, &p)| *slot.entry(key(p)).or_insert(i))
+            .collect();
+        let mut sums = vec![[0.0; 3]; vertices.len()];
         for t in triangles {
             let [a, b, c] = t.map(|i| vertices[i as usize]);
             let n = cross(sub(b, a), sub(c, a));
             for &i in t {
-                let m = &mut normals[i as usize];
+                let m = &mut sums[at[i as usize]];
                 *m = [m[0] + n[0], m[1] + n[1], m[2] + n[2]];
             }
         }
         self.positions.extend_from_slice(vertices);
-        self.normals.extend(normals.into_iter().map(unit));
+        self.normals.extend(at.iter().map(|&k| unit(sums[k])));
         for t in triangles {
             self.triangles.push(t.map(|i| base + i));
             self.owner.push(owner);
@@ -669,8 +684,14 @@ pub fn wires(doc: &Document, pixels_per_unit: f64, exact: &crate::exact::Cache) 
             }
             Geometry::Solid(s) => {
                 if let Some(d) = exact.get(id).or_else(|| exact.member(s)) {
-                    for line in d.edges.iter().chain(&d.isos) {
-                        push(line.clone(), owner, &mut out);
+                    // MEASURED (parity pair shade/kinds, every mode): today draws a
+                    // solid's real edges only -- no isocurves, and no seam (a closed face's
+                    // u = 0 / 2 pi edge, as on a sphere or cylinder side).
+                    // Seam status is OCCT's (BRep_Tool::IsClosed), never a mesh guess.
+                    for (i, line) in d.edges.iter().enumerate() {
+                        if !d.edge_seams.get(i).copied().unwrap_or(false) {
+                            push(line.clone(), owner, &mut out);
+                        }
                     }
                 }
             }
@@ -702,6 +723,8 @@ pub fn wires(doc: &Document, pixels_per_unit: f64, exact: &crate::exact::Cache) 
             Geometry::Point(_) | Geometry::Instance(_) => {}
         }
         out.tint.resize(out.owner.len(), tint);
+        out.solid_edge
+            .resize(out.owner.len(), matches!(geometry, Geometry::Solid(_)));
     }
     out
 }

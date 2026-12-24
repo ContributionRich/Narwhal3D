@@ -8,7 +8,7 @@ description = "Dependency-free native platform dialogs for Narwhal 3D"
 
 [lib]
 name = "narwhal_platform_core"
-crate-type = ["cdylib", "staticlib"]
+crate-type = ["cdylib", "staticlib", "rlib"]
 
 [profile.release]
 codegen-units = 1
@@ -21,7 +21,10 @@ strip = "symbols"
 narwhal-platform-host = { path = "../platform_host" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-ashpd = { version = "=0.11.1", default-features = false, features = ["async-std"] }
+ashpd = { version = "=0.11.1", default-features = false, features = ["async-std", "raw_handle", "wayland"] }
+# The dialog's parent window (portal `parent_window`), so the desktop returns the
+# keyboard focus to it when the chooser closes (X11 and Wayland via xdg-foreign).
+raw-window-handle = "0.6"
 pollster = "=0.4.0"
 # Font lookup by family name: reads font files/config directly (no fc-match).
 fontdb = { version = "=0.24.0", default-features = false, features = ["std", "fs", "fontconfig"] }

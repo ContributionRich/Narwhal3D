@@ -221,6 +221,35 @@ fn chains(curves: &[NurbsCurve], tol: f64) -> Result<Vec<Vec<(usize, bool)>>, St
         .collect())
 }
 
+/// `bridge.join_curves` asked for ONE result: `curves` joined exactly end to end within
+/// `tol` (each segment kept exact, a polycurve archive), or `None` when they do not all
+/// form one chain. BlendCrv's Join=Yes.
+pub(super) fn join_all(
+    curves: &[NurbsCurve],
+    tol: f64,
+) -> Result<Option<(Geometry, Arc<[u8]>)>, String> {
+    let all = chains(curves, tol)?;
+    let [one] = all.as_slice() else {
+        return Ok(None);
+    };
+    if one.len() != curves.len() {
+        return Ok(None);
+    }
+    let members: Vec<Member> = one
+        .iter()
+        .map(|&(k, reverse)| Member {
+            segments: vec![nc_of(&curves[k])],
+            reverse,
+        })
+        .collect();
+    let Some(object) = assemble(&members, tol) else {
+        return Ok(None);
+    };
+    let parts: Vec<NurbsCurve> = object.iter().map(curve_of_nc).collect();
+    let m = joined(&parts)?;
+    Ok(Some((m.shown, m.archive)))
+}
+
 /// The display name of a document id (as `Object::id_string`).
 fn name_of(id: hd::Id) -> String {
     crate::document::Object {
@@ -891,7 +920,12 @@ impl App {
     /// Offset: pure_core's exact offset of the named curve (each result object a curve,
     /// or one polycurve of its segments), added as one Undo record. APPLIED text as the
     /// app's `OffsetCmd.execute`: "Created <first>" plus pure_core's suffix.
-    fn offset(&mut self, r: offset::OffsetRequest) -> Result<(String, bool), String> {
+    /// The exact offset curves (as pure_core returns them) for `r`: shared by the commit
+    /// and the live preview so both draw the same curve.
+    pub(super) fn offset_result(
+        &self,
+        r: &offset::OffsetRequest,
+    ) -> Result<narwhal_pure_core::curve_offset::Run, String> {
         use narwhal_pure_core::curve_offset::{run, Options};
         use narwhal_pure_core::offset_corners as oc;
         let curve = match self
@@ -933,6 +967,19 @@ impl App {
             normal,
             &options,
         )?;
+        Ok(result)
+    }
+
+    /// MEASURED preview.preview_offset: the offset curve(s) a click at `cursor` would add,
+    /// computed by the same exact offset as the commit (display only).
+    pub(super) fn offset_preview(&self, cursor: crate::tess::P3) -> Option<Vec<NurbsCurve>> {
+        let r = self.runner.offset_preview_request(cursor)?;
+        let result = self.offset_result(&r).ok()?;
+        Some(result.objects.iter().flatten().map(curve_of_nc).collect())
+    }
+
+    fn offset(&mut self, r: offset::OffsetRequest) -> Result<(String, bool), String> {
+        let result = self.offset_result(&r)?;
         let made = result
             .objects
             .iter()
@@ -1863,21 +1910,27 @@ mod tests {
         let mut a = app();
         typed(&mut a, "Line\n1,0,1\n2,0,1\n");
         let l = names(&a)[0].clone();
-        typed(&mut a, &format!("Scale2D\n{l}\n\n0,0,0\n2\n"));
+        typed(&mut a, &format!("SelNone\nScale2D\n{l}\n\n0,0,0\n2\n"));
         assert_eq!(
             ends(&a, 0),
             ([2.0, 0.0, 1.0], [4.0, 0.0, 1.0]),
             "{}",
             last(&a)
         );
-        typed(&mut a, &format!("Scale1D\n{l}\n\n0,0,0\n0.5\n1,0,0\n"));
+        typed(
+            &mut a,
+            &format!("SelNone\nScale1D\n{l}\n\n0,0,0\n0.5\n1,0,0\n"),
+        );
         assert_eq!(
             ends(&a, 0),
             ([1.0, 0.0, 1.0], [2.0, 0.0, 1.0]),
             "{}",
             last(&a)
         );
-        typed(&mut a, &format!("Rotate3D\n{l}\n\n0,0,0\n0,0,1\n90\n"));
+        typed(
+            &mut a,
+            &format!("SelNone\nRotate3D\n{l}\n\n0,0,0\n0,0,1\n90\n"),
+        );
         let (p, q) = ends(&a, 0);
         assert!(
             near(p, [0.0, 1.0, 1.0]) && near(q, [0.0, 2.0, 1.0]),
@@ -2666,7 +2719,10 @@ mod tests {
         typed(&mut a, &format!("Arc\n0,0,0\n1,0,0\n-0.5,{h},0\n"));
         let n = names(&a)[0].clone();
         let (before, _) = curve(&a, 0);
-        typed(&mut a, &format!("Scale\n{n}\n\nRigid=Yes\n0,0,0\n2\n"));
+        typed(
+            &mut a,
+            &format!("SelNone\nScale\n{n}\n\nRigid=Yes\n0,0,0\n2\n"),
+        );
         let t = a.hud.cmd.transcript().join("\n");
         let (after, _) = curve(&a, 0);
         assert!(near(after[0], [1.25, 0.5, 0.0]), "{after:?}\n{t}");
@@ -2689,7 +2745,7 @@ mod tests {
         // Copy=Yes: the copy moves, the source stays.
         typed(
             &mut a,
-            &format!("Scale\n{n}\n\nCopy=Yes\nRigid=Yes\n0,0,0\n2\n\n"),
+            &format!("SelNone\nScale\n{n}\n\nCopy=Yes\nRigid=Yes\n0,0,0\n2\n\n"),
         );
         assert_eq!(a.scene.doc.objects.len(), 2, "{:?}", a.hud.cmd.transcript());
         assert!(near(curve(&a, 0).0[0], before[0]));

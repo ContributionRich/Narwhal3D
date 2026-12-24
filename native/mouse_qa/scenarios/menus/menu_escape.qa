@@ -1,0 +1,26 @@
+# A user opens File by click, presses Escape, then clicks Edit, then clicks the viewport and View.
+step file
+move @m.file
+sleep 300
+click 1
+sleep 500
+snap 01-file-open
+key Escape
+sleep 400
+snap 02-after-escape
+move @m.edit
+sleep 300
+click 1
+sleep 600
+snap 03-click-edit
+key Escape
+sleep 300
+move @top
+sleep 200
+click 1
+sleep 300
+move @m.view
+sleep 300
+click 1
+sleep 600
+snap 04-click-view-after-viewport

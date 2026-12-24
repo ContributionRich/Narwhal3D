@@ -296,24 +296,26 @@ mod tests {
         assert!(!Bounds::EMPTY.ray_may_hit([0.0; 3], x, f64::INFINITY));
     }
 
-    /// A 200 x 100 view from 25 above: 18 units (50 mm lens, 36 mm sensor) across the
-    /// 200 pixels, so pixel (100 + 100/9, 50) is x = 1. The view starts at (30, 40).
+    /// A 200 x 100 view from 25 above: 36 units (50 mm lens, 36 mm sensor, x2 viewport
+    /// zoom) across the 200 pixels, so pixel (100 + 100/18, 49) is x = 1 (today's framing
+    /// centres the view one pixel up: `Camera::view_projection`). The view starts at
+    /// (30, 40).
     #[test]
     fn a_window_keeps_what_is_drawn_in_it() {
         for parallel in [true, false] {
             let mut cam = Camera::named("Top", 200.0, 100.0).unwrap();
             (cam.x0, cam.y0, cam.distance, cam.parallel) = (30.0, 40.0, 25.0, parallel);
-            let at = [30.0 + 100.0 + 100.0 / 9.0, 40.0 + 50.0];
+            let at = [30.0 + 100.0 + 100.0 / 18.0, 40.0 + 49.0];
             let w = Window::new(&cam, at, at, 1.0);
             let point = |x: f64, y: f64| boxed(&[[x, y, 0.0]]);
-            // One pixel is 0.09 units.
+            // One pixel is 0.18 units.
             for (x, y, inside) in [
                 (1.0, 0.0, true),
-                (1.08, -0.08, true),
-                (1.11, 0.0, false),
-                (0.89, 0.0, false),
-                (1.0, 0.11, false),
-                (1.0, -0.11, false),
+                (1.16, -0.16, true),
+                (1.22, 0.0, false),
+                (0.78, 0.0, false),
+                (1.0, 0.22, false),
+                (1.0, -0.22, false),
             ] {
                 assert_eq!(w.may_touch(&point(x, y)), inside, "{parallel} {x} {y}");
             }

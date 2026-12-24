@@ -145,6 +145,61 @@ fn planar(p: &[[f64; 3]]) -> bool {
     })
 }
 
+/// The point halfway along a polyline by length (direction independent).
+fn arc_midpoint(p: &[[f64; 3]]) -> [f64; 3] {
+    let total: f64 = p.windows(2).map(|w| norm(sub(w[1], w[0]))).sum();
+    let mut left = total / 2.0;
+    for w in p.windows(2) {
+        let l = norm(sub(w[1], w[0]));
+        if l >= left && l > 0.0 {
+            let t = left / l;
+            return [0, 1, 2].map(|i| w[0][i] + t * (w[1][i] - w[0][i]));
+        }
+        left -= l;
+    }
+    p[0]
+}
+
+/// A brep's IsSolid from its faces' trim-loop edges (OURS: topological, no master):
+/// closed when every non-degenerate loop edge is met by exactly one other loop edge
+/// (a neighbour face's, or the same face's seam) with the same start, middle and end
+/// (either direction). None when a face carries no loop (not decodable here).
+pub fn brep_closed(faces: &[crate::document::Face]) -> Option<bool> {
+    let mut keys: Vec<[[f64; 3]; 3]> = Vec::new();
+    for f in faces {
+        if f.outer_loop.is_empty() {
+            return None;
+        }
+        for c in f.outer_loop.iter().chain(f.inner_loops.iter().flatten()) {
+            let p = crate::tess::sample_curve(c, 0.0);
+            let (Some(&a), Some(&b)) = (p.first(), p.last()) else {
+                return None;
+            };
+            let m = arc_midpoint(&p);
+            // A collapsed (singular) edge, e.g. a sphere's pole, bounds nothing.
+            if norm(sub(a, m)) <= TOL && norm(sub(b, m)) <= TOL {
+                continue;
+            }
+            keys.push([a, m, b]);
+        }
+    }
+    let same = |x: &[[f64; 3]; 3], y: &[[f64; 3]; 3]| {
+        let near = |p: [f64; 3], q: [f64; 3]| norm(sub(p, q)) <= TOL;
+        near(x[1], y[1])
+            && ((near(x[0], y[0]) && near(x[2], y[2])) || (near(x[0], y[2]) && near(x[2], y[0])))
+    };
+    Some(
+        !keys.is_empty()
+            && keys.iter().enumerate().all(|(i, k)| {
+                keys.iter()
+                    .enumerate()
+                    .filter(|(j, o)| *j != i && same(k, o))
+                    .count()
+                    == 1
+            }),
+    )
+}
+
 /// Control points collinear (a degree-1 curve through collinear vertices is a line).
 fn collinear(p: &[[f64; 3]]) -> bool {
     let (Some(&a), Some(&b)) = (p.first(), p.last()) else {
@@ -158,6 +213,16 @@ fn collinear(p: &[[f64; 3]]) -> bool {
 /// One fact row per displayed object (hidden objects are not displayed, so they can
 /// never be selected).
 pub fn facts(doc: &Document, locked: &[[u8; 16]]) -> Vec<ObjectFacts> {
+    facts_with_closed(doc, locked, &|_| None)
+}
+
+/// [`facts`] with a brep's `IsSolid` read by `closed` (the host's exact master
+/// `airtight`); None leaves it CLOSED_UNKNOWN, so the open/closed filters skip it.
+pub fn facts_with_closed(
+    doc: &Document,
+    locked: &[[u8; 16]],
+    closed: &dyn Fn(&[u8; 16]) -> Option<bool>,
+) -> Vec<ObjectFacts> {
     doc.objects
         .iter()
         .map(|o| {
@@ -185,8 +250,14 @@ pub fn facts(doc: &Document, locked: &[[u8; 16]]) -> Vec<ObjectFacts> {
                     (sel::OBJECT_CURVE, 0)
                 }
                 Geometry::Brep { faces, .. } => {
-                    // Closedness of an openNURBS brep is not decoded here yet.
-                    flags |= sel::OBJECT_CLOSED_UNKNOWN;
+                    let closed = closed(&o.id).or_else(|| brep_closed(faces));
+                    // IsSolid from the exact master when the host has one; an openNURBS
+                    // brep without one is not decoded here yet.
+                    match closed {
+                        Some(true) => flags |= sel::OBJECT_CLOSED,
+                        Some(false) => {}
+                        None => flags |= sel::OBJECT_CLOSED_UNKNOWN,
+                    }
                     if let [f] = faces.as_slice() {
                         if f.planar {
                             flags |= sel::OBJECT_PLANAR;

@@ -769,9 +769,10 @@ mod tests {
         select(&mut a, &[0, 1]);
         typed(&mut a, "Intersect\n");
         let t = a.hud.cmd.transcript().join("\n");
-        assert!(said(&a, "Found 2 intersections."), "{t}");
-        // OCCT returns the circle at z=3 as two exact B-spline edges (split at the
-        // cylinder's seam); every point of both lies on it.
+        assert!(said(&a, "Found 1 intersection."), "{t}");
+        // The box's top is an analytic PLANE, so OCCT returns the circle at z=3 as one
+        // exact closed edge (a B-spline box face split it at the cylinder's seam into
+        // two); every point lies on it.
         let mut n = 0;
         for o in &a.scene.doc.objects {
             let Geometry::Curve(c) = &o.geometry else {
@@ -786,7 +787,7 @@ mod tests {
                 assert!(((x * x + y * y).sqrt() - 2.0).abs() < 1e-6 && (z - 3.0).abs() < 1e-9);
             }
         }
-        assert_eq!(n, 2, "the two section edges");
+        assert_eq!(n, 1, "the one section edge");
     }
 
     /// Intersect `SubCrv` (MEASURED in VM 2026-12-18, session run_df0daf0b):

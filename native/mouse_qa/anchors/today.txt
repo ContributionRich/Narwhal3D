@@ -1,0 +1,50 @@
+# Window 1920x1200 at 0,0 on a rootful 1920x1200 QA screen.
+# name x y [w h], window-relative pixels. Rectangles: @name = centre, @name:fx:fy = fraction.
+top 130 182 750 486
+persp 888 182 748 486
+front 130 675 750 470
+right 888 675 748 470
+cmdline 960 150
+m.file 40 12
+m.edit 76 12
+m.view 114 12
+m.curve 156 12
+m.surface 208 12
+m.subd 258 12
+m.solid 300 12
+m.mesh 344 12
+m.drafting 396 12
+m.transform 458 12
+m.analyze 522 12
+m.render 576 12
+m.tools 626 12
+m.window 676 12
+m.help 726 12
+tb.left 0 210 124 480
+sb.gridsnap 564 1178
+sb.ortho 632 1178
+sb.planar 684 1178
+sb.osnap 738 1178
+sb.gumball 928 1178
+dock.layers 1675 225
+dock.properties 1675 290
+dock.display 1675 352
+dock.bugreport 1675 415
+dock.library 1675 478
+dock.ai 1675 540
+os.end 20 905
+os.near 20 925
+os.point 20 945
+os.mid 20 965
+os.cen 20 985
+os.int 20 1005
+ly.new 1877 197
+ly.row1name 1740 288
+ly.row1eye 1870 288
+ly.row1lock 1891 288
+dp.wire 1768 330
+dp.shaded 1862 330
+dp.rendered 1768 367
+dp.ghosted 1862 367
+boxA 512 416
+boxB 420 406

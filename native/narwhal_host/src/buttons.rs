@@ -143,6 +143,41 @@ pub fn middle_action(mods: u32) -> crate::camera::Nav {
     }
 }
 
+/// Folds winit's X11 wheel "click" pairs into one notch. winit 0.30 reports a
+/// MouseWheel for BOTH the press and the release of X buttons 4-7 (event_processor
+/// `xinput2_button_input` ignores the state), so a clicky wheel without XI2 smooth
+/// scrolling -- and every XTest wheel -- zoomed two steps per notch, twice today's
+/// (MEASURED QA run6 views/viewport_menus 03-04: Blender takes one per notch). The
+/// release arrives back to back with its press; OURS: a whole-line delta of the same
+/// sign within [`WHEEL_PAIR_MS`] of the previous one is that release.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WheelPairs {
+    /// The last kept whole-line delta and when it came (ms), awaiting its release.
+    open: Option<(f64, f64)>,
+}
+
+/// OURS: the longest gap between an X wheel button's press and release events.
+pub const WHEEL_PAIR_MS: f64 = 4.0;
+
+impl WheelPairs {
+    /// The notches to act on for a wheel event of `notches` at `now` (ms); whole-line
+    /// only when `line` (a LineDelta).
+    pub fn notches(&mut self, notches: f64, line: bool, now: f64) -> f64 {
+        let whole = line && notches.abs() == 1.0;
+        if !whole {
+            self.open = None;
+            return notches;
+        }
+        if let Some((prev, at)) = self.open.take() {
+            if prev == notches && now - at <= WHEEL_PAIR_MS {
+                return 0.0;
+            }
+        }
+        self.open = Some((notches, now));
+        notches
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -183,5 +218,26 @@ mod tests {
         assert_eq!(middle_action(0), Nav::Pan);
         assert_eq!(middle_action(MOD_CTRL), Nav::Zoom);
         assert_eq!(middle_action(MOD_ALT), Nav::Rotate);
+    }
+
+    #[test]
+    fn an_x_wheel_press_and_release_are_one_notch() {
+        let mut w = WheelPairs::default();
+        // Five notches, each a press/release pair 0.1 ms apart, 30 ms between notches.
+        let mut total = 0.0;
+        for k in 0..5 {
+            let t = k as f64 * 30.0;
+            total += w.notches(1.0, true, t);
+            total += w.notches(1.0, true, t + 0.1);
+        }
+        assert_eq!(total, 5.0);
+        // Opposite directions back to back are both kept; smooth deltas pass through.
+        assert_eq!(w.notches(-1.0, true, 200.0), -1.0);
+        assert_eq!(w.notches(1.0, true, 200.1), 1.0);
+        assert_eq!(w.notches(0.5, false, 200.2), 0.5);
+        // A fast spin's notches 8 ms apart all count.
+        let mut w = WheelPairs::default();
+        let spun: f64 = (0..4).map(|k| w.notches(1.0, true, k as f64 * 8.0)).sum();
+        assert_eq!(spun, 4.0);
     }
 }

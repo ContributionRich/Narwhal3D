@@ -90,7 +90,26 @@ fn has_handler(a: &App, key: &str, out: &Outcome) -> bool {
         .resolve(key)
         .filter(|n| !n.eq_ignore_ascii_case(key))
         .is_some_and(|n| typed(&n) == *out);
-    !refused(&out.0) && !neighbour
+    // ... or Enter accepts the highlighted autocomplete row (ui.py SUBMIT), which
+    // since fresh-eyes #14 is today's list -- exact-prefix rows, then fuzzy ones -- so
+    // another command (Match -> MatchLayer, pan -> Plan) answered, not the key. Only a
+    // name with no handler of its own completes.
+    let completed = || {
+        let k = key.to_ascii_lowercase();
+        let own = |n: &&str| n.eq_ignore_ascii_case(&k);
+        if a.runner.catalog().get(&k).is_some()
+            || super::HOST_CHROME_KEYS.iter().any(|n| own(n))
+            || super::HOST_RUN_COMMANDS.iter().any(|n| own(n))
+        {
+            return false;
+        }
+        a.runner
+            .completions(key, usize::MAX)
+            .into_iter()
+            .find(|n| !n.is_empty())
+            .is_some_and(|n| !n.eq_ignore_ascii_case(key) && typed(&n) == *out)
+    };
+    !refused(&out.0) && !neighbour && !completed()
 }
 
 fn center(a: &App, t: &Target, h: u32) -> Option<(f64, f64)> {
@@ -120,7 +139,20 @@ fn every_toolbar_placement_enters_the_typed_handler() {
                 (PointerButton::Right, &b.right_command),
             ] {
                 let Some(key) = key else { continue };
+                // MEASURED ui.py TOOLBAR_UI_ACTIONS: Cancel is a UI action (Esc), not a
+                // typed command; `the_cancel_button_is_esc` holds it.
+                if key == "cancel" {
+                    continue;
+                }
                 placements += 1;
+                // A button whose macro / preset answers the prompts (today's
+                // `toolbars.activation_lines`) does more than the bare typed name; the
+                // chrome's toolbars tests and the host's SetView test hold those.
+                let (lines, rest) =
+                    narwhal_host_chrome::content::activation(b, button == PointerButton::Right);
+                if lines.len() > 1 || rest {
+                    continue;
+                }
                 let mut a = fixture();
                 let cat = center(&a, &Target::Category(tab.clone()), H).expect("category drawn");
                 let left = PointerButton::Left;
@@ -141,8 +173,10 @@ fn every_toolbar_placement_enters_the_typed_handler() {
                     .entry(key.clone())
                     .or_insert_with(|| typed(key))
                     .clone();
-                let named_refusal = clicked.0.len() == 1
-                    && clicked.0[0] == format!("{key}: not implemented in the native host yet");
+                // Today's wording for an unbuilt toolbar command names the button
+                // ("<text> is not implemented yet").
+                let named_refusal =
+                    clicked.0.len() == 1 && clicked.0[0].ends_with(" is not implemented yet");
                 if named_refusal {
                     if has_handler(&a, key, &want) {
                         bad.push(format!("{tab}/{key}: chrome refuses, typed {want:?}"));
@@ -177,6 +211,18 @@ fn every_menu_item_enablement_matches_the_typed_route() {
     assert!(items.len() > 300, "{} menu items", items.len());
     let mut bad = Vec::new();
     for (key, enabled) in &items {
+        // View > Theme / Interface Scale / Show Unavailable are host preferences, not
+        // typed commands (ui.py operators); `app::view_preferences` clicks them.
+        if key.starts_with("__view_") {
+            assert!(*enabled, "{key}");
+            continue;
+        }
+        // Today greys these menu rows (toolbar-only actions there) although the
+        // typed name runs here (a logged native extra): they must stay greyed.
+        if narwhal_host_chrome::content::MENU_UNREGISTERED.contains(&key.as_str()) {
+            assert!(!*enabled, "{key} is greyed in today's menus");
+            continue;
+        }
         let want = typed(key);
         if *enabled != has_handler(&a, key, &want) {
             bad.push(format!("{key}: enabled={enabled} typed {want:?}"));
@@ -271,10 +317,12 @@ fn category_strip_scrolls_to_every_category_at_narrow_width() {
         "{last} should overflow at {w}px"
     );
     let (x, y) = drawn(&a, &tabs[0]).unwrap();
-    // Outside the strip the chrome declines the wheel (the viewport zooms).
+    // Over the viewports the chrome declines the wheel (the viewport zooms). The left
+    // tool grid below the first category takes the wheel itself (today's tool-band
+    // scroll), so probe the middle of the window.
     assert!(a
         .chrome_input(CI::Wheel {
-            x,
+            x: w as f64 / 2.0,
             y: h as f64 / 2.0,
             down: true
         })
@@ -302,4 +350,63 @@ fn category_strip_scrolls_to_every_category_at_narrow_width() {
         a.hud.encode(w, h, &mut measure).unwrap();
     }
     assert!(drawn(&a, &tabs[0]).is_some());
+}
+
+/// Today's toolbars carry Audit and Select bad objects buttons (content.json); the
+/// host runs both, so the buttons must be enabled, and the 12 host-run commands with no
+/// menu row in today's app stay reachable by typing.
+#[test]
+fn host_run_toolbar_buttons_are_enabled() {
+    let a = fixture();
+    let c = a.hud.chrome.as_ref().unwrap();
+    for key in ["audit", "selbadobjects", "cancel"] {
+        let b = c
+            .flyouts()
+            .values()
+            .flatten()
+            .chain(c.toolbar_tabs().iter().flat_map(|t| &t.1))
+            .find(|b| b.command.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("{key} button"));
+        assert!(c.button_enabled(b, false), "{key} button disabled");
+    }
+}
+
+/// Parity osnap/osnap_toggles 01: the unbuilt History button logs today's wording,
+/// "History settings is not implemented yet" (MEASURED ui.py NarwhalToolbarButton).
+#[test]
+fn an_unbuilt_toolbar_button_logs_todays_message() {
+    let tabs = fixture()
+        .hud
+        .chrome
+        .as_ref()
+        .unwrap()
+        .toolbar_tabs()
+        .to_vec();
+    let (tab, i) = tabs
+        .iter()
+        .find_map(|(t, bs)| {
+            let i = bs
+                .iter()
+                .position(|b| b.command.as_deref() == Some("history"))?;
+            Some((t.clone(), i))
+        })
+        .expect("a History settings button");
+    let mut a = fixture();
+    let cat = center(&a, &Target::Category(tab), H).expect("category drawn");
+    a.chrome_input(CI::PointerDown {
+        x: cat.0,
+        y: cat.1,
+        button: PointerButton::Left,
+    });
+    a.hud.encode(W, H, &mut measure).unwrap();
+    let (x, y) = center(&a, &Target::Tool(i), H).expect("button drawn");
+    a.chrome_input(CI::PointerDown {
+        x,
+        y,
+        button: PointerButton::Left,
+    });
+    assert_eq!(
+        super::tests::last(&a),
+        "History settings is not implemented yet"
+    );
 }

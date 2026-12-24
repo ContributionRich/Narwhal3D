@@ -131,6 +131,7 @@ fn property_edits_are_one_record_each_save_and_undo() {
         Box::new(move |tx| tx.set_object_material(id, 1, red)),
         Box::new(|tx| tx.set_object_print_color(id, 1, [200, 100, 50, 255])),
         Box::new(|tx| tx.set_object_print_width(id, 1, 0.35)),
+        Box::new(|tx| tx.set_object_linetype_scale(id, 2.5)),
         Box::new(|tx| tx.set_object_user_text(id, "Part", Some("M6"))),
     ];
     for (k, edit) in edits.iter().enumerate() {
@@ -158,6 +159,10 @@ fn property_edits_are_one_record_each_save_and_undo() {
             ),
             (1, [200, 100, 50, 255], 1, 0.35)
         );
+        assert_eq!(
+            a.linetype_scale, 2.5,
+            "linetype scale survives save + reopen"
+        );
         assert!(a
             .user_strings
             .contains(&("Part".to_string(), "M6".to_string())));
@@ -173,6 +178,7 @@ fn property_edits_are_one_record_each_save_and_undo() {
     assert!(tx.set_object_material(id, 1, Id::new_random()).is_err());
     assert!(tx.set_object_color(id, 7, [0; 4]).is_err());
     assert!(tx.set_object_print_width(id, 2, 0.1).is_err());
+    assert!(tx.set_object_linetype_scale(id, 0.0).is_err());
     assert!(tx.set_object_print_width(id, 1, f64::NAN).is_err());
     assert!(!tx.commit());
     for _ in 0..edits.len() + 1 {

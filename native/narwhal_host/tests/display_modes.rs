@@ -47,12 +47,21 @@ fn cylinder_wires_are_only_analytic_edges_and_isos() {
     assert_eq!(d.faces.len(), 3);
     assert_eq!(d.edge_ids.len(), 3, "two circles and seam");
     assert!(!d.isos.is_empty());
+    // MEASURED (parity shade/kinds): today draws the two circles, not the seam and
+    // not the isocurves. (This test used to expect both.)
+    assert_eq!(
+        d.edge_seams.iter().filter(|&&s| s).count(),
+        1,
+        "OCCT: one seam"
+    );
     let expected: Vec<_> = d
         .edges
         .iter()
-        .chain(&d.isos)
-        .filter(|p| p.len() >= 2)
+        .zip(&d.edge_seams)
+        .filter(|(p, &seam)| p.len() >= 2 && !seam)
+        .map(|(p, _)| p)
         .collect();
+    assert_eq!(expected.len(), 2, "the two circles only");
     assert_eq!(
         s.wires.owner.len(),
         expected.len(),
@@ -190,4 +199,43 @@ fn fixed_box_sphere_modes_draw_different_pixels_repeatably() {
             "modes differ beyond six channel levels"
         );
     }
+}
+
+/// Seam status comes from OCCT (`BRep_Tool::IsClosed`), not from the display mesh: a
+/// slot cut 0.02 units beside a cylinder's seam leaves real edges right next to it, and
+/// they must stay drawn while the seam itself is not.
+#[test]
+fn a_real_edge_beside_a_seam_stays_drawn() {
+    let json = r#"{"kind":"boolean","op":"DIFFERENCE","a":{"kind":"cylinder","radius":2,"height":4},"b":{"kind":"box","dx":2,"dy":1,"dz":2,"xform":[1,0,0,1.5,0,1,0,0.02,0,0,1,1,0,0,0,1]}}"#;
+    let s = Scene::new(
+        Document {
+            objects: vec![Object {
+                id: [1; 16],
+                color: [110, 160, 210, 255],
+                geometry: Geometry::Solid(Source::Recipe(json.into())),
+            }],
+            ..Default::default()
+        },
+        640.0,
+        480.0,
+    );
+    let d = s.exact.get(&[1; 16]).expect("exact slotted cylinder");
+    assert_eq!(
+        d.edge_seams.iter().filter(|&&s| s).count(),
+        1,
+        "OCCT: one seam"
+    );
+    let drawn: Vec<&[[f64; 3]]> = (0..s.wires.owner.len())
+        .map(|k| &s.wires.points[s.wires.offsets[k] as usize..s.wires.offsets[k + 1] as usize])
+        .collect();
+    let on = |l: &[[f64; 3]], y: f64| l.iter().all(|p| (p[1] - y).abs() < 1e-6 && p[0] > 1.9);
+    assert!(
+        drawn.iter().any(|l| on(l, 0.02)),
+        "the slot's edge 0.02 beside the seam is a real edge and must be drawn"
+    );
+    assert!(
+        !drawn.iter().any(|l| on(l, 0.0)),
+        "the seam itself is not drawn"
+    );
+    assert_eq!(drawn.len(), d.edges.len() - 1, "every edge but the seam");
 }

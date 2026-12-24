@@ -571,7 +571,7 @@ mod tests {
         assert!(t.iter().any(|l| l == "Target surface:"), "{t:?}");
         assert!(
             t.iter().any(|l| l.starts_with(&format!(
-                "Projected {line} onto {box_} (Loose, approximate; max deviation "
+                "Projected Line1 onto {box_} (Loose, approximate; max deviation "
             )) && l.ends_with(") -> Projection1")),
             "{t:?}"
         );

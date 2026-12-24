@@ -1899,6 +1899,11 @@ struct CircleState {
     pending_size_value: Option<f64>,
     locked_radius: Option<f64>,
     vertical_result: Option<([f64; 3], f64, [[f64; 3]; 2])>,
+    /// MEASURED `_StickySizeMixin` (`_sticky_defaults = {1: 1.0}`): the plain Radius
+    /// step's `<default>`, the radius last USED by Circle. The host keeps it and opts in
+    /// with `set_primitive_sticky`; without it Enter at the radius cancels (a host that
+    /// substitutes its own default before feeding).
+    sticky: Option<f64>,
 }
 
 impl Default for CircleState {
@@ -1909,6 +1914,7 @@ impl Default for CircleState {
             pending_size_value: None,
             locked_radius: None,
             vertical_result: None,
+            sticky: None,
         }
     }
 }
@@ -2258,7 +2264,7 @@ impl Session {
         session.after(0, step)
     }
 
-    /// Set the host's sticky `(radius, height)` `<default>`s for Sphere, Cone or Cylinder
+    /// Set the host's sticky `(radius, height)` `<default>`s for Sphere, Cone, Cylinder or Circle (radius)
     /// (MEASURED `_StickySizeMixin`: the values last USED by that command).
     pub fn set_primitive_sticky(&self, radius: f64, height: f64) -> Result<Self, Error> {
         if self.command == Some(CommandId::Cylinder) {
@@ -2266,6 +2272,14 @@ impl Session {
         }
         if self.state == State::Finished {
             return Err(Error::Closed);
+        }
+        if self.command == Some(CommandId::Circle) {
+            if !(radius.is_finite() && radius > 0.0) {
+                return Err(Error::Malformed);
+            }
+            let mut next = self.clone();
+            next.circle.sticky = Some(radius);
+            return Ok(next);
         }
         if !matches!(self.command, Some(CommandId::Sphere | CommandId::Cone)) {
             return Err(Error::Unsupported);
@@ -2600,6 +2614,10 @@ impl Session {
                     self.polygon.step_prompt(&self.protocol),
                     Some(&polygon::SHOWN_OPTIONS),
                 )
+            } else if let Some(v) = self.circle_enter_default() {
+                // MEASURED `_StickySizeMixin.prompt`: "Radius <1.000> ( ... ):".
+                self.protocol
+                    .prompt_with_base(Some(&format!("Radius <{v:.3}>:")))
             } else if self.command == Some(CommandId::Offset) {
                 self.offset.prompt(&self.protocol)
             } else if let Some(p) = self.bevel_pending_prompt() {
@@ -3327,6 +3345,41 @@ impl Session {
 
     /// MEASURED `LineCmd._sync_middle_prompt`: with BothSides on, the first prompt of
     /// the plain line is "Middle of line".
+    /// MEASURED `_StickySizeMixin._sticky_key` / `_enter_default`: Circle's own plain
+    /// Radius step (centre-radius flow, radius size mode, no option sub-prompt) shows
+    /// and accepts on Enter the radius last used.
+    fn circle_enter_default(&self) -> Option<f64> {
+        (self.state == State::Active
+            && self.command == Some(CommandId::Circle)
+            && self.circle.mode == CircleMode::CenterRadius
+            && self.circle.size_mode == CircleSizeMode::Radius
+            && self.circle.vertical_result.is_none()
+            && self.protocol.step_index == 1
+            && !self.protocol.has_pending_option()
+            && self.protocol.steps().get(1).map(|(l, _)| l.as_str()) == Some("Radius:"))
+        .then_some(self.circle.sticky)
+        .flatten()
+    }
+
+    /// The radius Circle remembers for its next `<default>` once this effect applies:
+    /// MEASURED `_StickySizeMixin._feed` records only the plain flow's typed or picked
+    /// size (not 2Point/3Point/Vertical).
+    pub fn circle_remembers(&self) -> Option<f64> {
+        if self.command != Some(CommandId::Circle)
+            || self.circle.mode != CircleMode::CenterRadius
+            || self.circle.vertical_result.is_some()
+        {
+            return None;
+        }
+        match &self.state {
+            State::Awaiting(e) => match e.payload {
+                Payload::CreateCircle(_, r, _, false) if r.is_finite() => Some(r.abs()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     fn first_prompt(&self) -> Option<&'static str> {
         if let Some(rect) = &self.rectangle {
             return rect.current_prompt();
@@ -6161,6 +6214,19 @@ impl Session {
                     Input::Cancel => {}
                 }
             }
+            // MEASURED `_enter_default`: Enter at the plain Radius step takes the default.
+            let default_text = next.circle_enter_default().map(|v| format!("{v}"));
+            let blank = match input {
+                Input::Enter => true,
+                Input::Text(t) | Input::TextWithCursor(t, _) => {
+                    crate::protocol::strip(t).is_empty()
+                }
+                _ => false,
+            };
+            let input = match (&default_text, blank) {
+                (Some(t), true) => Input::Text(t.as_str()),
+                _ => input,
+            };
             let (mut step, event) = match input {
                 // Refused before dispatch: only Rectangle accepts a curve point (#564).
                 Input::CurvePoint(..) => return Err(Error::Malformed),
@@ -6950,6 +7016,9 @@ impl Session {
         let (x, y, z) = (self.cplane.x, self.cplane.y, self.cplane.z);
         let radius = match a.get(1) {
             Some(Arg::Number(v)) => self.prims.radius_from(*v),
+            // A PICKED radius stays the picked one while the height follows the cursor
+            // (Python's DISTANCE step holds it as its float; the commit reads it so too).
+            Some(Arg::Point(p)) => self.prims.radius_from(text::dist(c, *p)),
             _ => text::dist(c, cursor),
         };
         let circle = |o: [f64; 3]| {
@@ -7230,6 +7299,104 @@ impl Session {
     /// `cursor` (`None`: not one of them).
     pub fn primitive_preview(&self, cursor: [f64; 3]) -> Option<Vec<Vec<[f64; 3]>>> {
         self.dynamic_preview(Some(cursor))
+    }
+
+    /// MEASURED preview.preview_offset: at "Side to offset" the request a click at
+    /// `cursor` would make (display only; nothing is fed).
+    pub fn offset_preview_request(&self, cursor: [f64; 3]) -> Option<offset::OffsetRequest> {
+        if self.state != State::Active
+            || self.command != Some(CommandId::Offset)
+            || self.protocol.step_index != offset::STEP_SIDE
+            || self.protocol.pending_option().is_some()
+        {
+            return None;
+        }
+        let mut p = self.protocol.clone();
+        p.args.truncate(offset::STEP_SIDE);
+        p.args.push(Arg::Point(cursor));
+        match self.offset.payload(&p, self.cplane.z).ok()? {
+            Payload::CreateOffsetCurve(r) => Some(r),
+            _ => None,
+        }
+    }
+
+    /// The axis the current point step is constrained to, `(origin, unit direction)`, or
+    /// `None` for the CPlane. MEASURED `Command.axis_constraint` + `ui.pick_point`: a
+    /// HEIGHT/DISTANCE step measures along an axis, so the cursor (and the click) must be
+    /// projected onto that axis, not flattened onto the CPlane -- in Perspective the CPlane
+    /// is world XY, so a Box/Cylinder/Cone height or an extrusion distance was always 0.
+    /// Covered: `HeightAxisMixin` (Box, Cylinder, Cone), Line/Move/Copy `Vertical`, and
+    /// `_ExtrudeAxisMixin` / `ExtrudeSrfCmd` (the extrusion axis through the distance
+    /// origin).
+    pub fn axis_constraint(&self) -> Option<([f64; 3], [f64; 3])> {
+        if self.state != State::Active || self.protocol.pending_option().is_some() {
+            return None;
+        }
+        let z = self.cplane.z;
+        let points: Vec<[f64; 3]> = self
+            .protocol
+            .args
+            .iter()
+            .filter_map(|a| match a {
+                Arg::Point(p) => Some(*p),
+                _ => None,
+            })
+            .collect();
+        let kind = self.protocol.current_kind();
+        match self.command? {
+            // BoxCmd: the HEIGHT prompt, through the last picked corner.
+            CommandId::Box if self.protocol.step_index >= 2 => Some((*points.last()?, z)),
+            // CylinderCmd "End of cylinder" / ConeCmd height: through the base point.
+            CommandId::Cylinder | CommandId::Cone
+                if self
+                    .prims
+                    .mode_height_axis(self.command?, &self.protocol, &self.cplane)
+                    .is_some() =>
+            {
+                self.prims
+                    .mode_height_axis(self.command?, &self.protocol, &self.cplane)
+            }
+            CommandId::Cylinder | CommandId::Cone => {
+                let prompt = self.protocol.prompt();
+                (prompt.starts_with("End of cylinder") || prompt.starts_with("End of cone"))
+                    .then_some((*points.first()?, z))
+            }
+            // LineCmd Vertical: the end rides the CPlane normal through the start.
+            CommandId::Line
+                if matches!(self.line_mode, Some(LineMode::Vertical)) && points.len() == 1 =>
+            {
+                Some((points[0], z))
+            }
+            // MoveCmd Vertical: the last step, through the from point.
+            CommandId::Move
+                if self.protocol.active_mode() == Some("Vertical")
+                    && kind == Some(StepKind::DistanceOrPoint) =>
+            {
+                Some((*points.last()?, z))
+            }
+            // MoveCmd Normal: the distance rides the captured surface normal.
+            CommandId::Move if self.move_normal && self.protocol.args.len() == 3 => {
+                match self.protocol.args.get(2)? {
+                    Arg::Point(p) => Some((*p, self.move_normal_dir?)),
+                    _ => None,
+                }
+            }
+            CommandId::Rectangle | CommandId::Plane => {
+                self.rectangle.as_ref()?.width_axis(&self.cplane)
+            }
+            CommandId::Copy if self.copy_vertical && kind == Some(StepKind::Point) => {
+                Some((*points.first()?, z))
+            }
+            CommandId::ExtrudeCrv
+            | CommandId::ExtrudeCrvTapered
+            | CommandId::ExtrudeSrf
+            | CommandId::Extrude
+                if matches!(kind, Some(StepKind::Distance | StepKind::DistanceOrPoint)) =>
+            {
+                self.extrude.distance_axis(&self.protocol, self.normal)
+            }
+            _ => None,
+        }
     }
 
     /// Display-only wireframe preview for an optional `cursor` (`None` when the cursor
@@ -7876,7 +8043,13 @@ impl Session {
                         reason.to_owned()
                     };
                     (Transition::Failed, message)
-                } else if matches!(pending.payload, Payload::Curves(_)) && !reason.is_empty() {
+                } else if !reason.is_empty()
+                    && (matches!(pending.payload, Payload::Curves(_))
+                        || matches!(&pending.payload, Payload::Surface(r)
+                            if r.command == CommandId::EdgeSrf))
+                {
+                    // EdgeSrf's host checks (MEASURED commands.py EdgeSrfCmd.execute:
+                    // "EdgeSrf: only curves can be edges (Box1)") answer verbatim too.
                     // MEASURED: the Python curve commands answer their refusal verbatim.
                     (Transition::Failed, reason.to_owned())
                 } else {

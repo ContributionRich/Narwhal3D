@@ -61,9 +61,21 @@ fn theme_f32(name: &str) -> [f32; 4] {
 }
 /// MEASURED narwhal3d/ui.py `SELECT_COLOR` (1.0, 0.85, 0.0): selected objects, curves
 /// and sub-objects.
+/// The window's present mode. MEASURED 2026-12-21 (real pointer, mouse_qa, Xwayland):
+/// with `AutoVsync` (FIFO) a frame drawn for a click reached the screen only 0.7-2 s
+/// later -- an Osnap row click showed after ~1.5 s while today's app showed it in
+/// ~0.2 s -- and with `AutoNoVsync` (Mailbox, else Immediate) in the first capture
+/// after the click. The window redraws only on demand (an event or a running
+/// animation), so not waiting for vertical sync does not spin the GPU.
+pub const PRESENT_MODE: wgpu::PresentMode = wgpu::PresentMode::AutoNoVsync;
+
 pub const SELECTED: [f32; 4] = [1.0, 0.85, 0.0, 1.0];
 /// OURS: a drag preview's shaded colour (the selection yellow).
 pub const PREVIEW: [f32; 4] = SELECTED;
+/// MEASURED (parity transform/mirror_mouse/02, Front): today's selected edge hidden
+/// behind another object is the selection yellow at ~1/3 alpha blended in linear light
+/// ((169,148,81) over (90,91,98): 0.338 / 0.332 / 0.344 per channel).
+pub const SELECTED_HIDDEN_ALPHA: f32 = 0.34;
 
 /// The viewport display modes the Blender app implements (MEASURED
 /// native/pure_core/src/display_modes.rs `POLICIES`, applied by narwhal3d/ui.py
@@ -272,14 +284,93 @@ struct Uniforms {
     paint: [f32; 4],
     /// Line modes: the ink colour (sRGB).
     ink: [f32; 4],
+    /// Anti-aliased wires: the view's size in pixels and, in `.z`, half the line width.
+    viewport: [f32; 4],
+    /// World -> view rotation rows (view x right, y up, z toward the eye).
+    vx: [f32; 4],
+    vy: [f32; 4],
+    vz: [f32; 4],
+    /// The eye in shifted mesh coordinates; `.w` 1 for perspective, 0 for parallel.
+    eye: [f32; 4],
 }
 
+/// MEASURED: today's Shaded is Blender's Workbench in SOLID / STUDIO light with
+/// `studio.sl` (ui.py set_display_mode; the file is Blender's datafiles/studiolights/
+/// studio/studio.sl), lights in VIEW space, specular on. Ported in `fs_lit` from
+/// Workbench's `get_world_lighting`. Fitted against today's pixels: a default-grey
+/// sphere in Top is matched at rms 1.8 / max 3 grey levels with roughness 0.6 and
+/// base colour 0.8 (Blender's default material grey); box faces in Perspective
+/// 129/168/90 vs today's 131/171/92, face-on in any parallel view 149 vs 148.
+pub const STUDIO_ROUGHNESS: f32 = 0.6;
+
+/// One corner of an anti-aliased wire segment's quad (six per segment): this end, the
+/// other end, and the corner code (sign: side of the centre line; |code| 1 = START end,
+/// 2 = END end). MEASURED port of today's ui.py `_aa_line_arrays` / aa_line.*.glsl.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct LineVertex {
+    pos: [f32; 3],
+    other: [f32; 3],
+    side: f32,
+    color: [f32; 4],
+}
+
+/// MEASURED ui.py: `CURVE_WIRE_WIDTH` = `CURVE_SELECTED_WIDTH` = 1.0 px, drawn with the
+/// app's own anti-aliased line shader (`SMOOTH_LINES`).
+pub const WIRE_WIDTH_PX: f32 = 1.0;
+/// MEASURED (parity pair select_kinds/01-made, a pixel-aligned box edge in Top): today
+/// draws a solid's edges in shaded views at #282D32 over the #A9B4C0 viewport, while a
+/// curve over the same background is black (#121315 core). In linear light that is the
+/// owner colour at alpha 0.94 (0.053 / 0.057 / 0.061 of the background left per channel).
+pub const SOLID_EDGE_ALPHA: f32 = 0.94;
+/// Wireframe silhouettes (MEASURED today's wireframe outline: near-black).
+const WIREFRAME_SILHOUETTE: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+/// MEASURED ui.py `_AA_LINE_CORNERS`: triangles (S+, S-, E-) and (S+, E-, E+).
+const AA_LINE_CORNERS: [f32; 6] = [1.0, -1.0, -2.0, 1.0, -2.0, 2.0];
+
 const SHADER: &str = r#"
-struct U { view_proj: mat4x4<f32>, light: vec4<f32>, paint: vec4<f32>, ink: vec4<f32> };
+struct U { view_proj: mat4x4<f32>, light: vec4<f32>, paint: vec4<f32>, ink: vec4<f32>, vp: vec4<f32>, vx: vec4<f32>, vy: vec4<f32>, vz: vec4<f32>, eye: vec4<f32> };
 @group(0) @binding(0) var<uniform> u: U;
-struct V { @builtin(position) pos: vec4<f32>, @location(0) normal: vec3<f32>, @location(1) color: vec4<f32> };
+// Anti-aliased wires (today's ui.py aa_line.vert/frag.glsl): each segment is a screen-space
+// quad, half the width plus a 1 px fringe either side; alpha fades with the distance to
+// the centre line.
+struct L { @builtin(position) pos: vec4<f32>, @location(0) d: f32, @location(1) color: vec4<f32> };
+@vertex fn vs_line(@location(0) p: vec3<f32>, @location(1) q: vec3<f32>, @location(2) side: f32, @location(3) c: vec4<f32>) -> L {
+  var o: L;
+  o.color = c;
+  let halfw = u.vp.z;
+  var a = u.view_proj * vec4<f32>(p, 1.0);
+  var b = u.view_proj * vec4<f32>(q, 1.0);
+  let perp = select(-1.0, 1.0, side > 0.0);
+  o.d = perp * (halfw + 1.0);
+  // Clip to the near plane (z >= 0 here) before projecting.
+  let da = a.z;
+  let db = b.z;
+  if (da < 0.0 && db < 0.0) { o.pos = vec4<f32>(0.0, 0.0, 2.0, 1.0); return o; }
+  if (da < 0.0) { a = mix(a, b, da / (da - db)); }
+  if (db < 0.0) { b = mix(b, a, db / (db - da)); }
+  let hv = 0.5 * u.vp.xy;
+  let sa = a.xy / a.w * hv;
+  let sb = b.xy / b.w * hv;
+  var away = sa - sb;
+  let len = length(away);
+  away = select(vec2<f32>(1.0, 0.0), away / len, len > 1e-6);
+  let t = select(-away, away, abs(side) > 1.5);
+  let n = vec2<f32>(-t.y, t.x);
+  let off = n * o.d + away * halfw;
+  o.pos = vec4<f32>((sa + off) / hv, a.z / a.w, 1.0);
+  return o;
+}
+@fragment fn fs_line(v: L) -> @location(0) vec4<f32> {
+  var cov = clamp(u.vp.z + 0.5 - abs(v.d), 0.0, 1.0);
+  if (cov <= 0.0) { discard; }
+  // An sRGB target blends in linear light: this alpha blends a dark line as in sRGB.
+  if (u.light.w < 0.5) { cov = 1.0 - pow(1.0 - cov, 2.2); }
+  return out(to_linear(v.color.rgb), v.color.a * cov);
+}
+struct V { @builtin(position) pos: vec4<f32>, @location(0) normal: vec3<f32>, @location(1) color: vec4<f32>, @location(2) world: vec3<f32> };
 @vertex fn vs(@location(0) p: vec3<f32>, @location(1) n: vec3<f32>, @location(2) c: vec4<f32>) -> V {
-  var o: V; o.pos = u.view_proj * vec4<f32>(p, 1.0); o.normal = n; o.color = c; return o;
+  var o: V; o.pos = u.view_proj * vec4<f32>(p, 1.0); o.normal = n; o.color = c; o.world = p; return o;
 }
 // Colours arrive sRGB-encoded (as displayed) and are lit in linear light. light.w is 1
 // when the target cannot encode (a non-sRGB surface): the shader encodes instead.
@@ -293,10 +384,56 @@ fn out(c: vec3<f32>, a: f32) -> vec4<f32> {
   if (u.light.w > 0.5) { return vec4<f32>(to_srgb(c), a); }
   return vec4<f32>(c, a);
 }
+// The hidden-selected-edge mark: alpha 1 - coverage (min-blended into the target).
+@fragment fn fs_line_mark(v: L) -> @location(0) vec4<f32> {
+  var cov = clamp(u.vp.z + 0.5 - abs(v.d), 0.0, 1.0);
+  if (cov <= 0.0) { discard; }
+  if (u.light.w < 0.5) { cov = 1.0 - pow(1.0 - cov, 2.2); }
+  return vec4<f32>(0.0, 0.0, 0.0, 1.0 - v.color.a * cov);
+}
+// The selection colour (ui.py SELECT_COLOR), for `hidden_resolve`.
+@fragment fn fs_selected(v: V) -> @location(0) vec4<f32> { return out(to_linear(vec3<f32>(1.0, 0.85, 0.0)), 1.0); }
 @fragment fn fs_flat(v: V) -> @location(0) vec4<f32> { return out(to_linear(v.color.rgb), v.color.a); }
+// Blender Workbench get_world_lighting with studio.sl (see STUDIO_ROUGHNESS), in view
+// space; metallic 0, ambient 0.
+fn wrapped(nl: f32, w: f32) -> f32 { return clamp((nl + w) / ((w + 1.0) * (w + 1.0)), 0.0, 1.0); }
+fn studio(base: vec3<f32>, n: vec3<f32>, i: vec3<f32>) -> vec3<f32> {
+  let dirs = array<vec3<f32>, 3>(vec3<f32>(-0.854701, 0.111111, 0.507091), vec3<f32>(0.058607, -0.987943, -0.143295), vec3<f32>(0.972202, 0.075846, -0.221518));
+  let cols = array<vec3<f32>, 3>(vec3<f32>(0.723042), vec3<f32>(0.0631, 0.069978, 0.067951), vec3<f32>(0.157432, 0.163405, 0.214035));
+  let specs = array<vec3<f32>, 3>(vec3<f32>(0.685956), vec3<f32>(0.145797, 0.162642, 0.157673), vec3<f32>(0.246195, 0.225308, 0.225308));
+  let wraps = array<f32, 3>(0.2, 0.719626, 0.28125);
+  let rough = 0.6;
+  let r = -reflect(i, n);
+  var diff = vec3<f32>(0.0);
+  var spec = vec3<f32>(0.0);
+  for (var k = 0; k < 3; k++) {
+    let l = dirs[k]; let w = wraps[k];
+    let h = normalize(l + i);
+    let sa = clamp(dot(h, n), 0.0, 1.0);
+    let nl = clamp(dot(l, n), 0.0, 1.0);
+    let sh = exp2(10.0 * (1.0 - rough) * (1.0 - w) + 1.0);
+    var s = pow(sa, sh) * nl * (sh * 0.125 + 1.0);
+    let env = wrapped(dot(l, r), mix(w, 1.0, rough));
+    s = mix(s, env, w * w);
+    spec += s * specs[k];
+    diff += wrapped(dot(l, n), w) * cols[k];
+  }
+  let nv = clamp(dot(n, i), 0.0, 1.0);
+  let fr = exp2(-8.35 * nv) * (1.0 - rough);
+  let sc = mix(vec3<f32>(0.05), vec3<f32>(1.0), fr);
+  let e = dot(sc, vec3<f32>(1.0 / 3.0));
+  return diff * base * (1.0 - e) + spec * sc;
+}
 @fragment fn fs_lit(v: V) -> @location(0) vec4<f32> {
-  let l = abs(dot(normalize(v.normal), u.light.xyz));
-  return out(to_linear(v.color.rgb) * (0.35 + 0.65 * l), v.color.a);
+  var n = normalize(v.normal);
+  if (dot(n, u.light.xyz) < 0.0) { n = -n; }
+  let nv = normalize(vec3<f32>(dot(u.vx.xyz, n), dot(u.vy.xyz, n), dot(u.vz.xyz, n)));
+  var i = vec3<f32>(0.0, 0.0, 1.0);
+  if (u.eye.w > 0.5) {
+    let d = u.eye.xyz - v.world;
+    i = normalize(vec3<f32>(dot(u.vx.xyz, d), dot(u.vy.xyz, d), dot(u.vz.xyz, d)));
+  }
+  return out(studio(to_linear(v.color.rgb), nv, i), v.color.a);
 }
 // Rendered: every object in the single colour white (ui.py set_display_mode).
 @fragment fn fs_white(v: V) -> @location(0) vec4<f32> {
@@ -413,9 +550,12 @@ fn blend_ink(line: vec3<f32>) -> vec3<f32> {
   }
   minor *= vec2<f32>(density_fade(footprint.x, 1.0), density_fade(footprint.y, 1.0));
   majors *= vec2<f32>(density_fade(footprint.x, every), density_fade(footprint.y, every));
+  // MEASURED today's app (fresh-eyes #19, Top view pair): an axis is a 1 px line
+  // smoothed over 2 px (two pixels at half strength), not one hard pixel.
   let axis_half = 0.5 * g.params.w * pixel;
-  let u_line = interval_coverage(q.x, footprint.x, -axis_half.x, axis_half.x);
-  let v_line = interval_coverage(q.y, footprint.y, -axis_half.y, axis_half.y);
+  let soft = 2.0 * footprint;
+  let u_line = interval_coverage(q.x, soft.x, -axis_half.x, axis_half.x);
+  let v_line = interval_coverage(q.y, soft.y, -axis_half.y, axis_half.y);
   let pos_u = interval_coverage(q.x, footprint.x, 0.0, n);
   let pos_v = interval_coverage(q.y, footprint.y, 0.0, n);
   let neg_u = interval_coverage(q.x, footprint.x, -n, 0.0);
@@ -495,6 +635,39 @@ pub struct Gpu {
     pub adapter_info: wgpu::AdapterInfo,
     instance: wgpu::Instance,
     adapter: wgpu::Adapter,
+    errors: std::sync::Arc<GpuErrors>,
+}
+
+/// wgpu errors no scope caught. wgpu's default handler PANICS (MEASURED: `wgpu error:
+/// Out of Memory` killed the host on a nearly full GPU); the host logs them instead and
+/// degrades (see [`Gpu::take_out_of_memory`]).
+#[derive(Default)]
+pub struct GpuErrors {
+    count: std::sync::atomic::AtomicU64,
+    out_of_memory: std::sync::atomic::AtomicBool,
+}
+
+/// Uncaptured errors logged in full; later ones are only counted (a failing frame
+/// repeats its error every frame).
+const GPU_ERRORS_LOGGED: u64 = 20;
+
+impl GpuErrors {
+    pub fn record(&self, e: &wgpu::Error) {
+        use std::sync::atomic::Ordering;
+        if matches!(e, wgpu::Error::OutOfMemory { .. }) {
+            self.out_of_memory.store(true, Ordering::SeqCst);
+        }
+        let n = self.count.fetch_add(1, Ordering::SeqCst) + 1;
+        if n <= GPU_ERRORS_LOGGED {
+            eprintln!("[narwhal-host] GPU error (continuing): {e}");
+        } else if n.is_power_of_two() {
+            eprintln!("[narwhal-host] {n} GPU errors so far (continuing)");
+        }
+    }
+
+    pub fn count(&self) -> u64 {
+        self.count.load(std::sync::atomic::Ordering::SeqCst)
+    }
 }
 
 /// Serializes process-global GPU driver setup (instance creation, adapter
@@ -524,12 +697,16 @@ impl Gpu {
             ..Default::default()
         }))
         .map_err(|e| format!("no GPU device: {e}"))?;
+        let errors = std::sync::Arc::new(GpuErrors::default());
+        let sink = errors.clone();
+        device.on_uncaptured_error(std::sync::Arc::new(move |e| sink.record(&e)));
         Ok(Self {
             adapter_info: adapter.get_info(),
             device,
             queue,
             instance,
             adapter,
+            errors,
         })
     }
 
@@ -557,6 +734,19 @@ impl Gpu {
         ))
     }
 
+    /// The uncaptured GPU errors seen so far.
+    pub fn errors(&self) -> &GpuErrors {
+        &self.errors
+    }
+
+    /// True once after the device ran out of memory: the caller frees what it can
+    /// rebuild (the scene cache) and keeps running.
+    pub fn take_out_of_memory(&self) -> bool {
+        self.errors
+            .out_of_memory
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+    }
+
     pub fn adapter(&self) -> &wgpu::Adapter {
         &self.adapter
     }
@@ -582,6 +772,16 @@ pub struct Renderer {
     lines: wgpu::RenderPipeline,
     /// X-Ray: wires drawn through every face (no depth test).
     lines_through: wgpu::RenderPipeline,
+    /// Shaded: selected edges behind OTHER objects' faces (depth test Greater).
+    lines_hidden: wgpu::RenderPipeline,
+    /// Tints the pixels `lines_hidden` marked (full-pane triangle).
+    hidden_resolve: wgpu::RenderPipeline,
+    /// Per owner: selected ([`Renderer::set_selection`], before `set_scene`).
+    selected_owner: Vec<bool>,
+    /// Opaque shaded vertices of unselected objects come first: this many.
+    shaded_split: u32,
+    /// The selected objects' wires at [`SELECTED_HIDDEN_ALPHA`].
+    hidden_selected: Option<Buffer>,
     /// X-Ray: blended faces that write depth (the grid stays behind them).
     xray_glass: wgpu::RenderPipeline,
     /// Line modes: faces and the pane in the paint colour, lines in ink.
@@ -591,6 +791,9 @@ pub struct Renderer {
     /// Line modes: display-mesh edges between two faces (silhouette and crease
     /// candidates) and their per-view line buffer.
     outline_edges: Vec<OutlineEdge>,
+    /// The selected objects' display-mesh edges, each with its selection wire colour:
+    /// their view silhouettes draw in that colour in every pane (a sphere's yellow rim).
+    selected_outline: Vec<(OutlineEdge, [f32; 4])>,
     outline_buffer: Option<wgpu::Buffer>,
     /// Rendered mode: white faces (opaque and glass) and the white pane fill.
     white: wgpu::RenderPipeline,
@@ -610,8 +813,11 @@ pub struct Renderer {
     bind: wgpu::BindGroup,
     origin: P3,
     shaded: Option<Buffer>,
-    /// Wires coloured for shaded views and for wireframe views (per-pane display mode).
+    /// Wires coloured for shaded views and for wireframe views (per-pane display mode),
+    /// as anti-aliased quads ([`LineVertex`]).
     wires: Option<Buffer>,
+    /// The same wires as a plain line list, for the line modes' ink offsets.
+    wires_ink: Option<Buffer>,
     wires_wireframe: Option<Buffer>,
     /// A drag's shaded preview (drawn in every display mode, OURS colour).
     preview: Option<Buffer>,
@@ -758,8 +964,86 @@ impl Renderer {
             true,
             true,
         );
-        let lines = pipeline(wgpu::PrimitiveTopology::LineList, "fs_flat", 0, true);
-        let lines_through = pipeline(wgpu::PrimitiveTopology::LineList, "fs_flat", 0, false);
+        // Wires: anti-aliased screen-space quads (blended), depth-tested unless X-Ray.
+        let line_attrs =
+            wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32, 3 => Float32x4];
+        let aa_lines_with = |depth: bool,
+                             compare: wgpu::CompareFunction,
+                             fragment: &str,
+                             blend: wgpu::BlendState,
+                             write_mask: wgpu::ColorWrites| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("aa wires"),
+                layout: Some(&pl),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("vs_line"),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<LineVertex>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &line_attrs,
+                    })],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some(fragment),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: Some(blend),
+                        write_mask,
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(depth),
+                    depth_compare: Some(compare),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: SAMPLES,
+                    ..Default::default()
+                },
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let aa_lines = |depth: bool, compare: wgpu::CompareFunction| {
+            aa_lines_with(
+                depth,
+                compare,
+                "fs_line",
+                wgpu::BlendState::ALPHA_BLENDING,
+                wgpu::ColorWrites::ALL,
+            )
+        };
+        let lines = aa_lines(true, wgpu::CompareFunction::LessEqual);
+        let lines_through = aa_lines(false, wgpu::CompareFunction::Always);
+        // Selected edges where another object's faces are in FRONT of them: their
+        // coverage is MARKED in the target's alpha (the minimum, so coincident edges --
+        // a box's front and back edges in a parallel view -- count once), then
+        // `hidden_resolve` tints the marked pixels.
+        let min_alpha = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Min,
+        };
+        let lines_hidden = aa_lines_with(
+            false,
+            wgpu::CompareFunction::Greater,
+            "fs_line_mark",
+            wgpu::BlendState {
+                color: min_alpha,
+                alpha: min_alpha,
+            },
+            wgpu::ColorWrites::ALPHA,
+        );
         let xray_glass = blended_w(
             wgpu::PrimitiveTopology::TriangleList,
             "fs_lit",
@@ -816,6 +1100,52 @@ impl Renderer {
             })
         };
         let fill = fill_with("fs_flat");
+        // result = SELECTED * (1 - mark) + scene * mark; the alpha is restored to 1.
+        let hidden_resolve = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("hidden selected edges"),
+            layout: Some(&pl),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_fill"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_selected"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::OneMinusDstAlpha,
+                            dst_factor: wgpu::BlendFactor::DstAlpha,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                        alpha: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::One,
+                            dst_factor: wgpu::BlendFactor::Zero,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: Default::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState {
+                count: SAMPLES,
+                ..Default::default()
+            },
+            multiview_mask: None,
+            cache: None,
+        });
         let paint_fill = fill_with("fs_paint");
         let (grid_pipelines, grid_uniforms, grid_bind, grid_quad) = grid_resources(device, format);
         let picture_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -920,11 +1250,17 @@ impl Renderer {
             glass_buffer: None,
             lines,
             lines_through,
+            lines_hidden,
+            hidden_resolve,
+            selected_owner: Vec::new(),
+            shaded_split: 0,
+            hidden_selected: None,
             xray_glass,
             paint_faces,
             paint_fill,
             ink,
             outline_edges: Vec::new(),
+            selected_outline: Vec::new(),
             outline_buffer: None,
             white,
             white_glass,
@@ -942,6 +1278,7 @@ impl Renderer {
             shaded: None,
             preview: None,
             wires: None,
+            wires_ink: None,
             wires_wireframe: None,
             mode: Mode::Shaded,
             format,
@@ -949,7 +1286,7 @@ impl Renderer {
         }
     }
 
-    fn upload(gpu: &Gpu, vertices: &[Vertex]) -> Option<Buffer> {
+    fn upload<T: Pod>(gpu: &Gpu, vertices: &[T]) -> Option<Buffer> {
         (!vertices.is_empty()).then(|| Buffer {
             buffer: gpu
                 .device
@@ -962,9 +1299,60 @@ impl Renderer {
         })
     }
 
+    /// Marks the selected owners (call before [`Renderer::set_scene`] and
+    /// [`Renderer::set_wires`]): their faces are drawn after the others' so their
+    /// edges hidden behind OTHER objects can show dimmed.
+    pub fn set_selection(&mut self, selected: &[u32]) {
+        self.selected_owner.clear();
+        for &o in selected {
+            let o = o as usize;
+            if self.selected_owner.len() <= o {
+                self.selected_owner.resize(o + 1, false);
+            }
+            self.selected_owner[o] = true;
+        }
+    }
+
     /// Uploads the shaded mesh; `origin` is the scene centre.
     pub fn set_scene(&mut self, gpu: &Gpu, origin: P3, shaded: &Shaded, colors: &[[f32; 4]]) {
         self.set_scene_skipping(gpu, origin, shaded, colors, &[]);
+    }
+
+    /// MEASURED (parity creation/sphere_mouse/04): today outlines a SELECTED curved
+    /// surface by its view silhouette in the selection colour (a sphere's yellow circle).
+    /// `colors` are the per-object wire colours (the selection yellow for `selected`).
+    pub fn set_selected_outline(&mut self, shaded: &Shaded, selected: &[u32], colors: &[[f32; 4]]) {
+        self.selected_outline.clear();
+        for &owner in selected {
+            let Some(&color) = colors.get(owner as usize) else {
+                continue;
+            };
+            if color[3] <= 0.0 {
+                continue;
+            }
+            let tris: Vec<[Vertex; 3]> = shaded
+                .triangles
+                .iter()
+                .zip(&shaded.owner)
+                .filter(|(_, o)| **o == owner)
+                .map(|(t, _)| {
+                    t.map(|i| {
+                        let n = shaded.normals[i as usize];
+                        Vertex {
+                            pos: f32v(shaded.positions[i as usize], self.origin),
+                            normal: [n[0] as f32, n[1] as f32, n[2] as f32],
+                            color,
+                        }
+                    })
+                })
+                .collect();
+            self.selected_outline.extend(
+                outline_edges(tris.iter())
+                    .into_iter()
+                    .filter(|g| !g.crease)
+                    .map(|g| (g, color)),
+            );
+        }
     }
 
     /// [`Renderer::set_scene`] leaving out the faces of the objects `skip` marks (Pictures,
@@ -993,12 +1381,13 @@ impl Renderer {
             Self::upload(gpu, &vertices).map(|buffer| (p[2], buffer))
         });
         let mut v = Vec::with_capacity(shaded.triangles.len() * 3);
+        let mut sel_v = Vec::new();
         self.glass_tris.clear();
         for (k, t) in shaded.triangles.iter().enumerate() {
             if skip.get(shaded.owner[k] as usize) == Some(&true) {
                 continue;
             }
-            let c = tinted(colors[shaded.owner[k] as usize], shaded.tint.get(k));
+            let c = tinted(owner_color(colors, shaded.owner[k]), shaded.tint.get(k));
             let tri = t.map(|i| {
                 let n = shaded.normals[i as usize];
                 Vertex {
@@ -1009,10 +1398,14 @@ impl Renderer {
             });
             if c[3] < 1.0 {
                 self.glass_tris.push(tri);
+            } else if self.selected_owner.get(shaded.owner[k] as usize) == Some(&true) {
+                sel_v.extend(tri);
             } else {
                 v.extend(tri);
             }
         }
+        self.shaded_split = v.len() as u32;
+        v.extend(sel_v);
         self.shaded = Self::upload(gpu, &v);
         self.opaque_tris = v.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
         self.outline_edges = outline_edges(self.opaque_tris.iter().chain(&self.glass_tris));
@@ -1158,16 +1551,20 @@ impl Renderer {
         Some((Buffer { buffer, count: 6 }, bind))
     }
 
-    /// Uploads a drag's shaded preview (OURS: the selection highlight yellow, lit).
-    pub fn set_preview(&mut self, gpu: &Gpu, preview: &Shaded) {
+    /// Uploads a drag's shaded preview: in each owner's own colour from `colors` (a
+    /// Gumball move, as today's moving display) or, without, the selection yellow (OURS).
+    pub fn set_preview(&mut self, gpu: &Gpu, preview: &Shaded, colors: Option<&[[f32; 4]]>) {
         let mut v = Vec::with_capacity(preview.triangles.len() * 3);
-        for t in &preview.triangles {
+        for (k, t) in preview.triangles.iter().enumerate() {
+            let color = colors
+                .and_then(|c| c.get(*preview.owner.get(k)? as usize).copied())
+                .unwrap_or(PREVIEW);
             for &i in t {
                 let n = preview.normals[i as usize];
                 v.push(Vertex {
                     pos: f32v(preview.positions[i as usize], self.origin),
                     normal: [n[0] as f32, n[1] as f32, n[2] as f32],
-                    color: PREVIEW,
+                    color,
                 });
             }
         }
@@ -1183,9 +1580,29 @@ impl Renderer {
         shaded: &[[f32; 4]],
         wireframe: &[[f32; 4]],
     ) {
-        self.wires = Self::upload(gpu, &wire_vertices(wires, shaded, self.origin));
-        self.wires_wireframe = Self::upload(gpu, &wire_vertices(wires, wireframe, self.origin));
+        self.wires = Self::upload(
+            gpu,
+            &solid_edges_faded(aa_wire_vertices(wires, shaded, self.origin), wires),
+        );
+        self.wires_ink = Self::upload(gpu, &wire_vertices(wires, shaded, self.origin));
+        self.wires_wireframe = Self::upload(gpu, &aa_wire_vertices(wires, wireframe, self.origin));
         self.wires_rendered = None;
+        // The selected objects' wires again, dimmed, for where others hide them.
+        let v = aa_wire_vertices(wires, shaded, self.origin);
+        let (mut k, mut out) = (0, Vec::new());
+        for (i, &o) in wires.owner.iter().enumerate() {
+            let (a, b) = (wires.offsets[i] as usize, wires.offsets[i + 1] as usize);
+            let n = 6 * b.saturating_sub(a + 1);
+            if self.selected_owner.get(o as usize) == Some(&true) {
+                out.extend(v[k..k + n].iter().map(|lv| {
+                    let mut lv = *lv;
+                    lv.color[3] *= SELECTED_HIDDEN_ALPHA;
+                    lv
+                }));
+            }
+            k += n;
+        }
+        self.hidden_selected = Self::upload(gpu, &out);
     }
 
     /// Rendered mode's wires: those of the owners `keep` marks (curves), in `colors`
@@ -1198,12 +1615,12 @@ impl Renderer {
         colors: &[[f32; 4]],
         keep: &[bool],
     ) {
-        let mut v = wire_vertices(wires, colors, self.origin);
+        let mut v = aa_wire_vertices(wires, colors, self.origin);
         let mut k = 0;
         let mut out = Vec::with_capacity(v.len());
         for (i, &o) in wires.owner.iter().enumerate() {
             let (a, b) = (wires.offsets[i] as usize, wires.offsets[i + 1] as usize);
-            let n = 2 * b.saturating_sub(a + 1);
+            let n = 6 * b.saturating_sub(a + 1);
             if keep.get(o as usize).copied().unwrap_or(false) {
                 out.extend_from_slice(&v[k..k + n]);
             }
@@ -1226,12 +1643,34 @@ impl Renderer {
 
     /// Draws one view into its rect (`cam.x0, y0, width, height`) in display `mode`,
     /// clearing the whole target first when `clear` (the first view of a frame).
-    #[allow(clippy::too_many_arguments)]
     pub fn draw_view(
         &self,
         gpu: &Gpu,
         cam: &Camera,
         mode: Mode,
+        target: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+        clear: bool,
+    ) {
+        self.draw_view_grid(
+            gpu,
+            cam,
+            mode,
+            GridSettings::default(),
+            target,
+            depth,
+            clear,
+        );
+    }
+
+    /// [`Renderer::draw_view`] with the pane's own Grid settings.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_view_grid(
+        &self,
+        gpu: &Gpu,
+        cam: &Camera,
+        mode: Mode,
+        grid_settings: GridSettings,
         target: &wgpu::TextureView,
         depth: &wgpu::TextureView,
         clear: bool,
@@ -1267,6 +1706,30 @@ impl Renderer {
                 (d[1] / n) as f32,
                 (d[2] / n) as f32,
                 if self.format.is_srgb() { 0.0 } else { 1.0 },
+            ],
+            viewport: [
+                cam.width as f32,
+                cam.height as f32,
+                0.5 * WIRE_WIDTH_PX,
+                0.0,
+            ],
+            vx: {
+                let [x, _, _] = cam.view_axes();
+                [x[0] as f32, x[1] as f32, x[2] as f32, 0.0]
+            },
+            vy: {
+                let [_, y, _] = cam.view_axes();
+                [y[0] as f32, y[1] as f32, y[2] as f32, 0.0]
+            },
+            vz: {
+                let [_, _, z] = cam.view_axes();
+                [z[0] as f32, z[1] as f32, z[2] as f32, 0.0]
+            },
+            eye: [
+                (e[0] - o[0]) as f32,
+                (e[1] - o[1]) as f32,
+                (e[2] - o[2]) as f32,
+                if cam.parallel { 0.0 } else { 1.0 },
             ],
         };
         gpu.queue
@@ -1410,10 +1873,82 @@ impl Renderer {
             }
             _ => None,
         };
+        // MEASURED (parity pair shade/kinds/02-wireframe): today's Wireframe outlines a
+        // curved solid by its view silhouette (a sphere's circle, a torus' rims, a cone's
+        // sides); real edges are wires already, so only smooth (non-crease) silhouettes.
+        let silhouette = ((mode == Mode::Wireframe && !self.outline_edges.is_empty())
+            || !self.selected_outline.is_empty())
+        .then(|| {
+            let eye = [
+                (e[0] - o[0]) as f32,
+                (e[1] - o[1]) as f32,
+                (e[2] - o[2]) as f32,
+            ];
+            let f = cam.forward().map(|v| v as f32);
+            let facing = |n: [f32; 3], c: [f32; 3]| -> f32 {
+                let d = if cam.parallel {
+                    f
+                } else {
+                    [c[0] - eye[0], c[1] - eye[1], c[2] - eye[2]]
+                };
+                n[0] * d[0] + n[1] * d[1] + n[2] * d[2]
+            };
+            let mut v = Vec::new();
+            let unselected = if mode == Mode::Wireframe {
+                &self.outline_edges[..]
+            } else {
+                &[]
+            };
+            let edges = unselected
+                .iter()
+                .map(|g| (g, WIREFRAME_SILHOUETTE, false))
+                .chain(self.selected_outline.iter().map(|(g, c)| (g, *c, true)));
+            for (g, color, lift) in edges {
+                if g.crease
+                    || facing(g.normals[0], g.centres[0]) * facing(g.normals[1], g.centres[1])
+                        >= 0.0
+                {
+                    continue;
+                }
+                // A selected rim drawn over its own shaded faces: lifted toward the eye
+                // by its triangles' size so the faces beside it do not hide it.
+                let c = g.centres;
+                let by = if lift {
+                    (0..3)
+                        .map(|k| (c[0][k] - c[1][k]).powi(2))
+                        .sum::<f32>()
+                        .sqrt()
+                } else {
+                    0.0
+                };
+                let up = |p: [f32; 3]| -> [f32; 3] {
+                    let d = if cam.parallel {
+                        f.map(|v| -v)
+                    } else {
+                        let d = [eye[0] - p[0], eye[1] - p[1], eye[2] - p[2]];
+                        let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-12);
+                        d.map(|v| v / l)
+                    };
+                    [0, 1, 2].map(|k| p[k] + d[k] * by)
+                };
+                let (p, q) = (up(g.ends[0]), up(g.ends[1]));
+                for side in AA_LINE_CORNERS {
+                    let (pos, other) = if side.abs() > 1.5 { (q, p) } else { (p, q) };
+                    v.push(LineVertex {
+                        pos,
+                        other,
+                        side,
+                        color,
+                    });
+                }
+            }
+            Self::upload(gpu, &v)
+        })
+        .flatten();
         // MEASURED ui.py `grid_shown_in`: no grid in a Rendered pane. OURS: none on
         // a paper line mode either.
         let grid = (mode != Mode::Rendered && !style.is_some_and(|s| s.paper))
-            .then(|| self.write_grid(gpu, cam, cols))
+            .then(|| self.write_grid(gpu, cam, cols, grid_settings))
             .flatten();
         let mut enc = gpu.device.create_command_encoder(&Default::default());
         {
@@ -1495,9 +2030,24 @@ impl Renderer {
                     pass.draw(0..s.count, 0..1);
                 }
                 (Mode::Shaded, Some(s)) => {
+                    // MEASURED (parity transform/mirror_mouse/02): today shows a selected
+                    // object's edges THROUGH other objects in front of it, dimmed. The
+                    // others' faces first, then those edges where they are hidden (depth
+                    // Greater), then the selected faces (their own back edges stay hidden).
+                    let split = self.shaded_split.min(s.count);
                     pass.set_pipeline(&self.lit);
                     pass.set_vertex_buffer(0, s.buffer.slice(..));
-                    pass.draw(0..s.count, 0..1);
+                    pass.draw(0..split, 0..1);
+                    if let Some(h) = &self.hidden_selected {
+                        pass.set_pipeline(&self.lines_hidden);
+                        pass.set_vertex_buffer(0, h.buffer.slice(..));
+                        pass.draw(0..h.count, 0..1);
+                        pass.set_pipeline(&self.hidden_resolve);
+                        pass.draw(0..3, 0..1);
+                        pass.set_pipeline(&self.lit);
+                        pass.set_vertex_buffer(0, s.buffer.slice(..));
+                    }
+                    pass.draw(split..s.count, 0..1);
                 }
                 (Mode::Rendered, Some(s)) => {
                     pass.set_pipeline(&self.white);
@@ -1533,10 +2083,22 @@ impl Renderer {
                     pass.draw(0..b.count, 0..1);
                 }
             }
+            // MEASURED (parity display_modes/04-ghosted): today's Ghosted shows the hidden
+            // edges THROUGH the translucent faces, dimmed by them; the visible edges are
+            // drawn at full strength after the faces (below).
+            if mode == Mode::Ghosted {
+                if let Some(b) = &self.wires {
+                    pass.set_pipeline(&self.lines_through);
+                    pass.set_vertex_buffer(0, b.buffer.slice(..));
+                    pass.draw(0..b.count, 0..1);
+                }
+            }
             if let Some((b, n)) = glass {
                 pass.set_pipeline(if mode == Mode::Rendered {
                     &self.white_glass
-                } else if mode == Mode::XRay {
+                } else if matches!(mode, Mode::XRay | Mode::Ghosted) {
+                    // MEASURED (parity display_modes/04-ghosted): today's Ghosted faces hide
+                    // the grid behind them, so they write depth like X-Ray's.
                     &self.xray_glass
                 } else {
                     &self.glass
@@ -1564,7 +2126,7 @@ impl Renderer {
                         0.0,
                         1.0,
                     );
-                    if let Some(b) = &self.wires {
+                    if let Some(b) = &self.wires_ink {
                         pass.set_vertex_buffer(0, b.buffer.slice(..));
                         pass.draw(0..b.count, 0..1);
                     }
@@ -1587,8 +2149,9 @@ impl Renderer {
                 pass.set_vertex_buffer(0, p.buffer.slice(..));
                 pass.draw(0..p.count, 0..1);
             }
-            // NEW X-Ray: every edge and curve shows through every face.
-            pass.set_pipeline(if matches!(mode, Mode::Ghosted | Mode::XRay) {
+            // NEW X-Ray: every edge and curve shows through every face (Ghosted: only the
+            // visible ones here; its hidden ones were drawn under the faces).
+            pass.set_pipeline(if mode == Mode::XRay {
                 &self.lines_through
             } else {
                 &self.lines
@@ -1600,6 +2163,10 @@ impl Renderer {
                 Mode::Rendered => &self.wires_rendered,
             };
             if let Some(b) = wires {
+                pass.set_vertex_buffer(0, b.buffer.slice(..));
+                pass.draw(0..b.count, 0..1);
+            }
+            if let Some(b) = &silhouette {
                 pass.set_vertex_buffer(0, b.buffer.slice(..));
                 pass.draw(0..b.count, 0..1);
             }
@@ -1676,13 +2243,71 @@ fn outline_edges<'a>(tris: impl Iterator<Item = &'a [Vertex; 3]>) -> Vec<Outline
     out
 }
 
+/// The colour of display owner `o`. Display data and colours are built from the same
+/// document; an owner without a colour is an out-of-step display (the crash after New ->
+/// No discarded a document while the old shaded faces stayed). Debug builds fail loudly;
+/// release draws the stale piece black for one frame instead of killing the window.
+fn owner_color(colors: &[[f32; 4]], o: u32) -> [f32; 4] {
+    debug_assert!(
+        (o as usize) < colors.len(),
+        "display owner {o} has no colour ({} colours): display out of step with the document",
+        colors.len()
+    );
+    colors
+        .get(o as usize)
+        .copied()
+        .unwrap_or([0.0, 0.0, 0.0, 1.0])
+}
+
+/// Anti-aliased quad vertices for `wires` (six per segment, [`AA_LINE_CORNERS`]), each
+/// coloured by its owner (`colors`).
+fn aa_wire_vertices(wires: &Wires, colors: &[[f32; 4]], origin: P3) -> Vec<LineVertex> {
+    let mut v = Vec::new();
+    for k in 0..wires.owner.len() {
+        let color = tinted(owner_color(colors, wires.owner[k]), wires.tint.get(k));
+        let (a, b) = (wires.offsets[k] as usize, wires.offsets[k + 1] as usize);
+        for s in a..b.saturating_sub(1) {
+            let (p, q) = (
+                f32v(wires.points[s], origin),
+                f32v(wires.points[s + 1], origin),
+            );
+            for side in AA_LINE_CORNERS {
+                let (pos, other) = if side.abs() > 1.5 { (q, p) } else { (p, q) };
+                v.push(LineVertex {
+                    pos,
+                    other,
+                    side,
+                    color,
+                });
+            }
+        }
+    }
+    v
+}
+
+/// Shaded views: an exact solid's edges at [`SOLID_EDGE_ALPHA`] (curves unchanged).
+fn solid_edges_faded(mut v: Vec<LineVertex>, wires: &Wires) -> Vec<LineVertex> {
+    let mut at = 0;
+    for k in 0..wires.owner.len() {
+        let (a, b) = (wires.offsets[k] as usize, wires.offsets[k + 1] as usize);
+        let n = 6 * b.saturating_sub(a + 1);
+        if wires.solid_edge.get(k).copied().unwrap_or(false) {
+            for x in &mut v[at..at + n] {
+                x.color[3] *= SOLID_EDGE_ALPHA;
+            }
+        }
+        at += n;
+    }
+    v
+}
+
 /// Line-list vertices for `wires`, each coloured by its owner (`colors`).
 fn wire_vertices(wires: &Wires, colors: &[[f32; 4]], origin: P3) -> Vec<Vertex> {
     let mut v = Vec::new();
     for k in 0..wires.owner.len() {
-        let c = tinted(colors[wires.owner[k] as usize], wires.tint.get(k));
+        let c = tinted(owner_color(colors, wires.owner[k]), wires.tint.get(k));
         let (a, b) = (wires.offsets[k] as usize, wires.offsets[k + 1] as usize);
-        for s in a..b - 1 {
+        for s in a..b.saturating_sub(1) {
             for p in [wires.points[s], wires.points[s + 1]] {
                 v.push(Vertex {
                     pos: f32v(p, origin),
@@ -1824,8 +2449,13 @@ fn grid_resources(
 impl Renderer {
     /// Writes the grid's uniforms and quad for `cam`; `None` when the grid is hidden
     /// (grid_render.py `grid_parameters` returned None), else (multiply, vertex count).
-    fn write_grid(&self, gpu: &Gpu, cam: &Camera, view_proj: [f32; 16]) -> Option<(bool, u32)> {
-        let settings = GridSettings::default();
+    fn write_grid(
+        &self,
+        gpu: &Gpu,
+        cam: &Camera,
+        view_proj: [f32; 16],
+        settings: GridSettings,
+    ) -> Option<(bool, u32)> {
         let p = narwhal_ui_core::grid_render::grid_parameters(settings, GRID_LINE_WIDTH)
             .ok()
             .flatten()?;
@@ -2122,5 +2752,80 @@ pub fn tinted(owner: [f32; 4], tint: Option<&Option<[u8; 4]>>) -> [f32; 4] {
     match tint {
         Some(Some(c)) if owner != SELECTED => c.map(|v| v as f32 / 255.0),
         _ => owner,
+    }
+}
+
+#[cfg(test)]
+mod present_tests {
+    /// A frame must not queue behind vertical sync (see [`super::PRESENT_MODE`]).
+    #[test]
+    fn frames_do_not_wait_for_vertical_sync() {
+        assert!(!matches!(
+            super::PRESENT_MODE,
+            wgpu::PresentMode::AutoVsync | wgpu::PresentMode::Fifo | wgpu::PresentMode::FifoRelaxed
+        ));
+    }
+}
+
+#[cfg(test)]
+mod gpu_error_tests {
+    use super::Gpu;
+
+    /// MEASURED 2026-12-22: `wgpu error: Out of Memory` (wgpu_core.rs:1637) panicked the
+    /// host. An uncaptured GPU error is logged and counted; the host keeps running.
+    #[test]
+    fn an_uncaptured_gpu_error_does_not_panic() {
+        let gpu = match Gpu::new(None, Gpu::instance()) {
+            Ok(g) => g,
+            Err(e) => {
+                eprintln!("{e}: skipped");
+                return;
+            }
+        };
+        let too_big = gpu.device.limits().max_texture_dimension_2d + 1;
+        let _bad = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("deliberately invalid"),
+            size: wgpu::Extent3d {
+                width: too_big,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        assert_eq!(gpu.errors().count(), 1, "the error was recorded");
+        assert!(
+            !gpu.take_out_of_memory(),
+            "a validation error is not out-of-memory"
+        );
+    }
+}
+
+#[cfg(test)]
+mod solid_edge_tests {
+    use super::*;
+
+    /// MEASURED today's shaded views: a solid's edges are lighter than a curve
+    /// (alpha [`SOLID_EDGE_ALPHA`]); curves keep the owner colour's own alpha.
+    #[test]
+    fn shaded_solid_edges_fade_and_curves_do_not() {
+        let w = Wires {
+            points: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0]],
+            offsets: vec![0, 2, 4],
+            owner: vec![0, 0],
+            tint: vec![None, None],
+            solid_edge: vec![false, true],
+            ..Default::default()
+        };
+        let v = solid_edges_faded(aa_wire_vertices(&w, &[[0.0, 0.0, 0.0, 1.0]], [0.0; 3]), &w);
+        assert_eq!(v.len(), 12);
+        assert!(v[..6].iter().all(|x| x.color[3] == 1.0));
+        assert!(v[6..].iter().all(|x| x.color[3] == SOLID_EDGE_ALPHA));
+        assert!(SOLID_EDGE_ALPHA < 1.0);
     }
 }

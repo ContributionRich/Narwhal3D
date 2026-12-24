@@ -31,6 +31,11 @@ impl OffscreenGpu {
             ..Default::default()
         }))
         .map_err(|e| PaintError::Gpu(format!("no GPU device: {e}")))?;
+        // wgpu's default handler panics on any uncaptured error (MEASURED: "Out of
+        // Memory" on a full GPU); log it and keep going.
+        device.on_uncaptured_error(std::sync::Arc::new(|e| {
+            eprintln!("[ui-paint] GPU error (continuing): {e}");
+        }));
         Ok(Self {
             adapter_info: adapter.get_info(),
             device,

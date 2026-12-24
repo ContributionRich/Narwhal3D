@@ -1,0 +1,436 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Console and command parity with today's app, through the host's real routes (typed
+//! lines, shortcuts, viewport clicks, panel toggles), from the real-input QA (#1-#4, #10
+//! in NATIVE-MOUSE-QA).
+use super::tests::{app, last, typed};
+use super::*;
+use narwhal_ui_core::keymap_policy::MOD_CTRL;
+
+fn transcript(a: &App) -> Vec<String> {
+    a.hud.cmd.transcript().to_vec()
+}
+
+fn box1(a: &mut App) {
+    typed(a, "Box\n0,0,0\n2,2,0\n2\n");
+}
+
+/// #1: Ctrl+A on an idle empty line selects all (SelAll), and F10 then shows grips;
+/// with text on the line Ctrl+A stays the line's.
+#[test]
+fn ctrl_a_selects_all_and_f10_shows_grips() {
+    let mut a = app();
+    typed(&mut a, "Polyline\n0,0,0\n5,0,0\n5,5,0\n\n");
+    box1(&mut a);
+    a.scene.selected.clear();
+    assert!(a.shortcut("A", MOD_CTRL).is_some(), "Ctrl+A is a shortcut");
+    assert_eq!(a.scene.selected.len(), 2, "{:?}", transcript(&a));
+    let before = a.hud.marks.points.len();
+    assert!(a.shortcut("F10", 0).is_some());
+    a.hud
+        .encode(super::tests::W, super::tests::H, &mut super::tests::mono)
+        .unwrap();
+    assert!(
+        a.hud.marks.points.len() > before,
+        "F10 shows grips after Ctrl+A"
+    );
+    a.scene.selected.clear();
+    typed(&mut a, "Li");
+    assert!(a.shortcut("A", MOD_CTRL).is_none(), "the line's select-all");
+    assert!(a.scene.selected.is_empty());
+}
+
+/// #2: inside Move, a click on an object toggles it (no raw id, no double count) and
+/// Enter takes the selection.
+#[test]
+fn move_picks_toggle_and_never_print_ids() {
+    let mut a = app();
+    box1(&mut a);
+    a.scene.selected.clear();
+    typed(&mut a, "Move\n");
+    let (x, y) = snap::project(a.scene.camera(), [1.0, 1.0, 2.0]).unwrap();
+    a.click(x, y);
+    assert_eq!(a.scene.selected, vec![0]);
+    a.click(x, y);
+    assert!(a.scene.selected.is_empty(), "a second click deselects");
+    a.click(x, y);
+    let t = transcript(&a).join("\n");
+    assert!(!t.contains("so far"), "{t}");
+    assert!(!t.contains("-0000-"), "no raw ids: {t}");
+    typed(&mut a, "\n");
+    assert!(
+        a.prompt().to_lowercase().contains("point"),
+        "Enter took the selection: {:?}",
+        a.prompt()
+    );
+}
+
+/// #3: "E" completes to EdgeSrf (today's alphabetical prefix order), never Exit.
+#[test]
+fn a_bare_e_runs_edgesrf_not_exit() {
+    let mut a = app();
+    box1(&mut a);
+    typed(&mut a, "Zoom\n");
+    assert!(transcript(&a).iter().any(|l| l == "Zoomed to extents"));
+    typed(&mut a, "E\n");
+    assert!(!a.exit_approved());
+    let t = transcript(&a).join("\n");
+    assert!(!t.contains("Save changes"), "{t}");
+    assert!(t.contains("> EdgeSrf") && !t.contains("> E\n"), "{t}");
+    assert!(
+        t.contains("EdgeSrf: Create a surface from 2, 3 or 4 edge curves."),
+        "{t}"
+    );
+}
+
+/// #10: the help line, typed values, object names and Undo wording.
+#[test]
+fn console_matches_todays_transcript() {
+    let mut a = app();
+    box1(&mut a);
+    typed(&mut a, "Undo\n");
+    typed(&mut a, "Redo\n");
+    let t = transcript(&a);
+    let want = [
+        "> Box",
+        "Box: Draw a box. Two base corners then height.",
+        "> 0,0,0",
+        "> 2,2,0",
+        "> 2",
+        "Created Box1",
+        "> Undo",
+        "Undo: Reverse the most recent change.",
+        "Undoing Box",
+        "> Redo",
+        "Redo: Re-apply the most recently undone change.",
+        "Redoing Box",
+    ];
+    assert_eq!(t[t.len() - want.len()..], want, "{t:?}");
+    typed(&mut a, "QA\n");
+    assert_eq!(last(&a), "Unknown command: 'QA'  (type Help)");
+    // A repeat prints the help line, not "> Box".
+    let n = t.len() + 2;
+    typed(&mut a, "\n");
+    assert_eq!(
+        transcript(&a)[n..].first().map(String::as_str),
+        Some("Box: Draw a box. Two base corners then height."),
+        "{:?}",
+        transcript(&a)
+    );
+}
+
+/// #10: Osnap, status and display toggles say what changed, as today's app does.
+#[test]
+fn toggles_report_like_today() {
+    let mut a = app();
+    let end = narwhal_host_snaps::Mode::ALL
+        .iter()
+        .position(|m| m.label() == "End")
+        .unwrap();
+    let on = a.osnap.enabled.contains(narwhal_host_snaps::Mode::ALL[end]);
+    a.toggle_osnap_row(end);
+    assert_eq!(last(&a), format!("End {}", if on { "off" } else { "on" }));
+    a.mode_command("DisableOsnap");
+    assert_eq!(last(&a), "Osnap is off");
+    a.display_panel_mode("Wireframe");
+    assert!(last(&a).ends_with(": Wireframe"), "{}", last(&a));
+}
+
+/// A Box height picked in the viewport is echoed as the raised point: the base's far
+/// corner lifted by the height (today's "> w34.39,-28.23,28.73").
+#[test]
+fn box_height_pick_echoes_the_raised_point() {
+    let mut a = app();
+    typed(&mut a, "Box\n0,0,0\n2,2,0\n");
+    let (x, y) = snap::project(a.scene.camera(), [2.0, 6.0, 0.0]).unwrap();
+    a.click(x, y);
+    let t = transcript(&a);
+    assert_eq!(last(&a), "Created Box1", "{t:?}");
+    let echo = &t[t.len() - 2];
+    let (lo, hi) = geom::bounds(&a.scene.doc.objects[0].geometry).unwrap();
+    let height = hi[2] - lo[2];
+    assert!(height > 0.0);
+    assert_eq!(
+        echo,
+        &format!("> {}", super::world_pick_text([2.0, 2.0, height])),
+        "{t:?}"
+    );
+}
+
+/// Every selection command with nothing selected prompts with today's exact text
+/// (its first `objects_multi` step) and then runs on what was picked, never refusing
+/// with "select objects first".
+#[test]
+fn selection_commands_prompt_for_objects_then_run() {
+    for (name, prompt) in super::select_first::SELECT_FIRST {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n5,0,0\n");
+        a.scene.selected.clear();
+        a.sync();
+        typed(&mut a, &format!("{name}\n"));
+        assert_eq!(a.prompt(), *prompt, "{name}: {:?}", transcript(&a));
+        // Enter with nothing selected says so and stays.
+        typed(&mut a, "\n");
+        assert_eq!(last(&a), "Nothing selected", "{name}");
+        assert_eq!(a.prompt(), *prompt, "{name}");
+        // A click picks the line; Enter runs the command on it.
+        let (x, y) = snap::project(a.scene.camera(), [2.5, 0.0, 0.0]).unwrap();
+        a.click(x, y);
+        assert_eq!(a.scene.selected, vec![0], "{name}");
+        let before = transcript(&a).len();
+        typed(&mut a, "\n");
+        assert_ne!(a.prompt(), *prompt, "{name}: still prompting");
+        let after = transcript(&a)[before..].join("\n");
+        assert!(!after.contains("select objects first"), "{name}: {after}");
+        let help = crate::help_lines::help_line(name).unwrap();
+        assert!(
+            !after.contains(&help),
+            "{name}: help printed twice: {after}"
+        );
+        let ran = match *name {
+            "Explode" => "not exploded",
+            "What" => "named \"Line1\"",
+            "SetObjectName" => "New object name:",
+            "ChangeLayer" => "Layer name or path",
+            "ChangeToCurrentLayer" => "Moved 1 object(s)",
+            "Export" => "Export",
+            _ => "Flipped 1 curve(s)",
+        };
+        assert!(after.contains(ran), "{name} did not run: {after}");
+    }
+    // Esc cancels by name; What then reports the typed object.
+    let mut a = app();
+    typed(&mut a, "Line\n0,0,0\n5,0,0\n");
+    a.scene.selected.clear();
+    typed(&mut a, "Explode\n\u{1b}");
+    assert_eq!(last(&a), "Explode cancelled");
+    assert_eq!(a.prompt(), "Command:");
+    typed(&mut a, "What\nLine1\n\n");
+    let t = transcript(&a).join("\n");
+    assert!(t.contains("> Line1"), "{t}");
+    assert!(!t.contains("select objects first"), "{t}");
+}
+
+/// Group and Ungroup have no select step in today's app: they refuse in its words.
+#[test]
+fn group_and_ungroup_refuse_like_today() {
+    let mut a = app();
+    typed(&mut a, "Group\n");
+    assert_eq!(
+        last(&a),
+        "Group: select the objects to group first (nothing is selected)"
+    );
+    typed(&mut a, "Ungroup\n");
+    assert_eq!(
+        last(&a),
+        "Ungroup: select the objects to ungroup first (nothing is selected)"
+    );
+}
+
+/// Fresh-eyes #8: an exact typed Options + Enter opens the Options window (a native
+/// extra; today lacks the command), while Options stays out of the autocomplete list
+/// like today's and OptionsExport shows its prompt on the prompt line.
+#[test]
+fn typed_options_opens_the_window_and_options_export_prompts_on_the_line() {
+    let mut a = app();
+    a.enable_chrome().unwrap();
+    typed(&mut a, "Options");
+    assert!(
+        !a.hud.completions.iter().any(|n| n == "Options"),
+        "{:?}",
+        a.hud.completions
+    );
+    typed(&mut a, "\n");
+    assert_eq!(a.hud.dialog.as_ref().map(|d| d.heading()), Some("Options"));
+    typed(&mut a, "\u{1b}");
+    assert!(a.hud.dialog.is_none());
+    typed(&mut a, "OptionsExport\n");
+    let t = transcript(&a);
+    assert_eq!(a.prompt(), "Alias file path:", "{t:?}");
+    assert!(!t.iter().any(|l| l == "Alias file path:"), "{t:?}");
+    typed(&mut a, "\u{1b}");
+    assert!(
+        transcript(&a)
+            .iter()
+            .any(|l| l == "OptionsExport cancelled"),
+        "{:?}",
+        transcript(&a)
+    );
+}
+
+/// Esc at an idle prompt keeps the typed text (today's cancel queues nothing with no
+/// command running); with a command running, Esc cancels it and the text goes.
+#[test]
+fn idle_escape_keeps_typed_text_running_escape_clears_it() {
+    let mut a = app();
+    typed(&mut a, "Bo");
+    typed(&mut a, "\u{1b}");
+    assert_eq!(a.hud.cmd.text(), "Bo");
+    typed(&mut a, "x");
+    assert_eq!(a.hud.cmd.text(), "Box");
+    a.hud.cmd.clear();
+    typed(&mut a, "Line\n12");
+    typed(&mut a, "\u{1b}");
+    assert_eq!(a.hud.cmd.text(), "");
+    assert!(a.runner.active_name().is_none());
+    typed(&mut a, "SetSnap\nTo");
+    typed(&mut a, "\u{1b}");
+    assert_eq!(a.hud.cmd.text(), "", "a prompt running: Esc cancels it");
+    assert!(a.nzc.is_none());
+}
+
+/// Fresh-eyes #14: the autocomplete list is today's -- exact-prefix rows, a blank
+/// divider, then the fuzzy rows -- hangs from the top-left of the top-row panes, 260
+/// wide in 16 px rows, draws over the side panels, and Down steps over the divider.
+#[test]
+fn autocomplete_list_is_today_s_rows_place_and_keys() {
+    let mut a = app();
+    a.enable_chrome().unwrap();
+    a.resize(1600, 1000);
+    typed(&mut a, "Bo");
+    let rows = a.hud.completions.clone();
+    let divider = rows.iter().position(String::is_empty).expect("a divider");
+    assert_eq!(
+        rows[..divider],
+        [
+            "BooleanDifference",
+            "BooleanIntersection",
+            "BooleanUnion",
+            "BoundingBox",
+            "Box"
+        ]
+    );
+    assert!(
+        rows[divider + 1..].iter().all(|n| {
+            let l = n.to_lowercase();
+            !l.starts_with("bo") && l.find('b').is_some_and(|i| l[i..].contains('o'))
+        }),
+        "{rows:?}"
+    );
+    let (w, h) = (1600u32, 1000u32);
+    let ops = a.hud.encode(w, h, &mut super::tests::mono).unwrap();
+    let list = narwhal_ui_paint_wgpu::decode_v4(&ops).unwrap();
+    let p = a.hud.completion_popup().cloned().expect("drawn");
+    let panes = &a.hud.marks.views;
+    let top = panes
+        .iter()
+        .map(|(r, _)| r[1])
+        .fold(f64::INFINITY, f64::min);
+    let left = panes
+        .iter()
+        .map(|(r, _)| r[0])
+        .fold(f64::INFINITY, f64::min);
+    let bd = p
+        .items
+        .iter()
+        .find(|i| i.kind == narwhal_ui_core::completion::ITEM_BACKDROP)
+        .unwrap();
+    assert_eq!((bd.rect[0], bd.rect[2] - bd.rect[0]), (left, 260.0));
+    assert_eq!(bd.rect[3], h as f64 - top, "hangs from the panes' top");
+    assert_eq!(p.visible_rows, 12);
+    // The last text drawn is a completion row: the list is over every panel.
+    let last_text = list.ops.iter().rev().find_map(|o| match o {
+        narwhal_ui_paint_wgpu::PaintOp::Text { text, .. } => Some(text.clone()),
+        _ => None,
+    });
+    assert!(rows.contains(&last_text.unwrap()), "list drawn last");
+    use narwhal_ui_core::routing::Key;
+    for _ in 0..5 {
+        a.key(Key::Down, 0, "");
+        a.hud.encode(w, h, &mut super::tests::mono).unwrap();
+    }
+    assert_eq!(
+        a.hud.selected_completion(),
+        Some(rows[divider + 1].as_str())
+    );
+    a.key(Key::Up, 0, "");
+    assert_eq!(a.hud.selected_completion(), Some("Box"));
+}
+
+/// MEASURED run6 cmdline_editing 12/13 (2560 x 1348, interface scale 1.3): today's
+/// rows are 16 * 1.3 px with 13 * 1.3 px names, still 260 wide; "ci" lists today's
+/// commands (CrvDeviation) and keeps native-only extras (SelCrossing) offered: native
+/// extras are never dropped for parity.
+#[test]
+fn autocomplete_list_scales_rows_and_font_and_keeps_native_extras() {
+    let mut a = app();
+    a.enable_chrome().unwrap();
+    a.resize(2560, 1348);
+    a.hud.chrome_state.scale = 1.3;
+    typed(&mut a, "ci");
+    let rows = a.hud.completions.clone();
+    assert!(rows.iter().any(|n| n == "CrvDeviation"), "{rows:?}");
+    assert!(rows.iter().any(|n| n == "SelCrossing"), "{rows:?}");
+    let (w, h) = (2560u32, 1348u32);
+    let ops = a.hud.encode(w, h, &mut super::tests::mono).unwrap();
+    let list = narwhal_ui_paint_wgpu::decode_v4(&ops).unwrap();
+    let p = a.hud.completion_popup().cloned().expect("drawn");
+    let row = p
+        .items
+        .iter()
+        .find(|i| i.kind == narwhal_ui_core::completion::ITEM_ROW)
+        .unwrap();
+    assert!(
+        ((row.rect[3] - row.rect[1]) - 16.0 * 1.3).abs() < 1e-6,
+        "{:?}",
+        row.rect
+    );
+    let bd = p
+        .items
+        .iter()
+        .find(|i| i.kind == narwhal_ui_core::completion::ITEM_BACKDROP)
+        .unwrap();
+    assert_eq!(bd.rect[2] - bd.rect[0], 260.0);
+    let size = list.ops.iter().rev().find_map(|o| match o {
+        narwhal_ui_paint_wgpu::PaintOp::Text { size, text, .. } if rows.contains(text) => {
+            Some(*size)
+        }
+        _ => None,
+    });
+    assert!((size.unwrap() as f64 - 13.0 * 1.3).abs() < 1e-3, "{size:?}");
+}
+
+/// QA console log (the parity harness's append-only stream) carries each line once, in
+/// its final text: a typed "E" accepted as EdgeSrf logs "> EdgeSrf" (never "> E"), and a
+/// Box height pick logs only the raised point (never the raw pick a second time).
+#[test]
+fn qa_console_log_matches_the_final_transcript() {
+    let mut a = app();
+    a.hud.cmd.qa_record = true;
+    typed(&mut a, "Box\n0,0,0\n2,2,0\n");
+    let (x, y) = snap::project(a.scene.camera(), [2.0, 6.0, 0.0]).unwrap();
+    a.click(x, y);
+    typed(&mut a, "Zoom\nE\n");
+    let t = transcript(&a);
+    assert_eq!(a.hud.cmd.qa_emitted, t, "QA log must equal the transcript");
+    assert!(t.iter().any(|l| l == "> EdgeSrf"), "{t:?}");
+}
+
+/// The first pick of a transform command (Move/Copy/Mirror/Rotate/Scale) on a selected
+/// box snaps to the box's corner with End, exactly like the later picks: today's app
+/// records w0,0,0 from a cursor a few pixels off the corner (run5 transform/*, step 01).
+#[test]
+fn first_transform_pick_snaps_to_the_selected_box_corner() {
+    for cmd in ["Move", "Copy", "Mirror", "Rotate", "Scale"] {
+        let mut a = super::tests::four_views();
+        a.scene.active = 0; // Top
+        if !a.hud.flag("osnap") {
+            a.hud.toggle("osnap"); // today's profile: Osnap on with End
+        }
+        typed(&mut a, "Box\n0,0,0\n20,20,0\n20\n");
+        typed(&mut a, "SelAll\n");
+        typed(&mut a, &format!("{cmd}\n"));
+        let cam = a.scene.views[0].camera;
+        let (x, y) = snap::project(&cam, [0.0, 0.0, 0.0]).unwrap();
+        let (x, y) = (x + 2.0, y - 3.0);
+        a.cursor(x, y);
+        a.press_with(x, y, false, false);
+        a.release(x, y);
+        let t = transcript(&a);
+        let want = format!("> {}", super::world_pick_text([0.0, 0.0, 0.0]));
+        assert!(
+            t.iter().any(|l| *l == want),
+            "{cmd}: {:?}",
+            &t[t.len().saturating_sub(4)..]
+        );
+    }
+}

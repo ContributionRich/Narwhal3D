@@ -1,0 +1,25 @@
+# Menubar titles clicked the instant the pointer arrives (no hover frame), as a fast user does.
+step fast-curve
+move @m.curve
+click 1
+snap 01-fast-click-curve
+key Escape
+move 1500 1178
+click 1
+step fast-view-after-viewport
+move @top
+sleep 200
+click 1
+move @m.view
+click 1
+snap 02-fast-click-view-after-viewport
+key Escape
+step hover-view-after-viewport
+move @top
+sleep 200
+click 1
+move @m.view
+sleep 300
+click 1
+snap 03-hover-click-view-after-viewport
+key Escape

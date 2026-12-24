@@ -82,6 +82,9 @@ pub const OP_TEXT_RAW: u32 = 9;
 pub const OP_TEXT_CLIP: u32 = 10;
 pub const OP_PROJECTED: u32 = 11;
 pub const OP_LINE_WIDTH: u32 = 12;
+/// OURS (native host only): `font` 1 draws the following LINES and TRIS anti-aliased
+/// (today's ui.py `SMOOTH_LINES` line shader), 0 back to the pixel raster rule.
+pub const OP_LINE_SMOOTH: u32 = 13;
 /// Floats per PROJECTED vertex: world x, y, z, pixel offset x, y, dash phase.
 pub const PROJECTED_STRIDE: usize = 6;
 /// Upper bound of a LINE_WIDTH record (pixels).
@@ -136,6 +139,9 @@ pub struct DrawList {
     arena: Vec<u8>,
     depth: usize,
     error: Option<DrawListError>,
+    /// OURS (native host chrome): drop an item with a bad argument instead of latching.
+    skip_bad: bool,
+    skipped: u32,
 }
 
 fn image_args_ok(image: u32, flags: u32) -> bool {
@@ -167,10 +173,29 @@ impl DrawList {
             arena: Vec::new(),
             depth: 0,
             error: None,
+            skip_bad: false,
+            skipped: 0,
         })
     }
 
+    /// Lenient mode (OURS, native host chrome): an item whose arguments are invalid
+    /// (`BadArg`) is left out and counted instead of failing the whole list, so one bad
+    /// element never blanks every panel. Bounds and clip balance still fail closed;
+    /// a bad clip rectangle is clamped so its pop stays balanced.
+    pub fn skip_invalid_items(&mut self, on: bool) {
+        self.skip_bad = on;
+    }
+
+    /// Items dropped by lenient mode so far.
+    pub fn skipped(&self) -> u32 {
+        self.skipped
+    }
+
     fn fail(&mut self, error: DrawListError) -> Result<(), DrawListError> {
+        if self.skip_bad && error == DrawListError::BadArg && self.error.is_none() {
+            self.skipped = self.skipped.saturating_add(1);
+            return Ok(());
+        }
         self.error.get_or_insert(error);
         Err(error)
     }
@@ -195,6 +220,14 @@ impl DrawList {
     }
 
     pub fn clip_push(&mut self, x: i32, y: i32, w: i32, h: i32) -> Result<(), DrawListError> {
+        let lim = (MAX_EXTENT * 4) as i32;
+        let bad = w < 0 || [x, y, w, h].iter().any(|v| v.unsigned_abs() > MAX_EXTENT * 4);
+        let (x, y, w, h) = if bad && self.skip_bad && self.error.is_none() {
+            self.skipped = self.skipped.saturating_add(1);
+            (x.clamp(-lim, lim), y.clamp(-lim, lim), w.clamp(0, lim), h.clamp(0, lim))
+        } else {
+            (x, y, w, h)
+        };
         if w < 0
             || h < 0
             || [x, y, w, h]
@@ -484,6 +517,18 @@ impl DrawList {
         )
     }
 
+    /// Anti-aliased (`true`) or pixel-raster lines and triangles for what follows.
+    pub fn line_smooth(&mut self, on: bool) -> Result<(), DrawListError> {
+        self.push(
+            Record {
+                op: OP_LINE_SMOOTH,
+                font: u32::from(on),
+                ..Record::default()
+            },
+            &[],
+        )
+    }
+
     /// Line width (pixels) for the lines that follow.
     pub fn line_width(&mut self, width: f64) -> Result<(), DrawListError> {
         if !(width.is_finite() && width > 0.0 && width as f32 <= MAX_LINE_WIDTH) {
@@ -688,6 +733,11 @@ pub fn validate(bytes: &[u8]) -> Result<Summary, DrawListError> {
                     .all(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]).is_finite())
                 {
                     return Err(BadArg);
+                }
+            }
+            OP_LINE_SMOOTH => {
+                if offset != 0 || count != 0 || font > 1 || f.iter().any(|v| *v != 0.0) {
+                    return Err(Malformed);
                 }
             }
             OP_LINE_WIDTH => {
@@ -1107,6 +1157,24 @@ mod tests {
     use super::*;
 
     const INK: [f64; 4] = [0.1, 0.2, 0.3, 1.0];
+
+    #[test]
+    fn lenient_lists_leave_out_only_the_bad_item() {
+        let mut strict = DrawList::new(800, 600, 1).unwrap();
+        assert_eq!(strict.rect([0.0, 0.0, f64::INFINITY, 1.0], INK), Err(DrawListError::BadArg));
+        assert_eq!(strict.finish(), Err(DrawListError::BadArg));
+        let mut l = DrawList::new(800, 600, 1).unwrap();
+        l.skip_invalid_items(true);
+        l.rect([0.0, 0.0, f64::INFINITY, 1.0], INK).unwrap();
+        l.clip_push(0, 0, -5, i32::MAX).unwrap();
+        l.rect([1.0, 2.0, 30.0, 40.0], INK).unwrap();
+        l.clip_pop().unwrap();
+        assert_eq!(l.skipped(), 2);
+        let s = validate(&l.finish().unwrap()).unwrap();
+        assert_eq!(s.records, 3, "clip push, good rect, clip pop");
+        // Bounds still fail closed.
+        assert_eq!(l.clip_pop(), Err(DrawListError::Unbalanced));
+    }
 
     fn sample() -> DrawList {
         let mut list = DrawList::new(800, 600, 1).unwrap();

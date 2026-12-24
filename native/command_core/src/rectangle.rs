@@ -322,6 +322,20 @@ impl RectangleState {
         })
     }
 
+    /// MEASURED `RectangleCmd.axis_constraint`: at the Width step after a typed length,
+    /// the cursor rides the far side (`c1 + length * x`, along the CPlane y).
+    pub fn width_axis(&self, cplane: &CPlane) -> Option<([f64; 3], [f64; 3])> {
+        if self.current_prompt() != Some(WIDTH_PROMPT) {
+            return None;
+        }
+        let len = self.typed_length()?;
+        let c1 = match self.args.first()? {
+            Arg::Point(p) => *p,
+            _ => return None,
+        };
+        Some(([0, 1, 2].map(|i| c1[i] + len * cplane.x[i]), cplane.y))
+    }
+
     fn typed_length(&self) -> Option<f64> {
         if self.mode != RectMode::Default {
             return None;

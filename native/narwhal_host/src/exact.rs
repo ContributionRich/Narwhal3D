@@ -50,6 +50,8 @@ pub struct Display {
     pub edges: Vec<Vec<P3>>,
     /// Each drawn edge's `TopExp::MapShapes` index (degenerate edges are not drawn).
     pub edge_ids: Vec<u32>,
+    /// Per edge: OCCT says it is a periodic surface's seam (drawn by no display mode).
+    pub edge_seams: Vec<bool>,
     pub isos: Vec<Vec<P3>>,
     /// Topological vertices in `TopExp::MapShapes` order.
     pub vertices: Vec<P3>,
@@ -91,6 +93,7 @@ pub fn tessellate(id: &str, source: &Source, units_per_pixel: f64) -> Result<Dis
             .collect(),
         edges: o.boundary_wires().map(|e| e.points.clone()).collect(),
         edge_ids: o.boundary_wires().map(|e| e.topology_index).collect(),
+        edge_seams: o.boundary_wires().map(|e| e.seam).collect(),
         isos: o.isos.iter().map(|e| e.points.clone()).collect(),
         vertices: o.vertices.clone(),
     })
@@ -456,6 +459,45 @@ pub fn nearest_face_radius(source: &Source, point: P3) -> Result<Option<FaceRadi
         center,
         axis,
     }))
+}
+
+/// `occt_backend.nearest_face_frame`: on the face of exact BinTools `bytes` nearest
+/// `point` (trim-aware BRepExtrema, geometry_core `nearest_face_v1` mode 1) the foot,
+/// `du`, `dv` and the outward normal, or `None` when no face query completes.
+#[cfg(feature = "exact")]
+pub fn nearest_face_frame(bytes: &[u8], point: P3) -> Result<Option<[P3; 4]>, String> {
+    extern "C" {
+        fn narwhal_geometry_core_nearest_face_v1(
+            data: *const u8,
+            length: usize,
+            mode: u32,
+            point: *const f64,
+            out: *mut f64,
+        ) -> i64;
+    }
+    let mut r = [0f64; 13];
+    let status = unsafe {
+        narwhal_geometry_core_nearest_face_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            1,
+            point.as_ptr(),
+            r.as_mut_ptr(),
+        )
+    };
+    if status < 0 {
+        return Err(format!("native nearest face refused ({status})"));
+    }
+    if status != 1 {
+        return Ok(None);
+    }
+    let v = |i: usize| [r[i], r[i + 1], r[i + 2]];
+    Ok(Some([v(0), v(3), v(6), v(9)]))
+}
+
+#[cfg(not(feature = "exact"))]
+pub fn nearest_face_frame(_: &[u8], _: P3) -> Result<Option<[P3; 4]>, String> {
+    Err("exact solids need the exact build".into())
 }
 
 #[cfg(not(feature = "exact"))]
@@ -853,6 +895,35 @@ pub fn face_plane(_: &Source, _: u32) -> Result<Option<[P3; 4]>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// User report (2026-12-21): a cylinder's circle edges looked polygonal next to
+    /// today's app. 0.75 px deflection alone gave ~10 degree segments on a 200 px circle;
+    /// display edges now also turn at most 5 degrees per segment (display only).
+    #[cfg(feature = "exact")]
+    #[test]
+    fn circular_solid_edges_turn_at_most_five_degrees_per_segment() {
+        let s = Source::Recipe(r#"{"kind":"cylinder","radius":10,"height":4}"#.into());
+        // A 200 px radius: 10 units at 0.05 units per pixel.
+        let d = tessellate("c", &s, 0.05).unwrap();
+        let mut circles = 0;
+        for (i, e) in d.edges.iter().enumerate() {
+            if d.edge_seams[i] || e.len() < 3 {
+                continue;
+            }
+            circles += 1;
+            for w in e.windows(3) {
+                let u = [w[1][0] - w[0][0], w[1][1] - w[0][1]];
+                let v = [w[2][0] - w[1][0], w[2][1] - w[1][1]];
+                let turn = (u[0] * v[1] - u[1] * v[0]).atan2(u[0] * v[0] + u[1] * v[1]);
+                assert!(
+                    turn.abs().to_degrees() <= 5.0 + 1e-6,
+                    "{} deg",
+                    turn.to_degrees()
+                );
+            }
+        }
+        assert_eq!(circles, 2, "both circle edges sampled");
+    }
 
     #[test]
     fn translate_composes_into_the_outer_xform_exactly() {

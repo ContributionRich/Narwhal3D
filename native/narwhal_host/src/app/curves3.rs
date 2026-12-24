@@ -1057,7 +1057,12 @@ impl App {
             return self.curve3_select_curve(&name);
         }
         match self.snapped(x, y) {
-            Some(s) => self.curve3_point(s.point),
+            Some(s) => {
+                self.hud
+                    .cmd
+                    .message(format!("> {}", super::world_pick_text(s.point)));
+                self.curve3_point(s.point)
+            }
             None => Changed::default(),
         }
     }
@@ -2029,6 +2034,36 @@ impl App {
         self.curve3_say(Some(msg))
     }
 
+    /// MEASURED `_CoilCmd.axis_constraint`: Helix/Spiral Vertical's axis end rides the
+    /// CPlane normal through the start.
+    pub(super) fn crv3_axis(&self) -> Option<(P3, P3)> {
+        let r = self.crv3.as_ref()?;
+        if !r.coil.vertical || r.proto.step_index != 1 {
+            return None;
+        }
+        match r.proto.args.first()? {
+            Arg::Point(p) => Some((*p, self.runner.cplane.z)),
+            _ => None,
+        }
+    }
+
+    /// The running curve tool's picked points (in-progress snap targets).
+    pub(super) fn crv3_picked(&self) -> Vec<P3> {
+        self.crv3
+            .as_ref()
+            .map(|r| {
+                r.proto
+                    .args
+                    .iter()
+                    .filter_map(|a| match a {
+                        Arg::Point(p) => Some(*p),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// `preview.py`'s live preview for the running command at `cursor` (display only).
     pub(super) fn curve3_preview(&self, cursor: P3) -> Option<Vec<Vec<P3>>> {
         let r = self.crv3.as_ref()?;
@@ -2352,7 +2387,7 @@ mod tests {
     /// rail's object id (the native host's object reference).
     fn rail(a: &mut App) -> String {
         typed(a, "Line\n0,0,0\n0,0,10\n");
-        assert_eq!(last(a), "Created line");
+        assert_eq!(last(a), "Created Line1");
         a.scene.doc.objects[0].id_string()
     }
 

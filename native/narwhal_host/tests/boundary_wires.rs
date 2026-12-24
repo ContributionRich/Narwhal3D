@@ -33,7 +33,15 @@ fn filleted_box_native_wires_are_exact_edges_plus_explicit_isos() {
         240.,
     );
     let current = scene.exact.get(&[1; 16]).unwrap();
-    let expected: Vec<_> = current.edges.iter().chain(&current.isos).collect();
+    // MEASURED (parity shade/kinds): today draws real edges only -- no isocurves, no
+    // seams. (This test used to expect the isocurves too.)
+    let expected: Vec<_> = current
+        .edges
+        .iter()
+        .zip(&current.edge_seams)
+        .filter(|(_, &seam)| !seam)
+        .map(|(e, _)| e)
+        .collect();
     assert_eq!(scene.wires.owner.len(), expected.len());
     for (k, expected) in expected.iter().enumerate() {
         let range = scene.wires.offsets[k] as usize..scene.wires.offsets[k + 1] as usize;
@@ -117,7 +125,7 @@ fn boundary_wire_runtime_patch_is_retired_from_all_build_and_gate_inputs() {
 }
 
 #[test]
-fn filleted_box_native_pixels_show_isos_but_no_render_triangle_diagonals() {
+fn filleted_box_native_pixels_show_no_isos_and_no_render_triangle_diagonals() {
     let recipe = r#"{"kind":"fillet","a":{"kind":"box","dx":10,"dy":10,"dz":10},"size":1,"edges":[1,2,3,4,5,6,7,8,9,10,11,12]}"#;
     let source = exact::Source::Master(exact::replay_flags(recipe, 1).unwrap());
     let mut scene = Scene::new(
@@ -157,15 +165,12 @@ fn filleted_box_native_pixels_show_isos_but_no_render_triangle_diagonals() {
             .max()
             .unwrap()
     };
-    // The top plane is x/y in [1,9], z=10. With one iso in each direction,
-    // its ONLY interior wires are x=5 and y=5. Shading on the plane is uniform;
-    // mesh diagonals through its interior must not appear as wire ink.
+    // The top plane is x/y in [1,9], z=10. Today draws no isocurves (parity
+    // shade/kinds), so the plane has NO interior wires: shading is uniform and
+    // neither isos nor mesh diagonals may appear as wire ink.
     for ix in 0..=60 {
         for iy in 0..=60 {
             let (x, y) = (2. + ix as f64 * 0.1, 2. + iy as f64 * 0.1);
-            if (x - 5.).abs() < 0.3 || (y - 5.).abs() < 0.3 {
-                continue;
-            }
             assert!(
                 contrast([x, y, 10.]) < 20,
                 "unexpected interior wire/render-triangle diagonal at {x},{y}"
@@ -173,7 +178,7 @@ fn filleted_box_native_pixels_show_isos_but_no_render_triangle_diagonals() {
         }
     }
     assert!(
-        contrast([5., 3., 10.]) > 20,
-        "control: the genuine interior iso must draw"
+        contrast([5., 3., 10.]) < 20,
+        "no isocurve at x = 5 (today draws none)"
     );
 }

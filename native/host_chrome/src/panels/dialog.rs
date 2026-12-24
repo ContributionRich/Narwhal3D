@@ -71,6 +71,12 @@ pub enum Outcome {
     Rebuild(narwhal_ui_core::rebuild_popup::Draft),
     /// The Print dialog's Print: the settings to print with.
     Print(super::print_dialog::PrintSettings),
+    /// The colour dialog's OK: the colour to apply.
+    Color([u8; 3]),
+    /// The Options window's OK: AutoSave minutes (0 = off) and recovery copies kept.
+    Options { minutes: i64, keep: i64 },
+    /// A one-field value dialog's OK: the field's text.
+    Value(String),
     /// The Units, Rebuild or Print dialog was cancelled.
     Cancelled,
 }
@@ -129,6 +135,28 @@ pub enum Dialog {
     Units(Units),
     Rebuild(Box<super::rebuild_dialog::Rebuild>),
     Print(Box<super::print_dialog::Print>),
+    Color(super::color_dialog::ColorDialog),
+    Options(super::options_dialog::OptionsDialog),
+    Value(ValueDialog),
+}
+
+/// A one-field dialog (Blender `invoke_props_dialog` with a label and one property, as
+/// today's status-bar "Absolute Tolerance > Custom…"): heading, a line of text, the
+/// field and OK. Enter is OK, Escape or a click outside the card cancels.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ValueDialog {
+    pub heading: String,
+    pub note: String,
+    pub label: String,
+    pub text: String,
+    hits: Vec<(Rect, ValueHit)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ValueHit {
+    Ok,
+    Card,
+    Outside,
 }
 
 const UNITS_W: f64 = 360.0; // OURS
@@ -138,6 +166,24 @@ const UNITS_GAP: f64 = 6.0; // OURS
 const UNITS_FONT: f64 = 12.0; // OURS
 
 impl Dialog {
+    /// Rebuild only (P-H7): Ctrl+A/C/X/V and Shift-selection keys for its fields.
+    /// Some(text): put it on the clipboard. Other dialogs ignore these.
+    pub fn edit_key(&mut self, kind: &str, text: &str, shift: bool) -> Option<String> {
+        match self {
+            Dialog::Rebuild(r) => r.edit(kind, text, shift),
+            _ => None,
+        }
+    }
+
+    /// A question with its own button labels (Cancel, No, Yes order).
+    pub fn question_labelled(heading: &str, body: &str, labels: [&str; 3]) -> Self {
+        let mut d = Self::question(heading, body);
+        if let Dialog::Question(q) = &mut d {
+            q.spec.labels = labels.map(str::to_owned);
+        }
+        d
+    }
+
     /// A question with Cancel / No / Yes (Yes is the primary, rightmost button).
     pub fn question(heading: &str, body: &str) -> Self {
         Dialog::Question(Question {
@@ -183,21 +229,40 @@ impl Dialog {
         })
     }
 
-    /// The question's heading, for the host's log and tests.
+    /// A one-field value dialog with `text` prefilled.
+    pub fn value(heading: &str, note: &str, label: &str, text: &str) -> Self {
+        Dialog::Value(ValueDialog {
+            heading: heading.into(),
+            note: note.into(),
+            label: label.into(),
+            text: text.into(),
+            hits: Vec::new(),
+        })
+    }
+
     /// A question's body text and its Cancel / No / Yes labels (None: not a question).
     pub fn question_text(&self) -> Option<(&str, &[String; 3])> {
         match self {
             Dialog::Question(q) => Some((&q.spec.body, &q.spec.labels)),
-            Dialog::Units(_) | Dialog::Rebuild(_) | Dialog::Print(_) => None,
+            Dialog::Units(_)
+            | Dialog::Rebuild(_)
+            | Dialog::Print(_)
+            | Dialog::Color(_)
+            | Dialog::Options(_)
+            | Dialog::Value(_) => None,
         }
     }
 
+    /// The question's heading, for the host's log and tests.
     pub fn heading(&self) -> &str {
         match self {
             Dialog::Question(q) => &q.spec.heading,
             Dialog::Units(_) => "Units and tolerances",
             Dialog::Rebuild(_) => "Rebuild",
             Dialog::Print(_) => "Print",
+            Dialog::Color(_) => "Layer Color",
+            Dialog::Options(_) => "Options",
+            Dialog::Value(v) => &v.heading,
         }
     }
 
@@ -234,6 +299,9 @@ impl Dialog {
             Dialog::Units(u) => u.paint(l, w, h, theme, scale, measure),
             Dialog::Rebuild(r) => r.paint(l, w, h, theme, scale),
             Dialog::Print(p) => p.paint(l, w, h, theme, scale),
+            Dialog::Color(c) => c.paint(l, w, h, theme, scale, measure),
+            Dialog::Options(o) => o.paint(l, w, h, theme, scale, measure),
+            Dialog::Value(v) => v.paint(l, w, h, theme, scale, measure),
         }
     }
 
@@ -244,6 +312,9 @@ impl Dialog {
             Dialog::Units(u) => u.event(input, height),
             Dialog::Rebuild(r) => r.event(input, height),
             Dialog::Print(p) => p.event(input, height),
+            Dialog::Color(c) => c.event(input, height),
+            Dialog::Options(o) => o.event(input, height),
+            Dialog::Value(v) => v.event(input, height),
         }
     }
 }
@@ -294,6 +365,129 @@ impl Question {
             Some(_) => Outcome::Answer(Answer::Cancel),
             None => Outcome::Pending,
         }
+    }
+}
+
+impl ValueDialog {
+    fn event(&mut self, input: &DialogInput, height: f64) -> Outcome {
+        let hit = |x: f64, y: f64| {
+            self.hits
+                .iter()
+                .rev()
+                .find(|(r, _)| r[0] <= x && x < r[2] && r[1] <= y && y < r[3])
+                .map(|(_, t)| *t)
+        };
+        match input {
+            DialogInput::Up { x, y } => match hit(*x, height - *y) {
+                Some(ValueHit::Ok) => Outcome::Value(self.text.clone()),
+                Some(ValueHit::Outside) => Outcome::Cancelled,
+                _ => Outcome::Pending,
+            },
+            DialogInput::Key(DialogKey::Enter) => Outcome::Value(self.text.clone()),
+            DialogInput::Key(DialogKey::Escape) => Outcome::Cancelled,
+            DialogInput::Key(DialogKey::Backspace) => {
+                self.text.pop();
+                Outcome::Pending
+            }
+            DialogInput::Key(DialogKey::Char(c)) => {
+                self.text.push(*c);
+                Outcome::Pending
+            }
+            _ => Outcome::Pending,
+        }
+    }
+
+    fn paint(
+        &mut self,
+        l: &mut DrawList,
+        w: f64,
+        h: f64,
+        t: ThemeId,
+        s: f64,
+        measure: &mut Measure,
+    ) -> Result<(), DrawListError> {
+        // MEASURED ui.py: `invoke_props_dialog(self, width=280)`.
+        let (pad, row, font) = (UNITS_PAD * s, UNITS_ROW * s, UNITS_FONT * s);
+        let cw = (280.0 * s).min(w - 2.0 * pad).max(1.0);
+        let ch = pad * 2.0 + 22.0 * s + 20.0 * s + row + UNITS_GAP * s + row;
+        let card = [
+            ((w - cw) / 2.0).round(),
+            ((h - ch) / 2.0).round(),
+            ((w + cw) / 2.0).round(),
+            ((h + ch) / 2.0).round(),
+        ];
+        let mut hits = vec![
+            ([0.0, 0.0, w, h], ValueHit::Outside),
+            (card, ValueHit::Card),
+        ];
+        l.rect(card, rgba(t, "BORDER_STRONG"))?;
+        l.rect(
+            [card[0] + 1.0, card[1] + 1.0, card[2] - 1.0, card[3] - 1.0],
+            rgba(t, "PANEL_BG"),
+        )?;
+        let (x0, x1) = (card[0] + pad, card[2] - pad);
+        let mut y = card[3] - pad - 22.0 * s;
+        l.text(
+            x0,
+            y + 4.0 * s,
+            13.0 * s,
+            0,
+            rgba(t, "TEXT_STRONG"),
+            self.heading.as_bytes(),
+        )?;
+        y -= 20.0 * s;
+        l.text(
+            x0,
+            y + 5.0 * s,
+            font,
+            0,
+            rgba(t, "TEXT_MUTED"),
+            self.note.as_bytes(),
+        )?;
+        y -= row;
+        let lw = measure(&self.label, font) + 10.0 * s;
+        l.text(
+            x0,
+            y + 8.0 * s,
+            font,
+            0,
+            rgba(t, "TEXT"),
+            self.label.as_bytes(),
+        )?;
+        let field = [x0 + lw, y, x1, y + row - 4.0 * s];
+        l.rect(field, rgba(t, "BORDER"))?;
+        l.rect(
+            [
+                field[0] + 1.0,
+                field[1] + 1.0,
+                field[2] - 1.0,
+                field[3] - 1.0,
+            ],
+            rgba(t, "FIELD_BG"),
+        )?;
+        l.text(
+            field[0] + 6.0 * s,
+            y + 8.0 * s,
+            font,
+            0,
+            rgba(t, "TEXT"),
+            self.text.as_bytes(),
+        )?;
+        y -= UNITS_GAP * s + row;
+        let ok = [x0, y, x1, y + row - 4.0 * s];
+        l.rect(ok, rgba(t, "ACCENT"))?;
+        let tw = measure("OK", font);
+        l.text(
+            (ok[0] + ok[2] - tw) / 2.0,
+            y + 8.0 * s,
+            font,
+            0,
+            rgba(t, "BAR_TEXT_STRONG"),
+            b"OK",
+        )?;
+        hits.push((ok, ValueHit::Ok));
+        self.hits = hits;
+        Ok(())
     }
 }
 
@@ -400,8 +594,7 @@ impl Units {
             ((h + ch) / 2.0).round(),
         ];
         let mut hits = vec![([0.0, 0.0, w, h], UnitsHit::Card)];
-        let mut scrim = rgba(t, "APP_BG");
-        scrim[3] = 0.55;
+        let scrim = modal_scrim(t);
         l.rect([0.0, 0.0, w, h], scrim)?;
         l.rect(card, rgba(t, "BORDER_STRONG"))?;
         l.rect(
@@ -513,7 +706,7 @@ impl Units {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn button(
+pub(crate) fn button(
     l: &mut DrawList,
     t: ThemeId,
     b: Rect,
@@ -547,6 +740,15 @@ fn button(
     )
 }
 
+/// MEASURED today's modal scrim (rebuild_popup.py `_palette`, a Save-changes pair:
+/// viewport 240 -> 171): rgb(18, 27, 41) at 31 % in Light, black at 56 % in Dark.
+pub(crate) fn modal_scrim(t: ThemeId) -> [f64; 4] {
+    match t {
+        ThemeId::Light => [18.0 / 255.0, 27.0 / 255.0, 41.0 / 255.0, 0.31],
+        _ => [0.0, 0.0, 0.0, 0.56],
+    }
+}
+
 /// A ui_core palette name (`question_dialog::draw_list`) as a theme colour.
 fn colour(t: ThemeId, v: &Value) -> Option<[f64; 4]> {
     let (name, alpha) = match v {
@@ -555,11 +757,7 @@ fn colour(t: ThemeId, v: &Value) -> Option<[f64; 4]> {
         _ => return None,
     };
     let mut c = match name {
-        "scrim" => {
-            let mut c = rgba(t, "APP_BG");
-            c[3] = 0.55;
-            return Some(c);
-        }
+        "scrim" => return Some(modal_scrim(t)),
         "panel" => rgba(t, "PANEL_BG"),
         "border_strong" => rgba(t, "BORDER_STRONG"),
         "text_strong" => rgba(t, "TEXT_STRONG"),

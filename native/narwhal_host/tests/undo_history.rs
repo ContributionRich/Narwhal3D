@@ -51,6 +51,15 @@ fn press(a: &mut App, t: narwhal_host_chrome::Target) {
     a.click((q[0] + q[2]) / 2.0, 800.0 - (q[1] + q[3]) / 2.0);
     paint(a);
 }
+fn has_toolbar_button(key: &str) -> bool {
+    let mut a = app();
+    a.enable_chrome().unwrap();
+    let c = a.hud.chrome.as_ref().unwrap();
+    let tabs = c.toolbar_tabs().iter().flat_map(|(_, b)| b.iter());
+    let flyouts = c.flyouts().values().flatten();
+    tabs.chain(flyouts)
+        .any(|b| b.command.as_deref() == Some(key) || b.right_command.as_deref() == Some(key))
+}
 fn chrome_history(a: &mut App, key: &str, toolbar: bool) {
     use narwhal_host_chrome::{content::MenuRow, Input, PointerButton, Target};
     if toolbar {
@@ -238,7 +247,14 @@ fn new_edit_after_undo_clears_redo() {
 
 #[test]
 fn keyboard_menu_toolbar_cancel_first_then_undo_same_history() {
+    // Routes: keyboard, Edit menu, and the toolbar when one carries Undo. Today's
+    // left toolbar (toolbar_data.SIDEBAR, c-ui-toolbars) has no Undo button -- only
+    // the unshown authored Standard category did -- so the toolbar route runs only
+    // when a shown button has it.
     for route in 0..3 {
+        if route == 2 && !has_toolbar_button("undo") {
+            continue;
+        }
         let mut a = app();
         edit(&mut a, "Line\n0,0,0\n2,0,0\n");
         a.width = 1280;

@@ -17,7 +17,7 @@
 
 use crate::document::{Face, Geometry, NurbsCurve, NurbsSurface, Object};
 use narwhal_host_document as hd;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Attributes for one NEW object of the next edit (Python `add_geometry`'s name and
 /// layer index, and a group it joins).
@@ -31,6 +31,9 @@ pub struct NewAttrs {
 
 pub struct Authority {
     pub doc: hd::Document,
+    /// An Untitled document opened from an interchange file: the project name its first
+    /// Save proposes (file_commands.OpenCmd: `app.suggested_name = root + EXT`).
+    pub suggested: Option<PathBuf>,
     /// A row-major affine transform applied by the next record to the objects it
     /// MODIFIES (Move, Rotate, Scale, Mirror): breps and meshes from a file are
     /// transformed exactly in the authority, not re-encoded.
@@ -55,6 +58,8 @@ pub struct Authority {
     pub pending_attrs: std::collections::VecDeque<NewAttrs>,
     /// New groups made by the next edit (indexed by [`NewAttrs::group`]), same Undo step.
     pub pending_groups: Vec<String>,
+    /// The Undo name of plain edits (the running command's; empty: "Edit").
+    pub edit_label: String,
 }
 
 fn err(e: hd::Error) -> String {
@@ -142,6 +147,8 @@ impl Authority {
             pending_edits: Vec::new(),
             pending_attrs: Default::default(),
             pending_groups: Vec::new(),
+            edit_label: String::new(),
+            suggested: None,
         })
     }
 
@@ -179,7 +186,28 @@ impl Authority {
         }
         .map_err(err)?;
         let mut doc = doc;
-        doc.rehome_loaded(path);
+        // MEASURED narwhal3d model.NarwhalModel.open: unnamed objects get app names, and a
+        // .3dm's plain breps and extrusions are adopted as exact masters (see
+        // host_document open_parity).
+        doc.assign_app_names();
+        if !is_narwhal(path) {
+            let (adopted, declined) = doc.adopt_exact_masters();
+            // bridge.rehydrate_document: a recorded master that could not be restored
+            // but whose own faces adopt is restored, not lost.
+            lost.retain(|line| {
+                !adopted.iter().any(|id| {
+                    line.contains(&format!("{id:?})")) || line.contains(&format!("object {id:?} "))
+                })
+            });
+            lost.extend(declined);
+        }
+        // MEASURED file_commands.OpenCmd._open: an interchange (.3dm) file opens as a NEW
+        // Untitled model; only a .narwhal project is adopted as the document's own file.
+        if is_narwhal(path) {
+            doc.rehome_loaded(path);
+        } else {
+            doc.rehome_untitled();
+        }
         let shown = display_cache(&doc)?;
         Ok((
             Self {
@@ -192,6 +220,8 @@ impl Authority {
                 pending_edits: Vec::new(),
                 pending_attrs: Default::default(),
                 pending_groups: Vec::new(),
+                edit_label: String::new(),
+                suggested: (!is_narwhal(path)).then(|| path.with_extension("narwhal")),
             },
             shown,
             lost,
@@ -210,6 +240,8 @@ impl Authority {
             pending_edits: Vec::new(),
             pending_attrs: Default::default(),
             pending_groups: Vec::new(),
+            edit_label: String::new(),
+            suggested: None,
         }
     }
 
@@ -610,7 +642,12 @@ impl Authority {
             object.id = id;
             objects.push(object);
         }
-        let mut t = self.doc.begin("Edit");
+        let label = if self.edit_label.is_empty() {
+            "Edit".to_string()
+        } else {
+            self.edit_label.clone()
+        };
+        let mut t = self.doc.begin(&label);
         for o in removed {
             if !added.iter().any(|a| a.id == o.id) {
                 t.delete_object(hd::Id(o.id)).map_err(err)?;
@@ -657,16 +694,12 @@ impl Authority {
     /// route). An Untitled or opened-`.3dm` document still saves as that `.3dm`
     /// (native policy kept: an open owner decision). Returns whether it was a copy.
     pub fn save_or_copy(&mut self, path: &Path) -> Result<bool, String> {
-        let project = self.doc.path().is_some_and(is_narwhal);
         if is_narwhal(path) {
             self.doc.save_narwhal(path).map_err(err)?;
             Ok(false)
-        } else if project {
+        } else {
             self.doc.save_3dm_copy(path).map_err(err)?;
             Ok(true)
-        } else {
-            self.doc.save_3dm(path).map_err(err)?;
-            Ok(false)
         }
     }
 
@@ -733,7 +766,7 @@ impl Authority {
     ) -> Result<String, String> {
         if !has_ext(path, &["dxf", "svg", "pdf", "ai", "cdr"]) {
             let n = self.import_named(path, name)?;
-            return Ok(format!("Imported {n} object(s) from {}", path.display()));
+            return Ok(import_summary(path, n));
         }
         let layer = self.layer()?;
         let mut t = self.doc.begin("Import");
@@ -749,9 +782,22 @@ impl Authority {
         }
     }
 
-    /// [`Authority::import`] moved by `offset` (the asset's own origin lands there), in
-    /// the same ONE Undo step. Exact objects move exactly (host_document transforms).
-    pub fn import_at(&mut self, path: &Path, offset: [f64; 3]) -> Result<usize, String> {
+    /// A Library asset inserted as Python `library_geometry._insert_prepared` places it:
+    /// the bottom-centre of its bounding box (x/y centre, lowest z) is mapped
+    /// plane-to-plane onto `plane` (`[origin, x, y, z]`, the view's construction plane)
+    /// with its origin moved to `point` when given. ONE Undo step; exact objects move
+    /// exactly (host_document transforms; a uniform scale is a similarity for masters). A
+    /// .3dm/.narwhal asset whose unit system differs from the document's is scaled by the
+    /// unit factor about the origin BEFORE the base is placed (Python scales the source
+    /// numbers into the destination units, then places). The box is the union of the
+    /// arrived objects' bounds in the file's own numbers: exact where an exact shape
+    /// exists, the vertex box for a mesh or point.
+    pub fn import_placed(
+        &mut self,
+        path: &Path,
+        point: Option<[f64; 3]>,
+        plane: [[f64; 3]; 4],
+    ) -> Result<usize, String> {
         let layer = self.layer()?;
         let step = has_ext(path, &["step", "stp"]);
         if !step && !has_ext(path, &["3dm", "narwhal"]) {
@@ -760,17 +806,48 @@ impl Authority {
                 path.display()
             ));
         }
-        let m = [
-            1.0, 0.0, 0.0, offset[0], 0.0, 1.0, 0.0, offset[1], 0.0, 0.0, 1.0, offset[2], 0.0, 0.0,
-            0.0, 1.0,
-        ];
-        let mut t = self.doc.begin("Import");
+        let mut t = self.doc.begin("Insert library asset");
+        let doc_units = t.document().units().0;
         let made = if step {
-            t.import_step(path, layer)
+            // STEP is read straight into the document's units
+            t.import_step(path, layer).map(|ids| (ids, 1.0))
         } else {
-            t.insert_file(path, None)
+            t.insert_file_with_units(path, None)
+                .and_then(|(ids, from)| {
+                    let factor = if from == doc_units {
+                        1.0
+                    } else {
+                        hd::Document::unit_scale(from, doc_units)?
+                    };
+                    Ok((ids, factor))
+                })
         };
-        let moved = made.and_then(|ids| {
+        let moved = made.and_then(|(ids, factor)| {
+            let mut lo = [f64::INFINITY; 3];
+            let mut hi = [f64::NEG_INFINITY; 3];
+            for id in &ids {
+                if let Ok(b) = t.document().placement_bounds(*id) {
+                    for k in 0..3 {
+                        lo[k] = lo[k].min(b[k]);
+                        hi[k] = hi[k].max(b[k + 3]);
+                    }
+                }
+            }
+            let base = if lo[0].is_finite() {
+                [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, lo[2]]
+            } else {
+                [0.0; 3]
+            };
+            let base = [base[0] * factor, base[1] * factor, base[2] * factor];
+            let mut m = placement(base, point.unwrap_or(plane[0]), plane);
+            if factor != 1.0 {
+                // placement * Scale(factor): scale the linear part, translation unchanged
+                for i in 0..3 {
+                    for j in 0..3 {
+                        m[i * 4 + j] *= factor;
+                    }
+                }
+            }
             for id in &ids {
                 let o = t.document().transformed_object(*id, &m)?;
                 t.replace_object(o)?;
@@ -1110,7 +1187,7 @@ fn has_ext(path: &Path, exts: &[&str]) -> bool {
 
 /// `.narwhal` (the app's package: OCCT masters byte for byte) or else `.3dm` (masters
 /// travel as their recipe and the triangulated proxy, as the app writes them).
-fn is_narwhal(path: &Path) -> bool {
+pub(crate) fn is_narwhal(path: &Path) -> bool {
     path.extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("narwhal"))
 }
@@ -1380,7 +1457,7 @@ pub fn annotation(a: &hd::display::Annotation) -> Geometry {
 }
 
 /// host_document's display geometry as the host draws it (None: not drawn yet).
-fn from_display(d: hd::display::DisplayGeometry) -> Option<Geometry> {
+pub(crate) fn from_display(d: hd::display::DisplayGeometry) -> Option<Geometry> {
     use hd::display::{DisplayGeometry as D, LoopKind};
     match d {
         D::Curve(c) => Some(Geometry::Curve(curve(&c))),
@@ -1695,6 +1772,36 @@ pub fn refresh_changed(
 
 #[cfg(test)]
 mod import_tests {
+    /// Import <file>.3dm prints today's message: the file's name (not its path) and the
+    /// names the file's Open gives its objects, counted (import_commands `_summary`).
+    #[test]
+    fn import_3dm_reports_the_apps_summary() {
+        if !narwhal_host_document::opennurbs_available() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("nw-host-import-sum-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sum.3dm");
+        narwhal_host_document::testing::write_fixture(&path).unwrap();
+        let mut a = super::Authority::new().unwrap();
+        let msg = a.import_message(&path).unwrap();
+        let n = a.doc.object_ids().len();
+        let head = format!("Imported {n} object(s) from sum.3dm: ");
+        assert!(msg.starts_with(&head), "{msg}");
+        assert!(
+            msg.contains("1 box, 1 circle"),
+            "sorted and lowercased: {msg}"
+        );
+        let mut total = 0;
+        for part in msg[head.len()..].split(", ") {
+            let (c, name) = part.split_once(' ').unwrap();
+            total += c.parse::<usize>().unwrap();
+            assert_eq!(name, name.to_lowercase(), "{msg}");
+        }
+        assert_eq!(total, n, "{msg}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Import <file>.dxf goes through host_document's DXF import, ONE Undo step, and
     /// prints the app's message.
     #[test]
@@ -1798,4 +1905,50 @@ pub fn layer_tree(doc: &hd::Document) -> Vec<(usize, usize)> {
             .map(|i| (i, 0)),
     );
     rows
+}
+
+/// Row-major 4x4 taking world-XY at `base` onto `plane`'s axes at `to`
+/// (rhino3dm `Transform.PlaneToPlane(Plane(base, Z), destination)`).
+pub(crate) fn placement(base: [f64; 3], to: [f64; 3], plane: [[f64; 3]; 4]) -> [f64; 16] {
+    let [_, x, y, z] = plane;
+    let mut m = [0.0; 16];
+    for i in 0..3 {
+        m[i * 4] = x[i];
+        m[i * 4 + 1] = y[i];
+        m[i * 4 + 2] = z[i];
+        m[i * 4 + 3] = to[i] - (x[i] * base[0] + y[i] * base[1] + z[i] * base[2]);
+    }
+    m[15] = 1.0;
+    m
+}
+
+/// MEASURED import_commands.py `_summary`: "Imported <n> object(s) from <file name>", and
+/// for a .3dm ": <count> <name lowercased>[s]" over the names its Open gives the file's
+/// objects (`assign_app_names`), sorted by name.
+pub fn import_summary(path: &Path, n: usize) -> String {
+    let file = path.file_name().map_or_else(
+        || path.display().to_string(),
+        |f| f.to_string_lossy().into_owned(),
+    );
+    let mut msg = format!("Imported {n} object(s) from {file}");
+    if has_ext(path, &["3dm"]) {
+        if let Ok(mut source) = hd::Document::open_3dm(path) {
+            source.assign_app_names();
+            let mut kinds = std::collections::BTreeMap::<String, usize>::new();
+            for id in source.object_ids() {
+                if let Some(o) = source.object(*id) {
+                    *kinds.entry(o.attributes.name.clone()).or_default() += 1;
+                }
+            }
+            let what: Vec<String> = kinds
+                .iter()
+                .map(|(b, c)| format!("{c} {}{}", b.to_lowercase(), if *c != 1 { "s" } else { "" }))
+                .collect();
+            if !what.is_empty() {
+                msg.push_str(": ");
+                msg.push_str(&what.join(", "));
+            }
+        }
+    }
+    msg
 }

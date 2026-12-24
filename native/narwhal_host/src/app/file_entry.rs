@@ -15,7 +15,7 @@ impl App {
     /// retain its original action/path when another drop or instance arrives.
     pub fn file_entry_busy(&self) -> bool {
         self.doc_prompt.is_some()
-            || self.loading.is_some()
+            || self.loading()
             || self.dialog_purpose.is_some()
             || self.runner.active_name().is_some()
     }
@@ -23,11 +23,10 @@ impl App {
         let result = if self.file_entry_busy() {
             Err("Open: finish or cancel the current command or save question first".into())
         } else {
-            match classify(&path) {
-                Ok(Kind::Open) => self.guard(super::unsaved::Replace::Open(Some(path))),
-                Ok(Kind::Import) => self.exchange("import", Some(path)),
-                Err(e) => Err(e),
-            }
+            // Today's app delivers an external file as `Open "<path>"` (launch/bootstrap
+            // _open_launch_file): it REPLACES the document after the unsaved-changes
+            // question; a foreign file opens as a new Untitled model.
+            classify(&path).and_then(|_| self.guard(super::unsaved::Replace::Open(Some(path))))
         };
         match result {
             Ok(s) | Err(s) if !s.is_empty() => self.hud.cmd.message(s),
@@ -48,7 +47,7 @@ impl App {
     /// the failure, also shown on the command line, so the process can report it.
     pub fn startup_import(&mut self, path: PathBuf) -> Result<(), String> {
         let r = match classify(&path) {
-            Ok(Kind::Import) => self.exchange("import", Some(path)).map(|_| ()),
+            Ok(Kind::Import) => self.open_foreign(&path).map(|m| self.hud.cmd.message(m)),
             Ok(Kind::Open) => Ok(()),
             Err(e) => Err(e),
         };
@@ -59,6 +58,194 @@ impl App {
         r
     }
 }
+impl App {
+    /// Open of any supported file: a `.narwhal` project or `.3dm` through the staged
+    /// loader, any other import format as a new model.
+    pub(super) fn open_any(&mut self, path: Option<PathBuf>) -> Result<String, String> {
+        match path {
+            Some(p) if classify(&p) == Ok(Kind::Import) => self.open_foreign(&p),
+            p => {
+                let opened = self.open_file(p.clone());
+                if let (Ok(_), Some(p)) = (&opened, &p) {
+                    self.recent_add(p);
+                }
+                opened
+            }
+        }
+    }
+
+    /// MEASURED file_commands.OpenCmd._open: an interchange file opens as a NEW Untitled
+    /// model (no Undo back to the previous one, unmodified) whose first Save proposes
+    /// `<stem>.narwhal`; the file joins the recent files.
+    pub(crate) fn open_foreign(&mut self, path: &std::path::Path) -> Result<String, String> {
+        if !path.exists() {
+            return Err(format!("Could not open {}: no such file", path.display()));
+        }
+        let fresh = crate::authority::Authority::new().map_err(|e| format!("Open: {e}"))?;
+        let previous = std::mem::replace(
+            &mut self.history,
+            crate::edit::History::with_authority(fresh),
+        );
+        let msg = match self.history.import_message(path) {
+            Ok(m) => m,
+            Err(e) => {
+                self.history = previous;
+                return Err(format!("Open: {e}"));
+            }
+        };
+        let a = self.history.authority.as_mut().expect("set above");
+        a.doc.clear_history();
+        let state = a.doc.edit_state();
+        a.doc.mark_saved(state);
+        a.suggested = Some(path.with_extension("narwhal"));
+        let shown = crate::authority::display_cache(&a.doc)?;
+        self.scene.replace_document(shown);
+        self.generation += 1;
+        self.recent_add(path);
+        Ok(msg)
+    }
+
+    /// MEASURED file_commands.IncrementalSaveCmd: a sequentially-numbered `.narwhal` copy
+    /// beside the document's file, never overwriting one (published by a hard link, or an
+    /// exclusive create); the document keeps its own file and its unsaved state.
+    pub(super) fn incremental_save(&mut self) -> Result<String, String> {
+        let current = self
+            .doc_file()
+            .ok_or("IncrementalSave: the model has no file yet -- save the model first")?;
+        let folder = current
+            .parent()
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_default();
+        let mut filename = current
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if current.extension().is_none() {
+            filename.push_str(".narwhal");
+        }
+        if !folder.is_dir() {
+            return Err(format!(
+                "IncrementalSave: the folder '{}' does not exist -- nothing was saved",
+                folder.display()
+            ));
+        }
+        let next_name = |folder: &std::path::Path| -> Result<String, String> {
+            let names: Vec<String> = std::fs::read_dir(folder)
+                .map_err(|e| format!("IncrementalSave: {e}"))?
+                .filter_map(|e| e.ok())
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect();
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            narwhal_pure_core::incremental_save::next_incremental_name(
+                &filename,
+                &names,
+                cfg!(windows),
+            )
+            .map_err(|e| format!("IncrementalSave: {e:?}"))
+        };
+        let first = next_name(&folder)?;
+        let (layout, views) = (self.scene.layout_json(), self.scene.document_views());
+        let a = self.history.authority.as_mut().expect("has a file");
+        a.doc.set_viewport_layout(&layout);
+        a.doc.set_viewport_views(views);
+        let (snapshot, _) = a
+            .doc
+            .narwhal_snapshot()
+            .map_err(|e| format!("IncrementalSave: {}", e.message()))?;
+        let temporary = folder.join(format!(
+            ".narwhal-incremental-{}-{}.narwhal",
+            std::process::id(),
+            self.generation
+        ));
+        let written = snapshot
+            .write(&temporary)
+            .map_err(|e| e.message().to_string())
+            .and_then(|_| {
+                let mut name = first.clone();
+                for attempt in 0..16 {
+                    if attempt > 0 {
+                        name = next_name(&folder)?;
+                    }
+                    let target = folder.join(&name);
+                    match std::fs::hard_link(&temporary, &target) {
+                        Ok(()) => return Ok(target),
+                        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                        Err(_) => {
+                            let file = std::fs::OpenOptions::new()
+                                .write(true)
+                                .create_new(true)
+                                .open(&target);
+                            match file {
+                                Ok(mut f) => {
+                                    let mut src = std::fs::File::open(&temporary)
+                                        .map_err(|e| e.to_string())?;
+                                    if let Err(e) = std::io::copy(&mut src, &mut f) {
+                                        let _ = std::fs::remove_file(&target);
+                                        return Err(e.to_string());
+                                    }
+                                    return Ok(target);
+                                }
+                                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                                Err(e) => return Err(e.to_string()),
+                            }
+                        }
+                    }
+                }
+                Err(
+                    "too many concurrent filename collisions while publishing incremental copy"
+                        .into(),
+                )
+            });
+        let _ = std::fs::remove_file(&temporary);
+        let published = written.map_err(|e| {
+            format!(
+                "IncrementalSave: could not save {}: {e}",
+                folder.join(&first).display()
+            )
+        })?;
+        Ok(format!(
+            "IncrementalSave: saved copy {} -- the current model is unchanged",
+            published.display()
+        ))
+    }
+
+    /// recent_add: the file joins the shared recent list (never breaks the command).
+    pub fn recent_add(&mut self, path: &std::path::Path) {
+        if let Some(store) = &self.recent_store {
+            let mut r = narwhal_startup::recent_files::RecentFiles::with_default_limit(store);
+            r.load();
+            let _ = r.add(path).and_then(|_| r.save());
+        }
+        self.refresh_recent_menu();
+    }
+
+    /// The recent files, newest first, that still exist.
+    pub fn recent_files(&self) -> Vec<PathBuf> {
+        self.recent_store.as_ref().map_or_else(Vec::new, |store| {
+            let mut r = narwhal_startup::recent_files::RecentFiles::with_default_limit(store);
+            r.load();
+            r.existing_items().into_iter().map(PathBuf::from).collect()
+        })
+    }
+
+    /// File > Recent File lists [`App::recent_files`]; a row runs `Open "<path>"`.
+    pub fn refresh_recent_menu(&mut self) {
+        let rows: Vec<(String, String)> = self
+            .recent_files()
+            .into_iter()
+            .map(|p| {
+                let label = p
+                    .file_name()
+                    .map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into());
+                (label, format!("Open \"{}\"", p.display()))
+            })
+            .collect();
+        if let Some(c) = self.hud.chrome.as_mut() {
+            c.set_recent_files(&rows);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -128,7 +315,7 @@ mod tests {
     }
     #[cfg(feature = "exact")]
     #[test]
-    fn b6_step_drop_imports_exact_solid_one_undo() {
+    fn b6_step_drop_opens_exact_solid_as_new_model() {
         let d = scratch("step");
         let step = d.join("圆 柱.step");
         let mut source = app();
@@ -159,8 +346,9 @@ mod tests {
         assert_eq!(m.summary["airtight"], serde_json::Value::Bool(true));
         let volume = m.summary["volume"].as_f64().unwrap();
         assert!((volume - std::f64::consts::PI * 16.0).abs() < 1e-9);
-        typed(&mut a, "Undo\n");
-        assert!(a.scene.doc.objects.is_empty());
+        // Today's app delivers the file as Open: a new Untitled model, nothing to Undo.
+        assert!(!a.is_dirty() && a.doc_file().is_none());
+        assert!(!a.history.authority.as_ref().unwrap().doc.can_undo());
         std::fs::remove_dir_all(d).unwrap();
     }
 

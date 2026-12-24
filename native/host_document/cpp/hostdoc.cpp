@@ -276,6 +276,7 @@ void put_attributes(Out& o, const ON_3dmObjectAttributes& a, const ONX_Model& m)
     o.color(a.m_plot_color);
     o.u8(static_cast<uint8_t>(a.PlotWeightSource()));
     o.f64(a.m_plot_weight_mm);
+    o.f64(a.LinetypePatternScale());
 }
 
 // A component's index by id (-1 for nil); a missing component is refused with `what`.
@@ -331,6 +332,7 @@ void take_attributes(In& in, ON_3dmObjectAttributes& a, const ONX_Model& model) 
     a.m_plot_color = in.color();
     a.SetPlotWeightSource(ON::PlotWeightSource(in.u8()));
     a.m_plot_weight_mm = in.f64();
+    a.SetLinetypePatternScale(in.f64());
 }
 
 void put_layer(Out& o, const ON_Layer& l) {
@@ -590,6 +592,10 @@ void nhd_free(void* p) { onfree(p); }
 
 void* nhd_new_model() {
     auto* m = new Model();
+    // MEASURED today's model.NarwhalModel.__init__: a new document is millimeters with
+    // the documented 0.01 mm absolute tolerance (a bare openNURBS model says 0.001).
+    m->model.m_settings.m_ModelUnitsAndTolerances.m_unit_system.SetUnitSystem(ON::LengthUnitSystem::Millimeters);
+    m->model.m_settings.m_ModelUnitsAndTolerances.m_absolute_tolerance = 0.01;
     m->model.AddDefaultLayer(L"Default", ON_Color::Black);
     return m;
 }
@@ -737,6 +743,118 @@ uint8_t* nhd_geometry_what(const uint8_t* bytes, size_t n, size_t* size, char** 
         ON_BoundingBox box = g->BoundingBox();
         for (int i = 0; i < 3; ++i) o.f64(box.m_min[i]);
         for (int i = 0; i < 3; ++i) o.f64(box.m_max[i]);
+        // Curve shape facts, as rhino3dm's IsCircle()/IsArc()/IsEllipse()/IsLinear()/
+        // IsPolyline() (ON_ZERO_TOLERANCE), TryGetCircle/TryGetArc(1e-9), IsRational,
+        // PolylineCurve.PointCount, PolyCurve.SegmentCount (narwhal3d bridge._curve_details).
+        if (const ON_Curve* c = ON_Curve::Cast(g.get())) {
+            // rhino3dm: IsCircle() = IsArc(tol) && arc.IsCircle(); TryGet*(1e-9).
+            uint8_t flags = 0;
+            ON_Arc probe;
+            if (c->IsArc(nullptr, &probe, ON_ZERO_TOLERANCE)) { flags |= 2; if (probe.IsCircle()) flags |= 1; }
+            if (c->IsEllipse(nullptr, nullptr, ON_ZERO_TOLERANCE)) flags |= 4;
+            if (c->IsLinear(ON_ZERO_TOLERANCE)) flags |= 8;
+            if (c->IsPolyline(nullptr, nullptr)) flags |= 16;
+            ON_NurbsCurve nc;
+            if (c->GetNurbForm(nc) >= 1 && nc.IsRational()) flags |= 32;
+            double center[3] = {0, 0, 0}, radius = -1;
+            ON_Arc arc;
+            if ((flags & 2) && c->IsArc(nullptr, &arc, 1e-9) && ((flags & 1) == 0 || arc.IsCircle())) {
+                for (int i = 0; i < 3; ++i) center[i] = arc.Center()[i];
+                radius = arc.Radius();
+            }
+            o.u8(flags);
+            for (double v : center) o.f64(v);
+            o.f64(radius);
+            const ON_PolylineCurve* pl = ON_PolylineCurve::Cast(c);
+            const ON_PolyCurve* pc = ON_PolyCurve::Cast(c);
+            o.i32(pl ? pl->PointCount() : -1);
+            o.i32(pc ? pc->Count() : -1);
+        }
+        // Extrusion facts (bridge._extrusion_rows): caps, profiles, path.
+        if (const ON_Extrusion* e = ON_Extrusion::Cast(g.get())) {
+            o.u8(e->IsCapped() == 3 || e->IsCapped() == 2 ? 1 : 0);  // top (end)
+            o.u8(e->IsCapped() == 3 || e->IsCapped() == 1 ? 1 : 0);  // bottom (start)
+            const int n = e->ProfileCount();
+            o.i32(n);
+            std::unique_ptr<ON_Curve> prof(n >= 1 ? e->Profile3d(0, 0.0) : nullptr);
+            o.str(prof ? ON_wString(prof->ClassId()->ClassName()) : ON_wString());
+            o.u8(prof && prof->IsClosed() ? 1 : 0);
+            const ON_PolyCurve* ppc = prof ? ON_PolyCurve::Cast(prof.get()) : nullptr;
+            o.i32(ppc ? ppc->Count() : -1);
+            for (int i = 0; i < 3; ++i) o.f64(e->PathStart()[i]);
+            for (int i = 0; i < 3; ++i) o.f64(e->PathEnd()[i]);
+        }
+        r = give(o.b, size);
+    });
+    return r;
+}
+
+// bridge.brep_data's raw input for a brep or extrusion (rhino3dm ToBrep(False) =
+// BrepForm()): every edge's ToNurbsCurve (ON_BrepEdge::NurbsCurve), every face's
+// ToNurbsSurface (GetNurbForm at 0.0) with homogeneous CVs (GetCV, as rhino3dm's Points),
+// m_bRev, and each loop's outer flag and trims (m_ei, m_bRev3d). Nothing is resampled.
+uint8_t* nhd_brep_data_raw(const uint8_t* bytes, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto g = typed_from<ON_Geometry>(Bytes(bytes, bytes + n), "geometry");
+        std::unique_ptr<ON_Brep> owned;
+        const ON_Brep* brep = ON_Brep::Cast(g.get());
+        if (!brep) {
+            if (const ON_Extrusion* e = ON_Extrusion::Cast(g.get())) owned.reset(e->BrepForm());
+            brep = owned.get();
+        }
+        if (!brep) throw std::runtime_error("not a brep or extrusion");
+        Out o;
+        o.u32(static_cast<uint32_t>(brep->m_E.Count()));
+        for (int i = 0; i < brep->m_E.Count(); ++i) {
+            std::unique_ptr<ON_NurbsCurve> nc(brep->m_E[i].NurbsCurve());
+            if (!nc) throw std::runtime_error("an edge has no NURBS form");
+            o.u32(static_cast<uint32_t>(nc->Degree()));
+            o.u8(nc->IsRational() ? 1 : 0);
+            o.u8(nc->IsPeriodic() ? 1 : 0);
+            o.u32(static_cast<uint32_t>(nc->CVCount()));
+            for (int k = 0; k < nc->CVCount(); ++k) {
+                ON_4dPoint p; nc->GetCV(k, p);
+                o.f64(p.x); o.f64(p.y); o.f64(p.z); o.f64(p.w);
+            }
+            o.u32(static_cast<uint32_t>(nc->KnotCount()));
+            for (int k = 0; k < nc->KnotCount(); ++k) o.f64(nc->Knot(k));
+        }
+        o.u32(static_cast<uint32_t>(brep->m_F.Count()));
+        for (int fi = 0; fi < brep->m_F.Count(); ++fi) {
+            const ON_BrepFace& f = brep->m_F[fi];
+            ON_NurbsSurface ns;
+            if (!f.GetNurbForm(ns, 0.0)) throw std::runtime_error("a face has no NURBS form");
+            o.u32(static_cast<uint32_t>(ns.Degree(0))); o.u32(static_cast<uint32_t>(ns.Degree(1)));
+            o.u32(static_cast<uint32_t>(ns.CVCount(0))); o.u32(static_cast<uint32_t>(ns.CVCount(1)));
+            o.u8(ns.IsRational() ? 1 : 0);
+            o.u8(f.m_bRev ? 1 : 0);
+            // kernel.facet_like_summary: the underlying surface IsPlanar() or degree <= 1
+            // in both directions (surface_is_bilinear).
+            const ON_Surface* us = f.SurfaceOf();
+            o.u8(us && us->IsPlanar() ? 1 : 0);
+            o.u8(us && us->Degree(0) <= 1 && us->Degree(1) <= 1 ? 1 : 0);
+            for (int i = 0; i < ns.CVCount(0); ++i)
+                for (int j = 0; j < ns.CVCount(1); ++j) {
+                    ON_4dPoint p; ns.GetCV(i, j, p);
+                    o.f64(p.x); o.f64(p.y); o.f64(p.z); o.f64(p.w);
+                }
+            for (int d = 0; d < 2; ++d) {
+                o.u32(static_cast<uint32_t>(ns.KnotCount(d)));
+                for (int k = 0; k < ns.KnotCount(d); ++k) o.f64(ns.Knot(d, k));
+            }
+            o.u32(static_cast<uint32_t>(f.m_li.Count()));
+            for (int li = 0; li < f.m_li.Count(); ++li) {
+                const ON_BrepLoop& loop = brep->m_L[f.m_li[li]];
+                o.u8(loop.m_type == ON_BrepLoop::outer ? 1 : 0);
+                o.u32(static_cast<uint32_t>(loop.m_ti.Count()));
+                for (int ti = 0; ti < loop.m_ti.Count(); ++ti) {
+                    const ON_BrepTrim& t = brep->m_T[loop.m_ti[ti]];
+                    o.i32(t.m_ei);
+                    o.u8(t.m_bRev3d ? 1 : 0);
+                }
+            }
+        }
         r = give(o.b, size);
     });
     return r;
@@ -831,6 +949,10 @@ static std::unique_ptr<ON_Geometry> exact_nurbs_form(std::unique_ptr<ON_Geometry
     }
     return g;  // points, point clouds and meshes transform exactly as they are
 }
+
+// The openNURBS version this library writes archives with (ON::Version(), as the
+// standalone object encoding records it next to the archive bytes).
+int nhd_opennurbs_version() { return static_cast<int>(ON::Version()); }
 
 uint8_t* nhd_geometry_transform(const uint8_t* bytes, size_t n, const double* m16, size_t* size, char** error) {
     uint8_t* r = nullptr;
@@ -1615,6 +1737,93 @@ int nhd_write_fixture(const char* path, char** error) {
         ON_wString text; ON_TextLog log(text);
         if (!model.Write(path, 8, &log)) throw std::runtime_error("fixture write failed: " + log_string(text));
     });
+}
+
+// ---- today's document-fragment clipboard (narwhal3d/document_clipboard.py) -----------
+// Its records are rhino3dm CommonObject.Encode archives: a standalone WriteObject buffer
+// plus the archive's 3dm and openNURBS versions. Only openNURBS reads and writes those.
+
+// The 3dm / openNURBS versions every archive_of buffer is written with.
+extern "C" void nhd_archive_versions(uint32_t* v3dm, uint32_t* von) {
+    *v3dm = archive_3dm_version;
+    *von = ON::Version();
+}
+
+// A layer (kind 0: [id, take_layer fields]), group (1: [id, name]) or material (2: [id,
+// name, diffuse, transparency, bitmap texture]) built from the host's fields and archived.
+extern "C" uint8_t* nhd_clip_component(uint32_t kind, const uint8_t* plan, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        In in{plan, n};
+        if (kind == 0) {
+            ON_Layer l; l.SetId(in.id()); take_layer(in, l);
+            r = give(archive_of(l), size);
+        } else if (kind == 1) {
+            ON_Group g; g.SetId(in.id()); g.SetName(in.str());
+            r = give(archive_of(g), size);
+        } else if (kind == 2) {
+            ON_Material m; m.SetId(in.id()); m.SetName(in.str()); m.SetDiffuse(in.color());
+            m.SetTransparency(in.f64());
+            const ON_wString texture = in.str();
+            if (!texture.IsEmpty() && m.AddTexture(texture, ON_Texture::TYPE::bitmap_texture) < 0)
+                throw std::runtime_error("openNURBS refused a material texture");
+            r = give(archive_of(m), size);
+        } else {
+            throw std::runtime_error("unknown clipboard component kind");
+        }
+    });
+    return r;
+}
+
+// Reads one record archive written with ITS versions (`v3dm`, `von`: any writer, e.g.
+// rhino3dm's archive3dm 60), never assuming the mirror's. kind 0: geometry, returned
+// re-archived as archive_of writes it; 1 layer [id, name, parent, color, visible, locked,
+// plot set, plot color, plot weight]; 2 group [id, name]; 3 material [id, name, diffuse,
+// transparency, texture].
+extern "C" uint8_t* nhd_clip_read(const uint8_t* bytes, size_t n, int v3dm, uint32_t von, uint32_t kind,
+                                  size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        // (Bogus versions such as rhino3dm's Decode refuses, 6..49, openNURBS' reader
+        // refuses itself -- MEASURED by the fragment test with no guard here.)
+        if (n == 0) throw std::runtime_error("empty record archive");
+        ON_Read3dmBufferArchive archive(n, bytes, false, v3dm, von);
+        archive.SetReferencedComponentIndexMapping(false);
+        for (const ON_UUID& id : annotation_styles()) list_style(archive, id);
+        ON_Object* raw = nullptr;
+        const int rc = archive.ReadObject(&raw);
+        std::unique_ptr<ON_Object> owned(raw);
+        if (rc != 1 || !owned) throw std::runtime_error("record archive read failed");
+        Out o;
+        if (kind == 0) {
+            const ON_Geometry* g = ON_Geometry::Cast(owned.get());
+            if (!g) throw std::runtime_error("record is not geometry");
+            r = give(archive_of(*g), size);
+            return;
+        } else if (kind == 1) {
+            const ON_Layer* l = ON_Layer::Cast(owned.get());
+            if (!l) throw std::runtime_error("record is not a layer");
+            o.id(l->Id()); o.str(l->Name()); o.id(l->ParentLayerId()); o.color(l->Color());
+            o.u8(l->IsVisible() ? 1 : 0); o.u8(l->IsLocked() ? 1 : 0);
+            o.u8(l->m_plot_color == ON_Color::UnsetColor ? 0 : 1);
+            o.color(l->m_plot_color == ON_Color::UnsetColor ? ON_Color::Black : l->m_plot_color);
+            o.f64(l->m_plot_weight_mm);
+        } else if (kind == 2) {
+            const ON_Group* g = ON_Group::Cast(owned.get());
+            if (!g) throw std::runtime_error("record is not a group");
+            o.id(g->Id()); o.str(g->Name());
+        } else if (kind == 3) {
+            const ON_Material* m = ON_Material::Cast(owned.get());
+            if (!m) throw std::runtime_error("record is not a material");
+            o.id(m->Id()); o.str(m->Name()); o.color(m->Diffuse()); o.f64(m->Transparency());
+            const int ti = m->FindTexture(nullptr, ON_Texture::TYPE::bitmap_texture);
+            o.str(ti >= 0 ? m->m_textures[ti].m_image_file_reference.FullPath() : ON_wString());
+        } else {
+            throw std::runtime_error("unknown clipboard record kind");
+        }
+        r = give(o.b, size);
+    });
+    return r;
 }
 
 }  // extern "C"

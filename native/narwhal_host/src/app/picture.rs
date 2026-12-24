@@ -37,6 +37,7 @@
 //! The help's other options ([`NOT_YET`]) are refused by name. The host renders the view
 //! offscreen when the frame is serviced ([`App::take_capture`]).
 use super::{App, Changed};
+use std::path::PathBuf;
 
 type P3 = [f64; 3];
 
@@ -164,9 +165,145 @@ pub(crate) fn rectangle(p: P3, q: P3, axes: [P3; 2], aspect: f64) -> Option<(P3,
     ))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Tests: (helper, cache folder) for this thread only.
+    pub(crate) static PDF_TEST: std::cell::RefCell<Option<(PathBuf, PathBuf)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The PDF Picture helper (narwhal-picture-pdf), as picture.prepare_image finds it, plus
+/// OURS: `NARWHAL_PICTURE_PDF` and the host executable's own folder (packaged builds).
+fn pdf_helper() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some((h, _)) = PDF_TEST.with(|t| t.borrow().clone()) {
+        return Some(h).filter(|p| p.is_file());
+    }
+    if let Some(p) = std::env::var_os("NARWHAL_PICTURE_PDF") {
+        return Some(PathBuf::from(p)).filter(|p| p.is_file());
+    }
+    let name = if cfg!(windows) {
+        "narwhal-picture-pdf.exe"
+    } else {
+        "narwhal-picture-pdf"
+    };
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let key = if cfg!(windows) {
+        "windows-x86_64"
+    } else {
+        "linux-x86_64"
+    };
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|d| d.join(name)));
+    exe_dir
+        .into_iter()
+        .chain([
+            root.join("runtime").join(key).join("bin").join(name),
+            root.join("native/picture_pdf/target/release").join(name),
+        ])
+        .find(|p| p.is_file())
+}
+
+/// Page 1 of a PDF as a PNG in persistent user data, and today's notice
+/// (picture.prepare_image: 20 s limit, validated result, never vector import).
+pub(crate) fn rasterize_pdf(path: &std::path::Path) -> Result<(PathBuf, String), String> {
+    let helper = pdf_helper()
+        .ok_or("Picture: PDF Picture rasterizer is not installed for this platform yet")?;
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| {
+            PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share")
+        });
+    #[allow(unused_mut)]
+    let mut cache = data.join("narwhal3d/picture-assets/pdf");
+    #[cfg(test)]
+    if let Some((_, c)) = PDF_TEST.with(|t| t.borrow().clone()) {
+        cache = c;
+    }
+    let mut child = std::process::Command::new(&helper)
+        .arg(path)
+        .arg(&cache)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Picture: PDF Picture: {e}"))?;
+    let start = std::time::Instant::now();
+    let status = loop {
+        if let Some(s) = child.try_wait().map_err(|e| format!("Picture: {e}"))? {
+            break s;
+        }
+        if start.elapsed() > std::time::Duration::from_secs(20) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Picture: PDF Picture: rasterization timed out".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    let mut out = String::new();
+    let mut err = String::new();
+    use std::io::Read as _;
+    if let Some(mut o) = child.stdout.take() {
+        let _ = o.by_ref().take(8192).read_to_string(&mut out);
+    }
+    if let Some(mut e) = child.stderr.take() {
+        let _ = e.by_ref().take(8192).read_to_string(&mut err);
+    }
+    if !status.success() {
+        let why = err.trim();
+        return Err(format!(
+            "Picture: PDF Picture: {}",
+            if why.is_empty() {
+                "rasterization refused"
+            } else {
+                why
+            }
+        ));
+    }
+    let bad = |why: &str| format!("Picture: invalid PDF Picture raster result: {why}");
+    let v: serde_json::Value = serde_json::from_str(&out).map_err(|e| bad(&e.to_string()))?;
+    let image = PathBuf::from(v["image"].as_str().ok_or_else(|| bad("image"))?);
+    let pages = v["pages"].as_u64().ok_or_else(|| bad("pages"))?;
+    let inches = [v["width_inches"].as_f64(), v["height_inches"].as_f64()];
+    let parent_ok = match (
+        image.parent().map(std::fs::canonicalize),
+        std::fs::canonicalize(&cache),
+    ) {
+        (Some(Ok(a)), Ok(b)) => a == b,
+        _ => false,
+    };
+    if !parent_ok
+        || image.extension().and_then(|e| e.to_str()) != Some("png")
+        || v["page"].as_u64() != Some(1)
+        || !(1..=10000).contains(&pages)
+        || !inches
+            .iter()
+            .all(|i| i.is_some_and(|i| i.is_finite() && i > 0.0 && i <= 200.0))
+    {
+        return Err(bad("invalid native PDF raster result"));
+    }
+    let mut notice = format!("PDF: using page 1 of {pages} as a raster reference picture");
+    if pages > 1 {
+        notice += &format!("; {} other page(s) not imported", pages - 1);
+    }
+    Ok((image, notice))
+}
+
 impl App {
     /// `Picture <path>`: read the image and ask for the first corner.
     pub(super) fn begin_picture(&mut self, path: std::path::PathBuf) -> Result<String, String> {
+        // picture.prepare_image: a PDF becomes its page-1 raster (announced), never vectors.
+        let (path, notice) = if path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("pdf"))
+        {
+            let (png, notice) = rasterize_pdf(&path)?;
+            (png, Some(notice))
+        } else {
+            (path, None)
+        };
         let bytes =
             std::fs::read(&path).map_err(|e| format!("Picture: {}: {e}", path.display()))?;
         let (w, h, rgba) =
@@ -188,6 +325,9 @@ impl App {
             axes: [cam.cplane[1], cam.cplane[2], cam.cplane[3]],
         });
         self.hud.cmd.set_last("Picture");
+        if let Some(n) = notice {
+            self.hud.cmd.message(n);
+        }
         Ok(FIRST.into())
     }
 
@@ -353,14 +493,36 @@ impl App {
 
     /// `Picture` with no path: waits for a typed path or Ctrl+V (MEASURED help: "Or,
     /// press Ctrl+V if there is an image stored in Clipboard").
+    /// OURS (native extra, kept beside today's chooser): with an image on the clipboard,
+    /// Picture offers it first; Enter then browses for a file as today's app does.
     pub(super) fn picture_source(&mut self) -> Result<String, String> {
         self.picture_wait = true;
         self.hud.cmd.set_last("Picture");
-        Ok("Picture: type the image path (PNG or JPEG), or press Ctrl+V to use the clipboard image".into())
+        if self.dialogs {
+            return Ok("Picture: press Ctrl+V to use the clipboard image, \
+                       or Enter to browse for a file (PNG, JPEG or PDF)"
+                .into());
+        }
+        Ok("Picture: type the image path (PNG, JPEG or PDF), or press Ctrl+V to use the clipboard image".into())
     }
 
     pub(super) fn picture_source_input(&mut self, line: &str) -> Changed {
         let path = line.trim().trim_matches('"');
+        if path.is_empty() && self.dialogs {
+            // Enter: today's chooser.
+            self.picture_wait = false;
+            let req = self.command_request("picture");
+            let Some(p) = req.and_then(|r| self.choose(r)) else {
+                self.hud.cmd.message("Picture cancelled");
+                return quiet();
+            };
+            let msg = self.begin_picture(p);
+            self.hud.cmd.message(match msg {
+                Ok(m) | Err(m) => m,
+            });
+            self.sync();
+            return quiet();
+        }
         if path.is_empty() {
             return self.picture_cancel();
         }
@@ -720,6 +882,92 @@ mod tests {
 
     /// `Picture` with no path waits; Ctrl+V takes the clipboard image (aspect kept,
     /// embedded under its content name); an empty clipboard says so and keeps waiting.
+    /// D09: a PDF is placed as its page-1 raster with today's notice; a refusing or
+    /// missing rasterizer is an explicit failure. With an image on the clipboard the
+    /// chooser waits: Ctrl+V uses it, Enter browses.
+    #[test]
+    fn pdf_pictures_and_the_clipboard_offer_beside_the_chooser() {
+        use super::super::file_dialogs::tests::{chooser_app, scratch};
+        use super::super::tests::{last, typed};
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("pdfpic");
+        let cache = dir.join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let png = crate::document::encode_png(2, 1, &[1u8, 2, 3, 255].repeat(2)).unwrap();
+        std::fs::write(dir.join("page.png"), &png).unwrap();
+        let helper = dir.join("helper.sh");
+        std::fs::write(
+            &helper,
+            format!(
+                "#!/bin/sh\ncase \"$1\" in *bad.pdf) echo 'encrypted PDF is not supported by Picture' >&2; exit 2;; esac\n\
+                 cp {page} \"$2/p1.png\"\n\
+                 echo '{{\"image\":\"'\"$2\"'/p1.png\",\"page\":1,\"pages\":3,\"width_inches\":8.5,\"height_inches\":4.25}}'\n",
+                page = dir.join("page.png").display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        PDF_TEST.with(|t| *t.borrow_mut() = Some((helper.clone(), cache.clone())));
+        let pdf = dir.join("drawing.pdf");
+        std::fs::write(&pdf, b"%PDF-1.4").unwrap();
+        let (mut a, asked) = chooser_app(vec![Some(pdf.clone()), None]);
+        typed(&mut a, "Picture\n");
+        assert_eq!(asked.borrow().len(), 1, "the chooser asked");
+        let said = a.hud.cmd.transcript().join("\n");
+        assert!(
+            said.contains("PDF: using page 1 of 3 as a raster reference picture; 2 other page(s) not imported"),
+            "{said}"
+        );
+        assert_eq!(a.picturing.as_ref().map(|p| p.aspect), Some(0.5));
+        typed(&mut a, "0,0,0\n4,1,0\n");
+        assert_eq!(a.scene.doc.pictures.len(), 1);
+        // Refused and missing rasterizers say so.
+        typed(
+            &mut a,
+            &format!("Picture {}\n", dir.join("bad.pdf").display()),
+        );
+        assert!(
+            last(&a).contains("encrypted PDF is not supported"),
+            "{}",
+            last(&a)
+        );
+        PDF_TEST.with(|t| *t.borrow_mut() = Some((dir.join("none"), cache.clone())));
+        typed(&mut a, &format!("Picture {}\n", pdf.display()));
+        assert!(
+            last(&a).contains("rasterizer is not installed"),
+            "{}",
+            last(&a)
+        );
+        PDF_TEST.with(|t| *t.borrow_mut() = None);
+        // An image on the clipboard: no chooser yet; Enter opens it (cancelled here).
+        struct Img;
+        impl crate::app::Clipboard for Img {
+            fn get(&mut self) -> Option<String> {
+                None
+            }
+            fn set(&mut self, _: String) {}
+            fn get_image(&mut self) -> Option<(u32, u32, Vec<u8>)> {
+                Some((1, 1, vec![9, 9, 9, 255]))
+            }
+        }
+        a.clipboard = Box::new(Img);
+        typed(&mut a, "Picture\n");
+        assert_eq!(
+            asked.borrow().len(),
+            1,
+            "no chooser while the clipboard image is offered"
+        );
+        assert!(
+            a.picture_wait && last(&a).contains("Ctrl+V"),
+            "{}",
+            last(&a)
+        );
+        typed(&mut a, "\n");
+        assert_eq!(asked.borrow().len(), 2, "Enter browses");
+        assert_eq!(last(&a), "Picture cancelled");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn ctrl_v_pictures_the_clipboard_image() {
         use super::super::tests::{four_views, typed};
@@ -985,8 +1233,9 @@ mod tests {
         a.scene.active = 0;
         let cam = &mut a.scene.views[0].camera;
         cam.target = [0.0; 3];
-        // A 50 mm lens on a 36 mm sensor sees 0.72 x 25 = 18 units across the larger side.
-        cam.distance = 25.0;
+        // A 50 mm lens on a 36 mm sensor at today's x2 viewport zoom sees
+        // 2 x 0.72 x 12.5 = 18 units across the larger side.
+        cam.distance = 12.5;
         (cam.width, cam.height) = (300.0, 200.0);
         a
     }
@@ -1028,6 +1277,9 @@ mod tests {
             assert!(last.starts_with("Captured the view"), "{options}: {last}");
             let (w, h, px) = crate::document::decode_png(&std::fs::read(&shot).unwrap()).unwrap();
             assert_eq!((w, h), size, "{options}");
+            // Today's framing (`Camera::region`) centres the view 1 px higher, and its
+            // 2 px wider region changes the scale by under 0.5 px across the quad.
+            let (y0, y1) = (y0 - 1, y1 - 1);
             let mut wrong = 0;
             for y in 0..h as i32 {
                 for x in 0..w as i32 {
@@ -1035,6 +1287,13 @@ mod tests {
                     let deep = x >= x0 + 2 && x < x1 - 2 && y >= y0 + 2 && y < y1 - 2;
                     let clear = x < x0 - 2 || x >= x1 + 2 || y < y0 - 2 || y >= y1 + 2;
                     if !deep && !clear {
+                        continue;
+                    }
+                    // The quad is a mesh of two triangles: its diagonal mesh wire (from
+                    // the top-right to the bottom-left corner) is drawn dark too.
+                    let (dx, dy) = ((x0 - x1) as f64, (y1 - y0) as f64);
+                    let off = ((x - x1) as f64 * dy - (y - y0) as f64 * dx).abs() / dx.hypot(dy);
+                    if deep && off < 2.5 {
                         continue;
                     }
                     let i = ((y * w as i32 + x) * 4) as usize;

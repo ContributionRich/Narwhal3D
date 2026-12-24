@@ -26,7 +26,6 @@ impl App {
         self.hud.choose_popup.is_some()
             || self.hud.prop_popup.is_some()
             || self.hud.osnap_popup.is_some()
-            || self.hud.layer_popup.is_some()
     }
 
     /// The open popup's anchor and its keyboard-reachable row count.
@@ -37,11 +36,8 @@ impl App {
         if let Some((at, rows)) = &self.hud.prop_popup {
             return Some((*at, rows.len()));
         }
-        if let Some((at, rows)) = &self.hud.osnap_popup {
-            return Some((*at, rows.len()));
-        }
-        let p = self.hud.layer_popup.as_ref()?;
-        Some((p.at, if p.menu { layer_popup::MENU.len() } else { 0 }))
+        let (at, rows) = self.hud.osnap_popup.as_ref()?;
+        Some((*at, rows.len()))
     }
 
     /// The keyboard-highlighted row of the open popup (none once it closed or another
@@ -57,9 +53,11 @@ impl App {
     /// Closes every HUD popup and forgets what it was for; nothing is chosen.
     pub(crate) fn close_popups(&mut self) {
         self.hud.choose_popup = None;
+        self.hud.choose_min_w = None;
+        self.hud.choose_menu = None;
+        self.hud.menu_tip = None;
         self.hud.prop_popup = None;
         self.hud.osnap_popup = None;
-        self.hud.layer_popup = None;
         self.hud.marks.choose_hover = None;
         self.choosing = None;
         self.view_menu = None;
@@ -70,8 +68,36 @@ impl App {
 
     /// The open popup's key handling: `Some` whenever a popup is open (it consumes
     /// every key), `None` otherwise.
-    pub(super) fn popup_key(&mut self, key: Key, _mods: u32, _text: &str) -> Option<Changed> {
+    pub(super) fn popup_key(&mut self, key: Key, mods: u32, text: &str) -> Option<Changed> {
         let (at, n) = self.popup_rows()?;
+        // A Blender-look menu's mnemonic letter chooses its row (MEASURED today: the
+        // underlined letters, Blender `ui_menu_block_set_keyaccels`).
+        if self.hud.menu_look().is_some() && mods & !narwhal_ui_core::routing::SHIFT == 0 {
+            let letter = match key {
+                Key::A => Some('a'),
+                Key::C => Some('c'),
+                Key::V => Some('v'),
+                Key::X => Some('x'),
+                Key::Y => Some('y'),
+                Key::Z => Some('z'),
+                Key::Other => {
+                    let mut it = text.chars();
+                    it.next()
+                        .filter(|c| c.is_ascii_alphabetic() && it.next().is_none())
+                }
+                _ => None,
+            };
+            if let Some(ch) = letter {
+                let rows = self.hud.choose_popup.as_ref().map(|p| p.1.clone())?;
+                return match crate::ui::menu_accel_row(&rows, ch) {
+                    Some(k) => {
+                        self.popup_row = Some((k, at));
+                        self.popup_key(Key::Ret, 0, "")
+                    }
+                    None => Some(Changed::default()),
+                };
+            }
+        }
         match key {
             Key::Esc => {
                 self.close_popups();
@@ -94,7 +120,12 @@ impl App {
                     return Some(Changed::default());
                 };
                 // Exactly the click on that row (the same pick routes, nothing else).
-                let r = layer_popup::menu_row(at, k);
+                // The choose popup's rows include separators and a header, so its
+                // own layout (scrolled) places row k; the others are uniform rows.
+                let r = match self.hud.choose_layout() {
+                    Some((_, boxes, _)) if k < boxes.len() => boxes[k],
+                    _ => layer_popup::menu_row(at, k),
+                };
                 let cursor = self.cursor;
                 let active = self.scene.active;
                 let c = self.press_with(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0, false, false);
@@ -197,7 +228,12 @@ mod tests {
         );
         assert_eq!(a.hud.cmd.text(), "abc", "the line kept its text");
         a.key(Key::Esc, 0, "");
-        assert_eq!(a.hud.cmd.text(), "");
+        assert_eq!(
+            a.hud.cmd.text(),
+            "abc",
+            "idle Esc keeps the text, like today"
+        );
+        a.hud.cmd.clear();
         next_line_runs(&mut a);
     }
 
@@ -264,6 +300,30 @@ mod tests {
         a.key(Key::Esc, 0, "");
         assert!(a.hud.choose_popup.is_none());
         assert_eq!(a.scene.selected, vec![0]);
+        next_line_runs(&mut a);
+    }
+
+    /// The Osnap popup draws its keyboard row highlighted (the frame bytes change
+    /// with the row), and Enter toggles that row like a click.
+    #[test]
+    fn osnap_popup_draws_its_keyboard_row() {
+        let mut a = app();
+        typed(&mut a, "Osnap\n");
+        assert!(a.hud.osnap_popup.is_some());
+        let plain = a.hud.encode(W, H, &mut mono).unwrap();
+        a.key(Key::Down, 0, "");
+        assert_eq!(a.hud.marks.popup_row, Some(0));
+        let lit = a.hud.encode(W, H, &mut mono).unwrap();
+        assert_ne!(plain, lit, "the keyboard row is drawn");
+        a.key(Key::Down, 0, "");
+        assert_eq!(a.hud.marks.popup_row, Some(1));
+        assert_ne!(
+            lit,
+            a.hud.encode(W, H, &mut mono).unwrap(),
+            "it follows the row"
+        );
+        a.key(Key::Esc, 0, "");
+        assert_eq!(a.hud.marks.popup_row, None);
         next_line_runs(&mut a);
     }
 }

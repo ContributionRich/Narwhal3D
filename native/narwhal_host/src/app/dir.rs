@@ -607,6 +607,7 @@ mod tests {
 
     fn said(a: &App, line: &str) -> bool {
         a.hud.cmd.transcript().join("\n").contains(line)
+            || a.prompts_seen.iter().any(|l| l.contains(line))
     }
 
     fn start_x(a: &App) -> f64 {
