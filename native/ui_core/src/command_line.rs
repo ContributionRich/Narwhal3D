@@ -62,6 +62,8 @@ pub struct CommandLine {
     /// Record QA-logged lines in `qa_emitted` (tests turn it on).
     pub qa_record: bool,
     pub qa_emitted: Vec<String>,
+    /// Lines are dropped while set: a command replaced by a shortcut ends silently.
+    pub muted: bool,
 }
 
 impl Default for CommandLine {
@@ -95,6 +97,7 @@ impl CommandLine {
             qa_held: 0,
             qa_record: false,
             qa_emitted: Vec::new(),
+            muted: false,
         }
     }
 
@@ -175,6 +178,9 @@ impl CommandLine {
     }
 
     pub fn message(&mut self, line: impl Into<String>) {
+        if self.muted {
+            return;
+        }
         self.history_selection.clear();
         let line = line.into();
         // Opt-in QA echo (the real-input parity harness compares console transcripts).

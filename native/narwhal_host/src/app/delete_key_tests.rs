@@ -151,3 +151,40 @@ fn welcome_request_or_close_asks_for_the_keyboard() {
     assert_eq!(w.poll_keyboard(), (None, false), "only once");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn press_key(a: &mut App, logical: WKey, code: KeyCode, mods: winit::keyboard::ModifiersState, text: Option<&str>) {
+    let p = Press {
+        text: text.map(str::to_owned),
+        mods,
+        ..Press::new(logical, code)
+    };
+    keys::press(a, &p);
+}
+
+/// QA run8 keys/during_command 03-06, MEASURED today (console.today.txt): F10 with nothing
+/// selected starts PointsOn; the Delete key and a display chord each start their command
+/// in place of the running one, silently (today's keymap runs `narwhal.run_command`,
+/// whose controller START replaces the active command with no "cancelled" line). The
+/// display chord then finishes, so typed "40,10,0" is an unknown command.
+#[test]
+fn shortcuts_replace_a_running_command_like_todays_keymap() {
+    use winit::keyboard::ModifiersState as M;
+    let mut a = four_views();
+    a.scene.active = 0;
+    typed(&mut a, "Box\n0,0,0\n20,20,0\n20\n");
+    typed(&mut a, "Polyline\n30,0,0\n40,0,0\n");
+    press_key(&mut a, WKey::Character("z".into()), KeyCode::KeyZ, M::CONTROL, Some("z"));
+    // Ctrl+Z cancelling Polyline is the owner's issue #1252 contract, not today's refusal.
+    typed(&mut a, "\u{1b}");
+    press_key(&mut a, WKey::Named(NamedKey::F10), KeyCode::F10, M::empty(), None);
+    press_key(&mut a, WKey::Named(NamedKey::Delete), KeyCode::Delete, M::empty(), None);
+    assert_eq!(last(&a), "Delete: Delete selected objects.");
+    press_key(&mut a, WKey::Character("w".into()), KeyCode::KeyW, M::CONTROL | M::ALT, None);
+    let t = a.hud.cmd.transcript();
+    let from = t.iter().rposition(|l| l.starts_with("Delete:")).unwrap();
+    assert!(!t[from..].iter().any(|l| l.contains("cancelled") || l.contains("finish or cancel")), "{t:?}");
+    assert_eq!(last(&a), "Top: Wireframe", "{t:?}");
+    typed(&mut a, "40,10,0\n");
+    assert_eq!(last(&a), "Unknown command: '40,10,0'  (type Help)");
+    assert_eq!(a.scene.doc.objects.len(), 1);
+}

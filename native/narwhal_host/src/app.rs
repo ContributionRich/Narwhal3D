@@ -4205,7 +4205,23 @@ impl App {
                 | Effect::Rigid { names, .. } => names.clone(),
                 _ => Vec::new(),
             };
+            // MEASURED (QA run8 lifecycle/cancel_midway 07, today's CircleCmd adds the
+            // curve without touching the selection): drawing a new object leaves the
+            // earlier selection selected.
+            let creates = matches!(
+                &effect,
+                Effect::Point(..)
+                    | Effect::Line(..)
+                    | Effect::Polyline(..)
+                    | Effect::Circle(..)
+                    | Effect::Arc(..)
+                    | Effect::Rectangle(..)
+            );
+            let prior = self.scene.selected_ids();
             let done = self.perform(effect);
+            if creates && matches!(&done, Ok((_, true))) && !prior.is_empty() {
+                self.scene.keep_after_rebuild = prior;
+            }
             if matches!(&done, Ok((_, true))) && !kept.is_empty() {
                 self.scene.keep_after_rebuild = self
                     .scene

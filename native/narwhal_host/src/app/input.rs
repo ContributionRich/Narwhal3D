@@ -131,17 +131,28 @@ impl App {
             return None;
         }
         // MEASURED today (QA run6 lifecycle/empty_doc 06): with nothing selected the key
-        // still starts Delete, which asks for objects.
-        if command == "Delete" && !idle_line {
+        // still starts Delete, which asks for objects. Text on the line owns the key.
+        if command == "Delete" && !self.hud.cmd.text().is_empty() {
             return None;
         }
-        if let Some(what) = self.busy() {
-            // OURS: a shortcut never interrupts a running command or a waiting prompt.
-            self.hud
-                .cmd
-                .message(format!("{command}: finish or cancel {what} first (Esc)"));
+        if self.picture_wait {
+            // OURS: a file dialog is open; nothing starts behind it.
+            self.hud.cmd.message(format!(
+                "{command}: finish or cancel a prompt (picture_wait) first (Esc)"
+            ));
             self.sync();
             return Some(redraw());
+        }
+        // MEASURED today (narwhal3d/ui.py NARWHAL_OT_run_command -> AppState.start_command
+        // -> command_core Machine::start, which Creates over the active command with no
+        // log and no on_cancel; QA run8 keys/during_command 04-05): a shortcut starts its
+        // command in place of a running one, silently.
+        let mut guard = 0;
+        while self.busy().is_some() && guard < 4 {
+            self.hud.cmd.muted = true;
+            self.key(Key::Esc, 0, "");
+            self.hud.cmd.muted = false;
+            guard += 1;
         }
         // Today's app echoes no "> name" for a shortcut; the command's help line shows.
         let mut c = self.run_name(command);
@@ -520,16 +531,14 @@ mod tests {
     }
 
     #[test]
-    fn a_shortcut_does_not_interrupt_a_running_command() {
+    fn a_shortcut_replaces_a_running_command_silently() {
+        // MEASURED today: run_command -> controller START creates over the active command.
         let mut a = app();
         typed(&mut a, "Line\n");
         assert!(a.shortcut("N", MOD_CTRL).is_some());
-        assert!(
-            last(&a).starts_with("New: finish or cancel Line"),
-            "{}",
-            last(&a)
-        );
-        assert!(a.prompt().starts_with("Start of line"));
+        let t = a.hud.cmd.transcript();
+        assert!(!t.iter().any(|l| l.contains("cancelled") || l.contains("finish or cancel")), "{t:?}");
+        assert!(!a.prompt().starts_with("Start of line"), "{}", a.prompt());
     }
 
     #[test]
@@ -580,6 +589,23 @@ mod tests {
         );
         typed(&mut a, "Radius\n");
         assert!(a.prompt().starts_with("Radius <2.500>"), "{}", a.prompt());
+    }
+
+    /// QA run8 lifecycle/cancel_midway 07: MEASURED today, a Circle created by a right
+    /// click at its radius prompt leaves the earlier selection (the box, with its Gumball)
+    /// selected.
+    #[test]
+    fn creating_a_circle_keeps_the_earlier_selection() {
+        let mut a = app();
+        typed(&mut a, "Box\n0,0,0\n2,2,0\n2\n");
+        a.scene.selected = vec![0];
+        a.sync();
+        typed(&mut a, "Circle\n0,8,0\n");
+        a.right_click();
+        assert_eq!(last(&a), "Created Circle1 (r=1)");
+        assert_eq!(a.scene.selected, vec![0], "{:?}", a.hud.cmd.transcript());
+        typed(&mut a, "Circle\n0,12,0\n3\n");
+        assert_eq!(a.scene.selected, vec![0]);
     }
 
     #[test]
