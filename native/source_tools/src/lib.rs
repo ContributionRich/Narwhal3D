@@ -19,6 +19,7 @@ pub mod python_retirement;
 pub mod python_sdk;
 pub mod registry_mutations;
 pub mod runtime_libs;
+pub mod selection_activate;
 pub mod selection_core;
 mod strict_json;
 pub mod ui_asset_admission;
@@ -1512,7 +1513,6 @@ pub fn dispatch(request: &Value) -> Result<Value, String> {
         "ui_core_probe_child" => ui_core_probe::probe_child(request)?,
         "ui_offline_package" => ui_offline_package::dispatch(request)?,
         "geometry_artifact_receipt" => geometry_artifact_receipt::dispatch(request)?,
-        "selection_core" => selection_core::dispatch(request)?,
         "ui_export_prepare" => ui_export_orchestrator::dispatch(request)?,
         "ui_clean_env" => json!(ui_export_orchestrator::clean_env(Path::new(
             request["home"].as_str().ok_or("home argument missing")?

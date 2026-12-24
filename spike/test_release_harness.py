@@ -137,7 +137,6 @@ NEW_SOURCES = (
     'native/document_observer/test_master_lifetime.py',
     'native/document_observer/test_master_lifetime_admission.py',
     'native/document_observer/test_master_lifetime_product.py',
-    "spike/snap_clip_abi_witness.c",
 
     'native/automation_core/Cargo.toml', 'native/automation_core/Cargo.lock',
     'native/automation_core/src/main.rs', 'native/automation_core/src/protocol.rs',
