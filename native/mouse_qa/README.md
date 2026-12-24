@@ -21,3 +21,11 @@ MEASURED limits (2026-12-21):
 - today's top command/toolbar strip paints blank on these screens (cause not found; also on a
   KWin-managed 2560x1440 screen), so the command line is not compared visually.
 - today's menus close on an XTEST release with no motion; menus.qa snaps while pressed.
+
+Native GUI gate (no Blender, `run_tests.sh` group `native-gui`): `bin/native-gate.sh OUTDIR` runs
+`scenarios/gate/*.qa` against the native host alone on its own hidden screen -- Box from typed
+points, click-select, SaveAs `.3dm`, reopen in a fresh host, `What` -- and fails on any
+`expectlog` / `expectpixel` / `expectcolor` / `golden` assertion. Goldens live in `goldens/`;
+`QA_UPDATE_GOLDENS=1` rewrites them (review the PNGs before committing).
+`NW_NO_BLENDER=1 ./run_tests.sh` runs every suite that does not need the Blender runtime and
+reports the rest as `SKIPPED (no Blender runtime)`, never as passed.

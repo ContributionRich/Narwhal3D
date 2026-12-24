@@ -1,0 +1,37 @@
+# Native GUI gate, session 1 (bin/native-gate.sh prepends window/out/applog/goldens lines and
+# substitutes @@FILE@@). UI ready, chrome key pixels, Box by typed points, click-select, SaveAs.
+expectlog 60000 first presentation released (ui-ready)
+resize 1280 800
+settle 8000
+# Chrome: menu bar, the selected Standard toolbar tab, the command area, a Top viewport cell.
+expectpixel 200 12 505d6c 10
+expectpixel 30 50 266ce2 10
+expectpixel 60 100 f7f9fc 6
+expectpixel 300 300 aab5c1 10
+snap 00-ready
+move 337 300
+sleep 200
+click 1
+type Box
+sleep 400
+key Return
+type 0,0,0
+key Return
+type 40,30,0
+key Return
+type 20
+key Return
+expectlog 10000 Created Box1
+snap 01-box
+golden box-perspective 825 200 160 120 24 2
+# Click the box in Perspective: the selection outline and gumball draw.
+move 890 265
+sleep 200
+click 1
+snap 02-selected
+expectcolor 825 200 160 120 d8c27d 24 0.5
+key Escape
+type SaveAs @@FILE@@
+key Return
+expectlog 15000 Exported 1 object(s) to @@FILE@@
+snap 03-saved

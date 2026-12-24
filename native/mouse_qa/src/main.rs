@@ -29,12 +29,21 @@
 //! out DIR / step NAME / snap NAME   scenario steps: settle then save DIR/NAME.png with timings
 //! applog FILE                save the lines FILE gains between snaps as <out>/<snap>.log
 //! echo TEXT                    print a label
+//! expectpixel X Y RRGGBB TOL   fail unless that pixel is within TOL per channel
+//! expectcolor X Y W H RRGGBB TOL MINPCT   fail unless >= MINPCT % of the region is that colour
+//! goldens DIR                  directory of golden region PNGs
+//! golden NAME X Y W H FUZZ MAXPCT   fail when > MAXPCT % of the region differs from DIR/NAME.png
+//!                              by more than FUZZ (QA_UPDATE_GOLDENS=1 rewrites the golden)
+//! expectlog MS TEXT            fail unless the applog file contains TEXT within MS
 //! ```
 //!
 //! Output lines start with `RESULT` for anything measured so logs are greppable.
 
+mod check;
+
 #[cfg(target_os = "linux")]
 mod imp {
+    use super::check;
     use std::collections::HashMap;
     use std::io::Read;
     use std::time::{Duration, Instant};
@@ -64,6 +73,7 @@ mod imp {
         /// Named rectangles (x y w h, window-relative) so one scenario runs on apps
         /// with different layouts: `@name` is the centre, `@name:fx:fy` a fraction.
         anchors: HashMap<String, [i32; 4]>,
+        goldens: String,
         out: String,
         step_t: Option<Instant>,
         /// App log followed per snap: the lines it gained are saved beside the shot.
@@ -152,6 +162,7 @@ mod imp {
                 ox: 0,
                 oy: 0,
                 anchors: HashMap::new(),
+                goldens: String::new(),
                 out: ".".into(),
                 step_t: None,
                 applog: None,
@@ -307,6 +318,14 @@ mod imp {
                 h = h.wrapping_mul(0x100000001b3);
             }
             h
+        }
+        /// A window-relative region as RGB.
+        fn region_rgb(&self, x: i32, y: i32, w: i32, h: i32) -> Result<Vec<u8>, String> {
+            if w <= 0 || h <= 0 {
+                return Err(format!("empty region {w}x{h}"));
+            }
+            let d = self.grab(x as i16, y as i16, w as u16, h as u16)?;
+            Ok(d.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0]]).collect())
         }
         fn shot(&self, path: &str, x: i16, y: i16, w: u16, h: u16) -> Result<(), String> {
             let d = self.grab(x, y, w, h)?;
@@ -736,6 +755,99 @@ mod imp {
                     println!("RESULT alive {pid} state={state}");
                 }
                 "echo" => println!("== {rest}"),
+                "expectpixel" => {
+                    let want = check::parse_hex(a.get(2).ok_or("expectpixel: colour")?)?;
+                    let got = self.region_rgb(n(0)?, n(1)?, 1, 1)?;
+                    let ok = check::near(&got, want, n(3)? as u8);
+                    println!(
+                        "RESULT expectpixel {} {} got={:02x}{:02x}{:02x} {}",
+                        n(0)?,
+                        n(1)?,
+                        got[0],
+                        got[1],
+                        got[2],
+                        if ok { "PASS" } else { "FAIL" }
+                    );
+                    if !ok {
+                        return Err(format!("expectpixel: {rest}: got {got:?}"));
+                    }
+                }
+                "expectcolor" => {
+                    let want = check::parse_hex(a.get(4).ok_or("expectcolor: colour")?)?;
+                    let min: f64 = a
+                        .get(6)
+                        .ok_or("expectcolor: MINPCT")?
+                        .parse()
+                        .map_err(|e| format!("expectcolor: {e}"))?;
+                    let rgb = self.region_rgb(n(0)?, n(1)?, n(2)?, n(3)?)?;
+                    let pct = 100.0 * check::colour_fraction(&rgb, want, n(5)? as u8);
+                    let ok = pct >= min;
+                    println!(
+                        "RESULT expectcolor {rest} got={pct:.3}% {}",
+                        if ok { "PASS" } else { "FAIL" }
+                    );
+                    if !ok {
+                        return Err(format!("expectcolor: {rest}: only {pct:.3}%"));
+                    }
+                }
+                "goldens" => self.goldens = rest.trim().to_string(),
+                "golden" => {
+                    let name = a.first().ok_or("golden: name")?;
+                    let (x, y, w, h) = (n(1)?, n(2)?, n(3)?, n(4)?);
+                    let fuzz = n(5)? as u8;
+                    let max: f64 = a
+                        .get(6)
+                        .ok_or("golden: MAXPCT")?
+                        .parse()
+                        .map_err(|e| format!("golden: {e}"))?;
+                    if self.goldens.is_empty() {
+                        return Err("golden without goldens DIR".into());
+                    }
+                    let path = std::path::Path::new(&self.goldens).join(format!("{name}.png"));
+                    let rgb = self.region_rgb(x, y, w, h)?;
+                    if std::env::var("QA_UPDATE_GOLDENS").as_deref() == Ok("1") {
+                        check::write_png_rgb(&path, w as u32, h as u32, &rgb)?;
+                        println!("RESULT golden {name} UPDATED {}", path.display());
+                    } else {
+                        let (gw, gh, g) = check::read_png_rgb(&path)?;
+                        let res = if (gw, gh) == (w as u32, h as u32) {
+                            check::compare(&rgb, &g, fuzz, max / 100.0)
+                        } else {
+                            check::Golden::Mismatch { bad: 0, total: 0 }
+                        };
+                        println!("RESULT golden {name} {res:?}");
+                        if let check::Golden::Mismatch { bad, total } = res {
+                            if !self.out.is_empty() {
+                                let p = std::path::Path::new(&self.out)
+                                    .join(format!("{name}.actual.png"));
+                                check::write_png_rgb(&p, w as u32, h as u32, &rgb)?;
+                            }
+                            return Err(format!("golden {name}: {bad}/{total} pixels differ (golden {gw}x{gh}, region {w}x{h})"));
+                        }
+                    }
+                }
+                "expectlog" => {
+                    let (ms, text) = rest.trim().split_once(' ').ok_or("expectlog: MS TEXT")?;
+                    let ms: u64 = ms.parse().map_err(|e| format!("expectlog: {e}"))?;
+                    let (lp, _) = self.applog.clone().ok_or("expectlog without applog")?;
+                    let t = Instant::now();
+                    loop {
+                        if std::fs::read_to_string(&lp)
+                            .unwrap_or_default()
+                            .contains(text)
+                        {
+                            println!(
+                                "RESULT expectlog PASS {} ms: {text}",
+                                t.elapsed().as_millis()
+                            );
+                            break;
+                        }
+                        if t.elapsed() > Duration::from_millis(ms) {
+                            return Err(format!("expectlog: not in {lp} after {ms} ms: {text}"));
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                }
                 other => return Err(format!("unknown command {other}")),
             }
             self.sync();
