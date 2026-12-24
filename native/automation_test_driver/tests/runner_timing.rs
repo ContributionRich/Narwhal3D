@@ -393,8 +393,9 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // pyret-b: - spike/test_catenary_modes.py (catenary.rs mode unit tests; adapter checks in
 // spike/test_catenary_owned.py).
 // #1237: - spike/test_native_fillet.py (its adapter is retired; command_core/tests/fillet.rs).
+// g46: pin covers both reviewed removals above (pyret-b and #1237).
 const REVIEWED_DISPATCH_SHA: &str =
-    "cd11fe5ce937cd5955143ffd2b2dee8f42c7214b19fc7f929078b71f637698ce";
+    "b6d9f6c5535a7998f07aa5533a1be1db3dff1e556191a889e1868f0facfd96a4";
 // g45 #1320: geometry-core release cargo suites carry NARWHAL_OCCT_SOURCE_DIR/LIB_DIR.
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
@@ -425,7 +426,7 @@ const REVIEWED_DISPATCH_SHA: &str =
 // g37-hooks: + native hooks harness (R1-R3) and the R4 command-bar UI-core paint suite.
 // #381: + Rust UI-core gumball policy suite.
 // #1051: + curve offset/split/trim modeling batch host suite (BLENDER_SUITES).
-const REVIEWED_ADDITIONS: [&str; 159] = [
+const REVIEWED_ADDITIONS: [&str; 158] = [
     r#"    run "Rust welcome entry build" cargo +1.95.0 build --release \
         --manifest-path native/welcome/Cargo.toml --locked --offline
 "#,
