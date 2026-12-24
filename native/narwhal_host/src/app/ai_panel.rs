@@ -6,13 +6,13 @@
 //! document. A proposed change waits for Approve; an approved batch is one Undo record.
 
 use super::{App, Changed};
-use crate::ai::{AiConfig, Assistant, Transport, PROVIDERS};
+use crate::ai::{AiConfig, Assistant, PROVIDERS, Transport};
+use narwhal_host_chrome::Action as ChromeAction;
 use narwhal_host_chrome::panels::ai::AiKey;
 use narwhal_host_chrome::panels::dialog::DialogKey;
-use narwhal_host_chrome::Action as ChromeAction;
 use narwhal_host_document as hd;
 use narwhal_ui_core::routing::Key;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::sync::Arc;
 
 fn redraw() -> Changed {
@@ -730,7 +730,7 @@ pub fn service_ai_capture(app: &mut App, gpu: &crate::render::Gpu) -> Option<Cha
 mod tests {
     use super::super::tests::app;
     use super::*;
-    use crate::ai::tests::{wire, Fake};
+    use crate::ai::tests::{Fake, wire};
     use narwhal_host_chrome::DockTab;
     use serde_json::json;
     use std::sync::Mutex;
@@ -922,6 +922,93 @@ mod tests {
         assert!(a.hud.chrome_state.ai.review.is_none());
     }
 
+    /// Sphere, cylinder and cone steps of an AI batch (MEASURED ai_modeling._construct:
+    /// bridge.make_sphere / make_cylinder / make_cone along world +Z) are exact OCCT
+    /// recipe solids -- airtight, exactly their analytic faces, closed-form volumes --
+    /// approved as ONE Undo record; nothing is tessellated into geometry.
+    #[test]
+    fn ai_batch_spheres_cylinders_and_cones_are_exact_solids() {
+        let mut a = app();
+        a.hud.chrome_state.dock_tab = DockTab::AiAssistant;
+        a.ai_action(&ChromeAction::AiToggleSettings).unwrap();
+        a.ai_action(&ChromeAction::AiToggleConsent).unwrap();
+        a.hud.chrome_state.ai.model = "m".into();
+        a.ai_action(&ChromeAction::AiSaveSettings).unwrap();
+        let step = |id: &str, action: Value| json!({"id":id,"name":id,"publish":true,"replace":null,"action":action});
+        let batch = json!({"label":"Parts","steps":[
+            step("S", json!({"op":"sphere","center":[1,2,3],"radius":2})),
+            step("Y", json!({"op":"cylinder","center":[10,0,0],"radius":1,"height":4})),
+            step("C", json!({"op":"cone","center":[20,0,1],"radius":3,"height":2})),
+        ]});
+        let fake = Arc::new(Fake(
+            Mutex::new(vec![
+                wire("Done.", &[]),
+                wire("Building.", &[("m", "narwhal_model", batch)]),
+            ]),
+            Mutex::new(Vec::new()),
+        ));
+        a.ai_transport = Some(fake.clone());
+        a.hud.chrome_state.ai.message = "parts".into();
+        a.ai_action(&ChromeAction::AiSend).unwrap();
+        settle(&mut a);
+        let p = &a.hud.chrome_state.ai;
+        assert!(p.review.is_some(), "{:?}", p.lines);
+        assert_eq!(objects(&a), 0, "nothing before Approve");
+        let undos = a.history.authority.as_ref().unwrap().doc.undo_count();
+        a.ai_action(&ChromeAction::AiDecide(true)).unwrap();
+        let auth = a.history.authority.as_ref().unwrap();
+        assert_eq!(
+            auth.doc.undo_count(),
+            undos + 1,
+            "one Undo record {:?}",
+            a.hud.chrome_state.ai.lines
+        );
+        assert_eq!(
+            auth.doc.object_ids().len(),
+            3,
+            "{:?}",
+            a.hud.chrome_state.ai.lines
+        );
+        let pi = std::f64::consts::PI;
+        let want = [
+            (
+                "S",
+                json!({"SPHERE":1}),
+                4.0 / 3.0 * pi * 8.0,
+                [-1.0, 0.0, 1.0, 3.0, 4.0, 5.0],
+            ),
+            (
+                "Y",
+                json!({"CYLINDER":1,"PLANE":2}),
+                pi * 4.0,
+                [9.0, -1.0, 0.0, 11.0, 1.0, 4.0],
+            ),
+            (
+                "C",
+                json!({"CONE":1,"PLANE":1}),
+                pi * 9.0 * 2.0 / 3.0,
+                [17.0, -3.0, 1.0, 23.0, 3.0, 3.0],
+            ),
+        ];
+        for (name, faces, volume, bounds) in want {
+            let id = *auth
+                .doc
+                .object_ids()
+                .iter()
+                .find(|id| auth.doc.object(**id).unwrap().attributes.name == name)
+                .unwrap();
+            let m = hd::Master::measure(auth.doc.exact_shape_of(id).unwrap()).unwrap();
+            assert_eq!(m.summary["face_types"], faces, "{name}");
+            assert_eq!(m.summary["airtight"], json!(true), "{name}");
+            let v = m.summary["volume"].as_f64().unwrap();
+            assert!((v - volume).abs() < 1e-6 * volume, "{name} {v} {volume}");
+            let b: Vec<f64> = serde_json::from_value(m.summary["bounds"].clone()).unwrap();
+            for (got, w) in b.iter().zip(bounds) {
+                assert!((got - w).abs() < 1e-3, "{name} {b:?}");
+            }
+        }
+    }
+
     /// An AI box (MEASURED ai_box.publish): nothing until the card is approved, even
     /// with Build on; Approve creates ONE exact solid (six PLANE faces, airtight, the
     /// closed-form volume) named `Box<n>` at the approved world origin, as ONE Undo
@@ -962,7 +1049,12 @@ mod tests {
         assert_eq!(objects(&a), 1);
         assert_eq!(a.scene.doc.objects.len(), 1, "the viewport shows it");
         let auth = a.history.authority.as_ref().unwrap();
-        assert_eq!(auth.doc.undo_count(), undos + 1, "one Undo record");
+        assert_eq!(
+            auth.doc.undo_count(),
+            undos + 1,
+            "one Undo record {:?}",
+            a.hud.chrome_state.ai.lines
+        );
         let id = auth.doc.object_ids()[0];
         let o = auth.doc.object(id).unwrap();
         assert_eq!(o.attributes.name, "Box1");
@@ -1165,9 +1257,11 @@ mod tests {
             "{:?}",
             a.hud.chrome_state.ai.lines
         );
-        assert!(fake.1.lock().unwrap()[1]
-            .to_string()
-            .contains("data:image/jpeg;base64,"));
+        assert!(
+            fake.1.lock().unwrap()[1]
+                .to_string()
+                .contains("data:image/jpeg;base64,")
+        );
     }
 
     /// Selection and framing calls are carried out by the App on its own selection and
@@ -1275,12 +1369,13 @@ mod tests {
             undos,
             "no document change"
         );
-        assert!(a
-            .hud
-            .chrome_state
-            .ai
-            .lines
-            .contains(&("assistant".into(), "Framed.".into())));
+        assert!(
+            a.hud
+                .chrome_state
+                .ai
+                .lines
+                .contains(&("assistant".into(), "Framed.".into()))
+        );
     }
 
     /// A selection call alone selects exactly the planned objects.

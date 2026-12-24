@@ -39,6 +39,7 @@ pub struct HostSolids;
 impl Producer for HostSolids {
     fn supports(&self, solid: &str) -> bool {
         solid == "box"
+            || (cfg!(feature = "exact") && matches!(solid, "sphere" | "cylinder" | "cone"))
     }
     fn solid(
         &mut self,
@@ -46,8 +47,9 @@ impl Producer for HostSolids {
         solid: Solid,
         layer: hd::Id,
     ) -> Result<Produced, &'static str> {
-        let Solid::Box { origin: o, size: s } = solid else {
-            return Err("native_solid_kernel_unavailable");
+        let (o, s) = match solid {
+            Solid::Box { origin, size } => (origin, size),
+            other => return analytic(doc, other, layer),
         };
         if s.iter().any(|v| !(v.is_finite() && *v > 0.0)) {
             return Err("invalid_arguments");
@@ -70,6 +72,60 @@ impl Producer for HostSolids {
             volume: s[0] * s[1] * s[2],
         })
     }
+}
+
+/// MEASURED ai_modeling._construct: `bridge.make_sphere(center, r)` and
+/// `make_cylinder` / `make_cone(base centre, r, h)` along world +Z -- the exact OCCT recipe
+/// solids the Sphere/Cylinder/Cone commands record (the native host's `primitive_recipe`
+/// with a world frame). The master is the replayed recipe, verified airtight with exactly
+/// the analytic faces of its kind; anything else is refused, never tessellated.
+#[cfg(feature = "exact")]
+fn analytic(doc: &hd::Document, solid: Solid, layer: hd::Id) -> Result<Produced, &'static str> {
+    use serde_json::{Value, json};
+    let at = |c: [f64; 3]| json!([1, 0, 0, c[0], 0, 1, 0, c[1], 0, 0, 1, c[2], 0, 0, 0, 1]);
+    let ok = |v: f64| v.is_finite() && v > 0.0;
+    let (recipe, faces) = match solid {
+        Solid::Sphere { center, radius } if ok(radius) => (
+            json!({"kind":"sphere","radius":radius,"xform":at(center)}),
+            json!({"SPHERE":1}),
+        ),
+        Solid::Cylinder {
+            center,
+            radius,
+            height,
+        } if ok(radius) && ok(height) => (
+            json!({"kind":"cylinder","radius":radius,"height":height,"xform":at(center)}),
+            json!({"CYLINDER":1,"PLANE":2}),
+        ),
+        Solid::Cone {
+            center,
+            radius,
+            height,
+        } if ok(radius) && ok(height) => (
+            json!({"kind":"cone","radius":radius,"height":height,"xform":at(center)}),
+            json!({"CONE":1,"PLANE":1}),
+        ),
+        Solid::Box { .. } => return Err("native_solid_kernel_unavailable"),
+        _ => return Err("invalid_arguments"),
+    };
+    let text = recipe.to_string();
+    let bytes = crate::exact::replay(&text).map_err(|_| "modeling_solid_unverified")?;
+    let master = hd::Master::measure(bytes.into()).map_err(|_| "modeling_solid_unverified")?;
+    let volume = master.summary.get("volume").and_then(Value::as_f64);
+    let verified = master.summary.get("airtight") == Some(&json!(true))
+        && master.summary.get("face_types") == Some(&faces);
+    let (true, Some(volume)) = (verified, volume) else {
+        return Err("modeling_solid_unverified");
+    };
+    let object = doc
+        .object_from_master(master, layer, Some(&text))
+        .map_err(|_| "modeling_solid_unverified")?;
+    Ok(Produced { object, volume })
+}
+
+#[cfg(not(feature = "exact"))]
+fn analytic(_: &hd::Document, _: Solid, _: hd::Id) -> Result<Produced, &'static str> {
+    Err("native_solid_kernel_unavailable")
 }
 
 pub struct Automation {
