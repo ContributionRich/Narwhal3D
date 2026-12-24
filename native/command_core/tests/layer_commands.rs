@@ -380,7 +380,7 @@ fn malformed_and_short_requests_write_nothing() {
         "",
         "9\t0\t0\nL\tA\x09-1\t1",                         // unknown op
         "1\t0\t1\nL\tA\x09-1\t1",                         // current out of range
-        "1\t0\t0\nL\tA\t5\t1",                          // parent out of range
+        "1\t0\t0\nL\tA\t5\t1",                            // parent out of range
         "1\t0\t0\nL\tA\x09-1\t1\nO\t1\t0\t1",             // object layer out of range
         "1\t0\t0\nL\tA\x09-1\t1\nO\t0\t0\t2\nO\t0\t0\t2", // two picked
         "1\t0\t0\nL\tA\x09-1\t1\nX\t1",                   // unknown record
@@ -388,7 +388,10 @@ fn malformed_and_short_requests_write_nothing() {
     ] {
         assert_eq!(raw(bad, &mut out), -(MALFORMED as isize), "{bad:?}");
     }
-    assert_eq!(raw("1\t0\t0\nL\tA\x09-1\t1", &mut out), -(CAPACITY as isize));
+    assert_eq!(
+        raw("1\t0\t0\nL\tA\x09-1\t1", &mut out),
+        -(CAPACITY as isize)
+    );
     assert_eq!(out, [0u8; 8]);
 }
 
