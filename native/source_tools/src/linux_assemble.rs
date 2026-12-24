@@ -1101,6 +1101,7 @@ pub struct AssembleArgs {
     pub sdk_build: PathBuf,
     pub runtime_dir: PathBuf,
     pub native_components_dir: PathBuf,
+    pub native_host_bundle: PathBuf,
     pub pdf_renderer_dir: PathBuf,
     pub document_core_artifacts: PathBuf,
     pub exact_save_helper_dir: PathBuf,
@@ -1365,6 +1366,7 @@ pub fn assemble(args: &AssembleArgs, host: &dyn Host) -> R<(PathBuf, PathBuf, Pa
         if let Some(observer) = staged {
             native_records.insert("document-observer".into(), observer);
         }
+        crate::linux_native_host::stage(&resolve(&args.native_host_bundle), &app_root)?;
         validate_appdir_paths(&appdir)?;
         let marker = &locked.marker;
         let manifest = json!({
@@ -1573,12 +1575,13 @@ fn value<'a>(args: &'a [String], i: &mut usize, flag: &str) -> R<&'a str> {
 }
 
 const USAGE: &str = "usage: linux-release verify <AppDir|AppImage> --expected-version V --expected-source-revision R [--expected-source-date-epoch N] [--source-root DIR]
-       linux-release assemble --version V --source-revision R --source-date-epoch N [--source-root DIR] --sdk-source stock --sdk-build DIR --runtime-dir DIR --native-components-dir DIR --pdf-renderer-dir DIR --document-core-artifacts DIR --exact-save-helper-dir DIR --runtime-libs-dir DIR --appimagetool FILE --appimage-runtime FILE --output-dir DIR
+       linux-release assemble --version V --source-revision R --source-date-epoch N [--source-root DIR] --sdk-source stock --sdk-build DIR --runtime-dir DIR --native-components-dir DIR --native-host-bundle DIR --pdf-renderer-dir DIR --document-core-artifacts DIR --exact-save-helper-dir DIR --runtime-libs-dir DIR --appimagetool FILE --appimage-runtime FILE --output-dir DIR
        linux-release self-check
        linux-release ui-core-probe <library>
        linux-release patch-provenance <source-root>";
 
-const ASSEMBLE_FLAGS: [&str; 15] = [
+const ASSEMBLE_FLAGS: [&str; 16] = [
+    "--native-host-bundle",
     "--version",
     "--source-revision",
     "--source-date-epoch",
@@ -1633,6 +1636,7 @@ pub fn parse_assemble(rest: &[String]) -> R<AssembleArgs> {
         sdk_build: path("--sdk-build"),
         runtime_dir: path("--runtime-dir"),
         native_components_dir: path("--native-components-dir"),
+        native_host_bundle: path("--native-host-bundle"),
         pdf_renderer_dir: path("--pdf-renderer-dir"),
         document_core_artifacts: path("--document-core-artifacts"),
         exact_save_helper_dir: path("--exact-save-helper-dir"),

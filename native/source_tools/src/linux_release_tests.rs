@@ -1216,7 +1216,17 @@ fn release_verification_refuses_a_runtime_of_another_host_core_abi() {
             "{bad:?}: {e}"
         );
     }
-    // The right answer gets past the runtime, to the next (unanswered) component.
+    // The right answer gets past the runtime, to the native host (A2), and with a
+    // linked host bundle in place, to the next (unanswered) component.
+    let e = err(verify_executables_and_imports(
+        &dir.0,
+        &runtime_probe_host("NARWHAL_HOST_CORE_ABI 1 2"),
+    ));
+    assert!(
+        e.contains("packaged native host") && e.contains("bin/narwhal-host"),
+        "{e}"
+    );
+    put_native_host(&dir.0.join(APP_ROOT_RELATIVE));
     let e = err(verify_executables_and_imports(
         &dir.0,
         &runtime_probe_host("NARWHAL_HOST_CORE_ABI 1 2"),
@@ -1592,6 +1602,7 @@ fn snapshot_sdk_is_refused_before_any_side_effect() {
         sdk_build: dir.0.join("sdk"),
         runtime_dir: dir.0.join("runtime"),
         native_components_dir: dir.0.join("native"),
+        native_host_bundle: dir.0.join("host"),
         pdf_renderer_dir: dir.0.join("pdf"),
         document_core_artifacts: dir.0.join("doc"),
         exact_save_helper_dir: dir.0.join("exact"),
@@ -1629,6 +1640,7 @@ impl AssembleArgs {
             sdk_build: self.sdk_build.clone(),
             runtime_dir: self.runtime_dir.clone(),
             native_components_dir: self.native_components_dir.clone(),
+            native_host_bundle: self.native_host_bundle.clone(),
             pdf_renderer_dir: self.pdf_renderer_dir.clone(),
             document_core_artifacts: self.document_core_artifacts.clone(),
             exact_save_helper_dir: self.exact_save_helper_dir.clone(),
@@ -2446,6 +2458,13 @@ fn repo_package_completeness_and_builder_component_set() {
     assert!(
         windows.contains("narwhal-welcome.exe") && windows.contains("launch_program = welcome")
     );
+    // A3: the launcher starts the native host through the welcome, never Blender.
+    assert!(
+        windows.contains("narwhal-host.exe")
+            && windows.contains("L\"--native-host\"")
+            && !windows.contains("blender.exe")
+            && !windows.contains("bootstrap.py")
+    );
     // Every component the Linux builder produces is packaged, and nothing else.
     let builder = fs::read_to_string(root.join("scripts/build_linux_native.py")).unwrap();
     let start = builder.find("COMPONENTS = {").unwrap();
@@ -2546,4 +2565,51 @@ fn repo_built_picture_tracer_traces_the_probe_disc() {
     let traced = probe_picture_trace(&tracer, &RealHost).unwrap();
     assert_eq!(traced["loops"], json!(1));
     assert!(traced["nodes"].as_u64().unwrap() >= 4);
+}
+
+#[test]
+fn release_requires_the_native_host_payload() {
+    let required = required_paths();
+    for path in crate::linux_native_host::REQUIRED {
+        assert!(required.contains(path), "{path}");
+        assert!(path.starts_with(&format!(
+            "{APP_ROOT_RELATIVE}/{}/",
+            crate::linux_native_host::HOST_ROOT_RELATIVE
+        )));
+    }
+    // The welcome supervisor's packaged lookup (launch.rs native_host) is this directory.
+    assert_eq!(
+        format!("{}/bin", crate::linux_native_host::HOST_ROOT_RELATIVE),
+        NATIVE_COMPONENT_RELATIVE
+    );
+    let args: Vec<String> = ["--version", "0.4.1"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    assert!(err(parse_assemble(&args)).contains("--native-host-bundle"));
+}
+
+/// A minimal linked native host bundle merged into `app_root` (A2).
+fn put_native_host(app_root: &Path) {
+    use crate::bundle_deps::tests::fake_elf;
+    use crate::linux_native_host as h;
+    let root = app_root.join(h::HOST_ROOT_RELATIVE);
+    let host = root.join(h::HOST);
+    put(
+        &host,
+        &fake_elf(
+            &["libnarwhal_geometry_core.so", "libTKernel.so"],
+            Some(h::HOST_RUNPATH),
+            None,
+        ),
+    );
+    fs::set_permissions(&host, fs::Permissions::from_mode(0o755)).unwrap();
+    put(
+        &root.join(h::GEOMETRY),
+        &fake_elf(&["libTKernel.so"], Some(h::GEOMETRY_RUNPATH), None),
+    );
+    put(
+        &root.join("lib/occt/libTKernel.so"),
+        &fake_elf(&[], Some(h::OCCT_RUNPATH), None),
+    );
 }
