@@ -458,6 +458,43 @@ impl HostAutomation {
         serde_json::to_value(self.context(doc, facts)).unwrap_or(Value::Null)
     }
 
+    /// Object `object_id`'s document revision witness (the role of automation_tools.py
+    /// `document_revision_token`): an opaque token that changes with any committed
+    /// document change (the document revision and object order, as [`fingerprint`]),
+    /// the session, the object's name and openNURBS geometry record, its exact master
+    /// bytes, the units and the tolerance. OURS: the native host has no Blender object
+    /// registry, so the token is `docrev:<revision>:<sha256>` over those inputs, not the
+    /// registry's `docobs:` observation. None for an unknown or malformed id.
+    pub fn revision_witness(&self, doc: &Document, object_id: &str) -> Option<String> {
+        let id = Id::parse_uuid(object_id)?;
+        let o = doc.object(id)?;
+        let archive = doc.geometry_archive(id).ok()?;
+        let (units, tolerance) = doc.units();
+        let units = reads::unit_name(units);
+        let mut h = Sha256::new();
+        h.update(b"narwhal-native-verification-witness-v1\0");
+        h.update((self.session.len() as u64).to_le_bytes());
+        h.update(self.session.as_bytes());
+        h.update(doc.revision().to_le_bytes());
+        h.update((doc.object_ids().len() as u64).to_le_bytes());
+        for other in doc.object_ids() {
+            h.update(other.0);
+        }
+        h.update(id.0);
+        h.update((o.attributes.name.len() as u64).to_le_bytes());
+        h.update(o.attributes.name.as_bytes());
+        h.update((archive.len() as u64).to_le_bytes());
+        h.update(&archive[..]);
+        let master = o.master.as_ref().map(|m| &m.bintools[..]).unwrap_or(&[]);
+        h.update((master.len() as u64).to_le_bytes());
+        h.update(master);
+        h.update((units.len() as u64).to_le_bytes());
+        h.update(units.as_bytes());
+        h.update(tolerance.to_bits().to_le_bytes());
+        let hex: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        Some(format!("docrev:{}:{hex}", doc.revision()))
+    }
+
     /// The modeling Gate's document context (MEASURED: ai_modeling.context).
     pub(crate) fn context(&self, doc: &Document, facts: &HostFacts) -> Context {
         let (units, tolerance) = doc.units();
