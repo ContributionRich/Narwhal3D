@@ -114,7 +114,13 @@ pub const DOCUMENT_OBSERVER_LIBRARY: &str =
     "app/narwhal3d/native/document-observer/_narwhal_document_observer.pyd";
 pub const DOCUMENT_OBSERVER_RECEIPT: &str = "app/narwhal3d/native/document-observer/build.json";
 pub const DOCUMENT_OBSERVER_EXPORT: &str = "PyInit__narwhal_document_observer";
-pub const NATIVE_COMPONENT_PATHS: [(&str, &str); 14] = [
+pub const NATIVE_COMPONENT_PATHS: [(&str, &str); 15] = [
+    // A3: the native modeling host the welcome supervisor starts (`--runtime
+    // narwhal-host.exe --native-host`); its packaged lookup is this directory.
+    (
+        "narwhal-host.exe",
+        "app/runtime/windows-x86_64/bin/narwhal-host.exe",
+    ),
     (
         "narwhal_ui_core.dll",
         "app/runtime/windows-x86_64/bin/narwhal_ui_core.dll",

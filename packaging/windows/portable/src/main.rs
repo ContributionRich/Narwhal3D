@@ -151,39 +151,9 @@ fn run() -> Result<i32, String> {
         );
         return Ok(0);
     }
-    let runtime = lease.directory.join("runtime/blender.exe");
-    let bootstrap = lease.directory.join("app/launch/bootstrap.py");
-    let welcome = lease
-        .directory
-        .join("app/runtime/windows-x86_64/bin/narwhal-welcome.exe");
     let mode = std::env::var("NARWHAL3D_LAUNCHER_TEST").unwrap_or_default();
-    let mut command = if mode == "version" || mode == "headless" {
-        let mut command = Command::new(runtime);
-        if mode == "version" {
-            command.arg("--version");
-        } else {
-            command
-                .args([
-                    "-b",
-                    "--factory-startup",
-                    "--python-exit-code",
-                    "1",
-                    "--python",
-                ])
-                .arg(bootstrap);
-        }
-        command
-    } else {
-        let mut command = Command::new(welcome);
-        command
-            .arg("--runtime")
-            .arg(runtime)
-            .arg("--bootstrap")
-            .arg(bootstrap)
-            .arg("--")
-            .args(&arguments);
-        command
-    };
+    let mut command =
+        narwhal_portable_payload::launch_command(&lease.directory, &mode, &arguments)?;
     // Keep caller CWD and OS strings: relative/Unicode document arguments survive.
     // Welcome supervises the runtime; the cache lease stays held until it exits.
     stage("Starting Narwhal 3D…");

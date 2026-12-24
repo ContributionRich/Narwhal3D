@@ -1004,6 +1004,7 @@ fn package_completeness_contract() {
             "narwhal_ui_core.dll",
             "narwhal-picture-trace.exe",
             "narwhal-library-core.exe",
+            "narwhal-host.exe",
         ])
     );
     assert_eq!(SOURCE_DIRECTORIES, ["narwhal3d", "launch", "licenses"]);

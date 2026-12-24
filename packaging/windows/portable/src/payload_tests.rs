@@ -39,9 +39,9 @@ fn hash(bytes: &[u8]) -> String {
 pub(crate) fn fixture(path: &Path, alteration: &str) -> Vec<u8> {
     let names = [
         "Narwhal3D.exe",
-        "runtime/blender.exe",
-        "app/launch/bootstrap.py",
+        "app/runtime/windows-x86_64/bin/narwhal-host.exe",
         "app/runtime/windows-x86_64/bin/narwhal-welcome.exe",
+        "app/LICENSE",
     ];
     let mut files: Vec<_> = names
         .iter()
@@ -66,7 +66,7 @@ pub(crate) fn fixture(path: &Path, alteration: &str) -> Vec<u8> {
         files[0].0 = "not-in-manifest.exe".into();
     }
     if alteration == "duplicate" {
-        files[0].0 = "runtime/bLender.exe".into();
+        files[0].0 = "app/runtime/windows-x86_64/bin/narwhal-hOst.exe".into();
     }
     let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
     for (name, bytes) in files {
@@ -84,7 +84,7 @@ pub(crate) fn fixture(path: &Path, alteration: &str) -> Vec<u8> {
     if alteration == "duplicate" {
         // Writer rejects duplicate names. Change both local and central names,
         // preserving lengths, entry counts, file CRCs and all ZIP offsets.
-        let old = b"runtime/bLender.exe";
+        let old = b"app/runtime/windows-x86_64/bin/narwhal-hOst.exe";
         let offsets: Vec<_> = archive
             .windows(old.len())
             .enumerate()
@@ -92,7 +92,8 @@ pub(crate) fn fixture(path: &Path, alteration: &str) -> Vec<u8> {
             .collect();
         assert_eq!(offsets.len(), 2);
         for offset in offsets {
-            archive[offset..offset + old.len()].copy_from_slice(b"runtime/blender.exe");
+            archive[offset..offset + old.len()]
+                .copy_from_slice(b"app/runtime/windows-x86_64/bin/narwhal-host.exe");
         }
     }
     let mut manifest = Manifest {
@@ -166,7 +167,7 @@ fn extract_and_verify_real_compressed_bytes() {
     fs::create_dir(&staging).unwrap();
     payload.extract(&staging, Limits::default()).unwrap();
     assert_eq!(
-        fs::read(staging.join("app/launch/bootstrap.py")).unwrap(),
+        fs::read(staging.join("app/runtime/windows-x86_64/bin/narwhal-welcome.exe")).unwrap(),
         b"fixture-2"
     );
     payload.verify_tree(&staging).unwrap();

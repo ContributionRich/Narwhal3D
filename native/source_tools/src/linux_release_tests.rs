@@ -2458,6 +2458,13 @@ fn repo_package_completeness_and_builder_component_set() {
     assert!(
         windows.contains("narwhal-welcome.exe") && windows.contains("launch_program = welcome")
     );
+    // A3: the launcher starts the native host through the welcome, never Blender.
+    assert!(
+        windows.contains("narwhal-host.exe")
+            && windows.contains("L\"--native-host\"")
+            && !windows.contains("blender.exe")
+            && !windows.contains("bootstrap.py")
+    );
     // Every component the Linux builder produces is packaged, and nothing else.
     let builder = fs::read_to_string(root.join("scripts/build_linux_native.py")).unwrap();
     let start = builder.find("COMPONENTS = {").unwrap();
