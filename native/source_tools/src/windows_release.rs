@@ -24,6 +24,12 @@ pub const PLATFORM: &str = "windows-x86_64";
 pub const FORMAT: &str = "portable-zip";
 pub const MANIFEST: &str = "windows-release-manifest.json";
 pub const RUNTIME_REVISION: &str = "d13f752e3b9c4f8c261cda552b1021f8bcc0382c";
+/// The literal a release narwhal-host carries when built with both `exact` and `dialogs`
+/// (`native/narwhal_host/src/build_features.rs`); found in the bytes, never executed, so a
+/// cross-built host is checked on any machine.
+pub const HOST_BUILD_FEATURES_MARKER: &[u8] = b"NARWHAL_HOST_BUILD_FEATURES_V1=exact,dialogs;";
+/// The Blender runtime directory a native-host release must not contain (A3).
+pub const RETIRED_RUNTIME_DIR: &str = "runtime";
 // Split literals: the public-tree audit scans source text for private folder names.
 pub const FORBIDDEN_PARTS: [&str; 5] = [
     concat!("bug_", "reports"),
@@ -372,12 +378,6 @@ pub fn required() -> BTreeSet<String> {
         "Narwhal3D.exe",
         "Narwhal3D.cmd",
         "README-FIRST.txt",
-        "runtime/blender.exe",
-        "runtime/5.2/python/bin/python.exe",
-        "app/narwhal3d/__init__.py",
-        "app/narwhal3d/cdr_reader.py",
-        "app/narwhal3d/cdr_writer.py",
-        "app/launch/bootstrap.py",
         "app/LICENSE",
         "app/THIRD_PARTY_NOTICES",
         "app/STATUS.md",
@@ -395,7 +395,6 @@ pub fn required() -> BTreeSet<String> {
         "app/licenses/VectorCraft-Apache-2.0.txt",
         "app/licenses/VectorCraft-NOTICE.txt",
         "app/licenses/Library-Rust-Dependencies.txt",
-        "app/licenses/CPython-PSF-License.txt",
         UI_CORE_ADJACENT,
         APPLICATION_CORE_ADJACENT,
         APPLICATION_CORE_SOURCE,
@@ -552,6 +551,11 @@ pub fn validate_paths(root: &Path, paths: &BTreeSet<String>) -> R<()> {
     for shown in paths {
         let parts = components(shown);
         let name = parts.last().copied().unwrap_or("");
+        if parts.first() == Some(&RETIRED_RUNTIME_DIR) {
+            return Err(format!(
+                "retired Blender runtime payload is forbidden: {shown}"
+            ));
+        }
         if parts.iter().any(|p| FORBIDDEN_PARTS.contains(p)) {
             return Err(format!("private/build payload is forbidden: {shown}"));
         }
@@ -1432,6 +1436,9 @@ pub fn verify_native_component(
         return Err(format!("invalid packaged native component: {filename}"));
     }
     match filename {
+        "narwhal-host.exe" if !contains(&data, HOST_BUILD_FEATURES_MARKER) => {
+            return Err("Windows native host is not an exact + dialogs release build".into());
+        }
         "narwhal-welcome.exe"
             if record["launch_contract"] != json!(1)
                 || !WELCOME_MARKERS.iter().all(|m| contains(&data, m)) =>
@@ -1533,8 +1540,8 @@ pub fn verify_directory(root: &Path, expected: &Expected) -> R<()> {
             return Err(format!("manifest {key}: expected {value}, got {got}"));
         }
     }
-    if manifest["runtime_source_revision"] != json!(RUNTIME_REVISION) {
-        return Err("Windows runtime is not the pinned Blender source revision".into());
+    if manifest.get("runtime_source_revision").is_some() {
+        return Err("Windows manifest still names a Blender runtime revision".into());
     }
     let actual = inventory(root)?;
     let paths: BTreeSet<String> = actual
@@ -1557,7 +1564,7 @@ pub fn verify_directory(root: &Path, expected: &Expected) -> R<()> {
         return Err("Windows manifest lacks the exact native component set".into());
     };
     for field in [
-        "runtime_binary_sha256",
+        "host_binary_sha256",
         "launcher_sha256",
         "launcher_source_sha256",
     ] {
@@ -1568,12 +1575,10 @@ pub fn verify_directory(root: &Path, expected: &Expected) -> R<()> {
             return Err(format!("manifest has invalid {field}"));
         }
     }
-    if Some(sha256_file(&root.join("runtime/blender.exe"))?.as_str())
-        != manifest["runtime_binary_sha256"].as_str()
-    {
-        return Err("runtime executable hash does not match manifest".into());
+    let host = root.join(native_component_path("narwhal-host.exe"));
+    if Some(sha256_file(&host)?.as_str()) != manifest["host_binary_sha256"].as_str() {
+        return Err("native host hash does not match manifest".into());
     }
-    verify_runtime_appicon(&root.join("runtime/blender.exe"), expected.source_root)?;
     if Some(sha256_file(&root.join("Narwhal3D.exe"))?.as_str())
         != manifest["launcher_sha256"].as_str()
     {
@@ -1604,25 +1609,12 @@ pub fn verify_directory(root: &Path, expected: &Expected) -> R<()> {
     }
     verify_document_observer(root, &components[DOCUMENT_OBSERVER_RECORD], &real_exports)?;
     verify_exact_save_helper(root, &manifest["exact_save_helper"])?;
-    require_bytes(
-        &root.join("runtime/blender.exe"),
-        &[b"Narwhal 3D quit".to_vec(), b" - Narwhal 3D".to_vec()],
-        "native runtime",
-    )?;
-    let site = root.join("runtime/5.2/python/lib/site-packages");
-    for (name, version) in EXPECTED_DISTRIBUTIONS {
-        if metadata_version(&site, name).as_deref() != Some(version) {
-            return Err(format!(
-                "wrong or missing bundled distribution: {name} {version}"
-            ));
-        }
-    }
     if manifest["excluded_components"] != json!(EXCLUDED_COMPONENTS) {
         return Err("Windows release exclusion policy is absent or altered".into());
     }
     let validation = &manifest["validation"];
-    if !validation.is_object() || validation["windows_packaged_headless_bootstrap"] != json!(true) {
-        return Err("Windows packaged headless-bootstrap evidence is absent".into());
+    if !validation.is_object() || validation["windows_packaged_native_host"] != json!(true) {
+        return Err("Windows packaged native-host evidence is absent".into());
     }
     if validation["physical_gpu_real_window"] != json!(false)
         || validation["code_signed"] != json!(false)

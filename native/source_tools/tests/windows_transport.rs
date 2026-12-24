@@ -36,7 +36,8 @@ fn windows_bootstrap_builds_pinned_native_cli_without_posix_or_python_engine() {
 
 #[test]
 fn windows_builder_builds_driver_before_python_adapter_imports() {
-    let builder = fs::read_to_string(root().join("scripts/build_windows_preview.ps1")).unwrap();
+    let builder =
+        fs::read_to_string(root().join("scripts/build_windows_blender_engineering.ps1")).unwrap();
     let bootstrap = builder
         .find("\"build source-bound Rust packaging driver\"")
         .unwrap();

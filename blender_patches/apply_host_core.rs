@@ -382,7 +382,7 @@ mod tests {
         );
         assert!(launcher.contains("GetFileAttributesW(ui_core)"));
         assert!(launcher.contains("narwhal_ui_core.dll"));
-        let builder = include_str!("../scripts/build_windows_preview.ps1");
+        let builder = include_str!("../scripts/build_windows_blender_engineering.ps1");
         assert!(builder.contains("$env:NARWHAL_HOST_CORE_ARCHIVE = $HostCoreArchiveCmake"));
         assert!(builder.contains("-DNARWHAL_HOST_CORE_ARCHIVE="));
         assert!(builder.contains("native/host_core/host/wm_narwhal_hooks.cc"));
