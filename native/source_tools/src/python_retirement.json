@@ -9744,7 +9744,7 @@
       "native_adapter": null,
       "native_replacement": "native/command_core/src/engine.rs Session::transform and Session::transform_preview (nc_session_transform_preview)",
       "status": "host-removed",
-      "reachable": "Native is the only route for Move, Copy, Rotate, Rotate3D, Scale, Scale1D, Scale2D and Mirror (the NARWHAL_PYTHON_TRANSFORMS revert switch is retired, see transform-revert-switch); the Python protocol, matrices and live preview remain reachable only through the live host hand-offs: Rotate3D SurfaceNormal / remembered UseLastAxis, Move Normal surface, and the NC_UNSUPPORTED replays in _NativeTransformCmd.feed and MoveCmd.feed.",
+      "reachable": "none: deleted with the Blender host (c-blender-out); the native replacement is the only implementation",
       "evidence": {
         "tests": [
           "native/command_core/tests/sessions.rs",
@@ -9770,8 +9770,8 @@
       "bytes": 197,
       "native_adapter": null,
       "native_replacement": "native/command_core/src/engine.rs Session::transform and Session::transform_preview (nc_session_transform_preview)",
-      "status": "retired",
-      "reachable": "none: Move, Copy, Rotate, Rotate3D, Scale, Scale1D, Scale2D and Mirror always open the native command_core session; the Python protocol is reached only through the host hand-offs listed in transform-family-python-protocol",
+      "status": "host-removed",
+      "reachable": "none: deleted with the Blender host (c-blender-out); the native replacement is the only implementation",
       "evidence": {
         "tests": [
           "native/command_core/tests/sessions.rs",
@@ -9887,7 +9887,7 @@
       "native_adapter": null,
       "native_replacement": "native/command_core/src/join.rs (CommandId 42 Join, EffectKind 41 JOIN_CURVES)",
       "status": "host-removed",
-      "reachable": "Native is the only route for Join (the NARWHAL_PYTHON_JOIN revert switch is retired, see join-revert-switch); JoinCopy still runs the Python selection protocol, which keeps JoinCmd._ordered_selection reachable.",
+      "reachable": "none: deleted with the Blender host (c-blender-out); the native replacement is the only implementation",
       "evidence": {
         "tests": [
           "native/command_core/tests/join.rs",
@@ -9915,8 +9915,8 @@
       "bytes": 94,
       "native_adapter": null,
       "native_replacement": "native/command_core/src/join.rs (CommandId 42 Join, EffectKind 41 JOIN_CURVES)",
-      "status": "retired",
-      "reachable": "none: Join always opens the native command_core session; only JoinCopy (_keep_inputs) takes the Python protocol",
+      "status": "host-removed",
+      "reachable": "none: deleted with the Blender host (c-blender-out); the native replacement is the only implementation",
       "evidence": {
         "tests": [
           "native/command_core/tests/join.rs",
@@ -14138,6 +14138,7 @@
       "spike/test_tessellate.py",
       "spike/test_textfield.py",
       "spike/test_toolbars.py",
+      "spike/test_transform_normal_options.py",
       "spike/test_trim.py",
       "spike/test_trim_report128.py",
       "spike/test_trim_split_once.py",

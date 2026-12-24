@@ -1058,14 +1058,19 @@ fn no_blender_contract(source: &str) -> Result<(), String> {
         if let Some(group) = command.strip_prefix("gate_group ") {
             let name = group.split_whitespace().next().unwrap_or("");
             if name.starts_with("blender-")
-                || ["gui-display", "gui-sweep", "history", "surfacing-sweep"]
-                    .contains(&name)
+                || ["gui-display", "gui-sweep", "history", "surfacing-sweep"].contains(&name)
             {
                 return Err(format!("Blender-app gate group planned: {command}"));
             }
             continue;
         }
-        for needle in ["\"$BLENDER\"", "$BLENDER ", "blender_patches/", "--blender ", "uishot.sh"] {
+        for needle in [
+            "\"$BLENDER\"",
+            "$BLENDER ",
+            "blender_patches/",
+            "--blender ",
+            "uishot.sh",
+        ] {
             if command.contains(needle) {
                 return Err(format!("a suite launches Blender: {command}"));
             }
@@ -1091,6 +1096,9 @@ fn no_suite_launches_blender() {
         "NW_NO_BLENDER=\"${NW_NO_BLENDER:-0}\"\n",
     ] {
         let mutant = source.replacen(anchor, &format!("{injected}{anchor}"), 1);
-        assert!(no_blender_contract(&mutant).is_err(), "mutation survived: {injected}");
+        assert!(
+            no_blender_contract(&mutant).is_err(),
+            "mutation survived: {injected}"
+        );
     }
 }
