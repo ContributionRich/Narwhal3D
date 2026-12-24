@@ -474,7 +474,7 @@ mod tests {
         // A vertex-only mesh is not a valid ON_Mesh (openNURBS needs a face), so the
         // native document refuses it by name; nothing is added.
         assert!(
-            said(&a, "ExtractControlPolygon: a mesh: "),
+            said(&a, "ExtractControlPolygon: a mesh needs vertices and faces"),
             "{:?}",
             a.hud.cmd.transcript()
         );
