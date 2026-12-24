@@ -1,5 +1,5 @@
 //! Curve tools the host runs itself: Points, Lines, EvaluatePt, CloseCrv, MatchCrvDir,
-//! InsertKnot, InsertKink (#1209) and JoinCopy.
+//! InsertKnot, InsertKink (#1209), ExtractSubCrv (#1206) and JoinCopy.
 //!
 //! Ported from `narwhal3d/commands.py` (PointsCmd, LinesCmd, EvaluatePtCmd, CloseCrvCmd,
 //! MatchCrvDirCmd, InsertKnotCmd, JoinCopyCmd): the same prompts, options, defaults,
@@ -25,6 +25,7 @@ pub(super) enum Kind {
     MatchCrvDir,
     InsertKnot,
     InsertKink,
+    ExtractSubCrv,
     JoinCopy,
     Radius,
     Diameter,
@@ -32,7 +33,7 @@ pub(super) enum Kind {
     Dir,
 }
 
-const NAMES: [(&str, Kind); 12] = [
+const NAMES: [(&str, Kind); 13] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -40,6 +41,7 @@ const NAMES: [(&str, Kind); 12] = [
     ("MatchCrvDir", Kind::MatchCrvDir),
     ("InsertKnot", Kind::InsertKnot),
     ("InsertKink", Kind::InsertKink),
+    ("ExtractSubCrv", Kind::ExtractSubCrv),
     ("JoinCopy", Kind::JoinCopy),
     ("Radius", Kind::Radius),
     ("Diameter", Kind::Diameter),
@@ -65,8 +67,11 @@ pub(super) struct EvaluateOptions {
 pub(super) struct Running {
     kind: Kind,
     points: Vec<P3>,
-    /// MatchCrvDir: the curve to match (step 1 done). InsertKnot, InsertKink: the curve.
+    /// MatchCrvDir: the curve to match (step 1 done). InsertKnot, InsertKink,
+    /// ExtractSubCrv: the curve.
     first: Option<hd::Id>,
+    /// ExtractSubCrv: the parameter where the part starts.
+    from: Option<f64>,
     reported: usize,
     /// CloseCrv options.
     close_wide: bool,
@@ -449,6 +454,14 @@ impl Kind {
                 "Point on curve to add kink. Press Enter when done:"
             }
             Kind::InsertKink => "Select curve for kink insertion:",
+            // NEW (OURS prompts, #1206).
+            Kind::ExtractSubCrv if r.from.is_some() => {
+                "End of the part. Pick a point on the curve or type a parameter:"
+            }
+            Kind::ExtractSubCrv if r.first.is_some() => {
+                "Start of the part. Pick a point on the curve or type a parameter:"
+            }
+            Kind::ExtractSubCrv => "Select curve to extract a part from:",
             Kind::JoinCopy => "Select objects to join:",
             Kind::Radius | Kind::Diameter if r.select_curve && r.limit.is_none() => "Select curve:",
             Kind::Radius => "Select point on curve for radius measurement. Press Enter when done:",
@@ -469,7 +482,10 @@ impl Kind {
     }
     fn wants_points(self, r: &Running) -> bool {
         matches!(self, Kind::Points | Kind::Lines | Kind::EvaluatePt)
-            || (matches!(self, Kind::InsertKnot | Kind::InsertKink) && r.first.is_some())
+            || (matches!(
+                self,
+                Kind::InsertKnot | Kind::InsertKink | Kind::ExtractSubCrv
+            ) && r.first.is_some())
             || (self == Kind::Distribute && r.first.is_some() && !r.asking_spacing)
             || (matches!(self, Kind::Radius | Kind::Diameter)
                 && (!r.select_curve || r.limit.is_some()))
@@ -543,6 +559,7 @@ impl App {
             kind,
             points: Vec::new(),
             first: None,
+            from: None,
             reported: 0,
             close_wide: true,
             tolerance: 0.0,
@@ -565,6 +582,10 @@ impl App {
             Kind::CloseCrv if !ids.is_empty() => return Some(self.close_curves(&r, &ids)),
             Kind::JoinCopy if !ids.is_empty() => return Some(self.join_copy(&ids)),
             Kind::InsertKnot | Kind::InsertKink if !ids.is_empty() => r.first = Some(ids[0]),
+            Kind::ExtractSubCrv if !ids.is_empty() => {
+                self.crv_tool = Some(r);
+                return Some(self.extract_from(ids[0]));
+            }
             // Distribute stores the set in `first` (non-None: at the Direction step).
             Kind::Distribute if !ids.is_empty() => {
                 r.first = Some(ids[0]);
@@ -675,8 +696,10 @@ impl App {
         if r.kind == Kind::Dir {
             return self.dir_click(k);
         }
-        let single = matches!(r.kind, Kind::InsertKnot | Kind::InsertKink)
-            || (r.kind == Kind::MatchCrvDir && r.first.is_none());
+        let single = matches!(
+            r.kind,
+            Kind::InsertKnot | Kind::InsertKink | Kind::ExtractSubCrv
+        ) || (r.kind == Kind::MatchCrvDir && r.first.is_none());
         if single {
             let id = hd::Id(self.scene.doc.objects[k as usize].id);
             return self.curve_tool_objects(vec![id]);
@@ -766,6 +789,17 @@ impl App {
                 let id = r.first.expect("curve chosen");
                 self.insert_kink_at(id, q)
             }
+            Kind::ExtractSubCrv => {
+                let id = r.first.expect("curve chosen");
+                match self.whole_curve(id) {
+                    Ok((_, c)) => {
+                        let n = nurbs(&c).expect("checked");
+                        let t = narwhal_pure_core::nearest::search(&n, q, is_closed(&c)).t;
+                        self.extract_at(id, t)
+                    }
+                    Err(e) => self.curve_tool_end(e, false),
+                }
+            }
             Kind::Radius | Kind::Diameter => self.radius_at(q),
             // NEW Direction pick: two points, the direction constrained to the CPlane.
             Kind::Distribute if r.points.is_empty() => {
@@ -829,6 +863,7 @@ impl App {
                 self.ask_curve_tool();
                 quiet()
             }
+            Kind::ExtractSubCrv => self.extract_from(ids[0]),
             Kind::InsertKnot | Kind::InsertKink => {
                 r.first = Some(ids[0]);
                 self.scene.selected.clear();
@@ -885,6 +920,9 @@ impl App {
             }
             if let Some(q) = typed_point(point) {
                 return self.curve_tool_point(q);
+            }
+            if let (Kind::ExtractSubCrv, Some(id), Ok(t)) = (kind, r.first, text.parse()) {
+                return self.extract_at(id, t);
             }
             if !text.is_empty() {
                 return self.curve_tool_say(format!("Unknown answer \"{text}\""), false);
@@ -1513,6 +1551,84 @@ impl App {
             return self.curve_tool_end(format!("InsertKink: {e}"), false);
         }
         self.curve_tool_say(format!("{name}: kink inserted at {}", shown(t)), true)
+    }
+
+    /// ExtractSubCrv (#1206): the chosen object as a curve, or why it is not one.
+    fn whole_curve(&self, id: hd::Id) -> Result<(String, NurbsCurve), String> {
+        let name = self.label_of(id);
+        match self.geometry_of(id) {
+            Some(Geometry::Curve(c)) if nurbs(&c).is_some() => Ok((name, c)),
+            None => Err(format!("No object named '{name}'")),
+            _ => Err(format!(
+                "ExtractSubCrv: '{name}' is not a curve; nothing changed"
+            )),
+        }
+    }
+
+    /// ExtractSubCrv: the curve is chosen; asks for the start of the part.
+    fn extract_from(&mut self, id: hd::Id) -> Changed {
+        if let Err(e) = self.whole_curve(id) {
+            return self.curve_tool_end(e, false);
+        }
+        self.crv_tool.as_mut().expect("running").first = Some(id);
+        self.scene.selected.clear();
+        self.ask_curve_tool();
+        quiet()
+    }
+
+    /// ExtractSubCrv: the start, then the end of the part. The end adds the exact part
+    /// (`narwhal_pure_core::subcrv::extract`) on the curve's layer as ONE Undo record and
+    /// leaves the curve as it is. A closed curve gives the part that runs in its direction
+    /// from the start to the end. A refused answer is reported and asked for again.
+    fn extract_at(&mut self, id: hd::Id, t: f64) -> Changed {
+        use narwhal_pure_core::subcrv::{extract, SubCrvError};
+        let (name, c) = match self.whole_curve(id) {
+            Ok(v) => v,
+            Err(e) => return self.curve_tool_end(e, false),
+        };
+        let shown = narwhal_pure_core::coords_message::py_format_g;
+        let (t0, t1) = nurbs(&c).expect("checked").domain();
+        if !(t0..=t1).contains(&t) {
+            let (t0, t1) = (shown(t0), shown(t1));
+            return self.curve_tool_say(
+                format!("{name}: the parameter must be from {t0} to {t1}; nothing changed"),
+                false,
+            );
+        }
+        let Some(from) = self.crv_tool.as_ref().expect("running").from else {
+            self.crv_tool.as_mut().expect("running").from = Some(t);
+            self.ask_curve_tool();
+            return quiet();
+        };
+        let closed = is_closed(&c);
+        let (knots, cvs) = match extract(c.order, c.rational, &c.knots, &c.cvs, closed, from, t) {
+            Ok(part) => part,
+            Err(SubCrvError::Coincident) => {
+                return self.curve_tool_say(
+                    format!("{name}: the start and the end are the same point; nothing changed"),
+                    false,
+                )
+            }
+            Err(_) => {
+                return self.curve_tool_end(
+                    format!("ExtractSubCrv: '{name}' could not be cut; nothing changed"),
+                    false,
+                )
+            }
+        };
+        let part = Geometry::Curve(NurbsCurve { knots, cvs, ..c });
+        let layer = self.layer_id_of(id);
+        match self.add_named("Curve", vec![part], vec![layer]) {
+            Ok(_) => self.curve_tool_end(
+                format!(
+                    "{name}: extracted the part from {} to {}",
+                    shown(from),
+                    shown(t)
+                ),
+                true,
+            ),
+            Err(e) => self.curve_tool_end(format!("ExtractSubCrv: {e}"), false),
+        }
     }
 
     fn unit_code(&self) -> u32 {
@@ -2271,6 +2387,155 @@ mod tests {
         assert!(t.contains("is not a curve; nothing changed"), "{t}");
         assert!(a.crv_tool.is_none());
         assert_eq!(a.scene.doc.objects.len(), 1);
+    }
+
+    fn needs_opennurbs() {
+        assert!(
+            hd::opennurbs_available(),
+            "this test needs the openNURBS document and must not skip"
+        );
+    }
+
+    /// ExtractSubCrv (#1206): the middle third of a line, picked beside it, is a new line on
+    /// the same layer. The line itself stays, and one Undo removes only the part.
+    #[test]
+    fn extract_sub_crv_adds_the_middle_third_of_a_line_in_one_undo() {
+        needs_opennurbs();
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n9,3,-6\n");
+        let whole = curve(&a, 0);
+        let line = hd::Id(a.scene.doc.objects[0].id);
+        let au = a.history.authority.as_mut().unwrap();
+        let settings = au.doc.layers()[0].clone();
+        let mut tx = au.doc.begin("Layer");
+        let layer = tx.add_layer_path("Other", &settings).unwrap();
+        tx.commit();
+        au.set_properties(&[line], None, Some(layer)).unwrap();
+        let id = a.scene.doc.objects[0].id_string();
+        typed(&mut a, "ExtractSubCrv\n");
+        assert!(said(&a, "Select curve to extract a part from:"));
+        typed(&mut a, &format!("{id}\n"));
+        assert!(said(&a, "Start of the part."));
+        // (3, 1, -2) and (6, 2, -4), each moved square to the line.
+        typed(&mut a, "2,4,-2\n");
+        assert!(said(&a, "End of the part."));
+        typed(&mut a, "7,-1,-4\n");
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(a.crv_tool.is_none(), "{t}");
+        assert_eq!(a.scene.doc.objects.len(), 2, "{t}");
+        assert_eq!(curve(&a, 0), whole, "the line stays");
+        let part = curve(&a, 1);
+        assert_eq!((part.order, part.cvs.len() / 4), (2, 2));
+        for (cv, want) in part.cvs.chunks(4).zip([[3., 1., -2.], [6., 2., -4.]]) {
+            assert!(dist([cv[0], cv[1], cv[2]], want) < 1e-9, "{cv:?}");
+        }
+        let new = hd::Id(a.scene.doc.objects[1].id);
+        assert_eq!(a.layer_id_of(new), Some(layer), "not the current layer");
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        assert_eq!(curve(&a, 0), whole);
+    }
+
+    /// On a closed circle the order of the picks chooses the arc; the seam is at (5, 0).
+    #[test]
+    fn extract_sub_crv_on_a_circle_runs_from_the_first_pick_to_the_second() {
+        needs_opennurbs();
+        // (picks, a point halfway along the arc between them)
+        for (picks, middle, away) in [
+            ("0,-9,0\n0,9,0\n", [5., 0.], [-5., 0.]),
+            ("0,9,0\n0,-9,0\n", [-5., 0.], [5., 0.]),
+        ] {
+            let mut a = app();
+            typed(&mut a, "Circle\n0,0,0\n5\n");
+            let whole = curve(&a, 0);
+            let id = a.scene.doc.objects[0].id_string();
+            typed(&mut a, &format!("ExtractSubCrv\n{id}\n{picks}"));
+            let t = a.hud.cmd.transcript().join("\n");
+            assert_eq!(a.scene.doc.objects.len(), 2, "{t}");
+            assert_eq!(curve(&a, 0), whole, "the circle stays");
+            let part = curve(&a, 1);
+            assert_eq!((part.order, part.rational), (whole.order, true));
+            let n = nurbs(&part).unwrap();
+            let (t0, t1) = n.domain();
+            let (mut near, mut far) = (f64::MAX, f64::MAX);
+            for i in 0..=200 {
+                let p = n.point(t0 + (t1 - t0) * f64::from(i) / 200.0);
+                assert!((dist(p, [0.; 3]) - 5.0).abs() < 1e-9, "exact radius {p:?}");
+                near = near.min(dist(p, [middle[0], middle[1], 0.]));
+                far = far.min(dist(p, [away[0], away[1], 0.]));
+            }
+            assert!(near < 1e-9 && far > 7.0, "the wrong arc: {near} {far}");
+        }
+    }
+
+    /// The same point twice, a parameter off the curve and Esc add nothing; the running
+    /// command then still takes good typed parameters, in either order on an open curve.
+    #[test]
+    fn extract_sub_crv_reports_bad_answers_and_changes_nothing() {
+        needs_opennurbs();
+        let mut a = app();
+        typed(&mut a, "Curve\n0,0,0\n0,6,0\n6,6,0\n6,0,0\n\n");
+        let whole = curve(&a, 0);
+        let (t0, t1) = nurbs(&whole).unwrap().domain();
+        let (low, high) = (t0 + 0.25 * (t1 - t0), t0 + 0.75 * (t1 - t0));
+        let id = a.scene.doc.objects[0].id_string();
+        typed(&mut a, &format!("ExtractSubCrv\n{id}\n{}\n", t1 + 1.0));
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(t.contains(": the parameter must be from "), "{t}");
+        assert!(said(&a, "Start of the part."), "asked again");
+        typed(&mut a, &format!("{high}\n{high}\n"));
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(
+            t.contains(": the start and the end are the same point"),
+            "{t}"
+        );
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        typed(&mut a, &format!("{low}\n"));
+        assert!(a.crv_tool.is_none());
+        assert_eq!(a.scene.doc.objects.len(), 2);
+        let part = curve(&a, 1);
+        assert_eq!((part.order, part.cvs.len() / 4), (4, 4));
+        let (n, m) = (nurbs(&whole).unwrap(), nurbs(&part).unwrap());
+        assert_eq!(m.domain(), (low, high));
+        for i in 0..=200 {
+            let t = low + (high - low) * f64::from(i) / 200.0;
+            assert!(dist(n.point(t), m.point(t)) < 1e-9, "moved at {t}");
+        }
+        typed(&mut a, &format!("ExtractSubCrv\n{id}\n{low}\n"));
+        a.curve_tool_escape();
+        assert!(said(&a, "ExtractSubCrv cancelled"));
+        assert_eq!(a.scene.doc.objects.len(), 2);
+    }
+
+    /// Tab on the whole name starts it, a selected curve answers the first step, and an
+    /// object that is not a curve is refused.
+    #[test]
+    fn extract_sub_crv_takes_a_selected_curve_and_refuses_a_point() {
+        needs_opennurbs();
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n9,0,0\n");
+        typed(&mut a, "Point\n1,2,0\n");
+        a.scene.selected = vec![0];
+        typed(&mut a, "extractsubcrv\t");
+        assert!(said(&a, "> ExtractSubCrv"));
+        assert!(said(&a, "Start of the part."));
+        typed(&mut a, "\n");
+        assert!(a.crv_tool.is_none(), "Enter ends it");
+        for start in ["selected", "typed"] {
+            a.scene.selected.clear();
+            let id = a.scene.doc.objects[1].id_string();
+            if start == "selected" {
+                a.scene.selected = vec![1];
+                typed(&mut a, "ExtractSubCrv\n");
+            } else {
+                typed(&mut a, &format!("ExtractSubCrv\n{id}\n"));
+            }
+            let t = a.hud.cmd.transcript();
+            let last = t.last().expect("a message");
+            assert!(last.contains("is not a curve; nothing changed"), "{t:?}");
+            assert!(a.crv_tool.is_none());
+        }
+        assert_eq!(a.scene.doc.objects.len(), 2);
     }
 
     #[test]
