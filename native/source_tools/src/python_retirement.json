@@ -12676,6 +12676,29 @@
       "note": "Blender-host glue kept until the Blender host is removed; then delete UnlockCmd and retire this entry with its evidence."
     },
     {
+      "id": "ai-box-publish-native-host-port",
+      "python_file": "narwhal3d/ai_box.py",
+      "symbols": [
+        "publish"
+      ],
+      "bytes": 2469,
+      "native_adapter": null,
+      "native_replacement": "native/narwhal_host/src/app/ai_panel.rs (App::ai_create_box; the native AI Assistant stages the box card and the App creates the approved exact box as one Undo record)",
+      "status": "twin",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host's AI Assistant approves and creates narwhal_create_box itself (ai.rs stage_box/decide_box, ai_panel.rs ai_create_box); ai_box.publish remains the Blender-host implementation.",
+      "evidence": {
+        "tests": [
+          "native/narwhal_host/src/app/ai_panel.rs::an_approved_ai_box_is_one_exact_solid_and_one_undo_record",
+          "native/narwhal_host/src/app/ai_panel.rs::a_stale_ai_box_approval_creates_nothing",
+          "native/narwhal_host/src/ai.rs::a_box_proposal_waits_for_approval_and_decline_creates_nothing",
+          "native/narwhal_host/src/ai.rs::an_approved_box_goes_to_the_app_and_two_boxes_are_refused"
+        ],
+        "mutants": []
+      },
+      "issue": 1134,
+      "note": "Blender-host glue kept until the Blender host is removed; then delete ai_box.publish (and context once its other callers go) and retire this entry with its evidence."
+    },
+    {
       "id": "volume-cmd-native-host-port",
       "python_file": "narwhal3d/commands.py",
       "symbols": [

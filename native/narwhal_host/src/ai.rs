@@ -18,8 +18,10 @@
 //!   on a card (`decide_visual`, once per call); the App renders the active view;
 //! * an export (`local_export`) writes only to a NEW file the person picks; cancelling
 //!   the picker declines it (`consume_export` / `finish_export`);
-//! * a circle proposal (`proposal_only`) and a box proposal (`box_proposal`) are shown
-//!   and retired, never executed;
+//! * a circle proposal (`proposal_only`) is shown and retired, never executed;
+//! * a box proposal (`box_proposal`) waits on its own approval card; an approved box is
+//!   created by the App as ONE exact solid and ONE Undo record "AI Box" (MEASURED
+//!   ai_box.publish), a declined one creates nothing;
 //! * the session's own answers (`rail_pipe_design`, `candidate_diff`, the clarified
 //!   parameter template/answers with the document's units) are returned as they are;
 //! * the exact reads (`geometry_measurement`, `clearance_report`, `curve_samples`,
@@ -233,6 +235,53 @@ pub fn validate_settings(c: &AiConfig) -> Result<(), (&'static str, String)> {
 }
 
 /// One workflow exchange through the C ABI (in-process). Err: a local refusal code.
+/// The box approval card (MEASURED ui.py NARWHAL_OT_ai_box_approval: `bl_label` and
+/// `draw`). Its text never starts "Approve AI change", so Build mode never approves it.
+fn box_card(proposal: &Value) -> String {
+    let nums = |k: &str| -> Vec<String> {
+        proposal["arguments"][k]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .map(|v| g(v.as_f64().unwrap_or(f64::NAN)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    format!(
+        "Create this box? One new world-aligned solid. Selected objects are not modified. \
+         Origin (world XYZ): {}. Size (X/Y/Z): {} {}. One Undo step: AI Box. Cancel creates \
+         nothing.",
+        nums("origin").join(", "),
+        nums("size").join(" \u{d7} "),
+        proposal["expected"]["units"].as_str().unwrap_or("")
+    )
+}
+
+/// Python `f"{v:g}"`: six significant digits, no trailing zeros.
+fn g(v: f64) -> String {
+    if !v.is_finite() {
+        return format!("{v}");
+    }
+    if v == 0.0 {
+        return "0".into();
+    }
+    // The exponent after rounding to six significant digits, as `%g` decides it.
+    let sci = format!("{v:.5e}");
+    let (m, e) = sci.split_once('e').unwrap_or((&sci, "0"));
+    let exp: i32 = e.parse().unwrap_or(0);
+    if !(-4..6).contains(&exp) {
+        let m = m.trim_end_matches('0').trim_end_matches('.');
+        return format!("{m}e{}{:02}", if exp < 0 { '-' } else { '+' }, exp.abs());
+    }
+    let s = format!("{:.*}", (5 - exp).max(0) as usize, v);
+    if s.contains('.') {
+        s.trim_end_matches('0').trim_end_matches('.').to_string()
+    } else {
+        s
+    }
+}
+
 pub fn rpc(handle: u64, request: &Value) -> Result<Value, String> {
     let raw = serde_json::to_vec(request).map_err(|e| e.to_string())?;
     let mut out = vec![0u8; 524_288];
@@ -313,6 +362,8 @@ enum Pending {
     /// A view/selection change the App makes (it owns the viewports and the selection):
     /// (call id, kind `frame_objects` / `select_objects`, the call's arguments).
     Host(String, &'static str, Value),
+    /// A box proposal waiting for the person's approval: (call id, staged proposal).
+    Box(String, Value),
 }
 
 /// The person's answer to "where should this AI export go?".
@@ -348,6 +399,9 @@ pub struct Assistant {
     reviewing: Option<Pending>,
     request_seq: u64,
     export_picker: Option<ExportPicker>,
+    /// How many `narwhal_create_box` calls the current turn holds (MEASURED ui.py
+    /// `_ai_read_results`: more than one is refused `one_box_per_approval_request`).
+    box_calls: usize,
 }
 
 impl Assistant {
@@ -383,6 +437,7 @@ impl Assistant {
             reviewing: None,
             request_seq: 0,
             export_picker: None,
+            box_calls: 0,
         })
     }
 
@@ -412,6 +467,8 @@ impl Assistant {
                         .into(),
                 )
             }
+            // MEASURED ui.py NARWHAL_OT_ai_box_approval (title, then draw's four lines).
+            Some(Pending::Box(_, p)) => return Some(box_card(p)),
             Some(Pending::Capture(..) | Pending::Host(..)) => return None,
             _ => {}
         }
@@ -524,6 +581,11 @@ impl Assistant {
                             .collect()
                     })
                     .unwrap_or_default();
+                self.box_calls = done["response"]["tool_calls"].as_array().map_or(0, |a| {
+                    a.iter()
+                        .filter(|c| c["name"] == "narwhal_create_box")
+                        .count()
+                });
                 self.calls.reverse();
                 self.rows.clear();
                 self.status = "idle";
@@ -595,8 +657,11 @@ impl Assistant {
                     self.rows.push(row);
                 }
                 Some("box_proposal") => {
-                    let row = self.retire_box(doc, facts, &token, &call.id);
-                    self.rows.push(row);
+                    if let Some(row) = self.stage_box(doc, facts, &token, &call.id) {
+                        self.rows.push(row);
+                    } else {
+                        return false;
+                    }
                 }
                 Some("proposal_only") => {
                     let row = self.retire_proposal(&token, &call.id);
@@ -794,6 +859,9 @@ impl Assistant {
             Some(Pending::Visual(call, context)) => {
                 return self.decide_visual(doc, facts, call, context, allow)
             }
+            Some(Pending::Box(call, proposal)) => {
+                return self.decide_box(doc, facts, call, proposal, allow)
+            }
             other => {
                 self.reviewing = other;
                 return Step::default();
@@ -964,7 +1032,25 @@ impl Assistant {
         let Some(Pending::Host(call, kind, _)) = self.reviewing.take() else {
             return Step::default();
         };
+        let created = kind == "create_box";
         let row = match answer {
+            // MEASURED ui.py `_ai_complete_box`: the receipt, a status line, and any
+            // failure collapses to `box_not_created` with the exception's class name.
+            Ok(output) if kind == "create_box" => {
+                self.say(
+                    "status",
+                    format!(
+                        "Created {}. Undo: AI Box.",
+                        output["name"].as_str().unwrap_or("")
+                    ),
+                );
+                json!({"call_id":call,"output":output,"is_error":false})
+            }
+            Err(_) if kind == "create_box" => {
+                self.say("status", "Box not created");
+                json!({"call_id":call,"is_error":true,
+                    "output":{"code":"box_not_created","reason":"WorkflowUnavailable"}})
+            }
             Ok(output) => json!({"call_id":call,"output":output,"is_error":false}),
             // MEASURED ai_assistant.py: framing failures collapse to one code.
             Err(_) if kind == "frame_objects" => json!({"call_id":call,
@@ -976,7 +1062,7 @@ impl Assistant {
         let more = self.run_calls(doc, facts);
         Step {
             redraw: true,
-            document: more,
+            document: more || created,
         }
     }
 
@@ -1154,46 +1240,93 @@ impl Assistant {
             "output":{"code":"proposal_only_dispatch_disabled","dispatch_enabled":false}})
     }
 
-    /// A box proposal is staged in the session, shown, and retired: the native host does
-    /// not create the box yet (the Blender host's `ai_box.publish` has no native port),
-    /// so it says so instead of asking for an approval it could not honour.
-    fn retire_box(
+    /// The box gate's document context (MEASURED ai_box.context): the session, the
+    /// current layer and its availability, units, tolerance, idle and Undo state. The
+    /// App rechecks it right before it creates an approved box.
+    pub fn box_context(&self, doc: &hd::Document, facts: &HostFacts) -> Value {
+        let m = self.auto.modeling_context(doc, facts);
+        json!({"document_session":self.document,
+            "layer_id":doc.current_layer().to_uuid_string(),"units":m["units"],
+            "tolerance":m["tolerance"],"layer_available":m["layer_available"],
+            "command_idle":m["command_idle"],"undo_ready":m["undo_ready"]})
+    }
+
+    /// A box proposal is staged in the session and shown on an approval card (MEASURED
+    /// ui.py `_ai_read_results` + `NARWHAL_OT_ai_box_approval`); NOTHING is created until
+    /// the person approves it ([`Assistant::decide`]). `None` = waiting for the person.
+    fn stage_box(
         &mut self,
         doc: &hd::Document,
         facts: &HostFacts,
         token: &Value,
         call: &str,
-    ) -> Value {
-        let m = self.auto.modeling_context(doc, facts);
-        let context = json!({"document_session":self.document,
-            "layer_id":doc.current_layer().to_uuid_string(),"units":m["units"],
-            "tolerance":m["tolerance"],"layer_available":m["layer_available"],
-            "command_idle":m["command_idle"],"undo_ready":m["undo_ready"]});
-        let code = match rpc(
+    ) -> Option<Value> {
+        let refuse =
+            |code: &str| Some(json!({"call_id":call,"is_error":true,"output":{"code":code}}));
+        if self.box_calls > 1 {
+            return refuse("one_box_per_approval_request");
+        }
+        let context = self.box_context(doc, facts);
+        match rpc(
             self.handle,
             &json!({"op":"propose_box","token":token,"binding":self.binding(),
                 "call_id":call,"context":context}),
         ) {
-            Ok(p) => {
-                let args = &p["proposal"]["arguments"];
-                self.say(
-                    "status",
-                    format!(
-                        "Box proposal only, not executed: origin {} size {}. Creating it is \
-                         not implemented in the native host yet.",
-                        args["origin"], args["size"]
-                    ),
-                );
-                let _ = rpc(
-                    self.handle,
-                    &json!({"op":"decide_box","binding":self.binding(),
-                        "proposal":p["proposal"],"current":context,"accepted":false}),
-                );
-                "box_execution_not_implemented_in_native_host".to_string()
+            Ok(p) if p["proposal"].is_object() => {
+                self.reviewing = Some(Pending::Box(call.to_string(), p["proposal"].clone()));
+                self.status = "review";
+                self.say("status", "Waiting for your approval of the box");
+                None
             }
-            Err(code) => code,
-        };
-        json!({"call_id":call,"is_error":true,"output":{"code":code,"dispatch_enabled":false}})
+            // MEASURED: any staging failure answers one code.
+            _ => refuse("box_context_unavailable"),
+        }
+    }
+
+    /// The person's answer on the box card (MEASURED ui.py `_ai_complete_box`): the
+    /// session spends the proposal; an approved box is created by the App (it owns the
+    /// command history, object names and Undo) through [`Assistant::host_request`].
+    fn decide_box(
+        &mut self,
+        doc: &mut hd::Document,
+        facts: &HostFacts,
+        call: String,
+        proposal: Value,
+        accepted: bool,
+    ) -> Step {
+        let current = self.box_context(doc, facts);
+        let decided = rpc(
+            self.handle,
+            &json!({"op":"decide_box","binding":self.binding(),"proposal":proposal,
+                "current":current,"accepted":accepted}),
+        );
+        match decided {
+            Ok(d) if d["status"] == "approved_box" => {
+                self.reviewing = Some(Pending::Host(call, "create_box", d));
+                self.status = "idle";
+                return Step {
+                    redraw: true,
+                    document: false,
+                };
+            }
+            Ok(_) => {
+                self.say("status", "Box declined");
+                self.rows
+                    .push(json!({"call_id":call,"is_error":true,"output":{"code":"box_rejected"}}));
+            }
+            Err(_) => {
+                // MEASURED: fail closed with the exception's class name, no details.
+                self.say("status", "Box not created");
+                self.rows.push(json!({"call_id":call,"is_error":true,
+                    "output":{"code":"box_not_created","reason":"WorkflowUnavailable"}}));
+            }
+        }
+        self.status = "idle";
+        let more = self.run_calls(doc, facts);
+        Step {
+            redraw: true,
+            document: more,
+        }
     }
 
     /// An export to a NEW local file the person picks (MEASURED ai_modeling.py
@@ -1776,9 +1909,10 @@ pub(crate) mod tests {
         );
     }
 
-    /// A box proposal is shown and retired: nothing is created.
+    /// A box proposal waits on its own approval card and creates nothing until the person
+    /// approves it; Decline spends it (`box_rejected`) and still creates nothing.
     #[test]
-    fn a_box_proposal_is_shown_and_never_executed() {
+    fn a_box_proposal_waits_for_approval_and_decline_creates_nothing() {
         let mut doc = crate::authority::Authority::new().unwrap().doc;
         let facts = facts_for(&doc);
         let (mut a, fake) = asked(
@@ -1790,7 +1924,7 @@ pub(crate) mod tests {
                     &[(
                         "bx",
                         "narwhal_create_box",
-                        json!({"origin":[0,0,0],"size":[1,2,3]}),
+                        json!({"origin":[0,0,0.5],"size":[1,2,3]}),
                     )],
                 ),
             ],
@@ -1798,18 +1932,107 @@ pub(crate) mod tests {
         let undos = doc.undo_count();
         settle(&mut a, &mut doc, &facts);
         assert_eq!((doc.object_ids().len(), doc.undo_count()), (0, undos));
+        assert_eq!(a.status, "review");
+        assert_eq!(
+            a.review_text().as_deref(),
+            Some(
+                "Create this box? One new world-aligned solid. Selected objects are not \
+                 modified. Origin (world XYZ): 0, 0, 0.5. Size (X/Y/Z): 1 \u{d7} 2 \u{d7} 3 \
+                 Millimeters. One Undo step: AI Box. Cancel creates nothing."
+            )
+        );
+        assert!(a.host_request().is_none(), "nothing for the App yet");
+        assert_eq!(fake.1.lock().unwrap().len(), 1, "the turn waits");
+        let s = a.decide(&mut doc, &facts, false);
+        assert!(!s.document);
+        settle(&mut a, &mut doc, &facts);
+        assert_eq!((doc.object_ids().len(), doc.undo_count()), (0, undos));
         let row = answer(&fake, "\"bx\"");
-        assert!(
-            row.contains("box_execution_not_implemented_in_native_host"),
-            "{row}"
+        assert!(row.contains("box_rejected"), "{row}");
+    }
+
+    /// Approve hands the session's approved arguments to the App (which creates the box);
+    /// two boxes in one turn are refused by name, as the Blender host does.
+    #[test]
+    fn an_approved_box_goes_to_the_app_and_two_boxes_are_refused() {
+        let mut doc = crate::authority::Authority::new().unwrap().doc;
+        let facts = facts_for(&doc);
+        let (mut a, _) = asked(
+            "0000000000000000000000000000b00a",
+            vec![
+                wire("ok", &[]),
+                wire(
+                    "",
+                    &[(
+                        "bx",
+                        "narwhal_create_box",
+                        json!({"origin":[1,2,3],"size":[4,5,6]}),
+                    )],
+                ),
+            ],
         );
-        assert!(
-            a.lines
-                .iter()
-                .any(|l| l.text.starts_with("Box proposal only")),
-            "{:?}",
-            a.lines
+        settle(&mut a, &mut doc, &facts);
+        a.decide(&mut doc, &facts, true);
+        let (kind, approved) = a.host_request().expect("the App creates it");
+        assert_eq!(kind, "create_box");
+        assert_eq!(approved["status"], "approved_box");
+        assert_eq!(
+            approved["arguments"],
+            json!({"origin":[1.0,2.0,3.0],"size":[4.0,5.0,6.0]})
         );
+        assert_eq!(approved["context"], a.box_context(&doc, &facts));
+        assert_eq!(
+            doc.object_ids().len(),
+            0,
+            "the Assistant itself creates nothing"
+        );
+
+        let (mut b, fake) = asked(
+            "0000000000000000000000000000b00b",
+            vec![
+                wire("ok", &[]),
+                wire(
+                    "",
+                    &[
+                        (
+                            "b1",
+                            "narwhal_create_box",
+                            json!({"origin":[0,0,0],"size":[1,1,1]}),
+                        ),
+                        (
+                            "b2",
+                            "narwhal_create_box",
+                            json!({"origin":[2,0,0],"size":[1,1,1]}),
+                        ),
+                    ],
+                ),
+            ],
+        );
+        settle(&mut b, &mut doc, &facts);
+        assert!(b.review_text().is_none(), "no card for a refused pair");
+        let row = answer(&fake, "\"b1\"");
+        assert!(row.contains("one_box_per_approval_request"), "{row}");
+        let row = answer(&fake, "\"b2\"");
+        assert!(row.contains("one_box_per_approval_request"), "{row}");
+        assert_eq!(doc.object_ids().len(), 0);
+    }
+
+    #[test]
+    fn python_g_format() {
+        for (v, s) in [
+            (0.0, "0"),
+            (1.0, "1"),
+            (0.5, "0.5"),
+            (-2.25, "-2.25"),
+            (1.0 / 3.0, "0.333333"),
+            (123456.0, "123456"),
+            (1234567.0, "1.23457e+06"),
+            (0.0001, "0.0001"),
+            (0.00001, "1e-05"),
+            (1e6, "1e+06"),
+        ] {
+            assert_eq!(g(v), s, "{v}");
+        }
     }
 
     /// The session's own answers (a compiled rail-pipe design, a candidate diff) reach
