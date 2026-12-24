@@ -157,6 +157,16 @@ fn producer_faults_are_assertion_red_restored_green() {
             replace_body(&before, "retirement_path_problem", "None"),
         ),
         (
+            "archive directory admitted in paths",
+            "test_28_archive_paths_are_refused_and_similar_names_are_not",
+            before.replacen("v == \"legacy\"", "false", 1),
+        ),
+        (
+            "runtime archive admitted",
+            "test_28_runtime_payloads_may_not_name_the_archive",
+            replace_body(&before, "runtime_archive_problem", "let _ = (root, blob); None"),
+        ),
+        (
             "legal attribution not normalized",
             "exact_legal_attribution",
             replace_body(&before, "legacy_scan_bytes", "lower(blob)"),
