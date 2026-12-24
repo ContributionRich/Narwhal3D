@@ -2112,6 +2112,21 @@ impl WelcomeApp {
         alpha
     }
 
+    /// eframe runs only `logic` (never `ui`) while the welcome is covered by the app, so
+    /// a finished fade must hide the surface from here too (OURS, run7 small_window /
+    /// splitters_window / resize_midcommand: the fade started but the hide lived in `ui`,
+    /// so the welcome stayed mapped behind the app and came back when it shrank).
+    fn finish_fade_while_covered(&mut self, ctx: &egui::Context, now: Instant) {
+        if self.hidden || self.lifetime.fade_started.is_none() {
+            return;
+        }
+        if self.lifetime.fade_alpha(now) <= 0.0 {
+            self.hide_welcome(ctx);
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
+    }
+
     fn top_tabs(&mut self, ui: &mut egui::Ui) {
         let palette = self.theme.palette();
         let tabs = [
@@ -2357,6 +2372,7 @@ impl eframe::App for WelcomeApp {
             visible_for,
             now,
         );
+        self.finish_fade_while_covered(ctx, now);
         if self.hidden {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
@@ -2889,6 +2905,19 @@ mod tests {
         assert!(app.fade_permitted(), "an informational note never pins the welcome");
         app.update_message = Some("Downloading update… 10%".into());
         assert!(!app.fade_permitted(), "real update work still holds it");
+        // Covered by the app, eframe runs only `logic`: a finished fade still hides it.
+        app.hidden = false;
+        let faded = Instant::now();
+        app.lifetime.fade_started = Some(faded - Duration::from_secs(1));
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.finish_fade_while_covered(ui.ctx(), faded);
+        });
+        assert!(app.hidden, "a covered welcome hides once its fade has finished");
+        assert!(output
+            .viewport_output
+            .values()
+            .flat_map(|v| &v.commands)
+            .any(|command| matches!(command, egui::ViewportCommand::Visible(false))));
         let mut used = egui::Rect::NOTHING;
         for _ in 0..2 {
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
