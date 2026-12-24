@@ -395,8 +395,9 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // #1237: - spike/test_native_fillet.py (its adapter is retired; command_core/tests/fillet.rs).
 // g46: pin covers both reviewed removals above (pyret-b and #1237).
 // A8: + the native GUI gate group (mouse-qa tests/build, host release build, scenario).
+// g49 c-launch: + exact,dialogs on the exact host test.
 const REVIEWED_DISPATCH_SHA: &str =
-    "5e5382f728c36df52f151af488273e7e3ee50d34b62779297a4e4c50332e92a8";
+    "6cb95b611b58ab8d34a8ec47101e92183e7e0f66740b21d9925f330f18a6e063";
 // g45 #1320: geometry-core release cargo suites carry NARWHAL_OCCT_SOURCE_DIR/LIB_DIR.
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
@@ -944,7 +945,13 @@ fi
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 68] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 69] = [
+    // g49 c-launch: the exact host test builds exact,dialogs (the preflight and every staged
+    // host need the file dialogs).
+    (
+        "cargo +1.95.0 test --manifest-path native/narwhal_host/Cargo.toml --features exact,dialogs --locked",
+        "cargo +1.95.0 test --manifest-path native/narwhal_host/Cargo.toml --features exact --locked",
+    ),
     // #312: the line, polyline and polycurve sample suites and their export gates are Rust
     // tests now (native/pure_core/tests/line_samples_host_cases.rs, sample_witnesses.rs).
     (

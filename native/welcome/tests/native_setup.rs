@@ -64,7 +64,8 @@ fn the_default_setup_builds_the_exact_dialogs_host_and_no_blender() {
     }
     let last = commands.last().unwrap();
     assert!(
-        last.trim_end().ends_with("artifacts/narwhal_host/linux-x86_64/narwhal-host --preflight"),
+        last.trim_end()
+            .ends_with("artifacts/narwhal_host/linux-x86_64/narwhal-host --preflight"),
         "{last}"
     );
 }
