@@ -490,8 +490,15 @@ impl Chrome {
         // wrapped to at most four lines.
         let sr = lay.status;
         crate::round_rect(l, sr, 4.0 * s, rgba(t, "CHIP_BG"), None)?;
-        l.rect([sr[0], sr[1], sr[0] + 2.0 * s, sr[3]], rgba(t, "BORDER_STRONG"))?;
-        let notice = if r.status.is_empty() { NOTICE } else { &r.status };
+        l.rect(
+            [sr[0], sr[1], sr[0] + 2.0 * s, sr[3]],
+            rgba(t, "BORDER_STRONG"),
+        )?;
+        let notice = if r.status.is_empty() {
+            NOTICE
+        } else {
+            &r.status
+        };
         l.clip_push(
             sr[0] as i32,
             sr[1] as i32,

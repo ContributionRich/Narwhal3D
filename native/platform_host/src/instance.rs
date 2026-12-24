@@ -419,10 +419,16 @@ mod tests {
         };
         assert_eq!(used, good, "the unusable folder is skipped");
         let (role, used) = claim_first(&list).unwrap();
-        assert!(matches!(role, Role::Secondary(_)), "a second launch finds the first");
+        assert!(
+            matches!(role, Role::Secondary(_)),
+            "a second launch finds the first"
+        );
         assert_eq!(used, good);
         drop(primary);
-        assert!(claim_first(&[bad.clone()]).is_err(), "no usable folder is an error");
+        assert!(
+            claim_first(&[bad.clone()]).is_err(),
+            "no usable folder is an error"
+        );
         fs::set_permissions(&lock, fs::Permissions::from_mode(0o644)).unwrap();
         fs::remove_dir_all(bad).unwrap();
         fs::remove_dir_all(good).unwrap();

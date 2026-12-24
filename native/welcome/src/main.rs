@@ -2377,11 +2377,8 @@ impl eframe::App for WelcomeApp {
             .first_paint
             .map(|painted| now.saturating_duration_since(painted))
             .unwrap_or_default();
-        self.lifetime.maybe_start_auto_fade(
-            self.fade_permitted(),
-            visible_for,
-            now,
-        );
+        self.lifetime
+            .maybe_start_auto_fade(self.fade_permitted(), visible_for, now);
         self.finish_fade_while_covered(ctx, now);
         if self.hidden {
             ctx.request_repaint_after(Duration::from_millis(100));
@@ -2394,7 +2391,10 @@ impl eframe::App for WelcomeApp {
         let now = Instant::now();
         let (pointer_over, interaction_started, focused, moved) = ctx.input(|input| {
             let moved = input.events.iter().any(|event| {
-                matches!(event, egui::Event::PointerMoved(_) | egui::Event::MouseMoved(_))
+                matches!(
+                    event,
+                    egui::Event::PointerMoved(_) | egui::Event::MouseMoved(_)
+                )
             });
             let interacted = input.events.iter().any(|event| {
                 matches!(
@@ -2918,7 +2918,10 @@ mod tests {
         app.start_update_check();
         assert!(app.update_message.is_some());
         app.ready = true;
-        assert!(app.fade_permitted(), "an informational note never pins the welcome");
+        assert!(
+            app.fade_permitted(),
+            "an informational note never pins the welcome"
+        );
         app.update_message = Some("Downloading update… 10%".into());
         assert!(!app.fade_permitted(), "real update work still holds it");
         // A stale hover over the covered (unfocused) welcome no longer holds the fade
@@ -2926,7 +2929,10 @@ mod tests {
         app.ready = false;
         assert!(app.attention_counts(true, false));
         app.ready = true;
-        assert!(!app.attention_counts(true, false), "a stale hover behind the app");
+        assert!(
+            !app.attention_counts(true, false),
+            "a stale hover behind the app"
+        );
         assert!(app.attention_counts(true, true));
         // Covered by the app, eframe runs only `logic`: a finished fade still hides it.
         app.hidden = false;
@@ -2935,7 +2941,10 @@ mod tests {
         let output = ctx.run_ui(egui::RawInput::default(), |ui| {
             app.finish_fade_while_covered(ui.ctx(), faded);
         });
-        assert!(app.hidden, "a covered welcome hides once its fade has finished");
+        assert!(
+            app.hidden,
+            "a covered welcome hides once its fade has finished"
+        );
         assert!(output
             .viewport_output
             .values()

@@ -352,7 +352,10 @@ impl LayerEdit {
     }
 
     fn byte(&self, i: usize) -> usize {
-        self.text.char_indices().nth(i).map_or(self.text.len(), |(b, _)| b)
+        self.text
+            .char_indices()
+            .nth(i)
+            .map_or(self.text.len(), |(b, _)| b)
     }
 
     /// The text with today's `|` caret drawn at the caret.
@@ -3542,7 +3545,11 @@ impl Chrome {
                     if selectable(i) {
                         break;
                     }
-                    i = if forward { (i + 1) % n } else { (i + n - 1) % n };
+                    i = if forward {
+                        (i + 1) % n
+                    } else {
+                        (i + n - 1) % n
+                    };
                 }
                 self.hover = Some(Target::MenuRow(path_of(i)));
                 vec![Action::Redraw]

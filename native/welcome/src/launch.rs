@@ -307,7 +307,8 @@ fn run_inner(
             std::env::current_exe().map_err(|e| format!("cannot locate the welcome entry: {e}"))?
         }
     };
-    if let Some(start) = native_start(env, &welcome, Path::new(&root), &platform, &arch, forwarded)? {
+    if let Some(start) = native_start(env, &welcome, Path::new(&root), &platform, &arch, forwarded)?
+    {
         let _ = std::io::stdout().flush();
         return Ok(match start {
             Ok(h) => handover(h),
@@ -601,7 +602,14 @@ mod tests {
         let go = |host: Option<&str>| {
             let host = host.map(str::to_string);
             let env = move |k: &str| (k == "NARWHAL3D_HOST").then(|| host.clone()).flatten();
-            native_start(&env, Path::new("/welcome"), r, "windows", "x86_64", &[OsString::from("m.3dm")])
+            native_start(
+                &env,
+                Path::new("/welcome"),
+                r,
+                "windows",
+                "x86_64",
+                &[OsString::from("m.3dm")],
+            )
         };
         assert!(
             matches!(go(Some("native")), Ok(Some(Err(1)))),
@@ -614,7 +622,11 @@ mod tests {
         exec(packaged.clone());
         let h = go(Some("native")).unwrap().unwrap().unwrap();
         assert_eq!((h.native, &h.runtime), (true, &packaged));
-        assert_eq!(h.entry, Path::new("/welcome"), "the welcome shows first (P-H9)");
+        assert_eq!(
+            h.entry,
+            Path::new("/welcome"),
+            "the welcome shows first (P-H9)"
+        );
         let dev = r.join("artifacts/narwhal_host/windows-x86_64/narwhal-host.exe");
         exec(dev.clone());
         let h = go(Some("native")).unwrap().unwrap().unwrap();
@@ -626,7 +638,13 @@ mod tests {
         let dev_s = dev.into_os_string();
         assert_eq!(
             args,
-            ["--runtime".into(), dev_s, "--native-host".into(), "--".into(), "m.3dm".into()],
+            [
+                "--runtime".into(),
+                dev_s,
+                "--native-host".into(),
+                "--".into(),
+                "m.3dm".into()
+            ],
             "the welcome supervises the native host with only the launcher's arguments"
         );
         let b = Handover {

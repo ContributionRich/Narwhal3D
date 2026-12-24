@@ -408,7 +408,11 @@ fn staircase(img: &RgbaImage) -> f64 {
     }
     let n = xs.len() as f64;
     let (mx, my) = (xs.iter().sum::<f64>() / n, cs.iter().sum::<f64>() / n);
-    let k = xs.iter().zip(&cs).map(|(x, y)| (x - mx) * (y - my)).sum::<f64>()
+    let k = xs
+        .iter()
+        .zip(&cs)
+        .map(|(x, y)| (x - mx) * (y - my))
+        .sum::<f64>()
         / xs.iter().map(|x| (x - mx).powi(2)).sum::<f64>();
     (xs.iter()
         .zip(&cs)
@@ -437,7 +441,10 @@ fn smooth_lines_and_filled_edges_are_anti_aliased_like_todays_overlays() {
         let hard = staircase(&render(&gpu, &mut painter, &list(200, 60, 1.0, ops(false))));
         let soft = staircase(&render(&gpu, &mut painter, &list(200, 60, 1.0, ops(true))));
         eprintln!("{label}: raster {hard:.3} px, smooth {soft:.3} px");
-        assert!(hard > 0.1, "{label}: the raster line is a staircase ({hard:.3})");
+        assert!(
+            hard > 0.1,
+            "{label}: the raster line is a staircase ({hard:.3})"
+        );
         assert!(soft < 0.03, "{label}: smooth line strays {soft:.3} px");
     }
     // A filled sliver's long edge gets the same soft fringe (Gumball heads).
@@ -468,5 +475,8 @@ fn smooth_lines_and_filled_edges_are_anti_aliased_like_todays_overlays() {
         .filter(|p| p[0] > 20 && p[0] < 235)
         .count();
     eprintln!("filled edge partial pixels: smooth {partial}, raster {hard_partial}");
-    assert!(partial > 150 && hard_partial == 0, "filled edges are smoothed");
+    assert!(
+        partial > 150 && hard_partial == 0,
+        "filled edges are smoothed"
+    );
 }

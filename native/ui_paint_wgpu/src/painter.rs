@@ -65,7 +65,11 @@ fn push_aa_segments(vertices: &mut Vec<Vertex>, pts: &[(f32, f32)], color: [f32;
         let (a, b) = (seg[0], seg[1]);
         let (dx, dy) = (b.0 - a.0, b.1 - a.1);
         let len = (dx * dx + dy * dy).sqrt();
-        let (tx, ty) = if len > 1e-6 { (dx / len, dy / len) } else { (1.0, 0.0) };
+        let (tx, ty) = if len > 1e-6 {
+            (dx / len, dy / len)
+        } else {
+            (1.0, 0.0)
+        };
         let (nx, ny) = (-ty, tx);
         let side = half + 1.0;
         let mk = |p: (f32, f32), along: f32, d: f32| Vertex {

@@ -221,10 +221,18 @@ impl DrawList {
 
     pub fn clip_push(&mut self, x: i32, y: i32, w: i32, h: i32) -> Result<(), DrawListError> {
         let lim = (MAX_EXTENT * 4) as i32;
-        let bad = w < 0 || [x, y, w, h].iter().any(|v| v.unsigned_abs() > MAX_EXTENT * 4);
+        let bad = w < 0
+            || [x, y, w, h]
+                .iter()
+                .any(|v| v.unsigned_abs() > MAX_EXTENT * 4);
         let (x, y, w, h) = if bad && self.skip_bad && self.error.is_none() {
             self.skipped = self.skipped.saturating_add(1);
-            (x.clamp(-lim, lim), y.clamp(-lim, lim), w.clamp(0, lim), h.clamp(0, lim))
+            (
+                x.clamp(-lim, lim),
+                y.clamp(-lim, lim),
+                w.clamp(0, lim),
+                h.clamp(0, lim),
+            )
         } else {
             (x, y, w, h)
         };
@@ -1161,7 +1169,10 @@ mod tests {
     #[test]
     fn lenient_lists_leave_out_only_the_bad_item() {
         let mut strict = DrawList::new(800, 600, 1).unwrap();
-        assert_eq!(strict.rect([0.0, 0.0, f64::INFINITY, 1.0], INK), Err(DrawListError::BadArg));
+        assert_eq!(
+            strict.rect([0.0, 0.0, f64::INFINITY, 1.0], INK),
+            Err(DrawListError::BadArg)
+        );
         assert_eq!(strict.finish(), Err(DrawListError::BadArg));
         let mut l = DrawList::new(800, 600, 1).unwrap();
         l.skip_invalid_items(true);

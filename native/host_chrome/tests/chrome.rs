@@ -434,7 +434,10 @@ fn greyed_menu_rows_are_todays_half_opacity_text() {
     let rgb = |c: [f32; 4]| [c[0], c[1], c[2]].map(|v| (v * 255.0).round() as u8);
     let revert = colour("Revert");
     assert_eq!(rgb(revert), text, "greyed: the row text colour");
-    assert!((revert[3] - 0.5).abs() < 1e-6, "at half opacity: {revert:?}");
+    assert!(
+        (revert[3] - 0.5).abs() < 1e-6,
+        "at half opacity: {revert:?}"
+    );
     let new = colour("New...");
     assert_eq!((rgb(new), new[3]), (text, 1.0), "enabled rows unchanged");
 }
@@ -886,7 +889,10 @@ fn report_panel_controls_and_typing() {
     // panel title.
     assert_eq!(t.iter().filter(|x| *x == "Bug Report").count(), 3, "{t:?}");
     // MEASURED today's notice, with no result line yet, wrapped in its box.
-    let first = t.iter().position(|x| x.starts_with("Saved locally.")).expect("notice");
+    let first = t
+        .iter()
+        .position(|x| x.starts_with("Saved locally."))
+        .expect("notice");
     let notice = narwhal_host_chrome::panels::report::NOTICE;
     let mut joined = String::new();
     for line in &t[first..] {
@@ -1008,10 +1014,7 @@ fn report_panel_controls_and_typing() {
     s.report.caret = 3;
     s.report.category = 3;
     let t = texts(&lay(&mut c, &s));
-    assert!(
-        t.contains(&"Missing feature".to_string()),
-        "{t:?}"
-    );
+    assert!(t.contains(&"Missing feature".to_string()), "{t:?}");
     assert!(t.contains(&"c".to_string()), "the last line drawn: {t:?}");
     assert!(s.report.key(&DialogKey::Escape));
     assert!(!s.report.focused);
@@ -1530,7 +1533,11 @@ fn edit_menu_two_downs_light_history_and_esc_keeps_the_title_lit() {
     assert_eq!(c.open_menu(), Some(&[edit, 0][..]));
     c.event(Input::Escape);
     assert_eq!(c.open_menu(), None);
-    assert_eq!(c.hover(), Some(&Target::MenuTitle(edit)), "the title stays lit");
+    assert_eq!(
+        c.hover(),
+        Some(&Target::MenuTitle(edit)),
+        "the title stays lit"
+    );
 }
 
 /// MEASURED ui.py `_draw_pane_title`: the viewport corner button draws today's PNG
@@ -1628,9 +1635,15 @@ fn a_press_hides_the_toolbar_tooltip_until_another_button() {
         c.event(Input::PointerDown { x, y, button });
         c.event(Input::PointerMove { x: x + 1.0, y });
         let after = texts(&lay(&mut c, &s));
-        assert!(after.len() < hovering, "{button:?}: tip gone after press: {after:?}");
+        assert!(
+            after.len() < hovering,
+            "{button:?}: tip gone after press: {after:?}"
+        );
     }
     let (x2, y2) = tools[1];
     c.event(Input::PointerMove { x: x2, y: y2 });
-    assert!(texts(&lay(&mut c, &s)).len() > base, "another button's tip shows");
+    assert!(
+        texts(&lay(&mut c, &s)).len() > base,
+        "another button's tip shows"
+    );
 }
