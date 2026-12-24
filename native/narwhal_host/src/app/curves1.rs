@@ -1,5 +1,5 @@
 //! Curve tools the host runs itself: Points, Lines, EvaluatePt, CloseCrv, MatchCrvDir,
-//! InsertKnot, InsertKink (#1209) and JoinCopy.
+//! InsertKnot, InsertKink (#1209), RemoveKnot (#1208) and JoinCopy.
 //!
 //! Ported from `narwhal3d/commands.py` (PointsCmd, LinesCmd, EvaluatePtCmd, CloseCrvCmd,
 //! MatchCrvDirCmd, InsertKnotCmd, JoinCopyCmd): the same prompts, options, defaults,
@@ -25,6 +25,7 @@ pub(super) enum Kind {
     MatchCrvDir,
     InsertKnot,
     InsertKink,
+    RemoveKnot,
     JoinCopy,
     Radius,
     Diameter,
@@ -32,7 +33,7 @@ pub(super) enum Kind {
     Dir,
 }
 
-const NAMES: [(&str, Kind); 12] = [
+const NAMES: [(&str, Kind); 13] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -40,6 +41,7 @@ const NAMES: [(&str, Kind); 12] = [
     ("MatchCrvDir", Kind::MatchCrvDir),
     ("InsertKnot", Kind::InsertKnot),
     ("InsertKink", Kind::InsertKink),
+    ("RemoveKnot", Kind::RemoveKnot),
     ("JoinCopy", Kind::JoinCopy),
     ("Radius", Kind::Radius),
     ("Diameter", Kind::Diameter),
@@ -65,7 +67,8 @@ pub(super) struct EvaluateOptions {
 pub(super) struct Running {
     kind: Kind,
     points: Vec<P3>,
-    /// MatchCrvDir: the curve to match (step 1 done). InsertKnot, InsertKink: the curve.
+    /// MatchCrvDir: the curve to match (step 1 done). InsertKnot, InsertKink,
+    /// RemoveKnot: the curve.
     first: Option<hd::Id>,
     reported: usize,
     /// CloseCrv options.
@@ -449,6 +452,11 @@ impl Kind {
                 "Point on curve to add kink. Press Enter when done:"
             }
             Kind::InsertKink => "Select curve for kink insertion:",
+            // NEW (OURS prompts, #1208).
+            Kind::RemoveKnot if r.first.is_some() => {
+                "Point on curve near the knot to remove. Press Enter when done:"
+            }
+            Kind::RemoveKnot => "Select curve for knot removal:",
             Kind::JoinCopy => "Select objects to join:",
             Kind::Radius | Kind::Diameter if r.select_curve && r.limit.is_none() => "Select curve:",
             Kind::Radius => "Select point on curve for radius measurement. Press Enter when done:",
@@ -467,9 +475,13 @@ impl Kind {
                 .map_or(super::dir::SHOW_PROMPT, |d| d.prompt()),
         }
     }
+    /// The tools that take one curve, then points on it.
+    fn picks_on_curve(self) -> bool {
+        matches!(self, Kind::InsertKnot | Kind::InsertKink | Kind::RemoveKnot)
+    }
     fn wants_points(self, r: &Running) -> bool {
         matches!(self, Kind::Points | Kind::Lines | Kind::EvaluatePt)
-            || (matches!(self, Kind::InsertKnot | Kind::InsertKink) && r.first.is_some())
+            || (self.picks_on_curve() && r.first.is_some())
             || (self == Kind::Distribute && r.first.is_some() && !r.asking_spacing)
             || (matches!(self, Kind::Radius | Kind::Diameter)
                 && (!r.select_curve || r.limit.is_some()))
@@ -516,8 +528,8 @@ fn yes(value: Option<String>, current: bool) -> Option<bool> {
     }
 }
 
-/// The curve tool typed in full. InsertKink (#1209) has no catalog row, so without this
-/// Tab would hand the name to the catalog, whose fuzzy match is `InsertKnot`.
+/// The curve tool typed in full. InsertKink (#1209) and RemoveKnot (#1208) have
+/// no catalog row, so without this Tab would hand the name to the catalog, whose fuzzy match is `InsertKnot`.
 pub(super) fn exact_name(typed: &str) -> Option<&'static str> {
     let word = typed.trim().trim_start_matches(['_', '-']);
     NAMES
@@ -564,7 +576,7 @@ impl App {
             // preselect_names = 1: a preselection answers the object step at once.
             Kind::CloseCrv if !ids.is_empty() => return Some(self.close_curves(&r, &ids)),
             Kind::JoinCopy if !ids.is_empty() => return Some(self.join_copy(&ids)),
-            Kind::InsertKnot | Kind::InsertKink if !ids.is_empty() => r.first = Some(ids[0]),
+            k if k.picks_on_curve() && !ids.is_empty() => r.first = Some(ids[0]),
             // Distribute stores the set in `first` (non-None: at the Direction step).
             Kind::Distribute if !ids.is_empty() => {
                 r.first = Some(ids[0]);
@@ -658,6 +670,16 @@ impl App {
     /// A viewport click: a point for the point steps, else an object for the set steps.
     pub(super) fn curve_tool_click(&mut self, x: f64, y: f64) -> Changed {
         let r = self.crv_tool.as_ref().expect("running");
+        if let (Kind::RemoveKnot, Some(id)) = (r.kind, r.first) {
+            let Some(cam) = self.view_camera(x, y).copied() else {
+                return Changed::default();
+            };
+            // The knot drawn nearest to the cursor, wherever the curve lies.
+            return self.remove_knot_near(id, |p| {
+                crate::snap::project(&cam, p)
+                    .map_or(f64::INFINITY, |(px, py)| (px - x).hypot(py - y))
+            });
+        }
         if r.kind.wants_points(r) {
             return match self.snapped(x, y) {
                 Some(s) => {
@@ -675,8 +697,7 @@ impl App {
         if r.kind == Kind::Dir {
             return self.dir_click(k);
         }
-        let single = matches!(r.kind, Kind::InsertKnot | Kind::InsertKink)
-            || (r.kind == Kind::MatchCrvDir && r.first.is_none());
+        let single = r.kind.picks_on_curve() || (r.kind == Kind::MatchCrvDir && r.first.is_none());
         if single {
             let id = hd::Id(self.scene.doc.objects[k as usize].id);
             return self.curve_tool_objects(vec![id]);
@@ -762,6 +783,10 @@ impl App {
                 let id = r.first.expect("curve chosen");
                 self.insert_knots_at(id, Some(q))
             }
+            Kind::RemoveKnot => {
+                let id = r.first.expect("curve chosen");
+                self.remove_knot_near(id, |p| dist(p, q))
+            }
             Kind::InsertKink => {
                 let id = r.first.expect("curve chosen");
                 self.insert_kink_at(id, q)
@@ -829,7 +854,7 @@ impl App {
                 self.ask_curve_tool();
                 quiet()
             }
-            Kind::InsertKnot | Kind::InsertKink => {
+            Kind::InsertKnot | Kind::InsertKink | Kind::RemoveKnot => {
                 r.first = Some(ids[0]);
                 self.scene.selected.clear();
                 if r.midpoints {
@@ -904,7 +929,7 @@ impl App {
                 Kind::EvaluatePt | Kind::Radius | Kind::Diameter if r.reported > 0 => {
                     self.curve_tool_end(String::new(), false)
                 }
-                Kind::InsertKnot | Kind::InsertKink => self.curve_tool_end(String::new(), false),
+                k if k.picks_on_curve() => self.curve_tool_end(String::new(), false),
                 _ => self.curve_tool_cancel(),
             };
         }
@@ -1456,6 +1481,89 @@ impl App {
             .join(", ");
         let s = if params.len() != 1 { "s" } else { "" };
         self.curve_tool_say(format!("{name}: knot{s} inserted at {shown}"), out != c)
+    }
+
+    /// RemoveKnot (#1208): the interior knot whose point on the curve is the nearest by
+    /// `away` loses one of its occurrences
+    /// (`narwhal_pure_core::remove_knot::remove_knot`), as ONE Undo record; the loop then
+    /// asks for the next point. When the curve could move by more than the document
+    /// tolerance, the knot stays and nothing changes.
+    fn remove_knot_near(&mut self, id: hd::Id, away: impl Fn(P3) -> f64) -> Changed {
+        use narwhal_pure_core::remove_knot::{interior_knots, remove_knot};
+        let name = self.label_of(id);
+        let c = match self.geometry_of(id) {
+            Some(Geometry::Curve(c)) if nurbs(&c).is_some() => c,
+            None => return self.curve_tool_end(format!("No object named '{name}'"), false),
+            _ => {
+                return self.curve_tool_end(
+                    format!("RemoveKnot: '{name}' is not a curve; nothing changed"),
+                    false,
+                )
+            }
+        };
+        let n = nurbs(&c).expect("checked");
+        let shown = narwhal_pure_core::coords_message::py_format_g;
+        let knot = interior_knots(c.order, &c.knots, &c.cvs, c.rational)
+            .unwrap_or_default()
+            .into_iter()
+            .min_by(|a, b| away(n.point(*a)).total_cmp(&away(n.point(*b))));
+        let Some(t) = knot else {
+            return self.curve_tool_end(
+                format!("RemoveKnot: '{name}' has no knot between its ends; nothing changed"),
+                false,
+            );
+        };
+        let tolerance = self
+            .history
+            .authority
+            .as_ref()
+            .map_or(crate::commands::DOCUMENT_TOLERANCE, |a| a.doc.units().1);
+        let removed = match remove_knot(c.order, &c.knots, &c.cvs, c.rational, t) {
+            Some(r) if r.deviation <= tolerance => r,
+            Some(r) => {
+                return self.curve_tool_say(
+                    format!(
+                        "RemoveKnot: without the knot at {} '{name}' could move by {}, more \
+                         than the tolerance {}; nothing changed",
+                        shown(t),
+                        shown(r.deviation),
+                        shown(tolerance)
+                    ),
+                    false,
+                )
+            }
+            None => {
+                return self.curve_tool_say(
+                    format!(
+                        "RemoveKnot: the knot at {} of '{name}' cannot be removed; nothing \
+                         changed",
+                        shown(t)
+                    ),
+                    false,
+                )
+            }
+        };
+        let count = removed.cvs.len() / 4;
+        let display = self.display_name(id).expect("listed");
+        let r = self.history.modify(&mut self.scene.doc, &[display], |g| {
+            *g = Geometry::Curve(NurbsCurve {
+                knots: removed.knots.clone(),
+                cvs: removed.cvs.clone(),
+                ..c.clone()
+            });
+            Ok(())
+        });
+        self.scene.rebuild();
+        if let Err(e) = r {
+            return self.curve_tool_end(format!("RemoveKnot: {e}"), false);
+        }
+        self.curve_tool_say(
+            format!(
+                "{name}: knot removed at {}; {count} control points",
+                shown(t)
+            ),
+            true,
+        )
     }
 
     /// InsertKink (#1209): the knot closest to `at` raised to full multiplicity, exactly
@@ -2178,6 +2286,106 @@ mod tests {
         assert!(a.crv_tool.is_none());
         typed(&mut a, "Undo\n");
         assert_eq!(curve(&a, 0).cvs.len() / 4, 10, "one Undo per insertion");
+    }
+
+    /// RemoveKnot (#1208): a knot put in by InsertKnot comes out again and gives back the
+    /// original control points; Undo returns the knot.
+    #[test]
+    fn remove_knot_takes_an_inserted_knot_out_again() {
+        assert!(
+            hd::opennurbs_available(),
+            "this test needs the openNURBS document and must not skip"
+        );
+        let mut a = app();
+        typed(&mut a, "Curve\n0,0,0\n0,6,0\n6,6,0\n6,0,0\n\n");
+        let first = curve(&a, 0);
+        let id = a.scene.doc.objects[0].id_string();
+        typed(&mut a, &format!("InsertKnot\n{id}\n3,4.5,0\n3,4.5,0\n\n"));
+        let held = |c: &NurbsCurve| c.knots.len() - first.knots.len();
+        let twice = curve(&a, 0);
+        assert_eq!(held(&twice), 2, "{:?}", a.hud.cmd.transcript());
+        typed(&mut a, "RemoveKnot\n");
+        assert!(said(&a, "Select curve for knot removal:"));
+        typed(&mut a, &format!("{id}\n"));
+        assert!(said(
+            &a,
+            "Point on curve near the knot to remove. Press Enter when done:"
+        ));
+        typed(&mut a, "3,4.5,0\n");
+        let once = curve(&a, 0);
+        assert_eq!(held(&once), 1, "one knot at a time");
+        assert_eq!(once.cvs.len(), twice.cvs.len() - 4);
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(t.contains("; 5 control points"), "{t}");
+        typed(&mut a, "3,4.5,0\n");
+        let back = curve(&a, 0);
+        assert_eq!(back.knots, first.knots);
+        assert!(
+            back.cvs
+                .iter()
+                .zip(&first.cvs)
+                .all(|(x, y)| (x - y).abs() < 1e-9),
+            "{back:?}"
+        );
+        // Nothing is left to remove, which ends the command.
+        typed(&mut a, "3,4.5,0\n");
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(t.contains("has no knot between its ends"), "{t}");
+        assert!(a.crv_tool.is_none());
+        typed(&mut a, "Undo\n");
+        assert_eq!(curve(&a, 0), once, "one Undo record per knot");
+    }
+
+    /// The corner of a polyline is needed: refused with the distance, and the curve stays.
+    /// A straight join next to it is not needed, and the picked one goes.
+    #[test]
+    fn remove_knot_refuses_a_knot_the_curve_needs() {
+        assert!(
+            hd::opennurbs_available(),
+            "this test needs the openNURBS document and must not skip"
+        );
+        let mut a = app();
+        typed(&mut a, "Polyline\n0,0,0\n3,0,0\n6,0,0\n6,6,0\n\n");
+        let before = curve(&a, 0);
+        let id = a.scene.doc.objects[0].id_string();
+        typed(&mut a, &format!("RemoveKnot\n{id}\n6,1,0\n"));
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(t.contains("RemoveKnot: without the knot at "), "{t}");
+        assert!(
+            t.contains("more than the tolerance 0.01; nothing changed"),
+            "{t}"
+        );
+        assert_eq!(curve(&a, 0), before);
+        assert!(a.crv_tool.is_some(), "the command goes on");
+        typed(&mut a, "2,0,0\n");
+        let after = curve(&a, 0);
+        assert_eq!(after.cvs.len() / 4, 3, "{:?}", a.hud.cmd.transcript());
+        assert_eq!(after.cvs[4..7], [6.0, 0.0, 0.0]);
+    }
+
+    /// A click takes the knot drawn nearest to it, also for a curve above the construction
+    /// plane.
+    #[test]
+    fn remove_knot_click_takes_the_nearest_knot_on_screen() {
+        let mut a = app();
+        typed(&mut a, "Polyline\n0,0,9\n2,0,9\n4,0,9\n6,0,9\n8,0,9\n\n");
+        let id = a.scene.doc.objects[0].id_string();
+        typed(&mut a, &format!("RemoveKnot\n{id}\n"));
+        let (x, y) = crate::snap::project(a.scene.camera(), [4.2, 0.0, 9.0]).unwrap();
+        a.click(x, y);
+        let xs: Vec<f64> = curve(&a, 0).cvs.chunks(4).map(|c| c[0]).collect();
+        assert_eq!(xs, [0.0, 2.0, 6.0, 8.0], "{:?}", a.hud.cmd.transcript());
+    }
+
+    #[test]
+    fn remove_knot_refuses_an_object_that_is_not_a_curve() {
+        let mut a = app();
+        typed(&mut a, "Point\n1,2,0\n");
+        let id = a.scene.doc.objects[0].id_string();
+        typed(&mut a, &format!("RemoveKnot\n{id}\n1,2,0\n"));
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(t.contains("is not a curve; nothing changed"), "{t}");
+        assert!(a.crv_tool.is_none());
     }
 
     /// InsertKink (#1209): a smooth cubic arch gets a control point of its own where it was
