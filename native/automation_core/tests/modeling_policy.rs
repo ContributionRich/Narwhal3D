@@ -321,3 +321,74 @@ fn canonical_result_forgery_and_replay_are_refused() {
         "stale_modeling_ticket"
     );
 }
+
+fn undo_to_batch(step_id: u64) -> Batch {
+    serde_json::from_value(json!({"label": "return", "steps": [
+        {"id": "r", "name": "Return", "publish": true, "replace": null,
+         "action": {"op": "undo_to", "step_id": step_id}}]}))
+    .unwrap()
+}
+
+/// #1258: `undo_to` waits for a local decision in both modes, Build included.
+#[test]
+fn undo_to_always_waits_for_a_local_decision() {
+    for mode in [Mode::Review, Mode::Build] {
+        let mut gate = Gate::default();
+        gate.set_mode(mode).unwrap();
+        let staged = gate
+            .stage(owner(), "back".into(), undo_to_batch(3), context(5))
+            .unwrap();
+        assert_eq!(staged["status"], "modeling_review_required");
+        let ticket: Ticket = serde_json::from_value(staged["ticket"].clone()).unwrap();
+        assert!(gate.consume(&ticket, &context(5)).is_err());
+        gate.decide(&ticket, &context(5), true).unwrap();
+        gate.consume(&ticket, &context(5)).unwrap();
+    }
+}
+
+#[test]
+fn undo_to_is_a_solo_published_batch_with_a_step_id() {
+    assert!(undo_to_batch(1).validate(0.001).is_ok());
+    assert!(undo_to_batch(0).validate(0.001).is_err());
+    let mut silent = undo_to_batch(3);
+    silent.steps[0].publish = false;
+    let mut replacing = undo_to_batch(3);
+    replacing.steps[0].replace = Some("00000000-0000-0000-0000-000000000001".into());
+    let mut mixed = undo_to_batch(3);
+    mixed.steps.push(undo_to_batch(4).steps[0].clone());
+    for bad in [silent, replacing, mixed] {
+        assert_eq!(bad.validate(0.001), Err("undo_to_must_be_separate_batch"));
+    }
+}
+
+#[test]
+fn undo_to_receipt_must_name_the_approved_step_and_one_direction() {
+    let batch = undo_to_batch(3);
+    let good = |direction: &str| {
+        json!({"applied": true, "objects": [], "step_id": 3, "direction": direction,
+            "undo_performed": direction == "undo", "redo_performed": direction == "redo",
+            "records": ["AI Box"], "label": "Return to step 3"})
+    };
+    for direction in ["undo", "redo"] {
+        assert_eq!(batch.check_output(&good(direction), 0.001), Ok(()));
+    }
+    for (key, value) in [
+        ("applied", json!(false)),
+        ("step_id", json!(4)),
+        ("direction", json!("sideways")),
+        ("direction", json!("redo")),
+        ("undo_performed", json!(false)),
+        ("redo_performed", json!(true)),
+        ("records", json!([])),
+        ("records", json!([7])),
+        ("objects", json!([{"object_id": "x"}])),
+    ] {
+        let mut bad = good("undo");
+        bad[key] = value;
+        assert_eq!(
+            batch.check_output(&bad, 0.001),
+            Err("modeling_receipt_invalid"),
+            "{key}"
+        );
+    }
+}

@@ -23,7 +23,7 @@ fn uid(n: usize) -> String {
 
 #[test]
 fn default_discovery_and_catalog_include_bounded_groups_without_drift() {
-    assert_eq!(catalog::READS.len(), 13);
+    assert_eq!(catalog::READS.len(), 15);
     assert!(
         catalog::READS
             .iter()
@@ -31,7 +31,7 @@ fn default_discovery_and_catalog_include_bounded_groups_without_drift() {
     );
 
     let agent_tools = catalog::agent_definitions();
-    assert_eq!(agent_tools.len(), 46);
+    assert_eq!(agent_tools.len(), 48);
     let group_tool = agent_tools
         .iter()
         .find(|t| t.name == "narwhal_groups")
@@ -40,11 +40,11 @@ fn default_discovery_and_catalog_include_bounded_groups_without_drift() {
     assert_eq!(group_tool.parameters["additionalProperties"], json!(false));
 
     let full = catalog::definitions();
-    assert_eq!(full.len(), 50);
+    assert_eq!(full.len(), 52);
 
     let ops = actions::agent_operations();
     let reads = ops["read_tools"].as_array().unwrap();
-    assert_eq!(reads.len(), 13);
+    assert_eq!(reads.len(), 15);
     assert!(
         reads
             .iter()

@@ -185,6 +185,7 @@ fn published_geometry_step_ids(batch: &Batch) -> HashSet<&str> {
                 && !matches!(
                     s.action,
                     Action::Undo { .. }
+                        | Action::UndoTo { .. }
                         | Action::CreateLayer { .. }
                         | Action::UpdateLayer { .. }
                         | Action::CreateGroup { .. }

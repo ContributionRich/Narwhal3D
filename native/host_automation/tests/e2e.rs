@@ -1812,3 +1812,38 @@ fn undo_to_refuses_to_cross_a_record_this_session_did_not_make() {
     );
     assert_eq!(refused["code"], FOREIGN);
 }
+
+/// #1258/#1259: every read this host serves is in the shared catalog, or no agent can call it;
+/// the manifest reports the history and attribute reads as served in both scopes.
+#[test]
+fn served_reads_are_in_the_catalog_and_the_manifest() {
+    use narwhal_automation::catalog;
+    if !require_opennurbs() {
+        return;
+    }
+    for modeling in [false, true] {
+        let mut r = Rig::new(modeling);
+        for tool in narwhal_host_automation::READ_TOOLS
+            .iter()
+            .chain(&narwhal_host_automation::UI_READ_TOOLS)
+            .chain(&narwhal_host_automation::ATTRIBUTE_READ_TOOLS)
+            .chain(&narwhal_host_automation::HISTORY_READ_TOOLS)
+        {
+            assert!(
+                *tool == "narwhal.capabilities"
+                    || catalog::READS.iter().any(|(name, _, _)| name == tool),
+                "{tool} is served but not in the catalog"
+            );
+        }
+        let manifest = r.ok("narwhal.capabilities", json!({}));
+        for name in ["narwhal_history", "narwhal_object_attributes"] {
+            let entry = manifest["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["name"] == name)
+                .expect(name);
+            assert_eq!(entry["executable"], true, "{name}: {entry}");
+        }
+    }
+}

@@ -816,7 +816,7 @@ mod tests {
             )
             .is_ok()
         );
-        assert_eq!(tool_list().len(), 14);
+        assert_eq!(tool_list().len(), 16);
         assert!(validate_arguments("narwhal.capabilities", &JsonObject::new()).is_ok());
         assert!(validate_arguments("narwhal.ui_state", &JsonObject::new()).is_ok());
         assert!(
@@ -1645,6 +1645,157 @@ mod parity {
             missing_in_mcp.is_empty() && missing_in_app.is_empty(),
             "in-app only: {missing_in_mcp:?}; MCP only: {missing_in_app:?}"
         );
+    }
+
+    /// #1258 acceptance 4 (and #1259): the history and attribute reads and the `undo_to` op
+    /// have one schema on both surfaces, and both validators accept and refuse the same input.
+    #[test]
+    fn history_attributes_and_undo_to_have_the_same_schemas_in_app_and_over_mcp() {
+        use narwhal_automation::{modeling, provider::ToolCall};
+        let id = "00000000-0000-0000-0000-00000000000a";
+        let ids = |n: usize| -> Vec<String> {
+            (0..n)
+                .map(|i| format!("00000000-0000-0000-0000-{i:012x}"))
+                .collect()
+        };
+        let agent = catalog::agent_definitions();
+        // Served as reads: listed with and without modeling.
+        for modeling in [false, true] {
+            let mcp = tool_list_for(modeling);
+            for (name, alias) in [
+                ("narwhal.history", "narwhal_history"),
+                ("narwhal.object_attributes", "narwhal_object_attributes"),
+            ] {
+                let served = mcp.iter().find(|t| t.name == name).expect(name);
+                let in_app = agent.iter().find(|t| t.name == alias).expect(alias);
+                assert_eq!(
+                    Value::Object((*served.input_schema).clone()),
+                    in_app.parameters
+                );
+                assert_eq!(
+                    served.description.as_deref(),
+                    Some(in_app.description.as_str())
+                );
+                assert_eq!(
+                    served.annotations.as_ref().unwrap().read_only_hint,
+                    Some(true)
+                );
+            }
+        }
+        for (name, alias, args, ok) in [
+            ("narwhal.history", "narwhal_history", json!({}), true),
+            (
+                "narwhal.history",
+                "narwhal_history",
+                json!({"limit":1}),
+                false,
+            ),
+            (
+                "narwhal.object_attributes",
+                "narwhal_object_attributes",
+                json!({"object_ids":[id]}),
+                true,
+            ),
+            (
+                "narwhal.object_attributes",
+                "narwhal_object_attributes",
+                json!({"object_ids":ids(32)}),
+                true,
+            ),
+            (
+                "narwhal.object_attributes",
+                "narwhal_object_attributes",
+                json!({"object_ids":ids(33)}),
+                false,
+            ),
+            (
+                "narwhal.object_attributes",
+                "narwhal_object_attributes",
+                json!({"object_ids":[]}),
+                false,
+            ),
+            (
+                "narwhal.object_attributes",
+                "narwhal_object_attributes",
+                json!({"object_ids":["selected"]}),
+                false,
+            ),
+            (
+                "narwhal.object_attributes",
+                "narwhal_object_attributes",
+                json!({"object_ids":[id, id.to_uppercase()]}),
+                false,
+            ),
+            (
+                "narwhal.object_attributes",
+                "narwhal_object_attributes",
+                json!({"object_ids":[id],"path":"x"}),
+                false,
+            ),
+            (
+                "narwhal.object_attributes",
+                "narwhal_object_attributes",
+                json!({}),
+                false,
+            ),
+        ] {
+            let map = args.as_object().unwrap().clone();
+            for modeling in [false, true] {
+                assert_eq!(
+                    validate_arguments_for(name, &map, modeling).is_ok(),
+                    ok,
+                    "{name} {args}"
+                );
+            }
+            let call = ToolCall {
+                id: "c".into(),
+                name: alias.into(),
+                arguments: map,
+            };
+            assert_eq!(catalog::validate(&call).is_ok(), ok, "{alias} {args}");
+        }
+
+        // `undo_to` travels in the one batch schema both surfaces embed.
+        let in_app = &agent
+            .iter()
+            .find(|t| t.name == "narwhal_model")
+            .unwrap()
+            .parameters;
+        let tools = tool_list_for(true);
+        let served = tools.iter().find(|t| t.name == "narwhal.model").unwrap();
+        assert_eq!(&served.input_schema["properties"]["batch"], in_app);
+        let variants = in_app["properties"]["steps"]["items"]["properties"]["action"]["oneOf"]
+            .as_array()
+            .unwrap();
+        let undo_to = variants
+            .iter()
+            .find(|v| v["properties"]["op"]["const"] == "undo_to")
+            .expect("undo_to is in the batch schema");
+        assert_eq!(undo_to["properties"]["step_id"]["type"], "integer");
+        assert_eq!(undo_to["additionalProperties"], json!(false));
+        for (step_id, ok) in [
+            (json!(7), true),
+            (json!(0), false),
+            (json!(-1), false),
+            (json!(1.5), false),
+            (json!("7"), false),
+            (Value::Null, false),
+        ] {
+            let batch = json!({"label":"Return","steps":[{"id":"r","name":"Return","publish":true,
+                "replace":null,"action":{"op":"undo_to","step_id":step_id}}]});
+            let call = ToolCall {
+                id: "c".into(),
+                name: "narwhal_model".into(),
+                arguments: batch.as_object().unwrap().clone(),
+            };
+            assert_eq!(catalog::validate(&call).is_ok(), ok, "in app: {step_id}");
+            let args = json!({"request_id":"r1","batch":batch});
+            assert_eq!(
+                modeling::validate_mcp("narwhal.model", args.as_object().unwrap()).is_ok(),
+                ok,
+                "MCP: {step_id}"
+            );
+        }
     }
 
     #[test]

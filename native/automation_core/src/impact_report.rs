@@ -104,6 +104,7 @@ pub enum ImpactKind {
     GroupUpdate,
     Ungroup,
     UndoLastAiBatch,
+    ReturnToHistoryStep,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -268,6 +269,7 @@ fn validate_inspected_objects(objects: &[InspectedObject]) -> Result<(), &'stati
 fn action_op_name(action: &Action) -> &'static str {
     match action {
         Action::Undo { .. } => "undo",
+        Action::UndoTo { .. } => "undo_to",
         Action::Point { .. } => "point",
         Action::Circle { .. } => "circle",
         Action::Curve { .. } => "curve",
@@ -398,6 +400,7 @@ fn classify_step_impact(step: &Step, context: &Context) -> (ImpactKind, bool, bo
         Action::UpdateGroup { .. } => (ImpactKind::GroupUpdate, false, false, Vec::new()),
         Action::Ungroup { .. } => (ImpactKind::Ungroup, false, false, Vec::new()),
         Action::Undo { .. } => (ImpactKind::UndoLastAiBatch, false, false, Vec::new()),
+        Action::UndoTo { .. } => (ImpactKind::ReturnToHistoryStep, false, false, Vec::new()),
         _ => {
             if step.replace.is_some() {
                 (ImpactKind::GeometryReplacement, true, false, Vec::new())
@@ -430,6 +433,7 @@ pub fn classify_batch(batch: &Batch) -> BatchClassification {
             && !matches!(
                 step.action,
                 Action::Undo { .. }
+                    | Action::UndoTo { .. }
                     | Action::CreateLayer { .. }
                     | Action::UpdateLayer { .. }
                     | Action::CreateGroup { .. }
@@ -603,6 +607,7 @@ pub fn build_report(
                 && !matches!(
                     step.action,
                     Action::Undo { .. }
+                        | Action::UndoTo { .. }
                         | Action::CreateLayer { .. }
                         | Action::UpdateLayer { .. }
                         | Action::CreateGroup { .. }

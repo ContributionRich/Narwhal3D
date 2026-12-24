@@ -128,6 +128,10 @@ pub struct Step {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
     Undo {},
+    /// Undo or Redo to a `narwhal.history` step, over this session's own records only.
+    UndoTo {
+        step_id: u64,
+    },
     Point {
         point: [f64; 3],
     },
@@ -391,6 +395,7 @@ impl Step {
             && !matches!(
                 self.action,
                 Action::Undo { .. }
+                    | Action::UndoTo { .. }
                     | Action::CreateLayer { .. }
                     | Action::UpdateLayer { .. }
                     | Action::CreateGroup { .. }
@@ -414,6 +419,7 @@ impl Action {
     pub fn op_name(&self) -> &'static str {
         match self {
             Self::Undo { .. } => "undo",
+            Self::UndoTo { .. } => "undo_to",
             Self::Point { .. } => "point",
             Self::Circle { .. } => "circle",
             Self::Curve { .. } => "curve",
@@ -548,6 +554,7 @@ impl Action {
         match self {
             Self::Mirror { .. } | Self::Array { .. } => true,
             Self::Undo { .. } => true,
+            Self::UndoTo { step_id } => *step_id > 0,
             Self::Attributes {
                 name,
                 layer_id,
@@ -874,6 +881,14 @@ impl Batch {
         if self
             .steps
             .iter()
+            .any(|s| matches!(s.action, Action::UndoTo { .. }))
+            && (self.steps.len() != 1 || !self.steps[0].publish || self.steps[0].replace.is_some())
+        {
+            return Err("undo_to_must_be_separate_batch");
+        }
+        if self
+            .steps
+            .iter()
             .any(|s| matches!(s.action, Action::CreateLayer { .. }))
             && (self.steps.len() != 1 || !self.steps[0].publish || self.steps[0].replace.is_some())
         {
@@ -1128,6 +1143,29 @@ impl Batch {
         if self.steps.len() == 1 && matches!(self.steps[0].action, Action::Undo { .. }) {
             return if output["applied"] == true
                 && output["undo_performed"] == true
+                && output["objects"] == json!([])
+            {
+                Ok(())
+            } else {
+                Err("modeling_receipt_invalid")
+            };
+        }
+        if let [step] = self.steps.as_slice()
+            && let Action::UndoTo { step_id } = &step.action
+        {
+            let (moved, other) = match output["direction"].as_str() {
+                Some("undo") => ("undo_performed", "redo_performed"),
+                Some("redo") => ("redo_performed", "undo_performed"),
+                _ => return Err("modeling_receipt_invalid"),
+            };
+            let crossed = output["records"]
+                .as_array()
+                .is_some_and(|r| !r.is_empty() && r.iter().all(Value::is_string));
+            return if output["applied"] == true
+                && output["step_id"] == json!(step_id)
+                && output[moved] == true
+                && output.get(other).is_none_or(|v| v == false)
+                && crossed
                 && output["objects"] == json!([])
             {
                 Ok(())
@@ -1871,6 +1909,8 @@ impl Gate {
             let result=r.result.as_ref().unwrap();
             if result.is_error {
                 "CAD evidence: latest modeling batch did not produce a confirmed success. Inspect its result before retrying.".to_string()
+            } else if matches!(r.batch.steps.first().map(|s| &s.action), Some(Action::UndoTo { .. })) {
+                "CAD evidence: the document was returned to the approved history step.".to_string()
             } else if result.output["undo_performed"]==true {
                 "CAD evidence: latest approved AI change was undone.".to_string()
             } else if result.output["layer"].is_object() {
@@ -2079,7 +2119,10 @@ impl Gate {
             call_id: call_id.clone(),
             serial: self.serial,
         };
-        let state = if self.mode == Mode::Build {
+        // A return to a history step is always decided locally, Build mode included (#1258).
+        let state = if self.mode == Mode::Build
+            && !matches!(batch.steps[0].action, Action::UndoTo { .. })
+        {
             State::Approved
         } else {
             State::Awaiting
@@ -2621,10 +2664,29 @@ impl Gate {
         }
         (approvals, tickets)
     }
-    pub(crate) fn undone_serial_for(&self, call_id: &str) -> Option<u64> {
-        let r = self.records.get(call_id)?;
-        let res = r.result.as_ref()?;
-        (!res.is_error && res.output["undo_performed"] == true).then_some(r.context.undo_top_serial)
+    /// The Undo serials a finished batch took back, newest first: the top one for `undo`, one
+    /// per crossed record for `undo_to`.
+    pub(crate) fn undone_serials_for(&self, call_id: &str) -> Vec<u64> {
+        self.records
+            .get(call_id)
+            .map(Self::undone_serials)
+            .unwrap_or_default()
+    }
+    fn undone_serials(r: &Record) -> Vec<u64> {
+        let Some(result) = &r.result else {
+            return Vec::new();
+        };
+        if result.is_error || result.output["undo_performed"] != true {
+            return Vec::new();
+        }
+        let count = match r.batch.steps.first().map(|s| &s.action) {
+            Some(Action::UndoTo { .. }) => result.output["records"].as_array().map_or(0, Vec::len),
+            _ => 1,
+        };
+        let top = r.context.undo_top_serial;
+        (0..count as u64)
+            .map_while(|i| top.checked_sub(i))
+            .collect()
     }
     pub(crate) fn in_flight_call_ids(&self) -> Vec<String> {
         let mut active: Vec<_> = self
@@ -2696,9 +2758,10 @@ impl Gate {
                     }
                 }
             } else if undo_performed {
-                let undone_serial = record.context.undo_top_serial;
-                undone_serials.push(undone_serial);
-                committed_objects.retain(|obj| obj.undo_serial != Some(undone_serial));
+                let undone = Self::undone_serials(record);
+                committed_objects
+                    .retain(|obj| obj.undo_serial.is_none_or(|s| !undone.contains(&s)));
+                undone_serials.extend(undone);
             }
             receipts.push(crate::resume_capsule::ReceiptProvenance {
                 call_id: record.ticket.call_id.clone(),
@@ -2991,6 +3054,10 @@ pub fn schema() -> Value {
     let mut variants = vec![];
     for (op, fields) in [
         ("undo", json!({})),
+        (
+            "undo_to",
+            json!({"step_id":{"type":"integer","minimum":1,"description":"A step_id from the current narwhal_history read."}}),
+        ),
         ("point", json!({"point":point})),
         ("circle", json!({"center":point,"radius":length})),
         (
@@ -3202,6 +3269,11 @@ pub fn schema() -> Value {
                 .collect()
         };
         let mut variant = obj(json!(fields), required);
+        if op == "undo_to" {
+            variant["description"] = json!(
+                "Undo or Redo to one narwhal_history step in its own single-step batch (publish=true, replace=null), after local approval every time, Build mode included. Only records this session published are crossed: a user edit or another session's record in between is refused by name and nothing changes. Stale step IDs and the current step are refused."
+            );
+        }
         if op == "update_group" {
             variant["description"] = json!(
                 "Add and/or remove explicit existing unlocked object UUIDs on one existing group by stable group_id in its own single-step batch (publish=true, replace=null). At least one of add or remove must be non-empty. Unknown groups, non-member removals, duplicate/already-present adds, overlapping add/remove, and invalid UUIDs are refused. Removing the last member detaches membership while retaining the empty group-table row until Purge Groups."
@@ -3303,7 +3375,7 @@ pub fn schema() -> Value {
     )
 }
 pub fn definition() -> crate::provider::ToolDefinition {
-    crate::provider::ToolDefinition{name:"narwhal_model".into(),parameters:schema(),description:"Exact CAD transaction. nurbs_surface: U/V degree1-7, <=32 controls/axis,256 total, homogeneous U rows/V columns, FULL knots; inspect surface_data before replacement. Not necessarily solid. Curves: smooth cubic interpolation or rational NURBS degree2-7, <=64 homogeneous controls, exact knots; exact offset_curve/split_curve/trim_curve preserve exact NURBS for curved sources (polyline outputs only for polyline inputs; inexact offsets refused). Exact primitives/transforms/mirror/array(linear|polar, 2-64)/extrusion, pipe (cap requires solidity), revolve (solid requires solidity), smooth loft, analytic booleans, connected-Brep Join (not boolean), planar Cap to airtight solid, all-edge or selected-edge (1-256 revision-pinned) fillet/chamfer. Attributes: name/RGB/visibility/unlocked layer UUID/user_text (<=16 keys of 1-64 bytes, values <=1024 bytes, null removes a key); source=replace, publish=true; null preserves. CreateLayer: single-step publish=true,replace=null; explicit root parent_id=null or unlocked visible parent UUID. No delete/reparent/reassign. CreateGroup: single-step publish=true,replace=null; 1-64 existing non-nil UUIDs, stable group_id. DocumentSettings: single-step publish=true,replace=null; unit_system with explicit scale_geometry boolean and/or tolerances. UpdateLayer: single-step publish=true,replace=null; existing layer_id UUID, optional name/color/visible/locked/make_current (null preserves); refuses hiding/locking current layer. UpdateGroup/Ungroup: single-step publish=true,replace=null; existing group_id. Thickness: untransformed extrusion recipes only. Outline: curve/extrusion profile to World XY, not general Brep silhouette. Dependencies use earlier step IDs; inspect existing UUIDs. publish=false: intermediates. replace=null: append; UUID: edit. Review needs approval; Build separate authorization. No file/shell. State unit defaults. Inspect receipts/results; appearance unverified, assemblies not unified.".into()}
+    crate::provider::ToolDefinition{name:"narwhal_model".into(),parameters:schema(),description:"Exact CAD transaction. nurbs_surface: U/V degree1-7, <=32 controls/axis,256 total, homogeneous U rows/V columns, FULL knots; inspect surface_data before replacement. Not necessarily solid. Curves: smooth cubic interpolation or rational NURBS degree2-7, <=64 homogeneous controls, exact knots; exact offset_curve/split_curve/trim_curve preserve exact NURBS for curved sources (polyline outputs only for polyline inputs; inexact offsets refused). Exact primitives/transforms/mirror/array(linear|polar, 2-64)/extrusion, pipe (cap requires solidity), revolve (solid requires solidity), smooth loft, analytic booleans, connected-Brep Join (not boolean), planar Cap to airtight solid, all-edge or selected-edge (1-256 revision-pinned) fillet/chamfer. Attributes: name/RGB/visibility/unlocked layer UUID/user_text (<=16 keys of 1-64 bytes, values <=1024 bytes, null removes a key); source=replace, publish=true; null preserves. UndoTo: single-step publish=true,replace=null; step_id from narwhal_history; own records only. CreateLayer: single-step publish=true,replace=null; explicit root parent_id=null or unlocked visible parent UUID. No delete/reparent/reassign. CreateGroup: single-step publish=true,replace=null; 1-64 existing non-nil UUIDs, stable group_id. DocumentSettings: single-step publish=true,replace=null; unit_system with explicit scale_geometry boolean and/or tolerances. UpdateLayer: single-step publish=true,replace=null; existing layer_id UUID, optional name/color/visible/locked/make_current (null preserves); refuses hiding/locking current layer. UpdateGroup/Ungroup: single-step publish=true,replace=null; existing group_id. Thickness: untransformed extrusion recipes only. Outline: curve/extrusion profile to World XY, not general Brep silhouette. Dependencies use earlier step IDs; inspect existing UUIDs. publish=false: intermediates. replace=null: append; UUID: edit. Review needs approval; Build separate authorization. No file/shell. State unit defaults. Inspect receipts/results; appearance unverified, assemblies not unified.".into()}
 }
 
 #[cfg(test)]

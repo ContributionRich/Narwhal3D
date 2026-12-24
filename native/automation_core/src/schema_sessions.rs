@@ -648,7 +648,7 @@ mod tests {
     #[test]
     fn compact_discovery_and_tool_schema_are_data_only() {
         let discovery = compact_discovery();
-        assert_eq!(discovery.tool_count, 46);
+        assert_eq!(discovery.tool_count, 48);
         assert!(!discovery.enables_tools);
         assert_eq!(discovery.catalog_digest.len(), 64);
         assert!(discovery.tools.windows(2).all(|w| w[0].name < w[1].name));

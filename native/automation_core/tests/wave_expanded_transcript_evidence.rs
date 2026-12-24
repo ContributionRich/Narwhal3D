@@ -1187,3 +1187,76 @@ fn selective_recomputation_touches_only_affected_blocks_and_ffi_roundtrips_clean
     let _ = UUID_ALT;
     assert_eq!(rpc(h, json!({"op": "close"}))["status"], "closed");
 }
+
+/// #1258: `undo_to` takes back several batches at once; each is marked undone, and the batch
+/// at the step returned to is not.
+#[test]
+fn undo_to_marks_every_batch_it_takes_back() {
+    let mut conv = Conversation::new(1, test_binding(DOC_A, true)).unwrap();
+    let b = test_binding(DOC_A, true);
+    let mut run = |call: &str, batch: Value, top: u64, output: Value| {
+        let ready = conv
+            .begin(
+                b.clone(),
+                Some(format!("do {call}")),
+                Value::Null,
+                30_000,
+                4096,
+            )
+            .unwrap();
+        let tok: Token = serde_json::from_value(ready["token"].clone()).unwrap();
+        let raw = raw_tool_reply(call, "narwhal_model", &batch, None);
+        assert_eq!(
+            conv.complete(tok.clone(), b.clone(), Some(raw), None)["status"],
+            "tool_calls"
+        );
+        let ctx = modeling_ctx(DOC_A, '1', top);
+        let staged = conv
+            .stage_modeling(tok.clone(), b.clone(), call.into(), ctx.clone())
+            .unwrap();
+        let t: Ticket = serde_json::from_value(staged["ticket"].clone()).unwrap();
+        conv.decide_modeling(t.clone(), b.clone(), ctx.clone(), true)
+            .unwrap();
+        conv.consume_modeling(t.clone(), b.clone(), ctx).unwrap();
+        conv.modeling_publication(t.clone(), b.clone(), output, false)
+            .unwrap();
+        let result = conv.modeling_result(t).unwrap()["result"].clone();
+        conv.results(
+            tok,
+            b.clone(),
+            vec![serde_json::from_value(result).unwrap()],
+        )
+        .unwrap();
+        blocks_of(&conv.transcript_evidence())
+    };
+    let ids = [
+        "00000000-0000-0000-0000-0000000000a1",
+        "00000000-0000-0000-0000-0000000000a2",
+        "00000000-0000-0000-0000-0000000000a3",
+    ];
+    for (i, id) in ids.iter().enumerate() {
+        let serial = i as u64 + 1;
+        run(
+            &format!("cyl{serial}"),
+            serde_json::to_value(cylinder_batch()).unwrap(),
+            serial - 1,
+            cylinder_receipt(id, serial, None),
+        );
+    }
+    let blocks = run(
+        "back",
+        json!({"label":"back","steps":[{"id":"r","name":"Return","publish":true,"replace":null,
+            "action":{"op":"undo_to","step_id":1}}]}),
+        3,
+        json!({"applied":true,"objects":[],"step_id":1,"direction":"undo","undo_performed":true,
+            "redo_performed":false,"records":["AI c","AI b"]}),
+    );
+    let undone = |call: &str| {
+        blocks
+            .iter()
+            .find(|b| b.call_id.as_deref() == Some(call))
+            .unwrap()
+            .undone
+    };
+    assert_eq!(["cyl1", "cyl2", "cyl3"].map(undone), [false, true, true]);
+}

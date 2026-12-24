@@ -828,7 +828,7 @@ pub(crate) fn decide(
                 auto.ext.last_undo = Some(doc.revision());
             }
             Ok(json!({"applied":true,"objects":[],"step_id":id,"direction":if forward {"redo"} else {"undo"},
-                "records":names,"label":format!("Return to step {id}")}))
+                "undo_performed":!forward,"redo_performed":forward,"records":names,"label":format!("Return to step {id}")}))
         }),
         Ext::Delete(ids) => delete(doc, &ids, &label).inspect(|_| auto.note_published(doc, state)),
         Ext::Ungroup(ids) => ungroup(doc, &ids, &label).inspect(|_| auto.note_published(doc, state)),

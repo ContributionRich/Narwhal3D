@@ -44,6 +44,10 @@ pub struct HostHooks {
     #[serde(default)]
     pub ui_state: bool,
     #[serde(default)]
+    pub history: bool,
+    #[serde(default)]
+    pub object_attributes: bool,
+    #[serde(default)]
     pub show_panel: bool,
     #[serde(default)]
     pub file_actions: bool,
@@ -59,6 +63,8 @@ impl HostHooks {
             viewport_capture: true,
             frame_view: true,
             ui_state: true,
+            history: true,
+            object_attributes: true,
             show_panel: true,
             file_actions: true,
         }
@@ -71,6 +77,8 @@ impl HostHooks {
             viewport_capture: false,
             frame_view: false,
             ui_state: false,
+            history: false,
+            object_attributes: false,
             show_panel: false,
             file_actions: false,
         }
@@ -163,7 +171,7 @@ fn property<'a>(variant: &'a Value, name: &str) -> &'a Value {
 /// Action variants generated from `modeling::schema`: op discriminator,
 /// generated field/required lists, the verbatim variant schema, and the
 /// separate-batch restriction the batch validator enforces for undo,
-/// create_layer, update_layer, create_group, update_group, ungroup and document_settings.
+/// undo_to, create_layer, update_layer, create_group, update_group, ungroup and document_settings.
 fn action_variants(
     modeling_schema: &Value,
     command_executable: bool,
@@ -203,12 +211,16 @@ fn action_variants(
                 "required": required,
                 "separate_batch_only": matches!(
                     op,
-                    "undo" | "create_layer" | "update_layer" | "create_group" | "update_group" | "ungroup" | "document_settings"
+                    "undo" | "undo_to" | "create_layer" | "update_layer" | "create_group" | "update_group" | "ungroup" | "document_settings"
                 ),
                 "schema": variant,
             });
             if let Some(description) = variant.get("description") {
                 entry["description"] = description.clone();
+            }
+            if op == "undo_to" {
+                // Asked locally every time: Build mode does not waive it (see Gate::stage).
+                entry["requires_local_review"] = json!(true);
             }
             if op == "command" {
                 entry["executable"] = json!(command_executable);
@@ -386,6 +398,22 @@ pub fn manifest(request: &ManifestRequest) -> Result<Value, &'static str> {
                         Vec::new()
                     };
                     (tool_blockers.is_empty(), tool_blockers, false, false)
+                }
+                "narwhal_history" | "narwhal_object_attributes" => {
+                    let (served, blocker) = if tool.name == "narwhal_history" {
+                        (request.hooks.history, "host_history_hook_unavailable")
+                    } else {
+                        (
+                            request.hooks.object_attributes,
+                            "host_object_attributes_hook_unavailable",
+                        )
+                    };
+                    let tool_blockers = if served {
+                        Vec::new()
+                    } else {
+                        vec![blocker.to_string()]
+                    };
+                    (served, tool_blockers, false, false)
                 }
                 "narwhal_show_panel" => {
                     let tool_blockers = if !modeling_scope {

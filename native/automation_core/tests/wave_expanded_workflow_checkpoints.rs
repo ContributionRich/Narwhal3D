@@ -1094,21 +1094,26 @@ fn rejects_invalid_node_counts_cycles_unknown_aliases_exports_images_and_control
         Err("workflow_forbidden_control_flow")
     );
 
-    let undo_json = json!({
-        "workflow_id": "wf-undo",
-        "label": "Undo",
-        "nodes": [{
-            "id": "n1",
-            "batch": {
-                "label": "b",
-                "steps": [{"id": "u1", "name": "Undo", "publish": true, "replace": null, "action": {"op": "undo"}}]
-            }
-        }]
-    });
-    assert_eq!(
-        WorkflowSpec::parse_json(&undo_json),
-        Err("workflow_forbidden_action")
-    );
+    for action in [
+        json!({"op": "undo"}),
+        json!({"op": "undo_to", "step_id": 1}),
+    ] {
+        let undo_json = json!({
+            "workflow_id": "wf-undo",
+            "label": "Undo",
+            "nodes": [{
+                "id": "n1",
+                "batch": {
+                    "label": "b",
+                    "steps": [{"id": "u1", "name": "Undo", "publish": true, "replace": null, "action": action}]
+                }
+            }]
+        });
+        assert_eq!(
+            WorkflowSpec::parse_json(&undo_json),
+            Err("workflow_forbidden_action")
+        );
+    }
 }
 
 #[test]
