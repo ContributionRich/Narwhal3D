@@ -655,14 +655,14 @@ pub mod v1 {
             let FamilyPlanV1::ReplaceBlock { patches, .. } = &self.family;
 
             let mut working = live_table.clone();
-            let mut nested_by_owner: BTreeMap<
+            let mut nested_by_parent: BTreeMap<
                 BlockDefinitionId,
                 Vec<(ObjectId, BlockDefinitionId)>,
             > = BTreeMap::new();
 
             for patch in patches {
                 if let Some(owner_def_id) = patch.owner_definition_id {
-                    nested_by_owner
+                    nested_by_parent
                         .entry(owner_def_id)
                         .or_default()
                         .push((patch.instance_id, patch.new_definition_id));
@@ -673,7 +673,7 @@ pub mod v1 {
                 }
             }
 
-            for (owner_def_id, updates) in nested_by_owner {
+            for (owner_def_id, updates) in nested_by_parent {
                 let mut members = working
                     .definition(owner_def_id)
                     .ok_or_else(|| {

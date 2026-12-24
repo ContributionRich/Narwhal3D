@@ -783,7 +783,7 @@ pub fn code_provenance_scan(root: &Path, path: &str, blob: &[u8]) -> Vec<u8> {
         // A per-triangle/per-pick owner index is an identifier here: only code (comments
         // and strings masked) is exempt, so prose in these files is still scanned.
         let code = rust_code_mask(blob);
-        for m in BytesRegex::new(r"\b(owner)\s*:").unwrap().captures_iter(&code) {
+        for m in BytesRegex::new(r"(?i)(owner)\s*:").unwrap().captures_iter(&code) {
             let m = m.get(1).unwrap();
             spans.push((m.start(), m.end()));
         }

@@ -104,7 +104,7 @@ pub struct Triangles {
     pub groups: Vec<Bounds>,
     /// One per owner (object index).
     pub owners: Vec<Bounds>,
-    /// Consecutive triangles of one owner: its index and their range.
+    /// Consecutive triangles of one owner, with its index and their range.
     pub runs: Vec<(u32, std::ops::Range<usize>)>,
 }
 
