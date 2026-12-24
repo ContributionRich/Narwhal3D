@@ -13617,6 +13617,54 @@
   ],
   "tooling_entries": [
     {
+      "id": "selection-core-snap-activation",
+      "python_file": "native/selection_core/qualify_snap_activation.py",
+      "symbols": [
+        "CRATE",
+        "ROOT",
+        "SYMBOL",
+        "verify",
+        "write_staging",
+        "PUBLIC_SOURCE_PATHS",
+        "PRODUCER_PATHS",
+        "TARGETS",
+        "PROBE",
+        "sha",
+        "wine_path",
+        "snapshot",
+        "atomic_copy",
+        "publication_inventory",
+        "require_publication_inventory",
+        "reusable_builds",
+        "main"
+      ],
+      "bytes": 22751,
+      "original_sha256": "93f0128561758d8b8aab3bb45fe9a2e9805f3a242e2417e47fe4aa8f066b10f5",
+      "original_git_ref": "1dd963e803395de3629c7550b6a8d90243ecfdfc",
+      "native_adapter": null,
+      "native_replacement": "native/source_tools/src/selection_activate.rs",
+      "status": "retired",
+      "reachable": "none: deleted; scripts/source_tools.sh selection-core activate installs the verified libraries. Its Wine and private GUI host steps are not ported.",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/selection_activate.rs",
+          "native/source_tools/tests/selection_core.rs",
+          "spike/test_rust_selection_core.py"
+        ],
+        "mutants": [
+          "previous library forgotten -> all_four_libraries_are_replaced_after_every_backup_exists and six others RED",
+          "rollback overwrites an external change -> rollback_leaves_a_library_that_something_else_changed RED",
+          "no recheck before replacing -> a_library_that_changes_after_its_backup_is_not_overwritten RED",
+          "no recheck after installing, or no final artifact verification -> changes_during_the_load_check_fail_the_activation RED",
+          "no lock -> a_second_activation_is_refused_while_one_runs RED",
+          "no rollback -> a_failed_load_check_restores_every_library and four others RED",
+          "copied bytes not checked, or temporary file left behind -> an_artifact_that_changes_after_verification_is_not_installed RED",
+          "wrong clipping answer accepted -> the_load_check_accepts_the_real_library_and_names_a_wrong_answer RED"
+        ]
+      },
+      "issue": 339
+    },
+    {
       "id": "observer-tooling-qualify",
       "python_file": "native/document_observer/qualify.py",
       "symbols": [
