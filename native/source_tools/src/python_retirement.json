@@ -9765,20 +9765,27 @@
       ],
       "bytes": 11051,
       "native_adapter": null,
-      "native_replacement": "native/application_core/src/fragment_import_preflight.rs narwhal_fragment_import_preflight_prepare_v1 / narwhal_fragment_import_preflight_read_v1 / narwhal_fragment_import_preflight_release_v1",
+      "native_replacement": "native/application_core/src/fragment_import_preflight.rs narwhal_fragment_import_preflight_prepare_v1 / narwhal_fragment_import_preflight_read_v1 / narwhal_fragment_import_preflight_release_v1, activated by native/narwhal_host/src/authority/import_3dm.rs (Authority::import_3dm_message: Import of a .3dm in the native host)",
       "status": "twin",
-      "reachable": "runtime activation deferred (A8 offline foundation without unsupported activation): narwhal3d/import_commands.py::_read_3dm retains Python used-set/remap/name computation pending live host integration",
+      "reachable": "native port exists; Python twin kept until Blender host removal: the native host imports a .3dm through the Rust preflight (used sets, group/material remap, file names, NOT-imported notes); narwhal3d/import_commands.py::_read_3dm remains the Blender-host Import implementation.",
       "evidence": {
         "tests": [
           "native/application_core/tests/fragment_import_preflight.rs",
+          "native/narwhal_host/src/authority/import_3dm.rs::import_3dm_matches_todays_message_tables_and_names",
+          "native/narwhal_host/src/authority/import_3dm.rs::import_3dm_scales_exact_masters",
+          "native/narwhal_host/src/authority/import_3dm.rs::import_3dm_linetypes_are_by_layer_even_when_the_ids_exist",
           "spike/test_import_3dm_resources.py"
         ],
         "mutants": [
-          "native/application_core/src/fragment_import_preflight.rs drop group 4 from used_groups / object memberships: literal_layer2_material3_groups1_4_unused5_blank_name_and_bylayer_linetype RED"
+          "native/application_core/src/fragment_import_preflight.rs drop group 4 from used_groups / object memberships: literal_layer2_material3_groups1_4_unused5_blank_name_and_bylayer_linetype RED",
+          "native/application_core/src/fragment_import_preflight.rs used_groups.insert removed: import_3dm_matches_todays_message_tables_and_names RED (golden message), restored GREEN",
+          "native/narwhal_host/src/authority/import_3dm.rs record_file_name removed: import_3dm_matches_todays_message_tables_and_names RED (saved names), restored GREEN",
+          "native/narwhal_host/src/authority/import_3dm.rs object material remap removed: import_3dm_matches_todays_message_tables_and_names RED, restored GREEN",
+          "native/narwhal_host/src/authority/import_3dm.rs staged By Layer linetype removed: import_3dm_linetypes_are_by_layer_even_when_the_ids_exist RED, restored GREEN"
         ]
       },
       "issue": 684,
-      "note": "Offline C ABI v1 foundation (#684) without unsupported live activation; _read_3dm remains pending until a qualified application_core runtime build stages the exports and wires the SDK adapter."
+      "note": "Native host activation of the #684 preflight; golden = today's _read_3dm/_summary message for spike/test_import_3dm_resources.py's reference file (fixture native/narwhal_host/tests/fixtures/import_3dm/reference.3dm). 0 B Python retired: _read_3dm is still the Blender host's Import; delete it with the Blender host."
     },
     {
       "id": "export-commands-step-batch",
