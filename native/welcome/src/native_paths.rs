@@ -29,6 +29,8 @@ pub fn native_target(platform: &str, arch: &str) -> Option<&'static str> {
     match (platform, arch) {
         ("linux", "x86_64") => Some("x86_64-unknown-linux-gnu"),
         ("linux", "arm64") => Some("aarch64-unknown-linux-gnu"),
+        ("macos", "x86_64") => Some("x86_64-apple-darwin"),
+        ("macos", "arm64") => Some("aarch64-apple-darwin"),
         ("windows", "x86_64") => Some("x86_64-pc-windows-msvc"),
         _ => None,
     }
@@ -37,10 +39,10 @@ pub fn native_target(platform: &str, arch: &str) -> Option<&'static str> {
 /// Shared-library file name; platforms without an implementation use the
 /// Linux form, as the launcher always has.
 pub fn library_file(platform: &str, stem: &str) -> String {
-    let os = if platform == "windows" {
-        Os::Windows
-    } else {
-        Os::Linux
+    let os = match platform {
+        "windows" => Os::Windows,
+        "macos" => Os::Macos,
+        _ => Os::Linux,
     };
     os.shared_library_name(stem)
 }
@@ -377,6 +379,18 @@ mod tests {
         assert_eq!(
             library_file("windows", "narwhal_pure_core"),
             "narwhal_pure_core.dll"
+        );
+        assert_eq!(
+            library_file("macos", "narwhal_pure_core"),
+            "libnarwhal_pure_core.dylib"
+        );
+        assert_eq!(
+            native_target("macos", "arm64"),
+            Some("aarch64-apple-darwin")
+        );
+        assert_eq!(
+            native_target("macos", "x86_64"),
+            Some("x86_64-apple-darwin")
         );
         assert_eq!(
             library_file("other", "narwhal_pure_core"),
