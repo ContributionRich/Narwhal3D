@@ -37,6 +37,7 @@ pub(super) enum Tool {
     SetGroupName,
     UngroupAll,
     ChangeDegree,
+    ReducePolyline,
     Rebuild,
     Intersect,
     Project,
@@ -47,7 +48,7 @@ pub(super) enum Tool {
     ClearUndo,
 }
 
-const NAMES: [(&str, Tool); 21] = [
+const NAMES: [(&str, Tool); 22] = [
     ("Length", Tool::Length),
     ("Area", Tool::Area),
     ("Volume", Tool::Volume),
@@ -61,6 +62,7 @@ const NAMES: [(&str, Tool); 21] = [
     ("SetGroupName", Tool::SetGroupName),
     ("UngroupAll", Tool::UngroupAll),
     ("ChangeDegree", Tool::ChangeDegree),
+    ("ReducePolyline", Tool::ReducePolyline),
     ("Rebuild", Tool::Rebuild),
     ("Intersect", Tool::Intersect),
     ("Project", Tool::Project),
@@ -158,6 +160,7 @@ impl Tool {
                 | Tool::RemoveFromGroup
                 | Tool::SetGroupName
                 | Tool::ChangeDegree
+                | Tool::ReducePolyline
                 | Tool::Intersect
                 | Tool::CrvStart
                 | Tool::CrvEnd
@@ -671,7 +674,7 @@ impl App {
                 p.second = true;
                 self.scene.selected.clear();
             }
-            Tool::ChangeDegree if !ids.is_empty() => {
+            Tool::ChangeDegree | Tool::ReducePolyline if !ids.is_empty() => {
                 p.objects = ids;
                 p.second = true;
             }
@@ -740,6 +743,14 @@ impl App {
             Tool::Rebuild => "Select curves or surfaces to rebuild:",
             Tool::ChangeDegree if p.second => "Degree:",
             Tool::ChangeDegree => "Select the objects:",
+            // NEW (OURS prompts, #1210).
+            Tool::ReducePolyline if p.second => {
+                let tolerance = fmt_g(self.document_tolerance(), 6);
+                self.sync();
+                self.hud.cmd.message(format!("Tolerance <{tolerance}>:"));
+                return;
+            }
+            Tool::ReducePolyline => "Select polylines to reduce:",
             // Intersect `SubCrv` picker prompts. "Select curve to temporarily
             // shorten:" is the VM-measured wording (2026-12-18); Start/End are
             // the documented subcrv.htm mechanism (the VM flow stopped at the
@@ -1041,6 +1052,22 @@ impl App {
                     return quiet();
                 }
                 return self.change_degree(p, &text);
+            }
+            (Tool::ReducePolyline, true) => {
+                let tolerance = if text.is_empty() {
+                    Some(self.document_tolerance())
+                } else {
+                    text.parse().ok()
+                };
+                let Some(tolerance) = tolerance.filter(|t: &f64| t.is_finite() && *t >= 0.0) else {
+                    self.hud.cmd.message(
+                        "ReducePolyline: the tolerance must be a number of at least 0".to_string(),
+                    );
+                    self.ask_tool();
+                    return quiet();
+                };
+                let p = self.tooling.take().expect("running");
+                return self.reduce_polylines(&p.objects, tolerance);
             }
             (Tool::SetGroupName, true) => {
                 let p = self.tooling.take().expect("running");
@@ -1396,7 +1423,8 @@ impl App {
         match (p.tool, p.second) {
             (Tool::AddToGroup, false)
             | (Tool::SetGroupName, false)
-            | (Tool::ChangeDegree, false) => {
+            | (Tool::ChangeDegree, false)
+            | (Tool::ReducePolyline, false) => {
                 p.objects = ids;
                 p.second = true;
                 self.ask_tool();
@@ -1727,7 +1755,8 @@ impl App {
             | Tool::RemoveFromGroup
             | Tool::SetGroupName
             | Tool::UngroupAll
-            | Tool::ChangeDegree => {
+            | Tool::ChangeDegree
+            | Tool::ReducePolyline => {
                 unreachable!("group tools finish on their own")
             }
         };
@@ -2269,6 +2298,107 @@ impl App {
         }
         self.sync();
         edited()
+    }
+
+    fn document_tolerance(&self) -> f64 {
+        let a = self.history.authority.as_ref().expect("ensured");
+        a.doc.units().1
+    }
+
+    /// ReducePolyline (#1210): the vertices within `tolerance` of the simplified path go
+    /// (`narwhal_pure_core::reduce_polyline`). The ones that stay keep their exact control
+    /// points and knots, and every changed polyline keeps its id. ONE Undo step.
+    fn reduce_polylines(&mut self, ids: &[hd::Id], tolerance: f64) -> Changed {
+        use narwhal_pure_core::reduce_polyline::{reduce_polyline, Reduction};
+        let mut lines = Vec::new();
+        let mut new: Vec<([u8; 16], Geometry)> = Vec::new();
+        for id in ids {
+            let name = self.label_of(*id);
+            let c = match self.geometry_of(*id) {
+                Some(Geometry::Curve(c)) if c.order == 2 => c,
+                _ => {
+                    lines.push(format!("{name}: is not a polyline"));
+                    continue;
+                }
+            };
+            let points: Vec<P3> = c
+                .cvs
+                .chunks_exact(4)
+                .map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
+                .collect();
+            // Degree 1: each vertex has one knot of its own.
+            let plan = (c.knots.len() == points.len())
+                .then(|| reduce_polyline(&points, tolerance))
+                .flatten();
+            match plan {
+                Some(Reduction::Keep(kept)) => {
+                    lines.push(format!(
+                        "{name}: {} -> {} vertices",
+                        points.len(),
+                        kept.len()
+                    ));
+                    new.push((
+                        id.0,
+                        Geometry::Curve(NurbsCurve {
+                            knots: kept.iter().map(|&i| c.knots[i]).collect(),
+                            cvs: kept
+                                .iter()
+                                .flat_map(|&i| c.cvs[4 * i..4 * i + 4].iter().copied())
+                                .collect(),
+                            ..c
+                        }),
+                    ));
+                }
+                Some(Reduction::Unchanged) => {
+                    lines.push(format!("{name}: no vertex to remove"));
+                }
+                Some(Reduction::Collapses) => lines.push(format!(
+                    "{name}: the closed polyline would collapse at this tolerance"
+                )),
+                None => lines.push(format!("{name}: has invalid curve data")),
+            }
+        }
+        let changed = new.len();
+        if changed > 0 {
+            let names: Vec<String> = self
+                .scene
+                .doc
+                .objects
+                .iter()
+                .filter(|o| new.iter().any(|(id, _)| *id == o.id))
+                .map(|o| o.id_string())
+                .collect();
+            let keep = self.selection_names();
+            let done = self
+                .history
+                .modify_each(&mut self.scene.doc, &names, |id, g| {
+                    let planned = new.iter().find(|(i, _)| i == id).expect("planned");
+                    *g = planned.1.clone();
+                    Ok(())
+                });
+            self.scene.rebuild();
+            self.select_names(&keep);
+            if let Err(e) = done {
+                self.hud.cmd.message(format!("ReducePolyline: {e}"));
+                self.sync();
+                return quiet();
+            }
+        }
+        let s = if changed == 1 { "" } else { "s" };
+        let mut head = format!("{changed} polyline{s} reduced");
+        if changed < ids.len() {
+            head += &format!(" -- {} not changed", ids.len() - changed);
+        }
+        self.hud.cmd.message(head);
+        for l in lines {
+            self.hud.cmd.message(l);
+        }
+        self.sync();
+        if changed > 0 {
+            edited()
+        } else {
+            quiet()
+        }
     }
 
     /// Rebuild (Python RebuildCmd.execute): each curve rebuilt by pure_core
@@ -3210,6 +3340,119 @@ mod tests {
             &a,
             "ChangeDegree: the degree must be a whole number of at least 1"
         ));
+    }
+
+    fn curve_of(a: &App, k: usize) -> NurbsCurve {
+        match &a.scene.doc.objects[k].geometry {
+            Geometry::Curve(c) => c.clone(),
+            _ => panic!("object {k} is not a curve"),
+        }
+    }
+
+    /// ReducePolyline (#1210): only whole vertices go, the others keep their exact control
+    /// points and knots, both polylines change in one Undo step, and Undo restores them.
+    #[test]
+    fn reduce_polyline_keeps_exact_vertices_and_one_undo_restores_them() {
+        assert!(
+            hd::opennurbs_available(),
+            "this test needs the openNURBS document and must not skip"
+        );
+        let mut a = app();
+        // A corner at (4, 0); (2, 0.25) lies 0.25 off the first side, (4, 2) on the second.
+        typed(&mut a, "Polyline\n0,0,0\n2,0.25,0\n4,0,0\n4,2,0\n4,3,0\n\n");
+        // A closed 4 x 4 square with a vertex on the middle of its first side.
+        typed(
+            &mut a,
+            "Polyline\n10,0,0\n12,0,0\n14,0,0\n14,4,0\n10,4,0\n10,0,0\n",
+        );
+        assert_eq!(a.scene.doc.objects.len(), 2);
+        let before = [curve_of(&a, 0), curve_of(&a, 1)];
+        assert_eq!([before[0].cvs.len(), before[1].cvs.len()], [20, 24]);
+        let ids = [0, 1].map(|k: usize| a.scene.doc.objects[k].id);
+        let u = undos(&a);
+
+        a.scene.selected.clear();
+        a.sync();
+        typed(&mut a, "ReducePolyline\n");
+        assert!(said(&a, "Select polylines to reduce:"));
+        select(&mut a, &[0, 1]);
+        typed(&mut a, "\n");
+        assert!(said(&a, "Tolerance <"));
+        typed(&mut a, "-1\n");
+        assert!(said(
+            &a,
+            "ReducePolyline: the tolerance must be a number of at least 0"
+        ));
+        typed(&mut a, "0.25\n");
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(t.contains("2 polylines reduced"), "{t}");
+        assert!(t.contains(": 5 -> 3 vertices"), "{t}");
+        assert!(t.contains(": 6 -> 5 vertices"), "{t}");
+        assert_eq!(undos(&a), u + 1);
+        for (k, kept) in [(0, vec![0, 2, 4]), (1, vec![0, 2, 3, 4, 5])] {
+            assert_eq!(a.scene.doc.objects[k].id, ids[k]);
+            let (old, new) = (&before[k], curve_of(&a, k));
+            assert_eq!(new.order, 2);
+            assert_eq!(new.cvs.len(), 4 * kept.len());
+            for (i, j) in kept.into_iter().enumerate() {
+                assert_eq!(new.cvs[4 * i..4 * i + 4], old.cvs[4 * j..4 * j + 4]);
+                assert_eq!(new.knots[i], old.knots[j]);
+            }
+        }
+
+        typed(&mut a, "Undo\n");
+        assert_eq!([curve_of(&a, 0), curve_of(&a, 1)], before);
+    }
+
+    /// Tab on the whole name starts ReducePolyline, not a command with a similar name.
+    #[test]
+    fn tab_on_reduce_polyline_starts_it() {
+        let mut a = app();
+        typed(&mut a, "reducepolyline\t");
+        assert!(said(&a, "> ReducePolyline"), "{:?}", a.hud.cmd.transcript());
+    }
+
+    /// ReducePolyline: Enter takes the document tolerance; zero, a collapse, an object
+    /// that is not a polyline and Cancel change nothing and record nothing.
+    #[test]
+    fn reduce_polyline_says_why_nothing_changes() {
+        assert!(
+            hd::opennurbs_available(),
+            "this test needs the openNURBS document and must not skip"
+        );
+        let mut a = app();
+        typed(&mut a, "Polyline\n0,0,0\n1,0,0\n2,0,0\n\n");
+        typed(&mut a, "Polyline\n10,0,0\n14,0,0\n14,4,0\n10,4,0\n10,0,0\n");
+        typed(&mut a, "Circle\n20,0,0\n2\n");
+        let u = undos(&a);
+        for (k, tolerance, want) in [
+            (0, "0", ": no vertex to remove"),
+            (
+                1,
+                "100",
+                ": the closed polyline would collapse at this tolerance",
+            ),
+            (2, "1", ": is not a polyline"),
+        ] {
+            let before = curve_of(&a, k);
+            select(&mut a, &[k as u32]);
+            typed(&mut a, &format!("ReducePolyline\n{tolerance}\n"));
+            let t = a.hud.cmd.transcript().join("\n");
+            assert!(t.contains(want), "{t}");
+            assert_eq!(curve_of(&a, k), before);
+        }
+        assert!(said(&a, "0 polylines reduced -- 1 not changed"));
+        assert_eq!(undos(&a), u);
+
+        select(&mut a, &[]);
+        typed(&mut a, "ReducePolyline\n\n");
+        assert!(said(&a, "ReducePolyline cancelled"));
+        assert!(a.tooling.is_none());
+
+        select(&mut a, &[0]);
+        typed(&mut a, "ReducePolyline\n\n");
+        assert_eq!(undos(&a), u + 1, "Enter took the document tolerance");
+        assert_eq!(curve_of(&a, 0).cvs.len(), 8);
     }
 
     /// Rebuild: a circle rebuilt to 8 points / degree 3 (Python's options and report),

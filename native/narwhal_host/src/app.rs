@@ -695,7 +695,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 128] = [
+pub const HOST_RUN_COMMANDS: [&str; 129] = [
     "Options",
     "Help",
     "Text",
@@ -748,6 +748,7 @@ pub const HOST_RUN_COMMANDS: [&str; 128] = [
     "SetGroupName",
     "UngroupAll",
     "ChangeDegree",
+    "ReducePolyline",
     "Rebuild",
     "Intersect",
     "Project",
@@ -880,7 +881,7 @@ pub const HOST_CHROME_KEYS: [&str; 32] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh, Untrim) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 137] = [
+pub const HOST_DISPATCH_KEYS: [&str; 138] = [
     "explode",
     // #1287: ConvertToSingleSpans, started by name (catalog::HOST_ONLY).
     "converttosinglespans",
@@ -950,6 +951,7 @@ pub const HOST_DISPATCH_KEYS: [&str; 137] = [
     "project",
     "radius",
     "rebuild",
+    "reducepolyline",
     "removefromgroup",
     "selall",
     "selclosedcrv",
@@ -6099,7 +6101,12 @@ impl App {
             let name = by_name_command(&text)
                 .map(|(_, n)| n.to_string())
                 .or_else(|| self.hud.selected_completion().map(str::to_string))
-                .or_else(|| self.runner.resolve(&text));
+                .or_else(|| self.runner.resolve(&text))
+                // A host command without a catalog row, typed in full (#1210).
+                .or_else(|| {
+                    let exact = |n: &&&str| n.eq_ignore_ascii_case(text.trim());
+                    HOST_RUN_COMMANDS.iter().find(exact).map(|n| n.to_string())
+                });
             let Some(name) = name else {
                 return Changed::default();
             };
