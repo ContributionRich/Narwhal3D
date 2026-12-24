@@ -4531,7 +4531,7 @@ class BoxCmd(_NativeCreationCommand):
                            sum((cursor[k] - self.args[0][k]) * float(ax[k]) for k in range(3)) < -1e-9
                            else 1.0)
         s = (text or "").strip()
-        if nxt == self.OTHER_PROMPT:
+        if prev == self.FIRST_PROMPT:
             self.args = [parse_point(s, plane, None)]
         elif prev == self.OTHER_PROMPT:
             self.args.append(float(parse_number(s)) * sign(plane.xaxis) if nxt == self.WIDTH_PROMPT
