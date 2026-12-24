@@ -6,13 +6,13 @@
 //! document. A proposed change waits for Approve; an approved batch is one Undo record.
 
 use super::{App, Changed};
-use crate::ai::{AiConfig, Assistant, PROVIDERS, Transport};
-use narwhal_host_chrome::Action as ChromeAction;
+use crate::ai::{AiConfig, Assistant, Transport, PROVIDERS};
 use narwhal_host_chrome::panels::ai::AiKey;
 use narwhal_host_chrome::panels::dialog::DialogKey;
+use narwhal_host_chrome::Action as ChromeAction;
 use narwhal_host_document as hd;
 use narwhal_ui_core::routing::Key;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::sync::Arc;
 
 fn redraw() -> Changed {
@@ -730,7 +730,7 @@ pub fn service_ai_capture(app: &mut App, gpu: &crate::render::Gpu) -> Option<Cha
 mod tests {
     use super::super::tests::app;
     use super::*;
-    use crate::ai::tests::{Fake, wire};
+    use crate::ai::tests::{wire, Fake};
     use narwhal_host_chrome::DockTab;
     use serde_json::json;
     use std::sync::Mutex;
@@ -1257,11 +1257,9 @@ mod tests {
             "{:?}",
             a.hud.chrome_state.ai.lines
         );
-        assert!(
-            fake.1.lock().unwrap()[1]
-                .to_string()
-                .contains("data:image/jpeg;base64,")
-        );
+        assert!(fake.1.lock().unwrap()[1]
+            .to_string()
+            .contains("data:image/jpeg;base64,"));
     }
 
     /// Selection and framing calls are carried out by the App on its own selection and
@@ -1369,13 +1367,12 @@ mod tests {
             undos,
             "no document change"
         );
-        assert!(
-            a.hud
-                .chrome_state
-                .ai
-                .lines
-                .contains(&("assistant".into(), "Framed.".into()))
-        );
+        assert!(a
+            .hud
+            .chrome_state
+            .ai
+            .lines
+            .contains(&("assistant".into(), "Framed.".into())));
     }
 
     /// A selection call alone selects exactly the planned objects.

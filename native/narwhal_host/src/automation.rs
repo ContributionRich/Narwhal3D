@@ -81,7 +81,7 @@ impl Producer for HostSolids {
 /// the analytic faces of its kind; anything else is refused, never tessellated.
 #[cfg(feature = "exact")]
 fn analytic(doc: &hd::Document, solid: Solid, layer: hd::Id) -> Result<Produced, &'static str> {
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
     let at = |c: [f64; 3]| json!([1, 0, 0, c[0], 0, 1, 0, c[1], 0, 0, 1, c[2], 0, 0, 0, 1]);
     let ok = |v: f64| v.is_finite() && v > 0.0;
     let (recipe, faces) = match solid {
