@@ -90,9 +90,9 @@ const SUFFIX_MM: [(&str, f64); 33] = [
 
 /// Millimetres per unit for every fixed-scale unit system, keyed by the canonical
 /// `UnitSystem` member name. This is the ONE definition of these scales:
-/// `narwhal3d/units.py` reads it through `narwhal_pure_core_unit_table` (its own
-/// literal is only the no-library fallback, checked equal by
-/// `spike/test_native_unit_table.py`), and `model_mm` below reads it too.
+/// `narwhal3d/units.py` reads it through `narwhal_pure_core_unit_table`, and `model_mm`
+/// below reads it too. A pica is 12 points; the astronomical unit and the parsec are the
+/// values of openNURBS' `ON::UnitScale`, so a 3dm file scales as its other readers scale it.
 pub const UNIT_SYSTEM_MM: [(&str, f64); 24] = [
     ("Angstroms", 1e-7),
     ("Nanometers", 1e-6),
@@ -113,11 +113,11 @@ pub const UNIT_SYSTEM_MM: [(&str, f64); 24] = [
     ("Yards", 914.4),
     ("Miles", 1_609_344.0),
     ("PrinterPoints", 25.4 / 72.0),
-    ("PrinterPicas", 25.4 / 12.0),
+    ("PrinterPicas", 25.4 / 6.0),
     ("NauticalMiles", 1_852_000.0),
-    ("AstronomicalUnits", 1.495978707e11),
-    ("LightYears", 9.4607304725808e15),
-    ("Parsecs", 3.085677581491367e16),
+    ("AstronomicalUnits", 1.4959787e14),
+    ("LightYears", 9.4607304725808e18),
+    ("Parsecs", 3.08567758e19),
 ];
 
 /// The unit systems a typed length may name as its MODEL unit (case-insensitive).
@@ -724,7 +724,7 @@ mod tests {
         }
         // Units in the table that are not model units stay rejected as model units.
         assert_eq!(model_mm("Parsecs"), None);
-        assert_eq!(unit_system_mm("parsecs"), Some(3.085677581491367e16));
+        assert_eq!(unit_system_mm("parsecs"), Some(3.08567758e19));
     }
 
     #[test]

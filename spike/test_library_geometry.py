@@ -7,7 +7,6 @@ LIBRARY_GEOMETRY_MUTATION=materials|transform deliberately breaks each boundary.
 """
 from __future__ import annotations
 
-import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -26,7 +25,7 @@ pkg = types.ModuleType('narwhal3d')
 pkg.__path__ = [str(ROOT / 'narwhal3d')]
 sys.modules['narwhal3d'] = pkg
 import rhino3dm as r3
-from narwhal3d import bridge, commands, kernel, library_geometry as lib, narwhal_document
+from narwhal3d import bridge, commands, kernel, library_geometry as lib, narwhal_document, native_pure
 from narwhal3d.kernel import occt_backend as occt
 from narwhal3d.model import NarwhalModel
 try:
@@ -121,6 +120,30 @@ def signature(model):
                 materials=[host_properties(o) for o in model.file.Materials],
                 settings=(model.unit_system(), model.absolute_tolerance()),
                 strings=list(model.file.Strings))
+
+
+class LibraryDecisionTests(unittest.TestCase):
+    def test_missing_library_is_a_named_error(self):
+        with patch.dict(os.environ, NARWHAL_PURE_CORE=str(ROOT / 'no-such-library')):
+            for call, args in ((native_pure.library_insertion, ((0,) * 6, [('Feet', None)] * 2, [(0, 0, 1)] * 3)),
+                               (native_pure.library_subset, ([], None)),
+                               (native_pure.library_snapshot_actions, (True, False))):
+                with self.assertRaisesRegex(RuntimeError, 'Required Rust Library .* unavailable'):
+                    call(*args)
+
+    def test_bounds_union_ignores_empty_parts_and_refuses_no_parts(self):
+        def item(low, high):
+            box = r3.BoundingBox(r3.Point3d(*low), r3.Point3d(*high))
+            return types.SimpleNamespace(
+                Geometry=types.SimpleNamespace(GetBoundingBox=lambda: box))
+        empty = item((1, 1, 1), (-1, -1, -1))
+        box = lib._bounds([empty, item((2, -3, 4), (5, 6, 7)), item((0, 1, 5), (3, 9, 6))],
+                          framing=True)
+        self.assertEqual((box.Min.X, box.Min.Y, box.Min.Z, box.Max.X, box.Max.Y, box.Max.Z),
+                         (0, -3, 4, 5, 9, 7))
+        for items in ([], [empty]):
+            with self.assertRaisesRegex(lib.LibraryGeometryError, 'no finite bounding box'):
+                lib._bounds(items, framing=True)
 
 
 class LibraryTests(unittest.TestCase):
@@ -593,6 +616,13 @@ class LibraryTests(unittest.TestCase):
         self.assertAlmostEqual(box.Max.Y, 80, places=7)
         self.assertAlmostEqual(box.Min.Y, 80 - 25.4, places=7)
         self.assertEqual(len({o.Attributes.Name.lower() for o in ctx.model.file.Objects}), 4)
+        before = signature(ctx.model)
+        with self.assertRaisesRegex(lib.LibraryGeometryError, 'Invalid insertion point'):
+            lib.insert_asset(ctx, asset, point=(float('nan'), 0, 0))
+        with patch.object(native_pure, 'library_insertion', return_value=(1.0, [0.0] * 11)), \
+                self.assertRaisesRegex(lib.LibraryGeometryError, '11 values'):
+            lib.insert_asset(ctx, asset)
+        self.assertEqual(signature(ctx.model), before)
 
     def test_unsupported_picture_resource_refused_without_live_mutation(self):
         ctx = self.fixture(); before = signature(ctx.model)
@@ -740,7 +770,7 @@ class LibraryTightBoundsTests(unittest.TestCase):
             curve.Knots[idx] = k
         return curve
 
-    def test_bounds_and_base_point_use_tight_curve_box_not_control_hull(self):
+    def test_bounds_use_tight_curve_box_not_control_hull(self):
         import math
         from narwhal3d import analysis
         curve = self._cubic_wave_xz()
@@ -757,16 +787,6 @@ class LibraryTightBoundsTests(unittest.TestCase):
             self.assertAlmostEqual(box.Max.X, 8.0, delta=1e-9)
             self.assertAlmostEqual(box.Min.Z, want_zmin, delta=1e-9)
             self.assertAlmostEqual(box.Max.Z, want_zmax, delta=1e-9)
-
-        box = lib._bounds([item])
-        base = r3.Point3d((box.Min.X + box.Max.X) * 0.5, (box.Min.Y + box.Max.Y) * 0.5, box.Min.Z)
-        placement = r3.Transform.PlaneToPlane(r3.Plane(base, r3.Vector3d(0, 0, 1)), r3.Plane.WorldXY())
-        placed = curve.Duplicate()
-        self.assertTrue(placed.Transform(placement))
-        lo, hi = analysis.bounding_box(placed)
-        self.assertAlmostEqual(lo.Z, 0.0, delta=1e-9)
-        self.assertAlmostEqual(hi.Z, want_zmax - want_zmin, delta=1e-9)
-        self.assertAlmostEqual((lo.X + hi.X) * 0.5, 0.0, delta=1e-9)
 
     def test_bounds_framing_skips_occt_for_analytic_master(self):
         fake_box = r3.BoundingBox(r3.Point3d(0, 0, 0), r3.Point3d(2, 2, 2))
