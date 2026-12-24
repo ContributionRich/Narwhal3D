@@ -47,16 +47,14 @@ class ExtendArcsByLineDocument(unittest.TestCase):
         ctx.rebuild_display()
         return ctx
 
-    def run_command(self, ctx, key, configure):
+    def run_command(self, ctx, key, options):
         command = type(commands.COMMANDS[key])()
-        message, done = command.feed("ExtendArcsBy=Line", ctx)
-        self.assertFalse(done, message)
-        self.assertEqual(command.opt["ExtendArcsBy"], "Line")
-        configure(command)
-        command.args = ["ArcA", "LineB"]
         ctx.begin_undo(command.name)
         try:
-            message, done = command.execute(ctx)
+            message, done = command.begin(ctx)
+            for text in ("ExtendArcsBy=Line", *options, "ArcA", "LineB"):
+                self.assertFalse(done, message)
+                message, done = command.feed(text, ctx)
         finally:
             ctx.end_undo()
         self.assertTrue(done, message)
@@ -111,8 +109,7 @@ class ExtendArcsByLineDocument(unittest.TestCase):
                 ctx = self.context(reverse)
                 arc = ctx.geom_by_name("ArcA")
                 before = (_xyz(arc.PointAtStart), _xyz(arc.PointAtEnd))
-                message = self.run_command(ctx, "fillet",
-                                           lambda c: c.opt.__setitem__("Radius", 1.0))
+                message = self.run_command(ctx, "fillet", ("Radius=1",))
                 self.assertIn("fillet R1", message)
                 self.assert_extended(self.curves(ctx.model), self.fillet_corner)
                 self.check_undo_redo_reopen(ctx, before, self.fillet_corner)
@@ -127,7 +124,7 @@ class ExtendArcsByLineDocument(unittest.TestCase):
                 ctx = self.context(reverse)
                 arc = ctx.geom_by_name("ArcA")
                 before = (_xyz(arc.PointAtStart), _xyz(arc.PointAtEnd))
-                self.run_command(ctx, "chamfer", lambda c: setattr(c, "distances", [1.0, 1.0]))
+                self.run_command(ctx, "chamfer", ("Distances", "1", "1"))
                 self.assert_extended(self.curves(ctx.model), chamfer_corner)
                 self.check_undo_redo_reopen(ctx, before, chamfer_corner)
 

@@ -392,6 +392,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // OCCT kernel from tools/occt-patched (reviewed replacements).
 // pyret-b: - spike/test_catenary_modes.py (catenary.rs mode unit tests; adapter checks in
 // spike/test_catenary_owned.py).
+// #1237: - spike/test_native_fillet.py (its adapter is retired; command_core/tests/fillet.rs).
 const REVIEWED_DISPATCH_SHA: &str =
     "cd11fe5ce937cd5955143ffd2b2dee8f42c7214b19fc7f929078b71f637698ce";
 // g45 #1320: geometry-core release cargo suites carry NARWHAL_OCCT_SOURCE_DIR/LIB_DIR.
@@ -733,8 +734,6 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
     r#"    spike/test_ground_shadow.py
 "#,
     r#"    spike/test_cut_policy.py
-"#,
-    r#"    spike/test_native_fillet.py
 "#,
     r#"    spike/test_tangent_circle.py
 "#,

@@ -20,15 +20,15 @@ import threading
 from typing import NamedTuple
 
 try:                                  # normal import, inside the addon package
-    from . import fillet, native_fillet
+    from . import nurbs_data
 except ImportError:                   # support direct module loading
-    import fillet
-    import native_fillet
+    import nurbs_data
 
 _ENV = "NARWHAL_PURE_CORE"
 _ABI_VERSION = 1
 _D = C.POINTER(C.c_double)
 
+PRIM_LINE, PRIM_CIRCLE, PRIM_ARC = 0, 1, 2
 OK = 0
 ERR_NULL, ERR_INPUT, ERR_NONPOSITIVE_RADIUS = -1, -2, -3
 ERR_SAME_LINE, ERR_NOT_COPLANAR, ERR_DEGENERATE_LINE = -4, -5, -6
@@ -168,21 +168,45 @@ def _raise_err(rc: int, op: str, radius: float | None = None) -> None:
     raise TangentCircleError(f"native tangent_circle_{op} protocol error {rc}")
 
 
+def _primitive(curve):
+    """``(tag, packed data)`` of a line, circle or arc for Rust; None for any other curve."""
+    arc = curve.TryGetArc()
+    if arc is not None:
+        plane = arc.Plane
+        data = [*_pt(arc.Center), arc.Radius, *_pt(plane.Origin), *_pt(plane.XAxis),
+                *_pt(plane.YAxis), *_pt(plane.ZAxis), arc.StartAngle, arc.EndAngle]
+        if arc.IsCircle:
+            return PRIM_CIRCLE, (C.c_double * 18)(*data[:16])
+        return PRIM_ARC, (C.c_double * 18)(*data)
+    if curve.IsLinear():
+        return PRIM_LINE, (C.c_double * 18)(*_pt(curve.PointAtStart), *_pt(curve.PointAtEnd))
+    return None
+
+
+def _nurbs(curve):
+    """The exact NURBS arguments of `curve` for Rust, and the buffers they borrow."""
+    nurbs = curve.ToNurbsCurve()
+    if nurbs is None:
+        raise ValueError(f"unsupported curve type for a tangent circle: {type(curve).__name__}")
+    order, rational, knots, cvs = nurbs_data.arrays(nurbs)
+    kb, ck = _doubles(knots)
+    cb, cc = _doubles(cvs)
+    return (order, ck, len(kb), cc, len(cb) // 4, int(bool(rational)), int(curve.IsClosed)), (kb, cb)
+
+
 def circle_tangent_to_two(curve_a, curve_b, radius, pick_a, pick_b, tol=1e-7):
     """The circle of `radius` tangent to `curve_a` and `curve_b`, nearest the picks."""
     if not radius > 0:
         raise ValueError("the radius must be positive")
     pa_pick, pb_pick = _c3(pick_a), _c3(pick_b)
-    pa, pb = fillet._primitive(curve_a), fillet._primitive(curve_b)
+    pa, pb = _primitive(curve_a), _primitive(curve_b)
     out = (C.c_double * 13)()
     if pa is not None and pb is not None:
-        ka, da = native_fillet._pack_primitive(pa)
-        kb, db = native_fillet._pack_primitive(pb)
-        rc = _bindings().two_primitives(ka, da, kb, db, float(radius), pa_pick, pb_pick, float(tol), out)
+        rc = _bindings().two_primitives(*pa, *pb, float(radius), pa_pick, pb_pick, float(tol), out)
         op = "two_primitives"
     else:
-        aa, _ka = native_fillet._pack_nurbs(*fillet._nurbs_pack(curve_a))
-        ab, _kb = native_fillet._pack_nurbs(*fillet._nurbs_pack(curve_b))
+        aa, _ka = _nurbs(curve_a)
+        ab, _kb = _nurbs(curve_b)
         rc = _bindings().two_nurbs(*aa, *ab, float(radius), pa_pick, pb_pick, float(tol), out)
         op = "two_nurbs"
     if rc != OK:
@@ -199,12 +223,12 @@ def circle_tangent_to_three_lines(lines, picks, tol=1e-9):
     """The incircle / excircle tangent to three coplanar LINES, nearest the picks."""
     if len(lines) != 3 or len(picks) != 3:
         raise ValueError("circle_tangent_to_three_lines requires exactly three lines and three picks")
-    prims = [fillet._primitive(c) for c in lines]
-    if any(p is None or p[0] != "line" for p in prims):
+    prims = [_primitive(c) for c in lines]
+    if any(p is None or p[0] != PRIM_LINE for p in prims):
         raise ValueError("a circle tangent to THREE curves is built for three lines; "
                          "curves and arcs need the general (Apollonius) solver, which "
                          "is not implemented yet")
-    _bl, cl = _doubles(v for p in prims for pt in (p[1], p[2]) for v in pt)
+    _bl, cl = _doubles(v for _tag, data in prims for v in data[:6])
     _bp, cp = _doubles(v for p in picks for v in _pt(p))
     out = (C.c_double * 16)()
     rc = _bindings().three_lines(cl, cp, float(tol), out)

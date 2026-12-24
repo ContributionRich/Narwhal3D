@@ -556,16 +556,8 @@ crow("split_curve(circle)", True,
      if bridge.split_curve(CIRC, [LINE]) else None)
 crow("trim_curve(circle)", True,
      lambda: (bridge.trim_curve(CIRC, [LINE], (5.0, -5.0, 0.0)) or [None])[0])
-crow("fillet_curves(two lines).curve", True,
-     lambda: bridge.fillet_curves(
-         r3.LineCurve(r3.Point3d(0, 0, 0), r3.Point3d(10, 0, 0)),
-         r3.LineCurve(r3.Point3d(10, 0, 0), r3.Point3d(10, 10, 0)), 2.0).curve)
-# A CHAMFER is a straight cut across a corner -- a line is the CORRECT answer here,
-# unlike a fillet, whose blend is an arc.
-crow("chamfer_curves(two lines).curve", False,
-     lambda: bridge.chamfer_curves(
-         r3.LineCurve(r3.Point3d(0, 0, 0), r3.Point3d(10, 0, 0)),
-         r3.LineCurve(r3.Point3d(10, 0, 0), r3.Point3d(10, 10, 0)), 2.0, 2.0).curve)
+# Fillet and Chamfer results come from command_core: spike/test_curve_tools.py checks the
+# fillet stays a true arc in the document.
 crow("join_curves(2 lines)", False,
      lambda: (bridge.join_curves(
          [("a", r3.LineCurve(r3.Point3d(0, 0, 0), r3.Point3d(5, 0, 0)).ToNurbsCurve()),

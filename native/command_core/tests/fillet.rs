@@ -726,3 +726,255 @@ fn dynamic_yes_typed_radius_option_trim_no_enter_toggle_no_and_cancel() {
     assert_eq!(r_cancel.transition, Transition::Cancelled);
     assert_eq!(r_cancel.message, "Fillet cancelled");
 }
+
+/// Drive one corner to its effect; the answer and its curves.
+fn corner(command: CommandId, options: &[&str], a: CurveData, b: CurveData) -> (Drive, Reply) {
+    let (mut d, _) = Drive::new(command, &[]);
+    for o in options {
+        d.line(o);
+    }
+    d.line(&a.name.clone());
+    d.line(&b.name.clone());
+    d.curve(a);
+    let r = d.curve(b);
+    (d, r)
+}
+
+fn on_circle(c: &OutputCurve, centre: P3, r: f64) -> bool {
+    (0..=8).all(|i| {
+        let p = at(c, f64::from(i) / 8.0);
+        let d = ((p[0] - centre[0]).dpowi(2) + (p[1] - centre[1]).dpowi(2)).sqrt();
+        (d - r).abs() < 1e-9
+    })
+}
+
+/// The clockwise quarter circle: `quarter` run from its end to its start.
+fn quarter_back(name: &str, r: f64) -> CurveData {
+    let w = FRAC_1_SQRT_2;
+    let points = [
+        [0.0, r, 0.0, 1.0],
+        [r * w, r * w, 0.0, w],
+        [r, 0.0, 0.0, 1.0],
+    ];
+    let cvs = points.concat();
+    CurveData::new(name, CURVE_KIND_ARC, 2, 1, &[0.0, 0.0, 1.0, 1.0], &cvs).unwrap()
+}
+
+#[test]
+fn extend_arcs_by_line_runs_the_arc_on_along_its_tangent_from_either_end() {
+    // The quarter circle r=10 ends at (0, 10) heading along -X, so its tangent line y=10 meets
+    // the line x=-5 at (-5, 10). R=1 there: centre (-4, 11), tangent points (-4, 10), (-5, 11).
+    let up = || line_curve("LineB", 0, [-5.0, 20.0, 0.0], [-5.0, 30.0, 0.0]);
+    for back in [false, true] {
+        let arc = || {
+            if back {
+                quarter_back("ArcA", 10.0)
+            } else {
+                quarter("ArcA", [0.0; 3], 10.0)
+            }
+        };
+        let check = |curves: &[OutputCurve]| {
+            let a = in_group(curves, 0);
+            assert_eq!(a.len(), 2, "the whole arc and one line");
+            let (whole, ext) = if back { (&a[1], &a[0]) } else { (&a[0], &a[1]) };
+            assert_eq!((whole.kind, ext.kind), (KIND_ARC, KIND_LINE));
+            assert!(on_circle(whole, [0.0; 3], 10.0));
+            let (s, e) = ends(ext);
+            let (near, far) = if back { (e, s) } else { (s, e) };
+            assert!(close(near, [0.0, 10.0, 0.0], 1e-9), "{near:?}");
+            assert!(close(far, [-4.0, 10.0, 0.0], 1e-9), "{far:?}");
+            let (s, e) = ends(&in_group(curves, 1)[0]);
+            assert!(
+                close(s, [-5.0, 11.0, 0.0], 1e-9) && close(e, [-5.0, 30.0, 0.0], 1e-9),
+                "{s:?} {e:?}"
+            );
+        };
+        let (d, r) = corner(CommandId::Fillet, &["ExtendArcsBy=Line"], arc(), up());
+        assert_eq!(r.transition, Transition::Effect, "{}", r.message);
+        let (_, _, curves) = d.effect(&r);
+        check(&curves);
+        let c = &in_group(&curves, 2)[0];
+        assert!(on_circle(c, [-4.0, 11.0, 0.0], 1.0));
+        assert!(close(ends(c).0, [-4.0, 10.0, 0.0], 1e-9));
+        assert!(close(ends(c).1, [-5.0, 11.0, 0.0], 1e-9));
+        // Chamfer 1,1 cuts the same two points off the virtual corner (-5, 10).
+        let (d, r) = corner(CommandId::Chamfer, &["ExtendArcsBy=Line"], arc(), up());
+        assert_eq!(r.transition, Transition::Effect, "{}", r.message);
+        let (_, _, curves) = d.effect(&r);
+        check(&curves);
+        let c = &in_group(&curves, 2)[0];
+        assert_eq!(c.kind, KIND_LINE);
+        assert!(close(ends(c).0, [-4.0, 10.0, 0.0], 1e-9));
+        assert!(close(ends(c).1, [-5.0, 11.0, 0.0], 1e-9));
+    }
+}
+
+#[test]
+fn extend_arcs_by_arc_runs_the_arc_on_along_its_circle_or_refuses() {
+    // R=3 outside the circle r=10 and right of the line x=-8: the centre is 13 from the origin
+    // at x=-5, so (-5, 12) (a 5-12-13 triangle). It touches the line at (-8, 12) and the circle
+    // at (-5, 12) * 10/13, past the arc's own end (0, 10).
+    let touch = [-50.0 / 13.0, 120.0 / 13.0, 0.0];
+    let (d, r) = corner(
+        CommandId::Fillet,
+        &["Radius=3"],
+        quarter("ArcA", [0.0; 3], 10.0),
+        line_curve("LineB", 0, [-8.0, 8.0, 0.0], [-8.0, 30.0, 0.0]),
+    );
+    assert_eq!(r.transition, Transition::Effect, "{}", r.message);
+    let (_, _, curves) = d.effect(&r);
+    let a = in_group(&curves, 0);
+    assert_eq!((a.len(), a[0].kind), (1, KIND_ARC), "still one exact arc");
+    assert!(on_circle(&a[0], [0.0; 3], 10.0));
+    assert!(close(ends(&a[0]).0, [10.0, 0.0, 0.0], 1e-9));
+    assert!(
+        close(ends(&a[0]).1, touch, 1e-9),
+        "{:?} {touch:?}",
+        ends(&a[0])
+    );
+    assert!(at(&a[0], 0.5)[1] > 0.0, "the short way round, not the rest");
+    let c = &in_group(&curves, 2)[0];
+    assert!(on_circle(c, [-5.0, 12.0, 0.0], 3.0));
+    assert!(close(ends(c).1, [-8.0, 12.0, 0.0], 1e-9));
+    assert!(close(
+        ends(&in_group(&curves, 1)[0]).0,
+        [-8.0, 12.0, 0.0],
+        1e-9
+    ));
+    // The circle never reaches x=-12, so there is no corner; its tangent line y=10 does.
+    let far = |options: &[&str]| {
+        corner(
+            CommandId::Fillet,
+            options,
+            quarter("ArcA", [0.0; 3], 10.0),
+            line_curve("LineB", 0, [-12.0, 20.0, 0.0], [-12.0, 30.0, 0.0]),
+        )
+    };
+    let (_, r) = far(&[]);
+    assert_eq!(r.transition, Transition::Cancelled, "{}", r.message);
+    assert!(
+        r.message.starts_with("Unable to fillet the curves."),
+        "{}",
+        r.message
+    );
+    let (d, r) = far(&["ExtendArcsBy=Line"]);
+    assert_eq!(r.transition, Transition::Effect, "{}", r.message);
+    let (_, _, curves) = d.effect(&r);
+    assert!(on_circle(&in_group(&curves, 2)[0], [-11.0, 11.0, 0.0], 1.0));
+}
+
+/// The cubic (0,3) (1,3) (2,0) (4,0): it ends at (4, 0) heading along +X, where its
+/// derivatives are 3(2, 0) and 6(1, 3), so its curvature there is |6*18| / 6^3 = 1/2.
+fn cubic(name: &str) -> CurveData {
+    let cvs = [
+        0.0, 3.0, 0.0, 1.0, //
+        1.0, 3.0, 0.0, 1.0, //
+        2.0, 0.0, 0.0, 1.0, //
+        4.0, 0.0, 0.0, 1.0,
+    ];
+    CurveData::new(name, 0, 3, 0, &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0], &cvs).unwrap()
+}
+
+#[test]
+fn a_free_form_curve_is_extended_by_its_tangent_line_or_smoothly() {
+    // The tangent line y=0 meets the line x=7 at (7, 0). R=1: centre (6, 1), tangent points
+    // (6, 0) and (7, 1). Chamfer 1,2: (6, 0) and (7, 2).
+    let up = || line_curve("LineB", 0, [7.0, 0.0, 0.0], [7.0, 10.0, 0.0]);
+    let extended = |curves: &[OutputCurve]| {
+        let a = in_group(curves, 0);
+        assert_eq!(a.len(), 2, "the curve itself and its extension");
+        assert_eq!(
+            a[0].data.as_ref().unwrap().cvs,
+            cubic("FreeA").cvs,
+            "the curve is not rebuilt"
+        );
+        a[1].clone()
+    };
+    let (d, r) = corner(CommandId::Fillet, &[], cubic("FreeA"), up());
+    assert_eq!(r.transition, Transition::Effect, "{}", r.message);
+    let (_, _, curves) = d.effect(&r);
+    let ext = extended(&curves);
+    assert_eq!(ext.kind, KIND_LINE);
+    assert!(close(ends(&ext).0, [4.0, 0.0, 0.0], 1e-12));
+    assert!(
+        close(ends(&ext).1, [6.0, 0.0, 0.0], 1e-6),
+        "{:?}",
+        ends(&ext)
+    );
+    let c = &in_group(&curves, 2)[0];
+    assert!(close(ends(c).0, [6.0, 0.0, 0.0], 1e-6) && close(ends(c).1, [7.0, 1.0, 0.0], 1e-6));
+    let b = ends(&in_group(&curves, 1)[0]);
+    assert!(close(b.0, [7.0, 1.0, 0.0], 1e-6) && close(b.1, [7.0, 10.0, 0.0], 1e-12));
+
+    let (d, r) = corner(
+        CommandId::Chamfer,
+        &["Distances", "1", "2"],
+        cubic("FreeA"),
+        up(),
+    );
+    assert_eq!(r.transition, Transition::Effect, "{}", r.message);
+    let (_, _, curves) = d.effect(&r);
+    assert_eq!(extended(&curves).kind, KIND_LINE);
+    let c = &in_group(&curves, 2)[0];
+    assert!(
+        close(ends(c).0, [6.0, 0.0, 0.0], 1e-6) && close(ends(c).1, [7.0, 2.0, 0.0], 1e-6),
+        "{:?}",
+        ends(c)
+    );
+
+    // Smooth: one cubic that leaves (4, 0) along +X with the same curvature, 1/2.
+    for (command, options) in [
+        (
+            CommandId::Fillet,
+            vec!["ExtendOtherCurvesBy=Smooth", "Radius=0.5"],
+        ),
+        (CommandId::Chamfer, vec!["ExtendOtherCurvesBy=Smooth"]),
+    ] {
+        let (d, r) = corner(command, &options, cubic("FreeA"), up());
+        assert_eq!(r.transition, Transition::Effect, "{}", r.message);
+        let (_, _, curves) = d.effect(&r);
+        let ext = extended(&curves);
+        assert_eq!(
+            (ext.kind, ext.degree(), ext.rational()),
+            (KIND_NURBS, 3, false)
+        );
+        let q = &ext.data.as_ref().unwrap().cvs;
+        assert!(close([q[0], q[1], q[2]], [4.0, 0.0, 0.0], 1e-12));
+        let (h, rise) = (q[4] - q[0], q[5] - q[1]);
+        assert!(h > 0.0 && rise.abs() < 1e-12, "it leaves along +X");
+        // Curvature of a cubic Bezier at its start: 2/3 * (second CV's height) / h^2.
+        let k = 2.0 / 3.0 * (q[9] - q[5]).abs() / (h * h);
+        assert!((k - 0.5).abs() < 1e-9, "curvature {k}");
+        let c = &in_group(&curves, 2)[0];
+        assert!(
+            close(ends(&ext).1, ends(c).0, 1e-6),
+            "the corner starts there"
+        );
+        assert!((ends(c).1[0] - 7.0).abs() < 1e-6, "and ends on x=7");
+    }
+}
+
+#[test]
+fn the_dynamic_fillet_is_drawn_through_the_shared_preview_curves() {
+    let (mut d, _) = Drive::new(CommandId::Fillet, &[]);
+    let look = |s: &Session, at: P3| s.set_preview_cursor(at).unwrap().preview_curves();
+    assert!(look(&d.session, [3.5, 1.0, 0.0]).is_empty(), "Dynamic=No");
+    d.line("Dynamic=Yes");
+    assert!(
+        look(&d.session, [3.5, 1.0, 0.0]).is_empty(),
+        "nothing picked"
+    );
+    l_corner(&mut d);
+    d.input(Input::Point([1.0, 1.0, 0.0])).unwrap();
+    // The cursor is 2.5 from the first radius point: tangent points (2.5, 0) and (0, 2.5).
+    let c = look(&d.session, [3.5, 1.0, 0.0]);
+    assert_eq!(c.len(), 3, "the arc and both trimmed lines");
+    assert!(close(ends(&c[0]).0, [2.5, 0.0, 0.0], 1e-9));
+    assert!(close(ends(&c[0]).1, [0.0, 2.5, 0.0], 1e-9));
+    assert!(close(ends(&c[1]).1, [2.5, 0.0, 0.0], 1e-9));
+    assert!(close(ends(&c[2]).0, [0.0, 2.5, 0.0], 1e-9));
+    assert_eq!(
+        d.session.set_preview_cursor([f64::NAN, 0.0, 0.0]).err(),
+        Some(Error::Malformed)
+    );
+}

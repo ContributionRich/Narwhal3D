@@ -994,7 +994,6 @@ p = c.prompt
 c2, _m, _d = drive("fillet", [], ctx)
 check("ExtendArcsBy=Arc  ExtendOtherCurvesBy=Line  Dynamic=No" in p and "Radius=2" in c2.prompt,
       f"R5: Fillet shows the measured option values; Radius is sticky ({c2.prompt!r})")
-type(commands.COMMANDS["fillet"])._sticky_radius[0] = 1.0
 c, msg, done = drive("chamfer", [], ctx)
 p0 = c.prompt
 c.feed("Distances", ctx)
@@ -1008,7 +1007,6 @@ check("( Distances=1,1  Join=No" in p0 and p1 == "First chamfer distance <1.000>
       and p2 == "Second chamfer distance <2.000>" and "Distances=2,3" in p3
       and "Distances=2,3" in c2.prompt,
       f"R5: Chamfer 'Distances=1,1', the measured sub-prompts, sticky 2,3 ({p1!r}, {p2!r}, {c2.prompt!r})")
-type(commands.COMMANDS["chamfer"])._sticky_distances[:] = [1.0, 1.0]
 
 # --- R5 Extend: boundary objects, or a typed length; then the curves ---------------------
 print("-- R5 Extend --")
