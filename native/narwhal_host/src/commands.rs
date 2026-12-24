@@ -483,6 +483,14 @@ impl Runner {
                 names.push(n.to_string());
             }
         }
+        // Native extras that are no command of today's (`COMMANDS` has none of these
+        // names; SelWindow / SelCrossing are only the targets of its W / C aliases):
+        // today's list never offers them, so neither does this one.
+        names.retain(|n| {
+            !COMPLETION_NOT_TODAY
+                .iter()
+                .any(|x| x.eq_ignore_ascii_case(n))
+        });
         let have: std::collections::HashSet<String> =
             names.iter().map(|n| n.to_lowercase()).collect();
         for a in self.catalog.aliases() {
@@ -1364,3 +1372,22 @@ mod tests {
         assert!(p1[0].abs() < 1e-12 && (p1[1] - 2.5).abs() < 1e-12);
     }
 }
+
+/// Host-run names that are not commands of today's app (MEASURED: no `name =` for them
+/// in narwhal3d; `alias_table` W / C only target SelWindow / SelCrossing). They still
+/// run when typed; the autocomplete list leaves them out as today's does.
+pub const COMPLETION_NOT_TODAY: &[&str] = &[
+    "Audit",
+    "Dim",
+    "DimAligned",
+    "DimAngle",
+    "DimDiameter",
+    "DimRadius",
+    "Hatch",
+    "Leader",
+    "NamedSelections",
+    "Planar",
+    "SelCrossing",
+    "SelWindow",
+    "Text",
+];

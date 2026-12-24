@@ -1763,6 +1763,18 @@ impl App {
                     self.hud.cmd.message(msg);
                     Changed::default()
                 }
+                ChromeAction::Unbound(label) => {
+                    // MEASURED ui.py sidebar_click.
+                    self.hud
+                        .cmd
+                        .message(format!("{label}: nothing bound to that button"));
+                    Changed::default()
+                }
+                ChromeAction::MenuNotImplemented(what) => {
+                    // MEASURED ui.py NARWHAL_OT_menu_todo.execute.
+                    self.hud.cmd.message(format!("{what} is not implemented yet"));
+                    Changed::default()
+                }
                 ChromeAction::SetToolbarTab(t) => {
                     self.hud.chrome_state.active_tab = Some(t);
                     Changed::default()

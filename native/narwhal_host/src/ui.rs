@@ -2528,6 +2528,9 @@ impl HostUi {
                 // MEASURED ui.py `_publish_completion_overlay`: the list hangs from the top
                 // of the top-row panes at their left edge, a fixed 260 px wide, rows of
                 // cmdbar.LINE_H, pad_x 12 / pad_y 3, at most 12 rows, clamp_highlight only.
+                // MEASURED run6 cmdline_editing 12 at 2560 x 1348 (scale 1.3): rows 21 px
+                // and 17 px text, the width still 260 px -- Blender scales the row and the
+                // font with the interface scale, not the fixed overlay width.
                 Some((x0, top, usable)) if chrome => CompletionLayoutParams {
                     flags: completion::REQ_CLAMP_HIGHLIGHT,
                     anchor_x: x0,
@@ -2537,9 +2540,9 @@ impl HostUi {
                     bounds_width: COMPLETION_OVERLAY_WIDTH,
                     bounds_height: usable,
                     scale: 1.0,
-                    line_h: COMPLETION_LINE_H,
+                    line_h: COMPLETION_LINE_H * self.chrome_state.scale,
                     pad_x: 12.0,
-                    pad_y: 3.0,
+                    pad_y: 3.0 * self.chrome_state.scale,
                     min_width: COMPLETION_OVERLAY_WIDTH,
                     max_rows: MAX_COMPLETIONS as u64,
                     highlighted_index: self.highlight as i64,
@@ -2667,10 +2670,11 @@ impl HostUi {
                             } else {
                                 CMD_COMPLETION
                             };
+                            let s = self.chrome_state.scale;
                             l.text(
                                 r[0] + 12.0,
-                                r[1] + 3.0,
-                                COMPLETION_FONT_PX,
+                                r[1] + 3.0 * s,
+                                COMPLETION_FONT_PX * s,
                                 0,
                                 ink,
                                 name.as_bytes(),

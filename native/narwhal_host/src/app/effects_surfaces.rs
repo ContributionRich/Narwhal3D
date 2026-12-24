@@ -330,6 +330,28 @@ impl App {
         if matches!(r.command, CommandId::MoveFace | CommandId::MoveEdge) {
             return self.move_part_effect(r);
         }
+        if r.command == CommandId::EdgeSrf {
+            // MEASURED commands.py EdgeSrfCmd.execute: non-curves are named first
+            // ("EdgeSrf: only curves can be edges (Box1)"), then the count is checked.
+            let bad: Vec<String> = r
+                .names
+                .iter()
+                .filter_map(|n| {
+                    let k = self.scene.doc.objects.iter().position(|o| o.id_string() == *n);
+                    match k.map(|k| (k, &self.scene.doc.objects[k].geometry)) {
+                        Some((_, Geometry::Curve(_))) => None,
+                        Some((k, _)) => Some(self.object_display_name(k)),
+                        None => Some(n.clone()),
+                    }
+                })
+                .collect();
+            if !bad.is_empty() {
+                return Err(format!("EdgeSrf: only curves can be edges ({})", bad.join(", ")));
+            }
+            if !(2..=4).contains(&r.names.len()) {
+                return Err("EdgeSrf: select 2, 3, or 4 curves".into());
+            }
+        }
         let doc = &self.scene.doc;
         let mut remove: Vec<String> = Vec::new();
         let mut self_remove: Vec<String> = Vec::new();
@@ -1084,6 +1106,21 @@ mod tests {
         let (v, i) = last_solid(&a);
         assert_eq!(v["kind"], "edge_surface");
         assert_eq!(i.face_count, 1);
+    }
+
+    /// MEASURED today (selection_persist 03): a preselected box is named before the
+    /// count is checked; one curve still gets the count message.
+    #[test]
+    fn edgesrf_names_non_curves_before_the_count() {
+        let mut a = app();
+        let bx = solid(&mut a, r#"{"kind":"box","dx":1,"dy":1,"dz":1}"#);
+        let shown = a.object_display_name(0);
+        typed(&mut a, &format!("EdgeSrf\n{bx}\n\n"));
+        assert_eq!(last(&a), format!("EdgeSrf: only curves can be edges ({shown})"));
+        typed(&mut a, "Line\n0,0,0\n4,0,0\n");
+        let l = name(&a, 1);
+        typed(&mut a, &format!("EdgeSrf\n{l}\n\n"));
+        assert_eq!(last(&a), "EdgeSrf: select 2, 3, or 4 curves");
     }
 
     #[test]

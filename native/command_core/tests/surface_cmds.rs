@@ -94,11 +94,12 @@ fn defaults_and_inputs_match_python() {
     );
 }
 
+/// The count is the host's check (after "only curves can be edges", which needs the
+/// objects' kinds): narwhal_host `edgesrf_names_non_curves_before_the_count`.
 #[test]
-fn edgesrf_refuses_one_curve() {
-    let (_, r, msg) = run(CommandId::EdgeSrf, &[Input::Text("id6"), Input::Enter]);
-    assert!(r.is_none());
-    assert_eq!(msg, "EdgeSrf: select 2, 3, or 4 curves");
+fn edgesrf_leaves_the_count_to_the_host() {
+    let (_, r, _) = run(CommandId::EdgeSrf, &[Input::Text("id6"), Input::Enter]);
+    assert!(r.is_some());
 }
 
 #[test]

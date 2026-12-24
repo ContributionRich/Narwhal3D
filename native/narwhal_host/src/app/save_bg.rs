@@ -193,7 +193,7 @@ mod tests {
         assert!(a.save_busy());
         typed(&mut a, "New\n");
         assert!(!a.save_busy());
-        assert_eq!(last(&a), "New document", "{:?}", a.hud.cmd.transcript());
+        assert_eq!(last(&a), crate::app::unsaved::NEW_DONE, "{:?}", a.hud.cmd.transcript());
         let disk = narwhal_host_document::Document::open_narwhal(&file).unwrap();
         assert_eq!(disk.object_ids().len(), 2);
         std::fs::remove_dir_all(file.parent().unwrap()).unwrap();

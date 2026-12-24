@@ -389,7 +389,7 @@ fn every_favorite_and_every_flyout_icon_acts_through_events() {
             }
             let a = press(&mut c, &Target::Tool(i), PointerButton::Right);
             match (right, &a[..]) {
-                (None, [Action::Consumed]) => {}
+                (None, [Action::Unbound(_)]) => {}
                 (Some(r), [Action::NotImplemented(k)]) => assert_eq!(k, r),
                 (Some(r), [Action::RunCommand(k)])
                 | (Some(r), [Action::RunToolbar { command: k, .. }]) => {
@@ -421,7 +421,7 @@ fn every_favorite_and_every_flyout_icon_acts_through_events() {
                             let right = button == PointerButton::Right;
                             let cmd = if right { &b.right_command } else { &b.command };
                             match (&a[0], cmd) {
-                                (Action::Consumed, None) => {}
+                                (Action::Unbound(_), None) => {}
                                 (Action::NotImplemented(x), Some(c2)) => {
                                     assert_eq!(x, c2);
                                     assert!(!c.button_enabled(&b, right));
@@ -939,4 +939,22 @@ fn open_flyout_does_not_light_its_corner() {
     c.event(Input::PointerMove { x: 1.0, y: 1.0 });
     assert_eq!(c.open_flyout(), Some("Lines"));
     assert_eq!(rects(&mut c), idle);
+}
+
+/// MEASURED ui.py sidebar_click (run6 buttons_nav 02): a right click on Box, which has
+/// no right command, says "Box: Corner to corner, height: nothing bound to that button".
+#[test]
+fn right_click_on_a_button_with_no_right_command_names_it() {
+    let mut c = Chrome::new(&registry(&["box"])).unwrap();
+    let s = ChromeState::default();
+    lay(&mut c, &s);
+    let i = STANDARD
+        .iter()
+        .position(|(l, ..)| *l == "Box: Corner to corner, height")
+        .unwrap();
+    assert_eq!(STANDARD[i].2, None);
+    assert_eq!(
+        press(&mut c, &Target::Tool(i), PointerButton::Right),
+        [Action::Unbound("Box: Corner to corner, height".into())]
+    );
 }
