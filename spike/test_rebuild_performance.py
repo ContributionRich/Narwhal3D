@@ -339,14 +339,16 @@ for name, make in FIXTURES.items():
         """One search for a general query; for an analytic one, its verification
         search, plus the general search when the target is not on the curve; none for
         an ambiguous (on-axis) query."""
-        exact = nearest._analytic_target(curve, nearest._pt(q), tol)
-        if exact is None:
+        primitive = nearest._primitive(curve)
+        if primitive is None:
             return 1
-        method, target, ambiguous = exact
+        target, ambiguous = native.primitive_target(primitive[1], q, tol)
         if ambiguous:
             return 0
-        res = nearest._search(curve, target, tol, method)
-        return 1 if nearest._dist(res.point, target) <= tol else 2
+        if target is None:
+            return 1
+        found = native.search(native.pack(curve), target)[1]
+        return 1 if math.dist(found, target) <= tol else 2
 
     expected_native = sum(native_searches(q) for q in queries)
     with Count(native, "search") as calls:

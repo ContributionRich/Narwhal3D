@@ -1,7 +1,8 @@
 """Required native curve search; Python only reads each curve's exact data once.
 
-Display sampling (`sample`) is required Rust too, with no PointAt route. Analytic
-SDK shortcuts remain in nearest.py. No curve is converted to a different NURBS.
+Display sampling (`sample`) is required Rust too, with no PointAt route. Lines, arcs and
+circles get their exact target from `primitive_target`. No curve is converted to a
+different NURBS.
 
 A `NurbsCurve` is searched from its control points, weights and knots. A `LineCurve`,
 `ArcCurve`, `PolylineCurve` or `PolyCurve` (what Line, Arc, Circle, Polyline, Rectangle
@@ -91,6 +92,11 @@ def _required_bindings():
             record.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_ubyte,
                                _D, ctypes.c_size_t, _D, ctypes.POINTER(ctypes.c_ubyte)]
             record.restype = ctypes.c_int32
+            target = lib.narwhal_pure_core_nearest_primitive_target_v1
+            target.argtypes = [_D, ctypes.c_size_t, _D, ctypes.c_double, _D]
+            target.restype = ctypes.c_int32
+            accepted = lib.narwhal_pure_core_nearest_accept_v1
+            accepted.argtypes, accepted.restype = [_D, ctypes.c_double, _D], ctypes.c_int32
             many = getattr(lib, "narwhal_pure_core_nearest_on_nurbs_many", None)
             if many is not None:
                 many.argtypes = [ctypes.c_size_t, _D, ctypes.c_size_t, _D, ctypes.c_size_t,
@@ -99,7 +105,7 @@ def _required_bindings():
                 many.restype = ctypes.c_int32
         except (OSError, AttributeError) as exc:
             raise NativeNearestError(f"required nearest library missing or stale: {path}: {exc}") from exc
-        _curve_cache = key, (scalar, callback, many, record)
+        _curve_cache = key, (scalar, callback, many, record, target, accepted)
         return _curve_cache[1]
 
 
@@ -322,14 +328,41 @@ def batch_capability():
     return "qualified"
 
 
-def _result(code, out, end):
+def _status(code):
     if code == -2:
         raise NearestInputError("native nearest refused nonfinite/malformed input or work budget")
     if code != 0:
         raise NativeNearestError(f"native nearest protocol status {code}")
+
+
+def _result(code, out, end):
+    _status(code)
     if not all(map(math.isfinite, out)) or end not in (0, 1):
         raise NativeNearestError("native nearest invalid result protocol")
     return out[0], (out[1], out[2], out[3]), out[4], bool(end)
+
+
+def primitive_target(data, query, tolerance):
+    """``(target, ambiguous)`` for a line's, arc's or circle's `data` (nearest._primitive).
+
+    `target` is None when every point is equally near, or a line has no length."""
+    out = (ctypes.c_double * 3)()
+    code = _required_bindings()[4]((ctypes.c_double * len(data))(*data), len(data),
+                                   (ctypes.c_double * 3)(*query), tolerance, out)
+    if code in (1, 2):
+        return None, code == 1
+    _status(code)
+    return tuple(out), False
+
+
+def accept(found, target, query, tolerance):
+    """``(reached, distance)``: whether `found` is `target`, and how far `query` is."""
+    out = ctypes.c_double()
+    code = _required_bindings()[5]((ctypes.c_double * 9)(*found, *target, *query),
+                                   tolerance, ctypes.byref(out))
+    if code != 1:
+        _status(code)
+    return code == 1, out.value
 
 
 def _callback_search(packed, target):
