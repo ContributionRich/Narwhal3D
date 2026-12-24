@@ -20,7 +20,12 @@
 //! * Vertical: two corners of the bottom edge; the picture stands perpendicular to the
 //!   construction plane, upward along its z axis;
 //! * Center: the center, then a corner (the width is twice the corner's CPlane-x offset);
-//! * AroundCurve: not implemented yet (refused by name).
+//! * AroundCurve (MATCH `narwhal3d/commands.py` `PictureCmd`, OURS #71 there): select a
+//!   curve (a click on it, or its typed name), pick the center (snapped to the curve's
+//!   exact closest point), then a corner or a positive width; the picture stands
+//!   perpendicular to the curve's tangent, framed by pure_core
+//!   `picture_frame::around_curve_frame` with the CPlane z axis as the up hint (the same
+//!   Rust as today's `picture.around_curve_frame`). A refusal ends the command, as today.
 //!
 //! `Picture` with no path waits for a typed path, or Ctrl+V for the clipboard image.
 //!
@@ -52,6 +57,9 @@ pub(super) struct Pending {
     mode: Shape,
     /// The active CPlane's x, y and z axes.
     axes: [P3; 3],
+    /// AroundCurve: the selected curve, then the center's tangent (`first` is the center).
+    curve: Option<crate::document::NurbsCurve>,
+    tangent: Option<P3>,
 }
 
 /// How the picked points define the rectangle.
@@ -62,6 +70,7 @@ pub(crate) enum Shape {
     EdgeMidpoint,
     Vertical,
     Center,
+    AroundCurve,
 }
 
 impl Shape {
@@ -291,6 +300,143 @@ pub(crate) fn rasterize_pdf(path: &std::path::Path) -> Result<(PathBuf, String),
     Ok((image, notice))
 }
 
+/// The AroundCurve size answer (`PictureCmd._frame`'s `size_or_corner`).
+#[derive(Clone, Copy, Debug)]
+enum Arg {
+    Corner(P3),
+    Width(f64),
+}
+
+fn picture_corners(corner: P3, x: P3, y: P3) -> [P3; 4] {
+    let add = |a: P3, b: P3| [0, 1, 2].map(|i| a[i] + b[i]);
+    [
+        corner,
+        add(corner, x),
+        add(add(corner, x), y),
+        add(corner, y),
+    ]
+}
+
+/// `PictureCmd._around_curve_point_and_tangent`: the exact closest point of `c` to
+/// `pick` and the curve's tangent there, or today's refusal text.
+fn around_point(c: &crate::document::NurbsCurve, pick: P3) -> Result<(P3, P3), String> {
+    use narwhal_pure_core::nearest;
+    let bad = || "cannot evaluate point on curve (the curve cannot be evaluated)".to_string();
+    let n = nearest::Nurbs::new(c.order, &c.knots, &c.cvs, c.rational).ok_or_else(bad)?;
+    let s = crate::tess::sample_curve(c, 0.0);
+    let closed = s.len() > 2 && narwhal_command_core::text::dist(s[0], s[s.len() - 1]) <= 1e-12;
+    let t = nearest::search(&n, pick, closed).t;
+    let core = narwhal_command_core::object_cmds::Curve {
+        order: c.order,
+        knots: c.knots.clone(),
+        cvs: c.cvs.clone(),
+        rational: c.rational,
+    };
+    let d = narwhal_command_core::object_cmds::derivatives(&core, t, 1).ok_or_else(bad)?;
+    let tan = d[1];
+    if !tan.iter().all(|v| v.is_finite()) || len(tan) <= 1e-12 {
+        return Err("the curve has a degenerate tangent at that point".into());
+    }
+    Ok((d[0], tan))
+}
+
+/// `PictureCmd._frame`'s AroundCurve branch: pure_core `around_curve_frame` (today's
+/// Rust), with the CPlane z axis as the up hint and today's width/height aspect.
+fn around_frame(p: &Pending, arg: Arg) -> Result<(P3, P3, P3), String> {
+    let (Some(center), Some(tangent)) = (p.first, p.tangent) else {
+        return Err(
+            "AroundCurve requires a curve, a point on the curve, and a corner or length".into(),
+        );
+    };
+    let (size, corner) = match arg {
+        Arg::Corner(q) => (q, true),
+        Arg::Width(w) => {
+            if !w.is_finite() || w <= 1e-12 {
+                return Err("the rectangle size must be positive".into());
+            }
+            ([w, 0.0, 0.0], false)
+        }
+    };
+    let aspect = p.image.width as f64 / p.image.height as f64;
+    narwhal_pure_core::picture_frame::around_curve_frame(
+        center, tangent, p.axes[2], aspect, size, corner,
+    )
+    .map(|[o, u, v]| (o, u, v))
+    .ok_or_else(|| "the rectangle has no size".to_string())
+}
+
+impl App {
+    /// Ends the running Picture with today's `Picture: <refusal>` (the command is done).
+    fn picture_refuse(&mut self, why: &str) -> Changed {
+        self.picturing = None;
+        self.hud.cmd.message(format!("Picture: {why}"));
+        self.sync();
+        quiet()
+    }
+
+    /// AroundCurve "Select curve:" answered by a typed object name.
+    fn picture_around_named(&mut self, name: &str) -> Changed {
+        let found = self
+            .scene
+            .doc
+            .objects
+            .iter()
+            .find(|o| o.id_string() == name)
+            .map(|o| o.geometry.clone());
+        match found {
+            None => self.picture_refuse(&format!("no object named '{name}'")),
+            Some(crate::document::Geometry::Curve(c)) => self.picture_around_curve(c),
+            Some(_) => self.picture_refuse(&format!("'{name}' is not a curve")),
+        }
+    }
+
+    fn picture_around_curve(&mut self, c: crate::document::NurbsCurve) -> Changed {
+        if let Some(p) = self.picturing.as_mut() {
+            p.curve = Some(c);
+        }
+        self.hud.cmd.message("Center of picture:");
+        self.sync();
+        quiet()
+    }
+
+    /// An AroundCurve pick: the curve (a click on it), the center, then the corner.
+    fn picture_around_point(&mut self, q: P3) -> Changed {
+        let Some(p) = self.picturing.as_ref() else {
+            return Changed::default();
+        };
+        let Some(curve) = p.curve.clone() else {
+            return match self.objc_curve_under_pick(q) {
+                Ok((_, c)) => self.picture_around_curve(c),
+                Err(e) => self.picture_refuse(&e),
+            };
+        };
+        if p.first.is_none() {
+            return match around_point(&curve, q) {
+                Ok((at, tangent)) => {
+                    let p = self.picturing.as_mut().expect("checked above");
+                    p.first = Some(at);
+                    p.tangent = Some(tangent);
+                    self.hud.cmd.message("Corner or length:");
+                    self.sync();
+                    quiet()
+                }
+                Err(e) => self.picture_refuse(&e),
+            };
+        }
+        self.picture_around_size(Arg::Corner(q))
+    }
+
+    fn picture_around_size(&mut self, arg: Arg) -> Changed {
+        let Some(p) = self.picturing.as_ref() else {
+            return Changed::default();
+        };
+        match around_frame(p, arg) {
+            Ok((corner, x, y)) => self.picture_finish(corner, x, y),
+            Err(e) => self.picture_refuse(&e),
+        }
+    }
+}
+
 impl App {
     /// `Picture <path>`: read the image and ask for the first corner.
     pub(super) fn begin_picture(&mut self, path: std::path::PathBuf) -> Result<String, String> {
@@ -323,6 +469,8 @@ impl App {
             more: Vec::new(),
             mode: Shape::Corners,
             axes: [cam.cplane[1], cam.cplane[2], cam.cplane[3]],
+            curve: None,
+            tangent: None,
         });
         self.hud.cmd.set_last("Picture");
         if let Some(n) = notice {
@@ -335,6 +483,14 @@ impl App {
     /// display only. Reuse exactly the same construction as the committed Picture.
     pub(super) fn picture_ghost(&self, at: P3) -> Option<crate::preview::PicturePreview> {
         let pending = self.picturing.as_ref()?;
+        if pending.mode == Shape::AroundCurve {
+            // `PictureCmd.live_frame`: the final step only, through the same frame.
+            let (corner, x, y) = around_frame(pending, Arg::Corner(at)).ok()?;
+            return Some(crate::preview::PicturePreview {
+                image: pending.image.clone(),
+                corners: picture_corners(corner, x, y),
+            });
+        }
         let mut points = vec![pending.first?];
         points.extend_from_slice(&pending.more);
         points.push(at);
@@ -356,6 +512,13 @@ impl App {
 
     /// A picked or typed point for the running Picture.
     pub(super) fn picture_point(&mut self, q: P3) -> Changed {
+        if self
+            .picturing
+            .as_ref()
+            .is_some_and(|p| p.mode == Shape::AroundCurve)
+        {
+            return self.picture_around_point(q);
+        }
         let Some(p) = self.picturing.as_mut() else {
             return Changed::default();
         };
@@ -367,6 +530,7 @@ impl App {
                 Shape::EdgeMidpoint => "End of edge:",
                 Shape::Vertical => "End of edge:",
                 Shape::Center => "Corner:",
+                Shape::AroundCurve => "Select curve:",
             };
             self.hud.cmd.message(next);
             self.sync();
@@ -393,7 +557,7 @@ impl App {
     /// An option word typed at the first-corner prompt.
     fn picture_option(&mut self, word: &str) -> Option<Changed> {
         let p = self.picturing.as_mut()?;
-        if p.first.is_some() {
+        if p.first.is_some() || p.curve.is_some() {
             return None;
         }
         let mode = match word.to_ascii_lowercase().as_str() {
@@ -401,18 +565,14 @@ impl App {
             "edgemidpoint" => Shape::EdgeMidpoint,
             "vertical" => Shape::Vertical,
             "center" => Shape::Center,
-            "aroundcurve" => {
-                self.hud
-                    .cmd
-                    .message("Picture AroundCurve: not implemented in the native host yet");
-                return Some(quiet());
-            }
+            "aroundcurve" => Shape::AroundCurve,
             _ => return None,
         };
         p.mode = mode;
         self.hud.cmd.message(match mode {
             Shape::EdgeMidpoint => "Midpoint of edge:",
             Shape::Center => "Center of the picture:",
+            Shape::AroundCurve => "Select curve:",
             _ => "First corner of the picture:",
         });
         Some(quiet())
@@ -477,6 +637,18 @@ impl App {
         }
         if let Some(c) = self.picture_option(line) {
             return c;
+        }
+        if let Some(p) = self
+            .picturing
+            .as_ref()
+            .filter(|p| p.mode == Shape::AroundCurve)
+        {
+            if p.curve.is_none() {
+                return self.picture_around_named(line);
+            }
+            if p.first.is_some() && v.len() == 1 && n == 1 {
+                return self.picture_around_size(Arg::Width(v[0]));
+            }
         }
         if v.len() == 1
             && n == 1
@@ -571,6 +743,8 @@ impl App {
             more: Vec::new(),
             mode: Shape::Corners,
             axes: [cam.cplane[1], cam.cplane[2], cam.cplane[3]],
+            curve: None,
+            tangent: None,
         });
         self.hud.cmd.message(FIRST);
         self.sync();
@@ -1050,6 +1224,77 @@ mod tests {
         assert!(!a.picture_wait);
     }
 
+    /// MATCH `PictureCmd` AroundCurve: the curve, the center snapped to its exact closest
+    /// point, then a width (or a corner) -- the picture stands perpendicular to the
+    /// tangent, centred, CPlane z as up, keeping the image aspect. Refusals end it.
+    #[test]
+    fn picture_around_curve_stands_perpendicular_to_the_curve() {
+        use super::super::tests::{four_views, typed};
+        let dir = std::env::temp_dir().join(format!("nh-picture-ac-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = dir.join("ac.png");
+        let rgba = vec![200u8; 4 * 2 * 4];
+        std::fs::write(&png, crate::document::encode_png(4, 2, &rgba).unwrap()).unwrap();
+        let mut a = four_views();
+        a.scene.active = 0; // Top
+        typed(&mut a, "Line\n0,0,0\n10,0,0\n");
+        let line = a.scene.doc.objects[0].id_string();
+        let last = |a: &App| a.hud.cmd.transcript().last().unwrap().clone();
+        // A typed name that is no object ends the command, as today.
+        typed(
+            &mut a,
+            &format!("Picture {}\nAroundCurve\nnope\n", png.display()),
+        );
+        assert_eq!(last(&a), "Picture: no object named 'nope'");
+        assert!(a.picturing.is_none());
+        // Typed curve name, a center off the curve (snapped), a typed width.
+        typed(
+            &mut a,
+            &format!("Picture {}\nAroundCurve\n{line}\n", png.display()),
+        );
+        assert_eq!(last(&a), "Center of picture:");
+        typed(&mut a, "3,1,0\n");
+        assert_eq!(last(&a), "Corner or length:");
+        typed(&mut a, "-1\n");
+        assert_eq!(last(&a), "Picture: the rectangle size must be positive");
+        assert!(a.scene.doc.pictures.is_empty());
+        typed(
+            &mut a,
+            &format!("Picture {}\nAroundCurve\n{line}\n3,1,0\n4\n", png.display()),
+        );
+        assert_eq!(
+            a.scene.doc.pictures.len(),
+            1,
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let c = a.scene.doc.pictures.values().next().unwrap().corners;
+        let want = [
+            [3.0, -2.0, -1.0],
+            [3.0, 2.0, -1.0],
+            [3.0, 2.0, 1.0],
+            [3.0, -2.0, 1.0],
+        ];
+        for (p, q) in c.iter().zip(want) {
+            assert!((0..3).all(|k| (p[k] - q[k]).abs() < 1e-9), "{c:?}");
+        }
+        // A corner pick: twice its in-plane offset, aspect-locked (fit_size).
+        typed(
+            &mut a,
+            &format!(
+                "Picture {}\nAroundCurve\n{line}\n7,0,0\n7,3,0.5\n",
+                png.display()
+            ),
+        );
+        assert_eq!(
+            a.scene.doc.pictures.len(),
+            2,
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Picture places the PNG exactly (aspect kept), saves it inside the document, and
     /// draws the image; ViewCaptureToFile writes the view as a PNG showing it.
     #[test]
@@ -1103,7 +1348,7 @@ mod tests {
         );
         typed(&mut a, &format!("Picture {}\nAroundCurve\n", png.display()));
         let said = a.hud.cmd.transcript().last().unwrap().clone();
-        assert!(said.contains("not implemented"), "{said}");
+        assert_eq!(said, "Select curve:");
         typed(&mut a, "\u{1b}");
         let mut corners: Vec<_> = a.scene.doc.pictures.values().map(|q| q.corners).collect();
         corners.sort_by(|p, q| {

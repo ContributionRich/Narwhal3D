@@ -526,7 +526,7 @@ impl App {
 
     /// `_curve_under_pick`: the visible curve nearest `point`, refused when the pick is
     /// farther from it than 5% of its tight bounding-box diagonal.
-    fn objc_curve_under_pick(&self, point: P3) -> Result<(String, NurbsCurve), String> {
+    pub(super) fn objc_curve_under_pick(&self, point: P3) -> Result<(String, NurbsCurve), String> {
         use narwhal_pure_core::{bounding_box, nearest};
         let mut best: Option<(f64, String, NurbsCurve, f64)> = None;
         for o in &self.scene.doc.objects {
