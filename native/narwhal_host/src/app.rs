@@ -11644,6 +11644,139 @@ mod command_breadth {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The box held by the document: its id, its recipe and its OCCT master's summary.
+    #[cfg(feature = "exact")]
+    fn held_box(a: &App) -> ([u8; 16], serde_json::Value, serde_json::Value) {
+        let o = a.scene.doc.objects.last().expect("an object");
+        let Geometry::Solid(crate::exact::Source::Recipe(j)) = &o.geometry else {
+            panic!("not a recipe solid: {:?}", o.geometry)
+        };
+        let doc = &a.history.authority.as_ref().unwrap().doc;
+        let held = doc.object(narwhal_host_document::Id(o.id)).unwrap();
+        assert!(held.geometry.recipe().is_some(), "the document has it too");
+        let master = held.master.as_ref().expect("an OCCT master");
+        (
+            o.id,
+            serde_json::from_str(j).unwrap(),
+            serde_json::Value::Object(master.summary.as_ref().clone()),
+        )
+    }
+
+    /// Box (#487): one recipe solid of 6 planar faces, airtight. One Undo removes it, Redo
+    /// brings the same solid back, and so do both file formats.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn box_is_one_exact_recipe_solid_through_undo_redo_and_reload() {
+        let mut a = app();
+        // Typed length 10 and width 4; Enter takes the width as the height.
+        typed(&mut a, "Box\n1,2,3\n10\n4\n\n");
+        assert_eq!(last(&a), "Created Box1");
+        let made = held_box(&a);
+        assert_eq!(
+            made.1,
+            serde_json::json!({"kind": "box", "dx": 10.0, "dy": 4.0, "dz": 4.0, "xform":
+                [1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 2.0, 0.0, 0.0, 1.0, 3.0, 0.0, 0.0, 0.0, 1.0]})
+        );
+        assert_eq!(made.2["face_types"], serde_json::json!({"PLANE": 6}));
+        assert_eq!(made.2["airtight"], true);
+        assert!((made.2["volume"].as_f64().unwrap() - 160.0).abs() < 1e-9);
+
+        assert_eq!(undos(&a), 1);
+        typed(&mut a, "Undo\n");
+        assert!(a.scene.doc.objects.is_empty());
+        typed(&mut a, "Redo\n");
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        assert_eq!(held_box(&a), made);
+
+        let dir = std::env::temp_dir().join(format!("nw-box-487-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for ext in ["narwhal", "3dm"] {
+            let path = dir.join(format!("box.{ext}"));
+            typed(&mut a, &format!("SaveAs {}\n", path.display()));
+            let mut b = app();
+            typed(&mut b, &format!("Open {}\n", path.display()));
+            assert_eq!(b.scene.doc.objects.len(), 1, "{ext}: {}", last(&b));
+            assert_eq!(held_box(&b), made, "{ext}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Every choice of first corner and of height side, in a CPlane that is not the world's:
+    /// the same box space, placed by a rotation and never by a mirror image.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn box_corners_in_any_order_give_the_same_exact_solid() {
+        // Front: x right, y up in world z, normal towards -y.
+        let front = narwhal_command_core::protocol::CPlane {
+            origin: [0.0; 3],
+            x: [1.0, 0.0, 0.0],
+            y: [0.0, 0.0, 1.0],
+            z: [0.0, -1.0, 0.0],
+        };
+        for (x0, x1) in [(-1.0, 1.0), (1.0, -1.0)] {
+            for (z0, z1) in [(0.0, 3.0), (3.0, 0.0)] {
+                for (height, y) in [(4.0, [-2.0, 2.0]), (-4.0, [2.0, 6.0])] {
+                    let case = format!("{x0} {z0} {height}");
+                    let mut a = app();
+                    a.perform(Effect::Box([x0, 2.0, z0], [x1, 2.0, z1], height, front))
+                        .unwrap();
+                    let (_, recipe, summary) = held_box(&a);
+                    let m = |r: usize, c: usize| recipe["xform"][4 * r + c].as_f64().unwrap();
+                    let det = m(0, 0) * (m(1, 1) * m(2, 2) - m(1, 2) * m(2, 1))
+                        - m(0, 1) * (m(1, 0) * m(2, 2) - m(1, 2) * m(2, 0))
+                        + m(0, 2) * (m(1, 0) * m(2, 1) - m(1, 1) * m(2, 0));
+                    assert!((det - 1.0).abs() < 1e-12, "{case}: a mirrored frame, {det}");
+                    assert_eq!(summary["airtight"], true, "{case}");
+                    let volume = summary["volume"].as_f64().unwrap();
+                    assert!((volume - 24.0).abs() < 1e-9, "{case}: {volume}");
+                    let (lo, hi) = geom::bounds(&a.scene.doc.objects[0].geometry).unwrap();
+                    assert!(
+                        near(lo, [-1.0, y[0], 0.0]) && near(hi, [1.0, y[1], 3.0]),
+                        "{case}: {lo:?} {hi:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A box without volume that gets past the prompts is refused by name.
+    #[test]
+    fn a_box_effect_without_volume_is_refused() {
+        let plane = narwhal_command_core::protocol::CPlane::WORLD_TOP;
+        for (to, height) in [
+            ([0.0, 4.0, 0.0], 2.0),
+            ([3.0, 0.0, 0.0], 2.0),
+            ([3.0, 4.0, 0.0], 0.0),
+        ] {
+            let mut a = app();
+            let refused = a.perform(Effect::Box([0.0; 3], to, height, plane));
+            assert_eq!(refused, Err("the box has no volume".to_string()));
+            assert!(a.scene.doc.objects.is_empty());
+        }
+    }
+
+    /// Box refusals and Esc at every step leave the document and its history alone.
+    #[test]
+    fn a_refused_or_cancelled_box_changes_nothing() {
+        for (script, says) in [
+            ("Box\n0,0,0\n3,4,0\n0\n", "Height must be positive"),
+            ("Box\n0,0,0\n5,0,0\n2\n", "Box: the two corners must differ"),
+            ("Box\n\u{1b}", "Box cancelled"),
+            ("Box\n0,0,0\n\u{1b}", "Box cancelled"),
+            ("Box\n0,0,0\n10\n\u{1b}", "Box cancelled"),
+            ("Box\n0,0,0\n10\n4\n\u{1b}", "Box cancelled"),
+        ] {
+            let mut a = app();
+            typed(&mut a, script);
+            let t = a.hud.cmd.transcript().join("\n");
+            assert!(t.contains(says), "{script:?}: {t}");
+            assert!(a.scene.doc.objects.is_empty(), "{script:?}");
+            assert!(a.runner.active_name().is_none(), "{script:?}");
+            let doc = a.history.authority.as_ref().map(|h| h.doc.undo_count());
+            assert_eq!(doc.unwrap_or(0), 0, "{script:?}");
+        }
+    }
+
     /// An exact OCCT cylinder recipe in the active CPlane (3 faces in OCCT).
     #[cfg(feature = "exact")]
     #[test]
