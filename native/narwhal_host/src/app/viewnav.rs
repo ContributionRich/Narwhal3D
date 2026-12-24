@@ -54,7 +54,7 @@ impl App {
         }
     }
 
-    /// The wheel at window pixel `(x, y)`: activates the view under it, then zooms
+    /// The wheel at window pixel `(x, y)`: zooms the view under it (never activating it)
     /// about the cursor (or dollies with Alt). `notches > 0` is toward the screen.
     pub fn wheel(&mut self, x: f64, y: f64, notches: f64, mods: u32) -> Changed {
         // A popup taller than the window allows scrolls under the wheel (MEASURED ui_core
@@ -78,16 +78,13 @@ impl App {
                 return c;
             }
         }
-        if self.scene.view_at(x, y).is_none() {
+        let Some(k) = self.scene.view_at(x, y) else {
             return Changed::default();
-        }
-        // A wheel over a viewport's title chip neither activates that pane nor moves its
-        // camera (today's title is a Blender header button, which takes the wheel).
-        if self.hud.view_title_at(x, y).is_some() {
-            return Changed::default();
-        }
-        self.activate_at(x, y);
-        let cam = self.scene.camera_mut();
+        };
+        // MEASURED today (QA run6 views/viewport_menus 03, mouse/buttons_nav 05-07,
+        // wheel over an inactive pane's title): the wheel zooms the pane under the
+        // cursor -- its title chip included -- and never makes it the active pane.
+        let cam = &mut self.scene.views[k].camera;
         match scroll_action(mods) {
             Nav::Zoom => cam.zoom_at(x, y, notches),
             Nav::Dolly => cam.dolly(notches),
@@ -164,10 +161,10 @@ mod tests {
         assert!(matches!(again, Ok(c) if !c.redraw), "{again:?}");
     }
 
-    /// A wheel over another pane's title chip does not make that pane active (today
-    /// does not) nor zoom it; the same wheel in the pane's body still does both.
+    /// MEASURED today: a wheel over another pane's title chip zooms that pane without
+    /// making it active; so does the same wheel in the pane's body.
     #[test]
-    fn a_wheel_over_a_viewport_title_does_not_activate_it() {
+    fn a_wheel_over_a_viewport_title_zooms_it_without_activating_it() {
         let mut a = four_views();
         a.width = 2560;
         a.hud.chrome_state.scale = 1.3;
@@ -187,13 +184,17 @@ mod tests {
                 a.hud.view_title_at(x, y).is_some() && a.scene.view_at(x, y) == Some(t)
             })
             .expect("the Top title chip");
-        let before = format!("{:?}", a.scene.views[t].camera);
+        let before = a.scene.views[t].camera.distance;
+        let persp = format!("{:?}", a.scene.views[p].camera);
         a.wheel(x, y, 1.0, 0);
         assert_eq!(a.scene.active, p, "the title wheel left Perspective active");
-        assert_eq!(format!("{:?}", a.scene.views[t].camera), before, "no zoom");
+        let after = a.scene.views[t].camera.distance;
+        assert!(after < before, "the title wheel zoomed Top in: {before} -> {after}");
+        assert_eq!(format!("{:?}", a.scene.views[p].camera), persp, "Perspective untouched");
         let (bx, by) = (c.x0 + c.width / 2.0, c.y0 + c.height / 2.0);
         a.wheel(bx, by, 1.0, 0);
-        assert_eq!(a.scene.active, t, "the body wheel activates Top");
+        assert_eq!(a.scene.active, p, "the body wheel leaves Perspective active too");
+        assert!(a.scene.views[t].camera.distance < after, "and zooms Top");
     }
 
     /// The window glue's event path (main.rs): press (chrome first, activates the
@@ -361,8 +362,10 @@ mod tests {
             let (x, y) = (c.0 + 70.0, c.1 - 35.0);
             let p = under(&a.scene.views[k].camera, x, y);
             let d0 = a.scene.views[k].camera.distance;
+            let active = a.scene.active;
             a.wheel(x, y, 2.0, 0);
-            assert_eq!(a.scene.active, k);
+            // MEASURED today (QA run6 viewport_menus 03): the wheel does not activate.
+            assert_eq!(a.scene.active, active);
             let cam = a.scene.views[k].camera;
             assert!(cam.distance < d0, "wheel up zooms in");
             let (px, py) = snap::project(&cam, p).unwrap();

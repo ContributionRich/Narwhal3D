@@ -312,6 +312,9 @@ pub struct App {
     /// command line to run on the selection, and the prompt.
     pick_for: Option<(String, &'static str)>,
     pick_resumed: bool,
+    /// Names typed at the running command's object-set step (Python `_pending_multi`'s
+    /// typed entries), checked when Enter ends the set.
+    typed_set: Vec<String>,
     /// The raised height point of the Box just made (its pick echo).
     box_top: Option<P3>,
     /// The recent-files store (`<data dir>/recent.json`, shared with today's app and
@@ -1526,6 +1529,7 @@ impl App {
             refocus: false,
             pick_for: None,
             pick_resumed: false,
+            typed_set: Vec::new(),
             box_top: None,
             recent_store: None,
             print_settings: None,
@@ -3436,7 +3440,14 @@ impl App {
             if world {
                 return Some(p);
             }
-            let [origin, ax, ay, az] = camera.cplane;
+            // MEASURED ui.py `statusbar_state`: CPlane coordinates are on the ACTIVE
+            // pane's CPlane (`get_cplane(active_pane_area())`), not the hovered one's
+            // (QA run6 hover_tips 10-12: over Front with Top active, "y 0.000").
+            let [origin, ax, ay, az] = self
+                .scene
+                .views
+                .get(self.scene.active)
+                .map_or(camera.cplane, |v| v.camera.cplane);
             Some([ax, ay, az].map(|axis| (0..3).map(|i| (p[i] - origin[i]) * axis[i]).sum()))
         });
         if over_views {
@@ -4317,6 +4328,8 @@ impl App {
     }
 
     fn run_name(&mut self, line: &str) -> Changed {
+        // A new command starts with no typed object set.
+        self.typed_set.clear();
         // A command runs after the Open it follows (#1136): settle a load in flight.
         let settled = self.settle_load();
         let mut changed = Changed {
@@ -4381,7 +4394,9 @@ impl App {
                 Ok(msg) | Err(msg) if msg.is_empty() => {}
                 Ok(msg) | Err(msg) => self.hud.cmd.message(msg),
             }
-            // Export and Save change no geometry: a rebuild would drop the selection.
+            // Export, Save and Print change no geometry: a rebuild would drop the
+            // selection (QA run6 keys/leak_keys 15-18: Ctrl+P lost it, MEASURED today
+            // keeps it).
             let word = line.trim().split(' ').next().unwrap_or("");
             let word = word
                 .trim_start_matches(['_', '-', '!'])
@@ -4390,7 +4405,8 @@ impl App {
             // the selection and Gumball stay (MEASURED today, edge hunt keys/leak_keys/16).
             let replaced = self.generation != generation;
             let replacing = matches!(word.as_str(), "new" | "open" | "close" | "exit");
-            if !matches!(word.as_str(), "export" | "save" | "saveas") && (replaced || !replacing) {
+            if !matches!(word.as_str(), "export" | "save" | "saveas" | "print")
+                && (replaced || !replacing) {
                 changed.geometry = true;
                 changed.upload = true;
             }
@@ -5653,6 +5669,17 @@ impl App {
             Action::Run(line) => {
                 if self.runner.active_name().is_some() {
                     let default = line.is_empty().then(|| self.enter_default()).flatten();
+                    let set_step = self.runner.step_kind() == Some(StepKind::ObjectsMulti)
+                        && default.is_none();
+                    if set_step && line.is_empty() {
+                        if let Some(c) = self.refuse_unknown_typed_set() {
+                            return c;
+                        }
+                    }
+                    if !set_step {
+                        self.typed_set.clear();
+                    }
+                    let typed_name = (set_step && !line.is_empty()).then(|| line.clone());
                     let input = match default {
                         Some(p) => Input::Point(p),
                         None if line.is_empty() => Input::Enter,
@@ -5665,7 +5692,15 @@ impl App {
                         self.runner.selection = self.selection_names();
                     }
                     let step = self.runner.feed(input);
-                    self.log(step)
+                    let c = self.log(step);
+                    // Only what the set took as a name (not an option like Split=Yes).
+                    if let Some(n) = typed_name {
+                        let added = format!("{n} added (");
+                        if self.hud.cmd.transcript().last().is_some_and(|l| l.starts_with(&added)) {
+                            self.typed_set.push(n);
+                        }
+                    }
+                    c
                 } else if let Some(name) = self
                     .hud
                     .selected_completion()
@@ -5688,6 +5723,16 @@ impl App {
                 } else if line.is_empty() {
                     Changed::default()
                 } else {
+                    // MEASURED today (QA run6 keys/cmdline_editing 15): Enter takes the
+                    // highlighted completion, so a typed "LINE" echoes "> Line".
+                    let canonical = (!line.contains(' '))
+                        .then(|| self.runner.catalog().get(&line.to_lowercase()))
+                        .flatten()
+                        .map(|e| e.name.clone())
+                        .filter(|n| *n != line);
+                    if let Some(n) = canonical {
+                        self.hud.cmd.replace_echo(&n);
+                    }
                     self.run_name(&line)
                 }
             }
@@ -6011,6 +6056,50 @@ impl App {
 
     /// Names of the selected objects.
     /// The object's name as today's app shows it ("Box1"), else its id.
+    /// Enter ends an object set holding typed names that name no object: MEASURED
+    /// commands.py `_refuse_unknown_names` (QA run6 lifecycle/selection_persist 06):
+    /// "Copy: no objects named '0,0,0', '0,-6,0'", the typed set is dropped and the
+    /// command keeps asking for objects. Only for a set that is the command's first
+    /// step, which a fresh start of the command restores exactly; else `None`.
+    fn refuse_unknown_typed_set(&mut self) -> Option<Changed> {
+        let typed = std::mem::take(&mut self.typed_set);
+        let missing: Vec<String> = typed
+            .into_iter()
+            .filter(|n| self.object_named(n).is_none())
+            .collect();
+        if missing.is_empty() {
+            return None;
+        }
+        let name = self.runner.active_name()?.to_string();
+        let catalog = self.runner.catalog();
+        let first = catalog
+            .resolve(&name)
+            .and_then(|e| catalog.descriptor(e))
+            .and_then(|d| d.steps.first().map(|s| s.0.trim_end_matches(':').to_string()))?;
+        if !self.runner.prompt().is_some_and(|p| p.starts_with(&first)) {
+            return None;
+        }
+        // Python repr: single quotes unless the text holds one.
+        let repr = |n: &str| {
+            if n.contains('\'') && !n.contains('"') {
+                format!("\"{n}\"")
+            } else {
+                format!("'{}'", n.replace('\'', "\\'"))
+            }
+        };
+        let listed: Vec<String> = missing.iter().map(|n| repr(n)).collect();
+        let noun = if missing.len() == 1 { "object" } else { "objects" };
+        let _ = self.runner.start(&name);
+        self.hud
+            .cmd
+            .message(format!("{name}: no {noun} named {}", listed.join(", ")));
+        self.sync();
+        Some(Changed {
+            redraw: true,
+            ..Default::default()
+        })
+    }
+
     pub(crate) fn object_display_name(&self, k: usize) -> String {
         let Some(o) = self.scene.doc.objects.get(k) else {
             return String::new();

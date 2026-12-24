@@ -464,6 +464,8 @@ mod window {
         cursor: (f64, f64),
         /// Right/middle presses: drags navigate, stationary clicks are commands.
         buttons: narwhal_host::buttons::Buttons,
+        /// X wheel button press/release pairs folded into one notch.
+        wheel_pairs: narwhal_host::buttons::WheelPairs,
         /// An input method is composing (its keys are not typed).
         preedit: bool,
         /// The IME cursor area last given to the window (I-F10).
@@ -1116,10 +1118,16 @@ mod window {
                     self.mouse_input(button, state);
                 }
                 WindowEvent::MouseWheel { delta, .. } => {
-                    let notches = match delta {
-                        MouseScrollDelta::LineDelta(_, y) => y as f64,
-                        MouseScrollDelta::PixelDelta(p) => p.y / 40.0,
+                    let (notches, line) = match delta {
+                        MouseScrollDelta::LineDelta(_, y) => (y as f64, true),
+                        MouseScrollDelta::PixelDelta(p) => (p.y / 40.0, false),
                     };
+                    let now = self.now_ms();
+                    let raw = notches;
+                    let notches = self.wheel_pairs.notches(notches, line, now);
+                    if notches == 0.0 && raw != 0.0 {
+                        return;
+                    }
                     // UI-06: a wheel over the category strip scrolls it, not the camera.
                     if notches != 0.0 {
                         let (x, y) = self.cursor;
@@ -1267,6 +1275,7 @@ mod window {
             mods: ModifiersState::empty(),
             cursor: (0.0, 0.0),
             buttons: Default::default(),
+            wheel_pairs: Default::default(),
             preedit: false,
             ime_area: None,
             started: Instant::now(),

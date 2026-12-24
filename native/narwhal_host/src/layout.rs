@@ -126,14 +126,79 @@ pub fn dividers_near(rects: &[Rect], u: f64, v: f64, tol: [f64; 2]) -> [Option<f
     [best[0].map(|b| b.0), best[1].map(|b| b.0)]
 }
 
+/// The views (a bit per index) whose edges a drag of the line `c` grabbed at `along`
+/// moves. MEASURED today (QA run6 mouse/splitters_window 02-03, Blender's column-first
+/// screen): a vertical line moves along its whole length; a horizontal line moves only
+/// its run between crossing vertical lines (Top/Front's divider leaves Perspective/Right's).
+pub fn line_run(rects: &[Rect], vertical: bool, c: f64, along: f64) -> u64 {
+    let (a, b) = if vertical { (0, 2) } else { (1, 3) };
+    let on = |r: &Rect| (r[a] - c).abs() < EPS || (r[b] - c).abs() < EPS;
+    let all = rects
+        .iter()
+        .enumerate()
+        .filter(|(i, r)| *i < 64 && on(r))
+        .fold(0u64, |m, (i, _)| m | 1 << i);
+    if vertical {
+        return all;
+    }
+    // A vertical line crosses the horizontal line at `u` when views meet at `u` both
+    // above and below it.
+    let crossed = |u: f64| {
+        let side = |above: bool| {
+            rects.iter().any(|r| {
+                let touches = (r[0] - u).abs() < EPS || (r[2] - u).abs() < EPS;
+                let edge = if above { r[3] } else { r[1] };
+                touches && (edge - c).abs() < EPS
+            })
+        };
+        side(true) && side(false)
+    };
+    let (mut lo, mut hi) = (along, along);
+    loop {
+        let mut grew = false;
+        for r in rects.iter().filter(|r| on(r)) {
+            let overlaps = r[0] <= hi + EPS && r[2] >= lo - EPS;
+            let joins = (r[2] - lo).abs() < EPS && !crossed(lo)
+                || (r[0] - hi).abs() < EPS && !crossed(hi);
+            let inside = r[0] <= along + EPS && r[2] >= along - EPS;
+            if (inside || (overlaps && joins)) && (r[0] < lo - EPS || r[2] > hi + EPS) {
+                lo = lo.min(r[0]);
+                hi = hi.max(r[2]);
+                grew = true;
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    rects
+        .iter()
+        .enumerate()
+        .filter(|(i, r)| *i < 64 && on(r) && r[0] >= lo - EPS && r[2] <= hi + EPS)
+        .fold(0u64, |m, (i, _)| m | 1 << i)
+}
+
 /// [`move_divider`] with a caller-chosen smallest view (fraction, at least
 /// [`MIN_FRACTION`]).
 pub fn move_divider_min(rects: &mut [Rect], vertical: bool, from: f64, to: f64, min: f64) -> f64 {
+    move_divider_run(rects, vertical, from, to, min, u64::MAX)
+}
+
+/// [`move_divider_min`] moving only the views in `run` (a bit per index, [`line_run`]).
+pub fn move_divider_run(
+    rects: &mut [Rect],
+    vertical: bool,
+    from: f64,
+    to: f64,
+    min: f64,
+    run: u64,
+) -> f64 {
     let min = min.max(MIN_FRACTION);
     let (a, b) = if vertical { (0, 2) } else { (1, 3) };
     let mut lo = 0.0f64;
     let mut hi = 1.0f64;
-    for r in rects.iter() {
+    let picked = |i: usize| i >= 64 || run & (1 << i) != 0;
+    for (_, r) in rects.iter().enumerate().filter(|(i, _)| picked(*i)) {
         if (r[b] - from).abs() < EPS {
             lo = lo.max(r[a] + min);
         }
@@ -146,7 +211,7 @@ pub fn move_divider_min(rects: &mut [Rect], vertical: bool, from: f64, to: f64, 
         return from;
     }
     let to = to.clamp(lo, hi);
-    for r in rects.iter_mut() {
+    for (_, r) in rects.iter_mut().enumerate().filter(|(i, _)| picked(*i)) {
         for e in [a, b] {
             if (r[e] - from).abs() < EPS {
                 r[e] = to;
@@ -221,5 +286,31 @@ mod tests {
         assert_eq!(r[3][0], 0.7);
         assert_eq!(move_divider(&mut r, true, 0.7, 2.0), 1.0 - MIN_FRACTION);
         assert!((area(&r) - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_horizontal_line_moves_only_its_column_and_a_vertical_one_whole() {
+        let r = four();
+        // Top/Front's divider: Top (0) and Front (2) only.
+        assert_eq!(line_run(&r, false, 0.5, 0.25), 0b0101);
+        assert_eq!(line_run(&r, false, 0.5, 0.75), 0b1010);
+        assert_eq!(line_run(&r, true, 0.5, 0.25), 0b1111);
+        let mut m = r.clone();
+        move_divider_run(&mut m, false, 0.5, 0.6, 0.0, 0b0101);
+        assert_eq!(m[0], [0.0, 0.0, 0.5, 0.6]);
+        assert_eq!(m[2], [0.0, 0.6, 0.5, 1.0]);
+        assert_eq!(m[1], r[1]);
+        assert_eq!(m[3], r[3]);
+        // A full-width line (two rows of one column each) still moves whole.
+        let rows = vec![[0.0, 0.0, 1.0, 0.5], [0.0, 0.5, 1.0, 1.0]];
+        assert_eq!(line_run(&rows, false, 0.5, 0.3), 0b11);
+        // Two columns of Top-over-Perspective: a Perspective split continues a run
+        // that no vertical line crosses.
+        let t = vec![
+            [0.0, 0.0, 0.5, 0.5],
+            [0.5, 0.0, 1.0, 0.5],
+            [0.0, 0.5, 1.0, 1.0],
+        ];
+        assert_eq!(line_run(&t, false, 0.5, 0.2), 0b111);
     }
 }

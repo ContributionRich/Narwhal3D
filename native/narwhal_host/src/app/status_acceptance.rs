@@ -365,3 +365,22 @@ fn leaving_the_window_drops_the_toolbar_tooltip() {
     assert!(a.cursor_left().redraw);
     assert_eq!(hover(&a), None);
 }
+
+/// MEASURED today (ui.py `statusbar_state`; QA run6 mouse/hover_tips 10-12): the CPlane
+/// readout is on the ACTIVE pane's CPlane. Hovering Front while Top is active shows the
+/// point on Front's plane in Top's (world) coordinates: "x -8.394 y 0.000 z -11.414".
+#[test]
+fn status_cplane_readout_uses_the_active_panes_cplane() {
+    let mut a = super::tests::four_views();
+    a.scene.active = 0;
+    a.sync();
+    let front = a.scene.views[2].camera;
+    let world = [3.0, 0.0, -2.0];
+    let pixel = crate::snap::project(&front, world).unwrap();
+    a.cursor(pixel.0, pixel.1);
+    assert_eq!(a.scene.active, 0, "hovering does not activate Front");
+    let got = a.hud.coordinates().unwrap();
+    for i in 0..3 {
+        assert!((got[i] - world[i]).abs() < 1e-6, "{got:?} vs {world:?}");
+    }
+}

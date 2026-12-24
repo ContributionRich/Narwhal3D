@@ -872,6 +872,9 @@ pub struct Chrome {
     corner_pressed: Option<usize>,
     /// Where the pointer entered the hovered tool (tooltip anchor, list coordinates).
     tip_anchor: Option<[f64; 2]>,
+    /// The last pointer position (frame coordinates, y up), to re-hover after a menu
+    /// closes from the keyboard.
+    last_pointer: Option<[f64; 2]>,
 }
 
 /// An open floating flyout toolbar (`ui._sidebar_flyout_state`).
@@ -1136,6 +1139,7 @@ impl Chrome {
             flyout: None,
             corner_pressed: None,
             tip_anchor: None,
+            last_pointer: None,
             panel_body: std::cell::Cell::new(None),
             dropdown_anchor: std::cell::Cell::new(None),
             library_name_box: std::cell::Cell::new(None),
@@ -3261,8 +3265,16 @@ impl Chrome {
                 if let Some(Target::MenuRow(p)) = self.hover.clone() {
                     let panel = p[..p.len() - 1].to_vec();
                     if self.open.as_ref().is_some_and(|o| o.len() > panel.len()) {
+                        // The next step lands on the panel's first row (MEASURED above):
+                        // rest on its last row so Down wraps to the first.
+                        let n = self.rows_at(&panel).map_or(0, <[MenuRow]>::len);
+                        // (Up keeps its old landing, the last row: rest on the first.)
+                        self.hover = (n > 0 && !panel.is_empty()).then(|| {
+                            let mut p = panel.clone();
+                            p.push(if down { n - 1 } else { 0 });
+                            Target::MenuRow(p)
+                        });
                         self.open = Some(panel);
-                        self.hover = None;
                     }
                 }
                 self.menu_key(if down { MenuKey::Down } else { MenuKey::Up })
@@ -3308,11 +3320,18 @@ impl Chrome {
             Input::Escape => match self.open.as_mut() {
                 Some(_) => {
                     self.open = None;
+                    // MEASURED today (QA run6 keys/menus_open 06-08): the title under
+                    // the pointer stays lit after Esc; a keyboard-lit row does not.
+                    self.hover = self
+                        .last_pointer
+                        .and_then(|[x, y]| self.frame.hit(x, y).cloned())
+                        .filter(|t| matches!(t, Target::MenuTitle(_)));
                     vec![Action::MenuClosed, Action::Redraw]
                 }
                 None => Vec::new(),
             },
             Input::PointerMove { x, y } => {
+                self.last_pointer = Some([x, height - y]);
                 let target = self.frame.hit(x, height - y).cloned();
                 let mut out = Vec::new();
                 if let Some(open) = self.open.clone() {
@@ -3489,14 +3508,19 @@ impl Chrome {
                 let mut i = match (current, down) {
                     (Some(c), true) => (c + 1) % n,
                     (Some(c), false) => (c + n - 1) % n,
-                    (None, true) => 0,
-                    (None, false) => n - 1,
+                    // MEASURED today (QA run6 keys/menus_open 02, Blender's flipped
+                    // pulldown): from no highlight Down lights the LAST row and wraps,
+                    // so two Downs in Edit light History; Up lights the first.
+                    (None, true) => n - 1,
+                    (None, false) => 0,
                 };
+                // From no highlight the search runs inward from the end it starts at.
+                let forward = down == current.is_some();
                 for _ in 0..n {
                     if selectable(i) {
                         break;
                     }
-                    i = if down { (i + 1) % n } else { (i + n - 1) % n };
+                    i = if forward { (i + 1) % n } else { (i + n - 1) % n };
                 }
                 self.hover = Some(Target::MenuRow(path_of(i)));
                 vec![Action::Redraw]

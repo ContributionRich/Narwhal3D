@@ -1423,7 +1423,8 @@ fn open_menu_hovers_nothing_outside_it() {
     assert_eq!(c.hover(), None);
 }
 
-/// Keyboard navigation (Blender menus): Down highlights the first row, Right opens a
+/// Keyboard navigation (Blender menus): Up highlights the first row (Down the last,
+/// MEASURED today keys/menus_open 02), Right opens a
 /// submenu with its first row lit, Left closes it, Left/Right at the top switch titles,
 /// a row's underlined letter runs it, Enter runs the highlighted row.
 #[test]
@@ -1439,7 +1440,7 @@ fn menu_keyboard_navigation() {
     let f0 = c.frame().rect_of(&Target::MenuTitle(0)).unwrap();
     click(&mut c, f0, PointerButton::Left);
     lay(&mut c, &s);
-    c.event(Input::MenuKey(MenuKey::Down));
+    c.event(Input::MenuKey(MenuKey::Up));
     assert_eq!(c.hover(), Some(&Target::MenuRow(vec![0, 0])));
     c.event(Input::MenuKey(MenuKey::Up));
     c.event(Input::MenuKey(MenuKey::Up));
@@ -1487,7 +1488,7 @@ fn menu_keyboard_navigation() {
     // Enter runs the highlighted row.
     let f0 = c.frame().rect_of(&Target::MenuTitle(0)).unwrap();
     click(&mut c, f0, PointerButton::Left);
-    c.event(Input::MenuKey(MenuKey::Down));
+    c.event(Input::MenuKey(MenuKey::Up));
     assert_eq!(
         c.event(Input::MenuKey(MenuKey::Enter)),
         [
@@ -1496,6 +1497,40 @@ fn menu_keyboard_navigation() {
             Action::Redraw
         ]
     );
+}
+
+/// MEASURED today (QA run6 keys/menus_open 02-06): in Edit two Downs light History,
+/// Right opens its submenu on its first row, and Esc closes the menu leaving the Edit
+/// title under the pointer lit.
+#[test]
+fn edit_menu_two_downs_light_history_and_esc_keeps_the_title_lit() {
+    let mut c = Chrome::new(&registry()).unwrap();
+    let s = state();
+    lay(&mut c, &s);
+    let edit = c
+        .menus()
+        .iter()
+        .position(|(t, _)| t == "Edit")
+        .expect("an Edit menu");
+    let r = c.frame().rect_of(&Target::MenuTitle(edit)).unwrap();
+    let (x, y) = centre(r);
+    c.event(Input::PointerMove { x, y });
+    click(&mut c, r, PointerButton::Left);
+    lay(&mut c, &s);
+    c.event(Input::MenuKey(MenuKey::Down));
+    c.event(Input::MenuKey(MenuKey::Down));
+    let rows = &c.menus()[edit].1;
+    assert!(
+        matches!(&rows[0], MenuRow::Submenu { label, .. } if label == "History"),
+        "{:?}",
+        rows[0]
+    );
+    assert_eq!(c.hover(), Some(&Target::MenuRow(vec![edit, 0])));
+    c.event(Input::MenuKey(MenuKey::Right));
+    assert_eq!(c.open_menu(), Some(&[edit, 0][..]));
+    c.event(Input::Escape);
+    assert_eq!(c.open_menu(), None);
+    assert_eq!(c.hover(), Some(&Target::MenuTitle(edit)), "the title stays lit");
 }
 
 /// MEASURED ui.py `_draw_pane_title`: the viewport corner button draws today's PNG

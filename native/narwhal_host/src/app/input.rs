@@ -130,7 +130,9 @@ impl App {
         if LINE_OWNED.contains(&command) {
             return None;
         }
-        if command == "Delete" && (!idle_line || self.scene.selected.is_empty()) {
+        // MEASURED today (QA run6 lifecycle/empty_doc 06): with nothing selected the key
+        // still starts Delete, which asks for objects.
+        if command == "Delete" && !idle_line {
             return None;
         }
         if let Some(what) = self.busy() {
@@ -442,7 +444,17 @@ mod tests {
     fn delete_is_the_documents_only_on_an_empty_idle_line() {
         let mut a = app();
         typed(&mut a, "Line\n0,0,0\n1,0,0\n");
-        assert!(a.shortcut("DEL", 0).is_none(), "nothing selected");
+        // MEASURED today (QA run6 lifecycle/empty_doc 06-07): with nothing selected the
+        // key starts Delete, which asks for objects; Esc cancels it.
+        assert!(a.shortcut("DEL", 0).is_some(), "nothing selected starts Delete");
+        assert_eq!(
+            a.hud.cmd.transcript().last().map(String::as_str),
+            Some("Delete: Delete selected objects.")
+        );
+        assert!(a.busy().is_some(), "Delete waits for objects");
+        a.key(Key::Esc, 0, "");
+        assert_eq!(last(&a), "Delete cancelled");
+        assert_eq!(a.scene.doc.objects.len(), 1);
         a.scene.selected = vec![0];
         typed(&mut a, "ab");
         assert!(a.shortcut("DEL", 0).is_none(), "text: the line deletes");
@@ -624,6 +636,62 @@ mod tests {
         assert_eq!(last(&a), "New cancelled");
         assert_eq!(a.scene.selected, vec![0], "after Esc");
         assert!(!a.hud.marks.gumball.is_empty(), "Gumball after Esc");
+    }
+
+    /// QA run6 keys/leak_keys 15-18: Ctrl+P, Esc, Esc, then Ctrl+N and Esc -- the box
+    /// stays selected throughout (MEASURED today: selected at 16 and 18).
+    #[test]
+    fn print_then_new_keeps_the_selection() {
+        let (mut a, _) = chrome_app();
+        typed(&mut a, "Box\n0,0,0\n2,2,0\n2\nSelAll\n");
+        assert_eq!(a.scene.selected, vec![0]);
+        a.shortcut("P", MOD_CTRL).expect("Ctrl+P");
+        assert!(a.hud.dialog.is_some(), "Print dialog: {}", last(&a));
+        assert_eq!(a.scene.selected, vec![0], "while Print is open");
+        a.key(Key::Esc, 0, "");
+        assert!(a.hud.dialog.is_none());
+        assert_eq!(a.scene.selected, vec![0], "after the Esc that closes Print");
+        a.key(Key::Esc, 0, "");
+        let after_second = a.scene.selected.clone();
+        a.shortcut("N", MOD_CTRL).expect("Ctrl+N");
+        assert_eq!(a.scene.selected, after_second, "while asking");
+        a.key(Key::Esc, 0, "");
+        assert_eq!(a.scene.selected, after_second, "after Esc");
+        assert_eq!(after_second, vec![0], "second Esc: {:?}", a.hud.cmd.transcript());
+    }
+
+    /// MEASURED today (QA run6 keys/cmdline_editing 15): a typed command name in any
+    /// case echoes the command's own name ("> Line" for "LINE").
+    #[test]
+    fn a_typed_name_echoes_the_commands_own_spelling() {
+        let mut a = app();
+        typed(&mut a, "LINE\n");
+        assert!(
+            a.hud.cmd.transcript().iter().any(|l| l == "> Line"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert!(!a.hud.cmd.transcript().iter().any(|l| l == "> LINE"));
+    }
+
+    /// MEASURED today (QA run6 lifecycle/selection_persist 06-07): Copy with nothing
+    /// selected takes typed names; Enter on names that name nothing refuses them by
+    /// name and keeps asking for objects, so a typed SelAll is the next name.
+    #[test]
+    fn unknown_typed_names_are_refused_and_the_set_step_stays() {
+        let mut a = app();
+        typed(&mut a, "Box\n0,0,0\n2,2,0\n2\n");
+        a.scene.selected.clear();
+        a.sync();
+        typed(&mut a, "Copy\n0,0,0\n0,-6,0\n\n");
+        assert_eq!(last(&a), "Copy: no objects named '0,0,0', '0,-6,0'");
+        assert_eq!(a.runner.active_name(), Some("Copy"));
+        assert_eq!(
+            a.runner.step_kind(),
+            Some(narwhal_command_core::protocol::StepKind::ObjectsMulti)
+        );
+        typed(&mut a, "SelAll\n");
+        assert_eq!(last(&a), "SelAll added (1 so far) -- press Enter when done");
     }
 
     /// A chrome app and the window point at the middle of `t`'s box.
@@ -945,6 +1013,8 @@ pub const MIN_VIEW_PX: f64 = 48.0;
 pub struct DividerDrag {
     pub lines: [Option<f64>; 2],
     pub grab: [f64; 2],
+    /// The views each line moves (a bit per index, `layout::line_run`).
+    pub runs: [u64; 2],
 }
 
 /// The pointer shape the window shows.
@@ -993,7 +1063,17 @@ impl App {
             lines[0].map_or(0.0, |c| x - (x0 + c * w)),
             lines[1].map_or(0.0, |c| y - (y0 + c * h)),
         ];
-        Some(DividerDrag { lines, grab })
+        let (u, v) = ((x - x0) / w, (y - y0) / h);
+        let runs = [
+            lines[0].map_or(0, |c| crate::layout::line_run(&s.rects, true, c, v)),
+            // OURS: a junction drags the horizontal line along its whole length (which
+            // column's run a corner press means is not measured).
+            lines[1].map_or(0, |c| match lines[0] {
+                Some(_) => u64::MAX,
+                None => crate::layout::line_run(&s.rects, false, c, u),
+            }),
+        ];
+        Some(DividerDrag { lines, grab, runs })
     }
 
     /// Moves the held divider(s) to follow the pointer at `(x, y)`.
@@ -1003,22 +1083,24 @@ impl App {
         let mut out = d;
         if let Some(at) = d.lines[0] {
             let to = (x - d.grab[0] - x0) / w;
-            out.lines[0] = Some(crate::layout::move_divider_min(
+            out.lines[0] = Some(crate::layout::move_divider_run(
                 &mut self.scene.rects,
                 true,
                 at,
                 to,
                 min_px / w,
+                d.runs[0],
             ));
         }
         if let Some(at) = d.lines[1] {
             let to = (y - d.grab[1] - y0) / h;
-            out.lines[1] = Some(crate::layout::move_divider_min(
+            out.lines[1] = Some(crate::layout::move_divider_run(
                 &mut self.scene.rects,
                 false,
                 at,
                 to,
                 min_px / h,
+                d.runs[1],
             ));
         }
         out
