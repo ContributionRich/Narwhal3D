@@ -20,10 +20,6 @@ import sys
 import types
 import unittest
 from unittest.mock import patch
-import os as _os_transforms  # noqa: E402
-# The transform family is native by default; this suite drives the Python protocol (the
-# NARWHAL_PYTHON_TRANSFORMS=1 revert path) because its fake contexts have no Undo/document.
-_os_transforms.environ.setdefault("NARWHAL_PYTHON_TRANSFORMS", "1")
 
 ROOT = Path(__file__).resolve().parents[1]
 if "narwhal3d" not in sys.modules:
@@ -310,7 +306,23 @@ def _install_isolated_commands(test_case):
     commands_mod = importlib.util.module_from_spec(spec)
     _set_mod("narwhal3d.commands", commands_mod)
     spec.loader.exec_module(commands_mod)
+    _drive_python_protocol(test_case, commands_mod)
     return commands_mod, r3_stub, native_cmd_stub, nda_stub
+
+
+def _drive_python_protocol(test_case, commands_mod):
+    """Drive the Python protocol the native transform sessions hand off to (fake contexts
+    have no Undo/document); `_native_dispatch` restores the native route."""
+    family = commands_mod._NativeTransformFamily
+    family.__dict__.get("_native_enabled_default") or setattr(
+        family, "_native_enabled_default", family.__dict__["_native_enabled"])
+    test_case.addCleanup(setattr, family, "_native_enabled", family._native_enabled_default)
+    family._native_enabled = lambda self: False
+
+
+def _native_dispatch(commands_mod):
+    family = commands_mod._NativeTransformFamily
+    family._native_enabled = family._native_enabled_default
 
 
 class _FakeFileObj:
@@ -615,10 +627,8 @@ class TransformNormalCommandWiringTests(unittest.TestCase):
 
         _FakeNativeSession.native_cmd_err = self.native_cmd.Unsupported
         self.nda.configured = lambda: True
-        # This case drives the native dispatch (the default), not the revert path.
-        saved_switch = _os_transforms.environ.pop("NARWHAL_PYTHON_TRANSFORMS", None)
-        self.addCleanup(lambda: saved_switch is not None
-                        and _os_transforms.environ.__setitem__("NARWHAL_PYTHON_TRANSFORMS", saved_switch))
+        # This case drives the native dispatch (the only route), not the Python protocol.
+        _native_dispatch(self.commands)
         self.native_cmd.Session = _FakeNativeSession
 
         cmd_n = self.commands.MoveCmd()
@@ -894,6 +904,7 @@ class TransformNormalTrimmedCylinderOcctTests(unittest.TestCase):
         import rhino3dm as r3
         from narwhal3d import bridge, commands, kernel
         from narwhal3d.kernel import occt_backend
+        _drive_python_protocol(self, commands)
 
         cyl = bridge.make_cylinder((0, 0, 0), 2.0, 5.0)
         if kernel.master_of(cyl) is None:

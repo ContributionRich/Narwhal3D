@@ -9609,7 +9609,6 @@ def _offset_input_key(geom):
 
 #: Revert switch: "1" puts Offset back on its Python protocol (native/command_core otherwise).
 PYTHON_OFFSET_ENV = "NARWHAL_PYTHON_OFFSET"
-PYTHON_JOIN_ENV = "NARWHAL_PYTHON_JOIN"
 _OFFSET_CORNERS = ("Sharp", "Round", "Smooth", "Chamfer")
 _OFFSET_CAPS = ("None", "Flat", "Round")
 
@@ -10262,11 +10261,9 @@ def _is_point(v):
     return isinstance(v, tuple) and len(v) == 3
 
 
-#: Revert switch: "1" puts Move, Copy, Rotate, Rotate3D, Scale, Scale1D, Scale2D and Mirror
-#: back on their Python protocol. Otherwise their protocol, matrix and live preview run in
-#: native/command_core by default; the effect goes to native/document_adapter when it is
-#: configured and through bridge.transform_geometry (`NotNative`) when it is not.
-PYTHON_TRANSFORMS_ENV = "NARWHAL_PYTHON_TRANSFORMS"
+# Move, Copy, Rotate, Rotate3D, Scale, Scale1D, Scale2D and Mirror run their protocol, matrix
+# and live preview in native/command_core; the effect goes to native/document_adapter when it
+# is configured and through bridge.transform_geometry (`NotNative`) when it is not.
 
 
 class _HostTransformExecutor:
@@ -10301,12 +10298,11 @@ def _columns_xform(columns):
 
 
 class _NativeTransformFamily:
-    """Native by default (revert: NARWHAL_PYTHON_TRANSFORMS=1), with the live preview from
-    command_core (`nc_session_transform_preview`); Python only draws it."""
+    """Native, with the live preview from command_core (`nc_session_transform_preview`);
+    Python only draws it, and runs the protocol only after a host hand-off."""
 
     def _native_enabled(self):
-        return (self._native_command_id is not None
-                and os.environ.get(PYTHON_TRANSFORMS_ENV) != "1")
+        return self._native_command_id is not None
 
     def _native_adapter(self):
         if native_document_adapter.configured():
@@ -13752,7 +13748,7 @@ class JoinCmd(Command):
             if model.before_change is before_insert:
                 model.before_change = previous_hook
 
-    # Native by default (revert: NARWHAL_PYTHON_JOIN=1): command_core owns the selection step,
+    # Native (the revert switch is retired): command_core owns the selection step,
     # its preselection, the empty-confirm cancel and the two-object refusal
     # (native/command_core/src/join.rs). The host keeps the exact joins (curves through Rust
     # joinchain, surfaces through the native exact sewing join) and publishing in one Undo
@@ -13772,7 +13768,7 @@ class JoinCmd(Command):
             return []
 
     def begin(self, ctx):
-        if self._keep_inputs or os.environ.get(PYTHON_JOIN_ENV) == "1":
+        if self._keep_inputs:
             return super().begin(ctx)
         model = getattr(ctx, "model", None)
         if model is not None:

@@ -469,7 +469,7 @@ check(len(doc(ctx)) == 1 and msg.startswith("Joined 2 curves into 1:"),
       f"Join itself still replaces its inputs ({msg!r})")
 
 # Join runs natively by default (command_core CommandId 42, effect JOIN_CURVES 41); JoinCopy
-# and the revert switch NARWHAL_PYTHON_JOIN=1 keep the Python protocol.
+# keeps the Python protocol; the retired revert switch NARWHAL_PYTHON_JOIN=1 no longer does.
 native_command = sys.modules["narwhal3d.native_command"]
 sessions = []
 _real_session = native_command.Session
@@ -500,14 +500,15 @@ try:
           f"native Join: one object is refused by the session ({msg!r})")
     count = len(sessions)
     run_cmd("joincopy", join_ctx(touching()[:2]))
+    check(len(sessions) == count, "JoinCopy stays on the Python protocol")
     os.environ["NARWHAL_PYTHON_JOIN"] = "1"
     try:
         ctx = join_ctx(touching()[:2])
         msg, done = run_cmd("join", ctx)
     finally:
         del os.environ["NARWHAL_PYTHON_JOIN"]
-    check(len(sessions) == count and msg.startswith("Joined 2 curves into 1:"),
-          f"JoinCopy and the revert switch stay on the Python protocol ({msg!r})")
+    check(len(sessions) == count + 1 and msg.startswith("Joined 2 curves into 1:"),
+          f"the retired revert switch no longer reaches the Python protocol ({msg!r})")
 finally:
     native_command.Session = _real_session
 
