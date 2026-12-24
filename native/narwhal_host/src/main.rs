@@ -678,6 +678,13 @@ mod window {
                     live.window.request_redraw();
                 }
             }
+            // A file command deferred its system chooser: present the frame with its
+            // echo and help line first, then open the (blocking) chooser.
+            if self.app.deferred_file.is_some() {
+                self.redraw();
+                let next = self.app.run_deferred_file();
+                self.apply(next);
+            }
         }
 
         /// Input that may start a command: present a frame with the completion list

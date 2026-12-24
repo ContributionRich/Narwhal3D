@@ -1464,13 +1464,14 @@ fn menu_keyboard_navigation() {
         "Right on Recent Files reopens it"
     );
     c.event(Input::MenuKey(MenuKey::Left));
-    c.event(Input::MenuKey(MenuKey::Up)); // New... is not a submenu: Right switches title
+    c.event(Input::MenuKey(MenuKey::Up)); // New... is not a submenu: Right stays on File
     c.event(Input::MenuKey(MenuKey::Down));
     let _ = c.event(Input::MenuKey(MenuKey::Down));
+    let lit = c.hover().cloned();
     let a = c.event(Input::MenuKey(MenuKey::Right));
-    assert_eq!(a, [Action::MenuOpened("Edit".into()), Action::Redraw]);
-    let a = c.event(Input::MenuKey(MenuKey::Left));
-    assert_eq!(a, [Action::MenuOpened("File".into()), Action::Redraw]);
+    assert_eq!(a, [Action::Consumed], "Right never steps to Edit (MEASURED run9)");
+    assert_eq!(c.open_menu(), Some(&[0usize][..]));
+    assert_eq!(c.hover().cloned(), lit);
     // "v" is Save Small's letter (Sa_v_e Small): unbuilt, so it explains itself.
     let a = c.event(Input::MenuKey(MenuKey::Letter('V')));
     assert!(

@@ -154,6 +154,13 @@ pub struct App {
     /// the window and headless runs install one. `None`: files are saved without one.
     pub thumbnail: Option<Thumbnailer>,
     cursor: Option<(f64, f64)>,
+    /// Where the pointer was when the open popup appeared: until it moves, the row
+    /// under it is not highlighted (MEASURED today run9 rmb_hold_edges 03, ctx_edges 05;
+    /// Blender activates a menu row only once the pointer moves).
+    popup_still: Option<Option<(f64, f64)>>,
+    /// A file command waiting to open its system chooser on the next loop turn.
+    pub deferred_file: Option<String>,
+    deferred_running: bool,
     lock: Option<P3>,
     /// The layer whose new name the next command line is (layer menu Rename).
     renaming: Option<narwhal_host_document::Id>,
@@ -1441,6 +1448,9 @@ impl App {
             osnap: narwhal_host_snaps::Settings::default(),
             alt: false,
             cursor: None,
+            popup_still: None,
+            deferred_file: None,
+            deferred_running: false,
             lock: None,
             renaming: None,
             layer_click: (0.0, -1),
@@ -2060,6 +2070,19 @@ impl App {
             "picture" if path.is_none() && self.clipboard.get_image().is_some() => None,
             w => self.command_request(w),
         };
+        // The system chooser blocks the event loop: with no typed path, defer it to
+        // after this input finishes, so the echo and help line are drawn (and logged)
+        // before the dialog opens (MEASURED today run9 lifecycle/save_cycle 07: "> Open"
+        // and Open's help line show while the chooser is up). Test choosers run inline.
+        if path.is_none()
+            && self.dialogs
+            && self.chooser.is_none()
+            && !self.deferred_running
+            && (request.is_some() || word == "open")
+        {
+            self.deferred_file = Some(line.to_string());
+            return Some(Ok(String::new()));
+        }
         if path.is_none() && self.dialogs {
             if let Some(req) = request {
                 let name = match word.as_str() {
@@ -3236,6 +3259,11 @@ impl App {
     }
 
     pub fn sync(&mut self) {
+        match (&self.hud.choose_popup, self.popup_still) {
+            (Some(_), None) => self.popup_still = Some(self.cursor),
+            (None, Some(_)) => self.popup_still = None,
+            _ => {}
+        }
         self.sync_history_cplanes();
         self.sync_grips();
         self.note_object_alignment_fallback();
@@ -4384,7 +4412,7 @@ impl App {
         self.typed_set.clear();
         // A command runs after the Open it follows (#1136): settle a load in flight.
         let settled = self.settle_load();
-        let mut changed = Changed {
+        let changed = Changed {
             redraw: true,
             geometry: settled.geometry,
             upload: settled.upload,
@@ -4439,6 +4467,46 @@ impl App {
         }
         let generation = self.generation;
         if let Some(result) = self.file_command(line) {
+            return self.file_command_done(line, result, generation, changed);
+        }
+        if let Some(c) = self.cplane_command(line) {
+            return c;
+        }
+        self.run_line_after_file(line, changed)
+    }
+
+    /// A file command whose system chooser was deferred (see `deferred_file`): runs it
+    /// now, after the frame with its echo and help line was presented.
+    pub fn run_deferred_file(&mut self) -> Changed {
+        let Some(line) = self.deferred_file.take() else {
+            return Changed::default();
+        };
+        let generation = self.generation;
+        self.deferred_running = true;
+        let result = self.file_command(&line);
+        self.deferred_running = false;
+        let changed = Changed {
+            redraw: true,
+            ..Default::default()
+        };
+        match result {
+            Some(r) => {
+                let c = self.file_command_done(&line, r, generation, changed);
+                self.sync();
+                c
+            }
+            None => changed,
+        }
+    }
+
+    fn file_command_done(
+        &mut self,
+        line: &str,
+        result: Result<String, String>,
+        generation: u64,
+        mut changed: Changed,
+    ) -> Changed {
+        {
             self.hud.cmd.set_last(line.trim());
             self.sync();
             match result {
@@ -4462,11 +4530,11 @@ impl App {
                 changed.geometry = true;
                 changed.upload = true;
             }
-            return changed;
+            changed
         }
-        if let Some(c) = self.cplane_command(line) {
-            return c;
-        }
+    }
+
+    fn run_line_after_file(&mut self, line: &str, mut changed: Changed) -> Changed {
         if let Some(result) = self.view_command(line) {
             if let Err(msg) = result {
                 self.hud.cmd.message(msg);
@@ -4984,8 +5052,12 @@ impl App {
                 Ok(String::new())
             }
             "Snap" => {
-                toggle(self, "grid_snap", "Grid Snap");
-                Ok(String::new())
+                // MEASURED today's commands.SnapCmd (research_preview_14 R7):
+                // "GridSnap is On" / "GridSnap is Off" (the status pane's click keeps
+                // its own "Grid Snap on").
+                self.hud.toggle("grid_snap");
+                let on = self.hud.flag("grid_snap");
+                Ok(format!("GridSnap is {}", if on { "On" } else { "Off" }))
             }
             "Gumball" => {
                 toggle(self, "gumball", "Gumball is");
@@ -5980,6 +6052,9 @@ impl App {
     }
 
     pub fn cursor(&mut self, x: f64, y: f64) -> Changed {
+        if matches!(self.popup_still, Some(Some(p)) if p != (x, y)) {
+            self.popup_still = Some(None);
+        }
         let mut c = self.cursor_moved(x, y);
         // Today's status-pane tooltip follows the pointer onto a button pane, and goes
         // with any press, menu or popup.
@@ -8108,9 +8183,12 @@ impl App {
             }
         };
         if self.hud.choose_popup.is_some() {
-            marks.choose_hover = self
-                .popup_key_row()
-                .or_else(|| self.cursor.and_then(|(x, y)| self.hud.choose_row_at(x, y)));
+            let still = self.popup_still.flatten().is_some() && self.popup_still == Some(self.cursor);
+            marks.choose_hover = self.popup_key_row().or_else(|| {
+                self.cursor
+                    .filter(|_| !still)
+                    .and_then(|(x, y)| self.hud.choose_row_at(x, y))
+            });
             let Some((cands, _)) = &self.choosing else {
                 return;
             };
@@ -9329,11 +9407,14 @@ pub(crate) mod tests {
         a.key(Key::Other, 0, "z");
         assert_eq!(a.hud.cmd.text(), "");
         assert_eq!(open(&a), Some(vec![0]));
-        // Right on a plain row steps to the next title; Left comes back.
+        // MEASURED today (run9 popups/menubar_close 04, Blender `ui_handle_menu_event`):
+        // Right on a plain row stays on File; Left closes a top-level menu.
         a.key(Key::Down, 0, "");
         a.key(Key::Right, 0, "");
-        assert_eq!(open(&a), Some(vec![1]));
+        assert_eq!(open(&a), Some(vec![0]));
         a.key(Key::Left, 0, "");
+        assert_eq!(open(&a), None);
+        a.click((q[0] + q[2]) / 2.0, h as f64 - (q[1] + q[3]) / 2.0);
         assert_eq!(open(&a), Some(vec![0]));
         // "v" runs Save Small (unbuilt): the menu closes and says so.
         a.key(Key::Other, 0, "v");

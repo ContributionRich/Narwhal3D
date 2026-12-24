@@ -652,6 +652,28 @@ mod tests {
         assert!(a.hud.menu_tip.is_none(), "Cut has no tooltip");
     }
 
+    /// MEASURED today (run9 rmb_hold_edges 03, ctx_edges 05): a menu that opens under
+    /// the pointer does not highlight the row there until the pointer moves.
+    #[test]
+    fn the_row_under_the_pointer_lights_only_after_a_move() {
+        let mut a = super::super::tests::four_views();
+        a.cursor(300.0, 200.0);
+        let (labels, actions, look) = menu(Menu::Viewport, None);
+        a.open_menu(labels, actions, look);
+        let (_, boxes, _) = a.hud.choose_layout().unwrap();
+        let q = boxes[2];
+        let p = (q[0] + 40.0, q[1] + q[3] / 2.0);
+        // Opening records where the pointer rested; simulate it resting on row 2.
+        assert_eq!(a.popup_still, Some(Some((300.0, 200.0))));
+        a.cursor = Some(p);
+        a.popup_still = Some(Some(p));
+        a.sync();
+        assert_eq!(a.hud.marks.choose_hover, None, "no row lit before the pointer moves");
+        a.cursor(p.0 + 2.0, p.1);
+        a.sync();
+        assert_eq!(a.hud.marks.choose_hover, Some(2), "lit once it moves");
+    }
+
     fn rows_of(m: Menu) -> Vec<String> {
         rows(m, None).into_iter().map(|r| r.0).collect()
     }

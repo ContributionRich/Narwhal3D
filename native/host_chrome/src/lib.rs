@@ -3498,13 +3498,6 @@ impl Chrome {
             p.push(i);
             p
         };
-        let titles = self.menus.len();
-        let switch_title = |this: &mut Self, step: isize| {
-            let i = (open[0] as isize + step).rem_euclid(titles as isize) as usize;
-            this.open = Some(vec![i]);
-            this.hover = None;
-            vec![Action::MenuOpened(this.menus[i].0.clone()), Action::Redraw]
-        };
         // Enter / a letter on row `i`: a submenu opens with its first row highlighted,
         // an item runs exactly as its click does.
         let activate = |this: &mut Self, i: usize| match rows.get(i) {
@@ -3547,13 +3540,19 @@ impl Chrome {
                 self.hover = Some(Target::MenuRow(path_of(i)));
                 vec![Action::Redraw]
             }
-            MenuKey::Right => match current {
-                Some(i) if matches!(rows.get(i), Some(MenuRow::Submenu { .. })) => {
-                    activate(self, i)
+            // MEASURED Blender `ui_handle_menu_event` (EVT_RIGHTARROWKEY) and today (QA
+            // run9 popups/menubar_close 04): Right only opens a submenu -- the lit row,
+            // or with none lit the row Down would light first (the last, today's pulldowns
+            // are flipped). It never steps to the next title.
+            MenuKey::Right => {
+                let target = current.or_else(|| (0..n).rev().find(|&i| selectable(i)));
+                match target {
+                    Some(i) if matches!(rows.get(i), Some(MenuRow::Submenu { .. })) => {
+                        activate(self, i)
+                    }
+                    _ => vec![Action::Consumed],
                 }
-                _ if open.len() == 1 => switch_title(self, 1),
-                _ => vec![Action::Consumed],
-            },
+            }
             MenuKey::Left if open.len() > 1 => {
                 self.hover = Some(Target::MenuRow(open.clone()));
                 let mut p = open;
@@ -3561,7 +3560,13 @@ impl Chrome {
                 self.open = Some(p);
                 vec![Action::Redraw]
             }
-            MenuKey::Left => switch_title(self, -1),
+            // MEASURED Blender `ui_handle_menu_event` (EVT_LEFTARROWKEY): a pulldown
+            // opened from a button returns RETURN_OUT -- Left closes the top-level menu.
+            MenuKey::Left => {
+                self.open = None;
+                self.hover = None;
+                vec![Action::MenuClosed, Action::Redraw]
+            }
             MenuKey::Enter => match current {
                 Some(i) => activate(self, i),
                 None => vec![Action::Consumed],

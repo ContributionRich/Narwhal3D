@@ -103,8 +103,9 @@ impl App {
             command,
             "Ortho" | "Snap" | "Planar" | "Gumball" | "DisableOsnap"
         ) {
-            // MEASURED today: F8 runs Ortho, whose help line shows first.
-            if command == "Ortho" {
+            // MEASURED today: F8 runs Ortho, whose help line shows first; F9 runs the
+            // Snap command the same way (commands.SnapCmd, a Command with a description).
+            if command == "Ortho" || command == "Snap" {
                 if let Some(help) = crate::help_lines::help_line(command) {
                     self.hud.cmd.message(help);
                 }
@@ -312,13 +313,13 @@ impl App {
             let label = d["label"].as_str()?.to_string();
             // Upward from the pane like the Units/Tolerance menus (DERIVED: today's
             // Blender menus are clipped inside the window, so none opens below the bar).
-            let rows = vec![format!("  {label}")];
+            let (rows, actions) = status_pane_menu_rows(&pane, &label);
             let at = self
                 .hud
                 .status_popup_at(x, &rows, self.width, self.height, None);
             self.hud.choose_popup = Some((at, rows));
             self.hud.choose_menu = None;
-            self.popup_actions = Some(vec![super::ctxmenu::Action::Disabled]);
+            self.popup_actions = Some(actions);
             self.sync();
             return Some(redraw());
         }
@@ -1454,4 +1455,40 @@ mod divider_events {
             }
         }
     }
+}
+
+/// MEASURED today (run9 popups/status_rclick 01/03/05): the pane's right-click menu is
+/// Blender's button context menu with our row appended -- the pane name as the title,
+/// a greyed "Add to Quick Favorites", a separator, "Online Manual", "Header", then the
+/// disabled "<Label> menu: not implemented yet" row. The two Blender rows open Blender
+/// pages/submenus that have no native equivalent yet, so they say so by name
+/// (`Action::Todo`), never silently.
+pub(super) fn status_pane_menu_rows(
+    pane: &str,
+    label: &str,
+) -> (Vec<String>, Vec<super::ctxmenu::Action>) {
+    use super::ctxmenu::Action;
+    use crate::ui::{POPUP_GREYED, POPUP_HEADER, POPUP_SEPARATOR};
+    let title = narwhal_ui_core::statusbar::lookup_pane(pane)
+        .map(|p| p.label.to_string())
+        .unwrap_or_else(|_| pane.to_string());
+    let rows = vec![
+        format!("{POPUP_HEADER}{title}"),
+        POPUP_SEPARATOR.to_string(),
+        format!("{POPUP_GREYED}Add to Quick Favorites"),
+        POPUP_SEPARATOR.to_string(),
+        "Online Manual".to_string(),
+        "Header".to_string(),
+        format!("{POPUP_GREYED}{label}"),
+    ];
+    let actions = vec![
+        Action::Disabled,
+        Action::Disabled,
+        Action::Disabled,
+        Action::Disabled,
+        Action::Todo("Online Manual".into()),
+        Action::Todo("Header".into()),
+        Action::Disabled,
+    ];
+    (rows, actions)
 }

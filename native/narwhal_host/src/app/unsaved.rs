@@ -441,6 +441,11 @@ mod tests {
         use super::super::Chosen;
         let mut a = dirty_app();
         a.dialogs = true;
+        // The system chooser opens on the next loop turn (App::deferred_file).
+        let ask = |a: &mut App, line: &str| {
+            typed(a, line);
+            a.run_deferred_file();
+        };
         a.file_chooser = |_, _, _, _| Chosen::Cancelled;
         for (cmd, want) in [
             ("SaveAs", "SaveAs cancelled"),
@@ -450,7 +455,7 @@ mod tests {
             if cmd == "Export" {
                 typed(&mut a, "SelAll\n");
             }
-            typed(&mut a, &format!("{cmd}\n"));
+            ask(&mut a, &format!("{cmd}\n"));
             assert_eq!(last(&a), want);
         }
         assert!(
@@ -458,13 +463,13 @@ mod tests {
             "nothing changed"
         );
         a.file_chooser = |_, _, _, _| Chosen::Unavailable;
-        typed(&mut a, "SaveAs\n");
+        ask(&mut a, "SaveAs\n");
         let t = last(&a);
         assert!(
             t.starts_with("No file dialog is available") && t.contains("SaveAs <path>"),
             "{t}"
         );
-        typed(&mut a, "Import\n");
+        ask(&mut a, "Import\n");
         assert!(last(&a).contains("Import <path>"), "{}", last(&a));
         assert!(
             a.is_dirty() && a.scene.doc.objects.len() == 1,
@@ -482,7 +487,32 @@ mod tests {
             );
             Chosen::Cancelled
         };
-        typed(&mut a, "SaveAs\n");
+        ask(&mut a, "SaveAs\n");
+    }
+
+    /// MEASURED today (run9 lifecycle/save_cycle 07): Open's echo and help line show
+    /// before the system chooser opens. The chooser blocks the loop, so it waits for
+    /// the next turn: the typed line finishes first, then `run_deferred_file` asks.
+    #[test]
+    fn the_system_chooser_opens_after_the_echo() {
+        use super::super::Chosen;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static ASKED: AtomicUsize = AtomicUsize::new(0);
+        let mut a = app();
+        a.dialogs = true;
+        a.file_chooser = |_, _, _, _| {
+            ASKED.fetch_add(1, Ordering::SeqCst);
+            Chosen::Cancelled
+        };
+        typed(&mut a, "Open\n");
+        let t = a.hud.cmd.transcript().to_vec();
+        assert!(t.iter().any(|l| l == "> Open"), "{t:?}");
+        assert!(t.iter().any(|l| l.starts_with("Open: ")), "the help line: {t:?}");
+        assert_eq!(ASKED.load(Ordering::SeqCst), 0, "no chooser yet");
+        assert!(a.deferred_file.is_some());
+        a.run_deferred_file();
+        assert_eq!(ASKED.load(Ordering::SeqCst), 1, "the chooser opens next");
+        assert_eq!(last(&a), "Open cancelled");
     }
 
     /// The display data the renderer draws (shaded faces, wires) only names objects the
