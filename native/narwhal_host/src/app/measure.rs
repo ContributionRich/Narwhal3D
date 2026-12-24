@@ -3449,10 +3449,14 @@ mod tests {
         assert!(said(&a, "ReducePolyline cancelled"));
         assert!(a.tooling.is_none());
 
+        // An edited object keeps its id and moves to the end of the display list.
+        let id = a.scene.doc.objects[0].id;
         select(&mut a, &[0]);
         typed(&mut a, "ReducePolyline\n\n");
         assert_eq!(undos(&a), u + 1, "Enter took the document tolerance");
-        assert_eq!(curve_of(&a, 0).cvs.len(), 8);
+        let reduced = a.scene.doc.objects.iter().position(|o| o.id == id);
+        let reduced = reduced.expect("the polyline keeps its id");
+        assert_eq!(curve_of(&a, reduced).cvs.len(), 8);
     }
 
     /// Rebuild: a circle rebuilt to 8 points / degree 3 (Python's options and report),
