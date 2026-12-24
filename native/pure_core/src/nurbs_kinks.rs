@@ -73,12 +73,13 @@ pub fn kink_parameters(order: usize, knots: &[f64], cvs: &[f64], cos_tol: f64) -
     Some(out)
 }
 
-/// What [`insert_kink`] did at a parameter. The parameter is the one used: a parameter
+/// What [`insert_kink`] or [`insert_control_point`] did at a parameter. The parameter is the one used: a parameter
 /// within rounding of a knot is that knot.
 #[derive(Clone, Debug, PartialEq)]
 pub enum InsertedKink {
-    /// The same curve with a knot of multiplicity `degree` at `t`: its new knots and
-    /// homogeneous control points.
+    /// The same curve with the knot at `t` raised ([`insert_kink`]: to multiplicity
+    /// `degree`; [`insert_control_point`]: by one): its new knots and homogeneous control
+    /// points.
     Inserted {
         t: f64,
         knots: Vec<f64>,
@@ -103,6 +104,32 @@ pub fn insert_kink(
     cvs: &[f64],
     rational: bool,
     t: f64,
+) -> Option<InsertedKink> {
+    raise_knot(order, knots, cvs, rational, t, order.saturating_sub(1))
+}
+
+/// One more control point (`InsertControlPoint`, #1290): the knot at `t` is inserted once,
+/// exactly, so the shape, degree and domain stay the same. Where the knot already has
+/// multiplicity `degree` the curve passes through a control point and takes no other
+/// (`AlreadySharp`). Parameters near a knot or an end count as in [`insert_kink`].
+pub fn insert_control_point(
+    order: usize,
+    knots: &[f64],
+    cvs: &[f64],
+    rational: bool,
+    t: f64,
+) -> Option<InsertedKink> {
+    raise_knot(order, knots, cvs, rational, t, 1)
+}
+
+/// Inserts the knot at `t` up to `times` times, to multiplicity `degree` at most.
+fn raise_knot(
+    order: usize,
+    knots: &[f64],
+    cvs: &[f64],
+    rational: bool,
+    t: f64,
+    times: usize,
 ) -> Option<InsertedKink> {
     let (t0, t1) = crate::nearest::Nurbs::new(order, knots, cvs, rational)?.domain();
     if !t.is_finite() || t1 <= t0 {
@@ -130,14 +157,15 @@ pub fn insert_kink(
     full.push(knots[0]);
     full.extend_from_slice(knots);
     full.push(knots[knots.len() - 1]);
-    if multiplicity(&full, t) >= degree {
+    let held = multiplicity(&full, t);
+    if held >= degree {
         return Some(InsertedKink::AlreadySharp(t));
     }
     let mut points: Vec<[f64; 4]> = cvs
         .chunks_exact(4)
         .map(|h| [h[0], h[1], h[2], h[3]])
         .collect();
-    while multiplicity(&full, t) < degree {
+    for _ in 0..times.min(degree - held) {
         insert_knot_once(degree, &mut full, &mut points, t);
     }
     if !rational {
@@ -374,6 +402,45 @@ mod tests {
         let knots: Vec<f64> = (-2..7).map(f64::from).collect();
         for t in [0.25, 1.0, 3.75] {
             kinked(4, &knots, &h(&p, &[1.; 7]), false, t);
+        }
+    }
+
+    /// One knot more each time, up to the degree: the same curve, polynomial, rational and
+    /// periodic, checked at 200 parameters.
+    #[test]
+    fn a_control_point_is_added_one_at_a_time() {
+        use crate::nearest::Nurbs;
+        let knots = [0., 0., 0., 1., 3., 3., 3.];
+        let points = [ARCH[0], ARCH[1], [3., 5., 1.], ARCH[2], ARCH[3]];
+        let loop_points: Vec<[f64; 3]> = (0..7).map(|i| ARCH[i % 4]).collect();
+        let loop_knots: Vec<f64> = (-2..7).map(f64::from).collect();
+        for (knots, cvs, rational, t) in [
+            (&knots[..], h(&points, &[1.; 5]), false, 2.2),
+            (&knots[..], h(&points, &[1., 2., 0.5, 3., 1.]), true, 0.4),
+            (&loop_knots[..], h(&loop_points, &[1.; 7]), false, 0.25),
+        ] {
+            let first = Nurbs::new(4, knots, &cvs, rational).unwrap();
+            let (mut k, mut v) = (knots.to_vec(), cvs.clone());
+            for added in 1..=3 {
+                let Some(InsertedKink::Inserted { knots, cvs, .. }) =
+                    insert_control_point(4, &k, &v, rational, t)
+                else {
+                    panic!("no control point inserted at {t}")
+                };
+                assert_eq!(cvs.len(), v.len() + 4);
+                assert_eq!(knots.iter().filter(|x| **x == t).count(), added);
+                let now = Nurbs::new(4, &knots, &cvs, rational).unwrap();
+                assert_eq!(first.domain(), now.domain());
+                let (t0, t1) = first.domain();
+                for i in 0..200 {
+                    let s = t0 + (t1 - t0) * f64::from(i) / 199.0;
+                    let (p, q) = (first.point(s), now.point(s));
+                    assert!((0..3).all(|c| (p[c] - q[c]).abs() < 1e-9), "{s}");
+                }
+                (k, v) = (knots, cvs);
+            }
+            let full = insert_control_point(4, &k, &v, rational, t);
+            assert_eq!(full, Some(InsertedKink::AlreadySharp(t)));
         }
     }
 
