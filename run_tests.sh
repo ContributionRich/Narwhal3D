@@ -28,12 +28,26 @@ fi
 BLENDER="$RUNTIME_ROOT/blender"
 PYTHON="$RUNTIME_ROOT/5.2/python/bin/python3.13"
 
-[[ -x "$BLENDER" && -x "$PYTHON" ]] || {
-    echo "error: no runtime found at $ROOT/tools/blender-patched or $ROOT/tools/blender-5.2.2-linux-x64;" \
-         "run scripts/bootstrap_dev_linux.sh and scripts/setup_dev_native.sh" >&2
-    exit 2
-}
-[[ -n "$GATE_MODE" ]] || echo "runtime: $RUNTIME_ROOT"
+# NW_NO_BLENDER=1 (explicit, never inferred): run without the Blender runtime. Every suite that
+# needs it -- any argument naming a path under the runtime ($BLENDER, $PYTHON, its libraries), and every
+# suite of a Blender-app group (BLENDER_APP_GROUPS) -- is planned as `K`, printed as
+# "SKIPPED (no Blender runtime)" and never counted as passed; cargo and native suites run.
+NW_NO_BLENDER="${NW_NO_BLENDER:-0}"
+case "$NW_NO_BLENDER" in
+    0 | 1) export NW_NO_BLENDER ;;
+    *) echo "error: NW_NO_BLENDER must be 0 or 1: $NW_NO_BLENDER" >&2; exit 2 ;;
+esac
+if [[ "$NW_NO_BLENDER" == 0 ]]; then
+    [[ -x "$BLENDER" && -x "$PYTHON" ]] || {
+        echo "error: no runtime found at $ROOT/tools/blender-patched or $ROOT/tools/blender-5.2.2-linux-x64;" \
+             "run scripts/bootstrap_dev_linux.sh and scripts/setup_dev_native.sh," \
+             "or set NW_NO_BLENDER=1 to run only the suites that do not need Blender" >&2
+        exit 2
+    }
+    [[ -n "$GATE_MODE" ]] || echo "runtime: $RUNTIME_ROOT"
+else
+    [[ -n "$GATE_MODE" ]] || echo "runtime: none (NW_NO_BLENDER=1: Blender suites are skipped, not passed)"
+fi
 # Exact-Brep suites need the openNURBS helper; use the one scripts/setup_dev_native.sh built.
 DEV_BREP_WRITER="$ROOT/artifacts/brep-writer/linux-x86_64/brep_writer-linux-x86_64"
 if [[ -z "${NARWHAL3D_BREP_WRITER:-}" && -x "$DEV_BREP_WRITER" ]]; then
@@ -146,9 +160,28 @@ lean_skips() {
     fi
     return 1
 }
+# Suites of these groups test only the Blender-hosted app (the deletion branch drops them whole).
+BLENDER_APP_GROUPS=" gui gui-heavy gui-display gui-sweep history surfacing-sweep desktop-startup desktop mirror-app mirror-hosts "
+blender_skips() {
+    [[ "${NW_NO_BLENDER:-0}" == 1 ]] || return 1
+    local group=${GATE_CURRENT:-} arg
+    [[ "$BLENDER_APP_GROUPS" != *" $group "* && "$group" != blender-* ]] || return 0
+    for arg in "$@"; do
+        [[ "$arg" != *"$RUNTIME_ROOT/"* ]] || return 0
+    done
+    return 1
+}
 run() {
     local label=$1
     shift
+    if blender_skips "$@"; then
+        if [[ "${GATE_MODE:-}" == plan ]]; then
+            printf 'K\t%s\n' "$label" >> "$GATE_PLAN"
+        elif gate_live; then
+            printf '\nSKIPPED (no Blender runtime): %s\n' "$label"
+        fi
+        return 0
+    fi
     if lean_skips "$label"; then
         if [[ "${GATE_MODE:-}" == plan ]]; then
             printf 'K\t%s\n' "$label" >> "$GATE_PLAN"
@@ -1420,6 +1453,36 @@ for suite in "${BLENDER_SUITES[@]}"; do
     run "$suite" "$BLENDER" -b --factory-startup --python-exit-code 1 --python "$suite"
 done
 
+# Native GUI gate (no Blender): the native host on a private invisible screen, driven by real
+# X input -- create a Box, click-select, SaveAs, reopen in a fresh host -- asserting UI-ready,
+# key pixels, golden regions and the exact reopened solid (native/mouse_qa/bin/native-gate.sh).
+if command -v cargo >/dev/null 2>&1 && [[ -d "${OCCT_SOURCE:-}/src" && -d "${OCCT_LIBS:-}" ]] \
+    && command -v kwin_wayland >/dev/null 2>&1 && command -v Xwayland >/dev/null 2>&1; then
+    gate_group native-gui --after geometry-suites --uses heavy:shared
+    run "native GUI gate: mouse-qa assertion tests" cargo +1.95.0 test --release \
+        --manifest-path native/mouse_qa/Cargo.toml --locked --offline -- --test-threads=1
+    run "native GUI gate: mouse-qa build" cargo +1.95.0 build --release \
+        --manifest-path native/mouse_qa/Cargo.toml --locked --offline
+    run "native GUI gate: native host release build" \
+        env NARWHAL_HOST_REQUIRE_OPENNURBS=1 NARWHAL_HOSTDOC_REQUIRE_GEOMETRY_CORE=1 \
+        NARWHAL_OPENNURBS_TREE="$OBSERVER_WORK/rhino3dm-8.35.0" NARWHAL_OPENNURBS_BUILD="$OBSERVER_WORK/on-observe-pic" \
+        NARWHAL_GEOMETRY_CORE_DIR="$ROOT/native/geometry_core/target/release" \
+        NARWHAL_GEOMETRY_CORE_LIBRARY="$ROOT/native/geometry_core/target/release/libnarwhal_geometry_core.so" \
+        NARWHAL_OCCT_INCLUDE_DIR="$(ls -td "$ROOT"/native/geometry_core/target/release/build/narwhal-geometry-core-*/out/occt-include 2>/dev/null | head -1)" \
+        NARWHAL_OCCT_LIB_DIR="$OCCT_LIBS" \
+        NARWHAL_CONVERTER_SUPERVISOR="$ROOT/native/converter_supervisor/target/release/narwhal-converter-supervisor" \
+        LD_LIBRARY_PATH="$OCCT_LIBS:$ROOT/native/geometry_core/target/release" \
+        cargo +1.95.0 build --release --manifest-path native/narwhal_host/Cargo.toml --features exact,dialogs --locked --offline --jobs 2
+    run "native GUI gate: box, select, save, reopen (hidden display, goldens)" \
+        env NATIVE_BIN="$ROOT/native/narwhal_host/target/release/narwhal-host" \
+        MOUSE_QA="$ROOT/native/mouse_qa/target/release/mouse-qa" \
+        NW_LD="$OCCT_LIBS:$ROOT/native/geometry_core/target/release" \
+        NARWHAL_CONVERTER_SUPERVISOR="$ROOT/native/converter_supervisor/target/release/narwhal-converter-supervisor" \
+        native/mouse_qa/bin/native-gate.sh "$RUN_SCRATCH/native-gui"
+else
+    gate_note '\nSKIP: native GUI gate (needs cargo, the patched OCCT kernel, kwin_wayland and Xwayland)\n'
+fi
+
 if [[ -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
     # GUI slices run in file order; only the slices whose drivers take the heavy-build
     # lock exclusively hold heavy.
@@ -1489,7 +1552,7 @@ if [[ -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
         run "AI visible approval and fresh geometry round-trip" "$PYTHON" spike/test_ai_v7_visible.py --launch --target-dir "$AI_REVIEW_TARGET"
         run "AI close-test UI source binding" scripts/source_tools.sh ui-gate --library "$UI_CORE_LIBRARY"
         UI_CORE_SHA256=""  # hashed only where this process runs these suites (after the UI-core gate)
-        gate_live && UI_CORE_SHA256=$("$PYTHON" -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$UI_CORE_LIBRARY")
+        [[ "$NW_NO_BLENDER" == 1 ]] || ! gate_live || UI_CORE_SHA256=$("$PYTHON" -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$UI_CORE_LIBRARY")
         for close_case in close_review close_request; do
             run "AI actual window close: $close_case" "$PYTHON" -B spike/test_ai_v8_visible.py --launch \
                 --case "$close_case" --ui-library "$UI_CORE_LIBRARY" --ui-sha256 "$UI_CORE_SHA256"
