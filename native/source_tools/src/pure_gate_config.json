@@ -16,7 +16,6 @@
       "spike/test_native_admission_owned.py",
       "spike/test_numparse_owned.py",
       "spike/test_pure_core_packaging.py",
-      "spike/test_printwidths_owned.py",
       "spike/portfolio_review/test_metadata.py",
       "spike/test_native_coords.py",
       "spike/test_native_joinchain.py",

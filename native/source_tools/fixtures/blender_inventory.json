@@ -5463,11 +5463,6 @@
       "occurrence": 1
     },
     {
-      "file": "narwhal3d/printwidths.py",
-      "symbol": "bpy",
-      "occurrence": 1
-    },
-    {
       "file": "narwhal3d/rebuild_popup.py",
       "symbol": "bpy",
       "occurrence": 1
@@ -21626,16 +21621,6 @@
       "file": "spike/test_printdialog_layout.py",
       "symbol": "blf",
       "occurrence": 1
-    },
-    {
-      "file": "spike/test_printwidths_owned.py",
-      "symbol": "bpy",
-      "occurrence": 1
-    },
-    {
-      "file": "spike/test_printwidths_owned.py",
-      "symbol": "bpy",
-      "occurrence": 2
     },
     {
       "file": "spike/test_project_to_cplane_gui.py",

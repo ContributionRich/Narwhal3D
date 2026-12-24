@@ -54,10 +54,6 @@ def property_rows(selection):
     return rows
 
 
-# Descriptive alias for callers and focused tests.
-format_property_rows = property_rows
-
-
 #: Default band width in project logical pixels. UI design: a 280 px inspector made
 #: of a 72 px tab rail and the panel body.
 BAND_W = 280
