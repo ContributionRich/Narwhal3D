@@ -188,3 +188,20 @@ fn shortcuts_replace_a_running_command_like_todays_keymap() {
     assert_eq!(last(&a), "Unknown command: '40,10,0'  (type Help)");
     assert_eq!(a.scene.doc.objects.len(), 1);
 }
+
+/// QA run8 keys/during_command 06, MEASURED today: after the Ctrl+Alt+W chord
+/// (`SetDisplayMode Wireframe`), Space repeats the command by NAME (command_core REPEAT
+/// carries the name), so SetDisplayMode starts and asks for its mode (natively: not implemented yet).
+#[test]
+fn space_after_a_display_chord_repeats_the_command_name() {
+    use winit::keyboard::ModifiersState as M;
+    let mut a = four_views();
+    a.scene.active = 0;
+    press_key(&mut a, WKey::Character("w".into()), KeyCode::KeyW, M::CONTROL | M::ALT, None);
+    assert_eq!(last(&a), "Top: Wireframe");
+    press_key(&mut a, WKey::Named(NamedKey::Space), KeyCode::Space, M::empty(), Some(" "));
+    // The bare command's Mode prompt is not implemented natively yet and says so.
+    let t = a.hud.cmd.transcript();
+    assert_eq!(t.iter().filter(|l| *l == "Top: Wireframe").count(), 1, "{t:?}");
+    assert!(last(&a).starts_with("SetDisplayMode: type"), "{t:?}");
+}

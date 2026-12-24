@@ -156,6 +156,14 @@ impl App {
         }
         // Today's app echoes no "> name" for a shortcut; the command's help line shows.
         let mut c = self.run_name(command);
+        // MEASURED today (command_core REPEAT carries the command NAME; QA run8
+        // keys/during_command 06): Space after "SetDisplayMode Wireframe" repeats
+        // SetDisplayMode, which asks for its mode.
+        if let Some((name, _)) = command.split_once(' ') {
+            if self.hud.cmd.last_command().is_some_and(|l| l == command) {
+                self.hud.cmd.set_last(name);
+            }
+        }
         if c.geometry {
             self.scene.rebuild();
             c.upload = true;
