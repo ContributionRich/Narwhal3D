@@ -2112,6 +2112,16 @@ impl WelcomeApp {
         alpha
     }
 
+    /// Whether a pointer resting on (or moving over) the welcome holds its fade. Once the
+    /// runtime is ready its window covers the welcome, and X11 keeps reporting the last
+    /// hover position, so only a focused welcome counts then (OURS, run7 small_window /
+    /// splitters_window / resize_midcommand: a pointer left over the welcome during
+    /// startup pinned it behind the app for the whole session). Mere motion never
+    /// engages it; a press, wheel or key does.
+    fn attention_counts(&self, pointer: bool, focused: bool) -> bool {
+        pointer && (focused || !self.ready)
+    }
+
     /// eframe runs only `logic` (never `ui`) while the welcome is covered by the app, so
     /// a finished fade must hide the surface from here too (OURS, run7 small_window /
     /// splitters_window / resize_midcommand: the fade started but the hide lived in `ui`,
@@ -2382,13 +2392,14 @@ impl eframe::App for WelcomeApp {
         self.first_paint.get_or_insert_with(Instant::now);
         let ctx = ui.ctx().clone();
         let now = Instant::now();
-        let (pointer_over, interaction_started) = ctx.input(|input| {
+        let (pointer_over, interaction_started, focused, moved) = ctx.input(|input| {
+            let moved = input.events.iter().any(|event| {
+                matches!(event, egui::Event::PointerMoved(_) | egui::Event::MouseMoved(_))
+            });
             let interacted = input.events.iter().any(|event| {
                 matches!(
                     event,
-                    egui::Event::PointerMoved(_)
-                        | egui::Event::MouseMoved(_)
-                        | egui::Event::PointerButton { .. }
+                    egui::Event::PointerButton { .. }
                         | egui::Event::MouseWheel { .. }
                         | egui::Event::Touch { .. }
                         | egui::Event::Key { .. }
@@ -2396,9 +2407,14 @@ impl eframe::App for WelcomeApp {
                         | egui::Event::Paste(_)
                 )
             });
-            (input.pointer.hover_pos().is_some(), interacted)
+            (
+                input.pointer.hover_pos().is_some(),
+                interacted,
+                input.viewport().focused.unwrap_or(true),
+                moved,
+            )
         });
-        if pointer_over || interaction_started {
+        if self.attention_counts(pointer_over || moved, focused) || interaction_started {
             self.lifetime.note_attention(now, interaction_started);
         }
         let alpha_f = self.alpha(&ctx, now);
@@ -2905,6 +2921,13 @@ mod tests {
         assert!(app.fade_permitted(), "an informational note never pins the welcome");
         app.update_message = Some("Downloading update… 10%".into());
         assert!(!app.fade_permitted(), "real update work still holds it");
+        // A stale hover over the covered (unfocused) welcome no longer holds the fade
+        // once the runtime is ready; before readiness, and while focused, it does.
+        app.ready = false;
+        assert!(app.attention_counts(true, false));
+        app.ready = true;
+        assert!(!app.attention_counts(true, false), "a stale hover behind the app");
+        assert!(app.attention_counts(true, true));
         // Covered by the app, eframe runs only `logic`: a finished fade still hides it.
         app.hidden = false;
         let faded = Instant::now();
