@@ -105,6 +105,7 @@ pub mod linetype_table;
 pub mod loft;
 pub mod macro_parse;
 pub mod macro_plan;
+pub mod make_nonperiodic;
 pub mod mesh_sphere;
 mod metadata_ffi;
 pub mod nearest;

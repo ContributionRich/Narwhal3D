@@ -472,6 +472,12 @@ extern "C" {
 #define NC_EFFECT_CREATE_SWEEP2 67u
 #define NC_EFFECT_CREATE_ARC_BLEND 68u
 #define NC_EFFECT_CONVERT_TO_SINGLE_SPANS 89u
+/* MakeNonPeriodic (#1207): select periodic curves (DeleteInput option, default No); the host
+ * feeds each one with nc_session_feed_curve. nc_session_effect_names = the converted curves,
+ * nc_session_effect_curve = the clamped curve for each, point[] = {converted, unchanged,
+ * delete input}. APPLIED: revision > effect_revision, text = how many curves were added. */
+#define NC_COMMAND_MAKE_NON_PERIODIC 95u
+#define NC_EFFECT_MAKE_NON_PERIODIC 91u
 
 /* CrvDeviation: role 0/1 select first/second curve (option SubCrv), role 2 host feeds
  * both curves via nc_session_feed_curve, role 3 SubCrv picker active, role 4 markers

@@ -30,6 +30,7 @@ pub(super) fn handles(effect: &Effect) -> bool {
             | Effect::Extend(_)
             | Effect::ArcBlend(_)
             | Effect::ConvertToSingleSpans(_)
+            | Effect::MakeNonPeriodic(_)
             | Effect::Rigid { .. }
             | Effect::MarkCurvature { .. }
             | Effect::EvaluateUVPt(_)
@@ -586,6 +587,7 @@ impl App {
             Effect::Corner { chamfer, request } => self.corner(chamfer, request),
             Effect::ArcBlend(request) => self.arc_blend(request),
             Effect::ConvertToSingleSpans(request) => self.convert_to_single_spans(request),
+            Effect::MakeNonPeriodic(request) => self.make_nonperiodic(request),
             Effect::Join(names) => self.join(names),
             Effect::Offset(request) => self.offset(request),
             Effect::Split(request) => self.split(request),
@@ -1538,6 +1540,40 @@ impl App {
         };
         Ok((shown.unwrap_or_default(), true))
     }
+
+    /// MakeNonPeriodic (#1207): each clamped curve is added on its input's layer in its
+    /// input's colour, and the inputs are deleted when asked, in one record. APPLIED text:
+    /// how many curves were added.
+    fn make_nonperiodic(
+        &mut self,
+        r: narwhal_command_core::make_nonperiodic::MakeNonPeriodicRequest,
+    ) -> Result<(String, bool), String> {
+        let a = self
+            .history
+            .authority
+            .as_ref()
+            .ok_or("no document: edits need the native document")?;
+        let mut made = Vec::new();
+        for (name, curve) in r.names.iter().zip(&r.curves) {
+            let input = a
+                .doc
+                .object(self.id_named(name)?)
+                .ok_or_else(|| format!("no object {name}"))?;
+            let Geometry::Curve(c) = curve_of(curve)? else {
+                return Err("MakeNonPeriodic: the output is not a curve".into());
+            };
+            let mut object = a
+                .doc
+                .new_object(nurbs(&c)?.archive, input.attributes.layer)
+                .map_err(|e| e.message().to_string())?;
+            object.attributes.color_source = input.attributes.color_source;
+            object.attributes.color = input.attributes.color;
+            made.push(object);
+        }
+        let remove: &[String] = if r.delete_input { &r.names } else { &[] };
+        let added = self.commit_exact("MakeNonPeriodic", remove, Vec::new(), None, made)?;
+        Ok((added.len().to_string(), true))
+    }
 }
 
 /// A rounded rectangle as ONE exact closed degree-2 NURBS curve (OURS): each side a
@@ -1751,6 +1787,103 @@ mod tests {
     /// both lines trimmed to the tangent points, two exact tangent arcs added, ONE
     /// Undo record. The selection fills both object steps; the host feeds their exact
     /// data and the blend plans itself (the page's type-zero auto mode).
+    /// The document's curve `k` as stored: order, knots and control points.
+    fn stored(a: &super::App, k: usize) -> crate::document::NurbsCurve {
+        match &a.scene.doc.objects[k].geometry {
+            Geometry::Curve(c) => c.clone(),
+            other => panic!("not a curve: {other:?}"),
+        }
+    }
+
+    /// MakeNonPeriodic (#1207): Curve's Close makes a periodic cubic; the clamped copy has
+    /// the same shape and starts and ends on its own control points. One Undo each time.
+    #[test]
+    fn make_nonperiodic_clamps_a_closed_curve_and_one_undo_restores_it() {
+        assert!(
+            narwhal_host_document::opennurbs_available(),
+            "this test needs the openNURBS document and must not skip"
+        );
+        let mut a = app();
+        typed(&mut a, "Curve\n0,0,0\n6,0,0\n6,6,0\n0,6,0\nClose\n");
+        let (name, before) = (names(&a), stored(&a, 0));
+        assert_eq!((name.len(), before.order), (1, 4), "{}", last(&a));
+        let domain = (before.knots[2], before.knots[before.knots.len() - 3]);
+        assert!(
+            before.knots[0] < domain.0,
+            "a periodic curve is not clamped"
+        );
+        // The input gets its own colour, and another layer becomes the current one.
+        let attributes = |a: &super::App, k: usize| {
+            let auth = a.history.authority.as_ref().unwrap();
+            let id = narwhal_host_document::Id(a.scene.doc.objects[k].id);
+            auth.doc.object(id).unwrap().attributes.clone()
+        };
+        let input = narwhal_host_document::Id(a.scene.doc.objects[0].id);
+        let auth = a.history.authority.as_mut().unwrap();
+        let settings = auth.doc.layers()[0].clone();
+        let mut object = auth.doc.object(input).unwrap().clone();
+        object.attributes.color_source = 1;
+        object.attributes.color = [200, 30, 40, 255];
+        let mut tx = auth.doc.begin("Set up");
+        tx.replace_object(object).unwrap();
+        let other = tx.add_layer_path("Other", &settings).unwrap();
+        tx.commit();
+        auth.set_current_layer(other).unwrap();
+
+        typed(&mut a, &format!("MakeNonPeriodic\n{}\n\n", name[0]));
+        assert!(
+            last(&a).contains("Made 1 curve(s) non-periodic; input kept"),
+            "{}",
+            last(&a)
+        );
+        assert_eq!(names(&a).len(), 2);
+        assert_eq!(names(&a)[0], name[0]);
+        let (source, copy) = (attributes(&a, 0), attributes(&a, 1));
+        assert_ne!(copy.layer, other, "not the current layer");
+        assert_eq!(copy.layer, source.layer);
+        assert_eq!((copy.color_source, copy.color), (1, [200, 30, 40, 255]));
+        let after = stored(&a, 1);
+        let end = after.knots.len() - 3;
+        assert_eq!(after.knots[..3], [domain.0; 3]);
+        assert_eq!(after.knots[end..], [domain.1; 3]);
+        let shape = |c: &crate::document::NurbsCurve, t: f64| {
+            narwhal_pure_core::nearest::Nurbs::new(c.order, &c.knots, &c.cvs, c.rational)
+                .unwrap()
+                .point(t)
+        };
+        for i in 0..=100 {
+            let t = domain.0 + (domain.1 - domain.0) * f64::from(i) / 100.0;
+            assert!(near(shape(&before, t), shape(&after, t)), "at {t}");
+        }
+        // By hand: a uniform cubic starts at (P0 + 4 P1 + P2) / 6 of its first three points.
+        let first: Vec<f64> = (0..3)
+            .map(|k| (before.cvs[k] + 4.0 * before.cvs[4 + k] + before.cvs[8 + k]) / 6.0)
+            .collect();
+        assert!(near(ends(&a, 1).0, [first[0], first[1], first[2]]));
+
+        // The new curve is already non-periodic: reported, and nothing changes.
+        let made = names(&a)[1].clone();
+        typed(&mut a, &format!("MakeNonPeriodic\n{made}\n\n"));
+        assert!(last(&a).contains("already non-periodic"), "{}", last(&a));
+        assert_eq!(names(&a).len(), 2);
+
+        typed(&mut a, "Undo\n");
+        assert_eq!(names(&a), name, "one Undo removes the new curve");
+
+        typed(
+            &mut a,
+            &format!("MakeNonPeriodic\nDeleteInput\n{}\n\n", name[0]),
+        );
+        assert!(last(&a).contains("input deleted"), "{}", last(&a));
+        assert_eq!(names(&a).len(), 1);
+        assert_ne!(names(&a), name);
+        assert_eq!(stored(&a, 0).cvs, after.cvs);
+        typed(&mut a, "Undo\n");
+        assert_eq!(names(&a), name, "one Undo brings the input back");
+        assert_eq!(stored(&a, 0).cvs, before.cvs);
+        assert_eq!(stored(&a, 0).knots, before.knots);
+    }
+
     #[test]
     fn arc_blend_trims_both_lines_and_adds_two_exact_arcs_in_one_undo() {
         let (mut a, l1, l2) = corner();
