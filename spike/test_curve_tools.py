@@ -155,36 +155,6 @@ for key in ("fillet", "chamfer", "split", "trim", "intersect"):
 # ===========================================================================
 # Fillet / Chamfer (command_core fillet.rs owns the policy and the geometry)
 # ===========================================================================
-# Chamfer
-# ===========================================================================
-print("\n-- Chamfer --")
-ctx = FakeCtx()
-ctx.add(line((0, 0, 0), (10, 0, 0)), "LX")
-ctx.add(line((0, 0, 0), (0, 10, 0)), "LY")
-c, msgs, done = drive(ctx, "chamfer", ["Distances", "2", "3", "LX", "LY"])
-proto = commands.COMMANDS.get("chamfer")
-check(proto is not None and type(proto)().prompt.startswith("Select first curve to chamfer"),
-      "Chamfer's prompt is the reference CAD application's `Select first curve to chamfer`")
-check(len(msgs) > 1 and (msgs[1] or "") == "" and c is not None
-      and "First chamfer distance" in (c.steps[0][0] if c.steps else ""
-                                       ) or done,
-      "Distances asks the reference CAD application's `First chamfer distance` / `Second chamfer distance`")
-segs = [g for g in ctx.geoms() if g.IsLinear()]
-cut = [g for g in segs if ends(g) == {(2.0, 0.0, 0.0), (0.0, 3.0, 0.0)}]
-check(done and len(cut) == 1,
-      f"chamfer 2,3: the cut runs (2,0) -> (0,3) -- the FIRST distance on the FIRST curve "
-      f"({[sorted(ends(g)) for g in segs]})")
-check(ctx.geom_by_name("LX") is None and len(ctx.geoms()) == 3,
-      "...and the inputs were trimmed to it")
-c, msgs, done = drive(ctx, "chamfer", ["Distances", "-1"])
-check("negative" in last(msgs), f"a negative distance is refused ({last(msgs)!r})")
-
-# ===========================================================================
-# Fillet / Chamfer on the native session (command_core fillet.rs; the default)
-# ===========================================================================
-print("\n-- Fillet / Chamfer (native) --")
-del os.environ[commands.PYTHON_FILLET_ENV]
-=======
 print("\n-- Fillet / Chamfer --")
 check(type(commands.COMMANDS["fillet"])().prompt.startswith("Select first curve to fillet")
       and type(commands.COMMANDS["chamfer"])().prompt.startswith("Select first curve to chamfer"),
