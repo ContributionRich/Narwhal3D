@@ -131,10 +131,6 @@ def path_problem(path):
     return _rpc('path_problem', path=path)
 
 
-def runtime_archive_problem(blob):
-    return _rpc('runtime_archive_problem', blob=blob)
-
-
 def _scan(name, path, blob):
     try:
         return _rpc(name, path=path, blob=blob)
@@ -144,10 +140,6 @@ def _scan(name, path, blob):
 
 def legacy_scan_bytes(path, blob):
     return _scan('legacy_scan_bytes', path, blob)
-
-
-def code_provenance_scan(path, blob):
-    return _scan('code_provenance_scan', path, blob)
 
 
 def frozen_dxf23_scan(path, blob):
@@ -168,10 +160,6 @@ def frozen_nearest_scan(path, blob):
 
 def frozen_json_scan(path, blob):
     return _scan('frozen_json_scan', path, blob)
-
-
-def frozen_data_scan(path, blob):
-    return _scan('frozen_data_scan', path, blob)
 
 
 def require_root_commit(root, ref):

@@ -34,10 +34,8 @@ _load("narwhal3d.options", "narwhal3d/options.py")
 commands = _load("narwhal3d.commands", "narwhal3d/commands.py")
 from narwhal3d import kernel  # noqa: E402
 from narwhal3d.kernel import occt_backend as ob  # noqa: E402
-import os as _os_transforms  # noqa: E402
-# The transform family is native by default; this suite drives the Python protocol (the
-# NARWHAL_PYTHON_TRANSFORMS=1 revert path) because its fake context has no Undo/document.
-_os_transforms.environ.setdefault("NARWHAL_PYTHON_TRANSFORMS", "1")
+# Drive the Python protocol the native transform sessions hand off to (no Undo/document here).
+commands._NativeTransformFamily._native_enabled = lambda self: False
 
 checks = []
 
@@ -994,7 +992,6 @@ p = c.prompt
 c2, _m, _d = drive("fillet", [], ctx)
 check("ExtendArcsBy=Arc  ExtendOtherCurvesBy=Line  Dynamic=No" in p and "Radius=2" in c2.prompt,
       f"R5: Fillet shows the measured option values; Radius is sticky ({c2.prompt!r})")
-type(commands.COMMANDS["fillet"])._sticky_radius[0] = 1.0
 c, msg, done = drive("chamfer", [], ctx)
 p0 = c.prompt
 c.feed("Distances", ctx)
@@ -1008,7 +1005,6 @@ check("( Distances=1,1  Join=No" in p0 and p1 == "First chamfer distance <1.000>
       and p2 == "Second chamfer distance <2.000>" and "Distances=2,3" in p3
       and "Distances=2,3" in c2.prompt,
       f"R5: Chamfer 'Distances=1,1', the measured sub-prompts, sticky 2,3 ({p1!r}, {p2!r}, {c2.prompt!r})")
-type(commands.COMMANDS["chamfer"])._sticky_distances[:] = [1.0, 1.0]
 
 # --- R5 Extend: boundary objects, or a typed length; then the curves ---------------------
 print("-- R5 Extend --")

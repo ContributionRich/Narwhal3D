@@ -19,9 +19,8 @@ Where every fact below comes from
   ``documentproperties/units.htm``: "The default unit system is millimeters,
   and the default tolerance is 0.01 millimeters."
 * **The scale factors** -- the SI/metre definitions each unit is built from
-  (1 inch = 25.4 mm exactly, 1 nautical mile = 1852 m exactly, etc.). These are
-  the standard definitions, not the reference CAD application-specific constants; see the inline note on
-  each that is not an exact metre prefix.
+  (1 inch = 25.4 mm exactly, 1 nautical mile = 1852 m exactly, etc.); see
+  ``UNIT_SYSTEM_MM`` in ``native/pure_core/src/numparse.rs``.
 * **The angle-tolerance default is application-defined.** The same help page documents the
   *angle tolerance* setting but states no default value, so the value used here
   is a documented choice, not a the reference CAD application-measured one -- see
@@ -58,20 +57,6 @@ NON_UNITS = frozenset({"None", "Unset"})
 RUNTIME_UNITS = frozenset({"CustomUnits"})
 
 #: Scale factor: how many MILLIMETRES one unit of `name` is.
-#:
-#: The metre-prefix entries are exact (a metre is a metre). The imperial and
-#: specialised ones use their standard definitions:
-#:   inch          25.4 mm           (exact, by definition)
-#:   yard          3 inches          (exact)
-#:   mile          5280 feet         (exact)
-#:   nautical mile 1852 m            (exact, by definition)
-#:   printer point 1/72 inch         (exactly 25.4/72 mm)
-#:   printer pica  1/12 inch         (exactly 25.4/12 mm)
-#:   micron/micron 1e-6 m, mil/mil  1/1000 inch, microinch 1e-6 inch
-#:   astronomical unit, lightyear, parsec -- their IAU values (the lightyear and
-#:     parsec use the exact metre values of the second and the light-year);
-#:     see each inline note.
-#:
 # Fixed scales and angle factors have one numeric definition, in Rust.
 # Python retains public names and host/model admission, not duplicate values.
 _UNIT_SCALE_NAMES = UNIT_MEMBERS[1:25]
@@ -285,7 +270,7 @@ def document_tolerance(model=None):
 
     `model` when given, else the app's open document (`narwhal3d.state.app_state.model`,
     looked up -- never imported -- so pure modules stay pure), else the documented default
-    (0.01). Previously, `arclength`, `nearest`, `extend`, and `project`
+    (0.01). Previously, arc length, `nearest`, `extend`, and `project`
     autoclose and Join all read `default_tolerances()["absolute_tolerance_mm"]` -- 0.01 in
     an INCH model too, i.e. 0.254 mm, 25x looser than the 0.01 mm meant, and blind to any
     tolerance the user set in DocumentProperties.

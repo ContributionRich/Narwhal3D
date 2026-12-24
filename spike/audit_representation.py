@@ -418,14 +418,13 @@ row("cap_planar_holes(no recipe)", "mesh: nothing to convert",
         r3.Cylinder(r3.Circle(2.0), 5.0).ToBrep(False, False)).brep)
 
 try:
-    offsetm = _load("narwhal3d.offset", "narwhal3d/offset.py")
-    _so = offsetm.surface_offset(bridge.make_loft(_C1, _C2), 1.0)
-    row("offset.surface_offset(ruled)", "analytic surface",
-        lambda: getattr(_so, "curve", None), closure="n/a")
-    print(f"    [surface_offset reports exact={getattr(_so, 'exact', '?')} "
-          f"max_deviation={getattr(_so, 'max_deviation', '?')}]")
+    nearestm = _load("narwhal3d.native_nearest", "narwhal3d/native_nearest.py")
+    _so, _dev, _within = nearestm.surface_offset_fit(
+        bridge.make_loft(_C1, _C2), 1.0, 1e-2, 6)
+    row("surface_offset_fit(ruled)", "analytic surface", lambda: _so, closure="n/a")
+    print(f"    [surface_offset_fit reports deviation={_dev} within={_within}]")
 except Exception as e:  # noqa: BLE001
-    ROWS.append(("offset.surface_offset", "-", "LOAD FAILED", 0, 0, None, "n/a",
+    ROWS.append(("surface_offset_fit", "-", "LOAD FAILED", 0, 0, None, "n/a",
                  repr(e)[:44]))
 
 try:
@@ -545,28 +544,20 @@ crow("make_rounded_rectangle (corner)", True,
          [(0, 0, 0), (4, 0, 0), (4, 3, 0), (0, 3, 0)], 1.0).SegmentCurve(0))
 
 # --- OPERATIONS on a circle: the real test. Each must stay smooth. -------
-# `curve_offset` returns an `offset.OffsetResult` carrying its OWN `exact` flag -- the
+# `offset_curve` returns the curve with its OWN `exact` flag -- the
 # project was already tracking offset honesty, which is the right instinct; this just
 # checks the curve as well.
-_off = bridge.curve_offset(CIRC, 1.0)
-crow("curve_offset(circle).curve", True, lambda: getattr(_off, "curve", None))
-print(f"    [curve_offset reports exact={getattr(_off, 'exact', '?')} "
+_off = bridge.offset_curve(CIRC, 1.0)
+crow("offset_curve(circle).curve", True, lambda: getattr(_off, "curve", None))
+print(f"    [offset_curve reports exact={getattr(_off, 'exact', '?')} "
       f"max_deviation={getattr(_off, 'max_deviation', '?')}]")
 crow("split_curve(circle)", True,
      lambda: bridge.split_curve(CIRC, [LINE])[0]
      if bridge.split_curve(CIRC, [LINE]) else None)
 crow("trim_curve(circle)", True,
      lambda: (bridge.trim_curve(CIRC, [LINE], (5.0, -5.0, 0.0)) or [None])[0])
-crow("fillet_curves(two lines).curve", True,
-     lambda: bridge.fillet_curves(
-         r3.LineCurve(r3.Point3d(0, 0, 0), r3.Point3d(10, 0, 0)),
-         r3.LineCurve(r3.Point3d(10, 0, 0), r3.Point3d(10, 10, 0)), 2.0).curve)
-# A CHAMFER is a straight cut across a corner -- a line is the CORRECT answer here,
-# unlike a fillet, whose blend is an arc.
-crow("chamfer_curves(two lines).curve", False,
-     lambda: bridge.chamfer_curves(
-         r3.LineCurve(r3.Point3d(0, 0, 0), r3.Point3d(10, 0, 0)),
-         r3.LineCurve(r3.Point3d(10, 0, 0), r3.Point3d(10, 10, 0)), 2.0, 2.0).curve)
+# Fillet and Chamfer results come from command_core: spike/test_curve_tools.py checks the
+# fillet stays a true arc in the document.
 crow("join_curves(2 lines)", False,
      lambda: (bridge.join_curves(
          [("a", r3.LineCurve(r3.Point3d(0, 0, 0), r3.Point3d(5, 0, 0)).ToNurbsCurve()),

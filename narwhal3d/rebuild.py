@@ -21,9 +21,9 @@ import math
 import rhino3dm as r3
 
 try:                                  # normal import, inside the addon package
-    from . import arclength, nearest
+    from . import native_arclength, nearest
 except ImportError:                   # support direct module loading
-    import arclength
+    import native_arclength
     import nearest
 
 MAX_DEGREE = 11
@@ -52,7 +52,7 @@ def _xyz(p):
 
 def _samples(curve, m, closed):
     """``[(original_parameter, point)]`` at `m` positions uniform in ARC LENGTH."""
-    length = arclength.PreparedLength(curve)
+    length = native_arclength.PreparedLength(curve)
     total = length.total
     count = m if closed else m + 1
     inner = iter(length.parameters_at([total * i / m for i in range(1, m)]))

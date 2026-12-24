@@ -80,7 +80,8 @@ fn parse_lines(text: &str) -> Vec<(String, String)> {
 /// The supervising start `--launch` ends with.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Handover {
-    /// `true`: `entry` is the native host, started with only the forwarded arguments.
+    /// `true`: `runtime` is the native host. `entry` (the welcome) still shows first and
+    /// supervises it with `--native-host`, as the Blender route does (P-H9).
     pub native: bool,
     pub entry: PathBuf,
     pub runtime: PathBuf,
@@ -129,14 +130,13 @@ fn hand_over(h: Handover) -> i32 {
 /// The command a [`Handover`] runs.
 fn handover_command(h: &Handover) -> std::process::Command {
     let mut c = std::process::Command::new(&h.entry);
-    if !h.native {
-        c.arg("--runtime")
-            .arg(&h.runtime)
-            .arg("--bootstrap")
-            .arg(&h.bootstrap)
-            .arg("--");
+    c.arg("--runtime").arg(&h.runtime);
+    if h.native {
+        c.arg("--native-host");
+    } else {
+        c.arg("--bootstrap").arg(&h.bootstrap);
     }
-    c.args(&h.forwarded);
+    c.arg("--").args(&h.forwarded);
     c
 }
 
@@ -176,6 +176,7 @@ pub fn native_host(root: &Path, platform: &str, arch: &str) -> Option<PathBuf> {
 /// host, `Ok(Some(Err(1)))` selected but not built (reported), `Err` an unknown value.
 pub fn native_start(
     env: &impl Fn(&str) -> Option<String>,
+    welcome: &Path,
     root: &Path,
     platform: &str,
     arch: &str,
@@ -193,8 +194,8 @@ pub fn native_start(
     };
     Ok(Some(Ok(Handover {
         native: true,
-        entry,
-        runtime: PathBuf::new(),
+        entry: welcome.to_path_buf(),
+        runtime: entry,
         bootstrap: PathBuf::new(),
         forwarded: forwarded.to_vec(),
     })))
@@ -300,7 +301,14 @@ fn run_inner(
         println!("[narwhal3d] desktop integration is not implemented for {platform} source builds");
         return Ok(0);
     }
-    if let Some(start) = native_start(env, Path::new(&root), &platform, &arch, forwarded)? {
+    let welcome = match &entry {
+        Some(entry) => entry.clone(),
+        None => {
+            std::env::current_exe().map_err(|e| format!("cannot locate the welcome entry: {e}"))?
+        }
+    };
+    if let Some(start) = native_start(env, &welcome, Path::new(&root), &platform, &arch, forwarded)?
+    {
         let _ = std::io::stdout().flush();
         return Ok(match start {
             Ok(h) => handover(h),
@@ -329,12 +337,7 @@ fn run_inner(
             }
         }
     }
-    let entry = match entry {
-        Some(entry) => entry,
-        None => {
-            std::env::current_exe().map_err(|e| format!("cannot locate the welcome entry: {e}"))?
-        }
-    };
+    let entry = welcome;
     let _ = std::io::stdout().flush();
     Ok(handover(Handover {
         native: false,
@@ -599,7 +602,14 @@ mod tests {
         let go = |host: Option<&str>| {
             let host = host.map(str::to_string);
             let env = move |k: &str| (k == "NARWHAL3D_HOST").then(|| host.clone()).flatten();
-            native_start(&env, r, "windows", "x86_64", &[OsString::from("m.3dm")])
+            native_start(
+                &env,
+                Path::new("/welcome"),
+                r,
+                "windows",
+                "x86_64",
+                &[OsString::from("m.3dm")],
+            )
         };
         assert!(
             matches!(go(Some("native")), Ok(Some(Err(1)))),
@@ -611,16 +621,32 @@ mod tests {
         let packaged = r.join("runtime/windows-x86_64/bin/narwhal-host.exe");
         exec(packaged.clone());
         let h = go(Some("native")).unwrap().unwrap().unwrap();
-        assert_eq!((h.native, &h.entry), (true, &packaged));
+        assert_eq!((h.native, &h.runtime), (true, &packaged));
+        assert_eq!(
+            h.entry,
+            Path::new("/welcome"),
+            "the welcome shows first (P-H9)"
+        );
         let dev = r.join("artifacts/narwhal_host/windows-x86_64/narwhal-host.exe");
         exec(dev.clone());
         let h = go(Some("native")).unwrap().unwrap().unwrap();
-        assert_eq!(h.entry, dev, "the development build first");
+        assert_eq!(h.runtime, dev, "the development build first");
         let args: Vec<_> = handover_command(&h)
             .get_args()
             .map(|a| a.to_owned())
             .collect();
-        assert_eq!(args, ["m.3dm"], "only the launcher's arguments");
+        let dev_s = dev.into_os_string();
+        assert_eq!(
+            args,
+            [
+                "--runtime".into(),
+                dev_s,
+                "--native-host".into(),
+                "--".into(),
+                "m.3dm".into()
+            ],
+            "the welcome supervises the native host with only the launcher's arguments"
+        );
         let b = Handover {
             native: false,
             entry: "/entry".into(),

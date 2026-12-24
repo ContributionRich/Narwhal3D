@@ -766,7 +766,7 @@ fn malformed_input_is_refused_by_name() {
     assert_eq!(s.query(&q2), Err(QueryError::InvalidRadius));
 }
 
-// -- round 2: ellipse axis Quads, control points, self Int, one-shot, SmartTrack ----
+// -- second pass: ellipse axis Quads, control points, self Int, one-shot, SmartTrack ----
 
 /// An ellipse with semi-axes 3 (along u) and 1 (along v), rotated by `ang`.
 fn ellipse(ang: f64) -> Geometry {

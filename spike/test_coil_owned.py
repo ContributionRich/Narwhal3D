@@ -1,4 +1,4 @@
-"""Required coil host-adapter smoke: live curve_from_plan, loader/ABI/symbol/output faults.
+"""Required coil host-adapter smoke: live plan_curve, loader/ABI/symbol/output faults.
 
 Full 33-case bit-exact numeric parity (Linux & Windows MSVC), analytic helix deviation,
 C1 continuity, flat spiral, and loose-span checks live in Rust (`coil_golden.rs`,
@@ -30,7 +30,6 @@ def load(name):
 
 
 native = load("native_coil")
-coil = load("coil")
 
 
 def doubles(text):
@@ -53,36 +52,37 @@ def raises(kind, message, fn):
 
 
 def _helix_case():
-    src = ROOT / "native/pure_core/tests/fixtures"
-    fname = "coil_windows_msvc.txt" if sys.platform == "win32" else "coil_numeric.txt"
-    for name in (fname, "coil_numeric.txt"):
-        for line in (src / name).read_text().splitlines():
-            if line.startswith("helix|"):
-                f = line.split("|")
-                v = doubles(f[1])
-                args = (v[:3], v[3:6], v[6:9], *v[9:12], bool(v[12]), v[13], bool(v[14]))
-                ans = (doubles(f[3]), doubles(f[4]), int(f[5]), doubles(f[6])[0])
-                return args, ans
+    # One portable answer on every platform (coil_numeric.portable leaves this row as is).
+    fixture = ROOT / "native/pure_core/tests/fixtures/coil_numeric.txt"
+    for line in fixture.read_text().splitlines():
+        if line.startswith("helix|"):
+            f = line.split("|")
+            v = doubles(f[1])
+            args = (v[:3], v[3:6], v[6:9], *v[9:12], bool(v[12]), v[13], bool(v[14]))
+            ans = (doubles(f[3]), doubles(f[4]), int(f[5]), doubles(f[6])[0])
+            return args, ans
     raise AssertionError("missing helix fixture row")
 
 
 def main():
     args, expected = _helix_case()
-    for force in (False, True):
-        actual = coil.plan(*args, force_native=force)
-        assert packed(actual) == packed(expected)
-        if getattr(coil, "r3", None) is not None:
-            curve = coil.curve_from_plan(actual)
-            assert curve.IsValid and curve.Degree == 3 and not curve.IsPolyline()
-    assert not hasattr(coil, "python_plan") and not hasattr(coil, "_native_plan")
-    assert not hasattr(coil, "_NATIVE_MIN_SPANS")
-    assert coil.MAX_TURNS == 1000.0 and coil.MAX_SPANS_PER_TURN == 96
+    actual = native.plan(*args)
+    assert packed(actual) == packed(expected)
+    if importlib.util.find_spec("rhino3dm") is not None:
+        curve = native.plan_curve(actual)
+        assert curve.IsValid and curve.Degree == 3 and not curve.IsPolyline()
+        assert not curve.IsRational and tuple(curve.Knots.ToList()) == expected[1]
+        points = [c for p in curve.Points for c in (p.X, p.Y, p.Z, p.W)]
+        assert points == [c for i in range(0, len(expected[0]), 3)
+                          for c in (*expected[0][i:i + 3], 1.0)]
+    assert not (ROOT / "narwhal3d/coil.py").exists()  # retired (#1298)
+    assert native.MAX_TURNS == 1000.0 and native.MAX_SPANS_PER_TURN == 96
 
     for point_index in range(3):
         for bad in ((), (0.0, 1.0), (0.0, 1.0, 2.0, 3.0)):
             malformed = list(args)
             malformed[point_index] = bad
-            raises(ValueError, "coil parameters must be finite", lambda: coil.plan(*malformed))
+            raises(ValueError, "coil parameters must be finite", lambda: native.plan(*malformed))
 
     real_fn = native._coil_binding()
     with tempfile.TemporaryDirectory() as scratch:
@@ -90,7 +90,7 @@ def main():
         with patch.dict(os.environ, {"NARWHAL_PURE_CORE": missing}):
             native._reset_for_tests()
             for _ in range(2):
-                raises(RuntimeError, "required coil native library", lambda: coil.plan(*args))
+                raises(RuntimeError, "required coil native library", lambda: native.plan(*args))
         present = Path(scratch) / "stale-library"
         present.touch()
         ver = lambda v: types.SimpleNamespace(narwhal_pure_core_abi_version=lambda: v)
@@ -98,7 +98,7 @@ def main():
             with patch.dict(os.environ, {"NARWHAL_PURE_CORE": str(present)}), \
                     patch.object(native.ctypes, "CDLL", return_value=stale):
                 native._reset_for_tests()
-                raises(RuntimeError, "required coil native library", lambda: coil.plan(*args))
+                raises(RuntimeError, "required coil native library", lambda: native.plan(*args))
         good = types.SimpleNamespace(narwhal_pure_core_abi_version=lambda: 1,
                                      narwhal_pure_core_coil_plan=real_fn)
 
@@ -109,16 +109,16 @@ def main():
         with patch.dict(os.environ, {"NARWHAL_PURE_CORE": str(present)}), \
                 patch.object(native.ctypes, "CDLL", side_effect=loading_library):
             native._reset_for_tests()
-            assert packed(coil.plan(*args)) == packed(expected)
+            assert packed(native.plan(*args)) == packed(expected)
     native._reset_for_tests()
-    assert packed(coil.plan(*args)) == packed(expected)
+    assert packed(native.plan(*args)) == packed(expected)
 
     for code, kind, message in ((-2, ValueError, "axis and radial direction must be non-zero"),
                                 (-4, ValueError, "requested coil tolerance was not achieved"),
                                 (-3, RuntimeError, "invalid plan"),
                                 (0, RuntimeError, "invalid plan")):
         with patch.object(native, "_coil_binding", return_value=lambda *a, c=code: c):
-            raises(kind, message, lambda: coil.plan(*args))
+            raises(kind, message, lambda: native.plan(*args))
 
     def fake_plan(damage):
         def invoke(*call):
@@ -144,7 +144,7 @@ def main():
     for damage in ("pole_capacity", "knot_capacity", "spans", "deviation", "tolerance",
                    "nonfinite_pole", "knot_order", "knot_start", "knot_end"):
         with patch.object(native, "_coil_binding", return_value=fake_plan(damage)):
-            raises(RuntimeError, "invalid plan", lambda: coil.plan(*args))
+            raises(RuntimeError, "invalid plan", lambda: native.plan(*args))
     print("PASS: coil host-adapter smoke (exact helix, malformed triples, loader/ABI/symbol/output faults)")
 
 

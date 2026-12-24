@@ -1,5 +1,5 @@
 //! Curve tools the host runs itself: Points, Lines, EvaluatePt, CloseCrv, MatchCrvDir,
-//! InsertKnot and JoinCopy.
+//! InsertKnot, InsertKink (#1209) and JoinCopy.
 //!
 //! Ported from `narwhal3d/commands.py` (PointsCmd, LinesCmd, EvaluatePtCmd, CloseCrvCmd,
 //! MatchCrvDirCmd, InsertKnotCmd, JoinCopyCmd): the same prompts, options, defaults,
@@ -24,6 +24,7 @@ pub(super) enum Kind {
     CloseCrv,
     MatchCrvDir,
     InsertKnot,
+    InsertKink,
     JoinCopy,
     Radius,
     Diameter,
@@ -31,13 +32,14 @@ pub(super) enum Kind {
     Dir,
 }
 
-const NAMES: [(&str, Kind); 11] = [
+const NAMES: [(&str, Kind); 12] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
     ("CloseCrv", Kind::CloseCrv),
     ("MatchCrvDir", Kind::MatchCrvDir),
     ("InsertKnot", Kind::InsertKnot),
+    ("InsertKink", Kind::InsertKink),
     ("JoinCopy", Kind::JoinCopy),
     ("Radius", Kind::Radius),
     ("Diameter", Kind::Diameter),
@@ -63,7 +65,7 @@ pub(super) struct EvaluateOptions {
 pub(super) struct Running {
     kind: Kind,
     points: Vec<P3>,
-    /// MatchCrvDir: the curve to match (step 1 done). InsertKnot: the curve.
+    /// MatchCrvDir: the curve to match (step 1 done). InsertKnot, InsertKink: the curve.
     first: Option<hd::Id>,
     reported: usize,
     /// CloseCrv options.
@@ -442,6 +444,11 @@ impl Kind {
                 "Point on curve to add knot. Press Enter when done:"
             }
             Kind::InsertKnot => "Select curve or surface for knot insertion:",
+            // NEW (OURS prompts, #1209).
+            Kind::InsertKink if r.first.is_some() => {
+                "Point on curve to add kink. Press Enter when done:"
+            }
+            Kind::InsertKink => "Select curve for kink insertion:",
             Kind::JoinCopy => "Select objects to join:",
             Kind::Radius | Kind::Diameter if r.select_curve && r.limit.is_none() => "Select curve:",
             Kind::Radius => "Select point on curve for radius measurement. Press Enter when done:",
@@ -462,7 +469,7 @@ impl Kind {
     }
     fn wants_points(self, r: &Running) -> bool {
         matches!(self, Kind::Points | Kind::Lines | Kind::EvaluatePt)
-            || (self == Kind::InsertKnot && r.first.is_some())
+            || (matches!(self, Kind::InsertKnot | Kind::InsertKink) && r.first.is_some())
             || (self == Kind::Distribute && r.first.is_some() && !r.asking_spacing)
             || (matches!(self, Kind::Radius | Kind::Diameter)
                 && (!r.select_curve || r.limit.is_some()))
@@ -509,6 +516,16 @@ fn yes(value: Option<String>, current: bool) -> Option<bool> {
     }
 }
 
+/// The curve tool typed in full. InsertKink (#1209) has no catalog row, so without this
+/// Tab would hand the name to the catalog, whose fuzzy match is `InsertKnot`.
+pub(super) fn exact_name(typed: &str) -> Option<&'static str> {
+    let word = typed.trim().trim_start_matches(['_', '-']);
+    NAMES
+        .iter()
+        .find(|(n, _)| n.eq_ignore_ascii_case(word))
+        .map(|(n, _)| *n)
+}
+
 impl App {
     /// Starts a curve tool by name.
     pub(super) fn curve_tool_command(&mut self, word: &str) -> Option<Changed> {
@@ -547,7 +564,7 @@ impl App {
             // preselect_names = 1: a preselection answers the object step at once.
             Kind::CloseCrv if !ids.is_empty() => return Some(self.close_curves(&r, &ids)),
             Kind::JoinCopy if !ids.is_empty() => return Some(self.join_copy(&ids)),
-            Kind::InsertKnot if !ids.is_empty() => r.first = Some(ids[0]),
+            Kind::InsertKnot | Kind::InsertKink if !ids.is_empty() => r.first = Some(ids[0]),
             // Distribute stores the set in `first` (non-None: at the Direction step).
             Kind::Distribute if !ids.is_empty() => {
                 r.first = Some(ids[0]);
@@ -581,10 +598,15 @@ impl App {
     }
 
     fn ask_curve_tool(&mut self) {
-        let Some(r) = &self.crv_tool else { return };
-        let text = prompt(r.kind.base_prompt(r), &r.kind.options(r));
+        // MEASURED today (QA run8 mouse/buttons_nav 01): the step's prompt shows on the
+        // prompt line (`session_prompt`), never as a history line.
         self.sync();
-        self.hud.cmd.message(text);
+    }
+
+    /// The running tool's prompt, for the prompt line.
+    pub(super) fn curve_tool_prompt(&self) -> Option<String> {
+        let r = self.crv_tool.as_ref()?;
+        Some(prompt(r.kind.base_prompt(r), &r.kind.options(r)))
     }
 
     pub(super) fn curve_tool_end(&mut self, msg: String, changed: bool) -> Changed {
@@ -621,12 +643,29 @@ impl App {
         self.curve_tool_end("Cancelled".into(), changed)
     }
 
+    /// Esc. MEASURED today (buttons_nav 02): "Lines cancelled", the controller's
+    /// "<name> cancelled" (`Machine::cancel`).
+    pub(super) fn curve_tool_escape(&mut self) -> Changed {
+        let name = self.crv_tool.as_ref().map_or("", |r| r.kind.name());
+        let changed = self
+            .crv_tool
+            .as_ref()
+            .and_then(Running::dir_session)
+            .is_some_and(|d| d.committed);
+        self.curve_tool_end(format!("{name} cancelled"), changed)
+    }
+
     /// A viewport click: a point for the point steps, else an object for the set steps.
     pub(super) fn curve_tool_click(&mut self, x: f64, y: f64) -> Changed {
         let r = self.crv_tool.as_ref().expect("running");
         if r.kind.wants_points(r) {
             return match self.snapped(x, y) {
-                Some(s) => self.curve_tool_point(s.point),
+                Some(s) => {
+                    self.hud
+                        .cmd
+                        .message(format!("> {}", super::world_pick_text(s.point)));
+                    self.curve_tool_point(s.point)
+                }
                 None => Changed::default(),
             };
         }
@@ -636,7 +675,7 @@ impl App {
         if r.kind == Kind::Dir {
             return self.dir_click(k);
         }
-        let single = matches!(r.kind, Kind::InsertKnot)
+        let single = matches!(r.kind, Kind::InsertKnot | Kind::InsertKink)
             || (r.kind == Kind::MatchCrvDir && r.first.is_none());
         if single {
             let id = hd::Id(self.scene.doc.objects[k as usize].id);
@@ -723,6 +762,10 @@ impl App {
                 let id = r.first.expect("curve chosen");
                 self.insert_knots_at(id, Some(q))
             }
+            Kind::InsertKink => {
+                let id = r.first.expect("curve chosen");
+                self.insert_kink_at(id, q)
+            }
             Kind::Radius | Kind::Diameter => self.radius_at(q),
             // NEW Direction pick: two points, the direction constrained to the CPlane.
             Kind::Distribute if r.points.is_empty() => {
@@ -786,7 +829,7 @@ impl App {
                 self.ask_curve_tool();
                 quiet()
             }
-            Kind::InsertKnot => {
+            Kind::InsertKnot | Kind::InsertKink => {
                 r.first = Some(ids[0]);
                 self.scene.selected.clear();
                 if r.midpoints {
@@ -861,7 +904,7 @@ impl App {
                 Kind::EvaluatePt | Kind::Radius | Kind::Diameter if r.reported > 0 => {
                     self.curve_tool_end(String::new(), false)
                 }
-                Kind::InsertKnot => self.curve_tool_end(String::new(), false),
+                Kind::InsertKnot | Kind::InsertKink => self.curve_tool_end(String::new(), false),
                 _ => self.curve_tool_cancel(),
             };
         }
@@ -1415,6 +1458,63 @@ impl App {
         self.curve_tool_say(format!("{name}: knot{s} inserted at {shown}"), out != c)
     }
 
+    /// InsertKink (#1209): the knot closest to `at` raised to full multiplicity, exactly
+    /// (`narwhal_pure_core::nurbs_kinks::insert_kink`), as ONE Undo record; the loop then
+    /// asks for the next point. A point that is a kink already, or an end of the curve,
+    /// is reported and changes nothing.
+    fn insert_kink_at(&mut self, id: hd::Id, at: P3) -> Changed {
+        use narwhal_pure_core::nurbs_kinks::{insert_kink, InsertedKink};
+        let name = self.label_of(id);
+        let c = match self.geometry_of(id) {
+            Some(Geometry::Curve(c)) if nurbs(&c).is_some() => c,
+            None => return self.curve_tool_end(format!("No object named '{name}'"), false),
+            _ => {
+                return self.curve_tool_end(
+                    format!("InsertKink: '{name}' is not a curve; nothing changed"),
+                    false,
+                )
+            }
+        };
+        let n = nurbs(&c).expect("checked");
+        let t = narwhal_pure_core::nearest::search(&n, at, is_closed(&c)).t;
+        let shown = narwhal_pure_core::coords_message::py_format_g;
+        let (t, knots, cvs) = match insert_kink(c.order, &c.knots, &c.cvs, c.rational, t) {
+            Some(InsertedKink::Inserted { t, knots, cvs }) => (t, knots, cvs),
+            Some(InsertedKink::AlreadySharp(t)) => {
+                return self.curve_tool_say(
+                    format!("{name}: already sharp at {}; nothing changed", shown(t)),
+                    false,
+                )
+            }
+            Some(InsertedKink::AtEnd(_)) => {
+                return self.curve_tool_say(
+                    format!("{name}: a kink cannot go at the end of the curve; nothing changed"),
+                    false,
+                )
+            }
+            None => {
+                return self.curve_tool_end(
+                    format!("InsertKink: '{name}' has invalid curve data; nothing changed"),
+                    false,
+                )
+            }
+        };
+        let display = self.display_name(id).expect("listed");
+        let r = self.history.modify(&mut self.scene.doc, &[display], |g| {
+            *g = Geometry::Curve(NurbsCurve {
+                knots: knots.clone(),
+                cvs: cvs.clone(),
+                ..c.clone()
+            });
+            Ok(())
+        });
+        self.scene.rebuild();
+        if let Err(e) = r {
+            return self.curve_tool_end(format!("InsertKink: {e}"), false);
+        }
+        self.curve_tool_say(format!("{name}: kink inserted at {}", shown(t)), true)
+    }
+
     fn unit_code(&self) -> u32 {
         self.history
             .authority
@@ -1847,6 +1947,7 @@ mod tests {
 
     fn said(a: &App, line: &str) -> bool {
         a.hud.cmd.transcript().iter().any(|l| l.starts_with(line))
+            || a.prompts_seen.iter().any(|l| l.starts_with(line))
     }
 
     fn curve(a: &App, k: usize) -> NurbsCurve {
@@ -2077,6 +2178,99 @@ mod tests {
         assert!(a.crv_tool.is_none());
         typed(&mut a, "Undo\n");
         assert_eq!(curve(&a, 0).cvs.len() / 4, 10, "one Undo per insertion");
+    }
+
+    /// InsertKink (#1209): a smooth cubic arch gets a control point of its own where it was
+    /// picked, keeps its shape, and one Undo brings back the exact original.
+    #[test]
+    fn insert_kink_keeps_the_shape_and_one_undo_restores_it() {
+        assert!(
+            hd::opennurbs_available(),
+            "this test needs the openNURBS document and must not skip"
+        );
+        let mut a = app();
+        typed(&mut a, "Curve\n0,0,0\n0,6,0\n6,6,0\n6,0,0\n\n");
+        let before = curve(&a, 0);
+        assert_eq!((before.order, before.cvs.len() / 4), (4, 4));
+        let id = a.scene.doc.objects[0].id_string();
+
+        typed(&mut a, "InsertKink\n");
+        assert!(said(&a, "Select curve for kink insertion:"));
+        typed(&mut a, &format!("{id}\n"));
+        assert!(said(
+            &a,
+            "Point on curve to add kink. Press Enter when done:"
+        ));
+        // The arch's middle, by hand: (0 + 3 * 6 + 3 * 6 + 0) / 8 = 4.5 high.
+        typed(&mut a, "3,4.5,0\n");
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(t.contains(": kink inserted at "), "{t}");
+        let after = curve(&a, 0);
+        let want = [[0., 3.], [1.5, 4.5], [3., 4.5], [4.5, 4.5], [6., 3.]];
+        assert_eq!(after.cvs.len() / 4, 7, "{t}");
+        for (k, p) in want.iter().enumerate() {
+            let cv = &after.cvs[4 * (k + 1)..4 * (k + 2)];
+            assert!(
+                dist([cv[0], cv[1], cv[2]], [p[0], p[1], 0.]) < 1e-6,
+                "{cv:?}"
+            );
+        }
+        let (n0, n1) = (nurbs(&before).unwrap(), nurbs(&after).unwrap());
+        assert_eq!(n0.domain(), n1.domain());
+        let (t0, t1) = n0.domain();
+        let inner = |k: &&f64| **k > t0 && **k < t1;
+        let kink: Vec<f64> = after.knots.iter().filter(inner).copied().collect();
+        assert_eq!(kink, [kink[0]; 3], "multiplicity is the degree");
+        for i in 0..=100 {
+            let s = t0 + (t1 - t0) * f64::from(i) / 100.0;
+            assert!(
+                dist(n0.point(s), n1.point(s)) < 1e-9,
+                "shape changed at {s}"
+            );
+        }
+
+        // The loop goes on: the same point is a kink now, and an end takes none.
+        typed(&mut a, "3,4.5,0\n");
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(t.contains(": already sharp at "), "{t}");
+        typed(&mut a, "0,-1,0\n");
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(
+            t.contains("a kink cannot go at the end of the curve"),
+            "{t}"
+        );
+        assert_eq!(curve(&a, 0), after, "neither changed the curve");
+        typed(&mut a, "\n");
+        assert!(a.crv_tool.is_none());
+
+        typed(&mut a, "Undo\n");
+        assert_eq!(curve(&a, 0), before, "one Undo, the exact original");
+    }
+
+    /// Tab on the whole name starts InsertKink, not its catalog neighbour InsertKnot.
+    #[test]
+    fn tab_on_insert_kink_does_not_start_insert_knot() {
+        let mut a = app();
+        typed(&mut a, "insertkink\t");
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(said(&a, "> InsertKink"), "{t}");
+        assert!(!t.contains("InsertKnot"), "{t}");
+    }
+
+    #[test]
+    fn insert_kink_refuses_an_object_that_is_not_a_curve() {
+        assert!(
+            hd::opennurbs_available(),
+            "this test needs the openNURBS document and must not skip"
+        );
+        let mut a = app();
+        typed(&mut a, "Point\n1,2,0\n");
+        let id = a.scene.doc.objects[0].id_string();
+        typed(&mut a, &format!("InsertKink\n{id}\n1,2,0\n"));
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(t.contains("is not a curve; nothing changed"), "{t}");
+        assert!(a.crv_tool.is_none());
+        assert_eq!(a.scene.doc.objects.len(), 1);
     }
 
     #[test]
@@ -2323,6 +2517,37 @@ mod tests {
         typed(&mut a, "Undo\n");
         assert!((start_x(&a, 2.0) - 8.0).abs() < 1e-12);
         assert!((start_x(&a, 1.0) - 2.0).abs() < 1e-12);
+    }
+
+    /// MEASURED in today's app (mouse_qa geom_ptp_dist): circles r=1 at x=20, 23, 40,
+    /// SelCrv, Distribute, XAxis -> "Distributed 3 item(s) along XAxis (Gap; moved 1)";
+    /// the gap is (41 - 19 - 6) / 2 = 8, so the middle circle's centre lands at x=30.
+    #[test]
+    fn distribute_circles_like_today() {
+        let mut a = app();
+        for x in [20, 23, 40] {
+            typed(&mut a, &format!("Circle\n{x},0,0\n1\n"));
+        }
+        typed(&mut a, "SelCrv\nDistribute\nXAxis\n");
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(
+            said(&a, "Distributed 3 item(s) along XAxis (Gap; moved 1)"),
+            "{t}"
+        );
+        let doc = &a.history.authority.as_ref().unwrap().doc;
+        let mut centres: Vec<f64> = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .map(|o| doc.exact_bounds(hd::Id(o.id)).unwrap())
+            .map(|b| (b[0] + b[3]) / 2.0)
+            .collect();
+        centres.sort_by(f64::total_cmp);
+        assert_eq!(centres.len(), 3);
+        for (c, want) in centres.iter().zip([20.0, 30.0, 40.0]) {
+            assert!((c - want).abs() < 1e-9, "{centres:?}");
+        }
     }
 
     #[test]

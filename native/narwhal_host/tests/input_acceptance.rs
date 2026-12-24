@@ -55,7 +55,10 @@ fn middle_popup_does_not_select_or_create_geometry() {
     let mut buttons = Buttons::default();
     buttons.press(Button::Middle, 300.0, 200.0, 0.0);
     assert_eq!(buttons.release(Button::Middle, 80.0), Release::MiddleClick);
+    // The default MMB mode: a click does nothing; the popup is the MRU mode's.
     a.middle_click();
+    assert!(a.hud.choose_popup.is_none());
+    a.recent_commands_popup();
     let (_, rows) = a.hud.choose_popup.as_ref().expect("recent-command popup");
     assert!(rows.iter().any(|r| r == "Line"));
     assert!(a.scene.selected.is_empty());

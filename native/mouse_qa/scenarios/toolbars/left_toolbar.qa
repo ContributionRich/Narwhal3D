@@ -1,0 +1,129 @@
+# Hover each left-toolbar button (tooltip), then press-and-hold the flyout ones.
+step tb-0-0
+move 24 230
+sleep 900
+snap 01-hover-r0c0
+step tb-0-1
+move 62 230
+sleep 900
+snap 02-hover-r0c1
+step tb-0-2
+move 100 230
+sleep 900
+snap 03-hover-r0c2
+step tb-1-0
+move 24 268
+sleep 900
+snap 04-hover-r1c0
+step tb-1-1
+move 62 268
+sleep 900
+snap 05-hover-r1c1
+step tb-1-2
+move 100 268
+sleep 900
+snap 06-hover-r1c2
+step tb-2-0
+move 24 306
+sleep 900
+snap 07-hover-r2c0
+step tb-2-1
+move 62 306
+sleep 900
+snap 08-hover-r2c1
+step tb-2-2
+move 100 306
+sleep 900
+snap 09-hover-r2c2
+step tb-3-0
+move 24 344
+sleep 900
+snap 10-hover-r3c0
+step tb-3-1
+move 62 344
+sleep 900
+snap 11-hover-r3c1
+step tb-3-2
+move 100 344
+sleep 900
+snap 12-hover-r3c2
+step tb-4-0
+move 24 382
+sleep 900
+snap 13-hover-r4c0
+step tb-4-1
+move 62 382
+sleep 900
+snap 14-hover-r4c1
+step tb-4-2
+move 100 382
+sleep 900
+snap 15-hover-r4c2
+step tb-5-0
+move 24 420
+sleep 900
+snap 16-hover-r5c0
+step tb-5-1
+move 62 420
+sleep 900
+snap 17-hover-r5c1
+step tb-5-2
+move 100 420
+sleep 900
+snap 18-hover-r5c2
+step tb-6-0
+move 24 458
+sleep 900
+snap 19-hover-r6c0
+step tb-6-1
+move 62 458
+sleep 900
+snap 20-hover-r6c1
+step tb-6-2
+move 100 458
+sleep 900
+snap 21-hover-r6c2
+step tb-7-0
+move 24 496
+sleep 900
+snap 22-hover-r7c0
+step tb-7-1
+move 62 496
+sleep 900
+snap 23-hover-r7c1
+step tb-7-2
+move 100 496
+sleep 900
+snap 24-hover-r7c2
+step tb-8-0
+move 24 534
+sleep 900
+snap 25-hover-r8c0
+step tb-8-1
+move 62 534
+sleep 900
+snap 26-hover-r8c1
+step tb-8-2
+move 100 534
+sleep 900
+snap 27-hover-r8c2
+step tb-9-0
+move 24 572
+sleep 900
+snap 28-hover-r9c0
+step tb-9-1
+move 62 572
+sleep 900
+snap 29-hover-r9c1
+step tb-9-2
+move 100 572
+sleep 900
+snap 30-hover-r9c2
+step flyout
+move 100 230
+sleep 200
+down 1
+sleep 900
+snap 99-hold-flyout
+up 1
+key Escape

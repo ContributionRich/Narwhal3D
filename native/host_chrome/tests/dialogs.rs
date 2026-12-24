@@ -163,3 +163,23 @@ fn the_units_dialog_returns_units_and_tolerance() {
     assert_eq!(press(&mut d, at_text(&ops, "Cancel")), Outcome::Cancelled);
     assert_eq!(key(&mut d, DialogKey::Escape), Outcome::Cancelled);
 }
+
+/// MEASURED today's modal scrim (rebuild_popup.py `_palette`; a Save-changes pair took
+/// a viewport pixel 240 -> 171): rgb(18, 27, 41) at 31 % in Light, a darkening, never
+/// the lightening APP_BG wash.
+#[test]
+fn the_modal_scrim_darkens_like_today() {
+    let mut d = Dialog::question("Save changes to Untitled?", "");
+    let ops = paint(&mut d);
+    let scrim = ops
+        .iter()
+        .find_map(|o| match o {
+            PaintOp::Rect { color, .. } => Some(*color),
+            _ => None,
+        })
+        .expect("a scrim");
+    let want = [18.0 / 255.0, 27.0 / 255.0, 41.0 / 255.0, 0.31];
+    for k in 0..4 {
+        assert!((scrim[k] as f64 - want[k]).abs() < 0.01, "{scrim:?}");
+    }
+}

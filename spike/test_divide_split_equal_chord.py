@@ -23,7 +23,7 @@ def test_divide_cmd_with_undo():
         print("SKIP: test_divide_cmd_with_undo (rhino3dm not installed in this Python)")
         return
 
-    from narwhal3d import arclength, commands, nearest
+    from narwhal3d import native_arclength, commands, nearest
     from narwhal3d.model import NarwhalModel
     from narwhal3d.undo import UndoStack
 
@@ -108,7 +108,7 @@ def test_divide_cmd_with_undo():
     ]
     assert all(abs(c - 5.0) < 1e-9 for c in chords[:-1]), f"chords={chords}"
     assert chords[-1] < 5.0 - 1e-3, f"rem={chords[-1]}"
-    assert abs(sum(arclength.length_of(p) for p in pieces) - 10.0 * math.pi) < 1e-9
+    assert abs(sum(native_arclength.length_of(p) for p in pieces) - 10.0 * math.pi) < 1e-9
     for i in range(len(pieces) - 1):
         a, b = pieces[i].PointAtEnd, pieces[i + 1].PointAtStart
         assert math.dist((a.X, a.Y, a.Z), (b.X, b.Y, b.Z)) < 1e-9
@@ -118,7 +118,7 @@ def test_divide_cmd_with_undo():
     assert ctx.undo.undo(ctx.model.snapshot(), restore=ctx.model.restore) is not None
     restored = list(ctx.model.file.Objects)
     assert len(restored) == 1
-    assert abs(arclength.length_of(restored[0].Geometry) - 10.0 * math.pi) < 1e-9
+    assert abs(native_arclength.length_of(restored[0].Geometry) - 10.0 * math.pi) < 1e-9
 
     # DeleteRemainder=Yes drops the 7th piece.
     ctx2, msg2, done2 = _run_semi(["Split=Yes", "DeleteRemainder=Yes", "EqualChordLength", "5"])
@@ -173,7 +173,7 @@ def test_divide_cmd_with_undo():
     # A high-curvature, non-uniform cubic: every point on the curve, arc spacing exact.
     wiggle = r3.NurbsCurve.Create(False, 3, [r3.Point3d(*c) for c in (
         (0, 0, 0), (1, 6, 0), (1.5, -6, 1), (3, 6, 0), (3.2, -5, -1), (6, 0, 0))])
-    total = arclength.length_of(wiggle)
+    total = native_arclength.length_of(wiggle)
     pts = _points(wiggle, ["5"])
     assert len(pts) == 6, pts
     params = []
@@ -183,7 +183,7 @@ def test_divide_cmd_with_undo():
         assert math.dist(p, (q.X, q.Y, q.Z)) < 1e-9, (p, q)
         params.append(t)
     for k, t in enumerate(params):
-        s = arclength.length_of(wiggle, wiggle.Domain.T0, t)
+        s = native_arclength.length_of(wiggle, wiggle.Domain.T0, t)
         assert abs(s - total * k / 5) < 1e-9, (k, s, total)
     # An arc or circle stored as an arc is split into arcs: the pieces keep their class.
     ctx = _Ctx()
@@ -198,7 +198,7 @@ def test_divide_cmd_with_undo():
     pieces = [o.Geometry for o in ctx.model.file.Objects]
     assert done and len(pieces) == 4, msg
     assert all(isinstance(p, r3.ArcCurve) for p in pieces), [type(p) for p in pieces]
-    assert all(abs(arclength.length_of(p) - 2.5 * math.pi) < 1e-9 for p in pieces)
+    assert all(abs(native_arclength.length_of(p) - 2.5 * math.pi) < 1e-9 for p in pieces)
 
     # SubCrv: the shared picker chooses part of a 10-unit line; the session divides only that
     # part and refuses Split while it is in use.

@@ -4,7 +4,7 @@ use narwhal_platform_host::instance::{claim, Role};
 use std::time::{Duration, Instant};
 #[test]
 fn b6_actual_second_executable_forwards_native_path_exits_zero_without_display() {
-    let directory = std::env::temp_dir().join(format!("nw-host-handoff-{}", std::process::id()));
+    let directory = std::env::temp_dir().join(format!("nw-host-file-pass-{}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
     let Role::Primary(receiver) = claim(&directory).unwrap() else {
         panic!("primary")
@@ -29,6 +29,8 @@ fn b6_actual_second_executable_forwards_native_path_exits_zero_without_display()
         .arg(&relative)
         .current_dir(&directory)
         .env("NARWHAL_HOST_INSTANCE_DIR", &directory)
+        // A direct start would hand over to a welcome built beside the host.
+        .env("NARWHAL3D_NO_WELCOME", "1")
         .env_remove("DISPLAY")
         .env_remove("WAYLAND_DISPLAY")
         .spawn()
@@ -44,7 +46,7 @@ fn b6_actual_second_executable_forwards_native_path_exits_zero_without_display()
         if start.elapsed() > Duration::from_secs(8) {
             let _ = child.kill();
             let _ = child.wait();
-            panic!("no handoff");
+            panic!("no file passed on");
         }
         std::thread::sleep(Duration::from_millis(5));
     };

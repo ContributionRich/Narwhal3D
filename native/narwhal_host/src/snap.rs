@@ -81,6 +81,38 @@ pub fn plane_point(camera: &Camera, x: f64, y: f64) -> Option<P3> {
     (t > 0.0).then(|| [0, 1, 2].map(|i| o[i] + d[i] * t))
 }
 
+/// The point on the axis `(origin, dir)` closest to the ray `(o, d)` (MEASURED
+/// `cplane.ray_axis_point`); `None` when the ray is parallel to the axis, which carries no
+/// distance along it.
+pub fn ray_axis_point(o: P3, d: P3, origin: P3, dir: P3) -> Option<P3> {
+    let len = dot(dir, dir).sqrt();
+    if !(len > 1e-15) {
+        return None;
+    }
+    let u = dir.map(|v| v / len);
+    let w = [o[0] - origin[0], o[1] - origin[1], o[2] - origin[2]];
+    let (a, b, c) = (dot(d, d), dot(d, u), 1.0);
+    let denom = a * c - b * b;
+    if denom.abs() < 1e-12 * a.max(1.0) {
+        return None;
+    }
+    let t = (a * dot(u, w) - b * dot(d, w)) / denom;
+    t.is_finite()
+        .then(|| [0, 1, 2].map(|i| origin[i] + u[i] * t))
+}
+
+/// `p` moved to the nearest multiple of `spacing` along the axis (`_grid_snap_axis_point`).
+pub fn grid_along_axis(p: P3, origin: P3, dir: P3, spacing: f64) -> P3 {
+    let len = dot(dir, dir).sqrt();
+    if !(len > 1e-15) {
+        return p;
+    }
+    let u = dir.map(|v| v / len);
+    let t = dot([p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]], u);
+    let t = (t / spacing).round() * spacing;
+    [0, 1, 2].map(|i| origin[i] + u[i] * t)
+}
+
 fn curve_ends(c: &NurbsCurve) -> [P3; 2] {
     // Clamped NURBS (openNURBS' convention for every curve this host reads or makes):
     // the end points are the first and last control points.
@@ -107,6 +139,37 @@ pub fn visible(camera: &Camera, occluder: Option<&Shaded>, p: P3) -> bool {
         return true;
     }
     !crate::pick::blocked(shaded, e, u, dist * (1.0 - VISIBLE_TOLERANCE))
+}
+
+/// [`visible`] for an object snap on object `owner` (index in the document): a point
+/// hidden only by its OWN object's faces still snaps. MEASURED today osnap.py snaps by
+/// screen distance alone (run5 transform/*: a box's bottom corner under its own top face
+/// in shaded Top snaps to w0,0,0); a point hidden behind ANOTHER object stays hidden
+/// (OURS, the shaded-mode depth test).
+pub fn snap_visible(camera: &Camera, occluder: Option<&Shaded>, p: P3, owner: Option<u32>) -> bool {
+    let Some(shaded) = occluder else {
+        return true;
+    };
+    let (e, u) = camera.ray_to(p);
+    let dist = (0..3).map(|i| (p[i] - e[i]).powi(2)).sum::<f64>().sqrt();
+    if dist < 1e-12 {
+        return true;
+    }
+    let limit = dist * (1.0 - VISIBLE_TOLERANCE);
+    // The nearest face of any OTHER object along the ray decides.
+    let mut nearest_other: Option<f64> = None;
+    for (k, tri) in shaded.triangles.iter().enumerate() {
+        if Some(shaded.owner[k]) == owner {
+            continue;
+        }
+        let [a, b, c] = tri.map(|i| shaded.positions[i as usize]);
+        if let Some(t) = crate::pick::ray_triangle(e, u, a, b, c) {
+            if nearest_other.is_none_or(|n| t < n) {
+                nearest_other = Some(t);
+            }
+        }
+    }
+    nearest_other.is_none_or(|t| t >= limit)
 }
 
 /// Object snap candidates: point objects and curve / brep edge end points (block
@@ -228,7 +291,12 @@ pub fn snap(
             project: settings.project,
         };
         if let Ok(Some(hit)) = snapper(doc, exact).query(&q) {
-            if visible(camera, occluder, hit.on_object) {
+            let owner = doc
+                .objects
+                .iter()
+                .position(|o| u128::from_le_bytes(o.id) == hit.object)
+                .map(|k| k as u32);
+            if snap_visible(camera, occluder, hit.on_object, owner) {
                 return Some(Snapped {
                     point: hit.point,
                     kind: Some(SnapKind::Osnap(hit.mode)),

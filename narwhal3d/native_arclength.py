@@ -1,18 +1,17 @@
-"""Rust inversion of arc length (`arclength.PreparedLength`), the only route.
+"""Arc length and point at arc length of a curve, both measured in Rust (the only route).
 
-Rust repeats the retired `arclength._invert` on the prepared span table, evaluating
-the curve from its `Encode()` record with its class's own openNURBS evaluator
-(NurbsCurve, ArcCurve, LineCurve, PolylineCurve, PolyCurve), so each parameter is
-bit-identical to the retired route (frozen on Linux/glibc). A curve Rust does not read
-is refused by name (`ArcLengthRefused`); a missing library raises
-`NativeArcLengthError`. The parameters are positions along an existing curve; this never
-changes document geometry.
+Rust reads the curve's `Encode()` record (NurbsCurve, ArcCurve, LineCurve, PolylineCurve,
+PolyCurve), integrates its speed between its breaks and finds the parameter at a length
+on that same table. A whole curve that openNURBS itself reads as a line or an arc keeps
+openNURBS's closed form, as the retired Python route did. A curve Rust does not read is refused by name (`ArcLengthRefused`); a
+missing library raises `NativeArcLengthError`. This never changes document geometry.
 """
 from __future__ import annotations
 
 import array
 import base64
 import ctypes
+import math
 import os
 from pathlib import Path
 import sys
@@ -21,11 +20,17 @@ import threading
 _ENV = "NARWHAL_PURE_CORE"
 #: `out_status` values
 DONE = 0
-OUTSIDE = 2
+#: Rust's length table (`TABLE_HEADER` in arclength.rs): start, end, length, whether it is a
+#: closed form, the nodes and the weights of the rule; then the breaks and the running sums.
+GL_ORDER = 24
+TABLE_HEADER = 4 + 2 * GL_ORDER
+#: Ends this close to the curve's own are its ends (`PARAM_EPS` in arclength.rs).
+_PARAM_EPS = 1e-12
 _lock = threading.Lock()
 _signature = None
 _binding = None
 _length_binding = None
+_table_binding = None
 _native_calls = 0
 _LENGTH_REASONS = {
     -10: "invalid order or control point count",
@@ -39,6 +44,11 @@ _LENGTH_REASONS = {
     -18: "non-finite derivative",
     -19: "non-finite arc length",
 }
+_TABLE_REASONS = {
+    1: "not a 3-D curve Rust reads",
+    -4: "its length is not a finite number",
+    -5: "the range is outside the curve",
+}
 
 
 def _nurbs_data():
@@ -47,6 +57,16 @@ def _nurbs_data():
     except ImportError:          # loaded standalone (tests / probes)
         import nurbs_data
     return nurbs_data
+
+
+def _units():
+    try:
+        from . import units
+    except ImportError:          # loaded standalone (tests / probes)
+        import units
+    return units
+
+
 _D = ctypes.POINTER(ctypes.c_double)
 
 
@@ -65,7 +85,7 @@ def _library_name():
 
 
 def _arclength_binding():
-    global _signature, _binding, _length_binding
+    global _signature, _binding, _length_binding, _table_binding
     explicit = os.environ.get(_ENV)
     signature = explicit or "<packaged>"
     if _signature == signature and _binding is not None:
@@ -79,6 +99,7 @@ def _arclength_binding():
             lib = ctypes.CDLL(str(path))
             fn = lib.narwhal_pure_core_parameters_at_lengths_record
             lfn = lib.narwhal_pure_core_nurbs_length_sum
+            tfn = lib.narwhal_pure_core_curve_length_table_record_v1
         except (AttributeError, OSError) as exc:
             raise NativeArcLengthError(f"pure-core arc-length export unavailable at {path}: {exc}") from exc
         fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_double, ctypes.c_double,
@@ -90,7 +111,11 @@ def _arclength_binding():
         lfn.argtypes = [ctypes.c_size_t, _Z, _Z, _D, ctypes.c_size_t,
                         _Z, _D, ctypes.c_size_t, ctypes.POINTER(ctypes.c_ubyte), _D]
         lfn.restype = ctypes.c_int32
-        _signature, _binding, _length_binding = signature, fn, lfn
+        tfn.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_ubyte, ctypes.c_double,
+                        ctypes.c_double, _D, ctypes.c_size_t, _Z]
+        tfn.restype = ctypes.c_int32
+        _length_binding, _table_binding = lfn, tfn
+        _signature, _binding = signature, fn
         return fn
 
 
@@ -140,46 +165,126 @@ def _doubles(values):
     return buf, (ctypes.c_double * len(buf)).from_buffer(buf)
 
 
-class PackedTable:
-    """One prepared curve's record and span table as ctypes arrays, packed once."""
-
-    __slots__ = ("args", "kind", "_keep")
-
-    def __init__(self, curve, table, nodes, weights):
-        record = base64.b64decode(curve.Encode()["data"])
-        table_knots, c_table = _doubles(table.knots)
-        cum, c_cum = _doubles(table.cum)
-        nodes, c_nodes = _doubles(nodes)
-        weights, c_weights = _doubles(weights)
-        self._keep = (record, table_knots, cum, nodes, weights)
-        self.kind = type(curve).__name__
-        self.args = (record, len(record), float(table.t0), float(table.t1),
-                     c_table, len(table_knots), c_cum, float(table.total), int(table.exact),
-                     c_nodes, c_weights, len(nodes))
+def _record(curve):
+    """The curve's own record, as Rust reads it."""
+    try:
+        return base64.b64decode(curve.Encode()["data"])
+    except Exception as exc:  # noqa: BLE001 -- the SDK could not write this curve
+        raise ArcLengthRefused(f"arc length: this {type(curve).__name__} has no record: {exc}") from exc
 
 
-def pack(curve, table, nodes, weights):
-    """The packing of a prepared curve for :func:`parameters_at`."""
+def _table(curve, span=None):
+    """Rust's length table of `curve`, whole or over `span`, as one array of doubles."""
     _arclength_binding()
-    return PackedTable(curve, table, nodes, weights)
-
-
-def parameters_at(packed, lengths, tolerance):
-    """``[(t, inside)]`` for each of `lengths`; ``inside`` is False (and `t` NaN) for a
-    length outside the curve, which the caller refuses by name."""
-    global _native_calls
-    fn = _arclength_binding()
-    values, c_values = _doubles(float(s) for s in lengths)
-    n = len(values)
-    out, c_out = _doubles(bytes(8 * n))
-    status = (ctypes.c_ubyte * n)()
-    code = fn(*packed.args, float(tolerance), c_values, n, c_out, status)
-    if code == 1:
-        raise ArcLengthRefused(
-            f"arc length: this {packed.kind} is not a 3-D curve Rust reads (status {code})")
+    record = _record(curve)
+    a, b = span or (0.0, 0.0)
+    needed = ctypes.c_size_t(256)
+    for _attempt in range(2):
+        out = (ctypes.c_double * needed.value)()
+        code = _table_binding(record, len(record), span is None, a, b, out, len(out),
+                              ctypes.byref(needed))
+        if code != -3:           # -3: more breaks than `out` holds; `needed` says how many
+            break
     if code != 0:
-        raise ArcLengthRefused(
-            f"arc length: Rust cannot measure this {packed.kind} at tolerance "
-            f"{tolerance!r} (status {code})")
-    _native_calls += 1
-    return [(out[i], status[i] == DONE) for i in range(n)]
+        reason = _TABLE_REASONS.get(code, f"Rust could not measure it (status {code})")
+        raise ArcLengthRefused(f"arc length: this {type(curve).__name__}: {reason}")
+    if span is None and out[3] == 0.0:
+        closed = _sdk_closed_form(curve)
+        if closed is not None:
+            out[2], out[3] = closed, 1.0
+    return record, out, needed.value
+
+
+def _sdk_closed_form(curve):
+    """The whole length openNURBS gives a curve of any class that it reads as a line (the
+    chord) or an arc (radius x angle), such as a NURBS circle; else None.
+
+    Host glue: the reading is openNURBS's own `IsLinear` and `TryGetArc`, which Rust does
+    not reproduce. Rust already uses the closed form of a `LineCurve` and an `ArcCurve`.
+    The retired Python route took these values for every class, and Rebuild's recorded
+    results depend on them to the last bit.
+    """
+    try:
+        if curve.IsLinear():
+            a, b = curve.PointAtStart, curve.PointAtEnd
+            return math.dist((a.X, a.Y, a.Z), (b.X, b.Y, b.Z))
+    except Exception:  # noqa: BLE001 -- the SDK cannot answer for this curve
+        pass
+    try:
+        arc = curve.TryGetArc()
+        if arc is not None:
+            return float(arc.AngleRadians) * float(arc.Radius)
+    except Exception:  # noqa: BLE001 -- the SDK cannot answer for this curve
+        pass
+    return None
+
+
+def length_of(curve, t0=None, t1=None):
+    """Arc length of `curve`, or of its part between the parameters `t0` and `t1`."""
+    d = curve.Domain
+    a, b = sorted((d.T0 if t0 is None else float(t0), d.T1 if t1 is None else float(t1)))
+    whole = abs(a - d.T0) <= _PARAM_EPS and abs(b - d.T1) <= _PARAM_EPS
+    if type(curve).__name__ in ("BrepEdge", "CurveProxy"):
+        # An edge's record only points at its curve, so Rust reads its NURBS form. That form
+        # of an arc runs at another speed, so the range is given in its own parameters.
+        edge, curve = curve, curve.ToNurbsCurve()
+        if not whole:
+            a, b = (_nurbs_parameter(edge, t) for t in (a, b))
+    return _table(curve, None if whole else (a, b))[1][2]
+
+
+def _nurbs_parameter(edge, t):
+    """The parameter of `edge`'s NURBS form at the point `edge` has at `t` (host glue)."""
+    d = edge.Domain
+    if not d.T0 - _PARAM_EPS <= t <= d.T1 + _PARAM_EPS:
+        raise ArcLengthRefused(f"arc length: this {type(edge).__name__}: {_TABLE_REASONS[-5]}")
+    ok, at = edge.GetNurbsFormParameterFromCurveParameter(t)
+    if not ok:
+        raise ArcLengthRefused(f"arc length: this {type(edge).__name__}: openNURBS gives no "
+                               f"NURBS parameter at {t!r}")
+    return at
+
+
+class PreparedLength:
+    """The arc length of one curve, measured once for many :meth:`parameter_at` queries.
+
+    It holds the curve's record, so later edits to the curve cannot change its answers.
+    """
+
+    __slots__ = ("total", "_args", "_keep", "_kind")
+
+    def __init__(self, curve):
+        record, table, count = _table(curve)
+        breaks = (count - TABLE_HEADER - 2) // 2
+        at = [ctypes.cast(ctypes.byref(table, 8 * i), _D) for i in
+              (4, 4 + GL_ORDER, TABLE_HEADER, TABLE_HEADER + breaks)]
+        self.total = table[2]
+        self._kind = type(curve).__name__
+        self._keep = table
+        self._args = (record, len(record), table[0], table[1], at[2], breaks, at[3],
+                      table[2], int(table[3]), at[0], at[1], GL_ORDER)
+
+    def parameter_at(self, s, tolerance=None):
+        """The parameter at arc length `s` from the curve's start."""
+        return self.parameters_at((s,), tolerance)[0]
+
+    def parameters_at(self, lengths, tolerance=None):
+        """:meth:`parameter_at` for each of `lengths`, in one Rust call. A length outside
+        ``[0, total]`` (beyond the tolerance) is REFUSED (ValueError), not clamped."""
+        global _native_calls
+        fn = _arclength_binding()
+        if tolerance is None:
+            tolerance = _units().document_tolerance()
+        values, c_values = _doubles(float(s) for s in lengths)
+        n = len(values)
+        out, c_out = _doubles(bytes(8 * n))
+        status = (ctypes.c_ubyte * n)()
+        code = fn(*self._args, float(tolerance), c_values, n, c_out, status)
+        if code != 0:
+            raise ArcLengthRefused(f"arc length: Rust cannot measure this {self._kind} at "
+                                   f"tolerance {tolerance!r} (status {code})")
+        _native_calls += 1
+        for s, state in zip(values, status):
+            if state != DONE:
+                raise ValueError(f"arc length {s} is outside the curve [0, {self.total}]")
+        return list(out)

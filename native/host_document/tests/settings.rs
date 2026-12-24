@@ -533,3 +533,13 @@ fn material_delete_refuses_or_reassigns_and_layers_take_materials() {
     doc.save_3dm(&undone).unwrap();
     assert_eq!(records(&undone).unwrap(), records(&src).unwrap());
 }
+
+/// Today's new document (model.NarwhalModel): millimeters, absolute tolerance 0.01.
+#[test]
+fn a_new_document_is_millimeters_at_today_s_tolerance() {
+    if !require_opennurbs() {
+        return;
+    }
+    let doc = Document::new().unwrap();
+    assert_eq!(doc.units(), (UNITS_MILLIMETERS, 0.01));
+}

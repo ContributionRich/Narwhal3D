@@ -96,9 +96,9 @@ sampled_ref=sctx.made[0][0] if sctx.made else None
 tol=rctx.model.absolute_tolerance()
 check(rdone and refitted is not None and refitted.IsValid and refitted.Degree==3 and is_uniform_knots(refitted),
       "Refit produces valid degree-3 NURBS with clamped uniform knot vector")
-nearest=load("nearest"); arclength=load("arclength")
-prep_s=nearest.PreparedCurve(sampled_ref); ref_len=arclength.length_of(refitted)
-max_dev=max(prep_s.closest(refitted.PointAt(arclength.parameter_at_length(refitted,ref_len*i/199))).distance for i in range(200))
+nearest=load("nearest"); native_arclength=load("native_arclength")
+prep_s=nearest.PreparedCurve(sampled_ref); along=native_arclength.PreparedLength(refitted); ref_len=along.total
+max_dev=max(prep_s.closest(refitted.PointAt(along.parameter_at(ref_len*i/199))).distance for i in range(200))
 check(max_dev<=tol,f"Refit deviates from SamplePoints at 200 samples by <= document tolerance ({max_dev:.6g} <= {tol})")
 rctx3,_,rdone3=run_refit(3,"Refit")
 prep_a=nearest.PreparedCurve(refit_a)

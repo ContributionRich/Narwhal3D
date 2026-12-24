@@ -45,7 +45,7 @@ def load(name):
 
 
 load("units")
-arclength = load("arclength")
+native_arclength = load("native_arclength")
 native = load("native_nearest")
 nearest = load("nearest")
 rebuild = load("rebuild")
@@ -101,12 +101,25 @@ def sdk_callback_baseline():
     return Patch(nearest, "_native_pack", native.CallbackCurve)
 
 
+def speed_at(curve, t):
+    v = curve.DerivativeAt(t, 1)[1]
+    return math.sqrt(v.X * v.X + v.Y * v.Y + v.Z * v.Z)
+
+
+def interior_knots(curve):
+    return sorted({k for k in curve.Knots.ToList() if curve.Domain.T0 < k < curve.Domain.T1})
+
+
+def parameter_at_length(curve, s):
+    return native_arclength.PreparedLength(curve).parameter_at(s)
+
+
 def reference_parameter_at_length(curve, s, tolerance=None):
-    """`arclength.parameter_at_length` as it was before any table: every Newton step
-    re-integrates the curve from its start."""
-    tol = arclength.default_tolerance() if tolerance is None else float(tolerance)
+    """The inversion as it was before any table: every Newton step re-integrates the curve
+    from its start."""
+    tol = sys.modules["narwhal3d.units"].document_tolerance() if tolerance is None else float(tolerance)
     d = curve.Domain
-    total = arclength.length_of(curve)
+    total = native_arclength.length_of(curve)
     if s < -tol or s > total + tol:
         raise ValueError(f"arc length {s} is outside the curve [0, {total}]")
     s = min(max(s, 0.0), total)
@@ -117,15 +130,15 @@ def reference_parameter_at_length(curve, s, tolerance=None):
     lo, hi = d.T0, d.T1
     t = d.T0 + (d.T1 - d.T0) * (s / total)
     for _ in range(60):
-        f = arclength.length_of(curve, d.T0, t) - s
+        f = native_arclength.length_of(curve, d.T0, t) - s
         if abs(f) <= tol * 1e-3:
             break
         if f > 0:
             hi = t
         else:
             lo = t
-        speed = arclength._speed(curve, t)
-        if speed > arclength._PARAM_EPS:
+        speed = speed_at(curve, t)
+        if speed > 1e-12:
             step = t - f / speed
         else:
             step = 0.5 * (lo + hi)
@@ -134,11 +147,11 @@ def reference_parameter_at_length(curve, s, tolerance=None):
 
 
 class ReferenceLength:
-    """Stands in for arclength.PreparedLength in the reference rebuild pipeline."""
+    """Stands in for native_arclength.PreparedLength in the reference rebuild pipeline."""
 
     def __init__(self, curve):
         self._curve = curve
-        self.total = arclength.length_of(curve)
+        self.total = native_arclength.length_of(curve)
 
     def parameter_at(self, s, tolerance=None):
         return reference_parameter_at_length(self._curve, s, tolerance)
@@ -214,7 +227,7 @@ def spread_parameters(curve, count):
     """Parameters spread across the curve, plus values straddling a few interior knots."""
     d = curve.Domain
     ts = [d.T0 + (d.T1 - d.T0) * (i + 0.37) / count for i in range(count)]
-    knots = arclength._interior_knots(curve)
+    knots = interior_knots(curve)
     for k in knots[:: max(1, len(knots) // 4)]:
         ts += [k - 1e-7, k + 1e-7]
     return sorted(t for t in ts if d.T0 < t < d.T1)
@@ -243,42 +256,42 @@ def rebuilt_equal(a, b):
 print("-- arc-length inversion: prepared table against the reference --")
 for name, make in FIXTURES.items():
     curve = make()
-    total = arclength.length_of(curve)
+    total = native_arclength.length_of(curve)
     s_values = [0.0, 1e-13, total * 0.013, total * 0.25, total * 0.5, total * 0.999, total]
     for t in spread_parameters(curve, 6):
-        s_values.append(arclength.length_of(curve, curve.Domain.T0, t))
+        s_values.append(native_arclength.length_of(curve, curve.Domain.T0, t))
     s_values = [s for s in s_values if 0.0 <= s <= total]
-    prepared = arclength.PreparedLength(curve)
+    prepared = native_arclength.PreparedLength(curve)
     mismatches = [s for s in s_values
                   if prepared.parameter_at(s) != reference_parameter_at_length(curve, s)
-                  or arclength.parameter_at_length(curve, s) != reference_parameter_at_length(curve, s)]
+                  or parameter_at_length(curve, s) != reference_parameter_at_length(curve, s)]
     check(not mismatches, f"{name}: {len(s_values)} inversions bit-identical to the reference")
 
 print("\n-- prepared objects are snapshots: later edits cannot reach them --")
 curve = nonuniform_open()
-s_probe = [arclength.length_of(curve) * f for f in (0.2, 0.5, 0.8)]
-prepared = arclength.PreparedLength(curve)
+s_probe = [native_arclength.length_of(curve) * f for f in (0.2, 0.5, 0.8)]
+prepared = native_arclength.PreparedLength(curve)
 expected_before = [reference_parameter_at_length(curve, s) for s in s_probe]
 curve.Points[3] = r3.Point4d(4, 2, 2.5, 1.0)           # move one control point
 check([prepared.parameter_at(s) for s in s_probe] == expected_before,
       "control-point edit: the prepared length still answers for the curve it was made from")
-fresh = [arclength.parameter_at_length(curve, s) for s in s_probe]
+fresh = [parameter_at_length(curve, s) for s in s_probe]
 check(fresh == [reference_parameter_at_length(curve, s) for s in s_probe],
       "control-point edit: a fresh call answers for the edited curve")
 check(fresh != expected_before, "control-point edit changes the inversion (the test can see it)")
 curve.Knots[4] = 0.6                                    # move an interior knot
-check([arclength.parameter_at_length(curve, s) for s in s_probe]
+check([parameter_at_length(curve, s) for s in s_probe]
       == [reference_parameter_at_length(curve, s) for s in s_probe],
       "knot edit: a fresh call answers for the edited curve")
 
 print("\n-- several curves interleaved stay exact --")
 curves = [nonuniform_open(bump=0.1 * i) for i in range(6)] + [cubic_open(), circle_nurbs()]
-probe = {id(c): [arclength.length_of(c) * f for f in (0.3, 0.6)] for c in curves}
+probe = {id(c): [native_arclength.length_of(c) * f for f in (0.3, 0.6)] for c in curves}
 mismatch = 0
 for _pass in range(2):
     for c in curves:
         for s in probe[id(c)]:
-            mismatch += arclength.parameter_at_length(c, s) != reference_parameter_at_length(c, s)
+            mismatch += parameter_at_length(c, s) != reference_parameter_at_length(c, s)
 check(mismatch == 0, f"{len(curves)} curves round-robin, two passes: every answer is its own")
 
 print("\n-- partial lengths at edges and knots: inversion through Rust's partial length --")
@@ -286,27 +299,27 @@ for name, make in (("non-uniform open", nonuniform_open), ("closed 43 spans", cl
     curve = make()
     d = curve.Domain
     ts = [d.T0, d.T0 + 1e-13, d.T0 + 1e-6, d.T1 - 1e-6, d.T1 - 1e-13, d.T1]
-    for k in arclength._interior_knots(curve):
+    for k in interior_knots(curve):
         ts += [k - 1e-9, k, k + 1e-9]
     ts += spread_parameters(curve, 4)
-    prepared = arclength.PreparedLength(curve)
-    s_values = [arclength.length_of(curve, d.T0, t) for t in ts]
+    prepared = native_arclength.PreparedLength(curve)
+    s_values = [native_arclength.length_of(curve, d.T0, t) for t in ts]
     bad = [s for s in s_values if prepared.parameter_at(s) != reference_parameter_at_length(curve, s)]
     check(not bad, f"{name}: inversion at {len(ts)} edge and knot lengths equals the reference")
-prepared_total = arclength.PreparedLength(closed_43_spans()).total
-check(prepared_total == arclength.length_of(closed_43_spans()),
+prepared_total = native_arclength.PreparedLength(closed_43_spans()).total
+check(prepared_total == native_arclength.length_of(closed_43_spans()),
       "the prepared total equals length_of, bit for bit (closed 43 spans)")
 
 print("\n-- zero-length and refused inputs --")
 zero = degenerate_zero_length()
-check(arclength.parameter_at_length(zero, 0.0) == zero.Domain.T0
+check(parameter_at_length(zero, 0.0) == zero.Domain.T0
       and reference_parameter_at_length(zero, 0.0) == zero.Domain.T0,
       "zero-length curve: s = 0 returns the domain start")
 refused = []
 for c in (zero, nonuniform_open()):
-    for s in (-1.0, arclength.length_of(c) + 1.0):
+    for s in (-1.0, native_arclength.length_of(c) + 1.0):
         try:
-            arclength.parameter_at_length(c, s)
+            parameter_at_length(c, s)
             refused.append(s)
         except ValueError:
             pass
@@ -326,14 +339,16 @@ for name, make in FIXTURES.items():
         """One search for a general query; for an analytic one, its verification
         search, plus the general search when the target is not on the curve; none for
         an ambiguous (on-axis) query."""
-        exact = nearest._analytic_target(curve, nearest._pt(q), tol)
-        if exact is None:
+        primitive = nearest._primitive(curve)
+        if primitive is None:
             return 1
-        method, target, ambiguous = exact
+        target, ambiguous = native.primitive_target(primitive[1], q, tol)
         if ambiguous:
             return 0
-        res = nearest._search(curve, target, tol, method)
-        return 1 if nearest._dist(res.point, target) <= tol else 2
+        if target is None:
+            return 1
+        found = native.search(native.pack(curve), target)[1]
+        return 1 if math.dist(found, target) <= tol else 2
 
     expected_native = sum(native_searches(q) for q in queries)
     with Count(native, "search") as calls:
@@ -446,21 +461,14 @@ check([closest_fields(snap_prepared.closest(q)) for q in snap_queries] == snap_b
 print("\n-- operation-count gate: one arc-length table per operation --")
 curve = closed_43_spans()
 check(curve.SpanCount == 43, "fixture: the closed curve has the saved trace's 43 spans")
-total = arclength.length_of(curve)
+total = native_arclength.length_of(curve)
 s_values = [total * (i + 0.5) / 60 for i in range(60)]
-# The table is built once in Python (its derivative evaluations are counted here); the
-# inversions run in Rust and evaluate nothing through the host.
-with Count(arclength, "_speed") as fast_speed:
-    prepared = arclength.PreparedLength(curve)
+with Count(native_arclength, "_table") as tables:
+    prepared = native_arclength.PreparedLength(curve)
     new_out = [prepared.parameter_at(s) for s in s_values]
-with Count(arclength, "_speed") as ref_speed:
-    ref_out = [reference_parameter_at_length(curve, s) for s in s_values]
-print(f"       60 inversions on 43 spans: {fast_speed.calls} derivative evaluations "
-      f"(reference {ref_speed.calls})")
+ref_out = [reference_parameter_at_length(curve, s) for s in s_values]
 check(new_out == ref_out, "60 inversions bit-identical to the reference")
-MAX_DERIVATIVES_FOR_60_INVERSIONS = 20_000
-check(fast_speed.calls <= MAX_DERIVATIVES_FOR_60_INVERSIONS,
-      f"derivative evaluations <= {MAX_DERIVATIVES_FOR_60_INVERSIONS} for 60 inversions")
+check(tables.calls == 1, "60 inversions measure the curve once")
 
 print("\n-- rebuild: 100 points on a 43-span closed curve, operation counts and time --")
 curve = closed_43_spans()
@@ -485,7 +493,7 @@ class CountTargets(Patch):
         return self
 
 
-with Count(arclength, "_prepare") as tables, Count(nearest, "_native_pack") as packs, \
+with Count(native_arclength, "PreparedLength") as tables, Count(nearest, "_native_pack") as packs, \
         Count(native, "search") as searches, CountTargets() as batches:
     started = time.perf_counter()
     rebuilt, info = rebuild.rebuild_curve(curve, 100, 3)
@@ -510,7 +518,7 @@ check(elapsed < 10.0, f"100-point rebuild under 10 s ({elapsed:.2f} s)")
 print("\n-- rebuild: whole pipeline against the reference pipeline --")
 for name, make, count in (("circle, 8 points", circle_nurbs, 8), ("open cubic, 6 points", cubic_open, 6)):
     curve = make()
-    with Patch(arclength, "PreparedLength", ReferenceLength), Patch(nearest, "PreparedCurve", ReferencePrepared):
+    with Patch(native_arclength, "PreparedLength", ReferenceLength), Patch(nearest, "PreparedCurve", ReferencePrepared):
         ref_curve, ref_info = rebuild.rebuild_curve(curve, count, 3)
     started = time.perf_counter()
     new_curve, new_info = rebuild.rebuild_curve(curve, count, 3)

@@ -57,12 +57,16 @@ pub enum Glyph {
     Lock(bool),
     Tick,
     Ellipsis,
+    Plus,
+    Magnifier,
 }
 
 const KIND_EYE: u32 = 5;
 const KIND_LOCK: u32 = 6;
 const KIND_ELLIPSIS: u32 = 8;
 const KIND_TICK: u32 = 9;
+const KIND_PLUS: u32 = 7;
+const KIND_MAGNIFIER: u32 = 10;
 const FLAG_PRIMARY: u32 = 1;
 
 /// Triangle vertices (x, y pairs) for one glyph centred at `(cx, cy)`, `size` wide.
@@ -72,6 +76,8 @@ pub fn triangles(glyph: Glyph, cx: f64, cy: f64, size: f64) -> Vec<f32> {
         Glyph::Lock(locked) => (KIND_LOCK, if locked { FLAG_PRIMARY } else { 0 }),
         Glyph::Tick => (KIND_TICK, 0),
         Glyph::Ellipsis => (KIND_ELLIPSIS, 0),
+        Glyph::Plus => (KIND_PLUS, 0),
+        Glyph::Magnifier => (KIND_MAGNIFIER, 0),
     };
     let spec = GlyphSpec {
         kind,

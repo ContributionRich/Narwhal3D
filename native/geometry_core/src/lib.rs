@@ -14,6 +14,8 @@ pub mod cap;
 pub mod delete_faces;
 pub mod display_mesh;
 pub mod document_master;
+// Test-only exports (the host suites' fixtures and oracles); never in a release library.
+#[cfg(any(test, feature = "test-fixtures"))]
 pub mod document_test_fixtures;
 pub mod exact_conversion;
 pub mod face_points;
@@ -21,6 +23,8 @@ pub mod freeform;
 pub mod freeform_math;
 pub mod height_field;
 pub mod join;
+#[cfg(any(test, feature = "test-fixtures"))]
+pub mod local_move_oracle;
 pub mod part_transform;
 pub mod preparation;
 pub mod recipe;

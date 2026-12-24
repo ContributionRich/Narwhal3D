@@ -1,7 +1,9 @@
 //! Independent frozen CPython 3.13 original answers; exact IEEE754, not geometric tolerance.
 mod portable;
 
-use narwhal_pure_core::coil::{narwhal_pure_core_coil_plan, narwhal_pure_core_coil_preview};
+use narwhal_pure_core::coil::{
+    coil_curve, narwhal_pure_core_coil_plan, narwhal_pure_core_coil_preview,
+};
 use narwhal_pure_core::detmath::DetMath;
 
 // Actual original CPython/MSVC capture; admission runs on every platform.
@@ -339,4 +341,130 @@ fn coil_preview_analytic_helix_spiral_reverse_and_abi_refusals() {
         -3
     );
     assert!(sentinel.iter().all(|&v| v == -9.0));
+}
+
+fn assert_poles(label: &str, actual: &[[f64; 3]], expected: &[[f64; 3]]) {
+    assert_eq!(actual.len(), expected.len(), "{label} pole count");
+    for (i, (a, b)) in actual.iter().zip(expected).enumerate() {
+        for axis in 0..3 {
+            assert!(
+                (a[axis] - b[axis]).abs() < 1e-12,
+                "{label} pole {i} axis {axis}: {} is not {}",
+                a[axis],
+                b[axis]
+            );
+        }
+    }
+}
+
+// Half a turn at a loose tolerance is three spans of 60 degrees, so every pole has a closed
+// form. A span end sits at angle k * 60 degrees; its handle is a third of the span along
+// the derivative: radial (r1 - r0) / 9, tangential r * pi / 9, axial height / 9. The radial
+// input leans along the axis, so these poles also need its axial part removed.
+const HALF_TURN_KNOTS: [f64; 12] = [
+    0.0,
+    0.0,
+    0.0,
+    1.0 / 3.0,
+    1.0 / 3.0,
+    1.0 / 3.0,
+    2.0 / 3.0,
+    2.0 / 3.0,
+    2.0 / 3.0,
+    1.0,
+    1.0,
+    1.0,
+];
+
+#[test]
+fn half_turn_helix_poles_and_knots_worked_out_by_hand() {
+    // Radius 3, height 6 (pitch 12), counterclockwise about the axis x = 1, y = 2.
+    let (poles, knots, deviation) = coil_curve(
+        [1.0, 2.0, 3.0],
+        [1.0, 2.0, 9.0],
+        [5.0, 0.0, 7.0],
+        3.0,
+        3.0,
+        0.5,
+        false,
+        0.01,
+        false,
+    )
+    .unwrap();
+    let expected = [
+        [4.0, 2.0, 3.0],
+        [4.0, 3.047_197_551_196_597, 3.666_666_666_666_667],
+        [
+            3.406_899_682_117_109,
+            4.074_477_435_755_017,
+            4.333_333_333_333_333,
+        ],
+        [2.5, 4.598_076_211_353_316, 5.0],
+        [
+            1.593_100_317_882_891,
+            5.121_674_986_951_615,
+            5.666_666_666_666_667,
+        ],
+        [
+            0.406_899_682_117_109,
+            5.121_674_986_951_615,
+            6.333_333_333_333_333,
+        ],
+        [-0.5, 4.598_076_211_353_316, 7.0],
+        [
+            -1.406_899_682_117_109,
+            4.074_477_435_755_017,
+            7.666_666_666_666_667,
+        ],
+        [-2.0, 3.047_197_551_196_597, 8.333_333_333_333_334],
+        [-2.0, 2.0, 9.0],
+    ];
+    assert_poles("helix", &poles, &expected);
+    assert_eq!(knots, HALF_TURN_KNOTS);
+    // Worst at mid-span, where the cubic is at radius 3 (cos 30 + pi / 24), not 3.
+    assert!(
+        (deviation - 0.009_224_706_947_960_182).abs() < 1e-12,
+        "deviation {deviation}"
+    );
+}
+
+#[test]
+fn half_turn_spiral_poles_and_knots_worked_out_by_hand() {
+    // Radius 1 to 4, so the span ends sit at radii 1, 2, 3 and 4.
+    let plan = |reverse, flat| {
+        coil_curve(
+            [1.0, 2.0, 3.0],
+            [1.0, 2.0, 12.0],
+            [5.0, 0.0, 7.0],
+            1.0,
+            4.0,
+            0.5,
+            reverse,
+            0.1,
+            flat,
+        )
+        .unwrap()
+    };
+    // Rising clockwise (reversed) spiral of height 9.
+    let rising = [
+        [2.0, 2.0, 3.0],
+        [2.333_333_333_333_333, 1.650_934_149_601_134, 4.0],
+        [2.437_933_121_411_406, 0.905_690_177_424_802, 5.0],
+        [2.0, 0.267_949_192_431_123, 6.0],
+        [1.562_066_878_588_594, -0.369_791_792_562_556, 7.0],
+        [0.573_566_348_783_775, -0.832_999_852_356_802, 8.0],
+        [-0.5, -0.598_076_211_353_316, 9.0],
+        [-1.573_566_348_783_775, -0.363_152_570_349_83, 10.0],
+        [-2.666_666_666_666_667, 0.603_736_598_404_536, 11.0],
+        [-3.0, 2.0, 12.0],
+    ];
+    let (poles, knots, _) = plan(true, false);
+    assert_poles("rising spiral", &poles, &rising);
+    assert_eq!(knots, HALF_TURN_KNOTS);
+
+    // Flat and counterclockwise: the same curve mirrored in y = 2, all of it at z = 3.
+    let flat = rising.map(|[x, y, _]| [x, 4.0 - y, 3.0]);
+    let (poles, knots, _) = plan(false, true);
+    assert_poles("flat spiral", &poles, &flat);
+    assert_eq!(knots, HALF_TURN_KNOTS);
 }

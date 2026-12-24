@@ -53,6 +53,17 @@ pub struct CommandLine {
     input_drag: bool,
     /// A command is running (`CONSOLE_ACTIVE_COMMAND`): Space no longer repeats.
     pub active: bool,
+    /// QA console hold: nesting depth and lines appended while held. Lines appended
+    /// during one input event are QA-logged once, in their final form, when the event
+    /// ends -- the harness reads an append-only stream, so an echo the event later
+    /// resolved ("> E" -> "> EdgeSrf", a Box pick -> its top) must not be logged twice.
+    qa_depth: u32,
+    qa_held: usize,
+    /// Record QA-logged lines in `qa_emitted` (tests turn it on).
+    pub qa_record: bool,
+    pub qa_emitted: Vec<String>,
+    /// Lines are dropped while set: a command replaced by a shortcut ends silently.
+    pub muted: bool,
 }
 
 impl Default for CommandLine {
@@ -82,6 +93,38 @@ impl CommandLine {
             history_selection: Default::default(),
             input_drag: false,
             active: false,
+            qa_depth: 0,
+            qa_held: 0,
+            qa_record: false,
+            qa_emitted: Vec::new(),
+            muted: false,
+        }
+    }
+
+    fn qa_emit(&mut self, line: &str) {
+        if std::env::var_os("NARWHAL_QA_CONSOLE_LOG").is_some() {
+            eprintln!("[console] {line}");
+        }
+        if self.qa_record {
+            self.qa_emitted.push(line.to_string());
+        }
+    }
+
+    /// Start holding QA console lines (one input event). Nests.
+    pub fn qa_hold(&mut self) {
+        self.qa_depth += 1;
+    }
+
+    /// End a hold: the outermost release logs every held line in its final text.
+    pub fn qa_release(&mut self) {
+        self.qa_depth = self.qa_depth.saturating_sub(1);
+        if self.qa_depth == 0 && self.qa_held > 0 {
+            let n = self.qa_held.min(self.transcript.len());
+            self.qa_held = 0;
+            let lines: Vec<String> = self.transcript[self.transcript.len() - n..].to_vec();
+            for l in lines {
+                self.qa_emit(&l);
+            }
         }
     }
 
@@ -107,13 +150,46 @@ impl CommandLine {
         &self.transcript
     }
 
+    /// Re-echo the line just submitted as `line` (Enter accepted a completion: today's
+    /// app echoes the completed name, "> EdgeSrf" for a typed "E").
+    pub fn replace_echo(&mut self, line: &str) {
+        if let Some(l) = self.transcript.last_mut().filter(|l| l.starts_with("> ")) {
+            *l = format!("> {line}");
+            if self.qa_depth == 0 && std::env::var_os("NARWHAL_QA_CONSOLE_LOG").is_some() {
+                // Unheld: the raw echo was already logged.
+                eprintln!("[console-replace] > {line}");
+            }
+        }
+    }
+
+    /// Replace transcript line `index` (a pick echo the command later resolved).
+    pub fn replace_line(&mut self, index: usize, line: &str) {
+        if let Some(l) = self.transcript.get_mut(index) {
+            *l = line.to_string();
+            // Held lines are logged at release, already replaced.
+            if self.qa_depth == 0 {
+                self.qa_emit(line);
+            }
+        }
+    }
+
     pub fn last_command(&self) -> Option<&str> {
         self.last.as_deref()
     }
 
     pub fn message(&mut self, line: impl Into<String>) {
+        if self.muted {
+            return;
+        }
         self.history_selection.clear();
-        self.transcript.push(line.into());
+        let line = line.into();
+        // Opt-in QA echo (the real-input parity harness compares console transcripts).
+        if self.qa_depth > 0 {
+            self.qa_held += 1;
+        } else {
+            self.qa_emit(&line);
+        }
+        self.transcript.push(line);
         if self.transcript.len() > TRANSCRIPT_LIMIT {
             let extra = self.transcript.len() - TRANSCRIPT_LIMIT;
             self.transcript.drain(..extra);
@@ -192,16 +268,19 @@ impl CommandLine {
         let line = line.trim().to_string();
         if self.active {
             // Inside a command an empty Enter is the command's own (accept/cancel step).
+            // A typed answer is echoed, as today's app does ("> 0,0,0").
+            if !line.is_empty() {
+                self.message(format!("> {line}"));
+            }
             return Outcome::Run(line);
         }
-        let line = if line.is_empty() {
-            match &self.last {
-                Some(l) => l.clone(),
-                None => return Outcome::Edited,
-            }
-        } else {
-            line
-        };
+        if line.is_empty() {
+            // A repeat is not echoed (today prints only the command's help line).
+            return match &self.last {
+                Some(l) => Outcome::Run(l.clone()),
+                None => Outcome::Edited,
+            };
+        }
         self.message(format!("> {line}"));
         Outcome::Run(line)
     }
@@ -357,6 +436,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn qa_log_holds_one_event_and_logs_final_lines_once() {
+        let mut c = CommandLine::new();
+        c.qa_record = true;
+        c.qa_hold();
+        c.message("> E");
+        c.replace_echo("EdgeSrf");
+        c.message("EdgeSrf: help");
+        c.qa_hold();
+        c.message("> w1,2,3");
+        let at = c.transcript().len() - 1;
+        c.qa_release();
+        assert!(c.qa_emitted.is_empty(), "nested release must not flush");
+        c.replace_line(at, "> w1,2,9");
+        c.qa_release();
+        assert_eq!(c.qa_emitted, vec!["> EdgeSrf", "EdgeSrf: help", "> w1,2,9"]);
+        c.message("unheld");
+        assert_eq!(c.qa_emitted.last().unwrap(), "unheld");
+    }
+
+    #[test]
     fn clipboard_keys_and_paste() {
         let mut c = CommandLine::new();
         typed(&mut c, "Line");
@@ -425,6 +524,19 @@ mod tests {
         c.set_last("Box");
         assert_eq!(c.key(Key::Ret, 0, ""), Outcome::Run("Box".into()));
         assert_eq!(c.key(Key::Space, 0, " "), Outcome::Run("Box".into()));
+        // Today's app: a repeat prints no "> Box"; a typed answer inside a command does.
+        let echoes = c.transcript().iter().filter(|l| *l == "> Box").count();
+        assert_eq!(echoes, 1, "{:?}", c.transcript());
+        c.active = true;
+        typed(&mut c, "0,0,0");
+        assert_eq!(c.key(Key::Ret, 0, ""), Outcome::Run("0,0,0".into()));
+        assert_eq!(c.transcript().last().unwrap(), "> 0,0,0");
+        c.key(Key::Ret, 0, "");
+        assert_eq!(
+            c.transcript().last().unwrap(),
+            "> 0,0,0",
+            "an empty Enter is not echoed"
+        );
     }
 
     #[test]

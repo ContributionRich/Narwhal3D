@@ -17,7 +17,6 @@ from contextlib import redirect_stdout
 import io
 import inspect
 import json
-import struct
 import textwrap
 from pathlib import Path
 import subprocess
@@ -55,53 +54,6 @@ ROUND24_NATIVE_FILES = {
     'native/pure_core/tests/preview24_golden.rs',
 }
 ROUND24_MODULES = {"native/pure_core/src/preview_primitives.rs"}
-
-
-POLYLINE_EXPORTS = ("narwhal_pure_core_curve_curve_record_hits", "narwhal_pure_core_nearest_on_polyline", "narwhal_pure_core_line_samples", "narwhal_pure_core_polyline_samples", "narwhal_pure_core_polycurve_samples", "narwhal_pure_core_brep_edge_samples", "narwhal_pure_core_remove_join_cv_v1",
-                    "narwhal_pure_core_offset_fit", "narwhal_pure_core_surface_offset", "narwhal_pure_core_surface_grid", "narwhal_pure_core_surface_display_params", "narwhal_pure_core_dxf_approx_points", "narwhal_pure_core_planar_area_centroid",
-                    "narwhal_pure_core_curve_plane_v1", "narwhal_pure_core_surface_mass_total_v1", "narwhal_pure_core_combine_centroids_v1", "narwhal_pure_core_angle_between_v1",
-                    "narwhal_pure_core_divide_abi_version", "narwhal_pure_core_divide_polyline_v1",
-                    "narwhal_pure_core_sweep_rail_stations_v1", "narwhal_pure_core_sweep1_frames_v1", "narwhal_pure_core_sweep2_frames_v1",
-                    "narwhal_pure_core_conic_net_v1")
-
-
-def pe_fixture(*, parser_abi=2, missing="", svg_abi=14, alias_abi=1, dxf_abi=2, reader_abi=1):
-    """Minimal PE export/import tables; data fixture, never executable native code."""
-    data = bytearray(8192)
-    data[:2] = b"MZ"
-    struct.pack_into("<I", data, 0x3c, 0x80)
-    data[0x80:0x84] = b"PE\0\0"
-    struct.pack_into("<HHIIIHH", data, 0x84, 0x8664, 1, 0, 0, 0, 240, 0x2002)
-    optional = 0x98
-    struct.pack_into("<H", data, optional, 0x20b)
-    struct.pack_into("<I", data, optional + 60, 0x200)
-    struct.pack_into("<II", data, optional + 112, 0x1200, 0x600)
-    struct.pack_into("<II", data, optional + 120, 0x2600, 40)
-    struct.pack_into("<IIII", data, optional + 240 + 8, 0x1e00, 0x1000, 0x1e00, 0x200)
-    names = [name for name in ("narwhal_pure_core_abi_version", *gate.PURE_CORE_PARSE_EXPORTS, *gate.PURE_CORE_RETIREMENT_EXPORTS, *POLYLINE_EXPORTS) if name != missing]
-    assert len(names) <= 128, "PE fixture export table capacity exceeded"
-    offset = lambda rva: rva - 0x1000 + 0x200
-    struct.pack_into("<IIIII", data, offset(0x1200) + 20,
-                     len(names), len(names), 0x1240, 0x1440, 0x1640)
-    cursor = 0x1800
-    for i, name in enumerate(names):
-        struct.pack_into("<I", data, offset(0x1240) + i * 4, 0x2800 + i * 16)
-        struct.pack_into("<I", data, offset(0x1440) + i * 4, cursor)
-        struct.pack_into("<H", data, offset(0x1640) + i * 2, i)
-        encoded = name.encode() + b"\0"
-        data[offset(cursor):offset(cursor) + len(encoded)] = encoded
-        cursor += len(encoded)
-        assert cursor <= 0x2600, "PE export names overlap the import table"
-        value = parser_abi if name == "narwhal_pure_core_parse_abi" else (2 if name in {"narwhal_pure_core_calc_abi2", "narwhal_pure_core_bearing_abi2"} else 1)
-        if name == "narwhal_pure_core_svgpath_owned_version": value = svg_abi
-        if name == "narwhal_pure_core_alias_identity": value = alias_abi
-        if name == "narwhal_pure_core_dxf_owned_abi_version": value = dxf_abi
-        if name == "narwhal_pure_core_dxf_reader24_abi_version": value = reader_abi
-        data[offset(0x2800) + i * 16:offset(0x2800) + i * 16 + 6] = b"\xb8" + struct.pack("<I", value) + b"\xc3"
-    struct.pack_into("<IIIII", data, offset(0x2600), 0x2680, 0, 0, 0x2640, 0x2680)
-    data[offset(0x2640):offset(0x2640) + 13] = b"kernel32.dll\0"
-    struct.pack_into("<Q", data, offset(0x2680), (1 << 63) | 1)
-    return bytes(data)
 
 
 class PackageTests(unittest.TestCase):

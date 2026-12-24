@@ -108,6 +108,11 @@ gate_note() {
         printf "$@"
     fi
 }
+# Suites a remote gate host cannot run (its GPU driver SIGSEGVs in wgpu offscreen, g45/g46).
+# Only when NARWHAL_GATE_LOCAL_LANE_FILE is set (the remote gate) are they deferred: each is
+# written there with its group, and the gate verdict then requires a passing run of that group
+# in the local NVIDIA lane (composite PASS). Ordinary runs always execute them.
+LOCAL_LANE_LABELS="Rust UI wgpu painter ops and golden (offscreen)"
 # Gate profiles (NW_GATE_PROFILE): `full` runs every suite; `lean` (the default for parallel
 # gates, NARWHAL_GATE_LANES>1) skips Blender build, packaging, platform and release
 # qualification -- the rhino3dm document mirror groups, the Windows/Linux release builds and
@@ -159,6 +164,13 @@ run() {
         return 0
     fi
     gate_live || return 0
+    if [[ -n "${NARWHAL_GATE_LOCAL_LANE_FILE:-}" ]] && grep -qxF -- "$label" <<<"$LOCAL_LANE_LABELS"; then
+        # Remote lane only: recorded for the required local GPU lane, never counted as a pass there.
+        printf '%s\t%s\n' "$label" "${GATE_CURRENT:-}" >> "$NARWHAL_GATE_LOCAL_LANE_FILE"
+        printf '%s\t0\t0\n' "$label" >> "$TEST_TIMINGS_FILE"
+        printf '\nLOCAL LANE REQUIRED (not run on this host): %s\n' "$label"
+        return 0
+    fi
     local started=$SECONDS status elapsed
     printf '\n==> %s\n' "$label"
     if "$@"; then
@@ -734,8 +746,9 @@ fi
 
 if command -v cargo >/dev/null 2>&1; then
 
-    OCCT_SOURCE="$ROOT/vendor/occt-src"
-    OCCT_LIBS="$RUNTIME_ROOT/5.2/python/lib/python3.13/site-packages/cadquery_ocp_novtk.libs"
+    # The one kernel: pinned OCCT plus the occt_patches series (scripts/build_patched_occt.sh).
+    OCCT_SOURCE="$ROOT/tools/occt-patched/src"
+    OCCT_LIBS="$ROOT/tools/occt-patched/lib"
     if [[ -d "$OCCT_SOURCE/src" && -d "$OCCT_LIBS" ]]; then
         gate_group geometry-build --after packaging --uses repo-tmp
         run "Rust geometry-core required source closure" "$PYTHON" -B -c \
@@ -755,8 +768,10 @@ if command -v cargo >/dev/null 2>&1; then
             cargo +1.95.0 test --manifest-path native/geometry_core/Cargo.toml
         run "Rust geometry-core release" env NARWHAL_OCCT_SOURCE_DIR="$OCCT_SOURCE" \
             NARWHAL_OCCT_LIB_DIR="$OCCT_LIBS" LD_LIBRARY_PATH="$OCCT_LIBS" \
-            cargo +1.95.0 build --release --manifest-path native/geometry_core/Cargo.toml
-        run "OCCT patch series applies" scripts/source_tools.sh occt-patches check --source "$OCCT_SOURCE"
+            cargo +1.95.0 build --release --features test-fixtures --manifest-path native/geometry_core/Cargo.toml
+        # geometry_core's RUNPATH is $ORIGIN/occt: every loader of the test library finds the patched kernel.
+        ln -sfn "$OCCT_LIBS" "$ROOT/native/geometry_core/target/release/occt"
+        run "OCCT patch series applies" scripts/source_tools.sh occt-patches check --source "$ROOT/vendor/occt-src"
         gate_group geometry-suites --after geometry-build,ui-core,observer --uses repo-tmp
         run "Rust native host document model (one Undo history, .3dm/.narwhal round trip, OCCT masters, display decode)" \
             env NARWHAL_HOSTDOC_REQUIRE_OPENNURBS=1 NARWHAL_HOSTDOC_REQUIRE_GEOMETRY_CORE=1 \
@@ -826,23 +841,28 @@ if command -v cargo >/dev/null 2>&1; then
             NARWHAL_GEOMETRY_CORE="$ROOT/native/geometry_core/target/release/libnarwhal_geometry_core.so" \
             LD_LIBRARY_PATH="$OCCT_LIBS" "$PYTHON" spike/test_bug106.py
         run "Rust geometry-core smooth six-edge cap (reference parity)" env \
+            NARWHAL_OCCT_SOURCE_DIR="$OCCT_SOURCE" NARWHAL_OCCT_LIB_DIR="$OCCT_LIBS" \
             LD_LIBRARY_PATH="$OCCT_LIBS" cargo +1.95.0 test --release --locked --offline \
             --manifest-path native/geometry_core/Cargo.toml --lib -- --ignored --exact \
             cap_edit_tests::bug108_lifting_a_six_edge_cap_corner_gives_the_reference_smooth_cap
         run "Rust geometry-core sequential six-edge cap edits" env \
+            NARWHAL_OCCT_SOURCE_DIR="$OCCT_SOURCE" NARWHAL_OCCT_LIB_DIR="$OCCT_LIBS" \
             LD_LIBRARY_PATH="$OCCT_LIBS" cargo +1.95.0 test --release --locked --offline \
             --manifest-path native/geometry_core/Cargo.toml --lib -- --ignored --exact \
             cap_edit_tests::bug109_sequential_six_edge_cap_edits_stay_smooth_exact_and_fast
         gate_group movability --after geometry-build,ui-core,observer --uses solo
         run "Rust geometry-core multi-arc extrusion movability matrix" env \
+            NARWHAL_OCCT_SOURCE_DIR="$OCCT_SOURCE" NARWHAL_OCCT_LIB_DIR="$OCCT_LIBS" \
             LD_LIBRARY_PATH="$OCCT_LIBS" cargo +1.95.0 test --release --locked --offline \
             --manifest-path native/geometry_core/Cargo.toml --lib -- --ignored --exact \
             movability_matrix_tests::bug110_multi_arc_extrusion_moves_every_part
         run "Rust geometry-core movability catalog (every solid, every part)" env \
+            NARWHAL_OCCT_SOURCE_DIR="$OCCT_SOURCE" NARWHAL_OCCT_LIB_DIR="$OCCT_LIBS" \
             LD_LIBRARY_PATH="$OCCT_LIBS" cargo +1.95.0 test --release --locked --offline \
             --manifest-path native/geometry_core/Cargo.toml --lib -- --ignored --exact \
             movability_catalog_tests::catalog_every_solid_moves_every_part
         run "Rust geometry-core surface movability (every open surface, every part)" env \
+            NARWHAL_OCCT_SOURCE_DIR="$OCCT_SOURCE" NARWHAL_OCCT_LIB_DIR="$OCCT_LIBS" \
             LD_LIBRARY_PATH="$OCCT_LIBS" cargo +1.95.0 test --release --locked --offline \
             --manifest-path native/geometry_core/Cargo.toml --lib -- --ignored \
             movability_catalog_tests::surface_
@@ -945,7 +965,6 @@ PURE_SUITES=(
     spike/test_document_registry_model.py
     spike/test_kernel.py
     spike/test_native_local_brep_replay.py
-    spike/test_local_brep_move_oracle.py
     spike/test_meshed_master_transform.py
     spike/test_document_runtime_identity.py
     spike/test_curve_inputs.py
@@ -954,9 +973,6 @@ PURE_SUITES=(
     spike/test_project_to_cplane_delete.py
     spike/test_cplane_options.py
     spike/test_offset_shell.py
-    spike/test_line_samples.py
-    spike/test_polyline_samples.py
-    spike/test_polycurve_samples.py
     spike/test_offset_fit.py
     spike/test_dxf_approx.py
     spike/test_surface_offset.py
@@ -1020,7 +1036,6 @@ PURE_SUITES=(
     spike/test_parabola3pt.py
     spike/test_hyperbola.py
     spike/test_catenary.py
-    spike/test_catenary_modes.py
     spike/test_catenary_owned.py
     spike/test_coil_preview.py
     spike/test_boolean_extrusion.py
@@ -1103,9 +1118,6 @@ PURE_SUITES=(
     spike/test_coil_owned.py
     spike/test_native_intersect.py
     spike/test_surface_intersect.py
-    spike/test_pure_core_line_samples_gate.py
-    spike/test_pure_core_polyline_samples_gate.py
-    spike/test_pure_core_polycurve_samples_gate.py
     spike/test_pure_core_line_modes.py
     spike/test_native_coil_preview.py
     spike/test_preview_curve_native.py
@@ -1121,7 +1133,6 @@ PURE_SUITES=(
     spike/test_pointdisplay.py
     spike/test_native_rebuild_fit.py
     spike/test_native_arclength.py
-    spike/test_native_fillet.py
     spike/test_tangent_circle.py
     spike/test_rebuild_performance.py
     spike/test_native_tween.py

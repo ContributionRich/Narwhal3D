@@ -30,9 +30,12 @@ pub mod display;
 pub mod dxf;
 pub mod dxf_import;
 mod ffi;
+mod fragment;
+pub use fragment::FragmentTables;
 mod history;
 mod history_memory;
 mod viewport_cplanes;
+mod viewport_grids;
 pub use history::{HistoryUsage, PurgeNotice, DEFAULT_UNDO_BYTES};
 pub use viewport_cplanes::ViewportCPlane;
 mod io;
@@ -42,9 +45,10 @@ pub mod states;
 pub mod vector_import;
 pub use audit::{AuditIssue, AuditKind};
 pub use io::{step_unit, DEFAULT_MESH_ANGLE_DEG, MESH_DERIVED};
-pub use properties::{GeometryFacts, Representation, WhatReport};
+pub use properties::{CurveFacts, ExtrusionFacts, GeometryFacts, Representation, WhatReport};
 mod narwhal;
 mod occt;
+mod open_parity;
 mod recipe;
 
 use narwhal_document_core::{png::Rgba, preview};
@@ -279,6 +283,8 @@ pub struct Attributes {
     pub print_width_source: u8,
     /// The object's own print width in millimetres: 0 the default width, below 0 not printed.
     pub print_width: f64,
+    /// ON_3dmObjectAttributes::LinetypePatternScale (1.0 by default).
+    pub linetype_scale: f64,
     /// The attribute record the edited fields above are applied onto.
     pub base: Payload,
 }
@@ -666,6 +672,12 @@ pub struct Document {
     /// sha256 hex -> exact master bytes, for `native_master_ref` recipes (never pruned:
     /// Undo may bring back a recipe naming any of them, as kernel._REF_BYTES).
     pub(crate) ref_bytes: HashMap<String, Arc<[u8]>>,
+    /// Names given at open (`assign_app_names`): id -> (the file's name, the app's).
+    pub(crate) app_names: HashMap<Id, (String, String)>,
+    /// Masters adopted at open from a file object's own faces (`adopt_exact_masters`):
+    /// id -> the master's sha256. While the object still has that master, a .3dm save
+    /// writes the file's object as it was (today: a reopened file adopts it again).
+    pub(crate) adopted: HashMap<Id, [u8; 32]>,
 }
 
 impl Document {
@@ -673,6 +685,10 @@ impl Document {
     pub fn new() -> Result<Self> {
         let native = ffi::Model::new()?;
         let mut doc = Self::from_native(native, None)?;
+        // MEASURED today's app (model.py, units.htm): a new document is millimetres with
+        // absolute tolerance 0.01; a bare openNURBS model says 0.001.
+        doc.units = UNITS_MILLIMETERS;
+        doc.tolerance = 0.01;
         doc.base_layers.clear(); // nothing is on disk yet: every layer is new at save
         doc.base_groups.clear();
         doc.base_materials.clear();
@@ -825,6 +841,8 @@ impl Document {
             saved_state: Some(0),
             contract: None,
             ref_bytes: HashMap::new(),
+            app_names: HashMap::new(),
+            adopted: HashMap::new(),
         };
         for object in export.objects {
             if doc.objects.contains_key(&object.id) {
@@ -1076,6 +1094,11 @@ impl Document {
     pub fn rehome_loaded(&mut self, path: &Path) {
         self.path = Some(path.to_path_buf());
     }
+    /// A document hydrated from an interchange file opens Untitled (today's app: Open of a
+    /// `.3dm` is a new model; the first Save asks for a project name). Not an edit.
+    pub fn rehome_untitled(&mut self) {
+        self.path = None;
+    }
     /// Changed since open/save?
     pub(crate) fn set_recovered(&mut self, original: Option<PathBuf>) {
         self.path = original;
@@ -1200,6 +1223,7 @@ impl Document {
                 print_color: [0, 0, 0, 255],
                 print_width_source: SOURCE_LAYER,
                 print_width: 0.0,
+                linetype_scale: 1.0,
                 base: Payload::Archive(ffi::default_attributes()?.into()),
             },
             geometry: Geometry {
@@ -1553,6 +1577,31 @@ impl Document {
         Ok(out)
     }
 
+    /// The box `[xmin, ymin, zmin, xmax, ymax, zmax]` a placement measures an object by:
+    /// the exact OCCT bounds where it has an exact shape (masters, breps, curves), else
+    /// the geometry's own openNURBS box, which is exact for a mesh or a point (its vertices
+    /// ARE the geometry). Never a display proxy's box for an exact object.
+    pub fn placement_bounds(&self, id: Id) -> Result<[f64; 6]> {
+        if let Ok(b) = self.exact_bounds(id) {
+            return Ok(b);
+        }
+        let info = codec::parse_geometry_info(&ffi::geometry_info(&self.geometry_archive(id)?)?)?;
+        if info.bbox.iter().all(|v| v.is_finite()) && info.bbox[0] <= info.bbox[3] {
+            Ok(info.bbox)
+        } else {
+            Err(Error::new("no finite bounding box"))
+        }
+    }
+
+    /// Whether object `id`'s exact shape has an edge used by more than two faces
+    /// (`bridge.has_non_manifold_edge` on the OCCT master; pure_core
+    /// `classify_edge_faces` names such an edge NonManifold). Refused when it has no
+    /// exact shape.
+    pub fn has_non_manifold_edge(&self, id: Id) -> Result<bool> {
+        let counts = occt::edge_face_counts(&self.exact_shape_of(id)?)?;
+        Ok(counts.into_iter().any(|n| n > 2))
+    }
+
     /// The exact OCCT shape of object `id`: its master, an exact brep form, or a curve's
     /// exact wire. Refused by name when it has none (never approximated).
     pub fn exact_shape_of(&self, id: Id) -> Result<Arc<[u8]>> {
@@ -1802,8 +1851,16 @@ impl Document {
             // A master with no recipe at all (a STEP import, a local edit, a Boolean of
             // masters): a plain .3dm carries its exact bytes as a `native_master` recipe,
             // as the app's occt_backend.native_master_recipe, so Open restores the master.
-            if let (false, Some(master), None) = (narwhal, &object.master, object.geometry.recipe())
-            {
+            let adopted_unchanged = object
+                .master
+                .as_ref()
+                .is_some_and(|m| self.adopted.get(&object.id) == Some(&m.sha256));
+            if let (false, Some(master), None, false) = (
+                narwhal,
+                &object.master,
+                object.geometry.recipe(),
+                adopted_unchanged,
+            ) {
                 let base = match &bytes {
                     Some(b) => b.clone(),
                     None => self.geometry_archive(object.id)?,
@@ -2061,6 +2118,38 @@ pub mod build {
         }
         Ok(ffi::build_poly_curve(&plan)?.into())
     }
+    /// A mesh object (ON_Mesh): `faces` holds four indices per face and a
+    /// triangle repeats its last index (`[a, b, c, c]`), as `ffi::build_mesh`
+    /// archives it. Vertices are stored single-precision, as openNURBS does.
+    pub fn mesh(vertices: &[[f64; 3]], faces: &[[u32; 4]]) -> Result<Arc<[u8]>> {
+        if vertices.is_empty() || faces.is_empty() {
+            return Err(Error::new("a mesh needs vertices and faces"));
+        }
+        if vertices.iter().flatten().any(|v| !v.is_finite()) {
+            return Err(Error::new("a mesh needs finite coordinates"));
+        }
+        let count = vertices.len() as u32;
+        if faces.iter().flatten().any(|&i| i >= count) {
+            return Err(Error::new("a mesh face names a missing vertex"));
+        }
+        let flat: Vec<f64> = vertices.iter().flatten().copied().collect();
+        let quads: Vec<u32> = faces.iter().flatten().copied().collect();
+        Ok(ffi::build_mesh(&flat, &quads)?.into())
+    }
+    /// The openNURBS version the archives are written with (`ON::Version()`), as a
+    /// standalone object encoding records it beside the bytes.
+    pub fn opennurbs_version() -> Result<i32> {
+        Ok(ffi::opennurbs_version()?)
+    }
+    /// An object archive under a row-major affine `m`, exactly (openNURBS's own
+    /// transform; a non-similarity goes through the exact NURBS form first).
+    pub fn transformed(bytes: &[u8], m: &[f64; 16]) -> Result<Arc<[u8]>> {
+        Ok(ffi::transform(bytes, m)?.into())
+    }
+    /// An object archive with one geometry user string set (`Some`) or removed.
+    pub fn with_user_string(bytes: &[u8], key: &str, value: Option<&str>) -> Result<Arc<[u8]>> {
+        Ok(ffi::set_user_string(bytes, key, value)?.into())
+    }
     /// A point object (ON_Point).
     pub fn point(p: [f64; 3]) -> Result<Arc<[u8]>> {
         if p.iter().any(|v| !v.is_finite()) {
@@ -2290,6 +2379,8 @@ mod settings_unit_tests {
             saved_state: Some(0),
             contract: None,
             ref_bytes: HashMap::new(),
+            app_names: HashMap::new(),
+            adopted: HashMap::new(),
         }
     }
 

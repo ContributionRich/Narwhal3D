@@ -426,8 +426,11 @@ if HAVE_BMESH:
     check(bridge.picture_frame(trim_fobj.Geometry) is None and trim_display.get("narwhal_picture"),
           "Trim fixture is likewise marker-less and material-derived")
     trim = commands.TrimCmd()
-    trim.args = [[trim_cutter], (4, 4, 0)]
-    trim_msg, trim_done = trim.execute(trim_ctx)
+    trim.begin(trim_ctx)
+    trim.feed(trim_cutter, trim_ctx)
+    trim.feed("", trim_ctx)
+    trim_msg, trim_done = trim.feed(
+        sys.modules["narwhal3d.coords"].format_world((4.0, 4.0, 0.0)), trim_ctx)
     check(not trim_done and "Trimmed ImportedPicture" in trim_msg,
           f"production Trim command replaces the imported Picture ({trim_msg!r})")
     check_replacements(trim_ctx, 1, "Trim")

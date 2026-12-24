@@ -151,6 +151,19 @@ def run_all():
     assert abs(math.dist(nsol.center, nsol.tangents[0]) - 1.5) < 1e-6
     assert abs(math.dist(nsol.center, nsol.tangents[1]) - 1.5) < 1e-6
 
+    # An arc is only touched on its own span: |centre| = 5 + 1 and y = -6.5 + 1 give
+    # x = sqrt(36 - 30.25), on the lower half circle but not on the first quarter.
+    class _OpenArc(_CircleStub):
+        def __init__(self, sa, ea):
+            self._arc = _ArcStub((0, 0, 0), 5.0, _Plane(), is_circle=False, sa=sa, ea=ea)
+
+    low = _LineStub((-20, -6.5, 0), (20, -6.5, 0))
+    picks = (2.0, -4.6, 0), (2.4, -6.5, 0)
+    sol = tc.circle_tangent_to_two(_OpenArc(-math.pi, 0.0), low, 1.0, *picks)
+    assert _near(sol.center, (math.sqrt(5.75), -5.5, 0.0)), sol
+    _expect_raises(ValueError, lambda: tc.circle_tangent_to_two(
+        _OpenArc(0.0, math.pi / 2), low, 1.0, *picks), "no circle")
+
     # 4. Refusals
     _expect_raises(ValueError, lambda: tc.circle_tangent_to_two(lx, ly, 0.0, (1, 0, 0), (0, 1, 0)), "positive")
     _expect_raises(ValueError, lambda: tc.circle_tangent_to_two(lx, ly, 25.0, (1, 0, 0), (0, 1, 0)), "no circle")

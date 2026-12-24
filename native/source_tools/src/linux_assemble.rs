@@ -667,15 +667,11 @@ pub fn native_abi_records(
         &exports,
         host
     )?);
-    for kind in ["load", "save"] {
-        probe_native_library_abi(
-            &application,
-            &format!("narwhal_{kind}_jobs_abi"),
-            1,
-            occt,
-            &[],
-            host,
-        )?;
+    for (symbol, abi) in [
+        ("narwhal_load_jobs_abi", 1),
+        ("narwhal_save_jobs_abi", APPLICATION_CORE_SAVE_JOBS_ABI),
+    ] {
+        probe_native_library_abi(&application, symbol, abi, occt, &[], host)?;
     }
     for (key, symbol) in [
         ("runtime_hash_abi", "narwhal_runtime_hash_abi"),

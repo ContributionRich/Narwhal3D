@@ -172,6 +172,11 @@ def check_pure_consumers():
                                             False, False)
         if native_nearest.search(scalar, (.25, 2., 0.)) != (0.25, (0.25, 0., 0.), 2., False):
             raise RuntimeError('nearest scalar search returned an invalid startup result')
+        if native_nearest.primitive_target((0., 0., 0., 8., 0., 0.), (2., 5., 0.), .01) != (
+                (2., 0., 0.), False):
+            raise RuntimeError('nearest line target returned an invalid startup result')
+        if native_nearest.accept((3., 4., 0.), (0., 0., 0.), (0., 0., 12.), 5.) != (True, 13.):
+            raise RuntimeError('nearest acceptance returned an invalid startup result')
         # Callback: a host-SDK stub (PointAt / DerivativeAt) retained as the ORIGINAL
         # object and searched through the required native callback export
         # (narwhal_pure_core_nearest_on_callbacks_v1). Python only supplies the SDK
@@ -213,10 +218,6 @@ def check_pure_consumers():
     def sweep_frames():
         import math
         from narwhal3d import native_sweep_frames
-        params, up = native_sweep_frames.rail_stations_raw(
-            2, False, [0., 1.], [0., 0., 0., 1., 10., 0., 0., 1.], True, stations=3)
-        if len(params) != 3 or up != (0.0, 0.0, 1.0):
-            raise RuntimeError('sweep_frames rail_stations returned invalid startup result')
         _p1, f1 = native_sweep_frames.sweep1_frames_raw(
             2, False, [0., 1.], [0., 0., 0., 1., 10., 0., 0., 1.], True,
             style='Freeform', stations=2)

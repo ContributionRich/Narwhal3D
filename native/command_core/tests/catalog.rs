@@ -385,12 +385,13 @@ fn native_is_claimed_only_for_implemented_commands_with_the_adapter_enabled() {
         document_adapter: true,
         ..HostFacts::default()
     });
-    // `EvaluateUVPt` has its `NATIVE` catalog entry registered ahead of Python/UI menu
-    // activation (`content13` / `command_registry_base.tsv`), so register it explicitly on a
-    // probe catalog to verify the full `CommandId` closure without drifting the 200-entry
-    // measured Python registry.
+    // `EvaluateUVPt` and `MeshSphere` have their `NATIVE` catalog entries registered
+    // ahead of Python/UI menu activation (`content13` / `command_registry_base.tsv`),
+    // so register them explicitly on a probe catalog to verify the full `CommandId`
+    // closure without drifting the 200-entry measured Python registry.
     let mut with_unwired = on.clone();
     with_unwired.register(Provider::Commands, "EvaluateUVPt");
+    with_unwired.register(Provider::Commands, "MeshSphere");
     let mut got = native(&with_unwired);
     got.sort_by_key(|(_, id)| *id as u32);
     // Reserved numbers leave gaps (README "Reserved ABI numbers"), so scan a bounded range.
@@ -430,6 +431,7 @@ fn native_is_claimed_only_for_implemented_commands_with_the_adapter_enabled() {
         ..HostFacts::default()
     });
     all_catalog.register(Provider::Commands, "EvaluateUVPt");
+    all_catalog.register(Provider::Commands, "MeshSphere");
     let mut all = native(&all_catalog);
     all.sort_by_key(|(_, id)| *id as u32);
     assert_eq!(all, want);

@@ -7,7 +7,7 @@
 //! RemoveFromGroupCmd, SetGroupNameCmd, UngroupAllCmd): the same prompts and the same
 //! report lines (`_measured`, `_centroid_line`, `bounding_boxes.report`).
 //!
-//! Every number is measured on the EXACT geometry (AGENTS.md rule 0): surfaces, polysurfaces
+//! Every number is measured on the EXACT geometry (the exact-geometry rule): surfaces, polysurfaces
 //! and solids by OCCT's mass properties on the object's exact shape (its master or exact
 //! brep form, geometry_core), curves by Gauss-Legendre quadrature on the exact NURBS
 //! (pure_core `nurbs_curve_length`). A display mesh is never measured.
@@ -1562,7 +1562,7 @@ impl App {
     /// or the volume of a closed solid), as the Python commands measure it, or why not.
     /// A closed planar curve: Green's theorem on its exact NURBS (pure_core, the
     /// `analysis.planar_curve_area_centroid` quadrature).
-    fn measure_one(&self, id: hd::Id, volume: bool) -> Result<[f64; 8], String> {
+    pub(super) fn measure_one(&self, id: hd::Id, volume: bool) -> Result<[f64; 8], String> {
         match self.geometry_of(id) {
             Some(Geometry::Curve(_)) if volume => return Err("not a solid".into()),
             Some(Geometry::Curve(c)) if closed(&c) => {

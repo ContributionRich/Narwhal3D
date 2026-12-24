@@ -8,7 +8,7 @@
 #include <BRepAdaptor_Curve.hxx>
 #include <BRepClass_FaceClassifier.hxx>
 #include <BRepCheck_Analyzer.hxx>
-#include <GCPnts_QuasiUniformDeflection.hxx>
+#include <GCPnts_TangentialDeflection.hxx>
 #include <Geom2dAPI_InterCurveCurve.hxx>
 #include <Geom2d_Line.hxx>
 #include <Geom_Surface.hxx>
@@ -17,6 +17,7 @@
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopTools_IndexedMapOfShape.hxx>
+#include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
 #include <TopoDS.hxx>
 #include <Poly_Triangulation.hxx>
 #include <Standard_Version.hxx>
@@ -28,10 +29,15 @@
 static_assert(OCC_VERSION_MAJOR == 8 && OCC_VERSION_MINOR == 0 && OCC_VERSION_MAINTENANCE == 1, "OCCT 8 required");
 using Output = std::vector<double>;
 static void point(Output& out, const gp_Pnt& p) { out.insert(out.end(), {p.X(),p.Y(),p.Z()}); }
+// DISPLAY ONLY. Chord deflection `tol` AND at most kAngle of turning per segment: the
+// deflection alone left a 200 px circle at ~10 degree corners that read as a polygon
+// (user report: jaggy solid edges vs today's app). 5 degrees = the host's
+// tess::CURVE_MAX_ANGLE_DEG used for curves.
+static constexpr double kAngle = 5.0*M_PI/180.0;
 static void curve(Output& out, const Handle(Geom_Curve)& c, double a, double b, double tol, const gp_Trsf& tr) {
     GeomAdaptor_Curve adapt(c,a,b);
-    GCPnts_QuasiUniformDeflection sample(adapt,tol,a,b);
-    if (!sample.IsDone() || sample.NbPoints()<2 || sample.NbPoints()>1000000) throw std::runtime_error("curve sampling failed");
+    GCPnts_TangentialDeflection sample(adapt,a,b,kAngle,tol,2,1.0e-9,tol*1.0e-3);
+    if (sample.NbPoints()<2 || sample.NbPoints()>1000000) throw std::runtime_error("curve sampling failed");
     if (out.size()+1+3*size_t(sample.NbPoints())>16000000) throw std::runtime_error("display output limit");
     out.push_back(sample.NbPoints());
     for(int i=1;i<=sample.NbPoints();++i) point(out,sample.Value(i).Transformed(tr));
@@ -64,11 +70,17 @@ extern "C" Output* hs_tess(const unsigned char* bytes, size_t len, double tol, u
       for(int j=1;j<=mesh->NbTriangles();++j) { int a,b,c; mesh->Triangle(j).Get(a,b,c); if(face.Orientation()==TopAbs_REVERSED) std::swap(b,c); out.insert(out.end(),{double(a-1),double(b-1),double(c-1)}); }
     }
     // Stable unique topological edges, not triangulation boundaries (seams included).
+    // Each edge carries OCCT's seam flag: closed on one of its faces (both sides of
+    // that face's periodic boundary). Exact topology, never a mesh guess.
+    TopTools_IndexedDataMapOfShapeListOfShape edge_faces;
+    TopExp::MapShapesAndAncestors(shape,TopAbs_EDGE,TopAbs_FACE,edge_faces);
     size_t edge_slot=out.size(); out.push_back(0); unsigned edge_count=0;
     for(int i=1;i<=edges.Extent();++i) {
       auto edge=TopoDS::Edge(edges(i)); if(BRep_Tool::Degenerated(edge)) continue;
       TopLoc_Location loc; double a,b; auto c=BRep_Tool::Curve(edge,loc,a,b); if(c.IsNull()) return nullptr;
-      out.push_back(i-1); curve(out,c,a,b,tol,loc.Transformation()); ++edge_count;
+      bool seam=false; int k=edge_faces.FindIndex(edge);
+      if(k>0) for(const auto& f: edge_faces(k)) if(BRep_Tool::IsClosed(edge,TopoDS::Face(f))) { seam=true; break; }
+      out.push_back(i-1); out.push_back(seam?1.0:0.0); curve(out,c,a,b,tol,loc.Transformation()); ++edge_count;
     }
     out[edge_slot]=edge_count;
     size_t iso_slot=out.size(); out.push_back(0); unsigned n_isos=0;

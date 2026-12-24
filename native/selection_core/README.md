@@ -19,8 +19,12 @@ Build and validate from the repository root:
 ```text
 scripts/source_tools.sh selection-core build --reproducible
 scripts/source_tools.sh selection-core verify artifacts/selection-core
+scripts/source_tools.sh selection-core activate artifacts/selection-core
 tools/blender-patched/5.2/python/bin/python3.13 spike/test_rust_selection_core.py
 ```
+
+`activate` installs the verified libraries in this checkout. It saves the previous ones
+first and restores them if a check fails.
 
 The verified output remains ignored. A later release-integration task must explicitly
 own AppImage/Windows package copying, public allowlists, and native-Windows acceptance.

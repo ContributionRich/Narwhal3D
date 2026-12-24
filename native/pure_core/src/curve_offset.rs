@@ -688,7 +688,7 @@ fn corner_name(corner: u32) -> &'static str {
         .map_or("Sharp", |(_, n)| n)
 }
 
-/// `offset.curve_offset(curve, distance, normal, corner, tolerance, loose, trim, cap)`:
+/// The offset in the plane of `n` (the retired Python `offset.curve_offset`):
 /// positive `distance` is toward `normal x tangent`.
 pub fn curve_offset(c: &Nc, distance: f64, n: P3, o: &Options) -> Result<Offsetted, String> {
     let n = unit(n);
@@ -1011,7 +1011,7 @@ pub fn run(
 pub const ABI_LOOSE: u32 = 1;
 pub const ABI_TRIM: u32 = 2;
 pub const ABI_BOTH_SIDES: u32 = 4;
-/// `normal` is the offset plane's normal as given (`offset.curve_offset`), no side rule.
+/// `normal` is the offset plane's normal as given, no side rule.
 pub const ABI_RAW_NORMAL: u32 = 8;
 /// `distance` is signed and the plane is the curve's own (`bridge.offset_curve`), no side rule;
 /// `normal`, when given, is the InCPlane normal.

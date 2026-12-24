@@ -11,6 +11,7 @@ use crate::mouse::Gesture;
 use crate::render::Mode;
 use crate::snap::{self, Modes, Snapped};
 use crate::tess::P3;
+#[allow(unused_imports)]
 use crate::ui::{self, Action, Click, HostUi, Marks};
 use crate::Scene;
 use narwhal_command_core::catalog::Executor;
@@ -18,12 +19,12 @@ use narwhal_command_core::engine::Input;
 use narwhal_command_core::protocol::StepKind;
 use narwhal_host_chrome::{Action as ChromeAction, Input as ChromeInput, PointerButton};
 use narwhal_pure_core::pointdisplay as pd;
-use narwhal_ui_core::grid_render::GridSettings;
 use narwhal_ui_core::routing::Key;
 use std::collections::BTreeSet;
 
 mod ai_panel;
 mod annot;
+mod cagecmds;
 mod clipboard;
 mod cplane;
 mod ctxmenu;
@@ -38,35 +39,64 @@ mod effects_move_parts;
 mod effects_surfaces;
 mod effects_sweeps;
 mod extract;
+mod file_dialogs;
 mod file_entry;
+mod grips;
+mod gumball_follow;
 mod gumball_menu;
+mod gumball_object_frame;
 mod input;
 pub use input::{DividerDrag, PointerShape, DIVIDER_GRAB_PX, MIN_VIEW_PX};
+mod help_options;
 mod insert;
 mod intersect;
+mod layercmds;
+mod layers_edit;
 mod library;
 mod measure;
+mod nzcmds;
+mod objcmds;
 mod parts;
 mod picture;
 mod popup_keys;
 mod previews;
 mod print_out;
 mod project;
+mod selcmds;
+mod select_first;
+mod session_prompt;
+mod setcmds;
+mod status_menus;
+mod tracecmd;
+mod viewcmds;
 pub use ai_panel::service_ai_capture;
 pub use picture::service_capture;
+mod ai_settings;
 mod history_cplanes;
 mod lifecycle;
 pub use lifecycle::{startup_jobs, sweep_stages, StartupJob};
+#[cfg(test)]
+mod gpu_bounded_tests;
 #[cfg(test)]
 mod lifecycle_tests;
 #[cfg(test)]
 mod load_open_tests;
 #[cfg(test)]
 mod pick_latency;
+#[cfg(test)]
+mod popup_fit_tests;
 mod props;
 mod report;
+mod save_bg;
+#[cfg(test)]
+mod select_visible_tests;
+mod units_typed;
 mod unsaved;
 mod viewmenu;
+mod viewnav;
+mod viewtabs;
+mod welcome;
+pub use welcome::{welcome_handover, WelcomeChannel, NO_WELCOME_ENV, READY_MARKER, WELCOME_ENTRY};
 
 /// Where copied text goes. The window uses the system clipboard when it can.
 pub trait Clipboard {
@@ -101,6 +131,14 @@ pub struct Changed {
     pub upload: bool,
 }
 
+/// What a running two-corner selection command does with its rectangle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RectSelect {
+    Window,
+    Crossing,
+    Visible,
+}
+
 pub struct App {
     pub scene: Scene,
     pub hud: HostUi,
@@ -118,6 +156,8 @@ pub struct App {
     /// Ask with the native file dialog when Open/Save has no typed path (the window
     /// sets it in a `dialogs` build; headless runs keep typed paths).
     pub dialogs: bool,
+    /// The file chooser (tests replace it; P-H3).
+    pub(crate) file_chooser: FileChooser,
     pub clipboard: Box<dyn Clipboard>,
     /// The Osnap settings (enabled modes, Disable, Project, radius, SnapToLocked).
     pub osnap: narwhal_host_snaps::Settings,
@@ -127,9 +167,27 @@ pub struct App {
     /// the window and headless runs install one. `None`: files are saved without one.
     pub thumbnail: Option<Thumbnailer>,
     cursor: Option<(f64, f64)>,
+    /// Where the pointer was when the open popup appeared: until it moves, the row
+    /// under it is not highlighted (MEASURED today run9 rmb_hold_edges 03, ctx_edges 05;
+    /// Blender activates a menu row only once the pointer moves).
+    popup_still: Option<Option<(f64, f64)>>,
+    /// A file command waiting to open its system chooser on the next loop turn.
+    pub deferred_file: Option<String>,
+    deferred_running: bool,
     lock: Option<P3>,
     /// The layer whose new name the next command line is (layer menu Rename).
     renaming: Option<narwhal_host_document::Id>,
+    /// (time, row) of the last press on a layer NAME (double-click timing).
+    layer_click: (f64, i64),
+    /// (time, what) of the last press on a toolbar button or status pane: the second
+    /// press of a double-click there is ignored (edge hunt mouse #8).
+    pub(crate) chrome_click: (f64, String),
+    /// The selection and document state the Properties Details rows were measured for.
+    details_key: Option<(Vec<narwhal_host_document::Id>, usize)>,
+    /// What the Properties selection rows were last built for (ids, document revision):
+    /// building them asks the exact kernel about every selected solid, far too slow to
+    /// repeat on every pointer move (the camera-drag freeze).
+    pub(crate) selection_rows_key: Option<(Vec<narwhal_host_document::Id>, u64)>,
     /// SetObjectName / ChangeLayer waiting for their typed answer.
     prop_prompt: Option<&'static str>,
     /// LayerStateManager / NamedSelections / the recovery offer waiting for typed input.
@@ -155,29 +213,72 @@ pub struct App {
     tooling: Option<measure::Pending>,
     evaluate_options: curves1::EvaluateOptions,
     crv_tool: Option<curves1::Running>,
+    /// Tests: every prompt-line text shown, in order (prompts are not history lines).
+    #[cfg(test)]
+    pub(crate) prompts_seen: Vec<String>,
     crv3: Option<curves3::Running>,
     crv3_sticky: curves3::Sticky,
     cplaning: Option<cplane::Pending>,
+    /// PlaneThroughPt / ProjectToCPlane / TweenCurves / BlendCrv (`objcmds`).
+    objc: Option<narwhal_command_core::object_cmds::Session>,
+    objc_sticky: narwhal_command_core::object_cmds::Sticky,
+    /// The prompted/measured selection commands (`selcmds`) and their remembered limits.
+    selc: Option<selcmds::Running>,
+    setc: Option<setcmds::Running>,
+    zoomdyn: Option<viewcmds::ZoomDyn>,
+    layc: Option<layercmds::Running>,
+    cagec: Option<cagecmds::Running>,
+    selc_sticky: Vec<(u32, narwhal_command_core::selection::Threshold)>,
+    /// Setting, attribute and layer commands (`nzcmds`).
+    nzc: Option<nzcmds::Running>,
+    /// `Select`'s open "Select objects:" prompt (`nzcmds`).
+    selecting: bool,
+    /// TracePicture (`tracecmd`) and its remembered options.
+    tracing: Option<tracecmd::Running>,
+    trace_sticky: tracecmd::Sticky,
     /// The AutoSave settings (None: this run never autosaves, e.g. tests).
     pub autosave_settings: Option<narwhal_host_document::autosave::AutosaveSettings>,
     /// The preferences file a real session keeps its settings in (None: tests,
     /// headless runs) and the preferences last loaded or saved there.
     prefs_path: Option<std::path::PathBuf>,
     prefs_seen: Option<crate::prefs::Prefs>,
+    /// Writes the changed preferences [`Self::sync`] notices, off the UI thread.
+    prefs_writer: crate::prefs::Writer,
+    /// A failed preferences write was already reported this session: the command line
+    /// says so once, not on every later event (the write is still retried).
+    prefs_write_warned: bool,
     /// The AI Assistant: its settings, its conversation (started on first Send) and
     /// the transport (None: the native HTTP transport; tests give a fake).
     pub ai_config: crate::ai::AiConfig,
     assistant: Option<crate::ai::Assistant>,
     pub ai_transport: Option<std::sync::Arc<dyn crate::ai::Transport>>,
+    /// A model discovery in flight (P-G3) and a replacement discovery (tests).
+    ai_discovery: Option<ai_settings::Discovery>,
+    /// Build mode is approving a card (no nested automatic approval).
+    ai_auto_approving: bool,
+    pub ai_discover: Option<ai_settings::DiscoverFn>,
+    /// Opens a URL in the browser (the Bug Report's issue page); None: never opened.
+    pub url_opener: Option<fn(&str) -> bool>,
+    /// The last prefilled GitHub issue page a report offered.
+    pub last_issue_url: Option<String>,
     /// The Library tile pressed and not yet released (drag-to-place).
     library_drag: Option<String>,
+    library_ui: library::LibUi,
     /// Library thumbnails registered with the painter: thumbnail path -> image id.
     library_thumbs: std::collections::BTreeMap<String, u32>,
+    /// D13: `.narwhal` Save runs on a worker thread (the real app; tests and headless
+    /// runs save synchronously, as today's app without `save_queue.install`).
+    pub background_saves: bool,
+    /// The running background Save.
+    save_job: Option<save_bg::SaveJob>,
     /// The running autosave: the document generation and path it follows.
     /// The startup jobs not yet run (#1136), in order.
     startup: std::collections::VecDeque<StartupJob>,
     /// The load in flight (Open or accepted recovery) and what it becomes when ready.
     loading: Option<(crate::load_open::Pending, lifecycle::LoadKind)>,
+    /// An Open whose staged file is being read and its exact solids rebuilt on a worker
+    /// thread (OCCT sewing of a big file takes minutes; the window keeps drawing).
+    hydrating: Option<lifecycle::Hydrating>,
     /// Open polls from the event loop instead of waiting (the live window sets it).
     pub async_open: bool,
     autosave: Option<(
@@ -201,8 +302,16 @@ pub struct App {
     pub part_kinds: [bool; 3],
     /// Selected control points: object id and control-point index.
     pub sel_points: Vec<([u8; 16], usize)>,
-    /// A running SelWindow (false) / SelCrossing (true): its first corner once given.
-    sel_rect_cmd: Option<(bool, Option<P3>)>,
+    /// PointsOff on an automatic-grip selection: (that selection, suppressed ids).
+    auto_points_off: (Vec<u32>, Vec<[u8; 16]>),
+    /// A running direct grip drag (`grips`).
+    grip_drag: Option<grips::GripDrag>,
+    /// A Gumball relocation armed by a double-click (`gumball_follow`).
+    gum_follow: Option<gumball_follow::GumFollow>,
+    /// The last plain click on a Gumball handle (double-click detection).
+    gum_last_click: Option<(std::time::Instant, (u32, i32))>,
+    /// A running SelWindow / SelCrossing / SelVisible: its first corner once given.
+    sel_rect_cmd: Option<(RectSelect, Option<P3>)>,
     /// The objects the last command created (SelLast), by name.
     last_created: Vec<String>,
     /// The selection before the current one (SelPrev) and the current one.
@@ -219,6 +328,24 @@ pub struct App {
     /// The floating dock panel being resized: the grab point's offset from its
     /// bottom-right corner.
     float_resize: Option<(f64, f64)>,
+    /// A docked-panel width drag: the pointer's offset from the panel's left edge.
+    dock_resize: Option<f64>,
+    /// Answers the file choosers instead of the desktop's (tests). None: the desktop's.
+    pub chooser: Option<file_dialogs::Chooser>,
+    /// A system file chooser ran: the window should take the keyboard focus back.
+    pub refocus: bool,
+    /// A command waiting for its objects (today's first `objects_multi` step): the
+    /// command line to run on the selection, and the prompt.
+    pick_for: Option<(String, &'static str)>,
+    pick_resumed: bool,
+    /// Names typed at the running command's object-set step (Python `_pending_multi`'s
+    /// typed entries), checked when Enter ends the set.
+    typed_set: Vec<String>,
+    /// The raised height point of the Box just made (its pick echo).
+    box_top: Option<P3>,
+    /// The recent-files store (`<data dir>/recent.json`, shared with today's app and
+    /// the welcome window). None: no recent list (tests that do not opt in).
+    pub recent_store: Option<std::path::PathBuf>,
     /// The Print dialog's last printed settings (it reopens on them).
     print_settings: Option<narwhal_host_chrome::panels::print_dialog::PrintSettings>,
     /// The Print settings the preferences file keeps (`print_settings`): restored by
@@ -233,10 +360,11 @@ pub struct App {
         usize,
         narwhal_host_gumball::Frame,
     )>,
+    /// The last released Gumball drag's amount (tests).
+    #[cfg(test)]
+    gum_last: f64,
     /// When Alt went down during a Gumball drag (ms since the drag began).
     gum_alt: Option<std::time::Instant>,
-    /// A running transform command's shaded ghost is in `scene.preview`.
-    cmd_ghost: bool,
     /// The open "Choose object" menu's candidates and the gesture's modifiers.
     choosing: Option<(
         Vec<narwhal_host_select::Candidate>,
@@ -244,8 +372,14 @@ pub struct App {
     )>,
     /// The pane whose title menu is open (it uses the choose popup).
     view_menu: Option<usize>,
+    /// The title menu shows its "Pan, Zoom, and Rotate" submenu.
+    view_menu_sub: bool,
+    /// The open choose popup is the "+" tab's Add Viewport menu.
+    tab_add_menu: bool,
     /// The last left press on a viewport title: when, and which pane (double-click).
     last_title: Option<(std::time::Instant, usize)>,
+    /// The unbuilt navigation action already reported in this drag (`viewnav`).
+    nav_refused: Option<crate::camera::Nav>,
     /// The open context or middle-button menu's row actions (it uses the choose popup).
     popup_actions: Option<Vec<ctxmenu::Action>>,
     /// The open popup's keyboard-highlighted row, with that popup's anchor.
@@ -271,6 +405,27 @@ struct GumDrag {
     copy: bool,
     /// Extrude handles: the world extrusion vector so far.
     extrude: Option<P3>,
+    /// The pressed handle's label ("Move x"): today's Undo step is "Gumball <label>".
+    label: String,
+}
+
+/// A picked WORLD point as today's app echoes it (`coords.format_world`: "w" then the
+/// shortest round-trip floats, "w1.5,-2.0,0.0").
+pub(crate) fn world_pick_text(p: [f64; 3]) -> String {
+    format!("w{:?},{:?},{:?}", p[0], p[1], p[2])
+}
+
+/// MEASURED (today's layer_commands): "Created layer 'Layer 01' (index 1)".
+fn created_layer_message(
+    doc: &narwhal_host_document::Document,
+    n: narwhal_host_document::Id,
+) -> String {
+    let name = doc.layer(n).map(|l| l.name.clone()).unwrap_or_default();
+    let index = doc.layers().iter().position(|l| l.id == n).unwrap_or(0);
+    format!(
+        "Created layer {} (index {index})",
+        narwhal_command_core::text::repr(&name)
+    )
 }
 
 /// The named curve as a geometry_core recipe profile (`{"ctype": "nurbs", ...}`):
@@ -479,6 +634,10 @@ fn by_name_command(word: &str) -> Option<(narwhal_command_core::engine::CommandI
             "ArcBlend",
         ),
         (narwhal_command_core::engine::CommandId::Extrude, "Extrude"),
+        (
+            narwhal_command_core::engine::CommandId::ConvertToSingleSpans,
+            "ConvertToSingleSpans",
+        ),
     ]
     .into_iter()
     .find(|(_, n)| bare.eq_ignore_ascii_case(n))
@@ -543,7 +702,9 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 78] = [
+pub const HOST_RUN_COMMANDS: [&str; 129] = [
+    "Options",
+    "Help",
     "Text",
     "Leader",
     "Dim",
@@ -577,8 +738,10 @@ pub const HOST_RUN_COMMANDS: [&str; 78] = [
     "PointsOff",
     "SelWindow",
     "SelCrossing",
+    "SelVisible",
     "SelLast",
     "SelPrev",
+    "SelColor",
     "Length",
     "Area",
     "Volume",
@@ -606,6 +769,7 @@ pub const HOST_RUN_COMMANDS: [&str; 78] = [
     "CloseCrv",
     "MatchCrvDir",
     "InsertKnot",
+    "InsertKink",
     "JoinCopy",
     "Radius",
     "Diameter",
@@ -619,14 +783,76 @@ pub const HOST_RUN_COMMANDS: [&str; 78] = [
     "Parabola3Pt",
     "Hyperbola",
     "HandleCurve",
+    "PlaneThroughPt",
+    "ProjectToCPlane",
+    "TweenCurves",
+    "BlendCrv",
+    "SelName",
+    "SelID",
+    "SelGroup",
+    "SelKey",
+    "SelValue",
+    "SelKeyValue",
+    "SelLayer",
+    "SelDup",
+    "SelBadObjects",
+    "SelNonManifold",
+    "SelShortCrv",
+    "SelSmall",
+    "Zoom",
+    "Plan",
+    "Grid",
+    "SnapSize",
+    "GumballAlignment",
+    "CageEdit",
+    "NamedCPlane",
+    "Layer",
+    "MatchLayer",
+    "CopyToLayer",
+    "DupLayer",
+    "GetUserText",
+    "GetDocumentUserText",
+    "SetSnap",
+    "SetOrtho",
+    "ProjectOsnap",
+    "SnapToLocked",
+    "Rename",
+    "SetUserText",
+    "SetDocumentUserText",
+    "OptionsImport",
+    "OptionsExport",
+    "ShowSelected",
+    "UnlockSelected",
+    "SetLayerToObject",
+    "OneLayerOff",
+    "OneLayerOn",
+    "SelLayerNumber",
+    "Select",
+    "TracePicture",
     "CopyToClipboard",
     "Cut",
     "Paste",
 ];
 
+/// Keys today has only as toolbar actions (ui.py `TOOLBAR_UI_ACTIONS["options"]`), so
+/// they stay out of the autocomplete list like today's. An exact typed `Options` still
+/// opens the Options window: a logged native extra (NEW-NATIVE-FEATURES).
+pub const TOOLBAR_ONLY_KEYS: [&str; 1] = ["options"];
+
 /// Chrome command keys the host runs itself (view commands and history), besides the
 /// native catalog's.
-pub const HOST_CHROME_KEYS: [&str; 26] = [
+/// MEASURED today's window (mouse_qa `windows`, 2026-12-22): Blender's title for the
+/// never-saved session file with the Narwhal branding patch.
+pub const WINDOW_TITLE: &str = "(Unsaved) - Narwhal 3D";
+
+pub const HOST_CHROME_KEYS: [&str; 32] = [
+    // MEASURED ui.py TOOLBAR_UI_ACTIONS: the Cancel button is what Esc does.
+    "cancel",
+    "incrementalsave",
+    "help",
+    "options",
+    "optionsimport",
+    "optionsexport",
     "viewcube",
     "units",
     "print",
@@ -662,11 +888,18 @@ pub const HOST_CHROME_KEYS: [&str; 26] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh, Untrim) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 95] = [
+pub const HOST_DISPATCH_KEYS: [&str; 138] = [
     "explode",
-    // #1303: the host curve commands (curves3).
-    "parabola3pt",
-    "hyperbola",
+    // #1287: ConvertToSingleSpans, started by name (catalog::HOST_ONLY).
+    "converttosinglespans",
+    // Surface > Plane Through Points and Transform > Distribute: ui_core adds these
+    // rows only for a registered key (today's app registers both).
+    "planethroughpt",
+    "distribute",
+    // Today's Analyze toolbar buttons Audit / Select bad objects: the host runs both.
+    "audit",
+    "selbadobjects",
+    "cageedit",
     "3view",
     "addtogroup",
     "angle",
@@ -702,6 +935,7 @@ pub const HOST_DISPATCH_KEYS: [&str; 95] = [
     "hatch",
     "helix",
     "hideswap",
+    "insertkink",
     "insertknot",
     "interpcrv",
     "intersect",
@@ -730,6 +964,7 @@ pub const HOST_DISPATCH_KEYS: [&str; 95] = [
     "selclosedcrv",
     "selclosedpolysrf",
     "selclosedsrf",
+    "selcolor",
     "selcrv",
     "selextrusion",
     "sellast",
@@ -759,6 +994,43 @@ pub const HOST_DISPATCH_KEYS: [&str; 95] = [
     "volume",
     "volumecentroid",
     "what",
+    "blendcrv",
+    "getdocumentusertext",
+    "getusertext",
+    "grid",
+    "gumballalignment",
+    "hyperbola",
+    "layer",
+    "namedcplane",
+    "parabola3pt",
+    "plan",
+    "projectosnap",
+    "projecttocplane",
+    "rename",
+    "seldup",
+    "select",
+    "selgroup",
+    "selid",
+    "selkey",
+    "selkeyvalue",
+    "sellayer",
+    "sellayernumber",
+    "selname",
+    "selnonmanifold",
+    "selshortcrv",
+    "selsmall",
+    "selvalue",
+    "setdocumentusertext",
+    "setortho",
+    "setsnap",
+    "setusertext",
+    "showselected",
+    "snapsize",
+    "snaptolocked",
+    "tracepicture",
+    "tweencurves",
+    "unlockselected",
+    "zoom",
 ];
 
 /// One copy of every named object per transform, in transform-major order, as ONE
@@ -793,25 +1065,73 @@ fn copy_each(
     let color = originals
         .first()
         .map_or(crate::edit::DEFAULT_COLOR, |o| o.2);
+    // MEASURED (today's `_copy_set(ctx, names, xform, self.name)`): each copy is named
+    // after the running command ("Mirror1", "Copy1") and reported by that name.
+    let base = h
+        .authority
+        .as_ref()
+        .map(|a| a.edit_label.clone())
+        .filter(|l| !l.is_empty())
+        .unwrap_or_else(|| "Copy".into());
+    let attrs = h.named(&base, vec![None; copies.len()]);
+    let shown: Vec<String> = attrs.iter().filter_map(|a| a.name.clone()).collect();
+    h.set_new_attrs(attrs, Vec::new());
     let made = h.add_all(doc, copies, color);
     if let Some(a) = h.authority.as_mut() {
         a.pending_copies.clear();
+        a.pending_attrs.clear();
     }
     let made = made?;
     let changed = !made.is_empty();
-    Ok((made.join(", "), changed))
+    let shown = if shown.len() == made.len() {
+        shown
+    } else {
+        made
+    };
+    Ok((shown.join(", "), changed))
 }
 
 /// The host's own commands, ahead of the catalog. `SetDisplayMode` is the reference application's command;
 /// its interactive `Mode=` prompt is not implemented, so the mode is given on the line.
-fn host_command(line: &str) -> Option<Result<Mode, String>> {
+/// MEASURED (display_commands.py, help SetDisplayMode): option `Viewport=Active|All`
+/// sets the active viewport only or every viewport. `Ok((mode, all))`; an unknown
+/// trailing word is refused by name, never ignored (V17).
+fn host_command(line: &str) -> Option<Result<(Mode, bool), String>> {
     let mut words = line.split_whitespace();
     let name = words.next().unwrap_or("").trim_start_matches(['_', '-']);
     if !name.eq_ignore_ascii_case("SetDisplayMode") {
         return None;
     }
-    Some(match words.next().map(|m| m.trim_start_matches("Mode=")) {
-        Some(m) => crate::render::parse_mode(m).map_err(|e| format!("SetDisplayMode: {e}")),
+    let (mut mode, mut all) = (None, false);
+    for w in words {
+        let lower = w.to_ascii_lowercase();
+        if let Some(v) = lower.strip_prefix("viewport=") {
+            all = match v {
+                "all" => true,
+                "active" => false,
+                _ => {
+                    return Some(Err(format!(
+                        "SetDisplayMode: Viewport must be Active or All, not \"{w}\""
+                    )))
+                }
+            };
+        } else if mode.is_none() {
+            let m = w
+                .get(5..)
+                .filter(|_| lower.starts_with("mode="))
+                .unwrap_or(w);
+            mode = Some(match crate::render::parse_mode(m) {
+                Ok(m) => m,
+                Err(e) => return Some(Err(format!("SetDisplayMode: {e}"))),
+            });
+        } else {
+            return Some(Err(format!(
+                "SetDisplayMode: unknown option \"{w}\" (options: Viewport=Active|All)"
+            )));
+        }
+    }
+    Some(match mode {
+        Some(m) => Ok((m, all)),
         None => Err("SetDisplayMode: type \"SetDisplayMode Wireframe\" or another mode (the Mode prompt is not implemented yet)".into()),
     })
 }
@@ -847,84 +1167,193 @@ fn clip(cam: &crate::camera::Camera, a: (f64, f64), b: (f64, f64)) -> Option<[(f
     })
 }
 
-/// The native file dialog (Open or Save As), `.3dm` filter. `None` when cancelled or in
-/// a build without the `dialogs` feature.
+/// A file chooser's answer (Python `filedialog` OK / CANCEL / UNAVAILABLE).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Chosen {
+    #[cfg_attr(not(feature = "dialogs"), allow(dead_code))]
+    Path(std::path::PathBuf),
+    #[cfg_attr(not(feature = "dialogs"), allow(dead_code))]
+    Cancelled,
+    /// No chooser could be shown (no portal, no session bus, a build without
+    /// `dialogs`, or NARWHAL3D_NO_DIALOGS): the command asks for a typed name.
+    Unavailable,
+}
+
+/// Python `filedialog.start_dir`: the current file's folder, else the home folder.
+pub(crate) fn start_dir(doc: Option<&std::path::Path>) -> std::path::PathBuf {
+    doc.and_then(|p| p.parent())
+        .filter(|d| d.is_dir())
+        .map(std::path::Path::to_path_buf)
+        .or_else(|| std::env::var_os("HOME").map(Into::into))
+        .unwrap_or_default()
+}
+
+/// Python `filedialog.unavailable_hint()`.
+pub(crate) fn unavailable_hint() -> &'static str {
+    if cfg!(windows) {
+        "No native Windows file dialog is available -- type the file name."
+    } else {
+        "No file dialog is available (desktop portal) -- type the file name."
+    }
+}
+
+/// The unavailable hint plus the typed form of the command (Python keeps the command
+/// open for a typed name; the native command line takes it as `<Command> <path>`).
+/// More than one face and airtight (MEASURED today `extrude_preview`: such a shape is
+/// refused as a whole-polysurface extrusion source).
+#[cfg(feature = "exact")]
+fn closed_polysurface(src: &crate::exact::Source) -> bool {
+    crate::exact::brep_bytes(src)
+        .and_then(|b| effects_surfaces::inspect_brep(&b))
+        .is_ok_and(|i| i.face_count > 1 && i.airtight == 1)
+}
+#[cfg(not(feature = "exact"))]
+fn closed_polysurface(_: &crate::exact::Source) -> bool {
+    false
+}
+
+pub(crate) fn typed_hint(command: &str) -> String {
+    format!(
+        "{} Type \"{} <path>\".",
+        unavailable_hint(),
+        command.replace(' ', "")
+    )
+}
+
+#[cfg(all(feature = "dialogs", target_os = "linux"))]
+thread_local! {
+    /// The main window, the parent of every system file chooser (set by the window
+    /// loop): the desktop returns the keyboard focus to it when a chooser closes.
+    static DIALOG_PARENT: std::cell::RefCell<Option<narwhal_platform_core::portal::Parent>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Make `parent` the parent window of the system file choosers (Linux portal).
+#[cfg(all(feature = "dialogs", target_os = "linux"))]
+pub fn set_dialog_parent(parent: Option<narwhal_platform_core::portal::Parent>) {
+    DIALOG_PARENT.with(|p| *p.borrow_mut() = parent);
+}
+
+#[cfg(not(all(feature = "dialogs", target_os = "linux")))]
+pub fn set_dialog_parent<T>(_: Option<T>) {}
+
+/// The system file chooser. `start` is a folder or a full suggested path.
 #[cfg(feature = "dialogs")]
-fn ask_path(open: bool) -> Option<std::path::PathBuf> {
-    ask_file(open, &[("the reference application 3D Models", &["3dm"])])
+pub(crate) fn choose_file(
+    save: bool,
+    title: &str,
+    start: &std::path::Path,
+    filters: &[(&str, &[&str])],
+) -> Chosen {
+    if std::env::var_os("NARWHAL3D_NO_DIALOGS").is_some() {
+        return Chosen::Unavailable;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use narwhal_platform_core::portal;
+        let decoded: Vec<(String, Vec<String>)> = filters
+            .iter()
+            .map(|(n, exts)| {
+                (
+                    n.to_string(),
+                    exts.iter().map(|e| format!("*.{e}")).collect(),
+                )
+            })
+            .collect();
+        let parent = DIALOG_PARENT.with(|p| *p.borrow());
+        match portal::show_file_dialog_for(parent, save, title, &start.to_string_lossy(), &decoded)
+        {
+            Ok(Some(p)) => Chosen::Path(p.into()),
+            Ok(None) => Chosen::Cancelled,
+            // A portal that answered with a failure, or none at all: no chooser was shown.
+            Err(_) => Chosen::Unavailable,
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let mut d = filters.iter().fold(
+            rfd::FileDialog::new().set_title(title),
+            |d, (name, exts)| d.add_filter(*name, exts),
+        );
+        if start.is_dir() {
+            d = d.set_directory(start);
+        } else {
+            if let Some(dir) = start.parent().filter(|p| p.is_dir()) {
+                d = d.set_directory(dir);
+            }
+            if let Some(n) = start.file_name() {
+                d = d.set_file_name(n.to_string_lossy());
+            }
+        }
+        match if save { d.save_file() } else { d.pick_file() } {
+            Some(p) => Chosen::Path(p),
+            None => Chosen::Cancelled,
+        }
+    }
 }
 
 #[cfg(not(feature = "dialogs"))]
-fn ask_path(_: bool) -> Option<std::path::PathBuf> {
-    None
+pub(crate) fn choose_file(_: bool, _: &str, _: &std::path::Path, _: &[(&str, &[&str])]) -> Chosen {
+    Chosen::Unavailable
 }
 
-/// The file filters of each file command's dialog.
-const IMPORT_FILTERS: [(&str, &[&str]); 4] = [
-    ("STEP (*.step, *.stp)", &["step", "stp"]),
-    ("the reference application 3D Models", &["3dm", "narwhal"]),
-    ("STL (*.stl)", &["stl"]),
-    ("OBJ (*.obj)", &["obj"]),
-];
-const INSERT_FILTERS: [(&str, &[&str]); 1] =
-    [("the reference application 3D Models", &["3dm", "narwhal"])];
-const EXPORT_FILTERS: [(&str, &[&str]); 4] = [
-    ("3DM Models (*.3dm)", &["3dm"]),
-    ("STEP (*.step, *.stp)", &["step", "stp"]),
-    ("STL binary (*.stl)", &["stl"]),
-    ("OBJ (*.obj)", &["obj"]),
-];
+pub(crate) type FileChooser = fn(bool, &str, &std::path::Path, &[(&str, &[&str])]) -> Chosen;
 
-/// Print's file: the native save dialog for the chosen printer's format, starting at
-/// `start` (Python `filedialog.ask_save_path("Print", start, (filter,))`). Ok(None):
-/// cancelled; Err: no file dialog in this build.
-#[cfg(feature = "dialogs")]
-fn ask_print_path(
-    destination: usize,
-    start: &std::path::Path,
-) -> Result<Option<std::path::PathBuf>, ()> {
+/// Print's file: the save chooser for the chosen printer's format, starting at `start`
+/// (Python `filedialog.ask_save_path("Print", start, (filter,))`).
+fn ask_print_path(choose: FileChooser, destination: usize, start: &std::path::Path) -> Chosen {
     use narwhal_host_chrome::panels::print_dialog::DESTINATIONS;
     let (name, ext) = DESTINATIONS[destination.min(DESTINATIONS.len() - 1)];
-    let mut d = rfd::FileDialog::new()
-        .set_title("Print")
-        .add_filter(name, &[&ext[1..]]);
-    if let Some(dir) = start.parent().filter(|p| p.is_dir()) {
-        d = d.set_directory(dir);
-    }
-    if let Some(n) = start.file_name() {
-        d = d.set_file_name(n.to_string_lossy());
-    }
-    Ok(d.save_file())
-}
-
-#[cfg(not(feature = "dialogs"))]
-fn ask_print_path(_: usize, _: &std::path::Path) -> Result<Option<std::path::PathBuf>, ()> {
-    Err(())
-}
-
-/// The native file dialog with `filters`. `None` when cancelled or without `dialogs`.
-#[cfg(feature = "dialogs")]
-fn ask_file(open: bool, filters: &[(&str, &[&str])]) -> Option<std::path::PathBuf> {
-    let d = filters
-        .iter()
-        .fold(rfd::FileDialog::new(), |d, (name, exts)| {
-            d.add_filter(*name, exts)
-        });
-    if open {
-        d.pick_file()
-    } else {
-        d.save_file()
-    }
-}
-
-#[cfg(not(feature = "dialogs"))]
-fn ask_file(_: bool, _: &[(&str, &[&str])]) -> Option<std::path::PathBuf> {
-    None
+    choose(true, "Print", start, &[(name, &[&ext[1..]])])
 }
 
 fn unit(v: P3) -> Option<P3> {
     let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
     (n > 1e-12).then(|| v.map(|c| c / n))
+}
+
+/// `q` cut to the pane rectangle (Sutherland-Hodgman), as a fan of triangles.
+pub(crate) fn clip_tri_to_pane(
+    cam: &crate::camera::Camera,
+    q: [[f64; 2]; 3],
+) -> Vec<[(f64, f64); 3]> {
+    let (x0, y0, x1, y1) = (cam.x0, cam.y0, cam.x0 + cam.width, cam.y0 + cam.height);
+    let mut poly: Vec<[f64; 2]> = q.to_vec();
+    for (axis, lim, keep_le) in [
+        (0, x0, false),
+        (0, x1 - 1e-6, true),
+        (1, y0, false),
+        (1, y1 - 1e-6, true),
+    ] {
+        let inside = |p: &[f64; 2]| {
+            if keep_le {
+                p[axis] <= lim
+            } else {
+                p[axis] >= lim
+            }
+        };
+        let mut out = Vec::new();
+        for i in 0..poly.len() {
+            let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+            if inside(&a) {
+                out.push(a);
+            }
+            if inside(&a) != inside(&b) {
+                let t = (lim - a[axis]) / (b[axis] - a[axis]);
+                let mut p = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
+                // Exactly on the edge (rounding would leave it a hair outside).
+                p[axis] = lim;
+                out.push(p);
+            }
+        }
+        poly = out;
+        if poly.len() < 3 {
+            return Vec::new();
+        }
+    }
+    (1..poly.len() - 1)
+        .map(|i| [poly[0], poly[i], poly[i + 1]].map(|p| (p[0], p[1])))
+        .collect()
 }
 
 impl App {
@@ -1035,6 +1464,7 @@ impl App {
             generation: 0,
             seen_revision: 0,
             dialogs: false,
+            file_chooser: choose_file,
             clipboard: Box::new(MemoryClipboard::default()),
             thumbnail: None,
             // SnapToLocked is off by default, as in the narwhal3d app (osnap.py,
@@ -1042,8 +1472,15 @@ impl App {
             osnap: narwhal_host_snaps::Settings::default(),
             alt: false,
             cursor: None,
+            popup_still: None,
+            deferred_file: None,
+            deferred_running: false,
             lock: None,
             renaming: None,
+            layer_click: (0.0, -1),
+            chrome_click: (0.0, String::new()),
+            details_key: None,
+            selection_rows_key: None,
             prop_prompt: None,
             doc_prompt: None,
             exit_approved: false,
@@ -1058,31 +1495,63 @@ impl App {
             tooling: None,
             evaluate_options: Default::default(),
             crv_tool: None,
+            #[cfg(test)]
+            prompts_seen: Vec::new(),
             crv3: None,
             crv3_sticky: Default::default(),
             cplaning: None,
+            objc: None,
+            objc_sticky: Default::default(),
+            selc: None,
+            setc: None,
+            zoomdyn: None,
+            layc: None,
+            nzc: None,
+            selecting: false,
+            tracing: None,
+            trace_sticky: Vec::new(),
+            cagec: None,
+            selc_sticky: Vec::new(),
             autosave_settings: None,
             prefs_path: None,
+            prefs_writer: Default::default(),
+            prefs_write_warned: false,
             prefs_seen: None,
             ai_config: Default::default(),
             assistant: None,
             ai_transport: None,
+            ai_discovery: None,
+            ai_auto_approving: false,
+            ai_discover: None,
+            url_opener: None,
+            last_issue_url: None,
             library_drag: None,
+            library_ui: Default::default(),
             library_thumbs: Default::default(),
+            background_saves: false,
+            save_job: None,
             autosave: None,
             startup: Default::default(),
             loading: None,
+            hydrating: None,
             async_open: false,
             press: None,
             choosing: None,
             view_menu: None,
+            view_menu_sub: false,
+            tab_add_menu: false,
             last_title: None,
+            nav_refused: None,
             popup_actions: None,
             popup_row: None,
             gum_menu: Default::default(),
             isolated: Vec::new(),
             points_on: Vec::new(),
             sel_points: Vec::new(),
+            auto_points_off: Default::default(),
+            grip_drag: None,
+            gum_follow: None,
+            gum_last_click: None,
             sel_rect_cmd: None,
             sel_parts: Vec::new(),
             part_kinds: [true; 3],
@@ -1093,10 +1562,19 @@ impl App {
             gum: None,
             gum_typed: None,
             gum_alt: None,
-            cmd_ghost: false,
+            #[cfg(test)]
+            gum_last: 0.0,
             divider: None,
             float_drag: None,
             float_resize: None,
+            dock_resize: None,
+            chooser: None,
+            refocus: false,
+            pick_for: None,
+            pick_resumed: false,
+            typed_set: Vec::new(),
+            box_top: None,
+            recent_store: None,
             print_settings: None,
             print_saved: None,
             print_target: None,
@@ -1109,6 +1587,7 @@ impl App {
     pub fn resize(&mut self, width: u32, height: u32) {
         self.height = height;
         self.width = width;
+        self.hud.apply_interface_scale(width, height);
         let [x, y, w, h] = self.hud.bands(width, height).viewport;
         self.scene.set_area(x, y, w, h);
         self.sync();
@@ -1139,7 +1618,73 @@ impl App {
     }
 
     /// Menu and toolbar commands use the same history path as keyboard/typed commands.
+    /// View > Theme / Interface Scale / Show Unavailable (ui.py `set_shell_theme`,
+    /// `set_interface_scale`, `set_show_unavailable`): applied live and saved under the
+    /// shared keys. OURS: today's app applies a scale choice after a restart; the
+    /// native host can re-lay its chrome at once, so it does.
+    fn view_preference(&mut self, key: &str) -> Changed {
+        use narwhal_host_chrome::{VIEW_SCALE, VIEW_SHOW_UNAVAILABLE, VIEW_THEME};
+        use narwhal_ui_core::theme::ThemeId;
+        let saved = if let Some(name) = key.strip_prefix(VIEW_THEME) {
+            let t = match name {
+                "dark" => ThemeId::Dark,
+                _ => ThemeId::Light,
+            };
+            crate::ui::set_theme(t);
+            (
+                "theme",
+                serde_json::Value::from(if t == ThemeId::Dark { "dark" } else { "light" }),
+            )
+        } else if let Some(p) = key
+            .strip_prefix(VIEW_SCALE)
+            .and_then(|p| p.parse::<i64>().ok())
+        {
+            self.hud.scale_percent = Some(p);
+            self.hud.reapply_interface_scale();
+            let [x, y, w, h] = self.hud.bands(self.width, self.height).viewport;
+            self.scene.set_area(x, y, w, h);
+            ("interface_scale", p.into())
+        } else if key == VIEW_SHOW_UNAVAILABLE {
+            self.hud.show_unavailable = !self.hud.show_unavailable;
+            ("show_unavailable", self.hud.show_unavailable.into())
+        } else {
+            self.hud.cmd.message(format!("{key}: not implemented yet"));
+            return Changed {
+                redraw: true,
+                ..Changed::default()
+            };
+        };
+        self.hud.sync_view_prefs();
+        if let Some(path) = self.prefs_path.clone() {
+            if let Err(e) = crate::prefs::save_key(&path, saved.0, saved.1) {
+                self.report_prefs_write_error(e);
+            }
+        }
+        self.sync();
+        Changed {
+            redraw: true,
+            upload: true,
+            ..Changed::default()
+        }
+    }
+
     fn run_chrome_command(&mut self, key: &str) -> Changed {
+        // MEASURED ui.py `_toolbar_cancel`: Esc for a running command or typed text,
+        // else "Cancel: no command is running".
+        if key.eq_ignore_ascii_case("cancel") {
+            if self.busy().is_none() && self.hud.cmd.text().is_empty() {
+                self.hud.cmd.message("Cancel: no command is running");
+                self.sync();
+                return Changed {
+                    redraw: true,
+                    ..Default::default()
+                };
+            }
+            return self.key(Key::Esc, 0, "");
+        }
+        if !key.eq_ignore_ascii_case("undo") && !key.eq_ignore_ascii_case("redo") {
+            self.retire_prompts();
+        }
         if !key.eq_ignore_ascii_case("undo")
             && !key.eq_ignore_ascii_case("redo")
             && self.runner.active_name().is_some()
@@ -1147,13 +1692,47 @@ impl App {
             let step = self.runner.feed(Input::Cancel);
             let _ = self.log(step);
         }
-        self.hud.cmd.message(format!("> {key}"));
+        // Today's app echoes no "> name" for a toolbar or menu command; the command's
+        // help line shows instead.
         let mut changed = self.run_name(key);
         if changed.geometry {
             self.scene.rebuild();
             changed.upload = true;
         }
         self.sync();
+        changed
+    }
+
+    /// A toolbar button with macro / preset answers (`ui.sidebar_click`): a prompting
+    /// command starts and each answer is typed at its prompt while it runs; a one-line
+    /// host command (`SetView World Top`) takes the answers on its line.
+    fn run_toolbar(&mut self, command: &str, answers: &[String], has_rest: bool) -> Changed {
+        let mut changed = if self.runner.resolve(command).is_some() {
+            let mut c = self.run_chrome_command(command);
+            for answer in answers {
+                if self.runner.active_name().is_none() {
+                    break;
+                }
+                let t = self.type_text(&format!("{answer}\n"));
+                c.redraw |= t.redraw;
+                c.geometry |= t.geometry;
+                c.upload |= t.upload;
+            }
+            c
+        } else {
+            let mut line = command.to_owned();
+            for a in answers {
+                line.push(' ');
+                line.push_str(a);
+            }
+            self.run_chrome_command(&line)
+        };
+        if has_rest {
+            self.hud.cmd.message(format!(
+                "{command}: the part of this button after the first pick is not replayed yet -- set the remaining options at the prompt"
+            ));
+        }
+        changed.redraw = true;
         changed
     }
 
@@ -1197,16 +1776,52 @@ impl App {
                 continue;
             }
             if let Some(c) = self.report_action(&a) {
+                if a == ChromeAction::ReportFocus(true) {
+                    // A press in the box puts the caret under the pointer (P-F5).
+                    let k = pointer.and_then(|[x, y]| {
+                        let ly = self.height as f64 - y;
+                        self.hud.chrome.as_ref()?.report_caret_at(x, ly)
+                    });
+                    if let Some(k) = k {
+                        self.hud.chrome_state.report.place(k, false);
+                    }
+                }
                 changed.geometry |= c.geometry;
                 changed.upload |= c.upload;
                 continue;
             }
             let c = match a {
+                ChromeAction::RunCommand(key) if key.starts_with("__view_") => {
+                    self.view_preference(&key)
+                }
                 ChromeAction::RunCommand(key) => self.run_chrome_command(&key),
+                ChromeAction::RunToolbar {
+                    command,
+                    answers,
+                    has_rest,
+                } => self.run_toolbar(&command, &answers, has_rest),
                 ChromeAction::NotImplemented(what) => {
+                    let msg = match self.toolbar_label(&what) {
+                        // MEASURED ui.py NarwhalToolbarButton.execute: an unbuilt
+                        // toolbar command logs "<button text> is not implemented yet".
+                        Some(label) => format!("{label} is not implemented yet"),
+                        None => format!("{what}: not implemented in the native host yet"),
+                    };
+                    self.hud.cmd.message(msg);
+                    Changed::default()
+                }
+                ChromeAction::Unbound(label) => {
+                    // MEASURED ui.py sidebar_click.
                     self.hud
                         .cmd
-                        .message(format!("{what}: not implemented in the native host yet"));
+                        .message(format!("{label}: nothing bound to that button"));
+                    Changed::default()
+                }
+                ChromeAction::MenuNotImplemented(what) => {
+                    // MEASURED ui.py NARWHAL_OT_menu_todo.execute.
+                    self.hud
+                        .cmd
+                        .message(format!("{what} is not implemented yet"));
                     Changed::default()
                 }
                 ChromeAction::SetToolbarTab(t) => {
@@ -1238,6 +1853,15 @@ impl App {
                     }
                     Changed::default()
                 }
+                ChromeAction::DockResizeGrab { x } => {
+                    let r = narwhal_host_chrome::Chrome::regions_state(
+                        self.width,
+                        self.height,
+                        &self.hud.chrome_state,
+                    );
+                    self.dock_resize = Some(x - r.right[0]);
+                    Changed::default()
+                }
                 ChromeAction::FloatGrab { x, y } => {
                     if let Some([fx, fy, ..]) = self.hud.chrome_state.dock_float {
                         self.float_drag = Some((x - fx, y - fy));
@@ -1248,8 +1872,12 @@ impl App {
                     if let (Some(id), Some(a)) =
                         (self.layer_of(row), self.history.authority.as_mut())
                     {
+                        let name = a.doc.layer(id).map(|l| l.name.clone()).unwrap_or_default();
                         let done = a.set_current_layer(id);
-                        return Some(self.after_layer_edit(done.map(|_| String::new())));
+                        // MEASURED (today): "Default is the current layer".
+                        return Some(self.after_layer_edit(
+                            done.map(|_| format!("{name} is the current layer")),
+                        ));
                     }
                     Changed::default()
                 }
@@ -1257,15 +1885,75 @@ impl App {
                     let visible = matches!(a, ChromeAction::ToggleLayerVisible(_));
                     self.toggle_layer(row, visible)
                 }
-                ChromeAction::PickLayerColor(row) | ChromeAction::OpenLayerMenu(row) => {
-                    let menu = matches!(a, ChromeAction::OpenLayerMenu(_));
+                // The swatch opens the arbitrary colour dialog, as the Python app
+                // opens a full colour picker (not only a fixed palette).
+                ChromeAction::PickLayerColor(row) => {
+                    let color = self
+                        .hud
+                        .chrome_state
+                        .layers
+                        .iter()
+                        .find(|l| l.id == row)
+                        .map(|l| l.color);
+                    if let (Some(c), Some(_)) = (color, self.layer_of(row)) {
+                        self.open_dialog(
+                            narwhal_host_chrome::Dialog::Color(
+                                narwhal_host_chrome::panels::color_dialog::ColorDialog::new(c),
+                            ),
+                            dialogs::Purpose::LayerColor(row),
+                        );
+                    }
+                    Changed::default()
+                }
+                ChromeAction::OpenLayerMenu(row) => {
                     if self.layer_of(row).is_some() {
-                        let at = self.popup_at(pointer, menu);
-                        self.hud.layer_popup = Some(crate::ui::LayerPopup { row, menu, at });
+                        let at = self.layer_menu_at(pointer);
+                        return Some(self.open_layer_menu(row, at));
+                    }
+                    Changed::default()
+                }
+                ChromeAction::LayerNamePress(row) => return Some(self.layer_name_press(row)),
+                ChromeAction::LayerSearchFocus(on) => {
+                    self.hud.chrome_state.layer_search_focused = on;
+                    Changed::default()
+                }
+                ChromeAction::NewLayer => return Some(self.layer_title_new()),
+                ChromeAction::PropertiesDetails => return Some(self.properties_details()),
+                ChromeAction::ToggleDropdown => {
+                    let st = &mut self.hud.chrome_state;
+                    st.library.menu = None;
+                    st.dropdown_open = !st.dropdown_open;
+                    Changed::default()
+                }
+                ChromeAction::DropdownPick(k) => {
+                    use narwhal_host_chrome::DockTab;
+                    self.hud.chrome_state.dropdown_open = false;
+                    match self.hud.chrome_state.dock_tab {
+                        DockTab::Library => return self.library_dropdown_pick(k),
+                        DockTab::AiAssistant => return Some(self.ai_pick_model(k)),
+                        DockTab::BugReport => {
+                            let n = narwhal_host_chrome::panels::report::CATEGORIES.len();
+                            if k < n {
+                                self.hud.chrome_state.report.category = k;
+                            }
+                        }
+                        _ => {}
+                    }
+                    Changed::default()
+                }
+                ChromeAction::OpenCurrentLayerMenu => {
+                    if let Some(row) = self.hud.chrome_state.current_layer {
+                        let at = self.layer_menu_at(pointer);
+                        return Some(self.open_layer_menu(row, at));
                     }
                     Changed::default()
                 }
                 ChromeAction::EditProperty(field) => self.edit_property(field, pointer),
+                ChromeAction::ToggleOsnap(k) => {
+                    self.toggle_osnap(k);
+                    self.save_prefs_quietly();
+                    Changed::default()
+                }
                 ChromeAction::SetDisplayScope(all) => {
                     self.hud.chrome_state.display.all = all;
                     Changed::default()
@@ -1282,6 +1970,8 @@ impl App {
                 | ChromeAction::LibraryAddCurrent
                 | ChromeAction::LibraryInsert(_)
                 | ChromeAction::LibrarySearchFocus(_)
+                | ChromeAction::LibraryMenu(_)
+                | ChromeAction::LibraryForm(_)
                 | ChromeAction::ReportNextCategory
                 | ChromeAction::ReportFocus(_)
                 | ChromeAction::ReportToggle(_)
@@ -1293,7 +1983,12 @@ impl App {
                 | ChromeAction::AiSaveSettings
                 | ChromeAction::AiCancelSettings
                 | ChromeAction::AiSend
+                | ChromeAction::AiNewChat
                 | ChromeAction::AiDecide(_)
+                | ChromeAction::AiRefreshModels
+                | ChromeAction::AiToggleReasoning
+                | ChromeAction::AiToggleInsecure
+                | ChromeAction::AiToggleBuild
                 | ChromeAction::MenuOpened(_)
                 | ChromeAction::MenuClosed
                 | ChromeAction::Redraw
@@ -1390,33 +2085,42 @@ impl App {
             .to_ascii_lowercase();
         let path = rest.trim().trim_matches('"');
         let mut path = (!path.is_empty()).then(|| std::path::PathBuf::from(path));
-        let untitled = self
-            .history
-            .authority
-            .as_ref()
-            .is_none_or(|a| a.doc.path().is_none());
-        let asks = match word.as_str() {
-            // Open asks after the unsaved-changes question (unsaved::Replace::Open).
-            "saveas" => true,
-            "save" => untitled,
-            _ => false,
+        let untitled = self.doc_file().is_none();
+        // file_commands: SaveAs always asks; Save asks only for an Untitled document;
+        // Open asks after the unsaved-changes question (unsaved::Replace::Open).
+        let request = match word.as_str() {
+            "saveas" => Some(self.save_request("Save As")),
+            "save" if untitled => Some(self.save_request("Save")),
+            "open" => None,
+            // OURS (native extra): an image on the clipboard is offered before the chooser.
+            "picture" if path.is_none() && self.clipboard.get_image().is_some() => None,
+            w => self.command_request(w),
         };
-        if path.is_none() && self.dialogs && asks {
-            path = ask_path(word == "open");
-            if path.is_none() {
-                return Some(Ok(format!("{word}: cancelled")));
-            }
+        // The system chooser blocks the event loop: with no typed path, defer it to
+        // after this input finishes, so the echo and help line are drawn (and logged)
+        // before the dialog opens (MEASURED today run9 lifecycle/save_cycle 07: "> Open"
+        // and Open's help line show while the chooser is up). Test choosers run inline.
+        if path.is_none()
+            && self.dialogs
+            && self.chooser.is_none()
+            && !self.deferred_running
+            && (request.is_some() || word == "open")
+        {
+            self.deferred_file = Some(line.to_string());
+            return Some(Ok(String::new()));
         }
-        let filters: &[(&str, &[&str])] = match word.as_str() {
-            "import" => &IMPORT_FILTERS,
-            "insert" => &INSERT_FILTERS,
-            "export" => &EXPORT_FILTERS,
-            _ => &[],
-        };
-        if path.is_none() && self.dialogs && !filters.is_empty() {
-            path = ask_file(word != "export", filters);
-            if path.is_none() {
-                return Some(Ok(format!("{word}: cancelled")));
+        if path.is_none() && self.dialogs {
+            if let Some(req) = request {
+                let name = match word.as_str() {
+                    "saveas" => "SaveAs".to_string(),
+                    w => format!("{}{}", w[..1].to_ascii_uppercase(), &w[1..]),
+                };
+                match self.choose_full(req) {
+                    Chosen::Path(p) => path = Some(p),
+                    // file_commands: "<Command> cancelled".
+                    Chosen::Cancelled => return Some(Ok(format!("{name} cancelled"))),
+                    Chosen::Unavailable => return Some(Ok(typed_hint(&name))),
+                }
             }
         }
         Some(match word.as_str() {
@@ -1425,6 +2129,7 @@ impl App {
             "close" => self.guard(unsaved::Replace::Close),
             "exit" => self.guard(unsaved::Replace::Exit),
             "save" | "saveas" => self.guarded_save(path, word == "saveas"),
+            "incrementalsave" => self.incremental_save(),
             "insert" => match path {
                 Some(p) => self.begin_insert(p),
                 None => Err("Insert: type \"Insert <path>\"".into()),
@@ -1436,7 +2141,7 @@ impl App {
             "viewcapturetofile" => {
                 picture::Capture::parse(rest).and_then(|c| self.request_capture(c))
             }
-            "units" => self.units_command(),
+            "units" => self.units_command(rest, line.trim_start().starts_with('-')),
             "print" => match path {
                 Some(p) => Ok(self.print_typed(&p)),
                 None => self.print_command(),
@@ -1492,6 +2197,13 @@ impl App {
                 .and_then(|x| x.to_str())
                 .is_some_and(|x| x.eq_ignore_ascii_case(e))
         });
+        // The document's objects before an Import: the ones after it that are new are
+        // what arrived, and today's Import selects them (import_commands `select_by_names`).
+        let before: std::collections::HashSet<[u8; 16]> = if word == "import" {
+            self.scene.doc.objects.iter().map(|o| o.id).collect()
+        } else {
+            Default::default()
+        };
         let done = if word == "import" {
             self.history.import_message(&path)
         } else if word == "export" && flat && !ids.is_empty() {
@@ -1513,11 +2225,25 @@ impl App {
             self.history.refresh_all(&mut self.scene.doc)?;
             self.scene.selected.clear();
             self.scene.rebuild();
+            if word == "import" {
+                let arrived: Vec<[u8; 16]> = self
+                    .scene
+                    .doc
+                    .objects
+                    .iter()
+                    .map(|o| o.id)
+                    .filter(|id| !before.contains(id))
+                    .collect();
+                self.scene.reselect(&arrived);
+                // The command loop rebuilds after a file command; keep them selected.
+                self.scene.keep_after_rebuild = arrived;
+            }
         }
         Ok(done)
     }
 
     fn open_file(&mut self, path: Option<std::path::PathBuf>) -> Result<String, String> {
+        self.drain_save();
         let path = path.ok_or(
             "Open: type \"Open <path>\" (the file dialog is not implemented in the native host yet)",
         )?;
@@ -1543,6 +2269,15 @@ impl App {
     /// history (no Undo step back to the previous document) and an unmodified document.
     /// Refused, with nothing changed, if the host moved on since the load was requested.
     pub fn commit_loaded(&mut self, h: crate::load_open::Hydrated) -> Result<String, String> {
+        self.commit_loaded_with(h, None)
+    }
+
+    /// [`App::commit_loaded`] with display data already built off the event loop.
+    pub(crate) fn commit_loaded_with(
+        &mut self,
+        h: crate::load_open::Hydrated,
+        display: Option<crate::PreparedDisplay>,
+    ) -> Result<String, String> {
         if h.requested != self.load_revision() {
             return Err(
                 "Open: the document changed while the file was loading; nothing was opened".into(),
@@ -1552,9 +2287,11 @@ impl App {
             self.hud.cmd.message(format!("Open: {line}"));
         }
         let n = h.shown.objects.len();
-        self.scene.doc = h.shown;
-        self.scene.selected.clear();
         self.history = History::with_authority(h.authority);
+        match display {
+            Some(p) => self.scene.install_document(h.shown, p),
+            None => self.scene.replace_document(h.shown),
+        }
         self.generation += 1;
         self.restore_saved_layout();
         Ok(format!("Opened {} ({n} objects)", h.path.display()))
@@ -1565,22 +2302,47 @@ impl App {
         path: Option<std::path::PathBuf>,
         save_as: bool,
     ) -> Result<String, String> {
-        let current = self
-            .history
-            .authority
-            .as_ref()
-            .and_then(|a| a.doc.path().map(|p| p.to_path_buf()));
         let path = match (path, save_as) {
             (Some(p), _) => p,
-            (None, false) => current.ok_or(
-                "Save: type \"Save <path>\" (the file dialog is not implemented in the native host yet)",
-            )?,
+            (None, false) => self
+                .doc_file()
+                .ok_or("Save: type \"Save <path>\" (no file dialog is available here)")?,
             (None, true) => {
-                return Err("SaveAs: type \"SaveAs <path>\" (the file dialog is not \
-                            implemented in the native host yet)"
-                    .into())
+                return Err(
+                    "SaveAs: type \"SaveAs <path>\" (no file dialog is available here)".into(),
+                )
             }
         };
+        // MEASURED file_commands._normalise: no extension saves the project; any other
+        // extension than .narwhal / .3dm is refused (Export writes those).
+        let path = match path
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        {
+            None => {
+                let mut p = path.into_os_string();
+                p.push(".narwhal");
+                std::path::PathBuf::from(p)
+            }
+            Some(e) if e == "narwhal" || e == "3dm" => path,
+            Some(e) => {
+                let name = path
+                    .file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into());
+                return Err(format!(
+                    "Save: '{name}': saving as .{e} is not implemented yet -- use .narwhal, \
+                     or Export to .3dm .step .ai .pdf .svg"
+                ));
+            }
+        };
+        if let Some(folder) = path.parent().filter(|f| !f.as_os_str().is_empty()) {
+            if !folder.is_dir() {
+                return Err(format!(
+                    "Save: the folder '{}' does not exist -- nothing was saved",
+                    folder.display()
+                ));
+            }
+        }
         self.ensure_authority().map_err(|e| format!("Save: {e}"))?;
         let shot = self.thumbnail.as_mut().map(|f| f(&self.scene, self.mode));
         let a = self.history.authority.as_mut().expect("set above");
@@ -1597,6 +2359,12 @@ impl App {
         // The panes (cameras, construction planes, layout) are saved with the document.
         a.doc.set_viewport_layout(&self.scene.layout_json());
         a.doc.set_viewport_views(self.scene.document_views());
+        if self.background_saves && crate::authority::is_narwhal(&path) {
+            return self.start_background_save(path, note);
+        }
+        // Never written alongside a background save (today's save_queue.drain).
+        self.drain_save();
+        let a = self.history.authority.as_mut().expect("set above");
         let copy = a
             .save_or_copy(&path)
             .map_err(|e| format!("Save: {}", crate::authority::save_hint(&e, &path)))?;
@@ -1604,13 +2372,20 @@ impl App {
             note = format!(" ({e})");
         }
         if copy {
-            // MEASURED file_commands.write_document: the .3dm route's message.
+            // MEASURED file_commands.write_document: the .3dm route's message (a copy:
+            // not added to the recent files, the document keeps its own file).
             return Ok(format!(
                 "Exported {} object(s) to {} -- the model's own file is unchanged{note}",
                 self.scene.doc.objects.len(),
                 path.display()
             ));
         }
+        self.history
+            .authority
+            .as_mut()
+            .expect("set above")
+            .suggested = None;
+        self.recent_add(&path);
         Ok(format!("Saved {}{note}", path.display()))
     }
 
@@ -1754,6 +2529,16 @@ impl App {
         } else {
             a.set_layer_flags(id, None, Some(!l.locked))
         };
+        // MEASURED (today's _dispatch_layer_action): "Default is off", "... is locked".
+        if done.is_ok() {
+            let state = match visible {
+                true if l.visible => "off",
+                true => "on",
+                false if l.locked => "unlocked",
+                false => "locked",
+            };
+            self.hud.cmd.message(format!("{} is {state}", l.name));
+        }
         let all = done.and_then(|_| self.history.refresh_all(&mut self.scene.doc));
         self.scene.selected.clear();
         self.scene.rebuild();
@@ -1767,20 +2552,22 @@ impl App {
         }
     }
 
-    /// Where a layer popup opens: at the clicked cell, kept inside the window (to the
-    /// cell's left when it would leave the right edge, as the Layers dock is on the
-    /// right; raised when it would leave the bottom). OURS: no reference placement.
-    fn popup_at(&self, pointer: Option<[f64; 2]>, menu: bool) -> [f64; 2] {
-        use narwhal_ui_core::layer_popup::{color_frame, menu_frame};
+    /// The anchor of a Layers row menu: the clicked cell (no pointer: the viewport's
+    /// top-left inset); `open_layer_menu` keeps it inside through `ui::popup_fit`.
+    fn layer_menu_at(&self, pointer: Option<[f64; 2]>) -> [f64; 2] {
+        match pointer {
+            Some(p) => p,
+            None => self.popup_at(None),
+        }
+    }
+
+    fn popup_at(&self, pointer: Option<[f64; 2]>) -> [f64; 2] {
+        use narwhal_ui_core::layer_popup::menu_frame;
         let Some([x, y]) = pointer else {
             let v = self.hud.bands(self.width, self.height).viewport;
             return [v[0] + 20.0, v[1] + 40.0];
         };
-        let f = if menu {
-            menu_frame([0.0; 2])
-        } else {
-            color_frame([0.0; 2])
-        };
+        let f = menu_frame([0.0; 2]);
         let (w, h) = (self.width as f64, self.height as f64);
         let px = if x + f[2] > w { (x - f[2]).max(0.0) } else { x };
         let py = if y + f[3] > h { (h - f[3]).max(0.0) } else { y };
@@ -1790,18 +2577,7 @@ impl App {
     /// Flips one Osnap popup row (a mode, Disable, Project or SnapToLocked) and keeps
     /// the popup open on the new state (the reference application's Osnap control stays up).
     fn toggle_osnap_row(&mut self, k: usize) {
-        use narwhal_host_snaps::Mode;
-        let s = &mut self.osnap;
-        match k {
-            k if k < Mode::ALL.len() => {
-                let m = Mode::ALL[k];
-                let on = !s.enabled.contains(m);
-                s.set(m, on);
-            }
-            k if k == Mode::ALL.len() => s.disabled = !s.disabled,
-            k if k == Mode::ALL.len() + 1 => s.project = !s.project,
-            _ => s.snap_to_locked = !s.snap_to_locked,
-        }
+        self.toggle_osnap(k);
         let v = self.hud.bands(self.width, self.height).viewport;
         self.hud.osnap_popup = Some((
             [v[0] + 20.0, v[1] + 40.0],
@@ -1809,8 +2585,45 @@ impl App {
         ));
     }
 
+    /// Toggles osnap row `k` ([`crate::ui::osnap_rows`] order) and refreshes the panel.
+    fn toggle_osnap(&mut self, k: usize) {
+        use narwhal_host_snaps::Mode;
+        let s = &mut self.osnap;
+        // MEASURED (today's osnap_panel_click): "End off", "Osnap is off", "Project is on".
+        let msg = match k {
+            k if k < Mode::ALL.len() => {
+                let m = Mode::ALL[k];
+                let on = !s.enabled.contains(m);
+                s.set(m, on);
+                Some(format!("{} {}", m.label(), if on { "on" } else { "off" }))
+            }
+            k if k == Mode::ALL.len() => {
+                s.disabled = !s.disabled;
+                Some(format!(
+                    "Osnap is {}",
+                    if s.disabled { "off" } else { "on" }
+                ))
+            }
+            k if k == Mode::ALL.len() + 1 => {
+                s.project = !s.project;
+                Some(format!(
+                    "Project is {}",
+                    if s.project { "on" } else { "off" }
+                ))
+            }
+            _ => {
+                s.snap_to_locked = !s.snap_to_locked;
+                None
+            }
+        };
+        if let Some(msg) = msg {
+            self.hud.cmd.message(msg);
+        }
+        self.hud.chrome_state.osnap = crate::ui::osnap_panel_rows(&self.osnap);
+    }
+
     /// A layer colour swatch: sets the layer's colour as ONE Undo step.
-    fn set_layer_color(&mut self, row: u64, rgb: [u8; 3]) -> Changed {
+    pub(super) fn set_layer_color(&mut self, row: u64, rgb: [u8; 3]) -> Changed {
         let Some(id) = self.layer_of(row) else {
             return Changed::default();
         };
@@ -1933,10 +2746,8 @@ impl App {
             }
             MenuItem::NewLayer => a
                 .new_layer(narwhal_host_document::Id::NIL)
-                .map(|n| format!("Created layer {:?}", a.doc.layer(n).unwrap().name)),
-            MenuItem::NewSublayer => a
-                .new_layer(id)
-                .map(|n| format!("Created layer {:?}", a.doc.layer(n).unwrap().name)),
+                .map(|n| created_layer_message(&a.doc, n)),
+            MenuItem::NewSublayer => a.new_layer(id).map(|n| created_layer_message(&a.doc, n)),
             MenuItem::Delete => a.delete_layer(id),
             MenuItem::Rename => {
                 let old = a.doc.layer(id).expect("listed").name.clone();
@@ -2000,6 +2811,32 @@ impl App {
             .iter()
             .position(|l| Some(l.id) == current)
             .map(|k| k as u64 + 1);
+        // MEASURED today's status bar (ui.py `_statusbar_layer_name` ->
+        // statusbar.resolve_layer_name): with a selection the Layer pane names the selected
+        // objects' layer, or "varies" across several; with none, the current layer (an
+        // opened file's own, e.g. the fixture's "Layer 01").
+        let picked: std::collections::BTreeSet<narwhal_host_document::Id> = self
+            .scene
+            .selected
+            .iter()
+            .filter_map(|&k| self.scene.doc.objects.get(k as usize))
+            .filter_map(|o| a.doc.object(narwhal_host_document::Id(o.id)))
+            .map(|o| o.attributes.layer)
+            .collect();
+        let name = match picked.len() {
+            0 => current
+                .and_then(|id| a.doc.layer(id))
+                .map(|l| l.name.clone()),
+            1 => picked
+                .iter()
+                .next()
+                .and_then(|&id| a.doc.layer(id))
+                .map(|l| l.name.clone()),
+            _ => Some("varies".to_string()),
+        };
+        if let Some(name) = name {
+            self.hud.set_layer_name(&name);
+        }
     }
 
     /// Performs one queued view/panel/layer action from the AI link.
@@ -2066,6 +2903,19 @@ impl App {
 
     /// Makes the view under `(x, y)` active (reference application: clicking a viewport activates it)
     /// and hands its construction plane to commands; true when it changed.
+    /// The text of the toolbar button whose left or right command is `key`.
+    pub(crate) fn toolbar_label(&self, key: &str) -> Option<String> {
+        let chrome = self.hud.chrome.as_ref()?;
+        chrome.toolbar_tabs().iter().find_map(|(_, buttons)| {
+            buttons
+                .iter()
+                .find(|b| {
+                    b.command.as_deref() == Some(key) || b.right_command.as_deref() == Some(key)
+                })
+                .map(|b| b.text.clone())
+        })
+    }
+
     pub fn activate_at(&mut self, x: f64, y: f64) -> bool {
         let changed = match self.scene.view_at(x, y) {
             Some(k) if k != self.scene.active => {
@@ -2091,13 +2941,43 @@ impl App {
             first_point: self.from().is_none(),
             grid: self.hud.flag("grid_snap"),
             ortho: self.hud.flag("ortho"),
-            grid_spacing: GridSettings::default().spacing,
+            grid_spacing: self.scene.views[self.scene.active].grid.snap_spacing,
         }
     }
 
     /// The running command's previous point (Ortho / lock / rubber band reference).
     fn from(&self) -> Option<P3> {
         self.runner.preview_points().last().copied()
+    }
+
+    /// The nearest picked point of the running command within the snap radius, and its
+    /// pixel distance (`_in_progress_snap_targets`; End or Point snaps).
+    fn in_progress_snap(
+        &self,
+        camera: &crate::camera::Camera,
+        x: f64,
+        y: f64,
+        modes: Modes,
+    ) -> Option<(P3, f64)> {
+        if !modes.osnap {
+            return None;
+        }
+        let active = self.osnap.active(modes.suspend, modes.first_point);
+        if !(active.contains(narwhal_host_snaps::Mode::End)
+            || active.contains(narwhal_host_snaps::Mode::Point))
+        {
+            return None;
+        }
+        let mut picked = self.runner.preview_points();
+        picked.extend(self.crv3_picked());
+        picked
+            .into_iter()
+            .filter_map(|p| {
+                let s = snap::project(camera, p)?;
+                let d = (s.0 - x).hypot(s.1 - y);
+                (d <= self.osnap.radius_px).then_some((p, d))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
     }
 
     fn snapped(&self, x: f64, y: f64) -> Option<Snapped> {
@@ -2110,17 +2990,59 @@ impl App {
         }
         let camera = &planar_camera;
         let lock = from.and(self.lock);
-        snap::snap(
+        let modes = self.modes();
+        let hit = snap::snap(
             camera,
             &self.scene.doc,
             &self.scene.exact,
             self.mode.opaque().then_some(&self.scene.shaded),
             x,
             y,
-            self.modes(),
+            modes,
             (from, lock),
             &self.osnap,
-        )
+        );
+        // MEASURED ui.pick_point + snap_at: a step measuring along an axis (Box/Cylinder
+        // height, Vertical, an extrusion distance) projects the cursor onto that axis
+        // instead of the CPlane; an object snap still wins, and Grid snap rounds the
+        // distance along the axis (`_grid_snap_axis_point`).
+        // MEASURED ui._in_progress_snap_targets: the running command's picked points are
+        // End/Point targets (how a polyline closes on its own start); they are not in
+        // the document until the command finishes, so the document snapper cannot see
+        // them. The nearer of the two on screen wins (`osnap.best_on_screen`).
+        let hit = match self.in_progress_snap(camera, x, y, modes) {
+            Some((p, d)) => {
+                let doc_d = hit
+                    .filter(|h| matches!(h.kind, Some(snap::SnapKind::Osnap(_))))
+                    .and_then(|h| snap::project(camera, h.point))
+                    .map(|s| (s.0 - x).hypot(s.1 - y));
+                if doc_d.is_some_and(|dd| dd <= d) {
+                    hit
+                } else {
+                    Some(snap::Snapped {
+                        point: p,
+                        kind: Some(snap::SnapKind::Osnap(narwhal_host_snaps::Mode::End)),
+                    })
+                }
+            }
+            None => hit,
+        };
+        if hit.is_some_and(|h| matches!(h.kind, Some(snap::SnapKind::Osnap(_)))) {
+            return hit;
+        }
+        if let Some(axis) = self.runner.axis_constraint().or_else(|| self.crv3_axis()) {
+            let (o, d) = camera.ray(x, y);
+            if let Some(mut p) = snap::ray_axis_point(o, d, axis.0, axis.1) {
+                if modes.grid && modes.grid_spacing > 0.0 {
+                    p = snap::grid_along_axis(p, axis.0, axis.1, modes.grid_spacing);
+                }
+                return Some(snap::Snapped {
+                    point: p,
+                    kind: None,
+                });
+            }
+        }
+        hit
     }
 
     /// Recompute everything the UI shows from the current state.
@@ -2142,6 +3064,18 @@ impl App {
         } else {
             self.set_mode(mode);
         }
+        // MEASURED (today's set_display_mode): "<viewport>: <mode>", joined by "; ".
+        let panes: Vec<usize> = if self.hud.chrome_state.display.all {
+            (0..self.scene.views.len()).collect()
+        } else {
+            vec![self.scene.active]
+        };
+        let msg: Vec<String> = panes
+            .into_iter()
+            .filter_map(|k| self.scene.views.get(k))
+            .map(|v| format!("{}: {}", v.name, mode.name()))
+            .collect();
+        self.hud.cmd.message(msg.join("; "));
         Changed::default()
     }
 
@@ -2176,6 +3110,9 @@ impl App {
             self.hud.cmd.message(format!("Preferences: {problem}"));
         }
         let p = crate::prefs::load(&path);
+        self.hud.scale_percent = crate::prefs::interface_scale_percent(&path);
+        self.hud.show_unavailable = crate::prefs::show_unavailable(&path);
+        self.hud.sync_view_prefs();
         for (key, on) in [
             ("grid_snap", p.grid_snap),
             ("ortho", p.ortho),
@@ -2235,12 +3172,37 @@ impl App {
     /// at the viewports' top right, the docked panel's size, 80% of its height).
     pub(crate) fn undock_panel(&mut self) {
         let s = self.hud.chrome_state.scale;
-        let r = narwhal_host_chrome::Chrome::regions_dock(self.width, self.height, s, true);
+        let r = narwhal_host_chrome::Chrome::regions_panel(
+            self.width,
+            self.height,
+            s,
+            self.hud.chrome_state.dock_width,
+        );
         let w = r.right[2] - r.right[0] - narwhal_host_chrome::metrics::RIGHT_RAIL_W * s;
         let h = ((r.right[3] - r.right[1]) * 0.8).max(120.0 * s);
         let top = self.height as f64 - r.viewport[3] + 24.0 * s;
         let x = (r.viewport[2] - w - 24.0 * s).max(r.viewport[0]);
         self.set_dock_float(Some([x, top, w, h]));
+    }
+
+    /// Moves the docked panel's left edge to window x `edge`: the panel takes or gives
+    /// back the viewports' width, neither narrower than `Chrome::DOCK_MIN_W`. Kept for
+    /// the session, as today's app's dock area width is.
+    pub(crate) fn drag_dock_edge(&mut self, edge: f64) {
+        use narwhal_host_chrome::{metrics::RIGHT_RAIL_W, Chrome};
+        let st = &self.hud.chrome_state;
+        let s = st.scale;
+        let r = Chrome::regions_state(self.width, self.height, st);
+        let rail_x = r.right[2] - RIGHT_RAIL_W * s;
+        let min = Chrome::DOCK_MIN_W * s;
+        let max = (rail_x - r.viewport[0] - min).max(min);
+        let w = (rail_x - edge).clamp(min, max) / s;
+        if (w - st.dock_width).abs() > 1e-9 {
+            self.hud.chrome_state.dock_width = w;
+            if self.width > 0 {
+                self.resize(self.width, self.height);
+            }
+        }
     }
 
     /// Docks (None) or floats the panel; the viewports take or give back its width.
@@ -2262,16 +3224,30 @@ impl App {
         }
     }
 
-    /// Writes changed preferences to the preferences file (no file: nothing). A failed
-    /// write is reported once per change and retried on the next change.
-    /// [`Self::save_prefs`], reporting a failure on the command line.
+    /// Queues changed preferences for the background writer, reporting a failure on
+    /// the command line (a failed write is retried on the next change).
     pub(crate) fn save_prefs_quietly(&mut self) {
-        if let Err(e) = self.save_prefs() {
+        if let Err(e) = self.save_prefs_in_background() {
+            self.report_prefs_write_error(e);
+        }
+    }
+
+    /// A failed preferences write, said on the command line once per session: an
+    /// unwritable file otherwise repeats on every event and hides the real feedback
+    /// (run6 realenv/prefs_unwritable). Writes are still retried on the next change.
+    fn report_prefs_write_error(&mut self, e: String) {
+        if !std::mem::replace(&mut self.prefs_write_warned, true) {
             self.hud.cmd.message(format!("Preferences: {e}"));
         }
     }
 
     pub fn save_prefs(&mut self) -> Result<(), String> {
+        // A queued background write must land first, or it could overwrite this one.
+        self.prefs_writer.flush();
+        if let Some(e) = self.prefs_writer.take_error() {
+            self.prefs_seen = None;
+            return Err(e);
+        }
         let Some(path) = self.prefs_path.clone() else {
             return Ok(());
         };
@@ -2283,8 +3259,44 @@ impl App {
         crate::prefs::save(&path, &now)
     }
 
+    /// Tests: waits for the background writer (no save of its own), as the next
+    /// session would find the file.
+    #[cfg(test)]
+    pub(crate) fn wait_for_prefs_writer(&self) {
+        self.prefs_writer.flush();
+    }
+
+    /// [`Self::save_prefs`] for the per-event [`Self::sync`]: a change is queued for the
+    /// background writer, so a click never waits for the disk; a failed background
+    /// write is reported on the next sync and retried on the next change.
+    fn save_prefs_in_background(&mut self) -> Result<(), String> {
+        if let Some(e) = self.prefs_writer.take_error() {
+            self.prefs_seen = None;
+            return Err(e);
+        }
+        let Some(path) = self.prefs_path.clone() else {
+            return Ok(());
+        };
+        let now = self.current_prefs();
+        if self.prefs_seen.as_ref() == Some(&now) {
+            return Ok(());
+        }
+        self.prefs_seen = Some(now.clone());
+        self.prefs_writer.queue(path, now);
+        Ok(())
+    }
+
     pub fn sync(&mut self) {
+        match (&self.hud.choose_popup, self.popup_still) {
+            (Some(_), None) => self.popup_still = Some(self.cursor),
+            (None, Some(_)) => self.popup_still = None,
+            _ => {}
+        }
         self.sync_history_cplanes();
+        self.sync_grips();
+        self.note_object_alignment_fallback();
+        self.hud.chrome_state.osnap = crate::ui::osnap_panel_rows(&self.osnap);
+        self.sync_history_grids();
         if let Some(notice) = self
             .history
             .authority
@@ -2305,13 +3317,15 @@ impl App {
         if let Some(m) = crate::authority::undrawn_message(&crate::authority::take_undrawn()) {
             self.hud.cmd.message(m);
         }
-        if let Err(e) = self.save_prefs() {
-            self.hud.cmd.message(format!("Preferences: {e}"));
+        if let Err(e) = self.save_prefs_in_background() {
+            self.report_prefs_write_error(e);
         }
         // `mode` mirrors the active pane (picking and snapping follow what it shows).
         self.mode = self.scene.views[self.scene.active].mode;
         if let Some(a) = self.history.authority.as_ref() {
-            self.hud.set_units(a.doc.units().0);
+            let (units, tol) = a.doc.units();
+            self.hud.set_units(units);
+            self.hud.set_tolerance(tol);
         }
         self.sync_layers();
         self.sync_properties();
@@ -2335,8 +3349,28 @@ impl App {
             || self.tooling.is_some()
             || self.crv_tool.is_some()
             || self.crv3.is_some()
-            || self.cplaning.is_some();
-        self.hud.prompt = self.runner.prompt().map(str::to_string);
+            || self.cplaning.is_some()
+            || self.objc.is_some()
+            || self.selc.is_some()
+            || self.setc.is_some()
+            || self.layc.is_some()
+            || self.zoomdyn.is_some()
+            || self.nzc.is_some()
+            || self.tracing.is_some()
+            || self.selecting
+            || self.pick_for.is_some()
+            || self.cagec.is_some();
+        self.hud.prompt = self
+            .runner
+            .prompt()
+            .map(str::to_string)
+            .or_else(|| self.session_prompt());
+        #[cfg(test)]
+        if let Some(p) = &self.hud.prompt {
+            if self.prompts_seen.last() != Some(p) {
+                self.prompts_seen.push(p.clone());
+            }
+        }
         if !active {
             self.lock = None;
         }
@@ -2344,7 +3378,8 @@ impl App {
         let completions = if active {
             Vec::new()
         } else {
-            self.runner.completions(&text, ui::MAX_COMPLETIONS)
+            self.runner
+                .completions(&text, narwhal_ui_core::completion::MAX_COMPLETIONS)
         };
         if completions != self.hud.completions {
             self.hud.highlight = 0;
@@ -2404,8 +3439,9 @@ impl App {
         }
         // Control points (PointsOn): the control polygon and the points, selected ones
         // in the selection colour.
+        let shown_points = self.shown_points();
         for cam in &cams {
-            for id in &self.points_on {
+            for id in &shown_points {
                 let p = self.control_points(id);
                 // MEASURED ui.py `_polygon_draw_runs` / `_flat_polygon_spans`: the spans
                 // that lie on the curve are not drawn (all of a degree-1 curve's, those
@@ -2467,21 +3503,55 @@ impl App {
             }
         }
         for (slot, k) in marks.views.iter_mut().zip(self.scene.visible_views()) {
-            slot.1 = self.scene.views[k].name.clone();
+            // The title follows the camera (see `Camera::label`).
+            slot.1 = self.scene.views[k].camera.label().to_string();
         }
+        marks.maximized = self.scene.maximized;
+        self.viewport_tabs(&mut marks);
         marks.active_view = self
             .scene
             .visible_views()
             .iter()
             .position(|&k| k == self.scene.active);
         let snapped = self.cursor.and_then(|(x, y)| self.snapped(x, y));
-        let coordinates = self.cursor.and_then(|(x, y)| {
+        let world = self.hud.readout_world();
+        // MEASURED ui.py `_track_cursor`: over chrome (toolbars, menus, the bars) the
+        // readout keeps its last numbers; inside the viewport area but off every pane it
+        // clears.
+        let [ax0, ay0, aw, ah] = self.scene.area;
+        let over_views = self
+            .cursor
+            .is_some_and(|(x, y)| x >= ax0 && x < ax0 + aw && y >= ay0 && y < ay0 + ah);
+        let coordinates = self.cursor.filter(|_| over_views).and_then(|(x, y)| {
             let camera = self.view_camera(x, y)?;
-            let p = snapped?.point;
-            let [origin, ax, ay, az] = camera.cplane;
+            // MEASURED ui.py `_track_cursor` -> `pick_point`: the readout is the cursor
+            // ray on the pane's CPlane, with no object snap (z 0 over a box in Perspective).
+            let p = snap::plane_point(camera, x, y)?;
+            // MEASURED ui.py `statusbar_state`: the CPlane pane toggles the readout
+            // between CPlane and World coordinates.
+            if world {
+                return Some(p);
+            }
+            // MEASURED ui.py `statusbar_state`: CPlane coordinates are on the ACTIVE
+            // pane's CPlane (`get_cplane(active_pane_area())`), not the hovered one's
+            // (QA run6 hover_tips 10-12: over Front with Top active, "y 0.000").
+            let [origin, ax, ay, az] = self
+                .scene
+                .views
+                .get(self.scene.active)
+                .map_or(camera.cplane, |v| v.camera.cplane);
             Some([ax, ay, az].map(|axis| (0..3).map(|i| (p[i] - origin[i]) * axis[i]).sum()))
         });
-        self.hud.set_coordinates(coordinates);
+        // A divider between panes is outside every Blender VIEW_3D area, so today keeps
+        // the last readout there, as it does over chrome (MEASURED ui.py `_track_cursor`
+        // `_point_in_view3d`; run7 splitters_window 01-06 showed "x - y - z -").
+        let over_a_view = over_views
+            && self
+                .cursor
+                .is_some_and(|(x, y)| self.scene.view_at(x, y).is_some());
+        if over_a_view {
+            self.hud.set_coordinates(coordinates);
+        }
         let mut ghost = None;
         if active || self.crv3.is_some() {
             if let Some(s) = snapped {
@@ -2500,14 +3570,54 @@ impl App {
                 .or_else(|| self.runner.dynamic_preview(snapped.map(|s| s.point)))
                 .or_else(|| snapped.map(|s| vec![self.preview_shape(s.point)]))
                 .unwrap_or_default();
+            // MEASURED preview.preview_circle: at the Radius/Diameter prompt the rubber
+            // band runs from the centre to the cursor with the circle (mouse QA #8).
+            if let (Some("Circle"), Some(s), [c]) = (
+                self.runner.active_name(),
+                snapped,
+                self.runner.preview_points().as_slice(),
+            ) {
+                let p = self.runner.prompt().unwrap_or("");
+                if p.starts_with("Radius") || p.starts_with("Diameter") {
+                    wires.push(vec![*c, s.point]);
+                }
+            }
+            // MEASURED today `ui.GHOST_COLOR` = SELECT_COLOR (parity transform/*_mouse
+            // 01/02): the transform ghost draws in the selection yellow; only the band
+            // keeps the preview colour.
             if let Some(m) = &ghost {
-                wires.extend(self.ghost_wires(m));
+                for cam in &cams {
+                    for line in self.ghost_wires(m) {
+                        for w in line.windows(2) {
+                            if let (Some(a), Some(b)) =
+                                (snap::project(cam, w[0]), snap::project(cam, w[1]))
+                            {
+                                if let Some(seg) = clip(cam, a, b) {
+                                    marks.ghost.push(seg);
+                                }
+                            }
+                        }
+                    }
+                }
             }
             if snapped.is_some() {
                 wires.extend(self.array_ghost_wires());
             }
             for cam in &cams {
                 for w in wires.iter().flat_map(|w| w.windows(2)) {
+                    if let (Some(a), Some(b)) = (snap::project(cam, w[0]), snap::project(cam, w[1]))
+                    {
+                        if let Some(seg) = clip(cam, a, b) {
+                            marks.preview.push(seg);
+                        }
+                    }
+                }
+            }
+        }
+        // A direct grip drag ghosts the dragged curves, in every view.
+        for line in self.grip_ghost_wires() {
+            for cam in &cams {
+                for w in line.windows(2) {
                     if let (Some(a), Some(b)) = (snap::project(cam, w[0]), snap::project(cam, w[1]))
                     {
                         if let Some(seg) = clip(cam, a, b) {
@@ -2563,15 +3673,11 @@ impl App {
         self.part_marks(&mut marks, &cams);
         self.gumball_marks(&mut marks);
         self.hover_marks(&mut marks);
+        // The open property / Osnap / layer popup's keyboard row (drawn highlighted).
+        marks.popup_row = self.popup_key_row();
         self.hud.marks = marks;
-        // The shaded ghost (display triangles only; the exact edit happens on the pick).
-        if let Some(m) = &ghost {
-            let shaded = crate::preview::transformed(&self.scene.shaded, &self.scene.selected, m);
-            self.scene.set_preview(shaded);
-            self.cmd_ghost = true;
-        } else if std::mem::take(&mut self.cmd_ghost) && self.gum.is_none() {
-            self.scene.set_preview(Default::default());
-        }
+        // MEASURED `ui._draw_transform_ghost` (parity transform/*_mouse): a command
+        // transform ghosts only the selection's WIRES; no shaded copy is drawn.
     }
 
     /// The selected objects' wireframes under `m`: the transform ghost (MEASURED
@@ -2666,6 +3772,13 @@ impl App {
                     .chain([last])
                     .collect()
             }
+            // MEASURED preview.preview_rotate (parity transform/rotate_mouse/02): after the
+            // first reference point, the reference line and the line to the cursor, both
+            // from the centre.
+            ("Rotate", 2) => vec![pts[1], pts[0], at],
+            // MEASURED preview.preview_scale (parity transform/scale_mouse/02): one line
+            // from the BASE point to the cursor at every step.
+            ("Scale" | "Scale1D" | "Scale2D", _) => vec![pts[0], at],
             // Every placed segment plus the rubber band to the cursor.
             ("Polyline", _) => pts.iter().copied().chain([at]).collect(),
             _ => vec![last, at],
@@ -2711,14 +3824,27 @@ impl App {
             Effect::Curves(r) => return self.curves_effect(*r),
             e => e,
         };
+        // Box's height pick is echoed as the raised point (today: the base's far corner
+        // lifted by the height, "w34.4,-28.2,28.7").
+        if let Effect::Box(_, b, height, p) = &effect {
+            self.box_top = Some(std::array::from_fn(|i| b[i] + p.z[i] * height));
+        }
         if effects_curves::handles(&effect) {
             return self.curve_effect(effect);
         }
         let doc = &mut self.scene.doc;
         let h = &mut self.history;
+        // MEASURED `ctx.add_geometry(geom, base_name)`: the new object is named
+        // `<Base><n>` and reported by that name ("Created Box1").
         let label = |g: Geometry, h: &mut History, doc: &mut crate::document::Document, l: &str| {
+            let attrs = h.named(l, [None]);
+            let name = attrs
+                .first()
+                .and_then(|a| a.name.clone())
+                .unwrap_or_default();
+            h.set_new_attrs(attrs, Vec::new());
             h.add(doc, g)?;
-            Ok((l.to_string(), true))
+            Ok((name, true))
         };
         match effect {
             // applied above by effects_curves
@@ -2730,24 +3856,41 @@ impl App {
             | Effect::Divide(_)
             | Effect::Extend(_)
             | Effect::ArcBlend(_)
+            | Effect::ConvertToSingleSpans(_)
             | Effect::MarkCurvature { .. }
             | Effect::EvaluateUVPt(_) => Err("a curve effect outside its handler".into()),
-            Effect::Point(p) => label(Geometry::Point(p), h, doc, "point"),
-            Effect::Line(a, b) => label(Geometry::Curve(line_curve(a, b)), h, doc, "line"),
-            Effect::Polyline(p) => label(Geometry::Curve(geom::polyline(&p)), h, doc, "polyline"),
+            Effect::Point(p) => label(Geometry::Point(p), h, doc, "Point"),
+            Effect::Line(a, b) => label(Geometry::Curve(line_curve(a, b)), h, doc, "Line"),
+            Effect::Polyline(p) => label(Geometry::Curve(geom::polyline(&p)), h, doc, "Polyline"),
             Effect::Circle(c, r, [x, y]) => {
-                label(Geometry::Curve(geom::circle(c, r, x, y)), h, doc, "circle")
+                label(Geometry::Curve(geom::circle(c, r, x, y)), h, doc, "Circle")
             }
             Effect::Arc(a, m, b) => match geom::arc3(a, m, b) {
-                Some(c) => label(Geometry::Curve(c), h, doc, "arc"),
+                Some(c) => label(Geometry::Curve(c), h, doc, "Arc"),
                 None => Err("the arc points are collinear".into()),
             },
             Effect::Rectangle(c, None) => {
-                label(Geometry::Curve(geom::rectangle(c)), h, doc, "rectangle")
+                label(Geometry::Curve(geom::rectangle(c)), h, doc, "Rectangle")
             }
             Effect::Rectangle(c, Some(r)) => {
                 let g = Geometry::Curve(effects_curves::rounded_rectangle(c, r)?);
-                label(g, h, doc, "rounded rectangle")
+                label(g, h, doc, "Rectangle")
+            }
+            // GEOMETRY RULE: with OCCT the Box is an exact `box` recipe solid (6 PLANE
+            // faces), as `bridge.make_box` records one; an openNURBS box is six bilinear
+            // B-spline patches, which booleans, Properties and STEP then saw as BSPLINE.
+            Effect::Box(a, b, height, p) if cfg!(feature = "exact") => {
+                let c = geom::box_corners(a, b, height, p.x, p.y, p.z)
+                    .ok_or("the box has no volume")?;
+                let d = |k: usize| [0, 1, 2].map(|i| c[k][i] - c[0][i]);
+                let (e1, e2, e3) = (d(1), d(3), d(4));
+                let n = |v: [f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+                let (l1, l2, l3) = (n(e1), n(e2), n(e3));
+                let unit = |v: [f64; 3], l: f64| [v[0] / l, v[1] / l, v[2] / l];
+                let m = geom::from_columns([unit(e1, l1), unit(e2, l2), unit(e3, l3), c[0]]);
+                let recipe = serde_json::json!({"kind": "box", "dx": l1, "dy": l2, "dz": l3,
+                    "xform": m.to_vec()});
+                label(exact_solid("box", recipe)?, h, doc, "Box")
             }
             Effect::Box(a, b, height, p) => match geom::boxed(a, b, height, p.x, p.y, p.z) {
                 Some(g) => {
@@ -2758,7 +3901,7 @@ impl App {
                                 .map_err(|e| e.message().to_string())?,
                         );
                     }
-                    label(g, h, doc, "box")
+                    label(g, h, doc, "Box")
                 }
                 None => Err("the box has no volume".into()),
             },
@@ -3080,7 +4223,7 @@ impl App {
                 let shown = match what {
                     "sphere" => "Sphere",
                     // the native Cylinder's label before the port
-                    "cylinder" => "cylinder",
+                    "cylinder" => "Cylinder",
                     "cone" => "Cone",
                     "torus" => "Torus",
                     "ellipsoid" => "Ellipsoid",
@@ -3105,7 +4248,22 @@ impl App {
                 });
                 let s = crate::exact::Source::Recipe(json.to_string());
                 crate::exact::tessellate("cylinder", &s, 1.0)?;
-                label(Geometry::Solid(s), h, doc, "cylinder")
+                label(Geometry::Solid(s), h, doc, "Cylinder")
+            }
+            Effect::MeshSphere(r) => {
+                // #1223: the exact closed mesh (shared vertices on the typed
+                // sphere), stored as the document's triangle mesh.
+                let mesh = r.mesh()?;
+                let triangles = mesh.triangles();
+                label(
+                    Geometry::Mesh {
+                        vertices: mesh.vertices,
+                        triangles,
+                    },
+                    h,
+                    doc,
+                    "MeshSphere",
+                )
             }
         }
     }
@@ -3120,7 +4278,36 @@ impl App {
         }
         if let Some(effect) = step.effect {
             let before: Vec<[u8; 16]> = self.scene.doc.objects.iter().map(|o| o.id).collect();
+            // MEASURED (parity transform/rotate_mouse/03): Move / Rotate / Scale in place
+            // leave the moved objects selected (yellow edges and the Gumball stay).
+            // MEASURED (parity transform/mirror_mouse/02, today `_copy_set` leaves the
+            // selection alone): with Copy=Yes (Mirror's default) the ORIGINALS stay.
+            let kept: Vec<String> = match &effect {
+                Effect::Move(names, _)
+                | Effect::Transform { names, .. }
+                | Effect::Rigid { names, .. } => names.clone(),
+                _ => Vec::new(),
+            };
+            // MEASURED (QA run8 lifecycle/cancel_midway 07, today's CircleCmd adds the
+            // curve without touching the selection): drawing a circle leaves the
+            // earlier selection selected.
+            // Only Circle is measured; the others keep their current behaviour.
+            let creates = matches!(&effect, Effect::Circle(..));
+            let prior = self.scene.selected_ids();
             let done = self.perform(effect);
+            if creates && matches!(&done, Ok((_, true))) && !prior.is_empty() {
+                self.scene.keep_after_rebuild = prior;
+            }
+            if matches!(&done, Ok((_, true))) && !kept.is_empty() {
+                self.scene.keep_after_rebuild = self
+                    .scene
+                    .doc
+                    .objects
+                    .iter()
+                    .filter(|o| kept.contains(&o.id_string()))
+                    .map(|o| o.id)
+                    .collect();
+            }
             let made: Vec<String> = self
                 .scene
                 .doc
@@ -3265,13 +4452,56 @@ impl App {
     }
 
     fn run_name(&mut self, line: &str) -> Changed {
+        // A new command starts with no typed object set.
+        self.typed_set.clear();
         // A command runs after the Open it follows (#1136): settle a load in flight.
         let settled = self.settle_load();
-        let mut changed = Changed {
+        let changed = Changed {
             redraw: true,
             geometry: settled.geometry,
             upload: settled.upload,
         };
+        // A default alias (`POn` -> `PointsOn`) runs its command exactly as typing the
+        // command does, including the host's own dispatchers (RT-05: POn reached the
+        // catalog's refusal while PointsOn reached its handler). Aliases carrying options
+        // or a macro keep the runner's resolution.
+        let first = line.split_whitespace().next().unwrap_or("");
+        if let Some(alias) = self.runner.catalog().resolve_alias(first) {
+            if alias.options.is_empty() && !alias.command.eq_ignore_ascii_case(first) {
+                let rest = line.trim_start()[first.len()..].to_string();
+                let target = alias.command.clone();
+                return self.run_name(&format!("{target}{rest}"));
+            }
+            // `ZE` = `'_Zoom _Extents` (and ZS, ZEA, ZSA): Zoom takes its options on
+            // the same line (`zoom_plan_command`), so the alias runs as typed in full.
+            if alias.command.eq_ignore_ascii_case("Zoom") {
+                let rest = line.trim_start()[first.len()..].to_string();
+                let full = format!("Zoom {}{rest}", alias.options.join(" "));
+                return self.run_name(&full);
+            }
+        }
+        // Today's app prints the command's help line when the command starts.
+        let first = first.trim_start_matches(['_', '-', '!']);
+        // A host-run name of its own (Options) never borrows a neighbour's line.
+        let own = HOST_RUN_COMMANDS
+            .iter()
+            .any(|c| c.eq_ignore_ascii_case(first));
+        let help = crate::help_lines::help_line(first).or_else(|| {
+            (!own).then_some(())?;
+            self.runner
+                .resolve(first)
+                .and_then(|n| crate::help_lines::help_line(&n))
+        });
+        // A command resumed after its selection prompt already printed its help line.
+        let help = help.filter(|_| !std::mem::take(&mut self.pick_resumed));
+        if let Some(help) = help {
+            let name = help.split(':').next().unwrap_or("Edit").to_string();
+            self.history.set_label(&name);
+            self.hud.cmd.message(help);
+        }
+        if let Some(c) = self.select_first(line) {
+            return c;
+        }
         if let Some(result) = self.subobject_filter_command(line) {
             self.hud.cmd.set_last(line.trim());
             match result {
@@ -3279,7 +4509,48 @@ impl App {
             }
             return changed;
         }
+        let generation = self.generation;
         if let Some(result) = self.file_command(line) {
+            return self.file_command_done(line, result, generation, changed);
+        }
+        if let Some(c) = self.cplane_command(line) {
+            return c;
+        }
+        self.run_line_after_file(line, changed)
+    }
+
+    /// A file command whose system chooser was deferred (see `deferred_file`): runs it
+    /// now, after the frame with its echo and help line was presented.
+    pub fn run_deferred_file(&mut self) -> Changed {
+        let Some(line) = self.deferred_file.take() else {
+            return Changed::default();
+        };
+        let generation = self.generation;
+        self.deferred_running = true;
+        let result = self.file_command(&line);
+        self.deferred_running = false;
+        let changed = Changed {
+            redraw: true,
+            ..Default::default()
+        };
+        match result {
+            Some(r) => {
+                let c = self.file_command_done(&line, r, generation, changed);
+                self.sync();
+                c
+            }
+            None => changed,
+        }
+    }
+
+    fn file_command_done(
+        &mut self,
+        line: &str,
+        result: Result<String, String>,
+        generation: u64,
+        mut changed: Changed,
+    ) -> Changed {
+        {
             self.hud.cmd.set_last(line.trim());
             self.sync();
             match result {
@@ -3287,20 +4558,28 @@ impl App {
                 Ok(msg) | Err(msg) if msg.is_empty() => {}
                 Ok(msg) | Err(msg) => self.hud.cmd.message(msg),
             }
-            // Export and Save change no geometry: a rebuild would drop the selection.
+            // Export, Save and Print change no geometry: a rebuild would drop the
+            // selection (QA run6 keys/leak_keys 15-18: Ctrl+P lost it, MEASURED today
+            // keeps it).
             let word = line.trim().split(' ').next().unwrap_or("");
             let word = word
                 .trim_start_matches(['_', '-', '!'])
                 .to_ascii_lowercase();
-            if !matches!(word.as_str(), "export" | "save" | "saveas") {
+            // New/Open/Close/Exit that only asked (or were cancelled) left the document:
+            // the selection and Gumball stay (MEASURED today, edge hunt keys/leak_keys/16).
+            let replaced = self.generation != generation;
+            let replacing = matches!(word.as_str(), "new" | "open" | "close" | "exit");
+            if !matches!(word.as_str(), "export" | "save" | "saveas" | "print")
+                && (replaced || !replacing)
+            {
                 changed.geometry = true;
                 changed.upload = true;
             }
-            return changed;
+            changed
         }
-        if let Some(c) = self.cplane_command(line) {
-            return c;
-        }
+    }
+
+    fn run_line_after_file(&mut self, line: &str, mut changed: Changed) -> Changed {
         if let Some(result) = self.view_command(line) {
             if let Err(msg) = result {
                 self.hud.cmd.message(msg);
@@ -3312,8 +4591,23 @@ impl App {
         }
         if let Some(result) = host_command(line) {
             match result {
-                Ok(mode) => {
+                Ok((mode, all)) => {
+                    // MEASURED ui.py `set_display_mode` / `set_display_mode_scope`: each
+                    // pane set logs "<pane>: <mode>", joined by "; " for Viewport=All
+                    // (edge/keys fkeys_display: Ctrl+Alt+W -> "Top: Wireframe").
+                    let mut said = Vec::new();
+                    if all {
+                        for v in &mut self.scene.views {
+                            v.mode = mode;
+                            said.push(format!("{}: {}", v.name, mode.name()));
+                        }
+                    } else if let Some(v) = self.scene.views.get(self.scene.active) {
+                        said.push(format!("{}: {}", v.name, mode.name()));
+                    }
                     self.set_mode(mode);
+                    if !said.is_empty() {
+                        self.hud.cmd.message(said.join("; "));
+                    }
                     changed.upload = true;
                 }
                 Err(msg) => self.hud.cmd.message(msg),
@@ -3349,6 +4643,10 @@ impl App {
         if let Some(c) = self.sel_more_command(word) {
             return c;
         }
+        if word.eq_ignore_ascii_case("SelColor") {
+            let typed = line.trim().split_once(char::is_whitespace);
+            return self.sel_color(typed.map_or("", |(_, color)| color.trim()));
+        }
         if let Some(c) = self.points_command(word) {
             return c;
         }
@@ -3375,6 +4673,9 @@ impl App {
         if let Some(c) = self.property_command(word) {
             return c;
         }
+        if let Some(c) = self.help_options_command(line) {
+            return c;
+        }
         if let Some(c) = self.doc_state_command(line) {
             return c;
         }
@@ -3391,6 +4692,30 @@ impl App {
             return c;
         }
         if let Some(c) = self.curve3_command(word) {
+            return c;
+        }
+        if let Some(c) = self.objc_command(word) {
+            return c;
+        }
+        if let Some(c) = self.selc_command(word) {
+            return c;
+        }
+        if let Some(c) = self.zoom_plan_command(line) {
+            return c;
+        }
+        if let Some(c) = self.setc_command(word) {
+            return c;
+        }
+        if let Some(c) = self.layc_command(word) {
+            return c;
+        }
+        if let Some(c) = self.nzc_command(word) {
+            return c;
+        }
+        if let Some(c) = self.trace_command(word) {
+            return c;
+        }
+        if let Some(c) = self.cagec_command(word) {
             return c;
         }
         if self.runner.resolve(word).as_deref() == Some("Osnap") {
@@ -3413,7 +4738,11 @@ impl App {
             }
             None => {
                 let name = line.split_whitespace().next().unwrap_or(line);
-                self.hud.cmd.message(format!("Unknown command: {name}"));
+                // MEASURED (today): "Unknown command: 'QA'  (type Help)".
+                self.hud.cmd.message(format!(
+                    "Unknown command: {}  (type Help)",
+                    narwhal_command_core::text::repr(name)
+                ));
             }
         }
         changed
@@ -3437,6 +4766,11 @@ impl App {
             .collect();
         let done = match (self.history.authority.as_mut(), which) {
             (None, _) => Err("no document".to_string()),
+            // MEASURED (today's GroupCmd/UngroupCmd.execute, no select step).
+            (Some(_), "Group" | "Ungroup") if ids.is_empty() => Err(format!(
+                "{which}: select the objects to {} first (nothing is selected)",
+                which.to_lowercase()
+            )),
             (Some(_), _) if ids.is_empty() => Err(format!("{which}: select objects first")),
             (Some(a), "Group") => a
                 .group(&ids)
@@ -3604,16 +4938,35 @@ impl App {
         }
         let mut done = Vec::new();
         if !remove.is_empty() {
-            let n = made.len();
+            // MEASURED (today's ExplodeCmd): "Exploded 1 object(s) into 6 surfaces
+            // (analytic faces from the kernel)", "... into 3 segments".
+            let surfaces = made
+                .iter()
+                .filter(|g| matches!(g, Geometry::Solid(_)))
+                .count();
+            let segments = made.len() - surfaces;
+            let mut parts = Vec::new();
+            if segments > 0 {
+                parts.push(format!("{segments} segments"));
+            }
+            if surfaces > 0 {
+                parts.push(format!("{surfaces} surfaces"));
+            }
             self.history.replace(
                 &mut self.scene.doc,
                 &remove,
                 made,
                 crate::edit::DEFAULT_COLOR,
             )?;
+            let analytic = if surfaces > 0 {
+                " (analytic faces from the kernel)"
+            } else {
+                ""
+            };
             done.push(format!(
-                "Exploded {} object(s) into {n} pieces",
-                remove.len()
+                "Exploded {} object(s) into {}{analytic}",
+                remove.len(),
+                parts.join(", ")
             ));
         }
         if !rest.is_empty() {
@@ -3633,11 +4986,16 @@ impl App {
     /// MEASURED narwhal3d/ui.py `_wanted_pick_cursor` / `_wants_point`: the pointer is
     /// PICK_CURSOR ("CROSSHAIR") over a viewport while the running command takes a
     /// clicked point there (commands.CLICKABLE_KINDS: POINT and DISTANCE steps; the
-    /// SelWindow / SelCrossing corners are POINT steps there), else the default arrow.
+    /// SelWindow / SelCrossing / SelVisible corners are POINT steps there), else the
+    /// default arrow.
     pub fn pick_cursor(&self, x: f64, y: f64) -> bool {
         let clickable = self.sel_rect_cmd.is_some()
             || matches!(
-                self.runner.step_kind(),
+                self.runner
+                    .step_kind()
+                    .or(self.objc_step_kind())
+                    .or(self.nzc_step_kind())
+                    .or(self.trace_step_kind()),
                 Some(StepKind::Point | StepKind::Distance | StepKind::DistanceOrPoint)
             );
         clickable
@@ -3726,29 +5084,33 @@ impl App {
                 if self.hud.flag("osnap") == self.osnap.disabled {
                     self.hud.toggle("osnap");
                 }
+                // MEASURED (today's status bar): "Osnap is off" / "Osnap is on".
                 Ok(format!(
-                    "Object snaps {}",
-                    if self.osnap.disabled {
-                        "disabled"
-                    } else {
-                        "enabled"
-                    }
+                    "Osnap is {}",
+                    if self.osnap.disabled { "off" } else { "on" }
                 ))
             }
             "Ortho" => {
-                toggle(self, "ortho", "Ortho");
-                Ok(String::new())
+                // MEASURED commands.OrthoCmd (research_preview_14 R7): "Ortho is on." /
+                // "Ortho is off." (the status pane's click keeps its own "Ortho on").
+                self.hud.toggle("ortho");
+                let on = self.hud.flag("ortho");
+                Ok(format!("Ortho is {}.", if on { "on" } else { "off" }))
             }
             "Planar" => {
                 toggle(self, "planar", "Planar");
                 Ok(String::new())
             }
             "Snap" => {
-                toggle(self, "grid_snap", "Grid snap");
-                Ok(String::new())
+                // MEASURED today's commands.SnapCmd (research_preview_14 R7):
+                // "GridSnap is On" / "GridSnap is Off" (the status pane's click keeps
+                // its own "Grid Snap on").
+                self.hud.toggle("grid_snap");
+                let on = self.hud.flag("grid_snap");
+                Ok(format!("GridSnap is {}", if on { "On" } else { "Off" }))
             }
             "Gumball" => {
-                toggle(self, "gumball", "Gumball");
+                toggle(self, "gumball", "Gumball is");
                 Ok(String::new())
             }
             "Flip" => {
@@ -3840,7 +5202,7 @@ impl App {
         Ok(format!("{name}: {n} object(s) changed"))
     }
 
-    /// SelWindow / SelCrossing (typed or clicked corners), SelLast and SelPrev.
+    /// SelWindow / SelCrossing / SelVisible (typed or clicked corners), SelLast and SelPrev.
     fn sel_more_command(&mut self, word: &str) -> Option<Changed> {
         use narwhal_command_core::selection as sel;
         let is = |w: &str| w.eq_ignore_ascii_case(word);
@@ -3849,11 +5211,16 @@ impl App {
             upload: true,
             ..Default::default()
         };
-        if is("SelWindow") || is("SelCrossing") {
+        let rect = [
+            ("SelWindow", RectSelect::Window),
+            ("SelCrossing", RectSelect::Crossing),
+            ("SelVisible", RectSelect::Visible),
+        ];
+        if let Some((_, what)) = rect.into_iter().find(|(name, _)| is(name)) {
             self.hud
                 .cmd
                 .message("First corner of the selection rectangle:".to_string());
-            self.sel_rect_cmd = Some((is("SelCrossing"), None));
+            self.sel_rect_cmd = Some((what, None));
             return Some(redraw);
         }
         let command = if is("SelLast") {
@@ -3902,6 +5269,62 @@ impl App {
         }
         self.sync();
         Some(redraw)
+    }
+
+    /// SelColor (#1004): adds the objects whose display color is the typed one. Without a
+    /// color, or with one that cannot be read, it asks (again).
+    fn sel_color(&mut self, typed: &str) -> Changed {
+        use narwhal_command_core::selection as sel;
+        let changed = Changed {
+            redraw: true,
+            upload: true,
+            ..Default::default()
+        };
+        let Some(authority) = self.history.authority.as_ref() else {
+            self.hud.cmd.message("SelColor: no document");
+            return changed;
+        };
+        let refused = if typed.is_empty() {
+            None
+        } else if typed.eq_ignore_ascii_case("Color") {
+            Some("the Color picker is not implemented yet; type the color".to_string())
+        } else {
+            sel::parse_color(typed).err()
+        };
+        if typed.is_empty() || refused.is_some() {
+            if let Some(reason) = refused {
+                self.hud.cmd.message(format!("SelColor: {reason}"));
+            }
+            self.prop_prompt = Some("SelColor");
+            self.sync();
+            self.hud
+                .cmd
+                .message("Color to select (R,G,B or R,G,B,A or #RRGGBB):");
+            return changed;
+        }
+        let locked: Vec<[u8; 16]> = self.scene.doc.locked.iter().copied().collect();
+        let mut facts = crate::select::facts(&self.scene.doc, &locked);
+        crate::select::add_color_facts(&mut facts, &self.scene.doc, &authority.doc);
+        let before = self.selection_names();
+        let before_ref: Vec<&str> = before.iter().map(String::as_str).collect();
+        let line = match sel::select_property(sel::SELECT_COLOR, &facts, &before_ref, &[], &[typed])
+        {
+            Some(Ok(rows)) => {
+                let chosen = rows.iter().filter(|&&r| r < facts.len()).map(|&r| r as u32);
+                self.scene.selected.extend(chosen);
+                self.scene.selected.sort_unstable();
+                self.scene.selected.dedup();
+                sel::report(sel::SELECT_COLOR, &facts, &before_ref, &rows, &[])
+            }
+            Some(Err(line)) => Some(line),
+            None => None,
+        };
+        if let Some(line) = line {
+            self.hud.cmd.message(line);
+        }
+        self.hud.cmd.set_last("SelColor");
+        self.sync();
+        changed
     }
 
     /// The selected sub-objects, projected into every view (clipped to it).
@@ -3958,15 +5381,16 @@ impl App {
         self.scene.selected = v;
     }
 
-    /// A SelWindow / SelCrossing corner. The second corner adds what the rectangle
-    /// catches (Window: wholly inside; Crossing: touching) in the active view; a
-    /// rectangle that catches nothing keeps the existing selection.
+    /// A SelWindow / SelCrossing / SelVisible corner. The second corner adds what the
+    /// rectangle catches (Window: wholly inside; Crossing: touching; SelVisible: touching
+    /// and not hidden, [`App::select_visible`]) in the active view; a rectangle that
+    /// catches nothing keeps the existing selection.
     fn sel_rect_point(&mut self, p: P3) -> Changed {
-        let Some((crossing, first)) = self.sel_rect_cmd else {
+        let Some((what, first)) = self.sel_rect_cmd else {
             return Changed::default();
         };
         let Some(a) = first else {
-            self.sel_rect_cmd = Some((crossing, Some(p)));
+            self.sel_rect_cmd = Some((what, Some(p)));
             self.hud.cmd.message("Opposite corner:".to_string());
             return Changed {
                 redraw: true,
@@ -3978,15 +5402,17 @@ impl App {
         let (Some(sa), Some(sb)) = (snap::project(&cam, a), snap::project(&cam, p)) else {
             return Changed::default();
         };
-        let mode = if crossing {
-            narwhal_host_select::DragMode::Crossing
-        } else {
-            narwhal_host_select::DragMode::Window
+        let mode = match what {
+            RectSelect::Window => narwhal_host_select::DragMode::Window,
+            _ => narwhal_host_select::DragMode::Crossing,
         };
         let (sa, sb) = ([sa.0, sa.1], [sb.0, sb.1]);
         let hits = self
             .select_scene(Gesture::Rectangle(&cam, sa, sb, mode))
             .rectangle(&crate::mouse::view(&cam), sa, sb, mode);
+        if what == RectSelect::Visible {
+            return self.select_visible(&cam, sa, sb, &hits);
+        }
         let before = self.scene.selected.len();
         for h in hits {
             let k = h as u32;
@@ -4009,28 +5435,99 @@ impl App {
     }
 
     fn select_command(&mut self, line: &str) -> Option<Changed> {
-        use narwhal_command_core::selection as sel;
         let word = line.split_whitespace().next()?;
         let name = self.runner.resolve(word)?;
         let command = crate::select::command(&name)?;
         let locked: Vec<[u8; 16]> = self.scene.doc.locked.iter().copied().collect();
-        let facts = crate::select::facts(&self.scene.doc, &locked);
+        let facts = crate::select::facts_with_closed(&self.scene.doc, &locked, &|id| {
+            self.brep_airtight(id)
+        });
+        self.apply_filter(&name, command, &facts)
+    }
+
+    /// SelVisible: what shows of the objects the crossing window caught (`hits`).
+    fn select_visible(
+        &mut self,
+        cam: &crate::camera::Camera,
+        a: [f64; 2],
+        b: [f64; 2],
+        hits: &[u128],
+    ) -> Changed {
+        use narwhal_command_core::selection as sel;
+        let locked: Vec<[u8; 16]> = self.scene.doc.locked.iter().copied().collect();
+        let mut facts = crate::select::facts(&self.scene.doc, &locked);
+        let mut caught = vec![false; facts.len()];
+        for &hit in hits {
+            if let Some(c) = caught.get_mut(hit as usize) {
+                *c = true;
+            }
+        }
+        // As for picking: faces hide what is behind them only in the modes that fill them.
+        let shows = if self.mode.opaque() {
+            crate::select::visible_pixels(cam, &self.scene.shaded, a, b, &caught)
+        } else {
+            caught.iter().map(|&c| u32::from(c)).collect()
+        };
+        for ((fact, caught), shows) in facts.iter_mut().zip(caught).zip(shows) {
+            if caught {
+                fact.flags |= sel::OBJECT_IN_CROSSING_WINDOW;
+            }
+            fact.visible_pixels = shows;
+        }
+        self.apply_filter("SelVisible", sel::SELECT_VISIBLE, &facts)
+            .unwrap_or_default()
+    }
+
+    /// Selects the rows a filter of the selection policy takes, and reports them.
+    fn apply_filter(
+        &mut self,
+        name: &str,
+        command: u32,
+        facts: &[narwhal_command_core::selection::ObjectFacts],
+    ) -> Option<Changed> {
+        use narwhal_command_core::selection as sel;
         let before = self.selection_names();
         let before_ref: Vec<&str> = before.iter().map(String::as_str).collect();
-        let (rows, _) = sel::select(command, &facts, &before_ref)?;
+        let (rows, _) = sel::select(command, facts, &before_ref)?;
         let shown = self.scene.doc.objects.len();
-        self.scene.selected = rows
-            .iter()
-            .filter(|&&r| r < shown)
-            .map(|&r| r as _)
-            .collect();
+        // SelVisible adds, as SelWindow and SelCrossing do; a type filter replaces.
+        if command != sel::SELECT_VISIBLE {
+            self.scene.selected.clear();
+        }
+        let chosen = rows.iter().filter(|&&r| r < shown).map(|&r| r as u32);
+        self.scene.selected.extend(chosen);
         self.scene.selected.sort_unstable();
+        self.scene.selected.dedup();
         let found: Vec<String> = self.selection_names();
         let found_ref: Vec<&str> = found.iter().map(String::as_str).collect();
-        if let Some(m) = sel::report(command, &facts, &before_ref, &rows, &found_ref) {
+        if let Some(m) = sel::report(command, facts, &before_ref, &rows, &found_ref) {
             self.hud.cmd.message(m);
         }
-        self.hud.cmd.set_last(&name);
+        // I-F8: an open/closed filter never silently passes over a brep whose IsSolid
+        // could not be read -- it says how many it could not classify.
+        if matches!(
+            command,
+            sel::SELECT_CLOSED_SURFACES
+                | sel::SELECT_OPEN_SURFACES
+                | sel::SELECT_CLOSED_POLYSURFACES
+                | sel::SELECT_OPEN_POLYSURFACES
+        ) {
+            let unknown = facts
+                .iter()
+                .filter(|f| {
+                    f.kind == sel::OBJECT_BREP
+                        && f.flags & sel::OBJECT_CLOSED_UNKNOWN != 0
+                        && f.flags & sel::OBJECT_LOCKED == 0
+                })
+                .count();
+            if unknown > 0 {
+                self.hud.cmd.message(format!(
+                    "{name}: {unknown} surface object(s) skipped: open/closed could not be \
+                     read (not implemented for imported breps without an exact master yet)"
+                ));
+            }
+        }
+        self.hud.cmd.set_last(name);
         self.sync();
         Some(Changed {
             redraw: true,
@@ -4039,30 +5536,124 @@ impl App {
         })
     }
 
-    fn undo(&mut self, redo: bool) -> Changed {
-        // The first Undo/Redo cancels a modal command; a second press navigates history.
-        if self.runner.active_name().is_some()
+    /// A brep's IsSolid from its exact master's `airtight` (None: no master).
+    fn brep_airtight(&self, id: &[u8; 16]) -> Option<bool> {
+        let d = &self.history.authority.as_ref()?.doc;
+        d.object(narwhal_host_document::Id(*id))?
+            .master
+            .as_ref()?
+            .summary
+            .get("airtight")?
+            .as_bool()
+    }
+
+    /// The name of whatever owns the command line (a command or one of the host's
+    /// private intakes), `None` when idle. Undo refuses and Esc-with-text cancels it.
+    fn running_label(&self) -> Option<String> {
+        if let Some(name) = self.runner.active_name() {
+            return Some(name.to_string());
+        }
+        if self.gum_typed.is_some() || self.gum_menu.strength_prompt {
+            return Some("Gumball".into());
+        }
+        if let Some((what, _)) = self.sel_rect_cmd {
+            let name = match what {
+                RectSelect::Window => "SelWindow",
+                RectSelect::Crossing => "SelCrossing",
+                RectSelect::Visible => "SelVisible",
+            };
+            return Some(name.into());
+        }
+        if let Some(p) = self.prop_prompt {
+            return Some(p.to_string());
+        }
+        let other = self.doc_prompt.is_some()
+            || self.renaming.is_some()
             || self.inserting.is_some()
             || self.picturing.is_some()
             || self.picture_wait
             || self.annotating.is_some()
             || self.tooling.is_some()
-        {
+            || self.crv_tool.is_some()
+            || self.crv3.is_some()
+            || self.cplaning.is_some();
+        other.then(|| "A command".to_string())
+    }
+
+    /// Whether a command or private intake owns the command line, i.e. Esc has
+    /// something to cancel (every `Action::Cancel` arm in `key` below).
+    fn prompt_owned(&self) -> bool {
+        self.running_label().is_some()
+            || self.objc.is_some()
+            || self.setc.is_some()
+            || self.zoomdyn.is_some()
+            || self.layc.is_some()
+            || self.cagec.is_some()
+            || self.selc.is_some()
+            || self.nzc.is_some()
+            || self.tracing.is_some()
+            || self.pick_for.is_some()
+            || self.selecting
+    }
+
+    fn undo(&mut self, redo: bool) -> Changed {
+        // No history step may race a held Gumball or grip drag: the first Undo
+        // abandons it (nothing applied), like Esc.
+        if self.gumball_drag_cancel() || self.grip_cancel() {
+            self.sync();
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
+        }
+        // Issue #1252 contract (deliberately replacing today's app's "is running --
+        // press Esc first" refusal, ui.py UNDO/REDO): the first Undo/Redo cancels
+        // whatever owns the command line -- a command or a private intake -- and a
+        // second press navigates history.
+        if self.running_label().is_some() {
             return self.key(Key::Esc, 0, "");
         }
+        // Edge hunt (keys/during_command/07): text typed on an idle command line is
+        // what the first Undo cancels (the #1252 contract above); undoing the document
+        // under it left the text to merge with the next command ("50,0,0Line").
+        if !self.hud.cmd.text().is_empty() {
+            self.hud.cmd.clear();
+            self.sync();
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
+        }
+        // MEASURED (today's UndoCmd/RedoCmd): the help line, then "Undoing <name>" /
+        // "Redoing <name>", or "Nothing to undo" / "Nothing to redo.".
+        let name = self.history.next_step_name(redo);
+        let kept = self.scene.selected_ids();
         let done = if redo {
             self.history.redo(&mut self.scene.doc)
         } else {
             self.history.undo(&mut self.scene.doc)
         };
-        // OURS: transcript wording.
+        let help = if redo {
+            "Redo: Re-apply the most recently undone change."
+        } else {
+            "Undo: Reverse the most recent change."
+        };
+        if self.hud.cmd.transcript().last().map(String::as_str) != Some(help) {
+            self.hud.cmd.message(help);
+        }
+        let name = name.unwrap_or_else(|| "Edit".into());
         let msg = match (redo, done) {
-            (false, true) => "Undo",
-            (false, false) => "Nothing to undo",
-            (true, true) => "Redo",
-            (true, false) => "Nothing to redo",
+            (false, true) => format!("Undoing {name}"),
+            (false, false) => "Nothing to undo".into(),
+            (true, true) => format!("Redoing {name}"),
+            (true, false) => "Nothing to redo.".into(),
         };
         self.hud.cmd.message(msg);
+        // MEASURED (parity transform/rotate_mouse/04): Undo keeps the selection of the
+        // objects that still exist (found again by id after the rebuild).
+        if done {
+            self.scene.keep_after_rebuild = kept;
+        }
         self.scene.selected.clear();
         Changed {
             redraw: true,
@@ -4085,27 +5676,79 @@ impl App {
     }
 
     pub fn key(&mut self, key: Key, mods: u32, text: &str) -> Changed {
+        // One key is one QA console event: an echo it resolves (Enter accepting a
+        // completion, "> E" -> "> EdgeSrf") is logged once, in its final text.
+        self.hud.cmd.qa_hold();
+        let c = self.key_event(key, mods, text);
+        self.hud.cmd.qa_release();
+        c
+    }
+
+    fn key_event(&mut self, key: Key, mods: u32, text: &str) -> Changed {
         if let Some(c) = self.dialog_key(key, mods, text) {
             return c;
         }
         if let Some(c) = self.report_key(key, mods, text) {
             return c;
         }
-        if let Some(c) = self.ai_key(key, text) {
+        if let Some(c) = self.ai_key_mods(key, mods, text) {
             return c;
         }
-        if let Some(c) = self.library_key(key, text) {
+        if let Some(c) = self.layers_key(key, mods, text) {
+            return c;
+        }
+        if let Some(c) = self.library_key(key, mods, text) {
             return c;
         }
         // An open popup owns every key (shell_popup.handle_event runs first).
         if let Some(c) = self.popup_key(key, mods, text) {
             return c;
         }
+        // An open menubar menu owns the keyboard (Blender's menus are modal): arrows,
+        // Enter and the rows' underlined letters drive it; Escape closes it below; any
+        // other key is swallowed, never typed into the command line.
+        if key != Key::Esc
+            && self
+                .hud
+                .chrome
+                .as_ref()
+                .is_some_and(|c| c.open_menu().is_some())
+        {
+            use narwhal_host_chrome::MenuKey as M;
+            use narwhal_ui_core::routing::{ALT, CTRL};
+            let letter = text.chars().next().filter(|c| c.is_ascii_alphabetic());
+            let mk = match key {
+                Key::Up => Some(M::Up),
+                Key::Down => Some(M::Down),
+                Key::Left => Some(M::Left),
+                Key::Right => Some(M::Right),
+                Key::Ret | Key::NumpadEnter => Some(M::Enter),
+                _ if mods & (CTRL | ALT) == 0 => letter.map(M::Letter),
+                _ => None,
+            };
+            return match mk {
+                Some(mk) => self
+                    .chrome_input(ChromeInput::MenuKey(mk))
+                    .unwrap_or_default(),
+                None => Changed::default(),
+            };
+        }
         if self.picture_wait && key == Key::V && mods & crate::camera::MOD_CTRL != 0 {
             return self.picture_paste();
         }
         // Escape cancels a load in flight first (#1136), then closes an open menu (its
         // submenus one at a time).
+        // MEASURED (pair selection/select_kinds step 07): Escape during a held selection
+        // drag abandons the rectangle -- today logs nothing at the release and the
+        // selection is unchanged. Only the drag goes; the rest of Esc waits for the next.
+        if key == Key::Esc && self.press.is_some() && self.hud.sel_rect.is_some() {
+            self.press = None;
+            self.hud.sel_rect = None;
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
+        }
         if key == Key::Esc && self.cancel_load() {
             return Changed {
                 redraw: true,
@@ -4117,7 +5760,28 @@ impl App {
                 return c;
             }
         }
-        let action = self.hud.key(key, mods, text);
+        // MEASURED narwhal3d/ui.py ESCAPE -> _escape_command: one Esc cancels a running
+        // command (or intake) even with text typed at its prompt; the text goes too.
+        if key == Key::Esc
+            && self.hud.cmd.preedit().is_empty()
+            && !self.hud.cmd.text().is_empty()
+            && self.prompt_owned()
+        {
+            self.hud.cmd.clear();
+        }
+        // MEASURED ui.py ESCAPE -> AppState.cancel: with no command or prompt running,
+        // the controller's cancel queues nothing, so the typed text stays (only the
+        // rest of Esc happens).
+        let idle_keep = key == Key::Esc
+            && self.hud.cmd.preedit().is_empty()
+            && !self.hud.cmd.text().is_empty()
+            && !self.hud.cmd.active
+            && !self.prompt_owned();
+        let action = if idle_keep {
+            Action::Cancel
+        } else {
+            self.hud.key(key, mods, text)
+        };
         let mut changed = match action {
             Action::None => return Changed::default(),
             Action::Redraw => Changed {
@@ -4171,6 +5835,60 @@ impl App {
                 self.hud.cmd.clear();
                 self.cplane_input(&line)
             }
+            Action::Run(line) if self.cagec.is_some() => {
+                self.hud.cmd.clear();
+                let c = self.cagec_input(&line);
+                self.sync();
+                c
+            }
+            Action::Run(line) if self.layc.is_some() => {
+                self.hud.cmd.clear();
+                let c = self.layc_input(&line);
+                self.sync();
+                c
+            }
+            Action::Run(_) if self.zoomdyn.is_some() => {
+                self.hud.cmd.clear();
+                self.zoom_dynamic_release().unwrap_or_default()
+            }
+            Action::Run(line) if self.setc.is_some() => {
+                self.hud.cmd.clear();
+                let c = self.setc_input(&line);
+                self.sync();
+                c
+            }
+            Action::Run(line) if self.tracing.is_some() => {
+                self.hud.cmd.clear();
+                let c = self.trace_input(&line);
+                self.sync();
+                c
+            }
+            Action::Run(line) if self.nzc.is_some() => {
+                self.hud.cmd.clear();
+                let c = self.nzc_input(&line);
+                self.sync();
+                c
+            }
+            Action::Run(line) if self.pick_for.is_some() => {
+                self.hud.cmd.clear();
+                self.pick_for_input(&line)
+            }
+            Action::Run(line) if self.selecting => {
+                self.hud.cmd.clear();
+                self.select_input(&line)
+            }
+            Action::Run(line) if self.selc.is_some() => {
+                self.hud.cmd.clear();
+                let c = self.selc_input(&line);
+                self.sync();
+                c
+            }
+            Action::Run(line) if self.objc.is_some() => {
+                self.hud.cmd.clear();
+                let c = self.objc_input(&line);
+                self.sync();
+                c
+            }
             Action::Run(line) if self.tooling.is_some() => {
                 self.hud.cmd.clear();
                 let c = self.tool_input(&line);
@@ -4205,6 +5923,18 @@ impl App {
                 self.hud.cmd.clear();
                 self.doc_prompt_input(&line)
             }
+            Action::Run(line) if self.prop_prompt == Some("SelColor") => {
+                self.prop_prompt = None;
+                self.hud.cmd.clear();
+                if line.trim().is_empty() {
+                    self.hud.cmd.message("SelColor: cancelled");
+                    return Changed {
+                        redraw: true,
+                        ..Default::default()
+                    };
+                }
+                self.sel_color(line.trim())
+            }
             Action::Run(line) if self.prop_prompt.is_some() => {
                 let which = self.prop_prompt.take().expect("checked");
                 self.hud.cmd.clear();
@@ -4237,13 +5967,44 @@ impl App {
             Action::Run(line) => {
                 if self.runner.active_name().is_some() {
                     let default = line.is_empty().then(|| self.enter_default()).flatten();
+                    let set_step = self.runner.step_kind() == Some(StepKind::ObjectsMulti)
+                        && default.is_none();
+                    if set_step && line.is_empty() {
+                        if let Some(c) = self.refuse_unknown_typed_set() {
+                            return c;
+                        }
+                    }
+                    if !set_step {
+                        self.typed_set.clear();
+                    }
+                    let typed_name = (set_step && !line.is_empty()).then(|| line.clone());
                     let input = match default {
                         Some(p) => Input::Point(p),
                         None if line.is_empty() => Input::Enter,
                         None => Input::Text(&line),
                     };
+                    if matches!(
+                        self.runner.step_kind(),
+                        Some(StepKind::Objects | StepKind::ObjectsMulti)
+                    ) {
+                        self.runner.selection = self.selection_names();
+                    }
                     let step = self.runner.feed(input);
-                    self.log(step)
+                    let c = self.log(step);
+                    // Only what the set took as a name (not an option like Split=Yes).
+                    if let Some(n) = typed_name {
+                        let added = format!("{n} added (");
+                        if self
+                            .hud
+                            .cmd
+                            .transcript()
+                            .last()
+                            .is_some_and(|l| l.starts_with(&added))
+                        {
+                            self.typed_set.push(n);
+                        }
+                    }
+                    c
                 } else if let Some(name) = self
                     .hud
                     .selected_completion()
@@ -4254,14 +6015,28 @@ impl App {
                         !line.contains(' ')
                             && self.runner.catalog().get(&line.to_lowercase()).is_none()
                             && by_name_command(&line).is_none()
+                            && !HOST_RUN_COMMANDS
+                                .iter()
+                                .any(|c| c.eq_ignore_ascii_case(&line))
                             && !HOST_CHROME_KEYS.contains(&line.to_lowercase().as_str())
                             && !n.is_empty()
                     })
                 {
+                    self.hud.cmd.replace_echo(&name);
                     self.run_name(&name)
                 } else if line.is_empty() {
                     Changed::default()
                 } else {
+                    // MEASURED today (QA run6 keys/cmdline_editing 15): Enter takes the
+                    // highlighted completion, so a typed "LINE" echoes "> Line".
+                    let canonical = (!line.contains(' '))
+                        .then(|| self.runner.catalog().get(&line.to_lowercase()))
+                        .flatten()
+                        .map(|e| e.name.clone())
+                        .filter(|n| *n != line);
+                    if let Some(n) = canonical {
+                        self.hud.cmd.replace_echo(&n);
+                    }
                     self.run_name(&line)
                 }
             }
@@ -4272,7 +6047,7 @@ impl App {
             }
             Action::Cancel if self.annotating.is_some() => self.annotation_cancel(),
             Action::Cancel if self.tooling.is_some() => self.tool_cancel(),
-            Action::Cancel if self.crv_tool.is_some() => self.curve_tool_cancel(),
+            Action::Cancel if self.crv_tool.is_some() => self.curve_tool_escape(),
             Action::Cancel if self.crv3.is_some() => self.curve3_cancel(),
             Action::Cancel if self.cplaning.is_some() => self.cplane_cancel(),
             // Esc retires every private intake: the next typed command is a command.
@@ -4309,6 +6084,16 @@ impl App {
                     ..Default::default()
                 }
             }
+            Action::Cancel if self.objc.is_some() => self.objc_cancel(),
+            Action::Cancel if self.setc.is_some() => self.setc_cancel(),
+            Action::Cancel if self.zoomdyn.is_some() => self.zoom_dynamic_cancel(),
+            Action::Cancel if self.layc.is_some() => self.layc_cancel(),
+            Action::Cancel if self.cagec.is_some() => self.cagec_cancel(),
+            Action::Cancel if self.selc.is_some() => self.selc_cancel(),
+            Action::Cancel if self.nzc.is_some() => self.nzc_cancel(),
+            Action::Cancel if self.tracing.is_some() => self.trace_cancel(),
+            Action::Cancel if self.pick_for.is_some() => self.pick_for_cancel(),
+            Action::Cancel if self.selecting => self.select_cancel(),
             Action::Cancel if self.gum_menu.strength_prompt => {
                 self.gum_menu.strength_prompt = false;
                 self.hud.cmd.message("Gumball: drag strength unchanged");
@@ -4317,12 +6102,30 @@ impl App {
                     ..Default::default()
                 }
             }
+            Action::Cancel if self.gumball_follow_cancel() => Changed {
+                redraw: true,
+                ..Default::default()
+            },
+            Action::Cancel if self.gumball_drag_cancel() => Changed {
+                redraw: true,
+                upload: true,
+                ..Default::default()
+            },
+            Action::Cancel if self.grip_cancel() => Changed {
+                redraw: true,
+                ..Default::default()
+            },
             Action::Cancel => {
                 if self.runner.active_name().is_some() {
                     let step = self.runner.feed(Input::Cancel);
                     self.log(step)
                 } else {
-                    self.scene.selected.clear();
+                    // MEASURED ui.py ESCAPE (`_escape_command`, `clear_subobject_selection`,
+                    // `clear_control_point_selection`) and pairs selection/select_kinds +
+                    // probe esc_probe: idle Esc drops sub-object and control-point picks;
+                    // the OBJECT selection stays.
+                    self.sel_parts.clear();
+                    self.sel_points.clear();
                     Changed {
                         redraw: true,
                         upload: true,
@@ -4369,6 +6172,7 @@ impl App {
             }
             let name = by_name_command(&text)
                 .map(|(_, n)| n.to_string())
+                .or_else(|| curves1::exact_name(&text).map(str::to_string))
                 .or_else(|| self.hud.selected_completion().map(str::to_string))
                 .or_else(|| self.runner.resolve(&text));
             let Some(name) = name else {
@@ -4398,7 +6202,79 @@ impl App {
         }
     }
 
+    /// The pointer left the window: hover (and its toolbar tooltip) ends, as in
+    /// today's app where leaving a button drops its tooltip (PARITY2 a: a stale
+    /// tooltip stayed when the pointer left over the window edge).
+    pub fn cursor_left(&mut self) -> Changed {
+        self.hud.status_tip = None;
+        self.hud.hover_menu_pane = None;
+        self.hud.hover_title_arrow = None;
+        let _ = self.chrome_input(ChromeInput::PointerMove {
+            x: -1.0e6,
+            y: -1.0e6,
+        });
+        Changed {
+            redraw: true,
+            ..Default::default()
+        }
+    }
+
+    /// Any mouse button went down: today's status-pane tooltip goes and stays away
+    /// while the pointer remains on that pane.
+    pub fn pointer_pressed(&mut self) -> Changed {
+        let Some((x, y)) = self.hud.status_tip.take() else {
+            return Changed::default();
+        };
+        self.hud.status_tip_dismissed = self.hud.status_pane_at(x, y, self.width, self.height);
+        Changed {
+            redraw: true,
+            ..Default::default()
+        }
+    }
+
     pub fn cursor(&mut self, x: f64, y: f64) -> Changed {
+        if matches!(self.popup_still, Some(Some(p)) if p != (x, y)) {
+            self.popup_still = Some(None);
+        }
+        let mut c = self.cursor_moved(x, y);
+        // Today's status-pane tooltip follows the pointer onto a button pane, and goes
+        // with any press, menu or popup.
+        let pane = self.hud.status_pane_at(x, y, self.width, self.height);
+        let menu_pane = pane.clone().filter(|p| {
+            self.hud
+                .cells()
+                .iter()
+                .any(|c| c["id"].as_str() == Some(p) && c["widget"].as_str() == Some("menu"))
+        });
+        let arrow = match self.hud.view_chrome_at(x, y) {
+            Some((i, crate::viewchrome::Hit::Arrow)) => Some(i),
+            _ => None,
+        };
+        if menu_pane != self.hud.hover_menu_pane || arrow != self.hud.hover_title_arrow {
+            c.redraw = true;
+        }
+        self.hud.hover_menu_pane = menu_pane;
+        self.hud.hover_title_arrow = arrow;
+        if pane != self.hud.status_tip_dismissed {
+            self.hud.status_tip_dismissed = None;
+        }
+        let tip = (self
+            .hud
+            .chrome
+            .as_ref()
+            .is_some_and(|c| c.open_menu().is_none())
+            && self.hud.choose_popup.is_none()
+            && self.hud.status_tip_dismissed.is_none()
+            && self.hud.status_button_at(x, y, self.width, self.height))
+        .then_some((x, y));
+        if tip.is_some() != self.hud.status_tip.is_some() {
+            c.redraw = true;
+        }
+        self.hud.status_tip = tip;
+        c
+    }
+
+    fn cursor_moved(&mut self, x: f64, y: f64) -> Changed {
         if self.hud.cmd.pointer_dragging() {
             self.hud.command_pointer(x, y, self.height, true);
             return Changed {
@@ -4407,6 +6283,19 @@ impl App {
             };
         }
         if let Some(c) = self.dialog_input(narwhal_host_chrome::DialogInput::Move { x, y }) {
+            self.cursor = Some((x, y));
+            return c;
+        }
+        if let Some(dx) = self.dock_resize {
+            self.cursor = Some((x, y));
+            self.drag_dock_edge(x - dx);
+            return Changed {
+                redraw: true,
+                geometry: true,
+                upload: true,
+            };
+        }
+        if let Some(c) = self.zoom_dynamic_drag(y) {
             self.cursor = Some((x, y));
             return c;
         }
@@ -4436,6 +6325,7 @@ impl App {
         }
         let _ = self.chrome_input(ChromeInput::PointerMove { x, y });
         self.cursor = Some((x, y));
+        self.library_pointer(x, y);
         if let Some(d) = self.divider {
             self.divider = Some(self.drag_divider(d, x, y));
             self.scene.layout_views();
@@ -4448,6 +6338,12 @@ impl App {
         }
         if self.gum.is_some() {
             self.gumball_drag(x, y);
+        }
+        if self.grip_drag.is_some() {
+            self.grip_motion(x, y);
+        }
+        if self.gum_follow.is_some() {
+            self.gumball_follow_motion(x, y);
         }
         // A drag from an empty spot (or with Alt) shows the selection rectangle.
         self.hud.sel_rect = self.press.and_then(|(at, m)| {
@@ -4508,6 +6404,72 @@ impl App {
     }
 
     /// Names of the selected objects.
+    /// The object's name as today's app shows it ("Box1"), else its id.
+    /// Enter ends an object set holding typed names that name no object: MEASURED
+    /// commands.py `_refuse_unknown_names` (QA run6 lifecycle/selection_persist 06):
+    /// "Copy: no objects named '0,0,0', '0,-6,0'", the typed set is dropped and the
+    /// command keeps asking for objects. Only for a set that is the command's first
+    /// step, which a fresh start of the command restores exactly; else `None`.
+    fn refuse_unknown_typed_set(&mut self) -> Option<Changed> {
+        let typed = std::mem::take(&mut self.typed_set);
+        let missing: Vec<String> = typed
+            .into_iter()
+            .filter(|n| self.object_named(n).is_none())
+            .collect();
+        if missing.is_empty() {
+            return None;
+        }
+        let name = self.runner.active_name()?.to_string();
+        let catalog = self.runner.catalog();
+        let first = catalog
+            .resolve(&name)
+            .and_then(|e| catalog.descriptor(e))
+            .and_then(|d| {
+                d.steps
+                    .first()
+                    .map(|s| s.0.trim_end_matches(':').to_string())
+            })?;
+        if !self.runner.prompt().is_some_and(|p| p.starts_with(&first)) {
+            return None;
+        }
+        // Python repr: single quotes unless the text holds one.
+        let repr = |n: &str| {
+            if n.contains('\'') && !n.contains('"') {
+                format!("\"{n}\"")
+            } else {
+                format!("'{}'", n.replace('\'', "\\'"))
+            }
+        };
+        let listed: Vec<String> = missing.iter().map(|n| repr(n)).collect();
+        let noun = if missing.len() == 1 {
+            "object"
+        } else {
+            "objects"
+        };
+        let _ = self.runner.start(&name);
+        self.hud
+            .cmd
+            .message(format!("{name}: no {noun} named {}", listed.join(", ")));
+        self.sync();
+        Some(Changed {
+            redraw: true,
+            ..Default::default()
+        })
+    }
+
+    pub(crate) fn object_display_name(&self, k: usize) -> String {
+        let Some(o) = self.scene.doc.objects.get(k) else {
+            return String::new();
+        };
+        self.history
+            .authority
+            .as_ref()
+            .and_then(|a| a.doc.object(narwhal_host_document::Id(o.id)))
+            .map(|d| d.attributes.name.clone())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| o.id_string())
+    }
+
     pub fn selection_names(&self) -> Vec<String> {
         let mut names: Vec<String> = self
             .scene
@@ -4643,6 +6605,15 @@ impl App {
         if let Some(c) = self.dialog_input(narwhal_host_chrome::DialogInput::Up { x, y }) {
             return c;
         }
+        if self.dock_resize.take().is_some() {
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
+        }
+        if self.zoomdyn.is_some_and(|z| z.dragging()) {
+            return self.zoom_dynamic_release().unwrap_or_default();
+        }
         if self.float_resize.take().is_some() {
             // The new size is kept in the preferences file (right_dock_float).
             self.save_prefs_quietly();
@@ -4688,10 +6659,13 @@ impl App {
         if self.gum.is_some() {
             return self.gumball_release(x, y);
         }
+        if self.grip_drag.is_some() {
+            return self.grip_release(x, y);
+        }
         let Some((at, mods)) = self.press.take() else {
             return Changed::default();
         };
-        if !self.points_on.is_empty() {
+        if !self.shown_points().is_empty() || self.one_object_grip_gate() {
             if let Some(c) = self.release_on_points(at, [x, y], mods) {
                 return c;
             }
@@ -4715,6 +6689,9 @@ impl App {
         let mut sel = narwhal_host_select::Selector::default();
         sel.selection.objects = self.scene.selected.iter().map(|&k| k as u128).collect();
         sel.selection.parts = self.parts_by_index();
+        // MEASURED ui.py (selection gesture "end"): a window / crossing drag reports
+        // "<Mode> selection: N object(s)" with the selection it leaves.
+        let rect = (!pick).then(|| narwhal_ui_core::selection_gesture::drag_mode(at[0], x));
         let result = if pick {
             sel.click(&scene, &view, at, mods)
         } else {
@@ -4725,10 +6702,24 @@ impl App {
             narwhal_host_select::ClickResult::Selected(s) => {
                 self.set_selected(&s.objects);
                 self.sel_parts = self.parts_by_id(s.parts);
+                if let Some(mode) = rect {
+                    let n = s.objects.len();
+                    let name = match mode {
+                        narwhal_host_select::DragMode::Crossing => "Crossing",
+                        _ => "Window",
+                    };
+                    let plural = if n == 1 { "" } else { "s" };
+                    self.hud
+                        .cmd
+                        .message(format!("{name} selection: {n} object{plural}"));
+                }
             }
             narwhal_host_select::ClickResult::Menu { candidates, anchor } => {
-                let rows = candidates.iter().map(|c| c.label.clone()).collect();
-                self.hud.choose_popup = Some((anchor, rows));
+                let rows: Vec<String> = candidates.iter().map(|c| c.label.clone()).collect();
+                let s = self.hud.chrome_state.scale;
+                let at = crate::ui::popup_fit(anchor, &rows, self.width, self.height, s);
+                self.hud.choose_popup = Some((at, rows));
+                self.hud.choose_menu = None;
                 self.choosing = Some((candidates, mods));
             }
             narwhal_host_select::ClickResult::Unchanged => {}
@@ -4809,7 +6800,51 @@ impl App {
     }
 
     /// Left press with Shift / Ctrl (Alt comes from [`App::alt`]).
+    /// MEASURED (edge hunt mouse clicks_multi): today's toolbar buttons and status
+    /// panes act on the first press of a double-click only -- Blender sends the second
+    /// as a DOUBLE_CLICK -- so a double-click on Ortho toggles it once, and one on a
+    /// command button does not cancel the command it started (today's console shows
+    /// only its help line again, no "cancelled": edge hunt clicks_multi 10). Returns
+    /// what was double-pressed ("tool:<i>" / "status:<pane>").
+    fn double_press_ignored(&mut self, x: f64, y: f64) -> Option<String> {
+        let ly = self.height as f64 - y;
+        let what = match self.hud.chrome.as_ref().and_then(|c| c.frame().hit(x, ly)) {
+            Some(
+                narwhal_host_chrome::Target::Tool(i) | narwhal_host_chrome::Target::ToolFlyout(i),
+            ) => Some(format!("tool:{i}")),
+            Some(_) => None,
+            None => self
+                .hud
+                .status_pane_at(x, y, self.width, self.height)
+                .map(|p| format!("status:{p}")),
+        };
+        let Some(what) = what else {
+            self.chrome_click = (0.0, String::new());
+            return None;
+        };
+        let t = layers_edit::now();
+        let (t0, last) = std::mem::replace(&mut self.chrome_click, (t, what.clone()));
+        if last == what && t - t0 <= 0.5 {
+            // A third press starts a new click.
+            self.chrome_click = (0.0, String::new());
+            return Some(what);
+        }
+        None
+    }
+
     pub fn press_with(&mut self, x: f64, y: f64, shift: bool, ctrl: bool) -> Changed {
+        // One press is one QA console event (a Box height pick is re-echoed as the
+        // box's top corner once the command resolves it: log only that).
+        self.hud.cmd.qa_hold();
+        let c = self.press_event(x, y, shift, ctrl);
+        self.hud.cmd.qa_release();
+        c
+    }
+
+    fn press_event(&mut self, x: f64, y: f64, shift: bool, ctrl: bool) -> Changed {
+        // Every press counts toward the double-click timing (a popup row picked in
+        // between is a different click).
+        let double = self.double_press_ignored(x, y);
         self.cursor = Some((x, y));
         self.press = None;
         if let Some(c) = self.dialog_input(narwhal_host_chrome::DialogInput::Down { x, y }) {
@@ -4820,6 +6855,44 @@ impl App {
         self.hud.chrome_state.report.focused = false;
         self.hud.chrome_state.ai.focus = None;
         self.hud.chrome_state.library.search_focused = false;
+        self.hud.chrome_state.layer_search_focused = false;
+        // A press off the category box and its list closes the dropdown.
+        if self.hud.chrome_state.dropdown_open {
+            use narwhal_host_chrome::Target as T;
+            let ly = self.height as f64 - y;
+            let keep = self.hud.chrome.as_ref().is_some_and(|c| {
+                matches!(
+                    c.frame().hit(x, ly),
+                    Some(
+                        T::LibraryCategory
+                            | T::ReportCategory
+                            | T::DropdownItem(_)
+                            | T::LibraryAdd
+                            | T::LibraryManage
+                            | T::LibraryFormCategory
+                            | T::LibraryAsset(_)
+                    )
+                )
+            });
+            if !keep {
+                self.hud.chrome_state.dropdown_open = false;
+                self.hud.chrome_state.library.menu = None;
+            }
+        }
+        // A press anywhere but a layer name accepts an in-place layer rename (a name
+        // press does it itself, ui_core `press_step`).
+        if self.hud.chrome_state.layer_edit.is_some() {
+            let ly = self.height as f64 - y;
+            let on_name = self.hud.chrome.as_ref().is_some_and(|c| {
+                matches!(
+                    c.frame().hit(x, ly),
+                    Some(narwhal_host_chrome::Target::LayerCell { column: 0, .. })
+                )
+            });
+            if !on_name {
+                self.layer_rename_commit(false);
+            }
+        }
         // The floating panel is above the viewports (and their dividers).
         if let Some(r) =
             narwhal_host_chrome::Chrome::float_rect(self.width, self.height, &self.hud.chrome_state)
@@ -4834,18 +6907,52 @@ impl App {
                 });
             }
         }
-        if let Some(d) = self.divider_at(x, y) {
+        // An open popup takes the press before the dividers: a menu row drawn over a
+        // divider must pick that row, not start a resize (V01 precedence).
+        let popup_open = self.hud.choose_popup.is_some()
+            || self.hud.prop_popup.is_some()
+            || self.hud.osnap_popup.is_some()
+            || self
+                .hud
+                .chrome
+                .as_ref()
+                .is_some_and(|c| c.open_menu().is_some());
+        // The docked panel's edge is above the viewports' dividers it borders.
+        if !popup_open && self.over_dock_edge(x, y) {
+            let left = narwhal_host_chrome::PointerButton::Left;
+            let input = ChromeInput::PointerDown { x, y, button: left };
+            return self.chrome_input(input).unwrap_or(Changed {
+                redraw: true,
+                ..Default::default()
+            });
+        }
+        if let Some(d) = self.divider_at(x, y).filter(|_| !popup_open) {
             self.divider = Some(d);
             return Changed {
                 redraw: true,
                 ..Default::default()
             };
         }
-        self.activate_at(x, y);
+        // The viewport tab strip consumes its press: a tab (or "+") never activates
+        // the pane under the strip first.
+        // A row of an open choice popup takes the press; it never activates the pane
+        // drawn under the menu (MEASURED today: picking a Gumball menu entry keeps the
+        // active pane, so the widget's frame does not jump).
+        let on_popup_row = self
+            .hud
+            .choose_layout()
+            .is_some_and(|(f, _, _)| x >= f[0] && x < f[0] + f[2] && y >= f[1] && y < f[1] + f[3]);
+        if !on_popup_row && (popup_open || self.hud.view_tab_at(x, y).is_none()) {
+            self.activate_at(x, y);
+        }
+        if self.scene.view_at(x, y).is_some() {
+            if let Some(c) = self.zoom_dynamic_press(x, y) {
+                return c;
+            }
+        }
         if self.hud.choose_popup.is_none()
             && self.hud.prop_popup.is_none()
             && self.hud.osnap_popup.is_none()
-            && self.hud.layer_popup.is_none()
             && self.hud.review.is_none()
             && self.hud.command_pointer(x, y, self.height, false)
         {
@@ -4855,7 +6962,7 @@ impl App {
             };
         }
         // An open popup is on top of everything, the chrome included.
-        if self.hud.choose_popup.is_some() {
+        if let Some(at) = self.hud.choose_popup.as_ref().map(|p| p.0) {
             let hit = self.hud.click(x, y, self.width, self.height);
             if let Some(actions) = self.popup_actions.take() {
                 return match hit {
@@ -4866,9 +6973,18 @@ impl App {
                     },
                 };
             }
+            if std::mem::take(&mut self.tab_add_menu) {
+                return match hit {
+                    Click::Choose(row) => self.tab_add_pick(row),
+                    _ => Changed {
+                        redraw: true,
+                        ..Default::default()
+                    },
+                };
+            }
             if let Some(view) = self.view_menu.take() {
                 return match hit {
-                    Click::Choose(row) => self.view_menu_pick(view, row),
+                    Click::Choose(row) => self.view_menu_pick(view, row, at),
                     _ => Changed {
                         redraw: true,
                         ..Default::default()
@@ -4916,15 +7032,29 @@ impl App {
                 ..Default::default()
             };
         }
-        if self.hud.layer_popup.is_some() {
-            return match self.hud.click(x, y, self.width, self.height) {
-                Click::LayerColor(row, rgb) => self.set_layer_color(row, rgb),
-                Click::LayerMenu(row, item) => self.layer_menu(row, item),
-                _ => Changed {
-                    redraw: true,
-                    ..Default::default()
-                },
-            };
+        if let Some(what) = double {
+            // A command button: its running command says its help line again.
+            let name = self.runner.active_name().map(str::to_string);
+            if let (true, Some(name)) = (what.starts_with("tool:"), name) {
+                let pre = format!("{name}: ");
+                let help = self
+                    .hud
+                    .cmd
+                    .transcript()
+                    .iter()
+                    .rev()
+                    .find(|l| l.starts_with(&pre))
+                    .cloned();
+                if let Some(help) = help {
+                    self.hud.cmd.message(help);
+                    self.sync();
+                    return Changed {
+                        redraw: true,
+                        ..Default::default()
+                    };
+                }
+            }
+            return Changed::default();
         }
         let input = ChromeInput::PointerDown {
             x,
@@ -4932,6 +7062,9 @@ impl App {
             button: PointerButton::Left,
         };
         if let Some(c) = self.chrome_input(input) {
+            return c;
+        }
+        if let Some(c) = self.tab_press(x, y) {
             return c;
         }
         if let Some(c) = self.title_press(x, y) {
@@ -4943,8 +7076,13 @@ impl App {
             .as_deref()
             == Some("osnap")
         {
-            self.osnap.disabled = self.hud.flag("osnap");
+            // The HUD "osnap" flag is the pane's lit state: Osnap ENABLED (see
+            // `("osnap", !p.osnap_disabled)`). MEASURED today (pair osnap_toggles): the
+            // click that turns it off logs "Osnap is off".
             self.hud.toggle("osnap");
+            self.osnap.disabled = !self.hud.flag("osnap");
+            let on = if self.osnap.disabled { "off" } else { "on" };
+            self.hud.cmd.message(format!("Osnap is {on}"));
             self.sync();
             return Changed {
                 redraw: true,
@@ -4975,6 +7113,11 @@ impl App {
                     ..Default::default()
                 };
             }
+            // Today's app shows the recovery offer as a notice, never a held prompt: a
+            // pick in the viewport moves on from it.
+            if matches!(self.doc_prompt, Some(docstate::DocPrompt::Recover(_))) {
+                let _ = self.doc_prompt_cancel();
+            }
         }
         let mut changed = match click {
             Click::Band => Changed {
@@ -4987,6 +7130,7 @@ impl App {
             }
             Click::Review(allow) => return self.decide_review(allow),
             Click::Choose(_) | Click::Prop(_) => Changed::default(),
+            Click::StatusMenu(name) => return self.status_menu(&name, [x, y]),
             Click::Osnap(k) => {
                 self.toggle_osnap_row(k);
                 return Changed {
@@ -4994,8 +7138,6 @@ impl App {
                     ..Default::default()
                 };
             }
-            Click::LayerColor(row, rgb) => return self.set_layer_color(row, rgb),
-            Click::LayerMenu(row, item) => return self.layer_menu(row, item),
             Click::Completion(name) => {
                 self.hud.cmd.clear();
                 self.hud.cmd.message(format!("> {name}"));
@@ -5008,12 +7150,33 @@ impl App {
                 ) =>
             {
                 match self.pick_object(x, y) {
+                    // Today's app (ui._answer_objects_step_with_click): a set step keeps
+                    // the click as SELECTION -- a click toggles the object, nothing is
+                    // printed, and Enter takes the selection.
+                    Some(k) if self.runner.step_kind() == Some(StepKind::ObjectsMulti) => {
+                        if let Some(at) = self.scene.selected.iter().position(|&s| s == k) {
+                            self.scene.selected.remove(at);
+                        } else {
+                            self.scene.selected.push(k);
+                            self.scene.selected.sort_unstable();
+                        }
+                        self.runner.selection = self.selection_names();
+                        self.sync();
+                        Changed {
+                            redraw: true,
+                            upload: true,
+                            ..Default::default()
+                        }
+                    }
+                    // A single-object step takes the pick at once, echoed by its name.
                     Some(k) => {
                         if !self.scene.selected.contains(&k) {
                             self.scene.selected.push(k);
                             self.scene.selected.sort_unstable();
                         }
                         let name = self.scene.doc.objects[k as usize].id_string();
+                        let shown = self.object_display_name(k as usize);
+                        self.hud.cmd.message(format!("> {shown}"));
                         let step = self.runner.feed(Input::Text(&name));
                         let mut c = self.log(step);
                         c.upload = true;
@@ -5052,11 +7215,22 @@ impl App {
             },
             Click::Viewport if self.runner.active_name().is_some() => match self.snapped(x, y) {
                 Some(s) => {
+                    self.hud
+                        .cmd
+                        .message(format!("> {}", world_pick_text(s.point)));
+                    let echo = self.hud.cmd.transcript().len() - 1;
+                    self.box_top = None;
                     let step = self.runner.feed(Input::Point(s.point));
-                    self.log(step)
+                    let c = self.log(step);
+                    if let Some(top) = self.box_top.take() {
+                        let text = format!("> {}", world_pick_text(top));
+                        self.hud.cmd.replace_line(echo, &text);
+                    }
+                    c
                 }
                 None => Changed::default(),
             },
+            Click::Viewport if self.pick_for.is_some() => self.pick_for_click(x, y),
             Click::Viewport if self.crv_tool.is_some() => {
                 let c = self.curve_tool_click(x, y);
                 self.sync();
@@ -5068,6 +7242,31 @@ impl App {
                 c
             }
             Click::Viewport if self.cplaning.is_some() => self.cplane_click(x, y),
+            Click::Viewport if self.cagec.is_some() => {
+                let c = self.cagec_click(x, y);
+                self.sync();
+                c
+            }
+            Click::Viewport if self.layc.is_some() => {
+                let c = self.layc_click(x, y);
+                self.sync();
+                c
+            }
+            Click::Viewport if self.tracing.is_some() => {
+                let c = self.trace_click(x, y);
+                self.sync();
+                c
+            }
+            Click::Viewport if self.nzc.is_some() => {
+                let c = self.nzc_click(x, y);
+                self.sync();
+                c
+            }
+            Click::Viewport if self.objc.is_some() => {
+                let c = self.objc_click(x, y);
+                self.sync();
+                c
+            }
             Click::Viewport if self.tooling.is_some() => {
                 let c = self.tool_click(x, y);
                 self.sync();
@@ -5102,7 +7301,12 @@ impl App {
                     None => Changed::default(),
                 }
             }
+            Click::Viewport if self.gum_follow.is_some() => self.gumball_follow_commit(),
             Click::Viewport if self.gumball_press(x, y, shift, ctrl) => Changed {
+                redraw: true,
+                ..Default::default()
+            },
+            Click::Viewport if self.grip_press(x, y, shift, ctrl) => Changed {
                 redraw: true,
                 ..Default::default()
             },
@@ -5148,7 +7352,11 @@ impl App {
 
     /// Idle prompt text, for tests.
     pub fn prompt(&self) -> String {
-        self.runner.prompt().unwrap_or(PROMPT).to_string()
+        self.runner
+            .prompt()
+            .map(str::to_string)
+            .or_else(|| self.session_prompt())
+            .unwrap_or_else(|| PROMPT.to_string())
     }
 }
 
@@ -5192,6 +7400,18 @@ impl App {
     }
 
     fn control_points(&self, id: &[u8; 16]) -> Vec<P3> {
+        let mut p = self.document_control_points(id);
+        if self.grip_drag.is_some() {
+            for (k, q) in p.iter_mut().enumerate() {
+                if let Some(d) = self.grip_offset(id, k) {
+                    *q = [q[0] + d[0], q[1] + d[1], q[2] + d[2]];
+                }
+            }
+        }
+        p
+    }
+
+    fn document_control_points(&self, id: &[u8; 16]) -> Vec<P3> {
         if let Some((p, _)) = self.trimmed_surface(id) {
             return p;
         }
@@ -5312,8 +7532,8 @@ impl App {
             .collect()
     }
 
-    /// PointsOn turns on the selected curves' control points (the objects are
-    /// deselected); PointsOff turns all of them off.
+    /// PointsOn turns on the selected curves' control points (the objects stay
+    /// selected); PointsOff turns all of them off.
     fn points_command(&mut self, word: &str) -> Option<Changed> {
         let on = if word.eq_ignore_ascii_case("PointsOn") {
             true
@@ -5364,10 +7584,26 @@ impl App {
                     self.points_on.push(id);
                 }
             }
-            self.scene.selected.clear();
+            // MEASURED today's PointsOnCmd (commands.py) and parity grips/01: the
+            // objects stay selected -- yellow, with the Gumball.
+        } else if !self.scene.selected.is_empty() {
+            // MEASURED commands.py PointsOff: a selection limits it to those objects,
+            // and suppresses the one selected object's automatic grips. The explicit
+            // points go FIRST: a curve still in PointsOn shows no automatic grips, so
+            // suppressing before would leave its automatic grips up (run5 grips/03).
+            let ids: Vec<[u8; 16]> = self
+                .scene
+                .selected
+                .iter()
+                .filter_map(|&k| self.scene.doc.objects.get(k as usize).map(|o| o.id))
+                .collect();
+            self.points_on.retain(|id| !ids.contains(id));
+            self.sel_points.retain(|(id, _)| !ids.contains(id));
+            self.suppress_auto_points();
         } else {
             self.points_on.clear();
             self.sel_points.clear();
+            self.auto_points_off = Default::default();
         }
         self.sync();
         Some(Changed {
@@ -5389,14 +7625,16 @@ impl App {
     ) -> Option<Changed> {
         use narwhal_ui_core::selection_gesture as g;
         let cam = self.scene.views[self.scene.view_at(at[0], at[1])?].camera;
-        let click = g::is_click(at[0], at[1], end[0], end[1]);
+        // MEASURED ui.py `_sel_drag_end`: a press on an object is a click however the
+        // hand jitters (unless Alt forces the rectangle).
+        let click = narwhal_host_select::press_is_pick(at, end, self.press_on_object(at), mods.alt);
         let mut hits: Vec<([u8; 16], usize)> = Vec::new();
         let mut best: Option<(f64, ([u8; 16], usize))> = None;
         let (lo, hi) = (
             [at[0].min(end[0]), at[1].min(end[1])],
             [at[0].max(end[0]), at[1].max(end[1])],
         );
-        for id in &self.points_on {
+        for id in &self.shown_points() {
             for (k, p) in self.control_points(id).iter().enumerate() {
                 let Some((sx, sy)) = snap::project(&cam, *p) else {
                     continue;
@@ -5414,7 +7652,9 @@ impl App {
         if let Some((_, p)) = best {
             hits.push(p);
         }
-        if hits.is_empty() {
+        // MEASURED ui_core selection_drag_end: with grips visible a rectangle is
+        // DragControlPoints -- it picks grips only, even when it catches none.
+        if hits.is_empty() && click {
             if !(mods.shift || mods.ctrl) {
                 self.sel_points.clear();
             }
@@ -5422,7 +7662,24 @@ impl App {
         }
         let action = g::modifier_action(mods.shift, mods.ctrl);
         self.sel_points = narwhal_host_select::apply(&self.sel_points, &hits, action);
-        self.scene.selected.clear();
+        if !click {
+            // MEASURED ui.py `_sel_drag_end` (DragControlPoints): the gesture's line
+            // counts the control points selected after it, in today's wording.
+            let n = self.sel_points.len();
+            let name = match g::drag_mode(at[0], end[0]) {
+                g::DragMode::Crossing => "Crossing",
+                _ => "Window",
+            };
+            let plural = if n == 1 { "" } else { "s" };
+            self.hud
+                .cmd
+                .message(format!("{name} selection: {n} object{plural}"));
+        }
+        // Automatic grips belong to the selection: keep it, or they would vanish (today
+        // keeps a one-object selection whatever its kind; see `one_object_grip_gate`).
+        if !self.one_object_grip_gate() {
+            self.scene.selected.clear();
+        }
         self.sync();
         Some(Changed {
             redraw: true,
@@ -5448,17 +7705,32 @@ impl App {
         if !trimmed.is_empty() {
             return self.move_trimmed_points(&picked, &trimmed, m);
         }
+        // CageEdit: captives of an edited cage are rebuilt from their rest copies exactly
+        // in the same Undo step.
+        let cagecmds::Follow {
+            geoms: follow,
+            edits,
+        } = self.cage_follow(&picked, m)?;
         let names: Vec<String> = self
             .scene
             .doc
             .objects
             .iter()
-            .filter(|o| picked.iter().any(|(id, _)| id == &o.id))
+            .filter(|o| {
+                picked.iter().any(|(id, _)| id == &o.id) || follow.iter().any(|(id, _)| id == &o.id)
+            })
             .map(|o| o.id_string())
             .collect();
+        if let Some(a) = self.history.authority.as_mut() {
+            a.pending_edits = edits;
+        }
         let n = self
             .history
             .modify_each(&mut self.scene.doc, &names, |id, g| {
+                if let Some((_, f)) = follow.iter().find(|(k, _)| k == id) {
+                    *g = f.clone();
+                    return Ok(());
+                }
                 let cvs = match g {
                     Geometry::Curve(c) => &mut c.cvs,
                     Geometry::Brep { faces, edges }
@@ -5482,7 +7754,11 @@ impl App {
                     h[2] = p[2] * w;
                 }
                 Ok(())
-            })?;
+            });
+        if let Some(a) = self.history.authority.as_mut() {
+            a.pending_edits.clear();
+        }
+        let n = n?;
         self.scene.rebuild();
         Ok(n)
     }
@@ -5546,33 +7822,89 @@ impl App {
     }
 }
 
-/// The Gumball (`host_gumball` + [`crate::gumball`]): shown on a selection when no
-/// command runs and the Gumball status pane is on; a drag previews and then applies
+/// The Gumball (`host_gumball` + [`crate::gumball`]): shown on a selection while the
+/// Gumball status pane is on -- also while a command picks points (MEASURED ui.py
+/// `draw_gumball` has no command check; only its hit-test does); a drag previews and then applies
 /// its matrix EXACTLY to the selection as ONE Undo record; a click on an arrow, arc or
 /// scale handle asks for a typed distance / angle / factor; Alt during a move drag
 /// copies (a tap toggles, a hold of 250 ms or more is momentary).
 impl App {
+    #[cfg(test)]
+    fn gum_last_total(&self) -> f64 {
+        self.gum_last
+    }
+
     fn gumball_widget(&self, view: usize) -> Option<crate::gumball::Widget> {
         if !self.hud.flag("gumball")
             || (self.scene.selected.is_empty()
                 && self.sel_points.is_empty()
                 && self.sel_parts.is_empty())
-            || self.runner.active_name().is_some()
         {
             return None;
         }
         let cam = &self.scene.views[view].camera;
         let o = self.gum_menu.offset;
-        let [_, x, y, n] = cam.cplane;
+        // MEASURED ui.py gumball_frame: ONE world-space widget for every pane, framed
+        // by the ACTIVE pane's CPlane (or view); each pane only sizes it in pixels.
+        let active = &self.scene.views[self.scene.active.min(self.scene.views.len() - 1)].camera;
+        let [_, x, y, n] = active.cplane;
         // The box is taken in the alignment's frame (a turn changes only the axes).
-        let aligned = gumball_menu::align_axes(self.gum_menu.align, [x, y, n], cam.rotation);
+        let mut aligned = gumball_menu::align_axes(self.gum_menu.align, [x, y, n], active.rotation);
+        if self.gum_menu.align == gumball_menu::Align::Object {
+            if let Ok(Some((_, axes))) = self.object_alignment_frame() {
+                aligned = axes;
+            }
+        }
         let c = self.selection_centre_in(Some(aligned))?;
         let axes = self.gum_menu.turn.unwrap_or(aligned);
-        crate::gumball::widget_with(cam, [c[0] + o[0], c[1] + o[1], c[2] + o[2]], axes)
+        let mut w = crate::gumball::widget_scaled(
+            cam,
+            [c[0] + o[0], c[1] + o[1], c[2] + o[2]],
+            axes,
+            self.hud.chrome_state.scale,
+        )?;
+        if self.gumball_extrude_available() {
+            w.handles = narwhal_host_gumball::handles(
+                w.frame.origin,
+                w.frame.axes,
+                w.size,
+                Some(cam.forward()),
+                true,
+            );
+        }
+        Some(w)
+    }
+
+    /// MEASURED ui.py `_extrude_handle_available`: the Extrude dots show for curves and
+    /// one-face (planar) surfaces -- never for a polysurface, a solid, a point or a mesh,
+    /// nor for grips or sub-object picks (picked faces: not in the native host yet).
+    fn gumball_extrude_available(&self) -> bool {
+        let doc = &self.scene.doc;
+        !self.scene.selected.is_empty()
+            && self.sel_points.is_empty()
+            && self.sel_parts.is_empty()
+            && self
+                .scene
+                .selected
+                .iter()
+                .all(|&k| match doc.objects.get(k as usize) {
+                    Some(o) => match &o.geometry {
+                        Geometry::Curve(_) => true,
+                        Geometry::Solid(_) => {
+                            effects_surfaces::is_planar_surface(doc, &o.id_string())
+                        }
+                        _ => false,
+                    },
+                    None => false,
+                })
     }
 
     /// A press on a Gumball handle begins its drag; true when the Gumball took it.
     fn gumball_press(&mut self, x: f64, y: f64, shift: bool, ctrl: bool) -> bool {
+        // MEASURED ui.py (gumball hover/press): no handle reacts while a command runs.
+        if self.runner.active_name().is_some() {
+            return false;
+        }
         let Some(view) = self.scene.view_at(x, y) else {
             return false;
         };
@@ -5589,7 +7921,16 @@ impl App {
             self.sync();
             return true;
         }
-        match crate::gumball::begin(&cam, &widget, i, [x, y], shift, ctrl) {
+        let begun = crate::gumball::begin(&cam, &widget, i, [x, y], shift, ctrl);
+        if let Some(m) = begun
+            .as_ref()
+            .ok()
+            .and_then(|(d, _)| self.closed_extrude_refusal(d.mode))
+        {
+            self.hud.cmd.message(m);
+            return true;
+        }
+        match begun {
             Ok((drag, _))
                 if self.gum_menu.relocating
                     && !matches!(
@@ -5604,6 +7945,7 @@ impl App {
                     .message("Gumball: relocate with a move arrow, a Move 2D handle or the origin");
             }
             Ok((drag, axis)) => {
+                let label = widget.handles[i].label.clone();
                 self.gum = Some(GumDrag {
                     drag,
                     view,
@@ -5616,6 +7958,7 @@ impl App {
                     total: narwhal_host_gumball::IDENTITY,
                     copy: false,
                     extrude: None,
+                    label,
                 });
             }
             Err(m) => self.hud.cmd.message(m),
@@ -5623,12 +7966,46 @@ impl App {
         true
     }
 
+    /// MEASURED today `_gumball_press` -> `extrude_preview` (parity
+    /// selection/shift_ctrl_click/04): a Ctrl (extrude) press with whole closed
+    /// polysurfaces selected starts no drag; the log names the first such preview job
+    /// (sorted names, 1-based).
+    fn closed_extrude_refusal(&self, mode: narwhal_host_gumball::Mode) -> Option<String> {
+        use narwhal_host_gumball::Mode as M;
+        if !matches!(
+            mode,
+            M::ExtrudeAxis | M::ExtrudeScale | M::ExtrudePlane | M::ExtrudeOpen
+        ) || !self.sel_parts.is_empty()
+        {
+            return None;
+        }
+        let mut objs: Vec<&crate::document::Object> = self
+            .scene
+            .selected
+            .iter()
+            .filter_map(|&k| self.scene.doc.objects.get(k as usize))
+            .collect();
+        objs.sort_by_key(|o| o.id_string());
+        objs.iter().enumerate().find_map(|(k, o)| {
+            let Geometry::Solid(src) = &o.geometry else {
+                return None;
+            };
+            closed_polysurface(src).then(|| {
+                format!(
+                    "Gumball extrusion preview unavailable: extrusion preview job {}: whole \
+                     polysurface extrusion needs an open polysurface or one selected face",
+                    k + 1
+                )
+            })
+        })
+    }
+
     fn gumball_drag(&mut self, x: f64, y: f64) {
         let shift = self.shift;
         let grid = self
             .hud
             .flag("grid_snap")
-            .then_some(GridSettings::default().spacing);
+            .then_some(self.scene.views[self.scene.active].grid.snap_spacing);
         // An object snap under the cursor (osnap on, Alt not held) carries the widget
         // centre onto it (host_gumball: Origin drags).
         // Smooth Dragging (the Gumball menu) ignores object snaps.
@@ -5677,7 +8054,33 @@ impl App {
                 crate::preview::transformed(&self.scene.shaded, &self.scene.selected, &g.total)
             }
         };
+        // MEASURED today's `_gumball_defer`: a move drag moves the object's own display
+        // (its own shading; the original is not left behind); an extrusion's sides stay
+        // a preview beside the kept original.
+        let moving = g.moved && g.extrude.is_none() && !g.copy;
+        let hidden = if moving {
+            self.scene.selected.clone()
+        } else {
+            Vec::new()
+        };
+        self.scene.preview_colored = moving;
+        self.scene.set_drag_hidden(hidden);
         self.scene.set_preview(preview);
+    }
+
+    /// Esc / Undo while a Gumball drag holds the pointer: the drag is abandoned with
+    /// nothing applied, its ghost cleared, and the later release does nothing (MEASURED
+    /// today's app: a held whole-object Esc-release did not commit the move).
+    fn gumball_drag_cancel(&mut self) -> bool {
+        if self.gum.take().is_none() {
+            return false;
+        }
+        self.gum_alt = None;
+        self.scene.set_preview(Default::default());
+        self.scene.set_drag_hidden(Vec::new());
+        self.scene.preview_colored = false;
+        self.hud.cmd.message("Gumball drag cancelled");
+        true
     }
 
     fn gumball_release(&mut self, x: f64, y: f64) -> Changed {
@@ -5685,27 +8088,37 @@ impl App {
         let g = self.gum.take().expect("checked");
         self.gum_alt = None;
         self.scene.set_preview(Default::default());
+        self.scene.set_drag_hidden(Vec::new());
+        self.scene.preview_colored = false;
         let redraw = Changed {
             redraw: true,
             ..Default::default()
         };
+        if !g.moved
+            && !self.gum_menu.relocating
+            && self.gumball_follow_click(g.view, g.kind, g.handle_axis, g.axis, &g.widget)
+        {
+            self.sync();
+            return redraw;
+        }
         if !g.moved {
-            // A click on a handle: its typed value (gumball.numeric_kind).
-            use narwhal_host_gumball::Numeric;
+            // A click on a handle: its typed value (gumball.numeric_kind). MEASURED
+            // today's ui._gumball_numeric_begin: the prompt echoes with
+            // " (Shift+Enter reverses)"; a handle with none says why
+            // (gumball.numeric_not_available_message).
+            use narwhal_ui_core::gumball_policy as gp;
+            let name = session_prompt::gumball_mode_name(g.drag.mode);
             match narwhal_host_gumball::numeric_kind(g.drag.mode) {
-                Some(n) => {
-                    let what = match n {
-                        Numeric::Distance => "Distance",
-                        Numeric::Angle => "Angle",
-                        Numeric::Factor => "Scale factor",
-                    };
-                    self.hud.cmd.message(format!("Gumball: type the {what}"));
+                Some(_) => {
+                    let p = gp::numeric_prompt(name, Some(g.axis as i64))
+                        .unwrap_or_else(|| "Value:".into());
+                    self.hud.cmd.message(format!("{p} (Shift+Enter reverses)"));
                     self.gum_typed = Some((g.drag.mode, g.axis, g.widget.frame));
                 }
                 None => self
                     .hud
                     .cmd
-                    .message("Gumball: this handle takes no typed value"),
+                    .message(gp::numeric_not_available_message(name)),
             }
             self.sync();
             return redraw;
@@ -5737,7 +8150,49 @@ impl App {
             return redraw;
         }
         let copy = g.copy && narwhal_host_gumball::copy_is_available(g.drag.mode);
+        // MEASURED today's `_gumball_begin` / `_gumball_end`: one Undo step named
+        // "Gumball <handle label>" and the readout `gumball.drag_label` (ui_core port).
+        let previous = self
+            .history
+            .authority
+            .as_ref()
+            .map(|a| a.edit_label.clone());
+        if !copy {
+            self.history.set_label(&format!("Gumball {}", g.label));
+        }
+        let undo_before = self.history.authority.as_ref().map(|a| a.doc.undo_count());
         let c = self.gumball_apply(g.total, copy);
+        if let Some(l) = previous {
+            self.history.set_label(&l);
+        }
+        let recorded = self.history.authority.as_ref().map(|a| a.doc.undo_count()) != undo_before;
+        #[cfg(test)]
+        {
+            self.gum_last = g.drag.total;
+        }
+        if recorded {
+            use narwhal_host_gumball::Mode as M;
+            let kind = match g.drag.mode {
+                M::Move => Some("move"),
+                M::Rotate => Some("rotate"),
+                M::Scale => Some("scale"),
+                M::Plane => Some("plane"),
+                M::Scale2D => Some("scale2d"),
+                M::Scale3D => Some("scale3d"),
+                M::Origin => Some("origin"),
+                _ => None,
+            };
+            if let Some(kind) = kind {
+                let axis = (g.handle_axis >= 0).then_some(g.handle_axis as i64);
+                self.hud
+                    .cmd
+                    .message(narwhal_ui_core::gumball_policy::drag_label(
+                        kind,
+                        axis,
+                        g.drag.total,
+                    ));
+            }
+        }
         // A Rotate drag turns the widget with the objects unless AutoReset is on.
         if g.drag.mode == narwhal_host_gumball::Mode::Rotate && !copy {
             self.gum_menu.turn = (!self.gum_menu.autoreset).then(|| {
@@ -5818,32 +8273,35 @@ impl App {
             redraw: true,
             ..Default::default()
         };
-        let curves: Vec<crate::document::NurbsCurve> = self
+        // MEASURED ui.py `_extrude_commit` / bridge.gumball_extrude: a curve gives a
+        // capped solid when closed and planar (a surface otherwise); a planar surface its
+        // ExtrudeSrf solid, or the open sides with Ctrl (open). The originals stay.
+        let doc = &self.scene.doc;
+        let objs: Vec<&crate::document::Object> = self
             .scene
             .selected
             .iter()
-            .filter_map(|&k| self.scene.doc.objects.get(k as usize))
-            .filter_map(|o| match &o.geometry {
-                Geometry::Curve(c) => Some(c.clone()),
-                _ => None,
-            })
+            .filter_map(|&k| doc.objects.get(k as usize))
             .collect();
-        if curves.len() != self.scene.selected.len() || curves.is_empty() {
-            self.hud.cmd.message(
-                "Gumball: extruding surfaces and solids is not implemented in the native host yet"
-                    .to_string(),
-            );
+        if objs.is_empty() {
             return quiet;
         }
-        let made: Result<Vec<Geometry>, String> = curves
+        let made: Result<Vec<Geometry>, String> = objs
             .iter()
-            .map(|c| {
-                let solid = !open && closed_planar(c);
-                exact_solid(
+            .map(|o| match &o.geometry {
+                Geometry::Curve(c) => exact_solid(
                     "extrusion",
                     serde_json::json!({"kind": "extrusion", "profile": extrusion_profile(c),
-                        "dir": v, "both": false, "solid": solid}),
-                )
+                        "dir": v, "both": false, "solid": !open && closed_planar(c)}),
+                ),
+                Geometry::Solid(_) => {
+                    effects_surfaces::surface_extrusion(doc, &o.id_string(), v, !open)
+                        .and_then(|r| exact_solid("extrusion", r))
+                }
+                _ => Err(format!(
+                    "{}: extruding this kind of object is not implemented in the native host yet",
+                    o.id_string()
+                )),
             })
             .collect();
         let before: BTreeSet<[u8; 16]> = self.scene.doc.objects.iter().map(|o| o.id).collect();
@@ -5947,9 +8405,17 @@ impl App {
             }
         };
         if self.hud.choose_popup.is_some() {
-            marks.choose_hover = self
-                .popup_key_row()
-                .or_else(|| self.cursor.and_then(|(x, y)| self.hud.choose_row_at(x, y)));
+            let still =
+                self.popup_still.flatten().is_some() && self.popup_still == Some(self.cursor);
+            marks.choose_still = self
+                .cursor
+                .filter(|_| still)
+                .and_then(|(x, y)| self.hud.choose_row_at(x, y));
+            marks.choose_hover = self.popup_key_row().or_else(|| {
+                self.cursor
+                    .filter(|_| !still)
+                    .and_then(|(x, y)| self.hud.choose_row_at(x, y))
+            });
             let Some((cands, _)) = &self.choosing else {
                 return;
             };
@@ -5988,7 +8454,13 @@ impl App {
                 lines.push(line.clone());
             }
         } else if matches!(
-            self.runner.step_kind(),
+            self.runner
+                .step_kind()
+                .or(self.objc_step_kind())
+                .or(self.layc_step_kind())
+                .or(self.nzc_step_kind())
+                .or(self.trace_step_kind())
+                .or(self.cagec_step_kind()),
             Some(StepKind::Objects | StepKind::ObjectsMulti | StepKind::Name)
         ) {
             let Some((x, y)) = self.cursor else { return };
@@ -6025,13 +8497,41 @@ impl App {
 
     /// The Gumball's strokes in every visible view, and the dragged selection's preview.
     fn gumball_marks(&self, marks: &mut Marks) {
+        let hover_key = self
+            .cursor
+            .filter(|_| self.gum.is_none())
+            .and_then(|(x, y)| {
+                let k = self.scene.view_at(x, y)?;
+                let cam = &self.scene.views[k].camera;
+                let w = self.gumball_widget(k)?;
+                let i = crate::gumball::pick(cam, &w, [x, y])?;
+                Some((w.handles[i].kind, w.handles[i].axis))
+            });
         for k in self.scene.visible_views() {
             let cam = &self.scene.views[k].camera;
             let widget = match &self.gum {
                 Some(g) => {
                     let mut w = g.widget.clone();
                     let o = narwhal_host_gumball::apply(&g.total, w.frame.origin);
-                    if let Some(n) = crate::gumball::widget(cam, o) {
+                    let dots = w
+                        .handles
+                        .iter()
+                        .any(|h| h.kind == narwhal_host_gumball::KIND_EXTRUDE_HANDLE);
+                    if let Some(mut n) = crate::gumball::widget_scaled(
+                        cam,
+                        o,
+                        w.frame.axes,
+                        self.hud.chrome_state.scale,
+                    ) {
+                        if dots {
+                            n.handles = narwhal_host_gumball::handles(
+                                o,
+                                n.frame.axes,
+                                n.size,
+                                Some(cam.forward()),
+                                true,
+                            );
+                        }
                         w = n;
                     }
                     Some(w)
@@ -6041,16 +8541,17 @@ impl App {
             let Some(mut w) = widget else { continue };
             // MEASURED narwhal3d/ui.py gumball draw: the dragged handle, else the one
             // under the cursor, draws in gumball.HIGHLIGHT_COLOR.
-            let active = match &self.gum {
-                Some(g) => w
-                    .handles
-                    .iter()
-                    .position(|h| h.kind == g.kind && h.axis == g.handle_axis),
-                None => self
-                    .cursor
-                    .filter(|&(x, y)| self.scene.view_at(x, y) == Some(k))
-                    .and_then(|(x, y)| crate::gumball::pick(cam, &w, [x, y])),
+            // MEASURED today `draw_gumball`: the hover key (handle kind + axis) found in
+            // the pane under the cursor highlights that handle in EVERY pane.
+            let key = match &self.gum {
+                Some(g) => Some((g.kind, g.handle_axis)),
+                None => hover_key,
             };
+            let active = key.and_then(|(kind, axis)| {
+                w.handles
+                    .iter()
+                    .position(|h| h.kind == kind && h.axis == axis)
+            });
             if let Some(i) = active {
                 w.handles[i].color = crate::gumball::HIGHLIGHT_COLOR;
             }
@@ -6062,14 +8563,18 @@ impl App {
                         }
                     }
                 }
-                for q in solids {
-                    let t = |a: [f64; 2]| (a[0], a[1]);
-                    marks.gumball_tris.push((c, [t(q[0]), t(q[1]), t(q[2])]));
-                    marks.gumball_tris.push((c, [t(q[0]), t(q[2]), t(q[3])]));
+                for (q, shaded) in solids {
+                    // MEASURED ui.py draw_gumball: the pane's scissor cuts a cone that
+                    // pokes past the pane edge; it is never dropped whole, and never
+                    // spills into a neighbouring pane.
+                    for t in clip_tri_to_pane(cam, q) {
+                        marks.gumball_tris.push((shaded, t));
+                    }
                 }
             }
             // The preview: the selection's display wires under the running matrix.
             if let Some(g) = self.gum.as_ref().filter(|g| g.moved) {
+                let moving = g.extrude.is_none() && !g.copy;
                 let w = &self.scene.wires;
                 for (i, owner) in w.owner.iter().enumerate() {
                     if !self.scene.selected.contains(owner) {
@@ -6081,7 +8586,11 @@ impl App {
                         let b = narwhal_host_gumball::apply(&g.total, s[1]);
                         if let (Some(a), Some(b)) = (snap::project(cam, a), snap::project(cam, b)) {
                             if let Some(seg) = clip(cam, a, b) {
-                                marks.preview.push(seg);
+                                if moving {
+                                    marks.moved.push(seg);
+                                } else {
+                                    marks.preview.push(seg);
+                                }
                             }
                         }
                     }
@@ -6092,7 +8601,7 @@ impl App {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::document::{Document, NurbsCurve};
     use narwhal_ui_core::routing::{CTRL, SHIFT};
@@ -6100,11 +8609,11 @@ mod tests {
     pub(super) const W: u32 = 640;
     pub(super) const H: u32 = 400;
 
-    fn mono(t: &str, _: f64) -> f64 {
+    pub(crate) fn mono(t: &str, _: f64) -> f64 {
         t.chars().count() as f64 * 7.0
     }
 
-    pub(super) fn app() -> App {
+    pub(crate) fn app() -> App {
         let mut scene = Scene::new(Document::default(), W as f64, ui::viewport_height(H) as f64);
         // The single-view tests run in the maximized Perspective view.
         scene.maximize(true);
@@ -6116,7 +8625,7 @@ mod tests {
         a
     }
 
-    pub(super) fn typed(a: &mut App, s: &str) {
+    pub(crate) fn typed(a: &mut App, s: &str) {
         a.type_text(s);
         a.hud.encode(W, H, &mut mono).unwrap();
     }
@@ -6136,16 +8645,104 @@ mod tests {
         }
     }
 
+    /// Realenv hunt #3, deeper fix: ONE element with an impossible coordinate (a
+    /// floating dock at 1e308) used to fail the whole chrome frame (BadArg), so every
+    /// menu, toolbar and the command line vanished. It is now left out alone.
+    #[test]
+    fn one_impossible_element_never_blanks_the_chrome() {
+        let mut a = App::new(
+            Scene::new(Document::default(), 1280.0, 800.0),
+            Mode::Shaded,
+            800,
+        );
+        a.width = 1280;
+        a.enable_chrome().unwrap();
+        a.resize(1280, 800);
+        let ok = a.hud.encode(1280, 800, &mut mono).unwrap();
+        assert_eq!(a.hud.skipped_items, 0, "a sane frame skips nothing");
+        a.set_dock_open(true);
+        a.hud.chrome_state.dock_float = Some([99999.0, -99999.0, 10.0, 1e308]);
+        let bytes = a
+            .hud
+            .encode(1280, 800, &mut mono)
+            .expect("chrome still draws");
+        assert!(a.hud.skipped_items > 0, "the bad element was left out");
+        let has = |b: &[u8], t: &[u8]| b.windows(t.len()).any(|w| w == t);
+        for t in [&b"File"[..], b"Command"] {
+            assert!(has(&ok, t), "baseline has {:?}", std::str::from_utf8(t));
+            assert!(has(&bytes, t), "chrome kept {:?}", std::str::from_utf8(t));
+        }
+    }
+
     pub(super) fn last(a: &App) -> String {
         a.hud.cmd.transcript().last().cloned().unwrap_or_default()
     }
 
-    /// A catalog command with no host path is refused by name and changes nothing (#1303).
+    /// RT-05: a default alias runs its host-dispatched command, as typing it does.
+    #[test]
+    fn alias_runs_the_host_dispatched_command() {
+        let run = |word: &str| {
+            let mut a = app();
+            typed(&mut a, "Line\n0,0,0\n4,0,0\n");
+            a.scene.selected = vec![0];
+            typed(&mut a, &format!("{word}\n"));
+            let t: Vec<String> = a
+                .hud
+                .cmd
+                .transcript()
+                .into_iter()
+                .filter(|l| !l.starts_with("> "))
+                .cloned()
+                .collect();
+            t
+        };
+        let alias = run("POn");
+        assert!(
+            !alias.iter().any(|l| l.contains("not available")),
+            "{alias:?}"
+        );
+        assert_eq!(alias, run("PointsOn"));
+    }
+
+    /// ZE/ZS/ZEA reach Zoom with their options (select_kinds: native refused ZE).
+    #[test]
+    fn zoom_aliases_run_zoom_with_their_options() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n4,0,0\n");
+        typed(&mut a, "ZE\n");
+        assert_eq!(last(&a), "Zoomed to extents");
+        typed(&mut a, "ZEA\n");
+        assert_eq!(last(&a), "Zoomed all viewports to extents");
+        a.scene.selected = vec![0];
+        typed(&mut a, "ZS\n");
+        assert_eq!(last(&a), "Zoomed to selection");
+    }
+
+    /// A catalog command with no host path is refused by name and changes nothing
+    /// (#1303). Every catalog command now has one (slices A-C), so the check runs over
+    /// whatever `NATIVE_HOST_REFUSED` still lists -- none today.
     #[test]
     fn refused_catalog_command_names_itself_and_changes_nothing() {
+        for key in crate::commands::NATIVE_HOST_REFUSED {
+            let mut a = app();
+            let name = a
+                .runner
+                .catalog()
+                .get(key)
+                .expect("a catalog key")
+                .name
+                .clone();
+            typed(&mut a, &format!("{name}\n"));
+            assert_eq!(
+                last(&a),
+                format!("{name}: not available in the native host yet")
+            );
+            assert!(a.scene.doc.objects.is_empty());
+            assert!(a.runner.active_name().is_none());
+        }
         let mut a = app();
-        typed(&mut a, "BlendCrv\n");
-        assert_eq!(last(&a), "BlendCrv: not available in the native host yet");
+        typed(&mut a, "Qqqzzz\n");
+        assert_eq!(last(&a), "Unknown command: 'Qqqzzz'  (type Help)");
         assert!(a.scene.doc.objects.is_empty());
         assert!(a.scene.selected.is_empty());
         assert!(a.runner.active_name().is_none());
@@ -6167,7 +8764,7 @@ mod tests {
         click_at(&mut a, [4.9, -2.1, 0.0]);
         assert_eq!(a.scene.doc.objects.len(), 1);
         assert_eq!(line_of(&a, 0), ([1.0, 2.0, 0.0], [5.0, -2.0, 0.0]));
-        assert_eq!(last(&a), "Created line");
+        assert_eq!(last(&a), "Created Line1");
         assert_eq!(a.prompt(), "Command:");
         assert!(a.hud.marks.preview.is_empty());
         a.key(Key::Z, CTRL, "z");
@@ -6212,6 +8809,35 @@ mod tests {
         );
         a.key(Key::Y, CTRL, "y");
         assert_eq!(a.scene.doc.objects.len(), 2, "same Redo history");
+    }
+
+    /// MeshSphere (#1223): typed centre/radius/counts create one closed mesh
+    /// object on the typed sphere; radius 0 creates nothing and names itself.
+    #[cfg(has_opennurbs)]
+    #[test]
+    fn mesh_sphere_typed_flow_creates_a_closed_mesh() {
+        let mut a = app();
+        typed(&mut a, "MeshSphere\n1,2,3\n2.5\n4\n8\n");
+        assert_eq!(a.scene.doc.objects.len(), 1, "{}", last(&a));
+        assert_eq!(last(&a), "Created MeshSphere1");
+        match &a.scene.doc.objects[0].geometry {
+            Geometry::Mesh {
+                vertices,
+                triangles,
+            } => {
+                assert_eq!(vertices.len(), 26);
+                assert_eq!(triangles.len(), 48);
+                for v in vertices {
+                    let d =
+                        ((v[0] - 1.0).powi(2) + (v[1] - 2.0).powi(2) + (v[2] - 3.0).powi(2)).sqrt();
+                    assert!((d - 2.5).abs() <= 1e-9, "vertex {v:?} at {d}");
+                }
+            }
+            other => panic!("expected a mesh object, got {other:?}"),
+        }
+        typed(&mut a, "MeshSphere\n0,0,0\n0\n4\n8\n");
+        assert_eq!(a.scene.doc.objects.len(), 1, "radius 0 creates nothing");
+        assert!(last(&a).contains("radius must be positive"), "{}", last(&a));
     }
 
     #[test]
@@ -6355,11 +8981,11 @@ mod tests {
         assert_eq!(a.hud.cmd.text(), "");
         a.key(Key::V, CTRL, "v");
         assert_eq!(a.hud.cmd.text(), "Line");
-        // Unknown names say so; others are refused honestly.
-        typed(&mut a, "\u{1b}Qqqzzz\n");
-        assert_eq!(last(&a), "Unknown command: Qqqzzz");
-        typed(&mut a, "CageEdit\n");
-        assert_eq!(last(&a), "CageEdit: not available in the native host yet");
+        // Unknown names say so (a refused catalog name says so too: `NATIVE_HOST_REFUSED`
+        // is empty now, see refused_catalog_command_names_itself_and_changes_nothing).
+        a.hud.cmd.clear(); // idle Esc keeps typed text, like today
+        typed(&mut a, "Qqqzzz\n");
+        assert_eq!(last(&a), "Unknown command: 'Qqqzzz'  (type Help)");
     }
 
     fn cvs(a: &App, k: usize) -> (usize, usize, bool) {
@@ -6374,7 +9000,7 @@ mod tests {
         let mut a = app();
         typed(&mut a, "Circle\n0,0,0\n2\n");
         assert_eq!(cvs(&a, 0), (3, 9, true));
-        assert_eq!(last(&a), "Created circle (r=2)");
+        assert_eq!(last(&a), "Created Circle1 (r=2)");
         typed(&mut a, "Arc\n0,0,0\n2,0,0\n0,2,0\n");
         assert_eq!(
             cvs(&a, 1),
@@ -6385,13 +9011,24 @@ mod tests {
         assert_eq!(cvs(&a, 2), (2, 5, false));
         typed(&mut a, "Box\n0,0,0\n3,2,0\n4\n");
         match &a.scene.doc.objects[3].geometry {
-            Geometry::Brep { faces, edges } => assert_eq!((faces.len(), edges.len()), (6, 12)),
+            // With OCCT the box is an exact `box` recipe solid (6 PLANE faces).
+            #[cfg(feature = "exact")]
+            Geometry::Solid(s) => {
+                let (lo, hi) = crate::exact::tight_bounds(s).unwrap();
+                for (g, w) in lo.iter().chain(&hi).zip([0.0, 0.0, 0.0, 3.0, 2.0, 4.0]) {
+                    assert!((g - w).abs() < 1e-9, "{lo:?} {hi:?}");
+                }
+            }
+            #[cfg(not(feature = "exact"))]
+            Geometry::Brep { faces, edges } => {
+                assert_eq!((faces.len(), edges.len()), (6, 12));
+                assert_eq!(
+                    geom::bounds(&a.scene.doc.objects[3].geometry),
+                    Some(([0.0; 3], [3.0, 2.0, 4.0]))
+                );
+            }
             g => panic!("{g:?}"),
         }
-        assert_eq!(
-            geom::bounds(&a.scene.doc.objects[3].geometry),
-            Some(([0.0; 3], [3.0, 2.0, 4.0]))
-        );
         assert!(!a.scene.shaded.triangles.is_empty(), "the box is displayed");
         // Each was one Undo record.
         for n in (0..4).rev() {
@@ -6404,7 +9041,7 @@ mod tests {
     fn polyline_is_exact_degree_one_with_close_autoclose_preview_and_one_undo() {
         let mut a = app();
         typed(&mut a, "Polyline\n0,0,0\n4,0,0\n4,3,0\nClose\n");
-        assert_eq!(last(&a), "Created polyline (4 pts, closed)");
+        assert_eq!(last(&a), "Created Polyline1 (4 pts, closed)");
         let Geometry::Curve(c) = &a.scene.doc.objects[0].geometry else {
             panic!()
         };
@@ -6426,7 +9063,7 @@ mod tests {
         assert_eq!(a.preview_shape([1.0, 1.0, 0.0]).len(), 4);
         let (x, y) = at(&a, [10.0, 0.0, 0.0]);
         a.click(x, y);
-        assert_eq!(last(&a), "Created polyline (4 pts, closed)");
+        assert_eq!(last(&a), "Created Polyline2 (4 pts, closed)");
         assert_eq!(a.runner.active_name(), None);
         let Geometry::Curve(c) = &a.scene.doc.objects[1].geometry else {
             panic!()
@@ -6487,8 +9124,8 @@ mod tests {
         let d = a.scene.exact.get(&o.id).unwrap();
         assert_eq!(d.faces.len(), 7);
         assert_eq!(d.faces.iter().filter(|f| f.surface_type == 1).count(), 1);
-        assert!(!d.isos.is_empty(), "isocurves are drawn");
-        assert!(a.scene.wires.owner.len() >= d.edges.len() + d.isos.len());
+        // Today's wires: real edges, no isocurves (parity shade/kinds).
+        assert!(!a.scene.wires.owner.is_empty() && a.scene.wires.owner.len() <= d.edges.len());
         assert!(
             !hits_down(&a, 5.1, 5.2),
             "a ray through the bore hits nothing"
@@ -6772,6 +9409,420 @@ mod tests {
     /// one for anything else says it is not implemented, and clicks on the chrome never
     /// reach the viewport.
     #[test]
+    fn the_osnap_panel_row_toggles_the_mode() {
+        let (w, h) = (1920u32, 1048u32);
+        let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        a.width = w;
+        a.enable_chrome().unwrap();
+        a.resize(w, h);
+        a.sync();
+        a.hud.encode(w, h, &mut mono).unwrap();
+        let near = narwhal_host_snaps::Mode::Near;
+        let k = crate::ui::osnap_rows(&a.osnap)
+            .iter()
+            .position(|r| r.0 == "Near")
+            .unwrap();
+        let r = a
+            .hud
+            .chrome
+            .as_ref()
+            .unwrap()
+            .frame()
+            .rect_of(&narwhal_host_chrome::Target::OsnapRow(k))
+            .expect("the Near row is drawn");
+        let before = a.osnap.enabled.contains(near);
+        a.click((r[0] + r[2]) / 2.0, h as f64 - (r[1] + r[3]) / 2.0);
+        assert_eq!(a.osnap.enabled.contains(near), !before);
+        assert!(
+            a.hud.osnap_popup.is_none(),
+            "the panel does not open the popup"
+        );
+        let row = a.hud.chrome_state.osnap.iter().find(|r| r.2 == k).unwrap();
+        assert_eq!(row.1, !before, "the panel shows the new state");
+    }
+
+    /// QA osnap_toggles (real pointer): Near, Int, then End clicked in turn through the
+    /// window's event route (move, press, release, a frame between) each flip once.
+    #[test]
+    fn osnap_panel_rows_clicked_in_turn_each_toggle() {
+        let (w, h) = (1920u32, 1200u32);
+        let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        a.width = w;
+        a.enable_chrome().unwrap();
+        a.resize(w, h);
+        a.sync();
+        a.hud.encode(w, h, &mut mono).unwrap();
+        for name in ["Near", "Int", "End"] {
+            let k = crate::ui::osnap_rows(&a.osnap)
+                .iter()
+                .position(|r| r.0 == name)
+                .unwrap();
+            let mode = narwhal_host_snaps::Mode::ALL[k];
+            let r = a
+                .hud
+                .chrome
+                .as_ref()
+                .unwrap()
+                .frame()
+                .rect_of(&narwhal_host_chrome::Target::OsnapRow(k))
+                .expect("the row is drawn");
+            let (x, y) = ((r[0] + r[2]) / 2.0, h as f64 - (r[1] + r[3]) / 2.0);
+            let before = a.osnap.enabled.contains(mode);
+            a.cursor(x, y);
+            a.hud.encode(w, h, &mut mono).unwrap();
+            a.press_with(x, y, false, false);
+            a.hud.encode(w, h, &mut mono).unwrap();
+            a.release(x, y);
+            a.hud.encode(w, h, &mut mono).unwrap();
+            assert_eq!(a.osnap.enabled.contains(mode), !before, "{name} toggled");
+        }
+    }
+
+    /// A click that changes a preference never waits for the disk (the file is synced
+    /// to disk on every write). Here the settings lock is held for 1.5 s (as a slow
+    /// disk holds the write); the click still returns at once, and the new state is in
+    /// the file once the writer catches up.
+    #[test]
+    fn an_osnap_click_does_not_wait_for_the_preferences_file() {
+        let (w, h) = (1920u32, 1200u32);
+        let dir = std::env::temp_dir().join(format!("nh-prefs-slow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("preferences.json");
+        let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        a.width = w;
+        a.enable_chrome().unwrap();
+        a.resize(w, h);
+        a.prefs_path = Some(file.clone());
+        a.sync();
+        a.save_prefs().unwrap();
+        a.hud.encode(w, h, &mut mono).unwrap();
+        let k = crate::ui::osnap_rows(&a.osnap)
+            .iter()
+            .position(|r| r.0 == "End")
+            .unwrap();
+        let end = narwhal_host_snaps::Mode::ALL[k];
+        let r = a
+            .hud
+            .chrome
+            .as_ref()
+            .unwrap()
+            .frame()
+            .rect_of(&narwhal_host_chrome::Target::OsnapRow(k))
+            .unwrap();
+        let (x, y) = ((r[0] + r[2]) / 2.0, h as f64 - (r[1] + r[3]) / 2.0);
+        let before = a.osnap.enabled.contains(end);
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let slow = std::thread::spawn({
+            let file = dir.join("other.json");
+            move || {
+                crate::prefs::update(&file, |_| {
+                    held_tx.send(()).unwrap();
+                    std::thread::sleep(std::time::Duration::from_millis(1500));
+                })
+                .unwrap();
+            }
+        });
+        held_rx.recv().unwrap();
+        let t = std::time::Instant::now();
+        a.click(x, y);
+        let took = t.elapsed();
+        assert_eq!(a.osnap.enabled.contains(end), !before);
+        assert!(
+            took.as_millis() < 500,
+            "the click waited {took:?} for the disk"
+        );
+        slow.join().unwrap();
+        a.save_prefs().unwrap();
+        assert_eq!(
+            crate::prefs::load(&file).osnap_modes.contains(end),
+            !before,
+            "written once the disk is free"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// MEASURED native-mouse-qa #6: a menu title pressed right after a viewport click
+    /// opened nothing and printed "call_menu: not implemented". Real route: press_with +
+    /// release, as winit delivers them.
+    #[test]
+    fn a_title_click_after_a_viewport_click_opens_the_menu() {
+        use narwhal_host_chrome::Target;
+        let (w, h) = (1280u32, 800u32);
+        let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        a.width = w;
+        a.enable_chrome().unwrap();
+        a.resize(w, h);
+        a.hud.encode(w, h, &mut mono).unwrap();
+        let [vx, vy, vw, vh] = a.scene.area;
+        let (cx, cy) = (vx + vw * 0.3, vy + vh * 0.3);
+        a.cursor(cx, cy);
+        a.press_with(cx, cy, false, false);
+        a.release(cx, cy);
+        a.hud.encode(w, h, &mut mono).unwrap();
+        let q = a
+            .hud
+            .chrome
+            .as_ref()
+            .unwrap()
+            .frame()
+            .rect_of(&Target::MenuTitle(2))
+            .unwrap();
+        let (tx, ty) = ((q[0] + q[2]) / 2.0, h as f64 - (q[1] + q[3]) / 2.0);
+        a.cursor(tx, ty);
+        a.press_with(tx, ty, false, false);
+        a.release(tx, ty);
+        a.hud.encode(w, h, &mut mono).unwrap();
+        let t = a.hud.cmd.transcript().to_vec();
+        assert!(!t.iter().any(|l| l.contains("call_menu")), "{t:?}");
+        assert_eq!(
+            a.hud.chrome.as_ref().unwrap().open_menu(),
+            Some(&[2usize][..]),
+            "{t:?}"
+        );
+    }
+
+    /// Surface > Plane Through Points and Transform > Distribute are in the menus and
+    /// run the host's commands (today's app registers both; ui_core adds their rows only
+    /// for a registered key).
+    #[test]
+    fn plane_through_points_and_distribute_are_on_the_menus() {
+        use narwhal_host_chrome::content::MenuRow;
+        let (w, h) = (1280u32, 800u32);
+        let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        a.width = w;
+        a.enable_chrome().unwrap();
+        a.resize(w, h);
+        fn find(rows: &[MenuRow], key: &str) -> Option<bool> {
+            rows.iter().find_map(|r| match r {
+                MenuRow::Item {
+                    command: Some(c),
+                    enabled,
+                    ..
+                } if c == key => Some(*enabled),
+                MenuRow::Submenu { rows, .. } => find(rows, key),
+                _ => None,
+            })
+        }
+        let menus = a.hud.chrome.as_ref().unwrap().menus().to_vec();
+        let menu = |t: &str| &menus.iter().find(|(n, _)| n == t).unwrap().1;
+        assert_eq!(find(menu("Surface"), "planethroughpt"), Some(true));
+        assert_eq!(find(menu("Transform"), "distribute"), Some(true));
+        // Prompts are on the prompt line, not history lines.
+        let last = |a: &App| match a.prompt().as_str() {
+            "Command:" => a.hud.cmd.transcript().last().cloned().unwrap_or_default(),
+            p => p.to_string(),
+        };
+        a.run_chrome_command("distribute");
+        assert!(
+            last(&a).starts_with("Select objects to distribute"),
+            "{}",
+            last(&a)
+        );
+        a.key(Key::Esc, 0, "");
+        a.run_chrome_command("planethroughpt");
+        assert!(
+            last(&a).starts_with("Select three or more point objects"),
+            "{}",
+            last(&a)
+        );
+    }
+
+    /// The host's key route with a menubar menu open (Blender menus are modal): arrows,
+    /// Enter and the underlined letters drive the menu; other keys never reach the
+    /// command line; Escape still closes it.
+    #[test]
+    fn an_open_menu_owns_the_keyboard() {
+        use narwhal_host_chrome::Target;
+        let (w, h) = (1280u32, 800u32);
+        let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        a.width = w;
+        a.enable_chrome().unwrap();
+        a.resize(w, h);
+        a.hud.encode(w, h, &mut mono).unwrap();
+        let open = |a: &App| {
+            a.hud
+                .chrome
+                .as_ref()
+                .unwrap()
+                .open_menu()
+                .map(<[usize]>::to_vec)
+        };
+        let q = a
+            .hud
+            .chrome
+            .as_ref()
+            .unwrap()
+            .frame()
+            .rect_of(&Target::MenuTitle(0))
+            .unwrap();
+        a.click((q[0] + q[2]) / 2.0, h as f64 - (q[1] + q[3]) / 2.0);
+        a.hud.encode(w, h, &mut mono).unwrap();
+        assert_eq!(open(&a), Some(vec![0]));
+        // A letter that is no row's accelerator is swallowed, not typed.
+        a.key(Key::Other, 0, "z");
+        assert_eq!(a.hud.cmd.text(), "");
+        assert_eq!(open(&a), Some(vec![0]));
+        // MEASURED today (run9 popups/menubar_close 04, Blender `ui_handle_menu_event`):
+        // Right on a plain row stays on File; Left closes a top-level menu.
+        a.key(Key::Down, 0, "");
+        a.key(Key::Right, 0, "");
+        assert_eq!(open(&a), Some(vec![0]));
+        a.key(Key::Left, 0, "");
+        assert_eq!(open(&a), None);
+        a.click((q[0] + q[2]) / 2.0, h as f64 - (q[1] + q[3]) / 2.0);
+        assert_eq!(open(&a), Some(vec![0]));
+        // "v" runs Save Small (unbuilt): the menu closes and says so.
+        a.key(Key::Other, 0, "v");
+        assert_eq!(open(&a), None);
+        assert!(
+            a.hud
+                .cmd
+                .transcript()
+                .iter()
+                .any(|l| l.contains("not implemented")),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        // With the menu closed, letters type again.
+        a.key(Key::Other, 0, "z");
+        assert_eq!(a.hud.cmd.text(), "z");
+    }
+
+    /// #15: a window resize keeps every view centred on its target, as today's does
+    /// (MEASURED: today at 1920 x 1048 -> 1400 x 900 keeps the world origin at the Top
+    /// pane's centre), and the zoom follows the pane's larger side (Blender's viewfac).
+    #[test]
+    fn views_stay_centred_on_window_resize() {
+        let mut a = App::new(
+            Scene::new(Document::default(), 10.0, 10.0),
+            Mode::Shaded,
+            1048,
+        );
+        a.width = 1920;
+        a.enable_chrome().unwrap();
+        a.resize(1920, 1048);
+        let before: Vec<(f64, [f64; 3])> = a
+            .scene
+            .views
+            .iter()
+            .map(|v| {
+                let c = &v.camera;
+                (c.pixels_per_unit() / c.region().2, c.target)
+            })
+            .collect();
+        for (w, h) in [(1400u32, 900u32), (2560, 1348), (1920, 1048)] {
+            a.resize(w, h);
+            for (v, (k, target)) in a.scene.views.iter().zip(&before) {
+                let c = &v.camera;
+                assert_eq!(&c.target, target, "{}: the target stays", v.name);
+                // The ray through the pane's centre (today's region centre, see
+                // `Camera::region`) passes through the target.
+                let (rdx, rdy, _) = c.region();
+                let (o, d) = c.ray(c.x0 + c.width / 2.0 + rdx, c.y0 + c.height / 2.0 + rdy);
+                let t = [0, 1, 2]
+                    .map(|i| (target[i] - o[i]) * d[i])
+                    .iter()
+                    .sum::<f64>();
+                let miss = [0, 1, 2].map(|i| o[i] + d[i] * t - target[i]);
+                assert!(
+                    miss.iter().all(|m| m.abs() < 1e-6),
+                    "{} at {w}x{h}: centre misses the target by {miss:?}",
+                    v.name
+                );
+                let k2 = c.pixels_per_unit() / c.region().2;
+                assert!(
+                    (k2 - k).abs() < 1e-9 * k.abs(),
+                    "{}: zoom follows max(w, h)",
+                    v.name
+                );
+            }
+        }
+    }
+
+    /// #15: every pane edge, gap and title chip where today's app draws them, MEASURED
+    /// on fresh captures of today's app at 1920 x 1048 (scale 1) and 2560 x 1348 (1.3):
+    /// outer pane edges (outline included) `[x0, y0, x1, y1)`, y down.
+    /// Parity frame/pick (1920 x 1200 and 2560 x 1348): the same window pixel in the
+    /// default Top view picks the world point today's app picks (MEASURED, its console).
+    #[test]
+    fn the_same_pixel_picks_todays_world_point_in_top() {
+        let frame = |w: u32, h: u32, s: f64| {
+            let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+            a.width = w;
+            a.hud.chrome_state.scale = s;
+            a.enable_chrome().unwrap();
+            a.resize(w, h);
+            a.hud.encode(w, h, &mut mono).unwrap();
+            a
+        };
+        let check = |a: &App, px: f64, py: f64, want: [f64; 2]| {
+            let views = &a.scene.views;
+            let cam = &views.iter().find(|v| v.name == "Top").unwrap().camera;
+            let p = crate::snap::plane_point(cam, px, py).unwrap();
+            assert!(
+                (p[0] - want[0]).abs() < 2e-3 && (p[1] - want[1]).abs() < 2e-3,
+                "pixel ({px}, {py}): {p:?}, today {want:?}"
+            );
+        };
+        let a = frame(1920, 1200, 1.0);
+        check(&a, 300.0, 300.0, [-12.330276489257812, 7.398165225982666]);
+        check(&a, 700.0, 550.0, [11.728799819946289, -7.638756275177002]);
+        let a = frame(2560, 1348, 1.3);
+        check(&a, 400.0, 400.0, [-12.199649810791016, 4.297857761383057]);
+        check(&a, 1000.0, 700.0, [14.661964416503906, -9.13294792175293]);
+    }
+
+    #[test]
+    fn panes_and_titles_sit_where_todays_app_draws_them() {
+        let frame = |w: u32, h: u32, s: f64| {
+            let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+            a.width = w;
+            a.hud.chrome_state.scale = s;
+            a.enable_chrome().unwrap();
+            a.resize(w, h);
+            a.hud.encode(w, h, &mut mono).unwrap();
+            a
+        };
+        let pane = |a: &App, name: &str| {
+            let c = &a
+                .scene
+                .views
+                .iter()
+                .find(|v| v.name == name)
+                .unwrap()
+                .camera;
+            [c.x0, c.y0, c.x0 + c.width, c.y0 + c.height].map(|v| v.round())
+        };
+        let a = frame(1920, 1048, 1.0);
+        assert_eq!(pane(&a, "Top"), [129.0, 180.0, 881.0, 592.0]);
+        assert_eq!(pane(&a, "Perspective"), [886.0, 180.0, 1637.0, 592.0]);
+        assert_eq!(pane(&a, "Front"), [129.0, 597.0, 881.0, 1010.0]);
+        assert_eq!(pane(&a, "Right"), [886.0, 597.0, 1637.0, 1010.0]);
+        let chip = |a: &App, name: &str| {
+            let i = a
+                .hud
+                .marks
+                .views
+                .iter()
+                .position(|(_, n)| n == name)
+                .unwrap();
+            a.hud.view_chrome(i).unwrap().chip.map(|v| v.round())
+        };
+        // Title chips: 10 px in from Blender's region (1 px outside the outline), as tall
+        // as the label's glyphs plus the pads -- "Top" 24 px, "Front" 21 px.
+        let top = chip(&a, "Top");
+        assert_eq!([top[0], top[1], top[3]], [134.0, 189.0, 213.0]);
+        let front = chip(&a, "Front");
+        assert_eq!([front[0], front[1], front[3]], [134.0, 606.0, 627.0]);
+        let a = frame(2560, 1348, 1.3);
+        assert_eq!(pane(&a, "Top"), [167.0, 232.0, 1178.0, 762.0]);
+        assert_eq!(pane(&a, "Right"), [1183.0, 767.0, 2193.0, 1299.0]);
+        let top = chip(&a, "Top");
+        assert_eq!([top[0], top[1], top[3]], [174.0, 244.0, 275.0]);
+    }
+
+    #[test]
     fn chrome_regions_menus_and_toolbar_buttons_drive_the_host() {
         use narwhal_host_chrome::Target;
         let (w, h) = (1280u32, 800u32);
@@ -6781,12 +9832,21 @@ mod tests {
         a.resize(w, h);
         a.hud.encode(w, h, &mut mono).unwrap();
         let r = narwhal_host_chrome::Chrome::regions(w, h, 1.0);
-        assert_eq!(r.status[3] - r.status[1], 37.0);
+        // MEASURED: the dark band is 35 px of design.STATUS_H 37 (Blender's area edge).
+        assert_eq!(r.status[3] - r.status[1], 35.0);
         assert_eq!(r.console[3] - r.console[1], 75.0);
         let v = r.viewport;
+        // Today's panes stand PANE_GAP inside the side panels, PANE_GAP_BOTTOM above
+        // the status bar.
+        // MEASURED: 5 px left, 3 px right, 3 px above the status bar, at every scale.
         assert_eq!(
             a.scene.area,
-            [v[0], h as f64 - v[3], v[2] - v[0], v[3] - v[1]]
+            [
+                v[0] + 5.0,
+                h as f64 - v[3],
+                v[2] - v[0] - 8.0,
+                v[3] - v[1] - 3.0
+            ]
         );
         assert!(
             a.scene.area[0] > 0.0,
@@ -6818,6 +9878,31 @@ mod tests {
             let (x, y) = at(a, &Target::Category(tab));
             a.click(x, y);
             a.hud.encode(w, h, &mut mono).unwrap();
+            // A long category scrolls its tool grid (ui.py `_tool_scroll`): wheel down
+            // over the grid until the button is drawn.
+            for _ in 0..200 {
+                if a.hud
+                    .chrome
+                    .as_ref()
+                    .unwrap()
+                    .frame()
+                    .rect_of(&Target::Tool(i))
+                    .is_some()
+                {
+                    break;
+                }
+                let k = (0..i)
+                    .rev()
+                    .find(|k| {
+                        let c = a.hud.chrome.as_ref().unwrap();
+                        c.frame().rect_of(&Target::Tool(*k)).is_some()
+                    })
+                    .expect("a drawn tool in the grid");
+                let (x, y) = at(a, &Target::Tool(k));
+                let wheel = narwhal_host_chrome::Input::Wheel { x, y, down: true };
+                a.chrome_input(wheel);
+                a.hud.encode(w, h, &mut mono).unwrap();
+            }
             let (x, y) = at(a, &Target::Tool(i));
             a.click(x, y);
             a.hud.encode(w, h, &mut mono).unwrap();
@@ -6835,7 +9920,8 @@ mod tests {
                 .cmd
                 .transcript()
                 .iter()
-                .any(|l| l.starts_with("twist: not implemented")),
+                // MEASURED ui.py NarwhalToolbarButton: "<button text> is not implemented yet".
+                .any(|l| l == "Twist is not implemented yet"),
             "{:?}",
             a.hud.cmd.transcript()
         );
@@ -6845,6 +9931,26 @@ mod tests {
         let four = find(&a, &|c| c == "4view").expect("a 4View button");
         press(&mut a, four);
         assert!(!a.scene.maximized);
+        // A toolbar macro answers the command (`'_SetView _World _Top`): the Set View
+        // tab's Top view button sets Top, it does not stop at SetView's prompt.
+        let tab = a
+            .hud
+            .chrome
+            .as_ref()
+            .unwrap()
+            .toolbar_tabs()
+            .iter()
+            .find(|(t, _)| t == "Set View")
+            .map(|(_, b)| b.iter().position(|b| b.text == "Top view").unwrap())
+            .unwrap();
+        a.scene.views[a.scene.active].name = "Perspective".into();
+        press(&mut a, ("Set View".into(), tab));
+        assert_eq!(
+            a.scene.views[a.scene.active].name,
+            "Top",
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
     }
 
     /// Open and Save go through the authoritative document (narwhal_host_document):
@@ -6874,7 +9980,8 @@ mod tests {
             .doc
             .objects
             .iter()
-            .find(|o| matches!(o.geometry, Geometry::Brep { .. }))
+            // today's Open adopts the file's brep as an exact master (drawn as a solid)
+            .find(|o| matches!(o.geometry, Geometry::Brep { .. } | Geometry::Solid(_)))
             .unwrap()
             .clone();
         let facts = |d: &hd::Document, id: [u8; 16]| {
@@ -6909,8 +10016,17 @@ mod tests {
             .unwrap();
         a.perform(Effect::Move(vec![brep.id_string()], [10.0, 0.0, 0.0]))
             .unwrap();
+        // Today's app: Save to a .3dm writes the interchange copy (the document stays
+        // Untitled and unsaved); the copy holds every object.
         typed(&mut a, &format!("Save {}\n", out.display()));
-        assert!(a.hud.cmd.transcript().last().unwrap().starts_with("Saved"));
+        assert!(a
+            .hud
+            .cmd
+            .transcript()
+            .last()
+            .unwrap()
+            .starts_with("Exported 7 object(s)"));
+        assert!(a.is_dirty() && a.doc_file().is_none());
         let saved = hd::Document::open_3dm(&out).unwrap();
         assert_eq!(saved.object_ids().len(), 7);
         let new: Vec<[u8; 16]> = a
@@ -6954,11 +10070,34 @@ mod tests {
             let d: f64 = (0..3).map(|c| n[c] * out[c]).sum();
             assert!(d > 0.0, "face points inward: {n:?} at {o:?}");
         }
-        // The reopened file displays from host_document's decoder.
+        // The reopened file displays from host_document's decoder (the copy left the
+        // document unsaved: Open asks first, No discards).
         typed(&mut a, &format!("Open {}\n", out.display()));
+        assert!(
+            last(&a).starts_with("Save changes to Untitled?"),
+            "{}",
+            last(&a)
+        );
+        typed(&mut a, "No\n");
         assert_eq!(a.scene.doc.objects.len(), 7);
-        assert!(a.scene.doc.objects.iter().any(|o| matches!(&o.geometry,
-            Geometry::Brep { faces, .. } if faces.len() == 6 && faces.iter().all(|f| f.outer_loop.len() == 4))));
+        // Today's Open adopts the saved 6-face brep as an exact master from its own
+        // faces: six planes, drawn as that solid (without OCCT it stays a drawn brep).
+        if cfg!(feature = "exact") {
+            let auth = &a.history.authority.as_ref().unwrap().doc;
+            let reopened = auth.object(hd::Id(brep.id)).unwrap();
+            let types = reopened.master.as_ref().expect("adopted").summary["face_types"].clone();
+            assert_eq!(types, serde_json::json!({"PLANE": 6}), "{types}");
+            assert!(a
+                .scene
+                .doc
+                .objects
+                .iter()
+                .any(|o| o.id == brep.id && matches!(o.geometry, Geometry::Solid(_))));
+        } else {
+            assert!(a.scene.doc.objects.iter().any(|o| matches!(&o.geometry,
+                Geometry::Brep { faces, .. } if faces.len() == 6
+                    && faces.iter().all(|f| f.outer_loop.len() == 4))));
+        }
         let moved = facts(&saved, brep.id);
         assert_eq!(moved.1, before.1, "the brep keeps its faces");
         for k in 0..6 {
@@ -7237,6 +10376,52 @@ mod tests {
         assert!((area - 84.0).abs() < 1e-9, "area {area}");
     }
 
+    /// Today's Import selects what arrived (import_commands `select_by_names`) and the
+    /// status bar's Layer pane follows the selection: its layer, "varies" across several,
+    /// the current layer with none.
+    #[test]
+    fn import_selects_the_arrived_objects_and_the_layer_pane_follows() {
+        use narwhal_host_document as hd;
+        let dir = std::env::temp_dir().join(format!("nw-host-importsel-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("arrive.3dm");
+        hd::testing::write_fixture(&src).unwrap();
+        let (w, h) = (1280u32, 800u32);
+        let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        a.width = w;
+        a.enable_chrome().unwrap();
+        a.resize(w, h);
+        a.perform(Effect::Line([0.0; 3], [1.0, 0.0, 0.0])).unwrap();
+        let old = a.scene.doc.objects[0].id;
+        typed(&mut a, &format!("Import {}\n", src.display()));
+        a.sync();
+        let n = a.scene.doc.objects.len();
+        assert!(n >= 2, "the fixture brought objects");
+        let picked = a.scene.selected_ids();
+        assert_eq!(picked.len(), n - 1, "every arrived object is selected");
+        assert!(!picked.contains(&old), "the object already there is not");
+        let doc = &a.history.authority.as_ref().unwrap().doc;
+        let layers: std::collections::BTreeSet<hd::Id> = picked
+            .iter()
+            .map(|&id| doc.object(hd::Id(id)).unwrap().attributes.layer)
+            .collect();
+        let want = if layers.len() == 1 {
+            doc.layer(*layers.iter().next().unwrap())
+                .unwrap()
+                .name
+                .clone()
+        } else {
+            "varies".to_string()
+        };
+        assert_eq!(a.hud.layer_pane(), Some(want.as_str()));
+        // Selecting only the old object names its layer (the current one at the time).
+        let cur = doc.layer(doc.current_layer()).unwrap().name.clone();
+        a.scene.reselect(&[old]);
+        a.sync();
+        assert_eq!(a.hud.layer_pane(), Some(cur.as_str()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The Layers panel shows the document's layer table; hiding a layer is one Undo
     /// step that hides its objects; the current layer is where new objects go.
     #[test]
@@ -7266,6 +10451,9 @@ mod tests {
             .collect();
         assert_eq!(rows, names);
         assert!(rows.len() >= 2, "{rows:?}");
+        // The status bar's Layer pane names the file's own current layer (not "Default").
+        let cur = doc.layer(doc.current_layer()).unwrap().name.clone();
+        assert_eq!(a.hud.layer_pane(), Some(cur.as_str()));
         // The layer of the first displayed object.
         let first = hd::Id(a.scene.doc.objects[0].id);
         let layer = doc.object(first).unwrap().attributes.layer;
@@ -7316,6 +10504,10 @@ mod tests {
             },
         );
         assert_eq!(a.hud.chrome_state.current_layer, Some(other));
+        let other_name = a.history.authority.as_ref().unwrap().doc.layers()[other as usize - 1]
+            .name
+            .clone();
+        assert_eq!(a.hud.layer_pane(), Some(other_name.as_str()));
         a.perform(Effect::Line([0.0; 3], [1.0, 0.0, 0.0])).unwrap();
         let doc = &a.history.authority.as_ref().unwrap().doc;
         let last = *doc.object_ids().last().unwrap();
@@ -7326,13 +10518,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The open Layers row menu's rect for `item` (by its label, in the choose popup).
+    fn layer_menu_row(a: &App, item: narwhal_ui_core::layer_popup::MenuItem) -> [f64; 4] {
+        use narwhal_ui_core::layer_popup::MENU;
+        let label = MENU.iter().find(|m| m.0 == item).unwrap().1;
+        let (_, rows) = a.hud.choose_popup.as_ref().expect("the layer menu is open");
+        assert_eq!(rows[0], "^Layer");
+        let k = rows.iter().position(|r| r == label).unwrap();
+        a.hud.choose_layout().unwrap().1[k]
+    }
+
     /// P-C5: the layer menu's Select Objects, Change Object Layer and One Layer On
     /// (the Python app's LAYER_MENU) act on the clicked layer through real clicks.
     #[test]
     fn layer_menu_select_change_and_one_layer_on() {
         use narwhal_host_chrome::Target;
         use narwhal_host_document as hd;
-        use narwhal_ui_core::layer_popup::{self, MenuItem, MENU};
+        use narwhal_ui_core::layer_popup::MenuItem;
         use narwhal_ui_core::layers_panel::COL_MENU;
         let dir = std::env::temp_dir().join(format!("nw-host-layermenu3-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -7353,9 +10555,7 @@ mod tests {
             };
             let q = a.hud.chrome.as_ref().unwrap().frame().rect_of(&t).unwrap();
             a.click((q[0] + q[2]) / 2.0, h as f64 - (q[1] + q[3]) / 2.0);
-            let at = a.hud.layer_popup.expect("the menu is open").at;
-            let k = MENU.iter().position(|m| m.0 == item).unwrap();
-            let r = layer_popup::menu_row(at, k);
+            let r = layer_menu_row(a, item);
             a.click(r[0] + 5.0, r[1] + r[3] / 2.0);
         };
         let lay = |a: &App| a.history.authority.as_ref().unwrap().doc.layers().to_vec();
@@ -7406,7 +10606,7 @@ mod tests {
     fn layer_colour_picker_and_layer_menu_are_transactions() {
         use narwhal_host_chrome::Target;
         use narwhal_host_document as hd;
-        use narwhal_ui_core::layer_popup::{self, MenuItem, MENU, PALETTE};
+        use narwhal_ui_core::layer_popup::{self, MenuItem, PALETTE};
         use narwhal_ui_core::layers_panel::{COL_COLOR, COL_MENU};
         let dir = std::env::temp_dir().join(format!("nw-host-layermenu-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -7430,54 +10630,60 @@ mod tests {
             let q = a.hud.chrome.as_ref().unwrap().frame().rect_of(&t).unwrap();
             a.click((q[0] + q[2]) / 2.0, h as f64 - (q[1] + q[3]) / 2.0);
         };
-        let at = |a: &App| a.hud.layer_popup.expect("a popup is open").at;
         let lay = |a: &App| a.history.authority.as_ref().unwrap().doc.layers().to_vec();
         let uc = |a: &App| a.history.authority.as_ref().unwrap().doc.undo_count();
         let first = lay(&a)[0].clone();
         let undos = uc(&a);
-        // Colour: the swatch opens the picker; a click outside it closes it unchanged.
+        // Colour (P-C6): the swatch opens the arbitrary colour dialog; Esc / Cancel
+        // leave the layer untouched; a colour + OK is ONE Undo step.
+        use narwhal_host_chrome::panels::color_dialog::{cell_color, ColorHit};
+        let _ = layer_popup::color_frame;
+        let part = |a: &mut App, p: ColorHit| {
+            a.hud.encode(w, h, &mut mono).unwrap();
+            let Some(narwhal_host_chrome::Dialog::Color(d)) = a.hud.dialog.as_ref() else {
+                panic!("the colour dialog is open")
+            };
+            let r = d.rect_of(p).unwrap();
+            a.click((r[0] + r[2]) / 2.0, h as f64 - (r[1] + r[3]) / 2.0);
+        };
         a.scene.selected = vec![0];
         cell(&mut a, COL_COLOR);
-        assert!(!a.hud.layer_popup.expect("picker open").menu);
-        // It opens at the clicked cell (inside the window).
-        let q = {
-            let t = Target::LayerCell {
-                id: 1,
-                column: COL_COLOR,
-            };
-            a.hud.chrome.as_ref().unwrap().frame().rect_of(&t).unwrap()
-        };
-        let (cx, cy) = ((q[0] + q[2]) / 2.0, h as f64 - (q[1] + q[3]) / 2.0);
-        let f = layer_popup::color_frame(at(&a));
-        assert!((f[1] - cy).abs() < 1.0, "{f:?} vs click y {cy}");
-        assert!(
-            (f[0] - cx).abs() < 1.0 || (f[0] + f[2] - cx).abs() < 1.0,
-            "{f:?} vs {cx}"
+        assert_eq!(
+            a.hud.dialog.as_ref().map(|d| d.heading()),
+            Some("Layer Color")
         );
-        assert!(f[0] >= 0.0 && f[0] + f[2] <= w as f64);
-        let v = a.hud.bands(w, h).viewport;
-        a.click(v[0] + 3.0, v[1] + 3.0);
-        assert!(a.hud.layer_popup.is_none());
-        assert_eq!(a.scene.selected, vec![0], "the closing click only closes");
+        part(&mut a, ColorHit::Cell(40));
+        typed(&mut a, "\u{1b}");
+        assert!(a.hud.dialog.is_none());
+        assert_eq!(a.scene.selected, vec![0], "cancelling only closes");
         assert_eq!(lay(&a)[0], first);
+        assert_eq!(uc(&a), undos);
         cell(&mut a, COL_COLOR);
         let k = PALETTE
             .iter()
             .position(|c| c[..] != first.color[..3])
             .unwrap();
-        let r = layer_popup::swatch_rect(at(&a), k);
-        a.click(r[0] + 2.0, r[1] + 2.0);
-        assert!(a.hud.layer_popup.is_none());
+        part(&mut a, ColorHit::Cell(k));
+        part(&mut a, ColorHit::Ok);
+        assert!(a.hud.dialog.is_none());
         assert_eq!(lay(&a)[0].color[..3], PALETTE[k]);
         assert_eq!(a.hud.chrome_state.layers[0].color, PALETTE[k]);
         assert_eq!(uc(&a), undos + 1);
         typed(&mut a, "Undo\n");
         assert_eq!(lay(&a)[0], first);
+        // Any 24-bit colour, typed as hex (not in any palette).
+        cell(&mut a, COL_COLOR);
+        for _ in 0..6 {
+            a.key(narwhal_ui_core::routing::Key::BackSpace, 0, "");
+        }
+        typed(&mut a, "12ab9c\n");
+        assert_eq!(lay(&a)[0].color[..3], [0x12, 0xab, 0x9c], "{}", last(&a));
+        assert!(!(0..96).any(|k| cell_color(k) == [0x12, 0xab, 0x9c]));
+        typed(&mut a, "Undo\n");
+        assert_eq!(lay(&a)[0], first);
         let menu = |a: &mut App, item: MenuItem| {
             cell(a, COL_MENU);
-            assert!(a.hud.layer_popup.unwrap().menu);
-            let k = MENU.iter().position(|m| m.0 == item).unwrap();
-            let r = layer_popup::menu_row(at(a), k);
+            let r = layer_menu_row(a, item);
             a.click(r[0] + 5.0, r[1] + 5.0);
         };
         // New Layer (top level) and New Sublayer (under row 1), unique names.
@@ -7513,10 +10719,7 @@ mod tests {
         let empty = lay(&a).len() as u64; // the new top-level layer is last
         let gone = lay(&a)[empty as usize - 1].id;
         cell_of(&mut a, empty, COL_MENU);
-        let r = layer_popup::menu_row(
-            at(&a),
-            MENU.iter().position(|m| m.0 == MenuItem::Delete).unwrap(),
-        );
+        let r = layer_menu_row(&a, MenuItem::Delete);
         a.click(r[0] + 5.0, r[1] + 5.0);
         assert_eq!(lay(&a).len(), n - 1, "{}", last(&a));
         assert!(lay(&a).iter().all(|l| l.id != gone));
@@ -7683,7 +10886,7 @@ mod command_breadth {
     fn rotate_scale_and_mirror_are_exact_affine_maps_with_one_undo_each() {
         let (mut a, l) = with_line();
         let u = undos(&a);
-        typed(&mut a, &format!("Rotate\n{l}\n\n0,0,0\n90\n"));
+        typed(&mut a, &format!("SelNone\nRotate\n{l}\n\n0,0,0\n90\n"));
         assert_eq!(last(&a), "Rotated 1 object(s)");
         let (p, _) = curve(&a, 0);
         assert!(
@@ -7694,7 +10897,7 @@ mod command_breadth {
         typed(&mut a, "Undo\n");
         let (p, _) = curve(&a, 0);
         assert!(near(p[0], [1.0, 0.0, 0.0]), "{p:?}");
-        typed(&mut a, &format!("Scale\n{l}\n\n0,0,0\n2\n"));
+        typed(&mut a, &format!("SelNone\nScale\n{l}\n\n0,0,0\n2\n"));
         let (p, _) = curve(&a, 0);
         assert!(
             near(p[0], [2.0, 0.0, 0.0]) && near(p[1], [6.0, 0.0, 0.0]),
@@ -7713,7 +10916,7 @@ mod command_breadth {
         let src_layer = auth.doc.object(id).unwrap().attributes.layer;
         let other = auth.new_layer(narwhal_host_document::Id::NIL).unwrap();
         auth.set_current_layer(other).unwrap();
-        typed(&mut a, &format!("Mirror\n{l}\n\n0,0,0\n0,1,0\n"));
+        typed(&mut a, &format!("SelNone\nMirror\n{l}\n\n0,0,0\n0,1,0\n"));
         assert_eq!(a.scene.doc.objects.len(), 2);
         let auth = a.history.authority.as_ref().unwrap();
         let copy = narwhal_host_document::Id(a.scene.doc.objects[1].id);
@@ -7727,7 +10930,7 @@ mod command_breadth {
         typed(&mut a, "Circle\n0,0,0\n2\n");
         let c = a.scene.doc.objects[2].id_string();
         let (_, w0) = curve(&a, 2);
-        typed(&mut a, &format!("Rotate\n{c}\n\n5,0,0\n30\n"));
+        typed(&mut a, &format!("SelNone\nRotate\n{c}\n\n5,0,0\n30\n"));
         let (p, w) = curve(&a, 2);
         assert_eq!(w, w0);
         let centre = [
@@ -7750,7 +10953,9 @@ mod command_breadth {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("t.3dm");
         typed(&mut a, &format!("Save {}\n", path.display()));
-        assert!(last(&a).starts_with("Saved "), "{}", last(&a));
+        // Today's app: a .3dm Save is the interchange copy, preview included
+        // (file_commands.write_document -> file_preview.after_save).
+        assert!(last(&a).starts_with("Exported "), "{}", last(&a));
         assert!(!last(&a).contains("preview"), "{}", last(&a));
         let img = narwhal_document_core::preview::read_preview(&path)
             .unwrap()
@@ -8009,49 +11214,49 @@ mod command_breadth {
                 "Sphere\nAroundCurve\n{L}\n3,1,0\n2\n",
                 32.0 * PI / 3.0,
                 [1.0, -2.0, -2.0],
-                "Created Sphere (r=2)",
+                "Created Sphere1 (r=2)",
             ),
             (
                 "Cylinder\nAroundCurve\n{L}\n3,1,0\n1\n4\n",
                 4.0 * PI,
                 [3.0, -1.0, -1.0],
-                "Created cylinder",
+                "Created Cylinder1",
             ),
             (
                 "Cone\nAroundCurve\n{L}\n3,1,0\n1\n6\n",
                 2.0 * PI,
                 [3.0, -1.0, -1.0],
-                "Created Cone",
+                "Created Cone1",
             ),
             (
                 "Sphere\nFitPoints\n1,0,0\n-1,0,0\n0,1,0\n0,0,1\n\n",
                 4.0 * PI / 3.0,
                 [-1.0, -1.0, -1.0],
-                "Created Sphere (r=1)",
+                "Created Sphere1 (r=1)",
             ),
             (
                 "Cone\nFitPoints\n2,0,0\n0,2,0\n-2,0,0\n\n5\n",
                 20.0 * PI / 3.0,
                 [-2.0, -2.0, 0.0],
-                "Created Cone",
+                "Created Cone1",
             ),
             (
                 "Cylinder\nFitPoints\n{P}\n\n3\n",
                 12.0 * PI,
                 [-2.0, -2.0, 0.0],
-                "Created cylinder",
+                "Created Cylinder1",
             ),
             (
                 "Cylinder\n2Point\n0,0,0\n4,0,0\n3\n",
                 12.0 * PI,
                 [0.0, -2.0, 0.0],
-                "Created cylinder",
+                "Created Cylinder1",
             ),
             (
                 "Cylinder\nVertical\n0,0,0\n2\n5,0,0\n3\n",
                 12.0 * PI,
                 [-2.0, -2.0, 0.0],
-                "Created cylinder",
+                "Created Cylinder1",
             ),
         ] {
             let mut a = app();
@@ -8115,7 +11320,7 @@ mod command_breadth {
             assert_eq!(a.runner.prompt().unwrap().to_string(), prompt);
         }
         typed(&mut a, "w0,0,1\n");
-        assert_eq!(last(&a), "Created Sphere (r=1)");
+        assert_eq!(last(&a), "Created Sphere1 (r=1)");
         assert_eq!(a.scene.doc.objects.len(), 1);
         let mut a = app();
         typed(&mut a, "Sphere\n0,0,0\n");
@@ -8124,7 +11329,7 @@ mod command_breadth {
             "Radius <1.000> ( Diameter  Orientation  Circumference  Area ):"
         );
         typed(&mut a, "\n");
-        assert_eq!(last(&a), "Created Sphere (r=1)");
+        assert_eq!(last(&a), "Created Sphere1 (r=1)");
     }
 
     #[cfg(feature = "exact")]
@@ -8133,7 +11338,7 @@ mod command_breadth {
         let mut a = app();
         // 9 + z² = (9 - z)² gives z = 4, r = 5, not the section radius 3.
         typed(&mut a, "Sphere\n4Point\n3,0,0\n0,3,0\n-3,0,0\n0,0,9\n");
-        assert_eq!(last(&a), "Created Sphere (r=5)");
+        assert_eq!(last(&a), "Created Sphere1 (r=5)");
         let o = a.scene.doc.objects.last().unwrap();
         let Geometry::Solid(crate::exact::Source::Recipe(j)) = &o.geometry else {
             panic!()
@@ -8191,49 +11396,49 @@ mod command_breadth {
             (
                 "Sphere\n2Point\n0,0,0\n4,0,0\n",
                 32.0 * PI / 3.0,
-                "Created Sphere (r=2)",
+                "Created Sphere1 (r=2)",
                 0.0,
             ),
             (
                 "Sphere\n3Point\n1,0,0\n0,1,0\n-1,0,0\n",
                 4.0 * PI / 3.0,
-                "Created Sphere (r=1)",
+                "Created Sphere1 (r=1)",
                 -1.0,
             ),
             (
                 "Sphere\nOrientation\n0,0,0\n0,0,5\n2\n",
                 32.0 * PI / 3.0,
-                "Created Sphere (r=2)",
+                "Created Sphere1 (r=2)",
                 -2.0,
             ),
             (
                 "Cone\n2Point\n0,0,0\n4,0,0\n6\n",
                 8.0 * PI,
-                "Created Cone",
+                "Created Cone1",
                 0.0,
             ),
             (
                 "Cone\n2Point\n0,0,0\n4,0,0\n2,0,6\n",
                 8.0 * PI,
-                "Created Cone",
+                "Created Cone1",
                 0.0,
             ),
             (
                 "Cone\n2Point\n0,0,0\n4,0,0\n\n",
                 40.0 * PI / 3.0,
-                "Created Cone",
+                "Created Cone1",
                 0.0,
             ),
             (
                 "Cone\n3Point\n1,0,0\n0,1,0\n-1,0,0\n3\n",
                 PI,
-                "Created Cone",
+                "Created Cone1",
                 -1.0,
             ),
             (
                 "Cone\nVertical\n0,0,0\n2\n5,0,0\n3\n",
                 4.0 * PI,
-                "Created Cone",
+                "Created Cone1",
                 -2.0,
             ),
         ] {
@@ -8335,91 +11540,91 @@ mod command_breadth {
                 serde_json::json!({"SPHERE": 1}),
                 Some(true),
                 4.0 / 3.0 * PI * 8.0,
-                "Created Sphere (r=2)",
+                "Created Sphere1 (r=2)",
             ),
             (
                 "Sphere\nDiameter\n1,2,3\n6\n",
                 serde_json::json!({"SPHERE": 1}),
                 Some(true),
                 4.0 / 3.0 * PI * 27.0,
-                "Created Sphere (r=3)",
+                "Created Sphere1 (r=3)",
             ),
             (
                 "Cone\n0,0,0\n2\n5\n",
                 serde_json::json!({"CONE": 1, "PLANE": 1}),
                 Some(true),
                 PI * 4.0 * 5.0 / 3.0,
-                "Created Cone",
+                "Created Cone1",
             ),
             (
                 "Cone\n0,0,0\n\n\n",
                 serde_json::json!({"CONE": 1, "PLANE": 1}),
                 Some(true),
                 PI * 10.0 / 3.0,
-                "Created Cone",
+                "Created Cone1",
             ),
             (
                 "Torus\n0,0,0\n5\n1.5\n",
                 serde_json::json!({"TORUS": 1}),
                 Some(true),
                 2.0 * PI * PI * 5.0 * 2.25,
-                "Created Torus",
+                "Created Torus1",
             ),
             (
                 "Ellipsoid\n0,0,0\n2,0,0\n3\n4\n",
                 serde_json::json!({"BSPLINE": 1}),
                 Some(true),
                 4.0 / 3.0 * PI * 24.0,
-                "Created Ellipsoid",
+                "Created Ellipsoid1",
             ),
             (
                 "TruncatedCone\n0,0,0\n2\n8\n1\n",
                 serde_json::json!({"CONE": 1, "PLANE": 2}),
                 Some(true),
                 PI * 8.0 * (4.0 + 2.0 + 1.0) / 3.0,
-                "Created TruncatedCone",
+                "Created TruncatedCone1",
             ),
             (
                 "Tube\n0,0,0\n3\n4\n7\n",
                 serde_json::json!({"CYLINDER": 2, "PLANE": 2}),
                 Some(true),
                 PI * 7.0 * (16.0 - 9.0),
-                "Created Tube",
+                "Created Tube1",
             ),
             (
                 "Pyramid\n0,0,0\n2\n\n3\n",
                 serde_json::json!({"PLANE": 6}),
                 Some(true),
                 pent(2.0) * 3.0 / 3.0,
-                "Created Pyramid",
+                "Created Pyramid1",
             ),
             (
                 "Pyramid\nNumSides\n4\n0,0,0\n1,1,0\n6\n",
                 serde_json::json!({"PLANE": 5}),
                 Some(true),
                 4.0 * 6.0 / 3.0,
-                "Created Pyramid",
+                "Created Pyramid1",
             ),
             (
                 "TruncatedPyramid\n0,0,0\n2\n\n3\n1\n",
                 serde_json::json!({"PLANE": 7}),
                 Some(true),
                 3.0 / 3.0 * (pent(2.0) + pent(1.0) + (pent(2.0) * pent(1.0)).sqrt()),
-                "Created TruncatedPyramid",
+                "Created TruncatedPyramid1",
             ),
             (
                 "Pyramid\nSolid\nNo\n0,0,0\n2\n\n3\n",
                 serde_json::json!({"PLANE": 5}),
                 Some(false),
                 0.0,
-                "Created Pyramid",
+                "Created Pyramid1",
             ),
             (
                 "Cone\nSolid\nNo\n0,0,0\n2\n5\n",
                 serde_json::json!({"CONE": 1}),
                 Some(false),
                 0.0,
-                "Created Cone",
+                "Created Cone1",
             ),
         ];
         for (script, faces, airtight, volume, message) in cases {
@@ -8471,6 +11676,61 @@ mod command_breadth {
             );
             assert!(a.scene.doc.objects.is_empty());
         }
+    }
+
+    /// GEOMETRY RULE (exact geometry): every typed solid producer is ANALYTIC in the
+    /// exact master, after a .narwhal and a .3dm round trip, and in exported STEP: a Box
+    /// is 6 PLANE faces, never 6 B-spline patches. MEASURED defect: the typed Box was a
+    /// master-less openNURBS box (bilinear NURBS faces), so Properties, booleans and STEP
+    /// saw `BSPLINE 6`.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn typed_solids_are_analytic_in_master_files_and_step() {
+        let dir = std::env::temp_dir().join(format!("nw-analytic-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let check = |a: &mut App, what: &str, want: &str| {
+            let id = narwhal_host_document::Id(a.scene.doc.objects.last().unwrap().id);
+            let auth = a.history.authority.as_mut().unwrap();
+            let summary = auth.doc.exact_solid_summary(id).unwrap();
+            assert!(!summary.contains("BSPLINE"), "{what}: {summary}");
+            assert_eq!(summary, want, "{what} master");
+            let step = dir.join(format!("{what}.step"));
+            auth.export(&[id], &step).unwrap();
+            let text = std::fs::read_to_string(&step).unwrap();
+            assert!(
+                !text.contains("B_SPLINE_SURFACE"),
+                "{what}: STEP has B-spline faces"
+            );
+            for name in ["s.narwhal", "s.3dm"] {
+                let path = dir.join(format!("{what}-{name}"));
+                auth.save(&path).unwrap();
+                let (b, _) = crate::authority::Authority::open(&path).unwrap();
+                let m = b.doc.exact_solid_summary(id).unwrap();
+                assert_eq!(m, want, "{what} reopened from {name}");
+            }
+        };
+        let mut a = app();
+        typed(&mut a, "Box\n0,0,0\n3,2,0\n4\n");
+        check(&mut a, "box", "6 faces: Plane 6, closed");
+        let bx = a.scene.doc.objects.last().unwrap().id_string();
+        typed(&mut a, "Box\n0,0,0\n-3,-2,0\n4\n");
+        assert_eq!(a.scene.doc.objects.len(), 2, "a second box");
+        check(&mut a, "box-negative", "6 faces: Plane 6, closed");
+        typed(&mut a, "Cylinder\n1.5,1,-1\n0.5\n6\n");
+        check(&mut a, "cylinder", "3 faces: Plane 2, Cylinder 1, closed");
+        let cyl = a.scene.doc.objects.last().unwrap().id_string();
+        typed(&mut a, "Sphere\n10,0,0\n2\n");
+        check(&mut a, "sphere", "1 faces: Sphere 1, closed");
+        typed(&mut a, "Cone\n20,0,0\n2\n5\n");
+        check(&mut a, "cone", "2 faces: Plane 1, Cone 1, closed");
+        typed(&mut a, "Circle\n30,0,0\n2\n");
+        a.scene.selected = vec![(a.scene.doc.objects.len() - 1) as u32];
+        typed(&mut a, "ExtrudeCrv\nSolid=Yes\n5\n");
+        check(&mut a, "extrude", "3 faces: Plane 2, Cylinder 1, closed");
+        a.scene.selected.clear();
+        typed(&mut a, &format!("BooleanDifference\n{bx}\n\n{cyl}\n\n"));
+        check(&mut a, "difference", "7 faces: Plane 6, Cylinder 1, closed");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// An exact OCCT cylinder recipe in the active CPlane (3 faces in OCCT).
@@ -8566,7 +11826,9 @@ mod mouse_selection {
     #[test]
     fn window_and_crossing_rectangles() {
         let mut a = two_lines();
-        let (p, q) = (at(&a, [-2.0, -2.0, 0.0]), at(&a, [5.0, 5.0, 0.0]));
+        // Corners well clear of both lines (a press within the pick aperture of a line
+        // is a pick, not a rectangle).
+        let (p, q) = (at(&a, [-2.0, -2.0, 0.0]), at(&a, [5.0, 6.0, 0.0]));
         // Window around line 0 entirely and line 1 only partly: line 0.
         a.press_with(p.0, p.1, false, false);
         a.cursor(q.0, q.1);
@@ -8578,18 +11840,33 @@ mod mouse_selection {
         a.release(q.0, q.1);
         assert_eq!(a.hud.sel_rect, None);
         assert_eq!(a.scene.selected, vec![0]);
-        // The same rectangle dragged right to left is a Crossing: both.
+        assert_eq!(super::tests::last(&a), "Window selection: 1 object");
+        // With line 0 selected its automatic grips are visible, and a rectangle then
+        // picks grips only (MEASURED ui_core selection_drag_end DragControlPoints):
+        // both of line 0's grips, the object selection kept.
+        drag(&mut a, q, p, false);
+        assert_eq!(a.scene.selected, vec![0]);
+        assert_eq!(a.sel_points.len(), 2);
+        assert_eq!(super::tests::last(&a), "Crossing selection: 2 objects");
+        // The same rectangle dragged right to left from nothing selected is a
+        // Crossing: both.
+        a.scene.selected.clear();
+        a.sync();
         drag(&mut a, q, p, false);
         assert_eq!(a.scene.selected, vec![0, 1]);
-        // A window around line 1 only, with Shift, adds to an empty-then-0 selection.
+        assert_eq!(super::tests::last(&a), "Crossing selection: 2 objects");
+        // A window around line 1 only, with Shift, adds to an empty-then-0 selection
+        // (line 0's automatic grips suppressed by PointsOff, so rectangles pick objects).
         a.scene.selected = vec![0];
-        let (r, s) = (at(&a, [1.0, 1.5, 0.0]), at(&a, [8.0, 5.0, 0.0]));
+        typed(&mut a, "PointsOff\n");
+        let (r, s) = (at(&a, [0.0, 2.2, 0.0]), at(&a, [8.0, 5.0, 0.0]));
         drag(&mut a, r, s, true);
         assert_eq!(a.scene.selected, vec![0, 1]);
         // A plain window over nothing clears.
         let (e, f) = (at(&a, [10.0, 10.0, 0.0]), at(&a, [12.0, 12.0, 0.0]));
         drag(&mut a, e, f, false);
         assert!(a.scene.selected.is_empty());
+        assert_eq!(super::tests::last(&a), "Window selection: 0 objects");
     }
 
     /// #1031: a press ON an object is a pick however the hand jitters (5 px here,
@@ -8618,10 +11895,49 @@ mod mouse_selection {
         );
         // From empty space, 5 px is a (tiny) rectangle, not a click on the line.
         a.alt = false;
-        let (u, v) = at(&a, [2.0, 1.5, 0.0]);
+        let (u, v) = at(&a, [-2.0, 1.5, 0.0]);
         a.scene.selected = vec![1];
+        typed(&mut a, "PointsOff\n");
         drag(&mut a, (u, v), (u + 5.0, v + 5.0), false);
         assert!(a.scene.selected.is_empty());
+        // With line 1's automatic grips visible the same tiny rectangle picks grips
+        // only (none here) and keeps the object selection (ui_core DragControlPoints).
+        a.scene.selected = vec![1];
+        a.sync();
+        drag(&mut a, (u, v), (u + 5.0, v + 5.0), false);
+        assert_eq!(a.scene.selected, vec![1]);
+    }
+
+    /// MEASURED (pair selection/select_kinds, steps 05-08): with exactly one object
+    /// selected -- a solid box included -- today treats a rectangle as a control-point
+    /// window: "Window selection: 0 objects" and the box stays selected. Escape during the
+    /// held drag abandons it: nothing logged, nothing changed.
+    #[test]
+    fn one_selected_box_keeps_its_selection_and_escape_abandons_a_drag() {
+        let mut a = two_lines();
+        typed(&mut a, "Box\n8,0,0\n10,2,0\n2\n");
+        let boxk = a.scene.doc.objects.len() as u32 - 1;
+        a.scene.selected = vec![boxk];
+        a.sync();
+        let (p, q) = (at(&a, [-1.0, 4.0, 0.0]), at(&a, [7.0, -1.0, 0.0]));
+        drag(&mut a, p, q, false);
+        assert_eq!(a.scene.selected, vec![boxk], "the box stays selected");
+        assert_eq!(super::tests::last(&a), "Window selection: 0 objects");
+        let lines = a.hud.cmd.transcript().len();
+        a.press_with(p.0, p.1, false, false);
+        a.cursor(q.0, q.1);
+        assert!(a.hud.sel_rect.is_some());
+        a.key(Key::Esc, 0, "");
+        assert_eq!(a.hud.sel_rect, None);
+        a.cursor(q.0 + 3.0, q.1 + 3.0);
+        a.release(q.0 + 3.0, q.1 + 3.0);
+        assert_eq!(a.hud.cmd.transcript().len(), lines, "nothing logged");
+        assert_eq!(a.scene.selected, vec![boxk], "nothing changed");
+        // Two selected objects: rectangles pick objects as before.
+        a.scene.selected = vec![0, boxk];
+        a.sync();
+        drag(&mut a, p, q, false);
+        assert_eq!(a.scene.selected, vec![0, 1]);
     }
 }
 
@@ -8652,6 +11968,200 @@ mod gumball_wiring {
         a
     }
 
+    /// Parity QA #2: a Gumball whose origin lies outside a pane (here Front/Right,
+    /// above their panes) must not draw its filled heads into the neighbouring pane.
+    #[test]
+    fn gumball_heads_draw_only_inside_their_own_pane() {
+        let mut a = four_views();
+        typed(&mut a, "Box\n0,0,0\n20\n20\n20\n");
+        for v in &mut a.scene.views {
+            // Zoomed in so the Gumball's origin is off some panes.
+            v.camera.zoom_extents([0.0; 3], [8.0, 8.0, 8.0]);
+        }
+        a.scene.selected = vec![0];
+        a.sync();
+        assert!(!a.hud.marks.gumball_tris.is_empty(), "heads drawn");
+        let views = a.scene.visible_views();
+        for (_, t) in &a.hud.marks.gumball_tris {
+            let home = views.iter().any(|&k| {
+                let c = &a.scene.views[k].camera;
+                t.iter().all(|&(x, y)| c.contains(x, y))
+            });
+            assert!(home, "a Gumball head straddles or leaves its pane: {t:?}");
+        }
+        // MEASURED today (parity gum/kinds Front): a head crossing the pane edge is cut
+        // by the pane, not dropped whole.
+        let cut = a.hud.marks.gumball_tris.iter().any(|(_, t)| {
+            views.iter().any(|&k| {
+                let c = &a.scene.views[k].camera;
+                t.iter().any(|&(x, y)| {
+                    [y - c.y0, x - c.x0, y - c.y0 - c.height, x - c.x0 - c.width]
+                        .iter()
+                        .any(|d| d.abs() < 1e-5)
+                })
+            })
+        });
+        assert!(cut, "a head crossing a pane edge is clipped, not dropped");
+        // Parity QA #1: the selected solid keeps its shaded face colour; only its
+        // wires are drawn in the selection colour.
+        let faces = a.scene.colors(crate::render::Mode::Shaded, false);
+        let wires = a.scene.colors(crate::render::Mode::Shaded, true);
+        assert_ne!(
+            faces[0],
+            crate::render::SELECTED,
+            "selected faces stay shaded"
+        );
+        assert_eq!(
+            wires[0],
+            crate::render::SELECTED,
+            "selected edges highlight"
+        );
+    }
+
+    /// MEASURED ui.py `_extrude_handle_available` (parity gum/cp 03-curve): the Extrude
+    /// dots show for a curve and a planar surface, not for a solid; dragging a dot makes
+    /// the exact extrusion (a closed planar curve a capped solid, a surface its
+    /// ExtrudeSrf solid) as ONE Undo step, the original kept.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn extrude_dots_show_for_curves_and_surfaces_and_extrude_exactly() {
+        let dots = |a: &App| {
+            a.gumball_widget(2).map_or(0, |w| {
+                w.handles
+                    .iter()
+                    .filter(|h| h.kind == hg::KIND_EXTRUDE_HANDLE)
+                    .count()
+            })
+        };
+        for (cmd, kind) in [
+            ("Circle\n0,0,0\n3\n", "curve"),
+            (
+                "Rectangle\n0,0,0\n4,4,0\nPlanarSrf\n00000001-0000-0000-6e77-686f73744080\n\n",
+                "surface",
+            ),
+        ] {
+            let mut a = four_views();
+            a.scene.active = 0; // drawn on the Top CPlane
+            typed(&mut a, cmd);
+            a.scene.active = 2; // dragged in Front, whose CPlane Y is world Z
+            let k = a.scene.doc.objects.len() as u32 - 1;
+            a.scene.selected = vec![k];
+            a.sync();
+            // MEASURED today (gum/cp 03-curve Top): the dot on the axis that points at the
+            // eye is not drawn, so a parallel view shows two.
+            assert_eq!(dots(&a), 2, "{kind}: the two in-view Extrude dots");
+            let w = a.gumball_widget(2).unwrap();
+            let h = w
+                .handles
+                .iter()
+                .find(|h| h.kind == hg::KIND_EXTRUDE_HANDLE && h.axis == 1)
+                .expect("the CPlane-Y (world Z) dot");
+            let cam = a.scene.views[2].camera;
+            let line = &h.hot[0];
+            let (x, y) = snap::project(&cam, line[line.len() / 2]).unwrap();
+            let n_obj = a.scene.doc.objects.len();
+            let n = a.history.authority.as_ref().unwrap().doc.undo_count();
+            a.press_with(x, y, false, false);
+            a.cursor(x, y - 40.0);
+            a.release(x, y - 40.0);
+            assert_eq!(
+                a.scene.doc.objects.len(),
+                n_obj + 1,
+                "{kind}: {:?}",
+                a.hud.cmd.transcript()
+            );
+            assert_eq!(
+                a.history.authority.as_ref().unwrap().doc.undo_count(),
+                n + 1,
+                "{kind}: one Undo"
+            );
+            let Geometry::Solid(crate::exact::Source::Recipe(j)) =
+                &a.scene.doc.objects[n_obj].geometry
+            else {
+                panic!("{kind}: not an exact solid")
+            };
+            let v: serde_json::Value = serde_json::from_str(j).unwrap();
+            assert_eq!(v["kind"].as_str(), Some("extrusion"), "{kind}: {v}");
+            assert_eq!(v["solid"].as_bool(), Some(true), "{kind}: capped");
+        }
+        // A solid shows no dots.
+        let mut a = four_views();
+        a.scene.active = 2;
+        typed(&mut a, "Box\n0,0,0\n4\n4\n4\n");
+        a.scene.selected = vec![0];
+        a.sync();
+        assert_eq!(dots(&a), 0, "a box shows no Extrude dots");
+    }
+
+    /// MEASURED today's `_gumball_defer` (audit #12): a Gumball MOVE drag moves the
+    /// object's own display -- drawn in its own shaded colour, not the preview yellow,
+    /// and not left behind at its start -- until the release applies it.
+    #[test]
+    fn a_gumball_move_drag_moves_the_objects_own_display() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Box\n0,0,0\n4\n4\n4\n");
+        a.scene.selected = vec![0];
+        a.sync();
+        let cam = a.scene.views[0].camera;
+        let w = a.gumball_widget(0).unwrap();
+        let h = w
+            .handles
+            .iter()
+            .find(|h| h.kind == hg::KIND_MOVE && h.axis == 0)
+            .unwrap();
+        let line = &h.hot[0];
+        let (x, y) = snap::project(&cam, line[line.len() / 2]).unwrap();
+        a.press_with(x, y, false, false);
+        a.cursor(x + 40.0, y);
+        assert_eq!(
+            a.scene.drag_hidden,
+            vec![0],
+            "the original is not drawn at its start"
+        );
+        assert!(
+            a.scene.preview_colored,
+            "the moved display keeps its own colour"
+        );
+        assert!(
+            !a.hud.marks.moved.is_empty() && a.hud.marks.preview.is_empty(),
+            "the moved wires draw in the selection colour, not the preview ink"
+        );
+        assert!(
+            a.scene.upload_dirty,
+            "the main draw re-uploads once without it"
+        );
+        assert!(!a.scene.preview.triangles.is_empty());
+        a.release(x + 40.0, y);
+        assert!(a.scene.drag_hidden.is_empty() && !a.scene.preview_colored);
+    }
+
+    /// MEASURED ui.py gumball_frame (parity gum/kinds): one widget for every pane,
+    /// framed by the ACTIVE pane's CPlane -- Front shows world Z up, not its own CPlane.
+    #[test]
+    fn every_pane_draws_the_active_panes_gumball_frame() {
+        let mut a = four_views();
+        typed(&mut a, "Box\n0,0,0\n20\n20\n20\n");
+        a.scene.selected = vec![0];
+        a.sync();
+        let active = a.gumball_widget(a.scene.active).unwrap().frame.axes;
+        for k in a.scene.visible_views() {
+            let axes = a.gumball_widget(k).unwrap().frame.axes;
+            assert_eq!(
+                axes, active,
+                "pane {k} frames the Gumball by its own CPlane"
+            );
+        }
+        assert!(
+            a.scene
+                .visible_views()
+                .iter()
+                .any(|&k| a.scene.views[k].camera.cplane[3]
+                    != a.scene.views[a.scene.active].camera.cplane[3]),
+            "fixture: panes with different CPlanes"
+        );
+    }
+
     /// Screen position of a handle (`kind`, `axis`): its hot polyline's middle point.
     fn handle(a: &App, kind: u32, axis: i32) -> (f64, f64) {
         let cam = &a.scene.views[0].camera;
@@ -8667,6 +12177,83 @@ mod gumball_wiring {
 
     fn close(p: P3, q: P3) -> bool {
         (0..3).all(|i| (p[i] - q[i]).abs() < 1e-9)
+    }
+
+    /// I-F5: Esc or Undo during a held arrow drag abandons it: the release applies
+    /// nothing, no ghost is left, no Undo record is made, the selection stays and the
+    /// next command runs.
+    #[test]
+    fn esc_or_undo_during_a_gumball_drag_applies_nothing() {
+        for undo in [false, true] {
+            let mut a = selected_line();
+            let (x, y) = handle(&a, hg::KIND_MOVE, 0);
+            a.press_with(x, y, false, false);
+            a.cursor(x + 40.0, y);
+            if undo {
+                a.key(
+                    narwhal_ui_core::routing::Key::Z,
+                    crate::camera::MOD_CTRL,
+                    "z",
+                );
+            } else {
+                a.key(narwhal_ui_core::routing::Key::Esc, 0, "");
+            }
+            a.release(x + 40.0, y);
+            assert!(close(cvs(&a, 0)[0], [0.0; 3]), "undo={undo}: nothing moved");
+            assert!(a.gum.is_none());
+            assert_eq!(a.scene.selected, vec![0], "undo={undo}");
+            assert!(a
+                .hud
+                .cmd
+                .transcript()
+                .iter()
+                .any(|l| l == "Gumball drag cancelled"));
+            typed(&mut a, "Undo\n");
+            assert_eq!(
+                a.scene.doc.objects.len(),
+                0,
+                "undo={undo}: only the Line to undo"
+            );
+        }
+    }
+
+    /// I-F3: a double-click on the X arrow arms a relocation; the widget follows the
+    /// cursor along X with no button held, the next click commits it (no object moves,
+    /// no Undo record); Esc instead puts it back. The next command runs.
+    #[test]
+    fn double_click_an_arrow_relocates_the_gumball_by_following() {
+        for esc in [false, true] {
+            let mut a = selected_line();
+            let (x, y) = handle(&a, hg::KIND_MOVE, 0);
+            a.cursor(x, y);
+            a.click(x, y);
+            a.click(x, y);
+            assert!(a.gum_follow.is_some(), "esc={esc}: armed");
+            assert!(a.gum_typed.is_none(), "no numeric prompt left behind");
+            a.cursor(x + 40.0, y + 25.0);
+            let off = a.gum_menu.offset;
+            assert!(
+                off[0] > 0.1 && off[1].abs() < 1e-9 && off[2].abs() < 1e-9,
+                "{off:?}"
+            );
+            if esc {
+                a.key(narwhal_ui_core::routing::Key::Esc, 0, "");
+                assert_eq!(a.gum_menu.offset, [0.0; 3]);
+                assert_eq!(a.scene.selected, vec![0], "Esc only cancels the relocation");
+            } else {
+                a.click(x + 40.0, y + 25.0);
+                assert_eq!(a.gum_menu.offset, off, "committed");
+                assert_eq!(a.scene.selected, vec![0], "the commit click picks nothing");
+            }
+            assert!(a.gum_follow.is_none());
+            assert!(close(cvs(&a, 0)[0], [0.0; 3]) && close(cvs(&a, 0)[1], [4.0, 0.0, 0.0]));
+            typed(&mut a, "Undo\n");
+            assert_eq!(
+                a.scene.doc.objects.len(),
+                0,
+                "esc={esc}: only the Line was recorded"
+            );
+        }
     }
 
     /// MEASURED narwhal3d/ui.py gumball draw: the handle under the cursor (and the one
@@ -8709,6 +12296,193 @@ mod gumball_wiring {
         assert!(found, "the highlighted shaft is drawn");
     }
 
+    /// MEASURED today `draw_gumball` (parity gumball/gumball_drag/05): the hover key
+    /// found in the pane under the cursor highlights that handle in EVERY pane.
+    #[test]
+    fn the_hovered_handle_is_highlighted_in_every_pane() {
+        let mut a = selected_line();
+        let hi = crate::gumball::HIGHLIGHT_COLOR;
+        let (x, y) = handle(&a, hg::KIND_MOVE, 0);
+        a.cursor(x, y);
+        for k in a.scene.visible_views() {
+            let cam = &a.scene.views[k].camera;
+            let lit = a
+                .hud
+                .marks
+                .gumball
+                .iter()
+                .any(|(c, seg)| *c == hi && seg.iter().all(|&(px, py)| cam.contains(px, py)));
+            // The X arrow is edge-on in Right (k = 3): it has no visible shaft there.
+            if k != 3 {
+                assert!(lit, "pane {k}: the hovered X arrow is highlighted");
+            }
+        }
+    }
+
+    /// MEASURED today `_gumball_press` -> `extrude_preview` (parity
+    /// selection/shift_ctrl_click/04): Ctrl on a move arrow of a selected closed box
+    /// starts no drag and logs why; it never asks for a typed value.
+    #[test]
+    #[cfg(feature = "exact")]
+    fn ctrl_on_an_arrow_of_a_closed_box_reports_the_whole_polysurface_refusal() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Box\n0,0,0\n4,4,0\n4\n");
+        a.scene.selected = vec![0];
+        a.sync();
+        let cam = a.scene.views[0].camera;
+        let w = a.gumball_widget(0).expect("widget");
+        let h = w
+            .handles
+            .iter()
+            .find(|h| h.kind == hg::KIND_MOVE && h.axis == 0)
+            .expect("X arrow");
+        let line = &h.hot[0];
+        let (x, y) = snap::project(&cam, line[line.len() / 2]).unwrap();
+        a.cursor(x, y);
+        a.click_with(x, y, false, true);
+        let t = a.hud.cmd.transcript();
+        assert!(
+            t.iter().any(|l| l
+                == "Gumball extrusion preview unavailable: extrusion preview job 1: whole \
+                    polysurface extrusion needs an open polysurface or one selected face"),
+            "{t:?}"
+        );
+        assert!(
+            !t.iter().any(|l| l.contains("takes no typed value")),
+            "{t:?}"
+        );
+        assert!(a.gum.is_none() && a.gum_typed.is_none());
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        assert_eq!(a.scene.selected, vec![0]);
+    }
+
+    /// Parity gumball_drag/04-05: with Perspective active, the Top pane's X arrow
+    /// drags the selected box along X (one Undo record), with a live preview.
+    #[test]
+    fn a_top_arrow_drag_moves_the_box_while_perspective_is_active() {
+        let mut a = four_views();
+        typed(&mut a, "Box\n-10,-10,0\n10,10,0\n20\n");
+        a.scene.selected = vec![0];
+        a.scene.active = 1;
+        a.sync();
+        // The scenario's step before: a drag from the Perspective pane's centre.
+        let (cx, cy) = snap::project(&a.scene.views[1].camera, [0.0, 0.0, 10.0]).unwrap();
+        let w0 = 600.0;
+        a.cursor(cx, cy);
+        a.press_with(cx, cy, false, false);
+        for k in 1..=16 {
+            a.cursor(cx + 0.1 * w0 * k as f64 / 16.0, cy);
+        }
+        a.release(cx + 0.1 * w0, cy);
+        eprintln!(
+            "after centre drag: {:?} sel={:?}",
+            a.hud.cmd.transcript(),
+            a.scene.selected
+        );
+        a.scene.selected = vec![0];
+        a.sync();
+        let w = a.gumball_widget(0).expect("the Top gumball");
+        let cam = a.scene.views[0].camera;
+        let h = w
+            .handles
+            .iter()
+            .find(|h| h.kind == hg::KIND_MOVE && h.axis == 0)
+            .expect("X arrow");
+        let line = &h.hot[0];
+        let (x, y) = snap::project(&cam, line[line.len() / 2]).unwrap();
+        let n = a.history.authority.as_ref().unwrap().doc.undo_count();
+        a.cursor(x, y);
+        a.press_with(x, y, false, false);
+        for k in 1..=16 {
+            a.cursor(x + 150.0 * k as f64 / 16.0, y);
+        }
+        assert!(
+            !a.scene.preview.triangles.is_empty() || !a.hud.marks.moved.is_empty(),
+            "previewed"
+        );
+        a.release(x + 150.0, y);
+        assert_eq!(
+            a.history.authority.as_ref().unwrap().doc.undo_count(),
+            n + 1,
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let lo = a
+            .scene
+            .shaded
+            .positions
+            .iter()
+            .map(|q| q[0])
+            .fold(f64::MAX, f64::min);
+        assert!(lo > -10.0 + 1e-6, "moved along +X: {lo}");
+    }
+
+    /// MEASURED today's `_gumball_end` / `gumball.drag_label` and `begin_undo("Gumball
+    /// <label>")` (parity gumball_drag 05-06): the readout after a drag and the Undo name.
+    #[test]
+    fn a_gumball_drag_reports_its_amount_and_names_its_undo_step() {
+        for (kind, label, word) in [
+            (hg::KIND_MOVE, "Move x", "moved"),
+            (hg::KIND_ROTATE, "Rotate z", "rotated"),
+            (hg::KIND_SCALE, "Scale x", "scaled"),
+        ] {
+            let mut a = four_views();
+            a.scene.active = 0;
+            typed(&mut a, "Box\n0,0,0\n4,4,0\n4\n");
+            a.scene.selected = vec![0];
+            a.sync();
+            let w = a.gumball_widget(0).unwrap();
+            let cam = a.scene.views[0].camera;
+            let h = w
+                .handles
+                .iter()
+                .find(|h| h.kind == kind && h.label == label)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{label}: {:?}",
+                        w.handles.iter().map(|h| &h.label).collect::<Vec<_>>()
+                    )
+                });
+            let line = &h.hot[0];
+            let (x, y) = snap::project(&cam, line[line.len() / 2]).unwrap();
+            a.press_with(x, y, false, false);
+            a.cursor(x + 30.0, y + 20.0);
+            a.release(x + 30.0, y + 20.0);
+            let g = a.gum_last_total();
+            // The running label is restored (Alt-copies are named after it, not "Gumball").
+            assert_eq!(a.history.authority.as_ref().unwrap().edit_label, "Box");
+            let t = a.hud.cmd.transcript();
+            let msg = t.last().unwrap().clone();
+            let axis = label.chars().last().unwrap();
+            let expect = match word {
+                "moved" => format!(
+                    "Gumball: moved {} along {axis}",
+                    narwhal_ui_core::gumball_policy::format_python_g(g)
+                ),
+                "scaled" => format!(
+                    "Gumball: scaled {} along {axis}",
+                    narwhal_ui_core::gumball_policy::format_python_g(g)
+                ),
+                _ => format!(
+                    "Gumball: rotated {} deg about {axis}",
+                    narwhal_ui_core::gumball_policy::format_python_g(g.to_degrees())
+                ),
+            };
+            assert_eq!(msg, expect, "{t:?}");
+            typed(&mut a, "Undo\n");
+            let t = a.hud.cmd.transcript();
+            assert_eq!(
+                t.last().unwrap(),
+                &format!("Undoing Gumball {label}"),
+                "{t:?}"
+            );
+            // The command label is restored: the next command's Undo is its own.
+            typed(&mut a, "Line\n9,9,0\n10,10,0\nUndo\n");
+            assert_eq!(a.hud.cmd.transcript().last().unwrap(), "Undoing Line");
+        }
+    }
+
     /// Dragging the X arrow 40 px moves the selection by 40 px of world along X,
     /// exactly, as ONE Undo record; the Gumball is drawn and the drag previewed.
     #[test]
@@ -8720,7 +12494,10 @@ mod gumball_wiring {
             crate::gumball::world_per_pixel(&a.scene.views[0].camera, [2.0, 0.0, 0.0]).unwrap();
         a.press_with(x, y, false, false);
         a.cursor(x + 40.0, y);
-        assert!(!a.hud.marks.preview.is_empty(), "the drag is previewed");
+        assert!(
+            !a.hud.marks.moved.is_empty(),
+            "the drag is previewed (in the selection colour)"
+        );
         a.release(x + 40.0, y);
         let d = 40.0 * upp;
         let p = cvs(&a, 0);
@@ -9040,6 +12817,113 @@ mod structures {
         assert_eq!(sel, crate::render::SELECTED);
     }
 
+    /// SelColor (#1004) in a document: `opened` with a gold material on its only layer,
+    /// "Default" (0, 128, 0). Point 1 is in group Pair and colored by material.
+    fn colored() -> App {
+        let mut a = opened();
+        let d = &mut a.history.authority.as_mut().unwrap().doc;
+        let layer = d.current_layer();
+        let mut t = d.begin("Gold");
+        let gold = t.add_material("Gold", [255, 200, 0, 255]).unwrap();
+        t.set_layer_material(layer, Some(gold)).unwrap();
+        t.commit();
+        a
+    }
+
+    fn tags(a: &App) -> Vec<u8> {
+        let shown = &a.scene.doc.objects;
+        a.scene
+            .selected
+            .iter()
+            .map(|&k| shown[k as usize].id[15])
+            .collect()
+    }
+
+    fn by_color(a: &mut App, color: &str) -> Vec<u8> {
+        a.scene.selected.clear();
+        a.sync();
+        typed(a, &format!("SelColor\n{color}\n"));
+        assert!(a.prop_prompt.is_none(), "{color}: still asking");
+        tags(a)
+    }
+
+    #[test]
+    fn selcolor_selects_a_grouped_object_by_its_own_material() {
+        let mut a = colored();
+        let d = &a.history.authority.as_ref().unwrap().doc;
+        assert_eq!(d.object(hd::Id(tag(1))).unwrap().attributes.groups.len(), 1);
+        assert_eq!(by_color(&mut a, "200,10,10"), [1]);
+        // Its material decides, not the layer's color or the layer's material.
+        assert!(by_color(&mut a, "255,200,0").is_empty());
+    }
+
+    #[test]
+    fn selcolor_follows_a_material_from_parent() {
+        let mut a = colored();
+        let d = &mut a.history.authority.as_mut().unwrap().doc;
+        let red = d.materials().iter().find(|m| m.name == "Red").unwrap().id;
+        // From parent, outside a block: the layer's material, not the object's own.
+        let mut t = d.begin("Material");
+        t.set_object_material(hd::Id(tag(1)), hd::SOURCE_PARENT, red)
+            .unwrap();
+        t.commit();
+        assert_eq!(by_color(&mut a, "255,200,0"), [1]);
+        assert!(by_color(&mut a, "200,10,10").is_empty());
+    }
+
+    #[test]
+    fn selcolor_reads_layer_and_object_colors_and_skips_locked_and_blocks() {
+        let mut a = colored();
+        // On the layer's color: the four annotations. Point 3 is locked, point 2 hidden,
+        // and 5 is a block instance.
+        assert_eq!(by_color(&mut a, "0,128,0"), [6, 7, 8, 9]);
+        assert_eq!(by_color(&mut a, "#008000"), [6, 7, 8, 9]);
+        // Instance 4 has this color itself.
+        assert!(by_color(&mut a, "1,2,3").is_empty());
+        let d = &mut a.history.authority.as_mut().unwrap().doc;
+        let mut t = d.begin("Color");
+        t.set_object_color(hd::Id(tag(9)), hd::SOURCE_OBJECT, [7, 8, 9, 255])
+            .unwrap();
+        t.set_object_color(hd::Id(tag(8)), hd::SOURCE_PARENT, [7, 8, 9, 255])
+            .unwrap();
+        t.commit();
+        assert_eq!(by_color(&mut a, "7,8,9"), [9]);
+        assert_eq!(by_color(&mut a, "0,128,0"), [6, 7, 8]);
+        assert_eq!(by_color(&mut a, "7,8,9,255"), [9]);
+        assert!(by_color(&mut a, "7,8,9,254").is_empty());
+    }
+
+    /// It adds to the selection, asks again for a color it cannot read, takes the color on
+    /// the command's own line, and never touches the document.
+    #[test]
+    fn selcolor_adds_asks_again_and_records_no_undo() {
+        let mut a = colored();
+        let undos = |a: &App| a.history.authority.as_ref().unwrap().doc.undo_count();
+        let n = undos(&a);
+        typed(&mut a, "SelColor 200,10,10\n");
+        assert_eq!(tags(&a), [1]);
+        typed(&mut a, "SelColor\n300,0,0\n");
+        assert_eq!(a.prop_prompt, Some("SelColor"), "asks again");
+        typed(&mut a, "Color\n");
+        assert_eq!(a.prop_prompt, Some("SelColor"), "the picker is refused");
+        let said = a.hud.cmd.transcript().join("\n");
+        assert!(said.contains("out of range 0..255"), "{said}");
+        assert!(said.contains("picker is not implemented yet"), "{said}");
+        typed(&mut a, "0,128,0\n");
+        assert_eq!(tags(&a), [1, 6, 7, 8, 9]);
+        // Nothing has this color: the selection stays.
+        typed(&mut a, "SelColor\n9,9,9\n");
+        assert_eq!(tags(&a), [1, 6, 7, 8, 9]);
+        // Esc and an empty line leave the prompt.
+        typed(&mut a, "SelColor\n");
+        a.key(Key::Esc, 0, "");
+        assert!(a.prop_prompt.is_none());
+        typed(&mut a, "SelColor\n\n");
+        assert!(a.prop_prompt.is_none());
+        assert_eq!(tags(&a), [1, 6, 7, 8, 9]);
+        assert_eq!(undos(&a), n, "no Undo record");
+    }
+
     /// Text, dimensions, leaders and dots draw: line work as wires with arrowheads of
     /// the style's arrow size; text in its own plane at its height (a dot's text is a
     /// screen label); a dimension shows its measurement.
@@ -9111,6 +12995,9 @@ mod structures {
             5 + dim_strokes,
             "dimension line work, arrowheads and text are drawn"
         );
+        // Real-sized panes (the fixture's are 2-3 px, where today's 1 px region margin
+        // pushes the dot off them).
+        a.scene.set_area(0.0, 0.0, 1200.0, 800.0);
         a.sync();
         let labels: Vec<&str> = a.hud.marks.labels.iter().map(|l| l.2.as_str()).collect();
         assert!(
@@ -9329,6 +13216,17 @@ mod structures {
 #[cfg(all(test, feature = "exact"))]
 mod exact_solids {
     use super::tests::{app, last, typed};
+
+    /// Frames the 4 mm test box (0..4 on each axis, with a box's width of margin) in the
+    /// active view, so a pick at a face's middle is more than the 10 px sub-object
+    /// aperture from its edges at the viewport's field of view (today's x2 viewport zoom
+    /// made the old +-10 framing show the top face so small that an edge fell inside it).
+    fn frame_box(a: &mut App) {
+        a.scene
+            .camera_mut()
+            .zoom_extents([-2.0, -2.0, -2.0], [6.0, 6.0, 6.0]);
+        a.sync();
+    }
     use super::*;
 
     /// The last object's recipe and its exact OCCT face count.
@@ -9402,7 +13300,7 @@ mod exact_solids {
         let undo = |a: &App| a.history.authority.as_ref().unwrap().doc.undo_count();
 
         let n = undo(&a);
-        typed(&mut a, &format!("Move\n{cyl}\n\n0,0,0\n10,0,0\n"));
+        typed(&mut a, &format!("SelNone\nMove\n{cyl}\n\n0,0,0\n10,0,0\n"));
         assert_eq!(undo(&a), n + 1, "{:?}", a.hud.cmd.transcript());
         let (g, m) = held(&a, &cyl);
         assert_eq!(shown(&g, &m), 3);
@@ -9416,7 +13314,10 @@ mod exact_solids {
         // Copy: the copy is the master transformed in OCCT (no recipe), one Undo.
         let n = undo(&a);
         let before: Vec<String> = a.scene.doc.objects.iter().map(|o| o.id_string()).collect();
-        typed(&mut a, &format!("Copy\n{cyl}\n\n0,0,0\n0,20,0\n\n"));
+        typed(
+            &mut a,
+            &format!("SelNone\nCopy\n{cyl}\n\n0,0,0\n0,20,0\n\n"),
+        );
         assert_eq!(undo(&a), n + 1, "{:?}", a.hud.cmd.transcript());
         let copy = a
             .scene
@@ -9543,11 +13444,11 @@ mod exact_solids {
         let undos = |a: &App| a.history.authority.as_ref().unwrap().doc.undo_count();
 
         // Moved to x in [8,12], then Rotate 90 about the origin: x bounds become y bounds.
-        typed(&mut a, &format!("Move\n{cyl}\n\n0,0,0\n10,0,0\n"));
+        typed(&mut a, &format!("SelNone\nMove\n{cyl}\n\n0,0,0\n10,0,0\n"));
         let (moved, m) = held(&a, &cyl);
         assert!((b(&m, 0) - 8.0).abs() < 1e-9, "{m:?}");
         let n = undos(&a);
-        typed(&mut a, &format!("Rotate\n{cyl}\n\n0,0,0\n90\n"));
+        typed(&mut a, &format!("SelNone\nRotate\n{cyl}\n\n0,0,0\n90\n"));
         assert_eq!(undos(&a), n + 1, "{:?}", a.hud.cmd.transcript());
         let (_, m) = held(&a, &cyl);
         assert_eq!(m["face_types"], cyl_types);
@@ -9565,7 +13466,7 @@ mod exact_solids {
         );
 
         // Scale 2 about the origin: exact, volume x8, still a true cylinder.
-        typed(&mut a, &format!("Scale\n{cyl}\n\n0,0,0\n2\n"));
+        typed(&mut a, &format!("SelNone\nScale\n{cyl}\n\n0,0,0\n2\n"));
         let (_, m) = held(&a, &cyl);
         assert_eq!(m["face_types"], cyl_types);
         assert!((b(&m, 0) - 16.0).abs() < 1e-9, "{m:?}");
@@ -9575,7 +13476,7 @@ mod exact_solids {
 
         // Mirror across the y-z plane through the origin: x in [-12, -8], airtight.
         // Mirror copies by default: the copy is a new master-only object.
-        typed(&mut a, &format!("Mirror\n{cyl}\n\n0,0,0\n0,1,0\n"));
+        typed(&mut a, &format!("SelNone\nMirror\n{cyl}\n\n0,0,0\n0,1,0\n"));
         assert_eq!(a.scene.doc.objects.len(), 2, "{:?}", a.hud.cmd.transcript());
         assert_eq!(
             held(&a, &cyl).0,
@@ -9602,7 +13503,8 @@ mod exact_solids {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("moved.3dm");
         typed(&mut a, &format!("Save {}\n", file.display()));
-        assert!(last(&a).starts_with("Saved "), "{}", last(&a));
+        // RT-07: a .3dm is always an interchange copy.
+        assert!(last(&a).starts_with("Exported "), "{}", last(&a));
         let mut r = app();
         typed(&mut r, &format!("Open {}\n", file.display()));
         assert_eq!(r.scene.doc.objects.len(), 1, "{:?}", r.hud.cmd.transcript());
@@ -9702,6 +13604,7 @@ mod exact_solids {
         a.history.add(&mut a.scene.doc, solid).unwrap();
         a.scene.rebuild();
         a.sync();
+        frame_box(&mut a);
         let held = |a: &App| {
             let id = narwhal_host_document::Id(a.scene.doc.objects[0].id);
             let o = a
@@ -9853,6 +13756,7 @@ mod exact_solids {
         a.history.add(&mut a.scene.doc, solid).unwrap();
         a.scene.rebuild();
         a.sync();
+        frame_box(&mut a);
         let cam = *a.scene.camera();
         let (x, y) = snap::project(&cam, [2.0, 2.0, 4.0]).unwrap();
         a.click_with(x, y, true, true);
@@ -9993,6 +13897,7 @@ mod exact_solids {
         a.history.add(&mut a.scene.doc, solid).unwrap();
         a.scene.rebuild();
         a.sync();
+        frame_box(&mut a);
         let cam = *a.scene.camera();
         let (x, y) = snap::project(&cam, [2.0, 2.0, 4.0]).unwrap();
         a.click_with(x, y, true, true);
@@ -10059,6 +13964,7 @@ mod exact_solids {
         a.history.add(&mut a.scene.doc, solid).unwrap();
         a.scene.rebuild();
         a.sync();
+        frame_box(&mut a);
         let cam = *a.scene.camera();
         let at = |p: P3| snap::project(&cam, p).unwrap();
         // The top face's middle.
@@ -10658,6 +14564,7 @@ mod exact_solids {
         a.history.add(&mut a.scene.doc, solid).unwrap();
         a.scene.rebuild();
         a.sync();
+        frame_box(&mut a);
         typed(&mut a, "SubObjectFilter Edges\n");
         let got = pick_part(&mut a, [2.0, 0.0, 4.0]);
         assert!(a.hud.choose_popup.is_none());
@@ -10705,6 +14612,7 @@ mod exact_solids {
         });
         a.scene.rebuild();
         a.sync();
+        frame_box(&mut a);
         let k = a.scene.doc.objects.len() - 1;
         let sc = crate::mouse::scene(&a.scene, false, &[]);
         let count = |kind| {
@@ -11180,6 +15088,22 @@ mod exact_solids {
         assert_eq!(face_types(&a), vec![1]);
     }
 
+    /// MEASURED (pairs gumball_drag at scale 1.0, cylinder_mouse at 2560 x 1348): today's
+    /// Gumball is `DEFAULT_SIZE_PX` interface-scaled pixels, so it grows with the scale.
+    #[test]
+    fn the_gumball_size_follows_the_interface_scale() {
+        let mut a = super::tests::four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Cylinder\n0,0,0\n1\n2\n");
+        a.scene.selected = vec![0];
+        a.sync();
+        a.hud.chrome_state.scale = 1.0;
+        let one = a.gumball_widget(0).unwrap().size;
+        a.hud.chrome_state.scale = 1.3;
+        let big = a.gumball_widget(0).unwrap().size;
+        assert!((big / one - 1.3).abs() < 1e-9, "{one} {big}");
+    }
+
     /// The Gumball moves an exact solid exactly: a typed 3 on the X arrow composes a
     /// translation into its recipe (still 3 OCCT faces), as one Undo step.
     #[test]
@@ -11627,6 +15551,7 @@ mod control_points {
         typed(&mut a, "Line\n0,0,0\n4,0,0\n");
         a.scene.selected = vec![0];
         typed(&mut a, "PointsOn\n");
+        a.scene.selected.clear(); // today's PointsOn keeps the selection; these tests work on the points alone
         a
     }
 
@@ -11651,7 +15576,6 @@ mod control_points {
         let mut a = top_line();
         let id = a.scene.doc.objects[0].id;
         assert_eq!(a.points_on, vec![id]);
-        assert!(a.scene.selected.is_empty(), "PointsOn deselects the object");
         a.sync();
         assert!(a.hud.marks.points.len() >= 2, "the points are drawn");
         let (x, y) = at(&a, [4.0, 0.0, 0.0]);
@@ -11691,6 +15615,7 @@ mod control_points {
         assert_eq!(auth.doc.object(id).unwrap().geometry.class, "ON_PolyCurve");
         a.scene.selected = vec![0];
         typed(&mut a, "PointsOn\n");
+        a.scene.selected.clear(); // today's PointsOn keeps the selection; these tests work on the points alone
         a.sync();
         let gpu = crate::render::Gpu::new(None, crate::render::Gpu::instance()).expect("GPU");
         let mut overlay = crate::ui::Overlay::new(&gpu, crate::render::UI_FORMAT).unwrap();
@@ -11733,7 +15658,8 @@ mod control_points {
                 "no polygon over the line"
             );
         }
-        for (p, q) in [(-6.0, 0.0), (6.0, 12.0)] {
+        // (y = 9..12 lies under the Top title chip, which covers geometry as today's does.)
+        for (p, q) in [(-6.0, 0.0), (6.0, 9.0)] {
             assert_eq!(
                 lit([-30.0, p, 0.0], [-30.0, q, 0.0]),
                 0,
@@ -11769,6 +15695,12 @@ mod control_points {
         typed(&mut a, "Line\n0,-6,0\n8,-6,0\n");
         a.scene.selected = vec![0, 1];
         typed(&mut a, "PointsOn\n");
+        a.scene.selected.clear(); // today's PointsOn keeps the selection; these tests work on the points alone
+                                  // Frame what is drawn (the curve and the line), so the 8 mm polygon spans enough
+                                  // pixels for several 4 px dashes at the viewport's field of view.
+        a.scene.views[0]
+            .camera
+            .zoom_extents([0.0, -6.0, 0.0], [8.0, 8.0, 0.0]);
         a.sync();
         let gpu = crate::render::Gpu::new(None, crate::render::Gpu::instance()).expect("GPU");
         let mut overlay = crate::ui::Overlay::new(&gpu, crate::render::UI_FORMAT).unwrap();
@@ -11805,8 +15737,8 @@ mod control_points {
         let mut runs = vec![];
         let (mut on, mut len) = (None, 0);
         for k in (x0 as i32 + 8)..(x as i32 - 8) {
-            let p = get(k as f64, y0);
-            let lit = p[3] > 0;
+            // A polygon on a half-pixel row rasterises on one of its two neighbours.
+            let lit = get(k as f64, y0.floor())[3] > 0 || get(k as f64, y0.ceil())[3] > 0;
             if Some(lit) == on {
                 len += 1;
             } else {
@@ -11817,9 +15749,11 @@ mod control_points {
                 len = 1;
             }
         }
-        assert!(runs.len() >= 4, "dashes and gaps: {runs:?}");
+        // The scan starts at an arbitrary dash phase, so its first run is a cut-off piece
+        // (the last one is never pushed); every whole run in between is measured.
+        assert!(runs.len() >= 5, "dashes and gaps: {runs:?}");
         assert!(
-            runs.iter().all(|r| (2..=6).contains(r)),
+            runs[1..].iter().all(|r| (2..=6).contains(r)),
             "4 px dashes and gaps: {runs:?}"
         );
         // The degree-1 line: its points are drawn, its polygon is not.
@@ -12158,6 +16092,7 @@ mod control_points {
         let id = a.scene.doc.objects[0].id;
         a.scene.selected = vec![0];
         typed(&mut a, "PointsOn\n");
+        a.scene.selected.clear(); // today's PointsOn keeps the selection; these tests work on the points alone
         assert_eq!(a.points_on, vec![id]);
         assert_eq!(a.control_points(&id).len(), 9);
         assert_eq!(a.control_polygon(&id).len(), 6, "3 rows and 3 columns");
@@ -12191,6 +16126,7 @@ mod control_points {
         let k = a.scene.doc.objects.len() as u32 - 1;
         a.scene.selected = vec![k];
         typed(&mut a, "PointsOn\n");
+        a.scene.selected.clear(); // today's PointsOn keeps the selection; these tests work on the points alone
         assert!(a.points_on.is_empty(), "{:?}", a.hud.cmd.transcript());
         assert!(a
             .hud
@@ -12258,6 +16194,7 @@ mod control_points {
         let count = a.history.authority.as_ref().unwrap().doc.undo_count();
         a.scene.selected = vec![0];
         typed(&mut a, "PointsOn\n");
+        a.scene.selected.clear(); // today's PointsOn keeps the selection; these tests work on the points alone
         assert_eq!(a.control_points(&id).len(), 9);
         assert_eq!(a.control_polygon(&id).len(), 6);
         for (k, h) in before.cvs.chunks_exact(4).enumerate() {
@@ -12489,6 +16426,39 @@ mod control_points {
 mod typed_selection {
     use super::tests::{four_views, typed};
     use super::*;
+
+    /// I-F8: the open/closed surface filters classify breps the host made without an
+    /// exact master (here: Plane, Box) from their trim-loop topology, instead of
+    /// silently skipping them as "closedness unknown".
+    #[test]
+    fn open_and_closed_filters_classify_master_less_breps() {
+        let mut a = four_views();
+        typed(&mut a, "Plane\n0,0,0\n2,2,0\n");
+        typed(&mut a, "Box\n20,0,0\n22,2,0\n2\n");
+        // With OCCT the box is an exact recipe solid; without, a master-less brep.
+        assert!(
+            matches!(
+                &a.scene.doc.objects[1].geometry,
+                Geometry::Brep { faces, .. } if faces.len() == 6
+            ) || (cfg!(feature = "exact")
+                && matches!(&a.scene.doc.objects[1].geometry, Geometry::Solid(_)))
+        );
+        let sel = |a: &mut App, c: &str| {
+            a.scene.selected.clear();
+            typed(a, &format!("{c}\n"));
+            a.scene.selected.clone()
+        };
+        assert_eq!(sel(&mut a, "SelOpenSrf"), vec![0]);
+        assert_eq!(sel(&mut a, "SelClosedSrf"), Vec::<u32>::new());
+        assert_eq!(sel(&mut a, "SelClosedPolysrf"), vec![1]);
+        assert_eq!(sel(&mut a, "SelOpenPolysrf"), Vec::<u32>::new());
+        assert!(!a
+            .hud
+            .cmd
+            .transcript()
+            .iter()
+            .any(|l| l.contains("could not be read")));
+    }
 
     /// Lines 0 (0,0)-(4,0) and 1 (2,3)-(6,3) in the Top view.
     fn two_lines() -> App {
@@ -12744,6 +16714,22 @@ mod exchange {
         }
         assert!(bad.is_empty(), "enabled rows still marked: {bad:?}");
         assert!(todo > 0, "unbuilt rows keep their mark");
+        // MEASURED today: Tools > Preferences, Extensions, and Scripting is greyed (its
+        // `options` key is a toolbar-only action there), although `options` runs here.
+        let tools = menus(&keys)
+            .unwrap()
+            .into_iter()
+            .find(|(t, _)| t == "Tools")
+            .unwrap()
+            .1;
+        let row = tools
+            .iter()
+            .find(|r| {
+                r.label()
+                    .starts_with("Preferences, Extensions, and Scripting")
+            })
+            .expect("the row is in Tools");
+        assert!(!row.enabled(), "greyed as today: {row:?}");
     }
 
     /// What reports the selection; SetObjectName, ChangeLayer and ChangeToCurrentLayer
@@ -12753,7 +16739,11 @@ mod exchange {
         let mut a = app();
         typed(&mut a, "Line\n0,0,0\n4,0,0\n");
         typed(&mut a, "What\n");
-        assert!(last(&a).contains("select objects first"), "{}", last(&a));
+        assert_eq!(
+            a.prompt(),
+            "Select objects for displaying detailed object properties:"
+        );
+        typed(&mut a, "\u{1b}");
         typed(&mut a, "SelAll\n");
         typed(&mut a, "What\n");
         let w = last(&a);
@@ -12846,7 +16836,9 @@ mod exchange {
         typed(&mut a, "Line\n0,0,0\n4,0,0\n");
         let stl = scratch("x.stl");
         typed(&mut a, &format!("Export {}\n", stl.display()));
-        assert!(last(&a).contains("select objects first"), "{}", last(&a));
+        // Nothing selected: today's first step asks for the objects.
+        assert_eq!(a.prompt(), "Select objects to export:");
+        typed(&mut a, "\u{1b}");
         typed(&mut a, "SelAll\n");
         typed(&mut a, &format!("Export {}\n", stl.display()));
         assert!(
@@ -13035,7 +17027,9 @@ mod exchange {
             for ext in ["3dm", "narwhal"] {
                 let path = scratch(&format!("exact-tree.{ext}"));
                 typed(&mut a, &format!("SaveAs {}\n", path.display()));
-                assert!(last(&a).starts_with("Saved"), "{}", last(&a));
+                // RT-07: a .3dm is an interchange copy, a .narwhal the document's own file.
+                let said = if ext == "3dm" { "Exported" } else { "Saved" };
+                assert!(last(&a).starts_with(said), "{}", last(&a));
                 let disk = if ext == "3dm" {
                     let raw_disk = narwhal_host_document::Document::open_3dm(&path).unwrap();
                     assert!(
@@ -13057,6 +17051,11 @@ mod exchange {
                 );
                 let mut expected_attrs = original.attributes.clone();
                 expected_attrs.base = loaded.attributes.base.clone();
+                // MEASURED today's Open (model.assign_app_names): an unnamed
+                // polysurface is shown as Polysurface1; the file keeps its own name.
+                if original.attributes.name.is_empty() {
+                    expected_attrs.name = "Polysurface1".into();
+                }
                 assert_eq!(loaded.attributes, expected_attrs);
                 assert_eq!(
                     loaded.geometry.recipe(),
@@ -13151,20 +17150,41 @@ mod exchange {
             let o = doc(&b).object(id).expect("legacy archive retained");
             assert_eq!(o.geometry, archived.geometry);
             assert_eq!(o.attributes, archived.attributes);
-            assert!(o.master.is_none(), "no fabricated/faceted exact master");
-            let said = b
-                .hud
-                .cmd
-                .transcript()
-                .iter()
-                .find(|line| line.contains("without an exact master"))
-                .expect("named refusal line");
-            assert!(
-                said.contains(label)
-                    && said.contains(reason)
-                    && said.contains("without an exact master"),
-                "{said}"
-            );
+            if recipe.is_none() {
+                // bridge.rehydrate_document: a recorded master with no recipe falls back
+                // to adoption from the object's own exact faces -- restored, not lost.
+                let m = o.master.as_ref().expect("adopted from its own faces");
+                assert!(
+                    m.summary["face_types"].get("PLANE").is_some(),
+                    "{:?}",
+                    m.summary
+                );
+                assert!(
+                    !b.hud
+                        .cmd
+                        .transcript()
+                        .iter()
+                        .any(|l| l.contains("without an exact master")),
+                    "{:?}",
+                    b.hud.cmd.transcript()
+                );
+                let _ = reason;
+            } else {
+                assert!(o.master.is_none(), "no fabricated/faceted exact master");
+                let said = b
+                    .hud
+                    .cmd
+                    .transcript()
+                    .iter()
+                    .find(|line| line.contains("without an exact master"))
+                    .expect("named refusal line");
+                assert!(
+                    said.contains(label)
+                        && said.contains(reason)
+                        && said.contains("without an exact master"),
+                    "{said}"
+                );
+            }
             assert!(!doc(&b).is_modified() && !doc(&b).can_undo());
         }
     }
@@ -13221,7 +17241,29 @@ mod exchange {
         typed(&mut a, &format!("Open {}\n", path.display()));
         assert_eq!(doc(&a).object_ids(), disk.object_ids());
         for id in disk.object_ids() {
-            assert_eq!(doc(&a).object(*id).unwrap(), disk.object(*id).unwrap());
+            // Today's Open: geometry exactly as the file has it; an unnamed object gets
+            // an app name; a plain brep/extrusion is adopted as an exact master.
+            let (got, want) = (doc(&a).object(*id).unwrap(), disk.object(*id).unwrap());
+            assert_eq!(got.geometry, want.geometry);
+            let mut attrs = want.attributes.clone();
+            if attrs.name.is_empty() {
+                assert!(!got.attributes.name.is_empty(), "{id:?} is named on open");
+                attrs.name = got.attributes.name.clone();
+            }
+            assert_eq!(got.attributes, attrs);
+            if want.master.is_none()
+                && matches!(want.geometry.class.as_str(), "ON_Brep" | "ON_Extrusion")
+                && want.geometry.user_string(hd::MASTER_KEY).is_none()
+                && want.geometry.recipe().is_none()
+                && got.master.is_none()
+            {
+                assert_eq!(
+                    want.geometry.user_string(hd::DOCUMENT_FORM_KEY),
+                    Some("triangulated"),
+                    "{id:?}: only a triangulated stand-in is left without a master: {:?}",
+                    a.hud.cmd.transcript()
+                );
+            }
         }
         assert!(!doc(&a).is_modified() && !doc(&a).can_undo());
         let expected_missing = disk
@@ -13271,7 +17313,8 @@ mod exchange {
         a.history.add(&mut a.scene.doc, solid).unwrap();
         let file = scratch("fillet.3dm");
         typed(&mut a, &format!("Save {}\n", file.display()));
-        assert!(last(&a).starts_with("Saved"), "{}", last(&a));
+        // RT-07: a .3dm is always an interchange copy (written exactly as a save).
+        assert!(last(&a).starts_with("Exported"), "{}", last(&a));
 
         let mut b = app();
         typed(&mut b, &format!("Open {}\n", file.display()));
@@ -13328,6 +17371,29 @@ mod exchange {
 mod preferences {
     use super::tests::{app, typed};
 
+    /// An unwritable preferences file is reported once per session, not on every
+    /// event (run6 realenv/prefs_unwritable showed it ~25 times over real feedback).
+    #[test]
+    fn unwritable_prefs_warn_once() {
+        let dir = std::env::temp_dir().join(format!("nh-app-prefs-ro-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // A directory where the file belongs: every write fails, even as root.
+        let f = dir.join("preferences.json");
+        std::fs::create_dir_all(&f).unwrap();
+        let mut a = app();
+        a.load_prefs(f.clone());
+        for _ in 0..4 {
+            a.hud.toggle("ortho");
+            typed(&mut a, "\u{1b}");
+            a.wait_for_prefs_writer();
+            typed(&mut a, "\u{1b}");
+        }
+        let said = a.hud.cmd.transcript().join("\n");
+        let n = said.matches("could not be written").count();
+        assert_eq!(n, 1, "{said}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A real session's settings live in the preferences file: changes are written
     /// back (other keys kept) and the next session starts with them.
     #[test]
@@ -13345,6 +17411,7 @@ mod preferences {
         a.osnap.set(narwhal_host_snaps::Mode::Near, true);
         // The next update writes the change (no explicit save needed).
         typed(&mut a, "\u{1b}");
+        a.wait_for_prefs_writer();
         let text = std::fs::read_to_string(&f).unwrap();
         let data: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(data["ortho"], true, "{text}");
@@ -13424,8 +17491,137 @@ mod preferences {
 }
 
 #[cfg(test)]
+mod view_preferences {
+    use super::tests::mono;
+    use super::*;
+    use crate::document::Document;
+    use narwhal_host_chrome::content::MenuRow;
+    use narwhal_host_chrome::Target;
+    use narwhal_ui_core::theme::ThemeId;
+
+    /// View > Theme, Interface Scale and Show Unavailable clicked through the real
+    /// chrome: each applies at once (theme of every paint, chrome scale, hidden
+    /// tools) and is saved under today's shared keys, which the next session reads.
+    #[test]
+    fn view_menu_preferences_apply_live_and_persist() {
+        crate::ui::TEST_THEME.with(|c| c.set(Some(ThemeId::Light)));
+        let dir = std::env::temp_dir().join(format!("nh-view-prefs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("preferences.json");
+        std::fs::write(&f, br#"{"gumball":false}"#).unwrap();
+        let (w, h) = (1920u32, 1048u32);
+        let mut a = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        a.width = w;
+        a.hud.follow_interface_scale = true;
+        a.enable_chrome().unwrap();
+        a.load_prefs(f.clone());
+        a.resize(w, h);
+        let at = |a: &App, t: &Target| {
+            let q = a
+                .hud
+                .chrome
+                .as_ref()
+                .unwrap()
+                .frame()
+                .rect_of(t)
+                .unwrap_or_else(|| panic!("{t:?} not drawn"));
+            ((q[0] + q[2]) / 2.0, h as f64 - (q[1] + q[3]) / 2.0)
+        };
+        // The host's pointer route (main.rs hands window presses to `chrome_input`).
+        let press = |a: &mut App, x: f64, y: f64| {
+            a.chrome_input(ChromeInput::PointerDown {
+                x,
+                y,
+                button: narwhal_host_chrome::PointerButton::Left,
+            });
+        };
+        // Opens View > `sub` (None: the row itself) and clicks row `pick`.
+        let choose = |a: &mut App, row: usize, pick: Option<usize>| {
+            let view = a
+                .hud
+                .chrome
+                .as_ref()
+                .unwrap()
+                .menus()
+                .iter()
+                .position(|(t, _)| t == "View")
+                .unwrap();
+            a.hud.encode(w, h, &mut mono).unwrap();
+            let (x, y) = at(a, &Target::MenuTitle(view));
+            press(a, x, y);
+            a.hud.encode(w, h, &mut mono).unwrap();
+            let (x, y) = at(a, &Target::MenuRow(vec![view, row]));
+            press(a, x, y);
+            if let Some(k) = pick {
+                a.hud.encode(w, h, &mut mono).unwrap();
+                let (x, y) = at(a, &Target::MenuRow(vec![view, row, k]));
+                press(a, x, y);
+            }
+            a.hud.encode(w, h, &mut mono).unwrap();
+        };
+        let sep = {
+            let c = a.hud.chrome.as_ref().unwrap();
+            let rows = &c.menus().iter().find(|(t, _)| t == "View").unwrap().1;
+            rows.iter().position(|r| *r == MenuRow::Separator).unwrap()
+        };
+        let saved = || -> serde_json::Value {
+            serde_json::from_str(&std::fs::read_to_string(&f).unwrap()).unwrap()
+        };
+        assert_eq!(a.hud.chrome_state.scale, 1.0, "Automatic at 1920 x 1048");
+
+        choose(&mut a, sep + 1, Some(1));
+        assert_eq!(crate::ui::theme(), ThemeId::Dark, "Dark applies at once");
+        assert_eq!(a.hud.chrome_state.theme, ThemeId::Dark);
+        assert_eq!(saved()["theme"], "dark");
+        assert_eq!(saved()["gumball"], false, "other keys kept");
+
+        choose(&mut a, sep + 2, Some(6)); // 150%
+        assert_eq!(a.hud.chrome_state.scale, 1.5, "the scale applies at once");
+        assert_eq!(saved()["interface_scale"], 150);
+        let v = narwhal_host_chrome::Chrome::regions(w, h, 1.5).viewport;
+        assert_eq!(
+            // The panes stand PANE_GAP (unscaled) inside the viewport region.
+            a.scene.area[0],
+            v[0] + crate::viewchrome::PANE_GAP,
+            "viewports re-laid for the new chrome"
+        );
+
+        let all = a.hud.chrome.as_ref().unwrap().toolbar_tabs()[0].1.len();
+        choose(&mut a, sep + 3, None);
+        assert!(!a.hud.show_unavailable);
+        assert_eq!(saved()["show_unavailable"], false);
+        let c = a.hud.chrome.as_ref().unwrap();
+        assert!(
+            c.toolbar_tabs()[0].1.len() < all,
+            "unavailable tools hidden"
+        );
+
+        // The next session starts with all three.
+        crate::ui::TEST_THEME.with(|c| c.set(Some(ThemeId::Light)));
+        let mut b = App::new(Scene::new(Document::default(), 10.0, 10.0), Mode::Shaded, h);
+        b.hud.follow_interface_scale = true;
+        b.enable_chrome().unwrap();
+        b.load_prefs(f.clone());
+        b.resize(w, h);
+        assert_eq!(b.hud.chrome_state.scale, 1.5);
+        assert!(!b.hud.show_unavailable);
+        assert!(!b.hud.chrome.as_ref().unwrap().show_unavailable());
+        assert_eq!(
+            crate::ui::resolve_theme(None, saved()["theme"].as_str()),
+            ThemeId::Dark,
+            "the saved theme is what the next start resolves"
+        );
+        crate::ui::TEST_THEME.with(|c| c.set(None));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[cfg(test)]
 mod host_gaps {
-    use super::tests::{app, last, typed};
+    #[cfg(feature = "exact")]
+    use super::tests::last;
+    use super::tests::{app, typed};
     use crate::authority as au;
     use narwhal_host_document as hd;
 
@@ -13472,8 +17668,9 @@ mod host_gaps {
             assert!(held > 0, "{}: {:?}", src.display(), a.hud.cmd.transcript());
             let out = dir.join(format!("out{k}.3dm"));
             typed(&mut a, &format!("SaveAs {}\n", out.display()));
+            // RT-07: a .3dm is always an interchange copy.
             assert!(
-                last(&a).starts_with("Saved "),
+                last(&a).starts_with("Exported "),
                 "{}: {}",
                 src.display(),
                 last(&a)
@@ -13518,13 +17715,14 @@ mod host_gaps {
         a.sync();
         let base = dir.join("base.3dm");
         typed(&mut a, &format!("SaveAs {}\n", base.display()));
-        assert!(last(&a).starts_with("Saved "), "{}", last(&a));
+        // RT-07: a .3dm is always an interchange copy.
+        assert!(last(&a).starts_with("Exported "), "{}", last(&a));
         let mut a = app();
         typed(&mut a, &format!("Open {}\n", base.display()));
         typed(&mut a, &format!("Move\n{bx}\n\n0,0,0\n5,0,0\n"));
         let out = dir.join("moved.3dm");
         typed(&mut a, &format!("SaveAs {}\n", out.display()));
-        assert!(last(&a).starts_with("Saved "), "{}", last(&a));
+        assert!(last(&a).starts_with("Exported "), "{}", last(&a));
         let (before, after) = (
             hd::testing::records(&base).unwrap().tables,
             hd::testing::records(&out).unwrap().tables,
@@ -13970,7 +18168,16 @@ mod helper_acceptance;
 #[cfg(test)]
 mod chrome_availability;
 #[cfg(test)]
+#[path = "app/console_parity_tests.rs"]
+mod console_parity_tests;
+#[cfg(test)]
 mod curve_producers;
+#[cfg(test)]
+#[path = "app/delete_key_tests.rs"]
+mod delete_key_tests;
 #[cfg(test)]
 #[path = "app/intake_cancel_tests.rs"]
 mod intake_cancel_tests;
+#[cfg(test)]
+#[path = "app/prompt_leak_tests.rs"]
+mod prompt_leak_tests;

@@ -9,7 +9,7 @@
 //! fitted on its own by interpolation with its one-sided end tangents imposed, checked
 //! against the TRUE offset, and the clamped cubic pieces are joined with triple knots.
 //!
-//! The arithmetic is `offset.py`'s, with Python float semantics, and rhino3dm's calls are the
+//! The arithmetic is the retired `offset.py`'s, with Python float semantics, and rhino3dm's calls are the
 //! openNURBS ports in `offset` and `nurbs_trim`, so the result is bit-identical to the Python
 //! route on rhino3dm 8.35.0 Linux x86_64. Anything not decided is Declined, and the host
 //! refuses the offset by name.

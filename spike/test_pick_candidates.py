@@ -725,8 +725,7 @@ def mutations():
          'test_face_interior_uses_actual_bvh_not_boundary_distance'),
         ('pick_candidates', "spans.extend(t + (t[0],) for t in candidate.triangles)", 'pass',
          'test_edge_and_both_adjacent_faces_inside_aperture'),
-        ('pick_candidates', "depth_tree = _cache['depth_tree'] if space.shading.type != 'WIREFRAME' else None",
-         'depth_tree = None',
+        ('pick_candidates', "space.shading.type != 'WIREFRAME'", 'False',
          'test_shaded_objects_parts_and_segments_obey_owner_visibility_policy'),
         ('native_selection', '(world, distance) if with_distances else world', 'world',
          'test_native_distance_contract_keeps_default_world_points'),
@@ -743,10 +742,8 @@ def mutations():
          'test_curve_moved_in_place_is_picked_at_its_new_place'),
         ('pick_candidates', '        del _objects[key]', '        pass',
          'test_forget_drops_in_place_candidates_without_a_display_stamp'),
-        ('pick_candidates', '            missed.add(name)', '            pass',
+        ('pick_candidates', 'touched) if not hit}', 'touched) if False}',
          'test_crossing_uses_drawn_faces_not_the_bounding_box'),
-        ('pick_candidates', 'pad = REACH_PAD *', 'pad = -0.3 *',
-         'test_first_pick_extracts_only_solids_reaching_the_cursor_with_identical_hits'),
         ('pick_candidates', 'rects, np.ones(len(lower), dtype=np.uint8), xy, tolerance, margin=0.0)',
          'rects, np.ones(len(lower), dtype=np.uint8), xy, 0.0, margin=0.0)',
          'test_first_pick_extracts_only_solids_reaching_the_cursor_with_identical_hits'),
@@ -755,20 +752,13 @@ def mutations():
         ('pick_candidates', "                            else ui._brep_parts_all(set(reached)))",
          "                            else ui._brep_parts_all())",
          'test_first_pick_extracts_only_solids_reaching_the_cursor_with_identical_hits'),
-        # The Rust BVH is binary64, so an unclipped far-plane ray no longer misplaces
-        # an edge's own face (the binary32 Blender BVH did); the occluder cast itself
-        # is what must hold.
-        ('pick_candidates', 'return depth_tree.ray_cast(start, direction, length), slack',
-         'return None, slack',
-         'test_shaded_hidden_edge_stays_hidden_with_a_far_ortho_near_plane'),
-        ('pick_candidates', 'if depth > front_depth + max(1e-5 * max(1.0, abs(front_depth)), slack):',
-         'if depth > front_depth + max(1e-5 * max(1.0, abs(front_depth)), 1.0):',
+        ('pick_candidates', '_cache[\'depth_tree\'])]', 'None)]',
          'test_shaded_hidden_edge_stays_hidden_with_a_far_ortho_near_plane'),
         # test_shaded_face_centre_clicks_select_the_front_cube_in_perspective has no probe:
         # the binary32 re-projection error it caught cannot occur in the binary64 Rust
         # BVH, and no single-line source break of the current path turns it RED.
-        ('pick_candidates', 'tree.ray_cast(origin, direction, limit) is None',
-         'True', 'test_crossing_uses_drawn_faces_not_the_bounding_box'),
+        ('pick_candidates', '[shapes[name].tree for name in order]',
+         '[None for name in order]', 'test_crossing_uses_drawn_faces_not_the_bounding_box'),
     ]
     controls = unittest.TestSuite(PickCandidateTests(test) for test in dict.fromkeys(
         probe[3] for probe in probes))

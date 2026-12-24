@@ -1,8 +1,10 @@
 //! Host-retired C-ABI coverage for line, polyline and polycurve uniform sampling.
 //!
-//! Replaces the large random/subprocess FFI loops previously in
-//! `spike/test_{line,polyline,polycurve}_samples.py` and the duplicate gate probes in
-//! `spike/test_pure_core_{line,polyline,polycurve}_samples_gate.py`.
+//! Replaces the retired `spike/test_{line,polyline,polycurve}_samples.py` (random sweeps,
+//! malformed calls) and `spike/test_pure_core_{line,polyline,polycurve}_samples_gate.py`.
+//! The SDK's own `PointAt` bits are frozen in `sample_witnesses.rs`; the expected values here
+//! are computed independently of the library.
+use narwhal_pure_core::detmath::DetMath;
 use narwhal_pure_core::line_samples::{
     narwhal_pure_core_line_samples, narwhal_pure_core_polycurve_samples,
     narwhal_pure_core_polyline_samples, MAX_INTERVALS,
@@ -21,6 +23,9 @@ const POLYLINE_CURVE_UUID: [u8; 16] = [
 ];
 const NURBS_CURVE_UUID: [u8; 16] = [
     0xdd, 0xd4, 0xd7, 0x4e, 0x47, 0xe9, 0xd3, 0x11, 0xbf, 0xe5, 0x00, 0x10, 0x83, 0x01, 0x22, 0xf0,
+];
+const ARC_CURVE_UUID: [u8; 16] = [
+    0x2a, 0xbe, 0x33, 0xcf, 0xb4, 0x09, 0xd4, 0x11, 0xbf, 0xfb, 0x00, 0x10, 0x83, 0x01, 0x22, 0xf0,
 ];
 const POLY_CURVE_UUID: [u8; 16] = [
     0xe0, 0xd4, 0xd7, 0x4e, 0x47, 0xe9, 0xd3, 0x11, 0xbf, 0xe5, 0x00, 0x10, 0x83, 0x01, 0x22, 0xf0,
@@ -69,6 +74,20 @@ fn build_line_record(from: [f64; 3], to: [f64; 3], t0: f64, t1: f64) -> Vec<u8> 
     }
     payload.extend(3i32.to_le_bytes());
     frame_object(&LINE_CURVE_UUID, &payload)
+}
+
+/// An `ON_ArcCurve` record: the plane, radius, three legacy points, angles and domain.
+fn build_arc_record(arc: &ArcCase) -> Vec<u8> {
+    let [o, x, y, z] = [arc.origin, arc.x, arc.y, arc.z];
+    let d = -(z[0] * o[0] + z[1] * o[1] + z[2] * o[2]);
+    let mut payload = vec![0x10];
+    let values = [o, x, y, z, z].concat().into_iter();
+    let tail = [arc.angle.0, arc.angle.1, arc.domain.0, arc.domain.1];
+    for v in values.chain([d, arc.radius]).chain([0.0; 9]).chain(tail) {
+        payload.extend(v.to_le_bytes());
+    }
+    payload.extend(3i32.to_le_bytes());
+    frame_object(&ARC_CURVE_UUID, &payload)
 }
 
 fn build_polyline_record(points: &[[f64; 3]], params: &[f64]) -> Vec<u8> {
@@ -230,7 +249,7 @@ fn line_samples_scales_signed_zero_and_shifted_domains() {
 
 #[test]
 fn line_samples_neg_zero_end_past_t1_by_one_ulp() {
-    // Witness from spike/test_line_samples.py: T0 + span * 3 / 3 rounds one ulp past T1,
+    // Witness from the retired spike/test_line_samples.py: T0 + span * 3 / 3 rounds one ulp past T1,
     // so s > 1 and (1 - s) * 0.0 is -0.0; the last sample keeps the end's -0.0.
     let line = [
         21746754.257355727,
@@ -924,4 +943,365 @@ fn polyline_samples_seeded_scale_and_domain_sweep() {
         total_points += n + 1;
     }
     assert!(total_points > 7_000);
+}
+
+struct Rng(u64);
+
+impl Rng {
+    fn unit(&mut self) -> f64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (self.0 >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    fn range(&mut self, low: f64, high: f64) -> f64 {
+        low + (high - low) * self.unit()
+    }
+
+    fn below(&mut self, count: usize) -> usize {
+        (self.unit() * count as f64) as usize
+    }
+
+    /// Coordinates in `-scale..scale`, some of them a signed zero.
+    fn point(&mut self, scale: f64) -> [f64; 3] {
+        std::array::from_fn(|_| match self.below(20) {
+            0 => 0.0,
+            1 => -0.0,
+            _ => self.range(-1.0, 1.0) * scale,
+        })
+    }
+
+    fn domain(&mut self) -> (f64, f64) {
+        let t0 = [0.0, -0.0, self.range(-50.0, 50.0)][self.below(3)];
+        (t0, t0 + [1.0, self.range(1e-3, 30.0)][self.below(2)])
+    }
+
+    fn arc(&mut self, scale: f64) -> ArcCase {
+        let unit = |v: [f64; 3]| {
+            let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            v.map(|c| c / length)
+        };
+        let cross = |a: [f64; 3], b: [f64; 3]| {
+            [
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+            ]
+        };
+        let x = unit([
+            self.range(0.2, 1.0),
+            self.range(-1.0, 1.0),
+            self.range(-1.0, 1.0),
+        ]);
+        let z = unit(cross(x, [self.range(-0.1, 0.1), 0.3, 1.0]));
+        let full = 2.0 * std::f64::consts::PI;
+        let start = self.range(-full, full);
+        let angle = match self.below(4) {
+            0 => (0.0, full),
+            1 => (-full, 0.0), // a reversed circle
+            _ => (start, start + self.range(0.05, full)),
+        };
+        ArcCase {
+            origin: self.point(scale),
+            x,
+            y: cross(z, x),
+            z,
+            radius: self.range(0.05, 1.0) * scale,
+            angle,
+            domain: self.domain(),
+        }
+    }
+
+    fn segment(&mut self, scale: f64, depth: usize) -> Segment {
+        match self.below(if depth < 2 { 11 } else { 10 }) {
+            0 | 1 => Segment::Line(self.point(scale), self.point(scale), self.domain()),
+            2 | 3 => {
+                let points: Vec<_> = (0..2 + self.below(5)).map(|_| self.point(scale)).collect();
+                let params = self.params(points.len());
+                Segment::Polyline(points, params)
+            }
+            4..=6 => Segment::Arc(self.arc(scale)),
+            7..=9 => {
+                let rational = self.below(2) == 0;
+                let cvs = (0..[3, 4, 6][self.below(3)])
+                    .map(|_| {
+                        let w = if rational { self.range(0.3, 2.0) } else { 1.0 };
+                        (self.point(scale), w)
+                    })
+                    .collect();
+                Segment::Bezier(cvs, rational, self.domain())
+            }
+            _ => self.polycurve(scale, depth + 1),
+        }
+    }
+
+    /// Increasing parameters with uneven steps, as Split and Join leave them.
+    fn params(&mut self, count: usize) -> Vec<f64> {
+        let mut t = [0.0, -0.0, self.range(-1e4, 1e4)][self.below(3)];
+        let mut params = vec![t];
+        for _ in 1..count {
+            t += [1.0, self.range(1e-2, 30.0)][self.below(2)];
+            params.push(t);
+        }
+        params
+    }
+
+    fn polycurve(&mut self, scale: f64, depth: usize) -> Segment {
+        let segments: Vec<_> = (0..1 + self.below(6))
+            .map(|_| self.segment(scale, depth))
+            .collect();
+        // One in four keeps its only segment's own domain, where no map is applied.
+        let params = if segments.len() == 1 && self.below(4) == 0 {
+            let (t0, t1) = segments[0].domain();
+            vec![t0, t1]
+        } else {
+            self.params(segments.len() + 1)
+        };
+        Segment::Poly(params, segments)
+    }
+}
+
+struct ArcCase {
+    origin: [f64; 3],
+    x: [f64; 3],
+    y: [f64; 3],
+    z: [f64; 3],
+    radius: f64,
+    angle: (f64, f64),
+    domain: (f64, f64),
+}
+
+impl ArcCase {
+    /// Centre + radius * (cos, sin) at the angle the domain maps `t` to.
+    fn point(&self, t: f64) -> [f64; 3] {
+        let (t0, t1) = self.domain;
+        let u = if t == t1 { 1.0 } else { (t - t0) / (t1 - t0) };
+        let angle = (1.0 - u) * self.angle.0 + u * self.angle.1;
+        let (c, s) = (angle.dcos(), angle.dsin());
+        std::array::from_fn(|k| self.origin[k] + self.radius * (c * self.x[k] + s * self.y[k]))
+    }
+}
+
+enum Segment {
+    Line([f64; 3], [f64; 3], (f64, f64)),
+    Polyline(Vec<[f64; 3]>, Vec<f64>),
+    Arc(ArcCase),
+    /// Control points with weights, whether the record is rational, and the domain.
+    Bezier(Vec<([f64; 3], f64)>, bool, (f64, f64)),
+    Poly(Vec<f64>, Vec<Segment>),
+}
+
+impl Segment {
+    fn domain(&self) -> (f64, f64) {
+        match self {
+            Segment::Line(_, _, d) | Segment::Bezier(_, _, d) => *d,
+            Segment::Arc(arc) => arc.domain,
+            Segment::Polyline(_, t) | Segment::Poly(t, _) => (t[0], t[t.len() - 1]),
+        }
+    }
+
+    fn record(&self) -> Vec<u8> {
+        match self {
+            Segment::Line(from, to, (t0, t1)) => build_line_record(*from, *to, *t0, *t1),
+            Segment::Polyline(points, params) => build_polyline_record(points, params),
+            Segment::Arc(arc) => build_arc_record(arc),
+            Segment::Bezier(cvs, rational, (t0, t1)) => {
+                let degree = cvs.len() - 1;
+                let knots = [vec![*t0; degree], vec![*t1; degree]].concat();
+                let homogeneous: Vec<_> = cvs
+                    .iter()
+                    .map(|(p, w)| [p[0] * w, p[1] * w, p[2] * w, *w])
+                    .collect();
+                build_nurbs_record(cvs.len() as i32, *rational, &knots, &homogeneous)
+            }
+            Segment::Poly(params, segments) => {
+                let records: Vec<_> = segments.iter().map(Segment::record).collect();
+                build_polycurve_record(params, &records)
+            }
+        }
+    }
+
+    /// The point at `t`, and whether every bit of it is determined: lines and polylines are
+    /// a few plain operations, arcs and Beziers are compared within a rounding tolerance.
+    fn expected(&self, t: f64) -> ([f64; 3], bool) {
+        match self {
+            Segment::Line(from, to, (t0, t1)) => {
+                (expected_line_point(*from, *to, *t0, *t1, t), true)
+            }
+            Segment::Polyline(points, params) => (expected_polyline_point(points, params, t), true),
+            Segment::Arc(arc) => (arc.point(t), false),
+            Segment::Bezier(cvs, _, (t0, t1)) => {
+                // Bernstein form; the library runs de Boor's algorithm on the knots.
+                let (u, v) = ((t - t0) / (t1 - t0), (t1 - t) / (t1 - t0));
+                let degree = cvs.len() - 1;
+                let (mut sum, mut weight, mut binomial) = ([0.0; 3], 0.0, 1.0);
+                for (i, (p, w)) in cvs.iter().enumerate() {
+                    let powers = [u].repeat(i).into_iter().chain([v].repeat(degree - i));
+                    let b = binomial * powers.product::<f64>() * w;
+                    weight += b;
+                    for k in 0..3 {
+                        sum[k] += b * p[k];
+                    }
+                    binomial = binomial * (degree - i) as f64 / (i + 1) as f64;
+                }
+                (sum.map(|c| c / weight), false)
+            }
+            Segment::Poly(params, segments) => {
+                // The last segment whose start is not past t, then the linear map onto it.
+                let k = params[1..segments.len()]
+                    .iter()
+                    .filter(|&&p| p <= t)
+                    .count();
+                let (u0, u1) = (params[k], params[k + 1]);
+                let (s0, s1) = segments[k].domain();
+                let s = if (u0, u1) == (s0, s1) || t == u0 && u0 == s0 {
+                    t
+                } else if t == u0 {
+                    s0
+                } else if t == u1 {
+                    s1
+                } else {
+                    (u1 - t) / (u1 - u0) * s0 + (t - u0) / (u1 - u0) * s1
+                };
+                segments[k].expected(s)
+            }
+        }
+    }
+
+    fn has_arc(&self) -> bool {
+        match self {
+            Segment::Arc(_) => true,
+            Segment::Poly(_, segments) => segments.iter().any(Segment::has_arc),
+            _ => false,
+        }
+    }
+
+    fn is_nested(&self) -> bool {
+        matches!(self, Segment::Poly(_, s) if s.iter().any(|s| matches!(s, Segment::Poly(..))))
+    }
+}
+
+/// `n + 1` samples of `curve` through the export, checked against `Segment::expected`.
+/// Returns how many samples were compared bit for bit.
+fn check_record_samples(curve: &Segment, n: usize, scale: f64, label: &str) -> usize {
+    let record = curve.record();
+    let mut out = vec![-9.0; 3 * (n + 1)];
+    let status = unsafe {
+        narwhal_pure_core_polycurve_samples(
+            record.as_ptr(),
+            record.len(),
+            n,
+            out.as_mut_ptr(),
+            out.len(),
+        )
+    };
+    assert_eq!(status, 0, "{label}");
+    let (t0, t1) = curve.domain();
+    let tolerance = 64.0 * f64::EPSILON * scale;
+    let mut exact = 0;
+    for (i, got) in out.chunks_exact(3).enumerate() {
+        let t = t0 + (t1 - t0) * i as f64 / n as f64;
+        let (want, bits) = curve.expected(t);
+        exact += usize::from(bits);
+        for k in 0..3 {
+            assert!(
+                if bits {
+                    got[k].to_bits() == want[k].to_bits()
+                } else {
+                    (got[k] - want[k]).abs() <= tolerance
+                },
+                "{label} sample {i} coord {k}: {} is not {}",
+                got[k],
+                want[k]
+            );
+        }
+    }
+    exact
+}
+
+const SCALES: [f64; 6] = [1.0, 1e-9, 1e-3, 1e3, 1e9, 1e15];
+
+#[test]
+fn polycurve_samples_seeded_segment_nesting_and_domain_sweep() {
+    // Segments do not meet end to end, so a sample taken from the wrong one is far off.
+    let mut rng = Rng(20261123);
+    let (mut points, mut exact, mut arcs, mut nested) = (0, 0, 0, 0);
+    for case in 0..1200 {
+        let scale = SCALES[case % SCALES.len()];
+        let curve = rng.polycurve(scale, 0);
+        let n = [1, 3, 7, 64, 128, 255][rng.below(6)];
+        arcs += usize::from(curve.has_arc());
+        nested += usize::from(curve.is_nested());
+        exact += check_record_samples(&curve, n, scale, &format!("polycurve {case}"));
+        points += n + 1;
+    }
+    assert!(points > 60_000 && exact > 15_000, "{points} {exact}");
+    assert!(arcs > 400 && nested > 100, "{arcs} {nested}");
+}
+
+#[test]
+fn arc_samples_seeded_plane_angle_and_domain_sweep() {
+    // A top-level ArcCurve record goes through the polycurve export.
+    let mut rng = Rng(20261211);
+    for case in 0..1200 {
+        let scale = SCALES[case % SCALES.len()];
+        let arc = Segment::Arc(rng.arc(scale));
+        let n = [1, 2, 7, 64, 128, 255][rng.below(6)];
+        check_record_samples(&arc, n, scale, &format!("arc {case}"));
+    }
+}
+
+#[test]
+fn long_curves_are_sampled_at_any_interval_count() {
+    // The retired Python budgets sent curves with many spans per sample to PointAt.
+    let points: Vec<_> = (0..5000)
+        .map(|i| [i as f64 * 0.25, (i % 5) as f64 * 0.1, 0.0])
+        .collect();
+    let params: Vec<_> = (0..5000).map(f64::from).collect();
+    let record = build_polyline_record(&points, &params);
+    let mut out = [-9.0; 27];
+    let status = unsafe {
+        narwhal_pure_core_polyline_samples(record.as_ptr(), record.len(), 8, out.as_mut_ptr(), 27)
+    };
+    assert_eq!(status, 0);
+    for (i, got) in out.chunks_exact(3).enumerate() {
+        let want = expected_polyline_point(&points, &params, 4999.0 * i as f64 / 8.0);
+        assert_eq!(got, want, "polyline sample {i}");
+    }
+
+    // 300 cubic Beziers: at the quarters of a span, x and y = 3u(1 - u)(1 - 2u) are exact.
+    let segments = (0..300)
+        .map(|i| {
+            let x = 3.0 * f64::from(i);
+            let cvs = [
+                [x, 0.0, 0.0],
+                [x + 1.0, 1.0, 0.0],
+                [x + 2.0, -1.0, 0.0],
+                [x + 3.0, 0.0, 0.0],
+            ];
+            Segment::Bezier(cvs.map(|p| (p, 1.0)).to_vec(), false, (0.0, 1.0))
+        })
+        .collect();
+    let record = Segment::Poly((0..=300).map(f64::from).collect(), segments).record();
+    for n in [8usize, 1200] {
+        let mut out = vec![-9.0; 3 * (n + 1)];
+        let status = unsafe {
+            narwhal_pure_core_polycurve_samples(
+                record.as_ptr(),
+                record.len(),
+                n,
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        };
+        assert_eq!(status, 0);
+        for (i, got) in out.chunks_exact(3).enumerate() {
+            let t = 300.0 * i as f64 / n as f64;
+            let u = t.fract();
+            let want = [3.0 * t, 3.0 * u * (1.0 - u) * (1.0 - 2.0 * u), 0.0];
+            assert_eq!(got, want, "polycurve n {n} sample {i}");
+        }
+    }
 }

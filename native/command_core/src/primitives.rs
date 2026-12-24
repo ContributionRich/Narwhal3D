@@ -647,6 +647,22 @@ impl PrimState {
         }
     }
 
+    /// MEASURED `_PrimitiveModesMixin.axis_constraint`: under a construction mode the
+    /// height step rides the solved base frame's axis (Vertical, AroundCurve, 2Point...).
+    pub fn mode_height_axis(
+        &self,
+        cmd: CommandId,
+        protocol: &Protocol,
+        cplane: &CPlane,
+    ) -> Option<([f64; 3], [f64; 3])> {
+        self.mode?;
+        if protocol.args.len() != self.height_step(cmd)? {
+            return None;
+        }
+        let f = self.mode_frame(cmd, &protocol.args, cplane)?.ok()?;
+        Some((f.center, f.zaxis))
+    }
+
     /// Cone's height step (MEASURED `_height_step_index`).
     fn height_step(&self, cmd: CommandId) -> Option<usize> {
         if !has_height(cmd) {

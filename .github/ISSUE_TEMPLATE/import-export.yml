@@ -56,9 +56,13 @@ body:
       value: |
         ### Contributing to this issue
 
-        - New computation, parsing, selection, projection, and coordination, and their computational tests, must be implemented in Rust under `native/`.
-        - New Python is allowed only for necessary host/UI/ctypes integration that Rust cannot reasonably reach, with the concrete API constraint named.
-        - Do not add a duplicate Python fallback or silently replay a legacy algorithm.
+        - Implement the change in the Rust native host (`native/narwhal_host` and the crates under `native/`), with Rust tests.
+
+        - Do not add new Python or Blender-host code; the Python application accepts removals only.
+
+        - Show each new test failing against a deliberately broken behaviour, then passing once restored.
+
+        - Keep geometry exact: no curved surface may become flat facets outside intentional mesh commands.
         - Full policy: [CONTRIBUTING.md](https://github.com/ContributionRich/Narwhal3D/blob/main/CONTRIBUTING.md)
 
         Bug reporters do not need to write code or provide an implementation; a clear, reproducible description is enough.

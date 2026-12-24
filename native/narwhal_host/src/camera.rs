@@ -13,6 +13,12 @@ pub type M4 = [f64; 16];
 /// OURS: 50 mm lens on a 36 mm sensor across the larger viewport side.
 pub const LENS_MM: f64 = 50.0;
 pub const SENSOR_MM: f64 = 36.0;
+/// MEASURED (ui_core `view_math::ortho_pixsize`, the formula today's app projects with:
+/// `ortho_scale = dist * sensor / lens`, then `* 2.0`; Blender's viewport applies the
+/// same `CAMERA_PARAM_ZOOM_INIT_PERSP = 2` to perspective views): a viewport frames
+/// twice what a 50 mm lens on a 36 mm sensor would. Without it every default view showed
+/// half the width of today's app (QA #6: a circle today shows was off-screen).
+pub const VIEWPORT_ZOOM: f64 = 2.0;
 /// OURS: one wheel notch scales the view distance by this factor.
 pub const WHEEL_ZOOM_FACTOR: f64 = 1.2;
 
@@ -103,7 +109,30 @@ pub enum Nav {
     Pan,
     Zoom,
     Dolly,
+    /// MEASURED (navigate.py table): Shift+Alt+RMB tilts the view. Not built here or in
+    /// today's app (`blender_op` is None): reported as not implemented.
+    Tilt,
+    /// Ctrl+Shift+Alt+RMB: camera lens length (not implemented, reported).
+    Lens,
+    /// Ctrl+Alt+RMB: rotate the camera (not implemented, reported).
+    RotateCamera,
     Other,
+}
+
+impl Nav {
+    /// The action's name in today's app's "View <action>: not implemented yet".
+    pub fn name(self) -> &'static str {
+        match self {
+            Nav::Rotate => "rotate",
+            Nav::Pan => "pan",
+            Nav::Zoom => "zoom",
+            Nav::Dolly => "dolly",
+            Nav::Tilt => "tilt",
+            Nav::Lens => "lens",
+            Nav::RotateCamera => "rotate_camera",
+            Nav::Other => "none",
+        }
+    }
 }
 
 #[repr(C)]
@@ -146,13 +175,18 @@ fn nav_map(op: u32, arg0: u32, mods: u32) -> Nav {
         (0, 1) => Nav::Pan,
         (0, 2) => Nav::Zoom,
         (0, 3) => Nav::Dolly,
+        (0, 4) => Nav::Tilt,
+        (0, 5) => Nav::Lens,
+        (0, 6) => Nav::RotateCamera,
         _ => Nav::Other,
     }
 }
 
-/// Right-button drag action for the modifiers (perspective view).
-pub fn rmb_action(mods: u32) -> Nav {
-    nav_map(0, 1, mods)
+/// Right-button drag action for the modifiers. MEASURED (navigate.py / ui_core
+/// `rmb_action`): an unmodified drag ROTATES a perspective view and PANS a parallel
+/// one; Ctrl+Shift forces a parallel view to rotate.
+pub fn rmb_action(perspective: bool, mods: u32) -> Nav {
+    nav_map(0, perspective as u32, mods)
 }
 
 /// Wheel action for the modifiers.
@@ -244,6 +278,15 @@ impl Camera {
     }
 
     /// View direction (unit, toward the target).
+    /// The view's right, up and toward-the-eye axes in world space.
+    pub fn view_axes(&self) -> [P3; 3] {
+        [
+            rotate(self.rotation, [1.0, 0.0, 0.0]),
+            rotate(self.rotation, [0.0, 1.0, 0.0]),
+            rotate(self.rotation, [0.0, 0.0, 1.0]),
+        ]
+    }
+
     pub fn forward(&self) -> P3 {
         rotate(self.rotation, [0.0, 0.0, -1.0])
     }
@@ -278,7 +321,21 @@ impl Camera {
 
     /// Tangent of half the field of view across the larger side.
     fn half_tan(&self) -> f64 {
-        SENSOR_MM / (2.0 * LENS_MM)
+        VIEWPORT_ZOOM * SENSOR_MM / (2.0 * LENS_MM)
+    }
+
+    /// MEASURED (parity frame/pick at 1920x1200 and 2560x1348: the same pixels pick the
+    /// same world points only with this): today's Blender region is the pane's outer
+    /// rectangle grown by 1 px on every side, in whole pixels, and its vertical centre
+    /// sits 1 px higher (Blender's y-up pixel rows). Returns the region centre's offset
+    /// from this rectangle's centre (pixels, y down) and the region's larger side, which
+    /// sets the scale (`ortho_pixsize`'s `viewfac`).
+    pub fn region(&self) -> (f64, f64, f64) {
+        let (l, r) = (self.x0.round() - 1.0, (self.x0 + self.width).round() + 1.0);
+        let (t, b) = (self.y0.round() - 1.0, (self.y0 + self.height).round() + 1.0);
+        let dx = (l + r) / 2.0 - (self.x0 + self.width / 2.0);
+        let dy = (t + b) / 2.0 - 1.0 - (self.y0 + self.height / 2.0);
+        (dx, dy, (r - l).max(b - t).max(1.0))
     }
 
     fn clip(&self) -> (f64, f64) {
@@ -311,11 +368,16 @@ impl Camera {
             1.0,
         ];
         let t = self.half_tan();
-        let (sx, sy) = if self.width >= self.height {
-            (1.0 / t, self.width / (self.height * t))
-        } else {
-            (self.height / (self.width * t), 1.0 / t)
-        };
+        let (rdx, rdy, viewfac) = self.region();
+        let (sx, sy) = (
+            viewfac / (self.width.max(1e-9) * t),
+            viewfac / (self.height.max(1e-9) * t),
+        );
+        // The region centre's offset in NDC (y up).
+        let (tx, ty) = (
+            2.0 * rdx / self.width.max(1e-9),
+            -2.0 * rdy / self.height.max(1e-9),
+        );
         if self.parallel {
             // Orthographic: the perspective scale at the target plane; depth spans
             // +-1000 distances around the eye so nothing in front or behind is clipped.
@@ -325,11 +387,11 @@ impl Camera {
                 ox,
                 0.0,
                 0.0,
-                0.0,
+                tx,
                 0.0,
                 oy,
                 0.0,
-                0.0,
+                ty,
                 0.0,
                 0.0,
                 -1.0 / (f - n),
@@ -345,11 +407,11 @@ impl Camera {
         let proj = [
             sx,
             0.0,
-            0.0,
+            -tx,
             0.0,
             0.0,
             sy,
-            0.0,
+            -ty,
             0.0,
             0.0,
             0.0,
@@ -368,12 +430,12 @@ impl Camera {
         if self.parallel {
             return 1.0 / self.pixels_per_unit();
         }
-        2.0 * self.half_tan() * depth / self.width.max(self.height)
+        2.0 * self.half_tan() * depth / self.region().2
     }
 
     /// Screen pixels per world unit at the target distance.
     pub fn pixels_per_unit(&self) -> f64 {
-        self.width.max(self.height) / (2.0 * self.half_tan() * self.distance)
+        self.region().2 / (2.0 * self.half_tan() * self.distance)
     }
 
     /// Fits a bounding box in view, keeping the direction.
@@ -392,16 +454,66 @@ impl Camera {
         self.distance = r * 1.1 / t.atan().sin();
     }
 
+    /// Zoom Extents / Selected as today's app frames them. MEASURED (today's `Zoom`
+    /// runs Blender's `view3d.view_all(center=False)` / `view_selected`;
+    /// view3d_navigate_view_all.cc `view3d_from_minmax` + view3d_utils.cc
+    /// `ED_view3d_radius_to_dist`): the target is the box centre; the box's LARGEST
+    /// side (not its diagonal) times `VIEW3D_MARGIN = 1.4` is the diameter, the
+    /// distance is `radius / tan(fov/2)` with the viewport's 2x zoom (`half_tan`, the
+    /// same for parallel views: `radius / (sensor / lens)`), times the region's
+    /// long/short side ratio. A parallel view of a single point only recentres.
+    /// Blender's near-clip floor (`clip_start * 1.5`) is not applied: our near clip
+    /// follows the distance.
+    pub fn view_all(&mut self, lo: P3, hi: P3) {
+        self.target = [
+            (lo[0] + hi[0]) / 2.0,
+            (lo[1] + hi[1]) / 2.0,
+            (lo[2] + hi[2]) / 2.0,
+        ];
+        let size = (0..3).map(|i| hi[i] - lo[i]).fold(0.0, f64::max);
+        if self.parallel && size < 1e-4 {
+            return;
+        }
+        let radius = size / 2.0 * 1.4;
+        let (winx, winy) = self.region_size();
+        let aspect = if winx > 0.0 && winy > 0.0 {
+            (winx / winy).max(winy / winx)
+        } else {
+            1.0
+        };
+        let d = radius / self.half_tan() * aspect;
+        if d.is_finite() && d > 0.0 {
+            self.distance = d;
+        }
+    }
+
+    /// The Blender region's width and height in pixels (see `region`).
+    pub fn region_size(&self) -> (f64, f64) {
+        let (l, r) = (self.x0.round() - 1.0, (self.x0 + self.width).round() + 1.0);
+        let (t, b) = (self.y0.round() - 1.0, (self.y0 + self.height).round() + 1.0);
+        (r - l, b - t)
+    }
+
     pub fn orbit(&mut self, dx: f64, dy: f64) {
+        let pivot = self.target;
+        self.orbit_about(pivot, dx, dy);
+    }
+
+    /// Orbits around `pivot` (MEASURED ui.py `_step_pivot_orbit`: "Rotate View Around
+    /// Gumball" turns the view around the Gumball origin): the target moves with the
+    /// turn, so the pivot stays where it was on screen.
+    pub fn orbit_about(&mut self, pivot: P3, dx: f64, dy: f64) {
         if let Some(step) = orbit_around_pivot(
             self.target,
             self.rotation,
-            self.target,
-            -dx,
+            pivot,
+            // ui_core takes the host's pointer delta with y UP (Blender's event
+            // coordinates, as ui.py `_step_pivot_orbit` passes them); ours is y down.
+            dx,
             -dy,
             DEFAULT_ORBIT_SENSITIVITY_RAD_PER_PX,
         ) {
-            // The pivot is the target, so only the rotation changes for the target.
+            self.target = step.view_location;
             self.rotation = step.view_rotation_wxyz;
         }
     }
@@ -416,18 +528,66 @@ impl Camera {
         }
     }
 
+    /// The viewport title. MEASURED (ui.py `draw_viewport_label`: "The label is
+    /// derived from the region's own orientation every frame so it stays correct when
+    /// the user orbits"; views.py `quat_to_label`, tolerance 1e-3): Perspective for a
+    /// perspective view, else Top / Front / Right when the rotation is one of those,
+    /// else Custom.
+    pub fn label(&self) -> &'static str {
+        use narwhal_ui_core::view_math::{quat_to_label, ViewLabel};
+        match quat_to_label(self.rotation, !self.parallel, 1e-3) {
+            ViewLabel::Perspective => "Perspective",
+            ViewLabel::Top => "Top",
+            ViewLabel::Front => "Front",
+            ViewLabel::Right => "Right",
+            ViewLabel::Custom => "Custom",
+        }
+    }
+
     /// `notches > 0` zooms in.
     pub fn zoom(&mut self, notches: f64) {
         self.distance /= WHEEL_ZOOM_FACTOR.powf(notches);
+    }
+
+    /// Zooms about the window pixel `(px, py)`: the point under the cursor on the
+    /// target plane stays under the cursor. MEASURED (ui.py `ZOOM_TO_MOUSE = True`:
+    /// "Wheel zoom focuses on the initial cursor location ... the point under the
+    /// cursor stayed within 0.1 px of it"). Holds for both projections: the target
+    /// moves toward the cursor point by the same factor as the distance.
+    pub fn zoom_at(&mut self, px: f64, py: f64, notches: f64) {
+        let (o, d) = self.ray(px, py);
+        let n = rotate(self.rotation, [0.0, 0.0, 1.0]);
+        let denom: f64 = (0..3).map(|i| d[i] * n[i]).sum();
+        if !denom.is_finite() || denom.abs() < 1e-12 {
+            self.zoom(notches);
+            return;
+        }
+        let t: f64 = (0..3).map(|i| (self.target[i] - o[i]) * n[i]).sum::<f64>() / denom;
+        let p = [0, 1, 2].map(|i| o[i] + d[i] * t);
+        let k = 1.0 / WHEEL_ZOOM_FACTOR.powf(notches);
+        self.distance *= k;
+        self.target = [0, 1, 2].map(|i| p[i] + (self.target[i] - p[i]) * k);
+    }
+
+    /// Dollies (MEASURED navigate.py: "pan a perspective view in/out"): the camera and
+    /// its target move together along the view direction, the distance unchanged.
+    /// OURS: one notch moves by the distance a wheel-notch zoom would remove.
+    pub fn dolly(&mut self, notches: f64) {
+        let step = self.distance * (1.0 - 1.0 / WHEEL_ZOOM_FACTOR.powf(notches));
+        let forward = rotate(self.rotation, [0.0, 0.0, -1.0]);
+        for k in 0..3 {
+            self.target[k] += forward[k] * step;
+        }
     }
 
     /// Unit ray through a window pixel (y down): origin, direction.
     pub fn ray(&self, px: f64, py: f64) -> (P3, P3) {
         let (px, py) = (px - self.x0, py - self.y0);
         let t = self.half_tan();
-        let m = self.width.max(self.height) / 2.0;
-        let sx = (px - self.width / 2.0) / m * t;
-        let sy = (self.height / 2.0 - py) / m * t;
+        let (rdx, rdy, viewfac) = self.region();
+        let m = viewfac / 2.0;
+        let sx = (px - self.width / 2.0 - rdx) / m * t;
+        let sy = (self.height / 2.0 + rdy - py) / m * t;
         if self.parallel {
             let on_target = rotate(self.rotation, [sx * self.distance, sy * self.distance, 0.0]);
             let p = [0, 1, 2].map(|i| self.target[i] + on_target[i]);
@@ -455,11 +615,38 @@ mod tests {
 
     #[test]
     fn navigation_mapping_comes_from_ui_core() {
-        assert_eq!(rmb_action(0), Nav::Rotate);
-        assert_eq!(rmb_action(MOD_SHIFT), Nav::Pan);
-        assert_eq!(rmb_action(MOD_CTRL), Nav::Zoom);
+        assert_eq!(rmb_action(true, 0), Nav::Rotate);
+        assert_eq!(rmb_action(false, 0), Nav::Pan);
+        assert_eq!(rmb_action(false, MOD_CTRL | MOD_SHIFT), Nav::Rotate);
+        assert_eq!(rmb_action(true, MOD_SHIFT), Nav::Pan);
+        assert_eq!(rmb_action(true, MOD_CTRL), Nav::Zoom);
+        assert_eq!(rmb_action(true, MOD_ALT), Nav::Dolly);
+        assert_eq!(rmb_action(true, MOD_SHIFT | MOD_ALT), Nav::Tilt);
+        assert_eq!(rmb_action(true, MOD_CTRL | MOD_ALT), Nav::RotateCamera);
+        assert_eq!(rmb_action(true, 7), Nav::Lens);
         assert_eq!(scroll_action(0), Nav::Zoom);
         assert_eq!(scroll_action(MOD_ALT), Nav::Dolly);
+    }
+
+    /// Blender's view_all rule (see `view_all`), worked by hand for undo_history's three
+    /// r=5 circles at x = 0, 15, 30: box 40 x 10 x 0, so the largest side (40, not the
+    /// 41.2 diagonal) sets radius 28; region 1002 x 502 px.
+    #[test]
+    fn view_all_frames_the_largest_side_with_blender_margin() {
+        for parallel in [true, false] {
+            let mut c = Camera::new(1000.0, 500.0);
+            c.parallel = parallel;
+            c.view_all([-5.0, -5.0, 0.0], [35.0, 5.0, 0.0]);
+            assert_eq!(c.target, [15.0, 0.0, 0.0]);
+            let want = 28.0 / 0.72 * (1002.0 / 502.0);
+            assert!((c.distance - want).abs() < 1e-9, "{} vs {want}", c.distance);
+        }
+        // A parallel view of one point only recentres.
+        let mut c = Camera::new(1000.0, 500.0);
+        c.parallel = true;
+        let d0 = c.distance;
+        c.view_all([1.0, 2.0, 3.0], [1.0, 2.0, 3.0]);
+        assert_eq!((c.target, c.distance), ([1.0, 2.0, 3.0], d0));
     }
 
     #[test]
@@ -471,11 +658,33 @@ mod tests {
         let row = |r: usize| (0..4).map(|k| m[r * 4 + k] * p[k]).sum::<f64>();
         let w = row(3);
         assert!(w > 0.0);
-        assert!((row(0) / w).abs() < 1e-12 && (row(1) / w).abs() < 1e-12);
-        let (o, d) = c.ray(400.0, 300.0);
+        // The target sits at today's region centre (see `region`): 1 px up here.
+        let (rdx, rdy, _) = c.region();
+        assert_eq!((rdx, rdy), (0.0, -1.0));
+        assert!((row(0) / w).abs() < 1e-12 && (row(1) / w - 2.0 / 600.0).abs() < 1e-12);
+        let (o, d) = c.ray(400.0 + rdx, 300.0 + rdy);
         let to = [3.0 - o[0], 4.0 - o[1], 5.0 - o[2]];
         let n = (to[0] * to[0] + to[1] * to[1] + to[2] * to[2]).sqrt();
         assert!((to[0] / n - d[0]).abs() < 1e-12);
+    }
+
+    #[test]
+    fn default_views_frame_what_todays_app_frames() {
+        // QA #6: the parallel scale is today's `ortho_pixsize` (Blender's viewport).
+        // Today's Blender region is the pane grown 1 px each side (see `region`).
+        let top = Camera::named("Top", 600.0, 400.0).unwrap();
+        let today = narwhal_ui_core::view_math::ortho_pixsize(
+            602.0,
+            402.0,
+            ORTHO_DISTANCE,
+            LENS_MM,
+            SENSOR_MM,
+        );
+        assert!((top.units_per_pixel_at(top.distance) / today - 1.0).abs() < 1e-9);
+        // Perspective: half the larger side subtends atan(2 * 36 / (2 * 50)).
+        let p = Camera::named("Perspective", 600.0, 400.0).unwrap();
+        let half = p.units_per_pixel_at(1.0) * 301.0;
+        assert!((half - 0.72).abs() < 1e-9, "{half}");
     }
 
     #[test]

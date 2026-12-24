@@ -246,6 +246,84 @@ pub unsafe extern "C" fn narwhal_geometry_core_probe_edge_fixture_v1(
 mod tests {
     use super::*;
 
+    fn facts(data: &[u8]) -> Vec<[f64; 16]> {
+        let n = unsafe {
+            narwhal_geometry_core_probe_face_facts_v1(
+                data.as_ptr(),
+                data.len(),
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        assert!(n > 0, "face facts refused ({n})");
+        let mut out = vec![0.0f64; n as usize];
+        let again = unsafe {
+            narwhal_geometry_core_probe_face_facts_v1(
+                data.as_ptr(),
+                data.len(),
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        };
+        assert_eq!(again, n);
+        out.chunks(16).map(|row| row.try_into().unwrap()).collect()
+    }
+
+    fn seam(data: &[u8]) -> [f64; 3] {
+        let mut out = [0.0f64; 3];
+        let status = unsafe {
+            narwhal_geometry_core_probe_seam_continuity_v1(
+                data.as_ptr(),
+                data.len(),
+                out.as_mut_ptr(),
+            )
+        };
+        assert_eq!(status, 0);
+        out
+    }
+
+    #[test]
+    fn face_facts_report_the_cylinder_radius() {
+        let data =
+            crate::recipe::replay_recipe(br#"{"kind":"cylinder","radius":2.5,"height":4}"#, 0)
+                .unwrap();
+        let rows = facts(&data);
+        let cylinders: Vec<_> = rows.iter().filter(|r| r[0] == 1.0).collect();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(cylinders.len(), 1, "one CYLINDER face");
+        assert_eq!(cylinders[0][7], 2.5, "p0 is the cylinder radius");
+        // the axis is +Z through the origin
+        assert_eq!(&cylinders[0][8..14], &[0.0, 0.0, 0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(
+            rows.iter().filter(|r| r[0] == 0.0).count(),
+            2,
+            "two PLANE caps"
+        );
+    }
+
+    #[test]
+    fn seam_continuity_measures_a_fillet_seam() {
+        let filleted = crate::recipe::replay_recipe(
+            br#"{"kind":"fillet","size":0.4,"edges":[1],"a":{"kind":"box","dx":4,"dy":3,"dz":2}}"#,
+            0,
+        )
+        .unwrap();
+        let [angle, jump, samples] = seam(&filleted);
+        // the two tangent seams of a radius-0.4 fillet, 9 samples each
+        assert_eq!(
+            samples, 18.0,
+            "only the fillet's two tangent seams are smooth"
+        );
+        assert!(angle < 1e-6, "tangent seam normals agree ({angle:e})");
+        assert!(
+            (jump - 1.0 / 0.4).abs() < 1e-6,
+            "plane-to-fillet curvature jump is 1/r ({jump})"
+        );
+        let plain =
+            crate::recipe::replay_recipe(br#"{"kind":"box","dx":4,"dy":3,"dz":2}"#, 0).unwrap();
+        assert_eq!(seam(&plain)[2], 0.0, "a plain box has only creases");
+    }
+
     #[test]
     fn probes_refuse_bad_spans() {
         let mut out = [0.0f64; 3];

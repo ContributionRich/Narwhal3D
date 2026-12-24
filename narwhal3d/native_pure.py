@@ -34,6 +34,7 @@ import os
 import struct
 import sys
 import threading
+import uuid
 from pathlib import Path
 from typing import Any, Optional
 
@@ -195,72 +196,6 @@ def _valid_macro_json(payload: bytes, lossless: bool) -> bool:
     if len(payload) <= 64 * 1024:
         return _cached_macro_json(payload, lossless)
     return _validate_macro_json(payload, lossless)
-
-
-def _validate_macro_plan_json(payload: bytes) -> bool:
-    """Strictly validate native planner JSON before accepting success."""
-    try:
-        actions = _json_without_duplicate_keys(payload)
-    except (TypeError, ValueError, UnicodeError, json.JSONDecodeError):
-        return False
-    if not isinstance(actions, list):
-        return False
-    extra_flags = {"history_lock_off", "repeat", "suppress_options",
-                   "history_on", "history_off"}
-    for action in actions:
-        if not isinstance(action, dict) or not isinstance(action.get("action"), str):
-            return False
-        kind = action["action"]
-        if kind == "cancel":
-            if set(action) != {"action", "prefixes"} or action["prefixes"] != ["!"]:
-                return False
-        elif kind == "command":
-            required = {"action", "name", "prefixes", "dash", "underscore",
-                        "transparent"}
-            if not _has_exact_keys(action, required, extra_flags):
-                return False
-            if (not isinstance(action["name"], str) or not action["name"]
-                    or not action["name"][0].isalpha()
-                    or not _valid_prefixes(action["prefixes"])):
-                return False
-            if not all(_is_bool(action[k]) for k in
-                       {"dash", "underscore", "transparent"}):
-                return False
-            if not all(_is_bool(action[k]) for k in extra_flags if k in action):
-                return False
-        elif kind in {"pause", "enter"}:
-            if set(action) != {"action", "special", "prefixes"}:
-                return False
-            allowed = ({"pause", "multipause"} if kind == "pause"
-                       else {"enter", "enterend"})
-            if (not isinstance(action["special"], str)
-                    or action["special"].casefold() not in allowed
-                    or not _valid_prefixes(action["prefixes"])):
-                return False
-        elif kind == "text":
-            if (set(action) != {"action", "value"}
-                    or not isinstance(action["value"], str)):
-                return False
-        elif kind == "option":
-            if (set(action) != {"action", "name", "value", "prefixes"}
-                    or not isinstance(action["name"], str) or not action["name"]
-                    or not isinstance(action["value"], str)
-                    or not _valid_prefixes(action["prefixes"])):
-                return False
-        else:
-            return False
-    return True
-
-
-@functools.lru_cache(maxsize=128)
-def _cached_macro_plan_json(payload: bytes) -> bool:
-    return _validate_macro_plan_json(payload)
-
-
-def _valid_macro_plan_json(payload: bytes) -> bool:
-    if len(payload) <= 64 * 1024:
-        return _cached_macro_plan_json(payload)
-    return _validate_macro_plan_json(payload)
 
 
 def _library_name() -> str:
@@ -1114,7 +1049,6 @@ def _reset_for_tests() -> None:
         _incsave_signature = None
         _incsave_binding = None
         _cached_macro_json.cache_clear()
-        _cached_macro_plan_json.cache_clear()
 
 
 class NativePureError(RuntimeError):
@@ -1257,6 +1191,58 @@ def _pure_fn(sym: str, argtypes, label: str):
             raise RuntimeError(f"Required Rust {label} unavailable; build or reinstall the current pure core") from exc
         _pure_exports[sym] = fn
         return fn
+
+
+_LIBRARY_REFUSALS = {
+    1: "Asset has no finite bounding box",
+    2: "Cannot convert these document units",
+    3: "Invalid insertion point or plane",
+    4: "No supported objects were selected or imported",
+}
+
+
+def _library(name, *args):
+    """Call one `library_asset.rs` decision; a refusal is a ``ValueError`` with its reason."""
+    code = _pure_fn(f"narwhal_pure_core_library_{name}_v1", None, f"Library {name}")(*args)
+    if code in _LIBRARY_REFUSALS:
+        raise ValueError(_LIBRARY_REFUSALS[code])
+    if code != 0:
+        raise NativePureError(f"Library {name} native protocol failure ({code})")
+
+
+def library_insertion(bounds, units, frame):
+    """``(factor, placement rows)`` that put a Library asset on ``frame``; Rust decides both.
+
+    ``bounds`` is ``min.xyz + max.xyz``; ``units`` the asset's and the document's
+    ``(unit name, metres per custom unit or None)``; ``frame`` ``origin, x axis, y axis``.
+    """
+    names = [arg for name, _ in units
+             for arg in (name.encode(), ctypes.c_size_t(len(name.encode())))]
+    metres = [math.nan if scale is None else scale for _, scale in units]
+    out = (ctypes.c_double * 16)()
+    _library("insertion", (ctypes.c_double * 6)(*bounds), *names, (ctypes.c_double * 2)(*metres),
+             (ctypes.c_double * 9)(*(c for x, y, z in frame for c in (x, y, z))), out)
+    return out[0], out[4:]
+
+
+def library_subset(objects, selected):
+    """One bool per object UUID: whether an asset copy keeps it (``selected`` None: all)."""
+    wanted = [uuid.UUID(oid) for oid in selected or ()]
+    keep = (ctypes.c_ubyte * len(objects))()
+    spans = [arg for ids in (objects, wanted)
+             for arg in (b"".join(i.bytes for i in ids), ctypes.c_size_t(len(ids)))]
+    _library("subset", *spans, ctypes.c_ubyte(selected is not None), keep)
+    return [bool(kept) for kept in keep]
+
+
+def library_snapshot_actions(has_master, is_extrusion):
+    """``(rebase the recipe, rebuild the proxy)`` for one copied Library object."""
+    fn = _pure_fn("narwhal_pure_core_library_snapshot_actions_v1", [ctypes.c_uint32],
+                  "Library snapshot")
+    code = fn(has_master | is_extrusion << 1)
+    if code & ~3:
+        raise NativePureError(f"Library snapshot native protocol failure ({code})")
+    return bool(code & 1), bool(code & 2)
 
 
 def _required_weld_binding():
@@ -1497,3 +1483,33 @@ def next_incremental_save_name(
             f"IncrementalSave: {reasons.get(rc, f'native computation failed (code {rc})')}"
         )
     raise NativeIncrementalSaveError("IncrementalSave: output buffer sizing failed")
+
+
+class NativeCurveInputError(NativePureError):
+    """The required Rust curve-input rules are missing, stale, or broke their protocol."""
+
+
+def curve_input(rule, *args):
+    """Ask one rule of `curve_input.rs`: 0, or the code of its refusal.
+
+    Text and lists go as pointer and length, None as null, any other number as i64.
+    """
+    sent, limit = [], (1 << 63) - 1
+    for arg in args:
+        if isinstance(arg, int):
+            sent.append(ctypes.c_int64(max(-limit, min(arg, limit))))
+        elif isinstance(arg, ctypes.Array):
+            sent.append(arg)
+        elif isinstance(arg, list):
+            kind = ctypes.c_double if arg and isinstance(arg[0], float) else ctypes.c_int64
+            sent += (kind * len(arg))(*arg), ctypes.c_size_t(len(arg))
+        else:
+            data = arg if arg is None else arg.encode("utf-8", "replace")
+            sent += ctypes.c_char_p(data), ctypes.c_size_t(len(data or b""))
+    try:
+        code = _pure_fn(f"narwhal_pure_core_curve_input_{rule}_v1", None, "curve input")(*sent)
+    except RuntimeError as exc:
+        raise NativeCurveInputError(str(exc)) from exc
+    if code < 0:
+        raise NativeCurveInputError(f"curve input {rule}: native protocol failure ({code})")
+    return code

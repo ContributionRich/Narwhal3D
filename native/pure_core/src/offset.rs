@@ -26,7 +26,7 @@
 //!   (opennurbs_math.cpp);
 //! * `Trim` and `Intersection.LineLine` are in `nurbs_trim`.
 //!
-//! The rest is `offset.py`'s own arithmetic with Python float semantics (`math.dist` is
+//! The rest is the retired `offset.py`'s own arithmetic with Python float semantics (`math.dist` is
 //! CPython's `vector_norm`, `python_norm::dist3`), and the interpolation is the same
 //! `interpolate::solve` / `solve_periodic` the `interpolate` module calls. Every operation
 //! is one IEEE-754 multiply, add, subtract, divide or square root, and Rust never fuses
@@ -57,7 +57,7 @@ const ERR_SIZE: i32 = -3;
 const DECLINED: i32 = 1;
 /// No smooth interpolant met the tolerance: `_compact_offset` returns None.
 const NO_FIT: i32 = 2;
-/// The boundary-preserving fit refused: `_compact_offset` returns an `OffsetResult` with
+/// The boundary-preserving fit refused: `_compact_offset` returned an offset with
 /// no curve and its warning.
 const REFUSED: i32 = 3;
 /// The fit has more control points or knots than the capacities: `out_counts` holds the
@@ -213,7 +213,7 @@ fn curvature_at(c: &Nurbs, t: f64) -> Result<P3, Declined> {
     Ok(std::array::from_fn(|i| s * (d2[i] + neg_d2_o_t * t[i])))
 }
 
-// `offset.py`'s helpers, with Python's operation order.
+// The retired `offset.py`'s helpers, with Python's operation order.
 
 pub(crate) fn cross(a: P3, b: P3) -> P3 {
     [
@@ -523,11 +523,11 @@ fn interpolant(pts: &[P3], closed: bool, t0: f64, t1: f64) -> Result<Interpolant
 /// What `_compact_offset` returns.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Outcome {
-    /// An `OffsetResult` with this fit.
+    /// An offset with this fit.
     Fit(Fit),
     /// None: no smooth interpolant met the tolerance.
     NoFit,
-    /// The boundary-preserving fit's refusal: an `OffsetResult` with no curve.
+    /// The boundary-preserving fit's refusal: an offset with no curve.
     Refused,
 }
 

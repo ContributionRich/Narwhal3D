@@ -77,13 +77,16 @@ PROTOCOL_EXPORTS.update({name: REQUIRED_PURE_EXPORTS[name] for name in (
     'narwhal_pure_core_dxf_reader24_decode')})
 
 
-# The three required native nearest exports (scalar, curve record + host-callback).
+# The required native nearest exports: scalar, curve record, host callback, and the
+# line/arc/circle target with its check.
 # The batch export (narwhal_pure_core_nearest_on_nurbs_many) is optional and
 # platform-qualified, so it is not a required startup export.
 REQUIRED_PURE_EXPORTS.update({
     'narwhal_pure_core_nearest_on_nurbs': 'nearest',
     'narwhal_pure_core_nearest_on_callbacks_v1': 'nearest',
     'narwhal_pure_core_nearest_on_curve_record': 'nearest',
+    'narwhal_pure_core_nearest_primitive_target_v1': 'nearest',
+    'narwhal_pure_core_nearest_accept_v1': 'nearest',
 })
 PROTOCOL_EXPORTS.update({name: REQUIRED_PURE_EXPORTS[name] for name in (
     'narwhal_pure_core_nearest_on_nurbs',
@@ -111,12 +114,10 @@ REQUIRED_PURE_EXPORTS['narwhal_pure_core_conic_net_v1'] = 'conics'
 PROTOCOL_EXPORTS['narwhal_pure_core_conic_net_v1'] = 'conics'
 
 REQUIRED_PURE_EXPORTS.update({
-    'narwhal_pure_core_sweep_rail_stations_v1': 'sweep_frames',
     'narwhal_pure_core_sweep1_frames_v1': 'sweep_frames',
     'narwhal_pure_core_sweep2_frames_v1': 'sweep_frames',
 })
 PROTOCOL_EXPORTS.update({
-    'narwhal_pure_core_sweep_rail_stations_v1': 'sweep_frames',
     'narwhal_pure_core_sweep1_frames_v1': 'sweep_frames',
     'narwhal_pure_core_sweep2_frames_v1': 'sweep_frames',
 })
@@ -199,6 +200,9 @@ class DesktopNativeStartup(unittest.TestCase):
             'libnarwhal_cdr_core.so':Path(os.environ.get('NARWHAL_CDR_CORE',ROOT/'native/cdr_core/target/release/libnarwhal_cdr_core.so')),
         }
         for name,source in libraries.items():shutil.copy2(source,self.root/'narwhal3d/native'/name)
+        # geometry_core's RUNPATH is $ORIGIN/occt (the patched kernel): its copy keeps that neighbour.
+        kernel=libraries['libnarwhal_geometry_core.so'].parent/'occt'
+        if kernel.is_dir():(self.root/'narwhal3d/native/occt').symlink_to(kernel.resolve())
         shutil.copytree(ROOT/'artifacts/document-observer/linux-x86_64',
                         self.root/'narwhal3d/native/document-observer')
         runtime=self.root/'tools/blender-patched/blender'

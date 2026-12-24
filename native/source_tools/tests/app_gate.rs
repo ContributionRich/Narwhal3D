@@ -411,7 +411,7 @@ fn required_order_flags_environment_and_receipt() {
     assert_eq!(receipt.history_abi, 1);
     assert_eq!(receipt.object_registry_abi, 1);
     assert_eq!(receipt.load_jobs_abi, 1);
-    assert_eq!(receipt.save_jobs_abi, 1);
+    assert_eq!(receipt.save_jobs_abi, 2);
     assert!(!box_.destination.exists());
 }
 

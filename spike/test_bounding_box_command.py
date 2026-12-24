@@ -275,7 +275,7 @@ class BoundingBoxCommandHostTests(unittest.TestCase):
             ("cplane", "narwhal3d/cplane.py"),
             ("bridge", "narwhal3d/bridge.py"),
             ("analysis", "narwhal3d/analysis.py"),
-            ("arclength", "narwhal3d/arclength.py"),
+            ("native_arclength", "narwhal3d/native_arclength.py"),
             ("model", "narwhal3d/model.py"),
             ("options", "narwhal3d/options.py"),
             ("undo", "narwhal3d/undo.py"),
@@ -801,9 +801,9 @@ class BoundingBoxFailureRefusalTests(unittest.TestCase):
             "gumball": {"MODES": ()}, "model": {"NarwhalModel": object},
             "undo": {"UndoStack": object}, "user_text": {"KEYS": ()},
         }
-        for n in ("bridge kernel native_document_adapter selection_state curve_inputs coil native_coil "
+        for n in ("bridge kernel native_document_adapter selection_state curve_inputs native_coil "
                   "handlecurve gumball native_metadata native_revolve model undo divide project extend "
-                  "trim offset intersect fillet blend curve_bool planar_area user_text nearest named_cplanes "
+                  "trim intersect fillet blend curve_bool planar_area user_text nearest named_cplanes "
                   "layer_states alias_table document_clipboard state surface_commands solid_commands "
                   "display_commands import_commands subd_commands mesh_commands drafting_commands "
                   "render_commands annotation_commands").split():

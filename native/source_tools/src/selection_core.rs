@@ -2,8 +2,7 @@
 //! and their pinned source binding.
 //!
 //! Replaces `scripts/build_selection_core.py`, `scripts/verify_selection_core.py`,
-//! and `spike/test_selection_core_packaging.py`. The activation producer
-//! `native/selection_core/qualify_snap_activation.py` stays and calls [`dispatch`].
+//! and `spike/test_selection_core_packaging.py`. `selection_activate` installs the result.
 
 use regex::Regex;
 use serde_json::{json, Map, Value};
@@ -24,7 +23,7 @@ pub const RUST_TOOLCHAIN: &str = "1.95.0";
 pub const ABI_VERSION: u32 = 1;
 pub const MAX_GLIBC: (u32, u32) = (2, 35);
 
-pub const EXPECTED_EXPORTS: [&str; 35] = [
+pub const EXPECTED_EXPORTS: [&str; 37] = [
     "narwhal_any_projected_segment_crosses_rect_f32",
     "narwhal_any_screen_segment_crosses_rect_f64",
     "narwhal_discrete_snap_survivors_f64",
@@ -38,9 +37,11 @@ pub const EXPECTED_EXPORTS: [&str; 35] = [
     "narwhal_nearest_projected_polylines_f64",
     "narwhal_nearest_projected_sample_f64",
     "narwhal_nearest_screen_polyline_f64",
-    "narwhal_occlusion_ray_f64",
     "narwhal_ordered_selection_apply_u32",
     "narwhal_oriented_bbox_center_f64",
+    "narwhal_pick_crossing_touched_v1",
+    "narwhal_pick_hits_v1",
+    "narwhal_pick_padded_bounds_f64",
     "narwhal_project_display_points_f64",
     "narwhal_project_points_f32",
     "narwhal_projected_curves_rect_query_f32",
@@ -1070,7 +1071,7 @@ pub fn verify_self_check(crate_dir: &Path) -> Result<String, String> {
     let sources = source_inventory(crate_dir)?;
     let aggregate = source_aggregate(&sources);
     let strictly_sorted = EXPECTED_EXPORTS.windows(2).all(|pair| pair[0] < pair[1]);
-    if !is_valid_sha256(&aggregate) || EXPECTED_EXPORTS.len() != 35 || !strictly_sorted {
+    if !is_valid_sha256(&aggregate) || EXPECTED_EXPORTS.len() != 37 || !strictly_sorted {
         return Err("selection-core verifier constants are invalid".into());
     }
     let toolchain = fs::read_to_string(crate_dir.join("rust-toolchain.toml"))
@@ -1097,83 +1098,6 @@ fn default_repo_root() -> Result<PathBuf, String> {
         .and_then(Path::parent)
         .map(Path::to_path_buf)
         .ok_or_else(|| "source root missing".into())
-}
-
-fn request_path(value: &Value, what: &str) -> Result<PathBuf, String> {
-    let path = PathBuf::from(
-        value
-            .as_str()
-            .ok_or_else(|| format!("selection-core {what} missing"))?,
-    );
-    if !path.is_absolute() {
-        return Err(format!("selection-core {what} must be absolute"));
-    }
-    Ok(path)
-}
-
-/// JSON transport for `native/selection_core/qualify_snap_activation.py`, which keeps
-/// activation, backup, rollback and host qualification but owns no artifact policy.
-pub fn dispatch(request: &Value) -> Result<Value, String> {
-    let crate_dir = request_path(&request["root"], "root")?
-        .join("native")
-        .join("selection_core");
-    match request["action"].as_str() {
-        Some("metadata") => Ok(json!({
-            "manifest_name": MANIFEST_NAME,
-            "expected_exports": &EXPECTED_EXPORTS[..],
-        })),
-        Some("inventory") => Ok(source_inventory(&crate_dir)?
-            .iter()
-            .map(SourceRecord::to_json)
-            .collect()),
-        Some("aggregate") => {
-            let field = |record: &Value, key: &str| {
-                record[key]
-                    .as_str()
-                    .map(str::to_owned)
-                    .ok_or_else(|| format!("selection-core source record lacks {key}"))
-            };
-            let records = request["records"]
-                .as_array()
-                .filter(|records| !records.is_empty())
-                .ok_or("selection-core source records missing")?
-                .iter()
-                .map(|record| {
-                    Ok(SourceRecord {
-                        path: field(record, "path")?,
-                        sha256: field(record, "sha256")?,
-                    })
-                })
-                .collect::<Result<Vec<_>, String>>()?;
-            Ok(json!(source_aggregate(&records)))
-        }
-        Some("verify_directory") => verify_directory(
-            &request_path(&request["directory"], "artifact directory")?,
-            &crate_dir,
-        ),
-        Some("write_staging") => {
-            let binaries = request["binaries"]
-                .as_object()
-                .ok_or("selection-core binaries missing")?
-                .iter()
-                .map(|(platform, path)| Ok((platform.clone(), request_path(path, "binary")?)))
-                .collect::<Result<BTreeMap<_, _>, String>>()?;
-            let epoch = request["epoch"]
-                .as_u64()
-                .ok_or("selection-core epoch must be a non-negative integer")?;
-            write_staging_with_inspector(
-                &crate_dir,
-                &request_path(&request["staging"], "staging directory")?,
-                &binaries,
-                epoch,
-                inspect_artifact,
-            )
-        }
-        other => Err(format!(
-            "unknown selection-core action: {}",
-            other.unwrap_or("")
-        )),
-    }
 }
 
 pub fn cli_main(args: &[String]) -> i32 {
@@ -1292,6 +1216,29 @@ fn cli_run(args: &[String]) -> Result<(), String> {
             }
             Ok(())
         }
-        _ => Err("usage: narwhal-source-tools selection-core <build|verify> [options]".into()),
+        "activate" => {
+            let artifacts =
+                match &args[1..] {
+                    [] => root.join("artifacts").join("selection-core"),
+                    [path] if !path.starts_with('-') => PathBuf::from(path),
+                    _ => return Err(
+                        "selection-core activation failed: provide at most one artifact directory"
+                            .into(),
+                    ),
+                };
+            let receipt = crate::selection_activate::activate(&root, &artifacts)
+                .map_err(|e| format!("selection-core activation failed: {e}"))?;
+            for item in receipt["installed"].as_array().into_iter().flatten() {
+                println!("{} {}", item["sha256"], item["path"]);
+            }
+            println!(
+                "selection-core activated; receipt and backups: {}",
+                receipt["directory"]
+            );
+            Ok(())
+        }
+        _ => Err(
+            "usage: narwhal-source-tools selection-core <build|verify|activate> [options]".into(),
+        ),
     }
 }

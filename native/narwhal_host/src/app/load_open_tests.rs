@@ -78,7 +78,13 @@ fn assert_same_as_direct(file: &Path) {
     assert!(!want.is_empty(), "the fixture has objects");
     assert_eq!(fingerprint(d), want, "executor Open == direct reader");
     assert_eq!(a.scene.doc.objects.len(), shown.objects.len());
-    assert_eq!(d.path(), Some(file), "rehomed to the requested file");
+    // MEASURED file_commands.OpenCmd._open: a .3dm opens as a new Untitled model whose
+    // first Save proposes <stem>.narwhal; the stage file is never the document's path.
+    assert_eq!(d.path(), None, "a .3dm opens Untitled");
+    assert_eq!(
+        a.history.authority.as_ref().unwrap().suggested.as_deref(),
+        Some(file.with_extension("narwhal").as_path())
+    );
     assert!(!d.is_modified() && !d.can_undo(), "Open is not an edit");
     assert_eq!(a.generation, 1);
 }
@@ -169,7 +175,11 @@ fn stale_revision_refuses_commit_and_changes_nothing() {
     assert!(e.contains("changed"), "{e}");
     assert_eq!(a.load_revision(), edited);
     assert_eq!(authority(&a).object_ids(), &ids[..]);
-    assert_eq!(authority(&a).path(), Some(first.as_path()));
+    assert_eq!(
+        a.history.authority.as_ref().unwrap().suggested.as_deref(),
+        Some(first.with_extension("narwhal").as_path()),
+        "still the first document"
+    );
     assert!(authority(&a).can_undo(), "the edit's Undo step survives");
 }
 
@@ -203,11 +213,67 @@ fn recipe_masters_match_the_direct_reader() {
     a.history.add(&mut a.scene.doc, solid).unwrap();
     let file = scratch("fillet.3dm");
     typed(&mut a, &format!("Save {}\n", file.display()));
-    assert!(last(&a).starts_with("Saved"), "{}", last(&a));
+    // RT-07: a .3dm is always an interchange copy.
+    assert!(last(&a).starts_with("Exported"), "{}", last(&a));
     let (direct, _, _) = crate::authority::Authority::open_reported(&file).unwrap();
     assert!(
         fingerprint(&direct.doc)[0].3.is_some(),
         "the direct reader rebuilt a master"
     );
     assert_same_as_direct(&file);
+}
+
+/// Parity pair files/open_fixture 02-opened: today's Open draws the file and keeps
+/// every view's camera (its Top view clips the fixture's sphere); the native Open drew
+/// nothing.
+#[test]
+fn open_draws_the_file_and_keeps_the_cameras() {
+    let file = scratch("drawn.3dm");
+    hd::testing::write_fixture(&file).unwrap();
+    let mut a = app();
+    let before: Vec<_> = a
+        .scene
+        .views
+        .iter()
+        .map(|v| (v.camera.target, v.camera.distance, v.camera.rotation))
+        .collect();
+    typed(&mut a, &format!("Open {}\n", file.display()));
+    assert!(last(&a).starts_with("Opened"), "{}", last(&a));
+    assert!(
+        crate::tess::bounds(&a.scene.shaded, &a.scene.wires).is_some(),
+        "the opened objects are tessellated for display"
+    );
+    let after: Vec<_> = a
+        .scene
+        .views
+        .iter()
+        .map(|v| (v.camera.target, v.camera.distance, v.camera.rotation))
+        .collect();
+    assert_eq!(
+        after, before,
+        "Open does not zoom (today's Open keeps the cameras)"
+    );
+    assert!(a.scene.upload_dirty, "the new display is uploaded");
+}
+
+/// A file whose object names layer index -1 (written by rhino3dm, `ObjectAttributes`
+/// LayerIndex = -1): today's Open shows it; the native host refused the whole file.
+/// It opens, with that object on the file's default (first) layer.
+#[test]
+fn object_on_layer_minus_one_opens_on_the_default_layer() {
+    let file = public_fixture("open_parity/layer_minus1.3dm");
+    let mut a = app();
+    typed(&mut a, &format!("Open {}\n", file.display()));
+    assert!(last(&a).starts_with("Opened"), "{}", last(&a));
+    assert_eq!(a.scene.doc.objects.len(), 2);
+    let d = authority(&a);
+    let names: Vec<String> = d
+        .object_ids()
+        .iter()
+        .map(|&id| {
+            let l = d.object(id).unwrap().attributes.layer;
+            d.layer(l).unwrap().name.clone()
+        })
+        .collect();
+    assert_eq!(names, ["Default", "Second"]);
 }

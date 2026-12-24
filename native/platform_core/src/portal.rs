@@ -9,6 +9,8 @@
 //! portal reported a failure.
 use ashpd::desktop::file_chooser::{FileFilter, SelectedFiles};
 use ashpd::desktop::ResponseError;
+use ashpd::WindowIdentifier;
+use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -83,7 +85,11 @@ fn first_path(files: SelectedFiles) -> Result<Option<String>, PortalError> {
     Ok(Some(path.to_string_lossy().into_owned()))
 }
 
+/// The chooser's parent window: its raw window handle and (Wayland) display handle.
+pub type Parent = (RawWindowHandle, Option<RawDisplayHandle>);
+
 async fn run(
+    parent: Option<Parent>,
     save: bool,
     title: &str,
     start: &str,
@@ -94,8 +100,15 @@ async fn run(
         .map(|(label, globs)| globs.iter().fold(FileFilter::new(label), |f, g| f.glob(g)))
         .collect();
     let (folder, name) = split_start(start);
+    // A parented, modal chooser: the desktop gives the focus back to the parent when it
+    // closes (an unparented one left the keys with nobody on some compositors).
+    let identifier = match &parent {
+        Some((w, d)) => WindowIdentifier::from_raw_handle(w, d.as_ref()).await,
+        None => None,
+    };
     let request = if save {
         SelectedFiles::save_file()
+            .identifier(identifier)
             .title(title)
             .modal(true)
             .current_name(name.as_deref())
@@ -105,6 +118,7 @@ async fn run(
             .await?
     } else {
         SelectedFiles::open_file()
+            .identifier(identifier)
             .title(title)
             .modal(true)
             .multiple(false)
@@ -127,7 +141,18 @@ pub fn show_file_dialog(
     start: &str,
     filters: &[(String, Vec<String>)],
 ) -> Result<Option<String>, PortalError> {
-    pollster::block_on(run(save, title, start, filters)).map_err(classify)
+    show_file_dialog_for(None, save, title, start, filters)
+}
+
+/// [`show_file_dialog`] parented to `parent` (X11 or Wayland window).
+pub fn show_file_dialog_for(
+    parent: Option<Parent>,
+    save: bool,
+    title: &str,
+    start: &str,
+    filters: &[(String, Vec<String>)],
+) -> Result<Option<String>, PortalError> {
+    pollster::block_on(run(parent, save, title, start, filters)).map_err(classify)
 }
 
 #[cfg(test)]

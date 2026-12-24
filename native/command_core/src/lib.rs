@@ -16,6 +16,7 @@ pub mod close_curves_command_v1;
 pub mod coil_command_v1;
 pub mod controller;
 pub mod controller_abi;
+pub mod convert_to_single_spans;
 pub mod create_control_curve_v1;
 pub mod create_interpolated_curve_v1;
 pub mod crv_deviation;
@@ -40,6 +41,8 @@ pub mod join;
 pub mod join_curves_command_v1;
 pub mod layer_commands;
 pub mod match_curve_direction_v1;
+pub mod mesh_sphere;
+pub mod object_cmds;
 pub mod offset;
 pub mod other_commands;
 pub mod pipe;
@@ -50,6 +53,7 @@ pub mod protocol;
 pub mod rectangle;
 pub mod revolve;
 pub mod selection;
+pub mod selection_visibility;
 pub mod split;
 pub mod surface_cmds;
 pub mod text;
@@ -895,6 +899,7 @@ fn deliver(out: &mut ReplyRecord, reply: &Reply) -> Result<(), i32> {
                 engine::Payload::CreateRevolve(request) => request.axis[0],
                 engine::Payload::MarkCurvature { point, .. } => *point,
                 engine::Payload::EvaluateUVPt(ref req) => req.point,
+                engine::Payload::CreateMeshSphere(ref req) => req.center,
                 _ => [0.0; 3],
             };
         }
@@ -1353,6 +1358,7 @@ pub unsafe extern "C" fn nc_session_claim(session: SessionHandle, claim: *mut Cl
             engine::Payload::CreateFilletCurves(request)
             | engine::Payload::CreateChamferCurves(request) => request.rows()[0],
             engine::Payload::CreateArcBlend(request) => request.rows()[0],
+            engine::Payload::ConvertToSingleSpans(request) => request.rows()[0],
             engine::Payload::CreateArrayLinear(request) => {
                 request.offsets.first().copied().unwrap_or([0.0; 3])
             }
@@ -1362,6 +1368,7 @@ pub unsafe extern "C" fn nc_session_claim(session: SessionHandle, claim: *mut Cl
             }
             engine::Payload::MarkCurvature { point, .. } => *point,
             engine::Payload::EvaluateUVPt(ref req) => req.point,
+            engine::Payload::CreateMeshSphere(ref req) => req.center,
             engine::Payload::DeleteObjects(_)
             | engine::Payload::JoinCurves(_)
             | engine::Payload::HideObjects(_)

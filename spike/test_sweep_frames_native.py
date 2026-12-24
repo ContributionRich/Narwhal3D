@@ -1,5 +1,4 @@
 """Focused tests for required Rust Sweep1/Sweep2 frames (`native_sweep_frames`)."""
-import ctypes as C
 import importlib.util
 import math
 import os
@@ -55,14 +54,6 @@ def _quarter_circle_xy(r=10.0):
     w = math.sqrt(0.5)
     return (3, True, [0.0, 0.0, 1.0, 1.0],
             [r, 0.0, 0.0, 1.0, r * w, r * w, 0.0, w, 0.0, r, 0.0, 1.0], False)
-
-
-def _quarter_circle_tilted(r=10.0):
-    w = math.sqrt(0.5)
-    return (3, True, [0.0, 0.0, 1.0, 1.0],
-            [r, 0.0, 0.0, 1.0,
-             r * w, 0.8 * r * w, -0.6 * r * w, w,
-             0.0, 0.8 * r, -0.6 * r, 1.0], False)
 
 
 def _helical_rail():
@@ -121,12 +112,6 @@ _hp, hframes = nsf.sweep1_frames_raw(*_helical_rail(), style="Freeform", station
 max_xz = max(abs(_dot(x, z)) for _o, x, _y, z in hframes)
 check(max_xz < 1e-12, f"helical RMF x.z must be < 1e-12, got {max_xz:.2e}")
 
-# 5. Planar tilted rail Roadlike up = plane normal; non-planar rail up = world Z.
-_tp, tup = nsf.rail_stations_raw(*_quarter_circle_tilted(10.0), stations=11)
-check(abs(abs(_dot(tup, (0.0, 0.6, 0.8))) - 1.0) < 1e-9, f"tilted planar rail_up wrong: {tup}")
-_hp2, hup = nsf.rail_stations_raw(*_helical_rail(), stations=21)
-check(hup == (0.0, 0.0, 1.0), f"non-planar rail_up must be world Z, got {hup}")
-
 # 6. Sweep2 varying separation: scale 1.0 -> 3.0 at normalised arc-length fractions.
 bf, s2f, s2s = nsf.sweep2_frames_raw(
     _quarter_circle_xy(10.0), _line((12.0, 0.0, 0.0), (0.0, 16.0, 0.0)),
@@ -142,7 +127,7 @@ for label, fn in (
     ("coincident section", lambda: nsf.sweep2_frames_raw(_line((0, 0, 0), (10, 0, 0)), _line((0, 5, 0), (10, 5, 0)), (1, 1, 0), (1, 1, 0), stations=3)),
     ("meeting rails", lambda: nsf.sweep2_frames_raw(_line((0, 0, 0), (10, 0, 0)), _line((0, 0, 0), (10, 0, 0)), (0, 0, 0), (0, 5, 0), stations=3)),
     ("huge stations", lambda: nsf.sweep1_frames_raw(*_quarter_circle_xy(), stations=100_000_000)),
-    ("malformed CVs", lambda: nsf.rail_stations_raw(2, False, [0.0, 1.0], [0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 9.0], True, stations=2)),
+    ("malformed CVs", lambda: nsf.sweep1_frames_raw(2, False, [0.0, 1.0], [0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 9.0], True, stations=2)),
 ):
     raised = False
     try:
@@ -154,19 +139,30 @@ for label, fn in (
 _fp_ign, _ff_ign = nsf.sweep1_frames_raw(*_quarter_circle_xy(), style="Freeform", up=(0.0, 0.0, math.nan), stations=3)
 check(len(_ff_ign) == 3, "Freeform must ignore up parameter")
 
-# 8. Direct C ABI STATUS_SHORT and overlap rejection.
-st_fn, s1_fn, _s2_fn, _lib = nsf._bindings()
-_o, _r, _k, _c, _lin = _quarter_circle_xy(10.0)
-_ka, _kp = nsf._doubles(_k)
-_ca, _cp = nsf._doubles(_c)
-_nout = C.c_size_t(0)
-rc_short = s1_fn(_o, _kp, len(_ka), _cp, len(_ca) // 4, 1, 0, 0, 0, nsf._DP(), 5, 1e-9,
-                 nsf._DP(), 0, nsf._DP(), 0, C.byref(_nout))
-check(rc_short == 1 and _nout.value == 5, f"expected STATUS_SHORT(5), got rc={rc_short}, n={_nout.value}")
-_buf = (C.c_double * 60)()
-rc_ov = s1_fn(_o, _kp, len(_ka), _cp, len(_ca) // 4, 1, 0, 0, 0, nsf._DP(), 5, 1e-9,
-              _buf, 60, _buf, 5, C.byref(_nout))
-check(rc_ov == -1, f"expected overlap ERR_NULL(-1), got {rc_ov}")
+# 8. The planning calls (`sweep_plan.rs` pins their rules): each argument arrives, and a
+#    refusal names the option, the radius before the style before the cap.
+def _said(fn, *args):
+    try:
+        return fn(*args)
+    except ValueError as exc:
+        return str(exc)
+
+
+_axes = ((1, 0, 0), (0, 1, 0), (0, 0, 1))
+_turn = [((10, 0, 0), (0, 1, 0), (-1, 0, 0), (0, 0, 1))]
+for got, want in (
+    (nsf.pipe_plan(2, "flat", "FREEFORM", False, False), (True, True)),
+    (nsf.pipe_plan(2, "None", "Freeform", True, False), (False, False)),
+    (nsf.pipe_plan(2, "None", "Freeform", False, True), (False, False)),
+    (_said(nsf.pipe_plan, -1, "Dome", "Sideways", False, False), "pipe radius must be positive (got -1)"),
+    (_said(nsf.pipe_plan, 2, "Dome", "Sideways", False, False)[:27], "sweep frame style 'Sideways'"[:27]),
+    (_said(nsf.pipe_plan, 2, "Dome", "Freeform", False, False)[:23], "pipe cap 'Dome' unknown"),
+    (_said(nsf.pipe_circle_transform, 2, (0, 0, 0), (0, 0, 0)), "pipe: the rail has no tangent at its start"),
+    (nsf.pipe_circle_transform(2, (1, 2, 3), (0, 0, 7)), (0, -1, 0, 1, 1, 0, 0, 2, 0, 0, 1, 3, 0, 0, 0, 1)),
+    (nsf.section_transforms(((1, 2, 3), *_axes), _turn, [2.0], True),
+     [(0, -1, 0, 12, 2, 0, 0, -2, 0, 0, 1, -3, 0, 0, 0, 1)]),
+):
+    check(got == want, f"planning call: {got!r} != {want!r}")
 
 # 9. End-to-end sweep.py check when rhino3dm is present (Linux PURE_SUITES).
 try:
@@ -181,6 +177,25 @@ if r3 is not None:
     sec = r3.Circle(r3.Point3d(10, 0, 0), 1.0).ToNurbsCurve()
     secs = sweep.sweep1_sections(rail, sec, style="Freeform", stations=7)
     check(len(secs) == 7, f"sweep1_sections returned {len(secs)} != 7")
+    # The host reads the arc's second argument as a point, so the arc runs clockwise: up is -Z.
+    for args, want in (((None, True, False), (True, [0.0, 0.0, -1.0])),
+                       (((0, 1, 1), True, False), (False, None)), ((None, True, True), (False, None)),
+                       ((None, False, False), (False, None))):
+        got = nsf.sweep1_route(rail, "Roadlike", *args)
+        check(got == want, f"route {args}: {got} != {want}")
+    # Without the library every sweep and pipe is refused by name; nothing is built.
+    kept = os.environ.get("NARWHAL_PURE_CORE", "")
+    os.environ["NARWHAL_PURE_CORE"] = str(ROOT / "nonexistent_pure_core_library.bin")
+    nsf._reset_for_tests()
+    for fn, args in ((sweep.sweep1, (rail, sec)), (sweep.pipe, (rail, 1.0)),
+                     (sweep.pipe_sections, (rail, 1.0)), (sweep.sweep2, (rail, rail, sec))):
+        try:
+            got = fn(*args)
+        except RuntimeError as exc:
+            got = str(exc)
+        check("native library missing or stale" in str(got), f"{fn.__name__}: {got!r}")
+    os.environ["NARWHAL_PURE_CORE"] = kept
+    nsf._reset_for_tests()
 
 print(f"{checks - len(failures)}/{checks} checks passed")
 if failures:

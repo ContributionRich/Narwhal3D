@@ -145,8 +145,8 @@ pub mod view_gizmo;
 mod view_gizmo_ffi;
 #[cfg(test)]
 mod view_gizmo_tests;
-mod view_math;
-mod viewport_chrome;
+pub mod view_math;
+pub mod viewport_chrome;
 mod viewport_chrome_ffi;
 #[cfg(test)]
 mod viewport_chrome_tests;

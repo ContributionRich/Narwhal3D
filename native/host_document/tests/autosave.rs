@@ -86,6 +86,7 @@ fn settings(dir: &std::path::Path, minutes: f64) -> AutosaveSettings {
     AutosaveSettings {
         minutes,
         folder: dir.to_path_buf(),
+        keep: narwhal_host_document::autosave::KEEP,
     }
 }
 

@@ -516,14 +516,6 @@ class SingleLineTextLayout:
         epoch, provider = self._line_epoch(text, size, dpi_scale, font_id, measure)
         return self._session.index_at([(0, len(text))], text, x, 0, provider, epoch=epoch)
 
-    def line_span_x(self, text: str, lo: int, hi: int, *, size: float, dpi_scale: float = 1.0,
-                    font_id: int = 0, measure=None):
-        """`(x0, x1)` of `text[lo:hi]` in one unwrapped line (Rust `selection_rects`)."""
-        epoch, provider = self._line_epoch(text, size, dpi_scale, font_id, measure)
-        rects = self._session.selection_rects([(0, len(text))], text, (lo, hi), provider,
-                                              epoch=epoch)
-        return (rects[0][1], rects[0][2]) if rects else None
-
     def _line_epoch(self, text, size, dpi_scale, font_id, measure):
         if measure is not self._measure_ref:
             self._measure_ref = measure

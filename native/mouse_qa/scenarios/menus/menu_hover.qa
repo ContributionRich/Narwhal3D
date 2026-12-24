@@ -1,0 +1,24 @@
+# Hover rows of an open File menu: an enabled row (New), a greyed unbuilt row (Revert), the
+# submenu row (Recent Files), then hover a title with every menu closed.
+step hover
+move @m.file
+sleep 300
+click 1
+sleep 800
+moveto 40 36 4 30
+moveto 100 36 6 30
+sleep 700
+snap 01-hover-new
+moveto 100 75 6 30
+sleep 700
+snap 02-hover-revert
+moveto 100 418 10 30
+sleep 900
+snap 03-hover-recent
+moveto 1100 12 10 20
+sleep 200
+click 1
+sleep 600
+moveto 105 12 8 30
+sleep 700
+snap 04-hover-view-title-closed

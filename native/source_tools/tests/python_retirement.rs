@@ -527,6 +527,22 @@ fn selection_core_deleted_python_files_remain_ledgered() {
     }
 }
 
+#[test]
+fn selection_core_activation_script_remains_ledgered() {
+    let value = ledger();
+    let file = "native/selection_core/qualify_snap_activation.py";
+    let entries: Vec<_> = value["tooling_entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["python_file"] == file)
+        .collect();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["issue"], 339);
+    assert_eq!(entries[0]["bytes"], 22_751);
+    assert!(!root().join(file).exists(), "{file} must not return");
+}
+
 /// Qualify the three newly owned slices independently of the much larger generic
 /// campaign; use the real ledger entries and real evidence/source reads.
 #[test]

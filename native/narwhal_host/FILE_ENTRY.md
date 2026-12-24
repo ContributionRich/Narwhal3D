@@ -73,6 +73,6 @@ production mutation or a successful Windows end-to-end test. Standalone fixture
 generation and the host test executables do run under the same Wine prefix. No
 window, display server, timing relaxation, test deletion or fake acknowledgement
 was used to turn that failure green. Real Windows or a qualified no-display
-execution environment is still needed for full executable handoff acceptance.
+execution environment is still needed for full executable file-passing acceptance.
 Windows exact STEP integration, desktop focus/drag event delivery and the full
 application gate remain unqualified.

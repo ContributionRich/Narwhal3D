@@ -167,6 +167,7 @@
       "native/command_core/src/controller_abi.rs",
       "native/command_core/tests/controller_abi.rs",
       "native/command_core/src/selection.rs",
+      "native/command_core/src/selection_visibility.rs",
       "native/command_core/tests/selection.rs",
       "native/command_core/src/other_commands/mod.rs",
       "native/command_core/src/other_commands/area_moments.rs",
@@ -248,6 +249,8 @@
       "native/command_core/tests/arc.rs",
       "native/command_core/src/evaluate_uv_pt.rs",
       "native/command_core/tests/evaluate_uv_pt.rs",
+      "native/command_core/src/mesh_sphere.rs",
+      "native/command_core/tests/mesh_sphere.rs",
       "native/command_core/src/other_commands/selected_modes.rs",
       "native/command_core/tests/other_commands_selected_modes.rs",
       "native/command_core/src/other_commands/sel_block_instance.rs",
@@ -428,7 +431,6 @@
       "narwhal3d/native_dxf_export_plan.py",
       "narwhal3d/native_ellipse_around_curve.py",
       "narwhal3d/native_extrude_plan.py",
-      "narwhal3d/native_fillet.py",
       "narwhal3d/native_nearest.py",
       "narwhal3d/native_surface_nearest.py",
       "narwhal3d/native_offset_shell.py",
@@ -795,6 +797,8 @@
       "native/geometry_core/src/split_isocurve_witness.rs",
       "native/geometry_core/src/document_test_fixtures.rs",
       "native/geometry_core/cpp/document_test_fixtures.inc",
+      "native/geometry_core/src/local_move_oracle.rs",
+      "native/geometry_core/cpp/local_move_oracle.inc",
       "native/geometry_core/src/movability_catalog_tests.rs",
       "native/geometry_core/src/movability_fixtures.json",
       "native/geometry_core/src/movability_matrix_tests.rs",
@@ -855,6 +859,7 @@
       "native/pure_core/src/cplane.rs",
       "native/pure_core/src/cplane_ops.rs",
       "native/pure_core/src/curve_fillet.rs",
+      "native/pure_core/src/curve_input.rs",
       "native/pure_core/src/curvex.rs",
       "native/pure_core/src/curvex_cut_policy.rs",
       "native/pure_core/src/dim_radius.rs",
@@ -899,6 +904,7 @@
       "native/pure_core/src/nearest_polyline_cases.rs",
       "native/pure_core/tests/preview_compute_affine_coordination.rs",
       "native/pure_core/tests/preview_compute_affine_planar_similarity.rs",
+      "native/pure_core/src/nearest_primitive.rs",
       "native/pure_core/src/nearest_record.rs",
       "native/pure_core/src/numparse.rs",
       "native/pure_core/src/numparse_owned.rs",
@@ -957,6 +963,8 @@
       "native/pure_core/src/split_isocurve.rs",
       "native/pure_core/src/evaluate_uv_pt.rs",
       "native/pure_core/tests/evaluate_uv_pt.rs",
+      "native/pure_core/src/mesh_sphere.rs",
+      "native/pure_core/tests/mesh_sphere.rs",
       "native/pure_core/src/stl.rs",
       "native/pure_core/src/stl_import.rs",
       "native/pure_core/src/stl_export.rs",
@@ -973,12 +981,14 @@
       "native/pure_core/src/svgpath.rs",
       "native/pure_core/src/sweep_frames.rs",
       "native/pure_core/src/sweep_options.rs",
+      "native/pure_core/src/sweep_plan.rs",
       "native/pure_core/src/tangent_circle.rs",
       "native/pure_core/src/tapered_smooth_corners.rs",
       "native/pure_core/src/text_annotation.rs",
       "native/pure_core/src/transform_normal.rs",
       "native/pure_core/src/preview_compute_cone.rs",
       "native/pure_core/src/leader.rs",
+      "native/pure_core/src/library_asset.rs",
       "native/pure_core/src/tween.rs",
       "native/pure_core/src/vector_export.rs",
       "native/pure_core/src/vector_export_job.rs",
@@ -1262,6 +1272,7 @@
       "scripts/capture_nearest_fixtures.py",
       "scripts/collect_windows_build_info.ps1",
       "scripts/fast_checks.sh",
+      "scripts/build_patched_occt.sh",
       "scripts/narwhal_mcp.py",
       "scripts/release_policy.py",
       "scripts/run_suite.sh",
@@ -1288,7 +1299,6 @@
       "spike/fixtures/document_schema1_historical.json",
       "spike/fixtures/numparse_golden.json",
       "spike/preclose_gui_probe.py",
-      "spike/snap_clip_abi_witness.c",
       "spike/test_adopt_degenerate_edges.py",
       "spike/test_ai_accepted_review_native.py",
       "spike/test_ai_assistant.py",
@@ -1347,7 +1357,6 @@
       "spike/test_offsetsrf_both_sides_host.py",
       "spike/test_cap_surfaces.py",
       "spike/test_catenary.py",
-      "spike/test_catenary_modes.py",
       "spike/test_changedegree.py",
       "spike/test_circle_modes.py",
       "spike/test_arc_native.py",
@@ -1413,16 +1422,13 @@
       "spike/test_length_cmd.py",
       "spike/test_line_modes.py",
       "spike/test_line_native.py",
-      "spike/test_line_samples.py",
       "spike/local_brep_move_oracle.py",
       "spike/native_shape_probes.py",
-      "spike/test_local_brep_move_oracle.py",
       "spike/test_mcp_visual_consent.py",
       "spike/test_measure.py",
       "spike/test_move_regression_07.py",
       "spike/test_narwhal_document.py",
       "spike/test_native_arclength.py",
-      "spike/test_native_fillet.py",
       "spike/test_native_cage_safety.py",
       "spike/test_native_coil_preview.py",
       "spike/test_native_search02_adapter.py",
@@ -1468,10 +1474,8 @@
       "spike/test_plane_through_pt.py",
       "spike/test_plan_gui.py",
       "spike/test_polycurve_joint_delete.py",
-      "spike/test_polycurve_samples.py",
       "spike/test_polygon_behavior.py",
       "spike/test_polygon_behavior_gui.py",
-      "spike/test_polyline_samples.py",
       "spike/test_preclose.rs",
       "spike/test_preselect.py",
       "spike/test_preview_curve_native.py",
@@ -1499,7 +1503,6 @@
       "spike/test_pure_core_line_modes.py",
       "spike/test_pure_core_packaging.py",
       "spike/test_fillet_chamfer_options.py",
-      "spike/test_fillet_dynamic_preview.py",
       "spike/test_pipe_options.py",
       "spike/test_purge.py",
       "spike/test_gumball_extrude_face.py",
@@ -1593,9 +1596,6 @@
       "spike/test_ui_toolbars.py",
       "spike/test_ui_grip_visibility.py",
       "spike/test_ui_core_editor.py",
-      "spike/test_pure_core_polycurve_samples_gate.py",
-      "spike/test_pure_core_polyline_samples_gate.py",
-      "spike/test_pure_core_line_samples_gate.py",
       "spike/test_ui_core_text_metrics.py",
       "spike/test_ui_cmdbar_layout.py",
       "spike/test_ui_core_mutations.py",
@@ -1667,7 +1667,9 @@
       "native/source_tools/src/policy_sets.rs",
       "native/source_tools/src/publication.json",
       "native/source_tools/src/python_sdk.rs",
+      "native/source_tools/src/selection_activate.rs",
       "native/source_tools/src/selection_core.rs",
+      "native/source_tools/tests/selection_activate.rs",
       "native/source_tools/tests/selection_core.rs",
       "native/source_tools/tests/selection_core_literals.rs",
       "native/source_tools/src/source_sets.rs",
@@ -2219,7 +2221,6 @@
       "native/source_tools/fixtures/pure_abi_v1/blobs/b0c45303f7f11848cb5e6e5b2af2fb2aecd0b72c28748b88b583ab6bb76df174",
       "native/source_tools/fixtures/pure_abi_v1/blobs/b0faf5e42d75a99ed44699ef01481d0db2cad0c73e979b5a0ee0f61cbac079d4",
       "native/source_tools/fixtures/pure_abi_v1/blobs/b1535c7783ea8829b6b0cf67704539798b4d16c39bf0bfe09494c5d9f12eee30",
-      "native/source_tools/fixtures/pure_abi_v1/blobs/b2ce4dff91e14f7316a21be42463d1396bd2e6dfc31624896d4d2dbe618985b4",
       "native/source_tools/fixtures/pure_abi_v1/blobs/b338a7e0d0b3b748d083705de371dd796155aab1562c74553c5391303df2d60b",
       "native/source_tools/fixtures/pure_abi_v1/blobs/b3a03dc9c864b7202ff1960a3082b77e66ead931be3f1ff584ee1133386843b0",
       "native/source_tools/fixtures/pure_abi_v1/blobs/b3d1e5d5ea17c74eb95e66d47375dc4ef5d856877bf2fc46477f254b0d1b06a9",
@@ -2264,6 +2265,7 @@
       "native/source_tools/fixtures/pure_abi_v1/blobs/c3bca276ec046f831935479ef9a1aae35f80e75f695fc0dfac4c58d531072add",
       "native/source_tools/fixtures/pure_abi_v1/blobs/c410a8b3ed193b6ccad2a884a0df5131faf28f764a45f0f0db15c92251326ae1",
       "native/source_tools/fixtures/pure_abi_v1/blobs/c419a92c7dce5225606f604f79d0d07009ebd882b5d5d41d234b71617b691774",
+      "native/source_tools/fixtures/pure_abi_v1/blobs/c42ccf7f5ba66c59034a3a8a7d694bd9b4dbdaa44511f9e3c98900a697bc5301",
       "native/source_tools/fixtures/pure_abi_v1/blobs/c4b61c90e9c2b8bb7a16e98665b694f7aa58b47655908f077af6bbc50711e889",
       "native/source_tools/fixtures/pure_abi_v1/blobs/c62e78f744bf2c56c06b80f75929045fa8b2ee18ceccd36997edccab24dca133",
       "native/source_tools/fixtures/pure_abi_v1/blobs/c6c8ee7e80a569a63bcbe7186a8bcf4328acb543c315b881c430e1a7e78227e6",
@@ -3133,7 +3135,15 @@
       "native/ui_paint_wgpu/tests/golden/shapes.png",
       "native/ui_paint_wgpu/tests/golden/statusbar.png",
       "native/ui_paint_wgpu/tests/golden/text_dark.png",
-      "native/ui_paint_wgpu/tests/golden/text_light.png"
+      "native/ui_paint_wgpu/tests/golden/text_light.png",
+      "native/host_document/tests/fixtures/open_parity/picture.png",
+      "native/host_document/tests/fixtures/vector_import/mixed.svg",
+      "native/narwhal_host/tests/golden/screen_ghosted_max.png",
+      "native/narwhal_host/tests/golden/screen_shaded_box_selall.png",
+      "native/narwhal_host/tests/golden/screen_wireframe_box.png",
+      "native/narwhal_host/tests/goldens/b7-ghosted.png",
+      "native/narwhal_host/tests/goldens/b7-shaded.png",
+      "native/narwhal_host/tests/goldens/b7-wireframe.png"
     ]
   },
   "IMAGE_SUFFIXES": {
@@ -3435,6 +3445,7 @@
   "PROVENANCE_SCAN_EXEMPT": {
     "$set": [
       ".gitignore",
+      "native/geometry_core/occt_patches/mitcad-occt-8.0.1.series",
       "native/picture_trace/crates/vectorcraft-pathops/src/pathfinder.rs",
       "native/picture_trace/crates/vectorcraft-trace/src/logo/pipeline.rs",
       "native/vendor/tracedraw/core/src/document.rs"
@@ -3448,6 +3459,7 @@
       "scripts/build_blender_linux.sh",
       "scripts/build_readme_demo.sh",
       "scripts/setup_dev_native.sh",
+      "scripts/build_patched_occt.sh",
       "uishot.sh",
       "scripts/source_tools.sh"
     ]
@@ -5884,10 +5896,6 @@
       "bytes": 16,
       "sha256": "b1535c7783ea8829b6b0cf67704539798b4d16c39bf0bfe09494c5d9f12eee30"
     },
-    "native/source_tools/fixtures/pure_abi_v1/blobs/b2ce4dff91e14f7316a21be42463d1396bd2e6dfc31624896d4d2dbe618985b4": {
-      "bytes": 192,
-      "sha256": "b2ce4dff91e14f7316a21be42463d1396bd2e6dfc31624896d4d2dbe618985b4"
-    },
     "native/source_tools/fixtures/pure_abi_v1/blobs/b338a7e0d0b3b748d083705de371dd796155aab1562c74553c5391303df2d60b": {
       "bytes": 246,
       "sha256": "b338a7e0d0b3b748d083705de371dd796155aab1562c74553c5391303df2d60b"
@@ -6063,6 +6071,10 @@
     "native/source_tools/fixtures/pure_abi_v1/blobs/c419a92c7dce5225606f604f79d0d07009ebd882b5d5d41d234b71617b691774": {
       "bytes": 102,
       "sha256": "c419a92c7dce5225606f604f79d0d07009ebd882b5d5d41d234b71617b691774"
+    },
+    "native/source_tools/fixtures/pure_abi_v1/blobs/c42ccf7f5ba66c59034a3a8a7d694bd9b4dbdaa44511f9e3c98900a697bc5301": {
+      "bytes": 192,
+      "sha256": "c42ccf7f5ba66c59034a3a8a7d694bd9b4dbdaa44511f9e3c98900a697bc5301"
     },
     "native/source_tools/fixtures/pure_abi_v1/blobs/c4b61c90e9c2b8bb7a16e98665b694f7aa58b47655908f077af6bbc50711e889": {
       "bytes": 192,
@@ -6690,11 +6702,11 @@
     },
     "native/source_tools/fixtures/pure_abi_v1/cases.json": {
       "bytes": 1794605,
-      "sha256": "bc3593f4c1749d3a55f46b5e321847f45d2cb8c907ca7869b99ff19c5da1edde"
+      "sha256": "994cd8552f25b13fd1416abc7ce871613d968dff65a1c1033c9462b7bc870f40"
     },
     "native/source_tools/fixtures/pure_abi_v1/counterexamples.json": {
       "bytes": 190882,
-      "sha256": "16d1941f7bfbee26798fee52f2b59ad7b7a7d84e8dd30e5dd52d5a267f630371"
+      "sha256": "a5c776a248db3842dc6350ac79090ee2b59033bda1c342b3da01b82b678a2417"
     },
     "native/source_tools/fixtures/pure_abi_v1/platforms.json": {
       "bytes": 35417,
@@ -6702,7 +6714,7 @@
     },
     "native/source_tools/fixtures/pure_abi_v1/provenance.json": {
       "bytes": 433,
-      "sha256": "87ad2ac370c4fbfdbcf338fd56aeba7eb57a6722d33822f83353388a0b0eeea1"
+      "sha256": "c671eca99298c78d28cfa6ef1699eafc6d3dc1dd2f553c02e50b00f3f30eb57f"
     }
   }
 }

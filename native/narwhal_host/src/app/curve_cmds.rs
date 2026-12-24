@@ -755,6 +755,7 @@ mod tests {
 
     fn said(a: &App, line: &str) -> bool {
         a.hud.cmd.transcript().iter().any(|l| l.starts_with(line))
+            || a.prompts_seen.iter().any(|l| l.starts_with(line))
     }
 
     fn last_curve(a: &App) -> NurbsCurve {

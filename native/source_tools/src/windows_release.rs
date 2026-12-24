@@ -226,7 +226,7 @@ pub const PURE_CORE_CONSTANT_EXPORTS: [(&str, u32); 10] = [
     ("narwhal_pure_core_divide_abi_version", 1),
 ];
 /// Additive pure-core owners required by name (no constant-leaf claim).
-pub const PURE_CORE_ADDITIVE_EXPORTS: [&str; 23] = [
+pub const PURE_CORE_ADDITIVE_EXPORTS: [&str; 35] = [
     "narwhal_pure_core_curve_curve_record_hits",
     "narwhal_pure_core_nearest_on_polyline",
     "narwhal_pure_core_line_samples",
@@ -246,10 +246,22 @@ pub const PURE_CORE_ADDITIVE_EXPORTS: [&str; 23] = [
     "narwhal_pure_core_angle_between_v1",
     "narwhal_pure_core_divide_abi_version",
     "narwhal_pure_core_divide_polyline_v1",
-    "narwhal_pure_core_sweep_rail_stations_v1",
+    "narwhal_pure_core_sweep_style_v1",
+    "narwhal_pure_core_sweep1_route_v1",
+    "narwhal_pure_core_sweep_pipe_plan_v1",
+    "narwhal_pure_core_sweep_pipe_circle_v1",
+    "narwhal_pure_core_sweep_transforms_v1",
     "narwhal_pure_core_sweep1_frames_v1",
     "narwhal_pure_core_sweep2_frames_v1",
     "narwhal_pure_core_conic_net_v1",
+    "narwhal_pure_core_curve_input_reference_v1",
+    "narwhal_pure_core_curve_input_segment_v1",
+    "narwhal_pure_core_curve_input_edge_owner_v1",
+    "narwhal_pure_core_curve_input_edge_source_v1",
+    "narwhal_pure_core_curve_input_edge_v1",
+    "narwhal_pure_core_curve_input_pick_v1",
+    "narwhal_pure_core_curve_input_observe_v1",
+    "narwhal_pure_core_curve_input_order_v1",
 ];
 pub const SOURCE_ROOTS: [&str; 3] = ["narwhal3d", "launch", "licenses"];
 pub const SOURCE_FILES: [&str; 4] = [
@@ -1015,7 +1027,7 @@ pub const APPLICATION_CORE_CONSTANT_EXPORTS: [(&str, u32); 10] = [
     ("narwhal_session_abi", APPLICATION_CORE_ABI as u32),
     ("narwhal_history_abi", APPLICATION_CORE_HISTORY_ABI as u32),
     ("narwhal_load_jobs_abi", 1),
-    ("narwhal_save_jobs_abi", 1),
+    ("narwhal_save_jobs_abi", 2),
     ("narwhal_runtime_hash_abi", 1),
     ("narwhal_clipboard_envelope_abi", 1),
     ("narwhal_recent_files_abi", 1),

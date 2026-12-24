@@ -91,7 +91,7 @@ pub fn save(path: &Path, prefs: &Prefs) -> Result<(), &'static str> {
     update(path, |data| prefs.write_into(data))
 }
 
-/// The full stored object, without applying any preference owner's validation.
+/// The full stored object, without applying any preference's own validation.
 pub fn read(path: &Path) -> Map<String, Value> {
     us::read_preferences(path)
 }

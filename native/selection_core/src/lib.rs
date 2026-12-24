@@ -7,8 +7,12 @@
 use std::{collections::HashSet, mem, ptr, slice};
 
 mod occlusion;
+mod pick_order;
 mod snap_clip;
-pub use occlusion::narwhal_occlusion_ray_f64;
+pub use pick_order::{
+    narwhal_pick_crossing_touched_v1, narwhal_pick_hits_v1, narwhal_pick_padded_bounds_f64,
+    PICK_KIND_COUNT,
+};
 mod ray_bvh;
 pub use ray_bvh::{
     narwhal_triangle_bvh_build_f64, narwhal_triangle_bvh_free, narwhal_triangle_bvh_ray_cast_f64,

@@ -82,7 +82,7 @@ const ARCLEN_TOL: f64 = 1e-9;
 const MAX_CVS: usize = 1 << 20;
 const CV_STRIDE: usize = 4;
 
-// 8-point Gauss-Legendre nodes and weights on [-1, 1] (matches narwhal3d/arclength.py).
+// 8-point Gauss-Legendre nodes and weights on [-1, 1] (the rule of `arclength.rs`, at order 8).
 #[allow(clippy::excessive_precision)]
 const GL8_NODES: [f64; 8] = [
     -0.96028985649753623168,

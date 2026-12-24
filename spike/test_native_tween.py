@@ -153,7 +153,7 @@ class TweenHost(unittest.TestCase):
 
     @unittest.skipIf(r3 is None, "rhino3dm unavailable")
     def test_refit_incompatible_curves_tolerance_structure_and_monotonicity(self):
-        from narwhal3d import arclength, nearest
+        from narwhal3d import native_arclength, nearest
         a = r3.NurbsCurve.CreateControlPointCurve([
             r3.Point3d(0, 0, 0), r3.Point3d(2, 1.5, 0.2), r3.Point3d(4, -1.0, 0.5),
             r3.Point3d(6, 2.0, -0.3), r3.Point3d(8, 0.5, 0.4), r3.Point3d(10, 0, 0)], 3)
@@ -177,9 +177,10 @@ class TweenHost(unittest.TestCase):
         self.assertTrue(all(abs(k[3 + i] - (i + 1) / (inner + 1)) < 1e-10 for i in range(inner)))
         sampled = tween(a, b, 1, method="SamplePoints", sample_number=100)[0]
         prep_s = nearest.PreparedCurve(sampled)
-        ref_len = arclength.length_of(refitted)
+        along = native_arclength.PreparedLength(refitted)
+        ref_len = along.total
         max_dev = max(
-            prep_s.closest(refitted.PointAt(arclength.parameter_at_length(refitted, ref_len * i / 199))).distance
+            prep_s.closest(refitted.PointAt(along.parameter_at(ref_len * i / 199))).distance
             for i in range(200)
         )
         self.assertLessEqual(max_dev, tol)

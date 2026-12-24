@@ -49,7 +49,7 @@ def load(name):
     return module
 
 
-for name in ("nurbs_data", "native_nearest", "arclength", "analysis"):
+for name in ("nurbs_data", "native_nearest", "native_arclength", "analysis"):
     load(name)
 native = sys.modules["narwhal3d.native_nearest"]
 analysis = sys.modules["narwhal3d.analysis"]

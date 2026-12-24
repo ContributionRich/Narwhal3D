@@ -61,9 +61,31 @@ impl History {
 
     /// A history over an authoritative document.
     pub fn with_authority(authority: crate::authority::Authority) -> Self {
-        Self {
+        let mut h = Self {
             authority: Some(authority),
             ..Default::default()
+        };
+        h.seed_counters_from_names();
+        h
+    }
+
+    /// commands.rebuild_display: keep `next_name` past every name the opened document
+    /// holds ("Box7" -> Box:7), so a new Box never reuses a name in the file.
+    fn seed_counters_from_names(&mut self) {
+        let Some(a) = self.authority.as_ref() else {
+            return;
+        };
+        for o in a.doc.objects() {
+            let name = &o.attributes.name;
+            let digits = name.len() - name.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+            if digits == 0 {
+                continue;
+            }
+            let (base, n) = name.split_at(name.len() - digits);
+            if let Ok(n) = n.parse::<u64>() {
+                let c = self.counters.entry(base.to_string()).or_insert(0);
+                *c = (*c).max(n);
+            }
         }
     }
 
@@ -109,6 +131,14 @@ impl History {
         if let Some(a) = self.authority.as_mut() {
             a.pending_attrs = attrs.into();
             a.pending_groups = groups;
+        }
+    }
+
+    /// The Undo name of the next document edits (the running command's name, as today's
+    /// "Undoing Box"); the label stays until another command starts.
+    pub fn set_label(&mut self, name: &str) {
+        if let Some(a) = self.authority.as_mut() {
+            a.edit_label = name.to_string();
         }
     }
 
@@ -290,6 +320,16 @@ impl History {
 
     pub fn redo(&mut self, doc: &mut Document) -> bool {
         self.step(doc, true)
+    }
+
+    /// The name of the step Undo (or Redo) would take next.
+    pub fn next_step_name(&self, redo: bool) -> Option<String> {
+        let a = self.authority.as_ref()?;
+        if redo {
+            a.doc.redo_name().map(str::to_string)
+        } else {
+            a.doc.undo_name().map(str::to_string)
+        }
     }
 
     fn step(&mut self, doc: &mut Document, redo: bool) -> bool {

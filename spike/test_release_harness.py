@@ -137,7 +137,6 @@ NEW_SOURCES = (
     'native/document_observer/test_master_lifetime.py',
     'native/document_observer/test_master_lifetime_admission.py',
     'native/document_observer/test_master_lifetime_product.py',
-    "spike/snap_clip_abi_witness.c",
 
     'native/automation_core/Cargo.toml', 'native/automation_core/Cargo.lock',
     'native/automation_core/src/main.rs', 'native/automation_core/src/protocol.rs',
@@ -212,7 +211,8 @@ class HarnessTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(self.runtime_fixture, path)
             path.chmod(0o755)
-        for rel in ('native/ui_core', 'vendor/occt-src/src',
+        for rel in ('native/ui_core', 'vendor/occt-src/src', 'tools/occt-patched/src/src', 'tools/occt-patched/lib',
+                    'native/geometry_core/target/release',
                     'tools/blender-patched/5.2/python/lib/python3.13/site-packages/cadquery_ocp_novtk.libs'):
             (self.root / rel).mkdir(parents=True, exist_ok=True)
         self.staged = self.root / 'artifacts/automation/linux-x86_64/narwhal-automation'

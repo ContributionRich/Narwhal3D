@@ -41,6 +41,10 @@ pub struct Prefs {
     pub print_settings: Option<Map<String, Value>>,
 }
 
+/// OURS: the largest saved floating-panel coordinate or size (window pixels) taken as
+/// real; far beyond any screen, far below the painter's coordinate limit.
+pub const DOCK_FLOAT_LIMIT: f64 = 1e6;
+
 impl Default for Prefs {
     /// The shared defaults (preferences.py DEFAULTS).
     fn default() -> Self {
@@ -79,6 +83,7 @@ impl Prefs {
             dock_tab: data
                 .get("right_dock_tab")
                 .and_then(Value::as_str)
+                .or_else(|| data.get("inspector").and_then(Value::as_str))
                 .map(str::to_string),
             dock_open: data
                 .get("right_dock_open")
@@ -90,7 +95,15 @@ impl Prefs {
                 .and_then(|a| {
                     let v: Vec<f64> = a.iter().filter_map(Value::as_f64).collect();
                     let r: [f64; 4] = v.try_into().ok()?;
-                    (r.iter().all(|c| c.is_finite()) && r[2] > 0.0 && r[3] > 0.0).then_some(r)
+                    // OURS: a rectangle no screen holds (|c| > DOCK_FLOAT_LIMIT) is
+                    // corrupt; kept, it pushed a coordinate past the painter's range
+                    // and the WHOLE chrome stopped drawing (MEASURED 2026-12-23: no
+                    // menus, toolbars or command line, "ui draw list: BadArg" each frame).
+                    (r.iter()
+                        .all(|c| c.is_finite() && c.abs() <= DOCK_FLOAT_LIMIT)
+                        && r[2] > 0.0
+                        && r[3] > 0.0)
+                        .then_some(r)
                 }),
             print_settings: data
                 .get("print_settings")
@@ -113,6 +126,8 @@ impl Prefs {
         data.insert("planar".into(), self.planar.into());
         if let Some(t) = &self.dock_tab {
             data.insert("right_dock_tab".into(), t.as_str().into());
+            // Keep today's app's key in step (it validates the same six names).
+            data.insert("inspector".into(), t.as_str().into());
         }
         data.insert("right_dock_open".into(), self.dock_open.into());
         let float = match self.dock_float {
@@ -134,6 +149,29 @@ pub fn path() -> Result<PathBuf, String> {
 /// The preferences in `path` (defaults where absent or invalid).
 pub fn load(path: &Path) -> Prefs {
     Prefs::from_map(&read(path))
+}
+
+/// MEASURED narwhal3d/ui.py `interface_scale_percent`: the saved `interface_scale`
+/// (percent, 0 = Automatic) shared with today's app, or None when absent.
+pub fn interface_scale_percent(path: &Path) -> Option<i64> {
+    read(path).get("interface_scale").and_then(Value::as_i64)
+}
+
+/// MEASURED preferences.py DEFAULTS `show_unavailable` (True): the saved View > Show
+/// Unavailable choice.
+pub fn show_unavailable(path: &Path) -> bool {
+    read(path)
+        .get("show_unavailable")
+        .and_then(Value::as_bool)
+        .unwrap_or(true)
+}
+
+/// Writes one shared View preference (`theme`, `interface_scale`, `show_unavailable`,
+/// the keys today's app writes) into `path`, keeping every other key.
+pub fn save_key(path: &Path, key: &str, value: Value) -> Result<(), String> {
+    update(path, |data| {
+        data.insert(key.to_owned(), value);
+    })
 }
 
 /// The whole stored object (empty where missing or corrupt).
@@ -202,6 +240,23 @@ mod tests {
         d
     }
 
+    /// P-A4: today's app's `inspector` choice opens the same panel here; this host's
+    /// own key wins once written, and writing keeps both keys in step.
+    #[test]
+    fn the_inspector_choice_of_todays_app_migrates() {
+        let m = json!({"inspector": "Library"});
+        assert_eq!(
+            Prefs::from_map(m.as_object().unwrap()).dock_tab.as_deref(),
+            Some("Library")
+        );
+        let m = json!({"inspector": "Library", "right_dock_tab": "Display"});
+        let p = Prefs::from_map(m.as_object().unwrap());
+        assert_eq!(p.dock_tab.as_deref(), Some("Display"));
+        let mut out = Map::new();
+        p.write_into(&mut out);
+        assert_eq!(out["inspector"], "Display");
+    }
+
     #[test]
     fn invalid_values_keep_their_defaults() {
         let m = json!({"ortho": "yes", "gumball": false, "osnap_modes": ["End", "Bogus"],
@@ -226,6 +281,27 @@ mod tests {
             Prefs::from_map(&m).osnap_modes,
             Modes::of(&[Snap::Near, Snap::Tan])
         );
+    }
+
+    /// Real-HOME hunt: a saved floating panel no screen could hold is ignored (the
+    /// panel docks) instead of blanking the whole chrome; an ordinary one, even off a
+    /// smaller screen, is kept for `Chrome::float_rect` to pull back on screen.
+    #[test]
+    fn an_impossible_floating_panel_rectangle_is_ignored() {
+        let float = |v: serde_json::Value| {
+            Prefs::from_map(json!({ "right_dock_float": v }).as_object().unwrap()).dock_float
+        };
+        assert_eq!(
+            float(json!([1628.8, 468.4, 280.8, 944.84])),
+            Some([1628.8, 468.4, 280.8, 944.84])
+        );
+        assert_eq!(
+            float(json!([5000.0, 3000.0, 280.0, 944.0])).map(|r| r[0]),
+            Some(5000.0)
+        );
+        assert_eq!(float(json!([99999, -99999, 10, 1e308])), None);
+        assert_eq!(float(json!([1e7, 0, 280, 900])), None);
+        assert_eq!(float(json!([0, 0, 280, 0])), None);
     }
 
     #[test]
@@ -259,5 +335,71 @@ mod tests {
         save(&f, &p).unwrap();
         assert_eq!(load(&f), p);
         std::fs::remove_dir_all(&d).ok();
+    }
+}
+
+/// Writes preferences off the UI thread. The atomic replace syncs the file and its
+/// folder to disk, which on a busy disk can hold the UI thread for as long as the disk
+/// takes (OURS: a click that changes a preference never waits for it). The newest pending snapshot wins
+/// (older unwritten ones are dropped); [`Writer::flush`] waits until it is on disk, so
+/// a synchronous save never races an older background one.
+#[derive(Default)]
+pub struct Writer {
+    shared: std::sync::Arc<(std::sync::Mutex<WriterState>, std::sync::Condvar)>,
+    started: bool,
+}
+
+#[derive(Default)]
+struct WriterState {
+    pending: Option<(PathBuf, Prefs)>,
+    busy: bool,
+    error: Option<String>,
+}
+
+impl Writer {
+    /// Queues `prefs` for `path`, replacing any snapshot not yet written.
+    pub fn queue(&mut self, path: PathBuf, prefs: Prefs) {
+        let (m, cv) = &*self.shared;
+        m.lock().unwrap_or_else(|e| e.into_inner()).pending = Some((path, prefs));
+        cv.notify_all();
+        if !self.started {
+            self.started = true;
+            let shared = self.shared.clone();
+            std::thread::Builder::new()
+                .name("prefs-writer".into())
+                .spawn(move || loop {
+                    let (m, cv) = &*shared;
+                    let mut s = m.lock().unwrap_or_else(|e| e.into_inner());
+                    while s.pending.is_none() {
+                        s = cv.wait(s).unwrap_or_else(|e| e.into_inner());
+                    }
+                    let (path, prefs) = s.pending.take().expect("pending");
+                    s.busy = true;
+                    drop(s);
+                    let r = save(&path, &prefs);
+                    let mut s = m.lock().unwrap_or_else(|e| e.into_inner());
+                    s.busy = false;
+                    if let Err(e) = r {
+                        s.error = Some(e);
+                    }
+                    cv.notify_all();
+                })
+                .expect("spawn the preferences writer");
+        }
+    }
+
+    /// Waits until every queued snapshot is written.
+    pub fn flush(&self) {
+        let (m, cv) = &*self.shared;
+        let mut s = m.lock().unwrap_or_else(|e| e.into_inner());
+        while s.pending.is_some() || s.busy {
+            s = cv.wait(s).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    /// A background write's failure, once.
+    pub fn take_error(&self) -> Option<String> {
+        let (m, _) = &*self.shared;
+        m.lock().unwrap_or_else(|e| e.into_inner()).error.take()
     }
 }

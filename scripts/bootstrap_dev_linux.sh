@@ -95,7 +95,7 @@ fetch_args=(
   fetch-locked
   --lock "$LOCK_FILE"
   --cache-dir "$CACHE_DIR"
-  blender-runtime rhino3dm cadquery-ocp-novtk cadquery-ocp-proxy
+  blender-runtime rhino3dm
   --extract "blender-runtime=$RUNTIME_DIR"
 )
 if ((OFFLINE)); then
@@ -114,10 +114,8 @@ PYTHON="$RUNTIME_DIR/5.2/python/bin/python3.13"
   exit 2
 }
 "$PYTHON" -m ensurepip --upgrade
-"$PYTHON" -m pip --disable-pip-version-check install \
-  --no-index --no-deps --no-compile \
-  "$CACHE_DIR/cadquery_ocp_proxy-8.0.1.0.0-py3-none-any.whl" \
-  "$CACHE_DIR/cadquery_ocp_novtk-8.0.1.0.0-cp313-cp313-manylinux_2_28_x86_64.whl"
+# No Python OCCT bindings: nothing imports OCP (K1). The kernel is the patched OCCT
+# that scripts/setup_dev_native.sh builds (scripts/build_patched_occt.sh).
 
 SDK_ACTION=install
 [[ "$SDK_SOURCE" != stock ]] || SDK_ACTION=install-stock
@@ -132,11 +130,8 @@ import sys
 if sys.version_info[:2] != (3, 13):
     raise SystemExit(f"expected CPython 3.13, got {sys.version}")
 import rhino3dm  # noqa: F401
-import OCP  # noqa: F401
 expected = {
     "rhino3dm": "8.35.0",
-    "cadquery-ocp-novtk": "8.0.1.0.0",
-    "cadquery-ocp-proxy": "8.0.1.0.0",
 }
 for distribution, version in expected.items():
     actual = importlib.metadata.version(distribution)
@@ -164,8 +159,6 @@ marker = {
     "artifacts": {item["id"]: item["sha256"] for item in lock["artifacts"]},
     "python_distributions": {
         "rhino3dm": "8.35.0",
-        "cadquery-ocp-novtk": "8.0.1.0.0",
-        "cadquery-ocp-proxy": "8.0.1.0.0",
     },
 }
 marker["sdk_source"] = sys.argv[3]

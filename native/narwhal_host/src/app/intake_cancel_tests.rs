@@ -59,7 +59,7 @@ fn gumball_numeric_esc_frees_the_next_command() {
     let (x, y) = snap::project(&cam, line[line.len() / 2]).unwrap();
     a.press_with(x, y, false, false);
     a.release(x, y);
-    assert_eq!(last(&a), "Gumball: type the Distance");
+    assert_eq!(last(&a), "Distance (x): (Shift+Enter reverses)");
     esc(&mut a);
     assert!(a.gum_typed.is_none());
     next_line_runs(&mut a, "Gumball numeric");
@@ -102,6 +102,8 @@ fn every_special_intake_is_retired_by_one_esc() {
     let cmds = [
         "SelWindow",
         "SelCrossing",
+        "SelVisible",
+        "SelColor",
         "CPlane",
         "Text",
         "Hatch",
@@ -256,8 +258,131 @@ mod with_chrome {
         let (x, y) = snap::project(&cam, line[line.len() / 2]).unwrap();
         a.press_with(x, y, false, false);
         a.release(x, y);
-        assert_eq!(last(&a), "Gumball: type the Distance");
+        assert_eq!(last(&a), "Distance (x): (Shift+Enter reverses)");
         a.key(Key::Esc, 0, "");
         line_runs(&mut a, "chrome Gumball");
     }
+}
+
+/// I-F6: Esc with text typed at a running command's prompt cancels the command in ONE
+/// press, like today's app (`ui.py` ESCAPE -> `_escape_command`), and the text goes.
+#[test]
+fn esc_with_typed_text_cancels_the_running_command_in_one_press() {
+    let mut a = app();
+    typed(&mut a, "Line\n0,0,0\n");
+    assert!(a.runner.active_name().is_some());
+    typed(&mut a, "4,0");
+    esc(&mut a);
+    assert!(
+        a.runner.active_name().is_none(),
+        "still running: {:?}",
+        a.prompt()
+    );
+    assert!(a.hud.cmd.text().is_empty());
+    next_line_runs(&mut a, "Line after Esc with text");
+
+    // The same for a private intake (SelWindow's corner prompt).
+    typed(&mut a, "SelWindow\n1,");
+    esc(&mut a);
+    assert!(a.sel_rect_cmd.is_none() && a.hud.cmd.text().is_empty());
+}
+
+/// I-F7 (#1252 contract, not today's app's refusal): the first Undo cancels whatever
+/// owns the command line -- including private intakes and typed text -- without
+/// touching the document; the next Undo undoes.
+#[test]
+fn first_undo_cancels_any_intake_then_undoes() {
+    let mut a = app();
+    typed(&mut a, "Line\n0,0,0\n4,0,0\n");
+    let n = a.scene.doc.objects.len();
+    typed(&mut a, "Line\n1,1,0\n2,");
+    a.undo(false);
+    assert!(a.runner.active_name().is_none() && a.hud.cmd.text().is_empty());
+    assert_eq!(a.scene.doc.objects.len(), n, "cancel does not Undo");
+    typed(&mut a, "SelWindow\n");
+    assert!(a.sel_rect_cmd.is_some());
+    a.undo(false);
+    assert!(a.sel_rect_cmd.is_none(), "SelWindow intake survived Undo");
+    assert_eq!(a.scene.doc.objects.len(), n);
+    a.undo(false);
+    assert_eq!(a.scene.doc.objects.len(), n - 1, "second press undoes");
+}
+
+/// MEASURED today's ui._gumball_numeric_begin and gumball.numeric_prompt /
+/// numeric_not_available_message: a click on each Gumball handle echoes today's text.
+#[test]
+fn gumball_handle_clicks_echo_todays_prompts() {
+    let mut a = four_views();
+    a.scene.active = 0;
+    typed(&mut a, "Line\n0,0,0\n4,0,0\n");
+    a.scene.selected = vec![0];
+    a.sync();
+    let cam = a.scene.views[0].camera;
+    let xyz = ["x", "y", "z"];
+    let mut seen = 0;
+    for kind in [
+        hg::KIND_MOVE,
+        hg::KIND_ROTATE,
+        hg::KIND_SCALE,
+        hg::KIND_ORIGIN,
+        hg::KIND_PLANE,
+    ] {
+        let w = a.gumball_widget(0).unwrap();
+        let Some(h) = w.handles.iter().find(|h| h.kind == kind) else {
+            continue;
+        };
+        let want = match kind {
+            hg::KIND_MOVE => format!(
+                "Distance ({}): (Shift+Enter reverses)",
+                xyz[h.axis as usize]
+            ),
+            hg::KIND_ROTATE => {
+                format!(
+                    "Angle (deg) ({}): (Shift+Enter reverses)",
+                    xyz[h.axis as usize]
+                )
+            }
+            hg::KIND_SCALE => {
+                format!(
+                    "Scale factor ({}): (Shift+Enter reverses)",
+                    xyz[h.axis as usize]
+                )
+            }
+            hg::KIND_ORIGIN => "Gumball: the origin handle does not take a typed value".into(),
+            _ => "Gumball: a Move-2D handle takes a typed scale factor only with Shift -- \
+                  Shift+click it instead"
+                .into(),
+        };
+        let line = &h.hot[0];
+        let (x, y) = snap::project(&cam, line[line.len() / 2]).unwrap();
+        a.cursor(x, y);
+        a.press_with(x, y, false, false);
+        a.release(x, y);
+        assert_eq!(last(&a), want, "kind {kind}");
+        esc(&mut a);
+        a.scene.selected = vec![0];
+        a.sync();
+        seen += 1;
+    }
+    assert_eq!(seen, 5, "every handle kind was clicked");
+}
+
+/// Edge hunt (keys/during_command/07): Ctrl+Z with text typed on the idle command line
+/// clears the text and leaves the drawing; the next command runs clean, and the next
+/// Ctrl+Z undoes. Through the real key route.
+#[test]
+fn ctrl_z_with_typed_text_clears_it_and_keeps_the_drawing() {
+    use narwhal_ui_core::routing::CTRL;
+    let mut a = app();
+    typed(&mut a, "Box\n0,0,0\n20,20,0\n20\n");
+    assert_eq!(a.scene.doc.objects.len(), 1, "{}", last(&a));
+    typed(&mut a, "50,0,0");
+    a.key(Key::Z, CTRL, "z");
+    assert_eq!(a.scene.doc.objects.len(), 1, "the Box stays: {}", last(&a));
+    assert_eq!(a.hud.cmd.text(), "");
+    typed(&mut a, "Line\n");
+    assert!(a.prompt().starts_with("Start of line"), "{}", last(&a));
+    typed(&mut a, "\u{1b}");
+    a.key(Key::Z, CTRL, "z");
+    assert_eq!(a.scene.doc.objects.len(), 0, "{}", last(&a));
 }

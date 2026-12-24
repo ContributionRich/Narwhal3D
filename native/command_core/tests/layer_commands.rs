@@ -7,12 +7,12 @@ use narwhal_command_core::{CAPACITY, MALFORMED};
 /// 5 Off (off). Default is current unless the request says otherwise.
 fn table() -> String {
     [
-        "L\tDefault\t-1\t1",
-        "L\tParent\t-1\t1",
+        "L\tDefault\x09-1\t1",
+        "L\tParent\x09-1\t1",
         "L\tChild\t1\t1",
         "L\tGrandchild\t2\t1",
-        "L\tLocked\t-1\t3",
-        "L\tOff\t-1\t0",
+        "L\tLocked\x09-1\t3",
+        "L\tOff\x09-1\t0",
     ]
     .join("\n")
 }
@@ -161,9 +161,9 @@ fn copy_to_new_layer_creates_it_and_copies_onto_it() {
         got,
         lines(&[
             "ok",
-            "N\t-1\tFresh",
-            "C\t0\t-1",
-            "K\t-1",
+            "N\x09-1\tFresh",
+            "C\t0\x09-1",
+            "K\x09-1",
             "R\tCopyToLayer: 1 object copied to layer Fresh"
         ])
     );
@@ -269,8 +269,8 @@ fn dup_layer_copies_every_object_on_the_layer_onto_a_new_layer() {
         lines(&[
             "ok",
             "N\t2\tChild 001",
-            "C\t0\t-1",
-            "C\t2\t-1",
+            "C\t0\x09-1",
+            "C\t2\x09-1",
             "R\tDupLayer: Child duplicated as Child 001 with 2 objects"
         ])
     );
@@ -282,7 +282,7 @@ fn dup_layer_copies_every_object_on_the_layer_onto_a_new_layer() {
         &["Child", "Copy of child"],
     );
     assert_eq!(got[1], "N\t2\tCopy of child");
-    assert!(got.contains(&"K\t-1".into()));
+    assert!(got.contains(&"K\x09-1".into()));
     assert_eq!(
         run(OP_DUP_LAYER, 0, 0, &[], &["Child", "parent"]),
         lines(&[
@@ -378,17 +378,20 @@ fn malformed_and_short_requests_write_nothing() {
     let mut out = [0u8; 8];
     for bad in [
         "",
-        "9\t0\t0\nL\tA\t-1\t1",                         // unknown op
-        "1\t0\t1\nL\tA\t-1\t1",                         // current out of range
-        "1\t0\t0\nL\tA\t5\t1",                          // parent out of range
-        "1\t0\t0\nL\tA\t-1\t1\nO\t1\t0\t1",             // object layer out of range
-        "1\t0\t0\nL\tA\t-1\t1\nO\t0\t0\t2\nO\t0\t0\t2", // two picked
-        "1\t0\t0\nL\tA\t-1\t1\nX\t1",                   // unknown record
-        "1\t4\t0\nL\tA\t-1\t1",                         // unknown option bit
+        "9\t0\t0\nL\tA\x09-1\t1",                         // unknown op
+        "1\t0\t1\nL\tA\x09-1\t1",                         // current out of range
+        "1\t0\t0\nL\tA\t5\t1",                            // parent out of range
+        "1\t0\t0\nL\tA\x09-1\t1\nO\t1\t0\t1",             // object layer out of range
+        "1\t0\t0\nL\tA\x09-1\t1\nO\t0\t0\t2\nO\t0\t0\t2", // two picked
+        "1\t0\t0\nL\tA\x09-1\t1\nX\t1",                   // unknown record
+        "1\t4\t0\nL\tA\x09-1\t1",                         // unknown option bit
     ] {
         assert_eq!(raw(bad, &mut out), -(MALFORMED as isize), "{bad:?}");
     }
-    assert_eq!(raw("1\t0\t0\nL\tA\t-1\t1", &mut out), -(CAPACITY as isize));
+    assert_eq!(
+        raw("1\t0\t0\nL\tA\x09-1\t1", &mut out),
+        -(CAPACITY as isize)
+    );
     assert_eq!(out, [0u8; 8]);
 }
 

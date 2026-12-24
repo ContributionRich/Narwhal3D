@@ -48,7 +48,7 @@ The marker is the same open square for every mode (ui_core `ui_snap_marker`); dr
 * Not implemented (no snap is offered, never a stand-in): Mid-only segment
   proximity, edit points other than the ones the host passes as control points.
 
-### Added in round 2
+### Added in the second pass
 
 * **Quad on oblique ellipses:** the axis ends (normal feet from the recognised centre)
   are added after the CPlane extremes, duplicates removed (help: object_snaps, Quad note).

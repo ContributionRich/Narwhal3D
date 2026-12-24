@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "count": 4830,
+  "count": 4931,
   "sites": [
     {
       "file": "blender_patches/apply_deferred_first_present.py",
@@ -5388,11 +5388,6 @@
       "occurrence": 1
     },
     {
-      "file": "narwhal3d/offset.py",
-      "symbol": "bpy",
-      "occurrence": 1
-    },
-    {
       "file": "narwhal3d/osnap.py",
       "symbol": "bpy",
       "occurrence": 1
@@ -5464,11 +5459,6 @@
     },
     {
       "file": "narwhal3d/print2d.py",
-      "symbol": "bpy",
-      "occurrence": 1
-    },
-    {
-      "file": "narwhal3d/printwidths.py",
       "symbol": "bpy",
       "occurrence": 1
     },
@@ -9723,9 +9713,39 @@
       "occurrence": 8
     },
     {
+      "file": "native/host_chrome/src/menu_text.rs",
+      "symbol": "WM_keymap_item_to_string",
+      "occurrence": 1
+    },
+    {
+      "file": "native/host_chrome/src/metrics.rs",
+      "symbol": "blf.dimensions",
+      "occurrence": 1
+    },
+    {
+      "file": "native/host_chrome/src/panels/library.rs",
+      "symbol": "blf",
+      "occurrence": 1
+    },
+    {
+      "file": "native/host_chrome/src/panels/library.rs",
+      "symbol": "blf",
+      "occurrence": 2
+    },
+    {
       "file": "native/host_chrome/tests/pixels.rs",
       "symbol": "gpu",
       "occurrence": 1
+    },
+    {
+      "file": "native/host_chrome/tests/pixels.rs",
+      "symbol": "gpu",
+      "occurrence": 2
+    },
+    {
+      "file": "native/host_chrome/tests/pixels.rs",
+      "symbol": "gpu",
+      "occurrence": 3
     },
     {
       "file": "native/host_chrome/tests/pixels.rs",
@@ -9734,8 +9754,23 @@
     },
     {
       "file": "native/host_chrome/tests/pixels.rs",
+      "symbol": "gpu.device",
+      "occurrence": 2
+    },
+    {
+      "file": "native/host_chrome/tests/pixels.rs",
       "symbol": "gpu.painter",
       "occurrence": 1
+    },
+    {
+      "file": "native/host_chrome/tests/pixels.rs",
+      "symbol": "gpu.painter",
+      "occurrence": 2
+    },
+    {
+      "file": "native/host_chrome/tests/pixels.rs",
+      "symbol": "gpu.painter",
+      "occurrence": 3
     },
     {
       "file": "native/host_chrome/tests/pixels.rs",
@@ -9744,8 +9779,23 @@
     },
     {
       "file": "native/host_chrome/tests/pixels.rs",
+      "symbol": "gpu.queue",
+      "occurrence": 2
+    },
+    {
+      "file": "native/host_chrome/tests/pixels.rs",
       "symbol": "gpu.render",
       "occurrence": 1
+    },
+    {
+      "file": "native/host_chrome/tests/pixels.rs",
+      "symbol": "gpu.render",
+      "occurrence": 2
+    },
+    {
+      "file": "native/host_chrome/tests/pixels.rs",
+      "symbol": "gpu.render",
+      "occurrence": 3
     },
     {
       "file": "native/host_core/host/WM_narwhal_host_core.hh",
@@ -12618,6 +12668,21 @@
       "occurrence": 1
     },
     {
+      "file": "native/mouse_qa/src/main.rs",
+      "symbol": "WM_NAME",
+      "occurrence": 1
+    },
+    {
+      "file": "native/mouse_qa/src/main.rs",
+      "symbol": "WM_NAME",
+      "occurrence": 2
+    },
+    {
+      "file": "native/mouse_qa/src/main.rs",
+      "symbol": "WM_NAME",
+      "occurrence": 3
+    },
+    {
       "file": "native/narwhal_host/src/app.rs",
       "symbol": "gpu",
       "occurrence": 1
@@ -12823,6 +12888,71 @@
       "occurrence": 2
     },
     {
+      "file": "native/narwhal_host/src/app/gpu_bounded_tests.rs",
+      "symbol": "gpu",
+      "occurrence": 1
+    },
+    {
+      "file": "native/narwhal_host/src/app/gpu_bounded_tests.rs",
+      "symbol": "gpu",
+      "occurrence": 2
+    },
+    {
+      "file": "native/narwhal_host/src/app/gpu_bounded_tests.rs",
+      "symbol": "gpu",
+      "occurrence": 3
+    },
+    {
+      "file": "native/narwhal_host/src/app/gpu_bounded_tests.rs",
+      "symbol": "gpu",
+      "occurrence": 4
+    },
+    {
+      "file": "native/narwhal_host/src/app/gpu_bounded_tests.rs",
+      "symbol": "gpu",
+      "occurrence": 5
+    },
+    {
+      "file": "native/narwhal_host/src/app/gpu_bounded_tests.rs",
+      "symbol": "gpu",
+      "occurrence": 6
+    },
+    {
+      "file": "native/narwhal_host/src/app/gpu_bounded_tests.rs",
+      "symbol": "gpu",
+      "occurrence": 7
+    },
+    {
+      "file": "native/narwhal_host/src/app/gpu_bounded_tests.rs",
+      "symbol": "gpu",
+      "occurrence": 8
+    },
+    {
+      "file": "native/narwhal_host/src/app/gpu_bounded_tests.rs",
+      "symbol": "gpu",
+      "occurrence": 9
+    },
+    {
+      "file": "native/narwhal_host/src/app/gpu_bounded_tests.rs",
+      "symbol": "gpu.device.generate_allocator_report",
+      "occurrence": 1
+    },
+    {
+      "file": "native/narwhal_host/src/app/gpu_bounded_tests.rs",
+      "symbol": "gpu.device.poll",
+      "occurrence": 1
+    },
+    {
+      "file": "native/narwhal_host/src/app/grips.rs",
+      "symbol": "gpu",
+      "occurrence": 1
+    },
+    {
+      "file": "native/narwhal_host/src/app/grips.rs",
+      "symbol": "gpu",
+      "occurrence": 2
+    },
+    {
       "file": "native/narwhal_host/src/app/helper_acceptance.rs",
       "symbol": "RNA_id_pointer_create",
       "occurrence": 1
@@ -12981,6 +13111,101 @@
       "file": "native/narwhal_host/src/app/picture.rs",
       "symbol": "gpu",
       "occurrence": 5
+    },
+    {
+      "file": "native/narwhal_host/src/app/previews.rs",
+      "symbol": "gpu",
+      "occurrence": 1
+    },
+    {
+      "file": "native/narwhal_host/src/app/previews.rs",
+      "symbol": "gpu",
+      "occurrence": 2
+    },
+    {
+      "file": "native/narwhal_host/src/app/previews.rs",
+      "symbol": "gpu",
+      "occurrence": 3
+    },
+    {
+      "file": "native/narwhal_host/src/app/previews.rs",
+      "symbol": "gpu",
+      "occurrence": 4
+    },
+    {
+      "file": "native/narwhal_host/src/app/previews.rs",
+      "symbol": "gpu",
+      "occurrence": 5
+    },
+    {
+      "file": "native/narwhal_host/src/app/previews.rs",
+      "symbol": "gpu",
+      "occurrence": 6
+    },
+    {
+      "file": "native/narwhal_host/src/app/previews.rs",
+      "symbol": "gpu",
+      "occurrence": 7
+    },
+    {
+      "file": "native/narwhal_host/src/app/previews.rs",
+      "symbol": "gpu",
+      "occurrence": 8
+    },
+    {
+      "file": "native/narwhal_host/src/app/previews.rs",
+      "symbol": "gpu",
+      "occurrence": 9
+    },
+    {
+      "file": "native/narwhal_host/src/app/previews.rs",
+      "symbol": "gpu",
+      "occurrence": 10
+    },
+    {
+      "file": "native/narwhal_host/src/app/previews.rs",
+      "symbol": "gpu",
+      "occurrence": 11
+    },
+    {
+      "file": "native/narwhal_host/src/app/previews.rs",
+      "symbol": "gpu",
+      "occurrence": 12
+    },
+    {
+      "file": "native/narwhal_host/src/app/previews.rs",
+      "symbol": "gpu",
+      "occurrence": 13
+    },
+    {
+      "file": "native/narwhal_host/src/app/previews.rs",
+      "symbol": "gpu",
+      "occurrence": 14
+    },
+    {
+      "file": "native/narwhal_host/src/app/previews.rs",
+      "symbol": "gpu",
+      "occurrence": 15
+    },
+    {
+      "file": "native/narwhal_host/src/app/previews.rs",
+      "symbol": "gpu.device.create_texture",
+      "occurrence": 1
+    },
+    {
+      "file": "native/narwhal_host/src/app/previews.rs",
+      "symbol": "gpu.device.poll",
+      "occurrence": 1
+    },
+    {
+      "file": "native/narwhal_host/src/app/previews.rs",
+      "symbol": "gpu.device.poll",
+      "occurrence": 2
+    },
+    {
+      "file": "native/narwhal_host/src/camera.rs",
+      "symbol": "ED_view3d_radius_to_dist",
+      "occurrence": 1
     },
     {
       "file": "native/narwhal_host/src/lib.rs",
@@ -13383,6 +13608,31 @@
       "occurrence": 80
     },
     {
+      "file": "native/narwhal_host/src/lib.rs",
+      "symbol": "gpu",
+      "occurrence": 81
+    },
+    {
+      "file": "native/narwhal_host/src/lib.rs",
+      "symbol": "gpu",
+      "occurrence": 82
+    },
+    {
+      "file": "native/narwhal_host/src/lib.rs",
+      "symbol": "gpu.device.create_command_encoder",
+      "occurrence": 1
+    },
+    {
+      "file": "native/narwhal_host/src/lib.rs",
+      "symbol": "gpu.device.create_texture",
+      "occurrence": 1
+    },
+    {
+      "file": "native/narwhal_host/src/lib.rs",
+      "symbol": "gpu.queue.submit",
+      "occurrence": 1
+    },
+    {
       "file": "native/narwhal_host/src/main.rs",
       "symbol": "gpu",
       "occurrence": 1
@@ -13534,6 +13784,11 @@
     },
     {
       "file": "native/narwhal_host/src/main.rs",
+      "symbol": "gpu",
+      "occurrence": 31
+    },
+    {
+      "file": "native/narwhal_host/src/main.rs",
       "symbol": "gpu.adapter",
       "occurrence": 1
     },
@@ -13598,6 +13853,11 @@
       "occurrence": 1
     },
     {
+      "file": "native/narwhal_host/src/main.rs",
+      "symbol": "gpu.take_out_of_memory",
+      "occurrence": 1
+    },
+    {
       "file": "native/narwhal_host/src/render.rs",
       "symbol": "GPU_BLEND_ADDITIVE",
       "occurrence": 1
@@ -13606,6 +13866,16 @@
       "file": "native/narwhal_host/src/render.rs",
       "symbol": "GPU_BLEND_MULTIPLY",
       "occurrence": 1
+    },
+    {
+      "file": "native/narwhal_host/src/render.rs",
+      "symbol": "GPU_ERRORS_LOGGED",
+      "occurrence": 1
+    },
+    {
+      "file": "native/narwhal_host/src/render.rs",
+      "symbol": "GPU_ERRORS_LOGGED",
+      "occurrence": 2
     },
     {
       "file": "native/narwhal_host/src/render.rs",
@@ -13769,6 +14039,36 @@
     },
     {
       "file": "native/narwhal_host/src/render.rs",
+      "symbol": "gpu",
+      "occurrence": 33
+    },
+    {
+      "file": "native/narwhal_host/src/render.rs",
+      "symbol": "gpu",
+      "occurrence": 34
+    },
+    {
+      "file": "native/narwhal_host/src/render.rs",
+      "symbol": "gpu",
+      "occurrence": 35
+    },
+    {
+      "file": "native/narwhal_host/src/render.rs",
+      "symbol": "gpu",
+      "occurrence": 36
+    },
+    {
+      "file": "native/narwhal_host/src/render.rs",
+      "symbol": "gpu",
+      "occurrence": 37
+    },
+    {
+      "file": "native/narwhal_host/src/render.rs",
+      "symbol": "gpu",
+      "occurrence": 38
+    },
+    {
+      "file": "native/narwhal_host/src/render.rs",
       "symbol": "gpu.adapter.get_downlevel_capabilities",
       "occurrence": 1
     },
@@ -13849,7 +14149,27 @@
     },
     {
       "file": "native/narwhal_host/src/render.rs",
+      "symbol": "gpu.device.create_texture",
+      "occurrence": 5
+    },
+    {
+      "file": "native/narwhal_host/src/render.rs",
+      "symbol": "gpu.device.limits",
+      "occurrence": 1
+    },
+    {
+      "file": "native/narwhal_host/src/render.rs",
       "symbol": "gpu.device.poll",
+      "occurrence": 1
+    },
+    {
+      "file": "native/narwhal_host/src/render.rs",
+      "symbol": "gpu.device.poll",
+      "occurrence": 2
+    },
+    {
+      "file": "native/narwhal_host/src/render.rs",
+      "symbol": "gpu.errors",
       "occurrence": 1
     },
     {
@@ -13908,6 +14228,26 @@
       "occurrence": 1
     },
     {
+      "file": "native/narwhal_host/src/render.rs",
+      "symbol": "gpu.take_out_of_memory",
+      "occurrence": 1
+    },
+    {
+      "file": "native/narwhal_host/src/ui.rs",
+      "symbol": "blf.dimensions",
+      "occurrence": 1
+    },
+    {
+      "file": "native/narwhal_host/src/ui.rs",
+      "symbol": "blf.dimensions",
+      "occurrence": 2
+    },
+    {
+      "file": "native/narwhal_host/src/ui.rs",
+      "symbol": "bpy.ops.wm.call_menu",
+      "occurrence": 1
+    },
+    {
       "file": "native/narwhal_host/src/ui.rs",
       "symbol": "gpu",
       "occurrence": 1
@@ -13956,6 +14296,31 @@
       "file": "native/narwhal_host/src/ui.rs",
       "symbol": "gpu",
       "occurrence": 10
+    },
+    {
+      "file": "native/narwhal_host/src/ui.rs",
+      "symbol": "gpu",
+      "occurrence": 11
+    },
+    {
+      "file": "native/narwhal_host/src/ui.rs",
+      "symbol": "gpu",
+      "occurrence": 12
+    },
+    {
+      "file": "native/narwhal_host/src/ui.rs",
+      "symbol": "gpu",
+      "occurrence": 13
+    },
+    {
+      "file": "native/narwhal_host/src/ui.rs",
+      "symbol": "gpu",
+      "occurrence": 14
+    },
+    {
+      "file": "native/narwhal_host/src/ui.rs",
+      "symbol": "gpu",
+      "occurrence": 15
     },
     {
       "file": "native/narwhal_host/src/ui.rs",
@@ -14201,6 +14566,66 @@
       "file": "native/narwhal_host/tests/viewport_layout.rs",
       "symbol": "gpu",
       "occurrence": 7
+    },
+    {
+      "file": "native/narwhal_host/tests/wire_antialias.rs",
+      "symbol": "gpu",
+      "occurrence": 1
+    },
+    {
+      "file": "native/narwhal_host/tests/wire_antialias.rs",
+      "symbol": "gpu",
+      "occurrence": 2
+    },
+    {
+      "file": "native/narwhal_host/tests/wire_antialias.rs",
+      "symbol": "gpu",
+      "occurrence": 3
+    },
+    {
+      "file": "native/narwhal_host/tests/wire_antialias.rs",
+      "symbol": "gpu",
+      "occurrence": 4
+    },
+    {
+      "file": "native/narwhal_host/tests/wire_antialias.rs",
+      "symbol": "gpu",
+      "occurrence": 5
+    },
+    {
+      "file": "native/narwhal_host/tests/wire_antialias.rs",
+      "symbol": "gpu",
+      "occurrence": 6
+    },
+    {
+      "file": "native/narwhal_host/tests/wire_antialias.rs",
+      "symbol": "gpu",
+      "occurrence": 7
+    },
+    {
+      "file": "native/narwhal_host/tests/wire_antialias.rs",
+      "symbol": "gpu",
+      "occurrence": 8
+    },
+    {
+      "file": "native/narwhal_host/tests/wire_antialias.rs",
+      "symbol": "gpu",
+      "occurrence": 9
+    },
+    {
+      "file": "native/narwhal_host/tests/wire_antialias.rs",
+      "symbol": "gpu",
+      "occurrence": 10
+    },
+    {
+      "file": "native/narwhal_host/tests/wire_antialias.rs",
+      "symbol": "gpu",
+      "occurrence": 11
+    },
+    {
+      "file": "native/narwhal_host/tests/wire_antialias.rs",
+      "symbol": "gpu",
+      "occurrence": 12
     },
     {
       "file": "native/selection_core/src/lib.rs",
@@ -14803,6 +15228,51 @@
       "occurrence": 1
     },
     {
+      "file": "native/ui_paint_wgpu/tests/gpu_bounded.rs",
+      "symbol": "gpu",
+      "occurrence": 1
+    },
+    {
+      "file": "native/ui_paint_wgpu/tests/gpu_bounded.rs",
+      "symbol": "gpu",
+      "occurrence": 2
+    },
+    {
+      "file": "native/ui_paint_wgpu/tests/gpu_bounded.rs",
+      "symbol": "gpu",
+      "occurrence": 3
+    },
+    {
+      "file": "native/ui_paint_wgpu/tests/gpu_bounded.rs",
+      "symbol": "gpu",
+      "occurrence": 4
+    },
+    {
+      "file": "native/ui_paint_wgpu/tests/gpu_bounded.rs",
+      "symbol": "gpu",
+      "occurrence": 5
+    },
+    {
+      "file": "native/ui_paint_wgpu/tests/gpu_bounded.rs",
+      "symbol": "gpu.device.generate_allocator_report",
+      "occurrence": 1
+    },
+    {
+      "file": "native/ui_paint_wgpu/tests/gpu_bounded.rs",
+      "symbol": "gpu.painter",
+      "occurrence": 1
+    },
+    {
+      "file": "native/ui_paint_wgpu/tests/gpu_bounded.rs",
+      "symbol": "gpu.render",
+      "occurrence": 1
+    },
+    {
+      "file": "native/ui_paint_wgpu/tests/gpu_bounded.rs",
+      "symbol": "gpu.render",
+      "occurrence": 2
+    },
+    {
       "file": "native/ui_paint_wgpu/tests/ops.rs",
       "symbol": "gpu",
       "occurrence": 1
@@ -14884,6 +15354,41 @@
     },
     {
       "file": "native/ui_paint_wgpu/tests/ops.rs",
+      "symbol": "gpu",
+      "occurrence": 17
+    },
+    {
+      "file": "native/ui_paint_wgpu/tests/ops.rs",
+      "symbol": "gpu",
+      "occurrence": 18
+    },
+    {
+      "file": "native/ui_paint_wgpu/tests/ops.rs",
+      "symbol": "gpu",
+      "occurrence": 19
+    },
+    {
+      "file": "native/ui_paint_wgpu/tests/ops.rs",
+      "symbol": "gpu",
+      "occurrence": 20
+    },
+    {
+      "file": "native/ui_paint_wgpu/tests/ops.rs",
+      "symbol": "gpu",
+      "occurrence": 21
+    },
+    {
+      "file": "native/ui_paint_wgpu/tests/ops.rs",
+      "symbol": "gpu",
+      "occurrence": 22
+    },
+    {
+      "file": "native/ui_paint_wgpu/tests/ops.rs",
+      "symbol": "gpu",
+      "occurrence": 23
+    },
+    {
+      "file": "native/ui_paint_wgpu/tests/ops.rs",
       "symbol": "gpu.device",
       "occurrence": 1
     },
@@ -14891,6 +15396,11 @@
       "file": "native/ui_paint_wgpu/tests/ops.rs",
       "symbol": "gpu.device",
       "occurrence": 2
+    },
+    {
+      "file": "native/ui_paint_wgpu/tests/ops.rs",
+      "symbol": "gpu.device",
+      "occurrence": 3
     },
     {
       "file": "native/ui_paint_wgpu/tests/ops.rs",
@@ -14906,6 +15416,11 @@
       "file": "native/ui_paint_wgpu/tests/ops.rs",
       "symbol": "gpu.queue",
       "occurrence": 2
+    },
+    {
+      "file": "native/ui_paint_wgpu/tests/ops.rs",
+      "symbol": "gpu.queue",
+      "occurrence": 3
     },
     {
       "file": "native/ui_paint_wgpu/tests/ops.rs",
@@ -21106,16 +21621,6 @@
       "file": "spike/test_printdialog_layout.py",
       "symbol": "blf",
       "occurrence": 1
-    },
-    {
-      "file": "spike/test_printwidths_owned.py",
-      "symbol": "bpy",
-      "occurrence": 1
-    },
-    {
-      "file": "spike/test_printwidths_owned.py",
-      "symbol": "bpy",
-      "occurrence": 2
     },
     {
       "file": "spike/test_project_to_cplane_gui.py",

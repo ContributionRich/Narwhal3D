@@ -55,4 +55,12 @@ mutant ungroup-card-no-groups src/extension.rs 's/"groups":o\.map\(\|o\| o\.attr
 mutant document-settings-refused src/exec.rs 's/\| Action::DocumentSettings \{ \.\. \} => continue,/            => continue,\n            Action::DocumentSettings { .. } => "native_kernel_operation_unavailable",/'
 mutant document-settings-ignores-scale src/exec.rs 's/tx\.set_document_settings\(\n\s*target_unit_code,\n\s*plan\.will_scale_geometry,/tx.set_document_settings(\n            target_unit_code,\n            false,/'
 mutant document-settings-preserves-refusal-lost src/lib.rs 's/if exec::is_document_settings_refusal\(code\) \{/if false && exec::is_document_settings_refusal(code) {/'
+mutant undo-to-direction-flipped src/extension.rs 's/history\.step\(forward\)/history.step(!forward)/'
+mutant undo-to-no-rollback src/extension.rs 's/\(0\.\.taken\)\n/(0..0)\n/'
+mutant undo-to-crosses-foreign-records src/extension.rs 's/!own\.contains\(s\)/!own.contains(s) \&\& false/'
+mutant undo-to-stale-accepted src/extension.rs 's/return Err\("stale_step_id"\);/(undo.iter().rev().take(1).collect(), false)/'
+mutant undo-to-off-by-one src/extension.rs 's/undo\[i \+ 1\.\.\]\.iter\(\)\.rev\(\)/undo[i + 1..].iter().rev().skip(1)/'
+mutant noop-claims-users-record src/extension.rs 's/if doc\.edit_state\(\) == before \{/if false \&\& doc.edit_state() == before {/'
+mutant undo-to-forward-frees-redo src/extension.rs 's/if forward \{\n                auto\.note_published\(doc, state\);\n            \} else \{/if false {\n            } else {/'
+mutant document-step-swapped src/extension.rs 's/if forward \{\n            self\.redo/if !forward {\n            self.redo/'
 exit $fail

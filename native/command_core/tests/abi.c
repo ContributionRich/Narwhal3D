@@ -1000,7 +1000,7 @@ int main(void) {
     CHECK(memcmp(dir_out, "21", 3) == 0);
     CHECK(nc_dir_plan(NC_DIR_INPUT, 0, NULL, 0, NULL, 0, dir_out, 4) == -(ptrdiff_t)NC_CAPACITY);
     /* Layer commands: SetLayerToObject on an object of layer 1 makes it current. */
-    static const char layer_in[] = "4\t0\t0\nL\tA\t-1\t1\nL\tB\t-1\t1\nO\t1\t0\t2";
+    static const char layer_in[] = "4\t0\t0\nL\tA\x09-1\t1\nL\tB\x09-1\t1\nO\t1\t0\t2";
     uint8_t layer_out[64];
     const ptrdiff_t layer_len = nc_layer_plan((const uint8_t *)layer_in, sizeof layer_in - 1, layer_out, 64);
     CHECK(layer_len == 43 && memcmp(layer_out, "ok\nK\t1\nR\tSetLayerToObject: B is now current", 43) == 0);

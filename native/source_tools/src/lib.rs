@@ -19,6 +19,7 @@ pub mod python_retirement;
 pub mod python_sdk;
 pub mod registry_mutations;
 pub mod runtime_libs;
+pub mod selection_activate;
 pub mod selection_core;
 mod strict_json;
 pub mod ui_asset_admission;
@@ -769,6 +770,29 @@ pub fn code_provenance_scan(root: &Path, path: &str, blob: &[u8]) -> Vec<u8> {
             spans.push((m.start(), m.end()));
         }
     } else if [
+        "native/command_core/tests/surface_cmds.rs",
+        "native/narwhal_host/src/app/effects_curves.rs",
+        "native/narwhal_host/src/app/helper_acceptance.rs",
+        "native/narwhal_host/src/pick_index.rs",
+        "native/narwhal_host/src/preview.rs",
+        "native/narwhal_host/src/render.rs",
+        "native/narwhal_host/src/snap.rs",
+        "native/narwhal_host/src/tess.rs",
+        "native/pure_core/src/curve_input.rs",
+    ]
+    .contains(&path)
+    {
+        // A per-triangle/per-pick owner index is an identifier here: only code (comments
+        // and strings masked) is exempt, so prose in these files is still scanned.
+        let code = rust_code_mask(blob);
+        for m in BytesRegex::new(r"(?i)(owner)\s*:")
+            .unwrap()
+            .captures_iter(&code)
+        {
+            let m = m.get(1).unwrap();
+            spans.push((m.start(), m.end()));
+        }
+    } else if [
         "narwhal3d/native_transcript.py",
         "spike/test_ui_transcript_model.py",
     ]
@@ -1512,7 +1536,6 @@ pub fn dispatch(request: &Value) -> Result<Value, String> {
         "ui_core_probe_child" => ui_core_probe::probe_child(request)?,
         "ui_offline_package" => ui_offline_package::dispatch(request)?,
         "geometry_artifact_receipt" => geometry_artifact_receipt::dispatch(request)?,
-        "selection_core" => selection_core::dispatch(request)?,
         "ui_export_prepare" => ui_export_orchestrator::dispatch(request)?,
         "ui_clean_env" => json!(ui_export_orchestrator::clean_env(Path::new(
             request["home"].as_str().ok_or("home argument missing")?

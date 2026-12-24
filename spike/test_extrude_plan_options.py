@@ -160,7 +160,6 @@ def _run_command_wiring_tests():
 
     stub_names = [
         "narwhal3d.curve_inputs",
-        "narwhal3d.coil",
         "narwhal3d.native_coil",
         "narwhal3d.handlecurve",
         "narwhal3d.nurbs_data",
@@ -175,8 +174,6 @@ def _run_command_wiring_tests():
         "narwhal3d.extend",
         "narwhal3d.trim",
         "narwhal3d.join",
-        "narwhal3d.offset",
-        "narwhal3d.fillet",
         "narwhal3d.rebuild",
         "narwhal3d.boolean",
         "narwhal3d.measure",
@@ -532,13 +529,13 @@ def _run_native_extrude_session_tests():
     stub_bridge.__getattr__ = lambda name: ("Default",) if name.isupper() else (lambda *a, **kw: None)
 
     stub_names = [
-        "narwhal3d.curve_inputs", "narwhal3d.coil",
+        "narwhal3d.curve_inputs",
         "narwhal3d.native_coil", "narwhal3d.handlecurve",
         "narwhal3d.nurbs_data", "narwhal3d.gumball", "narwhal3d.osnap",
         "narwhal3d.native_document_adapter", "narwhal3d.native_metadata",
         "narwhal3d.model", "narwhal3d.undo",
         "narwhal3d.project", "narwhal3d.extend", "narwhal3d.trim",
-        "narwhal3d.join", "narwhal3d.offset", "narwhal3d.fillet",
+        "narwhal3d.join",
         "narwhal3d.rebuild", "narwhal3d.boolean", "narwhal3d.measure",
         "narwhal3d.analysis", "narwhal3d.nearest", "narwhal3d.text",
         "narwhal3d.export", "narwhal3d.importer", "narwhal3d.solid_commands",

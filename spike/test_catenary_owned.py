@@ -1,9 +1,11 @@
-"""Required catenary v2 host-adapter smoke: live curve check, loader/ABI/corrupt-output faults.
+"""Required catenary v2 and mode-planner host-adapter smoke: live curve check, loader/ABI/corrupt-output faults.
 
 All 42 frozen numeric cases (Linux & Windows MSVC), 13x3 non-finite/overflow/null/capacity
 boundaries, analytic cosh locus, and C1 knot continuity live in Rust (`catenary_golden.rs`,
 `catenary_boundary.rs`, `curve_construction_host_cases.rs`).
 """
+import importlib.util
+import math
 import os
 import platform
 import sys
@@ -12,7 +14,7 @@ import tempfile
 import types
 from unittest.mock import patch
 
-from test_coil_owned import ROOT, coil, native, load, doubles, packed, raises
+from test_coil_owned import ROOT, native, load, doubles, packed, raises
 
 plan = native.catenary_plan
 FIXTURES = ROOT / "native/pure_core/tests/fixtures"
@@ -38,11 +40,11 @@ def main():
     assert not (ROOT / "narwhal3d/catenary.py").exists()  # retired (#1299)
 
     # Live rhino3dm curve evaluation smoke when rhino3dm is present.
-    if getattr(coil, "r3", None) is not None:
+    if importlib.util.find_spec("rhino3dm") is not None:
         host_row = next(r for r in (FIXTURES / f"catenary_host_{suffix}.txt").read_text().splitlines()
                         if r.startswith("frame_0_0|"))
         _, params, points, derivatives = host_row.split("|")
-        curve = coil.curve_from_plan(plan(*args))
+        curve = native.plan_curve(plan(*args))
         assert curve.IsValid and curve.Degree == 3 and not curve.IsPolyline()
         xyz, dxyz = [], []
         for u in doubles(params):
@@ -130,6 +132,34 @@ def main():
         with patch.object(native, "_catenary_binding_for_library", return_value=fake(damage)):
             raises(RuntimeError, "required catenary native planner", lambda: plan(*args))
         assert native._native_catenary_calls == before
+    # Mode planner (Length/Parameter/Apex) host adapter. Solver geometry, analytic
+    # closed forms and reason codes live in native/pure_core/src/catenary.rs unit tests;
+    # here: the reply tuple, the reason -> message table, and missing-library refusal.
+    mode = native.catenary_mode_plan
+    ends = ((-5.0, 0.0, 0.0), (5.0, 0.0, 0.0), (0.0, -1.0, 0.0))
+    before = native._native_catenary_calls
+    poles, knots, spans, dev, apex, param, length = mode("Parameter", *ends, 3.0, 1e-4)
+    assert native._native_catenary_calls == before + 1
+    assert len(poles) == 3 * (3 * spans + 1) and len(knots) == len(poles) // 3 + 2
+    assert tuple(poles[:3]) == ends[0] and tuple(poles[-3:]) == ends[1]
+    assert param == 3.0 and abs(length - 6.0 * math.sinh(5.0 / 3.0)) < 1e-10
+    assert abs(apex[1] + 3.0 * (math.cosh(5.0 / 3.0) - 1.0)) < 1e-10 and dev <= 1e-4
+    for args, fragment in (
+        (("Length", *ends, 10.0, 1e-3), "greater than the chord length"),
+        (("Parameter", *ends, 0.0, 1e-3), "parameter must be positive"),
+        (("Apex", (0.0, 0.0, 0.0), (10.0, 3.0, 0.0), (5.0, -5.0, 0.0), (5.0, 1.0, 0.0), 1e-3),
+         "strictly below both endpoints"),
+        (("Parameter", (0.0, 0.0, 0.0), (0.0, -5.0, 0.0), (0.0, -10.0, 0.0), 2.0, 1e-3),
+         "non-zero horizontal span"),
+        (("Length", *ends, float("nan"), 1e-3), "must be finite"),
+        (("Sideways", *ends, 12.0, 1e-3), "unsupported catenary mode"),
+    ):
+        raises(ValueError, fragment, lambda: mode(*args))
+    with tempfile.TemporaryDirectory() as td:
+        with patch.dict(os.environ, {"NARWHAL_PURE_CORE": str(Path(td) / "missing_pure_core")}):
+            native._reset_for_tests()
+            raises(RuntimeError, "required catenary mode native v1", lambda: mode("Length", *ends, 12.0, 1e-3))
+    native._reset_for_tests()
     print("PASS: catenary v2 host-adapter smoke (exact frame_0_0, malformed triples, loader/ABI/corrupt-output faults)")
 
 

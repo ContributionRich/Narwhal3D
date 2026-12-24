@@ -4,13 +4,24 @@ Narwhal 3D welcomes focused fixes, tests, documentation, and one-command feature
 
 **AI coding agents, and people directing one:** start with [docs/contributing-with-ai.md](docs/contributing-with-ai.md). It has the measured setup steps, the checks that run in a clean clone, the rules every change must follow, and how to pick an issue.
 
+## Native host only
+
+**All new work targets the native host.** The application is moving from the Python/Blender-hosted app to the Rust native host (`native/narwhal_host`, built on the shared crates under `native/`). Contributions follow these rules:
+
+- Implement features and fixes in the native host and the Rust crates it uses. Do not add new Python modules, Python features or Blender-host code (`narwhal3d/`, `blender_patches/`, Blender-backed `spike/` suites). Changes there are accepted only when they remove code, or keep an existing gate passing while its native replacement lands.
+- Every change ships with Rust tests (`cargo +1.95.0 test --manifest-path native/<crate>/Cargo.toml`). Show the test red against a deliberately broken behaviour, then green once restored, and say so in the pull request.
+- Geometry stays exact: curved surfaces remain analytic or NURBS surfaces in Open CASCADE/openNURBS, never facets, outside intentional mesh commands.
+- Nothing unimplemented may look implemented, and one user action stays one Undo step.
+
+The pull-request template carries this checklist. The sections below explain the retirement rules for code that already exists.
+
 ## There is plenty of work — start without a permission loop
 
-**Rust-first does not mean “Rust-only or do nothing.”** The goal is eventually near-zero Python across the repository, but the application still reaches Blender, rhino3dm and OCCT through host APIs. Small necessary host/UI/FFI changes are allowed; portable algorithms and policy should be Rust. You can finish commands, build AI/MCP capabilities, improve interaction, or retire Python tooling. A conversion must actually remove its superseded engine, not just add Rust beside it.
+**Native-only does not mean “do nothing until it is finished.”** The goal is near-zero Python across the repository. Portable algorithms, policy and features belong in Rust on the native host; C++ remains only at existing kernel SDK boundaries. You can finish commands, build AI/MCP capabilities, improve interaction, or retire Python tooling. A conversion must actually remove its superseded engine, not just add Rust beside it.
 
 Start with the [ready task queue](docs/contributing-with-ai.md#8-parallel-ready-work-queue) or [open `agent-ready` issues](https://github.com/ContributionRich/Narwhal3D/issues?q=is%3Aissue+is%3Aopen+label%3Aagent-ready). These are independently claimable assignments with source anchors and acceptance criteria. **Comment with your bounded scope and proceed on your branch; you do not need to wait for a routine maintainer reply.** Check for another active claim first. Necessary new modules, tests, adapters and export/registration updates are part of the task—not reasons to stop and ask permission for each file. Changes to safety/authority, destructive migration or unrelated scope still require explicit review.
 
-Use the current public guide and issue contracts. Local maintainer work queues, private reference corpora and another person's VM are not prerequisites. Do not infer that a legacy disabled proposal tool means the current AI batch action is missing. Conversely, existing primitives do not mean the assistant can reliably model any requested design.
+Use the current public guide and issue contracts. Local maintainer work queues and private reference material are not prerequisites. Do not infer that a legacy disabled proposal tool means the current AI batch action is missing. Conversely, existing primitives do not mean the assistant can reliably model any requested design.
 
 ## Licence
 
@@ -21,7 +32,7 @@ Narwhal 3D project code is **GPL-3.0-or-later**. By submitting a contribution, y
 **The active work is replacing Python, not expanding it.** This applies to human and AI contributors now, not only after feature completion.
 
 - Implement new computation, parsing, iteration, selection, projection, data processing, state/queue policy and performance-sensitive logic in the closest Rust crate under `native/`.
-- Python is limited to necessary Blender/UI, ctypes, rhino3dm/OCCT host integration and orchestration that Rust cannot reasonably reach yet. Explain the concrete API constraint for every new Python implementation. Existing Python is not permission to add more computational Python.
+- New Python is not accepted (see [Native host only](#native-host-only)). Existing Python is retired, not extended; it is not permission to add more.
 - Put computational regression engines and case loops in Rust tests. Keep independently captured expectations; Python host/GUI/process tests are appropriate only for the boundary they actually exercise.
 - Do not add a second Python implementation or silently replay legacy algorithms when Rust is missing, stale or refuses input. Required native paths must report actionable installation/protocol errors without partially changing the document.
 - Retire replaced code only after independent parity, refusal/error, mutation, performance and supported-platform qualification. Preserve originals in a local ignored backup, not executable public reference engines. Do not delete necessary host glue or unconverted behavior to improve language statistics.

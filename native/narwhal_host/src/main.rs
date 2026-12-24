@@ -34,6 +34,8 @@ struct Args {
     headless: bool,
     out: Option<PathBuf>,
     size: (u32, u32),
+    /// `--size` was given: the window opens at that size instead of maximized.
+    size_given: bool,
     mode: Mode,
     picks: Vec<(f64, f64)>,
     frames: u32,
@@ -51,6 +53,12 @@ enum Ev {
     Click(f64, f64),
     /// A left drag: press at the first point, move, release at the second.
     Drag(f64, f64, f64, f64),
+    /// A left press with no release (a drag in progress when the frame is taken).
+    Press(f64, f64),
+    /// A right press with no release (opens press-time menus, e.g. a Library tile's).
+    RPress(f64, f64),
+    /// Let `ms` of wall time pass, then run the timed UI (hover tooltips).
+    Wait(u64),
 }
 
 fn replay(app: &mut App, events: &[Ev]) {
@@ -59,6 +67,23 @@ fn replay(app: &mut App, events: &[Ev]) {
             Ev::Type(t) => app.type_text(t),
             Ev::Cursor(x, y) => app.cursor(*x, *y),
             Ev::Click(x, y) => app.click(*x, *y),
+            Ev::Press(x, y) => app.press_with(*x, *y, false, false),
+            Ev::RPress(x, y) => {
+                app.cursor(*x, *y);
+                let right = narwhal_host_chrome::PointerButton::Right;
+                app.nav_press(*x, *y, right).unwrap_or_default()
+            }
+            Ev::Wait(ms) => {
+                // The timed UI ticks at 1/60 s through the wait, like the window loop.
+                let end = Instant::now() + std::time::Duration::from_millis(*ms);
+                let mut c = app.library_tick(Instant::now());
+                while Instant::now() < end {
+                    std::thread::sleep(std::time::Duration::from_millis(16));
+                    c = app.library_tick(Instant::now());
+                    app.menu_tip_tick(Instant::now());
+                }
+                c
+            }
             Ev::Drag(x0, y0, x1, y1) => {
                 app.press_with(*x0, *y0, false, false);
                 app.cursor(*x1, *y1);
@@ -86,6 +111,7 @@ fn parse_from(arguments: impl IntoIterator<Item = std::ffi::OsString>) -> Result
         headless: false,
         out: None,
         size: (1280, 800),
+        size_given: false,
         mode: Mode::Shaded,
         picks: Vec::new(),
         frames: 0,
@@ -117,6 +143,7 @@ fn parse_from(arguments: impl IntoIterator<Item = std::ffi::OsString>) -> Result
             "--size" => {
                 let v = value()?;
                 let (w, h) = v.split_once('x').ok_or("--size WxH")?;
+                a.size_given = true;
                 a.size = (
                     w.parse().map_err(|_| "bad width")?,
                     h.parse().map_err(|_| "bad height")?,
@@ -148,6 +175,17 @@ fn parse_from(arguments: impl IntoIterator<Item = std::ffi::OsString>) -> Result
                 let (x, y) = xy(&value()?, "--click")?;
                 a.events.push(Ev::Click(x, y))
             }
+            "--press" => {
+                let (x, y) = xy(&value()?, "--press")?;
+                a.events.push(Ev::Press(x, y))
+            }
+            "--rpress" => {
+                let (x, y) = xy(&value()?, "--rpress")?;
+                a.events.push(Ev::RPress(x, y))
+            }
+            "--wait" => a
+                .events
+                .push(Ev::Wait(value()?.parse().map_err(|_| "bad --wait")?)),
             "--drag" => {
                 let v = value()?;
                 let (a0, b0) = v.split_once(';').ok_or("--drag x0,y0;x1,y1")?;
@@ -310,6 +348,7 @@ fn headless(args: Args, started: Instant) -> Result<(), String> {
     }
     // RT-06: a startup file that failed fails the run (non-zero exit), not exit 0.
     startup_file(&mut app, &args, opened)?;
+    app.hud.follow_interface_scale = true;
     app.resize(args.size.0, args.size.1);
     let target = Offscreen::new(&gpu, args.size.0, args.size.1);
     let mut overlay = narwhal_host::ui::Overlay::new(&gpu, narwhal_host::render::UI_FORMAT)?;
@@ -372,12 +411,12 @@ mod window {
     use super::*;
     use narwhal_host::app::{Changed, Clipboard};
     use narwhal_host::buttons::{Button, Release};
-    use narwhal_host::camera::{rmb_action, scroll_action, Nav, MOD_ALT, MOD_CTRL, MOD_SHIFT};
-    use narwhal_ui_core::routing::Key as RKey;
+    use narwhal_host::camera::{MOD_ALT, MOD_CTRL, MOD_SHIFT};
+    use narwhal_host::keys;
     use winit::application::ApplicationHandler;
     use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent};
     use winit::event_loop::{ActiveEventLoop, EventLoop};
-    use winit::keyboard::{Key, ModifiersState, NamedKey};
+    use winit::keyboard::ModifiersState;
     use winit::window::{Window, WindowId};
 
     struct Live {
@@ -388,6 +427,9 @@ mod window {
         renderer: Renderer,
         overlay: narwhal_host::ui::Overlay,
         depth: wgpu::TextureView,
+        /// The viewports' image between chrome-only frames (None: the surface cannot
+        /// be a copy destination, so every frame draws the scene).
+        cache: Option<narwhal_host::SceneCache>,
     }
 
     /// The system clipboard (arboard), falling back to an in-process one.
@@ -422,90 +464,87 @@ mod window {
         cursor: (f64, f64),
         /// Right/middle presses: drags navigate, stationary clicks are commands.
         buttons: narwhal_host::buttons::Buttons,
+        /// X wheel button press/release pairs folded into one notch.
+        wheel_pairs: narwhal_host::buttons::WheelPairs,
         /// An input method is composing (its keys are not typed).
         preedit: bool,
+        /// The IME cursor area last given to the window (I-F10).
+        ime_area: Option<[f64; 4]>,
         started: Instant,
         error: Option<String>,
         exit_after: Option<u32>,
+        size: (u32, u32),
+        size_given: bool,
         presented: u32,
         events: Vec<Ev>,
         instance: narwhal_platform_host::instance::Receiver,
+        /// P-H9: the welcome window's request file, when the welcome started this host.
+        welcome: Option<narwhal_host::app::WelcomeChannel>,
+        /// Keep taking the X keyboard focus back until then after a system chooser
+        /// closed: the portal's dialog closes asynchronously after it answers, so one
+        /// request right after the answer can be undone (MEASURED mouse_qa save_import,
+        /// no window manager: Ctrl+S and Import typed 2.5 s after SaveAs reached no
+        /// window in 1 of 2 runs with a single request).
+        refocus_until: Option<Instant>,
+        /// The window has the keyboard focus (winit Focused events).
+        focused: bool,
     }
 
-    /// winit key -> ui_core routing key and its typed text.
-    fn route_key(key: &Key, text: Option<&str>) -> (RKey, String) {
-        let text = text.unwrap_or("").to_string();
-        let k = match key {
-            Key::Named(n) => match n {
-                NamedKey::Enter => RKey::Ret,
-                NamedKey::Tab => RKey::Tab,
-                NamedKey::Escape => RKey::Esc,
-                NamedKey::ArrowUp => RKey::Up,
-                NamedKey::ArrowDown => RKey::Down,
-                NamedKey::ArrowLeft => RKey::Left,
-                NamedKey::ArrowRight => RKey::Right,
-                NamedKey::Home => RKey::Home,
-                NamedKey::End => RKey::End,
-                NamedKey::Backspace => RKey::BackSpace,
-                NamedKey::Delete => RKey::Del,
-                NamedKey::Space => RKey::Space,
-                NamedKey::Insert => RKey::Insert,
-                NamedKey::F2 => RKey::F2,
-                _ => RKey::Other,
-            },
-            Key::Character(c) => match c.to_ascii_lowercase().as_str() {
-                "a" => RKey::A,
-                "c" => RKey::C,
-                "v" => RKey::V,
-                "x" => RKey::X,
-                "y" => RKey::Y,
-                "z" => RKey::Z,
-                _ => RKey::Other,
-            },
-            _ => RKey::Other,
+    /// X11: give the window the keyboard focus directly. `focus_window` only asks the
+    /// window manager (_NET_ACTIVE_WINDOW); with none, or one that refuses, the keys
+    /// stayed with the closed chooser (today's app, Blender, sets the input focus itself).
+    #[cfg(target_os = "linux")]
+    /// `retry`: a later re-take after a chooser closed, done only on a screen with no
+    /// window manager (with one, `focus_window` already asked it, and re-taking could
+    /// pull the keyboard from a window the person moved to).
+    fn take_x11_focus(window: &winit::window::Window, retry: bool) {
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use x11rb::connection::Connection;
+        use x11rb::protocol::xproto::{AtomEnum, ConnectionExt, InputFocus};
+        let id = match window.window_handle().map(|h| h.as_raw()) {
+            Ok(RawWindowHandle::Xlib(h)) => h.window as u32,
+            Ok(RawWindowHandle::Xcb(h)) => h.window.get(),
+            _ => return,
         };
-        // Control characters (Enter's "\r", Backspace's "\u{8}") are not typed text.
-        let text = if text.chars().any(char::is_control) {
-            String::new()
-        } else {
-            text
-        };
-        (k, text)
-    }
-
-    /// A shortcut key's keymap name ("S", "F1", "DEL"), when it can be one.
-    fn shortcut_name(key: &Key) -> Option<String> {
-        match key {
-            Key::Character(c) if c.chars().count() == 1 => Some(c.to_uppercase()),
-            Key::Named(NamedKey::Delete) => Some("DEL".into()),
-            Key::Named(n) => {
-                let f = format!("{n:?}");
-                (f.len() <= 3 && f.starts_with('F') && f[1..].parse::<u8>().is_ok()).then_some(f)
+        if let Ok((conn, screen)) = x11rb::connect(None) {
+            if retry {
+                let root = conn.setup().roots[screen].root;
+                let wm = conn
+                    .intern_atom(true, b"_NET_SUPPORTING_WM_CHECK")
+                    .ok()
+                    .and_then(|c| c.reply().ok())
+                    .filter(|a| a.atom != 0)
+                    .and_then(|a| {
+                        conn.get_property(false, root, a.atom, AtomEnum::WINDOW, 0, 1)
+                            .ok()?
+                            .reply()
+                            .ok()
+                    })
+                    .is_some_and(|r| r.value_len > 0);
+                if wm {
+                    return;
+                }
             }
-            _ => None,
+            // Only when the focus is elsewhere: a needless SetInputFocus still sends the
+            // window focus events.
+            let now = conn
+                .get_input_focus()
+                .ok()
+                .and_then(|c| c.reply().ok())
+                .map(|r| r.focus);
+            if now != Some(id) {
+                let _ = conn.set_input_focus(InputFocus::PARENT, id, x11rb::CURRENT_TIME);
+                let _ = conn.flush();
+            }
         }
     }
+
+    #[cfg(not(target_os = "linux"))]
+    fn take_x11_focus(_: &winit::window::Window, _: bool) {}
 
     impl Win {
         fn now_ms(&self) -> f64 {
             self.started.elapsed().as_secs_f64() * 1e3
-        }
-
-        /// ui_core keymap MOD_* bits.
-        fn shortcut_mods(&self) -> u32 {
-            use narwhal_ui_core::keymap_policy::{MOD_ALT, MOD_CTRL, MOD_OSKEY, MOD_SHIFT};
-            (if self.mods.control_key() { MOD_CTRL } else { 0 })
-                | (if self.mods.shift_key() { MOD_SHIFT } else { 0 })
-                | (if self.mods.alt_key() { MOD_ALT } else { 0 })
-                | (if self.mods.super_key() { MOD_OSKEY } else { 0 })
-        }
-
-        fn routing_mods(&self) -> u32 {
-            use narwhal_ui_core::routing::{ALT, CTRL, OSKEY, SHIFT};
-            (if self.mods.control_key() { CTRL } else { 0 })
-                | (if self.mods.shift_key() { SHIFT } else { 0 })
-                | (if self.mods.alt_key() { ALT } else { 0 })
-                | (if self.mods.super_key() { OSKEY } else { 0 })
         }
 
         fn mods(&self) -> u32 {
@@ -514,7 +553,101 @@ mod window {
                 | (if self.mods.alt_key() { MOD_ALT } else { 0 })
         }
 
+        /// A press in the window while it lacks the keyboard: take it. A window manager
+        /// focuses on click itself; with none (or after the welcome window, which held
+        /// the keyboard, hid) nothing did, and every key -- Delete included -- went
+        /// nowhere (MEASURED: launched through narwhal-welcome on a WM-less X screen,
+        /// the X focus fell back to PointerRoot and no key reached the host even after
+        /// clicking its viewport).
+        fn focus_on_press(&mut self) {
+            if self.focused {
+                return;
+            }
+            keys::log(|| "press while unfocused: taking the keyboard".into());
+            if let Some(live) = &self.live {
+                live.window.focus_window();
+                take_x11_focus(&live.window, false);
+            }
+        }
+
+        fn mouse_input(&mut self, button: MouseButton, state: ElementState) {
+            match (button, state) {
+                (MouseButton::Right, ElementState::Pressed) => {
+                    let (x, y) = self.cursor;
+                    let right = narwhal_host_chrome::PointerButton::Right;
+                    match self.app.nav_press_changed(x, y, right) {
+                        Err(c) => {
+                            self.apply(c);
+                            return;
+                        }
+                        // The press activated another pane: show it now (MEASURED
+                        // today: a right-button hold on Top makes Top active at once).
+                        Ok(c) => self.apply(c),
+                    }
+                    let now = self.now_ms();
+                    self.buttons.press(Button::Right, x, y, now);
+                }
+                (MouseButton::Right, ElementState::Released) => {
+                    let now = self.now_ms();
+                    let c = match self.buttons.release(Button::Right, now) {
+                        Release::Enter => self.app.right_click(),
+                        Release::ContextMenu => self.app.context_menu(),
+                        _ => return,
+                    };
+                    self.apply(c);
+                }
+                (MouseButton::Middle, ElementState::Pressed) => {
+                    let (x, y) = self.cursor;
+                    let middle = narwhal_host_chrome::PointerButton::Middle;
+                    match self.app.nav_press_changed(x, y, middle) {
+                        Err(c) => {
+                            self.apply(c);
+                            return;
+                        }
+                        // The press activated another pane: show it now (MEASURED
+                        // today: a right-button hold on Top makes Top active at once).
+                        Ok(c) => self.apply(c),
+                    }
+                    let now = self.now_ms();
+                    self.buttons.press(Button::Middle, x, y, now);
+                }
+                (MouseButton::Middle, ElementState::Released) => {
+                    let now = self.now_ms();
+                    if self.buttons.release(Button::Middle, now) == Release::MiddleClick {
+                        let c = self.app.middle_click();
+                        self.apply(c);
+                    }
+                }
+                (MouseButton::Left, ElementState::Pressed) => {
+                    let (x, y) = self.cursor;
+                    let (shift, ctrl) = (self.mods.shift_key(), self.mods.control_key());
+                    let on_row = self
+                        .live
+                        .as_ref()
+                        .is_some_and(|l| self.app.hud.completion_row_at(x, y, l.config.height));
+                    if on_row {
+                        self.present_without_completions();
+                    }
+                    let c = self.app.press_with(x, y, shift, ctrl);
+                    self.apply(c);
+                }
+                (MouseButton::Left, ElementState::Released) => {
+                    let (x, y) = self.cursor;
+                    let c = self.app.release(x, y);
+                    self.apply(c);
+                }
+                _ => {}
+            }
+        }
+
         fn apply(&mut self, mut c: Changed) {
+            if std::mem::take(&mut self.app.refocus) {
+                if let Some(live) = &self.live {
+                    live.window.focus_window();
+                    take_x11_focus(&live.window, false);
+                }
+                self.refocus_until = Some(Instant::now() + std::time::Duration::from_secs(10));
+            }
             if let Some(live) = &mut self.live {
                 // ViewCaptureToFile: rendered offscreen with the window's GPU.
                 narwhal_host::app::service_capture(&mut self.app, &live.gpu);
@@ -526,12 +659,19 @@ mod window {
                     c.geometry |= more.geometry;
                 }
                 if std::mem::take(&mut self.app.scene.preview_dirty) {
+                    if let Some(cache) = &mut live.cache {
+                        cache.invalidate();
+                    }
                     self.app
                         .scene
                         .upload_previews(&live.gpu, &mut live.renderer);
                     live.window.request_redraw();
                 }
+                c.upload |= std::mem::take(&mut self.app.scene.upload_dirty);
                 if c.upload || c.geometry {
+                    if let Some(cache) = &mut live.cache {
+                        cache.invalidate();
+                    }
                     live.renderer.mode = self.app.mode;
                     self.app.scene.upload(&live.gpu, &mut live.renderer);
                 }
@@ -539,12 +679,41 @@ mod window {
                     live.window.request_redraw();
                 }
             }
+            // A file command deferred its system chooser: present the frame with its
+            // echo and help line first, then open the (blocking) chooser.
+            if self.app.deferred_file.is_some() {
+                self.redraw();
+                let next = self.app.run_deferred_file();
+                self.apply(next);
+            }
+        }
+
+        /// Input that may start a command: present a frame with the completion list
+        /// closed first. A system chooser blocks this loop, so the frame on screen
+        /// while it is open is the last one presented; today's list closes when a
+        /// command starts or a dialog opens (MEASURED mouse_qa files/open_fixture 01).
+        fn present_without_completions(&mut self) {
+            if self.app.hud.completions.is_empty() || self.live.is_none() {
+                return;
+            }
+            self.app.hud.completions_hidden = true;
+            self.redraw();
+            self.app.hud.completions_hidden = false;
         }
 
         fn redraw(&mut self) {
             if let Some(live) = &mut self.live {
                 if self.app.scene.refresh_wires() {
                     self.app.scene.upload(&live.gpu, &mut live.renderer);
+                    if let Some(c) = &mut live.cache {
+                        c.invalidate();
+                    }
+                }
+                if live.gpu.take_out_of_memory() {
+                    // Degrade, never panic: drop the cached scene image (it is rebuilt
+                    // on demand) and keep drawing the scene directly.
+                    eprintln!("[narwhal-host] GPU out of memory: scene cache dropped");
+                    live.cache = None;
                 }
                 let frame = match live.surface.get_current_texture() {
                     wgpu::CurrentSurfaceTexture::Success(f)
@@ -559,18 +728,45 @@ mod window {
                     format: live.config.view_formats.first().copied(),
                     ..Default::default()
                 });
-                self.app
-                    .scene
-                    .draw(&live.gpu, &live.renderer, &viewport, &live.depth);
+                match &mut live.cache {
+                    Some(cache) => cache.present(
+                        &self.app.scene,
+                        &live.gpu,
+                        &live.renderer,
+                        &live.depth,
+                        &frame.texture,
+                        live.config.view_formats.first().copied(),
+                    ),
+                    None => self
+                        .app
+                        .scene
+                        .draw(&live.gpu, &live.renderer, &viewport, &live.depth),
+                }
                 let (w, h) = (live.config.width, live.config.height);
                 if let Err(e) = live
                     .overlay
                     .paint(&live.gpu, &mut self.app.hud, &view, w, h)
                 {
+                    eprintln!("[narwhal-host] {e}");
                     self.error.get_or_insert(e);
                 }
                 live.gpu.queue.present(frame);
                 self.presented += 1;
+                // I-F10: the IME candidate window follows the command line's caret
+                // (a focused panel field keeps the platform default: not placed yet).
+                if let Some(r) = self.app.ime_cursor_area() {
+                    if self.ime_area != Some(r) {
+                        self.ime_area = Some(r);
+                        live.window.set_ime_cursor_area(
+                            winit::dpi::PhysicalPosition::new(r[0], r[1]),
+                            winit::dpi::PhysicalSize::new((r[2] - r[0]).max(1.0), r[3] - r[1]),
+                        );
+                    }
+                }
+                if self.presented == 1 {
+                    // The welcome fades out on this line (welcome READY_MARKER).
+                    eprintln!("{}", narwhal_host::app::READY_MARKER);
+                }
             }
         }
     }
@@ -579,7 +775,34 @@ mod window {
         /// The AI link is serviced every loop turn; while one is attached the loop wakes
         /// at least every 50 ms (OURS) so requests are answered without input events.
         fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+            if let Some(until) = self.refocus_until {
+                if Instant::now() >= until {
+                    self.refocus_until = None;
+                } else if let Some(live) = &self.live {
+                    take_x11_focus(&live.window, true);
+                }
+            }
             // Poll the private mailbox even when idle; never overwrite a save prompt.
+            if !self.app.file_entry_busy() && self.presented > 0 {
+                let (lines, take) = self
+                    .welcome
+                    .as_mut()
+                    .map_or((None, false), |w| w.poll_keyboard());
+                if take {
+                    // The welcome window held the keyboard and hides now: take it back
+                    // (not every window manager gives it to this window, and none does
+                    // without a window manager).
+                    keys::log(|| "welcome request/close: taking the keyboard".into());
+                    self.app.refocus = true;
+                }
+                if let (Some(lines), Some(w)) = (lines, self.welcome.as_ref()) {
+                    let c = self.app.welcome_request(&lines, w);
+                    self.apply(c);
+                } else if take {
+                    let c = self.app.welcome_closed();
+                    self.apply(c);
+                }
+            }
             if !self.app.file_entry_busy() {
                 match self.instance.receive() {
                     Ok(Some(request)) => {
@@ -588,14 +811,14 @@ mod window {
                             self.apply(c);
                         }
                         if let Err(e) = request.acknowledge() {
-                            eprintln!("file handoff: {e}");
+                            eprintln!("file open request: {e}");
                         }
                         if let Some(live) = &self.live {
                             live.window.focus_window();
                         }
                     }
                     Ok(None) => {}
-                    Err(e) => self.app.hud.cmd.message(format!("File handoff: {e}")),
+                    Err(e) => self.app.hud.cmd.message(format!("File open request: {e}")),
                 }
             }
             el.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(
@@ -618,6 +841,18 @@ mod window {
                     ));
                 }
             }
+            // P-E6: the Library tile tooltip after the hover delay.
+            let c = self.app.library_tick(Instant::now());
+            self.apply(c);
+            // A menu row's tooltip after Blender's delay.
+            let c = self.app.menu_tip_tick(Instant::now());
+            self.apply(c);
+            if self.app.library_animating() {
+                // The hover fade steps at 1/60 s (ui_core HOVER_TICK_INTERVAL_S).
+                el.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(
+                    Instant::now() + std::time::Duration::from_millis(16),
+                ));
+            }
             // Startup jobs and a load in flight (#1136): polled, never waited for.
             if self.app.jobs_pending() {
                 let c = self.app.service_jobs();
@@ -626,14 +861,25 @@ mod window {
             if let Err(e) = self.app.autosave_tick(Instant::now()) {
                 self.app.hud.cmd.message(format!("AutoSave: {e}"));
             }
+            // D13: a background Save whose write is done finishes on this thread.
+            if self.app.save_poll() {
+                self.apply(Changed {
+                    redraw: true,
+                    geometry: false,
+                    upload: false,
+                });
+            }
         }
 
         fn resumed(&mut self, el: &ActiveEventLoop) {
             if self.live.is_some() {
                 return;
             }
-            let attrs =
-                Window::default_attributes().with_title("Narwhal 3D (native host prototype)");
+            let start = narwhal_host::window_start(self.size_given.then_some(self.size));
+            let attrs = Window::default_attributes()
+                .with_title(narwhal_host::app::WINDOW_TITLE)
+                .with_inner_size(winit::dpi::LogicalSize::new(start.size.0, start.size.1))
+                .with_maximized(start.maximized);
             let window = match el.create_window(attrs) {
                 Ok(w) => Arc::new(w),
                 Err(e) => {
@@ -675,12 +921,18 @@ mod window {
                         .flags
                         .contains(wgpu::DownlevelFlags::SURFACE_VIEW_FORMATS)
             });
+            // The viewport image is copied in from the scene cache on chrome-only frames.
+            let copy_in = caps.usages.contains(wgpu::TextureUsages::COPY_DST);
             let config = wgpu::SurfaceConfiguration {
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                usage: if copy_in {
+                    wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST
+                } else {
+                    wgpu::TextureUsages::RENDER_ATTACHMENT
+                },
                 format,
                 width: size.width.max(1),
                 height: size.height.max(1),
-                present_mode: wgpu::PresentMode::AutoVsync,
+                present_mode: narwhal_host::render::PRESENT_MODE,
                 desired_maximum_frame_latency: 2,
                 alpha_mode: caps.alpha_modes[0],
                 // The viewport draws through an sRGB view of the surface (linear light,
@@ -692,6 +944,22 @@ mod window {
             surface.configure(&gpu.device, &config);
             // Composed text (CJK, dead keys) arrives as Ime::Commit.
             window.set_ime_allowed(true);
+            // System file choosers are parented to this window (X11 or Wayland), so the
+            // desktop gives the keyboard back to it when one closes.
+            {
+                use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+                let w = window.window_handle().map(|h| h.as_raw()).ok();
+                let d = window.display_handle().map(|h| h.as_raw()).ok();
+                // Wayland only: there the compositor returns the focus to a parented
+                // chooser's parent. On X11 the window takes the focus back itself
+                // (`take_x11_focus`); MEASURED on a WM-less X screen, a parented KDE
+                // chooser took the focus with it when it closed after that.
+                let wayland = matches!(
+                    w,
+                    Some(winit::raw_window_handle::RawWindowHandle::Wayland(_))
+                );
+                narwhal_host::app::set_dialog_parent(w.filter(|_| wayland).map(|w| (w, d)));
+            }
             // HiDPI (bug #161): the window's scale factor scales markers, dashes and
             // line widths (and the chrome layout); `WindowEvent::ScaleFactorChanged` keeps it current.
             self.app.hud.chrome_state.scale = window.scale_factor();
@@ -723,6 +991,7 @@ mod window {
                 renderer,
                 overlay,
                 depth,
+                cache: copy_in.then(narwhal_host::SceneCache::default),
             });
         }
 
@@ -749,6 +1018,13 @@ mod window {
                 }
                 WindowEvent::Resized(size) => {
                     if let Some(live) = &mut self.live {
+                        // Startup diagnostics (the welcome logs the runtime's geometry too).
+                        eprintln!(
+                            "[narwhal-host] window {}x{} maximized={}",
+                            size.width,
+                            size.height,
+                            live.window.is_maximized()
+                        );
                         live.config.width = size.width.max(1);
                         live.config.height = size.height.max(1);
                         live.surface.configure(&live.gpu.device, &live.config);
@@ -762,11 +1038,14 @@ mod window {
                     // monitor or the scale changed; marker/dash/line sizes follow.
                     self.app.hud.chrome_state.scale = scale_factor;
                     if let Some(live) = &mut self.live {
+                        // Today's interface scale follows the physical window size.
+                        self.app.resize(live.config.width, live.config.height);
                         live.window.request_redraw();
                     }
                 }
                 WindowEvent::ModifiersChanged(m) => {
                     self.mods = m.state();
+                    keys::log(|| format!("modifiers {:?}", self.mods));
                     let alt = self.mods.alt_key();
                     if alt != self.app.alt {
                         self.app.gumball_alt(alt, std::time::Instant::now());
@@ -774,44 +1053,52 @@ mod window {
                     self.app.alt = alt;
                     self.app.shift = self.mods.shift_key();
                 }
-                WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
-                    // Application shortcuts first (Ctrl+S, F1, Delete on an idle line...).
-                    if let Some(name) = shortcut_name(&event.logical_key) {
-                        if let Some(c) = self.app.shortcut(&name, self.shortcut_mods()) {
-                            self.apply(c);
-                            return;
-                        }
+                // A synthetic press is winit's report of a key already held when the window
+                // gained focus (MEASURED mouse_qa open_fixture: the Enter that closed the
+                // Open chooser arrived so and repeated Open); it is not typed.
+                WindowEvent::KeyboardInput {
+                    event,
+                    is_synthetic,
+                    ..
+                } => {
+                    let p = narwhal_host::keys::Press {
+                        logical: event.logical_key.clone(),
+                        physical: event.physical_key,
+                        text: event.text.as_ref().map(|t| t.to_string()),
+                        mods: self.mods,
+                        repeat: event.repeat,
+                        preedit: self.preedit,
+                    };
+                    // A synthetic press is winit's report of a key already held when the
+                    // window gained focus (MEASURED mouse_qa open_fixture: the Enter that
+                    // closed the Open chooser arrived so and repeated Open); not typed.
+                    if is_synthetic || !event.state.is_pressed() {
+                        let what = if is_synthetic {
+                            "synthetic (dropped)"
+                        } else {
+                            "release"
+                        };
+                        keys::log(|| keys::describe(&p, what, &self.app.key_focus_name()));
+                        return;
                     }
-                    let (key, mut text) = route_key(&event.logical_key, event.text.as_deref());
-                    // A chord's text is not typed (Alt+X is not "x"), nor a composing key.
-                    if self.mods.control_key()
-                        || self.mods.alt_key()
-                        || self.mods.super_key()
-                        || self.preedit
-                    {
-                        text.clear();
+                    if keys::route_key(&p.logical, None).0 == narwhal_ui_core::routing::Key::Ret {
+                        self.present_without_completions();
                     }
-                    let mut mods = self.routing_mods();
-                    if event.repeat {
-                        mods |= narwhal_ui_core::routing::REPEAT;
-                    }
-                    let c = self.app.key(key, mods, &text);
+                    let focus = keys::logging().then(|| self.app.key_focus_name());
+                    let (c, handler) = keys::press(&mut self.app, &p);
+                    keys::log(|| keys::describe(&p, &handler, focus.as_deref().unwrap_or("")));
+                    self.apply(c);
+                }
+                WindowEvent::CursorLeft { .. } => {
+                    let c = self.app.cursor_left();
                     self.apply(c);
                 }
                 WindowEvent::CursorMoved { position, .. } => {
                     self.cursor = (position.x, position.y);
                     for (b, dx, dy) in self.buttons.motion(position.x, position.y) {
-                        let nav = match b {
-                            Button::Right => rmb_action(self.mods()),
-                            Button::Middle => narwhal_host::buttons::middle_action(self.mods()),
-                        };
-                        let cam = self.app.scene.camera_mut();
-                        match nav {
-                            Nav::Rotate => cam.orbit(dx, dy),
-                            Nav::Pan => cam.pan(dx, dy),
-                            Nav::Zoom | Nav::Dolly => cam.zoom(-dy / 40.0),
-                            Nav::Other => {}
-                        }
+                        let mods = self.mods();
+                        let c = self.app.nav_drag(b, dx, dy, mods);
+                        self.apply(c);
                     }
                     let c = self.app.cursor(position.x, position.y);
                     self.apply(c);
@@ -832,61 +1119,25 @@ mod window {
                         );
                     }
                 }
-                WindowEvent::MouseInput { state, button, .. } => match (button, state) {
-                    (MouseButton::Right, ElementState::Pressed) => {
-                        let (x, y) = self.cursor;
-                        let right = narwhal_host_chrome::PointerButton::Right;
-                        if let Some(c) = self.app.nav_press(x, y, right) {
-                            self.apply(c);
-                            return;
-                        }
-                        let now = self.now_ms();
-                        self.buttons.press(Button::Right, x, y, now);
-                    }
-                    (MouseButton::Right, ElementState::Released) => {
-                        let now = self.now_ms();
-                        let c = match self.buttons.release(Button::Right, now) {
-                            Release::Enter => self.app.right_click(),
-                            Release::ContextMenu => self.app.context_menu(),
-                            _ => return,
-                        };
+                WindowEvent::MouseInput { state, button, .. } => {
+                    if state == ElementState::Pressed {
+                        self.focus_on_press();
+                        let c = self.app.pointer_pressed();
                         self.apply(c);
                     }
-                    (MouseButton::Middle, ElementState::Pressed) => {
-                        let (x, y) = self.cursor;
-                        let middle = narwhal_host_chrome::PointerButton::Middle;
-                        if let Some(c) = self.app.nav_press(x, y, middle) {
-                            self.apply(c);
-                            return;
-                        }
-                        let now = self.now_ms();
-                        self.buttons.press(Button::Middle, x, y, now);
-                    }
-                    (MouseButton::Middle, ElementState::Released) => {
-                        let now = self.now_ms();
-                        if self.buttons.release(Button::Middle, now) == Release::MiddleClick {
-                            let c = self.app.middle_click();
-                            self.apply(c);
-                        }
-                    }
-                    (MouseButton::Left, ElementState::Pressed) => {
-                        let (x, y) = self.cursor;
-                        let (shift, ctrl) = (self.mods.shift_key(), self.mods.control_key());
-                        let c = self.app.press_with(x, y, shift, ctrl);
-                        self.apply(c);
-                    }
-                    (MouseButton::Left, ElementState::Released) => {
-                        let (x, y) = self.cursor;
-                        let c = self.app.release(x, y);
-                        self.apply(c);
-                    }
-                    _ => {}
-                },
+                    self.mouse_input(button, state);
+                }
                 WindowEvent::MouseWheel { delta, .. } => {
-                    let notches = match delta {
-                        MouseScrollDelta::LineDelta(_, y) => y as f64,
-                        MouseScrollDelta::PixelDelta(p) => p.y / 40.0,
+                    let (notches, line) = match delta {
+                        MouseScrollDelta::LineDelta(_, y) => (y as f64, true),
+                        MouseScrollDelta::PixelDelta(p) => (p.y / 40.0, false),
                     };
+                    let now = self.now_ms();
+                    let raw = notches;
+                    let notches = self.wheel_pairs.notches(notches, line, now);
+                    if notches == 0.0 && raw != 0.0 {
+                        return;
+                    }
                     // UI-06: a wheel over the category strip scrolls it, not the camera.
                     if notches != 0.0 {
                         let (x, y) = self.cursor;
@@ -897,19 +1148,26 @@ mod window {
                             return;
                         }
                     }
-                    let (wx, wy) = self.cursor;
-                    if let Some(c) = self.app.chrome_wheel(wx, wy, notches) {
-                        self.apply(c);
-                    } else if matches!(scroll_action(self.mods()), Nav::Zoom | Nav::Dolly) {
-                        let (x, y) = self.cursor;
-                        self.app.activate_at(x, y);
-                        self.app.scene.camera_mut().zoom(notches);
-                    }
+                    // The docked panels' lists (Layers, Library, AI) scroll under the
+                    // wheel before the camera zooms.
                     let (x, y) = self.cursor;
+                    if let Some(c) = self.app.chrome_wheel(x, y, notches) {
+                        self.apply(c);
+                        return;
+                    }
+                    let mods = self.mods();
+                    let c = self.app.wheel(x, y, notches, mods);
+                    self.apply(c);
                     let c = self.app.cursor(x, y);
                     self.apply(c);
                 }
+                WindowEvent::Focused(true) => {
+                    keys::log(|| "focused".into());
+                    self.focused = true;
+                }
                 WindowEvent::Focused(false) => {
+                    keys::log(|| "unfocused".into());
+                    self.focused = false;
                     // Releases and modifier changes will not arrive while unfocused.
                     self.buttons.clear();
                     self.mods = ModifiersState::empty();
@@ -917,7 +1175,10 @@ mod window {
                     let c = self.app.focus_lost();
                     self.apply(c);
                 }
-                WindowEvent::Ime(ime) => match ime {
+                WindowEvent::Ime(ime) => match {
+                    keys::log(|| format!("ime {ime:?}"));
+                    ime
+                } {
                     Ime::Preedit(text, _) => {
                         self.preedit = !text.is_empty();
                         let c = self.app.preedit(&text);
@@ -973,9 +1234,19 @@ mod window {
         let el = EventLoop::new().map_err(|e| e.to_string())?;
         let opened = loaded.2.clone();
         let mut app = super::make_app(loaded, args.mode, args.size.1);
+        // The interface scale follows the window as in today's app (Automatic: 1.3 at
+        // 2560 x 1348). Only the headless path set this, so a real window stayed at 1.0.
+        app.hud.follow_interface_scale = true;
         app.dialogs = cfg!(feature = "dialogs");
+        app.recent_store = Some(super::recent_store());
         if !args.bare {
             app.enable_chrome()?;
+        }
+        app.refresh_recent_menu();
+        if let (None, Some(f)) = (&opened, &args.file) {
+            if narwhal_host::file_entry::classify(f) == Ok(narwhal_host::file_entry::Kind::Open) {
+                app.recent_add(f);
+            }
         }
         // RT-06: the failure stays visible on the command line; a frame-limited
         // (scripted) run also exits non-zero.
@@ -995,6 +1266,8 @@ mod window {
             app.async_open = true;
             app.queue_startup(narwhal_host::app::startup_jobs(file, &settings));
             app.autosave_settings = Some(settings);
+            // D13: Save writes on a worker thread (today's save_queue.install).
+            app.background_saves = true;
             match narwhal_host::prefs::path() {
                 Ok(path) => app.load_prefs(path),
                 Err(e) => eprintln!("narwhal-host: {e}"),
@@ -1004,30 +1277,80 @@ mod window {
             system: arboard::Clipboard::new().ok(),
             memory: None,
         });
+        // The Bug Report's prefilled issue page opens in the person's browser.
+        app.url_opener = Some(open_url);
         let mut win = Win {
             app,
             live: None,
             mods: ModifiersState::empty(),
             cursor: (0.0, 0.0),
             buttons: Default::default(),
+            wheel_pairs: Default::default(),
             preedit: false,
+            ime_area: None,
             started: Instant::now(),
             error: None,
             exit_after: args.exit_after,
+            size: args.size,
+            size_given: args.size_given,
             presented: 0,
             events: args.events,
             instance,
+            welcome: narwhal_host::app::WelcomeChannel::from_env(),
+            refocus_until: None,
+            focused: false,
         };
         el.run_app(&mut win).map_err(|e| e.to_string())?;
-        // A clean exit (#1136, in order): a load in flight cancelled, preferences
-        // written, the recovery file finished (deleted).
-        for e in win.app.shutdown() {
-            eprintln!("narwhal-host: {e}");
+        // A clean exit: a running Save finished, preferences written, the recovery file
+        // finished (deleted).
+        win.app.drain_save();
+        if let Err(e) = win.app.save_prefs() {
+            eprintln!("narwhal-host: Preferences: {e}");
+        }
+        if let Err(e) = win.app.autosave_finish() {
+            eprintln!("narwhal-host: AutoSave: {e}");
         }
         if let (Some(e), Some(_), None) = (&startup_failed, args.exit_after, &win.error) {
             return Err(e.clone());
         }
         win.error.map_or(Ok(()), Err)
+    }
+}
+
+/// A direct start shows the startup window like today's app: hand over to the welcome
+/// beside this host ([`narwhal_host::app::welcome_handover`]); it starts us again with
+/// its request channel. Returns only when there is nothing to hand over to.
+fn start_through_welcome() {
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let Ok(host) = std::env::current_exe() else {
+        return;
+    };
+    let Some((welcome, arguments)) = narwhal_host::app::welcome_handover(
+        &args,
+        std::env::var_os("NARWHAL3D_WELCOME_REQUEST").is_some(),
+        std::env::var_os(narwhal_host::app::NO_WELCOME_ENV).is_some_and(|v| !v.is_empty()),
+        &host,
+    ) else {
+        return;
+    };
+    let mut command = std::process::Command::new(&welcome);
+    command.args(&arguments);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let error = command.exec();
+        eprintln!(
+            "narwhal-host: could not start the welcome {}: {error}; starting directly",
+            welcome.display()
+        );
+    }
+    #[cfg(not(unix))]
+    match command.status() {
+        Ok(status) => std::process::exit(status.code().unwrap_or(2)),
+        Err(error) => eprintln!(
+            "narwhal-host: could not start the welcome {}: {error}; starting directly",
+            welcome.display()
+        ),
     }
 }
 
@@ -1038,6 +1361,7 @@ fn main() {
         narwhal_host::supervised::serve();
     }
     let started = Instant::now();
+    start_through_welcome();
     let result = parse().and_then(|args| {
         if let Some(path) = &args.fixture {
             return document::write_fixture(path);
@@ -1046,10 +1370,10 @@ fn main() {
             headless(args, started)
         } else {
             {
-                let directory = instance_directory()?;
-                match narwhal_platform_host::instance::claim(&directory)
-                    .map_err(|e| format!("Single instance: {e}"))?
-                {
+                let (role, _) =
+                    narwhal_platform_host::instance::claim_first(&instance_directories()?)
+                        .map_err(|e| format!("Single instance: {e}"))?;
+                match role {
                     narwhal_platform_host::instance::Role::Secondary(sender) => {
                         let path = args
                             .file
@@ -1083,6 +1407,21 @@ fn main() {
     }
 }
 
+/// `<data dir>/recent.json`, the recent-files store today's app and the welcome window
+/// share (file_commands._data_dir: `$NARWHAL3D_DATA_DIR`, else ~/.local/share/narwhal3d).
+fn recent_store() -> PathBuf {
+    let dir = std::env::var_os("NARWHAL3D_DATA_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            let home = std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("."));
+            home.join(".local").join("share").join("narwhal3d")
+        });
+    dir.join("recent.json")
+}
+
 /// Private per-user application data on both platforms. Override is useful for
 /// isolated sessions/tests, not a shared public temporary folder.
 fn instance_directory() -> Result<PathBuf, String> {
@@ -1093,6 +1432,27 @@ fn instance_directory() -> Result<PathBuf, String> {
         .and_then(|os| os.data_dir("narwhal3d", |key| std::env::var(key).ok()))
         .map(|p| p.join("native-instance"))
         .map_err(|e| e.to_string())
+}
+
+/// Where the single-instance mailbox may live, in order: the private data folder,
+/// then (when that is unusable, see `instance::claim_first`) the per-user runtime
+/// folder -- `$XDG_RUNTIME_DIR` (0700, per user) on Linux, the per-user temporary
+/// folder on Windows. Never a shared public temporary folder.
+fn instance_directories() -> Result<Vec<PathBuf>, String> {
+    let mut list = vec![instance_directory()?];
+    if std::env::var_os("NARWHAL_HOST_INSTANCE_DIR").is_none() {
+        let runtime = if cfg!(windows) {
+            Some(std::env::temp_dir())
+        } else {
+            std::env::var_os("XDG_RUNTIME_DIR")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        };
+        if let Some(r) = runtime {
+            list.push(r.join("narwhal3d").join("native-instance"));
+        }
+    }
+    Ok(list)
 }
 
 #[cfg(test)]
@@ -1109,9 +1469,11 @@ mod file_entry_tests {
         document::write_fixture(&path).unwrap();
         let app = make_app_inner(load(&args(&path)).unwrap(), Mode::Shaded, 400);
         assert!(!app.scene.doc.objects.is_empty());
+        // MEASURED file_commands.OpenCmd._open: a .3dm opens as a new Untitled model.
+        assert_eq!(app.history.authority.as_ref().unwrap().doc.path(), None);
         assert_eq!(
-            app.history.authority.as_ref().unwrap().doc.path(),
-            Some(path.as_path())
+            app.history.authority.as_ref().unwrap().suggested,
+            Some(path.with_extension("narwhal"))
         );
         let missing = directory.join("not here.3dm");
         let app = make_app_inner(load(&args(&missing)).unwrap(), Mode::Shaded, 400);
@@ -1137,4 +1499,26 @@ mod file_entry_tests {
             assert_eq!(args(&path).file, Some(path));
         }
     }
+}
+
+/// Opens `url` in the default browser (detached); false if it could not start.
+fn open_url(url: &str) -> bool {
+    let mut c = if cfg!(windows) {
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/C", "start", ""]).arg(url);
+        c
+    } else if cfg!(target_os = "macos") {
+        let mut c = std::process::Command::new("open");
+        c.arg(url);
+        c
+    } else {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(url);
+        c
+    };
+    c.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .is_ok()
 }

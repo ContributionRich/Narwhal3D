@@ -1646,3 +1646,169 @@ fn document_settings_reads_edits_scales_rolls_back_and_undoes_atomically() {
     assert_eq!(r.doc.relative_tolerance(), pre_fail_rel);
     assert_eq!(box_bounds(&r, box1_id), pre_fail_box);
 }
+
+#[test]
+fn undo_to_returns_to_a_history_step_exactly_and_needs_approval() {
+    if !require_opennurbs() {
+        return;
+    }
+    let mut r = Rig::new(true);
+    let a = new_box(&mut r, "u1", [0.0; 3]);
+    let ids = |r: &mut Rig| -> Vec<u64> {
+        r.ok("narwhal.history", json!({}))["undo"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["step_id"].as_u64().unwrap())
+            .collect()
+    };
+    let first = ids(&mut r)[0];
+    let archive = |r: &Rig, id: &str| r.doc.geometry_archive(Id::parse_uuid(id).unwrap()).unwrap();
+    let a_bytes = archive(&r, &a);
+    new_box(&mut r, "u2", [5.0, 0.0, 0.0]);
+    new_box(&mut r, "u3", [10.0, 0.0, 0.0]);
+    let all = ids(&mut r);
+    assert_eq!(all.len(), 3);
+    let undo_to = |id: u64| {
+        step(
+            "t",
+            "Return",
+            true,
+            Value::Null,
+            json!({"op":"undo_to","step_id":id}),
+        )
+    };
+    let ask = |r: &mut Rig, rid: &str, id: u64| {
+        r.ok(
+            "narwhal.model",
+            json!({"request_id":rid,"batch":undo_to(id)}),
+        )
+    };
+
+    // not approved: nothing changes
+    r.model("t1", undo_to(first), false);
+    assert_eq!(r.objects().len(), 3);
+
+    // approved: back to the first step, the first box byte-identical
+    let done = r.model("t2", undo_to(first), true);
+    assert_eq!(done["is_error"], false, "{done}");
+    assert_eq!(done["output"]["records"].as_array().unwrap().len(), 2);
+    assert_eq!(r.objects().len(), 1);
+    assert_eq!(archive(&r, &a), a_bytes, "exact geometry restored");
+    let h = r.ok("narwhal.history", json!({}));
+    assert_eq!(h["current_step_id"], json!(first));
+    assert_eq!(h["redo_total"], 2);
+
+    // forward again through Redo, by the same IDs
+    let done = r.model("t3", undo_to(all[2]), true);
+    assert_eq!(done["output"]["direction"], "redo");
+    assert_eq!(r.objects().len(), 3);
+    assert_eq!(ids(&mut r), all);
+
+    // the current step and a step a new edit removed are refused by name
+    let current = ask(&mut r, "t4", all[2]);
+    assert_eq!(current["code"], "step_already_current");
+    r.model("t5", undo_to(first), true);
+    new_box(&mut r, "u4", [20.0, 0.0, 0.0]);
+    let stale = ask(&mut r, "t6", all[2]);
+    assert_eq!(stale["status"], "refused");
+    assert_eq!(stale["code"], "stale_step_id");
+    assert_eq!(r.objects().len(), 2);
+    for bad in [json!(-1), json!(1.5), json!("1"), Value::Null] {
+        let b = step(
+            "t",
+            "Return",
+            true,
+            Value::Null,
+            json!({"op":"undo_to","step_id":bad}),
+        );
+        assert_eq!(
+            r.err("narwhal.model", json!({"request_id":"t7","batch":b})),
+            "invalid_arguments"
+        );
+    }
+}
+
+/// One Undo record made outside any automation session.
+fn user_edit(doc: &mut Document, name: &str) {
+    let mut layer = doc.layers()[0].clone();
+    layer.id = Id::new_random();
+    layer.name = name.into();
+    let mut tx = doc.begin(name);
+    tx.add_layer(layer).unwrap();
+    assert!(tx.commit());
+}
+
+#[test]
+fn undo_to_refuses_to_cross_a_record_this_session_did_not_make() {
+    if !require_opennurbs() {
+        return;
+    }
+    let undo_to = |id: u64| {
+        step(
+            "t",
+            "Return",
+            true,
+            Value::Null,
+            json!({"op":"undo_to","step_id":id}),
+        )
+    };
+    let user_layer = |r: &mut Rig, name: &str| {
+        user_edit(&mut r.doc, name);
+        r.doc.edit_state()
+    };
+    const FOREIGN: &str = "step_crosses_record_not_made_by_this_session";
+    let mut r = Rig::new(true);
+    new_box(&mut r, "o1", [0.0; 3]);
+    let ours = r.doc.edit_state();
+    let user = user_layer(&mut r, "User layer");
+    new_box(&mut r, "o2", [5.0, 0.0, 0.0]);
+    let last = r.doc.edit_state();
+
+    // back across the user's record: refused before the review card, nothing changes
+    let revision = r.doc.revision();
+    let refused = r.ok(
+        "narwhal.model",
+        json!({"request_id":"x1","batch":undo_to(ours)}),
+    );
+    assert_eq!(refused["status"], "refused", "{refused}");
+    assert_eq!(refused["code"], FOREIGN);
+    assert!(r.auto.pending_review().is_none());
+    assert_eq!((r.doc.revision(), r.doc.edit_state()), (revision, last));
+
+    // back TO the user's record crosses only this session's own
+    let done = r.model("x2", undo_to(user), true);
+    assert_eq!(done["is_error"], false, "{done}");
+    assert_eq!(r.doc.edit_state(), user);
+    assert_eq!(r.objects().len(), 1);
+
+    // forward across a user's record: refused as well
+    r.doc.undo().unwrap();
+    r.doc.undo().unwrap();
+    let revision = r.doc.revision();
+    let refused = r.ok(
+        "narwhal.model",
+        json!({"request_id":"x3","batch":undo_to(last)}),
+    );
+    assert_eq!(refused["code"], FOREIGN);
+    assert_eq!(r.doc.revision(), revision);
+
+    // forward to our own step; the plain redo that follows may not take the user's record
+    let done = r.model("x4", undo_to(ours), true);
+    assert_eq!(done["is_error"], false, "{done}");
+    let refused = r.ok(
+        "narwhal.model",
+        json!({"request_id":"x5","batch":step("r", "Redo", true, Value::Null, json!({"op":"redo"}))}),
+    );
+    assert_eq!(refused["code"], "redo_requires_latest_ai_undo");
+
+    // another session on the same document owns none of these records
+    let mut other = Rig::new(true);
+    std::mem::swap(&mut other.doc, &mut r.doc);
+    other.doc.redo().unwrap();
+    let refused = other.ok(
+        "narwhal.model",
+        json!({"request_id":"y1","batch":undo_to(ours)}),
+    );
+    assert_eq!(refused["code"], FOREIGN);
+}

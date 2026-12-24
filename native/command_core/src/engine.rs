@@ -21,6 +21,7 @@ use crate::arc_blend;
 use crate::array;
 use crate::array_linear;
 use crate::array_polar;
+use crate::convert_to_single_spans;
 use crate::crv_deviation;
 use crate::curvature;
 use crate::curve_cmds;
@@ -117,6 +118,8 @@ pub enum CommandId {
     Orient3Pt = 72,
     /// `ArcBlend`: a two-arc blend between two curve ends (NEW: no compatibility twin).
     ArcBlend = 73,
+    /// #1287: split multi-span NURBS curves into exact single-span Beziers.
+    ConvertToSingleSpans = 93,
     Join = 42,
     /// `Fillet` (curves): a tangent arc of a radius between two curves, trimming them.
     Fillet = 40,
@@ -157,6 +160,8 @@ pub enum CommandId {
     /// The unified Extrude: curves and surfaces, straight or tapered, with the
     /// popup's parameters planned by `narwhal_pure_core::extrude_plan`.
     Extrude = 92,
+    /// #1223: a mesh sphere from centre and radius with vertical/around counts.
+    MeshSphere = 94,
 }
 
 impl CommandId {
@@ -214,6 +219,7 @@ impl CommandId {
             45 => Some(Self::Curvature),
             46 => Some(Self::CrvDeviation),
             73 => Some(Self::ArcBlend),
+            93 => Some(Self::ConvertToSingleSpans),
             57 => Some(Self::PlanarSrf),
             58 => Some(Self::EdgeSrf),
             59 => Some(Self::Cap),
@@ -249,6 +255,7 @@ impl CommandId {
             54 => Some(Self::Tube),
             91 => Some(Self::EvaluateUVPt),
             92 => Some(Self::Extrude),
+            94 => Some(Self::MeshSphere),
             _ => None,
         }
     }
@@ -982,11 +989,13 @@ impl CommandId {
             // MEASURED: commands.py FilletCmd / ChamferCmd; `fillet::CornerState` owns them.
             Self::Fillet => fillet::fillet_descriptor(),
             Self::Chamfer => fillet::chamfer_descriptor(),
-            // MEASURED round 08 R29; `array_linear::ArrayLinearState` owns the steps.
+            // MEASURED (research R29); `array_linear::ArrayLinearState` owns the steps.
             Self::ArrayLinear => array_linear::descriptor(),
             Self::CrvDeviation => crv_deviation::descriptor(),
             // NEW: the reference app's page documents the command; `arc_blend::ArcBlendState` owns the steps.
             Self::ArcBlend => arc_blend::descriptor(),
+            // NEW (#1287): `convert_to_single_spans::ConvertToSingleSpansState` owns the steps.
+            Self::ConvertToSingleSpans => convert_to_single_spans::descriptor(),
             // MEASURED: commands.py RectangleCmd (#320). Dynamic steps/modes are owned by
             // `rectangle::RectangleState`; the descriptor supplies the canonical option list
             // and initial steps.
@@ -1204,6 +1213,7 @@ impl CommandId {
             Self::Arc => crate::arc::descriptor(),
             Self::Curvature => curvature::descriptor(false),
             Self::EvaluateUVPt => evaluate_uv_pt::descriptor(EvaluateUvPtOptions::default()),
+            Self::MeshSphere => crate::mesh_sphere::descriptor(),
         }
     }
 }
@@ -1450,6 +1460,9 @@ pub enum EffectKind {
     /// `nc_session_effect_curve` gives group 0/1 (each name's replacement) and group
     /// 2/3 (the new arcs). APPLIED text = the display name the message shows.
     CreateArcBlend = 68,
+    /// One ConvertToSingleSpans run (#1287): names via `nc_session_effect_names`, exact
+    /// single-span pieces via `nc_session_effect_curve`; `rows()` carries the piece counts.
+    ConvertToSingleSpans = 89,
     /// Surface commands (`surface_cmds`): names = inputs (Sweep1: rail then sections);
     /// points = `SurfaceRequest::rows`. APPLIED text = the created display names.
     CreatePlanarSrf = 55,
@@ -1482,6 +1495,10 @@ pub enum EffectKind {
     /// selection order; `nc_session_effect_points` gives `[[distance, flags, taper_deg],
     /// unit direction]` (`EXTRUDE_CMD_*`; corners in bits 8-9).
     Extrude = 88,
+    /// A mesh sphere (#1223): `nc_session_effect_points` gives
+    /// `{center, x, y, z, {radius, vertical_count, around_count}}`;
+    /// reply/claim `point` is the center.
+    CreateMeshSphere = 90,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -1684,6 +1701,8 @@ pub enum Payload {
     CreateChamferCurves(fillet::CornerRequest),
     /// One arc blend's document change.
     CreateArcBlend(arc_blend::ArcBlendRequest),
+    /// One ConvertToSingleSpans run: the exact single-span pieces, grouped per source.
+    ConvertToSingleSpans(convert_to_single_spans::ConvertToSingleSpansRequest),
     /// One surface command's exact build (`surface_cmds`).
     Surface(Box<surface_cmds::SurfaceRequest>),
     /// Surface `(u, v)` evaluation request (#979).
@@ -1692,6 +1711,8 @@ pub enum Payload {
     Curves(Box<curve_cmds::CurveRequest>),
     /// One unified Extrude build: names, direction, distance and popup parameters.
     Extrude(extrude::ExtrudeCommandRequest),
+    /// One mesh sphere (#1223): centre, frame, radius and vertical/around counts.
+    CreateMeshSphere(crate::mesh_sphere::MeshSphereRequest),
     Execute(Vec<Arg>),
 }
 
@@ -1765,10 +1786,12 @@ impl Effect {
             Payload::CreateFilletCurves(_) => EffectKind::CreateFilletCurves,
             Payload::CreateChamferCurves(_) => EffectKind::CreateChamferCurves,
             Payload::CreateArcBlend(_) => EffectKind::CreateArcBlend,
+            Payload::ConvertToSingleSpans(_) => EffectKind::ConvertToSingleSpans,
             Payload::Surface(ref r) => r.kind(),
             Payload::EvaluateUVPt(_) => EffectKind::EvaluateUVPt,
             Payload::Curves(ref r) => r.kind(),
             Payload::Extrude(_) => EffectKind::Extrude,
+            Payload::CreateMeshSphere(_) => EffectKind::CreateMeshSphere,
             Payload::Execute(_) => EffectKind::Execute,
         }
     }
@@ -1876,6 +1899,11 @@ struct CircleState {
     pending_size_value: Option<f64>,
     locked_radius: Option<f64>,
     vertical_result: Option<([f64; 3], f64, [[f64; 3]; 2])>,
+    /// MEASURED `_StickySizeMixin` (`_sticky_defaults = {1: 1.0}`): the plain Radius
+    /// step's `<default>`, the radius last USED by Circle. The host keeps it and opts in
+    /// with `set_primitive_sticky`; without it Enter at the radius cancels (a host that
+    /// substitutes its own default before feeding).
+    sticky: Option<f64>,
 }
 
 impl Default for CircleState {
@@ -1886,6 +1914,7 @@ impl Default for CircleState {
             pending_size_value: None,
             locked_radius: None,
             vertical_result: None,
+            sticky: None,
         }
     }
 }
@@ -2027,6 +2056,8 @@ pub struct Session {
     crv_deviation: crv_deviation::CrvDeviationState,
     /// `ArcBlend` curve selection, SubCrv state and the planned blend.
     arc_blend: arc_blend::ArcBlendState,
+    /// `ConvertToSingleSpans` fed curves and their planned single-span pieces.
+    convert_to_single_spans: convert_to_single_spans::ConvertToSingleSpansState,
 }
 
 /// Display polylines as exact degree-1 output curves (preview only).
@@ -2129,7 +2160,15 @@ impl Session {
         extrude_distance: f64,
         mark_curvature: bool,
     ) -> (Self, Reply) {
-        let step = protocol.begin(ctx);
+        let mut step = protocol.begin(ctx);
+        if command == Some(CommandId::ConvertToSingleSpans) && step.next == Next::Execute {
+            // The selection step is the only step: the session still has to receive each
+            // selected curve's exact NURBS form (`nc_session_feed_curve`) before it runs.
+            step = Step {
+                clear_selection: step.clear_selection,
+                ..Step::stay(None)
+            };
+        }
         let bevel = matches!(
             command,
             Some(CommandId::FilletEdge | CommandId::ChamferEdge)
@@ -2217,6 +2256,7 @@ impl Session {
             curvature: curvature_state,
             crv_deviation: crv_deviation::CrvDeviationState::default(),
             arc_blend: arc_blend::ArcBlendState::default(),
+            convert_to_single_spans: convert_to_single_spans::ConvertToSingleSpansState::default(),
         };
         if command == Some(CommandId::Array) {
             session.array.sync(&mut session.protocol);
@@ -2224,7 +2264,7 @@ impl Session {
         session.after(0, step)
     }
 
-    /// Set the host's sticky `(radius, height)` `<default>`s for Sphere, Cone or Cylinder
+    /// Set the host's sticky `(radius, height)` `<default>`s for Sphere, Cone, Cylinder or Circle (radius)
     /// (MEASURED `_StickySizeMixin`: the values last USED by that command).
     pub fn set_primitive_sticky(&self, radius: f64, height: f64) -> Result<Self, Error> {
         if self.command == Some(CommandId::Cylinder) {
@@ -2232,6 +2272,14 @@ impl Session {
         }
         if self.state == State::Finished {
             return Err(Error::Closed);
+        }
+        if self.command == Some(CommandId::Circle) {
+            if !(radius.is_finite() && radius > 0.0) {
+                return Err(Error::Malformed);
+            }
+            let mut next = self.clone();
+            next.circle.sticky = Some(radius);
+            return Ok(next);
         }
         if !matches!(self.command, Some(CommandId::Sphere | CommandId::Cone)) {
             return Err(Error::Unsupported);
@@ -2422,6 +2470,9 @@ impl Session {
                 next.arc_blend
                     .feed_curve(&mut next.protocol, revision, curve)?
             }
+            Some(CommandId::ConvertToSingleSpans) => next
+                .convert_to_single_spans
+                .feed_curve(&next.protocol, curve)?,
             _ => return Err(Error::Unsupported),
         };
         Ok(next.after(request, step))
@@ -2563,6 +2614,10 @@ impl Session {
                     self.polygon.step_prompt(&self.protocol),
                     Some(&polygon::SHOWN_OPTIONS),
                 )
+            } else if let Some(v) = self.circle_enter_default() {
+                // MEASURED `_StickySizeMixin.prompt`: "Radius <1.000> ( ... ):".
+                self.protocol
+                    .prompt_with_base(Some(&format!("Radius <{v:.3}>:")))
             } else if self.command == Some(CommandId::Offset) {
                 self.offset.prompt(&self.protocol)
             } else if let Some(p) = self.bevel_pending_prompt() {
@@ -2916,6 +2971,21 @@ impl Session {
                             return (self, reply);
                         }
                     },
+                    Some(CommandId::ConvertToSingleSpans) => {
+                        match self.convert_to_single_spans.payload(&self.protocol) {
+                            Ok(payload) => payload,
+                            Err(reason) => {
+                                self.state = State::Finished;
+                                let reply = self.reply(
+                                    request,
+                                    Transition::Cancelled,
+                                    Some(reason),
+                                    clear_selection,
+                                );
+                                return (self, reply);
+                            }
+                        }
+                    }
                     Some(CommandId::ArrayLinear) => match self.array_linear.payload(&self.protocol)
                     {
                         Ok(payload) => payload,
@@ -3200,6 +3270,21 @@ impl Session {
                             }
                         }
                     }
+                    Some(CommandId::MeshSphere) => {
+                        match crate::mesh_sphere::build_request(&self.protocol, &self.cplane) {
+                            Ok(req) => Payload::CreateMeshSphere(req),
+                            Err(reason) => {
+                                self.state = State::Finished;
+                                let reply = self.reply(
+                                    request,
+                                    Transition::Cancelled,
+                                    Some(reason),
+                                    clear_selection,
+                                );
+                                return (self, reply);
+                            }
+                        }
+                    }
                     None => Payload::Execute(self.protocol.args.clone()),
                 };
                 let effect = Effect {
@@ -3260,6 +3345,41 @@ impl Session {
 
     /// MEASURED `LineCmd._sync_middle_prompt`: with BothSides on, the first prompt of
     /// the plain line is "Middle of line".
+    /// MEASURED `_StickySizeMixin._sticky_key` / `_enter_default`: Circle's own plain
+    /// Radius step (centre-radius flow, radius size mode, no option sub-prompt) shows
+    /// and accepts on Enter the radius last used.
+    fn circle_enter_default(&self) -> Option<f64> {
+        (self.state == State::Active
+            && self.command == Some(CommandId::Circle)
+            && self.circle.mode == CircleMode::CenterRadius
+            && self.circle.size_mode == CircleSizeMode::Radius
+            && self.circle.vertical_result.is_none()
+            && self.protocol.step_index == 1
+            && !self.protocol.has_pending_option()
+            && self.protocol.steps().get(1).map(|(l, _)| l.as_str()) == Some("Radius:"))
+        .then_some(self.circle.sticky)
+        .flatten()
+    }
+
+    /// The radius Circle remembers for its next `<default>` once this effect applies:
+    /// MEASURED `_StickySizeMixin._feed` records only the plain flow's typed or picked
+    /// size (not 2Point/3Point/Vertical).
+    pub fn circle_remembers(&self) -> Option<f64> {
+        if self.command != Some(CommandId::Circle)
+            || self.circle.mode != CircleMode::CenterRadius
+            || self.circle.vertical_result.is_some()
+        {
+            return None;
+        }
+        match &self.state {
+            State::Awaiting(e) => match e.payload {
+                Payload::CreateCircle(_, r, _, false) if r.is_finite() => Some(r.abs()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     fn first_prompt(&self) -> Option<&'static str> {
         if let Some(rect) = &self.rectangle {
             return rect.current_prompt();
@@ -4465,6 +4585,19 @@ impl Session {
             return Err(Error::Unsupported);
         }
         Ok(self.divide.snapshot(&self.protocol))
+    }
+
+    /// Read-only `ConvertToSingleSpans` session state for the host's curve feed.
+    pub fn convert_to_single_spans_state(
+        &self,
+    ) -> Result<convert_to_single_spans::ConvertToSingleSpansSnapshot, Error> {
+        if self.state == State::Finished {
+            return Err(Error::Closed);
+        }
+        if self.command != Some(CommandId::ConvertToSingleSpans) {
+            return Err(Error::Unsupported);
+        }
+        Ok(self.convert_to_single_spans.snapshot(&self.protocol))
     }
 
     /// Read-only `ArrayLinear` session state for the host's prompt mirror and preview.
@@ -5730,6 +5863,12 @@ impl Session {
             let step = next.arc_blend.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
         }
+        if self.command == Some(CommandId::ConvertToSingleSpans) {
+            let step = next
+                .convert_to_single_spans
+                .feed(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
         if self.command == Some(CommandId::ArrayPolar) {
             let step = next.array_polar.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
@@ -6075,6 +6214,19 @@ impl Session {
                     Input::Cancel => {}
                 }
             }
+            // MEASURED `_enter_default`: Enter at the plain Radius step takes the default.
+            let default_text = next.circle_enter_default().map(|v| format!("{v}"));
+            let blank = match input {
+                Input::Enter => true,
+                Input::Text(t) | Input::TextWithCursor(t, _) => {
+                    crate::protocol::strip(t).is_empty()
+                }
+                _ => false,
+            };
+            let input = match (&default_text, blank) {
+                (Some(t), true) => Input::Text(t.as_str()),
+                _ => input,
+            };
             let (mut step, event) = match input {
                 // Refused before dispatch: only Rectangle accepts a curve point (#564).
                 Input::CurvePoint(..) => return Err(Error::Malformed),
@@ -6492,6 +6644,7 @@ impl Session {
             }
             Payload::EvaluateUVPt(ref req) => std::slice::from_ref(&req.target_name),
             Payload::CreateArcBlend(request) => &request.names,
+            Payload::ConvertToSingleSpans(request) => &request.names,
             _ => &[],
         })
     }
@@ -6636,6 +6789,8 @@ impl Session {
                 ],
             ],
             Payload::CreateArcBlend(ref request) => request.rows(),
+            Payload::ConvertToSingleSpans(ref request) => request.rows(),
+            Payload::CreateMeshSphere(ref request) => request.rows(),
             Payload::CreateRectangle(corners, radius) => {
                 let mut pts = corners.to_vec();
                 if let Some(r) = radius {
@@ -6676,6 +6831,7 @@ impl Session {
                 request.curves.clone()
             }
             Payload::CreateArcBlend(request) => request.curves.clone(),
+            Payload::ConvertToSingleSpans(request) => request.curves.clone(),
             _ => Vec::new(),
         })
     }
@@ -6698,6 +6854,12 @@ impl Session {
                 Some(cursor) => polyline_curves(self.box_preview(cursor)),
                 None => Vec::new(),
             },
+            // Fillet Dynamic=Yes: the arc, then the trimmed curves.
+            (_, Some(CommandId::Fillet)) => polyline_curves(
+                self.corner
+                    .preview(&self.protocol, self.preview_cursor)
+                    .unwrap_or_default(),
+            ),
             _ => Vec::new(),
         }
     }
@@ -6755,7 +6917,7 @@ impl Session {
         let mut next = self.clone();
         match self.command {
             Some(CommandId::Extend) => next.extend.set_preview_cursor(cursor)?,
-            Some(CommandId::Rectangle | CommandId::Plane | CommandId::Box) => {
+            Some(CommandId::Rectangle | CommandId::Plane | CommandId::Box | CommandId::Fillet) => {
                 if cursor.iter().any(|v| !v.is_finite()) {
                     return Err(Error::Malformed);
                 }
@@ -6854,6 +7016,9 @@ impl Session {
         let (x, y, z) = (self.cplane.x, self.cplane.y, self.cplane.z);
         let radius = match a.get(1) {
             Some(Arg::Number(v)) => self.prims.radius_from(*v),
+            // A PICKED radius stays the picked one while the height follows the cursor
+            // (Python's DISTANCE step holds it as its float; the commit reads it so too).
+            Some(Arg::Point(p)) => self.prims.radius_from(text::dist(c, *p)),
             _ => text::dist(c, cursor),
         };
         let circle = |o: [f64; 3]| {
@@ -7136,6 +7301,104 @@ impl Session {
         self.dynamic_preview(Some(cursor))
     }
 
+    /// MEASURED preview.preview_offset: at "Side to offset" the request a click at
+    /// `cursor` would make (display only; nothing is fed).
+    pub fn offset_preview_request(&self, cursor: [f64; 3]) -> Option<offset::OffsetRequest> {
+        if self.state != State::Active
+            || self.command != Some(CommandId::Offset)
+            || self.protocol.step_index != offset::STEP_SIDE
+            || self.protocol.pending_option().is_some()
+        {
+            return None;
+        }
+        let mut p = self.protocol.clone();
+        p.args.truncate(offset::STEP_SIDE);
+        p.args.push(Arg::Point(cursor));
+        match self.offset.payload(&p, self.cplane.z).ok()? {
+            Payload::CreateOffsetCurve(r) => Some(r),
+            _ => None,
+        }
+    }
+
+    /// The axis the current point step is constrained to, `(origin, unit direction)`, or
+    /// `None` for the CPlane. MEASURED `Command.axis_constraint` + `ui.pick_point`: a
+    /// HEIGHT/DISTANCE step measures along an axis, so the cursor (and the click) must be
+    /// projected onto that axis, not flattened onto the CPlane -- in Perspective the CPlane
+    /// is world XY, so a Box/Cylinder/Cone height or an extrusion distance was always 0.
+    /// Covered: `HeightAxisMixin` (Box, Cylinder, Cone), Line/Move/Copy `Vertical`, and
+    /// `_ExtrudeAxisMixin` / `ExtrudeSrfCmd` (the extrusion axis through the distance
+    /// origin).
+    pub fn axis_constraint(&self) -> Option<([f64; 3], [f64; 3])> {
+        if self.state != State::Active || self.protocol.pending_option().is_some() {
+            return None;
+        }
+        let z = self.cplane.z;
+        let points: Vec<[f64; 3]> = self
+            .protocol
+            .args
+            .iter()
+            .filter_map(|a| match a {
+                Arg::Point(p) => Some(*p),
+                _ => None,
+            })
+            .collect();
+        let kind = self.protocol.current_kind();
+        match self.command? {
+            // BoxCmd: the HEIGHT prompt, through the last picked corner.
+            CommandId::Box if self.protocol.step_index >= 2 => Some((*points.last()?, z)),
+            // CylinderCmd "End of cylinder" / ConeCmd height: through the base point.
+            CommandId::Cylinder | CommandId::Cone
+                if self
+                    .prims
+                    .mode_height_axis(self.command?, &self.protocol, &self.cplane)
+                    .is_some() =>
+            {
+                self.prims
+                    .mode_height_axis(self.command?, &self.protocol, &self.cplane)
+            }
+            CommandId::Cylinder | CommandId::Cone => {
+                let prompt = self.protocol.prompt();
+                (prompt.starts_with("End of cylinder") || prompt.starts_with("End of cone"))
+                    .then_some((*points.first()?, z))
+            }
+            // LineCmd Vertical: the end rides the CPlane normal through the start.
+            CommandId::Line
+                if matches!(self.line_mode, Some(LineMode::Vertical)) && points.len() == 1 =>
+            {
+                Some((points[0], z))
+            }
+            // MoveCmd Vertical: the last step, through the from point.
+            CommandId::Move
+                if self.protocol.active_mode() == Some("Vertical")
+                    && kind == Some(StepKind::DistanceOrPoint) =>
+            {
+                Some((*points.last()?, z))
+            }
+            // MoveCmd Normal: the distance rides the captured surface normal.
+            CommandId::Move if self.move_normal && self.protocol.args.len() == 3 => {
+                match self.protocol.args.get(2)? {
+                    Arg::Point(p) => Some((*p, self.move_normal_dir?)),
+                    _ => None,
+                }
+            }
+            CommandId::Rectangle | CommandId::Plane => {
+                self.rectangle.as_ref()?.width_axis(&self.cplane)
+            }
+            CommandId::Copy if self.copy_vertical && kind == Some(StepKind::Point) => {
+                Some((*points.first()?, z))
+            }
+            CommandId::ExtrudeCrv
+            | CommandId::ExtrudeCrvTapered
+            | CommandId::ExtrudeSrf
+            | CommandId::Extrude
+                if matches!(kind, Some(StepKind::Distance | StepKind::DistanceOrPoint)) =>
+            {
+                self.extrude.distance_axis(&self.protocol, self.normal)
+            }
+            _ => None,
+        }
+    }
+
     /// Display-only wireframe preview for an optional `cursor` (`None` when the cursor
     /// is outside a viewport, used by `Fillet Dynamic=Yes` before picking radius points).
     pub fn dynamic_preview(&self, cursor: Option<[f64; 3]>) -> Option<Vec<Vec<[f64; 3]>>> {
@@ -7247,6 +7510,7 @@ impl Session {
                 | EffectKind::CreateRectangle
                 | EffectKind::CreatePlanarSurface
                 | EffectKind::MarkCurvature
+                | EffectKind::CreateMeshSphere
         );
         let (transition, message) = match (&pending.payload, outcome) {
             (
@@ -7409,6 +7673,15 @@ impl Session {
                     return Err(Error::Malformed);
                 }
                 let message = arc_blend::applied_message(request, text).ok_or(Error::Malformed)?;
+                next.revision = revision;
+                (Transition::Done, message)
+            }
+            (Payload::ConvertToSingleSpans(request), Outcome::Applied { revision, text }) => {
+                if revision <= pending.base_revision || !valid_text(text) {
+                    return Err(Error::Malformed);
+                }
+                let message = convert_to_single_spans::applied_message(request, text)
+                    .ok_or(Error::Malformed)?;
                 next.revision = revision;
                 (Transition::Done, message)
             }
@@ -7770,7 +8043,13 @@ impl Session {
                         reason.to_owned()
                     };
                     (Transition::Failed, message)
-                } else if matches!(pending.payload, Payload::Curves(_)) && !reason.is_empty() {
+                } else if !reason.is_empty()
+                    && (matches!(pending.payload, Payload::Curves(_))
+                        || matches!(&pending.payload, Payload::Surface(r)
+                            if r.command == CommandId::EdgeSrf))
+                {
+                    // EdgeSrf's host checks (MEASURED commands.py EdgeSrfCmd.execute:
+                    // "EdgeSrf: only curves can be edges (Box1)") answer verbatim too.
                     // MEASURED: the Python curve commands answer their refusal verbatim.
                     (Transition::Failed, reason.to_owned())
                 } else {

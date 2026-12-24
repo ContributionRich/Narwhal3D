@@ -1198,8 +1198,8 @@ extern "C" int narwhal_occt_adapter_freeform_witness(
       // Literal nonplanar cubic rail and its analytic first derivative.
       for (int j = 0; j <= 64; ++j) {
         const double t = j/64.;
-        const gp_Pnt origin(6*t*t-2*t*t*t, 3*t*t-4*t*t*t, 9*t);
-        const auto tangent = gp_Vec(12*t-6*t*t, 6*t-12*t*t, 9.).Normalized();
+        const gp_Pnt origin(6*t*t - 2*t*t*t, 3*t*t - 4*t*t*t, 9*t);
+        const auto tangent = gp_Vec(12*t - 6*t*t, 6*t - 12*t*t, 9.).Normalized();
         for (int i = 0; i <= 16; ++i)
           max_error(report[0], std::abs(gp_Vec(origin, surface->Value(i/16.,t)).Dot(tangent)));
       }

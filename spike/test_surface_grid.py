@@ -10,16 +10,15 @@ node. Rust (narwhal_pure_core_surface_grid, native/pure_core/src/surface_offset.
 surface_record.rs) reads a NurbsSurface's, PlaneSurface's, RevSurface's or Extrusion's Encode()
 record and evaluates with openNURBS's Evaluate and ON_Surface::EvNormal (with its
 singular-point branch) ported. The Python twin is retired: its answers are frozen as Rust
-fixtures (native/pure_core/tests/surface_records_frozen.rs). This suite checks the host
-adapter: that every call reaches Rust with rhino3dm's bits, the named refusals (and that the
+fixtures (native/pure_core/tests/surface_records_frozen.rs, surface_display_host_cases.rs), which
+hold the numbers for every kind of surface. This suite checks the host
+adapter: that every call reaches Rust and gives rhino3dm's answers, the named refusals (and that the
 display then draws no grid for that surface and says why), the required library and the probe.
 """
 import importlib.util
 import logging
 import math
 import os
-import random
-import struct
 import sys
 import types
 from unittest.mock import patch
@@ -57,9 +56,16 @@ def check(ok, label):
     print(f"  {'ok  ' if ok else 'FAIL'} {label}")
 
 
-def bits(grid):
-    flat = [x for matrix in grid for row in matrix for p in row for x in p]
-    return struct.pack(f"<{len(flat)}d", *flat)
+def agrees(got, want):
+    """Within 4 rounding units of the largest coordinate: rhino3dm takes sin and cos from the
+    platform's C library, Rust from detmath, and they can round differently in the last bit. The
+    exact bits are held by the Rust fixtures."""
+    for a, b in zip(got, want, strict=True):
+        a, b = ([x for row in matrix for p in row for x in p] for matrix in (a, b))
+        room = 4 * sys.float_info.epsilon * max(1.0, *map(abs, b))
+        if not all(abs(x - y) <= room for x, y in zip(a, b, strict=True)):
+            return False
+    return True
 
 
 def sdk_grid(surface, us, vs):
@@ -89,40 +95,8 @@ def grid_params(surface, nu, nv):
             [dv.T0 + (dv.T1 - dv.T0) * j / nv for j in range(nv + 1)])
 
 
-def random_surface(rng, kind):
-    if kind == "sphere":
-        return r3.Sphere(r3.Point3d(rng.uniform(-5, 5), 0, 0), rng.uniform(1, 8)).ToNurbsSurface()
-    if kind == "cylinder":
-        return r3.Cylinder(r3.Circle(rng.uniform(1, 5)), rng.uniform(2, 9)).ToNurbsSurface()
-    rational = kind == "rational"
-    s = r3.NurbsSurface.Create(3, rational, 4, 3, 7, 6)
-    for i in range(7):
-        for j in range(6):
-            w = rng.uniform(0.7, 1.3) if rational else 1.0
-            s.Points[i, j] = r3.Point4d(i * 2.0 * w, j * 2.0 * w, rng.uniform(-1, 1) * w, w)
-    for knots, o, c in ((s.KnotsU, 4, 7), (s.KnotsV, 3, 6)):
-        a, b = rng.uniform(-9, 0), rng.uniform(1, 9)
-        inner = sorted(rng.uniform(0, 1) for _ in range(c - o))
-        for i, k in enumerate([0.0] * (o - 1) + inner + [1.0] * (o - 1)):
-            knots[i] = a + (b - a) * k
-    return s
-
-
-print("\n-- every surface and face is evaluated by Rust, with rhino3dm's bits --")
-rng = random.Random(20261127)
-KINDS = ("sphere", "cylinder", "bump", "rational")
-wrong, routed_all = [], True
-for trial in range(24):
-    surface = random_surface(rng, KINDS[trial % 4])
-    target = r3.Brep.CreateFromSurface(surface).Faces[0] if trial % 2 else surface
-    us, vs = grid_params(target, rng.randint(8, 24), rng.randint(8, 24))
-    got, by_rust = routed(target, us, vs)
-    routed_all &= by_rust
-    if bits(got) != bits(sdk_grid(target, us, vs)):
-        wrong.append(trial)
-check(routed_all and not wrong, f"24 NURBS grids (spheres with their poles, cylinders, bumps; "
-      f"bare and as brep faces) through Rust, equal bit for bit (differ: {wrong})")
-
+print("\n-- each host class reaches Rust, with rhino3dm's answers --")
+nurbs = r3.Sphere(r3.Point3d(1, 0, 0), 3).ToNurbsSurface()
 profile = r3.PolyCurve()
 profile.Append(r3.LineCurve(r3.Point3d(0, 0, -1), r3.Point3d(2, 0, 0)))
 profile.Append(r3.LineCurve(r3.Point3d(2, 0, 0), r3.Point3d(2, 0, 3)))
@@ -133,18 +107,17 @@ cone = r3.RevSurface.Create(r3.LineCurve(r3.Point3d(0, 0, 3), r3.Point3d(2, 0, 0
                             r3.Line(r3.Point3d(0, 0, 0), r3.Point3d(0, 0, 1)), 0, 2 * math.pi)
 sphere_face = r3.Brep.CreateFromSphere(r3.Sphere(r3.Point3d(0, 1, 2), 3.0)).Faces[0]
 for label, analytic in (
-        ("a PlaneSurface", r3.PlaneSurface(r3.Plane.WorldXY(), r3.Interval(0, 2), r3.Interval(0, 3))),
+        ("a NurbsSurface", nurbs),
+        ("a face of a NurbsSurface", r3.Brep.CreateFromSurface(nurbs).Faces[0]),
         ("a cylinder wall (RevSurface face)", r3.Brep.CreateFromCylinder(
             r3.Cylinder(r3.Circle(r3.Point3d(1, 2, 0), 2.5), 4.0), True, True).Faces[0]),
-        ("a sphere with its poles (RevSurface face)", sphere_face),
-        ("a cone with its apex (RevSurface)", cone),
         ("an Extrusion", r3.Extrusion.Create(
             r3.Circle(r3.Point3d(1, 0, 0), 2.0).ToNurbsCurve(), 5.0, True)),
         ("a RevSurface with a PolyCurve profile through the axis and a user string", tagged)):
     us, vs = grid_params(analytic, 9, 7)
     got, by_rust = routed(analytic, us, vs)
-    check(by_rust and bits(got) == bits(sdk_grid(analytic, us, vs)),
-          f"{label}: Rust gives PointAt / NormalAt's bits")
+    check(by_rust and agrees(got, sdk_grid(analytic, us, vs)),
+          f"{label}: Rust gives PointAt / NormalAt's answers")
 
 print("\n-- bridge._build_grid: the display mesh --")
 
@@ -177,12 +150,13 @@ for label, surface in (("sphere face", sphere_face), ("cone", cone)):
     us = bridge._surface_axis_params(surface, 0, bridge.CURVE_CHORD_TOL)
     vs = bridge._surface_axis_params(surface, 1, bridge.CURVE_CHORD_TOL)
     bm = mesh(surface, us, vs)
-    points, normals = sdk_grid(surface, us, vs)
+    points, normals = native.surface_grid(surface, us, vs)
     seen = {(v.co, tuple(v.normal)) for v in bm.verts.made}
     want = {(points[i][j], normals[i][j]) for i in range(len(us)) for j in range(len(vs))}
-    check(bm.faces.made and bm.verts.made and seen <= want,
-          f"{label}: {len(bm.verts.made)} vertices and {len(bm.faces.made)} quads at PointAt / "
-          f"NormalAt's bits")
+    check(bm.faces.made and bm.verts.made and seen <= want
+          and agrees((points, normals), sdk_grid(surface, us, vs)),
+          f"{label}: {len(bm.verts.made)} vertices and {len(bm.faces.made)} quads at Rust's "
+          f"PointAt / NormalAt, which are rhino3dm's")
 
 print("\n-- named refusals: no grid, and the reason --")
 face = r3.Brep.CreateFromSurface(r3.Sphere(r3.Point3d(1, 0, 0), 3).ToNurbsSurface()).Faces[0]

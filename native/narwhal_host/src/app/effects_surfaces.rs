@@ -330,6 +330,36 @@ impl App {
         if matches!(r.command, CommandId::MoveFace | CommandId::MoveEdge) {
             return self.move_part_effect(r);
         }
+        if r.command == CommandId::EdgeSrf {
+            // MEASURED commands.py EdgeSrfCmd.execute: non-curves are named first
+            // ("EdgeSrf: only curves can be edges (Box1)"), then the count is checked.
+            let bad: Vec<String> = r
+                .names
+                .iter()
+                .filter_map(|n| {
+                    let k = self
+                        .scene
+                        .doc
+                        .objects
+                        .iter()
+                        .position(|o| o.id_string() == *n);
+                    match k.map(|k| (k, &self.scene.doc.objects[k].geometry)) {
+                        Some((_, Geometry::Curve(_))) => None,
+                        Some((k, _)) => Some(self.object_display_name(k)),
+                        None => Some(n.clone()),
+                    }
+                })
+                .collect();
+            if !bad.is_empty() {
+                return Err(format!(
+                    "EdgeSrf: only curves can be edges ({})",
+                    bad.join(", ")
+                ));
+            }
+            if !(2..=4).contains(&r.names.len()) {
+                return Err("EdgeSrf: select 2, 3, or 4 curves".into());
+            }
+        }
         let doc = &self.scene.doc;
         let mut remove: Vec<String> = Vec::new();
         let mut self_remove: Vec<String> = Vec::new();
@@ -656,7 +686,7 @@ impl App {
                         out.push(exact_solid("OffsetSrf", recipe)?);
                     } else {
                         // OURS: the exact OCCT offset face, where Python fits a NURBS
-                        // approximation (`offset.surface_offset`, exact only for planes).
+                        // approximation (`native_nearest.surface_offset_fit`, exact only for planes).
                         for d in ds {
                             out.push(exact_solid(
                                 "OffsetSrf",
@@ -972,16 +1002,18 @@ fn face_normal(a: &Value) -> Option<P3> {
 /// geometry_core's ABI-1 inspection record (`NarwhalBrepInspectionV1`).
 #[repr(C)]
 #[derive(Default, Debug)]
-struct Inspection {
+pub(super) struct Inspection {
     struct_size: u32,
     abi_version: u32,
     valid: u32,
-    airtight: u32,
-    face_count: u64,
-    edge_count: u64,
-    vertex_count: u64,
+    pub(super) airtight: u32,
+    pub(super) face_count: u64,
+    pub(super) edge_count: u64,
+    pub(super) vertex_count: u64,
     volume: f64,
-    kinds: [u64; 11],
+    /// Faces per surface type: plane, cylinder, cone, sphere, torus, bezier, bspline,
+    /// revolution, extrusion, offset, other.
+    pub(super) kinds: [u64; 11],
 }
 #[cfg(feature = "exact")]
 extern "C" {
@@ -989,7 +1021,7 @@ extern "C" {
 }
 
 #[cfg(feature = "exact")]
-fn inspect_brep(bytes: &[u8]) -> Result<Inspection, String> {
+pub(super) fn inspect_brep(bytes: &[u8]) -> Result<Inspection, String> {
     let mut i = Inspection {
         struct_size: std::mem::size_of::<Inspection>() as u32,
         abi_version: 1,
@@ -1082,6 +1114,24 @@ mod tests {
         let (v, i) = last_solid(&a);
         assert_eq!(v["kind"], "edge_surface");
         assert_eq!(i.face_count, 1);
+    }
+
+    /// MEASURED today (selection_persist 03): a preselected box is named before the
+    /// count is checked; one curve still gets the count message.
+    #[test]
+    fn edgesrf_names_non_curves_before_the_count() {
+        let mut a = app();
+        let bx = solid(&mut a, r#"{"kind":"box","dx":1,"dy":1,"dz":1}"#);
+        let shown = a.object_display_name(0);
+        typed(&mut a, &format!("EdgeSrf\n{bx}\n\n"));
+        assert_eq!(
+            last(&a),
+            format!("EdgeSrf: only curves can be edges ({shown})")
+        );
+        typed(&mut a, "Line\n0,0,0\n4,0,0\n");
+        let l = name(&a, 1);
+        typed(&mut a, &format!("EdgeSrf\n{l}\n\n"));
+        assert_eq!(last(&a), "EdgeSrf: select 2, 3, or 4 curves");
     }
 
     #[test]
@@ -1596,4 +1646,33 @@ mod tests {
         typed(&mut a, "Undo\n");
         assert_eq!(a.scene.doc.objects.len(), 2);
     }
+}
+
+/// Whether `name` is a single planar surface the Gumball's extrude dots can extrude
+/// (MEASURED ui.py `_extrude_handle_available`: curves and one-face surfaces).
+pub(super) fn is_planar_surface(doc: &Document, name: &str) -> bool {
+    recipe_named(doc, name).is_ok_and(|a| face_normal(&a).is_some())
+}
+
+/// The exact recipe a Gumball extrude makes of planar surface `name` along `dir` (the
+/// signed extrusion vector): as ExtrudeSrf, one boundary through the `extrusion` recipe
+/// (a disc gives {CYLINDER:1, PLANE:2}), a region with holes as the `prism` of the face.
+pub(super) fn surface_extrusion(
+    doc: &Document,
+    name: &str,
+    dir: P3,
+    solid: bool,
+) -> Result<Value, String> {
+    let a = recipe_named(doc, name)?;
+    if face_normal(&a).is_none() {
+        return Err(format!(
+            "{name}: only a planar surface can be extruded by the Gumball in the native host yet"
+        ));
+    }
+    let loops = a["loops"].as_array().map_or(0, Vec::len);
+    Ok(match a["loops"][0].as_array().filter(|l| l.len() == 1) {
+        Some(l) if loops == 1 => json!({"kind": "extrusion", "profile": l[0], "dir": dir,
+            "both": false, "solid": solid}),
+        _ => json!({"kind": "prism", "a": a, "dir": dir, "both": false, "solid": solid}),
+    })
 }

@@ -1,4 +1,4 @@
-//! The surface offset of `offset.surface_offset` (OffsetSrf), read from the surface's
+//! The surface offset of OffsetSrf (`native_nearest.surface_offset_fit`), read from the surface's
 //! `Encode()` record.
 //!
 //! Each round refines a copy of the surface by inserting a knot at the middle of every knot
@@ -19,7 +19,7 @@
 //!   through `ON_NurbsCurve::InsertKnot` and `ON_InsertKnot` (opennurbs_knot.cpp);
 //! * `GetControlPoint` / `Points[i, j] = ...` are `ON_NurbsSurface::GetCV` / `SetCV`.
 //!
-//! The rest is `offset.py`'s arithmetic with Python float semantics (`sum` is CPython's
+//! The rest is the retired `offset.py`'s arithmetic with Python float semantics (`sum` is CPython's
 //! compensated float sum, `math.dist` is `python_norm::dist3`). Every operation is one
 //! IEEE-754 multiply, add, subtract, divide or square root, apart from one `cos` of a
 //! constant, and Rust never fuses them, so the result is bit-identical to the Python
@@ -749,7 +749,7 @@ fn decide(
     Ok(Outcome::Fit(off, dev, false))
 }
 
-/// `offset.surface_offset`'s refinement loop for the `NurbsSurface` encoded in `record`
+/// OffsetSrf's refinement loop for the `NurbsSurface` encoded in `record`
 /// (the bytes of `surface.Encode()["data"]`).
 ///
 /// Returns 0 (within the tolerance) or APPROXIMATE (5, the last round's surface) with the

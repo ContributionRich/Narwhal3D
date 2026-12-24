@@ -35,10 +35,10 @@ use std::sync::Arc;
 const TOLERANCE: f64 = 0.01;
 /// `_CoilCmd.DEFAULT_TURNS`.
 const DEFAULT_TURNS: f64 = 10.0;
-/// `coil.MAX_TURNS`: the AroundCurve turn ceiling (pure_core enforces the same).
+/// `native_coil.MAX_TURNS`: the AroundCurve turn ceiling (pure_core enforces the same).
 const MAX_AROUND_TURNS: f64 = 1000.0;
-/// `coil.MAX_SPANS_PER_TURN`: the around-curve planner's span ceiling per turn, used
-/// to pre-compute the FFI output capacities (native_coil's formula).
+/// `native_coil.MAX_SPANS_PER_TURN`: the around-curve planner's span ceiling per turn, used
+/// to pre-compute the FFI output capacities (the same formula).
 const MAX_AROUND_SPANS_PER_TURN: f64 = 96.0;
 /// `preview.py` sampling: 24 samples per InterpCrv span, 64 for a parabola.
 const INTERP_SAMPLES: u32 = 24;
@@ -686,7 +686,7 @@ fn radial_direction(cplane: &CPlane, start: P3, end: P3) -> Result<P3, String> {
     Err("the axis has no usable radial direction".into())
 }
 
-/// `coil.make_curve`: the tolerance-qualified cubic helix / spiral and its deviation.
+/// `native_coil.plan`: the tolerance-qualified cubic helix / spiral and its deviation.
 #[allow(clippy::too_many_arguments)]
 fn coil_curve(
     start: P3,
@@ -836,8 +836,7 @@ fn around_invoke(
     }
 }
 
-/// `coil.make_curve_around_curve` (MATCH narwhal3d/coil.py, which reaches the same
-/// Rust planner through `native_coil.plan_around_curve`): pure_core's
+/// `native_coil.plan_around_curve` (the same Rust planner): pure_core's
 /// rotation-minimizing around-curve coil. Exact NURBS -- cubic C1 poles with
 /// openNURBS knots, deviation-qualified against the analytic locus; never a mesh.
 #[allow(clippy::too_many_arguments)]
@@ -1058,7 +1057,12 @@ impl App {
             return self.curve3_select_curve(&name);
         }
         match self.snapped(x, y) {
-            Some(s) => self.curve3_point(s.point),
+            Some(s) => {
+                self.hud
+                    .cmd
+                    .message(format!("> {}", super::world_pick_text(s.point)));
+                self.curve3_point(s.point)
+            }
             None => Changed::default(),
         }
     }
@@ -2030,6 +2034,36 @@ impl App {
         self.curve3_say(Some(msg))
     }
 
+    /// MEASURED `_CoilCmd.axis_constraint`: Helix/Spiral Vertical's axis end rides the
+    /// CPlane normal through the start.
+    pub(super) fn crv3_axis(&self) -> Option<(P3, P3)> {
+        let r = self.crv3.as_ref()?;
+        if !r.coil.vertical || r.proto.step_index != 1 {
+            return None;
+        }
+        match r.proto.args.first()? {
+            Arg::Point(p) => Some((*p, self.runner.cplane.z)),
+            _ => None,
+        }
+    }
+
+    /// The running curve tool's picked points (in-progress snap targets).
+    pub(super) fn crv3_picked(&self) -> Vec<P3> {
+        self.crv3
+            .as_ref()
+            .map(|r| {
+                r.proto
+                    .args
+                    .iter()
+                    .filter_map(|a| match a {
+                        Arg::Point(p) => Some(*p),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// `preview.py`'s live preview for the running command at `cursor` (display only).
     pub(super) fn curve3_preview(&self, cursor: P3) -> Option<Vec<Vec<P3>>> {
         let r = self.crv3.as_ref()?;
@@ -2353,7 +2387,7 @@ mod tests {
     /// rail's object id (the native host's object reference).
     fn rail(a: &mut App) -> String {
         typed(a, "Line\n0,0,0\n0,0,10\n");
-        assert_eq!(last(a), "Created line");
+        assert_eq!(last(a), "Created Line1");
         a.scene.doc.objects[0].id_string()
     }
 

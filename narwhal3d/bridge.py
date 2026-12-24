@@ -14,6 +14,7 @@ import logging
 from collections import OrderedDict
 
 import math
+from types import SimpleNamespace
 
 import rhino3dm as r3
 
@@ -324,31 +325,6 @@ CURVE_DISPLAY_TOL_KEY = "narwhal_curve_display_tolerance"
 SURFACE_MAX_SEGMENTS = 200
 
 
-def _curve_length_estimate(curve, samples: int = 64) -> float:
-    """Curve length for sizing the display tessellation, EXACT to tolerance.
-
-    Was a 64-chord sum that under-estimated a curved input (and disagreed with
-    `analysis.curve_length`'s 1024-chord version). Now delegates to
-    `arclength.length_of` (Gauss-Legendre per knot span). A longer, more accurate
-    length means a slightly higher `curve_segments_for` count -- never lower --
-    so the display cannot regress to coarser. `samples` is kept for signature
-    compatibility; the chord sum survives only as the fallback when the exact
-    route raises.
-    """
-    try:
-        from . import arclength
-    except ImportError:  # support direct-file loading outside the package
-        import os as _os
-        import sys as _sys
-        _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
-        import arclength
-    try:
-        return arclength.length_of(curve)
-    except Exception:  # noqa: BLE001
-        pts = sample_curve_xyz(curve, samples)
-        return sum(_dist3(a, b) for a, b in zip(pts[:-1], pts[1:]))
-
-
 def curve_display_segments(curve, tolerance: float = CURVE_CHORD_TOL) -> int:
     """Adaptive display segment count for a smooth curve: exactly the number of
     segments `_curve_display_points` walks it with (see `_display_params`)."""
@@ -586,32 +562,22 @@ def curve_curve_intersections(a, b, tol: float = 1e-6):
     return intersect.curve_curve(a, b, tol)
 
 
-def _offset():
-    try:
-        from . import offset
-    except ImportError:  # support direct-file loading outside the package
-        import offset
-    return offset
-
-
-def curve_offset(curve, distance, normal=(0.0, 0.0, 1.0), corner="Sharp",
-                 tolerance=1e-3, *, loose=False, trim=True, cap="None"):
-    """`offset.curve_offset`: the Rust offset in the plane of `normal` (an `OffsetResult`)."""
-    return _offset().curve_offset(curve, distance, normal, corner, tolerance,
-                                  loose=loose, trim=trim, cap=cap)
-
-
 def offset_curve(curve, distance, plane_normal=None, corner="Sharp", tolerance=1e-3,
                  *, loose=False, trim=True, cap="None"):
-    """THE curve offset for the Offset command (`offset.offset_curve`, all in Rust): exact for
-    lines, arcs, circles, polylines and line/arc polycurves; a free-form curve is fitted and
+    """THE curve offset for the Offset command (all in Rust, `native_nearest.curve_offset`): exact
+    for lines, arcs, circles, polylines and line/arc polycurves; a free-form curve is fitted and
     `.exact` is False with a `.warning` starting "approx" (Loose: "loose"). The offset lies in
     the curve's own plane (its normal turned to face +Z, then +Y, then +X; world Z for a
     straight or non-planar curve) or in `plane_normal`'s (InCPlane); positive is LEFT of
     travel seen from the normal, OUTWARD for a closed planar curve. Raises ValueError naming
     the reason when there is no offset."""
-    return _offset().offset_curve(curve, distance, plane_normal, corner, tolerance,
-                                  loose=loose, trim=trim, cap=cap)
+    native = _native_nearest()
+    objects, warning, exact, deviation, _ = native.curve_offset(
+        curve, distance, normal=plane_normal, corner=corner, cap=cap, tolerance=tolerance,
+        flags=native.OFFSET_SIGNED | (native.OFFSET_LOOSE if loose else 0)
+        | (native.OFFSET_TRIM if trim else 0))
+    return SimpleNamespace(curve=objects[0], curves=tuple(objects), exact=exact,
+                           max_deviation=deviation, warning=warning)
 
 
 def split_curve(curve, cutters, tol: float = 1e-6):
@@ -777,38 +743,6 @@ def trim_result_to_bmesh(result):
             # a duplicate face (shared cell edge) is harmless -- skip it
             pass
     return bm
-
-
-def fillet_curves(curve_a, curve_b, radius, trim: bool = True, extend_other: str = "Line",
-                  extend_arcs_by: str = "Arc"):
-    """Thin wrapper over `fillet.fillet_curves` (the reference CAD application's Fillet).
-
-    Builds the arc of `radius` tangent to both curves in their corner: closed-form for
-    lines and arcs, Newton on the exact distance for free-form curves (with optional G2
-    smooth extension when `extend_other="Smooth"`). Raises ValueError for parallel lines,
-    concentric circles, or a radius that does not fit. Returns a `fillet.CornerResult`
-    (arc + the inputs trimmed to the tangent points when `trim`).
-
-    this used to call the LINE-only `fillet_lines`, so the general kernel built was unreachable from here -- a line + circle fillet was refused.
-    """
-    return _fillet().fillet_curves(curve_a, curve_b, radius, trim, extend_other=extend_other,
-                                   extend_arcs_by=extend_arcs_by)
-
-
-def chamfer_curves(curve_a, curve_b, dist_a, dist_b, trim: bool = True, extend_other: str = "Line",
-                   extend_arcs_by: str = "Arc"):
-    """Thin wrapper over `fillet.chamfer_curves` (the reference CAD application's Chamfer): exact for
-    two lines, an arc-length walk-back for any other curve (with optional G2 smooth extension)."""
-    return _fillet().chamfer_curves(curve_a, curve_b, dist_a, dist_b, trim, extend_other=extend_other,
-                                    extend_arcs_by=extend_arcs_by)
-
-
-def _fillet():
-    try:
-        from . import fillet
-    except ImportError:  # support direct-file loading outside the package
-        import fillet
-    return fillet
 
 
 def curve_display_bmesh(curve, tolerance=None, seg_cache=None):
@@ -7385,10 +7319,10 @@ def refit_rail_curve(rail, tolerance):
     unconverged. Python also enforces a defensive ``max_iters`` upper bound so a
     stale or ABI-mismatched library can never hang the UI.
     """
-    from . import arclength, native_sweep_options, rebuild
+    from . import native_arclength, native_sweep_options, rebuild
 
     tol = float(tolerance)
-    rail_len = float(arclength.length_of(rail))
+    rail_len = float(native_arclength.length_of(rail))
     pts = native_sweep_options.refit_initial_point_count(rail_len, tol)
     max_iters = 16
     for _ in range(max_iters):

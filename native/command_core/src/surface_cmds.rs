@@ -508,9 +508,8 @@ pub fn payload(
         | bit("DeleteInput", SURFACE_DELETE_INPUT)
         | bit("FlipAngle", SURFACE_FLIP_ANGLE);
     match c {
-        CommandId::EdgeSrf if !(2..=4).contains(&r.names.len()) => {
-            return Err("EdgeSrf: select 2, 3, or 4 curves".into());
-        }
+        // EdgeSrf's count is checked by the host, AFTER "only curves can be edges"
+        // (MEASURED commands.py EdgeSrfCmd.execute order; it needs the objects' kinds).
         CommandId::ExtrudeSrf | CommandId::ExtrudeCrvTapered => {
             r.distance = match protocol.args.get(1) {
                 Some(Arg::Number(d)) if d.is_finite() => *d,

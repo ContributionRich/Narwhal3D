@@ -1,0 +1,30 @@
+# One box, selected; drag the Gumball arrow/arc/scale handle in Perspective; Esc mid-drag; Undo.
+step make
+move @persp
+sleep 200
+click 1
+type Box
+sleep 400
+key Return
+sleep 300
+type -10,-10,0
+key Return
+type 10,10,0
+key Return
+type 20
+key Return
+sleep 500
+key Escape
+step select
+move @persp
+sleep 200
+click 1
+snap 01-selected
+step drag-from-centre
+press 1 @persp:0.5:0.5
+moveto @persp:0.6:0.5 25 16
+snap 02-mid-drag-from-centre
+release 1
+snap 03-after-drag
+key ctrl+z
+snap 04-undo

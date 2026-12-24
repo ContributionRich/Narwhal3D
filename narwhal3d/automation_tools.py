@@ -735,14 +735,14 @@ def measure_current_geometry(app_state, object_id):
         }
 
     if isinstance(geom, r3.Curve):
-        from . import arclength
+        from . import native_arclength
 
         bbox = geom.GetBoundingBox()
         bounds = [
             [float(bbox.Min.X), float(bbox.Min.Y), float(bbox.Min.Z)],
             [float(bbox.Max.X), float(bbox.Max.Y), float(bbox.Max.Z)],
         ]
-        curve_length = float(arclength.length_of(geom, tolerance=tolerance))
+        curve_length = float(native_arclength.length_of(geom))
         if document_revision_token(app_state, wanted) != revision_token:
             return non_authoritative()
         return {

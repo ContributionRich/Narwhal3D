@@ -1885,7 +1885,7 @@ pub mod v1 {
                 .map_err(|err| map_block_error(err, correlation, FamilyFieldV1::Objects))?;
         }
 
-        let mut nested_members_by_owner: BTreeMap<BlockDefinitionId, Vec<BlockMember>> =
+        let mut nested_members_by_parent: BTreeMap<BlockDefinitionId, Vec<BlockMember>> =
             BTreeMap::new();
         for obj in objects {
             let layer_id = obj.layer_id.unwrap_or(1);
@@ -1930,7 +1930,7 @@ pub mod v1 {
                         )
                     })?;
                     let transform = obj.transform.unwrap_or(AffineTransform4x4::IDENTITY);
-                    nested_members_by_owner
+                    nested_members_by_parent
                         .entry(owner_def_id)
                         .or_default()
                         .push(BlockMember {
@@ -1954,7 +1954,7 @@ pub mod v1 {
                         .map_err(|err| map_block_error(err, correlation, FamilyFieldV1::Objects))?;
                 }
                 (_, Some(owner_def_id)) => {
-                    nested_members_by_owner
+                    nested_members_by_parent
                         .entry(owner_def_id)
                         .or_default()
                         .push(BlockMember {
@@ -1969,7 +1969,7 @@ pub mod v1 {
             }
         }
 
-        for (owner_def_id, members) in nested_members_by_owner {
+        for (owner_def_id, members) in nested_members_by_parent {
             for member in &members {
                 if let BlockMemberKind::NestedInstance { definition_id, .. } = member.kind {
                     let introduces_cycle = table

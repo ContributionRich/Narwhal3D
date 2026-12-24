@@ -32,6 +32,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const READY_MARKER: &str = "[narwhal3d] first presentation released (ui-ready)";
 // MEASURED: final welcome.css refinement, not its superseded base rules.
 const WINDOW_SIZE: [f32; 2] = [640.0, 470.0];
+/// The right column's content box (`side_content` in the layout: 205 - 20 - 20 px wide,
+/// from 27 px under the header to 66 px above the footer).
+#[cfg_attr(not(test), allow(dead_code))]
+const SIDEBAR_SIZE: [f32; 2] = [165.0, 468.0 - 60.0 - 66.0 - 58.0 - 27.0];
+/// Space between the version panel and the Tips heading (was 23: the Tips line was cut off).
+const TIPS_GAP: f32 = 10.0;
 const MIN_VISIBLE_SECONDS: f32 = 1.8;
 const FADE_SECONDS: f32 = 0.38;
 const ATTENTION_GRACE_SECONDS: f32 = 0.75;
@@ -70,6 +76,31 @@ enum RuntimeEvent {
     StartupRejected(String),
     Exited(i32),
     Failed(String),
+    /// A runtime stderr line that explains a failure (`runtime_diagnostic`).
+    Diagnostic(String),
+}
+
+/// The text the user should see if the runtime dies: its own `narwhal-host: ...` error
+/// line (the runtime's fatal-error form), else any non-log line. Bracketed log lines
+/// (`[narwhal-host] ...`) are progress, not reasons.
+fn runtime_diagnostic(line: &str) -> Option<String> {
+    let line = line.trim();
+    if line.is_empty() || line.starts_with('[') {
+        return None;
+    }
+    Some(
+        line.strip_prefix("narwhal-host: ")
+            .unwrap_or(line)
+            .to_owned(),
+    )
+}
+
+/// The welcome's status line for a runtime that exited before it was ready.
+fn closed_during_startup(code: i32, diagnostic: Option<&str>) -> String {
+    match diagnostic {
+        Some(reason) => format!("Narwhal could not start: {reason}"),
+        None => format!("Narwhal closed during startup (status {code})"),
+    }
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -169,6 +200,8 @@ enum UpdateEvent {
 
 struct LaunchConfig {
     runtime: PathBuf,
+    /// `--native-host`: `runtime` is narwhal-host, not Blender + bootstrap (P-H9).
+    native: bool,
     bootstrap: PathBuf,
     forwarded: Vec<std::ffi::OsString>,
     request: PathBuf,
@@ -214,6 +247,8 @@ impl PendingRequest {
 }
 
 struct WelcomeApp {
+    /// The runtime's last explanatory stderr line (shown if it exits during startup).
+    last_diagnostic: Option<String>,
     theme: theme::Theme,
     tab: Tab,
     recent: Vec<PathBuf>,
@@ -236,11 +271,17 @@ struct WelcomeApp {
     child_exited: bool,
     status: String,
     current_version: Option<String>,
+    /// The "Installed version" line ([`build_identity`]).
+    installed: Option<String>,
     update_check_started: bool,
     update_busy: bool,
     update_status: UpdateStatus,
     available_release: Option<AvailableRelease>,
     update_message: Option<String>,
+    /// The [`Self::update_message`] that only explains why no update check runs (no
+    /// installed version, a platform without updates): shown, but it never holds the
+    /// welcome open the way a pending update or an error does.
+    update_note: Option<String>,
     restart_ready: bool,
     #[cfg(target_os = "linux")]
     pending_image: Option<LinuxImage>,
@@ -278,12 +319,14 @@ fn parse_args_from(
     let mut args = args.into_iter();
     let mut runtime = None;
     let mut bootstrap = None;
+    let mut native = false;
     let mut forwarded = Vec::new();
     while let Some(arg) = args.next() {
         // Document arguments keep their exact OS bytes; only our own flags must be text.
         match arg.to_str() {
             Some("--runtime") => runtime = args.next().map(PathBuf::from),
             Some("--bootstrap") => bootstrap = args.next().map(PathBuf::from),
+            Some("--native-host") => native = true,
             Some("--") => {
                 forwarded.extend(args);
                 break;
@@ -296,9 +339,15 @@ fn parse_args_from(
             }
         }
     }
+    let bootstrap = match (native, bootstrap) {
+        (true, None) => PathBuf::new(),
+        (true, Some(_)) => return Err("--native-host takes no --bootstrap".into()),
+        (false, b) => b.ok_or("--bootstrap is required")?,
+    };
     Ok(LaunchConfig {
         runtime: runtime.ok_or("--runtime is required")?,
-        bootstrap: bootstrap.ok_or("--bootstrap is required")?,
+        native,
+        bootstrap,
         forwarded,
         request: request_path(),
     })
@@ -392,6 +441,100 @@ fn current_version() -> Result<String, String> {
             Err("NARWHAL3D_VERSION is not valid Unicode".to_owned())
         }
     }
+}
+
+/// The installed build as the "Installed version" line shows it, read from files only,
+/// exactly as today's app names its build (narwhal3d/ui.py `_build_identity`, MEASURED):
+/// a packaged release reads the version and source revision stamped into its release
+/// manifest; a source checkout reads `.git/HEAD` ("<8 hex> (source checkout)"); otherwise
+/// the launcher's `NARWHAL3D_VERSION`. `None` only when none of these exist.
+fn build_identity(root: Option<&Path>, env_version: Option<&str>) -> Option<String> {
+    if let Some(root) = root {
+        let manifests = [
+            root.join("packaging").join("release-manifest.json"),
+            root.join("windows-release-manifest.json"),
+            root.parent()
+                .map(|p| p.join("windows-release-manifest.json"))
+                .unwrap_or_default(),
+        ];
+        for manifest in manifests {
+            let Ok(text) = fs::read_to_string(&manifest) else {
+                continue;
+            };
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+                continue;
+            };
+            let identity = &value["identity"];
+            let version = identity["version"]
+                .as_str()
+                .filter(|v| !v.is_empty())
+                .or(env_version)
+                .unwrap_or("?");
+            let revision: String = match &identity["source_revision"] {
+                serde_json::Value::String(r) => r.chars().take(8).collect(),
+                serde_json::Value::Null => String::new(),
+                other => other.to_string().chars().take(8).collect(),
+            };
+            return Some(format!("{version} {revision}").trim().to_owned());
+        }
+        if let Some(head) = checkout_head(&root.join(".git"), root) {
+            let short: String = head.chars().take(8).collect();
+            return Some(format!("{short} (source checkout)"));
+        }
+    }
+    env_version.map(str::to_owned)
+}
+
+/// The commit id of a source checkout's HEAD, resolved from files (no `git` program,
+/// owner rule 2026-12-14), as today's `_checkout_head` does: worktree `gitdir:` files,
+/// loose refs in the worktree or common dir, then `packed-refs`.
+fn checkout_head(git: &Path, root: &Path) -> Option<String> {
+    let git = if git.is_file() {
+        let text = fs::read_to_string(git).ok()?;
+        root.join(text.split_once("gitdir:")?.1.trim())
+    } else {
+        git.to_path_buf()
+    };
+    let head = fs::read_to_string(git.join("HEAD")).ok()?;
+    let head = head.trim();
+    let Some(reference) = head.strip_prefix("ref:") else {
+        return (!head.is_empty()).then(|| head.to_owned());
+    };
+    let reference = reference.trim();
+    let common = fs::read_to_string(git.join("commondir"))
+        .map(|c| git.join(c.trim()))
+        .unwrap_or_else(|_| git.clone());
+    for base in [&git, &common] {
+        if let Ok(id) = fs::read_to_string(base.join(reference)) {
+            return Some(id.trim().to_owned());
+        }
+    }
+    let packed = fs::read_to_string(common.join("packed-refs")).ok()?;
+    packed
+        .lines()
+        .find(|line| line.trim_end().ends_with(&format!(" {reference}")))
+        .and_then(|line| line.split(' ').next())
+        .map(str::to_owned)
+}
+
+/// The application root a launch belongs to: the nearest ancestor of the welcome
+/// executable (then of the runtime) holding a release manifest or a `.git`.
+fn application_root(runtime: &Path) -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok();
+    let found = [exe.as_deref(), Some(runtime)]
+        .into_iter()
+        .flatten()
+        .flat_map(|p| p.ancestors().skip(1).take(6))
+        .find(|dir| {
+            dir.join(".git").exists()
+                || dir
+                    .join("packaging")
+                    .join("release-manifest.json")
+                    .is_file()
+                || dir.join("windows-release-manifest.json").is_file()
+        })
+        .map(Path::to_path_buf);
+    found
 }
 
 fn parse_sha256(value: &str) -> Option<[u8; 32]> {
@@ -1262,6 +1405,10 @@ fn supervise_child(
 /// preflight runs only when the launcher names its interpreter, and only after native
 /// admission passed, so a missing or stale core never reaches a Python process.
 fn preflight(config: &LaunchConfig) -> Result<(), String> {
+    if config.native {
+        // narwhal-host links its cores; there is no Python runtime to admit.
+        return Ok(());
+    }
     let root = narwhal_startup::application_root(&config.bootstrap)
         .ok_or("the bootstrap path has no application root")?;
     narwhal_startup::admission::admit_required(root).map_err(|error| {
@@ -1319,6 +1466,18 @@ fn runtime_command(config: &LaunchConfig) -> Command {
         )
     });
     let mut command = Command::new(&config.runtime);
+    if config.native {
+        // narwhal-host takes the resolved document positionally and consumes the same
+        // request file itself (narwhal_host::welcome).
+        command
+            .args(open)
+            .env("NARWHAL3D_WELCOME_REQUEST", &config.request)
+            .env(
+                narwhal_startup::request::ENV_UNITS,
+                narwhal_startup::request::units_value(),
+            );
+        return command;
+    }
     narwhal_startup::configure_runtime(
         &mut command,
         &config.bootstrap,
@@ -1351,7 +1510,7 @@ fn spawn_runtime(
         eprintln!("[narwhal-welcome] runtime diagnostics: {}", path.display());
         file
     };
-    native_stacking::configure_child(&mut command, native_window);
+    native_stacking::configure_child(&mut command, native_window, config.native);
     let mut child = command
         .spawn()
         .map_err(|error| format!("could not start Narwhal: {error}"))?;
@@ -1361,7 +1520,7 @@ fn spawn_runtime(
         .take()
         .ok_or("could not monitor Narwhal startup")?;
     let ready_sender = sender.clone();
-    std::thread::spawn(move || {
+    let reader_thread = std::thread::spawn(move || {
         let reader = BufReader::new(stderr);
         let mut readiness = RuntimeReadiness::default();
         for line in reader.lines().map_while(Result::ok) {
@@ -1372,13 +1531,30 @@ fn spawn_runtime(
                 )));
             }
             eprintln!("{line}");
+            if let Some(reason) = runtime_diagnostic(&line) {
+                let _ = ready_sender.send(RuntimeEvent::Diagnostic(reason));
+            }
             if readiness.observe(&line) {
                 eprintln!("[narwhal-welcome] runtime ready");
                 let _ = ready_sender.send(RuntimeEvent::Ready);
             }
         }
     });
-    std::thread::spawn(move || supervise_child(child, sender, cancel_child, exit_code));
+    // The exit is forwarded only after stderr is drained (bounded), so the reason the
+    // runtime printed reaches the welcome before its exit status does.
+    let (exit_sender, exits) = mpsc::channel();
+    std::thread::spawn(move || supervise_child(child, exit_sender, cancel_child, exit_code));
+    std::thread::spawn(move || {
+        for event in exits {
+            if matches!(event, RuntimeEvent::Exited(_)) {
+                let until = Instant::now() + Duration::from_secs(2);
+                while !reader_thread.is_finished() && Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+            let _ = sender.send(event);
+        }
+    });
     Ok(())
 }
 
@@ -1392,6 +1568,10 @@ impl WelcomeApp {
         let (sender, events) = mpsc::channel();
         let (update_sender, update_events) = mpsc::channel();
         let current_version = current_version().ok();
+        let installed = build_identity(
+            application_root(&config.runtime).as_deref(),
+            std::env::var("NARWHAL3D_VERSION").ok().as_deref(),
+        );
         let theme = theme::Theme::load();
         theme.apply(&cc.egui_ctx);
         #[cfg(target_os = "linux")]
@@ -1428,12 +1608,15 @@ impl WelcomeApp {
             ready: false,
             child_exited: false,
             status: "Preparing Narwhal 3D…".to_owned(),
+            last_diagnostic: None,
             current_version,
+            installed,
             update_check_started: recovery_pending,
             update_busy: recovery_pending,
             update_status: UpdateStatus::Idle,
             available_release: None,
             update_message: None,
+            update_note: None,
             restart_ready: false,
             #[cfg(target_os = "linux")]
             pending_image: None,
@@ -1495,6 +1678,18 @@ impl WelcomeApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             }
         }
+    }
+
+    /// The runtime is ready and nothing about updates needs the user: the welcome may
+    /// fade. An informational [`Self::update_note`] does not hold it (OURS, run6
+    /// splitters_window/small_window: a build without an installed version kept the
+    /// welcome mapped behind the app forever, exposed when the window shrank).
+    fn fade_permitted(&self) -> bool {
+        self.ready
+            && self.available_release.is_none()
+            && !self.update_busy
+            && !self.restart_ready
+            && (self.update_message.is_none() || self.update_message == self.update_note)
     }
 
     fn mark_closed(&self) {
@@ -1586,9 +1781,10 @@ impl WelcomeApp {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                     }
                     if self.lifetime.fade_started.is_none() {
-                        self.status = format!("Narwhal closed during startup (status {code})");
+                        self.status = closed_during_startup(code, self.last_diagnostic.as_deref());
                     }
                 }
+                RuntimeEvent::Diagnostic(line) => self.last_diagnostic = Some(line),
                 RuntimeEvent::Failed(error) => {
                     self.status = error.clone();
                     self.update_message = Some(error);
@@ -1611,14 +1807,20 @@ impl WelcomeApp {
         self.update_check_started = true;
         let Some(version) = self.current_version.clone() else {
             self.update_status = UpdateStatus::Unavailable;
-            self.update_message =
-                Some("The launcher did not provide a valid installed version.".to_owned());
+            // A source checkout is named by its commit (`installed`); it has no release to
+            // update from, and the extra lines would push the Tips out of the column.
+            self.update_message = self
+                .installed
+                .is_none()
+                .then(|| "The launcher did not provide a valid installed version.".to_owned());
+            self.update_note = self.update_message.clone();
             return;
         };
         let Some(platform) = UpdatePlatform::current() else {
             self.update_status = UpdateStatus::Unavailable;
             self.update_message =
                 Some("Use the release page for updates on this platform.".to_owned());
+            self.update_note = self.update_message.clone();
             return;
         };
         self.update_status = UpdateStatus::Checking;
@@ -1814,6 +2016,19 @@ impl WelcomeApp {
         }
     }
 
+    /// The right column: the version panel, then the Tips line. It must fit the column
+    /// without scrolling (SIDEBAR_SIZE), or the Tips line is cut off.
+    fn sidebar(&mut self, ui: &mut egui::Ui) {
+        self.version_panel(ui);
+        ui.add_space(TIPS_GAP);
+        ui.label(RichText::new("Tips").size(13.0).strong());
+        ui.label(
+            RichText::new("Use the viewport-title arrow to change display mode.")
+                .size(11.5)
+                .color(self.theme.palette().muted),
+        );
+    }
+
     fn version_panel(&mut self, ui: &mut egui::Ui) {
         let p = self.theme.palette();
         ui.label(RichText::new("Version").size(13.0).strong());
@@ -1821,7 +2036,13 @@ impl WelcomeApp {
         ui.label(RichText::new("Installed version").size(11.0).color(p.muted));
         ui.add_space(5.0);
         ui.label(
-            RichText::new(self.current_version.as_deref().unwrap_or("Not provided")).size(16.0),
+            RichText::new(
+                self.installed
+                    .as_deref()
+                    .or(self.current_version.as_deref())
+                    .unwrap_or("Not provided"),
+            )
+            .size(16.0),
         );
         ui.add_space(12.0);
         egui::Frame::new()
@@ -1889,6 +2110,31 @@ impl WelcomeApp {
         }
         ctx.request_repaint_after(Duration::from_millis(16));
         alpha
+    }
+
+    /// Whether a pointer resting on (or moving over) the welcome holds its fade. Once the
+    /// runtime is ready its window covers the welcome, and X11 keeps reporting the last
+    /// hover position, so only a focused welcome counts then (OURS, run7 small_window /
+    /// splitters_window / resize_midcommand: a pointer left over the welcome during
+    /// startup pinned it behind the app for the whole session). Mere motion never
+    /// engages it; a press, wheel or key does.
+    fn attention_counts(&self, pointer: bool, focused: bool) -> bool {
+        pointer && (focused || !self.ready)
+    }
+
+    /// eframe runs only `logic` (never `ui`) while the welcome is covered by the app, so
+    /// a finished fade must hide the surface from here too (OURS, run7 small_window /
+    /// splitters_window / resize_midcommand: the fade started but the hide lived in `ui`,
+    /// so the welcome stayed mapped behind the app and came back when it shrank).
+    fn finish_fade_while_covered(&mut self, ctx: &egui::Context, now: Instant) {
+        if self.hidden || self.lifetime.fade_started.is_none() {
+            return;
+        }
+        if self.lifetime.fade_alpha(now) <= 0.0 {
+            self.hide_welcome(ctx);
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
     }
 
     fn top_tabs(&mut self, ui: &mut egui::Ui) {
@@ -2131,15 +2377,9 @@ impl eframe::App for WelcomeApp {
             .first_paint
             .map(|painted| now.saturating_duration_since(painted))
             .unwrap_or_default();
-        self.lifetime.maybe_start_auto_fade(
-            self.ready
-                && self.available_release.is_none()
-                && !self.update_busy
-                && !self.restart_ready
-                && self.update_message.is_none(),
-            visible_for,
-            now,
-        );
+        self.lifetime
+            .maybe_start_auto_fade(self.fade_permitted(), visible_for, now);
+        self.finish_fade_while_covered(ctx, now);
         if self.hidden {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
@@ -2149,13 +2389,17 @@ impl eframe::App for WelcomeApp {
         self.first_paint.get_or_insert_with(Instant::now);
         let ctx = ui.ctx().clone();
         let now = Instant::now();
-        let (pointer_over, interaction_started) = ctx.input(|input| {
+        let (pointer_over, interaction_started, focused, moved) = ctx.input(|input| {
+            let moved = input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::PointerMoved(_) | egui::Event::MouseMoved(_)
+                )
+            });
             let interacted = input.events.iter().any(|event| {
                 matches!(
                     event,
-                    egui::Event::PointerMoved(_)
-                        | egui::Event::MouseMoved(_)
-                        | egui::Event::PointerButton { .. }
+                    egui::Event::PointerButton { .. }
                         | egui::Event::MouseWheel { .. }
                         | egui::Event::Touch { .. }
                         | egui::Event::Key { .. }
@@ -2163,9 +2407,14 @@ impl eframe::App for WelcomeApp {
                         | egui::Event::Paste(_)
                 )
             });
-            (input.pointer.hover_pos().is_some(), interacted)
+            (
+                input.pointer.hover_pos().is_some(),
+                interacted,
+                input.viewport().focused.unwrap_or(true),
+                moved,
+            )
         });
-        if pointer_over || interaction_started {
+        if self.attention_counts(pointer_over || moved, focused) || interaction_started {
             self.lifetime.note_attention(now, interaction_started);
         }
         let alpha_f = self.alpha(&ctx, now);
@@ -2216,11 +2465,7 @@ impl eframe::App for WelcomeApp {
                     bounds.right() - 20.0, footer_top - 66.0);
                 ui.scope_builder(egui::UiBuilder::new().max_rect(side_content), |ui| {
                     egui::ScrollArea::vertical().id_salt("welcome-sidebar").show(ui, |ui| {
-                        self.version_panel(ui);
-                        ui.add_space(23.0);
-                        ui.label(RichText::new("Tips").size(13.0).strong());
-                        ui.label(RichText::new("Use the viewport-title arrow to change display mode.")
-                            .size(11.5).color(palette.muted));
+                        self.sidebar(ui);
                     });
                 });
                 let branding = region(divider_x + 20.0, footer_top - 61.0,
@@ -2460,6 +2705,7 @@ mod tests {
         let root = std::path::PathBuf::from(root);
         let config = super::LaunchConfig {
             runtime: root.join("runtime"),
+            native: false,
             bootstrap: root.join("launch/bootstrap.py"),
             forwarded: vec![],
             request: root.join("request"),
@@ -2527,6 +2773,7 @@ mod tests {
         fs::write(&document, b"x").unwrap();
         let config = super::LaunchConfig {
             runtime: root.join("runtime"),
+            native: false,
             bootstrap: root.join("launch/bootstrap.py"),
             forwarded: vec!["--flag".into(), document.clone().into_os_string()],
             request: root.join("welcome.request"),
@@ -2560,15 +2807,47 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
-    fn recovery_completion_and_restart_modal_visibility() {
+    fn native_host_runtime_gets_the_request_channel_and_the_document_only() {
+        let root = temporary_dir("native-runtime-command");
+        let document = root.join("part.3dm");
+        fs::write(&document, b"x").unwrap();
+        let config = super::parse_args_from([
+            "--runtime".into(),
+            root.join("narwhal-host").into_os_string(),
+            "--native-host".into(),
+            "--".into(),
+            document.clone().into_os_string(),
+        ])
+        .unwrap();
+        assert!(config.native);
+        let command = super::runtime_command(&config);
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(args, [document.as_os_str()], "no Blender arguments");
+        let env = |name: &str| {
+            command
+                .get_envs()
+                .find(|(k, _)| *k == name)
+                .and_then(|(_, v)| v.map(|v| v.to_owned()))
+        };
+        assert!(env("NARWHAL3D_WELCOME_REQUEST").is_some());
+        assert!(env("NARWHAL3D_WELCOME_UNITS").is_some());
+        assert!(super::preflight(&config).is_ok(), "no Python admission");
+        assert!(super::parse_args_from(
+            ["--runtime", "/h", "--native-host", "--bootstrap", "/b.py"]
+                .into_iter()
+                .map(std::ffi::OsString::from)
+        )
+        .is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    fn fixture_app(ctx: &super::egui::Context, root: &std::path::Path) -> super::WelcomeApp {
         use super::*;
-        let ctx = egui::Context::default();
         let (sender, events) = mpsc::channel();
         let (update_sender, update_events) = mpsc::channel();
-        let root = temporary_dir("recovery-ui");
-        let mut app = WelcomeApp {
+        WelcomeApp {
             theme: theme::Theme::Light,
             tab: Tab::Recent,
             recent: vec![],
@@ -2590,12 +2869,15 @@ mod tests {
             ready: false,
             child_exited: false,
             status: String::new(),
+            last_diagnostic: None,
             current_version: Some("0.4.99".into()),
+            installed: None,
             update_check_started: true,
             update_busy: true,
             update_status: UpdateStatus::Idle,
             available_release: None,
             update_message: None,
+            update_note: None,
             restart_ready: false,
             pending_image: None,
             recovery_pending: true,
@@ -2606,7 +2888,135 @@ mod tests {
                 egui::ColorImage::new([1, 1], vec![egui::Color32::WHITE]),
                 egui::TextureOptions::LINEAR,
             ),
-        };
+        }
+    }
+
+    /// The right column fits without scrolling in the worst case the welcome shows at
+    /// start (a long dev identity, update check unavailable with its message), so the Tips
+    /// line is never cut off (fresh-eyes audit #2).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_sidebar_fits_its_column_so_tips_are_not_cut_off() {
+        use super::*;
+        let ctx = egui::Context::default();
+        let root = temporary_dir("sidebar");
+        let mut app = fixture_app(&ctx, &root);
+        app.theme.apply(&ctx);
+        app.current_version = None;
+        app.installed = Some("0579bcd1 (source checkout)".into());
+        app.update_status = UpdateStatus::Unavailable;
+        app.update_check_started = false;
+        app.update_busy = false;
+        app.start_update_check();
+        assert_eq!(
+            app.update_message, None,
+            "no launcher message for a named checkout"
+        );
+        // Without even a checkout name the note shows, but the ready welcome still fades.
+        app.installed = None;
+        app.update_check_started = false;
+        app.start_update_check();
+        assert!(app.update_message.is_some());
+        app.ready = true;
+        assert!(
+            app.fade_permitted(),
+            "an informational note never pins the welcome"
+        );
+        app.update_message = Some("Downloading update… 10%".into());
+        assert!(!app.fade_permitted(), "real update work still holds it");
+        // A stale hover over the covered (unfocused) welcome no longer holds the fade
+        // once the runtime is ready; before readiness, and while focused, it does.
+        app.ready = false;
+        assert!(app.attention_counts(true, false));
+        app.ready = true;
+        assert!(
+            !app.attention_counts(true, false),
+            "a stale hover behind the app"
+        );
+        assert!(app.attention_counts(true, true));
+        // Covered by the app, eframe runs only `logic`: a finished fade still hides it.
+        app.hidden = false;
+        let faded = Instant::now();
+        app.lifetime.fade_started = Some(faded - Duration::from_secs(1));
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.finish_fade_while_covered(ui.ctx(), faded);
+        });
+        // The first frame's font atlas is not painted here.
+        output.textures_delta.clear();
+        assert!(
+            app.hidden,
+            "a covered welcome hides once its fade has finished"
+        );
+        assert!(output
+            .viewport_output
+            .values()
+            .flat_map(|v| &v.commands)
+            .any(|command| matches!(command, egui::ViewportCommand::Visible(false))));
+        let mut used = egui::Rect::NOTHING;
+        for _ in 0..2 {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let rect = egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    Vec2::new(SIDEBAR_SIZE[0], SIDEBAR_SIZE[1]),
+                );
+                ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                    app.sidebar(ui);
+                    used = ui.min_rect();
+                });
+            });
+            output.textures_delta.clear();
+        }
+        assert!(
+            // One spare line: the real window's text rasterises a little taller.
+            used.height() + 16.0 <= SIDEBAR_SIZE[1],
+            "sidebar content {} px tall in a {} px column",
+            used.height(),
+            SIDEBAR_SIZE[1]
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    /// Realenv hunt #2: a runtime that dies during startup showed only "status 1"; the
+    /// welcome now shows the runtime's own error line.
+    #[test]
+    fn startup_failure_shows_the_runtime_s_own_error() {
+        use super::*;
+        assert_eq!(runtime_diagnostic("[narwhal-host] ui ready"), None);
+        assert_eq!(runtime_diagnostic("  "), None);
+        let ctx = egui::Context::default();
+        let root = temporary_dir("startup-error");
+        let mut app = fixture_app(&ctx, &root);
+        for line in [
+            "[narwhal-host] starting",
+            "narwhal-host: Single instance: Permission denied (os error 13)",
+            "[narwhal-host] exiting",
+        ] {
+            if let Some(reason) = runtime_diagnostic(line) {
+                app.sender.send(RuntimeEvent::Diagnostic(reason)).unwrap();
+            }
+        }
+        app.sender.send(RuntimeEvent::Exited(1)).unwrap();
+        app.poll_runtime(&ctx);
+        assert_eq!(
+            app.status,
+            "Narwhal could not start: Single instance: Permission denied (os error 13)"
+        );
+        // Nothing explanatory printed: the status code is all there is.
+        let mut quiet = fixture_app(&ctx, &root);
+        quiet.sender.send(RuntimeEvent::Exited(1)).unwrap();
+        quiet.poll_runtime(&ctx);
+        assert_eq!(quiet.status, "Narwhal closed during startup (status 1)");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn recovery_completion_and_restart_modal_visibility() {
+        use super::*;
+        let ctx = egui::Context::default();
+        let root = temporary_dir("recovery-ui");
+        let mut app = fixture_app(&ctx, &root);
         app.lifetime.dismiss();
         app.update_sender
             .send(UpdateEvent::Recovered(Err("journal changed".into())))
@@ -2785,6 +3195,60 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
     use std::sync::{mpsc, Arc};
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+    /// "Installed version" names the build the way today's app does (ui.py
+    /// `_build_identity`): manifest, then the checkout's HEAD, then the launcher's variable.
+    #[test]
+    fn installed_version_reads_the_manifest_then_the_checkout_head() {
+        use super::build_identity;
+        let root = temporary_dir("identity");
+        assert_eq!(build_identity(Some(&root), None), None);
+        assert_eq!(
+            build_identity(Some(&root), Some("0.4.7")).as_deref(),
+            Some("0.4.7")
+        );
+        // A source checkout on a branch, the ref packed.
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::write(root.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::write(
+            root.join(".git/packed-refs"),
+            "# pack-refs\n0579bcd12aaaabbbbccccddddeeeeffff0000111 refs/heads/main\n",
+        )
+        .unwrap();
+        assert_eq!(
+            build_identity(Some(&root), None).as_deref(),
+            Some("0579bcd1 (source checkout)")
+        );
+        // A loose ref wins over the packed one.
+        fs::create_dir_all(root.join(".git/refs/heads")).unwrap();
+        fs::write(root.join(".git/refs/heads/main"), "83dd9c65b0000\n").unwrap();
+        assert_eq!(
+            build_identity(Some(&root), Some("0.4.7")).as_deref(),
+            Some("83dd9c65 (source checkout)")
+        );
+        // A worktree: `.git` is a file naming its git dir; detached HEAD.
+        let wt = root.join("wt");
+        fs::create_dir_all(root.join("gitdirs/wt")).unwrap();
+        fs::create_dir_all(&wt).unwrap();
+        fs::write(wt.join(".git"), "gitdir: ../gitdirs/wt\n").unwrap();
+        fs::write(root.join("gitdirs/wt/HEAD"), "c17dea1d7abc\n").unwrap();
+        assert_eq!(
+            build_identity(Some(&wt), None).as_deref(),
+            Some("c17dea1d (source checkout)")
+        );
+        // A packaged release: its manifest wins over the checkout.
+        fs::create_dir_all(root.join("packaging")).unwrap();
+        fs::write(
+            root.join("packaging/release-manifest.json"),
+            r#"{"identity":{"version":"0.4.15","source_revision":"afa61f7c0123"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            build_identity(Some(&root), None).as_deref(),
+            Some("0.4.15 afa61f7c")
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
 
     fn temporary_dir(label: &str) -> std::path::PathBuf {
         let stamp = SystemTime::now()

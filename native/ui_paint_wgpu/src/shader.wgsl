@@ -58,6 +58,14 @@ fn rounded_box(p: vec2<f32>, half_size: vec2<f32>, r: f32) -> f32 {
 @fragment
 fn fs_solid(v: VsOut) -> @location(0) vec4<f32> {
     let mode = v.shape.z;
+    if (mode > 2.5) {
+        // Anti-aliased line (today's ui.py aa_line.frag.glsl): coverage by distance.
+        let cov = clamp(v.shape.x + 0.5 - abs(v.local.x), 0.0, 1.0);
+        if (cov <= 0.0) {
+            discard;
+        }
+        return vec4<f32>(v.color.rgb, v.color.a * cov);
+    }
     if (mode > 1.5) {
         let period = v.dash.y + v.dash.z;
         if (v.dash.z > 0.0 && period > 0.0) {
@@ -88,5 +96,20 @@ fn fs_solid(v: VsOut) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_image(v: VsOut) -> @location(0) vec4<f32> {
-    return textureSample(tex, samp, v.uv) * v.color;
+    var c = textureSample(tex, samp, v.uv) * v.color;
+    // Icon tone (MEASURED narwhal3d icon_tone.frag.glsl, display-referred target):
+    // shape.z carries the draw-list IMAGE flags, TONE 1 / DARK 2 / UNAVAILABLE 4.
+    let flags = u32(v.shape.z + 0.5);
+    if (flags & 1u) != 0u {
+        let unavailable = (flags & 4u) != 0u;
+        if (flags & 2u) != 0u {
+            c = vec4<f32>(clamp((c.rgb * 1.08 - 0.5) * 1.08 + 0.5, vec3<f32>(0.0), vec3<f32>(1.0)), c.a);
+        } else if unavailable {
+            c = vec4<f32>(vec3<f32>(dot(c.rgb, vec3<f32>(0.2126, 0.7152, 0.0722))), c.a);
+        }
+        if unavailable {
+            c.a = c.a * 0.35;
+        }
+    }
+    return c;
 }

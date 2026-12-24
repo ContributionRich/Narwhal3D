@@ -2,7 +2,7 @@
 
 Requires NARWHAL_GEOMETRY_CORE to name the library under test; never discovers a
 packaged substitute or skips an unavailable core. Python here only orchestrates
-native/OCP calls and reuses the independent OCP acceptance oracle. This is not a
+native calls and reuses the independent native acceptance oracle. This is not a
 cross-version migration test: unversioned recipes may differ on older backends.
 """
 import json
@@ -36,7 +36,7 @@ def validate(shape, before, kind, index, label, expected=None):
     cutter = oracle.translated_sphere((10.0, 5.0, 16.0), 0.2)
     cut = ob.boolean(shape, cutter, "DIFFERENCE")
     assert ob.is_airtight(cut), f"{label}: downstream cut is not airtight"
-    assert oracle.BRepAlgoAPI_Check(oracle.ocp(cut)).IsValid(), f"{label}: downstream cut is invalid"
+    assert oracle.check_valid(cut), f"{label}: downstream cut is invalid"
     assert "SPHERE" in ob.face_types(cut), f"{label}: downstream spherical face missing"
     measurements = {"volume": ob.volume(shape), "cut_volume": ob.volume(cut)}
     assert 0.0 < measurements["cut_volume"] < measurements["volume"], (

@@ -120,6 +120,36 @@ fn round_trip_fixture_fragment() {
     assert_eq!(dec_reply["document"], expected);
 }
 
+/// Extra top-level keys (the native host's lossless payload) travel beside the format's
+/// own and never replace one of them.
+#[test]
+fn extra_keys_travel_and_reserved_keys_are_refused() {
+    let expected = fixture_payload();
+    let tables = || {
+        (
+            expected["objects"].clone(),
+            expected["layers"].clone(),
+            expected["materials"].clone(),
+            expected["groups"].clone(),
+        )
+    };
+    let mut extra = serde_json::Map::new();
+    extra.insert("narwhal".into(), json!("payload"));
+    let (o, l, m, g) = tables();
+    let text = clipboard_envelope::encode_envelope_with(o, l, m, g, extra).expect("encode");
+    let mut decoded = decode_envelope(&text).expect("decode");
+    assert_eq!(decoded["narwhal"], "payload");
+    decoded.as_object_mut().unwrap().remove("narwhal");
+    assert_eq!(decoded, expected, "the format's own keys unchanged");
+    for key in ["format", "objects", "version"] {
+        let mut extra = serde_json::Map::new();
+        extra.insert(key.into(), json!(2));
+        let (o, l, m, g) = tables();
+        let e = clipboard_envelope::encode_envelope_with(o, l, m, g, extra).unwrap_err();
+        assert_eq!(e.code, "reserved_key", "{key}");
+    }
+}
+
 #[test]
 fn wrong_prefix_is_refused_by_name() {
     for bad in [

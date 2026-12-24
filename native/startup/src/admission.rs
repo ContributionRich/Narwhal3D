@@ -36,7 +36,7 @@ pub struct Core {
     pub development_slots: Option<&'static str>,
 }
 
-/// Exports bound by the pure-core adapters and probed by `launch/check_native.py`.
+/// Exports bound by the pure-core adapters. `launch/check_native.py` also calls most of them.
 pub const PURE_EXPORTS: &[&str] = &[
     "narwhal_pure_core_interpolate_helper_v1",
     "narwhal_pure_core_interpolate",
@@ -73,6 +73,8 @@ pub const PURE_EXPORTS: &[&str] = &[
     "narwhal_pure_core_nearest_on_nurbs",
     "narwhal_pure_core_nearest_on_callbacks_v1",
     "narwhal_pure_core_nearest_on_curve_record",
+    "narwhal_pure_core_nearest_primitive_target_v1",
+    "narwhal_pure_core_nearest_accept_v1",
     "narwhal_pure_core_options_abi",
     "narwhal_pure_core_options_resolve",
     "narwhal_pure_core_options_prompt",
@@ -97,10 +99,22 @@ pub const PURE_EXPORTS: &[&str] = &[
     "narwhal_pure_core_angle_between_v1",
     "narwhal_pure_core_surface_grid",
     "narwhal_pure_core_surface_display_params",
-    "narwhal_pure_core_sweep_rail_stations_v1",
+    "narwhal_pure_core_sweep_style_v1",
+    "narwhal_pure_core_sweep1_route_v1",
+    "narwhal_pure_core_sweep_pipe_plan_v1",
+    "narwhal_pure_core_sweep_pipe_circle_v1",
+    "narwhal_pure_core_sweep_transforms_v1",
     "narwhal_pure_core_sweep1_frames_v1",
     "narwhal_pure_core_sweep2_frames_v1",
     "narwhal_pure_core_conic_net_v1",
+    "narwhal_pure_core_curve_input_reference_v1",
+    "narwhal_pure_core_curve_input_segment_v1",
+    "narwhal_pure_core_curve_input_edge_owner_v1",
+    "narwhal_pure_core_curve_input_edge_source_v1",
+    "narwhal_pure_core_curve_input_edge_v1",
+    "narwhal_pure_core_curve_input_pick_v1",
+    "narwhal_pure_core_curve_input_observe_v1",
+    "narwhal_pure_core_curve_input_order_v1",
 ];
 
 /// `narwhal3d/native_selection.py` `_REQUIRED_EXPORTS`, in the same order.
@@ -133,7 +147,9 @@ pub const SELECTION_EXPORTS: &[&str] = &[
     "narwhal_subobject_pick_part_v1",
     "narwhal_subobject_nearest_polyline_v1",
     "narwhal_subobject_toggle_v1",
-    "narwhal_occlusion_ray_f64",
+    "narwhal_pick_hits_v1",
+    "narwhal_pick_padded_bounds_f64",
+    "narwhal_pick_crossing_touched_v1",
     "narwhal_triangle_bvh_build_f64",
     "narwhal_triangle_bvh_ray_cast_f64",
     "narwhal_triangle_bvh_free",
@@ -496,6 +512,16 @@ mod tests {
             pure.extend(quoted_names(&text, "narwhal_pure_core_"));
         }
         pure.remove(PURE.abi_symbol);
+        // This launcher alone requires the sweep planning and curve input rules: no Python
+        // probe repeats them.
+        for rules_file in [
+            "native/pure_core/src/sweep_plan.rs",
+            "native/pure_core/src/curve_input.rs",
+        ] {
+            let rules = fs::read_to_string(repository().join(rules_file)).unwrap();
+            let exported = rules.split("extern \"C\" fn ").skip(1);
+            pure.extend(exported.map(|rest| rest.split('(').next().unwrap().to_owned()));
+        }
         assert_eq!(set(PURE_EXPORTS), pure);
         for (path, constant, core) in [
             ("narwhal3d/native_pure.py", "_ABI_VERSION = ", PURE),

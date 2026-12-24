@@ -2,16 +2,18 @@
 
 This page is written for **AI coding agents** and for people who want to point one at this
 repository. Everything an agent needs to pick a task, set up, change code and prove the change is
-here or linked from here. If you are an agent: read this page completely before editing anything. **There is no general Rust-only blocker: use Rust for portable logic and keep necessary host/FFI glue small. Claim a ready issue and proceed; do not wait for a routine maintainer reply.**
+here or linked from here. If you are an agent: read this page completely before editing anything. **All new work targets the Rust native host (`native/narwhal_host` and the shared crates under `native/`). Do not add new Python or Blender-host code. Claim a ready issue and proceed; do not wait for a routine maintainer reply.**
 
 ## 1. What Narwhal 3D is
 
 Narwhal 3D is free, GPL-licensed CAD for exact curves, surfaces and solids, built for people who
-make real, physical objects. It runs inside a patched Blender runtime, but Blender is only the host
-window and event loop. The pieces:
+make real, physical objects. The application is moving to a Rust native host (`native/narwhal_host`);
+the earlier Python application that runs inside a patched Blender runtime is being retired and accepts
+only removals. The table below still lists the Python pieces so you can find and retire them:
 
 | Piece | Where | Role |
 |---|---|---|
+| **Native host (target)** | `native/narwhal_host/` (Rust) with `native/host_document`, `native/command_core`, `native/geometry_core` and the other crates | The application all new work goes into: window, viewports, commands, document, exact geometry through OCCT |
 | Application package | `narwhal3d/` (Python) | Commands, document model, UI glue, file I/O |
 | Commands | `narwhal3d/commands.py` (`Command` class, registry `_build_registry()`), `solid_commands.py`, `surface_commands.py`, `display_commands.py`, `import_commands.py` | Prompt-driven commands and their options |
 | Exact geometry | OpenCASCADE (OCCT) via `narwhal3d/kernel/occt_backend.py`; openNURBS documents via `rhino3dm` | The geometry that gets saved, measured and manufactured |
@@ -41,9 +43,9 @@ Feature status lives in [`STATUS.md`](../STATUS.md) and [`docs/gaps.md`](gaps.md
    seen fail is not a test.
 7. **Never weaken or delete an existing test to make something pass.** If a test blocks you, explain
    in the pull request which of the two is wrong and why.
-8. **Rust first; actively replace Python.** New computation, parsing, picking, searching, iteration,
-   state policy and computational test engines belong in `native/`. New Python requires a concrete
-   Blender/UI/ctypes/kernel-host API reason. Do not add duplicate Python solvers, parsers or silent
+8. **Native host only; actively replace Python.** Features, fixes, computation, parsing, picking,
+   searching, state policy and tests belong in the native host and its Rust crates under `native/`.
+   New Python or Blender-host code is not accepted. Do not add duplicate Python solvers, parsers or silent
    fallback/replay paths. Retire old implementations only after independent exact-answer/error,
    mutation, performance and platform qualification; retain backups locally, not public executable
    oracles. Qualify matching native libraries before activating changed ABI consumers. Preserve
@@ -214,4 +216,4 @@ Additional substantial work includes physical HTTP cancellation (#88), Windows M
 
 ### Copyable autonomous-agent assignment
 
-> Read CONTRIBUTING.md and docs/contributing-with-ai.md. Pick one unclaimed open agent-ready issue, state a bounded claim and test plan, then implement it on a branch without waiting for routine approval. Inspect current code first. Put portable logic and computational tests in Rust; use only necessary host/FFI glue. Add independent expectations, observe a real mutation fail, restore green, preserve exact geometry and one Undo, and retire superseded Python only after equivalent coverage. Run focused checks first and report unavailable platform/host checks honestly. Open a focused PR or a clearly labeled draft with concrete completed work. Do not stop merely because new files or export/test registration are needed, and do not request keys/private data for an offline task. For a real safety/authority ambiguity, ask the specific question while completing independent in-scope work.
+> Read CONTRIBUTING.md and docs/contributing-with-ai.md. Pick one unclaimed open agent-ready issue, state a bounded claim and test plan, then implement it on a branch without waiting for routine approval. Inspect current code first. Implement it in the Rust native host with Rust tests; add no new Python or Blender-host code. Add independent expectations, observe a real mutation fail, restore green, preserve exact geometry and one Undo, and retire superseded Python only after equivalent coverage. Run focused checks first and report unavailable platform/host checks honestly. Open a focused PR or a clearly labeled draft with concrete completed work. Do not stop merely because new files or export/test registration are needed, and do not request keys/private data for an offline task. For a real safety/authority ambiguity, ask the specific question while completing independent in-scope work.

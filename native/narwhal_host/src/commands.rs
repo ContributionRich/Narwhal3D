@@ -30,7 +30,7 @@ fn boolean(op: &'static str, names: Vec<String>, delete_input: bool) -> Effect {
     }
 }
 
-pub const NATIVE_HOST_COMMANDS: [CommandId; 79] = [
+pub const NATIVE_HOST_COMMANDS: [CommandId; 80] = [
     CommandId::Point,
     CommandId::Hide,
     CommandId::Lock,
@@ -110,6 +110,7 @@ pub const NATIVE_HOST_COMMANDS: [CommandId; 79] = [
     CommandId::MoveEdge,
     CommandId::Sweep2,
     CommandId::EvaluateUVPt,
+    CommandId::MeshSphere,
 ];
 
 /// The named refusal for a catalog command the native host does not run yet.
@@ -119,56 +120,7 @@ pub const NOT_YET: &str = "not available in the native host yet";
 /// order. Exactly one row per refused entry: a new catalog command fails the coverage
 /// test until it is wired or listed here, and a wired one fails until its row is
 /// removed. Wiring these command families is the rest of #1303.
-pub const NATIVE_HOST_REFUSED: &[&str] = &[
-    "tweencurves",
-    "planethroughpt",
-    "projecttocplane",
-    "select",
-    "zoom",
-    "plan",
-    "seldup",
-    "selname",
-    "selid",
-    "selgroup",
-    "selkey",
-    "selvalue",
-    "selkeyvalue",
-    "sellayer",
-    "selbadobjects",
-    "selnonmanifold",
-    "showselected",
-    "unlockselected",
-    "rename",
-    "gumballalignment",
-    "setsnap",
-    "setortho",
-    "namedcplane",
-    "help",
-    "layer",
-    "optionsimport",
-    "optionsexport",
-    "setusertext",
-    "getusertext",
-    "setdocumentusertext",
-    "getdocumentusertext",
-    "grid",
-    "snapsize",
-    "tracepicture",
-    "blendcrv",
-    "projectosnap",
-    "snaptolocked",
-    "selshortcrv",
-    "selsmall",
-    "cageedit",
-    "incrementalsave",
-    "setlayertoobject",
-    "onelayeroff",
-    "matchlayer",
-    "sellayernumber",
-    "onelayeron",
-    "copytolayer",
-    "duplayer",
-];
+pub const NATIVE_HOST_REFUSED: &[&str] = &[];
 
 /// The named refusal for a catalog key, or `None` when the host runs it.
 pub fn refusal(key: &str) -> Option<&'static str> {
@@ -246,12 +198,19 @@ pub enum Effect {
     /// EvaluateUVPt: report the exact (u, v) at the picked point, optionally
     /// creating a point there (`create_point`) as one Undo step.
     EvaluateUVPt(EvaluateUvPtRequest),
+    /// MeshSphere (#1223): the validated centre, frame, radius and counts; the
+    /// exact mesh is built by `MeshSphereRequest::mesh` as it is performed.
+    MeshSphere(narwhal_command_core::mesh_sphere::MeshSphereRequest),
     Corner {
         chamfer: bool,
         request: narwhal_command_core::fillet::CornerRequest,
     },
     /// ArcBlend: two tangent arcs blending two curves (command_core's exact request).
     ArcBlend(narwhal_command_core::arc_blend::ArcBlendRequest),
+    /// ConvertToSingleSpans: exact single-span pieces for multi-span curves.
+    ConvertToSingleSpans(
+        narwhal_command_core::convert_to_single_spans::ConvertToSingleSpansRequest,
+    ),
     /// Object mode for the named objects (1 hidden, 2 locked).
     SetMode(Vec<String>, u8),
     /// Every object in mode `.0` back to normal (Show: 1, Unlock: 2).
@@ -373,9 +332,11 @@ impl Runner {
             native_polyline: true,
             ..Default::default()
         });
-        // EvaluateUVPt is registered ahead of the reference app's UI menu, so the
-        // measured registry dump has no row for it; the native catalog exposes it.
+        // EvaluateUVPt and MeshSphere are registered ahead of the reference app's UI
+        // menu, so the measured registry dump has no row for them; the native
+        // catalog exposes them.
         catalog.register(Provider::Commands, "EvaluateUVPt");
+        catalog.register(Provider::Commands, "MeshSphere");
         Self {
             catalog,
             active: None,
@@ -389,8 +350,18 @@ impl Runner {
         }
     }
 
+    /// The catalog to change (OptionsImport adds aliases).
+    pub fn catalog_mut(&mut self) -> &mut Catalog {
+        &mut self.catalog
+    }
+
     pub fn catalog(&self) -> &Catalog {
         &self.catalog
+    }
+
+    /// Replaces the command catalog (OptionsImport's atomic alias import).
+    pub fn set_catalog(&mut self, catalog: Catalog) {
+        self.catalog = catalog;
     }
 
     pub fn active_name(&self) -> Option<&str> {
@@ -463,6 +434,27 @@ impl Runner {
         self.active.as_ref()?.session.array_preview_offsets()
     }
 
+    /// Offset's live request at the side prompt (`Session::offset_preview_request`).
+    pub fn offset_preview_request(
+        &self,
+        at: [f64; 3],
+    ) -> Option<narwhal_command_core::offset::OffsetRequest> {
+        let a = self.active.as_ref()?;
+        if a.effect.is_some() {
+            return None;
+        }
+        a.session.offset_preview_request(at)
+    }
+
+    /// The axis the current point step is constrained to (`Session::axis_constraint`).
+    pub fn axis_constraint(&self) -> Option<([f64; 3], [f64; 3])> {
+        let a = self.active.as_ref()?;
+        if a.effect.is_some() {
+            return None;
+        }
+        a.session.axis_constraint()
+    }
+
     /// Display-only wireframe preview for an optional cursor (`None` when outside a viewport).
     pub fn dynamic_preview(&self, at: Option<[f64; 3]>) -> Option<Vec<Vec<[f64; 3]>>> {
         self.active.as_ref()?.session.dynamic_preview(at)
@@ -476,22 +468,78 @@ impl Runner {
             .unwrap_or_default()
     }
 
-    /// Command names starting with `prefix` (case-insensitive), sorted: completion rows.
+    /// The autocomplete list for what is typed at an idle prompt, as today's
+    /// `ui._completion_names_for` builds it: every command name plus each implemented
+    /// alias that is not already a name, sorted; then `cmdbar.completion_lists` -- the
+    /// exact-prefix matches, an empty string standing for the blank-line divider (only
+    /// when both groups are non-empty), then the inexact (fuzzy) matches, both ranked
+    /// by pure_core `command_search`. A lone match equal to what is typed is no list.
     pub fn completions(&self, prefix: &str, limit: usize) -> Vec<String> {
-        let p = prefix.trim().to_lowercase();
-        if p.is_empty() {
+        let typed = prefix.trim();
+        if typed.is_empty() {
             return Vec::new();
         }
         let mut names: Vec<String> = self
             .catalog
             .entries()
             .iter()
-            .filter(|e| e.key.starts_with(&p))
             .map(|e| e.name.clone())
             .collect();
-        names.sort_by_key(|n| (n.len(), n.to_lowercase()));
-        names.truncate(limit);
-        names
+        // The host-run commands are today's commands too (`COMMANDS`); Options is not.
+        for n in crate::app::HOST_RUN_COMMANDS {
+            if !crate::app::TOOLBAR_ONLY_KEYS.contains(&n.to_lowercase().as_str())
+                && !names.iter().any(|m| m.eq_ignore_ascii_case(n))
+            {
+                names.push(n.to_string());
+            }
+        }
+        // Native extras (SelWindow, SelCrossing, Dim*, Hatch, Text, ...) stay offered:
+        // native-only commands are never dropped for parity.
+        let have: std::collections::HashSet<String> =
+            names.iter().map(|n| n.to_lowercase()).collect();
+        for a in self.catalog.aliases() {
+            if self.catalog.alias_implemented(a) && !have.contains(&a.name.to_lowercase()) {
+                names.push(a.name.clone());
+            }
+        }
+        names.sort();
+        let concat: Vec<u8> = names.iter().flat_map(|n| n.bytes()).collect();
+        let lens: Vec<i64> = names.iter().map(|n| n.len() as i64).collect();
+        let usage = vec![0i64; names.len()];
+        let mut out = vec![0u64; names.len()];
+        let (mut exact, mut count) = (0u64, 0u64);
+        // SAFETY: every span is a live, correctly sized local buffer; none overlap.
+        let status = unsafe {
+            narwhal_pure_core::command_search::narwhal_pure_core_command_fuzzy(
+                typed.as_ptr(),
+                typed.len(),
+                concat.as_ptr(),
+                concat.len(),
+                lens.as_ptr(),
+                usage.as_ptr(),
+                lens.len(),
+                out.as_mut_ptr(),
+                out.len(),
+                &mut exact,
+                &mut count,
+            )
+        };
+        if status != 0 {
+            return Vec::new();
+        }
+        let (exact, count) = (exact as usize, count as usize);
+        if count == 1 && names[out[0] as usize].eq_ignore_ascii_case(typed) {
+            return Vec::new();
+        }
+        let mut rows = Vec::with_capacity(count + 1);
+        for (k, &i) in out[..count].iter().enumerate() {
+            if k == exact && exact > 0 {
+                rows.push(String::new());
+            }
+            rows.push(names[i as usize].clone());
+        }
+        rows.truncate(limit);
+        rows
     }
 
     /// The command a typed name resolves to (Tab / Enter at an idle prompt).
@@ -556,7 +604,11 @@ impl Runner {
         if narwhal_command_core::primitives::owns(id) {
             session = session.enable_primitive_modes();
         }
-        if let Some(&(_, [r, h])) = self.sticky.iter().find(|(c, _)| *c == id) {
+        let remembered = self.sticky.iter().find(|(c, _)| *c == id).map(|&(_, v)| v);
+        // MEASURED `CircleCmd._sticky_defaults = {1: 1.0}`: this host supplies Circle's
+        // Enter default (first use 1.0).
+        let first = (id == CommandId::Circle).then_some([1.0, 0.0]);
+        if let Some([r, h]) = remembered.or(first) {
             if let Ok(s) = session.set_primitive_sticky(r, h) {
                 session = s;
             }
@@ -591,6 +643,7 @@ impl Runner {
                 a.remember = match &e.payload {
                     Payload::CreatePrimitive(r) => r.sticky,
                     Payload::CreateCylinder(_, r, h, _) => Some([*r, *h]),
+                    Payload::CreateCircle(..) => a.session.circle_remembers().map(|r| [r, 0.0]),
                     _ => None,
                 };
                 step.effect = match e.payload {
@@ -697,6 +750,9 @@ impl Runner {
                         request,
                     }),
                     Payload::CreateArcBlend(request) => Some(Effect::ArcBlend(request)),
+                    Payload::ConvertToSingleSpans(request) => {
+                        Some(Effect::ConvertToSingleSpans(request))
+                    }
                     Payload::ExtrudeCrv(r) => Some(Effect::ExtrudeCrv(r)),
                     Payload::Extrude(r) => Some(Effect::Extrude(r)),
                     Payload::CreateRevolve(r) => Some(Effect::Revolve(r)),
@@ -724,6 +780,7 @@ impl Runner {
                         chamfer: true,
                         bevel,
                     }),
+                    Payload::CreateMeshSphere(request) => Some(Effect::MeshSphere(request)),
                     Payload::TranslateObjects(n, v) => Some(Effect::Move(n, v)),
                     Payload::CopyObjects(n, v) => Some(Effect::Copy(n, v)),
                     Payload::BooleanUnion {
@@ -827,12 +884,17 @@ impl Runner {
         step
     }
 
-    /// The curve the running command needs next as exact data (Divide and Extend ask
-    /// for the selected curves' NURBS forms), if any.
+    /// The curve the running command needs next as exact data (Divide, Extend and
+    /// ConvertToSingleSpans ask for the selected curves' NURBS forms), if any.
     pub fn wanted_curve(&self) -> Option<String> {
         let a = self.active.as_ref()?;
         if a.effect.is_some() {
             return None;
+        }
+        if let Ok(st) = a.session.convert_to_single_spans_state() {
+            if st.role == narwhal_command_core::convert_to_single_spans::ROLE_CURVES {
+                return st.names.get(st.curve_count).cloned();
+            }
         }
         let st = a.session.divide_state().ok()?;
         (st.role == narwhal_command_core::divide::ROLE_CURVES)
@@ -1140,6 +1202,89 @@ mod tests {
         }
     }
 
+    /// A four-span cubic (see the pure_core `single_span` tests): the wavy chain the
+    /// conversion must split into four spans.
+    fn four_span_cubic(name: &str) -> narwhal_command_core::curve_input::CurveData {
+        narwhal_command_core::curve_input::CurveData::new(
+            name,
+            0,
+            3,
+            0,
+            &[0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0, 4.0],
+            &[
+                0.0, 0.0, 0.0, 1.0, 1.0, 4.0, 0.0, 1.0, 2.0, -2.0, 0.0, 1.0, 3.0, 5.0, 0.0, 1.0,
+                4.0, -1.0, 0.0, 1.0, 5.0, 3.0, 0.0, 1.0, 6.0, 0.0, 0.0, 1.0,
+            ],
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn convert_to_single_spans_feeds_the_curve_and_plans_every_span() {
+        let mut r = Runner::new();
+        r.selection = vec!["c1".into()];
+        r.start_native(CommandId::ConvertToSingleSpans, "ConvertToSingleSpans")
+            .expect("a named command always starts");
+        assert_eq!(r.active_name(), Some("ConvertToSingleSpans"));
+        // The preselection filled the object step; the session now asks for the curve.
+        assert_eq!(r.wanted_curve().as_deref(), Some("c1"));
+        let s = r.feed_curve(four_span_cubic("c1"));
+        match s.effect {
+            Some(Effect::ConvertToSingleSpans(req)) => {
+                assert_eq!(req.names, ["c1"]);
+                assert_eq!(req.spans, [4]);
+                assert_eq!(req.curves.len(), 4);
+                for c in &req.curves {
+                    assert_eq!(c.degree(), 3, "the same degree");
+                    assert_eq!(c.cvs().len() / 4, 4, "degree + 1 CVs");
+                }
+                assert!(!req.delete_input, "the input is kept by default");
+                assert!(req.unchanged.is_empty());
+            }
+            other => panic!("expected a ConvertToSingleSpans effect, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn convert_to_single_spans_delete_input_option_reaches_the_request() {
+        let mut r = Runner::new();
+        r.start_native(CommandId::ConvertToSingleSpans, "ConvertToSingleSpans");
+        // Toggle DeleteInput at the selection step, then state the curve.
+        r.feed(Input::Text("DeleteInput"));
+        r.feed(Input::Text("c1"));
+        r.feed(Input::Enter);
+        assert_eq!(r.wanted_curve().as_deref(), Some("c1"));
+        let s = r.feed_curve(four_span_cubic("c1"));
+        match s.effect {
+            Some(Effect::ConvertToSingleSpans(req)) => assert!(req.delete_input),
+            other => panic!("expected a ConvertToSingleSpans effect, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn convert_to_single_spans_reports_an_already_single_span_curve() {
+        let line = narwhal_command_core::curve_input::CurveData::new(
+            "l",
+            0,
+            1,
+            0,
+            &[0.0, 1.0],
+            &[0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0],
+        )
+        .unwrap();
+        let mut r = Runner::new();
+        r.selection = vec!["l".into()];
+        r.start_native(CommandId::ConvertToSingleSpans, "ConvertToSingleSpans");
+        assert_eq!(r.wanted_curve().as_deref(), Some("l"));
+        let s = r.feed_curve(line);
+        assert!(s.effect.is_none(), "nothing to convert");
+        assert!(
+            s.messages.iter().any(|m| m.contains("already single span")),
+            "{:?}",
+            s.messages
+        );
+    }
+
     /// Runs on some host path other than a `command_core` session: the app's own
     /// dispatcher (`HOST_RUN_COMMANDS`, chrome keys) or the selection policy.
     fn runs_in_the_app(e: &narwhal_command_core::catalog::Entry) -> bool {
@@ -1221,7 +1366,8 @@ mod tests {
             .filter(|e| matches!(e.executor, Executor::HostCompatibility) && !runs_in_the_app(e))
             .map(|e| (e.name.clone(), e.key.clone()))
             .collect();
-        assert!(!refused.is_empty());
+        // #1303 slices A-C wired every one: the refused set is exactly the listed one.
+        assert_eq!(refused.len(), NATIVE_HOST_REFUSED.len(), "{refused:?}");
         for (name, key) in refused {
             let mut r = Runner::new();
             let before = r.revision;
@@ -1254,6 +1400,44 @@ mod tests {
             }
             other => panic!("expected an EvaluateUVPt effect, got {other:?}"),
         }
+    }
+
+    /// MeshSphere (#1223) runs its session and emits the mesh request; a zero
+    /// radius changes nothing and names the radius.
+    #[test]
+    fn mesh_sphere_emits_its_effect_and_refuses_zero_radius() {
+        let mut r = Runner::new();
+        r.start("MeshSphere").expect("catalogued");
+        assert_eq!(r.active_name(), Some("MeshSphere"));
+        r.feed(Input::Text("1,2,3"));
+        r.feed(Input::Text("2.5"));
+        r.feed(Input::Text("4"));
+        let s = r.feed(Input::Text("8"));
+        match s.effect {
+            Some(Effect::MeshSphere(req)) => {
+                assert_eq!(req.center, [1.0, 2.0, 3.0]);
+                assert_eq!(req.radius, 2.5);
+                assert_eq!(req.vertical_count, 4);
+                assert_eq!(req.around_count, 8);
+            }
+            other => panic!("expected a MeshSphere effect, got {other:?}"),
+        }
+
+        let mut r = Runner::new();
+        r.start("MeshSphere").unwrap();
+        r.feed(Input::Text("0,0,0"));
+        r.feed(Input::Text("0"));
+        r.feed(Input::Text("4"));
+        let s = r.feed(Input::Text("8"));
+        assert_eq!(s.effect, None);
+        assert!(
+            s.messages
+                .iter()
+                .any(|m| m.contains("radius must be positive")),
+            "messages: {:?}",
+            s.messages
+        );
+        assert_eq!(r.active_name(), None);
     }
 
     #[test]

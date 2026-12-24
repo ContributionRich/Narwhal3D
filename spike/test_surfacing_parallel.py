@@ -170,7 +170,7 @@ class SweepTests(unittest.TestCase):
         # Four unequal linear-radius sections, independently constructed.
         sections=[]
         for t in [0.,.3,.7,1.]:
-            anchor=[6*t*t-2*t*t*t, 3*t*t-4*t*t*t, 9*t]; radius=1.+t
+            anchor=[6*t*t - 2*t*t*t, 3*t*t - 4*t*t*t, 9*t]; radius=1.+t
             q=copy.deepcopy(s[0])
             q['poles']=[anchor,[anchor[0]+radius,anchor[1],anchor[2]],
                        [anchor[0]+radius,anchor[1]+radius,anchor[2]]]

@@ -280,7 +280,7 @@ Create stable services for resource discovery, user directories, file associatio
 3. Move custom drawing and accessibility semantics behind native interfaces.
 4. Move frame-critical viewport/event paths.
 5. Move command orchestration after behavior is fully covered.
-6. Retain Python for tests, build tooling, and prototypes where useful.
+6. Contribute to the native host only: new features, fixes and tests are Rust; Python and Blender-host code accept removals only, and tests and tooling move to Rust as well.
 
 ### Exit criteria
 

@@ -15,6 +15,23 @@ pub const DEFAULT_BINTOOLS_FORMAT: u32 = 4;
 #[cfg(has_geometry_core)]
 mod sys {
     extern "C" {
+        pub fn narwhal_geometry_core_shape_from_brep_data_v1(
+            input: *const u8,
+            input_length: usize,
+            tolerance: f64,
+            analytic_tolerance: f64,
+            output: *mut u8,
+            capacity: usize,
+            report: *mut f64,
+            detail: *mut u8,
+            detail_capacity: usize,
+        ) -> i64;
+        pub fn narwhal_geometry_core_edge_face_counts_v1(
+            input: *const u8,
+            length: usize,
+            output: *mut u32,
+            capacity: usize,
+        ) -> i64;
         pub fn narwhal_geometry_core_shape_summary_v1(
             input: *const u8,
             length: usize,
@@ -947,6 +964,94 @@ pub fn exact_shape_from_nhf2(nhf2: &[u8], tolerance: f64) -> Result<Vec<u8>> {
 }
 #[cfg(not(has_geometry_core))]
 pub fn exact_shape_from_nhf2(_: &[u8], _: f64) -> Result<Vec<u8>> {
+    Err(Error::new(NOT_BUILT))
+}
+
+/// `occt_backend.shape_from_brep_data` (geometry_core shape_from_brep_data_v1): a foreign
+/// brep's own faces and edges (`bridge.brep_data` JSON) as one OCCT shape, each face's
+/// NURBS recognised as the analytic surface it is within `analytic_tolerance`. Returns the
+/// BinTools bytes and whether the result is a solid checked airtight.
+#[cfg(has_geometry_core)]
+pub fn shape_from_brep_data(
+    json: &[u8],
+    tolerance: f64,
+    analytic_tolerance: f64,
+) -> Result<(Vec<u8>, bool)> {
+    let mut report = [0f64; 2];
+    let mut detail = vec![0u8; 1024];
+    let call = |o: *mut u8, c: usize, r: &mut [f64; 2], d: &mut [u8]| unsafe {
+        sys::narwhal_geometry_core_shape_from_brep_data_v1(
+            json.as_ptr(),
+            json.len(),
+            tolerance,
+            analytic_tolerance,
+            o,
+            c,
+            r.as_mut_ptr(),
+            d.as_mut_ptr(),
+            d.len(),
+        )
+    };
+    let refused = |k: i64, d: &[u8]| {
+        let end = d.iter().position(|&b| b == 0).unwrap_or(d.len());
+        let msg = String::from_utf8_lossy(&d[..end]).into_owned();
+        Error::new(if msg.is_empty() {
+            format!("brep conversion: geometry-core failure {k}")
+        } else {
+            msg
+        })
+    };
+    let n = call(std::ptr::null_mut(), 0, &mut report, &mut detail);
+    if n <= 0 {
+        return Err(refused(n, &detail));
+    }
+    let mut out = vec![0u8; n as usize];
+    let k = call(out.as_mut_ptr(), out.len(), &mut report, &mut detail);
+    if k <= 0 || k as usize > out.len() {
+        return Err(refused(k, &detail));
+    }
+    out.truncate(k as usize);
+    Ok((out, report[0] == 1.0))
+}
+#[cfg(not(has_geometry_core))]
+pub fn shape_from_brep_data(_: &[u8], _: f64, _: f64) -> Result<(Vec<u8>, bool)> {
+    Err(Error::new(NOT_BUILT))
+}
+
+/// How many distinct faces use each unique edge of an exact shape (geometry_core
+/// `edge_face_counts_v1`, measured by OCCT on the exact topology, never a mesh).
+#[cfg(has_geometry_core)]
+pub fn edge_face_counts(bintools: &[u8]) -> Result<Vec<u32>> {
+    let n = unsafe {
+        sys::narwhal_geometry_core_edge_face_counts_v1(
+            bintools.as_ptr(),
+            bintools.len(),
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if n < 0 {
+        return Err(Error::new(format!("edge faces: geometry-core failure {n}")));
+    }
+    let mut out = vec![0u32; n as usize];
+    if out.is_empty() {
+        return Ok(out);
+    }
+    let k = unsafe {
+        sys::narwhal_geometry_core_edge_face_counts_v1(
+            bintools.as_ptr(),
+            bintools.len(),
+            out.as_mut_ptr(),
+            out.len(),
+        )
+    };
+    if k != n {
+        return Err(Error::new(format!("edge faces: geometry-core failure {k}")));
+    }
+    Ok(out)
+}
+#[cfg(not(has_geometry_core))]
+pub fn edge_face_counts(_: &[u8]) -> Result<Vec<u32>> {
     Err(Error::new(NOT_BUILT))
 }
 

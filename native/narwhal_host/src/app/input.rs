@@ -36,18 +36,24 @@ impl App {
         if let Some(name) = self.runner.active_name() {
             return Some(name.to_string());
         }
-        let waiting = self.doc_prompt.is_some()
-            || self.prop_prompt.is_some()
-            || self.renaming.is_some()
-            || self.inserting.is_some()
-            || self.picturing.is_some()
-            || self.picture_wait
-            || self.annotating.is_some()
-            || self.tooling.is_some()
-            || self.gum_typed.is_some()
-            || self.gum_menu.strength_prompt
-            || self.sel_rect_cmd.is_some();
-        waiting.then(|| "a prompt".to_string())
+        let flags = [
+            ("doc_prompt", self.doc_prompt.is_some()),
+            ("prop_prompt", self.prop_prompt.is_some()),
+            ("renaming", self.renaming.is_some()),
+            ("inserting", self.inserting.is_some()),
+            ("picturing", self.picturing.is_some()),
+            ("picture_wait", self.picture_wait),
+            ("annotating", self.annotating.is_some()),
+            ("tooling", self.tooling.is_some()),
+            ("gum_typed", self.gum_typed.is_some()),
+            ("gum_strength", self.gum_menu.strength_prompt),
+            ("sel_rect_cmd", self.sel_rect_cmd.is_some()),
+            ("pick_for", self.pick_for.is_some()),
+        ];
+        flags
+            .iter()
+            .find(|f| f.1)
+            .map(|f| format!("a prompt ({})", f.0))
     }
 
     /// An application shortcut, or `None` when the key is not one (or is the command
@@ -59,10 +65,34 @@ impl App {
         if self.text_field_focused() || !self.hud.cmd.preedit().is_empty() || self.popup_open() {
             return None;
         }
+        // An open menubar menu is modal (Blender's menus): it swallows every global
+        // shortcut (MEASURED edge-hunt keys menus_open 09: File open, Ctrl+S opened no
+        // Save in today's app). The menu's own key handling in `App::key` takes it.
+        if self
+            .hud
+            .chrome
+            .as_ref()
+            .is_some_and(|c| c.open_menu().is_some())
+        {
+            return None;
+        }
         // Ctrl+M: maximize or restore the active viewport (a view change; it may run
         // during a command).
         if key == "M" && mods == narwhal_ui_core::keymap_policy::MOD_CTRL {
             return Some(self.toggle_maximize());
+        }
+        // Ctrl+A on an empty, idle command line selects every object (the SelAll
+        // shortcut); with text on the line it stays the line's select-all-text.
+        if key == "A"
+            && mods == narwhal_ui_core::keymap_policy::MOD_CTRL
+            && self.hud.cmd.text().is_empty()
+            && self.busy().is_none()
+        {
+            let mut c = self.run_name("SelAll");
+            self.sync();
+            c.redraw = true;
+            c.upload = true;
+            return Some(c);
         }
         let command = if key == "F9" && mods == 0 {
             "Snap"
@@ -73,9 +103,26 @@ impl App {
             command,
             "Ortho" | "Snap" | "Planar" | "Gumball" | "DisableOsnap"
         ) {
+            // MEASURED today: F8 runs Ortho, whose help line shows first; F9 runs the
+            // Snap command the same way (commands.SnapCmd, a Command with a description).
+            if command == "Ortho" || command == "Snap" {
+                if let Some(help) = crate::help_lines::help_line(command) {
+                    self.hud.cmd.message(help);
+                }
+            }
             let c = self.mode_command(command)?;
             self.sync();
             return Some(c);
+        }
+        // MEASURED today (mouse_qa selection/delete_key 06-07): a clicked Gumball handle's
+        // waiting "Distance" value does not hold Delete back -- on an empty line, Delete
+        // drops that value prompt and deletes the selection.
+        if command == "Delete" && self.hud.cmd.text().is_empty() && !self.scene.selected.is_empty()
+        {
+            let typed = self.gum_typed.take();
+            if typed.is_some() && self.busy().is_some() {
+                self.gum_typed = typed;
+            }
         }
         let idle_line = self.hud.cmd.text().is_empty() && self.busy().is_none();
         if let Some(c) = self.clipboard_shortcut(command, idle_line) {
@@ -84,19 +131,40 @@ impl App {
         if LINE_OWNED.contains(&command) {
             return None;
         }
-        if command == "Delete" && (!idle_line || self.scene.selected.is_empty()) {
+        // MEASURED today (QA run6 lifecycle/empty_doc 06): with nothing selected the key
+        // still starts Delete, which asks for objects. Text on the line owns the key.
+        if command == "Delete" && !self.hud.cmd.text().is_empty() {
             return None;
         }
-        if let Some(what) = self.busy() {
-            // OURS: a shortcut never interrupts a running command or a waiting prompt.
-            self.hud
-                .cmd
-                .message(format!("{command}: finish or cancel {what} first (Esc)"));
+        if self.picture_wait {
+            // OURS: a file dialog is open; nothing starts behind it.
+            self.hud.cmd.message(format!(
+                "{command}: finish or cancel a prompt (picture_wait) first (Esc)"
+            ));
             self.sync();
             return Some(redraw());
         }
-        self.hud.cmd.message(format!("> {command}"));
+        // MEASURED today (narwhal3d/ui.py NARWHAL_OT_run_command -> AppState.start_command
+        // -> command_core Machine::start, which Creates over the active command with no
+        // log and no on_cancel; QA run8 keys/during_command 04-05): a shortcut starts its
+        // command in place of a running one, silently.
+        let mut guard = 0;
+        while self.busy().is_some() && guard < 4 {
+            self.hud.cmd.muted = true;
+            self.key(Key::Esc, 0, "");
+            self.hud.cmd.muted = false;
+            guard += 1;
+        }
+        // Today's app echoes no "> name" for a shortcut; the command's help line shows.
         let mut c = self.run_name(command);
+        // MEASURED today (command_core REPEAT carries the command NAME; QA run8
+        // keys/during_command 06): Space after "SetDisplayMode Wireframe" repeats
+        // SetDisplayMode, which asks for its mode.
+        if let Some((name, _)) = command.split_once(' ') {
+            if self.hud.cmd.last_command().is_some_and(|l| l == command) {
+                self.hud.cmd.set_last(name);
+            }
+        }
         if c.geometry {
             self.scene.rebuild();
             c.upload = true;
@@ -108,18 +176,84 @@ impl App {
 
     /// A dialog or a dock text field (Bug Report text, AI field, Library search) has
     /// the keyboard focus, so typing and shortcuts are that field's.
+    /// NARWHAL_LOG_KEYS: where a key would go first, and the state that gates Delete.
+    pub fn key_focus_name(&self) -> String {
+        let target = if self.hud.dialog.is_some() {
+            "dialog"
+        } else if self.text_field_focused() {
+            "dock text field"
+        } else if !self.hud.cmd.preedit().is_empty() {
+            "ime preedit"
+        } else if self.popup_open() {
+            "popup"
+        } else if self
+            .hud
+            .chrome
+            .as_ref()
+            .is_some_and(|c| c.open_menu().is_some())
+        {
+            "menu"
+        } else {
+            "command line"
+        };
+        format!(
+            "{target} line={:?} busy={:?} selected={}",
+            self.hud.cmd.text(),
+            self.busy(),
+            self.scene.selected.len()
+        )
+    }
+
     pub fn text_field_focused(&self) -> bool {
         use narwhal_host_chrome::DockTab;
         let st = &self.hud.chrome_state;
         self.hud.dialog.is_some()
             || (st.dock_tab == DockTab::BugReport && st.report.focused)
             || (st.dock_tab == DockTab::AiAssistant && st.ai.focus.is_some())
-            || (st.dock_tab == DockTab::Library && st.library.search_focused)
+            || (st.dock_tab == DockTab::Library
+                && (st.library.search_focused
+                    || st.library.form.as_ref().is_some_and(|f| f.focused)))
+            || (st.dock_tab == DockTab::Layers
+                && (st.layer_search_focused || st.layer_edit.is_some()))
+    }
+
+    /// The window rectangle an input method should place its composition and candidate
+    /// window at (I-F10): the command line's caret. `None` while a panel or dialog text
+    /// field owns the keyboard (its caret is not reported yet) or before a frame.
+    pub fn ime_cursor_area(&self) -> Option<[f64; 4]> {
+        if self.text_field_focused() {
+            return None;
+        }
+        self.hud.ime_caret
     }
 
     /// A right or middle press. The chrome (menus, toolbars, the dock) takes it first;
     /// otherwise the viewport under it becomes active (navigating a viewport activates
     /// it) and the caller starts its drag-or-click tracking. `Some`: the chrome took it.
+    /// [`Self::nav_press`] for the event loop: `Err` when the chrome consumed the press,
+    /// else `Ok` with a redraw when the press activated another pane.
+    pub fn nav_press_changed(
+        &mut self,
+        x: f64,
+        y: f64,
+        button: narwhal_host_chrome::PointerButton,
+    ) -> Result<Changed, Changed> {
+        let before = self.scene.active;
+        if let Some(c) = self.nav_press(x, y, button) {
+            return Err(c);
+        }
+        let moved = self.scene.active != before;
+        if moved {
+            // The title chips and the status readouts follow the active pane.
+            self.sync();
+        }
+        Ok(Changed {
+            redraw: moved,
+            upload: moved,
+            ..Default::default()
+        })
+    }
+
     pub fn nav_press(
         &mut self,
         x: f64,
@@ -130,7 +264,10 @@ impl App {
         if let Some(c) = self.chrome_input(input) {
             return Some(c);
         }
-        self.activate_at(x, y);
+        if self.hud.view_tab_at(x, y).is_none() {
+            self.activate_at(x, y);
+        }
+        self.nav_refused = None;
         None
     }
 
@@ -142,6 +279,21 @@ impl App {
             return c;
         }
         if let Some((x, y)) = self.cursor {
+            // MEASURED today's `claim_shell_band_right_click`: a right click on the
+            // command line or on the status bar outside a pane is claimed and does
+            // nothing (edge hunt mouse #3: native repeated the last command).
+            if self.hud.chrome.is_some() {
+                let r = narwhal_host_chrome::Chrome::regions_state(
+                    self.width,
+                    self.height,
+                    &self.hud.chrome_state,
+                );
+                let ly = self.height as f64 - y;
+                let inside = |q: [f64; 4]| x >= q[0] && x < q[2] && ly >= q[1] && ly < q[3];
+                if inside(r.console) || inside(r.status) {
+                    return Changed::default();
+                }
+            }
             if let Some(c) = self.title_menu(x, y) {
                 return c;
             }
@@ -149,15 +301,45 @@ impl App {
         self.key(Key::Ret, 0, "")
     }
 
-    /// MEASURED (help: user_interface/rhino_window, "Gumball pane"): "Right-click the
+    /// MEASURED (help: user interface, main window, "Gumball pane"): "Right-click the
     /// pane to show the Gumball menu."
     pub(super) fn status_gumball_menu(&mut self) -> Option<Changed> {
         let (x, y) = self.cursor?;
         let pane = self.hud.status_pane_at(x, y, self.width, self.height)?;
         if pane != "gumball" {
-            return None;
+            // MEASURED ui.py `_statusbar_button_context_menu`: every other clickable pane
+            // shows a disabled "<Label> menu: not implemented yet" row.
+            let d = narwhal_ui_core::statusbar::decide_context_menu(&pane);
+            let label = d["label"].as_str()?.to_string();
+            // Upward from the pane like the Units/Tolerance menus (DERIVED: today's
+            // Blender menus are clipped inside the window, so none opens below the bar).
+            // MEASURED today (run9-fix status_rclick 05): the title is the pane's shown text
+            // ("Default" on the Layer pane), Blender's button-menu title.
+            let shown = self
+                .hud
+                .cells()
+                .iter()
+                .find(|c| c["id"].as_str() == Some(pane.as_str()))
+                .and_then(|c| c["text"].as_str().map(str::to_string));
+            let (rows, actions) = status_pane_menu_rows(shown.as_deref().unwrap_or(&pane), &label);
+            let at = self
+                .hud
+                .status_popup_at(x, &rows, self.width, self.height, None);
+            self.hud.choose_popup = Some((at, rows));
+            self.hud.choose_menu = None;
+            self.popup_actions = Some(actions);
+            self.sync();
+            return Some(redraw());
         }
         self.gumball_menu([x, y]);
+        if let Some((_, rows)) = self.hud.choose_popup.as_mut() {
+            let rows = rows.clone();
+            let at = self
+                .hud
+                .status_popup_at(x, &rows, self.width, self.height, None);
+            self.hud.choose_popup = Some((at, rows));
+            self.hud.choose_menu = None;
+        }
         self.sync();
         Some(redraw())
     }
@@ -165,6 +347,10 @@ impl App {
     /// Text an input method is composing: drawn at the command line's caret until it is
     /// committed or cleared.
     pub fn preedit(&mut self, text: &str) -> Changed {
+        // An open popup owns the keyboard: no composition shows behind it.
+        if self.popup_open() {
+            return Changed::default();
+        }
         self.hud.cmd.set_preedit(text);
         redraw()
     }
@@ -172,6 +358,11 @@ impl App {
     /// Text an input method committed (composed characters): typed into the command line.
     pub fn commit_text(&mut self, text: &str) -> Changed {
         self.hud.cmd.set_preedit("");
+        // An open popup owns the keyboard (popup_keys): committed text, like typed
+        // text, never reaches the command line behind it.
+        if self.popup_open() {
+            return Changed::default();
+        }
         if self.text_field_focused() {
             // The focused field takes the composed characters one by one.
             let mut c = redraw();
@@ -199,7 +390,14 @@ impl App {
         self.hud.sel_rect = None;
         self.gum = None;
         self.gum_alt = None;
+        self.grip_drag = None;
+        if self.gum_follow.is_some() {
+            let _ = self.gumball_follow_cancel();
+        }
         self.close_popups();
+        // The pointer is no longer ours: forget it, or the next sync rebuilds the
+        // command ghost at a stale position (I-F11).
+        self.cursor = None;
         self.scene.set_preview(Default::default());
         self.alt = false;
         self.shift = false;
@@ -238,24 +436,66 @@ mod tests {
         assert!(c.redraw);
         assert_eq!(a.mode, crate::render::Mode::Wireframe);
         assert_eq!(a.hud.cmd.text(), "");
+        assert_eq!(
+            a.scene.views[a.scene.active].mode,
+            crate::render::Mode::Wireframe
+        );
+        // MEASURED today (edge/keys fkeys_display): "<pane>: <mode>" after the help line.
+        let pane = a.scene.views[a.scene.active].name.clone();
+        assert_eq!(last(&a), format!("{pane}: Wireframe"));
+        a.shortcut("R", MOD_CTRL | MOD_ALT).expect("a shortcut");
+        assert_eq!(
+            a.scene.views[a.scene.active].mode,
+            crate::render::Mode::Rendered
+        );
+        assert_eq!(last(&a), format!("{pane}: Rendered"));
         // Ctrl+Q with nothing unsaved: exits.
         assert!(a.shortcut("Q", MOD_CTRL).is_some());
         assert!(a.exit_approved());
         // The command line's own keys are not taken.
         assert!(a.shortcut("Z", MOD_CTRL).is_none());
-        assert!(a.shortcut("C", MOD_CTRL).is_none());
         assert!(a.shortcut("S", 0).is_none());
+        // MEASURED today (edge/keys clipboard 07/08): Ctrl+C / Ctrl+X with nothing
+        // selected on an idle line print the help line and nothing else.
+        assert!(a.scene.selected.is_empty());
+        assert!(a.shortcut("C", MOD_CTRL).is_some());
+        assert_eq!(
+            last(&a),
+            "CopyToClipboard: Copy selected document objects to the clipboard."
+        );
+        assert!(a.shortcut("X", MOD_CTRL).is_some());
+        assert_eq!(
+            last(&a),
+            "Cut: Copy selected document objects to the clipboard, then delete them."
+        );
+        // With text on the line the keys stay the line's.
+        a.hud.cmd.paste("Li");
+        assert!(a.shortcut("C", MOD_CTRL).is_none());
+        assert!(a.shortcut("X", MOD_CTRL).is_none());
     }
 
     #[test]
     fn delete_is_the_documents_only_on_an_empty_idle_line() {
         let mut a = app();
         typed(&mut a, "Line\n0,0,0\n1,0,0\n");
-        assert!(a.shortcut("DEL", 0).is_none(), "nothing selected");
+        // MEASURED today (QA run6 lifecycle/empty_doc 06-07): with nothing selected the
+        // key starts Delete, which asks for objects; Esc cancels it.
+        assert!(
+            a.shortcut("DEL", 0).is_some(),
+            "nothing selected starts Delete"
+        );
+        assert_eq!(
+            a.hud.cmd.transcript().last().map(String::as_str),
+            Some("Delete: Delete selected objects.")
+        );
+        assert!(a.busy().is_some(), "Delete waits for objects");
+        a.key(Key::Esc, 0, "");
+        assert_eq!(last(&a), "Delete cancelled");
+        assert_eq!(a.scene.doc.objects.len(), 1);
         a.scene.selected = vec![0];
         typed(&mut a, "ab");
         assert!(a.shortcut("DEL", 0).is_none(), "text: the line deletes");
-        typed(&mut a, "\u{1b}");
+        a.hud.cmd.clear(); // idle Esc keeps typed text, like today
         a.scene.selected = vec![0];
         assert!(a.shortcut("DEL", 0).is_some());
         assert!(
@@ -265,17 +505,70 @@ mod tests {
         );
     }
 
+    /// MEASURED today (mouse_qa selection/delete_key 06-07): a click on a selected box's
+    /// Gumball arrow waits for a typed Distance, and Delete -- routed as the window does,
+    /// shortcut first, then the command line -- still deletes the box as one Undo step.
+    #[cfg(feature = "exact")]
     #[test]
-    fn a_shortcut_does_not_interrupt_a_running_command() {
+    fn delete_key_deletes_after_a_click_on_a_gumball_arrow() {
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Box\n0,0,0\n4\n4\n4\n");
+        a.scene.selected = vec![0];
+        a.sync();
+        let cam = a.scene.views[0].camera;
+        let w = a.gumball_widget(0).unwrap();
+        let h = w
+            .handles
+            .iter()
+            .find(|h| h.kind == narwhal_host_gumball::KIND_MOVE && h.axis == 0)
+            .unwrap();
+        let line = &h.hot[0];
+        let (x, y) = crate::snap::project(&cam, line[line.len() / 2]).unwrap();
+        a.press_with(x, y, false, false);
+        a.release(x, y);
+        assert!(a.gum_typed.is_some(), "{:?}", a.hud.cmd.transcript());
+        let n = a.history.authority.as_ref().unwrap().doc.undo_count();
+        // main.rs KeyboardInput: the application shortcut first, else the command line.
+        if a.shortcut("DEL", 0).is_none() {
+            a.key(Key::Del, 0, "");
+        }
+        assert!(
+            a.scene.doc.objects.is_empty(),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert!(a.gum_typed.is_none(), "the Distance prompt is dropped");
+        assert_eq!(
+            a.history.authority.as_ref().unwrap().doc.undo_count(),
+            n + 1
+        );
+        assert!(
+            a.hud
+                .cmd
+                .transcript()
+                .iter()
+                .any(|l| l == "Deleted 1 object(s)"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 1);
+    }
+
+    #[test]
+    fn a_shortcut_replaces_a_running_command_silently() {
+        // MEASURED today: run_command -> controller START creates over the active command.
         let mut a = app();
         typed(&mut a, "Line\n");
         assert!(a.shortcut("N", MOD_CTRL).is_some());
+        let t = a.hud.cmd.transcript();
         assert!(
-            last(&a).starts_with("New: finish or cancel Line"),
-            "{}",
-            last(&a)
+            !t.iter()
+                .any(|l| l.contains("cancelled") || l.contains("finish or cancel")),
+            "{t:?}"
         );
-        assert!(a.prompt().starts_with("Start of line"));
+        assert!(!a.prompt().starts_with("Start of line"), "{}", a.prompt());
     }
 
     #[test]
@@ -291,6 +584,71 @@ mod tests {
             "{}",
             a.prompt()
         );
+    }
+
+    /// Edge hunt (lifecycle/cancel_midway/07): a right click at Circle's radius prompt is
+    /// Enter, which accepts the shown default radius (MEASURED today: "Created Circle1
+    /// (r=1)"), never cancels.
+    #[test]
+    fn right_click_at_a_default_prompt_accepts_it() {
+        let mut a = app();
+        typed(&mut a, "Circle\n0,8,0\n");
+        assert!(a.prompt().starts_with("Radius"), "{}", a.prompt());
+        a.right_click();
+        assert_eq!(
+            last(&a),
+            "Created Circle1 (r=1)",
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!(a.prompt(), "Command:");
+        // The default is the radius last used (typed 2.5), shown and taken by Enter.
+        typed(&mut a, "Circle\n0,0,0\n2.5\nCircle\n5,0,0\n");
+        assert!(a.prompt().starts_with("Radius <2.500>"), "{}", a.prompt());
+        a.right_click();
+        assert_eq!(last(&a), "Created Circle3 (r=2.5)");
+        // 2Point leaves it alone; the Diameter size mode shows no default.
+        typed(
+            &mut a,
+            "Circle\n2Point\n0,0,0\n9,0,0\nCircle\n0,0,0\nDiameter\n",
+        );
+        assert!(
+            a.prompt().starts_with("Diameter (") && !a.prompt().contains('<'),
+            "{}",
+            a.prompt()
+        );
+        typed(&mut a, "Radius\n");
+        assert!(a.prompt().starts_with("Radius <2.500>"), "{}", a.prompt());
+    }
+
+    /// QA run8 lifecycle/cancel_midway 07: MEASURED today, a Circle created by a right
+    /// click at its radius prompt leaves the earlier selection (the box, with its Gumball)
+    /// selected.
+    #[test]
+    fn creating_a_circle_keeps_the_earlier_selection() {
+        let mut a = app();
+        typed(&mut a, "Box\n0,0,0\n2,2,0\n2\n");
+        a.scene.selected = vec![0];
+        a.sync();
+        typed(&mut a, "Circle\n0,8,0\n");
+        a.right_click();
+        assert_eq!(last(&a), "Created Circle1 (r=1)");
+        assert_eq!(a.scene.selected, vec![0], "{:?}", a.hud.cmd.transcript());
+        typed(&mut a, "Circle\n0,12,0\n3\n");
+        assert_eq!(a.scene.selected, vec![0]);
+    }
+
+    /// QA run8 mouse/buttons_nav 01-02, MEASURED today: Lines shows "Start of line" on the
+    /// prompt line only (no history line) and Esc logs "Lines cancelled".
+    #[test]
+    fn lines_prompt_stays_off_the_history_and_cancels_by_name() {
+        let mut a = app();
+        typed(&mut a, "Lines\n");
+        assert!(a.prompt().starts_with("Start of line"), "{}", a.prompt());
+        let t = a.hud.cmd.transcript();
+        assert!(!t.iter().any(|l| l.starts_with("Start of line")), "{t:?}");
+        a.key(Key::Esc, 0, "");
+        assert_eq!(last(&a), "Lines cancelled");
     }
 
     #[test]
@@ -315,6 +673,101 @@ mod tests {
         assert!(a.scene.doc.objects.is_empty());
     }
 
+    /// Edge hunt (keys/fkeys_display/05, 06): F8 prints Ortho's help line and "Ortho is
+    /// on." / "Ortho is off." (MEASURED commands.OrthoCmd), as typed Ortho does.
+    #[test]
+    fn f8_says_what_todays_ortho_says() {
+        let mut a = app();
+        let help = "Ortho: Toggle ortho: restrict picks to multiples of the ortho angle.";
+        let tail = |a: &App| a.hud.cmd.transcript()[a.hud.cmd.transcript().len() - 2..].to_vec();
+        a.shortcut("F8", 0).expect("F8");
+        assert_eq!(tail(&a), [help, "Ortho is on."]);
+        a.shortcut("F8", 0).expect("F8");
+        assert_eq!(tail(&a), [help, "Ortho is off."]);
+        typed(&mut a, "Ortho\n");
+        assert_eq!(tail(&a), [help, "Ortho is on."]);
+    }
+
+    /// Edge hunt (keys/leak_keys/16, 18): while Ctrl+N asks "Save changes?" and after
+    /// Esc cancels it, the selection and its Gumball stay (MEASURED today).
+    #[test]
+    fn the_unsaved_question_keeps_the_selection_and_gumball() {
+        let (mut a, _) = chrome_app();
+        typed(&mut a, "Box\n0,0,0\n2,2,0\n2\nSelAll\n");
+        assert_eq!(a.scene.selected, vec![0]);
+        assert!(!a.hud.marks.gumball.is_empty());
+        a.shortcut("N", MOD_CTRL).expect("Ctrl+N");
+        assert!(a.hud.dialog.is_some(), "{}", last(&a));
+        assert_eq!(a.scene.selected, vec![0], "while asking");
+        assert!(!a.hud.marks.gumball.is_empty(), "Gumball while asking");
+        a.key(Key::Esc, 0, "");
+        assert!(a.hud.dialog.is_none());
+        assert_eq!(last(&a), "New cancelled");
+        assert_eq!(a.scene.selected, vec![0], "after Esc");
+        assert!(!a.hud.marks.gumball.is_empty(), "Gumball after Esc");
+    }
+
+    /// QA run6 keys/leak_keys 15-18: Ctrl+P, Esc, Esc, then Ctrl+N and Esc -- the box
+    /// stays selected throughout (MEASURED today: selected at 16 and 18).
+    #[test]
+    fn print_then_new_keeps_the_selection() {
+        let (mut a, _) = chrome_app();
+        typed(&mut a, "Box\n0,0,0\n2,2,0\n2\nSelAll\n");
+        assert_eq!(a.scene.selected, vec![0]);
+        a.shortcut("P", MOD_CTRL).expect("Ctrl+P");
+        assert!(a.hud.dialog.is_some(), "Print dialog: {}", last(&a));
+        assert_eq!(a.scene.selected, vec![0], "while Print is open");
+        a.key(Key::Esc, 0, "");
+        assert!(a.hud.dialog.is_none());
+        assert_eq!(a.scene.selected, vec![0], "after the Esc that closes Print");
+        a.key(Key::Esc, 0, "");
+        let after_second = a.scene.selected.clone();
+        a.shortcut("N", MOD_CTRL).expect("Ctrl+N");
+        assert_eq!(a.scene.selected, after_second, "while asking");
+        a.key(Key::Esc, 0, "");
+        assert_eq!(a.scene.selected, after_second, "after Esc");
+        assert_eq!(
+            after_second,
+            vec![0],
+            "second Esc: {:?}",
+            a.hud.cmd.transcript()
+        );
+    }
+
+    /// MEASURED today (QA run6 keys/cmdline_editing 15): a typed command name in any
+    /// case echoes the command's own name ("> Line" for "LINE").
+    #[test]
+    fn a_typed_name_echoes_the_commands_own_spelling() {
+        let mut a = app();
+        typed(&mut a, "LINE\n");
+        assert!(
+            a.hud.cmd.transcript().iter().any(|l| l == "> Line"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert!(!a.hud.cmd.transcript().iter().any(|l| l == "> LINE"));
+    }
+
+    /// MEASURED today (QA run6 lifecycle/selection_persist 06-07): Copy with nothing
+    /// selected takes typed names; Enter on names that name nothing refuses them by
+    /// name and keeps asking for objects, so a typed SelAll is the next name.
+    #[test]
+    fn unknown_typed_names_are_refused_and_the_set_step_stays() {
+        let mut a = app();
+        typed(&mut a, "Box\n0,0,0\n2,2,0\n2\n");
+        a.scene.selected.clear();
+        a.sync();
+        typed(&mut a, "Copy\n0,0,0\n0,-6,0\n\n");
+        assert_eq!(last(&a), "Copy: no objects named '0,0,0', '0,-6,0'");
+        assert_eq!(a.runner.active_name(), Some("Copy"));
+        assert_eq!(
+            a.runner.step_kind(),
+            Some(narwhal_command_core::protocol::StepKind::ObjectsMulti)
+        );
+        typed(&mut a, "SelAll\n");
+        assert_eq!(last(&a), "SelAll added (1 so far) -- press Enter when done");
+    }
+
     /// A chrome app and the window point at the middle of `t`'s box.
     fn chrome_app() -> (
         App,
@@ -337,6 +790,64 @@ mod tests {
             ((q[0] + q[2]) / 2.0, h as f64 - (q[1] + q[3]) / 2.0)
         };
         (a, at)
+    }
+
+    /// The docked panel's left edge drags its width, as the dock area's edge does in
+    /// today's app: the viewports give or take exactly that width, the resize shape shows
+    /// over the edge, and neither side goes below Chrome::DOCK_MIN_W.
+    #[test]
+    fn the_docked_panel_width_drags_by_its_left_edge() {
+        use super::PointerShape;
+        use narwhal_host_chrome::{metrics::RIGHT_PANEL_W, Chrome, Target};
+        let (mut a, at) = chrome_app();
+        let vw = a.scene.area[2];
+        let (x, y) = at(&mut a, Target::DockEdge);
+        assert_eq!(a.pointer_shape(x, y), PointerShape::ResizeColumns);
+        a.press_with(x, y, false, false);
+        a.cursor(x - 50.0, y);
+        assert_eq!(
+            a.pointer_shape(x - 50.0, y + 200.0),
+            PointerShape::ResizeColumns
+        );
+        a.release(x - 50.0, y);
+        assert!(
+            (a.hud.chrome_state.dock_width - (RIGHT_PANEL_W + 50.0)).abs() < 1e-9,
+            "{}",
+            a.hud.chrome_state.dock_width
+        );
+        assert!(
+            (a.scene.area[2] - (vw - 50.0)).abs() < 1e-6,
+            "viewports gave the width"
+        );
+        // Narrower than the smallest panel: held at it.
+        let (x, y) = at(&mut a, Target::DockEdge);
+        a.press_with(x, y, false, false);
+        a.cursor(x + 5000.0, y);
+        a.release(x + 5000.0, y);
+        assert_eq!(a.hud.chrome_state.dock_width, Chrome::DOCK_MIN_W);
+        // Wider than leaves the viewports their smallest width: held there.
+        let (x, y) = at(&mut a, Target::DockEdge);
+        a.press_with(x, y, false, false);
+        a.cursor(-5000.0, y);
+        a.release(-5000.0, y);
+        assert!(
+            // The panes stand PANE_GAP / PANE_GAP_RIGHT inside the viewport region.
+            (a.scene.area[2]
+                - (Chrome::DOCK_MIN_W
+                    - crate::viewchrome::PANE_GAP
+                    - crate::viewchrome::PANE_GAP_RIGHT))
+                .abs()
+                < 1.0,
+            "{}",
+            a.scene.area[2]
+        );
+        // A press beside the edge is not a drag.
+        let (x, y) = at(&mut a, Target::DockEdge);
+        let w = a.hud.chrome_state.dock_width;
+        a.press_with(x - 40.0, y, false, false);
+        a.cursor(x - 80.0, y);
+        a.release(x - 80.0, y);
+        assert_eq!(a.hud.chrome_state.dock_width, w);
     }
 
     /// #1135: a middle (or right) press over the dock goes to the chrome, never to the
@@ -409,6 +920,7 @@ mod tests {
         );
         assert_eq!((g[2], g[3]), (f[2] + 60.0, f[3] + 40.0), "resized");
         // Written on release, without another change.
+        a.wait_for_prefs_writer();
         let saved: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         assert_eq!(saved["right_dock_float"][2], g[2], "{saved}");
@@ -500,6 +1012,22 @@ mod tests {
         c.release(mid.0, mid.1);
     }
 
+    /// Integration hazard (A IME): committed or composing IME text never reaches the
+    /// command line behind an open popup; after Esc closes it, the next command runs.
+    #[test]
+    fn ime_text_never_passes_an_open_popup() {
+        let mut a = app();
+        typed(&mut a, "Osnap\n");
+        assert!(a.popup_open());
+        a.preedit("にほ");
+        a.commit_text("日本");
+        assert_eq!(a.hud.cmd.text(), "");
+        a.key(Key::Esc, 0, "");
+        assert!(!a.popup_open());
+        typed(&mut a, "Line\n0,0,0\n1,0,0\n");
+        assert_eq!(a.scene.doc.objects.len(), 1, "{}", last(&a));
+    }
+
     #[test]
     fn ime_text_and_focus_loss() {
         let mut a = app();
@@ -559,6 +1087,8 @@ pub const MIN_VIEW_PX: f64 = 48.0;
 pub struct DividerDrag {
     pub lines: [Option<f64>; 2],
     pub grab: [f64; 2],
+    /// The views each line moves (a bit per index, `layout::line_run`).
+    pub runs: [u64; 2],
 }
 
 /// The pointer shape the window shows.
@@ -607,7 +1137,17 @@ impl App {
             lines[0].map_or(0.0, |c| x - (x0 + c * w)),
             lines[1].map_or(0.0, |c| y - (y0 + c * h)),
         ];
-        Some(DividerDrag { lines, grab })
+        let (u, v) = ((x - x0) / w, (y - y0) / h);
+        let runs = [
+            lines[0].map_or(0, |c| crate::layout::line_run(&s.rects, true, c, v)),
+            // OURS: a junction drags the horizontal line along its whole length (which
+            // column's run a corner press means is not measured).
+            lines[1].map_or(0, |c| match lines[0] {
+                Some(_) => u64::MAX,
+                None => crate::layout::line_run(&s.rects, false, c, u),
+            }),
+        ];
+        Some(DividerDrag { lines, grab, runs })
     }
 
     /// Moves the held divider(s) to follow the pointer at `(x, y)`.
@@ -617,22 +1157,24 @@ impl App {
         let mut out = d;
         if let Some(at) = d.lines[0] {
             let to = (x - d.grab[0] - x0) / w;
-            out.lines[0] = Some(crate::layout::move_divider_min(
+            out.lines[0] = Some(crate::layout::move_divider_run(
                 &mut self.scene.rects,
                 true,
                 at,
                 to,
                 min_px / w,
+                d.runs[0],
             ));
         }
         if let Some(at) = d.lines[1] {
             let to = (y - d.grab[1] - y0) / h;
-            out.lines[1] = Some(crate::layout::move_divider_min(
+            out.lines[1] = Some(crate::layout::move_divider_run(
                 &mut self.scene.rects,
                 false,
                 at,
                 to,
                 min_px / h,
+                d.runs[1],
             ));
         }
         out
@@ -651,6 +1193,9 @@ impl App {
             }
             None => None,
         };
+        if self.dock_resize.is_some() || self.over_dock_edge(x, y) {
+            return PointerShape::ResizeColumns;
+        }
         match lines {
             Some([Some(_), Some(_)]) => PointerShape::ResizeAll,
             Some([Some(_), None]) => PointerShape::ResizeColumns,
@@ -658,6 +1203,13 @@ impl App {
             _ if self.pick_cursor(x, y) => PointerShape::Crosshair,
             _ => PointerShape::Default,
         }
+    }
+
+    /// Over the docked panel's draggable left edge (window pixels, y down).
+    pub(super) fn over_dock_edge(&self, x: f64, y: f64) -> bool {
+        self.hud.chrome.as_ref().is_some_and(|c| {
+            c.frame().hit(x, self.height as f64 - y) == Some(&narwhal_host_chrome::Target::DockEdge)
+        })
     }
 
     pub(super) fn over_float_panel(&self, x: f64, y: f64) -> bool {
@@ -688,7 +1240,7 @@ mod viewports {
         // The new pane gets its own construction plane.
         a.scene.views[4].camera.cplane = crate::camera::CPLANE_FRONT;
         // Drag the middle divider right by 40 px.
-        let mid = a.scene.views[1].camera.x0 - crate::VIEW_GAP / 2.0;
+        let mid = a.scene.views[1].camera.x0 - crate::VIEW_GAP_AFTER;
         let y = a.scene.views[1].camera.y0 + 20.0;
         let w1 = a.scene.views[1].camera.width;
         a.press_with(mid, y, false, false);
@@ -725,6 +1277,42 @@ mod viewports {
         typed(&mut a, "CloseViewport\n");
         assert!(super::super::tests::last(&a).contains("last viewport"));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A popup menu row drawn over a divider takes the press (popup first): it runs
+    /// that row and starts no resize; with the popup closed the same pixel resizes.
+    #[test]
+    fn a_popup_row_over_a_divider_wins_the_press() {
+        let mut a = four_views();
+        let mid = a.scene.views[1].camera.x0 - crate::VIEW_GAP_AFTER;
+        let y = a.scene.views[1].camera.y0 + 60.0;
+        assert!(
+            a.divider_at(mid, y).is_some(),
+            "the pixel is on the divider"
+        );
+        // The context menu opened just left of the divider spans it.
+        a.cursor(mid - 30.0, y - 30.0);
+        a.context_menu();
+        let (_, rows) = a.hud.choose_popup.clone().expect("the context menu");
+        let k = rows.iter().position(|r| r.contains("Add items")).unwrap();
+        let r = a.hud.choose_layout().unwrap().1[k];
+        let ry = r[1] + r[3] / 2.0;
+        assert!(r[0] < mid && mid < r[0] + r[2]);
+        assert!(
+            a.divider_at(mid, ry).is_some(),
+            "the row lies over the divider"
+        );
+        let rects = a.scene.rects.clone();
+        a.press_with(mid, ry, false, false);
+        assert!(a.divider.is_none(), "no resize started");
+        a.cursor(mid + 40.0, ry);
+        a.release(mid + 40.0, ry);
+        assert_eq!(a.scene.rects, rects, "nothing resized");
+        assert!(a.hud.choose_popup.is_none());
+        assert!(super::super::tests::last(&a).contains("not implemented"));
+        // Closed: the divider resizes from the same pixel.
+        a.press_with(mid, ry, false, false);
+        assert!(a.divider.is_some());
     }
 }
 
@@ -893,4 +1481,38 @@ mod divider_events {
             }
         }
     }
+}
+
+/// MEASURED today (run9 popups/status_rclick 01/03/05): the pane's right-click menu is
+/// Blender's button context menu with our row appended -- the pane name as the title,
+/// a greyed "Add to Quick Favorites", a separator, "Online Manual", "Header", then the
+/// disabled "<Label> menu: not implemented yet" row. The two Blender rows open Blender
+/// pages/submenus that have no native equivalent yet, so they say so by name
+/// (`Action::Todo`), never silently.
+pub(super) fn status_pane_menu_rows(
+    pane: &str, // the title: the pane's shown text
+    label: &str,
+) -> (Vec<String>, Vec<super::ctxmenu::Action>) {
+    use super::ctxmenu::Action;
+    use crate::ui::{POPUP_GREYED, POPUP_HEADER, POPUP_SEPARATOR};
+    let title = pane;
+    let rows = vec![
+        format!("{POPUP_HEADER}{title}"),
+        POPUP_SEPARATOR.to_string(),
+        format!("{POPUP_GREYED}Add to Quick Favorites"),
+        POPUP_SEPARATOR.to_string(),
+        "Online Manual".to_string(),
+        "Header".to_string(),
+        format!("{POPUP_GREYED}{label}"),
+    ];
+    let actions = vec![
+        Action::Disabled,
+        Action::Disabled,
+        Action::Disabled,
+        Action::Disabled,
+        Action::Todo("Online Manual".into()),
+        Action::Todo("Header".into()),
+        Action::Disabled,
+    ];
+    (rows, actions)
 }

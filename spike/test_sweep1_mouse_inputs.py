@@ -1,13 +1,15 @@
 """Command-local individual-pick provenance; no fake chronology from a selected set."""
+import os
 import sys
 import types
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 ROOT=Path(__file__).resolve().parents[1]
 pkg=types.ModuleType('narwhal3d'); pkg.__path__=[str(ROOT/'narwhal3d')]
 sys.modules.setdefault('narwhal3d',pkg)
-from narwhal3d import curve_inputs as ci
+from narwhal3d import curve_inputs as ci, native_pure
 
 
 class SequenceTests(unittest.TestCase):
@@ -37,24 +39,33 @@ class SequenceTests(unittest.TestCase):
         self.assertEqual(self.seq.accepted(['a-id'],self.stamp),[self.b])
         self.event(None,[],'replace'); self.assertEqual(self.seq.accepted([],self.stamp),[])
 
-    def test_repeat_pick_does_not_refresh_stale_content(self):
+    def test_refusals_reach_the_user_and_keep_the_picks(self):
         self.event(self.a,['z-id'],'replace')
-        changed=ci.WholeCurvePick('z-id','changed','Zeta',self.doc)
-        self.event(changed,['z-id'],'add')
-        self.assertEqual(self.seq.accepted(['z-id'],self.stamp),[self.a])
-
-    def test_batches_and_restored_same_membership_refuse(self):
-        self.event(self.a,['z-id','a-id'],'replace',batch=True)
-        with self.assertRaisesRegex(ci.CurveInputError,'ambiguous'): self.seq.accepted(['z-id','a-id'],self.stamp)
+        self.event(self.b,['z-id','a-id'],'add',batch=True)
+        with self.assertRaisesRegex(ci.CurveInputError,'ambiguous; use individual picks or typed names$'):
+            self.seq.accepted(['z-id','a-id'],self.stamp)
+        self.assertEqual(self.seq.picks,[self.a])
         self.event(self.a,['z-id'],'replace')
-        with self.assertRaisesRegex(ci.CurveInputError,'replaced or restored'): self.seq.accepted(['z-id'],[])
+        with self.assertRaisesRegex(ci.CurveInputError,'replaced or restored$'): self.seq.accepted(['z-id'],[])
         self.stamp=[]  # External same-membership selection-state replacement.
         self.event(self.b,['z-id','a-id'],'add')
-        with self.assertRaisesRegex(ci.CurveInputError,'ambiguous'): self.seq.accepted(['z-id','a-id'],self.stamp)
+        with self.assertRaisesRegex(ci.CurveInputError,'unaccepted inputs$'):
+            self.seq.accepted(['z-id','a-id'],self.stamp)
+        self.event(self.a,['z-id'],'replace'); self.seq.invalidate('the pick could not be read')
+        with self.assertRaisesRegex(ci.CurveInputError,'^the pick could not be read$'):
+            self.seq.accepted(['z-id'],self.stamp)
 
-    def test_untracked_membership_refuses(self):
-        self.event(self.a,['z-id'],'replace')
-        with self.assertRaisesRegex(ci.CurveInputError,'ambiguous'): self.seq.accepted(['z-id','a-id'],self.stamp)
+
+class MissingLibraryTests(unittest.TestCase):
+    def test_every_rule_stops_by_name_and_is_not_taken_for_a_bad_curve(self):
+        # Commands skip a CurveInputError for a plain name, so this must not be one.
+        self.assertFalse(issubclass(native_pure.NativeCurveInputError,ci.CurveInputError))
+        calls=(lambda: ci.owner_name('Rail'), lambda: ci.reference_from_selection(('Cone','Edge',3)),
+               lambda: ci.PickSequence().observe(None,[],[],'replace'))
+        with patch.dict(os.environ,{'NARWHAL_PURE_CORE':str(ROOT/'no-such-library')}):
+            for call in calls:
+                with self.assertRaisesRegex(native_pure.NativeCurveInputError,'curve input unavailable'):
+                    call()
 
 
 class IdentityTests(unittest.TestCase):

@@ -42,8 +42,15 @@ fn centered_origin(
 }
 
 #[cfg(target_os = "linux")]
-pub fn configure_child(command: &mut Command, welcome: Option<NativeWindowId>) {
-    if welcome.is_some() && std::env::var_os("DISPLAY").is_some() {
+pub fn configure_child(command: &mut Command, welcome: Option<NativeWindowId>, native: bool) {
+    if native && welcome.is_some() && std::env::var_os("DISPLAY").is_some() {
+        // narwhal-host (winit 0.30) treats a set WAYLAND_DISPLAY as a demand for Wayland
+        // and FAILS on the nonexistent socket ("Could not find wayland compositor",
+        // MEASURED); without the Wayland variables it uses X11 (DISPLAY).
+        command.env_remove("WAYLAND_DISPLAY");
+        command.env_remove("WAYLAND_SOCKET");
+        eprintln!("[narwhal-welcome] forcing runtime onto X11 for native ownership");
+    } else if welcome.is_some() && std::env::var_os("DISPLAY").is_some() {
         // Blender probes the default Wayland socket even when WAYLAND_DISPLAY is absent. An
         // intentionally nonexistent socket makes it use X11, placing both application windows
         // on the same server so ICCCM transient ownership can be established.
@@ -55,7 +62,7 @@ pub fn configure_child(command: &mut Command, welcome: Option<NativeWindowId>) {
 }
 
 #[cfg(not(target_os = "linux"))]
-pub fn configure_child(_: &mut Command, _: Option<NativeWindowId>) {}
+pub fn configure_child(_: &mut Command, _: Option<NativeWindowId>, _: bool) {}
 
 #[cfg(target_os = "linux")]
 pub fn start_worker(welcome: Option<NativeWindowId>, runtime_pid: u32) {
@@ -345,6 +352,29 @@ mod x11 {
 #[cfg(test)]
 mod tests {
     use super::{centered_origin, forced_wayland_socket};
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_native_host_is_put_on_x11_without_a_wayland_socket() {
+        use std::ffi::OsStr;
+        if std::env::var_os("DISPLAY").is_none() {
+            std::env::set_var("DISPLAY", ":99");
+        }
+        let env = |native: bool| {
+            let mut c = std::process::Command::new("narwhal-host");
+            super::configure_child(&mut c, Some(1), native);
+            c.get_envs()
+                .find(|(k, _)| *k == OsStr::new("WAYLAND_DISPLAY"))
+                .map(|(_, v)| v.map(|v| v.to_owned()))
+        };
+        // narwhal-host: removed (winit fails on a nonexistent socket).
+        assert_eq!(env(true), Some(None));
+        // Blender: the nonexistent socket.
+        assert_eq!(
+            env(false),
+            Some(Some(forced_wayland_socket(std::process::id()).into()))
+        );
+    }
 
     #[test]
     fn forced_socket_is_process_specific_and_non_default() {

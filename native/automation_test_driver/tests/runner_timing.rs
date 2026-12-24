@@ -387,8 +387,17 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // #1253: - the obsolete CAD boundary-wire patcher compile/test.
 // g43 K1: the five geometry-core movability/cap suites run cargo tests (reviewed replacements).
 // g44 K1: - spike/test_surfacing_probe.py (native witness; reviewed replacement).
+// #312: - the three curve sample suites and their three export gates (reviewed replacements).
+// K1 last: - spike/test_local_brep_move_oracle.py (Rust local_move_oracle tests); the
+// geometry-core release build adds --features test-fixtures and the gate uses the patched
+// OCCT kernel from tools/occt-patched (reviewed replacements).
+// pyret-b: - spike/test_catenary_modes.py (catenary.rs mode unit tests; adapter checks in
+// spike/test_catenary_owned.py).
+// #1237: - spike/test_native_fillet.py (its adapter is retired; command_core/tests/fillet.rs).
+// g46: pin covers both reviewed removals above (pyret-b and #1237).
 const REVIEWED_DISPATCH_SHA: &str =
-    "6d322f57fcb273ff998bb3e7f9788a172d2348ecd5c866dda70037ad65aca5d7";
+    "843813af3bd5840eb7fe92584502eb3f95f1222ee440009ee0b7716b1369bee0";
+// g45 #1320: geometry-core release cargo suites carry NARWHAL_OCCT_SOURCE_DIR/LIB_DIR.
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
 // g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
@@ -418,7 +427,7 @@ const REVIEWED_DISPATCH_SHA: &str =
 // g37-hooks: + native hooks harness (R1-R3) and the R4 command-bar UI-core paint suite.
 // #381: + Rust UI-core gumball policy suite.
 // #1051: + curve offset/split/trim modeling batch host suite (BLENDER_SUITES).
-const REVIEWED_ADDITIONS: [&str; 161] = [
+const REVIEWED_ADDITIONS: [&str; 159] = [
     r#"    run "Rust welcome entry build" cargo +1.95.0 build --release \
         --manifest-path native/welcome/Cargo.toml --locked --offline
 "#,
@@ -640,8 +649,6 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
 "#,
     r#"    spike/test_ellipse_around_curve.py
 "#,
-    r#"    spike/test_catenary_modes.py
-"#,
     r#"    spike/test_revolve_options.py
 "#,
     r#"    spike/test_native_master_store.py
@@ -729,8 +736,6 @@ run "document observer product master lifetime against the snapshot SDK" env PYT
     r#"    spike/test_ground_shadow.py
 "#,
     r#"    spike/test_cut_policy.py
-"#,
-    r#"    spike/test_native_fillet.py
 "#,
     r#"    spike/test_tangent_circle.py
 "#,
@@ -891,7 +896,79 @@ fi
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 58] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 68] = [
+    // #312: the line, polyline and polycurve sample suites and their export gates are Rust
+    // tests now (native/pure_core/tests/line_samples_host_cases.rs, sample_witnesses.rs).
+    (
+        "    spike/test_offset_fit.py\n    spike/test_dxf_approx.py\n",
+        "    spike/test_line_samples.py\n    spike/test_polyline_samples.py\n    spike/test_polycurve_samples.py\n    spike/test_offset_fit.py\n    spike/test_dxf_approx.py\n",
+    ),
+    (
+        "    spike/test_native_coil_preview.py\n",
+        "    spike/test_pure_core_line_samples_gate.py\n    spike/test_pure_core_polyline_samples_gate.py\n    spike/test_pure_core_polycurve_samples_gate.py\n    spike/test_native_coil_preview.py\n",
+    ),
+    // #1320: the release-mode geometry-core cargo suites get the same patched kernel env as
+    // the crate's other steps, so cargo never rebuilds against a different kernel.
+    (
+        r#"        run "Rust geometry-core smooth six-edge cap (reference parity)" env \
+            NARWHAL_OCCT_SOURCE_DIR="$OCCT_SOURCE" NARWHAL_OCCT_LIB_DIR="$OCCT_LIBS" \
+"#,
+        r#"        run "Rust geometry-core smooth six-edge cap (reference parity)" env \
+"#,
+    ),
+    (
+        r#"        run "Rust geometry-core sequential six-edge cap edits" env \
+            NARWHAL_OCCT_SOURCE_DIR="$OCCT_SOURCE" NARWHAL_OCCT_LIB_DIR="$OCCT_LIBS" \
+"#,
+        r#"        run "Rust geometry-core sequential six-edge cap edits" env \
+"#,
+    ),
+    (
+        r#"        run "Rust geometry-core multi-arc extrusion movability matrix" env \
+            NARWHAL_OCCT_SOURCE_DIR="$OCCT_SOURCE" NARWHAL_OCCT_LIB_DIR="$OCCT_LIBS" \
+"#,
+        r#"        run "Rust geometry-core multi-arc extrusion movability matrix" env \
+"#,
+    ),
+    (
+        r#"        run "Rust geometry-core movability catalog (every solid, every part)" env \
+            NARWHAL_OCCT_SOURCE_DIR="$OCCT_SOURCE" NARWHAL_OCCT_LIB_DIR="$OCCT_LIBS" \
+"#,
+        r#"        run "Rust geometry-core movability catalog (every solid, every part)" env \
+"#,
+    ),
+    (
+        r#"        run "Rust geometry-core surface movability (every open surface, every part)" env \
+            NARWHAL_OCCT_SOURCE_DIR="$OCCT_SOURCE" NARWHAL_OCCT_LIB_DIR="$OCCT_LIBS" \
+"#,
+        r#"        run "Rust geometry-core surface movability (every open surface, every part)" env \
+"#,
+    ),
+    // K1 last: the gate builds and tests against the patched OCCT kernel (the one kernel),
+    // links it beside the test library for its $ORIGIN/occt RUNPATH, and still checks the
+    // series against the pinned official source.
+    (
+        r#"    # The one kernel: pinned OCCT plus the occt_patches series (scripts/build_patched_occt.sh).
+    OCCT_SOURCE="$ROOT/tools/occt-patched/src"
+    OCCT_LIBS="$ROOT/tools/occt-patched/lib"
+"#,
+        r#"    OCCT_SOURCE="$ROOT/vendor/occt-src"
+    OCCT_LIBS="$RUNTIME_ROOT/5.2/python/lib/python3.13/site-packages/cadquery_ocp_novtk.libs"
+"#,
+    ),
+    (
+        r#"        # geometry_core's RUNPATH is $ORIGIN/occt: every loader of the test library finds the patched kernel.
+        ln -sfn "$OCCT_LIBS" "$ROOT/native/geometry_core/target/release/occt"
+        run "OCCT patch series applies" scripts/source_tools.sh occt-patches check --source "$ROOT/vendor/occt-src"
+"#,
+        r#"        run "OCCT patch series applies" scripts/source_tools.sh occt-patches check --source "$OCCT_SOURCE"
+"#,
+    ),
+    // K1 last: the gate's test library carries the test-only fixture/oracle exports.
+    (
+        "cargo +1.95.0 build --release --features test-fixtures --manifest-path native/geometry_core/Cargo.toml",
+        "cargo +1.95.0 build --release --manifest-path native/geometry_core/Cargo.toml",
+    ),
     // g44 K1: the surfacing probe suite is a native witness now (removed from PURE_SUITES).
     (
         "    spike/test_extrude_preview.py\n    spike/test_surfacing_parallel.py",
@@ -1202,7 +1279,6 @@ done
     (
         r#"    spike/test_kernel.py
     spike/test_native_local_brep_replay.py
-    spike/test_local_brep_move_oracle.py
 "#,
         r#"    spike/test_kernel.py
     spike/test_local_brep_move.py

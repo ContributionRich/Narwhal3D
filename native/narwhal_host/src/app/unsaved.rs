@@ -58,6 +58,14 @@ pub(super) struct DocGuard {
     seen: Option<(u64, u64)>,
 }
 
+/// MEASURED file_commands.py NewCmd.begin.
+pub(super) const NEW_DONE: &str = "New model (Untitled). Templates are not implemented yet -- \
+this is the reference CAD application's \"No template\": the internal defaults.";
+/// MEASURED file_commands.py request_exit (the window's Save question is up).
+const EXIT_PREPARING: &str = "Preparing to exit -- Esc cancels Exit without interrupting Save";
+/// MEASURED file_commands.py cancel_exit.
+const EXIT_CANCELLED: &str = "Exit cancelled; any Save in progress continues";
+
 fn quiet() -> Changed {
     Changed {
         redraw: true,
@@ -128,6 +136,9 @@ impl App {
 
     /// Runs `action` now, or asks about the unsaved changes first (an empty message).
     pub(super) fn guard(&mut self, action: Replace) -> Result<String, String> {
+        // A running background Save first finishes: whether anything is unsaved is then
+        // known (today's Exit/New/Open drain `save_queue` first).
+        self.drain_save();
         if !self.is_dirty() {
             return self.replace_now(action);
         }
@@ -140,8 +151,9 @@ impl App {
         match self.doc_guard.guard.request(action.action(), &title) {
             Ok(dg::Effect::Proceed(_)) => self.replace_now(action),
             Ok(dg::Effect::Prompt(p)) => {
+                let asked = action.clone();
                 self.doc_prompt = Some(DocPrompt::Unsaved { action });
-                self.ask_unsaved(&p);
+                self.ask_unsaved(&asked, &p);
                 Ok(String::new())
             }
             Ok(other) => {
@@ -174,11 +186,25 @@ impl App {
         format!("{} (Yes/No/Cancel)", p.text)
     }
 
-    fn ask_unsaved(&mut self, p: &dg::Prompt) {
+    fn ask_unsaved(&mut self, action: &Replace, p: &dg::Prompt) {
         self.sync();
-        self.hud.cmd.message(format!("{} (Yes/No/Cancel)", p.text));
         // With the window the question is a modal dialog (Y / N / Esc answer it there).
-        if self.hud.chrome.is_some() {
+        // MEASURED file_commands.py `_settle_unsaved`: while today's in-app question is
+        // up, New and Open end with "<verb>: answer the Save changes question" on the
+        // command line. Without a dialog the line itself asks (OURS).
+        let dialog = self.hud.chrome.is_some();
+        if dialog && matches!(action, Replace::New | Replace::Open(_)) {
+            self.hud.cmd.message(format!(
+                "{}: answer the Save changes question",
+                action.title()
+            ));
+        } else if dialog && *action == Replace::Exit {
+            // MEASURED file_commands.py request_exit.
+            self.hud.cmd.message(EXIT_PREPARING);
+        } else {
+            self.hud.cmd.message(format!("{} (Yes/No/Cancel)", p.text));
+        }
+        if dialog {
             self.open_dialog(
                 narwhal_host_chrome::Dialog::question_labeled(
                     &p.text,
@@ -200,23 +226,28 @@ impl App {
             Replace::New => self.new_document(),
             Replace::Open(mut path) => {
                 if path.is_none() && self.dialogs {
-                    path = super::ask_path(true);
-                    if path.is_none() {
-                        return Ok("Open: cancelled".into());
+                    let req = self.command_request("open").expect("Open asks");
+                    match self.choose_full(req) {
+                        super::Chosen::Path(p) => path = Some(p),
+                        super::Chosen::Cancelled => return Ok("Open cancelled".into()),
+                        super::Chosen::Unavailable => return Ok(super::typed_hint("Open")),
                     }
                 }
-                self.open_file(path)
+                self.open_any(path)
             }
         }
     }
 
     fn new_document(&mut self) -> Result<String, String> {
         let a = crate::authority::Authority::new().map_err(|e| format!("New: {e}"))?;
-        self.scene.doc = crate::authority::display_cache(&a.doc)?;
-        self.scene.selected.clear();
+        let shown = crate::authority::display_cache(&a.doc)?;
         self.history = crate::edit::History::with_authority(a);
+        // The whole display (wires, shaded faces, exact cache, selection) is rebuilt with
+        // the document: a bare `scene.doc =` left the old shaded owners indexing the new,
+        // empty colour list (render.rs set_scene panic after New -> No).
+        self.scene.replace_document(shown);
         self.generation += 1;
-        Ok("New document".into())
+        Ok(NEW_DONE.into())
     }
 
     /// An ordinary Save / SaveAs through the guard: only the content the save captured
@@ -240,8 +271,9 @@ impl App {
     }
 
     fn ask_again(&mut self, action: Replace, p: &dg::Prompt) -> Changed {
+        let asked = action.clone();
         self.doc_prompt = Some(DocPrompt::Unsaved { action });
-        self.ask_unsaved(p);
+        self.ask_unsaved(&asked, p);
         quiet()
     }
 
@@ -255,6 +287,13 @@ impl App {
         let title = action.title();
         match effect {
             Ok(dg::Effect::Proceed(_)) => {
+                // MEASURED today (new_unsaved 08): the answered question runs New/Open
+                // again, so its help line shows before the result.
+                if self.hud.chrome.is_some() && matches!(action, Replace::New | Replace::Open(_)) {
+                    if let Some(help) = crate::help_lines::help_line(title) {
+                        self.hud.cmd.message(help);
+                    }
+                }
                 let done = self.replace_now(action);
                 self.report(done)
             }
@@ -267,7 +306,19 @@ impl App {
             Ok(dg::Effect::Save(ticket)) => self.save_then_go_on(action, ticket, save_to),
             _ => {
                 self.doc_guard.guard.cancel();
-                self.hud.cmd.message(format!("{title} cancelled"));
+                // MEASURED today (edge/popups unsaved_prompts 03): the answered question
+                // runs New/Open again, so its help line shows before "<verb> cancelled".
+                if self.hud.chrome.is_some() && matches!(action, Replace::New | Replace::Open(_)) {
+                    if let Some(help) = crate::help_lines::help_line(title) {
+                        self.hud.cmd.message(help);
+                    }
+                }
+                if self.hud.chrome.is_some() && action == Replace::Exit {
+                    // MEASURED file_commands.py cancel_exit.
+                    self.hud.cmd.message(EXIT_CANCELLED);
+                } else {
+                    self.hud.cmd.message(format!("{title} cancelled"));
+                }
                 self.sync();
                 quiet()
             }
@@ -283,7 +334,10 @@ impl App {
     ) -> Changed {
         let title = action.title();
         let done = self.save_file(path, false);
-        let result = match (&done, self.is_dirty()) {
+        // file_commands._settle_unsaved: a `.3dm` answer writes the interchange copy
+        // ("Exported ...") and goes on, exactly as today's app (RT-07).
+        let exported = matches!(&done, Ok(m) if m.starts_with("Exported "));
+        let result = match (&done, self.is_dirty() && !exported) {
             (Ok(_), false) => dg::SaveResult::Succeeded,
             _ => dg::SaveResult::Failed,
         };
@@ -295,7 +349,7 @@ impl App {
                 self.sync();
                 quiet()
             }
-            Ok(saved) if self.is_dirty() => {
+            Ok(saved) if self.is_dirty() && !exported => {
                 // Something the save did not capture: never discard it silently.
                 self.hud.cmd.message(saved);
                 self.doc_guard.guard.cancel();
@@ -337,7 +391,7 @@ impl App {
                     .is_none_or(|a| a.doc.path().is_none());
                 let mut path = typed;
                 if path.is_none() && untitled && self.dialogs {
-                    path = super::ask_path(false);
+                    path = self.choose(self.save_request("Save"));
                     if path.is_none() {
                         // The file picker was cancelled: not a save; the action stops.
                         let effect = self.doc_guard.guard.answer(dg::Answer::Cancel);
@@ -379,6 +433,171 @@ mod tests {
         assert_eq!(a.scene.doc.objects.len(), 1);
         assert!(a.is_dirty());
         a
+    }
+
+    /// P-H3: a chooser Cancel and "no chooser at all" say different things, and
+    /// neither changes the document (Python filedialog CANCEL vs UNAVAILABLE).
+    #[test]
+    fn chooser_cancel_and_unavailable_are_told_apart() {
+        use super::super::Chosen;
+        let mut a = dirty_app();
+        a.dialogs = true;
+        // The system chooser opens on the next loop turn (App::deferred_file).
+        let ask = |a: &mut App, line: &str| {
+            typed(a, line);
+            a.run_deferred_file();
+        };
+        a.file_chooser = |_, _, _, _| Chosen::Cancelled;
+        for (cmd, want) in [
+            ("SaveAs", "SaveAs cancelled"),
+            ("Import", "Import cancelled"),
+            ("Export", "Export cancelled"),
+        ] {
+            if cmd == "Export" {
+                typed(&mut a, "SelAll\n");
+            }
+            ask(&mut a, &format!("{cmd}\n"));
+            assert_eq!(last(&a), want);
+        }
+        assert!(
+            a.is_dirty() && a.scene.doc.objects.len() == 1,
+            "nothing changed"
+        );
+        a.file_chooser = |_, _, _, _| Chosen::Unavailable;
+        ask(&mut a, "SaveAs\n");
+        let t = last(&a);
+        assert!(
+            t.starts_with("No file dialog is available") && t.contains("SaveAs <path>"),
+            "{t}"
+        );
+        ask(&mut a, "Import\n");
+        assert!(last(&a).contains("Import <path>"), "{}", last(&a));
+        assert!(
+            a.is_dirty() && a.scene.doc.objects.len() == 1,
+            "nothing changed"
+        );
+        // The chooser gets Python's title and the document's folder.
+        a.file_chooser = |save, title, start, filters| {
+            // The filters are the Save As chooser's (file_dialogs::save_filters, RT-07).
+            let first = &super::super::file_dialogs::save_filters()[0].1;
+            assert!(save && title == "Save As" && filters[0].1 == first.as_slice());
+            // A folder, or a suggested file in one (`choose_file`'s `start`).
+            assert!(
+                start.is_dir() || start.parent().is_some_and(|d| d.is_dir()),
+                "{start:?}"
+            );
+            Chosen::Cancelled
+        };
+        ask(&mut a, "SaveAs\n");
+    }
+
+    /// MEASURED today (run9 lifecycle/save_cycle 07): Open's echo and help line show
+    /// before the system chooser opens. The chooser blocks the loop, so it waits for
+    /// the next turn: the typed line finishes first, then `run_deferred_file` asks.
+    #[test]
+    fn the_system_chooser_opens_after_the_echo() {
+        use super::super::Chosen;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static ASKED: AtomicUsize = AtomicUsize::new(0);
+        let mut a = app();
+        a.dialogs = true;
+        a.file_chooser = |_, _, _, _| {
+            ASKED.fetch_add(1, Ordering::SeqCst);
+            Chosen::Cancelled
+        };
+        typed(&mut a, "Open\n");
+        let t = a.hud.cmd.transcript().to_vec();
+        assert!(t.iter().any(|l| l == "> Open"), "{t:?}");
+        assert!(
+            t.iter().any(|l| l.starts_with("Open: ")),
+            "the help line: {t:?}"
+        );
+        assert_eq!(ASKED.load(Ordering::SeqCst), 0, "no chooser yet");
+        assert!(a.deferred_file.is_some());
+        a.run_deferred_file();
+        assert_eq!(ASKED.load(Ordering::SeqCst), 1, "the chooser opens next");
+        assert_eq!(last(&a), "Open cancelled");
+    }
+
+    /// The display data the renderer draws (shaded faces, wires) only names objects the
+    /// document has, and the colour lists the renderer indexes cover them. A document
+    /// replace that kept the old display panicked in render.rs (New -> No, edge hunt).
+    fn assert_display_in_step(a: &App, when: &str) {
+        let n = a.scene.doc.objects.len();
+        for (what, owners) in [
+            ("shaded", &a.scene.shaded.owner),
+            ("wires", &a.scene.wires.owner),
+        ] {
+            assert!(
+                owners.iter().all(|&o| (o as usize) < n),
+                "{when}: {what} display names objects the {n}-object document lacks"
+            );
+        }
+        for wires in [false, true] {
+            assert_eq!(
+                a.scene.colors(crate::Mode::Shaded, wires).len(),
+                n,
+                "{when}"
+            );
+        }
+        assert!(a.scene.upload_dirty, "{when}: the new display is uploaded");
+        assert!(
+            a.scene.selected.iter().all(|&k| (k as usize) < n),
+            "{when}: selection names objects the document lacks"
+        );
+    }
+
+    /// Edge hunt crash: two boxes, New, No -> the renderer indexed the old shaded owners
+    /// into the new empty document's colours. Typed through the real command line.
+    #[test]
+    fn new_discard_rebuilds_the_display() {
+        let mut a = app();
+        typed(
+            &mut a,
+            "Box\n0,0,0\n2,2,0\n2\nBox\n-6,0,0\n-4,2,0\n2\nSelAll\n",
+        );
+        assert_eq!(a.scene.doc.objects.len(), 2);
+        assert!(!a.scene.shaded.owner.is_empty());
+        a.scene.upload_dirty = false;
+        typed(&mut a, "New\n");
+        assert_eq!(last(&a), "Save changes to Untitled? (Yes/No/Cancel)");
+        typed(&mut a, "No\n");
+        assert_eq!(a.scene.doc.objects.len(), 0, "{}", last(&a));
+        assert_display_in_step(&a, "New -> No");
+        assert!(a.scene.shaded.owner.is_empty() && a.scene.wires.owner.is_empty());
+    }
+
+    /// New after Open (a .3dm through the loader and a foreign file through the import
+    /// route) leaves no display of the opened objects behind.
+    #[test]
+    fn new_after_open_rebuilds_the_display() {
+        use super::super::load_open_tests::public_fixture;
+        for f in ["dxf_export/curves.3dm", "dxf_import/mixed.dxf"] {
+            let mut a = app();
+            typed(&mut a, &format!("Open {}\n", public_fixture(f).display()));
+            assert!(!a.scene.doc.objects.is_empty(), "{f}: {}", last(&a));
+            assert_display_in_step(&a, f);
+            typed(&mut a, "Box\n0,0,0\n2,2,0\n2\nSelAll\n");
+            a.scene.upload_dirty = false;
+            typed(&mut a, "New\nNo\n");
+            assert_eq!(a.scene.doc.objects.len(), 0, "{f}: {}", last(&a));
+            assert_display_in_step(&a, &format!("{f} then New"));
+        }
+    }
+
+    /// Copy, New -> No, Paste: the pasted object draws with the new document's display.
+    #[test]
+    fn paste_after_new_draws_in_the_new_document() {
+        let mut a = app();
+        typed(
+            &mut a,
+            "Box\n0,0,0\n2,2,0\n2\nBox\n-6,0,0\n-4,2,0\n2\nSelAll\nCopyToClipboard\n",
+        );
+        typed(&mut a, "New\nNo\n");
+        assert_display_in_step(&a, "after New");
+        typed(&mut a, "Paste\n");
+        assert_eq!(a.scene.doc.objects.len(), 2, "{}", last(&a));
+        assert_display_in_step(&a, "after Paste");
     }
 
     #[test]
@@ -431,22 +650,37 @@ mod tests {
         assert!(last(&a).ends_with("Exit cancelled"), "{}", last(&a));
         assert!(!a.exit_approved() && a.is_dirty() && !bad.exists());
         // Saved: then it exits.
-        let good = d.join("kept.3dm");
+        let good = d.join("kept.narwhal");
         typed(&mut a, "Exit\n");
         typed(&mut a, &format!("{}\n", good.display()));
         assert!(a.exit_approved() && !a.is_dirty());
-        let saved = narwhal_host_document::Document::open_3dm(&good).unwrap();
+        let saved = narwhal_host_document::Document::open_narwhal(&good).unwrap();
         assert_eq!(saved.object_ids().len(), 1);
-        // An opened file: Yes saves in place without asking for a path.
+        // A .3dm answer (file_commands._settle_unsaved -> write_document): today's app
+        // writes the interchange copy and goes on.
+        let copy = d.join("copy.3dm");
+        let mut b = dirty_app();
+        typed(&mut b, "Exit\n");
+        typed(&mut b, &format!("{}\n", copy.display()));
+        assert!(last(&b).starts_with("Exported 1 object(s)"), "{}", last(&b));
+        assert!(b.exit_approved());
+        assert_eq!(
+            narwhal_host_document::Document::open_3dm(&copy)
+                .unwrap()
+                .object_ids()
+                .len(),
+            1
+        );
+        // An opened project: Yes saves in place without asking for a path.
         let mut a = app();
         typed(&mut a, &format!("Open {}\n", good.display()));
         typed(&mut a, "Line\n0,0,0\n1,0,0\n");
         typed(&mut a, "New\n");
-        assert_eq!(last(&a), "Save changes to kept.3dm? (Yes/No/Cancel)");
+        assert_eq!(last(&a), "Save changes to kept.narwhal? (Yes/No/Cancel)");
         typed(&mut a, "y\n");
-        assert_eq!(last(&a), "New document");
+        assert_eq!(last(&a), NEW_DONE);
         assert!(a.scene.doc.objects.is_empty() && !a.is_dirty());
-        let saved = narwhal_host_document::Document::open_3dm(&good).unwrap();
+        let saved = narwhal_host_document::Document::open_narwhal(&good).unwrap();
         assert_eq!(saved.object_ids().len(), 2);
         std::fs::remove_dir_all(&d).ok();
     }
@@ -553,6 +787,60 @@ mod tests {
         std::fs::remove_dir_all(&d).ok();
     }
 
+    /// MEASURED today (edge/popups unsaved_prompts): with the window's question up, New
+    /// and Open say "<verb>: answer the Save changes question"; Esc runs the command
+    /// again, so its help line shows before "<verb> cancelled".
+    #[test]
+    fn window_question_wording_matches_today_for_new_and_open() {
+        for cmd in ["New", "Open"] {
+            let mut a = dirty_app();
+            a.width = 1280;
+            a.enable_chrome().unwrap();
+            a.resize(1280, 800);
+            typed(&mut a, &format!("{cmd}\n"));
+            assert!(a.hud.dialog.is_some(), "{cmd}: the question");
+            assert_eq!(last(&a), format!("{cmd}: answer the Save changes question"));
+            a.key(narwhal_ui_core::routing::Key::Esc, 0, "");
+            assert!(a.hud.dialog.is_none(), "{cmd}: Esc answers Cancel");
+            let t = a.hud.cmd.transcript();
+            let n = t.len();
+            assert_eq!(t[n - 1], format!("{cmd} cancelled"));
+            assert_eq!(
+                Some(t[n - 2].clone()),
+                crate::help_lines::help_line(cmd),
+                "{cmd}: help line first"
+            );
+            assert!(a.is_dirty(), "{cmd}: work kept");
+        }
+    }
+
+    /// MEASURED today (new_unsaved 04/05/08): with the window's question up, Exit says
+    /// "Preparing to exit ..." and Esc "Exit cancelled; any Save in progress continues";
+    /// New answered Don't Save runs again (help line) then names today's result.
+    #[test]
+    fn window_question_wording_matches_today_for_exit_and_new_done() {
+        use narwhal_ui_core::routing::Key;
+        let mut a = dirty_app();
+        a.width = 1280;
+        a.enable_chrome().unwrap();
+        a.resize(1280, 800);
+        typed(&mut a, "Exit\n");
+        assert!(a.hud.dialog.is_some(), "the question");
+        assert_eq!(last(&a), EXIT_PREPARING);
+        a.key(Key::Esc, 0, "");
+        assert!(a.hud.dialog.is_none() && !a.exit_approved());
+        assert_eq!(last(&a), EXIT_CANCELLED);
+        typed(&mut a, "New\n");
+        assert!(a.hud.dialog.is_some(), "New: the question");
+        a.key(Key::Other, 0, "n");
+        assert!(a.hud.dialog.is_none(), "N answers Don't Save");
+        let t = a.hud.cmd.transcript();
+        let n = t.len();
+        assert_eq!(t[n - 1], NEW_DONE);
+        assert_eq!(Some(t[n - 2].clone()), crate::help_lines::help_line("New"));
+        assert!(!a.is_dirty());
+    }
+
     /// Save goes through the guard: after a good Save, Exit needs no question; a failed
     /// Save leaves the work unsaved and Exit still asks.
     #[test]
@@ -568,7 +856,11 @@ mod tests {
         typed(&mut a, "Exit\n");
         assert_eq!(last(&a), "Save changes to Untitled? (Yes/No/Cancel)");
         typed(&mut a, "Cancel\n");
-        typed(&mut a, &format!("SaveAs {}\n", d.join("ok.3dm").display()));
+        // A project file (a `.3dm` SaveAs is an interchange copy, RT-07).
+        typed(
+            &mut a,
+            &format!("SaveAs {}\n", d.join("ok.narwhal").display()),
+        );
         assert!(!a.is_dirty() && !a.doc_guard.guard.is_dirty());
         typed(&mut a, "Exit\n");
         assert!(a.exit_approved());

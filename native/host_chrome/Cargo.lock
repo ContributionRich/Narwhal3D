@@ -255,9 +255,9 @@ dependencies = [
 
 [[package]]
 name = "flate2"
-version = "1.1.11"
+version = "1.1.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "626d4928326b646e70f65ed36fc7cf9f206bdb68a0019ee7c6b4709da4e084c4"
+checksum = "6e634e2e0ebac1ee034020da1ca582e17ffe4e0f5e985823721e168928136dcb"
 dependencies = [
  "crc32fast",
  "miniz_oxide 0.9.1",
@@ -640,13 +640,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "narwhal-detmath"
+version = "0.1.0"
+dependencies = [
+ "libm",
+]
+
+[[package]]
 name = "narwhal-host-chrome"
 version = "0.1.0"
 dependencies = [
+ "narwhal-pure-core",
  "narwhal-ui-paint-wgpu",
  "narwhal_ui_core",
  "serde_json",
  "wgpu",
+]
+
+[[package]]
+name = "narwhal-pure-core"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "narwhal-detmath",
 ]
 
 [[package]]

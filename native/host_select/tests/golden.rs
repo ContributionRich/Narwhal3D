@@ -436,3 +436,44 @@ impl Count for Selector {
         s.candidates(v, p, true).len()
     }
 }
+
+/// A large face reaching behind the eye (a close zoom) is still picked where it shows,
+/// and still hides what is behind it. Eye at the origin looking down -Z (w = -z); a
+/// floor y = -1 from z = +5 (behind the eye) to z = -10.
+#[test]
+fn a_face_reaching_behind_the_eye_is_picked_where_it_shows() {
+    let v = View {
+        matrix: [
+            1., 0., 0., 0., 0., 1., 0., 0., 0., 0., -1., -0.1, 0., 0., -1., 0.,
+        ],
+        x0: 0.,
+        y0: 0.,
+        width: 1000.,
+        height: 1000.,
+    };
+    let floor = Object {
+        id: 1,
+        label: "F".into(),
+        group: None,
+        locked: false,
+        hidden: false,
+        display: Display {
+            triangles: vec![[[-10., -1., 5.], [10., -1., 5.], [0., -1., -10.]]],
+            ..Default::default()
+        },
+        parts: vec![],
+    };
+    // A point under the floor (y = -3 at z = -2): hidden by it.
+    let under = point(2, [0., -3., -6.]);
+    let s = Scene {
+        objects: vec![floor, under],
+        wireframe: false,
+    };
+    // (0, -1, -2) projects to x = 500, y = 500 + 0.5 * 500 = 750.
+    let c = s.candidates(&v, [500., 750.], false);
+    assert_eq!(
+        c.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(),
+        ["F"]
+    );
+    // (0, -3, -6) lands on the same pixel, behind the floor: not offered.
+}

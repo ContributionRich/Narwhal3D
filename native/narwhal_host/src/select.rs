@@ -4,8 +4,11 @@
 //! this module only reports one fact row per document object and applies the rows it
 //! returns. Hidden and locked objects are reported so the policy can skip them.
 
+use crate::camera::Camera;
 use crate::document::{Document, Geometry, NurbsCurve};
+use crate::tess::Shaded;
 use narwhal_command_core::selection::{self as sel, ObjectFacts};
+use narwhal_command_core::selection_visibility as visibility;
 
 /// The command_core selection command for a catalog name.
 pub fn command(name: &str) -> Option<u32> {
@@ -32,6 +35,63 @@ pub fn command(name: &str) -> Option<u32> {
         "SelTrimmedSrf" => sel::SELECT_TRIMMED_SURFACES,
         "SelUntrimmedSrf" => sel::SELECT_UNTRIMMED_SURFACES,
         _ => return None,
+    })
+}
+
+/// SelVisible: for each object, how many pixels of the window between `a` and `b` show it.
+/// Every shaded object hides what is behind it; only the `caught` ones are looked for.
+pub fn visible_pixels(
+    cam: &Camera,
+    shaded: &Shaded,
+    a: [f64; 2],
+    b: [f64; 2],
+    caught: &[bool],
+) -> Vec<u32> {
+    let view = [cam.x0, cam.y0, cam.x0 + cam.width, cam.y0 + cam.height];
+    // The pixels a rectangle touches, inside the view.
+    let pixels = |r: [f64; 4]| {
+        [
+            r[0].max(view[0]).floor() as u32,
+            r[1].max(view[1]).floor() as u32,
+            r[2].min(view[2]).ceil() as u32,
+            r[3].min(view[3]).ceil() as u32,
+        ]
+    };
+    const EMPTY: [f64; 4] = [
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    ];
+    let mut boxes: Vec<Option<[f64; 4]>> = vec![None; caught.len()];
+    for (triangle, &owner) in shaded.triangles.iter().zip(&shaded.owner) {
+        let k = owner as usize;
+        if !caught.get(k).is_some_and(|&c| c) {
+            continue;
+        }
+        let Some(own) = boxes.get_mut(k) else {
+            continue;
+        };
+        let own = own.get_or_insert(EMPTY);
+        for &i in triangle {
+            let at = shaded.positions.get(i as usize);
+            // A corner behind the eye has no place on the screen: look in the whole view.
+            *own = match at.and_then(|p| crate::snap::project(cam, *p)) {
+                Some((x, y)) => [own[0].min(x), own[1].min(y), own[2].max(x), own[3].max(y)],
+                None => view,
+            };
+        }
+    }
+    let boxes: Vec<_> = boxes.into_iter().map(|b| b.map(pixels)).collect();
+    let window = pixels([
+        a[0].min(b[0]),
+        a[1].min(b[1]),
+        a[0].max(b[0]),
+        a[1].max(b[1]),
+    ]);
+    visibility::visible_pixels(window, &boxes, |x, y| {
+        let (o, d) = cam.ray(f64::from(x) + 0.5, f64::from(y) + 0.5);
+        crate::pick::first_hit(shaded, o, d).map(|(owner, _)| owner as usize)
     })
 }
 
@@ -85,6 +145,61 @@ fn planar(p: &[[f64; 3]]) -> bool {
     })
 }
 
+/// The point halfway along a polyline by length (direction independent).
+fn arc_midpoint(p: &[[f64; 3]]) -> [f64; 3] {
+    let total: f64 = p.windows(2).map(|w| norm(sub(w[1], w[0]))).sum();
+    let mut left = total / 2.0;
+    for w in p.windows(2) {
+        let l = norm(sub(w[1], w[0]));
+        if l >= left && l > 0.0 {
+            let t = left / l;
+            return [0, 1, 2].map(|i| w[0][i] + t * (w[1][i] - w[0][i]));
+        }
+        left -= l;
+    }
+    p[0]
+}
+
+/// A brep's IsSolid from its faces' trim-loop edges (OURS: topological, no master):
+/// closed when every non-degenerate loop edge is met by exactly one other loop edge
+/// (a neighbour face's, or the same face's seam) with the same start, middle and end
+/// (either direction). None when a face carries no loop (not decodable here).
+pub fn brep_closed(faces: &[crate::document::Face]) -> Option<bool> {
+    let mut keys: Vec<[[f64; 3]; 3]> = Vec::new();
+    for f in faces {
+        if f.outer_loop.is_empty() {
+            return None;
+        }
+        for c in f.outer_loop.iter().chain(f.inner_loops.iter().flatten()) {
+            let p = crate::tess::sample_curve(c, 0.0);
+            let (Some(&a), Some(&b)) = (p.first(), p.last()) else {
+                return None;
+            };
+            let m = arc_midpoint(&p);
+            // A collapsed (singular) edge, e.g. a sphere's pole, bounds nothing.
+            if norm(sub(a, m)) <= TOL && norm(sub(b, m)) <= TOL {
+                continue;
+            }
+            keys.push([a, m, b]);
+        }
+    }
+    let same = |x: &[[f64; 3]; 3], y: &[[f64; 3]; 3]| {
+        let near = |p: [f64; 3], q: [f64; 3]| norm(sub(p, q)) <= TOL;
+        near(x[1], y[1])
+            && ((near(x[0], y[0]) && near(x[2], y[2])) || (near(x[0], y[2]) && near(x[2], y[0])))
+    };
+    Some(
+        !keys.is_empty()
+            && keys.iter().enumerate().all(|(i, k)| {
+                keys.iter()
+                    .enumerate()
+                    .filter(|(j, o)| *j != i && same(k, o))
+                    .count()
+                    == 1
+            }),
+    )
+}
+
 /// Control points collinear (a degree-1 curve through collinear vertices is a line).
 fn collinear(p: &[[f64; 3]]) -> bool {
     let (Some(&a), Some(&b)) = (p.first(), p.last()) else {
@@ -98,6 +213,16 @@ fn collinear(p: &[[f64; 3]]) -> bool {
 /// One fact row per displayed object (hidden objects are not displayed, so they can
 /// never be selected).
 pub fn facts(doc: &Document, locked: &[[u8; 16]]) -> Vec<ObjectFacts> {
+    facts_with_closed(doc, locked, &|_| None)
+}
+
+/// [`facts`] with a brep's `IsSolid` read by `closed` (the host's exact master
+/// `airtight`); None leaves it CLOSED_UNKNOWN, so the open/closed filters skip it.
+pub fn facts_with_closed(
+    doc: &Document,
+    locked: &[[u8; 16]],
+    closed: &dyn Fn(&[u8; 16]) -> Option<bool>,
+) -> Vec<ObjectFacts> {
     doc.objects
         .iter()
         .map(|o| {
@@ -125,8 +250,14 @@ pub fn facts(doc: &Document, locked: &[[u8; 16]]) -> Vec<ObjectFacts> {
                     (sel::OBJECT_CURVE, 0)
                 }
                 Geometry::Brep { faces, .. } => {
-                    // Closedness of an openNURBS brep is not decoded here yet.
-                    flags |= sel::OBJECT_CLOSED_UNKNOWN;
+                    let closed = closed(&o.id).or_else(|| brep_closed(faces));
+                    // IsSolid from the exact master when the host has one; an openNURBS
+                    // brep without one is not decoded here yet.
+                    match closed {
+                        Some(true) => flags |= sel::OBJECT_CLOSED,
+                        Some(false) => {}
+                        None => flags |= sel::OBJECT_CLOSED_UNKNOWN,
+                    }
                     if let [f] = faces.as_slice() {
                         if f.planar {
                             flags |= sel::OBJECT_PLANAR;
@@ -158,7 +289,43 @@ pub fn facts(doc: &Document, locked: &[[u8; 16]]) -> Vec<ObjectFacts> {
                 user_text: Vec::new(),
                 layer: 0,
                 fingerprint: None,
+                visible_pixels: 0,
+                // Read only for SelColor, by `add_color_facts`.
+                color_source: sel::SOURCE_UNKNOWN,
+                material_source: sel::SOURCE_UNKNOWN,
+                object_color: None,
+                layer_color: None,
+                object_material_color: None,
+                layer_material_color: None,
+                parent: None,
             }
         })
         .collect()
+}
+
+/// SelColor: each row's raw color facts from the document (`rows` as [`facts`] gives them).
+/// Which color counts is decided by `command_core`.
+pub fn add_color_facts(
+    rows: &mut [ObjectFacts],
+    shown: &Document,
+    document: &narwhal_host_document::Document,
+) {
+    for (row, object) in rows.iter_mut().zip(&shown.objects) {
+        // OURS: a block instance is skipped like its members, which are never rows here;
+        // it can show several colors.
+        if matches!(object.geometry, Geometry::Instance(_)) {
+            row.flags |= sel::OBJECT_IN_INSTANCE;
+        }
+        let Some(o) = document.object(narwhal_host_document::Id(object.id)) else {
+            continue;
+        };
+        let own = &o.attributes;
+        let material = document.materials().iter().find(|m| m.id == own.material);
+        row.color_source = own.color_source.into();
+        row.material_source = own.material_source.into();
+        row.object_color = Some(own.color);
+        row.layer_color = document.layer(own.layer).map(|l| l.color);
+        row.object_material_color = material.map(|m| m.diffuse);
+        row.layer_material_color = document.layer_material(own.layer).map(|m| m.diffuse);
+    }
 }
