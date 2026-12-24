@@ -1349,7 +1349,6 @@
       "spike/test_offsetsrf_both_sides_host.py",
       "spike/test_cap_surfaces.py",
       "spike/test_catenary.py",
-      "spike/test_catenary_modes.py",
       "spike/test_changedegree.py",
       "spike/test_circle_modes.py",
       "spike/test_arc_native.py",
