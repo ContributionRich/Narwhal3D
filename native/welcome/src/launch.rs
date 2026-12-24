@@ -696,19 +696,34 @@ mod tests {
 
     #[test]
     fn local_timestamp_matches_strftime_in_this_time_zone() {
-        // GNU date formats with the same C library rules bash's printf %(...)T uses.
+        // GNU date (`--date=@t`) formats with the same C library rules as
+        // bash's printf %(...)T; BSD date (macOS) takes `-r t` instead.
+        let fmt = "+%Y-%m-%dT%H:%M:%S%z";
         for t in [0i64, 1_000_000_000, 1_782_000_000] {
-            let Ok(out) = std::process::Command::new("date")
+            let gnu = std::process::Command::new("date")
                 .arg(format!("--date=@{t}"))
-                .arg("+%Y-%m-%dT%H:%M:%S%z")
-                .output()
-            else {
-                return;
+                .arg(fmt)
+                .output();
+            let rendered = match gnu {
+                Ok(out) if out.status.success() && !out.stdout.is_empty() => {
+                    String::from_utf8_lossy(&out.stdout).trim().to_string()
+                }
+                _ => {
+                    let Ok(out) = std::process::Command::new("date")
+                        .arg("-r")
+                        .arg(t.to_string())
+                        .arg(fmt)
+                        .output()
+                    else {
+                        return;
+                    };
+                    if !out.status.success() || out.stdout.is_empty() {
+                        return;
+                    }
+                    String::from_utf8_lossy(&out.stdout).trim().to_string()
+                }
             };
-            assert_eq!(
-                String::from_utf8_lossy(&out.stdout).trim(),
-                local_timestamp(t)
-            );
+            assert_eq!(rendered, local_timestamp(t));
         }
     }
 }

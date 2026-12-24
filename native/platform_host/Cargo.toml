@@ -8,3 +8,6 @@ description = "Dependency-free platform choices (library names, user folders, me
 
 [lib]
 name = "narwhal_platform_host"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"

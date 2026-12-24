@@ -17,12 +17,14 @@ pub const OCCT_LIB_RELATIVE: &str =
 pub const BUNDLED_LIB_RELATIVE: &str = "lib";
 pub const BUNDLED_CXX_RELATIVE: &str = "lib/cxx";
 
-/// Platform and architecture names this build runs on (`linux`/`windows`,
-/// `x86_64`/`arm64`), from the platform layer. Other systems are refused.
+/// Platform and architecture names this build runs on (`linux`/`macos`/
+/// `windows`, `x86_64`/`arm64`), from the platform layer. Other systems are
+/// refused.
 pub fn host_platform() -> Result<(&'static str, &'static str), String> {
     let os = narwhal_platform_host::Os::current().map_err(|e| e.to_string())?;
     let platform = match os {
         narwhal_platform_host::Os::Linux => "linux",
+        narwhal_platform_host::Os::Macos => "macos",
         narwhal_platform_host::Os::Windows => "windows",
     };
     Ok((platform, arch_name(std::env::consts::ARCH)))
@@ -271,7 +273,14 @@ mod tests {
     #[test]
     fn host_platform_names() {
         let (platform, arch) = host_platform().unwrap();
-        assert_eq!(platform, "linux");
+        let expected = if cfg!(target_os = "macos") {
+            "macos"
+        } else if cfg!(windows) {
+            "windows"
+        } else {
+            "linux"
+        };
+        assert_eq!(platform, expected);
         assert!(arch == "x86_64" || arch == "arm64", "{arch}");
         assert_eq!(arch_name("aarch64"), "arm64");
         assert_eq!(arch_name("x86_64"), "x86_64");
