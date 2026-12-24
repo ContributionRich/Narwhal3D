@@ -258,6 +258,25 @@ mod tests {
         a.hud.chrome.as_ref().unwrap().open_menu().is_some()
     }
 
+    /// MEASURED run7 menus_open 09: an open menu draws over the autocomplete list
+    /// (today keeps the list open, under the File menu).
+    #[test]
+    fn an_open_menu_covers_the_autocomplete_list() {
+        let mut a = chrome_app();
+        typed(&mut a, "Box");
+        assert!(!a.hud.completions.is_empty());
+        let find = |b: &[u8], n: &str| b.windows(n.len()).position(|w| w == n.as_bytes());
+        a.hud.encode(1280, 800, &mut crate::app::tests::mono).unwrap();
+        let (x, y) = centre(&a, &narwhal_host_chrome::Target::MenuTitle(0));
+        a.click(x, y);
+        assert!(menu_open(&a), "a press on File opens it with the list up");
+        assert!(!a.hud.completions.is_empty(), "the list stays open");
+        let b = a.hud.encode(1280, 800, &mut crate::app::tests::mono).unwrap();
+        let list = find(&b, "BoundingBox").expect("the list is drawn");
+        let menu = find(&b, "Incremental Save").expect("the File menu is drawn");
+        assert!(list < menu, "the menu is drawn after (over) the list");
+    }
+
     /// Edge hunt keys #4: an open menubar menu is modal -- Ctrl+S (and every other
     /// global shortcut) is swallowed, the menu stays open, nothing runs.
     #[test]
@@ -470,6 +489,35 @@ mod tests {
         a.cursor(ortho, sy);
         a.cursor(640.0, 400.0);
         assert_eq!(a.hud.status_tip, None);
+        // run7 status_rclick / clicks_multi 08: a press hides it, and it stays hidden
+        // while the pointer stays on that pane; another pane shows it again.
+        a.cursor(ortho, sy);
+        assert!(a.pointer_pressed().redraw);
+        assert_eq!(a.hud.status_tip, None);
+        a.cursor(ortho + 1.0, sy);
+        assert_eq!(a.hud.status_tip, None, "no tip back on the pressed pane");
+        assert!(!drawn(&mut a));
+        let grid = pane(&a, "grid_snap");
+        a.cursor(grid, sy);
+        assert!(a.hud.status_tip.is_some(), "another pane shows its tip");
+        // run7 hover_tips 03/05: a hovered Units pulldown and title arrow highlight.
+        let open = |a: &App, id: &str| {
+            a.hud.cells().iter().any(|c| c["id"].as_str() == Some(id) && c["open"] == true)
+        };
+        a.cursor(units, sy);
+        assert!(open(&a, "units"), "hovered Units draws pressed");
+        a.cursor(640.0, 400.0);
+        assert!(!open(&a, "units"));
+        let arrow = a.hud.view_chrome(0).unwrap().arrow;
+        a.cursor((arrow[0] + arrow[2]) / 2.0, (arrow[1] + arrow[3]) / 2.0);
+        assert_eq!(a.hud.hover_title_arrow, Some(0));
+        let lit = a.hud.encode(1280, 800, &mut crate::app::tests::mono).unwrap();
+        a.hud.hover_title_arrow = None;
+        let plain = a.hud.encode(1280, 800, &mut crate::app::tests::mono).unwrap();
+        a.hud.hover_title_arrow = Some(0);
+        assert_ne!(lit, plain, "the hovered arrow draws its box");
+        a.cursor(640.0, 400.0);
+        assert_eq!(a.hud.hover_title_arrow, None);
     }
 
     /// Edge hunt mouse #7: the QA drag at the real window size -- 2560 x 1348 at

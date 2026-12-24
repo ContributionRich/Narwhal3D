@@ -649,6 +649,16 @@ pub struct HostUi {
     /// The pointer (window pixels) while it rests on a status-bar button pane: today's
     /// Blender tooltip "Narwhal 3D status bar pane." shows above it.
     pub status_tip: Option<(f64, f64)>,
+    /// The status pane a press hid the tip of: no tip there until the pointer leaves it
+    /// (Blender closes a tooltip on any press, MEASURED run7 status_rclick 01/03-05,
+    /// clicks_multi 08: the tip covered the pane's menu).
+    pub status_tip_dismissed: Option<String>,
+    /// The status pulldown pane under the pointer (drawn as today's hovered Blender
+    /// menu button: ACCENT fill, strong text; MEASURED run7 hover_tips 03).
+    pub hover_menu_pane: Option<String>,
+    /// The visible view whose title arrow is under the pointer (today draws a white
+    /// 16 % rounded box behind it, MEASURED ui.py `_draw_pane_title`, hover_tips 05).
+    pub hover_title_arrow: Option<usize>,
     /// The open Osnap popup: its top-left and the rows it shows.
     pub osnap_popup: Option<OsnapPopup>,
     /// The open "Choose object" menu: its top-left and row labels.
@@ -915,6 +925,9 @@ impl HostUi {
             pending_images: Vec::new(),
             failed_images: Default::default(),
             status_tip: None,
+            status_tip_dismissed: None,
+            hover_menu_pane: None,
+            hover_title_arrow: None,
             osnap_popup: None,
             choose_popup: None,
             choose_scroll: ([f64::NAN; 2], 0.0),
@@ -1350,8 +1363,13 @@ impl HostUi {
             &self.unimplemented,
         )
         .unwrap_or_default();
-        // MEASURED today: the pane whose pulldown is open draws pressed (ACCENT).
-        if let Some(pane) = self.menu_look().and_then(|m| m.pane.as_deref()) {
+        // MEASURED today: the pane whose pulldown is open draws pressed (ACCENT), and
+        // so does a hovered pulldown while no popup is open (run7 hover_tips 03).
+        let hovered = self
+            .hover_menu_pane
+            .as_deref()
+            .filter(|_| self.choose_popup.is_none() && self.menu_look().is_none());
+        if let Some(pane) = self.menu_look().and_then(|m| m.pane.as_deref()).or(hovered) {
             for c in &mut cells {
                 if c["id"].as_str() == Some(pane) {
                     c["open"] = Value::Bool(true);
@@ -1947,6 +1965,43 @@ impl HostUi {
 
     /// ABI 4 bytes for a `width` x `height` frame; keeps the layout for hit tests.
     /// `measure(text, px)` is the text width in pixels as the painter shapes it.
+    /// The command-name autocomplete list, floating over the panes and panels
+    /// (MEASURED ui.py `draw_completion_overlay`: MENU_BG backdrop; the highlighted
+    /// row filled ACCENT with white text; other names CMD_COMPLETION; the divider
+    /// row left blank; text 12 px in from the row's left at 3 px above its bottom).
+    fn draw_completion_list(&self, l: &mut DrawList) -> Result<(), DrawListError> {
+        if let Some(p) = self.layout.as_ref().and_then(|l| l.popup.as_ref()) {
+            for item in &p.items {
+                let r = item.rect;
+                match item.kind {
+                    completion::ITEM_BACKDROP => l.rect(r, token("MENU_BG"))?,
+                    completion::ITEM_ROW
+                        if item.flags & completion::ITEM_FLAG_CLICKABLE != 0 =>
+                    {
+                        let name = &self.completions[item.index as usize];
+                        let ink = if item.flags & completion::ITEM_FLAG_HIGHLIGHTED != 0 {
+                            l.rect(r, token("ACCENT"))?;
+                            [1.0, 1.0, 1.0, 1.0]
+                        } else {
+                            CMD_COMPLETION
+                        };
+                        let s = self.chrome_state.scale;
+                        l.text(
+                            r[0] + 12.0,
+                            r[1] + 3.0 * s,
+                            COMPLETION_FONT_PX * s,
+                            0,
+                            ink,
+                            name.as_bytes(),
+                        )?;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn encode(
         &mut self,
         width: u32,
@@ -2118,6 +2173,12 @@ impl HostUi {
                 text,
                 name.as_bytes(),
             )?;
+            if self.hover_title_arrow == Some(i) {
+                l.tris(
+                    &tri_list(&crate::viewchrome::round_rect_tris(pc.arrow, rad)),
+                    [1.0, 1.0, 1.0, 0.16],
+                )?;
+            }
             l.tris(&tri_list(&pc.triangle), text)?;
         }
 
@@ -2620,6 +2681,12 @@ impl HostUi {
                 )?;
             }
         }
+        // An open menu covers the autocomplete list (MEASURED run7 menus_open 09: today
+        // draws the File menu over it), so then the list goes under the chrome.
+        let menu_open = self.chrome.as_ref().is_some_and(|c| c.open_menu().is_some());
+        if chrome && !self.completions_hidden && menu_open {
+            self.draw_completion_list(&mut l)?;
+        }
         // The chrome last, so its dropdowns cover everything else.
         if let Some(c) = self.chrome.as_mut() {
             c.layout(width, height, &self.chrome_state, measure, &mut l)?;
@@ -2654,36 +2721,8 @@ impl HostUi {
         // (MEASURED ui.py `draw_completion_overlay`: MENU_BG backdrop; the highlighted
         // row filled ACCENT with white text; other names CMD_COMPLETION; the divider
         // row left blank; text 12 px in from the row's left at 3 px above its bottom).
-        if chrome && !self.completions_hidden {
-            if let Some(p) = self.layout.as_ref().and_then(|l| l.popup.as_ref()) {
-                for item in &p.items {
-                    let r = item.rect;
-                    match item.kind {
-                        completion::ITEM_BACKDROP => l.rect(r, token("MENU_BG"))?,
-                        completion::ITEM_ROW
-                            if item.flags & completion::ITEM_FLAG_CLICKABLE != 0 =>
-                        {
-                            let name = &self.completions[item.index as usize];
-                            let ink = if item.flags & completion::ITEM_FLAG_HIGHLIGHTED != 0 {
-                                l.rect(r, token("ACCENT"))?;
-                                [1.0, 1.0, 1.0, 1.0]
-                            } else {
-                                CMD_COMPLETION
-                            };
-                            let s = self.chrome_state.scale;
-                            l.text(
-                                r[0] + 12.0,
-                                r[1] + 3.0 * s,
-                                COMPLETION_FONT_PX * s,
-                                0,
-                                ink,
-                                name.as_bytes(),
-                            )?;
-                        }
-                        _ => {}
-                    }
-                }
-            }
+        if chrome && !self.completions_hidden && !menu_open {
+            self.draw_completion_list(&mut l)?;
         }
         // The "Choose object" menu, over the chrome.
         if let (Some((_, rows)), Some((frame, boxes, off))) =

@@ -1605,3 +1605,32 @@ fn layer_rename_field_is_white_with_todays_selection_and_caret() {
         "caret after the selection"
     );
 }
+
+/// MEASURED run7 (realenv 02, buttons_nav 01/02, clicks_multi 10): today's tooltip
+/// goes with a press on its button (left or right) and does not come back while the
+/// pointer stays there; moving onto another button shows that one's tip.
+#[test]
+fn a_press_hides_the_toolbar_tooltip_until_another_button() {
+    let mut c = Chrome::new(&registry()).unwrap();
+    let s = state();
+    lay(&mut c, &s);
+    let tools: Vec<_> = (0..80)
+        .filter_map(|i| c.frame().rect_of(&Target::Tool(i)).map(centre))
+        .take(2)
+        .collect();
+    let base = texts(&lay(&mut c, &s)).len();
+    let (x, y) = tools[0];
+    c.event(Input::PointerMove { x, y });
+    let hovering = texts(&lay(&mut c, &s)).len();
+    assert!(hovering > base, "the tip shows on hover");
+    for button in [PointerButton::Right, PointerButton::Left] {
+        c.event(Input::PointerMove { x, y });
+        c.event(Input::PointerDown { x, y, button });
+        c.event(Input::PointerMove { x: x + 1.0, y });
+        let after = texts(&lay(&mut c, &s));
+        assert!(after.len() < hovering, "{button:?}: tip gone after press: {after:?}");
+    }
+    let (x2, y2) = tools[1];
+    c.event(Input::PointerMove { x: x2, y: y2 });
+    assert!(texts(&lay(&mut c, &s)).len() > base, "another button's tip shows");
+}

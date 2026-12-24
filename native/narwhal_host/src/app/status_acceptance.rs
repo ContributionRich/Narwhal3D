@@ -154,6 +154,21 @@ fn status_outside_viewport_keeps_the_last_coordinates() {
 }
 
 #[test]
+/// MEASURED run7 splitters_window 01-06: a divider between panes is outside every
+/// Blender VIEW_3D area, so today keeps the last readout there too.
+fn status_over_a_pane_divider_keeps_the_last_coordinates() {
+    let mut a = super::tests::four_views();
+    let v = a.scene.views[0].camera;
+    a.cursor(v.x0 + v.width * 0.5, v.y0 + v.height * 0.5);
+    let last = a.hud.coordinates();
+    assert!(last.is_some());
+    let gap = (v.x0 + v.width + 0.5, v.y0 + v.height * 0.5);
+    assert!(a.scene.view_at(gap.0, gap.1).is_none(), "the probe is on a divider");
+    a.cursor(gap.0, gap.1);
+    assert_eq!(a.hud.coordinates(), last, "kept over a divider");
+}
+
+#[test]
 fn status_planar_sets_the_next_pick_elevation_and_f9_changes_grid_snap() {
     let mut a = app();
     top(&mut a);

@@ -162,6 +162,20 @@ impl App {
     fn toggle_maximize_logged(&mut self) {
         let on = !self.scene.maximized;
         self.scene.maximize(on);
+        if !on && self.scene.views.len() == 4 {
+            // Today's restore re-splits the maximized area; the original area keeps the
+            // bottom-left part and stays active, so the bottom-left pane (Front in the
+            // default layout) is active afterwards (MEASURED run7 viewport_menus 09,
+            // ui.py `_maximize_step` restore).
+            let r = &self.scene.rects;
+            if let Some(k) = (0..4).min_by(|&a, &b| {
+                let (ra, rb) = (r.get(a), r.get(b));
+                let key = |q: Option<&[f64; 4]>| q.map_or((0.0, 0.0), |q| (q[0], -q[1]));
+                key(ra).partial_cmp(&key(rb)).unwrap_or(std::cmp::Ordering::Equal)
+            }) {
+                self.scene.active = k;
+            }
+        }
         self.hud.cmd.message(if on {
             "Viewport maximized (double-click the title to restore)"
         } else {
@@ -454,9 +468,34 @@ mod tests {
             .unwrap();
         assert!(!a.scene.maximized);
         assert_eq!(last(&a), "Viewport layout restored");
-        assert_eq!(a.scene.active, 2);
+        let r = a.scene.rects.clone();
+        let bottom_left = (0..4)
+            .find(|&k| (0..4).all(|j| r[k][0] <= r[j][0] && (r[j][0] > r[k][0] || r[k][1] >= r[j][1])))
+            .unwrap();
+        assert_eq!(a.scene.active, bottom_left, "today: the bottom-left pane is active after restore");
+        assert_eq!(a.scene.views[bottom_left].name, "Front");
         a.scene.active = 1;
         assert_eq!(a.scene.layout_json(), before, "the layout returns exactly");
+    }
+
+    /// MEASURED run7 viewport_menus 09: maximizing Top and restoring leaves the
+    /// bottom-left pane (Front) active, as today's re-split does.
+    #[test]
+    fn restoring_a_maximized_top_makes_front_active() {
+        use std::time::{Duration, Instant};
+        let mut a = four_views();
+        let top = (0..4).find(|&k| a.scene.views[k].name == "Top").unwrap();
+        let t0 = Instant::now();
+        let (x, y) = title(&a, top);
+        a.title_press_at(x, y, t0).unwrap();
+        a.title_press_at(x, y, t0 + Duration::from_millis(200)).unwrap();
+        assert!(a.scene.maximized);
+        a.sync();
+        let (x, y) = title(&a, 0);
+        a.title_press_at(x, y, t0 + Duration::from_millis(1500)).unwrap();
+        a.title_press_at(x, y, t0 + Duration::from_millis(1700)).unwrap();
+        assert!(!a.scene.maximized);
+        assert_eq!(a.scene.views[a.scene.active].name, "Front");
     }
 
     /// The corner button maximizes its pane and restores the layout; the title arrow

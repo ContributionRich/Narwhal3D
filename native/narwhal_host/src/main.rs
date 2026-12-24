@@ -1114,6 +1114,8 @@ mod window {
                 WindowEvent::MouseInput { state, button, .. } => {
                     if state == ElementState::Pressed {
                         self.focus_on_press();
+                        let c = self.app.pointer_pressed();
+                        self.apply(c);
                     }
                     self.mouse_input(button, state);
                 }

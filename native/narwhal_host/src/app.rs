@@ -3475,7 +3475,14 @@ impl App {
                 .map_or(camera.cplane, |v| v.camera.cplane);
             Some([ax, ay, az].map(|axis| (0..3).map(|i| (p[i] - origin[i]) * axis[i]).sum()))
         });
-        if over_views {
+        // A divider between panes is outside every Blender VIEW_3D area, so today keeps
+        // the last readout there, as it does over chrome (MEASURED ui.py `_track_cursor`
+        // `_point_in_view3d`; run7 splitters_window 01-06 showed "x - y - z -").
+        let over_a_view = over_views
+            && self
+                .cursor
+                .is_some_and(|(x, y)| self.scene.view_at(x, y).is_some());
+        if over_a_view {
             self.hud.set_coordinates(coordinates);
         }
         let mut ghost = None;
@@ -5927,6 +5934,8 @@ impl App {
     /// tooltip stayed when the pointer left over the window edge).
     pub fn cursor_left(&mut self) -> Changed {
         self.hud.status_tip = None;
+        self.hud.hover_menu_pane = None;
+        self.hud.hover_title_arrow = None;
         let _ = self.chrome_input(ChromeInput::PointerMove {
             x: -1.0e6,
             y: -1.0e6,
@@ -5937,12 +5946,45 @@ impl App {
         }
     }
 
+    /// Any mouse button went down: today's status-pane tooltip goes and stays away
+    /// while the pointer remains on that pane.
+    pub fn pointer_pressed(&mut self) -> Changed {
+        let Some((x, y)) = self.hud.status_tip.take() else {
+            return Changed::default();
+        };
+        self.hud.status_tip_dismissed = self.hud.status_pane_at(x, y, self.width, self.height);
+        Changed {
+            redraw: true,
+            ..Default::default()
+        }
+    }
+
     pub fn cursor(&mut self, x: f64, y: f64) -> Changed {
         let mut c = self.cursor_moved(x, y);
         // Today's status-pane tooltip follows the pointer onto a button pane, and goes
         // with any press, menu or popup.
+        let pane = self.hud.status_pane_at(x, y, self.width, self.height);
+        let menu_pane = pane.clone().filter(|p| {
+            self.hud
+                .cells()
+                .iter()
+                .any(|c| c["id"].as_str() == Some(p) && c["widget"].as_str() == Some("menu"))
+        });
+        let arrow = match self.hud.view_chrome_at(x, y) {
+            Some((i, crate::viewchrome::Hit::Arrow)) => Some(i),
+            _ => None,
+        };
+        if menu_pane != self.hud.hover_menu_pane || arrow != self.hud.hover_title_arrow {
+            c.redraw = true;
+        }
+        self.hud.hover_menu_pane = menu_pane;
+        self.hud.hover_title_arrow = arrow;
+        if pane != self.hud.status_tip_dismissed {
+            self.hud.status_tip_dismissed = None;
+        }
         let tip = (self.hud.chrome.as_ref().is_some_and(|c| c.open_menu().is_none())
             && self.hud.choose_popup.is_none()
+            && self.hud.status_tip_dismissed.is_none()
             && self.hud.status_button_at(x, y, self.width, self.height))
         .then_some((x, y));
         if tip.is_some() != self.hud.status_tip.is_some() {

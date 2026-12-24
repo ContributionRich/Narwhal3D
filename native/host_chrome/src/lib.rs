@@ -880,6 +880,10 @@ pub struct Chrome {
     corner_pressed: Option<usize>,
     /// Where the pointer entered the hovered tool (tooltip anchor, list coordinates).
     tip_anchor: Option<[f64; 2]>,
+    /// A press hid the hovered button's tooltip; it stays hidden until the pointer
+    /// moves onto another button (Blender closes a tooltip on any press, MEASURED
+    /// run7 realenv 02, buttons_nav 01/02, clicks_multi 10).
+    tip_dismissed: bool,
     /// The last pointer position (frame coordinates, y up), to re-hover after a menu
     /// closes from the keyboard.
     last_pointer: Option<[f64; 2]>,
@@ -1147,6 +1151,7 @@ impl Chrome {
             flyout: None,
             corner_pressed: None,
             tip_anchor: None,
+            tip_dismissed: false,
             last_pointer: None,
             panel_body: std::cell::Cell::new(None),
             dropdown_anchor: std::cell::Cell::new(None),
@@ -2621,6 +2626,9 @@ impl Chrome {
             _ => (None, None),
         };
         let Some(b) = b else { return Ok(()) };
+        if self.tip_dismissed {
+            return Ok(());
+        }
         let lines = self.tooltip_lines(b);
         if lines.is_empty() {
             return Ok(());
@@ -3387,6 +3395,7 @@ impl Chrome {
                     };
                     if tool(&target) != tool(&self.hover) {
                         self.tip_anchor = tool(&target).map(|_| [x, height - y]);
+                        self.tip_dismissed = false;
                     }
                     let interesting = |t: &Option<Target>| {
                         !matches!(t, None | Some(Target::Surface) | Some(Target::MenuPanel))
@@ -3406,6 +3415,7 @@ impl Chrome {
                 // OURS: no release event reaches the chrome; the held plate ends with
                 // the next press (today: the release).
                 self.corner_pressed = None;
+                self.tip_dismissed = true;
                 let target = self.frame.hit(x, height - y).cloned();
                 if self.open.is_some() {
                     return self.click_with_menu_open(target, button);
