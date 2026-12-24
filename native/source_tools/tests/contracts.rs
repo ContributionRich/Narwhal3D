@@ -88,7 +88,7 @@ fn owner_index_identifiers_are_code_only() {
     let r = root();
     let c = config();
     let own = ["own", "er"].concat();
-    let code = format!("pub struct S {{\n    pub {own}: Vec<u32>,\n}}\nfn f({own}: u32) {{}}\npub const REF_OWNER: i32 = 3;\n");
+    let code = format!("pub struct S {{\n    pub {own}: Vec<u32>,\n}}\nfn f({own}: u32) {{}}\npub const REF_{}: i32 = 3;\n", own.to_uppercase());
     let prose = format!("// {own}: said so\n");
     let listed = "native/narwhal_host/src/tess.rs";
     let got = audit_entries(&r, &one(listed, code.as_bytes()), false, &c);
