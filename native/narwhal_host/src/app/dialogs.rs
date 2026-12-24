@@ -627,11 +627,23 @@ impl App {
         scale: bool,
         tolerance: f64,
     ) -> Result<f64, String> {
+        self.commit_units_custom(units, scale, None, None, tolerance)
+    }
+
+    /// `commit_units` with a custom unit's metres per unit and name (unit code 11).
+    pub(super) fn commit_units_custom(
+        &mut self,
+        units: u32,
+        scale: bool,
+        meters_per_custom: Option<f64>,
+        custom_name: Option<&str>,
+        tolerance: f64,
+    ) -> Result<f64, String> {
         let done = self.ensure_authority().and_then(|()| {
             let a = self.history.authority.as_mut().expect("set above");
             let mut t = a.doc.begin("Units");
             let r = t
-                .set_units(units, scale)
+                .set_unit_system(units, scale, meters_per_custom, custom_name)
                 .and_then(|f| t.set_tolerance(tolerance).map(|()| f));
             match r {
                 Ok(f) => {

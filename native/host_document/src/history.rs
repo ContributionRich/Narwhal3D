@@ -814,7 +814,89 @@ impl<'a> Transaction<'a> {
     /// tolerance is not converted. Returns the factor applied (1 when not scaling).
     /// OURS: named construction planes and views are not scaled.
     pub fn set_units(&mut self, units: u32, scale: bool) -> Result<f64> {
-        self.set_document_settings(Some(units), scale, None, None, None)
+        self.set_unit_system(units, scale, None, None)
+    }
+
+    /// Change the unit system, custom units (11) included -- model.py `set_unit_system`.
+    /// `meters_per_custom` is required for, and only accepted with, custom units; the scale
+    /// and `custom_name` are stored as the reserved document texts
+    /// [`crate::CUSTOM_UNIT_SCALE_KEY`] / [`crate::CUSTOM_UNIT_NAME_KEY`] (so they undo with
+    /// the unit) and `save_3dm` writes them into the file's own unit fields. Without a
+    /// `custom_name` a document that stays in custom units keeps its name. With `scale`, a
+    /// changed unit (or custom scale) scales every object about the world origin by the
+    /// physical conversion factor, which is returned (1 otherwise).
+    pub fn set_unit_system(
+        &mut self,
+        units: u32,
+        scale: bool,
+        meters_per_custom: Option<f64>,
+        custom_name: Option<&str>,
+    ) -> Result<f64> {
+        use narwhal_pure_core::units_layer_states as ul;
+        const MM: u32 = 2;
+        let custom = units == crate::CUSTOM_UNITS;
+        let (validated, new_mm) = if custom {
+            let m = meters_per_custom.ok_or_else(|| {
+                Error::new("CustomUnits requires a positive finite meters_per_custom scale")
+            })?;
+            (Some(m), crate::custom_unit_mm(m)?)
+        } else {
+            if meters_per_custom.is_some() {
+                return Err(Error::new(format!(
+                    "{} has a fixed scale and does not accept meters_per_custom",
+                    crate::io::unit_name(units)
+                )));
+            }
+            (None, Document::unit_scale(units, MM)?)
+        };
+        let old = self.doc.units;
+        let stored = self.doc.reserved_text(crate::CUSTOM_UNIT_NAME_KEY);
+        let new_name = ul::plan_custom_unit_name(
+            custom,
+            old == crate::CUSTOM_UNITS,
+            custom_name,
+            stored.as_deref(),
+        )
+        .map_err(crate::custom_unit_name_error)?
+        .map(str::to_owned);
+        let old_custom = self.doc.custom_unit_scale();
+        let changed =
+            units != old || (custom && old_custom.as_ref().map_or(true, |c| *c != validated));
+        let mut factor = 1.0;
+        if scale && changed {
+            let old_mm = if old == crate::CUSTOM_UNITS {
+                match old_custom {
+                    Err(e) => {
+                        return Err(Error::new(format!(
+                            "{} -- change units without scaling to overwrite it",
+                            e.message()
+                        )))
+                    }
+                    Ok(Some(m)) => crate::custom_unit_mm(m)?,
+                    Ok(None) => return Err(Self::no_fixed_size(old, units)),
+                }
+            } else {
+                Document::unit_scale(old, MM).map_err(|_| Self::no_fixed_size(old, units))?
+            };
+            factor = ul::custom_unit_conversion_factor(old_mm, new_mm)
+                .ok_or_else(|| Error::new("refused: no length conversion between these units"))?;
+        }
+        let scale_text = validated.map(|m| format!("{m:?}"));
+        self.apply_document_settings(
+            Some((units, factor, scale_text, new_name)),
+            None,
+            None,
+            None,
+        )
+    }
+
+    fn no_fixed_size(old: u32, new: u32) -> Error {
+        Error::new(format!(
+            "the current unit system ({}) has no fixed size, so the model cannot be scaled \
+             to {} -- change it without scaling",
+            crate::io::unit_name(old),
+            crate::io::unit_name(new)
+        ))
     }
 
     /// The absolute tolerance (in model units).
@@ -858,6 +940,24 @@ impl<'a> Transaction<'a> {
             }
             None => 1.0,
         };
+        self.apply_document_settings(
+            units.map(|u| (u, factor, None, None)),
+            absolute_tolerance,
+            angle_tolerance_degrees,
+            relative_tolerance,
+        )
+    }
+
+    /// `units`: (unit code, scale factor, custom scale text, custom name); a unit change
+    /// always rewrites (or clears) both custom-unit texts.
+    fn apply_document_settings(
+        &mut self,
+        units: Option<(u32, f64, Option<String>, Option<String>)>,
+        absolute_tolerance: Option<f64>,
+        angle_tolerance_degrees: Option<f64>,
+        relative_tolerance: Option<f64>,
+    ) -> Result<f64> {
+        let factor = units.as_ref().map_or(1.0, |u| u.1);
         if absolute_tolerance.is_some_and(|tol| !(tol > 0.0 && tol.is_finite())) {
             return Err(Error::new(
                 "refused: the tolerance must be a positive number",
@@ -881,8 +981,18 @@ impl<'a> Transaction<'a> {
                 self.scale_all_objects(factor)?;
             }
             self.change_tables(|t| {
-                if let Some(u) = units {
-                    t.units = u;
+                if let Some((u, _, scale_text, name)) = &units {
+                    t.units = *u;
+                    set_text(
+                        &mut t.document_text,
+                        crate::CUSTOM_UNIT_SCALE_KEY,
+                        scale_text.as_deref(),
+                    );
+                    set_text(
+                        &mut t.document_text,
+                        crate::CUSTOM_UNIT_NAME_KEY,
+                        name.as_deref(),
+                    );
                 }
                 if let Some(tol) = absolute_tolerance {
                     t.tolerance = tol;

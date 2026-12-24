@@ -93,6 +93,55 @@ pub fn with_opennurbs<T>(f: impl FnOnce() -> T) -> T {
 pub const MAX_PREVIEW_SIDE: u32 = 8192;
 /// Document user text keys the app reserves for its own file data (OURS).
 pub const RESERVED_TEXT_PREFIX: &str = "Narwhal3D:";
+
+/// openNURBS `ON::LengthUnitSystem::CustomUnits`.
+pub const CUSTOM_UNITS: u32 = 11;
+/// Document text holding a custom unit's metres per unit (model.py `CUSTOM_UNIT_SCALE_KEY`).
+pub const CUSTOM_UNIT_SCALE_KEY: &str = "Narwhal3D:CustomUnitScale";
+/// Document text holding a custom unit's display name (model.py `CUSTOM_UNIT_NAME_KEY`).
+pub const CUSTOM_UNIT_NAME_KEY: &str = "Narwhal3D:CustomUnitName";
+
+/// Millimetres per custom unit, or the app's refusal text for a bad scale.
+pub fn custom_unit_scale_mm(meters: f64) -> Result<f64> {
+    custom_unit_mm(meters)
+}
+
+pub(crate) fn custom_unit_mm(meters: f64) -> Result<f64> {
+    use narwhal_pure_core::units_layer_states as ul;
+    ul::validate_custom_unit_scale_checked(meters).map_err(|e| {
+        Error::new(match e {
+            ul::CustomUnitScaleError::NonFiniteOrNonPositive => {
+                format!("custom unit scale must be positive and finite (got {meters:?})")
+            }
+            ul::CustomUnitScaleError::OutOfRange => format!(
+                "custom unit scale out of supported range [1e-09, 1e+09] meters/unit (got {meters:?})"
+            ),
+        })
+    })
+}
+
+/// The app's text for a refused custom unit name.
+pub(crate) fn custom_unit_name_error(
+    e: narwhal_pure_core::units_layer_states::CustomUnitNameError,
+) -> Error {
+    Error::new(custom_unit_name_message(e))
+}
+
+/// The app's text for a refused custom unit name (native_units_layer_states.py).
+pub fn custom_unit_name_message(
+    e: narwhal_pure_core::units_layer_states::CustomUnitNameError,
+) -> String {
+    use narwhal_pure_core::units_layer_states::CustomUnitNameError as E;
+    match e {
+        E::Empty => "custom unit name must not be empty".to_string(),
+        E::ControlChar => "custom unit name must not contain control characters".to_string(),
+        E::TooLong => format!(
+            "custom unit name is longer than {} bytes",
+            narwhal_pure_core::units_layer_states::MAX_CUSTOM_UNIT_NAME_BYTES
+        ),
+        E::FixedUnit => "custom unit Name is only valid with CustomUnits".to_string(),
+    }
+}
 pub const UNITS_MILLIMETERS: u32 = 2;
 pub const UNITS_CENTIMETERS: u32 = 3;
 pub const UNITS_METERS: u32 = 4;
@@ -708,7 +757,9 @@ impl Document {
     /// Open a `.3dm` through openNURBS.
     pub fn open_3dm(path: &Path) -> Result<Self> {
         let native = ffi::Model::open(path)?;
-        Self::from_native(native, Some(path.to_path_buf()))
+        let mut doc = Self::from_native(native, Some(path.to_path_buf()))?;
+        doc.adopt_unit_fields(path);
+        Ok(doc)
     }
 
     /// Load step of `.3dm` Open (the app's `bridge.rehydrate_document`): every object that
@@ -955,7 +1006,8 @@ impl Document {
     /// `overrides`: geometry payloads to write instead of the document's (save-only edits).
     pub(crate) fn write_3dm(&self, path: &Path, overrides: &HashMap<Id, Arc<[u8]>>) -> Result<()> {
         let plan = codec::save_plan(self, overrides);
-        self.native.save(&plan, path)
+        self.native.save(&plan, path)?;
+        self.write_unit_fields(path)
     }
 
     pub fn path(&self) -> Option<&Path> {
@@ -1420,6 +1472,85 @@ impl Document {
     /// included (rhino3dm `File3dm.Strings`, as today's 3DM Import reports them).
     pub fn document_text_entries(&self) -> &[(String, String)] {
         &self.document_text
+    }
+
+    pub(crate) fn reserved_text(&self, key: &str) -> Option<String> {
+        self.document_text
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.clone())
+    }
+
+    /// Metres per custom unit when the document is in custom units (model.py
+    /// `custom_unit_scale`): None when it is not, or has no stored scale; an error naming the
+    /// corrupt metadata when the stored scale does not validate.
+    pub fn custom_unit_scale(&self) -> Result<Option<f64>> {
+        if self.units != CUSTOM_UNITS {
+            return Ok(None);
+        }
+        let Some(raw) = self.reserved_text(CUSTOM_UNIT_SCALE_KEY) else {
+            return Ok(None);
+        };
+        let checked = raw
+            .trim()
+            .parse::<f64>()
+            .map_err(|_| Error::new(format!("could not convert string to float: {raw:?}")))
+            .and_then(|m| custom_unit_mm(m).map(|_| m));
+        checked.map(Some).map_err(|e| {
+            Error::new(format!(
+                "corrupt custom unit scale metadata in {CUSTOM_UNIT_SCALE_KEY} ({raw:?}): {}",
+                e.message()
+            ))
+        })
+    }
+
+    /// The custom unit's display name, or None (no name, or a fixed unit).
+    pub fn custom_unit_name(&self) -> Option<String> {
+        let stored = self.reserved_text(CUSTOM_UNIT_NAME_KEY)?;
+        let custom = self.units == CUSTOM_UNITS;
+        narwhal_pure_core::units_layer_states::plan_custom_unit_name(
+            custom,
+            custom,
+            None,
+            Some(&stored),
+        )
+        .ok()
+        .flatten()
+        .map(str::to_owned)
+    }
+
+    /// The unit as measurements print it: the custom name, or the lowercase unit name.
+    pub fn unit_display_name(&self) -> String {
+        self.custom_unit_name()
+            .unwrap_or_else(|| self.unit_system_name().to_lowercase())
+    }
+
+    /// Load step: adopt a custom unit from the `.3dm`'s own unit fields (model.py
+    /// `_adopt_unit_fields`); part of Open, so no Undo step and no modification.
+    fn adopt_unit_fields(&mut self, path: &Path) {
+        if self.units != CUSTOM_UNITS {
+            return;
+        }
+        let has = self.reserved_text(CUSTOM_UNIT_SCALE_KEY).is_some();
+        if let Ok(Some(u)) = narwhal_document_core::units::read_custom_units(path, has) {
+            let name = Some(u.name.as_str()).filter(|n| !n.is_empty());
+            let scale = format!("{:?}", u.meters_per_unit);
+            history_set_text(&mut self.document_text, CUSTOM_UNIT_SCALE_KEY, Some(&scale));
+            history_set_text(&mut self.document_text, CUSTOM_UNIT_NAME_KEY, name);
+        }
+    }
+
+    /// Save step: write a custom unit's scale and name into the unit fields of the `.3dm`
+    /// just written (model.py `write_unit_fields`).
+    fn write_unit_fields(&self, path: &Path) -> Result<()> {
+        if let Some(m) = self.custom_unit_scale()? {
+            let units = narwhal_document_core::units::CustomUnits {
+                meters_per_unit: m,
+                name: self.custom_unit_name().unwrap_or_default(),
+            };
+            narwhal_document_core::units::write_custom_units(path, &units).map_err(Error::new)?;
+        }
+        Ok(())
     }
 
     /// The model unit system as the rhino3dm UnitSystem name the app prints.
@@ -2250,6 +2381,18 @@ pub mod testing {
     pub fn write_fixture(path: &Path) -> Result<()> {
         ffi::write_fixture(path)
     }
+    /// Set (Some) or remove (None) a reserved document text as one Undo step, as an edit
+    /// made by another application would leave it (corrupt-metadata tests).
+    pub fn set_reserved_text(
+        doc: &mut super::Document,
+        key: &str,
+        value: Option<&str>,
+    ) -> Result<()> {
+        let mut t = doc.begin("Reserved text");
+        t.set_reserved_text(key, value)?;
+        t.commit();
+        Ok(())
+    }
     /// Write the structures fixture `.3dm`: a material, groups, hidden and locked objects,
     /// a nested block with instances, and text, a linear dimension, a leader and a text dot.
     pub fn write_structures_fixture(path: &Path) -> Result<()> {
@@ -2478,5 +2621,16 @@ mod settings_unit_tests {
         assert_eq!(doc.units(), (UNITS_MILLIMETERS, 0.002));
         assert!((doc.angle_tolerance_degrees() - 0.5).abs() < 1e-12);
         assert!((doc.relative_tolerance() - 0.005).abs() < 1e-12);
+    }
+}
+
+fn history_set_text(list: &mut Vec<(String, String)>, key: &str, value: Option<&str>) {
+    match (list.iter().position(|(k, _)| k == key), value) {
+        (Some(i), Some(v)) => list[i].1 = v.to_owned(),
+        (Some(i), None) => {
+            list.remove(i);
+        }
+        (None, Some(v)) => list.push((key.to_owned(), v.to_owned())),
+        (None, None) => {}
     }
 }
