@@ -220,6 +220,29 @@ fn shutdown_cancels_load_writes_prefs_and_finishes_autosave() {
     );
 }
 
+/// Another Narwhal that still runs keeps its stage. One that has exited loses it, even
+/// while its starter still holds the process handle (as `Child` does here).
+#[cfg(windows)]
+#[test]
+fn sweep_tells_running_and_exited_sessions_apart_on_windows() {
+    let root = scratch("x").parent().unwrap().join("tmp-windows");
+    let mut child = std::process::Command::new("cmd")
+        .args(["/c", "set /p wait="])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let stage = root.join(format!("narwhal-load-{}-3", child.id()));
+    std::fs::create_dir_all(&stage).unwrap();
+    let running = (sweep_stages(&root), stage.exists());
+    drop(child.stdin.take()); // end of input: cmd exits
+    child.wait().unwrap();
+    assert_eq!(running, (0, true), "a running session keeps its stage");
+    assert_eq!(sweep_stages(&root), 1, "an exited one does not");
+    assert!(!stage.exists());
+    std::fs::remove_dir_all(&root).ok();
+}
+
 #[test]
 fn sweep_removes_only_dead_sessions_stages() {
     let root = scratch("x").parent().unwrap().join("tmp");
