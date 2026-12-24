@@ -33,6 +33,7 @@
 mod exec;
 mod extension;
 mod reads;
+pub use reads::object_summary_row;
 mod ui;
 
 use narwhal_automation::conversation::{Binding, Config, Conversation};

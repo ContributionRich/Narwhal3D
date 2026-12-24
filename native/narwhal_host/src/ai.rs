@@ -30,12 +30,12 @@
 //!   selection ([`Assistant::host_request`], [`Assistant::deliver_host`]);
 //! * `loft_input_report` and `surface_samples` read the exact document geometry
 //!   ([`sections`], [`surfaces`]);
+//! * `pinned_read` reads object summaries between context captures ([`pinned`]);
 //! * any other kind is answered as not implemented in the native host (never faked):
 //!   `verify_geometry` (its measurement must carry the Blender host's per-object document
 //!   revision witness, which the native host does not produce -- `narwhal.object_summary`
 //!   reports `revision_token: null`), `geometry_inspection` (the closed-profile solid
-//!   probe and the surface-net read are not ported), `pinned_read`,
-//!   `resume_reconciliation` and `context_pack_request` (their document readers are not ported).
+//!   probe and the surface-net read are not ported), `resume_reconciliation` and `context_pack_request` (their document readers are not ported).
 //!
 //! Settings are the Blender host's `ai_config` preference (provider, model, endpoint,
 //! the NAME of the environment variable holding the API key, insecure-remote opt-in).
@@ -51,6 +51,7 @@ use serde_json::{json, Value};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 
+mod pinned;
 mod reads;
 mod sections;
 mod surfaces;
@@ -684,6 +685,17 @@ impl Assistant {
                             "is_error":true}),
                     };
                     self.rows.push(row);
+                }
+                Some("pinned_read") => {
+                    // MEASURED ai_assistant.py read_tool_result: an error unless the
+                    // status is `ok` or `closed`.
+                    let binding = self.binding();
+                    let ctx = || self.auto.modeling_context(doc, facts);
+                    let out =
+                        pinned::pinned_read(self.handle, &binding, doc, ctx, &plan["arguments"]);
+                    let ok = out["status"] == "ok" || out["status"] == "closed";
+                    self.rows
+                        .push(json!({"call_id":call.id,"output":out,"is_error":!ok}));
                 }
                 Some("surface_samples") => {
                     // MEASURED ai_assistant.py read_tool_result: any failure is
@@ -2241,6 +2253,49 @@ pub(crate) mod tests {
         assert_eq!(c["is_error"], true, "{c}");
         assert_eq!(c["output"]["code"], "loft_input_report_unavailable", "{c}");
     }
+    /// MEASURED ai_modeling.py execute_pinned_read: the session's pin plan, each
+    /// requested object's summary row read between two context captures, the session's
+    /// page; an unknown object is missing; `inspect` (not ported) is never faked.
+    #[test]
+    fn pinned_reads_page_object_summaries() {
+        let mut doc = crate::authority::Authority::new().unwrap().doc;
+        let ids = add(&mut doc, &[cube(0.0, 1.0)]);
+        let gone = "00000000-0000-0000-0000-00000000beef";
+        let fake = run(
+            &mut doc,
+            "0000000000000000000000000000ae06",
+            &[
+                (
+                    "o",
+                    "narwhal_pinned_read",
+                    json!({"action":"open","object_ids":[ids[0], gone],
+                        "read_kinds":["object_summary"],"page_limit":8}),
+                ),
+                (
+                    "i",
+                    "narwhal_pinned_read",
+                    json!({"action":"open","object_ids":[ids[0]],
+                        "read_kinds":["inspect"],"page_limit":8}),
+                ),
+            ],
+        );
+        let o = tool_result(&fake, "o");
+        assert_eq!(o["is_error"], false, "{o}");
+        assert_eq!(o["output"]["status"], "ok", "{o}");
+        let text = o["output"]["items"].to_string();
+        assert!(text.contains(&ids[0]), "{o}");
+        assert!(text.contains("Brep"), "the summary row's storage type: {o}");
+        assert!(
+            o["output"]["missing_object_ids"].to_string().contains(gone),
+            "{o}"
+        );
+        let i = tool_result(&fake, "i");
+        assert!(
+            !i["output"]["items"].to_string().contains("\"inspect\""),
+            "{i}"
+        );
+    }
+
     /// MEASURED ai_modeling.py sample_surface: the exact single untrimmed surface (a bare
     /// surface or a one-face untrimmed brep) is evaluated at the mapped raw parameters; a
     /// closed solid or a trimmed disc is `surface_samples_unavailable`.
