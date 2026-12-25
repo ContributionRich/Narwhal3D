@@ -1628,6 +1628,75 @@ impl App {
         self.scene.rebuild();
         Ok((changed.to_string(), true))
     }
+
+    /// DeleteSubCrv: the curve `id` replaced by `pieces` in ONE record. The first piece
+    /// keeps the curve's id and attributes; any further piece is a new object with the same
+    /// attributes and a new name. Returns the names in order.
+    pub(super) fn replace_curve_with_pieces(
+        &mut self,
+        label: &str,
+        id: hd::Id,
+        pieces: Vec<NurbsCurve>,
+    ) -> Result<Vec<String>, String> {
+        let extra: Vec<String> = (1..pieces.len())
+            .map(|_| self.history.next_name("Curve"))
+            .collect();
+        let a = self
+            .history
+            .authority
+            .as_mut()
+            .ok_or("no document: edits need the native document")?;
+        let old = a
+            .doc
+            .object(id)
+            .ok_or_else(|| format!("{label}: the curve vanished"))?
+            .clone();
+        let mut objects = Vec::new();
+        for (k, piece) in pieces.iter().enumerate() {
+            let mut o = a
+                .doc
+                .new_object(nurbs(piece)?.archive, old.attributes.layer)
+                .map_err(|e| e.message().to_string())?;
+            o.attributes = old.attributes.clone();
+            if k == 0 {
+                o.id = old.id;
+            } else {
+                o.attributes.name = extra[k - 1].clone();
+            }
+            objects.push(o);
+        }
+        let ids: Vec<hd::Id> = objects.iter().map(|o| o.id).collect();
+        let mut tx = a.doc.begin(label);
+        let done = (|| {
+            let mut objects = objects.into_iter();
+            if let Some(first) = objects.next() {
+                tx.replace_object(first)?;
+            }
+            for o in objects {
+                tx.add_object(o)?;
+            }
+            Ok::<_, hd::Error>(())
+        })();
+        if let Err(e) = done {
+            tx.cancel();
+            return Err(e.message().to_string());
+        }
+        tx.commit();
+        self.history.refresh(&mut self.scene.doc)?;
+        self.scene.rebuild();
+        Ok(ids
+            .into_iter()
+            .map(|i| {
+                self.scene
+                    .doc
+                    .objects
+                    .iter()
+                    .find(|o| o.id == i.0)
+                    .map(|o| o.id_string())
+                    .unwrap_or_default()
+            })
+            .collect())
+    }
 }
 
 /// A rounded rectangle as ONE exact closed degree-2 NURBS curve (OURS): each side a

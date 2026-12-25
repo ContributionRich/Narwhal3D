@@ -1,5 +1,5 @@
 //! Curve tools the host runs itself: Points, Lines, EvaluatePt, CloseCrv, MatchCrvDir,
-//! InsertKnot, InsertKink (#1209), ExtractSubCrv (#1206) and JoinCopy.
+//! InsertKnot, InsertKink (#1209), ExtractSubCrv (#1206), DeleteSubCrv (#91) and JoinCopy.
 //!
 //! Ported from `narwhal3d/commands.py` (PointsCmd, LinesCmd, EvaluatePtCmd, CloseCrvCmd,
 //! MatchCrvDirCmd, InsertKnotCmd, JoinCopyCmd): the same prompts, options, defaults,
@@ -26,6 +26,7 @@ pub(super) enum Kind {
     InsertKnot,
     InsertKink,
     ExtractSubCrv,
+    DeleteSubCrv,
     JoinCopy,
     Radius,
     Diameter,
@@ -33,7 +34,7 @@ pub(super) enum Kind {
     Dir,
 }
 
-const NAMES: [(&str, Kind); 13] = [
+const NAMES: [(&str, Kind); 14] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -42,6 +43,7 @@ const NAMES: [(&str, Kind); 13] = [
     ("InsertKnot", Kind::InsertKnot),
     ("InsertKink", Kind::InsertKink),
     ("ExtractSubCrv", Kind::ExtractSubCrv),
+    ("DeleteSubCrv", Kind::DeleteSubCrv),
     ("JoinCopy", Kind::JoinCopy),
     ("Radius", Kind::Radius),
     ("Diameter", Kind::Diameter),
@@ -462,6 +464,14 @@ impl Kind {
                 "Start of the part. Pick a point on the curve or type a parameter:"
             }
             Kind::ExtractSubCrv => "Select curve to extract a part from:",
+            // NEW (OURS prompts, #91).
+            Kind::DeleteSubCrv if r.from.is_some() => {
+                "End of the deletion. Pick a point on the curve or type a length:"
+            }
+            Kind::DeleteSubCrv if r.first.is_some() => {
+                "Start of the deletion. Pick a point on the curve:"
+            }
+            Kind::DeleteSubCrv => "Select curve to delete a part from:",
             Kind::JoinCopy => "Select objects to join:",
             Kind::Radius | Kind::Diameter if r.select_curve && r.limit.is_none() => "Select curve:",
             Kind::Radius => "Select point on curve for radius measurement. Press Enter when done:",
@@ -484,7 +494,7 @@ impl Kind {
         matches!(self, Kind::Points | Kind::Lines | Kind::EvaluatePt)
             || (matches!(
                 self,
-                Kind::InsertKnot | Kind::InsertKink | Kind::ExtractSubCrv
+                Kind::InsertKnot | Kind::InsertKink | Kind::ExtractSubCrv | Kind::DeleteSubCrv
             ) && r.first.is_some())
             || (self == Kind::Distribute && r.first.is_some() && !r.asking_spacing)
             || (matches!(self, Kind::Radius | Kind::Diameter)
@@ -582,7 +592,7 @@ impl App {
             Kind::CloseCrv if !ids.is_empty() => return Some(self.close_curves(&r, &ids)),
             Kind::JoinCopy if !ids.is_empty() => return Some(self.join_copy(&ids)),
             Kind::InsertKnot | Kind::InsertKink if !ids.is_empty() => r.first = Some(ids[0]),
-            Kind::ExtractSubCrv if !ids.is_empty() => {
+            Kind::ExtractSubCrv | Kind::DeleteSubCrv if !ids.is_empty() => {
                 self.crv_tool = Some(r);
                 return Some(self.extract_from(ids[0]));
             }
@@ -698,7 +708,7 @@ impl App {
         }
         let single = matches!(
             r.kind,
-            Kind::InsertKnot | Kind::InsertKink | Kind::ExtractSubCrv
+            Kind::InsertKnot | Kind::InsertKink | Kind::ExtractSubCrv | Kind::DeleteSubCrv
         ) || (r.kind == Kind::MatchCrvDir && r.first.is_none());
         if single {
             let id = hd::Id(self.scene.doc.objects[k as usize].id);
@@ -789,7 +799,7 @@ impl App {
                 let id = r.first.expect("curve chosen");
                 self.insert_kink_at(id, q)
             }
-            Kind::ExtractSubCrv => {
+            Kind::ExtractSubCrv | Kind::DeleteSubCrv => {
                 let id = r.first.expect("curve chosen");
                 match self.whole_curve(id) {
                     Ok((_, c)) => {
@@ -863,7 +873,7 @@ impl App {
                 self.ask_curve_tool();
                 quiet()
             }
-            Kind::ExtractSubCrv => self.extract_from(ids[0]),
+            Kind::ExtractSubCrv | Kind::DeleteSubCrv => self.extract_from(ids[0]),
             Kind::InsertKnot | Kind::InsertKink => {
                 r.first = Some(ids[0]);
                 self.scene.selected.clear();
@@ -923,6 +933,11 @@ impl App {
             }
             if let (Kind::ExtractSubCrv, Some(id), Ok(t)) = (kind, r.first, text.parse()) {
                 return self.extract_at(id, t);
+            }
+            if let (Kind::DeleteSubCrv, Some(id), Some(from), Ok(length)) =
+                (kind, r.first, r.from, text.parse::<f64>())
+            {
+                return self.delete_length(id, from, length);
             }
             if !text.is_empty() {
                 return self.curve_tool_say(format!("Unknown answer \"{text}\""), false);
@@ -1560,7 +1575,10 @@ impl App {
             Some(Geometry::Curve(c)) if nurbs(&c).is_some() => Ok((name, c)),
             None => Err(format!("No object named '{name}'")),
             _ => Err(format!(
-                "ExtractSubCrv: '{name}' is not a curve; nothing changed"
+                "{}: '{name}' is not a curve; nothing changed",
+                self.crv_tool
+                    .as_ref()
+                    .map_or("ExtractSubCrv", |r| r.kind.name())
             )),
         }
     }
@@ -1601,6 +1619,9 @@ impl App {
             return quiet();
         };
         let closed = is_closed(&c);
+        if self.crv_tool.as_ref().expect("running").kind == Kind::DeleteSubCrv {
+            return self.delete_part(id, name, c, from, t);
+        }
         let (knots, cvs) = match extract(c.order, c.rational, &c.knots, &c.cvs, closed, from, t) {
             Ok(part) => part,
             Err(SubCrvError::Coincident) => {
@@ -1628,6 +1649,77 @@ impl App {
                 true,
             ),
             Err(e) => self.curve_tool_end(format!("ExtractSubCrv: {e}"), false),
+        }
+    }
+
+    /// DeleteSubCrv (#91): a typed length at the end step is measured along the curve,
+    /// in its own direction, from the start of the deletion.
+    fn delete_length(&mut self, id: hd::Id, from: f64, length: f64) -> Changed {
+        use narwhal_pure_core::subcrv::parameter_at_length;
+        let (name, c) = match self.whole_curve(id) {
+            Ok(v) => v,
+            Err(e) => return self.curve_tool_end(e, false),
+        };
+        let closed = is_closed(&c);
+        match parameter_at_length(c.order, c.rational, &c.knots, &c.cvs, closed, from, length) {
+            Ok(t) => self.delete_part(id, name, c, from, t),
+            Err(_) => self.curve_tool_say(
+                format!("{name}: the length must be more than 0 and fit on the curve"),
+                false,
+            ),
+        }
+    }
+
+    /// DeleteSubCrv (#91): the part from `from` to `to` is removed and the curve is replaced
+    /// by the exact pieces that are left (`narwhal_pure_core::subcrv::delete`) as ONE Undo
+    /// record. An open curve keeps the pieces before and after the part; a closed curve
+    /// loses the part that runs in its direction from the start to the end.
+    fn delete_part(
+        &mut self,
+        id: hd::Id,
+        name: String,
+        c: NurbsCurve,
+        from: f64,
+        to: f64,
+    ) -> Changed {
+        use narwhal_pure_core::subcrv::{delete, SubCrvError};
+        let closed = is_closed(&c);
+        let pieces = match delete(c.order, c.rational, &c.knots, &c.cvs, closed, from, to) {
+            Ok(p) => p,
+            Err(SubCrvError::Coincident) => {
+                return self.curve_tool_say(
+                    format!("{name}: the start and the end are the same point; nothing changed"),
+                    false,
+                )
+            }
+            Err(SubCrvError::Domain) if !closed => {
+                return self.curve_tool_say(
+                    format!("{name}: that would delete the whole curve; nothing changed"),
+                    false,
+                )
+            }
+            Err(_) => {
+                return self.curve_tool_end(
+                    format!("DeleteSubCrv: '{name}' could not be cut; nothing changed"),
+                    false,
+                )
+            }
+        };
+        let pieces: Vec<NurbsCurve> = pieces
+            .into_iter()
+            .map(|(knots, cvs)| NurbsCurve {
+                knots,
+                cvs,
+                ..c.clone()
+            })
+            .collect();
+        let count = pieces.len();
+        match self.replace_curve_with_pieces("DeleteSubCrv", id, pieces) {
+            Ok(_) => self.curve_tool_end(
+                format!("{name}: deleted a part; {count} piece(s) left"),
+                true,
+            ),
+            Err(e) => self.curve_tool_end(format!("DeleteSubCrv: {e}"), false),
         }
     }
 
@@ -2434,6 +2526,96 @@ mod tests {
         typed(&mut a, "Undo\n");
         assert_eq!(a.scene.doc.objects.len(), 1);
         assert_eq!(curve(&a, 0), whole);
+    }
+
+    /// DeleteSubCrv (#91): the middle of a line is removed; the line is replaced by the two
+    /// exact pieces before and after it, the first keeping the line's id, in one Undo.
+    #[test]
+    fn delete_sub_crv_leaves_both_ends_of_a_line_and_one_undo_restores_it() {
+        needs_opennurbs();
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n9,0,0\n");
+        let whole = curve(&a, 0);
+        let id = a.scene.doc.objects[0].id_string();
+        typed(&mut a, "DeleteSubCrv\n");
+        assert!(said(&a, "Select curve to delete a part from:"));
+        typed(&mut a, &format!("{id}\n"));
+        assert!(said(&a, "Start of the deletion."));
+        typed(&mut a, "6,1,0\n");
+        assert!(said(&a, "End of the deletion."));
+        typed(&mut a, "3,-1,0\n");
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(a.crv_tool.is_none(), "{t}");
+        assert!(t.contains("deleted a part; 2 piece(s) left"), "{t}");
+        assert_eq!(a.scene.doc.objects.len(), 2, "{t}");
+        assert_eq!(
+            a.scene.doc.objects[0].id_string(),
+            id,
+            "the first piece keeps the id"
+        );
+        let ends = |c: &NurbsCurve| {
+            let n = nurbs(c).unwrap();
+            let (t0, t1) = n.domain();
+            (n.point(t0), n.point(t1))
+        };
+        let mut got: Vec<(P3, P3)> = (0..2).map(|k| ends(&curve(&a, k))).collect();
+        got.sort_by(|p, q| p.0[0].total_cmp(&q.0[0]));
+        for ((s, e), (ws, we)) in got
+            .into_iter()
+            .zip([([0., 0., 0.], [3., 0., 0.]), ([6., 0., 0.], [9., 0., 0.])])
+        {
+            assert!(dist(s, ws) < 1e-9 && dist(e, we) < 1e-9, "{s:?} {e:?}");
+        }
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        assert_eq!(curve(&a, 0), whole);
+    }
+
+    /// DeleteSubCrv on a circle removes the part in the circle's direction from the start
+    /// to a typed length, and the rest is one closed-curve piece.
+    #[test]
+    fn delete_sub_crv_takes_a_typed_length_on_a_circle() {
+        needs_opennurbs();
+        let mut a = app();
+        typed(&mut a, "Circle\n0,0,0\n5\n");
+        let id = a.scene.doc.objects[0].id_string();
+        let whole = narwhal_pure_core::arclength::nurbs_curve_length(
+            curve(&a, 0).order,
+            &curve(&a, 0).knots,
+            &curve(&a, 0).cvs,
+            true,
+        )
+        .unwrap();
+        typed(&mut a, &format!("DeleteSubCrv\n{id}\n0,9,0\n0\n"));
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(
+            t.contains("the length must be more than 0"),
+            "asked again: {t}"
+        );
+        assert!(a.crv_tool.is_some());
+        typed(&mut a, &format!("{}\n", whole / 4.0));
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(t.contains("deleted a part; 1 piece(s) left"), "{t}");
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        let left = curve(&a, 0);
+        let length = narwhal_pure_core::arclength::nurbs_curve_length(
+            left.order,
+            &left.knots,
+            &left.cvs,
+            true,
+        )
+        .unwrap();
+        assert!((length - 0.75 * whole).abs() < 1e-6, "{length} of {whole}");
+        let (s, _) = {
+            let n = nurbs(&left).unwrap();
+            let (t0, t1) = n.domain();
+            (n.point(t0), n.point(t1))
+        };
+        // A quarter on from (0, 5), whichever way the circle runs, starts on the x axis.
+        assert!(
+            s[1].abs() < 1e-6 && (s[0].abs() - 5.0).abs() < 1e-6,
+            "{s:?}"
+        );
     }
 
     /// On a closed circle the order of the picks chooses the arc; the seam is at (5, 0).

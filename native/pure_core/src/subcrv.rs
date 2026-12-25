@@ -297,6 +297,113 @@ pub fn extract(
     Ok((k, c))
 }
 
+/// What is left of a curve after the part from `from` to `to` is removed (`DeleteSubCrv`),
+/// each piece exact with the curve's own degree and weights. An open curve loses the part
+/// between the two parameters, in either order, and keeps up to two pieces: the one before
+/// it and the one after it. A closed curve loses the part that runs in its own direction
+/// from `from` to `to` and keeps the one piece from `to` round to `from`. `Coincident` when
+/// the two are the same, and `Domain` when nothing would be left or the data cannot be cut.
+pub fn delete(
+    order: usize,
+    rational: bool,
+    knots: &[f64],
+    cvs: &[f64],
+    closed: bool,
+    from: f64,
+    to: f64,
+) -> Result<Vec<CurveData>, SubCrvError> {
+    let count = cvs.len() / 4;
+    if order < 2 || count < order || knots.len() != order + count - 2 {
+        return Err(SubCrvError::Domain);
+    }
+    if !from.is_finite() || !to.is_finite() {
+        return Err(SubCrvError::OutOfDomain);
+    }
+    if from == to {
+        return Err(SubCrvError::Coincident);
+    }
+    if closed {
+        return Ok(vec![extract(
+            order, rational, knots, cvs, closed, to, from,
+        )?]);
+    }
+    let (t0, t1) = (knots[order - 2], knots[count - 1]);
+    let (lo, hi) = (from.min(to), from.max(to));
+    if lo < t0 || hi > t1 {
+        return Err(SubCrvError::OutOfDomain);
+    }
+    let mut kept = Vec::new();
+    if lo > t0 {
+        kept.push(extract(order, rational, knots, cvs, false, t0, lo)?);
+    }
+    if hi < t1 {
+        kept.push(extract(order, rational, knots, cvs, false, hi, t1)?);
+    }
+    if kept.is_empty() {
+        return Err(SubCrvError::Domain);
+    }
+    Ok(kept)
+}
+
+/// The parameter `length` along the curve from `from`, in the curve's own direction (across
+/// the seam of a closed curve), found by bisection on the exact-to-tolerance arc length of
+/// the part from `from`. OURS: the search stops when the parameter interval is below 1e-14
+/// of the domain. `OutOfDomain` when the length is not positive or runs past the curve's end
+/// (a closed curve: its whole length).
+pub fn parameter_at_length(
+    order: usize,
+    rational: bool,
+    knots: &[f64],
+    cvs: &[f64],
+    closed: bool,
+    from: f64,
+    length: f64,
+) -> Result<f64, SubCrvError> {
+    let count = cvs.len() / 4;
+    if order < 2 || count < order || knots.len() != order + count - 2 {
+        return Err(SubCrvError::Domain);
+    }
+    let (t0, t1) = (knots[order - 2], knots[count - 1]);
+    if !(t0..=t1).contains(&from) || !length.is_finite() || length <= 0.0 {
+        return Err(SubCrvError::OutOfDomain);
+    }
+    let period = t1 - t0;
+    let wrap = |s: f64| {
+        if from + s > t1 {
+            from + s - period
+        } else {
+            from + s
+        }
+    };
+    let part = |s: f64| -> Result<f64, SubCrvError> {
+        let (k, c) = extract(order, rational, knots, cvs, closed, from, wrap(s))?;
+        crate::arclength::nurbs_curve_length(order, &k, &c, rational)
+            .map_err(|_| SubCrvError::Domain)
+    };
+    // The longest part there is: to the end, or (closed) all the way round but a sliver.
+    let mut hi = if closed {
+        period * (1.0 - 4.0 * REL_PARAM_EPS)
+    } else {
+        t1 - from
+    };
+    if hi <= 0.0 || part(hi)? < length {
+        return Err(SubCrvError::OutOfDomain);
+    }
+    let mut lo = 0.0;
+    while hi - lo > period * 1e-14 {
+        let mid = 0.5 * (lo + hi);
+        if mid <= lo || mid >= hi {
+            break;
+        }
+        if part(mid)? < length {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    Ok(wrap(hi))
+}
+
 /// Stable ABI version for the `SubCrv` exports.
 #[cfg_attr(feature = "c-abi", no_mangle)]
 pub extern "C" fn narwhal_pure_core_subcrv_abi_version() -> u32 {
@@ -920,6 +1027,96 @@ mod tests {
                 "moved at {t}"
             );
         }
+    }
+
+    #[test]
+    fn delete_keeps_both_ends_of_a_line_in_either_pick_order() {
+        let line = (
+            vec![0.0, 9.0],
+            homogeneous(&[[0.0, 0.0, 0.0, 1.0], [9.0, 0.0, 0.0, 1.0]]),
+        );
+        for (a, b) in [(3.0, 6.0), (6.0, 3.0)] {
+            let kept = delete(2, false, &line.0, &line.1, false, a, b).unwrap();
+            assert_eq!(kept.len(), 2);
+            assert_eq!(kept[0].0, [0.0, 3.0]);
+            assert_eq!(
+                kept[0].1,
+                homogeneous(&[[0.0, 0.0, 0.0, 1.0], [3.0, 0.0, 0.0, 1.0]])
+            );
+            assert_eq!(kept[1].0, [6.0, 9.0]);
+            let want = homogeneous(&[[6.0, 0.0, 0.0, 1.0], [9.0, 0.0, 0.0, 1.0]]);
+            assert!(kept[1]
+                .1
+                .iter()
+                .zip(&want)
+                .all(|(g, w)| (g - w).abs() < 1e-12));
+        }
+        // From the start: only the far piece is left.
+        let kept = delete(2, false, &line.0, &line.1, false, 0.0, 6.0).unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].0, [6.0, 9.0]);
+        assert_eq!(
+            delete(2, false, &line.0, &line.1, false, 0.0, 9.0),
+            Err(SubCrvError::Domain),
+            "nothing would be left"
+        );
+        assert_eq!(
+            delete(2, false, &line.0, &line.1, false, 4.0, 4.0),
+            Err(SubCrvError::Coincident)
+        );
+        assert_eq!(
+            delete(2, false, &line.0, &line.1, false, -1.0, 4.0),
+            Err(SubCrvError::OutOfDomain)
+        );
+    }
+
+    #[test]
+    fn delete_on_a_circle_keeps_the_part_from_the_end_round_to_the_start() {
+        let c = circle();
+        let (t0, t1) = (c.0[1], c.0[c.0.len() - 2]);
+        let quarter = (t1 - t0) / 4.0;
+        let (a, b) = (t0 + quarter, t0 + 2.0 * quarter);
+        let kept = delete(3, true, &c.0, &c.1, true, a, b).unwrap();
+        assert_eq!(kept.len(), 1);
+        let piece = &kept[0];
+        let n = piece.0.len();
+        // The kept piece starts where the deletion ended and ends where it started.
+        assert!(gap(at(3, piece, piece.0[1]), at(3, &c, b)) < 1e-12);
+        assert!(gap(at(3, piece, piece.0[n - 2]), at(3, &c, a)) < 1e-12);
+        // It is three quarters of the circle, the deleted quarter is not on it.
+        let length =
+            |d: &CurveData| crate::arclength::nurbs_curve_length(3, &d.0, &d.1, true).unwrap();
+        let whole = length(&c);
+        assert!((length(piece) - 0.75 * whole).abs() < 1e-9 * whole);
+    }
+
+    #[test]
+    fn parameter_at_length_measures_along_the_curve_and_refuses_too_far() {
+        // A line whose parameter is not its length: 0..1 over 9 units.
+        let line = (
+            vec![0.0, 1.0],
+            homogeneous(&[[0.0, 0.0, 0.0, 1.0], [9.0, 0.0, 0.0, 1.0]]),
+        );
+        let t = parameter_at_length(2, false, &line.0, &line.1, false, 0.25, 4.5).unwrap();
+        assert!((t - 0.75).abs() < 1e-12, "{t}");
+        assert_eq!(
+            parameter_at_length(2, false, &line.0, &line.1, false, 0.25, 7.0),
+            Err(SubCrvError::OutOfDomain)
+        );
+        assert_eq!(
+            parameter_at_length(2, false, &line.0, &line.1, false, 0.25, 0.0),
+            Err(SubCrvError::OutOfDomain)
+        );
+        // A closed circle wraps past its seam.
+        let c = circle();
+        let (t0, t1) = (c.0[1], c.0[c.0.len() - 2]);
+        let whole = crate::arclength::nurbs_curve_length(3, &c.0, &c.1, true).unwrap();
+        let start = t0 + 0.9 * (t1 - t0);
+        let t = parameter_at_length(3, true, &c.0, &c.1, true, start, 0.5 * whole).unwrap();
+        assert!(t < start, "across the seam");
+        let (k, p) = extract(3, true, &c.0, &c.1, true, start, t).unwrap();
+        let got = crate::arclength::nurbs_curve_length(3, &k, &p, true).unwrap();
+        assert!((got - 0.5 * whole).abs() < 1e-9 * whole, "{got}");
     }
 
     #[test]
