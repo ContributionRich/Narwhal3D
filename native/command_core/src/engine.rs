@@ -169,7 +169,7 @@ pub enum CommandId {
     /// #1222: a quad mesh box with typed face counts.
     MeshBox = 97,
     /// #91: a curve with uniform knots and the same control points.
-    MakeUniform = 99,
+    MakeUniform = 98,
 }
 
 impl CommandId {
@@ -266,7 +266,7 @@ impl CommandId {
             94 => Some(Self::MeshSphere),
             97 => Some(Self::MeshBox),
             95 => Some(Self::MakeNonPeriodic),
-            99 => Some(Self::MakeUniform),
+            98 => Some(Self::MakeUniform),
             _ => None,
         }
     }
@@ -1297,7 +1297,6 @@ pub const RESERVED_COMMAND_IDS: &[(u32, &str)] = &[
     (82, "unassigned"),
     (83, "unassigned"),
     (96, "MakePeriodic (#1288)"),
-    (98, "unassigned"),
 ];
 
 /// Effect kinds reserved alongside [`RESERVED_COMMAND_IDS`]; no session emits one yet.
@@ -1314,7 +1313,6 @@ pub const RESERVED_EFFECT_KINDS: &[(u32, &str)] = &[
     (78, "unassigned"),
     (79, "unassigned"),
     (92, "MakePeriodic (#1288)"),
-    (94, "unassigned"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1536,7 +1534,7 @@ pub enum EffectKind {
     /// MakeUniform (#91): `nc_session_effect_names` gives the replaced curves and
     /// `nc_session_effect_curve` the uniform curve for each; the one point is
     /// `[changed, unchanged, 0]`. APPLIED text = how many curves were replaced.
-    MakeUniform = 95,
+    MakeUniform = 94,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }

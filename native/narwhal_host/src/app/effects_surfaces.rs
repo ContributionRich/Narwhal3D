@@ -1374,7 +1374,10 @@ mod tests {
         b.scene.selected = vec![0];
         b.gumball_extrude([0.0, 0.0, 2.0], true);
         let (v, i) = last_solid(&b);
-        assert_eq!((v["kind"].as_str(), v["solid"].as_bool()), (Some("prism"), Some(false)));
+        assert_eq!(
+            (v["kind"].as_str(), v["solid"].as_bool()),
+            (Some("prism"), Some(false))
+        );
         assert_eq!(i.airtight, 0, "{i:?}");
         // A direction in a planar face's plane is refused by name; nothing changes.
         let mut c = app();
@@ -1885,8 +1888,7 @@ fn polysurface_extrusion(
         })?;
     for k in 0..faces as u32 {
         if let Some(n) = exact_plane_normal(&a, k)? {
-            if gx::plan_face_extrude(gx::MODE_EXTRUDE_AXIS, dir, n, len) == Err(gx::ERR_IN_PLANE)
-            {
+            if gx::plan_face_extrude(gx::MODE_EXTRUDE_AXIS, dir, n, len) == Err(gx::ERR_IN_PLANE) {
                 return Err(format!(
                     "{name}: whole-polysurface extrusion refused: face {}: extrusion \
                      direction lies in the face plane",

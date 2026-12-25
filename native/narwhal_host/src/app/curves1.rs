@@ -645,7 +645,10 @@ impl Kind {
     }
     fn wants_points(self, r: &Running) -> bool {
         matches!(self, Kind::Points | Kind::Lines | Kind::EvaluatePt)
-            || ((self.picks_on_curve() || self == Kind::ExtractSubCrv || self == Kind::DeleteSubCrv) && r.first.is_some())
+            || ((self.picks_on_curve()
+                || self == Kind::ExtractSubCrv
+                || self == Kind::DeleteSubCrv)
+                && r.first.is_some())
             || (self == Kind::CrvSeam && !r.seams.is_empty())
             || (self == Kind::Distribute && r.first.is_some() && !r.asking_spacing)
             || (matches!(self, Kind::Radius | Kind::Diameter)

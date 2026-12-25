@@ -42,7 +42,13 @@ pub(super) struct LibraryJob {
     /// The placed objects, and their display tessellated on the worker at the scale the
     /// commit's display update uses (the UI thread then only assembles and uploads).
     result: std::sync::mpsc::Receiver<
-        Result<(narwhal_host_document::PreparedInsert, crate::exact::Prepared), String>,
+        Result<
+            (
+                narwhal_host_document::PreparedInsert,
+                crate::exact::Prepared,
+            ),
+            String,
+        >,
     >,
 }
 

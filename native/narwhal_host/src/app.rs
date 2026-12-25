@@ -49,8 +49,6 @@ mod input;
 pub use input::{DividerDrag, PointerShape, DIVIDER_GRAB_PX, MIN_VIEW_PX};
 mod help_options;
 mod insert;
-#[cfg(test)]
-mod snap_cache_tests;
 mod intersect;
 mod layercmds;
 mod layers_edit;
@@ -69,6 +67,8 @@ mod selcmds;
 mod select_first;
 mod session_prompt;
 mod setcmds;
+#[cfg(test)]
+mod snap_cache_tests;
 mod status_menus;
 mod tracecmd;
 mod viewcmds;

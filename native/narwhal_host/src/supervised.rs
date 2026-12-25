@@ -53,7 +53,10 @@ fn supervisor() -> Option<PathBuf> {
         let p = PathBuf::from(p);
         return executable(&p).then_some(p);
     }
-    let name = format!("narwhal-converter-supervisor{}", std::env::consts::EXE_SUFFIX);
+    let name = format!(
+        "narwhal-converter-supervisor{}",
+        std::env::consts::EXE_SUFFIX
+    );
     let exe = std::env::current_exe().ok()?;
     let mut candidates: Vec<PathBuf> = exe
         .ancestors()

@@ -18,6 +18,8 @@ pub mod commands;
 pub mod document;
 pub mod edit;
 pub mod exact;
+#[cfg(all(test, feature = "exact"))]
+mod exact_bg_tests;
 pub mod file_entry;
 pub mod geom;
 pub mod gumball;
@@ -41,8 +43,6 @@ pub mod tess;
 pub mod ui;
 pub mod view_cube;
 pub mod viewchrome;
-#[cfg(all(test, feature = "exact"))]
-mod exact_bg_tests;
 
 use camera::Camera;
 use document::Document;

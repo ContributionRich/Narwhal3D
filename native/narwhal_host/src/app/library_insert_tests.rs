@@ -182,7 +182,8 @@ fn same_as_synchronous(file: &std::path::Path) {
 
 /// The display the worker tessellated is bit-for-bit the one the synchronous path made.
 fn same_display(s: &App, w: &App) {
-    let bits = |v: &[[f64; 3]]| -> Vec<[u64; 3]> { v.iter().map(|p| p.map(f64::to_bits)).collect() };
+    let bits =
+        |v: &[[f64; 3]]| -> Vec<[u64; 3]> { v.iter().map(|p| p.map(f64::to_bits)).collect() };
     let (ss, ws) = (&s.scene.shaded, &w.scene.shaded);
     assert!(!ss.triangles.is_empty(), "the asset shades");
     assert_eq!(bits(&ss.positions), bits(&ws.positions), "shaded positions");
@@ -197,13 +198,25 @@ fn same_display(s: &App, w: &App) {
     assert_eq!(sw.tint, ww.tint);
     assert_eq!(sw.solid_edge, ww.solid_edge);
     for (os, ow) in s.scene.doc.objects.iter().zip(&w.scene.doc.objects) {
-        assert_eq!(s.scene.exact.edges(&os.id), w.scene.exact.edges(&ow.id), "snap edges");
-        assert_eq!(s.scene.exact.get(&os.id), w.scene.exact.get(&ow.id), "exact display");
+        assert_eq!(
+            s.scene.exact.edges(&os.id),
+            w.scene.exact.edges(&ow.id),
+            "snap edges"
+        );
+        assert_eq!(
+            s.scene.exact.get(&os.id),
+            w.scene.exact.get(&ow.id),
+            "exact display"
+        );
         // the input can expose a scale mix-up: the same solid at another scale differs
         if let crate::document::Geometry::Solid(src) = &os.geometry {
             let upp = s.scene.exact_target_units_per_pixel();
             let coarse = crate::exact::tessellate("probe", src, upp * 4.0).unwrap();
-            assert_ne!(s.scene.exact.get(&os.id), Some(&coarse), "a scale-blind asset");
+            assert_ne!(
+                s.scene.exact.get(&os.id),
+                Some(&coarse),
+                "a scale-blind asset"
+            );
         }
     }
 }
@@ -223,8 +236,14 @@ fn the_commit_tessellates_nothing_on_the_ui_thread() {
     a.library_place("part", Some((AT, PLANE)));
     wait_inserted(&mut a);
     assert_eq!(a.scene.doc.objects.len(), 1);
-    assert!(a.scene.exact.get(&a.scene.doc.objects[0].id).is_some(), "it displays");
-    assert!(!a.scene.exact.edges(&a.scene.doc.objects[0].id).is_empty(), "it snaps");
+    assert!(
+        a.scene.exact.get(&a.scene.doc.objects[0].id).is_some(),
+        "it displays"
+    );
+    assert!(
+        !a.scene.exact.edges(&a.scene.doc.objects[0].id).is_empty(),
+        "it snaps"
+    );
     assert_eq!(
         crate::exact::tessellations_on_this_thread(),
         before,
