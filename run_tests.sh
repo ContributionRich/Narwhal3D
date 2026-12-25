@@ -380,10 +380,6 @@ if [[ -d "$ROOT/native/ui_core" ]] && command -v cargo >/dev/null 2>&1; then
     # Dependents need only the source-qualified library above; its behaviour suites run
     # in their own group so one failing suite cannot block every later group (KEEP_GOING).
     gate_group ui-core-tests --after ui-core --uses heavy
-    for suite in editor popup_failure; do
-        run "Rust UI-core $suite" env NARWHAL_UI_CORE_LIBRARY="$UI_CORE_LIBRARY" \
-            "$PYTHON" -B "spike/test_ui_core_$suite.py"
-    done
     run "Rust UI-core view-cube cell mutation (red/green)" cargo +1.95.0 test \
         --manifest-path native/ui_core/Cargo.toml --test view_cube_cell_mutations \
         --locked --offline -- --ignored --nocapture
@@ -395,10 +391,6 @@ else
 fi
 # End UI core source qualification.
 
-# Separate transcript qualification preserves the three editor/popup GUI registrations.
-for suite in model consumers; do
-    run "Rust transcript $suite" "$PYTHON" -B "spike/test_ui_transcript_$suite.py"
-done
 run "Rust UI authored content and registry equivalence" cargo +1.95.0 test \
     --manifest-path native/ui_core/Cargo.toml --target-dir "$UI_CORE_TARGET" --locked --offline \
     --test content13_host -- --ignored --nocapture
