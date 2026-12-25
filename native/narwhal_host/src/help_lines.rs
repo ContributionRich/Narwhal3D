@@ -6,6 +6,7 @@
 
 pub const HELP: &[(&str, &str)] = &[
     ("AddToGroup", "Add the selected objects to a group (a new name makes the group)."),
+    ("Align", "Line up selected objects by their bounding boxes in the CPlane."),
     ("Angle", "Report the angle between two lines (four picked points), in degrees."),
     ("Arc", "Draw an arc. Pick the center, the start point, then the end point or type an angle."),
     ("Area", "Report the area enclosed by curves, or the surface area."),

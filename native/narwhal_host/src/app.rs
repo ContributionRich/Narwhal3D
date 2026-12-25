@@ -974,6 +974,7 @@ pub const HOST_RUN_COMMANDS: [&str; 137] = [
     "ScaleNU",
     "Shear",
     "ArrayCrv",
+    "Align",
     "CheckForUpdates",
     "InterpCrv",
     "Helix",
@@ -1108,6 +1109,8 @@ pub const HOST_DISPATCH_KEYS: [&str; 148] = [
     "shear",
     // Transform > Array > Along curve (#94).
     "arraycrv",
+    // Transform > Align (#94).
+    "align",
     // Today's Analyze toolbar buttons Audit / Select bad objects: the host runs both.
     "audit",
     "selbadobjects",
