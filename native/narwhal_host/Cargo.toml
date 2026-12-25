@@ -68,6 +68,10 @@ narwhal-platform-core = { path = "../platform_core", optional = true }
 # The AI Assistant's viewport image (a small JPEG, pure Rust).
 jpeg-encoder = { version = "=0.6.1", default-features = false }
 
+[target.'cfg(unix)'.dependencies]
+# Process-existence probe for dead-session stage cleanup on non-Linux Unix.
+libc = "0.2"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 # Keyboard focus back after a system file chooser on X11 (already in winit's tree).
 x11rb = { version = "=0.13.2" }

@@ -11,6 +11,9 @@
 # revision or the series changes (DEST/STAMP). Only the toolkits build.rs links are built.
 # Each toolkit carries RUNPATH $ORIGIN (CMAKE_BUILD_RPATH_USE_ORIGIN), so the toolkits find each
 # other wherever DEST/lib is linked from, without LD_LIBRARY_PATH.
+# macOS (Darwin) is supported the same way with .dylib toolkits and @loader_path
+# RUNPATHs; the library directory is discovered from the build tree instead of the
+# Linux lin64/gcc layout.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -30,9 +33,15 @@ SERIES="$ROOT/native/geometry_core/occt_patches/mitcad-occt-8.0.1.series"
 command -v cmake >/dev/null && command -v ninja >/dev/null || {
   echo "error: building the patched OCCT kernel needs cmake and ninja" >&2; exit 2; }
 
+case "$(uname -s)" in
+  Linux) LIB_EXT=so ;;
+  Darwin) LIB_EXT=dylib ;;
+  *) echo "error: unsupported host $(uname -s); Linux or macOS only" >&2; exit 2 ;;
+esac
+
 REVISION="$(git -C "$SOURCE" rev-parse HEAD 2>/dev/null || echo unknown)"
 STAMP="revision $REVISION series $(sha256sum "$SERIES" | cut -d' ' -f1) rpath origin"
-if [[ -f "$DEST/STAMP" && "$(cat "$DEST/STAMP")" == "$STAMP" && -f "$DEST/lib/libTKernel.so" ]]; then
+if [[ -f "$DEST/STAMP" && "$(cat "$DEST/STAMP")" == "$STAMP" && -f "$DEST/lib/libTKernel.$LIB_EXT" ]]; then
   echo "patched OCCT is current: $DEST"
   exit 0
 fi
@@ -45,14 +54,28 @@ rm -rf "$DEST/src/.git"
 
 TOOLKITS=(TKernel TKMath TKG2d TKG3d TKGeomBase TKBRep TKGeomAlgo TKTopAlgo TKPrim TKBO TKBool
           TKShHealing TKFillet TKOffset TKMesh TKHLR TKBinL TKBin TKDE TKXSBase TKDESTEP)
+if [[ "$(uname -s)" == Darwin ]]; then
+  # ld64 has no -Bsymbolic-functions equivalent (the spelling is rejected as
+  # an unknown option); macOS toolkits link without local symbol binding.
+  SYMBOLIC=""
+else
+  SYMBOLIC="-Wl,-Bsymbolic-functions"
+fi
 cmake -G Ninja -S "$DEST/src" -B "$DEST/build" -DCMAKE_BUILD_TYPE=Release \
   -DBUILD_MODULE_Visualization=OFF -DBUILD_MODULE_Draw=OFF -DUSE_FREETYPE=OFF -DUSE_TK=OFF \
   -DUSE_TCL=OFF -DUSE_OPENGL=OFF -DUSE_XLIB=OFF -DBUILD_DOC_Overview=OFF \
   -DCMAKE_PLATFORM_NO_VERSIONED_SONAME=ON -DCMAKE_BUILD_RPATH_USE_ORIGIN=ON \
-  -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-Bsymbolic-functions" >/dev/null
+  -DCMAKE_SHARED_LINKER_FLAGS="$SYMBOLIC" >/dev/null
 ninja -C "$DEST/build" -j "$JOBS" "${TOOLKITS[@]}"
-ln -sfn build/lin64/gcc/lib "$DEST/lib"
-[[ -f "$DEST/lib/libTKernel.so" && -f "$DEST/lib/libTKDESTEP.so" ]] || {
+if [[ "$(uname -s)" == Darwin ]]; then
+  LIBRARY_DIR="$(dirname "$(find "$DEST/build" -name "libTKernel.$LIB_EXT" -print | head -1)")"
+  [[ -n "$LIBRARY_DIR" && -d "$LIBRARY_DIR" ]] || {
+    echo "error: could not locate libTKernel.$LIB_EXT under $DEST/build" >&2; exit 1; }
+  ln -sfn "${LIBRARY_DIR#$DEST/}" "$DEST/lib"
+else
+  ln -sfn build/lin64/gcc/lib "$DEST/lib"
+fi
+[[ -f "$DEST/lib/libTKernel.$LIB_EXT" && -f "$DEST/lib/libTKDESTEP.$LIB_EXT" ]] || {
   echo "error: the patched OCCT build produced no libraries in $DEST/lib" >&2; exit 1; }
 printf '%s\n' "$STAMP" > "$DEST/STAMP"
 echo "patched OCCT built: $DEST (source $DEST/src, libraries $DEST/lib)"
