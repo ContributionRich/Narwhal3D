@@ -297,7 +297,6 @@ if [[ "$NW_GATE_PROFILE" == lean ]]; then
 else
     run "source-tools Rust contracts" scripts/source_tools.sh test
 fi
-run "public preview and document producer qualification" "$PYTHON" scripts/test_source_tools_host.py
 if [[ "$NW_GATE_PROFILE" == lean ]]; then
     for piece in pure_gate mutations python_retirement rest; do
         gate_group "source-tools-${piece//_/-}" --after source-tools
@@ -389,9 +388,6 @@ else
 fi
 # End UI core source qualification.
 
-run "Rust UI authored content and registry equivalence" cargo +1.95.0 test \
-    --manifest-path native/ui_core/Cargo.toml --target-dir "$UI_CORE_TARGET" --locked --offline \
-    --test content13_host -- --ignored --nocapture
 run "Rust UI content producer mutations" cargo +1.95.0 test \
     --manifest-path native/ui_core/Cargo.toml --target-dir "$UI_CORE_TARGET" --locked --offline \
     --test content13_mutations -- --ignored --nocapture
@@ -533,7 +529,8 @@ if command -v cargo >/dev/null 2>&1; then
         run "Rust exact master lifetime on the native host document (save/reopen, moves, Undo/Redo, copies)" \
             env NARWHAL_HOSTDOC_REQUIRE_OPENNURBS=1 NARWHAL_HOSTDOC_REQUIRE_GEOMETRY_CORE=1 \
             NARWHAL_OPENNURBS_TREE="$OBSERVER_WORK/rhino3dm-8.35.0" NARWHAL_OPENNURBS_BUILD="$OBSERVER_WORK/on-observe-pic" \
-            NARWHAL_GEOMETRY_CORE_DIR="$ROOT/native/geometry_core/target/release" LD_LIBRARY_PATH="$OCCT_LIBS" \
+            NARWHAL_GEOMETRY_CORE_DIR="$ROOT/native/geometry_core/target/release" \
+            LD_LIBRARY_PATH="$ROOT/native/geometry_core/target/release:$OCCT_LIBS" \
             cargo +1.95.0 test --manifest-path native/document_observer/tests/Cargo.toml --locked --offline --jobs 2 \
             --target-dir "$RUN_SCRATCH/compact-tools" --features native-lifetime --test native_master_lifetime
         # The host links host_document, which links geometry_core: it runs after that build.

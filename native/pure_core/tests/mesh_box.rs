@@ -15,7 +15,7 @@ fn counts_two_three_four_give_52_shared_outward_quads() {
     let size = [3.0, 7.0, 0.3];
     let m = mesh_box(corner, X, Y, Z, size, [2, 3, 4]).unwrap();
     assert_eq!(m.faces.len(), 52);
-    assert_eq!(m.vertices.len(), 3 * 4 * 5 - 1 * 2 * 3);
+    assert_eq!(m.vertices.len(), 3 * 4 * 5 - 2 * 3);
     assert_eq!(m.triangles().len(), 104);
 
     // Closed and consistently wound: every directed edge once, with its reverse.

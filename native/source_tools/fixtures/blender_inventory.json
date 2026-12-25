@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "count": 540,
+  "count": 539,
   "sites": [
     {
       "file": "native/automation_core/src/host_service.rs",
@@ -2430,11 +2430,6 @@
     {
       "file": "native/ui_core/src/view_math.rs",
       "symbol": "BKE_camera_params_from_view3d",
-      "occurrence": 1
-    },
-    {
-      "file": "native/ui_core/tests/content13_host.rs",
-      "symbol": "bpy",
       "occurrence": 1
     },
     {

@@ -164,8 +164,7 @@
       "scripts/ui_bundle/fonts/UFL.txt",
       "scripts/ui_bundle/fonts/README.md",
       "scripts/source_tools.py",
-      "scripts/source_tools.sh",
-      "scripts/test_source_tools_host.py"
+      "scripts/source_tools.sh"
     ]
   },
   "TEST_FILES": {
@@ -410,7 +409,6 @@
       "native/ui_core/src/content.rs",
       "native/ui_core/src/content_data/content.json",
       "native/ui_core/tests/content13.rs",
-      "native/ui_core/tests/content13_host.rs",
       "native/ui_core/tests/content13_mutations.rs",
       "native/ui_core/tests/view_cube_cell_mutations.rs",
       "native/ui_core/tests/data/content13_golden.json",

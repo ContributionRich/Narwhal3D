@@ -61,7 +61,6 @@ step "Rust pure-core source gate" scripts/source_tools.sh pure-gate
 
 step "public project organization" scripts/source_tools.sh project
 step "public source closure" scripts/source_tools.sh completeness
-step "public preview/document producers" "$PYTHON" scripts/test_source_tools_host.py
 
 printf '\n'
 if ((${#failed[@]})); then

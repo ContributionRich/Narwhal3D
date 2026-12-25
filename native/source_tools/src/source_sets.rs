@@ -390,7 +390,6 @@ const COMPLETENESS_SOURCES: &[&str] = &[
     "native/ui_core/src/content.rs",
     "native/ui_core/src/content_data/content.json",
     "native/ui_core/tests/content13.rs",
-    "native/ui_core/tests/content13_host.rs",
     "native/ui_core/tests/content13_mutations.rs",
     "native/ui_core/tests/data/content13_golden.json",
     "native/ui_core/tests/data/content13_provenance.json",

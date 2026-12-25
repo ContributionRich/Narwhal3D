@@ -14533,7 +14533,9 @@
       "spike/test_workspace_dialogs_gui.py",
       "spike/test_x11_errors.py",
       "spike/test_zoom_options.py",
-      "spike/test_zoom_projection_gui.py"
+      "spike/test_zoom_projection_gui.py",
+      "native/ui_core/tests/content13_host.rs",
+      "scripts/test_source_tools_host.py"
     ]
   }
 }
