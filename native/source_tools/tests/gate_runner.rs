@@ -432,17 +432,17 @@ fn the_real_file_declares_a_closed_group_graph_and_separates_lock_holders() {
             "gate_group automation-driver-build --after automation-core --uses heavy:shared",
         ),
         (
-            "gate_group registry-mutations-2 --after app-core,observer,ui-core,automation-driver-build --uses heavy:shared",
-            "gate_group registry-mutations-2 --after app-core,observer,ui-core,automation-driver-build",
+            "gate_group registry-mutations-2 --after app-core,observer-gate,ui-core,automation-driver-build --uses heavy:shared",
+            "gate_group registry-mutations-2 --after app-core,observer-gate,ui-core,automation-driver-build",
         ),
         ("gate_group packaging --uses heavy\n", ""),
         (
-            "gate_group movability --after geometry-build,ui-core,observer --uses solo",
-            "gate_group movability --after geometry-build,ui-core,observer",
+            "gate_group movability --after geometry-build,ui-core,observer-gate --uses solo",
+            "gate_group movability --after geometry-build,ui-core,observer-gate",
         ),
         (
             "gate_group app-core --after packaging --uses heavy",
-            "gate_group observer --after packaging --uses heavy",
+            "gate_group observer-gate --after packaging --uses heavy",
         ),
     ] {
         assert_eq!(

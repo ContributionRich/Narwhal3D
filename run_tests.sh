@@ -343,10 +343,10 @@ gate_group app-core --after packaging --uses heavy
 run "Rust application-core source gate" scripts/source_tools.sh app-gate --stage-dev
 # Also after automation-driver-build, which needs the heavy lock idle: a long shared hold
 # must not delay it. Each mutation mode builds in its own target, so the slices overlap.
-gate_group registry-mutations --after app-core,observer,ui-core,automation-driver-build --uses heavy:shared
+gate_group registry-mutations --after app-core,observer-gate,ui-core,automation-driver-build --uses heavy:shared
 run "Rust object-registry compiled mutations" scripts/source_tools.sh registry-mutations
 run "Rust observation decoder mutations" scripts/source_tools.sh registry-mutations --observation
-gate_group registry-mutations-2 --after app-core,observer,ui-core,automation-driver-build --uses heavy:shared
+gate_group registry-mutations-2 --after app-core,observer-gate,ui-core,automation-driver-build --uses heavy:shared
 run "Rust witnessed-registry mutations" scripts/source_tools.sh registry-mutations --witness
 run "Rust live-registry mutations" scripts/source_tools.sh registry-mutations --live
 run "Rust shared-witness mutations" scripts/source_tools.sh registry-mutations --sharing
@@ -358,7 +358,6 @@ run "document observer tooling contracts (Rust)" cargo +1.95.0 test --locked --o
 run "compact observer qualification tools" cargo +1.95.0 build --locked --offline --jobs 2 \
     --manifest-path native/document_observer/tests/Cargo.toml --target-dir "$RUN_SCRATCH/compact-tools"
 run "document observer source gate" "$RUN_SCRATCH/compact-tools/debug/observer-gate" --root "$ROOT"
-gate_group observer --after observer-gate,library-pure,geometry-build --uses heavy
 OBSERVER_DIR="$ROOT/artifacts/document-observer/linux-x86_64"
 OBSERVER_INCLUDE="${NARWHAL_PYTHON_INCLUDE:-$ROOT/tools/cpython-3.13-include/python3.13}"
 [[ -f "$OBSERVER_INCLUDE/Python.h" ]] || OBSERVER_INCLUDE="$ROOT/tools/blender-src/lib/linux_x64/python/include/python3.13"
@@ -402,7 +401,7 @@ run "Rust UI wgpu painter Clippy" cargo +1.95.0 clippy --manifest-path native/ui
     --target-dir "$UI_PAINT_WGPU_TARGET" --all-targets --offline --locked -- -D warnings
 run "Rust UI wgpu painter ops and golden (offscreen)" cargo +1.95.0 test \
     --manifest-path native/ui_paint_wgpu/Cargo.toml --target-dir "$UI_PAINT_WGPU_TARGET" --offline --locked
-gate_group selection --after ui-core,observer
+gate_group selection --after ui-core,observer-gate
 run "Rust selection-core tests (static, random, registration)" cargo +1.95.0 test \
     --manifest-path native/selection_core/Cargo.toml --locked --offline --jobs 2 \
     --test selection26_static --test selection26_random --test selection26_registration
@@ -424,7 +423,7 @@ if command -v cargo >/dev/null 2>&1; then
     AUTOMATION_TARGET="$ROOT/native/automation_core/target"
     AUTOMATION_SERVER="$AUTOMATION_TARGET/debug/narwhal-automation"
     AUTOMATION_LIBRARY="$AUTOMATION_TARGET/debug/libnarwhal_automation.so"
-    gate_group automation-core --after ui-core,observer
+    gate_group automation-core --after ui-core,observer-gate
     run "Rust automation-core tests" timeout --kill-after=5s 180s cargo +1.95.0 test \
         --manifest-path native/automation_core/Cargo.toml --target-dir "$AUTOMATION_TARGET" \
         --locked --offline --jobs "${CARGO_BUILD_JOBS:-2}"
@@ -525,7 +524,7 @@ if command -v cargo >/dev/null 2>&1; then
         # geometry_core's RUNPATH is $ORIGIN/occt: every loader of the test library finds the patched kernel.
         ln -sfn "$OCCT_LIBS" "$ROOT/native/geometry_core/target/release/occt"
         run "OCCT patch series applies" scripts/source_tools.sh occt-patches check --source "$ROOT/vendor/occt-src"
-        gate_group geometry-suites --after geometry-build,ui-core,observer --uses repo-tmp
+        gate_group geometry-suites --after geometry-build,ui-core,observer-gate --uses repo-tmp
         run "Rust native host document model (one Undo history, .3dm/.narwhal round trip, OCCT masters, display decode)" \
             env NARWHAL_HOSTDOC_REQUIRE_OPENNURBS=1 NARWHAL_HOSTDOC_REQUIRE_GEOMETRY_CORE=1 \
             NARWHAL_OPENNURBS_TREE="$OBSERVER_WORK/rhino3dm-8.35.0" NARWHAL_OPENNURBS_BUILD="$OBSERVER_WORK/on-observe-pic" \
@@ -585,7 +584,7 @@ if command -v cargo >/dev/null 2>&1; then
             LD_LIBRARY_PATH="$OCCT_LIBS" cargo +1.95.0 test --release --locked --offline \
             --manifest-path native/geometry_core/Cargo.toml --lib -- --ignored --exact \
             cap_edit_tests::bug109_sequential_six_edge_cap_edits_stay_smooth_exact_and_fast
-        gate_group movability --after geometry-build,ui-core,observer --uses solo
+        gate_group movability --after geometry-build,ui-core,observer-gate --uses solo
         run "Rust geometry-core multi-arc extrusion movability matrix" env \
             NARWHAL_OCCT_SOURCE_DIR="$OCCT_SOURCE" NARWHAL_OCCT_LIB_DIR="$OCCT_LIBS" \
             LD_LIBRARY_PATH="$OCCT_LIBS" cargo +1.95.0 test --release --locked --offline \
@@ -651,7 +650,7 @@ export NARWHAL_CDR_MULTIVERSION="$ROOT/native/cdr_multiversion/target/release/na
 export NARWHAL_CONVERTER_SUPERVISOR="$ROOT/native/converter_supervisor/target/release/narwhal-converter-supervisor"
 
 # Fail on a stale/missing surfacing capability, rather than passing with native cases skipped.
-gate_group document-core --after native-products,ui-core,observer,welcome
+gate_group document-core --after native-products,ui-core,observer-gate,welcome
 run "native document core build" cargo +1.95.0 build --release --locked \
     --manifest-path native/document_core/Cargo.toml
 run "native document core and file previews (Rust)" env \
@@ -712,7 +711,7 @@ fi
 if [[ -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
     # GUI slices run in file order; only the slices whose drivers take the heavy-build
     # lock exclusively hold heavy.
-    gate_group gui-heavy --after native-products,ui-core,observer --uses heavy,gui
+    gate_group gui-heavy --after native-products,ui-core,observer-gate --uses heavy,gui
     # These drivers acquire their own GUI (and sometimes heavy-build) locks.
     # Never invoke them inside v4's lock or as Blender --python payloads.
     # UI core drivers own both locks; no outer flock.
