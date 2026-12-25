@@ -392,6 +392,7 @@ pub const HOST_ONLY: &[CommandId] = &[
     CommandId::Extrude,
     CommandId::ConvertToSingleSpans,
     CommandId::MakeNonPeriodic,
+    CommandId::MakeUniform,
 ];
 
 /// Native commands with no catalog row yet and no native-host effect handler. Empty

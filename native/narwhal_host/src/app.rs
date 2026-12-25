@@ -652,6 +652,10 @@ fn by_name_command(word: &str) -> Option<(narwhal_command_core::engine::CommandI
             narwhal_command_core::engine::CommandId::MakeNonPeriodic,
             "MakeNonPeriodic",
         ),
+        (
+            narwhal_command_core::engine::CommandId::MakeUniform,
+            "MakeUniform",
+        ),
     ]
     .into_iter()
     .find(|(_, n)| bare.eq_ignore_ascii_case(n))
@@ -716,7 +720,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 133] = [
+pub const HOST_RUN_COMMANDS: [&str; 135] = [
     "Options",
     "Help",
     "Text",
@@ -788,6 +792,8 @@ pub const HOST_RUN_COMMANDS: [&str; 133] = [
     "InsertKink",
     "ExtractSubCrv",
     "RemoveKnot",
+    "DeleteSubCrv",
+    "CrvSeam",
     "JoinCopy",
     "Radius",
     "Diameter",
@@ -906,7 +912,7 @@ pub const HOST_CHROME_KEYS: [&str; 32] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh, Untrim) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 143] = [
+pub const HOST_DISPATCH_KEYS: [&str; 146] = [
     "explode",
     // #1287: ConvertToSingleSpans, started by name (catalog::HOST_ONLY).
     "converttosinglespans",
@@ -932,8 +938,10 @@ pub const HOST_DISPATCH_KEYS: [&str; 143] = [
     "closecrv",
     "copytoclipboard",
     "crvend",
+    "crvseam",
     "crvstart",
     "cut",
+    "deletesubcrv",
     "diameter",
     "dim",
     "dimaligned",
@@ -968,6 +976,7 @@ pub const HOST_DISPATCH_KEYS: [&str; 143] = [
     "lines",
     "lockswap",
     "makenonperiodic",
+    "makeuniform",
     "matchcrvdir",
     "namedselections",
     "ortho",
@@ -3900,6 +3909,7 @@ impl App {
             | Effect::ArcBlend(_)
             | Effect::ConvertToSingleSpans(_)
             | Effect::MakeNonPeriodic(_)
+            | Effect::MakeUniform(_)
             | Effect::MarkCurvature { .. }
             | Effect::EvaluateUVPt(_) => Err("a curve effect outside its handler".into()),
             Effect::Point(p) => label(Geometry::Point(p), h, doc, "Point"),

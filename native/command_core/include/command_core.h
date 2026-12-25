@@ -479,6 +479,12 @@ extern "C" {
 #define NC_COMMAND_MAKE_NON_PERIODIC 95u
 #define NC_COMMAND_MESH_BOX 97u /* #1222: quad mesh box from a base rectangle, height and X/Y/Z face counts */
 #define NC_EFFECT_MAKE_NON_PERIODIC 91u
+/* MakeUniform (#91): select curves (no options); the host feeds each one with
+ * nc_session_feed_curve. nc_session_effect_names = the curves to replace,
+ * nc_session_effect_curve = the uniform curve for each, point[] = {changed, unchanged, 0}.
+ * APPLIED: revision > effect_revision, text = how many curves were replaced. */
+#define NC_COMMAND_MAKE_UNIFORM 99u
+#define NC_EFFECT_MAKE_UNIFORM 95u
 
 /* CrvDeviation: role 0/1 select first/second curve (option SubCrv), role 2 host feeds
  * both curves via nc_session_feed_curve, role 3 SubCrv picker active, role 4 markers

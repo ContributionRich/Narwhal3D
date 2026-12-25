@@ -31,6 +31,7 @@ pub(super) fn handles(effect: &Effect) -> bool {
             | Effect::ArcBlend(_)
             | Effect::ConvertToSingleSpans(_)
             | Effect::MakeNonPeriodic(_)
+            | Effect::MakeUniform(_)
             | Effect::Rigid { .. }
             | Effect::MarkCurvature { .. }
             | Effect::EvaluateUVPt(_)
@@ -588,6 +589,7 @@ impl App {
             Effect::ArcBlend(request) => self.arc_blend(request),
             Effect::ConvertToSingleSpans(request) => self.convert_to_single_spans(request),
             Effect::MakeNonPeriodic(request) => self.make_nonperiodic(request),
+            Effect::MakeUniform(request) => self.make_uniform(request),
             Effect::Join(names) => self.join(names),
             Effect::Offset(request) => self.offset(request),
             Effect::Split(request) => self.split(request),
@@ -1574,6 +1576,127 @@ impl App {
         let added = self.commit_exact("MakeNonPeriodic", remove, Vec::new(), None, made)?;
         Ok((added.len().to_string(), true))
     }
+
+    /// MakeUniform (#91): each curve is replaced in place by its uniform form (same id,
+    /// layer and attributes), all in one record. APPLIED text: how many curves changed.
+    fn make_uniform(
+        &mut self,
+        r: narwhal_command_core::make_uniform::MakeUniformRequest,
+    ) -> Result<(String, bool), String> {
+        let ids = r
+            .names
+            .iter()
+            .map(|n| self.id_named(n))
+            .collect::<Result<Vec<_>, _>>()?;
+        let a = self
+            .history
+            .authority
+            .as_mut()
+            .ok_or("no document: edits need the native document")?;
+        let mut swaps = Vec::new();
+        for (id, curve) in ids.into_iter().zip(&r.curves) {
+            let Geometry::Curve(c) = curve_of(curve)? else {
+                return Err("MakeUniform: the output is not a curve".into());
+            };
+            let old = a
+                .doc
+                .object(id)
+                .ok_or("MakeUniform: the curve vanished")?
+                .clone();
+            let mut o = a
+                .doc
+                .new_object(nurbs(&c)?.archive, old.attributes.layer)
+                .map_err(|e| e.message().to_string())?;
+            o.id = old.id;
+            o.attributes = old.attributes;
+            swaps.push(o);
+        }
+        let changed = swaps.len();
+        let mut tx = a.doc.begin("MakeUniform");
+        let done = (|| {
+            for o in swaps {
+                tx.replace_object(o)?;
+            }
+            Ok::<_, hd::Error>(())
+        })();
+        if let Err(e) = done {
+            tx.cancel();
+            return Err(e.message().to_string());
+        }
+        tx.commit();
+        self.history.refresh(&mut self.scene.doc)?;
+        self.scene.rebuild();
+        Ok((changed.to_string(), true))
+    }
+
+    /// DeleteSubCrv: the curve `id` replaced by `pieces` in ONE record. The first piece
+    /// keeps the curve's id and attributes; any further piece is a new object with the same
+    /// attributes and a new name. Returns the names in order.
+    pub(super) fn replace_curve_with_pieces(
+        &mut self,
+        label: &str,
+        id: hd::Id,
+        pieces: Vec<NurbsCurve>,
+    ) -> Result<Vec<String>, String> {
+        let extra: Vec<String> = (1..pieces.len())
+            .map(|_| self.history.next_name("Curve"))
+            .collect();
+        let a = self
+            .history
+            .authority
+            .as_mut()
+            .ok_or("no document: edits need the native document")?;
+        let old = a
+            .doc
+            .object(id)
+            .ok_or_else(|| format!("{label}: the curve vanished"))?
+            .clone();
+        let mut objects = Vec::new();
+        for (k, piece) in pieces.iter().enumerate() {
+            let mut o = a
+                .doc
+                .new_object(nurbs(piece)?.archive, old.attributes.layer)
+                .map_err(|e| e.message().to_string())?;
+            o.attributes = old.attributes.clone();
+            if k == 0 {
+                o.id = old.id;
+            } else {
+                o.attributes.name = extra[k - 1].clone();
+            }
+            objects.push(o);
+        }
+        let ids: Vec<hd::Id> = objects.iter().map(|o| o.id).collect();
+        let mut tx = a.doc.begin(label);
+        let done = (|| {
+            let mut objects = objects.into_iter();
+            if let Some(first) = objects.next() {
+                tx.replace_object(first)?;
+            }
+            for o in objects {
+                tx.add_object(o)?;
+            }
+            Ok::<_, hd::Error>(())
+        })();
+        if let Err(e) = done {
+            tx.cancel();
+            return Err(e.message().to_string());
+        }
+        tx.commit();
+        self.history.refresh(&mut self.scene.doc)?;
+        self.scene.rebuild();
+        Ok(ids
+            .into_iter()
+            .map(|i| {
+                self.scene
+                    .doc
+                    .objects
+                    .iter()
+                    .find(|o| o.id == i.0)
+                    .map(|o| o.id_string())
+                    .unwrap_or_default()
+            })
+            .collect())
+    }
 }
 
 /// A rounded rectangle as ONE exact closed degree-2 NURBS curve (OURS): each side a
@@ -1882,6 +2005,54 @@ mod tests {
         assert_eq!(names(&a), name, "one Undo brings the input back");
         assert_eq!(stored(&a, 0).cvs, before.cvs);
         assert_eq!(stored(&a, 0).knots, before.knots);
+    }
+
+    /// MakeUniform (#91): InterpCrv through unevenly spaced points has uneven knots; the
+    /// curve is replaced in place by the same control points on evenly spaced knots over
+    /// the same domain. One Undo restores it.
+    #[test]
+    fn make_uniform_replaces_a_curve_in_place_and_one_undo_restores_it() {
+        assert!(
+            narwhal_host_document::opennurbs_available(),
+            "this test needs the openNURBS document and must not skip"
+        );
+        let mut a = app();
+        typed(
+            &mut a,
+            "InterpCrv\n0,0,0\n1,0,0\n9,3,0\n10,3,0\n11,8,0\n30,9,0\n\n",
+        );
+        let (name, before) = (names(&a), stored(&a, 0));
+        assert_eq!(name.len(), 1, "{}", last(&a));
+        let n = before.knots.len();
+        let (d0, d1) = (before.knots[0], before.knots[n - 1]);
+        let spans = before.cvs.len() / 4 - (before.order - 1);
+        let even: Vec<f64> = (0..=spans)
+            .map(|i| d0 + (d1 - d0) * i as f64 / spans as f64)
+            .collect();
+        let interior = &before.knots[before.order - 2..n - before.order + 2];
+        assert_ne!(interior, &even[..], "InterpCrv's knots are not uniform");
+
+        typed(&mut a, &format!("MakeUniform\n{}\n\n", name[0]));
+        assert!(last(&a).contains("Made 1 curve(s) uniform"), "{}", last(&a));
+        assert_eq!(names(&a), name, "replaced in place");
+        let after = stored(&a, 0);
+        assert_eq!(after.cvs, before.cvs, "the control points stay");
+        assert_eq!(after.order, before.order);
+        let got = &after.knots[after.order - 2..n - after.order + 2];
+        for (g, w) in got.iter().zip(&even) {
+            assert!((g - w).abs() < 1e-12, "{got:?} {even:?}");
+        }
+
+        typed(&mut a, &format!("MakeUniform\n{}\n\n", name[0]));
+        assert!(last(&a).contains("already uniform"), "{}", last(&a));
+
+        typed(&mut a, "Undo\n");
+        assert_eq!(names(&a), name);
+        assert_eq!(
+            stored(&a, 0).knots,
+            before.knots,
+            "one Undo restores the knots"
+        );
     }
 
     #[test]
