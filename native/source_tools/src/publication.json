@@ -141,6 +141,7 @@
       "scripts/collect_windows_build_info.ps1",
       "scripts/build_windows_preview.ps1",
       "scripts/build_brep_writer_source.sh",
+      "native/host_document/examples/verify_brep_writer.rs",
       "scripts/build_brep_writer_windows.ps1",
       "scripts/test_release_application_core.py",
       "scripts/test_release_ui_core.py",

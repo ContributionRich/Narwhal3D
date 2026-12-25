@@ -1092,6 +1092,7 @@
       "packaging/windows/portable/src/windows.rs",
       "run_tests.sh",
       "scripts/build_brep_writer_source.sh",
+      "native/host_document/examples/verify_brep_writer.rs",
       "scripts/build_brep_writer_windows.ps1",
       "scripts/build_linux_native.py",
       "scripts/build_windows_preview.ps1",
