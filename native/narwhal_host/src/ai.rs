@@ -2684,8 +2684,9 @@ pub(crate) mod tests {
         assert_eq!(b["is_error"], false, "{b}");
         let b = &b["output"];
         assert_eq!(b["solid"], true, "{b}");
-        // The fixture's master is the openNURBS box's exact (B-spline) faces.
-        assert_eq!(b["face_types"], json!({"BSPLINE":6}), "{b}");
+        // The fixture's master is the openNURBS box: its flat bilinear faces are
+        // read as exact planes (NHF plane kind), never as B-spline patches.
+        assert_eq!(b["face_types"], json!({"PLANE":6}), "{b}");
         assert!((b["volume"].as_f64().unwrap() - 1.0).abs() < 1e-9, "{b}");
         assert_eq!(b["recipe_kind"], "box", "{b}");
         assert_eq!(b["edge_count"], 12, "{b}");

@@ -1118,14 +1118,13 @@ mod tests {
     }
 
     /// An object whose exact master is not ONE planar face is refused by name
-    /// -- a MEASURED limitation: the `Plane` command's on-demand master
-    /// measures {"BSPLINE": 1} (its openNURBS-to-OCCT conversion), so
-    /// InfinitePlane refuses it rather than approximating. The conversion
-    /// itself is kernel work, out of this task's scope: reported, not hidden.
+    /// rather than approximated. A sphere is curved everywhere, so it can never
+    /// stand for an infinite plane. (The `Plane` command's master is an exact
+    /// planar face since NHF plane kind 3, so it no longer serves as the refused case.)
     #[test]
     fn intersect_infinite_plane_refuses_non_plane_master() {
         let mut a = app();
-        typed(&mut a, "Plane\n-1,-1,0\n1,1,0\n");
+        typed(&mut a, "Sphere\n0,0,0\n1\n");
         typed(&mut a, "Line\n0,0,0\n4,0,0\n");
         typed(&mut a, "Intersect\n");
         typed(&mut a, "InfinitePlane\n");
