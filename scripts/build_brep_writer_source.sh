@@ -10,7 +10,7 @@ ARCHIVE_SHA256=1a8bb8dbe363f4969f679f11810251433416b62e595a6f02c447381a9f2128fa
 ARCHIVE_URL=https://github.com/mcneel/opennurbs/archive/$COMMIT.tar.gz
 IMAGE=quay.io/pypa/manylinux_2_28_x86_64@sha256:1e7b8460ad8fb3fb0fbe1cd818845159ac896b4fd17452d56e892c291f3b97a8
 SOURCE="$ROOT/native/brep_writer/main.cpp"
-VERIFIER="$ROOT/scripts/verify_brep_writer.py"
+VERIFIER="$ROOT/native/host_document/examples/verify_brep_writer.rs"
 CACHE_DIR="$ROOT/artifacts/brep-writer-source"
 ARCHIVE="$CACHE_DIR/opennurbs-$COMMIT.tar.gz"
 OUTDIR="$ROOT/artifacts/brep-writer/linux-x86_64"
@@ -100,23 +100,22 @@ else
     strip "$OUTPUT" 2>/dev/null || true
 fi
 
-VERIFY_PYTHON=${NARWHAL_BREP_VERIFY_PYTHON:-}
-if test -z "$VERIFY_PYTHON"; then
-    for candidate in \
-        "$ROOT/tools/blender-patched/5.2/python/bin/python3.13" \
-        "$ROOT/tools/blender-5.2.2-linux-x64/5.2/python/bin/python3.13" \
-        python3; do
-        if "$candidate" -c 'import rhino3dm' >/dev/null 2>&1; then
-            VERIFY_PYTHON=$candidate
-            break
-        fi
-    done
-fi
-if test -z "$VERIFY_PYTHON"; then
-    echo "a Python interpreter with rhino3dm is required for archive verification" >&2
+# The functional check reads the unit box back through the app's own openNURBS document
+# layer (native/host_document), against the pinned PIC openNURBS build setup_dev_native.sh made.
+OBSERVER_WORK="${XDG_CACHE_HOME:-$HOME/.cache}/narwhal3d/document-observer"
+NARWHAL_OPENNURBS_TREE=${NARWHAL_OPENNURBS_TREE:-$OBSERVER_WORK/rhino3dm-8.35.0}
+NARWHAL_OPENNURBS_BUILD=${NARWHAL_OPENNURBS_BUILD:-$OBSERVER_WORK/on-observe-pic}
+if ! test -d "$NARWHAL_OPENNURBS_TREE" || ! test -d "$NARWHAL_OPENNURBS_BUILD"; then
+    echo "archive verification needs the pinned openNURBS build (NARWHAL_OPENNURBS_TREE/BUILD);" \
+        "run scripts/setup_dev_native.sh" >&2
     exit 1
 fi
-"$VERIFY_PYTHON" "$VERIFIER" "$OUTPUT"
+VERIFY_TARGET=${NARWHAL_BREP_VERIFY_TARGET:-${XDG_CACHE_HOME:-$HOME/.cache}/narwhal3d/brep-writer-verify-target}
+env -u NARWHAL_GEOMETRY_CORE_DIR NARWHAL_OPENNURBS_TREE="$NARWHAL_OPENNURBS_TREE" \
+    NARWHAL_OPENNURBS_BUILD="$NARWHAL_OPENNURBS_BUILD" \
+    cargo +1.95.0 run --release --locked --offline --quiet --jobs 2 \
+    --manifest-path "$ROOT/native/host_document/Cargo.toml" --target-dir "$VERIFY_TARGET" \
+    --example verify_brep_writer -- "$OUTPUT"
 if test "$MODE" = host; then
     cp "$BUILD/LICENSE" "$OUTDIR/openNURBS-LICENSE.txt"
 else

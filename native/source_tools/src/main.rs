@@ -72,6 +72,16 @@ fn run() -> Result<(), String> {
     if args.first().map(String::as_str) == Some("selection-core") {
         std::process::exit(selection_core::cli_main(&args[1..]));
     }
+    // `geometry-inventory ROOT`: the geometry-core required source closure (path -> sha256),
+    // the inputs a geometry-core source receipt binds; fails when any input is missing.
+    if args.first().map(String::as_str) == Some("geometry-inventory") {
+        let [_, root] = &args[..] else {
+            return Err("usage: geometry-inventory ROOT".into());
+        };
+        let inputs = geometry_artifact_receipt::source_inventory(Path::new(root))?;
+        println!("{}", json!(inputs));
+        return Ok(());
+    }
     if args.first().map(String::as_str) == Some("memory-bound") {
         std::process::exit(narwhal_source_tools::memory_bound::cli(&args[1..]));
     }

@@ -412,7 +412,6 @@ fn inventory_complete_and_ignores_only_build_caches() {
 fn every_required_source_is_mandatory_even_with_rehashed_receipt() {
     for required_transcript in [
         "TRANSCRIPT.md",
-        "transcript_unicode.py",
         "src/transcript.rs",
         "src/transcript_ffi.rs",
         "src/transcript_tests.rs",

@@ -244,7 +244,7 @@ refusal, launch environment and desktop steps, runs the host's own native-compon
 (`narwhal-host --preflight`: exact OCCT kernel and file dialogs compiled in, an exact
 cylinder replay, a supervised exact Cap), then runs `narwhal-host <arguments>`.
 `scripts/setup_dev_native.sh` builds and stages it (`--features exact,dialogs`, no
-Blender); `--blender` sets up the Blender host instead. It looks for the build in this order:
+Blender); `--gate` builds what `./run_tests.sh` qualifies against. It looks for the build in this order:
 
 1. `artifacts/narwhal_host/<platform>-<arch>/narwhal-host` (development build)
 2. `runtime/<platform>-<arch>/bin/narwhal-host` (packaged build)

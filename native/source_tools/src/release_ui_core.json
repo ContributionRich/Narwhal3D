@@ -256,8 +256,6 @@
     "TRANSCRIPT.md",
     "ROUTING.md",
     "narwhal_ui_core.h",
-    "gen_unicode.py",
-    "transcript_unicode.py",
     "src/lib.rs",
     "src/editor.rs",
     "src/unicode16.rs",

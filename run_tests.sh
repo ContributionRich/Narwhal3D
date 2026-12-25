@@ -47,11 +47,6 @@ if [[ -z "${NARWHAL3D_ALLOW_NO_BREP_WRITER:-}" && ! -x "${NARWHAL3D_BREP_WRITER:
          "or set NARWHAL3D_ALLOW_NO_BREP_WRITER=1 to run degraded on purpose" >&2
     exit 2
 fi
-# Icon fixtures need an isolated Pillow interpreter; scripts/setup_dev_native.sh creates one.
-ICON_TEST_PYTHON="${XDG_CACHE_HOME:-$HOME/.cache}/narwhal3d/icon-test-venv/bin/python"
-if [[ -z "${NARWHAL3D_TEST_PYTHON:-}" && -x "$ICON_TEST_PYTHON" ]]; then
-    export NARWHAL3D_TEST_PYTHON="$ICON_TEST_PYTHON"
-fi
 export NARWHAL_RUNTIME_ROOT="$RUNTIME_ROOT"
 
 cd "$ROOT"
@@ -498,8 +493,7 @@ if command -v cargo >/dev/null 2>&1; then
     OCCT_LIBS="$ROOT/tools/occt-patched/lib"
     if [[ -d "$OCCT_SOURCE/src" && -d "$OCCT_LIBS" ]]; then
         gate_group geometry-build --after packaging --uses repo-tmp
-        run "Rust geometry-core required source closure" "$PYTHON" -B -c \
-            "import sys; from pathlib import Path; sys.path.insert(0, \"scripts\"); from build_linux_native import geometry_source_inventory; print(geometry_source_inventory(Path.cwd()))"
+        run "Rust geometry-core required source closure" scripts/source_tools.sh geometry-inventory "$ROOT"
         run "Rust geometry-core format" cargo +1.95.0 fmt --manifest-path native/geometry_core/Cargo.toml --check
         mkdir -p "$ROOT/tmp"
         GEOMETRY_BUILD_TEST="$ROOT/tmp/geometry-core-build-tests-$$"

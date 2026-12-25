@@ -264,6 +264,7 @@ const PREFLIGHTS: [(&str, &str); 0] = [];
 // the mutation driver takes no --python.
 // c-rem-mcp: - the Python memory-bound suite (spike/test_memory_bound.py; its tests are
 // native/source_tools/tests/memory_bound.rs, run by the source-tools contracts).
+// c-rem-runtime: the geometry-core source closure runs the Rust `geometry-inventory`.
 const REVIEWED_BASE_DISPATCH_SHA: &str =
     "bc82485761d302d9124638cbdf366b9628b97a56490c4e5391237f14550a69ae";
 // The mirror host suites run under the installed snapshot SDK (the only host the mirror

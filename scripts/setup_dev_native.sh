@@ -13,17 +13,15 @@ CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/narwhal3d"
 INCLUDE="$ROOT/tools/cpython-3.13-include/python3.13"
 CPYTHON_SOURCE="$ROOT/tools/cpython-3.13.13-src"
 TOOLCHAIN=1.95.0
-PATCHED="$ROOT/tools/blender-patched"
 OCCT_SOURCE="$ROOT/vendor/occt-src"
 OCCT_REPOSITORY=https://github.com/Open-Cascade-SAS/OCCT.git
 # The exact official OCCT revision whose headers match the pinned OCP wheel libraries.
 OCCT_REVISION=b8f597c677811d1f9f4d8a97f5ae2825c0353a42
-PILLOW_VERSION=12.0.0
 TRIPLE=x86_64-unknown-linux-gnu
 
 usage() {
   cat <<'USAGE'
-Usage: scripts/setup_dev_native.sh [--blender] [--plan] [--self-check] [-h|--help]
+Usage: scripts/setup_dev_native.sh [--gate] [--plan] [--self-check] [-h|--help]
 
 Default (the native host, no Blender): build and stage what ./narwhal3d.sh starts:
   * the pinned OCCT source, the patched OCCT kernel and the Rust geometry core
@@ -35,16 +33,14 @@ then run the native host's own startup check (narwhal-host --preflight).
 Needs: git, curl, rustup with toolchain 1.95.0, cmake, make, a C and C++ compiler.
 --plan prints the native route's commands without running them.
 
---blender: after scripts/bootstrap_dev_linux.sh, build the Blender host's components:
-  * CPython 3.13.13 headers (pinned python.org source, configured locally)
-  * the Rust cores (pure, selection, platform, cdr, document, application, UI)
+--gate: after scripts/bootstrap_dev_linux.sh, build what ./run_tests.sh qualifies against:
+  * CPython 3.13.13 headers (pinned python.org source; only the document observer needs them)
+  * the Rust cores (pure, selection, platform, cdr, document, application, UI) and the Library helper
   * the document observer (qualified against the pinned rhino3dm source)
-  * the patched application runtime (tools/blender-patched, from the pinned published AppImage)
-  * the pinned OCCT source (vendor/occt-src) and the Rust geometry core
-  * the automation library, the exact-save helper and a Pillow environment for icon tests
-then check that the application's required native startup checks pass.
+  * the pinned OCCT source (vendor/occt-src), the patched OCCT kernel and the Rust geometry core
+  * the picture tools, the automation library and the exact-save helper
 
-Needs: python3 (with venv), git, curl, rustup with toolchain 1.95.0 (rustfmt and clippy), cmake,
+Needs: git, curl, rustup with toolchain 1.95.0 (rustfmt and clippy), cmake,
 make, a C and C++ compiler, and about 4 GB of disk. The native gates bound compiler and test
 memory with a systemd user scope when one works, else an address-space limit
 (scripts/source_tools.sh memory-bound), so a container without a systemd user session works too.
@@ -52,11 +48,11 @@ podman or docker is used for the exact-save helper when available.
 USAGE
 }
 
-SELF_CHECK=0 BLENDER_ROUTE=0 PLAN=0
+SELF_CHECK=0 GATE_ROUTE=0 PLAN=0
 for arg in "$@"; do
   case "$arg" in
     --self-check) SELF_CHECK=1 ;;
-    --blender) BLENDER_ROUTE=1 ;;
+    --gate) GATE_ROUTE=1 ;;
     --plan) PLAN=1 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "unknown argument: $arg" >&2; usage >&2; exit 2 ;;
@@ -188,11 +184,11 @@ native_route() {
 
 The native host is ready.
   Launch the app:   ./narwhal3d.sh
-  Python tooling:   scripts/setup_dev_native.sh --blender (headers, observer, runtime tree for run_tests.sh)
+  Test components:  scripts/setup_dev_native.sh --gate (what ./run_tests.sh qualifies against)
 DONE
 }
 
-if ((!BLENDER_ROUTE)); then
+if ((!GATE_ROUTE)); then
   native_route
   exit 0
 fi
@@ -200,7 +196,6 @@ fi
 
 [[ "$(uname -s)-$(uname -m)" == "Linux-x86_64" ]] || { echo "error: Linux x86_64 only" >&2; exit 2; }
 [[ -x "$PYTHON" ]] || { echo "error: run scripts/bootstrap_dev_linux.sh first (missing $PYTHON)" >&2; exit 2; }
-need python3 "runs the locked fetcher"
 need git "fetches the pinned OCCT source"
 need curl "downloads the pinned openNURBS source for the exact-save helper"
 need cargo "install rustup, then: rustup toolchain install $TOOLCHAIN --component rustfmt,clippy"
@@ -235,19 +230,6 @@ if [[ ! -f "$INCLUDE/Python.h" || ! -f "$INCLUDE/pyconfig.h" ]]; then
   trap - EXIT
 fi
 
-if [[ ! -x "$PATCHED/blender" ]]; then
-  step "Patched application runtime (from the pinned published AppImage)"
-  appimage="$("$FETCHER" fetch-locked --lock "$DEV_LOCK" --cache-dir "$CACHE/artifacts" narwhal-appimage-runtime | sed -n 's/^narwhal-appimage-runtime=//p')"
-  extract="$(mktemp -d "$ROOT/tools/.patched-runtime.XXXXXX")"
-  (cd "$extract" && APPIMAGE_EXTRACT_AND_RUN=1 "$appimage" --appimage-extract >/dev/null)
-  [[ -x "$extract/squashfs-root/usr/lib/narwhal3d/tools/blender-patched/blender" ]] || {
-    echo "error: the AppImage has no patched runtime" >&2; rm -rf "$extract"; exit 1; }
-  mv "$extract/squashfs-root/usr/lib/narwhal3d/tools/blender-patched" "$PATCHED"
-  rm -rf "$extract"
-  printf '{"source": "%s", "purpose": "development runtime extracted from a published release"}\n' \
-    "$(basename "$appimage")" > "$PATCHED/.narwhal3d-dev-origin.json"
-fi
-
 occt_source
 
 step "Rust targets"
@@ -263,7 +245,10 @@ for crate in selection_core platform_core cdr_core document_core; do
 done
 
 step "Rust Library helper"
-"$PYTHON" "$ROOT/scripts/build_library_core.py" --stage
+cargo +"$TOOLCHAIN" build --release --locked --manifest-path "$ROOT/native/library_core/Cargo.toml"
+mkdir -p "$ROOT/runtime/linux-x86_64/bin"
+cp "$ROOT/native/library_core/target/release/narwhal-library-core" "$ROOT/runtime/linux-x86_64/bin/narwhal-library-core.new"
+mv -f "$ROOT/runtime/linux-x86_64/bin/narwhal-library-core.new" "$ROOT/runtime/linux-x86_64/bin/narwhal-library-core"
 
 step "Selection core (verified and staged in artifacts/selection-core)"
 # run_tests.sh runs the selection-core ABI, adapter and pick suites only when this
@@ -324,12 +309,6 @@ if [[ ! -x "$ROOT/artifacts/brep-writer/linux-x86_64/brep_writer-linux-x86_64" ]
   else
     "$ROOT/scripts/build_brep_writer_source.sh" --host
   fi
-fi
-
-if [[ ! -x "$CACHE/icon-test-venv/bin/python" ]]; then
-  step "Pillow $PILLOW_VERSION environment for icon tests ($CACHE/icon-test-venv)"
-  python3 -m venv "$CACHE/icon-test-venv"
-  "$CACHE/icon-test-venv/bin/python" -m pip --disable-pip-version-check install -q "pillow==$PILLOW_VERSION"
 fi
 
 # The interpreter preflight (launch/check_native.py) was deleted with the Blender host

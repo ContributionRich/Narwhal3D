@@ -296,9 +296,9 @@ class UiPackaging(unittest.TestCase):
 
     def test_full_source_provenance_and_existing_licenses(self):
         inputs = common.inventory(ROOT, "ui_core")
-        for name in ("Cargo.toml", "Cargo.lock", "LICENSE", "narwhal_ui_core.h", "gen_unicode.py",
+        for name in ("Cargo.toml", "Cargo.lock", "LICENSE", "narwhal_ui_core.h",
                      "src/editor.rs", "src/unicode16.rs", "src/popup.rs", "src/popup_ffi.rs",
-                     "TRANSCRIPT.md", "transcript_unicode.py", "src/transcript.rs",
+                     "TRANSCRIPT.md", "src/transcript.rs",
                      "src/transcript_ffi.rs", "src/transcript_tests.rs"):
             self.assertEqual(inputs["native/ui_core/" + name], common.digest(ROOT / "native/ui_core" / name))
         self.assertFalse(any("/target/" in name or "__pycache__" in name for name in inputs))

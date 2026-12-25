@@ -1421,3 +1421,58 @@ fn command_history_ring_search_and_clear_contract() {
         vec![&cp("again")[..]]
     );
 }
+
+/// The CPython-derived Unicode tables are frozen data (their generators were retired with
+/// the Python app): pin what they produce over every code point, so an edit to any lower
+/// mapping, Cased or Case_Ignorable run, or non-printable range goes red. The probes are the
+/// retired generator's: `lower(ch)`, then `"A"+ch+"Σ"` and `"1"+ch+"Σ"`, whose final sigma
+/// reveals Cased and Case_Ignorable as CPython's final-sigma rule saw them.
+#[test]
+fn frozen_unicode_tables_are_pinned_over_every_code_point() {
+    fn fnv(h: &mut u64, v: u32) {
+        for b in v.to_le_bytes() {
+            *h ^= u64::from(b);
+            *h = h.wrapping_mul(0x100_0000_01b3);
+        }
+    }
+    let mut prints = Vec::new();
+    for version16 in [false, true] {
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        for c in 0..0x11_0000u32 {
+            if (0xd800..=0xdfff).contains(&c) {
+                continue;
+            }
+            for v in lower(&[c], version16) {
+                fnv(&mut h, v);
+            }
+            fnv(&mut h, u32::MAX);
+            for probe in [0x41, 0x31] {
+                fnv(
+                    &mut h,
+                    *lower(&[probe, c, 0x3a3], version16).last().unwrap(),
+                );
+            }
+        }
+        prints.push(h);
+    }
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for &(lo, hi) in crate::unicode16::NONPRINTABLE {
+        fnv(&mut h, lo);
+        fnv(&mut h, hi);
+    }
+    prints.push(h);
+    // Spot values a reader can check: full mappings, final sigma, a Lt titlecase.
+    assert_eq!(lower(&cp("\u{130}"), true), cp("i\u{307}"));
+    assert_eq!(lower(&cp("A\u{3a3}"), true), cp("a\u{3c2}"));
+    assert_eq!(lower(&cp("1\u{3a3}"), true), cp("1\u{3c3}"));
+    assert_eq!(lower(&cp("\u{1c5}"), false), cp("\u{1c6}"));
+    assert_eq!(
+        prints,
+        [
+            0x2d39_34ee_cd88_1d75,
+            0x13aa_3c57_f6b3_328b,
+            0xfdad_c45d_6c59_bec3
+        ],
+        "frozen Unicode table fingerprints"
+    );
+}
