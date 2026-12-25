@@ -760,9 +760,11 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "exact")]
     use super::super::tests::{app, typed};
     use super::*;
 
+    #[cfg(feature = "exact")]
     fn solid(a: &mut App, recipe: &str) -> hd::Id {
         a.ensure_authority().unwrap();
         let g = Geometry::Solid(crate::exact::Source::Recipe(recipe.into()));
@@ -771,9 +773,11 @@ mod tests {
         a.sync();
         hd::Id(a.scene.doc.objects.last().unwrap().id)
     }
+    #[cfg(feature = "exact")]
     fn doc(a: &App) -> &hd::Document {
         &a.history.authority.as_ref().unwrap().doc
     }
+    #[cfg(feature = "exact")]
     fn summary(a: &App, id: hd::Id) -> serde_json::Map<String, Value> {
         doc(a)
             .object(id)
@@ -785,6 +789,7 @@ mod tests {
             .as_ref()
             .clone()
     }
+    #[cfg(feature = "exact")]
     fn others(a: &App, id: hd::Id) -> Vec<hd::Id> {
         a.scene
             .doc
@@ -794,10 +799,12 @@ mod tests {
             .filter(|i| *i != id)
             .collect()
     }
+    #[cfg(feature = "exact")]
     fn last(a: &App) -> String {
         a.hud.cmd.transcript().last().cloned().unwrap_or_default()
     }
     /// The 0-based face of `id` whose summary bounds are the plane z == `z`.
+    #[cfg(feature = "exact")]
     fn face_at_z(a: &App, id: hd::Id, z: f64) -> u32 {
         let total = face_count(doc(a).object(id).unwrap().master.as_ref().unwrap()) as u32;
         (0..total)
@@ -824,6 +831,7 @@ mod tests {
 
     /// One box face: a 1-face PLANE surface plus a 5-face OPEN polysurface, one Undo
     /// record; Undo gives the airtight 6-face solid back.
+    #[cfg(feature = "exact")]
     #[test]
     fn extract_one_box_face_exactly() {
         let mut a = app();
@@ -860,6 +868,7 @@ mod tests {
     }
 
     /// Copy=Yes keeps the solid airtight; the picked face is added beside it.
+    #[cfg(feature = "exact")]
     #[test]
     fn extract_copy_keeps_the_solid() {
         let mut a = app();
@@ -876,6 +885,7 @@ mod tests {
 
     /// A cylinder's side comes out as ONE analytic CYLINDER face (never facets), with the
     /// exact `face` recipe that replays to it.
+    #[cfg(feature = "exact")]
     #[test]
     fn extract_cylinder_side_stays_analytic() {
         let mut a = app();
@@ -923,6 +933,7 @@ mod tests {
     }
 
     /// A single-face surface has nothing to extract: refused, nothing changes.
+    #[cfg(feature = "exact")]
     #[test]
     fn extract_refuses_the_only_face() {
         let mut a = app();
@@ -946,6 +957,7 @@ mod tests {
         assert_eq!(doc(&a).undo_count(), n);
     }
 
+    #[cfg(feature = "exact")]
     fn curves_of(a: &App) -> Vec<NurbsCurve> {
         a.scene
             .doc
@@ -957,6 +969,7 @@ mod tests {
             })
             .collect()
     }
+    #[cfg(feature = "exact")]
     fn at(c: &NurbsCurve, t: f64) -> P3 {
         let n =
             narwhal_pure_core::nearest::Nurbs::new(c.order, &c.knots, &c.cvs, c.rational).unwrap();
@@ -966,6 +979,7 @@ mod tests {
 
     /// Box 10 high, distance 2.5 along Z: five closed rectangles at z 0, 2.5, .. 10; the
     /// same five from a base point in the middle (planes go both ways). One Undo record.
+    #[cfg(feature = "exact")]
     #[test]
     fn contour_box_gives_closed_rectangles_both_ways() {
         for base in ["0,0,0", "0,0,5"] {
@@ -993,6 +1007,7 @@ mod tests {
     }
 
     /// A cylinder contours to EXACT circles: rational, every sampled point at the radius.
+    #[cfg(feature = "exact")]
     #[test]
     fn contour_cylinder_gives_exact_circles() {
         let mut a = app();
@@ -1013,6 +1028,7 @@ mod tests {
     }
 
     /// Distance <= 0 re-asks; nothing in range records no Undo.
+    #[cfg(feature = "exact")]
     #[test]
     fn contour_refusals() {
         let mut a = app();

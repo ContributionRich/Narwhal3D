@@ -335,6 +335,7 @@ mod tests {
 
     /// A solid's OCCT master moves with it (exact cylinder, still {CYLINDER:1, PLANE:2})
     /// as ONE Undo record for the whole alignment.
+    #[cfg(feature = "exact")]
     #[test]
     fn a_solid_master_moves_exactly_in_one_undo() {
         let mut a = app();

@@ -634,6 +634,7 @@ mod tests {
     fn undos(a: &App) -> usize {
         a.history.authority.as_ref().unwrap().doc.undo_count()
     }
+    #[cfg(feature = "exact")]
     fn summary(a: &App, id: [u8; 16]) -> serde_json::Value {
         let doc = &a.history.authority.as_ref().unwrap().doc;
         let m = doc
@@ -644,6 +645,7 @@ mod tests {
             .expect("master");
         serde_json::Value::Object((*m.summary).clone())
     }
+    #[cfg(feature = "exact")]
     fn cylinder(a: &mut App) {
         let bytes = crate::exact::replay(r#"{"kind":"cylinder","radius":1,"height":2}"#).unwrap();
         a.history
@@ -689,6 +691,7 @@ mod tests {
 
     /// A cylinder (r 1, h 2) scaled 2 along x stays three exact faces, airtight, with
     /// volume 2 * pi * r^2 * h: the curved face is an exact elliptic surface, not facets.
+    #[cfg(feature = "exact")]
     #[test]
     fn scale_nu_cylinder_stays_three_exact_faces() {
         let mut a = app();
@@ -836,6 +839,7 @@ mod tests {
 
     /// A picked angle point: the box sheared keeps its exact volume (determinant 1); the
     /// solid stays exact and airtight.
+    #[cfg(feature = "exact")]
     #[test]
     fn shear_a_solid_by_a_picked_point_keeps_its_volume() {
         let mut a = app();
@@ -986,6 +990,7 @@ mod tests {
 
     /// Basepoint and Distance: with a base point every station gets a copy; an exact solid
     /// is copied rigidly and stays exact.
+    #[cfg(feature = "exact")]
     #[test]
     fn array_crv_basepoint_distance_and_an_exact_solid() {
         let mut a = app();
