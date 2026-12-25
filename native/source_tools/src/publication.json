@@ -1988,6 +1988,7 @@
       "native/pure_core/src/macro_parse.rs",
       "native/pure_core/src/macro_plan.rs",
       "native/pure_core/src/make_nonperiodic.rs",
+      "native/pure_core/src/crv_seam.rs",
       "native/pure_core/src/make_uniform.rs",
       "native/pure_core/src/alias_owned.rs",
       "native/pure_core/src/pdf_import.rs",

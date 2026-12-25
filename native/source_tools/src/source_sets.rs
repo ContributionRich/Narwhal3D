@@ -768,6 +768,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/src/macro_parse.rs",
             "native/pure_core/src/macro_plan.rs",
             "native/pure_core/src/make_nonperiodic.rs",
+            "native/pure_core/src/crv_seam.rs",
             "native/pure_core/src/make_uniform.rs",
             "native/pure_core/src/nearest.rs",
             "native/pure_core/src/nearest_polyline_cases.rs",

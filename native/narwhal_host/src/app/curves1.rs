@@ -1,5 +1,6 @@
 //! Curve tools the host runs itself: Points, Lines, EvaluatePt, CloseCrv, MatchCrvDir,
-//! InsertKnot, InsertKink (#1209), ExtractSubCrv (#1206), DeleteSubCrv (#91) and JoinCopy.
+//! InsertKnot, InsertKink (#1209), ExtractSubCrv (#1206), DeleteSubCrv (#91), CrvSeam (#91)
+//! and JoinCopy.
 //!
 //! Ported from `narwhal3d/commands.py` (PointsCmd, LinesCmd, EvaluatePtCmd, CloseCrvCmd,
 //! MatchCrvDirCmd, InsertKnotCmd, JoinCopyCmd): the same prompts, options, defaults,
@@ -27,6 +28,7 @@ pub(super) enum Kind {
     InsertKink,
     ExtractSubCrv,
     DeleteSubCrv,
+    CrvSeam,
     JoinCopy,
     Radius,
     Diameter,
@@ -34,7 +36,7 @@ pub(super) enum Kind {
     Dir,
 }
 
-const NAMES: [(&str, Kind); 14] = [
+const NAMES: [(&str, Kind); 15] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -44,6 +46,7 @@ const NAMES: [(&str, Kind); 14] = [
     ("InsertKink", Kind::InsertKink),
     ("ExtractSubCrv", Kind::ExtractSubCrv),
     ("DeleteSubCrv", Kind::DeleteSubCrv),
+    ("CrvSeam", Kind::CrvSeam),
     ("JoinCopy", Kind::JoinCopy),
     ("Radius", Kind::Radius),
     ("Diameter", Kind::Diameter),
@@ -98,6 +101,19 @@ pub(super) struct Running {
     evaluate: EvaluateOptions,
     /// Dir's session.
     dir: Option<Box<super::dir::Session>>,
+    /// CrvSeam: the closed curves being adjusted (empty: at the object step), and the
+    /// one adjusted last (`Flip` reverses it).
+    seams: Vec<SeamCurve>,
+    seam_last: usize,
+}
+
+/// CrvSeam: one closed curve, as it was when chosen and as it is now.
+#[derive(Clone)]
+pub(super) struct SeamCurve {
+    id: hd::Id,
+    name: String,
+    original: NurbsCurve,
+    current: NurbsCurve,
 }
 
 impl Running {
@@ -192,6 +208,81 @@ pub(super) fn is_closed(c: &NurbsCurve) -> bool {
     let p = n.point(t0 + (t1 - t0) / 3.0);
     let q = n.point(t0 + 2.0 * (t1 - t0) / 3.0);
     !near(a, p) && !near(a, q) && !near(p, q)
+}
+
+/// CrvSeam: the closed curve `c` with its seam at `t`, `None` when it is already there.
+fn seam_moved(c: &NurbsCurve, t: f64) -> Result<Option<NurbsCurve>, &'static str> {
+    use narwhal_pure_core::crv_seam::{move_seam, SeamError};
+    match move_seam(c.order, c.rational, &c.knots, &c.cvs, t) {
+        Ok(Some((knots, cvs))) => Ok(Some(NurbsCurve {
+            knots,
+            cvs,
+            ..c.clone()
+        })),
+        Ok(None) => Ok(None),
+        Err(SeamError::OutOfDomain) => Err("that point is not on the curve"),
+        Err(_) => Err("the seam could not be moved; nothing changed"),
+    }
+}
+
+/// The seam point of a curve and its unit direction there.
+fn seam_and_direction(c: &NurbsCurve) -> Option<(P3, P3)> {
+    let n = nurbs(c)?;
+    let [p, d] = n.point_and_tangent(n.domain().0);
+    let len = dist(d, [0.0; 3]);
+    (len > 0.0).then(|| (p, [d[0] / len, d[1] / len, d[2] / len]))
+}
+
+/// CrvSeam display (OURS sizes): an arrow from each seam point along its curve's
+/// direction, a tenth of the curve's size long, and a tracking line through the seams.
+fn seam_wires(seams: &[SeamCurve]) -> Vec<Vec<P3>> {
+    let mut out = Vec::new();
+    let mut track = Vec::new();
+    for c in seams {
+        let Some((p, d)) = seam_and_direction(&c.current) else {
+            continue;
+        };
+        let pts: Vec<P3> = c
+            .current
+            .cvs
+            .chunks(4)
+            .map(|h| {
+                let w = if c.current.rational { h[3] } else { 1.0 };
+                [h[0] / w, h[1] / w, h[2] / w]
+            })
+            .collect();
+        let (mut lo, mut hi) = (pts[0], pts[0]);
+        for q in &pts {
+            for k in 0..3 {
+                lo[k] = lo[k].min(q[k]);
+                hi[k] = hi[k].max(q[k]);
+            }
+        }
+        let size = 0.1 * dist(lo, hi).max(1e-9);
+        let tip = [0, 1, 2].map(|k| p[k] + size * d[k]);
+        // A side direction for the arrow head: across `d`, in the plane it shares with z
+        // (or x when `d` is along z).
+        let other = if d[2].abs() < 0.9 {
+            [0.0, 0.0, 1.0]
+        } else {
+            [1.0, 0.0, 0.0]
+        };
+        let side = [
+            d[1] * other[2] - d[2] * other[1],
+            d[2] * other[0] - d[0] * other[2],
+            d[0] * other[1] - d[1] * other[0],
+        ];
+        let sl = dist(side, [0.0; 3]);
+        let head =
+            |s: f64| [0, 1, 2].map(|k| tip[k] - 0.3 * size * d[k] + s * 0.15 * size * side[k] / sl);
+        out.push(vec![p, tip]);
+        out.push(vec![head(1.0), tip, head(-1.0)]);
+        track.push(p);
+    }
+    if track.len() > 1 {
+        out.push(track);
+    }
+    out
 }
 
 /// Boehm knot insertion (multiplicity 1) into an openNURBS curve at `t`; `None` when `t`
@@ -406,6 +497,9 @@ impl Kind {
                     narwhal_pure_core::coords_message::py_format_g(r.tolerance)
                 ),
             ],
+            Kind::CrvSeam if !r.seams.is_empty() => {
+                vec!["Flip".into(), "Automatic".into(), "Natural".into()]
+            }
             Kind::InsertKnot if r.first.is_some() => vec![
                 "Automatic".into(),
                 format!("Midpoints={}", yn(r.midpoints)),
@@ -472,6 +566,11 @@ impl Kind {
                 "Start of the deletion. Pick a point on the curve:"
             }
             Kind::DeleteSubCrv => "Select curve to delete a part from:",
+            // NEW (OURS prompts, #91).
+            Kind::CrvSeam if !r.seams.is_empty() => {
+                "New seam point. Pick a point on a curve. Press Enter when done:"
+            }
+            Kind::CrvSeam => "Select closed curves to adjust seam:",
             Kind::JoinCopy => "Select objects to join:",
             Kind::Radius | Kind::Diameter if r.select_curve && r.limit.is_none() => "Select curve:",
             Kind::Radius => "Select point on curve for radius measurement. Press Enter when done:",
@@ -496,6 +595,7 @@ impl Kind {
                 self,
                 Kind::InsertKnot | Kind::InsertKink | Kind::ExtractSubCrv | Kind::DeleteSubCrv
             ) && r.first.is_some())
+            || (self == Kind::CrvSeam && !r.seams.is_empty())
             || (self == Kind::Distribute && r.first.is_some() && !r.asking_spacing)
             || (matches!(self, Kind::Radius | Kind::Diameter)
                 && (!r.select_curve || r.limit.is_some()))
@@ -586,11 +686,17 @@ impl App {
             dir_pick: false,
             evaluate: self.evaluate_options,
             dir: (kind == Kind::Dir).then(Box::default),
+            seams: Vec::new(),
+            seam_last: 0,
         };
         match kind {
             // preselect_names = 1: a preselection answers the object step at once.
             Kind::CloseCrv if !ids.is_empty() => return Some(self.close_curves(&r, &ids)),
             Kind::JoinCopy if !ids.is_empty() => return Some(self.join_copy(&ids)),
+            Kind::CrvSeam if !ids.is_empty() => {
+                self.crv_tool = Some(r);
+                return Some(self.crv_seam_begin(&ids));
+            }
             Kind::InsertKnot | Kind::InsertKink if !ids.is_empty() => r.first = Some(ids[0]),
             Kind::ExtractSubCrv | Kind::DeleteSubCrv if !ids.is_empty() => {
                 self.crv_tool = Some(r);
@@ -624,6 +730,7 @@ impl App {
     pub(super) fn curve_tool_wires(&self, cursor: Option<P3>) -> Vec<Vec<P3>> {
         match &self.crv_tool {
             Some(r) if r.kind == Kind::Dir => self.dir_wires(cursor),
+            Some(r) if r.kind == Kind::CrvSeam => seam_wires(&r.seams),
             _ => Vec::new(),
         }
     }
@@ -811,6 +918,7 @@ impl App {
                 }
             }
             Kind::Radius | Kind::Diameter => self.radius_at(q),
+            Kind::CrvSeam => self.crv_seam_at(q),
             // NEW Direction pick: two points, the direction constrained to the CPlane.
             Kind::Distribute if r.points.is_empty() => {
                 r.dir_pick = true;
@@ -874,6 +982,7 @@ impl App {
                 quiet()
             }
             Kind::ExtractSubCrv | Kind::DeleteSubCrv => self.extract_from(ids[0]),
+            Kind::CrvSeam => self.crv_seam_begin(&ids),
             Kind::InsertKnot | Kind::InsertKink => {
                 r.first = Some(ids[0]);
                 self.scene.selected.clear();
@@ -958,6 +1067,7 @@ impl App {
                     self.curve_tool_end(String::new(), false)
                 }
                 Kind::InsertKnot | Kind::InsertKink => self.curve_tool_end(String::new(), false),
+                Kind::CrvSeam => self.crv_seam_commit(),
                 _ => self.curve_tool_cancel(),
             };
         }
@@ -1158,6 +1268,20 @@ impl App {
                 self.ask_curve_tool();
                 quiet()
             }
+            (Kind::CrvSeam, "Flip") => {
+                let k = r.seam_last;
+                let c = &mut r.seams[k];
+                c.current = crate::authority::reversed(&c.current);
+                let msg = format!("{}: direction reversed", c.name);
+                self.curve_tool_say(msg, false)
+            }
+            (Kind::CrvSeam, "Natural") => {
+                for c in &mut r.seams {
+                    c.current = c.original.clone();
+                }
+                self.curve_tool_say("CrvSeam: every seam is back where it was".into(), false)
+            }
+            (Kind::CrvSeam, "Automatic") => self.crv_seam_automatic(),
             (Kind::Distribute, axis) if r.first.is_none() => {
                 self.curve_tool_say(format!("Distribute: select objects before {axis}"), false)
             }
@@ -1720,6 +1844,128 @@ impl App {
                 true,
             ),
             Err(e) => self.curve_tool_end(format!("DeleteSubCrv: {e}"), false),
+        }
+    }
+
+    /// CrvSeam (#91): the curves are chosen. Each must be a closed curve; any other object
+    /// is refused by name. Asks for the new seam points.
+    fn crv_seam_begin(&mut self, ids: &[hd::Id]) -> Changed {
+        let (mut seams, mut refused) = (Vec::new(), Vec::new());
+        for id in ids {
+            match self.whole_curve(*id) {
+                Ok((name, c)) if is_closed(&c) => seams.push(SeamCurve {
+                    id: *id,
+                    name,
+                    original: c.clone(),
+                    current: c,
+                }),
+                Ok((name, _)) => refused.push(format!("{name}: is not a closed curve")),
+                Err(e) => refused.push(e),
+            }
+        }
+        for line in refused {
+            self.hud.cmd.message(line);
+        }
+        if seams.is_empty() {
+            return self.curve_tool_end("CrvSeam: no closed curves; nothing changed".into(), false);
+        }
+        let r = self.crv_tool.as_mut().expect("running");
+        r.seams = seams;
+        r.seam_last = 0;
+        self.scene.selected.clear();
+        self.ask_curve_tool();
+        quiet()
+    }
+
+    /// CrvSeam: a picked point moves the seam of the nearest chosen curve to the point on
+    /// it closest to the pick (`narwhal_pure_core::crv_seam::move_seam`, exact).
+    fn crv_seam_at(&mut self, q: P3) -> Changed {
+        let r = self.crv_tool.as_mut().expect("running");
+        let nearest = r
+            .seams
+            .iter()
+            .enumerate()
+            .filter_map(|(k, c)| {
+                let n = nurbs(&c.current)?;
+                let t = narwhal_pure_core::nearest::search(&n, q, true).t;
+                Some((k, t, dist(n.point(t), q)))
+            })
+            .min_by(|a, b| a.2.total_cmp(&b.2));
+        let Some((k, t, _)) = nearest else {
+            return self.curve_tool_say("CrvSeam: no curve to move a seam on".into(), false);
+        };
+        r.seam_last = k;
+        let c = &mut r.seams[k];
+        let msg = match seam_moved(&c.current, t) {
+            Ok(Some(moved)) => {
+                c.current = moved;
+                format!("{}: seam moved", c.name)
+            }
+            Ok(None) => format!("{}: the seam is already there", c.name),
+            Err(e) => format!("{}: {e}", c.name),
+        };
+        self.curve_tool_say(msg, false)
+    }
+
+    /// CrvSeam `Automatic` (OURS: the reference does not say how it aligns): each curve
+    /// after the first gets its seam at its point closest to the seam of the curve before
+    /// it, and is reversed when its direction there runs against that curve's.
+    fn crv_seam_automatic(&mut self) -> Changed {
+        let r = self.crv_tool.as_mut().expect("running");
+        for k in 1..r.seams.len() {
+            let Some((p, dir)) = seam_and_direction(&r.seams[k - 1].current) else {
+                continue;
+            };
+            let c = &mut r.seams[k];
+            let Some(n) = nurbs(&c.current) else { continue };
+            let t = narwhal_pure_core::nearest::search(&n, p, true).t;
+            if let Ok(Some(moved)) = seam_moved(&c.current, t) {
+                c.current = moved;
+            }
+            if let Some((_, d)) = seam_and_direction(&c.current) {
+                if d[0] * dir[0] + d[1] * dir[1] + d[2] * dir[2] < 0.0 {
+                    c.current = crate::authority::reversed(&c.current);
+                }
+            }
+        }
+        r.seam_last = r.seams.len() - 1;
+        self.curve_tool_say("CrvSeam: seams and directions aligned".into(), false)
+    }
+
+    /// CrvSeam: Enter. Every curve whose seam or direction changed is replaced in ONE
+    /// Undo record.
+    fn crv_seam_commit(&mut self) -> Changed {
+        let r = self.crv_tool.as_ref().expect("running");
+        let changed: Vec<SeamCurve> = r
+            .seams
+            .iter()
+            .filter(|c| c.current != c.original)
+            .cloned()
+            .collect();
+        if changed.is_empty() {
+            return self.curve_tool_end("CrvSeam: no seam changed; nothing changed".into(), false);
+        }
+        let names: Vec<String> = changed
+            .iter()
+            .filter_map(|c| self.display_name(c.id))
+            .collect();
+        let done = self
+            .history
+            .modify_each(&mut self.scene.doc, &names, |id, g| {
+                let c = changed
+                    .iter()
+                    .find(|c| c.id.0 == *id)
+                    .ok_or("CrvSeam: a curve vanished")?;
+                *g = Geometry::Curve(c.current.clone());
+                Ok(())
+            });
+        self.scene.rebuild();
+        match done {
+            Ok(n) => {
+                let plural = if n == 1 { "curve" } else { "curves" };
+                self.curve_tool_end(format!("CrvSeam: {n} {plural} changed"), n > 0)
+            }
+            Err(e) => self.curve_tool_end(format!("CrvSeam: {e}"), false),
         }
     }
 
@@ -2616,6 +2862,138 @@ mod tests {
             s[1].abs() < 1e-6 && (s[0].abs() - 5.0).abs() < 1e-6,
             "{s:?}"
         );
+    }
+
+    /// The start point of curve `k` and its points at `n + 1` even parameters.
+    fn start_and_points(a: &App, k: usize, n: usize) -> (P3, Vec<P3>) {
+        let c = curve(a, k);
+        let m = nurbs(&c).unwrap();
+        let (t0, t1) = m.domain();
+        let pts = (0..=n)
+            .map(|i| m.point(t0 + (t1 - t0) * i as f64 / n as f64))
+            .collect();
+        (m.point(t0), pts)
+    }
+
+    /// Every point of `pts` lies on curve `k` within 1e-12.
+    fn all_on(a: &App, k: usize, pts: &[P3]) {
+        let c = curve(a, k);
+        let m = nurbs(&c).unwrap();
+        for q in pts {
+            let t = narwhal_pure_core::nearest::search(&m, *q, true).t;
+            assert!(dist(m.point(t), *q) < 1e-12, "{q:?} is off the curve");
+        }
+    }
+
+    /// CrvSeam (#91): a picked point moves a circle's seam there; Enter replaces the
+    /// circle in one Undo record with the same shape, and Undo restores the old seam.
+    #[test]
+    fn crv_seam_moves_a_circle_seam_exactly_in_one_undo() {
+        needs_opennurbs();
+        let mut a = app();
+        typed(&mut a, "Circle\n0,0,0\n5\n");
+        let whole = curve(&a, 0);
+        let (start, before) = start_and_points(&a, 0, 64);
+        assert!(dist(start, [5.0, 0.0, 0.0]) < 1e-9, "{start:?}");
+        let id = a.scene.doc.objects[0].id_string();
+        typed(&mut a, "CrvSeam\n");
+        assert!(said(&a, "Select closed curves to adjust seam:"));
+        typed(&mut a, &format!("{id}\n"));
+        assert!(said(&a, "New seam point."));
+        assert!(
+            !a.curve_tool_wires(None).is_empty(),
+            "the seam arrow is drawn"
+        );
+        typed(&mut a, "-1,7,0\n");
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(t.contains("seam moved"), "{t}");
+        typed(&mut a, "\n");
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(a.crv_tool.is_none(), "{t}");
+        assert!(t.contains("CrvSeam: 1 curve changed"), "{t}");
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        assert_eq!(a.scene.doc.objects[0].id_string(), id, "same object");
+        let (start, after) = start_and_points(&a, 0, 64);
+        let r = (-1.0f64).hypot(7.0);
+        let want = [-5.0 / r, 35.0 / r, 0.0];
+        assert!(
+            dist(start, want) < 1e-9,
+            "the seam is at the pick: {start:?}"
+        );
+        // The same point set: every old point is on the new curve and back.
+        all_on(&a, 0, &before);
+        typed(&mut a, "Undo\n");
+        assert_eq!(curve(&a, 0), whole);
+        all_on(&a, 0, &after);
+    }
+
+    /// CrvSeam refuses an open curve by name; Flip reverses, Natural puts every curve
+    /// back, and Enter with nothing changed changes nothing.
+    #[test]
+    fn crv_seam_refuses_open_curves_and_natural_undoes_the_session() {
+        needs_opennurbs();
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n9,0,0\n");
+        let line = a.scene.doc.objects[0].id_string();
+        typed(&mut a, &format!("CrvSeam\n{line}\n"));
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(t.contains("is not a closed curve"), "{t}");
+        assert!(
+            t.contains("CrvSeam: no closed curves; nothing changed"),
+            "{t}"
+        );
+        assert!(a.crv_tool.is_none());
+        typed(&mut a, "Circle\n20,0,0\n5\n");
+        let whole = curve(&a, 1);
+        let id = a.scene.doc.objects[1].id_string();
+        typed(&mut a, &format!("CrvSeam\n{id}\n20,5,0\nFlip\nNatural\n\n"));
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(t.contains("direction reversed"), "{t}");
+        assert!(
+            t.contains("CrvSeam: no seam changed; nothing changed"),
+            "{t}"
+        );
+        assert_eq!(curve(&a, 1), whole);
+        // Flip alone keeps the seam point and reverses the direction.
+        typed(&mut a, &format!("CrvSeam\n{id}\nFlip\n\n"));
+        let c = curve(&a, 1);
+        let n = nurbs(&c).unwrap();
+        let [p, d] = n.point_and_tangent(n.domain().0);
+        assert!(
+            dist(p, [25.0, 0.0, 0.0]) < 1e-9 && d[1] < 0.0,
+            "{p:?} {d:?}"
+        );
+    }
+
+    /// CrvSeam Automatic: the second circle's seam goes to its point nearest the first
+    /// circle's seam, in the same direction.
+    #[test]
+    fn crv_seam_automatic_lines_up_the_seams() {
+        needs_opennurbs();
+        let mut a = app();
+        typed(&mut a, "Circle\n0,0,0\n5\n");
+        typed(&mut a, "Circle\n0,0,3\n8\n");
+        let (c0, c1) = (
+            a.scene.doc.objects[0].id_string(),
+            a.scene.doc.objects[1].id_string(),
+        );
+        // Move and flip the second, move the first seam to (0, -5), then align.
+        typed(
+            &mut a,
+            &format!("CrvSeam\n{c0} {c1}\n0,8,3\nFlip\n0,-5,0\nAutomatic\n\n"),
+        );
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(t.contains("CrvSeam: 2 curves changed"), "{t}");
+        let (s0, _) = start_and_points(&a, 0, 1);
+        let (s1, _) = start_and_points(&a, 1, 1);
+        assert!(dist(s0, [0.0, -5.0, 0.0]) < 1e-9, "{s0:?}");
+        assert!(dist(s1, [0.0, -8.0, 3.0]) < 1e-9, "{s1:?}");
+        let along = |k: usize| {
+            let c = curve(&a, k);
+            let n = nurbs(&c).unwrap();
+            n.point_and_tangent(n.domain().0)[1][0]
+        };
+        assert!(along(0) > 0.0 && along(1) > 0.0, "the same direction");
     }
 
     /// On a closed circle the order of the picks chooses the arc; the seam is at (5, 0).

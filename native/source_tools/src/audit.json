@@ -902,6 +902,7 @@
       "native/pure_core/src/macro_parse.rs",
       "native/pure_core/src/macro_plan.rs",
       "native/pure_core/src/make_nonperiodic.rs",
+      "native/pure_core/src/crv_seam.rs",
       "native/pure_core/src/make_uniform.rs",
       "native/pure_core/src/nearest.rs",
       "native/pure_core/tests/preview_compute_coil.rs",
