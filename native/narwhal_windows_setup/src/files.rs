@@ -213,3 +213,38 @@ mod tests {
         std::fs::remove_dir_all(&base).unwrap();
     }
 }
+
+/// The folders above `file` that do not exist yet, outermost first: what install creates
+/// for the shortcut and therefore the only folders uninstall may take away again (an
+/// initialised Windows profile has them all; a bare one may not).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn missing_folders(file: &Path, exists: impl Fn(&Path) -> bool) -> Vec<std::path::PathBuf> {
+    let mut out: Vec<_> = file
+        .ancestors()
+        .skip(1)
+        .take_while(|d| !d.as_os_str().is_empty() && !exists(d))
+        .map(Path::to_path_buf)
+        .collect();
+    out.reverse();
+    out
+}
+
+#[cfg(test)]
+mod folder_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_missing_folders_above_the_shortcut_are_listed_outermost_first() {
+        let lnk = Path::new("/r/Microsoft/Windows/Start Menu/Programs/Narwhal3D.lnk");
+        let have = |d: &Path| d == Path::new("/r/Microsoft") || d == Path::new("/r");
+        assert_eq!(
+            missing_folders(lnk, have),
+            vec![
+                Path::new("/r/Microsoft/Windows").to_path_buf(),
+                Path::new("/r/Microsoft/Windows/Start Menu").to_path_buf(),
+                Path::new("/r/Microsoft/Windows/Start Menu/Programs").to_path_buf(),
+            ]
+        );
+        assert!(missing_folders(lnk, |_| true).is_empty());
+    }
+}
