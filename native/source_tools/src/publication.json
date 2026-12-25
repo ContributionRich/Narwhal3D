@@ -1498,6 +1498,8 @@
       "native/geometry_core/cpp/document_test_fixtures.inc",
       "native/geometry_core/src/local_move_oracle.rs",
       "native/geometry_core/cpp/local_move_oracle.inc",
+      "native/geometry_core/src/moments.rs",
+      "native/geometry_core/cpp/moments.inc",
       "native/geometry_core/src/movability_catalog_tests.rs",
       "native/geometry_core/src/movability_fixtures.json",
       "native/geometry_core/src/movability_matrix_tests.rs",

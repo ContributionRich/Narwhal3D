@@ -213,6 +213,12 @@ int64_t narwhal_geometry_core_wire_from_curve_v1(const uint8_t*, size_t, uint32_
  * -> GTransform'd exact BinTools; byte count (two-pass cached), negative error + NUL detail. */
 int64_t narwhal_geometry_core_general_transform_v1(const uint8_t*, size_t, const double*, uint32_t, uint8_t*, size_t, uint8_t*, size_t);
 int64_t narwhal_geometry_core_mass_properties_v1(const uint8_t*, size_t, uint32_t, double*);
+/* Area (solid 0) or volume (solid 1) second moments of BinTools bytes: 20 values,
+ * {mass, centroid xyz, centroidal Ixx Iyy Izz, products Pxy Pxz Pyz} then their errors. */
+int64_t narwhal_geometry_core_moments_v1(const uint8_t*, size_t, uint32_t, double*);
+/* Hydrostatics of BinTools hull bytes below z = waterline (symmetric 0/1, longitude 0 X / 1 Y):
+ * 12 values, see moments.rs. */
+int64_t narwhal_geometry_core_hydrostatics_v1(const uint8_t*, size_t, double, uint32_t, uint32_t, double*);
 int64_t narwhal_geometry_core_tight_bbox_v1(const uint8_t*, size_t, uint32_t, double*);
 int64_t narwhal_geometry_core_edge_curves_v1(const uint8_t*, size_t, uint8_t*, size_t);
 int64_t narwhal_geometry_core_extrusion_creases_v1(const uint8_t*, size_t, uint8_t*, size_t);
