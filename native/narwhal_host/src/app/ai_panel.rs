@@ -940,6 +940,7 @@ mod tests {
             step("S", json!({"op":"sphere","center":[1,2,3],"radius":2})),
             step("Y", json!({"op":"cylinder","center":[10,0,0],"radius":1,"height":4})),
             step("C", json!({"op":"cone","center":[20,0,1],"radius":3,"height":2})),
+            step("B", json!({"op":"box","origin":[30,1,2],"size":[2,3,4]})),
         ]});
         let fake = Arc::new(Fake(
             Mutex::new(vec![
@@ -966,7 +967,7 @@ mod tests {
         );
         assert_eq!(
             auth.doc.object_ids().len(),
-            3,
+            4,
             "{:?}",
             a.hud.chrome_state.ai.lines
         );
@@ -989,6 +990,13 @@ mod tests {
                 json!({"CONE":1,"PLANE":1}),
                 pi * 9.0 * 2.0 / 3.0,
                 [17.0, -3.0, 1.0, 23.0, 3.0, 3.0],
+            ),
+            // a box is 6 PLANE faces in its master, never 6 bilinear B-spline patches
+            (
+                "B",
+                json!({"PLANE":6}),
+                24.0,
+                [30.0, 1.0, 2.0, 32.0, 4.0, 6.0],
             ),
         ];
         for (name, faces, volume, bounds) in want {

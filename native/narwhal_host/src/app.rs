@@ -10237,16 +10237,38 @@ pub(crate) mod tests {
         a.click(allow[0] + 5.0, allow[1] + 5.0);
         assert!(a.hud.review.is_none());
         assert_eq!(a.scene.doc.objects.len(), 1);
-        let Geometry::Brep { faces, .. } = &a.scene.doc.objects[0].geometry else {
-            panic!("a brep box")
-        };
-        assert_eq!(faces.len(), 6);
-        assert!(faces.iter().all(|f| f.planar), "every box face is planar");
         let id = narwhal_host_document::Id(a.scene.doc.objects[0].id);
         let doc = &a.history.authority.as_ref().unwrap().doc;
-        let (bbox, n, closed) =
-            narwhal_host_document::geometry_facts(&doc.geometry_archive(id).unwrap()).unwrap();
-        assert_eq!((bbox, n, closed), ([1.0, 2.0, 3.0, 3.0, 5.0, 7.0], 6, true));
+        if cfg!(feature = "exact") {
+            // The exact host's box is the Box command's recipe solid: its master is 6 PLANE
+            // faces, never 6 bilinear B-spline patches.
+            assert!(
+                matches!(&a.scene.doc.objects[0].geometry, Geometry::Solid(_)),
+                "an exact recipe solid"
+            );
+            let m =
+                narwhal_host_document::Master::measure(doc.exact_shape_of(id).unwrap()).unwrap();
+            assert_eq!(
+                m.summary["face_types"],
+                json!({"PLANE":6}),
+                "{:?}",
+                m.summary
+            );
+            assert_eq!(m.summary["airtight"], json!(true));
+            let b: Vec<f64> = serde_json::from_value(m.summary["bounds"].clone()).unwrap();
+            for (got, want) in b.iter().zip([1.0, 2.0, 3.0, 3.0, 5.0, 7.0]) {
+                assert!((got - want).abs() < 1e-6, "{b:?}");
+            }
+        } else {
+            let Geometry::Brep { faces, .. } = &a.scene.doc.objects[0].geometry else {
+                panic!("a brep box")
+            };
+            assert_eq!(faces.len(), 6);
+            assert!(faces.iter().all(|f| f.planar), "every box face is planar");
+            let (bbox, n, closed) =
+                narwhal_host_document::geometry_facts(&doc.geometry_archive(id).unwrap()).unwrap();
+            assert_eq!((bbox, n, closed), ([1.0, 2.0, 3.0, 3.0, 5.0, 7.0], 6, true));
+        }
         typed(&mut a, "Undo\n");
         assert!(a.scene.doc.objects.is_empty());
     }

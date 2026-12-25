@@ -33,8 +33,8 @@ impl Channel for DynChannel {
     }
 }
 
-/// The host's exact solid producer: boxes as openNURBS `brep_box` (6 planar faces,
-/// closed). Every other solid is refused by name (no tessellation stand-ins).
+/// The host's exact solid producer: with the exact kernel every solid is an OCCT recipe
+/// solid ([`analytic`]); without it, boxes are openNURBS `brep_box` (closed, no master). Every other solid is refused by name (no tessellation stand-ins).
 pub struct HostSolids;
 impl Producer for HostSolids {
     fn supports(&self, solid: &str) -> bool {
@@ -48,6 +48,10 @@ impl Producer for HostSolids {
         layer: hd::Id,
     ) -> Result<Produced, &'static str> {
         let (o, s) = match solid {
+            // With the exact kernel a box is the Box command's OCCT recipe solid (6 PLANE
+            // faces in its master), never a master-less openNURBS box whose bilinear
+            // NURBS faces measure, boolean and export as `BSPLINE 6`.
+            Solid::Box { .. } if cfg!(feature = "exact") => return analytic(doc, solid, layer),
             Solid::Box { origin, size } => (origin, size),
             other => return analytic(doc, other, layer),
         };
@@ -105,7 +109,10 @@ fn analytic(doc: &hd::Document, solid: Solid, layer: hd::Id) -> Result<Produced,
             json!({"kind":"cone","radius":radius,"height":height,"xform":at(center)}),
             json!({"CONE":1,"PLANE":1}),
         ),
-        Solid::Box { .. } => return Err("native_solid_kernel_unavailable"),
+        Solid::Box { origin, size } if size.iter().all(|v| ok(*v)) => (
+            json!({"kind":"box","dx":size[0],"dy":size[1],"dz":size[2],"xform":at(origin)}),
+            json!({"PLANE":6}),
+        ),
         _ => return Err("invalid_arguments"),
     };
     let text = recipe.to_string();
