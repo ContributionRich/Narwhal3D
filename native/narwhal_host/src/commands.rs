@@ -213,6 +213,8 @@ pub enum Effect {
     ),
     /// MakeNonPeriodic: the clamped curve for each periodic input.
     MakeNonPeriodic(narwhal_command_core::make_nonperiodic::MakeNonPeriodicRequest),
+    /// MakeUniform: the uniform curve for each changed input, replaced in place.
+    MakeUniform(narwhal_command_core::make_uniform::MakeUniformRequest),
     /// Object mode for the named objects (1 hidden, 2 locked).
     SetMode(Vec<String>, u8),
     /// Every object in mode `.0` back to normal (Show: 1, Unlock: 2).
@@ -756,6 +758,7 @@ impl Runner {
                         Some(Effect::ConvertToSingleSpans(request))
                     }
                     Payload::MakeNonPeriodic(request) => Some(Effect::MakeNonPeriodic(request)),
+                    Payload::MakeUniform(request) => Some(Effect::MakeUniform(request)),
                     Payload::ExtrudeCrv(r) => Some(Effect::ExtrudeCrv(r)),
                     Payload::Extrude(r) => Some(Effect::Extrude(r)),
                     Payload::CreateRevolve(r) => Some(Effect::Revolve(r)),
@@ -888,7 +891,7 @@ impl Runner {
     }
 
     /// The curve the running command needs next as exact data (Divide, Extend,
-    /// ConvertToSingleSpans and MakeNonPeriodic ask for the selected curves' NURBS forms),
+    /// ConvertToSingleSpans, MakeNonPeriodic and MakeUniform ask for the selected curves' NURBS forms),
     /// if any.
     pub fn wanted_curve(&self) -> Option<String> {
         let a = self.active.as_ref()?;
@@ -901,6 +904,9 @@ impl Runner {
             }
         }
         if let Some(name) = a.session.make_nonperiodic_wants() {
+            return Some(name);
+        }
+        if let Some(name) = a.session.make_uniform_wants() {
             return Some(name);
         }
         let st = a.session.divide_state().ok()?;
