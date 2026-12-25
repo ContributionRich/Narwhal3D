@@ -100,17 +100,19 @@ fn extract_quoted_block(text: &str, start_marker: &str, end_marker: &str) -> Vec
 
 #[test]
 fn windows_host_core_and_startup_build_and_resume_are_fail_closed() {
-    let script = fs::read_to_string(source_root().join("scripts/build_windows_preview.ps1"))
-        .unwrap()
-        .replace("\r\n", "\n");
+    let script =
+        fs::read_to_string(source_root().join("scripts/build_windows_blender_engineering.ps1"))
+            .unwrap()
+            .replace("\r\n", "\n");
     assert_eq!(admit(&script), Ok(()));
 }
 
 #[test]
 fn windows_host_core_old_recipe_and_missing_hooks_are_rejected() {
-    let script = fs::read_to_string(source_root().join("scripts/build_windows_preview.ps1"))
-        .unwrap()
-        .replace("\r\n", "\n");
+    let script =
+        fs::read_to_string(source_root().join("scripts/build_windows_blender_engineering.ps1"))
+            .unwrap()
+            .replace("\r\n", "\n");
     for missing in [
         "\"apply_host_core.rs\"",
         "\"apply_native_startup.rs\"",
@@ -145,7 +147,7 @@ fn windows_host_core_old_recipe_and_missing_hooks_are_rejected() {
 #[test]
 fn windows_host_core_provenance_inputs_match_linux_build_script() {
     let root = source_root();
-    let win = fs::read_to_string(root.join("scripts/build_windows_preview.ps1"))
+    let win = fs::read_to_string(root.join("scripts/build_windows_blender_engineering.ps1"))
         .unwrap()
         .replace("\r\n", "\n");
     let linux = fs::read_to_string(root.join("scripts/build_blender_linux.sh"))

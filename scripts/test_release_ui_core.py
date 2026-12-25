@@ -360,7 +360,7 @@ def source_receipt(directory, library, source=ROOT):
 
 
 def windows_driver():
-    text = (ROOT / "scripts/build_windows_preview.ps1").read_text()
+    text = (ROOT / "scripts/build_windows_blender_engineering.ps1").read_text()
     return next(block for block in re.findall(r"@'\n(.*?)\n'@", text, re.S)
                 if 'inputs = inventory(source, "ui_core")' in block)
 
@@ -520,7 +520,7 @@ class UiPackaging(unittest.TestCase):
             source = inspect.getsource(function)
             for marker in markers:
                 self.assertIn(marker, source)
-        text = (ROOT / "scripts/build_windows_preview.ps1").read_text()
+        text = (ROOT / "scripts/build_windows_blender_engineering.ps1").read_text()
         self.assertRegex(text, r'foreach \(\$Crate in @\([^\n]*"ui_core"\)\)')
         for marker in ('@("ui_core", "narwhal_ui_core.dll")',
                        "'before', $UiInputsPath", "'after', $UiInputsPath, $UiCoreTarget",

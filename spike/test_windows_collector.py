@@ -10,7 +10,7 @@ from test_windows_build import disk_allows
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = tomllib.loads((ROOT / "native/welcome/Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
 SCRIPT = ROOT / "scripts" / "collect_windows_build_info.ps1"
-BUILD = ROOT / "scripts" / "build_windows_preview.ps1"
+BUILD = ROOT / "scripts" / "build_windows_blender_engineering.ps1"
 GUIDE = ROOT / "docs" / "windows-build.md"
 README = ROOT / "README.md"
 
@@ -151,7 +151,7 @@ check("trap {" in build and "failed_phase" in build
 check("engineering artifact, not a distributable release" in build
       and "Windows PE identity" in build and "physical-GPU acceptance" in build,
       "script does not overclaim the returned engineering runtime")
-check("build_windows_preview.ps1" in guide,
+check("build_windows_blender_engineering.ps1" in guide,
       "Windows guide links and bounds the engineering build script")
 
 print(f"\n{checks}/{checks} Windows collector/build checks passed")

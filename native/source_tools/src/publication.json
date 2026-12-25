@@ -156,6 +156,7 @@
       "scripts/capture_readme_themes.py",
       "scripts/bootstrap_linux_runtime.py",
       "scripts/collect_windows_build_info.ps1",
+      "scripts/build_windows_blender_engineering.ps1",
       "scripts/build_windows_preview.ps1",
       "scripts/build_brep_writer_source.sh",
       "scripts/build_brep_writer_windows.ps1",

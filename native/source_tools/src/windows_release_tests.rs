@@ -908,8 +908,6 @@ fn required_paths_generated_files_and_forbidden_payload() {
         ])
     );
     for path in [
-        "app/narwhal3d/cdr_reader.py",
-        "app/narwhal3d/cdr_writer.py",
         "app/runtime/windows-x86_64/bin/narwhal_cdr_core.dll",
         "app/runtime/windows-x86_64/bin/narwhal-converter-supervisor.exe",
         "app/runtime/windows-x86_64/bin/narwhal-cdr-multiversion.exe",
@@ -924,10 +922,7 @@ fn required_paths_generated_files_and_forbidden_payload() {
         "Narwhal3D.exe",
         "Narwhal3D.cmd",
         "README-FIRST.txt",
-        "runtime/blender.exe",
-        "runtime/5.2/python/bin/python.exe",
-        "app/launch/bootstrap.py",
-        "app/narwhal3d/__init__.py",
+        "app/runtime/windows-x86_64/bin/narwhal-host.exe",
         "app/licenses/GPL-3.0-or-later.txt",
         "app/licenses/OCP-Apache-2.0.txt",
         "app/licenses/OCCT-exception-1.0.txt",
@@ -941,6 +936,23 @@ fn required_paths_generated_files_and_forbidden_payload() {
         "app/licenses/application_core-OPENNURBS.txt",
     ] {
         assert!(base.contains(path), "{path} not required");
+    }
+    // A3: a native-host release requires no Blender runtime, bundled Python or bootstrap,
+    // and refuses a stale Blender runtime outright.
+    for retired in [
+        "runtime/blender.exe",
+        "runtime/5.2/python/bin/python.exe",
+        "app/launch/bootstrap.py",
+        "app/narwhal3d/__init__.py",
+        "app/licenses/CPython-PSF-License.txt",
+    ] {
+        assert!(!base.contains(retired), "{retired} still required");
+    }
+    for stale in ["runtime/blender.exe", "runtime/5.2/python/bin/python.exe"] {
+        let mut paths = base.clone();
+        paths.insert(stale.into());
+        let err = validate_paths(root, &paths).unwrap_err();
+        assert!(err.contains("retired Blender runtime"), "{stale}: {err}");
     }
     for bad in [
         "runtime/blender.pdb",
@@ -1128,7 +1140,8 @@ fn directory_verification_binds_observer_helper_and_every_component() {
         "verify_native_component(root, expected.source_root, filename, &components[filename])",
         "verify_application_core_copies(root)",
         "verify_application_core_source(root, expected.source_root)",
-        "verify_runtime_appicon(",
+        "manifest[\"host_binary_sha256\"]",
+        "windows_packaged_native_host",
         "verify_public_source(",
         ".chain([DOCUMENT_OBSERVER_RECORD])",
     ] {
@@ -1458,7 +1471,10 @@ fn manifest_records_observer_helper_and_exclusions() {
         b"// launcher\n",
     );
     let pkg = dir.0.join("manifest-package");
-    put(&pkg.join("runtime/blender.exe"), b"blender");
+    put(
+        &pkg.join(native_component_path("narwhal-host.exe")),
+        b"host",
+    );
     put(&pkg.join("Narwhal3D.exe"), b"launcher");
     let observer = json!({"sha256": "f".repeat(64), "qualification": "x"});
     let (_, exact, _) = helper_dir(&dir.0);
@@ -1481,10 +1497,12 @@ fn manifest_records_observer_helper_and_exclusions() {
     );
     assert_eq!(
         manifest["validation"],
-        json!({"windows_packaged_headless_bootstrap": true,
+        json!({"windows_packaged_native_host": true,
         "physical_gpu_real_window": false, "code_signed": false})
     );
-    assert_eq!(manifest["runtime_binary_sha256"], json!(sha(b"blender")));
+    assert_eq!(manifest["host_binary_sha256"], json!(sha(b"host")));
+    assert!(manifest.get("runtime_source_revision").is_none());
+    assert!(manifest.get("runtime_binary_sha256").is_none());
     assert_eq!(manifest["inventory"], json!(inventory(&pkg).unwrap()));
     assert!(manifest["inventory"]
         .as_array()
@@ -1742,4 +1760,95 @@ fn stage_observer_cli_stages_the_windows_pair_only() {
         "a Linux-qualified pair is not a Windows pair"
     );
     assert!(!refused.join("narwhal3d/native/document-observer").exists());
+}
+
+// ---------------- native host (A3) ----------------
+
+#[test]
+fn host_marker_is_the_hosts_own_release_literal() {
+    let host =
+        fs::read_to_string(repository().join("native/narwhal_host/src/build_features.rs")).unwrap();
+    let host = host.as_str();
+    let literal = std::str::from_utf8(HOST_BUILD_FEATURES_MARKER).unwrap();
+    assert!(host.contains(&format!("pub const RELEASE_MARKER: &str = \"{literal}\";")));
+    // Only the exact + dialogs configuration emits the release literal.
+    let arm = format!(
+        "#[cfg(all(feature = \"exact\", feature = \"dialogs\"))]\npub const MARKER: &str = \"{literal}\";"
+    );
+    assert!(host.contains(&arm));
+    assert_eq!(host.matches(literal).count(), 2);
+}
+
+#[test]
+fn native_host_component_requires_the_release_feature_marker() {
+    let dir = scratch();
+    let root = &dir.0;
+    let path = root.join(native_component_path("narwhal-host.exe"));
+    let partial = b"MZ....NARWHAL_HOST_BUILD_FEATURES_V1=exact;....".to_vec();
+    put(&path, &partial);
+    let record = |data: &[u8]| json!({"sha256": sha(data), "size": data.len()});
+    let err =
+        verify_native_component(root, root, "narwhal-host.exe", &record(&partial)).unwrap_err();
+    assert!(err.contains("exact + dialogs"), "{err}");
+    let mut release = b"MZ....".to_vec();
+    release.extend_from_slice(HOST_BUILD_FEATURES_MARKER);
+    put(&path, &release);
+    verify_native_component(root, root, "narwhal-host.exe", &record(&release)).unwrap();
+}
+
+#[test]
+fn assembler_stages_only_a_release_native_host() {
+    let dir = scratch();
+    let package = dir.0.join("pkg");
+    let host = dir.0.join("narwhal-host.exe");
+    put(&host, b"ELF NARWHAL_HOST_BUILD_FEATURES_V1=exact,dialogs;");
+    assert!(crate::windows_assemble::copy_native_host(&package, &host)
+        .unwrap_err()
+        .contains("not a Windows executable"));
+    put(&host, b"MZ NARWHAL_HOST_BUILD_FEATURES_V1=dialogs;");
+    assert!(crate::windows_assemble::copy_native_host(&package, &host)
+        .unwrap_err()
+        .contains("exact + dialogs"));
+    assert!(!package
+        .join(native_component_path("narwhal-host.exe"))
+        .exists());
+    let mut good = b"MZ ".to_vec();
+    good.extend_from_slice(HOST_BUILD_FEATURES_MARKER);
+    put(&host, &good);
+    crate::windows_assemble::copy_native_host(&package, &host).unwrap();
+    assert_eq!(
+        fs::read(package.join(native_component_path("narwhal-host.exe"))).unwrap(),
+        good
+    );
+}
+
+#[test]
+fn assembler_refuses_an_engineering_zip_with_a_blender_runtime() {
+    let text = include_str!("windows_assemble.rs");
+    let body = &text[text.find("pub fn assemble(").unwrap()..];
+    let body = &body[..body.find("\n}\n").unwrap()];
+    let refusal = body.find("package.join(RETIRED_RUNTIME_DIR)").unwrap();
+    assert!(refusal < body.find("let build = ||").unwrap());
+    assert!(body.find("copy_native_host(&package").unwrap() > refusal);
+    assert!(text.contains("\"--native-host\""));
+}
+
+#[test]
+fn windows_builder_builds_the_release_native_host_not_blender() {
+    let script =
+        fs::read_to_string(repository().join("scripts/build_windows_preview.ps1")).unwrap();
+    let lower = script.to_ascii_lowercase();
+    for retired in ["blender", "bootstrap.py", "python.exe", "pip"] {
+        assert!(!lower.contains(retired), "builder still mentions {retired}");
+    }
+    for needed in [
+        "Build-Crate \"narwhal_host\" @(\"--features\", \"exact,dialogs\")",
+        "if ($HostFeatures -ne $HostReleaseMarker)",
+        "\"--build-features\"",
+        std::str::from_utf8(HOST_BUILD_FEATURES_MARKER).unwrap(),
+        "narwhal-host.exe",
+        "--native-host",
+    ] {
+        assert!(script.contains(needed), "builder lacks {needed}");
+    }
 }

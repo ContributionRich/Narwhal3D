@@ -1268,6 +1268,7 @@
       "scripts/build_windows_host_bridge.ps1",
       "scripts/build_linux_native.py",
       "scripts/build_ui_bundle.py",
+      "scripts/build_windows_blender_engineering.ps1",
       "scripts/build_windows_preview.ps1",
       "scripts/check_pure_core.py",
       "scripts/capture_nearest_fixtures.py",

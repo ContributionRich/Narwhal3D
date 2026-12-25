@@ -438,7 +438,7 @@ fn retired_app_drawn_patch_is_absent_from_all_runtime_build_paths() {
     }
     for path in [
         "scripts/build_blender_linux.sh",
-        "scripts/build_windows_preview.ps1",
+        "scripts/build_windows_blender_engineering.ps1",
         "scripts/build_ui_bundle.py",
         "native/source_tools/src/linux_release.rs",
         "native/source_tools/src/source_sets.rs",
@@ -458,7 +458,9 @@ fn retired_app_drawn_patch_is_absent_from_all_runtime_build_paths() {
         std::fs::read_to_string(root.join("native/host_core/host/wm_narwhal_scene.cc")).unwrap();
     assert!(!bridge.contains("collection->flag & COLLECTION_APP_DRAWN"));
     assert!(bridge.contains("RNA_struct_find_property(&ptr, \"narwhal_app_drawn\") != nullptr"));
-    let windows = std::fs::read_to_string(root.join("scripts/build_windows_preview.ps1")).unwrap();
+    let windows =
+        std::fs::read_to_string(root.join("scripts/build_windows_blender_engineering.ps1"))
+            .unwrap();
     assert!(!windows.contains("missing Collection app-drawn API"));
     assert!(!windows.contains("b'narwhal_app_drawn'"));
 }

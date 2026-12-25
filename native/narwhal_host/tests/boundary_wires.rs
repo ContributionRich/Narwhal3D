@@ -97,7 +97,7 @@ fn boundary_wire_runtime_patch_is_retired_from_all_build_and_gate_inputs() {
     for file in [
         "blender_patches/README.md",
         "scripts/build_blender_linux.sh",
-        "scripts/build_windows_preview.ps1",
+        "scripts/build_windows_blender_engineering.ps1",
         "native/source_tools/src/audit.json",
         "native/source_tools/src/publication.json",
         "native/source_tools/src/source_sets.rs",
@@ -119,7 +119,9 @@ fn boundary_wire_runtime_patch_is_retired_from_all_build_and_gate_inputs() {
             );
         }
     }
-    let windows = std::fs::read_to_string(root.join("scripts/build_windows_preview.ps1")).unwrap();
+    let windows =
+        std::fs::read_to_string(root.join("scripts/build_windows_blender_engineering.ps1"))
+            .unwrap();
     assert!(!windows.contains("missing Mesh boundary-wire API"));
     assert!(!windows.contains("b'narwhal_boundary_wires'"));
 }

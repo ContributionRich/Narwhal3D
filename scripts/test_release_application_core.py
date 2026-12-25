@@ -123,7 +123,7 @@ class ApplicationPackaging(unittest.TestCase):
                          "Location of point object:|2|1|(1.0, 2.0, 3.0)")
 
     def test_windows_build_stage_and_executed_probe_contract(self):
-        text = (ROOT / "scripts/build_windows_preview.ps1").read_text()
+        text = (ROOT / "scripts/build_windows_blender_engineering.ps1").read_text()
         self.assertIn('"welcome", "application_core"', text)
         self.assertIn('@("application_core", "narwhal_application_core.dll")', text)
         self.assertIn('Copy-Item -LiteralPath $ApplicationCoreTarget -Destination (Join-Path $AdjacentNativeDirectory "narwhal_application_core.dll")', text)
@@ -172,7 +172,7 @@ def mutation_checks():
         function.__kwdefaults__ = namespace[name].__kwdefaults__
         return patch.object(module, name, function)
     def mutated_windows_driver(old, new):
-        path = ROOT / "scripts/build_windows_preview.ps1"
+        path = ROOT / "scripts/build_windows_blender_engineering.ps1"
         source = path.read_text()
         if source.count(old) != 1:
             raise AssertionError(f"ambiguous Windows driver mutation: {old}")

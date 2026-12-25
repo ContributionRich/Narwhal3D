@@ -30,7 +30,7 @@ def check(condition: bool, label: str) -> None:
 launcher = (ROOT / "packaging/windows/narwhal3d_launcher.c").read_text(encoding="utf-8")
 resource = (ROOT / "packaging/windows/narwhal3d_launcher.rc.in").read_text(encoding="utf-8")
 icon = (ROOT / "packaging/windows/narwhal3d.ico").read_bytes()
-build_script = (ROOT / "scripts/build_windows_preview.ps1").read_text(encoding="utf-8")
+build_script = (ROOT / "scripts/build_windows_blender_engineering.ps1").read_text(encoding="utf-8")
 
 check("CreateProcessW" in launcher and "bin\\\\narwhal-host.exe" in launcher
       and "blender.exe" not in launcher and "bootstrap.py" not in launcher

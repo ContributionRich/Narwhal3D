@@ -2595,14 +2595,15 @@ fn put_native_host(app_root: &Path) {
     use crate::linux_native_host as h;
     let root = app_root.join(h::HOST_ROOT_RELATIVE);
     let host = root.join(h::HOST);
-    put(
-        &host,
-        &fake_elf(
+    put(&host, &{
+        let mut bytes = fake_elf(
             &["libnarwhal_geometry_core.so", "libTKernel.so"],
             Some(h::HOST_RUNPATH),
             None,
-        ),
-    );
+        );
+        bytes.extend_from_slice(crate::windows_release::HOST_BUILD_FEATURES_MARKER);
+        bytes
+    });
     fs::set_permissions(&host, fs::Permissions::from_mode(0o755)).unwrap();
     put(
         &root.join(h::GEOMETRY),
