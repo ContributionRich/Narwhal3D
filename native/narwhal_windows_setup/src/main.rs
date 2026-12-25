@@ -19,6 +19,8 @@ mod archive;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod assoc;
 mod files;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod launch;
 mod shell;
 
 use std::path::{Path, PathBuf};
@@ -82,10 +84,12 @@ fn install(folder: &Path) -> Result<String, String> {
         return Err("this setup was built without a payload".into());
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let names: Vec<&str> = payload.iter().map(|(r, _)| r.as_str()).collect();
+    let target = launch::for_payload(folder, &names)?;
     files::install(folder, &payload, &exe)?;
     let uninstall = format!("\"{}\"", folder.join(UNINSTALLER).display());
     let location = folder.display().to_string();
-    let icon = folder.join("narwhal-host.exe").display().to_string();
+    let icon = target.exe.display().to_string();
     for (name, kind, value) in [
         ("DisplayName", "REG_SZ", "Narwhal3D"),
         ("DisplayVersion", "REG_SZ", env!("CARGO_PKG_VERSION")),
@@ -98,7 +102,7 @@ fn install(folder: &Path) -> Result<String, String> {
     ] {
         reg(&["add", KEY, "/v", name, "/t", kind, "/d", value, "/f"])?;
     }
-    desktop_integration(folder)?;
+    desktop_integration(&target)?;
     Ok(format!("Narwhal3D was installed in {location}."))
 }
 
@@ -129,16 +133,16 @@ fn shortcut() -> Option<PathBuf> {
 }
 
 #[cfg(windows)]
-fn desktop_integration(folder: &Path) -> Result<(), String> {
-    let exe = folder.join("narwhal-host.exe");
+fn desktop_integration(target: &launch::Launch) -> Result<(), String> {
     let lnk = shortcut().ok_or("APPDATA is not set")?;
-    shell::create_shortcut(&lnk, &exe, "Narwhal3D")?;
-    assoc::install(&mut shell::CurrentUser, &exe.display().to_string())?;
+    shell::create_shortcut(&lnk, target, "Narwhal3D")?;
+    let exe = target.exe.display().to_string();
+    assoc::install(&mut shell::CurrentUser, &exe, &target.open_command())?;
     shell::associations_changed();
     Ok(())
 }
 #[cfg(not(windows))]
-fn desktop_integration(_: &Path) -> Result<(), String> {
+fn desktop_integration(_: &launch::Launch) -> Result<(), String> {
     Ok(())
 }
 

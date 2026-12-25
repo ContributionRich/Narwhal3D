@@ -12,12 +12,17 @@
 # 4. `narwhal-source-tools windows-release assemble-exact` lays out the portable folder and
 #    writes the deterministic ZIP + .sha256, then `verify-exact` checks the ZIP (marker
 #    exact,dialogs, every hash, every PE import shipped or a Windows system DLL);
-# 5. if wine is present, in a private WINEPREFIX from the extracted ZIP (or the verified portable
+# 5. narwhal3d-setup.exe (native/narwhal_windows_setup, the portable folder embedded) is
+#    written next to the ZIP as NAME-Setup.exe (+ .sha256): its shortcut and .3dm association
+#    start the welcome launcher, as Narwhal3D.cmd does;
+# 6. if wine is present, in a private WINEPREFIX from the extracted ZIP (or the verified portable
 #    folder when unzip is absent): the launcher's
-#    native-paths report, narwhal-host --preflight and brep_writer --version.
+#    native-paths report, narwhal-host --preflight and brep_writer --version; then
+#    scripts/qualify_windows_installer.sh on the Setup.exe (install, launch the shortcut
+#    target to a passing preflight, uninstall, nothing left behind).
 # Toolchain: as cross_build_windows_exact.sh (scripts/windows-cross.Containerfile provides it),
 # plus a host Rust toolchain for source_tools. Offline (cargo --offline --locked). No
-# installer is built (see docs). Never publishes anything.
+# other installer format is built. Never publishes anything.
 set -euo pipefail
 if [[ $# -lt 3 ]]; then
   echo 'usage: build_windows_release_exact.sh RHINO3DM_8_35_SDIST WORK_DIR VERSION [JOBS]' >&2
@@ -75,7 +80,16 @@ NAME=Narwhal_3D-$VERSION-Windows-x86_64-exact
 "$TOOLS" windows-release verify-exact "$OUT/$NAME.zip" \
   --expected-version "$VERSION" --expected-source-revision "$REVISION"
 
-# ---- 5. Wine, from the extracted ZIP -------------------------------------------------
+# ---- 5. installer ---------------------------------------------------------------------
+log "building $NAME-Setup.exe"
+export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc
+NARWHAL_INSTALL_PAYLOAD=$OUT/$NAME cargo build --offline --locked --release --target "$TARGET" -j "$JOBS" \
+  --manifest-path "$ROOT/native/narwhal_windows_setup/Cargo.toml" --target-dir "$WORK/target-setup" >&2
+SETUP=$OUT/$NAME-Setup.exe
+cp "$WORK/target-setup/$TARGET/release/narwhal3d-setup.exe" "$SETUP"
+(cd "$OUT" && sha256sum "$NAME-Setup.exe" > "$NAME-Setup.exe.sha256")
+
+# ---- 6. Wine, from the extracted ZIP, then the installer ------------------------------
 if command -v wine >/dev/null; then
   RUN=$WORK/wine-release
   rm -rf "$RUN"; mkdir -p "$RUN"
@@ -102,8 +116,18 @@ if command -v wine >/dev/null; then
     | grep -q '^brep_writer ONBREP 1 ' || { echo "error: helper protocol" >&2; exit 1; }
   wineserver -k 2>/dev/null || true
   rm -rf "$RUN"
+  log "installer: silent install, launch via the shortcut target, silent uninstall"
+  wineserver -w 2>/dev/null || true
+  QUALIFY_WINEPREFIX_TEMPLATE=$WORK/wineprefix timeout 1800 \
+    "$ROOT/scripts/qualify_windows_installer.sh" "$SETUP" "$WORK/wine-setup" \
+    > "$WORK/qualify-setup.log" 2>&1 || {
+      tr -d '\r' < "$WORK/qualify-setup.log" | tail -40 >&2
+      echo "error: installer qualification failed ($WORK/qualify-setup.log)" >&2; exit 1; }
+  tail -1 "$WORK/qualify-setup.log"
+  rm -rf "$WORK/wine-setup"
 else
   log "wine not found: assembled and verified only, nothing run"
 fi
 echo "release: $OUT/$NAME.zip"
 echo "portable: $OUT/$NAME"
+echo "installer: $SETUP"
