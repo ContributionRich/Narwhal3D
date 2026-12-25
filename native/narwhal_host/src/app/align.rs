@@ -398,4 +398,57 @@ mod tests {
             "{b:?}"
         );
     }
+
+    /// A raw openNURBS brep from a project (no master, no recipe) moves only through the
+    /// transform hand-off to the authority: its display form cannot be re-encoded.
+    #[test]
+    fn a_raw_brep_from_a_file_moves_in_one_undo() {
+        // A box spanning x 5..8, y 0..2, z 0..4, saved as a plain brep in a project (no .3dm master adoption).
+        let corners =
+            [0.0, 4.0].map(|z| [[5.0, 0.0, z], [8.0, 0.0, z], [8.0, 2.0, z], [5.0, 2.0, z]]);
+        let corners: [[f64; 3]; 8] = std::array::from_fn(|k| corners[k / 4][k % 4]);
+        let mut file = hd::Document::new().unwrap();
+        let layer = file.layers()[0].id;
+        let bytes = hd::build::brep_box(corners).unwrap();
+        let object = file.new_object(bytes, layer).unwrap();
+        let mut t = file.begin("Box");
+        t.add_object(object).unwrap();
+        t.commit();
+        let dir = std::env::temp_dir().join(format!("nw-align-raw-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("raw.narwhal");
+        file.save_narwhal(&path).unwrap();
+        let (authority, doc) = crate::authority::Authority::open(&path).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let scene = crate::app::Scene::new(doc, 800.0, 600.0);
+        let mut a = App::open(authority, scene, crate::app::Mode::Shaded, 600);
+
+        typed(&mut a, "Circle\n0,0,0\n1\n");
+        let o = ids(&a);
+        assert_eq!(o.len(), 2, "{:?}", a.hud.cmd.transcript());
+        let raw = |a: &App| {
+            let doc = &a.history.authority.as_ref().unwrap().doc;
+            doc.object(hd::Id(o[0])).unwrap().master.is_none()
+        };
+        assert!(raw(&a));
+        let undos = |a: &App| a.history.authority.as_ref().unwrap().doc.undo_count();
+        let n = undos(&a);
+        a.scene.selected = vec![0, 1];
+        a.sync();
+        typed(&mut a, "Align\nLeft\n\n");
+        assert!(
+            said(&a, "Aligned 2 object(s) (Left; moved 1)"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!(undos(&a), n + 1);
+        assert!(raw(&a));
+        let b = bounds(&a, o[0]);
+        assert!(
+            near(b[0], -1.0) && near(b[3], 2.0) && near(b[4], 2.0) && near(b[5], 4.0),
+            "{b:?}"
+        );
+        typed(&mut a, "Undo\n");
+        assert!(near(bounds(&a, o[0])[0], 5.0), "{:?}", bounds(&a, o[0]));
+    }
 }
