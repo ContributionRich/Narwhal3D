@@ -2069,6 +2069,19 @@ impl Document {
         Ok((out, refs_kept))
     }
 
+    /// The exact archive of a mesh object with `triangles` added on its own vertices, of
+    /// which the caller knows `vertices`. The stored faces and all other data stay.
+    /// Additive (narwhal_host FillMeshHoles, #1225).
+    pub fn mesh_archive_with_triangles(
+        &self,
+        id: Id,
+        vertices: usize,
+        triangles: &[[u32; 3]],
+    ) -> Result<Arc<[u8]>> {
+        let bytes = self.geometry_archive(id)?;
+        Ok(ffi::mesh_add_triangles(&bytes, vertices, triangles)?.into())
+    }
+
     /// An object's exact geometry decoded for display (curves, surfaces, breps with every
     /// trim loop, meshes, points).
     /// Annotations carry their document description (style sizes, definition points).

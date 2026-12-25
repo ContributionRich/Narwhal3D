@@ -1125,6 +1125,31 @@ Bytes brep_nhf(const ON_Brep& b, bool topo = false) {
     return o.b;
 }
 
+// The mesh with `count` triangles added after its faces (3 u32 each, on its own vertices, of
+// which there must be `vertices`). Everything stored stays, vertex normals included.
+uint8_t* nhd_mesh_add_triangles_v1(const uint8_t* bytes, size_t n, size_t vertices, const uint32_t* triangles,
+                                   size_t count, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto m = typed_from<ON_Mesh>(Bytes(bytes, bytes + n), "mesh");
+        if (vertices != static_cast<size_t>(m->VertexCount())) throw std::runtime_error("the mesh has other vertices");
+        m->m_F.Reserve(m->m_F.UnsignedCount() + count);
+        for (size_t i = 0; i < count; ++i) {
+            const uint32_t* t = triangles + 3 * i;
+            if (t[0] >= vertices || t[1] >= vertices || t[2] >= vertices)
+                throw std::runtime_error("a triangle names a missing vertex");
+            ON_MeshFace& f = m->m_F.AppendNew();
+            for (int k = 0; k < 3; ++k) f.vi[k] = static_cast<int>(t[k]);
+            f.vi[3] = f.vi[2];
+        }
+        m->DestroyTopology();
+        m->DestroyRuntimeCache();
+        m->SetClosed(-1);   // unknown: asked again when needed
+        r = give(archive_of(*m), size);
+    });
+    return r;
+}
+
 // A curve or points as "NHC1" for geometry_core wire_from_nhc_v1: u8 kind 1 = one curve
 // (its exact NURBS form, NHF curve layout, then f64 t0, t1), kind 2 = points (u32 count,
 // xyz each). A curve with no exact NURBS form is refused by name.
