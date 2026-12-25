@@ -52,6 +52,7 @@ mod boolean_bg;
 mod boolean_bg_tests;
 #[cfg(all(test, feature = "exact"))]
 mod exact_bg_tests;
+mod exactcmds;
 mod fillholes;
 mod frame_boxes;
 mod help_options;
@@ -63,7 +64,6 @@ mod library;
 mod measure;
 mod meshcmds;
 mod nzcmds;
-mod exactcmds;
 mod objcmds;
 mod parts;
 mod picture;
@@ -77,9 +77,9 @@ mod select_first;
 mod selection_measure_tests;
 mod session_prompt;
 mod setcmds;
+mod shape_cmds;
 #[cfg(test)]
 mod snap_cache_tests;
-mod shape_cmds;
 mod status_menus;
 mod tracecmd;
 mod viewcmds;
@@ -681,6 +681,8 @@ fn by_name_command(word: &str) -> Option<(narwhal_command_core::engine::CommandI
         (
             narwhal_command_core::engine::CommandId::MakeUniform,
             "MakeUniform",
+        ),
+        (
             narwhal_command_core::engine::CommandId::MakePeriodic,
             "MakePeriodic",
         ),
@@ -889,7 +891,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 137] = [
+pub const HOST_RUN_COMMANDS: [&str; 148] = [
     "ExtractSrf",
     "Contour",
     "Options",
@@ -1094,7 +1096,7 @@ pub const HOST_CHROME_KEYS: [&str; 32] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh, Untrim) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 148] = [
+pub const HOST_DISPATCH_KEYS: [&str; 158] = [
     "extractsrf",
     "contour",
     "explode",
@@ -12699,8 +12701,8 @@ mod gumball_wiring {
             else {
                 panic!("not an exact solid: {:?}", a.hud.cmd.transcript())
             };
-            let i = super::effects_surfaces::inspect_brep(&crate::exact::replay(j).unwrap())
-                .unwrap();
+            let i =
+                super::effects_surfaces::inspect_brep(&crate::exact::replay(j).unwrap()).unwrap();
             (serde_json::from_str::<serde_json::Value>(j).unwrap(), i)
         };
         for ctrl in [false, true] {
@@ -12726,7 +12728,11 @@ mod gumball_wiring {
                 "ctrl {ctrl}: previewed mid-drag: {:?}",
                 a.hud.cmd.transcript()
             );
-            assert_eq!(a.scene.doc.objects.len(), 1, "nothing is made before release");
+            assert_eq!(
+                a.scene.doc.objects.len(),
+                1,
+                "nothing is made before release"
+            );
             a.release(x, y - 40.0);
             assert_eq!(a.scene.doc.objects.len(), 2, "{:?}", a.hud.cmd.transcript());
             assert_eq!(
@@ -12736,13 +12742,20 @@ mod gumball_wiring {
             );
             let (v, i) = inspect(&a, 1);
             if ctrl {
-                assert_eq!((v["kind"].as_str(), v["solid"].as_bool()), (Some("prism"), Some(false)));
+                assert_eq!(
+                    (v["kind"].as_str(), v["solid"].as_bool()),
+                    (Some("prism"), Some(false))
+                );
                 assert_eq!(i.airtight, 0, "{i:?}");
             } else {
                 assert_eq!(v["kind"], "boolean", "{v}");
                 assert_eq!(i.airtight, 1, "{i:?}");
                 assert_eq!(i.kinds[1], 2, "the quarter cylinder stays CYLINDER: {i:?}");
-                assert_eq!(i.kinds[5] + i.kinds[6] + i.kinds[10], 0, "nothing faceted: {i:?}");
+                assert_eq!(
+                    i.kinds[5] + i.kinds[6] + i.kinds[10],
+                    0,
+                    "nothing faceted: {i:?}"
+                );
             }
         }
         // A closed solid (accepted rule) shows no dots.

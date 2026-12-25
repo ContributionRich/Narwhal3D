@@ -1890,8 +1890,7 @@ pub(super) fn is_extrudable_surface(
     }
     let answer = match source {
         crate::exact::Source::Recipe(j) => serde_json::from_str::<Value>(j).is_ok_and(|a| {
-            face_normal(&a).is_some()
-                || exact_face_and_airtight(source).is_some_and(open_or_one)
+            face_normal(&a).is_some() || exact_face_and_airtight(source).is_some_and(open_or_one)
         }),
         crate::exact::Source::Master(_) => false,
     };

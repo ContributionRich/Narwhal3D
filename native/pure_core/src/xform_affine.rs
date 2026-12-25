@@ -6,6 +6,7 @@
 //!
 //! OURS: the frame conventions (documented per function) and the refusals.
 use crate::nearest::Nurbs;
+use narwhal_detmath::DetMath;
 
 pub type P3 = [f64; 3];
 pub type M4 = [f64; 16];
@@ -106,7 +107,7 @@ pub fn shear(origin: P3, reference: P3, normal: P3, angle: f64) -> Result<M4, Sh
     let d = sub(reference, origin);
     let u = unit(sub(d, scale(n, dot(d, n)))).ok_or(ShearError::NoDirection)?;
     let v = cross(n, u);
-    let k = angle.tan();
+    let k = angle.dtan();
     let mut a = [[0.0; 3]; 3];
     for (r, row) in a.iter_mut().enumerate() {
         for (c, x) in row.iter_mut().enumerate() {
@@ -125,7 +126,7 @@ pub fn shear_angle_of_pick(origin: P3, reference: P3, normal: P3, pick: P3) -> O
     let v = cross(n, u);
     let q = sub(pick, origin);
     let (x, y) = (dot(q, u), dot(q, v));
-    (x.hypot(y) > 1e-12).then(|| y.atan2(x))
+    (x.dhypot(y) > 1e-12).then(|| y.datan2(x))
 }
 
 /// `Rigid=Yes`: the translation that carries `centre` to where `m` maps it, so the object

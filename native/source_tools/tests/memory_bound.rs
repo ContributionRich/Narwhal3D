@@ -179,7 +179,7 @@ fn a_missing_command_fails_instead_of_running_unbounded() {
     assert_eq!(out.status.code(), Some(127), "{out:?}");
 }
 
-// scripts/setup_dev_native.sh's real --blender preamble in a copied tree (ported from the
+// scripts/setup_dev_native.sh's real --gate preamble in a copied tree (ported from the
 // deleted spike/test_memory_bound.py). scripts/source_tools.sh is a shim that runs this
 // memory-bound launcher for real; the runtime interpreter stub fails the CPython version
 // check that follows, so setup stops right after the memory-bound step and never builds.
@@ -225,7 +225,7 @@ fn setup_preamble(env: &[(&str, &str)]) -> std::process::Output {
         write(&format!("bin/{tool}"), "#!/bin/sh\nexit 0\n");
     }
     let mut cmd = Command::new(root.join("scripts/setup_dev_native.sh"));
-    cmd.arg("--blender")
+    cmd.arg("--gate")
         .env_remove(narwhal_source_tools::memory_bound::MODE_ENV)
         .env(
             "PATH",

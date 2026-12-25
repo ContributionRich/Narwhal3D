@@ -478,6 +478,23 @@ mod tests {
         assert!(covers(&c, &a) && covers(&c, &b));
     }
 
+    /// Rational curves whose meeting ends carry different weights (each curve's homogeneous
+    /// points scaled as a whole, so its shape is unchanged): the second curve is re-weighted
+    /// to the first's end weight, or the joined curve would leave both shapes.
+    #[test]
+    fn rational_curves_with_different_end_weights_keep_their_shapes() {
+        let d = |x: f64| x.to_radians();
+        let mut a = circle(0., d(90.), 1);
+        a.cvs.iter_mut().for_each(|x| *x *= 0.5);
+        let mut b = circle(d(90.), d(60.), 1);
+        b.cvs.chunks_mut(4).for_each(|h| h[1] = 14.0 * h[3] - h[1]);
+        b.cvs.iter_mut().for_each(|x| *x *= 3.0);
+        let c = merge(&a, &b).unwrap();
+        assert!(c.rational);
+        assert!(covers(&c, &a) && covers(&c, &b));
+        assert!(near(point(&c, 0.0), point(&a, 0.0)) && near(point(&c, 1.0), point(&b, 1.0)));
+    }
+
     #[test]
     fn a_curve_cut_in_two_comes_back() {
         let whole = Curve {
