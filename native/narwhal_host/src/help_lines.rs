@@ -156,6 +156,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("Scale", "Scale selected objects uniformly from a base point."),
     ("Scale1D", "Scale selected objects in one direction."),
     ("Scale2D", "Scale selected objects in the two CPlane directions."),
+    ("ScaleNU", "Scale selected objects by separate X, Y and Z factors (exact)."),
     ("SelAll", "Select all objects."),
     ("SelClosedCrv", "Select all closed curves."),
     ("SelClosedPolysrf", "Select all closed polysurfaces."),

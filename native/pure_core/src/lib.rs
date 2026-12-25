@@ -220,6 +220,7 @@ pub mod vector_export;
 pub mod vector_export_job;
 pub mod volume_moments;
 pub mod weld;
+pub mod xform_affine;
 pub mod zoom_dynamic;
 
 use std::mem::{align_of, size_of};

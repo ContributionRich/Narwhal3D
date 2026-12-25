@@ -1,0 +1,440 @@
+//! Affine transform commands the host runs itself (NEW in the native host): ScaleNU.
+//!
+//! The matrices come from `pure_core::xform_affine`; every object goes through the
+//! document's exact transform (`Effect::Transform`: NURBS control points mapped, solids by
+//! their recipe or the exact kernel's general affine, never a display mesh), as ONE Undo
+//! record per command.
+//!
+//! OURS: the prompts' wording, the option defaults (Copy=No, Rigid=No,
+//! WorldCoordinates=No: the active CPlane axes), Rigid=Yes moving each object by its exact
+//! bounding-box centre, and the refusals: SubCrv and Rigid with Copy are not implemented
+//! yet and say so by name.
+use super::{quiet, typed_point, yes, Kind};
+use crate::app::{App, Changed};
+use crate::commands::Effect;
+use crate::tess::P3;
+use narwhal_host_document as hd;
+use narwhal_pure_core::xform_affine as xa;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Step {
+    Objects,
+    Origin,
+    /// ScaleNU: the factor along axis 0..3; `Some(p)`: the first reference point picked.
+    Factor(usize, Option<P3>),
+}
+
+#[derive(Debug)]
+pub(super) struct Session {
+    step: Step,
+    set: Vec<hd::Id>,
+    copy: bool,
+    rigid: bool,
+    world: bool,
+    origin: P3,
+    factors: P3,
+}
+
+impl Session {
+    pub(super) fn new(_kind: Kind) -> Self {
+        Session {
+            step: Step::Objects,
+            set: Vec::new(),
+            copy: false,
+            rigid: false,
+            world: false,
+            origin: [0.0; 3],
+            factors: [1.0; 3],
+        }
+    }
+
+    fn chosen(&mut self, ids: Vec<hd::Id>) {
+        self.set = ids;
+        self.step = Step::Origin;
+    }
+
+    pub(super) fn wants_point(&self) -> bool {
+        !matches!(self.step, Step::Objects)
+    }
+
+    pub(super) fn options(&self, _kind: Kind) -> Vec<String> {
+        let yn = |b: bool| if b { "Yes" } else { "No" };
+        let mut v = vec![format!("Copy={}", yn(self.copy)), format!("Rigid={}", yn(self.rigid))];
+        v.push(format!("WorldCoordinates={}", yn(self.world)));
+        v.push("SubCrv".into());
+        if matches!(self.step, Step::Objects) {
+            v.retain(|o| o == "SubCrv");
+        }
+        v
+    }
+
+    pub(super) fn prompt(&self, _kind: Kind) -> String {
+        const AXES: [&str; 3] = ["X", "Y", "Z"];
+        match self.step {
+            Step::Objects => "Select objects to scale:".into(),
+            Step::Origin => "Origin point:".into(),
+            Step::Factor(k, None) => {
+                format!("{} scale factor or first reference point <1>:", AXES[k])
+            }
+            Step::Factor(_, Some(_)) => "Second reference point:".into(),
+        }
+    }
+}
+
+impl App {
+    fn xf(&mut self) -> &mut Session {
+        self.crv_tool
+            .as_mut()
+            .and_then(|r| r.xf.as_deref_mut())
+            .expect("an affine command is running")
+    }
+
+    /// The running command's frame axes: World, or the active CPlane's.
+    fn xf_axes(&self, world: bool) -> [P3; 3] {
+        if world {
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+        } else {
+            let [_, x, y, z] = self.scene.camera().cplane;
+            [x, y, z]
+        }
+    }
+
+    /// Preselected objects answer the object step at once.
+    pub(super) fn xf_preselected(&mut self, ids: Vec<hd::Id>) {
+        if !ids.is_empty() {
+            self.xf().chosen(ids);
+        }
+    }
+
+    /// A picked or typed point.
+    pub(super) fn xf_point(&mut self, q: P3) -> Changed {
+        let s = self.xf();
+        match s.step {
+            Step::Objects => quiet(),
+            Step::Origin => {
+                s.origin = q;
+                s.step = Step::Factor(0, None);
+                self.sync();
+                quiet()
+            }
+            Step::Factor(k, None) => {
+                s.step = Step::Factor(k, Some(q));
+                self.sync();
+                quiet()
+            }
+            Step::Factor(k, Some(p)) => {
+                let d = |a: P3| {
+                    let o = s.origin;
+                    ((a[0] - o[0]).powi(2) + (a[1] - o[1]).powi(2) + (a[2] - o[2]).powi(2)).sqrt()
+                };
+                let first = d(p);
+                if first <= 1e-12 {
+                    s.step = Step::Factor(k, None);
+                    return self.curve_tool_say(
+                        "ScaleNU: the first reference point is the origin; pick another".into(),
+                        false,
+                    );
+                }
+                let f = d(q) / first;
+                self.xf_factor(k, f)
+            }
+        }
+    }
+
+    fn xf_factor(&mut self, k: usize, f: f64) -> Changed {
+        let s = self.xf();
+        s.factors[k] = f;
+        if k < 2 {
+            s.step = Step::Factor(k + 1, None);
+            self.sync();
+            return quiet();
+        }
+        self.xf_scale_nu()
+    }
+
+    /// A typed answer (the running tool routes every line here).
+    pub(super) fn xf_input(&mut self, text: &str) -> Changed {
+        let kind = self.crv_tool.as_ref().expect("running").kind;
+        let options = self.xf().options(kind);
+        if let Some((opt, value)) = super::match_option(text, &options) {
+            return self.xf_option(&opt, value);
+        }
+        let step = self.xf().step;
+        if let Step::Factor(k, None) = step {
+            if text.is_empty() {
+                return self.xf_factor(k, 1.0);
+            }
+            if let Ok(f) = text.parse::<f64>() {
+                if f.is_finite() {
+                    return self.xf_factor(k, f);
+                }
+            }
+        }
+        if step != Step::Objects {
+            if let Some(q) = typed_point(text) {
+                return self.xf_point(q);
+            }
+            if text.is_empty() {
+                return self.curve_tool_cancel();
+            }
+            return self.curve_tool_say(format!("Unknown answer \"{text}\""), false);
+        }
+        // The object step: typed names, else Enter takes the selection.
+        let ids = if text.is_empty() {
+            self.selected_ids()
+        } else {
+            let mut ids = Vec::new();
+            for word in text.split_whitespace() {
+                match self.object_named(word) {
+                    Some((_, id)) => ids.push(id),
+                    None => {
+                        return self.curve_tool_say(format!("No object named '{word}'"), false)
+                    }
+                }
+            }
+            ids
+        };
+        if ids.is_empty() {
+            return self.curve_tool_cancel();
+        }
+        self.xf().chosen(ids);
+        self.sync();
+        quiet()
+    }
+
+    fn xf_option(&mut self, opt: &str, value: Option<String>) -> Changed {
+        let name = self.crv_tool.as_ref().expect("running").kind.name();
+        if opt == "SubCrv" {
+            return self.curve_tool_say(format!("{name} SubCrv is not implemented yet"), false);
+        }
+        let s = self.xf();
+        let slot = match opt {
+            "Copy" => &mut s.copy,
+            "Rigid" => &mut s.rigid,
+            "WorldCoordinates" => &mut s.world,
+            _ => return quiet(),
+        };
+        match yes(value.clone(), *slot) {
+            Some(v) => *slot = v,
+            None => {
+                let v = value.unwrap_or_default();
+                return self.curve_tool_say(format!("{opt}: answer Yes or No, not \"{v}\""), false);
+            }
+        }
+        self.sync();
+        quiet()
+    }
+
+    fn xf_scale_nu(&mut self) -> Changed {
+        let s = self.xf();
+        let (origin, factors, world) = (s.origin, s.factors, s.world);
+        let axes = self.xf_axes(world);
+        let Some(m) = xa::scale_nu(origin, axes, factors) else {
+            return self.curve_tool_end("ScaleNU: the scale is not valid".into(), false);
+        };
+        if factors == [1.0; 3] {
+            return self.curve_tool_end("ScaleNU: every factor is 1; nothing changed".into(), false);
+        }
+        self.xf_apply("ScaleNU", "Scaled", m)
+    }
+
+    /// Applies the affine `m` to the chosen set (Copy and Rigid honoured) as ONE Undo
+    /// record, and ends the command.
+    fn xf_apply(&mut self, name: &str, verb: &str, m: [f64; 16]) -> Changed {
+        let s = self.xf();
+        let (ids, copy, rigid) = (s.set.clone(), s.copy, s.rigid);
+        let names: Vec<String> = ids
+            .iter()
+            .filter_map(|id| self.scene.doc.objects.iter().find(|o| o.id == id.0))
+            .map(|o| o.id_string())
+            .collect();
+        if names.is_empty() {
+            return self.curve_tool_end(format!("{name}: no objects; nothing changed"), false);
+        }
+        let res = if rigid {
+            if copy {
+                return self.curve_tool_end(
+                    format!("{name} Rigid with Copy is not implemented yet; nothing changed"),
+                    false,
+                );
+            }
+            self.xf_rigid(&ids, &m)
+        } else {
+            self.perform(Effect::Transform {
+                names: names.clone(),
+                m,
+                copy,
+            })
+            .map(|_| ())
+        };
+        self.scene.rebuild();
+        match res {
+            Ok(()) => {
+                let verb = if copy { "Copied and transformed" } else { verb };
+                let msg = format!("{verb} {} object(s)", names.len());
+                self.curve_tool_end(msg, true)
+            }
+            Err(e) => self.curve_tool_end(format!("{name}: {e}"), false),
+        }
+    }
+
+    /// Rigid=Yes: each object moves by the translation its exact bounding-box centre takes
+    /// under `m`, all in ONE Undo record.
+    fn xf_rigid(&mut self, ids: &[hd::Id], m: &[f64; 16]) -> Result<(), String> {
+        let a = self.history.authority.as_ref().ok_or("no document")?;
+        let mut moves = Vec::with_capacity(ids.len());
+        for id in ids {
+            let b = a.doc.exact_bounds(*id).map_err(|e| e.message().to_string())?;
+            let c = [(b[0] + b[3]) / 2.0, (b[1] + b[4]) / 2.0, (b[2] + b[5]) / 2.0];
+            moves.push((*id, xa::rigid_part(m, c)));
+        }
+        let names: Vec<String> = ids.iter().filter_map(|id| self.display_name(*id)).collect();
+        if let Some(a) = self.history.authority.as_mut() {
+            a.pending_xforms = moves.iter().map(|(id, t)| (id.0, *t)).collect();
+        }
+        let res = self.history.modify_each(&mut self.scene.doc, &names, |id, g| {
+            let t = moves.iter().find(|(k, _)| k.0 == *id).map(|(_, t)| *t);
+            crate::geom::transform(g, &t.unwrap_or(xa::IDENTITY))
+        });
+        if let Some(a) = self.history.authority.as_mut() {
+            a.pending_xforms.clear();
+        }
+        res.map(|_| ())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::tests::{app, typed};
+    use crate::app::App;
+    use crate::document::Geometry;
+    use narwhal_host_document as hd;
+
+    fn said(a: &App, line: &str) -> bool {
+        a.hud.cmd.transcript().iter().any(|l| l.starts_with(line))
+            || a.prompts_seen.iter().any(|l| l.starts_with(line))
+    }
+    fn ids(a: &App) -> Vec<[u8; 16]> {
+        a.scene.doc.objects.iter().map(|o| o.id).collect()
+    }
+    fn bounds(a: &App, id: [u8; 16]) -> [f64; 6] {
+        let doc = &a.history.authority.as_ref().unwrap().doc;
+        doc.exact_bounds(hd::Id(id)).unwrap()
+    }
+    fn near(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-6
+    }
+    fn undos(a: &App) -> usize {
+        a.history.authority.as_ref().unwrap().doc.undo_count()
+    }
+    fn summary(a: &App, id: [u8; 16]) -> serde_json::Value {
+        let doc = &a.history.authority.as_ref().unwrap().doc;
+        let m = doc.object(hd::Id(id)).unwrap().master.clone().expect("master");
+        serde_json::Value::Object((*m.summary).clone())
+    }
+    fn cylinder(a: &mut App) {
+        let bytes = crate::exact::replay(r#"{"kind":"cylinder","radius":1,"height":2}"#).unwrap();
+        a.history
+            .add(&mut a.scene.doc, Geometry::Solid(crate::exact::Source::Master(bytes)))
+            .unwrap();
+        a.scene.rebuild();
+        a.sync();
+    }
+
+    /// A box scaled 2, 3, 4 about the origin: exact bounds; one Undo record restores it.
+    #[test]
+    fn scale_nu_box_is_exact_and_one_undo() {
+        let mut a = app();
+        typed(&mut a, "Box\n0,0,0\n1,1,0\n1\n");
+        let o = ids(&a);
+        let n = undos(&a);
+        a.scene.selected = vec![0];
+        a.sync();
+        typed(&mut a, "ScaleNU\n");
+        assert!(said(&a, "Origin point ( Copy=No  Rigid=No  WorldCoordinates=No  SubCrv ):"));
+        typed(&mut a, "0,0,0\n2\n3\n4\n");
+        assert!(said(&a, "Scaled 1 object(s)"), "{:?}", a.hud.cmd.transcript());
+        assert_eq!(undos(&a), n + 1);
+        let b = bounds(&a, o[0]);
+        assert!(near(b[3], 2.0) && near(b[4], 3.0) && near(b[5], 4.0), "{b:?}");
+        typed(&mut a, "Undo\n");
+        let b = bounds(&a, o[0]);
+        assert!(near(b[3], 1.0) && near(b[5], 1.0), "{b:?}");
+    }
+
+    /// A cylinder (r 1, h 2) scaled 2 along x stays three exact faces, airtight, with
+    /// volume 2 * pi * r^2 * h: the curved face is an exact elliptic surface, not facets.
+    #[test]
+    fn scale_nu_cylinder_stays_three_exact_faces() {
+        let mut a = app();
+        cylinder(&mut a);
+        let o = ids(&a);
+        typed(&mut a, "SelAll\nScaleNU\n0,0,0\n2\n\n\n");
+        assert!(said(&a, "Scaled 1 object(s)"), "{:?}", a.hud.cmd.transcript());
+        let s = summary(&a, o[0]);
+        let faces: u64 = s["face_types"]
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|v| v.as_u64().unwrap())
+            .sum();
+        assert_eq!(faces, 3, "{s}");
+        assert_eq!(s["face_types"]["PLANE"], 2, "{s}");
+        let v = s["volume"].as_f64().unwrap();
+        assert!((v - 2.0 * std::f64::consts::PI * 2.0).abs() < 1e-6, "{s}");
+        assert_eq!(s["airtight"], true, "{s}");
+        let b = bounds(&a, o[0]);
+        assert!(near(b[0], -2.0) && near(b[3], 2.0) && near(b[4], 1.0), "{b:?}");
+    }
+
+    /// In a CPlane turned 45 degrees a unit circle scaled 2 along the CPlane x becomes an
+    /// exact rational ellipse along (1,1); WorldCoordinates=Yes scales along world x.
+    #[test]
+    fn scale_nu_uses_the_cplane_unless_world() {
+        let s = std::f64::consts::FRAC_1_SQRT_2;
+        let mut a = app();
+        typed(&mut a, "Circle\n0,0,0\n1\n");
+        let o = ids(&a);
+        a.scene.camera_mut().cplane = [[0.0; 3], [s, s, 0.0], [-s, s, 0.0], [0.0, 0.0, 1.0]];
+        typed(&mut a, "SelAll\nScaleNU\n0,0,0\n2\n\n\n");
+        match &a.scene.doc.objects[0].geometry {
+            Geometry::Curve(c) => {
+                assert!(c.rational, "an exact ellipse stays rational");
+                // The point at 45 degrees moved to radius 2 along (1,1).
+                let n = narwhal_pure_core::nearest::Nurbs::new(c.order, &c.knots, &c.cvs, true)
+                    .unwrap();
+                let far = narwhal_pure_core::nearest::search(&n, [3.0, 3.0, 0.0], true).t;
+                let p = n.point(far);
+                assert!(near(p[0], 2.0 * s) && near(p[1], 2.0 * s), "{p:?}");
+            }
+            g => panic!("{g:?}"),
+        }
+        typed(&mut a, "Undo\nSelAll\nScaleNU\nWorldCoordinates=Yes\n0,0,0\n2\n\n\n");
+        let b = bounds(&a, o[0]);
+        assert!(near(b[0], -2.0) && near(b[3], 2.0) && near(b[4], 1.0), "{b:?}");
+    }
+
+    /// Reference points give the factor (distance ratio from the origin); Copy keeps the
+    /// original; Rigid moves without deforming; SubCrv is refused by name.
+    #[test]
+    fn scale_nu_reference_points_copy_rigid_and_refusals() {
+        let mut a = app();
+        typed(&mut a, "Line\n1,0,0\n2,0,0\n");
+        let o = ids(&a);
+        typed(&mut a, "SelAll\nScaleNU\nSubCrv\n");
+        assert!(said(&a, "ScaleNU SubCrv is not implemented yet"));
+        typed(&mut a, "Copy=Yes\n0,0,0\n1,0,0\n3,0,0\n\n\n");
+        assert_eq!(a.scene.doc.objects.len(), 2, "{:?}", a.hud.cmd.transcript());
+        let new = ids(&a).into_iter().find(|i| *i != o[0]).unwrap();
+        let b = bounds(&a, new);
+        assert!(near(b[0], 3.0) && near(b[3], 6.0), "{b:?}");
+        let b = bounds(&a, o[0]);
+        assert!(near(b[0], 1.0) && near(b[3], 2.0), "{b:?}");
+        // Rigid: the line's centre (1.5,0,0) goes to (3,0,0); its length stays 1.
+        a.scene.selected = vec![a.scene.doc.objects.iter().position(|x| x.id == o[0]).unwrap() as u32];
+        a.sync();
+        typed(&mut a, "ScaleNU\nRigid=Yes\n0,0,0\n2\n\n\n");
+        let b = bounds(&a, o[0]);
+        assert!(near(b[0], 2.5) && near(b[3], 3.5), "{b:?} {:?}", a.hud.cmd.transcript());
+    }
+}
