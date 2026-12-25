@@ -118,6 +118,35 @@ pub fn sweep_stages(root: &std::path::Path) -> usize {
     n
 }
 
+/// Whether process `pid` runs. An answer other than "no such process" keeps the directory:
+/// a process of another user cannot be opened, but it runs.
+#[cfg(windows)]
+fn process_may_run(pid: u32) -> bool {
+    use std::ffi::c_void;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+        fn WaitForSingleObject(handle: *mut c_void, milliseconds: u32) -> u32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    const ERROR_INVALID_PARAMETER: i32 = 87;
+    const WAIT_OBJECT_0: u32 = 0;
+    // SAFETY: the handle is checked, used only here and closed once.
+    unsafe {
+        let process = OpenProcess(SYNCHRONIZE, 0, pid);
+        if process.is_null() {
+            let error = std::io::Error::last_os_error().raw_os_error();
+            return error != Some(ERROR_INVALID_PARAMETER);
+        }
+        // An exited process keeps its id while anyone holds a handle to it.
+        let exited = WaitForSingleObject(process, 0) == WAIT_OBJECT_0;
+        CloseHandle(process);
+        !exited
+    }
+}
+
+#[cfg(not(windows))]
 fn process_may_run(pid: u32) -> bool {
     let proc_root = std::path::Path::new("/proc");
     if !proc_root.join("self").exists() {
