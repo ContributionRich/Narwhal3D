@@ -168,6 +168,8 @@ pub enum CommandId {
     /// OURS: the exact pieces of solids split by cutters (their difference and their
     /// common part, each separated into solids).
     BooleanSplit = 96,
+    /// OURS: the closed solids that surfaces and polysurfaces enclose.
+    CreateSolid = 97,
 }
 
 impl CommandId {
@@ -264,6 +266,7 @@ impl CommandId {
             94 => Some(Self::MeshSphere),
             95 => Some(Self::MakeNonPeriodic),
             96 => Some(Self::BooleanSplit),
+            97 => Some(Self::CreateSolid),
             _ => None,
         }
     }
@@ -983,7 +986,8 @@ impl CommandId {
             | Self::MoveFace
             | Self::MoveEdge
             | Self::Sweep2
-            | Self::BooleanSplit) => surface_cmds::descriptor(c),
+            | Self::BooleanSplit
+            | Self::CreateSolid) => surface_cmds::descriptor(c),
             c @ (Self::Curve
             | Self::CurveThroughPt
             | Self::CurveThroughPolyline
@@ -1524,6 +1528,9 @@ pub enum EffectKind {
     /// BooleanSplit (OURS): `nc_session_effect_names` gives the objects to split then the
     /// cutters (`SurfaceRequest::sections`); APPLIED text = the pieces made.
     BooleanSplit = 92,
+    /// CreateSolid (OURS): `nc_session_effect_names` gives the bounding surfaces and
+    /// polysurfaces; APPLIED text = the solids made.
+    CreateSolid = 93,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -3294,7 +3301,8 @@ impl Session {
                         | CommandId::MoveFace
                         | CommandId::MoveEdge
                         | CommandId::Sweep2
-                        | CommandId::BooleanSplit),
+                        | CommandId::BooleanSplit
+                        | CommandId::CreateSolid),
                     ) => {
                         match surface_cmds::payload(c, &self.surface, &self.protocol, self.cplane.z)
                         {

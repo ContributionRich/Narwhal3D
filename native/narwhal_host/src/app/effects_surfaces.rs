@@ -678,7 +678,11 @@ pub(super) fn extrude_built(
 pub(super) fn heavy(r: &SurfaceRequest) -> bool {
     matches!(
         r.command,
-        CommandId::Cap | CommandId::ExtrudeSrf | CommandId::OffsetSrf | CommandId::BooleanSplit
+        CommandId::Cap
+            | CommandId::ExtrudeSrf
+            | CommandId::OffsetSrf
+            | CommandId::BooleanSplit
+            | CommandId::CreateSolid
     ) || (r.command == CommandId::Shell && !r.flag(sc::SURFACE_EDIT_THICKNESS))
 }
 
@@ -691,6 +695,9 @@ pub(super) fn surface_built(
 ) -> Result<super::boolean_bg::Built, String> {
     if r.command == CommandId::BooleanSplit {
         return super::solid_cmds::boolean_split_built(doc, r);
+    }
+    if r.command == CommandId::CreateSolid {
+        return super::solid_cmds::create_solid_built(doc, r);
     }
     let mut remove: Vec<String> = Vec::new();
     let mut self_remove: Vec<String> = Vec::new();

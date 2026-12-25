@@ -53,7 +53,7 @@ pub const FACE_PICK: &str = "\u{1}face ";
 pub const EDGE_PICK: &str = "\u{1}edge ";
 
 /// Every surface command this module runs, in the brief's order.
-pub const COMMANDS: [CommandId; 16] = [
+pub const COMMANDS: [CommandId; 17] = [
     CommandId::PlanarSrf,
     CommandId::EdgeSrf,
     CommandId::Cap,
@@ -70,6 +70,7 @@ pub const COMMANDS: [CommandId; 16] = [
     CommandId::MoveEdge,
     CommandId::Sweep2,
     CommandId::BooleanSplit,
+    CommandId::CreateSolid,
 ];
 
 pub fn is_surface(c: CommandId) -> bool {
@@ -149,6 +150,7 @@ pub fn effect_kind(c: CommandId) -> EffectKind {
         CommandId::MoveEdge => EffectKind::MoveEdge,
         CommandId::Sweep2 => EffectKind::CreateSweep2,
         CommandId::BooleanSplit => EffectKind::BooleanSplit,
+        CommandId::CreateSolid => EffectKind::CreateSolid,
         _ => EffectKind::OffsetSrf,
     }
 }
@@ -424,6 +426,15 @@ pub fn descriptor(c: CommandId) -> Arc<Descriptor> {
                 ],
                 vec![toggle("DeleteInput", true)],
             ),
+            // OURS: one selection set and DeleteInput.
+            build(
+                "CreateSolid",
+                &[(
+                    "Select surfaces and polysurfaces that enclose a volume:",
+                    ObjectsMulti,
+                )],
+                vec![toggle("DeleteInput", true)],
+            ),
         ]
     });
     let i = COMMANDS.iter().position(|x| *x == c).unwrap_or(0);
@@ -683,6 +694,7 @@ pub fn applied_message(r: &SurfaceRequest, text: &str) -> Option<String> {
         CommandId::MoveEdge => format!("Moved edge {text}"),
         CommandId::Cap => format!("Capped: {text}"),
         CommandId::BooleanSplit => format!("Split into {text}"),
+        CommandId::CreateSolid => format!("Created solid {text}"),
         // MEASURED `_DupEdgesBase.execute`: the host APPLIES the curve count.
         CommandId::DupEdge | CommandId::DupBorder => format!(
             "Duplicate {} -- {text} curve(s) from the selection",

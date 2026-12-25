@@ -38,6 +38,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("Copy", "Copy selected objects: a point to copy from, then a point to copy to -- for EACH copy. Press Enter to end the command."),
     ("CopyToClipboard", "Copy selected document objects to the clipboard."),
     ("CopyToLayer", "Copy the selected objects onto another layer, leaving the originals in place."),
+    ("CreateSolid", "Make closed solids from surfaces and polysurfaces that together enclose a volume."),
     ("CrvEnd", "Place a point object at the end of selected curves."),
     ("CrvStart", "Place a point object at the start of selected curves."),
     ("Curve", "Draw a control-point curve (Degree 2 or 3). Empty input finishes."),

@@ -219,6 +219,40 @@ fn boolean_split(a: &mut App, k: f64) -> Go {
     Go::Effect(Effect::Surface(r))
 }
 
+fn create_solid(a: &mut App, k: f64) -> Go {
+    let s = 4.0 + k;
+    let mut names = Vec::new();
+    for axis in 0..3 {
+        for at in [0.0, s] {
+            let p = |u: f64, v: f64| {
+                let mut p = [0.0; 3];
+                p[axis] = at;
+                p[(axis + 1) % 3] = u;
+                p[(axis + 2) % 3] = v;
+                format!("[{},{},{}]", p[0], p[1], p[2])
+            };
+            let (lo, hi) = (-1.0, s + 1.0);
+            names.push(solid(
+                a,
+                &format!(
+                    r#"{{"kind":"planar_face","loops":[[{{"ctype":"polyline","points":[{},{},{},{},{}]}}]]}}"#,
+                    p(lo, lo),
+                    p(hi, lo),
+                    p(hi, hi),
+                    p(lo, hi),
+                    p(lo, lo)
+                ),
+            ));
+        }
+    }
+    Go::Effect(surface(
+        CommandId::CreateSolid,
+        names,
+        0.0,
+        sc::SURFACE_DELETE_INPUT,
+    ))
+}
+
 fn ready(background: bool, setup: Setup, k: f64) -> (App, Option<Go>) {
     let mut a = app();
     a.background_exact = background;
@@ -331,6 +365,10 @@ fn a_live_extrudecrv_runs_on_its_worker() {
 #[test]
 fn a_live_boolean_split_runs_on_its_worker() {
     same_as_synchronous(boolean_split, 3.0);
+}
+#[test]
+fn a_live_create_solid_runs_on_its_worker() {
+    same_as_synchronous(create_solid, 3.25);
 }
 #[test]
 fn a_live_gumball_extrude_runs_on_its_worker() {

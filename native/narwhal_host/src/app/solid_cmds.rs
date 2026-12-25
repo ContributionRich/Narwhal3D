@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Exact solid commands of the native host: `BooleanSplit` (OURS: the pieces of solids
 //! split by cutters -- the exact OCCT DIFFERENCE and the exact common part, each separated
-//! into its solids).
+//! into its solids) and `CreateSolid` (OURS: the closed solids that surfaces and
+//! polysurfaces enclose, through a geometry_core `BOPAlgo_MakerVolume` entry).
 //!
 //! Every piece is exact OCCT geometry, never facets: a piece that is the whole of its
 //! Boolean keeps that Boolean's recipe tree (it rebuilds and composes); a Boolean that
@@ -196,6 +197,91 @@ pub(super) fn boolean_split_built(doc: &Document, r: &SurfaceRequest) -> Result<
     })
 }
 
+#[cfg(feature = "exact")]
+extern "C" {
+    fn narwhal_geometry_core_compound_v1(
+        input: *const u8,
+        input_length: usize,
+        output: *mut u8,
+        capacity: usize,
+    ) -> i64;
+    fn narwhal_geometry_core_make_volume_v1(
+        input: *const u8,
+        length: usize,
+        format: u32,
+        output: *mut u8,
+        capacity: usize,
+    ) -> i64;
+}
+
+/// geometry_core `make_volume_v1` over the shapes `parts` (BinTools each): the compound
+/// of the closed solids they enclose, or why there is none.
+#[cfg(feature = "exact")]
+fn make_volume(parts: &[Vec<u8>]) -> Result<Vec<u8>, String> {
+    crate::exact::count_measure();
+    let mut input = Vec::new();
+    for p in parts {
+        input.extend_from_slice(&(p.len() as u64).to_le_bytes());
+        input.extend_from_slice(p);
+    }
+    let compound = two_pass("compound", |o, c| unsafe {
+        narwhal_geometry_core_compound_v1(input.as_ptr(), input.len(), o, c)
+    })?;
+    let call = |o: *mut u8, c: usize| unsafe {
+        narwhal_geometry_core_make_volume_v1(compound.as_ptr(), compound.len(), PIECE_FORMAT, o, c)
+    };
+    if call(std::ptr::null_mut(), 0) == -7 {
+        return Err("the selected objects enclose no volume -- nothing changed".into());
+    }
+    two_pass("CreateSolid", call)
+}
+
+#[cfg(not(feature = "exact"))]
+fn make_volume(_: &[Vec<u8>]) -> Result<Vec<u8>, String> {
+    Err("needs the exact (OCCT) build of the native host".into())
+}
+
+/// CreateSolid's exact result (the synchronous path and the worker both run this): the
+/// closed solids the selected surfaces and polysurfaces enclose (OCCT `BOPAlgo_MakerVolume`:
+/// each face a trimmed piece of an input face's own surface), each its exact master and
+/// asserted airtight. Inputs that enclose nothing are refused; nothing changes.
+pub(super) fn create_solid_built(doc: &Document, r: &SurfaceRequest) -> Result<Built, String> {
+    const CMD: &str = "CreateSolid";
+    let mut parts = Vec::new();
+    let mut color = None;
+    for name in &r.names {
+        let (s, c) = solid_named(doc, CMD, name)?;
+        color.get_or_insert(c);
+        parts.push(crate::exact::brep_bytes(&s)?);
+    }
+    if parts.is_empty() {
+        return Err(format!("{CMD}: nothing selected -- nothing changed"));
+    }
+    let solids = pieces_of(&make_volume(&parts).map_err(|e| format!("{CMD}: {e}"))?)?;
+    if solids.is_empty() {
+        return Err(format!(
+            "{CMD}: the selected objects enclose no volume -- nothing changed"
+        ));
+    }
+    for p in &solids {
+        closed(CMD, "a result", p)?;
+    }
+    Ok(Built {
+        made: solids
+            .into_iter()
+            .map(|b| Geometry::Solid(Source::Master(b)))
+            .collect(),
+        remove: if r.flag(sc::SURFACE_DELETE_INPUT) {
+            r.names.clone()
+        } else {
+            Vec::new()
+        },
+        color: color.unwrap_or(crate::edit::DEFAULT_COLOR),
+        extra: None,
+        suffix: None,
+    })
+}
+
 #[cfg(all(test, feature = "exact"))]
 mod tests {
     use super::super::tests::{app, last, solid, typed};
@@ -333,6 +419,100 @@ mod tests {
         assert!(last(&a).contains("is not a closed solid"), "{}", last(&a));
         typed(&mut a, &format!("BooleanSplit\n{bx}\n\n{bx}\n\n"));
         assert!(last(&a).contains("other than itself"), "{}", last(&a));
+        assert_eq!(a.scene.doc.objects, before);
+    }
+
+    /// An oversized square in the plane `axis` = `at` (-2..12 on the other two axes).
+    fn sheet(axis: usize, at: f64) -> String {
+        let corners = [
+            [-2.0, -2.0],
+            [12.0, -2.0],
+            [12.0, 12.0],
+            [-2.0, 12.0],
+            [-2.0, -2.0],
+        ];
+        let pts: Vec<String> = corners
+            .iter()
+            .map(|uv| {
+                let mut p = [0.0; 3];
+                p[axis] = at;
+                p[(axis + 1) % 3] = uv[0];
+                p[(axis + 2) % 3] = uv[1];
+                format!("[{},{},{}]", p[0], p[1], p[2])
+            })
+            .collect();
+        format!(
+            r#"{{"kind":"planar_face","loops":[[{{"ctype":"polyline","points":[{}]}}]]}}"#,
+            pts.join(",")
+        )
+    }
+
+    /// Six oversized crossing planes enclose one box: 6 PLANE faces, airtight, volume
+    /// exactly 10 * 8 * 6; the planes are consumed (DeleteInput=Yes); ONE Undo.
+    #[test]
+    fn six_crossing_planes_make_an_exact_box() {
+        let mut a = app();
+        let mut names = Vec::new();
+        for (axis, lo, hi) in [(0, 0.0, 10.0), (1, 0.0, 8.0), (2, 0.0, 6.0)] {
+            names.push(solid(&mut a, &sheet(axis, lo)));
+            names.push(solid(&mut a, &sheet(axis, hi)));
+        }
+        let before = a.scene.doc.objects.clone();
+        typed(&mut a, &format!("CreateSolid\n{}\n\n", names.join("\n")));
+        assert!(last(&a).starts_with("Created solid "), "{}", last(&a));
+        let made = all(&a);
+        assert_eq!(made.len(), 1, "{:?}", a.hud.cmd.transcript());
+        let b = made[0];
+        assert_eq!(
+            (b.valid, b.airtight, b.face_count, b.kinds[0]),
+            (1, 1, 6, 6),
+            "{b:?}"
+        );
+        assert!(close(b.volume, 480.0), "{}", b.volume);
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects, before, "ONE Undo step");
+    }
+
+    /// An open tube cut by two crossing planes: one exact cylinder {CYLINDER:1, PLANE:2},
+    /// never facets.
+    #[test]
+    fn a_tube_and_two_planes_make_an_exact_cylinder() {
+        let mut a = app();
+        let tube = solid(
+            &mut a,
+            r#"{"kind":"extrusion","profile":{"ctype":"circle","radius":3,"center":[5,5,-1],"normal":[0,0,1]},"dir":[0,0,8],"both":false,"solid":false}"#,
+        );
+        let lo = solid(&mut a, &sheet(2, 1.0));
+        let hi = solid(&mut a, &sheet(2, 4.0));
+        typed(
+            &mut a,
+            &format!("CreateSolid\n{tube}\n{lo}\n{hi}\nDeleteInput=No\n\n"),
+        );
+        let made = all(&a);
+        assert_eq!(made.len(), 4, "{:?}", a.hud.cmd.transcript());
+        let c = made[3];
+        assert_eq!(
+            (c.airtight, c.face_count, c.kinds[0], c.kinds[1]),
+            (1, 3, 2, 1),
+            "{c:?}"
+        );
+        let v = std::f64::consts::PI * 9.0 * 3.0;
+        assert!(close(c.volume, v), "{}", c.volume);
+    }
+
+    /// Five planes enclose nothing: refused by name, nothing changes.
+    #[test]
+    fn five_planes_are_refused() {
+        let mut a = app();
+        let mut names = Vec::new();
+        for (axis, lo, hi) in [(0, 0.0, 10.0), (1, 0.0, 8.0)] {
+            names.push(solid(&mut a, &sheet(axis, lo)));
+            names.push(solid(&mut a, &sheet(axis, hi)));
+        }
+        names.push(solid(&mut a, &sheet(2, 0.0)));
+        let before = a.scene.doc.objects.clone();
+        typed(&mut a, &format!("CreateSolid\n{}\n\n", names.join("\n")));
+        assert!(last(&a).contains("enclose no volume"), "{}", last(&a));
         assert_eq!(a.scene.doc.objects, before);
     }
 }
