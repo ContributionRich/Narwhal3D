@@ -85,10 +85,7 @@ pub(super) fn reconcile_resume(
     let mut exists: HashMap<String, Option<bool>> = HashMap::new();
     let mut reads_ok = true;
     for oid in &requested {
-        let found = match hd::Id::parse_uuid(oid) {
-            Some(id) => Some(doc.object(id).map(|_| id)),
-            None => None,
-        };
+        let found = hd::Id::parse_uuid(oid).map(|id| doc.object(id).map(|_| id));
         match found {
             None => {
                 exists.insert(oid.to_lowercase(), None);

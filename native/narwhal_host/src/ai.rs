@@ -37,8 +37,9 @@
 //!   `verify_geometry` measures it fresh with its revision witness ([`verify`]);
 //! * `resume_reconciliation` reads the current document for the session's resume
 //!   reconciliation ([`resume`]);
-//! * any other kind is answered as not implemented in the native host (never faked):
-//!   `context_pack_request` (its document reader is not ported).
+//! * `context_pack_request` gathers trusted reads for the session's bounded context
+//!   pack ([`context_pack`]);
+//! * any other kind is answered as not implemented in the native host (never faked).
 //!
 //! Settings are the Blender host's `ai_config` preference (provider, model, endpoint,
 //! the NAME of the environment variable holding the API key, insecure-remote opt-in).
@@ -54,6 +55,7 @@ use serde_json::{json, Value};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 
+mod context_pack;
 mod inspect;
 mod pinned;
 mod reads;
@@ -789,6 +791,20 @@ impl Assistant {
                         }
                     };
                     self.rows.push(row);
+                }
+                Some("context_pack_request") => {
+                    // MEASURED ai_assistant.py read_tool_result: the Rust builder's
+                    // exact pack, refused unless its ASCII JSON length is its
+                    // `consumed_bytes` within its budget.
+                    let (out, err) = context_pack::context_pack(
+                        self.handle,
+                        &mut self.auto,
+                        doc,
+                        facts,
+                        &plan["arguments"],
+                    );
+                    self.rows
+                        .push(json!({"call_id":call.id,"output":out,"is_error":err}));
                 }
                 Some("resume_reconciliation") => {
                     // MEASURED ai_assistant.py read_tool_result: the session's report,
@@ -2886,7 +2902,7 @@ pub(crate) mod tests {
             )
             .unwrap();
         let mut t = doc.begin("recipe");
-        let ids = vec![t.add_object(o).unwrap().to_uuid_string()];
+        let ids = [t.add_object(o).unwrap().to_uuid_string()];
         t.delete_object(raw).unwrap();
         assert!(t.commit());
         let gone = "0000aaaa-0000-4000-8000-00000000000b";
@@ -2937,5 +2953,48 @@ pub(crate) mod tests {
         assert_eq!(entry(&ids[0])["read_completed"], true, "{r}");
         assert_eq!(entry(&ids[0])["present_in_document"], true, "{r}");
         assert_eq!(entry(gone)["present_in_document"], false, "{r}");
+    }
+
+    /// MEASURED ai_modeling.py build_context_pack_with_workflow: the provider's
+    /// selection is validated by the session, the object summaries (and, asked for, the
+    /// curve detail) are read from the document, and the session's builder returns the
+    /// exact bounded pack.
+    #[test]
+    fn context_pack_reads_the_selected_objects() {
+        let mut doc = crate::authority::Authority::new().unwrap().doc;
+        let ids = add(&mut doc, &[circle(2.0, 0.0)]);
+        let gone = "0000aaaa-0000-4000-8000-00000000000c";
+        let fake = run(
+            &mut doc,
+            "0000000000000000000000000000ae0a",
+            &[(
+                "p",
+                "narwhal_context_pack",
+                json!({"object_ids":[ids[0],gone],"read_kinds":["scalar","curve_detail"],
+                        "budget_bytes":16384}),
+            )],
+        );
+        let p = tool_result(&fake, "p");
+        assert_eq!(p["is_error"], false, "{p}");
+        let pack = &p["output"];
+        assert_eq!(
+            pack["consumed_bytes"],
+            pack.to_string().len(),
+            "the exact serialized size: {p}"
+        );
+        let objects = pack["objects"].as_array().expect("objects");
+        assert_eq!(objects.len(), 1, "{p}");
+        assert_eq!(objects[0]["object_id"], ids[0], "{p}");
+        assert_eq!(objects[0]["scalar_facts"]["object_id"], ids[0], "{p}");
+        assert_eq!(objects[0]["detail"]["status"], "available", "{p}");
+        assert_eq!(
+            objects[0]["detail"]["value"]["value"]["closed"], true,
+            "{p}"
+        );
+        assert_eq!(
+            pack["unavailable"],
+            json!([{"object_id":gone,"reason":"object_not_found"}]),
+            "{p}"
+        );
     }
 }
