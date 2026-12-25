@@ -97,6 +97,13 @@ pub fn verify(root: &Path) -> R<Value> {
             "{HOST} does not link the exact runtime (geometry core + OCCT); build it with --features exact"
         ));
     }
+    let bytes = fs::read(&host_path).map_err(|e| e.to_string())?;
+    let marker = crate::linux_release::HOST_BUILD_FEATURES_MARKER.as_bytes();
+    if !bytes.windows(marker.len()).any(|w| w == marker) {
+        return Err(format!(
+            "{HOST} is not an exact + dialogs release build (no build-features marker)"
+        ));
+    }
     let geometry = dynamic(&root.join(GEOMETRY), GEOMETRY)?;
     require_runpath(&geometry, GEOMETRY, GEOMETRY_RUNPATH)?;
     let occt = occt_names(root)?;
@@ -186,6 +193,12 @@ mod tests {
         fs::write(&p, bytes).unwrap();
         fs::set_permissions(&p, fs::Permissions::from_mode(mode)).unwrap();
     }
+    /// A host ELF carrying the release build-features marker.
+    fn host_elf(needed: &[&str], runpath: Option<&str>, rpath: Option<&str>) -> Vec<u8> {
+        let mut bytes = fake_elf(needed, runpath, rpath);
+        bytes.extend_from_slice(crate::linux_release::HOST_BUILD_FEATURES_MARKER.as_bytes());
+        bytes
+    }
     fn bundle(tag: &str) -> Dir {
         let d =
             Dir(std::env::temp_dir().join(format!("nw-native-host-{tag}-{}", std::process::id())));
@@ -194,7 +207,7 @@ mod tests {
         put(
             r,
             HOST,
-            fake_elf(
+            host_elf(
                 &["libnarwhal_geometry_core.so", "libTKernel.so", "libc.so.6"],
                 Some(HOST_RUNPATH),
                 None,
@@ -253,7 +266,20 @@ mod tests {
     #[test]
     fn every_defect_is_refused_by_name() {
         type Damage<'a> = &'a dyn Fn(&Path);
-        let cases: [(&str, Damage, &str); 7] = [
+        let cases: [(&str, Damage, &str); 8] = [
+            (
+                "partialfeatures",
+                &|r| {
+                    let mut bytes = fake_elf(
+                        &["libnarwhal_geometry_core.so", "libTKernel.so"],
+                        Some(HOST_RUNPATH),
+                        None,
+                    );
+                    bytes.extend_from_slice(b"NARWHAL_HOST_BUILD_FEATURES_V1=exact;");
+                    put(r, HOST, bytes, 0o755)
+                },
+                "exact + dialogs",
+            ),
             (
                 "rpath",
                 &|r| {

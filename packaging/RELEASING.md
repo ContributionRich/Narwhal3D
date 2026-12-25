@@ -42,13 +42,13 @@ Keep build/install/provenance together and record provenance only after rebuildi
 
 ### Linux AppImage
 
-- Runtime tooling: `scripts/build_blender_linux.sh`.
+- Native host: `native/narwhal_host_bundle` output of an `exact,dialogs` narwhal-host
+  (`--native-host-bundle`); the release runs its `--build-features` and `--preflight`.
 - Assembly/verification: `scripts/source_tools.sh linux-release assemble|verify`
   (Rust, `native/source_tools`); inspect `linux-release --help` before invoking.
   Compression is explicitly bounded to4 workers/512MiB, not the host CPU count.
 - Native helper builds: `scripts/build_linux_native.py` uses the pinned portable
   image, offline dependencies, independent preserved targets and source inventories.
-  Do not omit the configured `/blender-libs` mount when resuming the runtime build.
 - Include all current native components, especially the automation library/server
   and rebuilt welcome. Verify loader precedence; development artifacts must not
   shadow packaged files.

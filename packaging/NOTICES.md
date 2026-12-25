@@ -2,9 +2,9 @@
 
 ## Runtime provenance
 
-A published Linux x86_64 AppImage must contain the natively patched Narwhal 3D runtime built from Blender commit `d13f752e3b9c4f8c261cda552b1021f8bcc0382c`. Its optional `build_source_date_epoch` records native-build provenance independently from the AppImage/public-source `source_date_epoch`. The official Blender binary pinned in `linux-x86_64.lock.json` is development-bootstrap input only and is explicitly rejected by release assembly and verification.
+A published Linux x86_64 AppImage contains the native modeling host (`narwhal-host`, exact + dialogs build) with its geometry core and the patched OCCT toolkits under `usr/lib/narwhal3d/runtime/linux-x86_64/`; the manifest binds the host's SHA-256 and build-features marker. No other application runtime and no interpreter is packaged.
 
-Every AppImage must contain the project-level `LICENSE`, `THIRD_PARTY_NOTICES`, and complete `licenses/` directory under `usr/lib/narwhal3d/`. Verification specifically requires the GPL-3.0-or-later, LGPL-2.1-or-later, rhino3dm MIT, OCP Apache-2.0, OCCT exception, and AppImage MIT texts as regular files.
+Every AppImage must contain the project-level `LICENSE`, `THIRD_PARTY_NOTICES`, and complete `licenses/` directory under `usr/lib/narwhal3d/`. Verification specifically requires the GPL-3.0-or-later, LGPL-2.1-or-later, OCCT exception, openNURBS and AppImage MIT texts as regular files.
 
 The pinned appimagetool 1.9.1 executable and type2 runtime tag `20251108` are release build inputs. Their exact URLs and SHA-256 digests are locked. Assembly supplies the runtime through `--runtime-file` so appimagetool performs no mutable continuous-runtime download. The runtime is embedded by appimagetool; its MIT notice is carried as `licenses/AppImage-MIT.txt`.
 

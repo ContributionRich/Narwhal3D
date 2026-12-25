@@ -79,16 +79,20 @@ impl Default for Fake {
             run: Box::new(|args, _| {
                 Ok(Out {
                     code: 0,
-                    stdout: if args.iter().any(|a| a == COMMAND_SESSION_PROBE) {
-                        format!("{COMMAND_SESSION_EXPECTED}\n")
-                    } else {
-                        String::new()
-                    },
+                    stdout: native_host_answer(args),
                     stderr: String::new(),
                 })
             }),
             ui_refuses: false,
         }
+    }
+}
+/// What a release narwhal-host prints for the two flags the verifier runs.
+fn native_host_answer(args: &[String]) -> String {
+    match args.get(1).map(String::as_str) {
+        Some("--build-features") => format!("{HOST_BUILD_FEATURES_MARKER}\n"),
+        Some("--preflight") => format!("{HOST_PREFLIGHT_PASSED}\n"),
+        _ => String::new(),
     }
 }
 impl Fake {
@@ -242,9 +246,10 @@ fn contract_sets_are_exact_and_shared() {
     ] {
         assert_eq!(abis[name].1, 1);
     }
+    assert_eq!(OCCT_LIB_RELATIVE, "runtime/linux-x86_64/lib/occt");
     assert_eq!(
-        OCCT_LIB_RELATIVE,
-        "5.2/python/lib/python3.13/site-packages/cadquery_ocp_novtk.libs"
+        HOST_BUILD_FEATURES_MARKER,
+        "NARWHAL_HOST_BUILD_FEATURES_V1=exact,dialogs;"
     );
     let required = required_paths();
     for slot in ["runtime/linux-x86_64/bin/", "narwhal3d/native/"] {
@@ -260,9 +265,20 @@ fn contract_sets_are_exact_and_shared() {
             );
         }
     }
-    // narwhal3d.sh requires launch/check_native.py, so it is packaged and verified.
-    assert!(LAUNCH_FILES.contains(&"check_native.py"));
-    assert!(required.contains("usr/lib/narwhal3d/launch/check_native.py"));
+    // No interpreter-run launcher or retired runtime is packaged or required.
+    for retired in ["bootstrap.py", "check_native.py"] {
+        assert!(!LAUNCH_FILES.contains(&retired), "{retired}");
+    }
+    assert!(required
+        .iter()
+        .all(|p| !p.contains("/tools/") && !p.ends_with(".py")));
+    for license in [
+        "rhino3dm-MIT.txt",
+        "OCP-Apache-2.0.txt",
+        "CPython-PSF-License.txt",
+    ] {
+        assert!(!REQUIRED_LICENSE_FILES.contains(&license), "{license}");
+    }
     for license in [
         "Native-Rust-Dependencies.txt",
         "PictureTrace-Rust-Dependencies.txt",
@@ -305,8 +321,7 @@ fn contract_sets_are_exact_and_shared() {
         "nc_session_set_curvature_target"
     );
     assert_eq!(PURE_CORE_PROBES.len(), 13);
-    assert_eq!(REQUIRED_ARTIFACT_IDS.len(), 6);
-    assert_eq!(sorted_patch_inputs().len(), PATCH_INPUTS.len());
+    assert_eq!(REQUIRED_ARTIFACT_IDS, ["appimagetool", "appimage-runtime"]);
 }
 
 #[test]
@@ -343,13 +358,15 @@ fn app_run_and_desktop_carry_one_exact_version() {
 fn manifest_paths_must_be_canonical_public_and_inside_the_runtime() {
     for good in [
         "usr/lib/narwhal3d/narwhal3d/cdr_reader.py",
-        "usr/lib/narwhal3d/tools/blender-patched/blender",
         EXACT_SAVE_HELPER,
         EXCLUDED_APP_TREE,
     ] {
         checked_relative(good).unwrap();
     }
     for bad in [
+        // Only the native host ships: no tools/ application runtime at all.
+        "usr/lib/narwhal3d/tools/blender-patched/blender",
+        "usr/lib/narwhal3d/tools",
         "../escape",
         "/absolute",
         "vendor/private",
@@ -384,15 +401,12 @@ fn identity_pins_every_release_field() {
     let hash = "a".repeat(64);
     let identity = json!({"product": PRODUCT, "version": "0.4.6", "platform": PLATFORM,
         "package_format": PACKAGE_FORMAT, "app_root": APP_ROOT_RELATIVE,
-        "runtime_flavor": RUNTIME_FLAVOR, "blender_version": BLENDER_VERSION,
-        "runtime_source_commit": BLENDER_SOURCE_COMMIT,
+        "runtime_flavor": RUNTIME_FLAVOR, "host_build_features": HOST_BUILD_FEATURES_MARKER,
         "appimagetool_version": APPIMAGETOOL_VERSION, "appimagetool_sha256": APPIMAGETOOL_SHA256,
         "appimage_runtime_version": APPIMAGE_RUNTIME_VERSION,
         "appimage_runtime_sha256": APPIMAGE_RUNTIME_SHA256,
         "source_revision": "a".repeat(40), "max_host_glibc": "2.35", "source_date_epoch": 5,
-        "runtime_build_source_date_epoch": null, "runtime_required_glibc": "2.28",
-        "lock_sha256": hash, "runtime_patch_aggregate_sha256": hash,
-        "runtime_binary_sha256": hash, "runtime_build_timestamp_utc": "2026-01-01T00:00:00Z"});
+        "runtime_required_glibc": "2.28", "lock_sha256": hash, "host_binary_sha256": hash});
     let manifest = |identity: Value| {
         json!({"schema": 1, "identity": identity, "excluded_components": ["optional-converters"]})
             .as_object()
@@ -404,13 +418,18 @@ fn identity_pins_every_release_field() {
         ("version", json!("0.4.7")),
         ("source_revision", json!("b".repeat(40))),
         ("source_date_epoch", json!(6)),
-        ("runtime_build_source_date_epoch", json!(-1)),
-        ("runtime_build_source_date_epoch", json!(true)),
         ("runtime_required_glibc", json!("2.36")),
         ("runtime_required_glibc", json!("x")),
         ("lock_sha256", json!("A".repeat(64))),
-        ("runtime_build_timestamp_utc", json!("2026-01-01")),
+        ("host_binary_sha256", json!("A".repeat(64))),
+        (
+            "host_build_features",
+            json!("NARWHAL_HOST_BUILD_FEATURES_V1=exact;"),
+        ),
         ("appimage_runtime_sha256", json!(hash)),
+        // A retired application-runtime identity makes the release stale.
+        ("blender_version", json!("5.2.2")),
+        ("runtime_binary_sha256", json!(hash)),
     ] {
         let mut damaged = identity.clone();
         damaged[key] = value;
@@ -420,7 +439,7 @@ fn identity_pins_every_release_field() {
     missing
         .as_object_mut()
         .unwrap()
-        .remove("runtime_build_source_date_epoch");
+        .remove("host_binary_sha256");
     err(verify_identity(&manifest(missing), &expected));
     let mut altered = manifest(identity);
     altered.insert("excluded_components".into(), json!([]));
@@ -635,6 +654,15 @@ fn inventory_matches_the_assembler_and_refuses_escaping_links() {
         err(validate_appdir_paths(&appdir));
         fs::remove_file(link).unwrap();
     }
+    // The assembler stages no application runtime beside the native host.
+    let tools = appdir.join("usr/lib/narwhal3d/tools");
+    put(&tools.join("blender-patched/blender"), b"x");
+    assert!(err(validate_appdir_paths(&appdir)).contains("tools payload"));
+    fs::remove_dir_all(&tools).unwrap();
+    fs::create_dir_all(&tools).unwrap();
+    assert!(err(validate_appdir_paths(&appdir)).contains("tools payload"));
+    fs::remove_dir_all(&tools).unwrap();
+    validate_appdir_paths(&appdir).unwrap();
     symlink(
         "../narwhal3d.png",
         appdir.join("usr/lib/narwhal3d/licenses"),
@@ -650,7 +678,7 @@ fn verifier_executes_every_probe_against_the_adjacent_slots() {
     let fake = Fake::default();
     let app = Path::new("app");
     let env: Env = [("ENV".to_string(), "value".to_string())].into();
-    verify_native_library_abis(app, Path::new("python"), &env, &fake).unwrap();
+    verify_native_library_abis(app, &env, &fake).unwrap();
     let pure: Vec<String> = fake.logged("pure ");
     assert_eq!(
         pure,
@@ -681,12 +709,9 @@ fn verifier_executes_every_probe_against_the_adjacent_slots() {
     assert!(abi
         .iter()
         .any(|l| l.contains("app/runtime/linux-x86_64/bin/libnarwhal_automation.so")));
-    assert_eq!(
-        fake.logged("geometry "),
-        ["geometry probe app/narwhal3d/native/libnarwhal_geometry_core.so python app"]
-    );
-    assert_eq!(fake.logged("session-core ").len(), 1);
-    assert!(fake.logged("session-core ")[0].ends_with(&format!("narwhal3d/native/{SO}")));
+    // No interpreter-run geometry or command-session probe remains.
+    assert!(fake.logged("geometry ").is_empty());
+    assert!(fake.logged("run ").is_empty());
 }
 
 #[test]
@@ -711,12 +736,7 @@ fn verifier_refuses_wrong_or_missing_executed_abis() {
             abis: [((file.to_string(), symbol.to_string()), abi)].into(),
             ..Default::default()
         };
-        let e = err(verify_native_library_abis(
-            app,
-            Path::new("python"),
-            &env,
-            &fake,
-        ));
+        let e = err(verify_native_library_abis(app, &env, &fake));
         assert!(e.contains("packaged native accelerator ABIs"), "{e}");
         assert!(fake.logged("geometry ").is_empty());
     }
@@ -725,30 +745,8 @@ fn verifier_refuses_wrong_or_missing_executed_abis() {
             missing: vec![missing.to_string()],
             ..Default::default()
         };
-        err(verify_native_library_abis(
-            app,
-            Path::new("python"),
-            &env,
-            &fake,
-        ));
+        err(verify_native_library_abis(app, &env, &fake));
     }
-    let wrong_session = Fake {
-        run: Box::new(|_, _| {
-            Ok(Out {
-                code: 0,
-                stdout: "Location of point object:|2|1|(0.0, 0.0, 0.0)".into(),
-                stderr: String::new(),
-            })
-        }),
-        ..Default::default()
-    };
-    assert!(err(verify_native_library_abis(
-        app,
-        Path::new("python"),
-        &env,
-        &wrong_session
-    ))
-    .contains("command-session admission differs"));
 }
 
 #[test]
@@ -761,7 +759,6 @@ fn pure_core_refusals_stop_both_entrypoints_before_abi_probes() {
         };
         let e = err(verify_native_library_abis(
             Path::new("app"),
-            Path::new("python"),
             &Env::new(),
             &fake,
         ));
@@ -897,39 +894,58 @@ fn abi_child_loads_real_libraries_and_requires_exports() {
 }
 
 #[test]
-fn command_session_and_supervisor_probes_execute_real_children() {
+fn native_host_and_supervisor_probes_execute_real_children() {
     let dir = scratch();
     let host = RealHost;
-    let python = |out: &str, code: i32| {
+    // The packaged native host proves its own feature set and exact kernel.
+    let native_host = |name: &str, features: &str, preflight: &str, code: i32| {
         script(
-            &dir.0.join(format!("python-{code}-{}", out.len())),
-            &format!("printf '%s\\n' '{out}'\nexit {code}\n"),
+            &dir.0.join(name),
+            &format!(
+                "case \"$1\" in\n  --build-features) printf '%s\\n' '{features}' ;;\n  \
+                 --preflight) printf '%s\\n' '{preflight}'; exit {code} ;;\n  *) exit 9 ;;\nesac\n"
+            ),
         )
     };
-    probe_command_session(
-        Path::new("core.so"),
-        &dir.0,
-        &python(COMMAND_SESSION_EXPECTED, 0),
-        &Env::new(),
-        &host,
-    )
-    .unwrap();
-    assert!(err(probe_command_session(
-        Path::new("core.so"),
-        &dir.0,
-        &python("other", 0),
-        &Env::new(),
-        &host
-    ))
-    .contains("command-session admission differs"));
-    assert!(err(probe_command_session(
-        Path::new("core.so"),
-        &dir.0,
-        &python(COMMAND_SESSION_EXPECTED, 1),
-        &Env::new(),
-        &host
-    ))
-    .contains("command-session admission failed"));
+    let good_host = native_host(
+        "host-ok",
+        HOST_BUILD_FEATURES_MARKER,
+        HOST_PREFLIGHT_PASSED,
+        0,
+    );
+    assert_eq!(
+        probe_native_host(&good_host, &host).unwrap(),
+        json!({"build_features": HOST_BUILD_FEATURES_MARKER, "preflight": HOST_PREFLIGHT_PASSED})
+    );
+    for (name, features, preflight, code, message) in [
+        (
+            "host-partial",
+            "NARWHAL_HOST_BUILD_FEATURES_V1=exact;",
+            HOST_PREFLIGHT_PASSED,
+            0,
+            "not an exact + dialogs release build",
+        ),
+        (
+            "host-silent",
+            HOST_BUILD_FEATURES_MARKER,
+            "[narwhal3d] checks skipped",
+            0,
+            "preflight did not pass",
+        ),
+        (
+            "host-refused",
+            HOST_BUILD_FEATURES_MARKER,
+            "no exact kernel",
+            2,
+            "--preflight failed",
+        ),
+    ] {
+        let e = err(probe_native_host(
+            &native_host(name, features, preflight, code),
+            &host,
+        ));
+        assert!(e.contains(message), "{name}: {e}");
+    }
     let good = r#"{"returncode":0,"stdout":"","stderr":"","timed_out":false,"error":null}"#;
     let supervisor = |name: &str, body: &str| script(&dir.0.join(name), body);
     probe_supervisor_memory(
@@ -1015,105 +1031,11 @@ fn appimage_compression_keeps_explicit_cpu_and_memory_bounds() {
     }
 }
 
-// ------------------------------------------- packaged runtime exports and ABI
+// ------------------------------------------------ packaged native host
 
-/// One dynamic symbol: name, info (binding << 4 | type), visibility, section index.
-type Symbol<'a> = (&'a str, u8, u8, u16);
-const GLOBAL_FUNCTION: u8 = 0x12;
-
-/// A minimal x86-64 ELF file: header, names, symbols, then the section table, written from
-/// the ELF-64 layout without the reader under test.
-fn elf_with(symbols: &[Symbol<'_>]) -> Vec<u8> {
-    let mut names = vec![0_u8];
-    let mut table = vec![0_u8; 24];
-    for (name, info, visibility, section) in symbols {
-        table.extend_from_slice(&(names.len() as u32).to_le_bytes());
-        table.extend_from_slice(&[*info, *visibility]);
-        table.extend_from_slice(&section.to_le_bytes());
-        table.extend_from_slice(&[0; 16]);
-        names.extend_from_slice(name.as_bytes());
-        names.push(0);
-    }
-    let names_at = 64_u64;
-    let table_at = names_at + names.len() as u64;
-    let sections_at = table_at + table.len() as u64;
-    let mut file = b"\x7fELF\x02\x01\x01".to_vec();
-    file.resize(16, 0);
-    file.extend_from_slice(&3_u16.to_le_bytes()); // position-independent executable
-    file.extend_from_slice(&62_u16.to_le_bytes()); // x86-64
-    file.resize(40, 0);
-    file.extend_from_slice(&sections_at.to_le_bytes());
-    file.resize(58, 0);
-    file.extend_from_slice(&64_u16.to_le_bytes());
-    file.extend_from_slice(&3_u16.to_le_bytes());
-    file.resize(64, 0);
-    file.extend_from_slice(&names);
-    file.extend_from_slice(&table);
-    file.resize(file.len() + 64, 0); // the null section
-    for (kind, at, len, link) in [
-        (11_u32, table_at, table.len() as u64, 2_u32),
-        (3, names_at, names.len() as u64, 0),
-    ] {
-        let mut section = vec![0_u8; 64];
-        section[4..8].copy_from_slice(&kind.to_le_bytes());
-        section[24..32].copy_from_slice(&at.to_le_bytes());
-        section[32..40].copy_from_slice(&len.to_le_bytes());
-        section[40..44].copy_from_slice(&link.to_le_bytes());
-        file.extend_from_slice(&section);
-    }
-    file
-}
-
-#[test]
-fn only_defined_visible_functions_count_as_exports() {
-    let dir = scratch();
-    let file = elf_with(&[
-        ("global", GLOBAL_FUNCTION, 0, 1),
-        ("weak", 0x22, 0, 1),
-        ("protected", GLOBAL_FUNCTION, 3, 1),
-        ("imported", GLOBAL_FUNCTION, 0, 0),
-        ("local", 0x02, 0, 1),
-        ("data", 0x11, 0, 1),
-        ("hidden", GLOBAL_FUNCTION, 2, 1),
-    ]);
-    let read = |bytes: &[u8]| exported_functions(&put(&dir.0.join("elf"), bytes));
-    let found: Vec<String> = read(&file).unwrap().into_iter().collect();
-    assert_eq!(found, ["global", "protected", "weak"]);
-    for (what, offset, value) in [
-        ("magic", 0, 0_u8),
-        ("32-bit", 4, 1),
-        ("big-endian", 5, 2),
-        ("object file", 16, 1),
-        ("other machine", 18, 183),
-        ("no sections", 60, 0),
-        ("table past the end", 47, 255),
-    ] {
-        let mut bad = file.clone();
-        bad[offset] = value;
-        assert!(read(&bad).is_err(), "{what}");
-    }
-    for len in 0..file.len() {
-        assert!(read(&file[..len]).is_err(), "cut at {len}");
-    }
-    // A file this test did not write: the C library exports `getpid`.
-    // /proc is Linux-only; the ELF fixture checks above stand on every platform.
-    #[cfg(target_os = "linux")]
-    {
-        let maps = fs::read_to_string("/proc/self/maps").unwrap();
-        let libc = maps
-            .lines()
-            .filter_map(|line| line.split_whitespace().nth(5))
-            .find(|path| path.contains("/libc.so") || path.contains("/libc-"))
-            .expect("libc is mapped");
-        let exports = exported_functions(Path::new(libc)).unwrap();
-        assert!(exports.contains("getpid") && exports.contains("malloc"));
-    }
-}
-
-/// Just enough of an AppDir to reach the packaged runtime's own checks.
-fn runtime_probe_appdir(dir: &Path, symbols: &[Symbol<'_>]) {
+/// The executables `verify_executables_and_imports` requires, with a fake native host.
+fn native_host_appdir(dir: &Path) {
     let app = dir.join(APP_ROOT_RELATIVE);
-    let runtime = app.join(RUNTIME_RELATIVE);
     let native = app.join(NATIVE_COMPONENT_RELATIVE);
     put(&native.join("libnarwhal_cdr_core.so"), b"library");
     for name in ["geometry", "platform", "pure", "selection"] {
@@ -1124,43 +1046,37 @@ fn runtime_probe_appdir(dir: &Path, symbols: &[Symbol<'_>]) {
     }
     for path in [
         app.join("narwhal3d.sh"),
-        runtime.join("blender"),
-        runtime.join("5.2/python/bin/python3.13"),
         native.join("narwhal-converter-supervisor"),
         native.join("narwhal-cdr-multiversion"),
         native.join("narwhal-document-core"),
         native.join("narwhal-welcome"),
     ] {
         let data = match path.file_name().unwrap().to_str().unwrap() {
-            "blender" => elf_with(symbols),
             "narwhal-welcome" => WELCOME_MARKERS.concat(),
             _ => b"program".to_vec(),
         };
         put(&path, &data);
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
     }
-    fs::create_dir_all(runtime.join(OCCT_LIB_RELATIVE)).unwrap();
-    put(
-        &runtime.join(".narwhal3d-native-runtime.json"),
-        br#"{"version_first_line": "Narwhal 3D 5.2.2"}"#,
-    );
+    put_native_host(&app);
 }
 
-/// Answers the supervisor, the version banner and, with `probe`, the host-core question.
-fn runtime_probe_host(probe: &'static str) -> Fake {
+/// Answers the supervisor and the native host's two flags (`features` for
+/// `--build-features`, `preflight` for `--preflight`).
+fn native_host_fake(features: &'static str, preflight: &'static str) -> Fake {
     Fake {
         run: Box::new(move |args, env| {
             let stdout = if args.iter().any(|a| a == "--memory-mib") {
                 r#"{"returncode": 0, "timed_out": false, "error": null}"#.to_owned()
-            } else if args.iter().any(|a| a == "--python-expr") {
+            } else if args[0].ends_with("/bin/narwhal-host") {
+                // Only the host's own RUNPATH may resolve its kernel.
                 let env = env.expect("a clean environment");
-                assert_eq!(env["PYTHONDONTWRITEBYTECODE"], "1");
-                assert!(env["LD_LIBRARY_PATH"].ends_with(OCCT_LIB_RELATIVE));
-                format!("Narwhal 3D 5.2.2\n\n{probe}\nBlender quit\n")
-            } else if args.iter().any(|a| a == COMMAND_SESSION_PROBE) {
-                format!("{COMMAND_SESSION_EXPECTED}\n")
-            } else if args[0].ends_with("/blender") {
-                "Narwhal 3D 5.2.2\n".to_owned()
+                assert!(!env.contains_key("LD_LIBRARY_PATH"), "{env:?}");
+                match args[1].as_str() {
+                    "--build-features" => format!("{features}\n"),
+                    "--preflight" => format!("{preflight}\n"),
+                    other => panic!("unexpected host flag {other}"),
+                }
             } else {
                 String::new()
             };
@@ -1174,116 +1090,55 @@ fn runtime_probe_host(probe: &'static str) -> Fake {
     }
 }
 
-fn runtime_symbols(missing: &str) -> Vec<Symbol<'static>> {
-    // A missing name stays in the file as an import: a text search would accept it.
-    REQUIRED_RUNTIME_EXPORTS
-        .iter()
-        .map(|name| (*name, GLOBAL_FUNCTION, 0, u16::from(*name != missing)))
-        .collect()
-}
-
 #[test]
-fn release_verification_refuses_a_runtime_without_a_required_export() {
-    for missing in REQUIRED_RUNTIME_EXPORTS {
-        let dir = scratch();
-        runtime_probe_appdir(&dir.0, &runtime_symbols(missing));
-        let fake = runtime_probe_host("NARWHAL_HOST_CORE_ABI 1 2");
-        assert_eq!(
-            err(verify_executables_and_imports(&dir.0, &fake)),
-            format!("packaged runtime does not export {missing}")
-        );
-        assert!(fake.logged("run ").is_empty(), "nothing was executed");
-    }
-}
-
-#[test]
-fn release_verification_refuses_a_runtime_of_another_host_core_abi() {
+fn release_verification_runs_the_packaged_native_host_and_no_interpreter() {
     let dir = scratch();
-    runtime_probe_appdir(&dir.0, &runtime_symbols(""));
-    for bad in [
-        "",
-        "NARWHAL_HOST_CORE_ABI 2 1", // the runtime has the next ABI version
-        "NARWHAL_HOST_CORE_ABI 2 2",
-        "NARWHAL_HOST_CORE_ABI 1",
-        "NARWHAL_HOST_CORE_ABI 1 2\nNARWHAL_HOST_CORE_ABI 1 2",
-    ] {
-        let e = err(verify_executables_and_imports(
-            &dir.0,
-            &runtime_probe_host(bad),
-        ));
-        assert!(
-            e.contains("host-core ABI 1") && e.contains("nh_scene_publish_mesh"),
-            "{bad:?}: {e}"
-        );
-    }
-    // The right answer gets past the runtime, to the native host (A2), and with a
-    // linked host bundle in place, to the next (unanswered) component.
-    let e = err(verify_executables_and_imports(
-        &dir.0,
-        &runtime_probe_host("NARWHAL_HOST_CORE_ABI 1 2"),
-    ));
-    assert!(
-        e.contains("packaged native host") && e.contains("bin/narwhal-host"),
-        "{e}"
-    );
-    put_native_host(&dir.0.join(APP_ROOT_RELATIVE));
-    let e = err(verify_executables_and_imports(
-        &dir.0,
-        &runtime_probe_host("NARWHAL_HOST_CORE_ABI 1 2"),
-    ));
+    native_host_appdir(&dir.0);
+    // A release host passes and the verifier moves on to the next component.
+    let good = native_host_fake(HOST_BUILD_FEATURES_MARKER, HOST_PREFLIGHT_PASSED);
+    let e = err(verify_executables_and_imports(&dir.0, &good));
     assert!(e.contains("multi-version CDR reader"), "{e}");
-}
-
-#[test]
-fn repo_runtime_contract_matches_the_patch_and_the_header() {
-    let patch = fs::read_to_string(repo_root().join("blender_patches/apply_host_core.rs")).unwrap();
-    let cmake = patch.split("\"#;").next().unwrap();
-    let mut exports: Vec<&str> = cmake
-        .split("LINKER:--export-dynamic-symbol=")
-        .skip(1)
-        .filter_map(|rest| rest.split('"').next())
-        .collect();
-    let service = patch
-        .split_once("const SERVICE_EXPORTS: [&str; ")
-        .and_then(|(_, rest)| rest.split_once("] = ["))
-        .and_then(|(_, rest)| rest.split_once("];"))
-        .expect("SERVICE_EXPORTS")
-        .0;
-    exports.extend(service.split('"').skip(1).step_by(2));
-    exports.sort_unstable();
-    assert_eq!(exports, REQUIRED_RUNTIME_EXPORTS);
-
-    let header =
-        fs::read_to_string(repo_root().join("native/host_core/include/host_core.h")).unwrap();
-    for line in [
-        format!("#define NH_ABI_VERSION {HOST_CORE_ABI}u"),
-        format!("#define NH_MALFORMED {HOST_CORE_MALFORMED}"),
-        format!("#define NH_VERSION_MISMATCH {HOST_CORE_VERSION_MISMATCH}"),
+    let runs = good.logged("run ");
+    assert!(runs
+        .iter()
+        .any(|l| l.ends_with("bin/narwhal-host --build-features")));
+    assert!(runs
+        .iter()
+        .any(|l| l.ends_with("bin/narwhal-host --preflight")));
+    assert!(
+        runs.iter()
+            .all(|l| !l.contains("python") && !l.contains("blender")),
+        "{runs:?}"
+    );
+    for (features, preflight, message) in [
+        (
+            "NARWHAL_HOST_BUILD_FEATURES_V1=exact;",
+            HOST_PREFLIGHT_PASSED,
+            "exact + dialogs",
+        ),
+        (
+            HOST_BUILD_FEATURES_MARKER,
+            "[narwhal3d] checks skipped",
+            "preflight did not pass",
+        ),
     ] {
-        assert!(header.lines().any(|l| l.trim() == line), "{line}");
+        let fake = native_host_fake(features, preflight);
+        let e = err(verify_executables_and_imports(&dir.0, &fake));
+        assert!(e.contains(message), "{e}");
+        assert!(fake.logged("abi ").is_empty(), "{e}");
     }
+    // The host bundle's own OCCT folder is the library path, never a runtime tree.
+    fs::remove_dir_all(dir.0.join(APP_ROOT_RELATIVE).join(OCCT_LIB_RELATIVE)).unwrap();
+    let e = err(verify_executables_and_imports(&dir.0, &good));
+    assert!(e.contains("bundled OCCT library directory"), "{e}");
 }
 
-/// `NARWHAL_RUNTIME_TREE=<built Linux runtime> cargo test -- --ignored repo_built_runtime`.
-#[test]
-#[ignore = "needs NARWHAL_RUNTIME_TREE, a built Linux runtime"]
-fn repo_built_runtime_exports_and_reports_this_host_core_abi() {
-    let tree = PathBuf::from(std::env::var_os("NARWHAL_RUNTIME_TREE").unwrap());
-    let blender = tree.join("blender");
-    verify_runtime_exports(&blender).unwrap();
-    let libraries = [tree.join("lib"), tree.join(OCCT_LIB_RELATIVE)]
-        .map(|p| p.to_string_lossy().into_owned())
-        .join(":");
-    probe_host_core_abi(&blender, &libraries, &RealHost).unwrap();
-}
+// ------------------------------------------------------- lock and host identity
 
-// --------------------------------------------------------- runtime markers
-
-/// A self-consistent native runtime, lock and identity (no real ELF needed:
+/// A self-consistent lock, native host and identity (no real ELF needed:
 /// `readelf` is answered by the host).
-fn runtime_fixture(appdir: &Path) -> (Map<String, Value>, Value, PathBuf) {
+fn host_fixture(appdir: &Path) -> (Map<String, Value>, PathBuf) {
     let lock = json!({"schema": 1, "product": PRODUCT, "platform": PLATFORM,
-        "runtime": development_runtime(),
         "artifacts": [
             {"id": "appimagetool", "version": APPIMAGETOOL_VERSION,
              "filename": "appimagetool-x86_64.AppImage", "sha256": APPIMAGETOOL_SHA256,
@@ -1291,39 +1146,22 @@ fn runtime_fixture(appdir: &Path) -> (Map<String, Value>, Value, PathBuf) {
             {"id": "appimage-runtime", "kind": "appimage-runtime",
              "version": APPIMAGE_RUNTIME_VERSION, "filename": "runtime-x86_64",
              "sha256": APPIMAGE_RUNTIME_SHA256},
-            {"id": "blender-runtime"}, {"id": "rhino3dm"}, {"id": "cadquery-ocp-novtk"},
-            {"id": "cadquery-ocp-proxy"}]});
+            // Development-only entries are not release inputs.
+            {"id": "rhino3dm"}]});
     let lock_bytes = serde_json::to_vec(&lock).unwrap();
     put(&appdir.join(LOCK_RELATIVE), &lock_bytes);
-    let runtime = appdir.join(APP_ROOT_RELATIVE).join(RUNTIME_RELATIVE);
     let mut binary = b"\x7fELF".to_vec();
-    for m in RUNTIME_MARKERS {
-        binary.extend_from_slice(m);
-        binary.push(0);
-    }
-    let blender = put(&runtime.join("blender"), &binary);
-    let records: Vec<(String, String)> = sorted_patch_inputs()
-        .into_iter()
-        .map(|n| (n.to_string(), sha(n.as_bytes())))
-        .collect();
-    let marker = json!({"schema": 1, "product": PRODUCT, "platform": PLATFORM,
-        "runtime_flavor": RUNTIME_FLAVOR, "blender_version": BLENDER_VERSION,
-        "blender_source_commit": BLENDER_SOURCE_COMMIT, "build_source_date_epoch": 1700000000,
-        "build_timestamp_utc": "2023-11-14T22:13:20Z",
-        "version_first_line": "Narwhal 3D 5.2.2 (hash d13f752e)",
-        "patch_inputs": records.iter().map(|(p, s)| json!({"path": p, "sha256": s})).collect::<Vec<_>>(),
-        "patch_aggregate_sha256": patch_aggregate(&records),
-        "binary_sha256": sha(&binary)});
-    put(
-        &runtime.join(".narwhal3d-native-runtime.json"),
-        marker.to_string().as_bytes(),
+    binary.extend_from_slice(HOST_BUILD_FEATURES_MARKER.as_bytes());
+    let host = put(
+        &appdir
+            .join(APP_ROOT_RELATIVE)
+            .join(crate::linux_native_host::HOST_ROOT_RELATIVE)
+            .join(crate::linux_native_host::HOST),
+        &binary,
     );
     let identity = json!({"lock_sha256": sha(&lock_bytes), "runtime_required_glibc": "2.35",
-        "runtime_build_source_date_epoch": 1700000000,
-        "runtime_build_timestamp_utc": "2023-11-14T22:13:20Z",
-        "runtime_patch_aggregate_sha256": marker["patch_aggregate_sha256"],
-        "runtime_binary_sha256": marker["binary_sha256"]});
-    (identity.as_object().unwrap().clone(), marker, blender)
+        "host_binary_sha256": sha(&binary)});
+    (identity.as_object().unwrap().clone(), host)
 }
 fn readelf_host(version: &'static str) -> Fake {
     Fake {
@@ -1339,116 +1177,60 @@ fn readelf_host(version: &'static str) -> Fake {
 }
 
 #[test]
-fn runtime_markers_require_every_native_patch_and_input() {
+fn lock_and_host_identity_bind_the_packaged_native_host() {
     if on_path_for_test("readelf").is_none() {
         return;
     }
     let dir = scratch();
     let appdir = dir.0.join("AppDir");
-    let (mut identity, mut marker, blender) = runtime_fixture(&appdir);
-    let runtime = blender.parent().unwrap().to_path_buf();
+    let (mut identity, binary) = host_fixture(&appdir);
     let host = readelf_host("GLIBC_2.35");
-    verify_lock_and_markers(&appdir, &identity, &host).unwrap();
-    assert!(err(verify_lock_and_markers(
+    verify_lock_and_host(&appdir, &identity, &host).unwrap();
+    assert!(err(verify_lock_and_host(
         &appdir,
         &identity,
         &readelf_host("GLIBC_2.34")
     ))
     .contains("GLIBC"));
-    assert!(err(verify_lock_and_markers(
+    assert!(err(verify_lock_and_host(
         &appdir,
         &identity,
         &readelf_host("GLIBC_2.36")
     ))
     .contains("capped"));
-    let original = fs::read(&blender).unwrap();
-    let write_marker = |marker: &Value| {
-        put(
-            &runtime.join(".narwhal3d-native-runtime.json"),
-            marker.to_string().as_bytes(),
-        );
-    };
-    for (index, message) in [
-        (0, "host-core pilot marker"),
-        (1, "native startup hook marker"),
-        (2, "native painter marker"),
-        (3, "title/quit markers"),
-        (4, "title/quit markers"),
-    ] {
-        let needle = RUNTIME_MARKERS[index];
-        let replaced: Vec<u8> = {
-            let text = String::from_utf8_lossy(&original).replace(
-                std::str::from_utf8(needle).unwrap(),
-                &"#".repeat(needle.len()),
-            );
-            text.into_bytes()
-        };
-        put(&blender, &replaced);
-        marker["binary_sha256"] = json!(sha(&replaced));
-        identity.insert(
-            "runtime_binary_sha256".into(),
-            marker["binary_sha256"].clone(),
-        );
-        write_marker(&marker);
-        let e = err(verify_lock_and_markers(&appdir, &identity, &host));
-        assert!(e.contains(message), "{e}");
-    }
-    put(&blender, &original);
-    marker["binary_sha256"] = json!(sha(&original));
-    identity.insert(
-        "runtime_binary_sha256".into(),
-        marker["binary_sha256"].clone(),
+    // A host other than the one the identity names.
+    let original = fs::read(&binary).unwrap();
+    let mut other = original.clone();
+    other.push(b'x');
+    put(&binary, &other);
+    assert!(err(verify_lock_and_host(&appdir, &identity, &host)).contains("hash"));
+    // A partial build: the release marker is absent even with a matching hash.
+    let partial = b"\x7fELFNARWHAL_HOST_BUILD_FEATURES_V1=exact;".to_vec();
+    put(&binary, &partial);
+    identity.insert("host_binary_sha256".into(), json!(sha(&partial)));
+    assert!(err(verify_lock_and_host(&appdir, &identity, &host)).contains("build-features"));
+    put(&binary, &original);
+    identity.insert("host_binary_sha256".into(), json!(sha(&original)));
+    verify_lock_and_host(&appdir, &identity, &host).unwrap();
+    // A lock without a release input.
+    let lock = appdir.join(LOCK_RELATIVE);
+    let saved = fs::read(&lock).unwrap();
+    let mut thin: Value = serde_json::from_slice(&saved).unwrap();
+    thin["artifacts"].as_array_mut().unwrap().remove(1);
+    let thin = serde_json::to_vec(&thin).unwrap();
+    put(&lock, &thin);
+    let mut thin_identity = identity.clone();
+    thin_identity.insert("lock_sha256".into(), json!(sha(&thin)));
+    assert!(err(verify_lock_and_host(&appdir, &thin_identity, &host)).contains("incomplete"));
+    put(&lock, &saved);
+    // Any tools/ application runtime is stale.
+    put(
+        &appdir
+            .join(APP_ROOT_RELATIVE)
+            .join("tools/blender-patched/blender"),
+        b"x",
     );
-    let complete = marker["patch_inputs"].clone();
-    for omitted in [
-        "blender_patches/apply_statusbar_height.rs",
-        "blender_patches/apply_window_overlay.rs",
-        "launch/narwhal3d_window_icons.json",
-        "native/host_core/src/scene.rs",
-        "blender_patches/native_painter/bpy_narwhal_painter.cc",
-    ] {
-        let kept: Vec<Value> = complete
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|i| i["path"] != json!(omitted))
-            .cloned()
-            .collect();
-        let pairs: Vec<(String, String)> = kept
-            .iter()
-            .map(|i| {
-                (
-                    i["path"].as_str().unwrap().into(),
-                    i["sha256"].as_str().unwrap().into(),
-                )
-            })
-            .collect();
-        marker["patch_inputs"] = json!(kept);
-        marker["patch_aggregate_sha256"] = json!(patch_aggregate(&pairs));
-        identity.insert(
-            "runtime_patch_aggregate_sha256".into(),
-            marker["patch_aggregate_sha256"].clone(),
-        );
-        write_marker(&marker);
-        assert!(
-            err(verify_lock_and_markers(&appdir, &identity, &host)).contains("patch input list"),
-            "{omitted}"
-        );
-    }
-    marker["patch_inputs"] = complete;
-    let pairs: Vec<(String, String)> = sorted_patch_inputs()
-        .into_iter()
-        .map(|n| (n.to_string(), sha(n.as_bytes())))
-        .collect();
-    marker["patch_aggregate_sha256"] = json!(patch_aggregate(&pairs));
-    identity.insert(
-        "runtime_patch_aggregate_sha256".into(),
-        marker["patch_aggregate_sha256"].clone(),
-    );
-    write_marker(&marker);
-    verify_lock_and_markers(&appdir, &identity, &host).unwrap();
-    put(&runtime.join(".narwhal3d-artifact.json"), b"{}");
-    assert!(err(verify_lock_and_markers(&appdir, &identity, &host)).contains("official"));
+    assert!(err(verify_lock_and_host(&appdir, &identity, &host)).contains("tools/"));
 }
 fn on_path_for_test(program: &str) -> Option<PathBuf> {
     std::env::var_os("PATH").and_then(|paths| {
@@ -1458,41 +1240,15 @@ fn on_path_for_test(program: &str) -> Option<PathBuf> {
     })
 }
 
-#[test]
-fn assembler_patch_provenance_matches_the_verifier_aggregate() {
-    let dir = scratch();
-    for name in PATCH_INPUTS {
-        put(&dir.0.join(name), name.as_bytes());
-    }
-    let (records, aggregate) = expected_patch_provenance(&dir.0).unwrap();
-    let pairs: Vec<(String, String)> = records
-        .iter()
-        .map(|r| {
-            (
-                r["path"].as_str().unwrap().into(),
-                r["sha256"].as_str().unwrap().into(),
-            )
-        })
-        .collect();
-    assert_eq!(
-        pairs.iter().map(|p| p.0.as_str()).collect::<Vec<_>>(),
-        sorted_patch_inputs()
-    );
-    assert_eq!(aggregate, patch_aggregate(&pairs));
-    fs::remove_file(dir.0.join(PATCH_INPUTS[3])).unwrap();
-    err(expected_patch_provenance(&dir.0));
-}
-
 // --------------------------------------------------------- staging/assembly
 
 #[test]
 fn staging_copies_both_slots_licenses_pdf_and_exact_save_helper() {
     let dir = scratch();
     let root = &dir.0;
-    let (app, source, runtime, native, exact, pdf) = (
+    let (app, source, native, exact, pdf) = (
         root.join("app"),
         root.join("source"),
-        root.join("runtime"),
         root.join("native"),
         root.join("exact-save"),
         root.join("pdf-renderer"),
@@ -1502,7 +1258,6 @@ fn staging_copies_both_slots_licenses_pdf_and_exact_save_helper() {
         &source.join("native/application_core/OPENNURBS_LICENSE"),
         b"maintained license",
     );
-    put(&runtime.join("blender"), b"runtime");
     for name in NATIVE_COMPONENTS {
         put(&native.join(name), name.as_bytes());
     }
@@ -1513,7 +1268,6 @@ fn staging_copies_both_slots_licenses_pdf_and_exact_save_helper() {
     let inputs = StageInputs {
         source_root: &source,
         app_root: &app,
-        runtime_dir: &runtime,
         native_dir: &native,
         exact_save_dir: &exact,
         pdf_dir: &pdf,
@@ -1541,10 +1295,8 @@ fn staging_copies_both_slots_licenses_pdf_and_exact_save_helper() {
         fs::read(app.join("licenses/application_core-OPENNURBS.txt")).unwrap(),
         b"maintained license"
     );
-    assert_eq!(
-        fs::read(app.join(RUNTIME_RELATIVE).join("blender")).unwrap(),
-        b"runtime"
-    );
+    // No application runtime is staged beside the native host.
+    assert!(!app.join("tools").exists());
     for name in NATIVE_COMPONENTS {
         assert_eq!(
             fs::read(app.join(NATIVE_COMPONENT_RELATIVE).join(name)).unwrap(),
@@ -1585,7 +1337,7 @@ fn staging_copies_both_slots_licenses_pdf_and_exact_save_helper() {
 }
 
 #[test]
-fn snapshot_sdk_is_refused_before_any_side_effect() {
+fn invalid_assembly_is_refused_before_any_side_effect() {
     struct Forbidden;
     impl Host for Forbidden {
         fn run(&self, _: &[String], _: Option<&Path>, _: Option<&Env>, _: u64) -> R<Out> {
@@ -1598,9 +1350,6 @@ fn snapshot_sdk_is_refused_before_any_side_effect() {
         source_revision: "a".repeat(40),
         source_date_epoch: 1,
         source_root: dir.0.clone(),
-        sdk_source: "snapshot".into(),
-        sdk_build: dir.0.join("sdk"),
-        runtime_dir: dir.0.join("runtime"),
         native_components_dir: dir.0.join("native"),
         native_host_bundle: dir.0.join("host"),
         pdf_renderer_dir: dir.0.join("pdf"),
@@ -1611,7 +1360,8 @@ fn snapshot_sdk_is_refused_before_any_side_effect() {
         appimage_runtime: dir.0.join("rt"),
         output_dir: dir.0.join("out"),
     };
-    assert!(err(assemble(&args, &Forbidden)).contains("snapshot SDK is not release-qualified"));
+    // No lock: refused before any program runs or any output exists.
+    assert!(err(assemble(&args, &Forbidden)).contains("artifact lock"));
     assert!(!dir.0.join("out").exists());
     for (version, revision) in [
         ("0.5.0", "a".repeat(40)),
@@ -1621,13 +1371,17 @@ fn snapshot_sdk_is_refused_before_any_side_effect() {
         let bad = AssembleArgs {
             version: version.into(),
             source_revision: revision,
-            sdk_source: "stock".into(),
             ..args.clone_paths()
         };
         err(assemble(&bad, &Forbidden));
     }
     let parsed = parse_assemble(&["--version".into(), "0.4.1".into()]);
     assert!(err(parsed).contains("required arguments missing"));
+    // The retired runtime and SDK inputs are no longer accepted.
+    for retired in ["--runtime-dir", "--sdk-build", "--sdk-source"] {
+        let parsed = parse_assemble(&[retired.into(), "x".into()]);
+        assert!(err(parsed).contains("unknown argument"), "{retired}");
+    }
 }
 impl AssembleArgs {
     fn clone_paths(&self) -> AssembleArgs {
@@ -1636,9 +1390,6 @@ impl AssembleArgs {
             source_revision: self.source_revision.clone(),
             source_date_epoch: self.source_date_epoch,
             source_root: self.source_root.clone(),
-            sdk_source: self.sdk_source.clone(),
-            sdk_build: self.sdk_build.clone(),
-            runtime_dir: self.runtime_dir.clone(),
             native_components_dir: self.native_components_dir.clone(),
             native_host_bundle: self.native_host_bundle.clone(),
             pdf_renderer_dir: self.pdf_renderer_dir.clone(),
@@ -2417,43 +2168,6 @@ fn repo_source_launch_resolves_current_native_cores() {
 #[test]
 fn repo_package_completeness_and_builder_component_set() {
     let root = repo_root();
-    for (source, names) in [
-        ("native_document.py", &["narwhal-document-core"][..]),
-        (
-            "native_document_session.py",
-            &["narwhal_application_core", "narwhal_session_abi"],
-        ),
-        ("native_cdr.py", &["narwhal_cdr_core"]),
-        ("native_geometry.py", &["narwhal_geometry_core"]),
-        ("native_platform.py", &["narwhal_platform_core"]),
-        ("native_pure.py", &["narwhal_pure_core"]),
-        ("native_selection.py", &["narwhal_selection_core"]),
-        ("embedded_cdr.py", &["narwhal-cdr-multiversion"]),
-        ("converter_process.py", &["narwhal-converter-supervisor"]),
-        (
-            "ai_assistant.py",
-            &["libnarwhal_automation.so", "narwhal_automation.dll"],
-        ),
-        (
-            "native_library.py",
-            &[
-                "narwhal-library-core",
-                "narwhal-library-core.exe",
-                "runtime",
-            ],
-        ),
-        (
-            "trace_picture.py",
-            &[
-                "narwhal-picture-trace",
-                "narwhal-picture-trace.exe",
-                "runtime",
-            ],
-        ),
-    ] {
-        let text = fs::read_to_string(root.join("narwhal3d").join(source)).unwrap();
-        assert!(names.iter().all(|n| text.contains(n)), "{source}");
-    }
     let windows = fs::read_to_string(root.join("packaging/windows/narwhal3d_launcher.c")).unwrap();
     assert!(
         windows.contains("narwhal-welcome.exe") && windows.contains("launch_program = welcome")
@@ -2508,20 +2222,14 @@ fn repo_no_generated_native_binaries_are_committed() {
 }
 
 #[test]
-fn repo_geometry_manifest_requires_current_sources_and_join_semantics() {
+fn repo_geometry_manifest_requires_current_sources_and_the_host_preflight() {
     let root = repo_root();
-    let metadata = geometry_artifact_receipt::dispatch(&json!({"action": "metadata"})).unwrap();
     let inputs = geometry_artifact_receipt::dispatch(
         &json!({"action": "inventory", "geometry_root": root.to_string_lossy()}),
     )
     .unwrap();
-    let cap = json!({"suite": "exact Cap startup", "exact_faces": 3, "closed": true,
-        "recipe_verified": true, "supervised": true, "shifted_cone": true});
-    let join = json!({"suite": "exact Join startup", "exact_faces": 3, "closed": true,
-        "operand_count": 3, "recipe_verified": true});
-    let probe = json!({"abi": 4, "capabilities": 8191, "exports": metadata["exports"],
-        "join_semantics": join, "cap_semantics": cap});
-    let record = json!({"source_inputs": inputs, "geometry_core": probe});
+    // The exact kernel evidence is the packaged native host's own preflight.
+    let record = json!({"source_inputs": inputs, "native_host_preflight": HOST_PREFLIGHT_PASSED});
     let check = |record: &Value| {
         verify_geometry_core_manifest(
             &json!({"libnarwhal_geometry_core.so": record}),
@@ -2530,30 +2238,17 @@ fn repo_geometry_manifest_requires_current_sources_and_join_semantics() {
         )
     };
     check(&record).unwrap();
-    for key in ["source_inputs", "geometry_core"] {
+    for key in ["source_inputs", "native_host_preflight"] {
         let mut damaged = record.clone();
         damaged.as_object_mut().unwrap().remove(key);
         err(check(&damaged));
     }
-    for (path, value) in [
-        (
-            &["geometry_core", "cap_semantics", "shifted_cone"][..],
-            json!(false),
-        ),
-        (&["geometry_core", "capabilities"], json!(511)),
-        (
-            &["geometry_core", "join_semantics", "operand_count"],
-            json!(2),
-        ),
-    ] {
-        let mut damaged = record.clone();
-        let mut slot = &mut damaged;
-        for key in path {
-            slot = &mut slot[*key];
-        }
-        *slot = value;
-        err(check(&damaged));
-    }
+    let mut damaged = record.clone();
+    damaged["native_host_preflight"] = json!("[narwhal3d] Cannot start");
+    err(check(&damaged));
+    let mut damaged = record;
+    damaged["source_inputs"] = json!([]);
+    err(check(&damaged));
 }
 
 #[test]
@@ -2595,14 +2290,15 @@ fn put_native_host(app_root: &Path) {
     use crate::linux_native_host as h;
     let root = app_root.join(h::HOST_ROOT_RELATIVE);
     let host = root.join(h::HOST);
-    put(
-        &host,
-        &fake_elf(
+    put(&host, &{
+        let mut bytes = fake_elf(
             &["libnarwhal_geometry_core.so", "libTKernel.so"],
             Some(h::HOST_RUNPATH),
             None,
-        ),
-    );
+        );
+        bytes.extend_from_slice(HOST_BUILD_FEATURES_MARKER.as_bytes());
+        bytes
+    });
     fs::set_permissions(&host, fs::Permissions::from_mode(0o755)).unwrap();
     put(
         &root.join(h::GEOMETRY),
