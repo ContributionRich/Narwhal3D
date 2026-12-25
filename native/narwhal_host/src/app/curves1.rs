@@ -1,5 +1,6 @@
 //! Curve tools the host runs itself: Points, Lines, EvaluatePt, CloseCrv, MatchCrvDir,
-//! InsertKnot, InsertKink (#1209), ExtractSubCrv (#1206) and JoinCopy.
+//! InsertKnot, InsertControlPoint (#1290), InsertKink (#1209), ExtractSubCrv (#1206) and
+//! JoinCopy.
 //!
 //! Ported from `narwhal3d/commands.py` (PointsCmd, LinesCmd, EvaluatePtCmd, CloseCrvCmd,
 //! MatchCrvDirCmd, InsertKnotCmd, JoinCopyCmd): the same prompts, options, defaults,
@@ -24,6 +25,7 @@ pub(super) enum Kind {
     CloseCrv,
     MatchCrvDir,
     InsertKnot,
+    InsertControlPoint,
     InsertKink,
     ExtractSubCrv,
     JoinCopy,
@@ -33,13 +35,14 @@ pub(super) enum Kind {
     Dir,
 }
 
-const NAMES: [(&str, Kind); 13] = [
+const NAMES: [(&str, Kind); 14] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
     ("CloseCrv", Kind::CloseCrv),
     ("MatchCrvDir", Kind::MatchCrvDir),
     ("InsertKnot", Kind::InsertKnot),
+    ("InsertControlPoint", Kind::InsertControlPoint),
     ("InsertKink", Kind::InsertKink),
     ("ExtractSubCrv", Kind::ExtractSubCrv),
     ("JoinCopy", Kind::JoinCopy),
@@ -67,8 +70,8 @@ pub(super) struct EvaluateOptions {
 pub(super) struct Running {
     kind: Kind,
     points: Vec<P3>,
-    /// MatchCrvDir: the curve to match (step 1 done). InsertKnot, InsertKink,
-    /// ExtractSubCrv: the curve.
+    /// MatchCrvDir: the curve to match (step 1 done). InsertKnot, InsertControlPoint,
+    /// InsertKink, ExtractSubCrv: the curve.
     first: Option<hd::Id>,
     /// ExtractSubCrv: the parameter where the part starts.
     from: Option<f64>,
@@ -247,6 +250,40 @@ pub(super) fn insert_knot(c: &NurbsCurve, t: f64) -> Option<NurbsCurve> {
         cvs: out,
         rational: c.rational,
     })
+}
+
+/// The parameter where the curve is drawn nearest to pixel (`x`, `y`), or `None` when it
+/// passes no closer than the curve pick radius.
+fn under_cursor(cam: &crate::camera::Camera, c: &NurbsCurve, x: f64, y: f64) -> Option<f64> {
+    /// Samples per knot span to find the nearest stretch of the curve.
+    const PER_SPAN: usize = 32;
+    let n = nurbs(c)?;
+    let (t0, t1) = n.domain();
+    let away = |t: f64| {
+        crate::snap::project(cam, n.point(t))
+            .map_or(f64::INFINITY, |(px, py)| (px - x).hypot(py - y))
+    };
+    let mut ts = vec![t0];
+    for w in c.knots.windows(2) {
+        let (a, b) = (w[0].max(t0), w[1].min(t1));
+        if b > a {
+            ts.extend((1..=PER_SPAN).map(|i| a + (b - a) * i as f64 / PER_SPAN as f64));
+        }
+    }
+    let k = (0..ts.len()).min_by(|&i, &j| away(ts[i]).total_cmp(&away(ts[j])))?;
+    let (mut lo, mut hi) = (ts[k.saturating_sub(1)], ts[(k + 1).min(ts.len() - 1)]);
+    for _ in 0..80 {
+        let (a, b) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+        if away(a) <= away(b) {
+            hi = b;
+        } else {
+            lo = a;
+        }
+    }
+    let t = [ts[k], (lo + hi) / 2.0]
+        .into_iter()
+        .min_by(|a, b| away(*a).total_cmp(&away(*b)))?;
+    (away(t) <= crate::pick::CURVE_PICK_PX).then_some(t)
 }
 
 /// Python `_direction_samples`: open curves 33 points start to end, closed 64 as a loop.
@@ -449,7 +486,11 @@ impl Kind {
                 "Point on curve to add knot. Press Enter when done:"
             }
             Kind::InsertKnot => "Select curve or surface for knot insertion:",
-            // NEW (OURS prompts, #1209).
+            // NEW (OURS prompts, #1290 and #1209).
+            Kind::InsertControlPoint if r.first.is_some() => {
+                "Point on curve to add control point. Press Enter when done:"
+            }
+            Kind::InsertControlPoint => "Select curve for control point insertion:",
             Kind::InsertKink if r.first.is_some() => {
                 "Point on curve to add kink. Press Enter when done:"
             }
@@ -480,12 +521,16 @@ impl Kind {
                 .map_or(super::dir::SHOW_PROMPT, |d| d.prompt()),
         }
     }
+    /// The tools that take one curve, then points on it.
+    fn picks_on_curve(self) -> bool {
+        matches!(
+            self,
+            Kind::InsertKnot | Kind::InsertControlPoint | Kind::InsertKink
+        )
+    }
     fn wants_points(self, r: &Running) -> bool {
         matches!(self, Kind::Points | Kind::Lines | Kind::EvaluatePt)
-            || (matches!(
-                self,
-                Kind::InsertKnot | Kind::InsertKink | Kind::ExtractSubCrv
-            ) && r.first.is_some())
+            || ((self.picks_on_curve() || self == Kind::ExtractSubCrv) && r.first.is_some())
             || (self == Kind::Distribute && r.first.is_some() && !r.asking_spacing)
             || (matches!(self, Kind::Radius | Kind::Diameter)
                 && (!r.select_curve || r.limit.is_some()))
@@ -532,8 +577,8 @@ fn yes(value: Option<String>, current: bool) -> Option<bool> {
     }
 }
 
-/// The curve tool typed in full. InsertKink (#1209) has no catalog row, so without this
-/// Tab would hand the name to the catalog, whose fuzzy match is `InsertKnot`.
+/// The curve tool typed in full. InsertControlPoint (#1290) and InsertKink (#1209) have no
+/// catalog row, so without this Tab would hand the name to the catalog, whose fuzzy match is `InsertKnot`.
 pub(super) fn exact_name(typed: &str) -> Option<&'static str> {
     let word = typed.trim().trim_start_matches(['_', '-']);
     NAMES
@@ -581,7 +626,7 @@ impl App {
             // preselect_names = 1: a preselection answers the object step at once.
             Kind::CloseCrv if !ids.is_empty() => return Some(self.close_curves(&r, &ids)),
             Kind::JoinCopy if !ids.is_empty() => return Some(self.join_copy(&ids)),
-            Kind::InsertKnot | Kind::InsertKink if !ids.is_empty() => r.first = Some(ids[0]),
+            k if k.picks_on_curve() && !ids.is_empty() => r.first = Some(ids[0]),
             Kind::ExtractSubCrv if !ids.is_empty() => {
                 self.crv_tool = Some(r);
                 return Some(self.extract_from(ids[0]));
@@ -679,6 +724,9 @@ impl App {
     /// A viewport click: a point for the point steps, else an object for the set steps.
     pub(super) fn curve_tool_click(&mut self, x: f64, y: f64) -> Changed {
         let r = self.crv_tool.as_ref().expect("running");
+        if let (Kind::InsertControlPoint, Some(id)) = (r.kind, r.first) {
+            return self.insert_control_point_click(id, x, y);
+        }
         if r.kind.wants_points(r) {
             return match self.snapped(x, y) {
                 Some(s) => {
@@ -696,10 +744,9 @@ impl App {
         if r.kind == Kind::Dir {
             return self.dir_click(k);
         }
-        let single = matches!(
-            r.kind,
-            Kind::InsertKnot | Kind::InsertKink | Kind::ExtractSubCrv
-        ) || (r.kind == Kind::MatchCrvDir && r.first.is_none());
+        let single = r.kind.picks_on_curve()
+            || r.kind == Kind::ExtractSubCrv
+            || (r.kind == Kind::MatchCrvDir && r.first.is_none());
         if single {
             let id = hd::Id(self.scene.doc.objects[k as usize].id);
             return self.curve_tool_objects(vec![id]);
@@ -785,6 +832,10 @@ impl App {
                 let id = r.first.expect("curve chosen");
                 self.insert_knots_at(id, Some(q))
             }
+            Kind::InsertControlPoint => {
+                let id = r.first.expect("curve chosen");
+                self.insert_control_point_near(id, q)
+            }
             Kind::InsertKink => {
                 let id = r.first.expect("curve chosen");
                 self.insert_kink_at(id, q)
@@ -864,7 +915,7 @@ impl App {
                 quiet()
             }
             Kind::ExtractSubCrv => self.extract_from(ids[0]),
-            Kind::InsertKnot | Kind::InsertKink => {
+            Kind::InsertKnot | Kind::InsertControlPoint | Kind::InsertKink => {
                 r.first = Some(ids[0]);
                 self.scene.selected.clear();
                 if r.midpoints {
@@ -942,7 +993,7 @@ impl App {
                 Kind::EvaluatePt | Kind::Radius | Kind::Diameter if r.reported > 0 => {
                     self.curve_tool_end(String::new(), false)
                 }
-                Kind::InsertKnot | Kind::InsertKink => self.curve_tool_end(String::new(), false),
+                k if k.picks_on_curve() => self.curve_tool_end(String::new(), false),
                 _ => self.curve_tool_cancel(),
             };
         }
@@ -1494,6 +1545,140 @@ impl App {
             .join(", ");
         let s = if params.len() != 1 { "s" } else { "" };
         self.curve_tool_say(format!("{name}: knot{s} inserted at {shown}"), out != c)
+    }
+
+    /// InsertControlPoint's curve, or the refusal.
+    fn control_point_curve(&self, id: hd::Id) -> Result<NurbsCurve, String> {
+        let name = self.label_of(id);
+        match self.geometry_of(id) {
+            Some(Geometry::Curve(c)) if nurbs(&c).is_some() => Ok(c),
+            None => Err(format!("No object named '{name}'")),
+            _ => Err(format!(
+                "InsertControlPoint: '{name}' is not a curve; nothing changed"
+            )),
+        }
+    }
+
+    /// A click while InsertControlPoint waits for a point: the point of the curve under the
+    /// cursor. An object snap that found a point of the curve gives that point exactly.
+    fn insert_control_point_click(&mut self, id: hd::Id, x: f64, y: f64) -> Changed {
+        let c = match self.control_point_curve(id) {
+            Ok(c) => c,
+            Err(e) => return self.curve_tool_end(e, false),
+        };
+        let n = nurbs(&c).expect("checked");
+        if let Some(s) = self.snapped(x, y).filter(|s| s.kind.is_some()) {
+            let hit = narwhal_pure_core::nearest::search(&n, s.point, is_closed(&c));
+            if hit.distance <= self.model_tolerance() {
+                return self.insert_control_point_near(id, s.point);
+            }
+        }
+        let Some(cam) = self.view_camera(x, y) else {
+            return Changed::default();
+        };
+        match under_cursor(cam, &c, x, y) {
+            Some(t) => {
+                let at = n.point(t);
+                self.hud
+                    .cmd
+                    .message(format!("> {}", super::world_pick_text(at)));
+                self.insert_control_point_at(id, &c, t)
+            }
+            None => self.off_curve(id),
+        }
+    }
+
+    /// InsertControlPoint at a point given by its coordinates, which must lie on the curve
+    /// within the document tolerance.
+    fn insert_control_point_near(&mut self, id: hd::Id, at: P3) -> Changed {
+        let c = match self.control_point_curve(id) {
+            Ok(c) => c,
+            Err(e) => return self.curve_tool_end(e, false),
+        };
+        let n = nurbs(&c).expect("checked");
+        let hit = narwhal_pure_core::nearest::search(&n, at, is_closed(&c));
+        // The slack covers the rounding of the search, not of the point.
+        if hit.distance > self.model_tolerance() + 1e-9 {
+            return self.off_curve(id);
+        }
+        self.insert_control_point_at(id, &c, hit.t)
+    }
+
+    fn off_curve(&mut self, id: hd::Id) -> Changed {
+        let name = self.label_of(id);
+        self.curve_tool_say(
+            format!("InsertControlPoint: that point is not on '{name}'; nothing changed"),
+            false,
+        )
+    }
+
+    /// The document's absolute tolerance.
+    fn model_tolerance(&self) -> f64 {
+        self.history
+            .authority
+            .as_ref()
+            .map_or(crate::commands::DOCUMENT_TOLERANCE, |a| a.doc.units().1)
+    }
+
+    /// InsertControlPoint (#1290): one more knot at `t`, exactly
+    /// (`narwhal_pure_core::nurbs_kinks::insert_control_point`), as ONE Undo record; the loop
+    /// then asks for the next point. An end of the curve, or a corner that cannot take
+    /// another control point, is reported and changes nothing.
+    fn insert_control_point_at(&mut self, id: hd::Id, c: &NurbsCurve, t: f64) -> Changed {
+        use narwhal_pure_core::nurbs_kinks::{insert_control_point, InsertedKink};
+        let name = self.label_of(id);
+        let shown = narwhal_pure_core::coords_message::py_format_g;
+        let (t, out) = match insert_control_point(c.order, &c.knots, &c.cvs, c.rational, t) {
+            Some(InsertedKink::Inserted { t, knots, cvs }) => (
+                t,
+                NurbsCurve {
+                    knots,
+                    cvs,
+                    ..c.clone()
+                },
+            ),
+            Some(InsertedKink::AlreadySharp(t)) => {
+                return self.curve_tool_say(
+                    format!(
+                        "{name}: already passes through a control point at {}; nothing changed",
+                        shown(t)
+                    ),
+                    false,
+                )
+            }
+            Some(InsertedKink::AtEnd(_)) => {
+                return self.curve_tool_say(
+                    format!(
+                        "{name}: a control point cannot go at the end of the curve; \
+                         nothing changed"
+                    ),
+                    false,
+                )
+            }
+            None => {
+                return self.curve_tool_end(
+                    format!("InsertControlPoint: '{name}' has invalid curve data; nothing changed"),
+                    false,
+                )
+            }
+        };
+        let count = out.cvs.len() / 4;
+        let display = self.display_name(id).expect("listed");
+        let r = self.history.modify(&mut self.scene.doc, &[display], |g| {
+            *g = Geometry::Curve(out.clone());
+            Ok(())
+        });
+        self.scene.rebuild();
+        if let Err(e) = r {
+            return self.curve_tool_end(format!("InsertControlPoint: {e}"), false);
+        }
+        self.curve_tool_say(
+            format!(
+                "{name}: control point inserted at {}; {count} control points",
+                shown(t)
+            ),
+            true,
+        )
     }
 
     /// InsertKink (#1209): the knot closest to `at` raised to full multiplicity, exactly
@@ -2294,6 +2479,121 @@ mod tests {
         assert!(a.crv_tool.is_none());
         typed(&mut a, "Undo\n");
         assert_eq!(curve(&a, 0).cvs.len() / 4, 10, "one Undo per insertion");
+    }
+
+    /// InsertControlPoint (#1290): one control point more, the same shape, and one Undo
+    /// brings back the exact original.
+    #[test]
+    fn insert_control_point_keeps_the_shape_and_one_undo_restores_it() {
+        assert!(
+            hd::opennurbs_available(),
+            "this test needs the openNURBS document and must not skip"
+        );
+        let mut a = app();
+        typed(&mut a, "Curve\n0,0,0\n0,6,0\n6,6,0\n6,0,0\n\n");
+        let before = curve(&a, 0);
+        assert_eq!((before.order, before.cvs.len() / 4), (4, 4));
+        let id = a.scene.doc.objects[0].id_string();
+        typed(&mut a, "InsertControlPoint\n");
+        assert!(said(&a, "Select curve for control point insertion:"));
+        typed(&mut a, &format!("{id}\n"));
+        assert!(said(
+            &a,
+            "Point on curve to add control point. Press Enter when done:"
+        ));
+        typed(&mut a, "3,4.5,0\n");
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(t.contains(": control point inserted at "), "{t}");
+        assert!(t.contains("; 5 control points"), "{t}");
+        let after = curve(&a, 0);
+        // By hand: the middle of the arch splits each leg of its polygon in half.
+        let want = [[0., 0.], [0., 3.], [3., 6.], [6., 3.], [6., 0.]];
+        assert_eq!(after.cvs.len() / 4, want.len(), "{t}");
+        for (cv, p) in after.cvs.chunks(4).zip(want) {
+            assert!(
+                dist([cv[0], cv[1], cv[2]], [p[0], p[1], 0.]) < 1e-6,
+                "{cv:?}"
+            );
+        }
+        let (n0, n1) = (nurbs(&before).unwrap(), nurbs(&after).unwrap());
+        assert_eq!(n0.domain(), n1.domain());
+        let (t0, t1) = n0.domain();
+        for i in 0..200 {
+            let s = t0 + (t1 - t0) * f64::from(i) / 199.0;
+            assert!(
+                dist(n0.point(s), n1.point(s)) < 1e-9,
+                "shape changed at {s}"
+            );
+        }
+        typed(&mut a, "\n");
+        assert!(a.crv_tool.is_none());
+        typed(&mut a, "Undo\n");
+        assert_eq!(curve(&a, 0), before, "one Undo, the exact original");
+    }
+
+    /// Off the curve, beyond its ends, at an end and at a corner: each is named, nothing
+    /// changes, and the command goes on.
+    #[test]
+    fn insert_control_point_refuses_points_that_cannot_take_one() {
+        assert!(
+            hd::opennurbs_available(),
+            "this test needs the openNURBS document and must not skip"
+        );
+        let mut a = app();
+        typed(&mut a, "Polyline\n0,0,0\n6,0,0\n6,6,0\n\n");
+        let before = curve(&a, 0);
+        let id = a.scene.doc.objects[0].id_string();
+        typed(&mut a, &format!("InsertControlPoint\n{id}\n"));
+        for (point, message) in [
+            ("3,0.1,0", "InsertControlPoint: that point is not on '"),
+            ("-1,0,0", "InsertControlPoint: that point is not on '"),
+            ("0,0,0", "a control point cannot go at the end of the curve"),
+            ("6,0,0", "already passes through a control point at "),
+        ] {
+            let seen = a.hud.cmd.transcript().len();
+            typed(&mut a, &format!("{point}\n"));
+            let t = a.hud.cmd.transcript()[seen..].join("\n");
+            assert!(t.contains(message), "{point}: {t}");
+            assert!(t.contains("nothing changed"), "{point}: {t}");
+            assert_eq!(curve(&a, 0), before, "{point}");
+            assert!(a.crv_tool.is_some(), "{point}: the command goes on");
+        }
+        typed(&mut a, "3,0,0\n");
+        assert_eq!(curve(&a, 0).cvs.len(), before.cvs.len() + 4);
+    }
+
+    #[test]
+    fn insert_control_point_refuses_an_object_that_is_not_a_curve() {
+        let mut a = app();
+        typed(&mut a, "Point\n1,2,0\n");
+        let id = a.scene.doc.objects[0].id_string();
+        typed(&mut a, &format!("InsertControlPoint\n{id}\n1,2,0\n"));
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(t.contains("is not a curve; nothing changed"), "{t}");
+        assert!(a.crv_tool.is_none());
+    }
+
+    /// A click takes the point of the curve under the cursor, also for a curve above the
+    /// construction plane; a click away from the curve is refused.
+    #[test]
+    fn insert_control_point_click_takes_the_curve_under_the_cursor() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,3\n8,2,5\n");
+        let before = curve(&a, 0);
+        let id = a.scene.doc.objects[0].id_string();
+        typed(&mut a, &format!("InsertControlPoint\n{id}\n"));
+        // 0.3 along: between the samples of the first search.
+        let at = [2.4, 0.6, 3.6];
+        let (x, y) = crate::snap::project(a.scene.camera(), at).unwrap();
+        a.click(x, y + 40.0);
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(t.contains("that point is not on '"), "{t}");
+        assert_eq!(curve(&a, 0), before);
+        a.click(x, y);
+        let after = curve(&a, 0);
+        assert_eq!(after.cvs.len() / 4, 3, "{:?}", a.hud.cmd.transcript());
+        let cv = &after.cvs[4..8];
+        assert!(dist([cv[0], cv[1], cv[2]], at) < 1e-6, "{cv:?}");
     }
 
     /// InsertKink (#1209): a smooth cubic arch gets a control point of its own where it was
