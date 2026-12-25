@@ -170,6 +170,9 @@ pub enum CommandId {
     BooleanSplit = 96,
     /// OURS: the closed solids that surfaces and polysurfaces enclose.
     CreateSolid = 97,
+    /// OURS: objects placed rigidly on a surface at a picked point, framed by the exact
+    /// surface point, outward normal and U direction there.
+    OrientOnSrf = 100,
 }
 
 impl CommandId {
@@ -267,6 +270,7 @@ impl CommandId {
             95 => Some(Self::MakeNonPeriodic),
             96 => Some(Self::BooleanSplit),
             97 => Some(Self::CreateSolid),
+            100 => Some(Self::OrientOnSrf),
             _ => None,
         }
     }
@@ -987,7 +991,8 @@ impl CommandId {
             | Self::MoveEdge
             | Self::Sweep2
             | Self::BooleanSplit
-            | Self::CreateSolid) => surface_cmds::descriptor(c),
+            | Self::CreateSolid
+            | Self::OrientOnSrf) => surface_cmds::descriptor(c),
             c @ (Self::Curve
             | Self::CurveThroughPt
             | Self::CurveThroughPolyline
@@ -1531,6 +1536,11 @@ pub enum EffectKind {
     /// CreateSolid (OURS): `nc_session_effect_names` gives the bounding surfaces and
     /// polysurfaces; APPLIED text = the solids made.
     CreateSolid = 93,
+    /// OrientOnSrf (OURS): `nc_session_effect_names` gives the objects to place then the
+    /// target surface (`SurfaceRequest::sections`); the points are `[_, _, flags]`, the
+    /// CPlane normal, then the two reference points and the target pick. APPLIED text =
+    /// the objects placed.
+    OrientOnSrf = 100,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -3302,7 +3312,8 @@ impl Session {
                         | CommandId::MoveEdge
                         | CommandId::Sweep2
                         | CommandId::BooleanSplit
-                        | CommandId::CreateSolid),
+                        | CommandId::CreateSolid
+                        | CommandId::OrientOnSrf),
                     ) => {
                         match surface_cmds::payload(c, &self.surface, &self.protocol, self.cplane.z)
                         {

@@ -394,6 +394,7 @@ pub const HOST_ONLY: &[CommandId] = &[
     // OURS: a new native command with no registry row.
     CommandId::BooleanSplit,
     CommandId::CreateSolid,
+    CommandId::OrientOnSrf,
 ];
 
 /// Native commands with no catalog row yet and no native-host effect handler. Empty

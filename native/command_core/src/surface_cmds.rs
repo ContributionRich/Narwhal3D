@@ -36,6 +36,10 @@ pub const SURFACE_TO_BOUNDARY: u32 = 128;
 /// MoveFace ToBoundary + DeleteBoundary=Yes: the host deletes the boundary object after
 /// the move (a second history record; see effects_move_parts).
 pub const SURFACE_DELETE_BOUNDARY: u32 = 256;
+/// OrientOnSrf Flip=Yes: the placed objects' up direction is the reversed surface normal.
+pub const SURFACE_FLIP: u32 = 512;
+/// OrientOnSrf Copy=Yes: the placed objects are copies; the originals stay.
+pub const SURFACE_COPY: u32 = 1024;
 
 /// MEASURED `OffsetSrfCmd.FLIP_PROMPT`.
 pub const FLIP_PROMPT: &str = "Select object to flip direction. Press Enter when done:";
@@ -53,7 +57,7 @@ pub const FACE_PICK: &str = "\u{1}face ";
 pub const EDGE_PICK: &str = "\u{1}edge ";
 
 /// Every surface command this module runs, in the brief's order.
-pub const COMMANDS: [CommandId; 17] = [
+pub const COMMANDS: [CommandId; 18] = [
     CommandId::PlanarSrf,
     CommandId::EdgeSrf,
     CommandId::Cap,
@@ -71,6 +75,7 @@ pub const COMMANDS: [CommandId; 17] = [
     CommandId::Sweep2,
     CommandId::BooleanSplit,
     CommandId::CreateSolid,
+    CommandId::OrientOnSrf,
 ];
 
 pub fn is_surface(c: CommandId) -> bool {
@@ -121,7 +126,7 @@ impl SurfaceRequest {
         out.extend(self.point);
         if matches!(
             self.command,
-            CommandId::SrfPt | CommandId::MoveFace | CommandId::MoveEdge
+            CommandId::SrfPt | CommandId::MoveFace | CommandId::MoveEdge | CommandId::OrientOnSrf
         ) {
             out.extend(&self.picks);
         }
@@ -151,6 +156,7 @@ pub fn effect_kind(c: CommandId) -> EffectKind {
         CommandId::Sweep2 => EffectKind::CreateSweep2,
         CommandId::BooleanSplit => EffectKind::BooleanSplit,
         CommandId::CreateSolid => EffectKind::CreateSolid,
+        CommandId::OrientOnSrf => EffectKind::OrientOnSrf,
         _ => EffectKind::OffsetSrf,
     }
 }
@@ -435,6 +441,20 @@ pub fn descriptor(c: CommandId) -> Arc<Descriptor> {
                 )],
                 vec![toggle("DeleteInput", true)],
             ),
+            // OURS: the rigid placement only -- two reference points (origin, then the X
+            // direction; the active CPlane normal is up), the target surface, one target
+            // pick. Flip reverses the normal; Copy keeps the originals.
+            build(
+                "OrientOnSrf",
+                &[
+                    ("Select objects to orient:", ObjectsMulti),
+                    ("Base point:", Point),
+                    ("Reference point for scale and rotation:", Point),
+                    ("Surface to orient on:", ObjectsMulti),
+                    ("Point on surface to orient to:", Point),
+                ],
+                vec![toggle("Flip", false), toggle("Copy", true)],
+            ),
         ]
     });
     let i = COMMANDS.iter().position(|x| *x == c).unwrap_or(0);
@@ -606,6 +626,21 @@ pub fn payload(
             r.flags |= bit("MaintainHeight", SURFACE_MAINTAIN_HEIGHT)
                 | bit("RefitRails", SURFACE_REFIT_RAILS);
         }
+        CommandId::OrientOnSrf => {
+            let point = |i: usize| match protocol.args.get(i) {
+                Some(Arg::Point(p)) => Some(*p),
+                _ => None,
+            };
+            let (Some(base), Some(reference), Some(target)) = (point(1), point(2), point(4)) else {
+                return Err("OrientOnSrf: pick the reference points and the target point".into());
+            };
+            r.sections = names_at(protocol, 3);
+            if r.sections.len() != 1 {
+                return Err("OrientOnSrf: select one surface to orient on".into());
+            }
+            r.picks = vec![base, reference, target];
+            r.flags |= bit("Flip", SURFACE_FLIP) | bit("Copy", SURFACE_COPY);
+        }
         CommandId::BooleanSplit => {
             r.sections = names_at(protocol, 1);
             if r.sections.is_empty() {
@@ -695,6 +730,7 @@ pub fn applied_message(r: &SurfaceRequest, text: &str) -> Option<String> {
         CommandId::Cap => format!("Capped: {text}"),
         CommandId::BooleanSplit => format!("Split into {text}"),
         CommandId::CreateSolid => format!("Created solid {text}"),
+        CommandId::OrientOnSrf => format!("Oriented on surface: {text}"),
         // MEASURED `_DupEdgesBase.execute`: the host APPLIES the curve count.
         CommandId::DupEdge | CommandId::DupBorder => format!(
             "Duplicate {} -- {text} curve(s) from the selection",

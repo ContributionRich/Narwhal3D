@@ -121,6 +121,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("OptionsImport", "Import aliases from a text file (Alias scope only)."),
     ("Orient", "Move, rotate (and optionally scale) objects from two reference points to two target points."),
     ("Orient3Pt", "Orient objects from three reference points to three target points."),
+    ("OrientOnSrf", "Place objects on a surface: two reference points onto the exact surface point, normal and U direction at a pick."),
     ("Ortho", "Toggle ortho: restrict picks to multiples of the ortho angle."),
     ("Osnap", "Show or change the persistent object snaps (stand-in for the reference CAD application's Osnap panel)."),
     ("Parabola", "Draw a parabola by focus/direction/end or vertex/focus/end."),

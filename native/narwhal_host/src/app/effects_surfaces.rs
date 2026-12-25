@@ -274,6 +274,9 @@ impl App {
         if matches!(r.command, CommandId::MoveFace | CommandId::MoveEdge) {
             return self.move_part_effect(r);
         }
+        if r.command == CommandId::OrientOnSrf {
+            return self.orient_on_srf_effect(r);
+        }
         if r.command == CommandId::EdgeSrf {
             // MEASURED commands.py EdgeSrfCmd.execute: non-curves are named first
             // ("EdgeSrf: only curves can be edges (Box1)"), then the count is checked.
