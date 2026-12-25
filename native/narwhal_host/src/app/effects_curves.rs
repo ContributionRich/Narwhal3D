@@ -31,6 +31,7 @@ pub(super) fn handles(effect: &Effect) -> bool {
             | Effect::ArcBlend(_)
             | Effect::ConvertToSingleSpans(_)
             | Effect::MakeNonPeriodic(_)
+            | Effect::MakePeriodic(_)
             | Effect::Rigid { .. }
             | Effect::MarkCurvature { .. }
             | Effect::EvaluateUVPt(_)
@@ -588,6 +589,7 @@ impl App {
             Effect::ArcBlend(request) => self.arc_blend(request),
             Effect::ConvertToSingleSpans(request) => self.convert_to_single_spans(request),
             Effect::MakeNonPeriodic(request) => self.make_nonperiodic(request),
+            Effect::MakePeriodic(request) => self.make_periodic(request),
             Effect::Join(names) => self.join(names),
             Effect::Offset(request) => self.offset(request),
             Effect::Split(request) => self.split(request),
@@ -1492,6 +1494,42 @@ impl App {
             Vec::new()
         };
         self.commit_exact_layered("ConvertToSingleSpans", &remove, made)?;
+        Ok((r.names.len().to_string(), true))
+    }
+
+    /// MakePeriodic (#1288): every named closed curve made periodic (the exact
+    /// periodic curve of the same shape), added in ONE Undo record (each input
+    /// kept unless `DeleteInput` is set, on its own source's layer). APPLIED:
+    /// the number of source curves converted.
+    fn make_periodic(
+        &mut self,
+        r: narwhal_command_core::make_periodic::MakePeriodicRequest,
+    ) -> Result<(String, bool), String> {
+        if r.curves.len() != r.names.len() {
+            return Err("MakePeriodic: one periodic curve per source curve is required".into());
+        }
+        let mut made = Vec::with_capacity(r.curves.len());
+        for (k, name) in r.names.iter().enumerate() {
+            // Each periodic curve goes on its source's own layer.
+            let layer = match self.history.authority.as_ref() {
+                Some(a) => self
+                    .id_named(name)
+                    .ok()
+                    .and_then(|id| a.doc.object(id))
+                    .map(|o| o.attributes.layer),
+                None => None,
+            };
+            let Geometry::Curve(c) = curve_of(&r.curves[k])? else {
+                return Err("MakePeriodic: the output is not one curve".into());
+            };
+            made.push((nurbs(&c)?, layer));
+        }
+        let remove = if r.delete_input {
+            r.names.clone()
+        } else {
+            Vec::new()
+        };
+        self.commit_exact_layered("MakePeriodic", &remove, made)?;
         Ok((r.names.len().to_string(), true))
     }
 
@@ -2812,6 +2850,166 @@ mod tests {
         assert_eq!(a.scene.doc.objects.len(), 2, "one Undo record");
         assert_eq!(names(&a), n);
         assert_eq!((layer_of(&a, 0), layer_of(&a, 1)), (home, second));
+    }
+
+    /// MakePeriodic (#1288): a closed clamped cubic becomes periodic, sampling
+    /// within 1e-9 of the input (the input kept by default), and ONE Undo
+    /// restores the document. With DeleteInput=Yes the input is removed in the
+    /// same Undo record.
+    #[test]
+    fn make_periodic_converts_a_closed_cubic_exactly_and_one_undo_restores() {
+        assert!(
+            narwhal_host_document::opennurbs_available(),
+            "the document authority needs the openNURBS glue; this test must not skip"
+        );
+        let mut a = app();
+        typed(&mut a, "New\n");
+        // A closed clamped cubic: the typed Curve command would read a
+        // repeated closing point as a periodic curve, so the closed
+        // non-periodic form is added exactly as document geometry.
+        // C2 seam (see the pure_core fixture), so an exact periodic form exists.
+        let points: [[f64; 3]; 9] = [
+            [0.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [3.0, 1.0, 0.0],
+            [3.0, 4.0, 0.0],
+            [0.0, 6.0, 0.0],
+            [-3.0, 4.0, 0.0],
+            [-9.0, 1.0, 0.0],
+            [-2.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+        ];
+        let name = a
+            .history
+            .add(
+                &mut a.scene.doc,
+                Geometry::Curve(crate::document::NurbsCurve {
+                    order: 4,
+                    knots: vec![0., 0., 0., 1., 2., 3., 4., 5., 6., 6., 6.],
+                    cvs: points
+                        .iter()
+                        .flat_map(|p| [p[0], p[1], p[2], 1.0])
+                        .collect(),
+                    rational: false,
+                }),
+            )
+            .unwrap();
+        assert_eq!(a.scene.doc.objects.len(), 1, "{:?}", a.hud.cmd.transcript());
+        let Geometry::Curve(before) = a.scene.doc.objects[0].geometry.clone() else {
+            panic!("not a curve")
+        };
+        assert_eq!(before.order, 4, "a cubic");
+        assert_eq!(
+            before.knots,
+            vec![0., 0., 0., 1., 2., 3., 4., 5., 6., 6., 6.]
+        );
+        typed(&mut a, &format!("MakePeriodic\n{name}\n\n"));
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(last(&a).contains("Made 1 curve(s) periodic"), "{t}");
+        assert!(last(&a).contains("input kept"), "{t}");
+        // The input is kept; the periodic curve is a new object.
+        assert_eq!(a.scene.doc.objects.len(), 2, "{t}");
+        assert_eq!(names(&a)[0], name, "the input is kept");
+        let Geometry::Curve(after) = a.scene.doc.objects[1].geometry.clone() else {
+            panic!("not a curve")
+        };
+        // Periodic in openNURBS' sense: the last degree control points repeat
+        // the first degree (in reverse pairing).
+        let n = after.cvs.len() / 4;
+        let p = after.order - 1;
+        for j in 0..p {
+            assert_eq!(
+                &after.cvs[(p - 1 - j) * 4..(p - j) * 4],
+                &after.cvs[(n - 1 - j) * 4..(n - j) * 4],
+                "wrapped control point {j}"
+            );
+        }
+        // Same shape: samples at matching parameters agree within 1e-9.
+        let src = narwhal_pure_core::nearest::Nurbs::new(
+            before.order,
+            &before.knots,
+            &before.cvs,
+            before.rational,
+        )
+        .unwrap();
+        let dst = narwhal_pure_core::nearest::Nurbs::new(
+            after.order,
+            &after.knots,
+            &after.cvs,
+            after.rational,
+        )
+        .unwrap();
+        assert_eq!(dst.domain(), src.domain());
+        let (t0, t1) = src.domain();
+        for i in 0..=100 {
+            let t = t0 + (t1 - t0) * i as f64 / 100.0;
+            let (pa, pb) = (src.point(t), dst.point(t));
+            let d = (0..3).map(|c| (pa[c] - pb[c]).powi(2)).sum::<f64>().sqrt();
+            assert!(d < 1e-9, "at {t}: {pb:?} != {pa:?} (d={d})");
+        }
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 1, "one Undo record");
+        let Geometry::Curve(undone) = &a.scene.doc.objects[0].geometry else {
+            panic!("not a curve")
+        };
+        assert_eq!(undone.cvs, before.cvs, "one Undo restores the curve");
+        assert_eq!(undone.knots, before.knots);
+        assert_eq!(names(&a), vec![name.clone()]);
+        // DeleteInput=Yes removes the source in the same Undo record.
+        typed(&mut a, &format!("MakePeriodic\nDeleteInput\n{name}\n\n"));
+        assert_eq!(a.scene.doc.objects.len(), 1, "{}", last(&a));
+        assert!(!names(&a).contains(&name), "the input is deleted");
+        let Geometry::Curve(made) = &a.scene.doc.objects[0].geometry else {
+            panic!("not a curve")
+        };
+        assert_eq!(made.order, 4, "the periodic curve keeps the degree");
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 1, "one Undo record");
+        assert_eq!(names(&a), vec![name]);
+    }
+
+    /// An open curve is refused by name and left untouched.
+    #[test]
+    fn make_periodic_refuses_an_open_curve_by_name() {
+        assert!(
+            narwhal_host_document::opennurbs_available(),
+            "the document authority needs the openNURBS glue; this test must not skip"
+        );
+        let mut a = app();
+        typed(&mut a, "New\n");
+        typed(&mut a, "Curve\n0,0,0\n1,2,0\n2,-1,0\n3,2,0\n4,0,0\n\n");
+        assert_eq!(a.scene.doc.objects.len(), 1, "{:?}", a.hud.cmd.transcript());
+        let name = names(&a)[0].clone();
+        let Geometry::Curve(before) = a.scene.doc.objects[0].geometry.clone() else {
+            panic!("not a curve")
+        };
+        typed(&mut a, &format!("MakePeriodic\n{name}\n\n"));
+        assert!(last(&a).contains("is open"), "{}", last(&a));
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        assert_eq!(names(&a), vec![name]);
+        let Geometry::Curve(still) = &a.scene.doc.objects[0].geometry else {
+            panic!("not a curve")
+        };
+        assert_eq!(still.cvs, before.cvs, "an open curve is not altered");
+        assert_eq!(still.knots, before.knots);
+    }
+
+    /// A curve already periodic is reported and left untouched.
+    #[test]
+    fn make_periodic_reports_an_already_periodic_curve() {
+        assert!(
+            narwhal_host_document::opennurbs_available(),
+            "the document authority needs the openNURBS glue; this test must not skip"
+        );
+        let mut a = app();
+        typed(&mut a, "New\n");
+        typed(&mut a, "Curve\n0,0,0\n1,0,0\n1,1,0\n0,1,0\nClose\n");
+        assert_eq!(a.scene.doc.objects.len(), 1, "{:?}", a.hud.cmd.transcript());
+        let name = names(&a)[0].clone();
+        typed(&mut a, &format!("MakePeriodic\n{name}\n\n"));
+        assert!(last(&a).contains("already periodic"), "{}", last(&a));
+        assert_eq!(a.scene.doc.objects.len(), 1);
+        assert_eq!(names(&a), vec![name]);
     }
 
     #[test]

@@ -480,6 +480,12 @@ extern "C" {
 #define NC_COMMAND_MESH_BOX 97u /* #1222: quad mesh box from a base rectangle, height and X/Y/Z face counts */
 #define NC_EFFECT_MAKE_NON_PERIODIC 91u
 
+/* MakePeriodic (#1288): select closed curves (DeleteInput option, default No); each
+ * curve's exact NURBS form is fed with nc_session_feed_curve and converted exactly
+ * into a periodic curve of the same shape; CREATE_MAKE_PERIODIC. */
+#define NC_COMMAND_MAKE_PERIODIC 96u /* #1288: make closed non-periodic curves periodic, same shape */
+#define NC_EFFECT_MAKE_PERIODIC 92u
+
 /* CrvDeviation: role 0/1 select first/second curve (option SubCrv), role 2 host feeds
  * both curves via nc_session_feed_curve, role 3 SubCrv picker active, role 4 markers
  * active until Enter. */

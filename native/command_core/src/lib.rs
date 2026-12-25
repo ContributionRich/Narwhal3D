@@ -41,6 +41,7 @@ pub mod join;
 pub mod join_curves_command_v1;
 pub mod layer_commands;
 pub mod make_nonperiodic;
+pub mod make_periodic;
 pub mod match_curve_direction_v1;
 pub mod mesh_box;
 pub mod mesh_sphere;
@@ -1363,6 +1364,7 @@ pub unsafe extern "C" fn nc_session_claim(session: SessionHandle, claim: *mut Cl
             engine::Payload::CreateArcBlend(request) => request.rows()[0],
             engine::Payload::ConvertToSingleSpans(request) => request.rows()[0],
             engine::Payload::MakeNonPeriodic(request) => request.row(),
+            engine::Payload::MakePeriodic(request) => request.rows()[0],
             engine::Payload::CreateArrayLinear(request) => {
                 request.offsets.first().copied().unwrap_or([0.0; 3])
             }

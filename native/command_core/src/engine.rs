@@ -33,6 +33,7 @@ use crate::extrude;
 use crate::fillet;
 use crate::join;
 use crate::make_nonperiodic;
+use crate::make_periodic;
 use crate::offset;
 use crate::pipe;
 use crate::polygon::{self, PolygonState};
@@ -165,6 +166,8 @@ pub enum CommandId {
     MeshSphere = 94,
     /// #1207: a periodic curve as a clamped curve of the same shape.
     MakeNonPeriodic = 95,
+    /// #1288: make a closed non-periodic NURBS curve periodic, same shape.
+    MakePeriodic = 96,
     /// #1222: a quad mesh box with typed face counts.
     MeshBox = 97,
 }
@@ -263,6 +266,7 @@ impl CommandId {
             94 => Some(Self::MeshSphere),
             97 => Some(Self::MeshBox),
             95 => Some(Self::MakeNonPeriodic),
+            96 => Some(Self::MakePeriodic),
             _ => None,
         }
     }
@@ -1005,6 +1009,8 @@ impl CommandId {
             Self::ConvertToSingleSpans => convert_to_single_spans::descriptor(),
             // NEW (#1207): `make_nonperiodic::MakeNonPeriodicState` owns the steps.
             Self::MakeNonPeriodic => make_nonperiodic::descriptor(),
+            // NEW (#1288): `make_periodic::MakePeriodicState` owns the steps.
+            Self::MakePeriodic => make_periodic::descriptor(),
             // MEASURED: commands.py RectangleCmd (#320). Dynamic steps/modes are owned by
             // `rectangle::RectangleState`; the descriptor supplies the canonical option list
             // and initial steps.
@@ -1290,7 +1296,6 @@ pub const RESERVED_COMMAND_IDS: &[(u32, &str)] = &[
     (81, "unassigned"),
     (82, "unassigned"),
     (83, "unassigned"),
-    (96, "MakePeriodic (#1288)"),
 ];
 
 /// Effect kinds reserved alongside [`RESERVED_COMMAND_IDS`]; no session emits one yet.
@@ -1306,7 +1311,6 @@ pub const RESERVED_EFFECT_KINDS: &[(u32, &str)] = &[
     (77, "unassigned"),
     (78, "unassigned"),
     (79, "unassigned"),
-    (92, "MakePeriodic (#1288)"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1482,6 +1486,9 @@ pub enum EffectKind {
     /// One ConvertToSingleSpans run (#1287): names via `nc_session_effect_names`, exact
     /// single-span pieces via `nc_session_effect_curve`; `rows()` carries the piece counts.
     ConvertToSingleSpans = 89,
+    /// One MakePeriodic run (#1288): names via `nc_session_effect_names`, exact
+    /// periodic curves via `nc_session_effect_curve`; `rows()` carries the counts.
+    MakePeriodic = 92,
     /// Surface commands (`surface_cmds`): names = inputs (Sweep1: rail then sections);
     /// points = `SurfaceRequest::rows`. APPLIED text = the created display names.
     CreatePlanarSrf = 55,
@@ -1731,6 +1738,8 @@ pub enum Payload {
     ConvertToSingleSpans(convert_to_single_spans::ConvertToSingleSpansRequest),
     /// The clamped curve for each periodic input.
     MakeNonPeriodic(make_nonperiodic::MakeNonPeriodicRequest),
+    /// One MakePeriodic run: the exact periodic curve per converted source.
+    MakePeriodic(make_periodic::MakePeriodicRequest),
     /// One surface command's exact build (`surface_cmds`).
     Surface(Box<surface_cmds::SurfaceRequest>),
     /// Surface `(u, v)` evaluation request (#979).
@@ -1818,6 +1827,7 @@ impl Effect {
             Payload::CreateArcBlend(_) => EffectKind::CreateArcBlend,
             Payload::ConvertToSingleSpans(_) => EffectKind::ConvertToSingleSpans,
             Payload::MakeNonPeriodic(_) => EffectKind::MakeNonPeriodic,
+            Payload::MakePeriodic(_) => EffectKind::MakePeriodic,
             Payload::Surface(ref r) => r.kind(),
             Payload::EvaluateUVPt(_) => EffectKind::EvaluateUVPt,
             Payload::Curves(ref r) => r.kind(),
@@ -2094,6 +2104,8 @@ pub struct Session {
     convert_to_single_spans: convert_to_single_spans::ConvertToSingleSpansState,
     /// `MakeNonPeriodic` fed curves.
     make_nonperiodic: make_nonperiodic::MakeNonPeriodicState,
+    /// `MakePeriodic` fed curves and their planned periodic curves.
+    make_periodic: make_periodic::MakePeriodicState,
 }
 
 /// Display polylines as exact degree-1 output curves (preview only).
@@ -2197,7 +2209,11 @@ impl Session {
         mark_curvature: bool,
     ) -> (Self, Reply) {
         let mut step = protocol.begin(ctx);
-        if command == Some(CommandId::ConvertToSingleSpans) && step.next == Next::Execute {
+        if matches!(
+            command,
+            Some(CommandId::ConvertToSingleSpans | CommandId::MakePeriodic)
+        ) && step.next == Next::Execute
+        {
             // The selection step is the only step: the session still has to receive each
             // selected curve's exact NURBS form (`nc_session_feed_curve`) before it runs.
             step = Step {
@@ -2298,6 +2314,7 @@ impl Session {
             arc_blend: arc_blend::ArcBlendState::default(),
             convert_to_single_spans: convert_to_single_spans::ConvertToSingleSpansState::default(),
             make_nonperiodic: make_nonperiodic::MakeNonPeriodicState::default(),
+            make_periodic: make_periodic::MakePeriodicState::default(),
         };
         if command == Some(CommandId::Array) {
             session.array.sync(&mut session.protocol);
@@ -2516,6 +2533,9 @@ impl Session {
                 .feed_curve(&next.protocol, curve)?,
             Some(CommandId::MakeNonPeriodic) => {
                 next.make_nonperiodic.feed_curve(&next.protocol, curve)?
+            }
+            Some(CommandId::MakePeriodic) => {
+                next.make_periodic.feed_curve(&next.protocol, curve)?
             }
             _ => return Err(Error::Unsupported),
         };
@@ -3041,6 +3061,21 @@ impl Session {
                     }
                     Some(CommandId::MakeNonPeriodic) => {
                         match self.make_nonperiodic.payload(&self.protocol) {
+                            Ok(payload) => payload,
+                            Err(reason) => {
+                                self.state = State::Finished;
+                                let reply = self.reply(
+                                    request,
+                                    Transition::Cancelled,
+                                    Some(reason),
+                                    clear_selection,
+                                );
+                                return (self, reply);
+                            }
+                        }
+                    }
+                    Some(CommandId::MakePeriodic) => {
+                        match self.make_periodic.payload(&self.protocol) {
                             Ok(payload) => payload,
                             Err(reason) => {
                                 self.state = State::Finished;
@@ -4778,6 +4813,17 @@ impl Session {
             .flatten()
     }
 
+    /// Read-only `MakePeriodic` session state for the host's curve feed.
+    pub fn make_periodic_state(&self) -> Result<make_periodic::MakePeriodicSnapshot, Error> {
+        if self.state == State::Finished {
+            return Err(Error::Closed);
+        }
+        if self.command != Some(CommandId::MakePeriodic) {
+            return Err(Error::Unsupported);
+        }
+        Ok(self.make_periodic.snapshot(&self.protocol))
+    }
+
     /// Read-only `ArrayLinear` session state for the host's prompt mirror and preview.
     pub fn array_linear_state(&self) -> Result<array_linear::ArrayLinearSnapshot, Error> {
         if self.state == State::Finished {
@@ -6051,6 +6097,10 @@ impl Session {
             let step = next.make_nonperiodic.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
         }
+        if self.command == Some(CommandId::MakePeriodic) {
+            let step = next.make_periodic.feed(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
         if self.command == Some(CommandId::ArrayPolar) {
             let step = next.array_polar.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
@@ -6833,6 +6883,7 @@ impl Session {
             Payload::CreateArcBlend(request) => &request.names,
             Payload::ConvertToSingleSpans(request) => &request.names,
             Payload::MakeNonPeriodic(request) => &request.names,
+            Payload::MakePeriodic(request) => &request.names,
             _ => &[],
         })
     }
@@ -6981,6 +7032,7 @@ impl Session {
             Payload::CreateMeshSphere(ref request) => request.rows(),
             Payload::CreateMeshBox(ref request) => request.rows(),
             Payload::MakeNonPeriodic(ref request) => vec![request.row()],
+            Payload::MakePeriodic(ref request) => request.rows(),
             Payload::CreateRectangle(corners, radius) => {
                 let mut pts = corners.to_vec();
                 if let Some(r) = radius {
@@ -7023,6 +7075,7 @@ impl Session {
             Payload::CreateArcBlend(request) => request.curves.clone(),
             Payload::ConvertToSingleSpans(request) => request.curves.clone(),
             Payload::MakeNonPeriodic(request) => request.curves.clone(),
+            Payload::MakePeriodic(request) => request.curves.clone(),
             _ => Vec::new(),
         })
     }
@@ -7902,6 +7955,15 @@ impl Session {
                 }
                 let message =
                     make_nonperiodic::applied_message(request, text).ok_or(Error::Malformed)?;
+                next.revision = revision;
+                (Transition::Done, message)
+            }
+            (Payload::MakePeriodic(request), Outcome::Applied { revision, text }) => {
+                if revision <= pending.base_revision || !valid_text(text) {
+                    return Err(Error::Malformed);
+                }
+                let message =
+                    make_periodic::applied_message(request, text).ok_or(Error::Malformed)?;
                 next.revision = revision;
                 (Transition::Done, message)
             }

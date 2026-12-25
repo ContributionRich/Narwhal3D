@@ -642,6 +642,10 @@ fn by_name_command(word: &str) -> Option<(narwhal_command_core::engine::CommandI
             narwhal_command_core::engine::CommandId::MakeNonPeriodic,
             "MakeNonPeriodic",
         ),
+        (
+            narwhal_command_core::engine::CommandId::MakePeriodic,
+            "MakePeriodic",
+        ),
     ]
     .into_iter()
     .find(|(_, n)| bare.eq_ignore_ascii_case(n))
@@ -3871,6 +3875,7 @@ impl App {
             | Effect::ArcBlend(_)
             | Effect::ConvertToSingleSpans(_)
             | Effect::MakeNonPeriodic(_)
+            | Effect::MakePeriodic(_)
             | Effect::MarkCurvature { .. }
             | Effect::EvaluateUVPt(_) => Err("a curve effect outside its handler".into()),
             Effect::Point(p) => label(Geometry::Point(p), h, doc, "Point"),
