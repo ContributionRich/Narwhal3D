@@ -53,6 +53,8 @@ snapshot() {
 # A clean Windows has this key; a fresh Wine prefix does not, and an uninstaller must never
 # delete it (it holds every program's entry), so it is created before the snapshot.
 wine reg add 'HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall' /f >/dev/null 2>&1
+# Likewise HKCU\Software\Classes (every Windows profile has it; a bare Wine prefix may not).
+wine reg add 'HKCU\Software\Classes' /f >/dev/null 2>&1
 wine cmd /c exit >/dev/null 2>&1   # let Wine finish its first-start registry updates
 snapshot | LC_ALL=C sort > "$work/before.txt"
 local=$(wine cmd /c echo '%LOCALAPPDATA%' 2>/dev/null | tr -d '\r')
