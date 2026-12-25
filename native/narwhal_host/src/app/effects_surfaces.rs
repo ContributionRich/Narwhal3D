@@ -1381,7 +1381,6 @@ mod tests {
         "normal":[0,-1,0],"xaxis":[1,0,0],"radius":1,"start":4.71238898038469,
         "end":6.283185307179586}]},"dir":[0,5,0],"both":false,"solid":false}"#;
 
-
     /// Gumball refreshes answer the Extrude dots without rebuilding the exact shape: from
     /// the solid's measured facts when the display has them (no build at all), and else
     /// from one build per exact source, cached -- an edit (same object id, new source, no
