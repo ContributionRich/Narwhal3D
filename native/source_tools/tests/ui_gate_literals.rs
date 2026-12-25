@@ -101,7 +101,19 @@ fn export_set_equals_the_shipped_header() {
         .map(|c| c[1].to_string())
         .collect();
     let exports = ui_core_exports();
-    assert_eq!(exports.len(), 232);
+    assert_eq!(exports.len(), 238);
+    // #1307: the axis gizmo's ABI 1 exports are checked here (Rust), not by
+    // extending scripts/test_release_ui_core.py's Python export tuple.
+    for name in [
+        "narwhal_ui_view_gizmo_abi",
+        "narwhal_ui_view_gizmo_draw",
+        "narwhal_ui_view_gizmo_enabled",
+        "narwhal_ui_view_gizmo_hit",
+        "narwhal_ui_view_gizmo_layout",
+        "narwhal_ui_view_gizmo_set_enabled",
+    ] {
+        assert!(exports.iter().any(|e| e == name), "missing export {name}");
+    }
     let unique: BTreeSet<String> = exports.iter().cloned().collect();
     assert_eq!(unique.len(), exports.len(), "duplicate export");
     let missing: Vec<_> = unique.difference(&declared).collect();
@@ -145,9 +157,9 @@ fn written_out_inputs() -> Map<String, Value> {
 fn fixture_inventory_matches_written_out_hashes() {
     let s = Scratch::new("inventory");
     let (root, _) = fixture(&s);
-    assert_eq!(ui_core_required_source().len(), 186);
+    assert_eq!(ui_core_required_source().len(), 187);
     let actual = source_inventory(&root).unwrap();
-    assert_eq!(actual.len(), 187);
+    assert_eq!(actual.len(), 188);
     assert_eq!(json!(actual), Value::Object(written_out_inputs()));
 }
 

@@ -269,7 +269,18 @@ snapped view quaternion and complete Rust-authored draw list add
 (view-cube ABI1, `#1097`; the pointer plan claims the cube before viewport
 selection). The cube is off by default until View options enables it; a host
 paints only the returned NWDL bytes (native wgpu or a thin GPU adapter) and
-calls its own axis-view operator for a face-centre click. The left tool palette layout/hit tests (sidebar grid, flyout corner,
+calls its own axis-view operator for a face-centre click. Additive alongside the
+cube, the viewport axis orientation gizmo's depth-sorted six-endpoint layout,
+endpoint hit test, target axis-view quaternion (with aligned-axis flip) and
+complete Rust-authored draw list add `narwhal_ui_view_gizmo_abi`,
+`narwhal_ui_view_gizmo_layout`, `narwhal_ui_view_gizmo_hit`,
+`narwhal_ui_view_gizmo_draw`, `narwhal_ui_view_gizmo_enabled`,
+`narwhal_ui_view_gizmo_set_enabled` (view-gizmo ABI1, `#1307`; its own
+`PTR_VIEW_GIZMO`/`ViewGizmo` claim and `GIZMO_DRAG` capture, separate from the
+cube's). The gizmo is off by default until its independent View-options switch
+is enabled; a host paints only the returned NWDL bytes (native wgpu or a thin
+GPU adapter) and calls its own axis-view operator using the returned target
+quaternion. The left tool palette layout/hit tests (sidebar grid, flyout corner,
 floating flyout toolbar, tooltip boxes) add `narwhal_ui_sidebar_layout_abi`,
 `narwhal_ui_sidebar_layout_query` (sidebar-layout ABI1, A4), while Library panel policy adds `narwhal_ui_library_panel_abi`,
 `narwhal_ui_library_panel_create`, `narwhal_ui_library_panel_destroy`,

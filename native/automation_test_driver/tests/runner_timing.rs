@@ -378,7 +378,8 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // and #381: + Rust UI-core gumball policy suite.
 // #1051: + curve offset/split/trim modeling batch host suite (BLENDER_SUITES).
 // g39: + #1098 view-cube cell mutation cargo test (UI-core block) and the #1051
-// curve-ops host suite now present in BLENDER_SUITES; base unchanged.
+// curve-ops host suite now present in BLENDER_SUITES; #1307 adds the separate
+// view-gizmo depth/axis mutation command alongside the cube test; base unchanged.
 // #1253: - the obsolete CAD boundary-wire patcher compile/test.
 // g43 K1: the five geometry-core movability/cap suites run cargo tests (reviewed replacements).
 // g44 K1: - spike/test_surfacing_probe.py (native witness; reviewed replacement).
@@ -393,7 +394,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // A8: + the native GUI gate group (mouse-qa tests/build, host release build, scenario).
 // g49/g51: pinned with the base (see REVIEWED_BASE_DISPATCH_SHA).
 const REVIEWED_DISPATCH_SHA: &str =
-    "fe29a6f2d328bb0f350b21c45ac22e445b496b676d202c379643a465ab623dde";
+    "4126451dd8dcb883810ca848dc89127fb6583f1aa282d22edcf19b000126de11";
 // g45 #1320: geometry-core release cargo suites carry NARWHAL_OCCT_SOURCE_DIR/LIB_DIR.
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
@@ -424,9 +425,13 @@ const REVIEWED_DISPATCH_SHA: &str =
 // g37-hooks: + native hooks harness (R1-R3) and the R4 command-bar UI-core paint suite.
 // #381: + Rust UI-core gumball policy suite.
 // #1051: + curve offset/split/trim modeling batch host suite (BLENDER_SUITES).
-// c-blender-out re-baseline: the Blender host and every suite that ran its Python were
-// deleted, so the reviewed base is the current dispatch and nothing is added on top.
-const REVIEWED_ADDITIONS: [&str; 0] = [];
+const REVIEWED_ADDITIONS: [&str; 1] = [
+    // #1307: view-gizmo depth/axis red/green mutation cargo test in the UI-core block.
+    r#"    run "Rust UI-core view-gizmo depth/axis mutation (red/green)" cargo +1.95.0 test \
+        --manifest-path native/ui_core/Cargo.toml --test view_gizmo_mutations \
+        --locked --offline -- --ignored --nocapture
+"#,
+];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
 const REVIEWED_REPLACEMENTS: [(&str, &str); 0] = [];

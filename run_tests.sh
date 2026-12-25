@@ -380,6 +380,9 @@ if [[ -d "$ROOT/native/ui_core" ]] && command -v cargo >/dev/null 2>&1; then
     run "Rust UI-core view-cube cell mutation (red/green)" cargo +1.95.0 test \
         --manifest-path native/ui_core/Cargo.toml --test view_cube_cell_mutations \
         --locked --offline -- --ignored --nocapture
+    run "Rust UI-core view-gizmo depth/axis mutation (red/green)" cargo +1.95.0 test \
+        --manifest-path native/ui_core/Cargo.toml --test view_gizmo_mutations \
+        --locked --offline -- --ignored --nocapture
     run "Rust UI-core post-test source binding" scripts/source_tools.sh ui-gate --library "$UI_CORE_LIBRARY"
     UI_CORE_READY=1
 else
