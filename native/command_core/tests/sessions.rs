@@ -5752,7 +5752,10 @@ fn box_session(revision: u64) -> SessionHandle {
     let (s, first) = create_command(14, revision, ptr::null());
     assert_eq!(
         (first.transition, first.prompt.as_str()),
-        (1, "First corner of base:")
+        (
+            1,
+            "First corner of base ( Diagonal  3Point  EdgeMidpoint  Vertical  Center ):"
+        )
     );
     s
 }

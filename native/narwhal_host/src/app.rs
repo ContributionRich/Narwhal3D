@@ -11868,6 +11868,11 @@ mod command_breadth {
             ("Box\n0,0,0\n\u{1b}", "Box cancelled"),
             ("Box\n0,0,0\n10\n\u{1b}", "Box cancelled"),
             ("Box\n0,0,0\n10\n4\n\u{1b}", "Box cancelled"),
+            ("Box\nCenter\n0,0,0\n3,1,0\n\u{1b}", "Box cancelled"),
+            (
+                "Box\nDiagonal\n0,0,0\n3,4,0\n\u{1b}",
+                "Box: the two corners must differ in all three directions",
+            ),
         ] {
             let mut a = app();
             typed(&mut a, script);
@@ -11877,6 +11882,63 @@ mod command_breadth {
             assert!(a.runner.active_name().is_none(), "{script:?}");
             let doc = a.history.authority.as_ref().map(|h| h.doc.undo_count());
             assert_eq!(doc.unwrap_or(0), 0, "{script:?}");
+        }
+    }
+
+    /// Box's options (#221): each draws one box where its picks say, in one Undo step.
+    #[test]
+    fn every_box_option_draws_one_box_and_one_undo_removes_it() {
+        for (script, lo, hi, volume) in [
+            (
+                "Diagonal\n4,7,9\n1,2,3\n",
+                [1.0, 2.0, 3.0],
+                [4.0, 7.0, 9.0],
+                90.0,
+            ),
+            // A 5 x 10 base along (4,3); Enter takes the width, 10.
+            (
+                "3Point\n0,0,2\n4,3,2\n-6,8,2\n\n",
+                [-6.0, 0.0, 2.0],
+                [4.0, 11.0, 12.0],
+                500.0,
+            ),
+            (
+                "EdgeMidpoint\n1,1,1\n4,1,1\n9,3,1\n7\n",
+                [-2.0, 1.0, 1.0],
+                [4.0, 3.0, 8.0],
+                84.0,
+            ),
+            // Below the edge and to its right.
+            (
+                "Vertical\n1,1,0\n5,1,0\n-3\n-2\n",
+                [1.0, -1.0, -3.0],
+                [5.0, 1.0, 0.0],
+                24.0,
+            ),
+            (
+                "Center\n1,2,3\n3,5,3\n4\n",
+                [-1.0, -1.0, 3.0],
+                [3.0, 5.0, 7.0],
+                96.0,
+            ),
+        ] {
+            let mut a = app();
+            typed(&mut a, &format!("Box\n{script}"));
+            assert_eq!(a.scene.doc.objects.len(), 1, "{script:?}: {}", last(&a));
+            let (l, h) = geom::bounds(&a.scene.doc.objects[0].geometry).unwrap();
+            assert!(near(l, lo) && near(h, hi), "{script:?}: {l:?} {h:?}");
+            #[cfg(feature = "exact")]
+            {
+                let (_, recipe, summary) = held_box(&a);
+                assert_eq!(recipe["kind"], "box");
+                assert_eq!(summary["face_types"], serde_json::json!({"PLANE": 6}));
+                assert_eq!(summary["airtight"], true);
+                assert!((summary["volume"].as_f64().unwrap() - volume).abs() < 1e-9);
+            }
+            let _ = volume;
+            assert_eq!(undos(&a), 1, "{script:?}");
+            typed(&mut a, "Undo\n");
+            assert!(a.scene.doc.objects.is_empty(), "{script:?}");
         }
     }
 
