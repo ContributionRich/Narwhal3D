@@ -959,6 +959,9 @@ pub const HOST_RUN_COMMANDS: [&str; 137] = [
     "Diameter",
     "Distribute",
     "Dir",
+    "ScaleNU",
+    "Shear",
+    "ArrayCrv",
     "CheckForUpdates",
     "InterpCrv",
     "Helix",
@@ -1081,6 +1084,12 @@ pub const HOST_DISPATCH_KEYS: [&str; 148] = [
     // rows only for a registered key (today's app registers both).
     "planethroughpt",
     "distribute",
+    // Transform > Scale > Non-uniform scale (#94).
+    "scalenu",
+    // Transform > Shear (#94).
+    "shear",
+    // Transform > Array > Along curve (#94).
+    "arraycrv",
     // Today's Analyze toolbar buttons Audit / Select bad objects: the host runs both.
     "audit",
     "selbadobjects",

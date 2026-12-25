@@ -12,6 +12,9 @@
 //! - Typed object names answer by the object's name, else its id string (as measure.rs).
 //! - InsertKnot's closest parameter is pure_core's exact `nearest::search`; Python samples.
 use super::{App, Changed};
+// The affine transform commands (ScaleNU, Shear, ArrayCrv): a child module sharing the running-tool state.
+#[path = "xform_cmds.rs"]
+mod xform_cmds;
 use crate::document::{Geometry, NurbsCurve};
 use crate::tess::P3;
 use narwhal_host_document as hd;
@@ -36,6 +39,9 @@ pub(super) enum Kind {
     Diameter,
     Distribute,
     Dir,
+    ScaleNU,
+    Shear,
+    ArrayCrv,
 }
 
 const NAMES: [(&str, Kind); 17] = [
@@ -56,6 +62,9 @@ const NAMES: [(&str, Kind); 17] = [
     ("Diameter", Kind::Diameter),
     ("Distribute", Kind::Distribute),
     ("Dir", Kind::Dir),
+    ("ScaleNU", Kind::ScaleNU),
+    ("Shear", Kind::Shear),
+    ("ArrayCrv", Kind::ArrayCrv),
 ];
 
 /// The command names this module runs (for `HOST_RUN_COMMANDS`).
@@ -109,6 +118,8 @@ pub(super) struct Running {
     /// one adjusted last (`Flip` reverses it).
     seams: Vec<SeamCurve>,
     seam_last: usize,
+    /// The affine transform commands' session.
+    xf: Option<Box<xform_cmds::Session>>,
 }
 
 /// CrvSeam: one closed curve, as it was when chosen and as it is now.
@@ -528,6 +539,7 @@ impl Kind {
             Kind::EvaluatePt => vec!["Label=Off".into()],
             Kind::Distribute if r.asking_spacing || r.dir_pick => Vec::new(),
             Kind::Dir => r.dir.as_ref().map(|d| d.options()).unwrap_or_default(),
+            k if k.is_affine() => r.xf.as_ref().map(|s| s.options(k)).unwrap_or_default(),
             Kind::CloseCrv => vec![
                 format!("CloseWideGapsWithLine={}", yn(r.close_wide)),
                 format!(
@@ -634,7 +646,13 @@ impl Kind {
                 .dir
                 .as_ref()
                 .map_or(super::dir::SHOW_PROMPT, |d| d.prompt()),
+            // The session's own prompt (`curve_tool_prompt`).
+            Kind::ScaleNU | Kind::Shear | Kind::ArrayCrv => "",
         }
+    }
+    /// The affine transform commands (`xform_cmds`).
+    fn is_affine(self) -> bool {
+        matches!(self, Kind::ScaleNU | Kind::Shear | Kind::ArrayCrv)
     }
     /// The tools that take one curve, then points on it.
     fn picks_on_curve(self) -> bool {
@@ -650,6 +668,7 @@ impl Kind {
                 || self == Kind::DeleteSubCrv)
                 && r.first.is_some())
             || (self == Kind::CrvSeam && !r.seams.is_empty())
+            || r.xf.as_ref().is_some_and(|s| s.wants_point())
             || (self == Kind::Distribute && r.first.is_some() && !r.asking_spacing)
             || (matches!(self, Kind::Radius | Kind::Diameter)
                 && (!r.select_curve || r.limit.is_some()))
@@ -742,6 +761,9 @@ impl App {
             dir: (kind == Kind::Dir).then(Box::default),
             seams: Vec::new(),
             seam_last: 0,
+            xf: kind
+                .is_affine()
+                .then(|| Box::new(xform_cmds::Session::new(kind))),
         };
         match kind {
             // preselect_names = 1: a preselection answers the object step at once.
@@ -776,6 +798,9 @@ impl App {
             _ => {}
         }
         self.crv_tool = Some(r);
+        if kind.is_affine() {
+            self.xf_preselected(ids);
+        }
         self.ask_curve_tool();
         Some(quiet())
     }
@@ -798,6 +823,9 @@ impl App {
     /// The running tool's prompt, for the prompt line.
     pub(super) fn curve_tool_prompt(&self) -> Option<String> {
         let r = self.crv_tool.as_ref()?;
+        if let Some(s) = &r.xf {
+            return Some(prompt(&s.prompt(r.kind), &r.kind.options(r)));
+        }
         Some(prompt(r.kind.base_prompt(r), &r.kind.options(r)))
     }
 
@@ -877,6 +905,14 @@ impl App {
         let Some(k) = self.pick_object(x, y) else {
             return Changed::default();
         };
+        if let Some(s) = r.xf.as_deref() {
+            if s.picks_path() {
+                return self.xf_path_click(k, x, y);
+            }
+            if !s.takes_objects() {
+                return quiet();
+            }
+        }
         if r.kind == Kind::Dir {
             return self.dir_click(k);
         }
@@ -994,6 +1030,7 @@ impl App {
             }
             Kind::Radius | Kind::Diameter => self.radius_at(q),
             Kind::CrvSeam => self.crv_seam_at(q),
+            k if k.is_affine() => self.xf_point(q),
             // NEW Direction pick: two points, the direction constrained to the CPlane.
             Kind::Distribute if r.points.is_empty() => {
                 r.dir_pick = true;
@@ -1080,6 +1117,9 @@ impl App {
         let kind = r.kind;
         if kind == Kind::Dir {
             return self.dir_input(&text);
+        }
+        if kind.is_affine() {
+            return self.xf_input(&text);
         }
         if kind == Kind::Distribute && r.asking_spacing {
             return match text.parse::<f64>() {
