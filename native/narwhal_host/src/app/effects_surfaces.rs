@@ -1381,6 +1381,38 @@ mod tests {
         "normal":[0,-1,0],"xaxis":[1,0,0],"radius":1,"start":4.71238898038469,
         "end":6.283185307179586}]},"dir":[0,5,0],"both":false,"solid":false}"#;
 
+    /// Gumball refreshes of an unchanged polysurface build its exact shape once; an edit
+    /// (same object id, new source) is answered afresh.
+    #[test]
+    fn gumball_refreshes_build_an_unchanged_polysurface_once() {
+        let builds = || super::EXTRUDABLE_BUILDS.with(|n| n.get());
+        let dots = |a: &App| {
+            let w = a.gumball_widget(0).expect("a Gumball");
+            let n = w.handles.len();
+            for _ in 0..20 {
+                assert_eq!(a.gumball_widget(0).expect("a Gumball").handles.len(), n);
+            }
+            n
+        };
+        let mut a = app();
+        solid(&mut a, FLOOR_AND_QUARTER);
+        a.scene.selected = vec![0];
+        let start = builds();
+        let open = dots(&a);
+        assert_eq!(builds() - start, 1);
+        assert!(a.gumball_extrude_available());
+        assert_eq!(builds() - start, 1);
+
+        // The same object becomes a closed box: the Extrude dots go.
+        a.scene.doc.objects[0].geometry = Geometry::Solid(crate::exact::Source::Recipe(
+            r#"{"kind":"box","dx":1,"dy":1,"dz":1}"#.into(),
+        ));
+        let closed = dots(&a);
+        assert!(!a.gumball_extrude_available());
+        assert!(closed < open, "{closed} {open}");
+        assert_eq!(builds() - start, 2);
+    }
+
     /// MEASURED `bridge.gumball_extrude` (whole open polysurface): the per-face exact prisms
     /// unioned into ONE airtight solid; the quarter cylinder stays CYLINDER (top and
     /// bottom), no B-spline or faceted face, and every column is 2 tall so the volume is
@@ -1833,14 +1865,67 @@ mod tests {
     }
 }
 
-/// Whether `name` is a one-face surface the Gumball's extrude dots can extrude
-/// (MEASURED ui.py `_extrude_handle_available`: curves and one-face surfaces).
-/// `known`: the face count the display worker already measured for this very solid
-/// (`Some(None)`: it could not be counted), so the UI thread does not replay and inspect.
-pub(super) fn is_one_face_surface(doc: &Document, name: &str, known: Option<Option<u64>>) -> bool {
-    recipe_named(doc, name).is_ok_and(|a| {
-        face_normal(&a).is_some() || known.unwrap_or_else(|| exact_face_count(&a)) == Some(1)
-    })
+/// Whether a solid is a surface the Gumball's extrude dots can extrude (MEASURED ui.py
+/// `_extrude_handle_available`: one-face surfaces, and any brep that is not a closed
+/// solid -- an open polysurface extrudes through `polysurface_extrusion`).
+///
+/// `known`: the face count and airtightness the display worker already measured for this
+/// very source (`Some(None)`: it could not be measured), so the UI thread neither replays
+/// nor inspects. Otherwise the answer is built once and cached per exact source: a source
+/// is one object revision (as for [`crate::exact::tight_bounds`]); any edit makes a new one.
+pub(super) fn is_extrudable_surface(
+    source: &crate::exact::Source,
+    known: Option<Option<(u64, bool)>>,
+) -> bool {
+    let open_or_one = |(n, closed): (u64, bool)| n == 1 || (n > 1 && !closed);
+    if let Some(k) = known {
+        return match source {
+            crate::exact::Source::Recipe(j) => serde_json::from_str::<Value>(j)
+                .is_ok_and(|a| face_normal(&a).is_some() || k.is_some_and(open_or_one)),
+            crate::exact::Source::Master(_) => false,
+        };
+    }
+    if let Some(known) = EXTRUDABLE.with(|c| c.borrow().get(source).copied()) {
+        return known;
+    }
+    let answer = match source {
+        crate::exact::Source::Recipe(j) => serde_json::from_str::<Value>(j).is_ok_and(|a| {
+            face_normal(&a).is_some()
+                || exact_face_and_airtight(source).is_some_and(open_or_one)
+        }),
+        crate::exact::Source::Master(_) => false,
+    };
+    EXTRUDABLE.with(|c| {
+        let mut map = c.borrow_mut();
+        if map.len() >= crate::exact::BOUNDS_CACHE_LIMIT {
+            map.clear();
+        }
+        map.insert(source.clone(), answer);
+    });
+    answer
+}
+
+thread_local! {
+    static EXTRUDABLE: std::cell::RefCell<std::collections::HashMap<crate::exact::Source, bool>> =
+        Default::default();
+    /// Exact shapes built by [`is_extrudable_surface`] (tests: a refresh builds nothing).
+    #[cfg(test)]
+    static EXTRUDABLE_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The face count and airtightness of a solid's exact shape (None: cannot be built here).
+#[cfg(feature = "exact")]
+fn exact_face_and_airtight(s: &crate::exact::Source) -> Option<(u64, bool)> {
+    #[cfg(test)]
+    EXTRUDABLE_BUILDS.with(|n| n.set(n.get() + 1));
+    let b = crate::exact::brep_bytes(s).ok()?;
+    inspect_brep(&b)
+        .ok()
+        .map(|i| (i.face_count, i.airtight == 1))
+}
+#[cfg(not(feature = "exact"))]
+fn exact_face_and_airtight(_: &crate::exact::Source) -> Option<(u64, bool)> {
+    None
 }
 
 /// A surface operand's recipe and its exact plane normal (None: not one planar face).
