@@ -139,12 +139,12 @@ After restarting, run the collector again and return the new collection ZIP.
 
 The fresh report determines the exact bootstrap route and prevents repeatedly asking the Windows user to install or diagnose tools by hand. The example below creates a new 0.4.7 engineering candidate; the shipping asset above is already validated. Supply its frozen public source revision to target the same source, or an explicitly audited revision for a future candidate. A new build must pass its own verification and acceptance gates.
 
-When Visual Studio C++, Git, Git LFS, CMake, Ninja, Python 3.13, long paths, free disk, and a pagefile are ready, download [`scripts/build_windows_preview.ps1`](../scripts/build_windows_preview.ps1) to the Desktop and run from ordinary 64-bit PowerShell:
+When Visual Studio C++, Git, Git LFS, CMake, Ninja, Python 3.13, long paths, free disk, and a pagefile are ready, download [`scripts/build_windows_blender_engineering.ps1`](../scripts/build_windows_blender_engineering.ps1) to the Desktop and run from ordinary 64-bit PowerShell. (This is the Blender-based engineering route; [`scripts/build_windows_preview.ps1`](../scripts/build_windows_preview.ps1) now builds the native host instead, with Rust and MSVC only.)
 
 ```powershell
 Set-Location ([Environment]::GetFolderPath('Desktop'))
 $Revision = "PASTE_THE_40_CHARACTER_PUBLIC_SOURCE_COMMIT"
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build_windows_preview.ps1 `
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build_windows_blender_engineering.ps1 `
   -NarwhalRevision $Revision `
   -Version 0.4.7
 ```
