@@ -1328,6 +1328,7 @@
       "native/pure_core/src/make_periodic.rs",
       "native/pure_core/src/simplify_crv.rs",
       "native/pure_core/src/mesh_edit.rs",
+      "native/pure_core/src/mesh_quads.rs",
       "native/pure_core/src/alias_owned.rs",
       "native/pure_core/src/pdf_import.rs",
       "native/pure_core/src/dxf_import.rs",

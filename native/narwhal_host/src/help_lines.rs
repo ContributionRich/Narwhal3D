@@ -243,6 +243,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("Sweep2", "Sweep a cross-section curve along two rails into a smooth surface."),
     ("Torus", "Draw a torus: centre, radius, second radius."),
     ("TracePicture", "Trace closed cut curves around the artwork in a placed picture."),
+    ("TriangulateMesh", "Split every quad of the selected meshes into two triangles."),
     ("Trim", "Trim away the picked part of a curve at its crossings with cutting curves."),
     ("TruncatedCone", "Draw a truncated cone: base centre, base radius, height, end radius."),
     ("TruncatedPyramid", "Draw a truncated pyramid: base centre, corner, height, top radius."),

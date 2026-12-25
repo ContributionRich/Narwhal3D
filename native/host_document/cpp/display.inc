@@ -475,6 +475,78 @@ extern "C" uint8_t* nhd_build_mesh(const double* verts, uint32_t nv, const uint3
     return r;
 }
 
+// The mesh with the quads named in `cuts` split: seven u32 each, the face index and the two
+// triangles as corner numbers 0 to 3 of that quad. The first triangle takes the quad's place, the
+// second goes to the end of the face list and into the quad's n-gon. Vertices, their normals,
+// colours and texture data stay.
+extern "C" uint8_t* nhd_mesh_split_quads_v1(const uint8_t* bytes, size_t n, const uint32_t* cuts, size_t count,
+                                            size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto m = typed_from<ON_Mesh>(Bytes(bytes, bytes + n), "mesh");
+        const uint32_t faces = static_cast<uint32_t>(m->FaceCount());
+        std::vector<uint32_t> second(faces, ON_UNSET_UINT_INDEX);   // the new face of a split quad
+        for (size_t c = 0; c < count; ++c) {
+            const uint32_t* cut = cuts + 7 * c;
+            if (cut[0] >= faces || !m->m_F[cut[0]].IsValid(m->VertexCount()) || !m->m_F[cut[0]].IsQuad())
+                throw std::runtime_error("a face to split is not a quad");
+            const ON_MeshFace quad = m->m_F[cut[0]];
+            ON_MeshFace t[2];
+            for (int k = 0; k < 6; ++k) {
+                if (cut[1 + k] > 3) throw std::runtime_error("a quad has four corners");
+                t[k / 3].vi[k % 3] = quad.vi[cut[1 + k]];
+            }
+            for (ON_MeshFace& f : t) f.vi[3] = f.vi[2];
+            m->m_F[cut[0]] = t[0];
+            second[cut[0]] = static_cast<uint32_t>(m->m_F.Count());
+            m->m_F.Append(t[1]);
+        }
+        m->DestroyTopology();
+        m->DestroyRuntimeCache();
+        for (unsigned int g = 0; g < m->NgonUnsignedCount(); ++g) {
+            const ON_MeshNgon* old = m->Ngon(g);
+            if (!old) continue;
+            const std::vector<unsigned int> outline(old->m_vi, old->m_vi + old->m_Vcount);
+            std::vector<unsigned int> members(old->m_fi, old->m_fi + old->m_Fcount);
+            for (size_t k = 0; k < old->m_Fcount; ++k)
+                if (members[k] < faces && second[members[k]] != ON_UNSET_UINT_INDEX) members.push_back(second[members[k]]);
+            if (members.size() == old->m_Fcount) continue;
+            if (!m->ModifyNgon(g, static_cast<unsigned int>(outline.size()), outline.data(),
+                               static_cast<unsigned int>(members.size()), members.data()))
+                throw std::runtime_error("an n-gon of the mesh could not take the new faces");
+        }
+        r = give(archive_of(*m), size);
+    });
+    return r;
+}
+
+// Test support: everything a mesh archive stores of its faces and normals: the faces (u32 count, 4
+// u32 each), the vertex normals (u32 count, 3 f64 each) and the n-gons (u32 count, then a counted
+// u32 list of vertices and one of faces each).
+extern "C" uint8_t* nhd_testing_mesh_parts(const uint8_t* bytes, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto m = typed_from<ON_Mesh>(Bytes(bytes, bytes + n), "mesh");
+        if (!m->IsValid()) throw std::runtime_error("the mesh is not valid");
+        Out o;
+        o.u32(static_cast<uint32_t>(m->FaceCount()));
+        for (int i = 0; i < m->FaceCount(); ++i) for (int k = 0; k < 4; ++k) o.u32(static_cast<uint32_t>(m->m_F[i].vi[k]));
+        o.u32(static_cast<uint32_t>(m->m_N.Count()));
+        for (int i = 0; i < m->m_N.Count(); ++i) { const ON_3fVector& v = m->m_N[i]; o.f64(v.x); o.f64(v.y); o.f64(v.z); }
+        o.u32(m->NgonUnsignedCount());
+        for (unsigned int i = 0; i < m->NgonUnsignedCount(); ++i) {
+            const ON_MeshNgon* g = m->Ngon(i);
+            if (!g) throw std::runtime_error("an n-gon is missing");
+            o.u32(g->m_Vcount);
+            for (unsigned int k = 0; k < g->m_Vcount; ++k) o.u32(g->m_vi[k]);
+            o.u32(g->m_Fcount);
+            for (unsigned int k = 0; k < g->m_Fcount; ++k) o.u32(g->m_fi[k]);
+        }
+        r = give(o.b, size);
+    });
+    return r;
+}
+
 // A block instance (ON_InstanceRef) of definition `id16` placed by row-major `m16`.
 // A mesh object's face counts as 8 bytes: triangles then quads (u32 LE each).
 extern "C" uint8_t* nhd_mesh_face_counts(const uint8_t* bytes, size_t n, size_t* size, char** error) {

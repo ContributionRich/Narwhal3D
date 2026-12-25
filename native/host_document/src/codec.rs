@@ -397,6 +397,25 @@ pub(crate) fn parse_mesh_normals(bytes: &[u8]) -> Result<crate::testing::MeshNor
     Ok(crate::testing::MeshNormals { vertices, ngons })
 }
 
+/// What `nhd_testing_mesh_parts` writes.
+pub(crate) fn parse_mesh_parts(bytes: &[u8]) -> Result<crate::testing::MeshParts> {
+    let mut r = Reader { b: bytes, at: 0 };
+    let faces = (0..r.u32()?)
+        .map(|_| Ok([r.u32()?, r.u32()?, r.u32()?, r.u32()?]))
+        .collect::<Result<_>>()?;
+    let normals = (0..r.u32()?).map(|_| r.p3()).collect::<Result<_>>()?;
+    let count = r.u32()?;
+    let mut list = || -> Result<Vec<u32>> { (0..r.u32()?).map(|_| r.u32()).collect() };
+    let ngons = (0..count)
+        .map(|_| Ok((list()?, list()?)))
+        .collect::<Result<_>>()?;
+    Ok(crate::testing::MeshParts {
+        faces,
+        normals,
+        ngons,
+    })
+}
+
 pub(crate) fn parse_geometry_info(bytes: &[u8]) -> Result<GeometryInfo> {
     let mut r = Reader { b: bytes, at: 0 };
     let class = r.str()?;
