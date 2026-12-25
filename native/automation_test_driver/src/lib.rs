@@ -2,10 +2,8 @@
 mod additional;
 mod catalog;
 mod discovery;
-mod fixtures;
 pub use additional::*;
 pub use discovery::*;
-pub use fixtures::*;
 mod overrides;
 pub use overrides::{OVERRIDE_SHA, applied_catalog, apply_variant};
 use sha2::{Digest, Sha256};

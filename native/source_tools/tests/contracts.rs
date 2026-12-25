@@ -1419,40 +1419,6 @@ fn ui_core_host_sources_public_and_retired_data_fixture_absent() {
     }
 }
 
-// Transferred from scripts/test_release_application_core.py (gate 32, B8): the
-// Windows packaged probe drives a real Point command session, not a symbol check.
-fn windows_command_session(text: &str) -> Result<(), String> {
-    let start = text
-        .find("# Point runs through these exports: drive a real session")
-        .ok_or("command-session block missing")?;
-    let end = start
-        + text[start..]
-            .find(r#"raise SystemExit("application-core command-session admission differs")"#)
-            .ok_or("command-session refusal missing")?;
-    let block = &text[start..end];
-    for needle in [
-        "native_command.Session(native_command.COMMAND_POINT",
-        r#"feed(native_command.INPUT_TEXT, "1,2,3""#,
-        r#"("Location of point object:", 2, 1, (1.0, 2.0, 3.0))"#,
-    ] {
-        if !block.contains(needle) {
-            return Err(format!("missing {needle}"));
-        }
-    }
-    Ok(())
-}
-#[test]
-fn windows_build_probe_drives_a_command_session() {
-    let text =
-        fs::read_to_string(root().join("scripts/build_windows_blender_engineering.ps1")).unwrap();
-    windows_command_session(&text).unwrap();
-    let mutant = text.replace(
-        "native_command.Session(native_command.COMMAND_POINT",
-        "None(native_command.COMMAND_POINT",
-    );
-    assert!(windows_command_session(&mutant).is_err());
-}
-
 // #791: portable fixture/publication assertions retired from
 // spike/test_native_only_policy.py's test_public_fixtures_are_data_not_reference_engines
 // and test_numeric_json_data_has_reviewed_provenance.

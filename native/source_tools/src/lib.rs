@@ -25,11 +25,8 @@ pub mod runtime_libs;
 pub mod selection_activate;
 pub mod selection_core;
 mod strict_json;
-pub mod ui_asset_admission;
 pub mod ui_core_probe;
-pub mod ui_export_orchestrator;
 pub mod ui_gate;
-pub mod ui_offline_package;
 pub mod windows_assemble;
 pub mod windows_release;
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -1537,18 +1534,7 @@ pub fn dispatch(request: &Value) -> Result<Value, String> {
         "linux_abi_probe" => linux_release::abi_probe_child(request)?,
         "ui_core_probe" => ui_core_probe::probe(request)?,
         "ui_core_probe_child" => ui_core_probe::probe_child(request)?,
-        "ui_offline_package" => ui_offline_package::dispatch(request)?,
         "geometry_artifact_receipt" => geometry_artifact_receipt::dispatch(request)?,
-        "ui_export_prepare" => ui_export_orchestrator::dispatch(request)?,
-        "ui_clean_env" => json!(ui_export_orchestrator::clean_env(Path::new(
-            request["home"].as_str().ok_or("home argument missing")?
-        ))),
-        "ui_write_json" => {
-            let path = request["path"].as_str().ok_or("write_json path missing")?;
-            let value = request.get("value").cloned().unwrap_or(Value::Null);
-            ui_export_orchestrator::write_json(Path::new(path), &value)?;
-            Value::Null
-        }
         "pure_gate_metadata" => wire(&pure_gate::metadata()),
         "pure_gate" => pure_gate::dispatch(request, &c)?,
         "pure_abi_probe" => pure_abi::probe(
@@ -1593,7 +1579,6 @@ pub fn dispatch(request: &Value) -> Result<Value, String> {
         "self_check" => audit_cases::self_check(&root, &c)?,
         "project" => checks::project(&root, &c)?,
         "python_retirement" => python_retirement::check(&root)?,
-        "ui_asset_admission" => ui_asset_admission::dispatch(request)?,
         "completeness" => checks::completeness(&root, &c)?,
         "public_files" => json!(public_files(&root, &c)?),
         "recursive_files" => json!(recursive_files(&root, path, &c)?),

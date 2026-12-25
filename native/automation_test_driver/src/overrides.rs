@@ -507,35 +507,4 @@ mod tests {
         }
         assert_eq!(count, 71);
     }
-    #[test]
-    fn registered_http_mutation_targets_resolve_exactly() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let transport = std::fs::read_to_string(root.join("narwhal3d/ai_transport.py")).unwrap();
-        assert_eq!(
-            transport
-                .matches("if urlsplit(endpoint).scheme != \"http\":")
-                .count(),
-            1
-        );
-        let assistant = std::fs::read_to_string(root.join("narwhal3d/ai_assistant.py")).unwrap();
-        assert_eq!(
-            assistant
-                .matches("    def invalidate(self, reason=\"cancelled\")")
-                .count(),
-            1
-        );
-        let fixture =
-            std::fs::read_to_string(root.join("spike/test_ai_http_cancel_native.py")).unwrap();
-        for marker in [
-            "patch.object(ai.WorkflowSession, \"invalidate\"",
-            "mutated_src = src.replace(",
-            "KILLED FFI mutation: invalidate bypass",
-            "KILLED FFI mutation: native routing disabled",
-            "suite2 = unittest.defaultTestLoader",
-        ] {
-            assert!(fixture.contains(marker), "HTTP campaign omitted {marker}");
-        }
-        let runner = std::fs::read_to_string(root.join("run_tests.sh")).unwrap();
-        assert_eq!(runner.matches("spike/test_ai_http_cancel_native.py --library \"$AUTOMATION_LIBRARY\" --mutations").count(), 1);
-    }
 }

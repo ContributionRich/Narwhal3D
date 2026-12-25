@@ -336,9 +336,6 @@ pub const RELEASE_QUALIFICATION_TESTS: &[&str] = &[
     "linux_release_mutations",
     "pure_packaging_closure",
     "release_pdf_closure",
-    "ui_offline_package",
-    "windows_host_core_release",
-    "windows_preclose_release",
     "windows_release_mutations",
     "windows_transport",
 ];
@@ -440,9 +437,6 @@ mod lean_selection_tests {
             "linux_release_mutations",
             "pure_packaging_closure",
             "release_pdf_closure",
-            "ui_offline_package",
-            "windows_host_core_release",
-            "windows_preclose_release",
             "windows_release_mutations",
             "windows_transport",
         ];

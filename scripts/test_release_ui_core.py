@@ -274,79 +274,6 @@ def ui_rpc(ok):
     return call
 
 
-def pe_fixture(editor=1, popup=1, missing=(), unknown=False, transcript=1, capabilities=7, content=1, cmdbar=1, completion=1, text_layout=1, keymap_policy=1, theme=1, curve_pass=1, grid_render=1, sidebar_layout=1, library_panel=1, ai_panel=1, statusbar=1, nav=1, toolbar=1, viewport_chrome=1, object_properties=1, grid_settings=1, orbit_pivot=1, rebuild_popup=1, report_panel=1, snap_marker=1, picture_ghost=1, preview_pass=1, grip_visibility=1, hover_highlight=1, sweep_marker=1, gumball_widget=1, gumball_policy=1, right_dock=1, popup_paint=1, selection_gesture=1, layers_panel=1, pointer=1):
-    """Synthetic mapped PE32+ with distinct, nonoverlapping export tables/code.
-
-    The table layout is sized from the export list, so adding exports never needs a
-    hand-edited capacity: name pointers, functions and ordinals follow the directory,
-    then 64-byte names, 16-byte code stubs and the import directory."""
-    symbols = [name for name in EXPORTS if name not in missing]
-    assert symbols and max(map(len, symbols)) < 0x40
-    count = len(symbols)
-    align = lambda value: (value + 0xff) & ~0xff
-    names_rva, functions_rva = 0x1040, 0x1040 + 4 * count
-    ordinals_rva = functions_rva + 4 * count
-    strings_rva = align(ordinals_rva + 2 * count)
-    export_end = strings_rva + 0x40 * count
-    code_rva = align(export_end + 0x100)
-    import_rva = align(code_rva + 0x10 * count + 0x100)
-    section_size = align(import_rva + 0x100 - 0x1000) + 0x200
-    data = bytearray(0x200 + section_size)
-    data[:2] = b"MZ"
-    struct.pack_into("<I", data, 0x3c, 0x80)
-    data[0x80:0x84] = b"PE\0\0"
-    struct.pack_into("<HHIIIHH", data, 0x84, 0x8664, 1, 0, 0, 0, 240, 0x2002)
-    struct.pack_into("<H", data, 0x98, 0x20b)
-    struct.pack_into("<I", data, 0x98 + 60, 0x200)
-    struct.pack_into("<IIII", data, 0x98 + 112, 0x1000, export_end - 0x1000, import_rva, 40)
-    struct.pack_into("<IIII", data, 0x188 + 8, section_size, 0x1000, section_size, 0x200)
-    def at(rva):
-        return rva - 0x1000 + 0x200
-    struct.pack_into("<IIIII", data, at(0x1000) + 20, count, count, functions_rva, names_rva, ordinals_rva)
-    for i, symbol in enumerate(symbols):
-        name_rva, function_rva = strings_rva + i * 0x40, code_rva + i * 0x10
-        struct.pack_into("<I", data, at(names_rva) + 4 * i, name_rva)
-        struct.pack_into("<I", data, at(functions_rva) + 4 * i, function_rva)
-        struct.pack_into("<H", data, at(ordinals_rva) + 2 * i, i)
-        name = symbol.encode() + b"\0"
-        data[at(name_rva):at(name_rva) + len(name)] = name
-        value = {"narwhal_popup_abi": popup, "narwhal_transcript_abi": transcript,
-                 "narwhal_transcript_capabilities": capabilities, "narwhal_ui_cmdbar_abi": cmdbar,
-                 "narwhal_ui_completion_abi": completion, "narwhal_ui_nav_abi": nav,
-                 "narwhal_ui_content_abi": content, "narwhal_ui_keymap_policy_abi": keymap_policy,
-                 "narwhal_ui_curve_pass_abi": curve_pass, "narwhal_ui_grid_render_abi": grid_render,
-                 "narwhal_ui_sidebar_layout_abi": sidebar_layout, "narwhal_ui_library_panel_abi": library_panel,
-                 "narwhal_ui_statusbar_abi": statusbar,
-                 "narwhal_ui_object_properties_abi": object_properties,
-                 "narwhal_ui_grid_settings_abi": grid_settings,
-                 "narwhal_ui_orbit_pivot_abi": orbit_pivot,
-                 "narwhal_ui_rebuild_popup_abi": rebuild_popup,
-                 "narwhal_ui_report_panel_abi": report_panel,
-                 "narwhal_ui_snap_marker_abi": snap_marker,
-                 "narwhal_ui_picture_ghost_abi": picture_ghost,
-                 "narwhal_ui_preview_pass_abi": preview_pass,
-                 "narwhal_ui_grip_visibility_abi": grip_visibility,
-                 "narwhal_ui_hover_highlight_abi": hover_highlight,
-                 "narwhal_ui_sweep_marker_abi": sweep_marker,
-                 "narwhal_ui_gumball_widget_abi": gumball_widget,
-                 "narwhal_ui_gumball_policy_abi": gumball_policy,
-                 "narwhal_ui_right_dock_abi": right_dock,
-                 "narwhal_ui_popup_paint_abi": popup_paint,
-                 "narwhal_ui_text_layout_abi": text_layout,
-                 "narwhal_ui_theme_abi": theme, "narwhal_ui_ai_panel_abi": ai_panel, "narwhal_ui_toolbar_abi": toolbar, "narwhal_ui_viewport_chrome_abi": viewport_chrome,
-                 "narwhal_ui_selection_gesture_abi": selection_gesture,
-                 "narwhal_ui_layers_panel_abi": layers_panel,
-                 "narwhal_ui_pointer_abi": pointer}.get(symbol, editor)
-        data[at(function_rva):at(function_rva) + 6] = b"\xb8" + struct.pack("<I", value) + b"\xc3"
-        if unknown and symbol == "narwhal_popup_abi":
-            data[at(function_rva)] = 0x90
-    struct.pack_into("<IIIII", data, at(import_rva), import_rva + 0x40, 0, 0, import_rva + 0x80, import_rva + 0x40)
-    struct.pack_into("<QQ", data, at(import_rva + 0x40), import_rva + 0xa0, 0)
-    for rva, value in ((import_rva + 0x80, b"KERNEL32.dll\0"), (import_rva + 0xa2, b"Sleep\0")):
-        data[at(rva):at(rva) + len(value)] = value
-    return bytes(data)
-
-
 def put(path, data=b"fixture"):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)
@@ -357,12 +284,6 @@ def source_receipt(directory, library, source=ROOT):
     result = {"inputs": common.inventory(source, "ui_core"), "sha256": common.digest(directory / library)}
     put(directory / common.UI_CORE_SOURCE, json.dumps(result).encode())
     return result
-
-
-def windows_driver():
-    text = (ROOT / "scripts/build_windows_blender_engineering.ps1").read_text()
-    return next(block for block in re.findall(r"@'\n(.*?)\n'@", text, re.S)
-                if 'inputs = inventory(source, "ui_core")' in block)
 
 
 class UiPackaging(unittest.TestCase):
@@ -483,36 +404,7 @@ class UiPackaging(unittest.TestCase):
                             out=out, target=target, before=before))
             self.assertEqual(common.verify_ui_core_source(out / "bin", ROOT, SO)["inputs"], before)
 
-    def test_windows_embedded_driver_before_after_and_packaged_probe(self):
-        code = compile(windows_driver(), "windows-ui-source-driver", "exec")
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            source = root / "source"
-            for name in common.inventory(ROOT, "ui_core"):
-                put(source / name, (ROOT / name).read_bytes())
-            snapshot = root / "before.json"
-            runtime = put(root / "app/runtime/windows-x86_64/bin" / DLL, pe_fixture())
-            adjacent = put(root / "app/narwhal3d/native" / DLL, runtime.read_bytes())
-            def execute(mode):
-                with patch.object(sys, "argv", ["driver", str(source), mode, str(snapshot), str(runtime)]):
-                    exec(code, {})
-            with patch.object(common._native, "_rpc", side_effect=ui_rpc(True)) as load:
-                execute("before")
-                execute("after")
-                common.verify_ui_core_source(runtime.parent, source, DLL)
-                execute("verify")
-                self.assertEqual(load.call_args.kwargs["library"], str(adjacent))
-                put(source / "native/ui_core/src/popup.rs", b"source changed")
-                with self.assertRaises(SystemExit):
-                    execute("after")
-                with self.assertRaises(ValueError):
-                    execute("verify")
-            with patch.object(common._native, "_rpc", side_effect=ui_rpc(False)):
-                execute("before")
-                with self.assertRaises(ValueError):
-                    execute("after")
-
-    def test_mandatory_orchestrator_calls_and_windows_build_stage(self):
+    def test_mandatory_orchestrator_calls(self):
         sources = {
             common.main: ('if args.crate == "ui_core":', 'out / "bin" / UI_CORE_SOURCE', '"inputs": before'),
         }
@@ -520,14 +412,6 @@ class UiPackaging(unittest.TestCase):
             source = inspect.getsource(function)
             for marker in markers:
                 self.assertIn(marker, source)
-        text = (ROOT / "scripts/build_windows_blender_engineering.ps1").read_text()
-        self.assertRegex(text, r'foreach \(\$Crate in @\([^\n]*"ui_core"\)\)')
-        for marker in ('@("ui_core", "narwhal_ui_core.dll")',
-                       "'before', $UiInputsPath", "'after', $UiInputsPath, $UiCoreTarget",
-                       'Copy-Item -LiteralPath $UiCoreTarget -Destination (Join-Path $AdjacentNativeDirectory "narwhal_ui_core.dll")',
-                       "Run-Native $RuntimePythonPath @('-I', '-B', $UiInputsDriver",
-                       "'verify', $UiInputsPath, $UiCoreTarget"):
-            self.assertIn(marker, text)
 
 
 def mutation_checks():
@@ -551,15 +435,6 @@ def mutation_checks():
     ]
     mutants.append((common, "UI_CORE_REQUIRED_SOURCE", tuple(n for n in common.UI_CORE_REQUIRED_SOURCE if n != "TRANSCRIPT.md"),
                     "test_required_sources_cannot_be_omitted_from_rehashed_receipts"))
-    driver = windows_driver()
-    for old, new in (("if json.loads(snapshot.read_text()) != inputs:", "if False:"),
-                     ("probe_ui_core(library)", "pass"),
-                     ('"sha256": digest(library)', '"sha256": "0" * 64')):
-        if driver.count(old) != 1:
-            raise AssertionError("ambiguous Windows driver mutation")
-        mutant_driver = driver.replace(old, new, 1)
-        mutants.append((sys.modules[__name__], "windows_driver", lambda text=mutant_driver: text,
-                        "test_windows_embedded_driver_before_after_and_packaged_probe"))
     for module, name, mutant, test in mutants:
         with patch.object(module, name, mutant):
             result = unittest.TextTestRunner(stream=io.StringIO()).run(UiPackaging(test))

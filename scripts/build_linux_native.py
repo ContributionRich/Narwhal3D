@@ -120,41 +120,6 @@ def verify_geometry_core_source(directory, root, library_name="libnarwhal_geomet
                          geometry_root=str(root), library_name=library_name)
 
 
-COMMAND_SESSION_PROBE = (
-    "import sys,types\n"
-    "sys.path.insert(0, sys.argv[1])\n"
-    "from narwhal3d import native_command as n\n"
-    "plane = types.SimpleNamespace(origin=(0.0, 0.0, 0.0), xaxis=(1.0, 0.0, 0.0),\n"
-    "                              yaxis=(0.0, 1.0, 0.0), zaxis=(0.0, 0.0, 1.0))\n"
-    "s = n.Session(n.COMMAND_POINT, 0, plane, 'Millimeters')\n"
-    "r = s.feed(n.INPUT_TEXT, '1,2,3', 0, plane, 'Millimeters')\n"
-    "s.close()\n"
-    "print(s.first.prompt, r.transition, r.effect_kind, r.point, sep='|')\n")
-COMMAND_SESSION_EXPECTED = "Location of point object:|2|1|(1.0, 2.0, 3.0)"
-
-
-def probe_command_session(library, root, python=None, *, env=None):
-    """Run a real Point session in the packaged application core (not just dlsym).
-
-    The production Point command requires these exports; an incompatible library must
-    fail packaging, not the user's first Point. Platform qualification is separate.
-    """
-    environment = dict(env if env is not None else os.environ)
-    environment["NARWHAL_APPLICATION_CORE"] = str(Path(library).resolve())
-    try:
-        completed = subprocess.run(
-            [str(python or sys.executable), "-I", "-B", "-c", COMMAND_SESSION_PROBE,
-             str(Path(root).resolve())],
-            env=environment, text=True, capture_output=True, timeout=60, check=True)
-    except (OSError, subprocess.SubprocessError) as error:
-        raise ValueError("command-session admission failed: "
-                         + (getattr(error, "stderr", "") or str(error))) from error
-    actual = completed.stdout.strip()
-    if actual != COMMAND_SESSION_EXPECTED:
-        raise ValueError(f"command-session admission differs: {actual!r}")
-    return actual
-
-
 def probe_geometry_core_join(library, root=None, python=None, *, env=None):
     """Check all existing exports/capabilities and, with a root, actual SDK semantics.
 

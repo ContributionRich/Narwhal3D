@@ -8,13 +8,13 @@ or other execution qualification.
 
 ## Invocation and required source gate
 
-Requires Rust 1.95, systemd user scopes, GNU timeout, cached Cargo dependencies,
-and an explicit bundled interpreter for retained SDK clients. Build outside
+Requires Rust 1.95, systemd user scopes, GNU timeout and cached Cargo dependencies.
+No Python interpreter is used. Build outside
 the repository, then invoke the resulting debug/automation-test-driver:
 
     cargo +1.95.0 build --locked --offline --manifest-path native/automation_test_driver/Cargo.toml --target-dir /absolute/outside/driver-build -j 1
-    /absolute/outside/driver-build/debug/automation-test-driver --suite box --target-dir /absolute/outside/runs --python /absolute/bundled/python3.13
-    /absolute/outside/driver-build/debug/automation-test-driver --suite plan --mutations --target-dir /absolute/outside/runs --python /absolute/bundled/python3.13
+    /absolute/outside/driver-build/debug/automation-test-driver --suite box --target-dir /absolute/outside/runs
+    /absolute/outside/driver-build/debug/automation-test-driver --suite plan --mutations --target-dir /absolute/outside/runs
 
 The shared run_tests.sh requires format, strict all-target Clippy, Rust/CLI/source
 registration tests and all six suites with all 71 actual mutations. The driver
@@ -38,10 +38,9 @@ retain their historical external default target; prefer an explicit owned target
 The box and plan policies have no Python client any more: their baselines are the
 `workflow_review_tests` and `workflow_plan_tests` modules of automation_core, and
 each plan mutant runs the Rust test of the catalogued name through the same
-`narwhal_workflow_json` C ABI. The actual SDK clients test_ai_primitives.py,
-test_ai_accepted_review.py and test_ai_accepted_review_native.py remain public
-and unchanged. Python remains necessary for these actual SDK/host ABI checks;
-mutation planning and policy are not duplicated in Python.
+`narwhal_workflow_json` C ABI. The Python SDK clients test_ai_primitives.py,
+test_ai_accepted_review.py and test_ai_accepted_review_native.py were deleted with the
+Blender host (gate 51): every baseline and every mutant is judged by Rust tests alone.
 
 ## Immutable catalogs and historical anchors
 
@@ -96,30 +95,21 @@ artifact reuse; bypassing the clean makes that test fail.
 exit code, log filename and monotonic `elapsed_s` (including resource admission
 and scope startup). Existing mutation receipt semantics are unchanged.
 `summary.json` adds `campaign_elapsed_s` and `command_count`; campaign time starts
-at CLI admission and ends after post-baseline/source checks, before optional V6
-fixture controls. Pre/post baselines require
-nonempty Rust tests, a library build and actual SDK assertions. Plan retains the
+at CLI admission and ends after post-baseline/source checks. Pre/post baselines
+require nonempty Rust tests and a library build. Plan retains the
 full original crate integration-test baseline.
 
-Rust RED requires exit 101, a failed test and assertion panic. SDK RED requires
-exit 1, positive unittest count, named failure and AssertionError. Compile errors,
+Rust RED requires exit 101, a failed test and assertion panic. Compile errors,
 startup errors, timeouts and zero-test selections are infrastructure failures,
 never kills. Bounded logs, mutation JSONL and summaries distinguish KILLED,
 SURVIVED and INFRA_FAILURE.
 
-## V6 retained fixture controls
+## V6 fixture controls (retired)
 
-V6 validates the retained SDK publisher discovery receipt, exact test identity
-and source/library/executable hashes. An absent receipt invokes the existing
-explicit SDK fixture builder after releasing the heavy lock. An invalid existing
-receipt fails closed without rebuilding or selecting a different backend.
-
-Without --legacy-library, optional old-library behavior is explicitly not
-qualified. An explicitly supplied library must not skip; CLI, environment and
-CLI-precedence selection remain supported. The cached old library measured
-for this conversion is rejected by the current SDK with
-native_modeling_update_required. It is not reported as a passing legacy fixture;
-the retained SDK client enforces the same behavior.
+V6 once also ran the Python SDK publisher fixture (absent, current and legacy
+library selection). The current SDK rejected the cached old library with
+native_modeling_update_required; that client was deleted with the Blender host, and
+`--fixture-only`, `--legacy-library` and `--python` are refused as unknown options.
 
 ## #238 measured qualification
 
@@ -169,11 +159,5 @@ two workers; every other adapter suite remains sequential. Failure and timeout
 controls still run, and all workers join before returning. The full runner keeps
 its existing GUI and heavy-build locks.
 
-`src/bin/runner-fixture.rs` replaces the Python fake-runtime engine in the shell
-orchestration test. It is a test fixture only, not a Blender emulator or native
-application service. The retained Python framework builds it once from current
-source into an external temporary target, then exercises all original 21 tests
-and their mutations against copied fake tools. No prebuilt fixture or prior
-verdict is trusted. Independent parity qualification compared 614 paired cases,
-618 log rows and four generated-executable actions per engine before retirement.
-The full test fell from 395.32s to 35.26s in that comparison, including compilation.
+The Rust fake-runtime fixture (`runner-fixture`) for the Blender-era shell
+orchestration test was deleted with that test and the Blender host (gate 51).

@@ -126,7 +126,7 @@ case "$NW_GATE_PROFILE" in
     full | lean) export NW_GATE_PROFILE ;;
     *) echo "error: unknown NW_GATE_PROFILE: $NW_GATE_PROFILE" >&2; exit 2 ;;
 esac
-LEAN_SKIP_GROUPS=" mirror-build mirror-mutations mirror-app mirror-hosts adapter-snapshot "
+LEAN_SKIP_GROUPS=" mirror-build "
 LEAN_SMOKE_GROUPS=" gui gui-heavy "
 LEAN_SKIP_LABELS=$'packaging: assemble Windows release\npreflight: Windows build contracts\nRust platform-core Windows release\nRust platform-core Linux release\nsource-tools Rust release-qualification contracts'
 LEAN_SMOKE_LABELS=$'Rust UI-core pre-GUI source binding'
@@ -393,24 +393,6 @@ OBSERVER_TARGET="${NARWHAL_OBSERVER_PROBE_TARGET:-$OBSERVER_WORK/target}"
 run "compact observer actual-host large fixture, provider and rollback mutations" \
     "$RUN_SCRATCH/compact-tools/debug/qualify" "$ROOT" "$PYTHON" "$OBSERVER_WORK" "$OBSERVER_INCLUDE" \
     "$NARWHAL_APPLICATION_CORE" "$RUN_SCRATCH/compact-observer" "$OBSERVER_TARGET/debug/examples/observation_check"
-# #234 native document adapter: Linux development only, OFF by default, never staged into
-# releases. Built per run against the pinned observer sources; fault builds are qualification-only.
-ADAPTER_BUILD="$RUN_SCRATCH/document-adapter"
-gate_group adapter-build --after observer
-run "document adapter build" native/document_adapter/build.sh --out "$ADAPTER_BUILD/build"
-for fault in after_insert at_publish compensation; do
-    run "document adapter fault build: $fault" native/document_adapter/build.sh --fault "$fault" \
-        --out "$ADAPTER_BUILD/build-$fault"
-done
-gate_group adapter-tests --after adapter-build
-run "document adapter contracts (claim, create, delete, modes, move, copy, rotate, scale, mirror, compensation)" "$PYTHON" -B \
-    native/document_adapter/test_adapter.py --library "$ADAPTER_BUILD/build/_narwhal_document_adapter.so" \
-    --core "$NARWHAL_APPLICATION_CORE" --observer "$OBSERVER_DIR/_narwhal_document_observer.so" \
-    --fault-library "$ADAPTER_BUILD/build-after_insert/_narwhal_document_adapter.so" \
-    --fault-library "$ADAPTER_BUILD/build-at_publish/_narwhal_document_adapter.so" \
-    --fault-library "$ADAPTER_BUILD/build-compensation/_narwhal_document_adapter.so"
-run "document adapter compiled mutations" native/document_adapter/mutate.sh \
-    --core "$NARWHAL_APPLICATION_CORE" --python "$PYTHON" --work "$ADAPTER_BUILD/mutants"
 
 gate_group ui-core --after app-core,library-pure,geometry-build --uses heavy
 # UI core source qualification (no deployment).
@@ -501,10 +483,6 @@ if command -v cargo >/dev/null 2>&1; then
             exit 1
         }
     fi
-    run "AI native conversation workflow" "$PYTHON" spike/test_ai_workflow.py --library "$AUTOMATION_LIBRARY"
-    run "AI native HTTP physical cancellation + mutations" "$PYTHON" spike/test_ai_http_cancel_native.py --library "$AUTOMATION_LIBRARY" --mutations
-    run "AI Responses normalization and replay" "$PYTHON" spike/test_ai_responses.py --library "$AUTOMATION_LIBRARY"
-    run "AI bounded organic control-net variation (in-app and MCP)" "$PYTHON" spike/test_ai_organic_control_net.py --library "$AUTOMATION_LIBRARY"
     # The driver owns the shared heavy lock; never wrap these calls in another flock.
     AUTOMATION_DRIVER_TARGET="$RUN_SCRATCH/automation-driver"
     mkdir -p "$AUTOMATION_DRIVER_TARGET"
@@ -532,7 +510,7 @@ if command -v cargo >/dev/null 2>&1; then
         fi
         run "Rust automation mutation driver: $suite" \
             "$AUTOMATION_DRIVER_TARGET/debug/automation-test-driver" --suite "$suite" --mutations \
-            --target-dir "$AUTOMATION_DRIVER_TARGET/runs" --python "$PYTHON"
+            --target-dir "$AUTOMATION_DRIVER_TARGET/runs"
     done
 else
     gate_note '\nSKIP: Rust automation source/protocol/live checks (cargo is unavailable)\n'
@@ -734,46 +712,8 @@ run "Narwhal rhino3dm snapshot SDK install (disposable prefix)" cargo +1.95.0 ru
     --bin snapshot-package -- install "$RHINO3DM_BUILD" "$SNAPSHOT_SDK" "$PYTHON"
 run "document mirror policy (Rust)" cargo +1.95.0 test --manifest-path native/document_mirror/Cargo.toml \
     --target-dir "$MIRROR_WORK/target" --locked --offline --jobs 2
-gate_group mirror-mutations --after mirror-build
-run "document mirror compiled mutations, parity and receipt" env NARWHAL_MIRROR_WORK="$MIRROR_WORK" \
-    native/document_mirror/mutate.sh --python "$PYTHON" --document-core "$DOCUMENT_CORE" \
-    --observer "$OBSERVER_DIR/_narwhal_document_observer.so" --rhino3dm "$RHINO3DM_BUILD/site"
-MIRROR_LIB="$MIRROR_WORK/mutants/clean/_narwhal_document_mirror.so"
-run "rhino3dm snapshot patch compiled mutations" rhino3dm_patches/mutate.sh --tree-out "$RHINO3DM_BUILD" \
-    --mirror "$MIRROR_LIB" --python "$PYTHON" --document-core "$DOCUMENT_CORE"
-# Host suites run under that SDK in a disposable application copy (mutate_hooks.sh's source
-# rule plus the staged automation product the app's group records need). Its observer pair is qualified against the SDK by the real qualifier
-# and staged into the copy only; the checkout's stock-qualified pair stays for later suites.
-MIRROR_APP="$RUN_SCRATCH/mirror-app"
-gate_group mirror-app --after mirror-build,adapter-build --uses heavy:shared,repo-tmp
-run "document mirror disposable application copy" rsync -a --exclude .git --exclude 'target/' --exclude /tools \
-    --exclude /vendor --exclude /More_Data --include /artifacts/ --include '/artifacts/automation/***' \
-    --exclude '/artifacts/*' --exclude __pycache__ "$ROOT/" "$MIRROR_APP/"
-run "document observer qualification against the snapshot SDK (disposable copy)" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
-    "$RUN_SCRATCH/compact-tools/debug/observer-qualify" --root "$MIRROR_APP" --sdist "$OBSERVER_WORK/rhino3dm-8.35.0.tar.gz" \
-    --source-tree "$OBSERVER_WORK/rhino3dm-8.35.0" --pic-build "$OBSERVER_WORK/on-observe-pic" --python "$PYTHON" \
-    --python-include "$OBSERVER_INCLUDE" --rust-check "$OBSERVER_TARGET/debug/examples/observation_check" \
-    --core "$NARWHAL_APPLICATION_CORE" --output-root "$MIRROR_WORK/observer-qualification" --mutations --stage-dev
-SNAPSHOT_OBSERVER="$MIRROR_APP/artifacts/document-observer/linux-x86_64"
-run "document adapter contracts and SDK selection against the snapshot SDK" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
-    "$PYTHON" -B native/document_adapter/test_adapter.py --library "$ADAPTER_BUILD/build/_narwhal_document_adapter.so" \
-    --core "$NARWHAL_APPLICATION_CORE" --observer "$SNAPSHOT_OBSERVER/_narwhal_document_observer.so" \
-    --snapshot-sdk "$SNAPSHOT_SDK" \
-    --fault-library "$ADAPTER_BUILD/build-after_insert/_narwhal_document_adapter.so" \
-    --fault-library "$ADAPTER_BUILD/build-at_publish/_narwhal_document_adapter.so" \
-    --fault-library "$ADAPTER_BUILD/build-compensation/_narwhal_document_adapter.so"
-# The same compiled mutants as the stock-SDK campaign (byte-identical sources and build
-# inputs, verified), with every assertion re-run under the snapshot SDK.
-gate_group adapter-snapshot --after mirror-build,adapter-tests
-run "document adapter compiled mutations against the snapshot SDK" env PYTHONPATH="$SNAPSHOT_SDK:$PYTHONPATH" \
-    native/document_adapter/mutate.sh --core "$NARWHAL_APPLICATION_CORE" --python "$PYTHON" \
-    --work "$ADAPTER_BUILD/mutants-snapshot" --reuse-builds "$ADAPTER_BUILD/mutants"
-gate_group mirror-hosts --after mirror-mutations,mirror-app,adapter-build --uses repo-tmp
-# The app side runs on the stock rhino3dm like the holder's app; only the out-of-process
-# shadow/native-writer job gets the snapshot SDK.
-run "native document save shadow and native writer mutations" env NARWHAL_DOCUMENT_MIRROR="$MIRROR_LIB" \
-    NARWHAL_DOCUMENT_MIRROR_SDK="$SNAPSHOT_SDK" NARWHAL_DOCUMENT_CORE="$DOCUMENT_CORE" \
-    NARWHAL_MIRROR_WORK="$MIRROR_WORK" native/document_mirror/mutate_shadow.sh --python "$PYTHON"
+# The mirror mutation, parity, host and shadow-save campaigns ran the Blender app's Python
+# document layer and were deleted with it (gate 51); the Rust mirror policy above remains.
 # Native GUI gate (no Blender): the native host on a private invisible screen, driven by real
 # X input -- create a Box, click-select, SaveAs, reopen in a fresh host -- asserting UI-ready,
 # key pixels, golden regions and the exact reopened solid (native/mouse_qa/bin/native-gate.sh).
