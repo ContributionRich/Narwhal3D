@@ -44,7 +44,7 @@ enum Mode {
     Surface,
 }
 
-const WORLD: [(&str, [P3; 4]); 6] = [
+pub(super) const WORLD: [(&str, [P3; 4]); 6] = [
     (
         "Back",
         [[0.0; 3], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]],

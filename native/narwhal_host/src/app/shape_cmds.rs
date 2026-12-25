@@ -1,0 +1,1179 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! FilletCorners, RemapCPlane and MakeHole, run by the host itself.
+//!
+//! * FilletCorners: every kink of a selected polyline gets a tangent arc of one radius.
+//!   The result is ONE exact degree-2 NURBS curve: each straight piece is the line
+//!   elevated to degree 2 and each arc is the rational quadratic Bezier whose middle
+//!   weight is `cos(turn / 2)` -- a true circular arc, never a polygon. A corner whose
+//!   two tangent points would overrun a neighbouring segment (counting the fillet at the
+//!   other end of that segment) is skipped and reported. Curves of degree > 1 are refused
+//!   by name: kinks between curved pieces are not implemented yet.
+//! * RemapCPlane: the selected objects move by the rigid frame-to-frame transform from
+//!   the CPlane active when the command started to the target CPlane (a clicked
+//!   viewport's, a world plane or a named CPlane), through `geom::transform` (recipe
+//!   `xform` or the OCCT transform for a master -- exact). Copy=Yes keeps the originals.
+//! * MakeHole: each closed planar curve is extruded into an exact solid tool along its
+//!   plane normal (oriented with the CPlane Z) and subtracted from the target solid with
+//!   the exact OCCT Boolean, recorded as a recipe tree. Enter cuts through; a typed depth
+//!   or a picked point makes a blind hole. The target is replaced as ONE Undo record.
+//!
+//! OURS (flagged): FilletCorners' sticky radius starts at 1; RemapCPlane Copy defaults to
+//! No; MakeHole's direction is always NormalToCurve (the other directions, DeleteInput,
+//! BothSides and InfinitePlane are not implemented yet and say so); a hole tool that
+//! leaves the target's faces and bounds unchanged is reported as missing it. None of
+//! these commands draws a live preview yet (display only).
+use super::{App, Changed};
+use crate::document::{Geometry, NurbsCurve};
+use crate::tess::P3;
+use narwhal_command_core::protocol::StepKind;
+use narwhal_host_document as hd;
+
+pub(super) const NAMES: [&str; 3] = ["FilletCorners", "RemapCPlane", "MakeHole"];
+
+/// A coincidence / collinearity tolerance (model units, and for unit vectors).
+const EPS: f64 = 1e-9;
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Stage {
+    /// Picking objects (Enter finishes).
+    Objects,
+    /// FilletCorners radius.
+    Radius,
+    /// RemapCPlane target CPlane.
+    Target,
+    /// MakeHole target solid.
+    Solid,
+    /// MakeHole depth.
+    Depth,
+}
+
+pub(super) struct Running {
+    name: &'static str,
+    stage: Stage,
+    picked: Vec<String>,
+    /// RemapCPlane: the source CPlane (active when the command started).
+    source: [P3; 4],
+    copy: bool,
+    /// MakeHole: the target solid.
+    solid: Option<String>,
+}
+
+/// Sticky values between runs.
+pub(super) struct Sticky {
+    radius: f64,
+    depth: Option<f64>,
+}
+
+impl Default for Sticky {
+    fn default() -> Self {
+        // OURS: the first radius offered.
+        Self {
+            radius: 1.0,
+            depth: None,
+        }
+    }
+}
+
+fn quiet() -> Changed {
+    Changed {
+        redraw: true,
+        ..Default::default()
+    }
+}
+
+fn edited() -> Changed {
+    Changed {
+        redraw: true,
+        geometry: true,
+        upload: true,
+    }
+}
+
+fn sub(a: P3, b: P3) -> P3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn add(a: P3, b: P3) -> P3 {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+fn mul(a: P3, s: f64) -> P3 {
+    [a[0] * s, a[1] * s, a[2] * s]
+}
+fn dot(a: P3, b: P3) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn cross(a: P3, b: P3) -> P3 {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+fn len(a: P3) -> f64 {
+    dot(a, a).sqrt()
+}
+fn unit(a: P3) -> P3 {
+    mul(a, 1.0 / len(a))
+}
+
+fn py_g(v: f64) -> String {
+    narwhal_pure_core::coords_message::py_format_g(if v == 0.0 { 0.0 } else { v })
+}
+
+/// What [`fillet_corners`] made of one polyline.
+#[derive(Debug, PartialEq)]
+pub(super) struct Filleted {
+    pub curve: NurbsCurve,
+    pub filleted: usize,
+    pub skipped: usize,
+}
+
+/// One quadratic piece: start, middle control point, end, middle weight, length.
+type Piece = (P3, P3, P3, f64, f64);
+
+/// The exact corner fillet of a degree-1 curve's control polygon (see the module doc).
+pub(super) fn fillet_corners(c: &NurbsCurve, radius: f64) -> Result<Filleted, String> {
+    if !(radius.is_finite() && radius > 0.0) {
+        return Err("the radius must be a positive number".into());
+    }
+    if c.order != 2 {
+        return Err(
+            "only polylines are filleted yet -- corners between curved pieces are not \
+             implemented yet"
+                .into(),
+        );
+    }
+    let mut p: Vec<P3> = c
+        .cvs
+        .chunks_exact(4)
+        .map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
+        .collect();
+    p.dedup_by(|b, a| len(sub(*a, *b)) <= EPS);
+    if p.len() < 3 {
+        return Err("the polyline has no corner".into());
+    }
+    let closed = len(sub(p[0], p[p.len() - 1])) <= EPS;
+    if closed {
+        p.pop();
+    }
+    let n = p.len();
+    if closed && n < 3 {
+        return Err("the polyline has no corner".into());
+    }
+    let seg = |i: usize| (p[i], p[(i + 1) % n]); // segment i: p[i] -> p[i+1]
+    let segs = if closed { n } else { n - 1 };
+    // Per vertex: the tangent distance of its fillet (0 = no corner there).
+    let mut t = vec![0.0f64; n];
+    let mut turn = vec![0.0f64; n];
+    for i in 0..n {
+        if !closed && (i == 0 || i == n - 1) {
+            continue;
+        }
+        let prev = p[(i + n - 1) % n];
+        let next = p[(i + 1) % n];
+        let u = unit(sub(p[i], prev));
+        let v = unit(sub(next, p[i]));
+        let s = len(cross(u, v));
+        let alpha = s.atan2(dot(u, v));
+        if s <= EPS {
+            // Tangent (straight through) or a full reversal: no fillet.
+            continue;
+        }
+        turn[i] = alpha;
+        t[i] = radius * (alpha / 2.0).tan();
+    }
+    // Skip a corner whose trims, together with the other end's, overrun a segment.
+    let wanted: Vec<bool> = t.iter().map(|&d| d > 0.0).collect();
+    let mut keep = wanted.clone();
+    for i in 0..n {
+        if !wanted[i] {
+            continue;
+        }
+        let before = (i + n - 1) % n; // segment ending at i
+        let after = i; // segment starting at i
+        let fits = |s: usize, other: usize| {
+            let (a, b) = seg(s);
+            t[i] + t[other] <= len(sub(b, a)) + EPS
+        };
+        let ok_before = (!closed && i == 0) || fits(before, before);
+        let ok_after = (!closed && i == n - 1) || fits(after, (i + 1) % n);
+        keep[i] = ok_before && ok_after;
+    }
+    for i in 0..n {
+        if !keep[i] {
+            t[i] = 0.0;
+        }
+    }
+    let filleted = keep.iter().filter(|&&k| k).count();
+    let skipped = wanted.iter().filter(|&&w| w).count() - filleted;
+    // Walk the segments, emitting [arc at the start vertex,] line.
+    let mut pieces: Vec<Piece> = Vec::new();
+    let line = |a: P3, b: P3| -> Option<Piece> {
+        let l = len(sub(b, a));
+        (l > EPS).then(|| (a, mul(add(a, b), 0.5), b, 1.0, l))
+    };
+    let start_trim = |i: usize| -> P3 {
+        let (a, b) = seg(i);
+        add(a, mul(unit(sub(b, a)), t[i]))
+    };
+    let end_trim = |i: usize| -> P3 {
+        let (a, b) = seg(i);
+        let j = (i + 1) % n;
+        sub(b, mul(unit(sub(b, a)), t[j]))
+    };
+    for s in 0..segs {
+        if s > 0 || closed {
+            let v = s; // the vertex this segment starts at
+            if t[v] > 0.0 {
+                let a = end_trim((v + n - 1) % n);
+                let b = start_trim(v);
+                pieces.push((a, p[v], b, (turn[v] / 2.0).cos(), radius * turn[v]));
+            }
+        }
+        if let Some(l) = line(start_trim(s), end_trim(s)) {
+            pieces.push(l);
+        }
+    }
+    if closed && t[0] > 0.0 {
+        // Start the closed curve at the end of the seam corner's arc.
+        pieces.rotate_left(1);
+    }
+    let mut cvs = Vec::new();
+    let mut knots = vec![0.0, 0.0];
+    let hcv = |q: P3, w: f64, cvs: &mut Vec<f64>| {
+        cvs.extend_from_slice(&[q[0] * w, q[1] * w, q[2] * w, w]);
+    };
+    hcv(pieces[0].0, 1.0, &mut cvs);
+    let mut at = 0.0;
+    for (_, mid, end, w, l) in &pieces {
+        hcv(*mid, *w, &mut cvs);
+        hcv(*end, 1.0, &mut cvs);
+        at += l;
+        knots.push(at);
+        knots.push(at);
+    }
+    Ok(Filleted {
+        curve: NurbsCurve {
+            order: 3,
+            knots,
+            cvs,
+            rational: pieces.iter().any(|q| (q.3 - 1.0).abs() > 0.0),
+        },
+        filleted,
+        skipped,
+    })
+}
+
+/// The row-major rigid transform carrying frame `s` ([origin, x, y, z]) onto frame `t`.
+pub(super) fn frame_to_frame(s: &[P3; 4], t: &[P3; 4]) -> [f64; 16] {
+    let mut m = [0.0; 16];
+    for r in 0..3 {
+        for c in 0..3 {
+            m[4 * r + c] = (1..4).map(|i| t[i][r] * s[i][c]).sum();
+        }
+    }
+    for r in 0..3 {
+        let rs: f64 = (0..3).map(|c| m[4 * r + c] * s[0][c]).sum();
+        m[4 * r + 3] = t[0][r] - rs;
+    }
+    m[15] = 1.0;
+    m
+}
+
+/// A closed planar curve's plane: (a point on it, unit normal), or why not.
+pub(super) fn curve_plane(c: &NurbsCurve) -> Result<(P3, P3), String> {
+    if !super::closed_planar(c) {
+        return Err("not a closed planar curve".into());
+    }
+    let p: Vec<P3> = c
+        .cvs
+        .chunks_exact(4)
+        .map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])
+        .collect();
+    // Newell's normal of the control polygon (planar, so exact up to rounding).
+    let mut n = [0.0; 3];
+    for i in 0..p.len() {
+        let (a, b) = (p[i], p[(i + 1) % p.len()]);
+        n[0] += (a[1] - b[1]) * (a[2] + b[2]);
+        n[1] += (a[2] - b[2]) * (a[0] + b[0]);
+        n[2] += (a[0] - b[0]) * (a[1] + b[1]);
+    }
+    if len(n) <= EPS {
+        return Err("the curve encloses no area".into());
+    }
+    Ok((p[0], unit(n)))
+}
+
+fn world(name: &str) -> Option<[P3; 4]> {
+    super::cplane::WORLD
+        .iter()
+        .find(|(n, _)| n.eq_ignore_ascii_case(name))
+        .map(|(_, f)| *f)
+}
+
+impl App {
+    /// Starts one of this module's commands by name.
+    pub(super) fn shapec_command(&mut self, word: &str) -> Option<Changed> {
+        let name = *NAMES.iter().find(|n| n.eq_ignore_ascii_case(word))?;
+        self.hud.cmd.set_last(name);
+        if let Err(e) = self.ensure_authority() {
+            self.hud.cmd.message(format!("{name}: {e}"));
+            return Some(quiet());
+        }
+        let picked = self.selection_names();
+        let stage = if picked.is_empty() {
+            Stage::Objects
+        } else {
+            match name {
+                "FilletCorners" => Stage::Radius,
+                "RemapCPlane" => Stage::Target,
+                _ => Stage::Solid,
+            }
+        };
+        self.shapec = Some(Running {
+            name,
+            stage,
+            picked,
+            source: self.scene.camera().cplane,
+            copy: false,
+            solid: None,
+        });
+        if self
+            .shapec
+            .as_ref()
+            .is_some_and(|r| r.stage == Stage::Solid)
+        {
+            // The preselection are the hole curves; the solid is picked next.
+            self.scene.selected.clear();
+        }
+        self.shapec_ask();
+        Some(quiet())
+    }
+
+    fn shapec_ask(&mut self) {
+        let Some(r) = &self.shapec else { return };
+        let text = match (r.name, &r.stage) {
+            ("FilletCorners", Stage::Objects) => {
+                "Select polylines to fillet. Press Enter when done".to_string()
+            }
+            ("RemapCPlane", Stage::Objects) => {
+                "Select objects to remap. Press Enter when done".to_string()
+            }
+            (_, Stage::Objects) => {
+                "Select closed planar curves for the holes. Press Enter when done".to_string()
+            }
+            (_, Stage::Radius) => format!("Fillet radius <{}>:", py_g(self.shapec_sticky.radius)),
+            (_, Stage::Target) => format!(
+                "Click in the viewport whose CPlane is the target, or type a CPlane \
+                 ( Copy={}  Top  Bottom  Front  Back  Left  Right  or a named CPlane ):",
+                if r.copy { "Yes" } else { "No" }
+            ),
+            (_, Stage::Solid) => "Select the solid to cut".to_string(),
+            (_, Stage::Depth) => match self.shapec_sticky.depth {
+                Some(d) => format!(
+                    "Depth point or depth <{}>. Type Through to cut through:",
+                    py_g(d)
+                ),
+                None => "Depth point or depth. Press Enter to cut through:".to_string(),
+            },
+        };
+        self.sync();
+        self.hud.cmd.message(text);
+    }
+
+    fn shapec_end(&mut self, msg: String, changed: bool) -> Changed {
+        self.shapec = None;
+        if !msg.is_empty() {
+            self.hud.cmd.message(msg);
+        }
+        self.sync();
+        if changed {
+            edited()
+        } else {
+            quiet()
+        }
+    }
+
+    pub(super) fn shapec_cancel(&mut self) -> Changed {
+        let name = self.shapec.as_ref().map_or("", |r| r.name);
+        self.shapec_end(format!("{name} cancelled"), false)
+    }
+
+    /// The kind of input the running command takes (clicks route by it).
+    pub(super) fn shapec_step_kind(&self) -> Option<StepKind> {
+        Some(match self.shapec.as_ref()?.stage {
+            Stage::Objects => StepKind::ObjectsMulti,
+            Stage::Solid => StepKind::Objects,
+            Stage::Depth => StepKind::Point,
+            Stage::Radius => StepKind::Distance,
+            Stage::Target => StepKind::Name,
+        })
+    }
+
+    pub(super) fn shapec_input(&mut self, line: &str) -> Changed {
+        let Some(r) = self.shapec.as_mut() else {
+            return Changed::default();
+        };
+        let word = line.trim();
+        let name = r.name;
+        match r.stage.clone() {
+            Stage::Objects => {
+                if !word.is_empty() {
+                    self.hud
+                        .cmd
+                        .message(format!("{name}: pick objects, then Enter"));
+                    self.shapec_ask();
+                    return quiet();
+                }
+                if r.picked.is_empty() {
+                    return self.shapec_end(format!("{name}: nothing selected"), false);
+                }
+                r.stage = match name {
+                    "FilletCorners" => Stage::Radius,
+                    "RemapCPlane" => Stage::Target,
+                    _ => Stage::Solid,
+                };
+                if r.stage == Stage::Solid {
+                    self.scene.selected.clear();
+                }
+                self.shapec_ask();
+                quiet()
+            }
+            Stage::Radius => {
+                let radius = if word.is_empty() {
+                    self.shapec_sticky.radius
+                } else {
+                    match word.parse::<f64>() {
+                        Ok(v) if v.is_finite() && v > 0.0 => v,
+                        _ => {
+                            self.hud.cmd.message("Radius must be a positive number");
+                            self.shapec_ask();
+                            return quiet();
+                        }
+                    }
+                };
+                self.shapec_sticky.radius = radius;
+                self.shapec_fillet(radius)
+            }
+            Stage::Target => {
+                if word.eq_ignore_ascii_case("Copy") {
+                    r.copy = !r.copy;
+                    self.shapec_ask();
+                    return quiet();
+                }
+                if word.is_empty() {
+                    return self.shapec_end(format!("{name} cancelled"), false);
+                }
+                let frame = world(word).or_else(|| {
+                    let a = self.history.authority.as_ref()?;
+                    a.doc
+                        .named_cplanes()
+                        .iter()
+                        .find(|p| p.name == word)
+                        .map(|p| [p.origin, p.x_axis, p.y_axis, cross(p.x_axis, p.y_axis)])
+                });
+                match frame {
+                    Some(f) => self.shapec_remap(f),
+                    None => {
+                        self.hud
+                            .cmd
+                            .message(format!("{name}: no CPlane named {word:?}"));
+                        self.shapec_ask();
+                        quiet()
+                    }
+                }
+            }
+            Stage::Solid => {
+                self.hud.cmd.message(format!("{name}: pick the solid"));
+                self.shapec_ask();
+                quiet()
+            }
+            Stage::Depth => {
+                if word.is_empty() {
+                    return match self.shapec_sticky.depth {
+                        Some(d) => self.shapec_hole(Some(d), None),
+                        None => self.shapec_hole(None, None),
+                    };
+                }
+                if word.eq_ignore_ascii_case("Through") {
+                    self.shapec_sticky.depth = None;
+                    return self.shapec_hole(None, None);
+                }
+                match word.parse::<f64>() {
+                    Ok(v) if v.is_finite() && v > 0.0 => {
+                        self.shapec_sticky.depth = Some(v);
+                        self.shapec_hole(Some(v), None)
+                    }
+                    _ => {
+                        self.hud.cmd.message(format!(
+                            "{name}: {word}: not implemented yet -- type a positive depth, \
+                             Through, or pick a depth point"
+                        ));
+                        self.shapec_ask();
+                        quiet()
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn shapec_click(&mut self, x: f64, y: f64) -> Changed {
+        let Some(stage) = self.shapec.as_ref().map(|r| r.stage.clone()) else {
+            return Changed::default();
+        };
+        match stage {
+            Stage::Objects | Stage::Solid => {
+                let Some(k) = self.pick_object(x, y) else {
+                    return Changed::default();
+                };
+                let id = self.scene.doc.objects[k as usize].id_string();
+                if !self.scene.selected.contains(&k) {
+                    self.scene.selected.push(k);
+                    self.scene.selected.sort_unstable();
+                }
+                let r = self.shapec.as_mut().expect("running");
+                if stage == Stage::Solid {
+                    if r.picked.contains(&id) {
+                        return Changed::default();
+                    }
+                    r.solid = Some(id);
+                    r.stage = Stage::Depth;
+                    self.shapec_ask();
+                } else if !r.picked.contains(&id) {
+                    r.picked.push(id);
+                }
+                Changed {
+                    upload: true,
+                    ..quiet()
+                }
+            }
+            Stage::Target => {
+                let Some(v) = self.scene.view_at(x, y) else {
+                    return Changed::default();
+                };
+                let f = self.scene.views[v].camera.cplane;
+                self.shapec_remap(f)
+            }
+            Stage::Depth => match self.snapped(x, y) {
+                Some(p) => self.shapec_hole(None, Some(p.point)),
+                None => Changed::default(),
+            },
+            Stage::Radius => Changed::default(),
+        }
+    }
+
+    fn shapec_object(&self, name: &str) -> Option<&crate::document::Object> {
+        self.scene
+            .doc
+            .objects
+            .iter()
+            .find(|o| o.id_string() == name)
+    }
+
+    fn shapec_fillet(&mut self, radius: f64) -> Changed {
+        let names = self
+            .shapec
+            .as_ref()
+            .map(|r| r.picked.clone())
+            .unwrap_or_default();
+        let mut out: Vec<(String, NurbsCurve)> = Vec::new();
+        let mut notes: Vec<String> = Vec::new();
+        let (mut done, mut skipped) = (0, 0);
+        for n in &names {
+            match self.shapec_object(n).map(|o| &o.geometry) {
+                Some(Geometry::Curve(c)) => match fillet_corners(c, radius) {
+                    Ok(f) => {
+                        done += f.filleted;
+                        skipped += f.skipped;
+                        if f.filleted > 0 {
+                            out.push((n.clone(), f.curve));
+                        }
+                    }
+                    Err(e) => notes.push(format!("{n}: {e}")),
+                },
+                Some(_) => notes.push(format!("{n}: not a curve")),
+                None => notes.push(format!("{n}: no longer in the document")),
+            }
+        }
+        let mut msg = format!(
+            "FilletCorners: {done} corner{} filleted",
+            if done == 1 { "" } else { "s" }
+        );
+        if skipped > 0 {
+            msg.push_str(&format!(
+                ", {skipped} skipped (radius {} too large)",
+                py_g(radius)
+            ));
+        }
+        if !notes.is_empty() {
+            msg.push_str(&format!("; {}", notes.join("; ")));
+        }
+        if out.is_empty() {
+            return self.shapec_end(msg, false);
+        }
+        // Replace each input in place (same id, attributes kept) as ONE record.
+        let replaced: Vec<String> = out.iter().map(|(n, _)| n.clone()).collect();
+        let by_id: Vec<([u8; 16], NurbsCurve)> = out
+            .into_iter()
+            .filter_map(|(n, c)| self.shapec_object(&n).map(|o| (o.id, c)))
+            .collect();
+        let r = self
+            .history
+            .modify_each(&mut self.scene.doc, &replaced, |id, g| {
+                let (_, c) = by_id
+                    .iter()
+                    .find(|(i, _)| i == id)
+                    .ok_or("lost the curve")?;
+                *g = Geometry::Curve(c.clone());
+                Ok(())
+            });
+        match r {
+            Ok(_) => {
+                self.scene.rebuild();
+                self.scene.selected.clear();
+                self.shapec_end(msg, true)
+            }
+            Err(e) => self.shapec_end(format!("FilletCorners: {e}"), false),
+        }
+    }
+
+    fn shapec_remap(&mut self, target: [P3; 4]) -> Changed {
+        let Some(r) = self.shapec.as_ref() else {
+            return Changed::default();
+        };
+        let (names, copy) = (r.picked.clone(), r.copy);
+        let m = frame_to_frame(&r.source, &target);
+        let identity = (0..16).all(|i| {
+            let id = if i % 5 == 0 { 1.0 } else { 0.0 };
+            (m[i] - id).abs() <= EPS
+        });
+        if identity {
+            return self.shapec_end(
+                "RemapCPlane: the source and target CPlanes are the same; nothing moved".into(),
+                false,
+            );
+        }
+        let result = if copy {
+            let mut geometry = Vec::new();
+            let mut layers = Vec::new();
+            for n in &names {
+                let Some(o) = self.shapec_object(n) else {
+                    continue;
+                };
+                let mut g = o.geometry.clone();
+                if let Err(e) = crate::geom::transform(&mut g, &m) {
+                    return self.shapec_end(format!("RemapCPlane: {n}: {e}"), false);
+                }
+                layers.push(self.layer_id_of(hd::Id(o.id)));
+                geometry.push(g);
+            }
+            let attrs: Vec<crate::authority::NewAttrs> = layers
+                .into_iter()
+                .map(|layer| crate::authority::NewAttrs {
+                    layer,
+                    name: None,
+                    group: None,
+                })
+                .collect();
+            self.history.set_new_attrs(attrs, Vec::new());
+            self.history
+                .replace(
+                    &mut self.scene.doc,
+                    &[],
+                    geometry,
+                    crate::edit::DEFAULT_COLOR,
+                )
+                .map(|v| v.len())
+        } else {
+            self.history.modify(&mut self.scene.doc, &names, |g| {
+                crate::geom::transform(g, &m)
+            })
+        };
+        match result {
+            Ok(k) => {
+                self.scene.rebuild();
+                self.scene.selected.clear();
+                let verb = if copy { "copied" } else { "remapped" };
+                self.shapec_end(
+                    format!(
+                        "RemapCPlane: {k} object{} {verb}",
+                        if k == 1 { "" } else { "s" }
+                    ),
+                    true,
+                )
+            }
+            Err(e) => self.shapec_end(format!("RemapCPlane: {e}"), false),
+        }
+    }
+
+    /// Cuts the holes: `depth` (blind along -normal), `point` (blind to that point's
+    /// height) or neither (through).
+    fn shapec_hole(&mut self, depth: Option<f64>, point: Option<P3>) -> Changed {
+        let Some(r) = self.shapec.as_ref() else {
+            return Changed::default();
+        };
+        let (curves, solid) = (r.picked.clone(), r.solid.clone().unwrap_or_default());
+        match self.shapec_hole_result(&curves, &solid, depth, point) {
+            Ok((result, k)) => {
+                let layer = self
+                    .shapec_object(&solid)
+                    .and_then(|o| self.layer_id_of(hd::Id(o.id)));
+                let color = self
+                    .shapec_object(&solid)
+                    .map_or(crate::edit::DEFAULT_COLOR, |o| o.color);
+                self.history.set_new_attrs(
+                    vec![crate::authority::NewAttrs {
+                        layer,
+                        name: None,
+                        group: None,
+                    }],
+                    Vec::new(),
+                );
+                match self.history.replace(
+                    &mut self.scene.doc,
+                    std::slice::from_ref(&solid),
+                    vec![result],
+                    color,
+                ) {
+                    Ok(_) => {
+                        self.scene.rebuild();
+                        self.scene.selected.clear();
+                        self.shapec_end(
+                            format!("MakeHole: {k} hole{} cut", if k == 1 { "" } else { "s" }),
+                            true,
+                        )
+                    }
+                    Err(e) => self.shapec_end(format!("MakeHole: {e}"), false),
+                }
+            }
+            Err(e) => self.shapec_end(format!("MakeHole: {e}"), false),
+        }
+    }
+
+    fn shapec_hole_result(
+        &self,
+        curves: &[String],
+        solid: &str,
+        depth: Option<f64>,
+        point: Option<P3>,
+    ) -> Result<(Geometry, usize), String> {
+        let target = match self.shapec_object(solid).map(|o| &o.geometry) {
+            Some(Geometry::Solid(s)) => s.clone(),
+            Some(_) => {
+                return Err(format!(
+                    "{solid}: only an exact solid can be cut yet -- surfaces and meshes are \
+                     not implemented yet"
+                ))
+            }
+            None => return Err(format!("{solid}: no longer in the document")),
+        };
+        let (lo, hi) = crate::exact::tight_bounds(&target)?;
+        let diag = len(sub(hi, lo));
+        let centre = mul(add(lo, hi), 0.5);
+        let z = self.scene.camera().cplane[3];
+        let mut tools = Vec::new();
+        for n in curves {
+            let c = match self.shapec_object(n).map(|o| &o.geometry) {
+                Some(Geometry::Curve(c)) => c,
+                Some(_) => return Err(format!("{n}: not a curve")),
+                None => return Err(format!("{n}: no longer in the document")),
+            };
+            let (o, mut nrm) = curve_plane(c).map_err(|e| format!("{n}: {e}"))?;
+            // OURS: NormalToCurve, oriented with the CPlane Z.
+            if dot(nrm, z) < 0.0 {
+                nrm = mul(nrm, -1.0);
+            }
+            let (dir, both) = match (depth, point) {
+                (_, Some(p)) => {
+                    let d = dot(sub(p, o), nrm);
+                    if d.abs() <= EPS {
+                        return Err("the depth point lies in the curve's plane".into());
+                    }
+                    (mul(nrm, d), false)
+                }
+                (Some(d), None) => (mul(nrm, -d), false),
+                (None, None) => {
+                    // Through: past the whole target on both sides of the curve plane.
+                    let reach = 2.0 * (diag + len(sub(centre, o))) + 1.0;
+                    (mul(nrm, reach), true)
+                }
+            };
+            let recipe = serde_json::json!({"kind": "extrusion",
+                "profile": super::extrusion_profile(c), "dir": dir, "both": both,
+                "solid": true});
+            match super::exact_solid("MakeHole", recipe)? {
+                Geometry::Solid(s) => tools.push(s),
+                _ => return Err("the hole tool is not a solid".into()),
+            }
+        }
+        if tools.is_empty() {
+            return Err("no hole curves".into());
+        }
+        let mut operands = vec![&target];
+        operands.extend(tools.iter());
+        let out = crate::exact::boolean("DIFFERENCE", &operands)?;
+        let before = crate::exact::tessellate("MakeHole", &target, 1.0)?;
+        let after = crate::exact::tessellate("MakeHole", &out, 1.0)?;
+        if after.faces.is_empty() {
+            return Err("the result is empty".into());
+        }
+        // OURS: unchanged faces and bounds mean the tools missed the solid.
+        if after.faces.len() == before.faces.len()
+            && crate::exact::tight_bounds(&out).ok() == Some((lo, hi))
+            && after.edges.len() == before.edges.len()
+        {
+            return Err("the hole misses the solid; nothing was cut".into());
+        }
+        Ok((Geometry::Solid(out), tools.len()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{app, typed};
+    use super::*;
+
+    fn last(a: &App) -> String {
+        a.hud.cmd.transcript().last().cloned().unwrap_or_default()
+    }
+
+    fn put(a: &mut App, g: Geometry) -> String {
+        a.ensure_authority().unwrap();
+        let n = a.history.add(&mut a.scene.doc, g).unwrap();
+        a.scene.rebuild();
+        a.sync();
+        n
+    }
+
+    fn select(a: &mut App, names: &[&String]) {
+        a.scene.selected = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| names.contains(&&o.id_string()))
+            .map(|(k, _)| k as u32)
+            .collect();
+        a.sync();
+    }
+
+    fn curve_of(a: &App, name: &str) -> NurbsCurve {
+        match &a.shapec_object(name).unwrap().geometry {
+            Geometry::Curve(c) => c.clone(),
+            g => panic!("{g:?}"),
+        }
+    }
+
+    /// The rational quadratic Bezier piece `k` at its middle.
+    fn piece_mid(c: &NurbsCurve, k: usize) -> P3 {
+        let h = |i: usize| &c.cvs[4 * i..4 * i + 4];
+        let (a, b, e) = (h(2 * k), h(2 * k + 1), h(2 * k + 2));
+        let s: Vec<f64> = (0..4)
+            .map(|j| 0.25 * a[j] + 0.5 * b[j] + 0.25 * e[j])
+            .collect();
+        [s[0] / s[3], s[1] / s[3], s[2] / s[3]]
+    }
+
+    fn square(side: f64) -> NurbsCurve {
+        crate::geom::polyline(&[
+            [0.0, 0.0, 0.0],
+            [side, 0.0, 0.0],
+            [side, side, 0.0],
+            [0.0, side, 0.0],
+            [0.0, 0.0, 0.0],
+        ])
+    }
+
+    #[test]
+    fn every_command_is_host_run_and_not_refused() {
+        for n in NAMES {
+            assert!(crate::app::HOST_RUN_COMMANDS.contains(&n), "{n}");
+            assert!(crate::commands::refusal(&n.to_lowercase()).is_none(), "{n}");
+        }
+    }
+
+    /// A square of side 10 with r=2: four lines of length 6 and four exact quarter
+    /// arcs (each arc's midpoint is exactly r from its centre), closed, one curve.
+    #[test]
+    fn fillet_corners_square_gives_four_lines_and_four_true_arcs() {
+        let f = fillet_corners(&square(10.0), 2.0).unwrap();
+        assert_eq!((f.filleted, f.skipped), (4, 0));
+        let c = &f.curve;
+        assert_eq!(c.order, 3);
+        assert_eq!(c.cvs.len() / 4, 17, "8 quadratic pieces");
+        assert!(c.rational);
+        let first = &c.cvs[0..4];
+        let last = &c.cvs[c.cvs.len() - 4..];
+        assert_eq!(first, last, "closed");
+        let (mut lines, mut arcs) = (0, 0);
+        let centres = [[8.0, 2.0], [8.0, 8.0], [2.0, 8.0], [2.0, 2.0]];
+        for k in 0..8 {
+            let w = c.cvs[4 * (2 * k + 1) + 3];
+            let span = c.knots[2 * k + 2] - c.knots[2 * k];
+            if (w - 1.0).abs() < 1e-12 {
+                lines += 1;
+                assert!((span - 6.0).abs() < 1e-12, "line length {span}");
+            } else {
+                arcs += 1;
+                assert!((w - std::f64::consts::FRAC_PI_4.cos()).abs() < 1e-12);
+                let m = piece_mid(c, k);
+                let d = centres
+                    .iter()
+                    .map(|q| ((m[0] - q[0]).powi(2) + (m[1] - q[1]).powi(2)).sqrt())
+                    .fold(f64::MAX, f64::min);
+                assert!((d - 2.0).abs() < 1e-12, "arc midpoint off the circle: {d}");
+            }
+        }
+        assert_eq!((lines, arcs), (4, 4));
+    }
+
+    #[test]
+    fn fillet_corners_skips_a_radius_that_overruns_and_refuses_curves() {
+        let f = fillet_corners(&square(10.0), 6.0).unwrap();
+        assert_eq!((f.filleted, f.skipped), (0, 4));
+        // An open L: one corner, its own legs long enough.
+        let l = crate::geom::polyline(&[[0.0, 5.0, 0.0], [0.0, 0.0, 0.0], [5.0, 0.0, 0.0]]);
+        let f = fillet_corners(&l, 1.0).unwrap();
+        assert_eq!((f.filleted, f.skipped), (1, 0));
+        assert_eq!(&f.curve.cvs[0..3], &[0.0, 5.0, 0.0]);
+        let mut cubic = square(10.0);
+        cubic.order = 4;
+        assert!(fillet_corners(&cubic, 1.0)
+            .unwrap_err()
+            .contains("not implemented yet"));
+    }
+
+    #[test]
+    fn fillet_corners_replaces_the_curve_as_one_undo() {
+        let mut a = app();
+        let n = put(&mut a, Geometry::Curve(square(10.0)));
+        select(&mut a, &[&n]);
+        typed(&mut a, "FilletCorners\n2\n");
+        assert_eq!(last(&a), "FilletCorners: 4 corners filleted");
+        assert_eq!(curve_of(&a, &n).order, 3);
+        typed(&mut a, "Undo\n");
+        assert_eq!(curve_of(&a, &n), square(10.0));
+        select(&mut a, &[&n]);
+        typed(&mut a, "FilletCorners\n6\n");
+        assert!(last(&a).contains("4 skipped"), "{}", last(&a));
+        assert_eq!(curve_of(&a, &n), square(10.0));
+    }
+
+    #[test]
+    fn frame_to_frame_maps_top_to_front_and_offset_frames() {
+        let top = crate::camera::CPLANE_TOP;
+        let front = crate::camera::CPLANE_FRONT;
+        let m = frame_to_frame(&top, &front);
+        let p = crate::geom::apply(&m, [1.0, 2.0, 0.0]);
+        for (u, v) in p.iter().zip([1.0, 0.0, 2.0]) {
+            assert!((u - v).abs() < 1e-12, "{p:?}");
+        }
+        let named = [
+            [5.0, 5.0, 5.0],
+            [0.0, 1.0, 0.0],
+            [-1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+        ];
+        let p = crate::geom::apply(&frame_to_frame(&top, &named), [1.0, 2.0, 3.0]);
+        for (u, v) in p.iter().zip([3.0, 6.0, 8.0]) {
+            assert!((u - v).abs() < 1e-12, "{p:?}");
+        }
+    }
+
+    #[test]
+    fn remap_cplane_moves_a_point_top_to_front_as_one_undo_and_copies() {
+        let mut a = app();
+        let n = put(&mut a, Geometry::Point([1.0, 2.0, 0.0]));
+        select(&mut a, &[&n]);
+        typed(&mut a, "RemapCPlane\nFront\n");
+        assert_eq!(last(&a), "RemapCPlane: 1 object remapped");
+        assert_eq!(
+            a.shapec_object(&n).unwrap().geometry,
+            Geometry::Point([1.0, 0.0, 2.0])
+        );
+        typed(&mut a, "Undo\n");
+        assert_eq!(
+            a.shapec_object(&n).unwrap().geometry,
+            Geometry::Point([1.0, 2.0, 0.0])
+        );
+        select(&mut a, &[&n]);
+        typed(&mut a, "RemapCPlane\nCopy\nFront\n");
+        assert_eq!(a.scene.doc.objects.len(), 2);
+        select(&mut a, &[&n]);
+        typed(&mut a, "RemapCPlane\nTop\n");
+        assert!(last(&a).contains("nothing moved"), "{}", last(&a));
+        select(&mut a, &[&n]);
+        typed(&mut a, "RemapCPlane\nNoSuchPlane\n");
+        assert!(a
+            .hud
+            .cmd
+            .transcript()
+            .join("\n")
+            .contains("no CPlane named"));
+    }
+
+    #[cfg(feature = "exact")]
+    fn kinds(s: &crate::exact::Source) -> std::collections::BTreeMap<u32, usize> {
+        let d = crate::exact::tessellate("t", s, 0.01).unwrap();
+        let mut m = std::collections::BTreeMap::new();
+        for f in &d.faces {
+            *m.entry(f.surface_type).or_default() += 1;
+        }
+        m
+    }
+
+    #[cfg(feature = "exact")]
+    fn volume(s: &crate::exact::Source) -> f64 {
+        let d = crate::exact::tessellate("t", s, 0.001).unwrap();
+        let mut v = 0.0;
+        for f in &d.faces {
+            for t in &f.triangles {
+                let [a, b, c] = t.map(|i| f.vertices[i as usize]);
+                v += dot(a, cross(b, c)) / 6.0;
+            }
+        }
+        v.abs()
+    }
+
+    #[cfg(feature = "exact")]
+    fn hole_setup(a: &mut App, profile: NurbsCurve) -> (String, String) {
+        let b = put(
+            a,
+            Geometry::Solid(crate::exact::Source::Recipe(
+                r#"{"kind":"box","dx":10,"dy":10,"dz":10}"#.into(),
+            )),
+        );
+        let (lo, _) = crate::exact::tight_bounds(match &a.shapec_object(&b).unwrap().geometry {
+            Geometry::Solid(s) => s,
+            _ => unreachable!(),
+        })
+        .unwrap();
+        assert_eq!(lo, [0.0; 3], "box recipe corner");
+        let c = put(a, Geometry::Curve(profile));
+        (b, c)
+    }
+
+    #[cfg(feature = "exact")]
+    fn solid_of(a: &App) -> crate::exact::Source {
+        a.scene
+            .doc
+            .objects
+            .iter()
+            .find_map(|o| match &o.geometry {
+                Geometry::Solid(s) => Some(s.clone()),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    #[cfg(feature = "exact")]
+    fn circle(c: P3, r: f64) -> NurbsCurve {
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let pts = [
+            (1.0, 0.0, 1.0),
+            (1.0, 1.0, w),
+            (0.0, 1.0, 1.0),
+            (-1.0, 1.0, w),
+            (-1.0, 0.0, 1.0),
+            (-1.0, -1.0, w),
+            (0.0, -1.0, 1.0),
+            (1.0, -1.0, w),
+            (1.0, 0.0, 1.0),
+        ];
+        let mut cvs = Vec::new();
+        for (x, y, wt) in pts {
+            cvs.extend_from_slice(&[(c[0] + r * x) * wt, (c[1] + r * y) * wt, c[2] * wt, wt]);
+        }
+        NurbsCurve {
+            order: 3,
+            knots: vec![0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0],
+            cvs,
+            rational: true,
+        }
+    }
+
+    /// A circle through a 10 box: 7 exact faces {PLANE:6, CYLINDER:1}, volume
+    /// 1000 - pi r^2 10, the box replaced as ONE Undo record.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn make_hole_through_is_one_cylinder_face_and_one_undo() {
+        let mut a = app();
+        let (b, c) = hole_setup(&mut a, circle([5.0, 5.0, 10.0], 1.0));
+        select(&mut a, &[&c]);
+        typed(&mut a, "MakeHole\n");
+        let k = a.pick_object_named_for_test(&b);
+        a.scene.selected.clear();
+        a.shapec_pick_for_test(k);
+        typed(&mut a, "\n");
+        assert_eq!(last(&a), "MakeHole: 1 hole cut");
+        let s = solid_of(&a);
+        assert!(matches!(&s, crate::exact::Source::Recipe(j) if j.contains("\"boolean\"")));
+        assert_eq!(kinds(&s), [(0, 6), (1, 1)].into_iter().collect());
+        let v = volume(&s);
+        let want = 1000.0 - std::f64::consts::PI * 10.0;
+        assert!((v - want).abs() < 0.05, "{v} vs {want}");
+        typed(&mut a, "Undo\n");
+        assert_eq!(kinds(&solid_of(&a)), [(0, 6)].into_iter().collect());
+    }
+
+    /// A square pocket 3 deep from the top: volume 1000 - 4*3, planar faces only.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn make_hole_blind_square_pocket_has_the_exact_volume() {
+        let mut a = app();
+        let sq = crate::geom::polyline(&[
+            [4.0, 4.0, 10.0],
+            [6.0, 4.0, 10.0],
+            [6.0, 6.0, 10.0],
+            [4.0, 6.0, 10.0],
+            [4.0, 4.0, 10.0],
+        ]);
+        let (b, c) = hole_setup(&mut a, sq);
+        select(&mut a, &[&c]);
+        typed(&mut a, "MakeHole\n");
+        let k = a.pick_object_named_for_test(&b);
+        a.shapec_pick_for_test(k);
+        typed(&mut a, "3\n");
+        assert_eq!(last(&a), "MakeHole: 1 hole cut");
+        let s = solid_of(&a);
+        let v = volume(&s);
+        assert!((v - 988.0).abs() < 1e-6, "{v}");
+        assert_eq!(kinds(&s), [(0, 11)].into_iter().collect());
+    }
+
+    #[cfg(feature = "exact")]
+    #[test]
+    fn make_hole_that_misses_is_reported_and_changes_nothing() {
+        let mut a = app();
+        let (b, c) = hole_setup(&mut a, circle([50.0, 50.0, 10.0], 1.0));
+        select(&mut a, &[&c]);
+        typed(&mut a, "MakeHole\n");
+        let k = a.pick_object_named_for_test(&b);
+        a.shapec_pick_for_test(k);
+        typed(&mut a, "\n");
+        assert!(last(&a).contains("misses"), "{}", last(&a));
+        assert!(a.shapec_object(&b).is_some());
+    }
+}
+
+#[cfg(test)]
+impl App {
+    fn pick_object_named_for_test(&self, name: &str) -> u32 {
+        self.scene
+            .doc
+            .objects
+            .iter()
+            .position(|o| o.id_string() == name)
+            .unwrap() as u32
+    }
+
+    /// The solid-pick step as a click on object `k` would feed it.
+    fn shapec_pick_for_test(&mut self, k: u32) {
+        let id = self.scene.doc.objects[k as usize].id_string();
+        let r = self.shapec.as_mut().expect("running");
+        assert_eq!(r.stage, Stage::Solid);
+        r.solid = Some(id);
+        r.stage = Stage::Depth;
+        self.shapec_ask();
+    }
+}
