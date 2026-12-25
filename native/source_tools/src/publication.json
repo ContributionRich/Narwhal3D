@@ -1326,6 +1326,7 @@
       "native/automation_core/src/json.rs",
       "native/automation_core/src/command_catalog.rs",
       "native/automation_core/src/mcp_launch_resolution.rs",
+      "native/automation_core/src/mcp_launcher.rs",
       "native/automation_core/src/mcp_private_lifecycle.rs",
       "native/automation_core/src/windows_mcp_supervisor.rs",
       "native/automation_core/tests/windows_mcp_supervisor.rs",
@@ -1714,6 +1715,7 @@
       "native/source_tools/src/windows_release_tests.rs",
       "native/source_tools/tests/windows_release_mutations.rs",
       "native/source_tools/src/linux_assemble.rs",
+      "native/source_tools/src/linux_native_host.rs",
       "native/source_tools/src/linux_release.rs",
       "native/source_tools/src/occt_patches.rs",
       "native/source_tools/src/linux_release_tests.rs",
@@ -2805,7 +2807,9 @@
       "native/narwhal_host/src/app/props.rs",
       "native/narwhal_host/src/strokefont.rs",
       "native/narwhal_host/tests/opennurbs_threads.rs",
-      "native/command_core/tests/data/python_frozen.tsv"
+      "native/command_core/tests/data/python_frozen.tsv",
+      "native/mouse_qa/Cargo.toml",
+      "native/mouse_qa/bin/native-gate.sh"
     ]
   },
   "RUNTIME_FILES": {

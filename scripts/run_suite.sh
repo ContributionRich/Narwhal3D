@@ -47,6 +47,8 @@ if [[ -z "${NARWHAL3D_TEST_PYTHON:-}" && -x "$ICON_TEST_PYTHON" ]]; then
 fi
 export NARWHAL_RUNTIME_ROOT="$RUNTIME_ROOT"
 export PYTHONDONTWRITEBYTECODE=1
+# As run_tests.sh: the Blender-host suites start Blender by explicit opt-in.
+export NARWHAL3D_HOST="${NARWHAL3D_HOST:-blender}"
 # As in run_tests.sh: test saves are not native-save shadow evidence.
 export NARWHAL_DOCUMENT_SHADOW=0
 export PYTHONPATH="$ROOT/vendor/occt${PYTHONPATH:+:$PYTHONPATH}"
