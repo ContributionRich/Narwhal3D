@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Shared by native/narwhal_host/build.rs and native/host_document/build.rs (`include!`):
 // compiles one openNURBS glue source for the cargo TARGET and links it with the pinned
-// openNURBS static build made by scripts/build_opennurbs_cross.sh. Targets: Linux and
-// x86_64-pc-windows-gnu (MinGW-w64, UCRT). The toolchain comes
+// openNURBS static build made by scripts/build_opennurbs_cross.sh. Targets: Linux,
+// x86_64-pc-windows-gnu (MinGW-w64, UCRT) and aarch64/x86_64-apple-darwin (osxcross). The toolchain comes
 // from CXX_<target> / AR_<target> (cc-crate convention), then TARGET_CXX / CXX, else the
 // MinGW defaults for Windows and the host tools for native builds.
 
@@ -15,6 +15,10 @@ fn opennurbs_libraries(target: &str) -> Result<Vec<(&'static str, &'static str)>
             ("static", "android_uuid"),
             ("dylib", "stdc++"),
         ]);
+    } else if target.ends_with("-apple-darwin") {
+        // The Darwin openNURBS build has no freetype or android_uuid subprojects (it uses
+        // the system font and UUID APIs); libc++ is the platform C++ runtime.
+        libs.push(("dylib", "c++"));
     } else if target == "x86_64-pc-windows-gnu" {
         // libstdc++ statically (the .exe ships no MinGW runtime DLLs); then the Win32
         // file/UUID/font APIs openNURBS calls on Windows, and ucrt for its *_s_l family.

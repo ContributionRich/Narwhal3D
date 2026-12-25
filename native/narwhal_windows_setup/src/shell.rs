@@ -216,8 +216,12 @@ unsafe fn method<F: Copy>(obj: *mut c_void, index: usize) -> F {
 }
 type Release = unsafe extern "system" fn(*mut c_void) -> u32;
 
-/// Writes a shell shortcut `lnk` that starts `target` (in its own folder).
-pub fn create_shortcut(lnk: &Path, target: &Path, description: &str) -> Result<(), String> {
+/// Writes a shell shortcut `lnk` that starts `launch` (program, arguments, working folder).
+pub fn create_shortcut(
+    lnk: &Path,
+    launch: &crate::launch::Launch,
+    description: &str,
+) -> Result<(), String> {
     let fail = |what: &str, hr: i32| Err(format!("shortcut {what}: 0x{:08x}", hr as u32));
     unsafe {
         CoInitializeEx(std::ptr::null_mut(), 2); // apartment-threaded; repeat calls are fine
@@ -236,9 +240,12 @@ pub fn create_shortcut(lnk: &Path, target: &Path, description: &str) -> Result<(
         type SetIcon = unsafe extern "system" fn(*mut c_void, *const u16, i32) -> i32;
         type Query = unsafe extern "system" fn(*mut c_void, *const Guid, *mut *mut c_void) -> i32;
         type Save = unsafe extern "system" fn(*mut c_void, *const u16, i32) -> i32;
-        let t = wide(&target.display().to_string());
-        let dir = wide(&target.parent().unwrap_or(target).display().to_string());
+        let t = wide(&launch.exe.display().to_string());
+        let dir = wide(&launch.dir.display().to_string());
         let mut hr = method::<SetStr>(link, 20)(link, t.as_ptr()); // SetPath
+        if hr >= 0 {
+            hr = method::<SetStr>(link, 11)(link, wide(&launch.args).as_ptr()); // SetArguments
+        }
         if hr >= 0 {
             hr = method::<SetStr>(link, 9)(link, dir.as_ptr()); // SetWorkingDirectory
         }

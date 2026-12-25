@@ -32,15 +32,12 @@ fn open_with() -> String {
     format!(r"{}\OpenWithProgids", ext())
 }
 
-pub fn install(reg: &mut dyn Registry, exe: &str) -> Result<(), String> {
+/// `exe` is the program (its icon); `command` the full `shell\open\command` value.
+pub fn install(reg: &mut dyn Registry, exe: &str, command: &str) -> Result<(), String> {
     let p = progid();
     reg.set(&p, None, "Narwhal3D model")?;
     reg.set(&format!(r"{p}\DefaultIcon"), None, &format!("\"{exe}\",0"))?;
-    reg.set(
-        &format!(r"{p}\shell\open\command"),
-        None,
-        &format!("\"{exe}\" \"%1\""),
-    )?;
+    reg.set(&format!(r"{p}\shell\open\command"), None, command)?;
     reg.set(&open_with(), Some(PROGID), "")?;
     if reg.get(&ext(), None).is_none_or(|v| v.is_empty()) {
         reg.set(&ext(), None, PROGID)?;
@@ -125,7 +122,7 @@ mod tests {
     fn a_fresh_association_opens_with_us_and_uninstalls_to_nothing() {
         let before = base();
         let mut reg = before.clone();
-        install(&mut reg, EXE).unwrap();
+        install(&mut reg, EXE, &format!("\"{EXE}\" \"%1\"")).unwrap();
         assert_eq!(
             reg.get(r"Software\Classes\.3dm", None).as_deref(),
             Some(PROGID)
@@ -152,7 +149,7 @@ mod tests {
             )
             .unwrap();
         let mut reg = before.clone();
-        install(&mut reg, EXE).unwrap();
+        install(&mut reg, EXE, &format!("\"{EXE}\" \"%1\"")).unwrap();
         assert_eq!(
             reg.get(r"Software\Classes\.3dm", None).as_deref(),
             Some("Other.3dm")

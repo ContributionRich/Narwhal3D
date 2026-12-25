@@ -156,7 +156,24 @@ fn read_tail(mut input: impl Read, limit: usize) -> io::Result<Vec<u8>> {
     Ok(tail.into_iter().collect())
 }
 
-#[cfg(unix)]
+/// macOS: no address-space limit here. MEASURED (Sonoma 14.8.9, x86_64): setrlimit(RLIMIT_AS)
+/// fails with EINVAL in the child, so the worker never started ("could not start converter:
+/// Invalid argument (os error 22)"). The guard's resident-size watchdog enforces the limit.
+#[cfg(target_os = "macos")]
+fn configure_command(command: &mut Command, _: Option<u64>) {
+    use std::os::unix::process::CommandExt as _;
+    // SAFETY: setpgid is async-signal-safe and touches no Rust-owned state in the child.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setpgid(0, 0) != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
 fn configure_command(command: &mut Command, memory_mib: Option<u64>) {
     use std::os::unix::process::CommandExt as _;
     let memory_bytes = memory_mib.map(memory_bytes);
@@ -197,14 +214,23 @@ fn configure_command(_: &mut Command, _: Option<u64>) {}
 #[cfg(unix)]
 struct PlatformGuard {
     group: i32,
+    /// macOS: set on drop, so the memory watchdog stops before the PID can be reused.
+    #[cfg(target_os = "macos")]
+    watchdog_stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 #[cfg(unix)]
 impl PlatformGuard {
-    fn attach(child: &Child, _: Option<u64>) -> io::Result<Self> {
+    fn attach(child: &Child, memory_mib: Option<u64>) -> io::Result<Self> {
+        let group = i32::try_from(child.id())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "child PID overflow"))?;
+        // elsewhere the kernel enforces the limit (RLIMIT_AS in configure_command)
+        #[cfg(not(target_os = "macos"))]
+        let _ = memory_mib;
         Ok(Self {
-            group: i32::try_from(child.id())
-                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "child PID overflow"))?,
+            group,
+            #[cfg(target_os = "macos")]
+            watchdog_stop: memory_mib.map(|mib| memory_watchdog(group, memory_bytes(mib))),
         })
     }
 
@@ -214,6 +240,60 @@ impl PlatformGuard {
             libc::kill(-self.group, libc::SIGKILL);
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for PlatformGuard {
+    fn drop(&mut self) {
+        if let Some(stop) = &self.watchdog_stop {
+            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+}
+
+/// Whether a resident size breaks the limit (the watchdog's whole decision, testable anywhere).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn over_memory_limit(resident_bytes: u64, limit_bytes: u64) -> bool {
+    resident_bytes > limit_bytes
+}
+
+/// macOS memory limit: every 10 ms read the worker's resident size (proc_pidinfo
+/// PROC_PIDTASKINFO) and SIGKILL its process group once it is over the limit, so the owner
+/// sees the same "terminated by signal 9" outcome as a kernel-enforced kill. Polled, so a
+/// burst inside one interval can overshoot briefly; RLIMIT_AS is unavailable there (above).
+#[cfg(target_os = "macos")]
+fn memory_watchdog(group: i32, limit_bytes: u64) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let flag = std::sync::Arc::clone(&stop);
+    thread::spawn(move || {
+        let size = std::mem::size_of::<libc::proc_taskinfo>() as libc::c_int;
+        while !flag.load(Ordering::SeqCst) {
+            // SAFETY: proc_pidinfo writes at most `size` bytes into the zeroed structure.
+            let mut info: libc::proc_taskinfo = unsafe { std::mem::zeroed() };
+            let read = unsafe {
+                libc::proc_pidinfo(
+                    group,
+                    libc::PROC_PIDTASKINFO,
+                    0,
+                    (&mut info as *mut libc::proc_taskinfo).cast(),
+                    size,
+                )
+            };
+            if read != size {
+                return; // the worker is gone
+            }
+            if over_memory_limit(info.pti_resident_size, limit_bytes) {
+                // SAFETY: a negative PID targets only the worker's own process group.
+                unsafe {
+                    libc::kill(-group, libc::SIGKILL);
+                }
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    });
+    stop
 }
 
 #[cfg(windows)]
@@ -556,6 +636,19 @@ mod tests {
         let (_, error) = exit_outcome(None, Some(9), false, true, limit);
         assert_eq!(error.as_deref(), Some("converter cancelled by owner"));
         assert_eq!(exit_outcome(None, None, false, false, limit), (1, None));
+    }
+
+    #[test]
+    fn memory_watchdog_kills_only_above_the_limit() {
+        assert!(!super::over_memory_limit(
+            512 * super::MIB,
+            512 * super::MIB
+        ));
+        assert!(super::over_memory_limit(
+            512 * super::MIB + 1,
+            512 * super::MIB
+        ));
+        assert!(!super::over_memory_limit(0, 1));
     }
 
     #[test]

@@ -19,6 +19,8 @@ mod archive;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod assoc;
 mod files;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod launch;
 mod shell;
 
 use std::path::{Path, PathBuf};
@@ -26,6 +28,9 @@ use std::path::{Path, PathBuf};
 static PAYLOAD: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/payload.bin"));
 pub const UNINSTALLER: &str = "uninstall.exe";
 const KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Narwhal3D";
+/// The folders install created for the Start-menu shortcut (see `files::missing_folders`).
+#[cfg_attr(not(windows), allow(dead_code))]
+const SHORTCUT_FOLDERS: &str = "shortcut-folders.txt";
 
 struct Options {
     silent: bool,
@@ -82,10 +87,12 @@ fn install(folder: &Path) -> Result<String, String> {
         return Err("this setup was built without a payload".into());
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let names: Vec<&str> = payload.iter().map(|(r, _)| r.as_str()).collect();
+    let target = launch::for_payload(folder, &names)?;
     files::install(folder, &payload, &exe)?;
     let uninstall = format!("\"{}\"", folder.join(UNINSTALLER).display());
     let location = folder.display().to_string();
-    let icon = folder.join("narwhal-host.exe").display().to_string();
+    let icon = target.exe.display().to_string();
     for (name, kind, value) in [
         ("DisplayName", "REG_SZ", "Narwhal3D"),
         ("DisplayVersion", "REG_SZ", env!("CARGO_PKG_VERSION")),
@@ -98,14 +105,14 @@ fn install(folder: &Path) -> Result<String, String> {
     ] {
         reg(&["add", KEY, "/v", name, "/t", kind, "/d", value, "/f"])?;
     }
-    desktop_integration(folder)?;
+    desktop_integration(folder, &target)?;
     Ok(format!("Narwhal3D was installed in {location}."))
 }
 
 fn uninstall(folder: &Path) -> Result<String, String> {
     let payload = archive::unpack(PAYLOAD)?;
     files::remove(folder, &payload)?;
-    remove_desktop_integration();
+    remove_desktop_integration(folder);
     // The entry may already be gone (a second run); that is not an error.
     let _ = reg(&["delete", KEY, "/f"]);
     // %LOCALAPPDATA%\Programs is made by the first per-user install; removed only if empty.
@@ -129,29 +136,45 @@ fn shortcut() -> Option<PathBuf> {
 }
 
 #[cfg(windows)]
-fn desktop_integration(folder: &Path) -> Result<(), String> {
-    let exe = folder.join("narwhal-host.exe");
+fn desktop_integration(folder: &Path, target: &launch::Launch) -> Result<(), String> {
     let lnk = shortcut().ok_or("APPDATA is not set")?;
-    shell::create_shortcut(&lnk, &exe, "Narwhal3D")?;
-    assoc::install(&mut shell::CurrentUser, &exe.display().to_string())?;
+    let made = files::missing_folders(&lnk, Path::exists);
+    if let Some(dir) = lnk.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    // Recorded so uninstall removes exactly these again (innermost first), when empty.
+    let list: String = made
+        .iter()
+        .rev()
+        .map(|d| format!("{}\n", d.display()))
+        .collect();
+    std::fs::write(folder.join(SHORTCUT_FOLDERS), list).map_err(|e| e.to_string())?;
+    shell::create_shortcut(&lnk, target, "Narwhal3D")?;
+    let exe = target.exe.display().to_string();
+    assoc::install(&mut shell::CurrentUser, &exe, &target.open_command())?;
     shell::associations_changed();
     Ok(())
 }
 #[cfg(not(windows))]
-fn desktop_integration(_: &Path) -> Result<(), String> {
+fn desktop_integration(_: &Path, _: &launch::Launch) -> Result<(), String> {
     Ok(())
 }
 
 #[cfg(windows)]
-fn remove_desktop_integration() {
+fn remove_desktop_integration(folder: &Path) {
     if let Some(lnk) = shortcut() {
         let _ = std::fs::remove_file(lnk);
     }
+    let list = folder.join(SHORTCUT_FOLDERS);
+    for dir in std::fs::read_to_string(&list).unwrap_or_default().lines() {
+        let _ = std::fs::remove_dir(dir); // only when empty
+    }
+    let _ = std::fs::remove_file(list);
     assoc::uninstall(&mut shell::CurrentUser);
     shell::associations_changed();
 }
 #[cfg(not(windows))]
-fn remove_desktop_integration() {}
+fn remove_desktop_integration(_: &Path) {}
 
 /// Windows cannot delete a running program, so a hidden `cmd.exe` deletes this uninstaller
 /// and then the folder (only if empty) once it has exited.

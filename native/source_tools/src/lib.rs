@@ -28,6 +28,7 @@ mod strict_json;
 pub mod ui_core_probe;
 pub mod ui_gate;
 pub mod windows_assemble;
+pub mod windows_exact;
 pub mod windows_release;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use regex::{bytes::Regex as BytesRegex, Regex};

@@ -6,7 +6,7 @@
 #
 #   scripts/build_opennurbs_cross.sh TARGET RHINO3DM_8_35_SDIST WORK_DIR
 #
-# TARGET: x86_64-unknown-linux-gnu | x86_64-pc-windows-gnu (MinGW-w64) | aarch64-apple-darwin
+# TARGET: x86_64-unknown-linux-gnu | x86_64-pc-windows-gnu (MinGW-w64) | aarch64-apple-darwin | x86_64-apple-darwin
 # (osxcross: set CXX, CC, AR to the osxcross tools and SDKROOT to the SDK on the build host;
 # the SDK is never copied). Offline only: nothing is downloaded. The caller supplies the
 # resource limits. Prints the two variables the cargo builds need:
@@ -46,13 +46,14 @@ case "$target" in
                -DCMAKE_RC_COMPILER="${RC:-x86_64-w64-mingw32-windres}"
                "-DCMAKE_C_FLAGS=-mcrtdll=ucrt" "-DCMAKE_CXX_FLAGS=$flags")
         ;;
-    aarch64-apple-darwin)
-        : "${CXX:?set CXX to the osxcross arm64 clang++}"
-        : "${CC:?set CC to the osxcross arm64 clang}"
+    aarch64-apple-darwin|x86_64-apple-darwin)
+        arch=${target%%-*}; [[ $arch == aarch64 ]] && arch=arm64
+        : "${CXX:?set CXX to the osxcross clang++}"
+        : "${CC:?set CC to the osxcross clang}"
         : "${AR:?set AR to the osxcross ar}"
         : "${SDKROOT:?set SDKROOT on the build host; the SDK is never copied}"
-        args+=(-DCMAKE_SYSTEM_NAME=Darwin -DCMAKE_SYSTEM_PROCESSOR=arm64
-               -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=11.3
+        args+=(-DCMAKE_SYSTEM_NAME=Darwin -DCMAKE_SYSTEM_PROCESSOR="$arch"
+               -DCMAKE_OSX_ARCHITECTURES="$arch" -DCMAKE_OSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-11.3}"
                -DCMAKE_OSX_SYSROOT="$SDKROOT" -DCMAKE_C_COMPILER="$CC"
                -DCMAKE_CXX_COMPILER="$CXX" -DCMAKE_AR="$(command -v "$AR")"
                -DCMAKE_RANLIB="$(command -v "${RANLIB:-${AR%ar}ranlib}")")

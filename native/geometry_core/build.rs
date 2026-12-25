@@ -1116,7 +1116,7 @@ fn main() {
     }
 
     if env::var("TARGET").as_deref() == Ok(MINGW_TARGET) {
-        link_mingw_static(&library_dir, &include_dir, &out_dir);
+        link_mingw_static(&library_dir, &include_dir, &out_dir, patched);
         return;
     }
     let libraries = REQUIRED_LIBRARIES
@@ -1197,6 +1197,11 @@ fn main() {
             println!("cargo:rustc-link-arg={}", library.display());
         }
         println!("cargo:rustc-link-arg=-Wl,-rpath,{origin}/occt");
+        if mach_o {
+            // Mach-O records a dylib's install name in every image linked against it;
+            // without this it is the absolute build path, which no installed copy has.
+            println!("cargo:rustc-cdylib-link-arg=-Wl,-install_name,@rpath/libnarwhal_geometry_core.dylib");
+        }
     }
 }
 
@@ -1216,7 +1221,7 @@ fn mingw_static_library(directory: &Path, stable_name: &str) -> PathBuf {
 /// Windows (MinGW-w64, UCRT): OCCT is linked statically, with libstdc++, into the one
 /// narwhal_geometry_core.dll, so the DLL ships no OCCT or MinGW runtime DLLs and every C++
 /// exception stays inside one module (native/narwhal_host_bundle/WINDOWS.md).
-fn link_mingw_static(library_dir: &Path, include_dir: &Path, out_dir: &Path) {
+fn link_mingw_static(library_dir: &Path, include_dir: &Path, out_dir: &Path, patched: bool) {
     let compiler = env::var_os("CXX").unwrap_or_else(|| "x86_64-w64-mingw32-g++".into());
     let archiver = env::var_os("AR").unwrap_or_else(|| "x86_64-w64-mingw32-ar".into());
     let object = out_dir.join("occt_adapter.o");
@@ -1230,6 +1235,7 @@ fn link_mingw_static(library_dir: &Path, include_dir: &Path, out_dir: &Path) {
                 "-DOCCT_STATIC_BUILD",
                 "-D_USE_MATH_DEFINES",
             ])
+            .args(patched.then_some("-DNARWHAL_OCCT_PATCHED=1"))
             .arg("-I")
             .arg(include_dir)
             .arg("-c")

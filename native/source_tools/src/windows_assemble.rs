@@ -1386,6 +1386,7 @@ fn cli(args: &[String]) -> R<()> {
     let command = args.first().map(String::as_str).ok_or(USAGE)?;
     let rest = &args[1..];
     match command {
+        "assemble-exact" | "verify-exact" => return crate::windows_exact::cli(command, rest),
         "verify" => {
             let (mut release, mut version, mut revision) = (None, None, None);
             let mut source_root = pure_gate::project_root();

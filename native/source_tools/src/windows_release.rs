@@ -725,6 +725,16 @@ impl Pe<'_> {
 }
 
 pub fn inspect_pe(data: &[u8], name: &str, constant_exports: &[(&str, u32)]) -> R<PeIdentity> {
+    inspect_pe_image(data, name, constant_exports, true)
+}
+
+/// [`inspect_pe`] for a DLL (`require_dll`) or any x86-64 image, executables included.
+pub fn inspect_pe_image(
+    data: &[u8],
+    name: &str,
+    constant_exports: &[(&str, u32)],
+    require_dll: bool,
+) -> R<PeIdentity> {
     if data.len() < 0x40 || &data[..2] != b"MZ" {
         return Err(format!("{name} lacks a complete DOS header"));
     }
@@ -749,7 +759,7 @@ pub fn inspect_pe(data: &[u8], name: &str, constant_exports: &[(&str, u32)]) -> 
     if machine != 0x8664 || pe.u16(optional)? != 0x20b {
         return Err(format!("{name} is not an x86-64 PE32+ image"));
     }
-    if characteristics & 0x0002 == 0 || characteristics & 0x2000 == 0 {
+    if characteristics & 0x0002 == 0 || (require_dll && characteristics & 0x2000 == 0) {
         return Err(format!("{name} is not marked as an executable DLL"));
     }
     if optional_size < 128 || optional + optional_size > data.len() || section_count == 0 {
@@ -775,56 +785,61 @@ pub fn inspect_pe(data: &[u8], name: &str, constant_exports: &[(&str, u32)]) -> 
             raw_size,
         ));
     }
-    if export_rva == 0 || export_size < 40 {
+    let mut exports = Vec::new();
+    if !require_dll && export_rva == 0 {
+        // an executable without exports: imports only
+    } else if export_rva == 0 || export_size < 40 {
         return Err(format!("{name} has no PE export directory"));
-    }
-    let export_offset = pe.rva_offset(export_rva, 40)?;
-    let export_count = pe.u32(export_offset + 24)?;
-    let export_names_rva = pe.u32(export_offset + 32)?;
-    if export_count > 65536 {
-        return Err(format!("{name} has an unreasonable PE export count"));
-    }
-    let names_offset = pe.rva_offset(export_names_rva, export_count * 4)?;
-    let mut exports = Vec::with_capacity(export_count as usize);
-    for index in 0..export_count as usize {
-        exports.push(pe.c_string(pe.u32(names_offset + 4 * index)?)?);
-    }
-    exports.sort();
-
-    // OURS: cross-host qualification accepts only a direct x86-64 constant-return
-    // leaf for ABI version exports. Unknown code generation fails closed; this is
-    // not execution or native Windows acceptance.
-    for &(symbol, expected) in constant_exports {
-        if exports.iter().filter(|e| *e == symbol).count() != 1 {
-            return Err(format!("{name} lacks exactly one {symbol} export"));
+    } else {
+        let export_offset = pe.rva_offset(export_rva, 40)?;
+        let export_count = pe.u32(export_offset + 24)?;
+        let export_names_rva = pe.u32(export_offset + 32)?;
+        if export_count > 65536 {
+            return Err(format!("{name} has an unreasonable PE export count"));
         }
-        let functions = pe.u32(export_offset + 20)?;
-        let functions_rva = pe.u32(export_offset + 28)?;
-        let ordinals_rva = pe.u32(export_offset + 36)?;
-        for index in 0..export_count {
-            let name_rva = pe.u32(pe.rva_offset(export_names_rva.wrapping_add(4 * index), 4)?)?;
-            if pe.c_string(name_rva)? != symbol {
-                continue;
+        let names_offset = pe.rva_offset(export_names_rva, export_count * 4)?;
+        for index in 0..export_count as usize {
+            exports.push(pe.c_string(pe.u32(names_offset + 4 * index)?)?);
+        }
+        exports.sort();
+
+        // OURS: cross-host qualification accepts only a direct x86-64 constant-return
+        // leaf for ABI version exports. Unknown code generation fails closed; this is
+        // not execution or native Windows acceptance.
+        for &(symbol, expected) in constant_exports {
+            if exports.iter().filter(|e| *e == symbol).count() != 1 {
+                return Err(format!("{name} lacks exactly one {symbol} export"));
             }
-            let ordinal = pe.u16(pe.rva_offset(ordinals_rva.wrapping_add(2 * index), 2)?)? as u32;
-            if ordinal >= functions {
-                return Err(format!("invalid {symbol} export ordinal"));
-            }
-            let function_rva =
-                pe.u32(pe.rva_offset(functions_rva.wrapping_add(4 * ordinal), 4)?)?;
-            if export_rva <= function_rva
-                && (function_rva as u64) < export_rva as u64 + export_size as u64
-            {
-                return Err(format!("forwarded {symbol} ABI is not qualified"));
-            }
-            let offset = pe.rva_offset(function_rva, 6)?;
-            let mut leaf = vec![0xb8u8];
-            leaf.extend(expected.to_le_bytes());
-            leaf.push(0xc3);
-            if data[offset..offset + 6] != leaf[..] {
-                return Err(format!(
-                    "{symbol} ABI is wrong or not a qualified constant-return leaf"
-                ));
+            let functions = pe.u32(export_offset + 20)?;
+            let functions_rva = pe.u32(export_offset + 28)?;
+            let ordinals_rva = pe.u32(export_offset + 36)?;
+            for index in 0..export_count {
+                let name_rva =
+                    pe.u32(pe.rva_offset(export_names_rva.wrapping_add(4 * index), 4)?)?;
+                if pe.c_string(name_rva)? != symbol {
+                    continue;
+                }
+                let ordinal =
+                    pe.u16(pe.rva_offset(ordinals_rva.wrapping_add(2 * index), 2)?)? as u32;
+                if ordinal >= functions {
+                    return Err(format!("invalid {symbol} export ordinal"));
+                }
+                let function_rva =
+                    pe.u32(pe.rva_offset(functions_rva.wrapping_add(4 * ordinal), 4)?)?;
+                if export_rva <= function_rva
+                    && (function_rva as u64) < export_rva as u64 + export_size as u64
+                {
+                    return Err(format!("forwarded {symbol} ABI is not qualified"));
+                }
+                let offset = pe.rva_offset(function_rva, 6)?;
+                let mut leaf = vec![0xb8u8];
+                leaf.extend(expected.to_le_bytes());
+                leaf.push(0xc3);
+                if data[offset..offset + 6] != leaf[..] {
+                    return Err(format!(
+                        "{symbol} ABI is wrong or not a qualified constant-return leaf"
+                    ));
+                }
             }
         }
     }
@@ -1738,4 +1753,4 @@ pub fn verify_release(release: &Path, expected: &Expected) -> R<()> {
 
 #[cfg(test)]
 #[path = "windows_release_tests.rs"]
-mod tests;
+pub(crate) mod tests;
