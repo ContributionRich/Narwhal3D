@@ -9,6 +9,7 @@ pub mod ai_export;
 pub mod app;
 pub mod authority;
 pub mod automation;
+pub mod build_features;
 pub mod buttons;
 pub mod camera;
 pub mod clip;

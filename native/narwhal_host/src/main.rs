@@ -1356,6 +1356,12 @@ fn start_through_welcome() {
 
 fn main() {
     if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new(narwhal_host::build_features::FLAG))
+    {
+        println!("{}", narwhal_host::build_features::MARKER);
+        return;
+    }
+    if std::env::args_os().nth(1).as_deref()
         == Some(std::ffi::OsStr::new(narwhal_host::supervised::WORKER_ARG))
     {
         narwhal_host::supervised::serve();
