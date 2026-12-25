@@ -389,15 +389,14 @@ fn every_mutation_anchor_is_unique_in_shared_observer_cpp() {
         );
     }
     assert_eq!(MUTATIONS.len(), 23);
-    let host_suite =
-        fs::read_to_string(repo_root.join("spike/test_document_registry_observer.py")).unwrap();
+    // The Python host suite these cases once named was deleted with the Blender host
+    // (gate 51); it must not return.
+    assert!(
+        !repo_root
+            .join("spike/test_document_registry_observer.py")
+            .exists()
+    );
     for m in MUTATIONS {
-        assert!(
-            host_suite.contains(&format!("def {}(", m.case)),
-            "mutation {} names a missing host case: {}",
-            m.label,
-            m.case
-        );
         assert_eq!(
             source.matches(m.old).count(),
             1,
@@ -433,47 +432,6 @@ fn strip_verbatim_prefix_removes_windows_extended_prefix() {
     assert_eq!(
         qualify_cmd::strip_verbatim_prefix("/opt/nw-observer-fixture"),
         "/opt/nw-observer-fixture"
-    );
-}
-
-#[test]
-fn lifetime_sdk_mutation_anchors_are_unique_in_lifetime_rs() {
-    let lifetime_src =
-        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lifetime.rs")).unwrap();
-    for anchor in [
-        "staging::validate(\n        &root,\n        core_parent,\n        \"linux-x86_64\",\n        Some(lib_parent),\n        Some(&args.core),\n        &args.sdk_source,\n    )?;",
-        "let expected_host = staging::selected_host(\"linux-x86_64\", &args.sdk_source)?;",
-        "let proof_host_sha256 = record_host_sha.clone();",
-        "staging::stage(\n                &root,\n                core_parent,\n                &assembly,\n                \"linux-x86_64\",\n                Some(&pair),\n                Some(&args.core),\n                &args.sdk_source,\n            )?;",
-    ] {
-        assert_eq!(
-            lifetime_src.matches(anchor).count(),
-            1,
-            "lifetime anchor not unique: {anchor}"
-        );
-    }
-}
-
-#[test]
-fn lifetime_children_prove_on_the_legacy_row_route() {
-    let env = compact_observer_check::lifetime::lifetime_child_env("/opt/core.so");
-    assert_eq!(
-        env.iter()
-            .map(|(k, v)| (*k, v.as_str()))
-            .collect::<Vec<_>>(),
-        [
-            ("NARWHAL_APPLICATION_CORE", "/opt/core.so"),
-            ("NARWHAL_HISTORY_CORE", "/opt/core.so"),
-            ("NARWHAL_COMPACT_OBSERVER", "0"),
-        ]
-    );
-    let lifetime_src =
-        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lifetime.rs")).unwrap();
-    assert_eq!(
-        lifetime_src
-            .matches("cmd.envs(lifetime_child_env(&core_env));")
-            .count(),
-        1
     );
 }
 

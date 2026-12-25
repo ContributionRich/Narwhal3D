@@ -3,7 +3,8 @@
 #
 # Starts the native welcome supervisor, which is the startup entry: it admits the
 # required native cores, resolves a document argument (`./narwhal3d.sh model.3dm`, the
-# desktop entry's `%f`) and starts the bundled runtime with our bootstrap.
+# desktop entry's `%f`) and starts the native host (narwhal-host). The Blender-based
+# host has been removed; NARWHAL3D_HOST=blender is refused by name.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -21,8 +22,7 @@ if [[ -x "$WELCOME" ]]; then
   # The welcome entry does the whole launch (native/welcome launch.rs): the
   # BrepWriterMissing refusal, the NARWHAL3D_LAUNCHER_TEST=native-paths report, the
   # libraries, runtime and launch environment, desktop integration (--install,
-  # --uninstall, refresh; not inside an AppImage), the runtime check, the native
-  # preflight with its startup-error.log, and finally it becomes the supervising
+  # --uninstall, refresh; not inside an AppImage), and finally it becomes the supervising
   # welcome window. There is no direct runtime start (docs/NATIVE_STARTUP.md).
   exec "$WELCOME" --launch --root "$ROOT" --entry "$WELCOME" -- "$@"
 fi

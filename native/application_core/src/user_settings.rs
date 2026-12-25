@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Settings-file path resolution, tolerant JSON read, and atomic temp+replace write.
 //!
-//! Replaces the retired `narwhal3d/user_settings.py` file I/O helpers. Only
-//! Windows and Linux are supported; other platform identifiers are refused.
+//! Replaces the retired `narwhal3d/user_settings.py` file I/O helpers. Windows,
+//! Linux and macOS are supported; other platform identifiers are refused.
 
 use crate::{MAX_OUTPUT_CAPACITY, MIN_OUTPUT_CAPACITY, contain, error, wire};
 use serde::{Deserialize, Serialize};
@@ -25,6 +25,7 @@ static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 enum Platform {
     Windows,
     Linux,
+    Macos,
 }
 
 #[derive(Deserialize)]
@@ -70,18 +71,14 @@ struct Success {
 
 fn parse_platform(platform: Option<&str>) -> Result<Platform, &'static str> {
     match platform {
-        None => {
-            #[cfg(windows)]
-            {
-                Ok(Platform::Windows)
-            }
-            #[cfg(not(windows))]
-            {
-                Ok(Platform::Linux)
-            }
-        }
+        None => Ok(match narwhal_app_paths::Platform::current() {
+            narwhal_app_paths::Platform::Windows => Platform::Windows,
+            narwhal_app_paths::Platform::Linux => Platform::Linux,
+            narwhal_app_paths::Platform::Macos => Platform::Macos,
+        }),
         Some("windows") | Some("win32") => Ok(Platform::Windows),
         Some("linux") => Ok(Platform::Linux),
+        Some("macos") | Some("darwin") => Ok(Platform::Macos),
         Some(_) => Err("unsupported_platform"),
     }
 }
@@ -98,6 +95,7 @@ fn resolve_settings_path(
     let platform = match parse_platform(platform)? {
         Platform::Windows => narwhal_app_paths::Platform::Windows,
         Platform::Linux => narwhal_app_paths::Platform::Linux,
+        Platform::Macos => narwhal_app_paths::Platform::Macos,
     };
     narwhal_app_paths::settings_path(platform, override_path, home, appdata, xdg_config_home)
 }
@@ -598,7 +596,7 @@ mod tests {
     }
 
     #[test]
-    fn settings_path_resolves_windows_and_linux_and_refuses_darwin() {
+    fn settings_path_resolves_windows_linux_and_macos_and_refuses_other() {
         let home = "/tmp/fake-home";
         assert_eq!(
             resolve_settings_path(Some("linux"), Some(""), Some(home), Some(""), Some("")).unwrap(),
@@ -655,6 +653,27 @@ mod tests {
         );
         assert_eq!(
             resolve_settings_path(Some("darwin"), Some(""), Some(home), Some(""), Some(""))
+                .unwrap(),
+            PathBuf::from(home)
+                .join(".config")
+                .join("narwhal3d")
+                .join("preferences.json")
+        );
+        assert_eq!(
+            resolve_settings_path(
+                Some("macos"),
+                Some(""),
+                Some(home),
+                Some(""),
+                Some("/tmp/xdg")
+            )
+            .unwrap(),
+            PathBuf::from("/tmp/xdg")
+                .join("narwhal3d")
+                .join("preferences.json")
+        );
+        assert_eq!(
+            resolve_settings_path(Some("plan9"), Some(""), Some(home), Some(""), Some(""))
                 .unwrap_err(),
             "unsupported_platform"
         );

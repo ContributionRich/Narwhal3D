@@ -40,7 +40,9 @@ pub mod insert_knot_command_v1;
 pub mod join;
 pub mod join_curves_command_v1;
 pub mod layer_commands;
+pub mod make_nonperiodic;
 pub mod match_curve_direction_v1;
+pub mod mesh_box;
 pub mod mesh_sphere;
 pub mod object_cmds;
 pub mod offset;
@@ -900,6 +902,7 @@ fn deliver(out: &mut ReplyRecord, reply: &Reply) -> Result<(), i32> {
                 engine::Payload::MarkCurvature { point, .. } => *point,
                 engine::Payload::EvaluateUVPt(ref req) => req.point,
                 engine::Payload::CreateMeshSphere(ref req) => req.center,
+                engine::Payload::CreateMeshBox(ref req) => req.corner,
                 _ => [0.0; 3],
             };
         }
@@ -1359,6 +1362,7 @@ pub unsafe extern "C" fn nc_session_claim(session: SessionHandle, claim: *mut Cl
             | engine::Payload::CreateChamferCurves(request) => request.rows()[0],
             engine::Payload::CreateArcBlend(request) => request.rows()[0],
             engine::Payload::ConvertToSingleSpans(request) => request.rows()[0],
+            engine::Payload::MakeNonPeriodic(request) => request.row(),
             engine::Payload::CreateArrayLinear(request) => {
                 request.offsets.first().copied().unwrap_or([0.0; 3])
             }
@@ -1369,6 +1373,7 @@ pub unsafe extern "C" fn nc_session_claim(session: SessionHandle, claim: *mut Cl
             engine::Payload::MarkCurvature { point, .. } => *point,
             engine::Payload::EvaluateUVPt(ref req) => req.point,
             engine::Payload::CreateMeshSphere(ref req) => req.center,
+            engine::Payload::CreateMeshBox(ref req) => req.corner,
             engine::Payload::DeleteObjects(_)
             | engine::Payload::JoinCurves(_)
             | engine::Payload::HideObjects(_)

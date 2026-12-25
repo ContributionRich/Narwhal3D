@@ -30,6 +30,7 @@ fn settings_path(os: &str, env: &impl Fn(&str) -> Option<OsString>) -> Option<Pa
     let (os, folder) = match os {
         "windows" => (Os::Windows, "Narwhal3D"),
         "linux" => (Os::Linux, "narwhal3d"),
+        "macos" => (Os::Macos, "narwhal3d"),
         // No settings location is defined elsewhere; the default theme applies.
         _ => return None,
     };

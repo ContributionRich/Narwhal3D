@@ -33,20 +33,3 @@ fn windows_bootstrap_builds_pinned_native_cli_without_posix_or_python_engine() {
         );
     }
 }
-
-#[test]
-fn windows_builder_builds_driver_before_python_adapter_imports() {
-    let builder = fs::read_to_string(root().join("scripts/build_windows_preview.ps1")).unwrap();
-    let bootstrap = builder
-        .find("\"build source-bound Rust packaging driver\"")
-        .unwrap();
-    let first_adapter = builder
-        .find("from build_linux_native import inventory, digest")
-        .unwrap();
-    assert!(bootstrap < first_adapter);
-    assert!(builder.contains("$SourceToolsTarget = Join-Path $NarwhalSource \"native\\source_tools\\target\\transport-host\""));
-    assert!(builder.contains("\"--target-dir\", $SourceToolsTarget)"));
-    let adapter = fs::read_to_string(root().join("scripts/source_tools.py")).unwrap();
-    assert!(adapter.contains("'--target', 'x86_64-pc-windows-msvc'"));
-    assert!(adapter.contains("cwd=ROOT"));
-}

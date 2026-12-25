@@ -1,14 +1,11 @@
 //! #204 catalog contract. Expectations come from the MEASURED Python host
 //! (`tests/data/*.tsv`, probe recorded in `src/catalog.rs`) and from the Python
-//! source lists themselves, never from the catalog's own tables.
+//! source lists themselves (frozen in `tests/data/python_frozen.tsv` when the Blender
+//! host's Python was deleted), never from the catalog's own tables.
 use narwhal_command_core::catalog::*;
 use narwhal_command_core::engine::CommandId;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
-
-fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
 
 fn rows(file: &str) -> Vec<Vec<String>> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -22,25 +19,14 @@ fn rows(file: &str) -> Vec<Vec<String>> {
         .collect()
 }
 
-fn python(file: &str) -> String {
-    std::fs::read_to_string(root().join("narwhal3d").join(file)).unwrap()
-}
-
-fn idents(text: &str) -> Vec<String> {
-    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .filter(|t| t.ends_with("Cmd"))
-        .map(str::to_owned)
+/// Rows of `kind` in the values frozen from the Python host source at 69762cddf (when
+/// the Blender host's Python was deleted), without the kind column.
+fn frozen(kind: &str) -> Vec<Vec<String>> {
+    rows("python_frozen.tsv")
+        .into_iter()
+        .filter(|r| r[0] == kind)
+        .map(|r| r[1..].to_vec())
         .collect()
-}
-
-/// The class list between `start` and the first `end` after it.
-fn between<'a>(text: &'a str, start: &str, end: &str) -> &'a str {
-    let at = text
-        .find(start)
-        .unwrap_or_else(|| panic!("{start:?} not in source"))
-        + start.len();
-    let stop = text[at..].find(end).unwrap() + at;
-    &text[at..stop]
 }
 
 fn default_catalog() -> Catalog {
@@ -79,59 +65,50 @@ fn base_registry_matches_build_registry_alone() {
     assert_eq!(got, want);
 }
 
-/// The fixtures record the class behind every entry; the Python source lists must
-/// still name the same classes in the same order, so a command added to or
-/// reordered in Python fails here until the Rust catalog follows.
+/// The fixtures record the class behind every entry; the Python source lists, frozen
+/// when the host was deleted, must name the same classes in the same order (the
+/// measurement and the source it was taken from cannot drift apart).
 #[test]
 fn python_source_lists_have_not_drifted_from_the_measurement() {
     let base: Vec<String> = rows("command_registry_base.tsv")
         .into_iter()
         .map(|r| r[2].clone())
         .collect();
-    let commands = python("commands.py");
-    let listed = idents(between(&commands, "def _build_registry():", "]:"));
+    let listed: Vec<String> = frozen("build_registry")
+        .into_iter()
+        .map(|r| r[0].clone())
+        .collect();
     assert_eq!(listed, base, "_build_registry class list");
 
     let final_rows = rows("command_registry_final.tsv");
+    let provided_rows = frozen("provided");
     for (provider, names) in LATE {
         let module = provider.module();
-        let source = python(&format!("{module}.py"));
-        let provided = idents(between(&source, "\nPROVIDED = (", ")\n"));
+        let provided: Vec<&String> = provided_rows
+            .iter()
+            .filter(|r| r[0] == module)
+            .map(|r| &r[1])
+            .collect();
         let by_class: Vec<String> = provided
             .iter()
             .map(|class| {
                 final_rows
                     .iter()
-                    .find(|r| &r[2] == class && r[3] == module)
+                    .find(|r| &&r[2] == class && r[3] == module)
                     .unwrap_or_else(|| panic!("{module}.{class} not in the measured registry"))[1]
                     .clone()
             })
             .collect();
         assert_eq!(&by_class, names, "{module} PROVIDED");
     }
-    // Late import order: commands.py imports Import, Solid, Surface at its end, then
-    // state.py imports the other five.
-    let tail = &commands[commands
-        .find("COMMANDS: dict[str, Command] = _build_registry()")
-        .unwrap()..];
-    let state = python("state.py");
-    let mut order: Vec<(usize, &str)> = Vec::new();
-    for (provider, _) in LATE {
-        let needle = format!("from . import {}", provider.module());
-        let at = match tail.find(&needle) {
-            Some(at) => at,
-            None => {
-                tail.len()
-                    + state
-                        .find(&needle)
-                        .expect("late provider imported by state.py")
-            }
-        };
-        order.push((at, provider.module()));
-    }
-    let mut sorted = order.clone();
-    sorted.sort();
-    assert_eq!(order, sorted, "LATE must follow the host's import order");
+    // Late import order: commands.py imported Import, Solid, Surface at its end, then
+    // state.py imported the other five.
+    let order: Vec<String> = frozen("late_import")
+        .into_iter()
+        .map(|r| r[0].clone())
+        .collect();
+    let late: Vec<String> = LATE.iter().map(|(p, _)| p.module().to_owned()).collect();
+    assert_eq!(late, order, "LATE must follow the host's import order");
 }
 
 #[test]
@@ -156,29 +133,16 @@ fn default_aliases_match_the_measured_table_and_the_source() {
             alias.name
         );
     }
-    let source = python("alias_table.py");
-    let macros = between(&source, "_MACROS: dict[str, str] = {", "\n}");
-    let parsed: Vec<(String, String)> = macros
-        .lines()
-        .filter_map(|l| l.trim().strip_suffix(','))
-        .map(|l| {
-            let (k, v) = l.split_once(": ").unwrap();
-            (
-                k.trim_matches('"').to_owned(),
-                v.trim_matches('"').to_owned(),
-            )
-        })
+    let parsed: Vec<(String, String)> = frozen("macro")
+        .into_iter()
+        .map(|r| (r[0].clone(), r[1].clone()))
         .collect();
     let ours: Vec<(String, String)> = DEFAULT_MACROS
         .iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
     assert_eq!(ours, parsed);
-    let known: BTreeSet<String> = between(&source, "_KNOWN_COMMANDS = {", "}")
-        .split(',')
-        .map(|t| t.trim().trim_matches('"').to_owned())
-        .filter(|t| !t.is_empty())
-        .collect();
+    let known: BTreeSet<String> = frozen("known").into_iter().map(|r| r[0].clone()).collect();
     let implemented: BTreeSet<String> = catalog
         .aliases()
         .iter()
@@ -392,6 +356,7 @@ fn native_is_claimed_only_for_implemented_commands_with_the_adapter_enabled() {
     let mut with_unwired = on.clone();
     with_unwired.register(Provider::Commands, "EvaluateUVPt");
     with_unwired.register(Provider::Commands, "MeshSphere");
+    with_unwired.register(Provider::Commands, "MeshBox");
     let mut got = native(&with_unwired);
     got.sort_by_key(|(_, id)| *id as u32);
     // Reserved numbers leave gaps (README "Reserved ABI numbers"), so scan a bounded range.
@@ -432,6 +397,7 @@ fn native_is_claimed_only_for_implemented_commands_with_the_adapter_enabled() {
     });
     all_catalog.register(Provider::Commands, "EvaluateUVPt");
     all_catalog.register(Provider::Commands, "MeshSphere");
+    all_catalog.register(Provider::Commands, "MeshBox");
     let mut all = native(&all_catalog);
     all.sort_by_key(|(_, id)| *id as u32);
     assert_eq!(all, want);

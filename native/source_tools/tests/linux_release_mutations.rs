@@ -33,7 +33,7 @@ const MUTANTS: &[(&str, &str, &str)] = &[
     ("linux_release.rs", "for name in PURE_CORE_PROBES {\n        host.pure_probe(", "for name in &PURE_CORE_PROBES[1..] {\n        host.pure_probe("),
     (
         "linux_release.rs",
-        "if !binary_contains(&binary, marker_bytes)? {",
+        "if !binary_contains(&binary, HOST_BUILD_FEATURES_MARKER.as_bytes())? {",
         "if false {",
     ),
     ("linux_release.rs", "|| value == \"..\" || parts.contains(&\"..\")", ""),
@@ -46,10 +46,13 @@ const MUTANTS: &[(&str, &str, &str)] = &[
         "    for name in &PACKAGED_ACCELERATORS[1..] {\n        copy_file(",
     ),
     ("linux_release.rs", "if actual.get(path).map(|e| &e[\"type\"]) != Some(&json!(kind)) {", "if false {"),
-    ("linux_release.rs", "    verify_runtime_exports(&blender)?;\n", ""),
-    ("linux_release.rs", "    probe_host_core_abi(&blender, &occt.to_string_lossy(), host)?;\n", ""),
-    ("linux_release.rs", "if defined && function", "if function"),
-    ("linux_release.rs", "if reports != [expected.as_str()] {", "if reports.len() != 1 {"),
+    // The packaged native host replaces the retired runtime's export/ABI/import probes.
+    ("linux_release.rs", "    if features != HOST_BUILD_FEATURES_MARKER {", "    if false {"),
+    ("linux_release.rs", "!= Some(HOST_PREFLIGHT_PASSED) {", "== None {"),
+    ("linux_release.rs", "        if identity.contains_key(retired) {", "        if false {"),
+    ("linux_release.rs", "    if under(value, \"usr/lib/narwhal3d/tools\") {", "    if false {"),
+    ("linux_release.rs", "    if fs::symlink_metadata(app_root.join(\"tools\")).is_ok() {", "    if false {"),
+    ("linux_assemble.rs", "        if under(&relative, &tools) {", "        if false {"),
 ];
 
 #[test]

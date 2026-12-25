@@ -453,7 +453,7 @@ impl Curve {
     }
 
     /// `ON_ClampKnotVector(cv_dim, order, cv_count, S, cv, knot, 2)`.
-    fn clamp_ends(&mut self) {
+    pub(crate) fn clamp_ends(&mut self) {
         let (order, dim) = (self.order, self.cv_dim());
         let k = self.knots[order - 2];
         if de_boor(dim, order, &mut self.cvs, &self.knots, 1, k) {

@@ -83,6 +83,33 @@ fn unedited_save_has_identical_records() {
     );
 }
 
+/// Windows' narrow file functions read a path in the system code page, so a UTF-8 path
+/// with such a name was not found on open and got another name on save.
+#[test]
+fn a_file_name_outside_the_system_code_page_opens_and_saves() {
+    if !require_opennurbs() {
+        return;
+    }
+    let s = Scratch::new("unicode");
+    let plain = fixture(&s);
+    let folder = s.file("Модель 曲面");
+    std::fs::create_dir(&folder).unwrap();
+    let source = folder.join("é 図面 in.3dm");
+    let saved = folder.join("é 図面 out.3dm");
+    std::fs::copy(&plain, &source).unwrap();
+    Document::open_3dm(&source)
+        .unwrap()
+        .save_3dm(&saved)
+        .unwrap();
+    let mut names: Vec<_> = std::fs::read_dir(&folder)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["é 図面 in.3dm", "é 図面 out.3dm"]);
+    assert_eq!(records(&plain).unwrap(), records(&saved).unwrap());
+}
+
 #[test]
 fn edits_survive_save_and_unchanged_objects_are_written_as_read() {
     if !require_opennurbs() {

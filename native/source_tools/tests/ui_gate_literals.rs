@@ -145,9 +145,9 @@ fn written_out_inputs() -> Map<String, Value> {
 fn fixture_inventory_matches_written_out_hashes() {
     let s = Scratch::new("inventory");
     let (root, _) = fixture(&s);
-    assert_eq!(ui_core_required_source().len(), 187);
+    assert_eq!(ui_core_required_source().len(), 186);
     let actual = source_inventory(&root).unwrap();
-    assert_eq!(actual.len(), 188);
+    assert_eq!(actual.len(), 187);
     assert_eq!(json!(actual), Value::Object(written_out_inputs()));
 }
 

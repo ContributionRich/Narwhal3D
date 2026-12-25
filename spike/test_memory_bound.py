@@ -239,7 +239,7 @@ class SetupPreamble(unittest.TestCase):
         self.env.update(PATH=f"{stubs}:{os.environ['PATH']}", XDG_CACHE_HOME=str(self.root / "cache"))
 
     def setup(self, **env):
-        return subprocess.run([str(self.root / "scripts/setup_dev_native.sh")], env=dict(self.env, **env),
+        return subprocess.run([str(self.root / "scripts/setup_dev_native.sh"), "--blender"], env=dict(self.env, **env),
                               capture_output=True, text=True, timeout=60)
 
     def test_without_a_user_session_setup_continues_under_rlimit(self):

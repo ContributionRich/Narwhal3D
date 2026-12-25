@@ -234,6 +234,7 @@ pub const NATIVE: &[(Provider, &str, CommandId)] = &[
     (Provider::Solid, "tube", CommandId::Tube),
     (Provider::Commands, "evaluateuvpt", CommandId::EvaluateUVPt),
     (Provider::Commands, "meshsphere", CommandId::MeshSphere),
+    (Provider::Commands, "meshbox", CommandId::MeshBox),
 ];
 
 /// `alias_table._MACROS`, verbatim and in source order.
@@ -390,6 +391,7 @@ pub const HOST_ONLY: &[CommandId] = &[
     CommandId::ArcBlend,
     CommandId::Extrude,
     CommandId::ConvertToSingleSpans,
+    CommandId::MakeNonPeriodic,
 ];
 
 /// Native commands with no catalog row yet and no native-host effect handler. Empty

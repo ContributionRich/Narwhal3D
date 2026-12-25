@@ -53,6 +53,7 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "narwhal-application-core",
+ "narwhal-host-document",
  "narwhal-source-tools",
  "serde_json",
  "sha2",
@@ -222,6 +223,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "narwhal-cdr-core"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "flate2",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "narwhal-detmath"
 version = "0.1.0"
 dependencies = [
@@ -240,8 +251,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "narwhal-host-document"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "narwhal-app-paths",
+ "narwhal-cdr-core",
+ "narwhal-document-core",
+ "narwhal-pure-core",
+ "serde_json",
+]
+
+[[package]]
 name = "narwhal-platform-host"
 version = "0.1.0"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "narwhal-pure-core"

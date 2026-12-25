@@ -307,7 +307,7 @@ fn paste_file(doc: &mut hd::Document, file: &Path) -> Result<Vec<hd::Id>, String
 
 /// Today's commands._unique_clipboard_name: `preferred` (or `fallback`) when free, else
 /// "<it> Copy", "<it> Copy 2", ...; compared ignoring case; the result is then taken.
-fn unique_name(
+pub(crate) fn unique_name(
     preferred: &str,
     taken: &mut std::collections::HashSet<String>,
     fallback: &str,

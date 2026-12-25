@@ -16,7 +16,6 @@ use std::{
     collections::BTreeMap,
     env, fs,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
     sync::atomic::{AtomicUsize, Ordering},
 };
 
@@ -826,49 +825,8 @@ impl MutationOps for RealMutationOps {
             .map_err(|e| format!("cannot read available memory: {e}"))
     }
 
-    fn memory_bound_prefix(&self, root: &Path, memory_max: &str) -> Result<Vec<String>, String> {
-        let forced = env::var("NARWHAL_MEMORY_BOUND").unwrap_or_default();
-        let forced = forced.trim();
-        let use_systemd = match forced {
-            "systemd" => true,
-            "rlimit" => false,
-            "" => Command::new("systemd-run")
-                .args(["--user", "--scope", "--quiet", "true"])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success()),
-            other => {
-                return Err(format!(
-                    "NARWHAL_MEMORY_BOUND must be one of systemd, rlimit, not {other:?}"
-                ));
-            }
-        };
-        if use_systemd {
-            Ok(vec![
-                "systemd-run".to_string(),
-                "--user".to_string(),
-                "--scope".to_string(),
-                "--quiet".to_string(),
-                "-p".to_string(),
-                format!("MemoryMax={memory_max}"),
-                "-p".to_string(),
-                "MemorySwapMax=0".to_string(),
-                "--".to_string(),
-            ])
-        } else {
-            let python = pure_gate::python(root, "python3");
-            Ok(vec![
-                python,
-                "-I".to_string(),
-                root.join("spike/memory_bound.py")
-                    .to_string_lossy()
-                    .into_owned(),
-                "--max".to_string(),
-                memory_max.to_string(),
-                "--".to_string(),
-            ])
-        }
+    fn memory_bound_prefix(&self, _root: &Path, memory_max: &str) -> Result<Vec<String>, String> {
+        crate::memory_bound::prefix(memory_max)
     }
 
     fn run_test(

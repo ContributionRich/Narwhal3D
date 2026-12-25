@@ -102,11 +102,12 @@ never used as geometry and are never exported. A snapshot retains its private ho
 
 ```
 scripts/source_tools.sh app-gate --stage-dev
-cargo +1.95.0 run --locked --offline --manifest-path native/document_observer/tests/Cargo.toml --bin observer-gate -- --stage-dev --mutations
+cargo +1.95.0 run --locked --offline --manifest-path native/document_observer/tests/Cargo.toml --bin observer-gate
 ```
 
-The latter fetches/verifies the pinned source, builds a separate PIC openNURBS copy,
-then runs host, loader, Rust-boundary and mutation checks. Supply `--python-include`
+The latter fetches/verifies the pinned source, builds a separate PIC openNURBS copy
+and runs the compact witness proof. Its CPython-extension host, loader and mutation
+qualification was retired with the Blender host (gate 51). Supply `--python-include`
 or `NARWHAL_PYTHON_INCLUDE` for matching CPython3.13 SDK headers. Compiler caches stay
 outside the project; `NARWHAL_OBSERVER_WORK` selects a reusable disk-backed directory.
 One compiler job, shared build lock, bounded runtime,1GiB/no-swap compiler scopes

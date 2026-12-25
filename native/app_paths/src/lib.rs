@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Where the app keeps its preferences file and its data folder. One implementation, used by
 //! application_core (user settings ABI) and host_document (AutoSave options), so the two
-//! can never disagree. Only Windows and Linux are supported.
+//! can never disagree. Windows, Linux and macOS are supported; macOS follows the
+//! Linux XDG/`HOME` conventions, matching platform_host and the welcome launcher.
 #![forbid(unsafe_code)]
 use std::path::{Path, PathBuf};
 
@@ -10,12 +11,19 @@ use std::path::{Path, PathBuf};
 pub enum Platform {
     Windows,
     Linux,
+    Macos,
 }
 
 impl Platform {
     /// The platform this build runs on.
     pub fn current() -> Self {
-        if cfg!(windows) { Platform::Windows } else { Platform::Linux }
+        if cfg!(windows) {
+            Platform::Windows
+        } else if cfg!(target_os = "macos") {
+            Platform::Macos
+        } else {
+            Platform::Linux
+        }
     }
 }
 
@@ -34,17 +42,22 @@ pub fn resolve_home(explicit: Option<&str>, platform: Platform) -> Option<PathBu
             if let Some(profile) = env_nonempty("USERPROFILE") {
                 return Some(PathBuf::from(profile));
             }
-            if let (Some(drive), Some(path)) = (env_nonempty("HOMEDRIVE"), env_nonempty("HOMEPATH")) {
+            if let (Some(drive), Some(path)) = (env_nonempty("HOMEDRIVE"), env_nonempty("HOMEPATH"))
+            {
                 return Some(PathBuf::from(format!("{drive}{path}")));
             }
             env_nonempty("HOME").map(PathBuf::from)
         }
-        Platform::Linux => env_nonempty("HOME").map(PathBuf::from),
+        Platform::Linux | Platform::Macos => env_nonempty("HOME").map(PathBuf::from),
     }
 }
 
 /// `~` / `~/...` (and `~\...` on Windows) expanded against `home`.
-pub fn expand_user(raw: &str, home: Option<&Path>, platform: Platform) -> Result<PathBuf, &'static str> {
+pub fn expand_user(
+    raw: &str,
+    home: Option<&Path>,
+    platform: Platform,
+) -> Result<PathBuf, &'static str> {
     if raw == "~" {
         return home.map(Path::to_path_buf).ok_or("home_not_found");
     }
@@ -63,7 +76,7 @@ pub fn expand_user(raw: &str, home: Option<&Path>, platform: Platform) -> Result
 
 /// The preferences file: `NARWHAL3D_SETTINGS_FILE` (or `override_path`), else
 /// `%APPDATA%\Narwhal3D\preferences.json` on Windows or
-/// `$XDG_CONFIG_HOME/narwhal3d/preferences.json` (default `~/.config`) on Linux. Each
+/// `$XDG_CONFIG_HOME/narwhal3d/preferences.json` (default `~/.config`) on Linux and macOS. Each
 /// `Option` argument overrides its environment variable when given (empty: unset).
 pub fn settings_path(
     platform: Platform,
@@ -88,11 +101,14 @@ pub fn settings_path(
             };
             let base = match explicit_appdata {
                 Some(path) => path,
-                None => home_dir.ok_or("home_not_found")?.join("AppData").join("Roaming"),
+                None => home_dir
+                    .ok_or("home_not_found")?
+                    .join("AppData")
+                    .join("Roaming"),
             };
             Ok(base.join("Narwhal3D").join("preferences.json"))
         }
-        Platform::Linux => {
+        Platform::Linux | Platform::Macos => {
             let explicit_xdg = match xdg_config_home {
                 Some(value) => (!value.is_empty()).then(|| PathBuf::from(value)),
                 None => env_nonempty("XDG_CONFIG_HOME").map(PathBuf::from),
@@ -110,14 +126,22 @@ pub fn settings_path(
 /// The app's data folder (narwhal3d file_commands._data_dir): `NARWHAL3D_DATA_DIR`, else
 /// `~/.local/share/narwhal3d`.
 pub fn data_dir() -> PathBuf {
-    data_dir_from(env_nonempty("NARWHAL3D_DATA_DIR").as_deref(), resolve_home(None, Platform::current()).as_deref())
+    data_dir_from(
+        env_nonempty("NARWHAL3D_DATA_DIR").as_deref(),
+        resolve_home(None, Platform::current()).as_deref(),
+    )
 }
 
 /// [`data_dir`] from explicit inputs.
 pub fn data_dir_from(data_dir: Option<&str>, home: Option<&Path>) -> PathBuf {
     match data_dir {
         Some(d) if !d.is_empty() => PathBuf::from(d),
-        _ => home.map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from(".")).join(".local").join("share").join("narwhal3d"),
+        _ => home
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join(".local")
+            .join("share")
+            .join("narwhal3d"),
     }
 }
 
@@ -127,23 +151,92 @@ mod tests {
 
     #[test]
     fn linux_and_windows_layouts() {
-        assert_eq!(settings_path(Platform::Linux, Some(""), Some("/h"), Some(""), Some("")).unwrap(),
-                   PathBuf::from("/h/.config/narwhal3d/preferences.json"));
-        assert_eq!(settings_path(Platform::Linux, Some(""), Some("/h"), Some(""), Some("/x")).unwrap(),
-                   PathBuf::from("/x/narwhal3d/preferences.json"));
-        assert_eq!(settings_path(Platform::Linux, Some("~/p.json"), Some("/h"), None, None).unwrap(),
-                   PathBuf::from("/h/p.json"));
-        assert_eq!(settings_path(Platform::Windows, Some(""), Some("C:/u"), Some(""), Some("")).unwrap(),
-                   PathBuf::from("C:/u").join("AppData").join("Roaming").join("Narwhal3D").join("preferences.json"));
-        assert_eq!(settings_path(Platform::Windows, Some(""), Some("C:/u"), Some("D:/a"), Some("")).unwrap(),
-                   PathBuf::from("D:/a").join("Narwhal3D").join("preferences.json"));
-        assert_eq!(settings_path(Platform::Linux, Some(""), Some(""), Some(""), Some("")), Err("home_not_found"));
+        assert_eq!(
+            settings_path(Platform::Linux, Some(""), Some("/h"), Some(""), Some("")).unwrap(),
+            PathBuf::from("/h/.config/narwhal3d/preferences.json")
+        );
+        assert_eq!(
+            settings_path(Platform::Linux, Some(""), Some("/h"), Some(""), Some("/x")).unwrap(),
+            PathBuf::from("/x/narwhal3d/preferences.json")
+        );
+        assert_eq!(
+            settings_path(Platform::Linux, Some("~/p.json"), Some("/h"), None, None).unwrap(),
+            PathBuf::from("/h/p.json")
+        );
+        assert_eq!(
+            settings_path(
+                Platform::Windows,
+                Some(""),
+                Some("C:/u"),
+                Some(""),
+                Some("")
+            )
+            .unwrap(),
+            PathBuf::from("C:/u")
+                .join("AppData")
+                .join("Roaming")
+                .join("Narwhal3D")
+                .join("preferences.json")
+        );
+        assert_eq!(
+            settings_path(
+                Platform::Windows,
+                Some(""),
+                Some("C:/u"),
+                Some("D:/a"),
+                Some("")
+            )
+            .unwrap(),
+            PathBuf::from("D:/a")
+                .join("Narwhal3D")
+                .join("preferences.json")
+        );
+        assert_eq!(
+            settings_path(Platform::Linux, Some(""), Some(""), Some(""), Some("")),
+            Err("home_not_found")
+        );
+        assert_eq!(
+            settings_path(Platform::Macos, Some(""), Some("/h"), Some(""), Some("")).unwrap(),
+            PathBuf::from("/h/.config/narwhal3d/preferences.json")
+        );
+        assert_eq!(
+            settings_path(Platform::Macos, Some(""), Some("/h"), Some(""), Some("/x")).unwrap(),
+            PathBuf::from("/x/narwhal3d/preferences.json")
+        );
+        assert_eq!(
+            settings_path(
+                Platform::Macos,
+                Some(""),
+                Some("/h"),
+                Some(""),
+                Some("relative")
+            )
+            .unwrap(),
+            PathBuf::from("/h/.config/narwhal3d/preferences.json")
+        );
+        assert_eq!(
+            settings_path(Platform::Macos, Some(""), Some(""), Some(""), Some("")),
+            Err("home_not_found")
+        );
+        assert_eq!(
+            Platform::current() == Platform::Macos,
+            cfg!(target_os = "macos")
+        );
     }
 
     #[test]
     fn data_folder() {
-        assert_eq!(data_dir_from(Some("/d"), Some(Path::new("/h"))), PathBuf::from("/d"));
-        assert_eq!(data_dir_from(Some(""), Some(Path::new("/h"))), PathBuf::from("/h/.local/share/narwhal3d"));
-        assert_eq!(data_dir_from(None, Some(Path::new("/h"))), PathBuf::from("/h/.local/share/narwhal3d"));
+        assert_eq!(
+            data_dir_from(Some("/d"), Some(Path::new("/h"))),
+            PathBuf::from("/d")
+        );
+        assert_eq!(
+            data_dir_from(Some(""), Some(Path::new("/h"))),
+            PathBuf::from("/h/.local/share/narwhal3d")
+        );
+        assert_eq!(
+            data_dir_from(None, Some(Path::new("/h"))),
+            PathBuf::from("/h/.local/share/narwhal3d")
+        );
     }
 }

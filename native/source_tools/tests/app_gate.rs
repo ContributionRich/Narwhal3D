@@ -18,9 +18,7 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-const STEPS: [&str; 8] = [
-    "fmt", "clippy", "test", "build", "abi", "history", "io_jobs", "registry",
-];
+const STEPS: [&str; 4] = ["fmt", "clippy", "test", "build"];
 const NEW_BINARY: &[u8] = b"synthetic qualified application core\x00\x01";
 const OLD_BINARY: &[u8] = b"previous working application core\x00\x02";
 
@@ -142,26 +140,6 @@ impl GateOps for FakeGateOps {
                 .get(idx + 2)
                 .cloned()
                 .unwrap_or_else(|| "unknown-cargo".to_string())
-        } else if command
-            .iter()
-            .any(|a| a.ends_with("test_document_session_abi.py"))
-        {
-            "abi".to_string()
-        } else if command
-            .iter()
-            .any(|a| a.ends_with("test_rust_history_abi.py"))
-        {
-            "history".to_string()
-        } else if command
-            .iter()
-            .any(|a| a.ends_with("test_native_load_jobs.py"))
-        {
-            "io_jobs".to_string()
-        } else if command
-            .iter()
-            .any(|a| a.ends_with("test_document_registry_abi.py"))
-        {
-            "registry".to_string()
         } else {
             panic!("unexpected subprocess: {command:?}");
         };
@@ -291,116 +269,46 @@ fn required_order_flags_environment_and_receipt() {
     for call in &box_.ops.calls {
         assert!(call.timeout_secs > 0, "step {} timeout", call.step);
         assert_eq!(call.cwd, box_.root, "step {} cwd", call.step);
-        match call.step.as_str() {
-            "io_jobs" => {
-                assert_eq!(
-                    &call.command[call.command.len() - 2..],
-                    &[
-                        "-B".to_string(),
-                        box_.root
-                            .join("spike/test_native_load_jobs.py")
-                            .to_string_lossy()
-                            .into_owned()
-                    ]
-                );
-                assert_eq!(
-                    call.env.get("NARWHAL_APPLICATION_CORE").map(String::as_str),
-                    Some(box_.library.to_string_lossy().as_ref())
-                );
-            }
-            "registry" => {
-                assert_eq!(
-                    &call.command[call.command.len() - 5..],
-                    &[
-                        "-B".to_string(),
-                        box_.root
-                            .join("spike/test_document_registry_abi.py")
-                            .to_string_lossy()
-                            .into_owned(),
-                        "--library".to_string(),
-                        box_.library.to_string_lossy().into_owned(),
-                        "--mutations".to_string(),
-                    ]
-                );
-                assert_eq!(
-                    call.env.get("NARWHAL_APPLICATION_CORE").map(String::as_str),
-                    Some(box_.library.to_string_lossy().as_ref())
-                );
-            }
-            "abi" | "history" => {
-                let (file, flag) = if call.step == "abi" {
-                    ("test_document_session_abi.py", "--mutation")
-                } else {
-                    ("test_rust_history_abi.py", "--mutations")
-                };
-                assert_eq!(
-                    &call.command[call.command.len() - 3..],
-                    &[
-                        "-B".to_string(),
-                        box_.root
-                            .join("spike")
-                            .join(file)
-                            .to_string_lossy()
-                            .into_owned(),
-                        flag.to_string(),
-                    ]
-                );
-                assert_eq!(
-                    call.env.get("NARWHAL_HISTORY_CORE").map(String::as_str),
-                    Some(box_.library.to_string_lossy().as_ref())
-                );
-                assert_eq!(
-                    call.env.get("NARWHAL_APPLICATION_CORE").map(String::as_str),
-                    Some(box_.library.to_string_lossy().as_ref())
-                );
-                assert_eq!(
-                    call.env.get("PYTHONDONTWRITEBYTECODE").map(String::as_str),
-                    Some("1")
-                );
-            }
-            _ => {
-                let cargo_idx = call.command.iter().position(|a| a == "cargo").unwrap();
-                assert_eq!(call.command[cargo_idx + 1], RUST_TOOLCHAIN);
-                let manifest_idx = call
-                    .command
-                    .iter()
-                    .position(|a| a == "--manifest-path")
-                    .unwrap();
-                assert_eq!(
-                    call.command[manifest_idx + 1],
-                    box_.crate_dir.join("Cargo.toml").to_string_lossy()
-                );
-                assert_eq!(
-                    call.env.get("CARGO_BUILD_JOBS").map(String::as_str),
-                    Some("1")
-                );
-                assert_eq!(
-                    call.env.get("CARGO_INCREMENTAL").map(String::as_str),
-                    Some("0")
-                );
-                if call.step == "fmt" {
-                    assert!(call.command.contains(&"--check".to_string()));
-                } else {
-                    assert!(call.command.contains(&"--locked".to_string()));
-                    assert!(call.command.contains(&"--offline".to_string()));
-                    let target_idx = call
-                        .command
-                        .iter()
-                        .position(|a| a == "--target-dir")
-                        .unwrap();
-                    assert_eq!(call.command[target_idx + 1], box_.target.to_string_lossy());
-                }
-                if call.step == "clippy" {
-                    assert!(call.command.contains(&"--all-targets".to_string()));
-                    assert_eq!(
-                        &call.command[call.command.len() - 3..],
-                        &["--".to_string(), "-D".to_string(), "warnings".to_string()]
-                    );
-                }
-                if call.step == "test" || call.step == "build" {
-                    assert!(call.command.contains(&"--release".to_string()));
-                }
-            }
+        let cargo_idx = call.command.iter().position(|a| a == "cargo").unwrap();
+        assert_eq!(call.command[cargo_idx + 1], RUST_TOOLCHAIN);
+        let manifest_idx = call
+            .command
+            .iter()
+            .position(|a| a == "--manifest-path")
+            .unwrap();
+        assert_eq!(
+            call.command[manifest_idx + 1],
+            box_.crate_dir.join("Cargo.toml").to_string_lossy()
+        );
+        assert_eq!(
+            call.env.get("CARGO_BUILD_JOBS").map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(
+            call.env.get("CARGO_INCREMENTAL").map(String::as_str),
+            Some("0")
+        );
+        if call.step == "fmt" {
+            assert!(call.command.contains(&"--check".to_string()));
+        } else {
+            assert!(call.command.contains(&"--locked".to_string()));
+            assert!(call.command.contains(&"--offline".to_string()));
+            let target_idx = call
+                .command
+                .iter()
+                .position(|a| a == "--target-dir")
+                .unwrap();
+            assert_eq!(call.command[target_idx + 1], box_.target.to_string_lossy());
+        }
+        if call.step == "clippy" {
+            assert!(call.command.contains(&"--all-targets".to_string()));
+            assert_eq!(
+                &call.command[call.command.len() - 3..],
+                &["--".to_string(), "-D".to_string(), "warnings".to_string()]
+            );
+        }
+        if call.step == "test" || call.step == "build" {
+            assert!(call.command.contains(&"--release".to_string()));
         }
     }
 
@@ -497,7 +405,7 @@ fn source_edit_during_qualification_aborts_before_stage() {
     box_.seed_prior_binary();
     let src = box_.src_file.clone();
     box_.ops.after_step = Some(Box::new(move |step| {
-        if step == "abi" {
+        if step == "build" {
             fs::write(&src, "pub fn altered() {}\n").unwrap();
         }
     }));
@@ -801,15 +709,11 @@ fn native_crate_and_host_closure_in_public_manifest() {
         );
     }
     for required in [
-        "narwhal3d/document_metadata.py",
-        "narwhal3d/native_document_session.py",
         "native/source_tools/src/app_gate.rs",
         "native/source_tools/src/registry_mutations.rs",
         "native/source_tools/tests/app_gate.rs",
         "native/source_tools/tests/registry_mutations.rs",
         "scripts/test_release_application_core.py",
-        "spike/test_document_session_abi.py",
-        "spike/test_document_session_integration.py",
     ] {
         assert!(
             manifest.contains(required),

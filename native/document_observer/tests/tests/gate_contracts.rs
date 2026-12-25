@@ -340,14 +340,15 @@ fn gate_builds_the_compact_proof_inputs_before_qualifying() {
         steps.bounds_checker,
         Path::new("/w/target/debug/model_bounds")
     );
-    // run_gate hands all three to qualification.
+    // run_gate still builds and runs the compact proof; the CPython-extension
+    // qualification that consumed it was retired with the Blender host (gate 51).
     let gate_src =
         fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/gate.rs")).unwrap();
-    for wired in [
-        "compact_bounds_checker: Some(compact.bounds_checker),",
-        "compact_checker: Some(compact.checker),",
-        "compact_fixture: Some(compact.fixture),",
-    ] {
-        assert_eq!(gate_src.matches(wired).count(), 1, "{wired}");
-    }
+    assert_eq!(
+        gate_src
+            .matches("let compact = compact_proof_steps(&root, &tree, &build, &target, &work);")
+            .count(),
+        1
+    );
+    assert!(!gate_src.contains("run_qualify("));
 }

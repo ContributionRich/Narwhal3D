@@ -15,16 +15,6 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import build_linux_native as builder
 
 
-def resolver():
-    path = ROOT / "narwhal3d/ai_assistant.py"
-    tree = ast.parse(path.read_text())
-    nodes = [node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.ClassDef))
-             and node.name in ("WorkflowUnavailable", "_refresh_workflow_library", "_load_workflow_library")]
-    namespace = {"__file__": str(path), "_workflow_library_refreshes": {}}
-    exec(compile(ast.Module(body=nodes, type_ignores=[]), str(path), "exec"), namespace)
-    return namespace["_load_workflow_library"]
-
-
 class AutomationPackaging(unittest.TestCase):
     @staticmethod
     def cap_semantics():
@@ -109,44 +99,6 @@ class AutomationPackaging(unittest.TestCase):
                 builder.verify_geometry_core_source(root, root)
             receipt.write_text(json.dumps(record))
             self.assertEqual(builder.verify_geometry_core_source(root, root), record)
-
-
-    def test_installed_libraries_resolve_on_both_platforms(self):
-        load = resolver()
-        for platform, machine, system, arch, name in (
-            ("linux", "x86_64", "linux", "x86_64", "libnarwhal_automation.so"),
-            ("win32", "AMD64", "windows", "x86_64", "narwhal_automation.dll"),
-        ):
-            expected = ROOT / "runtime" / f"{system}-{arch}" / "bin" / name
-            abi = lambda: 1
-            exchange = lambda: None
-            revision = lambda: 12
-            library = types.SimpleNamespace(narwhal_workflow_abi=abi, narwhal_workflow_json=exchange, narwhal_workflow_api_revision=revision)
-            with self.subTest(platform=platform), patch.object(sys, "platform", platform), \
-                 patch("platform.machine", return_value=machine), \
-                 patch.object(Path, "is_file", lambda p: p == expected), \
-                 patch.object(ctypes, "CDLL", return_value=library) as cdll:
-                self.assertIs(load(), library)
-                cdll.assert_called_once_with(str(expected))
-                self.assertIs(abi.restype, ctypes.c_uint32)
-
-    def test_missing_or_old_json_contract_requires_update(self):
-        load = resolver()
-        for version in (None, 8, 9, 10, 11):
-            library = types.SimpleNamespace(narwhal_workflow_abi=lambda: 1)
-            if version is not None:
-                library.narwhal_workflow_api_revision = lambda: version
-            with self.subTest(version=version), patch.object(sys, "platform", "win32"), \
-                 patch.object(ctypes, "CDLL", return_value=library):
-                with self.assertRaisesRegex(RuntimeError, "native_modeling_update_required"):
-                    load("explicit-test-library")
-
-    def test_bad_abi_remains_unavailable(self):
-        load = resolver()
-        library = types.SimpleNamespace(narwhal_workflow_abi=lambda: 99)
-        with patch.object(ctypes, "CDLL", return_value=library):
-            with self.assertRaisesRegex(RuntimeError, "native_workflow_unavailable"):
-                load("explicit-test-library")
 
 
 if __name__ == "__main__":

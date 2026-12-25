@@ -463,7 +463,7 @@ fn insert_one_knot(
 /// `ON_NurbsCurve::IsPeriodic` of a curve whose CVs are the `dim`-double rows of `rows`
 /// (homogeneous, the last double the weight, when `rational`): a periodic knot vector
 /// (`ON_IsKnotVectorPeriodic`) whose last `order - 1` CVs repeat the first.
-fn curve_is_periodic(
+pub(crate) fn curve_is_periodic(
     order: usize,
     dim: usize,
     rational: bool,

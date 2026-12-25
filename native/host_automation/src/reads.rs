@@ -179,6 +179,16 @@ pub(crate) fn storage_type(class: &str) -> String {
     text(class.strip_prefix("ON_").unwrap_or(class))
 }
 
+/// MEASURED automation_tools.py `read_object_summary_row`: one object's summary row
+/// (`ApplicationReader._object`, no revision token), None when no object has that id.
+pub fn object_summary_row(doc: &Document, object_id: &str) -> Result<Option<Value>, &'static str> {
+    let wanted = Id::parse_uuid(object_id).ok_or("invalid_arguments")?;
+    if doc.object_ids().len() as u64 > MAX_SCAN {
+        return Err("scan_limit");
+    }
+    Ok(doc.object(wanted).map(|o| object_row(doc, o)))
+}
+
 /// MEASURED: `ApplicationReader._object`.
 pub(crate) fn object_row(doc: &Document, o: &Object) -> Value {
     let declared = o

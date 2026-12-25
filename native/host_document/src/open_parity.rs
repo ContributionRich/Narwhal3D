@@ -272,6 +272,22 @@ impl Document {
         renamed
     }
 
+    /// The file's own name for object `id` when Open gave it an app name
+    /// ([`Document::assign_app_names`]); None when the object kept its file name.
+    pub fn file_name_of(&self, id: Id) -> Option<&str> {
+        self.app_names.get(&id).map(|(file, _)| file.as_str())
+    }
+
+    /// Record `file_name` as object `id`'s own name in the file (model.app_names): while
+    /// the object keeps its current name, a save writes `file_name` back. 3DM Import
+    /// records the source file's names this way (import_commands._merge_3dm).
+    pub fn record_file_name(&mut self, id: Id, file_name: &str) {
+        if let Some(o) = self.objects.get(&id) {
+            self.app_names
+                .insert(id, (file_name.to_owned(), o.attributes.name.clone()));
+        }
+    }
+
     /// model.NarwhalModel.file_names_written: the attributes a document writer stores --
     /// a name [`Document::assign_app_names`] generated is the file's own again (blank, or
     /// the shared duplicate) unless the user renamed it since.

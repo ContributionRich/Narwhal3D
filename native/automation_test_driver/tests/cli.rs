@@ -16,8 +16,9 @@ fn invalid_cli_and_inside_targets() {
         vec!["--suite", "missing"],
         vec!["--suite", "plan", "--test", "v4_"],
         vec!["--wat"],
-        vec!["--suite", "v7", "--fixture-only"],
-        vec!["--suite", "v8", "--legacy-library", "/missing"],
+        // The Python SDK fixture controls went with the Blender host.
+        vec!["--suite", "v6", "--fixture-only"],
+        vec!["--suite", "v8", "--python", "/usr/bin/python3"],
     ] {
         assert!(!cli(&args).status.success());
     }
@@ -26,14 +27,7 @@ fn invalid_cli_and_inside_targets() {
         .canonicalize()
         .unwrap();
     let target = root.join("native/automation_test_driver/never-create");
-    let o = cli(&[
-        "--suite",
-        "box",
-        "--target-dir",
-        target.to_str().unwrap(),
-        "--python",
-        "/does/not/exist",
-    ]);
+    let o = cli(&["--suite", "box", "--target-dir", target.to_str().unwrap()]);
     assert!(String::from_utf8_lossy(&o.stderr).contains("outside repository"));
     assert!(!target.exists());
 }
@@ -57,29 +51,16 @@ fn shared_flock_compatibility() {
         .unwrap();
     lock.try_lock()
         .expect("run test only when heavy build lane is idle");
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .unwrap();
-    let python = root.join("tools/blender-5.2.2-linux-x64/5.2/python/bin/python3.13");
     let flock = |mode: &str| {
-        // Actual fcntl.flock, not a second Rust lock implementation.
-        Command::new(&python)
-            .args([
-                "-B",
-                "-c",
-                &format!(
-                    "import fcntl; f=open({:?},'a'); fcntl.flock(f,fcntl.{mode}|fcntl.LOCK_NB)",
-                    heavy.to_str().unwrap()
-                ),
-            ])
+        // Actual flock(2) from util-linux, not a second Rust lock implementation.
+        Command::new("flock")
+            .args([mode, "--nonblock", heavy.to_str().unwrap(), "true"])
             .output()
             .unwrap()
     };
-    let output = flock("LOCK_EX");
+    let output = flock("--exclusive");
     assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("BlockingIOError"));
-    let output = flock("LOCK_SH");
+    let output = flock("--shared");
     assert!(!output.status.success(), "shared admitted beside exclusive");
     let target = std::env::temp_dir().join(format!("ai-driver-lock-{}", std::process::id()));
     let args = [
@@ -87,8 +68,6 @@ fn shared_flock_compatibility() {
         "box",
         "--target-dir",
         target.to_str().unwrap(),
-        "--python",
-        python.to_str().unwrap(),
         "--mutation-filter",
         "no-such-mutation",
     ];
@@ -125,7 +104,7 @@ fn shared_flock_compatibility() {
     assert!(!stderr.contains("waiting"), "{stderr}");
     fs::remove_dir_all(&target).unwrap();
     drop(shared);
-    let output = flock("LOCK_EX");
+    let output = flock("--exclusive");
     assert!(output.status.success());
 }
 #[test]

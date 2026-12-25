@@ -90,10 +90,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command_line, 
   }
   *slash = L'\0';
 
-  wchar_t runtime[32768], bootstrap[32768], welcome[32768], ui_core[32768];
+  /* The welcome supervisor starts the native modeling host (audit A3): the same
+     `--runtime <narwhal-host.exe> --native-host` contract as the portable EXE. */
+  wchar_t runtime[32768], welcome[32768], ui_core[32768];
   if (_snwprintf(ui_core, 32768, L"%ls\\app\\runtime\\windows-x86_64\\bin\\narwhal_ui_core.dll", root) < 0 ||
-      _snwprintf(runtime, 32768, L"%ls\\runtime\\blender.exe", root) < 0 ||
-      _snwprintf(bootstrap, 32768, L"%ls\\app\\launch\\bootstrap.py", root) < 0 ||
+      _snwprintf(runtime, 32768,
+                 L"%ls\\app\\runtime\\windows-x86_64\\bin\\narwhal-host.exe", root) < 0 ||
       _snwprintf(welcome, 32768,
                  L"%ls\\app\\runtime\\windows-x86_64\\bin\\narwhal-welcome.exe", root) < 0) {
     show_error(L"The portable Narwhal 3D path is too long.");
@@ -101,7 +103,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command_line, 
   }
   if (GetFileAttributesW(ui_core) == INVALID_FILE_ATTRIBUTES ||
       GetFileAttributesW(runtime) == INVALID_FILE_ATTRIBUTES ||
-      GetFileAttributesW(bootstrap) == INVALID_FILE_ATTRIBUTES ||
       GetFileAttributesW(welcome) == INVALID_FILE_ATTRIBUTES) {
     show_error(L"The portable package is incomplete. Keep Narwhal3D.exe beside the app and runtime folders.");
     return 2;
@@ -116,31 +117,20 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, PWSTR command_line, 
   struct buffer command = {0};
   wchar_t test_mode[32] = {0};
   GetEnvironmentVariableW(L"NARWHAL3D_LAUNCHER_TEST", test_mode, 32);
-  const wchar_t *launch_program = runtime;
-  if (wcscmp(test_mode, L"version") == 0) {
-    if (!append_argument(&command, runtime) || !append_argument(&command, L"--version")) {
-      goto memory_error;
-    }
+  const wchar_t *launch_program = welcome;
+  if (test_mode[0]) {
+    /* The Blender-only test modes (version banner, headless bootstrap) have no native
+       host equivalent; refuse by name rather than start something else. */
+    show_error(L"NARWHAL3D_LAUNCHER_TEST is not implemented for the native host.");
+    LocalFree(argv);
+    return 2;
   }
-  else {
-    const wchar_t *fixed[] = {welcome, L"--runtime", runtime, L"--bootstrap", bootstrap, L"--"};
-    if (wcscmp(test_mode, L"headless") == 0) {
-      const wchar_t *headless[] = {
-          runtime, L"-b", L"--factory-startup", L"--python-exit-code", L"1",
-          L"--python", bootstrap};
-      for (size_t i = 0; i < sizeof(headless) / sizeof(headless[0]); ++i) {
-        if (!append_argument(&command, headless[i])) goto memory_error;
-      }
-    }
-    else {
-      launch_program = welcome;
-      for (size_t i = 0; i < sizeof(fixed) / sizeof(fixed[0]); ++i) {
-        if (!append_argument(&command, fixed[i])) goto memory_error;
-      }
-      for (int i = 1; i < argc; ++i) {
-        if (!append_argument(&command, argv[i])) goto memory_error;
-      }
-    }
+  const wchar_t *fixed[] = {welcome, L"--runtime", runtime, L"--native-host", L"--"};
+  for (size_t i = 0; i < sizeof(fixed) / sizeof(fixed[0]); ++i) {
+    if (!append_argument(&command, fixed[i])) goto memory_error;
+  }
+  for (int i = 1; i < argc; ++i) {
+    if (!append_argument(&command, argv[i])) goto memory_error;
   }
 
   if (!SetEnvironmentVariableW(L"NARWHAL_UI_CORE_LIBRARY", ui_core) ||

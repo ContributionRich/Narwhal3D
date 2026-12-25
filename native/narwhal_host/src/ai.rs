@@ -18,8 +18,10 @@
 //!   on a card (`decide_visual`, once per call); the App renders the active view;
 //! * an export (`local_export`) writes only to a NEW file the person picks; cancelling
 //!   the picker declines it (`consume_export` / `finish_export`);
-//! * a circle proposal (`proposal_only`) and a box proposal (`box_proposal`) are shown
-//!   and retired, never executed;
+//! * a circle proposal (`proposal_only`) is shown and retired, never executed;
+//! * a box proposal (`box_proposal`) waits on its own approval card; an approved box is
+//!   created by the App as ONE exact solid and ONE Undo record "AI Box" (MEASURED
+//!   ai_box.publish), a declined one creates nothing;
 //! * the session's own answers (`rail_pipe_design`, `candidate_diff`, the clarified
 //!   parameter template/answers with the document's units) are returned as they are;
 //! * the exact reads (`geometry_measurement`, `clearance_report`, `curve_samples`,
@@ -28,13 +30,16 @@
 //!   host does;
 //! * `frame_objects` / `select_objects` wait for the App, which owns the views and the
 //!   selection ([`Assistant::host_request`], [`Assistant::deliver_host`]);
-//! * any other kind is answered as not implemented in the native host (never faked):
-//!   `verify_geometry` (its measurement must carry the Blender host's per-object document
-//!   revision witness, which the native host does not produce -- `narwhal.object_summary`
-//!   reports `revision_token: null`), `geometry_inspection` (the closed-profile solid
-//!   probe and the surface-net read are not ported), `surface_samples`,
-//!   `loft_input_report`, `pinned_read`, `resume_reconciliation` and
-//!   `context_pack_request` (their document readers are not ported).
+//! * `loft_input_report` and `surface_samples` read the exact document geometry
+//!   ([`sections`], [`surfaces`]);
+//! * `pinned_read` reads object summaries between context captures ([`pinned`]);
+//! * `geometry_inspection` inspects one object's exact geometry ([`inspect`]), and
+//!   `verify_geometry` measures it fresh with its revision witness ([`verify`]);
+//! * `resume_reconciliation` reads the current document for the session's resume
+//!   reconciliation ([`resume`]);
+//! * `context_pack_request` gathers trusted reads for the session's bounded context
+//!   pack ([`context_pack`]);
+//! * any other kind is answered as not implemented in the native host (never faked).
 //!
 //! Settings are the Blender host's `ai_config` preference (provider, model, endpoint,
 //! the NAME of the environment variable holding the API key, insecure-remote opt-in).
@@ -50,7 +55,14 @@ use serde_json::{json, Value};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 
+mod context_pack;
+mod inspect;
+mod pinned;
 mod reads;
+mod resume;
+mod sections;
+mod surfaces;
+mod verify;
 
 /// `(id, label)` in the Blender host's order (MEASURED ai_assistant.PROVIDERS).
 pub const PROVIDERS: [(&str, &str); 4] = [
@@ -236,6 +248,53 @@ pub fn validate_settings(c: &AiConfig) -> Result<(), (&'static str, String)> {
 }
 
 /// One workflow exchange through the C ABI (in-process). Err: a local refusal code.
+/// The box approval card (MEASURED ui.py NARWHAL_OT_ai_box_approval: `bl_label` and
+/// `draw`). Its text never starts "Approve AI change", so Build mode never approves it.
+fn box_card(proposal: &Value) -> String {
+    let nums = |k: &str| -> Vec<String> {
+        proposal["arguments"][k]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .map(|v| g(v.as_f64().unwrap_or(f64::NAN)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    format!(
+        "Create this box? One new world-aligned solid. Selected objects are not modified. \
+         Origin (world XYZ): {}. Size (X/Y/Z): {} {}. One Undo step: AI Box. Cancel creates \
+         nothing.",
+        nums("origin").join(", "),
+        nums("size").join(" \u{d7} "),
+        proposal["expected"]["units"].as_str().unwrap_or("")
+    )
+}
+
+/// Python `f"{v:g}"`: six significant digits, no trailing zeros.
+fn g(v: f64) -> String {
+    if !v.is_finite() {
+        return format!("{v}");
+    }
+    if v == 0.0 {
+        return "0".into();
+    }
+    // The exponent after rounding to six significant digits, as `%g` decides it.
+    let sci = format!("{v:.5e}");
+    let (m, e) = sci.split_once('e').unwrap_or((&sci, "0"));
+    let exp: i32 = e.parse().unwrap_or(0);
+    if !(-4..6).contains(&exp) {
+        let m = m.trim_end_matches('0').trim_end_matches('.');
+        return format!("{m}e{}{:02}", if exp < 0 { '-' } else { '+' }, exp.abs());
+    }
+    let s = format!("{:.*}", (5 - exp).max(0) as usize, v);
+    if s.contains('.') {
+        s.trim_end_matches('0').trim_end_matches('.').to_string()
+    } else {
+        s
+    }
+}
+
 pub fn rpc(handle: u64, request: &Value) -> Result<Value, String> {
     let raw = serde_json::to_vec(request).map_err(|e| e.to_string())?;
     let mut out = vec![0u8; 524_288];
@@ -316,6 +375,8 @@ enum Pending {
     /// A view/selection change the App makes (it owns the viewports and the selection):
     /// (call id, kind `frame_objects` / `select_objects`, the call's arguments).
     Host(String, &'static str, Value),
+    /// A box proposal waiting for the person's approval: (call id, staged proposal).
+    Box(String, Value),
 }
 
 /// The person's answer to "where should this AI export go?".
@@ -351,6 +412,9 @@ pub struct Assistant {
     reviewing: Option<Pending>,
     request_seq: u64,
     export_picker: Option<ExportPicker>,
+    /// How many `narwhal_create_box` calls the current turn holds (MEASURED ui.py
+    /// `_ai_read_results`: more than one is refused `one_box_per_approval_request`).
+    box_calls: usize,
 }
 
 impl Assistant {
@@ -386,6 +450,7 @@ impl Assistant {
             reviewing: None,
             request_seq: 0,
             export_picker: None,
+            box_calls: 0,
         })
     }
 
@@ -415,6 +480,8 @@ impl Assistant {
                         .into(),
                 )
             }
+            // MEASURED ui.py NARWHAL_OT_ai_box_approval (title, then draw's four lines).
+            Some(Pending::Box(_, p)) => return Some(box_card(p)),
             Some(Pending::Capture(..) | Pending::Host(..)) => return None,
             _ => {}
         }
@@ -527,6 +594,11 @@ impl Assistant {
                             .collect()
                     })
                     .unwrap_or_default();
+                self.box_calls = done["response"]["tool_calls"].as_array().map_or(0, |a| {
+                    a.iter()
+                        .filter(|c| c["name"] == "narwhal_create_box")
+                        .count()
+                });
                 self.calls.reverse();
                 self.rows.clear();
                 self.status = "idle";
@@ -598,8 +670,11 @@ impl Assistant {
                     self.rows.push(row);
                 }
                 Some("box_proposal") => {
-                    let row = self.retire_box(doc, facts, &token, &call.id);
-                    self.rows.push(row);
+                    if let Some(row) = self.stage_box(doc, facts, &token, &call.id) {
+                        self.rows.push(row);
+                    } else {
+                        return false;
+                    }
                 }
                 Some("proposal_only") => {
                     let row = self.retire_proposal(&token, &call.id);
@@ -672,6 +747,123 @@ impl Assistant {
                     | "recipe_lineage"),
                 ) => {
                     let row = self.exact_read(doc, facts, &call.id, kind, &plan["arguments"]);
+                    self.rows.push(row);
+                }
+                Some("loft_input_report") => {
+                    // MEASURED ai_assistant.py read_tool_result: any failure is
+                    // `loft_input_report_unavailable`.
+                    let before = self.auto.modeling_context(doc, facts);
+                    let after = || self.auto.modeling_context(doc, facts);
+                    let row = match sections::loft_input_report(
+                        self.handle,
+                        doc,
+                        &before,
+                        after,
+                        &plan["arguments"],
+                    ) {
+                        Ok(v) => json!({"call_id":call.id,"output":v,"is_error":false}),
+                        Err(_) => json!({"call_id":call.id,
+                            "output":{"code":"loft_input_report_unavailable","available":false},
+                            "is_error":true}),
+                    };
+                    self.rows.push(row);
+                }
+                Some("geometry_inspection") => {
+                    // MEASURED ai_assistant.py read_tool_result: inspect_object with
+                    // include_edges; any failure is `exact_measurement_unavailable`; an
+                    // error unless `valid` (else `available`) is true.
+                    let oid = plan["arguments"]["object_id"].as_str().unwrap_or("");
+                    let rev = self.auto.revision_witness(doc, oid).map(Value::from);
+                    let out = inspect::inspect_object(doc, oid, true, true, true, rev)
+                        .unwrap_or_else(
+                            |_| json!({"available":false,"code":"exact_measurement_unavailable"}),
+                        );
+                    let ok = out.get("valid").or(out.get("available")) == Some(&json!(true));
+                    self.rows
+                        .push(json!({"call_id":call.id,"output":out,"is_error":!ok}));
+                }
+                Some("verify_geometry") => {
+                    // MEASURED ai_assistant.py read_tool_result: the fresh measurement
+                    // (None when it cannot be taken) goes to the session's verifier.
+                    let oid = plan["request"]["object_id"].as_str().unwrap_or("");
+                    let ctx = self.auto.modeling_context(doc, facts);
+                    let units = ctx["units"].as_str().unwrap_or("");
+                    let measurement = verify::measure_current_geometry(doc, oid, units, |o| {
+                        self.auto.revision_witness(doc, o)
+                    });
+                    let row = match rpc(
+                        self.handle,
+                        &json!({"op":"verify_geometry","token":token,"binding":self.binding(),
+                            "call_id":call.id,"measurement":measurement}),
+                    ) {
+                        Ok(v) => json!({"call_id":call.id,"output":v,"is_error":false}),
+                        Err(code) => {
+                            json!({"call_id":call.id,"output":{"code":code},"is_error":true})
+                        }
+                    };
+                    self.rows.push(row);
+                }
+                Some("context_pack_request") => {
+                    // MEASURED ai_assistant.py read_tool_result: the Rust builder's
+                    // exact pack, refused unless its ASCII JSON length is its
+                    // `consumed_bytes` within its budget.
+                    let (out, err) = context_pack::context_pack(
+                        self.handle,
+                        &mut self.auto,
+                        doc,
+                        facts,
+                        &plan["arguments"],
+                    );
+                    self.rows
+                        .push(json!({"call_id":call.id,"output":out,"is_error":err}));
+                }
+                Some("resume_reconciliation") => {
+                    // MEASURED ai_assistant.py read_tool_result: the session's report,
+                    // never an error; any failure is `resume_reconciliation_unavailable`.
+                    let ctx = self.auto.modeling_context(doc, facts);
+                    let binding = self.binding();
+                    let row = match resume::reconcile_resume(
+                        self.handle,
+                        &binding,
+                        doc,
+                        &ctx,
+                        &plan["arguments"],
+                    ) {
+                        Ok(v) => json!({"call_id":call.id,"output":v,"is_error":false}),
+                        Err(_) => json!({"call_id":call.id,
+                            "output":{"code":"resume_reconciliation_unavailable","available":false},
+                            "is_error":true}),
+                    };
+                    self.rows.push(row);
+                }
+                Some("pinned_read") => {
+                    // MEASURED ai_assistant.py read_tool_result: an error unless the
+                    // status is `ok` or `closed`.
+                    let binding = self.binding();
+                    let ctx = || self.auto.modeling_context(doc, facts);
+                    let out =
+                        pinned::pinned_read(self.handle, &binding, doc, ctx, &plan["arguments"]);
+                    let ok = out["status"] == "ok" || out["status"] == "closed";
+                    self.rows
+                        .push(json!({"call_id":call.id,"output":out,"is_error":!ok}));
+                }
+                Some("surface_samples") => {
+                    // MEASURED ai_assistant.py read_tool_result: any failure is
+                    // `surface_samples_unavailable`.
+                    let before = self.auto.modeling_context(doc, facts);
+                    let after = || self.auto.modeling_context(doc, facts);
+                    let row = match surfaces::surface_samples(
+                        self.handle,
+                        doc,
+                        &before,
+                        after,
+                        &plan["arguments"],
+                    ) {
+                        Ok(v) => json!({"call_id":call.id,"output":v,"is_error":false}),
+                        Err(_) => json!({"call_id":call.id,
+                            "output":{"code":"surface_samples_unavailable","available":false},
+                            "is_error":true}),
+                    };
                     self.rows.push(row);
                 }
                 other => {
@@ -804,6 +996,9 @@ impl Assistant {
             Some(Pending::Modeling(c, t, r)) => (c, t, r),
             Some(Pending::Visual(call, context)) => {
                 return self.decide_visual(doc, facts, call, context, allow)
+            }
+            Some(Pending::Box(call, proposal)) => {
+                return self.decide_box(doc, facts, call, proposal, allow)
             }
             other => {
                 self.reviewing = other;
@@ -976,7 +1171,25 @@ impl Assistant {
         let Some(Pending::Host(call, kind, _)) = self.reviewing.take() else {
             return Step::default();
         };
+        let created = kind == "create_box";
         let row = match answer {
+            // MEASURED ui.py `_ai_complete_box`: the receipt, a status line, and any
+            // failure collapses to `box_not_created` with the exception's class name.
+            Ok(output) if kind == "create_box" => {
+                self.say(
+                    "status",
+                    format!(
+                        "Created {}. Undo: AI Box.",
+                        output["name"].as_str().unwrap_or("")
+                    ),
+                );
+                json!({"call_id":call,"output":output,"is_error":false})
+            }
+            Err(_) if kind == "create_box" => {
+                self.say("status", "Box not created");
+                json!({"call_id":call,"is_error":true,
+                    "output":{"code":"box_not_created","reason":"WorkflowUnavailable"}})
+            }
             Ok(output) => json!({"call_id":call,"output":output,"is_error":false}),
             // MEASURED ai_assistant.py: framing failures collapse to one code.
             Err(_) if kind == "frame_objects" => json!({"call_id":call,
@@ -988,7 +1201,7 @@ impl Assistant {
         let more = self.run_calls(doc, facts);
         Step {
             redraw: true,
-            document: more,
+            document: more || created,
         }
     }
 
@@ -1166,53 +1379,100 @@ impl Assistant {
             "output":{"code":"proposal_only_dispatch_disabled","dispatch_enabled":false}})
     }
 
-    /// A box proposal is staged in the session, shown, and retired: the native host does
-    /// not create the box yet (the Blender host's `ai_box.publish` has no native port),
-    /// so it says so instead of asking for an approval it could not honour.
-    fn retire_box(
+    /// The box gate's document context (MEASURED ai_box.context): the session, the
+    /// current layer and its availability, units, tolerance, idle and Undo state. The
+    /// App rechecks it right before it creates an approved box.
+    pub fn box_context(&self, doc: &hd::Document, facts: &HostFacts) -> Value {
+        let m = self.auto.modeling_context(doc, facts);
+        json!({"document_session":self.document,
+            "layer_id":doc.current_layer().to_uuid_string(),"units":m["units"],
+            "tolerance":m["tolerance"],"layer_available":m["layer_available"],
+            "command_idle":m["command_idle"],"undo_ready":m["undo_ready"]})
+    }
+
+    /// A box proposal is staged in the session and shown on an approval card (MEASURED
+    /// ui.py `_ai_read_results` + `NARWHAL_OT_ai_box_approval`); NOTHING is created until
+    /// the person approves it ([`Assistant::decide`]). `None` = waiting for the person.
+    fn stage_box(
         &mut self,
         doc: &hd::Document,
         facts: &HostFacts,
         token: &Value,
         call: &str,
-    ) -> Value {
-        let m = self.auto.modeling_context(doc, facts);
-        let context = json!({"document_session":self.document,
-            "layer_id":doc.current_layer().to_uuid_string(),"units":m["units"],
-            "tolerance":m["tolerance"],"layer_available":m["layer_available"],
-            "command_idle":m["command_idle"],"undo_ready":m["undo_ready"]});
-        let code = match rpc(
+    ) -> Option<Value> {
+        let refuse =
+            |code: &str| Some(json!({"call_id":call,"is_error":true,"output":{"code":code}}));
+        if self.box_calls > 1 {
+            return refuse("one_box_per_approval_request");
+        }
+        let context = self.box_context(doc, facts);
+        match rpc(
             self.handle,
             &json!({"op":"propose_box","token":token,"binding":self.binding(),
                 "call_id":call,"context":context}),
         ) {
-            Ok(p) => {
-                let args = &p["proposal"]["arguments"];
-                self.say(
-                    "status",
-                    format!(
-                        "Box proposal only, not executed: origin {} size {}. Creating it is \
-                         not implemented in the native host yet.",
-                        args["origin"], args["size"]
-                    ),
-                );
-                let _ = rpc(
-                    self.handle,
-                    &json!({"op":"decide_box","binding":self.binding(),
-                        "proposal":p["proposal"],"current":context,"accepted":false}),
-                );
-                "box_execution_not_implemented_in_native_host".to_string()
+            Ok(p) if p["proposal"].is_object() => {
+                self.reviewing = Some(Pending::Box(call.to_string(), p["proposal"].clone()));
+                self.status = "review";
+                self.say("status", "Waiting for your approval of the box");
+                None
             }
-            Err(code) => code,
-        };
-        json!({"call_id":call,"is_error":true,"output":{"code":code,"dispatch_enabled":false}})
+            // MEASURED: any staging failure answers one code.
+            _ => refuse("box_context_unavailable"),
+        }
+    }
+
+    /// The person's answer on the box card (MEASURED ui.py `_ai_complete_box`): the
+    /// session spends the proposal; an approved box is created by the App (it owns the
+    /// command history, object names and Undo) through [`Assistant::host_request`].
+    fn decide_box(
+        &mut self,
+        doc: &mut hd::Document,
+        facts: &HostFacts,
+        call: String,
+        proposal: Value,
+        accepted: bool,
+    ) -> Step {
+        let current = self.box_context(doc, facts);
+        let decided = rpc(
+            self.handle,
+            &json!({"op":"decide_box","binding":self.binding(),"proposal":proposal,
+                "current":current,"accepted":accepted}),
+        );
+        match decided {
+            Ok(d) if d["status"] == "approved_box" => {
+                self.reviewing = Some(Pending::Host(call, "create_box", d));
+                self.status = "idle";
+                return Step {
+                    redraw: true,
+                    document: false,
+                };
+            }
+            Ok(_) => {
+                self.say("status", "Box declined");
+                self.rows
+                    .push(json!({"call_id":call,"is_error":true,"output":{"code":"box_rejected"}}));
+            }
+            Err(_) => {
+                // MEASURED: fail closed with the exception's class name, no details.
+                self.say("status", "Box not created");
+                self.rows.push(json!({"call_id":call,"is_error":true,
+                    "output":{"code":"box_not_created","reason":"WorkflowUnavailable"}}));
+            }
+        }
+        self.status = "idle";
+        let more = self.run_calls(doc, facts);
+        Step {
+            redraw: true,
+            document: more,
+        }
     }
 
     /// An export to a NEW local file the person picks (MEASURED ai_modeling.py
     /// `export_with_local_destination`): the session grants one attempt and writes its
     /// receipt; the provider never supplies or receives a path. STEP is written from the
-    /// exact masters; a 3dm of selected objects is not implemented in the native host
-    /// and finishes as `unavailable`.
+    /// exact masters; a 3dm of the selected objects as `_export_3dm` writes it
+    /// (`crate::ai_export`).
     fn export(
         &mut self,
         doc: &mut hd::Document,
@@ -1244,32 +1504,24 @@ impl Assistant {
         let expected = self.auto.modeling_context(doc, facts);
         let (outcome, size) = match ids {
             Some(ids) if ids.len() == wanted && wanted > 0 => {
-                if request["format"] == "step" {
-                    self.say(
-                        "status",
-                        "Export requires a local NEW destination. Existing files will not \
+                let format = crate::ai_export::Format::of_request(&request["format"]);
+                self.say(
+                    "status",
+                    "Export requires a local NEW destination. Existing files will not \
                          be overwritten; Cancel skips export.",
-                    );
-                    let pick = match self.export_picker.as_mut() {
-                        Some(p) => p("step"),
-                        None => Pick::Unavailable,
-                    };
-                    if self.auto.modeling_context(doc, facts) != expected {
-                        ("stale_context", 0)
-                    } else {
-                        match pick {
-                            Pick::Cancelled => ("declined", 0),
-                            Pick::Unavailable => ("unavailable", 0),
-                            Pick::Path(path) => write_new_step(doc, &ids, &path),
-                        }
-                    }
+                );
+                let pick = match self.export_picker.as_mut() {
+                    Some(p) => p(format.extension()),
+                    None => Pick::Unavailable,
+                };
+                if self.auto.modeling_context(doc, facts) != expected {
+                    ("stale_context", 0)
                 } else {
-                    self.say(
-                        "status",
-                        "Export not completed: a 3dm of selected objects is not implemented \
-                         in the native host yet",
-                    );
-                    ("unavailable", 0)
+                    match pick {
+                        Pick::Cancelled => ("declined", 0),
+                        Pick::Unavailable => ("unavailable", 0),
+                        Pick::Path(path) => crate::ai_export::write_new(doc, &ids, &path, format),
+                    }
                 }
             }
             _ => ("failed", 0),
@@ -1295,51 +1547,6 @@ impl Assistant {
             Err(code) => json!({"call_id":call,"output":{"code":code},"is_error":true}),
         }
     }
-}
-
-/// Writes a STEP of `ids` to `path` only if `path` does not exist, never replacing a
-/// file (a private staging file is hard-linked into place). (outcome, bytes).
-fn write_new_step(
-    doc: &hd::Document,
-    ids: &[hd::Id],
-    path: &std::path::Path,
-) -> (&'static str, u64) {
-    let ext_ok = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("step"));
-    if !ext_ok {
-        return ("failed", 0);
-    }
-    if path.symlink_metadata().is_ok() {
-        return ("existing_destination", 0);
-    }
-    let Some(parent) = path.parent().filter(|p| p.is_dir()) else {
-        return ("failed", 0);
-    };
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let folder = parent.join(format!(".narwhal-ai-export-{}-{nanos}", std::process::id()));
-    if std::fs::create_dir(&folder).is_err() {
-        return ("failed", 0);
-    }
-    let staged = folder.join("export.step");
-    let r = match doc.export_step(ids, &staged) {
-        Err(_) => ("failed", 0),
-        Ok(()) => match std::fs::metadata(&staged).map(|m| m.len()) {
-            Ok(n) if n > 0 && n <= 1_073_741_824 => match std::fs::hard_link(&staged, path) {
-                Ok(()) => ("exported", n),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    ("existing_destination", 0)
-                }
-                Err(_) => ("failed", 0),
-            },
-            _ => ("failed", 0),
-        },
-    };
-    let _ = std::fs::remove_dir_all(&folder);
-    r
 }
 
 /// A rendered view (RGBA8 rows, top first) as the bounded `viewport_image` the session
@@ -1759,6 +1966,71 @@ pub(crate) mod tests {
         assert!(!second.contains("data:image/jpeg"), "{second}");
     }
 
+    /// A 3dm export of the selected objects (MEASURED ai_modeling.py `.3dm` branch, the
+    /// app's `_export_3dm`): asked with the 3dm extension, written only to a NEW file,
+    /// and reopening it gives the same exact geometry, name and layer.
+    #[test]
+    fn a_3dm_export_reopens_with_the_same_exact_geometry() {
+        let (mut doc, uuid) = doc_with_box();
+        let id = doc.object_ids()[0];
+        let dir = std::env::temp_dir().join(format!("nw-ai-export3dm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let args = json!({"object_ids":[uuid],"format":"three_dm"});
+        let path = dir.join("part.3dm");
+        let run = |doc: &mut hd::Document, pick: Pick, n: u8| {
+            let facts = facts_for(doc);
+            let (mut a, fake) = asked(
+                &format!("0000000000000000000000000000ad0{n}"),
+                vec![
+                    wire("ok", &[]),
+                    wire("", &[("ex", "narwhal_export", args.clone())]),
+                ],
+            );
+            let mut once = Some(pick);
+            a.set_export_picker(Box::new(move |ext| {
+                assert_eq!(ext, "3dm");
+                once.take().unwrap_or(Pick::Cancelled)
+            }));
+            settle(&mut a, doc, &facts);
+            answer(&fake, "\"ex\"")
+        };
+        let row = run(&mut doc, Pick::Path(path.clone()), 1);
+        assert!(row.contains("exported"), "{row}");
+        let bytes = std::fs::read(&path).unwrap();
+        let back = hd::Document::open_3dm(&path).unwrap();
+        let ids: Vec<hd::Id> = back.objects().map(|o| o.id).collect();
+        assert_eq!(ids, [id], "only the selection");
+        let (a, b) = (doc.object(id).unwrap(), back.object(id).unwrap());
+        assert_eq!(a.geometry.class, b.geometry.class);
+        assert_eq!(a.attributes.name, b.attributes.name);
+        assert_eq!(a.attributes.layer, b.attributes.layer);
+        let (ma, mb) = (
+            doc.exact_master(id).unwrap(),
+            back.exact_master(id).unwrap(),
+        );
+        assert_eq!(ma.summary["face_types"], mb.summary["face_types"]);
+        assert_eq!(ma.summary["airtight"], mb.summary["airtight"]);
+        let va = ma.summary["volume"].as_f64().unwrap();
+        let vb = mb.summary["volume"].as_f64().unwrap();
+        assert!(
+            (va - 1.0).abs() < 1e-9 && (va - vb).abs() < 1e-12,
+            "{va} {vb}"
+        );
+        let row = run(&mut doc, Pick::Path(path.clone()), 2);
+        assert!(row.contains("existing_destination"), "{row}");
+        assert_eq!(std::fs::read(&path).unwrap(), bytes, "never replaced");
+        let wrong = dir.join("part.step");
+        let row = run(&mut doc, Pick::Path(wrong.clone()), 3);
+        assert!(row.contains("failed") && !wrong.exists(), "{row}");
+        let names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names.len(), 1, "no staging left behind: {names:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// An export writes only to a NEW file the person picks; cancelling declines it and
     /// an existing file is never replaced.
     #[test]
@@ -1885,9 +2157,10 @@ pub(crate) mod tests {
         );
     }
 
-    /// A box proposal is shown and retired: nothing is created.
+    /// A box proposal waits on its own approval card and creates nothing until the person
+    /// approves it; Decline spends it (`box_rejected`) and still creates nothing.
     #[test]
-    fn a_box_proposal_is_shown_and_never_executed() {
+    fn a_box_proposal_waits_for_approval_and_decline_creates_nothing() {
         let mut doc = crate::authority::Authority::new().unwrap().doc;
         let facts = facts_for(&doc);
         let (mut a, fake) = asked(
@@ -1899,7 +2172,7 @@ pub(crate) mod tests {
                     &[(
                         "bx",
                         "narwhal_create_box",
-                        json!({"origin":[0,0,0],"size":[1,2,3]}),
+                        json!({"origin":[0,0,0.5],"size":[1,2,3]}),
                     )],
                 ),
             ],
@@ -1907,18 +2180,107 @@ pub(crate) mod tests {
         let undos = doc.undo_count();
         settle(&mut a, &mut doc, &facts);
         assert_eq!((doc.object_ids().len(), doc.undo_count()), (0, undos));
+        assert_eq!(a.status, "review");
+        assert_eq!(
+            a.review_text().as_deref(),
+            Some(
+                "Create this box? One new world-aligned solid. Selected objects are not \
+                 modified. Origin (world XYZ): 0, 0, 0.5. Size (X/Y/Z): 1 \u{d7} 2 \u{d7} 3 \
+                 Millimeters. One Undo step: AI Box. Cancel creates nothing."
+            )
+        );
+        assert!(a.host_request().is_none(), "nothing for the App yet");
+        assert_eq!(fake.1.lock().unwrap().len(), 1, "the turn waits");
+        let s = a.decide(&mut doc, &facts, false);
+        assert!(!s.document);
+        settle(&mut a, &mut doc, &facts);
+        assert_eq!((doc.object_ids().len(), doc.undo_count()), (0, undos));
         let row = answer(&fake, "\"bx\"");
-        assert!(
-            row.contains("box_execution_not_implemented_in_native_host"),
-            "{row}"
+        assert!(row.contains("box_rejected"), "{row}");
+    }
+
+    /// Approve hands the session's approved arguments to the App (which creates the box);
+    /// two boxes in one turn are refused by name, as the Blender host does.
+    #[test]
+    fn an_approved_box_goes_to_the_app_and_two_boxes_are_refused() {
+        let mut doc = crate::authority::Authority::new().unwrap().doc;
+        let facts = facts_for(&doc);
+        let (mut a, _) = asked(
+            "0000000000000000000000000000b00a",
+            vec![
+                wire("ok", &[]),
+                wire(
+                    "",
+                    &[(
+                        "bx",
+                        "narwhal_create_box",
+                        json!({"origin":[1,2,3],"size":[4,5,6]}),
+                    )],
+                ),
+            ],
         );
-        assert!(
-            a.lines
-                .iter()
-                .any(|l| l.text.starts_with("Box proposal only")),
-            "{:?}",
-            a.lines
+        settle(&mut a, &mut doc, &facts);
+        a.decide(&mut doc, &facts, true);
+        let (kind, approved) = a.host_request().expect("the App creates it");
+        assert_eq!(kind, "create_box");
+        assert_eq!(approved["status"], "approved_box");
+        assert_eq!(
+            approved["arguments"],
+            json!({"origin":[1.0,2.0,3.0],"size":[4.0,5.0,6.0]})
         );
+        assert_eq!(approved["context"], a.box_context(&doc, &facts));
+        assert_eq!(
+            doc.object_ids().len(),
+            0,
+            "the Assistant itself creates nothing"
+        );
+
+        let (mut b, fake) = asked(
+            "0000000000000000000000000000b00b",
+            vec![
+                wire("ok", &[]),
+                wire(
+                    "",
+                    &[
+                        (
+                            "b1",
+                            "narwhal_create_box",
+                            json!({"origin":[0,0,0],"size":[1,1,1]}),
+                        ),
+                        (
+                            "b2",
+                            "narwhal_create_box",
+                            json!({"origin":[2,0,0],"size":[1,1,1]}),
+                        ),
+                    ],
+                ),
+            ],
+        );
+        settle(&mut b, &mut doc, &facts);
+        assert!(b.review_text().is_none(), "no card for a refused pair");
+        let row = answer(&fake, "\"b1\"");
+        assert!(row.contains("one_box_per_approval_request"), "{row}");
+        let row = answer(&fake, "\"b2\"");
+        assert!(row.contains("one_box_per_approval_request"), "{row}");
+        assert_eq!(doc.object_ids().len(), 0);
+    }
+
+    #[test]
+    fn python_g_format() {
+        for (v, s) in [
+            (0.0, "0"),
+            (1.0, "1"),
+            (0.5, "0.5"),
+            (-2.25, "-2.25"),
+            (1.0 / 3.0, "0.333333"),
+            (123456.0, "123456"),
+            (1234567.0, "1.23457e+06"),
+            (0.0001, "0.0001"),
+            (0.00001, "1e-05"),
+            (1e6, "1e+06"),
+        ] {
+            assert_eq!(g(v), s, "{v}");
+        }
     }
 
     /// The session's own answers (a compiled rail-pipe design, a candidate diff) reach
@@ -2258,6 +2620,490 @@ pub(crate) mod tests {
             "{l}"
         );
         let i = tool_result(&fake, "i");
-        assert_eq!(i["output"]["code"], "not_implemented_in_native_host", "{i}");
+        assert_ne!(i["output"]["code"], "not_implemented_in_native_host", "{i}");
+    }
+
+    /// MEASURED ai_modeling.py loft_input_report: each section's exact curve facts, in
+    /// the owner's order; a non-curve section makes the whole read unavailable.
+    #[test]
+    fn loft_input_reports_read_the_exact_sections() {
+        let mut doc = crate::authority::Authority::new().unwrap().doc;
+        let open =
+            hd::build::nurbs_curve(3, false, 2, 2, &[3.0, 0.0, 1.0, 4.0, 0.0, 1.0], &[0.0, 1.0])
+                .unwrap();
+        let ids = add(
+            &mut doc,
+            &[circle(2.0, 0.0), circle(1.0, 3.0), open, cube(9.0, 1.0)],
+        );
+        let fake = run(
+            &mut doc,
+            "0000000000000000000000000000ae04",
+            &[
+                (
+                    "a",
+                    "narwhal_loft_input_report",
+                    json!({"sections":[ids[0], ids[1]]}),
+                ),
+                (
+                    "b",
+                    "narwhal_loft_input_report",
+                    json!({"sections":[ids[1], ids[2]], "sample_count":8}),
+                ),
+                (
+                    "c",
+                    "narwhal_loft_input_report",
+                    json!({"sections":[ids[0], ids[3]]}),
+                ),
+            ],
+        );
+        let a = tool_result(&fake, "a");
+        assert_eq!(a["is_error"], false, "{a}");
+        let o = &a["output"];
+        assert_eq!(o["section_order"], json!([ids[0], ids[1]]), "{o}");
+        assert_eq!(o["sample_count"], 16, "{o}");
+        assert_eq!(o["mixed_open_closed"], false, "{o}");
+        assert_eq!(o["has_unavailable_detail"], false, "{o}");
+        let b = tool_result(&fake, "b");
+        assert_eq!(b["is_error"], false, "{b}");
+        assert_eq!(b["output"]["mixed_open_closed"], true, "{b}");
+        assert_eq!(b["output"]["sample_count"], 8, "{b}");
+        let c = tool_result(&fake, "c");
+        assert_eq!(c["is_error"], true, "{c}");
+        assert_eq!(c["output"]["code"], "loft_input_report_unavailable", "{c}");
+    }
+    /// MEASURED ai_modeling.py execute_pinned_read: the session's pin plan, each
+    /// requested object's summary row read between two context captures, the session's
+    /// page; an unknown object is missing; `inspect` (not ported) is never faked.
+    #[test]
+    fn pinned_reads_page_object_summaries() {
+        let mut doc = crate::authority::Authority::new().unwrap().doc;
+        let ids = add(&mut doc, &[cube(0.0, 1.0)]);
+        let gone = "00000000-0000-0000-0000-00000000beef";
+        let fake = run(
+            &mut doc,
+            "0000000000000000000000000000ae06",
+            &[
+                (
+                    "o",
+                    "narwhal_pinned_read",
+                    json!({"action":"open","object_ids":[ids[0], gone],
+                        "read_kinds":["object_summary"],"page_limit":8}),
+                ),
+                (
+                    "i",
+                    "narwhal_pinned_read",
+                    json!({"action":"open","object_ids":[ids[0]],
+                        "read_kinds":["inspect"],"page_limit":8}),
+                ),
+            ],
+        );
+        let o = tool_result(&fake, "o");
+        assert_eq!(o["is_error"], false, "{o}");
+        assert_eq!(o["output"]["status"], "ok", "{o}");
+        let text = o["output"]["items"].to_string();
+        assert!(text.contains(&ids[0]), "{o}");
+        assert!(text.contains("Brep"), "the summary row's storage type: {o}");
+        assert!(
+            o["output"]["missing_object_ids"].to_string().contains(gone),
+            "{o}"
+        );
+        let i = tool_result(&fake, "i");
+        assert!(
+            !i["output"]["items"].to_string().contains("\"inspect\""),
+            "a brep without a recipe has no exact inspection: {i}"
+        );
+    }
+
+    /// MEASURED ai_modeling.py inspect_object: a closed planar curve's NURBS net and its
+    /// exact solid probe; a recipe solid measured on its OCCT shape with its edges; a
+    /// one-face untrimmed brep's surface net; a brep without a recipe is refused.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn inspections_report_exact_facts() {
+        let mut doc = crate::authority::Authority::new().unwrap().doc;
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let mut cv = vec![];
+        for (x, y, wt) in [(3.0, 0.0, 1.0), (3.0, 3.0, w), (0.0, 3.0, 1.0)] {
+            for z in [0.0, 5.0] {
+                cv.extend([x * wt, y * wt, z * wt, wt]);
+            }
+        }
+        let quarter = hd::build::nurbs_surface(
+            true,
+            [3, 2],
+            [3, 2],
+            &cv,
+            &[0.0, 0.0, 2.0, 2.0],
+            &[0.0, 5.0],
+        )
+        .unwrap();
+        let face = hd::build::brep_from_surface(&quarter).unwrap();
+        let mut ids = add(
+            &mut doc,
+            &[circle(2.0, 0.0), cube(0.0, 1.0), cube(5.0, 1.0), face],
+        );
+        let id = |s: &str| hd::Id::parse_uuid(s).unwrap();
+        let bytes = doc.exact_shape_of(id(&ids[1])).unwrap();
+        let o = doc
+            .object_from_master(
+                hd::Master::measure(bytes).unwrap(),
+                doc.current_layer(),
+                Some(r#"{"kind":"box","size":[1,1,1]}"#),
+            )
+            .unwrap();
+        let f = doc.object(id(&ids[3])).unwrap().clone();
+        let f = doc
+            .object_with_geometry_user_string(&f, hd::RECIPE_KEY, Some(r#"{"kind":"surface"}"#))
+            .unwrap();
+        let mut t = doc.begin("recipe");
+        ids[1] = t.add_object(o).unwrap().to_uuid_string();
+        t.replace_object(f).unwrap();
+        assert!(t.commit());
+        let gone = "00000000-0000-0000-0000-00000000beef";
+        let calls: Vec<(String, Value)> = [&ids[0], &ids[1], &ids[2], &ids[3]]
+            .iter()
+            .map(|s| s.to_string())
+            .chain([gone.to_string()])
+            .enumerate()
+            .map(|(k, s)| (format!("i{k}"), json!({"object_id":s})))
+            .collect();
+        let mut calls: Vec<(&str, &str, Value)> = calls
+            .iter()
+            .map(|(k, a)| (k.as_str(), "narwhal_inspect", a.clone()))
+            .collect();
+        calls.push((
+            "p",
+            "narwhal_pinned_read",
+            json!({"action":"open","object_ids":[ids[0]],"read_kinds":["inspect"],"page_limit":8}),
+        ));
+        let fake = run(&mut doc, "0000000000000000000000000000ae07", &calls);
+        let c = tool_result(&fake, "i0");
+        assert_eq!(c["is_error"], false, "{c}");
+        let c = &c["output"];
+        assert_eq!(c["type"], "NurbsCurve", "{c}");
+        assert_eq!(
+            (c["closed"].clone(), c["planar"].clone()),
+            (json!(true), json!(true))
+        );
+        assert_eq!(c["degree"], 2, "{c}");
+        assert_eq!(c["nurbs"]["available"], true, "{c}");
+        assert_eq!(c["nurbs"]["points"].as_array().unwrap().len(), 9, "{c}");
+        assert_eq!(c["profile_usable_for_solid"], true, "{c}");
+        let b = tool_result(&fake, "i1");
+        assert_eq!(b["is_error"], false, "{b}");
+        let b = &b["output"];
+        assert_eq!(b["solid"], true, "{b}");
+        // The fixture's master is the openNURBS box's exact (B-spline) faces.
+        assert_eq!(b["face_types"], json!({"BSPLINE":6}), "{b}");
+        assert!((b["volume"].as_f64().unwrap() - 1.0).abs() < 1e-9, "{b}");
+        assert_eq!(b["recipe_kind"], "box", "{b}");
+        assert_eq!(b["edge_count"], 12, "{b}");
+        assert_eq!(b["edges"].as_array().unwrap().len(), 12, "{b}");
+        assert_eq!(b["edges_truncated"], false, "{b}");
+        assert_eq!(b["edges"][0]["degree"], 1, "{b}");
+        let rev = b["revision_token"].as_str().unwrap_or("");
+        assert!(
+            rev.starts_with("docrev:"),
+            "the object's revision witness: {b}"
+        );
+        assert_eq!(b["edges"][0]["source_revision"], rev, "{b}");
+        let r = tool_result(&fake, "i2");
+        assert_eq!(r["is_error"], true, "{r}");
+        assert_eq!(r["output"]["code"], "exact_measurement_unavailable", "{r}");
+        let s = tool_result(&fake, "i3");
+        assert_eq!(s["is_error"], false, "{s}");
+        let sd = &s["output"]["surface_data"];
+        assert_eq!(sd["available"], true, "{s}");
+        assert_eq!(
+            (sd["count_u"].clone(), sd["count_v"].clone()),
+            (json!(3), json!(2))
+        );
+        assert_eq!(sd["knots_u"], json!([0.0, 0.0, 0.0, 2.0, 2.0, 2.0]), "{s}");
+        assert_eq!(sd["points"][1][0], json!([3.0 * w, 3.0 * w, 0.0, w]), "{s}");
+        let g = tool_result(&fake, "i4");
+        assert_eq!(g["output"]["code"], "object_not_found", "{g}");
+        assert_eq!(g["is_error"], true, "{g}");
+        let p = tool_result(&fake, "p");
+        assert_eq!(p["output"]["status"], "ok", "{p}");
+        let items = p["output"]["items"].to_string();
+        assert!(
+            items.contains("profile_usable_for_solid"),
+            "the row's inspection: {p}"
+        );
+    }
+
+    /// MEASURED automation_tools.py measure_current_geometry: verification measures the
+    /// exact master fresh with the object's revision witness (the token an inspection
+    /// reports); a stale revision or an untagged brep is never verified.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn verification_measures_with_the_revision_witness() {
+        let mut doc = crate::authority::Authority::new().unwrap().doc;
+        let mut ids = add(&mut doc, &[cube(0.0, 1.0), cube(5.0, 1.0)]);
+        let bytes = doc
+            .exact_shape_of(hd::Id::parse_uuid(&ids[0]).unwrap())
+            .unwrap();
+        let o = doc
+            .object_from_master(
+                hd::Master::measure(bytes).unwrap(),
+                doc.current_layer(),
+                Some(r#"{"kind":"box","size":[1,1,1]}"#),
+            )
+            .unwrap();
+        // A recipe but no representation tag: undeclared, never authoritative.
+        let f = doc
+            .object(hd::Id::parse_uuid(&ids[1]).unwrap())
+            .unwrap()
+            .clone();
+        let f = doc
+            .object_with_geometry_user_string(&f, hd::RECIPE_KEY, Some(r#"{"kind":"box"}"#))
+            .unwrap();
+        let mut t = doc.begin("recipe");
+        ids[0] = t.add_object(o).unwrap().to_uuid_string();
+        t.replace_object(f).unwrap();
+        assert!(t.commit());
+        let session = "0000000000000000000000000000ae08";
+        let fake = run(
+            &mut doc,
+            session,
+            &[("i", "narwhal_inspect", json!({"object_id":ids[0]}))],
+        );
+        let rev = tool_result(&fake, "i")["output"]["revision_token"].clone();
+        assert!(rev.is_string(), "{rev}");
+        let claims = json!({"airtight":true,"volume":1.0});
+        let verify = |object: &str, expected: &Value| {
+            json!({"call_id":"made","object_id":object,"expected_revision":expected,
+                "claims":claims})
+        };
+        let fake = run(
+            &mut doc,
+            session,
+            &[
+                ("v", "narwhal_verify", verify(&ids[0], &rev)),
+                (
+                    "s",
+                    "narwhal_verify",
+                    verify(&ids[0], &json!("docrev:0:stale")),
+                ),
+                ("u", "narwhal_verify", verify(&ids[1], &rev)),
+            ],
+        );
+        let v = tool_result(&fake, "v");
+        assert_eq!(v["output"]["status"], "verified", "{v}");
+        assert_eq!(v["output"]["revision"], rev, "{v}");
+        let s = tool_result(&fake, "s");
+        assert_eq!(s["output"]["status"], "stale", "{s}");
+        let u = tool_result(&fake, "u");
+        assert_eq!(
+            u["output"]["reason"], "non_authoritative_geometry_measurement",
+            "{u}"
+        );
+        // Any committed document change makes the witness stale.
+        let mut t = doc.begin("rename");
+        t.delete_object(hd::Id::parse_uuid(&ids[1]).unwrap())
+            .unwrap();
+        assert!(t.commit());
+        let fake = run(
+            &mut doc,
+            session,
+            &[("v", "narwhal_verify", verify(&ids[0], &rev))],
+        );
+        let v = tool_result(&fake, "v");
+        assert_eq!(v["output"]["status"], "stale", "{v}");
+    }
+
+    /// MEASURED ai_modeling.py sample_surface: the exact single untrimmed surface (a bare
+    /// surface or a one-face untrimmed brep) is evaluated at the mapped raw parameters; a
+    /// closed solid or a trimmed disc is `surface_samples_unavailable`.
+    #[test]
+    fn surface_samples_read_the_exact_surface() {
+        let mut doc = crate::authority::Authority::new().unwrap().doc;
+        // A rational quarter cylinder of radius 3 (u: the arc on [0, 2]; v: z on [0, 5]).
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let mut cv = vec![];
+        for (x, y, wt) in [(3.0, 0.0, 1.0), (3.0, 3.0, w), (0.0, 3.0, 1.0)] {
+            for z in [0.0, 5.0] {
+                cv.extend([x * wt, y * wt, z * wt, wt]);
+            }
+        }
+        let quarter = hd::build::nurbs_surface(
+            true,
+            [3, 2],
+            [3, 2],
+            &cv,
+            &[0.0, 0.0, 2.0, 2.0],
+            &[0.0, 5.0],
+        )
+        .unwrap();
+        let face = hd::build::brep_from_surface(&quarter).unwrap();
+        // One face, but trimmed by its circle: not an untrimmed surface.
+        let disc = hd::build::planar_face(&circle(1.0, 0.0), &[]).unwrap();
+        let ids = add(&mut doc, &[quarter, face, cube(9.0, 1.0), disc]);
+        let uv = json!([[0.5, 0.5], [0.25, 1.0]]);
+        let fake = run(
+            &mut doc,
+            "0000000000000000000000000000ae05",
+            &[
+                (
+                    "s",
+                    "narwhal_surface_samples",
+                    json!({"object_id":ids[0],"uv_pairs":uv}),
+                ),
+                (
+                    "f",
+                    "narwhal_surface_samples",
+                    json!({"object_id":ids[1],"uv_pairs":uv}),
+                ),
+                (
+                    "c",
+                    "narwhal_surface_samples",
+                    json!({"object_id":ids[2],"uv_pairs":uv}),
+                ),
+                (
+                    "r",
+                    "narwhal_surface_samples",
+                    json!({"object_id":ids[3],"uv_pairs":uv}),
+                ),
+            ],
+        );
+        for call in ["s", "f"] {
+            let r = tool_result(&fake, call);
+            assert_eq!(r["is_error"], false, "{r}");
+            let rows = r["output"]["samples"].as_array().expect("samples");
+            assert_eq!(rows.len(), 2, "{r}");
+            assert_eq!(rows[0]["raw_uv"], json!([1.0, 2.5]), "{r}");
+            assert_eq!(rows[1]["raw_uv"], json!([0.5, 5.0]), "{r}");
+            for row in rows {
+                let p: Vec<f64> = serde_json::from_value(row["point"].clone()).unwrap();
+                let rad = (p[0] * p[0] + p[1] * p[1]).sqrt();
+                assert!((rad - 3.0).abs() < 1e-12, "on the exact cylinder: {row}");
+            }
+            let p: Vec<f64> = serde_json::from_value(rows[0]["point"].clone()).unwrap();
+            // The rational arc's parameter midpoint is the 45-degree point.
+            assert!(
+                (p[0] - p[1]).abs() < 1e-12 && (p[2] - 2.5).abs() < 1e-12,
+                "{r}"
+            );
+        }
+        for call in ["c", "r"] {
+            let r = tool_result(&fake, call);
+            assert_eq!(r["is_error"], true, "{r}");
+            assert_eq!(r["output"]["code"], "surface_samples_unavailable", "{r}");
+        }
+    }
+
+    /// MEASURED ai_modeling.py reconcile_resume: the capsule's committed objects are read
+    /// from the current document (existence by id, then an inspection) and the
+    /// session's Rust reconciliation reports them; a present object is read (unverifiable without a
+    /// baseline), a deleted one is missing, and the stale document is still refused.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn resume_reconciliation_reads_the_current_document() {
+        let mut doc = crate::authority::Authority::new().unwrap().doc;
+        let raw = add(&mut doc, &[cube(0.0, 2.0)]);
+        let raw = hd::Id::parse_uuid(&raw[0]).unwrap();
+        let bytes = doc.exact_shape_of(raw).unwrap();
+        let o = doc
+            .object_from_master(
+                hd::Master::measure(bytes).unwrap(),
+                doc.current_layer(),
+                Some(r#"{"kind":"box","size":[2,2,2]}"#),
+            )
+            .unwrap();
+        let mut t = doc.begin("recipe");
+        let ids = [t.add_object(o).unwrap().to_uuid_string()];
+        t.delete_object(raw).unwrap();
+        assert!(t.commit());
+        let gone = "0000aaaa-0000-4000-8000-00000000000b";
+        let session = "0000000000000000000000000000ae09";
+        let committed = |oid: &str, call: &str| {
+            json!({"object_id":oid,"call_id":call,"step_id":null,
+                "operation":"narwhal_model","undo_serial":1})
+        };
+        let capsule = json!({"schema":"narwhal.ai.resume_capsule.v1","version":1,
+            "document":{"document_context":session,"document_fingerprint":"f".repeat(64),
+                "units":"Millimeters","undo_top_serial":1},
+            "user_intent":["a block"],"omitted_intents":0,
+            "committed_objects":[committed(&ids[0],"c1"),committed(gone,"c2")],
+            "receipts":[],"unresolved_work":[],"spent_call_ids":["c1","c2"],
+            "authority_carried":false,"requires_current_reads":true,
+            "requires_fresh_authority":true});
+        let fake = run(
+            &mut doc,
+            session,
+            &[(
+                "r",
+                "narwhal_reconcile_resume",
+                json!({"capsule_json":capsule.to_string()}),
+            )],
+        );
+        let r = tool_result(&fake, "r");
+        assert_eq!(r["is_error"], false, "{r}");
+        let out = &r["output"];
+        assert_eq!(out["status"], "resume_reconciliation_report", "{r}");
+        let report = &out["report"];
+        assert_eq!(report["resume_refusal_preserved"], true, "{r}");
+        let objects = report["objects"].as_array().expect("objects");
+        let entry = |oid: &str| {
+            objects
+                .iter()
+                .find(|o| o["object_id"] == oid)
+                .cloned()
+                .unwrap_or(Value::Null)
+        };
+        // Read, but a v1 capsule records no baseline: never claimed unchanged.
+        assert_eq!(entry(&ids[0])["category"], "unverifiable", "{r}");
+        assert_eq!(entry(&ids[0])["reason"], "no_comparable_baseline", "{r}");
+        assert_eq!(entry(gone)["category"], "missing", "{r}");
+        assert_eq!(
+            report["document"]["existing_object_ids_complete"], true,
+            "{r}"
+        );
+        assert_eq!(entry(&ids[0])["read_completed"], true, "{r}");
+        assert_eq!(entry(&ids[0])["present_in_document"], true, "{r}");
+        assert_eq!(entry(gone)["present_in_document"], false, "{r}");
+    }
+
+    /// MEASURED ai_modeling.py build_context_pack_with_workflow: the provider's
+    /// selection is validated by the session, the object summaries (and, asked for, the
+    /// curve detail) are read from the document, and the session's builder returns the
+    /// exact bounded pack.
+    #[test]
+    fn context_pack_reads_the_selected_objects() {
+        let mut doc = crate::authority::Authority::new().unwrap().doc;
+        let ids = add(&mut doc, &[circle(2.0, 0.0)]);
+        let gone = "0000aaaa-0000-4000-8000-00000000000c";
+        let fake = run(
+            &mut doc,
+            "0000000000000000000000000000ae0a",
+            &[(
+                "p",
+                "narwhal_context_pack",
+                json!({"object_ids":[ids[0],gone],"read_kinds":["scalar","curve_detail"],
+                        "budget_bytes":16384}),
+            )],
+        );
+        let p = tool_result(&fake, "p");
+        assert_eq!(p["is_error"], false, "{p}");
+        let pack = &p["output"];
+        assert_eq!(
+            pack["consumed_bytes"],
+            pack.to_string().len(),
+            "the exact serialized size: {p}"
+        );
+        let objects = pack["objects"].as_array().expect("objects");
+        assert_eq!(objects.len(), 1, "{p}");
+        assert_eq!(objects[0]["object_id"], ids[0], "{p}");
+        assert_eq!(objects[0]["scalar_facts"]["object_id"], ids[0], "{p}");
+        assert_eq!(objects[0]["detail"]["status"], "available", "{p}");
+        assert_eq!(
+            objects[0]["detail"]["value"]["value"]["closed"], true,
+            "{p}"
+        );
+        assert_eq!(
+            pack["unavailable"],
+            json!([{"object_id":gone,"reason":"object_not_found"}]),
+            "{p}"
+        );
     }
 }

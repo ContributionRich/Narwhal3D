@@ -10,10 +10,8 @@ const REQUIRED_DRIVER_PATHS: &[&str] = &[
     "native/automation_test_driver/src/catalog.json",
     "native/automation_test_driver/src/catalog.rs",
     "native/automation_test_driver/src/discovery.rs",
-    "native/automation_test_driver/src/fixtures.rs",
     "native/automation_test_driver/src/lib.rs",
     "native/automation_test_driver/src/main.rs",
-    "native/automation_test_driver/src/bin/runner-fixture.rs",
     "native/automation_test_driver/src/overrides.rs",
     "native/automation_test_driver/tests/cli.rs",
     "native/automation_test_driver/tests/registration.rs",
@@ -70,24 +68,18 @@ fn retirement_preserves_actual_sdk_clients() {
             "retired driver returned: {name}"
         );
     }
-    for (name, expected) in [
-        (
-            "spike/test_ai_primitives.py",
-            "0a3f355f794f9aa71be94296fec9c5035812e70393843be6efa45b68d52d5b30",
-        ),
-        (
-            "spike/test_ai_accepted_review.py",
-            "bb1352551421fcb49f75d010f4971b3173d498bf8712c46cfb3e3b64e89984c5",
-        ),
-        (
-            "spike/test_ai_accepted_review_native.py",
-            "a1519232bf66c4ac8805238acc0a8ff9d3250b7d0c87ab99f6fe0cd5487bc38a",
-        ),
+    // The Python SDK clients and the fake-runtime fixture went with the Blender host:
+    // the driver judges every mutation by its Rust contracts alone.
+    for name in [
+        "spike/test_ai_primitives.py",
+        "spike/test_ai_accepted_review.py",
+        "spike/test_ai_accepted_review_native.py",
+        "native/automation_test_driver/src/fixtures.rs",
+        "native/automation_test_driver/src/bin/runner-fixture.rs",
     ] {
-        assert_eq!(
-            automation_test_driver::hash(&fs::read(root.join(name)).unwrap()),
-            expected,
-            "SDK client changed: {name}"
+        assert!(
+            !root.join(name).exists(),
+            "retired SDK client returned: {name}"
         );
     }
 }
@@ -100,7 +92,6 @@ fn shared_gate_keeps_all_six_mutation_suites_mandatory() {
         "Rust automation test-driver tests and source registration",
         "for suite in box plan v4 v6 v7 v8; do",
         "--mutations",
-        "--python \"$PYTHON\"",
         "AUTOMATION_DRIVER_TARGET=\"$RUN_SCRATCH/automation-driver\"",
     ] {
         assert!(text.contains(marker), "gate omitted {marker}");
@@ -124,7 +115,6 @@ fn documentation_and_license_preserve_tooling_boundary() {
         "no Windows",
         "71 actual mutations",
         "native_modeling_update_required",
-        "not reported as a passing legacy",
     ] {
         assert!(
             guide.contains(marker),

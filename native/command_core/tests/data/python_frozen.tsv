@@ -1,0 +1,282 @@
+# Values the catalog tests used to read from the Python host source, frozen at public
+# main 69762cddf when the Blender host's Python was deleted (c-blender-out), extracted
+# with the same rules the tests applied to the live source. Source sha256:
+#   narwhal3d/commands.py 464a2b98a5ee1242dd0bf186c67c6c6f474051fdee2bd785a0f38d6a95127121
+#   narwhal3d/state.py 25afdef5a8df6ec7b7e9321286589a101ba62f3d1974d7cb5e009fd64234e9ba
+#   narwhal3d/alias_table.py 7a420f45a9819bd7a98fd7c108eaab15b55bad522ae9472bce41c0e77115bea7
+#   narwhal3d/import_commands.py 024298d5b716f7e5c2da2418f6fe9ebdf3cf78c992c6a0d739b41930017ec2de
+#   narwhal3d/solid_commands.py 78fbdb6eb6fa49b2f1defe673a516c360704d086c097c0499f83a87417d7b1d8
+#   narwhal3d/surface_commands.py 2339e0930b0a1066e60d5f669019c0d272a3950af4301a38e40ecff4c1d44fd0
+#   narwhal3d/file_commands.py 2767789e112250e9b3cdbedff8e2c52f9d6574e7d83da9987abad5245866d212
+#   narwhal3d/print_commands.py 89061ac2d7dcfa7a23eb869fe4e73123d42e3edb8a87bc61f7c61e5fac6ec636
+#   narwhal3d/export_commands.py 4d93fd0d3a231a9194c2b7ebca9741dcf12650420ff0dd4aed90fa7030e65e32
+#   narwhal3d/display_commands.py 392b8bfc9e15100286833f8db5a16b53afab91fca158c246613e0566a8306c87
+#   narwhal3d/layer_commands.py cfeb4178cb897eac4ff7a59db7fb27435f012eedc447597669af15f521aff9ac
+build_registry	_NativeLineCmd
+build_registry	PointCmd
+build_registry	PointsCmd
+build_registry	_NativeCircleCmd
+build_registry	PolylineCmd
+build_registry	LinesCmd
+build_registry	CurveCmd
+build_registry	HandleCurveCmd
+build_registry	InterpCrvCmd
+build_registry	CurveThroughPolylineCmd
+build_registry	CurveThroughPtCmd
+build_registry	CurveThroughSrfControlPtCmd
+build_registry	TweenCurvesCmd
+build_registry	BoxCmd
+build_registry	SphereCmd
+build_registry	CylinderCmd
+build_registry	ConeCmd
+build_registry	RectangleCmd
+build_registry	PlaneCmd
+build_registry	PlaneThroughPtCmd
+build_registry	EllipseCmd
+build_registry	PolygonCmd
+build_registry	ArcCmd
+build_registry	ConicCmd
+build_registry	ParabolaCmd
+build_registry	Parabola3PtCmd
+build_registry	HyperbolaCmd
+build_registry	CatenaryCmd
+build_registry	HelixCmd
+build_registry	SpiralCmd
+build_registry	ExtrudeCmd
+build_registry	RevolveCmd
+build_registry	LoftCmd
+build_registry	OffsetCmd
+build_registry	MoveCmd
+build_registry	RotateCmd
+build_registry	ScaleCmd
+build_registry	CopyCmd
+build_registry	ArrayLinearCmd
+build_registry	CopyToClipboardCmd
+build_registry	CutCmd
+build_registry	PasteCmd
+build_registry	Rotate3DCmd
+build_registry	Scale1DCmd
+build_registry	Scale2DCmd
+build_registry	OrientCmd
+build_registry	Orient3PtCmd
+build_registry	ArrayPolarCmd
+build_registry	LinearArrayCmd
+build_registry	MirrorCmd
+build_registry	DistributeCmd
+build_registry	DeleteCmd
+build_registry	JoinCmd
+build_registry	JoinCopyCmd
+build_registry	ExplodeCmd
+build_registry	CloseCrvCmd
+build_registry	ProjectCmd
+build_registry	ProjectToCPlaneCmd
+build_registry	ExtendCmd
+build_registry	DivideCmd
+build_registry	ExtractWireframeCmd
+build_registry	SelectCmd
+build_registry	ZoomCmd
+build_registry	PlanCmd
+build_registry	UndoCmd
+build_registry	RedoCmd
+build_registry	ClearUndoCmd
+build_registry	PointsOnCmd
+build_registry	PointsOffCmd
+build_registry	SelAllCmd
+build_registry	SelNoneCmd
+build_registry	InvertCmd
+build_registry	SelCrvCmd
+build_registry	SelSrfCmd
+build_registry	SelPolysrfCmd
+build_registry	SelPtCmd
+build_registry	SelClosedCrvCmd
+build_registry	SelOpenCrvCmd
+build_registry	SelDupCmd
+build_registry	SelNameCmd
+build_registry	SelIDCmd
+build_registry	SetObjectNameCmd
+build_registry	SelGroupCmd
+build_registry	SelKeyCmd
+build_registry	SelValueCmd
+build_registry	SelKeyValueCmd
+build_registry	SelLayerCmd
+build_registry	SelLastCmd
+build_registry	SelPrevCmd
+build_registry	SelBadObjectsCmd
+build_registry	SelNonManifoldCmd
+build_registry	HideCmd
+build_registry	ShowCmd
+build_registry	LockCmd
+build_registry	UnlockCmd
+build_registry	ShowSelectedCmd
+build_registry	UnlockSelectedCmd
+build_registry	HideSwapCmd
+build_registry	LockSwapCmd
+build_registry	IsolateCmd
+build_registry	UnisolateCmd
+build_registry	AddToGroupCmd
+build_registry	RemoveFromGroupCmd
+build_registry	SetGroupNameCmd
+build_registry	GroupCmd
+build_registry	UngroupCmd
+build_registry	UngroupAllCmd
+build_registry	DupEdgeCmd
+build_registry	DupBorderCmd
+build_registry	PurgeCmd
+build_registry	RenameCmd
+build_registry	GumballCmd
+build_registry	GumballAlignmentCmd
+build_registry	SnapCmd
+build_registry	SetSnapCmd
+build_registry	OrthoCmd
+build_registry	SetOrthoCmd
+build_registry	CPlaneCmd
+build_registry	NamedCPlaneCmd
+build_registry	SaveCmd
+build_registry	OpenCmd
+build_registry	HelpCmd
+build_registry	LayersCmd
+build_registry	LayerStateManagerCmd
+build_registry	OptionsImportCmd
+build_registry	OptionsExportCmd
+build_registry	BooleanUnionCmd
+build_registry	BooleanDifferenceCmd
+build_registry	BooleanIntersectionCmd
+build_registry	LengthCmd
+build_registry	AreaCmd
+build_registry	VolumeCmd
+build_registry	DistanceCmd
+build_registry	BoundingBoxCmd
+build_registry	AngleCmd
+build_registry	RadiusCmd
+build_registry	DiameterCmd
+build_registry	AreaCentroidCmd
+build_registry	VolumeCentroidCmd
+build_registry	EvaluatePtCmd
+build_registry	FlipCmd
+build_registry	DirCmd
+build_registry	MatchCrvDirCmd
+build_registry	WhatCmd
+build_registry	ChangeDegreeCmd
+build_registry	InsertKnotCmd
+build_registry	CrvStartCmd
+build_registry	CrvEndCmd
+build_registry	CrvDeviationCmd
+build_registry	ExtractPtCmd
+build_registry	ExtractControlPolygonCmd
+build_registry	FilletCmd
+build_registry	ChamferCmd
+build_registry	SplitCmd
+build_registry	TrimCmd
+build_registry	IntersectCmd
+build_registry	SetUserTextCmd
+build_registry	GetUserTextCmd
+build_registry	SetDocumentUserTextCmd
+build_registry	GetDocumentUserTextCmd
+build_registry	GridCmd
+build_registry	SnapSizeCmd
+build_registry	UnitsCmd
+build_registry	PictureCmd
+build_registry	TracePictureCmd
+build_registry	BlendCrvCmd
+build_registry	RebuildCmd
+build_registry	PlanarSrfCmd
+build_registry	EdgeSrfCmd
+build_registry	ExtrudeSrfCmd
+build_registry	ExtrudeCrvTaperedCmd
+build_registry	ExtrudeCrvToPointCmd
+build_registry	ShellCmd
+build_registry	OffsetSrfCmd
+build_registry	PipeCmd
+build_registry	OsnapCmd
+build_registry	DisableOsnapCmd
+build_registry	ProjectOsnapCmd
+build_registry	SnapToLockedCmd
+build_registry	SelClosedSrfCmd
+build_registry	SelOpenSrfCmd
+build_registry	SelClosedPolysrfCmd
+build_registry	SelOpenPolysrfCmd
+build_registry	SelExtrusionCmd
+build_registry	SelMeshCmd
+build_registry	SelLineCmd
+build_registry	SelPolylineCmd
+build_registry	SelPlanarCrvCmd
+build_registry	SelPlanarSrfCmd
+build_registry	SelTrimmedSrfCmd
+build_registry	SelUntrimmedSrfCmd
+build_registry	SelShortCrvCmd
+build_registry	SelSmallCmd
+build_registry	CurvatureCmd
+provided	import_commands	ImportCmd
+provided	solid_commands	FilletEdgeCmd
+provided	solid_commands	ChamferEdgeCmd
+provided	solid_commands	CapCmd
+provided	solid_commands	Sweep1Cmd
+provided	solid_commands	Sweep2Cmd
+provided	solid_commands	MoveFaceCmd
+provided	solid_commands	MoveEdgeCmd
+provided	solid_commands	TorusCmd
+provided	solid_commands	EllipsoidCmd
+provided	solid_commands	TruncatedConeCmd
+provided	solid_commands	TubeCmd
+provided	solid_commands	PyramidCmd
+provided	solid_commands	TruncatedPyramidCmd
+provided	surface_commands	SrfPtCmd
+provided	surface_commands	CageEditCmd
+provided	file_commands	SaveCmd
+provided	file_commands	SaveAsCmd
+provided	file_commands	IncrementalSaveCmd
+provided	file_commands	NewCmd
+provided	file_commands	OpenCmd
+provided	file_commands	ExitCmd
+provided	file_commands	CheckForUpdatesCmd
+provided	print_commands	PrintCmd
+provided	export_commands	ExportCmd
+provided	display_commands	SetDisplayModeCmd
+provided	layer_commands	LayerCmd
+provided	layer_commands	ChangeLayerCmd
+provided	layer_commands	ChangeToCurrentLayerCmd
+provided	layer_commands	SetLayerToObjectCmd
+provided	layer_commands	OneLayerOffCmd
+provided	layer_commands	MatchLayerCmd
+provided	layer_commands	SelLayerNumberCmd
+provided	layer_commands	OneLayerOnCmd
+provided	layer_commands	CopyToLayerCmd
+provided	layer_commands	DupLayerCmd
+late_import	import_commands
+late_import	solid_commands
+late_import	surface_commands
+late_import	file_commands
+late_import	print_commands
+late_import	export_commands
+late_import	display_commands
+late_import	layer_commands
+macro	Z	'_Zoom
+macro	ZE	'_Zoom _Extents
+macro	ZT	'_Zoom _Target
+macro	ZEA	'_Zoom _All _Extents
+macro	ZS	'_Zoom _Selected
+macro	ZSA	'_Zoom _All _Selected
+macro	S	'_Snap
+macro	O	'_Ortho
+macro	P	'_Planar
+macro	M	! _Move
+macro	U	_Undo
+macro	POn	! _PointsOn
+macro	POff	! _PointsOff
+macro	C	'_SelCrossing
+macro	W	'_SelWindow
+macro	COn	'_CurvatureGraph
+macro	COff	'_CurvatureGraphOff
+macro	Break	! _DeleteSubCrv
+macro	SelPolysurface	'_SelPolysrf
+macro	PlugInManager	! _OptionsPage _PlugIns
+macro	AdvancedDisplay	! _OptionsPage _DisplayModes
+macro	DisplayAttrsMgr	! _OptionsPage _DisplayModes
+known	Move
+known	Ortho
+known	PointsOff
+known	PointsOn
+known	SelPolysrf
+known	Snap
+known	Undo
+known	Zoom

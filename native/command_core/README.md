@@ -473,6 +473,24 @@ as `"x,y,z"`. Every other session refuses that input kind as MALFORMED.
 `nc_session_rectangle_state` reports the whole step list (`steps`, `step_count`,
 `step_index`), so the host can show every prompt and each step's kind.
 
+## `Box` modes (#221)
+
+`Box` takes two corners, or a corner with a typed length and width, and then a height (#487).
+Its options are chosen at the first prompt, before the first point:
+
+- `Diagonal`: two opposite corners of the solid. There is no height step.
+- `3Point`: two adjacent corners of the base, then a point on the opposite side.
+- `EdgeMidpoint`: the midpoint and an end of the first edge, then a point on the opposite side.
+- `Vertical`: an edge and a height, which make a base standing on the CPlane, then how far the
+  box grows from it. A negative number, or a pick or cursor on that side, goes down or to the
+  right of the edge.
+- `Center`: the centre and a corner of the base.
+
+`src/rectangle.rs` (`Family::Box`) collects the base and `RectangleState::box_base` gives its
+corners and frame. `CREATE_BOX` carries that frame in place of the CPlane, so a host needs
+nothing new. The base lies at the elevation of the first point. An answer that leaves no base
+is refused and asked for again. `nc_session_rectangle_state` stays `NC_UNSUPPORTED` for Box.
+
 ## `BooleanUnion`, `BooleanDifference`, `BooleanIntersection` (#228)
 
 MEASURED from `commands.py` (`_BooleanCmd`, `BooleanUnionCmd`, `BooleanDifferenceCmd`,

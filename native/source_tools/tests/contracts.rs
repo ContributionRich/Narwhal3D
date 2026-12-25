@@ -646,224 +646,6 @@ fn malformed_rpc_and_unavailable_compiler_refuse() {
     );
 }
 #[test]
-#[cfg(unix)]
-fn compiled_rpc_ui_export_refuses_recording_child_drift_then_accepts_restored_input() {
-    use std::io::Write;
-    use std::os::unix::fs::PermissionsExt;
-    let exe = env!("CARGO_BIN_EXE_narwhal-source-tools");
-    fn rpc(exe: &str, request: &Value) -> Value {
-        let mut child = Command::new(exe)
-            .arg("rpc")
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(request.to_string().as_bytes())
-            .unwrap();
-        let out = child.wait_with_output().unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        serde_json::from_slice(&out.stdout).unwrap()
-    }
-    fn chmod_x(path: &Path) {
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-    }
-
-    // Compiled-RPC checks for the narrow transport ops the Python caller uses.
-    let reply = rpc(exe, &json!({"op": "ui_clean_env", "home": "/isolated"}));
-    assert_eq!(reply["ok"], true, "{reply}");
-    assert_eq!(reply["value"]["HOME"], "/isolated");
-    assert_eq!(reply["value"]["NARWHAL3D_THEME"], "light");
-    assert_eq!(reply["value"]["PYTHONDONTWRITEBYTECODE"], "1");
-    assert!(reply["value"].get("API_KEY").is_none(), "{reply}");
-    assert!(reply["value"].get("OPENAI_API_KEY").is_none(), "{reply}");
-    assert!(reply["value"].get("PYTHONPATH").is_none(), "{reply}");
-
-    let scratch = Scratch::new();
-    let written = scratch.0.join("nested/out.json");
-    let reply = rpc(
-        exe,
-        &json!({"op": "ui_write_json", "path": written.to_str().unwrap(), "value": {"b": 2, "a": 1}}),
-    );
-    assert_eq!(reply["ok"], true, "{reply}");
-    assert_eq!(
-        fs::read_to_string(&written).unwrap(),
-        "{\n  \"a\": 1,\n  \"b\": 2\n}\n"
-    );
-
-    // Recording-child fixture: a probe python that re-reads the real files on
-    // every call, and a fake Blender export child. Offline contract evidence
-    // only; it never claims a real host export.
-    let root = scratch.0.join("root");
-    let source_rel = "narwhal3d/ui_drift.py";
-    scratch.put("root/narwhal3d/ui_drift.py", b"# original\n");
-    scratch.put(
-        "root/scripts/build_ui_bundle.py",
-        b"# probe target placeholder\n",
-    );
-    let preview_rels = [
-        "scripts/ui_bundle/index.html",
-        "docs/UI_DESIGNER_BUNDLE.md",
-        "scripts/ui_bundle/app.js",
-        "scripts/ui_bundle/style.css",
-        "scripts/ui_bundle/welcome.js",
-        "scripts/ui_bundle/welcome.css",
-        "scripts/ui_bundle/dialogs.js",
-        "scripts/ui_bundle/dialogs.css",
-        "scripts/ui_bundle/fonts/Inter.woff2",
-        "scripts/ui_bundle/fonts/OFL-1.1.txt",
-        "scripts/ui_bundle/fonts/Ubuntu-Light.ttf",
-        "scripts/ui_bundle/fonts/UFL.txt",
-        "scripts/ui_bundle/fonts/README.md",
-        "scripts/ui_bundle/references/workspace-light.png",
-    ];
-    for rel in preview_rels {
-        scratch.put(&format!("root/{rel}"), format!("fixture {rel}").as_bytes());
-    }
-    let preview_list = preview_rels
-        .iter()
-        .map(|rel| format!("\"{rel}\""))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let probe = r#"#!/usr/bin/env python3
-import base64
-import json
-import pathlib
-
-root = pathlib.Path.cwd()
-
-
-def read(rel):
-    return (root / rel).read_bytes()
-
-
-def packet(items):
-    return {k: base64.b64encode(v).decode("ascii") for k, v in items.items()}
-
-
-sources = {"narwhal3d/ui_drift.py": read("narwhal3d/ui_drift.py")}
-created = root / "narwhal3d/created_during_export.py"
-if created.is_file():
-    sources["narwhal3d/created_during_export.py"] = created.read_bytes()
-assets = {
-    "narwhal3d/icons/v4-panel-ai-assistant.png": b"PNG fixture",
-    "narwhal3d/icons/generated-panel-library.png": b"icon panel",
-    "artwork/icons/3dface.png": b"artwork fixture",
-    "artwork/icons/generated-panel-library.png": b"artwork panel",
-}
-preview = {rel: read(rel) for rel in [__PREVIEW__]}
-symbols = {"narwhal3d/ui_drift.py": [{"name": "f", "line": 1, "end_line": 1, "kind": "FunctionDef"}]}
-print(json.dumps({"sources": packet(sources), "assets": packet(assets),
-                  "preview": packet(preview), "symbols": symbols}))
-"#
-    .replace("__PREVIEW__", &preview_list);
-    scratch.put("fake-python", probe.as_bytes());
-    let fake_python = scratch.0.join("fake-python");
-    chmod_x(&fake_python);
-
-    let blender = root.join("tools/blender-patched/blender");
-    fs::create_dir_all(blender.parent().unwrap()).unwrap();
-    fs::write(
-        &blender,
-        b"#!/bin/sh\nfor out; do :; done\nmkdir -p \"$out\"\n\
-          printf '%s' '{\"categories\":[],\"menus\":[],\"inspector_tabs\":[{\"name\":\"AI settings\"}]}' > \"$out/ui_data.json\"\n\
-          if [ -f ./CREATE_DURING_EXPORT ]; then printf '# new source from Main\\n' > narwhal3d/created_during_export.py; fi\n\
-          if [ -f ./MUTATE_DURING_EXPORT ]; then printf '# mutated during export\\n' > narwhal3d/ui_drift.py; fi\n\
-          echo 'UI DATA EXPORTED: recording-child fixture'\n",
-    )
-    .unwrap();
-    chmod_x(&blender);
-
-    let prepare = |stage: &Path| {
-        rpc(
-            exe,
-            &json!({
-                "op": "ui_export_prepare",
-                "root": root.to_str().unwrap(),
-                "stage": stage.to_str().unwrap(),
-                "python": fake_python.to_str().unwrap(),
-            }),
-        )
-    };
-
-    // Producer mutation: the recording export child creates a new source on
-    // disk during export. Only the second snapshot comparison catches this
-    // (the input-hash recheck covers pre-existing inputs), so removing that
-    // comparison must turn this case RED.
-    let created_stage = scratch.0.join("created-stage");
-    fs::create_dir_all(&created_stage).unwrap();
-    scratch.put("root/CREATE_DURING_EXPORT", b"create\n");
-    let refused = prepare(&created_stage);
-    assert_eq!(refused["ok"], false, "{refused}");
-    assert!(
-        refused["error"]
-            .as_str()
-            .unwrap()
-            .contains("changed during export"),
-        "{refused}"
-    );
-    assert!(
-        !created_stage.join("MANIFEST.json").exists(),
-        "drift must not publish a partial receipt"
-    );
-    fs::remove_file(root.join("narwhal3d/created_during_export.py")).unwrap();
-    fs::remove_file(root.join("CREATE_DURING_EXPORT")).unwrap();
-
-    // Modified input: the recording export child changes a captured input on
-    // disk during export. Publication must be refused with no manifest.
-    let drift_stage = scratch.0.join("drift-stage");
-    fs::create_dir_all(&drift_stage).unwrap();
-    scratch.put("root/MUTATE_DURING_EXPORT", b"mutate\n");
-    let refused = prepare(&drift_stage);
-    assert_eq!(refused["ok"], false, "{refused}");
-    assert!(
-        refused["error"]
-            .as_str()
-            .unwrap()
-            .contains("changed during export"),
-        "{refused}"
-    );
-    assert!(
-        !drift_stage.join("MANIFEST.json").exists(),
-        "drift must not publish a partial receipt"
-    );
-
-    // Restored input: the same production prepare path publishes a manifest.
-    fs::write(root.join(source_rel), b"# original\n").unwrap();
-    fs::remove_file(root.join("MUTATE_DURING_EXPORT")).unwrap();
-    let ok_stage = scratch.0.join("ok-stage");
-    fs::create_dir_all(&ok_stage).unwrap();
-    let accepted = prepare(&ok_stage);
-    assert_eq!(accepted["ok"], true, "{accepted}");
-    assert_eq!(
-        accepted["value"]["export_marker"],
-        "UI DATA EXPORTED: recording-child fixture"
-    );
-    assert!(ok_stage.join("MANIFEST.json").exists());
-    assert!(ok_stage.join("data/coverage.json").exists());
-    assert_eq!(
-        fs::read(ok_stage.join("assets/artwork/icons/3dface.png")).unwrap(),
-        b"artwork fixture"
-    );
-    assert_eq!(
-        fs::read(ok_stage.join("assets/artwork/icons/generated-panel-library.png")).unwrap(),
-        b"artwork panel"
-    );
-    assert_eq!(
-        fs::read(ok_stage.join("assets/icons/generated-panel-library.png")).unwrap(),
-        b"icon panel"
-    );
-}
-
-#[test]
 fn duplicate_keys_cannot_hide_behind_row_count_failure() {
     let mut c = config();
     let p = "spike/fixtures/numparse_golden.json";
@@ -1334,9 +1116,8 @@ fn audit_path_globs_are_compiled_per_policy_not_per_entry() {
 fn framed_console_publishes_the_qualified_native_field_measurements() {
     // Native hooks R4: the UI core paints the framed console; the application keeps no
     // painter, and the field's caret and selection come from the qualified text layout.
-    let ui = fs::read_to_string(root().join("narwhal3d/ui.py")).unwrap();
-    assert!(!ui.contains("def draw_command_bar("));
-    assert!(!ui.contains("field.text[:field.caret]"));
+    // The Blender host's Python painter (narwhal3d/ui.py) was deleted with the host.
+    assert!(!root().join("narwhal3d/ui.py").exists());
     let paint = fs::read_to_string(root().join("native/ui_core/src/cmdbar_paint.rs")).unwrap();
     assert_eq!(
         paint
@@ -1364,10 +1145,9 @@ const UI31_NATIVE: [&str; 3] = [
 fn ui_core_host_sources(c: &Value) -> Result<(), String> {
     let tests = strings(&c["TEST_FILES"]);
     let native = strings(&c["NATIVE_FILES"]);
-    if !tests.iter().any(|p| p == "spike/ui_golden_data.py")
-        || !root().join("spike/ui_golden_data.py").is_file()
-    {
-        return Err("UI host loader not public".into());
+    // The Python UI host loader was deleted with the Blender host.
+    if tests.iter().any(|p| p == "spike/ui_golden_data.py") {
+        return Err("retired Python UI host loader is public".into());
     }
     for name in UI31_NATIVE {
         if !native.iter().any(|p| p == name) || !root().join(name).is_file() {
@@ -1394,8 +1174,19 @@ fn ui_core_host_sources_public_and_retired_data_fixture_absent() {
         );
         m
     };
-    let mut mutants = vec![drop("TEST_FILES", "spike/ui_golden_data.py")];
-    mutants.extend(UI31_NATIVE.iter().map(|n| drop("NATIVE_FILES", n)));
+    let mut mutants: Vec<Value> = UI31_NATIVE
+        .iter()
+        .map(|n| drop("NATIVE_FILES", n))
+        .collect();
+    let mut loader = c.clone();
+    loader["TEST_FILES"] = Value::Array(
+        strings(&c["TEST_FILES"])
+            .into_iter()
+            .chain(["spike/ui_golden_data.py".to_string()])
+            .map(Value::from)
+            .collect(),
+    );
+    mutants.push(loader);
     let mut readmitted = c.clone();
     readmitted["TEST_FILES"] = Value::Array(
         strings(&c["TEST_FILES"])
@@ -1408,304 +1199,6 @@ fn ui_core_host_sources_public_and_retired_data_fixture_absent() {
     for (i, m) in mutants.iter().enumerate() {
         assert!(ui_core_host_sources(m).is_err(), "mutant {i} survived");
     }
-}
-
-// Transferred from scripts/test_release_application_core.py (gate 32, B8): the
-// Windows packaged probe drives a real Point command session, not a symbol check.
-fn windows_command_session(text: &str) -> Result<(), String> {
-    let start = text
-        .find("# Point runs through these exports: drive a real session")
-        .ok_or("command-session block missing")?;
-    let end = start
-        + text[start..]
-            .find(r#"raise SystemExit("application-core command-session admission differs")"#)
-            .ok_or("command-session refusal missing")?;
-    let block = &text[start..end];
-    for needle in [
-        "native_command.Session(native_command.COMMAND_POINT",
-        r#"feed(native_command.INPUT_TEXT, "1,2,3""#,
-        r#"("Location of point object:", 2, 1, (1.0, 2.0, 3.0))"#,
-    ] {
-        if !block.contains(needle) {
-            return Err(format!("missing {needle}"));
-        }
-    }
-    Ok(())
-}
-#[test]
-fn windows_build_probe_drives_a_command_session() {
-    let text = fs::read_to_string(root().join("scripts/build_windows_preview.ps1")).unwrap();
-    windows_command_session(&text).unwrap();
-    let mutant = text.replace(
-        "native_command.Session(native_command.COMMAND_POINT",
-        "None(native_command.COMMAND_POINT",
-    );
-    assert!(windows_command_session(&mutant).is_err());
-}
-
-// Transferred from spike/test_native_tessellate.py: its static AST walk over
-// narwhal3d/tessellate.py is now the native policy case below. The dead-code guard
-// orchestration is replaced by source-overlay controls here; the real Python
-// monkeypatch/delegation, missing-native and ctypes boundary tests stay in the host suite.
-const EARCLIP_CASE: &str = "test_contract_earclip_static";
-const EARCLIP_SOURCE: &str = "narwhal3d/tessellate.py";
-const EARCLIP_RETIRED: [&str; 5] = [
-    "_point_in_triangle",
-    "_convex_fan",
-    "_native_ear_clip",
-    "NATIVE_EAR_CLIP_MIN_POINTS",
-    "NATIVE_CONCAVE_MIN_POINTS",
-];
-// The current Python loop covers four wrappers (#752 and #754 added two after the issue was
-// written), so the native contract covers all four instead of dropping two assertions.
-const EARCLIP_WRAPPERS: [&str; 4] = ["ear_clip", "signed_area", "plane_basis", "project_to_plane"];
-const EARCLIP_NODE_TYPES: [&str; 3] = ["For", "While", "BinOp"];
-// 5 forbidden symbols + 4 wrappers * 3 forbidden node types.
-const EARCLIP_CHECKS: usize = 17;
-fn earclip_source(target: Option<(&str, &str)>) -> String {
-    let wrappers = [
-        ("ear_clip", "poly", "ear_clip(poly)"),
-        ("signed_area", "poly", "signed_area(poly)"),
-        ("plane_basis", "normal", "plane_basis(normal)"),
-        (
-            "project_to_plane",
-            "points3d, origin, u_axis, v_axis",
-            "project_to_plane(points3d, origin, u_axis, v_axis)",
-        ),
-    ];
-    let mut out = String::new();
-    for (name, params, call) in wrappers {
-        match target {
-            Some((target, extra)) if target == name => out.push_str(&format!(
-                "def {name}({params}):\n    {extra}\n    return _triangulation_native().{call}\n\n"
-            )),
-            _ => out.push_str(&format!(
-                "def {name}({params}):\n    return _triangulation_native().{call}\n\n"
-            )),
-        }
-    }
-    out
-}
-fn earclip_check(source: &str) -> Result<Value, String> {
-    policy::check(
-        &root(),
-        &config(),
-        EARCLIP_CASE,
-        &json!({EARCLIP_SOURCE: source}),
-    )
-}
-fn earclip_outcome(source: &str) -> Value {
-    earclip_check(source).unwrap()
-}
-/// Exactly one semantic rejection with the exact label and no dropped checks.
-fn assert_earclip_failure(source: &str, label: &str) {
-    let v = earclip_outcome(source);
-    assert_eq!(v["ok"], false, "{label}: {source}");
-    assert_eq!(
-        strings(&v["failures"]),
-        vec![label.to_string()],
-        "{label}: {source}"
-    );
-    assert_eq!(
-        v["passed"].as_u64(),
-        Some((EARCLIP_CHECKS - 1) as u64),
-        "{label}: {source}"
-    );
-}
-#[test]
-fn test_26_earclip_input_registration_is_exact_and_uses_only_the_overlay() {
-    let r = root();
-    assert_eq!(
-        policy::inputs(&r, EARCLIP_CASE).unwrap(),
-        vec![EARCLIP_SOURCE.to_string()]
-    );
-    // The case is registered, not an unknown-name fallback.
-    assert!(policy::inputs(&r, "test_contract_earclip_static_absent").is_err());
-    // The live source satisfies the contract with the full pinned check count.
-    let before = fs::read(r.join(EARCLIP_SOURCE)).unwrap();
-    let live = policy::check(&r, &config(), EARCLIP_CASE, &json!({})).unwrap();
-    assert_eq!(live["ok"], true, "{:?}", live["failures"]);
-    assert_eq!(live["passed"].as_u64(), Some(EARCLIP_CHECKS as u64));
-    // An unrelated policy's source cannot change this case's outcome.
-    let mixed = policy::check(
-        &r,
-        &config(),
-        EARCLIP_CASE,
-        &json!({EARCLIP_SOURCE: earclip_source(None), "run_tests.sh": "not a harness\n"}),
-    )
-    .unwrap();
-    assert_eq!(mixed["ok"], true);
-    assert_eq!(mixed["passed"].as_u64(), Some(EARCLIP_CHECKS as u64));
-    // Neither the live check nor the overlay check writes application source.
-    assert_eq!(fs::read(r.join(EARCLIP_SOURCE)).unwrap(), before);
-}
-#[test]
-fn test_26_earclip_dead_code_function_def_is_rejected() {
-    // The exact control from the retired Python guard: a FunctionDef in an unreachable
-    // branch is still a FunctionDef node, so the full-AST walk rejects it.
-    let source = format!(
-        "{}if False:\n    def _point_in_triangle(*args):\n        return False\n",
-        earclip_source(None)
-    );
-    assert_earclip_failure(
-        &source,
-        &format!("no retired earclip symbol: {EARCLIP_SOURCE}: _point_in_triangle"),
-    );
-}
-#[test]
-fn test_26_every_retired_symbol_is_rejected_in_name_and_function_def_positions() {
-    let mut cases = 0;
-    for symbol in EARCLIP_RETIRED {
-        for source in [
-            format!("{}x = {symbol}\n", earclip_source(None)),
-            format!("{}def {symbol}():\n    pass\n", earclip_source(None)),
-        ] {
-            assert_earclip_failure(
-                &source,
-                &format!("no retired earclip symbol: {EARCLIP_SOURCE}: {symbol}"),
-            );
-            cases += 1;
-        }
-    }
-    assert_eq!(cases, 10);
-}
-#[test]
-fn test_26_comment_and_string_spellings_are_accepted_but_real_nodes_are_not() {
-    let mut source = earclip_source(None);
-    for symbol in EARCLIP_RETIRED {
-        source.push_str(&format!("# {symbol}\nTEXT = '{symbol}'\n"));
-    }
-    let v = earclip_outcome(&source);
-    assert_eq!(v["ok"], true, "{:?}", v["failures"]);
-    assert_eq!(v["passed"].as_u64(), Some(EARCLIP_CHECKS as u64));
-    // The same file is not exempt once the spelling is a real Name node.
-    source.push_str("x = _convex_fan\n");
-    assert_earclip_failure(
-        &source,
-        &format!("no retired earclip symbol: {EARCLIP_SOURCE}: _convex_fan"),
-    );
-}
-#[test]
-fn test_26_each_loop_and_binop_in_each_wrapper_is_rejected() {
-    let extras = [
-        ("For", "for piece in poly:\n        pass"),
-        ("While", "while poly:\n        break"),
-        ("BinOp", "extra = 1 + 2"),
-    ];
-    let mut cases = 0;
-    for wrapper in EARCLIP_WRAPPERS {
-        for (kind, extra) in extras {
-            assert_earclip_failure(
-                &earclip_source(Some((wrapper, extra))),
-                &format!("no {kind} in {wrapper}: {EARCLIP_SOURCE}"),
-            );
-            cases += 1;
-        }
-    }
-    assert_eq!(cases, EARCLIP_WRAPPERS.len() * EARCLIP_NODE_TYPES.len());
-    assert_eq!(cases, 12);
-}
-#[test]
-fn test_26_missing_module_level_wrapper_fails_explicitly() {
-    let mut cases = 0;
-    for wrapper in EARCLIP_WRAPPERS {
-        let source = earclip_source(None);
-        let start = source.find(&format!("def {wrapper}(")).unwrap();
-        let end = source[start + 1..]
-            .find("\ndef ")
-            .map(|i| start + 1 + i + 1)
-            .unwrap_or(source.len());
-        let missing = format!("{}{}", &source[..start], &source[end..]);
-        let err = earclip_check(&missing).unwrap_err();
-        assert!(
-            err.contains(&format!("missing FunctionDef {wrapper}")),
-            "{err}"
-        );
-        cases += 1;
-    }
-    assert_eq!(cases, 4);
-}
-#[test]
-fn test_26_invalid_python_is_parser_refusal_not_a_killed_mutant() {
-    let err = earclip_check("def broken(:\n").unwrap_err();
-    assert!(!err.is_empty());
-    assert!(!err.contains("no retired earclip symbol"), "{err}");
-    // A compiled but semantically rejected source is the mutant path, not this one.
-    assert!(earclip_check(&earclip_source(Some((
-        "ear_clip",
-        "for x in x:\n        pass"
-    ))))
-    .is_ok());
-}
-#[test]
-fn test_26_case_inventory_is_complete_and_pinned() {
-    // Literal inventory; a truncated or edited table changes these counts instead of
-    // silently dropping a negative control.
-    assert_eq!(EARCLIP_RETIRED.len(), 5);
-    assert_eq!(EARCLIP_WRAPPERS.len(), 4);
-    assert_eq!(EARCLIP_NODE_TYPES.len(), 3);
-    assert_eq!(
-        EARCLIP_CHECKS,
-        EARCLIP_RETIRED.len() + EARCLIP_WRAPPERS.len() * EARCLIP_NODE_TYPES.len()
-    );
-    // Every wrapper is a module-level FunctionDef in the positive control, so a dropped
-    // wrapper surfaces as an explicit error, never as fewer checks.
-    let v = earclip_outcome(&earclip_source(None));
-    assert_eq!(v["ok"], true, "{:?}", v["failures"]);
-    assert_eq!(v["passed"].as_u64(), Some(EARCLIP_CHECKS as u64));
-    assert_eq!(v["failures"], json!([]));
-}
-
-/// Every `narwhal3d` module the startup preflight imports must exist, or the
-/// app refuses to start when a retired Python module is still named there.
-fn startup_imports(source: &str) -> Vec<String> {
-    let mut names = Vec::new();
-    let mut rest = source;
-    while let Some(at) = rest.find("from narwhal3d") {
-        rest = &rest[at + "from narwhal3d".len()..];
-        if let Some(dotted) = rest.strip_prefix('.') {
-            let end = dotted
-                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-                .unwrap_or(dotted.len());
-            names.push(dotted[..end].to_owned());
-            continue;
-        }
-        let Some(list) = rest.trim_start().strip_prefix("import") else {
-            continue;
-        };
-        let list = list.trim_start();
-        let body = match list.strip_prefix('(') {
-            Some(inner) => &inner[..inner.find(')').unwrap_or(inner.len())],
-            None => &list[..list.find('\n').unwrap_or(list.len())],
-        };
-        for item in body.split(',') {
-            let name = item.split_whitespace().next().unwrap_or("");
-            if !name.is_empty() {
-                names.push(name.to_owned());
-            }
-        }
-    }
-    names
-}
-
-#[test]
-fn startup_preflight_imports_only_existing_modules() {
-    let source = fs::read_to_string(root().join("launch/check_native.py")).unwrap();
-    let names = startup_imports(&source);
-    assert!(names.iter().any(|n| n == "native_pure"), "{names:?}");
-    let missing: Vec<_> = names
-        .iter()
-        .filter(|n| {
-            !root().join(format!("narwhal3d/{n}.py")).is_file()
-                && !root().join(format!("narwhal3d/{n}")).is_dir()
-        })
-        .collect();
-    assert!(
-        missing.is_empty(),
-        "preflight imports retired modules: {missing:?}"
-    );
-    let broken = format!("{source}\n    from narwhal3d import divide as divide_mod\n");
-    assert!(startup_imports(&broken).iter().any(|n| n == "divide"));
 }
 
 // #791: portable fixture/publication assertions retired from
@@ -1832,31 +1325,28 @@ fn test_29_numeric_data_provenance_hash_and_schema_are_independently_pinned() {
 fn test_29_public_data_fixtures_are_registered_non_executable_json() {
     let r = root();
     let c = config();
-    for path in [HOST_DATA] {
-        let blob = fs::read(r.join(path)).unwrap();
-        assert!(
-            serde_json::from_slice::<Value>(&blob).unwrap().is_object(),
-            "{path}"
-        );
-        // Captured data is JSON, never executable source hiding behind a data name.
-        let executable = [blob.as_slice(), b"\ndef reference(): return 1\n"].concat();
-        assert!(
-            serde_json::from_slice::<Value>(&executable).is_err(),
-            "{path}"
-        );
-        assert_registered(&c, "NATIVE_FILES", path);
-        assert_registered(&c, "REQUIRED", path);
-    }
+    let path = HOST_DATA;
+    let blob = fs::read(r.join(path)).unwrap();
+    assert!(
+        serde_json::from_slice::<Value>(&blob).unwrap().is_object(),
+        "{path}"
+    );
+    // Captured data is JSON, never executable source hiding behind a data name.
+    let executable = [blob.as_slice(), b"\ndef reference(): return 1\n"].concat();
+    assert!(
+        serde_json::from_slice::<Value>(&executable).is_err(),
+        "{path}"
+    );
+    assert_registered(&c, "NATIVE_FILES", path);
+    assert_registered(&c, "REQUIRED", path);
     // A retired executable oracle cannot reappear as a public test.
-    for path in ["spike/fixtures/textfield_168212d4.py"] {
-        assert!(!registered(&c, "TEST_FILES", path), "{path}");
-        assert!(!registered(&c, "REQUIRED", path), "{path}");
-    }
-    // The native numeric parser and its host test stay published.
-    for path in [
-        "native/pure_core/src/numparse_owned.rs",
-        "spike/test_numparse_owned.py",
-    ] {
+    let path = "spike/fixtures/textfield_168212d4.py";
+    assert!(!registered(&c, "TEST_FILES", path), "{path}");
+    assert!(!registered(&c, "REQUIRED", path), "{path}");
+    // The native numeric parser stays published (its Python host test was deleted
+    // with the Blender host).
+    {
+        let path = "native/pure_core/src/numparse_owned.rs";
         assert!(
             registered(&c, "NATIVE_FILES", path) || registered(&c, "TEST_FILES", path),
             "{path}"
@@ -1960,4 +1450,18 @@ fn test_30_a_data_literal_does_not_exempt_its_file() {
         assert!(!root().join(retired).exists(), "{retired}");
         assert!(!registered(&c, "TEST_FILES", retired), "{retired}");
     }
+}
+
+#[test]
+fn history_acceptance_is_held_by_the_native_golden_replay() {
+    let r = root();
+    let c = config();
+    let case = "history_acceptance_is_native_and_host_replay_is_retained";
+    assert_eq!(policy::check(&r, &c, case, &json!({})).unwrap()["ok"], true);
+    let golden = "native/application_core/tests/history30_golden.rs";
+    let source = fs::read_to_string(r.join(golden)).unwrap();
+    let changed = source.replace("history30_trace.json", "history30_other.json");
+    assert_ne!(source, changed);
+    let broken = policy::check(&r, &c, case, &json!({ golden: changed }));
+    assert!(broken.map_or(true, |v| v["ok"] != true));
 }

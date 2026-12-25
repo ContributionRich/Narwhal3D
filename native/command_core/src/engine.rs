@@ -32,6 +32,7 @@ use crate::extend;
 use crate::extrude;
 use crate::fillet;
 use crate::join;
+use crate::make_nonperiodic;
 use crate::offset;
 use crate::pipe;
 use crate::polygon::{self, PolygonState};
@@ -162,6 +163,10 @@ pub enum CommandId {
     Extrude = 92,
     /// #1223: a mesh sphere from centre and radius with vertical/around counts.
     MeshSphere = 94,
+    /// #1207: a periodic curve as a clamped curve of the same shape.
+    MakeNonPeriodic = 95,
+    /// #1222: a quad mesh box with typed face counts.
+    MeshBox = 97,
 }
 
 impl CommandId {
@@ -256,6 +261,8 @@ impl CommandId {
             91 => Some(Self::EvaluateUVPt),
             92 => Some(Self::Extrude),
             94 => Some(Self::MeshSphere),
+            97 => Some(Self::MeshBox),
+            95 => Some(Self::MakeNonPeriodic),
             _ => None,
         }
     }
@@ -996,6 +1003,8 @@ impl CommandId {
             Self::ArcBlend => arc_blend::descriptor(),
             // NEW (#1287): `convert_to_single_spans::ConvertToSingleSpansState` owns the steps.
             Self::ConvertToSingleSpans => convert_to_single_spans::descriptor(),
+            // NEW (#1207): `make_nonperiodic::MakeNonPeriodicState` owns the steps.
+            Self::MakeNonPeriodic => make_nonperiodic::descriptor(),
             // MEASURED: commands.py RectangleCmd (#320). Dynamic steps/modes are owned by
             // `rectangle::RectangleState`; the descriptor supplies the canonical option list
             // and initial steps.
@@ -1184,7 +1193,8 @@ impl CommandId {
                 })
                 .clone(),
             // MEASURED: commands.py BoxCmd (#487): first corner, other corner or length
-            // (which inserts "Width. Press Enter to use length:"), then height.
+            // (which inserts "Width. Press Enter to use length:"), then height. The modes
+            // (#221) are chosen at the first prompt; `rectangle::Family::Box` owns their base.
             Self::Box => BOX
                 .get_or_init(|| {
                     Arc::new(Descriptor {
@@ -1201,12 +1211,18 @@ impl CommandId {
                             ),
                         ],
                         variable_points: false,
-                        options: Vec::new(),
+                        options: ["Diagonal", "3Point", "EdgeMidpoint", "Vertical", "Center"]
+                            .map(|name| OptionSpec {
+                                name: name.into(),
+                                kind: OptionKind::Mode,
+                                default: None,
+                            })
+                            .into(),
                         preselect_names: 0,
                         cancel_on_empty_set: false,
                         silent_empty_cancel: false,
                         mode_switches: Vec::new(),
-                        step_options: Vec::new(),
+                        step_options: vec![vec![0, 1, 2, 3, 4], Vec::new(), Vec::new()],
                     })
                 })
                 .clone(),
@@ -1214,6 +1230,7 @@ impl CommandId {
             Self::Curvature => curvature::descriptor(false),
             Self::EvaluateUVPt => evaluate_uv_pt::descriptor(EvaluateUvPtOptions::default()),
             Self::MeshSphere => crate::mesh_sphere::descriptor(),
+            Self::MeshBox => crate::mesh_box::descriptor(),
         }
     }
 }
@@ -1273,6 +1290,7 @@ pub const RESERVED_COMMAND_IDS: &[(u32, &str)] = &[
     (81, "unassigned"),
     (82, "unassigned"),
     (83, "unassigned"),
+    (96, "MakePeriodic (#1288)"),
 ];
 
 /// Effect kinds reserved alongside [`RESERVED_COMMAND_IDS`]; no session emits one yet.
@@ -1288,6 +1306,7 @@ pub const RESERVED_EFFECT_KINDS: &[(u32, &str)] = &[
     (77, "unassigned"),
     (78, "unassigned"),
     (79, "unassigned"),
+    (92, "MakePeriodic (#1288)"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1499,6 +1518,13 @@ pub enum EffectKind {
     /// `{center, x, y, z, {radius, vertical_count, around_count}}`;
     /// reply/claim `point` is the center.
     CreateMeshSphere = 90,
+    /// MakeNonPeriodic (#1207): `nc_session_effect_names` gives the converted curves and
+    /// `nc_session_effect_curve` the clamped curve for each; the one point is
+    /// `[converted, unchanged, delete input]`. APPLIED text = how many curves were added.
+    MakeNonPeriodic = 91,
+    /// A mesh box (#1222): `nc_session_effect_points` gives
+    /// `{corner, x, y, z, size, counts}`; reply/claim `point` is the corner.
+    CreateMeshBox = 93,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -1703,6 +1729,8 @@ pub enum Payload {
     CreateArcBlend(arc_blend::ArcBlendRequest),
     /// One ConvertToSingleSpans run: the exact single-span pieces, grouped per source.
     ConvertToSingleSpans(convert_to_single_spans::ConvertToSingleSpansRequest),
+    /// The clamped curve for each periodic input.
+    MakeNonPeriodic(make_nonperiodic::MakeNonPeriodicRequest),
     /// One surface command's exact build (`surface_cmds`).
     Surface(Box<surface_cmds::SurfaceRequest>),
     /// Surface `(u, v)` evaluation request (#979).
@@ -1713,6 +1741,8 @@ pub enum Payload {
     Extrude(extrude::ExtrudeCommandRequest),
     /// One mesh sphere (#1223): centre, frame, radius and vertical/around counts.
     CreateMeshSphere(crate::mesh_sphere::MeshSphereRequest),
+    /// One mesh box (#1222): frame, size and face counts.
+    CreateMeshBox(crate::mesh_box::MeshBoxRequest),
     Execute(Vec<Arg>),
 }
 
@@ -1787,11 +1817,13 @@ impl Effect {
             Payload::CreateChamferCurves(_) => EffectKind::CreateChamferCurves,
             Payload::CreateArcBlend(_) => EffectKind::CreateArcBlend,
             Payload::ConvertToSingleSpans(_) => EffectKind::ConvertToSingleSpans,
+            Payload::MakeNonPeriodic(_) => EffectKind::MakeNonPeriodic,
             Payload::Surface(ref r) => r.kind(),
             Payload::EvaluateUVPt(_) => EffectKind::EvaluateUVPt,
             Payload::Curves(ref r) => r.kind(),
             Payload::Extrude(_) => EffectKind::Extrude,
             Payload::CreateMeshSphere(_) => EffectKind::CreateMeshSphere,
+            Payload::CreateMeshBox(_) => EffectKind::CreateMeshBox,
             Payload::Execute(_) => EffectKind::Execute,
         }
     }
@@ -2012,6 +2044,8 @@ pub struct Session {
     /// Box: signed typed length (from "Other corner of base or length:") and width.
     box_length: Option<f64>,
     box_width: Option<f64>,
+    /// Box: the base built by a mode (#221); `None` for the default corners.
+    box_base: Option<rectangle::BoxBase>,
     /// Active `Arc` native construction flow (#322).
     arc_flow: crate::arc::ArcFlow,
     /// Active construction mode for `Ellipse` (#323).
@@ -2058,6 +2092,8 @@ pub struct Session {
     arc_blend: arc_blend::ArcBlendState,
     /// `ConvertToSingleSpans` fed curves and their planned single-span pieces.
     convert_to_single_spans: convert_to_single_spans::ConvertToSingleSpansState,
+    /// `MakeNonPeriodic` fed curves.
+    make_nonperiodic: make_nonperiodic::MakeNonPeriodicState,
 }
 
 /// Display polylines as exact degree-1 output curves (preview only).
@@ -2169,6 +2205,9 @@ impl Session {
                 ..Step::stay(None)
             };
         }
+        if command == Some(CommandId::MakeNonPeriodic) {
+            step = make_nonperiodic::wait_for_curves(step);
+        }
         let bevel = matches!(
             command,
             Some(CommandId::FilletEdge | CommandId::ChamferEdge)
@@ -2217,6 +2256,7 @@ impl Session {
             prims: crate::primitives::PrimState::default(),
             box_length: None,
             box_width: None,
+            box_base: None,
             arc_flow: crate::arc::ArcFlow::Center,
             ellipse_mode: ellipse::Mode::Default,
             bevel,
@@ -2257,6 +2297,7 @@ impl Session {
             crv_deviation: crv_deviation::CrvDeviationState::default(),
             arc_blend: arc_blend::ArcBlendState::default(),
             convert_to_single_spans: convert_to_single_spans::ConvertToSingleSpansState::default(),
+            make_nonperiodic: make_nonperiodic::MakeNonPeriodicState::default(),
         };
         if command == Some(CommandId::Array) {
             session.array.sync(&mut session.protocol);
@@ -2377,10 +2418,10 @@ impl Session {
         if self.state == State::Finished {
             return Err(Error::Closed);
         }
-        let Some(rect) = &self.rectangle else {
-            return Err(Error::Unsupported);
-        };
-        Ok(rect.snapshot())
+        match &self.rectangle {
+            Some(rect) if self.command != Some(CommandId::Box) => Ok(rect.snapshot()),
+            _ => Err(Error::Unsupported),
+        }
     }
 
     /// Read-only Loft session state for the host's prompt, options and picks (#230).
@@ -2473,6 +2514,9 @@ impl Session {
             Some(CommandId::ConvertToSingleSpans) => next
                 .convert_to_single_spans
                 .feed_curve(&next.protocol, curve)?,
+            Some(CommandId::MakeNonPeriodic) => {
+                next.make_nonperiodic.feed_curve(&next.protocol, curve)?
+            }
             _ => return Err(Error::Unsupported),
         };
         Ok(next.after(request, step))
@@ -2647,6 +2691,15 @@ impl Session {
                     &[0, 1, 2, 3, 4, 5]
                 } else {
                     &[0, 1, 2]
+                };
+                self.protocol
+                    .prompt_with_base_and_options(self.first_prompt(), Some(shown))
+            } else if let (Some(CommandId::Box), Some(rect)) = (self.command, &self.rectangle) {
+                // A Box mode is chosen before the first point.
+                let shown: &[usize] = if rect.is_started() {
+                    &[]
+                } else {
+                    &[0, 1, 2, 3, 4]
                 };
                 self.protocol
                     .prompt_with_base_and_options(self.first_prompt(), Some(shown))
@@ -2986,6 +3039,21 @@ impl Session {
                             }
                         }
                     }
+                    Some(CommandId::MakeNonPeriodic) => {
+                        match self.make_nonperiodic.payload(&self.protocol) {
+                            Ok(payload) => payload,
+                            Err(reason) => {
+                                self.state = State::Finished;
+                                let reply = self.reply(
+                                    request,
+                                    Transition::Cancelled,
+                                    Some(reason),
+                                    clear_selection,
+                                );
+                                return (self, reply);
+                            }
+                        }
+                    }
                     Some(CommandId::ArrayLinear) => match self.array_linear.payload(&self.protocol)
                     {
                         Ok(payload) => payload,
@@ -3258,6 +3326,21 @@ impl Session {
                     Some(CommandId::EvaluateUVPt) => {
                         match evaluate_uv_pt::build_request(&self.protocol) {
                             Ok(req) => Payload::EvaluateUVPt(req),
+                            Err(reason) => {
+                                self.state = State::Finished;
+                                let reply = self.reply(
+                                    request,
+                                    Transition::Cancelled,
+                                    Some(reason),
+                                    clear_selection,
+                                );
+                                return (self, reply);
+                            }
+                        }
+                    }
+                    Some(CommandId::MeshBox) => {
+                        match crate::mesh_box::build_request(&self.protocol, &self.cplane) {
+                            Ok(req) => Payload::CreateMeshBox(req),
                             Err(reason) => {
                                 self.state = State::Finished;
                                 let reply = self.reply(
@@ -4332,6 +4415,58 @@ impl Session {
         }
     }
 
+    /// Box's modes (#221): the option at the first prompt, then the base picks. `None`: the
+    /// input belongs to the default corners. OURS: an answer that leaves no base is refused
+    /// and asked for again.
+    fn box_mode_step(&mut self, input: Input, ctx: &Context) -> Option<Step> {
+        let mut rect = match (&self.rectangle, input) {
+            (Some(rect), _) => rect.clone(),
+            (None, Input::Text(t) | Input::TextWithCursor(t, _))
+                if self.protocol.step_index == 0
+                    && self
+                        .protocol
+                        .match_mode_option(crate::protocol::strip(t))
+                        .is_some() =>
+            {
+                RectangleState::for_family(rectangle::Family::Box)
+            }
+            _ => return None,
+        };
+        let mut step = rect.feed(&self.protocol, input, ctx);
+        if step.next != Next::Execute {
+            if rect.edge_is_a_point(&ctx.cplane) {
+                step.message =
+                    Some("Box: the edge must have a length in the construction plane".into());
+                return Some(step);
+            }
+            // Nothing chosen (an ambiguous name): still the default corners.
+            if rect != RectangleState::for_family(rectangle::Family::Box) {
+                self.rectangle = Some(rect);
+            }
+            return Some(step);
+        }
+        match rect.box_base(&ctx.cplane) {
+            Err(message) => {
+                step.message = Some(message);
+                step.next = Next::Continue;
+            }
+            Ok(base) => {
+                self.rectangle = None;
+                self.box_base = Some(base);
+                self.protocol.args = vec![Arg::Point(base.corner), Arg::Point(base.opposite)];
+                self.protocol.step_index = 2;
+                match base.height {
+                    Some(height) => {
+                        self.protocol.args.push(Arg::Number(height));
+                        self.protocol.step_index = 3;
+                    }
+                    None => step.next = Next::Continue,
+                }
+            }
+        }
+        Some(step)
+    }
+
     /// MEASURED `BoxCmd` steps 1..3 (other corner or length, optional width, height).
     fn box_step(&mut self, input: Input, ctx: &Context) -> Step {
         let stay = |message: Option<String>| Step {
@@ -4357,6 +4492,13 @@ impl Session {
         };
         let is_blank = matches!(input, Input::Enter)
             || (matches!(input, Input::Text(_) | Input::TextWithCursor(..)) && typed.is_empty());
+        if !is_blank && text::parse_number(typed, ctx.model_unit).is_err() {
+            if let Some(Ok(name)) = self.protocol.match_mode_option(typed) {
+                return stay(Some(format!(
+                    "Box: {name} is chosen before the first point"
+                )));
+            }
+        }
 
         // Step 1b: "Width. Press Enter to use length:"
         if let (Some(length), None) = (self.box_length, self.box_width) {
@@ -4415,9 +4557,43 @@ impl Session {
         }
 
         // Step 2: "Height. Press Enter to use width:"
+        if let Some(base) = self.box_base.filter(|b| b.upright) {
+            // An upright base grows to the side of the pick, the cursor or the sign.
+            let z = base.frame.z;
+            let depth = match input {
+                Input::Point(p) => dot(sub(p, c1), z),
+                _ if is_blank => {
+                    dot(sub(base.opposite, c1), base.frame.y).abs() * cursor_sign(cursor, c1, z)
+                }
+                _ => match text::parse_number(typed, ctx.model_unit) {
+                    Ok(v) => v * cursor_sign(cursor, c1, z),
+                    Err(_) => {
+                        match text::parse_point(typed, &ctx.cplane, Some(base.pick), ctx.model_unit)
+                        {
+                            Ok(p) => dot(sub(p, c1), z),
+                            Err(e) => return stay(Some(e)),
+                        }
+                    }
+                },
+            };
+            if depth.abs() < 1e-12 {
+                return stay(Some("Box: the height must not be zero".into()));
+            }
+            if depth < 0.0 {
+                self.box_base = Some(base.flipped());
+            }
+            self.protocol.args.push(Arg::Number(depth.abs()));
+            self.protocol.step_index = 3;
+            return Step {
+                message: None,
+                next: Next::Execute,
+                clear_selection: false,
+            };
+        }
+        let plane = self.box_base.map_or(ctx.cplane, |b| b.frame);
         if is_blank {
-            let c2 = self.box_corner2(c1, &ctx.cplane);
-            let width = dot(sub(c2, c1), ctx.cplane.y).abs();
+            let c2 = self.box_corner2(c1, &plane);
+            let width = dot(sub(c2, c1), plane.y).abs();
             if !width.is_finite() {
                 return finish(Some("Box: the box is not finite".into()));
             }
@@ -4432,16 +4608,11 @@ impl Session {
             }
             return finish(Some("Box cancelled".into()));
         }
-        let base = self
-            .protocol
-            .args
-            .iter()
-            .rev()
-            .find_map(|a| match a {
-                Arg::Point(p) => Some(*p),
-                _ => None,
-            })
-            .unwrap_or(c1);
+        let last = self.protocol.args.iter().rev().find_map(|a| match a {
+            Arg::Point(p) => Some(*p),
+            _ => None,
+        });
+        let base = self.box_base.map(|b| b.pick).or(last).unwrap_or(c1);
         let height = match input {
             Input::Point(p) => text::dist(base, p),
             _ => match text::parse_number(typed, ctx.model_unit) {
@@ -4470,7 +4641,7 @@ impl Session {
             unreachable!("Box collects first corner, base and height")
         };
         let height = *height;
-        let plane = self.cplane;
+        let plane = self.box_base.map_or(self.cplane, |b| b.frame);
         let finite3 = |v: &[f64; 3]| v.iter().all(|c| c.is_finite());
         let plane_ok =
             finite3(&plane.origin) && finite3(&plane.x) && finite3(&plane.y) && finite3(&plane.z);
@@ -4483,7 +4654,7 @@ impl Session {
         }
         let [u1, v1, _] = plane.from_world(*c1);
         let [u2, v2, _] = plane.from_world(c2);
-        if !u1.is_finite() || !v1.is_finite() || !u2.is_finite() || !v2.is_finite() {
+        if !(u1 - u2).is_finite() || !(v1 - v2).is_finite() {
             return Err("Box: the box is not finite".into());
         }
         if (u1 - u2).abs() < 1e-9 || (v1 - v2).abs() < 1e-9 {
@@ -4598,6 +4769,13 @@ impl Session {
             return Err(Error::Unsupported);
         }
         Ok(self.convert_to_single_spans.snapshot(&self.protocol))
+    }
+
+    /// The curve `MakeNonPeriodic` needs next as exact data (`nc_session_feed_curve`).
+    pub fn make_nonperiodic_wants(&self) -> Option<String> {
+        (self.command == Some(CommandId::MakeNonPeriodic) && self.state != State::Finished)
+            .then(|| self.make_nonperiodic.wanted(&self.protocol))
+            .flatten()
     }
 
     /// Read-only `ArrayLinear` session state for the host's prompt mirror and preview.
@@ -5747,7 +5925,7 @@ impl Session {
                 return Err(Error::Malformed)
             }
             Input::CurvePoint(p, t)
-                if (self.rectangle.is_none()
+                if ((self.rectangle.is_none() || self.command == Some(CommandId::Box))
                     && !matches!(
                         self.command,
                         Some(
@@ -5869,6 +6047,10 @@ impl Session {
                 .feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
         }
+        if self.command == Some(CommandId::MakeNonPeriodic) {
+            let step = next.make_nonperiodic.feed(&mut next.protocol, input, ctx)?;
+            return Ok(next.after(request, step));
+        }
         if self.command == Some(CommandId::ArrayPolar) {
             let step = next.array_polar.feed(&mut next.protocol, input, ctx)?;
             return Ok(next.after(request, step));
@@ -5935,6 +6117,11 @@ impl Session {
         if next.bevel.is_some() {
             let step = next.feed_bevel(input, ctx)?;
             return Ok(next.after(request, step));
+        }
+        if self.command == Some(CommandId::Box) {
+            if let Some(step) = next.box_mode_step(input, ctx) {
+                return Ok(next.after(request, step));
+            }
         }
         if let Some(rect) = next.rectangle.as_mut() {
             let step = rect.feed(&next.protocol, input, ctx);
@@ -6645,6 +6832,7 @@ impl Session {
             Payload::EvaluateUVPt(ref req) => std::slice::from_ref(&req.target_name),
             Payload::CreateArcBlend(request) => &request.names,
             Payload::ConvertToSingleSpans(request) => &request.names,
+            Payload::MakeNonPeriodic(request) => &request.names,
             _ => &[],
         })
     }
@@ -6791,6 +6979,8 @@ impl Session {
             Payload::CreateArcBlend(ref request) => request.rows(),
             Payload::ConvertToSingleSpans(ref request) => request.rows(),
             Payload::CreateMeshSphere(ref request) => request.rows(),
+            Payload::CreateMeshBox(ref request) => request.rows(),
+            Payload::MakeNonPeriodic(ref request) => vec![request.row()],
             Payload::CreateRectangle(corners, radius) => {
                 let mut pts = corners.to_vec();
                 if let Some(r) = radius {
@@ -6832,6 +7022,7 @@ impl Session {
             }
             Payload::CreateArcBlend(request) => request.curves.clone(),
             Payload::ConvertToSingleSpans(request) => request.curves.clone(),
+            Payload::MakeNonPeriodic(request) => request.curves.clone(),
             _ => Vec::new(),
         })
     }
@@ -6869,9 +7060,19 @@ impl Session {
     /// then the box wireframe whose height is the cursor's signed distance from the base
     /// along the CPlane normal; just the base when that distance is zero.
     fn box_preview(&self, cursor: [f64; 3]) -> Vec<Vec<[f64; 3]>> {
-        let plane = self.cplane;
-        let Some(&Arg::Point(c1)) = self.protocol.args.first() else {
-            return Vec::new();
+        let diagonal = self
+            .rectangle
+            .as_ref()
+            .and_then(|r| r.diagonal_preview(cursor, &self.cplane));
+        if let (Some(rect), None) = (&self.rectangle, &diagonal) {
+            return rect.preview_polylines(cursor, &self.cplane);
+        }
+        let mode_base = diagonal.or(self.box_base);
+        let plane = mode_base.map_or(self.cplane, |b| b.frame);
+        let c1 = match (mode_base, self.protocol.args.first()) {
+            (Some(base), _) => base.corner,
+            (None, Some(&Arg::Point(c1))) => c1,
+            _ => return Vec::new(),
         };
         let rect = |a: [f64; 3], b: [f64; 3]| {
             let [u1, v1, w1] = plane.from_world(a);
@@ -6884,11 +7085,14 @@ impl Session {
                 plane.to_world(u1, v1, w1),
             ]
         };
-        if self.protocol.step_index < 2 {
+        if mode_base.is_none() && self.protocol.step_index < 2 {
             return vec![rect(c1, cursor)];
         }
-        let base = rect(c1, self.box_corner2(c1, &plane));
-        let height = dot(sub(cursor, c1), plane.z);
+        let c2 = mode_base.map_or_else(|| self.box_corner2(c1, &plane), |b| b.opposite);
+        let base = rect(c1, c2);
+        let height = diagonal
+            .and_then(|b| b.height)
+            .unwrap_or_else(|| dot(sub(cursor, c1), plane.z));
         if height == 0.0 || !height.is_finite() {
             return vec![base];
         }
@@ -7345,7 +7549,13 @@ impl Session {
         let kind = self.protocol.current_kind();
         match self.command? {
             // BoxCmd: the HEIGHT prompt, through the last picked corner.
-            CommandId::Box if self.protocol.step_index >= 2 => Some((*points.last()?, z)),
+            // Its modes (#221) measure from their own last pick, along the base's normal.
+            CommandId::Box if self.protocol.step_index >= 2 => match self.box_base {
+                Some(base) => Some((base.pick, base.frame.z)),
+                None => Some((*points.last()?, z)),
+            },
+            CommandId::Box => self.rectangle.as_ref()?.upright_axis(&self.cplane),
+            CommandId::MeshBox if self.protocol.step_index == 2 => Some((*points.last()?, z)),
             // CylinderCmd "End of cylinder" / ConeCmd height: through the base point.
             CommandId::Cylinder | CommandId::Cone
                 if self
@@ -7511,6 +7721,7 @@ impl Session {
                 | EffectKind::CreatePlanarSurface
                 | EffectKind::MarkCurvature
                 | EffectKind::CreateMeshSphere
+                | EffectKind::CreateMeshBox
         );
         let (transition, message) = match (&pending.payload, outcome) {
             (
@@ -7682,6 +7893,15 @@ impl Session {
                 }
                 let message = convert_to_single_spans::applied_message(request, text)
                     .ok_or(Error::Malformed)?;
+                next.revision = revision;
+                (Transition::Done, message)
+            }
+            (Payload::MakeNonPeriodic(request), Outcome::Applied { revision, text }) => {
+                if revision <= pending.base_revision {
+                    return Err(Error::Malformed);
+                }
+                let message =
+                    make_nonperiodic::applied_message(request, text).ok_or(Error::Malformed)?;
                 next.revision = revision;
                 (Transition::Done, message)
             }

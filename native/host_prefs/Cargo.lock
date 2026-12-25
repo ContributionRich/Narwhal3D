@@ -179,6 +179,9 @@ dependencies = [
 [[package]]
 name = "narwhal-platform-host"
 version = "0.1.0"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "narwhal-pure-core"

@@ -3,15 +3,16 @@
 //!
 //! The verifier executes the packaged binaries: native ABIs and the ui-core
 //! contract run in isolated `rpc` children of this tool under the packaged
-//! OCCT library path, pure-core probes run through `pure_gate`, and the bundled
-//! CPython is executed only for what can only be proven inside it (its own
-//! rhino3dm/OCP imports and the packaged Point command session).
+//! OCCT library path, pure-core probes run through `pure_gate`, and the packaged
+//! native host proves its exact kernel itself (`narwhal-host --preflight`: exact
+//! replay and supervised Cap of an analytic cylinder) and its release feature set
+//! (`--build-features`). The package carries no application runtime other than
+//! the native host and no interpreter.
 pub use crate::windows_release::{
     is_regular, sha256_file, source_inventory, ui_core_identity, validate_preview_version,
     verify_ui_core_source, Scratch, R,
 };
 use crate::{
-    bundle_deps::{u16_at, u32_at, u64_at},
     geometry_artifact_receipt, pdf_bundle, pure_gate, ui_core_probe,
     windows_release::{self as shared, APPLICATION_CORE_EXPORTS},
 };
@@ -22,7 +23,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     io::Read,
-    os::unix::fs::{FileExt, MetadataExt, PermissionsExt},
+    os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::OnceLock,
 };
@@ -31,9 +32,6 @@ pub const PRODUCT: &str = "Narwhal 3D";
 pub const PLATFORM: &str = "linux-x86_64";
 pub const PACKAGE_FORMAT: &str = "appimage";
 pub const RUNTIME_FLAVOR: &str = "native-narwhal-runtime";
-pub const BLENDER_VERSION: &str = "5.2.2";
-pub const BLENDER_SOURCE_COMMIT: &str = "d13f752e3b9c4f8c261cda552b1021f8bcc0382c";
-pub const RUNTIME_BUILD_EPOCH_KEY: &str = "build_source_date_epoch";
 pub const APPIMAGETOOL_VERSION: &str = "1.9.1";
 pub const APPIMAGETOOL_SHA256: &str =
     "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0";
@@ -41,12 +39,17 @@ pub const APPIMAGE_RUNTIME_VERSION: &str = "20251108";
 pub const APPIMAGE_RUNTIME_SHA256: &str =
     "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d";
 pub const APP_ROOT_RELATIVE: &str = "usr/lib/narwhal3d";
-pub const RUNTIME_RELATIVE: &str = "tools/blender-patched";
 pub const NATIVE_COMPONENT_RELATIVE: &str = "runtime/linux-x86_64/bin";
-pub const OCCT_LIB_RELATIVE: &str =
-    "5.2/python/lib/python3.13/site-packages/cadquery_ocp_novtk.libs";
+/// The native host's exact OCCT toolkits (app-root relative; the welcome
+/// launcher's `launch_env::PACKAGED_OCCT_RELATIVE` below `runtime/<p>-<a>`).
+pub const OCCT_LIB_RELATIVE: &str = "runtime/linux-x86_64/lib/occt";
+/// The literal only an `exact` + `dialogs` narwhal-host contains
+/// (`native/narwhal_host/src/build_features.rs` `RELEASE_MARKER`).
+pub const HOST_BUILD_FEATURES_MARKER: &str = "NARWHAL_HOST_BUILD_FEATURES_V1=exact,dialogs;";
+/// `narwhal-host --preflight` success line (`native/narwhal_host/src/preflight.rs`).
+pub const HOST_PREFLIGHT_PASSED: &str = "[narwhal3d] required native startup checks passed";
 /// Bundle-relative directory for packaged C/C++ runtime libraries that the
-/// Blender runtime and the OCCT wheel would otherwise take from the host
+/// packaged native components would otherwise take from the host
 /// (`packaging/linux-runtime-libs.lock.json`). The libstdc++/libgcc_s pair sits in
 /// `lib/cxx`, which the welcome supervisor drops when the host's is newer.
 pub const BUNDLED_LIB_RELATIVE: &str = "lib";
@@ -56,7 +59,7 @@ pub fn release_library_path() -> Vec<String> {
     vec![
         BUNDLED_CXX_RELATIVE.to_string(),
         BUNDLED_LIB_RELATIVE.to_string(),
-        format!("{RUNTIME_RELATIVE}/{OCCT_LIB_RELATIVE}"),
+        OCCT_LIB_RELATIVE.to_string(),
     ]
 }
 
@@ -188,28 +191,16 @@ pub const EXACT_SAVE_HELPER: &str =
     "usr/lib/narwhal3d/narwhal3d/kernel/bin/brep_writer-linux-x86_64";
 pub const EXACT_SAVE_LICENSE: &str = "usr/lib/narwhal3d/licenses/openNURBS-LICENSE.txt";
 pub const EXACT_SAVE_PROTOCOL: &str = "brep_writer ONBREP 1";
-pub const DISTRIBUTIONS: [(&str, &str); 3] = [
-    ("rhino3dm", "8.35.0"),
-    ("cadquery-ocp-novtk", "8.0.1.0.0"),
-    ("cadquery-ocp-proxy", "8.0.1.0.0"),
-];
-pub const REQUIRED_ARTIFACT_IDS: [&str; 6] = [
-    "appimagetool",
-    "appimage-runtime",
-    "blender-runtime",
-    "rhino3dm",
-    "cadquery-ocp-novtk",
-    "cadquery-ocp-proxy",
-];
+/// Lock entries the release consumes; the lock's other (development) entries are
+/// not release inputs.
+pub const REQUIRED_ARTIFACT_IDS: [&str; 2] = ["appimagetool", "appimage-runtime"];
 /// Ubuntu 22.04, the oldest standard-support LTS in 2026.
 pub const MAX_HOST_GLIBC: (u32, u32) = (2, 35);
-pub const REQUIRED_NOTICE_PATHS: [&str; 21] = [
+pub const REQUIRED_NOTICE_PATHS: [&str; 18] = [
     "usr/lib/narwhal3d/LICENSE",
     "usr/lib/narwhal3d/THIRD_PARTY_NOTICES",
     "usr/lib/narwhal3d/licenses",
     "usr/lib/narwhal3d/licenses/GPL-3.0-or-later.txt",
-    "usr/lib/narwhal3d/licenses/rhino3dm-MIT.txt",
-    "usr/lib/narwhal3d/licenses/OCP-Apache-2.0.txt",
     "usr/lib/narwhal3d/licenses/LGPL-2.1-or-later.txt",
     "usr/lib/narwhal3d/licenses/OCCT-exception-1.0.txt",
     "usr/lib/narwhal3d/licenses/AppImage-MIT.txt",
@@ -221,12 +212,13 @@ pub const REQUIRED_NOTICE_PATHS: [&str; 21] = [
     "usr/lib/narwhal3d/licenses/VectorCraft-MIT.txt",
     "usr/lib/narwhal3d/licenses/VectorCraft-Apache-2.0.txt",
     "usr/lib/narwhal3d/licenses/VectorCraft-NOTICE.txt",
-    "usr/lib/narwhal3d/licenses/CPython-PSF-License.txt",
     "usr/lib/narwhal3d/licenses/application_core-OPENNURBS.txt",
     "usr/lib/narwhal3d/licenses/PDF-Poppler-NOTICE.txt",
     "usr/lib/narwhal3d/licenses/Runtime-Libraries-NOTICE.txt",
 ];
-const REQUIRED_PAYLOAD_PATHS: [&str; 42] = [
+const REQUIRED_PAYLOAD_PATHS: [&str; 39] = [
+    "usr/lib/narwhal3d/runtime/linux-x86_64/bin/narwhal-host",
+    "usr/lib/narwhal3d/runtime/linux-x86_64/lib/libnarwhal_geometry_core.so",
     ".DirIcon",
     "AppRun",
     "narwhal3d.desktop",
@@ -236,9 +228,7 @@ const REQUIRED_PAYLOAD_PATHS: [&str; 42] = [
     "usr/lib/narwhal3d",
     "usr/lib/narwhal3d/narwhal3d.sh",
     "usr/lib/narwhal3d/narwhal3d",
-    "usr/lib/narwhal3d/launch/bootstrap.py",
     "usr/lib/narwhal3d/narwhal3d/kernel/bin/brep_writer-linux-x86_64",
-    "usr/lib/narwhal3d/launch/check_native.py",
     "usr/lib/narwhal3d/launch/narwhal3d.desktop.in",
     "usr/lib/narwhal3d/launch/narwhal3d-3dm.xml",
     "usr/lib/narwhal3d/launch/narwhal3d.png",
@@ -248,9 +238,6 @@ const REQUIRED_PAYLOAD_PATHS: [&str; 42] = [
     "usr/lib/narwhal3d/lib/libz.so.1",
     "usr/lib/narwhal3d/packaging/README.md",
     "usr/lib/narwhal3d/packaging/NOTICES.md",
-    "usr/lib/narwhal3d/tools/blender-patched/blender",
-    "usr/lib/narwhal3d/tools/blender-patched/5.2/python/bin/python3.13",
-    "usr/lib/narwhal3d/tools/blender-patched/.narwhal3d-native-runtime.json",
     "usr/lib/narwhal3d/runtime/linux-x86_64/bin/libnarwhal_ui_core.so",
     "usr/lib/narwhal3d/narwhal3d/native/libnarwhal_ui_core.so",
     "usr/lib/narwhal3d/runtime/linux-x86_64/bin/libnarwhal_application_core.so",
@@ -270,57 +257,6 @@ const REQUIRED_PAYLOAD_PATHS: [&str; 42] = [
     "usr/lib/narwhal3d/runtime/linux-x86_64/bin/narwhal-cdr-multiversion",
     "usr/lib/narwhal3d/runtime/linux-x86_64/bin/narwhal-document-core",
 ];
-/// Inputs hashed into the native runtime's provenance marker by
-/// `scripts/build_blender_linux.sh` (unchanged by this port).
-pub const PATCH_INPUTS: [&str; 47] = [
-    "blender_patches/apply_narwhal3d_branding.py",
-    "blender_patches/apply_deferred_first_present.py",
-    "blender_patches/apply_statusbar_height.rs",
-    "blender_patches/narwhal3d_app_icon.svg",
-    "blender_patches/narwhal3d_window_icons.json",
-    "blender_patches/apply_window_overlay.rs",
-    "blender_patches/apply_preclose.rs",
-    "blender_patches/apply_host_core.rs",
-    "blender_patches/apply_native_startup.rs",
-    "blender_patches/apply_native_painter.rs",
-    "blender_patches/native_painter/WM_narwhal_painter.hh",
-    "blender_patches/native_painter/wm_narwhal_painter.cc",
-    "blender_patches/native_painter/bpy_narwhal_painter.hh",
-    "blender_patches/native_painter/bpy_narwhal_painter.cc",
-    "native/host_core/.gitignore",
-    "native/host_core/Cargo.toml",
-    "native/host_core/Cargo.lock",
-    "native/host_core/README.md",
-    "native/host_core/src/lib.rs",
-    "native/host_core/src/scheduler.rs",
-    "native/host_core/src/timers.rs",
-    "native/host_core/tests/scheduler.rs",
-    "native/host_core/tests/timers.rs",
-    "native/host_core/src/services.rs",
-    "native/host_core/tests/services.rs",
-    "native/host_core/src/input.rs",
-    "native/host_core/tests/input.rs",
-    "native/host_core/src/startup.rs",
-    "native/host_core/tests/startup.rs",
-    "native/host_core/src/scene.rs",
-    "native/host_core/tests/scene.rs",
-    "native/host_core/host/test_support/WM_api.hh",
-    "native/host_core/include/host_core.h",
-    "native/host_core/tests/abi.c",
-    "native/host_core/host/WM_narwhal_host_core.hh",
-    "native/host_core/host/wm_narwhal_host_core.cc",
-    "native/host_core/host/wm_narwhal_hooks.cc",
-    "native/host_core/host/WM_narwhal_startup.hh",
-    "native/host_core/host/wm_narwhal_startup.cc",
-    "native/host_core/host/wm_narwhal_scene.cc",
-    "native/host_core/host/README.md",
-    "native/host_core/host/tests.rs",
-    "native/host_core/host/test_support/BKE_context.hh",
-    "native/host_core/host/test_support/BLI_threads.h",
-    "native/host_core/host/test_support/WM_types.hh",
-    "native/host_core/host/test_support/DNA_windowmanager_types.h",
-    "native/host_core/host/test_support/witness.cc",
-];
 pub const WELCOME_MARKERS: [&[u8]; 7] = [
     b"--runtime is required",
     b"--bootstrap is required",
@@ -330,60 +266,6 @@ pub const WELCOME_MARKERS: [&[u8]; 7] = [
     b"download sha256 does not match",
     b"could not atomically replace current AppImage",
 ];
-pub const RUNTIME_MARKERS: [&[u8]; 5] = [
-    b"NARWHAL_HOST_CORE_PILOT_V1",
-    b"NARWHAL_NATIVE_STARTUP_V1",
-    b"NARWHAL_NATIVE_PAINTER_V1",
-    b" - Narwhal 3D",
-    b"Narwhal 3D quit",
-];
-/// Every function the patched runtime exports by name (`blender_patches/apply_host_core.rs`).
-pub const REQUIRED_RUNTIME_EXPORTS: [&str; 23] = [
-    "narwhal_host_core_clipboard_get",
-    "narwhal_host_core_clipboard_set",
-    "narwhal_host_core_input_capture",
-    "narwhal_host_core_input_register",
-    "narwhal_host_core_input_release",
-    "narwhal_host_core_input_unregister",
-    "narwhal_host_core_redraw_request",
-    "narwhal_host_core_service_register",
-    "narwhal_host_core_service_unregister",
-    "narwhal_host_core_timer_cancel",
-    "narwhal_host_core_timer_schedule",
-    "nh_scene_app_collection",
-    "nh_scene_append_material",
-    "nh_scene_data_new",
-    "nh_scene_data_remove",
-    "nh_scene_object_new",
-    "nh_scene_polylines",
-    "nh_scene_publish_mesh",
-    "nh_scene_remove",
-    "nh_scene_render",
-    "nh_scene_rna_set",
-    "nh_scene_select",
-    "nh_scene_set_properties",
-];
-/// `host_core.h`: `NH_ABI_VERSION`, `NH_MALFORMED` and `NH_VERSION_MISMATCH`.
-pub const HOST_CORE_ABI: u32 = 1;
-pub const HOST_CORE_MALFORMED: u32 = 1;
-pub const HOST_CORE_VERSION_MISMATCH: u32 = 2;
-const HOST_CORE_PROBE_TAG: &str = "NARWHAL_HOST_CORE_ABI";
-/// Host check: only the bundled CPython can prove its own wheel imports.
-pub const DEPENDENCY_PROBE: &str = "import importlib.metadata as m, json, sys, rhino3dm, OCP\n\
-print(json.dumps({'python': list(sys.version_info[:2]), 'rhino3dm': m.version('rhino3dm'), \
-'cadquery-ocp-novtk': m.version('cadquery-ocp-novtk'), \
-'cadquery-ocp-proxy': m.version('cadquery-ocp-proxy')}, sort_keys=True))\n";
-/// Host check: a real Point session through the packaged Python adapter and core.
-pub const COMMAND_SESSION_PROBE: &str = "import sys, types\n\
-sys.path.insert(0, sys.argv[1])\n\
-from narwhal3d import native_command as n\n\
-plane = types.SimpleNamespace(origin=(0.0, 0.0, 0.0), xaxis=(1.0, 0.0, 0.0), yaxis=(0.0, 1.0, 0.0), zaxis=(0.0, 0.0, 1.0))\n\
-s = n.Session(n.COMMAND_POINT, 0, plane, 'Millimeters')\n\
-r = s.feed(n.INPUT_TEXT, '1,2,3', 0, plane, 'Millimeters')\n\
-s.close()\n\
-print(s.first.prompt, r.transition, r.effect_kind, r.point, sep='|')\n";
-pub const COMMAND_SESSION_EXPECTED: &str = "Location of point object:|2|1|(1.0, 2.0, 3.0)";
-
 pub type Env = BTreeMap<String, String>;
 pub struct Out {
     pub code: i32,
@@ -567,8 +449,8 @@ pub fn checked_relative(value: &str) -> R<String> {
             "excluded private application payload in release: {value}"
         ));
     }
-    let tools = "usr/lib/narwhal3d/tools";
-    if under(value, tools) && value != tools && !under(value, &format!("{tools}/blender-patched")) {
+    // No application runtime other than the native host is packaged.
+    if under(value, "usr/lib/narwhal3d/tools") {
         return Err(format!("unexpected tools payload in release: {value}"));
     }
     Ok(value.to_owned())
@@ -775,6 +657,16 @@ fn sha256_hex(value: &Value) -> bool {
         .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
 }
 
+/// Identity fields of the retired application runtime; a release carrying any is stale.
+pub const RETIRED_IDENTITY_FIELDS: [&str; 6] = [
+    "blender_version",
+    "runtime_source_commit",
+    "runtime_patch_aggregate_sha256",
+    "runtime_binary_sha256",
+    "runtime_build_timestamp_utc",
+    "runtime_build_source_date_epoch",
+];
+
 pub fn verify_identity(
     manifest: &Map<String, Value>,
     expected: &Expected,
@@ -794,8 +686,7 @@ pub fn verify_identity(
         ("package_format", json!(PACKAGE_FORMAT)),
         ("app_root", json!(APP_ROOT_RELATIVE)),
         ("runtime_flavor", json!(RUNTIME_FLAVOR)),
-        ("blender_version", json!(BLENDER_VERSION)),
-        ("runtime_source_commit", json!(BLENDER_SOURCE_COMMIT)),
+        ("host_build_features", json!(HOST_BUILD_FEATURES_MARKER)),
         ("appimagetool_version", json!(APPIMAGETOOL_VERSION)),
         ("appimagetool_sha256", json!(APPIMAGETOOL_SHA256)),
         ("appimage_runtime_version", json!(APPIMAGE_RUNTIME_VERSION)),
@@ -817,13 +708,6 @@ pub fn verify_identity(
     if !identity.get("source_date_epoch").is_some_and(Value::is_u64) {
         return Err("release identity has an invalid source_date_epoch".into());
     }
-    let Some(runtime_epoch) = identity.get("runtime_build_source_date_epoch") else {
-        return Err("release identity lacks runtime_build_source_date_epoch".into());
-    };
-    validate_optional_epoch(
-        runtime_epoch,
-        "release identity runtime_build_source_date_epoch",
-    )?;
     let parsed = identity
         .get("runtime_required_glibc")
         .and_then(Value::as_str)
@@ -832,21 +716,17 @@ pub fn verify_identity(
     if parsed.len() != 1 || parsed.iter().any(|v| *v > MAX_HOST_GLIBC) {
         return Err("release identity has an invalid runtime_required_glibc".into());
     }
-    for field in [
-        "lock_sha256",
-        "runtime_patch_aggregate_sha256",
-        "runtime_binary_sha256",
-    ] {
+    for field in ["lock_sha256", "host_binary_sha256"] {
         if !identity.get(field).is_some_and(sha256_hex) {
             return Err(format!("release identity has an invalid {field}"));
         }
     }
-    if !identity
-        .get("runtime_build_timestamp_utc")
-        .and_then(Value::as_str)
-        .is_some_and(|s| s.ends_with('Z'))
-    {
-        return Err("release identity has an invalid native runtime build timestamp".into());
+    for retired in RETIRED_IDENTITY_FIELDS {
+        if identity.contains_key(retired) {
+            return Err(format!(
+                "release identity carries retired field {retired:?}"
+            ));
+        }
     }
     if manifest.get("excluded_components") != Some(&json!(["optional-converters"])) {
         return Err("release exclusion policy is absent or altered".into());
@@ -868,18 +748,15 @@ pub fn lock_artifacts(lock: &Map<String, Value>) -> R<BTreeMap<String, Value>> {
             _ => return Err("bundled lock contains an invalid or duplicate artifact".into()),
         }
     }
-    if result.keys().map(String::as_str).collect::<BTreeSet<_>>()
-        != REQUIRED_ARTIFACT_IDS.into_iter().collect()
+    if REQUIRED_ARTIFACT_IDS
+        .iter()
+        .any(|id| !result.contains_key(*id))
     {
         return Err("bundled lock artifact set is incomplete or unexpected".into());
     }
     Ok(result)
 }
 
-pub fn development_runtime() -> Value {
-    json!({"purpose": "development-bootstrap-only", "flavor": "official-blender-runtime",
-           "blender_version": BLENDER_VERSION, "bundle_path": "tools/blender-5.2.2-linux-x64"})
-}
 pub fn appimagetool_entry_ok(entry: &Value) -> bool {
     entry["version"] == json!(APPIMAGETOOL_VERSION)
         && entry["filename"] == json!("appimagetool-x86_64.AppImage")
@@ -892,24 +769,7 @@ pub fn appimage_runtime_entry_ok(entry: &Value) -> bool {
         && entry["filename"] == json!("runtime-x86_64")
         && entry["sha256"] == json!(APPIMAGE_RUNTIME_SHA256)
 }
-/// path NUL sha256 LF over the sorted patch inputs.
-pub fn patch_aggregate(records: &[(String, String)]) -> String {
-    let mut aggregate = Sha256::new();
-    for (name, digest) in records {
-        aggregate.update(name.as_bytes());
-        aggregate.update(b"\0");
-        aggregate.update(digest.as_bytes());
-        aggregate.update(b"\n");
-    }
-    format!("{:x}", aggregate.finalize())
-}
-pub fn sorted_patch_inputs() -> Vec<&'static str> {
-    let mut names = PATCH_INPUTS.to_vec();
-    names.sort_unstable();
-    names
-}
-
-pub fn verify_lock_and_markers(
+pub fn verify_lock_and_host(
     appdir: &Path,
     identity: &Map<String, Value>,
     host: &dyn Host,
@@ -929,9 +789,6 @@ pub fn verify_lock_and_markers(
     {
         return Err("bundled lock has the wrong identity".into());
     }
-    if lock.get("runtime") != Some(&development_runtime()) {
-        return Err("bundled lock must identify the official runtime as development-only".into());
-    }
     let artifacts = lock_artifacts(&lock)?;
     if !appimagetool_entry_ok(&artifacts["appimagetool"]) {
         return Err("bundled appimagetool lock entry is not the required 1.9.1 artifact".into());
@@ -939,113 +796,23 @@ pub fn verify_lock_and_markers(
     if !appimage_runtime_entry_ok(&artifacts["appimage-runtime"]) {
         return Err("bundled lock has the wrong AppImage type2 runtime".into());
     }
-    let runtime = appdir.join(APP_ROOT_RELATIVE).join(RUNTIME_RELATIVE);
+    let app_root = appdir.join(APP_ROOT_RELATIVE);
+    if fs::symlink_metadata(app_root.join("tools")).is_ok() {
+        return Err(
+            "release carries a tools/ application runtime; only the native host ships".into(),
+        );
+    }
+    let runtime = app_root.join(crate::linux_native_host::HOST_ROOT_RELATIVE);
     let (glibc, _) = scan_runtime_glibc(&runtime, host)?;
     if Some(&json!(format_glibc(glibc))) != identity.get("runtime_required_glibc") {
         return Err("measured runtime GLIBC requirement differs from release identity".into());
     }
-    for official in [".narwhal3d-runtime.json", ".narwhal3d-artifact.json"] {
-        if fs::symlink_metadata(runtime.join(official)).is_ok() {
-            return Err(format!(
-                "official development runtime marker is forbidden: {official}"
-            ));
-        }
+    let binary = runtime.join(crate::linux_native_host::HOST);
+    if identity.get("host_binary_sha256") != Some(&json!(sha256_file(&binary)?)) {
+        return Err("native host binary hash does not match release identity".into());
     }
-    let marker = read_json_object(
-        &runtime.join(".narwhal3d-native-runtime.json"),
-        "native runtime provenance marker",
-    )?;
-    if marker.contains_key("source_date_epoch") {
-        return Err("native runtime marker uses deprecated ambiguous source_date_epoch".into());
-    }
-    let Some(epoch) = marker.get(RUNTIME_BUILD_EPOCH_KEY) else {
-        return Err("native runtime marker lacks build_source_date_epoch".into());
-    };
-    validate_optional_epoch(epoch, "native build_source_date_epoch")?;
-    let field = |key: &str| identity.get(key).cloned().unwrap_or(Value::Null);
-    for (key, value) in [
-        ("schema", json!(1)),
-        ("product", json!(PRODUCT)),
-        ("platform", json!(PLATFORM)),
-        ("runtime_flavor", json!(RUNTIME_FLAVOR)),
-        ("blender_version", json!(BLENDER_VERSION)),
-        ("blender_source_commit", json!(BLENDER_SOURCE_COMMIT)),
-        (
-            "build_source_date_epoch",
-            field("runtime_build_source_date_epoch"),
-        ),
-        ("build_timestamp_utc", field("runtime_build_timestamp_utc")),
-        (
-            "patch_aggregate_sha256",
-            field("runtime_patch_aggregate_sha256"),
-        ),
-        ("binary_sha256", field("runtime_binary_sha256")),
-    ] {
-        if marker.get(key).unwrap_or(&Value::Null) != &value {
-            return Err(format!(
-                "native runtime marker field {key:?} is inconsistent"
-            ));
-        }
-    }
-    let inputs = marker.get("patch_inputs").and_then(Value::as_array);
-    let names: Option<Vec<&str>> = inputs.map(|items| {
-        items
-            .iter()
-            .filter(|i| i.is_object())
-            .map(|i| i["path"].as_str().unwrap_or("\0"))
-            .collect()
-    });
-    if names.as_deref() != Some(&sorted_patch_inputs()[..]) {
-        return Err("native runtime marker has an incomplete or unordered patch input list".into());
-    }
-    let mut records = Vec::new();
-    for item in inputs.unwrap() {
-        if !item.is_object() {
-            return Err("native runtime marker has an invalid patch input".into());
-        }
-        match (item["path"].as_str(), &item["sha256"]) {
-            (Some(name), digest) if sha256_hex(digest) => {
-                records.push((name.to_owned(), digest.as_str().unwrap().to_owned()))
-            }
-            _ => return Err("native runtime marker has an invalid patch hash".into()),
-        }
-    }
-    if Some(&json!(patch_aggregate(&records))) != marker.get("patch_aggregate_sha256") {
-        return Err("native runtime patch aggregate does not match its input hashes".into());
-    }
-    let binary = runtime.join("blender");
-    if marker.get("binary_sha256") != Some(&json!(sha256_file(&binary)?)) {
-        return Err("native runtime binary hash does not match provenance".into());
-    }
-    if !marker
-        .get("version_first_line")
-        .and_then(Value::as_str)
-        .is_some_and(|s| s.starts_with("Narwhal 3D 5.2.2"))
-    {
-        return Err("native runtime marker has the wrong version banner".into());
-    }
-    for (marker_bytes, message) in [
-        (
-            RUNTIME_MARKERS[0],
-            "native runtime binary lacks the host-core pilot marker",
-        ),
-        (
-            RUNTIME_MARKERS[1],
-            "native runtime binary lacks the native startup hook marker",
-        ),
-        (
-            RUNTIME_MARKERS[2],
-            "native runtime binary lacks the native painter marker",
-        ),
-    ] {
-        if !binary_contains(&binary, marker_bytes)? {
-            return Err(message.into());
-        }
-    }
-    if !binary_contains(&binary, RUNTIME_MARKERS[3])?
-        || !binary_contains(&binary, RUNTIME_MARKERS[4])?
-    {
-        return Err("native runtime binary lacks required Narwhal title/quit markers".into());
+    if !binary_contains(&binary, HOST_BUILD_FEATURES_MARKER.as_bytes())? {
+        return Err("native host binary lacks the exact + dialogs build-features marker".into());
     }
     Ok(())
 }
@@ -1257,9 +1024,15 @@ pub fn verify_geometry_core_manifest(native: &Value, source_root: &Path, host: &
         .get("libnarwhal_geometry_core.so")
         .cloned()
         .unwrap_or_else(|| json!({}));
-    host.geometry(json!({"action": "verify_manifest",
-        "geometry_root": source_root.to_string_lossy(), "record": record}))
-        .map(|_| ())
+    let inputs = host.geometry(json!({"action": "inventory",
+        "geometry_root": source_root.to_string_lossy()}))?;
+    if record["source_inputs"] != inputs {
+        return Err("geometry-core manifest source inputs differ".into());
+    }
+    if record["native_host_preflight"] != json!(HOST_PREFLIGHT_PASSED) {
+        return Err("geometry-core manifest lacks the native host's exact preflight".into());
+    }
+    Ok(())
 }
 
 fn adjacent(app_root: &Path, name: &str) -> PathBuf {
@@ -1267,12 +1040,7 @@ fn adjacent(app_root: &Path, name: &str) -> PathBuf {
 }
 
 /// Execute ABI/export probes against the actual loader slots in the package.
-pub fn verify_native_library_abis(
-    app_root: &Path,
-    python: &Path,
-    env: &Env,
-    host: &dyn Host,
-) -> R<()> {
+pub fn verify_native_library_abis(app_root: &Path, env: &Env, host: &dyn Host) -> R<()> {
     let pure = adjacent(app_root, "libnarwhal_pure_core.so");
     for name in PURE_CORE_PROBES {
         host.pure_probe(name, &pure, Some(env))?;
@@ -1331,46 +1099,7 @@ pub fn verify_native_library_abis(
             "packaged native accelerator ABIs: expected {expected}, got {actual}"
         ));
     }
-    host.geometry(json!({"action": "probe",
-        "library": adjacent(app_root, "libnarwhal_geometry_core.so").to_string_lossy(),
-        "python": python.to_string_lossy(), "probe_root": app_root.to_string_lossy(),
-        "environment": env}))?;
-    probe_command_session(&application, app_root, python, env, host)?;
     Ok(())
-}
-
-/// A real Point session in the packaged application core (not just dlsym).
-pub fn probe_command_session(
-    library: &Path,
-    root: &Path,
-    python: &Path,
-    env: &Env,
-    host: &dyn Host,
-) -> R<String> {
-    let mut env = env.clone();
-    let library = library
-        .canonicalize()
-        .unwrap_or_else(|_| library.to_path_buf());
-    env.insert(
-        "NARWHAL_APPLICATION_CORE".into(),
-        library.to_string_lossy().into_owned(),
-    );
-    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    let args = vec![
-        python.to_string_lossy().into_owned(),
-        "-I".into(),
-        "-B".into(),
-        "-c".into(),
-        COMMAND_SESSION_PROBE.into(),
-        root.to_string_lossy().into_owned(),
-    ];
-    let out = run_checked(host, &args, None, Some(&env), 60)
-        .map_err(|e| format!("command-session admission failed: {e}"))?;
-    let actual = out.stdout.trim().to_owned();
-    if actual != COMMAND_SESSION_EXPECTED {
-        return Err(format!("command-session admission differs: {actual:?}"));
-    }
-    Ok(actual)
 }
 
 /// The supervised memory-limit protocol native Open relies on.
@@ -1399,40 +1128,6 @@ pub fn probe_supervisor_memory(supervisor: &Path, host: &dyn Host) -> R<Value> {
         ));
     }
     Ok(packet)
-}
-
-/// The bundled CPython must import the exact locked wheels.
-pub fn probe_dependencies(
-    python: &Path,
-    cwd: Option<&Path>,
-    env: Option<&Env>,
-    host: &dyn Host,
-) -> R<()> {
-    let args = vec![
-        python.to_string_lossy().into_owned(),
-        "-I".into(),
-        "-c".into(),
-        DEPENDENCY_PROBE.into(),
-    ];
-    let out = run_checked(host, &args, cwd, env, 60)
-        .map_err(|e| format!("bundled dependency import probe failed: {e}"))?;
-    let result: Value = out
-        .stdout
-        .trim()
-        .lines()
-        .last()
-        .and_then(|l| serde_json::from_str(l).ok())
-        .ok_or_else(|| format!("dependency probe returned invalid output: {:?}", out.stdout))?;
-    let mut expected = json!({"python": [3, 13]});
-    for (name, version) in DISTRIBUTIONS {
-        expected[name] = json!(version);
-    }
-    if result != expected {
-        return Err(format!(
-            "dependency identity mismatch: expected {expected}, got {result}"
-        ));
-    }
-    Ok(())
 }
 
 /// `--version` first line of an executable.
@@ -1500,138 +1195,46 @@ pub fn document_core_round_trip(document_core: &Path, host: &dyn Host) -> R<()> 
     Ok(())
 }
 
-/// Names of the global or weak functions an x86-64 ELF executable or library defines and
-/// exports: what `dlsym` can find. Imports, and names that only occur as text, do not count.
-pub fn exported_functions(path: &Path) -> R<BTreeSet<String>> {
-    let bad = |what: &str| format!("{}: {what}", path.display());
-    let file = fs::File::open(path).map_err(|e| bad(&e.to_string()))?;
-    let size = file.metadata().map_err(|e| bad(&e.to_string()))?.len();
-    // Only the parts needed: the runtime is hundreds of megabytes.
-    let part = |offset: u64, len: u64| -> R<Vec<u8>> {
-        if offset.checked_add(len).is_none_or(|end| end > size) {
-            return Err(bad("truncated ELF"));
-        }
-        let mut bytes = vec![0; usize::try_from(len).map_err(|e| bad(&e.to_string()))?];
-        file.read_exact_at(&mut bytes, offset)
-            .map_err(|e| bad(&e.to_string()))?;
-        Ok(bytes)
-    };
-    let header = part(0, 64)?;
-    // ELF magic, 64-bit, little-endian; ET_EXEC or ET_DYN; EM_X86_64.
-    if !header.starts_with(b"\x7fELF\x02\x01")
-        || !matches!(u16_at(&header, 16)?, 2 | 3)
-        || u16_at(&header, 18)? != 62
-    {
-        return Err(bad("not an x86-64 ELF executable or library"));
-    }
-    let count = u64::from(u16_at(&header, 60)?);
-    if u16_at(&header, 58)? != 64 {
-        return Err(bad("no ELF section table"));
-    }
-    let table = part(u64_at(&header, 40)?, count * 64)?;
-    let sections: Vec<&[u8]> = table.chunks_exact(64).collect();
-    let content = |section: &[u8]| part(u64_at(section, 24)?, u64_at(section, 32)?);
-    let dynamic = sections
-        .iter()
-        .find(|s| u32_at(s, 4) == Ok(11)) // SHT_DYNSYM
-        .ok_or_else(|| bad("no dynamic symbol table"))?;
-    let names = sections
-        .get(u32_at(dynamic, 40)? as usize)
-        .ok_or_else(|| bad("no dynamic symbol names"))?;
-    let (symbols, names) = (content(dynamic)?, content(names)?);
-    let mut exported = BTreeSet::new();
-    for symbol in symbols.chunks_exact(24) {
-        let defined = u16_at(symbol, 6)? != 0;
-        let function = symbol[4] & 15 == 2;
-        let global_or_weak = matches!(symbol[4] >> 4, 1 | 2);
-        let visible = matches!(symbol[5] & 3, 0 | 3);
-        if defined && function && global_or_weak && visible {
-            let name = names
-                .get(u32_at(symbol, 0)? as usize..)
-                .and_then(|tail| tail.split(|b| *b == 0).next())
-                .ok_or_else(|| bad("dynamic symbol name outside the file"))?;
-            exported.insert(String::from_utf8_lossy(name).into_owned());
-        }
-    }
-    Ok(exported)
-}
-
-/// The runtime file itself exports every entry point the app resolves by name.
-pub fn verify_runtime_exports(blender: &Path) -> R<()> {
-    let exported = exported_functions(blender)?;
-    let missing: Vec<&str> = REQUIRED_RUNTIME_EXPORTS
-        .into_iter()
-        .filter(|name| !exported.contains(*name))
-        .collect();
-    if !missing.is_empty() {
-        return Err(format!(
-            "packaged runtime does not export {}",
-            missing.join(", ")
-        ));
-    }
-    Ok(())
-}
-
-/// Start the packaged runtime and ask that process which host-core ABI it has.
-///
-/// `nh_scene_publish_mesh` checks its result record's version, then its size, before anything
-/// else, so an empty record of the runtime's own version is malformed and any other version is
-/// a mismatch.
-pub fn probe_host_core_abi(blender: &Path, library_path: &str, host: &dyn Host) -> R<()> {
-    let script = format!(
-        "import ctypes as c\n\
-         f = c.CDLL(None).nh_scene_publish_mesh\n\
-         f.argtypes, f.restype = [c.c_void_p, c.c_void_p], c.c_int32\n\
-         call = lambda version: f(None, c.byref((c.c_uint32 * 1024)(version, 0)))\n\
-         print('\\n{HOST_CORE_PROBE_TAG}', call({HOST_CORE_ABI}), call({}), flush=True)\n",
-        HOST_CORE_ABI + 1
-    );
-    let home = Scratch::new(&std::env::temp_dir(), "narwhal3d-host-core-probe-")?;
-    let home_path = home.0.to_string_lossy().into_owned();
-    // Only these variables, so the system environment that Python is told to read (which stops
-    // it writing bytecode into the package) holds nothing of the caller's.
+/// The packaged native host's own exact-kernel check and its release feature set:
+/// `--build-features` must print the release marker and `--preflight` (exact replay
+/// and supervised Cap of an analytic cylinder) must pass, under a clean environment
+/// so only the host's link-time RUNPATH can resolve its geometry core and OCCT.
+pub fn probe_native_host(binary: &Path, host: &dyn Host) -> R<Value> {
+    let home = Scratch::new(&std::env::temp_dir(), "narwhal3d-host-preflight-")?;
     let env: Env = [
-        ("PATH", "/usr/bin:/bin"),
-        ("HOME", &home_path),
-        ("BLENDER_USER_RESOURCES", &home_path),
-        ("LD_LIBRARY_PATH", library_path),
-        ("PYTHONDONTWRITEBYTECODE", "1"),
+        ("PATH".to_string(), "/usr/bin:/bin".to_string()),
+        ("HOME".to_string(), home.0.to_string_lossy().into_owned()),
     ]
     .into_iter()
-    .map(|(name, value)| (name.to_owned(), value.to_owned()))
     .collect();
-    let mut args = vec![blender.to_string_lossy().into_owned()];
-    args.extend(strings(&[
-        "-b",
-        "--factory-startup",
-        "--python-use-system-env",
-        "--python-exit-code",
-        "1",
-        "--python-expr",
-        &script,
-    ]));
-    let out = run_checked(host, &args, None, Some(&env), 180)
-        .map_err(|e| format!("packaged runtime host-core probe failed: {e}"))?;
-    let reports: Vec<&str> = out
-        .stdout
-        .lines()
-        .filter_map(|line| line.strip_prefix(HOST_CORE_PROBE_TAG))
-        .collect();
-    let expected = format!(" {HOST_CORE_MALFORMED} {HOST_CORE_VERSION_MISMATCH}");
-    if reports != [expected.as_str()] {
+    let run = |flag: &str, seconds| {
+        run_checked(
+            host,
+            &[binary.to_string_lossy().into_owned(), flag.into()],
+            None,
+            Some(&env),
+            seconds,
+        )
+        .map_err(|e| format!("native host {flag} failed: {e}"))
+    };
+    let features = run("--build-features", 30)?.stdout.trim().to_owned();
+    if features != HOST_BUILD_FEATURES_MARKER {
         return Err(format!(
-            "packaged runtime does not have host-core ABI {HOST_CORE_ABI}: \
-             nh_scene_publish_mesh reported {reports:?}"
+            "native host is not an exact + dialogs release build: {features:?}"
         ));
     }
-    Ok(())
+    let preflight = run("--preflight", 120)?;
+    if preflight.stdout.lines().last().map(str::trim) != Some(HOST_PREFLIGHT_PASSED) {
+        return Err(format!(
+            "native host preflight did not pass: {:?}",
+            preflight.stdout.trim()
+        ));
+    }
+    Ok(json!({"build_features": features, "preflight": HOST_PREFLIGHT_PASSED}))
 }
 
 pub fn verify_executables_and_imports(appdir: &Path, host: &dyn Host) -> R<()> {
     let app_root = appdir.join(APP_ROOT_RELATIVE);
-    let runtime = app_root.join(RUNTIME_RELATIVE);
-    let blender = runtime.join("blender");
-    let python = runtime.join("5.2/python/bin/python3.13");
     let native = app_root.join(NATIVE_COMPONENT_RELATIVE);
     for library in [
         native.join("libnarwhal_cdr_core.so"),
@@ -1653,8 +1256,6 @@ pub fn verify_executables_and_imports(appdir: &Path, host: &dyn Host) -> R<()> {
     let welcome = native.join("narwhal-welcome");
     for (path, description) in [
         (app_root.join("narwhal3d.sh"), "launcher"),
-        (blender.clone(), "Blender"),
-        (python.clone(), "bundled Python"),
         (supervisor.clone(), "native converter supervisor"),
         (multiversion.clone(), "bundled multi-version CDR reader"),
         (document_core.clone(), "bundled Narwhal document core"),
@@ -1667,7 +1268,6 @@ pub fn verify_executables_and_imports(appdir: &Path, host: &dyn Host) -> R<()> {
             ));
         }
     }
-    verify_runtime_exports(&blender)?;
     let welcome_data = fs::read(&welcome).map_err(|e| e.to_string())?;
     if !WELCOME_MARKERS
         .iter()
@@ -1676,7 +1276,7 @@ pub fn verify_executables_and_imports(appdir: &Path, host: &dyn Host) -> R<()> {
         return Err("native welcome executable lacks its launch/request contract".into());
     }
     probe_supervisor_memory(&supervisor, host).map_err(|e| format!("packaged {e}"))?;
-    let occt = runtime.join(OCCT_LIB_RELATIVE);
+    let occt = app_root.join(OCCT_LIB_RELATIVE);
     if !occt.is_dir() || occt.is_symlink() {
         return Err(format!(
             "bundled OCCT library directory is missing or symlinked: {}",
@@ -1684,28 +1284,21 @@ pub fn verify_executables_and_imports(appdir: &Path, host: &dyn Host) -> R<()> {
         ));
     }
     let mut env = os_env();
-    env.insert("PYTHONDONTWRITEBYTECODE".into(), "1".into());
     env.insert(
         "LD_LIBRARY_PATH".into(),
         occt.to_string_lossy().into_owned(),
     );
-    let banner = version_of(&blender, host, Some(&env), Some(&app_root))
-        .map_err(|e| format!("cannot execute bundled Blender: {e}"))?;
-    let first = banner.lines().next().unwrap_or("").to_owned();
-    if !first.starts_with("Narwhal 3D 5.2.2") {
-        return Err(format!(
-            "unexpected native Narwhal runtime identity: {first:?}"
-        ));
-    }
-    let marker = read_json_object(
-        &runtime.join(".narwhal3d-native-runtime.json"),
-        "native runtime provenance marker",
+    // A2: the native modeling host the welcome supervisor starts, with its exact
+    // geometry core and OCCT resolved through link-time RUNPATH only.
+    crate::linux_native_host::verify(&app_root.join(crate::linux_native_host::HOST_ROOT_RELATIVE))
+        .map_err(|e| format!("packaged native host: {e}"))?;
+    probe_native_host(
+        &app_root
+            .join(crate::linux_native_host::HOST_ROOT_RELATIVE)
+            .join(crate::linux_native_host::HOST),
+        host,
     )?;
-    if marker.get("version_first_line") != Some(&json!(first)) {
-        return Err("executed native version banner differs from provenance".into());
-    }
-    probe_host_core_abi(&blender, &occt.to_string_lossy(), host)?;
-    verify_native_library_abis(&app_root, &python, &env, host)?;
+    verify_native_library_abis(&app_root, &env, host)?;
     host.ui_core_probe(&adjacent(&app_root, "libnarwhal_ui_core.so"), Some(&env))?;
     let protocol = version_of(&multiversion, host, None, None)
         .map_err(|e| format!("cannot execute packaged multi-version CDR reader: {e}"))?;
@@ -1717,8 +1310,7 @@ pub fn verify_executables_and_imports(appdir: &Path, host: &dyn Host) -> R<()> {
     if protocol.trim() != DOCUMENT_CORE_PROTOCOL {
         return Err("packaged Narwhal document core has the wrong protocol".into());
     }
-    document_core_round_trip(&document_core, host)?;
-    probe_dependencies(&python, Some(&app_root), Some(&env), host)
+    document_core_round_trip(&document_core, host)
 }
 
 /// The packaged exact-save helper matches its record and speaks ONBREP.
@@ -1814,7 +1406,7 @@ pub fn verify_appdir_static(
 pub fn verify_appdir(appdir: &Path, expected: &Expected, host: &dyn Host) -> R<()> {
     let manifest = verify_appdir_static(appdir, expected, host)?;
     let identity = verify_identity(&manifest, expected)?;
-    verify_lock_and_markers(appdir, &identity, host)?;
+    verify_lock_and_host(appdir, &identity, host)?;
     verify_executables_and_imports(appdir, host)?;
     let app_root = appdir.join(APP_ROOT_RELATIVE);
     let libraries =
@@ -1976,6 +1568,10 @@ pub fn self_check() -> R<()> {
             &format!("self-check accepted unsafe path: {unsafe_path:?}"),
         )?;
     }
+    refuses(
+        checked_relative("usr/lib/narwhal3d/tools/blender-patched/blender"),
+        "self-check accepted a packaged tools/ application runtime",
+    )?;
     for included in ["cdr_reader.py", "cdr_writer.py"] {
         if is_excluded_app_payload(&format!("{APP_ROOT_RELATIVE}/narwhal3d/{included}")) {
             return Err(format!(

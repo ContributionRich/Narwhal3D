@@ -18,6 +18,10 @@ path = "src/bin/observer_qualify.rs"
 name = "observer-gate"
 path = "src/bin/observer_gate.rs"
 
-[[bin]]
-name = "observer-qualify-lifetime"
-path = "src/bin/observer_qualify_lifetime.rs"
+[dev-dependencies]
+narwhal-host-document = { path = "../../host_document" }
+
+[features]
+# The native lifetime proof links geometry_core through host_document; the gate enables it
+# with the kernel present (run_tests.sh geometry-suites), so it never links without one.
+native-lifetime = []

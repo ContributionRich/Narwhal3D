@@ -732,22 +732,34 @@ fn run_tests_ui_core_registration_contract() {
     assert!(block.contains("scripts/source_tools.sh ui-gate --target-dir \"$UI_CORE_TARGET\""));
     assert!(block.contains("scripts/source_tools.sh ui-gate --library \"$UI_CORE_LIBRARY\""));
     assert!(block.contains("export NARWHAL_UI_CORE_LIBRARY=\"$UI_CORE_LIBRARY\""));
-    assert!(block.contains("for suite in editor popup_failure; do"));
     assert!(block.contains("ERROR: required UI-core source/compiler unavailable"));
     assert!(block.contains("exit 2"));
     assert!(!block.contains("scripts/check_ui_core.py"));
     assert!(!block.contains("--stage-dev"));
 
     assert!(gui.contains("scripts/source_tools.sh ui-gate --library \"$UI_CORE_LIBRARY\""));
-    assert!(gui.contains("spike/test_ui_core_review_gui.py --launch"));
-    assert!(gui.contains("spike/test_ui_core_popup_gui.py --launch"));
-    assert!(gui.contains("spike/test_ui_core_popup_failure_gui.py --launch"));
-    assert!(gui.contains("spike/test_right_dock_rmb_gui.py --launch"));
+    // The Blender-host GUI drivers were deleted with the host; none may return.
+    for retired in [
+        "spike/test_ui_core_review_gui.py",
+        "spike/test_ui_core_popup_gui.py",
+        "spike/test_ui_core_popup_failure_gui.py",
+        "spike/test_right_dock_rmb_gui.py",
+        // The ctypes editor/popup and transcript suites went with the Blender host (gate 51);
+        // ui_core's own Rust tests cover that ABI.
+        "spike/test_ui_core_editor.py",
+        "spike/test_ui_core_popup_failure.py",
+        "spike/test_ui_transcript_model.py",
+        "spike/test_ui_transcript_consumers.py",
+    ] {
+        assert!(
+            !text.contains(retired),
+            "retired Blender GUI driver returned: {retired}"
+        );
+    }
     assert!(!gui.contains("--legacy"));
     assert!(!gui.contains("flock"));
 
-    assert!(text.contains("for suite in model consumers; do\n    run \"Rust transcript $suite\""));
-    assert!(text.contains("spike/test_ui_transcript_gui.py --launch"));
+    assert!(!text.contains("spike/test_ui_transcript_gui.py"));
     assert_eq!(text.matches("scripts/test_release_ui_core.py").count(), 1);
     assert!(!text.contains("scripts/check_ui_core.py"));
     assert!(!text.contains("spike/test_ui_core_gate.py"));
