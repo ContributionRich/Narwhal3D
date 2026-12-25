@@ -368,6 +368,40 @@ extern "C" uint8_t* nhd_testing_cylinder(double radius, double height, double t0
     return r;
 }
 
+// Test support: a mesh archive with vertex normals computed from its faces and one
+// n-gon (outline `vi`, faces `fi`).
+extern "C" uint8_t* nhd_testing_mesh_with_normals(const uint8_t* bytes, size_t n, const uint32_t* vi, uint32_t nv,
+                                                  const uint32_t* fi, uint32_t nf, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto m = typed_from<ON_Mesh>(Bytes(bytes, bytes + n), "mesh");
+        if (!m->ComputeFaceNormals() || !m->ComputeVertexNormals()) throw std::runtime_error("no normals");
+        if (m->AddNgon(nv, vi, nf, fi) < 0) throw std::runtime_error("no n-gon");
+        r = give(archive_of(*m), size);
+    });
+    return r;
+}
+
+// Test support: a mesh's stored vertex normals (u32 count, 3 f64 each) and n-gon outlines (u32
+// count, a counted u32 list each).
+extern "C" uint8_t* nhd_testing_mesh_normals(const uint8_t* bytes, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto m = typed_from<ON_Mesh>(Bytes(bytes, bytes + n), "mesh");
+        Out o;
+        o.u32(static_cast<uint32_t>(m->m_N.Count()));
+        for (int i = 0; i < m->m_N.Count(); ++i) { const ON_3fVector& v = m->m_N[i]; o.f64(v.x); o.f64(v.y); o.f64(v.z); }
+        o.u32(static_cast<uint32_t>(m->NgonCount()));
+        for (int i = 0; i < m->NgonCount(); ++i) {
+            const ON_MeshNgon* g = m->Ngon(static_cast<unsigned int>(i));
+            o.u32(g->m_Vcount);
+            for (unsigned int k = 0; k < g->m_Vcount; ++k) o.u32(g->m_vi[k]);
+        }
+        r = give(o.b, size);
+    });
+    return r;
+}
+
 // The triangulated DISPLAY proxy brep the app writes next to an OCCT master
 // (bridge._triangulated_proxy), built as rhino3dm builds it: Mesh.Vertices.Add (SINGLE
 // precision vertices -- the legacy float32 rounding document_proxy allows for),

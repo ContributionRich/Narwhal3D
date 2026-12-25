@@ -1423,7 +1423,7 @@ impl App {
         self.curve_tool_end(format!("Created {count} line object(s){closed}"), true)
     }
 
-    fn display_name(&self, id: hd::Id) -> Option<String> {
+    pub(super) fn display_name(&self, id: hd::Id) -> Option<String> {
         self.scene
             .doc
             .objects

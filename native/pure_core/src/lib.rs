@@ -109,6 +109,7 @@ pub mod macro_plan;
 pub mod make_nonperiodic;
 pub mod make_uniform;
 pub mod mesh_box;
+pub mod mesh_orient;
 pub mod mesh_sphere;
 mod metadata_ffi;
 pub mod nearest;

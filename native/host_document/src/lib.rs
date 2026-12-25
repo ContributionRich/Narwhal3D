@@ -2136,6 +2136,20 @@ impl Document {
         Ok(ffi::flip(&bytes)?.into())
     }
 
+    /// A mesh object's vertices and faces (a triangle repeats its last index), as stored.
+    /// Additive (narwhal_host UnifyMeshNormals, #1224).
+    pub fn mesh_faces(&self, id: Id) -> Result<(Vec<[f64; 3]>, Vec<[u32; 4]>)> {
+        codec::parse_mesh_faces(&ffi::mesh_faces(&self.geometry_archive(id)?)?)
+    }
+
+    /// The exact archive of a mesh object with the faces flagged in `turn` (one flag per
+    /// face) running the other way round. Vertices, colours, texture data and the face
+    /// count stay; stored vertex normals follow the faces. Additive (UnifyMeshNormals).
+    pub fn turned_mesh_archive(&self, id: Id, turn: &[bool]) -> Result<Arc<[u8]>> {
+        let flags: Vec<u8> = turn.iter().map(|t| u8::from(*t)).collect();
+        Ok(ffi::mesh_turn_faces(&self.geometry_archive(id)?, &flags)?.into())
+    }
+
     /// `object` (possibly not in the document) with a closed brep's faces pointing outward:
     /// flipped when a reflection left them inward. Additive (host_automation mirror).
     pub fn object_oriented_outward(&self, object: &Object) -> Result<Object> {
@@ -2425,6 +2439,25 @@ pub mod testing {
         transposed: bool,
     ) -> Result<std::sync::Arc<[u8]>> {
         Ok(ffi::testing_cylinder(radius, height, t, transposed)?.into())
+    }
+    /// What a mesh archive stores besides its vertices and faces.
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct MeshNormals {
+        pub vertices: Vec<[f64; 3]>,
+        /// The outline of each n-gon.
+        pub ngons: Vec<Vec<u32>>,
+    }
+    /// A mesh archive with normals computed from its faces and one n-gon made of `faces`.
+    pub fn mesh_with_normals(
+        mesh: &[u8],
+        outline: &[u32],
+        faces: &[u32],
+    ) -> Result<std::sync::Arc<[u8]>> {
+        Ok(ffi::testing_mesh_with_normals(mesh, outline, faces)?.into())
+    }
+    /// The stored normals and n-gons of a mesh archive.
+    pub fn mesh_normals(mesh: &[u8]) -> Result<MeshNormals> {
+        super::codec::parse_mesh_normals(&ffi::testing_mesh_normals(mesh)?)
     }
     /// The app's triangulated fallback document object for a master (what
     /// `Document::object_from_master` writes when the exact form is declined).
