@@ -91,7 +91,7 @@ if command -v wine >/dev/null; then
   fi
   wineboot -i >/dev/null 2>&1 || true
   log "launcher native-paths report (Narwhal3D.cmd)"
-  NARWHAL3D_LAUNCHER_TEST=native-paths timeout 300 wine cmd /c "$(winepath -w "$P/Narwhal3D.cmd")" \
+  NARWHAL3D_LAUNCHER_TEST=native-paths timeout 300 wine cmd /c "Z:${P//\//\\}\\Narwhal3D.cmd" \
     | tr -d '\r' | grep -q '^NARWHAL_GEOMETRY_CORE=.*narwhal_geometry_core.dll$' || {
       echo "error: the launcher does not resolve the packaged geometry core" >&2; exit 1; }
   log "narwhal-host --preflight"
