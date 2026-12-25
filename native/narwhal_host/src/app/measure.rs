@@ -46,9 +46,10 @@ pub(super) enum Tool {
     ExtractControlPolygon,
     ExtractPt,
     ClearUndo,
+    AreaMoments,
 }
 
-const NAMES: [(&str, Tool); 22] = [
+const NAMES: [(&str, Tool); 23] = [
     ("Length", Tool::Length),
     ("Area", Tool::Area),
     ("Volume", Tool::Volume),
@@ -71,6 +72,7 @@ const NAMES: [(&str, Tool); 22] = [
     ("ExtractControlPolygon", Tool::ExtractControlPolygon),
     ("ExtractPt", Tool::ExtractPt),
     ("ClearUndo", Tool::ClearUndo),
+    ("AreaMoments", Tool::AreaMoments),
 ];
 
 /// A running tool.
@@ -166,6 +168,7 @@ impl Tool {
                 | Tool::CrvEnd
                 | Tool::ExtractControlPolygon
                 | Tool::ExtractPt
+                | Tool::AreaMoments
         )
     }
 }
@@ -462,7 +465,7 @@ pub(crate) fn curve_length(c: &NurbsCurve) -> Result<f64, String> {
         .map_err(|e| format!("{e:?}"))
 }
 
-fn closed(c: &NurbsCurve) -> bool {
+pub(super) fn closed(c: &NurbsCurve) -> bool {
     let n = c.cvs.len() / 4;
     if n < 2 {
         return false;
@@ -694,6 +697,7 @@ impl App {
             | Tool::CrvEnd
             | Tool::ExtractControlPolygon
             | Tool::ExtractPt
+            | Tool::AreaMoments
                 if !ids.is_empty() =>
             {
                 p.objects = ids;
@@ -773,6 +777,10 @@ impl App {
             Tool::CrvStart | Tool::CrvEnd => "Select curves:",
             Tool::ExtractControlPolygon => "Select curves or surfaces:",
             Tool::ExtractPt => "Select curves, surfaces, or meshes:",
+            Tool::AreaMoments => {
+                "Select surfaces, polysurfaces, meshes or closed planar curves for area moments \
+                 calculation:"
+            }
         };
         self.sync();
         self.hud.cmd.message(text.to_string());
@@ -1579,7 +1587,7 @@ impl App {
     }
 
     /// The object's exact OCCT shape (master, exact brep form, or a curve's wire).
-    fn exact_shape(&self, id: hd::Id) -> Result<std::sync::Arc<[u8]>, String> {
+    pub(super) fn exact_shape(&self, id: hd::Id) -> Result<std::sync::Arc<[u8]>, String> {
         let a = self.history.authority.as_ref().ok_or("no document")?;
         a.doc
             .exact_shape_of(id)
@@ -1750,6 +1758,7 @@ impl App {
                 return self.extract_control_polygon(&p.objects, p.output_layer == "Input")
             }
             Tool::ExtractPt => return self.extract_points(&p.objects, p.output_layer == "Input"),
+            Tool::AreaMoments => self.area_moments_report(&p.objects),
             Tool::ClearUndo => unreachable!("answered in tool_input"),
             Tool::AddToGroup
             | Tool::RemoveFromGroup

@@ -1,0 +1,335 @@
+//! AreaMoments: a readout on the command line in document units. It changes nothing
+//! and records no Undo step.
+//!
+//! Every value is measured on the EXACT geometry: OCCT's integrators on solids, surfaces
+//! and polysurfaces (geometry_core `moments_v1`), pure_core quadrature
+//! on closed planar curves and explicit meshes -- never on a display mesh. Several objects
+//! combine by the parallel-axis theorem (pure_core `combine_*_moments`).
+use super::measure::{centroid_line, closed, fmt_g, measured, unit_name};
+use super::App;
+use crate::document::{Geometry, NurbsCurve};
+use crate::tess::P3;
+use narwhal_host_document as hd;
+use narwhal_pure_core::area_moments::{self as am, AreaMoments};
+
+/// `[mass, cx, cy, cz, Ixx, Iyy, Izz, Pxy, Pxz, Pyz]` about the centroid, then their errors.
+#[cfg(feature = "exact")]
+fn exact_moments(bytes: &[u8], volume: bool) -> Result<[f64; 20], String> {
+    extern "C" {
+        fn narwhal_geometry_core_moments_v1(
+            input: *const u8,
+            len: usize,
+            solid: u32,
+            out: *mut f64,
+        ) -> i64;
+    }
+    let mut out = [f64::NAN; 20];
+    let status = unsafe {
+        narwhal_geometry_core_moments_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            u32::from(volume),
+            out.as_mut_ptr(),
+        )
+    };
+    if status != 0 || !out.iter().all(|v| v.is_finite()) {
+        return Err(format!("OCCT could not measure it exactly ({status})"));
+    }
+    Ok(out)
+}
+#[cfg(not(feature = "exact"))]
+fn exact_moments(_: &[u8], _: bool) -> Result<[f64; 20], String> {
+    Err("needs the exact (OCCT) build of the native host".into())
+}
+
+/// An OCCT row as a pure_core part (only the centroidal fields: combining re-derives the
+/// rest). An inverted solid integrates negative: its signs are flipped, never reported.
+fn area_part(m: &[f64; 20]) -> AreaMoments {
+    let s = if m[0] < 0.0 { -1.0 } else { 1.0 };
+    let z = [0.0; 3];
+    AreaMoments {
+        area: s * m[0],
+        area_err: m[10],
+        centroid: [m[1], m[2], m[3]],
+        centroid_err: [m[11], m[12], m[13]],
+        first_moments: z,
+        first_moments_err: z,
+        world_moments: z,
+        world_moments_err: z,
+        world_products: z,
+        world_products_err: z,
+        world_radii_of_gyration: z,
+        world_radii_of_gyration_err: z,
+        world_polar_moment: 0.0,
+        world_polar_moment_err: 0.0,
+        centroid_moments: [s * m[4], s * m[5], s * m[6]],
+        centroid_moments_err: [m[14], m[15], m[16]],
+        // pure_core's area products are [Ixy, Iyz, Izx].
+        centroid_products: [s * m[7], s * m[9], s * m[8]],
+        centroid_products_err: [m[17], m[19], m[18]],
+        centroid_radii_of_gyration: z,
+        centroid_radii_of_gyration_err: z,
+        polar_moment: 0.0,
+        polar_moment_err: 0.0,
+        principal_moments: z,
+        principal_moments_err: z,
+        principal_axes: [z; 3],
+        principal_axes_err: z,
+        principal_radii_of_gyration: z,
+        principal_radii_of_gyration_err: z,
+    }
+}
+
+/// A closed planar curve as pure_core's spec (homogeneous CVs only when rational).
+fn curve_spec(c: &NurbsCurve) -> am::NurbsCurveSpec {
+    let cvs = if c.rational {
+        c.cvs.clone()
+    } else {
+        c.cvs
+            .chunks_exact(4)
+            .flat_map(|h| [h[0], h[1], h[2]])
+            .collect()
+    };
+    am::NurbsCurveSpec {
+        rational: c.rational,
+        order: c.order,
+        knots: c.knots.clone(),
+        cvs,
+    }
+}
+
+fn axis(v: P3) -> String {
+    format!(
+        "{},{},{}",
+        fmt_g(v[0], 10),
+        fmt_g(v[1], 10),
+        fmt_g(v[2], 10)
+    )
+}
+
+fn triple(labels: [&str; 3], v: [f64; 3], suffix: &str) -> String {
+    format!(
+        "{} = {}, {} = {}, {} = {}{suffix}",
+        labels[0],
+        fmt_g(v[0], 10),
+        labels[1],
+        fmt_g(v[1], 10),
+        labels[2],
+        fmt_g(v[2], 10)
+    )
+}
+
+impl App {
+    fn unit_suffix(&self, power: &str) -> String {
+        let a = self.history.authority.as_ref().expect("ensured");
+        match unit_name(a.doc.units().0) {
+            "" => String::new(),
+            u if power.is_empty() => format!(" {u}"),
+            u => format!(" {u}{power}"),
+        }
+    }
+
+    /// AreaMoments of the objects, cumulative; one line per refused object, by name.
+    pub(super) fn area_moments_report(&self, ids: &[hd::Id]) -> String {
+        let mut parts = Vec::new();
+        let mut notes = Vec::new();
+        for id in ids {
+            let name = self.label_of(*id);
+            let part = match self.geometry_of(*id) {
+                Some(Geometry::Curve(c)) if closed(&c) => {
+                    am::planar_nurbs_area_moments(&curve_spec(&c))
+                        .map_err(|e| format!("not a closed planar curve ({})", e.message()))
+                }
+                Some(Geometry::Curve(_)) => Err("open curve".to_string()),
+                Some(Geometry::Mesh {
+                    vertices,
+                    triangles,
+                }) => {
+                    let t: Vec<[usize; 3]> =
+                        triangles.iter().map(|t| t.map(|k| k as usize)).collect();
+                    am::mesh_area_moments(&vertices, &t).map_err(|e| e.message().to_string())
+                }
+                Some(Geometry::Point(_) | Geometry::Annotation { .. }) | None => {
+                    Err("not a surface, polysurface, mesh or closed planar curve".to_string())
+                }
+                Some(_) => self
+                    .exact_shape(*id)
+                    .and_then(|b| exact_moments(&b, false))
+                    .map(|m| area_part(&m)),
+            };
+            match part {
+                Ok(p) => parts.push(p),
+                Err(e) => notes.push(format!("{name}: {e}")),
+            }
+        }
+        if parts.is_empty() {
+            return if notes.is_empty() {
+                "AreaMoments: nothing to measure".into()
+            } else {
+                notes.join("\n")
+            };
+        }
+        let m = match am::combine_area_moments(&parts) {
+            Ok(m) => m,
+            Err(e) => return format!("AreaMoments: {}", e.message()),
+        };
+        let (a, i) = (self.unit_suffix("^2"), self.unit_suffix("^4"));
+        let l = self.unit_suffix("");
+        let mut out = vec![
+            if parts.len() == 1 {
+                measured("Area", m.area, m.area_err) + &a
+            } else {
+                format!(
+                    "{}{a} for {} objects",
+                    measured("Cumulative Area", m.area, m.area_err),
+                    parts.len()
+                )
+            },
+            centroid_line("Area Centroid", m.centroid, m.centroid_err, ""),
+            format!(
+                "Area moments of inertia about the world axes: {}",
+                triple(["Ix", "Iy", "Iz"], m.world_moments, &i)
+            ),
+            format!(
+                "Area products of inertia about the world axes: {}",
+                triple(["Ixy", "Iyz", "Izx"], m.world_products, &i)
+            ),
+            format!(
+                "Area moments of inertia about the centroid: {}",
+                triple(["Ix", "Iy", "Iz"], m.centroid_moments, &i)
+            ),
+            format!(
+                "Area products of inertia about the centroid: {}",
+                triple(["Ixy", "Iyz", "Izx"], m.centroid_products, &i)
+            ),
+            format!(
+                "Polar moment about the centroid = {}{i}",
+                fmt_g(m.polar_moment, 10)
+            ),
+        ];
+        for k in 0..3 {
+            out.push(format!(
+                "Principal moment I{} = {}{i} along {}",
+                k + 1,
+                fmt_g(m.principal_moments[k], 10),
+                axis(m.principal_axes[k])
+            ));
+        }
+        out.push(format!(
+            "Radii of gyration about the world axes: {}",
+            triple(["Rx", "Ry", "Rz"], m.world_radii_of_gyration, &l)
+        ));
+        out.push(format!(
+            "Radii of gyration about the principal axes: {}",
+            triple(["R1", "R2", "R3"], m.principal_radii_of_gyration, &l)
+        ));
+        out.extend(notes);
+        out.join("\n")
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::super::tests::{app, typed};
+    use super::*;
+
+    pub(in crate::app) fn text(a: &App) -> String {
+        a.hud.cmd.transcript().join("\n")
+    }
+
+    /// The number after `label` on the newest transcript line holding `line`.
+    pub(in crate::app) fn value(a: &App, line: &str, label: &str) -> f64 {
+        let t = text(a);
+        let l = t
+            .lines()
+            .rev()
+            .find(|l| l.contains(line))
+            .unwrap_or_else(|| panic!("no {line:?} in {t}"));
+        let r = l[l.find(line).unwrap() + line.len()..]
+            .split_once(label)
+            .unwrap_or_else(|| panic!("no {label:?} in {l}"))
+            .1;
+        r.split(|c: char| !(c.is_ascii_digit() || "+-.e".contains(c)))
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap_or_else(|_| panic!("{l}"))
+    }
+
+    /// `v` is `w` to the 10 significant digits the readout prints.
+    pub(in crate::app) fn near(v: f64, w: f64) -> bool {
+        (v - w).abs() <= 1e-9 * w.abs().max(1e-3)
+    }
+
+    pub(in crate::app) fn undos(a: &App) -> usize {
+        a.history.authority.as_ref().unwrap().doc.undo_count()
+    }
+
+    pub(in crate::app) fn select_last(a: &mut App, n: usize) {
+        let k = a.scene.doc.objects.len() as u32;
+        a.scene.selected = (k - n as u32..k).collect();
+    }
+
+    /// The unit square about the world origin: Ix = Iy = 1/3, about its centroid 1/12; a
+    /// second square at x = 2..3 adds by the parallel-axis theorem; a circle's (exact
+    /// NURBS) centroidal moment is pi r^4 / 4. Nothing is added and no Undo is recorded.
+    #[test]
+    fn area_moments_closed_forms() {
+        let mut a = app();
+        typed(&mut a, "Rectangle\n0,0,0\n1,1,0\n");
+        select_last(&mut a, 1);
+        let (n, u) = (a.scene.doc.objects.len(), undos(&a));
+        typed(&mut a, "AreaMoments\n");
+        let world = "Area moments of inertia about the world axes:";
+        let cen = "Area moments of inertia about the centroid:";
+        assert!(near(value(&a, "Area = ", ""), 1.0), "{}", text(&a));
+        assert!(near(value(&a, world, "Ix = "), 1.0 / 3.0));
+        assert!(near(value(&a, world, "Iz = "), 2.0 / 3.0));
+        assert!(near(value(&a, cen, "Iy = "), 1.0 / 12.0));
+        assert_eq!((a.scene.doc.objects.len(), undos(&a)), (n, u));
+        typed(&mut a, "Rectangle\n2,0,0\n3,1,0\n");
+        select_last(&mut a, 2);
+        typed(&mut a, "AreaMoments\n");
+        assert!(text(&a).contains("for 2 objects"), "{}", text(&a));
+        // Iy about the world: 1/3 + (1/12 + 2.5^2) = 6.6667.
+        assert!(near(
+            value(&a, world, "Iy = "),
+            1.0 / 3.0 + 1.0 / 12.0 + 6.25
+        ));
+        assert!(near(value(&a, world, "Ix = "), 2.0 / 3.0));
+        typed(&mut a, "Circle\n0,0,0\n2\n");
+        select_last(&mut a, 1);
+        typed(&mut a, "AreaMoments\n");
+        let pi = std::f64::consts::PI;
+        assert!(
+            near(value(&a, cen, "Ix = "), pi * 16.0 / 4.0),
+            "{}",
+            text(&a)
+        );
+        typed(&mut a, "Line\n0,0,0\n1,0,0\n");
+        select_last(&mut a, 1);
+        typed(&mut a, "AreaMoments\n");
+        assert!(text(&a).ends_with(": open curve"), "{}", text(&a));
+    }
+
+    /// A box solid is measured by OCCT on its exact master: a 2x3x4 box's six faces have
+    /// area 52, centroid at the box centre, and (summing each face's own and shifted
+    /// moments) Ix = 493/3, Iz = 289/3 about it.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn area_moments_of_a_solid() {
+        let mut a = app();
+        typed(&mut a, "Box\n0,0,0\n2,3,0\n4\n");
+        select_last(&mut a, 1);
+        typed(&mut a, "AreaMoments\n");
+        let cen = "Area moments of inertia about the centroid:";
+        assert!(near(value(&a, "Area = ", ""), 52.0), "{}", text(&a));
+        assert!(
+            text(&a).contains("Area Centroid = 1,1.5,2 "),
+            "{}",
+            text(&a)
+        );
+        assert!(near(value(&a, cen, "Ix = "), 493.0 / 3.0), "{}", text(&a));
+        assert!(near(value(&a, cen, "Iz = "), 289.0 / 3.0), "{}", text(&a));
+    }
+}

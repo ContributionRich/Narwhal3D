@@ -55,6 +55,7 @@ mod layers_edit;
 mod library;
 mod measure;
 mod meshcmds;
+mod moments;
 mod nzcmds;
 mod objcmds;
 mod parts;
@@ -721,7 +722,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 137] = [
+pub const HOST_RUN_COMMANDS: [&str; 138] = [
     "Options",
     "Help",
     "Text",
@@ -767,6 +768,7 @@ pub const HOST_RUN_COMMANDS: [&str; 137] = [
     "Volume",
     "AreaCentroid",
     "VolumeCentroid",
+    "AreaMoments",
     "BoundingBox",
     "Distance",
     "Angle",

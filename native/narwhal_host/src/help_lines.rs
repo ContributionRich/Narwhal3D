@@ -10,6 +10,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("Arc", "Draw an arc. Pick the center, the start point, then the end point or type an angle."),
     ("Area", "Report the area enclosed by curves, or the surface area."),
     ("AreaCentroid", "Place a point at the area centroid of surfaces, polysurfaces or closed planar curves."),
+    ("AreaMoments", "Report the area moments of inertia, principal moments and radii of gyration of surfaces, polysurfaces, meshes or closed planar curves."),
     ("Array", "Rectangular array of selected objects: X, Y, Z counts and spacings."),
     ("ArrayLinear", "Linear array of selected objects along a reference vector."),
     ("ArrayPolar", "Polar array of selected objects about the CPlane normal."),
