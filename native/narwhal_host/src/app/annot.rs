@@ -23,6 +23,7 @@ pub(super) enum Kind {
     DimAngle,
     DimCurveLength,
     DimArea,
+    DimRotated,
 }
 
 /// A running annotation command.
@@ -40,9 +41,13 @@ pub(super) struct Pending {
     value: Option<String>,
     /// DimArea: the picked object.
     target: Option<narwhal_host_document::Id>,
+    /// DimRotated: the rotation angle (degrees, ccw from the CPlane x axis) once known,
+    /// and the direction points picked instead of typing it.
+    angle: Option<f64>,
+    direction: Vec<P3>,
 }
 
-const NAMES: [(&str, Kind); 9] = [
+const NAMES: [(&str, Kind); 10] = [
     ("Text", Kind::Text),
     ("Leader", Kind::Leader),
     ("Dim", Kind::Dim),
@@ -52,6 +57,7 @@ const NAMES: [(&str, Kind); 9] = [
     ("DimAngle", Kind::DimAngle),
     ("DimCurveLength", Kind::DimCurveLength),
     ("DimArea", Kind::DimArea),
+    ("DimRotated", Kind::DimRotated),
 ];
 
 fn quiet() -> Changed {
@@ -137,6 +143,8 @@ impl App {
             leader: kind == Kind::DimCurveLength,
             value: None,
             target: None,
+            angle: None,
+            direction: Vec::new(),
         });
         // A preselected object answers DimArea's first prompt.
         if kind == Kind::DimArea {
@@ -199,6 +207,12 @@ impl App {
                 "Select closed planar curve, surface, polysurface or mesh for area ( Type=Text ):"
             }
             (Kind::DimArea, _) => "Text location:",
+            (Kind::DimRotated, _) if p.angle.is_none() && p.direction.is_empty() => {
+                "Rotation angle <0> ( or pick two points for the direction ):"
+            }
+            (Kind::DimRotated, _) if p.angle.is_none() => "Second point of the direction:",
+            (Kind::DimRotated, _) if n == 0 => "First dimension point:",
+            (Kind::DimRotated, _) if n == 1 => "Second dimension point:",
             _ => "Dimension location:",
         };
         self.sync();
@@ -275,6 +289,34 @@ impl App {
         if p.text || wants_curve {
             return quiet();
         }
+        if p.kind == Kind::DimRotated && p.angle.is_none() {
+            p.direction.push(q);
+            if let [a, b] = p.direction[..] {
+                // The direction's angle in the CPlane (pure_core dim_rotated).
+                let [o, x, y, _] = p.plane;
+                let plane = narwhal_pure_core::dim_rotated::CPlane::new(o, x, y);
+                let d = plane.and_then(|c| {
+                    narwhal_pure_core::dim_rotated::resolve_direction(
+                        &c,
+                        narwhal_pure_core::dim_rotated::DirectionInput::TwoPoints {
+                            start: a,
+                            end: b,
+                        },
+                    )
+                });
+                match d {
+                    Ok(d) => p.angle = Some(d.angle_deg),
+                    Err(_) => {
+                        p.direction.clear();
+                        self.hud
+                            .cmd
+                            .message("The direction points must differ in the CPlane".to_string());
+                    }
+                }
+            }
+            self.ask_annotation();
+            return quiet();
+        }
         p.points.push(q);
         let n = p.points.len();
         let done = match p.kind {
@@ -284,7 +326,7 @@ impl App {
             }
             Kind::Leader => false,
             Kind::DimCurveLength | Kind::DimArea => !p.leader,
-            Kind::Dim | Kind::DimAligned => n == 3,
+            Kind::Dim | Kind::DimAligned | Kind::DimRotated => n == 3,
             _ => true,
         };
         if done {
@@ -304,6 +346,20 @@ impl App {
                 return self.annotation_cancel();
             }
             return self.annotation_finish(Some(line.to_string()));
+        }
+        if p.kind == Kind::DimRotated && p.angle.is_none() && p.direction.is_empty() {
+            let t = line.trim();
+            // OURS: Enter takes the default 0.
+            let v = if t.is_empty() {
+                Some(0.0)
+            } else {
+                t.parse::<f64>().ok()
+            };
+            if let Some(v) = v.filter(|v| v.is_finite()) {
+                p.angle = Some(v);
+                self.ask_annotation();
+                return quiet();
+            }
         }
         if p.kind == Kind::DimArea && p.value.is_none() {
             let t = line.trim().to_ascii_lowercase().replace(' ', "");
@@ -421,6 +477,28 @@ impl App {
                     let q = [centre, on, pts[0], pts[0]];
                     a.step("Dimension", |tx| {
                         tx.add_dimension(kind, &q, &plane_at(centre))
+                    })
+                    .map(|_| "Created dimension".into())
+                }
+                Kind::DimRotated => {
+                    // A linear dimension measured along the CPlane x axis turned by the
+                    // angle: its plane's x axis IS the rotated direction.
+                    let r = p.angle.unwrap_or(0.0).to_radians();
+                    let (c, s) = (r.cos(), r.sin());
+                    let xr = [0, 1, 2].map(|i| c * x[i] + s * y[i]);
+                    let yr = [0, 1, 2].map(|i| c * y[i] - s * x[i]);
+                    let along = dot(sub(pts[1], pts[0]), xr).abs();
+                    if along <= 1e-12 * (1.0 + dot(sub(pts[1], pts[0]), sub(pts[1], pts[0]))) {
+                        return Err("refused: the points do not differ along the direction".into());
+                    }
+                    let plane = AnnotationPlane {
+                        origin: o,
+                        x_axis: xr,
+                        y_axis: yr,
+                    };
+                    let q = [pts[0], pts[1], pts[2], pts[2]];
+                    a.step("Dimension", |tx| {
+                        tx.add_dimension(DimensionKind::Linear, &q, &plane)
                     })
                     .map(|_| "Created dimension".into())
                 }
@@ -845,5 +923,53 @@ mod tests {
         );
         a.key(narwhal_ui_core::routing::Key::Esc, 0, "");
         assert_eq!(undos(&a), n + 2, "the Line, nothing more");
+    }
+
+    /// DimRotated: (0,0)-(10,0) at 60 degrees measures 10 cos 60 = 5 along the turned
+    /// direction, which is the saved dimension plane's x axis; two picked direction
+    /// points give the same angle; points that do not differ along it are refused.
+    #[test]
+    fn dim_rotated() {
+        let mut a = app();
+        let n = undos(&a);
+        typed(&mut a, "DimRotated\n");
+        assert!(last(&a).starts_with("Rotation angle <0>"), "{}", last(&a));
+        typed(&mut a, "60\n0,0,0\n10,0,0\n5,5,0\n");
+        assert_eq!(undos(&a), n + 1, "{:?}", a.hud.cmd.transcript());
+        let id = newest(&a);
+        let i = info(&a, id);
+        assert_eq!(i.kind, K::Dimension(DimensionKind::Linear));
+        assert!((i.measurement - 5.0).abs() < 1e-9, "{}", i.measurement);
+        let (c, s) = (60f64.to_radians().cos(), 60f64.to_radians().sin());
+        let xa = i.plane.x_axis;
+        assert!(
+            (xa[0] - c).abs() < 1e-12 && (xa[1] - s).abs() < 1e-12,
+            "{xa:?}"
+        );
+        // Saved and reopened: the same value and angle.
+        let dir = std::env::temp_dir().join(format!("nw-drot-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("d.3dm");
+        let doc = &mut a.history.authority.as_mut().unwrap().doc;
+        doc.save_3dm_copy(&path).unwrap();
+        let back = narwhal_host_document::Document::open_3dm(&path).unwrap();
+        let j = back.annotation_info(id).unwrap();
+        assert!((j.measurement - 5.0).abs() < 1e-9, "{}", j.measurement);
+        assert!((j.plane.x_axis[0] - c).abs() < 1e-9 && (j.plane.x_axis[1] - s).abs() < 1e-9);
+        std::fs::remove_dir_all(&dir).ok();
+        // The direction picked as two points: 45 degrees; (0,0)-(4,0) measures 4 cos 45.
+        typed(&mut a, "DimRotated\n0,0,0\n1,1,0\n");
+        assert_eq!(last(&a), "First dimension point:");
+        typed(&mut a, "0,0,0\n4,0,0\n2,3,0\n");
+        let i = info(&a, newest(&a));
+        assert!(
+            (i.measurement - 4.0 * 0.5f64.sqrt()).abs() < 1e-9,
+            "{}",
+            i.measurement
+        );
+        // (0,0)-(0,3) at 0 degrees has no extent along the direction.
+        typed(&mut a, "DimRotated\n\n0,0,0\n0,3,0\n1,1,0\n");
+        assert_eq!(undos(&a), n + 2);
+        assert!(last(&a).starts_with("refused"), "{}", last(&a));
     }
 }
