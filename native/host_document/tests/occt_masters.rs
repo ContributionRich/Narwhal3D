@@ -4,7 +4,7 @@
 mod common;
 use common::{require_opennurbs, Scratch};
 use narwhal_host_document::{
-    geometry_core_available, geometry_facts, Document, Id, Master, DOCUMENT_FORM_KEY,
+    build, geometry_core_available, geometry_facts, Document, Id, Master, DOCUMENT_FORM_KEY,
     MASTER_DIGEST_KEY, MASTER_KEY, RECIPE_KEY, REPRESENTATION_KEY,
 };
 use serde_json::Value;
@@ -735,4 +735,116 @@ fn recovery_retains_exact_archives_masters_recipes_and_live_history() {
     );
     assert!(recovered.is_modified());
     coherent(&recovered, oid(5));
+}
+
+fn exact_faces(geometry: Arc<[u8]>) -> Master {
+    let mut doc = Document::new().unwrap();
+    let layer = doc.layers()[0].id;
+    let o = doc.new_object(geometry, layer).unwrap();
+    let mut tx = doc.begin("Add");
+    let id = tx.add_object(o).unwrap();
+    tx.commit();
+    doc.exact_master(id).unwrap()
+}
+
+#[test]
+fn bare_opennurbs_box_imports_as_six_exact_planes() {
+    if !ready() {
+        return;
+    }
+    // an oblique parallelepiped: every face planar, none axis-aligned
+    let c = [
+        [0.0, 0.0, 0.0],
+        [2.0, 0.5, 0.0],
+        [2.5, 3.5, 0.0],
+        [0.5, 3.0, 0.0],
+        [0.25, 0.5, 4.0],
+        [2.25, 1.0, 4.0],
+        [2.75, 4.0, 4.0],
+        [0.75, 3.5, 4.0],
+    ];
+    let m = exact_faces(build::brep_box(c).unwrap());
+    assert_eq!(m.summary["face_types"], serde_json::json!({"PLANE": 6}));
+    assert_eq!(m.summary["airtight"], Value::Bool(true));
+    // base parallelogram area |(2,0.5) x (0.5,3)| = 5.75, height 4
+    let v = m.summary["volume"].as_f64().unwrap();
+    assert!((v - 23.0).abs() < 1e-9, "volume {v}");
+}
+
+#[test]
+fn curved_bilinear_face_stays_exact_nurbs() {
+    if !ready() {
+        return;
+    }
+    let patch = |z11: f64| {
+        let cv = [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, z11];
+        let s = build::nurbs_surface(false, [2, 2], [2, 2], &cv, &[0.0, 1.0], &[0.0, 1.0]).unwrap();
+        exact_faces(build::brep_from_surface(&s).unwrap()).summary["face_types"].clone()
+    };
+    assert_eq!(
+        patch(0.0),
+        serde_json::json!({"PLANE": 1}),
+        "a flat patch is its plane"
+    );
+    assert_eq!(
+        patch(1e-3),
+        serde_json::json!({"BSPLINE": 1}),
+        "a twisted patch is never flattened"
+    );
+}
+
+#[test]
+fn trimmed_plane_faces_import_as_exact_planes() {
+    if !ready() {
+        return;
+    }
+    // ON_PlaneSurface caps (NHF plane kind) trimmed by a square and a rational circle
+    let square = build::nurbs_curve(
+        3,
+        false,
+        2,
+        5,
+        &[
+            0.0, 0.0, 0.0, 10.0, 0.0, 0.0, 10.0, 10.0, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0, 0.0,
+        ],
+        &[0.0, 1.0, 2.0, 3.0, 4.0],
+    )
+    .unwrap();
+    let w = std::f64::consts::FRAC_1_SQRT_2;
+    let (cx, cy, r) = (6.0, 4.0, 2.0);
+    let mut cv = Vec::new();
+    for (i, (x, y)) in [
+        (1.0, 0.0),
+        (1.0, 1.0),
+        (0.0, 1.0),
+        (-1.0, 1.0),
+        (-1.0, 0.0),
+        (-1.0, -1.0),
+        (0.0, -1.0),
+        (1.0, -1.0),
+        (1.0, 0.0),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let wt = if i % 2 == 1 { w } else { 1.0 };
+        cv.extend_from_slice(&[(cx + r * x) * wt, (cy + r * y) * wt, 0.0, wt]);
+    }
+    let circle = build::nurbs_curve(
+        3,
+        true,
+        3,
+        9,
+        &cv,
+        &[0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0],
+    )
+    .unwrap();
+    let m = exact_faces(build::extrusion(&square, &[&circle], 3.0).unwrap());
+    let faces = &m.summary["face_types"];
+    assert_eq!(m.summary["airtight"], Value::Bool(true));
+    // the hole's side stays its exact NURBS surface: only planes become planes
+    assert_eq!(faces, &serde_json::json!({"BSPLINE": 1, "PLANE": 6}));
+    let v = m.summary["volume"].as_f64().unwrap();
+    let want = (100.0 - std::f64::consts::PI * r * r) * 3.0;
+    assert!(((v - want) / want).abs() < 1e-9, "volume {v} vs {want}");
 }

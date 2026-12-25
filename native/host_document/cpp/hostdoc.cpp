@@ -1077,6 +1077,18 @@ Bytes brep_nhf(const ON_Brep& b, bool topo = false) {
             swap = rev->m_bTransposed;
             us = rev->m_angle.Length() / rev->m_t.Length();
             u0 = rev->m_angle[0] - rev->m_t[0] * us;
+        } else if (const ON_PlaneSurface* ps = ON_PlaneSurface::Cast(srf)) {
+            // kind 3: the exact affine plane P(u, v) = O + u a + v b of the face's own
+            // parameters (ON_PlaneSurface maps its domain onto its extents linearly)
+            const ON_Interval d0 = ps->Domain(0), d1 = ps->Domain(1);
+            const ON_Interval e0 = ps->Extents(0), e1 = ps->Extents(1);
+            if (d0.Length() == 0.0 || d1.Length() == 0.0) throw std::runtime_error("a plane face with an empty domain");
+            const double sx = e0.Length() / d0.Length(), sy = e1.Length() / d1.Length();
+            const ON_Plane& pl = ps->m_plane;
+            const ON_3dPoint org = pl.PointAt(e0[0] - d0[0] * sx, e1[0] - d1[0] * sy);
+            const ON_3dVector a = pl.xaxis * sx, bv = pl.yaxis * sy;
+            o.u8(3);
+            for (double v : {org.x, org.y, org.z, a.x, a.y, a.z, bv.x, bv.y, bv.z}) o.f64(v);
         } else {
             ON_NurbsSurface ns;
             if (srf->GetNurbForm(ns) != 1)
