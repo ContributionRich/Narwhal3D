@@ -651,6 +651,11 @@ pub struct Object {
     pub master: Option<Master>,
 }
 
+/// An exact master's document object made off the UI thread
+/// ([`Document::prepare_master_object`]); [`Document::place_prepared`] puts it on a layer.
+#[derive(Clone, Debug)]
+pub struct PreparedObject(Object);
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layer {
     pub id: Id,
@@ -1274,6 +1279,39 @@ impl Document {
         recipe: Option<&str>,
         exact: bool,
     ) -> Result<(Object, Option<String>)> {
+        let made = Self::master_object_of(master, layer, recipe, exact)?;
+        if self.layer(layer).is_none() {
+            return Err(Error::new("no such layer"));
+        }
+        Ok(made)
+    }
+
+    /// [`Self::object_from_master`]'s work, which needs no document: a WORKER prepares a
+    /// result object with it (MEASURED kk union: ~0.76 s of exact document form) and the
+    /// UI thread only puts it on a layer ([`Self::place_prepared`]). The same object
+    /// `object_from_master` makes, but for its fresh id and master key.
+    pub fn prepare_master_object(master: Master, recipe: Option<&str>) -> Result<PreparedObject> {
+        Ok(PreparedObject(
+            Self::master_object_of(master, Id::NIL, recipe, true)?.0,
+        ))
+    }
+
+    /// A [`Self::prepare_master_object`] object on `layer` of this document.
+    pub fn place_prepared(&self, p: PreparedObject, layer: Id) -> Result<Object> {
+        if self.layer(layer).is_none() {
+            return Err(Error::new("no such layer"));
+        }
+        let mut object = p.0;
+        object.attributes.layer = layer;
+        Ok(object)
+    }
+
+    fn master_object_of(
+        master: Master,
+        layer: Id,
+        recipe: Option<&str>,
+        exact: bool,
+    ) -> Result<(Object, Option<String>)> {
         let (mut bytes, reason) = document_form_of(&master.bintools, exact)?;
         let key = format!("m-{}", Id::new_random().to_uuid_string().replace('-', ""));
         bytes = ffi::set_user_string(&bytes, MASTER_KEY, Some(&key))?.into();
@@ -1281,7 +1319,7 @@ impl Document {
         if let Some(recipe) = recipe {
             bytes = ffi::set_user_string(&bytes, RECIPE_KEY, Some(recipe))?.into();
         }
-        let mut object = self.new_object(bytes, layer)?;
+        let mut object = Self::object_of(bytes, layer)?;
         object.master = Some(master);
         Ok((object, reason))
     }
@@ -1290,6 +1328,10 @@ impl Document {
         if self.layer(layer).is_none() {
             return Err(Error::new("no such layer"));
         }
+        Self::object_of(geometry, layer)
+    }
+
+    fn object_of(geometry: Arc<[u8]>, layer: Id) -> Result<Object> {
         let info = codec::parse_geometry_info(&ffi::geometry_info(&geometry)?)?;
         Ok(Object {
             id: Id::new_random(),

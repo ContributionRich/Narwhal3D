@@ -275,6 +275,11 @@ impl App {
     /// step, or repeats the last command when idle. On a viewport title it opens the
     /// title menu instead (MEASURED, see `viewmenu`).
     pub fn right_click(&mut self) -> Changed {
+        // A Boolean computing on its worker: the right click (Enter) waits for it.
+        if let Some(job) = self.boolean_job.as_mut() {
+            job.held.push(super::boolean_bg::Held::RightClick);
+            return Changed::default();
+        }
         if let Some(c) = self.status_gumball_menu() {
             return c;
         }

@@ -60,6 +60,10 @@ pub struct Authority {
     pub pending_attrs: std::collections::VecDeque<NewAttrs>,
     /// New groups made by the next edit (indexed by [`NewAttrs::group`]), same Undo step.
     pub pending_groups: Vec<String>,
+    /// Solids the next edit ADDS whose document objects a worker already made
+    /// ([`prepare_solid`]): taken by their exact source instead of replaying and
+    /// measuring here (the background Boolean).
+    pub prepared_solids: Vec<(crate::exact::Source, hd::PreparedObject)>,
     /// The Undo name of plain edits (the running command's; empty: "Edit").
     pub edit_label: String,
 }
@@ -149,6 +153,7 @@ impl Authority {
             pending_edits: Vec::new(),
             pending_attrs: Default::default(),
             pending_groups: Vec::new(),
+            prepared_solids: Vec::new(),
             edit_label: String::new(),
             suggested: None,
         })
@@ -224,6 +229,7 @@ impl Authority {
                 pending_edits: Vec::new(),
                 pending_attrs: Default::default(),
                 pending_groups: Vec::new(),
+                prepared_solids: Vec::new(),
                 edit_label: String::new(),
                 suggested: (!is_narwhal(path)).then(|| path.with_extension("narwhal")),
             },
@@ -244,6 +250,7 @@ impl Authority {
             pending_edits: Vec::new(),
             pending_attrs: Default::default(),
             pending_groups: Vec::new(),
+            prepared_solids: Vec::new(),
             edit_label: String::new(),
             suggested: None,
         }
@@ -543,6 +550,23 @@ impl Authority {
     /// A new document object for an exact OCCT solid: the master is the replayed recipe
     /// (or the given BinTools bytes), measured by OCCT; host_document builds the app's
     /// triangulated proxy and tags it, and keeps the recipe so it replays and composes.
+    /// [`Authority::master_object`]'s heavy half for a WORKER: the exact source replayed
+    /// (a recipe) and measured into a master, and its document object made, all as
+    /// `master_object` makes them; the commit takes it from [`Authority::prepared_solids`].
+    pub fn prepare_solid(source: &crate::exact::Source) -> Result<hd::PreparedObject, String> {
+        let (bytes, recipe) = match source {
+            crate::exact::Source::Recipe(json) => {
+                (crate::exact::replay(json)?, Some(json.as_str()))
+            }
+            crate::exact::Source::Master(b) => (b.clone(), None),
+        };
+        let master = hd::Master::measure(bytes.into()).map_err(err)?;
+        if let Some(r) = recipe {
+            rebuilds_seen(r, &master, Some(true));
+        }
+        hd::Document::prepare_master_object(master, recipe).map_err(err)
+    }
+
     pub fn master_object(
         &self,
         source: &crate::exact::Source,
@@ -572,6 +596,7 @@ impl Authority {
         let mut edits = std::mem::take(&mut self.pending_edits);
         let mut attrs = std::mem::take(&mut self.pending_attrs);
         let groups = std::mem::take(&mut self.pending_groups);
+        let mut prepared = std::mem::take(&mut self.prepared_solids);
         let layer = self.layer()?;
         let mut objects = Vec::new();
         for o in added {
@@ -617,7 +642,13 @@ impl Authority {
                     let Geometry::Solid(source) = &o.geometry else {
                         unreachable!()
                     };
-                    self.master_object(source, layer)?
+                    match prepared.iter().position(|(s, _)| s == source) {
+                        Some(k) => {
+                            let p = prepared.swap_remove(k).1;
+                            self.doc.place_prepared(p, layer).map_err(err)?
+                        }
+                        None => self.master_object(source, layer)?,
+                    }
                 }
                 // The same object edited in place (control points, Flip...): its new
                 // exact geometry with ALL its attributes (name, layer, colour, groups).
@@ -1592,10 +1623,25 @@ pub fn layer_shown(doc: &hd::Document, mut id: hd::Id) -> bool {
 /// [`crate::exact::rebuilds`], remembered per (master digest, recipe) so the replay runs
 /// once per change, not on every decode. Bounded: cleared past 4096 entries.
 fn rebuilds_cached(recipe: &str, m: &hd::Master) -> bool {
+    rebuilds_seen(recipe, m, None)
+}
+
+/// [`rebuilds_cached`]; `known`: the answer is already known (a master just replayed
+/// from this very recipe rebuilds it by construction) and is only recorded.
+fn rebuilds_seen(recipe: &str, m: &hd::Master, known: Option<bool>) -> bool {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
     type Seen = HashMap<([u8; 32], String), bool>;
     static SEEN: OnceLock<Mutex<Seen>> = OnceLock::new();
+    if let Some(v) = known {
+        if let Ok(mut g) = SEEN.get_or_init(Default::default).lock() {
+            if g.len() >= 4096 {
+                g.clear();
+            }
+            g.insert((m.sha256, recipe.to_string()), v);
+        }
+        return v;
+    }
     let key = (m.sha256, recipe.to_string());
     let seen = SEEN.get_or_init(Default::default);
     if let Some(&v) = seen.lock().ok().and_then(|g| g.get(&key).copied()).as_ref() {

@@ -652,6 +652,7 @@ pub fn tessellate(_id: &str, _source: &Source, _units_per_pixel: f64) -> Result<
 thread_local! {
     static TESSELLATIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static MEASURES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static BOOLEANS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 fn count_tessellation() {
@@ -668,6 +669,12 @@ fn count_measure() {
 /// check that a selection change measures nothing on the UI thread.
 pub fn measures_on_this_thread() -> u64 {
     MEASURES.with(|c| c.get())
+}
+
+/// How many exact Booleans ([`boolean`]) were composed or run on THIS thread: the
+/// regression check that a live session's Boolean runs on its worker.
+pub fn booleans_on_this_thread() -> u64 {
+    BOOLEANS.with(|c| c.get())
 }
 
 /// A solid's exact facts the UI reads on every selection change (OURS: kept with its
@@ -1268,6 +1275,7 @@ pub fn transform(source: &Source, t: &[f64; 16]) -> Result<Source, String> {
 /// bytes (`native_master`), is replayed by OCCT NOW and the result is a master: the solid
 /// had no recipe, so its result gets none either.
 pub fn boolean(op: &str, operands: &[&Source]) -> Result<Source, String> {
+    BOOLEANS.with(|c| c.set(c.get() + 1));
     let masters = operands.iter().any(|s| matches!(s, Source::Master(_)));
     let mut tree: Option<serde_json::Value> = None;
     for s in operands {

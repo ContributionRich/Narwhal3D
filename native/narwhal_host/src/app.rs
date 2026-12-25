@@ -47,6 +47,9 @@ mod gumball_menu;
 mod gumball_object_frame;
 mod input;
 pub use input::{DividerDrag, PointerShape, DIVIDER_GRAB_PX, MIN_VIEW_PX};
+mod boolean_bg;
+#[cfg(all(test, feature = "exact"))]
+mod boolean_bg_tests;
 mod help_options;
 mod insert;
 mod intersect;
@@ -275,6 +278,11 @@ pub struct App {
     /// Library inserts read and placed on a worker (the drop never measures on the UI
     /// thread); committed in order by `library_jobs_poll`.
     library_jobs: std::collections::VecDeque<library::LibraryJob>,
+    /// Exact Booleans run on a worker thread (the live window sets it; tests and headless
+    /// runs compute them synchronously).
+    pub background_booleans: bool,
+    /// The Boolean computing on its worker ([`App::exact_jobs_poll`] commits it).
+    boolean_job: Option<boolean_bg::BooleanJob>,
     library_ui: library::LibUi,
     /// Library thumbnails registered with the painter: thumbnail path -> image id.
     library_thumbs: std::collections::BTreeMap<String, u32>,
@@ -1551,6 +1559,8 @@ impl App {
             last_issue_url: None,
             library_drag: None,
             library_jobs: Default::default(),
+            background_booleans: false,
+            boolean_job: None,
             library_ui: Default::default(),
             library_thumbs: Default::default(),
             background_saves: false,
@@ -1777,6 +1787,10 @@ impl App {
     /// Pointer or Escape input for the chrome. `None` when the chrome is off or the
     /// input is not its own (the viewport takes it).
     pub fn chrome_input(&mut self, input: ChromeInput) -> Option<Changed> {
+        // A Boolean computing on its worker: panel presses wait (wheel and hover do not).
+        if self.boolean_job.is_some() && matches!(input, ChromeInput::PointerDown { .. }) {
+            return Some(Changed::default());
+        }
         let pointer = match input {
             ChromeInput::PointerDown { x, y, .. } => Some([x, y]),
             _ => None,
@@ -3967,45 +3981,12 @@ impl App {
                 targets,
                 delete,
             } => {
-                let operands = History::geometry_of(doc, &names);
-                let mut sources = Vec::new();
-                for (g, _) in &operands {
-                    match g {
-                        Geometry::Solid(s) => sources.push(s),
-                        _ => {
-                            return Err("only exact OCCT solids can be combined in the native \
-                                        host yet (openNURBS breps are not converted)"
-                                .into())
-                        }
-                    }
-                }
-                if sources.len() != names.len() {
-                    return Err("an operand is no longer in the document".into());
-                }
-                // DIFFERENCE: each target minus every cutter, one result per target.
-                let groups: Vec<Vec<&crate::exact::Source>> = if op == "DIFFERENCE" {
-                    sources[..targets]
-                        .iter()
-                        .map(|t| {
-                            std::iter::once(*t)
-                                .chain(sources[targets..].iter().copied())
-                                .collect()
-                        })
-                        .collect()
-                } else {
-                    vec![sources.clone()]
-                };
-                let mut results = Vec::new();
-                for g in groups {
-                    let s = crate::exact::boolean(op, &g)?;
-                    // Replay it now: an empty or failed result refuses, nothing changes.
-                    let d = crate::exact::tessellate("boolean", &s, 1.0)?;
-                    if d.faces.is_empty() {
-                        return Err("the Boolean result is empty".into());
-                    }
-                    results.push(Geometry::Solid(s));
-                }
-                let color = operands.first().map_or(crate::edit::DEFAULT_COLOR, |o| o.1);
+                // The same operands and results the background job computes (boolean_bg).
+                let (groups, color) = boolean_bg::boolean_operands(doc, op, &names, targets)?;
+                let results = boolean_bg::boolean_results(op, &groups)?
+                    .into_iter()
+                    .map(Geometry::Solid)
+                    .collect();
                 let made = h.replace(doc, &delete, results, color)?;
                 Ok((made.join(", "), true))
             }
@@ -4318,6 +4299,15 @@ impl App {
             self.hud.cmd.message(m);
         }
         if let Some(effect) = step.effect {
+            // A live session computes an exact Boolean on a worker; the command stays
+            // running until exact_jobs_poll commits (or Esc discards) it.
+            let effect = match self.start_boolean_job(effect) {
+                Ok(c) => {
+                    changed.redraw |= c.redraw;
+                    return changed;
+                }
+                Err(effect) => effect,
+            };
             let before: Vec<[u8; 16]> = self.scene.doc.objects.iter().map(|o| o.id).collect();
             // MEASURED (parity transform/rotate_mouse/03): Move / Rotate / Scale in place
             // leave the moved objects selected (yellow edges and the Gumball stay).
@@ -5735,6 +5725,9 @@ impl App {
     }
 
     fn key_event(&mut self, key: Key, mods: u32, text: &str) -> Changed {
+        if let Some(c) = self.boolean_job_key(key, mods, text) {
+            return c;
+        }
         if let Some(c) = self.dialog_key(key, mods, text) {
             return c;
         }
@@ -6415,6 +6408,9 @@ impl App {
 
     /// Left click at frame pixel (x, y).
     pub fn click(&mut self, x: f64, y: f64) -> Changed {
+        if self.boolean_job.is_some() {
+            return Changed::default();
+        }
         self.click_with(x, y, false, false)
     }
 
@@ -6655,6 +6651,9 @@ impl App {
     /// Left click (press and release in place) with Shift (add to selection) / Ctrl
     /// (remove from selection).
     pub fn click_with(&mut self, x: f64, y: f64, shift: bool, ctrl: bool) -> Changed {
+        if self.boolean_job.is_some() {
+            return Changed::default();
+        }
         let mut c = self.press_with(x, y, shift, ctrl);
         let r = self.release(x, y);
         c.redraw |= r.redraw;
@@ -6666,6 +6665,11 @@ impl App {
     /// however the hand moved; Alt forces the rectangle; within 3 px is a click) or a
     /// window (left to right) / crossing (right to left) rectangle.
     pub fn release(&mut self, x: f64, y: f64) -> Changed {
+        if let Some(job) = self.boolean_job.as_mut() {
+            if std::mem::take(&mut job.swallowed_press) {
+                return Changed::default();
+            }
+        }
         if self.hud.cmd.pointer_dragging() {
             self.hud.command_pointer(x, y, self.height, true);
             self.hud.cmd.pointer_release();
@@ -6905,6 +6909,11 @@ impl App {
     }
 
     pub fn press_with(&mut self, x: f64, y: f64, shift: bool, ctrl: bool) -> Changed {
+        // A Boolean computing on its worker: no pick or panel press meanwhile.
+        if let Some(job) = self.boolean_job.as_mut() {
+            job.swallowed_press = true;
+            return Changed::default();
+        }
         // One press is one QA console event (a Box height pick is re-echoed as the
         // box's top corner once the command resolves it: log only that).
         self.hud.cmd.qa_hold();

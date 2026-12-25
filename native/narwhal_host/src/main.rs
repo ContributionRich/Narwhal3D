@@ -847,6 +847,9 @@ mod window {
             // A menu row's tooltip after Blender's delay.
             let c = self.app.menu_tip_tick(Instant::now());
             self.apply(c);
+            // A Boolean computed on its worker is committed here (one Undo step).
+            let c = self.app.exact_jobs_poll();
+            self.apply(c);
             // A Library insert placed on its worker is committed here (one Undo step).
             let c = self.app.library_jobs_poll();
             self.apply(c);
@@ -864,7 +867,10 @@ mod window {
                     Instant::now() + std::time::Duration::from_millis(16),
                 ));
             }
-            if self.app.library_animating() || self.app.library_inserting() {
+            if self.app.library_animating()
+                || self.app.library_inserting()
+                || self.app.exact_job_running()
+            {
                 // The hover fade steps at 1/60 s (ui_core HOVER_TICK_INTERVAL_S).
                 el.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(
                     Instant::now() + std::time::Duration::from_millis(16),
@@ -1289,6 +1295,8 @@ mod window {
             app.autosave_settings = Some(settings);
             // D13: Save writes on a worker thread (today's save_queue.install).
             app.background_saves = true;
+            // Exact Booleans compute on a worker thread; the window keeps drawing.
+            app.background_booleans = true;
             match narwhal_host::prefs::path() {
                 Ok(path) => app.load_prefs(path),
                 Err(e) => eprintln!("narwhal-host: {e}"),
