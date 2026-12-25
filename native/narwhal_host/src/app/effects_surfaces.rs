@@ -1799,11 +1799,26 @@ mod tests {
     }
 }
 
-/// Whether `name` is a one-face surface the Gumball's extrude dots can extrude
-/// (MEASURED ui.py `_extrude_handle_available`: curves and one-face surfaces).
-pub(super) fn is_one_face_surface(doc: &Document, name: &str) -> bool {
-    recipe_named(doc, name)
-        .is_ok_and(|a| face_normal(&a).is_some() || exact_face_count(&a) == Some(1))
+/// Whether `name` is a surface the Gumball's extrude dots can extrude (MEASURED ui.py
+/// `_extrude_handle_available`: one-face surfaces, and any brep that is not a closed
+/// solid -- an open polysurface extrudes through `polysurface_extrusion`).
+pub(super) fn is_extrudable_surface(doc: &Document, name: &str) -> bool {
+    recipe_named(doc, name).is_ok_and(|a| {
+        face_normal(&a).is_some()
+            || exact_face_and_airtight(&a).is_some_and(|(n, closed)| n == 1 || (n > 1 && !closed))
+    })
+}
+
+/// The face count and airtightness of a recipe's exact shape (None: cannot be built here).
+#[cfg(feature = "exact")]
+fn exact_face_and_airtight(a: &Value) -> Option<(u64, bool)> {
+    let s = crate::exact::Source::Recipe(a.to_string());
+    let b = crate::exact::brep_bytes(&s).ok()?;
+    inspect_brep(&b).ok().map(|i| (i.face_count, i.airtight == 1))
+}
+#[cfg(not(feature = "exact"))]
+fn exact_face_and_airtight(_: &Value) -> Option<(u64, bool)> {
+    None
 }
 
 /// A surface operand's recipe and its exact plane normal (None: not one planar face).

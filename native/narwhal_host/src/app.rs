@@ -7890,8 +7890,8 @@ impl App {
         Some(w)
     }
 
-    /// MEASURED ui.py `_extrude_handle_available`: the Extrude dots show for curves and
-    /// one-face (planar) surfaces -- never for a polysurface, a solid, a point or a mesh,
+    /// MEASURED ui.py `_extrude_handle_available`: the Extrude dots show for curves,
+    /// one-face surfaces and open polysurfaces -- never for a closed solid, a point or a mesh,
     /// nor for grips or sub-object picks (picked faces: not in the native host yet).
     fn gumball_extrude_available(&self) -> bool {
         let doc = &self.scene.doc;
@@ -7906,7 +7906,7 @@ impl App {
                     Some(o) => match &o.geometry {
                         Geometry::Curve(_) => true,
                         Geometry::Solid(_) => {
-                            effects_surfaces::is_one_face_surface(doc, &o.id_string())
+                            effects_surfaces::is_extrudable_surface(doc, &o.id_string())
                         }
                         _ => false,
                     },
@@ -12324,6 +12324,78 @@ mod gumball_wiring {
         a.scene.selected = vec![0];
         a.sync();
         assert_eq!(dots(&a), 0, "a box shows no Extrude dots");
+    }
+
+    /// MEASURED ui.py `_extrude_handle_available` (a brep that is not a closed solid): a
+    /// whole OPEN polysurface shows the Extrude dots; dragging one previews mid-drag and
+    /// commits ONE exact airtight solid (the quarter cylinder stays CYLINDER, nothing
+    /// faceted) as ONE Undo step; Ctrl-drag gives the open prism. A closed box: no dots.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn extrude_dots_show_for_an_open_polysurface_and_extrude_exactly() {
+        const FLOOR_AND_QUARTER: &str = r#"{"kind":"extrusion","profile":{"ctype":"polycurve",
+        "segments":[{"ctype":"line","a":[0,0,0],"b":[2,0,0]},{"ctype":"arc","center":[2,0,1],
+        "normal":[0,-1,0],"xaxis":[1,0,0],"radius":1,"start":4.71238898038469,
+        "end":6.283185307179586}]},"dir":[0,5,0],"both":false,"solid":false}"#;
+        let inspect = |a: &App, k: usize| {
+            let Geometry::Solid(crate::exact::Source::Recipe(j)) = &a.scene.doc.objects[k].geometry
+            else {
+                panic!("not an exact solid: {:?}", a.hud.cmd.transcript())
+            };
+            let i = super::effects_surfaces::inspect_brep(&crate::exact::replay(j).unwrap())
+                .unwrap();
+            (serde_json::from_str::<serde_json::Value>(j).unwrap(), i)
+        };
+        for ctrl in [false, true] {
+            let mut a = four_views();
+            crate::app::tests::solid(&mut a, FLOOR_AND_QUARTER);
+            a.scene.active = 2; // Front: CPlane Y is world Z
+            a.scene.selected = vec![0];
+            a.sync();
+            let w = a.gumball_widget(2).expect("widget");
+            let h = w
+                .handles
+                .iter()
+                .find(|h| h.kind == hg::KIND_EXTRUDE_HANDLE && h.axis == 1)
+                .expect("an open polysurface shows the world-Z Extrude dot");
+            let cam = a.scene.views[2].camera;
+            let line = &h.hot[0];
+            let (x, y) = snap::project(&cam, line[line.len() / 2]).unwrap();
+            let n = a.history.authority.as_ref().unwrap().doc.undo_count();
+            a.press_with(x, y, false, ctrl);
+            a.cursor(x, y - 40.0);
+            assert!(
+                a.scene.preview_dirty && !a.scene.preview.triangles.is_empty(),
+                "ctrl {ctrl}: previewed mid-drag: {:?}",
+                a.hud.cmd.transcript()
+            );
+            assert_eq!(a.scene.doc.objects.len(), 1, "nothing is made before release");
+            a.release(x, y - 40.0);
+            assert_eq!(a.scene.doc.objects.len(), 2, "{:?}", a.hud.cmd.transcript());
+            assert_eq!(
+                a.history.authority.as_ref().unwrap().doc.undo_count(),
+                n + 1,
+                "one Undo"
+            );
+            let (v, i) = inspect(&a, 1);
+            if ctrl {
+                assert_eq!((v["kind"].as_str(), v["solid"].as_bool()), (Some("prism"), Some(false)));
+                assert_eq!(i.airtight, 0, "{i:?}");
+            } else {
+                assert_eq!(v["kind"], "boolean", "{v}");
+                assert_eq!(i.airtight, 1, "{i:?}");
+                assert_eq!(i.kinds[1], 2, "the quarter cylinder stays CYLINDER: {i:?}");
+                assert_eq!(i.kinds[5] + i.kinds[6] + i.kinds[10], 0, "nothing faceted: {i:?}");
+            }
+        }
+        // A closed solid (accepted rule) shows no dots.
+        let mut a = four_views();
+        a.scene.active = 2;
+        typed(&mut a, "Box\n0,0,0\n4\n4\n4\n");
+        a.scene.selected = vec![0];
+        a.sync();
+        let w = a.gumball_widget(2).expect("widget");
+        assert!(!w.handles.iter().any(|h| h.kind == hg::KIND_EXTRUDE_HANDLE));
     }
 
     /// MEASURED today's `_gumball_defer` (audit #12): a Gumball MOVE drag moves the
