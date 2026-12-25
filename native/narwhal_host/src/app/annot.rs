@@ -22,6 +22,7 @@ pub(super) enum Kind {
     DimDiameter,
     DimAngle,
     DimCurveLength,
+    DimArea,
 }
 
 /// A running annotation command.
@@ -33,13 +34,15 @@ pub(super) struct Pending {
     /// Waiting for the text (Text, Leader).
     text: bool,
     plane: [P3; 4],
-    /// DimCurveLength `Type=Leader` (else `Type=Text`).
+    /// DimCurveLength / DimArea `Type=Leader` (else `Type=Text`).
     leader: bool,
     /// The measured target as the annotation's text, once it is picked.
     value: Option<String>,
+    /// DimArea: the picked object.
+    target: Option<narwhal_host_document::Id>,
 }
 
-const NAMES: [(&str, Kind); 8] = [
+const NAMES: [(&str, Kind); 9] = [
     ("Text", Kind::Text),
     ("Leader", Kind::Leader),
     ("Dim", Kind::Dim),
@@ -48,6 +51,7 @@ const NAMES: [(&str, Kind); 8] = [
     ("DimDiameter", Kind::DimDiameter),
     ("DimAngle", Kind::DimAngle),
     ("DimCurveLength", Kind::DimCurveLength),
+    ("DimArea", Kind::DimArea),
 ];
 
 fn quiet() -> Changed {
@@ -132,7 +136,14 @@ impl App {
             // MEASURED: Type=Leader is the first listed; OURS default Leader.
             leader: kind == Kind::DimCurveLength,
             value: None,
+            target: None,
         });
+        // A preselected object answers DimArea's first prompt.
+        if kind == Kind::DimArea {
+            if let [id] = self.selected_ids()[..] {
+                self.annotating.as_mut().expect("set").target = Some(id);
+            }
+        }
         // A preselected curve answers DimRadius / DimDiameter's first prompt.
         if matches!(
             kind,
@@ -184,6 +195,10 @@ impl App {
             (Kind::DimCurveLength, _) if p.leader && n == 0 => "Start of leader (arrow end):",
             (Kind::DimCurveLength, _) if p.leader => "Next point. Press Enter when done:",
             (Kind::DimCurveLength, _) => "Text location:",
+            (Kind::DimArea, _) if p.value.is_none() => {
+                "Select closed planar curve, surface, polysurface or mesh for area ( Type=Text ):"
+            }
+            (Kind::DimArea, _) => "Text location:",
             _ => "Dimension location:",
         };
         self.sync();
@@ -196,12 +211,35 @@ impl App {
             Kind::DimRadius | Kind::DimDiameter => p.curves.is_empty(),
             Kind::DimAngle => p.curves.len() < 2,
             Kind::DimCurveLength => p.value.is_none(),
+            Kind::DimArea => p.value.is_none(),
             _ => false,
         })
     }
 
     /// A viewport click: a curve pick or a (snapped) point.
     pub(super) fn annotation_click(&mut self, x: f64, y: f64) -> Changed {
+        let area = self
+            .annotating
+            .as_ref()
+            .is_some_and(|p| p.kind == Kind::DimArea && p.value.is_none());
+        if area {
+            let id = self
+                .pick_object(x, y)
+                .and_then(|k| self.scene.doc.objects.get(k as usize))
+                .map(|o| narwhal_host_document::Id(o.id));
+            match id {
+                Some(id) => {
+                    self.annotating.as_mut().expect("running").target = Some(id);
+                    if let Err(e) = self.resolve_annotation_target() {
+                        self.annotating.as_mut().expect("running").target = None;
+                        self.hud.cmd.message(e);
+                    }
+                    self.ask_annotation();
+                }
+                None => self.hud.cmd.message("Select an object".to_string()),
+            }
+            return quiet();
+        }
         if self.wants_curve() {
             let c = self
                 .pick_object(x, y)
@@ -245,7 +283,7 @@ impl App {
                 false
             }
             Kind::Leader => false,
-            Kind::DimCurveLength => !p.leader,
+            Kind::DimCurveLength | Kind::DimArea => !p.leader,
             Kind::Dim | Kind::DimAligned => n == 3,
             _ => true,
         };
@@ -266,6 +304,21 @@ impl App {
                 return self.annotation_cancel();
             }
             return self.annotation_finish(Some(line.to_string()));
+        }
+        if p.kind == Kind::DimArea && p.value.is_none() {
+            let t = line.trim().to_ascii_lowercase().replace(' ', "");
+            let t = t.strip_prefix("type=").unwrap_or(&t);
+            if t == "leader" {
+                self.hud
+                    .cmd
+                    .message("DimArea: Type=Leader is not implemented yet".to_string());
+                self.ask_annotation();
+                return quiet();
+            }
+            if t == "text" {
+                self.ask_annotation();
+                return quiet();
+            }
         }
         if p.value.is_none() && matches!(p.kind, Kind::DimCurveLength) {
             let t = line.trim().to_ascii_lowercase().replace(' ', "");
@@ -371,7 +424,7 @@ impl App {
                     })
                     .map(|_| "Created dimension".into())
                 }
-                Kind::DimCurveLength => {
+                Kind::DimCurveLength | Kind::DimArea => {
                     let t = p.value.clone().ok_or("nothing measured")?;
                     if p.leader {
                         a.step("Leader", |tx| tx.add_leader(pts, &t, &plane_at(o)))
@@ -405,8 +458,9 @@ impl App {
 
     /// The picked target measured exactly, as the annotation's text: DimCurveLength the
     /// curve's arc length (pure_core quadrature on the exact NURBS, never a polyline of
-    /// it). OURS: static text in the document's unit -- live text fields are not
-    /// implemented yet, so the text does not follow later edits of the target.
+    /// it); DimArea the object's exact area, as the Area command measures it. OURS:
+    /// static text in the document's unit -- live text fields are not implemented yet,
+    /// so the text does not follow later edits of the target.
     fn resolve_annotation_target(&mut self) -> Result<(), String> {
         let unit = {
             let a = self.history.authority.as_ref().ok_or("no document")?;
@@ -428,6 +482,17 @@ impl App {
                     return Err("refused: the curve has no length".into());
                 }
                 (l, format!(" {unit}"))
+            }
+            Kind::DimArea => {
+                let Some(id) = p.target else {
+                    return Ok(());
+                };
+                // The Area command's exact measurement (OCCT on the exact master or
+                // surface, Green's theorem on a closed planar curve's NURBS).
+                let r = self
+                    .measure_one(id, false)
+                    .map_err(|e| format!("refused: {e}"))?;
+                (r[0], format!(" square {unit}"))
             }
             _ => return Ok(()),
         };
@@ -737,5 +802,48 @@ mod tests {
             .collect();
         assert!(texts.iter().any(|t| t.starts_with(&want)), "{texts:?}");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// DimArea: a preselected 3x4 rectangle reads 12 as a text, ONE Undo step; an open
+    /// curve is refused by name and the prompt stays.
+    #[test]
+    fn dim_area() {
+        let mut a = app();
+        typed(&mut a, "Rectangle\n0,0,0\n3,4,0\n");
+        let k = a.scene.doc.objects.len() as u32 - 1;
+        a.scene.selected = vec![k];
+        let n = undos(&a);
+        typed(&mut a, "DimArea\n");
+        assert_eq!(last(&a), "Text location:", "{:?}", a.hud.cmd.transcript());
+        typed(&mut a, "1,1,0\n");
+        assert_eq!(
+            undos(&a),
+            n + 1,
+            "{:?}",
+            a.history.authority.as_ref().unwrap().doc.history_steps().0
+        );
+        let i = info(&a, newest(&a));
+        assert_eq!(i.kind, K::Text);
+        assert!(
+            i.text == "12" || i.text.starts_with("12 square "),
+            "{}",
+            i.text
+        );
+        typed(&mut a, "Line\n10,0,0\n13,4,0\n");
+        typed(&mut a, "DimArea\n");
+        let (x, y) = crate::snap::project(a.scene.camera(), [11.5, 2.0, 0.0]).unwrap();
+        a.click(x, y);
+        let t = a.hud.cmd.transcript();
+        assert!(
+            t.iter().any(|l| l.starts_with("refused: open curve")),
+            "{t:?}"
+        );
+        assert!(
+            last(&a).starts_with("Select closed planar curve"),
+            "{}",
+            last(&a)
+        );
+        a.key(narwhal_ui_core::routing::Key::Esc, 0, "");
+        assert_eq!(undos(&a), n + 2, "the Line, nothing more");
     }
 }

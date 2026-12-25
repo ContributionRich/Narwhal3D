@@ -722,7 +722,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 142] = [
+pub const HOST_RUN_COMMANDS: [&str; 143] = [
     "Options",
     "Help",
     "Text",
@@ -733,6 +733,7 @@ pub const HOST_RUN_COMMANDS: [&str; 142] = [
     "DimDiameter",
     "DimAngle",
     "DimCurveLength",
+    "DimArea",
     "Hatch",
     "LayerStateManager",
     "NamedSelections",
