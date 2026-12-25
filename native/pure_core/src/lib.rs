@@ -220,6 +220,7 @@ pub mod tapered_smooth_corners;
 pub mod text_annotation;
 pub mod transform_normal;
 pub mod tween;
+pub mod tween_surfaces;
 pub mod unit_ops;
 pub mod unitformat;
 pub mod units_layer_states;

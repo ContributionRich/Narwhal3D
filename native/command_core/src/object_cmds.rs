@@ -1,5 +1,5 @@
 //! Object-selection command sessions (#1303 slice B): PlaneThroughPt, ProjectToCPlane,
-//! TweenCurves and BlendCrv.
+//! TweenCurves, BlendCrv and TweenSurfaces (#1217).
 //!
 //! Ported from `narwhal3d/commands.py` (`PlaneThroughPtCmd`, `ProjectToCPlaneCmd`,
 //! `TweenCurvesCmd`, `BlendCrvCmd`): the same steps, options, prompts, messages and
@@ -33,14 +33,16 @@ pub enum Kind {
     ProjectToCPlane,
     TweenCurves,
     BlendCrv,
+    TweenSurfaces,
 }
 
 /// The command names this module runs, with their catalog spelling.
-pub const NAMES: [(&str, Kind); 4] = [
+pub const NAMES: [(&str, Kind); 5] = [
     ("PlaneThroughPt", Kind::PlaneThroughPt),
     ("ProjectToCPlane", Kind::ProjectToCPlane),
     ("TweenCurves", Kind::TweenCurves),
     ("BlendCrv", Kind::BlendCrv),
+    ("TweenSurfaces", Kind::TweenSurfaces),
 ];
 
 pub fn kind(word: &str) -> Option<(&'static str, Kind)> {
@@ -73,6 +75,8 @@ pub enum ObjectClass {
 pub enum Filter {
     Points,
     Curves,
+    /// One untrimmed surface each (the host reads the surface itself).
+    Surfaces,
     Any,
 }
 
@@ -97,6 +101,15 @@ pub fn admit(command: Kind, filter: Filter, name: &str, class: ObjectClass) -> O
         )),
         (Filter::Curves, ObjectClass::Curve) => None,
         (Filter::Curves, _) => Some("TweenCurves: select two curves".into()),
+        // The host refuses what is not one untrimmed surface, by name.
+        (
+            Filter::Surfaces,
+            ObjectClass::Surface | ObjectClass::Polysurface | ObjectClass::Solid,
+        ) => None,
+        (Filter::Surfaces, _) => Some(format!(
+            "TweenSurfaces: {} is not a surface",
+            text::repr(name)
+        )),
         (Filter::Any, _) => None,
     }
 }
@@ -143,6 +156,16 @@ pub enum Request {
         method: String,
         sample_number: f64,
         flip: bool,
+    },
+    TweenSurfaces {
+        first: String,
+        second: String,
+        number: f64,
+        /// `CurrentLayer`, `StartSrf` or `EndSrf`.
+        output_layer: String,
+        /// `None` or `SamplePoints`.
+        method: String,
+        sample_number: f64,
     },
     BlendCrv {
         picks: BlendPicks,
@@ -192,7 +215,7 @@ pub const DELETE_PROMPT: &str = "Delete input objects? <No>:";
 /// `TweenCurvesCmd.ACCEPT_PROMPT`.
 pub const ACCEPT_PROMPT: &str = "Press Enter to accept options:";
 const BLEND_PICK: &str = "Select curve to blend:";
-const TWEEN_SAMPLE: usize = 4;
+const TWEEN_SAMPLE: &str = "SampleNumber";
 
 pub fn descriptor(kind: Kind) -> Descriptor {
     let (name, steps, options, preselect, cancel_empty): (_, Vec<(&str, StepKind)>, _, _, _) =
@@ -235,6 +258,28 @@ pub fn descriptor(kind: Kind) -> Descriptor {
                     mode("Flip"),
                     // Offered only while MatchMethod=SamplePoints (`on_option_set`).
                     number("SampleNumber", 100.0),
+                ],
+                2,
+                false,
+            ),
+            // OURS (#1217): TweenCurves' steps and options, without Flip (the second surface
+            // is laid along the first) and Refit.
+            Kind::TweenSurfaces => (
+                "TweenSurfaces",
+                vec![
+                    ("Select first surface:", StepKind::Objects),
+                    ("Select second surface:", StepKind::Objects),
+                    (ACCEPT_PROMPT, StepKind::Text),
+                ],
+                vec![
+                    number("Number", 1.0),
+                    enumerated(
+                        "OutputLayer",
+                        &["CurrentLayer", "StartSrf", "EndSrf"],
+                        "CurrentLayer",
+                    ),
+                    enumerated("MatchMethod", &["None", "SamplePoints"], "None"),
+                    number("SampleNumber", 20.0),
                 ],
                 2,
                 false,
@@ -356,8 +401,11 @@ impl Session {
             Kind::BlendCrv if self.point_mode && self.proto.step_index == 1 && !pending => {
                 self.proto.prompt_with_base(Some("Point to blend to:"))
             }
-            Kind::TweenCurves if !self.sample_shown() => {
-                let shown: Vec<usize> = (0..TWEEN_SAMPLE).collect();
+            Kind::TweenCurves | Kind::TweenSurfaces if !self.sample_shown() => {
+                let options = &self.proto.descriptor().options;
+                let shown: Vec<usize> = (0..options.len())
+                    .filter(|&i| options[i].name != TWEEN_SAMPLE)
+                    .collect();
                 self.proto
                     .prompt_with_base_and_options(None, Some(shown.as_slice()))
             }
@@ -397,11 +445,11 @@ impl Session {
                 clear_selection: false,
             };
         }
-        if self.kind == Kind::TweenCurves && !pending {
+        if matches!(self.kind, Kind::TweenCurves | Kind::TweenSurfaces) && !pending {
             // SampleNumber is not an option while MatchMethod is not SamplePoints.
             let hidden = !self.sample_shown()
                 && !raw.is_empty()
-                && self.proto.peek_option(raw, ctx) == Some("SampleNumber");
+                && self.proto.peek_option(raw, ctx) == Some(TWEEN_SAMPLE);
             let is_option = !raw.is_empty() && self.proto.matches_any_option(raw) && !hidden;
             if step == 2 {
                 if raw.is_empty() {
@@ -410,7 +458,7 @@ impl Session {
                 }
                 if !is_option {
                     return Step {
-                        message: Some("TweenCurves: press Enter to accept options".into()),
+                        message: Some(format!("{}: press Enter to accept options", self.name())),
                         next: Next::Continue,
                         clear_selection: false,
                     };
@@ -501,6 +549,14 @@ impl Session {
                 sample_number: self.number_option("SampleNumber"),
                 flip: self.flip,
             },
+            Kind::TweenSurfaces => Request::TweenSurfaces {
+                first: self.names(0).into_iter().next()?,
+                second: self.names(1).into_iter().next()?,
+                number: self.number_option("Number"),
+                output_layer: self.text_option("OutputLayer"),
+                method: self.text_option("MatchMethod"),
+                sample_number: self.number_option(TWEEN_SAMPLE),
+            },
             Kind::BlendCrv => Request::BlendCrv {
                 picks: BlendPicks {
                     first: self.point(0)?,
@@ -524,6 +580,7 @@ impl Session {
         match self.kind {
             Kind::PlaneThroughPt => Filter::Points,
             Kind::TweenCurves => Filter::Curves,
+            Kind::TweenSurfaces => Filter::Surfaces,
             _ => Filter::Any,
         }
     }
@@ -1348,6 +1405,53 @@ mod tests {
         assert!(d0[1][1].abs() < 1e-14 && d0[1][0] > 0.0, "tangent along +x");
         assert!(d0[2][1].abs() < 1e-12, "curvature 0 (a line)");
         assert!(d1[1][1].abs() < 1e-14 && d1[1][0] > 0.0);
+    }
+
+    /// #1217: the TweenCurves steps with surfaces; SampleNumber only with SamplePoints.
+    #[test]
+    fn tween_surfaces_asks_for_two_surfaces_and_its_options() {
+        let mut s = Session::new(Kind::TweenSurfaces, &Sticky::default());
+        let ctx = Context::default();
+        s.begin(&ctx);
+        assert_eq!(
+            s.prompt(),
+            "Select first surface ( Number=1  OutputLayer=CurrentLayer  MatchMethod=None ):"
+        );
+        s.feed_text("A", &ctx);
+        s.feed_text("B", &ctx);
+        let step = s.feed_text("nonsense", &ctx);
+        assert_eq!(
+            step.message.as_deref(),
+            Some("TweenSurfaces: press Enter to accept options")
+        );
+        s.feed_text("Number=3", &ctx);
+        s.feed_text("MatchMethod=SamplePoints", &ctx);
+        assert!(s.prompt().contains("SampleNumber=20"), "{}", s.prompt());
+        s.feed_text("SampleNumber=7", &ctx);
+        assert_eq!(s.feed_text("", &ctx).next, Next::Execute);
+        assert_eq!(
+            s.request(),
+            Some(Request::TweenSurfaces {
+                first: "A".into(),
+                second: "B".into(),
+                number: 3.0,
+                output_layer: "CurrentLayer".into(),
+                method: "SamplePoints".into(),
+                sample_number: 7.0,
+            })
+        );
+        let filter = s.filter();
+        for (class, admitted) in [
+            (ObjectClass::Surface, true),
+            (ObjectClass::Solid, true),
+            (ObjectClass::Polysurface, true),
+            (ObjectClass::Curve, false),
+            (ObjectClass::Mesh, false),
+            (ObjectClass::Missing, false),
+        ] {
+            let refusal = admit(Kind::TweenSurfaces, filter, "p", class);
+            assert_eq!(refusal.is_none(), admitted, "{class:?}: {refusal:?}");
+        }
     }
 
     #[test]

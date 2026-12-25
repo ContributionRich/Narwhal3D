@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Object-selection commands the host runs itself (#1303 slice B): PlaneThroughPt,
-//! ProjectToCPlane, TweenCurves and BlendCrv.
+//! ProjectToCPlane, TweenCurves, BlendCrv and TweenSurfaces (#1217).
 //!
 //! The session (steps, options, prompts, preselection, the selection filter and every
 //! message) is command_core's `object_cmds`; this module routes typed lines and clicks
@@ -251,7 +251,8 @@ impl App {
         // (each Python `execute` does this before it builds anything).
         let picked: Vec<String> = match &request {
             Request::PlaneThroughPt { names } => names.clone(),
-            Request::TweenCurves { first, second, .. } => vec![first.clone(), second.clone()],
+            Request::TweenCurves { first, second, .. }
+            | Request::TweenSurfaces { first, second, .. } => vec![first.clone(), second.clone()],
             _ => Vec::new(),
         };
         for n in &picked {
@@ -270,6 +271,7 @@ impl App {
                 delete_input,
             } => self.objc_project(names, *delete_input),
             Request::TweenCurves { .. } => self.objc_tween(&request),
+            Request::TweenSurfaces { .. } => self.objc_tween_surfaces(&request),
             Request::BlendCrv { .. } => self.objc_blend(&request),
         };
         match result {
@@ -521,6 +523,124 @@ impl App {
         Ok(format!(
             "Created {count} tween curve{}",
             if count != 1 { "s" } else { "" }
+        ))
+    }
+
+    /// The single untrimmed surface an object is, exactly as the document stores it.
+    fn objc_surface(
+        &self,
+        name: &str,
+    ) -> Result<narwhal_pure_core::tween_surfaces::Surface, String> {
+        let o = self.objc_object(name).ok_or("no such object")?;
+        let authority = self.history.authority.as_ref().ok_or("no document")?;
+        let whole = authority.doc.surface_snapshot(hd::Id(o.id)).map_err(|_| {
+            format!(
+                "'{}' is not one untrimmed surface; trimmed surfaces and polysurfaces are not \
+                 implemented yet",
+                self.label_of(hd::Id(o.id))
+            )
+        })?;
+        match hd::display::decode(&whole.archive) {
+            Ok(hd::display::DisplayGeometry::Surface(s)) => {
+                Ok(narwhal_pure_core::tween_surfaces::Surface {
+                    order: s.order,
+                    count: s.count,
+                    knots: s.knots,
+                    cvs: s.cvs,
+                    rational: s.rational,
+                })
+            }
+            Ok(_) => Err("the document did not give the surface".into()),
+            Err(e) => Err(e.message().to_string()),
+        }
+    }
+
+    /// TweenSurfaces (#1217): `number` surfaces between two untrimmed ones as ONE Undo
+    /// record, by their control points or through sample points
+    /// (`narwhal_pure_core::tween_surfaces`).
+    fn objc_tween_surfaces(&mut self, r: &Request) -> Result<String, String> {
+        use narwhal_pure_core::tween_surfaces::{by_controls, by_samples, Refused, MAX_SAMPLES};
+        let Request::TweenSurfaces {
+            first,
+            second,
+            number,
+            output_layer,
+            method,
+            sample_number,
+        } = r
+        else {
+            unreachable!()
+        };
+        let whole = |name: &str, v: f64| {
+            if v.fract() == 0.0 && (1.0..=1e9).contains(&v) {
+                Ok(v as usize)
+            } else {
+                Err(format!("TweenSurfaces: {name} must be a whole number >= 1"))
+            }
+        };
+        if first == second {
+            return Err("TweenSurfaces: select two different surfaces".into());
+        }
+        let n = whole("Number", *number)?;
+        let err = |e: String| format!("TweenSurfaces: {e}");
+        let (a, b) = (
+            self.objc_surface(first).map_err(err)?,
+            self.objc_surface(second).map_err(err)?,
+        );
+        let sampled = method == "SamplePoints";
+        let made = if sampled {
+            by_samples(&a, &b, n, whole("SampleNumber", *sample_number)?)
+        } else {
+            by_controls(&a, &b, n)
+        }
+        .map_err(|e| {
+            err(match e {
+                Refused::Invalid | Refused::Number => "a surface has invalid data".into(),
+                Refused::Degree([a, b]) => format!(
+                    "the surfaces have degrees {} x {} and {} x {}; use MatchMethod=SamplePoints",
+                    a[0], a[1], b[0], b[1]
+                ),
+                Refused::Samples(least) => {
+                    format!("SampleNumber must be {least}..{MAX_SAMPLES} for these surfaces")
+                }
+                Refused::TooLarge => "the result would be too large".into(),
+            })
+        })?;
+        let layer = match output_layer.as_str() {
+            "StartSrf" => self.objc_layer(first),
+            "EndSrf" => self.objc_layer(second),
+            _ => None,
+        };
+        let items = made
+            .into_iter()
+            .map(|s| {
+                let surface = crate::document::NurbsSurface {
+                    order: s.order,
+                    count: s.count,
+                    knots: s.knots,
+                    cvs: s.cvs,
+                    rational: s.rational,
+                };
+                let face = crate::document::Face {
+                    planar: false,
+                    surface,
+                    outer_loop: Vec::new(),
+                    inner_loops: Vec::new(),
+                    uv_loops: Vec::new(),
+                };
+                let (faces, edges) = (vec![face], Vec::new());
+                ("Tween", layer, Geometry::Brep { faces, edges })
+            })
+            .collect();
+        self.objc_publish(items, &[])?;
+        Ok(format!(
+            "Created {n} tween surface{}{}",
+            if n != 1 { "s" } else { "" },
+            if sampled {
+                "; approximate between the sample points"
+            } else {
+                ""
+            }
         ))
     }
 
@@ -1253,6 +1373,192 @@ mod tests {
         assert!(
             narwhal_command_core::text::dist(got[1], [6.0, 6.0, 0.0]) < 1e-9,
             "{got:?}"
+        );
+    }
+
+    /// #1217: two surfaces, 4 x 3 at height 0 and 8, on layers of their own.
+    fn two_surfaces(a: &mut App, second: [usize; 2]) -> [String; 2] {
+        a.ensure_authority().unwrap();
+        for (z, count) in [(0.0, [2, 2]), (8.0, second)] {
+            let knots = count.map(|n| (0..n).map(|k| k as f64 / (n - 1) as f64).collect());
+            let cvs = (0..count[0])
+                .flat_map(|i| (0..count[1]).map(move |j| (i, j)))
+                .flat_map(|(i, j)| {
+                    let at = |k: usize, d: usize| k as f64 / (count[d] - 1) as f64;
+                    [4.0 * at(i, 0), 3.0 * at(j, 1), z, 1.0]
+                })
+                .collect();
+            let surface = crate::document::NurbsSurface {
+                order: [2, 2],
+                count,
+                knots,
+                cvs,
+                rational: false,
+            };
+            let face = crate::document::Face {
+                surface,
+                planar: true,
+                outer_loop: Vec::new(),
+                inner_loops: Vec::new(),
+                uv_loops: Vec::new(),
+            };
+            let (faces, edges) = (vec![face], Vec::new());
+            let authority = a.history.authority.as_mut().unwrap();
+            let layer = hd::Layer {
+                id: hd::Id::new_random(),
+                name: format!("At {z}"),
+                ..authority.doc.layers()[0].clone()
+            };
+            let layer = authority.step("Layer", |t| t.add_layer(layer)).unwrap();
+            authority.set_current_layer(layer).unwrap();
+            a.history
+                .add(&mut a.scene.doc, Geometry::Brep { faces, edges })
+                .unwrap();
+        }
+        a.scene.rebuild();
+        a.scene.selected.clear();
+        [0, 1].map(|k| a.scene.doc.objects[k].id_string())
+    }
+
+    fn surface_of(a: &App, k: usize) -> narwhal_pure_core::tween_surfaces::Surface {
+        a.objc_surface(&a.scene.doc.objects[k].id_string()).unwrap()
+    }
+
+    fn heights(a: &App) -> Vec<f64> {
+        (2..a.scene.doc.objects.len())
+            .map(|k| {
+                let s = surface_of(a, k);
+                assert_eq!(s.order, [2, 2]);
+                assert!(s.cvs.chunks(4).all(|p| p[2] == s.cvs[2]), "level");
+                s.cvs[2]
+            })
+            .collect()
+    }
+
+    /// #1217: three surfaces at quarter distances in one Undo step, on the asked layer.
+    #[test]
+    fn tween_surfaces_makes_the_asked_number_in_one_undo() {
+        let mut a = app();
+        let [s0, s1] = two_surfaces(&mut a, [2, 2]);
+        let inputs = [surface_of(&a, 0), surface_of(&a, 1)];
+        typed(&mut a, &format!("TweenSurfaces\n{s0}\n{s1}\nNumber=3\n\n"));
+        assert_eq!(last(&a), "Created 3 tween surfaces");
+        assert_eq!(heights(&a), [2.0, 4.0, 6.0]);
+        assert_eq!([surface_of(&a, 0), surface_of(&a, 1)], inputs);
+        let layer = |a: &App, k: usize| a.objc_layer(&a.scene.doc.objects[k].id_string());
+        assert_eq!(layer(&a, 2), layer(&a, 1), "the current layer");
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 2);
+        // Selected first; on the first surface's layer; surfaces of unlike knots.
+        let mut a = app();
+        let [s0, s1] = two_surfaces(&mut a, [4, 3]);
+        a.scene.selected = vec![0, 1];
+        typed(&mut a, "TweenSurfaces\nOutputLayer=StartSrf\n\n");
+        assert_eq!(last(&a), "Created 1 tween surface");
+        assert_eq!(heights(&a), [4.0]);
+        assert_eq!(surface_of(&a, 2).count, [4, 3]);
+        assert_eq!(layer(&a, 2), layer(&a, 0));
+        assert_ne!(layer(&a, 2), layer(&a, 1));
+        a.scene.selected.clear();
+        typed(
+            &mut a,
+            &format!("TweenSurfaces\n{s1}\n{s0}\nOutputLayer=EndSrf\n\n"),
+        );
+        assert_eq!(layer(&a, 3), layer(&a, 0));
+    }
+
+    #[test]
+    fn tween_surfaces_through_sample_points() {
+        let mut a = app();
+        let [s0, s1] = two_surfaces(&mut a, [3, 3]);
+        let start = format!("TweenSurfaces\n{s0}\n{s1}\nMatchMethod=SamplePoints\n");
+        typed(
+            &mut a,
+            &format!("{start}SampleNumber=6\nOutputLayer=EndSrf\n\n"),
+        );
+        assert_eq!(
+            last(&a),
+            "Created 1 tween surface; approximate between the sample points"
+        );
+        let s = surface_of(&a, 2);
+        assert_eq!(s.count, [6, 6]);
+        assert!(s.cvs.chunks(4).all(|p| (p[2] - 4.0).abs() < 1e-12));
+        for bad in ["1", "300", "2.5"] {
+            typed(&mut a, &format!("{start}SampleNumber={bad}\n\n"));
+            assert!(last(&a).contains("SampleNumber must be"), "{}", last(&a));
+        }
+        assert_eq!(a.scene.doc.objects.len(), 3);
+    }
+
+    #[test]
+    fn tween_surfaces_refuses_what_it_cannot_do_by_name() {
+        let mut a = app();
+        let [s0, s1] = two_surfaces(&mut a, [2, 2]);
+        let mut bent = surface_of(&a, 1);
+        // Degree 2 in u.
+        bent.order[0] = 3;
+        bent.count[0] = 3;
+        bent.knots[0] = vec![0.0, 0.0, 1.0, 1.0];
+        bent.cvs.extend([8.0, 0.0, 9.0, 1.0, 8.0, 3.0, 9.0, 1.0]);
+        let g = {
+            let Geometry::Brep { mut faces, edges } = a.scene.doc.objects[1].geometry.clone()
+            else {
+                panic!()
+            };
+            faces[0].surface = crate::document::NurbsSurface {
+                order: bent.order,
+                count: bent.count,
+                knots: bent.knots,
+                cvs: bent.cvs,
+                rational: false,
+            };
+            Geometry::Brep { faces, edges }
+        };
+        a.history.add(&mut a.scene.doc, g).unwrap();
+        a.scene.rebuild();
+        a.scene.selected.clear();
+        let s2 = a.scene.doc.objects[2].id_string();
+        typed(&mut a, "Box\n20,0,0\n24,4,0\n4\nLine\n0,0,0\n1,0,0\n");
+        let n = a.scene.doc.objects.len();
+        let (b, c) = (
+            a.scene.doc.objects[n - 2].id_string(),
+            a.scene.doc.objects[n - 1].id_string(),
+        );
+        for (input, reason) in [
+            (format!("{s0}\n{s2}\n"), "degrees 1 x 1 and 2 x 1"),
+            (format!("{s0}\n{s0}\n"), "select two different surfaces"),
+            (format!("{s0}\n{b}\n"), "not one untrimmed surface"),
+            (format!("{c}\n{s0}\n"), "is not a surface"),
+            (
+                format!("{s0}\n{s1}\nNumber=0\n"),
+                "Number must be a whole number",
+            ),
+            (
+                format!("{s0}\n{s1}\nNumber=1.5\n"),
+                "Number must be a whole number",
+            ),
+            (format!("{s0}\n{s1}\nNumber=900000000\n"), "too large"),
+        ] {
+            a.scene.selected.clear();
+            typed(&mut a, &format!("TweenSurfaces\n{input}\n"));
+            assert!(
+                last(&a).starts_with("TweenSurfaces: "),
+                "{input}: {}",
+                last(&a)
+            );
+            assert!(last(&a).contains(reason), "{input}: {}", last(&a));
+            assert_eq!(a.scene.doc.objects.len(), n);
+            assert!(a.objc.is_none());
+        }
+        // The message says what to do about the degrees, and that works.
+        typed(
+            &mut a,
+            &format!("TweenSurfaces\n{s0}\n{s2}\nMatchMethod=SamplePoints\n\n"),
+        );
+        assert!(
+            last(&a).starts_with("Created 1 tween surface"),
+            "{}",
+            last(&a)
         );
     }
 }
