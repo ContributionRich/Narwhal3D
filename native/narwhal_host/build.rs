@@ -7,6 +7,17 @@ use std::env;
 use std::path::PathBuf;
 
 fn main() {
+    // Mach-O exact host: geometry_core and the OCCT dylibs have @rpath install names and
+    // ship next to the executable (geometry_core) and in occt/ (docs/macos-build.md).
+    // host_scene cannot add these itself: a library's rustc-link-arg never reaches the
+    // final link. No build directory is embedded.
+    if env::var("CARGO_CFG_TARGET_VENDOR").as_deref() == Ok("apple")
+        && env::var_os("CARGO_FEATURE_EXACT").is_some()
+    {
+        for rpath in ["@loader_path", "@loader_path/occt"] {
+            println!("cargo:rustc-link-arg-bins=-Wl,-rpath,{rpath}");
+        }
+    }
     println!("cargo:rerun-if-changed=cpp/doc3dm.cpp");
     println!("cargo:rerun-if-env-changed=NARWHAL_OPENNURBS_TREE");
     println!("cargo:rerun-if-env-changed=NARWHAL_OPENNURBS_BUILD");

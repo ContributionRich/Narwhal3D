@@ -1197,6 +1197,11 @@ fn main() {
             println!("cargo:rustc-link-arg={}", library.display());
         }
         println!("cargo:rustc-link-arg=-Wl,-rpath,{origin}/occt");
+        if mach_o {
+            // Mach-O records a dylib's install name in every image linked against it;
+            // without this it is the absolute build path, which no installed copy has.
+            println!("cargo:rustc-cdylib-link-arg=-Wl,-install_name,@rpath/libnarwhal_geometry_core.dylib");
+        }
     }
 }
 

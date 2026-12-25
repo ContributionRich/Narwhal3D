@@ -19,10 +19,15 @@ const OCCT: [&str; 13] = [
     "TKernel",
 ];
 fn main() {
-    let windows = env::var("TARGET").unwrap() == MINGW;
+    let target = env::var("TARGET").unwrap();
+    let windows = target == MINGW;
+    // Mach-O (aarch64/x86_64-apple-darwin): OCCT toolkits and geometry_core are dylibs
+    // with @rpath install names; the executable carries the @loader_path rpaths
+    // (narwhal_host/build.rs), because a library's rustc-link-arg never reaches it.
+    let mach_o = env::var("CARGO_CFG_TARGET_VENDOR").as_deref() == Ok("apple");
     assert!(
-        windows || env::var("CARGO_CFG_TARGET_OS").unwrap() == "linux",
-        "host_scene: Linux or {MINGW} only"
+        windows || mach_o || env::var("CARGO_CFG_TARGET_OS").unwrap() == "linux",
+        "host_scene: Linux, {MINGW} or apple-darwin only"
     );
     let inc = env::var("NARWHAL_OCCT_INCLUDE_DIR").expect("OCCT 8.0.1 include directory required");
     let libs = env::var("NARWHAL_OCCT_LIB_DIR").expect("OCCT library directory required");
@@ -39,9 +44,14 @@ fn main() {
     println!("cargo:rerun-if-changed={core}");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let (cxx, ar) = if windows {
-        ("x86_64-w64-mingw32-g++", "x86_64-w64-mingw32-ar")
+        (
+            "x86_64-w64-mingw32-g++".to_string(),
+            "x86_64-w64-mingw32-ar".to_string(),
+        )
+    } else if mach_o {
+        (cross_tool("CXX", &target), cross_tool("AR", &target))
     } else {
-        ("c++", "ar")
+        ("c++".to_string(), "ar".to_string())
     };
     let platform: &[&str] = if windows {
         &[
@@ -52,7 +62,7 @@ fn main() {
     } else {
         &["-fPIC"]
     };
-    run(Command::new(cxx)
+    run(Command::new(&cxx)
         .args(platform)
         .args([
             "-std=c++17",
@@ -68,7 +78,7 @@ fn main() {
             "-o",
         ])
         .arg(out.join("scene.o")));
-    run(Command::new(ar)
+    run(Command::new(&ar)
         .arg("crs")
         .arg(out.join("libscene.a"))
         .arg(out.join("scene.o")));
@@ -88,7 +98,7 @@ fn main() {
             script += &format!("ADDLIB {}\n", a.display());
         }
         script += "SAVE\nEND\n";
-        let mut child = Command::new(ar)
+        let mut child = Command::new(&ar)
             .arg("-M")
             .stdin(std::process::Stdio::piped())
             .spawn()
@@ -109,6 +119,10 @@ fn main() {
             core_path.parent().unwrap().display()
         );
         println!("cargo:rustc-link-lib=dylib=narwhal_geometry_core");
+        return;
+    }
+    if mach_o {
+        link_mach_o(&libs, &core);
         return;
     }
     println!("cargo:rustc-link-lib=dylib=stdc++");
@@ -143,4 +157,72 @@ fn main() {
         "cargo:rustc-link-arg=-Wl,-rpath,{}",
         PathBuf::from(core).parent().unwrap().display()
     );
+}
+
+/// The target C++ compiler / archiver of a cross build (cc-crate convention:
+/// `CXX_<target>` with dashes or underscores, then `TARGET_CXX`, then `CXX`). A cross
+/// build must name it: the host `c++` would emit objects of the wrong architecture.
+fn cross_tool(name: &str, target: &str) -> String {
+    for key in [
+        format!("{name}_{target}"),
+        format!("{name}_{}", target.replace('-', "_")),
+        format!("TARGET_{name}"),
+        name.to_string(),
+    ] {
+        println!("cargo:rerun-if-env-changed={key}");
+        if let Ok(value) = env::var(&key) {
+            if !value.is_empty() {
+                return value;
+            }
+        }
+    }
+    panic!("host_scene: cross-building for {target} needs {name}_{target}");
+}
+
+/// The `-l` stem of a Mach-O library file name: `libTKernel.dylib` -> `TKernel`. Only the
+/// unversioned name links (ld64 has no GNU `-l:file` form, so `+verbatim` cannot be used),
+/// which keeps the versioned aliases next to it from being ambiguous.
+fn dylib_stem(file_name: &str) -> Option<&str> {
+    let stem = file_name.strip_prefix("lib")?.strip_suffix(".dylib")?;
+    (!stem.is_empty() && !stem.contains('.')).then_some(stem)
+}
+
+/// Mach-O: libc++, the OCCT toolkits and geometry_core by `-l<stem>` from their
+/// directories. Runtime lookup is the executable's `@loader_path` rpaths, never these
+/// build directories (no absolute build path is embedded).
+fn link_mach_o(libs: &str, core: &str) {
+    println!("cargo:rustc-link-lib=dylib=c++");
+    for name in OCCT {
+        let file = PathBuf::from(libs).join(format!("lib{name}.dylib"));
+        assert!(file.is_file(), "missing OCCT dylib {}", file.display());
+        println!("cargo:rerun-if-changed={}", file.display());
+        println!("cargo:rustc-link-lib=dylib={name}");
+    }
+    println!("cargo:rustc-link-search=native={libs}");
+    let core_path = PathBuf::from(core);
+    let stem = dylib_stem(core_path.file_name().unwrap().to_str().unwrap())
+        .unwrap_or_else(|| panic!("geometry_core must be lib<name>.dylib: {core}"));
+    println!(
+        "cargo:rustc-link-search=native={}",
+        core_path.parent().unwrap().display()
+    );
+    println!("cargo:rustc-link-lib=dylib={stem}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dylib_stem;
+
+    #[test]
+    fn dylib_stem_takes_only_unversioned_names() {
+        assert_eq!(dylib_stem("libTKernel.dylib"), Some("TKernel"));
+        assert_eq!(
+            dylib_stem("libnarwhal_geometry_core.dylib"),
+            Some("narwhal_geometry_core")
+        );
+        assert_eq!(dylib_stem("libTKernel.8.0.dylib"), None);
+        assert_eq!(dylib_stem("libTKernel.so"), None);
+        assert_eq!(dylib_stem("TKernel.dylib"), None);
+        assert_eq!(dylib_stem("lib.dylib"), None);
+    }
 }
