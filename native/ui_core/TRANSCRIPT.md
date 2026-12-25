@@ -177,8 +177,8 @@ Set `NARWHAL_UI_CORE_LIBRARY` to that target's release library for these scripts
   both GUI/build locks and2GiB/no-swap cap with4GiB desktop reserve. No VM interaction.
 - Existing editor/popup/caller controls remain unmodified and run on this artifact.
 
-`native/ui_core/transcript_unicode.py` provides the Unicode 15.1/16 table generator for
-`transcript.rs`; format only `transcript.rs` after regeneration. No Cargo dependency or
+The Unicode 15.1/16 case tables in `transcript.rs` are frozen data generated from CPython
+3.13.13/3.14.8 by the retired `transcript_unicode.py` (git bd0af766f). No Cargo dependency or
 lockfile change is required.
 
 ## Measured status and limitations

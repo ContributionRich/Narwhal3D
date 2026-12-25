@@ -14124,6 +14124,52 @@
           "scripts/setup_dev_native.sh --gate staging without the final rename: runtime/linux-x86_64/bin/narwhal-library-core absent (RED), restored: staged and answering its JSON protocol (GREEN)"
         ]
       }
+    },
+    {
+      "id": "tooling-ui-core-gen-unicode",
+      "python_file": "native/ui_core/gen_unicode.py",
+      "symbols": [],
+      "bytes": 702,
+      "original_sha256": "481b111b5bd72f43a77b9710155bc1c98348aa13ca9540e6348ce9f59cca0e8b",
+      "original_git_ref": "HEAD",
+      "native_adapter": null,
+      "native_replacement": "native/ui_core/src/unicode16.rs",
+      "status": "retired",
+      "reachable": "none: a one-off generator of native/ui_core/src/unicode16.rs from CPython 3.14 str.isprintable; the table is frozen data (matching the retired Python app's behaviour) pinned over every code point by a Rust test",
+      "evidence": {
+        "tests": [
+          "native/ui_core/src/transcript_tests.rs::frozen_unicode_tables_are_pinned_over_every_code_point"
+        ],
+        "mutants": [
+          "native/ui_core/src/transcript.rs unicode16 PY_LOWER_FULL (0xc0 -> 0xe1): frozen_unicode_tables_are_pinned_over_every_code_point RED, restored GREEN",
+          "native/ui_core/src/transcript.rs unicode16 PY_CASE_IGNORABLE first run deleted: RED, restored GREEN",
+          "native/ui_core/src/unicode16.rs NONPRINTABLE (0x0, 0x1f) -> (0x0, 0x1e): RED, restored GREEN"
+        ]
+      }
+    },
+    {
+      "id": "tooling-ui-core-transcript-unicode",
+      "python_file": "native/ui_core/transcript_unicode.py",
+      "symbols": [
+        "build_command_history_block"
+      ],
+      "bytes": 4071,
+      "original_sha256": "70a4d8d207301e0b452d7c959fce5e5235c126f032c49c6bb46ef959b80ab54c",
+      "original_git_ref": "HEAD",
+      "native_adapter": null,
+      "native_replacement": "native/ui_core/src/transcript.rs",
+      "status": "retired",
+      "reachable": "none: a one-off generator of the Unicode 15.1/16 lower/Cased/Case_Ignorable tables in native/ui_core/src/transcript.rs from CPython 3.13/3.14; the tables are frozen data pinned over every code point (lower, and the generator's own final-sigma probes) by a Rust test",
+      "evidence": {
+        "tests": [
+          "native/ui_core/src/transcript_tests.rs::frozen_unicode_tables_are_pinned_over_every_code_point"
+        ],
+        "mutants": [
+          "native/ui_core/src/transcript.rs unicode16 PY_LOWER_FULL (0xc0 -> 0xe1): frozen_unicode_tables_are_pinned_over_every_code_point RED, restored GREEN",
+          "native/ui_core/src/transcript.rs unicode16 PY_CASE_IGNORABLE first run deleted: RED, restored GREEN",
+          "native/ui_core/src/unicode16.rs NONPRINTABLE (0x0, 0x1f) -> (0x0, 0x1e): RED, restored GREEN"
+        ]
+      }
     }
   ],
   "host_removal": {
