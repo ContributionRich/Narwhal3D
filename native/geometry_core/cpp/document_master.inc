@@ -47,6 +47,17 @@ bool elementary(GeomAbs_SurfaceType t) {
   return t == GeomAbs_Plane || t == GeomAbs_Cylinder || t == GeomAbs_Cone || t == GeomAbs_Sphere ||
          t == GeomAbs_Torus;
 }
+// AddOptimal is tight only on elementary geometry: a planar face bounded by B-spline edges
+// (an openNURBS box read as exact planes) comes out about 1e-7 wide of its true extents.
+bool edges_elementary(const TopoDS_Shape& shape) {
+  for (TopExp_Explorer e(shape, TopAbs_EDGE); e.More(); e.Next()) {
+    const TopoDS_Edge& edge = TopoDS::Edge(e.Current());
+    if (BRep_Tool::Degenerated(edge) || !BRep_Tool::IsGeometric(edge)) continue;
+    const GeomAbs_CurveType t = BRepAdaptor_Curve(edge).GetType();
+    if (t != GeomAbs_Line && t != GeomAbs_Circle && t != GeomAbs_Ellipse) return false;
+  }
+  return true;
+}
 }  // namespace
 
 extern "C" const char* narwhal_occt_adapter_kernel_version() noexcept {
@@ -118,15 +129,15 @@ extern "C" std::int32_t narwhal_occt_adapter_reencode_document_master(
 namespace {
 
 // The schema-1 tight bounds (the summary's [15..21)): BRepBndLib::AddOptimal without
-// triangulation, then, unless every face is elementary, occt_backend._exact_bounds' far-plane
-// distances. Shared by the summary and the bounds-only call so the two can never differ.
+// triangulation, then, unless every face and edge is elementary, occt_backend._exact_bounds'
+// far-plane distances. Shared by the summary and the bounds-only call so the two can never differ.
 void schema1_bounds(const TopoDS_Shape& shape, bool all_elementary, double* lo_out, double* hi_out) {
     Bnd_Box box;
     box.SetGap(0.0);
     BRepBndLib::AddOptimal(shape, box, false, false);
     const gp_Pnt a = box.CornerMin(), b = box.CornerMax();
     double lo[3] = {a.X(), a.Y(), a.Z()}, hi[3] = {b.X(), b.Y(), b.Z()};
-    if (!all_elementary) {
+    if (!all_elementary || !edges_elementary(shape)) {
       // occt_backend._exact_bounds (serial): distance to a far plane on each side.
       double span = 0.0;
       for (int ax = 0; ax < 3; ++ax) span = std::max(span, hi[ax] - lo[ax]);
