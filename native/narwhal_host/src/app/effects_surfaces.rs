@@ -1381,8 +1381,11 @@ mod tests {
         "normal":[0,-1,0],"xaxis":[1,0,0],"radius":1,"start":4.71238898038469,
         "end":6.283185307179586}]},"dir":[0,5,0],"both":false,"solid":false}"#;
 
-    /// Gumball refreshes of an unchanged polysurface build its exact shape once; an edit
-    /// (same object id, new source) is answered afresh.
+
+    /// Gumball refreshes answer the Extrude dots without rebuilding the exact shape: from
+    /// the solid's measured facts when the display has them (no build at all), and else
+    /// from one build per exact source, cached -- an edit (same object id, new source, no
+    /// facts yet) is answered afresh, once.
     #[test]
     fn gumball_refreshes_build_an_unchanged_polysurface_once() {
         let builds = || super::EXTRUDABLE_BUILDS.with(|n| n.get());
@@ -1399,18 +1402,19 @@ mod tests {
         a.scene.selected = vec![0];
         let start = builds();
         let open = dots(&a);
-        assert_eq!(builds() - start, 1);
         assert!(a.gumball_extrude_available());
-        assert_eq!(builds() - start, 1);
+        // Its facts (face count, airtightness) were measured with its display.
+        assert_eq!(builds() - start, 0);
 
-        // The same object becomes a closed box: the Extrude dots go.
+        // The same object becomes a closed box, with no facts measured for it yet: the
+        // Extrude dots go, and 20 refreshes build its exact shape once.
         a.scene.doc.objects[0].geometry = Geometry::Solid(crate::exact::Source::Recipe(
             r#"{"kind":"box","dx":1,"dy":1,"dz":1}"#.into(),
         ));
         let closed = dots(&a);
         assert!(!a.gumball_extrude_available());
         assert!(closed < open, "{closed} {open}");
-        assert_eq!(builds() - start, 2);
+        assert_eq!(builds() - start, 1);
     }
 
     /// MEASURED `bridge.gumball_extrude` (whole open polysurface): the per-face exact prisms
