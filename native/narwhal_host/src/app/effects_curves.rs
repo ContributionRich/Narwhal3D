@@ -289,6 +289,19 @@ impl App {
             .map(|(names, _)| names)
     }
 
+    /// `curve` added on `layer` and `remove` deleted, as ONE Undo record named `label`.
+    /// Returns the new object's name.
+    pub(super) fn add_curve_exact(
+        &mut self,
+        label: &str,
+        remove: &[String],
+        curve: NurbsCurve,
+        layer: Option<hd::Id>,
+    ) -> Result<String, String> {
+        self.commit_exact(label, remove, vec![nurbs(&curve)?], layer, Vec::new())
+            .map(|mut names| names.remove(0))
+    }
+
     /// [`Self::commit_exact`]; with `group`, every new object joins ONE new group (named
     /// as Group does) in the same Undo record. Returns the names and the group's name.
     fn commit_exact_grouped(
