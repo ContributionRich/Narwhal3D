@@ -205,7 +205,6 @@ fn go() -> Result<(), String> {
     if !["box", "plan", "v4", "v6", "v7", "v8"].contains(&suite.as_str()) {
         return Err("invalid suite".into());
     }
-    }
     if opts.contains_key("--test") && !matches!(suite.as_str(), "v4" | "v6" | "v7" | "v8") {
         return Err("--test only applies to versioned Rust suites".into());
     }

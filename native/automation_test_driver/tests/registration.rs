@@ -77,8 +77,10 @@ fn retirement_preserves_actual_sdk_clients() {
         "native/automation_test_driver/src/fixtures.rs",
         "native/automation_test_driver/src/bin/runner-fixture.rs",
     ] {
-        assert!(!root.join(name).exists(), "retired SDK client returned: {name}");
-    }
+        assert!(
+            !root.join(name).exists(),
+            "retired SDK client returned: {name}"
+        );
     }
 }
 #[test]

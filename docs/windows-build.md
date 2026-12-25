@@ -137,32 +137,22 @@ After restarting, run the collector again and return the new collection ZIP.
 
 ## Build a new engineering candidate
 
-The fresh report determines the exact bootstrap route and prevents repeatedly asking the Windows user to install or diagnose tools by hand. The example below creates a new 0.4.7 engineering candidate; the shipping asset above is already validated. Supply its frozen public source revision to target the same source, or an explicitly audited revision for a future candidate. A new build must pass its own verification and acceptance gates.
-
-When Visual Studio C++, Git, Git LFS, CMake, Ninja, Python 3.13, long paths, free disk, and a pagefile are ready, download [`scripts/build_windows_blender_engineering.ps1`](../scripts/build_windows_blender_engineering.ps1) to the Desktop and run from ordinary 64-bit PowerShell. (This is the Blender-based engineering route; [`scripts/build_windows_preview.ps1`](../scripts/build_windows_preview.ps1) now builds the native host instead, with Rust and MSVC only.)
+The fresh report determines the exact bootstrap route. When Visual Studio C++, Git, CMake,
+Ninja, long paths, free disk and a pagefile are ready, download
+[`scripts/build_windows_preview.ps1`](../scripts/build_windows_preview.ps1) to the Desktop and run:
 
 ```powershell
 Set-Location ([Environment]::GetFolderPath('Desktop'))
 $Revision = "PASTE_THE_40_CHARACTER_PUBLIC_SOURCE_COMMIT"
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build_windows_blender_engineering.ps1 `
-  -NarwhalRevision $Revision `
-  -Version 0.4.7
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build_windows_preview.ps1 `
+  -NarwhalRevision $Revision
 ```
 
-The engineering build uses the dedicated no-space path `C:\Narwhal3D-build`, resets only clones owned by that marked workspace, and can be rerun after a failure. It follows Blender's official Windows flow from the Blender source directory, but separates configuration and compilation so Ninja is limited to four jobs on the measured 12 GiB machine. It:
-
-1. fetches the explicitly supplied 40-character Narwhal public source revision and the pinned Blender revision, then verifies both origins;
-2. downloads Blender's matching Windows libraries through `make.bat update`;
-3. applies every anchor-checked Narwhal native patch;
-4. configures Visual Studio 2022 x64 Release with Ninja and builds one deterministic output directory;
-5. installs SHA-256-locked CPython 3.13 Windows wheels for `rhino3dm` and Open CASCADE into the copied runtime;
-6. builds the pure/Grid Snap, selection, native Explorer-dialog, and exact geometry cores with MSVC against pinned inputs;
-7. proves native Save/Open, Grid Snap, platform ABI/imports, and an airtight Rust BinTools geometry move before packaging;
-8. asserts packaged paths, version banner and dependency versions, then runs the packaged bootstrap headlessly;
-9. creates, inventories, and hashes an atomic engineering ZIP on the Desktop;
-10. always creates a small reviewable Desktop result ZIP when a phase fails.
-
-Return both ZIP files named by the script. Its large ZIP is an engineering candidate until `scripts/source_tools.sh windows-release verify` (Rust: `native/source_tools/src/windows_release.rs`) and the release acceptance checks pass. The shipping 0.4.7 ZIP passed those gates as recorded above; that result does not certify a newly assembled candidate. Installer/file associations, complete internal PE identity replacement, physical-GPU gates, and optional signing remain open.
+It builds the native host `narwhal-host.exe` (features exact + dialogs), the welcome supervisor
+and the native cores with Rust/MSVC; no runtime interpreter is built, bundled or executed. Return
+the ZIP files it names; `scripts/source_tools.sh windows-release verify` (Rust:
+`native/source_tools/src/windows_release.rs`) qualifies the package. The Blender-based Windows
+runtime builder was deleted with the Blender host (gate 51).
 
 Code signing is a separate release credential. An unsigned preview can be tested, but Windows SmartScreen may warn when it is launched.
 

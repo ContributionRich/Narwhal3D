@@ -119,7 +119,9 @@ fn boundary_wire_runtime_patch_is_retired_from_all_build_and_gate_inputs() {
     }
     // The Blender Windows runtime builder that carried this check was deleted with the
     // Blender host (gate 51).
-    assert!(!root.join("scripts/build_windows_blender_engineering.ps1").exists());
+    assert!(!root
+        .join("scripts/build_windows_blender_engineering.ps1")
+        .exists());
 }
 
 #[test]

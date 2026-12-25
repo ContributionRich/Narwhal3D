@@ -310,32 +310,6 @@ run "packaging: bootstrap" scripts/bootstrap_dev_linux.sh --self-check
 run "memory bound: systemd user scope or RLIMIT_AS" "$PYTHON" -B spike/test_memory_bound.py
 PRECLOSE_TEST_DIR="$RUN_SCRATCH/preclose"
 mkdir -p "$PRECLOSE_TEST_DIR"
-HOST_CORE_TEST_DIR="$PRECLOSE_TEST_DIR/host-core"
-mkdir -p "$HOST_CORE_TEST_DIR"
-run "Rust host-core format" cargo +1.95.0 fmt --manifest-path native/host_core/Cargo.toml --check
-run "Rust host-core Clippy" cargo +1.95.0 clippy --manifest-path native/host_core/Cargo.toml --target-dir "$HOST_CORE_TEST_DIR/target" --all-targets --offline --locked -- -D warnings
-run "Rust host-core contracts" cargo +1.95.0 test --manifest-path native/host_core/Cargo.toml --target-dir "$HOST_CORE_TEST_DIR/target" --offline --locked
-run "Rust host-core static archive" cargo +1.95.0 build --manifest-path native/host_core/Cargo.toml --target-dir "$HOST_CORE_TEST_DIR/target" --target x86_64-unknown-linux-gnu --release --offline --locked
-run "C host-core ABI witness compilation" cc -std=c11 -Wall -Wextra -Werror \
-    -Inative/host_core/include native/host_core/tests/abi.c \
-    "$HOST_CORE_TEST_DIR/target/x86_64-unknown-linux-gnu/release/libnarwhal_host_core.a" \
-    -lpthread -ldl -lm -o "$HOST_CORE_TEST_DIR/c-abi"
-run "C host-core ABI witness" "$HOST_CORE_TEST_DIR/c-abi"
-run "Rust host-core C++ witness compilation" rustc +1.95.0 --edition=2024 --test \
-    native/host_core/host/tests.rs -o "$HOST_CORE_TEST_DIR/cpp-abi"
-run "C++ host-core shim and real Rust ABI witness" "$HOST_CORE_TEST_DIR/cpp-abi"
-run "Rust host-core actual-host harness compilation" rustc +1.95.0 --edition=2024 --test \
-    native/host_core/host/actual_host.rs -o "$HOST_CORE_TEST_DIR/actual-host"
-run "Rust host-core actual-host trace admission" "$HOST_CORE_TEST_DIR/actual-host" --skip actual_gui
-run "Rust host-core native hooks harness compilation" rustc +1.95.0 --edition=2024 --test \
-    native/host_core/host/actual_hooks.rs -o "$HOST_CORE_TEST_DIR/actual-hooks"
-run "Rust host-core native hooks trace admission" "$HOST_CORE_TEST_DIR/actual-hooks"
-HOST_SDK_TEST_DIR="$PRECLOSE_TEST_DIR/host-sdk"
-mkdir -p "$HOST_SDK_TEST_DIR"
-run "Rust host-sdk format" cargo +1.95.0 fmt --manifest-path native/host_sdk/Cargo.toml --check
-run "Rust host-sdk Clippy" cargo +1.95.0 clippy --manifest-path native/host_sdk/Cargo.toml --target-dir "$HOST_SDK_TEST_DIR/target" --all-targets --offline --locked -- -D warnings
-run "Rust host-sdk conformance" cargo +1.95.0 test --manifest-path native/host_sdk/Cargo.toml --target-dir "$HOST_SDK_TEST_DIR/target" --offline --locked
-run "Rust host-sdk minimal example" cargo +1.95.0 run --manifest-path native/host_sdk/Cargo.toml --target-dir "$HOST_SDK_TEST_DIR/target" --example minimal_extension --offline --locked
 DETMATH_TEST_DIR="$PRECLOSE_TEST_DIR/detmath"
 mkdir -p "$DETMATH_TEST_DIR"
 run "Rust detmath format" cargo +1.95.0 fmt --manifest-path native/detmath/Cargo.toml --check
@@ -663,7 +637,7 @@ else
 fi
 
 # The Blender host Python suites (PURE_SUITES, BLENDER_SUITES) were deleted with the
-# Blender host; the AI Python that remains is reference only and is not run.
+# Blender host; gate 51 deleted the remaining AI Python and its suites.
 
 gate_group native-products --after packaging
 run "native CDR core build" cargo +1.95.0 build --release --locked \

@@ -1,52 +1,4 @@
-const HOST_CORE_SOURCES: &[&str] = &[
-    "native/host_core/.gitignore",
-    "native/host_core/Cargo.toml",
-    "native/host_core/Cargo.lock",
-    "native/host_core/README.md",
-    "native/host_core/src/lib.rs",
-    "native/host_core/src/scheduler.rs",
-    "native/host_core/src/timers.rs",
-    "native/host_core/tests/scheduler.rs",
-    "native/host_core/tests/timers.rs",
-    "native/host_core/src/services.rs",
-    "native/host_core/tests/services.rs",
-    "native/host_core/src/input.rs",
-    "native/host_core/tests/input.rs",
-    "native/host_core/src/startup.rs",
-    "native/host_core/tests/startup.rs",
-    "native/host_core/src/scene.rs",
-    "native/host_core/tests/scene.rs",
-    "native/host_core/host/test_support/WM_api.hh",
-    "native/host_core/include/host_core.h",
-    "native/host_core/tests/abi.c",
-    "native/host_core/host/WM_narwhal_host_core.hh",
-    "native/host_core/host/wm_narwhal_host_core.cc",
-    "native/host_core/host/wm_narwhal_hooks.cc",
-    "native/host_core/host/WM_narwhal_startup.hh",
-    "native/host_core/host/wm_narwhal_startup.cc",
-    "native/host_core/host/wm_narwhal_scene.cc",
-    "native/host_core/host/README.md",
-    "native/host_core/host/tests.rs",
-    "native/host_core/host/test_support/BKE_context.hh",
-    "native/host_core/host/test_support/BLI_threads.h",
-    "native/host_core/host/test_support/WM_types.hh",
-    "native/host_core/host/test_support/DNA_windowmanager_types.h",
-    "native/host_core/host/test_support/witness.cc",
-];
 
-const HOST_SDK_SOURCES: &[&str] = &[
-    "native/host_sdk/.gitignore",
-    "native/host_sdk/Cargo.toml",
-    "native/host_sdk/Cargo.lock",
-    "native/host_sdk/README.md",
-    "native/host_sdk/src/lib.rs",
-    "native/host_sdk/src/abi.rs",
-    "native/host_sdk/src/input.rs",
-    "native/host_sdk/src/facade.rs",
-    "native/host_sdk/src/fake_host.rs",
-    "native/host_sdk/examples/minimal_extension.rs",
-    "native/host_sdk/tests/conformance.rs",
-];
 
 const COMMAND_CORE_SOURCES: &[&str] = &[
     "native/command_core/.gitignore",
@@ -474,28 +426,8 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "native host-core actual GUI qualification source (not a linked runtime input)",
-        &[
-            "native/host_core/host/actual_host.rs",
-            "native/host_core/host/actual_hooks.rs",
-        ],
-    ),
-    (
-        "native host-core pilot patcher, ABI, shim and witness source closure",
-        HOST_CORE_SOURCES,
-    ),
-    (
-        "native contributor SDK facade, example and offline conformance closure",
-        HOST_SDK_SOURCES,
-    ),
-    (
         "native command-core session engine, C ABI and witness source closure",
         COMMAND_CORE_SOURCES,
-    ),
-    (
-        "the public allowlist includes regressions for interaction, exact local moves, and scaling",
-        &[
-        ],
     ),
     (
         "the public allowlist includes exact native welcome sources but no build tree",
@@ -964,10 +896,6 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "the public allowlist includes bounded AI Assistant state and transport tests",
-        &["spike/test_ai_assistant.py", "spike/test_ai_transport.py"],
-    ),
-    (
         "the public allowlist includes selection-core source, verifier and tests",
         &[
             "native/selection_core/Cargo.toml",
@@ -1020,7 +948,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
 // checks.rs includes this file mid-module, so its helpers follow this test module.
 #[cfg(test)]
 #[allow(clippy::items_after_test_module)]
-mod host_core_registration_tests {
+mod native_registration_tests {
     use super::*;
 
     fn root() -> std::path::PathBuf {
@@ -1045,36 +973,6 @@ mod host_core_registration_tests {
         assert!(PROJECT_SOURCE_GROUPS
             .iter()
             .any(|(_, paths)| paths.contains(&path)));
-    }
-
-    #[test]
-    fn host_sdk_publication_audit_and_gate_closure() {
-        let config = config();
-        let native = strings(&config["NATIVE_FILES"]);
-        let required = strings(&config["REQUIRED"]);
-        for path in HOST_SDK_SOURCES {
-            assert!(
-                native.iter().any(|p| p == path),
-                "publication missing {path}"
-            );
-            assert!(required.iter().any(|p| p == path), "audit missing {path}");
-            assert!(root().join(path).is_file(), "source missing {path}");
-        }
-        assert!(PROJECT_SOURCE_GROUPS
-            .iter()
-            .any(|(_, paths)| *paths == HOST_SDK_SOURCES));
-        assert!(!native
-            .iter()
-            .any(|p| p.starts_with("native/host_sdk/target/")));
-        let gate = std::fs::read_to_string(root().join("run_tests.sh")).unwrap();
-        for suite in [
-            "Rust host-sdk format",
-            "Rust host-sdk Clippy",
-            "Rust host-sdk conformance",
-            "Rust host-sdk minimal example",
-        ] {
-            assert!(gate.contains(suite), "gate missing {suite}");
-        }
     }
 
     #[test]
@@ -1137,38 +1035,6 @@ mod host_core_registration_tests {
         ] {
             assert!(gate.contains(suite), "gate missing {suite}");
         }
-    }
-
-    #[test]
-    fn host_core_publication_and_audit_closure() {
-        let config = config();
-        let native = strings(&config["NATIVE_FILES"]);
-        let required = strings(&config["REQUIRED"]);
-        for path in HOST_CORE_SOURCES
-            .iter()
-            .copied()
-            .chain(std::iter::once("native/host_core/host/actual_host.rs"))
-            .chain(std::iter::once("native/host_core/host/actual_hooks.rs"))
-        {
-            assert!(
-                native.iter().any(|p| p == path),
-                "publication missing {path}"
-            );
-            assert!(required.iter().any(|p| p == path), "audit missing {path}");
-            assert!(root().join(path).is_file(), "source missing {path}");
-        }
-        assert!(PROJECT_SOURCE_GROUPS
-            .iter()
-            .any(|(_, paths)| *paths == HOST_CORE_SOURCES));
-        assert!(PROJECT_SOURCE_GROUPS
-            .iter()
-            .any(|(_, paths)| paths.contains(&"native/host_core/host/actual_host.rs")));
-        assert!(PROJECT_SOURCE_GROUPS
-            .iter()
-            .any(|(_, paths)| paths.contains(&"native/host_core/host/actual_hooks.rs")));
-        assert!(!native
-            .iter()
-            .any(|p| p.starts_with("native/host_core/target/")));
     }
 
     #[test]

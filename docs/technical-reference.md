@@ -89,18 +89,12 @@ This development bootstrap downloads only SHA-256-locked artifacts and installs 
 
 ### Rust-first implementation and Python retirement
 
-Native conversion is active now. New computation, parsing, iteration, coordination policy and computational regression tests belong in Rust. Python remains only for necessary Blender/UI, ctypes, rhino3dm/OCCT host integration and unconverted behavior; new Python needs a concrete host-API reason. Do not add duplicate Python algorithms or silent fallback/replay paths. Retire originals only after independent parity, error/refusal, mutation, performance and platform qualification, with local ignored backups and matching native binaries. Exact geometry and the single Undo history remain mandatory.
+Native conversion is active now. New computation, parsing, iteration, coordination policy and computational regression tests belong in Rust. Python remains only in build, packaging and test tooling still awaiting a Rust port; new Python needs a concrete host-API reason. Do not add duplicate Python algorithms or silent fallback/replay paths. Retire originals only after independent parity, error/refusal, mutation, performance and platform qualification, with local ignored backups and matching native binaries. Exact geometry and the single Undo history remain mandatory.
 
 See [CONTRIBUTING.md](../CONTRIBUTING.md) for the architecture boundaries, exact-geometry rules, and one-command contribution workflow.
 
-`scripts/build_blender_linux.sh` builds the publishable runtime from the exact Blender 5.2.2 source commit and applies the Narwhal title, icon, app-drawn-object, and CAD-boundary patches. See `packaging/README.md` for the required arguments and the current native-build provenance limitation. Install the three wheels from the locked cache into the resulting runtime before packaging.
-
-Once `tools/blender-patched/` exists, run:
-
-```bash
-./narwhal3d.sh
-./narwhal3d.sh --install
-```
+`./narwhal3d.sh` starts the native host (`native/narwhal_host`); the Blender-based runtime and its
+patches were deleted (gate 51).
 
 ## Build a one-click AppImage
 
@@ -123,9 +117,7 @@ scripts/source_tools.sh linux-release assemble \
   --source-revision "$REVISION" \
   --source-date-epoch "$EPOCH" \
   --source-root . \
-  --sdk-source stock \
-  --sdk-build tools/rhino3dm-sdk \
-  --runtime-dir tools/blender-patched \
+  --native-host-bundle runtime/linux-x86_64 \
   --native-components-dir runtime/linux-x86_64/bin \
   --pdf-renderer-dir artifacts/pdf-renderer \
   --document-core-artifacts artifacts/document-core \
@@ -323,11 +315,11 @@ Core, self-contained source functionality includes exact `.narwhal` project Save
 
 ## Repository layout
 
-- `narwhal3d/` — Narwhal commands, document model, geometry bridge, and interface
+- `native/` — the native host (`native/narwhal_host`) and the Rust crates it uses
+- `narwhal3d/` — application icons
 - `launch/` — startup, desktop integration, MIME registration, and app icon
 - `packaging/` — immutable Linux artifact lock and release notes
 - `scripts/` — verified bootstrap, assembly, verification, and native-runtime build tools
-- `blender_patches/` — focused source patches used by the optional native build
 - `spike/` — selected self-contained tests retained on the public branch
 - `STATUS.md` — what works in the latest release
 - `COMPATIBILITY.md` — narrowly scoped target and independence statement

@@ -93,19 +93,8 @@ and stages everything in gitignored paths:
 It ends by running the application's own native startup checks. It is safe to re-run; finished
 steps are skipped. `run_tests.sh` and `narwhal3d.sh` find all of these without extra variables.
 
-For quick iteration run one suite with `scripts/run_suite.sh`. It exports the environment
-`run_tests.sh` gives the suites (the Rust cores, the application core, the exact-geometry
-runtime) and runs the suite in headless Blender when `run_tests.sh` does, else in the runtime's
-Python:
-
-```bash
-scripts/run_suite.sh spike/test_macro.py
-scripts/run_suite.sh spike/test_boolean.py       # a BLENDER_SUITES entry: runs in Blender
-```
-
-Run with the bare interpreter, suites that need a Rust core fail instead (for example
-`spike/test_numparse_owned.py`: "Required Rust number parser unavailable"). Look in `run_tests.sh`
-for any extra arguments a suite expects.
+For quick iteration run one crate's tests with
+`cargo +1.95.0 test --manifest-path native/<crate>/Cargo.toml --locked`.
 
 ### Known setup limits
 
@@ -175,7 +164,6 @@ Run the narrowest suite first.
 | What | Command (after section 3) |
 |---|---|
 | Rust crate tests | `cargo +1.95.0 test --manifest-path native/<crate>/Cargo.toml --locked` |
-| One suite (Python or Blender-backed) | `scripts/run_suite.sh spike/<suite>.py` |
 | Public-tree and docs checks | `./scripts/source_tools.sh project` |
 | Fast checks (bootstrap only) | `./scripts/fast_checks.sh` |
 | Full gate | `./run_tests.sh` (stops at the first failing suite) |

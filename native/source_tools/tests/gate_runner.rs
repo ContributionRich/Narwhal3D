@@ -384,7 +384,6 @@ fn group_contract(source: &str) -> Result<(), String> {
         "run \"Rust live-registry mutations\"",
         "run \"Rust shared-witness mutations\"",
         "run \"Rust automation mutation driver: $suite\"",
-        "run \"document observer qualification against the snapshot SDK",
     ];
     let exclusive_gui = [];
     let gui = [];
@@ -572,7 +571,8 @@ fn lean_skips_selects_exactly_the_reviewed_suites() {
             false,
         ),
         ("lean", "mirror-build", "anything", true),
-        ("lean", "adapter-snapshot", "anything", true),
+        // The adapter/mirror-host groups were deleted with the Blender host (gate 51).
+        ("lean", "observer", "anything", false),
         ("lean", "gui", "Rust UI-core pre-GUI source binding", false),
         ("lean", "gui", "spike/test_cad_mode.py", true),
         ("lean", "gui-heavy", "spike/other.py", true),

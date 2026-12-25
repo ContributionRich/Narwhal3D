@@ -631,10 +631,7 @@ fn main() {
         actual, expected,
         "pure gate steps differ from the declared run list"
     );
-    assert_eq!(
-        report["steps"]["adapter"]["manifest"],
-        json!([])
-    );
+    assert_eq!(report["steps"]["adapter"]["manifest"], json!([]));
     let order = fs::read_to_string(&log).unwrap();
     let order: Vec<_> = order.lines().collect();
     assert!(order[0].contains(" fmt --check "));

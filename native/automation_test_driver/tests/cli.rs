@@ -27,12 +27,7 @@ fn invalid_cli_and_inside_targets() {
         .canonicalize()
         .unwrap();
     let target = root.join("native/automation_test_driver/never-create");
-    let o = cli(&[
-        "--suite",
-        "box",
-        "--target-dir",
-        target.to_str().unwrap(),
-    ]);
+    let o = cli(&["--suite", "box", "--target-dir", target.to_str().unwrap()]);
     assert!(String::from_utf8_lossy(&o.stderr).contains("outside repository"));
     assert!(!target.exists());
 }
