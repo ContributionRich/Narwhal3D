@@ -62,6 +62,7 @@ mod library;
 mod measure;
 mod meshcmds;
 mod nzcmds;
+mod exactcmds;
 mod objcmds;
 mod parts;
 mod picture;
@@ -251,6 +252,8 @@ pub struct App {
     selc_sticky: Vec<(u32, narwhal_command_core::selection::Threshold)>,
     /// Setting, attribute and layer commands (`nzcmds`).
     nzc: Option<nzcmds::Running>,
+    /// ExtractSrf / Contour (`exactcmds`).
+    exc: Option<exactcmds::Running>,
     /// `Select`'s open "Select objects:" prompt (`nzcmds`).
     selecting: bool,
     /// TracePicture (`tracecmd`) and its remembered options.
@@ -884,6 +887,8 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
 pub const HOST_RUN_COMMANDS: [&str; 137] = [
+    "ExtractSrf",
+    "Contour",
     "Options",
     "FilletCorners",
     "RemapCPlane",
@@ -1084,6 +1089,8 @@ pub const HOST_CHROME_KEYS: [&str; 32] = [
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
 pub const HOST_DISPATCH_KEYS: [&str; 148] = [
+    "extractsrf",
+    "contour",
     "explode",
     // FilletCorners / RemapCPlane / MakeHole (`shape_cmds`).
     "filletcorners",
@@ -1727,6 +1734,7 @@ impl App {
             zoomdyn: None,
             layc: None,
             nzc: None,
+            exc: None,
             selecting: false,
             tracing: None,
             trace_sticky: Vec::new(),
@@ -3592,6 +3600,7 @@ impl App {
             || self.layc.is_some()
             || self.zoomdyn.is_some()
             || self.nzc.is_some()
+            || self.exc.is_some()
             || self.tracing.is_some()
             || self.selecting
             || self.pick_for.is_some()
@@ -4895,6 +4904,9 @@ impl App {
         if let Some(c) = self.layc_command(word) {
             return c;
         }
+        if let Some(c) = self.exc_command(word) {
+            return c;
+        }
         if let Some(c) = self.nzc_command(word) {
             return c;
         }
@@ -5182,6 +5194,7 @@ impl App {
                     .or(self.objc_step_kind())
                     .or(self.shapec_step_kind())
                     .or(self.nzc_step_kind())
+                    .or(self.exc_step_kind())
                     .or(self.trace_step_kind()),
                 Some(StepKind::Point | StepKind::Distance | StepKind::DistanceOrPoint)
             );
@@ -5788,6 +5801,7 @@ impl App {
             || self.cagec.is_some()
             || self.selc.is_some()
             || self.nzc.is_some()
+            || self.exc.is_some()
             || self.tracing.is_some()
             || self.pick_for.is_some()
             || self.selecting
@@ -6063,6 +6077,12 @@ impl App {
                 self.sync();
                 c
             }
+            Action::Run(line) if self.exc.is_some() => {
+                self.hud.cmd.clear();
+                let c = self.exc_input(&line);
+                self.sync();
+                c
+            }
             Action::Run(line) if self.nzc.is_some() => {
                 self.hud.cmd.clear();
                 let c = self.nzc_input(&line);
@@ -6297,6 +6317,7 @@ impl App {
             Action::Cancel if self.layc.is_some() => self.layc_cancel(),
             Action::Cancel if self.cagec.is_some() => self.cagec_cancel(),
             Action::Cancel if self.selc.is_some() => self.selc_cancel(),
+            Action::Cancel if self.exc.is_some() => self.exc_cancel(),
             Action::Cancel if self.nzc.is_some() => self.nzc_cancel(),
             Action::Cancel if self.tracing.is_some() => self.trace_cancel(),
             Action::Cancel if self.pick_for.is_some() => self.pick_for_cancel(),
@@ -7507,6 +7528,11 @@ impl App {
             }
             Click::Viewport if self.tracing.is_some() => {
                 let c = self.trace_click(x, y);
+                self.sync();
+                c
+            }
+            Click::Viewport if self.exc.is_some() => {
+                let c = self.exc_click(x, y);
                 self.sync();
                 c
             }
