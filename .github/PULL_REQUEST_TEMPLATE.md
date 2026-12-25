@@ -49,3 +49,7 @@ A focused draft with real completed work and an explicit unavailable host/platfo
 ## Tests run
 
 <!-- Commands you ran and their results. Say which platform or host checks you could not run. -->
+
+## Screenshots or reports
+
+Attach only privacy-reviewed, redistributable evidence.
