@@ -1,0 +1,454 @@
+//! The Windows x86_64 EXACT native-host release, assembled and verified on Linux.
+//!
+//! Every binary is cross-built by maintainers (`scripts/cross_build_windows_exact.sh`,
+//! `scripts/build_windows_release_exact.sh`); nothing comes from a Windows machine and
+//! no interpreter is shipped. Layout (package root `Narwhal_3D-<v>-Windows-x86_64-exact`):
+//!
+//! | path | what |
+//! |---|---|
+//! | `Narwhal3D.cmd` | starts the welcome launcher: `--launch --root app` |
+//! | `app/runtime/windows-x86_64/bin/narwhal-host.exe` | the host, marker `exact,dialogs` |
+//! | `app/runtime/windows-x86_64/bin/narwhal_geometry_core.dll` | OCCT inside, beside the host |
+//! | `app/runtime/windows-x86_64/bin/narwhal-converter-supervisor.exe` | supervised Cap |
+//! | `app/runtime/windows-x86_64/bin/narwhal-welcome.exe` | launcher: preflight, then host |
+//! | `app/narwhal3d/kernel/bin/brep_writer-windows-x86_64.exe` | exact-save helper (`ONBREP 1`) |
+//! | `app/windows-exact-manifest.json` | size + SHA-256 of every other file |
+//!
+//! The welcome looks for the host in `runtime/<platform>-<arch>/bin` below `--root`
+//! (`native/welcome/src/launch.rs` `native_host`) and for the helper as
+//! `narwhal3d/kernel/bin/brep_writer-<platform>-<arch>.exe` (`native_paths.rs`); the host
+//! finds the supervisor beside itself (`narwhal_host/src/supervised.rs`), and the Windows
+//! loader finds the geometry DLL there.
+//!
+//! The verifier (`verify-exact`) refuses by name: a missing or extra file, a hash or size
+//! that differs from the manifest, a host without the `exact,dialogs` marker, a PE import
+//! that is neither shipped nor a Windows system DLL (a MinGW runtime DLL is exactly that),
+//! a welcome without its launch contract, a helper without its protocol, and any
+//! interpreter payload (`.py`, `.pyc`, `.pyd`, a Blender directory).
+use crate::windows_assemble::write_zip;
+use crate::windows_release::{
+    contains, extract_all, inspect_pe_image, is_regular, open_zip, safe_zip_members, sha256_file,
+    validate_preview_version, walk_files, Scratch, HOST_BUILD_FEATURES_MARKER, R, WELCOME_MARKERS,
+};
+use serde_json::{json, Map, Value};
+use std::{
+    collections::BTreeSet,
+    fs,
+    path::{Path, PathBuf},
+};
+
+pub const MANIFEST: &str = "app/windows-exact-manifest.json";
+pub const BIN: &str = "app/runtime/windows-x86_64/bin";
+pub const HOST: &str = "app/runtime/windows-x86_64/bin/narwhal-host.exe";
+pub const GEOMETRY: &str = "app/runtime/windows-x86_64/bin/narwhal_geometry_core.dll";
+pub const SUPERVISOR: &str = "app/runtime/windows-x86_64/bin/narwhal-converter-supervisor.exe";
+pub const WELCOME: &str = "app/runtime/windows-x86_64/bin/narwhal-welcome.exe";
+pub const HELPER: &str = "app/narwhal3d/kernel/bin/brep_writer-windows-x86_64.exe";
+pub const LAUNCHER: &str = "Narwhal3D.cmd";
+pub const HELPER_PROTOCOL: &[u8] = b"brep_writer ONBREP 1";
+pub const REQUIRED: [&str; 11] = [
+    LAUNCHER,
+    "README-FIRST.txt",
+    "app/LICENSE",
+    "app/THIRD_PARTY_NOTICES",
+    "app/BUILD-INFO",
+    "app/licenses/openNURBS-LICENSE.txt",
+    HOST,
+    GEOMETRY,
+    SUPERVISOR,
+    WELCOME,
+    HELPER,
+];
+/// The launcher script, byte for byte (CRLF): the welcome runs the host's own preflight
+/// and then supervises the host; nothing else is started.
+pub const LAUNCHER_TEXT: &str = "@echo off\r\n\
+\"%~dp0app\\runtime\\windows-x86_64\\bin\\narwhal-welcome.exe\" --launch --root \"%~dp0app\" -- %*\r\n";
+/// Windows' own DLLs a release binary may import (lower case). MEASURED: the import
+/// tables of the cross-built host, geometry core, supervisor, welcome and helper.
+pub const SYSTEM_DLLS: [&str; 42] = [
+    "advapi32.dll",
+    "combase.dll",
+    "bcrypt.dll",
+    "bcryptprimitives.dll",
+    "comctl32.dll",
+    "comdlg32.dll",
+    "crypt32.dll",
+    "d3d11.dll",
+    "d3d12.dll",
+    "d3dcompiler_47.dll",
+    "dbghelp.dll",
+    "dwmapi.dll",
+    "dwrite.dll",
+    "dxgi.dll",
+    "gdi32.dll",
+    "imm32.dll",
+    "iphlpapi.dll",
+    "kernel32.dll",
+    "msvcrt.dll",
+    "ncrypt.dll",
+    "ntdll.dll",
+    "ole32.dll",
+    "oleaut32.dll",
+    "opengl32.dll",
+    "powrprof.dll",
+    "propsys.dll",
+    "psapi.dll",
+    "rpcrt4.dll",
+    "secur32.dll",
+    "setupapi.dll",
+    "shell32.dll",
+    "shlwapi.dll",
+    "ucrtbase.dll",
+    "user32.dll",
+    "userenv.dll",
+    "usp10.dll",
+    "uxtheme.dll",
+    "version.dll",
+    "winmm.dll",
+    "ws2_32.dll",
+    "wsock32.dll",
+    "dnsapi.dll",
+];
+
+fn system_dll(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.starts_with("api-ms-win-") || SYSTEM_DLLS.contains(&lower.as_str())
+}
+
+fn package_name(version: &str) -> String {
+    format!("Narwhal_3D-{version}-Windows-x86_64-exact")
+}
+
+/// Refuses anything an interpreter would load, and the retired Blender runtime.
+fn interpreter_payload(relative: &str) -> bool {
+    let lower = relative.to_ascii_lowercase();
+    [".py", ".pyc", ".pyd", ".pyo"]
+        .iter()
+        .any(|s| lower.ends_with(s))
+        || lower
+            .split('/')
+            .any(|p| p == "blender" || p.starts_with("blender-") || p == "python")
+}
+
+fn read(root: &Path, relative: &str) -> R<Vec<u8>> {
+    let path = root.join(relative);
+    if !is_regular(&path) {
+        return Err(format!("missing regular file: {relative}"));
+    }
+    fs::read(&path).map_err(|e| format!("{relative}: {e}"))
+}
+
+/// Inventory of every file but the manifest: `{path: {size, sha256}}`.
+fn inventory(root: &Path) -> R<Map<String, Value>> {
+    let mut files = Map::new();
+    for relative in walk_files(root)? {
+        if relative == MANIFEST {
+            continue;
+        }
+        let path = root.join(&relative);
+        let size = fs::metadata(&path).map_err(|e| e.to_string())?.len();
+        files.insert(
+            relative,
+            json!({"size": size, "sha256": sha256_file(&path)?}),
+        );
+    }
+    Ok(files)
+}
+
+pub struct Expected<'a> {
+    pub version: &'a str,
+    pub revision: &'a str,
+}
+
+/// Every content rule of an unpacked package rooted at `root`; the manifest last.
+pub fn verify_directory(root: &Path, expected: &Expected) -> R<Value> {
+    let files = walk_files(root)?;
+    if let Some(bad) = files.iter().find(|f| interpreter_payload(f)) {
+        return Err(format!("interpreter payload in the exact release: {bad}"));
+    }
+    let present: BTreeSet<&str> = files.iter().map(String::as_str).collect();
+    for required in REQUIRED.iter().chain([&MANIFEST]) {
+        if !present.contains(required) {
+            return Err(format!("missing regular file: {required}"));
+        }
+    }
+    if read(root, LAUNCHER)? != LAUNCHER_TEXT.as_bytes() {
+        return Err("Narwhal3D.cmd is not the welcome launcher".into());
+    }
+    let host = read(root, HOST)?;
+    if !contains(&host, HOST_BUILD_FEATURES_MARKER) {
+        return Err("narwhal-host.exe is not an exact + dialogs release build".into());
+    }
+    let welcome = read(root, WELCOME)?;
+    if !WELCOME_MARKERS.iter().all(|m| contains(&welcome, m)) {
+        return Err("narwhal-welcome.exe lacks its launch/request contract".into());
+    }
+    if !contains(&read(root, HELPER)?, HELPER_PROTOCOL) {
+        return Err("exact-save helper lacks the brep_writer ONBREP 1 protocol".into());
+    }
+    // Every PE: a real x86-64 image whose imports are shipped beside it or are Windows'.
+    let shipped: BTreeSet<String> = files
+        .iter()
+        .filter_map(|f| f.rsplit('/').next())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let mut imports = Map::new();
+    for relative in files
+        .iter()
+        .filter(|f| f.ends_with(".exe") || f.ends_with(".dll"))
+    {
+        let identity = inspect_pe_image(
+            &read(root, relative)?,
+            relative,
+            &[],
+            relative.ends_with(".dll"),
+        )?;
+        for dll in &identity.dependencies {
+            if !system_dll(dll) && !shipped.contains(&dll.to_ascii_lowercase()) {
+                return Err(format!(
+                    "{relative} imports {dll}, which is neither shipped nor a Windows system DLL"
+                ));
+            }
+        }
+        imports.insert(relative.clone(), json!(identity.dependencies));
+    }
+    if !imports[HOST].as_array().is_some_and(|d| {
+        d.iter().any(|n| {
+            n.as_str()
+                .is_some_and(|n| n.eq_ignore_ascii_case("narwhal_geometry_core.dll"))
+        })
+    }) {
+        return Err("narwhal-host.exe does not link the shipped geometry core".into());
+    }
+    let manifest: Value =
+        serde_json::from_slice(&read(root, MANIFEST)?).map_err(|e| format!("{MANIFEST}: {e}"))?;
+    if manifest["schema"] != json!(1)
+        || manifest["target"] != json!("windows-x86_64-exact")
+        || manifest["version"] != json!(expected.version)
+        || manifest["source_revision"] != json!(expected.revision)
+    {
+        return Err("manifest identity (schema/target/version/revision) does not match".into());
+    }
+    if manifest["host_build_features"] != json!(String::from_utf8_lossy(HOST_BUILD_FEATURES_MARKER))
+    {
+        return Err("manifest does not record the exact,dialogs host marker".into());
+    }
+    if manifest["files"] != Value::Object(inventory(root)?) {
+        return Err("Windows exact package inventory/hash manifest does not match".into());
+    }
+    Ok(json!({"files": files.len(), "imports": imports}))
+}
+
+pub fn verify_zip(path: &Path, expected: &Expected) -> R<Value> {
+    let root_name = package_name(expected.version);
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    if name != format!("{root_name}.zip") {
+        return Err(format!("expected ZIP name {root_name}.zip, got {name}"));
+    }
+    let sidecar = path.with_file_name(format!("{name}.sha256"));
+    let text = fs::read(&sidecar).map_err(|_| "Windows ZIP checksum sidecar is missing")?;
+    if String::from_utf8_lossy(&text).trim() != format!("{}  {name}", sha256_file(path)?) {
+        return Err("Windows ZIP checksum sidecar does not match".into());
+    }
+    let mut archive = open_zip(path)?;
+    safe_zip_members(&mut archive, &root_name)?;
+    let parent = path.parent().unwrap_or(Path::new("."));
+    let scratch = Scratch::new(parent, ".narwhal-windows-exact-verify-")?;
+    extract_all(&mut archive, &scratch.0)?;
+    verify_directory(&scratch.0.join(&root_name), expected)
+}
+
+pub fn verify(release: &Path, expected: &Expected) -> R<Value> {
+    validate_preview_version(expected.version)?;
+    if release.is_dir() {
+        verify_directory(release, expected)
+    } else {
+        verify_zip(release, expected)
+    }
+}
+
+pub struct AssembleArgs {
+    /// `scripts/cross_build_windows_exact.sh` output: host, geometry DLL, supervisor, BUILD-INFO.
+    pub dist: PathBuf,
+    pub welcome: PathBuf,
+    pub exact_save_helper: PathBuf,
+    pub source_root: PathBuf,
+    pub version: String,
+    pub source_revision: String,
+    pub source_date_epoch: i64,
+    pub output_dir: PathBuf,
+}
+
+fn copy(source: &Path, package: &Path, relative: &str) -> R<()> {
+    if !is_regular(source) {
+        return Err(format!("missing regular input: {}", source.display()));
+    }
+    let target = package.join(relative);
+    fs::create_dir_all(target.parent().unwrap()).map_err(|e| e.to_string())?;
+    fs::copy(source, &target).map_err(|e| format!("{}: {e}", source.display()))?;
+    Ok(())
+}
+
+fn copy_tree(source: &Path, package: &Path, relative: &str) -> R<()> {
+    for file in walk_files(source)? {
+        copy(&source.join(&file), package, &format!("{relative}/{file}"))?;
+    }
+    Ok(())
+}
+
+/// Lays out the package, writes its manifest, checks it with [`verify_directory`] and
+/// writes the deterministic ZIP and its `.sha256`. Returns (package dir, ZIP).
+pub fn assemble(args: &AssembleArgs) -> R<(PathBuf, PathBuf)> {
+    validate_preview_version(&args.version)?;
+    if args.source_revision.len() != 40
+        || !args
+            .source_revision
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err("source revision must be 40 lowercase hexadecimal characters".into());
+    }
+    fs::create_dir_all(&args.output_dir).map_err(|e| e.to_string())?;
+    let name = package_name(&args.version);
+    let package = args.output_dir.join(&name);
+    let archive = args.output_dir.join(format!("{name}.zip"));
+    if fs::symlink_metadata(&package).is_ok() || fs::symlink_metadata(&archive).is_ok() {
+        return Err("refusing to overwrite an existing Windows exact release output".into());
+    }
+    let build = || -> R<()> {
+        let src = &args.source_root;
+        copy(&args.dist.join("narwhal-host.exe"), &package, HOST)?;
+        copy(
+            &args.dist.join("narwhal_geometry_core.dll"),
+            &package,
+            GEOMETRY,
+        )?;
+        copy(
+            &args.dist.join("narwhal-converter-supervisor.exe"),
+            &package,
+            SUPERVISOR,
+        )?;
+        copy(&args.dist.join("BUILD-INFO"), &package, "app/BUILD-INFO")?;
+        copy(&args.welcome, &package, WELCOME)?;
+        copy(&args.exact_save_helper, &package, HELPER)?;
+        copy(&src.join("LICENSE"), &package, "app/LICENSE")?;
+        copy(
+            &src.join("THIRD_PARTY_NOTICES"),
+            &package,
+            "app/THIRD_PARTY_NOTICES",
+        )?;
+        copy_tree(&src.join("licenses"), &package, "app/licenses")?;
+        copy(
+            &src.join("native/application_core/OPENNURBS_LICENSE"),
+            &package,
+            "app/licenses/openNURBS-LICENSE.txt",
+        )?;
+        fs::write(package.join(LAUNCHER), LAUNCHER_TEXT).map_err(|e| e.to_string())?;
+        fs::write(
+            package.join("README-FIRST.txt"),
+            format!(
+                "Narwhal 3D {} early prerelease (Windows x86_64, exact native host)\r\n\r\n\
+                 Extract the complete folder and run Narwhal3D.cmd. Keep the app folder beside it.\r\n\
+                 Cross-built on Linux with MinGW-w64; unsigned, so Windows SmartScreen may warn.\r\n\
+                 Physical-GPU and real-Windows acceptance are pending.\r\n",
+                args.version
+            ),
+        )
+        .map_err(|e| e.to_string())?;
+        let manifest = json!({
+            "schema": 1,
+            "target": "windows-x86_64-exact",
+            "version": args.version,
+            "source_revision": args.source_revision,
+            "host_build_features": String::from_utf8_lossy(HOST_BUILD_FEATURES_MARKER),
+            "files": inventory(&package)?,
+        });
+        fs::write(
+            package.join(MANIFEST),
+            serde_json::to_string_pretty(&manifest).unwrap() + "\n",
+        )
+        .map_err(|e| e.to_string())?;
+        let expected = Expected {
+            version: &args.version,
+            revision: &args.source_revision,
+        };
+        verify_directory(&package, &expected)?;
+        write_zip(&package, &archive, args.source_date_epoch)
+    };
+    if let Err(e) = build() {
+        let _ = fs::remove_dir_all(&package);
+        let _ = fs::remove_file(&archive);
+        return Err(e);
+    }
+    Ok((package, archive))
+}
+
+pub const USAGE: &str = "usage: windows-release assemble-exact --dist D --welcome W --exact-save-helper H --source-root S --version V --source-revision R --source-date-epoch N --output-dir O
+       windows-release verify-exact <dir|zip> --expected-version V --expected-source-revision R";
+
+/// `windows-release assemble-exact|verify-exact ...` (dispatched by `windows_assemble::cli`).
+pub fn cli(command: &str, rest: &[String]) -> R<()> {
+    let mut flags = std::collections::BTreeMap::new();
+    let mut positional = Vec::new();
+    let mut i = 0;
+    while i < rest.len() {
+        if rest[i].starts_with("--") {
+            let value = rest
+                .get(i + 1)
+                .ok_or(format!("{} needs a value\n{USAGE}", rest[i]))?;
+            flags.insert(rest[i].as_str(), value.clone());
+            i += 2;
+        } else {
+            positional.push(rest[i].clone());
+            i += 1;
+        }
+    }
+    let get = |k: &str| {
+        flags
+            .get(k)
+            .cloned()
+            .ok_or(format!("{k} is required\n{USAGE}"))
+    };
+    match command {
+        "verify-exact" => {
+            let [release] = positional.as_slice() else {
+                return Err(USAGE.into());
+            };
+            let (version, revision) = (
+                get("--expected-version")?,
+                get("--expected-source-revision")?,
+            );
+            let report = verify(
+                Path::new(release),
+                &Expected {
+                    version: &version,
+                    revision: &revision,
+                },
+            )?;
+            println!("Windows exact release verified: {} files", report["files"]);
+            Ok(())
+        }
+        "assemble-exact" => {
+            let args = AssembleArgs {
+                dist: get("--dist")?.into(),
+                welcome: get("--welcome")?.into(),
+                exact_save_helper: get("--exact-save-helper")?.into(),
+                source_root: get("--source-root")?.into(),
+                version: get("--version")?,
+                source_revision: get("--source-revision")?,
+                source_date_epoch: get("--source-date-epoch")?
+                    .parse()
+                    .map_err(|_| "--source-date-epoch must be an integer")?,
+                output_dir: get("--output-dir")?.into(),
+            };
+            let (package, archive) = assemble(&args)?;
+            println!("{}\n{}", package.display(), archive.display());
+            Ok(())
+        }
+        _ => Err(USAGE.into()),
+    }
+}
+
+#[cfg(test)]
+#[path = "windows_exact_tests.rs"]
+mod tests;

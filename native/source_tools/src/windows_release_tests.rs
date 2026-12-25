@@ -19,7 +19,7 @@ fn sha(data: &[u8]) -> String {
 
 /// Synthetic mapped PE32+ DLL: real export RVAs, ordinals, constant-return
 /// leaves (`mov eax, value; ret`) and one import directory entry per DLL.
-fn pe(exports: &[(&str, u32)], imports: &[(&str, &[&str])]) -> Vec<u8> {
+pub(crate) fn pe(exports: &[(&str, u32)], imports: &[(&str, &[&str])]) -> Vec<u8> {
     let align = |v: u32| (v + 0xff) & !0xff;
     let n = exports.len() as u32;
     let names_rva = 0x1040;
