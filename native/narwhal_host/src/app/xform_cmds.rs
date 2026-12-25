@@ -1,5 +1,5 @@
-//! Affine transform commands the host runs itself (NEW in the native host): ScaleNU and
-//! Shear.
+//! Affine transform commands the host runs itself (NEW in the native host): ScaleNU, Shear
+//! and ArrayCrv (rigid exact copies at equal arc-length stations along a path curve).
 //!
 //! The matrices come from `pure_core::xform_affine`; every object goes through the
 //! document's exact transform (`Effect::Transform`: NURBS control points mapped, solids by
@@ -13,6 +13,7 @@
 use super::{quiet, typed_point, yes, Kind};
 use crate::app::{App, Changed};
 use crate::commands::Effect;
+use crate::document::Geometry;
 use crate::tess::P3;
 use narwhal_host_document as hd;
 use narwhal_pure_core::xform_affine as xa;
@@ -27,6 +28,14 @@ enum Step {
     Reference,
     /// Shear: the angle, from the reference point picked.
     Angle(P3),
+    /// ArrayCrv: the path curve.
+    Path,
+    /// ArrayCrv: the base point (the Basepoint option).
+    Base,
+    /// ArrayCrv: the number of items.
+    Count,
+    /// ArrayCrv: the distance between items.
+    Distance,
 }
 
 #[derive(Debug)]
@@ -39,6 +48,10 @@ pub(super) struct Session {
     world: bool,
     origin: P3,
     factors: P3,
+    /// ArrayCrv: the path and whether it runs from its end; the base point; orientation.
+    path: Option<(hd::Id, bool)>,
+    base: Option<P3>,
+    orientation: xa::Orientation,
 }
 
 impl Session {
@@ -52,21 +65,54 @@ impl Session {
             world: false,
             origin: [0.0; 3],
             factors: [1.0; 3],
+            path: None,
+            base: None,
+            // OURS: Freeform by default.
+            orientation: xa::Orientation::Freeform,
         }
     }
 
     fn chosen(&mut self, ids: Vec<hd::Id>) {
         self.set = ids;
-        self.step = Step::Origin;
+        self.step = if self.kind == Kind::ArrayCrv {
+            Step::Path
+        } else {
+            Step::Origin
+        };
     }
 
     pub(super) fn wants_point(&self) -> bool {
-        !matches!(self.step, Step::Objects)
+        !matches!(
+            self.step,
+            Step::Objects | Step::Path | Step::Count | Step::Distance
+        )
+    }
+
+    /// A click picks the path curve.
+    pub(super) fn picks_path(&self) -> bool {
+        self.step == Step::Path
+    }
+
+    /// A click adds to the object set.
+    pub(super) fn takes_objects(&self) -> bool {
+        self.step == Step::Objects
     }
 
     pub(super) fn options(&self, kind: Kind) -> Vec<String> {
         let yn = |b: bool| if b { "Yes" } else { "No" };
-        let mut v = vec![format!("Copy={}", yn(self.copy)), format!("Rigid={}", yn(self.rigid))];
+        if kind == Kind::ArrayCrv {
+            let o = format!("Orientation={}", self.orientation.name());
+            return match self.step {
+                Step::Path => vec!["Basepoint".into(), "SubCrv".into()],
+                Step::Count => vec!["Distance".into(), o],
+                Step::Distance => vec![o],
+                _ => Vec::new(),
+            };
+        }
+        let mut v = vec![
+            format!("Copy={}", yn(self.copy)),
+            format!("Rigid={}", yn(self.rigid)),
+        ];
         if kind == Kind::ScaleNU {
             v.push(format!("WorldCoordinates={}", yn(self.world)));
         }
@@ -81,6 +127,11 @@ impl Session {
         const AXES: [&str; 3] = ["X", "Y", "Z"];
         match self.step {
             Step::Objects if kind == Kind::Shear => "Select objects to shear:".into(),
+            Step::Objects if kind == Kind::ArrayCrv => "Select objects to array:".into(),
+            Step::Path => "Select path curve near the start end:".into(),
+            Step::Base => "Base point:".into(),
+            Step::Count => "Number of items:".into(),
+            Step::Distance => "Distance between items:".into(),
             Step::Objects => "Select objects to scale:".into(),
             Step::Reference => "Reference point:".into(),
             Step::Angle(_) => "Shear angle:".into(),
@@ -122,7 +173,13 @@ impl App {
     pub(super) fn xf_point(&mut self, q: P3) -> Changed {
         let s = self.xf();
         match s.step {
-            Step::Objects => quiet(),
+            Step::Objects | Step::Path | Step::Count | Step::Distance => quiet(),
+            Step::Base => {
+                s.base = Some(q);
+                s.step = Step::Path;
+                self.sync();
+                quiet()
+            }
             Step::Origin => {
                 s.origin = q;
                 s.step = if s.kind == Kind::Shear {
@@ -211,6 +268,35 @@ impl App {
                 }
             }
         }
+        if step == Step::Count {
+            return match text.parse::<usize>() {
+                Ok(n) if n >= 1 => self.xf_array(Some(n), None),
+                _ if text.is_empty() => self.curve_tool_cancel(),
+                _ => self.curve_tool_say(
+                    "Number of items: type a whole number (1 or more)".into(),
+                    false,
+                ),
+            };
+        }
+        if step == Step::Distance {
+            return match text.parse::<f64>() {
+                Ok(d) if d.is_finite() && d > 0.0 => self.xf_array(None, Some(d)),
+                _ if text.is_empty() => self.curve_tool_cancel(),
+                _ => self.curve_tool_say(
+                    "Distance between items: type a positive number".into(),
+                    false,
+                ),
+            };
+        }
+        if step == Step::Path {
+            if text.is_empty() {
+                return self.curve_tool_cancel();
+            }
+            return match self.object_named(text) {
+                Some((_, id)) => self.xf_path(id, false),
+                None => self.curve_tool_say(format!("No object named '{text}'"), false),
+            };
+        }
         if let Step::Angle(reference) = step {
             if let Ok(deg) = text.parse::<f64>() {
                 return self.xf_shear(reference, deg.to_radians());
@@ -233,9 +319,7 @@ impl App {
             for word in text.split_whitespace() {
                 match self.object_named(word) {
                     Some((_, id)) => ids.push(id),
-                    None => {
-                        return self.curve_tool_say(format!("No object named '{word}'"), false)
-                    }
+                    None => return self.curve_tool_say(format!("No object named '{word}'"), false),
                 }
             }
             ids
@@ -250,6 +334,43 @@ impl App {
 
     fn xf_option(&mut self, opt: &str, value: Option<String>) -> Changed {
         let name = self.crv_tool.as_ref().expect("running").kind.name();
+        if opt == "Basepoint" {
+            self.xf().step = Step::Base;
+            self.sync();
+            return quiet();
+        }
+        if opt == "Distance" {
+            self.xf().step = Step::Distance;
+            self.sync();
+            return quiet();
+        }
+        if opt == "Orientation" {
+            let s = self.xf();
+            let all = xa::Orientation::ALL;
+            let next = match value.as_deref() {
+                None => {
+                    let k = all
+                        .iter()
+                        .position(|(_, o)| *o == s.orientation)
+                        .unwrap_or(0);
+                    Some(all[(k + 1) % all.len()].1)
+                }
+                Some(v) => all
+                    .iter()
+                    .find(|(n, _)| n.eq_ignore_ascii_case(v))
+                    .map(|(_, o)| *o),
+            };
+            let Some(o) = next else {
+                let v = value.unwrap_or_default();
+                return self.curve_tool_say(
+                    format!("Orientation: answer NoRotation, Freeform, Roadlike or Stairlike, not \"{v}\""),
+                    false,
+                );
+            };
+            s.orientation = o;
+            self.sync();
+            return quiet();
+        }
         if opt == "SubCrv" {
             return self.curve_tool_say(format!("{name} SubCrv is not implemented yet"), false);
         }
@@ -279,7 +400,8 @@ impl App {
             return self.curve_tool_end("ScaleNU: the scale is not valid".into(), false);
         };
         if factors == [1.0; 3] {
-            return self.curve_tool_end("ScaleNU: every factor is 1; nothing changed".into(), false);
+            return self
+                .curve_tool_end("ScaleNU: every factor is 1; nothing changed".into(), false);
         }
         self.xf_apply("ScaleNU", "Scaled", m)
     }
@@ -301,6 +423,116 @@ impl App {
                 "Shear: the reference point has no direction in the CPlane".into(),
                 false,
             ),
+        }
+    }
+
+    /// ArrayCrv: a click on the path curve; the end nearer the click is the start.
+    pub(super) fn xf_path_click(&mut self, k: u32, x: f64, y: f64) -> Changed {
+        let id = hd::Id(self.scene.doc.objects[k as usize].id);
+        let Some(Geometry::Curve(c)) = self.geometry_of(id) else {
+            return self.curve_tool_say("ArrayCrv: the path must be a curve".into(), false);
+        };
+        let Some(n) = super::nurbs(&c) else {
+            return self.curve_tool_say("ArrayCrv: the path must be a curve".into(), false);
+        };
+        let (t0, t1) = n.domain();
+        let reversed = match self.view_camera(x, y).copied() {
+            Some(cam) => {
+                let px = |p: P3| {
+                    crate::snap::project(&cam, p)
+                        .map_or(f64::INFINITY, |(px, py)| (px - x).hypot(py - y))
+                };
+                px(n.point(t1)) < px(n.point(t0))
+            }
+            None => false,
+        };
+        self.xf_path(id, reversed)
+    }
+
+    fn xf_path(&mut self, id: hd::Id, reversed: bool) -> Changed {
+        match self.geometry_of(id) {
+            Some(Geometry::Curve(c)) if super::nurbs(&c).is_some() => {}
+            _ => return self.curve_tool_say("ArrayCrv: the path must be a curve".into(), false),
+        }
+        let s = self.xf();
+        s.set.retain(|k| *k != id);
+        if s.set.is_empty() {
+            return self.curve_tool_end(
+                "ArrayCrv: no objects to array besides the path; nothing changed".into(),
+                false,
+            );
+        }
+        s.path = Some((id, reversed));
+        s.step = Step::Count;
+        self.sync();
+        quiet()
+    }
+
+    /// ArrayCrv: `count` items (or one every `distance`) along the path, as rigid exact
+    /// copies in ONE Undo record. Without a base point the station at the start is the
+    /// original itself, so it gets no copy.
+    fn xf_array(&mut self, count: Option<usize>, distance: Option<f64>) -> Changed {
+        let s = self.xf();
+        let (ids, (path, reversed), base, orientation) = (
+            s.set.clone(),
+            s.path.expect("chosen"),
+            s.base,
+            s.orientation,
+        );
+        let Some(Geometry::Curve(c)) = self.geometry_of(path) else {
+            return self.curve_tool_end("ArrayCrv: the path is gone".into(), false);
+        };
+        let closed = super::is_closed(&c);
+        let curve = super::nurbs(&c).expect("checked");
+        let Some(total) =
+            narwhal_pure_core::arclength::ArcLengthTable::new(&curve).map(|t| t.total())
+        else {
+            return self.curve_tool_end(
+                "ArrayCrv: the path's length cannot be measured".into(),
+                false,
+            );
+        };
+        let Some(lengths) = xa::station_lengths(total, closed, count, distance) else {
+            return self.curve_tool_end("ArrayCrv: the path has no length".into(), false);
+        };
+        let [_, _, y, z] = self.scene.camera().cplane;
+        let Some(mut ms) = xa::placements(&curve, &lengths, reversed, orientation, base, z, y)
+        else {
+            return self
+                .curve_tool_end("ArrayCrv: the path has no tangent somewhere".into(), false);
+        };
+        if base.is_none()
+            && ms.first().is_some_and(|m| {
+                m.iter()
+                    .zip(xa::IDENTITY.iter())
+                    .all(|(a, b)| (a - b).abs() < 1e-12)
+            })
+        {
+            ms.remove(0);
+        }
+        if ms.is_empty() {
+            return self.curve_tool_end(
+                "ArrayCrv: one item is the original itself; nothing changed".into(),
+                false,
+            );
+        }
+        let names: Vec<String> = ids
+            .iter()
+            .filter_map(|id| self.scene.doc.objects.iter().find(|o| o.id == id.0))
+            .map(|o| o.id_string())
+            .collect();
+        let copies = ms.len() * names.len();
+        let res = self.perform(Effect::CopyEach(names, ms));
+        self.scene.rebuild();
+        match res {
+            Ok(_) => self.curve_tool_end(
+                format!(
+                    "ArrayCrv: {copies} copies along the curve ({})",
+                    orientation.name()
+                ),
+                true,
+            ),
+            Err(e) => self.curve_tool_end(format!("ArrayCrv: {e}"), false),
         }
     }
 
@@ -350,18 +582,27 @@ impl App {
         let a = self.history.authority.as_ref().ok_or("no document")?;
         let mut moves = Vec::with_capacity(ids.len());
         for id in ids {
-            let b = a.doc.exact_bounds(*id).map_err(|e| e.message().to_string())?;
-            let c = [(b[0] + b[3]) / 2.0, (b[1] + b[4]) / 2.0, (b[2] + b[5]) / 2.0];
+            let b = a
+                .doc
+                .exact_bounds(*id)
+                .map_err(|e| e.message().to_string())?;
+            let c = [
+                (b[0] + b[3]) / 2.0,
+                (b[1] + b[4]) / 2.0,
+                (b[2] + b[5]) / 2.0,
+            ];
             moves.push((*id, xa::rigid_part(m, c)));
         }
         let names: Vec<String> = ids.iter().filter_map(|id| self.display_name(*id)).collect();
         if let Some(a) = self.history.authority.as_mut() {
             a.pending_xforms = moves.iter().map(|(id, t)| (id.0, *t)).collect();
         }
-        let res = self.history.modify_each(&mut self.scene.doc, &names, |id, g| {
-            let t = moves.iter().find(|(k, _)| k.0 == *id).map(|(_, t)| *t);
-            crate::geom::transform(g, &t.unwrap_or(xa::IDENTITY))
-        });
+        let res = self
+            .history
+            .modify_each(&mut self.scene.doc, &names, |id, g| {
+                let t = moves.iter().find(|(k, _)| k.0 == *id).map(|(_, t)| *t);
+                crate::geom::transform(g, &t.unwrap_or(xa::IDENTITY))
+            });
         if let Some(a) = self.history.authority.as_mut() {
             a.pending_xforms.clear();
         }
@@ -395,13 +636,21 @@ mod tests {
     }
     fn summary(a: &App, id: [u8; 16]) -> serde_json::Value {
         let doc = &a.history.authority.as_ref().unwrap().doc;
-        let m = doc.object(hd::Id(id)).unwrap().master.clone().expect("master");
+        let m = doc
+            .object(hd::Id(id))
+            .unwrap()
+            .master
+            .clone()
+            .expect("master");
         serde_json::Value::Object((*m.summary).clone())
     }
     fn cylinder(a: &mut App) {
         let bytes = crate::exact::replay(r#"{"kind":"cylinder","radius":1,"height":2}"#).unwrap();
         a.history
-            .add(&mut a.scene.doc, Geometry::Solid(crate::exact::Source::Master(bytes)))
+            .add(
+                &mut a.scene.doc,
+                Geometry::Solid(crate::exact::Source::Master(bytes)),
+            )
             .unwrap();
         a.scene.rebuild();
         a.sync();
@@ -417,12 +666,22 @@ mod tests {
         a.scene.selected = vec![0];
         a.sync();
         typed(&mut a, "ScaleNU\n");
-        assert!(said(&a, "Origin point ( Copy=No  Rigid=No  WorldCoordinates=No  SubCrv ):"));
+        assert!(said(
+            &a,
+            "Origin point ( Copy=No  Rigid=No  WorldCoordinates=No  SubCrv ):"
+        ));
         typed(&mut a, "0,0,0\n2\n3\n4\n");
-        assert!(said(&a, "Scaled 1 object(s)"), "{:?}", a.hud.cmd.transcript());
+        assert!(
+            said(&a, "Scaled 1 object(s)"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
         assert_eq!(undos(&a), n + 1);
         let b = bounds(&a, o[0]);
-        assert!(near(b[3], 2.0) && near(b[4], 3.0) && near(b[5], 4.0), "{b:?}");
+        assert!(
+            near(b[3], 2.0) && near(b[4], 3.0) && near(b[5], 4.0),
+            "{b:?}"
+        );
         typed(&mut a, "Undo\n");
         let b = bounds(&a, o[0]);
         assert!(near(b[3], 1.0) && near(b[5], 1.0), "{b:?}");
@@ -436,7 +695,11 @@ mod tests {
         cylinder(&mut a);
         let o = ids(&a);
         typed(&mut a, "SelAll\nScaleNU\n0,0,0\n2\n\n\n");
-        assert!(said(&a, "Scaled 1 object(s)"), "{:?}", a.hud.cmd.transcript());
+        assert!(
+            said(&a, "Scaled 1 object(s)"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
         let s = summary(&a, o[0]);
         let faces: u64 = s["face_types"]
             .as_object()
@@ -450,7 +713,10 @@ mod tests {
         assert!((v - 2.0 * std::f64::consts::PI * 2.0).abs() < 1e-6, "{s}");
         assert_eq!(s["airtight"], true, "{s}");
         let b = bounds(&a, o[0]);
-        assert!(near(b[0], -2.0) && near(b[3], 2.0) && near(b[4], 1.0), "{b:?}");
+        assert!(
+            near(b[0], -2.0) && near(b[3], 2.0) && near(b[4], 1.0),
+            "{b:?}"
+        );
     }
 
     /// In a CPlane turned 45 degrees a unit circle scaled 2 along the CPlane x becomes an
@@ -475,9 +741,15 @@ mod tests {
             }
             g => panic!("{g:?}"),
         }
-        typed(&mut a, "Undo\nSelAll\nScaleNU\nWorldCoordinates=Yes\n0,0,0\n2\n\n\n");
+        typed(
+            &mut a,
+            "Undo\nSelAll\nScaleNU\nWorldCoordinates=Yes\n0,0,0\n2\n\n\n",
+        );
         let b = bounds(&a, o[0]);
-        assert!(near(b[0], -2.0) && near(b[3], 2.0) && near(b[4], 1.0), "{b:?}");
+        assert!(
+            near(b[0], -2.0) && near(b[3], 2.0) && near(b[4], 1.0),
+            "{b:?}"
+        );
     }
 
     /// Reference points give the factor (distance ratio from the origin); Copy keeps the
@@ -497,11 +769,21 @@ mod tests {
         let b = bounds(&a, o[0]);
         assert!(near(b[0], 1.0) && near(b[3], 2.0), "{b:?}");
         // Rigid: the line's centre (1.5,0,0) goes to (3,0,0); its length stays 1.
-        a.scene.selected = vec![a.scene.doc.objects.iter().position(|x| x.id == o[0]).unwrap() as u32];
+        a.scene.selected = vec![a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .position(|x| x.id == o[0])
+            .unwrap() as u32];
         a.sync();
         typed(&mut a, "ScaleNU\nRigid=Yes\n0,0,0\n2\n\n\n");
         let b = bounds(&a, o[0]);
-        assert!(near(b[0], 2.5) && near(b[3], 3.5), "{b:?} {:?}", a.hud.cmd.transcript());
+        assert!(
+            near(b[0], 2.5) && near(b[3], 3.5),
+            "{b:?} {:?}",
+            a.hud.cmd.transcript()
+        );
     }
 
     fn line_ends(a: &App, id: [u8; 16]) -> ([f64; 3], [f64; 3]) {
@@ -531,10 +813,17 @@ mod tests {
         typed(&mut a, "0,0,0\n0,5,0\n");
         assert!(said(&a, "Shear angle ( Copy=No  Rigid=No  SubCrv ):"));
         typed(&mut a, "45\n");
-        assert!(said(&a, "Sheared 2 object(s)"), "{:?}", a.hud.cmd.transcript());
+        assert!(
+            said(&a, "Sheared 2 object(s)"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
         assert_eq!(undos(&a), n + 1);
         let (p, q) = line_ends(&a, o[0]);
-        assert!(near(p[0], -1.0) && near(q[0], 0.0) && near(p[1], 1.0), "{p:?} {q:?}");
+        assert!(
+            near(p[0], -1.0) && near(q[0], 0.0) && near(p[1], 1.0),
+            "{p:?} {q:?}"
+        );
         let (p, q) = line_ends(&a, o[1]);
         let len = ((q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2)).sqrt();
         assert!(near(len, 2f64.sqrt()), "{p:?} {q:?}");
@@ -556,9 +845,17 @@ mod tests {
         let t = 30f64.to_radians();
         typed(
             &mut a,
-            &format!("SelAll\nShear\n0,0,0\n3,0,0\n{},{},0\n", 2.0 * t.cos(), 2.0 * t.sin()),
+            &format!(
+                "SelAll\nShear\n0,0,0\n3,0,0\n{},{},0\n",
+                2.0 * t.cos(),
+                2.0 * t.sin()
+            ),
         );
-        assert!(said(&a, "Sheared 1 object(s)"), "{:?}", a.hud.cmd.transcript());
+        assert!(
+            said(&a, "Sheared 1 object(s)"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
         let s = summary(&a, o[0]);
         let v = s["volume"].as_f64().unwrap();
         assert!((v - 2.0 * std::f64::consts::PI).abs() < 1e-6, "{s}");
@@ -567,5 +864,162 @@ mod tests {
         // Points move along y by tan 30 times x: the circle's top rises to 1 / cos 30.
         let b = bounds(&a, o[0]);
         assert!((b[4] - 1.0 / t.cos()).abs() < 1e-4, "{b:?}");
+    }
+
+    fn id_of(a: &App, id: [u8; 16]) -> String {
+        a.scene
+            .doc
+            .objects
+            .iter()
+            .find(|o| o.id == id)
+            .unwrap()
+            .id_string()
+    }
+    fn centre(b: [f64; 6]) -> [f64; 3] {
+        [
+            (b[0] + b[3]) / 2.0,
+            (b[1] + b[4]) / 2.0,
+            (b[2] + b[5]) / 2.0,
+        ]
+    }
+    /// The bounds of every object made after `before`, in the order made.
+    fn new_bounds(a: &App, before: &[[u8; 16]]) -> Vec<[f64; 6]> {
+        ids(a)
+            .into_iter()
+            .filter(|i| !before.contains(i))
+            .map(|i| bounds(a, i))
+            .collect()
+    }
+
+    /// A line 10 long and 5 items: the original stays at the start and four copies sit at
+    /// 2.5, 5, 7.5 and 10 (equal arc length); one Undo record removes them all.
+    #[test]
+    fn array_crv_on_a_line_at_equal_lengths_in_one_undo() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n10,0,0\n");
+        typed(&mut a, "Circle\n0,2,0\n0.5\n");
+        let o = ids(&a);
+        let n = undos(&a);
+        let path = id_of(&a, o[0]);
+        a.scene.selected = vec![1];
+        a.sync();
+        typed(&mut a, "ArrayCrv\n");
+        assert!(said(
+            &a,
+            "Select path curve near the start end ( Basepoint  SubCrv ):"
+        ));
+        typed(&mut a, &format!("{path}\n"));
+        assert!(said(
+            &a,
+            "Number of items ( Distance  Orientation=Freeform ):"
+        ));
+        typed(&mut a, "5\n");
+        assert!(
+            said(&a, "ArrayCrv: 4 copies along the curve (Freeform)"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!(undos(&a), n + 1);
+        let c: Vec<[f64; 3]> = new_bounds(&a, &o).into_iter().map(centre).collect();
+        assert_eq!(c.len(), 4);
+        for (k, x) in [2.5, 5.0, 7.5, 10.0].iter().enumerate() {
+            assert!(near(c[k][0], *x) && near(c[k][1], 2.0), "{c:?}");
+        }
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 2);
+    }
+
+    /// A closed circle and 4 items: three copies at 90, 180 and 270 degrees, none doubled
+    /// at the seam. Freeform turns a radial line with the tangent; NoRotation does not.
+    #[test]
+    fn array_crv_on_a_circle_turns_with_freeform_only() {
+        let mut a = app();
+        typed(&mut a, "Circle\n0,0,0\n2\n");
+        typed(&mut a, "Line\n2,0,0\n3,0,0\n");
+        let o = ids(&a);
+        let path = id_of(&a, o[0]);
+        a.scene.selected = vec![1];
+        a.sync();
+        typed(&mut a, &format!("ArrayCrv\n{path}\n4\n"));
+        assert!(
+            said(&a, "ArrayCrv: 3 copies"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let b = new_bounds(&a, &o);
+        assert_eq!(b.len(), 3);
+        // The circle starts at (2,0) running counter-clockwise: the copy a quarter round
+        // is the radial line from (0,2) to (0,3).
+        assert!(near(b[0][0], 0.0) && near(b[0][3], 0.0), "{b:?}");
+        assert!(near(b[0][1], 2.0) && near(b[0][4], 3.0), "{b:?}");
+        assert!(near(b[1][0], -3.0) && near(b[1][3], -2.0), "{b:?}");
+        typed(&mut a, "Undo\n");
+        let o = ids(&a);
+        a.scene.selected = vec![1];
+        a.sync();
+        typed(
+            &mut a,
+            &format!("ArrayCrv\n{path}\nOrientation=NoRotation\n4\n"),
+        );
+        let b = new_bounds(&a, &o);
+        assert_eq!(b.len(), 3);
+        assert!(
+            near(b[0][0], 0.0) && near(b[0][3], 1.0) && near(b[0][1], 2.0),
+            "{b:?}"
+        );
+        // Three items: the copy a third round (equal ARC LENGTH, not parameter) is the
+        // radial line at 120 degrees.
+        typed(&mut a, "Undo\n");
+        let o = ids(&a);
+        a.scene.selected = vec![1];
+        a.sync();
+        typed(
+            &mut a,
+            &format!("ArrayCrv\n{path}\nOrientation=Freeform\n3\n"),
+        );
+        let b = new_bounds(&a, &o);
+        assert_eq!(b.len(), 2);
+        let h = 3f64.sqrt();
+        assert!(near(b[0][0], -1.5) && near(b[0][3], -1.0), "{b:?}");
+        assert!(near(b[0][1], h) && near(b[0][4], 1.5 * h), "{b:?}");
+    }
+
+    /// Basepoint and Distance: with a base point every station gets a copy; an exact solid
+    /// is copied rigidly and stays exact.
+    #[test]
+    fn array_crv_basepoint_distance_and_an_exact_solid() {
+        let mut a = app();
+        cylinder(&mut a);
+        typed(&mut a, "Line\n5,0,0\n9,0,0\n");
+        let o = ids(&a);
+        let path = id_of(&a, o[1]);
+        a.scene.selected = vec![0];
+        a.sync();
+        typed(
+            &mut a,
+            &format!("ArrayCrv\nBasepoint\n0,0,0\n{path}\nDistance\n2\n"),
+        );
+        assert!(
+            said(&a, "ArrayCrv: 3 copies"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let made: Vec<[u8; 16]> = ids(&a).into_iter().filter(|i| !o.contains(i)).collect();
+        assert_eq!(made.len(), 3);
+        for (k, x) in [5.0, 7.0, 9.0].iter().enumerate() {
+            let c = centre(bounds(&a, made[k]));
+            assert!(near(c[0], *x) && near(c[1], 0.0), "{c:?}");
+            let s = summary(&a, made[k]);
+            assert_eq!(
+                s["face_types"],
+                serde_json::json!({"CYLINDER": 1, "PLANE": 2}),
+                "{s}"
+            );
+        }
+        // The path alone is refused as its own array.
+        a.scene.selected = vec![1];
+        a.sync();
+        typed(&mut a, &format!("ArrayCrv\n{path}\n"));
+        assert!(said(&a, "ArrayCrv: no objects to array besides the path"));
     }
 }

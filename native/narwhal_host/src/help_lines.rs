@@ -11,6 +11,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("Area", "Report the area enclosed by curves, or the surface area."),
     ("AreaCentroid", "Place a point at the area centroid of surfaces, polysurfaces or closed planar curves."),
     ("Array", "Rectangular array of selected objects: X, Y, Z counts and spacings."),
+    ("ArrayCrv", "Copy selected objects at equal lengths along a path curve."),
     ("ArrayLinear", "Linear array of selected objects along a reference vector."),
     ("ArrayPolar", "Polar array of selected objects about the CPlane normal."),
     ("BlendCrv", "Blend two curve ends with Position/Tangency/Curvature/G3/G4 continuity."),

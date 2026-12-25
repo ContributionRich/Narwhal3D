@@ -160,7 +160,10 @@ impl Orientation {
         ("Stairlike", Orientation::Stairlike),
     ];
     pub fn name(self) -> &'static str {
-        Self::ALL.iter().find(|(_, o)| *o == self).map_or("", |(n, _)| n)
+        Self::ALL
+            .iter()
+            .find(|(_, o)| *o == self)
+            .map_or("", |(n, _)| n)
     }
 }
 
@@ -373,7 +376,10 @@ mod tests {
             shear([0.; 3], [0., 5., 0.], z, std::f64::consts::FRAC_PI_2),
             Err(ShearError::Angle)
         );
-        assert_eq!(shear([0.; 3], [0., 0., 3.], z, 0.3), Err(ShearError::NoDirection));
+        assert_eq!(
+            shear([0.; 3], [0., 0., 3.], z, 0.3),
+            Err(ShearError::NoDirection)
+        );
         let a = shear_angle_of_pick([0.; 3], [0., 5., 0.], z, [-1., 1., 0.]).unwrap();
         assert!((a - std::f64::consts::FRAC_PI_4).abs() < 1e-12);
     }
@@ -420,8 +426,16 @@ mod tests {
         assert!(near(apply(&m[0], [10., 1., 0.]), [10., 1., 0.]));
         assert!(near(apply(&m[1], [10., 1., 0.]), [7.5, 1., 0.]));
         assert!(near(apply(&m[4], [10., 1., 0.]), [0., 1., 0.]));
-        let b = placements(&curve, &l, false, Orientation::NoRotation, Some([0., 5., 0.]), z, y)
-            .unwrap();
+        let b = placements(
+            &curve,
+            &l,
+            false,
+            Orientation::NoRotation,
+            Some([0., 5., 0.]),
+            z,
+            y,
+        )
+        .unwrap();
         assert!(near(apply(&b[2], [0., 5., 0.]), [5., 0., 0.]));
     }
 
@@ -436,7 +450,11 @@ mod tests {
         let total = std::f64::consts::FRAC_PI_2;
         let l = station_lengths(total, false, Some(3), None).unwrap();
         let (z, y) = ([0., 0., 1.], [0., 1., 0.]);
-        for o in [Orientation::Freeform, Orientation::Roadlike, Orientation::Stairlike] {
+        for o in [
+            Orientation::Freeform,
+            Orientation::Roadlike,
+            Orientation::Stairlike,
+        ] {
             let m = placements(&curve, &l, false, o, None, z, y).unwrap();
             // A point one unit ahead along the start tangent (+y) ends one unit along the
             // end tangent (-x) from (0,1).

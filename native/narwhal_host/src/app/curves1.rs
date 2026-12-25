@@ -12,7 +12,7 @@
 //! - Typed object names answer by the object's name, else its id string (as measure.rs).
 //! - InsertKnot's closest parameter is pure_core's exact `nearest::search`; Python samples.
 use super::{App, Changed};
-// The affine transform commands (ScaleNU, Shear): a child module sharing the running-tool state.
+// The affine transform commands (ScaleNU, Shear, ArrayCrv): a child module sharing the running-tool state.
 #[path = "xform_cmds.rs"]
 mod xform_cmds;
 use crate::document::{Geometry, NurbsCurve};
@@ -39,9 +39,10 @@ pub(super) enum Kind {
     Dir,
     ScaleNU,
     Shear,
+    ArrayCrv,
 }
 
-const NAMES: [(&str, Kind); 17] = [
+const NAMES: [(&str, Kind); 18] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -59,6 +60,7 @@ const NAMES: [(&str, Kind); 17] = [
     ("Dir", Kind::Dir),
     ("ScaleNU", Kind::ScaleNU),
     ("Shear", Kind::Shear),
+    ("ArrayCrv", Kind::ArrayCrv),
 ];
 
 /// The command names this module runs (for `HOST_RUN_COMMANDS`).
@@ -537,12 +539,12 @@ impl Kind {
                 .as_ref()
                 .map_or(super::dir::SHOW_PROMPT, |d| d.prompt()),
             // The session's own prompt (`curve_tool_prompt`).
-            Kind::ScaleNU | Kind::Shear => "",
+            Kind::ScaleNU | Kind::Shear | Kind::ArrayCrv => "",
         }
     }
     /// The affine transform commands (`xform_cmds`).
     fn is_affine(self) -> bool {
-        matches!(self, Kind::ScaleNU | Kind::Shear)
+        matches!(self, Kind::ScaleNU | Kind::Shear | Kind::ArrayCrv)
     }
     /// The tools that take one curve, then points on it.
     fn picks_on_curve(self) -> bool {
@@ -784,6 +786,14 @@ impl App {
         let Some(k) = self.pick_object(x, y) else {
             return Changed::default();
         };
+        if let Some(s) = r.xf.as_deref() {
+            if s.picks_path() {
+                return self.xf_path_click(k, x, y);
+            }
+            if !s.takes_objects() {
+                return quiet();
+            }
+        }
         if r.kind == Kind::Dir {
             return self.dir_click(k);
         }
