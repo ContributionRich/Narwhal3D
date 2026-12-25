@@ -541,6 +541,8 @@ symbols are additive and nothing existing is renamed.
 ```c
 int32_t narwhal_geometry_core_shape_summary_v1(
     const uint8_t* brep, size_t brep_len, double* out /* 24 doubles */);
+int32_t narwhal_geometry_core_shape_bounds_v1(
+    const uint8_t* brep, size_t brep_len, double* out /* 8 doubles */);
 int64_t narwhal_geometry_core_transform_brep_v1(
     const uint8_t* brep, size_t brep_len, const double* matrix /* 16, row-major */,
     uint32_t bintools_format /* 1..=4 */, uint8_t* out, size_t capacity);
@@ -551,6 +553,10 @@ int64_t narwhal_geometry_core_transform_brep_v1(
   counts by `GeomAbs_SurfaceType`, `[15..21)` tight bounds (lo, hi), `[21]` volume (NaN
   unless airtight), `[22]` face count. A face type outside GeomAbs 0..11 is refused (-7).
   Returns 0 on success.
+* `shape_bounds_v1` (OURS, Library placement) is the summary's bounds alone: `[0]` valid,
+  `[1..7)` the tight bounds -- bit-identical to the summary's `[15..21)`, one shared C++
+  routine -- and `[7]` the highest `GeomAbs_SurfaceType` index present (-1 without faces),
+  with no airtightness or volume (MEASURED kk: the full summary was 177 ms of a drop).
 * `transform_brep_v1` applies an affine map (last row `0 0 0 1`, finite, |det| >= 1e-15,
   otherwise -1) and writes BinTools without triangles at the caller's format, with the
   two-pass buffer contract of `cap_exact_v1` (capacity 0 returns the size). A similarity

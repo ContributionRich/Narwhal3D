@@ -49,6 +49,8 @@ mod input;
 pub use input::{DividerDrag, PointerShape, DIVIDER_GRAB_PX, MIN_VIEW_PX};
 mod help_options;
 mod insert;
+#[cfg(test)]
+mod snap_cache_tests;
 mod intersect;
 mod layercmds;
 mod layers_edit;
@@ -216,6 +218,11 @@ pub struct App {
     /// Tests: every prompt-line text shown, in order (prompts are not history lines).
     #[cfg(test)]
     pub(crate) prompts_seen: Vec<String>,
+    /// Tests: how many object-snap searches ran (`snapped`).
+    #[cfg(test)]
+    pub(crate) snap_searches: std::cell::Cell<u32>,
+    /// Object snap targets kept across pointer moves (rebuilt per changed object).
+    pub(crate) snap_cache: std::cell::RefCell<snap::SnapCache>,
     crv3: Option<curves3::Running>,
     crv3_sticky: curves3::Sticky,
     cplaning: Option<cplane::Pending>,
@@ -263,6 +270,9 @@ pub struct App {
     pub last_issue_url: Option<String>,
     /// The Library tile pressed and not yet released (drag-to-place).
     library_drag: Option<String>,
+    /// Library inserts read and placed on a worker (the drop never measures on the UI
+    /// thread); committed in order by `library_jobs_poll`.
+    library_jobs: std::collections::VecDeque<library::LibraryJob>,
     library_ui: library::LibUi,
     /// Library thumbnails registered with the painter: thumbnail path -> image id.
     library_thumbs: std::collections::BTreeMap<String, u32>,
@@ -1510,6 +1520,9 @@ impl App {
             crv_tool: None,
             #[cfg(test)]
             prompts_seen: Vec::new(),
+            #[cfg(test)]
+            snap_searches: Default::default(),
+            snap_cache: Default::default(),
             crv3: None,
             crv3_sticky: Default::default(),
             cplaning: None,
@@ -1539,6 +1552,7 @@ impl App {
             url_opener: None,
             last_issue_url: None,
             library_drag: None,
+            library_jobs: Default::default(),
             library_ui: Default::default(),
             library_thumbs: Default::default(),
             background_saves: false,
@@ -2994,6 +3008,8 @@ impl App {
     }
 
     fn snapped(&self, x: f64, y: f64) -> Option<Snapped> {
+        #[cfg(test)]
+        self.snap_searches.set(self.snap_searches.get() + 1);
         let mut planar_camera = *self.view_camera(x, y)?;
         let from = self.runner.active_name().and(self.from());
         if let Some(base) = from.filter(|_| self.hud.flag("planar")) {
@@ -3004,7 +3020,8 @@ impl App {
         let camera = &planar_camera;
         let lock = from.and(self.lock);
         let modes = self.modes();
-        let hit = snap::snap(
+        let hit = snap::snap_cached(
+            &mut self.snap_cache.borrow_mut(),
             camera,
             &self.scene.doc,
             &self.scene.exact,
@@ -3322,8 +3339,12 @@ impl App {
             ));
         }
 
+        // Snap only while a Picture placement wants the ghost: an object snap against
+        // a large exact solid costs tens of ms, and sync runs on every pointer motion
+        // (perf-kk: 30 ms per motion starved the redraws of a right-drag orbit).
         let picture = self
             .cursor
+            .filter(|_| self.picturing.is_some())
             .and_then(|(x, y)| self.snapped(x, y))
             .and_then(|s| self.picture_ghost(s.point));
         self.scene.set_picture_preview(picture);
@@ -3526,7 +3547,15 @@ impl App {
             .visible_views()
             .iter()
             .position(|&k| k == self.scene.active);
-        let snapped = self.cursor.and_then(|(x, y)| self.snapped(x, y));
+        // The object snap feeds only a running command's marks and previews: an idle
+        // hover or a view orbit must not pay for it (perf-kk: a large exact solid made
+        // it ~15 ms per pointer motion, which starved the orbit's redraws).
+        let wants_snap =
+            active || self.crv3.is_some() || self.crv_tool.is_some() || self.inserting.is_some();
+        let snapped = self
+            .cursor
+            .filter(|_| wants_snap)
+            .and_then(|(x, y)| self.snapped(x, y));
         let world = self.hud.readout_world();
         // MEASURED ui.py `_track_cursor`: over chrome (toolbars, menus, the bars) the
         // readout keeps its last numbers; inside the viewport area but off every pane it

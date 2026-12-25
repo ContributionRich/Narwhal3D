@@ -62,6 +62,7 @@ pub struct Display {
 #[cfg(feature = "exact")]
 pub fn tessellate(id: &str, source: &Source, units_per_pixel: f64) -> Result<Display, String> {
     use narwhal_host_scene::{Master, Scene, View};
+    count_tessellation();
     let master = match source {
         Source::Recipe(json) if crate::supervised::needs_supervision(json) => {
             Master::from_bytes(id, &crate::supervised::replay(json)?)
@@ -193,6 +194,7 @@ pub fn bevel_edge_targets(query: &str) -> Result<serde_json::Value, String> {
 /// (homogeneous CVs, `order + count - 2` knots). What object snaps use on solids.
 #[cfg(feature = "exact")]
 pub fn edge_curves(source: &Source) -> Result<Vec<crate::document::NurbsCurve>, String> {
+    count_tessellation();
     extern "C" {
         fn narwhal_geometry_core_edge_curves_v1(
             data: *const u8,
@@ -614,22 +616,195 @@ pub fn tessellate(_id: &str, _source: &Source, _units_per_pixel: f64) -> Result<
     Err("exact OCCT solids need a native host built with the `exact` feature".into())
 }
 
+thread_local! {
+    static TESSELLATIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn count_tessellation() {
+    TESSELLATIONS.with(|c| c.set(c.get() + 1));
+}
+
+/// How many exact OCCT display tessellations / edge-curve reads ran on THIS thread (the
+/// regression check that a committed Library drop tessellates on its worker, not the UI).
+pub fn tessellations_on_this_thread() -> u64 {
+    TESSELLATIONS.with(|c| c.get())
+}
+
+/// Display data a WORKER tessellated ahead for solids about to enter the document, at one
+/// cache scale ([`Cache::target_units_per_pixel`]); [`Cache::prefill`] hands it to the
+/// next [`Cache::update`], which uses an entry only for the identical source at that exact
+/// scale (anything else tessellates as before). Display only: the sources are untouched.
+#[derive(Clone, Debug, Default)]
+pub struct Prepared {
+    units_per_pixel: f64,
+    solids: Vec<(Source, Shown, Arc<Vec<crate::document::NurbsCurve>>)>,
+    members: Vec<(Source, Shown, Arc<Vec<crate::document::NurbsCurve>>)>,
+}
+
+impl Prepared {
+    /// Tessellates every exact solid of `doc` (objects and block-instance members) at
+    /// `units_per_pixel`, exactly as [`Cache::update`] would. For a worker thread.
+    pub fn build(doc: &Document, units_per_pixel: f64) -> Prepared {
+        let mut p = Prepared {
+            units_per_pixel,
+            ..Default::default()
+        };
+        for o in &doc.objects {
+            match &o.geometry {
+                Geometry::Solid(source) => {
+                    let edges = Arc::new(edge_curves(source).unwrap_or_default());
+                    let d = tessellate(&o.id_string(), source, units_per_pixel).map(Arc::new);
+                    p.solids.push((source.clone(), d, edges));
+                }
+                Geometry::Instance(parts) => {
+                    for (g, _) in parts {
+                        let Geometry::Solid(source) = g else { continue };
+                        let edges = Arc::new(edge_curves(source).unwrap_or_default());
+                        let id = format!("{}-member", o.id_string());
+                        let d = tessellate(&id, source, units_per_pixel).map(Arc::new);
+                        p.members.push((source.clone(), d, edges));
+                    }
+                }
+                _ => {}
+            }
+        }
+        p
+    }
+}
+
 /// A solid's display, or why it could not be displayed.
 type Shown = Result<Arc<Display>, String>;
+
+/// What a background display job is for: a document object, or a block-instance member
+/// solid (keyed by its exact source, as [`Cache`] keys members).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Key {
+    Object([u8; 16]),
+    Member(Source),
+}
+
+struct Job {
+    key: Key,
+    name: String,
+    source: Source,
+    units_per_pixel: f64,
+    generation: u64,
+    edges: bool,
+}
+
+struct Done {
+    key: Key,
+    source: Source,
+    units_per_pixel: f64,
+    generation: u64,
+    display: Shown,
+    edges: Option<Arc<Vec<crate::document::NurbsCurve>>>,
+}
+
+static NEXT_JOB: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// A display-tessellation thread for [`Cache::update_in`]: the event loop never
+/// tessellates an exact solid itself (an edit's result, an Undo, a view rescale); it keeps
+/// drawing the previous display until [`Cache::poll`] swaps the prepared one in. Runs the
+/// same [`tessellate`] / [`edge_curves`] at the same scale, so the result is bit-equal to
+/// the synchronous path. Display only: exact sources are untouched.
+pub struct Worker {
+    send: std::sync::mpsc::Sender<Job>,
+    done: std::sync::mpsc::Receiver<Done>,
+    /// The live job generation per key: a superseded job is skipped unrun.
+    wanted: Arc<std::sync::Mutex<HashMap<Key, u64>>>,
+}
+
+impl Worker {
+    pub fn spawn() -> Result<Worker, String> {
+        let (send, jobs) = std::sync::mpsc::channel::<Job>();
+        let (finished, done) = std::sync::mpsc::channel();
+        let wanted: Arc<std::sync::Mutex<HashMap<Key, u64>>> = Default::default();
+        let live = wanted.clone();
+        std::thread::Builder::new()
+            .name("exact-display".into())
+            .spawn(move || {
+                while let Ok(job) = jobs.recv() {
+                    let current = live.lock().ok().and_then(|w| w.get(&job.key).copied());
+                    if current != Some(job.generation) {
+                        continue;
+                    }
+                    let edges = job
+                        .edges
+                        .then(|| Arc::new(edge_curves(&job.source).unwrap_or_default()));
+                    let display =
+                        tessellate(&job.name, &job.source, job.units_per_pixel).map(Arc::new);
+                    let d = Done {
+                        key: job.key,
+                        source: job.source,
+                        units_per_pixel: job.units_per_pixel,
+                        generation: job.generation,
+                        display,
+                        edges,
+                    };
+                    if finished.send(d).is_err() {
+                        break;
+                    }
+                }
+            })
+            .map_err(|e| format!("could not start the display worker: {e}"))?;
+        Ok(Worker { send, done, wanted })
+    }
+}
 
 /// Display data per solid object, keyed by object id, for one view scale.
 #[derive(Clone, Debug, Default)]
 pub struct Cache {
     units_per_pixel: f64,
-    map: HashMap<[u8; 16], (Source, Shown)>,
+    /// Per object: the source and scale (`f64` bits) its display was made from.
+    map: HashMap<[u8; 16], (Source, Shown, u64)>,
     /// Exact edge curves per solid (for object snaps); kept across view-scale changes.
     edges: HashMap<[u8; 16], (Source, Arc<Vec<crate::document::NurbsCurve>>)>,
     /// Exact solids that are block-instance members (already carried by the instance
-    /// placement), keyed by their exact source: display and exact edge curves.
-    members: HashMap<Source, (Shown, Arc<Vec<crate::document::NurbsCurve>>)>,
+    /// placement), keyed by their exact source: display, exact edge curves, scale bits.
+    members: HashMap<Source, (Shown, Arc<Vec<crate::document::NurbsCurve>>, u64)>,
+    /// Worker-tessellated displays for the next update ([`Cache::prefill`]).
+    prepared: Option<Prepared>,
+    /// Background jobs in flight: the source, scale bits and generation each will fill.
+    pending: HashMap<Key, (Source, u64, u64)>,
 }
 
 impl Cache {
+    /// The scale [`Cache::update`] at `units_per_pixel` tessellates new solids at: the
+    /// cache's own scale unless that call rescales.
+    pub fn target_units_per_pixel(&self, units_per_pixel: f64) -> f64 {
+        let ratio = units_per_pixel / self.units_per_pixel;
+        if (1.0 / RETESS_FACTOR..=RETESS_FACTOR).contains(&ratio) {
+            self.units_per_pixel
+        } else {
+            units_per_pixel
+        }
+    }
+
+    /// Hands worker-tessellated displays to the next [`Cache::update`] (one use).
+    pub fn prefill(&mut self, p: Prepared) {
+        self.prepared = Some(p);
+    }
+
+    fn take_prepared(
+        &mut self,
+        member: bool,
+        source: &Source,
+    ) -> Option<(Shown, Arc<Vec<crate::document::NurbsCurve>>)> {
+        let p = self.prepared.as_mut()?;
+        if p.units_per_pixel.to_bits() != self.units_per_pixel.to_bits() {
+            return None;
+        }
+        let list = if member {
+            &mut p.members
+        } else {
+            &mut p.solids
+        };
+        let k = list.iter().position(|(s, _, _)| s == source)?;
+        let (_, d, e) = list.swap_remove(k);
+        Some((d, e))
+    }
+
     /// A solid's exact edge curves (empty when they could not be read).
     pub fn edges(&self, id: &[u8; 16]) -> &[crate::document::NurbsCurve] {
         self.edges.get(id).map_or(&[], |(_, e)| e.as_slice())
@@ -637,20 +812,22 @@ impl Cache {
 
     /// An instance member solid's exact edge curves (empty when unknown).
     pub fn member_edges(&self, source: &Source) -> &[crate::document::NurbsCurve] {
-        self.members.get(source).map_or(&[], |(_, e)| e.as_slice())
+        self.members
+            .get(source)
+            .map_or(&[], |(_, e, _)| e.as_slice())
     }
 
     /// An instance member solid's display.
     pub fn member(&self, source: &Source) -> Option<&Display> {
         self.members
             .get(source)
-            .and_then(|(d, _)| d.as_ref().ok().map(|d| d.as_ref()))
+            .and_then(|(d, _, _)| d.as_ref().ok().map(|d| d.as_ref()))
     }
 
     pub fn get(&self, id: &[u8; 16]) -> Option<&Display> {
         self.map
             .get(id)
-            .and_then(|(_, d)| d.as_ref().ok().map(|d| d.as_ref()))
+            .and_then(|(_, d, _)| d.as_ref().ok().map(|d| d.as_ref()))
     }
 
     /// Refusals (object id string, reason) for solids that could not be displayed.
@@ -658,21 +835,70 @@ impl Cache {
         doc.objects
             .iter()
             .filter_map(|o| match self.map.get(&o.id) {
-                Some((_, Err(e))) => Some((o.id_string(), e.clone())),
+                Some((_, Err(e), _)) => Some((o.id_string(), e.clone())),
                 _ => None,
             })
             .collect()
+    }
+
+    /// Background displays still being prepared ([`Cache::update_in`]).
+    pub fn busy(&self) -> bool {
+        !self.pending.is_empty()
     }
 
     /// Brings the cache up to date with the document at `units_per_pixel`; true when any
     /// display changed. Every solid re-tessellates when the scale moved by more than
     /// [`RETESS_FACTOR`]; otherwise only new or edited solids do.
     pub fn update(&mut self, doc: &Document, units_per_pixel: f64) -> bool {
+        self.update_in(doc, units_per_pixel, None)
+    }
+
+    fn submit(&mut self, w: &Worker, key: Key, name: String, source: &Source, edges: bool) {
+        let bits = self.units_per_pixel.to_bits();
+        if matches!(self.pending.get(&key), Some((s, b, _)) if s == source && *b == bits) {
+            return;
+        }
+        let generation = NEXT_JOB.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if let Ok(mut live) = w.wanted.lock() {
+            live.insert(key.clone(), generation);
+        }
+        self.pending
+            .insert(key.clone(), (source.clone(), bits, generation));
+        let _ = w.send.send(Job {
+            key,
+            name,
+            source: source.clone(),
+            units_per_pixel: self.units_per_pixel,
+            generation,
+            edges,
+        });
+    }
+
+    fn cancel(&mut self, w: Option<&Worker>, key: &Key) {
+        if let Some((_, _, g)) = self.pending.remove(key) {
+            if let Some(Ok(mut live)) = w.map(|w| w.wanted.lock()) {
+                if live.get(key) == Some(&g) {
+                    live.remove(key);
+                }
+            }
+        }
+    }
+
+    /// [`Cache::update`], with `worker` doing every tessellation off this thread: a solid
+    /// keeps its previous display (none, if new) until [`Cache::poll`] takes the prepared
+    /// one; a rescale re-tessellates progressively while the old displays still draw.
+    pub fn update_in(
+        &mut self,
+        doc: &Document,
+        units_per_pixel: f64,
+        worker: Option<&Worker>,
+    ) -> bool {
         let ratio = units_per_pixel / self.units_per_pixel;
         let rescale = !(1.0 / RETESS_FACTOR..=RETESS_FACTOR).contains(&ratio);
         if rescale {
             self.units_per_pixel = units_per_pixel;
         }
+        let bits = self.units_per_pixel.to_bits();
         let mut changed = false;
         let mut live = Vec::new();
         let mut live_members = std::collections::HashSet::new();
@@ -680,17 +906,36 @@ impl Cache {
             if let Geometry::Instance(parts) = &o.geometry {
                 for (g, _) in parts {
                     let Geometry::Solid(source) = g else { continue };
-                    live_members.insert(source.clone());
-                    if self.members.contains_key(source) && !rescale {
+                    if !live_members.insert(source.clone()) {
+                        continue;
+                    }
+                    let key = Key::Member(source.clone());
+                    if matches!(self.members.get(source), Some((_, _, b)) if *b == bits) {
+                        self.cancel(worker, &key);
+                        continue;
+                    }
+                    if let Some((display, edges)) = self.take_prepared(true, source) {
+                        self.cancel(worker, &key);
+                        let edges = match self.members.get(source) {
+                            Some((_, e, _)) => e.clone(),
+                            None => edges,
+                        };
+                        self.members.insert(source.clone(), (display, edges, bits));
+                        changed = true;
+                        continue;
+                    }
+                    let id = format!("{}-member", o.id_string());
+                    if let Some(w) = worker {
+                        let edges = !self.members.contains_key(source);
+                        self.submit(w, key, id, source, edges);
                         continue;
                     }
                     let edges = match self.members.get(source) {
-                        Some((_, e)) => e.clone(),
+                        Some((_, e, _)) => e.clone(),
                         None => Arc::new(edge_curves(source).unwrap_or_default()),
                     };
-                    let id = format!("{}-member", o.id_string());
                     let display = tessellate(&id, source, self.units_per_pixel).map(Arc::new);
-                    self.members.insert(source.clone(), (display, edges));
+                    self.members.insert(source.clone(), (display, edges, bits));
                     changed = true;
                 }
             }
@@ -698,24 +943,94 @@ impl Cache {
                 continue;
             };
             live.push(o.id);
-            if !matches!(self.edges.get(&o.id), Some((s, _)) if s == source) {
+            let key = Key::Object(o.id);
+            let fresh = matches!(self.map.get(&o.id), Some((s, _, b)) if s == source && *b == bits);
+            if fresh {
+                self.cancel(worker, &key);
+                continue;
+            }
+            if let Some((display, edges)) = self.take_prepared(false, source) {
+                self.cancel(worker, &key);
+                if !matches!(self.edges.get(&o.id), Some((s, _)) if s == source) {
+                    self.edges.insert(o.id, (source.clone(), edges));
+                }
+                self.map.insert(o.id, (source.clone(), display, bits));
+                changed = true;
+                continue;
+            }
+            let stale_edges = !matches!(self.edges.get(&o.id), Some((s, _)) if s == source);
+            if let Some(w) = worker {
+                self.submit(w, key, o.id_string(), source, stale_edges);
+                continue;
+            }
+            if stale_edges {
                 let e = edge_curves(source).unwrap_or_default();
                 self.edges.insert(o.id, (source.clone(), Arc::new(e)));
             }
-            let fresh = matches!(self.map.get(&o.id), Some((s, _)) if s == source);
-            if fresh && !rescale {
-                continue;
-            }
             let display = tessellate(&o.id_string(), source, self.units_per_pixel).map(Arc::new);
-            self.map.insert(o.id, (source.clone(), display));
+            self.map.insert(o.id, (source.clone(), display, bits));
             changed = true;
         }
+        self.prepared = None;
         let before = self.map.len();
         self.map.retain(|id, _| live.contains(id));
         self.edges.retain(|id, _| live.contains(id));
         let members = self.members.len();
         self.members.retain(|s, _| live_members.contains(s));
+        let dead: Vec<Key> = self
+            .pending
+            .keys()
+            .filter(|k| match k {
+                Key::Object(id) => !live.contains(id),
+                Key::Member(s) => !live_members.contains(s),
+            })
+            .cloned()
+            .collect();
+        for k in dead {
+            self.cancel(worker, &k);
+        }
         changed || self.map.len() != before || self.members.len() != members
+    }
+
+    /// Takes every display `worker` finished for a job still wanted (a superseded or
+    /// cancelled one is dropped); true when any display changed. Never waits.
+    pub fn poll(&mut self, worker: &Worker) -> bool {
+        let mut changed = false;
+        while let Ok(d) = worker.done.try_recv() {
+            if !matches!(self.pending.get(&d.key), Some((_, _, g)) if *g == d.generation) {
+                continue;
+            }
+            self.cancel(Some(worker), &d.key);
+            let bits = d.units_per_pixel.to_bits();
+            match d.key {
+                Key::Object(id) => {
+                    if let Some(e) = d.edges {
+                        self.edges.insert(id, (d.source.clone(), e));
+                    }
+                    self.map.insert(id, (d.source, d.display, bits));
+                }
+                Key::Member(source) => {
+                    let edges = d
+                        .edges
+                        .or_else(|| self.members.get(&source).map(|(_, e, _)| e.clone()))
+                        .unwrap_or_default();
+                    self.members.insert(source, (d.display, edges, bits));
+                }
+            }
+            changed = true;
+        }
+        changed
+    }
+
+    /// Waits (tests) until every pending background display arrived and was taken.
+    pub fn wait(&mut self, worker: &Worker) -> bool {
+        let mut changed = false;
+        let start = std::time::Instant::now();
+        while self.busy() && start.elapsed() < std::time::Duration::from_secs(120) {
+            changed |= self.poll(worker);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        changed
     }
 }
 

@@ -203,60 +203,187 @@ pub fn candidates(doc: &Document) -> Vec<(P3, SnapKind)> {
 /// members as drawn (each already carried by the instance placement; parts numbered
 /// in member order).
 pub fn snapper(doc: &Document, exact: &crate::exact::Cache) -> narwhal_host_snaps::Snapper {
-    use narwhal_host_snaps::{Curve, Geometry as G, Target};
     let mut s = narwhal_host_snaps::Snapper::new();
-    let curve = |c: &crate::document::NurbsCurve| {
-        Curve::new(c.order, c.knots.clone(), c.cvs.clone(), c.rational).ok()
-    };
     for o in &doc.objects {
-        let id = u128::from_le_bytes(o.id);
-        let locked = doc.locked.contains(&o.id);
-        let mut part = 0u32;
-        // Every snappable piece takes the next part number, even one host_snaps
-        // refuses, so edge k stays part k.
-        let mut push = |g: Option<G>| {
-            if let Some(Ok(t)) = g.map(|g| Target::new(id, part, g, locked)) {
-                s.push(t);
-            }
-            part += 1;
-        };
-        let mut stack = vec![&o.geometry];
-        while let Some(g) = stack.pop() {
-            match g {
-                Geometry::Point(p) => push(Some(G::Point(*p))),
-                Geometry::Curve(c) => push(curve(c).map(G::Curve)),
-                Geometry::Brep { edges, .. } => {
-                    for e in edges {
-                        push(curve(e).map(G::Curve));
-                    }
-                }
-                Geometry::Mesh { vertices, .. } => push(Some(G::MeshVertices(vertices.clone()))),
-                // Exact solids snap to their exact OCCT edges (ends are the vertices).
-                // An instance member solid snaps to its own exact edges, already
-                // carried by the instance placement.
-                Geometry::Solid(src) => {
-                    let top = exact.edges(&o.id);
-                    let edges = if top.is_empty() {
-                        exact.member_edges(src)
-                    } else {
-                        top
-                    };
-                    for e in edges {
-                        push(curve(e).map(G::Curve));
-                    }
-                }
-                Geometry::Instance(parts) => stack.extend(parts.iter().rev().map(|(g, _)| g)),
-                Geometry::Annotation { .. } => {}
-            }
+        for t in object_targets(o, doc.locked.contains(&o.id), exact) {
+            s.push(t);
         }
     }
     s
+}
+
+/// One object's snap targets (see [`snapper`]).
+fn object_targets(
+    o: &crate::document::Object,
+    locked: bool,
+    exact: &crate::exact::Cache,
+) -> Vec<narwhal_host_snaps::Target> {
+    use narwhal_host_snaps::{Curve, Geometry as G, Target};
+    let mut out = Vec::new();
+    let curve = |c: &crate::document::NurbsCurve| {
+        Curve::new(c.order, c.knots.clone(), c.cvs.clone(), c.rational).ok()
+    };
+    let id = u128::from_le_bytes(o.id);
+    let mut part = 0u32;
+    // Every snappable piece takes the next part number, even one host_snaps
+    // refuses, so edge k stays part k.
+    let mut push = |g: Option<G>| {
+        if let Some(Ok(t)) = g.map(|g| Target::new(id, part, g, locked)) {
+            out.push(t);
+        }
+        part += 1;
+    };
+    let mut stack = vec![&o.geometry];
+    while let Some(g) = stack.pop() {
+        match g {
+            Geometry::Point(p) => push(Some(G::Point(*p))),
+            Geometry::Curve(c) => push(curve(c).map(G::Curve)),
+            Geometry::Brep { edges, .. } => {
+                for e in edges {
+                    push(curve(e).map(G::Curve));
+                }
+            }
+            Geometry::Mesh { vertices, .. } => push(Some(G::MeshVertices(vertices.clone()))),
+            // Exact solids snap to their exact OCCT edges (ends are the vertices).
+            // An instance member solid snaps to its own exact edges, already
+            // carried by the instance placement.
+            Geometry::Solid(src) => {
+                for e in solid_edges(o, src, exact) {
+                    push(curve(e).map(G::Curve));
+                }
+            }
+            Geometry::Instance(parts) => stack.extend(parts.iter().rev().map(|(g, _)| g)),
+            Geometry::Annotation { .. } => {}
+        }
+    }
+    out
+}
+
+fn solid_edges<'a>(
+    o: &crate::document::Object,
+    src: &crate::exact::Source,
+    exact: &'a crate::exact::Cache,
+) -> &'a [NurbsCurve] {
+    let top = exact.edges(&o.id);
+    if top.is_empty() {
+        exact.member_edges(src)
+    } else {
+        top
+    }
+}
+
+/// Which exact edge lists an object's solids snap to right now (address and length:
+/// the exact cache replaces a list when its solid changes or finishes loading).
+fn edge_key(o: &crate::document::Object, exact: &crate::exact::Cache) -> Vec<(usize, usize)> {
+    let mut key = Vec::new();
+    let mut stack = vec![&o.geometry];
+    while let Some(g) = stack.pop() {
+        match g {
+            Geometry::Solid(src) => {
+                let e = solid_edges(o, src, exact);
+                key.push((e.as_ptr() as usize, e.len()));
+            }
+            Geometry::Instance(parts) => stack.extend(parts.iter().map(|(g, _)| g)),
+            _ => {}
+        }
+    }
+    key
+}
+
+/// The document's [`snapper`], kept across pointer moves: an object's targets (ends,
+/// mids, centres, self-intersections, all from its exact curves) are rebuilt only when
+/// that object, its lock or its exact edges change, and the snapper's Int pair hits
+/// are reused while nothing changes. Results are identical to a fresh [`snapper`].
+#[derive(Default)]
+pub struct SnapCache {
+    objects: Vec<CachedObject>,
+    snapper: narwhal_host_snaps::Snapper,
+    /// How many times an object's targets were built (tests).
+    pub built: usize,
+}
+
+struct CachedObject {
+    id: [u8; 16],
+    locked: bool,
+    geometry: Geometry,
+    edges: Vec<(usize, usize)>,
+    targets: Vec<narwhal_host_snaps::Target>,
+}
+
+impl SnapCache {
+    pub fn snapper(
+        &mut self,
+        doc: &Document,
+        exact: &crate::exact::Cache,
+    ) -> &narwhal_host_snaps::Snapper {
+        let same = |c: &CachedObject, o: &crate::document::Object| {
+            c.id == o.id
+                && c.locked == doc.locked.contains(&o.id)
+                && c.edges == edge_key(o, exact)
+                && c.geometry == o.geometry
+        };
+        let fresh = self.objects.len() == doc.objects.len()
+            && self
+                .objects
+                .iter()
+                .zip(&doc.objects)
+                .all(|(c, o)| same(c, o));
+        if fresh {
+            return &self.snapper;
+        }
+        let mut old: std::collections::HashMap<[u8; 16], CachedObject> =
+            self.objects.drain(..).map(|c| (c.id, c)).collect();
+        for o in &doc.objects {
+            let c = match old.remove(&o.id).filter(|c| same(c, o)) {
+                Some(c) => c,
+                None => {
+                    self.built += 1;
+                    let locked = doc.locked.contains(&o.id);
+                    CachedObject {
+                        id: o.id,
+                        locked,
+                        geometry: o.geometry.clone(),
+                        edges: edge_key(o, exact),
+                        targets: object_targets(o, locked, exact),
+                    }
+                }
+            };
+            self.objects.push(c);
+        }
+        self.snapper = narwhal_host_snaps::Snapper::new();
+        for c in &self.objects {
+            for t in &c.targets {
+                self.snapper.push(t.clone());
+            }
+        }
+        &self.snapper
+    }
 }
 
 /// The point a click at viewport pixel (x, y) picks. `from` is the previous point of
 /// the running command (Ortho / direction lock reference); `lock` a unit direction.
 #[allow(clippy::too_many_arguments)]
 pub fn snap(
+    camera: &Camera,
+    doc: &Document,
+    exact: &crate::exact::Cache,
+    occluder: Option<&Shaded>,
+    x: f64,
+    y: f64,
+    modes: Modes,
+    from_lock: (Option<P3>, Option<P3>),
+    settings: &narwhal_host_snaps::Settings,
+) -> Option<Snapped> {
+    let mut cache = SnapCache::default();
+    snap_cached(
+        &mut cache, camera, doc, exact, occluder, x, y, modes, from_lock, settings,
+    )
+}
+
+/// [`snap`] through a [`SnapCache`] kept across calls.
+#[allow(clippy::too_many_arguments)]
+pub fn snap_cached(
+    cache: &mut SnapCache,
     camera: &Camera,
     doc: &Document,
     exact: &crate::exact::Cache,
@@ -290,7 +417,7 @@ pub fn snap(
             snap_to_locked: settings.snap_to_locked,
             project: settings.project,
         };
-        if let Ok(Some(hit)) = snapper(doc, exact).query(&q) {
+        if let Ok(Some(hit)) = cache.snapper(doc, exact).query(&q) {
             let owner = doc
                 .objects
                 .iter()
