@@ -228,13 +228,19 @@ extern "C" std::int32_t narwhal_occt_adapter_transform_shape(
 
 // openNURBS faces -> OCCT, exactly (native host: signed volume and orientation of trimmed
 // breps). Input "NHF1" (little-endian), written by native/host_document from ON_Brep:
-//   u32 faces; per face: u8 reversed, u8 kind (1 NURBS surface, 2 revolution), surface,
+//   u32 faces; per face: u8 reversed, u8 kind (1 NURBS surface, 2 revolution, 3 plane), surface,
 //   u32 loops; per loop: u32 trims; per trim: u8 singular, 2-D curve.
 //   NURBS surface: u8 rational, u32 order_u, order_v, count_u, count_v, count_u*count_v*4
 //     doubles (x, y, z, w; Euclidean, u-major), knots_u, knots_v (openNURBS layout:
 //     count + order - 2 values, the end knots implied).
 //   revolution: axis point (3), axis direction (3), 3-D profile curve. OCCT's parameters
 //     are (angle, profile parameter); the host maps the trims into them exactly.
+//   plane: origin O (3), a (3), b (3): the exact affine surface P(u, v) = O + u a + v b in
+//     the trims' own parameters. Built as a Geom_Plane; the trims are mapped onto its
+//     orthonormal (x, y) by the exact linear map (u, v) -> (u a + v b) . (X, Y).
+//   A kind-1 surface of degree (1, 1) with 2 x 2 equal-weight control points whose twist
+//     P00 - P10 - P01 + P11 is zero within 1e-12 of its size IS such an affine plane and
+//     is read as one (OURS: the tolerance). Nothing curved is ever converted.
 //   curve: u8 rational, u32 order, u32 count, count*(dim+1) doubles (Euclidean + w), knots.
 // Each face is its surface bounded by wires built from the trim pcurves (the 3-D edges are
 // not needed by the surface integrals); the result is a compound of faces in BinTools.
@@ -302,7 +308,65 @@ template <int Dim> Handle(Standard_Transient) nhf_curve(NhfReader& r) {
     return new Geom_BSplineCurve(poles, *k, *m, order - 1);
   }
 }
-Handle(Geom_Surface) nhf_surface(NhfReader& r, std::uint8_t kind) {
+Handle(Geom_Surface) nhf_surface_of(NhfReader& r, std::uint8_t kind);
+// A face's surface and the exact linear map of its trims' (u, v) into the surface's own
+// parameters (identity except for a plane): (x, y) = (m[0] u + m[1] v, m[2] u + m[3] v).
+struct NhfSurface {
+  Handle(Geom_Surface) surface;
+  bool mapped = false;
+  double m[4] = {1.0, 0.0, 0.0, 1.0};
+  Handle(Geom2d_BSplineCurve) trim(const Handle(Geom2d_BSplineCurve)& pc) const {
+    if (!mapped) return pc;
+    Handle(Geom2d_BSplineCurve) c = Handle(Geom2d_BSplineCurve)::DownCast(pc->Copy());
+    for (int i = 1; i <= c->NbPoles(); ++i) {
+      const gp_Pnt2d p = c->Pole(i);  // Euclidean poles: a linear map is exact for rationals
+      c->SetPole(i, gp_Pnt2d(m[0] * p.X() + m[1] * p.Y(), m[2] * p.X() + m[3] * p.Y()));
+    }
+    return c;
+  }
+};
+NhfSurface nhf_plane(const gp_XYZ& o, const gp_XYZ& a, const gp_XYZ& b) {
+  const gp_XYZ n = a.Crossed(b);
+  if (!(a.Modulus() > 0.0) || !(n.Modulus() > 1e-12 * a.Modulus() * b.Modulus()))
+    throw std::invalid_argument("NHF1 degenerate plane");
+  const gp_Dir x(a), z(n);
+  const gp_Ax3 frame(gp_Pnt(o), z, x);
+  const gp_XYZ y = frame.YDirection().XYZ();
+  NhfSurface s;
+  s.surface = new Geom_Plane(frame);
+  s.mapped = true;
+  s.m[0] = a.Dot(x.XYZ()); s.m[1] = b.Dot(x.XYZ());
+  s.m[2] = a.Dot(y);       s.m[3] = b.Dot(y);
+  return s;
+}
+NhfSurface nhf_surface(NhfReader& r, std::uint8_t kind) {
+  if (kind == 3) {
+    double v[9];
+    for (double& x : v) x = r.f64();
+    return nhf_plane(gp_XYZ(v[0], v[1], v[2]), gp_XYZ(v[3], v[4], v[5]), gp_XYZ(v[6], v[7], v[8]));
+  }
+  NhfSurface out;
+  out.surface = nhf_surface_of(r, kind);
+  // an exactly planar bilinear patch is its affine plane (see the format note above)
+  const Handle(Geom_BSplineSurface) bs = Handle(Geom_BSplineSurface)::DownCast(out.surface);
+  if (!bs.IsNull() && bs->UDegree() == 1 && bs->VDegree() == 1 && bs->NbUPoles() == 2 &&
+      bs->NbVPoles() == 2) {
+    bool equal = true;
+    for (int i = 1; i <= 2; ++i)
+      for (int j = 1; j <= 2; ++j) equal = equal && bs->Weight(i, j) == bs->Weight(1, 1);
+    const gp_XYZ p00 = bs->Pole(1, 1).XYZ(), p10 = bs->Pole(2, 1).XYZ();
+    const gp_XYZ p01 = bs->Pole(1, 2).XYZ(), p11 = bs->Pole(2, 2).XYZ();
+    const gp_XYZ eu = p10 - p00, ev = p01 - p00;
+    const double size = std::max(eu.Modulus(), ev.Modulus());
+    if (equal && size > 0.0 && (p11 - p10 - p01 + p00).Modulus() <= 1e-12 * size) {
+      const double u0 = bs->UKnot(1), u1 = bs->UKnot(2), v0 = bs->VKnot(1), v1 = bs->VKnot(2);
+      const gp_XYZ a = eu / (u1 - u0), b = ev / (v1 - v0);
+      return nhf_plane(p00 - a * u0 - b * v0, a, b);
+    }
+  }
+  return out;
+}
+Handle(Geom_Surface) nhf_surface_of(NhfReader& r, std::uint8_t kind) {
   if (kind == 2) {
     // one read per statement: argument evaluation order is unspecified
     const double ox = r.f64(), oy = r.f64(), oz = r.f64();
@@ -354,7 +418,8 @@ extern "C" std::int32_t narwhal_occt_adapter_faces_from_nurbs(
     for (std::uint32_t fi = 0; fi < faces; ++fi) {
       const bool reversed = r.u8() != 0;
       const std::uint8_t kind = r.u8();
-      Handle(Geom_Surface) surface = nhf_surface(r, kind);
+      const NhfSurface read = nhf_surface(r, kind);
+      const Handle(Geom_Surface) surface = read.surface;
       TopoDS_Face face;
       builder.MakeFace(face, surface, tol);
       const std::uint32_t loops = r.count(100000);
@@ -364,7 +429,7 @@ extern "C" std::int32_t narwhal_occt_adapter_faces_from_nurbs(
         const std::uint32_t trims = r.count(100000);
         for (std::uint32_t ti = 0; ti < trims; ++ti) {
           const bool singular = r.u8() != 0;
-          Handle(Geom2d_BSplineCurve) pc = Handle(Geom2d_BSplineCurve)::DownCast(nhf_curve<2>(r));
+          Handle(Geom2d_BSplineCurve) pc = read.trim(Handle(Geom2d_BSplineCurve)::DownCast(nhf_curve<2>(r)));
           const double t0 = pc->FirstParameter(), t1 = pc->LastParameter();
           TopoDS_Edge edge;
           builder.MakeEdge(edge);
@@ -444,7 +509,8 @@ extern "C" std::int32_t narwhal_occt_adapter_brep_from_nhf2(
     struct Trim { std::int32_t edge; bool rev; Handle(Geom2d_BSplineCurve) pc; std::uint32_t vertex; };
     for (std::uint32_t fi = 0; fi < faces; ++fi) {
       const bool reversed = r.u8() != 0;
-      Handle(Geom_Surface) surface = nhf_surface(r, r.u8());
+      const NhfSurface read = nhf_surface(r, r.u8());
+      const Handle(Geom_Surface) surface = read.surface;
       TopoDS_Face face;
       builder.MakeFace(face, surface, tol);
       std::vector<std::vector<Trim>> loops(r.count(100000));
@@ -458,7 +524,7 @@ extern "C" std::int32_t narwhal_occt_adapter_brep_from_nhf2(
           if (t.edge < 0) t.vertex = r.u32();
           else if (static_cast<std::size_t>(t.edge) >= edges.size()) throw std::invalid_argument("NHF2 trim edge");
           t.rev = r.u8() != 0;
-          t.pc = Handle(Geom2d_BSplineCurve)::DownCast(nhf_curve<2>(r));
+          t.pc = read.trim(Handle(Geom2d_BSplineCurve)::DownCast(nhf_curve<2>(r)));
           if (t.edge >= 0) ++uses[t.edge];
         }
       }
