@@ -318,6 +318,8 @@ pub struct Runner {
     sticky: Vec<(CommandId, [f64; 2])>,
     /// Sticky option values (`engine::StickyStore`).
     options: StickyStore,
+    /// Circle or Arc ended at `Tangent`, which the host runs, with Arc's `Radius`.
+    tangent: Option<(&'static str, Option<f64>)>,
 }
 
 impl Default for Runner {
@@ -357,7 +359,13 @@ impl Runner {
             curvature_faces: Vec::new(),
             sticky: Vec::new(),
             options: StickyStore::new(),
+            tangent: None,
         }
+    }
+
+    /// The command that handed `Tangent` to the host, and the radius it had.
+    pub fn take_tangent(&mut self) -> Option<(&'static str, Option<f64>)> {
+        self.tangent.take()
     }
 
     /// The catalog to change (OptionsImport adds aliases).
@@ -1124,6 +1132,23 @@ impl Runner {
                     Input::Text(t) => t.trim().to_string(),
                     _ => "input".into(),
                 };
+                // The engine resolved the option, so a prefix of it is unambiguous here.
+                let tangent = e == Error::Unsupported
+                    && !what.is_empty()
+                    && "tangent".starts_with(&what.to_lowercase());
+                match a.session.tangent_of().filter(|_| tangent) {
+                    Some((name, Some(radius))) => {
+                        self.tangent = Some((name, radius));
+                        self.active = None;
+                        return step;
+                    }
+                    Some((name, None)) => {
+                        step.messages
+                            .push(format!("{name}: Tangent is chosen before the first point"));
+                        return step;
+                    }
+                    None => {}
+                }
                 step.messages.push(error_text(e, &what));
             }
         }

@@ -81,6 +81,7 @@ mod shape_cmds;
 #[cfg(test)]
 mod snap_cache_tests;
 mod status_menus;
+mod tangent;
 mod tracecmd;
 mod viewcmds;
 pub use ai_panel::service_ai_capture;
@@ -235,6 +236,8 @@ pub struct App {
     pub(crate) snap_searches: std::cell::Cell<u32>,
     /// Object snap targets kept across pointer moves (rebuilt per changed object).
     pub(crate) snap_cache: std::cell::RefCell<snap::SnapCache>,
+    /// `Tangent` of Circle and Arc.
+    tangent: Option<tangent::Running>,
     crv3: Option<curves3::Running>,
     crv3_sticky: curves3::Sticky,
     cplaning: Option<cplane::Pending>,
@@ -1729,6 +1732,7 @@ impl App {
             tooling: None,
             evaluate_options: Default::default(),
             crv_tool: None,
+            tangent: None,
             #[cfg(test)]
             prompts_seen: Vec::new(),
             #[cfg(test)]
@@ -3603,6 +3607,7 @@ impl App {
             || self.annotating.is_some()
             || self.tooling.is_some()
             || self.crv_tool.is_some()
+            || self.tangent.is_some()
             || self.crv3.is_some()
             || self.cplaning.is_some()
             || self.objc.is_some()
@@ -4468,6 +4473,9 @@ impl App {
         };
         for m in step.messages {
             self.hud.cmd.message(m);
+        }
+        if let Some((what, radius)) = self.runner.take_tangent() {
+            self.tangent_start(what, radius);
         }
         if let Some(effect) = step.effect {
             // A live session computes a heavy exact effect on a worker; the command stays
@@ -5797,6 +5805,7 @@ impl App {
             || self.annotating.is_some()
             || self.tooling.is_some()
             || self.crv_tool.is_some()
+            || self.tangent.is_some()
             || self.crv3.is_some()
             || self.cplaning.is_some();
         other.then(|| "A command".to_string())
@@ -6052,6 +6061,10 @@ impl App {
                 self.sync();
                 c
             }
+            Action::Run(line) if self.tangent.is_some() => {
+                self.hud.cmd.clear();
+                self.tangent_input(&line)
+            }
             Action::Run(line) if self.crv3.is_some() => {
                 self.hud.cmd.clear();
                 let c = self.curve3_input(&line);
@@ -6287,6 +6300,7 @@ impl App {
             Action::Cancel if self.annotating.is_some() => self.annotation_cancel(),
             Action::Cancel if self.tooling.is_some() => self.tool_cancel(),
             Action::Cancel if self.crv_tool.is_some() => self.curve_tool_escape(),
+            Action::Cancel if self.tangent.is_some() => self.tangent_cancel(),
             Action::Cancel if self.crv3.is_some() => self.curve3_cancel(),
             Action::Cancel if self.cplaning.is_some() => self.cplane_cancel(),
             // Esc retires every private intake: the next typed command is a command.
@@ -7523,6 +7537,7 @@ impl App {
                 self.sync();
                 c
             }
+            Click::Viewport if self.tangent.is_some() => self.tangent_click(x, y),
             Click::Viewport if self.crv3.is_some() => {
                 let c = self.curve3_click(x, y);
                 self.sync();
@@ -8796,7 +8811,8 @@ impl App {
                 .or(self.layc_step_kind())
                 .or(self.nzc_step_kind())
                 .or(self.trace_step_kind())
-                .or(self.cagec_step_kind()),
+                .or(self.cagec_step_kind())
+                .or(self.tangent.as_ref().map(|_| StepKind::Objects)),
             Some(StepKind::Objects | StepKind::ObjectsMulti | StepKind::Name)
         ) {
             let Some((x, y)) = self.cursor else { return };

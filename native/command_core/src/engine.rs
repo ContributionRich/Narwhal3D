@@ -5027,6 +5027,21 @@ impl Session {
         Ok(next)
     }
 
+    /// Circle and Arc hand `Tangent` to the host (`Unsupported`): the command's name, and
+    /// before its first point the radius that Arc was given (`Some(None)`: none).
+    pub fn tangent_of(&self) -> Option<(&'static str, Option<Option<f64>>)> {
+        let name = match self.command? {
+            CommandId::Circle => "Circle",
+            CommandId::Arc => "Arc",
+            _ => return None,
+        };
+        let radius = match self.protocol.option_value("Radius") {
+            Some(Value::Number(r)) if *r > 0.0 => Some(*r),
+            _ => None,
+        };
+        Some((name, self.protocol.args.is_empty().then_some(radius)))
+    }
+
     /// Read-only `Curvature` session state (#978).
     pub fn curvature_state(&self) -> Result<&curvature::CurvatureState, Error> {
         if self.command != Some(CommandId::Curvature) {
