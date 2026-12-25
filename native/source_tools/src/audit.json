@@ -2236,9 +2236,7 @@
       "native/command_core/tests/data/python_frozen.tsv",
       "native/startup/tests/data/python_frozen.tsv",
       "native/mouse_qa/Cargo.toml",
-      "native/mouse_qa/bin/native-gate.sh",
-      "spike/test_memory_bound.py",
-      "spike/memory_bound.py"
+      "native/mouse_qa/bin/native-gate.sh"
     ]
   },
   "FORBIDDEN_EXACT": {

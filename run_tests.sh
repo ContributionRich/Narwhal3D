@@ -306,7 +306,6 @@ if [[ "$NW_GATE_PROFILE" == lean ]]; then
 fi
 gate_group host-native --after packaging
 run "packaging: bootstrap" scripts/bootstrap_dev_linux.sh --self-check
-run "memory bound: systemd user scope or RLIMIT_AS" "$PYTHON" -B spike/test_memory_bound.py
 PRECLOSE_TEST_DIR="$RUN_SCRATCH/preclose"
 mkdir -p "$PRECLOSE_TEST_DIR"
 DETMATH_TEST_DIR="$PRECLOSE_TEST_DIR/detmath"

@@ -750,9 +750,16 @@ pub fn self_check(root: &Path, c: &Value) -> Result<Value, String> {
         );
     }
     {
+        // A required spike test is a closure root; the canaries add a synthetic one.
+        let mut cc = c.clone();
+        cc["REQUIRED"]["$set"]
+            .as_array_mut()
+            .unwrap()
+            .push("spike/test_public_closure_root.py".into());
+        let c = &cc;
         let mut candidate = safe.clone();
         candidate.insert(
-            "spike/test_memory_bound.py".into(),
+            "spike/test_public_closure_root.py".into(),
             (
                 "100644".into(),
                 ["import test_public_closure_fixture\n"]
@@ -779,9 +786,16 @@ pub fn self_check(root: &Path, c: &Value) -> Result<Value, String> {
         );
     }
     {
+        // A required spike test is a closure root; the canaries add a synthetic one.
+        let mut cc = c.clone();
+        cc["REQUIRED"]["$set"]
+            .as_array_mut()
+            .unwrap()
+            .push("spike/test_public_closure_root.py".into());
+        let c = &cc;
         let mut candidate = safe.clone();
         candidate.insert(
-            "spike/test_memory_bound.py".into(),
+            "spike/test_public_closure_root.py".into(),
             (
                 "100644".into(),
                 ["import test_public_closure_fixture\n"]
@@ -799,9 +813,16 @@ pub fn self_check(root: &Path, c: &Value) -> Result<Value, String> {
         );
     }
     {
+        // A required spike test is a closure root; the canaries add a synthetic one.
+        let mut cc = c.clone();
+        cc["REQUIRED"]["$set"]
+            .as_array_mut()
+            .unwrap()
+            .push("spike/test_public_closure_root.py".into());
+        let c = &cc;
         let mut candidate = safe.clone();
         candidate.insert(
-            "spike/test_memory_bound.py".into(),
+            "spike/test_public_closure_root.py".into(),
             (
                 "100644".into(),
                 ["import test_public_closure_fixture\n"]

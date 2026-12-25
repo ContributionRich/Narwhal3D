@@ -14025,6 +14025,53 @@
         ]
       },
       "issue": 338
+    },
+    {
+      "id": "tooling-memory-bound",
+      "python_file": "spike/memory_bound.py",
+      "symbols": [
+        "size_bytes",
+        "mode",
+        "describe",
+        "prefix",
+        "verify_bound",
+        "main"
+      ],
+      "bytes": 8988,
+      "original_sha256": "359dca02d3a32205b4b35192c61ae343dcc92f05f63e7db6ae551a8c09ecfca8",
+      "original_git_ref": "HEAD",
+      "native_adapter": null,
+      "native_replacement": "native/source_tools/src/memory_bound.rs",
+      "status": "retired",
+      "reachable": "none: the Rust memory-bound (narwhal-source-tools memory-bound, via scripts/source_tools.sh) is the only launcher; the application-core history/mutation checks and the observer qualification call it instead of the Python twin",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/memory_bound.rs"
+        ],
+        "mutants": [
+          "native/source_tools/src/memory_bound.rs ADDRESS_SPACE_FACTOR 4 -> 3: tests/memory_bound.rs notices_name_the_bound RED, restored GREEN"
+        ]
+      }
+    },
+    {
+      "id": "tooling-test-memory-bound",
+      "python_file": "spike/test_memory_bound.py",
+      "symbols": [],
+      "bytes": 13221,
+      "original_sha256": "bc175744cfe5c9bd2ee8b93d6801ea0bdbfe1641ffa8e88ef87dd37924cca92d",
+      "original_git_ref": "HEAD",
+      "native_adapter": null,
+      "native_replacement": "native/source_tools/src/memory_bound.rs",
+      "status": "retired",
+      "reachable": "none: tested the deleted Python launcher and the deleted --blender setup preamble; the Rust launcher's selection, argv, notice and real-child bounds are covered by native/source_tools/tests/memory_bound.rs",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/memory_bound.rs"
+        ],
+        "mutants": [
+          "native/source_tools/src/memory_bound.rs ADDRESS_SPACE_FACTOR 4 -> 3: tests/memory_bound.rs notices_name_the_bound RED, restored GREEN"
+        ]
+      }
     }
   ],
   "host_removal": {
