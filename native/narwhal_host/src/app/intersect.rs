@@ -1118,14 +1118,38 @@ mod tests {
     }
 
     /// An object whose exact master is not ONE planar face is refused by name
-    /// rather than approximated. A sphere is curved everywhere, so it can never
-    /// stand for an infinite plane. (The `Plane` command's master is an exact
+    /// rather than approximated. An extruded circle is a cylindrical surface, so it
+    /// can never stand for an infinite plane. (The `Plane` command's master is an exact
     /// planar face since NHF plane kind 3, so it no longer serves as the refused case.)
+    #[cfg(feature = "exact")]
     #[test]
     fn intersect_infinite_plane_refuses_non_plane_master() {
         let mut a = app();
-        typed(&mut a, "Sphere\n0,0,0\n1\n");
+        typed(&mut a, "Circle\n0,0,0\n1\n");
+        a.scene.selected = vec![0];
+        typed(&mut a, "ExtrudeCrv\nSolid=No\n4\n");
         typed(&mut a, "Line\n0,0,0\n4,0,0\n");
+        // objects: 0=circle, 1=cylindrical surface, 2=line.
+        a.scene.selected.clear();
+        a.sync();
+        typed(&mut a, "Intersect\n");
+        typed(&mut a, "InfinitePlane\n");
+        select(&mut a, &[1, 2]);
+        typed(&mut a, "\n");
+        let t = a.hud.cmd.transcript().join("\n");
+        assert!(t.contains("InfinitePlane needs a planar surface"), "{t}");
+        assert!(t.contains("nothing was created"), "{t}");
+        assert_eq!(a.scene.doc.objects.len(), 3, "the refusal created nothing");
+    }
+
+    /// A mesh has no exact surface at all, so it is refused by name in every build.
+    #[test]
+    fn intersect_infinite_plane_refuses_a_mesh() {
+        let mut a = app();
+        typed(&mut a, "MeshBox\n0,0,0\n2,3,0\n4\n2\n3\n4\n");
+        typed(&mut a, "Line\n0,0,0\n4,0,0\n");
+        a.scene.selected.clear();
+        a.sync();
         typed(&mut a, "Intersect\n");
         typed(&mut a, "InfinitePlane\n");
         select(&mut a, &[0, 1]);
