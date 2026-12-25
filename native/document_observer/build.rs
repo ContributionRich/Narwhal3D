@@ -18,16 +18,6 @@ fn main() {
     let pic = PathBuf::from(
         env::var_os("NARWHAL_OBSERVER_PIC").expect("set qualified NARWHAL_OBSERVER_PIC"),
     );
-    if env::var_os("CARGO_FEATURE_PYTHON_PARITY").is_some() {
-        let python =
-            env::var("NARWHAL_OBSERVER_PYTHON_LIB").expect("set CPython 3.13 library directory");
-        println!("cargo:rustc-link-search=native={python}");
-        println!("cargo:rustc-link-lib=static=python3.13");
-        println!("cargo:rustc-link-arg=-Wl,--export-dynamic");
-        for lib in ["util", "z"] {
-            println!("cargo:rustc-link-lib={lib}");
-        }
-    }
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     run(Command::new("c++")
         .args([

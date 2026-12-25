@@ -85,15 +85,12 @@ fn explicit_meshes_keep_their_real_triangle_topology_wires() {
 #[test]
 fn boundary_wire_runtime_patch_is_retired_from_all_build_and_gate_inputs() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    for retired in [
-        "blender_patches/cad_boundary_wires.patch",
-        "blender_patches/boundary_wire_patcher.rs",
-    ] {
-        assert!(
-            !root.join(retired).exists(),
-            "retired source restored: {retired}"
-        );
-    }
+    // The runtime patch directory that carried the boundary-wire patch was deleted with
+    // the retired host; nothing may restore it.
+    assert!(
+        !root.join("blender_patches").exists(),
+        "retired runtime patch directory restored"
+    );
     for file in [
         "scripts/build_windows_preview.ps1",
         "native/source_tools/src/audit.json",
@@ -117,8 +114,7 @@ fn boundary_wire_runtime_patch_is_retired_from_all_build_and_gate_inputs() {
             );
         }
     }
-    // The Blender Windows runtime builder that carried this check was deleted with the
-    // Blender host (gate 51).
+    // The retired Windows runtime builder that carried this check was deleted (gate 51).
     assert!(!root
         .join("scripts/build_windows_blender_engineering.ps1")
         .exists());

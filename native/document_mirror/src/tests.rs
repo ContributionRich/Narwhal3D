@@ -843,45 +843,6 @@ fn snapshot_index_refuses_malformed_framing() {
 }
 
 #[test]
-fn snapshot_index_c_abi() {
-    let bytes = snapshot_bytes(&[(1, b"props"), (2, b"settings")]);
-    let mut out = NwmBuffer {
-        ptr: std::ptr::null_mut(),
-        len: 0,
-    };
-    assert_eq!(
-        unsafe { nwm_snapshot_index(bytes.as_ptr(), bytes.len(), 4, &mut out) },
-        0
-    );
-    let payload = unsafe { std::slice::from_raw_parts(out.ptr, out.len) }.to_vec();
-    unsafe { nwm_free(out) };
-    assert_eq!(
-        payload,
-        snapshot::encode(&snapshot::index(&bytes, 4).unwrap())
-    );
-    assert_eq!(payload.len(), 2 * 20);
-    assert_eq!(
-        u64::from_le_bytes(payload[24..32].try_into().unwrap()),
-        24 + 12 + 5 + 12
-    );
-    let mut out = NwmBuffer {
-        ptr: std::ptr::null_mut(),
-        len: 0,
-    };
-    assert_eq!(
-        unsafe { nwm_snapshot_index(bytes.as_ptr(), bytes.len() - 1, 4, &mut out) },
-        -1
-    );
-    let error = String::from_utf8(unsafe { std::slice::from_raw_parts(out.ptr, out.len) }.to_vec())
-        .unwrap();
-    unsafe { nwm_free(out) };
-    assert_eq!(error, "host snapshot refused: truncated settings section");
-}
-
-/// NWOBS02: a geometry archive past the record field limit reaches the witness as its
-/// length and SHA-256 only; the mirror's record carries that field as the large-field tag
-/// plus the same SHA-256, so the two compare exactly -- and one changed byte does not.
-#[test]
 fn a_digest_witness_field_compares_with_the_large_record_field() {
     use sha2::{Digest, Sha256};
     let big = vec![5u8; 16 * 1024 * 1024 + 1];

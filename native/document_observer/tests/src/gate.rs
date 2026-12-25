@@ -1,11 +1,12 @@
 //! Build/qualify the required Linux document observer from hash-pinned sources.
 //!
-//! No Blender rebuild, bundled wheel replacement, release/tag change, or Python fallback.
+//! Native SDK inputs only: no host rebuild, bundled wheel replacement, release/tag change
+//! or interpreter fallback.
 //! Compiler caches stay on disk outside the checkout; all compiler runs are bounded.
 
 use crate::{
     archive::{extract_tar_gz, verify_sdist_and_tree},
-    qualify_cmd::{
+    bounds::{
         ParseOutcome, check_linux_mem_available, default_lock_dir, heavy_lock_path, memory_prefix,
     },
     staging::{SDIST_SHA256, sha256_file},
@@ -35,10 +36,8 @@ Build/qualify the required Linux document observer from hash-pinned sources.
 Options:
   --root <PATH>            Repository root (default: current directory)
   --work-dir <PATH>        External work/cache directory (default: $NARWHAL_OBSERVER_WORK or /var/tmp/nw-document-observer)
-  --python <PATH>          Target CPython 3.13 executable
-  --python-include <PATH>  CPython 3.13 include directory
-  --stage-dev              Stage the qualified pair into artifacts/document-observer/linux-x86_64
-  --mutations              Compile and observe RED for every observer mutation
+  --stage-dev              Retired (the CPython extension is gone); accepted, stages nothing
+  --mutations              Retired with the CPython extension; accepted, runs nothing
   -h, --help               Show this help message
 ";
 
@@ -96,25 +95,6 @@ pub fn download_command(url: &str, dest: &Path, trust: &TlsTrustPlan) -> Vec<Str
     }
     cmd.push(url.into());
     cmd
-}
-
-/// Explicit env, else headers made by `scripts/setup_dev_native.sh`, else a Blender source tree.
-pub fn default_python_include(root: &Path, env_override: Option<&str>) -> PathBuf {
-    if let Some(explicit) = env_override
-        && !explicit.is_empty()
-    {
-        return PathBuf::from(explicit);
-    }
-    for rel in [
-        "tools/cpython-3.13-include/python3.13",
-        "tools/blender-src/lib/linux_x64/python/include/python3.13",
-    ] {
-        let candidate = root.join(rel);
-        if candidate.join("Python.h").is_file() {
-            return candidate;
-        }
-    }
-    root.join("tools/cpython-3.13-include/python3.13")
 }
 
 pub fn verify_sources(
@@ -277,8 +257,6 @@ pub fn gate_run_spec(
 pub struct GateArgs {
     pub root: PathBuf,
     pub work_dir: PathBuf,
-    pub python: PathBuf,
-    pub python_include: PathBuf,
     pub stage_dev: bool,
     pub mutations: bool,
 }
@@ -286,8 +264,6 @@ pub struct GateArgs {
 pub fn parse_gate_args(raw: &[String]) -> Result<ParseOutcome<GateArgs>, String> {
     let mut root: Option<PathBuf> = None;
     let mut work_dir: Option<PathBuf> = None;
-    let mut python: Option<PathBuf> = None;
-    let mut python_include: Option<PathBuf> = None;
     let mut stage_dev = false;
     let mut mutations = false;
 
@@ -304,8 +280,6 @@ pub fn parse_gate_args(raw: &[String]) -> Result<ParseOutcome<GateArgs>, String>
             "-h" | "--help" => return Ok(ParseOutcome::Help(GATE_USAGE.to_string())),
             "--root" => root = Some(next_val(&mut i, "--root")?),
             "--work-dir" => work_dir = Some(next_val(&mut i, "--work-dir")?),
-            "--python" => python = Some(next_val(&mut i, "--python")?),
-            "--python-include" => python_include = Some(next_val(&mut i, "--python-include")?),
             "--stage-dev" => stage_dev = true,
             "--mutations" => mutations = true,
             other => return Err(format!("unrecognized argument: {other}")),
@@ -326,18 +300,10 @@ pub fn parse_gate_args(raw: &[String]) -> Result<ParseOutcome<GateArgs>, String>
                 PathBuf::from,
             ),
     };
-    let resolved_python = python.unwrap_or_else(|| {
-        resolved_root.join("tools/blender-5.2.2-linux-x64/5.2/python/bin/python3.13")
-    });
-    let env_inc = env::var("NARWHAL_PYTHON_INCLUDE").ok();
-    let resolved_include = python_include
-        .unwrap_or_else(|| default_python_include(&resolved_root, env_inc.as_deref()));
 
     Ok(ParseOutcome::Parsed(GateArgs {
         root: resolved_root,
         work_dir: resolved_work,
-        python: resolved_python,
-        python_include: resolved_include,
         stage_dev,
         mutations,
     }))
@@ -372,12 +338,6 @@ pub fn run_gate(args: &GateArgs) -> Result<(), String> {
         );
     }
     check_linux_mem_available()?;
-    if !args.python.is_file() || !args.python_include.join("Python.h").is_file() {
-        return Err(
-            "matching bundled Python and CPython3.13 SDK headers required; use --python/--python-include"
-                .into(),
-        );
-    }
     let root = fs::canonicalize(&args.root).unwrap_or_else(|_| args.root.clone());
     fs::create_dir_all(&args.work_dir)
         .map_err(|err| format!("failed to create {}: {err}", args.work_dir.display()))?;
@@ -499,12 +459,12 @@ pub fn run_gate(args: &GateArgs) -> Result<(), String> {
     }
 
     // The CPython-extension qualification (run_qualify: the rhino3dm host probe and the
-    // spike/ observer suites it froze and mutated) was deleted with the Blender host in
+    // spike/ observer suites it froze and mutated) was deleted with the previous desktop host in
     // gate 51; the native host never loads that extension. The OpenNURBS build and the
     // compact witness proof above remain: later native suites consume both.
     if args.mutations || args.stage_dev {
         println!(
-            "document observer: CPython-extension qualification retired with the Blender host (gate 51); not staged"
+            "document observer: CPython-extension qualification retired with the previous desktop host (gate 51); not staged"
         );
     }
     println!("DOCUMENT_OBSERVER_GATE_PASSED");

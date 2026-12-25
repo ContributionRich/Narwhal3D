@@ -1,8 +1,8 @@
 //! CLI for the Linux document-observer source gate.
 
 use compact_observer_check::{
+    bounds::ParseOutcome,
     gate::{parse_gate_args, run_gate},
-    qualify_cmd::ParseOutcome,
 };
 use std::{env, process::ExitCode};
 
