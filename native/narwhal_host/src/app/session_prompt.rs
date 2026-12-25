@@ -14,6 +14,9 @@ impl App {
         if let Some(p) = self.curve_tool_prompt() {
             return Some(p);
         }
+        if let Some(p) = self.exc_prompt() {
+            return Some(p);
+        }
         if let Some(p) = self.nzc_prompt() {
             return Some(p);
         }
