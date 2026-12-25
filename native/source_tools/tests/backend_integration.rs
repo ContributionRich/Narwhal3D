@@ -22,7 +22,6 @@ const SOURCES: &[&str] = &[
     "rhino3dm_patches/test_snapshot_abi.cpp",
     "rhino3dm_patches/test_snapshot_bounds.cpp",
     "rhino3dm_patches/test_snapshot_recovery.rs",
-    "spike/test_document_registry_compact.py",
 ];
 fn missing(required: &BTreeSet<String>, public: &BTreeSet<String>) -> Vec<&'static str> {
     SOURCES

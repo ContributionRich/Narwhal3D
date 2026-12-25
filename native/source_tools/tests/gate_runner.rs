@@ -384,43 +384,10 @@ fn group_contract(source: &str) -> Result<(), String> {
         "run \"Rust live-registry mutations\"",
         "run \"Rust shared-witness mutations\"",
         "run \"Rust automation mutation driver: $suite\"",
-        "run \"AI accepted-review native fixture\"",
         "run \"document observer qualification against the snapshot SDK",
     ];
-    let exclusive_gui = [
-        "run \"ordered mouse and typed Sweep1 command\"",
-        "run \"Rust UI-core editor live\"",
-        "run \"Rust UI-core popup live\"",
-        "run \"Rust UI-core popup failure recovery live\"",
-        "run \"Custom shell empty-space right-click routing live\"",
-        "run \"Rust transcript actual startup/recall live\"",
-        "run \"installed AI workflow live\"",
-        "run \"drawing constraints live\"",
-        "run \"Curve degree and AI evidence live\"",
-        "run \"Polygon direction and constraints live\"",
-        "run \"typed multi-section Sweep1 live\"",
-        "run \"ordered mouse Sweep1 live\"",
-    ];
-    let gui = [
-        "run \"Rust document-session integration\"",
-        "run \"Rust unified history integration\"",
-        "run \"UI screenshot suite\"",
-        "run \"v4 real UI interactions\"",
-        "run \"AI accepted-review actual publisher\"",
-        "run \"AI settings popup live\"",
-        "run \"preview responsiveness live\"",
-        "run \"Library actual capture",
-        "run \"Zoom reference-scale actual projection live\"",
-        "run \"Trim box live\"",
-        "run \"overlap selection menu live\"",
-        "run \"click-local selection menu live\"",
-        "run \"first overlap chooser visible: $first\"",
-        "run \"gumball release latency and exact geometry\"",
-        "run \"AI visible approval and fresh geometry round-trip\"",
-        "run \"AI actual window close: $close_case\"",
-        "run \"AI integrated lifecycle: $ai_case\"",
-        "run \"startup layout via the welcome's X11 route\"",
-    ];
+    let exclusive_gui = [];
+    let gui = [];
     let solo = [
         "run \"Rust geometry-core multi-arc extrusion movability matrix\"",
         "run \"Rust geometry-core movability catalog",
@@ -458,22 +425,9 @@ fn the_real_file_declares_a_closed_group_graph_and_separates_lock_holders() {
     let source = fs::read_to_string(root().join("run_tests.sh")).unwrap();
     group_contract(&source).unwrap();
     for (old, new) in [
-        ("gate_group gui --after ai,", "gate_group gui --after aj,"),
         (
-            "gate_group ai --after automation-core,automation-driver-build --uses heavy:shared,gui",
-            "gate_group ai --after automation-core,automation-driver-build --uses heavy:shared",
-        ),
-        (
-            "gate_group ai --after automation-core,automation-driver-build --uses heavy:shared,gui",
-            "gate_group ai --after automation-core,automation-driver-build --uses gui",
-        ),
-        (
-            "gate_group gui-heavy --after gui --uses heavy,gui",
-            "gate_group gui-heavy --after gui --uses heavy:shared,gui",
-        ),
-        (
-            "gate_group gui-sweep --after gui-display --uses heavy,gui",
-            "gate_group gui-sweep --after gui-display --uses gui",
+            "gate_group gui --after native-products,",
+            "gate_group gui --after native-productz,",
         ),
         (
             "gate_group automation-driver-build --after automation-core --uses heavy",
@@ -482,10 +436,6 @@ fn the_real_file_declares_a_closed_group_graph_and_separates_lock_holders() {
         (
             "gate_group registry-mutations-2 --after app-core,observer,ui-core,automation-driver-build --uses heavy:shared",
             "gate_group registry-mutations-2 --after app-core,observer,ui-core,automation-driver-build",
-        ),
-        (
-            "gate_group history --after native-products,ui-core,observer --uses gui",
-            "gate_group history --after native-products,ui-core,observer",
         ),
         ("gate_group packaging --uses heavy\n", ""),
         (
@@ -605,8 +555,7 @@ run "after independent" bash -c 'echo after-independent >> "$E"'
 
 /// The production profile block and `lean_skips` selector, verbatim, asked about
 /// labels in groups: `full` never skips; `lean` skips whole groups, keeps only the
-/// GUI smoke labels in smoke groups, skips the listed release labels, and skips the
-/// Blender build only when blender_patches is unchanged since the base.
+/// GUI smoke labels in smoke groups and skips the listed release labels.
 #[test]
 fn lean_skips_selects_exactly_the_reviewed_suites() {
     let source = fs::read_to_string(root().join("run_tests.sh")).unwrap();
@@ -624,10 +573,9 @@ fn lean_skips_selects_exactly_the_reviewed_suites() {
         ),
         ("lean", "mirror-build", "anything", true),
         ("lean", "adapter-snapshot", "anything", true),
-        ("lean", "gui", "spike/ui_smoke.py", false),
+        ("lean", "gui", "Rust UI-core pre-GUI source binding", false),
         ("lean", "gui", "spike/test_cad_mode.py", true),
-        ("lean", "blender-extra", "spike/test_boolean.py", false),
-        ("lean", "blender-extra", "spike/other.py", true),
+        ("lean", "gui-heavy", "spike/other.py", true),
         (
             "lean",
             "packaging",
@@ -646,7 +594,6 @@ fn lean_skips_selects_exactly_the_reviewed_suites() {
             "source-tools Rust contracts: rest",
             false,
         ),
-        ("lean", "host-native", "packaging: Blender build", true),
         ("lean", "observer", "spike/ui_smoke.py", false),
     ];
     let mut script = format!(

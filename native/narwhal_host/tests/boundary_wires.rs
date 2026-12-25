@@ -95,9 +95,7 @@ fn boundary_wire_runtime_patch_is_retired_from_all_build_and_gate_inputs() {
         );
     }
     for file in [
-        "blender_patches/README.md",
-        "scripts/build_blender_linux.sh",
-        "scripts/build_windows_blender_engineering.ps1",
+        "scripts/build_windows_preview.ps1",
         "native/source_tools/src/audit.json",
         "native/source_tools/src/publication.json",
         "native/source_tools/src/source_sets.rs",

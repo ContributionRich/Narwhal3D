@@ -79,14 +79,9 @@ pub fn inputs(root: &Path, name: &str) -> Result<Vec<String>, String> {
         "ui_documentation_describes_mandatory_native_policy" => {
             vec!["native/ui_core/README.md".into()]
         }
-        "finished_lane_harness_order_and_modes" => vec![
-            "run_tests.sh".into(),
-            "spike/test_ai_accepted_review_native.py".into(),
-        ],
+        "finished_lane_harness_order_and_modes" => vec!["run_tests.sh".into()],
         "required_cores_precede_blender_callers" => vec!["run_tests.sh".into()],
         "retired_public_oracles_are_data_and_rust_only" => Vec::new(),
-        // The tessellation source-retirement AST contract inspects exactly one source file.
-        "test_contract_earclip_static" => vec!["narwhal3d/tessellate.py".into()],
         _ => return Err(format!("unknown native policy case: {name}")),
     };
     p.sort();
@@ -491,14 +486,12 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
                 let p = format!("native/automation_test_driver/{file}");
                 check(selected.contains(&p) && required.contains(&p), &p)
             }
-            for p in [
-                "launch/check_native.py",
-                "spike/test_desktop_native_startup.py",
-                "spike/test_numparse_owned.py",
-                "spike/test_pure_core_packaging.py",
-            ] {
-                check(selected.contains(p) && required.contains(p), p)
-            }
+            // launch/check_native.py was the Blender host's preflight; it was deleted with
+            // the Blender host and must not return.
+            check(
+                !selected.iter().any(|p| p == "launch/check_native.py"),
+                "launch/check_native.py retired",
+            )
         }
         "ui_documentation_describes_mandatory_native_policy" => {
             let s = source(root, files, "native/ui_core/README.md")?;
@@ -535,11 +528,8 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
             }
             let allowed = [
                 r#"run "document observer source gate" "$RUN_SCRATCH/compact-tools/debug/observer-gate" --root "$ROOT" --stage-dev --mutations"#,
-                r#"run "live document registry mutations" "$PYTHON" -B spike/test_document_registry_model.py --mutations"#,
-                r#"run "AI native HTTP physical cancellation + mutations" "$PYTHON" spike/test_ai_http_cancel_native.py --library "$AUTOMATION_LIBRARY" --mutations"#,
                 r#"--observer-library "$OBSERVER_DIR/_narwhal_document_observer.so" --observer-receipt "$OBSERVER_DIR/build.json" --mutations"#,
                 r#"--observer-receipt "${COMPACT_VERIFY_RECEIPTS[0]}" --compact --large-fixture "$RUN_SCRATCH/compact-observer/large.3dm" --mutations"#,
-                r#"--python spike/test_pick_click_local.py -- --mutations"#,
                 // Snapshot-SDK observer qualification: compiled mutants under its own output
                 // root; stages only into the mirror block's disposable application copy.
                 r#"--core "$NARWHAL_APPLICATION_CORE" --output-root "$MIRROR_WORK/observer-qualification" --mutations --stage-dev"#,
@@ -557,47 +547,17 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
             for marker in [
                 "for suite in box plan v4 v6 v7 v8; do",
                 "for suite in model consumers;",
-                "spike/test_desktop_native_startup.py",
-                "spike/test_ai_v8_exit.py",
-                "spike/test_ai_v9_eviction.py",
-                "for close_case in close_review close_request;",
-                r#"--case "$close_case" --ui-library "$UI_CORE_LIBRARY" --ui-sha256 "$UI_CORE_SHA256""#,
             ] {
                 check(s.contains(marker), marker)
             }
-            let end = pos("# End UI core GUI drivers.")?;
-            check(
-                pos("spike/test_ui_transcript_gui.py --launch")? > end,
-                "transcript GUI follows UI drivers",
-            );
-            check(
-                s[end..]
-                    .find("scripts/source_tools.sh ui-gate --library")
-                    .is_some_and(|i| end + i < pos("for close_case").unwrap_or(0)),
-                "UI admission precedes close cases",
-            );
-            let t = tree(root, files, "spike/test_ai_accepted_review_native.py")?;
-            let a = t["body"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|n| {
-                    n["_type"] == "Assign"
-                        && n["targets"]
-                            .as_array()
-                            .is_some_and(|a| a.iter().any(|n| n["id"] == "TARGET"))
-                })
-                .ok_or("AI review target missing")?;
-            let target = a["value"]["args"][0]["value"]
-                .as_str()
-                .ok_or("AI review target not a literal")?;
-            check(
-                s.contains(&format!("AI_REVIEW_TARGET=\"{target}\"")),
-                "AI driver actual fixture target",
-            );
+            pos("# End UI core GUI drivers.")?;
+            // The Blender-host Python suites (the AI live drivers, close cases and the
+            // transcript GUI) were deleted with the Blender host; none may return.
             check(
                 !s.contains("test_ui_transcript_mutations.py")
-                    && !s.contains("spike/test_ai_v8_native.py"),
+                    && !s.contains("spike/test_ai_v8_native.py")
+                    && !s.contains("spike/test_ui_transcript_gui.py")
+                    && !s.contains("for close_case in close_review close_request;"),
                 "retired drivers absent",
             );
         }
@@ -623,45 +583,6 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
                 s.matches("spike/test_native_only_policy.py").count() == 1,
                 "single host/native policy suite",
             );
-        }
-        "test_contract_earclip_static" => {
-            // Bounded tests-specific contract for narwhal3d/tessellate.py. The full compiler
-            // AST is walked, unreachable branches included: retired earclip engine symbols
-            // may not appear in Name or FunctionDef position (comments and string constants
-            // are not identifier nodes), and the public wrappers stay thin delegations.
-            let path = "narwhal3d/tessellate.py";
-            let t = tree(root, files, path)?;
-            let identifiers: Vec<&str> = nodes(&t)
-                .iter()
-                .filter_map(|n| match n["_type"].as_str() {
-                    Some("Name") => n["id"].as_str(),
-                    Some("FunctionDef") => n["name"].as_str(),
-                    _ => None,
-                })
-                .collect();
-            for symbol in [
-                "_point_in_triangle",
-                "_convex_fan",
-                "_native_ear_clip",
-                "NATIVE_EAR_CLIP_MIN_POINTS",
-                "NATIVE_CONCAVE_MIN_POINTS",
-            ] {
-                check(
-                    !identifiers.contains(&symbol),
-                    &format!("no retired earclip symbol: {path}: {symbol}"),
-                );
-            }
-            // Every wrapper in the retired Python loop is required; a missing definition is
-            // an explicit error, not a silently skipped assertion.
-            for name in ["ear_clip", "signed_area", "plane_basis", "project_to_plane"] {
-                let body = nodes(named(&t, "FunctionDef", name)?);
-                for kind in ["For", "While", "BinOp"] {
-                    check(
-                        !body.iter().any(|n| n["_type"] == kind),
-                        &format!("no {kind} in {name}: {path}"),
-                    );
-                }
-            }
         }
         _ => return Err(format!("unknown native policy case: {name}")),
     }

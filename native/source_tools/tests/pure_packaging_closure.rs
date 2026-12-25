@@ -102,12 +102,6 @@ fn require(ok: bool, what: impl Into<String>) -> Result<(), String> {
         Err(what.into())
     }
 }
-fn recursive(policy: &Value, dir: &str) -> BTreeSet<String> {
-    tools::recursive_files(&root(), dir, policy)
-        .unwrap()
-        .into_iter()
-        .collect()
-}
 fn without(policy: &Value, key: &str, drop: &str) -> Value {
     let mut p = policy.clone();
     let kept: Vec<Value> = tools::strings(&policy[key])
@@ -116,6 +110,25 @@ fn without(policy: &Value, key: &str, drop: &str) -> Value {
         .map(Value::from)
         .collect();
     p[key] = Value::Array(kept);
+    p
+}
+/// The Blender host's Python adapters and host suites were deleted with the host
+/// (c-blender-out); a check that once required one now requires it to stay gone, from
+/// the tree and from every public/pytest list.
+fn retired(p: &Value, path: &str) -> Result<(), String> {
+    let listed = ["PURE_CORE_PYTESTS", "TEST_FILES", "NATIVE_FILES"]
+        .iter()
+        .any(|k| set(&p[*k]).contains(path));
+    require(
+        !listed && !root().join(path).exists(),
+        format!("retired host {path} returned"),
+    )
+}
+fn with(policy: &Value, key: &str, add: &str) -> Value {
+    let mut p = policy.clone();
+    let mut listed = tools::strings(&policy[key]);
+    listed.push(add.to_string());
+    p[key] = json!(listed);
     p
 }
 /// Every listed mutant must make `check` fail, and the unmutated policy must pass.
@@ -168,14 +181,9 @@ fn base_closure(p: &Value) -> Result<(), String> {
         .union(&set(&p["TEST_FILES"]))
         .cloned()
         .collect();
-    let pytests = set(&p["PURE_CORE_PYTESTS"]);
     for host in BASE_HOSTS {
-        require(
-            pytests.contains(host),
-            format!("host {host} not in PURE_CORE_PYTESTS"),
-        )?;
-        require(public.contains(host), format!("host {host} not public"))?;
-        require(root().join(host).is_file(), format!("host {host} missing"))?;
+        require(!public.contains(host), format!("host {host} still public"))?;
+        retired(p, host)?;
     }
     Ok(())
 }
@@ -186,27 +194,19 @@ fn base_public_closure_retains_host_suites() {
         base_closure,
         BASE_HOSTS
             .iter()
-            .map(|h| (h.to_string(), without(&policy(), "PURE_CORE_PYTESTS", h)))
+            .map(|h| (h.to_string(), with(&policy(), "PURE_CORE_PYTESTS", h)))
             .collect(),
     );
 }
 
 fn obj_routes(p: &Value) -> Result<(), String> {
-    require(
-        root().join("narwhal3d/native_obj.py").is_file(),
-        "native_obj.py missing",
-    )?;
-    require(
-        recursive(p, "narwhal3d").contains("narwhal3d/native_obj.py"),
-        "native_obj.py not public",
-    )?;
-    let pytests = set(&p["PURE_CORE_PYTESTS"]);
     for host in [
+        "narwhal3d/native_obj.py",
         "spike/test_catenary.py",
         "spike/test_catenary_owned.py",
         "spike/test_native_obj.py",
     ] {
-        require(pytests.contains(host), format!("host {host}"))?;
+        retired(p, host)?;
     }
     require(
         p["PURE_CORE_RETIREMENT_IDENTITY"]["retirement_abi"] == 26,
@@ -236,7 +236,7 @@ fn obj_required_obj_adapter_and_host_routes_are_public() {
     mutants.push(("retirement ABI 22".into(), stale));
     mutants.push((
         "catenary host".into(),
-        without(&base, "PURE_CORE_PYTESTS", "spike/test_catenary_owned.py"),
+        with(&base, "PURE_CORE_PYTESTS", "spike/test_catenary_owned.py"),
     ));
     load_bearing(obj_routes, mutants);
 }
@@ -369,19 +369,11 @@ fn owned_closure(p: &Value) -> Result<(), String> {
     ] {
         require(suites.contains(s), format!("suite {s}"))?;
     }
-    let (pytests, tests) = (set(&p["PURE_CORE_PYTESTS"]), set(&p["TEST_FILES"]));
-    for host in OWNED_HOSTS {
-        require(
-            pytests.contains(host) && tests.contains(host),
-            format!("host {host}"),
-        )?;
-    }
-    let modules = recursive(p, "narwhal3d");
-    for m in [
+    for host in OWNED_HOSTS.iter().chain(&[
         "narwhal3d/native_dxf.py",
         "narwhal3d/native_vector_export.py",
-    ] {
-        require(modules.contains(m), format!("module {m}"))?;
+    ]) {
+        retired(p, host)?;
     }
     require(
         p["PURE_CORE_RETIREMENT_IDENTITY"]["retirement_abi"] == 26,
@@ -398,8 +390,12 @@ fn owned_closure(p: &Value) -> Result<(), String> {
 fn owned_sources_headers_data_hosts_and_exports_are_public() {
     let mut mutants: Vec<(String, Value)> = OWNED_HOSTS
         .iter()
-        .map(|h| (h.to_string(), without(&policy(), "PURE_CORE_PYTESTS", h)))
+        .map(|h| (h.to_string(), with(&policy(), "PURE_CORE_PYTESTS", h)))
         .collect();
+    mutants.push((
+        "native_dxf.py".into(),
+        with(&policy(), "NATIVE_FILES", "narwhal3d/native_dxf.py"),
+    ));
     mutants.extend(OWNED_ADDED.iter().map(|e| {
         (
             e.to_string(),
@@ -524,24 +520,13 @@ fn preview_closure(p: &Value) -> Result<(), String> {
     for s in ["earclip24_golden", "preview24_golden", "dxf_reader24"] {
         require(suites.contains(s), format!("suite {s}"))?;
     }
-    let (pytests, tests) = (set(&p["PURE_CORE_PYTESTS"]), set(&p["TEST_FILES"]));
-    for host in PREVIEW_HOSTS {
-        require(
-            pytests.contains(host) && tests.contains(host),
-            format!("host {host}"),
-        )?;
-    }
-    require(
-        tests.contains("spike/dxf_reader24_fixtures.py"),
-        "fixture support not public",
-    )?;
-    let modules = recursive(p, "narwhal3d");
-    for m in [
+    for host in PREVIEW_HOSTS.iter().chain(&[
+        "spike/dxf_reader24_fixtures.py",
         "narwhal3d/native_preview.py",
         "narwhal3d/native_dxf_reader.py",
         "narwhal3d/dxf_reader.py",
-    ] {
-        require(modules.contains(m), format!("module {m}"))?;
+    ]) {
+        retired(p, host)?;
     }
     let exports = set(&p["PURE_CORE_RETIREMENT_EXPORTS"]);
     for name in OWNED_ADDED.iter().chain(&PREVIEW_ADDED) {
@@ -571,11 +556,11 @@ fn preview_header_data_producer_and_host_closure_is_real() {
     mutants.extend(
         PREVIEW_HOSTS
             .iter()
-            .map(|h| (h.to_string(), without(&base, "PURE_CORE_PYTESTS", h))),
+            .map(|h| (h.to_string(), with(&base, "PURE_CORE_PYTESTS", h))),
     );
     mutants.push((
         "fixture support".into(),
-        without(&base, "TEST_FILES", "spike/dxf_reader24_fixtures.py"),
+        with(&base, "TEST_FILES", "spike/dxf_reader24_fixtures.py"),
     ));
     let mut no_modules = base.clone();
     no_modules["RUST_REQUIRED_MODULE_FILES"] = json!([]);

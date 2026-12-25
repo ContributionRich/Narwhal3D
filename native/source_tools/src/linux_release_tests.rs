@@ -1403,7 +1403,7 @@ fn runtime_markers_require_every_native_patch_and_input() {
     for omitted in [
         "blender_patches/apply_statusbar_height.rs",
         "blender_patches/apply_window_overlay.rs",
-        "blender_patches/narwhal3d_window_icons.json",
+        "launch/narwhal3d_window_icons.json",
         "native/host_core/src/scene.rs",
         "blender_patches/native_painter/bpy_narwhal_painter.cc",
     ] {

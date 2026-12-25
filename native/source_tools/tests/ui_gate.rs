@@ -739,15 +739,23 @@ fn run_tests_ui_core_registration_contract() {
     assert!(!block.contains("--stage-dev"));
 
     assert!(gui.contains("scripts/source_tools.sh ui-gate --library \"$UI_CORE_LIBRARY\""));
-    assert!(gui.contains("spike/test_ui_core_review_gui.py --launch"));
-    assert!(gui.contains("spike/test_ui_core_popup_gui.py --launch"));
-    assert!(gui.contains("spike/test_ui_core_popup_failure_gui.py --launch"));
-    assert!(gui.contains("spike/test_right_dock_rmb_gui.py --launch"));
+    // The Blender-host GUI drivers were deleted with the host; none may return.
+    for retired in [
+        "spike/test_ui_core_review_gui.py",
+        "spike/test_ui_core_popup_gui.py",
+        "spike/test_ui_core_popup_failure_gui.py",
+        "spike/test_right_dock_rmb_gui.py",
+    ] {
+        assert!(
+            !text.contains(retired),
+            "retired Blender GUI driver returned: {retired}"
+        );
+    }
     assert!(!gui.contains("--legacy"));
     assert!(!gui.contains("flock"));
 
     assert!(text.contains("for suite in model consumers; do\n    run \"Rust transcript $suite\""));
-    assert!(text.contains("spike/test_ui_transcript_gui.py --launch"));
+    assert!(!text.contains("spike/test_ui_transcript_gui.py"));
     assert_eq!(text.matches("scripts/test_release_ui_core.py").count(), 1);
     assert!(!text.contains("scripts/check_ui_core.py"));
     assert!(!text.contains("spike/test_ui_core_gate.py"));

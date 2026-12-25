@@ -99,8 +99,9 @@ fn actual_cli_table_and_checked_baseline() {
     let table = String::from_utf8(output.stdout).unwrap();
     assert!(table.starts_with("file:line\tsymbol\tkind\treplacement issue\n"));
     assert!(table.contains("\tunassigned\n"));
-    // #1253 sites are retired; the document mirror still carries mapped rows.
-    assert!(table.contains("\t#1256\n"));
+    // #1253 sites are retired, and the #1256 document-mirror rows went with the
+    // Blender host's Python (c-blender-out).
+    assert!(!table.contains("\t#1256\n"));
     assert!(!table.contains("\t#1253\n"));
     for kind in ["UI", "draw", "event", "document", "startup"] {
         assert!(table.contains(&format!("\t{kind}\t")));

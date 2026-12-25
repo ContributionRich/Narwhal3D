@@ -1017,59 +1017,9 @@ fn main() {
 // Retired spike/test_pure_core_gate.py: its checks, unchanged in substance.
 #[test]
 fn pure_core_manifest_is_exactly_the_reviewed_suite_set() {
-    let expected: std::collections::BTreeSet<&str> = [
-        "spike/portfolio_review/test_metadata.py",
-        "spike/test_alias_owned.py",
-        "spike/test_catenary.py",
-        "spike/test_catenary_owned.py",
-        "spike/test_cmdbar_hits.py",
-        "spike/test_coil_around_curve.py",
-        "spike/test_coil_owned.py",
-        "spike/test_dxf_approx.py",
-        "spike/test_dxf_reader24_boundaries.py",
-        "spike/test_dxf_writer_owned.py",
-        "spike/test_interpolate.py",
-        "spike/test_macro.py",
-        "spike/test_native_admission_owned.py",
-        "spike/test_native_arclength.py",
-        "spike/test_native_blend.py",
-        "spike/test_native_coil_preview.py",
-        "spike/test_native_coords.py",
-        "spike/test_native_curve_samples.py",
-        "spike/test_native_display_samples.py",
-        "spike/test_pointdisplay.py",
-        "spike/test_native_dxf.py",
-        "spike/test_native_intersect.py",
-        "spike/test_native_joinchain.py",
-        "spike/test_native_nearest.py",
-        "spike/test_native_obj.py",
-        "spike/test_native_pickconstraint.py",
-        "spike/test_native_rebuild_fit.py",
-        "spike/test_native_search02_adapter.py",
-        "spike/test_native_stl.py",
-        "spike/test_native_tessellate.py",
-        "spike/test_native_tween.py",
-        "spike/test_native_unit_table.py",
-        "spike/test_native_vector_export.py",
-        "spike/test_numparse_owned.py",
-        "spike/test_nurbs_data.py",
-        "spike/test_offset_fit.py",
-        "spike/test_planar_area.py",
-        "spike/test_preview24_boundaries.py",
-        "spike/test_preview_curve_native.py",
-        "spike/test_pure_core_packaging.py",
-        "spike/test_rebuild_owned.py",
-        "spike/test_rebuild_performance.py",
-        "spike/test_stl_import_boundary.py",
-        "spike/test_surface_display_params.py",
-        "spike/test_surface_grid.py",
-        "spike/test_surface_offset.py",
-        "spike/test_svg_import_native.py",
-        "spike/test_unit_ops_owned.py",
-    ]
-    .into_iter()
-    .collect();
-    assert_eq!(expected.len(), 48);
+    // The 49 Python pure-core host suites were deleted with the Blender host
+    // (c-blender-out); the gate's Rust integration suites are its whole test set now.
+    let expected: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
     let metadata = rpc(json!({"op":"pure_gate_metadata"})).unwrap();
     // The wire form the Python callers decode: a tuple of suite paths.
     let actual: std::collections::BTreeSet<&str> = metadata["PURE_CORE_PYTESTS"]["$tuple"]

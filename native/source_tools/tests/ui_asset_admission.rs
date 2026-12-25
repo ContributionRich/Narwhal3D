@@ -35,12 +35,7 @@ fn scratch() -> PathBuf {
 }
 #[test]
 fn safe_name_admits_authored_asset_paths() {
-    for good in [
-        "narwhal3d/icons/narwhal-box.png",
-        "artwork/icons/3dface.png",
-        "artwork/Logo/narwhal.png",
-        "narwhal3d/icons/v4-panel-ai-assistant.png",
-    ] {
+    for good in ["artwork/icons/3dface.png", "artwork/Logo/narwhal.png"] {
         safe_name(good).unwrap_or_else(|e| panic!("{good}: {e}"));
     }
 }
@@ -82,7 +77,7 @@ fn asset_destination_maps_roots_exactly() {
         "assets/branding/narwhal3d.png"
     );
     assert_eq!(
-        asset_destination("blender_patches/narwhal3d_app_icon.svg"),
+        asset_destination("launch/narwhal3d_app_icon.svg"),
         "assets/branding/narwhal3d_app_icon.svg"
     );
 }
@@ -206,11 +201,7 @@ fn tracked_asset_omission_is_refused_even_if_unused() {
     fs::create_dir_all(dir.join("blender_patches")).unwrap();
     fs::write(assets_dir.join("unused.png"), b"PNG").unwrap();
     fs::write(dir.join("launch/narwhal3d.png"), b"PNG").unwrap();
-    fs::write(
-        dir.join("blender_patches/narwhal3d_app_icon.svg"),
-        b"<svg/>",
-    )
-    .unwrap();
+    fs::write(dir.join("launch/narwhal3d_app_icon.svg"), b"<svg/>").unwrap();
     Command::new("git")
         .args(["add", "narwhal3d/icons/unused.png"])
         .current_dir(&dir)

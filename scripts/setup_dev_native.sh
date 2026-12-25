@@ -188,7 +188,7 @@ native_route() {
 
 The native host is ready.
   Launch the app:   ./narwhal3d.sh
-  Blender host:     scripts/setup_dev_native.sh --blender, then NARWHAL3D_HOST=blender ./narwhal3d.sh
+  Python tooling:   scripts/setup_dev_native.sh --blender (headers, observer, runtime tree for run_tests.sh)
 DONE
 }
 

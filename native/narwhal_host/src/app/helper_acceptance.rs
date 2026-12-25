@@ -437,13 +437,11 @@ fn retired_app_drawn_patch_is_absent_from_all_runtime_build_paths() {
         assert!(!root.join(path).exists(), "retired patch restored: {path}");
     }
     for path in [
-        "scripts/build_blender_linux.sh",
-        "scripts/build_windows_blender_engineering.ps1",
+        "scripts/build_windows_preview.ps1",
         "scripts/build_ui_bundle.py",
         "native/source_tools/src/linux_release.rs",
         "native/source_tools/src/source_sets.rs",
         "native/source_tools/src/publication.json",
-        "blender_patches/README.md",
         "packaging/README.md",
     ] {
         let source = std::fs::read_to_string(root.join(path)).unwrap();
