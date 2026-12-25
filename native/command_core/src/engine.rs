@@ -176,6 +176,9 @@ pub enum CommandId {
     /// OURS: points copied to their exact closest points on a surface or polysurface;
     /// curves are refused until an exact pull exists.
     Pull = 101,
+    /// OURS: one point at the exact closest location on the selected points, curves,
+    /// surfaces or polysurfaces to a picked point, with the distance reported.
+    ClosestPt = 120,
 }
 
 impl CommandId {
@@ -275,6 +278,7 @@ impl CommandId {
             97 => Some(Self::CreateSolid),
             100 => Some(Self::OrientOnSrf),
             101 => Some(Self::Pull),
+            120 => Some(Self::ClosestPt),
             _ => None,
         }
     }
@@ -997,7 +1001,8 @@ impl CommandId {
             | Self::BooleanSplit
             | Self::CreateSolid
             | Self::OrientOnSrf
-            | Self::Pull) => surface_cmds::descriptor(c),
+            | Self::Pull
+            | Self::ClosestPt) => surface_cmds::descriptor(c),
             c @ (Self::Curve
             | Self::CurveThroughPt
             | Self::CurveThroughPolyline
@@ -1549,6 +1554,9 @@ pub enum EffectKind {
     /// Pull (OURS): `nc_session_effect_names` gives the points to pull then the target
     /// (`SurfaceRequest::sections`); APPLIED text = the points made.
     Pull = 101,
+    /// ClosestPt (OURS): `nc_session_effect_names` gives the targets; the picked point is
+    /// `SurfaceRequest::point`; APPLIED text = the point (and line) made.
+    ClosestPt = 120,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -3322,7 +3330,8 @@ impl Session {
                         | CommandId::BooleanSplit
                         | CommandId::CreateSolid
                         | CommandId::OrientOnSrf
-                        | CommandId::Pull),
+                        | CommandId::Pull
+                        | CommandId::ClosestPt),
                     ) => {
                         match surface_cmds::payload(c, &self.surface, &self.protocol, self.cplane.z)
                         {

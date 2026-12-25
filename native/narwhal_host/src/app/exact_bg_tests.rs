@@ -267,6 +267,15 @@ fn pull(a: &mut App, k: f64) -> Go {
     Go::Effect(Effect::Surface(r))
 }
 
+fn closest_pt(a: &mut App, k: f64) -> Go {
+    let s = solid(a, r#"{"kind":"sphere","radius":5}"#);
+    let Effect::Surface(mut r) = surface(CommandId::ClosestPt, vec![s], 0.0, 0) else {
+        unreachable!()
+    };
+    r.point = Some([k, 1.0, 9.0]);
+    Go::Effect(Effect::Surface(r))
+}
+
 fn ready(background: bool, setup: Setup, k: f64) -> (App, Option<Go>) {
     let mut a = app();
     a.background_exact = background;
@@ -387,6 +396,10 @@ fn a_live_create_solid_runs_on_its_worker() {
 #[test]
 fn a_live_pull_runs_on_its_worker() {
     same_as_synchronous(pull, 1.5);
+}
+#[test]
+fn a_live_closest_pt_runs_on_its_worker() {
+    same_as_synchronous(closest_pt, 1.5);
 }
 #[test]
 fn a_live_gumball_extrude_runs_on_its_worker() {

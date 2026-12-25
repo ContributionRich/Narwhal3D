@@ -2,7 +2,8 @@
 //! Commands that place objects on exact surfaces: `OrientOnSrf` (OURS: a rigid placement
 //! framed by the exact surface point, outward normal and U direction at a picked point)
 //! and `Pull` (OURS: points copied to their exact closest points on a surface or
-//! polysurface; pulling curves is refused as not implemented yet, never approximated).
+//! polysurface; pulling curves is refused as not implemented yet, never approximated)
+//! and `ClosestPt` (OURS: one point at the exact closest location on the selection).
 //!
 //! The surface frame comes from the trim-aware exact closest-point query on the target's
 //! OCCT shape (geometry_core `nearest_face_v1`, `exact::nearest_face_frame`), never from a
@@ -179,6 +180,73 @@ pub(super) fn pull_built(doc: &Document, r: &SurfaceRequest) -> Result<Built, St
         color: color.unwrap_or(crate::edit::DEFAULT_COLOR),
         extra: None,
         suffix: None,
+    })
+}
+
+/// The exact closest point on one curve to `p` (`nearest::search` on its NURBS form).
+fn curve_closest(c: &crate::document::NurbsCurve, p: P3) -> Option<P3> {
+    let n = narwhal_pure_core::nearest::Nurbs::new(c.order, &c.knots, &c.cvs, c.rational)?;
+    let s = crate::tess::sample_curve(c, 0.0);
+    let closed = s.len() > 2 && dot(sub(s[0], s[s.len() - 1]), sub(s[0], s[s.len() - 1])) <= 1e-24;
+    Some(narwhal_pure_core::nearest::search(&n, p, closed).point)
+}
+
+/// ClosestPt (OURS): ONE point at the exact closest location to the picked point over
+/// every target -- points as they are, curves by their exact NURBS closest point,
+/// surfaces and polysurfaces by the trim-aware exact face query. Equal distances keep the
+/// first target in selection order. CreateLine adds the exact line from the picked point.
+/// Meshes and other kinds are refused by name; nothing is approximated.
+pub(super) fn closest_pt_built(doc: &Document, r: &SurfaceRequest) -> Result<Built, String> {
+    const CMD: &str = "ClosestPt";
+    let base = r
+        .point
+        .ok_or_else(|| format!("{CMD}: pick the point to find the closest point to"))?;
+    if r.names.is_empty() {
+        return Err(format!("{CMD}: select objects for closest point"));
+    }
+    let mut best: Option<(f64, P3)> = None;
+    for name in &r.names {
+        let o = doc
+            .objects
+            .iter()
+            .find(|o| o.id_string() == *name)
+            .ok_or_else(|| format!("{CMD}: {name} is no longer in the document"))?;
+        let q = match &o.geometry {
+            Geometry::Point(p) => *p,
+            Geometry::Curve(c) => curve_closest(c, base)
+                .ok_or_else(|| format!("{CMD}: {name} cannot be evaluated -- nothing changed"))?,
+            Geometry::Solid(_) => {
+                let bytes = target_bytes(doc, CMD, name)?;
+                crate::exact::nearest_face_frame(&bytes, base)?
+                    .map(|[foot, ..]| foot)
+                    .ok_or_else(|| format!("{CMD}: {name} has no face near the point"))?
+            }
+            _ => {
+                return Err(format!(
+                    "{CMD}: closest point on {name} is not implemented yet for that kind of \
+                     object -- nothing changed"
+                ))
+            }
+        };
+        let d = dot(sub(q, base), sub(q, base)).sqrt();
+        if best.as_ref().is_none_or(|(b, ..)| d < *b) {
+            best = Some((d, q));
+        }
+    }
+    let (d, q) = best.expect("at least one target");
+    let mut made = vec![Geometry::Point(q)];
+    if r.flag(sc::SURFACE_CREATE_LINE) && d > 0.0 {
+        made.push(Geometry::Curve(crate::edit::line_curve(base, q)));
+    }
+    Ok(Built {
+        made,
+        remove: Vec::new(),
+        color: crate::edit::DEFAULT_COLOR,
+        extra: None,
+        suffix: Some(format!(
+            "Distance = {}",
+            narwhal_pure_core::coords_message::py_format_g(d)
+        )),
     })
 }
 
@@ -503,5 +571,105 @@ mod tests {
             a.hud.cmd.transcript()
         );
         assert_eq!(a.scene.doc.objects, before);
+    }
+    fn said(a: &App, s: &str) -> bool {
+        a.hud.cmd.transcript().iter().any(|l| l.contains(s))
+    }
+
+    /// Three targets (a circle r=5, a far sphere, a far point): ONE point is made, at the
+    /// circle's exact closest point, and the distance is reported; ONE Undo removes it.
+    #[test]
+    fn closest_pt_makes_one_point_at_the_exact_nearest_target() {
+        let mut a = app();
+        let circle = a
+            .history
+            .add(
+                &mut a.scene.doc,
+                Geometry::Curve(crate::geom::circle(
+                    [0.0, 0.0, 0.0],
+                    5.0,
+                    [1.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0],
+                )),
+            )
+            .unwrap();
+        a.scene.rebuild();
+        let far = solid(&mut a, r#"{"kind":"box","dx":1,"dy":1,"dz":1}"#);
+        let p = add_point(&mut a, [-40.0, 0.0, 0.0]);
+        let before = a.scene.doc.objects.clone();
+        typed(
+            &mut a,
+            &format!("ClosestPt\n{far}\n{p}\n{circle}\n\n8,6,3\n"),
+        );
+        assert!(said(&a, "Closest point: "), "{:?}", a.hud.cmd.transcript());
+        assert_eq!(a.scene.doc.objects.len(), before.len() + 1);
+        let n = before.len();
+        let Geometry::Point(q) = a.scene.doc.objects[n].geometry else {
+            panic!("{:?}", a.scene.doc.objects[n].geometry)
+        };
+        assert!(near(q, [4.0, 3.0, 0.0]), "{q:?}");
+        let d = 34f64.sqrt();
+        assert!(
+            said(
+                &a,
+                &format!(
+                    "Distance = {}",
+                    narwhal_pure_core::coords_message::py_format_g(d)
+                )
+            ),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects, before, "one Undo removes the point");
+    }
+
+    /// Beyond a box corner the result is the corner (the trimmed face), never the foot on
+    /// the untrimmed top plane; CreateLine adds the exact line from the picked point, and
+    /// ONE Undo removes both.
+    #[test]
+    fn closest_pt_respects_trims_and_create_line_adds_a_line() {
+        let mut a = app();
+        let bx = solid(&mut a, r#"{"kind":"box","dx":10,"dy":10,"dz":2}"#);
+        let before = a.scene.doc.objects.clone();
+        typed(
+            &mut a,
+            &format!("ClosestPt\n{bx}\n\nCreateLine=Yes\n13,14,5\n"),
+        );
+        assert!(said(&a, "Closest point: "), "{:?}", a.hud.cmd.transcript());
+        let objs = &a.scene.doc.objects;
+        assert_eq!(objs.len(), 3, "{:?}", a.hud.cmd.transcript());
+        let Geometry::Point(q) = objs[1].geometry else {
+            panic!("{:?}", objs[1].geometry)
+        };
+        assert!(near(q, [10.0, 10.0, 2.0]), "{q:?}");
+        let Geometry::Curve(ref l) = objs[2].geometry else {
+            panic!("{:?}", objs[2].geometry)
+        };
+        let s = crate::tess::sample_curve(l, 0.0);
+        assert!(
+            near(s[0], [13.0, 14.0, 5.0]) && near(s[s.len() - 1], q),
+            "{s:?}"
+        );
+        assert!(
+            said(&a, "Distance = 5.83095"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects, before);
+    }
+
+    /// Two equidistant point targets: the first in selection order wins.
+    #[test]
+    fn closest_pt_ties_keep_the_first_target() {
+        let mut a = app();
+        let p = add_point(&mut a, [1.0, 0.0, 0.0]);
+        let q = add_point(&mut a, [-1.0, 0.0, 0.0]);
+        typed(&mut a, &format!("ClosestPt\n{q}\n{p}\n\n0,0,0\n"));
+        let Geometry::Point(r) = a.scene.doc.objects[2].geometry else {
+            panic!("{:?}", a.hud.cmd.transcript())
+        };
+        assert!(near(r, [-1.0, 0.0, 0.0]), "{r:?}");
     }
 }

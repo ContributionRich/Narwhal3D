@@ -33,6 +33,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("Circle", "Draw a circle. Pick the center, then a radius location or type a radius."),
     ("ClearUndo", "Discard all undo and redo history."),
     ("CloseCrv", "Close open curves by moving endpoints or adding line segments."),
+    ("ClosestPt", "Create a point at the exact closest location on selected objects to a picked point and report the distance."),
     ("Cone", "Draw a cone. Center then base radius then height."),
     ("Conic", "Draw a conic from start, end, apex and a through point or rho."),
     ("Copy", "Copy selected objects: a point to copy from, then a point to copy to -- for EACH copy. Press Enter to end the command."),

@@ -40,6 +40,8 @@ pub const SURFACE_DELETE_BOUNDARY: u32 = 256;
 pub const SURFACE_FLIP: u32 = 512;
 /// OrientOnSrf Copy=Yes: the placed objects are copies; the originals stay.
 pub const SURFACE_COPY: u32 = 1024;
+/// ClosestPt CreateLine=Yes (OURS default No): a line from the picked point to the result.
+pub const SURFACE_CREATE_LINE: u32 = 2048;
 
 /// MEASURED `OffsetSrfCmd.FLIP_PROMPT`.
 pub const FLIP_PROMPT: &str = "Select object to flip direction. Press Enter when done:";
@@ -57,7 +59,7 @@ pub const FACE_PICK: &str = "\u{1}face ";
 pub const EDGE_PICK: &str = "\u{1}edge ";
 
 /// Every surface command this module runs, in the brief's order.
-pub const COMMANDS: [CommandId; 19] = [
+pub const COMMANDS: [CommandId; 20] = [
     CommandId::PlanarSrf,
     CommandId::EdgeSrf,
     CommandId::Cap,
@@ -77,6 +79,7 @@ pub const COMMANDS: [CommandId; 19] = [
     CommandId::CreateSolid,
     CommandId::OrientOnSrf,
     CommandId::Pull,
+    CommandId::ClosestPt,
 ];
 
 pub fn is_surface(c: CommandId) -> bool {
@@ -159,6 +162,7 @@ pub fn effect_kind(c: CommandId) -> EffectKind {
         CommandId::CreateSolid => EffectKind::CreateSolid,
         CommandId::OrientOnSrf => EffectKind::OrientOnSrf,
         CommandId::Pull => EffectKind::Pull,
+        CommandId::ClosestPt => EffectKind::ClosestPt,
         _ => EffectKind::OffsetSrf,
     }
 }
@@ -467,6 +471,16 @@ pub fn descriptor(c: CommandId) -> Arc<Descriptor> {
                 ],
                 vec![toggle("DeleteInput", false)],
             ),
+            // OURS: the targets (points, curves, surfaces, polysurfaces), then the point;
+            // CreateLine defaults to No.
+            build(
+                "ClosestPt",
+                &[
+                    ("Select objects for closest point:", ObjectsMulti),
+                    ("Point to find closest point to:", Point),
+                ],
+                vec![toggle("CreateLine", false)],
+            ),
         ]
     });
     let i = COMMANDS.iter().position(|x| *x == c).unwrap_or(0);
@@ -653,6 +667,13 @@ pub fn payload(
             r.picks = vec![base, reference, target];
             r.flags |= bit("Flip", SURFACE_FLIP) | bit("Copy", SURFACE_COPY);
         }
+        CommandId::ClosestPt => {
+            let Some(Arg::Point(p)) = protocol.args.get(1) else {
+                return Err("ClosestPt: pick the point to find the closest point to".into());
+            };
+            r.point = Some(*p);
+            r.flags |= bit("CreateLine", SURFACE_CREATE_LINE);
+        }
         CommandId::Pull => {
             r.sections = names_at(protocol, 1);
             if r.sections.len() != 1 {
@@ -750,6 +771,7 @@ pub fn applied_message(r: &SurfaceRequest, text: &str) -> Option<String> {
         CommandId::CreateSolid => format!("Created solid {text}"),
         CommandId::OrientOnSrf => format!("Oriented on surface: {text}"),
         CommandId::Pull => format!("Pulled to {text}"),
+        CommandId::ClosestPt => format!("Closest point: {text}"),
         // MEASURED `_DupEdgesBase.execute`: the host APPLIES the curve count.
         CommandId::DupEdge | CommandId::DupBorder => format!(
             "Duplicate {} -- {text} curve(s) from the selection",
