@@ -416,3 +416,140 @@ fn clicks_and_rectangles_match_the_whole_document() {
     });
     assert!(clicks > 50 && boxed > 500, "{clicks} {boxed}");
 }
+
+/// 100,000 zigzag polylines of 32 segments, one unit long and half a unit wide, each in
+/// the middle of its cell and seen from above in parallel projection, so what a rectangle
+/// catches can be counted by hand.
+const LINES: [usize; 2] = [400, 250];
+
+fn hundred_thousand_polylines() -> App {
+    let mut a = app();
+    let mut doc = Document::default();
+    for k in 0..LINES[0] * LINES[1] {
+        let [x, y] = [k % LINES[0], k / LINES[0]].map(|n| n as f64 * STEP);
+        let mut id = [0u8; 16];
+        id[..8].copy_from_slice(&(k as u64 + 1).to_le_bytes());
+        doc.objects.push(Object {
+            id,
+            color: [120, 120, 120, 255],
+            geometry: Geometry::Curve(NurbsCurve {
+                order: 2,
+                knots: (0..33).map(f64::from).collect(),
+                cvs: (0..33)
+                    .flat_map(|i| {
+                        let side = if i % 2 == 0 { 0.25 } else { -0.25 };
+                        [x - 0.5 + f64::from(i) / 32.0, y + side, 0.0, 1.0]
+                    })
+                    .collect(),
+                rational: false,
+            }),
+        });
+    }
+    a.scene.doc = doc;
+    a.scene.maximize(true);
+    a.scene.rebuild();
+    look(&mut a, 0);
+    let far = LINES.map(|n| n as f64 * STEP);
+    a.scene
+        .camera_mut()
+        .zoom_extents([-STEP, -STEP, 0.0], [far[0], far[1], 0.0]);
+    a.scene.wire_ppu = a.scene.max_ppu();
+    a
+}
+
+/// The polylines a rectangle between two ground points catches, and the median seconds of
+/// three selections: gathered as the app does for the rectangle, or (`scan`) from
+/// everything, as without the boxes.
+fn boxed(
+    a: &App,
+    [from, to]: [[f64; 2]; 2],
+    mode: narwhal_host_select::DragMode,
+    scan: bool,
+) -> (Vec<u128>, f64) {
+    let cam = *a.scene.camera();
+    let at = |p: [f64; 2]| {
+        let (x, y) = crate::snap::project(&cam, [p[0], p[1], 0.0]).unwrap();
+        [x, y]
+    };
+    let (p, q) = (at(from), at(to));
+    let mut times = [0.0; 3];
+    let mut hits = Vec::new();
+    for t in &mut times {
+        let start = Instant::now();
+        let gesture = if scan {
+            Gesture::Whole
+        } else {
+            Gesture::Rectangle(&cam, p, q, mode)
+        };
+        hits = a
+            .select_scene(gesture)
+            .rectangle(&crate::mouse::view(&cam), p, q, mode);
+        *t = start.elapsed().as_secs_f64();
+    }
+    times.sort_by(f64::total_cmp);
+    (hits, times[1])
+}
+
+/// Window and crossing selections among 100,000 objects (#1243): the exact hits, within a
+/// time budget. Around everything that is a generous fixed limit. Around a few it is also
+/// half of what a scan of everything takes on the same machine, which holds in a debug
+/// build and on a slow machine, and fails without the boxes.
+#[test]
+fn window_selection_stays_fast_with_100000_objects() {
+    use narwhal_host_select::DragMode::{Crossing, Window};
+    const LIMIT_S: f64 = 10.0;
+    const SHARE: f64 = 0.5;
+    let a = hundred_thousand_polylines();
+    let all = LINES[0] * LINES[1];
+    assert_eq!(a.scene.doc.objects.len(), all);
+    a.scene.pick(10.0, 10.0); // builds the boxes
+    let g = STEP / 2.0;
+    let at = |i: usize, j: usize, dx: f64, dy: f64| [i as f64 * STEP + dx, j as f64 * STEP + dy];
+    // The last one's left and right sides cut through the polylines of its outer columns.
+    for (name, corners, window, crossing) in [
+        (
+            "all",
+            [at(0, 0, -g, -g), at(LINES[0] - 1, LINES[1] - 1, g, g)],
+            all,
+            all,
+        ),
+        (
+            "50 x 40",
+            [at(100, 80, -g, -g), at(149, 119, g, g)],
+            50 * 40,
+            50 * 40,
+        ),
+        (
+            "50 x 40, sides cut",
+            [at(100, 80, 0.0, -g), at(149, 119, 0.0, g)],
+            48 * 40,
+            50 * 40,
+        ),
+    ] {
+        let mut found = Vec::new();
+        for (mode, count) in [(Window, window), (Crossing, crossing)] {
+            let (hits, t) = boxed(&a, corners, mode, false);
+            assert_eq!(hits.len(), count, "{name}: {mode:?}");
+            assert!(t < LIMIT_S, "{name}: {mode:?} took {t:.2} s");
+            print!("{name}: {mode:?} {:.1} ms", t * 1e3);
+            let (scanned, whole) = boxed(&a, corners, mode, true);
+            assert_eq!(hits, scanned, "{name}: {mode:?}");
+            println!(", scan {:.1} ms", whole * 1e3);
+            assert!(
+                count == all || t < SHARE * whole,
+                "{name}: {mode:?} took {t:.4} s, a scan of everything {whole:.4} s"
+            );
+            found.push(hits);
+        }
+        // Exactly the polylines the window holds, not only as many; crossing has them all.
+        let [lo, hi] = corners;
+        let held = |k: usize| {
+            let [x, y] = at(k % LINES[0], k / LINES[0], 0.0, 0.0);
+            x - 0.5 > lo[0] && x + 0.5 < hi[0] && y > lo[1] && y < hi[1]
+        };
+        let want: Vec<u128> = (0..all).filter(|k| held(*k)).map(|k| k as u128).collect();
+        assert_eq!(found[0], want, "{name}");
+        let touched: std::collections::HashSet<_> = found[1].iter().collect();
+        assert!(found[0].iter().all(|k| touched.contains(k)), "{name}");
+    }
+}
