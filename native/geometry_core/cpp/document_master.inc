@@ -115,29 +115,12 @@ extern "C" std::int32_t narwhal_occt_adapter_reencode_document_master(
   } catch (...) { return kUnexpectedFailure; }
 }
 
-// output (struct-free, 24 doubles): [0] shape_enum, [1] valid, [2] airtight, [3..15) face
-// counts by GeomAbs_SurfaceType value 0..11, [15..21) bounds, [21] volume (NaN unless
-// airtight), [22] face count, [23] reserved.
-extern "C" std::int32_t narwhal_occt_adapter_shape_summary(
-    const std::uint8_t* input, std::size_t length, double* output) noexcept {
-  if (input == nullptr || length == 0 || output == nullptr) return kInvalidArgument;
-  try {
-    const TopoDS_Shape shape = deserialize_shape(input, length);
-    for (int i = 0; i < 24; ++i) output[i] = 0.0;
-    output[0] = static_cast<double>(shape.ShapeType());
-    output[1] = BRepCheck_Analyzer(shape).IsValid() ? 1.0 : 0.0;
-    output[2] = schema1_airtight(shape) ? 1.0 : 0.0;
-    bool all_elementary = true;
-    int faces = 0;
-    for (TopExp_Explorer e(shape, TopAbs_FACE); e.More(); e.Next()) {
-      const GeomAbs_SurfaceType t = BRepAdaptor_Surface(TopoDS::Face(e.Current())).GetType();
-      const int index = static_cast<int>(t);
-      if (index < 0 || index > 11) return kPolicyRefused;
-      output[3 + index] += 1.0;
-      all_elementary = all_elementary && elementary(t);
-      ++faces;
-    }
-    output[22] = faces;
+namespace {
+
+// The schema-1 tight bounds (the summary's [15..21)): BRepBndLib::AddOptimal without
+// triangulation, then, unless every face is elementary, occt_backend._exact_bounds' far-plane
+// distances. Shared by the summary and the bounds-only call so the two can never differ.
+void schema1_bounds(const TopoDS_Shape& shape, bool all_elementary, double* lo_out, double* hi_out) {
     Bnd_Box box;
     box.SetGap(0.0);
     BRepBndLib::AddOptimal(shape, box, false, false);
@@ -169,6 +152,36 @@ extern "C" std::int32_t narwhal_occt_adapter_shape_summary(
       }
       for (int ax = 0; ax < 3; ++ax) { lo[ax] = out_lo[ax]; hi[ax] = out_hi[ax]; }
     }
+    for (int ax = 0; ax < 3; ++ax) { lo_out[ax] = lo[ax]; hi_out[ax] = hi[ax]; }
+}
+
+}  // namespace
+
+// output (struct-free, 24 doubles): [0] shape_enum, [1] valid, [2] airtight, [3..15) face
+// counts by GeomAbs_SurfaceType value 0..11, [15..21) bounds, [21] volume (NaN unless
+// airtight), [22] face count, [23] reserved.
+extern "C" std::int32_t narwhal_occt_adapter_shape_summary(
+    const std::uint8_t* input, std::size_t length, double* output) noexcept {
+  if (input == nullptr || length == 0 || output == nullptr) return kInvalidArgument;
+  try {
+    const TopoDS_Shape shape = deserialize_shape(input, length);
+    for (int i = 0; i < 24; ++i) output[i] = 0.0;
+    output[0] = static_cast<double>(shape.ShapeType());
+    output[1] = BRepCheck_Analyzer(shape).IsValid() ? 1.0 : 0.0;
+    output[2] = schema1_airtight(shape) ? 1.0 : 0.0;
+    bool all_elementary = true;
+    int faces = 0;
+    for (TopExp_Explorer e(shape, TopAbs_FACE); e.More(); e.Next()) {
+      const GeomAbs_SurfaceType t = BRepAdaptor_Surface(TopoDS::Face(e.Current())).GetType();
+      const int index = static_cast<int>(t);
+      if (index < 0 || index > 11) return kPolicyRefused;
+      output[3 + index] += 1.0;
+      all_elementary = all_elementary && elementary(t);
+      ++faces;
+    }
+    output[22] = faces;
+    double lo[3], hi[3];
+    schema1_bounds(shape, all_elementary, lo, hi);
     for (int ax = 0; ax < 3; ++ax) { output[15 + ax] = lo[ax]; output[18 + ax] = hi[ax]; }
     output[21] = std::numeric_limits<double>::quiet_NaN();
     if (output[2] != 0.0) {
@@ -176,6 +189,35 @@ extern "C" std::int32_t narwhal_occt_adapter_shape_summary(
       BRepGProp::VolumeProperties(shape, properties, 1e-13);   // document_schema1_volume
       output[21] = properties.Mass();
     }
+    return kOk;
+  } catch (const ExactBudgetExceeded&) { return kLimitExceeded;
+  } catch (const std::invalid_argument&) { return kMalformedBrep;
+  } catch (const Standard_Failure&) { return kKernelFailure;
+  } catch (...) { return kUnexpectedFailure; }
+}
+
+// Bounds only (OURS, for placement): output (8 doubles) [0] valid (BRepCheck_Analyzer, as the
+// summary's [1]), [1..7) the summary's tight bounds (lo, hi) -- bit-identical to
+// narwhal_occt_adapter_shape_summary's [15..21) -- [7] the highest GeomAbs face type index
+// (-1 without faces), so a caller refuses exactly the faces it would refuse to summarize;
+// without airtightness or volume.
+extern "C" std::int32_t narwhal_occt_adapter_shape_bounds(
+    const std::uint8_t* input, std::size_t length, double* output) noexcept {
+  if (input == nullptr || length == 0 || output == nullptr) return kInvalidArgument;
+  try {
+    const TopoDS_Shape shape = deserialize_shape(input, length);
+    for (int i = 0; i < 8; ++i) output[i] = 0.0;
+    output[7] = -1.0;
+    output[0] = BRepCheck_Analyzer(shape).IsValid() ? 1.0 : 0.0;
+    bool all_elementary = true;
+    for (TopExp_Explorer e(shape, TopAbs_FACE); e.More(); e.Next()) {
+      const GeomAbs_SurfaceType t = BRepAdaptor_Surface(TopoDS::Face(e.Current())).GetType();
+      const int index = static_cast<int>(t);
+      if (index < 0 || index > 11) return kPolicyRefused;
+      output[7] = std::max(output[7], static_cast<double>(index));
+      all_elementary = all_elementary && elementary(t);
+    }
+    schema1_bounds(shape, all_elementary, output + 1, output + 4);
     return kOk;
   } catch (const ExactBudgetExceeded&) { return kLimitExceeded;
   } catch (const std::invalid_argument&) { return kMalformedBrep;

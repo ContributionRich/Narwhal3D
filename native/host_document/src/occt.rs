@@ -37,6 +37,11 @@ mod sys {
             length: usize,
             output: *mut f64,
         ) -> i32;
+        pub fn narwhal_geometry_core_shape_bounds_v1(
+            input: *const u8,
+            length: usize,
+            output: *mut f64,
+        ) -> i32;
         pub fn narwhal_geometry_core_transform_brep_v1(
             input: *const u8,
             length: usize,
@@ -210,8 +215,62 @@ pub fn available() -> bool {
     cfg!(has_geometry_core)
 }
 
+thread_local! {
+    static MEASURES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many exact OCCT measures (summary, bounds, transform) ran ON THIS THREAD. A UI
+/// thread that must keep drawing (the Library drop) proves with it that the measuring
+/// happened on a worker.
+pub fn measures_on_this_thread() -> u64 {
+    MEASURES.with(|c| c.get())
+}
+
+fn count_measure() {
+    MEASURES.with(|c| c.set(c.get() + 1));
+}
+
+/// The exact tight bounds `[xmin, ymin, zmin, xmax, ymax, zmax]` of a master, the very
+/// values [`summary`] records as `bounds` (one shared geometry_core routine), refused in
+/// exactly the cases `summary` refuses -- but without measuring airtightness or volume.
+pub fn bounds(bytes: &[u8]) -> Result<[f64; 6]> {
+    let s = raw_bounds(bytes)?;
+    if s[0] == 0.0 {
+        return Err(Error::new("the master is an invalid exact OCCT shape"));
+    }
+    if s[7] >= FACE_NAMES.len() as f64 {
+        return Err(Error::new(
+            "not implemented yet: a master with offset or other surface faces cannot be summarized",
+        ));
+    }
+    if s[1..7].iter().any(|v| !v.is_finite()) {
+        return Err(Error::new("the master has non-finite exact bounds"));
+    }
+    let mut out = [0.0; 6];
+    out.copy_from_slice(&s[1..7]);
+    Ok(out)
+}
+
+#[cfg(has_geometry_core)]
+fn raw_bounds(bytes: &[u8]) -> Result<[f64; 8]> {
+    count_measure();
+    let mut out = [0.0f64; 8];
+    let status = unsafe {
+        sys::narwhal_geometry_core_shape_bounds_v1(bytes.as_ptr(), bytes.len(), out.as_mut_ptr())
+    };
+    if status != 0 {
+        return Err(core_error(status as i64));
+    }
+    Ok(out)
+}
+#[cfg(not(has_geometry_core))]
+fn raw_bounds(_: &[u8]) -> Result<[f64; 8]> {
+    Err(Error::new(NOT_BUILT))
+}
+
 #[cfg(has_geometry_core)]
 fn raw_summary(bytes: &[u8]) -> Result<[f64; 24]> {
+    count_measure();
     let mut out = [0.0f64; 24];
     let status = unsafe {
         sys::narwhal_geometry_core_shape_summary_v1(bytes.as_ptr(), bytes.len(), out.as_mut_ptr())
@@ -229,6 +288,7 @@ fn raw_summary(_: &[u8]) -> Result<[f64; 24]> {
 /// The master moved by a row-major 4x4 similarity, BinTools at `format`.
 #[cfg(has_geometry_core)]
 pub fn transform(bytes: &[u8], m: &[f64; 16], format: u32) -> Result<Vec<u8>> {
+    count_measure();
     let n = unsafe {
         sys::narwhal_geometry_core_transform_brep_v1(
             bytes.as_ptr(),

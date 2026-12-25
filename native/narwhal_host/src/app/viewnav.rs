@@ -528,3 +528,54 @@ mod drag_frame_budget {
         }
     }
 }
+
+/// perf-kk (owner report 2026-12-24): after a large exact solid was placed from the
+/// Library, a right-drag orbit ran an object-snap search on every pointer move -- twice
+/// (`sync`: the Picture ghost, and the command marks) -- with no command asking for a
+/// point. MEASURED on the "kk" asset: ~30 ms a move, so a 60 Hz drag queued its moves
+/// and presented 0-7 frames out of 60. Snap searches belong to point-wanting states only.
+#[cfg(test)]
+mod idle_motion_does_not_snap {
+    use super::super::tests::{app, typed};
+    use crate::buttons::{Button, Buttons};
+    use narwhal_host_chrome::PointerButton;
+
+    #[test]
+    fn an_orbit_and_hover_with_no_command_run_no_snap_search() {
+        let mut a = app();
+        // A curve and a solid under the pointer: a snap search would find End/Mid/Near.
+        typed(&mut a, "Line\n-20,0,0\n20,0,0\n");
+        typed(&mut a, "Box\n-5,-5,0\n5,5,0\n5\n");
+        assert_eq!(a.scene.doc.objects.len(), 2);
+        let c = *a.scene.camera();
+        let (cx, cy) = (c.x0 + c.width / 2.0, c.y0 + c.height / 2.0);
+        a.snap_searches.set(0);
+        // Hover.
+        for k in 0..10 {
+            a.cursor(cx + k as f64, cy);
+        }
+        // A right-drag orbit, as main.rs delivers it.
+        let before = a.scene.camera().rotation;
+        let mut b = Buttons::default();
+        assert!(a.nav_press(cx, cy, PointerButton::Right).is_none());
+        b.press(Button::Right, cx, cy, 0.0);
+        for k in 1..=30 {
+            let (x, y) = (cx + k as f64 * 3.0, cy + k as f64);
+            for (btn, dx, dy) in b.motion(x, y) {
+                a.nav_drag(btn, dx, dy, 0);
+            }
+            a.cursor(x, y);
+        }
+        b.release(Button::Right, 10.0);
+        assert_ne!(a.scene.camera().rotation, before, "the drag orbited");
+        assert_eq!(
+            a.snap_searches.get(),
+            0,
+            "no command wants a point: hover and orbit must not search snaps"
+        );
+        // The counter is live: a command asking for a point snaps under the cursor.
+        typed(&mut a, "Line\n");
+        a.cursor(cx, cy);
+        assert!(a.snap_searches.get() > 0, "a point prompt snaps");
+    }
+}

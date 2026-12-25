@@ -246,84 +246,28 @@ impl App {
         best.map(|b| (b.1, b.2))
     }
 
-    /// The unified Extrude (#1219, #1303): every picked curve or planar surface along the
-    /// one resolved direction, straight or drafted, as the exact `extrusion`/`prism`
-    /// recipes ExtrudeCrv, ExtrudeCrvTapered and ExtrudeSrf already replay -- published
-    /// as ONE Undo record. Anything a recipe cannot carry is refused by name first.
+    /// The unified Extrude (#1219, #1303): [`extrude_built`], published as ONE Undo record.
     pub(super) fn extrude_effect(
         &mut self,
         r: narwhal_command_core::extrude::ExtrudeCommandRequest,
     ) -> Result<(String, bool), String> {
-        let doc = &self.scene.doc;
-        let taper = r.taper_deg;
-        let both = r.both_sides();
-        if taper != 0.0 && both {
-            // OURS: the plan asks for two drafted halves joined; not built yet.
-            return Err(
-                "Extrude: a tapered BothSides extrusion is not implemented in the native \
-                 host yet"
-                    .into(),
-            );
+        let b = extrude_built(&self.scene.doc, &r)?;
+        self.publish_built(b, Vec::new(), None)
+    }
+
+    /// Shell's display of its solid (its faces are picked on it), if shown.
+    pub(super) fn shell_display(&self, r: &SurfaceRequest) -> Option<crate::exact::Display> {
+        if r.command != CommandId::Shell {
+            return None;
         }
-        let dir = r.direction.map(|v| v * r.distance);
-        let solid = r.solid();
-        // The popup's taper grows OUTWARD when positive; the recipe's draft is
-        // positive INWARD (ExtrudeCrvTapered's DraftAngle).
-        let draft = |mut j: Value| {
-            if taper != 0.0 {
-                j["draft"] = (-taper).into();
-                j["corners"] = ["Sharp", "Round", "Smooth"][(r.corners() as usize).min(2)].into();
-            }
-            j
-        };
-        let mut made = Vec::new();
-        for n in &r.names {
-            let recipe = match doc.objects.iter().find(|o| &o.id_string() == n) {
-                None => return Err(format!("Extrude: {n}: no longer in the document")),
-                Some(o) => match &o.geometry {
-                    Geometry::Curve(c) if taper == 0.0 => json!({"kind": "extrusion",
-                        "profile": super::extrusion_profile(c), "dir": dir, "both": both,
-                        "solid": solid}),
-                    Geometry::Curve(c) => draft(json!({"kind": "extrusion",
-                        "profile": typed_profile(c), "dir": dir, "both": false,
-                        "solid": solid})),
-                    Geometry::Solid(_) => {
-                        let a = recipe_named(doc, n)?;
-                        if face_normal(&a).is_none() {
-                            return Err(format!(
-                                "Extrude: {n}: only a planar surface can be extruded in the \
-                                 native host yet"
-                            ));
-                        }
-                        // As ExtrudeSrf: one boundary extrudes as its profile, so a disc
-                        // gives {CYLINDER:1, PLANE:2}; a region with holes is the prism.
-                        let loops = a["loops"].as_array().map_or(0, Vec::len);
-                        match a["loops"][0].as_array().filter(|l| l.len() == 1) {
-                            Some(l) if loops == 1 => draft(json!({"kind": "extrusion",
-                                "profile": l[0], "dir": dir, "both": both, "solid": solid})),
-                            _ => draft(json!({"kind": "prism", "a": a, "dir": dir,
-                                "both": both, "solid": solid})),
-                        }
-                    }
-                    _ => return Err(format!("Extrude: {n}: not a curve or surface")),
-                },
-            };
-            made.push(exact_solid("Extrude", recipe)?);
-        }
-        let remove = if r.removes_input() {
-            r.names.clone()
-        } else {
-            Vec::new()
-        };
-        let color = doc
+        let n = r.names.first()?;
+        let o = self
+            .scene
+            .doc
             .objects
             .iter()
-            .find(|o| r.names.first() == Some(&o.id_string()))
-            .map_or(crate::edit::DEFAULT_COLOR, |o| o.color);
-        let names = self
-            .history
-            .replace(&mut self.scene.doc, &remove, made, color)?;
-        Ok((names.join(", "), true))
+            .find(|o| &o.id_string() == n)?;
+        self.scene.exact.get(&o.id).cloned()
     }
 
     pub(super) fn surface_effect(&mut self, r: SurfaceRequest) -> Result<(String, bool), String> {
@@ -360,11 +304,14 @@ impl App {
                 return Err("EdgeSrf: select 2, 3, or 4 curves".into());
             }
         }
+        if heavy(&r) {
+            let shown = self.shell_display(&r);
+            let b = surface_built(&self.scene.doc, &r, shown.as_ref())?;
+            return self.publish_built(b, Vec::new(), None);
+        }
         let doc = &self.scene.doc;
         let mut remove: Vec<String> = Vec::new();
-        let mut self_remove: Vec<String> = Vec::new();
         let mut extra: Option<String> = None;
-        let mut through: Option<f64> = None;
         let made: Vec<Geometry> = match r.command {
             CommandId::PlanarSrf => {
                 let rows: Vec<u8> = r
@@ -538,50 +485,6 @@ impl App {
                 };
                 vec![exact_solid("SrfPt", recipe)?]
             }
-            CommandId::Cap => {
-                // MEASURED `bridge.cap_planar_holes_occt`: geometry_core's exact `cap` closure,
-                // replayed in the supervised worker (`crate::supervised`), never in the host.
-                let mut out = Vec::new();
-                for n in &r.names {
-                    let a = recipe_named(doc, n)?;
-                    out.push(exact_solid("Cap", cap_tree(&a)?)?);
-                    remove.push(n.clone());
-                }
-                out
-            }
-            CommandId::ExtrudeSrf => {
-                let mut out = Vec::new();
-                for n in &r.names {
-                    // MEASURED `make_extrude_srf` / `ExtrudeSrfCmd.direction_for`: a planar
-                    // surface extrudes along its plane normal, anything else along the
-                    // CPlane Z -- always the exact OCCT `prism` of the face, never facets.
-                    let (a, normal) = surface_operand(doc, n)?;
-                    let d = narwhal_pure_core::extrude_plan::default_direction(normal, r.cplane_z)
-                        .map_err(|_| "ExtrudeSrf: the extrusion direction is not finite")?;
-                    let dir = d.map(|v| v * r.distance);
-                    let (both, solid) = (r.flag(sc::SURFACE_BOTH_SIDES), r.flag(sc::SURFACE_SOLID));
-                    // A region with one boundary extrudes through ExtrudeCrv's `extrusion`
-                    // recipe, so a disc gives {CYLINDER:1, PLANE:2}; a region with holes stays
-                    // the exact `prism` of the face (MEASURED `bridge.make_extrude_srf`).
-                    let loops = a["loops"].as_array().map_or(0, Vec::len);
-                    let single = a["loops"][0].as_array().filter(|l| l.len() == 1);
-                    let recipe = match single {
-                        Some(l) if loops == 1 => json!({"kind": "extrusion", "profile": l[0],
-                            "dir": dir, "both": both, "solid": solid}),
-                        _ => json!({"kind": "prism", "a": a, "dir": dir, "both": both,
-                            "solid": solid}),
-                    };
-                    out.push(closed_if_solid(
-                        "ExtrudeSrf",
-                        exact_solid("ExtrudeSrf", recipe)?,
-                        solid,
-                    )?);
-                }
-                if r.flag(sc::SURFACE_DELETE_INPUT) {
-                    remove = r.names.clone();
-                }
-                out
-            }
             CommandId::ExtrudeCrvToPoint => {
                 let profile = curve_named(doc, &r.names[0]).map(typed_profile)?;
                 if r.flag(sc::SURFACE_DELETE_INPUT) {
@@ -634,82 +537,6 @@ impl App {
                     json!({"kind": "sweep1", "rail": rail, "section": section}),
                 )?]
             }
-            CommandId::OffsetSrf => {
-                // MEASURED `OffsetSrfCmd.execute`: a single surface offsets by
-                // `thick_surface` (Solid=Yes) or alone (Solid=No), BothSides at +d and -d
-                // (pure_core `offset_srf_distances`; two solids are united); a polysurface
-                // offsets as one `offset` shape and refuses BothSides.
-                let mut out = Vec::new();
-                for n in &r.names {
-                    let a = recipe_named(doc, n)?;
-                    let bytes = crate::exact::replay(&a.to_string())?;
-                    let single = face_count(&a)? == 1;
-                    let mut distance = r.distance;
-                    if let (true, Some(p)) = (r.flag(sc::SURFACE_THROUGH_POINT), r.point) {
-                        if !single {
-                            return Err(format!(
-                                "OffsetSrf: ThroughPoint needs a single surface; {n:?} is not one"
-                            ));
-                        }
-                        distance = through_distance(&bytes, p)?;
-                        through = Some(distance);
-                    }
-                    if !single {
-                        if r.flag(sc::SURFACE_BOTH_SIDES) {
-                            return Err("OffsetSrf: BothSides on POLYSURFACES is not implemented \
-                                        yet -- a single surface is"
-                                .into());
-                        }
-                        out.push(exact_solid(
-                            "OffsetSrf",
-                            json!({"kind": "offset", "a": a, "distance": distance,
-                                "solid": r.flag(sc::SURFACE_SOLID)}),
-                        )?);
-                        continue;
-                    }
-                    let (count, ds) = narwhal_pure_core::offset_shell::offset_srf_distances(
-                        distance,
-                        r.flag(sc::SURFACE_BOTH_SIDES),
-                        crate::commands::DOCUMENT_TOLERANCE,
-                    )
-                    .map_err(|e| {
-                        use narwhal_pure_core::offset_shell::OffsetSrfPlanError as E;
-                        format!(
-                            "OffsetSrf: {}",
-                            match e {
-                                E::ZeroDistance => "the offset distance must not be zero",
-                                E::InvalidInput => "invalid offset distance or tolerance",
-                            }
-                        )
-                    })?;
-                    let ds = &ds[..count];
-                    if r.flag(sc::SURFACE_SOLID) {
-                        let solids: Vec<Value> = ds
-                            .iter()
-                            .map(|d| json!({"kind": "thick_surface", "a": a, "distance": d}))
-                            .collect();
-                        let recipe = match solids.as_slice() {
-                            [one] => one.clone(),
-                            [s1, s2] => json!({"kind": "boolean", "op": "UNION", "a": s1, "b": s2}),
-                            _ => unreachable!("one or two distances"),
-                        };
-                        out.push(exact_solid("OffsetSrf", recipe)?);
-                    } else {
-                        // OURS: the exact OCCT offset face, where Python fits a NURBS
-                        // approximation (`native_nearest.surface_offset_fit`, exact only for planes).
-                        for d in ds {
-                            out.push(exact_solid(
-                                "OffsetSrf",
-                                json!({"kind": "offset", "a": a, "distance": d, "solid": false}),
-                            )?);
-                        }
-                    }
-                }
-                if r.flag(sc::SURFACE_DELETE_INPUT) {
-                    remove = r.names.clone();
-                }
-                out
-            }
             CommandId::Shell if r.flag(sc::SURFACE_EDIT_THICKNESS) => {
                 // MATCH ShellCmd.execute: the durable recipe is the history. DeleteInput
                 // only applies to creation; preserve the shell's identity and attributes.
@@ -746,51 +573,6 @@ impl App {
                     })?;
                 return Ok((n.clone(), true));
             }
-            CommandId::Shell => {
-                // MEASURED `bridge.shell_occt`: the picked faces (1-based topology ids) and
-                // the faces nearest the picked points are removed; recipe `shell`.
-                let n = &r.names[0];
-                let a = recipe_named(doc, n)?;
-                let o = doc
-                    .objects
-                    .iter()
-                    .find(|o| &o.id_string() == n)
-                    .ok_or("gone")?;
-                let Geometry::Solid(source) = &o.geometry else {
-                    return Err(format!("Shell: {n} is not an exact solid"));
-                };
-                let fresh;
-                let display = match self.scene.exact.get(&o.id) {
-                    Some(d) => d,
-                    None => {
-                        fresh = crate::exact::tessellate(n, source, 0.01)?;
-                        &fresh
-                    }
-                };
-                let count = display.faces.len() as u32;
-                if let Some(bad) = r.faces.iter().find(|f| !(1..=count).contains(*f)) {
-                    return Err(format!("Shell: face {bad} is not a face of the solid"));
-                }
-                let mut remove: Vec<u32> = r.faces.clone();
-                for p in &r.picks {
-                    remove.push(
-                        nearest_face(display, *p).ok_or("Shell: no face is near that point")?,
-                    );
-                }
-                remove.sort_unstable();
-                remove.dedup();
-                if remove.len() as u32 >= count {
-                    return Err("Shell: leave at least one face unselected".into());
-                }
-                let made = exact_solid(
-                    "Shell",
-                    json!({"kind": "shell", "a": a, "remove": remove, "thickness": r.distance}),
-                )?;
-                if r.flag(sc::SURFACE_DELETE_INPUT) {
-                    self_remove.push(n.clone());
-                }
-                vec![made]
-            }
             other => return Err(format!("{other:?}: not implemented in the native host yet")),
         };
         let color = doc
@@ -798,20 +580,298 @@ impl App {
             .iter()
             .find(|o| r.names.first() == Some(&o.id_string()))
             .map_or(crate::edit::DEFAULT_COLOR, |o| o.color);
-        remove.extend(self_remove);
-        let names = self
-            .history
-            .replace(&mut self.scene.doc, &remove, made, color)?;
-        if let Some(m) = extra {
-            self.hud.cmd.message(m);
-        }
-        let text = names.join(", ");
-        Ok(match through {
-            // command_core's OffsetSrf ThroughPoint message reads the computed distance.
-            Some(d) => (format!("{text}\n{d}"), true),
-            None => (text, true),
-        })
+        let b = super::boolean_bg::Built {
+            made,
+            remove,
+            color,
+            extra,
+            suffix: None,
+        };
+        self.publish_built(b, Vec::new(), None)
     }
+}
+
+/// The unified Extrude (#1219, #1303): every picked curve or planar surface along the
+/// one resolved direction, straight or drafted, as the exact `extrusion`/`prism`
+/// recipes ExtrudeCrv, ExtrudeCrvTapered and ExtrudeSrf already replay -- published
+/// as ONE Undo record. Anything a recipe cannot carry is refused by name first. The
+/// synchronous path and the worker both run this.
+pub(super) fn extrude_built(
+    doc: &Document,
+    r: &narwhal_command_core::extrude::ExtrudeCommandRequest,
+) -> Result<super::boolean_bg::Built, String> {
+    let taper = r.taper_deg;
+    let both = r.both_sides();
+    if taper != 0.0 && both {
+        // OURS: the plan asks for two drafted halves joined; not built yet.
+        return Err(
+            "Extrude: a tapered BothSides extrusion is not implemented in the native \
+             host yet"
+                .into(),
+        );
+    }
+    let dir = r.direction.map(|v| v * r.distance);
+    let solid = r.solid();
+    // The popup's taper grows OUTWARD when positive; the recipe's draft is
+    // positive INWARD (ExtrudeCrvTapered's DraftAngle).
+    let draft = |mut j: Value| {
+        if taper != 0.0 {
+            j["draft"] = (-taper).into();
+            j["corners"] = ["Sharp", "Round", "Smooth"][(r.corners() as usize).min(2)].into();
+        }
+        j
+    };
+    let mut made = Vec::new();
+    for n in &r.names {
+        let recipe = match doc.objects.iter().find(|o| &o.id_string() == n) {
+            None => return Err(format!("Extrude: {n}: no longer in the document")),
+            Some(o) => match &o.geometry {
+                Geometry::Curve(c) if taper == 0.0 => json!({"kind": "extrusion",
+                    "profile": super::extrusion_profile(c), "dir": dir, "both": both,
+                    "solid": solid}),
+                Geometry::Curve(c) => draft(json!({"kind": "extrusion",
+                    "profile": typed_profile(c), "dir": dir, "both": false,
+                    "solid": solid})),
+                Geometry::Solid(_) => {
+                    let a = recipe_named(doc, n)?;
+                    if face_normal(&a).is_none() {
+                        return Err(format!(
+                            "Extrude: {n}: only a planar surface can be extruded in the \
+                             native host yet"
+                        ));
+                    }
+                    // As ExtrudeSrf: one boundary extrudes as its profile, so a disc
+                    // gives {CYLINDER:1, PLANE:2}; a region with holes is the prism.
+                    let loops = a["loops"].as_array().map_or(0, Vec::len);
+                    match a["loops"][0].as_array().filter(|l| l.len() == 1) {
+                        Some(l) if loops == 1 => draft(json!({"kind": "extrusion",
+                            "profile": l[0], "dir": dir, "both": both, "solid": solid})),
+                        _ => draft(json!({"kind": "prism", "a": a, "dir": dir,
+                            "both": both, "solid": solid})),
+                    }
+                }
+                _ => return Err(format!("Extrude: {n}: not a curve or surface")),
+            },
+        };
+        made.push(exact_solid("Extrude", recipe)?);
+    }
+    let remove = if r.removes_input() {
+        r.names.clone()
+    } else {
+        Vec::new()
+    };
+    let color = doc
+        .objects
+        .iter()
+        .find(|o| r.names.first() == Some(&o.id_string()))
+        .map_or(crate::edit::DEFAULT_COLOR, |o| o.color);
+    Ok(super::boolean_bg::Built {
+        made,
+        remove,
+        color,
+        extra: None,
+        suffix: None,
+    })
+}
+
+/// The heavy exact surface commands a live session builds on a worker.
+pub(super) fn heavy(r: &SurfaceRequest) -> bool {
+    matches!(
+        r.command,
+        CommandId::Cap | CommandId::ExtrudeSrf | CommandId::OffsetSrf
+    ) || (r.command == CommandId::Shell && !r.flag(sc::SURFACE_EDIT_THICKNESS))
+}
+
+/// Cap, ExtrudeSrf, OffsetSrf and Shell's exact result (the synchronous path and the
+/// worker both run this). `shown`: Shell's display of its solid, if shown.
+pub(super) fn surface_built(
+    doc: &Document,
+    r: &SurfaceRequest,
+    shown: Option<&crate::exact::Display>,
+) -> Result<super::boolean_bg::Built, String> {
+    let mut remove: Vec<String> = Vec::new();
+    let mut self_remove: Vec<String> = Vec::new();
+    let mut through: Option<f64> = None;
+    let made: Vec<Geometry> = match r.command {
+        CommandId::Cap => {
+            // MEASURED `bridge.cap_planar_holes_occt`: geometry_core's exact `cap` closure,
+            // replayed in the supervised worker (`crate::supervised`), never in the host.
+            let mut out = Vec::new();
+            for n in &r.names {
+                let a = recipe_named(doc, n)?;
+                out.push(exact_solid("Cap", cap_tree(&a)?)?);
+                remove.push(n.clone());
+            }
+            out
+        }
+        CommandId::ExtrudeSrf => {
+            let mut out = Vec::new();
+            for n in &r.names {
+                // MEASURED `make_extrude_srf` / `ExtrudeSrfCmd.direction_for`: a planar
+                // surface extrudes along its plane normal, anything else along the
+                // CPlane Z -- always the exact OCCT `prism` of the face, never facets.
+                let (a, normal) = surface_operand(doc, n)?;
+                let d = narwhal_pure_core::extrude_plan::default_direction(normal, r.cplane_z)
+                    .map_err(|_| "ExtrudeSrf: the extrusion direction is not finite")?;
+                let dir = d.map(|v| v * r.distance);
+                let (both, solid) = (r.flag(sc::SURFACE_BOTH_SIDES), r.flag(sc::SURFACE_SOLID));
+                // A region with one boundary extrudes through ExtrudeCrv's `extrusion`
+                // recipe, so a disc gives {CYLINDER:1, PLANE:2}; a region with holes stays
+                // the exact `prism` of the face (MEASURED `bridge.make_extrude_srf`).
+                let loops = a["loops"].as_array().map_or(0, Vec::len);
+                let single = a["loops"][0].as_array().filter(|l| l.len() == 1);
+                let recipe = match single {
+                    Some(l) if loops == 1 => json!({"kind": "extrusion", "profile": l[0],
+                        "dir": dir, "both": both, "solid": solid}),
+                    _ => json!({"kind": "prism", "a": a, "dir": dir, "both": both,
+                        "solid": solid}),
+                };
+                out.push(closed_if_solid(
+                    "ExtrudeSrf",
+                    exact_solid("ExtrudeSrf", recipe)?,
+                    solid,
+                )?);
+            }
+            if r.flag(sc::SURFACE_DELETE_INPUT) {
+                remove = r.names.clone();
+            }
+            out
+        }
+        CommandId::OffsetSrf => {
+            // MEASURED `OffsetSrfCmd.execute`: a single surface offsets by
+            // `thick_surface` (Solid=Yes) or alone (Solid=No), BothSides at +d and -d
+            // (pure_core `offset_srf_distances`; two solids are united); a polysurface
+            // offsets as one `offset` shape and refuses BothSides.
+            let mut out = Vec::new();
+            for n in &r.names {
+                let a = recipe_named(doc, n)?;
+                let bytes = crate::exact::replay(&a.to_string())?;
+                let single = face_count(&a)? == 1;
+                let mut distance = r.distance;
+                if let (true, Some(p)) = (r.flag(sc::SURFACE_THROUGH_POINT), r.point) {
+                    if !single {
+                        return Err(format!(
+                            "OffsetSrf: ThroughPoint needs a single surface; {n:?} is not one"
+                        ));
+                    }
+                    distance = through_distance(&bytes, p)?;
+                    through = Some(distance);
+                }
+                if !single {
+                    if r.flag(sc::SURFACE_BOTH_SIDES) {
+                        return Err("OffsetSrf: BothSides on POLYSURFACES is not implemented \
+                                    yet -- a single surface is"
+                            .into());
+                    }
+                    out.push(exact_solid(
+                        "OffsetSrf",
+                        json!({"kind": "offset", "a": a, "distance": distance,
+                            "solid": r.flag(sc::SURFACE_SOLID)}),
+                    )?);
+                    continue;
+                }
+                let (count, ds) = narwhal_pure_core::offset_shell::offset_srf_distances(
+                    distance,
+                    r.flag(sc::SURFACE_BOTH_SIDES),
+                    crate::commands::DOCUMENT_TOLERANCE,
+                )
+                .map_err(|e| {
+                    use narwhal_pure_core::offset_shell::OffsetSrfPlanError as E;
+                    format!(
+                        "OffsetSrf: {}",
+                        match e {
+                            E::ZeroDistance => "the offset distance must not be zero",
+                            E::InvalidInput => "invalid offset distance or tolerance",
+                        }
+                    )
+                })?;
+                let ds = &ds[..count];
+                if r.flag(sc::SURFACE_SOLID) {
+                    let solids: Vec<Value> = ds
+                        .iter()
+                        .map(|d| json!({"kind": "thick_surface", "a": a, "distance": d}))
+                        .collect();
+                    let recipe = match solids.as_slice() {
+                        [one] => one.clone(),
+                        [s1, s2] => json!({"kind": "boolean", "op": "UNION", "a": s1, "b": s2}),
+                        _ => unreachable!("one or two distances"),
+                    };
+                    out.push(exact_solid("OffsetSrf", recipe)?);
+                } else {
+                    // OURS: the exact OCCT offset face, where Python fits a NURBS
+                    // approximation (`native_nearest.surface_offset_fit`, exact only for planes).
+                    for d in ds {
+                        out.push(exact_solid(
+                            "OffsetSrf",
+                            json!({"kind": "offset", "a": a, "distance": d, "solid": false}),
+                        )?);
+                    }
+                }
+            }
+            if r.flag(sc::SURFACE_DELETE_INPUT) {
+                remove = r.names.clone();
+            }
+            out
+        }
+        CommandId::Shell => {
+            // MEASURED `bridge.shell_occt`: the picked faces (1-based topology ids) and
+            // the faces nearest the picked points are removed; recipe `shell`.
+            let n = &r.names[0];
+            let a = recipe_named(doc, n)?;
+            let o = doc
+                .objects
+                .iter()
+                .find(|o| &o.id_string() == n)
+                .ok_or("gone")?;
+            let Geometry::Solid(source) = &o.geometry else {
+                return Err(format!("Shell: {n} is not an exact solid"));
+            };
+            let fresh;
+            let display = match shown {
+                Some(d) => d,
+                None => {
+                    fresh = crate::exact::tessellate(n, source, 0.01)?;
+                    &fresh
+                }
+            };
+            let count = display.faces.len() as u32;
+            if let Some(bad) = r.faces.iter().find(|f| !(1..=count).contains(*f)) {
+                return Err(format!("Shell: face {bad} is not a face of the solid"));
+            }
+            let mut remove: Vec<u32> = r.faces.clone();
+            for p in &r.picks {
+                remove.push(nearest_face(display, *p).ok_or("Shell: no face is near that point")?);
+            }
+            remove.sort_unstable();
+            remove.dedup();
+            if remove.len() as u32 >= count {
+                return Err("Shell: leave at least one face unselected".into());
+            }
+            let made = exact_solid(
+                "Shell",
+                json!({"kind": "shell", "a": a, "remove": remove, "thickness": r.distance}),
+            )?;
+            if r.flag(sc::SURFACE_DELETE_INPUT) {
+                self_remove.push(n.clone());
+            }
+            vec![made]
+        }
+        other => return Err(format!("{other:?}: not a heavy surface command")),
+    };
+    let color = doc
+        .objects
+        .iter()
+        .find(|o| r.names.first() == Some(&o.id_string()))
+        .map_or(crate::edit::DEFAULT_COLOR, |o| o.color);
+    remove.extend(self_remove);
+    Ok(super::boolean_bg::Built {
+        made,
+        remove,
+        color,
+        extra: None,
+        // command_core's OffsetSrf ThroughPoint message reads the computed distance.
+        suffix: through.map(|d| d.to_string()),
+    })
 }
 
 /// MEASURED `cap_worker._worker` mode `create`: the version-1 Cap tree
@@ -867,6 +927,7 @@ fn face_count(a: &Value) -> Result<usize, String> {
 fn through_distance(bytes: &[u8], p: P3) -> Result<f64, String> {
     #[cfg(feature = "exact")]
     {
+        crate::exact::count_measure();
         extern "C" {
             fn narwhal_geometry_core_nearest_face_v1(
                 data: *const u8,
@@ -1008,41 +1069,10 @@ fn face_normal(a: &Value) -> Option<P3> {
     (l > 1e-12).then(|| n.map(|v| v / l))
 }
 
+/// geometry_core's ABI-1 inspection record (`NarwhalBrepInspectionV1`), shared with
+/// the display worker ([`crate::exact::Facts`]).
 #[cfg(feature = "exact")]
-/// geometry_core's ABI-1 inspection record (`NarwhalBrepInspectionV1`).
-#[repr(C)]
-#[derive(Default, Debug)]
-pub(super) struct Inspection {
-    struct_size: u32,
-    abi_version: u32,
-    valid: u32,
-    pub(super) airtight: u32,
-    pub(super) face_count: u64,
-    pub(super) edge_count: u64,
-    pub(super) vertex_count: u64,
-    volume: f64,
-    /// Faces per surface type: plane, cylinder, cone, sphere, torus, bezier, bspline,
-    /// revolution, extrusion, offset, other.
-    pub(super) kinds: [u64; 11],
-}
-#[cfg(feature = "exact")]
-extern "C" {
-    fn narwhal_geometry_core_inspect_brep(p: *const u8, n: usize, out: *mut Inspection) -> i32;
-}
-
-#[cfg(feature = "exact")]
-pub(super) fn inspect_brep(bytes: &[u8]) -> Result<Inspection, String> {
-    let mut i = Inspection {
-        struct_size: std::mem::size_of::<Inspection>() as u32,
-        abi_version: 1,
-        ..Default::default()
-    };
-    let status = unsafe { narwhal_geometry_core_inspect_brep(bytes.as_ptr(), bytes.len(), &mut i) };
-    if status != 0 {
-        return Err(format!("Shell: BRep inspection failed ({status})"));
-    }
-    Ok(i)
-}
+pub(super) use crate::exact::inspect_brep;
 
 #[cfg(all(test, feature = "exact"))]
 mod tests {
@@ -1050,7 +1080,8 @@ mod tests {
     use crate::app::App;
     use crate::document::Geometry;
 
-    use super::{inspect_brep, Inspection};
+    use super::inspect_brep;
+    use crate::exact::Inspection;
 
     /// The last object's recipe and its OCCT inspection.
     fn last_solid(a: &App) -> (serde_json::Value, Inspection) {
@@ -1756,9 +1787,12 @@ mod tests {
 
 /// Whether `name` is a one-face surface the Gumball's extrude dots can extrude
 /// (MEASURED ui.py `_extrude_handle_available`: curves and one-face surfaces).
-pub(super) fn is_one_face_surface(doc: &Document, name: &str) -> bool {
-    recipe_named(doc, name)
-        .is_ok_and(|a| face_normal(&a).is_some() || exact_face_count(&a) == Some(1))
+/// `known`: the face count the display worker already measured for this very solid
+/// (`Some(None)`: it could not be counted), so the UI thread does not replay and inspect.
+pub(super) fn is_one_face_surface(doc: &Document, name: &str, known: Option<Option<u64>>) -> bool {
+    recipe_named(doc, name).is_ok_and(|a| {
+        face_normal(&a).is_some() || known.unwrap_or_else(|| exact_face_count(&a)) == Some(1)
+    })
 }
 
 /// A surface operand's recipe and its exact plane normal (None: not one planar face).

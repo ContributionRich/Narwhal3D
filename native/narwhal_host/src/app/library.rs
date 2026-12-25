@@ -31,6 +31,21 @@ use std::process::{Command, Stdio};
 
 const PROTOCOL: &str = "narwhal-library-core 1";
 
+/// A Library insert being read and placed on a worker.
+pub(super) struct LibraryJob {
+    name: String,
+    path: PathBuf,
+    point: Option<[f64; 3]>,
+    plane: [[f64; 3]; 4],
+    /// `App::generation` at the drop: a job for a document since replaced is dropped.
+    generation: u64,
+    /// The placed objects, and their display tessellated on the worker at the scale the
+    /// commit's display update uses (the UI thread then only assembles and uploads).
+    result: std::sync::mpsc::Receiver<
+        Result<(narwhal_host_document::PreparedInsert, crate::exact::Prepared), String>,
+    >,
+}
+
 /// Library asset files (Python `library_geometry.SUPPORTED_FILTERS` subset the
 /// native document reads).
 const LIBRARY_ASSET_FILTERS: &[(&str, &[&str])] = &[
@@ -832,6 +847,12 @@ impl App {
 
     /// Python `insert(asset, point, plane)`: placed on `at`'s construction plane at its
     /// point, or (a click) on the active view's construction plane at its origin.
+    ///
+    /// In a live session (`async_open`) the read, exact placement bounds, transform and
+    /// fresh OCCT measure run on a WORKER (MEASURED kk: 470 ms that froze the window, so
+    /// the next orbit's first ~20 moves never drew); the UI thread only commits the placed
+    /// objects as ONE Undo step when it is ready ([`App::library_jobs_poll`]). A file the
+    /// worker refuses to prepare (blocks, STEP) inserts synchronously, as before.
     fn library_insert(
         &mut self,
         id: &str,
@@ -854,14 +875,128 @@ impl App {
             None => (None, self.scene.camera().cplane),
         };
         self.ensure_authority()?;
+        let path = PathBuf::from(&asset.source_file);
+        if self.async_open {
+            let target = self
+                .history
+                .authority
+                .as_ref()
+                .expect("set above")
+                .placement_target();
+            let (send, result) = std::sync::mpsc::channel();
+            let worker_path = path.clone();
+            let upp = self.scene.exact_target_units_per_pixel();
+            std::thread::Builder::new()
+                .name("library-insert".into())
+                .spawn(move || {
+                    let r = crate::authority::Authority::prepare_placed(
+                        &worker_path,
+                        target,
+                        point,
+                        plane,
+                    )
+                    .map(|prepared| {
+                        let display = crate::authority::display_cache(prepared.document())
+                            .map(|doc| crate::exact::Prepared::build(&doc, upp))
+                            .unwrap_or_default();
+                        (prepared, display)
+                    });
+                    let _ = send.send(r);
+                })
+                .map_err(|e| format!("Library: could not start the insert: {e}"))?;
+            self.library_jobs.push_back(LibraryJob {
+                name: asset.name.clone(),
+                path,
+                point,
+                plane,
+                generation: self.generation,
+                result,
+            });
+            return Ok(format!("Inserting {}...", asset.name));
+        }
+        self.library_insert_now(&asset.name, &path, point, plane)
+    }
+
+    /// The synchronous insert: read, place and commit on this thread.
+    fn library_insert_now(
+        &mut self,
+        name: &str,
+        path: &std::path::Path,
+        point: Option<[f64; 3]>,
+        plane: [[f64; 3]; 4],
+    ) -> Result<String, String> {
+        self.ensure_authority()?;
         let a = self.history.authority.as_mut().expect("set above");
-        let path = std::path::Path::new(&asset.source_file);
         let n = a.import_placed(path, point, plane)?;
+        self.library_inserted(name, n)
+    }
+
+    fn library_inserted(&mut self, name: &str, n: usize) -> Result<String, String> {
         self.history.refresh_all(&mut self.scene.doc)?;
         self.scene.selected.clear();
         self.scene.rebuild();
         self.sync();
-        Ok(format!("Inserted {} ({n} objects)", asset.name))
+        Ok(format!("Inserted {name} ({n} objects)"))
+    }
+
+    /// A Library insert is still being placed on its worker.
+    pub fn library_inserting(&self) -> bool {
+        !self.library_jobs.is_empty()
+    }
+
+    /// The event loop's turn for Library inserts: commits, in drop order, every job whose
+    /// worker finished, never waiting for one. A job waits while a command runs; one the
+    /// worker refused to prepare inserts synchronously.
+    pub fn library_jobs_poll(&mut self) -> Changed {
+        let mut changed = false;
+        while let Some(job) = self.library_jobs.front() {
+            if self.runner.active_name().is_some() {
+                break;
+            }
+            let r = match job.result.try_recv() {
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Ok(r) => r,
+                Err(_) => Err("Library: the insert stopped".into()),
+            };
+            let job = self.library_jobs.pop_front().expect("front above");
+            let msg = match r {
+                _ if job.generation != self.generation => Err(format!(
+                    "Library: {} was not inserted (the document was replaced)",
+                    job.name
+                )),
+                Ok((prepared, display)) => self
+                    .ensure_authority()
+                    .and_then(|_| {
+                        let a = self.history.authority.as_mut().expect("set above");
+                        a.insert_prepared(prepared)
+                    })
+                    .and_then(|n| {
+                        self.scene.exact.prefill(display);
+                        self.library_inserted(&job.name, n)
+                    })
+                    .or_else(|e| {
+                        // units changed meanwhile: place it again here, exactly as before
+                        if e.starts_with("refused: the document units changed") {
+                            self.library_insert_now(&job.name, &job.path, job.point, job.plane)
+                        } else {
+                            Err(e)
+                        }
+                    }),
+                Err(e) if e.starts_with("not prepared") => {
+                    self.library_insert_now(&job.name, &job.path, job.point, job.plane)
+                }
+                Err(e) => Err(e),
+            };
+            self.hud.chrome_state.library.status = match &msg {
+                Ok(m) | Err(m) => m.clone(),
+            };
+            changed = true;
+        }
+        Changed {
+            redraw: changed,
+            geometry: false,
+            upload: changed,
+        }
     }
 
     fn library_add_current(&mut self) -> Result<String, String> {
@@ -1554,3 +1689,7 @@ pub(crate) struct LibUi {
     /// When the hover fade last stepped (one frame per `HOVER_TICK_INTERVAL_S`).
     pub fade_step: Option<std::time::Instant>,
 }
+
+#[cfg(all(test, feature = "exact"))]
+#[path = "library_insert_tests.rs"]
+mod insert_tests;

@@ -267,6 +267,8 @@ int64_t narwhal_geometry_core_shape_value_v1(const uint8_t*, size_t, uint32_t, u
 int64_t narwhal_geometry_core_reencode_document_master_v1(const uint8_t*, size_t, uint32_t, uint8_t*, size_t);
 int64_t narwhal_geometry_core_document_summary_json_v1(const uint8_t*, size_t, uint8_t*, size_t);
 int32_t narwhal_geometry_core_shape_summary_v1(const uint8_t*, size_t, double*);
+/* Bounds only (8 doubles): [0] valid, [1..7) the summary's tight bounds, [7] highest face type; no volume. */
+int32_t narwhal_geometry_core_shape_bounds_v1(const uint8_t*, size_t, double*);
 int64_t narwhal_geometry_core_transform_brep_v1(const uint8_t*, size_t, const double*, uint32_t, uint8_t*, size_t);
 int64_t narwhal_geometry_core_faces_from_nurbs_v1(const uint8_t*, size_t, uint32_t, uint8_t*, size_t);
 /* openNURBS brep with topology ("NHF2") as one exact OCCT shape for export; tolerance, format.

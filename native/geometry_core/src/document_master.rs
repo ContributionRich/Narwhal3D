@@ -37,6 +37,7 @@ extern "C" {
 
     fn narwhal_occt_adapter_shape_summary(input: *const u8, length: usize, output: *mut f64)
         -> i32;
+    fn narwhal_occt_adapter_shape_bounds(input: *const u8, length: usize, output: *mut f64) -> i32;
     fn narwhal_occt_adapter_transform_shape(
         input: *const u8,
         length: usize,
@@ -193,6 +194,40 @@ pub unsafe extern "C" fn narwhal_geometry_core_shape_summary_v1(
     }
     catch_unwind(AssertUnwindSafe(|| {
         let status = unsafe { narwhal_occt_adapter_shape_summary(input, length, output) };
+        if status == ADAPTER_OK {
+            0
+        } else {
+            adapter_error(status) as i32
+        }
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE as i32)
+}
+
+/// Values in a bounds-only result (`output` of [`narwhal_geometry_core_shape_bounds_v1`]).
+pub const BOUNDS_VALUES: usize = 8;
+
+/// The schema-1 tight bounds alone (OURS, for placement): `[0]` valid, `[1..7)` the
+/// bounds (lo, hi), `[7]` the highest GeomAbs face type index (-1: no faces), bit-identical to the summary's `[15..21)` (one shared C++ routine),
+/// without the airtightness and volume the summary also measures.
+/// # Safety
+/// `input` readable for `length` bytes; `output` writable for 8 doubles.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_shape_bounds_v1(
+    input: *const u8,
+    length: usize,
+    output: *mut f64,
+) -> i32 {
+    if length == 0 || length > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED as i32;
+    }
+    if !span_metadata_is_valid(input, length)
+        || !span_metadata_is_valid(output.cast_const(), BOUNDS_VALUES)
+        || spans_overlap(input, length, output.cast::<u8>(), BOUNDS_VALUES * 8)
+    {
+        return ERROR_INVALID_ARGUMENT as i32;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let status = unsafe { narwhal_occt_adapter_shape_bounds(input, length, output) };
         if status == ADAPTER_OK {
             0
         } else {

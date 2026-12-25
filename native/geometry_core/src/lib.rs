@@ -1127,6 +1127,9 @@ mod master_codec_oracle_tests;
 mod meshed_master_transform_tests;
 
 #[cfg(test)]
+mod shape_bounds_tests;
+
+#[cfg(test)]
 mod cplane_located_frame_tests;
 
 #[cfg(test)]

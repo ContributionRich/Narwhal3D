@@ -80,7 +80,8 @@ pub fn brep_signed_volume(bytes: &[u8]) -> Result<f64> {
         }
     }
 }
-pub use history::{Record, Transaction};
+pub use history::{PreparedInsert, Record, Transaction};
+pub use occt::measures_on_this_thread;
 /// Runs `f` holding the process's one openNURBS lock. openNURBS keeps process-wide state
 /// that is not thread-safe, so any other crate that calls openNURBS itself (the host's own
 /// reader glue) must call it through this, never through a second lock. Not reentrant:
@@ -649,6 +650,11 @@ pub struct Object {
     pub geometry: Geometry,
     pub master: Option<Master>,
 }
+
+/// An exact master's document object made off the UI thread
+/// ([`Document::prepare_master_object`]); [`Document::place_prepared`] puts it on a layer.
+#[derive(Clone, Debug)]
+pub struct PreparedObject(Object);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layer {
@@ -1273,6 +1279,39 @@ impl Document {
         recipe: Option<&str>,
         exact: bool,
     ) -> Result<(Object, Option<String>)> {
+        let made = Self::master_object_of(master, layer, recipe, exact)?;
+        if self.layer(layer).is_none() {
+            return Err(Error::new("no such layer"));
+        }
+        Ok(made)
+    }
+
+    /// [`Self::object_from_master`]'s work, which needs no document: a WORKER prepares a
+    /// result object with it (MEASURED kk union: ~0.76 s of exact document form) and the
+    /// UI thread only puts it on a layer ([`Self::place_prepared`]). The same object
+    /// `object_from_master` makes, but for its fresh id and master key.
+    pub fn prepare_master_object(master: Master, recipe: Option<&str>) -> Result<PreparedObject> {
+        Ok(PreparedObject(
+            Self::master_object_of(master, Id::NIL, recipe, true)?.0,
+        ))
+    }
+
+    /// A [`Self::prepare_master_object`] object on `layer` of this document.
+    pub fn place_prepared(&self, p: PreparedObject, layer: Id) -> Result<Object> {
+        if self.layer(layer).is_none() {
+            return Err(Error::new("no such layer"));
+        }
+        let mut object = p.0;
+        object.attributes.layer = layer;
+        Ok(object)
+    }
+
+    fn master_object_of(
+        master: Master,
+        layer: Id,
+        recipe: Option<&str>,
+        exact: bool,
+    ) -> Result<(Object, Option<String>)> {
         let (mut bytes, reason) = document_form_of(&master.bintools, exact)?;
         let key = format!("m-{}", Id::new_random().to_uuid_string().replace('-', ""));
         bytes = ffi::set_user_string(&bytes, MASTER_KEY, Some(&key))?.into();
@@ -1280,7 +1319,7 @@ impl Document {
         if let Some(recipe) = recipe {
             bytes = ffi::set_user_string(&bytes, RECIPE_KEY, Some(recipe))?.into();
         }
-        let mut object = self.new_object(bytes, layer)?;
+        let mut object = Self::object_of(bytes, layer)?;
         object.master = Some(master);
         Ok((object, reason))
     }
@@ -1289,6 +1328,10 @@ impl Document {
         if self.layer(layer).is_none() {
             return Err(Error::new("no such layer"));
         }
+        Self::object_of(geometry, layer)
+    }
+
+    fn object_of(geometry: Arc<[u8]>, layer: Id) -> Result<Object> {
         let info = codec::parse_geometry_info(&ffi::geometry_info(&geometry)?)?;
         Ok(Object {
             id: Id::new_random(),
@@ -1674,6 +1717,12 @@ impl Document {
     /// (geometry_core) under a FRESH key with its summary re-measured, and the recipe's
     /// `xform` composed with `m`. A non-similarity of a master is refused by name.
     pub fn transformed_object(&self, id: Id, m: &[f64; 16]) -> Result<Object> {
+        self.transformed_object_at(id, m, self.bintools_format())
+    }
+
+    /// [`Self::transformed_object`] with the moved master encoded at BinTools `format` (a
+    /// file placed for ANOTHER document encodes as that document does).
+    pub fn transformed_object_at(&self, id: Id, m: &[f64; 16], format: u32) -> Result<Object> {
         let source = self
             .objects
             .get(&id)
@@ -1681,7 +1730,6 @@ impl Document {
         let mut out = source.clone();
         let mut bytes: Arc<[u8]>;
         if let Some(master) = &source.master {
-            let format = self.bintools_format();
             let moved = Master::measure(occt::transform(&master.bintools, m, format)?.into())?;
             // An exact document form moves exactly with its master. A stand-in (the app's
             // triangulated proxy, or any form whose own transform openNURBS refuses) is
@@ -1762,8 +1810,10 @@ impl Document {
     /// the exact OCCT bounds where it has an exact shape (masters, breps, curves), else
     /// the geometry's own openNURBS box, which is exact for a mesh or a point (its vertices
     /// ARE the geometry). Never a display proxy's box for an exact object.
+    /// The exact box comes from geometry_core's bounds-only call: the same tight bounds the
+    /// summary records, without its volume (MEASURED kk: the summary was 177 ms of a drop).
     pub fn placement_bounds(&self, id: Id) -> Result<[f64; 6]> {
-        if let Ok(b) = self.exact_bounds(id) {
+        if let Ok(b) = self.exact_shape_of(id).and_then(|s| occt::bounds(&s)) {
             return Ok(b);
         }
         let info = codec::parse_geometry_info(&ffi::geometry_info(&self.geometry_archive(id)?)?)?;
@@ -1966,6 +2016,11 @@ impl Document {
         out.id = source.id;
         out.attributes = source.attributes.clone();
         Ok(out)
+    }
+
+    /// The BinTools format this document encodes its masters at.
+    pub fn master_format(&self) -> u32 {
+        self.bintools_format()
     }
 
     fn bintools_format(&self) -> u32 {

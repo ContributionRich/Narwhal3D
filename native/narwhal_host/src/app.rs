@@ -47,6 +47,12 @@ mod gumball_menu;
 mod gumball_object_frame;
 mod input;
 pub use input::{DividerDrag, PointerShape, DIVIDER_GRAB_PX, MIN_VIEW_PX};
+mod boolean_bg;
+#[cfg(all(test, feature = "exact"))]
+mod boolean_bg_tests;
+#[cfg(all(test, feature = "exact"))]
+mod exact_bg_tests;
+mod frame_boxes;
 mod help_options;
 mod insert;
 mod intersect;
@@ -65,8 +71,12 @@ mod print_out;
 mod project;
 mod selcmds;
 mod select_first;
+#[cfg(all(test, feature = "exact"))]
+mod selection_measure_tests;
 mod session_prompt;
 mod setcmds;
+#[cfg(test)]
+mod snap_cache_tests;
 mod status_menus;
 mod tracecmd;
 mod viewcmds;
@@ -217,6 +227,11 @@ pub struct App {
     /// Tests: every prompt-line text shown, in order (prompts are not history lines).
     #[cfg(test)]
     pub(crate) prompts_seen: Vec<String>,
+    /// Tests: how many object-snap searches ran (`snapped`).
+    #[cfg(test)]
+    pub(crate) snap_searches: std::cell::Cell<u32>,
+    /// Object snap targets kept across pointer moves (rebuilt per changed object).
+    pub(crate) snap_cache: std::cell::RefCell<snap::SnapCache>,
     crv3: Option<curves3::Running>,
     crv3_sticky: curves3::Sticky,
     cplaning: Option<cplane::Pending>,
@@ -266,6 +281,18 @@ pub struct App {
     pub last_issue_url: Option<String>,
     /// The Library tile pressed and not yet released (drag-to-place).
     library_drag: Option<String>,
+    /// Library inserts read and placed on a worker (the drop never measures on the UI
+    /// thread); committed in order by `library_jobs_poll`.
+    library_jobs: std::collections::VecDeque<library::LibraryJob>,
+    /// Heavy exact effects (Booleans, FilletEdge/ChamferEdge, Shell, OffsetSrf, Cap,
+    /// ExtrudeSrf/ExtrudeCrv/Extrude, Gumball extrude) run on a worker thread (the live
+    /// window sets it; tests and headless runs compute them synchronously).
+    pub background_exact: bool,
+    /// The exact effect computing on its worker ([`App::exact_jobs_poll`] commits it).
+    exact_job: Option<boolean_bg::ExactJob>,
+    /// Turned Gumball frames' boxes of exact solids, measured on a worker in a live
+    /// session (`frame_boxes`).
+    frame_boxes: std::cell::RefCell<frame_boxes::FrameBoxes>,
     library_ui: library::LibUi,
     /// Library thumbnails registered with the painter: thumbnail path -> image id.
     library_thumbs: std::collections::BTreeMap<String, u32>,
@@ -648,6 +675,147 @@ fn by_name_command(word: &str) -> Option<(narwhal_command_core::engine::CommandI
     ]
     .into_iter()
     .find(|(_, n)| bare.eq_ignore_ascii_case(n))
+}
+
+/// A Gumball extrude's exact result (MEASURED ui.py `_extrude_commit` /
+/// bridge.gumball_extrude): a curve gives a capped solid when closed and planar (a surface
+/// otherwise); a planar surface its ExtrudeSrf solid, or the open sides with Ctrl (open).
+/// The originals stay. `names`: the selection, in selection order. The synchronous path
+/// and the worker both run this.
+fn gumball_built(
+    doc: &crate::document::Document,
+    names: &[String],
+    v: P3,
+    open: bool,
+) -> Result<boolean_bg::Built, String> {
+    let made = names
+        .iter()
+        .map(|n| {
+            let o = doc
+                .objects
+                .iter()
+                .find(|o| &o.id_string() == n)
+                .ok_or_else(|| format!("{n}: no longer in the document"))?;
+            match &o.geometry {
+                Geometry::Curve(c) => exact_solid(
+                    "extrusion",
+                    serde_json::json!({"kind": "extrusion", "profile": extrusion_profile(c),
+                        "dir": v, "both": false, "solid": !open && closed_planar(c)}),
+                ),
+                Geometry::Solid(_) => effects_surfaces::surface_extrusion(doc, n, v, !open)
+                    .and_then(|r| exact_solid("extrusion", r))
+                    .and_then(|g| effects_surfaces::closed_if_solid("extrusion", g, !open)),
+                _ => Err(format!(
+                    "{n}: extruding this kind of object is not implemented in the native host yet"
+                )),
+            }
+        })
+        .collect::<Result<Vec<Geometry>, String>>()?;
+    Ok(boolean_bg::Built {
+        made,
+        remove: Vec::new(),
+        color: crate::edit::DEFAULT_COLOR,
+        extra: None,
+        suffix: None,
+    })
+}
+
+/// FilletEdge / ChamferEdge's exact result (the synchronous path and the worker both
+/// run this).
+fn bevel_built(
+    doc: &crate::document::Document,
+    chamfer: bool,
+    bevel: &narwhal_command_core::engine::BevelEffect,
+) -> Result<boolean_bg::Built, String> {
+    let kind = if chamfer { "chamfer" } else { "fillet" };
+    let owner = doc
+        .objects
+        .iter()
+        .find(|o| o.id_string() == bevel.owner_name)
+        .ok_or("the solid is no longer in the document")?;
+    let Geometry::Solid(crate::exact::Source::Recipe(j)) = &owner.geometry else {
+        return Err(format!(
+            "{kind}: only exact solids with a recipe can be bevelled in the native \
+             host yet"
+        ));
+    };
+    let a: serde_json::Value = serde_json::from_str(j).map_err(|e| e.to_string())?;
+    let edges: Vec<u64> = bevel.edges.iter().map(|e| e.0).collect();
+    // One constant radius on every edge is the plain recipe (`size`). Anything
+    // else is a fillet law per edge, which geometry_core replays only with each
+    // edge's target signature and end points (bridge.py _build_bevel_recipe).
+    // OURS: r0 is the radius at the edge's start vertex (OCCT's first vertex).
+    let size = bevel.edges.first().map_or(bevel.default_size, |e| e.1);
+    let constant = bevel.edges.iter().all(|e| e.1 == size && e.2 == size);
+    let recipe = if constant {
+        serde_json::json!({"kind": kind, "a": a, "size": size,
+            "edges": edges, "trim_and_join": bevel.trim_and_join})
+    } else {
+        // A fillet law per edge, or one chamfer distance per edge (geometry_core
+        // refuses a chamfer distance that changes along an edge, by name).
+        let q = serde_json::json!({"a": a, "edges": edges}).to_string();
+        let t = crate::exact::bevel_edge_targets(&q).map_err(|e| format!("{kind}: {e}"))?;
+        let radii: Vec<[f64; 2]> = bevel.edges.iter().map(|e| [e.1, e.2]).collect();
+        serde_json::json!({"kind": kind, "a": a, "size": bevel.default_size,
+            "edges": edges, "edge_targets": t["edge_targets"],
+            "edge_radii": radii, "edge_endpoints": t["edge_endpoints"],
+            "trim_and_join": bevel.trim_and_join})
+    };
+    let made = exact_solid(kind, recipe)?;
+    let remove = if bevel.replace_input {
+        vec![bevel.owner_name.clone()]
+    } else {
+        Vec::new()
+    };
+    Ok(boolean_bg::Built {
+        made: vec![made],
+        remove,
+        color: owner.color,
+        extra: None,
+        suffix: None,
+    })
+}
+
+/// ExtrudeCrv's exact result (the synchronous path and the worker both run this).
+fn extrude_crv_built(
+    doc: &crate::document::Document,
+    r: &narwhal_command_core::extrude::ExtrudeRequest,
+) -> Result<boolean_bg::Built, String> {
+    use narwhal_command_core::extrude as ex;
+    if r.to_boundary() {
+        return Err(
+            "ExtrudeCrv: BoundaryObject is not implemented in the native \
+                    host yet"
+                .into(),
+        );
+    }
+    let both = r.flags & ex::EXTRUDE_BOTH_SIDES != 0;
+    let solid = r.flags & ex::EXTRUDE_SOLID != 0;
+    let dir = r.direction.map(|v| v * r.distance);
+    let made: Vec<Geometry> = r
+        .names
+        .iter()
+        .map(|n| {
+            let profile = extrusion_profile_of(doc, n)?;
+            exact_solid(
+                "extrusion",
+                serde_json::json!({"kind": "extrusion", "profile": profile,
+                    "dir": dir, "both": both, "solid": solid}),
+            )
+        })
+        .collect::<Result<_, String>>()?;
+    let remove = if r.flags & ex::EXTRUDE_DELETE_INPUT != 0 {
+        r.names.clone()
+    } else {
+        Vec::new()
+    };
+    Ok(boolean_bg::Built {
+        made,
+        remove,
+        color: crate::edit::DEFAULT_COLOR,
+        extra: None,
+        suffix: None,
+    })
 }
 
 fn exact_solid(what: &str, recipe: serde_json::Value) -> Result<Geometry, String> {
@@ -1517,6 +1685,9 @@ impl App {
             crv_tool: None,
             #[cfg(test)]
             prompts_seen: Vec::new(),
+            #[cfg(test)]
+            snap_searches: Default::default(),
+            snap_cache: Default::default(),
             crv3: None,
             crv3_sticky: Default::default(),
             cplaning: None,
@@ -1547,6 +1718,10 @@ impl App {
             url_opener: None,
             last_issue_url: None,
             library_drag: None,
+            library_jobs: Default::default(),
+            background_exact: false,
+            exact_job: None,
+            frame_boxes: Default::default(),
             library_ui: Default::default(),
             library_thumbs: Default::default(),
             background_saves: false,
@@ -1773,6 +1948,10 @@ impl App {
     /// Pointer or Escape input for the chrome. `None` when the chrome is off or the
     /// input is not its own (the viewport takes it).
     pub fn chrome_input(&mut self, input: ChromeInput) -> Option<Changed> {
+        // An exact effect computing on its worker: panel presses wait (wheel and hover do not).
+        if self.exact_job.is_some() && matches!(input, ChromeInput::PointerDown { .. }) {
+            return Some(Changed::default());
+        }
         let pointer = match input {
             ChromeInput::PointerDown { x, y, .. } => Some([x, y]),
             _ => None,
@@ -3002,6 +3181,8 @@ impl App {
     }
 
     fn snapped(&self, x: f64, y: f64) -> Option<Snapped> {
+        #[cfg(test)]
+        self.snap_searches.set(self.snap_searches.get() + 1);
         let mut planar_camera = *self.view_camera(x, y)?;
         let from = self.runner.active_name().and(self.from());
         if let Some(base) = from.filter(|_| self.hud.flag("planar")) {
@@ -3012,7 +3193,8 @@ impl App {
         let camera = &planar_camera;
         let lock = from.and(self.lock);
         let modes = self.modes();
-        let hit = snap::snap(
+        let hit = snap::snap_cached(
+            &mut self.snap_cache.borrow_mut(),
             camera,
             &self.scene.doc,
             &self.scene.exact,
@@ -3330,8 +3512,12 @@ impl App {
             ));
         }
 
+        // Snap only while a Picture placement wants the ghost: an object snap against
+        // a large exact solid costs tens of ms, and sync runs on every pointer motion
+        // (perf-kk: 30 ms per motion starved the redraws of a right-drag orbit).
         let picture = self
             .cursor
+            .filter(|_| self.picturing.is_some())
             .and_then(|(x, y)| self.snapped(x, y))
             .and_then(|s| self.picture_ghost(s.point));
         self.scene.set_picture_preview(picture);
@@ -3535,7 +3721,15 @@ impl App {
             .visible_views()
             .iter()
             .position(|&k| k == self.scene.active);
-        let snapped = self.cursor.and_then(|(x, y)| self.snapped(x, y));
+        // The object snap feeds only a running command's marks and previews: an idle
+        // hover or a view orbit must not pay for it (perf-kk: a large exact solid made
+        // it ~15 ms per pointer motion, which starved the orbit's redraws).
+        let wants_snap =
+            active || self.crv3.is_some() || self.crv_tool.is_some() || self.inserting.is_some();
+        let snapped = self
+            .cursor
+            .filter(|_| wants_snap)
+            .and_then(|(x, y)| self.snapped(x, y));
         let world = self.hud.readout_world();
         // MEASURED ui.py `_track_cursor`: over chrome (toolbars, menus, the bars) the
         // readout keeps its last numbers; inside the viewport area but off every pane it
@@ -3844,6 +4038,14 @@ impl App {
             Effect::Surface(r) => return self.surface_effect(*r),
             Effect::Extrude(r) => return self.extrude_effect(r),
             Effect::Curves(r) => return self.curves_effect(*r),
+            Effect::Bevel { chamfer, bevel } => {
+                let b = bevel_built(&self.scene.doc, chamfer, &bevel)?;
+                return self.publish_built(b, Vec::new(), None);
+            }
+            Effect::ExtrudeCrv(r) => {
+                let b = extrude_crv_built(&self.scene.doc, &r)?;
+                return self.publish_built(b, Vec::new(), None);
+            }
             e => e,
         };
         // Box's height pick is echoed as the raised point (today: the base's far corner
@@ -3949,45 +4151,12 @@ impl App {
                 targets,
                 delete,
             } => {
-                let operands = History::geometry_of(doc, &names);
-                let mut sources = Vec::new();
-                for (g, _) in &operands {
-                    match g {
-                        Geometry::Solid(s) => sources.push(s),
-                        _ => {
-                            return Err("only exact OCCT solids can be combined in the native \
-                                        host yet (openNURBS breps are not converted)"
-                                .into())
-                        }
-                    }
-                }
-                if sources.len() != names.len() {
-                    return Err("an operand is no longer in the document".into());
-                }
-                // DIFFERENCE: each target minus every cutter, one result per target.
-                let groups: Vec<Vec<&crate::exact::Source>> = if op == "DIFFERENCE" {
-                    sources[..targets]
-                        .iter()
-                        .map(|t| {
-                            std::iter::once(*t)
-                                .chain(sources[targets..].iter().copied())
-                                .collect()
-                        })
-                        .collect()
-                } else {
-                    vec![sources.clone()]
-                };
-                let mut results = Vec::new();
-                for g in groups {
-                    let s = crate::exact::boolean(op, &g)?;
-                    // Replay it now: an empty or failed result refuses, nothing changes.
-                    let d = crate::exact::tessellate("boolean", &s, 1.0)?;
-                    if d.faces.is_empty() {
-                        return Err("the Boolean result is empty".into());
-                    }
-                    results.push(Geometry::Solid(s));
-                }
-                let color = operands.first().map_or(crate::edit::DEFAULT_COLOR, |o| o.1);
+                // The same operands and results the background job computes (boolean_bg).
+                let (groups, color) = boolean_bg::boolean_operands(doc, op, &names, targets)?;
+                let results = boolean_bg::boolean_results(op, &groups)?
+                    .into_iter()
+                    .map(Geometry::Solid)
+                    .collect();
                 let made = h.replace(doc, &delete, results, color)?;
                 Ok((made.join(", "), true))
             }
@@ -4071,37 +4240,8 @@ impl App {
                 }
                 label(geom::planar_quad(c), h, doc, "plane")
             }
-            Effect::ExtrudeCrv(r) => {
-                use narwhal_command_core::extrude as ex;
-                if r.to_boundary() {
-                    return Err(
-                        "ExtrudeCrv: BoundaryObject is not implemented in the native \
-                                host yet"
-                            .into(),
-                    );
-                }
-                let both = r.flags & ex::EXTRUDE_BOTH_SIDES != 0;
-                let solid = r.flags & ex::EXTRUDE_SOLID != 0;
-                let dir = r.direction.map(|v| v * r.distance);
-                let made: Vec<Geometry> = r
-                    .names
-                    .iter()
-                    .map(|n| {
-                        let profile = extrusion_profile_of(doc, n)?;
-                        exact_solid(
-                            "extrusion",
-                            serde_json::json!({"kind": "extrusion", "profile": profile,
-                                "dir": dir, "both": both, "solid": solid}),
-                        )
-                    })
-                    .collect::<Result<_, String>>()?;
-                let remove = if r.flags & ex::EXTRUDE_DELETE_INPUT != 0 {
-                    r.names.clone()
-                } else {
-                    Vec::new()
-                };
-                let names = h.replace(doc, &remove, made, crate::edit::DEFAULT_COLOR)?;
-                Ok((names.join(", "), true))
+            Effect::ExtrudeCrv(_) | Effect::Bevel { .. } => {
+                Err("an exact effect outside its handler".into())
             }
             Effect::Revolve(r) => {
                 let a = &r.angles;
@@ -4194,51 +4334,6 @@ impl App {
                 let names = h.replace(doc, &[], vec![made], crate::edit::DEFAULT_COLOR)?;
                 Ok((names.join(", "), true))
             }
-            Effect::Bevel { chamfer, bevel } => {
-                let kind = if chamfer { "chamfer" } else { "fillet" };
-                let owner = doc
-                    .objects
-                    .iter()
-                    .find(|o| o.id_string() == bevel.owner_name)
-                    .ok_or("the solid is no longer in the document")?;
-                let Geometry::Solid(crate::exact::Source::Recipe(j)) = &owner.geometry else {
-                    return Err(format!(
-                        "{kind}: only exact solids with a recipe can be bevelled in the native \
-                         host yet"
-                    ));
-                };
-                let a: serde_json::Value = serde_json::from_str(j).map_err(|e| e.to_string())?;
-                let edges: Vec<u64> = bevel.edges.iter().map(|e| e.0).collect();
-                // One constant radius on every edge is the plain recipe (`size`). Anything
-                // else is a fillet law per edge, which geometry_core replays only with each
-                // edge's target signature and end points (bridge.py _build_bevel_recipe).
-                // OURS: r0 is the radius at the edge's start vertex (OCCT's first vertex).
-                let size = bevel.edges.first().map_or(bevel.default_size, |e| e.1);
-                let constant = bevel.edges.iter().all(|e| e.1 == size && e.2 == size);
-                let recipe = if constant {
-                    serde_json::json!({"kind": kind, "a": a, "size": size,
-                        "edges": edges, "trim_and_join": bevel.trim_and_join})
-                } else {
-                    // A fillet law per edge, or one chamfer distance per edge (geometry_core
-                    // refuses a chamfer distance that changes along an edge, by name).
-                    let q = serde_json::json!({"a": a, "edges": edges}).to_string();
-                    let t =
-                        crate::exact::bevel_edge_targets(&q).map_err(|e| format!("{kind}: {e}"))?;
-                    let radii: Vec<[f64; 2]> = bevel.edges.iter().map(|e| [e.1, e.2]).collect();
-                    serde_json::json!({"kind": kind, "a": a, "size": bevel.default_size,
-                        "edges": edges, "edge_targets": t["edge_targets"],
-                        "edge_radii": radii, "edge_endpoints": t["edge_endpoints"],
-                        "trim_and_join": bevel.trim_and_join})
-                };
-                let made = exact_solid(kind, recipe)?;
-                let remove = if bevel.replace_input {
-                    vec![bevel.owner_name.clone()]
-                } else {
-                    Vec::new()
-                };
-                let names = h.replace(doc, &remove, vec![made], owner.color)?;
-                Ok((names.join(", "), true))
-            }
             Effect::Primitive(r) => {
                 let (what, recipe) = primitive_recipe(&r);
                 let made = exact_solid(what, recipe)?;
@@ -4324,6 +4419,15 @@ impl App {
             self.hud.cmd.message(m);
         }
         if let Some(effect) = step.effect {
+            // A live session computes a heavy exact effect on a worker; the command stays
+            // running until exact_jobs_poll commits (or Esc discards) it.
+            let effect = match self.start_exact_job(effect) {
+                Ok(c) => {
+                    changed.redraw |= c.redraw;
+                    return changed;
+                }
+                Err(effect) => effect,
+            };
             let before: Vec<[u8; 16]> = self.scene.doc.objects.iter().map(|o| o.id).collect();
             // MEASURED (parity transform/rotate_mouse/03): Move / Rotate / Scale in place
             // leave the moved objects selected (yellow edges and the Gumball stay).
@@ -5587,6 +5691,15 @@ impl App {
         })
     }
 
+    /// Exact displays (and their facts) arrived from the display worker: a selection
+    /// that waited for them (Properties rows, the gumball box) is shown again.
+    pub fn exact_arrived(&mut self) {
+        if !self.scene.selected.is_empty() {
+            self.selection_rows_key = None;
+            self.sync();
+        }
+    }
+
     /// A brep's IsSolid from its exact master's `airtight` (None: no master).
     fn brep_airtight(&self, id: &[u8; 16]) -> Option<bool> {
         let d = &self.history.authority.as_ref()?.doc;
@@ -5737,6 +5850,9 @@ impl App {
     }
 
     fn key_event(&mut self, key: Key, mods: u32, text: &str) -> Changed {
+        if let Some(c) = self.exact_job_key(key, mods, text) {
+            return c;
+        }
         if let Some(c) = self.dialog_key(key, mods, text) {
             return c;
         }
@@ -6424,6 +6540,9 @@ impl App {
 
     /// Left click at frame pixel (x, y).
     pub fn click(&mut self, x: f64, y: f64) -> Changed {
+        if self.exact_job.is_some() {
+            return Changed::default();
+        }
         self.click_with(x, y, false, false)
     }
 
@@ -6594,26 +6713,45 @@ impl App {
         if !self.sel_parts.is_empty() {
             return self.parts_centre();
         }
+        let mut waiting = false;
         let boxes: Vec<(P3, P3)> = self
             .scene
             .selected
             .iter()
             .filter_map(|&k| self.scene.doc.objects.get(k as usize))
             .filter_map(|o| {
-                let in_frame = match axes {
-                    None => geom::bounds(&o.geometry),
-                    Some(ax) => {
-                        // Rows are the frame axes: world -> frame coordinates.
-                        let mut m = [0.0; 16];
-                        for r in 0..3 {
-                            m[r * 4..r * 4 + 3].copy_from_slice(&ax[r]);
-                        }
-                        m[15] = 1.0;
-                        let mut g = o.geometry.clone();
-                        geom::transform(&mut g, &m)
-                            .ok()
-                            .and_then(|()| geom::bounds(&g))
+                // An exact solid in a world-axis frame: the display worker's exact world box
+                // (no OCCT here; MEASURED kk: a transform + bounds per solid per view per
+                // `sync` froze SelAll ~0.55 s), else its cached exact bounds.
+                if let Geometry::Solid(s) = &o.geometry {
+                    if let Some(rows) =
+                        axes.map_or(Some(IDENTITY_ROWS), |ax| signed_permutation(&ax))
+                    {
+                        let world = match self.scene.exact.facts(&o.id, s) {
+                            Some(f) => f.bounds,
+                            // A live session: shown when the display worker has it
+                            // ([`App::exact_arrived`]), never measured here.
+                            None if self.scene.exact_in_background() => None,
+                            None => crate::exact::tight_bounds(s).ok(),
+                        };
+                        return world.map(|b| permuted_box(b, rows));
                     }
+                }
+                let in_frame = match (axes, &o.geometry) {
+                    (None, _) => geom::bounds(&o.geometry),
+                    // A live session: a turned frame's box of an exact solid is measured
+                    // on a worker (frame_boxes); until it arrives the last centre stays.
+                    (Some(ax), Geometry::Solid(s)) if self.scene.exact_in_background() => {
+                        match self.frame_boxes.borrow_mut().get(o.id, s, &o.geometry, &ax) {
+                            Ok(b) => b,
+                            Err(()) => {
+                                waiting = true;
+                                None
+                            }
+                        }
+                    }
+                    // Rows are the frame axes: world -> frame coordinates.
+                    (Some(ax), _) => frame_boxes::measure_in_frame(&o.geometry, &ax),
                 };
                 in_frame.or_else(|| {
                     // An exact solid: the box of its OCCT display (no control net here).
@@ -6632,6 +6770,9 @@ impl App {
                 })
             })
             .collect();
+        if waiting {
+            return axes.and_then(|ax| self.frame_boxes.borrow().last(&ax));
+        }
         let (lo, hi) = boxes.into_iter().reduce(|(a, b), (c, d)| {
             (
                 [0, 1, 2].map(|i| a[i].min(c[i])),
@@ -6639,14 +6780,20 @@ impl App {
             )
         })?;
         let c = [0, 1, 2].map(|i| (lo[i] + hi[i]) / 2.0);
-        Some(axes.map_or(c, |ax| {
-            [0, 1, 2].map(|k| ax[0][k] * c[0] + ax[1][k] * c[1] + ax[2][k] * c[2])
-        }))
+        let Some(ax) = axes else {
+            return Some(c);
+        };
+        let centre = [0, 1, 2].map(|k| ax[0][k] * c[0] + ax[1][k] * c[1] + ax[2][k] * c[2]);
+        self.frame_boxes.borrow_mut().remember(&ax, centre);
+        Some(centre)
     }
 
     /// Left click (press and release in place) with Shift (add to selection) / Ctrl
     /// (remove from selection).
     pub fn click_with(&mut self, x: f64, y: f64, shift: bool, ctrl: bool) -> Changed {
+        if self.exact_job.is_some() {
+            return Changed::default();
+        }
         let mut c = self.press_with(x, y, shift, ctrl);
         let r = self.release(x, y);
         c.redraw |= r.redraw;
@@ -6658,6 +6805,11 @@ impl App {
     /// however the hand moved; Alt forces the rectangle; within 3 px is a click) or a
     /// window (left to right) / crossing (right to left) rectangle.
     pub fn release(&mut self, x: f64, y: f64) -> Changed {
+        if let Some(job) = self.exact_job.as_mut() {
+            if std::mem::take(&mut job.swallowed_press) {
+                return Changed::default();
+            }
+        }
         if self.hud.cmd.pointer_dragging() {
             self.hud.command_pointer(x, y, self.height, true);
             self.hud.cmd.pointer_release();
@@ -6897,6 +7049,11 @@ impl App {
     }
 
     pub fn press_with(&mut self, x: f64, y: f64, shift: bool, ctrl: bool) -> Changed {
+        // An exact effect computing on its worker: no pick or panel press meanwhile.
+        if let Some(job) = self.exact_job.as_mut() {
+            job.swallowed_press = true;
+            return Changed::default();
+        }
         // One press is one QA console event (a Box height pick is re-echoed as the
         // box's top corner once the command resolves it: log only that).
         self.hud.cmd.qa_hold();
@@ -7959,8 +8116,15 @@ impl App {
                 .all(|&k| match doc.objects.get(k as usize) {
                     Some(o) => match &o.geometry {
                         Geometry::Curve(_) => true,
-                        Geometry::Solid(_) => {
-                            effects_surfaces::is_one_face_surface(doc, &o.id_string())
+                        Geometry::Solid(s) => {
+                            // A live session counts faces on the display worker only (an
+                            // unmeasured solid shows no Extrude dots until it arrives).
+                            let known = match self.scene.exact.facts(&o.id, s) {
+                                Some(f) => Some(f.topology.as_ref().ok().map(|i| i.face_count)),
+                                None if self.scene.exact_in_background() => Some(None),
+                                None => None,
+                            };
+                            effects_surfaces::is_one_face_surface(doc, &o.id_string(), known)
                         }
                         _ => false,
                     },
@@ -8342,49 +8506,39 @@ impl App {
             redraw: true,
             ..Default::default()
         };
-        // MEASURED ui.py `_extrude_commit` / bridge.gumball_extrude: a curve gives a
-        // capped solid when closed and planar (a surface otherwise); a planar surface its
-        // ExtrudeSrf solid, or the open sides with Ctrl (open). The originals stay.
-        let doc = &self.scene.doc;
-        let objs: Vec<&crate::document::Object> = self
+        let names: Vec<String> = self
             .scene
             .selected
             .iter()
-            .filter_map(|&k| doc.objects.get(k as usize))
+            .filter_map(|&k| self.scene.doc.objects.get(k as usize))
+            .map(|o| o.id_string())
             .collect();
-        if objs.is_empty() {
+        if names.is_empty() {
             return quiet;
         }
-        let made: Result<Vec<Geometry>, String> = objs
-            .iter()
-            .map(|o| match &o.geometry {
-                Geometry::Curve(c) => exact_solid(
-                    "extrusion",
-                    serde_json::json!({"kind": "extrusion", "profile": extrusion_profile(c),
-                        "dir": v, "both": false, "solid": !open && closed_planar(c)}),
-                ),
-                Geometry::Solid(_) => {
-                    effects_surfaces::surface_extrusion(doc, &o.id_string(), v, !open)
-                        .and_then(|r| exact_solid("extrusion", r))
-                        .and_then(|g| effects_surfaces::closed_if_solid("extrusion", g, !open))
-                }
-                _ => Err(format!(
-                    "{}: extruding this kind of object is not implemented in the native host yet",
-                    o.id_string()
-                )),
-            })
-            .collect();
-        let before: BTreeSet<[u8; 16]> = self.scene.doc.objects.iter().map(|o| o.id).collect();
-        let done = made.and_then(|m| {
-            self.history
-                .replace(&mut self.scene.doc, &[], m, crate::edit::DEFAULT_COLOR)
-        });
+        if self.exact_job.is_some() {
+            return quiet;
+        }
+        if self.background_exact && self.history.authority.is_some() {
+            // A live session: the exact extrusion runs on a worker (exact_jobs_poll
+            // commits it as one Undo step and selects it; Esc discards it).
+            let doc = boolean_bg::snapshot(&self.scene.doc, &names);
+            let each = names.clone();
+            let build: boolean_bg::Build = Box::new(move || gumball_built(&doc, &each, v, open));
+            if self.spawn_exact_job(build, boolean_bg::Commit::Gumball) {
+                self.hud
+                    .cmd
+                    .message("Gumball: computing the exact extrusion... (Esc cancels)".to_string());
+                return quiet;
+            }
+        }
+        let before: Vec<[u8; 16]> = self.scene.doc.objects.iter().map(|o| o.id).collect();
+        let done = gumball_built(&self.scene.doc, &names, v, open)
+            .and_then(|b| self.publish_built(b, Vec::new(), None));
         match done {
             Ok(_) => {
                 self.scene.rebuild();
-                self.scene.selected = (0..self.scene.doc.objects.len() as u32)
-                    .filter(|&k| !before.contains(&self.scene.doc.objects[k as usize].id))
-                    .collect();
+                self.gumball_select_new(&before);
                 Changed {
                     redraw: true,
                     geometry: true,
@@ -8396,6 +8550,13 @@ impl App {
                 quiet
             }
         }
+    }
+
+    /// Selects exactly the objects not in `before` (a Gumball extrude's result).
+    pub(super) fn gumball_select_new(&mut self, before: &[[u8; 16]]) {
+        self.scene.selected = (0..self.scene.doc.objects.len() as u32)
+            .filter(|&k| !before.contains(&self.scene.doc.objects[k as usize].id))
+            .collect();
     }
 
     /// The typed value for a clicked handle (empty: cancelled).
@@ -18508,3 +18669,44 @@ mod intake_cancel_tests;
 #[cfg(test)]
 #[path = "app/prompt_leak_tests.rs"]
 mod prompt_leak_tests;
+
+/// Per frame row: the world axis it reads and its sign.
+type AxisRows = [(usize, f64); 3];
+const IDENTITY_ROWS: AxisRows = [(0, 1.0), (1, 1.0), (2, 1.0)];
+
+/// Frame rows (world -> frame) that are a signed permutation of the world axes (every
+/// entry exactly 0 or +-1): the world CPlanes and views. `None` for any other turn.
+fn signed_permutation(ax: &[P3; 3]) -> Option<AxisRows> {
+    let mut rows = IDENTITY_ROWS;
+    let mut used = [false; 3];
+    for (r, row) in ax.iter().enumerate() {
+        let mut hit = None;
+        for (c, &v) in row.iter().enumerate() {
+            if v == 0.0 {
+                continue;
+            }
+            if hit.is_some() || v.abs() != 1.0 || used[c] {
+                return None;
+            }
+            hit = Some((c, v));
+        }
+        let (c, v) = hit?;
+        used[c] = true;
+        rows[r] = (c, v);
+    }
+    Some(rows)
+}
+
+/// A world box in a signed-permutation frame: exact (only copies and negations).
+fn permuted_box((lo, hi): (P3, P3), rows: AxisRows) -> (P3, P3) {
+    let pick = |r: usize| {
+        let (c, s) = rows[r];
+        if s > 0.0 {
+            (lo[c], hi[c])
+        } else {
+            (-hi[c], -lo[c])
+        }
+    };
+    let (a, b, c) = (pick(0), pick(1), pick(2));
+    ([a.0, b.0, c.0], [a.1, b.1, c.1])
+}
