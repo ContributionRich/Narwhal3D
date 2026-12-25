@@ -216,6 +216,9 @@ pub struct App {
     /// Tests: every prompt-line text shown, in order (prompts are not history lines).
     #[cfg(test)]
     pub(crate) prompts_seen: Vec<String>,
+    /// Tests: how many object-snap searches ran (`snapped`).
+    #[cfg(test)]
+    pub(crate) snap_searches: std::cell::Cell<u32>,
     crv3: Option<curves3::Running>,
     crv3_sticky: curves3::Sticky,
     cplaning: Option<cplane::Pending>,
@@ -1506,6 +1509,8 @@ impl App {
             crv_tool: None,
             #[cfg(test)]
             prompts_seen: Vec::new(),
+            #[cfg(test)]
+            snap_searches: Default::default(),
             crv3: None,
             crv3_sticky: Default::default(),
             cplaning: None,
@@ -2990,6 +2995,8 @@ impl App {
     }
 
     fn snapped(&self, x: f64, y: f64) -> Option<Snapped> {
+        #[cfg(test)]
+        self.snap_searches.set(self.snap_searches.get() + 1);
         let mut planar_camera = *self.view_camera(x, y)?;
         let from = self.runner.active_name().and(self.from());
         if let Some(base) = from.filter(|_| self.hud.flag("planar")) {
@@ -3318,8 +3325,12 @@ impl App {
             ));
         }
 
+        // Snap only while a Picture placement wants the ghost: an object snap against
+        // a large exact solid costs tens of ms, and sync runs on every pointer motion
+        // (perf-kk: 30 ms per motion starved the redraws of a right-drag orbit).
         let picture = self
             .cursor
+            .filter(|_| self.picturing.is_some())
             .and_then(|(x, y)| self.snapped(x, y))
             .and_then(|s| self.picture_ghost(s.point));
         self.scene.set_picture_preview(picture);
@@ -3522,7 +3533,15 @@ impl App {
             .visible_views()
             .iter()
             .position(|&k| k == self.scene.active);
-        let snapped = self.cursor.and_then(|(x, y)| self.snapped(x, y));
+        // The object snap feeds only a running command's marks and previews: an idle
+        // hover or a view orbit must not pay for it (perf-kk: a large exact solid made
+        // it ~15 ms per pointer motion, which starved the orbit's redraws).
+        let wants_snap =
+            active || self.crv3.is_some() || self.crv_tool.is_some() || self.inserting.is_some();
+        let snapped = self
+            .cursor
+            .filter(|_| wants_snap)
+            .and_then(|(x, y)| self.snapped(x, y));
         let world = self.hud.readout_world();
         // MEASURED ui.py `_track_cursor`: over chrome (toolbars, menus, the bars) the
         // readout keeps its last numbers; inside the viewport area but off every pane it
