@@ -2574,6 +2574,7 @@ mod settings_unit_tests {
             ref_bytes: HashMap::new(),
             app_names: HashMap::new(),
             adopted: HashMap::new(),
+            viewport_views: Vec::new(),
         }
     }
 
