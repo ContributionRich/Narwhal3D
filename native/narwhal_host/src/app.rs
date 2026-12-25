@@ -680,6 +680,8 @@ fn by_name_command(word: &str) -> Option<(narwhal_command_core::engine::CommandI
         (
             narwhal_command_core::engine::CommandId::MakeUniform,
             "MakeUniform",
+            narwhal_command_core::engine::CommandId::MakePeriodic,
+            "MakePeriodic",
         ),
     ]
     .into_iter()
@@ -4123,6 +4125,7 @@ impl App {
             | Effect::ConvertToSingleSpans(_)
             | Effect::MakeNonPeriodic(_)
             | Effect::MakeUniform(_)
+            | Effect::MakePeriodic(_)
             | Effect::MarkCurvature { .. }
             | Effect::EvaluateUVPt(_) => Err("a curve effect outside its handler".into()),
             Effect::Point(p) => label(Geometry::Point(p), h, doc, "Point"),

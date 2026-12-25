@@ -218,6 +218,8 @@ pub enum Effect {
     MakeNonPeriodic(narwhal_command_core::make_nonperiodic::MakeNonPeriodicRequest),
     /// MakeUniform: the uniform curve for each changed input, replaced in place.
     MakeUniform(narwhal_command_core::make_uniform::MakeUniformRequest),
+    /// MakePeriodic: the exact periodic curve for each closed source curve.
+    MakePeriodic(narwhal_command_core::make_periodic::MakePeriodicRequest),
     /// Object mode for the named objects (1 hidden, 2 locked).
     SetMode(Vec<String>, u8),
     /// Every object in mode `.0` back to normal (Show: 1, Unlock: 2).
@@ -758,6 +760,7 @@ impl Runner {
                         request,
                     }),
                     Payload::CreateArcBlend(request) => Some(Effect::ArcBlend(request)),
+                    Payload::MakePeriodic(request) => Some(Effect::MakePeriodic(request)),
                     Payload::ConvertToSingleSpans(request) => {
                         Some(Effect::ConvertToSingleSpans(request))
                     }
@@ -896,8 +899,8 @@ impl Runner {
     }
 
     /// The curve the running command needs next as exact data (Divide, Extend,
-    /// ConvertToSingleSpans, MakeNonPeriodic and MakeUniform ask for the selected curves' NURBS forms),
-    /// if any.
+    /// ConvertToSingleSpans, MakeNonPeriodic, MakeUniform and MakePeriodic ask for the selected
+    /// curves' NURBS forms), if any.
     pub fn wanted_curve(&self) -> Option<String> {
         let a = self.active.as_ref()?;
         if a.effect.is_some() {
@@ -913,6 +916,11 @@ impl Runner {
         }
         if let Some(name) = a.session.make_uniform_wants() {
             return Some(name);
+        }
+        if let Ok(st) = a.session.make_periodic_state() {
+            if st.role == narwhal_command_core::make_periodic::ROLE_CURVES {
+                return st.names.get(st.curve_count).cloned();
+            }
         }
         let st = a.session.divide_state().ok()?;
         (st.role == narwhal_command_core::divide::ROLE_CURVES)
@@ -1298,6 +1306,89 @@ mod tests {
         assert!(s.effect.is_none(), "nothing to convert");
         assert!(
             s.messages.iter().any(|m| m.contains("already single span")),
+            "{:?}",
+            s.messages
+        );
+    }
+
+    /// A closed clamped cubic (see the pure_core `make_periodic` tests): the
+    /// wavy loop the conversion must turn periodic, same shape.
+    fn closed_clamped_cubic(name: &str) -> narwhal_command_core::curve_input::CurveData {
+        narwhal_command_core::curve_input::CurveData::new(
+            name,
+            0,
+            3,
+            0,
+            &[0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 6.0, 6.0],
+            &[
+                0.0, 0.0, 0.0, 1.0, 2.0, 0.0, 0.0, 1.0, 3.0, 1.0, 0.0, 1.0, 3.0, 4.0, 0.0, 1.0,
+                0.0, 6.0, 0.0, 1.0, -3.0, 4.0, 0.0, 1.0, -9.0, 1.0, 0.0, 1.0, -2.0, 0.0, 0.0, 1.0,
+                0.0, 0.0, 0.0, 1.0,
+            ],
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn make_periodic_feeds_the_curve_and_plans_one_periodic_curve() {
+        let mut r = Runner::new();
+        r.selection = vec!["c1".into()];
+        r.start_native(CommandId::MakePeriodic, "MakePeriodic")
+            .expect("a named command always starts");
+        assert_eq!(r.active_name(), Some("MakePeriodic"));
+        // The preselection filled the object step; the session now asks for the curve.
+        assert_eq!(r.wanted_curve().as_deref(), Some("c1"));
+        let s = r.feed_curve(closed_clamped_cubic("c1"));
+        match s.effect {
+            Some(Effect::MakePeriodic(req)) => {
+                assert_eq!(req.names, ["c1"]);
+                assert_eq!(req.curves.len(), 1);
+                assert_eq!(req.curves[0].degree(), 3, "the same degree");
+                assert!(!req.delete_input, "the input is kept by default");
+                assert!(req.unchanged.is_empty());
+            }
+            other => panic!("expected a MakePeriodic effect, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn make_periodic_delete_input_option_reaches_the_request() {
+        let mut r = Runner::new();
+        r.start_native(CommandId::MakePeriodic, "MakePeriodic");
+        // Toggle DeleteInput at the selection step, then state the curve.
+        r.feed(Input::Text("DeleteInput"));
+        r.feed(Input::Text("c1"));
+        r.feed(Input::Enter);
+        assert_eq!(r.wanted_curve().as_deref(), Some("c1"));
+        let s = r.feed_curve(closed_clamped_cubic("c1"));
+        match s.effect {
+            Some(Effect::MakePeriodic(req)) => assert!(req.delete_input),
+            other => panic!("expected a MakePeriodic effect, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn make_periodic_refuses_an_open_curve_by_name() {
+        let open = narwhal_command_core::curve_input::CurveData::new(
+            "o",
+            0,
+            3,
+            0,
+            &[0.0, 0.0, 0.0, 1.0, 2.0, 2.0, 2.0],
+            &[
+                0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 0.0, 1.0, 2.0, -1.0, 0.0, 1.0, 3.0, 2.0, 0.0, 1.0,
+                4.0, 0.0, 0.0, 1.0,
+            ],
+        )
+        .unwrap();
+        let mut r = Runner::new();
+        r.selection = vec!["o".into()];
+        r.start_native(CommandId::MakePeriodic, "MakePeriodic");
+        assert_eq!(r.wanted_curve().as_deref(), Some("o"));
+        let s = r.feed_curve(open);
+        assert!(s.effect.is_none(), "an open curve plans nothing");
+        assert!(
+            s.messages.iter().any(|m| m.contains("o is open")),
             "{:?}",
             s.messages
         );
