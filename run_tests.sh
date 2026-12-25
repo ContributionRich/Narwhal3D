@@ -47,11 +47,6 @@ if [[ -z "${NARWHAL3D_ALLOW_NO_BREP_WRITER:-}" && ! -x "${NARWHAL3D_BREP_WRITER:
          "or set NARWHAL3D_ALLOW_NO_BREP_WRITER=1 to run degraded on purpose" >&2
     exit 2
 fi
-# Icon fixtures need an isolated Pillow interpreter; scripts/setup_dev_native.sh creates one.
-ICON_TEST_PYTHON="${XDG_CACHE_HOME:-$HOME/.cache}/narwhal3d/icon-test-venv/bin/python"
-if [[ -z "${NARWHAL3D_TEST_PYTHON:-}" && -x "$ICON_TEST_PYTHON" ]]; then
-    export NARWHAL3D_TEST_PYTHON="$ICON_TEST_PYTHON"
-fi
 export NARWHAL_RUNTIME_ROOT="$RUNTIME_ROOT"
 
 cd "$ROOT"

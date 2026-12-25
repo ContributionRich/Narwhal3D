@@ -2393,6 +2393,20 @@ pub mod testing {
         t.commit();
         Ok(())
     }
+    /// openNURBS IsValid of a standalone object archive (an `ON_Write3dmBufferArchive`
+    /// WriteObject buffer, version 60): `None` when valid, else openNURBS' reason.
+    pub fn geometry_invalid_reason(bytes: &[u8]) -> Result<Option<String>> {
+        let v = ffi::geometry_validity(bytes)?;
+        Ok(if v.first() == Some(&b'0') {
+            None
+        } else {
+            Some(
+                String::from_utf8_lossy(&v[1.min(v.len())..])
+                    .trim()
+                    .to_owned(),
+            )
+        })
+    }
     /// Write the structures fixture `.3dm`: a material, groups, hidden and locked objects,
     /// a nested block with instances, and text, a linear dimension, a leader and a text dot.
     pub fn write_structures_fixture(path: &Path) -> Result<()> {

@@ -56,7 +56,7 @@ Library data lives under the user's application data directory:
 
 `NARWHAL_LIBRARY_ROOT` overrides the location for tests or a managed installation.
 `NARWHAL_LIBRARY_CORE` selects a specific native helper. Source checkouts build it
-with `python3 scripts/build_library_core.py --stage`; no Python storage fallback is
+with `cargo +1.95.0 build --release --locked --manifest-path native/library_core/Cargo.toml` (`scripts/setup_dev_native.sh --gate` stages it in `runtime/linux-x86_64/bin`); no Python storage fallback is
 used when that helper is unavailable.
 
 The native store checks schema versions, checksums and package boundaries. An operating-system lock

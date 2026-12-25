@@ -14072,6 +14072,58 @@
           "native/source_tools/src/memory_bound.rs ADDRESS_SPACE_FACTOR 4 -> 3: tests/memory_bound.rs notices_name_the_bound RED, restored GREEN"
         ]
       }
+    },
+    {
+      "id": "tooling-verify-brep-writer",
+      "python_file": "scripts/verify_brep_writer.py",
+      "symbols": [
+        "verify",
+        "self_check",
+        "malformed_refused",
+        "archive_version",
+        "signed32",
+        "run",
+        "main"
+      ],
+      "bytes": 4745,
+      "original_sha256": "98cf69dcb215427694ba34f4c22b81405ead74311c37dee6598c6b7dd0ada9ed",
+      "original_git_ref": "HEAD",
+      "native_adapter": null,
+      "native_replacement": "native/host_document/examples/verify_brep_writer.rs",
+      "status": "retired",
+      "reachable": "none: scripts/build_brep_writer_source.sh runs the Rust verifier, which reads the unit box back through native/host_document's openNURBS layer instead of the Python rhino3dm wheel",
+      "evidence": {
+        "tests": [
+          "native/host_document/examples/verify_brep_writer.rs"
+        ],
+        "mutants": [
+          "native/host_document/examples/verify_brep_writer.rs face check 6 -> 7: the real helper's unit box RED (not valid/solid/six-faced), restored GREEN",
+          "native/host_document/examples/verify_brep_writer.rs refusal ignoring stdout: --self-check RED (classification is unsafe), restored GREEN",
+          "a helper that crashes on malformed input (SIGSEGV): RED (did not cleanly refuse)"
+        ]
+      }
+    },
+    {
+      "id": "tooling-build-library-core",
+      "python_file": "scripts/build_library_core.py",
+      "symbols": [
+        "main"
+      ],
+      "bytes": 1172,
+      "original_sha256": "9d80f133debed0496aa4d75b6edc472dce4d81101b29642b9d4d96beee8c28eb",
+      "original_git_ref": "HEAD",
+      "native_adapter": null,
+      "native_replacement": "scripts/setup_dev_native.sh",
+      "status": "retired",
+      "reachable": "none: setup_dev_native.sh --gate builds the Rust Library helper with cargo and stages it itself; no other caller",
+      "evidence": {
+        "tests": [
+          "native/narwhal_host/src/app/library.rs"
+        ],
+        "mutants": [
+          "scripts/setup_dev_native.sh --gate staging without the final rename: runtime/linux-x86_64/bin/narwhal-library-core absent (RED), restored: staged and answering its JSON protocol (GREEN)"
+        ]
+      }
     }
   ],
   "host_removal": {

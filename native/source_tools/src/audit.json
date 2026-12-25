@@ -1120,7 +1120,6 @@
       "scripts/ui_bundle/welcome.css",
       "scripts/ui_bundle/welcome.js",
       "scripts/validate_windows_icon.py",
-      "scripts/verify_brep_writer.py",
       "spike/fixtures/document_schema1_historical.json",
       "spike/fixtures/numparse_golden.json",
       "spike/data/native_recipe_cases/surfaces.json",

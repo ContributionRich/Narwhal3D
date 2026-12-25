@@ -461,7 +461,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/brep_writer/README.md",
             "native/brep_writer/main.cpp",
             "scripts/build_brep_writer_source.sh",
-            "scripts/verify_brep_writer.py",
+            "native/host_document/examples/verify_brep_writer.rs",
         ],
     ),
     (

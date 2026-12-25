@@ -5,7 +5,7 @@ filtering, sorting, grid layout, immutable asset-file publication, and ZIP packa
 validation/import/export. Geometry is opaque; the application uses its exact
 openNURBS/OCCT adapters to create and place `.narwhal` assets.
 
-Build: `python3 scripts/build_library_core.py --stage` from the repository root.
+Build: `cargo +1.95.0 build --release --locked --manifest-path native/library_core/Cargo.toml` from the repository root; `scripts/setup_dev_native.sh --gate` stages it in `runtime/linux-x86_64/bin`.
 The helper supports `--version` (`narwhal-library-core 1`). Otherwise it reads one
 UTF-8 JSON request from stdin, and replies with exactly one JSON object:
 `{"ok":true,"result":...}` or `{"ok":false,"error":"..."}`.

@@ -71,24 +71,24 @@ available.
 ```bash
 git clone https://github.com/ContributionRich/Narwhal3D.git
 cd Narwhal3D
-./scripts/bootstrap_dev_linux.sh   # official Blender 5.2.2 runtime + pinned rhino3dm/OCP wheels
-./scripts/setup_dev_native.sh      # native components: see below
+./scripts/setup_dev_native.sh      # the native host: see below
 ./narwhal3d.sh                     # launch the app
+./scripts/bootstrap_dev_linux.sh   # gate only: pinned CPython 3.13 runtime + rhino3dm wheels
+./scripts/setup_dev_native.sh --gate   # gate only: the components run_tests.sh qualifies
 ./run_tests.sh                     # full gate: recent runs about 3 hours; GUI needs a display
 ```
 
 `setup_dev_native.sh` downloads only hash-pinned inputs (`packaging/linux-x86_64-dev.lock.json`)
-and stages everything in gitignored paths:
+and stages everything in gitignored paths. With `--gate` it also builds:
 
-- CPython 3.13.13 headers (`tools/cpython-3.13-include`), configured from the python.org source;
-- the patched application runtime (`tools/blender-patched`), extracted from the pinned published
-  AppImage, so GUI suites behave like the released app;
-- the pinned OCCT source (`vendor/occt-src`) and the Rust geometry core;
-- the Rust cores, the application core, the UI core and the automation library;
+- CPython 3.13.13 headers (`tools/cpython-3.13-include`), configured from the python.org source,
+  for the document observer extension only;
+- the pinned OCCT source (`vendor/occt-src`), the patched kernel and the Rust geometry core;
+- the Rust cores, the Library helper, the application core, the UI core and the automation library;
 - the verified selection core (`artifacts/selection-core`), without which `run_tests.sh` skips
   the selection-core suites;
 - the qualified document observer (`artifacts/document-observer`);
-- the exact-save helper (`artifacts/brep-writer`) and a Pillow environment for icon tests.
+- the exact-save helper (`artifacts/brep-writer`).
 
 It ends by running the application's own native startup checks. It is safe to re-run; finished
 steps are skipped. `run_tests.sh` and `narwhal3d.sh` find all of these without extra variables.
