@@ -39,6 +39,7 @@ pub(super) enum Kind {
     DeleteSubCrv,
     CrvSeam,
     JoinCopy,
+    FillMeshHoles,
     Radius,
     Diameter,
     Distribute,
@@ -63,6 +64,7 @@ const NAMES: [(&str, Kind); 17] = [
     ("DeleteSubCrv", Kind::DeleteSubCrv),
     ("CrvSeam", Kind::CrvSeam),
     ("JoinCopy", Kind::JoinCopy),
+    ("FillMeshHoles", Kind::FillMeshHoles),
     ("Radius", Kind::Radius),
     ("Diameter", Kind::Diameter),
     ("Distribute", Kind::Distribute),
@@ -118,6 +120,8 @@ pub(super) struct Running {
     asking_spacing: bool,
     dir_pick: bool,
     evaluate: EvaluateOptions,
+    /// FillMeshHoles `KeepOriginal`.
+    keep_original: bool,
     /// Dir's session.
     dir: Option<Box<super::dir::Session>>,
     /// CrvSeam: the closed curves being adjusted (empty: at the object step), and the
@@ -546,6 +550,7 @@ impl Kind {
                 ),
             ],
             Kind::EvaluatePt => vec!["Label=Off".into()],
+            Kind::FillMeshHoles => vec![format!("KeepOriginal={}", yn(r.keep_original))],
             Kind::Distribute if r.asking_spacing || r.dir_pick => Vec::new(),
             Kind::Dir => r.dir.as_ref().map(|d| d.options()).unwrap_or_default(),
             k if k.is_affine() => r.xf.as_ref().map(|s| s.options(k)).unwrap_or_default(),
@@ -641,6 +646,8 @@ impl Kind {
             }
             Kind::CrvSeam => "Select closed curves to adjust seam:",
             Kind::JoinCopy => "Select objects to join:",
+            // NEW (OURS prompt, #1225).
+            Kind::FillMeshHoles => "Select meshes to fill:",
             Kind::Radius | Kind::Diameter if r.select_curve && r.limit.is_none() => "Select curve:",
             Kind::Radius => "Select point on curve for radius measurement. Press Enter when done:",
             Kind::Diameter => {
@@ -770,6 +777,7 @@ impl App {
             asking_spacing: false,
             dir_pick: false,
             evaluate: self.evaluate_options,
+            keep_original: false,
             dir: (kind == Kind::Dir).then(Box::default),
             seams: Vec::new(),
             seam_last: 0,
@@ -786,6 +794,9 @@ impl App {
             Kind::CrvSeam if !ids.is_empty() => {
                 self.crv_tool = Some(r);
                 return Some(self.crv_seam_begin(&ids));
+            }
+            Kind::FillMeshHoles if !ids.is_empty() => {
+                return Some(self.fill_mesh_holes(&ids, false))
             }
             k if k.picks_on_curve() && !ids.is_empty() => r.first = Some(ids[0]),
             Kind::ExtractSubCrv | Kind::DeleteSubCrv if !ids.is_empty() => {
@@ -1090,6 +1101,10 @@ impl App {
                 self.crv_tool = None;
                 self.join_copy(&ids)
             }
+            Kind::FillMeshHoles => {
+                let keep = r.keep_original;
+                self.fill_mesh_holes(&ids, keep)
+            }
             Kind::MatchCrvDir if r.first.is_none() => {
                 r.first = Some(ids[0]);
                 self.scene.selected.clear();
@@ -1269,6 +1284,16 @@ impl App {
                             "CloseWideGapsWithLine must be Yes or No".into(),
                             false,
                         )
+                    }
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::FillMeshHoles, "KeepOriginal") => {
+                match yes(value, r.keep_original) {
+                    Some(b) => r.keep_original = b,
+                    None => {
+                        return self.curve_tool_say("KeepOriginal must be Yes or No".into(), false)
                     }
                 }
                 self.ask_curve_tool();

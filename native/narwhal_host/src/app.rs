@@ -52,6 +52,7 @@ mod boolean_bg;
 mod boolean_bg_tests;
 #[cfg(all(test, feature = "exact"))]
 mod exact_bg_tests;
+mod fillholes;
 mod frame_boxes;
 mod help_options;
 mod insert;
@@ -969,6 +970,7 @@ pub const HOST_RUN_COMMANDS: [&str; 137] = [
     "DeleteSubCrv",
     "CrvSeam",
     "JoinCopy",
+    "FillMeshHoles",
     "Radius",
     "Diameter",
     "Distribute",
@@ -1148,6 +1150,7 @@ pub const HOST_DISPATCH_KEYS: [&str; 148] = [
     "extractcontrolpolygon",
     "extractpt",
     "extractsubcrv",
+    "fillmeshholes",
     "flip",
     "group",
     "gumball",
