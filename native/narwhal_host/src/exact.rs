@@ -105,6 +105,7 @@ pub fn tessellate(id: &str, source: &Source, units_per_pixel: f64) -> Result<Dis
 #[cfg(feature = "exact")]
 pub fn replay(json: &str) -> Result<Vec<u8>, String> {
     if crate::supervised::needs_supervision(json) {
+        count_measure();
         return crate::supervised::replay(json);
     }
     replay_flags(json, 0)
@@ -114,6 +115,7 @@ pub fn replay(json: &str) -> Result<Vec<u8>, String> {
 /// `REPLAY_FLAG_SUPERVISED`; nothing else may).
 #[cfg(feature = "exact")]
 pub fn replay_flags(json: &str, flags: u32) -> Result<Vec<u8>, String> {
+    count_measure();
     extern "C" {
         fn narwhal_geometry_core_recipe_replay_v1(
             input: *const u8,
@@ -194,6 +196,16 @@ pub fn bevel_edge_targets(query: &str) -> Result<serde_json::Value, String> {
 /// (homogeneous CVs, `order + count - 2` knots). What object snaps use on solids.
 #[cfg(feature = "exact")]
 pub fn edge_curves(source: &Source) -> Result<Vec<crate::document::NurbsCurve>, String> {
+    let bytes = match source {
+        Source::Recipe(json) => replay(json)?,
+        Source::Master(b) => b.clone(),
+    };
+    edge_curves_of(&bytes)
+}
+
+/// [`edge_curves`] of exact BinTools bytes.
+#[cfg(feature = "exact")]
+pub fn edge_curves_of(bytes: &[u8]) -> Result<Vec<crate::document::NurbsCurve>, String> {
     count_tessellation();
     extern "C" {
         fn narwhal_geometry_core_edge_curves_v1(
@@ -203,10 +215,6 @@ pub fn edge_curves(source: &Source) -> Result<Vec<crate::document::NurbsCurve>, 
             capacity: usize,
         ) -> i64;
     }
-    let bytes = match source {
-        Source::Recipe(json) => replay(json)?,
-        Source::Master(b) => b.clone(),
-    };
     let call = |out: *mut u8, cap: usize| unsafe {
         narwhal_geometry_core_edge_curves_v1(bytes.as_ptr(), bytes.len(), out, cap)
     };
@@ -261,13 +269,21 @@ pub static BOUNDS_MEASURED: std::sync::atomic::AtomicUsize = std::sync::atomic::
 
 /// A solid's exact bounds ([`measure_bounds`]), cached per source.
 pub fn tight_bounds(source: &Source) -> Result<(P3, P3), String> {
+    cached_bounds(source, || measure_bounds(source))
+}
+
+/// [`tight_bounds`]' cache: `measure` runs only for a source not seen yet.
+fn cached_bounds(
+    source: &Source,
+    measure: impl FnOnce() -> Result<(P3, P3), String>,
+) -> Result<(P3, P3), String> {
     let mut lock = BOUNDS.lock().unwrap_or_else(|e| e.into_inner());
     let map = lock.get_or_insert_with(HashMap::new);
     if let Some(b) = map.get(source) {
         return Ok(*b);
     }
     drop(lock);
-    let b = measure_bounds(source)?;
+    let b = measure()?;
     let mut lock = BOUNDS.lock().unwrap_or_else(|e| e.into_inner());
     let map = lock.get_or_insert_with(HashMap::new);
     if map.len() >= BOUNDS_CACHE_LIMIT {
@@ -279,6 +295,17 @@ pub fn tight_bounds(source: &Source) -> Result<(P3, P3), String> {
 
 #[cfg(feature = "exact")]
 fn measure_bounds(source: &Source) -> Result<(P3, P3), String> {
+    let bytes = match source {
+        Source::Recipe(json) => replay(json)?,
+        Source::Master(b) => b.clone(),
+    };
+    bounds_of(&bytes)
+}
+
+/// The exact tight bounds of BinTools bytes ([`tight_bounds`] without its cache).
+#[cfg(feature = "exact")]
+fn bounds_of(bytes: &[u8]) -> Result<(P3, P3), String> {
+    count_measure();
     BOUNDS_MEASURED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     extern "C" {
         fn narwhal_geometry_core_tight_bbox_v1(
@@ -288,10 +315,6 @@ fn measure_bounds(source: &Source) -> Result<(P3, P3), String> {
             out: *mut f64,
         ) -> i64;
     }
-    let bytes = match source {
-        Source::Recipe(json) => replay(json)?,
-        Source::Master(b) => b.clone(),
-    };
     let mut b = [0f64; 6];
     let status = unsafe {
         narwhal_geometry_core_tight_bbox_v1(bytes.as_ptr(), bytes.len(), 0, b.as_mut_ptr())
@@ -304,6 +327,16 @@ fn measure_bounds(source: &Source) -> Result<(P3, P3), String> {
 
 #[cfg(not(feature = "exact"))]
 fn measure_bounds(_source: &Source) -> Result<(P3, P3), String> {
+    Err("exact solids need the exact build".into())
+}
+
+#[cfg(not(feature = "exact"))]
+fn bounds_of(_: &[u8]) -> Result<(P3, P3), String> {
+    Err("exact solids need the exact build".into())
+}
+
+#[cfg(not(feature = "exact"))]
+pub fn edge_curves_of(_: &[u8]) -> Result<Vec<crate::document::NurbsCurve>, String> {
     Err("exact solids need the exact build".into())
 }
 
@@ -618,10 +651,128 @@ pub fn tessellate(_id: &str, _source: &Source, _units_per_pixel: f64) -> Result<
 
 thread_local! {
     static TESSELLATIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static MEASURES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 fn count_tessellation() {
     TESSELLATIONS.with(|c| c.set(c.get() + 1));
+}
+
+#[cfg_attr(not(feature = "exact"), allow(dead_code))]
+fn count_measure() {
+    MEASURES.with(|c| c.set(c.get() + 1));
+}
+
+/// How many exact OCCT measurements of a solid (tight bounds, a master transformed in
+/// OCCT, a topology inspection, a recipe replay) ran on THIS thread: the regression
+/// check that a selection change measures nothing on the UI thread.
+pub fn measures_on_this_thread() -> u64 {
+    MEASURES.with(|c| c.get())
+}
+
+/// A solid's exact facts the UI reads on every selection change (OURS: kept with its
+/// edge curves, made once per source wherever the edges are -- on the display worker in
+/// a live session -- so selecting never measures on the UI thread). MEASURED kk: two
+/// copies cost ~0.55 s of OCCT transforms + bounds per `sync` for the gumball box and
+/// ~0.12 s of topology inspection for Properties.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Facts {
+    /// Exact edge curves (object snaps); empty when they could not be read.
+    pub curves: Vec<crate::document::NurbsCurve>,
+    /// [`tight_bounds`] in world coordinates.
+    pub bounds: Option<(P3, P3)>,
+    /// [`inspect_brep`] of the exact shape, or why it could not be inspected.
+    pub topology: Result<Inspection, String>,
+}
+
+impl Facts {
+    /// Nothing known (a member whose facts were dropped meanwhile).
+    pub fn unknown() -> Facts {
+        Facts {
+            curves: Vec::new(),
+            bounds: None,
+            topology: Err("not measured".into()),
+        }
+    }
+}
+
+impl Default for Inspection {
+    fn default() -> Self {
+        Inspection {
+            struct_size: std::mem::size_of::<Inspection>() as u32,
+            abi_version: 1,
+            valid: 0,
+            airtight: 0,
+            face_count: 0,
+            edge_count: 0,
+            vertex_count: 0,
+            volume: 0.0,
+            kinds: [0; 11],
+        }
+    }
+}
+
+/// Measures [`Facts`] (for the thread that keeps them: the display worker, or the UI
+/// thread only where displays are made synchronously).
+pub fn solid_facts(source: &Source) -> Facts {
+    // One replay of a recipe serves all three (MEASURED kk union: ~0.7 s per replay).
+    let bytes = match brep_bytes(source) {
+        Ok(b) => b,
+        Err(e) => {
+            return Facts {
+                curves: Vec::new(),
+                bounds: tight_bounds(source).ok(),
+                topology: Err(e),
+            }
+        }
+    };
+    let curves = edge_curves_of(&bytes).unwrap_or_default();
+    let bounds = cached_bounds(source, || bounds_of(&bytes)).ok();
+    let topology = inspect_brep(&bytes);
+    Facts {
+        curves,
+        bounds,
+        topology,
+    }
+}
+
+/// geometry_core `inspect_brep` counts of one exact shape.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Inspection {
+    struct_size: u32,
+    abi_version: u32,
+    pub valid: u32,
+    pub airtight: u32,
+    pub face_count: u64,
+    pub edge_count: u64,
+    pub vertex_count: u64,
+    pub volume: f64,
+    /// Faces per surface type: plane, cylinder, cone, sphere, torus, bezier, bspline,
+    /// revolution, extrusion, offset, other.
+    pub kinds: [u64; 11],
+}
+
+#[cfg(feature = "exact")]
+extern "C" {
+    fn narwhal_geometry_core_inspect_brep(p: *const u8, n: usize, out: *mut Inspection) -> i32;
+}
+
+/// OCCT topology inspection of BinTools bytes.
+#[cfg(feature = "exact")]
+pub fn inspect_brep(bytes: &[u8]) -> Result<Inspection, String> {
+    count_measure();
+    let mut i = Inspection::default();
+    let status = unsafe { narwhal_geometry_core_inspect_brep(bytes.as_ptr(), bytes.len(), &mut i) };
+    if status != 0 {
+        return Err(format!("Shell: BRep inspection failed ({status})"));
+    }
+    Ok(i)
+}
+
+#[cfg(not(feature = "exact"))]
+pub fn inspect_brep(_: &[u8]) -> Result<Inspection, String> {
+    Err("exact solids need the exact build".into())
 }
 
 /// How many exact OCCT display tessellations / edge-curve reads ran on THIS thread (the
@@ -637,8 +788,8 @@ pub fn tessellations_on_this_thread() -> u64 {
 #[derive(Clone, Debug, Default)]
 pub struct Prepared {
     units_per_pixel: f64,
-    solids: Vec<(Source, Shown, Arc<Vec<crate::document::NurbsCurve>>)>,
-    members: Vec<(Source, Shown, Arc<Vec<crate::document::NurbsCurve>>)>,
+    solids: Vec<(Source, Shown, Arc<Facts>)>,
+    members: Vec<(Source, Shown, Arc<Facts>)>,
 }
 
 impl Prepared {
@@ -652,14 +803,14 @@ impl Prepared {
         for o in &doc.objects {
             match &o.geometry {
                 Geometry::Solid(source) => {
-                    let edges = Arc::new(edge_curves(source).unwrap_or_default());
+                    let edges = Arc::new(solid_facts(source));
                     let d = tessellate(&o.id_string(), source, units_per_pixel).map(Arc::new);
                     p.solids.push((source.clone(), d, edges));
                 }
                 Geometry::Instance(parts) => {
                     for (g, _) in parts {
                         let Geometry::Solid(source) = g else { continue };
-                        let edges = Arc::new(edge_curves(source).unwrap_or_default());
+                        let edges = Arc::new(solid_facts(source));
                         let id = format!("{}-member", o.id_string());
                         let d = tessellate(&id, source, units_per_pixel).map(Arc::new);
                         p.members.push((source.clone(), d, edges));
@@ -698,7 +849,7 @@ struct Done {
     units_per_pixel: f64,
     generation: u64,
     display: Shown,
-    edges: Option<Arc<Vec<crate::document::NurbsCurve>>>,
+    edges: Option<Arc<Facts>>,
 }
 
 static NEXT_JOB: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -729,9 +880,7 @@ impl Worker {
                     if current != Some(job.generation) {
                         continue;
                     }
-                    let edges = job
-                        .edges
-                        .then(|| Arc::new(edge_curves(&job.source).unwrap_or_default()));
+                    let edges = job.edges.then(|| Arc::new(solid_facts(&job.source)));
                     let display =
                         tessellate(&job.name, &job.source, job.units_per_pixel).map(Arc::new);
                     let d = Done {
@@ -759,10 +908,10 @@ pub struct Cache {
     /// Per object: the source and scale (`f64` bits) its display was made from.
     map: HashMap<[u8; 16], (Source, Shown, u64)>,
     /// Exact edge curves per solid (for object snaps); kept across view-scale changes.
-    edges: HashMap<[u8; 16], (Source, Arc<Vec<crate::document::NurbsCurve>>)>,
+    edges: HashMap<[u8; 16], (Source, Arc<Facts>)>,
     /// Exact solids that are block-instance members (already carried by the instance
     /// placement), keyed by their exact source: display, exact edge curves, scale bits.
-    members: HashMap<Source, (Shown, Arc<Vec<crate::document::NurbsCurve>>, u64)>,
+    members: HashMap<Source, (Shown, Arc<Facts>, u64)>,
     /// Worker-tessellated displays for the next update ([`Cache::prefill`]).
     prepared: Option<Prepared>,
     /// Background jobs in flight: the source, scale bits and generation each will fill.
@@ -786,11 +935,7 @@ impl Cache {
         self.prepared = Some(p);
     }
 
-    fn take_prepared(
-        &mut self,
-        member: bool,
-        source: &Source,
-    ) -> Option<(Shown, Arc<Vec<crate::document::NurbsCurve>>)> {
+    fn take_prepared(&mut self, member: bool, source: &Source) -> Option<(Shown, Arc<Facts>)> {
         let p = self.prepared.as_mut()?;
         if p.units_per_pixel.to_bits() != self.units_per_pixel.to_bits() {
             return None;
@@ -805,16 +950,25 @@ impl Cache {
         Some((d, e))
     }
 
+    /// The exact [`Facts`] of object `id` while they were made from `source` (`None`:
+    /// not made yet, or made for another source -- a display still being prepared).
+    pub fn facts(&self, id: &[u8; 16], source: &Source) -> Option<&Facts> {
+        self.edges
+            .get(id)
+            .filter(|(s, _)| s == source)
+            .map(|(_, f)| f.as_ref())
+    }
+
     /// A solid's exact edge curves (empty when they could not be read).
     pub fn edges(&self, id: &[u8; 16]) -> &[crate::document::NurbsCurve] {
-        self.edges.get(id).map_or(&[], |(_, e)| e.as_slice())
+        self.edges.get(id).map_or(&[], |(_, e)| e.curves.as_slice())
     }
 
     /// An instance member solid's exact edge curves (empty when unknown).
     pub fn member_edges(&self, source: &Source) -> &[crate::document::NurbsCurve] {
         self.members
             .get(source)
-            .map_or(&[], |(_, e, _)| e.as_slice())
+            .map_or(&[], |(_, e, _)| e.curves.as_slice())
     }
 
     /// An instance member solid's display.
@@ -932,7 +1086,7 @@ impl Cache {
                     }
                     let edges = match self.members.get(source) {
                         Some((_, e, _)) => e.clone(),
-                        None => Arc::new(edge_curves(source).unwrap_or_default()),
+                        None => Arc::new(solid_facts(source)),
                     };
                     let display = tessellate(&id, source, self.units_per_pixel).map(Arc::new);
                     self.members.insert(source.clone(), (display, edges, bits));
@@ -964,8 +1118,8 @@ impl Cache {
                 continue;
             }
             if stale_edges {
-                let e = edge_curves(source).unwrap_or_default();
-                self.edges.insert(o.id, (source.clone(), Arc::new(e)));
+                self.edges
+                    .insert(o.id, (source.clone(), Arc::new(solid_facts(source))));
             }
             let display = tessellate(&o.id_string(), source, self.units_per_pixel).map(Arc::new);
             self.map.insert(o.id, (source.clone(), display, bits));
@@ -1013,7 +1167,7 @@ impl Cache {
                     let edges = d
                         .edges
                         .or_else(|| self.members.get(&source).map(|(_, e, _)| e.clone()))
-                        .unwrap_or_default();
+                        .unwrap_or_else(|| Arc::new(Facts::unknown()));
                     self.members.insert(source, (d.display, edges, bits));
                 }
             }
@@ -1142,6 +1296,7 @@ pub fn boolean(op: &str, operands: &[&Source]) -> Result<Source, String> {
 /// gp_GTrsf to exact B-spline faces), as BinTools at the document's default format.
 #[cfg(feature = "exact")]
 pub fn transform_master(bytes: &[u8], m: &[f64; 16]) -> Result<Vec<u8>, String> {
+    count_measure();
     extern "C" {
         fn narwhal_geometry_core_transform_brep_v1(
             input: *const u8,

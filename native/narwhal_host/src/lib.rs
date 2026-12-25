@@ -18,6 +18,8 @@ pub mod commands;
 pub mod document;
 pub mod edit;
 pub mod exact;
+#[cfg(all(test, feature = "exact"))]
+mod exact_bg_tests;
 pub mod file_entry;
 pub mod geom;
 pub mod gumball;
@@ -41,8 +43,6 @@ pub mod tess;
 pub mod ui;
 pub mod view_cube;
 pub mod viewchrome;
-#[cfg(all(test, feature = "exact"))]
-mod exact_bg_tests;
 
 use camera::Camera;
 use document::Document;
@@ -586,6 +586,11 @@ impl Scene {
             self.exact_worker = Some(exact::Worker::spawn()?);
         }
         Ok(())
+    }
+
+    /// Exact displays (and their facts) are made on a worker ([`Scene::tessellate_in_background`]).
+    pub fn exact_in_background(&self) -> bool {
+        self.exact_worker.is_some()
     }
 
     /// Background exact displays are still being prepared.

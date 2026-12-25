@@ -20,6 +20,18 @@ pub(super) enum Choice {
     PrintWidth(u8, f64),
 }
 
+/// What the display worker already knows of a selected solid (no UI-thread OCCT).
+#[derive(Clone, Copy)]
+pub(super) enum Known<'a> {
+    /// Its exact facts, made from the shape [`hd::Document::exact_shape_of`] reads.
+    #[cfg_attr(not(feature = "exact"), allow(dead_code))]
+    Facts(&'a crate::exact::Facts),
+    /// A live session whose worker has not measured it yet: the rows wait for it.
+    Pending,
+    /// Nothing kept: measured here, as before.
+    Unknown,
+}
+
 const WIDTHS: [f64; 9] = [0.13, 0.18, 0.25, 0.35, 0.5, 0.7, 1.0, 1.4, 2.0];
 
 fn source_label(source: u8, own: &str) -> String {
@@ -72,6 +84,7 @@ fn geometry_rows(
     id: hd::Id,
     o: &hd::Object,
     w: &hd::WhatReport,
+    known: Known,
 ) -> Vec<(String, String)> {
     let f = &w.facts;
     let yes = |b: bool| if b { "yes" } else { "no" }.to_string();
@@ -164,7 +177,7 @@ fn geometry_rows(
             ("Closed".into(), yes(f.closed[0])),
         ],
         2..=4 => {
-            let mut rows = solid_rows(d, id, o, f.kind == 4);
+            let mut rows = solid_rows(d, id, o, f.kind == 4, known);
             if let Some(e) = &f.extrusion {
                 let caps = match (e.capped_top, e.capped_bottom) {
                     (true, true) => "start and end capped",
@@ -242,6 +255,7 @@ fn solid_rows(
     id: hd::Id,
     o: &hd::Object,
     extrusion: bool,
+    known: Known,
 ) -> Vec<(String, String)> {
     let source = if o.master.is_some() {
         "analytic master (OCCT)"
@@ -263,11 +277,19 @@ fn solid_rows(
             ("Representation".into(), describe(o).into()),
         ];
     }
-    let i = match d
-        .exact_shape_of(id)
-        .map_err(|e| e.message().to_string())
-        .and_then(|b| super::effects_surfaces::inspect_brep(&b))
-    {
+    let measured = match known {
+        // The worker inspected the very shape exact_shape_of returns: the master, or a
+        // recipe that rebuilds it byte-identically (display_of).
+        Known::Facts(f) if o.master.is_some() => f.topology.clone(),
+        Known::Pending if o.master.is_some() => {
+            return vec![("Details".into(), "measuring...".into())];
+        }
+        _ => d
+            .exact_shape_of(id)
+            .map_err(|e| e.message().to_string())
+            .and_then(|b| super::effects_surfaces::inspect_brep(&b)),
+    };
+    let i = match measured {
         Ok(i) => i,
         Err(e) => return vec![("Details".into(), format!("unavailable: {e}"))],
     };
@@ -333,7 +355,13 @@ fn solid_rows(
 }
 
 #[cfg(not(feature = "exact"))]
-fn solid_rows(_: &hd::Document, _: hd::Id, o: &hd::Object, _: bool) -> Vec<(String, String)> {
+fn solid_rows(
+    _: &hd::Document,
+    _: hd::Id,
+    o: &hd::Object,
+    _: bool,
+    _: Known,
+) -> Vec<(String, String)> {
     vec![
         ("Type".into(), "polysurface".into()),
         (
@@ -387,6 +415,29 @@ impl App {
             return;
         }
         self.selection_rows_key = Some(rows_key);
+        // The selected exact solids' sources, for the facts the display worker keeps.
+        let wanted: std::collections::HashSet<[u8; 16]> = ids.iter().map(|i| i.0).collect();
+        let sources: std::collections::HashMap<[u8; 16], &crate::exact::Source> = self
+            .scene
+            .doc
+            .objects
+            .iter()
+            .filter(|o| wanted.contains(&o.id))
+            .filter_map(|o| match &o.geometry {
+                crate::document::Geometry::Solid(s) => Some((o.id, s)),
+                _ => None,
+            })
+            .collect();
+        let exact = &self.scene.exact;
+        let background = self.scene.exact_in_background();
+        let known = |id: hd::Id| match sources.get(&id.0) {
+            Some(s) => match exact.facts(&id.0, s) {
+                Some(f) => Known::Facts(f),
+                None if background => Known::Pending,
+                None => Known::Unknown,
+            },
+            None => Known::Unknown,
+        };
         self.hud.chrome_state.document_info = format!(
             "Document: {} objects, units {}",
             d.object_ids().len(),
@@ -422,7 +473,7 @@ impl App {
                 let report = d.what(*id).ok();
                 let geometry = report
                     .as_ref()
-                    .map(|w| geometry_rows(d, *id, o, w))
+                    .map(|w| geometry_rows(d, *id, o, w, known(*id)))
                     .unwrap_or_default();
                 let type_name = geometry
                     .iter()

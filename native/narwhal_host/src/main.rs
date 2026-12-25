@@ -852,6 +852,7 @@ mod window {
             self.apply(c);
             // Exact displays tessellated off this thread swap in as they arrive.
             if self.app.scene.poll_exact() {
+                self.app.exact_arrived();
                 self.apply(Changed {
                     redraw: true,
                     geometry: false,

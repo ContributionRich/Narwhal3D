@@ -49,8 +49,6 @@ mod input;
 pub use input::{DividerDrag, PointerShape, DIVIDER_GRAB_PX, MIN_VIEW_PX};
 mod help_options;
 mod insert;
-#[cfg(test)]
-mod snap_cache_tests;
 mod intersect;
 mod layercmds;
 mod layers_edit;
@@ -66,8 +64,12 @@ mod print_out;
 mod project;
 mod selcmds;
 mod select_first;
+#[cfg(all(test, feature = "exact"))]
+mod selection_measure_tests;
 mod session_prompt;
 mod setcmds;
+#[cfg(test)]
+mod snap_cache_tests;
 mod status_menus;
 mod tracecmd;
 mod viewcmds;
@@ -5575,6 +5577,15 @@ impl App {
         })
     }
 
+    /// Exact displays (and their facts) arrived from the display worker: a selection
+    /// that waited for them (Properties rows, the gumball box) is shown again.
+    pub fn exact_arrived(&mut self) {
+        if !self.scene.selected.is_empty() {
+            self.selection_rows_key = None;
+            self.sync();
+        }
+    }
+
     /// A brep's IsSolid from its exact master's `airtight` (None: no master).
     fn brep_airtight(&self, id: &[u8; 16]) -> Option<bool> {
         let d = &self.history.authority.as_ref()?.doc;
@@ -6580,6 +6591,23 @@ impl App {
             .iter()
             .filter_map(|&k| self.scene.doc.objects.get(k as usize))
             .filter_map(|o| {
+                // An exact solid in a world-axis frame: the display worker's exact world box
+                // (no OCCT here; MEASURED kk: a transform + bounds per solid per view per
+                // `sync` froze SelAll ~0.55 s), else its cached exact bounds.
+                if let Geometry::Solid(s) = &o.geometry {
+                    if let Some(rows) =
+                        axes.map_or(Some(IDENTITY_ROWS), |ax| signed_permutation(&ax))
+                    {
+                        let world = match self.scene.exact.facts(&o.id, s) {
+                            Some(f) => f.bounds,
+                            // A live session: shown when the display worker has it
+                            // ([`App::exact_arrived`]), never measured here.
+                            None if self.scene.exact_in_background() => None,
+                            None => crate::exact::tight_bounds(s).ok(),
+                        };
+                        return world.map(|b| permuted_box(b, rows));
+                    }
+                }
                 let in_frame = match axes {
                     None => geom::bounds(&o.geometry),
                     Some(ax) => {
@@ -7934,8 +7962,15 @@ impl App {
                 .all(|&k| match doc.objects.get(k as usize) {
                     Some(o) => match &o.geometry {
                         Geometry::Curve(_) => true,
-                        Geometry::Solid(_) => {
-                            effects_surfaces::is_one_face_surface(doc, &o.id_string())
+                        Geometry::Solid(s) => {
+                            // A live session counts faces on the display worker only (an
+                            // unmeasured solid shows no Extrude dots until it arrives).
+                            let known = match self.scene.exact.facts(&o.id, s) {
+                                Some(f) => Some(f.topology.as_ref().ok().map(|i| i.face_count)),
+                                None if self.scene.exact_in_background() => Some(None),
+                                None => None,
+                            };
+                            effects_surfaces::is_one_face_surface(doc, &o.id_string(), known)
                         }
                         _ => false,
                     },
@@ -18443,3 +18478,44 @@ mod intake_cancel_tests;
 #[cfg(test)]
 #[path = "app/prompt_leak_tests.rs"]
 mod prompt_leak_tests;
+
+/// Per frame row: the world axis it reads and its sign.
+type AxisRows = [(usize, f64); 3];
+const IDENTITY_ROWS: AxisRows = [(0, 1.0), (1, 1.0), (2, 1.0)];
+
+/// Frame rows (world -> frame) that are a signed permutation of the world axes (every
+/// entry exactly 0 or +-1): the world CPlanes and views. `None` for any other turn.
+fn signed_permutation(ax: &[P3; 3]) -> Option<AxisRows> {
+    let mut rows = IDENTITY_ROWS;
+    let mut used = [false; 3];
+    for (r, row) in ax.iter().enumerate() {
+        let mut hit = None;
+        for (c, &v) in row.iter().enumerate() {
+            if v == 0.0 {
+                continue;
+            }
+            if hit.is_some() || v.abs() != 1.0 || used[c] {
+                return None;
+            }
+            hit = Some((c, v));
+        }
+        let (c, v) = hit?;
+        used[c] = true;
+        rows[r] = (c, v);
+    }
+    Some(rows)
+}
+
+/// A world box in a signed-permutation frame: exact (only copies and negations).
+fn permuted_box((lo, hi): (P3, P3), rows: AxisRows) -> (P3, P3) {
+    let pick = |r: usize| {
+        let (c, s) = rows[r];
+        if s > 0.0 {
+            (lo[c], hi[c])
+        } else {
+            (-hi[c], -lo[c])
+        }
+    };
+    let (a, b, c) = (pick(0), pick(1), pick(2));
+    ([a.0, b.0, c.0], [a.1, b.1, c.1])
+}

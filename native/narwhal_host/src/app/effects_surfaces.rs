@@ -1008,41 +1008,10 @@ fn face_normal(a: &Value) -> Option<P3> {
     (l > 1e-12).then(|| n.map(|v| v / l))
 }
 
+/// geometry_core's ABI-1 inspection record (`NarwhalBrepInspectionV1`), shared with
+/// the display worker ([`crate::exact::Facts`]).
 #[cfg(feature = "exact")]
-/// geometry_core's ABI-1 inspection record (`NarwhalBrepInspectionV1`).
-#[repr(C)]
-#[derive(Default, Debug)]
-pub(super) struct Inspection {
-    struct_size: u32,
-    abi_version: u32,
-    valid: u32,
-    pub(super) airtight: u32,
-    pub(super) face_count: u64,
-    pub(super) edge_count: u64,
-    pub(super) vertex_count: u64,
-    volume: f64,
-    /// Faces per surface type: plane, cylinder, cone, sphere, torus, bezier, bspline,
-    /// revolution, extrusion, offset, other.
-    pub(super) kinds: [u64; 11],
-}
-#[cfg(feature = "exact")]
-extern "C" {
-    fn narwhal_geometry_core_inspect_brep(p: *const u8, n: usize, out: *mut Inspection) -> i32;
-}
-
-#[cfg(feature = "exact")]
-pub(super) fn inspect_brep(bytes: &[u8]) -> Result<Inspection, String> {
-    let mut i = Inspection {
-        struct_size: std::mem::size_of::<Inspection>() as u32,
-        abi_version: 1,
-        ..Default::default()
-    };
-    let status = unsafe { narwhal_geometry_core_inspect_brep(bytes.as_ptr(), bytes.len(), &mut i) };
-    if status != 0 {
-        return Err(format!("Shell: BRep inspection failed ({status})"));
-    }
-    Ok(i)
-}
+pub(super) use crate::exact::inspect_brep;
 
 #[cfg(all(test, feature = "exact"))]
 mod tests {
@@ -1050,7 +1019,8 @@ mod tests {
     use crate::app::App;
     use crate::document::Geometry;
 
-    use super::{inspect_brep, Inspection};
+    use super::inspect_brep;
+    use crate::exact::Inspection;
 
     /// The last object's recipe and its OCCT inspection.
     fn last_solid(a: &App) -> (serde_json::Value, Inspection) {
@@ -1756,9 +1726,12 @@ mod tests {
 
 /// Whether `name` is a one-face surface the Gumball's extrude dots can extrude
 /// (MEASURED ui.py `_extrude_handle_available`: curves and one-face surfaces).
-pub(super) fn is_one_face_surface(doc: &Document, name: &str) -> bool {
-    recipe_named(doc, name)
-        .is_ok_and(|a| face_normal(&a).is_some() || exact_face_count(&a) == Some(1))
+/// `known`: the face count the display worker already measured for this very solid
+/// (`Some(None)`: it could not be counted), so the UI thread does not replay and inspect.
+pub(super) fn is_one_face_surface(doc: &Document, name: &str, known: Option<Option<u64>>) -> bool {
+    recipe_named(doc, name).is_ok_and(|a| {
+        face_normal(&a).is_some() || known.unwrap_or_else(|| exact_face_count(&a)) == Some(1)
+    })
 }
 
 /// A surface operand's recipe and its exact plane normal (None: not one planar face).
