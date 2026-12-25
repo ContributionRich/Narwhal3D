@@ -41,6 +41,8 @@ pub mod tess;
 pub mod ui;
 pub mod view_cube;
 pub mod viewchrome;
+#[cfg(all(test, feature = "exact"))]
+mod exact_bg_tests;
 
 use camera::Camera;
 use document::Document;
@@ -94,6 +96,8 @@ pub struct Scene {
     /// the preview yellow.
     pub preview_colored: bool,
     wire_ppu: f64,
+    /// Tessellates exact solids off the event loop ([`Scene::tessellate_in_background`]).
+    exact_worker: Option<exact::Worker>,
 }
 
 /// One viewport: its title and camera (whose `x0, y0, width, height` is its rect).
@@ -244,6 +248,7 @@ impl Scene {
             rects: layout::four(),
             exact,
             wire_ppu: 0.0,
+            exact_worker: None,
         };
         scene.layout_views();
         if let Some((lo, hi)) = framing_bounds(&scene.doc, &scene.shaded, &scene.wires) {
@@ -573,9 +578,54 @@ impl Scene {
         }
     }
 
+    /// From now on every exact-solid display tessellation (an edit's result, an Undo, a
+    /// view rescale) runs on a worker thread; the previous display draws until
+    /// [`Scene::poll_exact`] swaps the prepared one in. Display only.
+    pub fn tessellate_in_background(&mut self) -> Result<(), String> {
+        if self.exact_worker.is_none() {
+            self.exact_worker = Some(exact::Worker::spawn()?);
+        }
+        Ok(())
+    }
+
+    /// Background exact displays are still being prepared.
+    pub fn exact_busy(&self) -> bool {
+        self.exact_worker.is_some() && self.exact.busy()
+    }
+
+    /// Takes the exact displays the worker finished and rebuilds the shaded mesh and
+    /// wires from them (no exact tessellation here); true when the display changed.
+    pub fn poll_exact(&mut self) -> bool {
+        let Some(w) = &self.exact_worker else {
+            return false;
+        };
+        if !self.exact.poll(w) {
+            return false;
+        }
+        self.redisplay();
+        true
+    }
+
+    /// Waits (tests) for every background exact display, then rebuilds the display.
+    pub fn wait_exact(&mut self) {
+        if let Some(w) = &self.exact_worker {
+            if self.exact.wait(w) {
+                self.redisplay();
+            }
+        }
+    }
+
+    fn redisplay(&mut self) {
+        let ppu = self.wire_ppu;
+        self.shaded = tess::shade(&self.doc, &self.exact, crate::exact::TOLERANCE_PX / ppu);
+        self.wires = tess::wires(&self.doc, ppu, &self.exact);
+        self.upload_dirty = true;
+    }
+
     fn retessellate(&mut self) {
         let upp = self.exact_units_per_pixel();
-        self.exact.update(&self.doc, upp);
+        self.exact
+            .update_in(&self.doc, upp, self.exact_worker.as_ref());
         let ppu = self.wire_density();
         self.shaded = tess::shade(&self.doc, &self.exact, crate::exact::TOLERANCE_PX / ppu);
         self.wires = tess::wires(&self.doc, ppu, &self.exact);

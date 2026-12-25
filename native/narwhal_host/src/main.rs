@@ -850,6 +850,19 @@ mod window {
             // A Library insert placed on its worker is committed here (one Undo step).
             let c = self.app.library_jobs_poll();
             self.apply(c);
+            // Exact displays tessellated off this thread swap in as they arrive.
+            if self.app.scene.poll_exact() {
+                self.apply(Changed {
+                    redraw: true,
+                    geometry: false,
+                    upload: true,
+                });
+            }
+            if self.app.scene.exact_busy() {
+                el.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(
+                    Instant::now() + std::time::Duration::from_millis(16),
+                ));
+            }
             if self.app.library_animating() || self.app.library_inserting() {
                 // The hover fade steps at 1/60 s (ui_core HOVER_TICK_INTERVAL_S).
                 el.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(
@@ -1267,6 +1280,10 @@ mod window {
         if args.exit_after.is_none() {
             let settings = narwhal_host_document::autosave::AutosaveSettings::from_app();
             app.async_open = true;
+            // Edits, Undo and view rescales tessellate exact solids on a worker thread.
+            if let Err(e) = app.scene.tessellate_in_background() {
+                eprintln!("narwhal: {e}");
+            }
             app.queue_startup(narwhal_host::app::startup_jobs(file, &settings));
             app.autosave_settings = Some(settings);
             // D13: Save writes on a worker thread (today's save_queue.install).
