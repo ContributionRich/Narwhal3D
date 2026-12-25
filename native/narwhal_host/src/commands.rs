@@ -30,7 +30,7 @@ fn boolean(op: &'static str, names: Vec<String>, delete_input: bool) -> Effect {
     }
 }
 
-pub const NATIVE_HOST_COMMANDS: [CommandId; 80] = [
+pub const NATIVE_HOST_COMMANDS: [CommandId; 81] = [
     CommandId::Point,
     CommandId::Hide,
     CommandId::Lock,
@@ -111,6 +111,7 @@ pub const NATIVE_HOST_COMMANDS: [CommandId; 80] = [
     CommandId::Sweep2,
     CommandId::EvaluateUVPt,
     CommandId::MeshSphere,
+    CommandId::MeshBox,
 ];
 
 /// The named refusal for a catalog command the native host does not run yet.
@@ -201,6 +202,8 @@ pub enum Effect {
     /// MeshSphere (#1223): the validated centre, frame, radius and counts; the
     /// exact mesh is built by `MeshSphereRequest::mesh` as it is performed.
     MeshSphere(narwhal_command_core::mesh_sphere::MeshSphereRequest),
+    /// MeshBox (#1222): stored as the quad mesh `MeshBoxRequest::mesh` builds.
+    MeshBox(narwhal_command_core::mesh_box::MeshBoxRequest),
     Corner {
         chamfer: bool,
         request: narwhal_command_core::fillet::CornerRequest,
@@ -339,6 +342,7 @@ impl Runner {
         // catalog exposes them.
         catalog.register(Provider::Commands, "EvaluateUVPt");
         catalog.register(Provider::Commands, "MeshSphere");
+        catalog.register(Provider::Commands, "MeshBox");
         Self {
             catalog,
             active: None,
@@ -784,6 +788,7 @@ impl Runner {
                         bevel,
                     }),
                     Payload::CreateMeshSphere(request) => Some(Effect::MeshSphere(request)),
+                    Payload::CreateMeshBox(request) => Some(Effect::MeshBox(request)),
                     Payload::TranslateObjects(n, v) => Some(Effect::Move(n, v)),
                     Payload::CopyObjects(n, v) => Some(Effect::Copy(n, v)),
                     Payload::BooleanUnion {

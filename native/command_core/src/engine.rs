@@ -165,6 +165,8 @@ pub enum CommandId {
     MeshSphere = 94,
     /// #1207: a periodic curve as a clamped curve of the same shape.
     MakeNonPeriodic = 95,
+    /// #1222: a quad mesh box with typed face counts.
+    MeshBox = 97,
 }
 
 impl CommandId {
@@ -259,6 +261,7 @@ impl CommandId {
             91 => Some(Self::EvaluateUVPt),
             92 => Some(Self::Extrude),
             94 => Some(Self::MeshSphere),
+            97 => Some(Self::MeshBox),
             95 => Some(Self::MakeNonPeriodic),
             _ => None,
         }
@@ -1220,6 +1223,7 @@ impl CommandId {
             Self::Curvature => curvature::descriptor(false),
             Self::EvaluateUVPt => evaluate_uv_pt::descriptor(EvaluateUvPtOptions::default()),
             Self::MeshSphere => crate::mesh_sphere::descriptor(),
+            Self::MeshBox => crate::mesh_box::descriptor(),
         }
     }
 }
@@ -1279,6 +1283,7 @@ pub const RESERVED_COMMAND_IDS: &[(u32, &str)] = &[
     (81, "unassigned"),
     (82, "unassigned"),
     (83, "unassigned"),
+    (96, "MakePeriodic (#1288)"),
 ];
 
 /// Effect kinds reserved alongside [`RESERVED_COMMAND_IDS`]; no session emits one yet.
@@ -1294,6 +1299,7 @@ pub const RESERVED_EFFECT_KINDS: &[(u32, &str)] = &[
     (77, "unassigned"),
     (78, "unassigned"),
     (79, "unassigned"),
+    (92, "MakePeriodic (#1288)"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1509,6 +1515,9 @@ pub enum EffectKind {
     /// `nc_session_effect_curve` the clamped curve for each; the one point is
     /// `[converted, unchanged, delete input]`. APPLIED text = how many curves were added.
     MakeNonPeriodic = 91,
+    /// A mesh box (#1222): `nc_session_effect_points` gives
+    /// `{corner, x, y, z, size, counts}`; reply/claim `point` is the corner.
+    CreateMeshBox = 93,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -1725,6 +1734,8 @@ pub enum Payload {
     Extrude(extrude::ExtrudeCommandRequest),
     /// One mesh sphere (#1223): centre, frame, radius and vertical/around counts.
     CreateMeshSphere(crate::mesh_sphere::MeshSphereRequest),
+    /// One mesh box (#1222): frame, size and face counts.
+    CreateMeshBox(crate::mesh_box::MeshBoxRequest),
     Execute(Vec<Arg>),
 }
 
@@ -1805,6 +1816,7 @@ impl Effect {
             Payload::Curves(ref r) => r.kind(),
             Payload::Extrude(_) => EffectKind::Extrude,
             Payload::CreateMeshSphere(_) => EffectKind::CreateMeshSphere,
+            Payload::CreateMeshBox(_) => EffectKind::CreateMeshBox,
             Payload::Execute(_) => EffectKind::Execute,
         }
     }
@@ -3295,6 +3307,21 @@ impl Session {
                     Some(CommandId::EvaluateUVPt) => {
                         match evaluate_uv_pt::build_request(&self.protocol) {
                             Ok(req) => Payload::EvaluateUVPt(req),
+                            Err(reason) => {
+                                self.state = State::Finished;
+                                let reply = self.reply(
+                                    request,
+                                    Transition::Cancelled,
+                                    Some(reason),
+                                    clear_selection,
+                                );
+                                return (self, reply);
+                            }
+                        }
+                    }
+                    Some(CommandId::MeshBox) => {
+                        match crate::mesh_box::build_request(&self.protocol, &self.cplane) {
+                            Ok(req) => Payload::CreateMeshBox(req),
                             Err(reason) => {
                                 self.state = State::Finished;
                                 let reply = self.reply(
@@ -6840,6 +6867,7 @@ impl Session {
             Payload::CreateArcBlend(ref request) => request.rows(),
             Payload::ConvertToSingleSpans(ref request) => request.rows(),
             Payload::CreateMeshSphere(ref request) => request.rows(),
+            Payload::CreateMeshBox(ref request) => request.rows(),
             Payload::MakeNonPeriodic(ref request) => vec![request.row()],
             Payload::CreateRectangle(corners, radius) => {
                 let mut pts = corners.to_vec();
@@ -7397,6 +7425,7 @@ impl Session {
         match self.command? {
             // BoxCmd: the HEIGHT prompt, through the last picked corner.
             CommandId::Box if self.protocol.step_index >= 2 => Some((*points.last()?, z)),
+            CommandId::MeshBox if self.protocol.step_index == 2 => Some((*points.last()?, z)),
             // CylinderCmd "End of cylinder" / ConeCmd height: through the base point.
             CommandId::Cylinder | CommandId::Cone
                 if self
@@ -7562,6 +7591,7 @@ impl Session {
                 | EffectKind::CreatePlanarSurface
                 | EffectKind::MarkCurvature
                 | EffectKind::CreateMeshSphere
+                | EffectKind::CreateMeshBox
         );
         let (transition, message) = match (&pending.payload, outcome) {
             (
