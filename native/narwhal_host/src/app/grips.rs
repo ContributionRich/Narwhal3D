@@ -360,6 +360,72 @@ mod tests {
         assert!(!a.hud.marks.gumball.is_empty(), "the Gumball is drawn");
     }
 
+    /// Owner bug 2026-12-24: a Gumball drag of a curve with its points on must carry the
+    /// points along EVERY frame of the drag, not only after the release.
+    #[test]
+    fn gumball_drag_moves_the_shown_points_live() {
+        use narwhal_host_gumball as hg;
+        let mut a = four_views();
+        a.scene.active = 0;
+        typed(&mut a, "Polyline\n0,0,0\n20,0,0\n20,20,0\n\n");
+        a.scene.selected = vec![0];
+        a.sync();
+        if !a.hud.flag("gumball") {
+            a.hud.toggle("gumball");
+        }
+        typed(&mut a, "PointsOn\n");
+        let id = a.scene.doc.objects[0].id;
+        assert_eq!(a.shown_points(), vec![id]);
+        let doc_pts = a.document_control_points(&id);
+        let w = a.gumball_widget(0).expect("gumball");
+        let cam = a.scene.views[0].camera;
+        let h = w
+            .handles
+            .iter()
+            .find(|h| h.kind == hg::KIND_MOVE && h.axis == 0)
+            .expect("X arrow");
+        let line = &h.hot[0];
+        let (x, y) = snap::project(&cam, line[line.len() / 2]).unwrap();
+        a.cursor(x, y);
+        a.press_with(x, y, false, false);
+        for k in 1..=8 {
+            a.cursor(x + 16.0 * k as f64 / 8.0, y);
+        }
+        let m = a.gum.as_ref().expect("dragging").total;
+        assert!(m[3] > 1e-6, "the drag moved +X: {m:?}");
+        // The document is untouched mid-drag; the shown points are the moved ones.
+        assert_eq!(a.document_control_points(&id), doc_pts);
+        let live: Vec<P3> = doc_pts
+            .iter()
+            .map(|q| [q[0] + m[3], q[1] + m[7], q[2] + m[11]])
+            .collect();
+        assert_eq!(a.control_points(&id), live, "points follow the drag live");
+        for q in &live {
+            let s = snap::project(&cam, *q).unwrap();
+            let inside = s.0 >= cam.x0
+                && s.0 <= cam.x0 + cam.width
+                && s.1 >= cam.y0
+                && s.1 <= cam.y0 + cam.height;
+            if !inside {
+                continue;
+            }
+            assert!(
+                a.hud
+                    .marks
+                    .points
+                    .iter()
+                    .any(|(p, _, _)| (p.0 - s.0).abs() < 1e-6 && (p.1 - s.1).abs() < 1e-6),
+                "a point is drawn at the moved {q:?}"
+            );
+        }
+        a.release(x + 16.0, y);
+        assert_eq!(a.control_points(&id), a.document_control_points(&id));
+        assert!(
+            (a.document_control_points(&id)[0][0] - live[0][0]).abs() < 1e-9,
+            "committed there"
+        );
+    }
+
     fn top_line() -> App {
         let mut a = four_views();
         a.scene.active = 0;

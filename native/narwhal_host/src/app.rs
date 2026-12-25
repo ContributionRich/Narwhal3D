@@ -7451,7 +7451,35 @@ impl App {
                 }
             }
         }
+        if let Some(m) = self.gumball_live_transform(id) {
+            for q in p.iter_mut() {
+                *q = [0, 1, 2].map(|r| {
+                    m[4 * r] * q[0] + m[4 * r + 1] * q[1] + m[4 * r + 2] * q[2] + m[4 * r + 3]
+                });
+            }
+        }
         p
+    }
+
+    /// The running Gumball drag's transform when it is moving the object `id` itself
+    /// (display only, the same matrix the shaded preview uses); None otherwise. The
+    /// release still commits the exact geometry through `Effect::Transform`.
+    fn gumball_live_transform(&self, id: &[u8; 16]) -> Option<[f64; 16]> {
+        let g = self.gum.as_ref()?;
+        if !g.moved || g.extrude.is_some() || g.copy || self.gum_menu.relocating {
+            return None;
+        }
+        self.scene
+            .selected
+            .iter()
+            .any(|&k| {
+                self.scene
+                    .doc
+                    .objects
+                    .get(k as usize)
+                    .is_some_and(|o| &o.id == id)
+            })
+            .then_some(g.total)
     }
 
     fn document_control_points(&self, id: &[u8; 16]) -> Vec<P3> {
