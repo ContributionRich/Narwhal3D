@@ -5,10 +5,8 @@
 //! only reads each requested object's rows between two document-context captures.
 //!
 //! Rows: `object_summary` is `read_object_summary_row` (host_automation's
-//! `ApplicationReader._object` row). `inspect` needs `inspect_object`, which the native
-//! host has not ported (its `narwhal_inspect` answers not implemented): such a row is
-//! `available: false`, exactly as today's app marks a row whose inspection fails --
-//! never a made-up inspection.
+//! `ApplicationReader._object` row). `inspect` is [`super::inspect::inspect_object`]
+//! without edges; a row whose inspection fails is `available: false`.
 
 use super::rpc;
 use narwhal_host_document as hd;
@@ -84,8 +82,17 @@ fn run(
             }
         }
         if wants("inspect") && row["available"] == true {
-            // `inspect_object` is not ported: the inspection is unavailable.
-            row["available"] = json!(false);
+            // MEASURED: `inspect_object(app, oid)` (no edges); a failed or invalid
+            // inspection makes the row unavailable.
+            let inspected = oid
+                .as_str()
+                .and_then(|s| super::inspect::inspect_object(doc, s, true, false, true, None).ok());
+            match inspected {
+                Some(v) if v.get("valid").or(v.get("available")) == Some(&json!(true)) => {
+                    row["inspect"] = v
+                }
+                _ => row["available"] = json!(false),
+            }
         }
         rows.push(row);
     }

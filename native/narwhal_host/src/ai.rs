@@ -33,11 +33,10 @@
 //! * `loft_input_report` and `surface_samples` read the exact document geometry
 //!   ([`sections`], [`surfaces`]);
 //! * `pinned_read` reads object summaries between context captures ([`pinned`]);
+//! * `geometry_inspection` inspects one object's exact geometry ([`inspect`]), and
+//!   `verify_geometry` measures it fresh with its revision witness ([`verify`]);
 //! * any other kind is answered as not implemented in the native host (never faked):
-//!   `verify_geometry` (its measurement must carry the Blender host's per-object document
-//!   revision witness, which the native host does not produce -- `narwhal.object_summary`
-//!   reports `revision_token: null`), `geometry_inspection` (the closed-profile solid
-//!   probe and the surface-net read are not ported), `resume_reconciliation` and `context_pack_request` (their document readers are not ported).
+//!   `resume_reconciliation` and `context_pack_request` (their document readers are not ported).
 //!
 //! Settings are the Blender host's `ai_config` preference (provider, model, endpoint,
 //! the NAME of the environment variable holding the API key, insecure-remote opt-in).
@@ -53,10 +52,12 @@ use serde_json::{json, Value};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 
+mod inspect;
 mod pinned;
 mod reads;
 mod sections;
 mod surfaces;
+mod verify;
 
 /// `(id, label)` in the Blender host's order (MEASURED ai_assistant.PROVIDERS).
 pub const PROVIDERS: [(&str, &str); 4] = [
@@ -748,6 +749,41 @@ impl Assistant {
                         Err(_) => json!({"call_id":call.id,
                             "output":{"code":"loft_input_report_unavailable","available":false},
                             "is_error":true}),
+                    };
+                    self.rows.push(row);
+                }
+                Some("geometry_inspection") => {
+                    // MEASURED ai_assistant.py read_tool_result: inspect_object with
+                    // include_edges; any failure is `exact_measurement_unavailable`; an
+                    // error unless `valid` (else `available`) is true.
+                    let oid = plan["arguments"]["object_id"].as_str().unwrap_or("");
+                    let rev = self.auto.revision_witness(doc, oid).map(Value::from);
+                    let out = inspect::inspect_object(doc, oid, true, true, true, rev)
+                        .unwrap_or_else(
+                            |_| json!({"available":false,"code":"exact_measurement_unavailable"}),
+                        );
+                    let ok = out.get("valid").or(out.get("available")) == Some(&json!(true));
+                    self.rows
+                        .push(json!({"call_id":call.id,"output":out,"is_error":!ok}));
+                }
+                Some("verify_geometry") => {
+                    // MEASURED ai_assistant.py read_tool_result: the fresh measurement
+                    // (None when it cannot be taken) goes to the session's verifier.
+                    let oid = plan["request"]["object_id"].as_str().unwrap_or("");
+                    let ctx = self.auto.modeling_context(doc, facts);
+                    let units = ctx["units"].as_str().unwrap_or("");
+                    let measurement = verify::measure_current_geometry(doc, oid, units, |o| {
+                        self.auto.revision_witness(doc, o)
+                    });
+                    let row = match rpc(
+                        self.handle,
+                        &json!({"op":"verify_geometry","token":token,"binding":self.binding(),
+                            "call_id":call.id,"measurement":measurement}),
+                    ) {
+                        Ok(v) => json!({"call_id":call.id,"output":v,"is_error":false}),
+                        Err(code) => {
+                            json!({"call_id":call.id,"output":{"code":code},"is_error":true})
+                        }
                     };
                     self.rows.push(row);
                 }
@@ -2437,7 +2473,7 @@ pub(crate) mod tests {
             "{l}"
         );
         let i = tool_result(&fake, "i");
-        assert_eq!(i["output"]["code"], "not_implemented_in_native_host", "{i}");
+        assert_ne!(i["output"]["code"], "not_implemented_in_native_host", "{i}");
     }
 
     /// MEASURED ai_modeling.py loft_input_report: each section's exact curve facts, in
@@ -2527,8 +2563,206 @@ pub(crate) mod tests {
         let i = tool_result(&fake, "i");
         assert!(
             !i["output"]["items"].to_string().contains("\"inspect\""),
-            "{i}"
+            "a brep without a recipe has no exact inspection: {i}"
         );
+    }
+
+    /// MEASURED ai_modeling.py inspect_object: a closed planar curve's NURBS net and its
+    /// exact solid probe; a recipe solid measured on its OCCT shape with its edges; a
+    /// one-face untrimmed brep's surface net; a brep without a recipe is refused.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn inspections_report_exact_facts() {
+        let mut doc = crate::authority::Authority::new().unwrap().doc;
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let mut cv = vec![];
+        for (x, y, wt) in [(3.0, 0.0, 1.0), (3.0, 3.0, w), (0.0, 3.0, 1.0)] {
+            for z in [0.0, 5.0] {
+                cv.extend([x * wt, y * wt, z * wt, wt]);
+            }
+        }
+        let quarter = hd::build::nurbs_surface(
+            true,
+            [3, 2],
+            [3, 2],
+            &cv,
+            &[0.0, 0.0, 2.0, 2.0],
+            &[0.0, 5.0],
+        )
+        .unwrap();
+        let face = hd::build::brep_from_surface(&quarter).unwrap();
+        let mut ids = add(
+            &mut doc,
+            &[circle(2.0, 0.0), cube(0.0, 1.0), cube(5.0, 1.0), face],
+        );
+        let id = |s: &str| hd::Id::parse_uuid(s).unwrap();
+        let bytes = doc.exact_shape_of(id(&ids[1])).unwrap();
+        let o = doc
+            .object_from_master(
+                hd::Master::measure(bytes).unwrap(),
+                doc.current_layer(),
+                Some(r#"{"kind":"box","size":[1,1,1]}"#),
+            )
+            .unwrap();
+        let f = doc.object(id(&ids[3])).unwrap().clone();
+        let f = doc
+            .object_with_geometry_user_string(&f, hd::RECIPE_KEY, Some(r#"{"kind":"surface"}"#))
+            .unwrap();
+        let mut t = doc.begin("recipe");
+        ids[1] = t.add_object(o).unwrap().to_uuid_string();
+        t.replace_object(f).unwrap();
+        assert!(t.commit());
+        let gone = "00000000-0000-0000-0000-00000000beef";
+        let calls: Vec<(String, Value)> = [&ids[0], &ids[1], &ids[2], &ids[3]]
+            .iter()
+            .map(|s| s.to_string())
+            .chain([gone.to_string()])
+            .enumerate()
+            .map(|(k, s)| (format!("i{k}"), json!({"object_id":s})))
+            .collect();
+        let mut calls: Vec<(&str, &str, Value)> = calls
+            .iter()
+            .map(|(k, a)| (k.as_str(), "narwhal_inspect", a.clone()))
+            .collect();
+        calls.push((
+            "p",
+            "narwhal_pinned_read",
+            json!({"action":"open","object_ids":[ids[0]],"read_kinds":["inspect"],"page_limit":8}),
+        ));
+        let fake = run(&mut doc, "0000000000000000000000000000ae07", &calls);
+        let c = tool_result(&fake, "i0");
+        assert_eq!(c["is_error"], false, "{c}");
+        let c = &c["output"];
+        assert_eq!(c["type"], "NurbsCurve", "{c}");
+        assert_eq!(
+            (c["closed"].clone(), c["planar"].clone()),
+            (json!(true), json!(true))
+        );
+        assert_eq!(c["degree"], 2, "{c}");
+        assert_eq!(c["nurbs"]["available"], true, "{c}");
+        assert_eq!(c["nurbs"]["points"].as_array().unwrap().len(), 9, "{c}");
+        assert_eq!(c["profile_usable_for_solid"], true, "{c}");
+        let b = tool_result(&fake, "i1");
+        assert_eq!(b["is_error"], false, "{b}");
+        let b = &b["output"];
+        assert_eq!(b["solid"], true, "{b}");
+        // The fixture's master is the openNURBS box's exact (B-spline) faces.
+        assert_eq!(b["face_types"], json!({"BSPLINE":6}), "{b}");
+        assert!((b["volume"].as_f64().unwrap() - 1.0).abs() < 1e-9, "{b}");
+        assert_eq!(b["recipe_kind"], "box", "{b}");
+        assert_eq!(b["edge_count"], 12, "{b}");
+        assert_eq!(b["edges"].as_array().unwrap().len(), 12, "{b}");
+        assert_eq!(b["edges_truncated"], false, "{b}");
+        assert_eq!(b["edges"][0]["degree"], 1, "{b}");
+        let rev = b["revision_token"].as_str().unwrap_or("");
+        assert!(
+            rev.starts_with("docrev:"),
+            "the object's revision witness: {b}"
+        );
+        assert_eq!(b["edges"][0]["source_revision"], rev, "{b}");
+        let r = tool_result(&fake, "i2");
+        assert_eq!(r["is_error"], true, "{r}");
+        assert_eq!(r["output"]["code"], "exact_measurement_unavailable", "{r}");
+        let s = tool_result(&fake, "i3");
+        assert_eq!(s["is_error"], false, "{s}");
+        let sd = &s["output"]["surface_data"];
+        assert_eq!(sd["available"], true, "{s}");
+        assert_eq!(
+            (sd["count_u"].clone(), sd["count_v"].clone()),
+            (json!(3), json!(2))
+        );
+        assert_eq!(sd["knots_u"], json!([0.0, 0.0, 0.0, 2.0, 2.0, 2.0]), "{s}");
+        assert_eq!(sd["points"][1][0], json!([3.0 * w, 3.0 * w, 0.0, w]), "{s}");
+        let g = tool_result(&fake, "i4");
+        assert_eq!(g["output"]["code"], "object_not_found", "{g}");
+        assert_eq!(g["is_error"], true, "{g}");
+        let p = tool_result(&fake, "p");
+        assert_eq!(p["output"]["status"], "ok", "{p}");
+        let items = p["output"]["items"].to_string();
+        assert!(
+            items.contains("profile_usable_for_solid"),
+            "the row's inspection: {p}"
+        );
+    }
+
+    /// MEASURED automation_tools.py measure_current_geometry: verification measures the
+    /// exact master fresh with the object's revision witness (the token an inspection
+    /// reports); a stale revision or an untagged brep is never verified.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn verification_measures_with_the_revision_witness() {
+        let mut doc = crate::authority::Authority::new().unwrap().doc;
+        let mut ids = add(&mut doc, &[cube(0.0, 1.0), cube(5.0, 1.0)]);
+        let bytes = doc
+            .exact_shape_of(hd::Id::parse_uuid(&ids[0]).unwrap())
+            .unwrap();
+        let o = doc
+            .object_from_master(
+                hd::Master::measure(bytes).unwrap(),
+                doc.current_layer(),
+                Some(r#"{"kind":"box","size":[1,1,1]}"#),
+            )
+            .unwrap();
+        // A recipe but no representation tag: undeclared, never authoritative.
+        let f = doc
+            .object(hd::Id::parse_uuid(&ids[1]).unwrap())
+            .unwrap()
+            .clone();
+        let f = doc
+            .object_with_geometry_user_string(&f, hd::RECIPE_KEY, Some(r#"{"kind":"box"}"#))
+            .unwrap();
+        let mut t = doc.begin("recipe");
+        ids[0] = t.add_object(o).unwrap().to_uuid_string();
+        t.replace_object(f).unwrap();
+        assert!(t.commit());
+        let session = "0000000000000000000000000000ae08";
+        let fake = run(
+            &mut doc,
+            session,
+            &[("i", "narwhal_inspect", json!({"object_id":ids[0]}))],
+        );
+        let rev = tool_result(&fake, "i")["output"]["revision_token"].clone();
+        assert!(rev.is_string(), "{rev}");
+        let claims = json!({"airtight":true,"volume":1.0});
+        let verify = |object: &str, expected: &Value| {
+            json!({"call_id":"made","object_id":object,"expected_revision":expected,
+                "claims":claims})
+        };
+        let fake = run(
+            &mut doc,
+            session,
+            &[
+                ("v", "narwhal_verify", verify(&ids[0], &rev)),
+                (
+                    "s",
+                    "narwhal_verify",
+                    verify(&ids[0], &json!("docrev:0:stale")),
+                ),
+                ("u", "narwhal_verify", verify(&ids[1], &rev)),
+            ],
+        );
+        let v = tool_result(&fake, "v");
+        assert_eq!(v["output"]["status"], "verified", "{v}");
+        assert_eq!(v["output"]["revision"], rev, "{v}");
+        let s = tool_result(&fake, "s");
+        assert_eq!(s["output"]["status"], "stale", "{s}");
+        let u = tool_result(&fake, "u");
+        assert_eq!(
+            u["output"]["reason"], "non_authoritative_geometry_measurement",
+            "{u}"
+        );
+        // Any committed document change makes the witness stale.
+        let mut t = doc.begin("rename");
+        t.delete_object(hd::Id::parse_uuid(&ids[1]).unwrap())
+            .unwrap();
+        assert!(t.commit());
+        let fake = run(
+            &mut doc,
+            session,
+            &[("v", "narwhal_verify", verify(&ids[0], &rev))],
+        );
+        let v = tool_result(&fake, "v");
+        assert_eq!(v["output"]["status"], "stale", "{v}");
     }
 
     /// MEASURED ai_modeling.py sample_surface: the exact single untrimmed surface (a bare
