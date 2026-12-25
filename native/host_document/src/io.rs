@@ -192,6 +192,12 @@ impl Document {
     /// surfaces and the brep's own 3-D edge curves, shared; closed -> an outward solid.
     /// Refused by name when any part has no exact form (never approximated).
     pub fn exact_master(&self, id: Id) -> Result<Master> {
+        let (nhf, tol) = self.exact_master_input(id)?;
+        Master::measure(occt::exact_shape_from_nhf2(&nhf, tol)?.into())
+    }
+    /// The openNURBS topology and tolerance [`Document::exact_master`] converts (no OCCT
+    /// work), refused by name when the object has no exact brep form.
+    pub(crate) fn exact_master_input(&self, id: Id) -> Result<(Vec<u8>, f64)> {
         let o = self
             .object(id)
             .ok_or_else(|| Error::new("no such object"))?;
@@ -202,7 +208,10 @@ impl Document {
                 o.geometry.class
             )));
         }
-        Master::measure(self.exact_shape(id)?.into())
+        Ok((
+            crate::ffi::nhf_topology(&self.geometry_archive(id)?)?,
+            self.units().1,
+        ))
     }
     fn exact_shape(&self, id: Id) -> Result<Vec<u8>> {
         let nhf = crate::ffi::nhf_topology(&self.geometry_archive(id)?)?;

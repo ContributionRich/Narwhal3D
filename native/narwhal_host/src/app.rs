@@ -52,6 +52,8 @@ mod boolean_bg;
 mod boolean_bg_tests;
 #[cfg(all(test, feature = "exact"))]
 mod exact_bg_tests;
+#[cfg(all(test, feature = "exact"))]
+mod host_bg_tests;
 mod frame_boxes;
 mod help_options;
 mod insert;
@@ -75,7 +77,9 @@ mod select_first;
 mod selection_measure_tests;
 mod session_prompt;
 mod setcmds;
+mod round_hole;
 mod shape_cmds;
+mod simplify_crv;
 #[cfg(test)]
 mod snap_cache_tests;
 mod status_menus;
@@ -242,6 +246,10 @@ pub struct App {
     /// FilletCorners / RemapCPlane / MakeHole (`shape_cmds`).
     shapec: Option<shape_cmds::Running>,
     shapec_sticky: shape_cmds::Sticky,
+    /// MakeHole: the cut solid's layer, for its result (set when the cut starts).
+    shapec_layer: Option<narwhal_host_document::Id>,
+    /// RoundHole's sticky options.
+    roundh_sticky: round_hole::Sticky,
     /// The prompted/measured selection commands (`selcmds`) and their remembered limits.
     selc: Option<selcmds::Running>,
     setc: Option<setcmds::Running>,
@@ -881,13 +889,15 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 138] = [
+pub const HOST_RUN_COMMANDS: [&str; 140] = [
     "ExtractSrf",
     "Contour",
     "Options",
     "FilletCorners",
     "RemapCPlane",
     "MakeHole",
+    "RoundHole",
+    "SimplifyCrv",
     "Help",
     "Text",
     "Leader",
@@ -1076,7 +1086,7 @@ pub const HOST_CHROME_KEYS: [&str; 32] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh, Untrim) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 148] = [
+pub const HOST_DISPATCH_KEYS: [&str; 150] = [
     "extractsrf",
     "contour",
     "explode",
@@ -1084,6 +1094,8 @@ pub const HOST_DISPATCH_KEYS: [&str; 148] = [
     "filletcorners",
     "remapcplane",
     "makehole",
+    "roundhole",
+    "simplifycrv",
     // #1287: ConvertToSingleSpans, started by name (catalog::HOST_ONLY).
     "converttosinglespans",
     // Surface > Plane Through Points and Transform > Distribute: ui_core adds these
@@ -1706,6 +1718,8 @@ impl App {
             objc_sticky: Default::default(),
             shapec: None,
             shapec_sticky: Default::default(),
+            shapec_layer: None,
+            roundh_sticky: Default::default(),
             selc: None,
             setc: None,
             zoomdyn: None,

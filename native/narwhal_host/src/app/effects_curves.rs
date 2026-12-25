@@ -53,7 +53,7 @@ pub(super) type CloseSegment = (String, NurbsCurve, [f64; 3], [f64; 3], Option<h
 
 /// A new object for one Undo record: what the display draws, and its exact archive
 /// (a curve's own NURBS, or a polycurve of exact segments).
-struct Made {
+pub(super) struct Made {
     shown: Geometry,
     archive: Arc<[u8]>,
 }
@@ -65,7 +65,7 @@ fn nurbs(c: &NurbsCurve) -> Result<Made, String> {
 }
 
 /// One curve, or ONE polycurve of `parts` in order (each segment kept exact).
-fn joined(parts: &[NurbsCurve]) -> Result<Made, String> {
+pub(super) fn joined(parts: &[NurbsCurve]) -> Result<Made, String> {
     match parts {
         [] => Err("no curve to make".into()),
         [c] => nurbs(c),
@@ -306,7 +306,7 @@ impl App {
 
     /// [`Self::commit_exact`] with a layer per new object (a `None` entry uses `layer`,
     /// or the current layer when that is `None` too), still ONE Undo record.
-    fn commit_exact_layered(
+    pub(super) fn commit_exact_layered(
         &mut self,
         label: &str,
         remove: &[String],
