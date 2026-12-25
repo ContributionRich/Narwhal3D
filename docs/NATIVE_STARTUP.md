@@ -237,10 +237,14 @@ host sidebar categories (`registration.rs`). The host resolves names and calls B
 
 ## 10. Choosing the native host (`NARWHAL3D_HOST`)
 
-The Blender host stays the default. `NARWHAL3D_HOST=native ./narwhal3d.sh [file.3dm]`
-starts the native host (`native/narwhal_host`) instead. The launch goes through the same
-exact-save refusal, launch environment and desktop steps, then runs
-`narwhal-host <arguments>`. It looks for the build in this order:
+The native host (`native/narwhal_host`) is the default: `./narwhal3d.sh [file.3dm]` with
+`NARWHAL3D_HOST` unset, empty or `native`. `NARWHAL3D_HOST=blender` is the explicit opt-in
+to the Blender host until it is removed. The launch goes through the same exact-save
+refusal, launch environment and desktop steps, runs the host's own native-component check
+(`narwhal-host --preflight`: exact OCCT kernel and file dialogs compiled in, an exact
+cylinder replay, a supervised exact Cap), then runs `narwhal-host <arguments>`.
+`scripts/setup_dev_native.sh` builds and stages it (`--features exact,dialogs`, no
+Blender); `--blender` sets up the Blender host instead. It looks for the build in this order:
 
 1. `artifacts/narwhal_host/<platform>-<arch>/narwhal-host` (development build)
 2. `runtime/<platform>-<arch>/bin/narwhal-host` (packaged build)
@@ -249,6 +253,9 @@ Failures:
 
 * If the native host is not built, the launch fails with exit status 1. It never falls
   back to Blender.
+* If its preflight fails, the launch fails with exit status 2 and appends the startup
+  error to `startup-error.log`, as the Blender route's `launch/check_native.py` does. A
+  missing shared library is named by the system loader on stderr.
 * Any value other than `blender`, `native` or empty is refused by name.
 
 This is implemented in `native/welcome/src/launch.rs` (`native_start`).

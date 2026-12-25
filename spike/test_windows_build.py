@@ -67,7 +67,7 @@ def disk_allows(script, free_bytes, mode):
 
 
 def run_checks(check):
-    script = (ROOT / 'scripts/build_windows_preview.ps1').read_text()
+    script = (ROOT / 'scripts/build_windows_blender_engineering.ps1').read_text()
     linux = (ROOT / 'scripts/build_blender_linux.sh').read_text()
     names = re.search(r'\$NativeInputNames = @\((.*?)\n\)', script, re.S)[1]
     check(tuple(re.findall(r'"([^"]+)"', names)) == NAMES,

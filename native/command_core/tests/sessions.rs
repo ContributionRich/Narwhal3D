@@ -5442,8 +5442,8 @@ fn reserved_command_ids_and_effect_kinds_are_refused_and_never_collide() {
     // Defined and reserved values together cover 1..=N with no gap and no overlap, so an
     // implemented family keeps its reserved number and nobody can claim a reserved one.
     for (table, used, last) in [
-        (RESERVED_COMMAND_IDS, &commands, 94),
-        (RESERVED_EFFECT_KINDS, &effects, 90),
+        (RESERVED_COMMAND_IDS, &commands, 95),
+        (RESERVED_EFFECT_KINDS, &effects, 91),
     ] {
         let mut all: Vec<u32> = used.clone();
         for &(value, name) in table {
@@ -5752,7 +5752,10 @@ fn box_session(revision: u64) -> SessionHandle {
     let (s, first) = create_command(14, revision, ptr::null());
     assert_eq!(
         (first.transition, first.prompt.as_str()),
-        (1, "First corner of base:")
+        (
+            1,
+            "First corner of base ( Diagonal  3Point  EdgeMidpoint  Vertical  Center ):"
+        )
     );
     s
 }

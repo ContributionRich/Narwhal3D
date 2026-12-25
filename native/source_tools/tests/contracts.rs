@@ -1434,7 +1434,8 @@ fn windows_command_session(text: &str) -> Result<(), String> {
 }
 #[test]
 fn windows_build_probe_drives_a_command_session() {
-    let text = fs::read_to_string(root().join("scripts/build_windows_preview.ps1")).unwrap();
+    let text =
+        fs::read_to_string(root().join("scripts/build_windows_blender_engineering.ps1")).unwrap();
     windows_command_session(&text).unwrap();
     let mutant = text.replace(
         "native_command.Session(native_command.COMMAND_POINT",

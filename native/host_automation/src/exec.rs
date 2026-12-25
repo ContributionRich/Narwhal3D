@@ -485,7 +485,16 @@ fn fact(
     let bytes = doc
         .geometry_archive(o.id)
         .map_err(|_| "modeling_receipt_invalid")?;
-    let (bbox, _faces, solid) = geometry_facts(&bytes).map_err(|_| "modeling_receipt_invalid")?;
+    let (mut bbox, _faces, solid) =
+        geometry_facts(&bytes).map_err(|_| "modeling_receipt_invalid")?;
+    // A kernel solid (it reports a volume) is measured on its exact OCCT master, as the
+    // reference measures the geometry and not its display proxy: a NURBS sphere proxy's
+    // openNURBS box is its control hull (MEASURED: y -1.46..5.46 for r=2 at y=2).
+    if volume.is_some() {
+        if let Ok(exact) = doc.exact_bounds(o.id) {
+            bbox = exact;
+        }
+    }
     let mut row = json!({"step":step.id,"object_id":o.id.to_uuid_string(),"name":o.attributes.name,
         "valid":true,"type":reads::storage_type(&o.geometry.class),
         "bounds":[[bbox[0],bbox[1],bbox[2]],[bbox[3],bbox[4],bbox[5]]],

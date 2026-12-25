@@ -395,8 +395,10 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // spike/test_catenary_owned.py).
 // #1237: - spike/test_native_fillet.py (its adapter is retired; command_core/tests/fillet.rs).
 // g46: pin covers both reviewed removals above (pyret-b and #1237).
+// A8: + the native GUI gate group (mouse-qa tests/build, host release build, scenario).
+// g49 c-launch: + exact,dialogs on the exact host test.
 const REVIEWED_DISPATCH_SHA: &str =
-    "843813af3bd5840eb7fe92584502eb3f95f1222ee440009ee0b7716b1369bee0";
+    "7d5f43279ffc57f8d4bd47df2c164b90a62acb4ae783a0abdf1d53025f09c163";
 // g45 #1320: geometry-core release cargo suites carry NARWHAL_OCCT_SOURCE_DIR/LIB_DIR.
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
@@ -427,7 +429,65 @@ const REVIEWED_DISPATCH_SHA: &str =
 // g37-hooks: + native hooks harness (R1-R3) and the R4 command-bar UI-core paint suite.
 // #381: + Rust UI-core gumball policy suite.
 // #1051: + curve offset/split/trim modeling batch host suite (BLENDER_SUITES).
-const REVIEWED_ADDITIONS: [&str; 159] = [
+const REVIEWED_ADDITIONS: [&str; 162] = [
+    // A8: NW_NO_BLENDER skip in `run` (Blender-only suites planned as K) and the native
+    // GUI gate group (native host on a hidden display, goldens), replacing gui* without Blender.
+    r#"# Suites of these groups test only the Blender-hosted app (the deletion branch drops them whole).
+BLENDER_APP_GROUPS=" gui gui-heavy gui-display gui-sweep history surfacing-sweep desktop-startup desktop mirror-app mirror-hosts "
+blender_skips() {
+    [[ "${NW_NO_BLENDER:-0}" == 1 ]] || return 1
+    local group=${GATE_CURRENT:-} arg
+    [[ "$BLENDER_APP_GROUPS" != *" $group "* && "$group" != blender-* ]] || return 0
+    for arg in "$@"; do
+        [[ "$arg" != *"$RUNTIME_ROOT/"* ]] || return 0
+    done
+    return 1
+}
+"#,
+    r#"    if blender_skips "$@"; then
+        if [[ "${GATE_MODE:-}" == plan ]]; then
+            printf 'K\t%s\n' "$label" >> "$GATE_PLAN"
+        elif gate_live; then
+            printf '\nSKIPPED (no Blender runtime): %s\n' "$label"
+        fi
+        return 0
+    fi
+"#,
+    r#"# Native GUI gate (no Blender): the native host on a private invisible screen, driven by real
+# X input -- create a Box, click-select, SaveAs, reopen in a fresh host -- asserting UI-ready,
+# key pixels, golden regions and the exact reopened solid (native/mouse_qa/bin/native-gate.sh).
+if command -v cargo >/dev/null 2>&1 && [[ -d "${OCCT_SOURCE:-}/src" && -d "${OCCT_LIBS:-}" ]] \
+    && command -v kwin_wayland >/dev/null 2>&1 && command -v Xwayland >/dev/null 2>&1; then
+    gate_group native-gui --after geometry-suites --uses heavy:shared
+    run "native GUI gate: mouse-qa assertion tests" cargo +1.95.0 test --release \
+        --manifest-path native/mouse_qa/Cargo.toml --locked --offline -- --test-threads=1
+    run "native GUI gate: mouse-qa build" cargo +1.95.0 build --release \
+        --manifest-path native/mouse_qa/Cargo.toml --locked --offline
+    run "native GUI gate: native host release build" \
+        env NARWHAL_HOST_REQUIRE_OPENNURBS=1 NARWHAL_HOSTDOC_REQUIRE_GEOMETRY_CORE=1 \
+        NARWHAL_OPENNURBS_TREE="$OBSERVER_WORK/rhino3dm-8.35.0" NARWHAL_OPENNURBS_BUILD="$OBSERVER_WORK/on-observe-pic" \
+        NARWHAL_GEOMETRY_CORE_DIR="$ROOT/native/geometry_core/target/release" \
+        NARWHAL_GEOMETRY_CORE_LIBRARY="$ROOT/native/geometry_core/target/release/libnarwhal_geometry_core.so" \
+        NARWHAL_OCCT_INCLUDE_DIR="$(ls -td "$ROOT"/native/geometry_core/target/release/build/narwhal-geometry-core-*/out/occt-include 2>/dev/null | head -1)" \
+        NARWHAL_OCCT_LIB_DIR="$OCCT_LIBS" \
+        NARWHAL_CONVERTER_SUPERVISOR="$ROOT/native/converter_supervisor/target/release/narwhal-converter-supervisor" \
+        LD_LIBRARY_PATH="$OCCT_LIBS:$ROOT/native/geometry_core/target/release" \
+        cargo +1.95.0 build --release --manifest-path native/narwhal_host/Cargo.toml --features exact,dialogs --locked --offline --jobs 2
+    run "native GUI gate: box, select, save, reopen (hidden display, goldens)" \
+        env NATIVE_BIN="$ROOT/native/narwhal_host/target/release/narwhal-host" \
+        MOUSE_QA="$ROOT/native/mouse_qa/target/release/mouse-qa" \
+        NW_LD="$OCCT_LIBS:$ROOT/native/geometry_core/target/release" \
+        NARWHAL_CONVERTER_SUPERVISOR="$ROOT/native/converter_supervisor/target/release/narwhal-converter-supervisor" \
+        native/mouse_qa/bin/native-gate.sh "$RUN_SCRATCH/native-gui"
+else
+    gate_note '\nSKIP: native GUI gate (needs cargo, the patched OCCT kernel, kwin_wayland and Xwayland)\n'
+fi
+"#,
+    // #1307: view-gizmo depth/axis red/green mutation cargo test in the UI-core block.
+    r#"    run "Rust UI-core view-gizmo depth/axis mutation (red/green)" cargo +1.95.0 test \
+        --manifest-path native/ui_core/Cargo.toml --test view_gizmo_mutations \
+        --locked --offline -- --ignored --nocapture
+"#,
     r#"    run "Rust welcome entry build" cargo +1.95.0 build --release \
         --manifest-path native/welcome/Cargo.toml --locked --offline
 "#,
@@ -896,7 +956,13 @@ fi
 ];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
-const REVIEWED_REPLACEMENTS: [(&str, &str); 68] = [
+const REVIEWED_REPLACEMENTS: [(&str, &str); 69] = [
+    // g49 c-launch: the exact host test builds exact,dialogs (the preflight and every staged
+    // host need the file dialogs).
+    (
+        "cargo +1.95.0 test --manifest-path native/narwhal_host/Cargo.toml --features exact,dialogs --locked",
+        "cargo +1.95.0 test --manifest-path native/narwhal_host/Cargo.toml --features exact --locked",
+    ),
     // #312: the line, polyline and polycurve sample suites and their export gates are Rust
     // tests now (native/pure_core/tests/line_samples_host_cases.rs, sample_witnesses.rs).
     (
@@ -2144,4 +2210,94 @@ fn host_lock_paths_honour_narwhal_lock_dir() {
         "hard-coded host lock path; resolve it in $NARWHAL_LOCK_DIR:\n{}",
         found.join("\n")
     );
+}
+
+/// A8: with NW_NO_BLENDER=1 the actual `run` skips (never executes, never times, never
+/// passes) every suite naming a path under the runtime and every suite of a Blender-app
+/// group, and still runs native suites; with NW_NO_BLENDER=0 nothing is skipped.
+fn no_blender_contract(producer: &str) -> Result<(), String> {
+    let commands = r#"
+NW_GATE_PROFILE=full
+RUNTIME_ROOT="$TMPDIR/runtime"; BLENDER="$RUNTIME_ROOT/blender"; PYTHON="$RUNTIME_ROOT/5.2/python/bin/python3.13"
+GATE_CURRENT=host-native
+run "native: cargo" sh -c 'echo native >> "$TMPDIR/effects"'
+run "blender: python" env X=1 "$PYTHON" -B spike/x.py
+run "blender: wrapped" sh -c true --blender "$BLENDER"
+run "blender: libs" env LD_LIBRARY_PATH="$RUNTIME_ROOT/5.2/python/lib" sh -c 'echo libs >> "$TMPDIR/effects"'
+GATE_CURRENT=gui
+run "blender: gui group" sh -c 'echo gui >> "$TMPDIR/effects"'
+GATE_CURRENT=blender-2
+run "blender: suite group" sh -c 'echo suite >> "$TMPDIR/effects"'
+"#;
+    let scratch = Scratch::new();
+    let skip = execute(
+        producer,
+        &format!("NW_NO_BLENDER=1\n{commands}"),
+        &scratch.0,
+        None,
+    );
+    let stdout = String::from_utf8_lossy(&skip.stdout);
+    if !skip.status.success() {
+        return Err(format!("no-Blender run failed: {stdout}"));
+    }
+    let (_, actual) = rows(&skip)?;
+    if actual.len() != 1 || actual[0].label != "native: cargo" || actual[0].status != 0 {
+        return Err(format!(
+            "skipped suites timed or native suite lost: {actual:?}"
+        ));
+    }
+    for label in ["python", "wrapped", "libs", "gui group", "suite group"] {
+        let line = format!("SKIPPED (no Blender runtime): blender: {label}");
+        if !stdout.lines().any(|l| l == line) || stdout.contains(&format!("PASS: blender: {label}"))
+        {
+            return Err(format!("not skipped as such: {label}\n{stdout}"));
+        }
+    }
+    if fs::read_to_string(scratch.0.join("effects")).unwrap_or_default() != "native\n" {
+        return Err("a Blender suite executed".into());
+    }
+    let scratch = Scratch::new();
+    let full = execute(
+        producer,
+        &format!("NW_NO_BLENDER=0\n{commands}"),
+        &scratch.0,
+        None,
+    );
+    let stdout = String::from_utf8_lossy(&full.stdout);
+    if stdout.contains("SKIPPED") {
+        return Err(format!("skipped with Blender present: {stdout}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn no_blender_runs_native_suites_and_skips_every_blender_suite() {
+    let source = runner();
+    let producer = timing_producer(&source);
+    no_blender_contract(producer).unwrap();
+    // Mutate the extracted production code: each must go red.
+    for (anchor, replacement) in [
+        ("[[ \"$arg\" != *\"$RUNTIME_ROOT/\"* ]] || return 0", "true"),
+        (
+            "&& \"$group\" != blender-* ]] || return 0",
+            "]] || return 0",
+        ),
+        (
+            "    if blender_skips \"$@\"; then\n",
+            "    if false; then\n",
+        ),
+        ("    [[ \"${NW_NO_BLENDER:-0}\" == 1 ]] || return 1\n", ""),
+    ] {
+        assert_eq!(
+            producer.matches(anchor).count(),
+            1,
+            "stale mutation anchor: {anchor}"
+        );
+        let mutant = producer.replacen(anchor, replacement, 1);
+        assert!(
+            no_blender_contract(&mutant).is_err(),
+            "mutation survived: {anchor}"
+        );
+    }
+    no_blender_contract(producer).unwrap();
 }

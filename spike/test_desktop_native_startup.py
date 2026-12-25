@@ -219,7 +219,7 @@ class DesktopNativeStartup(unittest.TestCase):
                                   'printf started > "'+str(self.started)+'"\n')
             executable.chmod(0o755)
         self.env={k:v for k,v in os.environ.items() if not k.startswith('NARWHAL')}
-        self.env.update(HOME=str(self.root),NARWHAL3D_APPIMAGE='0',NARWHAL3D_NO_DIALOGS='1',PYTHONDONTWRITEBYTECODE='1')
+        self.env.update(HOME=str(self.root),NARWHAL3D_HOST='blender',NARWHAL3D_APPIMAGE='0',NARWHAL3D_NO_DIALOGS='1',PYTHONDONTWRITEBYTECODE='1')
 
     def run_launcher(self):
         return subprocess.run(['bash',str(self.root/'narwhal3d.sh')],env=self.env,text=True,

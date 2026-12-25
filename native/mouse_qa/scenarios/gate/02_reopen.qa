@@ -1,0 +1,18 @@
+# Native GUI gate, session 2: a fresh host opens the session-1 file; the reopened box draws
+# like the created one (same golden) and is still one exact closed solid.
+expectlog 60000 first presentation released (ui-ready)
+resize 1280 800
+settle 8000
+snap 00-ready
+type Open @@FILE@@
+key Return
+expectlog 15000 Opened @@FILE@@ (1 objects)
+snap 01-opened
+golden box-perspective 825 200 160 120 24 2
+type SelAll
+key Return
+sleep 500
+type What
+key Return
+expectlog 10000 named "Box1", 6 faces, solid, extents (0.000, 0.000, 0.000) to (40.000, 30.000, 20.000); exact (OCCT master)
+snap 02-what

@@ -33,6 +33,8 @@ pub const MAX_REQUEST: usize = 4 * 1024 * 1024;
 const MAX_MANIFEST: usize = 1_048_576;
 /// Static opt-in carried into the generated application environment.
 pub const OPT_IN: &str = "new-app-read-only-v1";
+/// The reviewed-modeling opt-in (scripts/narwhal_mcp.py `--modeling`).
+pub const OPT_IN_MODELING: &str = "new-app-reviewed-modeling-v1";
 
 pub const ERR_MISSING_EXECUTABLE: &str =
     "required bundled executable missing; ask Main to package the automation runtime";
@@ -381,6 +383,131 @@ pub fn application_environment(
         }
     }
     Ok(env.pairs)
+}
+
+/// The native host (`narwhal-host`) candidates for `key` under `root`, in the
+/// welcome launcher's order (native/welcome/src/launch.rs `native_host`): the
+/// development build staged in `artifacts/narwhal_host/<key>/`, else the
+/// packaged `runtime/<key>/bin/`. No Blender runtime is ever a candidate.
+pub fn native_host_candidates(root: &Path, key: &str) -> Vec<PathBuf> {
+    let exe = if is_windows_key(key) {
+        "narwhal-host.exe"
+    } else {
+        "narwhal-host"
+    };
+    vec![
+        root.join("artifacts/narwhal_host").join(key).join(exe),
+        root.join("runtime").join(key).join("bin").join(exe),
+    ]
+}
+
+/// Resolve the fixed native runtime: the bundled automation server (same
+/// candidates as [`resolve_runtime`]) and the native host. There is no Python
+/// bootstrap (`bootstrap` is empty). Checks run server, host, then version.
+pub fn resolve_native_runtime(
+    root: &Path,
+    key: &str,
+    environ: &BTreeMap<String, String>,
+) -> Result<RuntimePlan, &'static str> {
+    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let server_name = if is_windows_key(key) {
+        "narwhal-automation.exe"
+    } else {
+        "narwhal-automation"
+    };
+    let server = executable(&[
+        root.join("runtime").join(key).join("bin").join(server_name),
+        root.join("artifacts/automation")
+            .join(key)
+            .join(server_name),
+    ])?;
+    let app = executable(&native_host_candidates(&root, key))?;
+    let version = product_version(&root, environ)?;
+    Ok(RuntimePlan {
+        root,
+        app,
+        server,
+        bootstrap: PathBuf::new(),
+        key: key.to_owned(),
+        version,
+    })
+}
+
+/// The native host's library search path: OCCT and the geometry core from the
+/// native bundle (`<host>/../lib`, `<host>/../lib/occt`, the layout
+/// native/narwhal_host_bundle writes into the host's RUNPATH), then the
+/// development kernel (`tools/occt-patched/lib`, the one kernel
+/// scripts/setup_dev_native.sh builds) and the development geometry core.
+/// Existing folders only; never the Blender interpreter's site-packages.
+pub fn native_library_path(runtime: &RuntimePlan, path_separator: char) -> Option<String> {
+    let host_dir = runtime.app.parent()?;
+    let bundle = host_dir.join("../lib");
+    let dirs = [
+        bundle.clone(),
+        bundle.join("occt"),
+        runtime.root.join("tools/occt-patched/lib"),
+        runtime.root.join("native/geometry_core/target/release"),
+    ];
+    let found: Vec<String> = dirs
+        .iter()
+        .filter(|d| d.is_dir())
+        .map(|d| path_string(d))
+        .collect();
+    (!found.is_empty()).then(|| found.join(&path_separator.to_string()))
+}
+
+/// The sanitized environment for the private visible native host: the same
+/// keep-list, private preference/log/data paths, automation session and
+/// native-core lookup as [`application_environment`], without the Python and
+/// Blender-only values (`PYTHONNOUSERSITE`, `PYTHONDONTWRITEBYTECODE`,
+/// `BLENDER_USER_CONFIG`, the Blender OCP library folder), and with the
+/// native OCCT library path. `modeling` selects the reviewed-modeling opt-in.
+pub fn native_application_environment(
+    runtime: &RuntimePlan,
+    private_dir: &Path,
+    fd: i64,
+    nonce: &str,
+    environ: &BTreeMap<String, String>,
+    modeling: bool,
+    path_separator: char,
+) -> Result<Vec<(String, String)>, &'static str> {
+    if is_windows_key(&runtime.key) {
+        // narwhal_host::automation refuses the inherited channel off Unix.
+        return Err(ERR_UNSUPPORTED_PLATFORM);
+    }
+    let mut pairs = application_environment(
+        runtime,
+        private_dir,
+        Some(fd),
+        nonce,
+        environ,
+        None,
+        None,
+        None,
+        path_separator,
+    )?;
+    pairs.retain(|(k, _)| {
+        !matches!(
+            k.as_str(),
+            "PYTHONNOUSERSITE"
+                | "PYTHONDONTWRITEBYTECODE"
+                | "BLENDER_USER_CONFIG"
+                | "LD_LIBRARY_PATH"
+        )
+    });
+    if modeling {
+        for (k, v) in pairs.iter_mut() {
+            if k == "NARWHAL_AUTOMATION_OPT_IN" {
+                *v = OPT_IN_MODELING.to_owned();
+            }
+        }
+    }
+    if runtime.key.starts_with("linux-")
+        && let Some(path) = native_library_path(runtime, path_separator)
+    {
+        pairs.push(("LD_LIBRARY_PATH".to_owned(), path));
+    }
+    Ok(pairs)
 }
 
 #[derive(Deserialize)]
@@ -1164,5 +1291,110 @@ mod tests {
         assert_eq!(code, 1);
         let reply: Value = serde_json::from_slice(&out).unwrap();
         assert_eq!(reply, json!({"ok": false, "error": ERR_INVALID_REQUEST}));
+    }
+
+    #[test]
+    fn native_runtime_resolves_narwhal_host_never_blender() {
+        let root = TempRoot::new("native");
+        // A full Blender tree alone is not a native runtime.
+        touch_executable(
+            &root,
+            "artifacts/automation/linux-x86_64/narwhal-automation",
+        );
+        touch_executable(&root, "tools/blender-patched/blender");
+        touch(&root, "launch/bootstrap.py", b"");
+        assert_eq!(
+            resolve_native_runtime(&root.0, "linux-x86_64", &env_of(&[])),
+            Err(ERR_MISSING_EXECUTABLE)
+        );
+        // Packaged host, then the development build wins (welcome launcher order).
+        touch_executable(&root, "runtime/linux-x86_64/bin/narwhal-host");
+        let plan = resolve_native_runtime(&root.0, "linux-x86_64", &env_of(&[])).unwrap();
+        assert_eq!(
+            plan.app,
+            root.resolved()
+                .join("runtime/linux-x86_64/bin/narwhal-host")
+        );
+        assert_eq!(plan.bootstrap, PathBuf::new());
+        touch_executable(&root, "artifacts/narwhal_host/linux-x86_64/narwhal-host");
+        let plan = resolve_native_runtime(&root.0, "linux-x86_64", &env_of(&[])).unwrap();
+        assert_eq!(
+            plan.app,
+            root.resolved()
+                .join("artifacts/narwhal_host/linux-x86_64/narwhal-host")
+        );
+        assert_eq!(
+            plan.server,
+            root.resolved()
+                .join("artifacts/automation/linux-x86_64/narwhal-automation")
+        );
+    }
+
+    #[test]
+    fn native_environment_uses_the_native_occt_bundle() {
+        let root = TempRoot::new("native-env");
+        touch_executable(
+            &root,
+            "artifacts/automation/linux-x86_64/narwhal-automation",
+        );
+        touch_executable(&root, "runtime/linux-x86_64/bin/narwhal-host");
+        // The Blender OCP folder exists but must never be chosen.
+        touch(
+            &root,
+            "tools/blender-patched/5.2/python/lib/python3.13/site-packages/cadquery_ocp_novtk.libs/.keep",
+            b"",
+        );
+        touch(&root, "runtime/linux-x86_64/lib/occt/.keep", b"");
+        touch(&root, "tools/occt-patched/lib/.keep", b"");
+        let plan = resolve_native_runtime(&root.0, "linux-x86_64", &env_of(&[])).unwrap();
+        let environ = env_of(&[
+            ("HOME", "/home/u"),
+            ("PYTHONPATH", "/evil"),
+            ("LD_LIBRARY_PATH", "/evil"),
+            ("OPENAI_API_KEY", "secret"),
+        ]);
+        let private = Path::new("/p");
+        let pairs =
+            native_application_environment(&plan, private, 7, "abc", &environ, false, ':').unwrap();
+        let r = root.resolved();
+        let bin = r.join("runtime/linux-x86_64/bin");
+        let want_ld = format!(
+            "{}:{}:{}",
+            bin.join("../lib").display(),
+            bin.join("../lib/occt").display(),
+            r.join("tools/occt-patched/lib").display()
+        );
+        assert_eq!(get(&pairs, "LD_LIBRARY_PATH"), Some(want_ld.as_str()));
+        assert!(pairs.iter().all(|(_, v)| !v.contains("site-packages")));
+        for gone in [
+            "PYTHONPATH",
+            "PYTHONNOUSERSITE",
+            "PYTHONDONTWRITEBYTECODE",
+            "BLENDER_USER_CONFIG",
+            "OPENAI_API_KEY",
+        ] {
+            assert_eq!(get(&pairs, gone), None, "{gone}");
+        }
+        assert_eq!(get(&pairs, "HOME"), Some("/home/u"));
+        assert_eq!(get(&pairs, "NARWHAL_AUTOMATION_FD"), Some("7"));
+        assert_eq!(get(&pairs, "NARWHAL_AUTOMATION_SESSION"), Some("abc"));
+        assert_eq!(get(&pairs, "NARWHAL_AUTOMATION_OPT_IN"), Some(OPT_IN));
+        assert_eq!(
+            get(&pairs, "NARWHAL3D_SETTINGS_FILE"),
+            Some("/p/preferences.json")
+        );
+        let modeling =
+            native_application_environment(&plan, private, 7, "abc", &environ, true, ':').unwrap();
+        assert_eq!(
+            get(&modeling, "NARWHAL_AUTOMATION_OPT_IN"),
+            Some(OPT_IN_MODELING)
+        );
+        // Windows is refused by name: the native host has no qualified channel there.
+        let mut win = plan.clone();
+        win.key = "windows-x86_64".into();
+        assert_eq!(
+            native_application_environment(&win, private, 7, "abc", &environ, false, ';'),
+            Err(ERR_UNSUPPORTED_PLATFORM)
+        );
     }
 }

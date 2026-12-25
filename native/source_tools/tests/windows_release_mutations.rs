@@ -63,6 +63,23 @@ const MUTANTS: &[(&str, &str, &str)] = &[
         "parts.contains(&\"..\") || parts.is_empty()",
         "parts.is_empty()",
     ),
+    // A3: the native host must carry the exact + dialogs release marker.
+    (
+        "windows_release.rs",
+        "\"narwhal-host.exe\" if !contains(&data, HOST_BUILD_FEATURES_MARKER) => {",
+        "\"narwhal-host.exe\" if false => {",
+    ),
+    (
+        "windows_assemble.rs",
+        "if !contains(&data, HOST_BUILD_FEATURES_MARKER) {",
+        "if false {",
+    ),
+    // A3: a stale Blender runtime is refused, not merely no longer required.
+    (
+        "windows_release.rs",
+        "if parts.first() == Some(&RETIRED_RUNTIME_DIR) {",
+        "if false {",
+    ),
 ];
 
 #[test]
@@ -95,6 +112,10 @@ fn windows_release_guards_are_red_then_restored_green() {
             // Reads the whole repository, which the scratch copy does not hold.
             "--skip",
             "pinned_protocols_are_those_of_their_producers",
+            "--skip",
+            "host_marker_is_the_hosts_own_release_literal",
+            "--skip",
+            "windows_builder_builds_the_release_native_host_not_blender",
         ]
         .iter()
         .map(|s| s.to_string())

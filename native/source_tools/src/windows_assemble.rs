@@ -233,6 +233,22 @@ pub fn copy_native_inputs(
     )
 }
 
+/// Stages the native modeling host after proving it is a Windows release build with both
+/// `exact` and `dialogs` (its marker literal); a partial build is refused, not shipped.
+pub fn copy_native_host(package: &Path, host: &Path) -> R<()> {
+    let data = fs::read(require_file(host, "Windows native host")?).map_err(|e| e.to_string())?;
+    if !data.starts_with(b"MZ") {
+        return Err("Windows native host is not a Windows executable".into());
+    }
+    if !contains(&data, HOST_BUILD_FEATURES_MARKER) {
+        return Err("Windows native host is not an exact + dialogs release build".into());
+    }
+    copy_file(
+        host,
+        &package.join(native_component_path("narwhal-host.exe")),
+    )
+}
+
 fn on_path(program: &str) -> bool {
     std::env::var_os("PATH")
         .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(program).is_file()))
@@ -1020,15 +1036,14 @@ pub fn write_manifest(
         "platform": PLATFORM,
         "package_format": FORMAT,
         "narwhal_source_revision": revision,
-        "runtime_source_revision": RUNTIME_REVISION,
-        "runtime_binary_sha256": sha256_file(&package.join("runtime/blender.exe"))?,
+        "host_binary_sha256": sha256_file(&package.join(native_component_path("narwhal-host.exe")))?,
         "launcher_sha256": sha256_file(&package.join("Narwhal3D.exe"))?,
         "launcher_source_sha256": sha256_file(&source_root.join("packaging/windows/narwhal3d_launcher.c"))?,
         "native_components": native_components,
         "exact_save_helper": exact_save_record,
         "excluded_components": EXCLUDED_COMPONENTS,
         "validation": {
-            "windows_packaged_headless_bootstrap": true,
+            "windows_packaged_native_host": true,
             "physical_gpu_real_window": false,
             "code_signed": false,
         },
@@ -1123,6 +1138,7 @@ pub struct AssembleArgs {
     pub cdr_core: PathBuf,
     pub cdr_multiversion: PathBuf,
     pub welcome: PathBuf,
+    pub native_host: PathBuf,
     pub document_observer_dir: PathBuf,
     pub exact_save_helper_dir: PathBuf,
     pub output_dir: PathBuf,
@@ -1165,6 +1181,10 @@ pub fn assemble(args: &AssembleArgs) -> R<(PathBuf, PathBuf)> {
         )?;
         fs::rename(&engineering, &package).map_err(|e| e.to_string())?;
     }
+    if fs::symlink_metadata(package.join(RETIRED_RUNTIME_DIR)).is_ok() {
+        let _ = fs::remove_dir_all(&package);
+        return Err("engineering ZIP still carries a Blender runtime; build it with the native-host builder".into());
+    }
     let build = || -> R<()> {
         replace_public_source(&package, &source_root)?;
         copy_native_inputs(
@@ -1175,6 +1195,7 @@ pub fn assemble(args: &AssembleArgs) -> R<(PathBuf, PathBuf)> {
             &absolute(&args.welcome)?,
             &args.version,
         )?;
+        copy_native_host(&package, &absolute(&args.native_host)?)?;
         let observer_record = stage_document_observer(
             &package,
             &source_root,
@@ -1184,7 +1205,7 @@ pub fn assemble(args: &AssembleArgs) -> R<(PathBuf, PathBuf)> {
             package.join("README-FIRST.txt"),
             format!(
                 "Narwhal 3D {} early prerelease\n\n\
-                 Extract the complete folder and run Narwhal3D.exe. Keep app and runtime beside it.\n\
+                 Extract the complete folder and run Narwhal3D.exe. Keep the app folder beside it.\n\
                  This build is unsigned; Windows SmartScreen may warn. Physical-GPU acceptance is pending.\n",
                 args.version
             ),
@@ -1355,7 +1376,7 @@ fn value<'a>(args: &'a [String], i: &mut usize, flag: &str) -> R<&'a str> {
 }
 
 const USAGE: &str = "usage: windows-release verify <release> --expected-version V --expected-source-revision R [--source-root DIR]
-       windows-release assemble --engineering-zip Z --source-root S --source-revision R --source-date-epoch N --version V --launcher L --cdr-core C --cdr-multiversion M --welcome W --document-observer-dir O --exact-save-helper-dir H --output-dir D
+       windows-release assemble --engineering-zip Z --source-root S --source-revision R --source-date-epoch N --version V --launcher L --cdr-core C --cdr-multiversion M --welcome W --native-host N --document-observer-dir O --exact-save-helper-dir H --output-dir D
        windows-release self-check
        windows-release identity <application-core|ui-core|pure-core|platform-core|geometry-core|automation> <dll>
        windows-release app-core-inputs <source> <before|after> <snapshot> [library]
@@ -1416,6 +1437,7 @@ fn cli(args: &[String]) -> R<()> {
                     "--cdr-core",
                     "--cdr-multiversion",
                     "--welcome",
+                    "--native-host",
                     "--document-observer-dir",
                     "--exact-save-helper-dir",
                     "--output-dir",
@@ -1426,7 +1448,7 @@ fn cli(args: &[String]) -> R<()> {
                 map.insert(flag, value(rest, &mut i, flag)?.to_owned());
                 i += 1;
             }
-            if map.len() != 12 {
+            if map.len() != 13 {
                 return Err("all release assembly arguments are required".into());
             }
             let path = |k: &str| PathBuf::from(&map[k]);
@@ -1442,6 +1464,7 @@ fn cli(args: &[String]) -> R<()> {
                 cdr_core: path("--cdr-core"),
                 cdr_multiversion: path("--cdr-multiversion"),
                 welcome: path("--welcome"),
+                native_host: path("--native-host"),
                 document_observer_dir: path("--document-observer-dir"),
                 exact_save_helper_dir: path("--exact-save-helper-dir"),
                 output_dir: path("--output-dir"),

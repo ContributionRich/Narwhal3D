@@ -23,9 +23,19 @@ TRIPLE=x86_64-unknown-linux-gnu
 
 usage() {
   cat <<'USAGE'
-Usage: scripts/setup_dev_native.sh [--self-check] [-h|--help]
+Usage: scripts/setup_dev_native.sh [--blender] [--plan] [--self-check] [-h|--help]
 
-After scripts/bootstrap_dev_linux.sh, build the native development components:
+Default (the native host, no Blender): build and stage what ./narwhal3d.sh starts:
+  * the pinned OCCT source, the patched OCCT kernel and the Rust geometry core
+  * the pinned openNURBS source (rhino3dm 8.35.0) as a PIC static build
+  * the converter supervisor (supervised exact Cap / tapered extrusion)
+  * the native host, narwhal-host --features exact,dialogs (artifacts/narwhal_host)
+  * the welcome window (artifacts/welcome) and the exact-save helper (artifacts/brep-writer)
+then run the native host's own startup check (narwhal-host --preflight).
+Needs: git, curl, rustup with toolchain 1.95.0, cmake, make, a C and C++ compiler.
+--plan prints the native route's commands without running them.
+
+--blender: after scripts/bootstrap_dev_linux.sh, build the Blender host's components:
   * CPython 3.13.13 headers (pinned python.org source, configured locally)
   * the Rust cores (pure, selection, platform, cdr, document, application, UI)
   * the document observer (qualified against the pinned rhino3dm source)
@@ -42,13 +52,16 @@ podman or docker is used for the exact-save helper when available.
 USAGE
 }
 
-SELF_CHECK=0
-case "${1:-}" in
-  --self-check) SELF_CHECK=1 ;;
-  -h|--help) usage; exit 0 ;;
-  "") ;;
-  *) echo "unknown argument: $1" >&2; usage >&2; exit 2 ;;
-esac
+SELF_CHECK=0 BLENDER_ROUTE=0 PLAN=0
+for arg in "$@"; do
+  case "$arg" in
+    --self-check) SELF_CHECK=1 ;;
+    --blender) BLENDER_ROUTE=1 ;;
+    --plan) PLAN=1 ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "unknown argument: $arg" >&2; usage >&2; exit 2 ;;
+  esac
+done
 
 if ((SELF_CHECK)); then
   [[ -f "$DEV_LOCK" && -x "$FETCHER" ]] || { echo "development lock or fetcher is missing" >&2; exit 2; }
@@ -64,6 +77,126 @@ fi
 
 step() { printf '\n==> %s\n' "$*"; }
 need() { command -v "$1" >/dev/null 2>&1 || { echo "error: '$1' is required ($2)" >&2; exit 2; }; }
+
+# The pinned OCCT source (vendor/occt-src), shared by both routes.
+occt_source() {
+  if [[ ! -d "$OCCT_SOURCE/src" ]] || [[ "$(git -C "$OCCT_SOURCE" rev-parse HEAD 2>/dev/null)" != "$OCCT_REVISION" ]]; then
+    step "Pinned OCCT source (vendor/occt-src)"
+    [[ -e "$OCCT_SOURCE" && ! -d "$OCCT_SOURCE/.git" ]] && {
+      echo "error: $OCCT_SOURCE exists and is not a git checkout; move it away" >&2; exit 2; }
+    if [[ ! -d "$OCCT_SOURCE/.git" ]]; then
+      git init -q "$OCCT_SOURCE"
+      git -C "$OCCT_SOURCE" remote add origin "$OCCT_REPOSITORY"
+    fi
+    git -C "$OCCT_SOURCE" fetch -q --depth 1 origin "$OCCT_REVISION"
+    git -C "$OCCT_SOURCE" -c advice.detachedHead=false checkout -q --force "$OCCT_REVISION"
+    [[ "$(git -C "$OCCT_SOURCE" rev-parse HEAD)" == "$OCCT_REVISION" ]] || {
+      echo "error: OCCT checkout is not the pinned revision" >&2; exit 1; }
+  fi
+}
+
+# --plan prints each native-route command instead of running it.
+run() {
+  if ((PLAN)); then
+    printf '%q ' "$@"; printf '\n'
+  else
+    "$@"
+  fi
+}
+
+# The native host's features: a build without either must never be staged or packaged.
+HOST_FEATURES=exact,dialogs
+
+native_route() {
+  local occt_libs="$ROOT/tools/occt-patched/lib"
+  local core_dir="$ROOT/native/geometry_core/target/release"
+  local work="$CACHE/document-observer"
+  local stage="$ROOT/artifacts/narwhal_host/linux-x86_64"
+  local supervisor_target="$CACHE/converter-supervisor-target"
+  local host_target="$CACHE/narwhal-host-target"
+  if ((!PLAN)); then
+    [[ "$(uname -s)-$(uname -m)" == "Linux-x86_64" ]] || { echo "error: Linux x86_64 only" >&2; exit 2; }
+    need git "fetches the pinned OCCT source"
+    need curl "downloads the pinned sources"
+    need cargo "install rustup, then: rustup toolchain install $TOOLCHAIN --component rustfmt,clippy"
+    need cmake "builds openNURBS"
+    need make "builds openNURBS"
+    need cc "C compiler"
+    need c++ "C++ compiler"
+    cargo +"$TOOLCHAIN" --version >/dev/null 2>&1 || {
+      echo "error: Rust $TOOLCHAIN is not installed: rustup toolchain install $TOOLCHAIN --component rustfmt,clippy" >&2; exit 2; }
+    mkdir -p "$CACHE/artifacts" "$work"
+    occt_source
+  fi
+
+  step "Patched OCCT kernel and the Rust geometry core"
+  run "$ROOT/scripts/build_patched_occt.sh" --source "$OCCT_SOURCE"
+  run env NARWHAL_OCCT_SOURCE_DIR="$ROOT/tools/occt-patched/src" NARWHAL_OCCT_LIB_DIR="$occt_libs" \
+    LD_LIBRARY_PATH="$occt_libs" \
+    cargo +"$TOOLCHAIN" build --release --locked --manifest-path "$ROOT/native/geometry_core/Cargo.toml"
+  run ln -sfn "$occt_libs" "$core_dir/occt"
+
+  step "Pinned openNURBS source and its PIC static build ($work)"
+  run "$FETCHER" fetch-locked --lock "$DEV_LOCK" --cache-dir "$CACHE/artifacts" rhino3dm-sdist
+  if ((PLAN)) || [[ ! -d "$work/rhino3dm-8.35.0" ]]; then
+    run tar -xzf "$CACHE/artifacts/rhino3dm-8.35.0.tar.gz" -C "$work"
+  fi
+  run cmake -S "$work/rhino3dm-8.35.0/src/lib/opennurbs" -B "$work/on-observe-pic" -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DCMAKE_CXX_FLAGS_RELEASE=-O2 -DCMAKE_C_FLAGS_RELEASE=-O2 \
+    -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+  run cmake --build "$work/on-observe-pic" --target opennurbsStatic --parallel 2
+
+  step "Converter supervisor (supervised exact Cap / tapered extrusion)"
+  run cargo +"$TOOLCHAIN" build --release --locked --manifest-path "$ROOT/native/converter_supervisor/Cargo.toml" \
+    --target-dir "$supervisor_target"
+
+  # geometry_core's build exports the OCCT headers it compiled against (as run_tests.sh uses).
+  local occt_include
+  occt_include="$(ls -td "$core_dir"/build/narwhal-geometry-core-*/out/occt-include 2>/dev/null | head -1 || true)"
+  [[ -n "$occt_include" ]] || occt_include="$core_dir/build/narwhal-geometry-core-*/out/occt-include"
+  step "Native host (narwhal-host --features $HOST_FEATURES, staged in artifacts/narwhal_host)"
+  # RUNPATH $ORIGIN and $ORIGIN/occt: the staged host finds the geometry core and the patched
+  # kernel beside itself, without LD_LIBRARY_PATH.
+  run env NARWHAL_OPENNURBS_TREE="$work/rhino3dm-8.35.0" NARWHAL_OPENNURBS_BUILD="$work/on-observe-pic" \
+    NARWHAL_GEOMETRY_CORE_DIR="$core_dir" NARWHAL_GEOMETRY_CORE_LIBRARY="$core_dir/libnarwhal_geometry_core.so" \
+    NARWHAL_OCCT_INCLUDE_DIR="$occt_include" NARWHAL_OCCT_LIB_DIR="$occt_libs" \
+    RUSTFLAGS='-C link-arg=-Wl,-rpath,$ORIGIN -C link-arg=-Wl,-rpath,$ORIGIN/occt' \
+    cargo +"$TOOLCHAIN" build --release --locked --manifest-path "$ROOT/native/narwhal_host/Cargo.toml" \
+    --features "$HOST_FEATURES" --target-dir "$host_target"
+  run mkdir -p "$stage"
+  run cp "$host_target/release/narwhal-host" "$supervisor_target/release/narwhal-converter-supervisor" \
+    "$core_dir/libnarwhal_geometry_core.so" "$stage/"
+  run ln -sfn "$occt_libs" "$stage/occt"
+
+  step "Welcome window (staged in artifacts/welcome)"
+  run cargo +"$TOOLCHAIN" build --release --locked --manifest-path "$ROOT/native/welcome/Cargo.toml"
+  run mkdir -p "$ROOT/artifacts/welcome/linux-x86_64"
+  run cp "$ROOT/native/welcome/target/release/narwhal-welcome" "$ROOT/artifacts/welcome/linux-x86_64/"
+
+  if ((PLAN)) || [[ ! -x "$ROOT/artifacts/brep-writer/linux-x86_64/brep_writer-linux-x86_64" ]]; then
+    step "Exact-save helper (artifacts/brep-writer)"
+    if command -v podman >/dev/null 2>&1 || command -v docker >/dev/null 2>&1; then
+      run "$ROOT/scripts/build_brep_writer_source.sh"
+    else
+      run "$ROOT/scripts/build_brep_writer_source.sh" --host
+    fi
+  fi
+
+  step "Required native startup checks (narwhal-host --preflight)"
+  run env -u LD_LIBRARY_PATH "$stage/narwhal-host" --preflight
+  ((PLAN)) || cat <<DONE
+
+The native host is ready.
+  Launch the app:   ./narwhal3d.sh
+  Blender host:     scripts/setup_dev_native.sh --blender, then NARWHAL3D_HOST=blender ./narwhal3d.sh
+DONE
+}
+
+if ((!BLENDER_ROUTE)); then
+  native_route
+  exit 0
+fi
+((PLAN)) && { echo "--plan is for the native route" >&2; exit 2; }
 
 [[ "$(uname -s)-$(uname -m)" == "Linux-x86_64" ]] || { echo "error: Linux x86_64 only" >&2; exit 2; }
 [[ -x "$PYTHON" ]] || { echo "error: run scripts/bootstrap_dev_linux.sh first (missing $PYTHON)" >&2; exit 2; }
@@ -115,19 +248,7 @@ if [[ ! -x "$PATCHED/blender" ]]; then
     "$(basename "$appimage")" > "$PATCHED/.narwhal3d-dev-origin.json"
 fi
 
-if [[ ! -d "$OCCT_SOURCE/src" ]] || [[ "$(git -C "$OCCT_SOURCE" rev-parse HEAD 2>/dev/null)" != "$OCCT_REVISION" ]]; then
-  step "Pinned OCCT source (vendor/occt-src)"
-  [[ -e "$OCCT_SOURCE" && ! -d "$OCCT_SOURCE/.git" ]] && {
-    echo "error: $OCCT_SOURCE exists and is not a git checkout; move it away" >&2; exit 2; }
-  if [[ ! -d "$OCCT_SOURCE/.git" ]]; then
-    git init -q "$OCCT_SOURCE"
-    git -C "$OCCT_SOURCE" remote add origin "$OCCT_REPOSITORY"
-  fi
-  git -C "$OCCT_SOURCE" fetch -q --depth 1 origin "$OCCT_REVISION"
-  git -C "$OCCT_SOURCE" -c advice.detachedHead=false checkout -q --force "$OCCT_REVISION"
-  [[ "$(git -C "$OCCT_SOURCE" rev-parse HEAD)" == "$OCCT_REVISION" ]] || {
-    echo "error: OCCT checkout is not the pinned revision" >&2; exit 1; }
-fi
+occt_source
 
 step "Rust targets"
 # The gate cross-checks the pure core and builds the platform core for Windows.

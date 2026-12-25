@@ -323,6 +323,7 @@
       "native/command_core/src/coil_command_v1.rs",
       "native/command_core/tests/coil_command_v1.rs",
       "native/command_core/src/join_curves_command_v1.rs",
+      "native/command_core/src/make_nonperiodic.rs",
       "native/command_core/tests/join_curves_command_v1.rs",
       "native/command_core/src/insert_knot_command_v1.rs",
       "native/command_core/tests/insert_knot_command_v1.rs",
@@ -586,6 +587,7 @@
       "native/automation_core/src/command_catalog.rs",
       "native/automation_core/src/lib.rs",
       "native/automation_core/src/mcp_launch_resolution.rs",
+      "native/automation_core/src/mcp_launcher.rs",
       "native/automation_core/src/mcp_private_lifecycle.rs",
       "native/automation_core/src/windows_mcp_supervisor.rs",
       "native/automation_core/tests/windows_mcp_supervisor.rs",
@@ -899,6 +901,7 @@
       "native/pure_core/src/loft.rs",
       "native/pure_core/src/macro_parse.rs",
       "native/pure_core/src/macro_plan.rs",
+      "native/pure_core/src/make_nonperiodic.rs",
       "native/pure_core/src/nearest.rs",
       "native/pure_core/tests/preview_compute_coil.rs",
       "native/pure_core/src/nearest_polyline_cases.rs",
@@ -1267,6 +1270,7 @@
       "scripts/build_windows_host_bridge.ps1",
       "scripts/build_linux_native.py",
       "scripts/build_ui_bundle.py",
+      "scripts/build_windows_blender_engineering.ps1",
       "scripts/build_windows_preview.ps1",
       "scripts/check_pure_core.py",
       "scripts/capture_nearest_fixtures.py",
@@ -1639,6 +1643,7 @@
       "native/source_tools/src/windows_release_tests.rs",
       "native/source_tools/tests/windows_release_mutations.rs",
       "native/source_tools/src/linux_assemble.rs",
+      "native/source_tools/src/linux_native_host.rs",
       "native/source_tools/src/linux_release.rs",
       "native/source_tools/src/linux_release_tests.rs",
       "native/source_tools/src/ui_core_probe.rs",
@@ -2763,7 +2768,9 @@
       "native/narwhal_host/src/app/parts.rs",
       "native/narwhal_host/src/app/props.rs",
       "native/narwhal_host/src/strokefont.rs",
-      "native/narwhal_host/tests/opennurbs_threads.rs"
+      "native/narwhal_host/tests/opennurbs_threads.rs",
+      "native/mouse_qa/Cargo.toml",
+      "native/mouse_qa/bin/native-gate.sh"
     ]
   },
   "FORBIDDEN_EXACT": {

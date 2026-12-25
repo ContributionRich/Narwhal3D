@@ -30,29 +30,30 @@ def check(condition: bool, label: str) -> None:
 launcher = (ROOT / "packaging/windows/narwhal3d_launcher.c").read_text(encoding="utf-8")
 resource = (ROOT / "packaging/windows/narwhal3d_launcher.rc.in").read_text(encoding="utf-8")
 icon = (ROOT / "packaging/windows/narwhal3d.ico").read_bytes()
-build_script = (ROOT / "scripts/build_windows_preview.ps1").read_text(encoding="utf-8")
+build_script = (ROOT / "scripts/build_windows_blender_engineering.ps1").read_text(encoding="utf-8")
 
-check("CreateProcessW" in launcher and "runtime\\\\blender.exe" in launcher
-      and "app\\\\launch\\\\bootstrap.py" in launcher
+check("CreateProcessW" in launcher and "bin\\\\narwhal-host.exe" in launcher
+      and "blender.exe" not in launcher and "bootstrap.py" not in launcher
       and "narwhal-welcome.exe" in launcher
       and "launch_program = welcome" in launcher
-      and 'L"--runtime"' in launcher and 'L"--bootstrap"' in launcher,
-      "native launcher routes normal startup through adjacent welcome/runtime/bootstrap")
+      and 'L"--runtime"' in launcher and 'L"--native-host"' in launcher,
+      "native launcher routes normal startup through the welcome to the native host")
 check("CommandLineToArgvW" in launcher and "append_argument" in launcher
       and "for (int i = 1; i < argc; ++i)" in launcher,
       "native launcher preserves quoted Unicode user file arguments")
-check('wcscmp(test_mode, L"headless")' in launcher
-      and "launch_program = runtime" in launcher,
-      "headless/version acceptance routes remain direct and deterministic")
+check("if (test_mode[0])" in launcher
+      and "NARWHAL3D_LAUNCHER_TEST is not implemented for the native host" in launcher
+      and "launch_program = runtime" not in launcher,
+      "the Blender-only headless/version test modes are refused by name")
 check("NARWHAL3D_PACKAGE_FORMAT" in launcher and "windows-portable" in launcher
       and "NARWHAL3D_WINDOWS" in launcher
       and '#define NARWHAL3D_VERSION L"development"' in launcher
       and 'SetEnvironmentVariableW(L"NARWHAL3D_VERSION", NARWHAL3D_VERSION)' in launcher
       and 'SetEnvironmentVariableW(L"NARWHAL3D_PACKAGE_PATH", root)' in launcher,
       "launcher identifies the portable Windows environment and exact update target")
-check("NARWHAL3D_LAUNCHER_TEST" in launcher
-      and 'wcscmp(test_mode, L"headless")' in launcher,
-      "launcher has an environment-only packaged-bootstrap test route")
+check('GetEnvironmentVariableW(L"NARWHAL3D_LAUNCHER_TEST", test_mode, 32)' in launcher
+      and 'wcscmp(test_mode, L"headless")' not in launcher,
+      "the launcher's test switch is environment-only and has no Blender headless route")
 check("requestedExecutionLevel level='asInvoker'" in resource
       and "longPathAware" in resource and "dpiAware" in resource,
       "launcher manifest requests no elevation and opts into DPI/long paths")

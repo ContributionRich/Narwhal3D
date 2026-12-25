@@ -23,6 +23,10 @@
 //! `Family::Plane` (#713, MEASURED from the retired Python `PlaneCmd`) runs the same machine
 //! for `CommandId::Plane`: Plane's prompts and name, no `Rounded`, `Center` refused by name,
 //! and a `CreatePlanarSurface` effect that the host caps into one exact planar face.
+//!
+//! `Family::Box` (#221) collects the base of a Box in the `Center`, `3Point`, `EdgeMidpoint`
+//! and `Vertical` modes, and both corners of a `Diagonal` one. `box_base` turns the answers
+//! into two opposite base corners and the frame the engine's height step works in.
 use crate::engine::{Input, Payload};
 use crate::protocol::{strip, Arg, CPlane, Context, Next, Protocol, Step, StepKind};
 use crate::text;
@@ -61,6 +65,8 @@ pub enum RectMode {
     Vertical = 3,
     EdgeMidpoint = 4,
     AroundCurve = 5,
+    /// Box only (#221): two opposite corners of the solid.
+    Diagonal = 6,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,6 +91,7 @@ pub enum RectStep {
     CurveSelect = 16,
     CurveCenter = 17,
     CurveCorner = 18,
+    DiagonalCorner = 19,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -108,6 +115,9 @@ impl RectStep {
         match self {
             Self::FirstCorner if family == Family::Plane => PLANE_FIRST_PROMPT,
             Self::CurveCenter if family == Family::Plane => "Center of plane:",
+            Self::FirstCorner if family == Family::Box => "First corner:",
+            Self::Center if family == Family::Box => "Center of base:",
+            Self::DiagonalCorner => "Opposite corner:",
             Self::FirstCorner => FIRST_PROMPT,
             Self::OtherOrLength => OTHER_PROMPT,
             Self::Width => WIDTH_PROMPT,
@@ -149,7 +159,8 @@ impl RectStep {
             | Self::EdgeEnd
             | Self::EdgeOpposite
             | Self::CurveCenter
-            | Self::CurveCorner => StepKind::Point,
+            | Self::CurveCorner
+            | Self::DiagonalCorner => StepKind::Point,
         }
     }
 }
@@ -161,6 +172,8 @@ impl RectStep {
 pub enum Family {
     Rectangle,
     Plane,
+    /// The base of a Box (#221); see `RectangleState::box_base`.
+    Box,
 }
 
 impl Family {
@@ -168,6 +181,39 @@ impl Family {
         match self {
             Self::Rectangle => "Rectangle",
             Self::Plane => "Plane",
+            Self::Box => "Box",
+        }
+    }
+}
+
+/// The base of a Box built in one of its modes (#221).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BoxBase {
+    /// Two opposite corners of the base.
+    pub corner: [f64; 3],
+    pub opposite: [f64; 3],
+    /// The base lies in x/y and the box grows along +z.
+    pub frame: CPlane,
+    /// `Diagonal`: the second corner gives the height too.
+    pub height: Option<f64>,
+    /// `Vertical`: the base stands on the CPlane, so the box may grow to either side of it.
+    pub upright: bool,
+    /// The last picked point: a picked height is measured from it.
+    pub pick: [f64; 3],
+}
+
+impl BoxBase {
+    /// The same base, seen from the other side: the box grows along the old -z.
+    pub fn flipped(self) -> Self {
+        let f = self.frame;
+        Self {
+            frame: CPlane {
+                x: f.y,
+                y: f.x,
+                z: scale(f.z, -1.0),
+                ..f
+            },
+            ..self
         }
     }
 }
@@ -212,6 +258,11 @@ impl RectangleState {
         self.steps
             .get(self.step_index)
             .map(|s| s.prompt(self.family))
+    }
+
+    /// Whether the first point has been answered.
+    pub fn is_started(&self) -> bool {
+        !self.args.is_empty()
     }
 
     pub fn family(&self) -> Family {
@@ -322,6 +373,13 @@ impl RectangleState {
         })
     }
 
+    /// Box `Vertical` (#221): the height of the base is picked straight above or below the
+    /// end of its edge.
+    pub(crate) fn upright_axis(&self, cplane: &CPlane) -> Option<([f64; 3], [f64; 3])> {
+        (self.family == Family::Box && self.current_step() == Some(RectStep::VertHeight))
+            .then_some((self.last_point()?, cplane.z))
+    }
+
     /// MEASURED `RectangleCmd.axis_constraint`: at the Width step after a typed length,
     /// the cursor rides the far side (`c1 + length * x`, along the CPlane y).
     pub fn width_axis(&self, cplane: &CPlane) -> Option<([f64; 3], [f64; 3])> {
@@ -361,7 +419,17 @@ impl RectangleState {
     }
 
     fn apply_mode(&mut self, name: &str) -> Step {
+        if self.family == Family::Box && !self.args.is_empty() {
+            return stay(Some(format!(
+                "Box: {name} is chosen before the first point"
+            )));
+        }
         match name {
+            "Diagonal" if self.family == Family::Box => {
+                self.mode = RectMode::Diagonal;
+                self.steps = vec![RectStep::FirstCorner, RectStep::DiagonalCorner];
+                stay(None)
+            }
             "Vertical" => {
                 if !self.args.is_empty() {
                     return stay(Some(format!(
@@ -376,6 +444,10 @@ impl RectangleState {
                     RectStep::VertHeight,
                     RectStep::VertSide,
                 ];
+                if self.family == Family::Box {
+                    // The sign of the height already says above or below the edge.
+                    self.steps.pop();
+                }
                 if self.rounded {
                     self.steps.push(RectStep::RoundedRadius);
                 }
@@ -422,16 +494,17 @@ impl RectangleState {
                 )))
             }
             // MEASURED `PlaneCmd.on_mode`: Plane does not build Center (refused by name).
-            "Center" if self.is_rectangle() => {
+            "Center" if self.family != Family::Plane => {
                 self.mode = RectMode::Center;
                 self.steps = vec![RectStep::Center, RectStep::CenterCorner];
                 if self.rounded {
                     self.steps.push(RectStep::RoundedRadius);
                 }
-                stay(Some(format!(
-                    "{}: Center mode -- pick the centre, then a corner.",
-                    self.name()
-                )))
+                stay(
+                    self.is_rectangle().then(|| {
+                        "Rectangle: Center mode -- pick the centre, then a corner.".into()
+                    }),
+                )
             }
             "3Point" => {
                 // MEASURED `PlaneCmd.on_mode`: Plane's 3Point is chosen before the first point.
@@ -509,6 +582,13 @@ impl RectangleState {
                 if let (Some(Arg::Point(a)), Some(Arg::Point(b))) =
                     (self.args.first(), self.args.get(1))
                 {
+                    if self.family == Family::Box {
+                        // The edge as it is built: projected into the CPlane.
+                        let edge = sub(*b, *a);
+                        let edge = sub(edge, scale(cplane.z, dot(edge, cplane.z)));
+                        let sign = self.cursor_sign(cursor, cplane.z);
+                        return self.advance(Arg::Number(dot(edge, edge).sqrt() * sign));
+                    }
                     return self.advance(Arg::Number(text::dist(*a, *b)));
                 }
                 finish(Some(format!("{} cancelled", self.name())))
@@ -566,7 +646,12 @@ impl RectangleState {
                         "there is no reference point to measure that distance from".into(),
                     ));
                 };
-                self.advance(Arg::Number(text::dist(base, point)))
+                let sign = if self.family == Family::Box {
+                    self.cursor_sign(Some(point), ctx.cplane.z)
+                } else {
+                    1.0
+                };
+                self.advance(Arg::Number(text::dist(base, point) * sign))
             }
             RectStep::RoundedRadius => match self.radius_from_point(point, &ctx.cplane) {
                 Ok(r) => self.advance(Arg::Number(r)),
@@ -633,6 +718,10 @@ impl RectangleState {
             }
             RectStep::VertHeight => {
                 if let Ok(value) = text::parse_number(stripped, ctx.model_unit) {
+                    if self.family == Family::Box {
+                        let sign = self.cursor_sign(cursor, ctx.cplane.z);
+                        return self.advance(Arg::Number(value * sign));
+                    }
                     return self.advance(Arg::Number(value));
                 }
                 match text::parse_point(stripped, &ctx.cplane, self.last_point(), ctx.model_unit) {
@@ -749,6 +838,14 @@ impl RectangleState {
                 else {
                     return Err("3Point rectangle: missing corner points".into());
                 };
+                if self.family == Family::Box {
+                    // A Box starts at the elevation of its first corner.
+                    let at = CPlane {
+                        origin: *a,
+                        ..*cplane
+                    };
+                    return self.three_point(*a, *b, *side, &at);
+                }
                 self.three_point(*a, *b, *side, cplane)
             }
             RectMode::EdgeMidpoint => {
@@ -821,31 +918,38 @@ impl RectangleState {
                     "the centre and the corner",
                 )
             }
+            RectMode::Diagonal => {
+                let (Some(Arg::Point(a)), Some(Arg::Point(b))) =
+                    (self.args.first(), self.args.get(1))
+                else {
+                    return Err(format!("{}: missing opposite corner", self.name()));
+                };
+                axis_aligned_corners(self.name(), *a, *b, cplane, "the two corners")
+            }
             RectMode::Vertical => {
+                let n = cplane.z;
+                let side = match (self.family, self.args.get(2), self.args.get(3)) {
+                    (Family::Box, Some(Arg::Number(h)), _) => Some(*h),
+                    (_, _, Some(Arg::Point(pick))) => match self.args.first() {
+                        Some(Arg::Point(a)) => Some(dot(sub(*pick, *a), n)),
+                        _ => None,
+                    },
+                    _ => None,
+                };
                 let (
                     Some(Arg::Point(a)),
                     Some(Arg::Point(b)),
                     Some(Arg::Number(h_raw)),
-                    Some(Arg::Point(pick)),
-                ) = (
-                    self.args.first(),
-                    self.args.get(1),
-                    self.args.get(2),
-                    self.args.get(3),
-                )
+                    Some(side),
+                ) = (self.args.first(), self.args.get(1), self.args.get(2), side)
                 else {
                     return Err(format!(
                         "{}: missing vertical rectangle inputs",
                         self.name()
                     ));
                 };
-                let (a, b, h_raw, pick) = (*a, *b, *h_raw, *pick);
-                let n = cplane.z;
-                let sign = if dot(sub(pick, a), n) < 0.0 {
-                    -1.0
-                } else {
-                    1.0
-                };
+                let (a, b, h_raw) = (*a, *b, *h_raw);
+                let sign = if side < 0.0 { -1.0 } else { 1.0 };
                 let h = h_raw.abs();
                 if text::dist(a, b) <= ZERO_TOL || h <= ZERO_TOL {
                     return Err(format!(
@@ -874,6 +978,91 @@ impl RectangleState {
                 self.three_point(a, b_proj, side, &vplane)
             }
         }
+    }
+
+    /// Two points that should give an edge lie on top of each other, seen along the normal.
+    pub(crate) fn edge_is_a_point(&self, cplane: &CPlane) -> bool {
+        let [Arg::Point(a), Arg::Point(b)] = self.args[..] else {
+            return false;
+        };
+        let edge = sub(b, a);
+        dot(edge, cplane.x).dhypot(dot(edge, cplane.y)) < AREA_TOL
+    }
+
+    /// The Box base the answers so far describe (`Family::Box`, #221).
+    pub fn box_base(&self, cplane: &CPlane) -> Result<BoxBase, String> {
+        let not_finite = || "Box: the box is not finite".to_owned();
+        let pick = self.last_point().ok_or_else(not_finite)?;
+        if self.mode == RectMode::Diagonal {
+            let (Some(Arg::Point(a)), Some(Arg::Point(b))) = (self.args.first(), self.args.get(1))
+            else {
+                return Err("Box: missing opposite corner".into());
+            };
+            let [u1, v1, w1] = cplane.from_world(*a);
+            let [u2, v2, w2] = cplane.from_world(*b);
+            let sizes = [u2 - u1, v2 - v1, w2 - w1];
+            if !sizes.iter().all(|s| s.is_finite()) {
+                return Err(not_finite());
+            }
+            if sizes.iter().any(|s| s.abs() < AREA_TOL) {
+                return Err("Box: the two corners must differ in all three directions".into());
+            }
+            let (corner, opposite) = if w2 > w1 {
+                (*a, cplane.to_world(u2, v2, w1))
+            } else {
+                (cplane.to_world(u1, v1, w2), *b)
+            };
+            return Ok(BoxBase {
+                corner,
+                opposite,
+                frame: *cplane,
+                height: Some((w2 - w1).abs()),
+                upright: false,
+                pick,
+            });
+        }
+        let corners = self.plain_corners(cplane)?;
+        if !corners.iter().flatten().all(|v| v.is_finite()) {
+            return Err(not_finite());
+        }
+        let upright = self.mode == RectMode::Vertical;
+        let frame = if self.mode == RectMode::Center {
+            *cplane
+        } else {
+            let edge = normalize(sub(corners[1], corners[0])).ok_or_else(not_finite)?;
+            let n = cplane.z;
+            // The box grows along +z: the CPlane normal, or, for an upright base, the
+            // left-hand side of the edge. y runs along the width that Enter repeats.
+            let (x, y) = if upright {
+                (n, edge)
+            } else {
+                (edge, cross(n, edge))
+            };
+            CPlane {
+                origin: corners[0],
+                x,
+                y,
+                z: if upright { cross(n, edge) } else { n },
+            }
+        };
+        Ok(BoxBase {
+            corner: corners[0],
+            opposite: corners[2],
+            frame,
+            height: None,
+            upright,
+            pick,
+        })
+    }
+
+    /// `Diagonal`: the whole box a pick at `cursor` would commit (preview).
+    pub fn diagonal_preview(&self, cursor: [f64; 3], cplane: &CPlane) -> Option<BoxBase> {
+        if self.current_step() != Some(RectStep::DiagonalCorner) {
+            return None;
+        }
+        let mut probe = self.clone();
+        probe.args.push(Arg::Point(cursor));
+        probe.box_base(cplane).ok()
     }
 
     /// The live preview for the WORLD `cursor` (display only; the state is not changed):

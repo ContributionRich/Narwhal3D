@@ -211,6 +211,8 @@ pub enum Effect {
     ConvertToSingleSpans(
         narwhal_command_core::convert_to_single_spans::ConvertToSingleSpansRequest,
     ),
+    /// MakeNonPeriodic: the clamped curve for each periodic input.
+    MakeNonPeriodic(narwhal_command_core::make_nonperiodic::MakeNonPeriodicRequest),
     /// Object mode for the named objects (1 hidden, 2 locked).
     SetMode(Vec<String>, u8),
     /// Every object in mode `.0` back to normal (Show: 1, Unlock: 2).
@@ -753,6 +755,7 @@ impl Runner {
                     Payload::ConvertToSingleSpans(request) => {
                         Some(Effect::ConvertToSingleSpans(request))
                     }
+                    Payload::MakeNonPeriodic(request) => Some(Effect::MakeNonPeriodic(request)),
                     Payload::ExtrudeCrv(r) => Some(Effect::ExtrudeCrv(r)),
                     Payload::Extrude(r) => Some(Effect::Extrude(r)),
                     Payload::CreateRevolve(r) => Some(Effect::Revolve(r)),
@@ -884,8 +887,9 @@ impl Runner {
         step
     }
 
-    /// The curve the running command needs next as exact data (Divide, Extend and
-    /// ConvertToSingleSpans ask for the selected curves' NURBS forms), if any.
+    /// The curve the running command needs next as exact data (Divide, Extend,
+    /// ConvertToSingleSpans and MakeNonPeriodic ask for the selected curves' NURBS forms),
+    /// if any.
     pub fn wanted_curve(&self) -> Option<String> {
         let a = self.active.as_ref()?;
         if a.effect.is_some() {
@@ -895,6 +899,9 @@ impl Runner {
             if st.role == narwhal_command_core::convert_to_single_spans::ROLE_CURVES {
                 return st.names.get(st.curve_count).cloned();
             }
+        }
+        if let Some(name) = a.session.make_nonperiodic_wants() {
+            return Some(name);
         }
         let st = a.session.divide_state().ok()?;
         (st.role == narwhal_command_core::divide::ROLE_CURVES)

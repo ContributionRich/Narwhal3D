@@ -424,7 +424,7 @@ pub fn main(args: &[String]) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Builds a minimal ELF64 shared object with the given dynamic entries.

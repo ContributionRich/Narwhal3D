@@ -5,9 +5,11 @@
 //! geometry is never replaced by the meshes and polylines drawn here.
 
 pub mod ai;
+pub mod ai_export;
 pub mod app;
 pub mod authority;
 pub mod automation;
+pub mod build_features;
 pub mod buttons;
 pub mod camera;
 pub mod clip;
@@ -26,6 +28,7 @@ pub mod load_open;
 pub mod mouse;
 pub mod pick;
 pub mod pick_index;
+pub mod preflight;
 pub mod prefs;
 pub mod preview;
 pub mod render;

@@ -249,10 +249,14 @@ mod tests {
         let cache = Arc::new(Cache::fixture(temp.0.join("cache")).unwrap());
         let first = cache.prepare(&payload, Limits::default()).unwrap();
         assert!(!first.reused);
-        let modified = fs::metadata(first.directory.join("runtime/blender.exe"))
-            .unwrap()
-            .modified()
-            .unwrap();
+        let modified = fs::metadata(
+            first
+                .directory
+                .join("app/runtime/windows-x86_64/bin/narwhal-host.exe"),
+        )
+        .unwrap()
+        .modified()
+        .unwrap();
         let (tx, rx) = mpsc::channel();
         let c = Arc::clone(&cache);
         let p = Arc::clone(&payload);
@@ -267,10 +271,14 @@ mod tests {
         thread.join().unwrap();
         assert_eq!(
             modified,
-            fs::metadata(second.directory.join("runtime/blender.exe"))
-                .unwrap()
-                .modified()
-                .unwrap()
+            fs::metadata(
+                second
+                    .directory
+                    .join("app/runtime/windows-x86_64/bin/narwhal-host.exe")
+            )
+            .unwrap()
+            .modified()
+            .unwrap()
         );
         assert!(!cache
             .remove_verified_unused(&payload, Limits::default())

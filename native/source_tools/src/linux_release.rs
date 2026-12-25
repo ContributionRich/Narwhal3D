@@ -226,7 +226,9 @@ pub const REQUIRED_NOTICE_PATHS: [&str; 21] = [
     "usr/lib/narwhal3d/licenses/PDF-Poppler-NOTICE.txt",
     "usr/lib/narwhal3d/licenses/Runtime-Libraries-NOTICE.txt",
 ];
-const REQUIRED_PAYLOAD_PATHS: [&str; 42] = [
+const REQUIRED_PAYLOAD_PATHS: [&str; 44] = [
+    "usr/lib/narwhal3d/runtime/linux-x86_64/bin/narwhal-host",
+    "usr/lib/narwhal3d/runtime/linux-x86_64/lib/libnarwhal_geometry_core.so",
     ".DirIcon",
     "AppRun",
     "narwhal3d.desktop",
@@ -1705,6 +1707,10 @@ pub fn verify_executables_and_imports(appdir: &Path, host: &dyn Host) -> R<()> {
         return Err("executed native version banner differs from provenance".into());
     }
     probe_host_core_abi(&blender, &occt.to_string_lossy(), host)?;
+    // A2: the native modeling host the welcome supervisor starts, with its exact
+    // geometry core and OCCT resolved through link-time RUNPATH only.
+    crate::linux_native_host::verify(&app_root.join(crate::linux_native_host::HOST_ROOT_RELATIVE))
+        .map_err(|e| format!("packaged native host: {e}"))?;
     verify_native_library_abis(&app_root, &python, &env, host)?;
     host.ui_core_probe(&adjacent(&app_root, "libnarwhal_ui_core.so"), Some(&env))?;
     let protocol = version_of(&multiversion, host, None, None)

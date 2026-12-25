@@ -105,7 +105,7 @@ class PackageTests(unittest.TestCase):
 
 
     def test_platform_entrypoints_retain_parser_and_existing_cores(self):
-        script = (ROOT / "scripts/build_windows_preview.ps1").read_text()
+        script = (ROOT / "scripts/build_windows_blender_engineering.ps1").read_text()
         # Built and packaged pure cores both pass the Rust Windows identity/probe gate.
         self.assertEqual(script.count("@('windows-release', 'identity', 'pure-core', $PureCoreTarget)"), 2)
 
