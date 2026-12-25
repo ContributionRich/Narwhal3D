@@ -184,6 +184,7 @@ mod python_text;
 pub mod rebuild_curve;
 pub mod reduce_polyline;
 pub mod remove_join_cv;
+pub mod remove_knot;
 pub mod revolve_options;
 pub mod show_edges;
 pub mod single_span;

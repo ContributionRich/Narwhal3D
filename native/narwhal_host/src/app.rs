@@ -706,7 +706,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 131] = [
+pub const HOST_RUN_COMMANDS: [&str; 133] = [
     "Options",
     "Help",
     "Text",
@@ -777,6 +777,7 @@ pub const HOST_RUN_COMMANDS: [&str; 131] = [
     "InsertControlPoint",
     "InsertKink",
     "ExtractSubCrv",
+    "RemoveKnot",
     "JoinCopy",
     "Radius",
     "Diameter",
@@ -895,7 +896,7 @@ pub const HOST_CHROME_KEYS: [&str; 32] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh, Untrim) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 141] = [
+pub const HOST_DISPATCH_KEYS: [&str; 143] = [
     "explode",
     // #1287: ConvertToSingleSpans, started by name (catalog::HOST_ONLY).
     "converttosinglespans",
@@ -1017,6 +1018,7 @@ pub const HOST_DISPATCH_KEYS: [&str; 141] = [
     "plan",
     "projectosnap",
     "projecttocplane",
+    "removeknot",
     "rename",
     "seldup",
     "select",
