@@ -49,6 +49,8 @@ mod input;
 pub use input::{DividerDrag, PointerShape, DIVIDER_GRAB_PX, MIN_VIEW_PX};
 mod help_options;
 mod insert;
+#[cfg(test)]
+mod snap_cache_tests;
 mod intersect;
 mod layercmds;
 mod layers_edit;
@@ -219,6 +221,8 @@ pub struct App {
     /// Tests: how many object-snap searches ran (`snapped`).
     #[cfg(test)]
     pub(crate) snap_searches: std::cell::Cell<u32>,
+    /// Object snap targets kept across pointer moves (rebuilt per changed object).
+    pub(crate) snap_cache: std::cell::RefCell<snap::SnapCache>,
     crv3: Option<curves3::Running>,
     crv3_sticky: curves3::Sticky,
     cplaning: Option<cplane::Pending>,
@@ -1511,6 +1515,7 @@ impl App {
             prompts_seen: Vec::new(),
             #[cfg(test)]
             snap_searches: Default::default(),
+            snap_cache: Default::default(),
             crv3: None,
             crv3_sticky: Default::default(),
             cplaning: None,
@@ -3007,7 +3012,8 @@ impl App {
         let camera = &planar_camera;
         let lock = from.and(self.lock);
         let modes = self.modes();
-        let hit = snap::snap(
+        let hit = snap::snap_cached(
+            &mut self.snap_cache.borrow_mut(),
             camera,
             &self.scene.doc,
             &self.scene.exact,

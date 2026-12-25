@@ -446,9 +446,23 @@ pub enum QueryError {
 }
 
 /// The document's snap targets. Rebuild when the document changes.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct Snapper {
     targets: Vec<Target>,
+    /// Int hits per target pair (cursor-independent, so computed once per snapper);
+    /// `None`: the pair was refused (no Int, never a stand-in).
+    pair_hits: std::sync::Mutex<std::collections::HashMap<(usize, usize), PairHits>>,
+}
+
+type PairHits = Option<std::sync::Arc<Vec<(P3, f64, f64)>>>;
+
+impl Clone for Snapper {
+    fn clone(&self) -> Self {
+        Snapper {
+            targets: self.targets.clone(),
+            pair_hits: Default::default(),
+        }
+    }
 }
 
 impl Snapper {
@@ -456,6 +470,10 @@ impl Snapper {
         Self::default()
     }
     pub fn push(&mut self, t: Target) -> usize {
+        self.pair_hits
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         self.targets.push(t);
         self.targets.len() - 1
     }
@@ -463,7 +481,27 @@ impl Snapper {
         &self.targets
     }
     pub fn clear(&mut self) {
+        self.pair_hits
+            .get_mut()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         self.targets.clear()
+    }
+
+    /// How many target pairs have their Int hits computed and kept.
+    pub fn memoized_pairs(&self) -> usize {
+        self.pair_hits
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len()
+    }
+
+    /// Int hits of targets `i` < `j` (both curves), computed once per snapper.
+    fn pair_hits(&self, i: usize, j: usize, ca: &Curve, cb: &Curve) -> PairHits {
+        let mut memo = self.pair_hits.lock().unwrap_or_else(|e| e.into_inner());
+        memo.entry((i, j))
+            .or_insert_with(|| ca.intersections(cb).ok().map(std::sync::Arc::new))
+            .clone()
     }
 
     /// The snap for this pointer, or None. Order of work and choice (MEASURED,
@@ -618,8 +656,8 @@ impl Snapper {
                     }
                     // a refused pair offers no Int (never a sampled stand-in)
                     if let (Some(ca), Some(cb)) = (a.curve(), b.curve()) {
-                        if let Ok(hits) = ca.intersections(cb) {
-                            for (p, ta, _) in hits {
+                        if let Some(hits) = self.pair_hits(i, j, ca, cb) {
+                            for &(p, ta, _) in hits.iter() {
                                 offer(i, Mode::Int, p, Some(ta), Some(j));
                             }
                         }
