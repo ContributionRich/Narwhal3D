@@ -493,8 +493,7 @@ if command -v cargo >/dev/null 2>&1; then
     OCCT_LIBS="$ROOT/tools/occt-patched/lib"
     if [[ -d "$OCCT_SOURCE/src" && -d "$OCCT_LIBS" ]]; then
         gate_group geometry-build --after packaging --uses repo-tmp
-        run "Rust geometry-core required source closure" "$PYTHON" -B -c \
-            "import sys; from pathlib import Path; sys.path.insert(0, \"scripts\"); from build_linux_native import geometry_source_inventory; print(geometry_source_inventory(Path.cwd()))"
+        run "Rust geometry-core required source closure" scripts/source_tools.sh geometry-inventory "$ROOT"
         run "Rust geometry-core format" cargo +1.95.0 fmt --manifest-path native/geometry_core/Cargo.toml --check
         mkdir -p "$ROOT/tmp"
         GEOMETRY_BUILD_TEST="$ROOT/tmp/geometry-core-build-tests-$$"

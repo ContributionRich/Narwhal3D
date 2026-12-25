@@ -262,8 +262,9 @@ const PREFLIGHTS: [(&str, &str); 0] = [];
 // g51: the Blender app's Python is deleted: - the four Python AI library suites, the
 // Python document adapter groups and the mirror mutation/parity/host/shadow campaigns;
 // the mutation driver takes no --python.
+// c-rem-runtime: the geometry-core source closure runs the Rust `geometry-inventory`.
 const REVIEWED_BASE_DISPATCH_SHA: &str =
-    "bc82485761d302d9124638cbdf366b9628b97a56490c4e5391237f14550a69ae";
+    "f10cd0151ed89bbab99d67bd17ffca901494747a5d87e95e31cb8a266df768fa";
 // The mirror host suites run under the installed snapshot SDK (the only host the mirror
 // admits): its install, the disposable app copy with its SDK-qualified observer, the adapter
 // qualification under that SDK and the hook-mutation SDK options are additions; the four
@@ -393,7 +394,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // A8: + the native GUI gate group (mouse-qa tests/build, host release build, scenario).
 // g49/g51: pinned with the base (see REVIEWED_BASE_DISPATCH_SHA).
 const REVIEWED_DISPATCH_SHA: &str =
-    "bc82485761d302d9124638cbdf366b9628b97a56490c4e5391237f14550a69ae";
+    "f10cd0151ed89bbab99d67bd17ffca901494747a5d87e95e31cb8a266df768fa";
 // g45 #1320: geometry-core release cargo suites carry NARWHAL_OCCT_SOURCE_DIR/LIB_DIR.
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
