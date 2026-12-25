@@ -20,7 +20,6 @@ pub mod policy;
 pub mod pure_abi;
 pub mod pure_gate;
 pub mod python_retirement;
-pub mod python_sdk;
 pub mod registry_mutations;
 pub mod runtime_libs;
 pub mod selection_activate;
@@ -361,63 +360,39 @@ fn path_problem_with_globs(path: &str, c: &Value, globs: Option<&PathGlobs>) -> 
     }
     None
 }
-fn walk_values(v: &Value) -> Vec<&Value> {
-    let mut out = Vec::new();
-    python_sdk::walk(v, &mut out);
-    out
-}
-pub fn runtime_archive_problem(root: &Path, blob: &[u8]) -> Option<String> {
-    if let Err(e) = python_sdk::validate(root, b"", "<admission>") {
-        return Some(format!("compiler SDK admission failed: {e}"));
-    }
-
+pub fn runtime_archive_problem(_root: &Path, blob: &[u8]) -> Option<String> {
+    // Language-neutral byte scan (tracked Python is refused outright, so no source is
+    // parsed): an archive path, an import of a `legacy` module, or a quoted literal that
+    // resolves into the archive.
+    let text = lower(blob);
     if BytesRegex::new(r"legacy[/\\]retired-python-")
         .unwrap()
-        .is_match(&lower(blob))
+        .is_match(&text)
     {
         return Some("runtime artifact references the retirement archive".into());
     }
-    let tree = python_sdk::parse(root, blob, "<unknown>").ok()?;
-    for n in walk_values(&tree) {
-        let mut names = Vec::new();
-        if n["_type"] == "Import" {
-            for v in n["names"].as_array().into_iter().flatten() {
-                names.push(v["name"].as_str().unwrap_or(""));
-            }
-        } else if n["_type"] == "ImportFrom" {
-            names.push(n["module"].as_str().unwrap_or(""));
-            for v in n["names"].as_array().into_iter().flatten() {
-                names.push(v["name"].as_str().unwrap_or(""));
-            }
-        }
-        if names
-            .iter()
-            .any(|s| s.split('.').any(|p| p == "legacy") || s.contains("retired-python-"))
-        {
-            return Some("runtime imports the retirement archive".into());
-        }
-        if n["_type"] == "Constant" {
-            let value = &n["value"];
-            let text = if let Some(s) = value.as_str() {
-                s.to_owned()
-            } else if let Some(a) = value["_bytes"].as_array() {
-                String::from_utf8_lossy(
-                    &a.iter()
-                        .map(|x| x.as_u64().unwrap_or(0) as u8)
-                        .collect::<Vec<_>>(),
-                )
-                .into_owned()
-            } else {
-                continue;
-            };
-            if retirement_path_problem(&text).is_some() {
-                return Some("runtime resolves a retirement archive path".into());
-            }
+    let import = BytesRegex::new(
+        r"(?m)^[ \t]*(?:from[ \t]+[\w.]*\blegacy\b[\w.]*[ \t]+import\b|import[ \t]+[\w.]*\blegacy\b|from[ \t]+[\w.]+[ \t]+import\b[^\n]*\blegacy\b)",
+    )
+    .unwrap();
+    if import.is_match(blob) {
+        return Some("runtime imports the retirement archive".into());
+    }
+    let quoted =
+        BytesRegex::new(r#""([^"\\\n]*(?:\\.[^"\\\n]*)*)"|'([^'\\\n]*(?:\\.[^'\\\n]*)*)'"#)
+            .unwrap();
+    for m in quoted.captures_iter(blob) {
+        let literal = m
+            .get(1)
+            .or_else(|| m.get(2))
+            .map_or(&b""[..], |g| g.as_bytes());
+        if retirement_path_problem(&String::from_utf8_lossy(literal)).is_some() {
+            return Some("runtime resolves a retirement archive path".into());
         }
     }
     None
 }
-pub fn required_public_paths(root: &Path, entries: &Entries, c: &Value) -> BTreeSet<String> {
+pub fn required_public_paths(_root: &Path, entries: &Entries, c: &Value) -> BTreeSet<String> {
     let mut req: BTreeSet<_> = strings(&c["REQUIRED"]).into_iter().collect();
     let mut pending = vec!["run_tests.sh".to_string()];
     pending.extend(req.iter().filter(|p| p.starts_with("spike/")).cloned());
@@ -445,35 +420,6 @@ pub fn required_public_paths(root: &Path, entries: &Entries, c: &Value) -> BTree
             for m in source.find_iter(&text) {
                 if !word.is_match(&text[m.end()..]) {
                     deps.insert(m.as_str().to_string());
-                }
-            }
-        } else if path.ends_with(".py") {
-            if let Ok(tree) = python_sdk::parse(root, blob, &path) {
-                for n in walk_values(&tree) {
-                    let names = if n["_type"] == "Import" {
-                        n["names"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .map(|n| n["name"].as_str().unwrap_or(""))
-                            .collect::<Vec<_>>()
-                    } else if n["_type"] == "ImportFrom" {
-                        vec![n["module"].as_str().unwrap_or("")]
-                    } else {
-                        Vec::new()
-                    };
-                    for name in names {
-                        if name.starts_with("test_") {
-                            deps.insert(
-                                c["TEST_SUPPORT_IMPORTS"][name]
-                                    .as_str()
-                                    .map(str::to_owned)
-                                    .unwrap_or_else(|| {
-                                        format!("spike/{}.py", name.replace('.', "/"))
-                                    }),
-                            );
-                        }
-                    }
                 }
             }
         }
@@ -740,7 +686,7 @@ pub fn rust_code_mask(blob: &[u8]) -> Vec<u8> {
     }
     code
 }
-pub fn code_provenance_scan(root: &Path, path: &str, blob: &[u8]) -> Vec<u8> {
+pub fn code_provenance_scan(_root: &Path, path: &str, blob: &[u8]) -> Vec<u8> {
     let mut spans = Vec::new();
     if path == "native/ui_core/src/transcript_ffi.rs" {
         let code = rust_code_mask(blob);
@@ -793,60 +739,6 @@ pub fn code_provenance_scan(root: &Path, path: &str, blob: &[u8]) -> Vec<u8> {
             let m = m.get(1).unwrap();
             spans.push((m.start(), m.end()));
         }
-    } else if [
-        "narwhal3d/native_transcript.py",
-        "spike/test_ui_transcript_model.py",
-    ]
-    .contains(&path)
-    {
-        if let Ok(tree) = python_sdk::parse(root, blob, "<unknown>") {
-            let mut offsets = vec![0];
-            for (i, &b) in blob.iter().enumerate() {
-                if b == b'\n' {
-                    offsets.push(i + 1);
-                }
-            }
-            let class_pattern = BytesRegex::new(r"\Aclass[ \t]+(Owner)[ \t]*:").unwrap();
-            let binding_pattern = BytesRegex::new(r"\Aowner[ \t]*:").unwrap();
-            for n in walk_values(&tree) {
-                let line = n["lineno"].as_u64().unwrap_or(0) as usize;
-                let col = n["col_offset"].as_u64().unwrap_or(0) as usize;
-                let offset = offsets
-                    .get(line.saturating_sub(1))
-                    .copied()
-                    .unwrap_or(blob.len())
-                    + col;
-                if path == "narwhal3d/native_transcript.py"
-                    && n["_type"] == "ClassDef"
-                    && n["name"] == "Owner"
-                    && n["bases"].as_array().is_some_and(Vec::is_empty)
-                    && n["keywords"].as_array().is_some_and(Vec::is_empty)
-                    && offset < blob.len()
-                {
-                    if let Some(m) = class_pattern.captures(&blob[offset..]) {
-                        let m = m.get(1).unwrap();
-                        spans.push((offset + m.start(), offset + m.end()));
-                    }
-                }
-                if path == "spike/test_ui_transcript_model.py" && n["_type"] == "With" {
-                    for item in n["items"].as_array().into_iter().flatten() {
-                        let v = &item["optional_vars"];
-                        if v["_type"] == "Name" && v["id"] == "owner" {
-                            let l = v["lineno"].as_u64().unwrap_or(0) as usize;
-                            let c = v["col_offset"].as_u64().unwrap_or(0) as usize;
-                            let at = offsets
-                                .get(l.saturating_sub(1))
-                                .copied()
-                                .unwrap_or(blob.len())
-                                + c;
-                            if at < blob.len() && binding_pattern.is_match(&blob[at..]) {
-                                spans.push((at, at + 5));
-                            }
-                        }
-                    }
-                }
-            }
-        }
     }
     let mut out = blob.to_vec();
     for (a, b) in spans {
@@ -880,9 +772,6 @@ pub fn audit_entries(
         if !errors.is_empty() {
             return errors;
         }
-    }
-    if let Err(e) = python_sdk::validate(root, b"", "<admission>") {
-        return vec![format!("compiler SDK admission failed: {e}")];
     }
     let forbidden_patterns: Vec<BytesRegex> = seq(&c["FORBIDDEN_PATTERNS"])
         .iter()
@@ -939,10 +828,12 @@ pub fn audit_entries(
                 ));
             }
         }
-        if suffix(path) == ".py" {
-            if let Err(e) = python_sdk::validate(root, blob, path) {
-                errors.push(format!("{path}: Python source does not compile: {e}"));
-            }
+        // Zero tracked Python: a .py file is refused outright. The only exceptions are the
+        // named files still awaiting their Rust port (PENDING_PYTHON_FILES, shrink-only).
+        if suffix(path) == ".py" && !strings(&c["PENDING_PYTHON_FILES"]).contains(path) {
+            errors.push(format!(
+                "{path}: Python source is not permitted in the public tree"
+            ));
         }
         if path.starts_with("native/source_tools/fixtures/pure_abi_v1/") {
             let pin = &c["FROZEN_ABI_FILES"][path];
@@ -1500,15 +1391,6 @@ pub fn dispatch(request: &Value) -> Result<Value, String> {
         c.as_object_mut().unwrap().extend(overrides.clone());
     }
     let op = request["op"].as_str().ok_or("operation missing")?;
-    if [
-        "runtime_archive_problem",
-        "required_public_paths",
-        "code_provenance_scan",
-    ]
-    .contains(&op)
-    {
-        python_sdk::validate(&root, b"", "<admission>")?;
-    }
     let path = request["path"].as_str().unwrap_or("");
     let blob = bytes(&request["blob"]);
     Ok(match op {
@@ -1621,7 +1503,6 @@ pub fn dispatch(request: &Value) -> Result<Value, String> {
             request["timestamp"].as_i64().ok_or("timestamp missing")?,
             &c
         )?),
-        "parse_python" => python_sdk::parse(&root, &blob, path)?,
         _ => return Err(format!("unknown source-tools operation: {op}")),
     })
 }

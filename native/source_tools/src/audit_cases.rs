@@ -86,8 +86,8 @@ pub fn self_check(root: &Path, c: &Value) -> Result<Value, String> {
                 .into_bytes(),
         ),
     );
-    safe.insert("narwhal3d/commands.py".into(),("100644".into(),["class Command:\n    pass\n\ndef _build_registry():\n    return {}\n\nCOMMANDS: dict[str, Command] = _build_registry()\n"].concat().into_bytes()));
-    safe.insert("scripts/create_public_branch.py".into(),("100644".into(),["BRANCH = \"narwhal3d-public\"\nfor directory in (\"narwhal3d\", \"packaging\", \"licenses\", \".github\", \"artwork\"):\n    pass\nROOT_GATE = \"--require-root-commit\"\n"].concat().into_bytes()));
+    safe.insert("narwhal3d/commands.txt".into(),("100644".into(),["class Command:\n    pass\n\ndef _build_registry():\n    return {}\n\nCOMMANDS: dict[str, Command] = _build_registry()\n"].concat().into_bytes()));
+    safe.insert("scripts/create_public_branch.txt".into(),("100644".into(),["BRANCH = \"narwhal3d-public\"\nfor directory in (\"narwhal3d\", \"packaging\", \"licenses\", \".github\", \"artwork\"):\n    pass\nROOT_GATE = \"--require-root-commit\"\n"].concat().into_bytes()));
     safe.insert(
         "run_tests.sh".into(),
         (
@@ -149,7 +149,7 @@ pub fn self_check(root: &Path, c: &Value) -> Result<Value, String> {
         ("100644".into(), vec![137, 80, 78, 71, 13, 10, 26, 10, 0]),
     );
     safe.insert(
-        "narwhal3d/cdr_reader.py".into(),
+        "narwhal3d/cdr_reader.txt".into(),
         (
             "100644".into(),
             ["def read_cdr(path):\n    return path\n"]
@@ -158,7 +158,7 @@ pub fn self_check(root: &Path, c: &Value) -> Result<Value, String> {
         ),
     );
     safe.insert(
-        "narwhal3d/cdr_writer.py".into(),
+        "narwhal3d/cdr_writer.txt".into(),
         (
             "100644".into(),
             ["def write_cdr(path):\n    return path\n"]
@@ -167,7 +167,7 @@ pub fn self_check(root: &Path, c: &Value) -> Result<Value, String> {
         ),
     );
     safe.insert(
-        "spike/test_cdr.py".into(),
+        "spike/test_cdr.txt".into(),
         (
             "100644".into(),
             ["print('public CDR test')\n"].concat().into_bytes(),
@@ -252,7 +252,7 @@ pub fn self_check(root: &Path, c: &Value) -> Result<Value, String> {
     {
         let mut candidate = safe.clone();
         candidate.insert(
-            "notes.py".into(),
+            "notes.txt".into(),
             (
                 "100644".into(),
                 ["# Own", "er's words\n"].concat().into_bytes(),
@@ -330,7 +330,7 @@ pub fn self_check(root: &Path, c: &Value) -> Result<Value, String> {
     {
         let mut candidate = safe.clone();
         candidate.insert(
-            "notes.py".into(),
+            "notes.txt".into(),
             (
                 "100644".into(),
                 ["# See docs/KE", "RNEL.md\n"].concat().into_bytes(),
@@ -344,7 +344,7 @@ pub fn self_check(root: &Path, c: &Value) -> Result<Value, String> {
     {
         let mut candidate = safe.clone();
         candidate.insert(
-            "notes.py".into(),
+            "notes.txt".into(),
             (
                 "100644".into(),
                 ["# G-", "112 implementation\n"].concat().into_bytes(),
@@ -358,7 +358,7 @@ pub fn self_check(root: &Path, c: &Value) -> Result<Value, String> {
     {
         let mut candidate = safe.clone();
         candidate.insert(
-            "notes.py".into(),
+            "notes.txt".into(),
             (
                 "100644".into(),
                 ["# bug rep", "ort #74\n"].concat().into_bytes(),
@@ -372,7 +372,7 @@ pub fn self_check(root: &Path, c: &Value) -> Result<Value, String> {
     {
         let mut candidate = safe.clone();
         candidate.insert(
-            "notes.py".into(),
+            "notes.txt".into(),
             (
                 "100644".into(),
                 ["# fron", "tier han", "doff\n"].concat().into_bytes(),
@@ -386,7 +386,7 @@ pub fn self_check(root: &Path, c: &Value) -> Result<Value, String> {
     {
         let mut candidate = safe.clone();
         candidate.insert(
-            "notes.py".into(),
+            "notes.txt".into(),
             (
                 "100644".into(),
                 ["import rh", "ino_addon\n"].concat().into_bytes(),
@@ -400,7 +400,7 @@ pub fn self_check(root: &Path, c: &Value) -> Result<Value, String> {
     {
         let mut candidate = safe.clone();
         candidate.insert(
-            "notes.py".into(),
+            "notes.txt".into(),
             (
                 "100644".into(),
                 ["# rh", "ino behavior\n"].concat().into_bytes(),
@@ -516,7 +516,7 @@ pub fn self_check(root: &Path, c: &Value) -> Result<Value, String> {
     {
         let mut candidate = safe.clone();
         candidate.insert(
-            "narwhal3d/retired_loader.py".into(),
+            "narwhal3d/retired_loader.txt".into(),
             (
                 "100644".into(),
                 ["from legacy import source\n"].concat().into_bytes(),
@@ -755,30 +755,30 @@ pub fn self_check(root: &Path, c: &Value) -> Result<Value, String> {
         cc["REQUIRED"]["$set"]
             .as_array_mut()
             .unwrap()
-            .push("spike/test_public_closure_root.py".into());
+            .push("spike/test_public_closure_root.sh".into());
         let c = &cc;
         let mut candidate = safe.clone();
         candidate.insert(
-            "spike/test_public_closure_root.py".into(),
+            "spike/test_public_closure_root.sh".into(),
             (
                 "100644".into(),
-                ["import test_public_closure_fixture\n"]
+                ["bash spike/test_public_closure_fixture.sh\n"]
                     .concat()
                     .into_bytes(),
             ),
         );
         candidate.insert(
-            "spike/test_public_closure_fixture.py".into(),
+            "spike/test_public_closure_fixture.sh".into(),
             (
                 "100644".into(),
-                ["from test_public_closure_leaf import value\n"]
+                ["bash spike/test_public_closure_leaf.sh\n"]
                     .concat()
                     .into_bytes(),
             ),
         );
         candidate.insert(
-            "spike/test_public_closure_leaf.py".into(),
-            ("100644".into(), ["value = 1\n"].concat().into_bytes()),
+            "spike/test_public_closure_leaf.sh".into(),
+            ("100644".into(), ["true\n"].concat().into_bytes()),
         );
         out.check(
             audit_entries(root, &candidate, true, c).is_empty(),
@@ -791,21 +791,21 @@ pub fn self_check(root: &Path, c: &Value) -> Result<Value, String> {
         cc["REQUIRED"]["$set"]
             .as_array_mut()
             .unwrap()
-            .push("spike/test_public_closure_root.py".into());
+            .push("spike/test_public_closure_root.sh".into());
         let c = &cc;
         let mut candidate = safe.clone();
         candidate.insert(
-            "spike/test_public_closure_root.py".into(),
+            "spike/test_public_closure_root.sh".into(),
             (
                 "100644".into(),
-                ["import test_public_closure_fixture\n"]
+                ["bash spike/test_public_closure_fixture.sh\n"]
                     .concat()
                     .into_bytes(),
             ),
         );
         candidate.insert(
-            "spike/test_public_closure_leaf.py".into(),
-            ("100644".into(), ["value = 1\n"].concat().into_bytes()),
+            "spike/test_public_closure_leaf.sh".into(),
+            ("100644".into(), ["true\n"].concat().into_bytes()),
         );
         out.check(
             !audit_entries(root, &candidate, true, c).is_empty(),
@@ -818,23 +818,23 @@ pub fn self_check(root: &Path, c: &Value) -> Result<Value, String> {
         cc["REQUIRED"]["$set"]
             .as_array_mut()
             .unwrap()
-            .push("spike/test_public_closure_root.py".into());
+            .push("spike/test_public_closure_root.sh".into());
         let c = &cc;
         let mut candidate = safe.clone();
         candidate.insert(
-            "spike/test_public_closure_root.py".into(),
+            "spike/test_public_closure_root.sh".into(),
             (
                 "100644".into(),
-                ["import test_public_closure_fixture\n"]
+                ["bash spike/test_public_closure_fixture.sh\n"]
                     .concat()
                     .into_bytes(),
             ),
         );
         candidate.insert(
-            "spike/test_public_closure_fixture.py".into(),
+            "spike/test_public_closure_fixture.sh".into(),
             (
                 "100644".into(),
-                ["from test_public_closure_leaf import value\n"]
+                ["bash spike/test_public_closure_leaf.sh\n"]
                     .concat()
                     .into_bytes(),
             ),

@@ -1,6 +1,7 @@
 use narwhal_source_tools::*;
 use serde_json::{json, Value};
 use std::{
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
     process::Command,
@@ -48,14 +49,43 @@ fn audit(path: &str, data: &[u8]) -> Vec<String> {
 }
 #[test]
 fn compiler_and_unicode() {
-    let r = root();
-    assert!(python_sdk::validate(&r, b"return 1\n", "scope.py").is_err());
-    assert!(python_sdk::parse(&r, b"return 1\n", "scope.py").is_ok());
-    assert!(python_sdk::validate(&r, b"# coding: latin1\nx = '\xe9'\n", "latin.py").is_ok());
-    assert!(audit("broken.py", b"def broken(:\n")
+    // Zero tracked Python: any .py is refused by name, compiled or not; only the named
+    // files still awaiting a Rust port are admitted.
+    for (path, blob) in [
+        ("broken.py", &b"def broken(:\n"[..]),
+        ("spike/ok.py", b"x = 1\n"),
+    ] {
+        assert!(
+            audit(path, blob)
+                .iter()
+                .any(|e| e.contains("Python source is not permitted")),
+            "{path}"
+        );
+    }
+    let pending = strings(&config()["PENDING_PYTHON_FILES"]);
+    assert!(!pending.is_empty());
+    assert!(!audit(&pending[0], b"x = 1\n")
         .iter()
-        .any(|e| e.contains("does not compile")));
-    assert!(python_sdk::parse(&r, b"x=1\0", "nul.py").is_err())
+        .any(|e| e.contains("not permitted")));
+}
+#[test]
+fn pending_python_list_is_exactly_the_tracked_python() {
+    // Shrink-only: a ported file must leave the list, and no new file may join it.
+    let out = std::process::Command::new("git")
+        .args(["ls-files", "-z", "--", "*.py"])
+        .current_dir(root())
+        .output()
+        .unwrap();
+    let tracked: BTreeSet<String> = String::from_utf8(out.stdout)
+        .unwrap()
+        .split('\0')
+        .filter(|p| !p.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let pending: BTreeSet<String> = strings(&config()["PENDING_PYTHON_FILES"])
+        .into_iter()
+        .collect();
+    assert_eq!(pending, tracked);
 }
 #[test]
 fn privacy_secrets_and_modes() {
@@ -106,7 +136,7 @@ fn owner_index_identifiers_are_code_only() {
 fn syntactic_provenance() {
     let r = root();
     let c = config();
-    for (path,subject) in [("narwhal3d/native_transcript.py","class subject:\n pass\n"),("spike/test_ui_transcript_model.py","with manager() as subject:\n pass\n"),("native/ui_core/src/transcript_ffi.rs","struct Snapshot { subject: u64, }\nfn reply(handle: u64, subject: &Transcript) -> Reply {}\nfn f() {let x=Snapshot {subject: handle,};}")]{let blob=subject.replace("subject",if path.starts_with("narwhal"){"Owner"}else{"owner"}).into_bytes();assert!(audit_entries(&r,&one(path,&blob),false,&c).is_empty());assert_eq!(code_provenance_scan(&r,path,&blob).len(),blob.len());assert!(!audit_entries(&r,&one(if path.ends_with(".py"){"other.py"}else{"other.rs"},&blob),false,&c).is_empty());}
+    for (path,subject) in [("native/ui_core/src/transcript_ffi.rs","struct Snapshot { subject: u64, }\nfn reply(handle: u64, subject: &Transcript) -> Reply {}\nfn f() {let x=Snapshot {subject: handle,};}")]{let blob=subject.replace("subject",if path.starts_with("narwhal"){"Owner"}else{"owner"}).into_bytes();assert!(audit_entries(&r,&one(path,&blob),false,&c).is_empty());assert_eq!(code_provenance_scan(&r,path,&blob).len(),blob.len());assert!(!audit_entries(&r,&one(if path.ends_with(".py"){"other.py"}else{"other.rs"},&blob),false,&c).is_empty());}
 }
 #[test]
 fn provenance_is_not_whole_file_exemption() {
@@ -331,16 +361,16 @@ fn recursive_import_closure() {
             "spike/unlisted.sh".into(),
             (
                 "100755".into(),
-                b"python3 spike/test_unlisted.py\n".to_vec(),
+                b"python3 spike/test_unlisted.py\nbash spike/unlisted_leaf.sh\n".to_vec(),
             ),
         ),
         (
             "spike/test_unlisted.py".into(),
-            ("100644".into(), b"import test_leaf\n".to_vec()),
+            ("100644".into(), b"pass\n".to_vec()),
         ),
         (
-            "spike/test_leaf.py".into(),
-            ("100644".into(), b"pass\n".to_vec()),
+            "spike/unlisted_leaf.sh".into(),
+            ("100755".into(), b"true\n".to_vec()),
         ),
     ]);
     let found = required_public_paths(&r, &e, &c);
@@ -358,13 +388,9 @@ fn recursive_import_closure() {
             audit_entries(&r, &m, true, &c).contains(&format!("missing required public file: {p}"))
         )
     }
-    let e = one(
-        "spike/test_ui_helper_probe.py",
-        b"from test_release_ui_core import add_transcript_fixture\n",
-    );
-    let found = required_public_paths(&r, &e, &c);
-    assert!(found.contains("scripts/test_release_ui_core.py"));
-    assert!(!found.contains("spike/test_release_ui_core.py"));
+    // Python imports are no longer followed: a .py file is refused outright.
+    let e = one("spike/test_ui_helper_probe.py", b"import test_leaf\n");
+    assert!(!required_public_paths(&r, &e, &c).contains("spike/test_leaf.py"));
     let e = one("run_tests.sh", b"# python3 spike/test_comment_only.py\n");
     assert!(!required_public_paths(&r, &e, &c).contains("spike/test_comment_only.py"));
 }
@@ -614,12 +640,8 @@ fn malformed_rpc_and_unavailable_compiler_refuse() {
             .unwrap();
     assert!(output.status.success());
     let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert!(
-        reply["value"].as_array().unwrap().iter().any(|v| v
-            .as_str()
-            .is_some_and(|s| s.contains("compiler SDK admission failed"))),
-        "{reply}"
-    );
+    // No compiler SDK is needed: the audit never parses Python, it refuses it.
+    assert_eq!(reply["value"], json!([]), "{reply}");
     assert!(dispatch(&json!({"op":"audit_entries","entries":{"bad":["100644"]}})).is_err());
     assert!(dispatch(&json!({"op":"not_an_operation"})).is_err());
     assert!(
@@ -971,32 +993,6 @@ fn transient_guard_cannot_be_hidden_by_package_exclusions() {
 
 #[test]
 fn explicit_required_omissions_precede_compiler_admission_and_unrelated_diagnostics() {
-    const CHILD: &str = "NARWHAL_REQUIRED_PREFLIGHT_CHILD";
-    if std::env::var_os(CHILD).is_none() {
-        // SDK admission is process-global: a fresh child avoids env races and a
-        // previously initialized SDK accidentally concealing compiler attempts.
-        let output = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "explicit_required_omissions_precede_compiler_admission_and_unrelated_diagnostics",
-                "--nocapture",
-            ])
-            .env(CHILD, "1")
-            .env(
-                "NARWHAL_SOURCE_COMPILER_SDK",
-                "/nonexistent/preflight-compiler-sdk.so",
-            )
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed; 0 failed"));
-        return;
-    }
     let r = root();
     let mut c = config();
     c["REQUIRED"] = json!([
@@ -1015,19 +1011,23 @@ fn explicit_required_omissions_precede_compiler_admission_and_unrelated_diagnost
             "missing required public file: missing-z.py",
         ]
     );
-    // Without manifest enforcement, or after completing the explicit manifest,
-    // the normal audit must still attempt admission and refuse an absent SDK.
+    // Without manifest enforcement, or after completing the explicit manifest, the
+    // normal audit still runs and refuses every Python file by name.
     for require_manifest in [false, true] {
+        let mut expected = vec!["broken.py: Python source is not permitted in the public tree"];
         if require_manifest {
             entries.extend(one("missing-a.py", b"pass\n"));
             entries.extend(one("missing-z.py", b"pass\n"));
+            expected.insert(
+                0,
+                "missing required public file: spike/test_missing_derived.py",
+            );
+            expected.extend([
+                "missing-a.py: Python source is not permitted in the public tree",
+                "missing-z.py: Python source is not permitted in the public tree",
+            ]);
         }
-        let errors = audit_entries(&r, &entries, require_manifest, &c);
-        assert_eq!(errors.len(), 1, "{errors:?}");
-        assert!(
-            errors[0].starts_with("compiler SDK admission failed:"),
-            "{errors:?}"
-        );
+        assert_eq!(audit_entries(&r, &entries, require_manifest, &c), expected);
     }
 }
 
@@ -1035,13 +1035,13 @@ fn explicit_required_omissions_precede_compiler_admission_and_unrelated_diagnost
 fn complete_static_manifest_still_audits_import_closure_and_source() {
     let r = root();
     let mut c = config();
-    let initial = "spike/test_preflight_root.py";
-    let middle = "spike/test_preflight_middle.py";
-    let leaf = "spike/test_preflight_leaf.py";
+    let initial = "spike/preflight_root.sh";
+    let middle = "spike/preflight_middle.sh";
+    let leaf = "spike/preflight_leaf.sh";
     c["REQUIRED"] = json!([initial]);
-    let mut entries = one(initial, b"import test_preflight_middle\n");
-    entries.extend(one(middle, b"import test_preflight_leaf\n"));
-    entries.extend(one(leaf, b"pass\n"));
+    let mut entries = one(initial, b"bash spike/preflight_middle.sh\n");
+    entries.extend(one(middle, b"bash spike/preflight_leaf.sh\n"));
+    entries.extend(one(leaf, b"true\n"));
     assert_eq!(audit_entries(&r, &entries, true, &c), Vec::<String>::new());
     for path in [initial, middle, leaf] {
         let mut missing = entries.clone();
@@ -1055,7 +1055,7 @@ fn complete_static_manifest_still_audits_import_closure_and_source() {
     entries.extend(one("broken.py", b"def broken(:\n"));
     assert!(audit_entries(&r, &entries, true, &c)
         .iter()
-        .any(|e| e.starts_with("broken.py: Python source does not compile:")));
+        .any(|e| e == "broken.py: Python source is not permitted in the public tree"));
 }
 
 #[test]
@@ -1063,7 +1063,7 @@ fn audit_path_globs_are_compiled_per_policy_not_per_entry() {
     let r = root();
     let mut c = config();
     c["FORBIDDEN_GLOBS"] = json!([
-        "spike/generated_*.py",
+        "spike/generated_*.txt",
         "spike/[!a]lock?.rs",
         "spike/unterminated[.rs"
     ]);
@@ -1074,7 +1074,7 @@ fn audit_path_globs_are_compiled_per_policy_not_per_entry() {
     }
     let mut expected = Vec::new();
     for path in [
-        "spike/generated_fixture.py",
+        "spike/generated_fixture.txt",
         "spike/block1.rs",
         "spike/alock1.rs",
         "spike/unterminated[.rs",
@@ -1437,7 +1437,13 @@ fn test_30_owner_comments_strings_and_other_syntax_stay_private() {
 fn test_30_a_data_literal_does_not_exempt_its_file() {
     let (path, c) = ("spike/ui_golden_data.py", config());
     let safe = b"import json\nDATA = json.loads(\"[]\")\n";
-    assert_eq!(audit(path, safe), Vec::<String>::new());
+    // Python is refused outright, data literal or not.
+    assert_eq!(
+        audit(path, safe),
+        vec![format!(
+            "{path}: Python source is not permitted in the public tree"
+        )]
+    );
     let marked = [safe.as_slice(), ["\n# g", "-9\n"].concat().as_bytes()].concat();
     let scanned = frozen_scan("frozen_data_scan", path, &marked, &c).unwrap();
     assert_eq!(scanned, marked);

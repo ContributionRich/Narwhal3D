@@ -1,6 +1,5 @@
-//! Native source-policy assertions; compiler AST inspection, never Python evaluation.
+//! Native source-policy assertions over Rust, shell and data sources.
 use crate::*;
-include!("policy_sets.rs");
 fn source(root: &Path, inputs: &Value, path: &str) -> Result<String, String> {
     inputs
         .get(path)
@@ -9,62 +8,13 @@ fn source(root: &Path, inputs: &Value, path: &str) -> Result<String, String> {
         .map(Ok)
         .unwrap_or_else(|| fs::read_to_string(root.join(path)).map_err(|e| format!("{path}: {e}")))
 }
-fn nodes(v: &Value) -> Vec<&Value> {
-    let mut out = Vec::new();
-    python_sdk::walk(v, &mut out);
-    out
-}
-fn tree(root: &Path, inputs: &Value, path: &str) -> Result<Value, String> {
-    python_sdk::parse(root, source(root, inputs, path)?.as_bytes(), path)
-}
-fn named<'a>(tree: &'a Value, kind: &str, name: &str) -> Result<&'a Value, String> {
-    tree["body"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|n| n["_type"] == kind && n["name"] == name)
-        .ok_or_else(|| format!("missing {kind} {name}"))
-}
 pub fn inputs(root: &Path, name: &str) -> Result<Vec<String>, String> {
     let mut p = match name {
-        "product_has_no_retired_engine_or_archive_resolver" => {
-            let mut p = PRODUCT_FILES
-                .iter()
-                .map(|n| format!("narwhal3d/{n}.py"))
-                .collect::<Vec<_>>();
-            for path in recursive_files(root, "narwhal3d", &config())? {
-                if path.ends_with(".py") {
-                    p.push(path)
-                }
-            }
-            p
-        }
         "history_acceptance_is_native_and_host_replay_is_retained" => vec![
             "native/application_core/tests/data/history30_trace.json".into(),
             "native/application_core/tests/history30_golden.rs".into(),
         ],
-        "blend_host_has_no_embedded_numeric_reference" => vec!["spike/test_native_blend.py".into()],
-        "reference_decoders_cannot_restore_retired_engines" => {
-            // Every reference decoder is retired: svgpath (#413), macro/macro_plan (#417) and
-            // calc/coords (#428). The check below holds them deleted; nothing is left to parse.
-            Vec::new()
-        }
-        "width_format_macro_python_engines_are_retired" => FORBIDDEN_ENGINES
-            .iter()
-            .map(|(n, _)| format!("narwhal3d/{n}.py"))
-            .collect(),
         "string_planner_does_not_replay_public_token_builder" => Vec::new(),
-        "admission_cannot_return_optional_backend" => [
-            "native_document_session",
-            "native_history",
-            "native_textfield",
-            "native_popup",
-            "native_transcript",
-            "native_pure",
-            "undo",
-        ]
-        .map(|n| format!("narwhal3d/{n}.py"))
-        .to_vec(),
         "finished_lane_public_dependencies" => {
             let mut p = vec![
                 "native/source_tools/src/linux_native_build.rs".to_string(),
@@ -122,8 +72,6 @@ fn no_mangle_functions(text: &str) -> Vec<String> {
     }
     out
 }
-/// Reference decoders retired into Rust tests; none may come back (#413, #417, #428).
-const RETIRED_REFERENCE_DECODERS: [&str; 5] = ["svgpath", "calc", "coords", "macro", "macro_plan"];
 
 pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value, String> {
     let mut out = checks::Checks::default();
@@ -134,47 +82,6 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
     let required: BTreeSet<_> = strings(&c["REQUIRED"]).into_iter().collect();
     let mut check = |ok, label: &str| out.check(ok, label);
     match name {
-        "product_has_no_retired_engine_or_archive_resolver" => {
-            for path in inputs(root, name)? {
-                let blob = source(root, files, &path)?;
-                if PRODUCT_FILES
-                    .iter()
-                    .any(|n| path == format!("narwhal3d/{n}.py"))
-                    || path.starts_with("spike/")
-                {
-                    let t = tree(root, files, &path)?;
-                    check(
-                        !nodes(&t).iter().any(|n| {
-                            let key = match n["_type"].as_str() {
-                                Some("Name") => "id",
-                                Some("FunctionDef" | "ClassDef") => "name",
-                                Some("Attribute") => "attr",
-                                _ => return false,
-                            };
-                            n[key].as_str().is_some_and(|s| RETIRED.contains(&s))
-                        }),
-                        &format!("no retired definitions/calls: {path}"),
-                    );
-                }
-                check(
-                    runtime_archive_problem(root, blob.as_bytes()).is_none(),
-                    &format!("no archive resolver: {path}"),
-                );
-            }
-            let mut paths = Vec::new();
-            recurse(root, &root.join("narwhal3d"), &mut paths, false)?;
-            check(
-                paths.iter().all(|p| {
-                    retirement_path_problem(&p.strip_prefix(root).unwrap().to_string_lossy())
-                        .is_none()
-                }),
-                "no live archive paths",
-            );
-            check(
-                !root.join("spike/fixtures/textfield_168212d4.py").exists(),
-                "retired textfield reference absent",
-            );
-        }
         "retired_public_oracles_are_data_and_rust_only" => {
             for n in [
                 "alias_reference",
@@ -247,100 +154,6 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
                 "native history replay retained",
             );
         }
-        "blend_host_has_no_embedded_numeric_reference" => {
-            let t = tree(root, files, "spike/test_native_blend.py")?;
-            check(
-                !nodes(&t).iter().any(|n| {
-                    n["_type"] == "FunctionDef"
-                        && [
-                            "_reference_blend",
-                            "_reference_blend_curves",
-                            "bernstein_deriv_0",
-                            "bernstein_deriv_1",
-                            "rand_derivs",
-                        ]
-                        .contains(&n["name"].as_str().unwrap_or(""))
-                }),
-                "no numeric blend reference",
-            );
-        }
-        "reference_decoders_cannot_restore_retired_engines" => {
-            for n in RETIRED_REFERENCE_DECODERS {
-                let p = format!("spike/{n}_reference.py");
-                check(
-                    !root.join(&p).exists(),
-                    &format!("retired reference decoder stays deleted: {p}"),
-                );
-            }
-            let forbidden = [
-                "_tokenize",
-                "_parse_expr",
-                "_parse_atom",
-                "_arc_to_cubics",
-                "_split_tokens",
-                "_classify",
-                "_prefixes",
-                "_command_action",
-                "build_plan",
-                "evaluate",
-                "parse_scalar",
-                "parse_angle",
-                "_parse_polar",
-                "_bearing_angle",
-                "_angle_degrees",
-                "_POLAR_RE",
-            ];
-            for p in inputs(root, name)? {
-                let t = tree(root, files, &p)?;
-                check(
-                    !nodes(&t).iter().any(|n| {
-                        ["FunctionDef", "ClassDef"].contains(&n["_type"].as_str().unwrap_or(""))
-                            && forbidden.contains(&n["name"].as_str().unwrap_or(""))
-                    }),
-                    &format!("no retired decoder definitions: {p}"),
-                );
-                check(
-                    !nodes(&t).iter().any(|n| {
-                        n["_type"] == "Import"
-                            && n["names"].as_array().is_some_and(|a| {
-                                a.iter().any(|n| {
-                                    ["re", "math", "decimal"]
-                                        .contains(&n["name"].as_str().unwrap_or(""))
-                                })
-                            })
-                    }),
-                    &format!("no parser imports: {p}"),
-                );
-                check(
-                    runtime_archive_problem(root, source(root, files, &p)?.as_bytes()).is_none(),
-                    &format!("no decoder archive: {p}"),
-                );
-            }
-        }
-        "width_format_macro_python_engines_are_retired" => {
-            for module in DELETED_HOST_WRAPPERS {
-                check(
-                    !root.join(format!("narwhal3d/{module}.py")).exists(),
-                    &format!("deleted host wrapper stays absent: {module}"),
-                );
-            }
-            for (module, names) in FORBIDDEN_ENGINES {
-                let p = format!("narwhal3d/{module}.py");
-                let t = tree(root, files, &p)?;
-                check(
-                    !nodes(&t).iter().any(|n| match n["_type"].as_str() {
-                        Some("Name") => names.contains(&n["id"].as_str().unwrap_or("")),
-                        Some("FunctionDef") => names.contains(&n["name"].as_str().unwrap_or("")),
-                        _ => false,
-                    }),
-                    &format!("no retired computation: {module}"),
-                );
-                check(
-                    !source(root, files, &p)?.contains("legacy/"),
-                    &format!("no archive literal: {module}"),
-                );
-            }
-        }
         "string_planner_does_not_replay_public_token_builder" => {
             // The macro_plan host wrapper is deleted; nothing in the app planned through it.
             for module in ["macro_plan", "native_macro_plan"] {
@@ -349,59 +162,6 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
                     &format!("deleted host wrapper stays absent: {module}"),
                 );
             }
-        }
-        "admission_cannot_return_optional_backend" => {
-            for (module, functions) in [
-                ("native_document_session", &["load_library"][..]),
-                ("native_history", &["try_create", "_configure"]),
-                ("native_textfield", &["library"]),
-                ("native_popup", &["library", "model"]),
-                ("native_transcript", &["library"]),
-                ("native_pure", &["_required_parse_binding"]),
-            ] {
-                let t = tree(root, files, &format!("narwhal3d/{module}.py"))?;
-                for function in functions {
-                    let f = named(&t, "FunctionDef", function)?;
-                    check(
-                        !nodes(f).iter().any(|n| {
-                            n["_type"] == "Return"
-                                && (n["value"].is_null()
-                                    || (n["value"]["_type"] == "Constant"
-                                        && n["value"]["value"].is_null()))
-                        }),
-                        &format!("mandatory native admission: {module}.{function}"),
-                    );
-                }
-            }
-            let t = tree(root, files, "narwhal3d/undo.py")?;
-            let f = named(
-                named(&t, "ClassDef", "UndoStack")?,
-                "FunctionDef",
-                "__init__",
-            )?;
-            let a = f["body"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|n| {
-                    n["_type"] == "Assign"
-                        && n["targets"].as_array().is_some_and(|a| {
-                            a.iter()
-                                .any(|n| n["_type"] == "Attribute" && n["attr"] == "_backend")
-                        })
-                })
-                .ok_or("native backend assignment missing")?;
-            let v = &a["value"];
-            check(
-                v["_type"] == "Call"
-                    && v["func"]["_type"] == "Name"
-                    && v["func"]["id"] == "_native_backend"
-                    && v["args"].as_array().is_some_and(|a| {
-                        a.len() == 1 && a[0]["_type"] == "Name" && a[0]["id"] == "limit"
-                    })
-                    && v["keywords"].as_array().is_some_and(Vec::is_empty),
-                "UndoStack requires native backend",
-            );
         }
         "finished_lane_public_dependencies" => {
             // The export and required-source lists live in the release contract shared by the

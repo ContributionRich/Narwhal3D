@@ -1161,9 +1161,7 @@
       "native/source_tools/src/python_retirement.json",
       "native/source_tools/src/python_retirement.rs",
       "native/source_tools/tests/python_retirement.rs",
-      "native/source_tools/src/policy_sets.rs",
       "native/source_tools/src/publication.json",
-      "native/source_tools/src/python_sdk.rs",
       "native/source_tools/src/selection_activate.rs",
       "native/source_tools/src/selection_core.rs",
       "native/source_tools/tests/selection_activate.rs",
@@ -2947,9 +2945,15 @@
       }
     ]
   },
-  "TEST_SUPPORT_IMPORTS": {
-    "test_release_ui_core": "scripts/test_release_ui_core.py"
-  },
+  "PENDING_PYTHON_FILES": [
+    "native/document_observer/test_compact_host.py",
+    "scripts/check_pure_core.py",
+    "scripts/narwhal_mcp.py",
+    "scripts/release_policy.py",
+    "scripts/source_tools.py",
+    "scripts/test_release_packages.py",
+    "scripts/validate_windows_icon.py"
+  ],
   "FROZEN_DXF23_FILES": {
     "native/pure_core/tests/fixtures/dxf_writer23/all-aci.dxf": {
       "$tuple": [

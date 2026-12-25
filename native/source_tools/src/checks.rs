@@ -297,26 +297,26 @@ pub fn completeness(root: &Path, c: &Value) -> Result<Value, String> {
             "spike/closure_gui.sh".into(),
             (
                 "100755".into(),
-                b"python3 spike/test_closure_case.py\n".to_vec(),
+                b"python3 spike/test_closure_case.py\nbash spike/closure_fixture.sh\n".to_vec(),
             ),
         ),
         (
             "spike/test_closure_case.py".into(),
-            ("100644".into(), b"import test_closure_fixture\n".to_vec()),
+            ("100644".into(), b"pass\n".to_vec()),
         ),
         (
-            "spike/test_closure_fixture.py".into(),
-            ("100644".into(), b"pass\n".to_vec()),
+            "spike/closure_fixture.sh".into(),
+            ("100755".into(), b"true\n".to_vec()),
         ),
     ]);
     // Static omissions intentionally short-circuit; complete that manifest before
-    // exercising the independent shell/import-derived omission producers.
+    // exercising the independent shell-derived omission producers.
     let mut complete_fixture = entries.clone();
     complete_fixture.extend(fixture.clone());
     let found = required_public_paths(root, &fixture, c);
     out.check(
         fixture.keys().all(|p| found.contains(p)),
-        "conditional shell suite and imported fixture are required",
+        "conditional shell suite and its nested shell fixture are required",
     );
     for p in fixture.keys().filter(|p| p.as_str() != "run_tests.sh") {
         let mut missing = complete_fixture.clone();
