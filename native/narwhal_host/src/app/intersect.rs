@@ -307,7 +307,7 @@ fn detail_text(buf: &[u8]) -> String {
 
 /// `occt_backend.curve_shape_intersection`: `(points, overlap edge count)`.
 #[cfg(feature = "exact")]
-fn curve_shape(profile: &Value, shape: &Value) -> Result<(Vec<P3>, u64), String> {
+pub(super) fn curve_shape(profile: &Value, shape: &Value) -> Result<(Vec<P3>, u64), String> {
     extern "C" {
         fn narwhal_geometry_core_curve_section_v1(
             input: *const u8,
@@ -355,7 +355,7 @@ fn curve_shape(profile: &Value, shape: &Value) -> Result<(Vec<P3>, u64), String>
     }
 }
 #[cfg(not(feature = "exact"))]
-fn curve_shape(_: &Value, _: &Value) -> Result<(Vec<P3>, u64), String> {
+pub(super) fn curve_shape(_: &Value, _: &Value) -> Result<(Vec<P3>, u64), String> {
     Err("native curve section unavailable".into())
 }
 
@@ -411,7 +411,7 @@ fn shape_section(_: &Value, _: &Value) -> Result<Vec<Value>, String> {
 }
 
 /// `IntersectCmd._surface_surface_curves`.
-fn surface_surface(a: &Value, b: &Value) -> Result<Vec<NurbsCurve>, String> {
+pub(super) fn surface_surface(a: &Value, b: &Value) -> Result<Vec<NurbsCurve>, String> {
     let recipes = shape_section(a, b)?;
     if recipes.is_empty() {
         return Ok(Vec::new());
@@ -433,7 +433,7 @@ fn surface_surface(a: &Value, b: &Value) -> Result<Vec<NurbsCurve>, String> {
 }
 
 impl App {
-    fn master_recipe(&self, id: hd::Id) -> Result<(Value, bool), String> {
+    pub(super) fn master_recipe(&self, id: hd::Id) -> Result<(Value, bool), String> {
         let a = self.history.authority.as_ref().ok_or("no document")?;
         let bytes = a
             .doc

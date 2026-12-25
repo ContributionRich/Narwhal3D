@@ -169,7 +169,7 @@ fn ends(c: &NurbsCurve) -> ([f64; 3], [f64; 3]) {
 }
 
 /// Join's chains (pure_core `joinchain`): per chain its members (index, reversed).
-fn chains(curves: &[NurbsCurve], tol: f64) -> Result<Vec<Vec<(usize, bool)>>, String> {
+pub(super) fn chains(curves: &[NurbsCurve], tol: f64) -> Result<Vec<Vec<(usize, bool)>>, String> {
     let n = curves.len();
     let (mut starts, mut stops) = (Vec::with_capacity(3 * n), Vec::with_capacity(3 * n));
     for c in curves {
