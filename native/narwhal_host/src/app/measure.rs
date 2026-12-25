@@ -48,9 +48,10 @@ pub(super) enum Tool {
     ClearUndo,
     AreaMoments,
     VolumeMoments,
+    Hydrostatics,
 }
 
-const NAMES: [(&str, Tool); 24] = [
+const NAMES: [(&str, Tool); 25] = [
     ("Length", Tool::Length),
     ("Area", Tool::Area),
     ("Volume", Tool::Volume),
@@ -74,6 +75,7 @@ const NAMES: [(&str, Tool); 24] = [
     ("ExtractPt", Tool::ExtractPt),
     ("ClearUndo", Tool::ClearUndo),
     ("VolumeMoments", Tool::VolumeMoments),
+    ("Hydrostatics", Tool::Hydrostatics),
     ("AreaMoments", Tool::AreaMoments),
 ];
 
@@ -172,6 +174,7 @@ impl Tool {
                 | Tool::ExtractPt
                 | Tool::AreaMoments
                 | Tool::VolumeMoments
+                | Tool::Hydrostatics
         )
     }
 }
@@ -759,6 +762,11 @@ impl App {
                 return;
             }
             Tool::ReducePolyline => "Select polylines to reduce:",
+            Tool::Hydrostatics => {
+                self.sync();
+                self.hud.cmd.message(super::moments::hydro_prompt());
+                return;
+            }
             // Intersect `SubCrv` picker prompts. "Select curve to temporarily
             // shorten:" is the VM-measured wording (2026-12-18); Start/End are
             // the documented subcrv.htm mechanism (the VM flow stopped at the
@@ -1312,6 +1320,14 @@ impl App {
                 self.ask_tool();
                 return quiet();
             }
+            (Tool::Hydrostatics, _) if super::moments::hydro_option(&text).is_some() => {
+                let msg = super::moments::hydro_option(&text).expect("checked");
+                if !msg.is_empty() {
+                    self.hud.cmd.message(msg);
+                }
+                self.ask_tool();
+                return quiet();
+            }
             (Tool::BoundingBox, _) if !text.is_empty() => {
                 let t = text.to_ascii_lowercase().replace(' ', "");
                 match t.as_str() {
@@ -1767,6 +1783,7 @@ impl App {
             Tool::ExtractPt => return self.extract_points(&p.objects, p.output_layer == "Input"),
             Tool::AreaMoments => self.area_moments_report(&p.objects),
             Tool::VolumeMoments => self.volume_moments_report(&p.objects),
+            Tool::Hydrostatics => self.hydrostatics_report(&p.objects),
             Tool::ClearUndo => unreachable!("answered in tool_input"),
             Tool::AddToGroup
             | Tool::RemoveFromGroup

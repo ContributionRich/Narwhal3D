@@ -85,6 +85,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("Help", "List all commands."),
     ("Hide", "Hide the selected objects from view."),
     ("HideSwap", "Hide the visible objects and show the hidden ones."),
+    ("Hydrostatics", "Report the displacement, centers of buoyancy and floatation, wetted and water plane areas of a hull below a waterline."),
     ("Hyperbola", "Draw a hyperbola from its center, focus and branch end."),
     ("Import", "Import objects from a .narwhal, .3dm, .step, .dxf, .svg, .cdr, .pdf, .ai, .obj or .stl file into the current model."),
     ("IncrementalSave", "Save a sequentially-numbered copy without changing the current model."),

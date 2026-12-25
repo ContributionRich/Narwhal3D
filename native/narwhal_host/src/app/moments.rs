@@ -1,8 +1,8 @@
-//! AreaMoments and VolumeMoments: readouts on the command line in
+//! AreaMoments, VolumeMoments and Hydrostatics: readouts on the command line in
 //! document units. They change nothing and record no Undo step.
 //!
 //! Every value is measured on the EXACT geometry: OCCT's integrators on solids, surfaces
-//! and polysurfaces (geometry_core `moments_v1`), pure_core quadrature
+//! and polysurfaces (geometry_core `moments_v1` / `hydrostatics_v1`), pure_core quadrature
 //! on closed planar curves and explicit meshes -- never on a display mesh. Several objects
 //! combine by the parallel-axis theorem (pure_core `combine_*_moments`).
 use super::measure::{centroid_line, closed, fmt_g, measured, unit_name};
@@ -12,6 +12,7 @@ use crate::tess::P3;
 use narwhal_host_document as hd;
 use narwhal_pure_core::area_moments::{self as am, AreaMoments};
 use narwhal_pure_core::volume_moments::{self as vm, VolumeMomentsResult};
+use std::cell::Cell;
 
 /// `[mass, cx, cy, cz, Ixx, Iyy, Izz, Pxy, Pxz, Pyz]` about the centroid, then their errors.
 #[cfg(feature = "exact")]
@@ -142,6 +143,101 @@ fn triple(labels: [&str; 3], v: [f64; 3], suffix: &str) -> String {
         fmt_g(v[1], 10),
         labels[2],
         fmt_g(v[2], 10)
+    )
+}
+
+/// Hydrostatics' options (OURS defaults 0, No, X; sticky for the session).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct HydroOptions {
+    pub waterline: f64,
+    pub symmetric: bool,
+    /// The longitude axis is Y (else X).
+    pub along_y: bool,
+}
+
+thread_local! {
+    static HYDRO: Cell<HydroOptions> = const {
+        Cell::new(HydroOptions { waterline: 0.0, symmetric: false, along_y: false })
+    };
+}
+
+pub(super) fn hydro_options() -> HydroOptions {
+    HYDRO.with(|h| h.get())
+}
+
+/// `[displacement, buoyancy xyz, wetted area, waterplane area, flotation xyz, waterline
+/// length, waterline beam, reason]` (geometry_core `hydrostatics_v1`).
+#[cfg(feature = "exact")]
+fn exact_hydrostatics(bytes: &[u8], o: HydroOptions) -> Result<[f64; 12], String> {
+    extern "C" {
+        fn narwhal_geometry_core_hydrostatics_v1(
+            input: *const u8,
+            len: usize,
+            waterline: f64,
+            symmetric: u32,
+            longitude: u32,
+            out: *mut f64,
+        ) -> i64;
+    }
+    let mut out = [f64::NAN; 12];
+    let status = unsafe {
+        narwhal_geometry_core_hydrostatics_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            o.waterline,
+            u32::from(o.symmetric),
+            u32::from(o.along_y),
+            out.as_mut_ptr(),
+        )
+    };
+    if status != 0 {
+        return Err(format!("OCCT could not measure it exactly ({status})"));
+    }
+    Ok(out)
+}
+#[cfg(not(feature = "exact"))]
+fn exact_hydrostatics(_: &[u8], _: HydroOptions) -> Result<[f64; 12], String> {
+    Err("needs the exact (OCCT) build of the native host".into())
+}
+
+/// Applies a typed Hydrostatics option (`WaterLineElevation=<z>`, `Symmetric=Yes|No`,
+/// `Longitude=X|Y`); `None` when the text is not one, else what to say (empty: nothing).
+pub(super) fn hydro_option(text: &str) -> Option<String> {
+    let (name, value) = text.split_once('=')?;
+    let (name, value) = (name.trim(), value.trim());
+    let mut o = hydro_options();
+    let bad = || Some(format!("Unknown answer \"{text}\""));
+    if name.eq_ignore_ascii_case("WaterLineElevation") {
+        match value.parse::<f64>() {
+            Ok(z) if z.is_finite() => o.waterline = z,
+            _ => return bad(),
+        }
+    } else if name.eq_ignore_ascii_case("Symmetric") {
+        match narwhal_pure_core::options_coerce::parse_bool(value) {
+            Some(b) => o.symmetric = b,
+            None => return bad(),
+        }
+    } else if name.eq_ignore_ascii_case("Longitude") {
+        match value.to_ascii_uppercase().as_str() {
+            "X" => o.along_y = false,
+            "Y" => o.along_y = true,
+            _ => return bad(),
+        }
+    } else {
+        return None;
+    }
+    HYDRO.with(|h| h.set(o));
+    Some(String::new())
+}
+
+pub(super) fn hydro_prompt() -> String {
+    let o = hydro_options();
+    format!(
+        "Select surface or polysurface for hydrostatics ( WaterLineElevation={} Symmetric={} \
+         Longitude={} ):",
+        fmt_g(o.waterline, 10),
+        if o.symmetric { "Yes" } else { "No" },
+        if o.along_y { "Y" } else { "X" }
     )
 }
 
@@ -345,6 +441,56 @@ impl App {
         out.extend(notes);
         out.join("\n")
     }
+
+    /// Hydrostatics of one hull below the waterline, measured by OCCT on the exact faces
+    /// split at the waterplane (geometry_core `hydrostatics_v1`).
+    pub(super) fn hydrostatics_report(&self, ids: &[hd::Id]) -> String {
+        let o = hydro_options();
+        let [id] = ids[..] else {
+            return "Hydrostatics: select one surface or polysurface (join a hull's pieces \
+                    first)"
+                .into();
+        };
+        let name = self.label_of(id);
+        let r = match self.geometry_of(id) {
+            Some(Geometry::Brep { .. } | Geometry::Solid(_)) => {
+                self.exact_shape(id).and_then(|b| exact_hydrostatics(&b, o))
+            }
+            _ => Err("not a surface or polysurface".to_string()),
+        };
+        let r = match r {
+            Ok(r) => r,
+            Err(e) => return format!("{name}: {e}"),
+        };
+        match r[11] as i64 {
+            0 => {}
+            1 => return format!("{name}: nothing is below the waterline"),
+            2 => return format!("{name}: refused -- a naked edge is below the waterline"),
+            _ => return format!("{name}: refused -- the waterline touches the hull at a point"),
+        }
+        let (l, a, v) = (
+            self.unit_suffix(""),
+            self.unit_suffix("^2"),
+            self.unit_suffix("^3"),
+        );
+        let p = |k: usize| axis([r[k], r[k + 1], r[k + 2]]);
+        [
+            format!(
+                "Hydrostatics at waterline elevation {} (Symmetric={}, Longitude={})",
+                fmt_g(o.waterline, 10),
+                if o.symmetric { "Yes" } else { "No" },
+                if o.along_y { "Y" } else { "X" }
+            ),
+            format!("Volume displacement = {}{v}", fmt_g(r[0], 10)),
+            format!("Center of buoyancy = {}", p(1)),
+            format!("Wetted surface area = {}{a}", fmt_g(r[4], 10)),
+            format!("Waterline length = {}{l}", fmt_g(r[9], 10)),
+            format!("Maximum waterline beam = {}{l}", fmt_g(r[10], 10)),
+            format!("Water plane area = {}{a}", fmt_g(r[5], 10)),
+            format!("Center of floatation = {}", p(6)),
+        ]
+        .join("\n")
+    }
 }
 
 #[cfg(test)]
@@ -494,5 +640,74 @@ pub(super) mod tests {
         select_last(&mut a, 1);
         typed(&mut a, "VolumeMoments\n");
         assert!(text(&a).ends_with(": not a closed solid"), "{}", text(&a));
+    }
+
+    /// Hydrostatics: a 2x3x4 box floating at z = 1 displaces 6 with its buoyancy at
+    /// (1,1.5,0.5); with Symmetric=Yes the half box y = 0..1.5 reads the same whole hull
+    /// (buoyancy on the symmetry plane); a waterline below the hull is refused; nothing
+    /// is added and no Undo step is recorded. Options stick for the next run.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn hydrostatics_of_a_box() {
+        let mut a = app();
+        typed(&mut a, "Box\n0,0,0\n2,3,0\n4\n");
+        let (n, u) = (a.scene.doc.objects.len(), undos(&a));
+        typed(&mut a, "Hydrostatics\n");
+        assert!(text(&a).ends_with("Longitude=X ):"), "{}", text(&a));
+        typed(&mut a, "WaterLineElevation=1\n");
+        assert!(text(&a).contains("WaterLineElevation=1 "), "{}", text(&a));
+        select_last(&mut a, 1);
+        typed(&mut a, "\n");
+        assert!(
+            near(value(&a, "Volume displacement = ", ""), 6.0),
+            "{}",
+            text(&a)
+        );
+        assert!(
+            text(&a).contains("Center of buoyancy = 1,1.5,0.5"),
+            "{}",
+            text(&a)
+        );
+        assert!(near(value(&a, "Wetted surface area = ", ""), 16.0));
+        assert!(near(value(&a, "Water plane area = ", ""), 6.0));
+        assert!(
+            text(&a).contains("Center of floatation = 1,1.5,1"),
+            "{}",
+            text(&a)
+        );
+        assert!(near(value(&a, "Waterline length = ", ""), 2.0));
+        assert!(near(value(&a, "Maximum waterline beam = ", ""), 3.0));
+        assert_eq!((a.scene.doc.objects.len(), undos(&a)), (n, u));
+        // With Symmetric=Yes the half box y = 0..1.5 is the whole hull's half.
+        typed(&mut a, "Hydrostatics\nSymmetric=Yes\n");
+        a.tool_cancel();
+        typed(&mut a, "Box\n0,0,10\n2,1.5,10\n4\n");
+        typed(&mut a, "Hydrostatics\nWaterLineElevation=11\n");
+        assert!(text(&a).contains("Symmetric=Yes"), "sticky: {}", text(&a));
+        select_last(&mut a, 1);
+        typed(&mut a, "\n");
+        assert!(
+            near(value(&a, "Volume displacement = ", ""), 6.0),
+            "{}",
+            text(&a)
+        );
+        assert!(
+            text(&a).contains("Center of buoyancy = 1,0,10.5"),
+            "{}",
+            text(&a)
+        );
+        assert!(near(value(&a, "Wetted surface area = ", ""), 16.0));
+        assert!(near(value(&a, "Maximum waterline beam = ", ""), 3.0));
+        typed(
+            &mut a,
+            "Hydrostatics\nSymmetric=No\nWaterLineElevation=-5\n",
+        );
+        select_last(&mut a, 1);
+        typed(&mut a, "\n");
+        assert!(
+            text(&a).ends_with("nothing is below the waterline"),
+            "{}",
+            text(&a)
+        );
     }
 }
