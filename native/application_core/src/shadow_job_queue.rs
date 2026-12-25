@@ -154,7 +154,6 @@ const _: () =
 struct TrustedRuntime {
     supervisor: PathBuf,
     interpreter: PathBuf,
-    is_blender: bool,
     worker_script: PathBuf,
 }
 
@@ -402,7 +401,8 @@ fn resolve_python_from_path() -> Option<PathBuf> {
     None
 }
 
-fn resolve_trusted_worker(roots: &[PathBuf]) -> Option<(PathBuf, bool, PathBuf)> {
+/// The worker is always a plain CPython; the retired Blender runtime is never a candidate.
+fn resolve_trusted_worker(roots: &[PathBuf]) -> Option<(PathBuf, PathBuf)> {
     let script_root = roots.iter().find(|root| {
         is_regular_file(&root.join("narwhal3d/mirror_job.py"))
             && is_regular_file(&root.join("narwhal3d/__init__.py"))
@@ -412,65 +412,38 @@ fn resolve_trusted_worker(roots: &[PathBuf]) -> Option<(PathBuf, bool, PathBuf)>
     if let Some(runtime_root) = std::env::var_os("NARWHAL_RUNTIME_ROOT").filter(|s| !s.is_empty()) {
         let base = PathBuf::from(runtime_root);
         let py_candidates = [
-            base.join("5.2/python/bin/python3.13"),
             base.join("python/bin/python3.13"),
             base.join("python/python.exe"),
         ];
         for cand in py_candidates {
             if is_regular_executable(&cand) {
-                return Some((cand, false, worker_script));
+                return Some((cand, worker_script));
             }
-        }
-        let blender_name = if cfg!(windows) {
-            "blender.exe"
-        } else {
-            "blender"
-        };
-        let blender = base.join(blender_name);
-        if is_regular_executable(&blender) {
-            return Some((blender, true, worker_script));
         }
     }
 
     for root in roots {
-        for (cand, is_blender) in [
-            (
-                root.join("tools/blender-patched/5.2/python/bin/python3.13"),
-                false,
-            ),
-            (
-                root.join("tools/blender-5.2.2-linux-x64/5.2/python/bin/python3.13"),
-                false,
-            ),
-            (root.join("python/python.exe"), false),
-            (root.join("python/bin/python3.13"), false),
-            (root.join("tools/blender-patched/blender"), true),
-            (root.join("tools/blender-5.2.2-linux-x64/blender"), true),
+        for cand in [
+            root.join("python/python.exe"),
+            root.join("python/bin/python3.13"),
         ] {
             if is_regular_executable(&cand) {
-                return Some((cand, is_blender, worker_script));
-            }
-        }
-        if let Some(parent) = root.parent() {
-            let win_blender = parent.join("runtime/blender.exe");
-            if is_regular_executable(&win_blender) {
-                return Some((win_blender, true, worker_script));
+                return Some((cand, worker_script));
             }
         }
     }
 
     let python = resolve_python_from_path()?;
-    Some((python, false, worker_script))
+    Some((python, worker_script))
 }
 
 fn resolve_trusted_runtime() -> Option<TrustedRuntime> {
     let supervisor = resolve_trusted_supervisor()?;
     let roots = candidate_roots();
-    let (interpreter, is_blender, worker_script) = resolve_trusted_worker(&roots)?;
+    let (interpreter, worker_script) = resolve_trusted_worker(&roots)?;
     Some(TrustedRuntime {
         supervisor,
         interpreter,
-        is_blender,
         worker_script,
     })
 }
@@ -1510,18 +1483,7 @@ fn spawn_supervisor(runtime: &TrustedRuntime, job: &JobSpec) -> io::Result<Child
         cmd.arg("--env").arg(kv);
     }
     cmd.arg("--").arg(&runtime.interpreter);
-    if runtime.is_blender {
-        cmd.args([
-            "-b",
-            "--factory-startup",
-            "--python-exit-code",
-            "1",
-            "--python",
-        ])
-        .arg(&runtime.worker_script);
-    } else {
-        cmd.arg("-B").arg("-P").arg(&runtime.worker_script);
-    }
+    cmd.arg("-B").arg("-P").arg(&runtime.worker_script);
     cmd.arg("--").arg(&job.scratch_dir);
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -2635,6 +2597,36 @@ pub extern "C" fn narwhal_shadow_job_queue_drain_v1(queue_token: u64, timeout_ms
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn worker_never_resolves_the_retired_blender_runtime() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("nw-shadow-worker-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for script in ["narwhal3d/mirror_job.py", "narwhal3d/__init__.py"] {
+            fs::create_dir_all(root.join(script).parent().unwrap()).unwrap();
+            fs::write(root.join(script), b"").unwrap();
+        }
+        let mut retired = Vec::new();
+        for exe in [
+            "tools/blender-patched/5.2/python/bin/python3.13",
+            "tools/blender-5.2.2-linux-x64/5.2/python/bin/python3.13",
+            "tools/blender-patched/blender",
+            "tools/blender-5.2.2-linux-x64/blender",
+        ] {
+            let path = root.join(exe);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, b"#!/bin/sh\n").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+            retired.push(path);
+        }
+        let resolved = resolve_trusted_worker(std::slice::from_ref(&root));
+        let _ = fs::remove_dir_all(&root);
+        if let Some((interpreter, _)) = resolved {
+            assert!(!retired.contains(&interpreter), "{}", interpreter.display());
+        }
+    }
 
     #[test]
     fn sanitizer_strips_paths_usernames_and_raw_os_errors() {

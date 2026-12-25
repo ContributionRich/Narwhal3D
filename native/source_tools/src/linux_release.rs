@@ -939,7 +939,7 @@ pub fn pure_core_parse_identity() -> Value {
 /// Bind the exact native manifest records to regular packaged files.
 pub fn verify_native_manifest(appdir: &Path, native: &Value) -> R<()> {
     let mut expected: BTreeSet<&str> = NATIVE_COMPONENTS.into_iter().collect();
-    expected.extend(["required_glibc", "document-observer"]);
+    expected.insert("required_glibc");
     let Some(records) = native.as_object() else {
         return Err("release manifest lacks the exact native component set".into());
     };
@@ -959,22 +959,11 @@ pub fn verify_native_manifest(appdir: &Path, native: &Value) -> R<()> {
             return Err(format!("invalid adjacent packaged accelerator: {name}"));
         }
     }
-    let observer = &records["document-observer"];
-    let directory = packaged.join("document-observer");
-    let library = directory.join("_narwhal_document_observer.so");
-    if !observer.is_object()
-        || !is_regular(&library)
-        || !is_regular(&directory.join("build.json"))
-        || observer["sha256"] != json!(sha256_file(&library)?)
-    {
-        return Err("invalid packaged document observer record".into());
+    // The Blender-era document observer (a CPython extension and its compact
+    // proof) retired with that host; the native host never loads it.
+    if fs::symlink_metadata(packaged.join("document-observer")).is_ok() {
+        return Err("retired document observer payload is forbidden".into());
     }
-    // Linux defaults to compact NWWIT01; a source-free package must carry a
-    // binary-bound compact proof or the installed app refuses to start.
-    crate::windows_assemble::verify_compact_package(
-        &app_root,
-        &packaged.join("libnarwhal_application_core.so"),
-    )?;
     for (name, _, abi) in NATIVE_LIBRARY_ABIS {
         if records[name]["abi"] != json!(abi) {
             return Err(format!("native manifest has the wrong {name} ABI"));

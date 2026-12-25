@@ -2,8 +2,7 @@
 //! `scripts/assemble_windows_release.py`) and the `windows-release` CLI.
 //!
 //! The assembler admits a separately built engineering ZIP, replaces its
-//! application with the public source, stages native inputs and the qualified
-//! document observer, writes the manifest and a deterministic ZIP, and removes
+//! application with the public source, stages the native inputs, writes the manifest and a deterministic ZIP, and removes
 //! every output again on any refusal.
 use crate::{pure_gate, windows_release::*};
 use serde_json::{json, Map, Value};
@@ -17,7 +16,7 @@ use std::{
 };
 
 pub const SOURCE_DIRECTORIES: [&str; 3] = ["narwhal3d", "launch", "licenses"];
-pub const REMOVE_SUFFIXES: [&str; 5] = [".pyc", ".pyo", ".pdb", ".lib", ".exp"];
+pub const REMOVE_SUFFIXES: [&str; 6] = [".pyc", ".pyo", ".pyd", ".pdb", ".lib", ".exp"];
 pub const REMOVE_NAMES: [&str; 3] = ["datatoc.exe", "makesdna.exe", "makesrna.exe"];
 pub const EXACT_SAVE_HELPER_NAME: &str = "brep_writer-win32-amd64.exe";
 pub const EXACT_SAVE_LICENSE_NAME: &str = "openNURBS-LICENSE.txt";
@@ -751,62 +750,6 @@ pub fn compact_package_record(proof: &Value) -> R<Value> {
         "sources_sha256": compact_sources_digest(sources)?}))
 }
 
-/// Verify a packaged (source-free) compact observer/core pair exactly as the
-/// runtime loader does: the shipped binaries match both the compact proof and
-/// its package record, the record matches the proof's source digest, every
-/// fixed source input is listed, and every shipped `narwhal3d/` input matches.
-/// Missing or foreign proofs are refused by name; there is no legacy fallback.
-pub fn verify_compact_package(app_root: &Path, core: &Path) -> R<()> {
-    let directory = app_root.join("narwhal3d/native/document-observer");
-    let receipt = directory.join("build.json");
-    let library = directory.join(observer_library("linux-x86_64"));
-    let refuse = || "package-qualified compact observer/core pair required".to_string();
-    let record: Value =
-        serde_json::from_slice(&fs::read(&receipt).map_err(|_| refuse())?).map_err(|_| refuse())?;
-    let (proof, package) = (&record["compact"], &record["compact_package"]);
-    let Some(sources) = proof["sources"].as_object() else {
-        return Err(refuse());
-    };
-    let keys: Vec<&str> = package
-        .as_object()
-        .map(|o| o.keys().map(String::as_str).collect())
-        .unwrap_or_default();
-    let observer = json!(sha256_file(&library).map_err(|_| refuse())?);
-    let core_sha = json!(sha256_file(core).map_err(|_| refuse())?);
-    let shipped = sources
-        .iter()
-        .filter(|(path, _)| path.starts_with("narwhal3d/"))
-        .all(|(path, digest)| sha256_file(&app_root.join(path)).ok().as_deref() == digest.as_str());
-    if proof["version"] != json!(1)
-        || proof["resource_contract"] != json!("explicit-opt-in-cooperative-sdk-v1")
-        || proof["observer_sha256"] != observer
-        || proof["native_abi_sha256"]
-            != json!(
-                sha256_file(&directory.join("libnarwhal_document_observer.so"))
-                    .map_err(|_| refuse())?
-            )
-        || proof["core_sha256"] != core_sha
-        || keys
-            != [
-                "core_sha256",
-                "observer_sha256",
-                "sources_sha256",
-                "version",
-            ]
-        || package["version"] != json!(1)
-        || package["observer_sha256"] != observer
-        || package["core_sha256"] != core_sha
-        || package["sources_sha256"] != json!(compact_sources_digest(sources)?)
-        || !OBSERVER_COMPACT_SOURCES
-            .iter()
-            .all(|p| sources.contains_key(*p))
-        || !shipped
-    {
-        return Err(refuse());
-    }
-    Ok(())
-}
-
 pub fn stage_observer(
     source_root: &Path,
     native_directory: &Path,
@@ -928,22 +871,6 @@ pub fn stage_observer_for_sdk(
               "qualification": "paired runtime/source qualification; not a new release approval"}))
 }
 
-/// Validate and stage the observer pair against the packaged application core.
-pub fn stage_document_observer(
-    package: &Path,
-    source_root: &Path,
-    observer_directory: &Path,
-) -> R<Value> {
-    stage_observer(
-        source_root,
-        &package.join("app/runtime/windows-x86_64/bin"),
-        &package.join("app"),
-        PLATFORM,
-        Some(observer_directory),
-        Some(&package.join(native_component_path("narwhal_application_core.dll"))),
-    )
-}
-
 /// The manifest record of one native component (mirrors `verify_native_component`).
 pub fn native_record(package: &Path, source_root: &Path, name: &str) -> R<Value> {
     let path = require_file(
@@ -1023,11 +950,9 @@ pub fn write_manifest(
     source_root: &Path,
     version: &str,
     revision: &str,
-    mut native_components: Map<String, Value>,
-    observer_record: &Value,
+    native_components: Map<String, Value>,
     exact_save_record: &Value,
 ) -> R<()> {
-    native_components.insert(DOCUMENT_OBSERVER_RECORD.into(), observer_record.clone());
     let manifest = json!({
         "schema": 1,
         "product": PRODUCT,
@@ -1139,7 +1064,6 @@ pub struct AssembleArgs {
     pub cdr_multiversion: PathBuf,
     pub welcome: PathBuf,
     pub native_host: PathBuf,
-    pub document_observer_dir: PathBuf,
     pub exact_save_helper_dir: PathBuf,
     pub output_dir: PathBuf,
 }
@@ -1196,11 +1120,6 @@ pub fn assemble(args: &AssembleArgs) -> R<(PathBuf, PathBuf)> {
             &args.version,
         )?;
         copy_native_host(&package, &absolute(&args.native_host)?)?;
-        let observer_record = stage_document_observer(
-            &package,
-            &source_root,
-            &absolute(&args.document_observer_dir)?,
-        )?;
         fs::write(
             package.join("README-FIRST.txt"),
             format!(
@@ -1220,7 +1139,6 @@ pub fn assemble(args: &AssembleArgs) -> R<(PathBuf, PathBuf)> {
             &args.version,
             &args.source_revision,
             native,
-            &observer_record,
             &exact_save_record,
         )?;
         write_zip(&package, &archive, args.source_date_epoch)
@@ -1376,11 +1294,10 @@ fn value<'a>(args: &'a [String], i: &mut usize, flag: &str) -> R<&'a str> {
 }
 
 const USAGE: &str = "usage: windows-release verify <release> --expected-version V --expected-source-revision R [--source-root DIR]
-       windows-release assemble --engineering-zip Z --source-root S --source-revision R --source-date-epoch N --version V --launcher L --cdr-core C --cdr-multiversion M --welcome W --native-host N --document-observer-dir O --exact-save-helper-dir H --output-dir D
+       windows-release assemble --engineering-zip Z --source-root S --source-revision R --source-date-epoch N --version V --launcher L --cdr-core C --cdr-multiversion M --welcome W --native-host N --exact-save-helper-dir H --output-dir D
        windows-release self-check
        windows-release identity <application-core|ui-core|pure-core|platform-core|geometry-core|automation> <dll>
-       windows-release app-core-inputs <source> <before|after> <snapshot> [library]
-       windows-release stage-observer <source> <native-dir> <app> <observer-dir> <core>";
+       windows-release app-core-inputs <source> <before|after> <snapshot> [library]";
 
 fn cli(args: &[String]) -> R<()> {
     let command = args.first().map(String::as_str).ok_or(USAGE)?;
@@ -1439,7 +1356,6 @@ fn cli(args: &[String]) -> R<()> {
                     "--cdr-multiversion",
                     "--welcome",
                     "--native-host",
-                    "--document-observer-dir",
                     "--exact-save-helper-dir",
                     "--output-dir",
                 ];
@@ -1449,7 +1365,7 @@ fn cli(args: &[String]) -> R<()> {
                 map.insert(flag, value(rest, &mut i, flag)?.to_owned());
                 i += 1;
             }
-            if map.len() != 13 {
+            if map.len() != 12 {
                 return Err("all release assembly arguments are required".into());
             }
             let path = |k: &str| PathBuf::from(&map[k]);
@@ -1466,7 +1382,6 @@ fn cli(args: &[String]) -> R<()> {
                 cdr_multiversion: path("--cdr-multiversion"),
                 welcome: path("--welcome"),
                 native_host: path("--native-host"),
-                document_observer_dir: path("--document-observer-dir"),
                 exact_save_helper_dir: path("--exact-save-helper-dir"),
                 output_dir: path("--output-dir"),
             };
@@ -1506,20 +1421,6 @@ fn cli(args: &[String]) -> R<()> {
             )?,
             _ => return Err(USAGE.into()),
         },
-        "stage-observer" => {
-            let [source, native, app, observer, core] = rest else {
-                return Err(USAGE.into());
-            };
-            let record = stage_observer(
-                Path::new(source),
-                Path::new(native),
-                Path::new(app),
-                PLATFORM,
-                Some(Path::new(observer)),
-                Some(Path::new(core)),
-            )?;
-            println!("{record}");
-        }
         _ => return Err(USAGE.into()),
     }
     Ok(())
