@@ -277,3 +277,22 @@ fn object_on_layer_minus_one_opens_on_the_default_layer() {
         .collect();
     assert_eq!(names, ["Default", "Second"]);
 }
+
+/// Unreadable .3dm input with an empty openNURBS error log must return an
+/// error, not crash: `log_string(ON_String(text).Array())` saw a null pointer
+/// on macOS (SIGSEGV in strlen) before the null guard in cpp/hostdoc.cpp.
+/// Guarded on the openNURBS glue so it exercises the native reader.
+#[cfg(has_opennurbs)]
+#[test]
+fn unreadable_3dm_with_empty_log_reports_error_without_crashing() {
+    let path = scratch("empty-log-junk.3dm");
+    std::fs::write(&path, b"not a model").unwrap();
+    let err = narwhal_host_document::Document::open_3dm(&path)
+        .err()
+        .expect("junk .3dm must be refused")
+        .to_string();
+    assert!(
+        err.contains("openNURBS cannot read the file"),
+        "unexpected error: {err}"
+    );
+}

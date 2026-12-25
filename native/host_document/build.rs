@@ -41,7 +41,8 @@ fn main() {
 }
 
 /// Links native/geometry_core (exact OCCT transform and master summaries) through its C ABI
-/// when NARWHAL_GEOMETRY_CORE_DIR names the directory holding libnarwhal_geometry_core.so.
+/// when NARWHAL_GEOMETRY_CORE_DIR names the directory holding
+/// libnarwhal_geometry_core.so (or .dylib on macOS).
 fn geometry_core() {
     println!("cargo:rerun-if-env-changed=NARWHAL_GEOMETRY_CORE_DIR");
     println!("cargo:rustc-check-cfg=cfg(has_geometry_core)");

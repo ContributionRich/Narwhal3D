@@ -148,11 +148,49 @@ fn process_may_run(pid: u32) -> bool {
 
 #[cfg(not(windows))]
 fn process_may_run(pid: u32) -> bool {
-    let proc_root = std::path::Path::new("/proc");
-    if !proc_root.join("self").exists() {
-        return true; // cannot tell: keep it
+    #[cfg(target_os = "linux")]
+    {
+        let proc_root = std::path::Path::new("/proc");
+        if !proc_root.join("self").exists() {
+            return true; // cannot tell: keep it
+        }
+        return proc_root.join(pid.to_string()).exists();
     }
-    proc_root.join(pid.to_string()).exists()
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        // macOS and other Unix have no /proc; test whether the process exists
+        // without signalling it. EPERM means it exists (owned by another user).
+        // A pid outside pid_t's range cannot name a live process.
+        let Ok(pid) = libc::pid_t::try_from(pid) else {
+            return false;
+        };
+        if pid <= 0 {
+            return true;
+        }
+        // SAFETY: kill with signal 0 only probes process existence.
+        let rc = unsafe { libc::kill(pid, 0) };
+        rc == 0 || std::io::Error::last_os_error().kind() == std::io::ErrorKind::PermissionDenied
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        true // cannot tell: keep it
+    }
+}
+
+#[cfg(all(test, unix))]
+mod unix_process_probe_tests {
+    use super::process_may_run;
+
+    #[test]
+    fn current_pid_is_live_and_out_of_range_pid_is_dead() {
+        let own = std::process::id();
+        assert!(process_may_run(own), "own process must be reported live");
+        // u32::MAX exceeds pid_t's signed range on every Unix (Linux /proc
+        // has no such entry; macOS kill(pid,0) cannot name it), so it is a
+        // known-dead pid on Linux and non-Linux Unix alike.
+        assert!(!process_may_run(u32::MAX), "impossible pid must be dead");
+    }
 }
 
 impl App {

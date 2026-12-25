@@ -1859,6 +1859,7 @@ dependencies = [
  "base64",
  "bytemuck",
  "jpeg-encoder",
+ "libc",
  "narwhal-application-core",
  "narwhal-automation",
  "narwhal-cdr-core",
