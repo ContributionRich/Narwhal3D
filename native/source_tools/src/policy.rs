@@ -67,7 +67,7 @@ pub fn inputs(root: &Path, name: &str) -> Result<Vec<String>, String> {
         .to_vec(),
         "finished_lane_public_dependencies" => {
             let mut p = vec![
-                "scripts/build_linux_native.py".to_string(),
+                "native/source_tools/src/linux_native_build.rs".to_string(),
                 UI_CORE_CONTRACT.to_string(),
             ];
             p.extend(ui_core_export_sources(root)?);
@@ -406,10 +406,10 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
         "finished_lane_public_dependencies" => {
             // The export and required-source lists live in the release contract shared by the
             // Python builder and the Rust release verifiers; the builder must load it.
-            let builder = source(root, files, "scripts/build_linux_native.py")?;
+            let builder = source(root, files, "native/source_tools/src/linux_native_build.rs")?;
             check(
-                builder.contains(UI_CORE_CONTRACT),
-                "build_linux_native.py loads the shared UI-core release contract",
+                builder.contains("windows_release::ui_core_source_receipt"),
+                "linux_native_build.rs stages the shared UI-core release contract receipt",
             );
             let contract: Value = serde_json::from_str(&source(root, files, UI_CORE_CONTRACT)?)
                 .map_err(|e| format!("{UI_CORE_CONTRACT}: {e}"))?;

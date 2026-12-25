@@ -346,11 +346,14 @@ fn gate_contract_is_the_release_contract() {
     let mut identity = contract["identity"].clone();
     identity["exports"] = json!(strings("exports"));
     assert_eq!(expected_identity(), identity);
-    let builder = fs::read_to_string(root.join("scripts/build_linux_native.py")).unwrap();
-    assert!(builder.contains("native/source_tools/src/release_ui_core.json"));
-    assert!(builder.contains(r#"UI_CORE_EXPORTS = tuple(_UI_CORE_CONTRACT["exports"])"#));
-    assert!(builder
-        .contains(r#"UI_CORE_REQUIRED_SOURCE = tuple(_UI_CORE_CONTRACT["required_source"])"#));
+    // The Linux builder stages the receipt named by this same contract.
+    let builder =
+        fs::read_to_string(root.join("native/source_tools/src/linux_native_build.rs")).unwrap();
+    assert!(builder.contains("windows_release::ui_core_source_receipt"));
+    assert_eq!(
+        narwhal_source_tools::windows_release::ui_core_source_receipt(),
+        contract["source_receipt"].as_str().unwrap()
+    );
     // Every panel ABI the executed probe checks is a required export.
     let exports: BTreeSet<String> = ui_core_exports().into_iter().collect();
     for (symbol, _) in narwhal_source_tools::ui_core_probe::PANEL_ABIS {
@@ -759,7 +762,7 @@ fn run_tests_ui_core_registration_contract() {
     assert!(!gui.contains("flock"));
 
     assert!(!text.contains("spike/test_ui_transcript_gui.py"));
-    assert_eq!(text.matches("scripts/test_release_ui_core.py").count(), 1);
+    assert!(!text.contains("scripts/test_release_ui_core.py"));
     assert!(!text.contains("scripts/check_ui_core.py"));
     assert!(!text.contains("spike/test_ui_core_gate.py"));
 }

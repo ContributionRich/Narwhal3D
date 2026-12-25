@@ -274,10 +274,6 @@ run "packaging: fetch lock" scripts/source_tools.sh fetch-locked --self-check
 run "packaging: assemble release" scripts/source_tools.sh linux-release self-check
 run "packaging: assemble Windows release" scripts/source_tools.sh windows-release self-check
 run "packaging: release package contracts" "$PYTHON" scripts/test_release_packages.py
-run "packaging: native automation coverage" "$PYTHON" scripts/test_release_automation.py
-run "packaging: application-core coverage" "$PYTHON" scripts/test_release_application_core.py
-run "packaging: UI-core editor/popup coverage" env TMPDIR="${TMPDIR:-/var/tmp}" \
-    "$PYTHON" scripts/test_release_ui_core.py
 run "packaging: public-tree audit" scripts/source_tools.sh audit --self-check
 run "Python retirement ledger" scripts/source_tools.sh python-retirement
 run "public project organization" scripts/source_tools.sh project

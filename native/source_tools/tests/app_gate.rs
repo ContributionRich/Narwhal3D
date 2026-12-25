@@ -713,7 +713,7 @@ fn native_crate_and_host_closure_in_public_manifest() {
         "native/source_tools/src/registry_mutations.rs",
         "native/source_tools/tests/app_gate.rs",
         "native/source_tools/tests/registry_mutations.rs",
-        "scripts/test_release_application_core.py",
+        "native/source_tools/tests/linux_native_build.rs",
     ] {
         assert!(
             manifest.contains(required),

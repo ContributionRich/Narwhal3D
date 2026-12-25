@@ -1,7 +1,7 @@
 //! Geometry-core source receipt and exact Join/Cap admission policy.
 //!
 //! Rust owns the portable policy that used to live in
-//! `scripts/build_linux_native.py`: the required-source inventory and its
+//! the retired Python Linux builder: the required-source inventory and its
 //! SHA-256 closure, strict receipt parsing, and the literal ABI/export/
 //! capability/Join/Cap admission checks. Python callers only transport these
 //! requests over the source-tools RPC.

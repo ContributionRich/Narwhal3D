@@ -2180,21 +2180,9 @@ fn repo_package_completeness_and_builder_component_set() {
             && !windows.contains("bootstrap.py")
     );
     // Every component the Linux builder produces is packaged, and nothing else.
-    let builder = fs::read_to_string(root.join("scripts/build_linux_native.py")).unwrap();
-    let start = builder.find("COMPONENTS = {").unwrap();
-    let block = &builder[start..start + builder[start..].find("\n}\n").unwrap()];
-    let built: BTreeSet<&str> = Regex::new(r#"\(([^)]*)\)"#)
-        .unwrap()
-        .captures_iter(block)
-        .flat_map(|c| {
-            c.get(1)
-                .unwrap()
-                .as_str()
-                .split(',')
-                .map(|s| s.trim().trim_matches('"'))
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-        })
+    let built: BTreeSet<&str> = crate::linux_native_build::COMPONENTS
+        .iter()
+        .flat_map(|(_, artifacts)| artifacts.iter().copied())
         .collect();
     assert_eq!(
         built,

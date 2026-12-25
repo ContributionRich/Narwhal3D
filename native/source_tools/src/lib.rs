@@ -9,6 +9,7 @@ pub mod fetch_locked;
 pub mod gate_runner;
 pub mod geometry_artifact_receipt;
 pub mod linux_assemble;
+pub mod linux_native_build;
 pub mod linux_native_host;
 pub mod linux_release;
 pub mod memory_bound;
