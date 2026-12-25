@@ -1,59 +1,4 @@
-const HOST_CORE_SOURCES: &[&str] = &[
-    "blender_patches/apply_host_core.rs",
-    "blender_patches/apply_native_startup.rs",
-    "blender_patches/apply_native_painter.rs",
-    "blender_patches/native_painter/WM_narwhal_painter.hh",
-    "blender_patches/native_painter/wm_narwhal_painter.cc",
-    "blender_patches/native_painter/bpy_narwhal_painter.hh",
-    "blender_patches/native_painter/bpy_narwhal_painter.cc",
-    "native/host_core/.gitignore",
-    "native/host_core/Cargo.toml",
-    "native/host_core/Cargo.lock",
-    "native/host_core/README.md",
-    "native/host_core/src/lib.rs",
-    "native/host_core/src/scheduler.rs",
-    "native/host_core/src/timers.rs",
-    "native/host_core/tests/scheduler.rs",
-    "native/host_core/tests/timers.rs",
-    "native/host_core/src/services.rs",
-    "native/host_core/tests/services.rs",
-    "native/host_core/src/input.rs",
-    "native/host_core/tests/input.rs",
-    "native/host_core/src/startup.rs",
-    "native/host_core/tests/startup.rs",
-    "native/host_core/src/scene.rs",
-    "native/host_core/tests/scene.rs",
-    "native/host_core/host/test_support/WM_api.hh",
-    "native/host_core/include/host_core.h",
-    "native/host_core/tests/abi.c",
-    "native/host_core/host/WM_narwhal_host_core.hh",
-    "native/host_core/host/wm_narwhal_host_core.cc",
-    "native/host_core/host/wm_narwhal_hooks.cc",
-    "native/host_core/host/WM_narwhal_startup.hh",
-    "native/host_core/host/wm_narwhal_startup.cc",
-    "native/host_core/host/wm_narwhal_scene.cc",
-    "native/host_core/host/README.md",
-    "native/host_core/host/tests.rs",
-    "native/host_core/host/test_support/BKE_context.hh",
-    "native/host_core/host/test_support/BLI_threads.h",
-    "native/host_core/host/test_support/WM_types.hh",
-    "native/host_core/host/test_support/DNA_windowmanager_types.h",
-    "native/host_core/host/test_support/witness.cc",
-];
 
-const HOST_SDK_SOURCES: &[&str] = &[
-    "native/host_sdk/.gitignore",
-    "native/host_sdk/Cargo.toml",
-    "native/host_sdk/Cargo.lock",
-    "native/host_sdk/README.md",
-    "native/host_sdk/src/lib.rs",
-    "native/host_sdk/src/abi.rs",
-    "native/host_sdk/src/input.rs",
-    "native/host_sdk/src/facade.rs",
-    "native/host_sdk/src/fake_host.rs",
-    "native/host_sdk/examples/minimal_extension.rs",
-    "native/host_sdk/tests/conformance.rs",
-];
 
 const COMMAND_CORE_SOURCES: &[&str] = &[
     "native/command_core/.gitignore",
@@ -78,6 +23,7 @@ const COMMAND_CORE_SOURCES: &[&str] = &[
     "native/command_core/tests/data/command_registry_final.tsv",
     "native/command_core/tests/data/command_aliases.tsv",
     "native/command_core/tests/data/command_resolution.tsv",
+    "native/command_core/tests/data/python_frozen.tsv",
     "native/command_core/src/catalog_abi.rs",
     "native/command_core/tests/catalog_abi.rs",
     "native/command_core/src/controller_abi.rs",
@@ -167,7 +113,9 @@ const COMMAND_CORE_SOURCES: &[&str] = &[
     "native/command_core/tests/arc.rs",
     "native/command_core/src/evaluate_uv_pt.rs",
     "native/command_core/tests/evaluate_uv_pt.rs",
+    "native/command_core/src/mesh_box.rs",
     "native/command_core/src/mesh_sphere.rs",
+    "native/command_core/tests/mesh_box.rs",
     "native/command_core/tests/mesh_sphere.rs",
     "native/command_core/src/other_commands/selected_modes.rs",
     "native/command_core/tests/other_commands_selected_modes.rs",
@@ -300,25 +248,6 @@ const SMART_PATCH_SOURCES: &[&str] = &[
 
 const COMPLETENESS_SOURCES: &[&str] = &[
     "docs/UI_DESIGNER_BUNDLE.md",
-    "narwhal3d/native_cmdbar.py",
-    "narwhal3d/native_completion_layout.py",
-    "narwhal3d/native_keymap_policy.py",
-    "narwhal3d/native_selection_gesture.py",
-    "narwhal3d/native_abi.py",
-    "narwhal3d/native_curve_pass.py",
-    "narwhal3d/native_navigation.py",
-    "narwhal3d/native_toolbars.py",
-    "narwhal3d/native_viewport_chrome.py",
-    "narwhal3d/native_orbit_pivot.py",
-    "narwhal3d/native_snap_marker.py",
-    "narwhal3d/native_picture_ghost.py",
-    "narwhal3d/native_preview_pass.py",
-    "narwhal3d/native_grip_visibility.py",
-    "narwhal3d/native_hover_highlight.py",
-    "narwhal3d/native_sweep_markers.py",
-    "narwhal3d/native_popup_paint.py",
-    "narwhal3d/native_layers_panel.py",
-    "narwhal3d/native_ui_content.py",
     "native/ui_core/src/cmdbar.rs",
     "native/ui_core/src/cmdbar_ffi.rs",
     "native/ui_core/src/cmdbar_tests.rs",
@@ -346,13 +275,11 @@ const COMPLETENESS_SOURCES: &[&str] = &[
     "native/ui_core/src/ai_panel_tests.rs",
     "native/ui_core/tests/data/ai_panel_trace.json",
     "native/ui_core/tests/data/ai_panel_trace.provenance.json",
-    "spike/test_ui_keymap_policy.py",
     "native/ui_core/src/selection_gesture.rs",
     "native/ui_core/src/selection_gesture_ffi.rs",
     "native/ui_core/src/selection_gesture_tests.rs",
     "native/ui_core/tests/data/selection_gesture_trace.json",
     "native/ui_core/tests/data/selection_gesture_trace.provenance.json",
-    "spike/test_ui_selection_gesture.py",
     "native/ui_core/src/curve_pass.rs",
     "native/ui_core/src/curve_pass_ffi.rs",
     "native/ui_core/src/curve_pass_tests.rs",
@@ -373,7 +300,6 @@ const COMPLETENESS_SOURCES: &[&str] = &[
     "native/ui_core/tests/ui_preview_pass_consumer.rs",
     "native/ui_core/src/ui_grip_visibility_model.rs",
     "native/ui_core/tests/ui_grip_visibility_model.rs",
-    "spike/test_ui_grip_visibility.py",
     "native/ui_core/src/ui_hover_highlight_snapshot.rs",
     "native/ui_core/tests/ui_hover_highlight_snapshot.rs",
     "native/ui_core/src/ui_sweep_marker_draw_hit.rs",
@@ -383,7 +309,6 @@ const COMPLETENESS_SOURCES: &[&str] = &[
     "native/ui_core/src/gumball_policy_tests.rs",
     "native/ui_core/tests/data/gumball_policy_trace.json",
     "native/ui_core/tests/data/gumball_policy_trace.provenance.json",
-    "spike/test_gumball_policy.py",
     "native/ui_core/src/ui_right_dock.rs",
     "native/ui_core/tests/ui_sweep_marker_draw_hit.rs",
     "native/ui_core/tests/ui_gumball_widget.rs",
@@ -398,7 +323,6 @@ const COMPLETENESS_SOURCES: &[&str] = &[
     "native/ui_core/tests/data/gumball_drag_golden.provenance.json",
     "native/ui_core/tests/data/gumball_widget_golden.json",
     "native/ui_core/tests/data/right_dock_golden.json",
-    "spike/test_ui_sweep_markers.py",
     "native/ui_core/src/ui_popup_paint_workspace_snapshot.rs",
     "native/ui_core/tests/ui_popup_paint_workspace_snapshot.rs",
     "native/ui_core/tests/data/curve_pass_golden.json",
@@ -418,7 +342,6 @@ const COMPLETENESS_SOURCES: &[&str] = &[
     "native/ui_core/tests/data/pointer_plan_golden.provenance.json",
     "native/ui_core/tests/data/text_fit_golden.json",
     "native/ui_core/tests/data/text_fit_golden.provenance.json",
-    "spike/test_ui_curve_pass.py",
     "native/ui_core/src/library_panel.rs",
     "native/ui_core/src/library_panel_ffi.rs",
     "native/ui_core/src/library_panel_tests.rs",
@@ -427,53 +350,39 @@ const COMPLETENESS_SOURCES: &[&str] = &[
     "native/ui_core/src/statusbar_tests.rs",
     "native/ui_core/tests/data/statusbar370_golden.json",
     "native/ui_core/tests/data/statusbar370_provenance.json",
-    "spike/test_ui_statusbar.py",
     "native/ui_core/src/navigation.rs",
     "native/ui_core/src/navigation_ffi.rs",
     "native/ui_core/src/navigation_tests.rs",
     "native/ui_core/src/view_math.rs",
-    "spike/test_ui_navigate_views.py",
-    "spike/test_ui_navigate_views_gui.py",
     "native/ui_core/src/toolbar.rs",
     "native/ui_core/src/toolbar_ffi.rs",
     "native/ui_core/src/toolbar_tests.rs",
-    "spike/test_ui_toolbars.py",
     "native/ui_core/src/viewport_chrome.rs",
     "native/ui_core/src/viewport_chrome_ffi.rs",
     "native/ui_core/src/viewport_chrome_tests.rs",
-    "spike/test_ui_viewport_chrome.py",
     "native/ui_core/src/object_properties.rs",
     "native/ui_core/src/object_properties_ffi.rs",
     "native/ui_core/src/object_properties_tests.rs",
-    "spike/test_object_properties_native.py",
     "native/ui_core/src/grid_settings.rs",
     "native/ui_core/src/grid_settings_ffi.rs",
     "native/ui_core/src/grid_settings_tests.rs",
-    "spike/test_grid_settings_native.py",
     "native/ui_core/src/orbit_pivot.rs",
     "native/ui_core/src/orbit_pivot_ffi.rs",
     "native/ui_core/src/orbit_pivot_tests.rs",
-    "spike/test_gumball_rotate_view.py",
     "native/ui_core/src/layers_panel.rs",
     "native/ui_core/src/layers_panel_ffi.rs",
     "native/ui_core/src/layers_panel_tests.rs",
     "native/ui_core/tests/data/layers_panel_golden.json",
     "native/ui_core/tests/data/layers_panel_golden.provenance.json",
-    "narwhal3d/native_text_layout.py",
-    "narwhal3d/native_painter.py",
     "native/ui_core/src/text_metrics.rs",
     "native/ui_core/src/text_metrics_ffi.rs",
     "native/ui_core/tests/text_metrics_layout.rs",
-    "spike/test_ui_core_text_metrics.py",
-    "spike/test_ui_cmdbar_layout.py",
     "native/ui_core/src/draw_list.rs",
-    "narwhal3d/native_ui_theme.py",
     "native/ui_core/src/theme.rs",
     "native/ui_core/src/theme_ffi.rs",
     "native/ui_core/tests/theme_parity.rs",
     "native/ui_core/tests/data/theme_parity_golden.json",
     "native/ui_core/tests/data/theme_parity_provenance.json",
-    "spike/test_ui_theme_abi.py",
     "native/automation_test_driver/README.md",
     "native/automation_test_driver/tests/cli.rs",
     "native/automation_test_driver/tests/registration.rs",
@@ -481,73 +390,17 @@ const COMPLETENESS_SOURCES: &[&str] = &[
     "native/ui_core/src/content.rs",
     "native/ui_core/src/content_data/content.json",
     "native/ui_core/tests/content13.rs",
-    "native/ui_core/tests/content13_host.rs",
     "native/ui_core/tests/content13_mutations.rs",
     "native/ui_core/tests/data/content13_golden.json",
     "native/ui_core/tests/data/content13_provenance.json",
-    "scripts/build_ui_bundle.py",
     "scripts/ui_bundle/index.html",
     "scripts/ui_bundle/test_preview.cjs",
-    "scripts/ui_bundle_export.py",
-    "scripts/ui_bundle_shots.py",
     "scripts/validate_windows_icon.py",
-    "spike/test_ai_cad.py",
-    "spike/test_ai_http_cancel_native.py",
-    "spike/test_ai_responses.py",
-    "spike/test_ai_responses_settings.py",
-    "spike/test_ai_ui_workflow.py",
-    "spike/test_ai_ui_workflow_gui.py",
-    "spike/test_ai_verify_geometry.py",
-    "spike/test_ai_workflow.py",
-    "spike/test_ai_workflow_transport.py",
-    "spike/test_ai_workspace.py",
-    "spike/test_automation_bridge.py",
-    "spike/test_automation_context.py",
-    "spike/test_automation_host.py",
     "native/automation_core/src/mcp_private_lifecycle.rs",
     "native/automation_core/tests/mcp_private_lifecycle.rs",
-    "spike/test_automation_lifecycle.py",
-    "spike/test_automation_live.py",
-    "spike/test_automation_mcp.py",
-    "spike/test_automation_modern.py",
-    "spike/test_mcp_visual_consent.py",
-    "spike/test_ai_organic_control_net.py",
-    "spike/test_automation_native.py",
-    "spike/test_automation_startup.py",
-    "spike/test_group_discovery.py",
-    "spike/test_automation_windows_transport.py",
     "native/automation_core/src/windows_mcp_supervisor.rs",
     "native/automation_core/tests/windows_mcp_supervisor.rs",
-    "spike/test_boolean_multiple.py",
-    "spike/test_brep_picker_source_cache.py",
-    "spike/test_curve_display_copy_explode.py",
-    "spike/test_import_narwhal.py",
-    "spike/test_pick_candidates.py",
-    "spike/test_properties_source_cache.py",
-    "spike/test_report141_snap.py",
-    "spike/test_selection_menu.py",
-    "spike/test_selection_menu_gui.py",
-    "spike/test_surfacing_freeform.py",
-    "spike/test_surfacing_freeform_mutations.py",
-    "spike/test_surfacing_integration.py",
-    "spike/test_surfacing_interior.py",
     "spike/surfacing_fixture.json",
-    "spike/surfacing_fixture.py",
-    "spike/test_surfacing_parallel.py",
-    "spike/test_surfacing_preparation.py",
-    "spike/test_surfacing_step_roundtrip.py",
-    "spike/test_sweep1_command_gui.py",
-    "spike/test_sweep1_command_integration.py",
-    "spike/test_sweep1_interaction_checks.py",
-    "spike/test_sweep1_interaction_gui.py",
-    "spike/test_sweep1_mouse_inputs.py",
-    "spike/test_ui_bundle.py",
-    "spike/test_ui_v44_icons.py",
-    "spike/test_ui_v44_panels.py",
-    "spike/test_undo.py",
-    "spike/test_welcome_v44.py",
-    "spike/test_windows_build.py",
-    "spike/test_windows_release.py",
     "native/document_mirror/include/narwhal_group_archive.h",
     "native/document_mirror/src/group_archive.rs",
     "native/document_mirror/src/group_restore.rs",
@@ -559,8 +412,6 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
     (
         "shell-runner native fixture and retained host assertions are public",
         &[
-            "native/automation_test_driver/src/bin/runner-fixture.rs",
-            "spike/test_release_harness.py",
             "native/automation_test_driver/Cargo.toml",
         ],
     ),
@@ -574,48 +425,8 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "native host-core actual GUI qualification source (not a linked runtime input)",
-        &[
-            "native/host_core/host/actual_host.rs",
-            "native/host_core/host/actual_hooks.rs",
-        ],
-    ),
-    (
-        "native host-core pilot patcher, ABI, shim and witness source closure",
-        HOST_CORE_SOURCES,
-    ),
-    (
-        "native contributor SDK facade, example and offline conformance closure",
-        HOST_SDK_SOURCES,
-    ),
-    (
         "native command-core session engine, C ABI and witness source closure",
         COMMAND_CORE_SOURCES,
-    ),
-    (
-        "the public allowlist includes regressions for interaction, exact local moves, and scaling",
-        &[
-            "spike/test_bug102_live.py",
-            "spike/test_bug103_curved_move.py",
-            "spike/test_bug104_subobject_move.py",
-            "spike/test_bug105.py",
-            "spike/test_bug106.py",
-            "spike/test_cmdbar_hits.py",
-            "spike/test_extrude_distance.py",
-            "spike/test_extrude_options.py",
-            "spike/test_divide_split_equal_chord.py",
-            "spike/test_extrude_plan_options.py",
-            "spike/test_extend_dynamic_host.py",
-            "spike/test_changedegree_lower.py",
-            "spike/test_extrude_tapered_smooth.py",
-            "spike/test_gumball_alt_copy_perf.py",
-            "spike/test_toolbar_ui_actions.py",
-            "spike/test_gumball_region_extrude.py",
-            "spike/test_local_move_scale.py",
-            "spike/test_picture.py",
-            "spike/test_picture_around_curve.py",
-            "spike/test_picture_display.py",
-        ],
     ),
     (
         "the public allowlist includes exact native welcome sources but no build tree",
@@ -641,7 +452,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/startup/src/pe.rs",
             "native/startup/src/windows_packaging.rs",
             "native/startup/src/windows_qualification.rs",
-            "spike/test_welcome.py",
+            "native/startup/tests/data/python_frozen.tsv",
         ],
     ),
     (
@@ -656,10 +467,6 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
     (
         "the public allowlist includes native document source and exact round-trip tests",
         &[
-            "narwhal3d/document_worker.py",
-            "narwhal3d/narwhal_document.py",
-            "narwhal3d/native_document.py",
-            "narwhal3d/mirror_job.py",
             "native/document_core/Cargo.toml",
             "native/document_core/README.md",
             "native/document_core/src/blocks.rs",
@@ -678,7 +485,6 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/document_core/tests/thumbnailer_install.rs",
             "native/document_core/tests/support/mod.rs",
             "native/document_core/tests/support/opennurbs_preview_probe.cpp",
-            "narwhal3d/file_preview.py",
             "launch/narwhal3d.thumbnailer.in",
             "native/source_tools/src/document_core_artifacts.rs",
             "native/source_tools/tests/document_core_artifacts.rs",
@@ -686,7 +492,6 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/application_core/src/load_admission.rs",
             "native/application_core/include/narwhal_load_admission.h",
             "native/application_core/tests/load_admission.rs",
-            "spike/test_narwhal_document.py",
         ],
     ),
     (
@@ -712,8 +517,6 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/src/command_search.rs",
             "native/pure_core/src/cplane.rs",
             "native/pure_core/src/cplane_ops.rs",
-            "narwhal3d/native_cplane_ops.py",
-            "narwhal3d/native_dxf_export_plan.py",
             "native/pure_core/src/curve_fillet.rs",
             "native/pure_core/src/curve_input.rs",
             "native/pure_core/src/curvex.rs",
@@ -871,7 +674,9 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/src/split_isocurve.rs",
             "native/pure_core/src/evaluate_uv_pt.rs",
             "native/pure_core/tests/evaluate_uv_pt.rs",
+            "native/pure_core/src/mesh_box.rs",
             "native/pure_core/src/mesh_sphere.rs",
+            "native/pure_core/tests/mesh_box.rs",
             "native/pure_core/tests/mesh_sphere.rs",
             "native/pure_core/src/units_layer_states.rs",
             "native/pure_core/src/surface_intersect_policy.rs",
@@ -911,110 +716,11 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/src/dim_diameter.rs",
             "native/pure_core/tests/dim_diameter.rs",
             "scripts/check_pure_core.py",
-            "scripts/capture_nearest_fixtures.py",
-            "spike/test_cage_controllers.py",
-            "spike/test_catenary.py",
-            "spike/test_circle_modes.py",
-            "spike/test_plane_through_pt.py",
-            "spike/test_arc_native.py",
-            "spike/test_coil_around_curve.py",
-            "spike/test_coil_preview.py",
-            "spike/test_conic.py",
-            "spike/test_conic_modes.py",
-            "spike/test_cplane_options.py",
-            "spike/test_plan_gui.py",
-            "spike/test_curve_options.py",
-            "spike/test_curve_through_polyline.py",
-            "spike/test_curve_through_pt.py",
-            "spike/test_curve_through_srf_control_pt.py",
-            "spike/test_blend_crv_options.py",
-            "spike/test_ellipse_around_curve.py",
-            "spike/test_rectangle_plane_around_curve.py",
-            "spike/test_ellipse_native.py",
-            "spike/test_line_native.py",
-            "spike/test_handlecurve.py",
-            "spike/test_helix.py",
-            "spike/test_hyperbola.py",
-            "spike/test_native_arclength.py",
-            "spike/test_native_coil_preview.py",
-            "spike/test_native_search02_adapter.py",
-            "spike/test_native_curve_samples.py",
-            "spike/test_native_display_samples.py",
-            "spike/test_pointdisplay.py",
-            "spike/test_native_dxf.py",
-            "spike/test_native_gridsnap.py",
-            "spike/test_native_intersect.py",
-            "spike/test_surface_intersect.py",
-            "spike/test_native_joinchain.py",
-            "spike/test_native_nearest.py",
-            "spike/test_surface_nearest.py",
-            "spike/test_surface_mass.py",
-            "spike/test_native_obj.py",
-            "spike/test_native_picture_frame.py",
-            "spike/test_native_rebuild_fit.py",
-            "spike/test_native_stl.py",
-            "spike/test_native_tessellate.py",
-            "spike/test_native_tween.py",
-            "spike/test_native_unit_table.py",
-            "spike/test_native_vector_export.py",
-            "spike/test_native_print2d.py",
-            "spike/test_svg_import_native.py",
-            "spike/test_nurbs_data.py",
-            "spike/test_parabola.py",
-            "spike/test_parabola3pt.py",
-            "spike/test_preview_curve_native.py",
-            "spike/test_pure_core_line_modes.py",
-            "spike/test_sequential_object_steps.py",
-            "spike/test_spiral.py",
-            "spike/test_tween_curves.py",
-            "spike/test_bounding_box_command.py",
-            "spike/test_ground_shadow.py",
-            "spike/test_gumball_align_object.py",
-            "spike/test_gumball_align_object_ui.py",
-            "spike/test_primitive_modes.py",
-            "spike/test_closec_endpoints_not_closed.py",
-            "spike/test_primitive_mode_enter_cancels.py",
-            "spike/test_fitpoints_typed_dropped.py",
-            "spike/test_cylinder_vertical_semantics.py",
-            "spike/test_revolve_tangent_default_fails.py",
-            "spike/test_undo_identity_phantoms.py",
-            "spike/test_polygon_automatic_ignored.py",
-            "spike/test_deformable_silent_noop.py",
-            "spike/test_ellipse_markfoci_ignored.py",
-            "spike/test_pipe_options.py",
-            "spike/test_loft_closed_point.py",
-            "spike/test_project_cmd.py",
-            "spike/test_gumball_extrude_face.py",
-            "spike/test_sweep_frames_native.py",
-            "spike/test_purge_groups.py",
-            "spike/test_matchcrvdir.py",
-            "spike/test_flip_dir.py",
-            "spike/test_layer_commands_host.py",
-            "spike/test_dir_display.py",
-            "spike/test_dir_gui.py",
-            "spike/test_offset_shell.py",
-            "spike/test_revolve_options.py",
-            "spike/test_array_linear_spacing.py",
-            "spike/test_transform_normal_options.py",
-            "spike/test_distribute.py",
-            "spike/test_array_polar_partial_fill.py",
-            "spike/test_subcrv_input.py",
-            "spike/test_split_isocurve_pick_gui.py",
-            "spike/test_split_isocurve_shrink.py",
-            "spike/test_units_custom_and_layer_state_import.py",
-            "spike/test_sweep_options.py",
-            "spike/test_move_face_edge_constraints.py",
-            "spike/test_cut_policy.py",
-            "spike/test_fillet_chamfer_options.py",
-            "spike/test_rebuild_surface.py",
-            "spike/test_tangent_circle.py",
         ],
     ),
     (
         "the public allowlist includes cross-platform geometry and dialog native source only",
         &[
-            "narwhal3d/native_geometry.py",
-            "narwhal3d/native_platform.py",
             "native/geometry_core/Cargo.toml",
             "native/geometry_core/build.rs",
             "native/geometry_core/cpp/occt_adapter.cpp",
@@ -1034,9 +740,6 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/platform_host/src/lib.rs",
             "native/platform_host/src/instance.rs",
             "native/geometry_core/src/local_move_oracle.rs",
-            "spike/test_native_geometry.py",
-            "spike/test_native_recipe_replay.py",
-            "spike/test_native_platform.py",
         ],
     ),
     (
@@ -1070,7 +773,6 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/application_core/src/step_export_job.rs",
             "native/application_core/include/narwhal_step_export_job.h",
             "native/application_core/tests/step_export_job.rs",
-            "spike/test_native_master_store.py",
         ],
     ),
     (
@@ -1078,7 +780,6 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
         &[
             "native/application_core/src/selection_state.rs",
             "native/application_core/tests/selection_state_protocol.rs",
-            "spike/test_native_selection_state.py",
         ],
     ),
     (
@@ -1127,7 +828,6 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/application_core/src/shadow_job_queue.rs",
             "native/application_core/include/narwhal_shadow_job_queue.h",
             "native/application_core/tests/shadow_job_queue.rs",
-            "spike/test_native_document_mirror_shadow.py",
         ],
     ),
     (
@@ -1195,10 +895,6 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "the public allowlist includes bounded AI Assistant state and transport tests",
-        &["spike/test_ai_assistant.py", "spike/test_ai_transport.py"],
-    ),
-    (
         "the public allowlist includes selection-core source, verifier and tests",
         &[
             "native/selection_core/Cargo.toml",
@@ -1210,9 +906,6 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/source_tools/tests/selection_activate.rs",
             "native/source_tools/tests/selection_core.rs",
             "native/source_tools/tests/selection_core_literals.rs",
-            "spike/test_native_selection.py",
-            "spike/test_rust_selection_core.py",
-            "spike/test_selection_core_retirement.py",
         ],
     ),
     (
@@ -1220,9 +913,6 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
         &[
             "licenses/TraceDraw-MIT.txt",
             "licenses/TraceDraw-Rust-Dependencies.txt",
-            "narwhal3d/cdr_reader.py",
-            "narwhal3d/cdr_writer.py",
-            "narwhal3d/embedded_cdr.py",
             "native/cdr_core/Cargo.toml",
             "native/cdr_core/src/lib.rs",
             "native/cdr_core/src/reader.rs",
@@ -1237,10 +927,6 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/vendor/tracedraw/SOURCE_MANIFEST.json",
             "native/vendor/tracedraw/cdr/Cargo.toml",
             "native/vendor/tracedraw/core/Cargo.toml",
-            "spike/test_cdr.py",
-            "spike/test_converter_supervisor.py",
-            "spike/test_embedded_cdr.py",
-            "spike/test_native_cdr.py",
         ],
     ),
     (
@@ -1258,8 +944,10 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
     ),
 ];
 
+// checks.rs includes this file mid-module, so its helpers follow this test module.
 #[cfg(test)]
-mod host_core_registration_tests {
+#[allow(clippy::items_after_test_module)]
+mod native_registration_tests {
     use super::*;
 
     fn root() -> std::path::PathBuf {
@@ -1284,108 +972,6 @@ mod host_core_registration_tests {
         assert!(PROJECT_SOURCE_GROUPS
             .iter()
             .any(|(_, paths)| paths.contains(&path)));
-    }
-
-    fn wiring_problems(build: &str, gate: &str) -> Vec<&'static str> {
-        let mut problems = Vec::new();
-        for (label, needle) in [
-            ("compile patcher", "rustc +1.95.0 --edition 2024 \"$HOST_CORE_PATCH\" -o \"$PRECLOSE_TOOL_DIR/apply_host_core\""),
-            ("apply patcher", "\"$PRECLOSE_TOOL_DIR/apply_host_core\" \"$SOURCE_DIR/source/blender\"\n"),
-            ("record-installed check", "\"$PRECLOSE_TOOL_DIR/apply_host_core\" \"$SOURCE_DIR/source/blender\" --check"),
-            ("locked archive build", "cargo +1.95.0 build --manifest-path \"$ROOT_DIR/native/host_core/Cargo.toml\""),
-            ("release archive", "--release --locked --offline --target x86_64-unknown-linux-gnu --target-dir \"$HOST_CORE_TARGET\""),
-            ("cmake archive", "-DNARWHAL_HOST_CORE_ARCHIVE=\"$HOST_CORE_ARCHIVE\""),
-            ("required inputs", "\"$HOST_CORE_PATCH\" \"$NATIVE_STARTUP_PATCH\" \"${HOST_CORE_INPUTS[@]}\" \"$NATIVE_PAINTER_PATCH\" \"${NATIVE_PAINTER_INPUTS[@]}\"; do"),
-            ("self-check inputs", "\"$HOST_CORE_PATCH\" \"$NATIVE_STARTUP_PATCH\" \"${HOST_CORE_INPUTS[@]}\" \"$NATIVE_PAINTER_PATCH\" \"${NATIVE_PAINTER_INPUTS[@]}\" <<'PY'"),
-            ("provenance inputs", "\"$ROOT_DIR\" \"$WINDOW_ICON_BUNDLE\" \"$HOST_CORE_PATCH\" \"$NATIVE_STARTUP_PATCH\" \"${HOST_CORE_INPUTS[@]}\" \"$NATIVE_PAINTER_PATCH\" \"${NATIVE_PAINTER_INPUTS[@]}\" <<'PY'"),
-            ("binary marker", "narwhal_defer_close NARWHAL_HOST_CORE_PILOT_V1 NARWHAL_NATIVE_STARTUP_V1 NARWHAL_NATIVE_PAINTER_V1; do"),
-            ("compile startup patcher", "rustc +1.95.0 --edition 2024 \"$NATIVE_STARTUP_PATCH\" -o \"$PRECLOSE_TOOL_DIR/apply_native_startup\""),
-            ("apply startup patcher", "\"$PRECLOSE_TOOL_DIR/apply_native_startup\" \"$SOURCE_DIR/source/blender\"\n"),
-            ("record-installed startup check", "\"$PRECLOSE_TOOL_DIR/apply_native_startup\" \"$SOURCE_DIR/source/blender\" --check"),
-            ("compile painter patcher", "rustc +1.95.0 --edition 2024 \"$NATIVE_PAINTER_PATCH\" -o \"$PRECLOSE_TOOL_DIR/apply_native_painter\""),
-            ("apply painter patcher", "\"$PRECLOSE_TOOL_DIR/apply_native_painter\" \"$SOURCE_DIR/source/blender\"\n"),
-            ("record-installed painter check", "\"$PRECLOSE_TOOL_DIR/apply_native_painter\" \"$SOURCE_DIR/source/blender\" --check"),
-        ] {
-            if !build.contains(needle) { problems.push(label); }
-        }
-        for needle in [
-            "Rust host-core format",
-            "Rust host-core Clippy",
-            "Rust host-core contracts",
-            "Rust host-core static archive",
-            "C host-core ABI witness compilation",
-            "C host-core ABI witness",
-            "Rust host-core patcher compilation",
-            "Rust host-core patcher tests",
-            "Rust host-core C++ witness compilation",
-            "C++ host-core shim and real Rust ABI witness",
-            "Rust host-core actual-host harness compilation",
-            "Rust host-core actual-host trace admission",
-            "Native host-core owned GUI lifecycle",
-            "Rust host-core native hooks harness compilation",
-            "Rust host-core native hooks trace admission",
-            "Rust native-startup patcher compilation",
-            "Rust native-startup patcher tests",
-            "Native startup hook in the owned runtime",
-            "Rust native-painter patcher compilation",
-            "Rust native-painter patcher tests",
-        ] {
-            if !gate.contains(&format!("run \"{needle}\"")) {
-                problems.push(needle);
-            }
-        }
-        if build.find("\"$PRECLOSE_TOOL_DIR/apply_host_core\" \"$SOURCE_DIR/source/blender\"\n")
-            >= build.find("cmake -S")
-        {
-            problems.push("patch before cmake");
-        }
-        if gate.find("Rust host-core contracts")
-            >= gate.find("if [[ -n \"${NARWHAL_BLENDER_SOURCE:-}\" ]]")
-        {
-            problems.push("unconditional host gate near preclose");
-        }
-        if !gate.contains("if [[ -n \"${NARWHAL_HOST_CORE_BLENDER:-}\" ]]; then") {
-            problems.push("actual host must be explicitly opted in");
-        }
-        for path in HOST_CORE_SOURCES
-            .iter()
-            .filter(|p| p.starts_with("native/host_core/"))
-        {
-            if !build.contains(&format!("\"$ROOT_DIR/{path}\"")) {
-                problems.push("source absent from build provenance closure");
-            }
-        }
-        problems
-    }
-
-    #[test]
-    fn host_sdk_publication_audit_and_gate_closure() {
-        let config = config();
-        let native = strings(&config["NATIVE_FILES"]);
-        let required = strings(&config["REQUIRED"]);
-        for path in HOST_SDK_SOURCES {
-            assert!(
-                native.iter().any(|p| p == path),
-                "publication missing {path}"
-            );
-            assert!(required.iter().any(|p| p == path), "audit missing {path}");
-            assert!(root().join(path).is_file(), "source missing {path}");
-        }
-        assert!(PROJECT_SOURCE_GROUPS
-            .iter()
-            .any(|(_, paths)| *paths == HOST_SDK_SOURCES));
-        assert!(!native
-            .iter()
-            .any(|p| p.starts_with("native/host_sdk/target/")));
-        let gate = std::fs::read_to_string(root().join("run_tests.sh")).unwrap();
-        for suite in [
-            "Rust host-sdk format",
-            "Rust host-sdk Clippy",
-            "Rust host-sdk conformance",
-            "Rust host-sdk minimal example",
-        ] {
-            assert!(gate.contains(suite), "gate missing {suite}");
-        }
     }
 
     #[test]
@@ -1451,38 +1037,6 @@ mod host_core_registration_tests {
     }
 
     #[test]
-    fn host_core_publication_and_audit_closure() {
-        let config = config();
-        let native = strings(&config["NATIVE_FILES"]);
-        let required = strings(&config["REQUIRED"]);
-        for path in HOST_CORE_SOURCES
-            .iter()
-            .copied()
-            .chain(std::iter::once("native/host_core/host/actual_host.rs"))
-            .chain(std::iter::once("native/host_core/host/actual_hooks.rs"))
-        {
-            assert!(
-                native.iter().any(|p| p == path),
-                "publication missing {path}"
-            );
-            assert!(required.iter().any(|p| p == path), "audit missing {path}");
-            assert!(root().join(path).is_file(), "source missing {path}");
-        }
-        assert!(PROJECT_SOURCE_GROUPS
-            .iter()
-            .any(|(_, paths)| *paths == HOST_CORE_SOURCES));
-        assert!(PROJECT_SOURCE_GROUPS
-            .iter()
-            .any(|(_, paths)| paths.contains(&"native/host_core/host/actual_host.rs")));
-        assert!(PROJECT_SOURCE_GROUPS
-            .iter()
-            .any(|(_, paths)| paths.contains(&"native/host_core/host/actual_hooks.rs")));
-        assert!(!native
-            .iter()
-            .any(|p| p.starts_with("native/host_core/target/")));
-    }
-
-    #[test]
     fn render_bundle_publication_and_audit_closure() {
         let config = config();
         let native = strings(&config["NATIVE_FILES"]);
@@ -1506,164 +1060,5 @@ mod host_core_registration_tests {
         }
     }
 
-    #[test]
-    fn host_core_build_and_gate_wiring() {
-        let build = fs::read_to_string(root().join("scripts/build_blender_linux.sh")).unwrap();
-        let gate = fs::read_to_string(root().join("run_tests.sh")).unwrap();
-        assert!(
-            wiring_problems(&build, &gate).is_empty(),
-            "{:?}",
-            wiring_problems(&build, &gate)
-        );
-        // Each simulated removed registration must be detectable independently.
-        for needle in [
-            "-DNARWHAL_HOST_CORE_ARCHIVE",
-            "--check",
-            "NARWHAL_HOST_CORE_PILOT_V1",
-            "--release --locked --offline",
-            "\"${HOST_CORE_INPUTS[@]}\"",
-            "NARWHAL_NATIVE_STARTUP_V1",
-            "\"$NATIVE_STARTUP_PATCH\"",
-            "apply_native_startup\" \"$SOURCE_DIR/source/blender\" --check",
-            "NARWHAL_NATIVE_PAINTER_V1",
-            "\"${NATIVE_PAINTER_INPUTS[@]}\"",
-            "apply_native_painter\" \"$SOURCE_DIR/source/blender\" --check",
-        ] {
-            assert!(
-                !wiring_problems(&build.replace(needle, "REMOVED"), &gate).is_empty(),
-                "undetected build mutation: {needle}"
-            );
-        }
-        for needle in [
-            "Rust host-core contracts",
-            "C host-core ABI witness",
-            "Rust host-core patcher tests",
-            "C++ host-core shim and real Rust ABI witness",
-            "Rust native-startup patcher tests",
-            "Native startup hook in the owned runtime",
-            "Rust native-painter patcher tests",
-        ] {
-            assert!(
-                !wiring_problems(&build, &gate.replace(needle, "REMOVED")).is_empty(),
-                "undetected gate mutation: {needle}"
-            );
-        }
-    }
 }
 
-#[cfg(test)]
-mod host_core_provenance_tests {
-    use super::*;
-    use sha2::{Digest, Sha256};
-    use std::{
-        io::Write,
-        process::{Command, Stdio},
-    };
-
-    #[test]
-    fn host_core_existing_provenance_writer_hashes_complete_closure() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap();
-        let build = fs::read_to_string(root.join("scripts/build_blender_linux.sh")).unwrap();
-        // Exercise the existing serializer verbatim, not a second implementation.
-        let script = build
-            .split("from datetime import datetime, timezone\n")
-            .nth(1)
-            .unwrap()
-            .split("\nPY\n")
-            .next()
-            .unwrap();
-        let script = format!("from datetime import datetime, timezone\n{script}");
-        let scratch = std::env::temp_dir().join(format!("host-provenance-{}", std::process::id()));
-        fs::create_dir_all(&scratch).unwrap();
-        struct Cleanup(std::path::PathBuf);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                let _ = fs::remove_dir_all(&self.0);
-            }
-        }
-        let _cleanup = Cleanup(scratch.clone());
-        let base = [
-            "blender_patches/apply_narwhal3d_branding.py",
-            "blender_patches/apply_deferred_first_present.py",
-            "blender_patches/apply_statusbar_height.rs",
-            "blender_patches/narwhal3d_app_icon.svg",
-            "blender_patches/apply_window_overlay.rs",
-            "blender_patches/apply_preclose.rs",
-        ];
-        let bundle = "blender_patches/narwhal3d_window_icons.json";
-        let paths: Vec<_> = base
-            .iter()
-            .copied()
-            .chain(std::iter::once(bundle))
-            .chain(HOST_CORE_SOURCES.iter().copied())
-            .collect();
-        for path in &paths {
-            let dest = scratch.join(path);
-            fs::create_dir_all(dest.parent().unwrap()).unwrap();
-            fs::copy(root.join(path), dest).unwrap();
-        }
-        let marker = scratch.join("receipt.json");
-        let binary = scratch.join("blender");
-        fs::write(&binary, b"owned serializer test fixture, not Blender").unwrap();
-        let generate = || {
-            let mut child = Command::new("python3")
-                .arg("-")
-                .arg(&marker)
-                .arg(&binary)
-                .arg("d13f752e3b9c4f8c261cda552b1021f8bcc0382c")
-                .arg("0")
-                .arg("Narwhal 3D 5.2.2")
-                .args(base.iter().map(|p| scratch.join(p)))
-                .arg(&scratch)
-                .arg(scratch.join(bundle))
-                .args(HOST_CORE_SOURCES.iter().map(|p| scratch.join(p)))
-                .stdin(Stdio::piped())
-                .spawn()
-                .unwrap();
-            child
-                .stdin
-                .take()
-                .unwrap()
-                .write_all(script.as_bytes())
-                .unwrap();
-            assert!(child.wait().unwrap().success());
-            serde_json::from_slice::<Value>(&fs::read(&marker).unwrap()).unwrap()
-        };
-        let first = generate();
-        let records = first["patch_inputs"].as_array().unwrap();
-        assert_eq!(records.len(), paths.len());
-        let mut aggregate = Sha256::new();
-        for (record, expected) in records.iter().zip({
-            let mut p = paths.clone();
-            p.sort();
-            p
-        }) {
-            assert_eq!(record["path"].as_str().unwrap(), expected);
-            let digest = format!(
-                "{:x}",
-                Sha256::digest(fs::read(scratch.join(expected)).unwrap())
-            );
-            assert_eq!(record["sha256"].as_str().unwrap(), digest);
-            aggregate.update(format!("{expected}\0{digest}\n").as_bytes());
-        }
-        assert_eq!(
-            first["patch_aggregate_sha256"],
-            format!("{:x}", aggregate.finalize())
-        );
-        // A changed C++ source must change the receipt, not merely its patcher hash.
-        fs::write(
-            scratch.join("native/host_core/host/wm_narwhal_host_core.cc"),
-            b"owned mutation",
-        )
-        .unwrap();
-        let changed = generate();
-        assert_ne!(
-            first["patch_aggregate_sha256"],
-            changed["patch_aggregate_sha256"]
-        );
-    }
-}

@@ -6,8 +6,7 @@
 use crate::{
     archive::{extract_tar_gz, verify_sdist_and_tree},
     qualify_cmd::{
-        ParseOutcome, QualifyArgs, check_linux_mem_available, default_lock_dir, heavy_lock_path,
-        memory_prefix, run_qualify,
+        ParseOutcome, check_linux_mem_available, default_lock_dir, heavy_lock_path, memory_prefix,
     },
     staging::{SDIST_SHA256, sha256_file},
 };
@@ -499,30 +498,15 @@ pub fn run_gate(args: &GateArgs) -> Result<(), String> {
         run_spec(&root, &spec, &step.argv)?;
     }
 
-    let python_resolved = fs::canonicalize(&args.python).unwrap_or_else(|_| args.python.clone());
-    let include_resolved =
-        fs::canonicalize(&args.python_include).unwrap_or_else(|_| args.python_include.clone());
-
-    let qualify_args = QualifyArgs {
-        root: root.clone(),
-        source_tree: tree,
-        sdist: archive,
-        pic_build: Some(build),
-        vcvars: None,
-        opennurbs_lib_dir: None,
-        python_lib: None,
-        python: python_resolved,
-        rust_check: target.join("debug/examples/observation_check"),
-        python_include: include_resolved,
-        output_root: work.join("observer-qualification"),
-        core: root.join("artifacts/application-core/linux-x86_64/libnarwhal_application_core.so"),
-        mutations: args.mutations,
-        stage_dev: args.stage_dev,
-        compact_bounds_checker: Some(compact.bounds_checker),
-        compact_checker: Some(compact.checker),
-        compact_fixture: Some(compact.fixture),
-    };
-    run_qualify(&qualify_args)?;
+    // The CPython-extension qualification (run_qualify: the rhino3dm host probe and the
+    // spike/ observer suites it froze and mutated) was deleted with the Blender host in
+    // gate 51; the native host never loads that extension. The OpenNURBS build and the
+    // compact witness proof above remain: later native suites consume both.
+    if args.mutations || args.stage_dev {
+        println!(
+            "document observer: CPython-extension qualification retired with the Blender host (gate 51); not staged"
+        );
+    }
     println!("DOCUMENT_OBSERVER_GATE_PASSED");
     Ok(())
 }

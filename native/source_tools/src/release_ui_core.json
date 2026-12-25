@@ -394,7 +394,6 @@
     "src/ui_popup_paint_workspace_snapshot.rs",
     "src/content_data/content.json",
     "tests/content13.rs",
-    "tests/content13_host.rs",
     "tests/content13_mutations.rs",
     "tests/view_cube_cell_mutations.rs",
     "tests/view_gizmo_mutations.rs",

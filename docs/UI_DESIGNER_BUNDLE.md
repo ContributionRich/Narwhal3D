@@ -95,13 +95,10 @@ manifest of edited files. Do not replace product Python/Rust with HTML.
 
 ## Repository maintainer commands
 
-`python3 -B scripts/build_ui_bundle.py` builds and validates
-`dist/Narwhal3D-UI-Designer.zip` atomically. Source/asset hashes are rechecked after
-export. `--out` selects another output directory for isolated browser testing.
-`python3 -B spike/test_ui_bundle.py` runs bounded inventory/archive/safety tests.
+The bundle builder exported the interface from the Blender-hosted app and was deleted with
+it (gate 51); no ZIP is built from this tree until a native exporter exists (not implemented yet).
 The browser regression driver is `scripts/ui_bundle/test_preview.cjs` (see its header).
 
-Builder: 3 GiB/no-swap/330-second service bound. Pure bundle tests: 768 MiB/60s.
 Use bounded browser runs separately; never launch full product builds just to test
 HTML. Missing-entry assertions report filenames, never binary/source dictionary
 contents. Existing product geometry and other agents' work must remain untouched.

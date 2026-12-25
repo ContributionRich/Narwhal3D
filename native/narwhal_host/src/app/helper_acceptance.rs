@@ -437,13 +437,10 @@ fn retired_app_drawn_patch_is_absent_from_all_runtime_build_paths() {
         assert!(!root.join(path).exists(), "retired patch restored: {path}");
     }
     for path in [
-        "scripts/build_blender_linux.sh",
-        "scripts/build_windows_blender_engineering.ps1",
-        "scripts/build_ui_bundle.py",
+        "scripts/build_windows_preview.ps1",
         "native/source_tools/src/linux_release.rs",
         "native/source_tools/src/source_sets.rs",
         "native/source_tools/src/publication.json",
-        "blender_patches/README.md",
         "packaging/README.md",
     ] {
         let source = std::fs::read_to_string(root.join(path)).unwrap();
@@ -454,80 +451,19 @@ fn retired_app_drawn_patch_is_absent_from_all_runtime_build_paths() {
             );
         }
     }
-    let bridge =
-        std::fs::read_to_string(root.join("native/host_core/host/wm_narwhal_scene.cc")).unwrap();
-    assert!(!bridge.contains("collection->flag & COLLECTION_APP_DRAWN"));
-    assert!(bridge.contains("RNA_struct_find_property(&ptr, \"narwhal_app_drawn\") != nullptr"));
-    let windows =
-        std::fs::read_to_string(root.join("scripts/build_windows_blender_engineering.ps1"))
-            .unwrap();
-    assert!(!windows.contains("missing Collection app-drawn API"));
-    assert!(!windows.contains("b'narwhal_app_drawn'"));
-}
-
-#[test]
-fn legacy_collection_compatibility_compiles_without_patch_dna_and_refuses_real_setter_errors() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let source =
-        std::fs::read_to_string(root.join("native/host_core/host/wm_narwhal_scene.cc")).unwrap();
-    let start = source
-        .find("  if ((request->flags & NH_SCENE_COLLECTION_APP_DRAWN) != 0)")
-        .unwrap();
-    let end = start + source[start..].find("  return NH_OK;").unwrap();
-    let branch = &source[start..end];
-    // Compile the actual compatibility branch with no Collection::flag member or
-    // patched DNA enum. This is an SDK-boundary model, not a Blender build.
-    let harness = format!(
-        r#"
-#include <cassert>
-struct Request {{ unsigned flags; }};
-struct Collection {{ int id; }};
-struct PointerRNA {{}};
-constexpr unsigned NH_SCENE_COLLECTION_APP_DRAWN=1;
-constexpr int NH_OK=0, NH_FAILED=-1;
-static bool present=false, setter_ok=true;
-static int calls=0;
-PointerRNA RNA_id_pointer_create(int*) {{ return {{}}; }}
-void* RNA_struct_find_property(PointerRNA*,const char*) {{ return present?&present:nullptr; }}
-int set_boolean(void*,PointerRNA,const char*,bool value) {{ assert(value); ++calls; return setter_ok?NH_OK:NH_FAILED; }}
-int apply(Request* request,Collection* collection) {{ void* C=nullptr;
-{branch}
-return NH_OK;
-}}
-int main() {{
- Collection c{{0}}; Request r{{1}};
- assert(apply(&r,&c)==NH_OK && calls==0);
- present=true; assert(apply(&r,&c)==NH_OK && calls==1);
- setter_ok=false; assert(apply(&r,&c)==NH_FAILED && calls==2);
- r.flags=0; assert(apply(&r,&c)==NH_OK && calls==2);
-}}
-"#
-    );
-    let dir = std::env::temp_dir().join(format!("nw-collection-compat-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let src = dir.join("compat.cc");
-    let exe = dir.join("compat");
-    std::fs::write(&src, harness).unwrap();
-    let result = std::process::Command::new("c++")
-        .args(["-std=c++17", "-Wall", "-Wextra", "-Werror"])
-        .arg(&src)
-        .arg("-o")
-        .arg(&exe)
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    let result = std::process::Command::new(exe)
-        .current_dir(&dir)
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    std::fs::remove_dir_all(dir).unwrap();
+    // The Blender scene bridge (native/host_core), the UI-bundle exporter and the Blender
+    // Windows runtime builder that carried these checks were deleted with the Blender host
+    // (gate 51).
+    for gone in [
+        "native/host_core/host/wm_narwhal_scene.cc",
+        "scripts/build_ui_bundle.py",
+    ] {
+        assert!(
+            !root.join(gone).exists(),
+            "deleted Blender-host source returned: {gone}"
+        );
+    }
+    assert!(!root
+        .join("scripts/build_windows_blender_engineering.ps1")
+        .exists());
 }

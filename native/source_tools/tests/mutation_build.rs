@@ -117,7 +117,7 @@ fn backdated_pristine_mutant_and_restoration_compile_actual_source() {
 pub const COMPILE_INPUTS: &[&str] = &[
     "packaging/linux-x86_64.lock.json",
     "packaging/linux-x86_64-snapshot-sdk.json",
-    "blender_patches/narwhal3d_window_icons.json",
+    "launch/narwhal3d_window_icons.json",
     "scripts/bootstrap_dev_linux.sh",
     "rhino3dm_patches/build_rhino3dm.sh",
     // Path dependency of this crate.

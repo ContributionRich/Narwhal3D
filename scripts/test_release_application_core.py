@@ -4,16 +4,12 @@
 Python tests existing packaging orchestration. Binary parsing uses a synthetic PE,
 not a product DLL. Mutants run in memory so other agents never see broken files.
 """
-import ast
-import ctypes
 import inspect
 import io
 import linecache
 from pathlib import Path
 import re
-import subprocess
 import sys
-import tempfile
 import textwrap
 import tomllib
 import types
@@ -26,69 +22,6 @@ ROOT = Path(__file__).resolve().parents[1]
 SO = "libnarwhal_application_core.so"
 DLL = "narwhal_application_core.dll"
 LICENSE = "application_core-OPENNURBS.txt"
-
-
-EXPORTS = ("narwhal_history_abi", "narwhal_history_json",
-           "narwhal_session_abi", "narwhal_session_json")
-JOB_EXPORTS = ("narwhal_load_jobs_abi", "narwhal_load_jobs_json",
-               "narwhal_save_jobs_abi", "narwhal_save_jobs_json",
-               "narwhal_runtime_hash_abi", "narwhal_runtime_hash_file_v1",
-               "narwhal_clipboard_envelope_abi", "narwhal_clipboard_envelope_json",
-               "narwhal_recent_files_abi", "narwhal_recent_files_json",
-               "narwhal_admission_abi", "narwhal_admission_json")
-COMMAND_EXPORTS = ("nc_abi_version", "nc_session_count", "nc_session_create",
-                   "nc_session_destroy", "nc_session_feed", "nc_session_resolve",
-                   "nc_session_claim", "nc_session_effect_names", "nc_session_effect_points",
-                   "nc_session_polygon_state", "nc_session_line_state", "nc_session_bevel_state", "nc_session_set_cylinder_sticky",
-                   "nc_session_preview_points",
-                   "nc_session_rectangle_state", "nc_session_extrude_state",
-                   "nc_session_loft_state",
-                   # Command catalog (#204): exports 10-14.
-                   "nc_catalog_configure", "nc_catalog_count", "nc_catalog_entry",
-                   "nc_catalog_resolve", "nc_catalog_alias",
-                   # Command controller (#206): exports 15-16.
-                   "nc_controller_begin", "nc_controller_report",
-                   # Selection family (#223): exports 17-18.
-                   "nc_selection_compute", "nc_selection_report",
-                   "nc_mode_plan", "nc_planarsrf_plan", "nc_dir_plan", "nc_layer_plan")
-REGISTRY_EXPORTS = ("narwhal_object_observation_abi", "narwhal_object_registry_abi",
-                    "narwhal_object_registry_json", "narwhal_object_registry_observe")
-# Historical Windows exports plus required additive load/save job exports; synthetic PE qualification only.
-
-
-def fake_library(abi=1, history_abi=1, missing=(), runtime_hash_abi=1, clipboard_envelope_abi=1):
-    library = types.SimpleNamespace(narwhal_session_abi=lambda: abi,
-                                    narwhal_session_json=lambda: None,
-                                    narwhal_history_abi=lambda: history_abi,
-                                    narwhal_history_json=lambda: None)
-    for kind in ("load","save"):
-        setattr(library,f"narwhal_{kind}_jobs_abi",lambda:1)
-        setattr(library,f"narwhal_{kind}_jobs_json",lambda:None)
-    library.narwhal_runtime_hash_abi = lambda: runtime_hash_abi
-    library.narwhal_runtime_hash_file_v1 = lambda: None
-    library.narwhal_clipboard_envelope_abi = lambda: clipboard_envelope_abi
-    library.narwhal_clipboard_envelope_json = lambda: None
-    library.narwhal_recent_files_abi = lambda: 1
-    library.narwhal_recent_files_json = lambda: None
-    library.narwhal_admission_abi = lambda: 1
-    library.narwhal_admission_json = lambda: None
-    for symbol in COMMAND_EXPORTS:
-        setattr(library, symbol, lambda: 1)
-    for symbol in missing:
-        delattr(library, symbol)
-    return library
-
-
-def execute_probe(command, **kwargs):
-    """Run only a production embedded Python probe; never invoke a native binary."""
-    index = command.index("-c")
-    output = io.StringIO()
-    with patch.object(sys, "argv", ["-c", *command[index + 2:]]), patch.object(sys, "stdout", output):
-        try:
-            exec(compile(command[index + 1], "packaging-ctypes-probe", "exec"), {})
-        except AttributeError as exc:
-            raise subprocess.CalledProcessError(1, command, stderr=str(exc)) from exc
-    return types.SimpleNamespace(stdout=output.getvalue())
 
 
 class ApplicationPackaging(unittest.TestCase):
@@ -111,50 +44,6 @@ class ApplicationPackaging(unittest.TestCase):
         table = (ROOT / "native/application_core/src/ordinal_map.rs").read_text()
         self.assertEqual(len(re.findall(r"^    \(0x", table, re.M)), 205)
 
-    def test_command_session_probe_rejects_an_incompatible_library(self):
-        # The positive probe runs against the real staged artifact in
-        # `source_tools.sh app-gate`; here: a library without nc_* must fail packaging.
-        with tempfile.TemporaryDirectory() as directory:
-            fake = Path(directory) / SO
-            fake.write_bytes(b"not a shared library")
-            with self.assertRaisesRegex(ValueError, "command-session admission failed"):
-                linux_build.probe_command_session(fake, ROOT)
-        self.assertEqual(linux_build.COMMAND_SESSION_EXPECTED,
-                         "Location of point object:|2|1|(1.0, 2.0, 3.0)")
-
-    def test_windows_build_stage_and_executed_probe_contract(self):
-        text = (ROOT / "scripts/build_windows_blender_engineering.ps1").read_text()
-        self.assertIn('"welcome", "application_core"', text)
-        self.assertIn('@("application_core", "narwhal_application_core.dll")', text)
-        self.assertIn('Copy-Item -LiteralPath $ApplicationCoreTarget -Destination (Join-Path $AdjacentNativeDirectory "narwhal_application_core.dll")', text)
-        self.assertIn('native\\application_core\\OPENNURBS_LICENSE', text)
-        self.assertIn("'before', $ApplicationInputsPath", text)
-        self.assertIn("'after', $ApplicationInputsPath, $ApplicationCoreTarget", text)
-        # Execute just the actual embedded ctypes session probe, not Blender/UI code.
-        start = text.index('application = ctypes.CDLL(')
-        end = text.index('platform = ctypes.WinDLL', start)
-        with tempfile.TemporaryDirectory() as directory:
-            app = Path(directory)
-            native = app / "narwhal3d/native"
-            native.mkdir(parents=True)
-            runtime = app / "runtime/windows-x86_64/bin"
-            runtime.mkdir(parents=True)
-            (native / DLL).write_bytes(b"fixture")
-            (runtime / DLL).write_bytes(b"fixture")
-            for options in ({}, {"abi": 2}, {"history_abi": 2}, {"runtime_hash_abi": 2},
-                            {"clipboard_envelope_abi": 2},
-                            {"missing": ("narwhal_history_abi", "narwhal_history_json")},
-                            *({"missing": (symbol,)} for symbol in EXPORTS + JOB_EXPORTS + COMMAND_EXPORTS)):
-                library = fake_library(**options)
-                with self.subTest(options=options), patch.object(ctypes, "CDLL", return_value=library):
-                    env = dict(ctypes=ctypes, native=native, app=app)
-                    if not options:
-                        exec(compile(text[start:end], "packaged-session-probe", "exec"), env)
-                        self.assertIs(library.narwhal_history_abi.restype, ctypes.c_uint32)
-                    else:
-                        with self.assertRaises((SystemExit, AttributeError)):
-                            exec(compile(text[start:end], "packaged-session-probe", "exec"), env)
-
 
 def mutation_checks():
     def mutated_function(module, name, old, new):
@@ -171,21 +60,8 @@ def mutation_checks():
                                       namespace[name].__defaults__)
         function.__kwdefaults__ = namespace[name].__kwdefaults__
         return patch.object(module, name, function)
-    def mutated_windows_driver(old, new):
-        path = ROOT / "scripts/build_windows_blender_engineering.ps1"
-        source = path.read_text()
-        if source.count(old) != 1:
-            raise AssertionError(f"ambiguous Windows driver mutation: {old}")
-        original = Path.read_text
-        return patch.object(Path, "read_text", lambda self, *args, **kwargs:
-                            source.replace(old, new) if self == path else original(self, *args, **kwargs))
-
     mutants = [
         ("Linux build omitted", patch.object(linux_build, "COMPONENTS", {k: v for k, v in linux_build.COMPONENTS.items() if k != "application_core"}), "test_mandatory_build_and_package_contracts"),
-        ("Windows executed history ABI wrong accepted", mutated_windows_driver('if application.narwhal_history_abi() != 1:', 'if False:'),
-            "test_windows_build_stage_and_executed_probe_contract"),
-        ("Windows executed history JSON unchecked", mutated_windows_driver('getattr(application, "narwhal_history_json")', 'pass'),
-            "test_windows_build_stage_and_executed_probe_contract"),
     ]
     for label, mutant, test in mutants:
         with mutant:

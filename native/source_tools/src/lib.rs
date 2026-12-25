@@ -3,6 +3,7 @@ mod audit_cases;
 pub mod blender_inventory;
 pub mod bundle_deps;
 pub mod checks;
+pub mod command_probe;
 pub mod document_core_artifacts;
 pub mod fetch_locked;
 pub mod gate_runner;
@@ -10,6 +11,7 @@ pub mod geometry_artifact_receipt;
 pub mod linux_assemble;
 pub mod linux_native_host;
 pub mod linux_release;
+pub mod memory_bound;
 pub mod occt_patches;
 pub mod pdf_bundle;
 pub mod pe_appicon;
@@ -23,11 +25,8 @@ pub mod runtime_libs;
 pub mod selection_activate;
 pub mod selection_core;
 mod strict_json;
-pub mod ui_asset_admission;
 pub mod ui_core_probe;
-pub mod ui_export_orchestrator;
 pub mod ui_gate;
-pub mod ui_offline_package;
 pub mod windows_assemble;
 pub mod windows_release;
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -419,7 +418,7 @@ pub fn runtime_archive_problem(root: &Path, blob: &[u8]) -> Option<String> {
 }
 pub fn required_public_paths(root: &Path, entries: &Entries, c: &Value) -> BTreeSet<String> {
     let mut req: BTreeSet<_> = strings(&c["REQUIRED"]).into_iter().collect();
-    let mut pending = vec!["run_tests.sh".to_string(), "uishot.sh".to_string()];
+    let mut pending = vec!["run_tests.sh".to_string()];
     pending.extend(req.iter().filter(|p| p.starts_with("spike/")).cloned());
     let mut visited = BTreeSet::new();
     let source =
@@ -1535,18 +1534,7 @@ pub fn dispatch(request: &Value) -> Result<Value, String> {
         "linux_abi_probe" => linux_release::abi_probe_child(request)?,
         "ui_core_probe" => ui_core_probe::probe(request)?,
         "ui_core_probe_child" => ui_core_probe::probe_child(request)?,
-        "ui_offline_package" => ui_offline_package::dispatch(request)?,
         "geometry_artifact_receipt" => geometry_artifact_receipt::dispatch(request)?,
-        "ui_export_prepare" => ui_export_orchestrator::dispatch(request)?,
-        "ui_clean_env" => json!(ui_export_orchestrator::clean_env(Path::new(
-            request["home"].as_str().ok_or("home argument missing")?
-        ))),
-        "ui_write_json" => {
-            let path = request["path"].as_str().ok_or("write_json path missing")?;
-            let value = request.get("value").cloned().unwrap_or(Value::Null);
-            ui_export_orchestrator::write_json(Path::new(path), &value)?;
-            Value::Null
-        }
         "pure_gate_metadata" => wire(&pure_gate::metadata()),
         "pure_gate" => pure_gate::dispatch(request, &c)?,
         "pure_abi_probe" => pure_abi::probe(
@@ -1591,7 +1579,6 @@ pub fn dispatch(request: &Value) -> Result<Value, String> {
         "self_check" => audit_cases::self_check(&root, &c)?,
         "project" => checks::project(&root, &c)?,
         "python_retirement" => python_retirement::check(&root)?,
-        "ui_asset_admission" => ui_asset_admission::dispatch(request)?,
         "completeness" => checks::completeness(&root, &c)?,
         "public_files" => json!(public_files(&root, &c)?),
         "recursive_files" => json!(recursive_files(&root, path, &c)?),

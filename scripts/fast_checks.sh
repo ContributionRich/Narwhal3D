@@ -35,7 +35,7 @@ cargo "+$TOOLCHAIN" --version >/dev/null 2>&1 || {
     exit 2
 }
 
-find narwhal3d spike scripts -type d -name __pycache__ -prune -exec rm -rf {} +
+find spike scripts -type d -name __pycache__ -prune -exec rm -rf {} +
 
 failed=()
 step() {
@@ -61,23 +61,6 @@ step "Rust pure-core source gate" scripts/source_tools.sh pure-gate
 
 step "public project organization" scripts/source_tools.sh project
 step "public source closure" scripts/source_tools.sh completeness
-step "public preview/document producers" "$PYTHON" scripts/test_source_tools_host.py
-
-# Each of these runs without the document observer or the patched runtime;
-# spike/test_fast_checks.py keeps it that way.
-FAST_SUITES=(
-    spike/test_macro.py
-    spike/test_native_coords.py
-    spike/test_numparse_owned.py
-    spike/test_toolbars.py
-    spike/test_native_only_policy.py
-    spike/test_kernel.py
-    spike/test_native_geometry.py
-    spike/test_fast_checks.py
-)
-for suite in "${FAST_SUITES[@]}"; do
-    step "$suite" "$PYTHON" "$suite"
-done
 
 printf '\n'
 if ((${#failed[@]})); then

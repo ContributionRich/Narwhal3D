@@ -6,13 +6,13 @@
 //! preflight. Then the entry hands over to itself as the supervising welcome window
 //! (`--runtime R --bootstrap B -- <arguments>`), replacing this process.
 //!
-//! The native host is the default (OURS; `NARWHAL3D_HOST` unset, empty or `native`):
+//! The native host is the only host (OURS; `NARWHAL3D_HOST` unset, empty or `native`):
 //! after the same refusal, environment and desktop steps, the launch becomes
 //! `narwhal-host <arguments>` from `artifacts/narwhal_host/<platform>-<arch>/`
 //! (development) or `runtime/<platform>-<arch>/bin/` (packaged), once its own native
 //! preflight (`narwhal-host --preflight`) passed. A missing or failing native host is an
-//! error, never a silent fall back to the Blender host. `NARWHAL3D_HOST=blender` is the
-//! explicit opt-in to the Blender host; an unknown value is refused by name.
+//! error; there is no other host to fall back to. `NARWHAL3D_HOST=blender` names the
+//! removed Blender host and, like an unknown value, is refused by name.
 use crate::{desktop, launch_env, native_paths};
 use std::ffi::OsString;
 use std::io::Write;
@@ -141,14 +141,18 @@ fn handover_command(h: &Handover) -> std::process::Command {
     c
 }
 
-/// Which modeling host `NARWHAL3D_HOST` selects: `Ok(true)` the native host (unset,
-/// empty or `native`, the default), `Ok(false)` the Blender host (`blender`, opt-in).
+/// Which modeling host `NARWHAL3D_HOST` selects: the native host is the only one
+/// (unset, empty or `native`). `blender` names the removed Blender host and is refused
+/// by name, as is any unknown value.
 pub fn native_host_selected(value: Option<&str>) -> Result<bool, String> {
     match value.unwrap_or("") {
         "" | "native" => Ok(true),
-        "blender" => Ok(false),
+        "blender" => Err(
+            "NARWHAL3D_HOST=blender: the Blender host has been removed; Narwhal 3D runs the native host only"
+                .into(),
+        ),
         other => Err(format!(
-            "NARWHAL3D_HOST={other}: unknown host (use \"blender\" or \"native\")"
+            "NARWHAL3D_HOST={other}: unknown host (the native host is the only host)"
         )),
     }
 }
@@ -173,10 +177,10 @@ pub fn native_host(root: &Path, platform: &str, arch: &str) -> Option<PathBuf> {
     .find(|p| executable(p))
 }
 
-/// The native host's start unless `NARWHAL3D_HOST` opts into Blender: `Ok(None)` the
-/// Blender host, `Ok(Some(Err(1)))` not built (reported), `Ok(Some(Err(2)))` its native
-/// preflight failed (reported and logged as the Blender route's check is), `Err` an
-/// unknown value.
+/// The native host's start: `Ok(Some(Err(1)))` not built (reported, no other host to
+/// fall back to), `Ok(Some(Err(2)))` its native preflight failed (reported and logged),
+/// `Err` a refused `NARWHAL3D_HOST` value. `Ok(None)` is never returned
+/// now that the Blender host is gone; the `Option` keeps the call shape.
 pub fn native_start(
     env: &impl Fn(&str) -> Option<String>,
     welcome: &Path,
@@ -190,7 +194,7 @@ pub fn native_start(
     }
     let Some(entry) = native_host(root, platform, arch) else {
         eprintln!(
-            "[narwhal3d] error: the native host (narwhal-host) is not built for {platform}-{arch} under {}/artifacts/narwhal_host or {0}/runtime (build it with scripts/setup_dev_native.sh; NARWHAL3D_HOST=blender starts the Blender host); no modeling window was opened",
+            "[narwhal3d] error: the native host (narwhal-host) is not built for {platform}-{arch} under {}/artifacts/narwhal_host or {0}/runtime (build it with scripts/setup_dev_native.sh); no modeling window was opened",
             root.display()
         );
         return Ok(Some(Err(1)));
@@ -278,7 +282,7 @@ fn run_inner(
     }
     // Launcher values are not exported, but an inherited exported one takes the new value.
     for (k, v) in &lines {
-        if (k == "BLENDER" || k == "OCCT_LIBRARY_DIR") && env(k).is_some() {
+        if k == "OCCT_LIBRARY_DIR" && env(k).is_some() {
             std::env::set_var(k, v);
         }
     }
@@ -322,37 +326,7 @@ fn run_inner(
             Err(code) => code,
         });
     }
-    let blender = lines
-        .iter()
-        .find(|(k, _)| k == "BLENDER")
-        .map(|(_, v)| v.clone())
-        .unwrap_or_default();
-    if !executable(Path::new(&blender)) {
-        eprintln!("[narwhal3d] error: application runtime not found at {blender}");
-        return Ok(1);
-    }
-    if platform == "linux" {
-        match preflight(Path::new(&root), Path::new(&blender), env) {
-            Preflight::HandedToWelcome(python) => {
-                // The AppImage welcome shows preparation/recovery while it runs the check.
-                std::env::set_var(PREFLIGHT_ENV, &python);
-            }
-            Preflight::Passed => {}
-            Preflight::Failed => {
-                report_startup_failure(env);
-                return Ok(2);
-            }
-        }
-    }
-    let entry = welcome;
-    let _ = std::io::stdout().flush();
-    Ok(handover(Handover {
-        native: false,
-        entry,
-        runtime: PathBuf::from(blender),
-        bootstrap: Path::new(&root).join("launch/bootstrap.py"),
-        forwarded: forwarded.to_vec(),
-    }))
+    Err("the native host start declined without a reason (no other host exists)".into())
 }
 
 /// The native host checks its own required components (`narwhal-host --preflight`:
@@ -366,39 +340,9 @@ fn native_preflight(host: &Path) -> bool {
         .is_ok_and(|s| s.success())
 }
 
-const PREFLIGHT_ENV: &str = "NARWHAL3D_WELCOME_PREFLIGHT";
 /// Shown on stderr and appended to the startup log when the native check fails.
 pub const STARTUP_ERROR: &str = "Narwhal 3D cannot start because required native components \
 are missing or incompatible. Rebuild or reinstall matching components. No modeling window was opened.";
-
-enum Preflight {
-    HandedToWelcome(String),
-    Passed,
-    Failed,
-}
-
-/// Native-only owners must match before the modeling runtime starts: the runtime's
-/// own interpreter runs launch/check_native.py, or an AppImage welcome runs it itself.
-fn preflight(root: &Path, blender: &Path, env: &impl Fn(&str) -> Option<String>) -> Preflight {
-    let python = blender
-        .parent()
-        .unwrap_or(Path::new(""))
-        .join("5.2/python/bin/python3.13");
-    if env("NARWHAL3D_APPIMAGE").as_deref() == Some("1") {
-        return Preflight::HandedToWelcome(python.to_string_lossy().into_owned());
-    }
-    let passed = executable(&python)
-        && std::process::Command::new(&python)
-            .args(["-I", "-B"])
-            .arg(root.join("launch/check_native.py"))
-            .status()
-            .is_ok_and(|s| s.success());
-    if passed {
-        Preflight::Passed
-    } else {
-        Preflight::Failed
-    }
-}
 
 /// The startup log a desktop launch can be read from (no host dialog program).
 pub fn startup_log(env: &impl Fn(&str) -> Option<String>) -> std::path::PathBuf {
@@ -579,8 +523,7 @@ mod tests {
         let forwarded = [OsString::from(first), OsString::from("more")];
         let mut seen = None;
         // Only what the launcher was given: the test process's own variables do not leak in.
-        let env = |k: &str| (k == "NARWHAL3D_HOST").then(|| "blender".to_string());
-        let code = run_with(&args, &forwarded, &env, &mut |h| {
+        let code = run_with(&args, &forwarded, &|_: &str| None, &mut |h| {
             seen = Some(h);
             7
         });
@@ -599,32 +542,35 @@ mod tests {
         // A launch without an exact-save helper is refused before anything else.
         assert_eq!(launch(r, "model.3dm"), (2, None));
         exec(r.join("narwhal3d/kernel/bin/brep_writer-windows-x86_64"));
-        // ...then a missing runtime ends it with status 1.
+        // ...then a native host that is not built ends it with status 1 (there is no
+        // Blender host to fall back to, even when its old runtime is still on disk).
         assert_eq!(launch(r, "model.3dm"), (1, None));
-        exec(r.join(launch_env::STOCK_RUNTIME));
-        let stock = r.join(launch_env::STOCK_RUNTIME);
-        // ...otherwise the entry takes over as the supervisor, with the arguments intact.
+        exec(r.join("tools/blender-5.2.2-linux-x64/blender"));
+        assert_eq!(launch(r, "model.3dm"), (1, None));
+        let host_exe = r.join("artifacts/narwhal_host/windows-x86_64/narwhal-host.exe");
+        host(host_exe.clone(), 0);
+        // ...otherwise the entry takes over as the supervisor of the native host, with
+        // the arguments intact.
         assert_eq!(
             launch(r, "model.3dm"),
             (
                 7,
                 Some(Handover {
-                    native: false,
+                    native: true,
                     entry: "/entry".into(),
-                    runtime: stock,
-                    bootstrap: r.join("launch/bootstrap.py"),
+                    runtime: host_exe,
+                    bootstrap: PathBuf::new(),
                     forwarded: vec!["model.3dm".into(), "more".into()],
                 })
             )
         );
     }
 
-    /// The native host is the default (unset, empty or `native`) and starts with only the
-    /// launcher's arguments once its preflight passed; a missing build is an error (no
-    /// Blender fall back); `blender` is the explicit opt-in; an unknown value is refused
-    /// by name. (Tested on `native_start`, which `run_inner` calls before the runtime
-    /// check: `run_with` sets this process's PATH, which other tests spawning tools would
-    /// race with.)
+    /// The native host is the only host: unset, empty or `NARWHAL3D_HOST=native` starts
+    /// it with only the launcher's arguments; a missing build is an error (no fall
+    /// back); `blender` names the removed host and an unknown value is refused by name. (Tested on `native_start`,
+    /// which `run_inner` calls before the runtime check: `run_with` sets this process's
+    /// PATH, which other tests spawning tools would race with.)
     #[test]
     fn the_native_host_switch() {
         let t = Tree(std::env::temp_dir().join(format!("nw-launch-nh-{}", std::process::id())));
@@ -649,17 +595,19 @@ mod tests {
                 &[OsString::from("m.3dm")],
             )
         };
-        for default in [None, Some(""), Some("native")] {
-            assert!(
-                matches!(go(default), Ok(Some(Err(1)))),
-                "{default:?}: the native host is the default; not built: no fall back"
-            );
-        }
-        assert!(go(Some("qt")).unwrap_err().contains("NARWHAL3D_HOST=qt"));
         assert!(
-            go(Some("blender")).unwrap().is_none(),
-            "Blender only when asked for"
+            matches!(go(Some("native")), Ok(Some(Err(1)))),
+            "not built: no fall back"
         );
+        assert!(
+            matches!(go(None), Ok(Some(Err(1)))),
+            "unset selects the native host"
+        );
+        assert!(matches!(go(Some("")), Ok(Some(Err(1)))));
+        assert!(go(Some("qt")).unwrap_err().contains("NARWHAL3D_HOST=qt"));
+        assert!(go(Some("blender"))
+            .unwrap_err()
+            .contains("the Blender host has been removed"));
         let packaged = r.join("runtime/windows-x86_64/bin/narwhal-host.exe");
         host(packaged.clone(), 0);
         let h = go(None).unwrap().unwrap().unwrap();

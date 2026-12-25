@@ -106,7 +106,6 @@ mod tests {
             "README.md",
             "build_rhino3dm.sh",
             "compare_loaded.sh",
-            "mutate.sh",
             "document_snapshot.patch",
             "test_snapshot_abi.cpp",
             "test_snapshot_bounds.cpp",

@@ -72,6 +72,9 @@ fn run() -> Result<(), String> {
     if args.first().map(String::as_str) == Some("selection-core") {
         std::process::exit(selection_core::cli_main(&args[1..]));
     }
+    if args.first().map(String::as_str) == Some("memory-bound") {
+        std::process::exit(narwhal_source_tools::memory_bound::cli(&args[1..]));
+    }
     if args.first().map(String::as_str) == Some("ui-gate") {
         std::process::exit(ui_gate::main(&args[1..]));
     }
@@ -333,9 +336,6 @@ pub const RELEASE_QUALIFICATION_TESTS: &[&str] = &[
     "linux_release_mutations",
     "pure_packaging_closure",
     "release_pdf_closure",
-    "ui_offline_package",
-    "windows_host_core_release",
-    "windows_preclose_release",
     "windows_release_mutations",
     "windows_transport",
 ];
@@ -437,9 +437,6 @@ mod lean_selection_tests {
             "linux_release_mutations",
             "pure_packaging_closure",
             "release_pdf_closure",
-            "ui_offline_package",
-            "windows_host_core_release",
-            "windows_preclose_release",
             "windows_release_mutations",
             "windows_transport",
         ];

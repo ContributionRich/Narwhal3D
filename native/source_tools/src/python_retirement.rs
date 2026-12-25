@@ -14,14 +14,22 @@
 //!   `twin`/`retire-ready` entries name a tracking issue; `retire-ready`/`retired` entries
 //!   name the mutants that were seen RED;
 //! * every `narwhal3d/native_*.py` adapter whose source shows an established Python
-//!   fallback pattern is covered by a non-retired ledger entry.
+//!   fallback pattern is covered by a non-retired ledger entry;
+//! * a `host-removed` entry is a twin whose Python file was deleted together with the
+//!   Blender host (the ledger's `host_removal` record): the file must be absent, the
+//!   native replacement must exist, and it names a tracking issue. It does not claim
+//!   mutants were seen RED (the twin was deleted with its host, not retired by a parity
+//!   campaign), so it is reported separately from `retired`;
+//! * an evidence test may be missing only when the ledger's `host_removal.removed_tests`
+//!   names it (deleted with the Blender host at `host_removal.ref`), and every entry
+//!   still keeps at least one evidence test that exists on disk or was so removed.
 use regex::Regex;
 use serde_json::{json, Value};
 use std::{collections::BTreeSet, fs, path::Path};
 
 pub const LEDGER: &str = include_str!("python_retirement.json");
 pub const LEDGER_PATH: &str = "native/source_tools/src/python_retirement.json";
-const STATUSES: [&str; 3] = ["twin", "retire-ready", "retired"];
+const STATUSES: [&str; 4] = ["twin", "retire-ready", "retired", "host-removed"];
 /// `native_replacement` prefix for retired Python that no production path could
 /// reach (dead code): nothing replaced it, and the text after it says why.
 pub const DEAD_CODE: &str = "none:";
@@ -105,6 +113,20 @@ pub fn evaluate(
         out.push("ledger `schema` must be 1".into());
     }
     let exists = |p: &str| read(p).is_some();
+    let removal = &ledger["host_removal"];
+    let removed_tests: BTreeSet<&str> = strings(removal, "removed_tests").into_iter().collect();
+    if !removal.is_null()
+        && (removal["ref"].as_str().unwrap_or("").is_empty() || removed_tests.is_empty())
+    {
+        out.push("`host_removal` must name its `ref` and its `removed_tests`".into());
+    }
+    for test in &removed_tests {
+        if exists(test) {
+            out.push(format!(
+                "host_removal: removed test `{test}` still exists; it was not removed"
+            ));
+        }
+    }
     let mut ids = BTreeSet::new();
     let mut covered = BTreeSet::new();
     for (index, entry) in entries.iter().enumerate() {
@@ -161,9 +183,30 @@ pub fn evaluate(
         }
         for test in &tests {
             let path = test.split("::").next().unwrap_or("");
-            if !exists(path) {
+            if !exists(path) && !removed_tests.contains(path) {
                 out.push(format!("{tag}: evidence test `{path}` does not exist"));
             }
+        }
+        if status == "host-removed" {
+            if removal.is_null() {
+                out.push(format!(
+                    "{tag}: `host-removed` needs the ledger's `host_removal` record"
+                ));
+            }
+            if native_path == DEAD_CODE {
+                out.push(format!(
+                    "{tag}: a `host-removed` twin must name its shipped native replacement"
+                ));
+            }
+            if exists(file) {
+                out.push(format!(
+                    "{tag}: `host-removed` python_file {file} still exists"
+                ));
+            }
+            if entry["issue"].as_u64().unwrap_or(0) == 0 {
+                out.push(format!("{tag}: `{status}` entry has no tracking issue"));
+            }
+            continue;
         }
         if status != "twin" && mutants.is_empty() {
             out.push(format!(
@@ -262,9 +305,10 @@ pub fn evaluate(
                 }
                 let tests = strings(&entry["evidence"], "tests");
                 if tests.is_empty()
-                    || tests
-                        .iter()
-                        .any(|test| !exists(test.split("::").next().unwrap_or("")))
+                    || tests.iter().any(|test| {
+                        let path = test.split("::").next().unwrap_or("");
+                        !exists(path) && !removed_tests.contains(path)
+                    })
                 {
                     out.push(format!("{tag}: requires existing parity tests"));
                 }
@@ -294,7 +338,12 @@ pub fn evaluate(
 /// The repository's `narwhal3d/native_*.py` adapter paths.
 pub fn adapter_paths(root: &Path) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
-    for item in fs::read_dir(root.join("narwhal3d")).map_err(|e| e.to_string())? {
+    let dir = root.join("narwhal3d");
+    if !dir.is_dir() {
+        // The Blender host and its adapters are gone: nothing can keep a fallback.
+        return Ok(out);
+    }
+    for item in fs::read_dir(dir).map_err(|e| e.to_string())? {
         let name = item.map_err(|e| e.to_string())?.file_name();
         let name = name.to_string_lossy();
         if name.starts_with("native_") && name.ends_with(".py") {

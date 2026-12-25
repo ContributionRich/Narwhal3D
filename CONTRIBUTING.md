@@ -89,9 +89,9 @@ Set up as described in [docs/contributing-with-ai.md](docs/contributing-with-ai.
 ./uishot.sh
 ```
 
-During development, run the narrowest relevant test first: `scripts/run_suite.sh spike/<suite>.py` runs one suite with the environment `./run_tests.sh` gives it. The full suite includes the manufacturing representation audit and a real-window UI acceptance report.
+During development, run the narrowest relevant test first, usually `cargo +1.95.0 test --manifest-path native/<crate>/Cargo.toml --locked`. The full suite includes the manufacturing representation audit and a real-window UI acceptance report.
 
-For a quick check that needs only `./scripts/bootstrap_dev_linux.sh` and the pinned Rust toolchain, run `./scripts/fast_checks.sh`. It builds the pure-core library, runs the packaging self-checks, the pure-core source gate and the suites that work without the patched runtime or the document observer, prints each step's name and exits non-zero if any step fails. It is a subset of `./run_tests.sh`, not a replacement.
+For a quick check that needs only `./scripts/bootstrap_dev_linux.sh` and the pinned Rust toolchain, run `./scripts/fast_checks.sh`. It builds the pure-core library, runs the packaging self-checks, and the pure-core and public-tree source gates, prints each step's name and exits non-zero if any step fails. It is a subset of `./run_tests.sh`, not a replacement.
 
 ### Keeping qualification efficient without reducing coverage
 
@@ -151,19 +151,11 @@ the explicit host and mutation targets. Do not replace frozen expected content
 with output recaptured from the new implementation. The mandatory UI ABI now
 contains 20 exports; old content-less libraries must fail closed.
 
-### Exact joint editing and native close qualification
+### Exact joint editing
 
 `narwhal_pure_core_remove_join_cv_v1` is a required additive ABI-1 export. Source,
 portable-builder and startup probes must preserve retained coefficients and reject
-invalid joints/short outputs without writes. The actual-host regression is
-`spike/test_polycurve_joint_delete.py`; it also exercises Delete, Undo and reload.
+invalid joints/short outputs without writes.
 
-The Linux close hook is patched by `blender_patches/apply_preclose.rs`. Its Rust
-patcher tests are mandatory; an explicitly supplied `NARWHAL_BLENDER_SOURCE` also
-runs `spike/test_preclose.rs` against the actual patched C++. A qualified candidate
-can be tested without replacing the installed runtime using `NARWHAL_RUNTIME_ROOT`.
-The isolated GUI qualifier requires the explicit `NARWHAL_GUI_*` inputs described
-by `native/application_core/examples/qualify_preclose_gui.rs`, including exact
-application/binary hashes. It creates its own display and processes; never point it
-at an owner session. Keep the original candidate-build provenance and record new
-integrated-source/release-core qualification separately.
+The Blender-era close hook patch and its GUI qualifier were deleted with the Blender host
+(gate 51); the native host owns its own close handling.

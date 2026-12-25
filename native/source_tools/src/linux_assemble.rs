@@ -18,9 +18,6 @@ use std::{
 };
 
 pub const SOURCE_LOCK_RELATIVE: &str = "packaging/linux-x86_64.lock.json";
-pub const NATIVE_RUNTIME_MARKER: &str = ".narwhal3d-native-runtime.json";
-pub const OFFICIAL_RUNTIME_MARKERS: [&str; 2] =
-    [".narwhal3d-runtime.json", ".narwhal3d-artifact.json"];
 pub const EXCLUDED_PACKAGE_FILES: [&str; 1] = [concat!("kernel/brep_", "writer.cpp")];
 pub const EXCLUDED_PACKAGE_TREE: &str = "kernel/bin";
 /// The exact-save helper ships from an explicit, separately built input, never
@@ -30,9 +27,7 @@ pub const EXACT_SAVE_HELPER_NAME: &str = "brep_writer-linux-x86_64";
 pub const EXACT_SAVE_LICENSE_NAME: &str = "openNURBS-LICENSE.txt";
 pub const EXACT_SAVE_RELATIVE: &str = "narwhal3d/kernel/bin/brep_writer-linux-x86_64";
 pub const EXCLUDED_COMPONENTS: [&str; 1] = ["optional-converters"];
-pub const LAUNCH_FILES: [&str; 6] = [
-    "bootstrap.py",
-    "check_native.py",
+pub const LAUNCH_FILES: [&str; 4] = [
     "narwhal3d.desktop.in",
     "narwhal3d-3dm.xml",
     "narwhal3d-project.xml",
@@ -45,10 +40,8 @@ pub const PACKAGING_FILES: [&str; 5] = [
     "README.md",
     "NOTICES.md",
 ];
-pub const REQUIRED_LICENSE_FILES: [&str; 17] = [
+pub const REQUIRED_LICENSE_FILES: [&str; 14] = [
     "GPL-3.0-or-later.txt",
-    "rhino3dm-MIT.txt",
-    "OCP-Apache-2.0.txt",
     "LGPL-2.1-or-later.txt",
     "OCCT-exception-1.0.txt",
     "AppImage-MIT.txt",
@@ -60,7 +53,6 @@ pub const REQUIRED_LICENSE_FILES: [&str; 17] = [
     "VectorCraft-Apache-2.0.txt",
     "VectorCraft-NOTICE.txt",
     "Library-Rust-Dependencies.txt",
-    "CPython-PSF-License.txt",
     "PDF-Poppler-NOTICE.txt",
     "Runtime-Libraries-NOTICE.txt",
 ];
@@ -223,44 +215,22 @@ pub fn locked_artifacts(lock: &Map<String, Value>) -> R<BTreeMap<String, Value>>
         }
         result.insert(id.to_owned(), item.clone());
     }
-    let mut ids: Vec<&str> = result.keys().map(String::as_str).collect();
-    let mut required = REQUIRED_ARTIFACT_IDS.to_vec();
-    ids.sort_unstable();
-    required.sort_unstable();
-    if ids != required {
+    if REQUIRED_ARTIFACT_IDS
+        .iter()
+        .any(|id| !result.contains_key(*id))
+    {
         return Err("artifact lock does not contain exactly the required release artifacts".into());
     }
     Ok(result)
 }
 
-/// Hash the exact native patch scripts/assets used for a publishable runtime.
-pub fn expected_patch_provenance(source_root: &Path) -> R<(Vec<Value>, String)> {
-    let mut records = Vec::new();
-    let mut pairs = Vec::new();
-    for name in sorted_patch_inputs() {
-        let path = source_root.join(name);
-        require_regular_file(&path, &format!("native patch input {name}"))?;
-        let digest = sha256_file(&path)?;
-        records.push(json!({"path": name, "sha256": digest}));
-        pairs.push((name.to_owned(), digest));
-    }
-    Ok((records, patch_aggregate(&pairs)))
-}
-
 pub struct LockedRuntime {
     pub artifacts: BTreeMap<String, Value>,
     pub lock_sha: String,
-    pub marker: Map<String, Value>,
-    pub glibc: (u32, u32),
 }
 
-/// Exact native runtime provenance; the locked official runtime is dev-only.
-pub fn validate_lock_and_runtime(
-    lock_path: &Path,
-    runtime_dir: &Path,
-    source_root: &Path,
-    host: &dyn Host,
-) -> R<LockedRuntime> {
+/// The release's locked inputs (appimagetool and its type2 runtime).
+pub fn validate_lock(lock_path: &Path) -> R<LockedRuntime> {
     require_regular_file(lock_path, "artifact lock")?;
     let raw = fs::read(lock_path).map_err(|e| e.to_string())?;
     let lock_sha = format!("{:x}", Sha256::digest(&raw));
@@ -271,108 +241,10 @@ pub fn validate_lock_and_runtime(
     {
         return Err("artifact lock identity is not the supported Narwhal 3D Linux lock".into());
     }
-    if lock.get("runtime") != Some(&development_runtime()) {
-        return Err("locked official runtime must remain explicitly development-only".into());
-    }
     let artifacts = locked_artifacts(&lock)?;
-    validate_source_tree(runtime_dir, "native Narwhal runtime", false)?;
-    let (glibc, _) = scan_runtime_glibc(runtime_dir, host)?;
-    for official in OFFICIAL_RUNTIME_MARKERS {
-        if fs::symlink_metadata(runtime_dir.join(official)).is_ok() {
-            return Err(format!(
-                "official development runtime marker is forbidden in release runtime: {official}"
-            ));
-        }
-    }
-    let binary = runtime_dir.join("blender");
-    let python = runtime_dir.join("5.2/python/bin/python3.13");
-    require_regular_file(&binary, "native Narwhal executable")?;
-    require_regular_file(&python, "native bundled CPython 3.13")?;
-    let exec = |p: &Path| fs::metadata(p).is_ok_and(|m| m.permissions().mode() & 0o111 != 0);
-    if !exec(&binary) || !exec(&python) {
-        return Err("native Narwhal executable and bundled CPython must be executable".into());
-    }
-    let marker = read_json_object(
-        &runtime_dir.join(NATIVE_RUNTIME_MARKER),
-        "native runtime provenance marker",
-    )?;
-    if marker.contains_key("source_date_epoch") {
-        return Err("native runtime marker uses deprecated ambiguous source_date_epoch".into());
-    }
-    let Some(epoch) = marker.get(RUNTIME_BUILD_EPOCH_KEY) else {
-        return Err("native runtime marker lacks build_source_date_epoch".into());
-    };
-    validate_optional_epoch(epoch, "native build_source_date_epoch")?;
-    if !marker
-        .get("build_timestamp_utc")
-        .and_then(Value::as_str)
-        .is_some_and(|s| s.ends_with('Z'))
-    {
-        return Err("native runtime marker has an invalid build_timestamp_utc".into());
-    }
-    let (inputs, aggregate) = expected_patch_provenance(source_root)?;
-    for (key, value) in [
-        ("schema", json!(1)),
-        ("product", json!(PRODUCT)),
-        ("platform", json!(PLATFORM)),
-        ("runtime_flavor", json!(RUNTIME_FLAVOR)),
-        ("blender_version", json!(BLENDER_VERSION)),
-        ("blender_source_commit", json!(BLENDER_SOURCE_COMMIT)),
-        ("patch_inputs", json!(inputs)),
-        ("patch_aggregate_sha256", json!(aggregate)),
-    ] {
-        if marker.get(key) != Some(&value) {
-            return Err(format!(
-                "native runtime marker field {key:?} does not match release inputs"
-            ));
-        }
-    }
-    if marker.get("binary_sha256") != Some(&json!(sha256_file(&binary)?)) {
-        return Err("native runtime binary hash does not match its provenance marker".into());
-    }
-    let banner = version_of(&binary, host, None, None)
-        .map_err(|e| format!("cannot execute native Narwhal runtime: {e}"))?;
-    let first = banner.lines().next().unwrap_or("").to_owned();
-    if !first.starts_with("Narwhal 3D 5.2.2") {
-        return Err(format!(
-            "native runtime version banner is not Narwhal 3D 5.2.2: {first:?}"
-        ));
-    }
-    if marker.get("version_first_line") != Some(&json!(first)) {
-        return Err("native runtime version banner differs from provenance marker".into());
-    }
-    for (bytes, message) in [
-        (
-            RUNTIME_MARKERS[3],
-            "native runtime binary lacks the Narwhal title marker",
-        ),
-        (
-            RUNTIME_MARKERS[4],
-            "native runtime binary lacks the Narwhal quit marker",
-        ),
-        (
-            RUNTIME_MARKERS[0],
-            "native runtime binary lacks the host-core pilot marker",
-        ),
-        (
-            RUNTIME_MARKERS[1],
-            "native runtime binary lacks the native startup hook marker",
-        ),
-        (
-            RUNTIME_MARKERS[2],
-            "native runtime binary lacks the native painter marker",
-        ),
-    ] {
-        if !binary_contains(&binary, bytes)? {
-            return Err(message.into());
-        }
-    }
-    probe_dependencies(&python, None, None, host).map_err(|e| format!("native runtime {e}"))?;
     Ok(LockedRuntime {
         artifacts,
         lock_sha,
-        marker,
-        glibc,
     })
 }
 
@@ -832,12 +704,11 @@ pub fn inventory(appdir: &Path) -> R<Vec<Value>> {
 pub fn validate_appdir_paths(appdir: &Path) -> R<()> {
     let root = appdir.canonicalize().map_err(|e| e.to_string())?;
     let tools = format!("{APP_ROOT_RELATIVE}/tools");
-    let runtime = format!("{APP_ROOT_RELATIVE}/{RUNTIME_RELATIVE}");
     for (relative, path, meta) in walk(appdir)? {
         if relative.split('/').any(|p| FORBIDDEN_PARTS.contains(&p)) {
             return Err(format!("forbidden private path entered AppDir: {relative}"));
         }
-        if under(&relative, &tools) && relative != tools && !under(&relative, &runtime) {
+        if under(&relative, &tools) {
             return Err(format!(
                 "unexpected tools payload entered AppDir: {relative}"
             ));
@@ -969,41 +840,9 @@ pub fn invoke_appimagetool(
     fs::set_permissions(appimage, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())
 }
 
-/// Transport only: the snapshot-package tool owns SDK pins and export admission.
-pub fn sdk_tool(action: &str, build: &Path, extra: &[String], host: &dyn Host) -> R<()> {
-    let root = pure_gate::project_root();
-    let mut args: Vec<String> = [
-        "cargo",
-        "run",
-        "--offline",
-        "--quiet",
-        "--manifest-path",
-        &root
-            .join("native/source_tools/Cargo.toml")
-            .to_string_lossy(),
-        "--target-dir",
-        &root
-            .join("artifacts/snapshot-packaging-target")
-            .to_string_lossy(),
-        "--bin",
-        "snapshot-package",
-        "--",
-        action,
-        &build.to_string_lossy(),
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
-    args.extend(extra.iter().cloned());
-    run_checked(host, &args, None, None, 120)
-        .map(|_| ())
-        .map_err(|e| format!("SDK source verification failed: {e}"))
-}
-
 pub struct StageInputs<'a> {
     pub source_root: &'a Path,
     pub app_root: &'a Path,
-    pub runtime_dir: &'a Path,
     pub native_dir: &'a Path,
     pub exact_save_dir: &'a Path,
     pub pdf_dir: &'a Path,
@@ -1011,7 +850,7 @@ pub struct StageInputs<'a> {
     pub observed: bool,
 }
 
-/// Copy the licenses, runtime, both native slots, the PDF bundle, the observer
+/// Copy the licenses, both native slots, the PDF bundle, the observer
 /// pair and the exact-save helper into an application root.
 pub fn stage_native_payload(
     inputs: &StageInputs,
@@ -1022,7 +861,6 @@ pub fn stage_native_payload(
     let StageInputs {
         source_root,
         app_root,
-        runtime_dir,
         native_dir,
         exact_save_dir,
         pdf_dir,
@@ -1038,11 +876,6 @@ pub fn stage_native_payload(
         &app_root.join("licenses").join(EXACT_SAVE_LICENSE_NAME),
         "exact-save helper openNURBS license",
     )?;
-    fs::DirBuilder::new()
-        .mode(0o755)
-        .create(app_root.join("tools"))
-        .map_err(|e| e.to_string())?;
-    copy_tree(runtime_dir, &app_root.join(RUNTIME_RELATIVE), false)?;
     let native_target = app_root.join(NATIVE_COMPONENT_RELATIVE);
     mkdir(&native_target)?;
     for name in NATIVE_COMPONENTS {
@@ -1097,9 +930,6 @@ pub struct AssembleArgs {
     pub source_revision: String,
     pub source_date_epoch: i64,
     pub source_root: PathBuf,
-    pub sdk_source: String,
-    pub sdk_build: PathBuf,
-    pub runtime_dir: PathBuf,
     pub native_components_dir: PathBuf,
     pub native_host_bundle: PathBuf,
     pub pdf_renderer_dir: PathBuf,
@@ -1152,25 +982,6 @@ pub fn assemble(args: &AssembleArgs, host: &dyn Host) -> R<(PathBuf, PathBuf, Pa
         return Err("--source-date-epoch must be non-negative".into());
     }
     let source_root = resolve(&args.source_root);
-    if args.sdk_source != "stock" {
-        return Err("snapshot SDK is not release-qualified; packaging evidence does not authorize runtime publication".into());
-    }
-    let runtime_dir = resolve(&args.runtime_dir);
-    sdk_tool(
-        "verify-stock",
-        &resolve(&args.sdk_build),
-        &[
-            runtime_dir
-                .join("5.2/python/lib/python3.13/site-packages")
-                .to_string_lossy()
-                .into_owned(),
-            runtime_dir
-                .join("5.2/python/bin/python3.13")
-                .to_string_lossy()
-                .into_owned(),
-        ],
-        host,
-    )?;
     let appimagetool = resolve(&args.appimagetool);
     let appimage_runtime = resolve(&args.appimage_runtime);
     let output_dir = resolve(&args.output_dir);
@@ -1183,12 +994,8 @@ pub fn assemble(args: &AssembleArgs, host: &dyn Host) -> R<(PathBuf, PathBuf, Pa
             source_root.display()
         ));
     }
-    let locked = validate_lock_and_runtime(
-        &source_root.join(SOURCE_LOCK_RELATIVE),
-        &runtime_dir,
-        &source_root,
-        host,
-    )?;
+    let locked = validate_lock(&source_root.join(SOURCE_LOCK_RELATIVE))?;
+    let host_bundle = resolve(&args.native_host_bundle);
     validate_appimagetool(&appimagetool, &locked.artifacts)?;
     validate_appimage_runtime(&appimage_runtime, &locked.artifacts)?;
     // Rust owns PDF source/license/hash/ELF admission.
@@ -1196,7 +1003,7 @@ pub fn assemble(args: &AssembleArgs, host: &dyn Host) -> R<(PathBuf, PathBuf, Pa
         json!({"root": source_root.to_string_lossy(), "action": "verify",
         "directory": pdf_dir.to_string_lossy()}),
     )?;
-    let occt = runtime_dir.join(OCCT_LIB_RELATIVE);
+    let occt = host_bundle.join(crate::linux_native_host::OCCT_DIR);
     let mut native_records = validate_native_components(
         &native_dir,
         &resolve(&args.document_core_artifacts),
@@ -1222,33 +1029,11 @@ pub fn assemble(args: &AssembleArgs, host: &dyn Host) -> R<(PathBuf, PathBuf, Pa
     let geometry_source = host.geometry(json!({"action": "verify_source",
         "directory": native_dir.to_string_lossy(), "geometry_root": source_root.to_string_lossy(),
         "library_name": "libnarwhal_geometry_core.so"}))?;
-    let mut env = os_env();
-    env.insert(
-        "LD_LIBRARY_PATH".into(),
-        occt.to_string_lossy().into_owned(),
-    );
-    env.insert(
-        "NARWHAL3D_BREP_WRITER".into(),
-        exact_save_dir
-            .join(EXACT_SAVE_HELPER_NAME)
-            .to_string_lossy()
-            .into_owned(),
-    );
-    env.insert(
-        "NARWHAL_CONVERTER_SUPERVISOR".into(),
-        native_dir
-            .join("narwhal-converter-supervisor")
-            .to_string_lossy()
-            .into_owned(),
-    );
-    env.insert("PYTHONDONTWRITEBYTECODE".into(), "1".into());
-    let geometry_probe = host.geometry(json!({"action": "probe",
-        "library": native_dir.join("libnarwhal_geometry_core.so").to_string_lossy(),
-        "python": runtime_dir.join("5.2/python/bin/python3.13").to_string_lossy(),
-        "probe_root": source_root.to_string_lossy(), "environment": env}))?;
+    // The native host proves the exact kernel it ships with (replay + supervised Cap).
+    let host_evidence = probe_native_host(&host_bundle.join(crate::linux_native_host::HOST), host)?;
     let geometry = &mut native_records["libnarwhal_geometry_core.so"];
     geometry["source_inputs"] = geometry_source["inputs"].clone();
-    geometry["geometry_core"] = geometry_probe;
+    geometry["native_host_preflight"] = host_evidence["preflight"].clone();
 
     let launcher = source_root.join("narwhal3d.sh");
     let package = source_root.join("narwhal3d");
@@ -1353,7 +1138,6 @@ pub fn assemble(args: &AssembleArgs, host: &dyn Host) -> R<(PathBuf, PathBuf, Pa
             &StageInputs {
                 source_root: &source_root,
                 app_root: &app_root,
-                runtime_dir: &runtime_dir,
                 native_dir: &native_dir,
                 exact_save_dir: &exact_save_dir,
                 pdf_dir: &pdf_dir,
@@ -1366,21 +1150,19 @@ pub fn assemble(args: &AssembleArgs, host: &dyn Host) -> R<(PathBuf, PathBuf, Pa
         if let Some(observer) = staged {
             native_records.insert("document-observer".into(), observer);
         }
-        crate::linux_native_host::stage(&resolve(&args.native_host_bundle), &app_root)?;
+        crate::linux_native_host::stage(&host_bundle, &app_root)?;
         validate_appdir_paths(&appdir)?;
-        let marker = &locked.marker;
+        let staged_host = app_root.join(crate::linux_native_host::HOST_ROOT_RELATIVE);
+        let (glibc, _) = scan_runtime_glibc(&staged_host, host)?;
         let manifest = json!({
             "schema": 1,
             "identity": {
                 "product": PRODUCT, "version": args.version, "platform": PLATFORM,
                 "package_format": PACKAGE_FORMAT, "app_root": APP_ROOT_RELATIVE,
-                "runtime_flavor": RUNTIME_FLAVOR, "blender_version": BLENDER_VERSION,
-                "runtime_source_commit": BLENDER_SOURCE_COMMIT,
-                "runtime_patch_aggregate_sha256": marker["patch_aggregate_sha256"],
-                "runtime_binary_sha256": marker["binary_sha256"],
-                "runtime_build_timestamp_utc": marker["build_timestamp_utc"],
-                "runtime_build_source_date_epoch":
-                    marker.get(RUNTIME_BUILD_EPOCH_KEY).cloned().unwrap_or(Value::Null),
+                "runtime_flavor": RUNTIME_FLAVOR,
+                "host_binary_sha256":
+                    sha256_file(&staged_host.join(crate::linux_native_host::HOST))?,
+                "host_build_features": host_evidence["build_features"],
                 "appimagetool_version": APPIMAGETOOL_VERSION,
                 "appimagetool_sha256": APPIMAGETOOL_SHA256,
                 "appimage_runtime_version": APPIMAGE_RUNTIME_VERSION,
@@ -1388,7 +1170,7 @@ pub fn assemble(args: &AssembleArgs, host: &dyn Host) -> R<(PathBuf, PathBuf, Pa
                 "source_revision": args.source_revision.to_lowercase(),
                 "source_date_epoch": args.source_date_epoch,
                 "max_host_glibc": format_glibc(MAX_HOST_GLIBC),
-                "runtime_required_glibc": format_glibc(locked.glibc),
+                "runtime_required_glibc": format_glibc(glibc),
                 "lock_sha256": locked.lock_sha,
             },
             "native_components": native_records,
@@ -1575,20 +1357,16 @@ fn value<'a>(args: &'a [String], i: &mut usize, flag: &str) -> R<&'a str> {
 }
 
 const USAGE: &str = "usage: linux-release verify <AppDir|AppImage> --expected-version V --expected-source-revision R [--expected-source-date-epoch N] [--source-root DIR]
-       linux-release assemble --version V --source-revision R --source-date-epoch N [--source-root DIR] --sdk-source stock --sdk-build DIR --runtime-dir DIR --native-components-dir DIR --native-host-bundle DIR --pdf-renderer-dir DIR --document-core-artifacts DIR --exact-save-helper-dir DIR --runtime-libs-dir DIR --appimagetool FILE --appimage-runtime FILE --output-dir DIR
+       linux-release assemble --version V --source-revision R --source-date-epoch N [--source-root DIR] --native-components-dir DIR --native-host-bundle DIR --pdf-renderer-dir DIR --document-core-artifacts DIR --exact-save-helper-dir DIR --runtime-libs-dir DIR --appimagetool FILE --appimage-runtime FILE --output-dir DIR
        linux-release self-check
-       linux-release ui-core-probe <library>
-       linux-release patch-provenance <source-root>";
+       linux-release ui-core-probe <library>";
 
-const ASSEMBLE_FLAGS: [&str; 16] = [
+const ASSEMBLE_FLAGS: [&str; 13] = [
     "--native-host-bundle",
     "--version",
     "--source-revision",
     "--source-date-epoch",
     "--source-root",
-    "--sdk-source",
-    "--sdk-build",
-    "--runtime-dir",
     "--native-components-dir",
     "--pdf-renderer-dir",
     "--document-core-artifacts",
@@ -1632,9 +1410,6 @@ pub fn parse_assemble(rest: &[String]) -> R<AssembleArgs> {
             .get("--source-root")
             .map(PathBuf::from)
             .unwrap_or_else(pure_gate::project_root),
-        sdk_source: map["--sdk-source"].clone(),
-        sdk_build: path("--sdk-build"),
-        runtime_dir: path("--runtime-dir"),
         native_components_dir: path("--native-components-dir"),
         native_host_bundle: path("--native-host-bundle"),
         pdf_renderer_dir: path("--pdf-renderer-dir"),
@@ -1727,16 +1502,6 @@ fn cli(args: &[String]) -> R<()> {
             crate::linux_release::self_check()?;
             self_check(&host)?;
             println!("linux-release self-check: OK");
-        }
-        "patch-provenance" => {
-            let [root] = rest else {
-                return Err(USAGE.into());
-            };
-            let (records, aggregate) = expected_patch_provenance(Path::new(root))?;
-            println!(
-                "{}",
-                json!({"patch_inputs": records, "patch_aggregate_sha256": aggregate})
-            );
         }
         "ui-core-probe" => {
             let [library] = rest else {

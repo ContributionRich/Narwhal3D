@@ -89,18 +89,12 @@ This development bootstrap downloads only SHA-256-locked artifacts and installs 
 
 ### Rust-first implementation and Python retirement
 
-Native conversion is active now. New computation, parsing, iteration, coordination policy and computational regression tests belong in Rust. Python remains only for necessary Blender/UI, ctypes, rhino3dm/OCCT host integration and unconverted behavior; new Python needs a concrete host-API reason. Do not add duplicate Python algorithms or silent fallback/replay paths. Retire originals only after independent parity, error/refusal, mutation, performance and platform qualification, with local ignored backups and matching native binaries. Exact geometry and the single Undo history remain mandatory.
+Native conversion is active now. New computation, parsing, iteration, coordination policy and computational regression tests belong in Rust. Python remains only in build, packaging and test tooling still awaiting a Rust port; new Python needs a concrete host-API reason. Do not add duplicate Python algorithms or silent fallback/replay paths. Retire originals only after independent parity, error/refusal, mutation, performance and platform qualification, with local ignored backups and matching native binaries. Exact geometry and the single Undo history remain mandatory.
 
 See [CONTRIBUTING.md](../CONTRIBUTING.md) for the architecture boundaries, exact-geometry rules, and one-command contribution workflow.
 
-`scripts/build_blender_linux.sh` builds the publishable runtime from the exact Blender 5.2.2 source commit and applies the Narwhal title, icon, app-drawn-object, and CAD-boundary patches. See `packaging/README.md` for the required arguments and the current native-build provenance limitation. Install the three wheels from the locked cache into the resulting runtime before packaging.
-
-Once `tools/blender-patched/` exists, run:
-
-```bash
-./narwhal3d.sh
-./narwhal3d.sh --install
-```
+`./narwhal3d.sh` starts the native host (`native/narwhal_host`); the Blender-based runtime and its
+patches were deleted (gate 51).
 
 ## Build a one-click AppImage
 
@@ -123,9 +117,7 @@ scripts/source_tools.sh linux-release assemble \
   --source-revision "$REVISION" \
   --source-date-epoch "$EPOCH" \
   --source-root . \
-  --sdk-source stock \
-  --sdk-build tools/rhino3dm-sdk \
-  --runtime-dir tools/blender-patched \
+  --native-host-bundle runtime/linux-x86_64 \
   --native-components-dir runtime/linux-x86_64/bin \
   --pdf-renderer-dir artifacts/pdf-renderer \
   --document-core-artifacts artifacts/document-core \
@@ -149,9 +141,9 @@ named in `native/source_tools/src/bundle_deps.rs`). Assembly fails closed unless
 
 ## AI assistant and MCP
 
-The in-app assistant accepts four provider identifiers: `openai`, `anthropic`, `openai_compatible`, and `openai_responses`. See the [provider registry](../narwhal3d/ai_assistant.py#L23-L29).
+The in-app assistant accepts four provider identifiers: `openai`, `anthropic`, `openai_compatible`, and `openai_responses`. See the [provider registry](../native/automation_core/src/provider.rs#L40-L47).
 
-Sharing workspace metadata requires explicit consent for the configured recipient. The assistant includes bounded selected-object metadata with each message. To revoke remembered consent, open AI Settings and choose **Forget workspace-sharing permission**. See the [permission model](../SECURITY.md#ai-permissions-in-current-source) and [settings control](../narwhal3d/ai_settings_popup.py#L353).
+Sharing workspace metadata requires explicit consent for the configured recipient. The assistant includes bounded selected-object metadata with each message. To revoke remembered consent, open AI Settings and choose **Forget workspace-sharing permission**. See the [permission model](../SECURITY.md#ai-permissions-in-current-source) and [settings control](../native/ui_core/src/ui_ai_settings_popup.rs#L496).
 
 Current source supports bounded exact modeling batches through `narwhal_model`: analytic primitives, smooth curves/NURBS, transforms, extrusion, loft surfaces, booleans, open-rail pipes, revolutions, connected exact Join and planar Cap. Rust validates dependencies, arguments, one-use authority and canonical receipts; the existing geometry kernel produces the geometry. Stable-UUID edits, exact inspection, follow-up edits and Undo/Redo are covered by actual-host tests. **Review** requests approval per batch. **Build** is a persistent local opt-in; it does not grant arbitrary command execution or authorize external files/images. Legacy proposal-only catalogs describe their own compatibility routes, not the generalized batch executor. See [current capabilities and limitations](../STATUS.md#current-source-and-0415-release).
 
@@ -323,11 +315,11 @@ Core, self-contained source functionality includes exact `.narwhal` project Save
 
 ## Repository layout
 
-- `narwhal3d/` — Narwhal commands, document model, geometry bridge, and interface
+- `native/` — the native host (`native/narwhal_host`) and the Rust crates it uses
+- `narwhal3d/` — application icons
 - `launch/` — startup, desktop integration, MIME registration, and app icon
 - `packaging/` — immutable Linux artifact lock and release notes
 - `scripts/` — verified bootstrap, assembly, verification, and native-runtime build tools
-- `blender_patches/` — focused source patches used by the optional native build
 - `spike/` — selected self-contained tests retained on the public branch
 - `STATUS.md` — what works in the latest release
 - `COMPATIBILITY.md` — narrowly scoped target and independence statement

@@ -52,7 +52,6 @@ fn err(e: impl std::fmt::Display) -> String {
 struct Runner {
     root: PathBuf,
     out: PathBuf,
-    python: PathBuf,
     cap: u64,
     serial: usize,
 }
@@ -123,110 +122,6 @@ impl Runner {
         }
         self.run(a, true)
     }
-    /// The retained SDK client for the versioned suites: one real `ctypes` case.
-    fn host(&mut self, target: &Path) -> Result<(i32, String), String> {
-        let a = vec![
-            self.python.display().to_string(),
-            "-B".into(),
-            self.root
-                .join("spike/test_ai_primitives.py")
-                .display()
-                .to_string(),
-            "--library".into(),
-            target
-                .join("debug/libnarwhal_automation.so")
-                .display()
-                .to_string(),
-            "--test".into(),
-            "test_live_catalog_unchanged_and_one_use_approval".into(),
-        ];
-        self.run(a, false)
-    }
-    fn fixture_controls(&mut self, target: &Path, legacy: Option<&Path>) -> Result<(), String> {
-        let record = target.join("v4-publisher-bridge.json");
-        if !record.exists() {
-            let (code, out) = self.run(
-                vec![
-                    self.python.display().to_string(),
-                    "-B".into(),
-                    self.root
-                        .join("spike/test_ai_accepted_review_native.py")
-                        .display()
-                        .to_string(),
-                    "--target-dir".into(),
-                    target.display().to_string(),
-                    "--build".into(),
-                ],
-                true,
-            )?;
-            if code != 0 {
-                return Err(format!("explicit retained SDK fixture build failed: {out}"));
-            }
-        }
-        let executable = validate_discovery(&self.root, target)?;
-        let (code, out) = self.run(
-            vec![
-                "timeout".into(),
-                "--kill-after=2s".into(),
-                "5s".into(),
-                executable.display().to_string(),
-                "--list".into(),
-                "--exact".into(),
-                BRIDGE_TEST.into(),
-            ],
-            false,
-        )?;
-        if code != 0 || !out.contains(&format!("{BRIDGE_TEST}: test")) {
-            return Err("not the V4 publisher library test executable".into());
-        }
-        let current = target.join("debug/libnarwhal_automation.so");
-        let legacy = legacy.map(fs::canonicalize).transpose().map_err(err)?;
-        let mut cases = vec![
-            ("absent", FixtureExpectation::Absent, None, None),
-            (
-                "current",
-                FixtureExpectation::Current,
-                Some(current.as_path()),
-                None,
-            ),
-        ];
-        if let Some(l) = legacy.as_deref() {
-            cases.extend([
-                ("legacy_cli", FixtureExpectation::Legacy, Some(l), None),
-                ("legacy_env", FixtureExpectation::Legacy, None, Some(l)),
-                (
-                    "legacy_cli_precedence",
-                    FixtureExpectation::Legacy,
-                    Some(l),
-                    Some(current.as_path()),
-                ),
-            ]);
-        }
-        let mut receipts = Vec::new();
-        let mut fixture_failures = Vec::new();
-        for (label, expected, cli, environment) in cases {
-            let command = fixture_command(&self.python, &self.root, &executable, cli, environment);
-            let (code, out) = self.run(command, false)?;
-            let passed = fixture_result(expected, code, &out);
-            receipts.push(serde_json::json!({"case":label,"passed":passed,"returncode":code,"log":format!("command-{:04}.log",self.serial)}));
-            fs::write(self.out.join("fixture-controls.json"),serde_json::to_vec_pretty(&serde_json::json!({"cases":receipts,"optional_legacy":if legacy.is_some(){if receipts.iter().all(|r:&serde_json::Value|r["passed"]==true){"QUALIFIED"}else{"NOT_QUALIFIED_FAILED_CASES"}}else{"NOT_QUALIFIED_NO_EXPLICIT_LIBRARY"},"executable":executable,"legacy_library":legacy,"legacy_sha256":legacy.as_deref().map(file_hash).transpose()?})).map_err(err)?).map_err(err)?;
-            if !passed {
-                fixture_failures.push(format!("fixture control {label} failed: {out}"));
-                println!("fixture {label}: NOT QUALIFIED");
-            } else {
-                println!("fixture {label}: PASS");
-            }
-        }
-        if legacy.is_none() {
-            println!(
-                "optional legacy CLI/env/precedence: NOT QUALIFIED (no --legacy-library supplied)"
-            );
-        }
-        if !fixture_failures.is_empty() {
-            return Err(fixture_failures.join("\n"));
-        }
-        Ok(())
-    }
     fn baseline(
         &mut self,
         crate_: &Path,
@@ -260,17 +155,13 @@ impl Runner {
         if c != 0 {
             return Err(format!("baseline build failed: {o}"));
         }
-        let (c, o) = self.host(target)?;
-        if c != 0 || !positive(&o, false) {
-            return Err(format!("baseline SDK failed: {o}"));
-        }
         Ok(())
     }
 }
 fn main() {
     if std::env::args().any(|a| a == "--help") {
         println!(
-            "automation-test-driver --suite box|plan|v4|v6|v7|v8 [--target-dir ABSOLUTE_OUTSIDE_REPO] --python ABSOLUTE_INTERPRETER [--mutations] [--mutation-filter LABEL_SUBSTRING] [--test V4_FILTER] [--offset N] [--limit N] [--fixture-only] [--legacy-library ABSOLUTE_FILE]\nLinux/systemd only. Box/v7/v8 always mutate. v6/v7/v8 force 1024 MiB and default to /tmp/narwhal3d-ai-sustained-v4. Fixture flags apply only to v6; --offset/--limit only to v4."
+            "automation-test-driver --suite box|plan|v4|v6|v7|v8 [--target-dir ABSOLUTE_OUTSIDE_REPO] [--mutations] [--mutation-filter LABEL_SUBSTRING] [--test V4_FILTER] [--offset N] [--limit N]\nLinux/systemd only. Box/v7/v8 always mutate. v6/v7/v8 force 1024 MiB and default to /tmp/narwhal3d-ai-sustained-v4. --offset/--limit only to v4."
         );
         return;
     }
@@ -283,22 +174,17 @@ fn go() -> Result<(), String> {
     let campaign_started = Instant::now();
     let mut opts = HashMap::new();
     let mut mutations = false;
-    let mut fixture_only = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
-        if a == "--fixture-only" {
-            fixture_only = true;
-        } else if a == "--mutations" {
+        if a == "--mutations" {
             mutations = true;
         } else if [
             "--suite",
             "--target-dir",
-            "--python",
             "--test",
             "--mutation-filter",
             "--offset",
             "--limit",
-            "--legacy-library",
         ]
         .contains(&a.as_str())
         {
@@ -319,9 +205,6 @@ fn go() -> Result<(), String> {
     if !["box", "plan", "v4", "v6", "v7", "v8"].contains(&suite.as_str()) {
         return Err("invalid suite".into());
     }
-    if suite != "v6" && (fixture_only || opts.contains_key("--legacy-library")) {
-        return Err("fixture options apply only to v6".into());
-    }
     if opts.contains_key("--test") && !matches!(suite.as_str(), "v4" | "v6" | "v7" | "v8") {
         return Err("--test only applies to versioned Rust suites".into());
     }
@@ -341,8 +224,6 @@ fn go() -> Result<(), String> {
                 .ok_or("--target-dir required")?,
         ),
     )?;
-    let python =
-        fs::canonicalize(opts.get("--python").ok_or("explicit --python required")?).map_err(err)?;
     // command_core's debug compile now peaks just over 1 GiB, so every suite builds under
     // the larger of the two qualified caps.
     let cap = if extended_suite(&suite) {
@@ -390,18 +271,11 @@ fn go() -> Result<(), String> {
     let mut r = Runner {
         root: root.clone(),
         out: out.clone(),
-        python,
         cap,
         serial: 0,
     };
     let original = root.join("native/automation_core");
     let sha = source_hash(&original);
-    if fixture_only {
-        drop(lock);
-        r.fixture_controls(&target, opts.get("--legacy-library").map(Path::new))?;
-        println!("fixture controls/logs: {}", out.display());
-        return Ok(());
-    }
     let base = out.join("baseline-source");
     snapshot(&original, &base)?;
     let captured = snapshot_inventory(&base)?;
@@ -528,9 +402,6 @@ fn go() -> Result<(), String> {
     )
     .map_err(err)?;
     drop(lock);
-    if suite == "v6" {
-        r.fixture_controls(&target, opts.get("--legacy-library").map(Path::new))?;
-    }
     println!("{summary}");
     println!("receipts/logs: {}", out.display());
     if failures > 0 {
