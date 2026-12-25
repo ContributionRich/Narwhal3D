@@ -78,18 +78,19 @@ NAME=Narwhal_3D-$VERSION-Windows-x86_64-exact
 # ---- 5. Wine, from the extracted ZIP -------------------------------------------------
 if command -v wine >/dev/null; then
   RUN=$WORK/wine-release
-  rm -rf "$RUN"; mkdir -p "$RUN/home"
+  rm -rf "$RUN"; mkdir -p "$RUN"
   if command -v unzip >/dev/null; then
     unzip -q "$OUT/$NAME.zip" -d "$RUN"; P=$RUN/$NAME
   else
     P=$OUT/$NAME   # verify-exact proved the ZIP holds exactly these bytes
   fi
-  export WINEPREFIX=$RUN/prefix WINEDEBUG=-all HOME=$RUN/home \
+  # the prefix cross_build_windows_exact.sh initialised (a fresh one can stall in wine.inf
+  # setup inside the container); the payload itself is run from $P
+  export WINEPREFIX=$WORK/wineprefix WINEDEBUG=-all \
          WINEDLLOVERRIDES='mscoree,mshtml=;winemenubuilder.exe=d'
   if [[ -z ${XDG_RUNTIME_DIR:-} || ! -d $XDG_RUNTIME_DIR ]]; then
     export XDG_RUNTIME_DIR=$RUN/xdg-runtime; mkdir -p -m 700 "$XDG_RUNTIME_DIR"
   fi
-  wineboot -i >/dev/null 2>&1 || true
   log "launcher native-paths report (Narwhal3D.cmd)"
   NARWHAL3D_LAUNCHER_TEST=native-paths timeout 300 wine cmd /c "Z:${P//\//\\}\\Narwhal3D.cmd" \
     | tr -d '\r' | grep -q '^NARWHAL_GEOMETRY_CORE=.*narwhal_geometry_core.dll$' || {
