@@ -75,6 +75,7 @@ mod select_first;
 mod selection_measure_tests;
 mod session_prompt;
 mod setcmds;
+mod shape_cmds;
 #[cfg(test)]
 mod snap_cache_tests;
 mod status_menus;
@@ -238,6 +239,9 @@ pub struct App {
     /// PlaneThroughPt / ProjectToCPlane / TweenCurves / BlendCrv (`objcmds`).
     objc: Option<narwhal_command_core::object_cmds::Session>,
     objc_sticky: narwhal_command_core::object_cmds::Sticky,
+    /// FilletCorners / RemapCPlane / MakeHole (`shape_cmds`).
+    shapec: Option<shape_cmds::Running>,
+    shapec_sticky: shape_cmds::Sticky,
     /// The prompted/measured selection commands (`selcmds`) and their remembered limits.
     selc: Option<selcmds::Running>,
     setc: Option<setcmds::Running>,
@@ -877,10 +881,13 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 135] = [
+pub const HOST_RUN_COMMANDS: [&str; 138] = [
     "ExtractSrf",
     "Contour",
     "Options",
+    "FilletCorners",
+    "RemapCPlane",
+    "MakeHole",
     "Help",
     "Text",
     "Leader",
@@ -1069,10 +1076,14 @@ pub const HOST_CHROME_KEYS: [&str; 32] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh, Untrim) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 145] = [
+pub const HOST_DISPATCH_KEYS: [&str; 148] = [
     "extractsrf",
     "contour",
     "explode",
+    // FilletCorners / RemapCPlane / MakeHole (`shape_cmds`).
+    "filletcorners",
+    "remapcplane",
+    "makehole",
     // #1287: ConvertToSingleSpans, started by name (catalog::HOST_ONLY).
     "converttosinglespans",
     // Surface > Plane Through Points and Transform > Distribute: ui_core adds these
@@ -1693,6 +1704,8 @@ impl App {
             cplaning: None,
             objc: None,
             objc_sticky: Default::default(),
+            shapec: None,
+            shapec_sticky: Default::default(),
             selc: None,
             setc: None,
             zoomdyn: None,
@@ -3558,6 +3571,7 @@ impl App {
             || self.crv3.is_some()
             || self.cplaning.is_some()
             || self.objc.is_some()
+            || self.shapec.is_some()
             || self.selc.is_some()
             || self.setc.is_some()
             || self.layc.is_some()
@@ -4848,6 +4862,9 @@ impl App {
         if let Some(c) = self.objc_command(word) {
             return c;
         }
+        if let Some(c) = self.shapec_command(word) {
+            return c;
+        }
         if let Some(c) = self.selc_command(word) {
             return c;
         }
@@ -5148,6 +5165,7 @@ impl App {
                 self.runner
                     .step_kind()
                     .or(self.objc_step_kind())
+                    .or(self.shapec_step_kind())
                     .or(self.nzc_step_kind())
                     .or(self.exc_step_kind())
                     .or(self.trace_step_kind()),
@@ -5749,6 +5767,7 @@ impl App {
     fn prompt_owned(&self) -> bool {
         self.running_label().is_some()
             || self.objc.is_some()
+            || self.shapec.is_some()
             || self.setc.is_some()
             || self.zoomdyn.is_some()
             || self.layc.is_some()
@@ -6063,6 +6082,12 @@ impl App {
                 self.sync();
                 c
             }
+            Action::Run(line) if self.shapec.is_some() => {
+                self.hud.cmd.clear();
+                let c = self.shapec_input(&line);
+                self.sync();
+                c
+            }
             Action::Run(line) if self.tooling.is_some() => {
                 self.hud.cmd.clear();
                 let c = self.tool_input(&line);
@@ -6259,6 +6284,7 @@ impl App {
                 }
             }
             Action::Cancel if self.objc.is_some() => self.objc_cancel(),
+            Action::Cancel if self.shapec.is_some() => self.shapec_cancel(),
             Action::Cancel if self.setc.is_some() => self.setc_cancel(),
             Action::Cancel if self.zoomdyn.is_some() => self.zoom_dynamic_cancel(),
             Action::Cancel if self.layc.is_some() => self.layc_cancel(),
@@ -7493,6 +7519,11 @@ impl App {
                 self.sync();
                 c
             }
+            Click::Viewport if self.shapec.is_some() => {
+                let c = self.shapec_click(x, y);
+                self.sync();
+                c
+            }
             Click::Viewport if self.tooling.is_some() => {
                 let c = self.tool_click(x, y);
                 self.sync();
@@ -8688,6 +8719,7 @@ impl App {
             self.runner
                 .step_kind()
                 .or(self.objc_step_kind())
+                .or(self.shapec_step_kind())
                 .or(self.layc_step_kind())
                 .or(self.nzc_step_kind())
                 .or(self.trace_step_kind())
