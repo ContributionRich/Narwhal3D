@@ -7905,9 +7905,7 @@ impl App {
                 .all(|&k| match doc.objects.get(k as usize) {
                     Some(o) => match &o.geometry {
                         Geometry::Curve(_) => true,
-                        Geometry::Solid(_) => {
-                            effects_surfaces::is_extrudable_surface(doc, &o.id_string())
-                        }
+                        Geometry::Solid(s) => effects_surfaces::is_extrudable_surface(s),
                         _ => false,
                     },
                     None => false,
