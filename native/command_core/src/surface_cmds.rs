@@ -57,7 +57,7 @@ pub const FACE_PICK: &str = "\u{1}face ";
 pub const EDGE_PICK: &str = "\u{1}edge ";
 
 /// Every surface command this module runs, in the brief's order.
-pub const COMMANDS: [CommandId; 18] = [
+pub const COMMANDS: [CommandId; 19] = [
     CommandId::PlanarSrf,
     CommandId::EdgeSrf,
     CommandId::Cap,
@@ -76,6 +76,7 @@ pub const COMMANDS: [CommandId; 18] = [
     CommandId::BooleanSplit,
     CommandId::CreateSolid,
     CommandId::OrientOnSrf,
+    CommandId::Pull,
 ];
 
 pub fn is_surface(c: CommandId) -> bool {
@@ -157,6 +158,7 @@ pub fn effect_kind(c: CommandId) -> EffectKind {
         CommandId::BooleanSplit => EffectKind::BooleanSplit,
         CommandId::CreateSolid => EffectKind::CreateSolid,
         CommandId::OrientOnSrf => EffectKind::OrientOnSrf,
+        CommandId::Pull => EffectKind::Pull,
         _ => EffectKind::OffsetSrf,
     }
 }
@@ -455,6 +457,16 @@ pub fn descriptor(c: CommandId) -> Arc<Descriptor> {
                 ],
                 vec![toggle("Flip", false), toggle("Copy", true)],
             ),
+            // OURS: points first; the target is one surface or polysurface. DeleteInput
+            // defaults to No (the pulled points are new objects).
+            build(
+                "Pull",
+                &[
+                    ("Select curves or points to pull:", ObjectsMulti),
+                    ("Select surface or polysurface to pull to:", ObjectsMulti),
+                ],
+                vec![toggle("DeleteInput", false)],
+            ),
         ]
     });
     let i = COMMANDS.iter().position(|x| *x == c).unwrap_or(0);
@@ -641,6 +653,12 @@ pub fn payload(
             r.picks = vec![base, reference, target];
             r.flags |= bit("Flip", SURFACE_FLIP) | bit("Copy", SURFACE_COPY);
         }
+        CommandId::Pull => {
+            r.sections = names_at(protocol, 1);
+            if r.sections.len() != 1 {
+                return Err("Pull: select one surface or polysurface to pull to".into());
+            }
+        }
         CommandId::BooleanSplit => {
             r.sections = names_at(protocol, 1);
             if r.sections.is_empty() {
@@ -731,6 +749,7 @@ pub fn applied_message(r: &SurfaceRequest, text: &str) -> Option<String> {
         CommandId::BooleanSplit => format!("Split into {text}"),
         CommandId::CreateSolid => format!("Created solid {text}"),
         CommandId::OrientOnSrf => format!("Oriented on surface: {text}"),
+        CommandId::Pull => format!("Pulled to {text}"),
         // MEASURED `_DupEdgesBase.execute`: the host APPLIES the curve count.
         CommandId::DupEdge | CommandId::DupBorder => format!(
             "Duplicate {} -- {text} curve(s) from the selection",

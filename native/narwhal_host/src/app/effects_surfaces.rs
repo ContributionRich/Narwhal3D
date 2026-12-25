@@ -686,6 +686,7 @@ pub(super) fn heavy(r: &SurfaceRequest) -> bool {
             | CommandId::OffsetSrf
             | CommandId::BooleanSplit
             | CommandId::CreateSolid
+            | CommandId::Pull
     ) || (r.command == CommandId::Shell && !r.flag(sc::SURFACE_EDIT_THICKNESS))
 }
 
@@ -701,6 +702,9 @@ pub(super) fn surface_built(
     }
     if r.command == CommandId::CreateSolid {
         return super::solid_cmds::create_solid_built(doc, r);
+    }
+    if r.command == CommandId::Pull {
+        return super::place_cmds::pull_built(doc, r);
     }
     let mut remove: Vec<String> = Vec::new();
     let mut self_remove: Vec<String> = Vec::new();

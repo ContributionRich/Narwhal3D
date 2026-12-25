@@ -173,6 +173,9 @@ pub enum CommandId {
     /// OURS: objects placed rigidly on a surface at a picked point, framed by the exact
     /// surface point, outward normal and U direction there.
     OrientOnSrf = 100,
+    /// OURS: points copied to their exact closest points on a surface or polysurface;
+    /// curves are refused until an exact pull exists.
+    Pull = 101,
 }
 
 impl CommandId {
@@ -271,6 +274,7 @@ impl CommandId {
             96 => Some(Self::BooleanSplit),
             97 => Some(Self::CreateSolid),
             100 => Some(Self::OrientOnSrf),
+            101 => Some(Self::Pull),
             _ => None,
         }
     }
@@ -992,7 +996,8 @@ impl CommandId {
             | Self::Sweep2
             | Self::BooleanSplit
             | Self::CreateSolid
-            | Self::OrientOnSrf) => surface_cmds::descriptor(c),
+            | Self::OrientOnSrf
+            | Self::Pull) => surface_cmds::descriptor(c),
             c @ (Self::Curve
             | Self::CurveThroughPt
             | Self::CurveThroughPolyline
@@ -1541,6 +1546,9 @@ pub enum EffectKind {
     /// CPlane normal, then the two reference points and the target pick. APPLIED text =
     /// the objects placed.
     OrientOnSrf = 100,
+    /// Pull (OURS): `nc_session_effect_names` gives the points to pull then the target
+    /// (`SurfaceRequest::sections`); APPLIED text = the points made.
+    Pull = 101,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -3313,7 +3321,8 @@ impl Session {
                         | CommandId::Sweep2
                         | CommandId::BooleanSplit
                         | CommandId::CreateSolid
-                        | CommandId::OrientOnSrf),
+                        | CommandId::OrientOnSrf
+                        | CommandId::Pull),
                     ) => {
                         match surface_cmds::payload(c, &self.surface, &self.protocol, self.cplane.z)
                         {

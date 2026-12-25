@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Commands that place objects on exact surfaces: `OrientOnSrf` (OURS: a rigid placement
-//! framed by the exact surface point, outward normal and U direction at a picked point).
+//! framed by the exact surface point, outward normal and U direction at a picked point)
+//! and `Pull` (OURS: points copied to their exact closest points on a surface or
+//! polysurface; pulling curves is refused as not implemented yet, never approximated).
 //!
 //! The surface frame comes from the trim-aware exact closest-point query on the target's
 //! OCCT shape (geometry_core `nearest_face_v1`, `exact::nearest_face_frame`), never from a
 //! display mesh. The placement is one rigid matrix applied through the host's exact
 //! transform path (`Effect::Transform`): exact solids keep their recipes and masters, and
 //! the whole command is ONE Undo step.
+use super::boolean_bg::Built;
 use super::App;
 use crate::commands::Effect;
 use crate::document::{Document, Geometry};
@@ -116,6 +119,67 @@ pub(super) fn orient_on_srf_matrix(
         foot,
         [x_t, cross(z_t, x_t), z_t],
     ))
+}
+
+/// Pull: each selected point's exact closest point on the target (trim-aware, every
+/// face of a polysurface), as a new point; DeleteInput=Yes consumes the inputs. Anything
+/// else selected -- a curve included -- refuses the whole command and nothing changes.
+pub(super) fn pull_built(doc: &Document, r: &SurfaceRequest) -> Result<Built, String> {
+    const CMD: &str = "Pull";
+    let target = r
+        .sections
+        .first()
+        .ok_or_else(|| format!("{CMD}: select one surface or polysurface to pull to"))?;
+    let mut points = Vec::new();
+    let mut color = None;
+    for name in &r.names {
+        let o = doc
+            .objects
+            .iter()
+            .find(|o| o.id_string() == *name)
+            .ok_or_else(|| format!("{CMD}: {name} is no longer in the document"))?;
+        match o.geometry {
+            Geometry::Point(p) => {
+                color.get_or_insert(o.color);
+                points.push(p);
+            }
+            Geometry::Curve(_) => {
+                return Err(format!(
+                    "{CMD}: pulling curves is not implemented yet ({name}) -- nothing changed"
+                ))
+            }
+            _ => {
+                return Err(format!(
+                    "{CMD}: {name} is not a point or a curve -- nothing changed"
+                ))
+            }
+        }
+    }
+    if r.names.contains(target) {
+        return Err(format!(
+            "{CMD}: the target cannot also be pulled -- nothing changed"
+        ));
+    }
+    let bytes = target_bytes(doc, CMD, target)?;
+    let made = points
+        .into_iter()
+        .map(|p| {
+            crate::exact::nearest_face_frame(&bytes, p)?
+                .map(|[foot, ..]| Geometry::Point(foot))
+                .ok_or_else(|| format!("{CMD}: the target has no face near a point"))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(Built {
+        made,
+        remove: if r.flag(sc::SURFACE_DELETE_INPUT) {
+            r.names.clone()
+        } else {
+            Vec::new()
+        },
+        color: color.unwrap_or(crate::edit::DEFAULT_COLOR),
+        extra: None,
+        suffix: None,
+    })
 }
 
 impl App {
@@ -310,6 +374,107 @@ mod tests {
                 .transcript()
                 .iter()
                 .any(|l| l.contains("normal at that point is degenerate")),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!(a.scene.doc.objects, before);
+    }
+
+    fn line(a: &mut App) -> String {
+        let n = a
+            .history
+            .add(
+                &mut a.scene.doc,
+                Geometry::Curve(crate::document::NurbsCurve {
+                    order: 2,
+                    knots: vec![0.0, 1.0],
+                    cvs: vec![0.0, 0.0, 9.0, 1.0, 1.0, 0.0, 9.0, 1.0],
+                    rational: false,
+                }),
+            )
+            .unwrap();
+        a.scene.rebuild();
+        n
+    }
+
+    /// Points above a sphere and above a box land on their exact foot points (the radial
+    /// projection; the plane's perpendicular foot, trimmed to the face); the inputs stay
+    /// (DeleteInput=No); ONE Undo removes every pulled point.
+    #[test]
+    fn points_pull_to_their_exact_foot_points() {
+        let mut a = app();
+        let sphere = solid(&mut a, SPHERE5);
+        let p = add_point(&mut a, [3.0, 4.0, 12.0]);
+        let q = add_point(&mut a, [0.0, -7.0, 0.0]);
+        let before = a.scene.doc.objects.clone();
+        typed(&mut a, &format!("Pull\n{p}\n{q}\n\n{sphere}\n\n"));
+        assert!(
+            last(&a).starts_with("Pulled to "),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let n = before.len();
+        assert_eq!(
+            a.scene.doc.objects.len(),
+            n + 2,
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        let at = |a: &App, k: usize| match a.scene.doc.objects[k].geometry {
+            Geometry::Point(p) => p,
+            ref g => panic!("{g:?}"),
+        };
+        let k = 5.0 / 13.0; // |(3,4,12)| = 13
+        assert!(
+            near(at(&a, n), [3.0 * k, 4.0 * k, 12.0 * k]),
+            "{:?}",
+            at(&a, n)
+        );
+        assert!(near(at(&a, n + 1), [0.0, -5.0, 0.0]), "{:?}", at(&a, n + 1));
+        assert!(near(point_of(&a, &p), [3.0, 4.0, 12.0]), "the input stays");
+        typed(&mut a, "Undo\n");
+        assert_eq!(
+            a.scene.doc.objects, before,
+            "one Undo removes the pulled points"
+        );
+
+        let mut a = app();
+        let bx = solid(&mut a, r#"{"kind":"box","dx":10,"dy":10,"dz":2}"#);
+        let over = add_point(&mut a, [4.0, 6.0, 7.0]);
+        let beside = add_point(&mut a, [13.0, 5.0, 1.0]);
+        typed(
+            &mut a,
+            &format!("Pull\n{over}\n{beside}\n\nDeleteInput=Yes\n{bx}\n\n"),
+        );
+        assert!(
+            last(&a).starts_with("Pulled to "),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!(
+            a.scene.doc.objects.len(),
+            3,
+            "DeleteInput consumes the inputs"
+        );
+        assert!(near(at(&a, 1), [4.0, 6.0, 2.0]), "{:?}", at(&a, 1));
+        assert!(near(at(&a, 2), [10.0, 5.0, 1.0]), "{:?}", at(&a, 2));
+    }
+
+    /// A curve is refused by name as not implemented yet; nothing changes.
+    #[test]
+    fn pulling_a_curve_is_refused_as_not_implemented() {
+        let mut a = app();
+        let sphere = solid(&mut a, SPHERE5);
+        let c = line(&mut a);
+        let p = add_point(&mut a, [0.0, 0.0, 9.0]);
+        let before = a.scene.doc.objects.clone();
+        typed(&mut a, &format!("Pull\n{p}\n{c}\n\n{sphere}\n\n"));
+        assert!(
+            a.hud
+                .cmd
+                .transcript()
+                .iter()
+                .any(|l| l.starts_with("Error: Pull: pulling curves is not implemented yet")),
             "{:?}",
             a.hud.cmd.transcript()
         );

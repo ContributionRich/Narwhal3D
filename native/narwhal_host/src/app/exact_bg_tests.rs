@@ -253,6 +253,20 @@ fn create_solid(a: &mut App, k: f64) -> Go {
     ))
 }
 
+fn pull(a: &mut App, k: f64) -> Go {
+    let s = solid(a, r#"{"kind":"sphere","radius":5}"#);
+    let mut names = Vec::new();
+    for p in [[k, 1.0, 9.0], [-7.0, k, 2.0]] {
+        names.push(a.history.add(&mut a.scene.doc, Geometry::Point(p)).unwrap());
+    }
+    a.scene.rebuild();
+    let Effect::Surface(mut r) = surface(CommandId::Pull, names, 0.0, 0) else {
+        unreachable!()
+    };
+    r.sections = vec![s];
+    Go::Effect(Effect::Surface(r))
+}
+
 fn ready(background: bool, setup: Setup, k: f64) -> (App, Option<Go>) {
     let mut a = app();
     a.background_exact = background;
@@ -369,6 +383,10 @@ fn a_live_boolean_split_runs_on_its_worker() {
 #[test]
 fn a_live_create_solid_runs_on_its_worker() {
     same_as_synchronous(create_solid, 3.25);
+}
+#[test]
+fn a_live_pull_runs_on_its_worker() {
+    same_as_synchronous(pull, 1.5);
 }
 #[test]
 fn a_live_gumball_extrude_runs_on_its_worker() {

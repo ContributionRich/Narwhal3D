@@ -144,6 +144,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("ProjectOsnap", "Project object snaps to the construction plane."),
     ("ProjectToCPlane", "Flatten selected objects onto the active construction plane."),
     ("Purge", "Purge unused layers, groups, linetypes or materials (the other unused types are not implemented)."),
+    ("Pull", "Copy points to their exact closest points on a surface or polysurface (pulling curves is not implemented yet)."),
     ("Pyramid", "Draw a pyramid: base centre, corner, apex height."),
     ("Radius", "Report the radius of a curve (or a round surface) at a picked point."),
     ("Rebuild", "Rebuild curves or untrimmed NURBS surfaces to a degree and control-point count."),

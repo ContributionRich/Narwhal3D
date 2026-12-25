@@ -270,7 +270,7 @@ impl App {
             Effect::Surface(r)
                 if matches!(
                     r.command,
-                    C::Cap | C::ExtrudeSrf | C::OffsetSrf | C::BooleanSplit | C::CreateSolid
+                    C::Cap | C::ExtrudeSrf | C::OffsetSrf | C::BooleanSplit | C::CreateSolid | C::Pull
                 ) || (r.command == C::Shell
                     && !r.flag(narwhal_command_core::surface_cmds::SURFACE_EDIT_THICKNESS)) =>
             {
