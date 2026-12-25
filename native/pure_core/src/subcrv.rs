@@ -246,6 +246,57 @@ pub fn plan_subcrv(
     }
 }
 
+/// One NURBS curve's `(knots, homogeneous cvs)` on openNURBS conventions.
+pub type CurveData = (Vec<f64>, Vec<f64>);
+
+/// The exact part of a curve that runs from `from` to `to` (`ExtractSubCrv`, #1206), with
+/// the curve's own degree and weights. An open curve gives the part between them in either
+/// order. A closed curve is followed in its own direction, across the seam when `to` comes
+/// before `from`; the seam then becomes a knot of full multiplicity, so nothing is refitted.
+/// Knots and control points as [`crate::nurbs_trim::trimmed`]; `Domain` also covers curve
+/// data that cannot be cut.
+pub fn extract(
+    order: usize,
+    rational: bool,
+    knots: &[f64],
+    cvs: &[f64],
+    closed: bool,
+    from: f64,
+    to: f64,
+) -> Result<CurveData, SubCrvError> {
+    let count = cvs.len() / 4;
+    if order < 2
+        || count < order
+        || !cvs.len().is_multiple_of(4)
+        || knots.len() != order + count - 2
+    {
+        return Err(SubCrvError::Domain);
+    }
+    let mode = if closed && to < from {
+        SUBCRV_MODE_WRAP
+    } else {
+        SUBCRV_MODE_DIRECT
+    };
+    let domain = (knots[order - 2], knots[count - 1]);
+    let plan = plan_subcrv(domain.0, domain.1, from, to, 0.0, closed, mode, 0.0, None)?;
+    let cut = |(a, b): (f64, f64)| {
+        crate::nurbs_trim::trimmed(order, rational, knots, cvs, a, b).ok_or(SubCrvError::Domain)
+    };
+    let (mut k, mut c) = cut(plan.intervals[0])?;
+    if plan.count == 2 {
+        let (head_knots, head) = cut(plan.intervals[1])?;
+        // Scaling every homogeneous coordinate keeps the shape and makes the weights meet.
+        let scale = c[c.len() - 1] / head[3];
+        if !scale.is_finite() || scale <= 0.0 {
+            return Err(SubCrvError::Domain);
+        }
+        let shift = domain.1 - domain.0;
+        k.extend(head_knots[order - 1..].iter().map(|t| t + shift));
+        c.extend(head[4..].iter().map(|v| v * scale));
+    }
+    Ok((k, c))
+}
+
 /// Stable ABI version for the `SubCrv` exports.
 #[cfg_attr(feature = "c-abi", no_mangle)]
 pub extern "C" fn narwhal_pure_core_subcrv_abi_version() -> u32 {
@@ -736,6 +787,158 @@ pub unsafe extern "C" fn narwhal_pure_core_subcrv_sample_record_v1(
 mod tests {
     use super::*;
     use std::mem::MaybeUninit;
+
+    const W: f64 = std::f64::consts::FRAC_1_SQRT_2;
+
+    /// Homogeneous control points from `(x, y, z, weight)`.
+    fn homogeneous(points: &[[f64; 4]]) -> Vec<f64> {
+        points
+            .iter()
+            .flat_map(|p| [p[0] * p[3], p[1] * p[3], p[2] * p[3], p[3]])
+            .collect()
+    }
+
+    /// A circle about (1, 2, 3) of radius 5, seam on its +x side, one quarter per unit.
+    fn circle() -> (Vec<f64>, Vec<f64>) {
+        let square = [
+            [1., 0.],
+            [1., 1.],
+            [0., 1.],
+            [-1., 1.],
+            [-1., 0.],
+            [-1., -1.],
+            [0., -1.],
+            [1., -1.],
+            [1., 0.],
+        ];
+        let points: Vec<[f64; 4]> = square
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let w = if i % 2 == 1 { W } else { 1.0 };
+                [1.0 + 5.0 * p[0], 2.0 + 5.0 * p[1], 3.0, w]
+            })
+            .collect();
+        let knots = vec![0., 0., 1., 1., 2., 2., 3., 3., 4., 4.];
+        (knots, homogeneous(&points))
+    }
+
+    fn at(order: usize, (knots, cvs): &CurveData, t: f64) -> [f64; 3] {
+        crate::nearest::Nurbs::new(order, knots, cvs, true)
+            .expect("valid curve")
+            .point(t)
+    }
+
+    fn gap(a: [f64; 3], b: [f64; 3]) -> f64 {
+        (0..3)
+            .map(|k| (a[k] - b[k]) * (a[k] - b[k]))
+            .sum::<f64>()
+            .sqrt()
+    }
+
+    #[test]
+    fn extract_takes_the_middle_third_of_a_line_in_either_order() {
+        let cvs = homogeneous(&[[0., 0., 0., 1.], [9., 3., -6., 1.]]);
+        for (from, to) in [(1.0, 2.0), (2.0, 1.0)] {
+            let (knots, got) = extract(2, false, &[0., 3.], &cvs, false, from, to).unwrap();
+            assert_eq!(knots, [1., 2.]);
+            let want = homogeneous(&[[3., 1., -2., 1.], [6., 2., -4., 1.]]);
+            for (g, w) in got.iter().zip(&want) {
+                assert!((g - w).abs() < 1e-14, "{got:?}");
+            }
+            assert_eq!(got.len(), 8);
+        }
+    }
+
+    /// The order of the picks chooses the arc of a circle; expected points are from cos/sin.
+    #[test]
+    fn extract_follows_a_circle_from_the_first_point_to_the_second() {
+        let (knots, cvs) = circle();
+        let turn = std::f64::consts::FRAC_PI_4;
+        // (from, to, first angle, last angle, control points), angles in eighths of a turn.
+        // By symmetry the middle of a quarter's domain is the middle of its arc.
+        for (from, to, first, last, count) in [
+            (0.5, 1.5, 1., 3., 5),
+            (1.5, 0.5, 3., 9., 9),
+            (3.5, 0.5, 7., 9., 5),
+            (3.0, 1.0, 6., 10., 5),
+            (3.0, 0.0, 6., 8., 3),
+            (4.0, 1.0, 0., 2., 3),
+        ] {
+            let part = extract(3, true, &knots, &cvs, true, from, to).unwrap();
+            assert_eq!(part.1.len() / 4, count, "{from} to {to}");
+            assert_eq!(part.0.len(), count + 1);
+            let (a, b) = (part.0[1], part.0[part.0.len() - 2]);
+            let on = |e: f64| {
+                [
+                    1.0 + 5.0 * (e * turn).dcos(),
+                    2.0 + 5.0 * (e * turn).dsin(),
+                    3.0,
+                ]
+            };
+            assert!(gap(at(3, &part, a), on(first)) < 1e-12, "{from} to {to}");
+            assert!(gap(at(3, &part, b), on(last)) < 1e-12, "{from} to {to}");
+            let mut before = first * turn;
+            for i in 1..=200 {
+                let p = at(3, &part, a + (b - a) * f64::from(i) / 200.0);
+                assert!((gap(p, [1., 2., 3.]) - 5.0).abs() < 1e-12, "exact radius");
+                let mut angle = (p[1] - 2.0).datan2(p[0] - 1.0);
+                while angle < before {
+                    angle += 2.0 * std::f64::consts::PI;
+                }
+                assert!(
+                    angle - before < 0.1,
+                    "{from} to {to}: runs one way, no jump"
+                );
+                before = angle;
+            }
+        }
+    }
+
+    /// Across the seam of a closed cubic whose first and last weights differ: same degree,
+    /// and the same points at the same parameters on both sides of the seam.
+    #[test]
+    fn extract_across_a_seam_with_unequal_weights_keeps_every_point() {
+        let knots = vec![2., 2., 2., 3., 4.5, 6., 6., 6.];
+        let cvs = homogeneous(&[
+            [0., 0., 0., 1.],
+            [4., 0., 1., 2.],
+            [6., 5., 0., 0.5],
+            [1., 7., 2., 1.5],
+            [-3., 3., 0., 1.],
+            [0., 0., 0., 3.],
+        ]);
+        let whole = (knots.clone(), cvs.clone());
+        let part = extract(4, true, &knots, &cvs, true, 5.0, 3.5).unwrap();
+        assert_eq!(part.0.len(), part.1.len() / 4 + 2, "still a cubic");
+        assert_eq!((part.0[2], part.0[part.0.len() - 3]), (5.0, 7.5));
+        for i in 0..=200 {
+            let t = 5.0 + 2.5 * f64::from(i) / 200.0;
+            let source = if t > 6.0 { t - 4.0 } else { t };
+            assert!(
+                gap(at(4, &part, t), at(4, &whole, source)) < 1e-9,
+                "moved at {t}"
+            );
+        }
+    }
+
+    #[test]
+    fn extract_refuses_the_same_point_and_parameters_off_the_curve() {
+        let (knots, cvs) = circle();
+        let get = |closed, from, to| extract(3, true, &knots, &cvs, closed, from, to);
+        assert_eq!(get(true, 1.5, 1.5), Err(SubCrvError::Coincident));
+        assert_eq!(get(false, 1.5, 1.5), Err(SubCrvError::Coincident));
+        // The two ends of a closed curve are one point.
+        assert_eq!(get(true, 0.0, 4.0), Err(SubCrvError::Coincident));
+        assert_eq!(get(true, 4.0, 0.0), Err(SubCrvError::Coincident));
+        assert_eq!(get(true, -0.5, 1.0), Err(SubCrvError::OutOfDomain));
+        assert_eq!(get(true, 1.0, 4.5), Err(SubCrvError::OutOfDomain));
+        assert_eq!(get(true, f64::NAN, 1.0), Err(SubCrvError::Domain));
+        assert_eq!(
+            extract(3, true, &knots[1..], &cvs, true, 1.0, 2.0),
+            Err(SubCrvError::Domain)
+        );
+    }
 
     #[test]
     fn open_curve_normalizes_reordered_endpoint_and_negative_domain_picks() {
