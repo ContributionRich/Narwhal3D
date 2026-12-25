@@ -1,18 +1,17 @@
 //! Runtime choice and the process environment for a source or packaged tree.
 //!
 //! The launcher applies these lines before the native preflight and the runtime
-//! start, so both see the same environment: the application runtime, the
-//! replacing library search path (OCCT, bundled `lib/`, packaged `lib/cxx`),
+//! start, so both see the same environment: the replacing library search path
+//! (the native host's exact OCCT, bundled `lib/`, packaged `lib/cxx`),
 //! the bundled C++ folder, and the runtime `bin/` with its document core.
 use std::path::{Path, PathBuf};
 
-/// Patched application runtime, preferred when it is executable.
-pub const PATCHED_RUNTIME: &str = "tools/blender-patched/blender";
-/// Stock runtime used otherwise.
-pub const STOCK_RUNTIME: &str = "tools/blender-5.2.2-linux-x64/blender";
-/// OCCT libraries, relative to the chosen runtime's folder.
-pub const OCCT_LIB_RELATIVE: &str =
-    "5.2/python/lib/python3.13/site-packages/cadquery_ocp_novtk.libs";
+/// Exact OCCT toolkits of a packaged release, beside the packaged native host
+/// (`runtime/<platform>-<arch>/lib/occt`, the `narwhal_host_bundle` layout).
+pub const PACKAGED_OCCT_RELATIVE: &str = "lib/occt";
+/// Development tree: the patched OCCT staged with narwhal-host by
+/// `scripts/setup_dev_native.sh` (`artifacts/narwhal_host/<platform>-<arch>/occt`).
+pub const STAGED_HOST_RELATIVE: &str = "artifacts/narwhal_host";
 /// Packaged C/C++ runtime libraries; must match linux_release::release_library_path.
 pub const BUNDLED_LIB_RELATIVE: &str = "lib";
 pub const BUNDLED_CXX_RELATIVE: &str = "lib/cxx";
@@ -52,13 +51,18 @@ fn executable(path: &Path) -> bool {
     }
 }
 
-/// The application runtime: the patched one when executable, else the stock path.
-pub fn runtime(root: &Path) -> PathBuf {
-    let patched = root.join(PATCHED_RUNTIME);
-    if executable(&patched) {
-        patched
+/// The exact OCCT folder: the packaged one when it exists, else the development
+/// one staged with narwhal-host (reported even when absent, so a launcher can name it).
+pub fn occt_dir(root: &Path, platform: &str, arch: &str) -> PathBuf {
+    let packaged = root
+        .join(format!("runtime/{platform}-{arch}"))
+        .join(PACKAGED_OCCT_RELATIVE);
+    if packaged.is_dir() {
+        packaged
     } else {
-        root.join(STOCK_RUNTIME)
+        root.join(STAGED_HOST_RELATIVE)
+            .join(format!("{platform}-{arch}"))
+            .join("occt")
     }
 }
 
@@ -66,18 +70,17 @@ fn text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// Ordered `NAME=value` assignments. `BLENDER` and `OCCT_LIBRARY_DIR` are launcher
-/// values; the others are exported. Nothing is emitted for a value left inherited.
+/// Ordered `NAME=value` assignments. `OCCT_LIBRARY_DIR` is a launcher value; the
+/// others are exported. Nothing is emitted for a value left inherited.
 pub fn lines(
     root: &Path,
     platform: &str,
     arch: &str,
     env: impl Fn(&str) -> Option<String>,
 ) -> Vec<(String, String)> {
-    let blender = runtime(root);
-    let mut out = vec![("BLENDER".to_string(), text(&blender))];
+    let mut out = Vec::new();
     if platform == "linux" {
-        let occt = blender.parent().unwrap_or(root).join(OCCT_LIB_RELATIVE);
+        let occt = occt_dir(root, platform, arch);
         out.push(("OCCT_LIBRARY_DIR".into(), text(&occt)));
         // Deliberately replace, rather than append, inherited host lookup paths.
         if occt.is_dir() {
@@ -154,22 +157,39 @@ mod tests {
     }
 
     #[test]
-    fn patched_runtime_only_when_executable() {
-        let t = tree("runtime");
+    fn occt_is_the_packaged_host_folder_else_the_staged_host_folder() {
+        let t = tree("occt dir");
         let r = &t.0;
-        assert_eq!(runtime(r), r.join(STOCK_RUNTIME));
-        file(r.join(PATCHED_RUNTIME), 0o644);
-        assert_eq!(runtime(r), r.join(STOCK_RUNTIME));
-        file(r.join(PATCHED_RUNTIME), 0o755);
-        assert_eq!(runtime(r), r.join(PATCHED_RUNTIME));
+        let staged = r.join("artifacts/narwhal_host/linux-x86_64/occt");
+        let packaged = r.join("runtime/linux-x86_64/lib/occt");
+        assert_eq!(
+            occt_dir(r, "linux", "x86_64"),
+            staged,
+            "nothing yet: staged path"
+        );
+        fs::create_dir_all(&staged).unwrap();
+        assert_eq!(occt_dir(r, "linux", "x86_64"), staged);
+        fs::create_dir_all(&packaged).unwrap();
+        assert_eq!(occt_dir(r, "linux", "x86_64"), packaged, "a release wins");
+        assert_eq!(
+            occt_dir(r, "linux", "arm64"),
+            r.join("artifacts/narwhal_host/linux-arm64/occt")
+        );
+        // No retired application runtime is named, even when one is still on disk.
+        file(r.join("tools/blender-patched/blender"), 0o755);
+        let l = lines(r, "linux", "x86_64", |_| None);
+        assert!(
+            l.iter()
+                .all(|(k, v)| k != "BLENDER" && !v.contains("tools/")),
+            "{l:?}"
+        );
     }
 
     #[test]
-    fn library_path_is_cxx_lib_then_occt_of_the_chosen_runtime() {
+    fn library_path_is_cxx_lib_then_the_host_occt() {
         let t = tree("ld path");
         let r = &t.0;
-        file(r.join(PATCHED_RUNTIME), 0o755);
-        let occt = r.join("tools/blender-patched").join(OCCT_LIB_RELATIVE);
+        let occt = r.join("artifacts/narwhal_host/linux-x86_64/occt");
         let lines0 = lines(r, "linux", "x86_64", path_env("/usr/bin"));
         assert_eq!(get(&lines0, "OCCT_LIBRARY_DIR"), Some(text(&occt)));
         assert_eq!(get(&lines0, "LD_LIBRARY_PATH"), None, "no OCCT: inherited");
@@ -187,13 +207,6 @@ mod tests {
             get(&all, "NARWHAL3D_BUNDLED_CXX_DIR"),
             Some(text(&r.join("lib/cxx")))
         );
-        // A stock-runtime choice takes the stock OCCT folder.
-        fs::remove_file(r.join(PATCHED_RUNTIME)).unwrap();
-        let stock = lines(r, "linux", "x86_64", path_env("/usr/bin"));
-        assert_eq!(get(&stock, "LD_LIBRARY_PATH"), None);
-        assert!(get(&stock, "OCCT_LIBRARY_DIR")
-            .unwrap()
-            .contains("tools/blender-5.2.2-linux-x64/5.2/"));
         assert_eq!(
             get(
                 &lines(r, "windows", "x86_64", path_env("")),
@@ -207,9 +220,7 @@ mod tests {
     fn lib_without_cxx_has_no_bundled_cxx_line() {
         let t = tree("lib only");
         let r = &t.0;
-        let occt = r
-            .join("tools/blender-5.2.2-linux-x64")
-            .join(OCCT_LIB_RELATIVE);
+        let occt = r.join("runtime/linux-x86_64/lib/occt");
         fs::create_dir_all(&occt).unwrap();
         fs::create_dir_all(r.join("lib")).unwrap();
         let l = lines(r, "linux", "x86_64", path_env("/usr/bin"));

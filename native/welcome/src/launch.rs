@@ -282,7 +282,7 @@ fn run_inner(
     }
     // Launcher values are not exported, but an inherited exported one takes the new value.
     for (k, v) in &lines {
-        if (k == "BLENDER" || k == "OCCT_LIBRARY_DIR") && env(k).is_some() {
+        if k == "OCCT_LIBRARY_DIR" && env(k).is_some() {
             std::env::set_var(k, v);
         }
     }
@@ -545,7 +545,7 @@ mod tests {
         // ...then a native host that is not built ends it with status 1 (there is no
         // Blender host to fall back to, even when its old runtime is still on disk).
         assert_eq!(launch(r, "model.3dm"), (1, None));
-        exec(r.join(launch_env::STOCK_RUNTIME));
+        exec(r.join("tools/blender-5.2.2-linux-x64/blender"));
         assert_eq!(launch(r, "model.3dm"), (1, None));
         let host_exe = r.join("artifacts/narwhal_host/windows-x86_64/narwhal-host.exe");
         host(host_exe.clone(), 0);

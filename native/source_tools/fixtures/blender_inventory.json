@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "count": 1408,
+  "count": 1400,
   "sites": [
     {
       "file": "narwhal3d/ai_modeling.py",
@@ -5541,46 +5541,6 @@
       "file": "native/source_tools/src/doc_contracts.rs",
       "symbol": "gpu",
       "occurrence": 5
-    },
-    {
-      "file": "native/source_tools/src/linux_release.rs",
-      "symbol": "BKE_context",
-      "occurrence": 1
-    },
-    {
-      "file": "native/source_tools/src/linux_release.rs",
-      "symbol": "BLI_threads",
-      "occurrence": 1
-    },
-    {
-      "file": "native/source_tools/src/linux_release.rs",
-      "symbol": "DNA_windowmanager_types",
-      "occurrence": 1
-    },
-    {
-      "file": "native/source_tools/src/linux_release.rs",
-      "symbol": "WM_api",
-      "occurrence": 1
-    },
-    {
-      "file": "native/source_tools/src/linux_release.rs",
-      "symbol": "WM_narwhal_host_core",
-      "occurrence": 1
-    },
-    {
-      "file": "native/source_tools/src/linux_release.rs",
-      "symbol": "WM_narwhal_painter",
-      "occurrence": 1
-    },
-    {
-      "file": "native/source_tools/src/linux_release.rs",
-      "symbol": "WM_narwhal_startup",
-      "occurrence": 1
-    },
-    {
-      "file": "native/source_tools/src/linux_release.rs",
-      "symbol": "WM_types",
-      "occurrence": 1
     },
     {
       "file": "native/source_tools/src/source_sets.rs",

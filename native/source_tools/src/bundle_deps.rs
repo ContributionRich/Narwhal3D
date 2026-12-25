@@ -636,7 +636,7 @@ pub(crate) mod tests {
     fn release_verifier_uses_the_launcher_library_path() {
         use crate::linux_release::*;
         // The welcome entry builds the launch library path (behaviour-tested there:
-        // launch_env::tests, cxx then lib then the runtime's OCCT); its folders must
+        // launch_env::tests, cxx then lib then the native host's OCCT); its folders must
         // be the release's, and the launcher must apply what it reports.
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
         let launcher = fs::read_to_string(manifest.join("../../narwhal3d.sh")).unwrap();
@@ -656,11 +656,15 @@ pub(crate) mod tests {
         );
         assert_eq!(constant("BUNDLED_CXX_RELATIVE"), BUNDLED_CXX_RELATIVE);
         assert_eq!(constant("BUNDLED_LIB_RELATIVE"), BUNDLED_LIB_RELATIVE);
-        assert_eq!(constant("OCCT_LIB_RELATIVE"), OCCT_LIB_RELATIVE);
+        // The launcher's packaged OCCT is the native host's (runtime/<p>-<a>/lib/occt).
         assert_eq!(
-            constant("PATCHED_RUNTIME"),
-            format!("{RUNTIME_RELATIVE}/blender")
+            format!(
+                "runtime/linux-x86_64/{}",
+                constant("PACKAGED_OCCT_RELATIVE")
+            ),
+            OCCT_LIB_RELATIVE
         );
+        assert_eq!(release_library_path()[2], OCCT_LIB_RELATIVE);
         let launch = fs::read_to_string(manifest.join("../welcome/src/launch.rs")).unwrap();
         assert!(launcher.contains("--launch --root"));
         for exported in [
@@ -670,7 +674,7 @@ pub(crate) mod tests {
         ] {
             assert!(launch.contains(exported), "{exported}");
         }
-        let occt = format!("{RUNTIME_RELATIVE}/{OCCT_LIB_RELATIVE}");
+        let occt = OCCT_LIB_RELATIVE;
         let root = tree(
             "release",
             &[
