@@ -29,6 +29,7 @@ pub mod ui_export_orchestrator;
 pub mod ui_gate;
 pub mod ui_offline_package;
 pub mod windows_assemble;
+pub mod windows_exact;
 pub mod windows_release;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use regex::{bytes::Regex as BytesRegex, Regex};

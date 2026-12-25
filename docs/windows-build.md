@@ -225,3 +225,34 @@ Code signing is a separate release credential. An unsigned preview can be tested
 ## CorelDRAW boundary
 
 Narwhal's checked built-in codec handles the supported CDR v15 subset without external software. Pinned TraceDraw Rust crates are compiled into Narwhal's bundled helper for CDR v16-v18 Import/Open and opt-in v17 Export/Print. Unsupported generations and structures may use an explicitly configured local CLI fallback; malformed files are refused rather than silently changing parsers. The collector may probe a legacy TraceDraw evaluation URL for reachability, but that mutable nightly is not downloaded and is not treated as release provenance or a release input.
+
+## Exact native host release (built on Linux)
+
+`scripts/build_windows_release_exact.sh RHINO3DM_8_35_SDIST WORK VERSION [JOBS]` produces the
+whole Windows x86_64 release on a Linux machine (run it in `scripts/windows-cross.Containerfile`):
+the exact host, geometry core and supervisor (`cross_build_windows_exact.sh`), the welcome
+launcher, the exact-save helper `brep_writer` (MinGW-w64, linked with the same rhino3dm 8.35
+openNURBS as the host), then `narwhal-source-tools windows-release assemble-exact` and
+`verify-exact` (`native/source_tools/src/windows_exact.rs`). Output in `WORK/release`:
+
+* `Narwhal_3D-<v>-Windows-x86_64-exact/` -- the portable folder: run `Narwhal3D.cmd`;
+* `Narwhal_3D-<v>-Windows-x86_64-exact.zip` and `.zip.sha256` (deterministic: fixed stamps).
+
+`verify-exact` refuses a missing or extra file, any hash/size not in
+`app/windows-exact-manifest.json`, a host without the `exact,dialogs` marker or not linking the
+shipped geometry DLL, a PE import that is neither shipped nor a Windows system DLL (a MinGW
+runtime DLL), a welcome without its launch contract, a helper without `ONBREP 1`, and any
+interpreter payload (`.py/.pyc/.pyd`, a Blender folder). Tests:
+`cargo test --lib windows_exact` in `native/source_tools`.
+
+MEASURED under Wine 11 (private prefix, no display): `Narwhal3D.cmd` -> welcome `--launch`
+-> `narwhal-host --preflight` ("required native startup checks passed") -> hand-over to the
+supervising welcome window; `narwhal-host --preflight` alone passes (exact cylinder +
+supervised Cap); `brep_writer --version` = `brep_writer ONBREP 1 opennurbs 2425133316`.
+
+Not done: an installer for this layout (`native/narwhal_windows_setup` is fully packaged Rust,
+but its shortcut and `.3dm` association target `narwhal-host.exe` at the install root, not the
+welcome launcher; retargeting it and its qualification script is the next step); the legacy
+`windows-release assemble`/`verify` format is not produced (it requires the document-observer
+`.pyd` paired with a qualified Windows Python host, i.e. the retired Blender-era payload);
+MSVC, code signing, physical-GPU acceptance, byte reproducibility across build directories.
