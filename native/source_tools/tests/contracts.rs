@@ -1577,26 +1577,24 @@ fn test_29_numeric_data_provenance_hash_and_schema_are_independently_pinned() {
 fn test_29_public_data_fixtures_are_registered_non_executable_json() {
     let r = root();
     let c = config();
-    for path in [HOST_DATA] {
-        let blob = fs::read(r.join(path)).unwrap();
-        assert!(
-            serde_json::from_slice::<Value>(&blob).unwrap().is_object(),
-            "{path}"
-        );
-        // Captured data is JSON, never executable source hiding behind a data name.
-        let executable = [blob.as_slice(), b"\ndef reference(): return 1\n"].concat();
-        assert!(
-            serde_json::from_slice::<Value>(&executable).is_err(),
-            "{path}"
-        );
-        assert_registered(&c, "NATIVE_FILES", path);
-        assert_registered(&c, "REQUIRED", path);
-    }
+    let path = HOST_DATA;
+    let blob = fs::read(r.join(path)).unwrap();
+    assert!(
+        serde_json::from_slice::<Value>(&blob).unwrap().is_object(),
+        "{path}"
+    );
+    // Captured data is JSON, never executable source hiding behind a data name.
+    let executable = [blob.as_slice(), b"\ndef reference(): return 1\n"].concat();
+    assert!(
+        serde_json::from_slice::<Value>(&executable).is_err(),
+        "{path}"
+    );
+    assert_registered(&c, "NATIVE_FILES", path);
+    assert_registered(&c, "REQUIRED", path);
     // A retired executable oracle cannot reappear as a public test.
-    for path in ["spike/fixtures/textfield_168212d4.py"] {
-        assert!(!registered(&c, "TEST_FILES", path), "{path}");
-        assert!(!registered(&c, "REQUIRED", path), "{path}");
-    }
+    let path = "spike/fixtures/textfield_168212d4.py";
+    assert!(!registered(&c, "TEST_FILES", path), "{path}");
+    assert!(!registered(&c, "REQUIRED", path), "{path}");
     // The native numeric parser stays published (its Python host test was deleted
     // with the Blender host).
     {
@@ -1704,4 +1702,18 @@ fn test_30_a_data_literal_does_not_exempt_its_file() {
         assert!(!root().join(retired).exists(), "{retired}");
         assert!(!registered(&c, "TEST_FILES", retired), "{retired}");
     }
+}
+
+#[test]
+fn history_acceptance_is_held_by_the_native_golden_replay() {
+    let r = root();
+    let c = config();
+    let case = "history_acceptance_is_native_and_host_replay_is_retained";
+    assert_eq!(policy::check(&r, &c, case, &json!({})).unwrap()["ok"], true);
+    let golden = "native/application_core/tests/history30_golden.rs";
+    let source = fs::read_to_string(r.join(golden)).unwrap();
+    let changed = source.replace("history30_trace.json", "history30_other.json");
+    assert_ne!(source, changed);
+    let broken = policy::check(&r, &c, case, &json!({ golden: changed }));
+    assert!(broken.map_or(true, |v| v["ok"] != true));
 }

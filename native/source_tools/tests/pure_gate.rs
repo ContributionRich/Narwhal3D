@@ -592,8 +592,9 @@ fn main() {
     env.remove("FAULT");
     env.remove("SELECTED");
     fs::write(&log, b"").unwrap();
-    let mut configured = c.clone();
-    configured["PURE_CORE_PYTESTS"] = json!(["spike/test_native_coords.py"]);
+    // The production manifest: every pure-core Python adapter suite was retired with the
+    // Blender host (the adapter runner itself is covered by the fake-python fixture below).
+    let configured = c.clone();
     let report=rpc(json!({"op":"pure_gate","action":"run","root":root(),"crate":crate_,"library":library(),"pure_config":configured,"environment":env})).unwrap();
     assert_eq!(report["ok"], true);
     assert_eq!(
@@ -632,7 +633,7 @@ fn main() {
     );
     assert_eq!(
         report["steps"]["adapter"]["manifest"],
-        json!(["spike/test_native_coords.py"])
+        json!([])
     );
     let order = fs::read_to_string(&log).unwrap();
     let order: Vec<_> = order.lines().collect();

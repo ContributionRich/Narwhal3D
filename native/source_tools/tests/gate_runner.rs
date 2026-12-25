@@ -426,8 +426,8 @@ fn the_real_file_declares_a_closed_group_graph_and_separates_lock_holders() {
     group_contract(&source).unwrap();
     for (old, new) in [
         (
-            "gate_group gui --after native-products,",
-            "gate_group gui --after native-productz,",
+            "gate_group document-core --after native-products,",
+            "gate_group document-core --after native-productz,",
         ),
         (
             "gate_group automation-driver-build --after automation-core --uses heavy",

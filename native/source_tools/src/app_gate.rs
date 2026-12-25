@@ -11,7 +11,6 @@ use std::{
     collections::BTreeMap,
     env, fs,
     path::{Component, Path, PathBuf},
-    process::{Command, Stdio},
     sync::atomic::{AtomicUsize, Ordering},
 };
 
@@ -21,18 +20,6 @@ pub const MIN_MEM_AVAILABLE_KIB: u64 = 5 * 1024 * 1024;
 pub const COMMAND_SESSION_EXPECTED: &str = "Location of point object:|2|1|(1.0, 2.0, 3.0)";
 pub const QUALIFICATION_NOTE: &str =
     "host Linux development; not a portable release or other-OS acceptance";
-
-const COMMAND_SESSION_PROBE: &str = concat!(
-    "import sys,types\n",
-    "sys.path.insert(0, sys.argv[1])\n",
-    "from narwhal3d import native_command as n\n",
-    "plane = types.SimpleNamespace(origin=(0.0, 0.0, 0.0), xaxis=(1.0, 0.0, 0.0),\n",
-    "                              yaxis=(0.0, 1.0, 0.0), zaxis=(0.0, 0.0, 1.0))\n",
-    "s = n.Session(n.COMMAND_POINT, 0, plane, 'Millimeters')\n",
-    "r = s.feed(n.INPUT_TEXT, '1,2,3', 0, plane, 'Millimeters')\n",
-    "s.close()\n",
-    "print(s.first.prompt, r.transition, r.effect_kind, r.point, sep='|')\n",
-);
 
 const SOURCE_CRATES: [&str; 5] = [
     "native/application_core",
@@ -385,54 +372,9 @@ pub fn build_with_ops(
     build_result?;
 
     let library = resolved_target.join("release").join(LIBRARY);
-    let library_str = library.to_string_lossy().into_owned();
-    let python = pure_gate::python(root, "python3");
-    let abi_env = inherited_env(&[
-        ("NARWHAL_APPLICATION_CORE", library_str.clone()),
-        ("NARWHAL_HISTORY_CORE", library_str.clone()),
-        ("PYTHONDONTWRITEBYTECODE", "1".to_string()),
-    ]);
-
-    let abi_cmd = vec![
-        python.clone(),
-        "-B".to_string(),
-        root.join("spike/test_document_session_abi.py")
-            .to_string_lossy()
-            .into_owned(),
-        "--mutation".to_string(),
-    ];
-    ops.run_command(&abi_cmd, root, &abi_env, 180)?;
-
-    let history_cmd = vec![
-        python.clone(),
-        "-B".to_string(),
-        root.join("spike/test_rust_history_abi.py")
-            .to_string_lossy()
-            .into_owned(),
-        "--mutations".to_string(),
-    ];
-    ops.run_command(&history_cmd, root, &abi_env, 180)?;
-
-    let io_jobs_cmd = vec![
-        python.clone(),
-        "-B".to_string(),
-        root.join("spike/test_native_load_jobs.py")
-            .to_string_lossy()
-            .into_owned(),
-    ];
-    ops.run_command(&io_jobs_cmd, root, &abi_env, 180)?;
-
-    let registry_cmd = vec![
-        python,
-        "-B".to_string(),
-        root.join("spike/test_document_registry_abi.py")
-            .to_string_lossy()
-            .into_owned(),
-        "--library".to_string(),
-        library_str,
-        "--mutations".to_string(),
-    ];
-    ops.run_command(&registry_cmd, root, &abi_env, 180)?;
+    // The metadata, history, object-registry and I/O-job ABIs are qualified by the
+    // crate's own C ABI protocol tests (tests/protocol.rs, history_protocol.rs,
+    // object_registry_protocol.rs, load_save_jobs_protocol.rs) in the `cargo test` above.
 
     let after = source_inventory(root)?;
     if before != after {
@@ -640,49 +582,8 @@ impl GateOps for RealGateOps {
             .map_err(|e| format!("cannot read available memory: {e}"))
     }
 
-    fn memory_bound_prefix(&self, root: &Path, memory_max: &str) -> Result<Vec<String>, String> {
-        let forced = env::var("NARWHAL_MEMORY_BOUND").unwrap_or_default();
-        let forced = forced.trim();
-        let use_systemd = match forced {
-            "systemd" => true,
-            "rlimit" => false,
-            "" => Command::new("systemd-run")
-                .args(["--user", "--scope", "--quiet", "true"])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success()),
-            other => {
-                return Err(format!(
-                    "NARWHAL_MEMORY_BOUND must be one of systemd, rlimit, not {other:?}"
-                ));
-            }
-        };
-        if use_systemd {
-            Ok(vec![
-                "systemd-run".to_string(),
-                "--user".to_string(),
-                "--scope".to_string(),
-                "--quiet".to_string(),
-                "-p".to_string(),
-                format!("MemoryMax={memory_max}"),
-                "-p".to_string(),
-                "MemorySwapMax=0".to_string(),
-                "--".to_string(),
-            ])
-        } else {
-            let python = pure_gate::python(root, "python3");
-            Ok(vec![
-                python,
-                "-I".to_string(),
-                root.join("spike/memory_bound.py")
-                    .to_string_lossy()
-                    .into_owned(),
-                "--max".to_string(),
-                memory_max.to_string(),
-                "--".to_string(),
-            ])
-        }
+    fn memory_bound_prefix(&self, _root: &Path, memory_max: &str) -> Result<Vec<String>, String> {
+        crate::memory_bound::prefix(memory_max)
     }
 
     fn acquire_heavy_lock(&mut self, lock_path: &Path) -> Result<(), String> {
@@ -765,33 +666,10 @@ impl GateOps for RealGateOps {
         Ok(())
     }
 
-    fn probe_command_session(&mut self, library: &Path, root: &Path) -> Result<String, String> {
-        let python = pure_gate::python(root, "python3");
+    fn probe_command_session(&mut self, library: &Path, _root: &Path) -> Result<String, String> {
         let resolved_lib = resolve_path(library)?;
-        let resolved_root = resolve_path(root)?;
-        let env_map = inherited_env(&[(
-            "NARWHAL_APPLICATION_CORE",
-            resolved_lib.to_string_lossy().into_owned(),
-        )]);
-        let args = vec![
-            python,
-            "-I".to_string(),
-            "-B".to_string(),
-            "-c".to_string(),
-            COMMAND_SESSION_PROBE.to_string(),
-            resolved_root.to_string_lossy().into_owned(),
-        ];
-        let (code, out, err) = pure_gate::execute(&args, root, Some(&env_map), None, 60)
-            .map_err(|e| format!("command-session admission failed: {e}"))?;
-        if code != 0 {
-            let detail = if err.trim().is_empty() {
-                format!("exit status {code}")
-            } else {
-                err.trim().to_string()
-            };
-            return Err(format!("command-session admission failed: {detail}"));
-        }
-        Ok(out.trim().to_string())
+        crate::command_probe::point_session(&resolved_lib)
+            .map_err(|e| format!("command-session admission failed: {e}"))
     }
 
     fn atomic_replace(&mut self, source: &Path, destination: &Path) -> Result<(), String> {

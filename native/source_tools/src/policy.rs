@@ -32,9 +32,6 @@ pub fn inputs(root: &Path, name: &str) -> Result<Vec<String>, String> {
                 .iter()
                 .map(|n| format!("narwhal3d/{n}.py"))
                 .collect::<Vec<_>>();
-            p.extend(
-                ["test_rust_history_abi", "test_ui_core_editor"].map(|n| format!("spike/{n}.py")),
-            );
             for path in recursive_files(root, "narwhal3d", &config())? {
                 if path.ends_with(".py") {
                     p.push(path)
@@ -44,7 +41,7 @@ pub fn inputs(root: &Path, name: &str) -> Result<Vec<String>, String> {
         }
         "history_acceptance_is_native_and_host_replay_is_retained" => vec![
             "native/application_core/tests/data/history30_trace.json".into(),
-            "spike/test_rust_history_abi.py".into(),
+            "native/application_core/tests/history30_golden.rs".into(),
         ],
         "blend_host_has_no_embedded_numeric_reference" => vec!["spike/test_native_blend.py".into()],
         "reference_decoders_cannot_restore_retired_engines" => {
@@ -238,10 +235,16 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
                 d.as_array().is_some_and(|a| a.len() == 350),
                 "350 original history cases",
             );
+            // The Blender host's replay of this trace was deleted with the host; the
+            // native golden replays every case.
             check(
-                source(root, files, "spike/test_rust_history_abi.py")?
-                    .contains("history30_trace.json"),
-                "actual host history replay retained",
+                source(
+                    root,
+                    files,
+                    "native/application_core/tests/history30_golden.rs",
+                )?
+                .contains("history30_trace.json"),
+                "native history replay retained",
             );
         }
         "blend_host_has_no_embedded_numeric_reference" => {
@@ -528,6 +531,7 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
             }
             let allowed = [
                 r#"run "document observer source gate" "$RUN_SCRATCH/compact-tools/debug/observer-gate" --root "$ROOT" --stage-dev --mutations"#,
+                r#"run "AI native HTTP physical cancellation + mutations" "$PYTHON" spike/test_ai_http_cancel_native.py --library "$AUTOMATION_LIBRARY" --mutations"#,
                 r#"--observer-library "$OBSERVER_DIR/_narwhal_document_observer.so" --observer-receipt "$OBSERVER_DIR/build.json" --mutations"#,
                 r#"--observer-receipt "${COMPACT_VERIFY_RECEIPTS[0]}" --compact --large-fixture "$RUN_SCRATCH/compact-observer/large.3dm" --mutations"#,
                 // Snapshot-SDK observer qualification: compiled mutants under its own output

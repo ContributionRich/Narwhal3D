@@ -3,7 +3,6 @@ use narwhal_source_tools::{config, public_files, strings};
 use std::{collections::BTreeSet, path::Path};
 const SOURCES: &[&str] = &[
     "native/automation_core/tests/verify_current_geometry.rs",
-    "spike/test_ai_verify_geometry.py",
     "native/document_mirror/src/snapshot.rs",
     "native/document_mirror/test_reference_transfer.cpp",
     "native/document_observer/test_compact_fixture.h",
