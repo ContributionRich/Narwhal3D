@@ -250,9 +250,14 @@ MEASURED under Wine 11 (private prefix, no display): `Narwhal3D.cmd` -> welcome 
 supervising welcome window; `narwhal-host --preflight` alone passes (exact cylinder +
 supervised Cap); `brep_writer --version` = `brep_writer ONBREP 1 opennurbs 2425133316`.
 
-Not done: an installer for this layout (`native/narwhal_windows_setup` is fully packaged Rust,
-but its shortcut and `.3dm` association target `narwhal-host.exe` at the install root, not the
-welcome launcher; retargeting it and its qualification script is the next step); the legacy
+Installer: the script also builds `NAME-Setup.exe` (`native/narwhal_windows_setup`, fully
+packaged Rust, the portable folder embedded, uncompressed) next to the ZIP. Its Start-menu
+shortcut and `.3dm` open command start `app\runtime\windows-x86_64\bin\narwhal-welcome.exe
+--launch --root FOLDER\app` (the document after `--`), as `Narwhal3D.cmd` does, and
+`scripts/qualify_windows_installer.sh` installs it silently in a private prefix, starts that
+target (geometry core resolved, host preflight passes), uninstalls and fails on anything left.
+
+Not done: the legacy
 `windows-release assemble`/`verify` format is not produced (it requires the document-observer
 `.pyd` paired with a qualified Windows Python host, i.e. the retired Blender-era payload);
 MSVC, code signing, physical-GPU acceptance, byte reproducibility across build directories.

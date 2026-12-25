@@ -77,7 +77,9 @@ program). Files the user added stay, and keep their folder.
 scripts/qualify_windows_installer.sh SETUP_EXE WORK
 ```
 
-A fresh Wine prefix: silent install, the installed host opens, edits and saves a document,
+A fresh Wine prefix: silent install, the installed program is started as its shortcut starts
+it (an exact-release payload: the welcome launcher reaches a passing host preflight; this
+bundle: the root host opens, edits and saves a document),
 silent uninstall; then every file and registry line is compared with the snapshot taken
 before installing, and anything added fails. MEASURED: pass. Seen RED: without the
 registry delete (the Narwhal3D key is reported), without the deferred self-removal
