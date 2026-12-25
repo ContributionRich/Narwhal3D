@@ -8,7 +8,7 @@ use crate::exact::{self, Source};
 use narwhal_host_document as hd;
 
 /// UI-thread counters of every exact OCCT stage a Boolean has.
-fn counters() -> [u64; 4] {
+pub(super) fn counters() -> [u64; 4] {
     [
         exact::booleans_on_this_thread(),
         exact::measures_on_this_thread(),
@@ -22,7 +22,7 @@ fn counters() -> [u64; 4] {
 /// sphere radius, distinct per test (the exact caches are process-wide).
 fn operands(background: bool, master: bool, select: bool, r: f64) -> App {
     let mut a = app();
-    a.background_booleans = background;
+    a.background_exact = background;
     typed(&mut a, "Box\n0,0,0\n4,4,0\n4\n");
     typed(&mut a, &format!("Sphere\n4,4,4\n{r}\n"));
     if master {
@@ -47,7 +47,7 @@ fn operands(background: bool, master: bool, select: bool, r: f64) -> App {
     a
 }
 
-fn wait(a: &mut App) {
+pub(super) fn wait(a: &mut App) {
     let t = std::time::Instant::now();
     while a.exact_job_running() {
         assert!(
@@ -59,7 +59,7 @@ fn wait(a: &mut App) {
     }
 }
 
-fn doc(a: &App) -> &hd::Document {
+pub(super) fn doc(a: &App) -> &hd::Document {
     &a.history.authority.as_ref().unwrap().doc
 }
 

@@ -158,6 +158,7 @@ pub fn replay_flags(json: &str, flags: u32) -> Result<Vec<u8>, String> {
 /// `edge_targets` signatures and `edge_endpoints` (start first) a variable fillet needs.
 #[cfg(feature = "exact")]
 pub fn bevel_edge_targets(query: &str) -> Result<serde_json::Value, String> {
+    count_measure();
     extern "C" {
         fn narwhal_geometry_core_bevel_edge_targets_v1(
             input: *const u8,
@@ -660,7 +661,7 @@ fn count_tessellation() {
 }
 
 #[cfg_attr(not(feature = "exact"), allow(dead_code))]
-fn count_measure() {
+pub(crate) fn count_measure() {
     MEASURES.with(|c| c.set(c.get() + 1));
 }
 

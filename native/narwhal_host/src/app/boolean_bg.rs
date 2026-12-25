@@ -4,7 +4,7 @@
 //! for the master, its measure, the exact document form, and once more for the display
 //! source check, all on the UI thread.
 //!
-//! In a live session ([`App::background_booleans`]) the command's effect starts a job:
+//! In a live session ([`App::background_exact`]) the command's effect starts a job:
 //! the very operands, groups and [`boolean_results`] the synchronous path runs, plus the
 //! result's master and document object ([`Authority::prepare_solid`]) and its display,
 //! are made on a worker. The command stays running ("computing..."); keys and the right
@@ -16,24 +16,47 @@ use super::*;
 use crate::authority::Authority;
 use crate::exact::{Prepared, Source};
 
-/// What a Boolean worker hands back: the results, their prepared document objects and
-/// their display at the commit's scale.
+/// What an exact effect makes: ONE function builds it, called inline by the synchronous
+/// path and on the worker in a live session, so both publish the identical result.
+pub(super) struct Built {
+    pub made: Vec<Geometry>,
+    /// The objects the result replaces.
+    pub remove: Vec<String>,
+    pub color: [u8; 4],
+    /// A message reported before the result (PlanarSrf-style notes).
+    pub extra: Option<String>,
+    /// Appended to the result text on its own line (OffsetSrf ThroughPoint's distance).
+    pub suffix: Option<String>,
+}
+
+/// An exact effect's whole build, owned (it runs on a worker).
+pub(super) type Build = Box<dyn FnOnce() -> Result<Built, String> + Send>;
+
+/// What a worker hands back: the build, its solids' prepared document objects and their
+/// display at the commit's scale.
 type Made = (
-    Vec<Source>,
+    Built,
     Vec<(Source, narwhal_host_document::PreparedObject)>,
     Prepared,
 );
 
-/// Input held while a Boolean computes, replayed in order after it.
+/// What the job's commit is: a command's effect, or a Gumball extrude (no command runs;
+/// the result is selected).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Commit {
+    Command,
+    Gumball,
+}
+
+/// Input held while an exact effect computes, replayed in order after it.
 pub(super) enum Held {
     Key(Key, u32, String),
     RightClick,
 }
 
-/// A Boolean computing on its worker.
-pub(super) struct BooleanJob {
-    delete: Vec<String>,
-    color: [u8; 4],
+/// An exact effect computing on its worker.
+pub(super) struct ExactJob {
+    commit: Commit,
     /// The document's objects when it started (what the result adds is reported).
     before: Vec<[u8; 16]>,
     generation: u64,
@@ -99,128 +122,213 @@ pub(super) fn boolean_results(op: &str, groups: &[Vec<Source>]) -> Result<Vec<So
     Ok(results)
 }
 
-/// The worker's whole job.
-fn make(
-    op: &str,
-    groups: &[Vec<Source>],
-    color: [u8; 4],
-    units_per_pixel: f64,
-) -> Result<Made, String> {
-    let results = boolean_results(op, groups)?;
-    let prepared = results
+/// The worker's whole job: the build, then its solids' document objects and display.
+fn make(build: Build, units_per_pixel: f64) -> Result<Made, String> {
+    let built = build()?;
+    let prepared = built
+        .made
         .iter()
+        .filter_map(|g| match g {
+            Geometry::Solid(s) => Some(s),
+            _ => None,
+        })
         .map(|s| Authority::prepare_solid(s).map(|p| (s.clone(), p)))
         .collect::<Result<Vec<_>, _>>()?;
     let shown = crate::document::Document {
-        objects: results
+        objects: built
+            .made
             .iter()
-            .map(|s| crate::document::Object {
+            .map(|g| crate::document::Object {
                 id: [0; 16],
-                color,
-                geometry: Geometry::Solid(s.clone()),
+                color: built.color,
+                geometry: g.clone(),
             })
             .collect(),
         ..Default::default()
     };
     let display = Prepared::build(&shown, units_per_pixel);
-    Ok((results, prepared, display))
+    Ok((built, prepared, display))
+}
+
+/// The objects named in `names` (document order): all an effect's build reads.
+pub(super) fn snapshot(
+    doc: &crate::document::Document,
+    names: &[String],
+) -> crate::document::Document {
+    crate::document::Document {
+        objects: doc
+            .objects
+            .iter()
+            .filter(|o| names.contains(&o.id_string()))
+            .cloned()
+            .collect(),
+        ..Default::default()
+    }
 }
 
 impl App {
-    /// A Boolean is computing on its worker (the event loop polls
+    /// An exact effect is computing on its worker (the event loop polls
     /// [`App::exact_jobs_poll`]).
     pub fn exact_job_running(&self) -> bool {
-        self.boolean_job.is_some()
+        self.exact_job.is_some()
     }
 
-    /// Starts a Boolean effect on a worker (a live session); any other effect, or a
-    /// Boolean refused before any OCCT work, is handed back to run synchronously.
-    pub(super) fn start_boolean_job(&mut self, effect: Effect) -> Result<Changed, Effect> {
-        if !self.background_booleans || self.boolean_job.is_some() {
+    /// Starts a heavy exact effect on a worker (a live session); any other effect, or
+    /// one refused before any OCCT work, is handed back to run synchronously.
+    pub(super) fn start_exact_job(&mut self, effect: Effect) -> Result<Changed, Effect> {
+        if !self.background_exact
+            || self.exact_job.is_some()
+            || self.history.authority.is_none()
+            || !self.sel_points.is_empty()
+            || !self.sel_parts.is_empty()
+        {
             return Err(effect);
         }
-        let Effect::Boolean {
-            op,
-            names,
-            targets,
-            delete,
-        } = &effect
-        else {
+        let Some(build) = self.exact_build(&effect) else {
             return Err(effect);
         };
-        if self.history.authority.is_none() {
-            return Err(effect);
-        }
-        let Ok((groups, color)) = boolean_operands(&self.scene.doc, op, names, *targets) else {
-            return Err(effect);
+        let name = self.runner.active_name().unwrap_or("Command").to_string();
+        let what = if matches!(effect, Effect::Boolean { .. }) {
+            "the exact Boolean"
+        } else {
+            "the exact result"
         };
-        let (send, result) = std::sync::mpsc::channel();
-        let upp = self.scene.exact_target_units_per_pixel();
-        let worker_op: &'static str = op;
-        let spawned = std::thread::Builder::new()
-            .name("exact-boolean".into())
-            .spawn(move || {
-                let _ = send.send(make(worker_op, &groups, color, upp));
-            });
-        if spawned.is_err() {
+        if !self.spawn_exact_job(build, Commit::Command) {
             return Err(effect);
         }
-        let name = self.runner.active_name().unwrap_or("Boolean").to_string();
-        self.hud.cmd.message(format!(
-            "{name}: computing the exact Boolean... (Esc cancels)"
-        ));
-        self.boolean_job = Some(BooleanJob {
-            delete: delete.clone(),
-            color,
-            before: self.scene.doc.objects.iter().map(|o| o.id).collect(),
-            generation: self.generation,
-            result,
-            held: Vec::new(),
-            swallowed_press: false,
-        });
+        self.hud
+            .cmd
+            .message(format!("{name}: computing {what}... (Esc cancels)"));
         Ok(Changed {
             redraw: true,
             ..Default::default()
         })
     }
 
-    /// While a Boolean computes: Esc cancels it (the result is discarded, nothing
-    /// changes); any other key is held for after it. `None`: no Boolean running.
-    pub(super) fn boolean_job_key(&mut self, key: Key, mods: u32, text: &str) -> Option<Changed> {
-        let job = self.boolean_job.as_mut()?;
+    /// Runs `build` on a worker; `false` when no thread could start.
+    pub(super) fn spawn_exact_job(&mut self, build: Build, commit: Commit) -> bool {
+        let (send, result) = std::sync::mpsc::channel();
+        let upp = self.scene.exact_target_units_per_pixel();
+        let spawned = std::thread::Builder::new()
+            .name("exact-effect".into())
+            .spawn(move || {
+                let _ = send.send(make(build, upp));
+            });
+        if spawned.is_err() {
+            return false;
+        }
+        self.exact_job = Some(ExactJob {
+            commit,
+            before: self.scene.doc.objects.iter().map(|o| o.id).collect(),
+            generation: self.generation,
+            result,
+            held: Vec::new(),
+            swallowed_press: false,
+        });
+        true
+    }
+
+    /// The owned build of a heavy exact effect: the very function its synchronous path
+    /// runs, over a snapshot of the objects it reads. `None`: not a worker effect, or
+    /// refused before any OCCT work (the synchronous path refuses it by name).
+    fn exact_build(&self, effect: &Effect) -> Option<Build> {
+        use narwhal_command_core::engine::CommandId as C;
+        let doc = &self.scene.doc;
+        Some(match effect.clone() {
+            Effect::Boolean {
+                op,
+                names,
+                targets,
+                delete,
+            } => {
+                let (groups, color) = boolean_operands(doc, op, &names, targets).ok()?;
+                Box::new(move || {
+                    Ok(Built {
+                        made: boolean_results(op, &groups)?
+                            .into_iter()
+                            .map(Geometry::Solid)
+                            .collect(),
+                        remove: delete,
+                        color,
+                        extra: None,
+                        suffix: None,
+                    })
+                })
+            }
+            Effect::Bevel { chamfer, bevel } => {
+                let doc = snapshot(doc, std::slice::from_ref(&bevel.owner_name));
+                Box::new(move || super::bevel_built(&doc, chamfer, &bevel))
+            }
+            Effect::ExtrudeCrv(r) => {
+                let doc = snapshot(doc, &r.names);
+                Box::new(move || super::extrude_crv_built(&doc, &r))
+            }
+            Effect::Extrude(r) => {
+                let doc = snapshot(doc, &r.names);
+                Box::new(move || super::effects_surfaces::extrude_built(&doc, &r))
+            }
+            Effect::Surface(r)
+                if matches!(r.command, C::Cap | C::ExtrudeSrf | C::OffsetSrf)
+                    || (r.command == C::Shell
+                        && !r.flag(narwhal_command_core::surface_cmds::SURFACE_EDIT_THICKNESS)) =>
+            {
+                let shown = self.shell_display(&r);
+                let doc = snapshot(doc, &r.names);
+                Box::new(move || super::effects_surfaces::surface_built(&doc, &r, shown.as_ref()))
+            }
+            _ => return None,
+        })
+    }
+
+    /// While an exact effect computes: Esc cancels it (the result is discarded, nothing
+    /// changes); any other key is held for after it. `None`: nothing running.
+    pub(super) fn exact_job_key(&mut self, key: Key, mods: u32, text: &str) -> Option<Changed> {
+        let job = self.exact_job.as_mut()?;
         if key != Key::Esc {
             job.held.push(Held::Key(key, mods, text.to_string()));
             return Some(Changed::default());
         }
-        let job = self.boolean_job.take().expect("running");
-        let name = self.runner.active_name().unwrap_or("Boolean").to_string();
-        let step = self.runner.failed("cancelled");
-        self.hud
-            .cmd
-            .message(format!("{name} cancelled: nothing changed"));
-        let mut changed = self.log(step);
-        changed.redraw = true;
+        let job = self.exact_job.take().expect("running");
+        let mut changed = Changed {
+            redraw: true,
+            ..Default::default()
+        };
+        match job.commit {
+            Commit::Command => {
+                let name = self.runner.active_name().unwrap_or("Command").to_string();
+                let step = self.runner.failed("cancelled");
+                self.hud
+                    .cmd
+                    .message(format!("{name} cancelled: nothing changed"));
+                changed = self.log(step);
+                changed.redraw = true;
+            }
+            Commit::Gumball => self
+                .hud
+                .cmd
+                .message("Gumball extrude cancelled: nothing changed".to_string()),
+        }
         self.sync();
         Some(self.replay_held(job.held, changed))
     }
 
-    /// The event loop's turn for a Boolean on its worker: commits the finished result as
-    /// ONE Undo step (never waits), then replays the input held meanwhile.
+    /// The event loop's turn for an exact effect on its worker: commits the finished
+    /// result as ONE Undo step (never waits), then replays the input held meanwhile.
     pub fn exact_jobs_poll(&mut self) -> Changed {
-        let Some(job) = &self.boolean_job else {
+        let Some(job) = &self.exact_job else {
             return Changed::default();
         };
         let r = match job.result.try_recv() {
             Err(std::sync::mpsc::TryRecvError::Empty) => return Changed::default(),
             Ok(r) => r,
-            Err(_) => Err("the Boolean worker stopped".into()),
+            Err(_) => Err("the exact worker stopped".into()),
         };
-        let job = self.boolean_job.take().expect("running");
+        let job = self.exact_job.take().expect("running");
         let done = if job.generation != self.generation {
             Err("the document was replaced".to_string())
         } else {
-            r.and_then(|(results, prepared, display)| {
-                self.commit_boolean(&job, results, prepared, display)
+            r.and_then(|(built, prepared, display)| {
+                self.publish_built(built, prepared, Some(display))
             })
         };
         let made: Vec<String> = self
@@ -231,50 +339,73 @@ impl App {
             .filter(|o| !job.before.contains(&o.id))
             .map(|o| o.id_string())
             .collect();
-        if !made.is_empty() {
-            self.last_created = made;
-        }
         let mut changed = Changed {
             redraw: true,
             ..Default::default()
         };
-        let next = match done {
-            Ok((text, doc_changed)) => {
-                changed.geometry |= doc_changed;
-                self.runner.applied(&text, doc_changed)
+        match job.commit {
+            Commit::Command => {
+                if !made.is_empty() {
+                    self.last_created = made;
+                }
+                let next = match done {
+                    Ok((text, doc_changed)) => {
+                        changed.geometry |= doc_changed;
+                        self.runner.applied(&text, doc_changed)
+                    }
+                    Err(reason) => self.runner.failed(&reason),
+                };
+                let more = self.log(next);
+                changed.geometry |= more.geometry;
+                changed.upload |= more.upload;
+                if changed.geometry {
+                    self.scene.rebuild();
+                    changed.upload = true;
+                }
             }
-            Err(reason) => self.runner.failed(&reason),
-        };
-        let more = self.log(next);
-        changed.geometry |= more.geometry;
-        changed.upload |= more.upload;
-        if changed.geometry {
-            self.scene.rebuild();
-            changed.upload = true;
+            Commit::Gumball => match done {
+                Ok(_) => {
+                    self.scene.rebuild();
+                    self.gumball_select_new(&job.before);
+                    changed.geometry = true;
+                    changed.upload = true;
+                }
+                Err(e) => self.hud.cmd.message(format!("Gumball: {e}")),
+            },
         }
         self.sync();
         self.replay_held(job.held, changed)
     }
 
-    fn commit_boolean(
+    /// Publishes a build as ONE Undo step (`History::replace`), with the worker's
+    /// prepared document objects and display when it ran on one.
+    pub(super) fn publish_built(
         &mut self,
-        job: &BooleanJob,
-        results: Vec<Source>,
+        built: Built,
         prepared: Vec<(Source, narwhal_host_document::PreparedObject)>,
-        display: Prepared,
+        display: Option<Prepared>,
     ) -> Result<(String, bool), String> {
         if let Some(a) = self.history.authority.as_mut() {
             a.prepared_solids = prepared;
         }
-        self.scene.exact.prefill(display);
-        let results = results.into_iter().map(Geometry::Solid).collect();
-        let made = self
-            .history
-            .replace(&mut self.scene.doc, &job.delete, results, job.color);
+        if let Some(d) = display {
+            self.scene.exact.prefill(d);
+        }
+        let made =
+            self.history
+                .replace(&mut self.scene.doc, &built.remove, built.made, built.color);
         if let Some(a) = self.history.authority.as_mut() {
             a.prepared_solids.clear();
         }
-        Ok((made?.join(", "), true))
+        let names = made?;
+        if let Some(m) = built.extra {
+            self.hud.cmd.message(m);
+        }
+        let text = names.join(", ");
+        Ok(match built.suffix {
+            Some(s) => (format!("{text}\n{s}"), true),
+            None => (text, true),
+        })
     }
 
     fn replay_held(&mut self, held: Vec<Held>, mut changed: Changed) -> Changed {
