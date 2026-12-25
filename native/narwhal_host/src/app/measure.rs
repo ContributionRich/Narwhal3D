@@ -47,9 +47,10 @@ pub(super) enum Tool {
     ExtractPt,
     ClearUndo,
     AreaMoments,
+    VolumeMoments,
 }
 
-const NAMES: [(&str, Tool); 23] = [
+const NAMES: [(&str, Tool); 24] = [
     ("Length", Tool::Length),
     ("Area", Tool::Area),
     ("Volume", Tool::Volume),
@@ -72,6 +73,7 @@ const NAMES: [(&str, Tool); 23] = [
     ("ExtractControlPolygon", Tool::ExtractControlPolygon),
     ("ExtractPt", Tool::ExtractPt),
     ("ClearUndo", Tool::ClearUndo),
+    ("VolumeMoments", Tool::VolumeMoments),
     ("AreaMoments", Tool::AreaMoments),
 ];
 
@@ -169,6 +171,7 @@ impl Tool {
                 | Tool::ExtractControlPolygon
                 | Tool::ExtractPt
                 | Tool::AreaMoments
+                | Tool::VolumeMoments
         )
     }
 }
@@ -698,6 +701,7 @@ impl App {
             | Tool::ExtractControlPolygon
             | Tool::ExtractPt
             | Tool::AreaMoments
+            | Tool::VolumeMoments
                 if !ids.is_empty() =>
             {
                 p.objects = ids;
@@ -777,6 +781,9 @@ impl App {
             Tool::CrvStart | Tool::CrvEnd => "Select curves:",
             Tool::ExtractControlPolygon => "Select curves or surfaces:",
             Tool::ExtractPt => "Select curves, surfaces, or meshes:",
+            Tool::VolumeMoments => {
+                "Select closed surfaces, polysurfaces, or meshes for volume moments calculation:"
+            }
             Tool::AreaMoments => {
                 "Select surfaces, polysurfaces, meshes or closed planar curves for area moments \
                  calculation:"
@@ -1759,6 +1766,7 @@ impl App {
             }
             Tool::ExtractPt => return self.extract_points(&p.objects, p.output_layer == "Input"),
             Tool::AreaMoments => self.area_moments_report(&p.objects),
+            Tool::VolumeMoments => self.volume_moments_report(&p.objects),
             Tool::ClearUndo => unreachable!("answered in tool_input"),
             Tool::AddToGroup
             | Tool::RemoveFromGroup

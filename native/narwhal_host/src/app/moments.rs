@@ -1,5 +1,5 @@
-//! AreaMoments: a readout on the command line in document units. It changes nothing
-//! and records no Undo step.
+//! AreaMoments and VolumeMoments: readouts on the command line in
+//! document units. They change nothing and record no Undo step.
 //!
 //! Every value is measured on the EXACT geometry: OCCT's integrators on solids, surfaces
 //! and polysurfaces (geometry_core `moments_v1`), pure_core quadrature
@@ -11,6 +11,7 @@ use crate::document::{Geometry, NurbsCurve};
 use crate::tess::P3;
 use narwhal_host_document as hd;
 use narwhal_pure_core::area_moments::{self as am, AreaMoments};
+use narwhal_pure_core::volume_moments::{self as vm, VolumeMomentsResult};
 
 /// `[mass, cx, cy, cz, Ixx, Iyy, Izz, Pxy, Pxz, Pyz]` about the centroid, then their errors.
 #[cfg(feature = "exact")]
@@ -77,6 +78,31 @@ fn area_part(m: &[f64; 20]) -> AreaMoments {
         principal_axes_err: z,
         principal_radii_of_gyration: z,
         principal_radii_of_gyration_err: z,
+    }
+}
+
+fn volume_part(m: &[f64; 20]) -> VolumeMomentsResult {
+    let s = if m[0] < 0.0 { -1.0 } else { 1.0 };
+    let z = [0.0; 3];
+    VolumeMomentsResult {
+        volume: s * m[0],
+        volume_err: m[10],
+        centroid: [m[1], m[2], m[3]],
+        centroid_err: [m[11], m[12], m[13]],
+        world_moments: z,
+        world_moments_err: z,
+        world_products: z,
+        world_products_err: z,
+        centroid_moments: [s * m[4], s * m[5], s * m[6]],
+        centroid_moments_err: [m[14], m[15], m[16]],
+        // pure_core's volume products are [Pxy, Pxz, Pyz], as OCCT's row.
+        centroid_products: [s * m[7], s * m[8], s * m[9]],
+        centroid_products_err: [m[17], m[18], m[19]],
+        principal_moments: z,
+        principal_axes: [z; 3],
+        principal_radii_of_gyration: z,
+        centroid_radii_of_gyration: z,
+        world_radii_of_gyration: z,
     }
 }
 
@@ -226,6 +252,99 @@ impl App {
         out.extend(notes);
         out.join("\n")
     }
+
+    /// VolumeMoments of the closed solids and closed meshes, cumulative; one line per
+    /// refused object, by name.
+    pub(super) fn volume_moments_report(&self, ids: &[hd::Id]) -> String {
+        let mut parts = Vec::new();
+        let mut notes = Vec::new();
+        for id in ids {
+            let name = self.label_of(*id);
+            let part = match self.geometry_of(*id) {
+                Some(Geometry::Mesh {
+                    vertices,
+                    triangles,
+                }) => {
+                    let v: Vec<f64> = vertices.iter().flatten().copied().collect();
+                    let t: Vec<u32> = triangles.iter().flatten().copied().collect();
+                    vm::mesh_volume_moments(&v, &t)
+                        .map_err(|e| format!("not a closed mesh ({e:?})"))
+                }
+                Some(Geometry::Curve(_) | Geometry::Point(_) | Geometry::Annotation { .. })
+                | None => Err("not a closed surface, polysurface or mesh".to_string()),
+                Some(_) => self.exact_shape(*id).and_then(|b| {
+                    let m = hd::Master::measure(b.clone()).map_err(|e| e.message().to_string())?;
+                    if m.summary.get("airtight").and_then(|v| v.as_bool()) != Some(true) {
+                        return Err("not a closed solid".to_string());
+                    }
+                    exact_moments(&b, true).map(|m| volume_part(&m))
+                }),
+            };
+            match part {
+                Ok(p) => parts.push(p),
+                Err(e) => notes.push(format!("{name}: {e}")),
+            }
+        }
+        if parts.is_empty() {
+            return if notes.is_empty() {
+                "VolumeMoments: nothing to measure".into()
+            } else {
+                notes.join("\n")
+            };
+        }
+        let m = match vm::combine_volume_moments(&parts) {
+            Ok(m) => m,
+            Err(e) => return format!("VolumeMoments: {e:?}"),
+        };
+        let (v, i) = (self.unit_suffix("^3"), self.unit_suffix("^5"));
+        let l = self.unit_suffix("");
+        let mut out = vec![
+            if parts.len() == 1 {
+                measured("Volume", m.volume, m.volume_err) + &v
+            } else {
+                format!(
+                    "{}{v} for {} objects",
+                    measured("Cumulative Volume", m.volume, m.volume_err),
+                    parts.len()
+                )
+            },
+            centroid_line("Volume Centroid", m.centroid, m.centroid_err, ""),
+            format!(
+                "Volume moments of inertia about the world axes: {}",
+                triple(["Ix", "Iy", "Iz"], m.world_moments, &i)
+            ),
+            format!(
+                "Volume products of inertia about the world axes: {}",
+                triple(["Ixy", "Ixz", "Iyz"], m.world_products, &i)
+            ),
+            format!(
+                "Volume moments of inertia about the centroid: {}",
+                triple(["Ix", "Iy", "Iz"], m.centroid_moments, &i)
+            ),
+            format!(
+                "Volume products of inertia about the centroid: {}",
+                triple(["Ixy", "Ixz", "Iyz"], m.centroid_products, &i)
+            ),
+        ];
+        for k in 0..3 {
+            out.push(format!(
+                "Principal moment I{} = {}{i} along {}",
+                k + 1,
+                fmt_g(m.principal_moments[k], 10),
+                axis(m.principal_axes[k])
+            ));
+        }
+        out.push(format!(
+            "Radii of gyration about the world axes: {}",
+            triple(["Rx", "Ry", "Rz"], m.world_radii_of_gyration, &l)
+        ));
+        out.push(format!(
+            "Radii of gyration about the principal axes: {}",
+            triple(["R1", "R2", "R3"], m.principal_radii_of_gyration, &l)
+        ));
+        out.extend(notes);
+        out.join("\n")
+    }
 }
 
 #[cfg(test)]
@@ -331,5 +450,49 @@ pub(super) mod tests {
         );
         assert!(near(value(&a, cen, "Ix = "), 493.0 / 3.0), "{}", text(&a));
         assert!(near(value(&a, cen, "Iz = "), 289.0 / 3.0), "{}", text(&a));
+    }
+
+    /// VolumeMoments: a 2x3x4 solid box about its centroid Ix = 24 (9 + 16) / 12 = 50,
+    /// Iy = 40, Iz = 26; the same box as a closed mesh gives the same; a sphere r=2 has
+    /// I = 2/5 m r^2 (OCCT on the exact sphere); an open surface is refused by name; two
+    /// boxes combine by the parallel-axis theorem. No document change, no Undo step.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn volume_moments_closed_forms() {
+        let mut a = app();
+        let cen = "Volume moments of inertia about the centroid:";
+        typed(&mut a, "Box\n0,0,0\n2,3,0\n4\n");
+        select_last(&mut a, 1);
+        let (n, u) = (a.scene.doc.objects.len(), undos(&a));
+        typed(&mut a, "VolumeMoments\n");
+        assert!(near(value(&a, "Volume = ", ""), 24.0), "{}", text(&a));
+        for (l, w) in [("Ix = ", 50.0), ("Iy = ", 40.0), ("Iz = ", 26.0)] {
+            assert!(near(value(&a, cen, l), w), "{l} {}", text(&a));
+        }
+        // About the world: Iz = 26 + 24 (1 + 2.25) = 104.
+        let world = "Volume moments of inertia about the world axes:";
+        assert!(near(value(&a, world, "Iz = "), 104.0));
+        assert_eq!((a.scene.doc.objects.len(), undos(&a)), (n, u));
+        typed(&mut a, "MeshBox\n10,0,0\n12,3,0\n4\n2\n3\n4\n");
+        select_last(&mut a, 1);
+        typed(&mut a, "VolumeMoments\n");
+        for (l, w) in [("Ix = ", 50.0), ("Iy = ", 40.0), ("Iz = ", 26.0)] {
+            assert!(near(value(&a, cen, l), w), "mesh {l} {}", text(&a));
+        }
+        // Both boxes: centroid x = 6, Iy about it = 2 (40 + 24 * 25) = 1280.
+        select_last(&mut a, 2);
+        typed(&mut a, "VolumeMoments\n");
+        assert!(text(&a).contains("for 2 objects"), "{}", text(&a));
+        assert!(near(value(&a, cen, "Iy = "), 1280.0), "{}", text(&a));
+        typed(&mut a, "Sphere\n0,0,20\n2\n");
+        select_last(&mut a, 1);
+        typed(&mut a, "VolumeMoments\n");
+        let m = 4.0 / 3.0 * std::f64::consts::PI * 8.0;
+        let i = value(&a, cen, "Ix = ");
+        assert!((i - 0.4 * m * 4.0).abs() < 1e-8 * i, "{i} {}", text(&a));
+        typed(&mut a, "Plane\n0,0,0\n4,3,0\n");
+        select_last(&mut a, 1);
+        typed(&mut a, "VolumeMoments\n");
+        assert!(text(&a).ends_with(": not a closed solid"), "{}", text(&a));
     }
 }

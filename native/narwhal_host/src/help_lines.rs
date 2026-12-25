@@ -227,6 +227,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("UnlockSelected", "Unlock the selected locked objects."),
     ("Volume", "Report the volume enclosed by a solid."),
     ("VolumeCentroid", "Place a point at the volume centroid of closed solids."),
+    ("VolumeMoments", "Report the volume moments of inertia, principal moments and radii of gyration of closed solids and closed meshes."),
     ("What", "Show the type, geometry and measurements of the selected object(s)."),
     ("Zoom", "Frame objects in the viewport. Options: Extents / Selected / All / 1to1 / Dynamic (Extents, Selected, 1to1, and Dynamic implemented)."),
 ];
