@@ -874,6 +874,48 @@ impl Authority {
         }
     }
 
+    /// What a worker needs to place an asset for this document: its unit system and the
+    /// BinTools format its masters encode at.
+    pub fn placement_target(&self) -> (u32, u32) {
+        (self.doc.units().0, self.doc.master_format())
+    }
+
+    /// The Library drop's heavy half, for a WORKER thread: [`Self::import_placed`]'s read,
+    /// exact placement bounds, transform and fresh OCCT measure of each moved master, for
+    /// a document in `units` at `format`. Commit with [`Self::insert_prepared`]. A .3dm or
+    /// .narwhal with blocks, and STEP, are refused ("not prepared"): those insert
+    /// synchronously through `import_placed`.
+    pub fn prepare_placed(
+        path: &Path,
+        (units, format): (u32, u32),
+        point: Option<[f64; 3]>,
+        plane: [[f64; 3]; 4],
+    ) -> Result<hd::PreparedInsert, String> {
+        if !has_ext(path, &["3dm", "narwhal"]) {
+            return Err("not prepared: only .3dm and .narwhal place on a worker".into());
+        }
+        hd::Document::prepare_placed_insert(path, units, format, |base| {
+            placement(base, point.unwrap_or(plane[0]), plane)
+        })
+        .map_err(|e| e.message().to_string())
+    }
+
+    /// Commit a [`Self::prepare_placed`] result as ONE Undo step ("Insert library asset",
+    /// as [`Self::import_placed`]). Returns how many objects it inserted.
+    pub fn insert_prepared(&mut self, prepared: hd::PreparedInsert) -> Result<usize, String> {
+        let mut t = self.doc.begin("Insert library asset");
+        match t.insert_prepared(prepared) {
+            Ok(ids) => {
+                t.commit();
+                Ok(ids.len())
+            }
+            Err(e) => {
+                t.cancel();
+                Err(e.message().to_string())
+            }
+        }
+    }
+
     /// Insert a .3dm/.narwhal as a new block definition named after the file, with one
     /// instance placed by `xform` (row-major 4x4: the Insert prompts' point, scale and
     /// rotation). ONE Undo step. Returns the block name.

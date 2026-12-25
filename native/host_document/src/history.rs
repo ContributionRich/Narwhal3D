@@ -273,6 +273,95 @@ pub(crate) fn redo(doc: &mut Document) -> Result<String> {
     Ok(name)
 }
 
+/// An asset file read and placed OFF the UI thread (Library drop): the opened file with
+/// every object moved by the placement, its exact masters transformed and freshly
+/// measured by OCCT exactly as `transformed_object` moves them in the document. Insert it
+/// with [`Transaction::insert_prepared`] for ONE Undo step.
+pub struct PreparedInsert {
+    other: Document,
+    doc_units: u32,
+    /// How many objects it inserts.
+    pub count: usize,
+}
+
+impl Document {
+    /// Read `path` (.3dm/.narwhal) and place it for a document in `doc_units` whose masters
+    /// encode at `format`: the file's objects' exact placement bounds (scaled from the
+    /// file's units), `placement(base)` for the box's bottom-centre `base`, times the unit
+    /// scale, applied to every object the insert makes (block members ride in their
+    /// definitions; an instance moves as [`Self::transformed_object`] moves it).
+    pub fn prepare_placed_insert(
+        path: &std::path::Path,
+        doc_units: u32,
+        format: u32,
+        placement: impl Fn([f64; 3]) -> [f64; 16],
+    ) -> Result<PreparedInsert> {
+        let mut other = crate::io::open_any(path)?;
+        if other.object_ids().is_empty() {
+            return Err(Error::new("refused: the file holds no objects to insert"));
+        }
+        // the objects an insert makes (block members ride inside their definitions)
+        let ids: Vec<Id> = other
+            .object_ids()
+            .iter()
+            .copied()
+            .filter(|id| {
+                other
+                    .object(*id)
+                    .is_some_and(|o| o.attributes.mode != MODE_BLOCK_MEMBER)
+            })
+            .collect();
+        if ids.is_empty() {
+            return Err(Error::new(
+                "refused: the file holds only block definitions, no objects to insert",
+            ));
+        }
+        let from = other.units().0;
+        let factor = if from == doc_units {
+            1.0
+        } else {
+            Document::unit_scale(from, doc_units)?
+        };
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        for id in &ids {
+            if let Ok(b) = other.placement_bounds(*id) {
+                for k in 0..3 {
+                    lo[k] = lo[k].min(b[k]);
+                    hi[k] = hi[k].max(b[k + 3]);
+                }
+            }
+        }
+        let base = if lo[0].is_finite() {
+            [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, lo[2]]
+        } else {
+            [0.0; 3]
+        };
+        let mut m = placement([base[0] * factor, base[1] * factor, base[2] * factor]);
+        if factor != 1.0 {
+            for i in 0..3 {
+                for j in 0..3 {
+                    m[i * 4 + j] *= factor;
+                }
+            }
+        }
+        let mut moved = Vec::with_capacity(ids.len());
+        for id in &ids {
+            moved.push(other.transformed_object_at(*id, &m, format)?);
+        }
+        let mut t = other.begin("place");
+        for o in moved {
+            t.replace_object(o)?;
+        }
+        t.commit();
+        Ok(PreparedInsert {
+            other,
+            doc_units,
+            count: ids.len(),
+        })
+    }
+}
+
 /// One command's changes. Commit with [`Transaction::commit`]; dropping cancels.
 pub struct Transaction<'a> {
     doc: &'a mut Document,
@@ -1766,6 +1855,29 @@ impl<'a> Transaction<'a> {
         layers_by_name: bool,
     ) -> Result<(Vec<Id>, u32)> {
         let other = crate::io::open_any(path)?;
+        self.insert_document_full(other, as_block, layers_by_name)
+    }
+
+    /// Insert an asset [`Document::prepare_placed_insert`] read and moved on a worker: its
+    /// objects as they are (already placed), layers matched by full path as
+    /// [`Self::insert_file_with_units`] does. Refused by name when this document's units are
+    /// no longer the ones it was placed for (the caller then inserts synchronously).
+    pub fn insert_prepared(&mut self, prepared: PreparedInsert) -> Result<Vec<Id>> {
+        if self.doc.units().0 != prepared.doc_units {
+            return Err(Error::new(
+                "refused: the document units changed while the asset was being placed",
+            ));
+        }
+        self.insert_document_full(prepared.other, None, false)
+            .map(|(ids, _)| ids)
+    }
+
+    fn insert_document_full(
+        &mut self,
+        other: Document,
+        as_block: Option<(&str, [f64; 16])>,
+        layers_by_name: bool,
+    ) -> Result<(Vec<Id>, u32)> {
         let file_units = other.units().0;
         if other.object_ids().is_empty() {
             return Err(Error::new("refused: the file holds no objects to insert"));

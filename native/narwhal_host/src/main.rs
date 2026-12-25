@@ -847,7 +847,10 @@ mod window {
             // A menu row's tooltip after Blender's delay.
             let c = self.app.menu_tip_tick(Instant::now());
             self.apply(c);
-            if self.app.library_animating() {
+            // A Library insert placed on its worker is committed here (one Undo step).
+            let c = self.app.library_jobs_poll();
+            self.apply(c);
+            if self.app.library_animating() || self.app.library_inserting() {
                 // The hover fade steps at 1/60 s (ui_core HOVER_TICK_INTERVAL_S).
                 el.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(
                     Instant::now() + std::time::Duration::from_millis(16),

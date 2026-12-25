@@ -270,6 +270,9 @@ pub struct App {
     pub last_issue_url: Option<String>,
     /// The Library tile pressed and not yet released (drag-to-place).
     library_drag: Option<String>,
+    /// Library inserts read and placed on a worker (the drop never measures on the UI
+    /// thread); committed in order by `library_jobs_poll`.
+    library_jobs: std::collections::VecDeque<library::LibraryJob>,
     library_ui: library::LibUi,
     /// Library thumbnails registered with the painter: thumbnail path -> image id.
     library_thumbs: std::collections::BTreeMap<String, u32>,
@@ -1545,6 +1548,7 @@ impl App {
             url_opener: None,
             last_issue_url: None,
             library_drag: None,
+            library_jobs: Default::default(),
             library_ui: Default::default(),
             library_thumbs: Default::default(),
             background_saves: false,
