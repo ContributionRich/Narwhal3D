@@ -164,6 +164,20 @@ mod sys {
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
+        pub fn nhd_mesh_faces_v1(
+            bytes: *const u8,
+            n: usize,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
+        pub fn nhd_mesh_turn_faces_v1(
+            bytes: *const u8,
+            n: usize,
+            turn: *const u8,
+            faces: usize,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
         pub fn nhd_curve_nhc(
             bytes: *const u8,
             n: usize,
@@ -231,6 +245,22 @@ mod sys {
             t0: f64,
             t1: f64,
             transposed: c_int,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
+        pub fn nhd_testing_mesh_with_normals(
+            bytes: *const u8,
+            n: usize,
+            outline: *const u32,
+            corners: u32,
+            faces: *const u32,
+            count: u32,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
+        pub fn nhd_testing_mesh_normals(
+            bytes: *const u8,
+            n: usize,
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
@@ -609,6 +639,17 @@ mod imp {
     pub fn flip(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         call!(nhd_brep_flip(bytes.as_ptr(), bytes.len()))
     }
+    pub fn mesh_faces(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        call!(nhd_mesh_faces_v1(bytes.as_ptr(), bytes.len()))
+    }
+    pub fn mesh_turn_faces(bytes: &[u8], turn: &[u8]) -> Result<Vec<u8>, Error> {
+        call!(nhd_mesh_turn_faces_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            turn.as_ptr(),
+            turn.len()
+        ))
+    }
     pub fn nhf(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         call!(nhd_brep_nhf(bytes.as_ptr(), bytes.len(), 0))
     }
@@ -752,6 +793,23 @@ mod imp {
             transposed as std::os::raw::c_int
         ))
     }
+    pub fn testing_mesh_with_normals(
+        bytes: &[u8],
+        outline: &[u32],
+        faces: &[u32],
+    ) -> Result<Vec<u8>, Error> {
+        call!(nhd_testing_mesh_with_normals(
+            bytes.as_ptr(),
+            bytes.len(),
+            outline.as_ptr(),
+            outline.len() as u32,
+            faces.as_ptr(),
+            faces.len() as u32
+        ))
+    }
+    pub fn testing_mesh_normals(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        call!(nhd_testing_mesh_normals(bytes.as_ptr(), bytes.len()))
+    }
     pub fn write_fixture(path: &Path) -> Result<(), Error> {
         let p = cpath(path)?;
         let mut error: *mut c_char = std::ptr::null_mut();
@@ -892,6 +950,12 @@ mod imp {
     pub fn flip(_: &[u8]) -> Result<Vec<u8>, Error> {
         no()
     }
+    pub fn mesh_faces(_: &[u8]) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn mesh_turn_faces(_: &[u8], _: &[u8]) -> Result<Vec<u8>, Error> {
+        no()
+    }
     pub fn nhf(_: &[u8]) -> Result<Vec<u8>, Error> {
         no()
     }
@@ -988,6 +1052,12 @@ mod imp {
         no()
     }
     pub fn testing_cylinder(_: f64, _: f64, _: [f64; 2], _: bool) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn testing_mesh_with_normals(_: &[u8], _: &[u32], _: &[u32]) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn testing_mesh_normals(_: &[u8]) -> Result<Vec<u8>, Error> {
         no()
     }
 }

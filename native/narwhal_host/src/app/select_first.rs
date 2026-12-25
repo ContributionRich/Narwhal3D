@@ -21,6 +21,8 @@ pub(super) const SELECT_FIRST: &[(&str, &str)] = &[
     ),
     ("Export", "Select objects to export:"),
     ("Flip", "Select objects:"),
+    // OURS prompt (#1224).
+    ("UnifyMeshNormals", "Select meshes to unify normals:"),
 ];
 
 fn redraw() -> Changed {

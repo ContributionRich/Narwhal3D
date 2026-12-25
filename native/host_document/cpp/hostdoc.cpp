@@ -1017,6 +1017,70 @@ uint8_t* nhd_brep_flip(const uint8_t* bytes, size_t n, size_t* size, char** erro
     return r;
 }
 
+// A mesh's vertices (u32 count, 3 f64 each) and faces (u32 count, 4 u32 each; a triangle
+// repeats its last index).
+uint8_t* nhd_mesh_faces_v1(const uint8_t* bytes, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto m = typed_from<ON_Mesh>(Bytes(bytes, bytes + n), "mesh");
+        Out o;
+        o.u32(static_cast<uint32_t>(m->VertexCount()));
+        for (int i = 0; i < m->VertexCount(); ++i) {
+            const ON_3dPoint p = m->Vertex(i);
+            o.f64(p.x); o.f64(p.y); o.f64(p.z);
+        }
+        o.u32(static_cast<uint32_t>(m->FaceCount()));
+        for (int i = 0; i < m->FaceCount(); ++i) {
+            if (!m->m_F[i].IsValid(m->VertexCount())) throw std::runtime_error("the mesh has an invalid face");
+            for (int k = 0; k < 4; ++k) o.u32(static_cast<uint32_t>(m->m_F[i].vi[k]));
+        }
+        r = give(o.b, size);
+    });
+    return r;
+}
+
+// The mesh with the faces whose flag is set turned (ON_MeshFace::Flip). Vertices, colours,
+// texture data and the face count and order stay. Stored vertex normals follow: one
+// whose faces all turned is reversed, one between turned and unturned faces becomes the mean
+// of their normals (openNURBS archives no face normals).
+uint8_t* nhd_mesh_turn_faces_v1(const uint8_t* bytes, size_t n, const uint8_t* turn, size_t faces,
+                                size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto m = typed_from<ON_Mesh>(Bytes(bytes, bytes + n), "mesh");
+        const int fc = m->FaceCount(), vc = m->VertexCount();
+        if (faces != static_cast<size_t>(fc)) throw std::runtime_error("one flag per mesh face is needed");
+        const bool vertex_normals = m->HasVertexNormals();
+        std::vector<uint8_t> seen(static_cast<size_t>(vc), 0);   // 1: an unturned face, 2: a turned one
+        std::vector<ON_3dVector> mean(static_cast<size_t>(vc), ON_3dVector::ZeroVector);
+        for (int i = 0; i < fc; ++i) {
+            ON_MeshFace& f = m->m_F[i];
+            if (!f.IsValid(vc)) throw std::runtime_error("the mesh has an invalid face");
+            if (turn[i]) f.Flip();
+            const ON_3dVector normal = ON_CrossProduct(m->Vertex(f.vi[2]) - m->Vertex(f.vi[0]),
+                                                       m->Vertex(f.vi[3]) - m->Vertex(f.vi[1])).UnitVector();
+            for (int k = 0; k < (f.IsQuad() ? 4 : 3); ++k) {
+                seen[f.vi[k]] |= turn[i] ? 2 : 1;
+                mean[f.vi[k]] += normal;
+            }
+        }
+        if (vertex_normals) for (int i = 0; i < vc; ++i) {
+            if (seen[i] == 2) m->m_N[i] = -m->m_N[i];
+            else if (seen[i] == 3 && mean[i].Unitize()) m->m_N[i] = ON_3fVector(mean[i]);
+        }
+        // An n-gon's outline follows its first face.
+        ON_MeshNgon** ngons = m->m_Ngon.Array();
+        for (int i = 0; i < m->m_Ngon.Count(); ++i) {
+            ON_MeshNgon* g = ngons[i];
+            if (g && g->m_Fcount > 0 && g->m_fi && g->m_fi[0] < faces && turn[g->m_fi[0]]) g->ReverseOuterBoundary();
+        }
+        m->DestroyTopology();
+        m->DestroyRuntimeCache();
+        r = give(archive_of(*m), size);
+    });
+    return r;
+}
+
 
 // The brep's faces as "NHF1" for geometry_core's exact OCCT import (format documented at
 // narwhal_occt_adapter_faces_from_nurbs): each face's surface in its EXACT parameterisation

@@ -370,6 +370,33 @@ pub(crate) struct GeometryInfo {
     pub instance: Option<Instance>,
 }
 
+/// The vertices and the four-wide faces of a mesh.
+type MeshFaces = (Vec<[f64; 3]>, Vec<[u32; 4]>);
+
+/// What `nhd_mesh_faces_v1` writes.
+pub(crate) fn parse_mesh_faces(bytes: &[u8]) -> Result<MeshFaces> {
+    let mut r = Reader { b: bytes, at: 0 };
+    let n = r.u32()?;
+    let vertices = (0..n).map(|_| r.p3()).collect::<Result<_>>()?;
+    let n = r.u32()?;
+    let faces = (0..n)
+        .map(|_| Ok([r.u32()?, r.u32()?, r.u32()?, r.u32()?]))
+        .collect::<Result<_>>()?;
+    Ok((vertices, faces))
+}
+
+/// Vertex normals and n-gon outlines (`nhd_testing_mesh_normals`).
+pub(crate) fn parse_mesh_normals(bytes: &[u8]) -> Result<crate::testing::MeshNormals> {
+    let mut r = Reader { b: bytes, at: 0 };
+    let n = r.u32()?;
+    let vertices = (0..n).map(|_| r.p3()).collect::<Result<_>>()?;
+    let n = r.u32()?;
+    let ngons = (0..n)
+        .map(|_| (0..r.u32()?).map(|_| r.u32()).collect::<Result<Vec<_>>>())
+        .collect::<Result<_>>()?;
+    Ok(crate::testing::MeshNormals { vertices, ngons })
+}
+
 pub(crate) fn parse_geometry_info(bytes: &[u8]) -> Result<GeometryInfo> {
     let mut r = Reader { b: bytes, at: 0 };
     let class = r.str()?;

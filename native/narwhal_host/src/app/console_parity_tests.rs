@@ -181,11 +181,15 @@ fn selection_commands_prompt_for_objects_then_run() {
         assert_ne!(a.prompt(), *prompt, "{name}: still prompting");
         let after = transcript(&a)[before..].join("\n");
         assert!(!after.contains("select objects first"), "{name}: {after}");
-        let help = crate::help_lines::help_line(name).unwrap();
-        assert!(
-            !after.contains(&help),
-            "{name}: help printed twice: {after}"
-        );
+        // A command new in this app (UnifyMeshNormals) has no measured help line.
+        if let Some(help) = crate::help_lines::help_line(name) {
+            assert!(
+                !after.contains(&help),
+                "{name}: help printed twice: {after}"
+            );
+        } else {
+            assert_eq!(*name, "UnifyMeshNormals");
+        }
         let ran = match *name {
             "Explode" => "not exploded",
             "What" => "named \"Line1\"",
@@ -193,6 +197,7 @@ fn selection_commands_prompt_for_objects_then_run() {
             "ChangeLayer" => "Layer name or path",
             "ChangeToCurrentLayer" => "Moved 1 object(s)",
             "Export" => "Export",
+            "UnifyMeshNormals" => "'Line1' is not a mesh; not changed",
             _ => "Flipped 1 curve(s)",
         };
         assert!(after.contains(ran), "{name} did not run: {after}");

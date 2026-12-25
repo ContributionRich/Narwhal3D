@@ -54,6 +54,7 @@ mod layercmds;
 mod layers_edit;
 mod library;
 mod measure;
+mod meshcmds;
 mod nzcmds;
 mod objcmds;
 mod parts;
@@ -706,7 +707,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 130] = [
+pub const HOST_RUN_COMMANDS: [&str; 131] = [
     "Options",
     "Help",
     "Text",
@@ -735,6 +736,7 @@ pub const HOST_RUN_COMMANDS: [&str; 130] = [
     "Isolate",
     "Unisolate",
     "Flip",
+    "UnifyMeshNormals",
     "Group",
     "Ungroup",
     "Explode",
@@ -893,7 +895,7 @@ pub const HOST_CHROME_KEYS: [&str; 32] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh, Untrim) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 140] = [
+pub const HOST_DISPATCH_KEYS: [&str; 141] = [
     "explode",
     // #1287: ConvertToSingleSpans, started by name (catalog::HOST_ONLY).
     "converttosinglespans",
@@ -997,6 +999,7 @@ pub const HOST_DISPATCH_KEYS: [&str; 140] = [
     "text",
     "ungroup",
     "ungroupall",
+    "unifymeshnormals",
     "unisolate",
     "volume",
     "volumecentroid",
@@ -4646,6 +4649,9 @@ impl App {
             return c;
         }
         if let Some(c) = self.mode_command(word) {
+            return c;
+        }
+        if let Some(c) = self.mesh_command(word) {
             return c;
         }
         if let Some(c) = self.sel_more_command(word) {
