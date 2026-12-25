@@ -62,6 +62,7 @@ pub struct Display {
 #[cfg(feature = "exact")]
 pub fn tessellate(id: &str, source: &Source, units_per_pixel: f64) -> Result<Display, String> {
     use narwhal_host_scene::{Master, Scene, View};
+    count_tessellation();
     let master = match source {
         Source::Recipe(json) if crate::supervised::needs_supervision(json) => {
             Master::from_bytes(id, &crate::supervised::replay(json)?)
@@ -193,6 +194,7 @@ pub fn bevel_edge_targets(query: &str) -> Result<serde_json::Value, String> {
 /// (homogeneous CVs, `order + count - 2` knots). What object snaps use on solids.
 #[cfg(feature = "exact")]
 pub fn edge_curves(source: &Source) -> Result<Vec<crate::document::NurbsCurve>, String> {
+    count_tessellation();
     extern "C" {
         fn narwhal_geometry_core_edge_curves_v1(
             data: *const u8,
@@ -614,6 +616,62 @@ pub fn tessellate(_id: &str, _source: &Source, _units_per_pixel: f64) -> Result<
     Err("exact OCCT solids need a native host built with the `exact` feature".into())
 }
 
+thread_local! {
+    static TESSELLATIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn count_tessellation() {
+    TESSELLATIONS.with(|c| c.set(c.get() + 1));
+}
+
+/// How many exact OCCT display tessellations / edge-curve reads ran on THIS thread (the
+/// regression check that a committed Library drop tessellates on its worker, not the UI).
+pub fn tessellations_on_this_thread() -> u64 {
+    TESSELLATIONS.with(|c| c.get())
+}
+
+/// Display data a WORKER tessellated ahead for solids about to enter the document, at one
+/// cache scale ([`Cache::target_units_per_pixel`]); [`Cache::prefill`] hands it to the
+/// next [`Cache::update`], which uses an entry only for the identical source at that exact
+/// scale (anything else tessellates as before). Display only: the sources are untouched.
+#[derive(Clone, Debug, Default)]
+pub struct Prepared {
+    units_per_pixel: f64,
+    solids: Vec<(Source, Shown, Arc<Vec<crate::document::NurbsCurve>>)>,
+    members: Vec<(Source, Shown, Arc<Vec<crate::document::NurbsCurve>>)>,
+}
+
+impl Prepared {
+    /// Tessellates every exact solid of `doc` (objects and block-instance members) at
+    /// `units_per_pixel`, exactly as [`Cache::update`] would. For a worker thread.
+    pub fn build(doc: &Document, units_per_pixel: f64) -> Prepared {
+        let mut p = Prepared {
+            units_per_pixel,
+            ..Default::default()
+        };
+        for o in &doc.objects {
+            match &o.geometry {
+                Geometry::Solid(source) => {
+                    let edges = Arc::new(edge_curves(source).unwrap_or_default());
+                    let d = tessellate(&o.id_string(), source, units_per_pixel).map(Arc::new);
+                    p.solids.push((source.clone(), d, edges));
+                }
+                Geometry::Instance(parts) => {
+                    for (g, _) in parts {
+                        let Geometry::Solid(source) = g else { continue };
+                        let edges = Arc::new(edge_curves(source).unwrap_or_default());
+                        let id = format!("{}-member", o.id_string());
+                        let d = tessellate(&id, source, units_per_pixel).map(Arc::new);
+                        p.members.push((source.clone(), d, edges));
+                    }
+                }
+                _ => {}
+            }
+        }
+        p
+    }
+}
+
 /// A solid's display, or why it could not be displayed.
 type Shown = Result<Arc<Display>, String>;
 
@@ -627,9 +685,42 @@ pub struct Cache {
     /// Exact solids that are block-instance members (already carried by the instance
     /// placement), keyed by their exact source: display and exact edge curves.
     members: HashMap<Source, (Shown, Arc<Vec<crate::document::NurbsCurve>>)>,
+    /// Worker-tessellated displays for the next update ([`Cache::prefill`]).
+    prepared: Option<Prepared>,
 }
 
 impl Cache {
+    /// The scale [`Cache::update`] at `units_per_pixel` tessellates new solids at: the
+    /// cache's own scale unless that call rescales.
+    pub fn target_units_per_pixel(&self, units_per_pixel: f64) -> f64 {
+        let ratio = units_per_pixel / self.units_per_pixel;
+        if (1.0 / RETESS_FACTOR..=RETESS_FACTOR).contains(&ratio) {
+            self.units_per_pixel
+        } else {
+            units_per_pixel
+        }
+    }
+
+    /// Hands worker-tessellated displays to the next [`Cache::update`] (one use).
+    pub fn prefill(&mut self, p: Prepared) {
+        self.prepared = Some(p);
+    }
+
+    fn take_prepared(
+        &mut self,
+        member: bool,
+        source: &Source,
+    ) -> Option<(Shown, Arc<Vec<crate::document::NurbsCurve>>)> {
+        let p = self.prepared.as_mut()?;
+        if p.units_per_pixel.to_bits() != self.units_per_pixel.to_bits() {
+            return None;
+        }
+        let list = if member { &mut p.members } else { &mut p.solids };
+        let k = list.iter().position(|(s, _, _)| s == source)?;
+        let (_, d, e) = list.swap_remove(k);
+        Some((d, e))
+    }
+
     /// A solid's exact edge curves (empty when they could not be read).
     pub fn edges(&self, id: &[u8; 16]) -> &[crate::document::NurbsCurve] {
         self.edges.get(id).map_or(&[], |(_, e)| e.as_slice())
@@ -684,6 +775,15 @@ impl Cache {
                     if self.members.contains_key(source) && !rescale {
                         continue;
                     }
+                    if let Some((display, edges)) = self.take_prepared(true, source) {
+                        let edges = match self.members.get(source) {
+                            Some((_, e)) => e.clone(),
+                            None => edges,
+                        };
+                        self.members.insert(source.clone(), (display, edges));
+                        changed = true;
+                        continue;
+                    }
                     let edges = match self.members.get(source) {
                         Some((_, e)) => e.clone(),
                         None => Arc::new(edge_curves(source).unwrap_or_default()),
@@ -698,6 +798,17 @@ impl Cache {
                 continue;
             };
             live.push(o.id);
+            let fresh = matches!(self.map.get(&o.id), Some((s, _)) if s == source);
+            if !fresh || rescale {
+                if let Some((display, edges)) = self.take_prepared(false, source) {
+                    if !matches!(self.edges.get(&o.id), Some((s, _)) if s == source) {
+                        self.edges.insert(o.id, (source.clone(), edges));
+                    }
+                    self.map.insert(o.id, (source.clone(), display));
+                    changed = true;
+                    continue;
+                }
+            }
             if !matches!(self.edges.get(&o.id), Some((s, _)) if s == source) {
                 let e = edge_curves(source).unwrap_or_default();
                 self.edges.insert(o.id, (source.clone(), Arc::new(e)));
@@ -710,6 +821,7 @@ impl Cache {
             self.map.insert(o.id, (source.clone(), display));
             changed = true;
         }
+        self.prepared = None;
         let before = self.map.len();
         self.map.retain(|id, _| live.contains(id));
         self.edges.retain(|id, _| live.contains(id));

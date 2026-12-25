@@ -553,6 +553,13 @@ impl Scene {
             .fold(f64::INFINITY, f64::min)
     }
 
+    /// The scale the next display update tessellates new exact solids at (a worker
+    /// tessellates a Library drop's solids at it ahead of the commit).
+    pub fn exact_target_units_per_pixel(&self) -> f64 {
+        self.exact
+            .target_units_per_pixel(self.exact_units_per_pixel())
+    }
+
     /// The wire density to sample at: the last one while the view scale stays within
     /// [`WIRE_REBUILD_FACTOR`] of it (edits keep untouched wires identical), else the
     /// current finest scale.

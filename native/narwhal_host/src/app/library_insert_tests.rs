@@ -24,7 +24,7 @@ fn asset(tag: &str) -> PathBuf {
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("part.narwhal");
     let mut a = app();
-    typed(&mut a, "Cylinder\n7,-3,1\n2\n5\n");
+    typed(&mut a, "Cylinder\n7,-3,1\n400\n5\n");
     typed(&mut a, &format!("Save {}\n", file.display()));
     assert!(file.exists(), "{:?}", a.hud.cmd.transcript().last());
     file
@@ -177,6 +177,68 @@ fn same_as_synchronous(file: &std::path::Path) {
         compare(s, w);
     }
     assert_eq!(sync.scene.doc.objects.len(), worker.scene.doc.objects.len());
+    same_display(&sync, &worker);
+}
+
+/// The display the worker tessellated is bit-for-bit the one the synchronous path made.
+fn same_display(s: &App, w: &App) {
+    let bits = |v: &[[f64; 3]]| -> Vec<[u64; 3]> { v.iter().map(|p| p.map(f64::to_bits)).collect() };
+    let (ss, ws) = (&s.scene.shaded, &w.scene.shaded);
+    assert!(!ss.triangles.is_empty(), "the asset shades");
+    assert_eq!(bits(&ss.positions), bits(&ws.positions), "shaded positions");
+    assert_eq!(bits(&ss.normals), bits(&ws.normals), "shaded normals");
+    assert_eq!(ss.triangles, ws.triangles);
+    assert_eq!(ss.owner, ws.owner);
+    assert_eq!(ss.tint, ws.tint);
+    let (sw, ww) = (&s.scene.wires, &w.scene.wires);
+    assert_eq!(bits(&sw.points), bits(&ww.points), "wire points");
+    assert_eq!(sw.offsets, ww.offsets);
+    assert_eq!(sw.owner, ww.owner);
+    assert_eq!(sw.tint, ww.tint);
+    assert_eq!(sw.solid_edge, ww.solid_edge);
+    for (os, ow) in s.scene.doc.objects.iter().zip(&w.scene.doc.objects) {
+        assert_eq!(s.scene.exact.edges(&os.id), w.scene.exact.edges(&ow.id), "snap edges");
+        assert_eq!(s.scene.exact.get(&os.id), w.scene.exact.get(&ow.id), "exact display");
+        // the input can expose a scale mix-up: the same solid at another scale differs
+        if let crate::document::Geometry::Solid(src) = &os.geometry {
+            let upp = s.scene.exact_target_units_per_pixel();
+            let coarse = crate::exact::tessellate("probe", src, upp * 4.0).unwrap();
+            assert_ne!(s.scene.exact.get(&os.id), Some(&coarse), "a scale-blind asset");
+        }
+    }
+}
+
+/// The commit (UI thread) tessellates no exact solid: the worker did, at the scale the
+/// commit's display update uses (MEASURED kk: ~80 ms of scene rebuild on the UI thread
+/// after the drop cost the first orbit ~5 frames).
+#[test]
+fn the_commit_tessellates_nothing_on_the_ui_thread() {
+    let file = asset("tess");
+    let mut a = app();
+    a.async_open = true;
+    listed(&mut a, &file);
+    a.ensure_authority().unwrap();
+    a.scene.rebuild();
+    let before = crate::exact::tessellations_on_this_thread();
+    a.library_place("part", Some((AT, PLANE)));
+    wait_inserted(&mut a);
+    assert_eq!(a.scene.doc.objects.len(), 1);
+    assert!(a.scene.exact.get(&a.scene.doc.objects[0].id).is_some(), "it displays");
+    assert!(!a.scene.exact.edges(&a.scene.doc.objects[0].id).is_empty(), "it snaps");
+    assert_eq!(
+        crate::exact::tessellations_on_this_thread(),
+        before,
+        "the commit tessellated an exact solid on the UI thread"
+    );
+    // a second drop next to the first: only the new solid comes from the worker (the
+    // display scale first settles to the first solid's bounds: a rescale re-tessellates
+    // every solid, as any edit does)
+    a.scene.rebuild();
+    let before = crate::exact::tessellations_on_this_thread();
+    a.library_place("part", Some(([-20.0, 0.0, 0.0], PLANE)));
+    wait_inserted(&mut a);
+    assert_eq!(a.scene.doc.objects.len(), 2);
+    assert_eq!(crate::exact::tessellations_on_this_thread(), before);
 }
 
 fn compare(s: &hd::Object, w: &hd::Object) {

@@ -284,6 +284,14 @@ pub struct PreparedInsert {
     pub count: usize,
 }
 
+impl PreparedInsert {
+    /// The placed objects as they will be inserted (read-only: a worker tessellates their
+    /// display ahead of the commit).
+    pub fn document(&self) -> &Document {
+        &self.other
+    }
+}
+
 impl Document {
     /// Read `path` (.3dm/.narwhal) and place it for a document in `doc_units` whose masters
     /// encode at `format`: the file's objects' exact placement bounds (scaled from the

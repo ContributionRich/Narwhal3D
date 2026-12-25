@@ -39,7 +39,11 @@ pub(super) struct LibraryJob {
     plane: [[f64; 3]; 4],
     /// `App::generation` at the drop: a job for a document since replaced is dropped.
     generation: u64,
-    result: std::sync::mpsc::Receiver<Result<narwhal_host_document::PreparedInsert, String>>,
+    /// The placed objects, and their display tessellated on the worker at the scale the
+    /// commit's display update uses (the UI thread then only assembles and uploads).
+    result: std::sync::mpsc::Receiver<
+        Result<(narwhal_host_document::PreparedInsert, crate::exact::Prepared), String>,
+    >,
 }
 
 /// Library asset files (Python `library_geometry.SUPPORTED_FILTERS` subset the
@@ -881,15 +885,23 @@ impl App {
                 .placement_target();
             let (send, result) = std::sync::mpsc::channel();
             let worker_path = path.clone();
+            let upp = self.scene.exact_target_units_per_pixel();
             std::thread::Builder::new()
                 .name("library-insert".into())
                 .spawn(move || {
-                    let _ = send.send(crate::authority::Authority::prepare_placed(
+                    let r = crate::authority::Authority::prepare_placed(
                         &worker_path,
                         target,
                         point,
                         plane,
-                    ));
+                    )
+                    .map(|prepared| {
+                        let display = crate::authority::display_cache(prepared.document())
+                            .map(|doc| crate::exact::Prepared::build(&doc, upp))
+                            .unwrap_or_default();
+                        (prepared, display)
+                    });
+                    let _ = send.send(r);
                 })
                 .map_err(|e| format!("Library: could not start the insert: {e}"))?;
             self.library_jobs.push_back(LibraryJob {
@@ -952,13 +964,16 @@ impl App {
                     "Library: {} was not inserted (the document was replaced)",
                     job.name
                 )),
-                Ok(prepared) => self
+                Ok((prepared, display)) => self
                     .ensure_authority()
                     .and_then(|_| {
                         let a = self.history.authority.as_mut().expect("set above");
                         a.insert_prepared(prepared)
                     })
-                    .and_then(|n| self.library_inserted(&job.name, n))
+                    .and_then(|n| {
+                        self.scene.exact.prefill(display);
+                        self.library_inserted(&job.name, n)
+                    })
                     .or_else(|e| {
                         // units changed meanwhile: place it again here, exactly as before
                         if e.starts_with("refused: the document units changed") {
