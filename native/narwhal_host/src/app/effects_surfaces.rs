@@ -277,6 +277,9 @@ impl App {
         if r.command == CommandId::OrientOnSrf {
             return self.orient_on_srf_effect(r);
         }
+        if r.command == CommandId::OffsetNormal {
+            return self.offset_normal_effect(r);
+        }
         if r.command == CommandId::EdgeSrf {
             // MEASURED commands.py EdgeSrfCmd.execute: non-curves are named first
             // ("EdgeSrf: only curves can be edges (Box1)"), then the count is checked.

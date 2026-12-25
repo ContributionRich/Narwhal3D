@@ -114,6 +114,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("NamedCPlane", "Manage the Named CPlanes list: save the active viewport's construction plane under a name and restore it later. (SaveAs / Restore / Rename / Delete / List / Sort implemented.)"),
     ("New", "Start a new, empty model."),
     ("Offset", "Offset a curve by a distance."),
+    ("OffsetNormal", "Offset a curve on a plane, cylinder or sphere exactly along the surface normal (other surfaces are not implemented yet)."),
     ("OffsetSrf", "Offset a surface along its normal; Solid=Yes makes the solid between them."),
     ("OneLayerOff", "Turn off the layer of a picked object."),
     ("OneLayerOn", "Turn one layer on and every other layer off; it becomes the current layer."),

@@ -179,6 +179,9 @@ pub enum CommandId {
     /// OURS: one point at the exact closest location on the selected points, curves,
     /// surfaces or polysurfaces to a picked point, with the distance reported.
     ClosestPt = 120,
+    /// OURS: a curve on a surface offset exactly along the surface normal, only where an
+    /// exact result exists (planes, cylinders, spheres); other surfaces are refused.
+    OffsetNormal = 121,
 }
 
 impl CommandId {
@@ -279,6 +282,7 @@ impl CommandId {
             100 => Some(Self::OrientOnSrf),
             101 => Some(Self::Pull),
             120 => Some(Self::ClosestPt),
+            121 => Some(Self::OffsetNormal),
             _ => None,
         }
     }
@@ -1002,7 +1006,8 @@ impl CommandId {
             | Self::CreateSolid
             | Self::OrientOnSrf
             | Self::Pull
-            | Self::ClosestPt) => surface_cmds::descriptor(c),
+            | Self::ClosestPt
+            | Self::OffsetNormal) => surface_cmds::descriptor(c),
             c @ (Self::Curve
             | Self::CurveThroughPt
             | Self::CurveThroughPolyline
@@ -1557,6 +1562,9 @@ pub enum EffectKind {
     /// ClosestPt (OURS): `nc_session_effect_names` gives the targets; the picked point is
     /// `SurfaceRequest::point`; APPLIED text = the point (and line) made.
     ClosestPt = 120,
+    /// OffsetNormal (OURS): the curve, then the base surface (`SurfaceRequest::sections`)
+    /// and the signed distance; APPLIED text = the offset curve made.
+    OffsetNormal = 121,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -3331,7 +3339,8 @@ impl Session {
                         | CommandId::CreateSolid
                         | CommandId::OrientOnSrf
                         | CommandId::Pull
-                        | CommandId::ClosestPt),
+                        | CommandId::ClosestPt
+                        | CommandId::OffsetNormal),
                     ) => {
                         match surface_cmds::payload(c, &self.surface, &self.protocol, self.cplane.z)
                         {

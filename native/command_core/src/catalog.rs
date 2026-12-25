@@ -397,6 +397,7 @@ pub const HOST_ONLY: &[CommandId] = &[
     CommandId::OrientOnSrf,
     CommandId::Pull,
     CommandId::ClosestPt,
+    CommandId::OffsetNormal,
 ];
 
 /// Native commands with no catalog row yet and no native-host effect handler. Empty

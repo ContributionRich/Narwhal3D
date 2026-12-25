@@ -684,7 +684,14 @@ fn by_name_command(word: &str) -> Option<(narwhal_command_core::engine::CommandI
             "OrientOnSrf",
         ),
         (narwhal_command_core::engine::CommandId::Pull, "Pull"),
-        (narwhal_command_core::engine::CommandId::ClosestPt, "ClosestPt"),
+        (
+            narwhal_command_core::engine::CommandId::ClosestPt,
+            "ClosestPt",
+        ),
+        (
+            narwhal_command_core::engine::CommandId::OffsetNormal,
+            "OffsetNormal",
+        ),
     ]
     .into_iter()
     .find(|(_, n)| bare.eq_ignore_ascii_case(n))
@@ -1078,7 +1085,7 @@ pub const HOST_CHROME_KEYS: [&str; 32] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh, Untrim) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 146] = [
+pub const HOST_DISPATCH_KEYS: [&str; 147] = [
     "explode",
     // BooleanSplit, started by name (catalog::HOST_ONLY).
     "booleansplit",
@@ -1090,6 +1097,8 @@ pub const HOST_DISPATCH_KEYS: [&str; 146] = [
     "pull",
     // ClosestPt, started by name (catalog::HOST_ONLY).
     "closestpt",
+    // OffsetNormal, started by name (catalog::HOST_ONLY).
+    "offsetnormal",
     // #1287: ConvertToSingleSpans, started by name (catalog::HOST_ONLY).
     "converttosinglespans",
     // Surface > Plane Through Points and Transform > Distribute: ui_core adds these

@@ -59,7 +59,7 @@ pub const FACE_PICK: &str = "\u{1}face ";
 pub const EDGE_PICK: &str = "\u{1}edge ";
 
 /// Every surface command this module runs, in the brief's order.
-pub const COMMANDS: [CommandId; 20] = [
+pub const COMMANDS: [CommandId; 21] = [
     CommandId::PlanarSrf,
     CommandId::EdgeSrf,
     CommandId::Cap,
@@ -80,6 +80,7 @@ pub const COMMANDS: [CommandId; 20] = [
     CommandId::OrientOnSrf,
     CommandId::Pull,
     CommandId::ClosestPt,
+    CommandId::OffsetNormal,
 ];
 
 pub fn is_surface(c: CommandId) -> bool {
@@ -163,6 +164,7 @@ pub fn effect_kind(c: CommandId) -> EffectKind {
         CommandId::OrientOnSrf => EffectKind::OrientOnSrf,
         CommandId::Pull => EffectKind::Pull,
         CommandId::ClosestPt => EffectKind::ClosestPt,
+        CommandId::OffsetNormal => EffectKind::OffsetNormal,
         _ => EffectKind::OffsetSrf,
     }
 }
@@ -481,6 +483,17 @@ pub fn descriptor(c: CommandId) -> Arc<Descriptor> {
                 ],
                 vec![toggle("CreateLine", false)],
             ),
+            // OURS: one curve on the surface, the base surface, the signed distance; Flip
+            // reverses the surface normal.
+            build(
+                "OffsetNormal",
+                &[
+                    ("Select curve on surface to offset:", Objects),
+                    ("Select base surface:", Objects),
+                    ("Offset distance:", Distance),
+                ],
+                vec![toggle("Flip", false)],
+            ),
         ]
     });
     let i = COMMANDS.iter().position(|x| *x == c).unwrap_or(0);
@@ -667,6 +680,21 @@ pub fn payload(
             r.picks = vec![base, reference, target];
             r.flags |= bit("Flip", SURFACE_FLIP) | bit("Copy", SURFACE_COPY);
         }
+        CommandId::OffsetNormal => {
+            r.sections = names_at(protocol, 1);
+            if r.sections.len() != 1 {
+                return Err("OffsetNormal: select one base surface".into());
+            }
+            r.distance = match protocol.args.get(2) {
+                Some(Arg::Number(d)) if d.is_finite() && *d != 0.0 => *d,
+                _ => {
+                    return Err(
+                        "OffsetNormal: the offset distance must be a non-zero number".into(),
+                    )
+                }
+            };
+            r.flags |= bit("Flip", SURFACE_FLIP);
+        }
         CommandId::ClosestPt => {
             let Some(Arg::Point(p)) = protocol.args.get(1) else {
                 return Err("ClosestPt: pick the point to find the closest point to".into());
@@ -772,6 +800,7 @@ pub fn applied_message(r: &SurfaceRequest, text: &str) -> Option<String> {
         CommandId::OrientOnSrf => format!("Oriented on surface: {text}"),
         CommandId::Pull => format!("Pulled to {text}"),
         CommandId::ClosestPt => format!("Closest point: {text}"),
+        CommandId::OffsetNormal => format!("Offset normal: {text}"),
         // MEASURED `_DupEdgesBase.execute`: the host APPLIES the curve count.
         CommandId::DupEdge | CommandId::DupBorder => format!(
             "Duplicate {} -- {text} curve(s) from the selection",

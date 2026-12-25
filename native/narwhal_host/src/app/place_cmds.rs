@@ -3,7 +3,8 @@
 //! framed by the exact surface point, outward normal and U direction at a picked point)
 //! and `Pull` (OURS: points copied to their exact closest points on a surface or
 //! polysurface; pulling curves is refused as not implemented yet, never approximated)
-//! and `ClosestPt` (OURS: one point at the exact closest location on the selection).
+//! and `ClosestPt` (OURS: one point at the exact closest location on the selection)
+//! and `OffsetNormal` (OURS: a curve offset exactly along a plane, cylinder or sphere normal).
 //!
 //! The surface frame comes from the trim-aware exact closest-point query on the target's
 //! OCCT shape (geometry_core `nearest_face_v1`, `exact::nearest_face_frame`), never from a
@@ -120,6 +121,141 @@ pub(super) fn orient_on_srf_matrix(
         foot,
         [x_t, cross(z_t, x_t), z_t],
     ))
+}
+
+/// OffsetNormal's exact map. Every point of the curve moves `distance` along the base
+/// surface's outward normal (reversed by Flip). Only where that is one exact affine map of
+/// the curve: a plane (a translation), a cylinder (a scale across its axis), a sphere (a
+/// uniform scale about its centre). The curve must lie on ONE such face; anything else is
+/// refused by name as not implemented yet -- no approximate fit is made.
+pub(super) fn offset_normal_matrix(
+    doc: &Document,
+    r: &SurfaceRequest,
+) -> Result<[f64; 16], String> {
+    const CMD: &str = "OffsetNormal";
+    let [name] = &r.names[..] else {
+        return Err(format!("{CMD}: select one curve on the surface"));
+    };
+    let surface = r
+        .sections
+        .first()
+        .ok_or_else(|| format!("{CMD}: select one base surface"))?;
+    let find = |n: &str| {
+        doc.objects
+            .iter()
+            .find(|o| o.id_string() == n)
+            .ok_or_else(|| format!("{CMD}: {n} is no longer in the document"))
+    };
+    let Geometry::Curve(c) = &find(name)?.geometry else {
+        return Err(format!("{CMD}: {name} is not a curve -- nothing changed"));
+    };
+    let Geometry::Solid(source) = &find(surface)?.geometry else {
+        return Err(format!(
+            "{CMD}: {surface} is not a surface -- offsetting on it is not implemented yet; \
+             nothing changed"
+        ));
+    };
+    let bytes = crate::exact::brep_bytes(source)?;
+    let samples = crate::tess::sample_curve(c, 0.0);
+    let size = samples
+        .iter()
+        .map(|p| dot(*p, *p).sqrt())
+        .fold(1.0f64, f64::max);
+    // OURS: the on-surface tolerance, relative to the curve's extent.
+    let tol = 1e-7 * size;
+    let off_surface = || {
+        format!(
+            "{CMD}: {name} does not lie on one face of {surface} -- pulling it to the \
+             surface first is not implemented yet; nothing changed"
+        )
+    };
+    let not_exact = |kind: u32| {
+        format!(
+            "{CMD}: offsetting on a {} face is not implemented yet (no exact result) -- \
+             nothing changed",
+            crate::exact::FACE_TYPES
+                .get(kind as usize)
+                .copied()
+                .unwrap_or("OTHERSURFACE")
+                .to_ascii_lowercase()
+        )
+    };
+    let mut d = r.distance;
+    if r.flag(sc::SURFACE_FLIP) {
+        d = -d;
+    }
+    let first = crate::exact::nearest_face_radius(source, samples[0])?.ok_or_else(off_surface)?;
+    let [_, _, _, normal] =
+        crate::exact::nearest_face_frame(&bytes, samples[0])?.ok_or_else(off_surface)?;
+    let n0 = unit(normal).ok_or_else(off_surface)?;
+    for p in &samples {
+        let f = crate::exact::nearest_face_radius(source, *p)?.ok_or_else(off_surface)?;
+        if f.distance > tol || f.kind != first.kind {
+            return Err(off_surface());
+        }
+        let same = match (f.kind, f.center, f.axis, first.center, first.axis) {
+            // PLANE: one normal everywhere.
+            (0, ..) => {
+                let [_, _, _, n] =
+                    crate::exact::nearest_face_frame(&bytes, *p)?.ok_or_else(off_surface)?;
+                unit(n).is_some_and(|n| dot(sub(n, n0), sub(n, n0)) <= 1e-18)
+            }
+            // CYLINDER: one radius, one axis line.
+            (1, Some(cc), Some(a), Some(c0), Some(a0)) => {
+                let x = cross(a, a0);
+                let off = cross(sub(cc, c0), a0);
+                f.radius == first.radius && dot(x, x) <= 1e-18 && dot(off, off).sqrt() <= tol
+            }
+            // SPHERE: one centre, one radius.
+            (3, Some(cc), _, Some(c0), _) => {
+                f.radius == first.radius && dot(sub(cc, c0), sub(cc, c0)).sqrt() <= tol
+            }
+            (k, ..) => return Err(not_exact(k)),
+        };
+        if !same {
+            return Err(off_surface());
+        }
+    }
+    let mut m = [0.0; 16];
+    m[15] = 1.0;
+    match (first.kind, first.center, first.axis, first.radius) {
+        (0, ..) => {
+            for i in 0..3 {
+                m[i * 4 + i] = 1.0;
+                m[i * 4 + 3] = d * n0[i];
+            }
+        }
+        (kind @ (1 | 3), Some(c0), axis, Some(radius)) if radius > 0.0 => {
+            // The radial direction at the first sample, and whether the outward normal
+            // points away from the axis / centre.
+            let a = if kind == 1 {
+                unit(axis.ok_or_else(|| not_exact(kind))?).ok_or_else(|| not_exact(kind))?
+            } else {
+                [0.0; 3]
+            };
+            let rad = sub(sub(samples[0], c0), scale(a, dot(sub(samples[0], c0), a)));
+            let s = if dot(rad, n0) >= 0.0 { 1.0 } else { -1.0 };
+            let k = (radius + s * d) / radius;
+            if k <= tol {
+                return Err(format!(
+                    "{CMD}: the offset passes through the surface's {} -- nothing changed",
+                    if kind == 1 { "axis" } else { "centre" }
+                ));
+            }
+            // p' = c + a(a.(p-c)) + k (I - a a^T)(p-c)
+            for i in 0..3 {
+                for j in 0..3 {
+                    let id = if i == j { 1.0 } else { 0.0 };
+                    m[i * 4 + j] = k * (id - a[i] * a[j]) + a[i] * a[j];
+                }
+            }
+            for i in 0..3 {
+                m[i * 4 + 3] = c0[i] - (0..3).map(|j| m[i * 4 + j] * c0[j]).sum::<f64>();
+            }
+        }
+        (k, ..) => return Err(not_exact(k)),
+    }
+    Ok(m)
 }
 
 /// Pull: each selected point's exact closest point on the target (trim-aware, every
@@ -251,6 +387,18 @@ pub(super) fn closest_pt_built(doc: &Document, r: &SurfaceRequest) -> Result<Bui
 }
 
 impl App {
+    /// OffsetNormal: the offset curve as one exact copy-transform of the input.
+    pub(super) fn offset_normal_effect(
+        &mut self,
+        r: SurfaceRequest,
+    ) -> Result<(String, bool), String> {
+        let m = offset_normal_matrix(&self.scene.doc, &r)?;
+        self.perform(Effect::Transform {
+            names: r.names.clone(),
+            m,
+            copy: true,
+        })
+    }
     /// OrientOnSrf: the placement as one exact transform (copies with Copy=Yes).
     pub(super) fn orient_on_srf_effect(
         &mut self,
@@ -671,5 +819,114 @@ mod tests {
             panic!("{:?}", a.hud.cmd.transcript())
         };
         assert!(near(r, [-1.0, 0.0, 0.0]), "{r:?}");
+    }
+    fn add_curve(a: &mut App, c: crate::document::NurbsCurve) -> String {
+        let n = a.history.add(&mut a.scene.doc, Geometry::Curve(c)).unwrap();
+        a.scene.rebuild();
+        n
+    }
+
+    fn ring(z: f64, r: f64) -> crate::document::NurbsCurve {
+        crate::geom::circle([0.0, 0.0, z], r, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0])
+    }
+
+    /// Samples of the newest curve in the document.
+    fn newest_curve(a: &App) -> Vec<[f64; 3]> {
+        match &a.scene.doc.objects.last().unwrap().geometry {
+            Geometry::Curve(c) => crate::tess::sample_curve(c, 0.0),
+            g => panic!("{g:?}"),
+        }
+    }
+
+    /// A circle r=5 on a cylinder r=5 offset 1: an exact circle r=6 at the same height
+    /// (Flip: r=4); the input stays; ONE Undo removes the offset.
+    #[test]
+    fn offset_normal_on_a_cylinder_is_an_exact_larger_circle() {
+        for (flip, want) in [("", 6.0), ("Flip=Yes\n", 4.0)] {
+            let mut a = app();
+            let cyl = solid(&mut a, r#"{"kind":"cylinder","radius":5,"height":10}"#);
+            let c = add_curve(&mut a, ring(3.0, 5.0));
+            let before = a.scene.doc.objects.clone();
+            typed(&mut a, &format!("OffsetNormal\n{c}\n{cyl}\n{flip}1\n"));
+            assert!(said(&a, "Offset normal: "), "{:?}", a.hud.cmd.transcript());
+            assert_eq!(a.scene.doc.objects.len(), before.len() + 1);
+            let Geometry::Curve(ref k) = a.scene.doc.objects.last().unwrap().geometry else {
+                unreachable!()
+            };
+            assert!(
+                k.rational && k.order == 3 && k.cvs.len() / 4 == 9,
+                "still an exact circle"
+            );
+            for p in newest_curve(&a) {
+                let r = (p[0] * p[0] + p[1] * p[1]).sqrt();
+                assert!(
+                    (r - want).abs() <= 1e-9 && (p[2] - 3.0).abs() <= 1e-9,
+                    "{p:?}"
+                );
+            }
+            typed(&mut a, "Undo\n");
+            assert_eq!(a.scene.doc.objects, before, "one Undo");
+        }
+    }
+
+    /// A latitude circle on a sphere r=5 offset 1 scales about the centre by 6/5; a line
+    /// on a box top translates along the face normal.
+    #[test]
+    fn offset_normal_on_a_sphere_and_a_plane_is_exact() {
+        let mut a = app();
+        let sphere = solid(&mut a, SPHERE5);
+        let c = add_curve(&mut a, ring(3.0, 4.0));
+        typed(&mut a, &format!("OffsetNormal\n{c}\n{sphere}\n1\n"));
+        assert!(said(&a, "Offset normal: "), "{:?}", a.hud.cmd.transcript());
+        for p in newest_curve(&a) {
+            let r = (p[0] * p[0] + p[1] * p[1]).sqrt();
+            assert!(
+                (r - 4.8).abs() <= 1e-9 && (p[2] - 3.6).abs() <= 1e-9,
+                "{p:?}"
+            );
+        }
+
+        let mut a = app();
+        let bx = solid(&mut a, r#"{"kind":"box","dx":10,"dy":10,"dz":2}"#);
+        let l = add_curve(
+            &mut a,
+            crate::edit::line_curve([1.0, 1.0, 2.0], [8.0, 5.0, 2.0]),
+        );
+        typed(&mut a, &format!("OffsetNormal\n{l}\n{bx}\n1.5\n"));
+        assert!(said(&a, "Offset normal: "), "{:?}", a.hud.cmd.transcript());
+        let s = newest_curve(&a);
+        assert!(
+            near(s[0], [1.0, 1.0, 3.5]) && near(s[s.len() - 1], [8.0, 5.0, 3.5]),
+            "{s:?}"
+        );
+    }
+
+    /// A cone has no exact normal offset here and a curve off the surface is not pulled:
+    /// both are refused by name and nothing changes.
+    #[test]
+    fn offset_normal_refuses_without_an_exact_result() {
+        let mut a = app();
+        let cone = solid(&mut a, r#"{"kind":"cone","radius":2,"height":2}"#);
+        let c = add_curve(&mut a, ring(1.0, 1.0));
+        let before = a.scene.doc.objects.clone();
+        typed(&mut a, &format!("OffsetNormal\n{c}\n{cone}\n1\n"));
+        assert!(
+            said(&a, "is not implemented yet (no exact result)"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!(a.scene.doc.objects, before);
+
+        let mut a = app();
+        let cyl = solid(&mut a, r#"{"kind":"cylinder","radius":5,"height":10}"#);
+        let c = add_curve(&mut a, ring(3.0, 4.0));
+        let before = a.scene.doc.objects.clone();
+        typed(&mut a, &format!("OffsetNormal\n{c}\n{cyl}\n1\n"));
+        assert!(
+            said(&a, "pulling it to the surface first is not implemented yet"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!(a.scene.doc.objects, before);
     }
 }
