@@ -1,4 +1,4 @@
-//! AreaMoments, VolumeMoments and Hydrostatics: readouts on the command line in
+//! AreaMoments, VolumeMoments, Hydrostatics and Domain: readouts on the command line in
 //! document units. They change nothing and record no Undo step.
 //!
 //! Every value is measured on the EXACT geometry: OCCT's integrators on solids, surfaces
@@ -491,6 +491,50 @@ impl App {
         ]
         .join("\n")
     }
+
+    /// Domain: the STORED parameter interval of a curve, or a single surface's U and V
+    /// intervals (never a tessellation's). A face of a polysurface is not picked yet.
+    pub(super) fn domain_report(&self, ids: &[hd::Id]) -> String {
+        let one = ids.len() == 1;
+        ids.iter()
+            .map(|id| {
+                let name = self.label_of(*id);
+                let line = match self.geometry_of(*id) {
+                    Some(Geometry::Curve(c)) => {
+                        let k = &c.knots;
+                        let n = c.cvs.len() / 4;
+                        Ok(format!(
+                            "Curve domain: {} to {}",
+                            fmt_g(k[c.order - 2], 10),
+                            fmt_g(k[n - 1], 10)
+                        ))
+                    }
+                    Some(Geometry::Brep { faces, .. }) if faces.len() == 1 => {
+                        let s = &faces[0].surface;
+                        let d = |i: usize| (s.knots[i][s.order[i] - 2], s.knots[i][s.count[i] - 1]);
+                        let ((u0, u1), (v0, v1)) = (d(0), d(1));
+                        Ok(format!(
+                            "U domain: {} to {}; V domain: {} to {}",
+                            fmt_g(u0, 10),
+                            fmt_g(u1, 10),
+                            fmt_g(v0, 10),
+                            fmt_g(v1, 10)
+                        ))
+                    }
+                    Some(Geometry::Brep { .. } | Geometry::Solid(_)) => {
+                        Err("picking one face of a polysurface or solid is not supported yet")
+                    }
+                    _ => Err("not a curve or surface"),
+                };
+                match line {
+                    Ok(l) if one => l,
+                    Ok(l) => format!("{name}: {l}"),
+                    Err(e) => format!("{name}: {e}"),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
 }
 
 #[cfg(test)]
@@ -709,5 +753,55 @@ pub(super) mod tests {
             "{}",
             text(&a)
         );
+    }
+
+    /// Domain: the stored interval is reported -- a curve whose knots are 2..5 (as a
+    /// reparameterised curve stores them) reads "2 to 5"; a single surface's U and V
+    /// intervals are not swapped (distinct by construction); SubCrv is refused by name;
+    /// nothing changes and no Undo step is recorded.
+    #[test]
+    fn domain_reports_the_stored_intervals() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n3,4,0\n");
+        let k = a.scene.doc.objects.len() - 1;
+        if let Geometry::Curve(c) = &mut a.scene.doc.objects[k].geometry {
+            let n = c.knots.len();
+            assert_eq!(n, 2, "{c:?}");
+            c.knots = vec![2.0, 5.0];
+        }
+        select_last(&mut a, 1);
+        let u = undos(&a);
+        typed(&mut a, "Domain\n");
+        assert!(text(&a).ends_with("Curve domain: 2 to 5"), "{}", text(&a));
+        typed(&mut a, "Plane\n0,0,0\n4,3,0\n");
+        let k = a.scene.doc.objects.len() - 1;
+        let g = &mut a.scene.doc.objects[k].geometry;
+        let Geometry::Brep { faces, .. } = g else {
+            panic!("{g:?}")
+        };
+        let s = &mut faces[0].surface;
+        s.knots[0] = s.knots[0].iter().map(|k| 10.0 + k).collect();
+        s.knots[1] = s.knots[1].iter().map(|k| -20.0 + k).collect();
+        let d = |s: &crate::document::NurbsSurface, i: usize| {
+            (s.knots[i][s.order[i] - 2], s.knots[i][s.count[i] - 1])
+        };
+        let ((u0, u1), (v0, v1)) = (d(s, 0), d(s, 1));
+        let want = format!(
+            "U domain: {} to {}; V domain: {} to {}",
+            fmt_g(u0, 10),
+            fmt_g(u1, 10),
+            fmt_g(v0, 10),
+            fmt_g(v1, 10)
+        );
+        assert!(u0 >= 10.0 && v1 <= -10.0);
+        select_last(&mut a, 1);
+        let u = u + 1;
+        typed(&mut a, "Domain\n");
+        assert!(text(&a).ends_with(&want), "{} / {want}", text(&a));
+        a.scene.selected.clear();
+        typed(&mut a, "Domain\nSubCrv\n");
+        assert!(text(&a).contains("Domain: SubCrv is not implemented yet"));
+        a.tool_cancel();
+        assert_eq!(undos(&a), u);
     }
 }

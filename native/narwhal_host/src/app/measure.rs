@@ -49,9 +49,10 @@ pub(super) enum Tool {
     AreaMoments,
     VolumeMoments,
     Hydrostatics,
+    Domain,
 }
 
-const NAMES: [(&str, Tool); 25] = [
+const NAMES: [(&str, Tool); 26] = [
     ("Length", Tool::Length),
     ("Area", Tool::Area),
     ("Volume", Tool::Volume),
@@ -76,6 +77,7 @@ const NAMES: [(&str, Tool); 25] = [
     ("ClearUndo", Tool::ClearUndo),
     ("VolumeMoments", Tool::VolumeMoments),
     ("Hydrostatics", Tool::Hydrostatics),
+    ("Domain", Tool::Domain),
     ("AreaMoments", Tool::AreaMoments),
 ];
 
@@ -175,6 +177,7 @@ impl Tool {
                 | Tool::AreaMoments
                 | Tool::VolumeMoments
                 | Tool::Hydrostatics
+                | Tool::Domain
         )
     }
 }
@@ -705,6 +708,7 @@ impl App {
             | Tool::ExtractPt
             | Tool::AreaMoments
             | Tool::VolumeMoments
+            | Tool::Domain
                 if !ids.is_empty() =>
             {
                 p.objects = ids;
@@ -789,6 +793,7 @@ impl App {
             Tool::CrvStart | Tool::CrvEnd => "Select curves:",
             Tool::ExtractControlPolygon => "Select curves or surfaces:",
             Tool::ExtractPt => "Select curves, surfaces, or meshes:",
+            Tool::Domain => "Select curve or surface ( SubCrv ):",
             Tool::VolumeMoments => {
                 "Select closed surfaces, polysurfaces, or meshes for volume moments calculation:"
             }
@@ -1320,6 +1325,13 @@ impl App {
                 self.ask_tool();
                 return quiet();
             }
+            (Tool::Domain, _) if text.eq_ignore_ascii_case("SubCrv") => {
+                self.hud
+                    .cmd
+                    .message("Domain: SubCrv is not implemented yet".to_string());
+                self.ask_tool();
+                return quiet();
+            }
             (Tool::Hydrostatics, _) if super::moments::hydro_option(&text).is_some() => {
                 let msg = super::moments::hydro_option(&text).expect("checked");
                 if !msg.is_empty() {
@@ -1784,6 +1796,7 @@ impl App {
             Tool::AreaMoments => self.area_moments_report(&p.objects),
             Tool::VolumeMoments => self.volume_moments_report(&p.objects),
             Tool::Hydrostatics => self.hydrostatics_report(&p.objects),
+            Tool::Domain => self.domain_report(&p.objects),
             Tool::ClearUndo => unreachable!("answered in tool_input"),
             Tool::AddToGroup
             | Tool::RemoveFromGroup

@@ -53,6 +53,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("Distance", "Report the distance between two points."),
     ("Distribute", "Evenly space selected objects along a CPlane axis."),
     ("Divide", "Place point objects along selected curves, by segment count, arc length or chord length."),
+    ("Domain", "Report the parameter domain of a curve, or the U and V domains of a surface."),
     ("DupBorder", "Create curves from the closed boundary of the selected surfaces."),
     ("DupEdge", "Create curves from the edges of the selected surfaces."),
     ("DupLayer", "Duplicate a layer with its settings and a copy of every object on it."),
