@@ -53,19 +53,19 @@ fn supervisor() -> Option<PathBuf> {
         let p = PathBuf::from(p);
         return executable(&p).then_some(p);
     }
-    let name = "narwhal-converter-supervisor";
+    let name = format!("narwhal-converter-supervisor{}", std::env::consts::EXE_SUFFIX);
     let exe = std::env::current_exe().ok()?;
     let mut candidates: Vec<PathBuf> = exe
         .ancestors()
         .skip(1)
         .take(3)
-        .map(|d| d.join(name))
+        .map(|d| d.join(&name))
         .collect();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    candidates.push(root.join("runtime/linux-x86_64/bin").join(name));
+    candidates.push(root.join("runtime/linux-x86_64/bin").join(&name));
     candidates.push(
         root.join("artifacts/converter-supervisor/linux-x86_64")
-            .join(name),
+            .join(&name),
     );
     candidates.into_iter().find(|p| executable(p))
 }
@@ -77,7 +77,8 @@ fn worker() -> Option<PathBuf> {
         return Some(PathBuf::from(p));
     }
     let exe = std::env::current_exe().ok()?;
-    if exe.file_name()? == "narwhal-host" || exe.file_name()? == "narwhal_host" {
+    // file_stem: the Windows host is `narwhal-host.exe`
+    if exe.file_stem()? == "narwhal-host" || exe.file_stem()? == "narwhal_host" {
         return Some(exe);
     }
     let dir = exe.parent()?;
@@ -88,7 +89,7 @@ fn worker() -> Option<PathBuf> {
     };
     ["narwhal-host", "narwhal_host"]
         .iter()
-        .map(|n| dir.join(n))
+        .map(|n| dir.join(format!("{n}{}", std::env::consts::EXE_SUFFIX)))
         .find(|p| p.is_file())
 }
 

@@ -76,6 +76,62 @@ WinBoat's display-only driver could not provide the required WGL context, so GUI
 
 The standalone geometry audit was adapted privately to import real packaged modules under the extracted runtime. A separate meshed-master negative-control fixture needed a real unmeshed OCCT copy because the shipping proxy producer already meshes its master; its assertions and all 28 production-path combinations were retained. These were harness adaptations, not production package edits. SHA-256 checks integrity, not publisher authentication; the ZIP is not signed.
 
+## Exact native host cross build (maintainers, no Windows machine)
+
+MEASURED 2026-12-24 on Linux, Wine 11.21 (host) and 11.23 (container). One script builds
+the Windows x86_64 native host **with** the exact OCCT kernel:
+
+```sh
+scripts/cross_build_windows_exact.sh RHINO3DM_8_35_SDIST WORK_DIR [JOBS]
+```
+
+It builds, offline and from pinned inputs only:
+
+1. OCCT V8_0_1 (`vendor/occt-src`, commit `b8f597c6…` checked) plus the whole
+   `native/geometry_core/occt_patches` series, **static**, MinGW-w64 GCC 16.2.1 (msvcrt), the
+   20 toolkits geometry_core links (~45 min at 12 jobs; cached by a stamp of commit, series
+   hash and compiler version);
+2. `narwhal_geometry_core.dll` (feature `patched-occt`; OCCT and libstdc++ inside);
+3. openNURBS from the hash-checked rhino3dm 8.35.0 sdist (`build_opennurbs_cross.sh`);
+4. `narwhal-host.exe --features exact,dialogs` and `narwhal-converter-supervisor.exe`
+   (the exact Cap worker supervisor, required by the preflight);
+5. `WORK_DIR/dist`: the three files and `BUILD-INFO` (inputs, tool versions, SHA-256). If
+   `wine` is present it then runs, in a private WINEPREFIX, `--build-features` (must say
+   `exact,dialogs`) and `--preflight`.
+
+The pinned toolchain is `scripts/windows-cross.Containerfile` (Fedora 45 by digest, exact
+package versions, rust 1.95.0). With podman:
+
+```sh
+podman build --network host -t narwhal-win-cross -f scripts/windows-cross.Containerfile scripts
+podman run --rm --network none -v "$PWD:/src:Z" -v "$OCCT_SRC:/occt:Z" -v "$WORK:/work:Z"   -v "$CARGO_HOME/registry:/cargo/registry:Z" -e CARGO_HOME=/cargo -e HOME=/work/home   -e NARWHAL_OCCT_PRISTINE_SOURCE=/occt narwhal-win-cross   bash -c 'git config --global --add safe.directory "*"; /src/scripts/cross_build_windows_exact.sh /work/rhino3dm-8.35.0.tar.gz /work/out 12'
+```
+
+(`--network none`: the cargo registry mounted must already hold the locked crates.)
+
+Results, both on the host toolchain and in the container:
+
+* `--build-features` prints `NARWHAL_HOST_BUILD_FEATURES_V1=exact,dialogs;`;
+* `--preflight` prints `[narwhal3d] required native startup checks passed`: the exact
+  cylinder replay is `{PLANE: 2, CYLINDER: 1}`, airtight, `12 pi`, and the supervised exact
+  Cap (supervisor + `--geometry-worker`, Windows job objects) closes it exactly again;
+* the exe imports only Windows system DLLs and `narwhal_geometry_core.dll`;
+* geometry_core's library tests, Windows build under Wine with the patched kernel: 243 pass,
+  1 fails (`brep_description_shares_topology_and_spells_exact_numbers`, the msvcrt/glibc
+  last-bits `sin`/`cos` difference described under "Exact geometry (OCCT) on Windows" in
+  `native/narwhal_host_bundle/WINDOWS.md`). `recipe_bevels::occt_patch_series_makes_these_exact`
+  is intermittent under Wine: it passed in the first full run, then did not return in 5 to
+  25 minutes in three later runs (alone or with the suite). Not diagnosed yet.
+
+Two fixes were needed: the MinGW adapter compile in `native/geometry_core/build.rs` did not
+pass `-DNARWHAL_OCCT_PATCHED=1`, so a `patched-occt` DLL failed to link
+(`narwhal_occt_adapter_patched_kernel` undefined); and `native/narwhal_host/src/supervised.rs`
+looked for `narwhal-converter-supervisor` / `narwhal-host` without the `.exe` suffix, so the
+Windows preflight refused exact Cap ("geometry supervisor ... was not found").
+
+Not covered: byte-identical builds across build directories (paths are embedded, so the
+host and container builds hash differently), the cross-platform maths-library rounding
+above, MSVC, signing, and an installer carrying the exact host. Nothing is published.
 ## Reproducing the Windows build environment
 
 Download [`scripts/collect_windows_build_info.ps1`](../scripts/collect_windows_build_info.ps1) onto the Windows desktop. Open PowerShell in that folder. In the PowerShell window already open, run:
