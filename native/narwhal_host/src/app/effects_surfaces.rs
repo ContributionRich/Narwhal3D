@@ -1344,6 +1344,51 @@ mod tests {
         assert!(!b.gumball_extrude_available());
     }
 
+    /// An open polysurface -- a flat floor joined to a quarter cylinder, swept 5 along Y.
+    const FLOOR_AND_QUARTER: &str = r#"{"kind":"extrusion","profile":{"ctype":"polycurve",
+        "segments":[{"ctype":"line","a":[0,0,0],"b":[2,0,0]},{"ctype":"arc","center":[2,0,1],
+        "normal":[0,-1,0],"xaxis":[1,0,0],"radius":1,"start":4.71238898038469,
+        "end":6.283185307179586}]},"dir":[0,5,0],"both":false,"solid":false}"#;
+
+    /// MEASURED `bridge.gumball_extrude` (whole open polysurface): the per-face exact prisms
+    /// unioned into ONE airtight solid; the quarter cylinder stays CYLINDER (top and
+    /// bottom), no B-spline or faceted face, and every column is 2 tall so the volume is
+    /// 2 x the 3 x 5 shadow. Ctrl (open) gives the open prism of the whole shape.
+    #[test]
+    fn gumball_extrude_of_an_open_polysurface_is_one_exact_solid() {
+        let mut a = app();
+        solid(&mut a, FLOOR_AND_QUARTER);
+        a.scene.selected = vec![0];
+        a.gumball_extrude([0.0, 0.0, 2.0], false);
+        assert_eq!(a.scene.doc.objects.len(), 2, "{:?}", a.hud.cmd.transcript());
+        let (v, i) = last_solid(&a);
+        assert_eq!(v["kind"], "boolean", "{v}");
+        assert_eq!(v["a"]["a"]["kind"], "face", "{v}");
+        assert_eq!(i.airtight, 1, "{i:?}");
+        assert_eq!(i.kinds[1], 2, "{i:?}");
+        assert_eq!(i.kinds[5] + i.kinds[6] + i.kinds[10], 0, "{i:?}");
+        assert!((i.volume - 30.0).abs() < 1e-6, "{}", i.volume);
+        // Ctrl: the open sides.
+        let mut b = app();
+        solid(&mut b, FLOOR_AND_QUARTER);
+        b.scene.selected = vec![0];
+        b.gumball_extrude([0.0, 0.0, 2.0], true);
+        let (v, i) = last_solid(&b);
+        assert_eq!((v["kind"].as_str(), v["solid"].as_bool()), (Some("prism"), Some(false)));
+        assert_eq!(i.airtight, 0, "{i:?}");
+        // A direction in a planar face's plane is refused by name; nothing changes.
+        let mut c = app();
+        solid(&mut c, FLOOR_AND_QUARTER);
+        c.scene.selected = vec![0];
+        c.gumball_extrude([1.0, 0.0, 0.0], false);
+        assert_eq!(c.scene.doc.objects.len(), 1);
+        assert!(
+            format!("{:?}", c.hud.cmd.transcript()).contains("lies in the face plane"),
+            "{:?}",
+            c.hud.cmd.transcript()
+        );
+    }
+
     #[test]
     fn extrudesrf_and_offsetsrf_and_cap_stay_exact() {
         let mut a = app();
@@ -1815,6 +1860,86 @@ pub(super) fn closed_if_solid(_: &str, g: Geometry, _: bool) -> Result<Geometry,
     Ok(g)
 }
 
+/// MEASURED `bridge.gumball_extrude` (whole polysurface): an open polysurface of
+/// `faces` faces extrudes along `dir` as the exact `prism` of the whole shape when open,
+/// else as ONE solid -- the per-face exact prisms (`face` recipes, 1-based) folded by a
+/// balanced pairwise `UNION` tree, so curved faces stay analytic. A closed solid, or a
+/// planar face the direction lies in, is refused by name (pure_core plans both).
+fn polysurface_extrusion(
+    name: &str,
+    a: Value,
+    faces: u64,
+    dir: P3,
+    solid: bool,
+) -> Result<Value, String> {
+    use narwhal_pure_core::gumball_extrude as gx;
+    let len = dot(dir, dir).sqrt();
+    let closed = exact_airtight(&a)?;
+    let (vec, strategy) = gx::plan_polysurface_extrude(faces as usize, closed, solid, dir, len)
+        .map_err(|rc| match rc {
+            gx::ERR_CLOSED_SOLID => format!(
+                "{name}: extruding a closed solid as a whole polysurface is not supported -- \
+                 pick a face to push or pull"
+            ),
+            _ => format!("{name}: invalid Gumball polysurface extrusion (rc={rc})"),
+        })?;
+    for k in 0..faces as u32 {
+        if let Some(n) = exact_plane_normal(&a, k)? {
+            if gx::plan_face_extrude(gx::MODE_EXTRUDE_AXIS, dir, n, len) == Err(gx::ERR_IN_PLANE)
+            {
+                return Err(format!(
+                    "{name}: whole-polysurface extrusion refused: face {}: extrusion \
+                     direction lies in the face plane",
+                    k + 1
+                ));
+            }
+        }
+    }
+    if strategy == gx::STRATEGY_OPEN_POLYSURFACE_OPEN {
+        return Ok(json!({"kind": "prism", "a": a, "dir": vec, "both": false, "solid": false}));
+    }
+    let mut layer: Vec<Value> = (1..=faces)
+        .map(|k| {
+            json!({"kind": "prism", "a": {"kind": "face", "a": a, "index": k},
+                "dir": vec, "both": false, "solid": true})
+        })
+        .collect();
+    while layer.len() > 1 {
+        let mut it = layer.into_iter();
+        let mut next = Vec::new();
+        while let Some(x) = it.next() {
+            next.push(match it.next() {
+                Some(y) => json!({"kind": "boolean", "op": "UNION", "a": x, "b": y}),
+                None => x,
+            });
+        }
+        layer = next;
+    }
+    Ok(layer.remove(0))
+}
+
+/// Whether a recipe's exact shape is airtight (a closed solid).
+#[cfg(feature = "exact")]
+fn exact_airtight(a: &Value) -> Result<bool, String> {
+    let s = crate::exact::Source::Recipe(a.to_string());
+    Ok(inspect_brep(&crate::exact::brep_bytes(&s)?)?.airtight == 1)
+}
+#[cfg(not(feature = "exact"))]
+fn exact_airtight(_: &Value) -> Result<bool, String> {
+    Err("Gumball polysurface extrusion requires the exact geometry feature".into())
+}
+
+/// The plane normal of face `k` (0-based) of a recipe's exact shape (None: curved).
+#[cfg(feature = "exact")]
+fn exact_plane_normal(a: &Value, k: u32) -> Result<Option<P3>, String> {
+    let s = crate::exact::Source::Recipe(a.to_string());
+    Ok(crate::exact::face_plane(&s, k)?.map(|f| f[3]))
+}
+#[cfg(not(feature = "exact"))]
+fn exact_plane_normal(_: &Value, _: u32) -> Result<Option<P3>, String> {
+    Ok(None)
+}
+
 /// The exact recipe a Gumball extrude makes of one-face surface `name` along `dir` (the
 /// signed extrusion vector): as ExtrudeSrf, a planar region with one boundary through the
 /// `extrusion` recipe (a disc gives {CYLINDER:1, PLANE:2}); anything else -- holes, or a
@@ -1827,10 +1952,14 @@ pub(super) fn surface_extrusion(
 ) -> Result<Value, String> {
     let a = recipe_named(doc, name)?;
     if face_normal(&a).is_none() {
-        if exact_face_count(&a) != Some(1) {
-            return Err(format!(
-                "{name}: the Gumball extrudes curves and one-face surfaces only"
-            ));
+        match exact_face_count(&a) {
+            Some(1) => {}
+            Some(n) if n > 1 => return polysurface_extrusion(name, a, n, dir, solid),
+            _ => {
+                return Err(format!(
+                    "{name}: the Gumball extrudes curves and one-face surfaces only"
+                ))
+            }
         }
         return Ok(json!({"kind": "prism", "a": a, "dir": dir, "both": false, "solid": solid}));
     }
