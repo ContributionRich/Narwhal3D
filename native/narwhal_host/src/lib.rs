@@ -588,6 +588,11 @@ impl Scene {
         Ok(())
     }
 
+    /// Exact displays (and their facts) are made on a worker ([`Scene::tessellate_in_background`]).
+    pub fn exact_in_background(&self) -> bool {
+        self.exact_worker.is_some()
+    }
+
     /// Background exact displays are still being prepared.
     pub fn exact_busy(&self) -> bool {
         self.exact_worker.is_some() && self.exact.busy()
