@@ -7904,7 +7904,7 @@ impl App {
                     Some(o) => match &o.geometry {
                         Geometry::Curve(_) => true,
                         Geometry::Solid(_) => {
-                            effects_surfaces::is_planar_surface(doc, &o.id_string())
+                            effects_surfaces::is_one_face_surface(doc, &o.id_string())
                         }
                         _ => false,
                     },
@@ -8310,6 +8310,7 @@ impl App {
                 Geometry::Solid(_) => {
                     effects_surfaces::surface_extrusion(doc, &o.id_string(), v, !open)
                         .and_then(|r| exact_solid("extrusion", r))
+                        .and_then(|g| effects_surfaces::closed_if_solid("extrusion", g, !open))
                 }
                 _ => Err(format!(
                     "{}: extruding this kind of object is not implemented in the native host yet",
