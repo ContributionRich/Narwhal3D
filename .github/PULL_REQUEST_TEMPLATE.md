@@ -16,7 +16,7 @@ A focused draft with real completed work and an explicit unavailable host/platfo
 ## Checklist
 
 - [ ] The change targets the **native host only** (`native/narwhal_host` and the Rust crates under `native/`).
-- [ ] It adds **no new Python or Blender-host code** (changes to `narwhal3d/`, `blender_patches/` or Blender-backed `spike/` suites only remove code or keep an existing check passing).
+- [ ] It adds **no new Python** (changes to the remaining Python files only remove code or keep an existing check passing).
 - [ ] New behaviour has **Rust tests** (`cargo +1.95.0 test --manifest-path native/<crate>/Cargo.toml`).
 - [ ] **Mutation red/green:** I broke the behaviour on purpose, saw the new test fail, and restored it to green. What I broke:
 - [ ] **Geometry stays exact:** no curved surface becomes flat facets, and no tessellation is saved, measured or exported as the geometry (mesh commands excepted).
