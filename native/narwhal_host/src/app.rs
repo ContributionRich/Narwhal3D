@@ -971,6 +971,7 @@ pub const HOST_RUN_COMMANDS: [&str; 137] = [
     "CrvSeam",
     "JoinCopy",
     "FillMeshHoles",
+    "MergeCrv",
     "Radius",
     "Diameter",
     "Distribute",

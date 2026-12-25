@@ -1,7 +1,7 @@
 //! Curve tools the host runs itself: Points, Lines, EvaluatePt, CloseCrv, MatchCrvDir,
 //! InsertKnot, InsertControlPoint (#1290), InsertKink (#1209), RemoveKnot (#1208),
-//! ExtractSubCrv (#1206), DeleteSubCrv (#91), CrvSeam (#91), JoinCopy and Align (#94, in
-//! `align.rs`).
+//! ExtractSubCrv (#1206), DeleteSubCrv (#91), CrvSeam (#91), MergeCrv (#1211), JoinCopy and
+//! Align (#94, in `align.rs`).
 //!
 //! Ported from `narwhal3d/commands.py` (PointsCmd, LinesCmd, EvaluatePtCmd, CloseCrvCmd,
 //! MatchCrvDirCmd, InsertKnotCmd, JoinCopyCmd): the same prompts, options, defaults,
@@ -40,6 +40,7 @@ pub(super) enum Kind {
     CrvSeam,
     JoinCopy,
     FillMeshHoles,
+    MergeCrv,
     Radius,
     Diameter,
     Distribute,
@@ -65,6 +66,7 @@ const NAMES: [(&str, Kind); 17] = [
     ("CrvSeam", Kind::CrvSeam),
     ("JoinCopy", Kind::JoinCopy),
     ("FillMeshHoles", Kind::FillMeshHoles),
+    ("MergeCrv", Kind::MergeCrv),
     ("Radius", Kind::Radius),
     ("Diameter", Kind::Diameter),
     ("Distribute", Kind::Distribute),
@@ -122,6 +124,8 @@ pub(super) struct Running {
     evaluate: EvaluateOptions,
     /// FillMeshHoles `KeepOriginal`.
     keep_original: bool,
+    /// MergeCrv `DeleteInput`.
+    delete_input: bool,
     /// Dir's session.
     dir: Option<Box<super::dir::Session>>,
     /// CrvSeam: the closed curves being adjusted (empty: at the object step), and the
@@ -552,6 +556,7 @@ impl Kind {
             Kind::EvaluatePt => vec!["Label=Off".into()],
             Kind::FillMeshHoles => vec![format!("KeepOriginal={}", yn(r.keep_original))],
             Kind::Distribute if r.asking_spacing || r.dir_pick => Vec::new(),
+            Kind::MergeCrv => vec![format!("DeleteInput={}", yn(r.delete_input))],
             Kind::Dir => r.dir.as_ref().map(|d| d.options()).unwrap_or_default(),
             k if k.is_affine() => r.xf.as_ref().map(|s| s.options(k)).unwrap_or_default(),
             Kind::Align => align::options(r.first.is_some(), r.align_mode, r.align_world),
@@ -648,6 +653,8 @@ impl Kind {
             Kind::JoinCopy => "Select objects to join:",
             // NEW (OURS prompt, #1225).
             Kind::FillMeshHoles => "Select meshes to fill:",
+            // NEW (OURS prompt, #1211).
+            Kind::MergeCrv => "Select two curves to merge:",
             Kind::Radius | Kind::Diameter if r.select_curve && r.limit.is_none() => "Select curve:",
             Kind::Radius => "Select point on curve for radius measurement. Press Enter when done:",
             Kind::Diameter => {
@@ -778,6 +785,7 @@ impl App {
             dir_pick: false,
             evaluate: self.evaluate_options,
             keep_original: false,
+            delete_input: true,
             dir: (kind == Kind::Dir).then(Box::default),
             seams: Vec::new(),
             seam_last: 0,
@@ -798,6 +806,7 @@ impl App {
             Kind::FillMeshHoles if !ids.is_empty() => {
                 return Some(self.fill_mesh_holes(&ids, false))
             }
+            Kind::MergeCrv if ids.len() == 2 => return Some(self.merge_curves(&ids, true)),
             k if k.picks_on_curve() && !ids.is_empty() => r.first = Some(ids[0]),
             Kind::ExtractSubCrv | Kind::DeleteSubCrv if !ids.is_empty() => {
                 self.crv_tool = Some(r);
@@ -1105,6 +1114,10 @@ impl App {
                 let keep = r.keep_original;
                 self.fill_mesh_holes(&ids, keep)
             }
+            Kind::MergeCrv => {
+                let delete_input = r.delete_input;
+                self.merge_curves(&ids, delete_input)
+            }
             Kind::MatchCrvDir if r.first.is_none() => {
                 r.first = Some(ids[0]);
                 self.scene.selected.clear();
@@ -1294,6 +1307,16 @@ impl App {
                     Some(b) => r.keep_original = b,
                     None => {
                         return self.curve_tool_say("KeepOriginal must be Yes or No".into(), false)
+                    }
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::MergeCrv, "DeleteInput") => {
+                match yes(value, r.delete_input) {
+                    Some(b) => r.delete_input = b,
+                    None => {
+                        return self.curve_tool_say("DeleteInput must be Yes or No".into(), false)
                     }
                 }
                 self.ask_curve_tool();
@@ -2769,6 +2792,63 @@ impl App {
         )
     }
 
+    /// MergeCrv (#1211): two curves that meet with one tangent as one curve
+    /// (`narwhal_pure_core::merge_curves`) on the first curve's layer, in place of them
+    /// unless `delete_input` is off, as ONE Undo record.
+    fn merge_curves(&mut self, ids: &[hd::Id], delete_input: bool) -> Changed {
+        let merged = self.merged_curve(ids).and_then(|c| {
+            let names: Vec<String> = ids.iter().filter_map(|i| self.display_name(*i)).collect();
+            let remove: &[String] = if delete_input { &names } else { &[] };
+            self.add_curve_exact("MergeCrv", remove, c, self.layer_id_of(ids[0]))
+        });
+        match merged {
+            Ok(name) => {
+                let kept = if delete_input { "" } else { "; inputs kept" };
+                self.curve_tool_end(format!("MergeCrv: merged 2 curves into {name}{kept}"), true)
+            }
+            Err(e) => self.curve_tool_end(format!("MergeCrv: {e}; nothing changed"), false),
+        }
+    }
+
+    fn merged_curve(&self, ids: &[hd::Id]) -> Result<NurbsCurve, String> {
+        use narwhal_pure_core::merge_curves::{merge, Curve, Refused};
+        let shown = narwhal_pure_core::coords_message::py_format_g;
+        let [a, b] = ids else {
+            return Err("select two curves".into());
+        };
+        if a == b {
+            return Err("select two different curves".into());
+        }
+        let read = |id: &hd::Id| match self.geometry_of(*id) {
+            Some(Geometry::Curve(c)) => Ok(Curve {
+                order: c.order,
+                knots: c.knots,
+                cvs: c.cvs,
+                rational: c.rational,
+            }),
+            _ => Err(format!("'{}' is not a curve", self.label_of(*id))),
+        };
+        let c = merge(&read(a)?, &read(b)?).map_err(|e| match e {
+            Refused::Invalid => "a curve has invalid data".to_string(),
+            Refused::Closed => "a closed curve has no end to merge at".to_string(),
+            Refused::Apart(d) => {
+                format!(
+                    "the curves do not meet; their nearest ends are {} apart",
+                    shown(d)
+                )
+            }
+            Refused::Corner(d) => {
+                format!("the curves meet at a corner of {} degrees", shown(d))
+            }
+        })?;
+        Ok(NurbsCurve {
+            order: c.order,
+            knots: c.knots,
+            cvs: c.cvs,
+            rational: c.rational,
+        })
+    }
+
     /// JoinCopy (Python JoinCopyCmd): Join, keeping the inputs.
     fn join_copy(&mut self, ids: &[hd::Id]) -> Changed {
         let names: Vec<String> = ids.iter().filter_map(|id| self.display_name(*id)).collect();
@@ -4029,5 +4109,115 @@ mod tests {
             &a,
             "Distribute: requires at least 3 objects (groups count as one; got 2)"
         ));
+    }
+
+    /// MergeCrv (#1211): two lines in one direction become one line, in one Undo step.
+    #[test]
+    fn merge_crv_makes_one_line_and_one_undo_restores_both() {
+        assert!(
+            hd::opennurbs_available(),
+            "this test needs the openNURBS document and must not skip"
+        );
+        let mut a = app();
+        typed(&mut a, "Line\n0,0,0\n3,4,0\nLine\n9,12,0\n3,4,0\n");
+        let before = [curve(&a, 0), curve(&a, 1)];
+        a.scene.selected.clear();
+        let ids: Vec<String> = a.scene.doc.objects.iter().map(|o| o.id_string()).collect();
+        typed(&mut a, "MergeCrv\n");
+        assert!(said(&a, "Select two curves to merge ( DeleteInput=Yes ):"));
+        typed(&mut a, &format!("{} {}\n", ids[0], ids[1]));
+        assert_eq!(a.scene.doc.objects.len(), 1, "{:?}", a.hud.cmd.transcript());
+        let c = curve(&a, 0);
+        assert_eq!(
+            c.cvs,
+            [0., 0., 0., 1., 9., 12., 0., 1.],
+            "from the first line's start"
+        );
+        assert_eq!(c.knots[1] - c.knots[0], 15.0);
+        assert!(a.crv_tool.is_none());
+        typed(&mut a, "Undo\n");
+        assert_eq!([curve(&a, 0), curve(&a, 1)], before);
+    }
+
+    /// Two selected arcs of one circle become one arc of it; with DeleteInput=No the inputs
+    /// stay. The new curve is on the first input's layer.
+    #[test]
+    fn merge_crv_makes_one_arc_and_can_keep_the_inputs() {
+        let mut a = app();
+        a.ensure_authority().unwrap();
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        let on = |x: f64, y: f64| [5.0 * x, 5.0 * y, 2.0];
+        for p in [
+            [on(1., 0.), on(half, half), on(0., 1.)],
+            [on(0., 1.), on(-half, half), on(-1., 0.)],
+        ] {
+            let c = crate::geom::arc3(p[0], p[1], p[2]).unwrap();
+            a.history.add(&mut a.scene.doc, Geometry::Curve(c)).unwrap();
+        }
+        a.scene.rebuild();
+        a.scene.selected.clear();
+        let ids: Vec<String> = a.scene.doc.objects.iter().map(|o| o.id_string()).collect();
+        // Another layer is current when the arcs are merged.
+        let authority = a.history.authority.as_mut().unwrap();
+        let other = hd::Layer {
+            id: hd::Id::new_random(),
+            name: "Other".into(),
+            ..authority.doc.layers()[0].clone()
+        };
+        let other = authority.step("Layer", |t| t.add_layer(other)).unwrap();
+        authority.set_current_layer(other).unwrap();
+        typed(&mut a, "MergeCrv\nDeleteInput=No\n");
+        typed(&mut a, &format!("{} {}\n", ids[0], ids[1]));
+        assert_eq!(a.scene.doc.objects.len(), 3, "{:?}", a.hud.cmd.transcript());
+        assert!(said(&a, "MergeCrv: merged 2 curves into "));
+        let c = curve(&a, 2);
+        assert_eq!((c.order, c.cvs.len() / 4), (3, 5));
+        let n = nurbs(&c).unwrap();
+        let (t0, t1) = n.domain();
+        for i in 0..=100 {
+            let p = n.point(t0 + (t1 - t0) * f64::from(i) / 100.0);
+            assert!((p[0].hypot(p[1]) - 5.0).abs() < 1e-9 && (p[2] - 2.0).abs() < 1e-9);
+            assert!(p[1] > -1e-9, "the upper half: {p:?}");
+        }
+        assert!(dist(n.point(t0), on(1., 0.)) < 1e-9 && dist(n.point(t1), on(-1., 0.)) < 1e-9);
+        let layers: Vec<_> = (0..3)
+            .map(|k| a.layer_id_of(hd::Id(a.scene.doc.objects[k].id)))
+            .collect();
+        assert_eq!(layers[2], layers[0]);
+        assert_ne!(layers[2], Some(other));
+        // Selected first, it runs at once and replaces them.
+        typed(&mut a, "Undo\n");
+        a.scene.selected = vec![0, 1];
+        typed(&mut a, "MergeCrv\n");
+        assert_eq!(a.scene.doc.objects.len(), 1, "{:?}", a.hud.cmd.transcript());
+        assert!(a.crv_tool.is_none());
+    }
+
+    #[test]
+    fn merge_crv_refuses_corners_gaps_and_other_objects() {
+        let mut a = app();
+        typed(
+            &mut a,
+            "Line\n0,0,0\n3,0,0\nLine\n3,0,0\n3,5,0\nLine\n4,0,0\n9,0,0\nPoint\n3,0,0\n",
+        );
+        let ids: Vec<String> = a.scene.doc.objects.iter().map(|o| o.id_string()).collect();
+        for (pick, message) in [
+            (vec![0, 1], "the curves meet at a corner of 90 degrees"),
+            (vec![0, 2], "their nearest ends are 1 apart"),
+            (vec![0, 3], "is not a curve"),
+            (vec![0], "select two curves"),
+            (vec![0, 0], "select two different curves"),
+            (vec![0, 1, 2], "select two curves"),
+        ] {
+            a.scene.selected.clear();
+            let names: Vec<&str> = pick.iter().map(|k| ids[*k].as_str()).collect();
+            let seen = a.hud.cmd.transcript().len();
+            typed(&mut a, &format!("MergeCrv\n{}\n", names.join(" ")));
+            let t = a.hud.cmd.transcript()[seen..].join("\n");
+            assert!(t.contains(message), "{pick:?}: {t}");
+            assert!(t.contains("nothing changed"), "{pick:?}: {t}");
+            assert_eq!(a.scene.doc.objects.len(), 4);
+            assert!(a.crv_tool.is_none());
+        }
     }
 }
