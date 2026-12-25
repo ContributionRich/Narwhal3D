@@ -10433,7 +10433,7 @@
         ]
       },
       "issue": 663,
-      "note": "CPython-free owned C v1 facade (open/retain/records/write_copy/close) and SDK-only core (#663); CPython read/write/capsule_release in mirror.cpp route to the same core, while Python loader/mirror_job and live-document authority remain pending."
+      "note": "CPython-free owned C v1 facade (open/retain/records/write_copy/close) and SDK-only core (#663); CPython read/write/capsule_release in mirror.cpp route to the same core, while Python loader/mirror_job and live-document authority remain pending. Blender-out: the three application_core shadow_job_queue.rs tests that ran the converter supervisor over mirror_job.py were retired with it (native save is the default and supersedes the save shadow); the queue's ABI/outcome tests remain."
     },
     {
       "id": "historical-table-reference-admission",
@@ -13933,6 +13933,106 @@
         ]
       },
       "issue": null
+    },
+    {
+      "id": "observer-lifetime-lifetime-fixture",
+      "python_file": "native/document_observer/lifetime_fixture.py",
+      "symbols": [
+        "bootstrap",
+        "make_file",
+        "target_object",
+        "admitted_observer"
+      ],
+      "bytes": 10663,
+      "original_sha256": "b4881e767daa32f9ca065a30753e5e2836127a5e2023a00798319777b07ba76e",
+      "original_git_ref": "bf66cd695",
+      "native_adapter": null,
+      "native_replacement": "native/document_observer/tests/tests/native_master_lifetime.rs",
+      "status": "retired",
+      "reachable": "none: host-removed with the Blender host. The interpreter lease/GIL-drain/unload checks had no subject once the loader (narwhal3d/native_document_observer.py), kernel, bridge and model were deleted; the exactness assertions (closed-form Boolean volume 480+6*pi, analytic PLANE+CYLINDER faces, airtight) are kept against the native host document through save/reopen, moves, Undo/Redo, copies and a BinTools round trip. The Rust lifetime qualifier (tests/src/lifetime.rs, observer-qualify-lifetime, lifetime_sdk_mutations) that only ran these suites was removed with them.",
+      "evidence": {
+        "tests": [
+          "native/document_observer/tests/tests/native_master_lifetime.rs"
+        ],
+        "mutants": [
+          "native/host_document/src/lib.rs duplicate_object given `copy.master = None;`: exact_master_survives_document_lifetime RED (object keeps its exact master), restored GREEN",
+          "native/host_document/src/lib.rs transformed_object keeping the unmoved master (`let moved = master.clone();`): exact_master_survives_document_lifetime RED (the moves really moved the master), restored GREEN"
+        ]
+      },
+      "issue": 338
+    },
+    {
+      "id": "observer-lifetime-test-master-lifetime",
+      "python_file": "native/document_observer/test_master_lifetime.py",
+      "symbols": [
+        "check",
+        "exact"
+      ],
+      "bytes": 11398,
+      "original_sha256": "f15fbbe4f7e8202246d223f0c2a1eb74aaeb08d6df5d083f87b7bf2fb97a3d02",
+      "original_git_ref": "bf66cd695",
+      "native_adapter": null,
+      "native_replacement": "native/document_observer/tests/tests/native_master_lifetime.rs",
+      "status": "retired",
+      "reachable": "none: host-removed with the Blender host. The interpreter lease/GIL-drain/unload checks had no subject once the loader (narwhal3d/native_document_observer.py), kernel, bridge and model were deleted; the exactness assertions (closed-form Boolean volume 480+6*pi, analytic PLANE+CYLINDER faces, airtight) are kept against the native host document through save/reopen, moves, Undo/Redo, copies and a BinTools round trip. The Rust lifetime qualifier (tests/src/lifetime.rs, observer-qualify-lifetime, lifetime_sdk_mutations) that only ran these suites was removed with them.",
+      "evidence": {
+        "tests": [
+          "native/document_observer/tests/tests/native_master_lifetime.rs"
+        ],
+        "mutants": [
+          "native/host_document/src/lib.rs duplicate_object given `copy.master = None;`: exact_master_survives_document_lifetime RED (object keeps its exact master), restored GREEN",
+          "native/host_document/src/lib.rs transformed_object keeping the unmoved master (`let moved = master.clone();`): exact_master_survives_document_lifetime RED (the moves really moved the master), restored GREEN"
+        ]
+      },
+      "issue": 338
+    },
+    {
+      "id": "observer-lifetime-test-master-lifetime-product",
+      "python_file": "native/document_observer/test_master_lifetime_product.py",
+      "symbols": [
+        "check"
+      ],
+      "bytes": 9581,
+      "original_sha256": "e226451077da01458bb6ea1766a5c3d58b46fac4d6f86ee4801b3f98f3d2c172",
+      "original_git_ref": "bf66cd695",
+      "native_adapter": null,
+      "native_replacement": "native/document_observer/tests/tests/native_master_lifetime.rs",
+      "status": "retired",
+      "reachable": "none: host-removed with the Blender host. The interpreter lease/GIL-drain/unload checks had no subject once the loader (narwhal3d/native_document_observer.py), kernel, bridge and model were deleted; the exactness assertions (closed-form Boolean volume 480+6*pi, analytic PLANE+CYLINDER faces, airtight) are kept against the native host document through save/reopen, moves, Undo/Redo, copies and a BinTools round trip. The Rust lifetime qualifier (tests/src/lifetime.rs, observer-qualify-lifetime, lifetime_sdk_mutations) that only ran these suites was removed with them.",
+      "evidence": {
+        "tests": [
+          "native/document_observer/tests/tests/native_master_lifetime.rs"
+        ],
+        "mutants": [
+          "native/host_document/src/lib.rs duplicate_object given `copy.master = None;`: exact_master_survives_document_lifetime RED (object keeps its exact master), restored GREEN",
+          "native/host_document/src/lib.rs transformed_object keeping the unmoved master (`let moved = master.clone();`): exact_master_survives_document_lifetime RED (the moves really moved the master), restored GREEN"
+        ]
+      },
+      "issue": 338
+    },
+    {
+      "id": "observer-lifetime-test-master-lifetime-admission",
+      "python_file": "native/document_observer/test_master_lifetime_admission.py",
+      "symbols": [
+        "check"
+      ],
+      "bytes": 4852,
+      "original_sha256": "766f0d1177d307b6d8e7175d08636e602eee7eb95271572217425ccea154e73f",
+      "original_git_ref": "bf66cd695",
+      "native_adapter": null,
+      "native_replacement": "native/document_observer/tests/tests/native_master_lifetime.rs",
+      "status": "retired",
+      "reachable": "none: host-removed with the Blender host. The interpreter lease/GIL-drain/unload checks had no subject once the loader (narwhal3d/native_document_observer.py), kernel, bridge and model were deleted; the exactness assertions (closed-form Boolean volume 480+6*pi, analytic PLANE+CYLINDER faces, airtight) are kept against the native host document through save/reopen, moves, Undo/Redo, copies and a BinTools round trip. The Rust lifetime qualifier (tests/src/lifetime.rs, observer-qualify-lifetime, lifetime_sdk_mutations) that only ran these suites was removed with them.",
+      "evidence": {
+        "tests": [
+          "native/document_observer/tests/tests/native_master_lifetime.rs"
+        ],
+        "mutants": [
+          "native/host_document/src/lib.rs duplicate_object given `copy.master = None;`: exact_master_survives_document_lifetime RED (object keeps its exact master), restored GREEN",
+          "native/host_document/src/lib.rs transformed_object keeping the unmoved master (`let moved = master.clone();`): exact_master_survives_document_lifetime RED (the moves really moved the master), restored GREEN"
+        ]
+      },
+      "issue": 338
     }
   ],
   "host_removal": {
