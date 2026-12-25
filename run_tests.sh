@@ -563,14 +563,8 @@ if command -v cargo >/dev/null 2>&1; then
             LD_LIBRARY_PATH="$OCCT_LIBS" cargo +1.95.0 test --manifest-path native/application_core/Cargo.toml \
             --target-dir "$PRECLOSE_TEST_DIR/application-step" --offline --locked \
             --test step_export_job -- --ignored
-        run "Rust geometry-core exact Join SDK admission" env \
-            NARWHAL_GEOMETRY_CORE="$ROOT/native/geometry_core/target/release/libnarwhal_geometry_core.so" \
-            LD_LIBRARY_PATH="$OCCT_LIBS" "$PYTHON" -B -c \
-            "import sys,json; sys.path.insert(0, \"spike\"); from test_join_surfaces import run_admission_probe; print(json.dumps(run_admission_probe()))"
-        run "Rust geometry-core exact Cap SDK admission" env \
-            NARWHAL_GEOMETRY_CORE="$ROOT/native/geometry_core/target/release/libnarwhal_geometry_core.so" \
-            LD_LIBRARY_PATH="$OCCT_LIBS" "$PYTHON" -B -c \
-            "import sys; sys.path.insert(0, \"spike\"); from test_cap_surfaces import run_admission_probe; assert run_admission_probe()"
+        # The exact Join/Cap SDK admission probes ran deleted Blender-host Python suites; they
+        # were retired with the host (gate 51). Join/Cap exactness stays in the Rust geometry tests.
         run "Rust geometry-core smooth six-edge cap (reference parity)" env \
             NARWHAL_OCCT_SOURCE_DIR="$OCCT_SOURCE" NARWHAL_OCCT_LIB_DIR="$OCCT_LIBS" \
             LD_LIBRARY_PATH="$OCCT_LIBS" cargo +1.95.0 test --release --locked --offline \
