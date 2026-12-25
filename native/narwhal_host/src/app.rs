@@ -76,6 +76,7 @@ mod session_prompt;
 mod setcmds;
 #[cfg(test)]
 mod snap_cache_tests;
+mod solid_cmds;
 mod status_menus;
 mod tracecmd;
 mod viewcmds;
@@ -669,6 +670,10 @@ fn by_name_command(word: &str) -> Option<(narwhal_command_core::engine::CommandI
             narwhal_command_core::engine::CommandId::MakeNonPeriodic,
             "MakeNonPeriodic",
         ),
+        (
+            narwhal_command_core::engine::CommandId::BooleanSplit,
+            "BooleanSplit",
+        ),
     ]
     .into_iter()
     .find(|(_, n)| bare.eq_ignore_ascii_case(n))
@@ -1062,8 +1067,10 @@ pub const HOST_CHROME_KEYS: [&str; 32] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh, Untrim) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 141] = [
+pub const HOST_DISPATCH_KEYS: [&str; 142] = [
     "explode",
+    // BooleanSplit, started by name (catalog::HOST_ONLY).
+    "booleansplit",
     // #1287: ConvertToSingleSpans, started by name (catalog::HOST_ONLY).
     "converttosinglespans",
     // Surface > Plane Through Points and Transform > Distribute: ui_core adds these

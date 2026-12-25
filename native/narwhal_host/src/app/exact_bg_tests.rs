@@ -201,6 +201,24 @@ fn gumball(a: &mut App, k: f64) -> Go {
     Go::Gumball([0.0, 0.0, 2.0 + k])
 }
 
+fn boolean_split(a: &mut App, k: f64) -> Go {
+    let b = box_of(a, k);
+    let c = solid(
+        a,
+        r#"{"kind":"cylinder","radius":2,"height":10,"xform":[1,0,0,5,0,1,0,4,0,0,1,-3,0,0,0,1]}"#,
+    );
+    let Effect::Surface(mut r) = surface(
+        CommandId::BooleanSplit,
+        vec![b],
+        0.0,
+        sc::SURFACE_DELETE_INPUT,
+    ) else {
+        unreachable!()
+    };
+    r.sections = vec![c];
+    Go::Effect(Effect::Surface(r))
+}
+
 fn ready(background: bool, setup: Setup, k: f64) -> (App, Option<Go>) {
     let mut a = app();
     a.background_exact = background;
@@ -309,6 +327,10 @@ fn a_live_extrude_runs_on_its_worker() {
 #[test]
 fn a_live_extrudecrv_runs_on_its_worker() {
     same_as_synchronous(extrude_crv, 2.5);
+}
+#[test]
+fn a_live_boolean_split_runs_on_its_worker() {
+    same_as_synchronous(boolean_split, 3.0);
 }
 #[test]
 fn a_live_gumball_extrude_runs_on_its_worker() {

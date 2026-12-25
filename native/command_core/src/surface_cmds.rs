@@ -53,7 +53,7 @@ pub const FACE_PICK: &str = "\u{1}face ";
 pub const EDGE_PICK: &str = "\u{1}edge ";
 
 /// Every surface command this module runs, in the brief's order.
-pub const COMMANDS: [CommandId; 15] = [
+pub const COMMANDS: [CommandId; 16] = [
     CommandId::PlanarSrf,
     CommandId::EdgeSrf,
     CommandId::Cap,
@@ -69,6 +69,7 @@ pub const COMMANDS: [CommandId; 15] = [
     CommandId::MoveFace,
     CommandId::MoveEdge,
     CommandId::Sweep2,
+    CommandId::BooleanSplit,
 ];
 
 pub fn is_surface(c: CommandId) -> bool {
@@ -147,6 +148,7 @@ pub fn effect_kind(c: CommandId) -> EffectKind {
         CommandId::MoveFace => EffectKind::MoveFace,
         CommandId::MoveEdge => EffectKind::MoveEdge,
         CommandId::Sweep2 => EffectKind::CreateSweep2,
+        CommandId::BooleanSplit => EffectKind::BooleanSplit,
         _ => EffectKind::OffsetSrf,
     }
 }
@@ -412,6 +414,16 @@ pub fn descriptor(c: CommandId) -> Arc<Descriptor> {
                 ))
                 .clone()
             }),
+            // OURS: two selection sets (the objects to split, then the cutters; the two
+            // may be the same objects) and DeleteInput, as the other Booleans here.
+            build(
+                "BooleanSplit",
+                &[
+                    ("Select surfaces or polysurfaces to split:", ObjectsMulti),
+                    ("Select cutting surfaces or polysurfaces:", ObjectsMulti),
+                ],
+                vec![toggle("DeleteInput", true)],
+            ),
         ]
     });
     let i = COMMANDS.iter().position(|x| *x == c).unwrap_or(0);
@@ -583,6 +595,14 @@ pub fn payload(
             r.flags |= bit("MaintainHeight", SURFACE_MAINTAIN_HEIGHT)
                 | bit("RefitRails", SURFACE_REFIT_RAILS);
         }
+        CommandId::BooleanSplit => {
+            r.sections = names_at(protocol, 1);
+            if r.sections.is_empty() {
+                return Err(
+                    "BooleanSplit: no cutting object was selected -- nothing changed".into(),
+                );
+            }
+        }
         CommandId::MoveFace | CommandId::MoveEdge => {
             // `faces`: the picked part id (a viewport pick); else `picks[0]` is the typed
             // point on the part. The last two picks are "from" and "to".
@@ -662,6 +682,7 @@ pub fn applied_message(r: &SurfaceRequest, text: &str) -> Option<String> {
         CommandId::MoveFace => format!("Moved face {text}"),
         CommandId::MoveEdge => format!("Moved edge {text}"),
         CommandId::Cap => format!("Capped: {text}"),
+        CommandId::BooleanSplit => format!("Split into {text}"),
         // MEASURED `_DupEdgesBase.execute`: the host APPLIES the curve count.
         CommandId::DupEdge | CommandId::DupBorder => format!(
             "Duplicate {} -- {text} curve(s) from the selection",

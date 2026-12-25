@@ -165,6 +165,9 @@ pub enum CommandId {
     MeshSphere = 94,
     /// #1207: a periodic curve as a clamped curve of the same shape.
     MakeNonPeriodic = 95,
+    /// OURS: the exact pieces of solids split by cutters (their difference and their
+    /// common part, each separated into solids).
+    BooleanSplit = 96,
 }
 
 impl CommandId {
@@ -260,6 +263,7 @@ impl CommandId {
             92 => Some(Self::Extrude),
             94 => Some(Self::MeshSphere),
             95 => Some(Self::MakeNonPeriodic),
+            96 => Some(Self::BooleanSplit),
             _ => None,
         }
     }
@@ -978,7 +982,8 @@ impl CommandId {
             | Self::DupBorder
             | Self::MoveFace
             | Self::MoveEdge
-            | Self::Sweep2) => surface_cmds::descriptor(c),
+            | Self::Sweep2
+            | Self::BooleanSplit) => surface_cmds::descriptor(c),
             c @ (Self::Curve
             | Self::CurveThroughPt
             | Self::CurveThroughPolyline
@@ -1516,6 +1521,9 @@ pub enum EffectKind {
     /// `nc_session_effect_curve` the clamped curve for each; the one point is
     /// `[converted, unchanged, delete input]`. APPLIED text = how many curves were added.
     MakeNonPeriodic = 91,
+    /// BooleanSplit (OURS): `nc_session_effect_names` gives the objects to split then the
+    /// cutters (`SurfaceRequest::sections`); APPLIED text = the pieces made.
+    BooleanSplit = 92,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -3285,7 +3293,8 @@ impl Session {
                         | CommandId::DupBorder
                         | CommandId::MoveFace
                         | CommandId::MoveEdge
-                        | CommandId::Sweep2),
+                        | CommandId::Sweep2
+                        | CommandId::BooleanSplit),
                     ) => {
                         match surface_cmds::payload(c, &self.surface, &self.protocol, self.cplane.z)
                         {

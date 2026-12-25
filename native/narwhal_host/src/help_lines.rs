@@ -16,6 +16,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("BlendCrv", "Blend two curve ends with Position/Tangency/Curvature/G3/G4 continuity."),
     ("BooleanDifference", "Subtract solids from others. Select what to subtract FROM, press Enter, then what to subtract WITH, press Enter."),
     ("BooleanIntersection", "Keep only the overlap of solids. Select the first set, press Enter, then the second set, press Enter."),
+    ("BooleanSplit", "Split solids exactly by cutting solids: the parts outside and inside the cutters become separate solids."),
     ("BooleanUnion", "Combine solids into one. Select the objects and press Enter."),
     ("BoundingBox", "Create and report bounding boxes for selected objects."),
     ("Box", "Draw a box. Two base corners then height."),
