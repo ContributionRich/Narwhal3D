@@ -477,6 +477,7 @@ extern "C" {
  * nc_session_effect_curve = the clamped curve for each, point[] = {converted, unchanged,
  * delete input}. APPLIED: revision > effect_revision, text = how many curves were added. */
 #define NC_COMMAND_MAKE_NON_PERIODIC 95u
+#define NC_COMMAND_MESH_BOX 97u /* #1222: quad mesh box from a base rectangle, height and X/Y/Z face counts */
 #define NC_EFFECT_MAKE_NON_PERIODIC 91u
 
 /* CrvDeviation: role 0/1 select first/second curve (option SubCrv), role 2 host feeds
@@ -500,6 +501,10 @@ extern "C" {
  * {radius, vertical_count, around_count}}; point[] = center.
  * APPLIED: revision > effect_revision, text = created display name. */
 #define NC_EFFECT_CREATE_MESH_SPHERE 90u
+/* MeshBox (#1222): nc_session_effect_points gives {corner, x, y, z, size, counts};
+ * point[] = corner.
+ * APPLIED: revision > effect_revision, text = created display name. */
+#define NC_EFFECT_CREATE_MESH_BOX 93u
 
 #define NC_POLYGON_FLAG_INSCRIBED 1u
 #define NC_POLYGON_FLAG_EDGE 2u

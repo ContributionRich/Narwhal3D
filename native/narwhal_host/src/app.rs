@@ -4264,6 +4264,30 @@ impl App {
                 crate::exact::tessellate("cylinder", &s, 1.0)?;
                 label(Geometry::Solid(s), h, doc, "Cylinder")
             }
+            Effect::MeshBox(r) => {
+                // The display geometry holds triangles only, so the quads are
+                // handed to the document as the object's own archive.
+                let mesh = r.mesh()?;
+                let archive = narwhal_host_document::build::mesh(&mesh.vertices, &mesh.faces)
+                    .map_err(|e| e.message().to_string())?;
+                if let Some(a) = h.authority.as_mut() {
+                    a.pending_archives = vec![archive].into();
+                }
+                let triangles = mesh.triangles();
+                let made = label(
+                    Geometry::Mesh {
+                        vertices: mesh.vertices,
+                        triangles,
+                    },
+                    h,
+                    doc,
+                    "MeshBox",
+                );
+                if let Some(a) = h.authority.as_mut() {
+                    a.pending_archives.clear();
+                }
+                made
+            }
             Effect::MeshSphere(r) => {
                 // #1223: the exact closed mesh (shared vertices on the typed
                 // sphere), stored as the document's triangle mesh.
@@ -8829,6 +8853,46 @@ pub(crate) mod tests {
         );
         a.key(Key::Y, CTRL, "y");
         assert_eq!(a.scene.doc.objects.len(), 2, "same Redo history");
+    }
+
+    /// MeshBox (#1222): typed corners, height and counts create one quad mesh
+    /// object in one Undo step, saved with its quads.
+    #[cfg(has_opennurbs)]
+    #[test]
+    fn mesh_box_typed_flow_creates_a_quad_mesh() {
+        let mut a = app();
+        typed(&mut a, "MeshBox\n0,0,0\n2,3,0\n4\n2\n3\n4\n");
+        assert_eq!(a.scene.doc.objects.len(), 1, "{}", last(&a));
+        assert_eq!(last(&a), "Created MeshBox1");
+        let mesh = narwhal_pure_core::mesh_box::mesh_box(
+            [0.0; 3],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [2.0, 3.0, 4.0],
+            [2, 3, 4],
+        )
+        .unwrap();
+        // The saved object holds the 52 quads, not 104 triangles.
+        let quads = narwhal_host_document::build::mesh(&mesh.vertices, &mesh.faces).unwrap();
+        let id = narwhal_host_document::Id(a.scene.doc.objects[0].id);
+        let authority = a.history.authority.as_ref().expect("a document");
+        assert_eq!(authority.doc.geometry_archive(id).unwrap(), quads);
+        match &a.scene.doc.objects[0].geometry {
+            Geometry::Mesh {
+                vertices,
+                triangles,
+            } => {
+                assert_eq!(vertices.len(), 54);
+                assert_eq!(triangles.len(), 104);
+            }
+            other => panic!("expected a mesh object, got {other:?}"),
+        }
+        typed(&mut a, "Undo\n");
+        assert!(a.scene.doc.objects.is_empty(), "one Undo removes it");
+        typed(&mut a, "MeshBox\n0,0,0\n2,3,0\n4\n0\n3\n4\n");
+        assert!(a.scene.doc.objects.is_empty(), "count 0 creates nothing");
+        assert!(last(&a).contains("X count"), "{}", last(&a));
     }
 
     /// MeshSphere (#1223): typed centre/radius/counts create one closed mesh
