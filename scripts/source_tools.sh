@@ -17,7 +17,11 @@ KEY=${PIN%% *}
 TARGET="$CACHE/targets/$KEY"
 if [[ ! -x "$TARGET/release/narwhal-source-tools" ]]; then
   BUILD=(cargo +1.95.0 build --manifest-path "$CRATE/Cargo.toml" --target-dir "$TARGET" --release --locked --offline -j 2)
-  if systemd-run --user --scope -p MemoryMax=3G -p MemorySwapMax=0 -p CPUQuota=200% true >/dev/null 2>&1; then
+  if [[ "$(uname -s)" == Darwin ]]; then
+    # No systemd user scope and no meaningful address-space ulimit on macOS;
+    # the reviewed CLI build runs directly, still offline and locked.
+    "${BUILD[@]}" >&2
+  elif systemd-run --user --scope -p MemoryMax=3G -p MemorySwapMax=0 -p CPUQuota=200% true >/dev/null 2>&1; then
     systemd-run --user --scope -p MemoryMax=3G -p MemorySwapMax=0 -p CPUQuota=200% "${BUILD[@]}" >&2
   else
     (ulimit -v 3145728; "${BUILD[@]}") >&2

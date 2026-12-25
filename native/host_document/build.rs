@@ -42,7 +42,8 @@ fn main() {
 }
 
 /// Links native/geometry_core (exact OCCT transform and master summaries) through its C ABI
-/// when NARWHAL_GEOMETRY_CORE_DIR names the directory holding libnarwhal_geometry_core.so,
+/// when NARWHAL_GEOMETRY_CORE_DIR names the directory holding
+/// libnarwhal_geometry_core.so (or .dylib on macOS),
 /// or else when NARWHAL_GEOMETRY_CORE_LIBRARY (what host_scene requires) names the library
 /// itself. MEASURED (0.5.0 Windows/macOS): the cross builds set only the LIBRARY variable,
 /// so this crate silently built without the kernel and every exact operation failed.
