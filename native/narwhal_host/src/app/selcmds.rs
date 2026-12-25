@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The prompted and measured selection commands (#1303): SelName, SelID, SelGroup,
 //! SelKey, SelValue, SelKeyValue, SelLayer, SelDup, SelBadObjects, SelNonManifold,
-//! SelShortCrv and SelSmall.
+//! SelShortCrv and SelSmall, and FindText (#1227), which looks for a typed text.
 //!
 //! The rules, prompts, refusals and report lines are command_core's `selection` (the
 //! same policy today's `_NativeSelectCmd` family calls); this module only asks the
@@ -23,6 +23,7 @@
 //!   `has_non_manifold_edge`). A shape with no readable exact form is named unreadable.
 use super::{App, Changed};
 use crate::document::Geometry;
+use narwhal_command_core::find_text::{FindStep, FindText};
 use narwhal_command_core::protocol::{Context, Descriptor, Next, Protocol, StepKind};
 use narwhal_command_core::selection::{self as sel, ObjectFacts, Threshold, ThresholdStep};
 use narwhal_host_document as hd;
@@ -33,9 +34,11 @@ pub(super) struct Running {
     command: u32,
     proto: Option<Protocol>,
     threshold: Threshold,
+    /// FindText's options.
+    find: FindText,
 }
 
-const COMMANDS: [(&str, u32, &[&str]); 12] = [
+const COMMANDS: [(&str, u32, &[&str]); 13] = [
     ("SelName", sel::SELECT_NAME, &["Object name:"]),
     ("SelID", sel::SELECT_ID, &["Object ID:"]),
     ("SelGroup", sel::SELECT_GROUP, &["Group name:"]),
@@ -52,6 +55,7 @@ const COMMANDS: [(&str, u32, &[&str]); 12] = [
     ("SelNonManifold", sel::SELECT_NON_MANIFOLD, &[]),
     ("SelShortCrv", sel::SELECT_SHORT_CURVES, &[]),
     ("SelSmall", sel::SELECT_SMALL, &[]),
+    ("FindText", sel::SELECT_TEXT, &[]),
 ];
 
 #[cfg(test)]
@@ -279,8 +283,10 @@ impl App {
             command,
             proto,
             threshold,
+            find: FindText::default(),
         };
-        if run.proto.is_none() && !sel::is_threshold(command) {
+        let asks = sel::is_threshold(command) || command == sel::SELECT_TEXT;
+        if run.proto.is_none() && !asks {
             return Some(self.selc_apply(command, &[]));
         }
         self.selc = Some(run);
@@ -292,6 +298,7 @@ impl App {
         let Some(r) = &self.selc else { return };
         let text = match &r.proto {
             Some(p) => p.prompt(),
+            None if r.command == sel::SELECT_TEXT => r.find.prompt(),
             None => sel::threshold_prompt(r.command, r.threshold).unwrap_or_default(),
         };
         self.sync();
@@ -310,6 +317,26 @@ impl App {
             return Changed::default();
         };
         let command = r.command;
+        if command == sel::SELECT_TEXT {
+            if line.trim().is_empty() {
+                return self.selc_cancel();
+            }
+            let options = r.find;
+            return match options.step(line) {
+                FindStep::Ask(next, refusal) => {
+                    r.find = next;
+                    if let Some(m) = refusal {
+                        self.hud.cmd.message(m);
+                    }
+                    self.selc_ask();
+                    quiet()
+                }
+                FindStep::Find(wanted) => {
+                    self.selc = None;
+                    self.find_text(options, &wanted)
+                }
+            };
+        }
         if let Some(p) = r.proto.as_mut() {
             let step = p.feed_text(line, &Context::default());
             return match step.next {
@@ -363,6 +390,43 @@ impl App {
             }
             None => self.selc_cancel(),
         }
+    }
+
+    /// Selects every visible, unlocked object with a text that holds `wanted`: a text, a
+    /// leader or a dimension as it is shown, or a block instance by the values attached to
+    /// it. Without a match the selection stays.
+    fn find_text(&mut self, options: FindText, wanted: &str) -> Changed {
+        let locked: Vec<[u8; 16]> = self.scene.doc.locked.iter().copied().collect();
+        let facts = crate::select::facts(&self.scene.doc, &locked);
+        let doc = self.history.authority.as_ref().map(|a| &a.doc);
+        let found: Vec<u32> = self
+            .scene
+            .doc
+            .objects
+            .iter()
+            .zip(&facts)
+            .enumerate()
+            .filter(|(_, (_, f))| f.flags & (sel::OBJECT_HIDDEN | sel::OBJECT_LOCKED) == 0)
+            .filter(|(_, (o, _))| match &o.geometry {
+                Geometry::Annotation { text, .. } => text
+                    .as_ref()
+                    .is_some_and(|(_, shown)| options.matches(shown, wanted)),
+                Geometry::Instance(_) => {
+                    doc.and_then(|d| d.object(hd::Id(o.id))).is_some_and(|i| {
+                        let values = &i.attributes.user_strings;
+                        values.iter().any(|(_, v)| options.matches(v, wanted))
+                    })
+                }
+                _ => false,
+            })
+            .map(|(k, _)| k as u32)
+            .collect();
+        self.hud.cmd.message(FindText::report(wanted, found.len()));
+        if !found.is_empty() {
+            self.scene.selected = found;
+        }
+        self.sync();
+        quiet()
     }
 
     /// Runs the policy over the fact rows and applies its rows.
@@ -625,5 +689,99 @@ mod tests {
         a.scene.selected.clear();
         typed(&mut a, "SelLayer\n*\n");
         assert_eq!(a.scene.selected.len(), 2, "{}", last(&a));
+    }
+
+    /// Four texts, a leader, a dimension and two block instances: the first with a value
+    /// that names a wall, the second with only a key and a text of its definition.
+    fn labelled() -> App {
+        let mut a = app();
+        a.ensure_authority().unwrap();
+        let auth = a.history.authority.as_mut().unwrap();
+        let plane = hd::annotation::AnnotationPlane::WORLD_XY;
+        auth.step("Texts", |t| {
+            for text in ["North wall", "Wall type 2", "WALLS", "Door"] {
+                t.add_text(text, None, &plane)?;
+            }
+            t.add_leader(&[[0.0; 3], [1.0, 1.0, 0.0]], "see wall", &plane)?;
+            Ok(())
+        })
+        .unwrap();
+        a.refreshed();
+        typed(&mut a, "DimAligned\n0,0,0\n3,4,0\n0,5,0\n");
+        let auth = a.history.authority.as_mut().unwrap();
+        auth.step("Blocks", |t| {
+            let p = t.add_text("wall inside", None, &plane)?;
+            let (_, first) = t.create_block("Tag", [9.0; 3], &[p])?;
+            t.set_object_user_text(first, "Mark", Some("wall W-7"))?;
+            let p = t.add_text("wall inside", None, &plane)?;
+            let (_, second) = t.create_block("Other", [8.0; 3], &[p])?;
+            t.set_object_user_text(second, "wall", Some("D-1"))?;
+            Ok(())
+        })
+        .unwrap();
+        a.refreshed();
+        a.scene.selected.clear();
+        assert_eq!(a.scene.doc.objects.len(), 8);
+        a
+    }
+
+    impl App {
+        fn refreshed(&mut self) {
+            self.history.refresh(&mut self.scene.doc).unwrap();
+            self.scene.rebuild();
+        }
+    }
+
+    #[test]
+    fn find_text_selects_texts_dimensions_and_block_values() {
+        let mut a = labelled();
+        typed(&mut a, "FindText\n");
+        assert_eq!(last(&a), "Text to find ( CaseSensitive=No  WholeWord=No ):");
+        // Three texts, the leader and the block with the value; not the block with the key.
+        a.scene.selected = vec![3];
+        typed(&mut a, "wall\n");
+        assert_eq!(a.scene.selected, vec![0, 1, 2, 4, 6], "{}", last(&a));
+        assert_eq!(last(&a), "FindText: 5 objects with 'wall' selected");
+        // The dimension is found by the length it shows.
+        typed(&mut a, "FindText\n5.0\n");
+        assert_eq!(a.scene.selected, vec![5], "{}", last(&a));
+        assert_eq!(undos(&a), 3, "not an Undo step");
+    }
+
+    #[test]
+    fn find_text_options_narrow_the_search() {
+        let mut a = labelled();
+        typed(&mut a, "FindText\nCaseSensitive\nWall\n");
+        assert_eq!(a.scene.selected, vec![1], "{}", last(&a));
+        typed(&mut a, "FindText\nWholeWord\nwall\n");
+        assert_eq!(a.scene.selected, vec![0, 1, 4, 6], "{}", last(&a));
+        typed(&mut a, "FindText\nWholeWord=Yes\nCaseSensitive=Yes\nwall\n");
+        assert_eq!(a.scene.selected, vec![0, 4, 6], "{}", last(&a));
+    }
+
+    #[test]
+    fn find_text_without_a_match_keeps_the_selection() {
+        let mut a = labelled();
+        a.scene.selected = vec![3];
+        typed(&mut a, "FindText\nwindow\n");
+        assert_eq!(a.scene.selected, vec![3]);
+        assert_eq!(
+            last(&a),
+            "FindText: 0 objects with 'window'; the selection is unchanged"
+        );
+        typed(&mut a, "FindText\n\n");
+        assert_eq!(a.scene.selected, vec![3]);
+        assert!(a.selc.is_none(), "Enter alone ends the command");
+        // A locked text is not selected.
+        let id = hd::Id(a.scene.doc.objects[0].id);
+        let auth = a.history.authority.as_mut().unwrap();
+        auth.set_modes(&[id], 2, Some(0), "Lock").unwrap();
+        a.refreshed();
+        typed(&mut a, "FindText\nnorth\n");
+        assert!(last(&a).contains("0 objects"), "{}", last(&a));
+    }
+
+    fn undos(a: &App) -> usize {
+        a.history.authority.as_ref().unwrap().doc.undo_count()
     }
 }
