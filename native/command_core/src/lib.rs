@@ -35,6 +35,7 @@ pub mod extract_control_polygon_v1;
 pub mod extract_curve_controls_v1;
 pub mod extrude;
 pub mod fillet;
+pub mod find_text;
 pub mod handle_curve_session_v1;
 pub mod insert_knot_command_v1;
 pub mod join;

@@ -85,6 +85,9 @@ pub const SELECT_VISIBLE: u32 = 38;
 /// `material_source`, the layer, object and material colors, `parent`), resolved here.
 /// Only the native host runs it; the C interface has no fields for its facts.
 pub const SELECT_COLOR: u32 = 37;
+/// FindText (#1227), whose prompt and match rule are `find_text`. Only the native host
+/// runs it.
+pub const SELECT_TEXT: u32 = 39;
 
 /// The later type filters (#1002-#1019), decided by [`ObjectFacts`] like 4-9.
 const TYPE_FILTERS: &[u32] = &[
