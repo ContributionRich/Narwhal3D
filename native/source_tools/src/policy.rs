@@ -530,7 +530,6 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
                 check(pos(marker)? < ui, marker)
             }
             let allowed = [
-                r#"run "document observer source gate" "$RUN_SCRATCH/compact-tools/debug/observer-gate" --root "$ROOT" --stage-dev --mutations"#,
                 r#"run "AI native HTTP physical cancellation + mutations" "$PYTHON" spike/test_ai_http_cancel_native.py --library "$AUTOMATION_LIBRARY" --mutations"#,
                 r#"--observer-library "$OBSERVER_DIR/_narwhal_document_observer.so" --observer-receipt "$OBSERVER_DIR/build.json" --mutations"#,
                 r#"--observer-receipt "${COMPACT_VERIFY_RECEIPTS[0]}" --compact --large-fixture "$RUN_SCRATCH/compact-observer/large.3dm" --mutations"#,

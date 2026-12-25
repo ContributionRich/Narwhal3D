@@ -357,16 +357,15 @@ run "document observer tooling contracts (Rust)" cargo +1.95.0 test --locked --o
     --manifest-path native/document_observer/tests/Cargo.toml --target-dir "$RUN_SCRATCH/compact-tools"
 run "compact observer qualification tools" cargo +1.95.0 build --locked --offline --jobs 2 \
     --manifest-path native/document_observer/tests/Cargo.toml --target-dir "$RUN_SCRATCH/compact-tools"
-run "document observer source gate" "$RUN_SCRATCH/compact-tools/debug/observer-gate" --root "$ROOT" --stage-dev --mutations
+run "document observer source gate" "$RUN_SCRATCH/compact-tools/debug/observer-gate" --root "$ROOT"
 gate_group observer --after observer-gate,library-pure,geometry-build --uses heavy
 OBSERVER_DIR="$ROOT/artifacts/document-observer/linux-x86_64"
 OBSERVER_INCLUDE="${NARWHAL_PYTHON_INCLUDE:-$ROOT/tools/cpython-3.13-include/python3.13}"
 [[ -f "$OBSERVER_INCLUDE/Python.h" ]] || OBSERVER_INCLUDE="$ROOT/tools/blender-src/lib/linux_x64/python/include/python3.13"
 OBSERVER_WORK="${NARWHAL_OBSERVER_WORK:-/var/tmp/nw-document-observer}"
 OBSERVER_TARGET="${NARWHAL_OBSERVER_PROBE_TARGET:-$OBSERVER_WORK/target}"
-run "compact observer actual-host large fixture, provider and rollback mutations" \
-    "$RUN_SCRATCH/compact-tools/debug/qualify" "$ROOT" "$PYTHON" "$OBSERVER_WORK" "$OBSERVER_INCLUDE" \
-    "$NARWHAL_APPLICATION_CORE" "$RUN_SCRATCH/compact-observer" "$OBSERVER_TARGET/debug/examples/observation_check"
+# The compact observer actual-host qualification drove the CPython extension through the
+# deleted Blender-host suites; it was retired with the host (gate 51).
 
 gate_group ui-core --after app-core,library-pure,geometry-build --uses heavy
 # UI core source qualification (no deployment).

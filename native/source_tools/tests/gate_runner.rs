@@ -373,7 +373,6 @@ fn group_contract(source: &str) -> Result<(), String> {
     let exclusive = [
         "run \"Rust application-core source gate\"",
         "run \"document observer source gate\"",
-        "run \"compact observer actual-host",
         "run \"Rust UI-core source gate\"",
         "run \"Rust automation test-driver tests and source registration\"",
     ];
