@@ -178,3 +178,111 @@ fn a_missing_command_fails_instead_of_running_unbounded() {
     let out = bounded("64M", &[], &["/nonexistent/narwhal-child"]);
     assert_eq!(out.status.code(), Some(127), "{out:?}");
 }
+
+// scripts/setup_dev_native.sh's real --blender preamble in a copied tree (ported from the
+// deleted spike/test_memory_bound.py). scripts/source_tools.sh is a shim that runs this
+// memory-bound launcher for real; the runtime interpreter stub fails the CPython version
+// check that follows, so setup stops right after the memory-bound step and never builds.
+#[cfg(target_os = "linux")]
+fn setup_preamble(env: &[(&str, &str)]) -> std::process::Output {
+    use std::os::unix::fs::PermissionsExt;
+    let root = std::env::temp_dir().join(format!(
+        "nw-setup-preamble-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/setup_dev_native.sh");
+    let write = |rel: &str, text: &str| {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    write(
+        "scripts/setup_dev_native.sh",
+        &std::fs::read_to_string(source).unwrap(),
+    );
+    write(
+        "scripts/source_tools.sh",
+        &format!("#!/bin/sh\nexec \"{LAUNCHER}\" \"$@\"\n"),
+    );
+    write(
+        "tools/blender-5.2.2-linux-x64/5.2/python/bin/python3.13",
+        "#!/bin/sh\n[ \"$1\" = -c ] && exit 1\nexit 0\n",
+    );
+    // systemd-run as a container has it (STUB_SYSTEMD=fail: no user session) or as a
+    // desktop has it (runs the command after its options).
+    write(
+        "bin/systemd-run",
+        "#!/bin/sh\n[ \"$STUB_SYSTEMD\" = fail ] && { echo \"Failed to create bus connection\" >&2; exit 1; }\nwhile [ $# -gt 0 ]; do case $1 in -p) shift 2;; -*) shift;; *) break;; esac; done\nexec \"$@\"\n",
+    );
+    for tool in [
+        "python3", "git", "curl", "cargo", "cmake", "make", "cc", "c++",
+    ] {
+        write(&format!("bin/{tool}"), "#!/bin/sh\nexit 0\n");
+    }
+    let mut cmd = Command::new(root.join("scripts/setup_dev_native.sh"));
+    cmd.arg("--blender")
+        .env_remove(narwhal_source_tools::memory_bound::MODE_ENV)
+        .env(
+            "PATH",
+            format!(
+                "{}:{}",
+                root.join("bin").display(),
+                std::env::var("PATH").unwrap()
+            ),
+        )
+        .env("XDG_CACHE_HOME", root.join("cache"));
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let out = cmd.output().unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    out
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn without_a_user_session_setup_continues_under_rlimit() {
+    let out = setup_preamble(&[("STUB_SYSTEMD", "fail")]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("memory bound: no systemd user session; RLIMIT_AS=4096M"),
+        "{err}"
+    );
+    assert!(
+        err.contains("not CPython 3.13.13"),
+        "setup stopped early: {err}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn with_a_user_session_setup_names_the_scope() {
+    let out = setup_preamble(&[]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("memory bound: systemd user scope, MemoryMax=1024M"),
+        "{err}"
+    );
+    assert!(
+        err.contains("not CPython 3.13.13"),
+        "setup stopped early: {err}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn setup_stops_when_no_bound_can_be_chosen() {
+    let out = setup_preamble(&[(narwhal_source_tools::memory_bound::MODE_ENV, "none")]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{err}");
+    assert!(
+        err.contains("no memory bound is available for the native gates"),
+        "{err}"
+    );
+    assert!(!err.contains("not CPython 3.13.13"), "{err}");
+}

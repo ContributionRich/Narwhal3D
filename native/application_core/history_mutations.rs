@@ -44,7 +44,7 @@ fn main() {
     let project = source.parent().unwrap().parent().unwrap();
     assert!(!scratch.starts_with(project) && !target.starts_with(project));
     // A systemd user scope (MemoryMax=1024M) when one works, else RLIMIT_AS.
-    let memory_bound = project.join("spike/memory_bound.py").display().to_string();
+    let memory_bound = project.join("scripts/source_tools.sh").display().to_string();
     let mutants = [
         Mutant {
             name: "disabled_begin_nests",
@@ -329,8 +329,8 @@ fn main() {
                 "-c",
                 "awk '/MemAvailable:/ { if ($2 < 5242880) exit 1 }' /proc/meminfo && exec \"$@\"",
                 "history-build",
-                "python3",
                 &memory_bound,
+                "memory-bound",
                 "--max",
                 "1024M",
                 "--",

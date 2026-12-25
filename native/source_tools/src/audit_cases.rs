@@ -751,8 +751,20 @@ pub fn self_check(root: &Path, c: &Value) -> Result<Value, String> {
     }
     {
         let mut candidate = safe.clone();
+        // A harness-run test (no public Python test is REQUIRED any more) whose imports
+        // must close over the public tree.
+        let harness = candidate.get("run_tests.sh").map(|e| e.0.clone());
+        let mut runner = candidate
+            .get("run_tests.sh")
+            .map(|e| e.1.clone())
+            .unwrap_or_default();
+        runner.extend_from_slice(b"\npython3 spike/test_public_closure_case.py\n");
         candidate.insert(
-            "spike/test_memory_bound.py".into(),
+            "run_tests.sh".into(),
+            (harness.unwrap_or_else(|| "100755".into()), runner),
+        );
+        candidate.insert(
+            "spike/test_public_closure_case.py".into(),
             (
                 "100644".into(),
                 ["import test_public_closure_fixture\n"]
@@ -780,8 +792,20 @@ pub fn self_check(root: &Path, c: &Value) -> Result<Value, String> {
     }
     {
         let mut candidate = safe.clone();
+        // A harness-run test (no public Python test is REQUIRED any more) whose imports
+        // must close over the public tree.
+        let harness = candidate.get("run_tests.sh").map(|e| e.0.clone());
+        let mut runner = candidate
+            .get("run_tests.sh")
+            .map(|e| e.1.clone())
+            .unwrap_or_default();
+        runner.extend_from_slice(b"\npython3 spike/test_public_closure_case.py\n");
         candidate.insert(
-            "spike/test_memory_bound.py".into(),
+            "run_tests.sh".into(),
+            (harness.unwrap_or_else(|| "100755".into()), runner),
+        );
+        candidate.insert(
+            "spike/test_public_closure_case.py".into(),
             (
                 "100644".into(),
                 ["import test_public_closure_fixture\n"]
@@ -800,8 +824,20 @@ pub fn self_check(root: &Path, c: &Value) -> Result<Value, String> {
     }
     {
         let mut candidate = safe.clone();
+        // A harness-run test (no public Python test is REQUIRED any more) whose imports
+        // must close over the public tree.
+        let harness = candidate.get("run_tests.sh").map(|e| e.0.clone());
+        let mut runner = candidate
+            .get("run_tests.sh")
+            .map(|e| e.1.clone())
+            .unwrap_or_default();
+        runner.extend_from_slice(b"\npython3 spike/test_public_closure_case.py\n");
         candidate.insert(
-            "spike/test_memory_bound.py".into(),
+            "run_tests.sh".into(),
+            (harness.unwrap_or_else(|| "100755".into()), runner),
+        );
+        candidate.insert(
+            "spike/test_public_closure_case.py".into(),
             (
                 "100644".into(),
                 ["import test_public_closure_fixture\n"]

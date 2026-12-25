@@ -1,5 +1,5 @@
 //! OURS: fixed MCP runtime resolution and sanitized application-environment
-//! planning for the trusted stdio launcher (`scripts/narwhal_mcp.py`).
+//! planning for the trusted stdio launcher (`narwhal-automation --mcp-launch`; the Python launcher is deleted).
 //!
 //! This module owns the policy that used to live in the Python launcher
 //! (`_executable`, `product_version`, `resolve_runtime`,
@@ -33,7 +33,7 @@ pub const MAX_REQUEST: usize = 4 * 1024 * 1024;
 const MAX_MANIFEST: usize = 1_048_576;
 /// Static opt-in carried into the generated application environment.
 pub const OPT_IN: &str = "new-app-read-only-v1";
-/// The reviewed-modeling opt-in (scripts/narwhal_mcp.py `--modeling`).
+/// The reviewed-modeling opt-in (`--mcp-launch --modeling`).
 pub const OPT_IN_MODELING: &str = "new-app-reviewed-modeling-v1";
 
 pub const ERR_MISSING_EXECUTABLE: &str =

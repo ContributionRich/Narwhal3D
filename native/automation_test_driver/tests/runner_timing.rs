@@ -258,12 +258,14 @@ const PREFLIGHTS: [(&str, &str); 0] = [];
 // g49: re-based on the merged wave (c-launch .. #1345) and c-blender-out: the native GUI
 // gate group (A8), the exact,dialogs host test and the Blender patcher/owned-GUI and
 // Blender-host suites removed (no suite launches Blender; the gui group folded into gui-heavy).
-// g49: the memory-bound suite stays (spike/memory_bound.py is still the Rust gates' bound).
+// g49: the memory-bound suite stays (spike/memory_bound.py was still the Rust gates' bound).
 // g51: the Blender app's Python is deleted: - the four Python AI library suites, the
 // Python document adapter groups and the mirror mutation/parity/host/shadow campaigns;
 // the mutation driver takes no --python.
+// c-rem-mcp: - the Python memory-bound suite (spike/test_memory_bound.py; its tests are
+// native/source_tools/tests/memory_bound.rs, run by the source-tools contracts).
 const REVIEWED_BASE_DISPATCH_SHA: &str =
-    "fe29a6f2d328bb0f350b21c45ac22e445b496b676d202c379643a465ab623dde";
+    "bc82485761d302d9124638cbdf366b9628b97a56490c4e5391237f14550a69ae";
 // The mirror host suites run under the installed snapshot SDK (the only host the mirror
 // admits): its install, the disposable app copy with its SDK-qualified observer, the adapter
 // qualification under that SDK and the hook-mutation SDK options are additions; the four
@@ -391,9 +393,9 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // #1237: - spike/test_native_fillet.py (its adapter is retired; command_core/tests/fillet.rs).
 // g46: pin covers both reviewed removals above (pyret-b and #1237).
 // A8: + the native GUI gate group (mouse-qa tests/build, host release build, scenario).
-// g49/g51: pinned with the base (see REVIEWED_BASE_DISPATCH_SHA).
+// g49/g51/c-rem-mcp: pinned with the base (see REVIEWED_BASE_DISPATCH_SHA).
 const REVIEWED_DISPATCH_SHA: &str =
-    "fe29a6f2d328bb0f350b21c45ac22e445b496b676d202c379643a465ab623dde";
+    "bc82485761d302d9124638cbdf366b9628b97a56490c4e5391237f14550a69ae";
 // g45 #1320: geometry-core release cargo suites carry NARWHAL_OCCT_SOURCE_DIR/LIB_DIR.
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).
