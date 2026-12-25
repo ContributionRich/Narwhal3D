@@ -1,6 +1,6 @@
 //! Curve tools the host runs itself: Points, Lines, EvaluatePt, CloseCrv, MatchCrvDir,
 //! InsertKnot, InsertControlPoint (#1290), InsertKink (#1209), RemoveKnot (#1208),
-//! ExtractSubCrv (#1206) and JoinCopy.
+//! ExtractSubCrv (#1206), JoinCopy and Align (#94, in `align.rs`).
 //!
 //! Ported from `narwhal3d/commands.py` (PointsCmd, LinesCmd, EvaluatePtCmd, CloseCrvCmd,
 //! MatchCrvDirCmd, InsertKnotCmd, JoinCopyCmd): the same prompts, options, defaults,
@@ -12,6 +12,9 @@
 //! - Typed object names answer by the object's name, else its id string (as measure.rs).
 //! - InsertKnot's closest parameter is pure_core's exact `nearest::search`; Python samples.
 use super::{App, Changed};
+// Align (#94): a child module, so it shares this module's running-tool state.
+#[path = "align.rs"]
+mod align;
 use crate::document::{Geometry, NurbsCurve};
 use crate::tess::P3;
 use narwhal_host_document as hd;
@@ -34,9 +37,10 @@ pub(super) enum Kind {
     Diameter,
     Distribute,
     Dir,
+    Align,
 }
 
-const NAMES: [(&str, Kind); 15] = [
+const NAMES: [(&str, Kind); 16] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -52,6 +56,7 @@ const NAMES: [(&str, Kind); 15] = [
     ("Diameter", Kind::Diameter),
     ("Distribute", Kind::Distribute),
     ("Dir", Kind::Dir),
+    ("Align", Kind::Align),
 ];
 
 /// The command names this module runs (for `HOST_RUN_COMMANDS`).
@@ -101,6 +106,9 @@ pub(super) struct Running {
     evaluate: EvaluateOptions,
     /// Dir's session.
     dir: Option<Box<super::dir::Session>>,
+    /// Align: the chosen alignment (None: at the Alignment step) and `AlignTo=World`.
+    align_mode: Option<narwhal_pure_core::align::AlignMode>,
+    align_world: bool,
 }
 
 impl Running {
@@ -436,6 +444,7 @@ impl Kind {
             Kind::EvaluatePt => vec!["Label=Off".into()],
             Kind::Distribute if r.asking_spacing || r.dir_pick => Vec::new(),
             Kind::Dir => r.dir.as_ref().map(|d| d.options()).unwrap_or_default(),
+            Kind::Align => align::options(r.first.is_some(), r.align_mode, r.align_world),
             Kind::CloseCrv => vec![
                 format!("CloseWideGapsWithLine={}", yn(r.close_wide)),
                 format!(
@@ -522,6 +531,7 @@ impl Kind {
             Kind::Distribute if r.dir_pick => "End of direction:",
             Kind::Distribute if r.first.is_some() => "Direction:",
             Kind::Distribute => "Select objects to distribute:",
+            Kind::Align => align::prompt(r.first.is_some(), r.align_mode),
             Kind::Dir => r
                 .dir
                 .as_ref()
@@ -539,6 +549,7 @@ impl Kind {
         matches!(self, Kind::Points | Kind::Lines | Kind::EvaluatePt)
             || ((self.picks_on_curve() || self == Kind::ExtractSubCrv) && r.first.is_some())
             || (self == Kind::Distribute && r.first.is_some() && !r.asking_spacing)
+            || (self == Kind::Align && r.align_mode.is_some())
             || (matches!(self, Kind::Radius | Kind::Diameter)
                 && (!r.select_curve || r.limit.is_some()))
     }
@@ -628,6 +639,8 @@ impl App {
             dir_pick: false,
             evaluate: self.evaluate_options,
             dir: (kind == Kind::Dir).then(Box::default),
+            align_mode: None,
+            align_world: false,
         };
         match kind {
             // preselect_names = 1: a preselection answers the object step at once.
@@ -640,6 +653,10 @@ impl App {
             }
             // Distribute stores the set in `first` (non-None: at the Direction step).
             Kind::Distribute if !ids.is_empty() => {
+                r.first = Some(ids[0]);
+                r.set = ids.clone();
+            }
+            Kind::Align if !ids.is_empty() => {
                 r.first = Some(ids[0]);
                 r.set = ids.clone();
             }
@@ -897,6 +914,7 @@ impl App {
                 let (center, spacing) = (r.center, r.spacing);
                 self.distribute(&ids, "Direction", Some(d), center, spacing)
             }
+            Kind::Align => self.align_run(Some(q)),
             _ => quiet(),
         }
     }
@@ -930,6 +948,12 @@ impl App {
                 quiet()
             }
             Kind::Distribute => {
+                r.first = Some(ids[0]);
+                r.set = ids;
+                self.ask_curve_tool();
+                quiet()
+            }
+            Kind::Align => {
                 r.first = Some(ids[0]);
                 r.set = ids;
                 self.ask_curve_tool();
@@ -1015,8 +1039,16 @@ impl App {
                     self.curve_tool_end(String::new(), false)
                 }
                 k if k.picks_on_curve() => self.curve_tool_end(String::new(), false),
+                Kind::Align => self.align_run(None),
                 _ => self.curve_tool_cancel(),
             };
+        }
+        if kind == Kind::Align && r.first.is_some() {
+            // The Alignment step: an option (handled above), else Enter cancels.
+            if text.is_empty() {
+                return self.curve_tool_cancel();
+            }
+            return self.curve_tool_say(format!("Unknown answer \"{text}\""), false);
         }
         // An object step.
         if !text.is_empty() {
@@ -1148,6 +1180,7 @@ impl App {
                 self.ask_curve_tool();
                 quiet()
             }
+            (Kind::Align, _) => self.align_option(opt, value),
             (Kind::Distribute, "Mode") => {
                 match value.as_deref().map(str::to_ascii_lowercase).as_deref() {
                     Some("gap") => r.center = false,

@@ -17,6 +17,7 @@
 #![cfg_attr(not(feature = "c-abi"), allow(dead_code))]
 pub mod aci_colors;
 pub mod alias_owned;
+pub mod align;
 pub mod arc_blend;
 pub mod arclength;
 pub mod area_moments;

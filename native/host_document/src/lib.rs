@@ -1745,17 +1745,25 @@ impl Document {
     /// exact far-plane distances for non-elementary faces). Refused when it has no exact
     /// shape.
     pub fn exact_bounds(&self, id: Id) -> Result<[f64; 6]> {
-        let m = Master::measure(self.exact_shape_of(id)?)?;
-        let b = m
-            .summary
-            .get("bounds")
-            .and_then(|v| v.as_array())
-            .ok_or_else(|| Error::new("no exact bounds"))?;
-        let mut out = [0.0; 6];
-        for (k, v) in b.iter().enumerate().take(6) {
-            out[k] = v.as_f64().ok_or_else(|| Error::new("no exact bounds"))?;
+        bounds_of(&Master::measure(self.exact_shape_of(id)?)?)
+    }
+
+    /// [`Self::placement_bounds`] measured in a frame: the object moved EXACTLY by the
+    /// row-major rigid `m` (world to frame) and its box measured there -- OCCT on the
+    /// moved exact shape where it has one, else openNURBS on the moved geometry. A box
+    /// tight in a rotated frame, not the frame box of the world box's corners.
+    pub fn placement_bounds_in(&self, id: Id, m: &[f64; 16]) -> Result<[f64; 6]> {
+        if let Ok(shape) = self.exact_shape_of(id) {
+            let moved = occt::transform(&shape, m, self.bintools_format())?;
+            return bounds_of(&Master::measure(moved.into())?);
         }
-        Ok(out)
+        let moved = ffi::transform(&self.geometry_archive(id)?, m)?;
+        let info = codec::parse_geometry_info(&ffi::geometry_info(&moved)?)?;
+        if info.bbox.iter().all(|v| v.is_finite()) && info.bbox[0] <= info.bbox[3] {
+            Ok(info.bbox)
+        } else {
+            Err(Error::new("no finite bounding box"))
+        }
     }
 
     /// The box `[xmin, ymin, zmin, xmax, ymax, zmax]` a placement measures an object by:
@@ -2633,4 +2641,18 @@ fn history_set_text(list: &mut Vec<(String, String)>, key: &str, value: Option<&
         (None, Some(v)) => list.push((key.to_owned(), v.to_owned())),
         (None, None) => {}
     }
+}
+
+/// A measured master's exact `[xmin, ymin, zmin, xmax, ymax, zmax]`.
+fn bounds_of(m: &Master) -> Result<[f64; 6]> {
+    let b = m
+        .summary
+        .get("bounds")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| Error::new("no exact bounds"))?;
+    let mut out = [0.0; 6];
+    for (k, v) in b.iter().enumerate().take(6) {
+        out[k] = v.as_f64().ok_or_else(|| Error::new("no exact bounds"))?;
+    }
+    Ok(out)
 }
