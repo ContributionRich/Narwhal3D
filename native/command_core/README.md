@@ -769,7 +769,8 @@ every copy after the first, hidden objects skipped, as before) and Select's type
 (MEASURED, help Lock: "You cannot select locked objects."; hidden: the recorded Hide
 inference): SelLayer no longer selects hidden or locked objects and counts only what
 it selects; SelDup never selects a locked copy (a locked original still makes its
-copies duplicates). The Python host selected them.
+copies duplicates). The Python host selected them. SelDupAll (#1394) compares the same
+way and selects the first of each group as well.
 
 ## `Plane` (#713)
 

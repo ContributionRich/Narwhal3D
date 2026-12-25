@@ -88,6 +88,8 @@ pub const SELECT_COLOR: u32 = 37;
 /// FindText (#1227), whose prompt and match rule are `find_text`. Only the native host
 /// runs it.
 pub const SELECT_TEXT: u32 = 39;
+/// SelDupAll (#1394): SelDup's rows with the first member of each group selected too.
+pub const SELECT_ALL_DUPLICATES: u32 = 40;
 
 /// The later type filters (#1002-#1019), decided by [`ObjectFacts`] like 4-9.
 const TYPE_FILTERS: &[u32] = &[
@@ -846,7 +848,7 @@ pub fn select_property(
 /// (`APPLY_NONE` + line), or nothing more to do (`APPLY_NONE`, no line: Select's Enter).
 pub type Outcome = (Vec<usize>, u32, Option<String>);
 
-/// SelLayer, SelLast, SelPrev, SelDup and Select's typed word.
+/// SelLayer, SelLast, SelPrev, SelDup, SelDupAll and Select's typed word.
 pub fn select_more(
     command: u32,
     objects: &[ObjectFacts],
@@ -941,8 +943,10 @@ pub fn select_more(
                 Some(line),
             )
         }
-        SELECT_DUPLICATES => {
-            // first-seen fingerprint order; every member after the first is a duplicate
+        SELECT_DUPLICATES | SELECT_ALL_DUPLICATES => {
+            // first-seen fingerprint order; every member after the first is a duplicate, and
+            // SelDupAll takes the first one as well
+            let kept = usize::from(command == SELECT_DUPLICATES);
             let mut groups: Vec<(&str, Vec<usize>)> = Vec::new();
             for (i, o) in objects.iter().enumerate() {
                 if o.flags & OBJECT_HIDDEN != 0 {
@@ -960,7 +964,8 @@ pub fn select_more(
             // itself (the same Lock correction; hidden objects were always skipped).
             let rows: Vec<usize> = groups
                 .into_iter()
-                .flat_map(|(_, rows)| rows.into_iter().skip(1))
+                .filter(|(_, rows)| rows.len() > 1)
+                .flat_map(|(_, rows)| rows.into_iter().skip(kept))
                 .filter(|&i| objects[i].flags & OBJECT_LOCKED == 0)
                 .collect();
             let line = match rows.len() {
