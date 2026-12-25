@@ -389,15 +389,14 @@ fn every_mutation_anchor_is_unique_in_shared_observer_cpp() {
         );
     }
     assert_eq!(MUTATIONS.len(), 23);
-    let host_suite =
-        fs::read_to_string(repo_root.join("spike/test_document_registry_observer.py")).unwrap();
+    // The Python host suite these cases once named was deleted with the Blender host
+    // (gate 51); it must not return.
+    assert!(
+        !repo_root
+            .join("spike/test_document_registry_observer.py")
+            .exists()
+    );
     for m in MUTATIONS {
-        assert!(
-            host_suite.contains(&format!("def {}(", m.case)),
-            "mutation {} names a missing host case: {}",
-            m.label,
-            m.case
-        );
         assert_eq!(
             source.matches(m.old).count(),
             1,

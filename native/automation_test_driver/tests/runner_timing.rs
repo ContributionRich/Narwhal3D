@@ -263,7 +263,7 @@ const PREFLIGHTS: [(&str, &str); 0] = [];
 // Python document adapter groups and the mirror mutation/parity/host/shadow campaigns;
 // the mutation driver takes no --python.
 const REVIEWED_BASE_DISPATCH_SHA: &str =
-    "6187bad002abfa85d1411dfc9c28cd23f3b251404e743b60d9a2f5c319676138";
+    "e8ee660a4f02e157ae38227da4f1bc0a291e76fc6a94deca6af4d45237b6d915";
 // The mirror host suites run under the installed snapshot SDK (the only host the mirror
 // admits): its install, the disposable app copy with its SDK-qualified observer, the adapter
 // qualification under that SDK and the hook-mutation SDK options are additions; the four
@@ -393,7 +393,7 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // A8: + the native GUI gate group (mouse-qa tests/build, host release build, scenario).
 // g49/g51: pinned with the base (see REVIEWED_BASE_DISPATCH_SHA).
 const REVIEWED_DISPATCH_SHA: &str =
-    "6187bad002abfa85d1411dfc9c28cd23f3b251404e743b60d9a2f5c319676138";
+    "e8ee660a4f02e157ae38227da4f1bc0a291e76fc6a94deca6af4d45237b6d915";
 // g45 #1320: geometry-core release cargo suites carry NARWHAL_OCCT_SOURCE_DIR/LIB_DIR.
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).

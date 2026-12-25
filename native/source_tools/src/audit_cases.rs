@@ -414,7 +414,7 @@ pub fn self_check(root: &Path, c: &Value) -> Result<Value, String> {
     {
         let mut candidate = safe.clone();
         candidate.insert(
-            "narwhal3d/commands.py".into(),
+            "native/source_tools/src/main.rs".into(),
             (
                 "100644".into(),
                 ["PLACEHOLDER_FOR_SIZE\n"].concat().into_bytes(),
@@ -752,7 +752,7 @@ pub fn self_check(root: &Path, c: &Value) -> Result<Value, String> {
     {
         let mut candidate = safe.clone();
         candidate.insert(
-            "spike/test_ui_core_popup_failure.py".into(),
+            "spike/test_memory_bound.py".into(),
             (
                 "100644".into(),
                 ["import test_public_closure_fixture\n"]
@@ -781,7 +781,7 @@ pub fn self_check(root: &Path, c: &Value) -> Result<Value, String> {
     {
         let mut candidate = safe.clone();
         candidate.insert(
-            "spike/test_ui_core_popup_failure.py".into(),
+            "spike/test_memory_bound.py".into(),
             (
                 "100644".into(),
                 ["import test_public_closure_fixture\n"]
@@ -801,7 +801,7 @@ pub fn self_check(root: &Path, c: &Value) -> Result<Value, String> {
     {
         let mut candidate = safe.clone();
         candidate.insert(
-            "spike/test_ui_core_popup_failure.py".into(),
+            "spike/test_memory_bound.py".into(),
             (
                 "100644".into(),
                 ["import test_public_closure_fixture\n"]

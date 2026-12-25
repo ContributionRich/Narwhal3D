@@ -145,13 +145,14 @@ Ninja, long paths, free disk and a pagefile are ready, download
 Set-Location ([Environment]::GetFolderPath('Desktop'))
 $Revision = "PASTE_THE_40_CHARACTER_PUBLIC_SOURCE_COMMIT"
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build_windows_preview.ps1 `
-  -NarwhalRevision $Revision
+  -NarwhalRevision $Revision `
+  -Version 0.4.7
 ```
 
 It builds the native host `narwhal-host.exe` (features exact + dialogs), the welcome supervisor
 and the native cores with Rust/MSVC; no runtime interpreter is built, bundled or executed. Return
 the ZIP files it names; `scripts/source_tools.sh windows-release verify` (Rust:
-`native/source_tools/src/windows_release.rs`) qualifies the package. The Blender-based Windows
+`native/source_tools/src/windows_release.rs`) qualifies the package. The shipping 0.4.7 ZIP passed those gates as recorded above; that result does not certify a newly assembled candidate. The Blender-based Windows
 runtime builder was deleted with the Blender host (gate 51).
 
 Code signing is a separate release credential. An unsigned preview can be tested, but Windows SmartScreen may warn when it is launched.

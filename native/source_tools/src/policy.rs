@@ -548,12 +548,10 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
                     "only reviewed isolated mutation drivers",
                 )
             }
-            for marker in [
+            check(
+                s.contains("for suite in box plan v4 v6 v7 v8; do"),
                 "for suite in box plan v4 v6 v7 v8; do",
-                "for suite in model consumers;",
-            ] {
-                check(s.contains(marker), marker)
-            }
+            );
             pos("# End UI core GUI drivers.")?;
             // The Blender-host Python suites (the AI live drivers, close cases and the
             // transcript GUI) were deleted with the Blender host; none may return.
@@ -561,7 +559,9 @@ pub fn check(root: &Path, c: &Value, name: &str, files: &Value) -> Result<Value,
                 !s.contains("test_ui_transcript_mutations.py")
                     && !s.contains("spike/test_ai_v8_native.py")
                     && !s.contains("spike/test_ui_transcript_gui.py")
-                    && !s.contains("for close_case in close_review close_request;"),
+                    && !s.contains("for close_case in close_review close_request;")
+                    && !s.contains("for suite in model consumers;")
+                    && !s.contains("for suite in editor popup_failure"),
                 "retired drivers absent",
             );
         }

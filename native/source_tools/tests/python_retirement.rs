@@ -42,6 +42,26 @@ fn ledger() -> Value {
     parse_ledger(LEDGER).unwrap()
 }
 
+/// The first `twin` entry; once the ledger has none (gate 51 deleted the last twins with the
+/// Blender host), a retired non-inline entry whose Python file still exists is turned into one,
+/// so the twin rules stay exercised against a real file.
+fn twin_fixture(ledger: &mut Value) -> usize {
+    let entries = ledger["entries"].as_array_mut().unwrap();
+    if let Some(i) = entries.iter().position(|e| e["status"] == "twin") {
+        return i;
+    }
+    let i = entries
+        .iter()
+        .position(|e| {
+            e["status"] == "retired"
+                && e.get("inline").is_none()
+                && root().join(e["python_file"].as_str().unwrap()).exists()
+        })
+        .expect("a retired entry whose Python file exists");
+    entries[i]["status"] = json!("twin");
+    i
+}
+
 #[test]
 fn committed_ledger_passes_against_this_tree() {
     let committed =
@@ -171,13 +191,8 @@ fn dropping_any_adapter_entry_is_red() {
 
 #[test]
 fn stale_twin_missing_issue_missing_evidence_are_red() {
-    let base = ledger();
-    let first_twin = base["entries"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .position(|e| e["status"] == "twin")
-        .unwrap();
+    let mut base = ledger();
+    let first_twin = twin_fixture(&mut base);
     let read = tree(BTreeMap::new());
     let red = |mutate: &dyn Fn(&mut Value), needle: &str| {
         let mut m = base.clone();
@@ -228,7 +243,12 @@ fn dead_code_replacement_is_only_for_retired_entries_with_a_reason() {
                     .is_some_and(|n| n.starts_with(DEAD_CODE))
         })
         .expect("the ledger records at least one dead-code retirement");
-    let twin = entries.iter().position(|e| e["status"] == "twin").unwrap();
+    // Any entry that is not `retired` must name a replacement (the ledger's last twins
+    // went with the Blender host in gate 51; a `host-removed` entry is held the same way).
+    let twin = entries
+        .iter()
+        .position(|e| e["status"] != "retired")
+        .expect("the ledger records at least one non-retired entry");
     let read = tree(BTreeMap::new());
     assert!(evaluate(&base, &read, &adapters()).is_empty());
     let red = |index: usize, value: Value, needle: &str| {

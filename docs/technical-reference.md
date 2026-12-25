@@ -141,9 +141,9 @@ named in `native/source_tools/src/bundle_deps.rs`). Assembly fails closed unless
 
 ## AI assistant and MCP
 
-The in-app assistant accepts four provider identifiers: `openai`, `anthropic`, `openai_compatible`, and `openai_responses`. See the [provider registry](../narwhal3d/ai_assistant.py#L23-L29).
+The in-app assistant accepts four provider identifiers: `openai`, `anthropic`, `openai_compatible`, and `openai_responses`. See the [provider registry](../native/automation_core/src/provider.rs#L40-L47).
 
-Sharing workspace metadata requires explicit consent for the configured recipient. The assistant includes bounded selected-object metadata with each message. To revoke remembered consent, open AI Settings and choose **Forget workspace-sharing permission**. See the [permission model](../SECURITY.md#ai-permissions-in-current-source) and [settings control](../narwhal3d/ai_settings_popup.py#L353).
+Sharing workspace metadata requires explicit consent for the configured recipient. The assistant includes bounded selected-object metadata with each message. To revoke remembered consent, open AI Settings and choose **Forget workspace-sharing permission**. See the [permission model](../SECURITY.md#ai-permissions-in-current-source) and [settings control](../native/ui_core/src/ui_ai_settings_popup.rs#L496).
 
 Current source supports bounded exact modeling batches through `narwhal_model`: analytic primitives, smooth curves/NURBS, transforms, extrusion, loft surfaces, booleans, open-rail pipes, revolutions, connected exact Join and planar Cap. Rust validates dependencies, arguments, one-use authority and canonical receipts; the existing geometry kernel produces the geometry. Stable-UUID edits, exact inspection, follow-up edits and Undo/Redo are covered by actual-host tests. **Review** requests approval per batch. **Build** is a persistent local opt-in; it does not grant arbitrary command execution or authorize external files/images. Legacy proposal-only catalogs describe their own compatibility routes, not the generalized batch executor. See [current capabilities and limitations](../STATUS.md#current-source-and-0415-release).
 

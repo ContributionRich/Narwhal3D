@@ -332,12 +332,8 @@ if [[ ! -x "$CACHE/icon-test-venv/bin/python" ]]; then
   "$CACHE/icon-test-venv/bin/python" -m pip --disable-pip-version-check install -q "pillow==$PILLOW_VERSION"
 fi
 
-step "Required native startup checks"
-NARWHAL_PURE_CORE="$ROOT/native/pure_core/target/$TRIPLE/release/libnarwhal_pure_core.so" \
-NARWHAL_SELECTION_CORE="$ROOT/native/selection_core/target/release/libnarwhal_selection_core.so" \
-NARWHAL_PLATFORM_CORE="$ROOT/native/platform_core/target/release/libnarwhal_platform_core.so" \
-LD_LIBRARY_PATH="$OCCT_LIBS" \
-  "$PATCHED/5.2/python/bin/python3.13" -I -B "$ROOT/launch/check_native.py"
+# The interpreter preflight (launch/check_native.py) was deleted with the Blender host
+# (gate 51); the native route runs narwhal-host --preflight instead.
 
 cat <<DONE
 
