@@ -199,6 +199,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("SetOrtho", "Turn ortho mode on, off, or toggle it."),
     ("SetSnap", "Turn Grid Snap mode on, off, or toggle it."),
     ("SetUserText", "Attach a key/value user string to one selected object."),
+    ("Shear", "Slant selected objects by an angle about an origin (exact)."),
     ("Shell", "Hollow a solid to a wall thickness, removing the picked faces."),
     ("Show", "Show all hidden objects."),
     ("ShowSelected", "Show the selected hidden objects."),

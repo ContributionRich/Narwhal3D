@@ -12,7 +12,7 @@
 //! - Typed object names answer by the object's name, else its id string (as measure.rs).
 //! - InsertKnot's closest parameter is pure_core's exact `nearest::search`; Python samples.
 use super::{App, Changed};
-// The affine transform commands (ScaleNU): a child module sharing the running-tool state.
+// The affine transform commands (ScaleNU, Shear): a child module sharing the running-tool state.
 #[path = "xform_cmds.rs"]
 mod xform_cmds;
 use crate::document::{Geometry, NurbsCurve};
@@ -38,9 +38,10 @@ pub(super) enum Kind {
     Distribute,
     Dir,
     ScaleNU,
+    Shear,
 }
 
-const NAMES: [(&str, Kind); 16] = [
+const NAMES: [(&str, Kind); 17] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -57,6 +58,7 @@ const NAMES: [(&str, Kind); 16] = [
     ("Distribute", Kind::Distribute),
     ("Dir", Kind::Dir),
     ("ScaleNU", Kind::ScaleNU),
+    ("Shear", Kind::Shear),
 ];
 
 /// The command names this module runs (for `HOST_RUN_COMMANDS`).
@@ -535,12 +537,12 @@ impl Kind {
                 .as_ref()
                 .map_or(super::dir::SHOW_PROMPT, |d| d.prompt()),
             // The session's own prompt (`curve_tool_prompt`).
-            Kind::ScaleNU => "",
+            Kind::ScaleNU | Kind::Shear => "",
         }
     }
     /// The affine transform commands (`xform_cmds`).
     fn is_affine(self) -> bool {
-        matches!(self, Kind::ScaleNU)
+        matches!(self, Kind::ScaleNU | Kind::Shear)
     }
     /// The tools that take one curve, then points on it.
     fn picks_on_curve(self) -> bool {

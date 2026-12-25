@@ -706,7 +706,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 134] = [
+pub const HOST_RUN_COMMANDS: [&str; 135] = [
     "Options",
     "Help",
     "Text",
@@ -784,6 +784,7 @@ pub const HOST_RUN_COMMANDS: [&str; 134] = [
     "Distribute",
     "Dir",
     "ScaleNU",
+    "Shear",
     "CheckForUpdates",
     "InterpCrv",
     "Helix",
@@ -897,7 +898,7 @@ pub const HOST_CHROME_KEYS: [&str; 32] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh, Untrim) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 144] = [
+pub const HOST_DISPATCH_KEYS: [&str; 145] = [
     "explode",
     // #1287: ConvertToSingleSpans, started by name (catalog::HOST_ONLY).
     "converttosinglespans",
@@ -907,6 +908,8 @@ pub const HOST_DISPATCH_KEYS: [&str; 144] = [
     "distribute",
     // Transform > Scale > Non-uniform scale (#94).
     "scalenu",
+    // Transform > Shear (#94).
+    "shear",
     // Today's Analyze toolbar buttons Audit / Select bad objects: the host runs both.
     "audit",
     "selbadobjects",

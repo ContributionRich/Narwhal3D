@@ -1,4 +1,5 @@
-//! Affine transform commands the host runs itself (NEW in the native host): ScaleNU.
+//! Affine transform commands the host runs itself (NEW in the native host): ScaleNU and
+//! Shear.
 //!
 //! The matrices come from `pure_core::xform_affine`; every object goes through the
 //! document's exact transform (`Effect::Transform`: NURBS control points mapped, solids by
@@ -22,10 +23,15 @@ enum Step {
     Origin,
     /// ScaleNU: the factor along axis 0..3; `Some(p)`: the first reference point picked.
     Factor(usize, Option<P3>),
+    /// Shear: the reference point.
+    Reference,
+    /// Shear: the angle, from the reference point picked.
+    Angle(P3),
 }
 
 #[derive(Debug)]
 pub(super) struct Session {
+    kind: Kind,
     step: Step,
     set: Vec<hd::Id>,
     copy: bool,
@@ -36,8 +42,9 @@ pub(super) struct Session {
 }
 
 impl Session {
-    pub(super) fn new(_kind: Kind) -> Self {
+    pub(super) fn new(kind: Kind) -> Self {
         Session {
+            kind,
             step: Step::Objects,
             set: Vec::new(),
             copy: false,
@@ -57,10 +64,12 @@ impl Session {
         !matches!(self.step, Step::Objects)
     }
 
-    pub(super) fn options(&self, _kind: Kind) -> Vec<String> {
+    pub(super) fn options(&self, kind: Kind) -> Vec<String> {
         let yn = |b: bool| if b { "Yes" } else { "No" };
         let mut v = vec![format!("Copy={}", yn(self.copy)), format!("Rigid={}", yn(self.rigid))];
-        v.push(format!("WorldCoordinates={}", yn(self.world)));
+        if kind == Kind::ScaleNU {
+            v.push(format!("WorldCoordinates={}", yn(self.world)));
+        }
         v.push("SubCrv".into());
         if matches!(self.step, Step::Objects) {
             v.retain(|o| o == "SubCrv");
@@ -68,10 +77,13 @@ impl Session {
         v
     }
 
-    pub(super) fn prompt(&self, _kind: Kind) -> String {
+    pub(super) fn prompt(&self, kind: Kind) -> String {
         const AXES: [&str; 3] = ["X", "Y", "Z"];
         match self.step {
+            Step::Objects if kind == Kind::Shear => "Select objects to shear:".into(),
             Step::Objects => "Select objects to scale:".into(),
+            Step::Reference => "Reference point:".into(),
+            Step::Angle(_) => "Shear angle:".into(),
             Step::Origin => "Origin point:".into(),
             Step::Factor(k, None) => {
                 format!("{} scale factor or first reference point <1>:", AXES[k])
@@ -113,7 +125,11 @@ impl App {
             Step::Objects => quiet(),
             Step::Origin => {
                 s.origin = q;
-                s.step = Step::Factor(0, None);
+                s.step = if s.kind == Kind::Shear {
+                    Step::Reference
+                } else {
+                    Step::Factor(0, None)
+                };
                 self.sync();
                 quiet()
             }
@@ -121,6 +137,31 @@ impl App {
                 s.step = Step::Factor(k, Some(q));
                 self.sync();
                 quiet()
+            }
+            Step::Reference => {
+                let [_, _, _, n] = self.scene.camera().cplane;
+                let s = self.xf();
+                if xa::shear_angle_of_pick(s.origin, q, n, q).is_none() {
+                    return self.curve_tool_say(
+                        "Shear: the reference point must be away from the origin in the CPlane"
+                            .into(),
+                        false,
+                    );
+                }
+                s.step = Step::Angle(q);
+                self.sync();
+                quiet()
+            }
+            Step::Angle(reference) => {
+                let [_, _, _, n] = self.scene.camera().cplane;
+                let o = self.xf().origin;
+                match xa::shear_angle_of_pick(o, reference, n, q) {
+                    Some(t) => self.xf_shear(reference, t),
+                    None => self.curve_tool_say(
+                        "Shear: the angle point must be away from the origin".into(),
+                        false,
+                    ),
+                }
             }
             Step::Factor(k, Some(p)) => {
                 let d = |a: P3| {
@@ -168,6 +209,11 @@ impl App {
                 if f.is_finite() {
                     return self.xf_factor(k, f);
                 }
+            }
+        }
+        if let Step::Angle(reference) = step {
+            if let Ok(deg) = text.parse::<f64>() {
+                return self.xf_shear(reference, deg.to_radians());
             }
         }
         if step != Step::Objects {
@@ -236,6 +282,26 @@ impl App {
             return self.curve_tool_end("ScaleNU: every factor is 1; nothing changed".into(), false);
         }
         self.xf_apply("ScaleNU", "Scaled", m)
+    }
+
+    /// Shear by `angle` (radians) toward `normal x u`, `u` the reference direction.
+    fn xf_shear(&mut self, reference: P3, angle: f64) -> Changed {
+        let [_, _, _, n] = self.scene.camera().cplane;
+        let o = self.xf().origin;
+        if angle == 0.0 {
+            return self.curve_tool_end("Shear: the angle is 0; nothing changed".into(), false);
+        }
+        match xa::shear(o, reference, n, angle) {
+            Ok(m) => self.xf_apply("Shear", "Sheared", m),
+            Err(xa::ShearError::Angle) => self.curve_tool_say(
+                "Shear: the angle must be less than 90 degrees either way".into(),
+                false,
+            ),
+            Err(xa::ShearError::NoDirection) => self.curve_tool_end(
+                "Shear: the reference point has no direction in the CPlane".into(),
+                false,
+            ),
+        }
     }
 
     /// Applies the affine `m` to the chosen set (Copy and Rigid honoured) as ONE Undo
@@ -436,5 +502,70 @@ mod tests {
         typed(&mut a, "ScaleNU\nRigid=Yes\n0,0,0\n2\n\n\n");
         let b = bounds(&a, o[0]);
         assert!(near(b[0], 2.5) && near(b[3], 3.5), "{b:?} {:?}", a.hud.cmd.transcript());
+    }
+
+    fn line_ends(a: &App, id: [u8; 16]) -> ([f64; 3], [f64; 3]) {
+        let o = a.scene.doc.objects.iter().find(|o| o.id == id).unwrap();
+        match &o.geometry {
+            Geometry::Curve(c) => {
+                let w = |k: usize| c.cvs[4 * k + 3];
+                let p = |k: usize| [0, 1, 2].map(|i| c.cvs[4 * k + i] / w(k));
+                (p(0), p(c.cvs.len() / 4 - 1))
+            }
+            g => panic!("{g:?}"),
+        }
+    }
+
+    /// The unit square's top edge sheared 45 degrees about the origin with the reference
+    /// along y: it shifts by 1 and keeps its length; a side becomes sqrt 2 long. The sign
+    /// of a typed angle picks the side; one Undo record.
+    #[test]
+    fn shear_square_edges_by_a_typed_angle() {
+        let mut a = app();
+        typed(&mut a, "Line\n0,1,0\n1,1,0\n");
+        typed(&mut a, "Line\n0,0,0\n0,1,0\n");
+        let o = ids(&a);
+        let n = undos(&a);
+        typed(&mut a, "SelAll\nShear\n");
+        assert!(said(&a, "Origin point ( Copy=No  Rigid=No  SubCrv ):"));
+        typed(&mut a, "0,0,0\n0,5,0\n");
+        assert!(said(&a, "Shear angle ( Copy=No  Rigid=No  SubCrv ):"));
+        typed(&mut a, "45\n");
+        assert!(said(&a, "Sheared 2 object(s)"), "{:?}", a.hud.cmd.transcript());
+        assert_eq!(undos(&a), n + 1);
+        let (p, q) = line_ends(&a, o[0]);
+        assert!(near(p[0], -1.0) && near(q[0], 0.0) && near(p[1], 1.0), "{p:?} {q:?}");
+        let (p, q) = line_ends(&a, o[1]);
+        let len = ((q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2)).sqrt();
+        assert!(near(len, 2f64.sqrt()), "{p:?} {q:?}");
+        typed(&mut a, "Undo\nSelAll\nShear\n0,0,0\n0,5,0\n-45\n");
+        let (p, _) = line_ends(&a, o[0]);
+        assert!(near(p[0], 1.0), "{p:?}");
+        typed(&mut a, "Undo\nSelAll\nShear\n0,0,0\n0,5,0\n90\n");
+        assert!(said(&a, "Shear: the angle must be less than 90 degrees"));
+    }
+
+    /// A picked angle point: the box sheared keeps its exact volume (determinant 1); the
+    /// solid stays exact and airtight.
+    #[test]
+    fn shear_a_solid_by_a_picked_point_keeps_its_volume() {
+        let mut a = app();
+        cylinder(&mut a);
+        let o = ids(&a);
+        // Reference along x, angle point at 30 degrees toward y.
+        let t = 30f64.to_radians();
+        typed(
+            &mut a,
+            &format!("SelAll\nShear\n0,0,0\n3,0,0\n{},{},0\n", 2.0 * t.cos(), 2.0 * t.sin()),
+        );
+        assert!(said(&a, "Sheared 1 object(s)"), "{:?}", a.hud.cmd.transcript());
+        let s = summary(&a, o[0]);
+        let v = s["volume"].as_f64().unwrap();
+        assert!((v - 2.0 * std::f64::consts::PI).abs() < 1e-6, "{s}");
+        assert_eq!(s["airtight"], true, "{s}");
+        assert_eq!(s["face_types"]["PLANE"], 2, "{s}");
+        // Points move along y by tan 30 times x: the circle's top rises to 1 / cos 30.
+        let b = bounds(&a, o[0]);
+        assert!((b[4] - 1.0 / t.cos()).abs() < 1e-4, "{b:?}");
     }
 }
