@@ -21,6 +21,7 @@ pub(super) enum Kind {
     DimRadius,
     DimDiameter,
     DimAngle,
+    DimCurveLength,
 }
 
 /// A running annotation command.
@@ -32,9 +33,13 @@ pub(super) struct Pending {
     /// Waiting for the text (Text, Leader).
     text: bool,
     plane: [P3; 4],
+    /// DimCurveLength `Type=Leader` (else `Type=Text`).
+    leader: bool,
+    /// The measured target as the annotation's text, once it is picked.
+    value: Option<String>,
 }
 
-const NAMES: [(&str, Kind); 7] = [
+const NAMES: [(&str, Kind); 8] = [
     ("Text", Kind::Text),
     ("Leader", Kind::Leader),
     ("Dim", Kind::Dim),
@@ -42,6 +47,7 @@ const NAMES: [(&str, Kind); 7] = [
     ("DimRadius", Kind::DimRadius),
     ("DimDiameter", Kind::DimDiameter),
     ("DimAngle", Kind::DimAngle),
+    ("DimCurveLength", Kind::DimCurveLength),
 ];
 
 fn quiet() -> Changed {
@@ -123,9 +129,15 @@ impl App {
             curves: Vec::new(),
             text: false,
             plane,
+            // MEASURED: Type=Leader is the first listed; OURS default Leader.
+            leader: kind == Kind::DimCurveLength,
+            value: None,
         });
         // A preselected curve answers DimRadius / DimDiameter's first prompt.
-        if matches!(kind, Kind::DimRadius | Kind::DimDiameter) {
+        if matches!(
+            kind,
+            Kind::DimRadius | Kind::DimDiameter | Kind::DimCurveLength
+        ) {
             if let [k] = self.scene.selected[..] {
                 if let Some(Geometry::Curve(c)) = self
                     .scene
@@ -137,6 +149,12 @@ impl App {
                     self.annotating.as_mut().expect("set").curves.push(c);
                 }
             }
+        }
+        if let Err(e) = self.resolve_annotation_target() {
+            self.annotating = None;
+            self.hud.cmd.message(format!("{name}: {e}"));
+            self.sync();
+            return Some(quiet());
         }
         self.ask_annotation();
         Some(quiet())
@@ -157,6 +175,15 @@ impl App {
             }
             (Kind::DimAngle, _) if p.curves.is_empty() => "Select first line:",
             (Kind::DimAngle, _) if p.curves.len() == 1 => "Select second line:",
+            (Kind::DimCurveLength, _) if p.value.is_none() && p.leader => {
+                "Select curve to dimension ( Type=Leader ):"
+            }
+            (Kind::DimCurveLength, _) if p.value.is_none() => {
+                "Select curve to dimension ( Type=Text ):"
+            }
+            (Kind::DimCurveLength, _) if p.leader && n == 0 => "Start of leader (arrow end):",
+            (Kind::DimCurveLength, _) if p.leader => "Next point. Press Enter when done:",
+            (Kind::DimCurveLength, _) => "Text location:",
             _ => "Dimension location:",
         };
         self.sync();
@@ -168,6 +195,7 @@ impl App {
         self.annotating.as_ref().is_some_and(|p| match p.kind {
             Kind::DimRadius | Kind::DimDiameter => p.curves.is_empty(),
             Kind::DimAngle => p.curves.len() < 2,
+            Kind::DimCurveLength => p.value.is_none(),
             _ => false,
         })
     }
@@ -185,6 +213,10 @@ impl App {
             match c {
                 Some(c) => {
                     self.annotating.as_mut().expect("running").curves.push(c);
+                    if let Err(e) = self.resolve_annotation_target() {
+                        self.annotating.as_mut().expect("running").curves.clear();
+                        self.hud.cmd.message(e);
+                    }
                     self.ask_annotation();
                 }
                 None => self.hud.cmd.message("Select a curve".to_string()),
@@ -213,6 +245,7 @@ impl App {
                 false
             }
             Kind::Leader => false,
+            Kind::DimCurveLength => !p.leader,
             Kind::Dim | Kind::DimAligned => n == 3,
             _ => true,
         };
@@ -234,7 +267,19 @@ impl App {
             }
             return self.annotation_finish(Some(line.to_string()));
         }
+        if p.value.is_none() && matches!(p.kind, Kind::DimCurveLength) {
+            let t = line.trim().to_ascii_lowercase().replace(' ', "");
+            let t = t.strip_prefix("type=").unwrap_or(&t);
+            if t == "leader" || t == "text" {
+                p.leader = t == "leader";
+                self.ask_annotation();
+                return quiet();
+            }
+        }
         if line.trim().is_empty() {
+            if p.kind == Kind::DimCurveLength && p.leader && p.points.len() >= 2 {
+                return self.annotation_finish(None);
+            }
             if p.kind == Kind::Leader && p.points.len() >= 2 {
                 p.text = true;
                 self.ask_annotation();
@@ -326,6 +371,16 @@ impl App {
                     })
                     .map(|_| "Created dimension".into())
                 }
+                Kind::DimCurveLength => {
+                    let t = p.value.clone().ok_or("nothing measured")?;
+                    if p.leader {
+                        a.step("Leader", |tx| tx.add_leader(pts, &t, &plane_at(o)))
+                            .map(|_| "Created leader".into())
+                    } else {
+                        a.step("Text", |tx| tx.add_text(&t, Some(1.0), &plane_at(pts[0])))
+                            .map(|_| "Created text".into())
+                    }
+                }
                 Kind::DimAngle => {
                     let (l1, l2) = (ends(&p.curves[0]), ends(&p.curves[1]));
                     let centre = line_meet(l1, l2).ok_or("refused: the lines are parallel")?;
@@ -346,6 +401,40 @@ impl App {
             }
         })();
         self.finish_annotation_edit(made)
+    }
+
+    /// The picked target measured exactly, as the annotation's text: DimCurveLength the
+    /// curve's arc length (pure_core quadrature on the exact NURBS, never a polyline of
+    /// it). OURS: static text in the document's unit -- live text fields are not
+    /// implemented yet, so the text does not follow later edits of the target.
+    fn resolve_annotation_target(&mut self) -> Result<(), String> {
+        let unit = {
+            let a = self.history.authority.as_ref().ok_or("no document")?;
+            super::measure::unit_name(a.doc.units().0)
+        };
+        let Some(p) = self.annotating.as_ref() else {
+            return Ok(());
+        };
+        if p.value.is_some() {
+            return Ok(());
+        }
+        let (v, u) = match p.kind {
+            Kind::DimCurveLength => {
+                let Some(c) = p.curves.first() else {
+                    return Ok(());
+                };
+                let l = super::measure::curve_length(c)?;
+                if !(l > 0.0) {
+                    return Err("refused: the curve has no length".into());
+                }
+                (l, format!(" {unit}"))
+            }
+            _ => return Ok(()),
+        };
+        let u = if unit.is_empty() { String::new() } else { u };
+        let p = self.annotating.as_mut().expect("running");
+        p.value = Some(format!("{}{u}", super::measure::fmt_g(v, 6)));
+        Ok(())
     }
 
     fn finish_annotation_edit(&mut self, made: Result<String, String>) -> Changed {
@@ -593,5 +682,60 @@ mod tests {
             (i.kind, i.hatch),
             (K::Hatch, Some(HatchSettings::default()))
         );
+    }
+
+    /// DimCurveLength: a preselected circle r=1 is measured exactly (2 pi, not a sampled
+    /// polygon's perimeter) into a leader by default, or a text with Type=Text; each is
+    /// ONE Undo step and saves as a real annotation; a picked curve answers the prompt.
+    #[test]
+    fn dim_curve_length() {
+        let mut a = app();
+        typed(&mut a, "Circle\n0,0,0\n1\n");
+        let k = a.scene.doc.objects.len() as u32 - 1;
+        a.scene.selected = vec![k];
+        let n = undos(&a);
+        typed(&mut a, "DimCurveLength\n");
+        assert_eq!(last(&a), "Start of leader (arrow end):");
+        typed(&mut a, "1,0,0\n3,2,0\n\n");
+        assert_eq!(
+            undos(&a),
+            n + 1,
+            "{:?} {:?}",
+            a.hud.cmd.transcript(),
+            a.history.authority.as_ref().unwrap().doc.history_steps().0
+        );
+        let i = info(&a, newest(&a));
+        let want = super::super::measure::fmt_g(2.0 * std::f64::consts::PI, 6);
+        assert_eq!(i.kind, K::Leader);
+        assert!(i.text.starts_with(&want), "{} vs {want}", i.text);
+        assert_eq!(want, "6.28319");
+        // Type=Text at the curve prompt, the curve picked by click.
+        typed(&mut a, "Line\n10,0,0\n13,4,0\n");
+        typed(&mut a, "DimCurveLength\n");
+        typed(&mut a, "Type=Text\n");
+        assert_eq!(last(&a), "Select curve to dimension ( Type=Text ):");
+        let (x, y) = crate::snap::project(a.scene.camera(), [11.5, 2.0, 0.0]).unwrap();
+        a.click(x, y);
+        assert_eq!(last(&a), "Text location:");
+        typed(&mut a, "12,0,0\n");
+        assert_eq!(undos(&a), n + 3, "the Line and the text");
+        let i = info(&a, newest(&a));
+        assert_eq!(i.kind, K::Text);
+        assert!(i.text.starts_with("5"), "{}", i.text);
+        // Saved and reopened, the leader and its measured text are still there.
+        let dir = std::env::temp_dir().join(format!("nw-dcl-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("d.3dm");
+        let doc = &mut a.history.authority.as_mut().unwrap().doc;
+        doc.save_3dm_copy(&path).unwrap();
+        let back = narwhal_host_document::Document::open_3dm(&path).unwrap();
+        let texts: Vec<String> = back
+            .object_ids()
+            .iter()
+            .filter_map(|id| back.annotation_info(*id).ok())
+            .map(|i| i.text)
+            .collect();
+        assert!(texts.iter().any(|t| t.starts_with(&want)), "{texts:?}");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
