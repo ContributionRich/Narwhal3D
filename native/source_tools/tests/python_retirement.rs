@@ -42,24 +42,51 @@ fn ledger() -> Value {
     parse_ledger(LEDGER).unwrap()
 }
 
+/// Python source that defines every symbol of `entry` (`Class.method` as a method).
+fn host_source(entry: &Value) -> String {
+    let mut out = String::new();
+    for symbol in entry["symbols"].as_array().unwrap() {
+        match symbol.as_str().unwrap().split_once('.') {
+            Some((class, method)) => {
+                out += &format!("class {class}:\n    def {method}(self):\n        pass\n\n")
+            }
+            None => out += &format!("def {}():\n    pass\n\n", symbol.as_str().unwrap()),
+        }
+    }
+    out
+}
+
 /// The first `twin` entry; once the ledger has none (gate 51 deleted the last twins with the
-/// Blender host), a retired non-inline entry whose Python file still exists is turned into one,
-/// so the twin rules stay exercised against a real file.
-fn twin_fixture(ledger: &mut Value) -> usize {
+/// Blender host), a retired non-inline entry is turned into one. Its Python file is used when
+/// it still exists; once every retired file is deleted (the MCP launcher was the last), the
+/// returned overlay recreates it defining exactly the entry's symbols, so the twin rules stay
+/// exercised against a file.
+fn twin_fixture(ledger: &mut Value) -> (usize, BTreeMap<String, Option<String>>) {
     let entries = ledger["entries"].as_array_mut().unwrap();
     if let Some(i) = entries.iter().position(|e| e["status"] == "twin") {
-        return i;
+        return (i, BTreeMap::new());
     }
-    let i = entries
+    let retired = |e: &Value| e["status"] == "retired" && e.get("inline").is_none();
+    let mut overlay = BTreeMap::new();
+    let i = match entries
         .iter()
-        .position(|e| {
-            e["status"] == "retired"
-                && e.get("inline").is_none()
-                && root().join(e["python_file"].as_str().unwrap()).exists()
-        })
-        .expect("a retired entry whose Python file exists");
+        .position(|e| retired(e) && root().join(e["python_file"].as_str().unwrap()).exists())
+    {
+        Some(i) => i,
+        None => {
+            let i = entries
+                .iter()
+                .position(retired)
+                .expect("a retired non-inline entry");
+            overlay.insert(
+                entries[i]["python_file"].as_str().unwrap().to_string(),
+                Some(host_source(&entries[i])),
+            );
+            i
+        }
+    };
     entries[i]["status"] = json!("twin");
-    i
+    (i, overlay)
 }
 
 #[test]
@@ -192,8 +219,8 @@ fn dropping_any_adapter_entry_is_red() {
 #[test]
 fn stale_twin_missing_issue_missing_evidence_are_red() {
     let mut base = ledger();
-    let first_twin = twin_fixture(&mut base);
-    let read = tree(BTreeMap::new());
+    let (first_twin, overlay) = twin_fixture(&mut base);
+    let read = tree(overlay);
     let red = |mutate: &dyn Fn(&mut Value), needle: &str| {
         let mut m = base.clone();
         mutate(&mut m["entries"][first_twin]);
@@ -344,14 +371,33 @@ fn definitions_cover_functions_classes_methods_and_constants() {
 
 #[test]
 fn inline_retirement_needs_its_hosts_and_a_note() {
-    let base = ledger();
-    let i = base["entries"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .position(|e| e["status"] == "retired" && e["inline"] == json!(true))
-        .expect("the ledger records an inline retirement");
-    let read = tree(BTreeMap::new());
+    let mut base = ledger();
+    // A recorded inline retirement whose host file still exists; once none is left (the
+    // MCP launcher, the last host, was deleted whole), a retired entry is made inline over
+    // an overlay file that still defines its hosts.
+    let entries = base["entries"].as_array_mut().unwrap();
+    let mut overlay = BTreeMap::new();
+    let i = match entries.iter().position(|e| {
+        e["status"] == "retired"
+            && e["inline"] == json!(true)
+            && root().join(e["python_file"].as_str().unwrap()).exists()
+    }) {
+        Some(i) => i,
+        None => {
+            let i = entries
+                .iter()
+                .position(|e| e["status"] == "retired" && e.get("inline").is_none())
+                .expect("a retired entry");
+            entries[i]["inline"] = json!(true);
+            entries[i]["note"] = json!("fixture: a fallback body was deleted");
+            overlay.insert(
+                entries[i]["python_file"].as_str().unwrap().to_string(),
+                Some(host_source(&entries[i])),
+            );
+            i
+        }
+    };
+    let read = tree(overlay);
     let red = |mutate: &dyn Fn(&mut Value), needle: &str| {
         let mut m = base.clone();
         mutate(&mut m["entries"][i]);

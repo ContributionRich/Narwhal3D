@@ -9,7 +9,7 @@ Measured at public commit `ae1327c4`. Tags: **MEASURED** (counted in source or r
 ## 1. What blocks Python-free automation servicing today
 
 The application side of the read-only/modeling automation session (#86) is a
-private stream channel inherited from the launcher (`scripts/narwhal_mcp.py`):
+private stream channel inherited from the launcher (now `narwhal-automation --mcp-launch`; the Python launcher is deleted):
 an `AF_UNIX` socketpair on Unix, authenticated loopback TCP on Windows. The Rust
 MCP server (`native/automation_core`, binary `narwhal-automation`) talks to the
 application over that channel. The application half is serviced by a Python
@@ -31,7 +31,7 @@ MEASURED sites in `narwhal3d/`, `launch/` and `scripts/` at `ae1327c4`:
 | `automation_host.py:128-170` `_connect_windows_loopback` | Windows: connect to `127.0.0.1:<port>`, mutual token authentication, 5 s deadline | attach, Windows only | not moved: Windows is not qualified for this slice (section 5) |
 | `automation_host.py:173-245` `attach_inherited` | one-shot environment capability parse, descriptor validation, version/session/root checks | attach (`launch/bootstrap.py:263`) | stays Python for now: it is launch glue reading the Python `AppState`; it is a one-shot, not servicing |
 | `ai_modeling.py:126` `run_export` timer | modeling-session export capture (AI workflow) | Python timer | A1 + Python workflow policy; not automation socket servicing |
-| `scripts/narwhal_mcp.py:695-850` `supervise` (Unix) and `:402-690` `_supervise_windows` | launcher: socketpairs, process launch, readiness relay, stdin relay to the Rust server, lifetime socket | separate launcher process, `selectors` loop | not a Blender timer. Rust-launcher work (B-list: "MCP launcher framing"); the #86 discussion proposes stdio, which would remove descriptor inheritance entirely |
+| (deleted) Python launcher `supervise` / `_supervise_windows` | launcher: socketpairs, process launch, readiness relay, stdin relay to the Rust server, lifetime socket | separate launcher process, `selectors` loop | done: replaced by `narwhal-automation --mcp-launch` (Unix) and `--windows-mcp-supervisor`; the Python launcher is deleted |
 | `ai_transport.py:396-404` `_maybe_send_turn_native` | routes `http://` turns to Rust; `https://` stays on `urllib` (`ai_transport.py:37`) | worker thread | native HTTPS in `automation_core/src/http_transport.rs` (rejects non-`http://` at `:454`). Dependency/security qualification (section 6) |
 
 Polling timers that only *watch* AI work (`ui.py:5649` `_ai_poll_model_discovery`,

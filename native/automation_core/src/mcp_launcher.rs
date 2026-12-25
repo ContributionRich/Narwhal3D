@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! OURS: the trusted stdio MCP launcher (`narwhal-automation --mcp-launch`), the Rust
-//! replacement for `scripts/narwhal_mcp.py`'s Unix launcher. It starts ONE new,
+//! replacement for the deleted Python launcher. It starts ONE new,
 //! visible native host (`narwhal-host`, no Blender, no Python bootstrap) over an
 //! inherited AF_UNIX socket, waits for `narwhal-automation-ready-v1 <nonce>`, then
 //! starts the Rust MCP server on that socket with the client's stdout. The protocol
 //! and tool list are the server's and are unchanged.
 //!
-//! Behaviour follows the Python launcher (MEASURED, scripts/narwhal_mcp.py `main` /
+//! Behaviour follows the Python launcher (MEASURED, the deleted Python launcher's `main` /
 //! `supervise` / `PrivateConfig`): the same consent text, options, static error
 //! lines, 64 KiB boot-time input queue, EOF/lifetime handling, private
 //! configuration retention, and owned-child reaping (the visible app is never

@@ -306,7 +306,6 @@ if [[ "$NW_GATE_PROFILE" == lean ]]; then
 fi
 gate_group host-native --after packaging
 run "packaging: bootstrap" scripts/bootstrap_dev_linux.sh --self-check
-run "memory bound: systemd user scope or RLIMIT_AS" "$PYTHON" -B spike/test_memory_bound.py
 PRECLOSE_TEST_DIR="$RUN_SCRATCH/preclose"
 mkdir -p "$PRECLOSE_TEST_DIR"
 DETMATH_TEST_DIR="$PRECLOSE_TEST_DIR/detmath"
@@ -427,9 +426,9 @@ if command -v cargo >/dev/null 2>&1; then
         --manifest-path native/automation_core/Cargo.toml --target-dir "$AUTOMATION_TARGET" \
         --locked --offline --jobs "${CARGO_BUILD_JOBS:-2}"
     # Stage the fresh planner/server binary at the fixed artifact location the
-    # Python launcher resolves (scripts/setup_dev_native.sh does the same for
-    # release builds); the platform and pure groups consume it through
-    # narwhal_mcp.py. Qualification must not proceed on a missing/stale stage:
+    # stdio launcher (narwhal-automation --mcp-launch) resolves next to itself
+    # (scripts/setup_dev_native.sh does the same for release builds); the
+    # platform and pure groups consume it there. Qualification must not proceed on a missing/stale stage:
     # planner-dependent host tests would otherwise skip and pass unseen.
     if [[ "$(uname -s)-$(uname -m)" == "Linux-x86_64" ]] && gate_live; then
         [[ -x "$AUTOMATION_SERVER" ]] || {
@@ -591,8 +590,8 @@ if command -v cargo >/dev/null 2>&1; then
             LD_LIBRARY_PATH="$OCCT_LIBS" cargo +1.95.0 test --release --locked --offline \
             --manifest-path native/geometry_core/Cargo.toml --lib -- --ignored \
             movability_catalog_tests::surface_
-        # Platform suites execute the Rust launch planner through
-        # scripts/narwhal_mcp.py, so automation-core must build and stage
+        # Platform suites execute the Rust launch planner
+        # (narwhal-automation --mcp-launch-plan), so automation-core must build and stage
         # artifacts/automation/linux-x86_64/narwhal-automation first.
         gate_group platform --after packaging,automation-core
         run "Rust platform-core format" cargo +1.95.0 fmt --manifest-path native/platform_core/Cargo.toml --check

@@ -10175,8 +10175,7 @@
       "native_adapter": null,
       "native_replacement": "native/automation_core/src/mcp_private_lifecycle.rs plan_private_config / reap_init / reap_step via narwhal-automation --mcp-launch-plan and launch-policy mcp-private-lifecycle",
       "status": "retired",
-      "inline": true,
-      "reachable": "none: reap_owned and PrivateConfig.__exit__ route through _planner_rpc (narwhal-automation --mcp-launch-plan) and fail closed with LaunchError on malformed replies or attempted launches; when the planner binary is unavailable before any launch (not launch_attempted and app is None), empty children/unused tempdirs clean up without leaking",
+      "reachable": "none: the remaining host glue was deleted with scripts/narwhal_mcp.py (tooling entry mcp-stdio-launcher); reap_owned and PrivateConfig.__exit__ route through _planner_rpc (narwhal-automation --mcp-launch-plan) and fail closed with LaunchError on malformed replies or attempted launches; when the planner binary is unavailable before any launch (not launch_attempted and app is None), empty children/unused tempdirs clean up without leaking",
       "evidence": {
         "tests": [
           "native/automation_core/src/mcp_private_lifecycle.rs",
@@ -10192,7 +10191,7 @@
         ]
       },
       "issue": 818,
-      "note": "Inline: deleted the Python phase/escalation deadline loops in reap_owned and retention state machine branches in PrivateConfig.__exit__ (scripts/narwhal_mcp.py), and moved the pure-mocked reaping/bad-reply unit tests out of spike/test_automation_host.py into Rust (reap_owned_kill_fallback_and_unowned_untouched, unreapable_child_does_not_skip_other_child_and_enforces_two_second_phases, reap_state_machine_handles_empty_already_exited_and_step_bound, tests/mcp_private_lifecycle.rs); minimal Popen/tempdir host wrappers and real-process/tempdir production-caller tests remain."
+      "note": "Inline: deleted the Python phase/escalation deadline loops in reap_owned and retention state machine branches in PrivateConfig.__exit__ (scripts/narwhal_mcp.py), and moved the pure-mocked reaping/bad-reply unit tests out of spike/test_automation_host.py into Rust (reap_owned_kill_fallback_and_unowned_untouched, unreapable_child_does_not_skip_other_child_and_enforces_two_second_phases, reap_state_machine_handles_empty_already_exited_and_step_bound, tests/mcp_private_lifecycle.rs); minimal Popen/tempdir host wrappers and real-process/tempdir production-caller tests remain. The whole file was later deleted (tooling entry mcp-stdio-launcher), so this is no longer an inline retirement."
     },
     {
       "id": "document-mirror-group-archive-restore",
@@ -10698,8 +10697,7 @@
       "native_adapter": null,
       "native_replacement": "native/automation_core/src/windows_mcp_supervisor.rs supervise_windows via narwhal-automation --windows-mcp-supervisor",
       "status": "retired",
-      "inline": true,
-      "reachable": "none: the Python Windows select/thread relay loop, readiness handshake, and child supervision engine were deleted; _supervise_windows retains only minimal PrivateConfig/stdio subprocess glue invoking narwhal-automation --windows-mcp-supervisor while Windows host activation is pending qualification",
+      "reachable": "none: the remaining host glue was deleted with scripts/narwhal_mcp.py (tooling entry mcp-stdio-launcher); the Python Windows select/thread relay loop, readiness handshake, and child supervision engine were deleted; _supervise_windows retains only minimal PrivateConfig/stdio subprocess glue invoking narwhal-automation --windows-mcp-supervisor while Windows host activation is pending qualification",
       "evidence": {
         "tests": [
           "native/automation_core/src/windows_mcp_supervisor.rs",
@@ -10711,7 +10709,7 @@
         ]
       },
       "issue": 819,
-      "note": "Inline: the Python Windows loopback relay/auth/lifecycle supervisor body (scripts/narwhal_mcp.py lines 505-795 at public checkpoint) was deleted and replaced by narwhal-automation --windows-mcp-supervisor; _supervise_windows remains only as minimal subprocess compatibility glue."
+      "note": "Inline: the Python Windows loopback relay/auth/lifecycle supervisor body (scripts/narwhal_mcp.py lines 505-795 at public checkpoint) was deleted and replaced by narwhal-automation --windows-mcp-supervisor; _supervise_windows remains only as minimal subprocess compatibility glue. The whole file was later deleted (tooling entry mcp-stdio-launcher), so this is no longer an inline retirement."
     },
     {
       "id": "textfield-layout-helpers",
@@ -14025,6 +14023,127 @@
         ]
       },
       "issue": 338
+    },
+    {
+      "id": "mcp-stdio-launcher",
+      "python_file": "scripts/narwhal_mcp.py",
+      "symbols": [
+        "ROOT",
+        "OPT_IN",
+        "READY_PREFIX",
+        "MAX_PENDING",
+        "CONSENT",
+        "SAFE_LOGS",
+        "LaunchError",
+        "is_windows",
+        "supported_platform",
+        "unix_only",
+        "runtime_key",
+        "_valid_version",
+        "_plain_path",
+        "_planner_binary",
+        "_planner_rpc",
+        "Runtime",
+        "product_version",
+        "resolve_runtime",
+        "application_environment",
+        "LogFilter",
+        "_sig",
+        "reap_owned",
+        "PrivateConfig",
+        "_stream_fileno",
+        "_supervise_windows",
+        "supervise",
+        "_timeout",
+        "main"
+      ],
+      "bytes": 38670,
+      "original_sha256": "1fdb41246b3059170fa53585ddba6617d6fe4a5ed1c47d16bb206d8e251dad9d",
+      "original_git_ref": "bd0af766f",
+      "native_adapter": null,
+      "native_replacement": "native/automation_core/src/mcp_launcher.rs narwhal-automation --mcp-launch (--read-only | --modeling) [--startup-timeout SECONDS]",
+      "status": "retired",
+      "reachable": "none: deleted; it launched only the deleted Blender app (tools/blender*/blender + launch/bootstrap.py) and had no caller in the tree. narwhal-automation --mcp-launch starts the native host with the same consent text, options, error lines, 64 KiB startup queue, private-config retention and owned-child reaping; Windows names its refusal (the native host does not accept the inherited channel there) and --windows-mcp-supervisor keeps the loopback relay.",
+      "evidence": {
+        "tests": [
+          "native/automation_core/src/mcp_launcher.rs",
+          "native/automation_core/tests/mcp_private_lifecycle.rs",
+          "native/automation_core/tests/windows_mcp_supervisor.rs"
+        ],
+        "mutants": [
+          "python_retirement reintroduction: restoring scripts/narwhal_mcp.py fails the ledger check (retired tooling file reintroduced) RED, restored GREEN"
+        ]
+      },
+      "issue": 0
+    },
+    {
+      "id": "spike-memory-bound",
+      "python_file": "spike/memory_bound.py",
+      "symbols": [
+        "MODE_ENV",
+        "MODES",
+        "ADDRESS_SPACE_FACTOR",
+        "LOCK_DIR_ENV",
+        "lock_path",
+        "size_bytes",
+        "_user_scope_works",
+        "_rlimit_available",
+        "mode",
+        "describe",
+        "_announce",
+        "prefix",
+        "verify_bound",
+        "_exec_under_rlimit",
+        "main"
+      ],
+      "bytes": 8988,
+      "original_sha256": "359dca02d3a32205b4b35192c61ae343dcc92f05f63e7db6ae551a8c09ecfca8",
+      "original_git_ref": "bd0af766f",
+      "native_adapter": null,
+      "native_replacement": "native/source_tools/src/memory_bound.rs scripts/source_tools.sh memory-bound",
+      "status": "retired",
+      "reachable": "none: deleted; scripts/setup_dev_native.sh, the application-core mutation runners and the document-observer qualifier run scripts/source_tools.sh memory-bound. lock_path is native/automation_test_driver/src/lib.rs lock_path; verify_bound had no caller.",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/memory_bound.rs"
+        ],
+        "mutants": [
+          "setup_dev_native.sh calling the deleted Python bound instead of memory-bound: setup_stops_when_no_bound_can_be_chosen, without_a_user_session_setup_continues_under_rlimit, with_a_user_session_setup_names_the_scope RED, restored GREEN",
+          "setup_dev_native.sh ignoring a memory-bound failure (|| true): setup_stops_when_no_bound_can_be_chosen RED, restored GREEN"
+        ]
+      },
+      "issue": 0
+    },
+    {
+      "id": "spike-test-memory-bound",
+      "python_file": "spike/test_memory_bound.py",
+      "symbols": [
+        "HELPER",
+        "PROBE",
+        "fresh",
+        "Selection",
+        "Shapes",
+        "RealChildren",
+        "RUNTIME_SHIM",
+        "SYSTEMD_RUN_STUB",
+        "SetupPreamble"
+      ],
+      "bytes": 13221,
+      "original_sha256": "bc175744cfe5c9bd2ee8b93d6801ea0bdbfe1641ffa8e88ef87dd37924cca92d",
+      "original_git_ref": "bd0af766f",
+      "native_adapter": null,
+      "native_replacement": "native/source_tools/tests/memory_bound.rs",
+      "status": "retired",
+      "reachable": "none: deleted with spike/memory_bound.py; mode selection, scope/rlimit shapes, sizes, real rlimit children and the setup_dev_native.sh preamble (SetupPreamble) are Rust tests in native/source_tools/tests/memory_bound.rs.",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/memory_bound.rs"
+        ],
+        "mutants": [
+          "setup_dev_native.sh calling the deleted Python bound instead of memory-bound: all three setup preamble tests RED, restored GREEN"
+        ]
+      },
+      "issue": 0
     }
   ],
   "host_removal": {

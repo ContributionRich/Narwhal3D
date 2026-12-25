@@ -65,7 +65,7 @@ roughly five minutes on a fast connection. You need `git`, `curl`, Python 3 with
 `make`, a C and C++ compiler, Rust via `rustup` with the pinned toolchain
 (`rustup toolchain install 1.95.0 --component rustfmt,clippy`). A systemd user session is
 optional: the native gates bound memory with `systemd-run --user` when one works, and otherwise
-with an address-space limit (`spike/memory_bound.py` prints which). podman or docker is used when
+with an address-space limit (`scripts/source_tools.sh memory-bound` prints which). podman or docker is used when
 available.
 
 ```bash

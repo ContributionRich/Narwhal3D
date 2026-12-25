@@ -550,7 +550,7 @@ impl ServerHandler for Server {
 }
 
 fn main() {
-    // `--mcp-launch`: the trusted stdio launcher (replaces scripts/narwhal_mcp.py's
+    // `--mcp-launch`: the trusted stdio launcher (replaced the deleted Python launcher
     // Unix launcher): starts one visible native host and this server on its channel.
     let all: Vec<String> = std::env::args().skip(1).collect();
     if all.first().map(String::as_str) == Some(mcp_launcher::CLI_FLAG) {

@@ -1105,7 +1105,6 @@
       "scripts/collect_windows_build_info.ps1",
       "scripts/fast_checks.sh",
       "scripts/build_patched_occt.sh",
-      "scripts/narwhal_mcp.py",
       "scripts/release_policy.py",
       "scripts/test_release_application_core.py",
       "scripts/test_release_ui_core.py",
@@ -2242,9 +2241,7 @@
       "native/command_core/tests/data/python_frozen.tsv",
       "native/startup/tests/data/python_frozen.tsv",
       "native/mouse_qa/Cargo.toml",
-      "native/mouse_qa/bin/native-gate.sh",
-      "spike/test_memory_bound.py",
-      "spike/memory_bound.py"
+      "native/mouse_qa/bin/native-gate.sh"
     ]
   },
   "FORBIDDEN_EXACT": {

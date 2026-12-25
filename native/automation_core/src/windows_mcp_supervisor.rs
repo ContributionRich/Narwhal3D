@@ -3,7 +3,7 @@
 //!
 //! Replaces the superseded Python Windows loopback listener, constant-time peer
 //! authenticator, and process/TCP relay supervisor previously in
-//! `scripts/narwhal_mcp.py` (`_bind_loopback_listener`,
+//! the deleted Python launcher (`_bind_loopback_listener`,
 //! `_accept_authenticated_peer`, `_supervise_windows`).
 //!
 //! Security & resource invariants:

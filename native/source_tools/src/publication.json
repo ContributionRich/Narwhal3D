@@ -147,7 +147,6 @@
       "scripts/test_release_application_core.py",
       "scripts/test_release_ui_core.py",
       "scripts/check_pure_core.py",
-      "scripts/narwhal_mcp.py",
       "scripts/validate_windows_icon.py",
       "scripts/ui_bundle/index.html",
       "scripts/ui_bundle/app.js",
@@ -183,9 +182,7 @@
       "spike/fixtures/compat/saved-f9163b68.3dm.zlib",
       "spike/fixtures/compat/saved-f9163b68.facts.json",
       "spike/fixtures/compat/saved-f9163b68.narwhal.zlib",
-      "spike/fixtures/document_schema1_historical.json",
-      "spike/memory_bound.py",
-      "spike/test_memory_bound.py"
+      "spike/fixtures/document_schema1_historical.json"
     ]
   },
   "NATIVE_FILES": {

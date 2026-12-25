@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! OURS: MCP owned-child reaping and private-configuration retention policy
-//! for the trusted stdio launcher (`scripts/narwhal_mcp.py`).
+//! for the trusted stdio launcher (`narwhal-automation --mcp-launch`; the Python launcher is deleted).
 //!
 //! Rust owns the retention decision state for `PrivateConfig` and the bounded
 //! phase/escalation decision state machine for `reap_owned`. Python retains
