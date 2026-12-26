@@ -10175,7 +10175,7 @@
       "native_adapter": null,
       "native_replacement": "native/automation_core/src/mcp_private_lifecycle.rs plan_private_config / reap_init / reap_step via narwhal-automation --mcp-launch-plan and launch-policy mcp-private-lifecycle",
       "status": "retired",
-      "inline": true,
+      "inline": false,
       "reachable": "none: reap_owned and PrivateConfig.__exit__ route through _planner_rpc (narwhal-automation --mcp-launch-plan) and fail closed with LaunchError on malformed replies or attempted launches; when the planner binary is unavailable before any launch (not launch_attempted and app is None), empty children/unused tempdirs clean up without leaking",
       "evidence": {
         "tests": [
@@ -10192,7 +10192,7 @@
         ]
       },
       "issue": 818,
-      "note": "Inline: deleted the Python phase/escalation deadline loops in reap_owned and retention state machine branches in PrivateConfig.__exit__ (scripts/narwhal_mcp.py), and moved the pure-mocked reaping/bad-reply unit tests out of spike/test_automation_host.py into Rust (reap_owned_kill_fallback_and_unowned_untouched, unreapable_child_does_not_skip_other_child_and_enforces_two_second_phases, reap_state_machine_handles_empty_already_exited_and_step_bound, tests/mcp_private_lifecycle.rs); minimal Popen/tempdir host wrappers and real-process/tempdir production-caller tests remain."
+      "note": "Inline: deleted the Python phase/escalation deadline loops in reap_owned and retention state machine branches in PrivateConfig.__exit__ (scripts/narwhal_mcp.py), and moved the pure-mocked reaping/bad-reply unit tests out of spike/test_automation_host.py into Rust (reap_owned_kill_fallback_and_unowned_untouched, unreapable_child_does_not_skip_other_child_and_enforces_two_second_phases, reap_state_machine_handles_empty_already_exited_and_step_bound, tests/mcp_private_lifecycle.rs); minimal Popen/tempdir host wrappers and real-process/tempdir production-caller tests remain. Branch c-pyzero-c then deleted scripts/narwhal_mcp.py whole (entry scripts-narwhal-mcp-launcher)."
     },
     {
       "id": "document-mirror-group-archive-restore",
@@ -10698,7 +10698,7 @@
       "native_adapter": null,
       "native_replacement": "native/automation_core/src/windows_mcp_supervisor.rs supervise_windows via narwhal-automation --windows-mcp-supervisor",
       "status": "retired",
-      "inline": true,
+      "inline": false,
       "reachable": "none: the Python Windows select/thread relay loop, readiness handshake, and child supervision engine were deleted; _supervise_windows retains only minimal PrivateConfig/stdio subprocess glue invoking narwhal-automation --windows-mcp-supervisor while Windows host activation is pending qualification",
       "evidence": {
         "tests": [
@@ -10711,7 +10711,7 @@
         ]
       },
       "issue": 819,
-      "note": "Inline: the Python Windows loopback relay/auth/lifecycle supervisor body (scripts/narwhal_mcp.py lines 505-795 at public checkpoint) was deleted and replaced by narwhal-automation --windows-mcp-supervisor; _supervise_windows remains only as minimal subprocess compatibility glue."
+      "note": "Inline: the Python Windows loopback relay/auth/lifecycle supervisor body (scripts/narwhal_mcp.py lines 505-795 at public checkpoint) was deleted and replaced by narwhal-automation --windows-mcp-supervisor; _supervise_windows remains only as minimal subprocess compatibility glue. Branch c-pyzero-c then deleted scripts/narwhal_mcp.py whole (entry scripts-narwhal-mcp-launcher)."
     },
     {
       "id": "textfield-layout-helpers",
@@ -13520,6 +13520,152 @@
       },
       "issue": 0,
       "note": "Found by a word-level reference count over every tracked text file (excluding Markdown and this ledger): the name occurred only at its own definition. bytes MEASURED as the net file shrink."
+    },
+    {
+      "id": "scripts-test-release-packages",
+      "python_file": "scripts/test_release_packages.py",
+      "symbols": [
+        "PackageTests"
+      ],
+      "bytes": 13990,
+      "original_sha256": "791c764718ab133c36e691ebcfe978a8a79cf5dc04f4c1232cb294d742ec51ed",
+      "original_git_ref": "9f0f79887",
+      "native_adapter": null,
+      "native_replacement": "packaging/windows/portable/tests/release_orchestrate.rs",
+      "status": "retired",
+      "reachable": "none: its six host tests of release-orchestrate run as Rust integration tests of the compiled portable executable (gate step \"Rust portable installer\"); the $PYTHON gate step is removed",
+      "evidence": {
+        "tests": [
+          "packaging/windows/portable/tests/release_orchestrate.rs"
+        ],
+        "mutants": [
+          "packaging/windows/portable/src/portable_exe_orchestration.rs receipt \"native_gui_qualified\": false -> true: release_orchestrate windows_assemble_extracts_before_publishing_receipt RED, restored GREEN",
+          "portable_exe_orchestration.rs stub icon-payload containment check replaced by false: release_orchestrate windows_stub_requires_current_version_and_every_icon RED, restored GREEN"
+        ]
+      }
+    },
+    {
+      "id": "scripts-check-pure-core-transport",
+      "python_file": "scripts/check_pure_core.py",
+      "symbols": [
+        "GateError",
+        "run_gate",
+        "step_direct_abi",
+        "main"
+      ],
+      "bytes": 7743,
+      "original_sha256": "f0b8eea01bccba83279227ad374a63497f442bf0b7d28e403e0c3fc90ecb5cb7",
+      "original_git_ref": "9f0f79887",
+      "native_adapter": null,
+      "native_replacement": "native/source_tools/src/pure_gate.rs",
+      "status": "retired",
+      "reachable": "none: compatibility transport to the Rust pure-core gate; its Python callers were deleted with the Blender host, and the clippy-mutation test now drives scripts/source_tools.sh pure-gate --crate directly",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/pure_gate.rs::actual_gate_refuses_a_clippy_mutation_on_a_copied_crate"
+        ],
+        "mutants": [
+          "native/source_tools/src/main.rs pure-gate --crate value discarded (crate_path never reassigned): tests/pure_gate.rs actual_gate_refuses_a_clippy_mutation_on_a_copied_crate RED (\"gate did NOT fail on the mutated crate\"), restored GREEN"
+        ]
+      }
+    },
+    {
+      "id": "scripts-source-tools-python-transport",
+      "python_file": "scripts/source_tools.py",
+      "symbols": [
+        "AuditError",
+        "_encode",
+        "_decode",
+        "_rpc"
+      ],
+      "bytes": 6313,
+      "original_sha256": "ad01b946e82384ed3ec3a481fb22954579b22c8a417f363c97a9ee8148cbc3f2",
+      "original_git_ref": "9f0f79887",
+      "native_adapter": null,
+      "native_replacement": "native/source_tools/src/main.rs",
+      "status": "retired",
+      "reachable": "none: Python JSON-RPC transport used only by scripts/check_pure_core.py; scripts/source_tools.sh builds and runs the Rust CLI. Its source-text contract test native/source_tools/tests/windows_transport.rs retired with it",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/pure_gate.rs::actual_gate_refuses_a_clippy_mutation_on_a_copied_crate"
+        ],
+        "mutants": [
+          "native/source_tools/src/main.rs pure-gate --crate value discarded (crate_path never reassigned): tests/pure_gate.rs actual_gate_refuses_a_clippy_mutation_on_a_copied_crate RED (\"gate did NOT fail on the mutated crate\"), restored GREEN"
+        ]
+      }
+    },
+    {
+      "id": "scripts-release-policy",
+      "python_file": "scripts/release_policy.py",
+      "symbols": [
+        "validate_preview_version",
+        "glibc_versions",
+        "scan_runtime_glibc"
+      ],
+      "bytes": 3284,
+      "original_sha256": "f3287805a65e149d0ca0a9f39e9e285bce8bc938c248fc865b9026d850a8e47c",
+      "original_git_ref": "9f0f79887",
+      "native_adapter": null,
+      "native_replacement": "packaging/windows/portable/src/portable_exe_orchestration.rs",
+      "status": "retired",
+      "reachable": "none: no caller; the 0.4.x preview cap is portable validate_preview_version and the AppImage glibc baseline is native/source_tools/src/linux_assemble.rs MAX_HOST_GLIBC",
+      "evidence": {
+        "tests": [
+          "packaging/windows/portable/src/portable_exe_orchestration.rs"
+        ],
+        "mutants": [
+          "portable_exe_orchestration.rs validate_preview_version also admitting 0.5.: preview_version_policy_matches_release_policy RED, restored GREEN"
+        ]
+      }
+    },
+    {
+      "id": "scripts-validate-windows-icon",
+      "python_file": "scripts/validate_windows_icon.py",
+      "symbols": [
+        "decode_rgba_png",
+        "validate_icon"
+      ],
+      "bytes": 5125,
+      "original_sha256": "1f6003f991b071ea326e769f37cc8794bb06a3f8888404581a852372423017c9",
+      "original_git_ref": "9f0f79887",
+      "native_adapter": null,
+      "native_replacement": "packaging/windows/portable/src/portable_exe_orchestration.rs",
+      "status": "retired",
+      "reachable": "none: test-only ICO helper with no remaining caller; the shipped icon resources are checked by release-orchestrate validate-stub",
+      "evidence": {
+        "tests": [
+          "packaging/windows/portable/tests/release_orchestrate.rs"
+        ],
+        "mutants": [
+          "portable_exe_orchestration.rs stub icon-payload containment check replaced by false: release_orchestrate windows_stub_requires_current_version_and_every_icon RED, restored GREEN"
+        ]
+      }
+    },
+    {
+      "id": "scripts-narwhal-mcp-launcher",
+      "python_file": "scripts/narwhal_mcp.py",
+      "symbols": [
+        "resolve_runtime",
+        "application_environment",
+        "supervise",
+        "main"
+      ],
+      "bytes": 38670,
+      "original_sha256": "1fdb41246b3059170fa53585ddba6617d6fe4a5ed1c47d16bb206d8e251dad9d",
+      "original_git_ref": "9f0f79887",
+      "native_adapter": null,
+      "native_replacement": "native/automation_core/src/mcp_launcher.rs",
+      "status": "retired",
+      "reachable": "none: the Python launcher started the deleted Blender app; narwhal-automation --mcp-launch and --windows-mcp-supervisor are the launchers",
+      "evidence": {
+        "tests": [
+          "native/automation_core/src/mcp_launcher.rs",
+          "native/automation_core/tests/mcp_launch.rs"
+        ],
+        "mutants": [
+          "mcp_launcher.rs parse_options startup-timeout range 1.0..=120.0 -> 0.0..=120.0: options_match_the_python_argparse_contract RED, restored GREEN"
+        ]
+      }
     }
   ],
   "tooling_entries": [

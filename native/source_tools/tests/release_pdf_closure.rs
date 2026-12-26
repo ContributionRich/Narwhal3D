@@ -10,7 +10,6 @@ const REQUIRED: &[&str] = &[
     "native/source_tools/src/pdf_bundle.rs",
     "native/source_tools/tests/launcher_cache.rs",
     "native/source_tools/tests/release_pdf_closure.rs",
-    "native/source_tools/tests/windows_transport.rs",
     "packaging/linux-pdf.lock.json",
     "packaging/pdf-fonts.conf",
 ];

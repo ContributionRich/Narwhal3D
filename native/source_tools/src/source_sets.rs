@@ -395,7 +395,6 @@ const COMPLETENESS_SOURCES: &[&str] = &[
     "native/ui_core/tests/data/content13_provenance.json",
     "scripts/ui_bundle/index.html",
     "scripts/ui_bundle/test_preview.cjs",
-    "scripts/validate_windows_icon.py",
     "native/automation_core/src/mcp_private_lifecycle.rs",
     "native/automation_core/tests/mcp_private_lifecycle.rs",
     "native/automation_core/src/windows_mcp_supervisor.rs",
@@ -715,7 +714,6 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/tests/leader_exact.rs",
             "native/pure_core/src/dim_diameter.rs",
             "native/pure_core/tests/dim_diameter.rs",
-            "scripts/check_pure_core.py",
         ],
     ),
     (

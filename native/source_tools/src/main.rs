@@ -350,7 +350,6 @@ pub const RELEASE_QUALIFICATION_TESTS: &[&str] = &[
     "pure_packaging_closure",
     "release_pdf_closure",
     "windows_release_mutations",
-    "windows_transport",
 ];
 
 /// The cargo test selection: nothing (every target) for the full profile; for `lean`, the
@@ -451,7 +450,6 @@ mod lean_selection_tests {
             "pure_packaging_closure",
             "release_pdf_closure",
             "windows_release_mutations",
-            "windows_transport",
         ];
         assert_eq!(RELEASE_QUALIFICATION_TESTS, &excluded[..]);
         for t in excluded {

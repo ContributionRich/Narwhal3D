@@ -66,11 +66,10 @@ pub fn memory_prefix(root: &Path, memory_max: &str, mode_override: Option<&str>)
         ]
     } else {
         vec![
-            "python3".into(),
-            "-I".into(),
-            root.join("spike/memory_bound.py")
+            root.join("scripts/source_tools.sh")
                 .to_string_lossy()
                 .into_owned(),
+            "memory-bound".into(),
             "--max".into(),
             memory_max.into(),
             "--".into(),

@@ -1050,7 +1050,7 @@ fn copy_without_targets(from: &std::path::Path, to: &std::path::Path) {
     }
 }
 
-/// The actual driver, through the compatibility CLI its Python callers use, fails a
+/// The actual driver, through the `scripts/source_tools.sh pure-gate` CLI, fails a
 /// copied crate whose one change is clippy::manual_range_contains (a correctness lint,
 /// an error under -D warnings; it compiles, so only the lint step can catch it), names
 /// the failing step, and never touches the live source.
@@ -1070,9 +1070,8 @@ fn actual_gate_refuses_a_clippy_mutation_on_a_copied_crate() {
         "anchor for the mutation not found in stl.rs"
     );
     fs::write(&stl, text.replacen(original, mutated, 1)).unwrap();
-    let python = gate::python(&root, "python3");
-    let output = std::process::Command::new(&python)
-        .arg(root.join("scripts/check_pure_core.py"))
+    let output = std::process::Command::new(root.join("scripts/source_tools.sh"))
+        .arg("pure-gate")
         .arg("--crate")
         .arg(&copy)
         // The copy must build in its own target, as the gate builds the live crate.
