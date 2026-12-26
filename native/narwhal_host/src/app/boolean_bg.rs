@@ -57,6 +57,8 @@ pub(super) enum HostCmd {
     Contour,
     MergeEdge,
     Dir,
+    /// Dir's flip of a solid (the command keeps running after it).
+    DirFlip,
 }
 
 impl HostCmd {
@@ -65,7 +67,7 @@ impl HostCmd {
             HostCmd::MakeHole => "MakeHole",
             HostCmd::Contour => "Contour",
             HostCmd::MergeEdge => "MergeEdge",
-            HostCmd::Dir => "Dir",
+            HostCmd::Dir | HostCmd::DirFlip => "Dir",
         }
     }
 }
@@ -79,6 +81,8 @@ pub(super) enum Outcome {
     Replacement(Box<(narwhal_host_document::PreparedObject, Prepared)>),
     /// Dir's sampled direction rows.
     DirRows(Vec<Result<super::dir::Row, String>>),
+    /// Dir's flipped solids: checked, re-sampled and in exact document form.
+    DirFlip(Box<super::dir::FlipMade>),
 }
 
 /// Input held while an exact effect computes, replayed in order after it.
@@ -406,9 +410,10 @@ impl App {
                 Outcome::Effect((built, prepared, display)) => {
                     self.publish_built(built, prepared, Some(display))
                 }
-                Outcome::Contour(_) | Outcome::Replacement(..) | Outcome::DirRows(_) => {
-                    Err("not an effect".into())
-                }
+                Outcome::Contour(_)
+                | Outcome::Replacement(..)
+                | Outcome::DirRows(_)
+                | Outcome::DirFlip(_) => Err("not an effect".into()),
             })
         };
         let made: Vec<String> = self
@@ -513,6 +518,8 @@ impl App {
             HostCmd::Contour => self.exc_finish(msg),
             HostCmd::MergeEdge => self.exc_finish(msg),
             HostCmd::Dir => self.curve_tool_end(msg, false),
+            // The flip is discarded; flips committed before it stand (ONE Undo record).
+            HostCmd::DirFlip => self.dir_end("Dir cancelled: the last flip was discarded".into()),
         }
     }
 
@@ -532,6 +539,8 @@ impl App {
             (HostCmd::MergeEdge, Err(e)) => self.merge_edge_publish(Err(e)),
             (HostCmd::Dir, Ok(Outcome::DirRows(rows))) => self.dir_rows_publish(rows),
             (HostCmd::Dir, Err(e)) => self.curve_tool_end(format!("Dir: {e}"), false),
+            (HostCmd::DirFlip, Ok(Outcome::DirFlip(m))) => self.dir_flip_publish(Ok(m)),
+            (HostCmd::DirFlip, Err(e)) => self.dir_flip_publish(Err(e)),
             (c, Ok(_)) => self.host_job_cancelled(c),
         }
     }

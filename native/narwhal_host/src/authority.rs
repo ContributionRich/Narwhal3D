@@ -629,7 +629,14 @@ impl Authority {
                         unreachable!()
                     };
                     let attributes = old.attributes.clone();
-                    let mut new = self.master_object(source, attributes.layer)?;
+                    // A worker may have prepared it (Dir's flip): placed, not replayed.
+                    let mut new = match prepared.iter().position(|(s, _)| s == source) {
+                        Some(k) => {
+                            let p = prepared.swap_remove(k).1;
+                            self.doc.place_prepared(p, attributes.layer).map_err(err)?
+                        }
+                        None => self.master_object(source, attributes.layer)?,
+                    };
                     new.attributes = attributes;
                     new
                 }
