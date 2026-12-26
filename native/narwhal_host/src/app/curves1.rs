@@ -75,9 +75,10 @@ pub(super) enum Kind {
     CenterMark,
     MergeSrf,
     RailRevolve,
+    CurveBoolean,
 }
 
-const NAMES: [(&str, Kind); 36] = [
+const NAMES: [(&str, Kind); 37] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -114,6 +115,7 @@ const NAMES: [(&str, Kind); 36] = [
     ("CenterMark", Kind::CenterMark),
     ("MergeSrf", Kind::MergeSrf),
     ("RailRevolve", Kind::RailRevolve),
+    ("CurveBoolean", Kind::CurveBoolean),
 ];
 
 /// The command names this module runs (for `HOST_RUN_COMMANDS`).
@@ -191,6 +193,13 @@ pub(super) struct Running {
     merge_srf: super::merge_srf::Session,
     document_tolerance: f64,
     rail_revolve: super::rail_revolve::Session,
+    curve_boolean: super::curve_boolean::Session,
+}
+
+impl Running {
+    pub(super) fn curve_boolean(&mut self) -> &mut super::curve_boolean::Session {
+        &mut self.curve_boolean
+    }
 }
 
 /// CrvSeam: one closed curve, as it was when chosen and as it is now.
@@ -623,6 +632,7 @@ impl Kind {
             Kind::CenterMark => r.cmark.shown(),
             Kind::MergeSrf => r.merge_srf.shown(r.document_tolerance),
             Kind::RailRevolve => r.rail_revolve.shown(),
+            Kind::CurveBoolean => r.curve_boolean.shown(),
             Kind::Dir => r.dir.as_ref().map(|d| d.options()).unwrap_or_default(),
             k if k.is_affine() => r.xf.as_ref().map(|s| s.options(k)).unwrap_or_default(),
             Kind::Align => align::options(r.first.is_some(), r.align_mode, r.align_world),
@@ -746,6 +756,8 @@ impl Kind {
             Kind::MergeSrf => "Select two surfaces to merge:",
             // NEW (OURS prompts, #1376).
             Kind::RailRevolve => r.rail_revolve.prompt(),
+            // NEW (OURS prompts, #1369).
+            Kind::CurveBoolean => r.curve_boolean.prompt(),
             Kind::Radius | Kind::Diameter if r.select_curve && r.limit.is_none() => "Select curve:",
             Kind::Radius => "Select point on curve for radius measurement. Press Enter when done:",
             Kind::Diameter => {
@@ -801,6 +813,7 @@ impl Kind {
             || (self == Kind::Symmetry && r.first.is_some())
             || (self == Kind::ExtendSrf && r.first.is_some() && r.extend_srf.edge.is_none())
             || (self == Kind::RailRevolve && r.rail_revolve.wants_points())
+            || (self == Kind::CurveBoolean && r.curve_boolean.wants_points())
             || r.xf.as_ref().is_some_and(|s| s.wants_point())
             || (self == Kind::Distribute && r.first.is_some() && !r.asking_spacing)
             || (self == Kind::Align && r.align_mode.is_some())
@@ -915,6 +928,7 @@ impl App {
             merge_srf: Default::default(),
             document_tolerance: self.model_tolerance(),
             rail_revolve: Default::default(),
+            curve_boolean: Default::default(),
         };
         match kind {
             // preselect_names = 1: a preselection answers the object step at once.
@@ -948,6 +962,10 @@ impl App {
             }
             Kind::RailRevolve if matches!(ids.len(), 1 | 2) => {
                 r.rail_revolve = self.rail_revolve_objects(r.rail_revolve, &ids);
+            }
+            Kind::CurveBoolean if ids.len() > 1 => {
+                self.crv_tool = Some(r);
+                return Some(self.curve_boolean_objects(&ids));
             }
             k if k.picks_on_curve() && !ids.is_empty() => r.first = Some(ids[0]),
             Kind::ExtractSubCrv | Kind::DeleteSubCrv | Kind::InsertLineIntoCrv
@@ -1024,6 +1042,7 @@ impl App {
         match &self.crv_tool {
             Some(r) if r.kind == Kind::Dir => self.dir_wires(cursor),
             Some(r) if r.kind == Kind::CrvSeam => seam_wires(&r.seams),
+            Some(r) if r.kind == Kind::CurveBoolean => r.curve_boolean.wires(),
             Some(r) if r.mesh.is_some() => self.mesh_pick_wires(),
             Some(Running { srf: Some(s), .. }) => cursor.map_or_else(Vec::new, |q| s.preview(q)),
             Some(r) if r.kind == Kind::SrfPtGrid => srf_pt_grid::wires(r),
@@ -1128,6 +1147,9 @@ impl App {
                 crate::snap::project(&cam, p)
                     .map_or(f64::INFINITY, |(px, py)| (px - x).hypot(py - y))
             });
+        }
+        if r.kind == Kind::CurveBoolean && r.curve_boolean.wants_points() {
+            return self.curve_boolean_click(x, y);
         }
         if r.kind.wants_points(r) {
             return match self.snapped(x, y) {
@@ -1281,6 +1303,7 @@ impl App {
                     Err(done) => done,
                 }
             }
+            Kind::CurveBoolean => self.curve_boolean_point(q),
             k if k.is_affine() => self.xf_point(q),
             Kind::DupMeshHoleBoundary => self.mesh_boundary_at(q),
             Kind::Symmetry => {
@@ -1392,6 +1415,7 @@ impl App {
             }
             Kind::CrvSeam => self.crv_seam_begin(&ids),
             Kind::SrfSeam => self.srf_seam_begin(ids[0]),
+            Kind::CurveBoolean => self.curve_boolean_objects(&ids),
             Kind::Align => {
                 r.first = Some(ids[0]);
                 r.set = ids;
@@ -1498,6 +1522,7 @@ impl App {
                 }
                 k if k.picks_on_curve() => self.curve_tool_end(String::new(), false),
                 Kind::CrvSeam => self.crv_seam_commit(),
+                Kind::CurveBoolean => self.curve_boolean_commit(),
                 Kind::Align => self.align_run(None),
                 Kind::SrfPtGrid => {
                     let missing = "SrfPtGrid: the grid is not complete (Esc cancels)";
@@ -1627,6 +1652,13 @@ impl App {
             }
             (Kind::RailRevolve, _) => {
                 if let Err(e) = r.rail_revolve.set(value.as_deref()) {
+                    return self.curve_tool_say(e, false);
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::CurveBoolean, _) => {
+                if let Err(e) = r.curve_boolean.set(opt, value.as_deref()) {
                     return self.curve_tool_say(e, false);
                 }
                 self.ask_curve_tool();
