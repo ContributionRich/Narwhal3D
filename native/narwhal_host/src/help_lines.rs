@@ -136,6 +136,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("MoveFace", "Move a face of a solid; the surrounding faces follow, exactly."),
     ("MoveHole", "Move a round hole of a solid to another place on its face, exactly."),
     ("NamedCPlane", "Manage the Named CPlanes list: save the active viewport's construction plane under a name and restore it later. (SaveAs / Restore / Rename / Delete / List / Sort implemented.)"),
+    ("NetworkSrf", "Build one exact NURBS surface through a network of curves crossing in two directions (Gordon surface, passes through every curve)."),
     ("New", "Start a new, empty model."),
     ("Offset", "Offset a curve by a distance."),
     ("OffsetNormal", "Offset a curve on a plane, cylinder or sphere exactly along the surface normal (other surfaces are not implemented yet)."),

@@ -28,7 +28,8 @@ use crate::tess::P3;
 use narwhal_command_core::protocol::StepKind;
 use narwhal_host_document as hd;
 
-pub(super) const NAMES: [&str; 12] = [
+pub(super) const NAMES: [&str; 13] = [
+    "NetworkSrf",
     "FilletSrf",
     "ChamferSrf",
     "FilletCorners",
@@ -387,7 +388,7 @@ impl App {
             } else {
                 Stage::Solid
             }
-        } else if picked.is_empty() {
+        } else if picked.is_empty() || name == "NetworkSrf" {
             Stage::Objects
         } else {
             match name {
@@ -431,6 +432,10 @@ impl App {
                 "Select objects to remap. Press Enter when done".to_string()
             }
             ("ShowDir", Stage::Objects) => super::dir::SHOW_PROMPT.to_string(),
+            ("NetworkSrf", Stage::Objects) if r.picked.is_empty() => {
+                super::netsrf::PROMPT_PICK.to_string()
+            }
+            ("NetworkSrf", Stage::Objects) => super::netsrf::PROMPT_GO.to_string(),
             ("SimplifyCrv", Stage::Objects) => {
                 "Select curves to simplify ( SubCrv ). Press Enter when done".to_string()
             }
@@ -551,6 +556,13 @@ impl App {
                 if !word.is_empty() && name == "FitCrv" {
                     return self.shapec_fit_option(word);
                 }
+                if name == "NetworkSrf" && !word.is_empty() {
+                    if let Err(e) = super::netsrf::option(word) {
+                        self.hud.cmd.message(e);
+                    }
+                    self.shapec_ask();
+                    return quiet();
+                }
                 if !word.is_empty() {
                     self.hud
                         .cmd
@@ -564,6 +576,10 @@ impl App {
                 if name == "SimplifyCrv" {
                     let picked = r.picked.clone();
                     return self.shapec_simplify(picked);
+                }
+                if name == "NetworkSrf" {
+                    let picked = r.picked.clone();
+                    return self.netsrf_run(picked);
                 }
                 if name == "ShowDir" {
                     let picked = r.picked.clone();
@@ -1203,6 +1219,13 @@ impl App {
         }
     }
 
+    /// The object whose layer the result takes (NetworkSrf: the first curve).
+    pub(super) fn shapec_set_target(&mut self, name: String) {
+        if let Some(r) = self.shapec.as_mut() {
+            r.solid = Some(name);
+        }
+    }
+
     pub(super) fn shapec_srf_sticky(&self) -> super::srf_fillet::Sticky {
         self.shapec_sticky.srf.clone()
     }
@@ -1237,6 +1260,7 @@ impl App {
             "CopyHole" => HostCmd::CopyHole,
             "FilletSrf" => HostCmd::FilletSrf,
             "ChamferSrf" => HostCmd::ChamferSrf,
+            "NetworkSrf" => HostCmd::NetworkSrf,
             _ => HostCmd::MoveHole,
         };
         if self.host_job_allowed() {

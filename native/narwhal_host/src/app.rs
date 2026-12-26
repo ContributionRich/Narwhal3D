@@ -70,6 +70,7 @@ mod mesh_split;
 mod meshcmds;
 mod moments;
 mod move_hole;
+mod netsrf;
 mod nzcmds;
 mod objcmds;
 mod parts;
@@ -950,7 +951,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 189] = [
+pub const HOST_RUN_COMMANDS: [&str; 190] = [
     "ExtractSrf",
     "Contour",
     "MergeEdge",
@@ -965,6 +966,7 @@ pub const HOST_RUN_COMMANDS: [&str; 189] = [
     "ShowDir",
     "FilletSrf",
     "ChamferSrf",
+    "NetworkSrf",
     "ShowDirOff",
     "FitCrv",
     "Help",
@@ -1196,7 +1198,7 @@ pub const HOST_CHROME_KEYS: [&str; 32] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh, Untrim) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 200] = [
+pub const HOST_DISPATCH_KEYS: [&str; 201] = [
     // Mesh Tools (#1387, #1389, #1390, #1391, #1392): `meshcmds`, `meshpick`.
     "culldegeneratemeshfaces",
     "rebuildmeshnormals",
@@ -1233,6 +1235,7 @@ pub const HOST_DISPATCH_KEYS: [&str; 200] = [
     "movehole",
     "filletsrf",
     "chamfersrf",
+    "networksrf",
     "copyhole",
     "showdir",
     "showdiroff",
