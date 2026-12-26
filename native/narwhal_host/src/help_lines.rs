@@ -206,6 +206,8 @@ pub const HELP: &[(&str, &str)] = &[
     ("SetUserText", "Attach a key/value user string to one selected object."),
     ("Shell", "Hollow a solid to a wall thickness, removing the picked faces."),
     ("Show", "Show all hidden objects."),
+    ("ShowDir", "Keep showing the direction arrows of curves and surface normals while you work."),
+    ("ShowDirOff", "Turn off the ShowDir direction arrows."),
     ("ShowSelected", "Show the selected hidden objects."),
     ("SimplifyCrv", "Replace curve pieces that are truly lines or arcs with exact lines and arcs."),
     ("Snap", "Toggle Grid Snap mode."),

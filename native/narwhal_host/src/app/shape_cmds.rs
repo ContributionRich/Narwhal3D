@@ -28,7 +28,7 @@ use crate::tess::P3;
 use narwhal_command_core::protocol::StepKind;
 use narwhal_host_document as hd;
 
-pub(super) const NAMES: [&str; 7] = [
+pub(super) const NAMES: [&str; 9] = [
     "FilletCorners",
     "RemapCPlane",
     "MakeHole",
@@ -36,6 +36,8 @@ pub(super) const NAMES: [&str; 7] = [
     "SimplifyCrv",
     "MoveHole",
     "CopyHole",
+    "ShowDir",
+    "ShowDirOff",
 ];
 
 /// MoveHole / CopyHole (`move_hole`): pick the solid, then holes and points.
@@ -340,7 +342,14 @@ impl App {
             self.hud.cmd.message(format!("{name}: {e}"));
             return Some(quiet());
         }
+        if name == "ShowDirOff" {
+            return Some(self.showdir_off());
+        }
         let picked = self.selection_names();
+        if name == "ShowDir" && !picked.is_empty() {
+            let msg = self.showdir_add(&picked);
+            return Some(self.shapec_end(msg, false));
+        }
         if name == "SimplifyCrv" && !picked.is_empty() {
             return Some(self.shapec_simplify(picked));
         }
@@ -396,6 +405,7 @@ impl App {
             ("RemapCPlane", Stage::Objects) => {
                 "Select objects to remap. Press Enter when done".to_string()
             }
+            ("ShowDir", Stage::Objects) => super::dir::SHOW_PROMPT.to_string(),
             ("SimplifyCrv", Stage::Objects) => {
                 "Select curves to simplify ( SubCrv ). Press Enter when done".to_string()
             }
@@ -483,6 +493,11 @@ impl App {
                 if name == "SimplifyCrv" {
                     let picked = r.picked.clone();
                     return self.shapec_simplify(picked);
+                }
+                if name == "ShowDir" {
+                    let picked = r.picked.clone();
+                    let msg = self.showdir_add(&picked);
+                    return self.shapec_end(msg, false);
                 }
                 r.stage = match name {
                     "FilletCorners" => Stage::Radius,
