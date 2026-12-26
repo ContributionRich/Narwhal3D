@@ -780,6 +780,11 @@ fn actual_gate_refuses_a_clippy_mutation_on_a_copied_crate() {
     let scratch = Scratch::new();
     let copy = scratch.0.join("native/pure_core");
     copy_without_targets(&root.join("native/pure_core"), &copy);
+    // pure_core depends on the deterministic-math crate by path (`../detmath`).
+    copy_without_targets(
+        &root.join("native/detmath"),
+        &scratch.0.join("native/detmath"),
+    );
     let stl = copy.join("src/stl.rs");
     let text = fs::read_to_string(&stl).unwrap();
     let (original, mutated) = ("if !(-4..9).contains(&e) {", "if e < -4 || e >= 9 {");

@@ -154,6 +154,7 @@ pub fn move_seam(s: &Surface, dir: usize, t: f64) -> Result<Option<Surface>, Sea
 mod tests {
     use super::*;
     use crate::nearest::Nurbs;
+    use crate::detmath::DetMath;
 
     fn point(s: &Surface, u: f64, v: f64) -> [f64; 3] {
         // Each homogeneous channel evaluated as a non-rational curve.
@@ -264,7 +265,7 @@ mod tests {
             for i in 0..=40 {
                 let (a, b) = m.domain(0);
                 let p = point(&m, a + (b - a) * i as f64 / 40.0, 2.0);
-                assert!((p[0].hypot(p[1]) - 3.0).abs() < 1e-12, "{p:?}");
+                assert!((p[0].dhypot(p[1]) - 3.0).abs() < 1e-12, "{p:?}");
             }
         }
     }
