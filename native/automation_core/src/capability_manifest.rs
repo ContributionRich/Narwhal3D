@@ -48,6 +48,8 @@ pub struct HostHooks {
     #[serde(default)]
     pub object_attributes: bool,
     #[serde(default)]
+    pub blocks: bool,
+    #[serde(default)]
     pub show_panel: bool,
     #[serde(default)]
     pub file_actions: bool,
@@ -65,6 +67,7 @@ impl HostHooks {
             ui_state: true,
             history: true,
             object_attributes: true,
+            blocks: true,
             show_panel: true,
             file_actions: true,
         }
@@ -79,6 +82,7 @@ impl HostHooks {
             ui_state: false,
             history: false,
             object_attributes: false,
+            blocks: false,
             show_panel: false,
             file_actions: false,
         }
@@ -171,7 +175,8 @@ fn property<'a>(variant: &'a Value, name: &str) -> &'a Value {
 /// Action variants generated from `modeling::schema`: op discriminator,
 /// generated field/required lists, the verbatim variant schema, and the
 /// separate-batch restriction the batch validator enforces for undo,
-/// undo_to, create_layer, update_layer, create_group, update_group, ungroup and document_settings.
+/// undo_to, create_layer, update_layer, create_group, update_group, ungroup, insert_block,
+/// create_block and document_settings.
 fn action_variants(
     modeling_schema: &Value,
     command_executable: bool,
@@ -211,7 +216,7 @@ fn action_variants(
                 "required": required,
                 "separate_batch_only": matches!(
                     op,
-                    "undo" | "undo_to" | "create_layer" | "update_layer" | "create_group" | "update_group" | "ungroup" | "document_settings"
+                    "undo" | "undo_to" | "create_layer" | "update_layer" | "create_group" | "update_group" | "ungroup" | "insert_block" | "create_block" | "document_settings"
                 ),
                 "schema": variant,
             });
@@ -414,6 +419,14 @@ pub fn manifest(request: &ManifestRequest) -> Result<Value, &'static str> {
                         vec![blocker.to_string()]
                     };
                     (served, tool_blockers, false, false)
+                }
+                "narwhal_blocks" | "narwhal_block_instances" => {
+                    let tool_blockers = if request.hooks.blocks {
+                        Vec::new()
+                    } else {
+                        vec!["host_blocks_hook_unavailable".to_string()]
+                    };
+                    (request.hooks.blocks, tool_blockers, false, false)
                 }
                 "narwhal_show_panel" => {
                     let tool_blockers = if !modeling_scope {

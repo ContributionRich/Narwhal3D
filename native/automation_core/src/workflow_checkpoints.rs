@@ -225,7 +225,7 @@ fn resolve_action_references(action: &mut Action, map: &BTreeMap<String, String>
                 replace_one(source);
             }
         }
-        Action::CreateGroup { object_ids, .. } => {
+        Action::CreateGroup { object_ids, .. } | Action::CreateBlock { object_ids, .. } => {
             for id in object_ids {
                 replace_one(id);
             }
@@ -254,6 +254,7 @@ fn resolve_action_references(action: &mut Action, map: &BTreeMap<String, String>
         | Action::CreateLayer { .. }
         | Action::UpdateLayer { .. }
         | Action::Ungroup { .. }
+        | Action::InsertBlock { .. }
         | Action::DocumentSettings { .. } => {}
     }
 }

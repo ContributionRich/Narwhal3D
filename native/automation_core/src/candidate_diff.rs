@@ -638,7 +638,7 @@ fn is_sequence_field(op: &str, key: &str) -> bool {
             | ("join", "sources")
             | ("bevel", "edges")
             | ("split_curve", "parameters")
-            | ("create_group", "object_ids")
+            | ("create_group" | "create_block", "object_ids")
             | ("update_group", "add" | "remove")
             | ("command", "points" | "objects")
     )
@@ -743,9 +743,10 @@ fn compare_sequence_field(
 
 fn classify_action_field(op: &str, key: &str) -> ChangeCategory {
     match (op, key) {
-        ("attributes" | "create_layer" | "update_layer" | "create_group", "name") => {
-            ChangeCategory::OutputName
-        }
+        (
+            "attributes" | "create_layer" | "update_layer" | "create_group" | "create_block",
+            "name",
+        ) => ChangeCategory::OutputName,
         ("attributes", "layer_id" | "color" | "visible" | "user_text")
         | ("create_layer", "parent_id" | "color")
         | ("update_layer", "layer_id" | "color" | "visible" | "locked" | "make_current")

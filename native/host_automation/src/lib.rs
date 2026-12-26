@@ -74,6 +74,8 @@ pub const UI_READ_TOOLS: [&str; 1] = ["narwhal.ui_state"];
 pub const ATTRIBUTE_READ_TOOLS: [&str; 1] = ["narwhal.object_attributes"];
 /// EXTENSION (#1258): read the Undo/Redo history.
 pub const HISTORY_READ_TOOLS: [&str; 1] = ["narwhal.history"];
+/// EXTENSION (#1260): block definitions and instances.
+pub const BLOCK_READ_TOOLS: [&str; 2] = ["narwhal.blocks", "narwhal.block_instances"];
 /// EXTENSION (#1046/#1049): view-only actions (no geometry, no Undo), modeling scope like
 /// `narwhal.frame`. Queued as [`HostAction`]s the host drains.
 pub const VIEW_TOOLS: [&str; 2] = ["narwhal.view", "narwhal.show_panel"];
@@ -253,6 +255,7 @@ impl HostAutomation {
             .chain(UI_READ_TOOLS.iter())
             .chain(ATTRIBUTE_READ_TOOLS.iter())
             .chain(HISTORY_READ_TOOLS.iter())
+            .chain(BLOCK_READ_TOOLS.iter())
             .map(|s| s.to_string())
             .collect();
         if self.modeling {
@@ -343,6 +346,12 @@ impl HostAutomation {
                 return Err("application_unavailable");
             }
             return reads::history(doc, args);
+        }
+        if BLOCK_READ_TOOLS.contains(&tool) {
+            if !facts.ui_ready {
+                return Err("application_unavailable");
+            }
+            return reads::blocks(doc, tool, args);
         }
         if VIEW_TOOLS.contains(&tool) {
             if !self.modeling {
@@ -528,6 +537,13 @@ impl HostAutomation {
             return Ok(
                 json!({"status":"refused","applied":false,"code":code,"op":op,
                 "guidance":"This operation is not implemented in the native host yet; do not retry it."}),
+            );
+        }
+        if let Some((code, name)) = exec::block_refusal(doc, &batch) {
+            let advice = self.advice(Some(&request_id), "refused", Some(code), true);
+            return Ok(
+                json!({"status":"refused","applied":false,"code":code,"name":name,
+                "recovery_advice":advice}),
             );
         }
         if let Some(code) = exec::document_settings_refusal(doc, &batch) {

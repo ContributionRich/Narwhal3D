@@ -8,8 +8,9 @@
 
 use crate::{HostAutomation, HostFacts, Staged, reads};
 use narwhal_automation::document_settings::{self, CurrentDocumentSettings, DocumentSettingsPlan};
+pub(crate) use narwhal_automation::modeling::transform_matrix;
 use narwhal_automation::modeling::{Action, Batch, Step, Ticket};
-use narwhal_host_document::{Document, Id, Layer, Object, build, geometry_facts};
+use narwhal_host_document::{BlockDefinition, Document, Id, Layer, Object, build, geometry_facts};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
@@ -78,6 +79,8 @@ pub(crate) fn unsupported(
             | Action::Attributes { .. }
             | Action::CreateLayer { .. }
             | Action::CreateGroup { .. }
+            | Action::InsertBlock { .. }
+            | Action::CreateBlock { .. }
             | Action::DocumentSettings { .. } => continue,
             Action::Box { .. }
             | Action::Sphere { .. }
@@ -132,6 +135,61 @@ pub(crate) fn document_settings_refusal(doc: &Document, batch: &Batch) -> Option
         return None;
     }
     document_settings::plan_settings(&step.action, &current_document_settings(doc)).err()
+}
+
+/// The definition with exactly this name.
+fn block_named<'a>(doc: &'a Document, name: &str) -> Option<&'a BlockDefinition> {
+    doc.blocks().iter().find(|b| b.name == name)
+}
+
+/// Why `create_block` cannot take these names and objects (also run before review).
+fn block_plan(doc: &Document, name: &str, object_ids: &[String]) -> Result<Vec<Id>, &'static str> {
+    // openNURBS compares definition names without case.
+    let folded = name.to_lowercase();
+    if doc.blocks().iter().any(|b| b.name.to_lowercase() == folded) {
+        return Err("block_name_conflict");
+    }
+    object_ids
+        .iter()
+        .map(|requested| {
+            let o = Id::parse_uuid(requested)
+                .and_then(|id| doc.object(id))
+                .ok_or("object_not_found")?;
+            let layers =
+                std::iter::successors(doc.layer(o.attributes.layer), |l| doc.layer(l.parent))
+                    .take(64);
+            match o.attributes.mode {
+                narwhal_host_document::MODE_BLOCK_MEMBER => Err("object_is_block_member"),
+                narwhal_host_document::MODE_LOCKED => Err("object_locked"),
+                narwhal_host_document::MODE_HIDDEN => Err("object_hidden"),
+                _ if layers.clone().any(|l| l.locked) => Err("object_locked"),
+                _ if layers.clone().any(|l| !l.visible) => Err("object_hidden"),
+                _ => Ok(o.id),
+            }
+        })
+        .collect()
+}
+
+/// A block action refused before review, with the block name it names.
+pub(crate) fn block_refusal(doc: &Document, batch: &Batch) -> Option<(&'static str, String)> {
+    let [step] = batch.steps.as_slice() else {
+        return None;
+    };
+    match &step.action {
+        Action::InsertBlock { definition, .. } => block_named(doc, definition)
+            .is_none()
+            .then(|| ("block_definition_not_found", definition.clone())),
+        Action::CreateBlock {
+            name, object_ids, ..
+        } => block_plan(doc, name, object_ids)
+            .err()
+            .map(|code| (code, name.clone())),
+        _ => None,
+    }
+}
+
+fn matrix_rows(m: &[f64; 16]) -> Value {
+    json!([m[0..4], m[4..8], m[8..12], m[12..16]])
 }
 
 pub(crate) fn summary(batch: &Batch, ds_summary: Option<&Value>) -> Value {
@@ -245,6 +303,7 @@ fn run(
         built.insert(step.id.clone(), b);
     }
     let mut created_layer = None;
+    let mut block = None;
     let mut created_group = None;
     let mut tx = doc.begin(undo_name);
     let mut objects = Vec::new();
@@ -292,6 +351,49 @@ fn run(
                     "identity_scope":"stable_uuid_not_name_or_index","name":name,
                     "member_ids":verified["member_ids"],"member_count":members.len()}));
             }
+            Built::Instance { definition, xform } => {
+                let id = tx
+                    .insert(definition, &xform, layer)
+                    .map_err(|_| fail("modeling_block_unverified"))?;
+                let stored = tx
+                    .document()
+                    .object(id)
+                    .and_then(|o| o.geometry.instance.clone())
+                    .ok_or(fail("modeling_block_unverified"))?;
+                let name = tx
+                    .document()
+                    .block(stored.definition)
+                    .ok_or(fail("modeling_block_unverified"))?
+                    .name
+                    .clone();
+                block = Some(json!({"step":step.id,"object_id":id.to_uuid_string(),
+                    "definition_id":stored.definition.to_uuid_string(),"definition_name":name,
+                    "transform":matrix_rows(&stored.xform)}));
+            }
+            Built::Definition {
+                name,
+                base,
+                members,
+            } => {
+                let (definition, instance) = tx
+                    .create_block(&name, base, &members)
+                    .map_err(|_| fail("modeling_block_unverified"))?;
+                let document = tx.document();
+                let stored = document
+                    .block(definition)
+                    .ok_or(fail("modeling_block_unverified"))?;
+                let placed = document
+                    .object(instance)
+                    .and_then(|o| o.geometry.instance.clone())
+                    .ok_or(fail("modeling_block_unverified"))?;
+                block = Some(
+                    json!({"step":step.id,"definition_id":definition.to_uuid_string(),
+                    "name":stored.name,
+                    "member_ids":stored.members.iter().map(Id::to_uuid_string).collect::<Vec<_>>(),
+                    "member_count":stored.members.len(),"instance_id":instance.to_uuid_string(),
+                    "base_point":base,"transform":matrix_rows(&placed.xform)}),
+                );
+            }
             Built::Object {
                 object,
                 closed,
@@ -330,6 +432,9 @@ fn run(
     }
     if let Some(group) = created_group {
         output["group"] = group;
+    }
+    if let Some(block) = block {
+        output["block"] = block;
     }
     Ok(output)
 }
@@ -467,6 +572,15 @@ enum Built {
         volume: Option<f64>,
     },
     Layer(Layer),
+    Instance {
+        definition: Id,
+        xform: [f64; 16],
+    },
+    Definition {
+        name: String,
+        base: [f64; 3],
+        members: Vec<Id>,
+    },
     /// automation_core::group_state::creation's plan: name and member ids.
     Group {
         name: String,
@@ -520,7 +634,10 @@ fn resolve<'a>(
     if let Some(b) = built.get(source) {
         return match b {
             Built::Object { .. } => Ok(Source::Intermediate),
-            Built::Layer(_) | Built::Group { .. } => Err("curve_source_required"),
+            Built::Layer(_)
+            | Built::Group { .. }
+            | Built::Instance { .. }
+            | Built::Definition { .. } => Err("curve_source_required"),
         };
     }
     let id = Id::parse_uuid(source).ok_or("object_not_found")?;
@@ -753,6 +870,27 @@ fn construct(
                 plot_weight: 0.0,
             })
         }
+        Action::InsertBlock {
+            definition,
+            point,
+            rotation_degrees,
+            axis,
+            scale,
+        } => Built::Instance {
+            definition: block_named(doc, definition)
+                .ok_or("block_definition_not_found")?
+                .id,
+            xform: transform_matrix(*point, *scale, [0.0; 3], *rotation_degrees, *axis),
+        },
+        Action::CreateBlock {
+            name,
+            object_ids,
+            base_point,
+        } => Built::Definition {
+            name: name.clone(),
+            base: *base_point,
+            members: block_plan(doc, name, object_ids)?,
+        },
         Action::CreateGroup { object_ids, name } => {
             let (name, members) = group_plan(doc, object_ids, name.clone())?;
             Built::Group { name, members }
@@ -902,41 +1040,6 @@ fn curve_closed(degree: usize, points: &[[f64; 4]], knots: &[f64], tolerance: f6
 
 /// MEASURED (ai_modeling transform): Translation * Rotation(about axis through centre) *
 /// Scale(about centre, world-Z plane). Row-major 4x4.
-pub(crate) fn transform_matrix(
-    t: [f64; 3],
-    s: [f64; 3],
-    c: [f64; 3],
-    degrees: f64,
-    axis: [f64; 3],
-) -> [f64; 16] {
-    let len = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
-    let (x, y, z) = if len > 0.0 {
-        (axis[0] / len, axis[1] / len, axis[2] / len)
-    } else {
-        (0.0, 0.0, 1.0)
-    };
-    let (sn, cs) = degrees.to_radians().sin_cos();
-    let v = 1.0 - cs;
-    let r = [
-        [cs + x * x * v, x * y * v - z * sn, x * z * v + y * sn],
-        [y * x * v + z * sn, cs + y * y * v, y * z * v - x * sn],
-        [z * x * v - y * sn, z * y * v + x * sn, cs + z * z * v],
-    ];
-    // M = T * R' * S' where S' scales about c and R' rotates about c:
-    // p -> c + R (diag(s) (p - c)) + t
-    let mut m = [0.0; 16];
-    for i in 0..3 {
-        let mut off = c[i] + t[i];
-        for j in 0..3 {
-            m[i * 4 + j] = r[i][j] * s[j];
-            off -= r[i][j] * s[j] * c[j];
-        }
-        m[i * 4 + 3] = off;
-    }
-    m[15] = 1.0;
-    m
-}
-
 /// automation_core's create_group policy (the Blender path's `validate_create_group`) on
 /// this document: explicit existing unlocked objects on available layers, 1-64 members, a
 /// free case-folded name (or the next `GroupN`).

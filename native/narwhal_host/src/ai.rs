@@ -2442,6 +2442,117 @@ pub(crate) mod tests {
         fake
     }
 
+    /// #1260 acceptance 3, in app: a definition made from two exact solids keeps their
+    /// geometry (same face types, moved by the base point only) and saves to .3dm.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn a_block_of_two_solids_keeps_exact_geometry_and_saves_to_3dm() {
+        use crate::automation::HostSolids;
+        use narwhal_host_automation::{Producer, Solid};
+        let mut doc = crate::authority::Authority::new().unwrap().doc;
+        let layer = doc.current_layer();
+        let solids = [
+            Solid::Box {
+                origin: [10.0, 0.0, 0.0],
+                size: [2.0, 3.0, 4.0],
+            },
+            Solid::Cylinder {
+                center: [20.0, 5.0, 1.0],
+                radius: 2.0,
+                height: 6.0,
+            },
+        ];
+        let made: Vec<_> = solids
+            .into_iter()
+            .map(|s| HostSolids.solid(&doc, s, layer).unwrap().object)
+            .collect();
+        let mut t = doc.begin("fixture");
+        let ids: Vec<hd::Id> = made.into_iter().map(|o| t.add_object(o).unwrap()).collect();
+        assert!(t.commit());
+        let exact = |doc: &hd::Document, id: hd::Id| {
+            let summary = &doc.object(id).unwrap().master.as_ref().unwrap().summary;
+            let faces = summary["face_types"].clone();
+            let bounds: Vec<f64> = serde_json::from_value(summary["bounds"].clone()).unwrap();
+            let brep = hd::geometry_facts(&doc.geometry_archive(id).unwrap()).unwrap();
+            (faces, bounds, brep.1, brep.2)
+        };
+        let before: Vec<_> = ids.iter().map(|id| exact(&doc, *id)).collect();
+        assert_eq!(before[0].0, json!({"PLANE":6}));
+        assert_eq!(before[1].0, json!({"CYLINDER":1,"PLANE":2}));
+
+        let base = [1.0, 2.0, 3.0];
+        let uuids: Vec<String> = ids.iter().map(hd::Id::to_uuid_string).collect();
+        let batch = json!({"label":"Part","steps":[{"id":"k","name":"Part","publish":true,
+            "replace":null,"action":{"op":"create_block","name":"Part","object_ids":uuids,
+            "base_point":base}}]});
+        let facts = facts_for(&doc);
+        let undos = doc.undo_count();
+        let (mut a, fake) = asked(
+            "0000000000000000000000000000ab60",
+            vec![
+                wire("done", &[]),
+                wire(
+                    "",
+                    &[
+                        ("d", "narwhal_blocks", json!({"offset":0,"limit":8})),
+                        (
+                            "i",
+                            "narwhal_block_instances",
+                            json!({"offset":0,"limit":8}),
+                        ),
+                    ],
+                ),
+                wire("", &[("m", "narwhal_model", batch)]),
+            ],
+        );
+        settle(&mut a, &mut doc, &facts);
+        assert_eq!(a.status, "review", "{:?}", a.lines);
+        assert_eq!(doc.blocks().len(), 0, "nothing before approval");
+        assert!(a.decide(&mut doc, &facts, true).document, "{:?}", a.lines);
+        assert_eq!(doc.undo_count(), undos + 1, "one Undo record");
+        settle(&mut a, &mut doc, &facts);
+        let definition = tool_result(&fake, "d")["output"]["definitions"][0].clone();
+        assert_eq!(definition["name"], "Part", "{definition}");
+        assert_eq!(definition["member_count"], 2);
+        let instances = tool_result(&fake, "i")["output"]["instances"].clone();
+        assert_eq!(
+            instances[0]["transform"],
+            json!([
+                [1.0, 0.0, 0.0, 1.0],
+                [0.0, 1.0, 0.0, 2.0],
+                [0.0, 0.0, 1.0, 3.0],
+                [0.0, 0.0, 0.0, 1.0]
+            ])
+        );
+
+        let check = |doc: &hd::Document| {
+            for (id, (faces, bounds, count, solid)) in ids.iter().zip(&before) {
+                assert_eq!(
+                    doc.object(*id).unwrap().attributes.mode,
+                    hd::MODE_BLOCK_MEMBER
+                );
+                let now = exact(doc, *id);
+                assert_eq!((&now.0, now.2, now.3), (faces, *count, *solid));
+                for k in 0..6 {
+                    assert!(
+                        (now.1[k] - (bounds[k] - base[k % 3])).abs() <= 1e-9,
+                        "{:?} {bounds:?}",
+                        now.1
+                    );
+                }
+            }
+        };
+        check(&doc);
+        let path = std::env::temp_dir().join(format!("nw-blocks-{}.3dm", std::process::id()));
+        doc.save_3dm(&path).unwrap();
+        let mut reopened = hd::Document::open_3dm(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(reopened.blocks().len(), 1);
+        let lost = reopened.restore_masters(crate::exact::replay);
+        assert!(lost.is_empty(), "{lost:?}");
+        check(&reopened);
+    }
+
     /// Distances and clearances are OCCT's exact shape-to-shape distance (MEASURED
     /// ai_modeling.py measure_objects / clearance_report), with their shapes and codes.
     #[cfg(feature = "exact")]

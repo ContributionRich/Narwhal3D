@@ -105,6 +105,8 @@ pub enum ImpactKind {
     Ungroup,
     UndoLastAiBatch,
     ReturnToHistoryStep,
+    BlockInsertion,
+    BlockCreation,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -302,6 +304,8 @@ fn action_op_name(action: &Action) -> &'static str {
         Action::Command { .. } => "command",
         Action::UpdateGroup { .. } => "update_group",
         Action::Ungroup { .. } => "ungroup",
+        Action::InsertBlock { .. } => "insert_block",
+        Action::CreateBlock { .. } => "create_block",
         Action::DocumentSettings { .. } => "document_settings",
     }
 }
@@ -397,6 +401,8 @@ fn classify_step_impact(step: &Step, context: &Context) -> (ImpactKind, bool, bo
             (ImpactKind::LayerUpdate, false, true, fields)
         }
         Action::CreateGroup { .. } => (ImpactKind::GroupCreation, false, false, Vec::new()),
+        Action::InsertBlock { .. } => (ImpactKind::BlockInsertion, false, false, Vec::new()),
+        Action::CreateBlock { .. } => (ImpactKind::BlockCreation, false, true, Vec::new()),
         Action::UpdateGroup { .. } => (ImpactKind::GroupUpdate, false, false, Vec::new()),
         Action::Ungroup { .. } => (ImpactKind::Ungroup, false, false, Vec::new()),
         Action::Undo { .. } => (ImpactKind::UndoLastAiBatch, false, false, Vec::new()),
@@ -439,6 +445,8 @@ pub fn classify_batch(batch: &Batch) -> BatchClassification {
                     | Action::CreateGroup { .. }
                     | Action::UpdateGroup { .. }
                     | Action::Ungroup { .. }
+                    | Action::InsertBlock { .. }
+                    | Action::CreateBlock { .. }
                     | Action::DocumentSettings { .. }
             )
         {
@@ -613,6 +621,8 @@ pub fn build_report(
                         | Action::CreateGroup { .. }
                         | Action::UpdateGroup { .. }
                         | Action::Ungroup { .. }
+                        | Action::InsertBlock { .. }
+                        | Action::CreateBlock { .. }
                         | Action::DocumentSettings { .. }
                 );
             proposed_outputs.push(ProposedOutput {

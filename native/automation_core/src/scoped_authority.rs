@@ -56,6 +56,8 @@ pub const SUPPORTED_OPERATIONS: &[&str] = &[
     // object UUIDs (`sources`/`replacements`), whereas `document_settings`
     // mutates whole-document units/tolerances and can scale all objects.
     "create_group",
+    // Intentionally excludes `insert_block` and `create_block`: `ScopeGrantSpec` does not
+    // scope the block definition table.
     // Intentionally excludes `update_group` and `ungroup`: `ScopeGrantSpec` only
     // scopes object UUIDs (`sources`/`replacements`), not group table UUIDs or
     // existing multi-member group memberships.

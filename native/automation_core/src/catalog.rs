@@ -5,7 +5,7 @@ use crate::{
 };
 use serde_json::{Map, Value, json};
 
-pub const READS: [(&str, &str, &str); 15] = [
+pub const READS: [(&str, &str, &str); 17] = [
     (
         "narwhal.application_info",
         "narwhal_application_info",
@@ -70,6 +70,16 @@ pub const READS: [(&str, &str, &str); 15] = [
         "narwhal.history",
         "narwhal_history",
         "Read the Undo and Redo records with stable step IDs and the current position. A step ID is the step_id of the undo_to modeling action; it goes stale once its record leaves the history.",
+    ),
+    (
+        "narwhal.blocks",
+        "narwhal_blocks",
+        "Read block definitions (name, member count, base point, nested definitions, instance counts) with bounded live offset pagination.",
+    ),
+    (
+        "narwhal.block_instances",
+        "narwhal_block_instances",
+        "Read block instances with their row-major 4x4 transforms, nested ones included, with bounded live offset pagination.",
     ),
     (
         "narwhal.commands",
@@ -205,6 +215,8 @@ pub const SUBSET_ONLY_TOOLS: &[&str] = &[
     "narwhal_ui_state",
     "narwhal_object_attributes",
     "narwhal_history",
+    "narwhal_blocks",
+    "narwhal_block_instances",
     "narwhal_show_panel",
     crate::ai_view::TOOL_NAME,
     "narwhal_curve_detail_page",
@@ -287,7 +299,7 @@ pub fn agent_definition(name: &str) -> Option<ToolDefinition> {
 #[test]
 fn current_agent_uses_general_batches_not_legacy_planner_gates() {
     let tools = agent_definitions();
-    assert_eq!(tools.len(), 48);
+    assert_eq!(tools.len(), 50);
     assert!(tools.iter().any(|t| t.name == "narwhal_pinned_read"));
     assert!(tools.iter().any(|t| t.name == "narwhal_capabilities"));
     assert!(tools.iter().any(|t| t.name == "narwhal_groups"));
@@ -360,7 +372,11 @@ pub fn schema(name: &str) -> Value {
         "narwhal.object_summary" => {
             json!({"type":"object","properties":{"object_id":{"type":"string","format":"uuid","minLength":36,"maxLength":36}},"required":["object_id"],"additionalProperties":false})
         }
-        "narwhal.objects" | "narwhal.layers" | "narwhal.groups" => {
+        "narwhal.objects"
+        | "narwhal.layers"
+        | "narwhal.groups"
+        | "narwhal.blocks"
+        | "narwhal.block_instances" => {
             json!({"type":"object","properties":{"offset":{"type":"integer","minimum":0,"maximum":10000},"limit":{"type":"integer","minimum":1,"maximum":32}},"required":["offset","limit"],"additionalProperties":false})
         }
         "narwhal.context_pack" => {
@@ -401,7 +417,11 @@ pub fn validate_read(name: &str, args: &Map<String, Value>) -> Result<(), &'stat
                     .and_then(Value::as_str)
                     .is_some_and(uuid)
         }
-        "narwhal.objects" | "narwhal.layers" | "narwhal.groups" => {
+        "narwhal.objects"
+        | "narwhal.layers"
+        | "narwhal.groups"
+        | "narwhal.blocks"
+        | "narwhal.block_instances" => {
             args.len() == 2
                 && args
                     .get("offset")
@@ -609,8 +629,8 @@ mod tests {
     fn aliases_schemas_and_permissions_are_unambiguous() {
         let names: std::collections::HashSet<_> = READS.iter().map(|(n, _, _)| n).collect();
         let aliases: std::collections::HashSet<_> = READS.iter().map(|(_, a, _)| a).collect();
-        assert_eq!(names.len(), 15);
-        assert_eq!(aliases.len(), 15);
+        assert_eq!(names.len(), 17);
+        assert_eq!(aliases.len(), 17);
         assert!(
             validate_read(
                 "narwhal.objects",
