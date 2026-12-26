@@ -53,6 +53,7 @@ pub mod curve_fillet;
 pub mod curve_input;
 pub mod curve_join;
 pub mod curve_offset;
+pub mod curve_regions;
 pub mod curvex;
 pub mod curvex_cut_policy;
 /// Re-exported so `crate::detmath::DetMath` paths keep working.
