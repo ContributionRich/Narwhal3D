@@ -114,9 +114,9 @@ fn without(policy: &Value, key: &str, drop: &str) -> Value {
 }
 /// The Blender host's Python adapters and host suites were deleted with the host
 /// (c-blender-out); a check that once required one now requires it to stay gone, from
-/// the tree and from every public/pytest list.
+/// the tree and from every public list.
 fn retired(p: &Value, path: &str) -> Result<(), String> {
-    let listed = ["PURE_CORE_PYTESTS", "TEST_FILES", "NATIVE_FILES"]
+    let listed = ["TEST_FILES", "NATIVE_FILES"]
         .iter()
         .any(|k| set(&p[*k]).contains(path));
     require(
@@ -194,7 +194,7 @@ fn base_public_closure_retains_host_suites() {
         base_closure,
         BASE_HOSTS
             .iter()
-            .map(|h| (h.to_string(), with(&policy(), "PURE_CORE_PYTESTS", h)))
+            .map(|h| (h.to_string(), with(&policy(), "TEST_FILES", h)))
             .collect(),
     );
 }
@@ -236,7 +236,7 @@ fn obj_required_obj_adapter_and_host_routes_are_public() {
     mutants.push(("retirement ABI 22".into(), stale));
     mutants.push((
         "catenary host".into(),
-        with(&base, "PURE_CORE_PYTESTS", "spike/test_catenary_owned.py"),
+        with(&base, "TEST_FILES", "spike/test_catenary_owned.py"),
     ));
     load_bearing(obj_routes, mutants);
 }
@@ -390,7 +390,7 @@ fn owned_closure(p: &Value) -> Result<(), String> {
 fn owned_sources_headers_data_hosts_and_exports_are_public() {
     let mut mutants: Vec<(String, Value)> = OWNED_HOSTS
         .iter()
-        .map(|h| (h.to_string(), with(&policy(), "PURE_CORE_PYTESTS", h)))
+        .map(|h| (h.to_string(), with(&policy(), "TEST_FILES", h)))
         .collect();
     mutants.push((
         "native_dxf.py".into(),
@@ -556,7 +556,7 @@ fn preview_header_data_producer_and_host_closure_is_real() {
     mutants.extend(
         PREVIEW_HOSTS
             .iter()
-            .map(|h| (h.to_string(), with(&base, "PURE_CORE_PYTESTS", h))),
+            .map(|h| (h.to_string(), with(&base, "TEST_FILES", h))),
     );
     mutants.push((
         "fixture support".into(),

@@ -54,12 +54,6 @@ mod runtime_images;
 mod save_jobs;
 pub mod save_state_receipts;
 mod selection_state;
-pub mod shadow_job_queue;
-pub use shadow_job_queue::{
-    narwhal_shadow_job_queue_close_v1, narwhal_shadow_job_queue_complete_v1,
-    narwhal_shadow_job_queue_drain_v1, narwhal_shadow_job_queue_enqueue_v1,
-    narwhal_shadow_job_queue_take_v1,
-};
 mod session;
 pub mod step_export_job;
 pub use step_export_job::{

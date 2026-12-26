@@ -164,7 +164,6 @@ fn run() -> Result<i32, String> {
         .env("NARWHAL3D_PACKAGE_PATH", &lease.directory)
         .env("NARWHAL3D_PORTABLE_EXE", &executable)
         .env("NARWHAL3D_PORTABLE_PID", std::process::id().to_string())
-        .env("PYTHONDONTWRITEBYTECODE", "1")
         .spawn()
         .map_err(|e| format!("could not start the verified payload: {e}"))?;
     drop(startup);

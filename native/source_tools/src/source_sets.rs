@@ -828,14 +828,6 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "the public allowlist includes the stage-S2 native document save shadow suite",
-        &[
-            "native/application_core/src/shadow_job_queue.rs",
-            "native/application_core/include/narwhal_shadow_job_queue.h",
-            "native/application_core/tests/shadow_job_queue.rs",
-        ],
-    ),
-    (
         "the public allowlist includes the CPython-free owned mirror facade (#663) and its tests",
         &[
             "native/document_mirror/include/owned_mirror_facade.h",

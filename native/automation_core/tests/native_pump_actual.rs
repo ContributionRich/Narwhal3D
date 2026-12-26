@@ -151,14 +151,10 @@ fn launch(binary: &Path, work: &Path, pilot: bool) -> Result<Launch, String> {
     }
     command
         .env("PATH", "/usr/bin:/bin")
-        .env("PYTHONNOUSERSITE", "1")
-        .env("PYTHONDONTWRITEBYTECODE", "1")
-        .env("BLENDER_USER_CONFIG", work.join("blender"))
         .env("XDG_CONFIG_HOME", work.join("config"))
         .env("XDG_DATA_HOME", work.join("data"))
         .env("XDG_CACHE_HOME", work.join("cache"))
         .env("NARWHAL3D_DATA_DIR", work.join("data/narwhal3d"))
-        .env("NARWHAL_DOCUMENT_SHADOW", "0")
         .env("NARWHAL3D_SETTINGS_FILE", work.join("preferences.json"))
         .env("NARWHAL3D_LOG_DIR", work.join("logs"))
         .env("NARWHAL3D_VERSION", VERSION)
