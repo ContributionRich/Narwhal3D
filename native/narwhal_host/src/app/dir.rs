@@ -286,6 +286,14 @@ pub(super) fn dir_rows(inputs: Vec<DirInput>) -> Vec<Result<Row, String>> {
 
 /// Python `_flip_refusal` + `_perform_flip`: the flipped geometry and its past-tense word.
 pub(super) fn flipped(g: &Geometry) -> Result<(Geometry, &'static str), String> {
+    flip(g, true)
+}
+
+/// [`flipped`]; `check: false` skips the recipe replay that refuses a closed solid (the
+/// session's recommit: every object in it was checked when it was clicked).
+fn flip(g: &Geometry, check: bool) -> Result<(Geometry, &'static str), String> {
+    #[cfg(not(feature = "exact"))]
+    let _ = check; // without OCCT nothing replays
     match g {
         Geometry::Curve(c) => Ok((Geometry::Curve(crate::authority::reversed(c)), "reversed")),
         Geometry::Brep { faces, edges } if crate::authority::surface_object(faces, edges) => {
@@ -305,7 +313,7 @@ pub(super) fn flipped(g: &Geometry) -> Result<(Geometry, &'static str), String> 
         Geometry::Solid(crate::exact::Source::Recipe(json)) => {
             let reversed = format!(r#"{{"kind":"reverse","a":{json}}}"#);
             #[cfg(feature = "exact")]
-            if let Err(e) = crate::exact::replay(&reversed) {
+            if let Err(e) = check.then(|| crate::exact::replay(&reversed)).transpose() {
                 return Err(if e.contains("cannot be flipped inward") {
                     "is a closed solid -- closed solids cannot be flipped inward".into()
                 } else {
@@ -325,6 +333,97 @@ pub(super) fn flipped(g: &Geometry) -> Result<(Geometry, &'static str), String> 
         _ => {
             Err("is neither a curve nor a polysurface/solid -- Flip/Reverse does not apply".into())
         }
+    }
+}
+
+/// A recipe solid's original recipe when it is one [`flipped`] wrapped (an object flipped an
+/// odd number of times turns back to it).
+fn unflipped(g: &Geometry) -> Option<Geometry> {
+    let Geometry::Solid(crate::exact::Source::Recipe(json)) = g else {
+        return None;
+    };
+    let inner = json
+        .strip_prefix(r#"{"kind":"reverse","a":"#)?
+        .strip_suffix('}')?;
+    Some(Geometry::Solid(crate::exact::Source::Recipe(inner.into())))
+}
+
+/// One solid row Dir flips on the worker: its row, id, name, current geometry, and
+/// whether the session has it flipped already (it turns back to its original).
+pub(super) type FlipInput = (usize, hd::Id, String, Geometry, bool);
+
+/// Per flipped row: its new geometry, past-tense word and re-sampled row (or why not).
+type FlipRow = (usize, Result<(&'static str, Result<Row, String>), String>);
+
+/// The exact work of flipping solids (a worker's in a live session): each requested
+/// flip checked by replay, its re-sampled row, and the document form and display of
+/// every recipe the session's recommit will place -- so the commit replays, measures and
+/// tessellates nothing.
+pub(super) struct FlipMade {
+    /// The rows clicked (or typed), solids or not.
+    requested: Vec<usize>,
+    rows: Vec<FlipRow>,
+    prepared: Vec<(crate::exact::Source, hd::PreparedObject)>,
+    display: Option<crate::exact::Prepared>,
+}
+
+/// [`FlipMade`] for `inputs`, plus the recipes in `kept` (flipped earlier in the session
+/// and still flipped: the recommit places them again).
+pub(super) fn flip_made(
+    requested: Vec<usize>,
+    inputs: Vec<FlipInput>,
+    kept: Vec<Geometry>,
+    upp: f64,
+) -> FlipMade {
+    let mut place = kept;
+    let mut shown_only = Vec::new();
+    let rows = inputs
+        .into_iter()
+        .map(|(row, id, name, g, odd)| {
+            let r = flipped(&g).map(|(new, word)| {
+                let new = if odd {
+                    // Back to its original: the recommit's Undo restores the object, so
+                    // only its display is made here.
+                    let back = unflipped(&g).unwrap_or(new);
+                    shown_only.push(back.clone());
+                    back
+                } else {
+                    place.push(new.clone());
+                    new
+                };
+                (word, row_of(id, name, &new, &[]))
+            });
+            (row, r)
+        })
+        .collect();
+    let mut prepared = Vec::new();
+    // Displays are made per source (tessellation reads no id or colour).
+    let mut shown = crate::document::Document::default();
+    for g in place {
+        if let Geometry::Solid(s) = &g {
+            if let Ok(p) = crate::authority::Authority::prepare_solid(s) {
+                prepared.push((s.clone(), p));
+                shown.objects.push(crate::document::Object {
+                    id: [0; 16],
+                    color: [0; 4],
+                    geometry: g.clone(),
+                });
+            }
+        }
+    }
+    for g in shown_only {
+        shown.objects.push(crate::document::Object {
+            id: [0; 16],
+            color: [0; 4],
+            geometry: g,
+        });
+    }
+    let display = (!shown.objects.is_empty()).then(|| crate::exact::Prepared::build(&shown, upp));
+    FlipMade {
+        requested,
+        rows,
+        prepared,
+        display,
     }
 }
 
@@ -536,12 +635,99 @@ impl App {
         }
     }
 
-    /// Flips `rows` (Python `_flip`) inside the session's ONE Undo record.
+    /// Flips `rows` (Python `_flip`) inside the session's ONE Undo record. In a live
+    /// session a solid's flip (its replay check, re-sampling and exact document form) runs
+    /// on a worker; [`App::dir_flip_publish`] commits it.
     fn dir_flip(&mut self, rows: &[usize]) -> Changed {
+        let solids: Vec<FlipInput> = rows
+            .iter()
+            .filter_map(|&row| {
+                let r = &self.dir().rows[row];
+                match self.geometry_of(r.id) {
+                    Some(g @ Geometry::Solid(_)) => {
+                        let odd = self.dir().odd.contains(&r.id);
+                        Some((row, r.id, r.name.clone(), g, odd))
+                    }
+                    _ => None,
+                }
+            })
+            .collect();
+        if solids.is_empty() || !self.host_job_allowed() {
+            return self.dir_flip_apply(rows, None);
+        }
+        let requested: Vec<hd::Id> = solids.iter().map(|i| i.1).collect();
+        let kept: Vec<Geometry> = self
+            .dir()
+            .odd
+            .iter()
+            .filter(|id| !requested.contains(id))
+            .filter_map(|&id| self.geometry_of(id))
+            .filter(|g| matches!(g, Geometry::Solid(_)))
+            .collect();
+        let upp = self.scene.exact_target_units_per_pixel();
+        let requested_rows = rows.to_vec();
+        let job = Box::new(move || {
+            Ok(super::boolean_bg::Outcome::DirFlip(Box::new(flip_made(
+                requested_rows,
+                solids,
+                kept,
+                upp,
+            ))))
+        });
+        if self.spawn_job(
+            job,
+            super::boolean_bg::Commit::Host(super::boolean_bg::HostCmd::DirFlip),
+        ) {
+            self.hud.cmd.message("Dir: flipping... (Esc cancels)");
+            return Changed {
+                redraw: true,
+                ..Default::default()
+            };
+        }
+        self.curve_tool_say("Dir: no worker thread could start".into(), false)
+    }
+
+    /// The worker's flip committed (or refused) exactly as the synchronous path does.
+    pub(super) fn dir_flip_publish(&mut self, made: Result<Box<FlipMade>, String>) -> Changed {
+        if self
+            .crv_tool
+            .as_ref()
+            .and_then(Running::dir_session)
+            .is_none()
+        {
+            return Changed::default();
+        }
+        match made {
+            Ok(m) => {
+                let rows = m.requested.clone();
+                self.dir_flip_apply(&rows, Some(*m))
+            }
+            Err(e) => self.curve_tool_say(format!("Dir: {e}"), false),
+        }
+    }
+
+    /// [`App::dir_flip`]'s commit; `made`: the worker's solid flips.
+    fn dir_flip_apply(&mut self, rows: &[usize], made: Option<FlipMade>) -> Changed {
+        let (mut done, prepared, display) = match made {
+            Some(m) => (m.rows, m.prepared, m.display),
+            None => (Vec::new(), Vec::new(), None),
+        };
+        let mut resampled = Vec::new();
         let mut lines = Vec::new();
         let mut ok = Vec::new();
         for &row in rows {
             let r = self.dir().rows[row].clone();
+            if let Some(k) = done.iter().position(|d| d.0 == row) {
+                match done.swap_remove(k).1 {
+                    Ok((word, new)) => {
+                        ok.push(row);
+                        resampled.push((row, new));
+                        lines.push(format!("{}: {word}", r.name));
+                    }
+                    Err(e) => lines.push(format!("{}: {e}", r.name)),
+                }
+                continue;
+            }
             match self.geometry_of(r.id) {
                 None => lines.push(format!("{}: no object by that name", r.name)),
                 Some(g) => match self.dir_flip_archive(r.id, &g).and_then(|_| flipped(&g)) {
@@ -564,7 +750,14 @@ impl App {
                     None => odd.push(id),
                 }
             }
-            if let Err(e) = self.dir_recommit(&odd) {
+            if let Some(a) = self.history.authority.as_mut() {
+                a.prepared_solids = prepared;
+            }
+            let r = self.dir_recommit(&odd, display);
+            if let Some(a) = self.history.authority.as_mut() {
+                a.prepared_solids.clear();
+            }
+            if let Err(e) = r {
                 return self.curve_tool_say(format!("Dir: {e}"), false);
             }
             let s = self.dir_mut();
@@ -572,6 +765,13 @@ impl App {
             s.flipped += ok.len();
             // Re-sample the flipped objects (their arrows turn round).
             for &row in &ok {
+                if let Some(k) = resampled.iter().position(|d| d.0 == row) {
+                    match resampled.swap_remove(k).1 {
+                        Ok(new) => self.dir_mut().rows[row] = new,
+                        Err(e) => lines.push(format!("{}: {e}", self.dir().rows[row].name)),
+                    }
+                    continue;
+                }
                 let r = self.dir().rows[row].clone();
                 match self.dir_row(r.id, r.name.clone()) {
                     Ok(new) => self.dir_mut().rows[row] = new,
@@ -592,16 +792,25 @@ impl App {
     }
 
     /// Replaces the session's record by ONE record flipping every object in `odd` from its
-    /// original geometry.
-    fn dir_recommit(&mut self, odd: &[hd::Id]) -> Result<(), String> {
+    /// original geometry. `display`: the worker's display of the solids it places.
+    fn dir_recommit(
+        &mut self,
+        odd: &[hd::Id],
+        display: Option<crate::exact::Prepared>,
+    ) -> Result<(), String> {
         if self.dir().committed {
             if !self.history.undo(&mut self.scene.doc) {
                 return Err("the session's Undo record could not be replaced".into());
             }
-            self.scene.rebuild();
+            // The display rebuilds once, for the final state (a rebuild in between would
+            // tessellate the originals again only to drop them).
             self.dir_mut().committed = false;
         }
         if odd.is_empty() {
+            if let Some(d) = display {
+                self.scene.exact.prefill(d);
+            }
+            self.scene.rebuild();
             return Ok(());
         }
         let mut edits = Vec::new();
@@ -615,6 +824,9 @@ impl App {
         if let Some(a) = self.history.authority.as_mut() {
             a.pending_edits = edits;
         }
+        if let Some(d) = display {
+            self.scene.exact.prefill(d);
+        }
         let names: Vec<String> = self
             .scene
             .doc
@@ -624,7 +836,7 @@ impl App {
             .map(|o| o.id_string())
             .collect();
         let r = self.history.modify(&mut self.scene.doc, &names, |g| {
-            *g = flipped(g)?.0;
+            *g = flip(g, false)?.0;
             Ok(())
         });
         if let Some(a) = self.history.authority.as_mut() {
@@ -872,5 +1084,101 @@ mod tests {
         let live = shown(true);
         assert!(!live.0.is_empty());
         assert_eq!(live, shown(false));
+    }
+
+    /// Two open recipe surfaces (exact OCCT arcs extruded) selected and Dir showing them.
+    #[cfg(feature = "exact")]
+    fn open_recipes(background: bool) -> App {
+        let mut a = app();
+        a.ensure_authority().unwrap();
+        a.background_exact = background;
+        for r in [4.0, 2.5] {
+            let json = format!(
+                r#"{{"kind":"extrusion","profile":{{"ctype":"arc","center":[0,0,0],"normal":[0,0,1],"xaxis":[1,0,0],"radius":{r},"start":0.0,"end":1.5707963267948966}},"dir":[0,0,4],"solid":false}}"#
+            );
+            a.history
+                .add(
+                    &mut a.scene.doc,
+                    Geometry::Solid(crate::exact::Source::Recipe(json)),
+                )
+                .unwrap();
+        }
+        a.scene.rebuild();
+        a.scene.selected = vec![0, 1];
+        a.sync();
+        typed(&mut a, "Dir\n");
+        super::super::boolean_bg_tests::wait(&mut a);
+        assert!(a.dir().shown, "{:?}", a.hud.cmd.transcript());
+        a
+    }
+
+    #[cfg(feature = "exact")]
+    fn recipes(a: &App) -> Vec<Geometry> {
+        a.scene
+            .doc
+            .objects
+            .iter()
+            .map(|o| o.geometry.clone())
+            .collect()
+    }
+
+    /// A live session flips a recipe solid on the worker: no replay, measure or
+    /// tessellation on the UI thread for the flip, its re-sampling or the recommit (of
+    /// the object clicked and of one flipped earlier), and exactly the synchronous path's
+    /// geometry, arrows and ONE Undo record.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn a_live_dir_flips_recipe_solids_on_the_worker() {
+        use super::super::boolean_bg_tests::{counters, wait};
+        let run = |background: bool| {
+            let mut a = open_recipes(background);
+            let original = recipes(&a);
+            let mut states = Vec::new();
+            // A, then B (A is recommitted), then A again (it turns back).
+            for k in [0u32, 1, 0] {
+                let before = counters();
+                a.dir_click(k);
+                if background {
+                    assert!(a.exact_job_running(), "{:?}", a.hud.cmd.transcript());
+                    wait(&mut a);
+                    assert_eq!(
+                        counters(),
+                        before,
+                        "no exact work on the UI thread (click {k})"
+                    );
+                } else {
+                    assert!(
+                        counters()[1] > before[1],
+                        "the synchronous path replays inline"
+                    );
+                }
+                let arrows: Vec<_> = a.dir().rows.iter().map(|r| r.arrows.clone()).collect();
+                states.push((recipes(&a), arrows));
+            }
+            assert!(said(&a, "flipped"), "{:?}", a.hud.cmd.transcript());
+            assert_ne!(states[1].0, original);
+            assert_eq!(states[2].0[0], original[0], "A flipped twice is A");
+            typed(&mut a, "\n");
+            typed(&mut a, "Undo\n");
+            assert_eq!(recipes(&a), original, "ONE Undo record for the session");
+            states
+        };
+        let live = run(true);
+        assert_eq!(live, run(false));
+    }
+
+    /// Esc while a flip computes discards it: nothing changes and Dir ends.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn esc_discards_a_live_dir_flip() {
+        let mut a = open_recipes(true);
+        let original = recipes(&a);
+        a.dir_click(0);
+        assert!(a.exact_job_running());
+        a.key(crate::app::Key::Esc, 0, "");
+        assert!(!a.exact_job_running());
+        assert!(said(&a, "Dir cancelled: the last flip was discarded"));
+        assert!(a.crv_tool.is_none(), "Dir ended");
+        assert_eq!(recipes(&a), original);
     }
 }

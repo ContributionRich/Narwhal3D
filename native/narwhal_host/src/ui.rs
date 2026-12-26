@@ -2104,10 +2104,9 @@ impl HostUi {
         // the top-right corner, and every pane outlined (the active one in the accent).
         for (_, name) in &self.marks.views {
             let key = title_key(name);
-            if !self.title_widths.contains_key(&key) {
-                let w = measure(name, narwhal_host_chrome::metrics::TITLE_FONT);
-                self.title_widths.insert(key, w);
-            }
+            self.title_widths
+                .entry(key)
+                .or_insert_with(|| measure(name, narwhal_host_chrome::metrics::TITLE_FONT));
         }
         let tri_list = |pts: &[[f64; 2]]| -> Vec<f32> {
             pts.iter()
@@ -3067,8 +3066,10 @@ mod tests {
         let r2 = choose_rows([0.0, 0.0], &rows, 2.0);
         assert_eq!((r2[0][2], r2[0][3]), (400.0, 2.0 * layer_popup::MENU_ROW_H));
         // 40 rows x 22 = 880 px, taller than 80 % of 800: fits at 640 and scrolls.
-        let mut ui = HostUi::default();
-        ui.win_h = 800.0;
+        let mut ui = HostUi {
+            win_h: 800.0,
+            ..Default::default()
+        };
         let at = choose_fit([10.0, 500.0], &rows, 1280, 800, 1.0);
         assert_eq!(at[1], 800.0 - 4.0 - 640.0);
         ui.choose_popup = Some((at, rows.clone()));
@@ -3336,6 +3337,7 @@ mod tests {
     ///     scale 1, 8 px / 16 px at scale 2;
     ///   - a selected sub-object edge: `line_width(3.0)` is 3 px tall at scale 1,
     ///     6 px at scale 2.
+    ///
     /// Rasterisation covers whole pixels, so a measured run can be 1 px off its
     /// geometric length; every doubling assertion allows that.
     #[test]

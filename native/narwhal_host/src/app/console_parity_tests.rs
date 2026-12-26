@@ -435,7 +435,7 @@ fn first_transform_pick_snaps_to_the_selected_box_corner() {
         let t = transcript(&a);
         let want = format!("> {}", super::world_pick_text([0.0, 0.0, 0.0]));
         assert!(
-            t.iter().any(|l| *l == want),
+            t.contains(&want),
             "{cmd}: {:?}",
             &t[t.len().saturating_sub(4)..]
         );

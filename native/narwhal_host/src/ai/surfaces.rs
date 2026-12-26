@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 /// pure_core's exact evaluation: 12 doubles per raw `(u, v)` pair, or a refusal.
 fn evaluate(record: &[u8], raw_uvs: &[f64]) -> Result<Vec<f64>, String> {
     let pairs = raw_uvs.len() / 2;
-    if raw_uvs.is_empty() || raw_uvs.len() % 2 != 0 {
+    if raw_uvs.is_empty() || !raw_uvs.len().is_multiple_of(2) {
         return Err("invalid_surface_sample_pairs".into());
     }
     if pairs > MAX_SURFACE_SAMPLES {

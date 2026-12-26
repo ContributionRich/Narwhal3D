@@ -575,8 +575,8 @@ impl Camera {
     pub fn dolly(&mut self, notches: f64) {
         let step = self.distance * (1.0 - 1.0 / WHEEL_ZOOM_FACTOR.powf(notches));
         let forward = rotate(self.rotation, [0.0, 0.0, -1.0]);
-        for k in 0..3 {
-            self.target[k] += forward[k] * step;
+        for (t, f) in self.target.iter_mut().zip(forward) {
+            *t += f * step;
         }
     }
 

@@ -884,6 +884,139 @@ fn contour_made(
     Ok(ContourMade { archives, report })
 }
 
+impl App {
+    /// MergeEdge: picks edge `edge` (0-based OCCT edge order) of `id`; the second pick of
+    /// an adjacent edge of the same object runs the merge.
+    pub(super) fn merge_edge_pick(&mut self, id: hd::Id, edge: u32) -> Changed {
+        let Some(r) = self.exc.as_mut() else {
+            return Changed::default();
+        };
+        match r.edges.first().copied() {
+            None => {
+                r.edges.push((id, edge));
+                self.sync();
+                quiet()
+            }
+            Some((first, _)) if first != id => self.exc_say(
+                "MergeEdge: the adjacent edge must be on the same object -- pick another".into(),
+            ),
+            Some((_, e)) if e == edge => self
+                .exc_say("MergeEdge: that edge is already picked -- pick an adjacent one".into()),
+            Some((_, e)) => self.merge_edge_run(id, e, edge),
+        }
+    }
+
+    /// Runs the merge: in a live session its OCCT work (merge, measure, exact document
+    /// form) on a worker, the command running until [`App::exact_jobs_poll`] commits it;
+    /// else inline. ONE Undo record.
+    fn merge_edge_run(&mut self, id: hd::Id, a: u32, b: u32) -> Changed {
+        let source = match self.history.authority.as_ref() {
+            Some(au) => au
+                .doc
+                .merge_edges_source(id)
+                .map_err(|e| e.message().to_string()),
+            None => Err("no document: edits need the native document".to_string()),
+        };
+        let (bytes, format) = match source {
+            Ok(s) => s,
+            Err(e) => return self.merge_edge_refused(e),
+        };
+        let color = self
+            .scene
+            .doc
+            .objects
+            .iter()
+            .find(|o| o.id == id.0)
+            .map_or([0; 4], |o| o.color);
+        let upp = self.scene.exact_target_units_per_pixel();
+        let work = move || merge_edge_made(&bytes, a, b, format, color, upp);
+        if self.host_job_allowed() {
+            let job = Box::new(move || {
+                work().map(|m| super::boolean_bg::Outcome::Replacement(Box::new(m)))
+            });
+            if self.spawn_job(
+                job,
+                super::boolean_bg::Commit::Host(super::boolean_bg::HostCmd::MergeEdge),
+            ) {
+                if let Some(r) = self.exc.as_mut() {
+                    r.edges.push((id, b));
+                }
+                self.hud
+                    .cmd
+                    .message("MergeEdge: merging the exact edges... (Esc cancels)");
+                return quiet();
+            }
+            return self.exc_end("MergeEdge: no worker thread could start".into(), false);
+        }
+        if let Some(r) = self.exc.as_mut() {
+            r.edges.push((id, b));
+        }
+        self.merge_edge_publish(work())
+    }
+
+    /// A refused pair: the message, and the prompt repeats for a fresh first edge.
+    fn merge_edge_refused(&mut self, e: String) -> Changed {
+        if let Some(r) = self.exc.as_mut() {
+            r.edges.clear();
+        }
+        self.exc_say(format!("MergeEdge: {e}"))
+    }
+
+    /// Commits MergeEdge's exact result as ONE Undo record replacing the object.
+    pub(super) fn merge_edge_publish(
+        &mut self,
+        made: Result<(hd::PreparedObject, crate::exact::Prepared), String>,
+    ) -> Changed {
+        let id = self.exc.as_ref().and_then(|r| r.edges.first()).map(|e| e.0);
+        let done = made.and_then(|(p, display)| {
+            let id = id.ok_or("the picked object is gone")?;
+            let a = self.history.authority.as_mut().ok_or("no document")?;
+            let o = a
+                .doc
+                .place_replacement(id, p)
+                .map_err(|e| e.message().to_string())?;
+            let mut tx = a.doc.begin("MergeEdge");
+            if let Err(e) = tx.replace_object(o) {
+                return Err(e.message().to_string());
+            }
+            tx.commit();
+            self.scene.exact.prefill(display);
+            self.history.refresh(&mut self.scene.doc)?;
+            self.scene.rebuild();
+            Ok(())
+        });
+        match done {
+            Ok(()) => self.exc_end("MergeEdge: merged 2 edges into 1".into(), true),
+            Err(e) => self.merge_edge_refused(e),
+        }
+    }
+}
+
+/// MergeEdge's exact work (the worker's in a live session): the merged master, its document
+/// object and its display at `upp` -- so the commit measures and tessellates nothing.
+fn merge_edge_made(
+    bytes: &[u8],
+    a: u32,
+    b: u32,
+    format: u32,
+    color: [u8; 4],
+    upp: f64,
+) -> Result<(hd::PreparedObject, crate::exact::Prepared), String> {
+    let err = |e: hd::Error| e.message().to_string();
+    let merged = hd::Document::merged_edges(bytes, a, b, format).map_err(err)?;
+    let master = hd::Master::measure(merged.clone().into()).map_err(err)?;
+    let prepared = hd::Document::prepare_master_object(master, None).map_err(err)?;
+    let shown = crate::document::Document {
+        objects: vec![crate::document::Object {
+            id: [0; 16],
+            color,
+            geometry: Geometry::Solid(crate::exact::Source::Master(merged)),
+        }],
+        ..Default::default()
+    };
+    Ok((prepared, crate::exact::Prepared::build(&shown, upp)))
+}
+
 #[cfg(test)]
 mod tests {
     #[cfg(feature = "exact")]
@@ -1185,139 +1318,6 @@ mod tests {
             None
         );
     }
-}
-
-impl App {
-    /// MergeEdge: picks edge `edge` (0-based OCCT edge order) of `id`; the second pick of
-    /// an adjacent edge of the same object runs the merge.
-    pub(super) fn merge_edge_pick(&mut self, id: hd::Id, edge: u32) -> Changed {
-        let Some(r) = self.exc.as_mut() else {
-            return Changed::default();
-        };
-        match r.edges.first().copied() {
-            None => {
-                r.edges.push((id, edge));
-                self.sync();
-                quiet()
-            }
-            Some((first, _)) if first != id => self.exc_say(
-                "MergeEdge: the adjacent edge must be on the same object -- pick another".into(),
-            ),
-            Some((_, e)) if e == edge => self
-                .exc_say("MergeEdge: that edge is already picked -- pick an adjacent one".into()),
-            Some((_, e)) => self.merge_edge_run(id, e, edge),
-        }
-    }
-
-    /// Runs the merge: in a live session its OCCT work (merge, measure, exact document
-    /// form) on a worker, the command running until [`App::exact_jobs_poll`] commits it;
-    /// else inline. ONE Undo record.
-    fn merge_edge_run(&mut self, id: hd::Id, a: u32, b: u32) -> Changed {
-        let source = match self.history.authority.as_ref() {
-            Some(au) => au
-                .doc
-                .merge_edges_source(id)
-                .map_err(|e| e.message().to_string()),
-            None => Err("no document: edits need the native document".to_string()),
-        };
-        let (bytes, format) = match source {
-            Ok(s) => s,
-            Err(e) => return self.merge_edge_refused(e),
-        };
-        let color = self
-            .scene
-            .doc
-            .objects
-            .iter()
-            .find(|o| o.id == id.0)
-            .map_or([0; 4], |o| o.color);
-        let upp = self.scene.exact_target_units_per_pixel();
-        let work = move || merge_edge_made(&bytes, a, b, format, color, upp);
-        if self.host_job_allowed() {
-            let job = Box::new(move || {
-                work().map(|m| super::boolean_bg::Outcome::Replacement(Box::new(m)))
-            });
-            if self.spawn_job(
-                job,
-                super::boolean_bg::Commit::Host(super::boolean_bg::HostCmd::MergeEdge),
-            ) {
-                if let Some(r) = self.exc.as_mut() {
-                    r.edges.push((id, b));
-                }
-                self.hud
-                    .cmd
-                    .message("MergeEdge: merging the exact edges... (Esc cancels)");
-                return quiet();
-            }
-            return self.exc_end("MergeEdge: no worker thread could start".into(), false);
-        }
-        if let Some(r) = self.exc.as_mut() {
-            r.edges.push((id, b));
-        }
-        self.merge_edge_publish(work())
-    }
-
-    /// A refused pair: the message, and the prompt repeats for a fresh first edge.
-    fn merge_edge_refused(&mut self, e: String) -> Changed {
-        if let Some(r) = self.exc.as_mut() {
-            r.edges.clear();
-        }
-        self.exc_say(format!("MergeEdge: {e}"))
-    }
-
-    /// Commits MergeEdge's exact result as ONE Undo record replacing the object.
-    pub(super) fn merge_edge_publish(
-        &mut self,
-        made: Result<(hd::PreparedObject, crate::exact::Prepared), String>,
-    ) -> Changed {
-        let id = self.exc.as_ref().and_then(|r| r.edges.first()).map(|e| e.0);
-        let done = made.and_then(|(p, display)| {
-            let id = id.ok_or("the picked object is gone")?;
-            let a = self.history.authority.as_mut().ok_or("no document")?;
-            let o = a
-                .doc
-                .place_replacement(id, p)
-                .map_err(|e| e.message().to_string())?;
-            let mut tx = a.doc.begin("MergeEdge");
-            if let Err(e) = tx.replace_object(o) {
-                return Err(e.message().to_string());
-            }
-            tx.commit();
-            self.scene.exact.prefill(display);
-            self.history.refresh(&mut self.scene.doc)?;
-            self.scene.rebuild();
-            Ok(())
-        });
-        match done {
-            Ok(()) => self.exc_end("MergeEdge: merged 2 edges into 1".into(), true),
-            Err(e) => self.merge_edge_refused(e),
-        }
-    }
-}
-
-/// MergeEdge's exact work (the worker's in a live session): the merged master, its document
-/// object and its display at `upp` -- so the commit measures and tessellates nothing.
-fn merge_edge_made(
-    bytes: &[u8],
-    a: u32,
-    b: u32,
-    format: u32,
-    color: [u8; 4],
-    upp: f64,
-) -> Result<(hd::PreparedObject, crate::exact::Prepared), String> {
-    let err = |e: hd::Error| e.message().to_string();
-    let merged = hd::Document::merged_edges(bytes, a, b, format).map_err(err)?;
-    let master = hd::Master::measure(merged.clone().into()).map_err(err)?;
-    let prepared = hd::Document::prepare_master_object(master, None).map_err(err)?;
-    let shown = crate::document::Document {
-        objects: vec![crate::document::Object {
-            id: [0; 16],
-            color,
-            geometry: Geometry::Solid(crate::exact::Source::Master(merged)),
-        }],
-        ..Default::default()
-    };
-    Ok((prepared, crate::exact::Prepared::build(&shown, upp)))
 }
 
 /// MergeEdge: synchronous and live (worker) paths on a split-edge box master.

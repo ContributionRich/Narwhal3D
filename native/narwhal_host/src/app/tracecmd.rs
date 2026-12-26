@@ -720,7 +720,7 @@ impl App {
         };
         let to_in = self.trace_unit_inches();
         let width_in = len(f.u) * to_in;
-        if !(width_in > 0.0) || pixel_width == 0 {
+        if width_in.is_nan() || width_in <= 0.0 || pixel_width == 0 {
             return Err("the picture has no size".into());
         }
         let mut args = vec![

@@ -556,7 +556,7 @@ impl App {
                     return Ok(());
                 };
                 let l = super::measure::curve_length(c)?;
-                if !(l > 0.0) {
+                if l.is_nan() || l <= 0.0 {
                     return Err("refused: the curve has no length".into());
                 }
                 (l, format!(" {unit}"))

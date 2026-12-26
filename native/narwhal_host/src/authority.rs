@@ -629,7 +629,14 @@ impl Authority {
                         unreachable!()
                     };
                     let attributes = old.attributes.clone();
-                    let mut new = self.master_object(source, attributes.layer)?;
+                    // A worker may have prepared it (Dir's flip): placed, not replayed.
+                    let mut new = match prepared.iter().position(|(s, _)| s == source) {
+                        Some(k) => {
+                            let p = prepared.swap_remove(k).1;
+                            self.doc.place_prepared(p, attributes.layer).map_err(err)?
+                        }
+                        None => self.master_object(source, attributes.layer)?,
+                    };
                     new.attributes = attributes;
                     new
                 }
@@ -1866,6 +1873,87 @@ pub fn refresh_changed(
     Ok(())
 }
 
+/// Stable document indices in tree preorder, with indentation depth. Row IDs remain
+/// document indices, so rearranging the tree cannot retarget a panel edit.
+pub fn layer_tree(doc: &hd::Document) -> Vec<(usize, usize)> {
+    let layers = doc.layers();
+    let ids: std::collections::HashSet<_> = layers.iter().map(|l| l.id).collect();
+    let mut children: std::collections::HashMap<hd::Id, Vec<usize>> = Default::default();
+    let mut roots = Vec::new();
+    for (i, l) in layers.iter().enumerate() {
+        if l.parent == hd::Id::NIL || !ids.contains(&l.parent) {
+            roots.push(i);
+        } else {
+            children.entry(l.parent).or_default().push(i);
+        }
+    }
+    let mut stack: Vec<_> = roots.into_iter().rev().map(|i| (i, 0)).collect();
+    let mut seen = std::collections::HashSet::new();
+    let mut rows = Vec::with_capacity(layers.len());
+    while let Some((i, depth)) = stack.pop() {
+        if !seen.insert(i) {
+            continue;
+        }
+        rows.push((i, depth));
+        if let Some(sub) = children.get(&layers[i].id) {
+            stack.extend(sub.iter().rev().map(|i| (*i, depth + 1)));
+        }
+    }
+    // Malformed imported cycles stay visible rather than disappearing from the panel.
+    rows.extend(
+        (0..layers.len())
+            .filter(|i| !seen.contains(i))
+            .map(|i| (i, 0)),
+    );
+    rows
+}
+
+/// Row-major 4x4 taking world-XY at `base` onto `plane`'s axes at `to`
+/// (rhino3dm `Transform.PlaneToPlane(Plane(base, Z), destination)`).
+pub(crate) fn placement(base: [f64; 3], to: [f64; 3], plane: [[f64; 3]; 4]) -> [f64; 16] {
+    let [_, x, y, z] = plane;
+    let mut m = [0.0; 16];
+    for i in 0..3 {
+        m[i * 4] = x[i];
+        m[i * 4 + 1] = y[i];
+        m[i * 4 + 2] = z[i];
+        m[i * 4 + 3] = to[i] - (x[i] * base[0] + y[i] * base[1] + z[i] * base[2]);
+    }
+    m[15] = 1.0;
+    m
+}
+
+/// MEASURED import_commands.py `_summary`: "Imported <n> object(s) from <file name>", and
+/// for a .3dm ": <count> <name lowercased>[s]" over the names its Open gives the file's
+/// objects (`assign_app_names`), sorted by name.
+pub fn import_summary(path: &Path, n: usize) -> String {
+    let file = path.file_name().map_or_else(
+        || path.display().to_string(),
+        |f| f.to_string_lossy().into_owned(),
+    );
+    let mut msg = format!("Imported {n} object(s) from {file}");
+    if has_ext(path, &["3dm"]) {
+        if let Ok(mut source) = hd::Document::open_3dm(path) {
+            source.assign_app_names();
+            let mut kinds = std::collections::BTreeMap::<String, usize>::new();
+            for id in source.object_ids() {
+                if let Some(o) = source.object(*id) {
+                    *kinds.entry(o.attributes.name.clone()).or_default() += 1;
+                }
+            }
+            let what: Vec<String> = kinds
+                .iter()
+                .map(|(b, c)| format!("{c} {}{}", b.to_lowercase(), if *c != 1 { "s" } else { "" }))
+                .collect();
+            if !what.is_empty() {
+                msg.push_str(": ");
+                msg.push_str(&what.join(", "));
+            }
+        }
+    }
+    msg
+}
+
 #[cfg(test)]
 mod import_tests {
     /// Import <file>.3dm prints today's message: the file's name (not its path) and the
@@ -1968,85 +2056,4 @@ mod import_tests {
         assert!(want.contains(&"Line2".to_string()), "{want:?}");
         assert_eq!(got, want);
     }
-}
-
-/// Stable document indices in tree preorder, with indentation depth. Row IDs remain
-/// document indices, so rearranging the tree cannot retarget a panel edit.
-pub fn layer_tree(doc: &hd::Document) -> Vec<(usize, usize)> {
-    let layers = doc.layers();
-    let ids: std::collections::HashSet<_> = layers.iter().map(|l| l.id).collect();
-    let mut children: std::collections::HashMap<hd::Id, Vec<usize>> = Default::default();
-    let mut roots = Vec::new();
-    for (i, l) in layers.iter().enumerate() {
-        if l.parent == hd::Id::NIL || !ids.contains(&l.parent) {
-            roots.push(i);
-        } else {
-            children.entry(l.parent).or_default().push(i);
-        }
-    }
-    let mut stack: Vec<_> = roots.into_iter().rev().map(|i| (i, 0)).collect();
-    let mut seen = std::collections::HashSet::new();
-    let mut rows = Vec::with_capacity(layers.len());
-    while let Some((i, depth)) = stack.pop() {
-        if !seen.insert(i) {
-            continue;
-        }
-        rows.push((i, depth));
-        if let Some(sub) = children.get(&layers[i].id) {
-            stack.extend(sub.iter().rev().map(|i| (*i, depth + 1)));
-        }
-    }
-    // Malformed imported cycles stay visible rather than disappearing from the panel.
-    rows.extend(
-        (0..layers.len())
-            .filter(|i| !seen.contains(i))
-            .map(|i| (i, 0)),
-    );
-    rows
-}
-
-/// Row-major 4x4 taking world-XY at `base` onto `plane`'s axes at `to`
-/// (rhino3dm `Transform.PlaneToPlane(Plane(base, Z), destination)`).
-pub(crate) fn placement(base: [f64; 3], to: [f64; 3], plane: [[f64; 3]; 4]) -> [f64; 16] {
-    let [_, x, y, z] = plane;
-    let mut m = [0.0; 16];
-    for i in 0..3 {
-        m[i * 4] = x[i];
-        m[i * 4 + 1] = y[i];
-        m[i * 4 + 2] = z[i];
-        m[i * 4 + 3] = to[i] - (x[i] * base[0] + y[i] * base[1] + z[i] * base[2]);
-    }
-    m[15] = 1.0;
-    m
-}
-
-/// MEASURED import_commands.py `_summary`: "Imported <n> object(s) from <file name>", and
-/// for a .3dm ": <count> <name lowercased>[s]" over the names its Open gives the file's
-/// objects (`assign_app_names`), sorted by name.
-pub fn import_summary(path: &Path, n: usize) -> String {
-    let file = path.file_name().map_or_else(
-        || path.display().to_string(),
-        |f| f.to_string_lossy().into_owned(),
-    );
-    let mut msg = format!("Imported {n} object(s) from {file}");
-    if has_ext(path, &["3dm"]) {
-        if let Ok(mut source) = hd::Document::open_3dm(path) {
-            source.assign_app_names();
-            let mut kinds = std::collections::BTreeMap::<String, usize>::new();
-            for id in source.object_ids() {
-                if let Some(o) = source.object(*id) {
-                    *kinds.entry(o.attributes.name.clone()).or_default() += 1;
-                }
-            }
-            let what: Vec<String> = kinds
-                .iter()
-                .map(|(b, c)| format!("{c} {}{}", b.to_lowercase(), if *c != 1 { "s" } else { "" }))
-                .collect();
-            if !what.is_empty() {
-                msg.push_str(": ");
-                msg.push_str(&what.join(", "));
-            }
-        }
-    }
-    msg
 }

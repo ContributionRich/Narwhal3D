@@ -1349,7 +1349,7 @@ mod tests {
             .iter()
             .find(|c| ends(c) == ([2.0, 0.0, 0.0], [6.0, 4.0, 0.0]))
             .unwrap();
-        let q: Vec<P3> = blend.cvs.chunks_exact(4).map(|h| p(h)).collect();
+        let q: Vec<P3> = blend.cvs.chunks_exact(4).map(p).collect();
         assert!(q[1][0] > 2.0 && q[1][1] == 0.0, "leaves along +x: {q:?}");
         let pen = q[q.len() - 2];
         assert!(

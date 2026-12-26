@@ -437,7 +437,7 @@ fn curve_tight_bounds(c: &NurbsCurve) -> Option<(P3, P3)> {
     })?;
     let nurbs = narwhal_pure_core::nearest::Nurbs::new(c.order, &c.knots, &c.cvs, c.rational)?;
     let (t0, t1) = nurbs.domain();
-    if !(t0 < t1) {
+    if t0.is_nan() || t1.is_nan() || t0 >= t1 {
         return hull;
     }
     let [x0, y0, z0, x1, y1, z1] =

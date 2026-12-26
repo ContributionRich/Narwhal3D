@@ -262,6 +262,8 @@ if [[ "$NW_GATE_PROFILE" == lean ]]; then
 else
     run "source-tools Rust contracts" scripts/source_tools.sh test
 fi
+run "source-tools Clippy" cargo +1.95.0 clippy --manifest-path native/source_tools/Cargo.toml \
+    --target-dir "$RUN_SCRATCH/source-tools-clippy" --all-targets --offline --locked -- -D warnings
 if [[ "$NW_GATE_PROFILE" == lean ]]; then
     for piece in pure_gate mutations python_retirement rest; do
         gate_group "source-tools-${piece//_/-}" --after source-tools
@@ -513,6 +515,19 @@ if command -v cargo >/dev/null 2>&1; then
             NARWHAL_CONVERTER_SUPERVISOR="$ROOT/native/converter_supervisor/target/release/narwhal-converter-supervisor" \
             LD_LIBRARY_PATH="$OCCT_LIBS:$ROOT/native/geometry_core/target/release" \
             cargo +1.95.0 test --manifest-path native/narwhal_host/Cargo.toml --features exact,dialogs --locked --offline --jobs 2
+        # Lints both feature sets: dead code and unused bindings differ with `exact` off.
+        for host_features in "" "exact,dialogs"; do
+            run "Rust native host Clippy (features: ${host_features:-default})" \
+                env NARWHAL_HOST_REQUIRE_OPENNURBS=1 NARWHAL_HOSTDOC_REQUIRE_GEOMETRY_CORE=1 \
+                NARWHAL_OPENNURBS_TREE="$OBSERVER_WORK/rhino3dm-8.35.0" NARWHAL_OPENNURBS_BUILD="$OBSERVER_WORK/on-observe-pic" \
+                NARWHAL_GEOMETRY_CORE_DIR="$ROOT/native/geometry_core/target/release" \
+                NARWHAL_GEOMETRY_CORE_LIBRARY="$ROOT/native/geometry_core/target/release/libnarwhal_geometry_core.so" \
+                NARWHAL_OCCT_INCLUDE_DIR="$(ls -td "$ROOT"/native/geometry_core/target/release/build/narwhal-geometry-core-*/out/occt-include 2>/dev/null | head -1)" \
+                NARWHAL_OCCT_LIB_DIR="$OCCT_LIBS" \
+                LD_LIBRARY_PATH="$OCCT_LIBS:$ROOT/native/geometry_core/target/release" \
+                cargo +1.95.0 clippy --manifest-path native/narwhal_host/Cargo.toml ${host_features:+--features "$host_features"} \
+                --all-targets --locked --offline --jobs 2 -- -D warnings
+        done
         run "Rust native host AI/MCP service (MCP tool calls end to end on a headless document, refusals)" \
             env NARWHAL_HOSTDOC_REQUIRE_OPENNURBS=1 NARWHAL_HOSTDOC_REQUIRE_GEOMETRY_CORE=1 \
             NARWHAL_OPENNURBS_TREE="$OBSERVER_WORK/rhino3dm-8.35.0" NARWHAL_OPENNURBS_BUILD="$OBSERVER_WORK/on-observe-pic" \

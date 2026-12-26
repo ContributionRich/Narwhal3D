@@ -1214,26 +1214,26 @@ mod window {
                     let c = self.app.focus_lost();
                     self.apply(c);
                 }
-                WindowEvent::Ime(ime) => match {
+                WindowEvent::Ime(ime) => {
                     keys::log(|| format!("ime {ime:?}"));
-                    ime
-                } {
-                    Ime::Preedit(text, _) => {
-                        self.preedit = !text.is_empty();
-                        let c = self.app.preedit(&text);
-                        self.apply(c);
+                    match ime {
+                        Ime::Preedit(text, _) => {
+                            self.preedit = !text.is_empty();
+                            let c = self.app.preedit(&text);
+                            self.apply(c);
+                        }
+                        Ime::Commit(text) => {
+                            self.preedit = false;
+                            let c = self.app.commit_text(&text);
+                            self.apply(c);
+                        }
+                        Ime::Enabled | Ime::Disabled => {
+                            self.preedit = false;
+                            let c = self.app.preedit("");
+                            self.apply(c);
+                        }
                     }
-                    Ime::Commit(text) => {
-                        self.preedit = false;
-                        let c = self.app.commit_text(&text);
-                        self.apply(c);
-                    }
-                    Ime::Enabled | Ime::Disabled => {
-                        self.preedit = false;
-                        let c = self.app.preedit("");
-                        self.apply(c);
-                    }
-                },
+                }
                 WindowEvent::RedrawRequested => {
                     self.redraw();
                     if let (Some(n), Some(live)) = (self.exit_after, &self.live) {
@@ -1522,6 +1522,28 @@ fn instance_directories() -> Result<Vec<PathBuf>, String> {
     Ok(list)
 }
 
+/// Opens `url` in the default browser (detached); false if it could not start.
+fn open_url(url: &str) -> bool {
+    let mut c = if cfg!(windows) {
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/C", "start", ""]).arg(url);
+        c
+    } else if cfg!(target_os = "macos") {
+        let mut c = std::process::Command::new("open");
+        c.arg(url);
+        c
+    } else {
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(url);
+        c
+    };
+    c.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .is_ok()
+}
+
 #[cfg(test)]
 mod file_entry_tests {
     use super::*;
@@ -1566,26 +1588,4 @@ mod file_entry_tests {
             assert_eq!(args(&path).file, Some(path));
         }
     }
-}
-
-/// Opens `url` in the default browser (detached); false if it could not start.
-fn open_url(url: &str) -> bool {
-    let mut c = if cfg!(windows) {
-        let mut c = std::process::Command::new("cmd");
-        c.args(["/C", "start", ""]).arg(url);
-        c
-    } else if cfg!(target_os = "macos") {
-        let mut c = std::process::Command::new("open");
-        c.arg(url);
-        c
-    } else {
-        let mut c = std::process::Command::new("xdg-open");
-        c.arg(url);
-        c
-    };
-    c.stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .is_ok()
 }

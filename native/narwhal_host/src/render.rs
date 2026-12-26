@@ -2826,6 +2826,6 @@ mod solid_edge_tests {
         assert_eq!(v.len(), 12);
         assert!(v[..6].iter().all(|x| x.color[3] == 1.0));
         assert!(v[6..].iter().all(|x| x.color[3] == SOLID_EDGE_ALPHA));
-        assert!(SOLID_EDGE_ALPHA < 1.0);
+        const { assert!(SOLID_EDGE_ALPHA < 1.0) };
     }
 }

@@ -9212,7 +9212,7 @@ pub(crate) mod tests {
                 .hud
                 .cmd
                 .transcript()
-                .into_iter()
+                .iter()
                 .filter(|l| !l.starts_with("> "))
                 .cloned()
                 .collect();
@@ -18660,7 +18660,7 @@ mod host_gaps {
             .collect();
         assert_eq!(
             changed,
-            [bx.clone()],
+            std::slice::from_ref(&bx),
             "only the moved object: {:?}",
             a.hud.cmd.transcript()
         );

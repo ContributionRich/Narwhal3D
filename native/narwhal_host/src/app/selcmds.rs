@@ -81,7 +81,7 @@ fn finite(p: &[f64]) -> bool {
 fn curve_valid(c: &crate::document::NurbsCurve) -> bool {
     let n = c.cvs.len() / 4;
     c.order >= 2
-        && c.cvs.len() % 4 == 0
+        && c.cvs.len().is_multiple_of(4)
         && n >= c.order
         && c.knots.len() == n + c.order - 2
         && finite(&c.cvs)

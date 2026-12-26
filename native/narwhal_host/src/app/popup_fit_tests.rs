@@ -42,7 +42,7 @@ fn every_popup_stays_inside_the_window_at_each_corner() {
         ];
         let mut a = app(w, h, s);
         for at in corners {
-            let mut check = |a: &mut App, what: &str| {
+            let check = |a: &mut App, what: &str| {
                 assert_inside(a, what, at);
                 a.close_popups();
             };

@@ -396,7 +396,7 @@ impl App {
             return Err(fail("selected span is not a polyline".into()));
         };
         let fit = if r.interpolated {
-            interpolated_curve(&vertices, r.degree, r.knots, true).map_err(|e| fail(e))?
+            interpolated_curve(&vertices, r.degree, r.knots, true).map_err(fail)?
         } else {
             control_point_curve(&vertices, r.degree)
         };
@@ -690,7 +690,7 @@ impl App {
                 .sqrt();
             let tol = (0.05 * diag).max(TOLERANCE);
             let cl = nearest::search(&n, pick, false);
-            if cl.distance <= tol && best.as_ref().map_or(true, |(d, _, _)| cl.distance < *d) {
+            if cl.distance <= tol && best.as_ref().is_none_or(|(d, _, _)| cl.distance < *d) {
                 best = Some((cl.distance, cl.point, n.point_and_tangent(cl.t)[1]));
             }
         }

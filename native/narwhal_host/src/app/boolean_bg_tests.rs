@@ -191,7 +191,7 @@ fn input_meanwhile_waits_for_the_result() {
     let mut a = operands(true, false, true, 3.0);
     typed(&mut a, "BooleanUnion\n");
     assert!(a.exact_job_running());
-    let cam = a.scene.camera().clone();
+    let cam = *a.scene.camera();
     a.click(cam.x0 + 5.0, cam.y0 + 5.0);
     assert_eq!(a.scene.selected.len(), 2, "no pick meanwhile");
     // Undo typed meanwhile is held: run after the commit, it undoes the Boolean.
