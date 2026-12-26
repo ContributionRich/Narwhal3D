@@ -46,6 +46,8 @@ pub(super) type Made = (
 pub(super) enum Commit {
     Command,
     Gumball,
+    /// A Gumball move of exact solids ([`App::gumball_move_in_background`]).
+    GumballMove,
     /// A host-run command (MakeHole, Contour): its own commit ends it ([`App::host_job_done`]).
     Host(HostCmd),
 }
@@ -100,6 +102,8 @@ pub(super) enum Outcome {
     DirFlip(Box<super::dir::FlipMade>),
     /// A face edit's prepared replacements, additions and curves (`facecmds`).
     FaceEdit(Box<super::facecmds::FaceEditMade>),
+    /// A Gumball move's moved geometry and document objects.
+    Moved(Box<super::move_bg::MoveMade>),
 }
 
 /// Input held while an exact effect computes, replayed in order after it.
@@ -118,6 +122,8 @@ pub(super) struct ExactJob {
     pub(super) held: Vec<Held>,
     /// A press swallowed while it runs (its release is swallowed too).
     pub(super) swallowed_press: bool,
+    /// The released drag a Gumball move job applies.
+    gum: Option<Box<GumDrag>>,
 }
 
 /// The operands of a Boolean effect grouped as it folds them (DIFFERENCE: each target
@@ -304,8 +310,16 @@ impl App {
             result,
             held: Vec::new(),
             swallowed_press: false,
+            gum: None,
         });
         true
+    }
+
+    /// The released drag the running Gumball move job applies when it finishes.
+    pub(super) fn set_job_gumball(&mut self, g: GumDrag) {
+        if let Some(job) = self.exact_job.as_mut() {
+            job.gum = Some(Box::new(g));
+        }
     }
 
     /// The owned build of a heavy exact effect: the very function its synchronous path
@@ -400,6 +414,12 @@ impl App {
                 .hud
                 .cmd
                 .message("Gumball extrude cancelled: nothing changed".to_string()),
+            Commit::GumballMove => {
+                self.gumball_preview_clear();
+                self.hud
+                    .cmd
+                    .message("Gumball move cancelled: nothing changed".to_string());
+            }
             Commit::Host(cmd) => changed = self.host_job_cancelled(cmd),
         }
         self.sync();
@@ -417,7 +437,17 @@ impl App {
             Ok(r) => r,
             Err(_) => Err("the exact worker stopped".into()),
         };
-        let job = self.exact_job.take().expect("running");
+        let mut job = self.exact_job.take().expect("running");
+        if job.commit == Commit::GumballMove {
+            let r = if job.generation != self.generation {
+                Err("the document was replaced".to_string())
+            } else {
+                r
+            };
+            let g = job.gum.take().expect("a Gumball move job keeps its drag");
+            let changed = self.gumball_move_done(*g, r);
+            return self.replay_held(job.held, changed);
+        }
         if let Commit::Host(cmd) = job.commit {
             let r = if job.generation != self.generation {
                 Err("the document was replaced".to_string())
@@ -438,7 +468,8 @@ impl App {
                 | Outcome::Replacement(..)
                 | Outcome::DirRows(_)
                 | Outcome::DirFlip(_)
-                | Outcome::FaceEdit(_) => Err("not an effect".into()),
+                | Outcome::FaceEdit(_)
+                | Outcome::Moved(_) => Err("not an effect".into()),
             })
         };
         let made: Vec<String> = self
@@ -482,7 +513,7 @@ impl App {
                 }
                 Err(e) => self.hud.cmd.message(format!("Gumball: {e}")),
             },
-            Commit::Host(_) => unreachable!("committed above"),
+            Commit::Host(_) | Commit::GumballMove => unreachable!("committed above"),
         }
         self.sync();
         self.replay_held(job.held, changed)

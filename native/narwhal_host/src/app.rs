@@ -66,6 +66,8 @@ mod help_options;
 #[cfg(all(test, feature = "exact"))]
 mod host_bg_tests;
 mod insert;
+#[cfg(all(test, feature = "exact"))]
+mod interaction_kernel_tests;
 mod intersect;
 mod layercmds;
 mod layers_edit;
@@ -76,6 +78,7 @@ mod mesh_boundary;
 mod mesh_split;
 mod meshcmds;
 mod moments;
+mod move_bg;
 mod move_hole;
 mod netsrf;
 mod nzcmds;
@@ -4176,9 +4179,10 @@ impl App {
     /// `ui._draw_transform_ghost`, drawn in the preview colour in every view).
     fn ghost_wires(&self, m: &[f64; 16]) -> Vec<Vec<P3>> {
         let w = &self.scene.wires;
+        let selected = crate::preview::Owners::new(&self.scene.selected);
         let mut out = Vec::new();
         for (k, owner) in w.owner.iter().enumerate() {
-            if !self.scene.selected.contains(owner) {
+            if !selected.contains(*owner) {
                 continue;
             }
             let (a, b) = (w.offsets[k] as usize, w.offsets[k + 1] as usize);
@@ -8717,6 +8721,12 @@ impl App {
         self.gumball_drag(x, y);
         let g = self.gum.take().expect("checked");
         self.gum_alt = None;
+        // A live session moves exact solids on a worker (the moved preview stays drawn
+        // until exact_jobs_poll commits it).
+        let g = match self.gumball_move_in_background(g) {
+            Ok(c) => return c,
+            Err(g) => g,
+        };
         self.scene.set_preview(Default::default());
         self.scene.set_drag_hidden(Vec::new());
         self.scene.preview_colored = false;
@@ -8780,6 +8790,17 @@ impl App {
             return redraw;
         }
         let copy = g.copy && narwhal_host_gumball::copy_is_available(g.drag.mode);
+        self.gumball_finish(g, copy, None)
+    }
+
+    /// Applies a released Gumball drag `g` to the selection (with a worker's `made` move
+    /// when it ran on one) and reports it, as one Undo step.
+    fn gumball_finish(
+        &mut self,
+        g: GumDrag,
+        copy: bool,
+        made: Option<move_bg::MoveMade>,
+    ) -> Changed {
         // MEASURED today's `_gumball_begin` / `_gumball_end`: one Undo step named
         // "Gumball <handle label>" and the readout `gumball.drag_label` (ui_core port).
         let previous = self
@@ -8791,7 +8812,7 @@ impl App {
             self.history.set_label(&format!("Gumball {}", g.label));
         }
         let undo_before = self.history.authority.as_ref().map(|a| a.doc.undo_count());
-        let c = self.gumball_apply(g.total, copy);
+        let c = self.gumball_apply(g.total, copy, made);
         if let Some(l) = previous {
             self.history.set_label(&l);
         }
@@ -8837,7 +8858,12 @@ impl App {
     }
 
     /// Applies `m` to the selection exactly, as one Undo record (copies when `copy`).
-    fn gumball_apply(&mut self, m: [f64; 16], copy: bool) -> Changed {
+    fn gumball_apply(
+        &mut self,
+        m: [f64; 16],
+        copy: bool,
+        made: Option<move_bg::MoveMade>,
+    ) -> Changed {
         if m == narwhal_host_gumball::IDENTITY {
             return Changed {
                 redraw: true,
@@ -8852,11 +8878,14 @@ impl App {
             .map(|o| o.id_string())
             .collect();
         let before: BTreeSet<[u8; 16]> = self.scene.doc.objects.iter().map(|o| o.id).collect();
-        let r = self.perform(Effect::Transform {
-            names: names.clone(),
-            m,
-            copy,
-        });
+        let r = match made {
+            Some(made) => self.apply_moved(&names, m, made),
+            None => self.perform(Effect::Transform {
+                names: names.clone(),
+                m,
+                copy,
+            }),
+        };
         // The Gumball keeps the selection: the transformed objects, or (Alt-copy) the new
         // copies, found again by id.
         let keep: Vec<u32> = (0..self.scene.doc.objects.len() as u32)
@@ -8975,7 +9004,7 @@ impl App {
             };
         };
         match narwhal_host_gumball::typed(mode, axis, v, &frame) {
-            Ok(m) => self.gumball_apply(m, false),
+            Ok(m) => self.gumball_apply(m, false, None),
             Err(e) => {
                 self.hud.cmd.message(format!("Gumball: {e:?}"));
                 Changed {
@@ -9206,8 +9235,9 @@ impl App {
             if let Some(g) = self.gum.as_ref().filter(|g| g.moved) {
                 let moving = g.extrude.is_none() && !g.copy;
                 let w = &self.scene.wires;
+                let selected = crate::preview::Owners::new(&self.scene.selected);
                 for (i, owner) in w.owner.iter().enumerate() {
-                    if !self.scene.selected.contains(owner) {
+                    if !selected.contains(*owner) {
                         continue;
                     }
                     let pts = &w.points[w.offsets[i] as usize..w.offsets[i + 1] as usize];

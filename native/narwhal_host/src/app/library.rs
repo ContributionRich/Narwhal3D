@@ -647,7 +647,11 @@ impl App {
         Some(self.library_place(&id, at))
     }
 
-    fn library_place(&mut self, id: &str, at: Option<([f64; 3], [[f64; 3]; 4])>) -> Changed {
+    pub(super) fn library_place(
+        &mut self,
+        id: &str,
+        at: Option<([f64; 3], [[f64; 3]; 4])>,
+    ) -> Changed {
         let msg = self.library_insert(id, at);
         self.hud.chrome_state.library.status = match &msg {
             Ok(m) | Err(m) => m.clone(),

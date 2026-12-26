@@ -1322,37 +1322,7 @@ impl Renderer {
     /// surface by its view silhouette in the selection colour (a sphere's yellow circle).
     /// `colors` are the per-object wire colours (the selection yellow for `selected`).
     pub fn set_selected_outline(&mut self, shaded: &Shaded, selected: &[u32], colors: &[[f32; 4]]) {
-        self.selected_outline.clear();
-        for &owner in selected {
-            let Some(&color) = colors.get(owner as usize) else {
-                continue;
-            };
-            if color[3] <= 0.0 {
-                continue;
-            }
-            let tris: Vec<[Vertex; 3]> = shaded
-                .triangles
-                .iter()
-                .zip(&shaded.owner)
-                .filter(|(_, o)| **o == owner)
-                .map(|(t, _)| {
-                    t.map(|i| {
-                        let n = shaded.normals[i as usize];
-                        Vertex {
-                            pos: f32v(shaded.positions[i as usize], self.origin),
-                            normal: [n[0] as f32, n[1] as f32, n[2] as f32],
-                            color,
-                        }
-                    })
-                })
-                .collect();
-            self.selected_outline.extend(
-                outline_edges(tris.iter())
-                    .into_iter()
-                    .filter(|g| !g.crease)
-                    .map(|g| (g, color)),
-            );
-        }
+        self.selected_outline = selected_outline(shaded, selected, colors, self.origin);
     }
 
     /// [`Renderer::set_scene`] leaving out the faces of the objects `skip` marks (Pictures,
@@ -2194,6 +2164,7 @@ impl Renderer {
 
 /// A display-mesh edge shared by two triangles: a silhouette where one faces the eye
 /// and the other does not, a crease where they turn sharply (display only).
+#[derive(Debug, PartialEq)]
 struct OutlineEdge {
     ends: [[f32; 3]; 2],
     normals: [[f32; 3]; 2],
@@ -2239,6 +2210,56 @@ fn outline_edges<'a>(tris: impl Iterator<Item = &'a [Vertex; 3]>) -> Vec<Outline
                 open.insert(k, ([pa, pb], n, c));
             }
         }
+    }
+    out
+}
+
+/// The outline edges of each selected owner's triangles, in selection order. The
+/// triangles are grouped by owner ONCE: scanning every triangle per selected object was
+/// O(triangles x selected) per upload (MEASURED 200 objects, all selected: ~350 ms per
+/// scene upload on the UI thread -- each selection change, Gumball commit and rescale).
+fn selected_outline(
+    shaded: &Shaded,
+    selected: &[u32],
+    colors: &[[f32; 4]],
+    origin: P3,
+) -> Vec<(OutlineEdge, [f32; 4])> {
+    let wanted = crate::preview::Owners::new(selected);
+    let mut by_owner: std::collections::HashMap<u32, Vec<usize>> = Default::default();
+    for (k, o) in shaded.owner.iter().enumerate() {
+        if wanted.contains(*o) {
+            by_owner.entry(*o).or_default().push(k);
+        }
+    }
+    let mut out = Vec::new();
+    for &owner in selected {
+        let Some(&color) = colors.get(owner as usize) else {
+            continue;
+        };
+        if color[3] <= 0.0 {
+            continue;
+        }
+        let tris: Vec<[Vertex; 3]> = by_owner
+            .get(&owner)
+            .map_or(&[][..], |v| &v[..])
+            .iter()
+            .map(|&k| {
+                shaded.triangles[k].map(|i| {
+                    let n = shaded.normals[i as usize];
+                    Vertex {
+                        pos: f32v(shaded.positions[i as usize], origin),
+                        normal: [n[0] as f32, n[1] as f32, n[2] as f32],
+                        color,
+                    }
+                })
+            })
+            .collect();
+        out.extend(
+            outline_edges(tris.iter())
+                .into_iter()
+                .filter(|g| !g.crease)
+                .map(|g| (g, color)),
+        );
     }
     out
 }
@@ -2827,5 +2848,88 @@ mod solid_edge_tests {
         assert!(v[..6].iter().all(|x| x.color[3] == 1.0));
         assert!(v[6..].iter().all(|x| x.color[3] == SOLID_EDGE_ALPHA));
         const { assert!(SOLID_EDGE_ALPHA < 1.0) };
+    }
+}
+
+#[cfg(test)]
+mod selected_outline_tests {
+    use super::*;
+
+    /// The per-owner full scan these outlines had, kept as the reference.
+    fn by_scan(
+        shaded: &Shaded,
+        selected: &[u32],
+        colors: &[[f32; 4]],
+        origin: P3,
+    ) -> Vec<(OutlineEdge, [f32; 4])> {
+        let mut out = Vec::new();
+        for &owner in selected {
+            let Some(&color) = colors.get(owner as usize) else {
+                continue;
+            };
+            if color[3] <= 0.0 {
+                continue;
+            }
+            let tris: Vec<[Vertex; 3]> = shaded
+                .triangles
+                .iter()
+                .zip(&shaded.owner)
+                .filter(|(_, o)| **o == owner)
+                .map(|(t, _)| {
+                    t.map(|i| {
+                        let n = shaded.normals[i as usize];
+                        Vertex {
+                            pos: f32v(shaded.positions[i as usize], origin),
+                            normal: [n[0] as f32, n[1] as f32, n[2] as f32],
+                            color,
+                        }
+                    })
+                })
+                .collect();
+            out.extend(
+                outline_edges(tris.iter())
+                    .into_iter()
+                    .filter(|g| !g.crease)
+                    .map(|g| (g, color)),
+            );
+        }
+        out
+    }
+
+    /// Owners' fans interleaved in the triangle list; selections unsorted, with a hidden
+    /// (alpha 0) owner, an owner past the colours and one with no triangles.
+    #[test]
+    fn grouped_outlines_are_the_scanned_outlines() {
+        let mut s = Shaded::default();
+        for k in 0..60u32 {
+            let a = k as f64 * 0.37;
+            s.positions.push([
+                a.cos() * (1.0 + (k % 3) as f64),
+                a.sin(),
+                (k % 5) as f64 * 0.2,
+            ]);
+            s.normals.push([0.0, (k % 2) as f64, 1.0 - (k % 2) as f64]);
+        }
+        for t in 0..90u32 {
+            s.triangles.push([t % 60, (t + 1) % 60, (t * 7 + 3) % 60]);
+            s.owner.push(t % 9);
+            s.tint.push(None);
+        }
+        let mut colors = vec![[1.0, 1.0, 0.0, 1.0]; 10];
+        colors[4][3] = 0.0;
+        let origin = [0.5, -0.25, 0.0];
+        for sel in [
+            vec![8, 2, 5, 0],
+            vec![4, 1],
+            vec![9, 3],
+            vec![12, 6],
+            (0..9).rev().collect(),
+        ] {
+            let want = by_scan(&s, &sel, &colors, origin);
+            assert_eq!(selected_outline(&s, &sel, &colors, origin), want, "{sel:?}");
+            if sel.contains(&8) {
+                assert!(!want.is_empty(), "fixture: {sel:?} outlines something");
+            }
+        }
     }
 }

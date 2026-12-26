@@ -28,6 +28,26 @@ impl TransientPreview {
     }
 }
 
+/// Which object indices are in a list, answered in O(1): the per-triangle and per-wire
+/// loops of a drag preview asked `list.contains` instead, O(triangles x selected) on
+/// every pointer move (MEASURED 200 objects, all selected: ~11 ms per Gumball drag move).
+pub struct Owners(Vec<bool>);
+
+impl Owners {
+    pub fn new(owners: &[u32]) -> Owners {
+        let n = owners.iter().max().map_or(0, |&m| m as usize + 1);
+        let mut set = vec![false; n];
+        for &k in owners {
+            set[k as usize] = true;
+        }
+        Owners(set)
+    }
+
+    pub fn contains(&self, k: u32) -> bool {
+        self.0.get(k as usize).copied().unwrap_or(false)
+    }
+}
+
 fn apply(m: &[f64; 16], p: P3) -> P3 {
     [0, 1, 2].map(|r| m[4 * r] * p[0] + m[4 * r + 1] * p[1] + m[4 * r + 2] * p[2] + m[4 * r + 3])
 }
@@ -63,17 +83,21 @@ fn normal(m: &[f64; 16], n: P3) -> P3 {
 /// The triangles of `owners` from `shaded`, moved by `m` (owner indices kept).
 pub fn transformed(shaded: &Shaded, owners: &[u32], m: &[f64; 16]) -> Shaded {
     let mut out = Shaded::default();
-    let mut map = std::collections::HashMap::new();
+    let owners = Owners::new(owners);
+    // Each source vertex's index in `out` (first use order), u32::MAX: not yet used.
+    let mut map = vec![u32::MAX; shaded.positions.len()];
     for (k, t) in shaded.triangles.iter().enumerate() {
-        if !owners.contains(&shaded.owner[k]) {
+        if !owners.contains(shaded.owner[k]) {
             continue;
         }
         let tri = t.map(|i| {
-            *map.entry(i).or_insert_with(|| {
+            let at = &mut map[i as usize];
+            if *at == u32::MAX {
                 out.positions.push(apply(m, shaded.positions[i as usize]));
                 out.normals.push(normal(m, shaded.normals[i as usize]));
-                (out.positions.len() - 1) as u32
-            })
+                *at = (out.positions.len() - 1) as u32;
+            }
+            *at
         });
         out.triangles.push(tri);
         out.owner.push(shaded.owner[k]);
@@ -86,8 +110,9 @@ pub fn transformed(shaded: &Shaded, owners: &[u32], m: &[f64; 16]) -> Shaded {
 /// quads (two triangles each) with their face normals.
 pub fn extruded(wires: &Wires, owners: &[u32], v: P3) -> Shaded {
     let mut out = Shaded::default();
+    let owners = Owners::new(owners);
     for k in 0..wires.owner.len() {
-        if !owners.contains(&wires.owner[k]) {
+        if !owners.contains(wires.owner[k]) {
             continue;
         }
         let pts = &wires.points[wires.offsets[k] as usize..wires.offsets[k + 1] as usize];
@@ -169,6 +194,79 @@ mod tests {
         );
         assert_eq!(s.normals[0], [0.0, -1.0, 0.0]);
         assert!(extruded(&w, &[0], [0.0, 0.0, 3.0]).triangles.is_empty());
+    }
+
+    /// The list-membership form these previews had (O(triangles x selected)), kept as
+    /// the reference: the owner-set form must give the identical preview.
+    fn by_list(shaded: &Shaded, owners: &[u32], m: &[f64; 16]) -> Shaded {
+        let mut out = Shaded::default();
+        let mut map = std::collections::HashMap::new();
+        for (k, t) in shaded.triangles.iter().enumerate() {
+            if !owners.contains(&shaded.owner[k]) {
+                continue;
+            }
+            let tri = t.map(|i| {
+                *map.entry(i).or_insert_with(|| {
+                    out.positions.push(apply(m, shaded.positions[i as usize]));
+                    out.normals.push(normal(m, shaded.normals[i as usize]));
+                    (out.positions.len() - 1) as u32
+                })
+            });
+            out.triangles.push(tri);
+            out.owner.push(shaded.owner[k]);
+            out.tint.push(shaded.tint.get(k).copied().flatten());
+        }
+        out
+    }
+
+    /// 40 objects of shared-vertex strips, owners interleaved; several selections
+    /// (unsorted, the last object, an index past every owner, none).
+    #[test]
+    fn the_owner_set_preview_is_the_list_preview() {
+        let mut s = Shaded::default();
+        for k in 0..120u32 {
+            let x = k as f64;
+            s.positions
+                .extend([[x, 0.0, 0.0], [x, 1.0, 0.5], [x + 1.0, 0.0, 0.25]]);
+            s.normals
+                .extend([[0.0, 0.0, 1.0], [0.0, 0.6, 0.8], [1.0, 0.0, 0.0]]);
+        }
+        let n = s.positions.len() as u32;
+        for t in 0..300u32 {
+            let a = (t * 7) % n;
+            s.triangles.push([a, (a + 1) % n, (t * 13 + 2) % n]);
+            s.owner.push((t * 11) % 40);
+            s.tint.push((t % 5 == 0).then_some([255, 0, 0, 255]));
+        }
+        let m = [
+            0., -2., 0., 3., 1., 0., 0., -1., 0., 0., 0.5, 2., 0., 0., 0., 1.,
+        ];
+        for owners in [
+            vec![39, 3, 17, 0],
+            vec![39],
+            vec![5, 200],
+            vec![],
+            (0..40).collect(),
+        ] {
+            let got = transformed(&s, &owners, &m);
+            let want = by_list(&s, &owners, &m);
+            assert_eq!(got.triangles, want.triangles, "{owners:?}");
+            assert_eq!(got.positions, want.positions, "{owners:?}");
+            assert_eq!(got.normals, want.normals, "{owners:?}");
+            assert_eq!(got.owner, want.owner, "{owners:?}");
+            assert_eq!(got.tint, want.tint, "{owners:?}");
+            if !owners.is_empty() && owners != [5, 200] {
+                assert!(
+                    !got.triangles.is_empty(),
+                    "fixture: {owners:?} has triangles"
+                );
+            }
+        }
+        let o = Owners::new(&[4, 1]);
+        assert_eq!(
+            (0..7).map(|k| o.contains(k)).collect::<Vec<_>>(),
+            [false, true, false, false, true, false, false]
+        );
     }
 }
 

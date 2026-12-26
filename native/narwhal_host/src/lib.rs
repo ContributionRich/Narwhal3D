@@ -748,6 +748,7 @@ impl Scene {
     /// theme WIRE colour, other wires are dark in shaded mode (OURS) and the object
     /// colour in wireframe; the selection is highlighted.
     pub fn colors(&self, mode: Mode, wires: bool) -> Vec<[f32; 4]> {
+        let selected = preview::Owners::new(&self.selected);
         self.doc
             .objects
             .iter()
@@ -756,7 +757,7 @@ impl Scene {
                 // MEASURED (today, parity pair gumball_drag/01-selected): a selected solid
                 // keeps its shaded faces; only its wires (edges, curves) turn SELECTED.
                 let face = !wires && !matches!(o.geometry, document::Geometry::Curve(_));
-                if self.selected.contains(&(k as u32)) && !face {
+                if selected.contains(k as u32) && !face {
                     return render::SELECTED;
                 }
                 // MEASURED narwhal3d/ui.py `_curve_colour_map` / `WIRE_COLOR`: a wire on a
@@ -920,14 +921,13 @@ impl Scene {
     }
 
     pub fn upload(&self, gpu: &Gpu, renderer: &mut Renderer) {
+        let hidden = preview::Owners::new(&self.drag_hidden);
         let skip: Vec<bool> = self
             .doc
             .objects
             .iter()
             .enumerate()
-            .map(|(k, o)| {
-                self.doc.pictures.contains_key(&o.id) || self.drag_hidden.contains(&(k as u32))
-            })
+            .map(|(k, o)| self.doc.pictures.contains_key(&o.id) || hidden.contains(k as u32))
             .collect();
         let hide = |mut c: Vec<[f32; 4]>| {
             for &k in &self.drag_hidden {
