@@ -189,6 +189,14 @@ mod sys {
             output: *mut u8,
             capacity: usize,
         ) -> i64;
+        pub fn narwhal_geometry_core_silhouette_v1(
+            input: *const u8,
+            length: usize,
+            direction: *const f64,
+            format: u32,
+            output: *mut u8,
+            capacity: usize,
+        ) -> i64;
         pub fn narwhal_geometry_core_part_transform_v1(
             input: *const u8,
             length: usize,
@@ -621,6 +629,7 @@ pub fn face_edit(bytes: &[u8], op: u32, faces: &[u32], limit: f64, format: u32) 
             1 => "those faces have no border edges",
             2 => "that face is already untrimmed (or cannot be rebuilt on its surface)",
             3 => "there are no adjacent coplanar faces to merge",
+            5 | 6 => "that edge is not a trim of one surface: pick an edge only one surface has (a seam, a shared edge or a natural edge of an untrimmed surface cannot be untrimmed)",
             _ => "there is no hole to remove there (a hole must be an inner boundary that keeps the shape closed)",
         }));
     }
@@ -636,6 +645,46 @@ pub fn face_edit(bytes: &[u8], op: u32, faces: &[u32], limit: f64, format: u32) 
 }
 #[cfg(not(has_geometry_core))]
 pub fn face_edit(_: &[u8], _: u32, _: &[u32], _: f64, _: u32) -> Result<Vec<u8>> {
+    Err(Error::new(NOT_BUILT))
+}
+
+/// The exact outline of a master for a parallel view along `direction` (geometry_core
+/// `silhouette_v1`, see `Document::silhouette_of`). Counted as a measure on this thread.
+#[cfg(has_geometry_core)]
+pub fn silhouette(bytes: &[u8], direction: [f64; 3], format: u32) -> Result<Vec<u8>> {
+    count_measure();
+    let call = |out: *mut u8, capacity: usize| unsafe {
+        sys::narwhal_geometry_core_silhouette_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            direction.as_ptr(),
+            format,
+            out,
+            capacity,
+        )
+    };
+    let n = call(std::ptr::null_mut(), 0);
+    if n == -7 {
+        return Err(Error::new("it has no outline from this view"));
+    }
+    if n == -8 {
+        return Err(Error::new(
+            "not implemented yet: the outline of a torus seen off its axis or of a freeform \
+             face is no analytic curve",
+        ));
+    }
+    if n < 0 {
+        return Err(core_error(n));
+    }
+    let mut out = vec![0u8; n as usize];
+    let k = call(out.as_mut_ptr(), out.len());
+    if k != n {
+        return Err(core_error(if k < 0 { k } else { -6 }));
+    }
+    Ok(out)
+}
+#[cfg(not(has_geometry_core))]
+pub fn silhouette(_: &[u8], _: [f64; 3], _: u32) -> Result<Vec<u8>> {
     Err(Error::new(NOT_BUILT))
 }
 

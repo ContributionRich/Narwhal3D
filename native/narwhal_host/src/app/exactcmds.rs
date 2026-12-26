@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Exact-solid commands the host runs itself (NEW in the native host): ExtractSrf and
 //! Contour, MergeEdge (and the face commands of `facecmds`: DupFaceBorder, UntrimAll,
-//! UntrimHoles, MergeAllCoplanarFaces).
+//! UntrimHoles, MergeAllCoplanarFaces, Untrim, Silhouette).
 //!
 //! * ExtractSrf: the picked faces of exact solids and polysurfaces become their own
 //!   single-face surfaces. Every face is the source's own OCCT face (geometry_core
@@ -47,9 +47,11 @@ pub(super) enum Kind {
     UntrimAll,
     UntrimHoles,
     MergeAllCoplanarFaces,
+    Untrim,
+    Silhouette,
 }
 
-const NAMES: [(&str, Kind); 7] = [
+const NAMES: [(&str, Kind); 9] = [
     ("ExtractSrf", Kind::ExtractSrf),
     ("Contour", Kind::Contour),
     ("MergeEdge", Kind::MergeEdge),
@@ -57,6 +59,8 @@ const NAMES: [(&str, Kind); 7] = [
     ("UntrimAll", Kind::UntrimAll),
     ("UntrimHoles", Kind::UntrimHoles),
     ("MergeAllCoplanarFaces", Kind::MergeAllCoplanarFaces),
+    ("Untrim", Kind::Untrim),
+    ("Silhouette", Kind::Silhouette),
 ];
 
 impl Kind {
@@ -254,6 +258,10 @@ impl App {
                 r.output_input = false;
                 return Some(self.face_edit_start(r));
             }
+            // NEW (#1439): one trim edge picked; KeepTrimObjects as UntrimAll.
+            Kind::Untrim => r.step = Step::Edges,
+            // NEW (#1433): preselected objects run at once.
+            Kind::Silhouette => return Some(self.silhouette_start(r)),
             Kind::MergeEdge => r.step = Step::Edges,
             Kind::Contour => {
                 let ids = self.selected_ids();
@@ -281,6 +289,15 @@ impl App {
                 yn(r.copy),
                 if r.output_input { "Input" } else { "Current" }
             ),
+            Step::Edges if r.kind == Kind::Untrim => format!(
+                "Select edge to untrim ( KeepTrimObjects={} All=No ):",
+                yn(r.keep_trims)
+            ),
+            Step::Objects if r.kind == Kind::Silhouette => {
+                "Select surfaces or polysurfaces for silhouette. Press Enter when done \
+                 ( InternalEdges=No ):"
+                    .into()
+            }
             Step::Edges if r.edges.is_empty() => "Select edge to merge:".into(),
             Step::Edges => "Select adjacent edge to merge:".into(),
             Step::Objects => "Select objects for contours. Press Enter when done:".into(),
@@ -363,11 +380,19 @@ impl App {
                     Some((hd::Id(o.id), i as u32))
                 });
                 match hit {
-                    Some((id, i)) => self.merge_edge_pick(id, i.saturating_sub(1)),
-                    None => self.exc_say(
-                        "MergeEdge: there is no edge of a solid or polysurface under the cursor"
-                            .into(),
-                    ),
+                    Some((id, i)) => {
+                        if self.exc.as_ref().is_some_and(|r| r.kind == Kind::Untrim) {
+                            return self.untrim_pick(id, i.saturating_sub(1));
+                        }
+                        self.merge_edge_pick(id, i.saturating_sub(1))
+                    }
+                    None => {
+                        let name = self.exc.as_ref().map_or("MergeEdge", |r| r.kind.name());
+                        self.exc_say(format!(
+                            "{name}: there is no edge of a surface, solid or polysurface under \
+                             the cursor"
+                        ))
+                    }
                 }
             }
             Step::Faces => {
@@ -454,6 +479,9 @@ impl App {
         };
         match r.step {
             Step::Edges => {
+                if r.kind == Kind::Untrim {
+                    return self.untrim_input(text);
+                }
                 if text.is_empty() {
                     return self.exc_end("MergeEdge cancelled".into(), false);
                 }
@@ -494,6 +522,9 @@ impl App {
             Step::Objects => {
                 if r.kind == Kind::MergeAllCoplanarFaces {
                     return self.face_edit_input(text);
+                }
+                if r.kind == Kind::Silhouette {
+                    return self.silhouette_input(text);
                 }
                 if !text.is_empty() {
                     return self.exc_say(

@@ -1,7 +1,8 @@
 //! Curve tools the host runs itself: Points, Lines, EvaluatePt, CloseCrv, MatchCrvDir,
 //! InsertKnot, InsertControlPoint (#1290), InsertKink (#1209), RemoveKnot (#1208),
 //! ExtractSubCrv (#1206), DeleteSubCrv (#91), InsertLineIntoCrv (#1368), CrvSeam (#91),
-//! SrfSeam (#1372), MergeCrv (#1211), JoinCopy and Align (#94, in `align.rs`).
+//! SrfSeam (#1372), MergeCrv (#1211), JoinCopy and Align (#94, in `align.rs`), Connect
+//! (#1435) and Smash (#1432, in `connect_smash.rs`).
 //!
 //! Ported from `narwhal3d/commands.py` (PointsCmd, LinesCmd, EvaluatePtCmd, CloseCrvCmd,
 //! MatchCrvDirCmd, InsertKnotCmd, JoinCopyCmd): the same prompts, options, defaults,
@@ -79,6 +80,10 @@ pub(super) enum Kind {
 }
 
 const NAMES: [(&str, Kind); 37] = [
+    Connect,
+    Smash,
+}
+
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -116,6 +121,8 @@ const NAMES: [(&str, Kind); 37] = [
     ("MergeSrf", Kind::MergeSrf),
     ("RailRevolve", Kind::RailRevolve),
     ("CurveBoolean", Kind::CurveBoolean),
+    ("Connect", Kind::Connect),
+    ("Smash", Kind::Smash),
 ];
 
 /// The command names this module runs (for `HOST_RUN_COMMANDS`).
@@ -200,6 +207,7 @@ impl Running {
     pub(super) fn curve_boolean(&mut self) -> &mut super::curve_boolean::Session {
         &mut self.curve_boolean
     }
+    pub(super) connect: super::connect_smash::Connect,
 }
 
 /// CrvSeam: one closed curve, as it was when chosen and as it is now.
@@ -633,6 +641,7 @@ impl Kind {
             Kind::MergeSrf => r.merge_srf.shown(r.document_tolerance),
             Kind::RailRevolve => r.rail_revolve.shown(),
             Kind::CurveBoolean => r.curve_boolean.shown(),
+            Kind::Smash => super::connect_smash::SMASH_OPTIONS.map(String::from).into(),
             Kind::Dir => r.dir.as_ref().map(|d| d.options()).unwrap_or_default(),
             k if k.is_affine() => r.xf.as_ref().map(|s| s.options(k)).unwrap_or_default(),
             Kind::Align => align::options(r.first.is_some(), r.align_mode, r.align_world),
@@ -758,6 +767,9 @@ impl Kind {
             Kind::RailRevolve => r.rail_revolve.prompt(),
             // NEW (OURS prompts, #1369).
             Kind::CurveBoolean => r.curve_boolean.prompt(),
+            // NEW (OURS prompts, #1435, #1432).
+            Kind::Connect => r.connect.prompt(),
+            Kind::Smash => "Select surfaces to smash. Press Enter when done:",
             Kind::Radius | Kind::Diameter if r.select_curve && r.limit.is_none() => "Select curve:",
             Kind::Radius => "Select point on curve for radius measurement. Press Enter when done:",
             Kind::Diameter => {
@@ -814,6 +826,7 @@ impl Kind {
             || (self == Kind::ExtendSrf && r.first.is_some() && r.extend_srf.edge.is_none())
             || (self == Kind::RailRevolve && r.rail_revolve.wants_points())
             || (self == Kind::CurveBoolean && r.curve_boolean.wants_points())
+            || (self == Kind::Connect && r.connect.chosen.is_some())
             || r.xf.as_ref().is_some_and(|s| s.wants_point())
             || (self == Kind::Distribute && r.first.is_some() && !r.asking_spacing)
             || (self == Kind::Align && r.align_mode.is_some())
@@ -929,6 +942,7 @@ impl App {
             document_tolerance: self.model_tolerance(),
             rail_revolve: Default::default(),
             curve_boolean: Default::default(),
+            connect: Default::default(),
         };
         match kind {
             // preselect_names = 1: a preselection answers the object step at once.
@@ -966,6 +980,8 @@ impl App {
             Kind::CurveBoolean if ids.len() > 1 => {
                 self.crv_tool = Some(r);
                 return Some(self.curve_boolean_objects(&ids));
+            Kind::Smash if !ids.is_empty() => {
+                return Some(self.smash_run(&ids));
             }
             k if k.picks_on_curve() && !ids.is_empty() => r.first = Some(ids[0]),
             Kind::ExtractSubCrv | Kind::DeleteSubCrv | Kind::InsertLineIntoCrv
@@ -1050,7 +1066,7 @@ impl App {
         }
     }
 
-    fn ask_curve_tool(&mut self) {
+    pub(super) fn ask_curve_tool(&mut self) {
         // MEASURED today (QA run8 mouse/buttons_nav 01): the step's prompt shows on the
         // prompt line (`session_prompt`), never as a history line.
         self.sync();
@@ -1125,6 +1141,9 @@ impl App {
         }
         if r.kind == Kind::Symmetry && r.symmetry.place.is_none() {
             return self.symmetry_click(r.first, x, y);
+        }
+        if r.kind == Kind::Connect {
+            return self.connect_click(x, y);
         }
         if r.kind == Kind::ExtendSrf {
             if r.extend_srf.edge.is_some() {
@@ -1320,6 +1339,7 @@ impl App {
                 let id = r.first.expect("chosen");
                 self.extend_srf_point(id, q)
             }
+            Kind::Connect => self.connect_point(q),
             // NEW Direction pick: two points, the direction constrained to the CPlane.
             Kind::Distribute if r.points.is_empty() => {
                 r.dir_pick = true;
@@ -1388,6 +1408,8 @@ impl App {
                 let session = self.rail_revolve_objects(session, &ids);
                 self.rail_revolve_goes_on(session)
             }
+            Kind::Connect => self.connect_object(&ids),
+            Kind::Smash => self.smash_run(&ids),
             Kind::MatchCrvDir if r.first.is_none() => {
                 r.first = Some(ids[0]);
                 self.scene.selected.clear();
@@ -1632,6 +1654,13 @@ impl App {
             (Kind::Symmetry, _) => {
                 if let Err(e) = r.symmetry.set(value.as_deref()) {
                     return self.curve_tool_say(e, false);
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::Smash, _) => {
+                if value.as_deref().map(str::to_ascii_lowercase).as_deref() != Some("no") {
+                    return self.smash_option(opt);
                 }
                 self.ask_curve_tool();
                 quiet()

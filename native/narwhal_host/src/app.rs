@@ -26,6 +26,7 @@ mod ai_panel;
 mod annot;
 mod cagecmds;
 mod clipboard;
+mod connect_smash;
 mod cplane;
 mod ctxmenu;
 mod curve_boolean;
@@ -972,6 +973,10 @@ pub const HOST_RUN_COMMANDS: [&str; 205] = [
     "UntrimAll",
     "UntrimHoles",
     "MergeAllCoplanarFaces",
+    "Untrim",
+    "Silhouette",
+    "Connect",
+    "Smash",
     "Options",
     "FilletCorners",
     "RemapCPlane",
@@ -1223,7 +1228,7 @@ pub const HOST_CHROME_KEYS: [&str; 32] = [
 /// (selection, clipboard, structure, annotation, curve and measuring dispatchers that
 /// run before -- or instead of -- the catalog). Toolbar and menu entries for these
 /// keys enter the same handler as the typed name. Keys whose typed route only reaches
-/// a different command by prefix completion (Fill -> Fillet, Taper, Mesh, Untrim) are
+/// a different command by prefix completion (Fill -> Fillet, Taper, Mesh) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
 pub const HOST_DISPATCH_KEYS: [&str; 216] = [
@@ -1250,6 +1255,10 @@ pub const HOST_DISPATCH_KEYS: [&str; 216] = [
     "untrimall",
     "untrimholes",
     "mergeallcoplanarfaces",
+    "untrim",
+    "silhouette",
+    "connect",
+    "smash",
     "explode",
     // FilletCorners / RemapCPlane / MakeHole (`shape_cmds`).
     "filletcorners",
@@ -5910,6 +5919,16 @@ impl App {
     fn select_command(&mut self, line: &str) -> Option<Changed> {
         let word = line.split_whitespace().next()?;
         let name = self.runner.resolve(word)?;
+        // A host-run command typed in full (Untrim) never prefix-completes to a selection
+        // command of the catalog.
+        let bare = word.trim_start_matches(['_', '-']);
+        if !name.eq_ignore_ascii_case(bare)
+            && HOST_RUN_COMMANDS
+                .iter()
+                .any(|n| n.eq_ignore_ascii_case(bare))
+        {
+            return None;
+        }
         let command = crate::select::command(&name)?;
         let locked: Vec<[u8; 16]> = self.scene.doc.locked.iter().copied().collect();
         let facts = crate::select::facts_with_closed(&self.scene.doc, &locked, &|id| {
