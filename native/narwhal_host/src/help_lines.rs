@@ -251,6 +251,10 @@ pub const HELP: &[(&str, &str)] = &[
     ("SrfPt", "Create a surface from 3 or 4 corner points."),
     ("SwapMeshEdge", "Flip the shared diagonal between two mesh triangles."),
     ("SrfSeam", "Move the seam of a closed surface to a picked location."),
+    (
+        "SrfPtGrid",
+        "Create a surface through a rectangular grid of points.",
+    ),
     ("Sweep1", "Sweep cross-section curves along one rail into a smooth surface."),
     ("Sweep2", "Sweep a cross-section curve along two rails into a smooth surface."),
     ("SynchronizeViews", "Match the target and scale of the other parallel views to the active view."),

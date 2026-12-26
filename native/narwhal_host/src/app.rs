@@ -1131,6 +1131,7 @@ pub const HOST_RUN_COMMANDS: [&str; 179] = [
     "CopyToClipboard",
     "Cut",
     "Paste",
+    "SrfPtGrid",
 ];
 
 /// Keys today has only as toolbar actions (ui.py `TOOLBAR_UI_ACTIONS["options"]`), so
@@ -1280,6 +1281,8 @@ pub const HOST_DISPATCH_KEYS: [&str; 190] = [
     "extractcontrolpolygon",
     "extractpt",
     "extractsubcrv",
+    // #1371: the Surface toolbar's "Surface from point grid".
+    "srfptgrid",
     "fillmeshholes",
     "flip",
     "group",

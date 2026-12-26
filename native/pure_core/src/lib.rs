@@ -203,6 +203,7 @@ pub mod single_span;
 pub mod solid_constraints;
 pub mod split_isocurve;
 pub mod srf_seam;
+pub mod srf_pt_grid;
 pub mod stl;
 pub mod stl_export;
 pub mod stl_import;
