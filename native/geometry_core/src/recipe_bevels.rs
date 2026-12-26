@@ -3139,6 +3139,89 @@ mod tests {
             .unwrap_or_else(|r| panic!("{json}: {}", r.detail))
     }
 
+    /// Exact one-edge bevel of a unit cube, using the same recipe replay as the host.
+    fn unit_box_bevel(kind: &str) -> Vec<u8> {
+        replayed(&format!(
+            r#"{{"kind":"{kind}","size":0.1,"edges":[1],"a":{{"kind":"box","dx":1,"dy":1,"dz":1}}}}"#
+        ))
+    }
+
+    #[test]
+    fn unit_box_bevel_fillet_volume_is_analytic() {
+        let facts = inspect(&unit_box_bevel("fillet"));
+        // A unit-length edge loses a square of side r less a quarter disk.
+        let expected = 1.0 - (1.0 - std::f64::consts::FRAC_PI_4) * 0.01;
+        assert!(
+            (facts.volume - expected).abs() < 1e-9,
+            "fillet volume: got {}, expected {expected}",
+            facts.volume
+        );
+        assert_eq!(
+            (facts.face_count, facts.plane_faces, facts.cylinder_faces),
+            (7, 6, 1)
+        );
+    }
+
+    #[test]
+    fn unit_box_bevel_chamfer_volume_is_analytic() {
+        let facts = inspect(&unit_box_bevel("chamfer"));
+        // An equal-distance chamfer loses a right triangle of legs 0.1 along the edge.
+        let expected = 1.0 - 0.005;
+        assert!(
+            (facts.volume - expected).abs() < 1e-9,
+            "chamfer volume: got {}, expected {expected}",
+            facts.volume
+        );
+        assert_eq!((facts.face_count, facts.plane_faces), (7, 7));
+    }
+
+    fn assert_unit_bevel_airtight(kind: &str) {
+        let facts = inspect(&unit_box_bevel(kind));
+        assert_eq!(facts.airtight, 1, "{kind}: expected one airtight solid");
+        assert_eq!(facts.valid, 1, "{kind}: invalid B-rep");
+    }
+
+    #[test]
+    fn unit_box_bevel_fillet_is_airtight() {
+        assert_unit_bevel_airtight("fillet");
+    }
+
+    #[test]
+    fn unit_box_bevel_chamfer_is_airtight() {
+        assert_unit_bevel_airtight("chamfer");
+    }
+
+    fn assert_unit_bevel_no_naked_edges(kind: &str) {
+        let brep = unit_box_bevel(kind);
+        let facts = inspect(&brep);
+        assert!(facts.edge_count > 0, "{kind}: no inspectable edges");
+        // This cube and its one-edge bevel have neither seam nor degenerate edges.
+        // Query the exact B-rep's topology: each unique edge must have two distinct
+        // adjacent faces. This checks naked edges independently of the airtight flag.
+        for edge in 1..=facts.edge_count {
+            let adjacent: Vec<u64> = serde_json::from_slice(
+                &super::subobject_signature_json(&brep, super::EDGE_FACES, edge).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                adjacent.len(),
+                2,
+                "{kind}: edge {edge} has faces {adjacent:?}"
+            );
+            assert_ne!(adjacent[0], adjacent[1], "{kind}: edge {edge}");
+        }
+    }
+
+    #[test]
+    fn unit_box_bevel_fillet_has_no_naked_edges() {
+        assert_unit_bevel_no_naked_edges("fillet");
+    }
+
+    #[test]
+    fn unit_box_bevel_chamfer_has_no_naked_edges() {
+        assert_unit_bevel_no_naked_edges("chamfer");
+    }
+
     /// Cases the OCCT patch series (occt_patches/README.md) turns from a refusal into
     /// an exact solid. MEASURED on V8_0_1 with and without the series. Unpatched, each
     /// must stay an explicit refusal, never a wrong solid.
