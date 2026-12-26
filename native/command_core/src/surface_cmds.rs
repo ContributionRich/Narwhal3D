@@ -59,7 +59,7 @@ pub const FACE_PICK: &str = "\u{1}face ";
 pub const EDGE_PICK: &str = "\u{1}edge ";
 
 /// Every surface command this module runs, in the brief's order.
-pub const COMMANDS: [CommandId; 24] = [
+pub const COMMANDS: [CommandId; 26] = [
     CommandId::PlanarSrf,
     CommandId::EdgeSrf,
     CommandId::Cap,
@@ -84,6 +84,8 @@ pub const COMMANDS: [CommandId; 24] = [
     CommandId::ExtrudeSrfToPoint,
     CommandId::ExtrudeSrfAlongCrv,
     CommandId::Slab,
+    CommandId::BlendSrf,
+    CommandId::MatchSrf,
 ];
 
 pub fn is_surface(c: CommandId) -> bool {
@@ -171,6 +173,8 @@ pub fn effect_kind(c: CommandId) -> EffectKind {
         CommandId::ExtrudeSrfToPoint => EffectKind::ExtrudeSrfToPoint,
         CommandId::ExtrudeSrfAlongCrv => EffectKind::ExtrudeSrfAlongCrv,
         CommandId::Slab => EffectKind::CreateSlab,
+        CommandId::BlendSrf => EffectKind::BlendSrf,
+        CommandId::MatchSrf => EffectKind::MatchSrf,
         _ => EffectKind::OffsetSrf,
     }
 }
@@ -551,6 +555,49 @@ pub fn descriptor(c: CommandId) -> Arc<Descriptor> {
                     mode("ThroughPoint"),
                 ],
             ),
+            // #1413 (OURS V1: one edge per side, Continuity1/2 Tangency, Bulge1/2 1.0;
+            // every other option is not implemented yet and says so).
+            build(
+                "BlendSrf",
+                &[("Select first edge:", Text), ("Select second edge:", Text)],
+                vec![
+                    choice("Continuity1", &BLEND_CONTINUITY),
+                    choice("Continuity2", &BLEND_CONTINUITY),
+                    option("Bulge1", OptionKind::NumberValue, Some(Value::Number(1.0))),
+                    option("Bulge2", OptionKind::NumberValue, Some(Value::Number(1.0))),
+                    mode("ChainEdges"),
+                    mode("Edit"),
+                    mode("AddShapes"),
+                    mode("RemoveShapes"),
+                    mode("Straighten"),
+                    mode("InteriorShapes"),
+                    mode("Refine"),
+                    mode("PlanarSections"),
+                    mode("SameHeight"),
+                    mode("Seam"),
+                ],
+            ),
+            // #1414 (OURS V1: Continuity Tangency, PreserveOtherEnd None, Average No; every
+            // other option is not implemented yet and says so).
+            build(
+                "MatchSrf",
+                &[
+                    ("Select untrimmed surface edge to change:", Text),
+                    ("Select target surface edge:", Text),
+                ],
+                vec![
+                    choice("Continuity", &BLEND_CONTINUITY),
+                    choice("PreserveOtherEnd", &MATCH_PRESERVE),
+                    mode("MultipleMatches"),
+                    mode("OnSurface"),
+                    mode("ChainEdges"),
+                    mode("SubCrv"),
+                    mode("AverageSurfaces"),
+                    mode("MatchEdgesByClosestPoints"),
+                    mode("RefineMatch"),
+                    mode("IsocurveDirection"),
+                ],
+            ),
         ]
     });
     let i = COMMANDS.iter().position(|x| *x == c).unwrap_or(0);
@@ -570,6 +617,25 @@ fn names_at(protocol: &Protocol, i: usize) -> Vec<String> {
         }
     }
     out
+}
+
+/// BlendSrf's per-end and MatchSrf's continuity choices (OURS V1: G3/G4 not offered).
+pub const BLEND_CONTINUITY: [&str; 3] = ["Tangency", "Position", "Curvature"];
+/// MatchSrf's PreserveOtherEnd choices.
+pub const MATCH_PRESERVE: [&str; 4] = ["None", "Position", "Tangency", "Curvature"];
+
+/// An edge pick at step `i`: the host's viewport pick ([`EDGE_PICK`] + owner + id) or the
+/// same typed without the prefix (`<object> <1-based edge>` or `<object>:<edge>`, for
+/// scripts and the AI).
+fn edge_arg(protocol: &Protocol, i: usize) -> Option<(String, u32)> {
+    let Some(Arg::Text(t)) = protocol.args.get(i) else {
+        return None;
+    };
+    let t = t.strip_prefix(EDGE_PICK).unwrap_or(t).trim();
+    let (owner, id) = t.rsplit_once([' ', ':'])?;
+    let id: u32 = id.trim().parse().ok().filter(|k| *k >= 1)?;
+    let owner = owner.trim();
+    (!owner.is_empty()).then(|| (owner.to_string(), id))
 }
 
 fn on(protocol: &Protocol, name: &str) -> bool {
@@ -717,6 +783,49 @@ pub fn payload(
             r.draft_deg = number(protocol, "Distance", 1.0);
             if !(r.draft_deg.is_finite() && r.draft_deg > 0.0) {
                 return Err(format!("{name}: the Distance must be a positive number"));
+            }
+        }
+        CommandId::BlendSrf | CommandId::MatchSrf => {
+            // `names` = the two edges' owners, `faces` = their 1-based edge ids; `corners`
+            // carries the two continuity words, `draft_deg`/`distance` the two bulges.
+            let mut owners = Vec::new();
+            for i in 0..2 {
+                let Some((owner, edge)) = edge_arg(protocol, i) else {
+                    return Err(format!(
+                        "{name}: pick a surface edge (or type <object>:<edge number>)"
+                    ));
+                };
+                owners.push(owner);
+                r.faces.push(edge);
+            }
+            if owners[0] == owners[1] && r.faces[0] == r.faces[1] {
+                return Err(format!("{name}: pick two different edges"));
+            }
+            r.names = owners;
+            let word = |o: &str, d: &str| match protocol.option_value(o) {
+                Some(Value::Text(t)) => t.clone(),
+                _ => d.to_string(),
+            };
+            if c == CommandId::BlendSrf {
+                r.corners = format!(
+                    "{} {}",
+                    word("Continuity1", "Tangency"),
+                    word("Continuity2", "Tangency")
+                );
+                r.draft_deg = number(protocol, "Bulge1", 1.0);
+                r.distance = number(protocol, "Bulge2", 1.0);
+                if ![r.draft_deg, r.distance]
+                    .iter()
+                    .all(|b| b.is_finite() && *b > 0.0)
+                {
+                    return Err(format!("{name}: the bulges must be positive numbers"));
+                }
+            } else {
+                r.corners = format!(
+                    "{} {}",
+                    word("Continuity", "Tangency"),
+                    word("PreserveOtherEnd", "None")
+                );
             }
         }
         CommandId::Sweep2 => {
@@ -876,6 +985,7 @@ pub fn applied_message(r: &SurfaceRequest, text: &str) -> Option<String> {
         // <x>,<y>,<z>".
         CommandId::MoveFace => format!("Moved face {text}"),
         CommandId::MoveEdge => format!("Moved edge {text}"),
+        CommandId::MatchSrf => format!("Matched {text}"),
         CommandId::Cap => format!("Capped: {text}"),
         CommandId::BooleanSplit => format!("Split into {text}"),
         CommandId::CreateSolid => format!("Created solid {text}"),

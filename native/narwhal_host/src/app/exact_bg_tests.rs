@@ -189,6 +189,35 @@ fn slab(a: &mut App, k: f64) -> Go {
     r.point = Some([5.0, 1.0, 0.0]);
     Go::Effect(Effect::Surface(r))
 }
+fn blend_srf(a: &mut App, k: f64) -> Go {
+    // #1413: a Tangency blend between two strips 4 + k apart.
+    use super::srf_blend::app_tests::{edge_near, strip};
+    let s0 = solid(a, &strip(-5.0, 0.0, 0.0));
+    let s1 = solid(a, &strip(4.0 + k, 9.0, 2.0));
+    let e0 = edge_near(a, &s0, [5.0, 0.0, 0.0]);
+    let e1 = edge_near(a, &s1, [5.0, 4.0 + k, 2.0]);
+    let Effect::Surface(mut r) = surface(CommandId::BlendSrf, vec![s0, s1], 1.0, 0) else {
+        unreachable!()
+    };
+    r.draft_deg = 1.0;
+    r.faces = vec![e0, e1];
+    r.corners = "Tangency Curvature".into();
+    Go::Effect(Effect::Surface(r))
+}
+fn match_srf(a: &mut App, k: f64) -> Go {
+    // #1414: a straight strip matched (Tangency) to another one 1 + k away.
+    use super::srf_blend::app_tests::{edge_near, strip};
+    let t = solid(a, &strip(-5.0, 0.0, 0.0));
+    let s = solid(a, &strip(1.0 + k, 6.0, 1.0));
+    let es = edge_near(a, &s, [5.0, 1.0 + k, 1.0]);
+    let et = edge_near(a, &t, [5.0, 0.0, 0.0]);
+    let Effect::Surface(mut r) = surface(CommandId::MatchSrf, vec![s, t], 0.0, 0) else {
+        unreachable!()
+    };
+    r.faces = vec![es, et];
+    r.corners = "Tangency None".into();
+    Go::Effect(Effect::Surface(r))
+}
 fn cap(a: &mut App, k: f64) -> Go {
     // An open tube (ExtrudeSrf of a disc without Solid): Cap closes both ends.
     let open = format!(
@@ -399,6 +428,14 @@ fn a_live_extrudesrf_runs_on_its_worker() {
 #[test]
 fn a_live_slab_runs_on_its_worker() {
     same_as_synchronous(slab, 1.0);
+}
+#[test]
+fn a_live_blendsrf_runs_on_its_worker() {
+    same_as_synchronous(blend_srf, 0.5);
+}
+#[test]
+fn a_live_matchsrf_runs_on_its_worker() {
+    same_as_synchronous(match_srf, 0.5);
 }
 #[test]
 fn a_live_cap_runs_on_its_worker() {

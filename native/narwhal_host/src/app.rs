@@ -89,6 +89,7 @@ mod simplify_crv;
 #[cfg(test)]
 mod snap_cache_tests;
 mod solid_cmds;
+mod srf_blend;
 mod srf_extrusions;
 mod status_menus;
 mod tracecmd;
@@ -4559,6 +4560,7 @@ impl App {
             self.hud.cmd.message(m);
         }
         if let Some(effect) = step.effect {
+            let effect = self.edge_owners(effect);
             // A live session computes a heavy exact effect on a worker; the command stays
             // running until exact_jobs_poll commits (or Esc discards) it.
             let effect = match self.start_exact_job(effect) {

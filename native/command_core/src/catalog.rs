@@ -390,6 +390,8 @@ pub const HOST_GATED: &[(Provider, &str, CommandId)] = &[
         CommandId::ExtrudeSrfAlongCrv,
     ),
     (Provider::Commands, "slab", CommandId::Slab),
+    (Provider::Commands, "blendsrf", CommandId::BlendSrf),
+    (Provider::Commands, "matchsrf", CommandId::MatchSrf),
 ];
 
 /// Commands the native host starts BY NAME: the measured app registry has no row for

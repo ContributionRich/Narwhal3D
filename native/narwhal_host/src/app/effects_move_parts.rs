@@ -278,6 +278,8 @@ impl App {
             {
                 Some(false)
             }
+            // #1413, #1414: BlendSrf and MatchSrf pick their two edges the same way.
+            "BlendSrf" | "MatchSrf" if prompt.starts_with("Select ") => Some(false),
             _ => None,
         }
     }

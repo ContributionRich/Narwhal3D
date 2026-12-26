@@ -634,3 +634,90 @@ fn extrudesrftopoint_alongcrv_and_slab_collect_their_inputs() {
         assert!(msg.contains("not implemented yet"), "{id:?} {mode}: {msg}");
     }
 }
+
+/// #1413, #1414 (OURS V1 defaults): BlendSrf and MatchSrf take two edge picks (the host's
+/// viewport pick or `<object> <edge>` typed), carry the continuity words and bulges, and
+/// refuse unported options by name.
+#[test]
+fn blendsrf_and_matchsrf_collect_two_edges() {
+    let pick = format!("{}s1 3", sc::EDGE_PICK);
+    let (p, r, _) = run(
+        CommandId::BlendSrf,
+        &[Input::Text(&pick), Input::Text("s2 1")],
+    );
+    assert!(p[0].starts_with("Select first edge"), "{p:?}");
+    assert!(p[1].starts_with("Select second edge"), "{p:?}");
+    let r = r.unwrap();
+    assert_eq!(
+        (r.names.clone(), r.faces.clone(), r.corners.as_str()),
+        (
+            vec!["s1".to_string(), "s2".to_string()],
+            vec![3, 1],
+            "Tangency Tangency"
+        )
+    );
+    assert_eq!((r.draft_deg, r.distance), (1.0, 1.0));
+    assert_eq!(r.kind(), narwhal_command_core::engine::EffectKind::BlendSrf);
+    let (_, r, _) = run(
+        CommandId::BlendSrf,
+        &[
+            Input::Text("Continuity1=Curvature"),
+            Input::Text("Continuity2=Position"),
+            Input::Text("Bulge2=0.5"),
+            Input::Text("s1:3"),
+            Input::Text("s1:1"),
+        ],
+    );
+    let r = r.unwrap();
+    assert_eq!(
+        (r.corners.as_str(), r.distance),
+        ("Curvature Position", 0.5)
+    );
+    // The same edge twice and a non-edge are refused.
+    let (_, r, m) = run(
+        CommandId::BlendSrf,
+        &[Input::Text("s1 3"), Input::Text("s1 3")],
+    );
+    assert!(r.is_none() && m.contains("two different edges"), "{m}");
+    let (_, r, m) = run(
+        CommandId::MatchSrf,
+        &[Input::Text("s1"), Input::Text("s2 1")],
+    );
+    assert!(r.is_none() && m.contains("pick a surface edge"), "{m}");
+    let (p, r, _) = run(
+        CommandId::MatchSrf,
+        &[
+            Input::Text("PreserveOtherEnd=Tangency"),
+            Input::Text("s1 2"),
+            Input::Text("s2 4"),
+        ],
+    );
+    assert!(p
+        .iter()
+        .any(|p| p.starts_with("Select untrimmed surface edge to change")));
+    let r = r.unwrap();
+    assert_eq!(
+        (
+            r.names.clone(),
+            r.faces.clone(),
+            r.corners.as_str(),
+            r.kind()
+        ),
+        (
+            vec!["s1".to_string(), "s2".to_string()],
+            vec![2, 4],
+            "Tangency Tangency",
+            narwhal_command_core::engine::EffectKind::MatchSrf
+        )
+    );
+    for (id, mode) in [
+        (CommandId::BlendSrf, "ChainEdges"),
+        (CommandId::BlendSrf, "Straighten"),
+        (CommandId::MatchSrf, "MultipleMatches"),
+        (CommandId::MatchSrf, "AverageSurfaces"),
+    ] {
+        let (_, r, msg) = run(id, &[Input::Text(mode)]);
+        assert!(r.is_none());
+        assert!(msg.contains("not implemented yet"), "{id:?} {mode}: {msg}");
+    }
+}

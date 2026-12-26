@@ -517,6 +517,13 @@ extern "C" {
 #define NC_EFFECT_EXTRUDE_SRF_ALONG_CRV 146u
 #define NC_EFFECT_CREATE_SLAB 147u
 
+/* BlendSrf (#1413) and MatchSrf (#1414): surface_cmds sessions; nc_session_effect_names gives
+ * the two surfaces (BlendSrf: first, second; MatchSrf: changed, target). */
+#define NC_COMMAND_BLEND_SRF 215u
+#define NC_COMMAND_MATCH_SRF 216u
+#define NC_EFFECT_BLEND_SRF 215u
+#define NC_EFFECT_MATCH_SRF 216u
+
 /* CrvDeviation: role 0/1 select first/second curve (option SubCrv), role 2 host feeds
  * both curves via nc_session_feed_curve, role 3 SubCrv picker active, role 4 markers
  * active until Enter. */
