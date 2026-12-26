@@ -2381,3 +2381,28 @@ fn selvisible_selects_unoccluded_surfaces_and_meshes_in_crossing_window() {
         Some("No objects added to selection.")
     );
 }
+
+#[test]
+fn selcontrols_adds_visible_unlocked_cages_only() {
+    let cage = OBJECT_CAGE_CONTROL;
+    let f = vec![
+        obj("Captive", OBJECT_CURVE, 0, 0),
+        obj("Cage", OBJECT_CURVE, cage, 0),
+        obj("Box", OBJECT_BREP, 0, 6),
+        obj("HiddenCage", OBJECT_CURVE, cage | OBJECT_HIDDEN, 0),
+        obj("LockedCage", OBJECT_CURVE, cage | OBJECT_LOCKED, 0),
+        obj("Cage2", OBJECT_CURVE, cage, 0),
+    ];
+    let (rows, apply) = select(SELECT_CONTROLS, &f, &[]).unwrap();
+    assert_eq!(apply, APPLY_DOCUMENT);
+    let names: Vec<&str> = rows.iter().map(|&i| f[i].name.as_str()).collect();
+    assert_eq!(names, ["Cage", "Cage2"]);
+    // No cage: nothing, and the report says so.
+    let none = vec![obj("Crv", OBJECT_CURVE, 0, 0)];
+    let (rows, _) = select(SELECT_CONTROLS, &none, &[]).unwrap();
+    assert!(rows.is_empty());
+    assert_eq!(
+        report(SELECT_CONTROLS, &none, &[], &rows, &[]).as_deref(),
+        Some("No objects added to selection.")
+    );
+}

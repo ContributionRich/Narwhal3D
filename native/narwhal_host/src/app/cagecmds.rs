@@ -661,7 +661,7 @@ impl App {
             .map(|o| o.id_string())
     }
 
-    fn cage_binding_of(&self, id: [u8; 16]) -> Option<Binding> {
+    pub(super) fn cage_binding_of(&self, id: [u8; 16]) -> Option<Binding> {
         let doc = &self.history.authority.as_ref()?.doc;
         let o = doc.object(narwhal_host_document::Id(id))?;
         parse_binding(o.geometry.user_string(CAGE_KEY)?)
@@ -1308,5 +1308,39 @@ mod tests {
         let l = cvs(&a, &line);
         close(l[0], [10.0, 0.0, 0.0]);
         close(l[1], [14.0, 2.0, 1.0]);
+    }
+
+    /// #1395: SelControls adds the visible, unlocked CageEdit cages -- never their
+    /// captives or ordinary objects with control points on -- and records no Undo.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn selcontrols_selects_the_cages_only() {
+        let mut a = app();
+        typed(&mut a, "Line\nw0,5,0\nw4,5,0\n");
+        a.scene.selected = vec![0];
+        typed(&mut a, "PointsOn\n");
+        a.scene.selected.clear();
+        typed(&mut a, "SelControls\n");
+        assert!(a.scene.selected.is_empty());
+        assert!(last(&a).contains("No objects added"), "{}", last(&a));
+        let (_, _, cage1) = line_cage(&mut a);
+        let (_, _, cage2) = line_cage(&mut a);
+        let index = |a: &App, id: [u8; 16]| {
+            a.scene.doc.objects.iter().position(|o| o.id == id).unwrap() as u32
+        };
+        let steps = |a: &App| a.history.authority.as_ref().unwrap().doc.undo_count();
+        a.scene.selected.clear();
+        let n0 = steps(&a);
+        typed(&mut a, "SelControls\n");
+        let mut want = vec![index(&a, cage1), index(&a, cage2)];
+        want.sort_unstable();
+        assert_eq!(a.scene.selected, want, "{:?}", a.hud.cmd.transcript());
+        assert_eq!(steps(&a), n0, "selection only: no Undo record");
+        // A hidden cage is skipped.
+        a.scene.selected = vec![index(&a, cage2)];
+        typed(&mut a, "Hide\n");
+        a.scene.selected.clear();
+        typed(&mut a, "SelControls\n");
+        assert_eq!(a.scene.selected, vec![index(&a, cage1)]);
     }
 }

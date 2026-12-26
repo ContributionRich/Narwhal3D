@@ -102,6 +102,9 @@ impl App {
         let mut best: Option<(f64, ([u8; 16], usize))> = None;
         for id in self.shown_points() {
             for (k, p) in self.control_points(&id).iter().enumerate() {
+                if self.point_hidden(&id, k) {
+                    continue;
+                }
                 let Some((sx, sy)) = snap::project(&cam, *p) else {
                     continue;
                 };
@@ -259,6 +262,91 @@ impl App {
             out.extend(surface_ghost(&srf));
         }
         out
+    }
+}
+
+/// HidePt / ShowPt / InvertPt (#1397, #1396): display state of the drawn control
+/// points. Nothing here edits geometry or records Undo (DERIVED: display state only).
+/// OURS: the hidden set is keyed by (object id, point index) and remembers the point
+/// count; an edit that changes the count (InsertControlPoint, Rebuild) voids the entry,
+/// as do PointsOff and ShowPt. It is not saved with the document.
+impl App {
+    /// The control point is hidden by HidePt (so it is neither drawn nor pickable).
+    pub(super) fn point_hidden(&self, id: &[u8; 16], k: usize) -> bool {
+        self.hidden_points
+            .iter()
+            .any(|(h, i, n)| h == id && *i == k && *n == self.control_points(id).len())
+    }
+
+    /// Starts HidePt, ShowPt or InvertPt by name; `None` for any other word.
+    pub(super) fn hidden_points_command(&mut self, word: &str) -> Option<Changed> {
+        let word = word.trim_start_matches(['_', '-']);
+        let name = ["HidePt", "ShowPt", "InvertPt"]
+            .into_iter()
+            .find(|n| n.eq_ignore_ascii_case(word))?;
+        self.hud.cmd.set_last(name);
+        // Entries whose object is gone or whose point count changed are void.
+        let live: Vec<([u8; 16], usize, usize)> = self
+            .hidden_points
+            .iter()
+            .copied()
+            .filter(|(id, _, n)| *n == self.control_points(id).len() && *n > 0)
+            .collect();
+        self.hidden_points = live;
+        let plural = |n: usize| if n == 1 { "" } else { "s" };
+        let line = match name {
+            "HidePt" => {
+                // OURS: acts on the selected control points; picking points inside the
+                // command is not implemented yet.
+                let picked = std::mem::take(&mut self.sel_points);
+                if picked.is_empty() {
+                    "HidePt: no control points are selected; select control points \
+                     first (picking them inside HidePt is not implemented yet)"
+                        .to_string()
+                } else {
+                    for (id, k) in &picked {
+                        let n = self.control_points(id).len();
+                        if !self.point_hidden(id, *k) && *k < n {
+                            self.hidden_points.push((*id, *k, n));
+                        }
+                    }
+                    format!(
+                        "HidePt: {} control point{} hidden",
+                        picked.len(),
+                        plural(picked.len())
+                    )
+                }
+            }
+            "ShowPt" => {
+                let n = self.hidden_points.len();
+                self.hidden_points.clear();
+                format!("ShowPt: {n} hidden control point{} shown", plural(n))
+            }
+            _ => {
+                let shown = self.shown_points();
+                if shown.is_empty() {
+                    "InvertPt: no control points are on".to_string()
+                } else {
+                    let mut next = Vec::new();
+                    for id in &shown {
+                        for k in 0..self.control_points(id).len() {
+                            if !self.point_hidden(id, k) && !self.sel_points.contains(&(*id, k)) {
+                                next.push((*id, k));
+                            }
+                        }
+                    }
+                    self.sel_points = next;
+                    let n = self.sel_points.len();
+                    format!("InvertPt: {n} control point{} selected", plural(n))
+                }
+            }
+        };
+        self.hud.cmd.message(line);
+        Some(Changed {
+            redraw: true,
+            upload: true,
+            geometry: false,
+        })
     }
 }
 
@@ -629,5 +717,162 @@ mod tests {
     fn esc_and_check(a: &mut App) {
         a.key(narwhal_ui_core::routing::Key::Esc, 0, "");
         assert!(a.grip_ghost_wires().is_empty());
+    }
+
+    /// A degree-3 curve with 6 control points, PointsOn, nothing selected.
+    fn six_point_curve() -> (App, [u8; 16]) {
+        let mut a = four_views();
+        a.scene.active = 0;
+        if a.hud.flag("gumball") {
+            a.hud.toggle("gumball");
+        }
+        typed(
+            &mut a,
+            "Curve\n0,0,0\n2,2,0\n4,0,0\n6,2,0\n8,0,0\n10,2,0\n\n",
+        );
+        let id = a.scene.doc.objects.last().unwrap().id;
+        a.scene.selected = vec![a.scene.doc.objects.len() as u32 - 1];
+        typed(&mut a, "PointsOn\n");
+        a.scene.selected.clear();
+        assert_eq!(a.control_points(&id).len(), 6);
+        (a, id)
+    }
+
+    fn window_all(a: &mut App) {
+        let (p, q) = (at(a, [-20.0, -20.0, 0.0]), at(a, [30.0, 22.0, 0.0]));
+        a.press_with(p.0, p.1, false, false);
+        a.release(q.0, q.1);
+    }
+
+    fn undo_depth(a: &App) -> usize {
+        a.history
+            .authority
+            .as_ref()
+            .map_or(0, |h| h.doc.undo_count())
+    }
+
+    /// #1397: HidePt hides the selected points (not drawn, not window- or
+    /// click-pickable); ShowPt shows them again; nothing in the geometry or Undo changes.
+    #[test]
+    fn hidept_hides_selected_points_and_showpt_restores_them() {
+        let (mut a, id) = six_point_curve();
+        let cvs_before = a.control_points(&id);
+        let undo_before = undo_depth(&a);
+        a.sync();
+        let all = grips_drawn(&a);
+        typed(&mut a, "HidePt\n");
+        assert!(a
+            .hud
+            .cmd
+            .transcript()
+            .last()
+            .unwrap()
+            .contains("not implemented yet"));
+        a.sel_points = vec![(id, 2)];
+        typed(&mut a, "HidePt\n");
+        assert!(
+            a.sel_points.is_empty(),
+            "hiding removes the point from the selection"
+        );
+        a.sync();
+        assert_eq!(
+            grips_drawn(&a),
+            all - 4,
+            "one point less in each of 4 views"
+        );
+        window_all(&mut a);
+        assert_eq!(
+            a.sel_points.len(),
+            5,
+            "{:?} {:?} sel={:?}",
+            a.sel_points,
+            a.hud.cmd.transcript(),
+            a.scene.selected
+        );
+        assert!(!a.sel_points.contains(&(id, 2)), "{:?}", a.sel_points);
+        a.sel_points.clear();
+        let (x, y) = at(&a, [4.0, 0.0, 0.0]);
+        assert_ne!(
+            a.grip_at(x, y),
+            Some((id, 2)),
+            "the hidden point is not pickable"
+        );
+        a.click(x, y);
+        assert!(!a.sel_points.contains(&(id, 2)));
+        a.sel_points.clear();
+        typed(&mut a, "ShowPt\n");
+        assert!(a
+            .hud
+            .cmd
+            .transcript()
+            .last()
+            .unwrap()
+            .contains("1 hidden control point shown"));
+        a.sync();
+        assert_eq!(grips_drawn(&a), all);
+        window_all(&mut a);
+        assert_eq!(a.sel_points.len(), 6);
+        assert_eq!(a.control_points(&id), cvs_before);
+        assert_eq!(
+            undo_depth(&a),
+            undo_before,
+            "display state only: no Undo record"
+        );
+        // PointsOff then PointsOn resets the hidden set.
+        a.sel_points = vec![(id, 1)];
+        typed(&mut a, "HidePt\n");
+        typed(&mut a, "PointsOff\n");
+        a.scene.selected = vec![a.scene.doc.objects.len() as u32 - 1];
+        typed(&mut a, "PointsOn\n");
+        a.scene.selected.clear();
+        assert!(!a.point_hidden(&id, 1));
+        // A changed point count voids the hidden entry (indices would be stale).
+        a.sel_points = vec![(id, 1)];
+        typed(&mut a, "HidePt\n");
+        a.hidden_points[0].2 = 7;
+        assert!(!a.point_hidden(&id, 1));
+    }
+
+    /// #1396: InvertPt selects the shown, unhidden points that were not selected.
+    #[test]
+    fn invertpt_inverts_the_point_selection_skipping_hidden_points() {
+        let (mut a, id) = six_point_curve();
+        let undo_before = undo_depth(&a);
+        a.sel_points = vec![(id, 2)];
+        typed(&mut a, "HidePt\n");
+        a.sel_points = vec![(id, 0)];
+        typed(&mut a, "InvertPt\n");
+        assert_eq!(a.sel_points, vec![(id, 1), (id, 3), (id, 4), (id, 5)]);
+        assert!(a
+            .hud
+            .cmd
+            .transcript()
+            .last()
+            .unwrap()
+            .contains("4 control points selected"));
+        typed(&mut a, "InvertPt\n");
+        assert_eq!(a.sel_points, vec![(id, 0)]);
+        assert_eq!(undo_depth(&a), undo_before);
+        typed(&mut a, "PointsOff\n");
+        typed(&mut a, "InvertPt\n");
+        assert!(a
+            .hud
+            .cmd
+            .transcript()
+            .last()
+            .unwrap()
+            .contains("no control points are on"));
+    }
+
+    /// The point commands and SelControls are host-run and dispatchable from the chrome.
+    #[test]
+    fn point_commands_are_wired() {
+        for n in ["HidePt", "ShowPt", "InvertPt", "SelControls"] {
+            assert!(crate::app::HOST_RUN_COMMANDS.contains(&n), "{n}");
+            assert!(
+                crate::app::HOST_DISPATCH_KEYS.contains(&n.to_lowercase().as_str()),
+                "{n}"
+            );
+        }
     }
 }

@@ -88,6 +88,10 @@ pub const SELECT_COLOR: u32 = 37;
 /// FindText (#1227), whose prompt and match rule are `find_text`. Only the native host
 /// runs it.
 pub const SELECT_TEXT: u32 = 39;
+/// SelControls (#1395): visible, unlocked cage control objects (the cages CageEdit made,
+/// flagged [`OBJECT_CAGE_CONTROL`] by the host), applied as the type filters are.
+/// Only the native host runs it.
+pub const SELECT_CONTROLS: u32 = 40;
 
 /// The later type filters (#1002-#1019), decided by [`ObjectFacts`] like 4-9.
 const TYPE_FILTERS: &[u32] = &[
@@ -139,6 +143,9 @@ pub const OBJECT_NON_MANIFOLD: u32 = 2048;
 pub const OBJECT_FLAGS: u32 = 4095;
 /// SelVisible: the object is inside or crosses the window. Native host only.
 pub const OBJECT_IN_CROSSING_WINDOW: u32 = 8192;
+/// SelControls: the object is a CageEdit control cage (carries a cage binding). Host
+/// fact only, like [`OBJECT_IN_CROSSING_WINDOW`].
+pub const OBJECT_CAGE_CONTROL: u32 = 16384;
 /// SelColor: a block instance or a member of a block, which it does not select. Native
 /// host only.
 pub const OBJECT_IN_INSTANCE: u32 = 4096;
@@ -277,6 +284,7 @@ impl ObjectFacts {
                     && self.visible_pixels > 0
             }
             SELECT_COLOR => self.normal() && !self.in_instance(),
+            SELECT_CONTROLS => self.flags & OBJECT_CAGE_CONTROL != 0,
             _ => false,
         }
     }
@@ -385,12 +393,18 @@ pub fn select(
             distinct(&|o| o.selectable() && !selected.contains(&o.name.as_str())),
             APPLY_VIEWPORT,
         ),
-        c if is_type_filter(c) || c == SELECT_BAD_OBJECTS || c == SELECT_VISIBLE => (
-            (0..objects.len())
-                .filter(|&i| objects[i].selectable() && objects[i].matches(command))
-                .collect(),
-            APPLY_DOCUMENT,
-        ),
+        c if is_type_filter(c)
+            || c == SELECT_BAD_OBJECTS
+            || c == SELECT_VISIBLE
+            || c == SELECT_CONTROLS =>
+        {
+            (
+                (0..objects.len())
+                    .filter(|&i| objects[i].selectable() && objects[i].matches(command))
+                    .collect(),
+                APPLY_DOCUMENT,
+            )
+        }
         SELECT_NON_MANIFOLD => (
             objects
                 .iter()

@@ -38,7 +38,7 @@ pub(super) struct Running {
     find: FindText,
 }
 
-const COMMANDS: [(&str, u32, &[&str]); 13] = [
+const COMMANDS: [(&str, u32, &[&str]); 14] = [
     ("SelName", sel::SELECT_NAME, &["Object name:"]),
     ("SelID", sel::SELECT_ID, &["Object ID:"]),
     ("SelGroup", sel::SELECT_GROUP, &["Group name:"]),
@@ -55,6 +55,7 @@ const COMMANDS: [(&str, u32, &[&str]); 13] = [
     ("SelNonManifold", sel::SELECT_NON_MANIFOLD, &[]),
     ("SelShortCrv", sel::SELECT_SHORT_CURVES, &[]),
     ("SelSmall", sel::SELECT_SMALL, &[]),
+    ("SelControls", sel::SELECT_CONTROLS, &[]),
     ("FindText", sel::SELECT_TEXT, &[]),
 ];
 
@@ -200,6 +201,10 @@ impl App {
                     .map(|v| format!("{v:?}")),
                 _ => None,
             };
+            // A CageEdit control cage: it carries a readable cage binding.
+            if command == sel::SELECT_CONTROLS && self.cage_binding_of(o.id).is_some() {
+                f.flags |= sel::OBJECT_CAGE_CONTROL;
+            }
             if command == sel::SELECT_BAD_OBJECTS && !valid(&o.geometry) {
                 f.flags |= sel::OBJECT_INVALID;
             }
