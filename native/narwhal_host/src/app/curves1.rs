@@ -66,9 +66,10 @@ pub(super) enum Kind {
     DupMeshHoleBoundary,
     SrfPtGrid,
     SelChain,
+    CurveBoolean,
 }
 
-const NAMES: [(&str, Kind); 31] = [
+const NAMES: [(&str, Kind); 32] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -100,6 +101,7 @@ const NAMES: [(&str, Kind); 31] = [
     ("SrfPtGrid", Kind::SrfPtGrid),
     ("DupMeshHoleBoundary", Kind::DupMeshHoleBoundary),
     ("SelChain", Kind::SelChain),
+    ("CurveBoolean", Kind::CurveBoolean),
 ];
 
 /// The command names this module runs (for `HOST_RUN_COMMANDS`).
@@ -169,6 +171,13 @@ pub(super) struct Running {
     /// SrfPtGrid's counts and options.
     grid: srf_pt_grid::Grid,
     chain: super::sel_chain::Options,
+    curve_boolean: super::curve_boolean::Session,
+}
+
+impl Running {
+    pub(super) fn curve_boolean(&mut self) -> &mut super::curve_boolean::Session {
+        &mut self.curve_boolean
+    }
 }
 
 /// CrvSeam: one closed curve, as it was when chosen and as it is now.
@@ -596,6 +605,7 @@ impl Kind {
             Kind::MergeCrv => vec![format!("DeleteInput={}", yn(r.delete_input))],
             Kind::SrfPtGrid => srf_pt_grid::options(r),
             Kind::SelChain => r.chain.shown(),
+            Kind::CurveBoolean => r.curve_boolean.shown(),
             Kind::Dir => r.dir.as_ref().map(|d| d.options()).unwrap_or_default(),
             k if k.is_affine() => r.xf.as_ref().map(|s| s.options(k)).unwrap_or_default(),
             Kind::Align => align::options(r.first.is_some(), r.align_mode, r.align_world),
@@ -709,6 +719,8 @@ impl Kind {
             Kind::DupMeshHoleBoundary => "Select an edge on an open mesh boundary:",
             // NEW (OURS prompt, #1393).
             Kind::SelChain => "Select a curve of the chain:",
+            // NEW (OURS prompts, #1369).
+            Kind::CurveBoolean => r.curve_boolean.prompt(),
             Kind::Radius | Kind::Diameter if r.select_curve && r.limit.is_none() => "Select curve:",
             Kind::Radius => "Select point on curve for radius measurement. Press Enter when done:",
             Kind::Diameter => {
@@ -761,6 +773,7 @@ impl Kind {
             && r.first.is_some())
             || (self == Kind::CrvSeam && !r.seams.is_empty())
             || (self == Kind::SrfSeam && r.srf.is_some())
+            || (self == Kind::CurveBoolean && r.curve_boolean.wants_points())
             || r.xf.as_ref().is_some_and(|s| s.wants_point())
             || (self == Kind::Distribute && r.first.is_some() && !r.asking_spacing)
             || (self == Kind::Align && r.align_mode.is_some())
@@ -869,6 +882,7 @@ impl App {
                 .then(|| Box::new(meshpick::Session::new(kind))),
             grid: Default::default(),
             chain: Default::default(),
+            curve_boolean: Default::default(),
         };
         match kind {
             // preselect_names = 1: a preselection answers the object step at once.
@@ -886,6 +900,10 @@ impl App {
                 return Some(self.fill_mesh_holes(&ids, false))
             }
             Kind::MergeCrv if ids.len() == 2 => return Some(self.merge_curves(&ids, true)),
+            Kind::CurveBoolean if ids.len() > 1 => {
+                self.crv_tool = Some(r);
+                return Some(self.curve_boolean_objects(&ids));
+            }
             k if k.picks_on_curve() && !ids.is_empty() => r.first = Some(ids[0]),
             Kind::ExtractSubCrv | Kind::DeleteSubCrv | Kind::InsertLineIntoCrv
                 if !ids.is_empty() =>
@@ -929,6 +947,7 @@ impl App {
         match &self.crv_tool {
             Some(r) if r.kind == Kind::Dir => self.dir_wires(cursor),
             Some(r) if r.kind == Kind::CrvSeam => seam_wires(&r.seams),
+            Some(r) if r.kind == Kind::CurveBoolean => r.curve_boolean.wires(),
             Some(r) if r.mesh.is_some() => self.mesh_pick_wires(),
             Some(Running { srf: Some(s), .. }) => cursor.map_or_else(Vec::new, |q| s.preview(q)),
             Some(r) if r.kind == Kind::SrfPtGrid => srf_pt_grid::wires(r),
@@ -1024,6 +1043,9 @@ impl App {
                 crate::snap::project(&cam, p)
                     .map_or(f64::INFINITY, |(px, py)| (px - x).hypot(py - y))
             });
+        }
+        if r.kind == Kind::CurveBoolean && r.curve_boolean.wants_points() {
+            return self.curve_boolean_click(x, y);
         }
         if r.kind.wants_points(r) {
             return match self.snapped(x, y) {
@@ -1169,6 +1191,7 @@ impl App {
             Kind::Radius | Kind::Diameter => self.radius_at(q),
             Kind::CrvSeam => self.crv_seam_at(q),
             Kind::SrfSeam => self.srf_seam_at(q),
+            Kind::CurveBoolean => self.curve_boolean_point(q),
             k if k.is_affine() => self.xf_point(q),
             Kind::DupMeshHoleBoundary => self.mesh_boundary_at(q),
             // NEW Direction pick: two points, the direction constrained to the CPlane.
@@ -1251,6 +1274,7 @@ impl App {
             }
             Kind::CrvSeam => self.crv_seam_begin(&ids),
             Kind::SrfSeam => self.srf_seam_begin(ids[0]),
+            Kind::CurveBoolean => self.curve_boolean_objects(&ids),
             Kind::Align => {
                 r.first = Some(ids[0]);
                 r.set = ids;
@@ -1353,6 +1377,7 @@ impl App {
                 }
                 k if k.picks_on_curve() => self.curve_tool_end(String::new(), false),
                 Kind::CrvSeam => self.crv_seam_commit(),
+                Kind::CurveBoolean => self.curve_boolean_commit(),
                 Kind::Align => self.align_run(None),
                 Kind::SrfPtGrid => {
                     let missing = "SrfPtGrid: the grid is not complete (Esc cancels)";
@@ -1446,6 +1471,13 @@ impl App {
             }
             (Kind::SelChain, _) => {
                 if let Err(e) = r.chain.set(opt, value.as_deref()) {
+                    return self.curve_tool_say(e, false);
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::CurveBoolean, _) => {
+                if let Err(e) = r.curve_boolean.set(opt, value.as_deref()) {
                     return self.curve_tool_say(e, false);
                 }
                 self.ask_curve_tool();

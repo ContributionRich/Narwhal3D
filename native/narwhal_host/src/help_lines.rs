@@ -50,6 +50,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("CrvStart", "Place a point object at the start of selected curves."),
     ("CullDegenerateMeshFaces", "Delete mesh faces that have no area, and the vertices left unused."),
     ("Curve", "Draw a control-point curve (Degree 2 or 3). Empty input finishes."),
+    ("CurveBoolean", "Make closed curves from picked regions of overlapping planar curves."),
     ("CurveThroughPolyline", "Create curves from the vertex points of selected polylines."),
     ("CurveThroughPt", "Create a curve from selected point objects, ignoring duplicates."),
     ("CurveThroughSrfControlPt", "Fit curves through a surface control polygon."),
