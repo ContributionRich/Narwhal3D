@@ -248,3 +248,58 @@ fn esc_cancels_a_running_move_hole() {
         "MoveHole cancelled: nothing changed",
     );
 }
+
+/// A floor `10 + k` deep and a wall at x = 0 (planar surfaces), FilletSrf / ChamferSrf
+/// started up to the second surface's pick.
+fn corner(a: &mut App, k: f64, cmd: &str) {
+    let s = 10.0 + k;
+    solid(
+        a,
+        &format!(
+            r#"{{"kind":"planar_face","loops":[[{{"ctype":"polyline","points":[[0,0,0],[{s},0,0],[{s},10,0],[0,10,0],[0,0,0]]}}]]}}"#
+        ),
+    );
+    solid(
+        a,
+        r#"{"kind":"planar_face","loops":[[{"ctype":"polyline","points":[[0,0,0],[0,10,0],[0,10,10],[0,0,10],[0,0,0]]}]]}"#,
+    );
+    typed(a, &format!("{cmd}\n5,5,0\n"));
+}
+
+fn fillet_srf(a: &mut App, k: f64) {
+    corner(a, k, "FilletSrf");
+}
+
+fn chamfer_srf(a: &mut App, k: f64) {
+    corner(a, k, "ChamferSrf");
+}
+
+#[test]
+fn a_live_fillet_srf_runs_on_its_worker() {
+    same_as_synchronous(
+        fillet_srf,
+        "0,5,5\n",
+        2.125,
+        "FilletSrf: 1 fillet surface created, both surfaces trimmed",
+    );
+}
+
+#[test]
+fn a_live_chamfer_srf_runs_on_its_worker() {
+    same_as_synchronous(
+        chamfer_srf,
+        "0,5,5\n",
+        2.375,
+        "ChamferSrf: 1 chamfer surface created, both surfaces trimmed",
+    );
+}
+
+#[test]
+fn esc_cancels_a_running_fillet_srf() {
+    esc_cancels(
+        fillet_srf,
+        "0,5,5\n",
+        2.625,
+        "FilletSrf cancelled: nothing changed",
+    );
+}
