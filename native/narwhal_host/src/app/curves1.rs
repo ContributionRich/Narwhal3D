@@ -55,9 +55,10 @@ pub(super) enum Kind {
     DupMeshEdge,
     ExtractMeshFaces,
     SwapMeshEdge,
+    RailRevolve,
 }
 
-const NAMES: [(&str, Kind); 26] = [
+const NAMES: [(&str, Kind); 27] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -84,6 +85,7 @@ const NAMES: [(&str, Kind); 26] = [
     ("DupMeshEdge", Kind::DupMeshEdge),
     ("ExtractMeshFaces", Kind::ExtractMeshFaces),
     ("SwapMeshEdge", Kind::SwapMeshEdge),
+    ("RailRevolve", Kind::RailRevolve),
 ];
 
 /// The command names this module runs (for `HOST_RUN_COMMANDS`).
@@ -148,6 +150,7 @@ pub(super) struct Running {
     align_world: bool,
     /// The mesh-part commands' session (`meshpick`).
     mesh: Option<Box<meshpick::Session>>,
+    rail_revolve: super::rail_revolve::Session,
 }
 
 /// CrvSeam: one closed curve, as it was when chosen and as it is now.
@@ -573,6 +576,7 @@ impl Kind {
             Kind::FillMeshHoles => vec![format!("KeepOriginal={}", yn(r.keep_original))],
             Kind::Distribute if r.asking_spacing || r.dir_pick => Vec::new(),
             Kind::MergeCrv => vec![format!("DeleteInput={}", yn(r.delete_input))],
+            Kind::RailRevolve => r.rail_revolve.shown(),
             Kind::Dir => r.dir.as_ref().map(|d| d.options()).unwrap_or_default(),
             k if k.is_affine() => r.xf.as_ref().map(|s| s.options(k)).unwrap_or_default(),
             Kind::Align => align::options(r.first.is_some(), r.align_mode, r.align_world),
@@ -671,6 +675,8 @@ impl Kind {
             Kind::FillMeshHoles => "Select meshes to fill:",
             // NEW (OURS prompt, #1211).
             Kind::MergeCrv => "Select two curves to merge:",
+            // NEW (OURS prompts, #1376).
+            Kind::RailRevolve => r.rail_revolve.prompt(),
             Kind::Radius | Kind::Diameter if r.select_curve && r.limit.is_none() => "Select curve:",
             Kind::Radius => "Select point on curve for radius measurement. Press Enter when done:",
             Kind::Diameter => {
@@ -717,6 +723,7 @@ impl Kind {
                 || self == Kind::DeleteSubCrv)
                 && r.first.is_some())
             || (self == Kind::CrvSeam && !r.seams.is_empty())
+            || (self == Kind::RailRevolve && r.rail_revolve.wants_points())
             || r.xf.as_ref().is_some_and(|s| s.wants_point())
             || (self == Kind::Distribute && r.first.is_some() && !r.asking_spacing)
             || (self == Kind::Align && r.align_mode.is_some())
@@ -821,6 +828,7 @@ impl App {
             mesh: kind
                 .is_mesh_pick()
                 .then(|| Box::new(meshpick::Session::new(kind))),
+            rail_revolve: Default::default(),
         };
         match kind {
             // preselect_names = 1: a preselection answers the object step at once.
@@ -834,6 +842,9 @@ impl App {
                 return Some(self.fill_mesh_holes(&ids, false))
             }
             Kind::MergeCrv if ids.len() == 2 => return Some(self.merge_curves(&ids, true)),
+            Kind::RailRevolve if matches!(ids.len(), 1 | 2) => {
+                r.rail_revolve = self.rail_revolve_objects(r.rail_revolve, &ids);
+            }
             k if k.picks_on_curve() && !ids.is_empty() => r.first = Some(ids[0]),
             Kind::ExtractSubCrv | Kind::DeleteSubCrv if !ids.is_empty() => {
                 self.crv_tool = Some(r);
@@ -868,6 +879,12 @@ impl App {
         }
         self.ask_curve_tool();
         Some(quiet())
+    }
+
+    fn rail_revolve_goes_on(&mut self, session: super::rail_revolve::Session) -> Changed {
+        self.crv_tool.as_mut().expect("running").rail_revolve = session;
+        self.ask_curve_tool();
+        quiet()
     }
 
     /// Display wires of the running tool (Dir's arrows and hover arrow).
@@ -991,6 +1008,7 @@ impl App {
         let single = r.kind.picks_on_curve()
             || r.kind == Kind::ExtractSubCrv
             || r.kind == Kind::DeleteSubCrv
+            || r.kind == Kind::RailRevolve
             || (r.kind == Kind::MatchCrvDir && r.first.is_none());
         if single {
             let id = hd::Id(self.scene.doc.objects[k as usize].id);
@@ -1102,6 +1120,13 @@ impl App {
             }
             Kind::Radius | Kind::Diameter => self.radius_at(q),
             Kind::CrvSeam => self.crv_seam_at(q),
+            Kind::RailRevolve => {
+                let session = r.rail_revolve;
+                match self.rail_revolve_point(session, q) {
+                    Ok(s) => self.rail_revolve_goes_on(s),
+                    Err(done) => done,
+                }
+            }
             k if k.is_affine() => self.xf_point(q),
             // NEW Direction pick: two points, the direction constrained to the CPlane.
             Kind::Distribute if r.points.is_empty() => {
@@ -1151,6 +1176,11 @@ impl App {
             Kind::MergeCrv => {
                 let delete_input = r.delete_input;
                 self.merge_curves(&ids, delete_input)
+            }
+            Kind::RailRevolve => {
+                let session = r.rail_revolve;
+                let session = self.rail_revolve_objects(session, &ids);
+                self.rail_revolve_goes_on(session)
             }
             Kind::MatchCrvDir if r.first.is_none() => {
                 r.first = Some(ids[0]);
@@ -1355,6 +1385,13 @@ impl App {
                     None => {
                         return self.curve_tool_say("DeleteInput must be Yes or No".into(), false)
                     }
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::RailRevolve, _) => {
+                if let Err(e) = r.rail_revolve.set(value.as_deref()) {
+                    return self.curve_tool_say(e, false);
                 }
                 self.ask_curve_tool();
                 quiet()
@@ -1935,7 +1972,7 @@ impl App {
     }
 
     /// The document's absolute tolerance.
-    fn model_tolerance(&self) -> f64 {
+    pub(super) fn model_tolerance(&self) -> f64 {
         self.history
             .authority
             .as_ref()

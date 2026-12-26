@@ -167,6 +167,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("Pull", "Copy points to their exact closest points on a surface or polysurface (pulling curves is not implemented yet)."),
     ("Pyramid", "Draw a pyramid: base centre, corner, apex height."),
     ("Radius", "Report the radius of a curve (or a round surface) at a picked point."),
+    ("RailRevolve", "Revolve a profile curve about an axis while its end follows a rail curve."),
     ("Rebuild", "Rebuild curves or untrimmed NURBS surfaces to a degree and control-point count."),
     ("RebuildMeshNormals", "Recompute the face and vertex normals of meshes from their faces."),
     ("Rectangle", "Draw a rectangle. Pick two opposite corners in the construction plane, or a corner, a length and a width."),
