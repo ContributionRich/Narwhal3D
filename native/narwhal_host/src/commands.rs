@@ -30,7 +30,7 @@ fn boolean(op: &'static str, names: Vec<String>, delete_input: bool) -> Effect {
     }
 }
 
-pub const NATIVE_HOST_COMMANDS: [CommandId; 81] = [
+pub const NATIVE_HOST_COMMANDS: [CommandId; 84] = [
     CommandId::Point,
     CommandId::Hide,
     CommandId::Lock,
@@ -112,6 +112,9 @@ pub const NATIVE_HOST_COMMANDS: [CommandId; 81] = [
     CommandId::EvaluateUVPt,
     CommandId::MeshSphere,
     CommandId::MeshBox,
+    CommandId::ExtrudeSrfToPoint,
+    CommandId::ExtrudeSrfAlongCrv,
+    CommandId::Slab,
 ];
 
 /// The named refusal for a catalog command the native host does not run yet.
@@ -347,6 +350,10 @@ impl Runner {
         catalog.register(Provider::Commands, "EvaluateUVPt");
         catalog.register(Provider::Commands, "MeshSphere");
         catalog.register(Provider::Commands, "MeshBox");
+        // #1216, #1375, #1218: new surface commands with no measured registry row.
+        catalog.register(Provider::Commands, "ExtrudeSrfToPoint");
+        catalog.register(Provider::Commands, "ExtrudeSrfAlongCrv");
+        catalog.register(Provider::Commands, "Slab");
         Self {
             catalog,
             active: None,

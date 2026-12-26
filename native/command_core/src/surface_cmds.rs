@@ -53,7 +53,7 @@ pub const FACE_PICK: &str = "\u{1}face ";
 pub const EDGE_PICK: &str = "\u{1}edge ";
 
 /// Every surface command this module runs, in the brief's order.
-pub const COMMANDS: [CommandId; 15] = [
+pub const COMMANDS: [CommandId; 18] = [
     CommandId::PlanarSrf,
     CommandId::EdgeSrf,
     CommandId::Cap,
@@ -69,6 +69,9 @@ pub const COMMANDS: [CommandId; 15] = [
     CommandId::MoveFace,
     CommandId::MoveEdge,
     CommandId::Sweep2,
+    CommandId::ExtrudeSrfToPoint,
+    CommandId::ExtrudeSrfAlongCrv,
+    CommandId::Slab,
 ];
 
 pub fn is_surface(c: CommandId) -> bool {
@@ -87,7 +90,7 @@ pub struct SurfaceRequest {
     pub point: Option<[f64; 3]>,
     /// Extrusion distance (signed) or offset distance.
     pub distance: f64,
-    /// ExtrudeCrvTapered's draft angle in degrees.
+    /// ExtrudeCrvTapered's draft angle in degrees; Slab's offset width (its `Distance`).
     pub draft_deg: f64,
     /// ExtrudeCrvTapered's Corners (Sharp, Round, Smooth).
     pub corners: String,
@@ -147,6 +150,9 @@ pub fn effect_kind(c: CommandId) -> EffectKind {
         CommandId::MoveFace => EffectKind::MoveFace,
         CommandId::MoveEdge => EffectKind::MoveEdge,
         CommandId::Sweep2 => EffectKind::CreateSweep2,
+        CommandId::ExtrudeSrfToPoint => EffectKind::ExtrudeSrfToPoint,
+        CommandId::ExtrudeSrfAlongCrv => EffectKind::ExtrudeSrfAlongCrv,
+        CommandId::Slab => EffectKind::CreateSlab,
         _ => EffectKind::OffsetSrf,
     }
 }
@@ -412,6 +418,57 @@ pub fn descriptor(c: CommandId) -> Arc<Descriptor> {
                 ))
                 .clone()
             }),
+            // #1216 (OURS: Solid=Yes, DeleteInput=No; ToBoundary and SplitAtTangents are
+            // not implemented yet and say so).
+            build(
+                "ExtrudeSrfToPoint",
+                &[
+                    ("Select surface to extrude:", Objects),
+                    ("Point to extrude to:", Point),
+                ],
+                vec![
+                    toggle("Solid", true),
+                    toggle("DeleteInput", false),
+                    mode("ToBoundary"),
+                    mode("SplitAtTangents"),
+                ],
+            ),
+            // #1375 (OURS: Solid=Yes, DeleteInput=No; SubCurve, ToBoundary and
+            // SplitAtTangents are not implemented yet and say so).
+            build(
+                "ExtrudeSrfAlongCrv",
+                &[
+                    ("Select surface to extrude:", Objects),
+                    ("Select path curve near its start:", Objects),
+                ],
+                vec![
+                    toggle("Solid", true),
+                    toggle("DeleteInput", false),
+                    mode("SubCurve"),
+                    mode("ToBoundary"),
+                    mode("SplitAtTangents"),
+                ],
+            ),
+            // #1218 (OURS: Distance 1, BothSides No; Loose and ThroughPoint are not
+            // implemented yet and say so).
+            build(
+                "Slab",
+                &[
+                    ("Select curve:", Objects),
+                    ("Side to offset:", Point),
+                    ("Height:", Distance),
+                ],
+                vec![
+                    option(
+                        "Distance",
+                        OptionKind::NumberValue,
+                        Some(Value::Number(1.0)),
+                    ),
+                    toggle("BothSides", false),
+                    mode("Loose"),
+                    mode("ThroughPoint"),
+                ],
+            ),
         ]
     });
     let i = COMMANDS.iter().position(|x| *x == c).unwrap_or(0);
@@ -531,7 +588,7 @@ pub fn payload(
                 }
             }
         }
-        CommandId::ExtrudeCrvToPoint => {
+        CommandId::ExtrudeCrvToPoint | CommandId::ExtrudeSrfToPoint => {
             r.point = match protocol.args.get(1) {
                 Some(Arg::Point(p)) => Some(*p),
                 _ => return Err(format!("{name}: pick the point to extrude to")),
@@ -555,6 +612,31 @@ pub fn payload(
             }
         }
         CommandId::DupEdge | CommandId::DupBorder => r.corners = output_layer,
+        CommandId::ExtrudeSrfAlongCrv => {
+            // The path joins the names, so the exact worker's snapshot carries it.
+            let path = names_at(protocol, 1);
+            if r.names.len() != 1 || path.len() != 1 {
+                return Err(format!("{name}: select one surface and one path curve"));
+            }
+            if path[0] == r.names[0] {
+                return Err(format!("{name}: the path must be a curve, not the surface"));
+            }
+            r.names.extend(path);
+        }
+        CommandId::Slab => {
+            r.point = match protocol.args.get(1) {
+                Some(Arg::Point(p)) => Some(*p),
+                _ => return Err(format!("{name}: pick the side to offset")),
+            };
+            r.distance = match protocol.args.get(2) {
+                Some(Arg::Number(d)) if d.is_finite() && *d != 0.0 => *d,
+                _ => return Err(format!("{name}: the height must be a nonzero number")),
+            };
+            r.draft_deg = number(protocol, "Distance", 1.0);
+            if !(r.draft_deg.is_finite() && r.draft_deg > 0.0) {
+                return Err(format!("{name}: the Distance must be a positive number"));
+            }
+        }
         CommandId::Sweep2 => {
             // MEASURED `_SweepCmd._feed_objects_step` / `_curves` / `Sweep2Cmd`.
             let second = names_at(protocol, 1);

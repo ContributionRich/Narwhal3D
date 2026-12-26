@@ -678,7 +678,12 @@ pub(super) fn extrude_built(
 pub(super) fn heavy(r: &SurfaceRequest) -> bool {
     matches!(
         r.command,
-        CommandId::Cap | CommandId::ExtrudeSrf | CommandId::OffsetSrf
+        CommandId::Cap
+            | CommandId::ExtrudeSrf
+            | CommandId::OffsetSrf
+            | CommandId::ExtrudeSrfToPoint
+            | CommandId::ExtrudeSrfAlongCrv
+            | CommandId::Slab
     ) || (r.command == CommandId::Shell && !r.flag(sc::SURFACE_EDIT_THICKNESS))
 }
 
@@ -855,6 +860,13 @@ pub(super) fn surface_built(
                 self_remove.push(n.clone());
             }
             vec![made]
+        }
+        CommandId::ExtrudeSrfToPoint | CommandId::ExtrudeSrfAlongCrv | CommandId::Slab => {
+            // DeleteInput removes the surface (never the path).
+            if r.flag(sc::SURFACE_DELETE_INPUT) && r.command != CommandId::Slab {
+                remove.push(r.names[0].clone());
+            }
+            super::srf_extrusions::built(doc, r)?
         }
         other => return Err(format!("{other:?}: not a heavy surface command")),
     };

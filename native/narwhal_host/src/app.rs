@@ -80,6 +80,7 @@ mod setcmds;
 mod shape_cmds;
 #[cfg(test)]
 mod snap_cache_tests;
+mod srf_extrusions;
 mod status_menus;
 mod tracecmd;
 mod viewcmds;

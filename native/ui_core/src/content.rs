@@ -537,6 +537,20 @@ impl Content {
                     }
                 }
             }
+            // #1216, #1375, #1218: the native solid extrusions join Solid > Create and Edit
+            // once registered, so an unbuilt command never shows as runnable.
+            if menu == "Solid" {
+                let wanted: Vec<Value> = [
+                    ("extrudesrftopoint", "Extrude Surface to Point"),
+                    ("extrudesrfalongcrv", "Extrude Surface Along Curve"),
+                    ("slab", "Slab"),
+                ]
+                .iter()
+                .filter(|(key, _)| registered.contains(*key))
+                .map(|(key, label)| tup(vec![json!("item"), json!(label), json!(""), json!(key)]))
+                .collect();
+                append_to_popup(&mut rows, "Create and Edit", wanted);
+            }
             // Native layer commands join the Tools > Layers popup once registered, so an
             // unbuilt command never shows as runnable.
             if menu == "Tools" {
@@ -914,5 +928,24 @@ mod tests {
         assert_eq!(validate_tree(&Value::Null, 0, &mut nodes), Err(3));
         assert!(validate_tree(&json!({"t":"dict","v":[["x",1],["x",2]]}), 0, &mut 0).is_err());
         assert!(validate_tree(&json!({"t":"execute","v":[]}), 0, &mut 0).is_err());
+    }
+
+    /// #1216, #1375, #1218: Solid > Create and Edit lists the native extrusions only once
+    /// their keys are registered.
+    #[test]
+    fn solid_extrusions_join_create_and_edit_when_registered() {
+        let rows = |keys: &[&str]| -> String {
+            let input = json!({"registered": keys}).to_string();
+            String::from_utf8(request(2, input.as_bytes()).unwrap()).unwrap()
+        };
+        let none = rows(&["shell"]);
+        let all = rows(&["shell", "extrudesrftopoint", "extrudesrfalongcrv", "slab"]);
+        for key in ["extrudesrftopoint", "extrudesrfalongcrv", "\"slab\""] {
+            assert!(!none.contains(key), "{key} shows unregistered");
+            assert!(all.contains(key), "{key} missing");
+        }
+        let at = all.find("Create and Edit").unwrap();
+        let next = all[at..].find("\"popup\"").map_or(all.len(), |k| at + k);
+        assert!(all[at..next].contains("Extrude Surface Along Curve"));
     }
 }

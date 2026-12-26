@@ -357,6 +357,9 @@ fn native_is_claimed_only_for_implemented_commands_with_the_adapter_enabled() {
     with_unwired.register(Provider::Commands, "EvaluateUVPt");
     with_unwired.register(Provider::Commands, "MeshSphere");
     with_unwired.register(Provider::Commands, "MeshBox");
+    with_unwired.register(Provider::Commands, "ExtrudeSrfToPoint");
+    with_unwired.register(Provider::Commands, "ExtrudeSrfAlongCrv");
+    with_unwired.register(Provider::Commands, "Slab");
     let mut got = native(&with_unwired);
     got.sort_by_key(|(_, id)| *id as u32);
     // Reserved numbers leave gaps (README "Reserved ABI numbers"), so scan a bounded range.
@@ -398,6 +401,9 @@ fn native_is_claimed_only_for_implemented_commands_with_the_adapter_enabled() {
     all_catalog.register(Provider::Commands, "EvaluateUVPt");
     all_catalog.register(Provider::Commands, "MeshSphere");
     all_catalog.register(Provider::Commands, "MeshBox");
+    all_catalog.register(Provider::Commands, "ExtrudeSrfToPoint");
+    all_catalog.register(Provider::Commands, "ExtrudeSrfAlongCrv");
+    all_catalog.register(Provider::Commands, "Slab");
     let mut all = native(&all_catalog);
     all.sort_by_key(|(_, id)| *id as u32);
     assert_eq!(all, want);

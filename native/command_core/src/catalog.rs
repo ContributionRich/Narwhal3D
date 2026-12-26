@@ -379,6 +379,17 @@ pub const HOST_GATED: &[(Provider, &str, CommandId)] = &[
     (Provider::Solid, "moveface", CommandId::MoveFace),
     (Provider::Solid, "moveedge", CommandId::MoveEdge),
     (Provider::Solid, "sweep2", CommandId::Sweep2),
+    (
+        Provider::Commands,
+        "extrudesrftopoint",
+        CommandId::ExtrudeSrfToPoint,
+    ),
+    (
+        Provider::Commands,
+        "extrudesrfalongcrv",
+        CommandId::ExtrudeSrfAlongCrv,
+    ),
+    (Provider::Commands, "slab", CommandId::Slab),
 ];
 
 /// Commands the native host starts BY NAME: the measured app registry has no row for

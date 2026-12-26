@@ -492,6 +492,15 @@ extern "C" {
 #define NC_COMMAND_MAKE_PERIODIC 96u /* #1288: make closed non-periodic curves periodic, same shape */
 #define NC_EFFECT_MAKE_PERIODIC 92u
 
+/* ExtrudeSrfToPoint (#1216), ExtrudeSrfAlongCrv (#1375) and Slab (#1218): surface_cmds
+ * sessions; nc_session_effect_names gives the surface (then the path) or the curve. */
+#define NC_COMMAND_EXTRUDE_SRF_TO_POINT 145u
+#define NC_COMMAND_EXTRUDE_SRF_ALONG_CRV 146u
+#define NC_COMMAND_SLAB 147u
+#define NC_EFFECT_EXTRUDE_SRF_TO_POINT 145u
+#define NC_EFFECT_EXTRUDE_SRF_ALONG_CRV 146u
+#define NC_EFFECT_CREATE_SLAB 147u
+
 /* CrvDeviation: role 0/1 select first/second curve (option SubCrv), role 2 host feeds
  * both curves via nc_session_feed_curve, role 3 SubCrv picker active, role 4 markers
  * active until Enter. */
