@@ -87,7 +87,7 @@ All final commands below passed:
 ```sh
 python3 -B scripts/test_release_application_core.py -v
 python3 -B scripts/test_release_application_core.py --mutation-check
-python3 -B scripts/test_release_packages.py
+cargo test --manifest-path packaging/windows/portable/Cargo.toml --test release_orchestrate
 python3 -B scripts/test_release_automation.py
 scripts/source_tools.sh linux-release self-check
 scripts/source_tools.sh windows-release self-check

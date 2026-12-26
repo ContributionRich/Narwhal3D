@@ -1,17 +1,13 @@
 #!/usr/bin/env bash
-# Build and stage the native components a source checkout needs to launch and test, after
-# scripts/bootstrap_dev_linux.sh. Development only: release packages use the separately built and
+# Build and stage the native components a source checkout needs to launch and test.
+# Development only: release packages use the separately built and
 # qualified components. Outputs go to gitignored artifacts/ and tools/ paths and to the user cache.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-RUNTIME="$ROOT/tools/blender-5.2.2-linux-x64"
-PYTHON="$RUNTIME/5.2/python/bin/python3.13"
 DEV_LOCK="$ROOT/packaging/linux-x86_64-dev.lock.json"
 FETCHER="$ROOT/scripts/source_tools.sh"
 CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/narwhal3d"
-INCLUDE="$ROOT/tools/cpython-3.13-include/python3.13"
-CPYTHON_SOURCE="$ROOT/tools/cpython-3.13.13-src"
 TOOLCHAIN=1.95.0
 OCCT_SOURCE="$ROOT/vendor/occt-src"
 OCCT_REPOSITORY=https://github.com/Open-Cascade-SAS/OCCT.git
@@ -33,8 +29,7 @@ then run the native host's own startup check (narwhal-host --preflight).
 Needs: git, curl, rustup with toolchain 1.95.0, cmake, make, a C and C++ compiler.
 --plan prints the native route's commands without running them.
 
---gate: after scripts/bootstrap_dev_linux.sh, build what ./run_tests.sh qualifies against:
-  * CPython 3.13.13 headers (pinned python.org source; only the document observer needs them)
+--gate: build what ./run_tests.sh qualifies against:
   * the Rust cores (pure, selection, platform, cdr, document, application, UI) and the Library helper
   * the document observer (qualified against the pinned rhino3dm source)
   * the pinned OCCT source (vendor/occt-src), the patched OCCT kernel and the Rust geometry core
@@ -195,12 +190,11 @@ fi
 ((PLAN)) && { echo "--plan is for the native route" >&2; exit 2; }
 
 [[ "$(uname -s)-$(uname -m)" == "Linux-x86_64" ]] || { echo "error: Linux x86_64 only" >&2; exit 2; }
-[[ -x "$PYTHON" ]] || { echo "error: run scripts/bootstrap_dev_linux.sh first (missing $PYTHON)" >&2; exit 2; }
 need git "fetches the pinned OCCT source"
 need curl "downloads the pinned openNURBS source for the exact-save helper"
 need cargo "install rustup, then: rustup toolchain install $TOOLCHAIN --component rustfmt,clippy"
 need cmake "builds openNURBS for the document observer"
-need make "builds CPython configuration and openNURBS"
+need make "builds openNURBS"
 need cc "C compiler"
 need c++ "C++ compiler"
 cargo +"$TOOLCHAIN" --version >/dev/null 2>&1 || {
@@ -208,27 +202,7 @@ cargo +"$TOOLCHAIN" --version >/dev/null 2>&1 || {
 # Say which memory bound the native gates will use: a systemd user scope, else RLIMIT_AS.
 "$FETCHER" memory-bound --max 1024M -- true || {
   echo "error: no memory bound is available for the native gates" >&2; exit 2; }
-"$PYTHON" -c 'import sys; sys.exit(sys.version_info[:3] != (3, 13, 13))' || {
-  echo "error: the bootstrapped runtime is not CPython 3.13.13; headers would not match" >&2; exit 2; }
 mkdir -p "$CACHE/artifacts"
-
-if [[ ! -f "$INCLUDE/Python.h" || ! -f "$INCLUDE/pyconfig.h" ]]; then
-  step "CPython 3.13.13 headers"
-  "$FETCHER" fetch-locked --lock "$DEV_LOCK" --cache-dir "$CACHE/artifacts" cpython-source \
-    --extract "cpython-source=$CPYTHON_SOURCE"
-  build="$(mktemp -d)"
-  staging="$(mktemp -d "$ROOT/tools/.cpython-include.XXXXXX")"
-  trap 'rm -rf "$build" "$staging"' EXIT
-  (cd "$build" && "$CPYTHON_SOURCE/configure" --quiet >configure.log 2>&1) || {
-    echo "error: CPython configure failed; see $build/configure.log" >&2; trap - EXIT; exit 1; }
-  mkdir -p "$staging/python3.13"
-  cp -R "$CPYTHON_SOURCE/Include/." "$staging/python3.13/"
-  cp "$build/pyconfig.h" "$staging/python3.13/pyconfig.h"
-  rm -rf "$ROOT/tools/cpython-3.13-include"
-  mv "$staging" "$ROOT/tools/cpython-3.13-include"
-  rm -rf "$build"
-  trap - EXIT
-fi
 
 occt_source
 
@@ -298,8 +272,8 @@ step "Document observer (qualified and staged in artifacts/document-observer)"
 mkdir -p "$CACHE/document-observer"
 cp -n "$CACHE/artifacts/rhino3dm-8.35.0.tar.gz" "$CACHE/document-observer/" 2>/dev/null || true
 cargo +"$TOOLCHAIN" build --locked --offline --manifest-path "$ROOT/native/document_observer/tests/Cargo.toml" \
-  --target-dir "$CACHE/document-observer-tools" --bin observer-gate --bin observer-qualify
-"$CACHE/document-observer-tools/debug/observer-gate" --root "$ROOT" --python "$PYTHON" --python-include "$INCLUDE" \
+  --target-dir "$CACHE/document-observer-tools" --bin observer-gate
+"$CACHE/document-observer-tools/debug/observer-gate" --root "$ROOT" \
   --work-dir "$CACHE/document-observer" --stage-dev
 
 if [[ ! -x "$ROOT/artifacts/brep-writer/linux-x86_64/brep_writer-linux-x86_64" ]]; then

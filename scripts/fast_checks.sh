@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Fast checks for contributors and AI agents: the suites that run after
-# scripts/bootstrap_dev_linux.sh alone, without the patched runtime or the
-# document observer that scripts/setup_dev_native.sh stages. ./run_tests.sh
+# Fast checks for contributors and AI agents: the suites that need only cargo,
+# without the components scripts/setup_dev_native.sh stages. ./run_tests.sh
 # remains the full gate.
 #
 # Builds the pure-core library these suites need, exports its path, runs each
@@ -13,15 +12,6 @@ cd "$ROOT"
 
 # rustup's cargo, even when the caller's shell has not sourced ~/.cargo/env.
 export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
-export PYTHONDONTWRITEBYTECODE=1
-
-# The official runtime from scripts/bootstrap_dev_linux.sh, never the patched one.
-RUNTIME_ROOT="$ROOT/tools/blender-5.2.2-linux-x64"
-PYTHON="$RUNTIME_ROOT/5.2/python/bin/python3.13"
-[[ -x "$PYTHON" ]] || {
-    echo "error: $PYTHON not found; run scripts/bootstrap_dev_linux.sh first" >&2
-    exit 2
-}
 
 TOOLCHAIN="$(sed -n 's/^channel = "\(.*\)"$/\1/p' native/pure_core/rust-toolchain.toml)"
 command -v cargo >/dev/null 2>&1 || {
@@ -34,8 +24,6 @@ cargo "+$TOOLCHAIN" --version >/dev/null 2>&1 || {
          "rustup toolchain install $TOOLCHAIN --component rustfmt,clippy" >&2
     exit 2
 }
-
-find spike scripts -type d -name __pycache__ -prune -exec rm -rf {} +
 
 failed=()
 step() {
@@ -54,7 +42,6 @@ step "pure-core release build" cargo "+$TOOLCHAIN" build --release --locked \
     --manifest-path native/pure_core/Cargo.toml --target x86_64-unknown-linux-gnu
 export NARWHAL_PURE_CORE="$ROOT/native/pure_core/target/x86_64-unknown-linux-gnu/release/libnarwhal_pure_core.so"
 
-step "bootstrap self-check" scripts/bootstrap_dev_linux.sh --self-check
 step "public-tree audit self-check" scripts/source_tools.sh audit --self-check
 step "Linux release self-check" scripts/source_tools.sh linux-release self-check
 step "Rust pure-core source gate" scripts/source_tools.sh pure-gate

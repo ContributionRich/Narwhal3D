@@ -1095,16 +1095,15 @@
       "packaging/windows/portable/src/startup.rs",
       "packaging/windows/portable/src/update.rs",
       "packaging/windows/portable/src/windows.rs",
+      "packaging/windows/portable/tests/release_orchestrate.rs",
       "run_tests.sh",
       "scripts/build_brep_writer_source.sh",
       "native/host_document/examples/verify_brep_writer.rs",
       "scripts/build_brep_writer_windows.ps1",
       "scripts/build_windows_preview.ps1",
-      "scripts/check_pure_core.py",
       "scripts/collect_windows_build_info.ps1",
       "scripts/fast_checks.sh",
       "scripts/build_patched_occt.sh",
-      "scripts/release_policy.py",
       "scripts/ui_bundle/app.js",
       "scripts/ui_bundle/dialogs.css",
       "scripts/ui_bundle/dialogs.js",
@@ -1119,7 +1118,6 @@
       "scripts/ui_bundle/test_preview.cjs",
       "scripts/ui_bundle/welcome.css",
       "scripts/ui_bundle/welcome.js",
-      "scripts/validate_windows_icon.py",
       "spike/fixtures/document_schema1_historical.json",
       "spike/fixtures/numparse_golden.json",
       "spike/data/native_recipe_cases/surfaces.json",
@@ -1178,7 +1176,6 @@
       "native/source_tools/src/blender_inventory.rs",
       "native/source_tools/tests/blender_inventory.rs",
       "native/source_tools/fixtures/blender_inventory.json",
-      "scripts/source_tools.py",
       "scripts/source_tools.sh",
       "native/source_tools/tests/contracts.rs",
       "native/source_tools/README.md",
@@ -1949,7 +1946,6 @@
       "packaging/linux-runtime-libs.lock.json",
       "native/source_tools/tests/launcher_cache.rs",
       "native/source_tools/tests/release_pdf_closure.rs",
-      "native/source_tools/tests/windows_transport.rs",
       "native/source_tools/src/geometry_artifact_receipt.rs",
       "native/source_tools/tests/geometry_artifact_receipt.rs",
       "packaging/linux-pdf.lock.json",
@@ -2952,13 +2948,7 @@
       }
     ]
   },
-  "PENDING_PYTHON_FILES": [
-    "scripts/check_pure_core.py",
-    "scripts/release_policy.py",
-    "scripts/source_tools.py",
-    "scripts/test_release_packages.py",
-    "scripts/validate_windows_icon.py"
-  ],
+  "PENDING_PYTHON_FILES": [],
   "FROZEN_DXF23_FILES": {
     "native/pure_core/tests/fixtures/dxf_writer23/all-aci.dxf": {
       "$tuple": [

@@ -62,11 +62,13 @@ fn compiler_and_unicode() {
             "{path}"
         );
     }
-    let pending = strings(&config()["PENDING_PYTHON_FILES"]);
-    assert!(!pending.is_empty());
-    assert!(!audit(&pending[0], b"x = 1\n")
-        .iter()
-        .any(|e| e.contains("not permitted")));
+    // Every file is ported: the pending exemption list is empty, so no path is admitted.
+    assert!(strings(&config()["PENDING_PYTHON_FILES"]).is_empty());
+    for path in ["scripts/check_pure_core.py", "scripts/narwhal_mcp.py"] {
+        assert!(audit(path, b"x = 1\n")
+            .iter()
+            .any(|e| e.contains("Python source is not permitted")));
+    }
 }
 #[test]
 fn pending_python_list_is_exactly_the_tracked_python() {

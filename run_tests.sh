@@ -20,20 +20,6 @@ GATE_ENTRY_PYTHONPATH="${PYTHONPATH-}" GATE_ENTRY_LD_LIBRARY_PATH="${LD_LIBRARY_
 GATE_ENTRY_WINEDLLOVERRIDES="${WINEDLLOVERRIDES-}"
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# Prefer the patched runtime; a source checkout uses the bootstrapped official runtime.
-RUNTIME_ROOT="${NARWHAL_RUNTIME_ROOT:-$ROOT/tools/blender-patched}"
-if [[ ! -x "$RUNTIME_ROOT/5.2/python/bin/python3.13" ]]; then
-    RUNTIME_ROOT="$ROOT/tools/blender-5.2.2-linux-x64"
-fi
-PYTHON="$RUNTIME_ROOT/5.2/python/bin/python3.13"
-# No suite launches Blender: the Blender app is gone. The pinned runtime tree still supplies
-# the Python interpreter of the remaining Python suites and the OCCT libraries.
-[[ -x "$PYTHON" ]] || {
-    echo "error: no runtime found at $ROOT/tools/blender-patched or $ROOT/tools/blender-5.2.2-linux-x64;" \
-         "run scripts/bootstrap_dev_linux.sh and scripts/setup_dev_native.sh" >&2
-    exit 2
-}
-[[ -n "$GATE_MODE" ]] || echo "runtime: $RUNTIME_ROOT"
 # Exact-Brep suites need the openNURBS helper; use the one scripts/setup_dev_native.sh built.
 DEV_BREP_WRITER="$ROOT/artifacts/brep-writer/linux-x86_64/brep_writer-linux-x86_64"
 if [[ -z "${NARWHAL3D_BREP_WRITER:-}" && -x "$DEV_BREP_WRITER" ]]; then
@@ -47,21 +33,13 @@ if [[ -z "${NARWHAL3D_ALLOW_NO_BREP_WRITER:-}" && ! -x "${NARWHAL3D_BREP_WRITER:
          "or set NARWHAL3D_ALLOW_NO_BREP_WRITER=1 to run degraded on purpose" >&2
     exit 2
 fi
-export NARWHAL_RUNTIME_ROOT="$RUNTIME_ROOT"
 
 cd "$ROOT"
-export PYTHONDONTWRITEBYTECODE=1
 # The native save shadow (on by default for the owner) writes a local evidence ledger; test
 # saves are not evidence, so it is off here except in the suites that test it.
 export NARWHAL_DOCUMENT_SHADOW=0
-# Backend suites and their child processes need the same exact-geometry runtime as GUI tests.
-export PYTHONPATH="$ROOT/vendor/occt${PYTHONPATH:+:$PYTHONPATH}"
-export LD_LIBRARY_PATH="$RUNTIME_ROOT/5.2/python/lib/python3.13/site-packages/cadquery_ocp_novtk.libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export NARWHAL_PURE_CORE="${NARWHAL_PURE_CORE:-$ROOT/native/pure_core/target/x86_64-unknown-linux-gnu/release/libnarwhal_pure_core.so}"
 export NARWHAL_GEOMETRY_CORE="${NARWHAL_GEOMETRY_CORE:-$ROOT/native/geometry_core/target/release/libnarwhal_geometry_core.so}"
-
-# Once per run: never while parallel groups are executing.
-[[ -n "$GATE_MODE" ]] || find narwhal3d spike scripts -type d -name __pycache__ -prune -exec rm -rf {} +
 
 # Per-run incremental evidence survives failures; never a cache of test outcomes.
 TEST_TIMINGS_FILE="${NARWHAL_TEST_TIMINGS_FILE:-${TMPDIR:-/var/tmp}/narwhal-test-timings-$$.tsv}"
@@ -273,7 +251,6 @@ gate_group packaging --uses heavy
 run "packaging: fetch lock" scripts/source_tools.sh fetch-locked --self-check
 run "packaging: assemble release" scripts/source_tools.sh linux-release self-check
 run "packaging: assemble Windows release" scripts/source_tools.sh windows-release self-check
-run "packaging: release package contracts" "$PYTHON" scripts/test_release_packages.py
 run "packaging: public-tree audit" scripts/source_tools.sh audit --self-check
 run "Python retirement ledger" scripts/source_tools.sh python-retirement
 run "public project organization" scripts/source_tools.sh project
@@ -296,7 +273,6 @@ if [[ "$NW_GATE_PROFILE" == lean ]]; then
     done
 fi
 gate_group host-native --after packaging
-run "packaging: bootstrap" scripts/bootstrap_dev_linux.sh --self-check
 PRECLOSE_TEST_DIR="$RUN_SCRATCH/preclose"
 mkdir -p "$PRECLOSE_TEST_DIR"
 DETMATH_TEST_DIR="$PRECLOSE_TEST_DIR/detmath"
@@ -348,8 +324,6 @@ run "compact observer qualification tools" cargo +1.95.0 build --locked --offlin
     --manifest-path native/document_observer/tests/Cargo.toml --target-dir "$RUN_SCRATCH/compact-tools"
 run "document observer source gate" "$RUN_SCRATCH/compact-tools/debug/observer-gate" --root "$ROOT"
 OBSERVER_DIR="$ROOT/artifacts/document-observer/linux-x86_64"
-OBSERVER_INCLUDE="${NARWHAL_PYTHON_INCLUDE:-$ROOT/tools/cpython-3.13-include/python3.13}"
-[[ -f "$OBSERVER_INCLUDE/Python.h" ]] || OBSERVER_INCLUDE="$ROOT/tools/blender-src/lib/linux_x64/python/include/python3.13"
 OBSERVER_WORK="${NARWHAL_OBSERVER_WORK:-/var/tmp/nw-document-observer}"
 OBSERVER_TARGET="${NARWHAL_OBSERVER_PROBE_TARGET:-$OBSERVER_WORK/target}"
 # The compact observer actual-host qualification drove the CPython extension through the
@@ -640,20 +614,9 @@ DOCUMENT_CORE="$ROOT/native/document_core/target/release/narwhal-document-core"
 # Stage-1/3 native document mirror (#234 plan): Linux development only, OFF by default,
 # never staged into releases. rhino3dm stays the document authority.
 MIRROR_WORK="$RUN_SCRATCH/document-mirror"
-# The mirror reads document state only through the Narwhal-patched rhino3dm's read-only
-# snapshot entry point (rhino3dm_patches/): build it reproducibly, then qualify against it.
-RHINO3DM_BUILD="$RUN_SCRATCH/rhino3dm"
 gate_group mirror-build --after document-core
-run "Narwhal rhino3dm build (document snapshot patch)" env NARWHAL_RHINO3DM_SDIST="$OBSERVER_WORK/rhino3dm-8.35.0.tar.gz" \
-    rhino3dm_patches/build_rhino3dm.sh \
-    --keep-build --out "$RHINO3DM_BUILD"
-# The mirror admits only that snapshot SDK. The real installer verifies the build's pinned
-# receipt, wheel, module hash, export and import location, then writes the selection marker,
-# into a fresh disposable prefix (before mutate.sh rebuilds the tree); tools/ is never touched.
-SNAPSHOT_SDK="$RUN_SCRATCH/snapshot-sdk"
-run "Narwhal rhino3dm snapshot SDK install (disposable prefix)" cargo +1.95.0 run --offline --locked --quiet --jobs 2 \
-    --manifest-path native/source_tools/Cargo.toml --target-dir "$ROOT/artifacts/snapshot-provenance-target" \
-    --bin snapshot-package -- install "$RHINO3DM_BUILD" "$SNAPSHOT_SDK" "$PYTHON"
+# The patched CPython rhino3dm wheel (rhino3dm_patches/) and its snapshot SDK install served
+# only the retired Blender host's Python document layer; the native mirror reads openNURBS directly.
 run "document mirror policy (Rust)" cargo +1.95.0 test --manifest-path native/document_mirror/Cargo.toml \
     --target-dir "$MIRROR_WORK/target" --locked --offline --jobs 2
 # The mirror mutation, parity, host and shadow-save campaigns ran the Blender app's Python

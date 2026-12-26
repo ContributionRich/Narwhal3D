@@ -130,19 +130,15 @@
   },
   "SCRIPT_FILES": {
     "$tuple": [
-      "scripts/test_release_packages.py",
       "scripts/bootstrap_dev_linux.sh",
       "scripts/setup_dev_native.sh",
       "scripts/fast_checks.sh",
       "scripts/build_patched_occt.sh",
-      "scripts/release_policy.py",
       "scripts/collect_windows_build_info.ps1",
       "scripts/build_windows_preview.ps1",
       "scripts/build_brep_writer_source.sh",
       "native/host_document/examples/verify_brep_writer.rs",
       "scripts/build_brep_writer_windows.ps1",
-      "scripts/check_pure_core.py",
-      "scripts/validate_windows_icon.py",
       "scripts/ui_bundle/index.html",
       "scripts/ui_bundle/app.js",
       "scripts/ui_bundle/style.css",
@@ -157,7 +153,6 @@
       "scripts/ui_bundle/fonts/OFL-1.1.txt",
       "scripts/ui_bundle/fonts/UFL.txt",
       "scripts/ui_bundle/fonts/README.md",
-      "scripts/source_tools.py",
       "scripts/source_tools.sh"
     ]
   },
@@ -2390,7 +2385,6 @@
       "native/source_tools/src/runtime_libs.rs",
       "native/source_tools/tests/launcher_cache.rs",
       "native/source_tools/tests/release_pdf_closure.rs",
-      "native/source_tools/tests/windows_transport.rs",
       "native/source_tools/src/geometry_artifact_receipt.rs",
       "native/source_tools/tests/geometry_artifact_receipt.rs",
       "native/pure_core/tests/aci_colors_host_cases.rs",

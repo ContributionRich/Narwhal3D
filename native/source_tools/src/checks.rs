@@ -604,7 +604,6 @@ pub fn project(root: &Path, c: &Value) -> Result<Value, String> {
                 "scripts/build_windows_preview.ps1",
                 "native/source_tools/src/windows_release.rs",
                 "native/source_tools/src/windows_assemble.rs",
-                "scripts/release_policy.py",
                 "native/source_tools/src/linux_release.rs",
                 "native/source_tools/src/linux_assemble.rs",
             ]
