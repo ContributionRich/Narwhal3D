@@ -101,6 +101,7 @@ pub mod hatch;
 pub mod hydrostatics;
 pub mod incremental_save;
 pub mod insert_line;
+pub mod insert_moved;
 pub mod interpolate;
 pub mod joinchain;
 pub mod leader;
