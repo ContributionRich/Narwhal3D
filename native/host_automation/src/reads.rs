@@ -369,7 +369,9 @@ pub(crate) fn read(
         }
         "narwhal.application_info" => Ok(json!({
             "application_version": auto.version(),
-            // MEASURED key; the native host has no Blender: `_text(None)` is "".
+            // The native host has no separate application runtime: always "".
+            "host_runtime_version": "",
+            // Deprecated alias of host_runtime_version, kept for one release (0.5.x).
             "blender_version": "",
             "permissions": {"read_only": true, "mutations": false},
         })),

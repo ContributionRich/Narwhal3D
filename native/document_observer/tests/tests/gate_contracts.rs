@@ -1,10 +1,8 @@
-//! Source-integrity, bounded-build, TLS trust store, and header-lookup controls for
-//! the document observer gate.
-//! Replaces `spike/test_document_observer_gate.py` (and the observer header check in
-//! `spike/test_dev_setup.py`) with equivalent Rust coverage.
+//! Source-integrity, bounded-build and TLS trust store controls for the document
+//! observer gate. Replaces `spike/test_document_observer_gate.py` with Rust coverage.
 
 use compact_observer_check::{
-    gate::{self, default_python_include, download_command, gate_run_spec, resolve_ca_bundle},
+    gate::{self, download_command, gate_run_spec, resolve_ca_bundle},
     staging::sha256_file,
 };
 use flate2::{Compression, write::GzEncoder};
@@ -244,29 +242,6 @@ fn download_command_uses_verified_tls_and_never_disables_checks() {
 }
 
 #[test]
-fn default_python_include_prefers_setup_headers_and_env_override() {
-    let temp = TempDir::new("observer-include-");
-    let fake = &temp.0;
-    let made = fake.join("tools/cpython-3.13-include/python3.13");
-    fs::create_dir_all(&made).unwrap();
-    assert_eq!(default_python_include(fake, None), made);
-
-    let blender_src = fake.join("tools/blender-src/lib/linux_x64/python/include/python3.13");
-    fs::create_dir_all(&blender_src).unwrap();
-    fs::write(blender_src.join("Python.h"), "").unwrap();
-    assert_eq!(default_python_include(fake, None), blender_src);
-
-    fs::write(made.join("Python.h"), "").unwrap();
-    assert_eq!(default_python_include(fake, None), made);
-
-    let explicit = fake.join("explicit");
-    assert_eq!(
-        default_python_include(fake, Some(&explicit.to_string_lossy())),
-        explicit
-    );
-}
-
-#[test]
 fn gate_builds_the_compact_proof_inputs_before_qualifying() {
     let root = Path::new("/src");
     let steps = gate::compact_proof_steps(
@@ -341,7 +316,7 @@ fn gate_builds_the_compact_proof_inputs_before_qualifying() {
         Path::new("/w/target/debug/model_bounds")
     );
     // run_gate still builds and runs the compact proof; the CPython-extension
-    // qualification that consumed it was retired with the Blender host (gate 51).
+    // qualification that consumed it was retired with the previous desktop host (gate 51).
     let gate_src =
         fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/gate.rs")).unwrap();
     assert_eq!(
@@ -351,4 +326,38 @@ fn gate_builds_the_compact_proof_inputs_before_qualifying() {
         1
     );
     assert!(!gate_src.contains("run_qualify("));
+}
+
+#[test]
+fn gate_takes_no_interpreter_or_python_headers() {
+    for flag in ["--python", "--python-include"] {
+        let raw = vec![flag.to_string(), "/x".to_string()];
+        assert_eq!(
+            gate::parse_gate_args(&raw).err().as_deref(),
+            Some(format!("unrecognized argument: {flag}").as_str())
+        );
+    }
+    assert!(!gate::GATE_USAGE.contains("--python"));
+    let gate_src =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/gate.rs")).unwrap();
+    for retired in ["Python.h", "tools/", "python3.13"] {
+        assert!(!gate_src.contains(retired), "{retired}");
+    }
+}
+
+#[test]
+fn memory_bound_prefix_is_a_systemd_scope() {
+    assert_eq!(
+        compact_observer_check::bounds::memory_prefix(Path::new("/r"), "1024M", Some("systemd")),
+        [
+            "systemd-run",
+            "--user",
+            "--scope",
+            "--quiet",
+            "-p",
+            "MemoryMax=1024M",
+            "-p",
+            "MemorySwapMax=0",
+        ]
+    );
 }

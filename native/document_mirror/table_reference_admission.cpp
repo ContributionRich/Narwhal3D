@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SDK reference extraction and admission caller for A1 historical tables (#676).
 // Pure openNURBS C++ (no CPython initialization required).
-// Builds against the pinned openNURBS 8.35 headers used by native/document_mirror/build.sh
+// Builds against the pinned openNURBS 8.35 headers used by the native-reader build (build.rs)
 // (default mirror.cpp keeps mirror hash unchanged) and links against libnarwhal_document_mirror.a.
 
 #include "opennurbs.h"

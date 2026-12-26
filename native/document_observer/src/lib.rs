@@ -424,129 +424,27 @@ mod tests {
         );
         std::fs::remove_dir_all(root).unwrap();
     }
+    /// The CPython extension was retired with the previous desktop host: the SDK glue is native-only.
     #[test]
-    fn shim_symbol_inventory_has_no_observation_logic() {
-        let source = include_str!("../observer.cpp");
-        let shim = source
-            .split("PyObject* observe_compact(")
-            .nth(1)
-            .unwrap()
-            .split("// A1 step 4")
-            .next()
-            .unwrap();
-        for forbidden in [
-            "compact_model(",
-            "compact_archive(",
-            "WitnessArchive",
-            "ONX_ModelComponentIterator",
-            "Sha256",
-            "WriteObject(",
+    fn observer_source_has_no_cpython_glue() {
+        for source in [
+            include_str!("../observer.cpp"),
+            include_str!("../native_sdk.cpp"),
         ] {
-            assert!(
-                !shim.contains(forbidden),
-                "observation logic in shim: {forbidden}"
-            );
-        }
-        assert_eq!(shim.matches("nwo_observe_with_hash_v1(").count(), 1);
-        assert!(!source
-            .split("struct CompactBudget")
-            .nth(1)
-            .unwrap()
-            .split("#ifndef NARWHAL_OBSERVER_NATIVE")
-            .next()
-            .unwrap()
-            .contains("PyErr_"));
-    }
-    #[cfg(feature = "python-parity")]
-    #[test]
-    fn actual_cpython_path_byte_equal() {
-        use std::ffi::{c_char, c_int, CString};
-        extern "C" {
-            fn Py_Initialize();
-            fn PyErr_Print();
-            fn PyImport_ImportModule(name: *const c_char) -> *mut c_void;
-            fn PyObject_GetAttrString(object: *mut c_void, name: *const c_char) -> *mut c_void;
-            fn PyUnicode_FromString(value: *const c_char) -> *mut c_void;
-            fn PyObject_CallOneArg(call: *mut c_void, arg: *mut c_void) -> *mut c_void;
-            fn PyObject_CallObject(call: *mut c_void, args: *mut c_void) -> *mut c_void;
-            fn PyTuple_New(len: isize) -> *mut c_void;
-            fn PyTuple_SetItem(tuple: *mut c_void, index: isize, value: *mut c_void) -> c_int;
-            fn PySys_GetObject(name: *const c_char) -> *mut c_void;
-            fn PyList_Insert(list: *mut c_void, index: isize, value: *mut c_void) -> c_int;
-            fn PyCapsule_New(
-                value: *mut c_void,
-                name: *const c_char,
-                destroy: *mut c_void,
-            ) -> *mut c_void;
-            fn PyBytes_AsStringAndSize(
-                value: *mut c_void,
-                data: *mut *mut c_char,
-                len: *mut isize,
-            ) -> c_int;
-        }
-        fn checked(value: *mut c_void) -> *mut c_void {
-            if value.is_null() {
-                unsafe { PyErr_Print() };
-                panic!("CPython API refused");
+            for forbidden in [
+                "PyObject",
+                "PyInit_",
+                "PyMODINIT_FUNC",
+                "bindings.h",
+                "pybind11",
+                "NARWHAL_OBSERVER_NATIVE",
+                "NARWHAL_COMPACT_TEST",
+            ] {
+                assert!(
+                    !source.contains(forbidden),
+                    "CPython glue returned: {forbidden}"
+                );
             }
-            value
         }
-        let root = std::env::var("NWO_SHIM_DIR").expect("NWO_SHIM_DIR containing compiled shim");
-        let bytes = fixture();
-        let path = std::path::Path::new(&root).join("observer-fixture.3dm");
-        std::fs::write(&path, &bytes).unwrap();
-        let expected = observe(&bytes).unwrap();
-        let mut hash = HashProvider {
-            size: std::mem::size_of::<HashProvider>() as u32,
-            version: 2,
-            abi: Some(hash_abi),
-            file: Some(hash_file),
-            bytes: Some(hash_bytes),
-        };
-        unsafe {
-            Py_Initialize();
-            let path_list = checked(PySys_GetObject(c"path".as_ptr()));
-            assert_eq!(
-                PyList_Insert(
-                    path_list,
-                    0,
-                    checked(PyUnicode_FromString(CString::new(root).unwrap().as_ptr()))
-                ),
-                0
-            );
-            let r3 = checked(PyImport_ImportModule(c"rhino3dm".as_ptr()));
-            let class = checked(PyObject_GetAttrString(r3, c"File3dm".as_ptr()));
-            let read = checked(PyObject_GetAttrString(class, c"Read".as_ptr()));
-            let model = checked(PyObject_CallOneArg(
-                read,
-                checked(PyUnicode_FromString(
-                    CString::new(path.to_str().unwrap()).unwrap().as_ptr(),
-                )),
-            ));
-            let observer = checked(PyImport_ImportModule(
-                c"_narwhal_document_observer".as_ptr(),
-            ));
-            let call = checked(PyObject_GetAttrString(
-                observer,
-                c"observe_compact".as_ptr(),
-            ));
-            let capsule = checked(PyCapsule_New(
-                (&mut hash as *mut HashProvider).cast(),
-                c"narwhal.runtime_hash.v1".as_ptr(),
-                ptr::null_mut(),
-            ));
-            let args = checked(PyTuple_New(2));
-            assert_eq!(PyTuple_SetItem(args, 0, model), 0);
-            assert_eq!(PyTuple_SetItem(args, 1, capsule), 0);
-            let result = checked(PyObject_CallObject(call, args));
-            let mut data = ptr::null_mut();
-            let mut len = 0;
-            assert_eq!(PyBytes_AsStringAndSize(result, &mut data, &mut len), 0);
-            assert_eq!(
-                std::slice::from_raw_parts(data.cast::<u8>(), len as usize),
-                expected
-            );
-        }
-        // Interpreter remains alive until process exit: no foreign runtime teardown race.
     }
 }

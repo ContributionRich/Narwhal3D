@@ -159,7 +159,6 @@ mod tests {
         );
         assert_eq!(observe(&input).unwrap(), negative);
     }
-    #[cfg(not(feature = "python-parity"))]
     #[test]
     fn native_process_has_no_python_runtime_symbols() {
         let executable = std::env::current_exe().unwrap();
@@ -220,66 +219,26 @@ mod tests {
         );
         std::fs::remove_dir_all(root).unwrap();
     }
-    #[cfg(feature = "python-parity")]
+    /// The CPython extension was retired with the previous desktop host: the SDK glue is native-only.
     #[test]
-    fn actual_cpython_path_byte_equal() {
-        use std::ffi::{c_char, c_int, CString};
-        extern "C" {
-            fn Py_Initialize();
-            fn PyErr_Print();
-            fn PyImport_ImportModule(name: *const c_char) -> *mut c_void;
-            fn PyObject_GetAttrString(object: *mut c_void, name: *const c_char) -> *mut c_void;
-            fn PyUnicode_FromString(value: *const c_char) -> *mut c_void;
-            fn PyObject_CallOneArg(call: *mut c_void, arg: *mut c_void) -> *mut c_void;
-            fn PySys_GetObject(name: *const c_char) -> *mut c_void;
-            fn PyList_Insert(list: *mut c_void, index: isize, value: *mut c_void) -> c_int;
-            fn PyBytes_AsStringAndSize(
-                value: *mut c_void,
-                data: *mut *mut c_char,
-                len: *mut isize,
-            ) -> c_int;
-        }
-        fn checked(value: *mut c_void) -> *mut c_void {
-            if value.is_null() {
-                unsafe { PyErr_Print() };
-                panic!("CPython API refused");
+    fn mirror_source_has_no_cpython_glue() {
+        for source in [
+            include_str!("../mirror.cpp"),
+            include_str!("../native_reader.cpp"),
+        ] {
+            for forbidden in [
+                "PyObject",
+                "PyInit_",
+                "PyMODINIT_FUNC",
+                "bindings.h",
+                "pybind11",
+                "NARWHAL_DOCUMENT_MIRROR_NO_PYTHON",
+            ] {
+                assert!(
+                    !source.contains(forbidden),
+                    "CPython glue returned: {forbidden}"
+                );
             }
-            value
         }
-        let root = std::env::var("NWM_SHIM_DIR").expect("NWM_SHIM_DIR containing compiled shim");
-        let bytes = fixture(true);
-        let path = std::path::Path::new(&root).join("mirror-fixture.3dm");
-        std::fs::write(&path, &bytes).unwrap();
-        let expected = observe(&bytes).unwrap();
-        unsafe {
-            Py_Initialize();
-            let path_list = checked(PySys_GetObject(c"path".as_ptr()));
-            assert_eq!(
-                PyList_Insert(
-                    path_list,
-                    0,
-                    checked(PyUnicode_FromString(CString::new(root).unwrap().as_ptr()))
-                ),
-                0
-            );
-            let module = checked(PyImport_ImportModule(c"_narwhal_document_mirror".as_ptr()));
-            let read = checked(PyObject_GetAttrString(module, c"read".as_ptr()));
-            let model = checked(PyObject_CallOneArg(
-                read,
-                checked(PyUnicode_FromString(
-                    CString::new(path.to_str().unwrap()).unwrap().as_ptr(),
-                )),
-            ));
-            let call = checked(PyObject_GetAttrString(module, c"records".as_ptr()));
-            let result = checked(PyObject_CallOneArg(call, model));
-            let mut data = ptr::null_mut();
-            let mut len = 0;
-            assert_eq!(PyBytes_AsStringAndSize(result, &mut data, &mut len), 0);
-            assert_eq!(
-                std::slice::from_raw_parts(data.cast::<u8>(), len as usize),
-                expected
-            );
-        }
-        // Interpreter remains alive until process exit: no foreign runtime teardown race.
     }
 }

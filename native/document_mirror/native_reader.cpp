@@ -1,5 +1,4 @@
-// Existing exact openNURBS record producer; no Python runtime or object is needed.
-#define NARWHAL_DOCUMENT_MIRROR_NO_PYTHON
+// Existing exact openNURBS record producer (native SDK only).
 #include "mirror.cpp"
 #include <mutex>
 namespace {

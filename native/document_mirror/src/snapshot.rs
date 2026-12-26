@@ -1,12 +1,12 @@
-//! The patched rhino3dm host's read-only document snapshot, ABI v1.
+//! The read-only document snapshot (NWDSNAP1), ABI v1.
 //!
-//! OURS (rhino3dm_patches/document_snapshot.patch): the host exports
-//! `narwhal_rhino3dm_document_snapshot_v1`, which serializes the live document's properties
+//! OURS: `document_state_archive.cpp` serializes a same-runtime document's properties
 //! (revision history as it is), settings, document user strings and RDK document XML with
 //! CONST writers only -- never `ONX_Model::Write`, whose save path mutates a never-saved
-//! document. This module admits the bytes it hands back: exact framing, the canonical
-//! section order, every required section exactly once, nothing unknown, nothing trailing.
-//! A malformed or incomplete snapshot is refused by name; nothing falls back to Encode.
+//! document. This module admits those bytes: exact framing, the canonical section order,
+//! every required section exactly once, nothing unknown, nothing trailing. A malformed or
+//! incomplete snapshot is refused by name; nothing falls back to Encode. (The patched
+//! rhino3dm host export and its C index entry point were retired with the previous desktop host.)
 //!
 //! Layout (little-endian): "NWDSNAP1" | u32 version | u32 sizeof(wchar_t) | u32 archive
 //! version | u32 section count | sections: u32 tag | u64 size | bytes.
@@ -125,15 +125,4 @@ pub fn index(bytes: &[u8], wchar_size: u32) -> Result<Vec<Section>, String> {
         }
     }
     Ok(sections)
-}
-
-/// The C ABI payload: (tag u32, offset u64, len u64) per section, little-endian.
-pub fn encode(sections: &[Section]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(sections.len() * 20);
-    for s in sections {
-        out.extend_from_slice(&s.tag.to_le_bytes());
-        out.extend_from_slice(&s.offset.to_le_bytes());
-        out.extend_from_slice(&s.len.to_le_bytes());
-    }
-    out
 }
