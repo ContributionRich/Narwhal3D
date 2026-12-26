@@ -198,6 +198,7 @@ pub mod python_norm;
 mod python_text;
 pub mod rebuild_curve;
 pub mod reduce_polyline;
+pub mod remove_control_point;
 pub mod remove_join_cv;
 pub mod remove_knot;
 pub mod revolve_options;
