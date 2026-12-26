@@ -1723,10 +1723,55 @@ impl Document {
     /// [`Self::transformed_object`] with the moved master encoded at BinTools `format` (a
     /// file placed for ANOTHER document encodes as that document does).
     pub fn transformed_object_at(&self, id: Id, m: &[f64; 16], format: u32) -> Result<Object> {
+        self.move_source_at(id, format)?.transformed(m)
+    }
+
+    /// What [`Self::transformed_object`] reads of object `id`, taken here (clones, and the
+    /// object's archive when its move transforms it) so a WORKER can make the moved
+    /// object with [`MoveSource::transformed`]: the OCCT transform and re-measure of a
+    /// master then never run on the UI thread (MEASURED kk Gumball move: ~1.2 s).
+    pub fn move_source(&self, id: Id) -> Result<MoveSource> {
+        self.move_source_at(id, self.bintools_format())
+    }
+
+    fn move_source_at(&self, id: Id, format: u32) -> Result<MoveSource> {
         let source = self
             .objects
             .get(&id)
             .ok_or_else(|| Error::new("no such object"))?;
+        let form = source.geometry.user_string(DOCUMENT_FORM_KEY);
+        let archive = if source.master.is_none() || form.is_none() || form == Some("exact") {
+            Some(self.geometry_archive(id)?)
+        } else {
+            None
+        };
+        Ok(MoveSource {
+            object: source.clone(),
+            archive,
+            format,
+        })
+    }
+}
+
+/// One object as [`Document::move_source`] took it: everything its exact move reads.
+#[derive(Clone, Debug)]
+pub struct MoveSource {
+    object: Object,
+    /// The geometry archive the move transforms directly (none: a stand-in form, rebuilt
+    /// from the moved master).
+    archive: Option<Arc<[u8]>>,
+    format: u32,
+}
+
+impl MoveSource {
+    pub fn id(&self) -> Id {
+        self.object.id
+    }
+
+    /// The object under the row-major affine `m`, exactly as
+    /// [`Document::transformed_object`] makes it (needs no document: runs on a worker).
+    pub fn transformed(&self, m: &[f64; 16]) -> Result<Object> {
+        let (source, format) = (&self.object, self.format);
         let mut out = source.clone();
         let mut bytes: Arc<[u8]>;
         if let Some(master) = &source.master {
@@ -1734,11 +1779,9 @@ impl Document {
             // An exact document form moves exactly with its master. A stand-in (the app's
             // triangulated proxy, or any form whose own transform openNURBS refuses) is
             // rebuilt from the moved master, keeping the object's other geometry user strings.
-            let exact_form = source.geometry.user_string(DOCUMENT_FORM_KEY) == Some("exact");
-            let direct = if exact_form || source.geometry.user_string(DOCUMENT_FORM_KEY).is_none() {
-                ffi::transform(&self.geometry_archive(id)?, m).ok()
-            } else {
-                None
+            let direct = match &self.archive {
+                Some(a) => ffi::transform(a, m).ok(),
+                None => None,
             };
             bytes = match direct {
                 Some(b) => b.into(),
@@ -1756,7 +1799,11 @@ impl Document {
             bytes = ffi::set_user_string(&bytes, MASTER_KEY, Some(&key))?.into();
             out.master = Some(moved);
         } else {
-            bytes = ffi::transform(&self.geometry_archive(id)?, m)?.into();
+            let archive = self
+                .archive
+                .as_ref()
+                .expect("taken for an object without a master");
+            bytes = ffi::transform(archive, m)?.into();
         }
         if let Some(raw) = source.geometry.recipe() {
             let composed = recipe::compose_xform(raw, m)?;
@@ -1765,7 +1812,9 @@ impl Document {
         out.geometry = geometry_from(bytes)?;
         Ok(out)
     }
+}
 
+impl Document {
     /// DeleteFace (OURS): object `id` with `faces` (0-based OCCT face order of its master)
     /// removed, as a replacement for the same object (same id and attributes). Its master
     /// is the exact open shell geometry_core returns, its document form is rebuilt from that

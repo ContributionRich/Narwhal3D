@@ -64,6 +64,10 @@ pub struct Authority {
     /// ([`prepare_solid`]): taken by their exact source instead of replaying and
     /// measuring here (the background Boolean).
     pub prepared_solids: Vec<(crate::exact::Source, hd::PreparedObject)>,
+    /// Objects the next edit MOVES whose moved document objects a worker already made
+    /// ([`hd::MoveSource::transformed`]), by id and transform: taken instead of
+    /// transforming and measuring here (the background Gumball move).
+    pub prepared_moves: Vec<([u8; 16], [f64; 16], hd::Object)>,
     /// The Undo name of plain edits (the running command's; empty: "Edit").
     pub edit_label: String,
 }
@@ -154,6 +158,7 @@ impl Authority {
             pending_attrs: Default::default(),
             pending_groups: Vec::new(),
             prepared_solids: Vec::new(),
+            prepared_moves: Vec::new(),
             edit_label: String::new(),
             suggested: None,
         })
@@ -230,6 +235,7 @@ impl Authority {
                 pending_attrs: Default::default(),
                 pending_groups: Vec::new(),
                 prepared_solids: Vec::new(),
+                prepared_moves: Vec::new(),
                 edit_label: String::new(),
                 suggested: (!is_narwhal(path)).then(|| path.with_extension("narwhal")),
             },
@@ -251,6 +257,7 @@ impl Authority {
             pending_attrs: Default::default(),
             pending_groups: Vec::new(),
             prepared_solids: Vec::new(),
+            prepared_moves: Vec::new(),
             edit_label: String::new(),
             suggested: None,
         }
@@ -597,6 +604,7 @@ impl Authority {
         let mut attrs = std::mem::take(&mut self.pending_attrs);
         let groups = std::mem::take(&mut self.pending_groups);
         let mut prepared = std::mem::take(&mut self.prepared_solids);
+        let mut moves = std::mem::take(&mut self.prepared_moves);
         let layer = self.layer()?;
         let mut objects = Vec::new();
         for o in added {
@@ -617,11 +625,23 @@ impl Authority {
                         unreachable!()
                     };
                     let attributes = old.attributes.clone();
-                    let mut new = self.master_object(source, attributes.layer)?;
+                    // A worker may have replayed and measured it (the Gumball move).
+                    let mut new = match prepared.iter().position(|(s, _)| s == source) {
+                        Some(k) => {
+                            let p = prepared.swap_remove(k).1;
+                            self.doc.place_prepared(p, attributes.layer).map_err(err)?
+                        }
+                        None => self.master_object(source, attributes.layer)?,
+                    };
                     new.attributes = attributes;
                     new
                 }
-                (Some(_), Some(m)) => self.doc.transformed_object(id, &m).map_err(err)?,
+                (Some(_), Some(m)) => {
+                    match moves.iter().position(|(k, t, _)| *k == o.id && *t == m) {
+                        Some(k) => moves.swap_remove(k).2,
+                        None => self.doc.transformed_object(id, &m).map_err(err)?,
+                    }
+                }
                 // A solid rebuilt in place (a face or edge moved): the new exact master,
                 // with the object's attributes.
                 (Some(old), None) if matches!(o.geometry, Geometry::Solid(_)) => {
