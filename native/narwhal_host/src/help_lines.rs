@@ -192,6 +192,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("Scale2D", "Scale selected objects in the two CPlane directions."),
     ("ScaleNU", "Scale selected objects by separate X, Y and Z factors (exact)."),
     ("SelAll", "Select all objects."),
+    ("SelChain", "Select the curves connected end to end with a picked curve."),
     ("SelClosedCrv", "Select all closed curves."),
     ("SelClosedPolysrf", "Select all closed polysurfaces."),
     ("SelClosedSrf", "Select all closed surfaces."),

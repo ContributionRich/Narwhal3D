@@ -79,7 +79,7 @@ impl Curve {
     }
 
     /// The control points as points.
-    fn points(&self) -> Vec<P3> {
+    pub(crate) fn points(&self) -> Vec<P3> {
         self.cvs
             .chunks_exact(4)
             .map(|h| {
@@ -101,16 +101,22 @@ impl Curve {
 
     /// The same curve starting and ending on its first and last control points, with weight
     /// 1 written out when it is not rational.
-    fn clamped(&self) -> Option<Self> {
-        let n = self.nurbs()?;
-        let (t0, t1) = n.domain();
-        let p = self.order - 1;
-        let k = &self.knots;
-        let mut c = self.clone();
-        if k[..p].iter().any(|x| *x != t0) || k[k.len() - p..].iter().any(|x| *x != t1) {
-            (c.knots, c.cvs) =
-                crate::nurbs_trim::trimmed(self.order, self.rational, k, &self.cvs, t0, t1)?;
-        }
+    pub(crate) fn clamped(&self) -> Option<Self> {
+        self.nurbs()?;
+        // Not a trim to the domain: openNURBS returns the curve as it is for that.
+        let mut c = crate::nurbs_trim::Curve {
+            order: self.order,
+            rational: self.rational,
+            knots: self.knots.clone(),
+            cvs: self.cvs.clone(),
+        };
+        c.clamp_ends();
+        let mut c = Self {
+            order: c.order,
+            knots: c.knots,
+            cvs: c.cvs,
+            rational: c.rational,
+        };
         if !c.rational {
             c.cvs.chunks_exact_mut(4).for_each(|h| h[3] = 1.0);
         }
@@ -543,6 +549,28 @@ mod tests {
         assert!(covers(&c, &a) && covers(&c, &line));
         // The line runs the way it did.
         assert!(near(point(&c, 1.0), [-3., 7., 3.]));
+    }
+
+    /// Knots that go on past the domain: the curve runs from (1, 0) to (2, 1), not from its
+    /// first control point to its last.
+    #[test]
+    fn a_curve_meets_at_its_ends_not_at_its_control_points() {
+        let a = Curve {
+            order: 3,
+            knots: vec![0.0, 1.0, 2.0, 3.0],
+            cvs: vec![0., 0., 0., 1., 2., 0., 0., 1., 2., 2., 0., 1.],
+            rational: false,
+        };
+        let line = |y: f64| Curve {
+            order: 2,
+            knots: vec![0.0, 1.0],
+            cvs: vec![2., y, 0., 1., 2., y + 2.0, 0., 1.],
+            rational: false,
+        };
+        let points = merge(&a, &line(1.0)).unwrap().points();
+        assert_eq!(points[0], [1.0, 0.0, 0.0]);
+        assert_eq!(points[points.len() - 1], [2.0, 3.0, 0.0]);
+        assert!(matches!(merge(&a, &line(2.0)), Err(Refused::Apart(d)) if (d - 1.0).abs() < 1e-12));
     }
 
     #[test]

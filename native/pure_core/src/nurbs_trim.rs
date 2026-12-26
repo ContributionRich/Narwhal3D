@@ -275,7 +275,7 @@ impl Curve {
     }
 
     /// `ON_NurbsCurve::ClampEnd(2)` (`ON_ClampKnotVector`); its result is unused.
-    fn clamp_ends(&mut self) {
+    pub(crate) fn clamp_ends(&mut self) {
         let (order, count, cv_dim) = (self.order, self.cv_count(), self.cv_dim());
         let k = self.knots[order - 2];
         if de_boor(

@@ -81,6 +81,7 @@ mod previews;
 mod print_out;
 mod project;
 mod round_hole;
+mod sel_chain;
 mod selcmds;
 mod select_first;
 #[cfg(all(test, feature = "exact"))]
@@ -1097,6 +1098,7 @@ pub const HOST_RUN_COMMANDS: [&str; 179] = [
     "SelValue",
     "SelKeyValue",
     "SelLayer",
+    "SelChain",
     "SelDup",
     "SelDupAll",
     "SelBadObjects",
@@ -1386,6 +1388,7 @@ pub const HOST_DISPATCH_KEYS: [&str; 190] = [
     "projecttocplane",
     "removeknot",
     "rename",
+    "selchain",
     "seldup",
     "seldupall",
     "select",
