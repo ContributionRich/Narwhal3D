@@ -248,22 +248,6 @@ fn executable_file(path: &Path) -> bool {
         true
     }
 }
-pub fn python(root: &Path, fallback: &str) -> String {
-    let runtime =
-        if let Some(s) = std::env::var_os("NARWHAL_RUNTIME_ROOT").filter(|s| !s.is_empty()) {
-            PathBuf::from(s)
-        } else if executable_file(&root.join("tools/blender-patched/blender")) {
-            root.join("tools/blender-patched")
-        } else {
-            root.join("tools/blender-5.2.2-linux-x64")
-        };
-    let path = runtime.join("5.2/python/bin/python3.13");
-    if path.is_file() {
-        path.to_string_lossy().into_owned()
-    } else {
-        fallback.into()
-    }
-}
 fn files(root: &Path) -> Result<BTreeSet<String>, String> {
     fn walk(root: &Path, path: &Path, out: &mut BTreeSet<String>) -> Result<(), String> {
         for e in fs::read_dir(path).map_err(|e| e.to_string())? {
@@ -495,146 +479,6 @@ fn test_artifacts(text: &str, crate_: &Path, c: &Value) -> Result<Vec<TestArtifa
     artifacts.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(artifacts)
 }
-// MEASURED: full review of these two suites found only process-local patches,
-// in-memory reference geometry, read-only library loads and isolated ABI probes.
-// Re-review side effects before adding a suite or changing this allowlist.
-const ADAPTER_REFERENCE_SUITES: [&str; 2] =
-    ["spike/test_native_intersect.py", "spike/test_offset_fit.py"];
-const ADAPTER_REFERENCE_WORKERS: usize = 2;
-
-fn adapter_suite(
-    python: &str,
-    suite: &str,
-    root: &Path,
-    env: &BTreeMap<String, String>,
-    seconds: u64,
-) -> Result<f64, String> {
-    let begin = Instant::now();
-    let (code, out, err) = execute(
-        &[python.into(), suite.into()],
-        root,
-        Some(env),
-        None,
-        seconds,
-    )
-    .map_err(|e| format!("pure-core suite {suite} failed: {e}"))?;
-    if code != 0 {
-        return Err(format!(
-            "pure-core suite {suite} failed ({code}):\n{out}{err}"
-        ));
-    }
-    Ok(begin.elapsed().as_secs_f64())
-}
-
-fn adapter(root: &Path, c: &Value, library: &Path, request: &Value) -> Result<Value, String> {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    let python = python(root, request["python"].as_str().unwrap_or("python3"));
-    let mut env =
-        environment(&request["environment"]).unwrap_or_else(|| std::env::vars().collect());
-    env.insert(
-        "NARWHAL_PURE_CORE".into(),
-        library.to_string_lossy().into_owned(),
-    );
-    let manifest = strings(&c["PURE_CORE_PYTESTS"]);
-    if manifest.iter().collect::<BTreeSet<_>>().len() != manifest.len() {
-        return Err("duplicate suite in pure-core adapter manifest".into());
-    }
-    let heavy: Vec<_> = manifest
-        .iter()
-        .enumerate()
-        .filter(|(_, suite)| ADAPTER_REFERENCE_SUITES.contains(&suite.as_str()))
-        .collect();
-    let mut parallel_env = env.clone();
-    // No shared .pyc writes, and no nested native thread pools in this group.
-    for (key, value) in [
-        ("PYTHONDONTWRITEBYTECODE", "1"),
-        ("OMP_NUM_THREADS", "1"),
-        ("OPENBLAS_NUM_THREADS", "1"),
-        ("MKL_NUM_THREADS", "1"),
-        ("RAYON_NUM_THREADS", "1"),
-        ("NUMEXPR_NUM_THREADS", "1"),
-    ] {
-        parallel_env.insert(key.into(), value.into());
-    }
-    let seconds = read_u64(request, "adapter_timeout_seconds", 1800).clamp(1, 1800);
-    let next = AtomicUsize::new(0);
-    let active = AtomicUsize::new(0);
-    let maximum = AtomicUsize::new(0);
-    let workers = ADAPTER_REFERENCE_WORKERS.min(heavy.len());
-    let mut results = thread::scope(|scope| {
-        let mut handles = Vec::new();
-        for _ in 0..workers {
-            handles.push(scope.spawn(|| {
-                let mut results = Vec::new();
-                loop {
-                    let job = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(&(index, suite)) = heavy.get(job) else {
-                        break;
-                    };
-                    maximum.fetch_max(
-                        active.fetch_add(1, Ordering::Relaxed) + 1,
-                        Ordering::Relaxed,
-                    );
-                    let result = adapter_suite(&python, suite, root, &parallel_env, seconds);
-                    active.fetch_sub(1, Ordering::Relaxed);
-                    results.push((index, result));
-                }
-                results
-            }));
-        }
-        let mut results = Vec::new();
-        let mut panicked = false;
-        // Join every worker even after a process failure or a worker panic.
-        for handle in handles {
-            match handle.join() {
-                Ok(done) => results.extend(done),
-                Err(_) => panicked = true,
-            }
-        }
-        if panicked {
-            Err("pure-core adapter worker panicked".to_string())
-        } else {
-            Ok(results)
-        }
-    })?;
-    results.sort_by_key(|(index, _)| *index);
-    let mut elapsed = vec![None; manifest.len()];
-    let mut completed = BTreeSet::new();
-    let mut errors = Vec::new();
-    for (index, result) in results {
-        if !completed.insert(index) {
-            errors.push(format!(
-                "duplicate pure-core adapter execution: {}",
-                manifest[index]
-            ));
-        }
-        match result {
-            Ok(seconds) => elapsed[index] = Some(seconds),
-            Err(error) => errors.push(error),
-        }
-    }
-    if heavy.iter().any(|(index, _)| !completed.contains(index)) {
-        errors.push("missing pure-core adapter reference execution".into());
-    }
-    if !errors.is_empty() {
-        return Err(errors.join("\n"));
-    }
-    // All heavy workers have joined. Everything else retains sequential dispatch
-    // and its original environment and relative manifest order, including mutations.
-    for (index, suite) in manifest.iter().enumerate() {
-        if ADAPTER_REFERENCE_SUITES.contains(&suite.as_str()) {
-            continue;
-        }
-        elapsed[index] = Some(adapter_suite(&python, suite, root, &env, seconds)?);
-    }
-    let timings: Vec<_> = manifest.iter().zip(elapsed).map(|(suite, seconds)| {
-        json!({"suite":suite,"seconds":seconds.unwrap(),"parallel_reference":ADAPTER_REFERENCE_SUITES.contains(&suite.as_str())})
-    }).collect();
-    Ok(
-        json!({"status":"ok","suites":manifest.len(),"manifest":manifest,"command":"dedicated pure-core Python suites","suite_timings":timings,"concurrency":{"worker_limit":ADAPTER_REFERENCE_WORKERS,"workers_used":workers,"max_parallel_suites":maximum.load(Ordering::Relaxed),"parallel_manifest":heavy.iter().map(|(_, suite)| *suite).collect::<Vec<_>>(),"sequential_suites":manifest.len()-heavy.len()}}),
-    )
-}
-
 pub fn step(
     root: &Path,
     crate_: &Path,
@@ -762,7 +606,6 @@ pub fn step(
             report["command"] = "Rust typed C ABI probe".into();
             report
         }
-        "adapter" => adapter(root, c, library, request)?,
         "windows_check" => {
             let target = c["WINDOWS_TARGET"].as_str().unwrap();
             let tool = c["RUST_TOOLCHAIN"].as_str().unwrap();
@@ -876,10 +719,6 @@ pub fn dispatch(request: &Value, public: &Value) -> Result<Value, String> {
             &library,
             request,
         ),
-        "python" => Ok(json!(python(
-            &root,
-            request["fallback"].as_str().unwrap_or("python3")
-        ))),
         "run" => {
             if !crate_.join("Cargo.toml").is_file() {
                 return Err(format!(
@@ -911,7 +750,6 @@ pub fn dispatch(request: &Value, public: &Value) -> Result<Value, String> {
                 "surface_samples",
                 "surface_display",
                 "svg_unit",
-                "adapter",
                 "windows_check",
             ] {
                 let result = step(&root, &crate_, &c, public, name, &library, request)?;
@@ -921,7 +759,7 @@ pub fn dispatch(request: &Value, public: &Value) -> Result<Value, String> {
                 steps.insert(name.into(), result);
             }
             Ok(
-                json!({"gate":"pure-core-source","crate":crate_,"abi_version":c["ABI_VERSION"],"rust_toolchain":c["RUST_TOOLCHAIN"],"python_manifest":c["PURE_CORE_PYTESTS"],"steps":steps,"ok":true}),
+                json!({"gate":"pure-core-source","crate":crate_,"abi_version":c["ABI_VERSION"],"rust_toolchain":c["RUST_TOOLCHAIN"],"steps":steps,"ok":true}),
             )
         }
         _ => Err("unknown pure-core gate action".into()),
@@ -952,137 +790,4 @@ pub fn decode_probe_reply(
         ));
     }
     Ok(reply["value"].clone())
-}
-
-/// The code of a Python source with every comment and every string literal's
-/// contents replaced by spaces. Line breaks and byte offsets are kept, so the
-/// line-structured checks below still see the same lines; only text that the
-/// Python AST would not parse as code (comments, literal contents) disappears.
-/// This replaces the AST view the admission contract used before, so a call
-/// written only in a comment or a string is never admitted as a consumer.
-pub fn python_code_only(source: &str) -> String {
-    let b = source.as_bytes();
-    let mut out = b.to_vec();
-    let blank = |out: &mut Vec<u8>, i: usize| {
-        if out[i] != b'\n' && out[i] != b'\r' {
-            out[i] = b' ';
-        }
-    };
-    let mut i = 0;
-    while i < b.len() {
-        let c = b[i];
-        if c == b'#' {
-            while i < b.len() && b[i] != b'\n' {
-                blank(&mut out, i);
-                i += 1;
-            }
-            continue;
-        }
-        if c == b'\'' || c == b'"' {
-            // Prefix letters (r, b, f, u and pairs) directly before the quote.
-            let mut p = i;
-            while p > 0 && b"rRbBfFuU".contains(&b[p - 1]) {
-                p -= 1;
-            }
-            let prefix_ok = p == 0 || !(b[p - 1].is_ascii_alphanumeric() || b[p - 1] == b'_');
-            let raw = prefix_ok && b[p..i].iter().any(|x| *x == b'r' || *x == b'R');
-            let triple = i + 2 < b.len() && b[i + 1] == c && b[i + 2] == c;
-            let open = if triple { 3 } else { 1 };
-            let mut j = i + open;
-            loop {
-                if j >= b.len() {
-                    break;
-                }
-                if b[j] == b'\\' && !raw {
-                    blank(&mut out, j);
-                    if j + 1 < b.len() {
-                        blank(&mut out, j + 1);
-                    }
-                    j += 2;
-                    continue;
-                }
-                if b[j] == b'\\' && raw && j + 1 < b.len() && b[j + 1] == c {
-                    // A raw literal still cannot end on an escaped quote.
-                    blank(&mut out, j);
-                    blank(&mut out, j + 1);
-                    j += 2;
-                    continue;
-                }
-                if triple {
-                    if j + 2 < b.len() && b[j] == c && b[j + 1] == c && b[j + 2] == c {
-                        j += 3;
-                        break;
-                    }
-                } else if b[j] == c || b[j] == b'\n' {
-                    j += 1;
-                    break;
-                }
-                blank(&mut out, j);
-                j += 1;
-            }
-            i = j;
-            continue;
-        }
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn is_ident_start(b: u8) -> bool {
-    b.is_ascii_alphabetic() || b == b'_'
-}
-
-fn is_ident(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_'
-}
-
-/// The `(name, attribute)` pairs of every call `name.attribute(...)` in Python
-/// code (run `python_code_only` first) whose receiver is a bare name, as the
-/// AST `Call(func=Attribute(value=Name))` contract required: a renamed
-/// `name.unused_attribute(` call or an `obj.name.attribute(` chain is not one.
-pub fn python_attribute_calls(code: &str) -> BTreeSet<(String, String)> {
-    let b = code.as_bytes();
-    let skip_ws = |mut k: usize| {
-        while k < b.len() && matches!(b[k], b' ' | b'\t' | b'\n' | b'\r' | b'\\') {
-            k += 1;
-        }
-        k
-    };
-    let mut out = BTreeSet::new();
-    let mut i = 0;
-    while i < b.len() {
-        if !(is_ident_start(b[i]) && (i == 0 || !is_ident(b[i - 1]))) {
-            i += 1;
-            continue;
-        }
-        let s = i;
-        while i < b.len() && is_ident(b[i]) {
-            i += 1;
-        }
-        let name = &code[s..i];
-        let mut back = s;
-        while back > 0 && matches!(b[back - 1], b' ' | b'\t' | b'\n' | b'\r' | b'\\') {
-            back -= 1;
-        }
-        if back > 0 && b[back - 1] == b'.' {
-            continue;
-        }
-        let dot = skip_ws(i);
-        if dot >= b.len() || b[dot] != b'.' {
-            continue;
-        }
-        let a = skip_ws(dot + 1);
-        if a >= b.len() || !is_ident_start(b[a]) {
-            continue;
-        }
-        let mut e = a;
-        while e < b.len() && is_ident(b[e]) {
-            e += 1;
-        }
-        let paren = skip_ws(e);
-        if paren < b.len() && b[paren] == b'(' {
-            out.insert((name.to_owned(), code[a..e].to_owned()));
-        }
-    }
-    out
 }

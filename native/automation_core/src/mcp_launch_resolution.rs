@@ -287,9 +287,6 @@ pub fn application_environment(
     };
     let private = |join: &str| path_string(&private_dir.join(join));
     env.set("PATH", path_val);
-    env.set("PYTHONNOUSERSITE", "1".to_owned());
-    env.set("PYTHONDONTWRITEBYTECODE", "1".to_owned());
-    env.set("BLENDER_USER_CONFIG", private("blender"));
     env.set("XDG_CONFIG_HOME", private("config"));
     env.set("XDG_DATA_HOME", private("data"));
     env.set("XDG_CACHE_HOME", private("cache"));
@@ -371,17 +368,6 @@ pub fn application_environment(
     if document.is_file() {
         env.set("NARWHAL_DOCUMENT_CORE", path_string(&document));
     }
-    if runtime.key.starts_with("linux-") {
-        let libraries = runtime
-            .app
-            .parent()
-            .map(|parent| parent.to_path_buf())
-            .unwrap_or_default()
-            .join("5.2/python/lib/python3.13/site-packages/cadquery_ocp_novtk.libs");
-        if libraries.is_dir() {
-            env.set("LD_LIBRARY_PATH", path_string(&libraries));
-        }
-    }
     Ok(env.pairs)
 }
 
@@ -458,10 +444,8 @@ pub fn native_library_path(runtime: &RuntimePlan, path_separator: char) -> Optio
 
 /// The sanitized environment for the private visible native host: the same
 /// keep-list, private preference/log/data paths, automation session and
-/// native-core lookup as [`application_environment`], without the Python and
-/// Blender-only values (`PYTHONNOUSERSITE`, `PYTHONDONTWRITEBYTECODE`,
-/// `BLENDER_USER_CONFIG`, the Blender OCP library folder), and with the
-/// native OCCT library path. `modeling` selects the reviewed-modeling opt-in.
+/// native-core lookup as [`application_environment`], plus the native OCCT
+/// library path. `modeling` selects the reviewed-modeling opt-in.
 pub fn native_application_environment(
     runtime: &RuntimePlan,
     private_dir: &Path,
@@ -486,15 +470,6 @@ pub fn native_application_environment(
         None,
         path_separator,
     )?;
-    pairs.retain(|(k, _)| {
-        !matches!(
-            k.as_str(),
-            "PYTHONNOUSERSITE"
-                | "PYTHONDONTWRITEBYTECODE"
-                | "BLENDER_USER_CONFIG"
-                | "LD_LIBRARY_PATH"
-        )
-    });
     if modeling {
         for (k, v) in pairs.iter_mut() {
             if k == "NARWHAL_AUTOMATION_OPT_IN" {
@@ -1085,7 +1060,7 @@ mod tests {
     }
 
     #[test]
-    fn core_lookup_order_document_and_linux_libraries() {
+    fn core_lookup_order_and_document_core_without_python_runtime_values() {
         let root = TempRoot::new("corelookup");
         let runtime = linux_runtime(&root);
         // First fixed location wins over bin_dir.
@@ -1107,7 +1082,7 @@ mod tests {
             b"",
         );
         touch(&root, "runtime/linux-x86_64/bin/narwhal-document-core", b"");
-        // Linux OCCT lib dir beside the application.
+        // The retired Python OCP library folder is never exported.
         touch(
             &root,
             "tools/blender-patched/5.2/python/lib/python3.13/site-packages/cadquery_ocp_novtk.libs/.keep",
@@ -1149,17 +1124,15 @@ mod tests {
                     .as_str()
             )
         );
-        assert_eq!(
-            get(&pairs, "LD_LIBRARY_PATH"),
-            Some(
-                path_string(
-                    &resolved.join(
-                        "tools/blender-patched/5.2/python/lib/python3.13/site-packages/cadquery_ocp_novtk.libs"
-                    )
-                )
-                .as_str()
-            )
-        );
+        for gone in [
+            "LD_LIBRARY_PATH",
+            "PYTHONNOUSERSITE",
+            "PYTHONDONTWRITEBYTECODE",
+            "BLENDER_USER_CONFIG",
+        ] {
+            assert_eq!(get(&pairs, gone), None, "{gone}");
+        }
+        assert!(pairs.iter().all(|(_, v)| !v.contains("site-packages")));
     }
 
     #[test]

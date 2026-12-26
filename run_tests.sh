@@ -35,9 +35,6 @@ if [[ -z "${NARWHAL3D_ALLOW_NO_BREP_WRITER:-}" && ! -x "${NARWHAL3D_BREP_WRITER:
 fi
 
 cd "$ROOT"
-# The native save shadow (on by default for the owner) writes a local evidence ledger; test
-# saves are not evidence, so it is off here except in the suites that test it.
-export NARWHAL_DOCUMENT_SHADOW=0
 export NARWHAL_PURE_CORE="${NARWHAL_PURE_CORE:-$ROOT/native/pure_core/target/x86_64-unknown-linux-gnu/release/libnarwhal_pure_core.so}"
 export NARWHAL_GEOMETRY_CORE="${NARWHAL_GEOMETRY_CORE:-$ROOT/native/geometry_core/target/release/libnarwhal_geometry_core.so}"
 
