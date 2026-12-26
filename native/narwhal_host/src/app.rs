@@ -363,6 +363,9 @@ pub struct App {
     pub part_kinds: [bool; 3],
     /// Selected control points: object id and control-point index.
     pub sel_points: Vec<([u8; 16], usize)>,
+    /// HidePt: hidden control points (object id, point index, the object's point count
+    /// when hidden). A changed point count voids an entry (`grips::point_hidden`).
+    pub hidden_points: Vec<([u8; 16], usize, usize)>,
     /// PointsOff on an automatic-grip selection: (that selection, suppressed ids).
     auto_points_off: (Vec<u32>, Vec<[u8; 16]>),
     /// A running direct grip drag (`grips`).
@@ -995,6 +998,10 @@ pub const HOST_RUN_COMMANDS: [&str; 167] = [
     "Explode",
     "PointsOn",
     "PointsOff",
+    "HidePt",
+    "ShowPt",
+    "InvertPt",
+    "SelControls",
     "SelWindow",
     "SelCrossing",
     "SelVisible",
@@ -1175,6 +1182,11 @@ pub const HOST_DISPATCH_KEYS: [&str; 178] = [
     "dupmeshedge",
     "extractmeshfaces",
     "swapmeshedge",
+    // HidePt / ShowPt / InvertPt (`grips`), SelControls (`selcmds`).
+    "hidept",
+    "showpt",
+    "invertpt",
+    "selcontrols",
     "extractsrf",
     "contour",
     "mergeedge",
@@ -1904,6 +1916,7 @@ impl App {
             view_hist: Default::default(),
             points_on: Vec::new(),
             sel_points: Vec::new(),
+            hidden_points: Vec::new(),
             auto_points_off: Default::default(),
             grip_drag: None,
             gum_follow: None,
@@ -3834,6 +3847,9 @@ impl App {
                     }
                 }
                 for (k, q) in p.iter().enumerate() {
+                    if self.point_hidden(id, k) {
+                        continue;
+                    }
                     if let Some(s) = snap::project(cam, *q).filter(|s| inside(cam, *s)) {
                         // MEASURED ui.py: ControlPoint in CONTROL_POINT, a selected one
                         // ActivePoint in ACTIVE_CONTROL_POINT_COLOR.
@@ -4971,6 +4987,9 @@ impl App {
             return self.sel_color(typed.map_or("", |(_, color)| color.trim()));
         }
         if let Some(c) = self.points_command(word) {
+            return c;
+        }
+        if let Some(c) = self.hidden_points_command(word) {
             return c;
         }
         if let Some(c) = self.structure_command(word) {
@@ -8068,10 +8087,12 @@ impl App {
                 .collect();
             self.points_on.retain(|id| !ids.contains(id));
             self.sel_points.retain(|(id, _)| !ids.contains(id));
+            self.hidden_points.retain(|(id, _, _)| !ids.contains(id));
             self.suppress_auto_points();
         } else {
             self.points_on.clear();
             self.sel_points.clear();
+            self.hidden_points.clear();
             self.auto_points_off = Default::default();
         }
         self.sync();
@@ -8105,6 +8126,9 @@ impl App {
         );
         for id in &self.shown_points() {
             for (k, p) in self.control_points(id).iter().enumerate() {
+                if self.point_hidden(id, k) {
+                    continue;
+                }
                 let Some((sx, sy)) = snap::project(&cam, *p) else {
                     continue;
                 };
