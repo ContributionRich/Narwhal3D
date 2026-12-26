@@ -346,12 +346,19 @@ pub(crate) fn read(
                         frame_view: false,
                         // OBSERVED: this host serves narwhal.ui_state and narwhal.show_panel.
                         ui_state: true,
+                        history: true,
+                        object_attributes: true,
                         show_panel: true,
                         // Save/open/import (PR #1160) are not served by this host yet.
                         file_actions: false,
                     }
                 } else {
-                    HostHooks::metadata_only()
+                    // These two reads are served in every scope.
+                    HostHooks {
+                        history: true,
+                        object_attributes: true,
+                        ..HostHooks::metadata_only()
+                    }
                 },
                 local_review_required: modeling,
                 expected_version: args
@@ -578,7 +585,7 @@ impl HostAutomation {
 }
 
 /// EXTENSION (#1259): at most this many UUIDs per call.
-pub const MAX_ATTRIBUTE_IDS: usize = 32;
+pub use narwhal_automation::catalog::MAX_ATTRIBUTE_IDS;
 /// User text bytes (keys plus values) returned across one call; the rest is marked truncated.
 pub const MAX_ATTRIBUTE_TEXT_BYTES: usize = 32 * 1024;
 

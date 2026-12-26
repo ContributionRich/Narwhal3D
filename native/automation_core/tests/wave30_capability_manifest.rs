@@ -167,6 +167,7 @@ fn modeling_manifest_generates_variants_from_live_schema() {
     // Independent expected discriminator set (34 current batch actions).
     let expected: BTreeSet<&str> = [
         "undo",
+        "undo_to",
         "point",
         "circle",
         "curve",
@@ -275,6 +276,7 @@ fn separate_batch_restrictions_are_pinned_and_enforced() {
         let expected = matches!(
             op,
             "undo"
+                | "undo_to"
                 | "create_layer"
                 | "update_layer"
                 | "create_group"
@@ -662,7 +664,7 @@ fn manifest_entries_cover_agent_surface_exactly() {
     let agent_defs = catalog::agent_definitions();
     let agent_names: Vec<&str> = agent_defs.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(names, agent_names);
-    assert_eq!(names.len(), 46);
+    assert_eq!(names.len(), 48);
     // No arbitrary command surface is exposed.
     assert!(
         !names

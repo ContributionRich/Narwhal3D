@@ -585,7 +585,7 @@ fn external_mcp_ffi_consent_polling_redaction_and_replay_refusal() {
 fn inspect_turn_and_capability_manifest_and_discovery_enforce_file_action_gates() {
     // 1. Discovery includes all 4 tools without enabling them or overflowing default envelope.
     let disc = compact_discovery();
-    assert_eq!(disc.tool_count, 46);
+    assert_eq!(disc.tool_count, 48);
     for name in [
         "narwhal_save",
         "narwhal_save_as",

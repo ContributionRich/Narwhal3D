@@ -5,7 +5,7 @@ use crate::{
 };
 use serde_json::{Map, Value, json};
 
-pub const READS: [(&str, &str, &str); 13] = [
+pub const READS: [(&str, &str, &str); 15] = [
     (
         "narwhal.application_info",
         "narwhal_application_info",
@@ -60,6 +60,16 @@ pub const READS: [(&str, &str, &str); 13] = [
         "narwhal.ui_state",
         "narwhal_ui_state",
         "Read bounded, redacted app UI state: open panels, active tab IDs, command-line prompt/options, and last 16 command history entries (no paths, URLs, or clipboard contents).",
+    ),
+    (
+        "narwhal.object_attributes",
+        "narwhal_object_attributes",
+        "Read name, layer, colour, visibility and user text for 1 to 32 explicit object UUIDs. An unknown UUID is reported on its own row; user text over the size budget is marked truncated.",
+    ),
+    (
+        "narwhal.history",
+        "narwhal_history",
+        "Read the Undo and Redo records with stable step IDs and the current position. A step ID is the step_id of the undo_to modeling action; it goes stale once its record leaves the history.",
     ),
     (
         "narwhal.commands",
@@ -193,6 +203,8 @@ pub const SUBSET_ONLY_TOOLS: &[&str] = &[
     "narwhal_compare_candidates",
     "narwhal_select",
     "narwhal_ui_state",
+    "narwhal_object_attributes",
+    "narwhal_history",
     "narwhal_show_panel",
     crate::ai_view::TOOL_NAME,
     "narwhal_curve_detail_page",
@@ -275,7 +287,7 @@ pub fn agent_definition(name: &str) -> Option<ToolDefinition> {
 #[test]
 fn current_agent_uses_general_batches_not_legacy_planner_gates() {
     let tools = agent_definitions();
-    assert_eq!(tools.len(), 46);
+    assert_eq!(tools.len(), 48);
     assert!(tools.iter().any(|t| t.name == "narwhal_pinned_read"));
     assert!(tools.iter().any(|t| t.name == "narwhal_capabilities"));
     assert!(tools.iter().any(|t| t.name == "narwhal_groups"));
@@ -337,6 +349,9 @@ fn current_agent_uses_general_batches_not_legacy_planner_gates() {
     }
 }
 
+/// Most object UUIDs in one `narwhal.object_attributes` call.
+pub const MAX_ATTRIBUTE_IDS: usize = 32;
+
 pub fn schema(name: &str) -> Value {
     if name == "narwhal.commands" {
         return crate::command_catalog::schema();
@@ -353,6 +368,9 @@ pub fn schema(name: &str) -> Value {
             // revision tags may be provider-supplied; the host gathers
             // trusted observations for exactly these IDs before assembly.
             json!({"type":"object","properties":{"object_ids":{"type":"array","minItems":1,"maxItems":64,"uniqueItems":true,"items":{"type":"string","format":"uuid","minLength":36,"maxLength":36}},"read_kinds":{"type":"array","maxItems":8,"items":{"type":"string","enum":["scalar","curve_detail","selection","layer"]}},"budget_bytes":{"type":"integer","minimum":64},"include_selection":{"type":"boolean"},"include_layer":{"type":"boolean"}},"required":["object_ids","budget_bytes"],"additionalProperties":false})
+        }
+        "narwhal.object_attributes" => {
+            json!({"type":"object","properties":{"object_ids":{"type":"array","minItems":1,"maxItems":MAX_ATTRIBUTE_IDS,"uniqueItems":true,"items":{"type":"string","format":"uuid","minLength":36,"maxLength":36}}},"required":["object_ids"],"additionalProperties":false})
         }
         "narwhal.ui_state" => crate::ui_state::ui_state_schema(),
         _ => json!({"type":"object","properties":{},"additionalProperties":false}),
@@ -401,6 +419,20 @@ pub fn validate_read(name: &str, args: &Map<String, Value>) -> Result<(), &'stat
                 )
                 .map(|selection| selection.validate().is_ok())
                 .unwrap_or(false)
+        }
+        "narwhal.object_attributes" => {
+            let mut seen = std::collections::HashSet::new();
+            args.len() == 1
+                && args
+                    .get("object_ids")
+                    .and_then(Value::as_array)
+                    .is_some_and(|ids| {
+                        (1..=MAX_ATTRIBUTE_IDS).contains(&ids.len())
+                            && ids.iter().all(|id| {
+                                id.as_str()
+                                    .is_some_and(|s| uuid(s) && seen.insert(s.to_ascii_lowercase()))
+                            })
+                    })
         }
         _ => args.is_empty(),
     };
@@ -577,8 +609,8 @@ mod tests {
     fn aliases_schemas_and_permissions_are_unambiguous() {
         let names: std::collections::HashSet<_> = READS.iter().map(|(n, _, _)| n).collect();
         let aliases: std::collections::HashSet<_> = READS.iter().map(|(_, a, _)| a).collect();
-        assert_eq!(names.len(), 13);
-        assert_eq!(aliases.len(), 13);
+        assert_eq!(names.len(), 15);
+        assert_eq!(aliases.len(), 15);
         assert!(
             validate_read(
                 "narwhal.objects",

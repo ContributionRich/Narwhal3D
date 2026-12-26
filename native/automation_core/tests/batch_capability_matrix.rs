@@ -23,8 +23,9 @@ const UUID_A: &str = "00000000-0000-0000-0000-000000000001";
 const UUID_B: &str = "00000000-0000-0000-0000-000000000002";
 
 /// Independent list of every current `modeling::Action` discriminator.
-const EXPECTED_BATCH_ACTIONS: [&str; 34] = [
+const EXPECTED_BATCH_ACTIONS: [&str; 35] = [
     "undo",
+    "undo_to",
     "point",
     "circle",
     "curve",
@@ -65,6 +66,7 @@ const EXPECTED_BATCH_ACTIONS: [&str; 34] = [
 fn action_discriminator(action: &Action) -> &'static str {
     match action {
         Action::Undo {} => "undo",
+        Action::UndoTo { .. } => "undo_to",
         Action::Point { .. } => "point",
         Action::Circle { .. } => "circle",
         Action::Curve { .. } => "curve",
@@ -104,6 +106,7 @@ fn action_discriminator(action: &Action) -> &'static str {
 fn sample_actions() -> Vec<Action> {
     vec![
         Action::Undo {},
+        Action::UndoTo { step_id: 3 },
         Action::Point {
             point: [1.0, 2.0, 3.0],
         },
@@ -590,8 +593,14 @@ fn every_current_batch_action_validates_and_stages_through_all_gates() {
             let staged_build = gate
                 .stage(owner(), format!("bld_{op}"), batch, context(0))
                 .unwrap();
-            assert_eq!(staged_build["status"], "modeling_approved", "{op}");
             let tb = ticket(&staged_build);
+            if op == "undo_to" {
+                // Decided locally even in Build mode (#1258).
+                assert_eq!(staged_build["status"], "modeling_review_required", "{op}");
+                gate.decide(&tb, &context(0), true).unwrap();
+            } else {
+                assert_eq!(staged_build["status"], "modeling_approved", "{op}");
+            }
             assert_eq!(
                 gate.consume(&tb, &context(0)).unwrap()["status"],
                 "modeling_consumed",
@@ -603,7 +612,7 @@ fn every_current_batch_action_validates_and_stages_through_all_gates() {
 
 #[test]
 fn agent_surface_exposes_current_tools_and_excludes_legacy_and_disabled_routes() {
-    let expected_agent_tools: [&str; 46] = [
+    let expected_agent_tools: [&str; 48] = [
         "narwhal_application_info",
         "narwhal_context_pack",
         "narwhal_document_summary",
@@ -612,6 +621,8 @@ fn agent_surface_exposes_current_tools_and_excludes_legacy_and_disabled_routes()
         "narwhal_objects",
         "narwhal_layers",
         "narwhal_groups",
+        "narwhal_object_attributes",
+        "narwhal_history",
         "narwhal_workspace",
         "narwhal_components",
         "narwhal_operations",

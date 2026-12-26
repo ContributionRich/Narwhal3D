@@ -24,6 +24,8 @@ const NIL_UUID: &str = "00000000-0000-0000-0000-000000000000";
 /// Deliberately excludes image capture and export operations.
 pub const SUPPORTED_OPERATIONS: &[&str] = &[
     "undo",
+    // Intentionally excludes `undo_to`: it can take back several records, whose objects a
+    // `ScopeGrantSpec` does not name.
     "point",
     "circle",
     "curve",

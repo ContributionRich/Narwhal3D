@@ -2132,13 +2132,14 @@ impl Conversation {
                     "modeling_publication_failed",
                 );
             } else if output["undo_performed"] == true {
-                let undone_serial = self.modeling.undone_serial_for(&ticket.call_id);
                 let new_undo_top = output["undo_serial"].as_u64();
-                self.transcript_evidence.mark_undo_from_publication(
-                    undone_serial,
-                    new_undo_top,
-                    &ticket.call_id,
-                );
+                for undone_serial in self.modeling.undone_serials_for(&ticket.call_id) {
+                    self.transcript_evidence.mark_undo_from_publication(
+                        Some(undone_serial),
+                        new_undo_top,
+                        &ticket.call_id,
+                    );
+                }
                 let _ = self.transcript_evidence.record_receipt(
                     crate::transcript_evidence::HostReceipt {
                         receipt_id: format!("modeling_publication:{}", ticket.call_id),
@@ -5920,7 +5921,7 @@ mod tests {
             };
             assert_eq!(catalog::validate(&call).unwrap_err(), "unsupported_tool");
         }
-        assert_eq!(tools.len(), 50);
+        assert_eq!(tools.len(), 52);
         assert!(
             tools
                 .iter()

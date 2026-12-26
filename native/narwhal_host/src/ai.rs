@@ -72,6 +72,9 @@ pub const PROVIDERS: [(&str, &str); 4] = [
     ("openai_responses", "OpenAI Responses"),
 ];
 
+/// Room for one turn's tool results: the session's budget is 16384 bytes for the whole array.
+const MAX_TURN_RESULT_BYTES: usize = 15_000;
+
 /// MEASURED ai_assistant.DEFAULT_ENDPOINTS.
 pub fn default_endpoint(provider: &str) -> &'static str {
     match provider {
@@ -696,6 +699,14 @@ impl Assistant {
                     let tool = plan["tool"].as_str().unwrap_or("");
                     let args = plan["arguments"].to_string();
                     let row = match self.auto.execute(doc, facts, tool, args.as_bytes()) {
+                        // The session ends the turn when the results together pass its budget:
+                        // refuse this one read by name instead.
+                        Outcome::Result(bytes)
+                            if bytes.len() + json!(self.rows).to_string().len()
+                                > MAX_TURN_RESULT_BYTES =>
+                        {
+                            json!({"call_id":call.id,"output":{"code":"result_too_large"},"is_error":true})
+                        }
                         Outcome::Result(bytes) => {
                             let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
                             json!({"call_id":call.id,"output":v,"is_error":false})
@@ -994,7 +1005,7 @@ impl Assistant {
                 return Step::default();
             }
         };
-        let before = doc.undo_count();
+        let (before, revision) = (doc.undo_count(), doc.revision());
         let r = match self.workflow_decide(&ticket, doc, facts, allow) {
             Err(code) => {
                 let _ = self.auto.decide(doc, facts, false);
@@ -1031,10 +1042,10 @@ impl Assistant {
                 &json!({"op":"modeling_publication","ticket":ticket,"binding":self.binding(),
                     "output":output,"is_error":is_error}),
             ) {
-                // The workflow refused the receipt: take the change back out (one record).
-                if doc.undo_count() > before {
-                    let _ = doc.undo();
-                }
+                // The workflow refused the receipt: take the change back out (one record, or
+                // every record an `undo_to` crossed, in either direction).
+                while doc.undo_count() > before && doc.undo().is_ok() {}
+                while doc.undo_count() < before && doc.redo().is_ok() {}
                 self.fail(&code);
                 return Step {
                     redraw: true,
@@ -1049,7 +1060,8 @@ impl Assistant {
             Ok(v) => v["result"].clone(),
             Err(code) => json!({"call_id":call,"output":{"code":code},"is_error":true}),
         };
-        let applied = doc.undo_count() > before;
+        // Undo and `undo_to` change the document without adding a record.
+        let applied = doc.revision() != revision;
         self.say(
             "status",
             match (&r, allow) {
@@ -1697,6 +1709,103 @@ pub(crate) mod tests {
         assert_eq!(bodies.len(), 2);
         let second = bodies[1].to_string();
         assert!(second.contains("object_count"), "the read result: {second}");
+    }
+
+    fn box_batch(x: f64) -> Value {
+        json!({"label":"Box","steps":[{"id":"b","name":"Box","publish":true,"replace":null,
+            "action":{"op":"box","origin":[x,0,0],"size":[2,3,4]}}]})
+    }
+
+    /// #1258 in app: the model reads the history and returns to a step in one approved call.
+    #[test]
+    fn the_model_reads_the_history_and_returns_to_a_step() {
+        let mut doc = crate::authority::Authority::new().unwrap().doc;
+        let facts = facts_for(&doc);
+        let first = doc.edit_state() + 1;
+        let back = json!({"label":"Return","steps":[{"id":"r","name":"Return","publish":true,
+            "replace":null,"action":{"op":"undo_to","step_id":first}}]});
+        let (mut a, fake) = asked(
+            "0000000000000000000000000000ai31",
+            vec![
+                wire("Back at the first box.", &[]),
+                wire(
+                    "",
+                    &[
+                        ("h", "narwhal_history", json!({})),
+                        ("t", "narwhal_model", back),
+                    ],
+                ),
+                wire("", &[("m3", "narwhal_model", box_batch(10.0))]),
+                wire("", &[("m2", "narwhal_model", box_batch(5.0))]),
+                wire("", &[("m1", "narwhal_model", box_batch(0.0))]),
+            ],
+        );
+        for n in 1..=3 {
+            settle(&mut a, &mut doc, &facts);
+            assert_eq!(a.status, "review", "{:?}", a.lines);
+            assert!(a.decide(&mut doc, &facts, true).document);
+            assert_eq!(doc.object_ids().len(), n);
+        }
+        assert_eq!(doc.edit_state(), first + 2);
+        settle(&mut a, &mut doc, &facts);
+        assert_eq!(a.status, "review", "{:?}", a.lines);
+        assert_eq!(doc.object_ids().len(), 3, "nothing before approval");
+        let step = a.decide(&mut doc, &facts, true);
+        assert!(step.document, "the return is shown");
+        assert_eq!(doc.edit_state(), first);
+        assert_eq!(doc.object_ids().len(), 1);
+        assert!(
+            a.lines
+                .iter()
+                .any(|l| format!("{l:?}").contains("Change approved and applied")),
+            "{:?}",
+            a.lines
+        );
+        settle(&mut a, &mut doc, &facts);
+        let history = tool_result(&fake, "h")["output"].clone();
+        assert_eq!(history["current_step_id"], json!(first + 2));
+        let returned = tool_result(&fake, "t")["output"].clone();
+        assert_eq!(returned["applied"], true, "{returned}");
+        assert_eq!(returned["records"].as_array().unwrap().len(), 2);
+    }
+
+    /// A read too large for the session's budget is refused by name; the turn goes on.
+    #[test]
+    fn an_oversized_read_is_refused_and_the_turn_continues() {
+        let (mut doc, id) = doc_with_box();
+        let mut o = doc
+            .object(hd::Id::parse_uuid(&id).unwrap())
+            .unwrap()
+            .clone();
+        o.attributes
+            .user_strings
+            .push(("note".into(), "x".repeat(20_000)));
+        let mut tx = doc.begin("note");
+        tx.replace_object(o).unwrap();
+        assert!(tx.commit());
+        let facts = facts_for(&doc);
+        let (mut a, fake) = asked(
+            "0000000000000000000000000000ai32",
+            vec![
+                wire("Too much text.", &[]),
+                wire(
+                    "",
+                    &[("o", "narwhal_object_attributes", json!({"object_ids":[id]}))],
+                ),
+            ],
+        );
+        settle(&mut a, &mut doc, &facts);
+        assert_eq!(
+            tool_result(&fake, "o")["output"]["code"],
+            "result_too_large"
+        );
+        assert!(
+            a.lines
+                .iter()
+                .any(|l| format!("{l:?}").contains("Too much text.")),
+            "{:?}",
+            a.lines
+        );
     }
 
     /// Declining applies nothing and tells the model so.

@@ -753,7 +753,7 @@ fn classify_action_field(op: &str, key: &str) -> ChangeCategory {
         (
             _,
             "source" | "left" | "right" | "cutter" | "sections" | "sources" | "object_ids"
-            | "objects" | "group_id" | "add" | "remove",
+            | "objects" | "group_id" | "add" | "remove" | "step_id",
         ) => ChangeCategory::Reference,
         _ => ChangeCategory::GeometryParameter,
     }

@@ -240,7 +240,8 @@ fn resolve_action_references(action: &mut Action, map: &BTreeMap<String, String>
                 replace_one(id);
             }
         }
-        Action::Undo {}
+        Action::Undo { .. }
+        | Action::UndoTo { .. }
         | Action::Point { .. }
         | Action::Circle { .. }
         | Action::Curve { .. }
@@ -341,7 +342,7 @@ impl WorkflowSpec {
                             if has_forbidden_control_key(op) {
                                 return Err("workflow_forbidden_control_flow");
                             }
-                            if op == "undo" {
+                            if matches!(op, "undo" | "undo_to") {
                                 return Err("workflow_forbidden_action");
                             }
                         }
@@ -391,7 +392,7 @@ impl WorkflowSpec {
                 .batch
                 .steps
                 .iter()
-                .any(|step| matches!(step.action, Action::Undo { .. }))
+                .any(|step| matches!(step.action, Action::Undo { .. } | Action::UndoTo { .. }))
             {
                 return Err("workflow_forbidden_action");
             }
