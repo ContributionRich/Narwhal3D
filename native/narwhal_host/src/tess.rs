@@ -287,7 +287,7 @@ impl Shaded {
                 if norm(n) < 1e-14 {
                     // degenerate (pole): use the neighbouring row's normal direction
                     let ii = if i == 0 { 1 } else { nu - 2 };
-                    let du = sub(grid[(ii + 1).min(nu - 1)][j], grid[ii - 1][j]);
+                    let du = sub(grid[(ii + 1).min(nu - 1)][j], grid[ii.saturating_sub(1)][j]);
                     let dv = sub(grid[ii][(j + 1).min(nv - 1)], grid[ii][j.saturating_sub(1)]);
                     n = cross(du, dv);
                 }

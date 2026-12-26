@@ -74,9 +74,10 @@ pub(super) enum Kind {
     ExtendSrf,
     CenterMark,
     MergeSrf,
+    RailRevolve,
 }
 
-const NAMES: [(&str, Kind); 35] = [
+const NAMES: [(&str, Kind); 36] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -112,6 +113,7 @@ const NAMES: [(&str, Kind); 35] = [
     ("ExtendSrf", Kind::ExtendSrf),
     ("CenterMark", Kind::CenterMark),
     ("MergeSrf", Kind::MergeSrf),
+    ("RailRevolve", Kind::RailRevolve),
 ];
 
 /// The command names this module runs (for `HOST_RUN_COMMANDS`).
@@ -188,6 +190,7 @@ pub(super) struct Running {
     /// MergeSrf: its options and the document's tolerance.
     merge_srf: super::merge_srf::Session,
     document_tolerance: f64,
+    rail_revolve: super::rail_revolve::Session,
 }
 
 /// CrvSeam: one closed curve, as it was when chosen and as it is now.
@@ -619,6 +622,7 @@ impl Kind {
             Kind::ExtendSrf => r.extend_srf.shown(),
             Kind::CenterMark => r.cmark.shown(),
             Kind::MergeSrf => r.merge_srf.shown(r.document_tolerance),
+            Kind::RailRevolve => r.rail_revolve.shown(),
             Kind::Dir => r.dir.as_ref().map(|d| d.options()).unwrap_or_default(),
             k if k.is_affine() => r.xf.as_ref().map(|s| s.options(k)).unwrap_or_default(),
             Kind::Align => align::options(r.first.is_some(), r.align_mode, r.align_world),
@@ -740,6 +744,8 @@ impl Kind {
             Kind::CenterMark => "Select circles or arcs for center marks:",
             // NEW (OURS prompt, #1214).
             Kind::MergeSrf => "Select two surfaces to merge:",
+            // NEW (OURS prompts, #1376).
+            Kind::RailRevolve => r.rail_revolve.prompt(),
             Kind::Radius | Kind::Diameter if r.select_curve && r.limit.is_none() => "Select curve:",
             Kind::Radius => "Select point on curve for radius measurement. Press Enter when done:",
             Kind::Diameter => {
@@ -794,6 +800,7 @@ impl Kind {
             || (self == Kind::SrfSeam && r.srf.is_some())
             || (self == Kind::Symmetry && r.first.is_some())
             || (self == Kind::ExtendSrf && r.first.is_some() && r.extend_srf.edge.is_none())
+            || (self == Kind::RailRevolve && r.rail_revolve.wants_points())
             || r.xf.as_ref().is_some_and(|s| s.wants_point())
             || (self == Kind::Distribute && r.first.is_some() && !r.asking_spacing)
             || (self == Kind::Align && r.align_mode.is_some())
@@ -907,6 +914,7 @@ impl App {
             cmark: self.center_mark_options,
             merge_srf: Default::default(),
             document_tolerance: self.model_tolerance(),
+            rail_revolve: Default::default(),
         };
         match kind {
             // preselect_names = 1: a preselection answers the object step at once.
@@ -937,6 +945,9 @@ impl App {
             }
             Kind::MergeSrf if ids.len() == 2 => {
                 return Some(self.merge_surfaces(&ids, Default::default()))
+            }
+            Kind::RailRevolve if matches!(ids.len(), 1 | 2) => {
+                r.rail_revolve = self.rail_revolve_objects(r.rail_revolve, &ids);
             }
             k if k.picks_on_curve() && !ids.is_empty() => r.first = Some(ids[0]),
             Kind::ExtractSubCrv | Kind::DeleteSubCrv | Kind::InsertLineIntoCrv
@@ -998,6 +1009,12 @@ impl App {
         let r = self.crv_tool.as_mut().expect("running");
         r.first = Some(id);
         r.extend_srf.edge = edge;
+        self.ask_curve_tool();
+        quiet()
+    }
+
+    fn rail_revolve_goes_on(&mut self, session: super::rail_revolve::Session) -> Changed {
+        self.crv_tool.as_mut().expect("running").rail_revolve = session;
         self.ask_curve_tool();
         quiet()
     }
@@ -1143,6 +1160,7 @@ impl App {
             || r.kind == Kind::InsertLineIntoCrv
             || r.kind == Kind::SrfSeam
             || r.kind == Kind::SelChain
+            || r.kind == Kind::RailRevolve
             || (r.kind == Kind::MatchCrvDir && r.first.is_none());
         if single {
             let id = hd::Id(self.scene.doc.objects[k as usize].id);
@@ -1256,6 +1274,13 @@ impl App {
             Kind::Radius | Kind::Diameter => self.radius_at(q),
             Kind::CrvSeam => self.crv_seam_at(q),
             Kind::SrfSeam => self.srf_seam_at(q),
+            Kind::RailRevolve => {
+                let session = r.rail_revolve;
+                match self.rail_revolve_point(session, q) {
+                    Ok(s) => self.rail_revolve_goes_on(s),
+                    Err(done) => done,
+                }
+            }
             k if k.is_affine() => self.xf_point(q),
             Kind::DupMeshHoleBoundary => self.mesh_boundary_at(q),
             Kind::Symmetry => {
@@ -1334,6 +1359,11 @@ impl App {
             Kind::MergeSrf => {
                 let session = r.merge_srf;
                 self.merge_surfaces(&ids, session)
+            }
+            Kind::RailRevolve => {
+                let session = r.rail_revolve;
+                let session = self.rail_revolve_objects(session, &ids);
+                self.rail_revolve_goes_on(session)
             }
             Kind::MatchCrvDir if r.first.is_none() => {
                 r.first = Some(ids[0]);
@@ -1590,6 +1620,13 @@ impl App {
             }
             (Kind::MergeSrf, _) => {
                 if let Err(e) = r.merge_srf.set(opt, value.as_deref()) {
+                    return self.curve_tool_say(e, false);
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::RailRevolve, _) => {
+                if let Err(e) = r.rail_revolve.set(value.as_deref()) {
                     return self.curve_tool_say(e, false);
                 }
                 self.ask_curve_tool();
