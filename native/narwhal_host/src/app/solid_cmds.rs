@@ -16,6 +16,7 @@ use crate::exact::Source;
 use narwhal_command_core::surface_cmds::{self as sc, SurfaceRequest};
 
 /// The BinTools format of a separated piece (the document's default).
+#[cfg_attr(not(feature = "exact"), allow(dead_code))]
 const PIECE_FORMAT: u32 = 4;
 
 /// The exact solid and colour of the object `name`.

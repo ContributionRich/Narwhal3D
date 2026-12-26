@@ -224,13 +224,13 @@ pub(super) fn chains(curves: &[NurbsCurve], tol: f64) -> Result<Vec<Vec<(usize, 
         .collect())
 }
 
+/// A joined chain: its geometry and exact polycurve archive.
+pub(super) type Joined = (Geometry, Arc<[u8]>);
+
 /// `bridge.join_curves` asked for ONE result: `curves` joined exactly end to end within
 /// `tol` (each segment kept exact, a polycurve archive), or `None` when they do not all
 /// form one chain. BlendCrv's Join=Yes.
-pub(super) fn join_all(
-    curves: &[NurbsCurve],
-    tol: f64,
-) -> Result<Option<(Geometry, Arc<[u8]>)>, String> {
+pub(super) fn join_all(curves: &[NurbsCurve], tol: f64) -> Result<Option<Joined>, String> {
     let all = chains(curves, tol)?;
     let [one] = all.as_slice() else {
         return Ok(None);

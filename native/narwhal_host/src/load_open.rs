@@ -113,35 +113,6 @@ fn stage_dir_in(root: &Path) -> Result<PathBuf, String> {
     Err(format!("stage directory: no fresh name: {last}"))
 }
 
-#[cfg(test)]
-mod stage_dir_tests {
-    use super::*;
-
-    /// Two stage directories never share a name, are owner-only, and a name that is
-    /// created owner-only (the old `create_dir_all` path gave the umask default).
-    #[test]
-    fn stage_dirs_are_fresh_private_and_exclusive() {
-        let root = std::env::temp_dir().join(format!("narwhal-stage-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir(&root).unwrap();
-        let a = stage_dir_in(&root).unwrap();
-        let b = stage_dir_in(&root).unwrap();
-        assert_ne!(a, b);
-        let name = a.file_name().unwrap().to_string_lossy().into_owned();
-        let suffix = name.rsplit('-').next().unwrap();
-        assert_eq!(suffix.len(), 16, "{name}");
-        // Not a counter: a sequential name would start with a run of zeros.
-        assert!(!suffix.starts_with("000000"), "{name}");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&a).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o700);
-        }
-        std::fs::remove_dir_all(&root).unwrap();
-    }
-}
-
 /// Submits `path` to a fresh executor and starts its worker.
 pub fn submit(path: &Path, stage: &Path, requested: Revision) -> Result<Pending, String> {
     let s = path.to_string_lossy().into_owned().into_bytes();
@@ -369,4 +340,33 @@ pub fn hydrate(
         path: path.to_path_buf(),
         requested,
     })
+}
+
+#[cfg(test)]
+mod stage_dir_tests {
+    use super::*;
+
+    /// Two stage directories never share a name, are owner-only, and a name that is
+    /// created owner-only (the old `create_dir_all` path gave the umask default).
+    #[test]
+    fn stage_dirs_are_fresh_private_and_exclusive() {
+        let root = std::env::temp_dir().join(format!("narwhal-stage-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir(&root).unwrap();
+        let a = stage_dir_in(&root).unwrap();
+        let b = stage_dir_in(&root).unwrap();
+        assert_ne!(a, b);
+        let name = a.file_name().unwrap().to_string_lossy().into_owned();
+        let suffix = name.rsplit('-').next().unwrap();
+        assert_eq!(suffix.len(), 16, "{name}");
+        // Not a counter: a sequential name would start with a run of zeros.
+        assert!(!suffix.starts_with("000000"), "{name}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&a).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700);
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }

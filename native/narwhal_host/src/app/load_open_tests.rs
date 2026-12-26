@@ -43,9 +43,12 @@ fn stage_files(dir: &Path) -> usize {
         .unwrap_or(0)
 }
 
+/// One object's [`fingerprint`]: id, class, geometry bytes, master SHA-256.
+type Print = (hd::Id, String, Vec<u8>, Option<[u8; 32]>);
+
 /// What a loaded document is, exactly: per object, id, openNURBS class, the stored
 /// geometry bytes, and the master's SHA-256 where there is one.
-fn fingerprint(d: &hd::Document) -> Vec<(hd::Id, String, Vec<u8>, Option<[u8; 32]>)> {
+fn fingerprint(d: &hd::Document) -> Vec<Print> {
     d.object_ids()
         .iter()
         .map(|&id| {

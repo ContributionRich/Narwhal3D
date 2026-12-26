@@ -86,7 +86,7 @@ pub fn plane_point(camera: &Camera, x: f64, y: f64) -> Option<P3> {
 /// distance along it.
 pub fn ray_axis_point(o: P3, d: P3, origin: P3, dir: P3) -> Option<P3> {
     let len = dot(dir, dir).sqrt();
-    if !(len > 1e-15) {
+    if len.is_nan() || len <= 1e-15 {
         return None;
     }
     let u = dir.map(|v| v / len);
@@ -104,7 +104,7 @@ pub fn ray_axis_point(o: P3, d: P3, origin: P3, dir: P3) -> Option<P3> {
 /// `p` moved to the nearest multiple of `spacing` along the axis (`_grid_snap_axis_point`).
 pub fn grid_along_axis(p: P3, origin: P3, dir: P3, spacing: f64) -> P3 {
     let len = dot(dir, dir).sqrt();
-    if !(len > 1e-15) {
+    if len.is_nan() || len <= 1e-15 {
         return p;
     }
     let u = dir.map(|v| v / len);

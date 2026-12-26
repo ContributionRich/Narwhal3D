@@ -292,6 +292,8 @@ pub(super) fn flipped(g: &Geometry) -> Result<(Geometry, &'static str), String> 
 /// [`flipped`]; `check: false` skips the recipe replay that refuses a closed solid (the
 /// session's recommit: every object in it was checked when it was clicked).
 fn flip(g: &Geometry, check: bool) -> Result<(Geometry, &'static str), String> {
+    #[cfg(not(feature = "exact"))]
+    let _ = check; // without OCCT nothing replays
     match g {
         Geometry::Curve(c) => Ok((Geometry::Curve(crate::authority::reversed(c)), "reversed")),
         Geometry::Brep { faces, edges } if crate::authority::surface_object(faces, edges) => {

@@ -1,11 +1,8 @@
 //! Executable Properties acceptance through the actual host, without a window.
 use super::*;
-use crate::{
-    app::tests::{last, typed},
-    document::Document,
-    render::Mode,
-    Scene,
-};
+#[cfg(feature = "exact")]
+use crate::app::tests::last;
+use crate::{app::tests::typed, document::Document, render::Mode, Scene};
 
 fn host(tag: &str) -> (App, std::path::PathBuf) {
     let dir = std::env::temp_dir().join(format!("nw-properties-{tag}-{}", std::process::id()));

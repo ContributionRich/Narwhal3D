@@ -212,6 +212,8 @@ impl App {
 
     /// Starts a heavy exact effect on a worker (a live session); any other effect, or
     /// one refused before any OCCT work, is handed back to run synchronously.
+    /// (The large `Err` is the very effect handed back; it moves once.)
+    #[allow(clippy::result_large_err)]
     pub(super) fn start_exact_job(&mut self, effect: Effect) -> Result<Changed, Effect> {
         if !self.background_exact
             || self.exact_job.is_some()

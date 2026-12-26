@@ -1182,9 +1182,12 @@ mod tests {
     /// Today's app's binding for a 2x2x2 degree-1 cage around the line (0,0,0)-(4,2,1),
     /// made by `cage.make_cage` (rest: `CommonObject.Encode()`, archive3dm 60). The
     /// captive id is replaced by the native line's.
+    #[cfg_attr(not(feature = "exact"), allow(dead_code))]
     const TODAY_BINDING: &str = r#"{"origin": [0.0, 0.0, 0.0], "axes": [[4.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 1.0]], "degrees": [1, 1, 1], "counts": [2, 2, 2], "captives": [{"id": "4bc1d78e-c179-4943-bca2-cb6aa243dbab", "rest": {"version": 10000, "archive3dm": 60, "opennurbs": -1869833980, "data": "+n8CAM4AAAAAAAAA+/8CABQAAAAAAAAA3dTXTkfp0xG/5QAQgwEi8BDyeHD8/wIAlgAAAAAAAAARAwAAAAAAAAACAAAAAgAAAAAAAAAAAAAAAAAAAAAA8D8AAAAAAAAAAAAAAAAAAAAAAAAAAAAA8L8AAAAAAAAAAAAAAAAAAAAAAgAAAAAAAAAAAAAAAAAAAAAA8D8CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEEAAAAAAAAAAQAAAAAAAAPA/AF1lvlH/fwKAAAAAAAAAAAA="}}]}"#;
+    #[cfg_attr(not(feature = "exact"), allow(dead_code))]
     const TODAY_ID: &str = "4bc1d78e-c179-4943-bca2-cb6aa243dbab";
 
+    #[cfg_attr(not(feature = "exact"), allow(dead_code))]
     fn cage_text(a: &App, name: &str) -> String {
         let o = a
             .scene
@@ -1203,6 +1206,7 @@ mod tests {
     }
 
     /// A 2x2x2 degree-1 cage around the line (0,0,0)-(4,2,1): (line, cage name, cage id).
+    #[cfg_attr(not(feature = "exact"), allow(dead_code))]
     fn line_cage(a: &mut App) -> (String, String, [u8; 16]) {
         typed(a, "Line\nw0,0,0\nw4,2,1\n");
         let line = a.scene.doc.objects.last().unwrap().id_string();
@@ -1215,6 +1219,7 @@ mod tests {
         (line, cage.id_string(), cage.id)
     }
 
+    #[cfg_attr(not(feature = "exact"), allow(dead_code))]
     fn scale_all_x2(a: &mut App, cage_id: [u8; 16]) {
         let mut m = crate::geom::translation([0.0; 3]);
         m[0] = 2.0;

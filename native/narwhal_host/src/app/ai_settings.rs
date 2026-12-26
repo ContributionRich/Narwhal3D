@@ -384,7 +384,7 @@ mod tests {
         assert_eq!(head[0], 0x16, "TLS handshake record, got {head:?}");
         assert!(!e.contains("not available"), "{e}");
         // The bundled root set is not empty (no host CA store is consulted).
-        assert!(tls_config().crypto_provider().cipher_suites.len() > 0);
+        assert!(!tls_config().crypto_provider().cipher_suites.is_empty());
         assert!(webpki_roots::TLS_SERVER_ROOTS.len() > 100);
     }
 

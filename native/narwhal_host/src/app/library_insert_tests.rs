@@ -44,13 +44,6 @@ fn listed(a: &mut App, file: &std::path::Path) {
 const PLANE: [[f64; 3]; 4] = [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 const AT: [f64; 3] = [12.5, 4.0, 0.0];
 
-fn last_object(a: &App) -> hd::Object {
-    let doc = &a.history.authority.as_ref().unwrap().doc;
-    doc.object(*doc.object_ids().last().unwrap())
-        .unwrap()
-        .clone()
-}
-
 fn wait_inserted(a: &mut App) {
     let t = std::time::Instant::now();
     while a.library_inserting() {

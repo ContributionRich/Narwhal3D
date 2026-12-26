@@ -533,9 +533,7 @@ impl App {
             .as_ref()
             .and_then(|a| a.doc.redo_name().map(str::to_string));
         let before: Vec<_> = self.scene.views.iter().map(|v| v.camera.cplane).collect();
-        let msg = if next.as_deref() != Some("CPlane") {
-            "CPlane: nothing to Redo for this viewport"
-        } else if !self.history.redo(&mut self.scene.doc) {
+        let msg = if next.as_deref() != Some("CPlane") || !self.history.redo(&mut self.scene.doc) {
             "CPlane: nothing to Redo for this viewport"
         } else {
             self.sync_history_cplanes();

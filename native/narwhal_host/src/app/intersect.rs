@@ -647,6 +647,13 @@ impl App {
     }
 }
 
+/// An exact shape as the `native_master` recipe the section functions read.
+pub(super) fn native_master_recipe(bytes: &[u8]) -> Value {
+    use base64::Engine as _;
+    let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+    serde_json::json!({"kind": "native_master", "data": data})
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::tests::{app, typed};
@@ -1154,11 +1161,4 @@ mod tests {
         assert!(t.contains("nothing was created"), "{t}");
         assert_eq!(a.scene.doc.objects.len(), 2, "the refusal created nothing");
     }
-}
-
-/// An exact shape as the `native_master` recipe the section functions read.
-pub(super) fn native_master_recipe(bytes: &[u8]) -> Value {
-    use base64::Engine as _;
-    let data = base64::engine::general_purpose::STANDARD.encode(bytes);
-    serde_json::json!({"kind": "native_master", "data": data})
 }

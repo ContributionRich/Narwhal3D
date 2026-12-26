@@ -657,6 +657,7 @@ thread_local! {
     static BOOLEANS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+#[cfg_attr(not(feature = "exact"), allow(dead_code))]
 fn count_tessellation() {
     TESSELLATIONS.with(|c| c.set(c.get() + 1));
 }

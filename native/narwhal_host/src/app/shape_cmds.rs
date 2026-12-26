@@ -951,6 +951,72 @@ fn hole_result(
 }
 
 #[cfg(test)]
+#[cfg_attr(not(feature = "exact"), allow(dead_code))]
+impl App {
+    pub(super) fn pick_object_named_for_test(&self, name: &str) -> u32 {
+        self.scene
+            .doc
+            .objects
+            .iter()
+            .position(|o| o.id_string() == name)
+            .unwrap() as u32
+    }
+
+    /// The solid-pick step as a click on object `k` would feed it.
+    pub(super) fn shapec_pick_for_test(&mut self, k: u32) {
+        let id = self.scene.doc.objects[k as usize].id_string();
+        let r = self.shapec.as_mut().expect("running");
+        assert_eq!(r.stage, Stage::Solid);
+        r.solid = Some(id);
+        r.stage = Stage::Depth;
+        self.shapec_ask();
+    }
+}
+
+impl Running {
+    /// RoundHole: the solid the next hole drills.
+    pub(super) fn solid_name(&self) -> Option<String> {
+        self.solid.clone()
+    }
+}
+
+impl App {
+    /// RoundHole drilled `prev` into `next`.
+    pub(super) fn shapec_drilled(&mut self, prev: String, next: String) {
+        if let Some(r) = self.shapec.as_mut() {
+            r.drilled.push(prev);
+            r.solid = Some(next);
+        }
+    }
+
+    /// RoundHole's last drilled solid's previous name, taken off its list.
+    pub(super) fn shapec_undrill(&mut self) -> Option<String> {
+        self.shapec.as_mut()?.drilled.pop()
+    }
+
+    pub(super) fn shapec_set_solid(&mut self, name: String) {
+        if let Some(r) = self.shapec.as_mut() {
+            r.solid = Some(name);
+        }
+    }
+
+    /// Asks the running step's prompt again.
+    pub(super) fn shapec_reask(&mut self) {
+        self.shapec_ask();
+    }
+}
+
+impl App {
+    /// SimplifyCrv on `names`, ending the command.
+    fn shapec_simplify(&mut self, names: Vec<String>) -> Changed {
+        match self.simplify_curves(&names) {
+            Ok((msg, changed)) => self.shapec_end(msg, changed),
+            Err(e) => self.shapec_end(format!("SimplifyCrv: {e}"), false),
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::super::tests::{app, typed};
     use super::*;
@@ -1276,70 +1342,5 @@ mod tests {
         typed(&mut a, "\n");
         assert!(last(&a).contains("misses"), "{}", last(&a));
         assert!(a.shapec_object(&b).is_some());
-    }
-}
-
-#[cfg(test)]
-impl App {
-    pub(super) fn pick_object_named_for_test(&self, name: &str) -> u32 {
-        self.scene
-            .doc
-            .objects
-            .iter()
-            .position(|o| o.id_string() == name)
-            .unwrap() as u32
-    }
-
-    /// The solid-pick step as a click on object `k` would feed it.
-    pub(super) fn shapec_pick_for_test(&mut self, k: u32) {
-        let id = self.scene.doc.objects[k as usize].id_string();
-        let r = self.shapec.as_mut().expect("running");
-        assert_eq!(r.stage, Stage::Solid);
-        r.solid = Some(id);
-        r.stage = Stage::Depth;
-        self.shapec_ask();
-    }
-}
-
-impl Running {
-    /// RoundHole: the solid the next hole drills.
-    pub(super) fn solid_name(&self) -> Option<String> {
-        self.solid.clone()
-    }
-}
-
-impl App {
-    /// RoundHole drilled `prev` into `next`.
-    pub(super) fn shapec_drilled(&mut self, prev: String, next: String) {
-        if let Some(r) = self.shapec.as_mut() {
-            r.drilled.push(prev);
-            r.solid = Some(next);
-        }
-    }
-
-    /// RoundHole's last drilled solid's previous name, taken off its list.
-    pub(super) fn shapec_undrill(&mut self) -> Option<String> {
-        self.shapec.as_mut()?.drilled.pop()
-    }
-
-    pub(super) fn shapec_set_solid(&mut self, name: String) {
-        if let Some(r) = self.shapec.as_mut() {
-            r.solid = Some(name);
-        }
-    }
-
-    /// Asks the running step's prompt again.
-    pub(super) fn shapec_reask(&mut self) {
-        self.shapec_ask();
-    }
-}
-
-impl App {
-    /// SimplifyCrv on `names`, ending the command.
-    fn shapec_simplify(&mut self, names: Vec<String>) -> Changed {
-        match self.simplify_curves(&names) {
-            Ok((msg, changed)) => self.shapec_end(msg, changed),
-            Err(e) => self.shapec_end(format!("SimplifyCrv: {e}"), false),
-        }
     }
 }

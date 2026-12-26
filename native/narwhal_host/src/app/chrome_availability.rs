@@ -98,8 +98,8 @@ fn has_handler(a: &App, key: &str, out: &Outcome) -> bool {
         let k = key.to_ascii_lowercase();
         let own = |n: &&str| n.eq_ignore_ascii_case(&k);
         if a.runner.catalog().get(&k).is_some()
-            || super::HOST_CHROME_KEYS.iter().any(|n| own(n))
-            || super::HOST_RUN_COMMANDS.iter().any(|n| own(n))
+            || super::HOST_CHROME_KEYS.iter().any(&own)
+            || super::HOST_RUN_COMMANDS.iter().any(own)
         {
             return false;
         }

@@ -136,7 +136,33 @@ fn owner_index_identifiers_are_code_only() {
 fn syntactic_provenance() {
     let r = root();
     let c = config();
-    for (path,subject) in [("native/ui_core/src/transcript_ffi.rs","struct Snapshot { subject: u64, }\nfn reply(handle: u64, subject: &Transcript) -> Reply {}\nfn f() {let x=Snapshot {subject: handle,};}")]{let blob=subject.replace("subject",if path.starts_with("narwhal"){"Owner"}else{"owner"}).into_bytes();assert!(audit_entries(&r,&one(path,&blob),false,&c).is_empty());assert_eq!(code_provenance_scan(&r,path,&blob).len(),blob.len());assert!(!audit_entries(&r,&one(if path.ends_with(".py"){"other.py"}else{"other.rs"},&blob),false,&c).is_empty());}
+    let (path,subject) = ("native/ui_core/src/transcript_ffi.rs","struct Snapshot { subject: u64, }\nfn reply(handle: u64, subject: &Transcript) -> Reply {}\nfn f() {let x=Snapshot {subject: handle,};}");
+    let blob = subject
+        .replace(
+            "subject",
+            if path.starts_with("narwhal") {
+                "Owner"
+            } else {
+                "owner"
+            },
+        )
+        .into_bytes();
+    assert!(audit_entries(&r, &one(path, &blob), false, &c).is_empty());
+    assert_eq!(code_provenance_scan(&r, path, &blob).len(), blob.len());
+    assert!(!audit_entries(
+        &r,
+        &one(
+            if path.ends_with(".py") {
+                "other.py"
+            } else {
+                "other.rs"
+            },
+            &blob
+        ),
+        false,
+        &c
+    )
+    .is_empty());
 }
 #[test]
 fn provenance_is_not_whole_file_exemption() {
