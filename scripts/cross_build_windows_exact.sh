@@ -124,7 +124,9 @@ if command -v wine >/dev/null; then
     export XDG_RUNTIME_DIR=$WORK/xdg-runtime
     mkdir -p -m 700 "$XDG_RUNTIME_DIR"
   fi
-  wineboot -i >/dev/null 2>&1 || true
+  # wineboot is not a separate command in the pinned container: run it through wine,
+  # or a fresh prefix initialises during --build-features and that first run prints nothing
+  wine wineboot -i >/dev/null 2>&1 || true
   features=$(timeout 300 wine "$DIST/narwhal-host.exe" --build-features | tr -d "\r")
   echo "build features: $features"
   [[ $features == *exact* && $features == *dialogs* ]] || { echo "error: features marker lacks exact,dialogs" >&2; exit 1; }
