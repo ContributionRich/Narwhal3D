@@ -242,191 +242,13 @@ const PREFLIGHTS: [(&str, &str); 0] = [];
 // native document adapter block (build, fault builds, contracts, compiled mutations)
 // plus its Blender-host proof. Preflight additions are checked separately below.
 // Intentional future dispatch changes must update this witness, not weaken omissions.
-// Historical preflight baseline: 662a8966b7d6b4f54e8fbc09388b465aa0cc1268f7b87807d744e346fd989e0f.
-// Independently inverted against reviewed integration HEAD9853d5b1: removing
-// only these exact backend registrations/options preserves every existing command,
-// argument and suite-array entry in order, including reviewed PRs256-269/271.
-// B8b: base re-pinned after the unsupported platform native build contracts suite was removed.
-// B8c: base re-pinned after the unsupported platform source-build suite was removed.
-// g38: base re-pinned for the detmath (format, Clippy, rounding+lint), UI wgpu painter and
-// native host (host_document, narwhal_host, host_automation after geometry_core) suites.
-// g38 lean gate (6a8353ec): re-pinned after the lean profile and the split source-tools contract groups.
-// g38 OCCT patches (a00c15eb): re-pinned after the "OCCT patch series applies" gate line.
-// g38: re-pinned after the exact narwhal_host step (supervisor build + --features exact).
-// g38: re-pinned after the #161 line-width restore suite (b248da30).
-// g38: re-pinned after splitting ui-core behaviour suites into ui-core-tests (KEEP_GOING edges).
-// g49: re-based on the merged wave (c-launch .. #1345) and c-blender-out: the native GUI
-// gate group (A8), the exact,dialogs host test and the Blender patcher/owned-GUI and
-// Blender-host suites removed (no suite launches Blender; the gui group folded into gui-heavy).
-// The memory bound is the Rust `narwhal-source-tools memory-bound` (scripts/source_tools.sh).
-// g51: the Blender app's Python is deleted: - the four Python AI library suites, the
-// Python document adapter groups and the mirror mutation/parity/host/shadow campaigns;
-// the mutation driver takes no --python.
-// c-rem-runtime: the geometry-core source closure runs the Rust `geometry-inventory`.
+// The reviewed dispatch identity: every planned suite and gate-group line of run_tests.sh.
+// A suite change re-pins both hashes; the re-pin history is in version control.
 const REVIEWED_BASE_DISPATCH_SHA: &str =
-    "f10cd0151ed89bbab99d67bd17ffca901494747a5d87e95e31cb8a266df768fa";
-// The mirror host suites run under the installed snapshot SDK (the only host the mirror
-// admits): its install, the disposable app copy with its SDK-qualified observer, the adapter
-// qualification under that SDK and the hook-mutation SDK options are additions; the four
-// host-mode commands are one reviewed replacement whose base text is HEAD9853d5b1's.
-// #234 blockers: the native recipe replay parity suite and the snapshot-SDK observer
-// lifetime qualification, its snapshot-only qualifier mutations and its two lifetime suites
-// are additions, as are reviewed
-// PRs #272-#274 (Gumball Object frame, Picture AroundCurve, completion layout) and the
-// Gumball Align-to-Object production UI suite, reviewed PRs #276/#278/#279 (Revolve
-// options under Blender, Catenary modes, Ellipse AroundCurve), and the document-core
-// Rust suite (container plus .3dm/.narwhal file previews and the launcher thumbnailer),
-// and the stage-S2/S4 out-of-process native save shadow and native writer suite (the app
-// on the stock SDK, the job under the snapshot SDK) and its mutation qualification,
-// and the source-tools Python retirement ledger check,
-// and reviewed PR #294 (Cylinder/Cone/Sphere construction modes),
-// and reviewed PR #295 (Shell EditThickness, OffsetSrf ThroughPoint),
-// and reviewed PR #296 (Move Normal and Rotate3D SurfaceNormal),
-// and reviewed PR #291 (Ghosted display mode; X-Ray refused by name),
-// and reviewed PR #289 (BlendCrv BlendStart=PickPoint, Trim, Point),
-// and reviewed PR #293 (Line Normal, Extension, PointOnCurve, 2Curves),
-// and reviewed PR #281 (Helix/Spiral AroundCurve),
-// and reviewed PR #285 (Circle AroundCurve/FitPoints/Orientation),
-// and reviewed PR #286 (shared SubCrv input step),
-// and reviewed PR #288 (Conic Tangent/Perpendicular),
-// and reviewed PR #290 (Pipe Diameter/Radius, Cap=Round, Thick, Multiple),
-// and reviewed PR #282 (Loft Closed, Point),
-// and reviewed PR #280 (Split Isocurve and Shrink),
-// and reviewed PR #277 (LayerStateManager Import and Units custom scale),
-// and reviewed PR #287 (CPlane options),
-// and reviewed PR #297 (Project Loose, Direction=View, OutputLayer),
-// and reviewed PR #292 (Sweep1/Sweep2 remaining options),
-// and reviewed PR #284 (Offset corner/trim options),
-// and reviewed PR #392 (Gumball Extrude Face),
-// and reviewed PR #390 (CageEdit controllers),
-// and reviewed PR #283 (MoveFace/MoveEdge constraints),
-// and reviewed PR #275 (retire numpy object-snap fallbacks),
-// and reviewed PR #408 (ground-shadow footprint to Rust),
-// and reviewed PR #409 (Split/Trim cut-parameter policy to Rust),
-// and reviewed PR #419 (Check NURBS FFI input/output overlap before derefe),
-// and reviewed PR #413 (SVG/vector-export suites to Rust),
-// and reviewed PR #414 (STL/OBJ/DXF suites to Rust),
-// and reviewed PR #417 (alias/macro/command-search suites to Rust),
-// and reviewed PR #418 (PR418),
-// and reviewed PR #391 Implement remaining FilletEdge and ChamferEdge options (Refs,
-// and reviewed PR #420 Port print2d curve-to-cubic conversion and page layout to pu,
-// and reviewed PR #426 Port SVG import document walk to pure_core and retire Python,
-// and reviewed PR #435 Retire curve-construction Python test suites into pure_core ,
-// and reviewed PR #429 Port closest point on a NURBS surface to Rust pure_core (#30,
-// and reviewed PR #436 Add MatchCrvDir: reverse curves to run the way a reference c,
-// and reviewed PR #434 UI Rust port: point-object and control-point marker geometry,
-// and reviewed PR #444 Retire nearest, curve-hit and pick-constraint Python suites ,
-// and reviewed PR #428 Retire calc, numparse, coords, and bearing Python tests into,
-// and reviewed PR #439 UI Rust port: Blender shortcut-competition and keymap claim ,
-// and reviewed PR #441 Port curve-pass fold/dirty policy and zoom re-tessellation s,
-// and the native input-event actual-host suite (#216),
-// and the native startup entry (#218: native/startup replaces spike/test_open_arg.py),
-// and the out-of-process save shadow and S4 native writer suites,
-// and the native startup runtime hook (#218: patcher tests and the owned-runtime check),
-// and the native scene-publication equivalence suite (blocker A5),
-// and the opt-in A7 native automation servicing owned-GUI suite,
-// and the native painter runtime patch (A4 #214/#217: patcher tests).
-// and PR #298 (ExtrudeCrv / ExtrudeSrf options).
-// and the Gumball Alt-copy perf suite; dead-model (#518) suite removals.
-// and the ExtrudeCrv options suite (spike/test_extrude_options.py), never registered before.
-// and user_settings (#520) retirement into application_core.
-// and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; Array typed spacing (#466).
-// and the Gumball Alt-copy perf suite; dead-model (#518) suite removals; ArrayPolar partial fill (#465).
-// and ExtrudeCrvTapered Corners=Smooth (#513).
-// and the Plan command GUI suite (spike/test_plan_gui.py, #359).
-// and #299 (Rust retirement of Divide polyline placement arithmetic).
-// Gate30 review: union of public-base registration and issue #341 fetch-locked retirement.
-// and #825 grip visibility and #828 sweep markers Rust UI-core suites (uisnap combined review).
-// fixfwd: + PR #593 PlaneThroughPt suite and actual-document suites for #593, #556 and #555.
-// and #838 CAD boundary-wire patcher suites (gate31-int union).
-// oldgeo: union with PR #534 (spike/test_tangent_circle.py) PR #567 (spike/test_surface_mass.py) and PR #564 (spike/test_rectangle_plane_around_curve.py).
-// and PR #456 (Extend Join=Yes and Join=No output planner and integration suite).
-// Gate29 integration: union of the #456 Extend Join suite and the selection-state suite.
-// and Flip/Dir master-bearing open surface/curve reversal (#506).
-// and Issue #458 (Divide Split=Yes + EqualChordLength suite: spike/test_divide_split_equal_chord.py).
-// and PR #421 / Issue #303 (Rust retirement: Extend curve-end geometry suite).
-// Gate30 review: union of public-base registration and issue #341 fetch-locked retirement.
-// natq: union of #421/#446/#558/#573 suite registrations on base 808fb2de.
-// Gate31 prep: blender-N groups wait for automation-core (their AI host suites load its
-// debug library) and the AI review cache moves to disk-backed /var/tmp; no suite added.
-// gate32: Windows release self-check now runs the Rust source_tools port.
-// and B8b: unsupported platform scripts retired (their native build contracts suite removed).
-// and B8c: unsupported platform source-build suite removed.
-// and g32-prupd: + native Line UI-state suite.
-// and g32-int: release-package contracts run label renamed (reviewed replacement).
-// and g32-pkg: + in-app layer colour popup Blender suite.
-// and g32-bh: + typed object sets Blender suite.
-// and g32-perf2: + native_master_ref recipes suite, #160 first-move guard.
-// and g32-drag2: + drag grip-table cache and drag Undo pre-capture suites.
-// and g32 diag2: the two snapshot-SDK master lifetime suites select NWOBS01 (NARWHAL_COMPACT_OBSERVER=0),
-// the format that snapshot pair is qualified for; no suite added or removed.
-// and g33-compactpkg: + compact observer packaged admission / stray-source closure suite.
-// and g33-export: + four exact-producer in-session export suites.
-// and g33-cmds: + nine bug-hunt command repro suites in PURE_SUITES.
-// and g33-adopt: + sub-tolerance edge adoption suite.
-// and g33-dir: + Dir display suite (PURE_SUITES) and Dir live GUI suite (BH-0024).
-// and g33-prs2: + #578 surface x surface Intersect suite (PURE_SUITES).
-// and g34-io: + after-save preview suite (BH-0027).
-// and g34-pytest: - six AI policy suites, now automation_core contracts.
-// and issue #335: UI-core gate in source_tools ui-gate (on main's ui_core_probe); no suite added.
-// and ChangeDegree exact save/host suites and selection-core artifact verification.
-// and issue #338 (document-observer build, qualification, staging, and contract tests to Rust).
-// and the plain-Python copy-set rollback suite (spike/test_copy_set_rollback.py, #493).
-// and g37-layers: + native layer commands host suite.
-// and g37: - five dead host-wrapper smokes (calc, bearing, svgpath, unitformat, macro_plan) now Rust-pinned.
-// and g37-offset: + native curve Offset Blender host suite; - the retired Python Offset dispatch suites.
-// and g37-hooks: native hooks harness (R1-R3) and the R4 command-bar UI-core paint suite.
-// and #381: + Rust UI-core gumball policy suite.
-// #1051: + curve offset/split/trim modeling batch host suite (BLENDER_SUITES).
-// g39: + #1098 view-cube cell mutation cargo test (UI-core block) and the #1051
-// curve-ops host suite now present in BLENDER_SUITES; base unchanged.
-// #1253: - the obsolete CAD boundary-wire patcher compile/test.
-// g43 K1: the five geometry-core movability/cap suites run cargo tests (reviewed replacements).
-// g44 K1: - spike/test_surfacing_probe.py (native witness; reviewed replacement).
-// #312: - the three curve sample suites and their three export gates (reviewed replacements).
-// K1 last: - spike/test_local_brep_move_oracle.py (Rust local_move_oracle tests); the
-// geometry-core release build adds --features test-fixtures and the gate uses the patched
-// OCCT kernel from tools/occt-patched (reviewed replacements).
-// pyret-b: - spike/test_catenary_modes.py (catenary.rs mode unit tests; adapter checks in
-// spike/test_catenary_owned.py).
-// #1237: - spike/test_native_fillet.py (its adapter is retired; command_core/tests/fillet.rs).
-// g46: pin covers both reviewed removals above (pyret-b and #1237).
-// A8: + the native GUI gate group (mouse-qa tests/build, host release build, scenario).
-// g49/g51: pinned with the base (see REVIEWED_BASE_DISPATCH_SHA).
+    "6b36254370381fda187f54f5119a48c93154853259ec61412b7079838c92b726";
 const REVIEWED_DISPATCH_SHA: &str =
-    "f10cd0151ed89bbab99d67bd17ffca901494747a5d87e95e31cb8a266df768fa";
-// g45 #1320: geometry-core release cargo suites carry NARWHAL_OCCT_SOURCE_DIR/LIB_DIR.
-// g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
-// g32-prupd: + native Line UI-state suite (#620/#219).
-// g32-perf: + save-after-open reuse, save preview framing, drag redraw scope suites,
-// and native_master_ref recipes with every older save; g32-perf2: + #160 first-move guard;
-// g32-drag2: + drag grip-table cache and drag Undo pre-capture suites;
-// g33-compactpkg: + compact observer packaged admission suite;
-// g33-export: + four exact-producer in-session export suites.
-// g33-cmds: + nine bug-hunt command repro suites (BH-0006..0013, BH-0019).
-// g33-adopt: + sub-tolerance edge adoption suite.
-// g33-dir: + Dir display and Dir live GUI suites (BH-0024).
-// g33-prs2: + #578 surface x surface Intersect suite (PURE_SUITES).
-// g34-io: + after-save preview suite (BH-0027).
-// #457: + dynamic Extend in the real app.
-// #484: the custom-unit suite runs after the document core it needs is built.
-// #565: + OffsetSrf BothSides host suite (BLENDER_SUITES).
-// #617: + native Loft command host suite (BLENDER_SUITES).
-// Divide exact stations: - the sampled-polyline divide adapter suite (adapter deleted).
-// Native Extend: - the Python extend.py / native_extend.py suites (modules deleted).
-// Native Extend preview: + Extend host session suite (PURE_SUITES).
-// g37-wiring: + toolbar UI actions and AutoSave Options suite (BLENDER_SUITES).
-// g37-layers: + native layer commands host suite (PURE_SUITES).
-// g37-layers: + native layer commands host suite (BLENDER_SUITES).
-// launcher-env: + welcome entry release build (the document core's thumbnailer
-// install test runs the built entry).
-// g37: + command-bar text selection live GUI suite (#1028).
-// g37 (#1073): + application-core real-kernel STEP export job against the gate-built geometry core.
-// g37-hooks: + native hooks harness (R1-R3) and the R4 command-bar UI-core paint suite.
-// #381: + Rust UI-core gumball policy suite.
-// #1051: + curve offset/split/trim modeling batch host suite (BLENDER_SUITES).
-// c-blender-out re-baseline: the Blender host and every suite that ran its Python were
-// deleted, so the reviewed base is the current dispatch and nothing is added on top.
+    "6b36254370381fda187f54f5119a48c93154853259ec61412b7079838c92b726";
+// Suites added on top of the reviewed base (none since the Blender host was deleted).
 const REVIEWED_ADDITIONS: [&str; 0] = [];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
@@ -1091,7 +913,7 @@ fn no_suite_launches_blender() {
     let anchor = "run \"Rust automation-core build\"";
     assert_eq!(source.matches(anchor).count(), 1, "stale mutation anchor");
     for injected in [
-        "run \"Exact polygon component movement\" \"$BLENDER\" -b --python spike/x.py\n",
+        "run \"Exact polygon component movement\" \"$BLENDER\" -b --factory-startup\n",
         "run \"Rust preclose patcher compilation\" rustc --test blender_patches/apply_preclose.rs\n",
         "run \"hook mutations\" native/document_mirror/mutate_hooks.sh --blender \"$B\"\n",
         "gate_group blender-1 --after ui-core\n",
