@@ -225,6 +225,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("Sphere", "Draw a sphere. Center then radius."),
     ("Spiral", "Draw a variable-radius spiral NURBS curve."),
     ("Split", "Split curves or single surfaces with cutting curves, curve points, or surface isocurves."),
+    ("SplitDisjointMesh", "Turn each unconnected piece of the selected meshes into its own mesh."),
     ("SrfPt", "Create a surface from 3 or 4 corner points."),
     ("Sweep1", "Sweep cross-section curves along one rail into a smooth surface."),
     ("Sweep2", "Sweep a cross-section curve along two rails into a smooth surface."),

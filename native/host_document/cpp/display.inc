@@ -368,6 +368,134 @@ extern "C" uint8_t* nhd_testing_cylinder(double radius, double height, double t0
     return r;
 }
 
+// The mesh cut into `pieces` meshes, `piece[i]` naming the one face i goes to: the archives as u32
+// count and a blob each. Faces and vertices keep their order; vertices no face uses are left out.
+// Normals, colours, texture data, mapping and user text go along. An n-gon goes with its faces;
+// one with faces in several pieces is dropped, its faces stay.
+extern "C" uint8_t* nhd_mesh_pieces_v1(const uint8_t* bytes, size_t n, const uint32_t* piece, size_t faces,
+                                       uint32_t pieces, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto m = typed_from<ON_Mesh>(Bytes(bytes, bytes + n), "mesh");
+        const int fc = m->FaceCount(), vc = m->VertexCount();
+        if (faces != static_cast<size_t>(fc)) throw std::runtime_error("one piece per mesh face is needed");
+        std::vector<uint32_t> owner(static_cast<size_t>(vc), ON_UNSET_UINT_INDEX);
+        for (int i = 0; i < fc; ++i) {
+            const ON_MeshFace& f = m->m_F[i];
+            if (!f.IsValid(vc)) throw std::runtime_error("the mesh has an invalid face");
+            if (piece[i] >= pieces) throw std::runtime_error("a face names a missing piece");
+            for (int v : f.vi) {
+                if (owner[v] != ON_UNSET_UINT_INDEX && owner[v] != piece[i])
+                    throw std::runtime_error("two pieces share a vertex");
+                owner[v] = piece[i];
+            }
+        }
+        // Everything a mesh holds besides its vertices and faces.
+        ON_Mesh empty(*m);
+        empty.DestroyTopology();
+        empty.DestroyRuntimeCache();
+        empty.RemoveAllNgons();
+        empty.m_V.SetCount(0); empty.m_dV.SetCount(0); empty.m_F.SetCount(0); empty.m_FN.SetCount(0);
+        empty.m_N.SetCount(0); empty.m_T.SetCount(0); empty.m_S.SetCount(0); empty.m_K.SetCount(0);
+        empty.m_C.SetCount(0); empty.m_H.SetCount(0); empty.m_hidden_count = 0;
+        for (int i = 0; i < empty.m_TC.Count(); ++i) empty.m_TC[i].m_T.SetCount(0);
+        std::vector<std::unique_ptr<ON_Mesh>> parts;
+        for (uint32_t i = 0; i < pieces; ++i) parts.emplace_back(new ON_Mesh(empty));
+
+        std::vector<int> vertex(static_cast<size_t>(vc), -1), face(static_cast<size_t>(fc), -1), used(pieces, 0);
+        for (int v = 0; v < vc; ++v) if (owner[v] != ON_UNSET_UINT_INDEX) vertex[v] = used[owner[v]]++;
+        // One value per vertex, or none at all.
+        const auto spread = [&](const auto& from, const auto& into) {
+            if (from.Count() != vc) return;
+            for (int v = 0; v < vc; ++v) if (vertex[v] >= 0) into(*parts[owner[v]]).Append(from[v]);
+        };
+        spread(m->m_V, [](ON_Mesh& p) -> auto& { return p.m_V; });
+        spread(m->m_dV, [](ON_Mesh& p) -> auto& { return p.m_dV; });
+        spread(m->m_N, [](ON_Mesh& p) -> auto& { return p.m_N; });
+        spread(m->m_T, [](ON_Mesh& p) -> auto& { return p.m_T; });
+        spread(m->m_S, [](ON_Mesh& p) -> auto& { return p.m_S; });
+        spread(m->m_K, [](ON_Mesh& p) -> auto& { return p.m_K; });
+        spread(m->m_C, [](ON_Mesh& p) -> auto& { return p.m_C; });
+        for (int i = 0; i < m->m_TC.Count(); ++i)
+            spread(m->m_TC[i].m_T, [i](ON_Mesh& p) -> auto& { return p.m_TC[i].m_T; });
+        if (m->m_H.Count() == vc) for (int v = 0; v < vc; ++v) if (vertex[v] >= 0) {
+            ON_Mesh& p = *parts[owner[v]];
+            p.m_H.Append(m->m_H[v]);
+            if (m->m_H[v]) ++p.m_hidden_count;
+        }
+        for (int i = 0; i < fc; ++i) {
+            ON_Mesh& p = *parts[piece[i]];
+            ON_MeshFace f = m->m_F[i];
+            for (int& v : f.vi) v = vertex[v];
+            face[i] = p.m_F.Count();
+            p.m_F.Append(f);
+        }
+        for (unsigned int g = 0; g < m->NgonUnsignedCount(); ++g) {
+            const ON_MeshNgon* old = m->Ngon(g);
+            if (!old || old->m_Fcount == 0) continue;
+            std::vector<unsigned int> outline(old->m_vi, old->m_vi + old->m_Vcount);
+            std::vector<unsigned int> members(old->m_fi, old->m_fi + old->m_Fcount);
+            const uint32_t to = members[0] < faces ? piece[members[0]] : pieces;
+            bool whole = to < pieces;
+            for (unsigned int& f : members) {
+                whole = whole && f < faces && piece[f] == to;
+                if (whole) f = static_cast<unsigned int>(face[f]);
+            }
+            for (unsigned int& v : outline) {
+                whole = whole && v < static_cast<unsigned int>(vc) && owner[v] == to;
+                if (whole) v = static_cast<unsigned int>(vertex[v]);
+            }
+            if (whole && parts[to]->AddNgon(static_cast<unsigned int>(outline.size()), outline.data(),
+                                            static_cast<unsigned int>(members.size()), members.data()) < 0)
+                throw std::runtime_error("an n-gon of the mesh could not go to its piece");
+        }
+        Out o;
+        o.u32(pieces);
+        for (const auto& p : parts) {
+            if (p->FaceCount() == 0) throw std::runtime_error("a piece has no faces");
+            o.blob(archive_of(*p));
+        }
+        r = give(o.b, size);
+    });
+    return r;
+}
+
+// Test support: the mesh with the colour (i, 0, 0) and the texture coordinate (i, 2 i) at vertex i.
+extern "C" uint8_t* nhd_testing_mesh_painted(const uint8_t* bytes, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto m = typed_from<ON_Mesh>(Bytes(bytes, bytes + n), "mesh");
+        m->m_C.SetCount(0);
+        m->m_T.SetCount(0);
+        for (int i = 0; i < m->VertexCount(); ++i) {
+            m->m_C.Append(ON_Color(i, 0, 0));
+            m->m_T.Append(ON_2fPoint(static_cast<float>(i), static_cast<float>(2 * i)));
+        }
+        r = give(archive_of(*m), size);
+    });
+    return r;
+}
+
+// Test support: the red of a valid mesh's vertex colours, then its texture coordinates, each a
+// counted u32 list.
+extern "C" uint8_t* nhd_testing_mesh_paint(const uint8_t* bytes, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto m = typed_from<ON_Mesh>(Bytes(bytes, bytes + n), "mesh");
+        if (!m->IsValid()) throw std::runtime_error("the mesh is not valid");
+        Out o;
+        o.u32(static_cast<uint32_t>(m->m_C.Count()));
+        for (int i = 0; i < m->m_C.Count(); ++i) o.u32(static_cast<uint32_t>(m->m_C[i].Red()));
+        o.u32(static_cast<uint32_t>(2 * m->m_T.Count()));
+        for (int i = 0; i < m->m_T.Count(); ++i) {
+            o.u32(static_cast<uint32_t>(m->m_T[i].x));
+            o.u32(static_cast<uint32_t>(m->m_T[i].y));
+        }
+        r = give(o.b, size);
+    });
+    return r;
+}
+
 // Test support: a mesh archive with vertex normals computed from its faces and one
 // n-gon (outline `vi`, faces `fi`).
 extern "C" uint8_t* nhd_testing_mesh_with_normals(const uint8_t* bytes, size_t n, const uint32_t* vi, uint32_t nv,

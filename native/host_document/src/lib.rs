@@ -2223,6 +2223,18 @@ impl Document {
         Ok(ffi::mesh_turn_faces(&self.geometry_archive(id)?, &flags)?.into())
     }
 
+    /// The exact archives of a mesh object cut into `count` meshes, `piece` naming the one
+    /// each face goes to. Faces and vertices keep their order and place, with their normals,
+    /// colours, texture data and n-gons; the geometry's user text goes to every piece. A
+    /// vertex cannot belong to two pieces. Additive (SplitDisjointMesh, #1386).
+    pub fn mesh_piece_archives(&self, id: Id, piece: &[u32], count: u32) -> Result<Vec<Arc<[u8]>>> {
+        codec::parse_mesh_pieces(&ffi::mesh_pieces(
+            &self.geometry_archive(id)?,
+            piece,
+            count,
+        )?)
+    }
+
     /// `object` (possibly not in the document) with a closed brep's faces pointing outward:
     /// flipped when a reflection left them inward. Additive (host_automation mirror).
     pub fn object_oriented_outward(&self, object: &Object) -> Result<Object> {
@@ -2541,6 +2553,16 @@ pub mod testing {
         faces: &[u32],
     ) -> Result<std::sync::Arc<[u8]>> {
         Ok(ffi::testing_mesh_with_normals(mesh, outline, faces)?.into())
+    }
+    /// A mesh archive with the colour (i, 0, 0) and the texture coordinate (i, 2 i) at
+    /// vertex i.
+    pub fn mesh_painted(mesh: &[u8]) -> Result<std::sync::Arc<[u8]>> {
+        Ok(ffi::testing_mesh_painted(mesh)?.into())
+    }
+    /// The red of the vertex colours and the texture coordinates a mesh archive stores; an
+    /// invalid mesh is an error.
+    pub fn mesh_paint(mesh: &[u8]) -> Result<(Vec<u32>, Vec<u32>)> {
+        super::codec::parse_mesh_paint(&ffi::testing_mesh_paint(mesh)?)
     }
     /// The stored normals and n-gons of a mesh archive.
     pub fn mesh_normals(mesh: &[u8]) -> Result<MeshNormals> {

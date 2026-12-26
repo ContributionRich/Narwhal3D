@@ -170,6 +170,15 @@ mod sys {
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
+        pub fn nhd_mesh_pieces_v1(
+            bytes: *const u8,
+            n: usize,
+            piece: *const u32,
+            faces: usize,
+            pieces: u32,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
         pub fn nhd_mesh_turn_faces_v1(
             bytes: *const u8,
             n: usize,
@@ -264,6 +273,18 @@ mod sys {
             corners: u32,
             faces: *const u32,
             count: u32,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
+        pub fn nhd_testing_mesh_painted(
+            bytes: *const u8,
+            n: usize,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
+        pub fn nhd_testing_mesh_paint(
+            bytes: *const u8,
+            n: usize,
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
@@ -651,6 +672,15 @@ mod imp {
     pub fn mesh_faces(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         call!(nhd_mesh_faces_v1(bytes.as_ptr(), bytes.len()))
     }
+    pub fn mesh_pieces(bytes: &[u8], piece: &[u32], pieces: u32) -> Result<Vec<u8>, Error> {
+        call!(nhd_mesh_pieces_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            piece.as_ptr(),
+            piece.len(),
+            pieces
+        ))
+    }
     pub fn mesh_turn_faces(bytes: &[u8], turn: &[u8]) -> Result<Vec<u8>, Error> {
         call!(nhd_mesh_turn_faces_v1(
             bytes.as_ptr(),
@@ -829,6 +859,12 @@ mod imp {
             faces.len() as u32
         ))
     }
+    pub fn testing_mesh_painted(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        call!(nhd_testing_mesh_painted(bytes.as_ptr(), bytes.len()))
+    }
+    pub fn testing_mesh_paint(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        call!(nhd_testing_mesh_paint(bytes.as_ptr(), bytes.len()))
+    }
     pub fn testing_mesh_normals(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         call!(nhd_testing_mesh_normals(bytes.as_ptr(), bytes.len()))
     }
@@ -975,6 +1011,9 @@ mod imp {
     pub fn mesh_faces(_: &[u8]) -> Result<Vec<u8>, Error> {
         no()
     }
+    pub fn mesh_pieces(_: &[u8], _: &[u32], _: u32) -> Result<Vec<u8>, Error> {
+        no()
+    }
     pub fn mesh_turn_faces(_: &[u8], _: &[u8]) -> Result<Vec<u8>, Error> {
         no()
     }
@@ -1080,6 +1119,12 @@ mod imp {
         no()
     }
     pub fn testing_mesh_with_normals(_: &[u8], _: &[u32], _: &[u32]) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn testing_mesh_painted(_: &[u8]) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn testing_mesh_paint(_: &[u8]) -> Result<Vec<u8>, Error> {
         no()
     }
     pub fn testing_mesh_normals(_: &[u8]) -> Result<Vec<u8>, Error> {

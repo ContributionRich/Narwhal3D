@@ -64,6 +64,7 @@ mod layercmds;
 mod layers_edit;
 mod library;
 mod measure;
+mod mesh_split;
 mod meshcmds;
 mod moments;
 mod nzcmds;
@@ -923,7 +924,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 157] = [
+pub const HOST_RUN_COMMANDS: [&str; 158] = [
     "ExtractSrf",
     "Contour",
     "Options",
@@ -963,6 +964,7 @@ pub const HOST_RUN_COMMANDS: [&str; 157] = [
     "Unisolate",
     "Flip",
     "UnifyMeshNormals",
+    "SplitDisjointMesh",
     "Group",
     "Ungroup",
     "Explode",
@@ -1137,7 +1139,7 @@ pub const HOST_CHROME_KEYS: [&str; 32] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh, Untrim) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 168] = [
+pub const HOST_DISPATCH_KEYS: [&str; 169] = [
     "extractsrf",
     "contour",
     "explode",
@@ -1317,6 +1319,7 @@ pub const HOST_DISPATCH_KEYS: [&str; 168] = [
     "showselected",
     "snapsize",
     "snaptolocked",
+    "splitdisjointmesh",
     "tracepicture",
     "tweencurves",
     "unlockselected",
@@ -4901,6 +4904,9 @@ impl App {
             return c;
         }
         if let Some(c) = self.mesh_command(word) {
+            return c;
+        }
+        if let Some(c) = self.mesh_split_command(word) {
             return c;
         }
         if let Some(c) = self.sel_more_command(word) {

@@ -114,6 +114,7 @@ pub mod merge_curves;
 pub mod mesh_box;
 pub mod mesh_holes;
 pub mod mesh_orient;
+pub mod mesh_pieces;
 pub mod mesh_sphere;
 mod metadata_ffi;
 pub mod nearest;

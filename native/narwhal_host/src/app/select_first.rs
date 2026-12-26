@@ -23,6 +23,8 @@ pub(super) const SELECT_FIRST: &[(&str, &str)] = &[
     ("Flip", "Select objects:"),
     // OURS prompt (#1224).
     ("UnifyMeshNormals", "Select meshes to unify normals:"),
+    // OURS prompt (#1386).
+    ("SplitDisjointMesh", "Select meshes to split:"),
 ];
 
 fn redraw() -> Changed {

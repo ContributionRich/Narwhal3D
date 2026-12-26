@@ -385,6 +385,25 @@ pub(crate) fn parse_mesh_faces(bytes: &[u8]) -> Result<MeshFaces> {
     Ok((vertices, faces))
 }
 
+/// The archives `nhd_mesh_pieces_v1` writes.
+pub(crate) fn parse_mesh_pieces(bytes: &[u8]) -> Result<Vec<Arc<[u8]>>> {
+    let mut r = Reader { b: bytes, at: 0 };
+    let n = r.u32()?;
+    (0..n)
+        .map(|_| {
+            let size = r.u32()? as usize;
+            Ok(r.take(size)?.into())
+        })
+        .collect()
+}
+
+/// The two lists of `nhd_testing_mesh_paint`.
+pub(crate) fn parse_mesh_paint(bytes: &[u8]) -> Result<(Vec<u32>, Vec<u32>)> {
+    let mut r = Reader { b: bytes, at: 0 };
+    let mut list = || -> Result<Vec<u32>> { (0..r.u32()?).map(|_| r.u32()).collect() };
+    Ok((list()?, list()?))
+}
+
 /// Vertex normals and n-gon outlines (`nhd_testing_mesh_normals`).
 pub(crate) fn parse_mesh_normals(bytes: &[u8]) -> Result<crate::testing::MeshNormals> {
     let mut r = Reader { b: bytes, at: 0 };
