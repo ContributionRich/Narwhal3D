@@ -158,7 +158,9 @@ mod tests {
     }
 
     /// The stored vertices and faces of every object, in document order.
-    fn stored(a: &App) -> Vec<(Vec<[f64; 3]>, Vec<[u32; 4]>)> {
+    type Stored = (Vec<[f64; 3]>, Vec<[u32; 4]>);
+
+    fn stored(a: &App) -> Vec<Stored> {
         let ids: Vec<_> = doc(a).object_ids().to_vec();
         ids.iter()
             .map(|id| doc(a).mesh_faces(*id).unwrap())

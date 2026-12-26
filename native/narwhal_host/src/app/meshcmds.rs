@@ -270,8 +270,8 @@ enum Edit {
 }
 
 fn count(n: usize, one: &str) -> String {
-    let many = if one.ends_with("ex") {
-        format!("{}ices", &one[..one.len() - 2])
+    let many = if let Some(stem) = one.strip_suffix("ex") {
+        format!("{stem}ices")
     } else {
         format!("{one}s")
     };

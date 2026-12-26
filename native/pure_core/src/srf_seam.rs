@@ -153,8 +153,8 @@ pub fn move_seam(s: &Surface, dir: usize, t: f64) -> Result<Option<Surface>, Sea
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::nearest::Nurbs;
     use crate::detmath::DetMath;
+    use crate::nearest::Nurbs;
 
     fn point(s: &Surface, u: f64, v: f64) -> [f64; 3] {
         // Each homogeneous channel evaluated as a non-rational curve.

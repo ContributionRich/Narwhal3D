@@ -539,7 +539,15 @@ mod tests {
         let why = [
             (plane, "is not a closed surface"),
             (ids[1], "is not a surface"),
-            (ids[2], "is a polysurface"),
+            // The exact build makes the Box an OCCT solid; both are refused by name.
+            (
+                ids[2],
+                if cfg!(feature = "exact") {
+                    "is an OCCT solid"
+                } else {
+                    "is a polysurface"
+                },
+            ),
         ];
         for (id, why) in why {
             let n = name(&a, id);

@@ -1175,6 +1175,88 @@ impl App {
     }
 }
 
+impl App {
+    /// MoveHole / CopyHole: the run's holes and points.
+    pub(super) fn shapec_hole_state(&self) -> Option<super::move_hole::State> {
+        self.shapec.as_ref().map(|r| r.hole.clone())
+    }
+
+    pub(super) fn shapec_hole_set(&mut self, s: super::move_hole::State) {
+        if let Some(r) = self.shapec.as_mut() {
+            r.hole = s;
+        }
+    }
+
+    /// FilletSrf / ChamferSrf: the picks so far.
+    pub(super) fn shapec_srf_picks(&self) -> super::srf_fillet::Picks {
+        self.shapec
+            .as_ref()
+            .map(|r| r.srf.clone())
+            .unwrap_or_default()
+    }
+
+    /// FilletSrf / ChamferSrf: the picks; the first surface keeps the result's layer.
+    pub(super) fn shapec_srf_set(&mut self, picks: super::srf_fillet::Picks) {
+        if let Some(r) = self.shapec.as_mut() {
+            r.solid = picks.first().map(|(n, _)| n.clone());
+            r.srf = picks;
+        }
+    }
+
+    pub(super) fn shapec_srf_sticky(&self) -> super::srf_fillet::Sticky {
+        self.shapec_sticky.srf.clone()
+    }
+
+    pub(super) fn shapec_reask_quiet(&mut self) -> Changed {
+        self.shapec_ask();
+        quiet()
+    }
+
+    /// Ends a MoveHole / CopyHole with `msg`, nothing changed.
+    pub(super) fn shapec_hole_end(&mut self, msg: String) -> Changed {
+        self.shapec_end(msg, false)
+    }
+
+    /// Runs a MoveHole / CopyHole build on a worker in a live session (else now) and
+    /// commits it as ONE Undo record, the target's layer kept.
+    pub(super) fn shapec_spawn_or_publish(
+        &mut self,
+        name: &'static str,
+        build: super::boolean_bg::Build,
+    ) -> Changed {
+        use super::boolean_bg::HostCmd;
+        let solid = self
+            .shapec
+            .as_ref()
+            .and_then(|r| r.solid.clone())
+            .unwrap_or_default();
+        self.shapec_layer = self
+            .shapec_object(&solid)
+            .and_then(|o| self.layer_id_of(hd::Id(o.id)));
+        let cmd = match name {
+            "CopyHole" => HostCmd::CopyHole,
+            "FilletSrf" => HostCmd::FilletSrf,
+            "ChamferSrf" => HostCmd::ChamferSrf,
+            _ => HostCmd::MoveHole,
+        };
+        if self.host_job_allowed() {
+            if self.spawn_host_effect(build, cmd) {
+                self.hud.cmd.message(format!(
+                    "{name}: computing the exact {}... (Esc cancels)",
+                    if name.ends_with("Hole") {
+                        "hole"
+                    } else {
+                        "surface"
+                    }
+                ));
+                return quiet();
+            }
+            return self.shapec_end(format!("{name}: no worker thread could start"), false);
+        }
+        self.shapec_hole_publish(build(), Vec::new(), None)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::tests::{app, typed};
@@ -1501,87 +1583,5 @@ mod tests {
         typed(&mut a, "\n");
         assert!(last(&a).contains("misses"), "{}", last(&a));
         assert!(a.shapec_object(&b).is_some());
-    }
-}
-
-impl App {
-    /// MoveHole / CopyHole: the run's holes and points.
-    pub(super) fn shapec_hole_state(&self) -> Option<super::move_hole::State> {
-        self.shapec.as_ref().map(|r| r.hole.clone())
-    }
-
-    pub(super) fn shapec_hole_set(&mut self, s: super::move_hole::State) {
-        if let Some(r) = self.shapec.as_mut() {
-            r.hole = s;
-        }
-    }
-
-    /// FilletSrf / ChamferSrf: the picks so far.
-    pub(super) fn shapec_srf_picks(&self) -> super::srf_fillet::Picks {
-        self.shapec
-            .as_ref()
-            .map(|r| r.srf.clone())
-            .unwrap_or_default()
-    }
-
-    /// FilletSrf / ChamferSrf: the picks; the first surface keeps the result's layer.
-    pub(super) fn shapec_srf_set(&mut self, picks: super::srf_fillet::Picks) {
-        if let Some(r) = self.shapec.as_mut() {
-            r.solid = picks.first().map(|(n, _)| n.clone());
-            r.srf = picks;
-        }
-    }
-
-    pub(super) fn shapec_srf_sticky(&self) -> super::srf_fillet::Sticky {
-        self.shapec_sticky.srf.clone()
-    }
-
-    pub(super) fn shapec_reask_quiet(&mut self) -> Changed {
-        self.shapec_ask();
-        quiet()
-    }
-
-    /// Ends a MoveHole / CopyHole with `msg`, nothing changed.
-    pub(super) fn shapec_hole_end(&mut self, msg: String) -> Changed {
-        self.shapec_end(msg, false)
-    }
-
-    /// Runs a MoveHole / CopyHole build on a worker in a live session (else now) and
-    /// commits it as ONE Undo record, the target's layer kept.
-    pub(super) fn shapec_spawn_or_publish(
-        &mut self,
-        name: &'static str,
-        build: super::boolean_bg::Build,
-    ) -> Changed {
-        use super::boolean_bg::HostCmd;
-        let solid = self
-            .shapec
-            .as_ref()
-            .and_then(|r| r.solid.clone())
-            .unwrap_or_default();
-        self.shapec_layer = self
-            .shapec_object(&solid)
-            .and_then(|o| self.layer_id_of(hd::Id(o.id)));
-        let cmd = match name {
-            "CopyHole" => HostCmd::CopyHole,
-            "FilletSrf" => HostCmd::FilletSrf,
-            "ChamferSrf" => HostCmd::ChamferSrf,
-            _ => HostCmd::MoveHole,
-        };
-        if self.host_job_allowed() {
-            if self.spawn_host_effect(build, cmd) {
-                self.hud.cmd.message(format!(
-                    "{name}: computing the exact {}... (Esc cancels)",
-                    if name.ends_with("Hole") {
-                        "hole"
-                    } else {
-                        "surface"
-                    }
-                ));
-                return quiet();
-            }
-            return self.shapec_end(format!("{name}: no worker thread could start"), false);
-        }
-        self.shapec_hole_publish(build(), Vec::new(), None)
     }
 }

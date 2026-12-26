@@ -226,7 +226,7 @@ impl App {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "exact"))]
 mod tests {
     use super::super::super::tests::{app, typed};
     use super::*;
