@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Exact-solid commands the host runs itself (NEW in the native host): ExtractSrf and
-//! Contour, MergeEdge.
+//! Contour, MergeEdge (and the face commands of `facecmds`: DupFaceBorder, UntrimAll,
+//! UntrimHoles, MergeAllCoplanarFaces).
 //!
 //! * ExtractSrf: the picked faces of exact solids and polysurfaces become their own
 //!   single-face surfaces. Every face is the source's own OCCT face (geometry_core
@@ -42,13 +43,38 @@ pub(super) enum Kind {
     ExtractSrf,
     Contour,
     MergeEdge,
+    DupFaceBorder,
+    UntrimAll,
+    UntrimHoles,
+    MergeAllCoplanarFaces,
 }
 
-const NAMES: [(&str, Kind); 3] = [
+const NAMES: [(&str, Kind); 7] = [
     ("ExtractSrf", Kind::ExtractSrf),
     ("Contour", Kind::Contour),
     ("MergeEdge", Kind::MergeEdge),
+    ("DupFaceBorder", Kind::DupFaceBorder),
+    ("UntrimAll", Kind::UntrimAll),
+    ("UntrimHoles", Kind::UntrimHoles),
+    ("MergeAllCoplanarFaces", Kind::MergeAllCoplanarFaces),
 ];
+
+impl Kind {
+    pub(super) fn name(self) -> &'static str {
+        NAMES
+            .iter()
+            .find(|(_, k)| *k == self)
+            .map_or("", |(n, _)| n)
+    }
+
+    /// The face commands `facecmds` runs (faces picked, or whole objects).
+    pub(super) fn is_face_edit(self) -> bool {
+        matches!(
+            self,
+            Kind::DupFaceBorder | Kind::UntrimAll | Kind::UntrimHoles | Kind::MergeAllCoplanarFaces
+        )
+    }
+}
 
 /// The command names this module runs (for `HOST_RUN_COMMANDS`).
 #[cfg(test)]
@@ -57,7 +83,7 @@ pub(super) fn names() -> Vec<&'static str> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Step {
+pub(super) enum Step {
     Faces,
     /// MergeEdge: the first, then the adjacent edge.
     Edges,
@@ -68,19 +94,23 @@ enum Step {
 }
 
 pub(super) struct Running {
-    kind: Kind,
-    step: Step,
+    pub(super) kind: Kind,
+    pub(super) step: Step,
     /// ExtractSrf: (object, 0-based face) picked.
-    faces: Vec<(hd::Id, u32)>,
+    pub(super) faces: Vec<(hd::Id, u32)>,
     /// MergeEdge: (object, 0-based edge) picked so far.
     edges: Vec<(hd::Id, u32)>,
     /// Contour: the objects.
-    set: Vec<hd::Id>,
+    pub(super) set: Vec<hd::Id>,
     copy: bool,
-    output_input: bool,
+    pub(super) output_input: bool,
+    /// UntrimAll: also keep the removed trims as curves.
+    pub(super) keep_trims: bool,
+    /// UntrimHoles: the longest hole loop removed (0: every hole).
+    pub(super) limit: f64,
 }
 
-fn quiet() -> Changed {
+pub(super) fn quiet() -> Changed {
     Changed {
         redraw: true,
         upload: true,
@@ -88,7 +118,7 @@ fn quiet() -> Changed {
     }
 }
 
-fn edited() -> Changed {
+pub(super) fn edited() -> Changed {
     Changed {
         redraw: true,
         upload: true,
@@ -126,7 +156,7 @@ fn along(p: P3, d: P3, t: f64) -> P3 {
     [p[0] + d[0] * t, p[1] + d[1] * t, p[2] + d[2] * t]
 }
 
-fn face_count(m: &hd::Master) -> u64 {
+pub(super) fn face_count(m: &hd::Master) -> u64 {
     m.summary
         .get("face_types")
         .and_then(Value::as_object)
@@ -199,6 +229,8 @@ impl App {
             set: Vec::new(),
             copy: false,
             output_input: true,
+            keep_trims: false,
+            limit: 0.0,
         };
         match kind {
             Kind::ExtractSrf => {
@@ -213,6 +245,14 @@ impl App {
                     self.exc = Some(r);
                     return Some(self.exc_execute());
                 }
+            }
+            Kind::DupFaceBorder
+            | Kind::UntrimAll
+            | Kind::UntrimHoles
+            | Kind::MergeAllCoplanarFaces => {
+                // OURS: DupFaceBorder output goes to the current layer by default.
+                r.output_input = false;
+                return Some(self.face_edit_start(r));
             }
             Kind::MergeEdge => r.step = Step::Edges,
             Kind::Contour => {
@@ -232,6 +272,10 @@ impl App {
         let r = self.exc.as_ref()?;
         let yn = |b: bool| if b { "Yes" } else { "No" };
         Some(match r.step {
+            Step::Faces if r.kind.is_face_edit() => self.face_edit_prompt(r),
+            Step::Objects if r.kind == Kind::MergeAllCoplanarFaces => {
+                "Select polysurfaces to merge coplanar faces. Press Enter when done:".into()
+            }
             Step::Faces => format!(
                 "Select surfaces to extract. Press Enter when done ( Copy={} OutputLayer={} ):",
                 yn(r.copy),
@@ -255,7 +299,7 @@ impl App {
         }
     }
 
-    fn exc_end(&mut self, msg: String, changed: bool) -> Changed {
+    pub(super) fn exc_end(&mut self, msg: String, changed: bool) -> Changed {
         self.exc = None;
         if !msg.is_empty() {
             self.hud.cmd.message(msg);
@@ -269,15 +313,11 @@ impl App {
     }
 
     pub(super) fn exc_cancel(&mut self) -> Changed {
-        let name = match self.exc.as_ref().map(|r| r.kind) {
-            Some(Kind::ExtractSrf) => "ExtractSrf",
-            Some(Kind::MergeEdge) => "MergeEdge",
-            _ => "Contour",
-        };
+        let name = self.exc.as_ref().map_or("Contour", |r| r.kind.name());
         self.exc_end(format!("{name} cancelled"), false)
     }
 
-    fn exc_say(&mut self, msg: String) -> Changed {
+    pub(super) fn exc_say(&mut self, msg: String) -> Changed {
         self.hud.cmd.message(msg);
         self.sync();
         quiet()
@@ -346,10 +386,12 @@ impl App {
                         self.sync();
                         quiet()
                     }
-                    None => self.exc_say(
-                        "ExtractSrf: there is no face of a solid or polysurface under the cursor"
-                            .into(),
-                    ),
+                    None => {
+                        let name = self.exc.as_ref().map_or("ExtractSrf", |r| r.kind.name());
+                        self.exc_say(format!(
+                            "{name}: there is no face of a solid or polysurface under the cursor"
+                        ))
+                    }
                 }
             }
             Step::Objects => {
@@ -419,6 +461,7 @@ impl App {
                     "MergeEdge: {text} -- typed edges are not implemented yet; pick the edges"
                 ))
             }
+            Step::Faces if r.kind.is_face_edit() => self.face_edit_input(text),
             Step::Faces => {
                 if text.is_empty() {
                     if r.faces.is_empty() {
@@ -449,6 +492,9 @@ impl App {
                 quiet()
             }
             Step::Objects => {
+                if r.kind == Kind::MergeAllCoplanarFaces {
+                    return self.face_edit_input(text);
+                }
                 if !text.is_empty() {
                     return self.exc_say(
                         "Contour: pick the objects, then press Enter (typed names are not \

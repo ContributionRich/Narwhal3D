@@ -1809,6 +1809,42 @@ impl Document {
         occt::merge_edges(bytes, a, b, format)
     }
 
+    /// Face-edit (OURS) input: object `id`'s exact master and the document's BinTools
+    /// format; `command` names the refusal of an object without a master.
+    pub fn master_source(&self, id: Id, command: &str) -> Result<(Arc<[u8]>, u32)> {
+        let source = self
+            .objects
+            .get(&id)
+            .ok_or_else(|| Error::new("no such object"))?;
+        let master = source.master.as_ref().ok_or_else(|| {
+            Error::new(format!(
+                "not implemented yet: {command} needs an exact OCCT master"
+            ))
+        })?;
+        Ok((master.bintools.clone(), self.bintools_format()))
+    }
+
+    /// The master `bytes` without `faces` (0-based) as one open shell (geometry_core
+    /// `delete_faces_v1`), for a worker: [`Self::object_without_faces`] without a document.
+    pub fn faces_removed(bytes: &[u8], faces: &[u32], format: u32) -> Result<Vec<u8>> {
+        occt::delete_faces(bytes, faces, format)
+    }
+
+    /// An exact face edit of a master (geometry_core `face_edit_v1`; needs no document, so
+    /// a WORKER runs it): `op` 1 the picked faces' border edges, 2 one face untrimmed, 3
+    /// coplanar faces merged, 4 holes up to loop length `limit` removed (`<= 0`: all).
+    /// Faces are 0-based OCCT face order. Give a shape result its document form with
+    /// [`Self::prepare_master_object`] and no recipe.
+    pub fn face_edited(
+        bytes: &[u8],
+        op: u32,
+        faces: &[u32],
+        limit: f64,
+        format: u32,
+    ) -> Result<Vec<u8>> {
+        occt::face_edit(bytes, op, faces, limit, format)
+    }
+
     /// A prepared object as the replacement for object `id`: same id and attributes.
     /// Commit with `Transaction::replace_object` for one Undo.
     pub fn place_replacement(&self, id: Id, p: PreparedObject) -> Result<Object> {

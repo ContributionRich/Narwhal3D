@@ -53,6 +53,7 @@ mod boolean_bg_tests;
 #[cfg(all(test, feature = "exact"))]
 mod exact_bg_tests;
 mod exactcmds;
+mod facecmds;
 mod fillholes;
 mod fit_crv;
 mod frame_boxes;
@@ -951,10 +952,14 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 190] = [
+pub const HOST_RUN_COMMANDS: [&str; 194] = [
     "ExtractSrf",
     "Contour",
     "MergeEdge",
+    "DupFaceBorder",
+    "UntrimAll",
+    "UntrimHoles",
+    "MergeAllCoplanarFaces",
     "Options",
     "FilletCorners",
     "RemapCPlane",
@@ -1198,7 +1203,7 @@ pub const HOST_CHROME_KEYS: [&str; 32] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh, Untrim) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 201] = [
+pub const HOST_DISPATCH_KEYS: [&str; 205] = [
     // Mesh Tools (#1387, #1389, #1390, #1391, #1392): `meshcmds`, `meshpick`.
     "culldegeneratemeshfaces",
     "rebuildmeshnormals",
@@ -1213,6 +1218,10 @@ pub const HOST_DISPATCH_KEYS: [&str; 201] = [
     "extractsrf",
     "contour",
     "mergeedge",
+    "dupfaceborder",
+    "untrimall",
+    "untrimholes",
+    "mergeallcoplanarfaces",
     "explode",
     // FilletCorners / RemapCPlane / MakeHole (`shape_cmds`).
     "filletcorners",

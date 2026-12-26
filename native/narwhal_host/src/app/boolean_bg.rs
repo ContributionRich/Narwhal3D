@@ -64,6 +64,8 @@ pub(super) enum HostCmd {
     FilletSrf,
     ChamferSrf,
     NetworkSrf,
+    /// DupFaceBorder, UntrimAll, UntrimHoles, MergeAllCoplanarFaces (`facecmds`).
+    FaceEdit(super::exactcmds::Kind),
 }
 
 impl HostCmd {
@@ -78,6 +80,7 @@ impl HostCmd {
             HostCmd::FilletSrf => "FilletSrf",
             HostCmd::ChamferSrf => "ChamferSrf",
             HostCmd::NetworkSrf => "NetworkSrf",
+            HostCmd::FaceEdit(k) => k.name(),
         }
     }
 }
@@ -93,6 +96,8 @@ pub(super) enum Outcome {
     DirRows(Vec<Result<super::dir::Row, String>>),
     /// Dir's flipped solids: checked, re-sampled and in exact document form.
     DirFlip(Box<super::dir::FlipMade>),
+    /// A face edit's prepared replacements, additions and curves (`facecmds`).
+    FaceEdit(Box<super::facecmds::FaceEditMade>),
 }
 
 /// Input held while an exact effect computes, replayed in order after it.
@@ -430,7 +435,8 @@ impl App {
                 Outcome::Contour(_)
                 | Outcome::Replacement(..)
                 | Outcome::DirRows(_)
-                | Outcome::DirFlip(_) => Err("not an effect".into()),
+                | Outcome::DirFlip(_)
+                | Outcome::FaceEdit(_) => Err("not an effect".into()),
             })
         };
         let made: Vec<String> = self
@@ -542,6 +548,7 @@ impl App {
             HostCmd::Dir => self.curve_tool_end(msg, false),
             // The flip is discarded; flips committed before it stand (ONE Undo record).
             HostCmd::DirFlip => self.dir_end("Dir cancelled: the last flip was discarded".into()),
+            HostCmd::FaceEdit(_) => self.exc_finish(msg),
         }
     }
 
@@ -577,6 +584,8 @@ impl App {
             (HostCmd::Dir, Err(e)) => self.curve_tool_end(format!("Dir: {e}"), false),
             (HostCmd::DirFlip, Ok(Outcome::DirFlip(m))) => self.dir_flip_publish(Ok(m)),
             (HostCmd::DirFlip, Err(e)) => self.dir_flip_publish(Err(e)),
+            (HostCmd::FaceEdit(_), Ok(Outcome::FaceEdit(m))) => self.face_edit_publish(Ok(*m)),
+            (HostCmd::FaceEdit(_), Err(e)) => self.face_edit_publish(Err(e)),
             (c, Ok(_)) => self.host_job_cancelled(c),
         }
     }
