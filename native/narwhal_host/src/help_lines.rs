@@ -138,6 +138,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("MatchCrvDir", "Change the direction of curves to duplicate the direction of a specified curve."),
     ("MatchLayer", "Move the selected objects onto the layer of another object you pick."),
     ("MatchSrf", "Change an untrimmed surface edge to match another surface edge exactly (Position, Tangency or Curvature)."),
+    ("MergeSrf", "Merge two untrimmed surfaces that share an edge into one surface."),
     ("Mirror", "Mirror selected objects across a plane perpendicular to the CPlane."),
     ("Move", "Move selected objects: a point to move from, then a point to move to."),
     ("MoveEdge", "Move an edge of a solid; the faces on either side follow, exactly."),

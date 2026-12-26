@@ -73,9 +73,10 @@ pub(super) enum Kind {
     Symmetry,
     ExtendSrf,
     CenterMark,
+    MergeSrf,
 }
 
-const NAMES: [(&str, Kind); 34] = [
+const NAMES: [(&str, Kind); 35] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -110,6 +111,7 @@ const NAMES: [(&str, Kind); 34] = [
     ("Symmetry", Kind::Symmetry),
     ("ExtendSrf", Kind::ExtendSrf),
     ("CenterMark", Kind::CenterMark),
+    ("MergeSrf", Kind::MergeSrf),
 ];
 
 /// The command names this module runs (for `HOST_RUN_COMMANDS`).
@@ -183,6 +185,9 @@ pub(super) struct Running {
     extend_srf: super::extend_srf::Session,
     /// CenterMark's options.
     cmark: center_mark_cmd::Options,
+    /// MergeSrf: its options and the document's tolerance.
+    merge_srf: super::merge_srf::Session,
+    document_tolerance: f64,
 }
 
 /// CrvSeam: one closed curve, as it was when chosen and as it is now.
@@ -613,6 +618,7 @@ impl Kind {
             Kind::Symmetry => r.symmetry.shown(),
             Kind::ExtendSrf => r.extend_srf.shown(),
             Kind::CenterMark => r.cmark.shown(),
+            Kind::MergeSrf => r.merge_srf.shown(r.document_tolerance),
             Kind::Dir => r.dir.as_ref().map(|d| d.options()).unwrap_or_default(),
             k if k.is_affine() => r.xf.as_ref().map(|s| s.options(k)).unwrap_or_default(),
             Kind::Align => align::options(r.first.is_some(), r.align_mode, r.align_world),
@@ -732,6 +738,8 @@ impl Kind {
             Kind::ExtendSrf => r.extend_srf.prompt(r.first.is_some()),
             // OURS prompt (#1428).
             Kind::CenterMark => "Select circles or arcs for center marks:",
+            // NEW (OURS prompt, #1214).
+            Kind::MergeSrf => "Select two surfaces to merge:",
             Kind::Radius | Kind::Diameter if r.select_curve && r.limit.is_none() => "Select curve:",
             Kind::Radius => "Select point on curve for radius measurement. Press Enter when done:",
             Kind::Diameter => {
@@ -897,6 +905,8 @@ impl App {
             symmetry: Default::default(),
             extend_srf: Default::default(),
             cmark: self.center_mark_options,
+            merge_srf: Default::default(),
+            document_tolerance: self.model_tolerance(),
         };
         match kind {
             // preselect_names = 1: a preselection answers the object step at once.
@@ -924,6 +934,9 @@ impl App {
             }
             Kind::CenterMark if !ids.is_empty() => {
                 return Some(self.center_marks(&ids, self.center_mark_options))
+            }
+            Kind::MergeSrf if ids.len() == 2 => {
+                return Some(self.merge_surfaces(&ids, Default::default()))
             }
             k if k.picks_on_curve() && !ids.is_empty() => r.first = Some(ids[0]),
             Kind::ExtractSubCrv | Kind::DeleteSubCrv | Kind::InsertLineIntoCrv
@@ -1318,6 +1331,10 @@ impl App {
             }
             Kind::Symmetry => self.symmetry_object(&ids),
             Kind::ExtendSrf => self.extend_srf_object(&ids),
+            Kind::MergeSrf => {
+                let session = r.merge_srf;
+                self.merge_surfaces(&ids, session)
+            }
             Kind::MatchCrvDir if r.first.is_none() => {
                 r.first = Some(ids[0]);
                 self.scene.selected.clear();
@@ -1566,6 +1583,13 @@ impl App {
             }
             (Kind::ExtendSrf, _) => {
                 if let Err(e) = r.extend_srf.set(opt, value.as_deref()) {
+                    return self.curve_tool_say(e, false);
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::MergeSrf, _) => {
+                if let Err(e) = r.merge_srf.set(opt, value.as_deref()) {
                     return self.curve_tool_say(e, false);
                 }
                 self.ask_curve_tool();
