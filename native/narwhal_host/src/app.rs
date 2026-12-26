@@ -67,6 +67,7 @@ mod measure;
 mod meshcmds;
 mod moments;
 mod move_hole;
+mod srf_fillet;
 mod nzcmds;
 mod objcmds;
 mod parts;
@@ -956,6 +957,8 @@ pub const HOST_RUN_COMMANDS: [&str; 179] = [
     "MoveHole",
     "CopyHole",
     "ShowDir",
+    "FilletSrf",
+    "ChamferSrf",
     "ShowDirOff",
     "Help",
     "Text",
@@ -1214,6 +1217,8 @@ pub const HOST_DISPATCH_KEYS: [&str; 190] = [
     "roundhole",
     "simplifycrv",
     "movehole",
+    "filletsrf",
+    "chamfersrf",
     "copyhole",
     "showdir",
     "showdiroff",

@@ -28,7 +28,9 @@ use crate::tess::P3;
 use narwhal_command_core::protocol::StepKind;
 use narwhal_host_document as hd;
 
-pub(super) const NAMES: [&str; 9] = [
+pub(super) const NAMES: [&str; 11] = [
+    "FilletSrf",
+    "ChamferSrf",
     "FilletCorners",
     "RemapCPlane",
     "MakeHole",
@@ -43,6 +45,11 @@ pub(super) const NAMES: [&str; 9] = [
 /// MoveHole / CopyHole (`move_hole`): pick the solid, then holes and points.
 fn hole_cmd(name: &str) -> bool {
     matches!(name, "MoveHole" | "CopyHole")
+}
+
+/// FilletSrf / ChamferSrf (`srf_fillet`): pick two surfaces with their side points.
+fn srf_cmd(name: &str) -> bool {
+    matches!(name, "FilletSrf" | "ChamferSrf")
 }
 
 /// A coincidence / collinearity tolerance (model units, and for unit vectors).
@@ -64,6 +71,8 @@ pub(super) enum Stage {
     Centre,
     /// MoveHole / CopyHole: holes, the base point, then the targets.
     Hole,
+    /// FilletSrf / ChamferSrf (`srf_fillet`): the two surfaces, each on the side to keep.
+    Srf,
 }
 
 pub(super) struct Running {
@@ -79,12 +88,15 @@ pub(super) struct Running {
     drilled: Vec<String>,
     /// MoveHole / CopyHole: the picked holes and points.
     hole: super::move_hole::State,
+    /// FilletSrf / ChamferSrf: the picked surfaces and side points.
+    srf: super::srf_fillet::Picks,
 }
 
 /// Sticky values between runs.
 pub(super) struct Sticky {
     radius: f64,
     depth: Option<f64>,
+    srf: super::srf_fillet::Sticky,
 }
 
 impl Default for Sticky {
@@ -93,6 +105,7 @@ impl Default for Sticky {
         Self {
             radius: 1.0,
             depth: None,
+            srf: Default::default(),
         }
     }
 }
@@ -354,7 +367,9 @@ impl App {
             return Some(self.shapec_simplify(picked));
         }
         let mut solid = None;
-        let stage = if name == "RoundHole" || hole_cmd(name) {
+        let stage = if srf_cmd(name) {
+            Stage::Srf
+        } else if name == "RoundHole" || hole_cmd(name) {
             if picked.len() == 1 {
                 solid = picked.first().cloned();
                 if name == "RoundHole" {
@@ -383,11 +398,12 @@ impl App {
             solid,
             drilled: Vec::new(),
             hole: Default::default(),
+            srf: Vec::new(),
         });
         if self
             .shapec
             .as_ref()
-            .is_some_and(|r| r.stage == Stage::Solid)
+            .is_some_and(|r| matches!(r.stage, Stage::Solid | Stage::Srf))
         {
             // The preselection are the hole curves; the solid is picked next.
             self.scene.selected.clear();
@@ -421,6 +437,7 @@ impl App {
             ("RoundHole", Stage::Solid) => "Select the solid to drill".to_string(),
             ("MoveHole" | "CopyHole", Stage::Solid) => "Select the solid with the hole".to_string(),
             (n, Stage::Hole) => super::move_hole::prompt(n, &r.hole),
+            (n, Stage::Srf) => super::srf_fillet::prompt(n, r.srf.len(), &self.shapec_sticky.srf),
             (_, Stage::Solid) => "Select the solid to cut".to_string(),
             (_, Stage::Centre) => super::round_hole::prompt(&self.roundh_sticky, r.drilled.len()),
             (_, Stage::Depth) => match self.shapec_sticky.depth {
@@ -459,7 +476,7 @@ impl App {
         Some(match self.shapec.as_ref()?.stage {
             Stage::Objects => StepKind::ObjectsMulti,
             Stage::Solid => StepKind::Objects,
-            Stage::Depth | Stage::Centre | Stage::Hole => StepKind::Point,
+            Stage::Depth | Stage::Centre | Stage::Hole | Stage::Srf => StepKind::Point,
             Stage::Radius => StepKind::Distance,
             Stage::Target => StepKind::Name,
         })
@@ -585,6 +602,19 @@ impl App {
                     }
                 }
             }
+            Stage::Srf => {
+                if word.is_empty() {
+                    return self.shapec_end(format!("{name} cancelled"), false);
+                }
+                if let Some(p) = super::round_hole::typed_point(word) {
+                    return self.srf_typed_point(name, p);
+                }
+                if let Err(e) = super::srf_fillet::option(name, word, &mut self.shapec_sticky.srf) {
+                    self.hud.cmd.message(e);
+                }
+                self.shapec_ask();
+                quiet()
+            }
             Stage::Hole => {
                 let solid = r.solid.clone().unwrap_or_default();
                 if word.is_empty() {
@@ -687,6 +717,10 @@ impl App {
                 }
                 None => Changed::default(),
             },
+            Stage::Srf => {
+                let name = self.shapec.as_ref().expect("running").name;
+                self.srf_click(name, x, y)
+            }
             Stage::Radius => Changed::default(),
         }
     }
@@ -1468,6 +1502,26 @@ impl App {
         }
     }
 
+    /// FilletSrf / ChamferSrf: the picks so far.
+    pub(super) fn shapec_srf_picks(&self) -> super::srf_fillet::Picks {
+        self.shapec
+            .as_ref()
+            .map(|r| r.srf.clone())
+            .unwrap_or_default()
+    }
+
+    /// FilletSrf / ChamferSrf: the picks; the first surface keeps the result's layer.
+    pub(super) fn shapec_srf_set(&mut self, picks: super::srf_fillet::Picks) {
+        if let Some(r) = self.shapec.as_mut() {
+            r.solid = picks.first().map(|(n, _)| n.clone());
+            r.srf = picks;
+        }
+    }
+
+    pub(super) fn shapec_srf_sticky(&self) -> super::srf_fillet::Sticky {
+        self.shapec_sticky.srf.clone()
+    }
+
     pub(super) fn shapec_reask_quiet(&mut self) -> Changed {
         self.shapec_ask();
         quiet()
@@ -1494,16 +1548,22 @@ impl App {
         self.shapec_layer = self
             .shapec_object(&solid)
             .and_then(|o| self.layer_id_of(hd::Id(o.id)));
-        let cmd = if name == "CopyHole" {
-            HostCmd::CopyHole
-        } else {
-            HostCmd::MoveHole
+        let cmd = match name {
+            "CopyHole" => HostCmd::CopyHole,
+            "FilletSrf" => HostCmd::FilletSrf,
+            "ChamferSrf" => HostCmd::ChamferSrf,
+            _ => HostCmd::MoveHole,
         };
         if self.host_job_allowed() {
             if self.spawn_host_effect(build, cmd) {
-                self.hud
-                    .cmd
-                    .message(format!("{name}: computing the exact hole... (Esc cancels)"));
+                self.hud.cmd.message(format!(
+                    "{name}: computing the exact {}... (Esc cancels)",
+                    if name.ends_with("Hole") {
+                        "hole"
+                    } else {
+                        "surface"
+                    }
+                ));
                 return quiet();
             }
             return self.shapec_end(format!("{name}: no worker thread could start"), false);

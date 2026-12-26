@@ -1,0 +1,955 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! FilletSrf (#1411) and ChamferSrf (#1412): a constant-radius fillet or a flat chamfer
+//! between two planar surfaces, run by the host (`shape_cmds`) on an exact worker.
+//!
+//! Each surface is picked on the side to keep. Where the two planes meet (the line `L`,
+//! direction `d`), `a_i` is the in-plane unit direction from `L` towards the pick on
+//! surface `i`, and `theta` the angle between `a_1` and `a_2` (the corner kept).
+//!
+//! * FilletSrf: the rolling ball of radius `r` touches plane `i` on the contact line
+//!   `L + a_i * r / tan(theta / 2)`. The fillet is the circular arc between the contact
+//!   lines swept along `d`: ONE rational quadratic NURBS face whose middle pole is on `L`
+//!   with weight `sin(theta / 2)` -- a true circular arc of radius `r` (OCCT recognises it
+//!   as a CYLINDER), never facets. DERIVED: arc angle `pi - theta`.
+//! * ChamferSrf: the chamfer edges are `L + a_1 * d1` and `L + a_2 * d2` (distances along
+//!   each surface from the intersection, `d1` on the first pick); the bevel is the exact
+//!   PLANE through both.
+//!
+//! The new face spans the overlap, along `d`, of the two contact lines inside their
+//! surfaces. Trim=Yes cuts each input at its contact line, keeping the picked side; the
+//! inputs are replaced in the same ONE Undo record.
+//!
+//! OURS (flagged) V1 limits, refused by name and nothing changed: only planar surfaces
+//! bounded by straight edges (one boundary, no holes); a contact line missing its surface
+//! (the radius or distance is too large for the corner); parallel or tangent surfaces.
+//! FilletSrf Join, Extend and BlendType other than Arc, and ChamferSrf Extend and Split,
+//! say "not implemented yet".
+use super::{App, Changed};
+use crate::document::{Document, Geometry};
+use crate::tess::P3;
+use serde_json::{json, Value};
+
+fn sub(a: P3, b: P3) -> P3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn add(a: P3, b: P3) -> P3 {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+fn mul(a: P3, s: f64) -> P3 {
+    [a[0] * s, a[1] * s, a[2] * s]
+}
+fn dot(a: P3, b: P3) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn cross(a: P3, b: P3) -> P3 {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+fn norm(a: P3) -> f64 {
+    dot(a, a).sqrt()
+}
+fn unit(a: P3) -> P3 {
+    mul(a, 1.0 / norm(a))
+}
+
+/// Sticky options between runs. OURS: Radius 1, Distances 1,1, Trim=Yes.
+#[derive(Clone, Debug)]
+pub(super) struct Sticky {
+    pub radius: f64,
+    pub distances: [f64; 2],
+    pub trim: bool,
+}
+
+impl Default for Sticky {
+    fn default() -> Self {
+        Self {
+            radius: 1.0,
+            distances: [1.0, 1.0],
+            trim: true,
+        }
+    }
+}
+
+/// The two picks of a run: surface name and the point on the side to keep.
+pub(super) type Picks = Vec<(String, P3)>;
+
+/// A planar surface bounded by one straight-edged loop (world coordinates).
+#[derive(Clone, Debug)]
+pub(super) struct Face {
+    /// The boundary corners, not repeated at the end.
+    pub pts: Vec<P3>,
+    pub n: P3,
+}
+
+impl Face {
+    fn size(&self) -> f64 {
+        let o = self.pts[0];
+        self.pts
+            .iter()
+            .map(|p| norm(sub(*p, o)))
+            .fold(1.0, f64::max)
+    }
+
+    /// True when `p` lies on the surface (in its plane, inside its boundary).
+    pub fn contains(&self, p: P3) -> bool {
+        let tol = 1e-7 * self.size();
+        if dot(sub(p, self.pts[0]), self.n).abs() > tol {
+            return false;
+        }
+        // Winding about the normal: the boundary angle sum.
+        let mut w = 0.0;
+        for i in 0..self.pts.len() {
+            let a = sub(self.pts[i], p);
+            let b = sub(self.pts[(i + 1) % self.pts.len()], p);
+            if norm(a) <= tol || norm(b) <= tol {
+                return true;
+            }
+            w += dot(cross(a, b), self.n).atan2(dot(a, b));
+        }
+        w.abs() > std::f64::consts::PI
+    }
+}
+
+fn apply(m: &[f64], p: P3) -> P3 {
+    let r = |k: usize| m[4 * k] * p[0] + m[4 * k + 1] * p[1] + m[4 * k + 2] * p[2] + m[4 * k + 3];
+    let w = r(3);
+    [r(0) / w, r(1) / w, r(2) / w]
+}
+
+/// The planar surface `a` (a `planar_face` recipe) as a [`Face`]; refused by name.
+pub(super) fn face_of(what: &str, name: &str, a: &Value) -> Result<Face, String> {
+    let only = || {
+        format!(
+            "{what}: {name}: only planar surfaces bounded by straight edges are implemented \
+             yet. Nothing was changed."
+        )
+    };
+    if a["kind"] != "planar_face" {
+        return Err(only());
+    }
+    let loops = a["loops"].as_array().ok_or_else(only)?;
+    if loops.len() != 1 {
+        return Err(format!(
+            "{what}: {name}: a surface with holes is not implemented yet. Nothing was changed."
+        ));
+    }
+    let mut pts: Vec<P3> = Vec::new();
+    for c in loops[0].as_array().ok_or_else(only)? {
+        if c["ctype"] != "polyline" {
+            return Err(only());
+        }
+        let p: Vec<P3> = serde_json::from_value(c["points"].clone()).map_err(|_| only())?;
+        for q in p {
+            if pts.last().is_none_or(|l| norm(sub(*l, q)) > 1e-12) {
+                pts.push(q);
+            }
+        }
+    }
+    if let Some(x) = a.get("xform").and_then(Value::as_array) {
+        let m: Vec<f64> = x.iter().filter_map(Value::as_f64).collect();
+        if m.len() != 16 {
+            return Err(only());
+        }
+        pts = pts.iter().map(|p| apply(&m, *p)).collect();
+    }
+    if pts.len() > 1 && norm(sub(pts[0], pts[pts.len() - 1])) <= 1e-9 {
+        pts.pop();
+    }
+    if pts.len() < 3 {
+        return Err(only());
+    }
+    let o = pts[0];
+    let mut n = [0.0; 3];
+    for w in pts.windows(2) {
+        n = add(n, cross(sub(w[0], o), sub(w[1], o)));
+    }
+    if norm(n) <= 1e-12 {
+        return Err(only());
+    }
+    let face = Face { pts, n: unit(n) };
+    let tol = 1e-7 * face.size();
+    if face.pts.iter().any(|p| dot(sub(*p, o), face.n).abs() > tol) {
+        return Err(only());
+    }
+    Ok(face)
+}
+
+/// What the corner gets.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Cut {
+    Fillet(f64),
+    Chamfer(f64, f64),
+}
+
+/// The exact result: the new face's recipe, and each input trimmed (Trim=Yes).
+#[derive(Debug)]
+pub(super) struct Result2 {
+    pub face: Value,
+    pub trimmed: [Value; 2],
+}
+
+/// The parameter interval along `d` of the line `q + d t` inside `f` (a single span).
+fn span(f: &Face, q: P3, d: P3) -> Result<Option<(f64, f64)>, String> {
+    let m = cross(f.n, d);
+    let tol = 1e-9 * f.size();
+    let mut ts: Vec<f64> = Vec::new();
+    for i in 0..f.pts.len() {
+        let a = f.pts[i];
+        let b = f.pts[(i + 1) % f.pts.len()];
+        let (sa, sb) = (dot(sub(a, q), m), dot(sub(b, q), m));
+        if (sa > tol && sb > tol) || (sa < -tol && sb < -tol) {
+            continue;
+        }
+        if sa.abs() <= tol && sb.abs() <= tol {
+            // An edge on the line: its ends bound the span.
+            ts.push(dot(sub(a, q), d));
+            ts.push(dot(sub(b, q), d));
+            continue;
+        }
+        let k = sa / (sa - sb);
+        ts.push(dot(sub(add(a, mul(sub(b, a), k)), q), d));
+    }
+    ts.sort_by(f64::total_cmp);
+    ts.dedup_by(|a, b| (*a - *b).abs() <= tol);
+    match ts.len() {
+        0 | 1 => Ok(None),
+        2 => Ok(Some((ts[0], ts[1]))),
+        _ => Err(
+            "a boundary crossing the contact line more than twice is not implemented \
+                  yet"
+            .into(),
+        ),
+    }
+}
+
+/// `f` cut by the line through `q` (direction in-plane), keeping `dot(x - q, keep) >= 0`.
+fn clip(f: &Face, q: P3, keep: P3) -> Vec<P3> {
+    let s = |p: P3| dot(sub(p, q), keep);
+    let mut out = Vec::new();
+    for i in 0..f.pts.len() {
+        let a = f.pts[i];
+        let b = f.pts[(i + 1) % f.pts.len()];
+        let (sa, sb) = (s(a), s(b));
+        if sa >= 0.0 {
+            out.push(a);
+        }
+        if (sa >= 0.0) != (sb >= 0.0) {
+            out.push(add(a, mul(sub(b, a), sa / (sa - sb))));
+        }
+    }
+    out.dedup_by(|a, b| norm(sub(*a, *b)) <= 1e-12);
+    out
+}
+
+fn polyline_face(mut pts: Vec<P3>) -> Value {
+    pts.push(pts[0]);
+    json!({"kind": "planar_face", "loops": [[{"ctype": "polyline", "points": pts}]]})
+}
+
+fn g(v: f64) -> String {
+    narwhal_pure_core::coords_message::py_format_g(v)
+}
+
+/// The fillet or chamfer between `a` (picked at `pa`) and `b` (picked at `pb`).
+pub(super) fn corner(
+    what: &str,
+    a: &Face,
+    pa: P3,
+    b: &Face,
+    pb: P3,
+    cut: Cut,
+) -> Result<Result2, String> {
+    let fail = |m: &str| Err(format!("{what}: {m}. Nothing was changed."));
+    let dc = cross(a.n, b.n);
+    if norm(dc) <= 1e-9 {
+        return fail("the surfaces are parallel, so they make no corner");
+    }
+    let d = unit(dc);
+    // A point on both planes.
+    let (h1, h2) = (dot(a.n, a.pts[0]), dot(b.n, b.pts[0]));
+    let c12 = dot(a.n, b.n);
+    let den = 1.0 - c12 * c12;
+    let l0 = add(
+        mul(a.n, (h1 - h2 * c12) / den),
+        mul(b.n, (h2 - h1 * c12) / den),
+    );
+    let side = |f: &Face, p: P3| -> Option<P3> {
+        let a = unit(cross(d, f.n));
+        let s = dot(sub(p, l0), a);
+        (s.abs() > 1e-9 * f.size()).then(|| if s < 0.0 { mul(a, -1.0) } else { a })
+    };
+    let (Some(a1), Some(a2)) = (side(a, pa), side(b, pb)) else {
+        return fail("pick each surface away from where the surfaces meet");
+    };
+    let cos = dot(a1, a2).clamp(-1.0, 1.0);
+    let theta = cos.acos();
+    if theta <= 1e-9 || std::f64::consts::PI - theta <= 1e-9 {
+        return fail("the surfaces are tangent, so they make no corner");
+    }
+    let (s1, s2, size) = match cut {
+        Cut::Fillet(r) => {
+            let s = r / (theta / 2.0).tan();
+            (s, s, format!("the radius {}", g(r)))
+        }
+        Cut::Chamfer(d1, d2) => (d1, d2, format!("the distances {},{}", g(d1), g(d2))),
+    };
+    let (t1, t2) = (add(l0, mul(a1, s1)), add(l0, mul(a2, s2)));
+    let too_big = || {
+        Err(format!(
+            "{what}: {size} is too large -- the corner is narrower than that. Nothing was \
+             changed."
+        ))
+    };
+    let w = |e: String| format!("{what}: {e}. Nothing was changed.");
+    let Some((lo1, hi1)) = span(a, t1, d).map_err(w)? else {
+        return too_big();
+    };
+    let Some((lo2, hi2)) = span(b, t2, d).map_err(w)? else {
+        return too_big();
+    };
+    let (lo, hi) = (lo1.max(lo2), hi1.min(hi2));
+    if hi - lo <= 1e-9 * a.size().max(b.size()) {
+        return fail("the surfaces do not overlap along the corner");
+    }
+    let at = |p: P3, t: f64| add(p, mul(d, t));
+    let face = match cut {
+        Cut::Chamfer(..) => polyline_face(vec![at(t1, lo), at(t2, lo), at(t2, hi), at(t1, hi)]),
+        Cut::Fillet(_) => {
+            // The arc t1 -> t2 about the ball centre: its tangents meet on L, weight
+            // cos(half the arc angle) = sin(theta / 2).
+            let wm = (theta / 2.0).sin();
+            let arc = |t: f64| vec![at(t1, t), at(l0, t), at(t2, t)];
+            let edge = |p: Vec<P3>, wts: Vec<f64>, k: Vec<f64>| {
+                json!({"degree": if p.len() == 3 { 2 } else { 1 }, "poles": p,
+                    "weights": wts, "knots": k, "periodic": false})
+            };
+            let arcw = vec![1.0, wm, 1.0];
+            let edges = vec![
+                edge(arc(lo), arcw.clone(), vec![0.0, 0.0, 1.0, 1.0]),
+                edge(vec![at(t2, lo), at(t2, hi)], vec![1.0, 1.0], vec![lo, hi]),
+                edge(arc(hi), arcw.clone(), vec![0.0, 0.0, 1.0, 1.0]),
+                edge(vec![at(t1, lo), at(t1, hi)], vec![1.0, 1.0], vec![lo, hi]),
+            ];
+            let poles: Vec<Vec<P3>> = arc(lo)
+                .into_iter()
+                .zip(arc(hi))
+                .map(|(p, q)| vec![p, q])
+                .collect();
+            let weights: Vec<Vec<f64>> = arcw.iter().map(|x| vec![*x, *x]).collect();
+            json!({"kind": "brep_data", "data": {"edges": edges, "faces": [{
+                "surface": {"degree_u": 2, "degree_v": 1, "poles": poles, "weights": weights,
+                    "knots_u": [0.0, 0.0, 1.0, 1.0], "knots_v": [lo, hi]},
+                "reversed": false,
+                "loops": [{"outer": true,
+                    "trims": [[0, false], [1, false], [2, true], [3, true]]}]}]}})
+        }
+    };
+    let k1 = clip(a, t1, a1);
+    let k2 = clip(b, t2, a2);
+    if k1.len() < 3 || k2.len() < 3 {
+        return too_big();
+    }
+    Ok(Result2 {
+        face,
+        trimmed: [polyline_face(k1), polyline_face(k2)],
+    })
+}
+
+/// The exact build (worker or synchronous): new objects and the inputs they replace.
+pub(super) fn built(
+    what: &'static str,
+    faces: [(String, Face, P3); 2],
+    cut: Cut,
+    trim: bool,
+    color: [u8; 4],
+) -> Result<super::boolean_bg::Built, String> {
+    let [(na, fa, pa), (nb, fb, pb)] = faces;
+    let r = corner(what, &fa, pa, &fb, pb, cut)?;
+    let mut made = Vec::new();
+    let mut remove = Vec::new();
+    if trim {
+        let [ta, tb] = r.trimmed;
+        made.push(super::exact_solid(what, ta)?);
+        made.push(super::exact_solid(what, tb)?);
+        remove = vec![na, nb];
+    }
+    made.push(super::exact_solid(what, r.face)?);
+    let noun = if matches!(cut, Cut::Fillet(_)) {
+        "fillet"
+    } else {
+        "chamfer"
+    };
+    Ok(super::boolean_bg::Built {
+        made,
+        remove,
+        color,
+        extra: None,
+        suffix: Some(format!(
+            "{what}: 1 {noun} surface created{}",
+            if trim { ", both surfaces trimmed" } else { "" }
+        )),
+    })
+}
+
+/// One option word at a surface prompt; `Err` = the message to show (nothing changes).
+pub(super) fn option(what: &str, word: &str, s: &mut Sticky) -> Result<(), String> {
+    let (key, val) = match word.split_once('=') {
+        Some((k, v)) => (k.trim(), Some(v.trim())),
+        None => match word.split_once(char::is_whitespace) {
+            Some((k, v)) => (k.trim(), Some(v.trim())),
+            None => (word, None),
+        },
+    };
+    let k = key.to_ascii_lowercase();
+    let yes_no = |v: Option<&str>, cur: bool| -> Result<bool, String> {
+        match v.map(str::to_ascii_lowercase).as_deref() {
+            None => Ok(!cur),
+            Some("yes" | "y" | "true") => Ok(true),
+            Some("no" | "n" | "false") => Ok(false),
+            Some(o) => Err(format!("{what}: {key}={o}: type Yes or No")),
+        }
+    };
+    let positive = |v: &str| v.parse::<f64>().ok().filter(|x| x.is_finite() && *x > 0.0);
+    match (what, k.as_str()) {
+        (_, "trim") => s.trim = yes_no(val, s.trim)?,
+        ("FilletSrf", "radius") => {
+            s.radius = val
+                .and_then(positive)
+                .ok_or(format!("{what}: Radius must be a positive number"))?
+        }
+        ("FilletSrf", "blendtype") => match val.map(str::to_ascii_lowercase).as_deref() {
+            Some("arc") | None => {}
+            Some(o) => return Err(format!("{what}: BlendType={o} is not implemented yet")),
+        },
+        ("FilletSrf", "join") => {
+            if yes_no(val, false)? {
+                return Err(format!("{what}: Join=Yes is not implemented yet"));
+            }
+        }
+        ("ChamferSrf", "distances" | "distance") => {
+            let v: Option<Vec<f64>> =
+                val.and_then(|v| v.split(',').map(|x| positive(x.trim())).collect());
+            s.distances = match v.as_deref() {
+                Some([d]) => [*d, *d],
+                Some([d1, d2]) => [*d1, *d2],
+                _ => {
+                    return Err(format!(
+                        "{what}: Distances must be one or two positive numbers (d1,d2)"
+                    ))
+                }
+            }
+        }
+        (_, "extend") | ("ChamferSrf", "split") => {
+            if yes_no(val, false)? {
+                return Err(format!("{what}: {key}=Yes is not implemented yet"));
+            }
+        }
+        _ => return Err(format!("{what}: {word}: not implemented yet")),
+    }
+    Ok(())
+}
+
+/// The surface prompt.
+pub(super) fn prompt(what: &str, picks: usize, s: &Sticky) -> String {
+    let which = if picks == 0 { "first" } else { "second" };
+    let yn = |b: bool| if b { "Yes" } else { "No" };
+    let opts = if what == "FilletSrf" {
+        format!(
+            "Radius={}  Trim={}  Join=No  Extend=No  BlendType=Arc",
+            g(s.radius),
+            yn(s.trim)
+        )
+    } else {
+        format!(
+            "Distances={},{}  Trim={}  Extend=No  Split=No",
+            g(s.distances[0]),
+            g(s.distances[1]),
+            yn(s.trim)
+        )
+    };
+    format!(
+        "Select {which} surface to {} on the side to keep ( {opts} ):",
+        noun(what)
+    )
+}
+
+fn noun(what: &str) -> &'static str {
+    if what == "FilletSrf" {
+        "fillet"
+    } else {
+        "chamfer"
+    }
+}
+
+/// The planar surface `name` of the document, refused by name.
+pub(super) fn doc_face(doc: &Document, what: &str, name: &str) -> Result<Face, String> {
+    let o = doc
+        .objects
+        .iter()
+        .find(|o| o.id_string() == name)
+        .ok_or_else(|| format!("{what}: {name}: no longer in the document"))?;
+    match &o.geometry {
+        Geometry::Solid(crate::exact::Source::Recipe(j)) => {
+            let a: Value = serde_json::from_str(j).map_err(|e| e.to_string())?;
+            face_of(what, name, &a)
+        }
+        _ => Err(format!(
+            "{what}: {name}: only planar surfaces bounded by straight edges are implemented \
+             yet. Nothing was changed."
+        )),
+    }
+}
+
+impl App {
+    /// A typed point at a FilletSrf / ChamferSrf surface prompt: the (unpicked) planar
+    /// surface it lies on is the pick.
+    pub(super) fn srf_typed_point(&mut self, what: &'static str, p: P3) -> Changed {
+        let picked = self.shapec_srf_picks();
+        let hit = self.scene.doc.objects.iter().find_map(|o| {
+            let id = o.id_string();
+            if picked.iter().any(|(n, _)| *n == id) || self.scene.doc.locked.contains(&o.id) {
+                return None;
+            }
+            let f = doc_face(&self.scene.doc, what, &id).ok()?;
+            f.contains(p).then_some(id)
+        });
+        match hit {
+            Some(id) => self.srf_pick(what, id, p),
+            None => {
+                self.hud
+                    .cmd
+                    .message(format!("{what}: no planar surface is at that point"));
+                self.shapec_reask_quiet()
+            }
+        }
+    }
+
+    /// A clicked surface: the side point is where the view ray meets its plane.
+    pub(super) fn srf_click(&mut self, what: &'static str, x: f64, y: f64) -> Changed {
+        let Some(k) = self.pick_object(x, y) else {
+            return Changed::default();
+        };
+        let id = self.scene.doc.objects[k as usize].id_string();
+        let face = match doc_face(&self.scene.doc, what, &id) {
+            Ok(f) => f,
+            Err(e) => {
+                self.hud.cmd.message(e);
+                return self.shapec_reask_quiet();
+            }
+        };
+        let Some(cam) = self
+            .scene
+            .view_at(x, y)
+            .map(|v| &self.scene.views[v].camera)
+        else {
+            return Changed::default();
+        };
+        let (o, d) = cam.ray(x, y);
+        let den = dot(d, face.n);
+        if den.abs() <= 1e-12 {
+            self.hud.cmd.message(format!(
+                "{what}: the surface is edge-on in this view -- pick it in another view"
+            ));
+            return self.shapec_reask_quiet();
+        }
+        let t = dot(sub(face.pts[0], o), face.n) / den;
+        self.srf_pick(what, id, add(o, mul(d, t)))
+    }
+
+    fn srf_pick(&mut self, what: &'static str, id: String, p: P3) -> Changed {
+        let mut picks = self.shapec_srf_picks();
+        if picks.iter().any(|(n, _)| *n == id) {
+            self.hud
+                .cmd
+                .message(format!("{what}: pick a different second surface"));
+            return self.shapec_reask_quiet();
+        }
+        picks.push((id, p));
+        if picks.len() < 2 {
+            self.shapec_srf_set(picks);
+            return self.shapec_reask_quiet();
+        }
+        self.shapec_srf_set(picks.clone());
+        let doc = &self.scene.doc;
+        let faces = (|| -> Result<[(String, Face, P3); 2], String> {
+            let f = |k: usize| -> Result<(String, Face, P3), String> {
+                let (n, p) = &picks[k];
+                Ok((n.clone(), doc_face(doc, what, n)?, *p))
+            };
+            Ok([f(0)?, f(1)?])
+        })();
+        let faces = match faces {
+            Ok(f) => f,
+            Err(e) => return self.shapec_hole_end(e),
+        };
+        let s = self.shapec_srf_sticky();
+        let cut = if what == "FilletSrf" {
+            Cut::Fillet(s.radius)
+        } else {
+            Cut::Chamfer(s.distances[0], s.distances[1])
+        };
+        // Fail fast on the UI thread (pure maths, no OCCT): nothing changes.
+        if let Err(e) = corner(what, &faces[0].1, faces[0].2, &faces[1].1, faces[1].2, cut) {
+            return self.shapec_hole_end(e);
+        }
+        let color = doc
+            .objects
+            .iter()
+            .find(|o| o.id_string() == picks[0].0)
+            .map_or(crate::edit::DEFAULT_COLOR, |o| o.color);
+        let trim = s.trim;
+        let build: super::boolean_bg::Build =
+            Box::new(move || built(what, faces, cut, trim, color));
+        self.shapec_spawn_or_publish(what, build)
+    }
+}
+
+#[cfg(test)]
+mod pure_tests {
+    use super::*;
+
+    fn plane(pts: &[P3]) -> Face {
+        let a = json!({"kind": "planar_face", "loops": [[{"ctype": "polyline",
+            "points": [pts[0], pts[1], pts[2], pts[3], pts[0]]}]]});
+        face_of("T", "t", &a).unwrap()
+    }
+    fn area(v: &Value) -> f64 {
+        let p: Vec<P3> = serde_json::from_value(v["loops"][0][0]["points"].clone()).unwrap();
+        let mut s = [0.0; 3];
+        for w in p.windows(2) {
+            s = add(s, cross(w[0], w[1]));
+        }
+        norm(s) / 2.0
+    }
+    /// The floor z=0 (x in 0..10, y in 0..10) and the wall x=0 (y in 0..10, z in 0..10).
+    fn corner90() -> (Face, Face) {
+        (
+            plane(&[[0., 0., 0.], [10., 0., 0.], [10., 10., 0.], [0., 10., 0.]]),
+            plane(&[[0., 0., 0.], [0., 10., 0.], [0., 10., 10.], [0., 0., 10.]]),
+        )
+    }
+
+    #[test]
+    fn a_right_angle_fillet_is_a_quarter_arc_with_the_exact_weight() {
+        let (f, w) = corner90();
+        let r = corner(
+            "FilletSrf",
+            &f,
+            [5., 5., 0.],
+            &w,
+            [0., 5., 5.],
+            Cut::Fillet(2.0),
+        )
+        .unwrap();
+        let s = &r.face["data"]["faces"][0]["surface"];
+        let poles: Vec<Vec<P3>> = serde_json::from_value(s["poles"].clone()).unwrap();
+        // Contact lines at x=2 on the floor and z=2 on the wall; the middle pole on L.
+        assert!(norm(sub(poles[0][0], [2.0, 0.0, 0.0])) < 1e-12);
+        assert!(norm(sub(poles[1][0], [0.0, 0.0, 0.0])) < 1e-12);
+        assert!(
+            norm(sub(poles[2][1], [0.0, 10.0, 2.0])) < 1e-12,
+            "{poles:?}"
+        );
+        let wm = s["weights"][1][0].as_f64().unwrap();
+        assert!((wm - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-12);
+        assert!((area(&r.trimmed[0]) - 80.0).abs() < 1e-9);
+        assert!((area(&r.trimmed[1]) - 80.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_sixty_degree_fillet_sets_back_r_over_tan_30() {
+        // The floor and a wall leaning in at 60 degrees from the floor about the y axis.
+        let (c, s) = (0.5f64, 3f64.sqrt() / 2.0);
+        let f = plane(&[[0., 0., 0.], [10., 0., 0.], [10., 10., 0.], [0., 10., 0.]]);
+        let w = plane(&[
+            [0., 0., 0.],
+            [0., 10., 0.],
+            [10. * c, 10., 10. * s],
+            [10. * c, 0., 10. * s],
+        ]);
+        let r = corner(
+            "FilletSrf",
+            &f,
+            [8., 5., 0.],
+            &w,
+            [4. * c, 5., 4. * s],
+            Cut::Fillet(2.0),
+        )
+        .unwrap();
+        let poles: Vec<Vec<P3>> =
+            serde_json::from_value(r.face["data"]["faces"][0]["surface"]["poles"].clone()).unwrap();
+        let setback = 2.0 / (30f64.to_radians()).tan();
+        assert!((poles[0][0][0] - setback).abs() < 1e-12, "{poles:?}");
+        assert!((setback - 3.4641016151).abs() < 1e-9);
+        let wm = r.face["data"]["faces"][0]["surface"]["weights"][1][0]
+            .as_f64()
+            .unwrap();
+        assert!((wm - 0.5).abs() < 1e-12, "sin(30 deg)");
+    }
+
+    #[test]
+    fn picks_choose_the_quadrant() {
+        // Two crossing planes: z=0 over x in -10..10, and x=0 over z in -10..10.
+        let f = plane(&[
+            [-10., 0., 0.],
+            [10., 0., 0.],
+            [10., 10., 0.],
+            [-10., 10., 0.],
+        ]);
+        let w = plane(&[
+            [0., 0., -10.],
+            [0., 10., -10.],
+            [0., 10., 10.],
+            [0., 0., 10.],
+        ]);
+        for (px, pz) in [(5.0, 5.0), (-5.0, 5.0), (5.0, -5.0), (-5.0, -5.0)] {
+            let r = corner(
+                "FilletSrf",
+                &f,
+                [px, 5., 0.],
+                &w,
+                [0., 5., pz],
+                Cut::Fillet(1.0),
+            )
+            .unwrap();
+            let p: Vec<Vec<P3>> =
+                serde_json::from_value(r.face["data"]["faces"][0]["surface"]["poles"].clone())
+                    .unwrap();
+            assert!((p[0][0][0] - px.signum()).abs() < 1e-12, "{p:?}");
+            assert!((p[2][0][2] - pz.signum()).abs() < 1e-12, "{p:?}");
+            // The kept half of the floor is on the picked side.
+            let k: Vec<P3> =
+                serde_json::from_value(r.trimmed[0]["loops"][0][0]["points"].clone()).unwrap();
+            assert!(k.iter().all(|q| q[0] * px.signum() >= 1.0 - 1e-12), "{k:?}");
+        }
+    }
+
+    #[test]
+    fn chamfer_distances_follow_the_pick_order() {
+        let (f, w) = corner90();
+        let r = corner(
+            "ChamferSrf",
+            &f,
+            [5., 5., 0.],
+            &w,
+            [0., 5., 5.],
+            Cut::Chamfer(2.0, 3.0),
+        )
+        .unwrap();
+        assert!((area(&r.face) - 10.0 * 13f64.sqrt()).abs() < 1e-9);
+        assert!((area(&r.trimmed[0]) - 80.0).abs() < 1e-9);
+        assert!((area(&r.trimmed[1]) - 70.0).abs() < 1e-9);
+        let r = corner(
+            "ChamferSrf",
+            &w,
+            [0., 5., 5.],
+            &f,
+            [5., 5., 0.],
+            Cut::Chamfer(2.0, 3.0),
+        )
+        .unwrap();
+        assert!(
+            (area(&r.trimmed[0]) - 80.0).abs() < 1e-9,
+            "the wall loses 2"
+        );
+        assert!(
+            (area(&r.trimmed[1]) - 70.0).abs() < 1e-9,
+            "the floor loses 3"
+        );
+    }
+
+    #[test]
+    fn refusals_by_name() {
+        let (f, w) = corner90();
+        let e = corner(
+            "FilletSrf",
+            &f,
+            [5., 5., 0.],
+            &w,
+            [0., 5., 5.],
+            Cut::Fillet(20.0),
+        )
+        .unwrap_err();
+        assert!(e.contains("too large"), "{e}");
+        let g2 = plane(&[[0., 0., 5.], [10., 0., 5.], [10., 10., 5.], [0., 10., 5.]]);
+        let e = corner(
+            "FilletSrf",
+            &f,
+            [5., 5., 0.],
+            &g2,
+            [5., 5., 5.],
+            Cut::Fillet(1.0),
+        )
+        .unwrap_err();
+        assert!(e.contains("parallel"), "{e}");
+        let holed = json!({"kind": "planar_face", "loops": [[], []]});
+        assert!(face_of("T", "t", &holed).unwrap_err().contains("holes"));
+        let mut s = Sticky::default();
+        assert!(option("FilletSrf", "Join=Yes", &mut s)
+            .unwrap_err()
+            .contains("not implemented yet"));
+        assert!(option("FilletSrf", "BlendType=G2", &mut s)
+            .unwrap_err()
+            .contains("not implemented yet"));
+        assert!(option("ChamferSrf", "Split=Yes", &mut s)
+            .unwrap_err()
+            .contains("not implemented yet"));
+        option("ChamferSrf", "Distances=2,3", &mut s).unwrap();
+        assert_eq!(s.distances, [2.0, 3.0]);
+        option("FilletSrf", "Radius 2.5", &mut s).unwrap();
+        option("FilletSrf", "Trim=No", &mut s).unwrap();
+        assert_eq!((s.radius, s.trim), (2.5, false));
+    }
+
+    #[test]
+    fn a_moved_surface_is_read_at_its_place() {
+        let a = json!({"kind": "planar_face", "xform": [1,0,0,3, 0,1,0,0, 0,0,1,0, 0,0,0,1],
+            "loops": [[{"ctype": "polyline", "points": [[0,0,0],[1,0,0],[1,1,0],[0,0,0]]}]]});
+        let f = face_of("T", "t", &a).unwrap();
+        assert_eq!(f.pts[0], [3.0, 0.0, 0.0]);
+        assert!(f.contains([3.6, 0.3, 0.0]) && !f.contains([0.6, 0.3, 0.0]));
+    }
+}
+
+#[cfg(all(test, feature = "exact"))]
+mod app_tests {
+    use super::super::tests::{app, solid, typed};
+    use super::*;
+
+    const FLOOR: &str = r#"{"kind":"planar_face","loops":[[{"ctype":"polyline","points":[[0,0,0],[10,0,0],[10,10,0],[0,10,0],[0,0,0]]}]]}"#;
+    const WALL: &str = r#"{"kind":"planar_face","loops":[[{"ctype":"polyline","points":[[0,0,0],[0,10,0],[0,10,10],[0,0,10],[0,0,0]]}]]}"#;
+
+    fn setup() -> App {
+        let mut a = app();
+        a.ensure_authority().unwrap();
+        solid(&mut a, FLOOR);
+        solid(&mut a, WALL);
+        a
+    }
+    fn undos(a: &App) -> usize {
+        a.history.authority.as_ref().unwrap().doc.undo_count()
+    }
+    fn said(a: &App, line: &str) -> bool {
+        a.hud.cmd.transcript().iter().any(|l| l == line)
+    }
+    fn bytes(g: &Geometry) -> Vec<u8> {
+        let Geometry::Solid(s) = g else { panic!() };
+        crate::exact::brep_bytes(s).unwrap()
+    }
+    fn area(g: &Geometry) -> f64 {
+        extern "C" {
+            fn narwhal_geometry_core_mass_properties_v1(
+                input: *const u8,
+                len: usize,
+                solid: u32,
+                out: *mut f64,
+            ) -> i64;
+        }
+        let b = bytes(g);
+        let mut out = [f64::NAN; 17];
+        let st = unsafe {
+            narwhal_geometry_core_mass_properties_v1(b.as_ptr(), b.len(), 0, out.as_mut_ptr())
+        };
+        assert_eq!(st, 0);
+        out[1]
+    }
+    fn kinds(g: &Geometry) -> [u64; 11] {
+        crate::exact::inspect_brep(&bytes(g)).unwrap().kinds
+    }
+
+    /// Two 10x10 planes at 90 degrees, r=2: ONE CYLINDER face of radius 2 and area
+    /// 2 pi / 4 * 2 * 10 = 10 pi; the trimmed planes 80 each; ONE Undo record.
+    #[test]
+    fn fillet_srf_of_two_planes_is_one_exact_cylinder() {
+        let mut a = setup();
+        let n = undos(&a);
+        typed(&mut a, "FilletSrf\nRadius=2\n5,5,0\n0,5,5\n");
+        assert!(
+            said(
+                &a,
+                "FilletSrf: 1 fillet surface created, both surfaces trimmed"
+            ),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!(undos(&a), n + 1);
+        let objs = &a.scene.doc.objects;
+        assert_eq!(objs.len(), 3);
+        let fillet = &objs[2].geometry;
+        let k = kinds(fillet);
+        assert_eq!(k[1], 1, "one CYLINDER face: {k:?}");
+        assert_eq!(k.iter().sum::<u64>(), 1, "{k:?}");
+        assert!((area(fillet) - 10.0 * std::f64::consts::PI).abs() < 1e-7);
+        let Geometry::Solid(s) = fillet else { panic!() };
+        let f = crate::exact::nearest_face_radius(s, [1.0, 5.0, 1.0])
+            .unwrap()
+            .unwrap();
+        assert!((f.radius.unwrap() - 2.0).abs() < 1e-9, "{:?}", f.radius);
+        for o in &objs[..2] {
+            assert_eq!(kinds(&o.geometry)[0], 1, "a PLANE");
+            assert!((area(&o.geometry) - 80.0).abs() < 1e-7);
+        }
+    }
+
+    /// Distances 2,3: ONE PLANE face of area 10 sqrt(13); inputs 80 and 70.
+    #[test]
+    fn chamfer_srf_of_two_planes_is_one_exact_plane() {
+        let mut a = setup();
+        typed(&mut a, "ChamferSrf\nDistances=2,3\n5,5,0\n0,5,5\n");
+        let objs = &a.scene.doc.objects;
+        assert_eq!(objs.len(), 3, "{:?}", a.hud.cmd.transcript());
+        let k = kinds(&objs[2].geometry);
+        assert_eq!((k[0], k.iter().sum::<u64>()), (1, 1), "{k:?}");
+        assert!((area(&objs[2].geometry) - 10.0 * 13f64.sqrt()).abs() < 1e-7);
+        assert!((area(&objs[0].geometry) - 80.0).abs() < 1e-7);
+        assert!((area(&objs[1].geometry) - 70.0).abs() < 1e-7);
+    }
+
+    /// Trim=No keeps the inputs (100 each) and adds one object.
+    #[test]
+    fn trim_no_keeps_the_inputs() {
+        let mut a = setup();
+        typed(&mut a, "ChamferSrf\nTrim=No\nDistances=2\n5,5,0\n0,5,5\n");
+        let objs = &a.scene.doc.objects;
+        assert_eq!(objs.len(), 3, "{:?}", a.hud.cmd.transcript());
+        assert!((area(&objs[0].geometry) - 100.0).abs() < 1e-7);
+        assert!((area(&objs[1].geometry) - 100.0).abs() < 1e-7);
+        assert!((area(&objs[2].geometry) - 20.0 * 2f64.sqrt()).abs() < 1e-7);
+    }
+
+    /// Radius 20 is refused by name: the document is unchanged, no Undo record.
+    #[test]
+    fn an_oversize_radius_changes_nothing() {
+        let mut a = setup();
+        let n = undos(&a);
+        let before: Vec<Vec<u8>> = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .map(|o| bytes(&o.geometry))
+            .collect();
+        typed(&mut a, "FilletSrf\nRadius=20\n5,5,0\n0,5,5\n");
+        assert!(
+            a.hud
+                .cmd
+                .transcript()
+                .iter()
+                .any(|l| l.contains("too large")),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!(undos(&a), n);
+        let after: Vec<Vec<u8>> = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .map(|o| bytes(&o.geometry))
+            .collect();
+        assert_eq!(before, after);
+    }
+}

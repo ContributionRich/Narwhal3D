@@ -61,6 +61,8 @@ pub(super) enum HostCmd {
     Dir,
     /// Dir's flip of a solid (the command keeps running after it).
     DirFlip,
+    FilletSrf,
+    ChamferSrf,
 }
 
 impl HostCmd {
@@ -72,6 +74,8 @@ impl HostCmd {
             HostCmd::CopyHole => "CopyHole",
             HostCmd::MergeEdge => "MergeEdge",
             HostCmd::Dir | HostCmd::DirFlip => "Dir",
+            HostCmd::FilletSrf => "FilletSrf",
+            HostCmd::ChamferSrf => "ChamferSrf",
         }
     }
 }
@@ -523,7 +527,11 @@ impl App {
     fn host_job_cancelled(&mut self, cmd: HostCmd) -> Changed {
         let msg = format!("{} cancelled: nothing changed", cmd.name());
         match cmd {
-            HostCmd::MakeHole | HostCmd::MoveHole | HostCmd::CopyHole => self.shapec_finish(msg),
+            HostCmd::MakeHole
+            | HostCmd::MoveHole
+            | HostCmd::CopyHole
+            | HostCmd::FilletSrf
+            | HostCmd::ChamferSrf => self.shapec_finish(msg),
             HostCmd::Contour => self.exc_finish(msg),
             HostCmd::MergeEdge => self.exc_finish(msg),
             HostCmd::Dir => self.curve_tool_end(msg, false),
@@ -537,12 +545,21 @@ impl App {
     fn host_job_done(&mut self, cmd: HostCmd, r: Result<Outcome, String>) -> Changed {
         match (cmd, r) {
             (
-                HostCmd::MakeHole | HostCmd::MoveHole | HostCmd::CopyHole,
+                HostCmd::MakeHole
+                | HostCmd::MoveHole
+                | HostCmd::CopyHole
+                | HostCmd::FilletSrf
+                | HostCmd::ChamferSrf,
                 Ok(Outcome::Effect((built, prepared, display))),
             ) => self.shapec_hole_publish(Ok(built), prepared, Some(display)),
-            (HostCmd::MakeHole | HostCmd::MoveHole | HostCmd::CopyHole, Err(e)) => {
-                self.shapec_hole_publish(Err(e), Vec::new(), None)
-            }
+            (
+                HostCmd::MakeHole
+                | HostCmd::MoveHole
+                | HostCmd::CopyHole
+                | HostCmd::FilletSrf
+                | HostCmd::ChamferSrf,
+                Err(e),
+            ) => self.shapec_hole_publish(Err(e), Vec::new(), None),
             (HostCmd::Contour, Ok(Outcome::Contour(m))) => self.contour_publish(Ok(m)),
             (HostCmd::Contour, Err(e)) => self.contour_publish(Err(e)),
             (HostCmd::MergeEdge, Ok(Outcome::Replacement(made))) => {
