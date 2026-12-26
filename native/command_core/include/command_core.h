@@ -492,6 +492,22 @@ extern "C" {
 #define NC_COMMAND_MAKE_PERIODIC 96u /* #1288: make closed non-periodic curves periodic, same shape */
 #define NC_EFFECT_MAKE_PERIODIC 92u
 
+/* BooleanSplit, CreateSolid, OrientOnSrf, Pull, ClosestPt and OffsetNormal: surface_cmds
+ * sessions (their numbers were already fixed in engine.rs; named here so the reserved
+ * tables never claim them). */
+#define NC_COMMAND_BOOLEAN_SPLIT 99u
+#define NC_COMMAND_ORIENT_ON_SRF 100u
+#define NC_COMMAND_PULL 101u
+#define NC_COMMAND_CREATE_SOLID 102u
+#define NC_COMMAND_CLOSEST_PT 120u
+#define NC_COMMAND_OFFSET_NORMAL 121u
+#define NC_EFFECT_BOOLEAN_SPLIT 95u
+#define NC_EFFECT_CREATE_SOLID 96u
+#define NC_EFFECT_ORIENT_ON_SRF 100u
+#define NC_EFFECT_PULL 101u
+#define NC_EFFECT_CLOSEST_PT 120u
+#define NC_EFFECT_OFFSET_NORMAL 121u
+
 /* ExtrudeSrfToPoint (#1216), ExtrudeSrfAlongCrv (#1375) and Slab (#1218): surface_cmds
  * sessions; nc_session_effect_names gives the surface (then the path) or the curve. */
 #define NC_COMMAND_EXTRUDE_SRF_TO_POINT 145u

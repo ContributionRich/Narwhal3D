@@ -181,8 +181,9 @@ fn a_missing_command_fails_instead_of_running_unbounded() {
 
 // scripts/setup_dev_native.sh's real --gate preamble in a copied tree (ported from the
 // deleted spike/test_memory_bound.py). scripts/source_tools.sh is a shim that runs this
-// memory-bound launcher for real; the runtime interpreter stub fails the CPython version
-// check that follows, so setup stops right after the memory-bound step and never builds.
+// memory-bound launcher for real; the stub git cannot report the pinned OCCT revision, so
+// the OCCT source check that follows stops setup right after the memory-bound step and it
+// never builds.
 #[cfg(target_os = "linux")]
 fn setup_preamble(env: &[(&str, &str)]) -> std::process::Output {
     use std::os::unix::fs::PermissionsExt;
@@ -208,10 +209,6 @@ fn setup_preamble(env: &[(&str, &str)]) -> std::process::Output {
     write(
         "scripts/source_tools.sh",
         &format!("#!/bin/sh\nexec \"{LAUNCHER}\" \"$@\"\n"),
-    );
-    write(
-        "tools/blender-5.2.2-linux-x64/5.2/python/bin/python3.13",
-        "#!/bin/sh\n[ \"$1\" = -c ] && exit 1\nexit 0\n",
     );
     // systemd-run as a container has it (STUB_SYSTEMD=fail: no user session) or as a
     // desktop has it (runs the command after its options).
@@ -254,7 +251,7 @@ fn without_a_user_session_setup_continues_under_rlimit() {
         "{err}"
     );
     assert!(
-        err.contains("not CPython 3.13.13"),
+        err.contains("OCCT checkout is not the pinned revision"),
         "setup stopped early: {err}"
     );
 }
@@ -269,7 +266,7 @@ fn with_a_user_session_setup_names_the_scope() {
         "{err}"
     );
     assert!(
-        err.contains("not CPython 3.13.13"),
+        err.contains("OCCT checkout is not the pinned revision"),
         "setup stopped early: {err}"
     );
 }
@@ -284,5 +281,8 @@ fn setup_stops_when_no_bound_can_be_chosen() {
         err.contains("no memory bound is available for the native gates"),
         "{err}"
     );
-    assert!(!err.contains("not CPython 3.13.13"), "{err}");
+    assert!(
+        !err.contains("OCCT checkout is not the pinned revision"),
+        "{err}"
+    );
 }
