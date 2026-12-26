@@ -16,6 +16,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("ArrayCrv", "Copy selected objects at equal lengths along a path curve."),
     ("ArrayLinear", "Linear array of selected objects along a reference vector."),
     ("ArrayPolar", "Polar array of selected objects about the CPlane normal."),
+    ("Bend", "Bend objects along a spine into a circular arc of the same length."),
     ("BlendCrv", "Blend two curve ends with Position/Tangency/Curvature/G3/G4 continuity."),
     ("BlendSrf", "Blend two surface edges with an exact NURBS surface (Position, Tangency or Curvature at each edge)."),
     ("BooleanDifference", "Subtract solids from others. Select what to subtract FROM, press Enter, then what to subtract WITH, press Enter."),
