@@ -269,7 +269,7 @@ pub struct App {
     selc_sticky: Vec<(u32, narwhal_command_core::selection::Threshold)>,
     /// Setting, attribute and layer commands (`nzcmds`).
     nzc: Option<nzcmds::Running>,
-    /// ExtractSrf / Contour (`exactcmds`).
+    /// ExtractSrf / Contour / MergeEdge (`exactcmds`).
     exc: Option<exactcmds::Running>,
     /// `Select`'s open "Select objects:" prompt (`nzcmds`).
     selecting: bool,
@@ -931,6 +931,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 pub const HOST_RUN_COMMANDS: [&str; 167] = [
     "ExtractSrf",
     "Contour",
+    "MergeEdge",
     "Options",
     "FilletCorners",
     "RemapCPlane",
@@ -1161,6 +1162,7 @@ pub const HOST_DISPATCH_KEYS: [&str; 178] = [
     "swapmeshedge",
     "extractsrf",
     "contour",
+    "mergeedge",
     "explode",
     // FilletCorners / RemapCPlane / MakeHole (`shape_cmds`).
     "filletcorners",

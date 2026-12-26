@@ -269,6 +269,21 @@ pub(super) fn row_of(
     })
 }
 
+/// One object for [`dir_rows`]: id, label, geometry (or why none) and per-face reversal.
+pub(super) type DirInput = (hd::Id, String, Result<Geometry, String>, Vec<bool>);
+
+/// Each object's [`row_of`], or `"<name>: <why>"` -- the exact work Dir's first step
+/// does, which needs no document (a worker runs it for solids).
+pub(super) fn dir_rows(inputs: Vec<DirInput>) -> Vec<Result<Row, String>> {
+    inputs
+        .into_iter()
+        .map(|(id, name, g, reversed)| {
+            g.and_then(|g| row_of(id, name.clone(), &g, &reversed))
+                .map_err(|e| format!("{name}: {e}"))
+        })
+        .collect()
+}
+
 /// Python `_flip_refusal` + `_perform_flip`: the flipped geometry and its past-tense word.
 pub(super) fn flipped(g: &Geometry) -> Result<(Geometry, &'static str), String> {
     match g {
@@ -366,14 +381,56 @@ impl App {
 
     /// Step 0 answered (Python `_enter`): show the arrows; objects Dir cannot show are
     /// dropped by name.
+    /// In a live session a solid's exact OCCT face normals are sampled on a worker (the
+    /// UI thread keeps drawing); [`App::dir_rows_publish`] shows them when it is done.
     pub(super) fn dir_enter(&mut self, ids: &[hd::Id]) -> Changed {
+        let inputs: Vec<DirInput> = ids
+            .iter()
+            .map(|&id| {
+                let name = self.label_of(id);
+                let g = self
+                    .geometry_of(id)
+                    .ok_or_else(|| "no object by that name".to_string());
+                let reversed = self.face_reversed(id);
+                (id, name, g, reversed)
+            })
+            .collect();
+        let solid = inputs.iter().any(|i| matches!(i.2, Ok(Geometry::Solid(_))));
+        if solid && self.host_job_allowed() {
+            let job = Box::new(move || Ok(super::boolean_bg::Outcome::DirRows(dir_rows(inputs))));
+            if self.spawn_job(
+                job,
+                super::boolean_bg::Commit::Host(super::boolean_bg::HostCmd::Dir),
+            ) {
+                self.hud
+                    .cmd
+                    .message("Dir: sampling the exact face normals... (Esc cancels)");
+                return Changed {
+                    redraw: true,
+                    ..Default::default()
+                };
+            }
+            return self.curve_tool_end("Dir: no worker thread could start".into(), false);
+        }
+        self.dir_rows_publish(dir_rows(inputs))
+    }
+
+    /// Shows the sampled rows (step 1); objects Dir cannot show are dropped by name.
+    pub(super) fn dir_rows_publish(&mut self, made: Vec<Result<Row, String>>) -> Changed {
+        if self
+            .crv_tool
+            .as_ref()
+            .and_then(Running::dir_session)
+            .is_none()
+        {
+            return Changed::default();
+        }
         let mut lines = Vec::new();
         let mut rows = Vec::new();
-        for &id in ids {
-            let name = self.label_of(id);
-            match self.dir_row(id, name.clone()) {
+        for r in made {
+            match r {
                 Ok(r) => rows.push(r),
-                Err(e) => lines.push(format!("{name}: {e}")),
+                Err(e) => lines.push(e),
             }
         }
         let s = self.dir_mut();
@@ -772,5 +829,48 @@ mod tests {
         let (q, m) = surface_frame(&u_reversed(&s), 0.5, 0.25).expect("frame");
         assert!((0..3).all(|k| (q[k] - p[k]).abs() < 1e-12));
         assert!(m[0] * p[0] + m[1] * p[1] < 0.0, "flipped: {m:?}");
+    }
+
+    /// A live session samples a solid's exact face normals on the worker: no OCCT measure
+    /// on the UI thread, and the very rows (arrows, samples) the synchronous path shows.
+    #[cfg(feature = "exact")]
+    #[test]
+    fn a_live_dir_samples_solid_normals_on_the_worker() {
+        use super::super::boolean_bg_tests::{counters, wait};
+        let shown = |background: bool| {
+            let mut a = app();
+            a.ensure_authority().unwrap();
+            a.background_exact = background;
+            // A master (no recipe): only the normal sampling itself measures.
+            let m = crate::exact::replay(r#"{"kind":"box","dx":3.25,"dy":2,"dz":1}"#).unwrap();
+            a.history
+                .add(
+                    &mut a.scene.doc,
+                    Geometry::Solid(crate::exact::Source::Master(m)),
+                )
+                .unwrap();
+            a.scene.rebuild();
+            a.scene.selected = vec![0];
+            a.sync();
+            let before = counters();
+            typed(&mut a, "Dir\n");
+            if background {
+                assert!(a.exact_job_running(), "{:?}", a.hud.cmd.transcript());
+                assert!(!a.dir().shown, "nothing shown before the worker is done");
+                wait(&mut a);
+                assert_eq!(counters(), before, "no exact measure on the UI thread");
+            } else {
+                assert!(
+                    counters()[1] > before[1],
+                    "the synchronous path measures inline"
+                );
+            }
+            assert!(a.dir().shown, "{:?}", a.hud.cmd.transcript());
+            let r = &a.dir().rows[0];
+            (r.arrows.clone(), r.dense.clone(), r.dirs.clone())
+        };
+        let live = shown(true);
+        assert!(!live.0.is_empty());
+        assert_eq!(live, shown(false));
     }
 }

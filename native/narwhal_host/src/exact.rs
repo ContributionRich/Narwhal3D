@@ -371,6 +371,7 @@ pub fn face_normal_samples(
             capacity: usize,
         ) -> i64;
     }
+    count_measure();
     let bytes = brep_bytes(source)?;
     let call = |out: *mut f64, cap: usize| unsafe {
         narwhal_geometry_core_face_normal_samples_v1(

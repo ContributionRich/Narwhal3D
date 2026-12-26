@@ -85,6 +85,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("ExtrudeSrfToPoint", "Extrude a planar surface to a picked apex point: an exact cone or pyramid solid."),
     ("Fillet", "Round the corner between two curves with a tangent arc."),
     ("FilletCorners", "Round every corner of polylines with tangent arcs of one radius."),
+    ("MergeEdge", "Join two adjacent edges of a face that form one smooth edge."),
     ("FilletEdge", "Round the picked edges of a solid with an exact rolling-ball fillet."),
     ("Flip", "Reverse the direction of curves, or the normal direction of open surfaces."),
     ("GetDocumentUserText", "Read user text from the current document."),
