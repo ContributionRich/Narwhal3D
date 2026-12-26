@@ -65,6 +65,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("Domain", "Report the parameter domain of a curve, or the U and V domains of a surface."),
     ("DupBorder", "Create curves from the closed boundary of the selected surfaces."),
     ("DupEdge", "Create curves from the edges of the selected surfaces."),
+    ("DupMeshHoleBoundary", "Copy the open boundary of a mesh at a picked edge as a closed polyline."),
     ("DupLayer", "Duplicate a layer with its settings and a copy of every object on it."),
     ("DupMeshEdge", "Copy picked mesh edges, or every naked edge (All), out as polylines or lines."),
     ("EdgeSrf", "Create a surface from 2, 3 or 4 edge curves."),

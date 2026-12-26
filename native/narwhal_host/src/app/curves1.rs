@@ -65,6 +65,7 @@ pub(super) enum Kind {
     DupMeshEdge,
     ExtractMeshFaces,
     SwapMeshEdge,
+    DupMeshHoleBoundary,
 }
 
 const NAMES: [(&str, Kind); 26] = [
@@ -100,6 +101,7 @@ const NAMES: [(&str, Kind); 26] = [
     ("ExtractMeshFaces", Kind::ExtractMeshFaces),
     ("SwapMeshEdge", Kind::SwapMeshEdge),
     ("SrfPtGrid", Kind::SrfPtGrid),
+    ("DupMeshHoleBoundary", Kind::DupMeshHoleBoundary),
 ];
 
 /// The command names this module runs (for `HOST_RUN_COMMANDS`).
@@ -703,6 +705,8 @@ impl Kind {
             Kind::FillMeshHoles => "Select meshes to fill:",
             // NEW (OURS prompt, #1211).
             Kind::MergeCrv => "Select two curves to merge:",
+            // NEW (OURS prompt, #1388).
+            Kind::DupMeshHoleBoundary => "Select an edge on an open mesh boundary:",
             Kind::Radius | Kind::Diameter if r.select_curve && r.limit.is_none() => "Select curve:",
             Kind::Radius => "Select point on curve for radius measurement. Press Enter when done:",
             Kind::Diameter => {
@@ -751,6 +755,11 @@ impl Kind {
                 || self == Kind::DeleteSubCrv
                 || self == Kind::InsertLineIntoCrv)
                 && r.first.is_some())
+        matches!(
+            self,
+            Kind::Points | Kind::Lines | Kind::EvaluatePt | Kind::DupMeshHoleBoundary
+        ) || ((self.picks_on_curve() || self == Kind::ExtractSubCrv || self == Kind::DeleteSubCrv)
+            && r.first.is_some())
             || (self == Kind::CrvSeam && !r.seams.is_empty())
             || (self == Kind::SrfSeam && r.srf.is_some())
             || r.xf.as_ref().is_some_and(|s| s.wants_point())
@@ -1002,6 +1011,9 @@ impl App {
         if let (Kind::InsertControlPoint, Some(id)) = (r.kind, r.first) {
             return self.insert_control_point_click(id, x, y);
         }
+        if r.kind == Kind::DupMeshHoleBoundary {
+            return self.mesh_boundary_click(x, y);
+        }
         if let (Kind::RemoveKnot, Some(id)) = (r.kind, r.first) {
             let Some(cam) = self.view_camera(x, y).copied() else {
                 return Changed::default();
@@ -1156,6 +1168,7 @@ impl App {
             Kind::CrvSeam => self.crv_seam_at(q),
             Kind::SrfSeam => self.srf_seam_at(q),
             k if k.is_affine() => self.xf_point(q),
+            Kind::DupMeshHoleBoundary => self.mesh_boundary_at(q),
             // NEW Direction pick: two points, the direction constrained to the CPlane.
             Kind::Distribute if r.points.is_empty() => {
                 r.dir_pick = true;
@@ -2001,7 +2014,7 @@ impl App {
     }
 
     /// The document's absolute tolerance.
-    fn model_tolerance(&self) -> f64 {
+    pub(super) fn model_tolerance(&self) -> f64 {
         self.history
             .authority
             .as_ref()

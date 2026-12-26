@@ -113,6 +113,7 @@ pub mod make_nonperiodic;
 pub mod make_periodic;
 pub mod make_uniform;
 pub mod merge_curves;
+pub mod mesh_boundary;
 pub mod mesh_box;
 pub mod mesh_edit;
 pub mod mesh_holes;

@@ -66,6 +66,7 @@ mod layers_edit;
 mod library;
 mod measure;
 mod mesh_split;
+mod mesh_boundary;
 mod meshcmds;
 mod moments;
 mod move_hole;
@@ -1006,6 +1007,7 @@ pub const HOST_RUN_COMMANDS: [&str; 179] = [
     "RebuildMeshNormals",
     "TriangulateMesh",
     "SplitDisjointMesh",
+    "DupMeshHoleBoundary",
     "Group",
     "Ungroup",
     "Explode",
@@ -1297,6 +1299,7 @@ pub const HOST_DISPATCH_KEYS: [&str; 190] = [
     "helix",
     "hideswap",
     "insertcontrolpoint",
+    "dupmeshholeboundary",
     "insertkink",
     "insertknot",
     "interpcrv",
