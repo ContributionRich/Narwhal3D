@@ -1,0 +1,814 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Exact face commands (NEW in the native host; run through `exactcmds`' face picking):
+//!
+//! * DupFaceBorder: the picked faces' borders -- outer boundary and every hole -- as exact
+//!   curves, each loop joined into one closed curve (seam and degenerate edges skipped, so
+//!   a cylinder's side gives its two circles).
+//! * UntrimAll: each picked face rebuilt on its own surface's natural bounds (a plane keeps
+//!   its face's current UV rectangle). A one-face surface is replaced; a polysurface face
+//!   is detached from the rest, which stays an open polysurface. `KeepTrimObjects=Yes`
+//!   also keeps the old borders as curves.
+//! * UntrimHoles: every hole of the picked faces (all faces of whole objects), up to
+//!   `MaximumEdgeLength` loop length. A drilled or blind hole in a solid loses its walls
+//!   and the solid closes exactly.
+//! * MergeAllCoplanarFaces: adjacent faces on one plane become one face; curved faces
+//!   never merge.
+//!
+//! All OCCT work (geometry_core `face_edit_v1`) runs on the exact worker in a live
+//! session; the result is ONE Undo record; nothing changed records none.
+//!
+//! OURS (intended, reported): the prompts; DupFaceBorder `OutputLayer=Current`; new faces
+//! and kept trims on the source's layer; whole selected objects mean all their faces;
+//! UntrimHoles `All=No` (picking single hole edges) and `KeepTrimObjects=Yes` are not
+//! implemented yet and say so; meshes are refused by name.
+use super::exactcmds::{face_count, quiet, Kind, Running, Step};
+use super::{App, Changed};
+use crate::document::{Geometry, NurbsCurve};
+use narwhal_host_document as hd;
+use std::sync::Arc;
+
+/// One object's input to a face edit: its exact master and the picked faces
+/// (empty: every face).
+pub(super) struct FaceIn {
+    id: hd::Id,
+    label: String,
+    bytes: Arc<[u8]>,
+    format: u32,
+    total: u32,
+    faces: Vec<u32>,
+}
+
+/// A face edit's exact result, prepared on the worker: replacements (same id), deleted
+/// objects, added objects and curves (each with the object it came from), and the report.
+pub(super) struct FaceEditMade {
+    replace: Vec<(hd::Id, hd::PreparedObject)>,
+    delete: Vec<hd::Id>,
+    add: Vec<(hd::Id, hd::PreparedObject)>,
+    curves: Vec<(hd::Id, Arc<[u8]>)>,
+    report: String,
+}
+
+const OP_BORDER: u32 = 1;
+const OP_UNTRIM: u32 = 2;
+const OP_MERGE_COPLANAR: u32 = 3;
+const OP_REMOVE_HOLES: u32 = 4;
+
+fn yn(b: bool) -> &'static str {
+    if b {
+        "Yes"
+    } else {
+        "No"
+    }
+}
+
+impl App {
+    /// Starts a face command: preselected faces, else preselected objects, run at once.
+    pub(super) fn face_edit_start(&mut self, mut r: Running) -> Changed {
+        if r.kind != Kind::MergeAllCoplanarFaces {
+            for &(obj, part, index) in &self.sel_parts {
+                if part == narwhal_host_select::PartKind::Face {
+                    r.faces.push((hd::Id(obj.to_le_bytes()), index));
+                }
+            }
+        }
+        if r.faces.is_empty() {
+            r.set = self.selected_ids();
+        }
+        let ready = !r.faces.is_empty() || !r.set.is_empty();
+        r.step = if r.kind == Kind::MergeAllCoplanarFaces {
+            Step::Objects
+        } else {
+            Step::Faces
+        };
+        self.exc = Some(r);
+        if ready {
+            return self.face_edit_run();
+        }
+        self.sync();
+        quiet()
+    }
+
+    pub(super) fn face_edit_prompt(&self, r: &Running) -> String {
+        match r.kind {
+            Kind::DupFaceBorder => format!(
+                "Select surfaces or polysurface faces for border curves. Press Enter when done \
+                 ( OutputLayer={} ):",
+                if r.output_input { "Input" } else { "Current" }
+            ),
+            Kind::UntrimAll => format!(
+                "Select surfaces or polysurface faces to untrim. Press Enter when done \
+                 ( KeepTrimObjects={} ):",
+                yn(r.keep_trims)
+            ),
+            _ => format!(
+                "Select surfaces or polysurface faces with holes. Press Enter when done \
+                 ( All=Yes MaximumEdgeLength={} KeepTrimObjects=No ):",
+                r.limit
+            ),
+        }
+    }
+
+    /// Typed input at a face command's prompt: Enter runs (nothing picked cancels), else an
+    /// option.
+    pub(super) fn face_edit_input(&mut self, text: &str) -> Changed {
+        let Some(r) = self.exc.as_mut() else {
+            return Changed::default();
+        };
+        let name = r.kind.name();
+        if text.is_empty() {
+            if r.kind == Kind::MergeAllCoplanarFaces {
+                let ids = self.selected_ids();
+                self.exc.as_mut().expect("running").set = ids;
+            }
+            let r = self.exc.as_ref().expect("running");
+            if r.faces.is_empty() && r.set.is_empty() {
+                return self.exc_end(format!("{name} cancelled"), false);
+            }
+            return self.face_edit_run();
+        }
+        let (opt, val) = match text.split_once('=') {
+            Some((o, v)) => (o.trim().to_string(), Some(v.trim().to_lowercase())),
+            None => (text.to_string(), None),
+        };
+        let toggle = |v: Option<&str>, now: bool| match v {
+            Some("yes") => true,
+            Some("no") => false,
+            _ => !now,
+        };
+        let is = |o: &str| opt.eq_ignore_ascii_case(o);
+        match r.kind {
+            Kind::DupFaceBorder if is("OutputLayer") => {
+                r.output_input = match val.as_deref() {
+                    Some("input") => true,
+                    Some("current") => false,
+                    _ => !r.output_input,
+                }
+            }
+            Kind::UntrimAll if is("KeepTrimObjects") => {
+                r.keep_trims = toggle(val.as_deref(), r.keep_trims)
+            }
+            Kind::UntrimHoles if is("MaximumEdgeLength") => {
+                match val.as_deref().map(str::parse::<f64>) {
+                    Some(Ok(v)) if v >= 0.0 && v.is_finite() => r.limit = v,
+                    _ => {
+                        return self.exc_say(format!(
+                            "{name}: MaximumEdgeLength must be a number >= 0 (0: every hole)"
+                        ))
+                    }
+                }
+            }
+            Kind::UntrimHoles if is("All") => {
+                if !toggle(val.as_deref(), true) {
+                    return self.exc_say(format!(
+                        "{name}: All=No (picking single hole edges) is not implemented yet"
+                    ));
+                }
+            }
+            Kind::UntrimHoles if is("KeepTrimObjects") => {
+                if toggle(val.as_deref(), false) {
+                    return self.exc_say(format!(
+                        "{name}: KeepTrimObjects=Yes is not implemented yet"
+                    ));
+                }
+            }
+            _ => return self.exc_say(format!("{name}: unknown option {text}")),
+        }
+        self.sync();
+        quiet()
+    }
+
+    /// What the face edit reads from the document (no OCCT work), then the worker job (or
+    /// the work inline outside a live session).
+    fn face_edit_run(&mut self) -> Changed {
+        let Some(r) = self.exc.as_ref() else {
+            return Changed::default();
+        };
+        let (kind, keep, limit) = (r.kind, r.keep_trims, r.limit);
+        let name = kind.name();
+        let mut wanted: Vec<(hd::Id, Vec<u32>)> = Vec::new();
+        for &(id, f) in &r.faces {
+            match wanted.iter_mut().find(|(i, _)| *i == id) {
+                Some((_, v)) if !v.contains(&f) => v.push(f),
+                Some(_) => {}
+                None => wanted.push((id, vec![f])),
+            }
+        }
+        for &id in &r.set {
+            if !wanted.iter().any(|(i, _)| *i == id) {
+                wanted.push((id, Vec::new()));
+            }
+        }
+        let Some(a) = self.history.authority.as_ref() else {
+            return self.exc_end(
+                format!("{name}: no document: edits need the native document"),
+                false,
+            );
+        };
+        let mut inputs = Vec::new();
+        let mut skipped = Vec::new();
+        for (id, faces) in wanted {
+            let label = self.label_of(id);
+            if let Some(Geometry::Mesh { .. }) = self.geometry_of(id) {
+                skipped.push(format!("{label} (meshes are not implemented yet)"));
+                continue;
+            }
+            let Some(master) = a.doc.object(id).and_then(|o| o.master.as_ref()) else {
+                skipped.push(format!(
+                    "{label} (not a surface or polysurface with an exact master)"
+                ));
+                continue;
+            };
+            let total = face_count(master) as u32;
+            match a.doc.master_source(id, name) {
+                Ok((bytes, format)) => inputs.push(FaceIn {
+                    id,
+                    label,
+                    bytes,
+                    format,
+                    total,
+                    faces,
+                }),
+                Err(e) => skipped.push(format!("{label} ({})", e.message())),
+            }
+        }
+        if inputs.is_empty() {
+            let why = if skipped.is_empty() {
+                "nothing selected".to_string()
+            } else {
+                format!("nothing to do: skipped {}", skipped.join(", "))
+            };
+            return self.exc_end(format!("{name}: {why}"), false);
+        }
+        let work = move || face_edit_made(kind, inputs, keep, limit, skipped);
+        if self.host_job_allowed() {
+            let job =
+                Box::new(move || work().map(|m| super::boolean_bg::Outcome::FaceEdit(Box::new(m))));
+            if self.spawn_job(
+                job,
+                super::boolean_bg::Commit::Host(super::boolean_bg::HostCmd::FaceEdit(kind)),
+            ) {
+                self.hud.cmd.message(format!(
+                    "{name}: computing the exact faces... (Esc cancels)"
+                ));
+                return quiet();
+            }
+            return self.exc_end(format!("{name}: no worker thread could start"), false);
+        }
+        self.face_edit_publish(work())
+    }
+
+    /// Commits a face edit as ONE Undo record (none when nothing changed).
+    pub(super) fn face_edit_publish(&mut self, made: Result<FaceEditMade, String>) -> Changed {
+        let Some(r) = self.exc.as_ref() else {
+            return Changed::default();
+        };
+        let (name, input_layer) = (r.kind.name(), r.output_input);
+        let m = match made {
+            Ok(m) => m,
+            Err(e) => return self.exc_end(format!("{name}: {e}"), false),
+        };
+        if m.replace.is_empty() && m.delete.is_empty() && m.add.is_empty() && m.curves.is_empty() {
+            return self.exc_end(m.report, false);
+        }
+        let done = (|| -> Result<(), String> {
+            let a = self.history.authority.as_mut().ok_or("no document")?;
+            let err = |e: hd::Error| e.message().to_string();
+            let current = a.layer()?;
+            let layer_of = |id: hd::Id| a.doc.object(id).map_or(current, |o| o.attributes.layer);
+            let mut replace = Vec::new();
+            for (id, p) in m.replace {
+                replace.push(a.doc.place_replacement(id, p).map_err(err)?);
+            }
+            let mut add = Vec::new();
+            for (id, p) in m.add {
+                add.push(a.doc.place_prepared(p, layer_of(id)).map_err(err)?);
+            }
+            for (id, g) in m.curves {
+                // DupFaceBorder honours OutputLayer; UntrimAll's kept trims stay with
+                // their surface.
+                let layer = if name == "DupFaceBorder" && !input_layer {
+                    current
+                } else {
+                    layer_of(id)
+                };
+                add.push(a.doc.new_object(g, layer).map_err(err)?);
+            }
+            let mut tx = a.doc.begin(name);
+            let done = (|| {
+                for o in replace {
+                    tx.replace_object(o)?;
+                }
+                for id in &m.delete {
+                    tx.delete_object(*id)?;
+                }
+                for o in add {
+                    tx.add_object(o)?;
+                }
+                Ok::<_, hd::Error>(())
+            })();
+            done.map_err(err)?;
+            tx.commit();
+            Ok(())
+        })();
+        if let Err(e) = done {
+            return self.exc_end(format!("{name}: {e}"), false);
+        }
+        if let Err(e) = self.history.refresh(&mut self.scene.doc) {
+            return self.exc_end(format!("{name}: {e}"), false);
+        }
+        self.scene.rebuild();
+        self.sel_parts.clear();
+        self.exc_end(m.report, true)
+    }
+}
+
+/// The picked faces' border loops of the master `bytes` as exact curve archives: each loop
+/// joined end to end into one curve where the edges join.
+fn border_curves(bytes: &[u8], faces: &[u32], format: u32) -> Result<Vec<Arc<[u8]>>, String> {
+    let err = |e: hd::Error| e.message().to_string();
+    let compound = hd::Document::face_edited(bytes, OP_BORDER, faces, 0.0, format).map_err(err)?;
+    let curves: Vec<NurbsCurve> = crate::exact::edge_curves_of(&compound)?;
+    let tol = crate::commands::DOCUMENT_TOLERANCE;
+    let mut out = Vec::new();
+    for chain in super::effects_curves::chains(&curves, tol)? {
+        let members: Vec<NurbsCurve> = chain.iter().map(|&(k, _)| curves[k].clone()).collect();
+        match super::effects_curves::join_all(&members, tol)? {
+            Some((_, archive)) => out.push(archive),
+            None => {
+                for c in members {
+                    out.push(crate::authority::encode(&Geometry::Curve(c))?);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn prepared(bytes: Vec<u8>) -> Result<(hd::PreparedObject, u64), String> {
+    let err = |e: hd::Error| e.message().to_string();
+    let m = hd::Master::measure(bytes.into()).map_err(err)?;
+    let faces = face_count(&m);
+    Ok((
+        hd::Document::prepare_master_object(m, None).map_err(err)?,
+        faces,
+    ))
+}
+
+/// A face edit's whole OCCT work (the worker's in a live session).
+fn face_edit_made(
+    kind: Kind,
+    inputs: Vec<FaceIn>,
+    keep_trims: bool,
+    limit: f64,
+    mut notes: Vec<String>,
+) -> Result<FaceEditMade, String> {
+    let name = kind.name();
+    let err = |e: hd::Error| e.message().to_string();
+    let mut m = FaceEditMade {
+        replace: Vec::new(),
+        delete: Vec::new(),
+        add: Vec::new(),
+        curves: Vec::new(),
+        report: String::new(),
+    };
+    let mut count = 0usize;
+    let mut kept_trims = 0usize;
+    let mut faces_before = 0u32;
+    let mut faces_after = 0u64;
+    for i in inputs {
+        let all: Vec<u32> = if i.faces.is_empty() {
+            (0..i.total).collect()
+        } else {
+            i.faces.clone()
+        };
+        match kind {
+            Kind::DupFaceBorder => match border_curves(&i.bytes, &all, i.format) {
+                Ok(cs) => {
+                    count += cs.len();
+                    m.curves.extend(cs.into_iter().map(|c| (i.id, c)));
+                }
+                Err(e) => notes.push(format!("{}: {e}", i.label)),
+            },
+            Kind::UntrimAll => {
+                let mut done = Vec::new();
+                let mut trims = Vec::new();
+                for &f in &all {
+                    let face = hd::Document::face_edited(&i.bytes, OP_UNTRIM, &[f], 0.0, i.format);
+                    match face.map_err(err).and_then(prepared) {
+                        Ok((p, _)) => {
+                            done.push((f, p));
+                            if keep_trims {
+                                trims.extend(border_curves(&i.bytes, &[f], i.format)?);
+                            }
+                        }
+                        Err(e) => notes.push(format!("{} face {}: {e}", i.label, f + 1)),
+                    }
+                }
+                if done.is_empty() {
+                    continue;
+                }
+                count += done.len();
+                kept_trims += trims.len();
+                m.curves.extend(trims.into_iter().map(|c| (i.id, c)));
+                if i.total == 1 {
+                    let (_, p) = done.pop().expect("one face");
+                    m.replace.push((i.id, p));
+                } else if done.len() as u32 == i.total {
+                    m.delete.push(i.id);
+                    m.add.extend(done.into_iter().map(|(_, p)| (i.id, p)));
+                } else {
+                    let gone: Vec<u32> = done.iter().map(|(f, _)| *f).collect();
+                    let rest =
+                        hd::Document::faces_removed(&i.bytes, &gone, i.format).map_err(|_| {
+                            format!(
+                                "untrimming those faces would split {} -- not implemented yet",
+                                i.label
+                            )
+                        })?;
+                    m.replace.push((i.id, prepared(rest)?.0));
+                    m.add.extend(done.into_iter().map(|(_, p)| (i.id, p)));
+                }
+            }
+            Kind::UntrimHoles | Kind::MergeAllCoplanarFaces => {
+                let (op, faces, lim) = if kind == Kind::UntrimHoles {
+                    (OP_REMOVE_HOLES, i.faces.clone(), limit)
+                } else {
+                    (OP_MERGE_COPLANAR, Vec::new(), 0.0)
+                };
+                let r = hd::Document::face_edited(&i.bytes, op, &faces, lim, i.format);
+                match r.map_err(err).and_then(prepared) {
+                    Ok((p, after)) => {
+                        count += 1;
+                        faces_before += i.total;
+                        faces_after += after;
+                        m.replace.push((i.id, p));
+                    }
+                    Err(e) => notes.push(format!("{}: {e}", i.label)),
+                }
+            }
+            _ => return Err("not a face command".into()),
+        }
+    }
+    let tail = if notes.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", notes.join("; "))
+    };
+    m.report = match kind {
+        Kind::DupFaceBorder if count == 0 => format!("{name}: no border curves{tail}"),
+        Kind::DupFaceBorder => format!("{name}: created {count} curve(s){tail}"),
+        Kind::UntrimAll if count == 0 => format!("{name}: nothing was untrimmed{tail}"),
+        Kind::UntrimAll if keep_trims => format!(
+            "{name}: untrimmed {count} face(s), kept {kept_trims} trim curve(s){tail}"
+        ),
+        Kind::UntrimAll => format!("{name}: untrimmed {count} face(s){tail}"),
+        Kind::UntrimHoles if count == 0 => format!("{name}: no holes were removed{tail}"),
+        Kind::UntrimHoles => format!(
+            "{name}: removed holes from {count} object(s), {faces_before} faces to {faces_after}{tail}"
+        ),
+        _ if count == 0 => format!("{name}: no coplanar faces to merge{tail}"),
+        _ => format!(
+            "{name}: merged coplanar faces of {count} object(s), {faces_before} faces to {faces_after}{tail}"
+        ),
+    };
+    Ok(m)
+}
+
+#[cfg(all(test, feature = "exact"))]
+mod tests {
+    use super::super::boolean_bg_tests::{counters, doc, wait};
+    use super::super::tests::{app, typed};
+    use super::*;
+    use serde_json::{json, Value};
+
+    extern "C" {
+        fn narwhal_geometry_core_face_edit_fixture_v1(
+            kind: u32,
+            output: *mut u8,
+            capacity: usize,
+        ) -> i64;
+    }
+
+    /// geometry_core's face-edit fixture `kind` as a recipe-less exact master object.
+    fn with_fixture(kind: u32, background: bool) -> (App, hd::Id) {
+        let n =
+            unsafe { narwhal_geometry_core_face_edit_fixture_v1(kind, std::ptr::null_mut(), 0) };
+        let mut b = vec![0u8; n as usize];
+        assert_eq!(
+            unsafe { narwhal_geometry_core_face_edit_fixture_v1(kind, b.as_mut_ptr(), b.len()) },
+            n
+        );
+        let mut a = app();
+        a.ensure_authority().unwrap();
+        a.background_exact = background;
+        a.history
+            .add(
+                &mut a.scene.doc,
+                Geometry::Solid(crate::exact::Source::Master(b)),
+            )
+            .unwrap();
+        a.scene.rebuild();
+        a.sync();
+        let id = hd::Id(a.scene.doc.objects.last().unwrap().id);
+        (a, id)
+    }
+
+    fn summary(a: &App, id: hd::Id) -> serde_json::Map<String, Value> {
+        doc(a)
+            .object(id)
+            .unwrap()
+            .master
+            .as_ref()
+            .unwrap()
+            .summary
+            .as_ref()
+            .clone()
+    }
+
+    fn last(a: &App) -> String {
+        a.hud.cmd.transcript().last().cloned().unwrap_or_default()
+    }
+
+    fn select(a: &mut App, id: hd::Id) {
+        let k = a
+            .scene
+            .doc
+            .objects
+            .iter()
+            .position(|o| o.id == id.0)
+            .unwrap();
+        a.scene.selected = vec![k as u32];
+    }
+
+    fn pick_face(a: &mut App, id: hd::Id, face: u32) {
+        a.sel_parts = vec![(
+            u128::from_le_bytes(id.0),
+            narwhal_host_select::PartKind::Face,
+            face,
+        )];
+    }
+
+    /// The 0-based face of `id` whose own summary passes `f`.
+    fn face_where(a: &App, id: hd::Id, f: impl Fn(&serde_json::Map<String, Value>) -> bool) -> u32 {
+        let total = face_count(doc(a).object(id).unwrap().master.as_ref().unwrap()) as u32;
+        (0..total)
+            .find(|k| {
+                let rest: Vec<u32> = (0..total).filter(|j| j != k).collect();
+                doc(a)
+                    .object_without_faces(id, &rest)
+                    .ok()
+                    .and_then(|o| o.master)
+                    .is_some_and(|m| f(&m.summary))
+            })
+            .expect("a face there")
+    }
+
+    fn at_z(s: &serde_json::Map<String, Value>, z: f64) -> bool {
+        let b = &s["bounds"];
+        (b[2].as_f64().unwrap() - z).abs() < 1e-9 && (b[5].as_f64().unwrap() - z).abs() < 1e-9
+    }
+
+    fn curves(a: &App) -> Vec<NurbsCurve> {
+        a.scene
+            .doc
+            .objects
+            .iter()
+            .filter_map(|o| match &o.geometry {
+                Geometry::Curve(c) => Some(c.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn eval(c: &NurbsCurve, t: f64) -> [f64; 3] {
+        let n =
+            narwhal_pure_core::nearest::Nurbs::new(c.order, &c.knots, &c.cvs, c.rational).unwrap();
+        let (t0, t1) = n.domain();
+        n.point(t0 + (t1 - t0) * t)
+    }
+
+    fn closed(c: &NurbsCurve) -> bool {
+        let (p, q) = (eval(c, 0.0), eval(c, 1.0));
+        (0..3).all(|i| (p[i] - q[i]).abs() < 1e-9)
+    }
+
+    /// The top face of a drilled box: a closed 4-sided square and an exact circle, one Undo.
+    #[test]
+    fn dup_face_border_gives_the_square_and_the_exact_hole_circle() {
+        let (mut a, id) = with_fixture(2, false);
+        let top = face_where(&a, id, |s| at_z(s, 4.0));
+        pick_face(&mut a, id, top);
+        let undos = doc(&a).undo_count();
+        typed(&mut a, "DupFaceBorder\n");
+        assert_eq!(
+            last(&a),
+            "DupFaceBorder: created 2 curve(s)",
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!(doc(&a).undo_count(), undos + 1);
+        let cs = curves(&a);
+        assert_eq!(cs.len(), 2);
+        assert!(cs.iter().all(closed));
+        let circle = cs
+            .iter()
+            .find(|c| c.rational)
+            .expect("an exact (rational) circle");
+        for k in 0..=12 {
+            let p = eval(circle, k as f64 / 12.0);
+            let r = ((p[0] - 2.0).powi(2) + (p[1] - 2.0).powi(2)).sqrt();
+            assert!((r - 1.0).abs() < 1e-9 && (p[2] - 4.0).abs() < 1e-9, "{p:?}");
+        }
+        let square = cs.iter().find(|c| !c.rational).unwrap();
+        assert_eq!(square.order, 2, "straight sides");
+        assert_eq!(
+            summary(&a, id)["face_types"],
+            json!({"PLANE": 6, "CYLINDER": 1})
+        );
+        typed(&mut a, "Undo\n");
+        assert!(curves(&a).is_empty());
+    }
+
+    /// A cylinder side: its two rim circles, never the seam line.
+    #[test]
+    fn dup_face_border_of_a_cylinder_side_skips_the_seam() {
+        let (mut a, id) = with_fixture(2, false);
+        let wall = face_where(&a, id, |s| s["face_types"] == json!({"CYLINDER": 1}));
+        pick_face(&mut a, id, wall);
+        typed(&mut a, "DupFaceBorder\n");
+        let cs = curves(&a);
+        assert_eq!(cs.len(), 2, "{:?}", a.hud.cmd.transcript());
+        assert!(cs.iter().all(|c| c.rational && closed(c)));
+    }
+
+    /// A square face with a hole: the full square, one face; KeepTrimObjects keeps both
+    /// borders as curves. Undo brings the hole back.
+    #[test]
+    fn untrim_all_restores_the_square_and_keeps_trims_on_request() {
+        for keep in [false, true] {
+            let (mut a, id) = with_fixture(1, false);
+            select(&mut a, id);
+            let undos = doc(&a).undo_count();
+            if keep {
+                a.scene.selected.clear();
+                typed(&mut a, "UntrimAll\nKeepTrimObjects=Yes\n");
+                assert!(a.prompt().contains("KeepTrimObjects=Yes"), "{}", a.prompt());
+                select(&mut a, id);
+                pick_face(&mut a, id, 0);
+                a.exc.as_mut().unwrap().faces = vec![(id, 0)];
+                typed(&mut a, "\n");
+            } else {
+                typed(&mut a, "UntrimAll\n");
+            }
+            assert!(
+                last(&a).starts_with("UntrimAll: untrimmed 1 face(s)"),
+                "{}",
+                last(&a)
+            );
+            assert_eq!(doc(&a).undo_count(), undos + 1);
+            let s = summary(&a, id);
+            assert_eq!(s["face_types"], json!({"PLANE": 1}));
+            assert_eq!(s["bounds"], json!([-2.0, -2.0, 0.0, 2.0, 2.0, 0.0]));
+            let edges = crate::exact::edge_curves_of(
+                &doc(&a)
+                    .object(id)
+                    .unwrap()
+                    .master
+                    .as_ref()
+                    .unwrap()
+                    .bintools,
+            )
+            .unwrap();
+            assert_eq!(edges.len(), 4, "the hole is gone");
+            assert_eq!(curves(&a).len(), if keep { 2 } else { 0 });
+            // Running it again: nothing to untrim, no Undo record.
+            let undos = doc(&a).undo_count();
+            select(&mut a, id);
+            typed(&mut a, "UntrimAll\n");
+            assert!(last(&a).contains("nothing was untrimmed"), "{}", last(&a));
+            assert_eq!(doc(&a).undo_count(), undos);
+        }
+    }
+
+    /// A drilled box (through and blind): back to an airtight 6-face box of volume 64.
+    #[test]
+    fn untrim_holes_closes_drilled_boxes_exactly() {
+        for kind in [2, 3] {
+            let (mut a, id) = with_fixture(kind, false);
+            select(&mut a, id);
+            typed(&mut a, "UntrimHoles\n");
+            assert!(
+                last(&a).starts_with("UntrimHoles: removed holes"),
+                "{}",
+                last(&a)
+            );
+            let s = summary(&a, id);
+            assert_eq!(s["face_types"], json!({"PLANE": 6}), "kind {kind}");
+            assert_eq!(s["airtight"], Value::Bool(true));
+            assert!((s["volume"].as_f64().unwrap() - 64.0).abs() < 1e-9);
+            typed(&mut a, "Undo\n");
+            assert_eq!(summary(&a, id)["face_types"]["CYLINDER"], json!(1));
+        }
+    }
+
+    /// MaximumEdgeLength 5 removes the r=0.5 hole (loop 3.14) and keeps the r=1.5 one.
+    #[test]
+    fn untrim_holes_maximum_edge_length_keeps_the_big_hole() {
+        let (mut a, id) = with_fixture(4, false);
+        let top = face_where(&a, id, |s| at_z(s, 4.0));
+        typed(&mut a, "UntrimHoles\nMaximumEdgeLength=5\n");
+        assert!(a.prompt().contains("MaximumEdgeLength=5"), "{}", a.prompt());
+        a.exc_pick_face(id, top + 1);
+        typed(&mut a, "\n");
+        let s = summary(&a, id);
+        assert_eq!(
+            s["face_types"],
+            json!({"PLANE": 6, "CYLINDER": 1}),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!(s["airtight"], Value::Bool(true));
+        typed(&mut a, "UntrimHoles\nAll=No\n");
+        assert!(last(&a).contains("not implemented yet"), "{}", last(&a));
+        typed(&mut a, "KeepTrimObjects=Yes\n");
+        assert!(last(&a).contains("not implemented yet"), "{}", last(&a));
+        typed(&mut a, "\n");
+        assert_eq!(last(&a), "UntrimHoles cancelled");
+    }
+
+    /// Two unmerged abutting boxes (10 faces) merge to an airtight 6-face box; again: nothing
+    /// to merge and no Undo record.
+    #[test]
+    fn merge_all_coplanar_faces_gives_six_faces_once() {
+        let (mut a, id) = with_fixture(0, false);
+        select(&mut a, id);
+        let undos = doc(&a).undo_count();
+        typed(&mut a, "MergeAllCoplanarFaces\n");
+        assert_eq!(
+            last(&a),
+            "MergeAllCoplanarFaces: merged coplanar faces of 1 object(s), 10 faces to 6"
+        );
+        assert_eq!(doc(&a).undo_count(), undos + 1);
+        let s = summary(&a, id);
+        assert_eq!(s["face_types"], json!({"PLANE": 6}));
+        assert_eq!(s["airtight"], Value::Bool(true));
+        select(&mut a, id);
+        typed(&mut a, "MergeAllCoplanarFaces\n");
+        assert!(
+            last(&a).contains("no coplanar faces to merge"),
+            "{}",
+            last(&a)
+        );
+        assert_eq!(doc(&a).undo_count(), undos + 1);
+        // Picked after the command starts: the prompt, then Enter.
+        let (mut b, id) = with_fixture(6, false);
+        typed(&mut b, "MergeAllCoplanarFaces\n");
+        assert!(
+            b.prompt().starts_with("Select polysurfaces"),
+            "{}",
+            b.prompt()
+        );
+        select(&mut b, id);
+        typed(&mut b, "\n");
+        assert_eq!(
+            summary(&b, id)["face_types"],
+            json!({"PLANE": 6, "CYLINDER": 1})
+        );
+    }
+
+    /// In a live session the OCCT work runs on the worker: the UI thread measures nothing
+    /// before the commit, and the result equals the synchronous one.
+    #[test]
+    fn live_face_edits_run_on_the_worker() {
+        let run = |background: bool| {
+            let (mut a, id) = with_fixture(2, background);
+            select(&mut a, id);
+            let before = counters();
+            typed(&mut a, "UntrimHoles\n");
+            if background {
+                assert!(a.exact_job_running());
+                assert_eq!(counters(), before, "no OCCT work on the UI thread");
+                wait(&mut a);
+            }
+            (summary(&a, id), last(&a), doc(&a).undo_count())
+        };
+        assert_eq!(run(true), run(false));
+    }
+
+    #[test]
+    fn every_face_command_is_wired() {
+        for n in [
+            "DupFaceBorder",
+            "UntrimAll",
+            "UntrimHoles",
+            "MergeAllCoplanarFaces",
+        ] {
+            assert!(crate::app::HOST_RUN_COMMANDS.contains(&n), "{n}");
+            assert!(
+                crate::app::HOST_DISPATCH_KEYS.contains(&n.to_lowercase().as_str()),
+                "{n}"
+            );
+            assert!(crate::help_lines::help_line(n).is_some(), "{n}");
+        }
+    }
+}

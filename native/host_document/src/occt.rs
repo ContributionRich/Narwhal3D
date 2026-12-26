@@ -178,6 +178,17 @@ mod sys {
             output: *mut u8,
             capacity: usize,
         ) -> i64;
+        pub fn narwhal_geometry_core_face_edit_v1(
+            input: *const u8,
+            length: usize,
+            op: u32,
+            faces: *const u32,
+            count: usize,
+            limit: f64,
+            format: u32,
+            output: *mut u8,
+            capacity: usize,
+        ) -> i64;
         pub fn narwhal_geometry_core_part_transform_v1(
             input: *const u8,
             length: usize,
@@ -583,6 +594,48 @@ pub fn merge_edges(bytes: &[u8], a: u32, b: u32, format: u32) -> Result<Vec<u8>>
 }
 #[cfg(not(has_geometry_core))]
 pub fn merge_edges(_: &[u8], _: u32, _: u32, _: u32) -> Result<Vec<u8>> {
+    Err(Error::new(NOT_BUILT))
+}
+
+/// Exact face edit `op` (geometry_core `face_edit_v1`, see `Document::face_edited`).
+/// Counted as a measure on this thread (the UI thread must not run it).
+#[cfg(has_geometry_core)]
+pub fn face_edit(bytes: &[u8], op: u32, faces: &[u32], limit: f64, format: u32) -> Result<Vec<u8>> {
+    count_measure();
+    let call = |out: *mut u8, capacity: usize| unsafe {
+        sys::narwhal_geometry_core_face_edit_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            op,
+            faces.as_ptr(),
+            faces.len(),
+            limit,
+            format,
+            out,
+            capacity,
+        )
+    };
+    let n = call(std::ptr::null_mut(), 0);
+    if n == -7 {
+        return Err(Error::new(match op {
+            1 => "those faces have no border edges",
+            2 => "that face is already untrimmed (or cannot be rebuilt on its surface)",
+            3 => "there are no adjacent coplanar faces to merge",
+            _ => "there is no hole to remove there (a hole must be an inner boundary that keeps the shape closed)",
+        }));
+    }
+    if n < 0 {
+        return Err(core_error(n));
+    }
+    let mut out = vec![0u8; n as usize];
+    let k = call(out.as_mut_ptr(), out.len());
+    if k != n {
+        return Err(core_error(if k < 0 { k } else { -6 }));
+    }
+    Ok(out)
+}
+#[cfg(not(has_geometry_core))]
+pub fn face_edit(_: &[u8], _: u32, _: &[u32], _: f64, _: u32) -> Result<Vec<u8>> {
     Err(Error::new(NOT_BUILT))
 }
 

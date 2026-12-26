@@ -14,6 +14,7 @@ pub mod cap;
 pub mod delete_faces;
 pub mod display_mesh;
 pub mod document_master;
+pub mod face_edit;
 pub mod merge_edges;
 // Test-only exports (the host suites' fixtures and oracles); never in a release library.
 #[cfg(any(test, feature = "test-fixtures"))]

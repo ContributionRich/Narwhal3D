@@ -59,6 +59,8 @@ pub(super) enum HostCmd {
     CopyHole,
     MergeEdge,
     Dir,
+    /// DupFaceBorder, UntrimAll, UntrimHoles, MergeAllCoplanarFaces (`facecmds`).
+    FaceEdit(super::exactcmds::Kind),
 }
 
 impl HostCmd {
@@ -70,6 +72,7 @@ impl HostCmd {
             HostCmd::CopyHole => "CopyHole",
             HostCmd::MergeEdge => "MergeEdge",
             HostCmd::Dir => "Dir",
+            HostCmd::FaceEdit(k) => k.name(),
         }
     }
 }
@@ -83,6 +86,8 @@ pub(super) enum Outcome {
     Replacement(Box<(narwhal_host_document::PreparedObject, Prepared)>),
     /// Dir's sampled direction rows.
     DirRows(Vec<Result<super::dir::Row, String>>),
+    /// A face edit's prepared replacements, additions and curves (`facecmds`).
+    FaceEdit(Box<super::facecmds::FaceEditMade>),
 }
 
 /// Input held while an exact effect computes, replayed in order after it.
@@ -413,9 +418,10 @@ impl App {
                 Outcome::Effect((built, prepared, display)) => {
                     self.publish_built(built, prepared, Some(display))
                 }
-                Outcome::Contour(_) | Outcome::Replacement(..) | Outcome::DirRows(_) => {
-                    Err("not an effect".into())
-                }
+                Outcome::Contour(_)
+                | Outcome::Replacement(..)
+                | Outcome::DirRows(_)
+                | Outcome::FaceEdit(_) => Err("not an effect".into()),
             })
         };
         let made: Vec<String> = self
@@ -520,6 +526,7 @@ impl App {
             HostCmd::Contour => self.exc_finish(msg),
             HostCmd::MergeEdge => self.exc_finish(msg),
             HostCmd::Dir => self.curve_tool_end(msg, false),
+            HostCmd::FaceEdit(_) => self.exc_finish(msg),
         }
     }
 
@@ -542,6 +549,8 @@ impl App {
             (HostCmd::MergeEdge, Err(e)) => self.merge_edge_publish(Err(e)),
             (HostCmd::Dir, Ok(Outcome::DirRows(rows))) => self.dir_rows_publish(rows),
             (HostCmd::Dir, Err(e)) => self.curve_tool_end(format!("Dir: {e}"), false),
+            (HostCmd::FaceEdit(_), Ok(Outcome::FaceEdit(m))) => self.face_edit_publish(Ok(*m)),
+            (HostCmd::FaceEdit(_), Err(e)) => self.face_edit_publish(Err(e)),
             (c, Ok(_)) => self.host_job_cancelled(c),
         }
     }
