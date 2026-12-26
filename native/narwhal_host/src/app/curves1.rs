@@ -3,6 +3,8 @@
 //! ExtractSubCrv (#1206), DeleteSubCrv (#91), InsertLineIntoCrv (#1368), CrvSeam (#91),
 //! SrfSeam (#1372), MergeCrv (#1211), JoinCopy and Align (#94, in `align.rs`), Connect
 //! (#1435) and Smash (#1432, in `connect_smash.rs`).
+//! RemoveControlPoint (#1291, in `remove_point.rs`), ExtractSubCrv (#1206), DeleteSubCrv (#91), InsertLineIntoCrv (#1368), CrvSeam (#91),
+//! SrfSeam (#1372), MergeCrv (#1211), JoinCopy and Align (#94, in `align.rs`).
 //!
 //! Ported from `narwhal3d/commands.py` (PointsCmd, LinesCmd, EvaluatePtCmd, CloseCrvCmd,
 //! MatchCrvDirCmd, InsertKnotCmd, JoinCopyCmd): the same prompts, options, defaults,
@@ -32,6 +34,9 @@ mod srf_pt_grid;
 // CenterMark (#1428): a child module, so it shares this module's running-tool state.
 #[path = "center_mark_cmd.rs"]
 mod center_mark_cmd;
+// RemoveControlPoint (#1291): a child module, so it shares this module's running-tool state.
+#[path = "remove_point.rs"]
+mod remove_point;
 use crate::document::{Geometry, NurbsCurve};
 use crate::tess::P3;
 pub(super) use center_mark_cmd::Options as CenterMarkOptions;
@@ -49,6 +54,7 @@ pub(super) enum Kind {
     InsertControlPoint,
     InsertKink,
     RemoveKnot,
+    RemoveControlPoint,
     ExtractSubCrv,
     DeleteSubCrv,
     InsertLineIntoCrv,
@@ -93,6 +99,7 @@ const NAMES: [(&str, Kind); 41] = [
     ("InsertControlPoint", Kind::InsertControlPoint),
     ("InsertKink", Kind::InsertKink),
     ("RemoveKnot", Kind::RemoveKnot),
+    ("RemoveControlPoint", Kind::RemoveControlPoint),
     ("ExtractSubCrv", Kind::ExtractSubCrv),
     ("DeleteSubCrv", Kind::DeleteSubCrv),
     ("InsertLineIntoCrv", Kind::InsertLineIntoCrv),
@@ -716,6 +723,11 @@ impl Kind {
                 "Point on curve near the knot to remove. Press Enter when done:"
             }
             Kind::RemoveKnot => "Select curve for knot removal:",
+            // NEW (OURS prompts, #1291).
+            Kind::RemoveControlPoint if r.first.is_some() => {
+                "Control point to remove. Press Enter when done:"
+            }
+            Kind::RemoveControlPoint => "Select curve for control point removal:",
             // NEW (OURS prompts, #1206).
             Kind::ExtractSubCrv if r.from.is_some() => {
                 "End of the part. Pick a point on the curve or type a parameter:"
@@ -813,7 +825,11 @@ impl Kind {
     fn picks_on_curve(self) -> bool {
         matches!(
             self,
-            Kind::InsertKnot | Kind::InsertControlPoint | Kind::InsertKink | Kind::RemoveKnot
+            Kind::InsertKnot
+                | Kind::InsertControlPoint
+                | Kind::InsertKink
+                | Kind::RemoveKnot
+                | Kind::RemoveControlPoint
         )
     }
     fn wants_points(self, r: &Running) -> bool {
@@ -989,6 +1005,11 @@ impl App {
             Kind::Smash if !ids.is_empty() => {
                 self.crv_tool = Some(r);
                 return Some(self.smash_run(&ids));
+            Kind::RemoveControlPoint if !self.sel_points.is_empty() => {
+                return Some(self.remove_selected_points())
+            }
+            Kind::RemoveControlPoint if !ids.is_empty() => {
+                return Some(self.remove_point_begin(ids[0]));
             }
             k if k.picks_on_curve() && !ids.is_empty() => r.first = Some(ids[0]),
             Kind::ExtractSubCrv | Kind::DeleteSubCrv | Kind::InsertLineIntoCrv
@@ -1176,6 +1197,15 @@ impl App {
         }
         if r.kind == Kind::CurveBoolean && r.curve_boolean.wants_points() {
             return self.curve_boolean_click(x, y);
+        if let (Kind::RemoveControlPoint, Some(id)) = (r.kind, r.first) {
+            let Some(cam) = self.view_camera(x, y).copied() else {
+                return Changed::default();
+            };
+            // The control point drawn nearest to the cursor.
+            return self.remove_point_near(id, |p| {
+                crate::snap::project(&cam, p)
+                    .map_or(f64::INFINITY, |(px, py)| (px - x).hypot(py - y))
+            });
         }
         if r.kind.wants_points(r) {
             return match self.snapped(x, y) {
@@ -1299,6 +1329,10 @@ impl App {
             Kind::RemoveKnot => {
                 let id = r.first.expect("curve chosen");
                 self.remove_knot_near(id, |p| dist(p, q))
+            }
+            Kind::RemoveControlPoint => {
+                let id = r.first.expect("curve chosen");
+                self.remove_point_near(id, |p| dist(p, q))
             }
             Kind::InsertControlPoint => {
                 let id = r.first.expect("curve chosen");
@@ -1451,6 +1485,7 @@ impl App {
                 self.ask_curve_tool();
                 quiet()
             }
+            Kind::RemoveControlPoint => self.remove_point_begin(ids[0]),
             Kind::InsertKnot | Kind::InsertControlPoint | Kind::InsertKink | Kind::RemoveKnot => {
                 r.first = Some(ids[0]);
                 self.scene.selected.clear();
