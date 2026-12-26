@@ -46,6 +46,11 @@ fn actual_guards_and_joint_input_are_red_then_restored_green() {
         &original.parent().unwrap().join("pure_core"),
         &scratch.join("native/pure_core"),
     );
+    // pure_core depends on the deterministic-math crate by path (`../detmath`).
+    copy(
+        &original.parent().unwrap().join("detmath"),
+        &scratch.join("native/detmath"),
+    );
     // Platform validation uses the independent source TSVs, not only the ABI blobs.
     let data = scratch.join("native/pure_core/tests/data");
     fs::create_dir_all(&data).unwrap();
