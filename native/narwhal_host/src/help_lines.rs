@@ -241,6 +241,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("SwapMeshEdge", "Flip the shared diagonal between two mesh triangles."),
     ("Sweep1", "Sweep cross-section curves along one rail into a smooth surface."),
     ("Sweep2", "Sweep a cross-section curve along two rails into a smooth surface."),
+    ("Symmetry", "Join a curve end or surface edge to its mirror image across a plane."),
     ("Torus", "Draw a torus: centre, radius, second radius."),
     ("TracePicture", "Trace closed cut curves around the artwork in a placed picture."),
     ("Trim", "Trim away the picked part of a curve at its crossings with cutting curves."),
