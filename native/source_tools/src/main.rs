@@ -123,6 +123,11 @@ fn run() -> Result<(), String> {
     if args.first().map(String::as_str) == Some("windows-release") {
         std::process::exit(windows_assemble::main(&args[1..]));
     }
+    if args.first().map(String::as_str) == Some("json-check") {
+        std::process::exit(narwhal_source_tools::strict_json::check_files_cli(
+            &args[1..],
+        ));
+    }
     if args.first().map(String::as_str) == Some("fetch-locked") {
         std::process::exit(fetch_locked::main(&args[1..]));
     }
