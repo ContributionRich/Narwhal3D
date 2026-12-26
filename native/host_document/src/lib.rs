@@ -1844,18 +1844,28 @@ impl Document {
     /// The exact OCCT shape of object `id`: its master, an exact brep form, or a curve's
     /// exact wire. Refused by name when it has none (never approximated).
     pub fn exact_shape_of(&self, id: Id) -> Result<Arc<[u8]>> {
+        self.exact_shape_input(id)?.shape()
+    }
+
+    /// What [`Document::exact_shape_of`] builds `id`'s exact shape from, read without
+    /// any OCCT work (a master's bytes, or the openNURBS form to convert), so the OCCT
+    /// conversion can run on a worker ([`ShapeInput::shape`]). Refused by name exactly
+    /// as `exact_shape_of` refuses.
+    pub fn exact_shape_input(&self, id: Id) -> Result<ShapeInput> {
         let o = self
             .objects
             .get(&id)
             .ok_or_else(|| Error::new("no such object"))?;
         if let Some(m) = &o.master {
-            return Ok(m.bintools.clone());
+            return Ok(ShapeInput(Input::Shape(m.bintools.clone())));
         }
         if o.geometry.class.contains("Curve") {
-            let nhc = ffi::nhc(&self.geometry_archive(id)?)?;
-            return Ok(occt::exact_shape_from_nhc(&nhc)?.into());
+            return Ok(ShapeInput(Input::Curve(ffi::nhc(
+                &self.geometry_archive(id)?,
+            )?)));
         }
-        Ok(self.exact_master(id)?.bintools)
+        self.exact_master_input(id)
+            .map(|(nhf, tol)| ShapeInput(Input::Brep(nhf, tol)))
     }
 
     /// Split (OURS): surface, polysurface or solid object `id` cut exactly by `cutters` (curves or surfaces) through
@@ -2771,4 +2781,29 @@ fn bounds_of(m: &Master) -> Result<[f64; 6]> {
         out[k] = v.as_f64().ok_or_else(|| Error::new("no exact bounds"))?;
     }
     Ok(out)
+}
+
+/// An object's exact-shape input ([`Document::exact_shape_input`]): owned, so its OCCT
+/// conversion can run on any thread.
+#[derive(Clone, Debug)]
+pub struct ShapeInput(Input);
+
+#[derive(Clone, Debug)]
+enum Input {
+    Shape(Arc<[u8]>),
+    Curve(Vec<u8>),
+    Brep(Vec<u8>, f64),
+}
+
+impl ShapeInput {
+    /// The exact OCCT shape, exactly as [`Document::exact_shape_of`] makes it.
+    pub fn shape(self) -> Result<Arc<[u8]>> {
+        match self.0 {
+            Input::Shape(s) => Ok(s),
+            Input::Curve(nhc) => Ok(occt::exact_shape_from_nhc(&nhc)?.into()),
+            Input::Brep(nhf, tol) => {
+                Ok(Master::measure(occt::exact_shape_from_nhf2(&nhf, tol)?.into())?.bintools)
+            }
+        }
+    }
 }

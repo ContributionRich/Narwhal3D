@@ -366,11 +366,7 @@ impl App {
         };
         let set = self.exc.as_ref().map(|r| r.set.clone()).unwrap_or_default();
         let n = unit(sub(d, b)).expect("checked at the direction pick");
-        let (msg, changed) = match self.contour(&set, b, n, dist) {
-            Ok(x) => x,
-            Err(e) => (format!("Contour: {e}"), false),
-        };
-        self.exc_end(msg, changed)
+        self.contour_run(&set, b, n, dist)
     }
 
     pub(super) fn exc_input(&mut self, line: &str) -> Changed {
@@ -601,136 +597,76 @@ impl App {
         Ok(made)
     }
 
-    /// Contour: (report, changed).
-    pub(super) fn contour(
-        &mut self,
-        ids: &[hd::Id],
-        base: P3,
-        n: P3,
-        distance: f64,
-    ) -> Result<(String, bool), String> {
-        let mut shapes: Vec<(String, Value, [f64; 6])> = Vec::new();
-        let mut curves: Vec<(String, NurbsCurve, [f64; 6])> = Vec::new();
-        let mut skipped: Vec<String> = Vec::new();
-        {
-            let a = self.history.authority.as_ref().ok_or("no document")?;
-            for &id in ids {
+    /// Ends the command with `msg`, nothing changed (Esc while its sections compute).
+    pub(super) fn exc_finish(&mut self, msg: String) -> Changed {
+        self.exc_end(msg, false)
+    }
+
+    /// Runs Contour: in a live session its OCCT work (bounds, sections, joins) on a
+    /// worker, the command running until [`App::exact_jobs_poll`] commits it; else inline.
+    fn contour_run(&mut self, ids: &[hd::Id], base: P3, n: P3, distance: f64) -> Changed {
+        let input = self.contour_input(ids);
+        if self.host_job_allowed() {
+            let job = Box::new(move || {
+                contour_made(input, base, n, distance).map(super::boolean_bg::Outcome::Contour)
+            });
+            if self.spawn_job(
+                job,
+                super::boolean_bg::Commit::Host(super::boolean_bg::HostCmd::Contour),
+            ) {
+                self.hud
+                    .cmd
+                    .message("Contour: computing the exact sections... (Esc cancels)");
+                return quiet();
+            }
+            return self.exc_end("Contour: no worker thread could start".into(), false);
+        }
+        self.contour_publish(contour_made(input, base, n, distance))
+    }
+
+    /// What Contour reads from the document (no OCCT work): each object's label and
+    /// exact-shape input, or why it is skipped.
+    fn contour_input(&self, ids: &[hd::Id]) -> Vec<(String, ContourIn)> {
+        let a = self.history.authority.as_ref();
+        ids.iter()
+            .map(|&id| {
                 let nm = self.label_of(id);
-                let bounds = a.doc.exact_bounds(id).ok();
-                match (self.geometry_of(id), bounds) {
-                    (Some(Geometry::Curve(c)), Some(b)) => curves.push((nm, c, b)),
-                    (Some(Geometry::Mesh { .. }), _) => {
-                        skipped.push(format!("{nm} (contours of meshes are not implemented yet)"))
-                    }
+                let shape = a.and_then(|a| a.doc.exact_shape_input(id).ok());
+                let input = match (self.geometry_of(id), shape) {
+                    (Some(Geometry::Mesh { .. }), _) => ContourIn::Skip(format!(
+                        "{nm} (contours of meshes are not implemented yet)"
+                    )),
                     (Some(Geometry::Point(_)), _)
                     | (Some(Geometry::Annotation { .. }), _)
                     | (Some(Geometry::Instance(_)), _) => {
-                        skipped.push(format!("{nm} (not a curve, surface or polysurface)"))
+                        ContourIn::Skip(format!("{nm} (not a curve, surface or polysurface)"))
                     }
-                    (Some(_), Some(b)) => match self.master_recipe(id) {
-                        Ok((s, _)) => shapes.push((nm, s, b)),
-                        Err(e) => skipped.push(format!("{nm} ({e})")),
-                    },
-                    _ => skipped.push(format!("{nm} (no exact shape)")),
-                }
-            }
-        }
-        if shapes.is_empty() && curves.is_empty() {
-            let mut m = "nothing to contour".to_string();
-            if !skipped.is_empty() {
-                m += &format!(" ({})", skipped.join(", "));
-            }
-            return Err(m);
-        }
-        let mut points: Vec<P3> = Vec::new();
-        let mut pieces: Vec<Vec<NurbsCurve>> = Vec::new();
-        let mut notes: Vec<String> = Vec::new();
-        let mut planes = 0usize;
-        let all: Vec<[f64; 6]> = shapes
-            .iter()
-            .map(|s| s.2)
-            .chain(curves.iter().map(|c| c.2))
-            .collect();
-        let lo = [0, 1, 2].map(|i| all.iter().map(|b| b[i]).fold(f64::INFINITY, f64::min));
-        let hi = [3, 4, 5].map(|i| all.iter().map(|b| b[i]).fold(f64::NEG_INFINITY, f64::max));
-        let (k0, k1) = stations(lo, hi, base, n, distance).ok_or_else(|| {
-            format!(
-                "more than {MAX_PLANES} contour planes at that distance -- use a larger distance"
-            )
-        })?;
-        let diag = dot(sub(hi, lo), sub(hi, lo)).sqrt().max(1.0);
-        let mid = [0, 1, 2].map(|i| (lo[i] + hi[i]) / 2.0);
-        for k in k0..=k1 {
-            let o = along(base, n, k as f64 * distance);
-            // The plane square centred on the box centre's projection, larger than the box.
-            let c = along(mid, n, -dot(sub(mid, o), n));
-            let plane = plane_recipe(c, n, diag);
-            planes += 1;
-            let mut here = Vec::new();
-            for (nm, s, b) in &shapes {
-                let (s0, s1) = span([b[0], b[1], b[2]], [b[3], b[4], b[5]], o, n);
-                let eps = 1e-9 * diag;
-                if s0 > eps || s1 < -eps {
-                    continue;
-                }
-                match super::intersect::surface_surface(s, &plane) {
-                    Ok(cs) => here.extend(cs),
-                    Err(e) => notes.push(format!("{nm}: {e}")),
-                }
-            }
-            if !here.is_empty() {
-                pieces.push(here);
-            }
-            for (nm, c, _) in &curves {
-                let profile = super::curve_profile(c);
-                match super::intersect::curve_shape(&profile, &plane) {
-                    Ok((_, edges)) if edges > 0 => notes.push(format!(
-                        "{nm} lies in a contour plane -- an overlap curve is not implemented yet"
-                    )),
-                    Ok((hits, _)) => points.extend(hits),
-                    Err(e) => notes.push(format!("{nm}: {e}")),
-                }
-            }
-        }
-        let tol = crate::commands::DOCUMENT_TOLERANCE;
-        let mut archives: Vec<Arc<[u8]>> = Vec::new();
-        for p in &points {
-            archives.push(crate::authority::encode(&Geometry::Point(*p))?);
-        }
-        let mut curve_count = 0;
-        for plane_curves in &pieces {
-            for chain in super::effects_curves::chains(plane_curves, tol)? {
-                let members: Vec<NurbsCurve> = chain
-                    .iter()
-                    .map(|&(k, _)| plane_curves[k].clone())
-                    .collect();
-                let archive = match super::effects_curves::join_all(&members, tol)? {
-                    Some((_, archive)) => vec![archive],
-                    None => members
-                        .iter()
-                        .map(|c| crate::authority::encode(&Geometry::Curve(c.clone())))
-                        .collect::<Result<_, _>>()?,
+                    (Some(Geometry::Curve(c)), Some(s)) => ContourIn::Curve(c, s),
+                    (Some(_), Some(s)) => ContourIn::Shape(s),
+                    _ => ContourIn::Skip(format!("{nm} (no exact shape)")),
                 };
-                curve_count += archive.len();
-                archives.extend(archive);
-            }
-        }
-        let mut tail = String::new();
-        if !skipped.is_empty() {
-            notes.push(format!("skipped {}", skipped.join(", ")));
-        }
-        if !notes.is_empty() {
-            tail = format!(" ({})", notes.join("; "));
-        }
-        if archives.is_empty() {
-            return Ok((
-                format!("Contour: no contours found on {planes} plane(s){tail}"),
-                false,
-            ));
+                (nm, input)
+            })
+            .collect()
+    }
+
+    /// Commits Contour's result as ONE Undo record (none when nothing was found).
+    pub(super) fn contour_publish(&mut self, made: Result<ContourMade, String>) -> Changed {
+        let (msg, changed) = match made.and_then(|m| self.contour_commit(m)) {
+            Ok(x) => x,
+            Err(e) => (format!("Contour: {e}"), false),
+        };
+        self.exc_end(msg, changed)
+    }
+
+    fn contour_commit(&mut self, m: ContourMade) -> Result<(String, bool), String> {
+        if m.archives.is_empty() {
+            return Ok((m.report, false));
         }
         let a = self.history.authority.as_mut().ok_or("no document")?;
         let layer = a.layer()?;
-        let objects = archives
+        let objects = m
+            .archives
             .into_iter()
             .map(|g| a.doc.new_object(g, layer))
             .collect::<Result<Vec<_>, _>>()
@@ -748,14 +684,160 @@ impl App {
         tx.commit();
         self.history.refresh(&mut self.scene.doc)?;
         self.scene.rebuild();
-        Ok((
-            format!(
-                "Contour: created {curve_count} curve(s) and {} point(s) on {planes} plane(s){tail}",
-                points.len()
-            ),
-            true,
-        ))
+        Ok((m.report, true))
     }
+}
+
+/// One Contour input: a curve (its NURBS form and exact shape), a surface or solid's
+/// exact shape, or a reason it is skipped.
+pub(super) enum ContourIn {
+    Curve(NurbsCurve, hd::ShapeInput),
+    Shape(hd::ShapeInput),
+    Skip(String),
+}
+
+/// Contour's exact result: the new objects' archives (none: nothing found) and the
+/// report line.
+pub(super) struct ContourMade {
+    archives: Vec<Arc<[u8]>>,
+    report: String,
+}
+
+/// An exact shape's OCCT bounds, as `Document::exact_bounds` reads them.
+fn shape_bounds(s: &Arc<[u8]>) -> Option<[f64; 6]> {
+    let m = hd::Master::measure(s.clone()).ok()?;
+    let b = m.summary.get("bounds")?.as_array()?;
+    let mut out = [0.0; 6];
+    for (k, v) in b.iter().enumerate().take(6) {
+        out[k] = v.as_f64()?;
+    }
+    Some(out)
+}
+
+/// Contour's whole OCCT work (a worker in a live session): the bounds, each plane's
+/// exact sections joined into polycurves, and the curves' crossing points.
+fn contour_made(
+    input: Vec<(String, ContourIn)>,
+    base: P3,
+    n: P3,
+    distance: f64,
+) -> Result<ContourMade, String> {
+    let mut shapes: Vec<(String, Value, [f64; 6])> = Vec::new();
+    let mut curves: Vec<(String, NurbsCurve, [f64; 6])> = Vec::new();
+    let mut skipped: Vec<String> = Vec::new();
+    for (nm, i) in input {
+        let (curve, s) = match i {
+            ContourIn::Skip(why) => {
+                skipped.push(why);
+                continue;
+            }
+            ContourIn::Curve(c, s) => (Some(c), s),
+            ContourIn::Shape(s) => (None, s),
+        };
+        let shape = s.shape().ok();
+        match (curve, shape.as_ref().and_then(shape_bounds)) {
+            (Some(c), Some(b)) => curves.push((nm, c, b)),
+            (None, Some(b)) => {
+                let bytes = shape.expect("bounds came from it");
+                shapes.push((nm, super::intersect::native_master_recipe(&bytes), b))
+            }
+            _ => skipped.push(format!("{nm} (no exact shape)")),
+        }
+    }
+    if shapes.is_empty() && curves.is_empty() {
+        let mut m = "nothing to contour".to_string();
+        if !skipped.is_empty() {
+            m += &format!(" ({})", skipped.join(", "));
+        }
+        return Err(m);
+    }
+    let mut points: Vec<P3> = Vec::new();
+    let mut pieces: Vec<Vec<NurbsCurve>> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
+    let mut planes = 0usize;
+    let all: Vec<[f64; 6]> = shapes
+        .iter()
+        .map(|s| s.2)
+        .chain(curves.iter().map(|c| c.2))
+        .collect();
+    let lo = [0, 1, 2].map(|i| all.iter().map(|b| b[i]).fold(f64::INFINITY, f64::min));
+    let hi = [3, 4, 5].map(|i| all.iter().map(|b| b[i]).fold(f64::NEG_INFINITY, f64::max));
+    let (k0, k1) = stations(lo, hi, base, n, distance).ok_or_else(|| {
+        format!("more than {MAX_PLANES} contour planes at that distance -- use a larger distance")
+    })?;
+    let diag = dot(sub(hi, lo), sub(hi, lo)).sqrt().max(1.0);
+    let mid = [0, 1, 2].map(|i| (lo[i] + hi[i]) / 2.0);
+    for k in k0..=k1 {
+        let o = along(base, n, k as f64 * distance);
+        // The plane square centred on the box centre's projection, larger than the box.
+        let c = along(mid, n, -dot(sub(mid, o), n));
+        let plane = plane_recipe(c, n, diag);
+        planes += 1;
+        let mut here = Vec::new();
+        for (nm, s, b) in &shapes {
+            let (s0, s1) = span([b[0], b[1], b[2]], [b[3], b[4], b[5]], o, n);
+            let eps = 1e-9 * diag;
+            if s0 > eps || s1 < -eps {
+                continue;
+            }
+            match super::intersect::surface_surface(s, &plane) {
+                Ok(cs) => here.extend(cs),
+                Err(e) => notes.push(format!("{nm}: {e}")),
+            }
+        }
+        if !here.is_empty() {
+            pieces.push(here);
+        }
+        for (nm, c, _) in &curves {
+            let profile = super::curve_profile(c);
+            match super::intersect::curve_shape(&profile, &plane) {
+                Ok((_, edges)) if edges > 0 => notes.push(format!(
+                    "{nm} lies in a contour plane -- an overlap curve is not implemented yet"
+                )),
+                Ok((hits, _)) => points.extend(hits),
+                Err(e) => notes.push(format!("{nm}: {e}")),
+            }
+        }
+    }
+    let tol = crate::commands::DOCUMENT_TOLERANCE;
+    let mut archives: Vec<Arc<[u8]>> = Vec::new();
+    for p in &points {
+        archives.push(crate::authority::encode(&Geometry::Point(*p))?);
+    }
+    let mut curve_count = 0;
+    for plane_curves in &pieces {
+        for chain in super::effects_curves::chains(plane_curves, tol)? {
+            let members: Vec<NurbsCurve> = chain
+                .iter()
+                .map(|&(k, _)| plane_curves[k].clone())
+                .collect();
+            let archive = match super::effects_curves::join_all(&members, tol)? {
+                Some((_, archive)) => vec![archive],
+                None => members
+                    .iter()
+                    .map(|c| crate::authority::encode(&Geometry::Curve(c.clone())))
+                    .collect::<Result<_, _>>()?,
+            };
+            curve_count += archive.len();
+            archives.extend(archive);
+        }
+    }
+    let mut tail = String::new();
+    if !skipped.is_empty() {
+        notes.push(format!("skipped {}", skipped.join(", ")));
+    }
+    if !notes.is_empty() {
+        tail = format!(" ({})", notes.join("; "));
+    }
+    let report = if archives.is_empty() {
+        format!("Contour: no contours found on {planes} plane(s){tail}")
+    } else {
+        format!(
+            "Contour: created {curve_count} curve(s) and {} point(s) on {planes} plane(s){tail}",
+            points.len()
+        )
+    };
+    Ok(ContourMade { archives, report })
 }
 
 #[cfg(test)]

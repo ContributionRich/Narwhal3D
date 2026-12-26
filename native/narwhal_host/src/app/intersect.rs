@@ -443,12 +443,7 @@ impl App {
             .ok()
             .and_then(|m| m.summary.get("face_types").cloned())
             .is_some_and(|f| f == serde_json::json!({"PLANE": 1}));
-        use base64::Engine as _;
-        let data = base64::engine::general_purpose::STANDARD.encode(&bytes[..]);
-        Ok((
-            serde_json::json!({"kind": "native_master", "data": data}),
-            planar,
-        ))
+        Ok((native_master_recipe(&bytes), planar))
     }
 
     /// Intersect on `ids` (Python IntersectCmd.execute). `extra` carries the
@@ -1159,4 +1154,11 @@ mod tests {
         assert!(t.contains("nothing was created"), "{t}");
         assert_eq!(a.scene.doc.objects.len(), 2, "the refusal created nothing");
     }
+}
+
+/// An exact shape as the `native_master` recipe the section functions read.
+pub(super) fn native_master_recipe(bytes: &[u8]) -> Value {
+    use base64::Engine as _;
+    let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+    serde_json::json!({"kind": "native_master", "data": data})
 }

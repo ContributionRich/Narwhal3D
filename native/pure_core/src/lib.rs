@@ -195,6 +195,7 @@ pub mod remove_join_cv;
 pub mod remove_knot;
 pub mod revolve_options;
 pub mod show_edges;
+pub mod simplify_crv;
 pub mod single_span;
 pub mod solid_constraints;
 pub mod split_isocurve;

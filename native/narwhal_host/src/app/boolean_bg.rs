@@ -34,7 +34,7 @@ pub(super) type Build = Box<dyn FnOnce() -> Result<Built, String> + Send>;
 
 /// What a worker hands back: the build, its solids' prepared document objects and their
 /// display at the commit's scale.
-type Made = (
+pub(super) type Made = (
     Built,
     Vec<(Source, narwhal_host_document::PreparedObject)>,
     Prepared,
@@ -46,6 +46,31 @@ type Made = (
 pub(super) enum Commit {
     Command,
     Gumball,
+    /// A host-run command (MakeHole, Contour): its own commit ends it ([`App::host_job_done`]).
+    Host(HostCmd),
+}
+
+/// The host-run command an exact job belongs to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum HostCmd {
+    MakeHole,
+    Contour,
+}
+
+impl HostCmd {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            HostCmd::MakeHole => "MakeHole",
+            HostCmd::Contour => "Contour",
+        }
+    }
+}
+
+/// What a worker hands back: an effect's build with its prepared objects and display,
+/// or Contour's exact document archives and report.
+pub(super) enum Outcome {
+    Effect(Made),
+    Contour(super::exactcmds::ContourMade),
 }
 
 /// Input held while an exact effect computes, replayed in order after it.
@@ -60,7 +85,7 @@ pub(super) struct ExactJob {
     /// The document's objects when it started (what the result adds is reported).
     before: Vec<[u8; 16]>,
     generation: u64,
-    result: std::sync::mpsc::Receiver<Result<Made, String>>,
+    result: std::sync::mpsc::Receiver<Result<Outcome, String>>,
     pub(super) held: Vec<Held>,
     /// A press swallowed while it runs (its release is swallowed too).
     pub(super) swallowed_press: bool,
@@ -207,12 +232,36 @@ impl App {
 
     /// Runs `build` on a worker; `false` when no thread could start.
     pub(super) fn spawn_exact_job(&mut self, build: Build, commit: Commit) -> bool {
-        let (send, result) = std::sync::mpsc::channel();
         let upp = self.scene.exact_target_units_per_pixel();
+        self.spawn_job(
+            Box::new(move || make(build, upp).map(Outcome::Effect)),
+            commit,
+        )
+    }
+
+    /// A host-run command's exact work may go to a worker: a live session with nothing
+    /// else computing.
+    pub(super) fn host_job_allowed(&self) -> bool {
+        self.background_exact && self.exact_job.is_none() && self.history.authority.is_some()
+    }
+
+    /// Runs a host-run command's effect build on a worker (its solids prepared and
+    /// displayed there too); `false` when no thread could start.
+    pub(super) fn spawn_host_effect(&mut self, build: Build, cmd: HostCmd) -> bool {
+        self.spawn_exact_job(build, Commit::Host(cmd))
+    }
+
+    /// Runs any owned job on a worker; `false` when no thread could start.
+    pub(super) fn spawn_job(
+        &mut self,
+        job: Box<dyn FnOnce() -> Result<Outcome, String> + Send>,
+        commit: Commit,
+    ) -> bool {
+        let (send, result) = std::sync::mpsc::channel();
         let spawned = std::thread::Builder::new()
             .name("exact-effect".into())
             .spawn(move || {
-                let _ = send.send(make(build, upp));
+                let _ = send.send(job());
             });
         if spawned.is_err() {
             return false;
@@ -315,6 +364,7 @@ impl App {
                 .hud
                 .cmd
                 .message("Gumball extrude cancelled: nothing changed".to_string()),
+            Commit::Host(cmd) => changed = self.host_job_cancelled(cmd),
         }
         self.sync();
         Some(self.replay_held(job.held, changed))
@@ -332,11 +382,23 @@ impl App {
             Err(_) => Err("the exact worker stopped".into()),
         };
         let job = self.exact_job.take().expect("running");
+        if let Commit::Host(cmd) = job.commit {
+            let r = if job.generation != self.generation {
+                Err("the document was replaced".to_string())
+            } else {
+                r
+            };
+            let changed = self.host_job_done(cmd, r);
+            return self.replay_held(job.held, changed);
+        }
         let done = if job.generation != self.generation {
             Err("the document was replaced".to_string())
         } else {
-            r.and_then(|(built, prepared, display)| {
-                self.publish_built(built, prepared, Some(display))
+            r.and_then(|o| match o {
+                Outcome::Effect((built, prepared, display)) => {
+                    self.publish_built(built, prepared, Some(display))
+                }
+                Outcome::Contour(_) => Err("not an effect".into()),
             })
         };
         let made: Vec<String> = self
@@ -380,6 +442,7 @@ impl App {
                 }
                 Err(e) => self.hud.cmd.message(format!("Gumball: {e}")),
             },
+            Commit::Host(_) => unreachable!("committed above"),
         }
         self.sync();
         self.replay_held(job.held, changed)
@@ -427,5 +490,31 @@ impl App {
             changed.upload |= c.upload;
         }
         changed
+    }
+}
+
+impl App {
+    /// Esc while a host-run command's exact work computes: the result is discarded and
+    /// the command ends; nothing changes.
+    fn host_job_cancelled(&mut self, cmd: HostCmd) -> Changed {
+        let msg = format!("{} cancelled: nothing changed", cmd.name());
+        match cmd {
+            HostCmd::MakeHole => self.shapec_finish(msg),
+            HostCmd::Contour => self.exc_finish(msg),
+        }
+    }
+
+    /// A host-run command's finished worker result, committed exactly as its synchronous
+    /// path commits it (ONE Undo step).
+    fn host_job_done(&mut self, cmd: HostCmd, r: Result<Outcome, String>) -> Changed {
+        match (cmd, r) {
+            (HostCmd::MakeHole, Ok(Outcome::Effect((built, prepared, display)))) => {
+                self.shapec_hole_publish(Ok(built), prepared, Some(display))
+            }
+            (HostCmd::MakeHole, Err(e)) => self.shapec_hole_publish(Err(e), Vec::new(), None),
+            (HostCmd::Contour, Ok(Outcome::Contour(m))) => self.contour_publish(Ok(m)),
+            (HostCmd::Contour, Err(e)) => self.contour_publish(Err(e)),
+            (c, Ok(_)) => self.host_job_cancelled(c),
+        }
     }
 }

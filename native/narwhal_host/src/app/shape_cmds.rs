@@ -28,7 +28,13 @@ use crate::tess::P3;
 use narwhal_command_core::protocol::StepKind;
 use narwhal_host_document as hd;
 
-pub(super) const NAMES: [&str; 3] = ["FilletCorners", "RemapCPlane", "MakeHole"];
+pub(super) const NAMES: [&str; 5] = [
+    "FilletCorners",
+    "RemapCPlane",
+    "MakeHole",
+    "RoundHole",
+    "SimplifyCrv",
+];
 
 /// A coincidence / collinearity tolerance (model units, and for unit vectors).
 const EPS: f64 = 1e-9;
@@ -45,6 +51,8 @@ pub(super) enum Stage {
     Solid,
     /// MakeHole depth.
     Depth,
+    /// RoundHole: the next hole's centre (Enter finishes).
+    Centre,
 }
 
 pub(super) struct Running {
@@ -54,8 +62,10 @@ pub(super) struct Running {
     /// RemapCPlane: the source CPlane (active when the command started).
     source: [P3; 4],
     copy: bool,
-    /// MakeHole: the target solid.
+    /// MakeHole / RoundHole: the target solid (RoundHole: its latest drilled form).
     solid: Option<String>,
+    /// RoundHole: the solid before each hole drilled this run (`Undo` pops one).
+    drilled: Vec<String>,
 }
 
 /// Sticky values between runs.
@@ -320,7 +330,18 @@ impl App {
             return Some(quiet());
         }
         let picked = self.selection_names();
-        let stage = if picked.is_empty() {
+        if name == "SimplifyCrv" && !picked.is_empty() {
+            return Some(self.shapec_simplify(picked));
+        }
+        let mut solid = None;
+        let stage = if name == "RoundHole" {
+            if picked.len() == 1 {
+                solid = picked.first().cloned();
+                Stage::Centre
+            } else {
+                Stage::Solid
+            }
+        } else if picked.is_empty() {
             Stage::Objects
         } else {
             match name {
@@ -335,7 +356,8 @@ impl App {
             picked,
             source: self.scene.camera().cplane,
             copy: false,
-            solid: None,
+            solid,
+            drilled: Vec::new(),
         });
         if self
             .shapec
@@ -358,6 +380,9 @@ impl App {
             ("RemapCPlane", Stage::Objects) => {
                 "Select objects to remap. Press Enter when done".to_string()
             }
+            ("SimplifyCrv", Stage::Objects) => {
+                "Select curves to simplify ( SubCrv ). Press Enter when done".to_string()
+            }
             (_, Stage::Objects) => {
                 "Select closed planar curves for the holes. Press Enter when done".to_string()
             }
@@ -367,7 +392,9 @@ impl App {
                  ( Copy={}  Top  Bottom  Front  Back  Left  Right  or a named CPlane ):",
                 if r.copy { "Yes" } else { "No" }
             ),
+            ("RoundHole", Stage::Solid) => "Select the solid to drill".to_string(),
             (_, Stage::Solid) => "Select the solid to cut".to_string(),
+            (_, Stage::Centre) => super::round_hole::prompt(&self.roundh_sticky, r.drilled.len()),
             (_, Stage::Depth) => match self.shapec_sticky.depth {
                 Some(d) => format!(
                     "Depth point or depth <{}>. Type Through to cut through:",
@@ -382,6 +409,7 @@ impl App {
 
     fn shapec_end(&mut self, msg: String, changed: bool) -> Changed {
         self.shapec = None;
+        self.shapec_layer = None;
         if !msg.is_empty() {
             self.hud.cmd.message(msg);
         }
@@ -403,7 +431,7 @@ impl App {
         Some(match self.shapec.as_ref()?.stage {
             Stage::Objects => StepKind::ObjectsMulti,
             Stage::Solid => StepKind::Objects,
-            Stage::Depth => StepKind::Point,
+            Stage::Depth | Stage::Centre => StepKind::Point,
             Stage::Radius => StepKind::Distance,
             Stage::Target => StepKind::Name,
         })
@@ -417,6 +445,13 @@ impl App {
         let name = r.name;
         match r.stage.clone() {
             Stage::Objects => {
+                if name == "SimplifyCrv" && word.eq_ignore_ascii_case("SubCrv") {
+                    self.hud
+                        .cmd
+                        .message("SimplifyCrv: SubCrv is not implemented yet");
+                    self.shapec_ask();
+                    return quiet();
+                }
                 if !word.is_empty() {
                     self.hud
                         .cmd
@@ -426,6 +461,10 @@ impl App {
                 }
                 if r.picked.is_empty() {
                     return self.shapec_end(format!("{name}: nothing selected"), false);
+                }
+                if name == "SimplifyCrv" {
+                    let picked = r.picked.clone();
+                    return self.shapec_simplify(picked);
                 }
                 r.stage = match name {
                     "FilletCorners" => Stage::Radius,
@@ -487,6 +526,32 @@ impl App {
                 self.shapec_ask();
                 quiet()
             }
+            Stage::Centre => {
+                use super::round_hole::{parse, Input};
+                match parse(word, &mut self.roundh_sticky) {
+                    Input::Done => {
+                        let k = r.drilled.len();
+                        self.shapec_end(
+                            format!(
+                                "RoundHole: {k} hole{} drilled",
+                                if k == 1 { "" } else { "s" }
+                            ),
+                            false,
+                        )
+                    }
+                    Input::Centre(p) => self.round_hole_at(p),
+                    Input::Undo => self.round_hole_undo(),
+                    Input::Set => {
+                        self.shapec_ask();
+                        quiet()
+                    }
+                    Input::Refused(m) => {
+                        self.hud.cmd.message(format!("RoundHole: {m}"));
+                        self.shapec_ask();
+                        quiet()
+                    }
+                }
+            }
             Stage::Depth => {
                 if word.is_empty() {
                     return match self.shapec_sticky.depth {
@@ -536,7 +601,11 @@ impl App {
                         return Changed::default();
                     }
                     r.solid = Some(id);
-                    r.stage = Stage::Depth;
+                    r.stage = if r.name == "RoundHole" {
+                        Stage::Centre
+                    } else {
+                        Stage::Depth
+                    };
                     self.shapec_ask();
                 } else if !r.picked.contains(&id) {
                     r.picked.push(id);
@@ -555,6 +624,10 @@ impl App {
             }
             Stage::Depth => match self.snapped(x, y) {
                 Some(p) => self.shapec_hole(None, Some(p.point)),
+                None => Changed::default(),
+            },
+            Stage::Centre => match self.snapped(x, y) {
+                Some(p) => self.round_hole_at(p.point),
                 None => Changed::default(),
             },
             Stage::Radius => Changed::default(),
@@ -705,57 +778,93 @@ impl App {
         }
     }
 
+    /// Ends the command with `msg`, nothing changed (Esc while its holes compute).
+    pub(super) fn shapec_finish(&mut self, msg: String) -> Changed {
+        self.shapec_end(msg, false)
+    }
+
     /// Cuts the holes: `depth` (blind along -normal), `point` (blind to that point's
-    /// height) or neither (through).
+    /// height) or neither (through). In a live session the OCCT work (bounds, tools,
+    /// Boolean, checks, the result's document object and display) runs on a worker and
+    /// the command stays running until [`App::exact_jobs_poll`] commits it.
     fn shapec_hole(&mut self, depth: Option<f64>, point: Option<P3>) -> Changed {
         let Some(r) = self.shapec.as_ref() else {
             return Changed::default();
         };
         let (curves, solid) = (r.picked.clone(), r.solid.clone().unwrap_or_default());
-        match self.shapec_hole_result(&curves, &solid, depth, point) {
-            Ok((result, k)) => {
-                let layer = self
-                    .shapec_object(&solid)
-                    .and_then(|o| self.layer_id_of(hd::Id(o.id)));
-                let color = self
-                    .shapec_object(&solid)
-                    .map_or(crate::edit::DEFAULT_COLOR, |o| o.color);
-                self.history.set_new_attrs(
-                    vec![crate::authority::NewAttrs {
-                        layer,
-                        name: None,
-                        group: None,
-                    }],
-                    Vec::new(),
-                );
-                match self.history.replace(
-                    &mut self.scene.doc,
-                    std::slice::from_ref(&solid),
-                    vec![result],
-                    color,
-                ) {
-                    Ok(_) => {
-                        self.scene.rebuild();
-                        self.scene.selected.clear();
-                        self.shapec_end(
-                            format!("MakeHole: {k} hole{} cut", if k == 1 { "" } else { "s" }),
-                            true,
-                        )
-                    }
-                    Err(e) => self.shapec_end(format!("MakeHole: {e}"), false),
-                }
+        let layer = self
+            .shapec_object(&solid)
+            .and_then(|o| self.layer_id_of(hd::Id(o.id)));
+        let color = self
+            .shapec_object(&solid)
+            .map_or(crate::edit::DEFAULT_COLOR, |o| o.color);
+        self.shapec_layer = layer;
+        let input = self.shapec_hole_input(&curves, &solid);
+        let z = self.scene.camera().cplane[3];
+        let build: super::boolean_bg::Build = Box::new(move || {
+            let (target, profiles) = input?;
+            let (out, k) = hole_result(&target, &profiles, z, depth, point)?;
+            Ok(super::boolean_bg::Built {
+                made: vec![out],
+                remove: vec![solid],
+                color,
+                extra: None,
+                suffix: Some(format!(
+                    "MakeHole: {k} hole{} cut",
+                    if k == 1 { "" } else { "s" }
+                )),
+            })
+        });
+        if self.host_job_allowed() {
+            if self.spawn_host_effect(build, super::boolean_bg::HostCmd::MakeHole) {
+                self.hud
+                    .cmd
+                    .message("MakeHole: computing the exact holes... (Esc cancels)");
+                return quiet();
+            }
+            return self.shapec_end("MakeHole: no worker thread could start".into(), false);
+        }
+        self.shapec_hole_publish(build(), Vec::new(), None)
+    }
+
+    /// Commits MakeHole's built result as ONE Undo step (the synchronous path and the
+    /// worker's commit alike), with the worker's prepared object and display if any.
+    pub(super) fn shapec_hole_publish(
+        &mut self,
+        built: Result<super::boolean_bg::Built, String>,
+        prepared: Vec<(crate::exact::Source, hd::PreparedObject)>,
+        display: Option<crate::exact::Prepared>,
+    ) -> Changed {
+        let mut built = match built {
+            Ok(b) => b,
+            Err(e) => return self.shapec_end(format!("MakeHole: {e}"), false),
+        };
+        let msg = built.suffix.take().unwrap_or_default();
+        self.history.set_new_attrs(
+            vec![crate::authority::NewAttrs {
+                layer: self.shapec_layer.take(),
+                name: None,
+                group: None,
+            }],
+            Vec::new(),
+        );
+        match self.publish_built(built, prepared, display) {
+            Ok(_) => {
+                self.scene.rebuild();
+                self.scene.selected.clear();
+                self.shapec_end(msg, true)
             }
             Err(e) => self.shapec_end(format!("MakeHole: {e}"), false),
         }
     }
 
-    fn shapec_hole_result(
+    /// What MakeHole reads from the document (no OCCT work): the target solid and the
+    /// hole curves. Refused by name.
+    fn shapec_hole_input(
         &self,
         curves: &[String],
         solid: &str,
-        depth: Option<f64>,
-        point: Option<P3>,
-    ) -> Result<(Geometry, usize), String> {
+    ) -> Result<(crate::exact::Source, Vec<(String, NurbsCurve)>), String> {
         let target = match self.shapec_object(solid).map(|o| &o.geometry) {
             Some(Geometry::Solid(s)) => s.clone(),
             Some(_) => {
@@ -766,65 +875,79 @@ impl App {
             }
             None => return Err(format!("{solid}: no longer in the document")),
         };
-        let (lo, hi) = crate::exact::tight_bounds(&target)?;
-        let diag = len(sub(hi, lo));
-        let centre = mul(add(lo, hi), 0.5);
-        let z = self.scene.camera().cplane[3];
-        let mut tools = Vec::new();
+        let mut profiles = Vec::new();
         for n in curves {
-            let c = match self.shapec_object(n).map(|o| &o.geometry) {
-                Some(Geometry::Curve(c)) => c,
+            match self.shapec_object(n).map(|o| &o.geometry) {
+                Some(Geometry::Curve(c)) => profiles.push((n.clone(), c.clone())),
                 Some(_) => return Err(format!("{n}: not a curve")),
                 None => return Err(format!("{n}: no longer in the document")),
-            };
-            let (o, mut nrm) = curve_plane(c).map_err(|e| format!("{n}: {e}"))?;
-            // OURS: NormalToCurve, oriented with the CPlane Z.
-            if dot(nrm, z) < 0.0 {
-                nrm = mul(nrm, -1.0);
-            }
-            let (dir, both) = match (depth, point) {
-                (_, Some(p)) => {
-                    let d = dot(sub(p, o), nrm);
-                    if d.abs() <= EPS {
-                        return Err("the depth point lies in the curve's plane".into());
-                    }
-                    (mul(nrm, d), false)
-                }
-                (Some(d), None) => (mul(nrm, -d), false),
-                (None, None) => {
-                    // Through: past the whole target on both sides of the curve plane.
-                    let reach = 2.0 * (diag + len(sub(centre, o))) + 1.0;
-                    (mul(nrm, reach), true)
-                }
-            };
-            let recipe = serde_json::json!({"kind": "extrusion",
-                "profile": super::extrusion_profile(c), "dir": dir, "both": both,
-                "solid": true});
-            match super::exact_solid("MakeHole", recipe)? {
-                Geometry::Solid(s) => tools.push(s),
-                _ => return Err("the hole tool is not a solid".into()),
             }
         }
-        if tools.is_empty() {
-            return Err("no hole curves".into());
-        }
-        let mut operands = vec![&target];
-        operands.extend(tools.iter());
-        let out = crate::exact::boolean("DIFFERENCE", &operands)?;
-        let before = crate::exact::tessellate("MakeHole", &target, 1.0)?;
-        let after = crate::exact::tessellate("MakeHole", &out, 1.0)?;
-        if after.faces.is_empty() {
-            return Err("the result is empty".into());
-        }
-        // OURS: unchanged faces and bounds mean the tools missed the solid.
-        if after.faces.len() == before.faces.len()
-            && crate::exact::tight_bounds(&out).ok() == Some((lo, hi))
-            && after.edges.len() == before.edges.len()
-        {
-            return Err("the hole misses the solid; nothing was cut".into());
-        }
-        Ok((Geometry::Solid(out), tools.len()))
+        Ok((target, profiles))
     }
+}
+
+/// MakeHole's exact result (OCCT; runs on a worker in a live session): each curve's
+/// extruded tool subtracted from `target`. `z`: the CPlane Z the curve normals follow.
+fn hole_result(
+    target: &crate::exact::Source,
+    curves: &[(String, NurbsCurve)],
+    z: P3,
+    depth: Option<f64>,
+    point: Option<P3>,
+) -> Result<(Geometry, usize), String> {
+    let (lo, hi) = crate::exact::tight_bounds(target)?;
+    let diag = len(sub(hi, lo));
+    let centre = mul(add(lo, hi), 0.5);
+    let mut tools = Vec::new();
+    for (n, c) in curves {
+        let (o, mut nrm) = curve_plane(c).map_err(|e| format!("{n}: {e}"))?;
+        // OURS: NormalToCurve, oriented with the CPlane Z.
+        if dot(nrm, z) < 0.0 {
+            nrm = mul(nrm, -1.0);
+        }
+        let (dir, both) = match (depth, point) {
+            (_, Some(p)) => {
+                let d = dot(sub(p, o), nrm);
+                if d.abs() <= EPS {
+                    return Err("the depth point lies in the curve's plane".into());
+                }
+                (mul(nrm, d), false)
+            }
+            (Some(d), None) => (mul(nrm, -d), false),
+            (None, None) => {
+                // Through: past the whole target on both sides of the curve plane.
+                let reach = 2.0 * (diag + len(sub(centre, o))) + 1.0;
+                (mul(nrm, reach), true)
+            }
+        };
+        let recipe = serde_json::json!({"kind": "extrusion",
+            "profile": super::extrusion_profile(c), "dir": dir, "both": both,
+            "solid": true});
+        match super::exact_solid("MakeHole", recipe)? {
+            Geometry::Solid(s) => tools.push(s),
+            _ => return Err("the hole tool is not a solid".into()),
+        }
+    }
+    if tools.is_empty() {
+        return Err("no hole curves".into());
+    }
+    let mut operands = vec![target];
+    operands.extend(tools.iter());
+    let out = crate::exact::boolean("DIFFERENCE", &operands)?;
+    let before = crate::exact::tessellate("MakeHole", target, 1.0)?;
+    let after = crate::exact::tessellate("MakeHole", &out, 1.0)?;
+    if after.faces.is_empty() {
+        return Err("the result is empty".into());
+    }
+    // OURS: unchanged faces and bounds mean the tools missed the solid.
+    if after.faces.len() == before.faces.len()
+        && crate::exact::tight_bounds(&out).ok() == Some((lo, hi))
+        && after.edges.len() == before.edges.len()
+    {
+        return Err("the hole misses the solid; nothing was cut".into());
+    }
+    Ok((Geometry::Solid(out), tools.len()))
 }
 
 #[cfg(test)]
@@ -1158,7 +1281,7 @@ mod tests {
 
 #[cfg(test)]
 impl App {
-    fn pick_object_named_for_test(&self, name: &str) -> u32 {
+    pub(super) fn pick_object_named_for_test(&self, name: &str) -> u32 {
         self.scene
             .doc
             .objects
@@ -1168,12 +1291,55 @@ impl App {
     }
 
     /// The solid-pick step as a click on object `k` would feed it.
-    fn shapec_pick_for_test(&mut self, k: u32) {
+    pub(super) fn shapec_pick_for_test(&mut self, k: u32) {
         let id = self.scene.doc.objects[k as usize].id_string();
         let r = self.shapec.as_mut().expect("running");
         assert_eq!(r.stage, Stage::Solid);
         r.solid = Some(id);
         r.stage = Stage::Depth;
         self.shapec_ask();
+    }
+}
+
+impl Running {
+    /// RoundHole: the solid the next hole drills.
+    pub(super) fn solid_name(&self) -> Option<String> {
+        self.solid.clone()
+    }
+}
+
+impl App {
+    /// RoundHole drilled `prev` into `next`.
+    pub(super) fn shapec_drilled(&mut self, prev: String, next: String) {
+        if let Some(r) = self.shapec.as_mut() {
+            r.drilled.push(prev);
+            r.solid = Some(next);
+        }
+    }
+
+    /// RoundHole's last drilled solid's previous name, taken off its list.
+    pub(super) fn shapec_undrill(&mut self) -> Option<String> {
+        self.shapec.as_mut()?.drilled.pop()
+    }
+
+    pub(super) fn shapec_set_solid(&mut self, name: String) {
+        if let Some(r) = self.shapec.as_mut() {
+            r.solid = Some(name);
+        }
+    }
+
+    /// Asks the running step's prompt again.
+    pub(super) fn shapec_reask(&mut self) {
+        self.shapec_ask();
+    }
+}
+
+impl App {
+    /// SimplifyCrv on `names`, ending the command.
+    fn shapec_simplify(&mut self, names: Vec<String>) -> Changed {
+        match self.simplify_curves(&names) {
+            Ok((msg, changed)) => self.shapec_end(msg, changed),
+            Err(e) => self.shapec_end(format!("SimplifyCrv: {e}"), false),
+        }
     }
 }
