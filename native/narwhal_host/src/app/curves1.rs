@@ -55,9 +55,10 @@ pub(super) enum Kind {
     DupMeshEdge,
     ExtractMeshFaces,
     SwapMeshEdge,
+    SelChain,
 }
 
-const NAMES: [(&str, Kind); 26] = [
+const NAMES: [(&str, Kind); 27] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -84,6 +85,7 @@ const NAMES: [(&str, Kind); 26] = [
     ("DupMeshEdge", Kind::DupMeshEdge),
     ("ExtractMeshFaces", Kind::ExtractMeshFaces),
     ("SwapMeshEdge", Kind::SwapMeshEdge),
+    ("SelChain", Kind::SelChain),
 ];
 
 /// The command names this module runs (for `HOST_RUN_COMMANDS`).
@@ -148,6 +150,7 @@ pub(super) struct Running {
     align_world: bool,
     /// The mesh-part commands' session (`meshpick`).
     mesh: Option<Box<meshpick::Session>>,
+    chain: super::sel_chain::Options,
 }
 
 /// CrvSeam: one closed curve, as it was when chosen and as it is now.
@@ -568,6 +571,7 @@ impl Kind {
             Kind::FillMeshHoles => vec![format!("KeepOriginal={}", yn(r.keep_original))],
             Kind::Distribute if r.asking_spacing || r.dir_pick => Vec::new(),
             Kind::MergeCrv => vec![format!("DeleteInput={}", yn(r.delete_input))],
+            Kind::SelChain => r.chain.shown(),
             Kind::Dir => r.dir.as_ref().map(|d| d.options()).unwrap_or_default(),
             k if k.is_affine() => r.xf.as_ref().map(|s| s.options(k)).unwrap_or_default(),
             Kind::Align => align::options(r.first.is_some(), r.align_mode, r.align_world),
@@ -666,6 +670,8 @@ impl Kind {
             Kind::FillMeshHoles => "Select meshes to fill:",
             // NEW (OURS prompt, #1211).
             Kind::MergeCrv => "Select two curves to merge:",
+            // NEW (OURS prompt, #1393).
+            Kind::SelChain => "Select a curve of the chain:",
             Kind::Radius | Kind::Diameter if r.select_curve && r.limit.is_none() => "Select curve:",
             Kind::Radius => "Select point on curve for radius measurement. Press Enter when done:",
             Kind::Diameter => {
@@ -816,6 +822,7 @@ impl App {
             mesh: kind
                 .is_mesh_pick()
                 .then(|| Box::new(meshpick::Session::new(kind))),
+            chain: Default::default(),
         };
         match kind {
             // preselect_names = 1: a preselection answers the object step at once.
@@ -986,6 +993,7 @@ impl App {
         let single = r.kind.picks_on_curve()
             || r.kind == Kind::ExtractSubCrv
             || r.kind == Kind::DeleteSubCrv
+            || r.kind == Kind::SelChain
             || (r.kind == Kind::MatchCrvDir && r.first.is_none());
         if single {
             let id = hd::Id(self.scene.doc.objects[k as usize].id);
@@ -1146,6 +1154,10 @@ impl App {
             Kind::MergeCrv => {
                 let delete_input = r.delete_input;
                 self.merge_curves(&ids, delete_input)
+            }
+            Kind::SelChain => {
+                let options = r.chain;
+                self.sel_chain(&ids, options)
             }
             Kind::MatchCrvDir if r.first.is_none() => {
                 r.first = Some(ids[0]);
@@ -1350,6 +1362,13 @@ impl App {
                     None => {
                         return self.curve_tool_say("DeleteInput must be Yes or No".into(), false)
                     }
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::SelChain, _) => {
+                if let Err(e) = r.chain.set(opt, value.as_deref()) {
+                    return self.curve_tool_say(e, false);
                 }
                 self.ask_curve_tool();
                 quiet()
@@ -1930,7 +1949,7 @@ impl App {
     }
 
     /// The document's absolute tolerance.
-    fn model_tolerance(&self) -> f64 {
+    pub(super) fn model_tolerance(&self) -> f64 {
         self.history
             .authority
             .as_ref()

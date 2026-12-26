@@ -45,6 +45,7 @@ pub mod cplane;
 pub mod cplane_ops;
 pub mod crv_deviation;
 pub mod curvature;
+pub mod curve_chain;
 pub mod curve_degree_approx;
 pub mod curve_direction;
 pub mod curve_extend;

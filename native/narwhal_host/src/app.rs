@@ -77,6 +77,7 @@ mod previews;
 mod print_out;
 mod project;
 mod round_hole;
+mod sel_chain;
 mod selcmds;
 mod select_first;
 #[cfg(all(test, feature = "exact"))]
@@ -928,7 +929,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 167] = [
+pub const HOST_RUN_COMMANDS: [&str; 168] = [
     "ExtractSrf",
     "Contour",
     "Options",
@@ -1056,6 +1057,7 @@ pub const HOST_RUN_COMMANDS: [&str; 167] = [
     "SelValue",
     "SelKeyValue",
     "SelLayer",
+    "SelChain",
     "SelDup",
     "SelDupAll",
     "SelBadObjects",
@@ -1152,7 +1154,7 @@ pub const HOST_CHROME_KEYS: [&str; 32] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh, Untrim) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 178] = [
+pub const HOST_DISPATCH_KEYS: [&str; 179] = [
     // Mesh Tools (#1387, #1389, #1390, #1391, #1392): `meshcmds`, `meshpick`.
     "culldegeneratemeshfaces",
     "rebuildmeshnormals",
@@ -1321,6 +1323,7 @@ pub const HOST_DISPATCH_KEYS: [&str; 178] = [
     "projecttocplane",
     "removeknot",
     "rename",
+    "selchain",
     "seldup",
     "seldupall",
     "select",
