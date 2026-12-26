@@ -66,6 +66,23 @@ fn nurbs(c: &NurbsCurve) -> Result<Made, String> {
     Ok(Made { shown, archive })
 }
 
+/// An untrimmed surface as a new object.
+pub(super) fn surface_made(surface: crate::document::NurbsSurface) -> Result<Made, String> {
+    let face = crate::document::Face {
+        surface,
+        planar: false,
+        outer_loop: Vec::new(),
+        inner_loops: Vec::new(),
+        uv_loops: Vec::new(),
+    };
+    let shown = Geometry::Brep {
+        faces: vec![face],
+        edges: Vec::new(),
+    };
+    let archive = crate::authority::encode(&shown)?;
+    Ok(Made { shown, archive })
+}
+
 /// One curve, or ONE polycurve of `parts` in order (each segment kept exact).
 pub(super) fn joined(parts: &[NurbsCurve]) -> Result<Made, String> {
     match parts {
