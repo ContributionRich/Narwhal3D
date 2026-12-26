@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Exact-solid commands the host runs itself (NEW in the native host): ExtractSrf and
 //! Contour, MergeEdge (and the face commands of `facecmds`: DupFaceBorder, UntrimAll,
-//! UntrimHoles, MergeAllCoplanarFaces).
+//! UntrimHoles, MergeAllCoplanarFaces, Untrim, UnrollSrf).
 //!
 //! * ExtractSrf: the picked faces of exact solids and polysurfaces become their own
 //!   single-face surfaces. Every face is the source's own OCCT face (geometry_core
@@ -47,9 +47,11 @@ pub(super) enum Kind {
     UntrimAll,
     UntrimHoles,
     MergeAllCoplanarFaces,
+    Untrim,
+    UnrollSrf,
 }
 
-const NAMES: [(&str, Kind); 7] = [
+const NAMES: [(&str, Kind); 9] = [
     ("ExtractSrf", Kind::ExtractSrf),
     ("Contour", Kind::Contour),
     ("MergeEdge", Kind::MergeEdge),
@@ -57,6 +59,8 @@ const NAMES: [(&str, Kind); 7] = [
     ("UntrimAll", Kind::UntrimAll),
     ("UntrimHoles", Kind::UntrimHoles),
     ("MergeAllCoplanarFaces", Kind::MergeAllCoplanarFaces),
+    ("Untrim", Kind::Untrim),
+    ("UnrollSrf", Kind::UnrollSrf),
 ];
 
 impl Kind {
@@ -71,7 +75,11 @@ impl Kind {
     pub(super) fn is_face_edit(self) -> bool {
         matches!(
             self,
-            Kind::DupFaceBorder | Kind::UntrimAll | Kind::UntrimHoles | Kind::MergeAllCoplanarFaces
+            Kind::DupFaceBorder
+                | Kind::UntrimAll
+                | Kind::UntrimHoles
+                | Kind::MergeAllCoplanarFaces
+                | Kind::UnrollSrf
         )
     }
 }
@@ -108,6 +116,8 @@ pub(super) struct Running {
     pub(super) keep_trims: bool,
     /// UntrimHoles: the longest hole loop removed (0: every hole).
     pub(super) limit: f64,
+    /// UnrollSrf: Explode.
+    pub(super) explode: bool,
 }
 
 pub(super) fn quiet() -> Changed {
@@ -231,6 +241,8 @@ impl App {
             output_input: true,
             keep_trims: false,
             limit: 0.0,
+            // OURS: UnrollSrf Explode=Yes.
+            explode: true,
         };
         match kind {
             Kind::ExtractSrf => {
@@ -249,12 +261,14 @@ impl App {
             Kind::DupFaceBorder
             | Kind::UntrimAll
             | Kind::UntrimHoles
-            | Kind::MergeAllCoplanarFaces => {
+            | Kind::MergeAllCoplanarFaces
+            | Kind::UnrollSrf => {
                 // OURS: DupFaceBorder output goes to the current layer by default.
                 r.output_input = false;
                 return Some(self.face_edit_start(r));
             }
             Kind::MergeEdge => r.step = Step::Edges,
+            Kind::Untrim => return Some(self.untrim_start(r)),
             Kind::Contour => {
                 let ids = self.selected_ids();
                 if !ids.is_empty() {
@@ -281,6 +295,7 @@ impl App {
                 yn(r.copy),
                 if r.output_input { "Input" } else { "Current" }
             ),
+            Step::Edges if r.kind == Kind::Untrim => self.untrim_prompt(r),
             Step::Edges if r.edges.is_empty() => "Select edge to merge:".into(),
             Step::Edges => "Select adjacent edge to merge:".into(),
             Step::Objects => "Select objects for contours. Press Enter when done:".into(),
@@ -362,7 +377,13 @@ impl App {
                         .find(|o| o.id_string() == name)?;
                     Some((hd::Id(o.id), i as u32))
                 });
+                let untrim = self.exc.as_ref().is_some_and(|r| r.kind == Kind::Untrim);
                 match hit {
+                    Some((id, i)) if untrim => self.untrim_run(id, i.saturating_sub(1)),
+                    None if untrim => self.exc_say(
+                        "Untrim: there is no edge of a surface or polysurface under the cursor"
+                            .into(),
+                    ),
                     Some((id, i)) => self.merge_edge_pick(id, i.saturating_sub(1)),
                     None => self.exc_say(
                         "MergeEdge: there is no edge of a solid or polysurface under the cursor"
@@ -453,6 +474,7 @@ impl App {
             return Changed::default();
         };
         match r.step {
+            Step::Edges if r.kind == Kind::Untrim => self.untrim_input(text),
             Step::Edges => {
                 if text.is_empty() {
                     return self.exc_end("MergeEdge cancelled".into(), false);

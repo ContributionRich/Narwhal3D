@@ -68,9 +68,11 @@ pub(super) enum Kind {
     SelChain,
     Symmetry,
     ExtendSrf,
+    Flow,
+    Reparameterize,
 }
 
-const NAMES: [(&str, Kind); 33] = [
+const NAMES: [(&str, Kind); 35] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -104,6 +106,8 @@ const NAMES: [(&str, Kind); 33] = [
     ("SelChain", Kind::SelChain),
     ("Symmetry", Kind::Symmetry),
     ("ExtendSrf", Kind::ExtendSrf),
+    ("Flow", Kind::Flow),
+    ("Reparameterize", Kind::Reparameterize),
 ];
 
 /// The command names this module runs (for `HOST_RUN_COMMANDS`).
@@ -738,7 +742,7 @@ impl Kind {
                 .as_ref()
                 .map_or(super::dir::SHOW_PROMPT, |d| d.prompt()),
             // The session's own prompt (`curve_tool_prompt`).
-            Kind::ScaleNU | Kind::Shear | Kind::ArrayCrv => "",
+            Kind::ScaleNU | Kind::Shear | Kind::ArrayCrv | Kind::Flow | Kind::Reparameterize => "",
             Kind::DupMeshEdge | Kind::ExtractMeshFaces | Kind::SwapMeshEdge => "",
             // Its prompt has numbers in it (`curve_tool_prompt`).
             Kind::SrfPtGrid => "",
@@ -753,7 +757,10 @@ impl Kind {
     }
     /// The affine transform commands (`xform_cmds`).
     fn is_affine(self) -> bool {
-        matches!(self, Kind::ScaleNU | Kind::Shear | Kind::ArrayCrv)
+        matches!(
+            self,
+            Kind::ScaleNU | Kind::Shear | Kind::ArrayCrv | Kind::Flow | Kind::Reparameterize
+        )
     }
     /// The tools that take one curve, then points on it.
     fn picks_on_curve(self) -> bool {

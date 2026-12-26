@@ -252,6 +252,29 @@ pub fn placements(
     normal: P3,
     fallback_y: P3,
 ) -> Option<Vec<M4>> {
+    let (start, frames) = frames(
+        curve,
+        lengths,
+        reversed,
+        orientation,
+        base,
+        normal,
+        fallback_y,
+    )?;
+    Some(frames.into_iter().map(|f| frame_matrix(f, start)).collect())
+}
+
+/// [`placements`]' frames: the start frame (origin `base` or the curve start) and the
+/// absolute frame at each station.
+fn frames(
+    curve: &Nurbs<'_>,
+    lengths: &[f64],
+    reversed: bool,
+    orientation: Orientation,
+    base: Option<P3>,
+    normal: P3,
+    fallback_y: P3,
+) -> Option<(Frame, Vec<Frame>)> {
     let table = crate::arclength::ArcLengthTable::new(curve)?;
     let total = table.total();
     let (t0, t1) = curve.domain();
@@ -333,9 +356,90 @@ pub fn placements(
                 [p, tp, rp, cross(tp, rp)]
             }
         };
-        out.push(frame_matrix(frame, start));
+        out.push(frame);
     }
-    Some(out)
+    Some((start, out))
+}
+
+/// The arc length from the start of `curve` (its end when `reversed`) to parameter `t`,
+/// by bisection on the exact arc-length inversion. `None` when the curve cannot be
+/// measured.
+pub fn length_to(curve: &Nurbs<'_>, t: f64, reversed: bool) -> Option<f64> {
+    let table = crate::arclength::ArcLengthTable::new(curve)?;
+    let total = table.total();
+    let (t0, t1) = curve.domain();
+    let t = t.clamp(t0, t1);
+    let tol = 1e-13 * total.max(1.0);
+    let (mut lo, mut hi) = (0.0, total);
+    if t <= t0 {
+        return Some(if reversed { total } else { 0.0 });
+    }
+    if t >= t1 {
+        return Some(if reversed { 0.0 } else { total });
+    }
+    for _ in 0..200 {
+        let mid = 0.5 * (lo + hi);
+        if hi - lo <= tol {
+            break;
+        }
+        if table.param_at(curve, mid, tol)? < t {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let s = 0.5 * (lo + hi);
+    Some(if reversed { total - s } else { s })
+}
+
+/// Flow: one rigid map per station pair `(s_base, s_target)` (arc lengths from each
+/// curve's start, its end when reversed) carrying the base curve's frame at `s_base` to
+/// the target curve's frame at `s_target`, the frames as [`placements`]' Freeform ones
+/// (rotation-minimising from the same start convention). `stretch` scales the base
+/// frame's tangent axis by that factor (1: rigid). `None` when a frame is undefined.
+#[allow(clippy::too_many_arguments)]
+pub fn flow_maps(
+    base: (&Nurbs<'_>, bool),
+    target: (&Nurbs<'_>, bool),
+    stations: &[(f64, f64)],
+    stretch: f64,
+    normal: P3,
+    fallback_y: P3,
+) -> Option<Vec<M4>> {
+    let sorted = |pick: fn(&(f64, f64)) -> f64| -> (Vec<usize>, Vec<f64>) {
+        let mut order: Vec<usize> = (0..stations.len()).collect();
+        order.sort_by(|&a, &b| pick(&stations[a]).total_cmp(&pick(&stations[b])));
+        let lengths = order.iter().map(|&k| pick(&stations[k])).collect();
+        (order, lengths)
+    };
+    let at = |curve: (&Nurbs<'_>, bool), pick: fn(&(f64, f64)) -> f64| -> Option<Vec<Frame>> {
+        let (order, lengths) = sorted(pick);
+        let (_, fs) = frames(
+            curve.0,
+            &lengths,
+            curve.1,
+            Orientation::Freeform,
+            None,
+            normal,
+            fallback_y,
+        )?;
+        let mut out = vec![[[0.0; 3]; 4]; stations.len()];
+        for (k, f) in order.into_iter().zip(fs) {
+            out[k] = f;
+        }
+        Some(out)
+    };
+    let fb = at(base, |s| s.0)?;
+    let ft = at(target, |s| s.1)?;
+    Some(
+        fb.into_iter()
+            .zip(ft)
+            .map(|(b, mut t)| {
+                t[1] = scale(t[1], stretch);
+                frame_matrix(t, b)
+            })
+            .collect(),
+    )
 }
 
 #[cfg(test)]
@@ -465,5 +569,63 @@ mod tests {
         }
         let m = placements(&curve, &l, false, Orientation::NoRotation, None, z, y).unwrap();
         assert!(near(apply(&m[2], [1., 1., 0.]), [0., 2., 0.]));
+    }
+
+    /// Flow between two lines: a pure translation, and Stretch scales along the target.
+    #[test]
+    fn flow_maps_between_lines_translate_and_stretch() {
+        let (k, c) = line();
+        let base = Nurbs::new(2, &k, &c, false).unwrap();
+        let c2 = vec![0., 5., 0., 1., 20., 5., 0., 1.];
+        let target = Nurbs::new(2, &k, &c2, false).unwrap();
+        let (z, y) = ([0., 0., 1.], [0., 1., 0.]);
+        let m = flow_maps(
+            (&base, false),
+            (&target, false),
+            &[(3.0, 3.0), (0.0, 0.0)],
+            1.0,
+            z,
+            y,
+        )
+        .unwrap();
+        assert!(near(apply(&m[0], [3., 1., 0.]), [3., 6., 0.]));
+        assert!(near(apply(&m[1], [4., 0., 2.]), [4., 5., 2.]));
+        let m = flow_maps((&base, false), (&target, false), &[(0.0, 0.0)], 2.0, z, y).unwrap();
+        assert!(near(apply(&m[0], [10., 1., 0.]), [20., 6., 0.]));
+        // The target from its end: the frame runs back along -x and its left side is -y.
+        let m = flow_maps((&base, false), (&target, true), &[(0.0, 0.0)], 1.0, z, y).unwrap();
+        assert!(near(apply(&m[0], [1., 1., 0.]), [19., 4., 0.]));
+    }
+
+    /// A line flowed onto a quarter circle of radius 10: a point one unit to the left of
+    /// the line lands one unit inside the circle at the matching arc length.
+    #[test]
+    fn flow_maps_onto_an_arc_keep_the_offset_in_the_moving_frame() {
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let r = 10.0;
+        let total = r * std::f64::consts::FRAC_PI_2;
+        let kb = vec![0.0, total];
+        let cb = vec![0., 0., 0., 1., total, 0., 0., 1.];
+        let base = Nurbs::new(2, &kb, &cb, false).unwrap();
+        let ka = vec![0., 0., 1., 1.];
+        let ca = vec![r, 0., 0., 1., r * w, r * w, 0., w, 0., r, 0., 1.];
+        let arc = Nurbs::new(3, &ka, &ca, true).unwrap();
+        let (z, y) = ([0., 0., 1.], [0., 1., 0.]);
+        let s = total / 3.0;
+        let m = flow_maps((&base, false), (&arc, false), &[(s, s)], 1.0, z, y).unwrap();
+        let q = apply(&m[0], [s, 1., 0.]);
+        let theta = s / r;
+        assert!(near(q, [9.0 * theta.cos(), 9.0 * theta.sin(), 0.]), "{q:?}");
+    }
+
+    #[test]
+    fn length_to_measures_from_either_end() {
+        let k = vec![0.0, 1.0];
+        let c = vec![0., 0., 0., 1., 10., 0., 0., 1.];
+        let curve = Nurbs::new(2, &k, &c, false).unwrap();
+        assert!((length_to(&curve, 0.3, false).unwrap() - 3.0).abs() < 1e-9);
+        assert!((length_to(&curve, 0.3, true).unwrap() - 7.0).abs() < 1e-9);
+        assert!((length_to(&curve, 1.0, false).unwrap() - 10.0).abs() < 1e-9);
+        assert_eq!(length_to(&curve, 0.0, false), Some(0.0));
     }
 }

@@ -1845,6 +1845,38 @@ impl Document {
         occt::face_edit(bytes, op, faces, limit, format)
     }
 
+    /// UnrollSrf: the faces `faces` (0-based, all when empty) of the master `bytes`
+    /// developed isometrically flat (geometry_core face edit op 6: planes, cylinders and
+    /// cones, exact), each face its own BinTools shape at `format`, laid out side by side
+    /// in the world XY plane to the +x side of the source: starting one gap past its
+    /// bounds, level with its lowest y, a gap apart. OURS: the gap is a tenth of the
+    /// source's largest extent.
+    pub fn faces_unrolled(bytes: &[u8], faces: &[u32], format: u32) -> Result<Vec<Vec<u8>>> {
+        let b = occt::bounds(bytes)?;
+        let gap = 0.1 * (b[3] - b[0]).max(b[4] - b[1]).max(b[5] - b[2]);
+        let flat = occt::face_edit(bytes, 6, faces, gap, format)?;
+        let m = [
+            1.0,
+            0.0,
+            0.0,
+            b[3] + gap,
+            0.0,
+            1.0,
+            0.0,
+            b[1],
+            0.0,
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            1.0,
+        ];
+        let placed = occt::transform(&flat, &m, format)?;
+        occt::compound_parts(&placed, format)
+    }
+
     /// A prepared object as the replacement for object `id`: same id and attributes.
     /// Commit with `Transaction::replace_object` for one Undo.
     pub fn place_replacement(&self, id: Id, p: PreparedObject) -> Result<Object> {

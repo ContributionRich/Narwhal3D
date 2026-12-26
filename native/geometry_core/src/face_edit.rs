@@ -2,7 +2,8 @@
 //!
 //! OURS: exact face edits on an OCCT master (`cpp/face_edit.inc`): the picked faces'
 //! border edges (DupFaceBorder), a face rebuilt on its surface's natural bounds (UntrimAll),
-//! planar same-plane faces merged (MergeAllCoplanarFaces) and holes removed (UntrimHoles).
+//! planar same-plane faces merged (MergeAllCoplanarFaces), holes removed (UntrimHoles),
+//! one trim loop removed (Untrim) and developable faces unrolled flat (UnrollSrf).
 //! Every result face is the source's own surface; nothing is refit or tessellated. A
 //! choice that changes nothing or would break the shape is refused (`ERROR_POLICY_REFUSED`).
 use crate::*;
@@ -30,6 +31,12 @@ pub const OP_UNTRIM: u32 = 2;
 pub const OP_MERGE_COPLANAR: u32 = 3;
 /// The picked faces' holes (all faces when none) of loop length at most `limit` removed.
 pub const OP_REMOVE_HOLES: u32 = 4;
+/// Untrim: `faces` is `[face, edge]`; that face's trim loop holding that edge removed
+/// (`limit > 0.5`: the loop's own edges instead).
+pub const OP_UNTRIM_LOOP: u32 = 5;
+/// UnrollSrf: the picked faces (all when none) developed isometrically into the XY plane,
+/// side by side `limit` apart, as one compound of planar faces.
+pub const OP_UNROLL: u32 = 6;
 
 /// Face edit `op` of the master `input` (BinTools) on the faces `faces[..count]` (0-based
 /// `TopExp::MapShapes(TopAbs_FACE)` order), written as BinTools at `format` (1..=4).
@@ -64,7 +71,7 @@ pub unsafe extern "C" fn narwhal_geometry_core_face_edit_v1(
         || spans_overlap(input, length, output, capacity)
         || (count != 0 && spans_overlap(faces.cast::<u8>(), count * 4, output, capacity))
         || !(1..=4).contains(&format)
-        || !(OP_BORDER..=OP_REMOVE_HOLES).contains(&op)
+        || !(OP_BORDER..=OP_UNROLL).contains(&op)
         || !limit.is_finite()
     {
         return ERROR_INVALID_ARGUMENT;
@@ -392,5 +399,178 @@ mod tests {
             Err(ERROR_INVALID_ARGUMENT)
         );
         assert!(edit(&[1, 2, 3], OP_BORDER, &[0], 0.0).is_err());
+    }
+
+    fn replayed(json: &str) -> Vec<u8> {
+        crate::recipe::replay_recipe(json.as_bytes(), 0).expect("the recipe replays")
+    }
+
+    fn area(b: &[u8]) -> f64 {
+        let mut out = [f64::NAN; crate::moments::MOMENTS_LEN];
+        let s = unsafe {
+            crate::moments::narwhal_geometry_core_moments_v1(
+                b.as_ptr(),
+                b.len(),
+                0,
+                out.as_mut_ptr(),
+            )
+        };
+        assert_eq!(s, 0);
+        out[0]
+    }
+
+    const CONE: usize = 5;
+    const SPHERE: usize = 6;
+
+    /// The first face of type slot `slot`.
+    fn face_of(b: &[u8], slot: usize) -> u32 {
+        face_where(b, |s| s[slot] == 1.0)
+    }
+
+    /// A trim loop's edges in edge order: the edge indices of `b` (0..) the untrim of
+    /// face `f` accepts, with the result.
+    fn untrims(b: &[u8], f: u32) -> Vec<(u32, Result<Vec<u8>, i64>)> {
+        (0..64)
+            .map(|e| (e, edit(b, OP_UNTRIM_LOOP, &[f, e], 0.0)))
+            .take_while(|(e, r)| *e < 8 || r.is_ok())
+            .collect()
+    }
+
+    #[test]
+    fn untrim_loop_drops_the_hole_and_keeps_it_as_curves() {
+        let square = fixture(1);
+        let all = untrims(&square, 0);
+        let ok: Vec<_> = all.iter().filter(|(_, r)| r.is_ok()).collect();
+        assert_eq!(
+            ok.len(),
+            1,
+            "only the hole edge untrims: {:?}",
+            all.iter()
+                .map(|(e, r)| (e, r.as_ref().err()))
+                .collect::<Vec<_>>()
+        );
+        let (hole, face) = (ok[0].0, ok[0].1.as_ref().unwrap());
+        assert!((area(face) - 16.0).abs() < 1e-9, "{}", area(face));
+        let s = summary(face);
+        assert_eq!((s[PLANE], s[FACES]), (1.0, 1.0));
+        // The outer edges are already the plane's bounds: refused.
+        assert!(all
+            .iter()
+            .filter(|(e, _)| *e != hole)
+            .all(|(_, r)| *r == Err(ERROR_POLICY_REFUSED)));
+        // KeepTrimObjects: the hole's own exact circle.
+        let kept = edit(&square, OP_UNTRIM_LOOP, &[0, hole], 1.0).unwrap();
+        let c = curves(&kept);
+        assert!(!c.is_empty() && c.iter().all(|(d, _)| *d == 2), "{c:?}");
+        // Joined edges of a solid are refused.
+        let box_ = replayed(r#"{"kind":"box","dx":1,"dy":1,"dz":1}"#);
+        assert!(untrims(&box_, 0).iter().all(|(_, r)| r.is_err()));
+        assert_eq!(
+            edit(&square, OP_UNTRIM_LOOP, &[0], 0.0),
+            Err(ERROR_POLICY_REFUSED)
+        );
+    }
+
+    /// Face `k` of `b` alone (its edges free).
+    fn only(b: &[u8], k: u32) -> Vec<u8> {
+        let n = summary(b)[FACES] as u32;
+        let others: Vec<u32> = (0..n).filter(|j| *j != k).collect();
+        let call = |out: *mut u8, cap: usize| unsafe {
+            crate::delete_faces::narwhal_geometry_core_delete_faces_v1(
+                b.as_ptr(),
+                b.len(),
+                others.as_ptr(),
+                others.len(),
+                3,
+                out,
+                cap,
+            )
+        };
+        let size = call(ptr::null_mut(), 0);
+        assert!(size > 0);
+        let mut one = vec![0u8; size as usize];
+        assert_eq!(call(one.as_mut_ptr(), one.len()), size);
+        one
+    }
+
+    /// The top cap of a tube (circle r 2 around a hole r 1): untrimming its outer circle
+    /// gives the plane's natural square with the hole kept; untrimming the hole gives the
+    /// full disc.
+    #[test]
+    fn untrim_loop_of_an_outer_boundary_keeps_the_holes() {
+        let tube = replayed(
+            r#"{"kind":"boolean","op":"DIFFERENCE","a":{"kind":"cylinder","radius":2,"height":1},"b":{"kind":"cylinder","radius":1,"height":1}}"#,
+        );
+        let cap = only(&tube, face_where(&tube, |s| is_top(s, 1.0)));
+        let pi = std::f64::consts::PI;
+        assert!((area(&cap) - 3.0 * pi).abs() < 1e-9);
+        let done: Vec<f64> = untrims(&cap, 0)
+            .into_iter()
+            .filter_map(|(_, r)| r.ok())
+            .map(|f| area(&f))
+            .collect();
+        assert_eq!(done.len(), 2, "{done:?}");
+        assert!(done.iter().any(|a| (a - 4.0 * pi).abs() < 1e-9), "{done:?}");
+        assert!(
+            done.iter().any(|a| (a - (16.0 - pi)).abs() < 1e-9),
+            "{done:?}"
+        );
+    }
+
+    #[test]
+    fn unroll_a_cylinder_wall_is_an_exact_rectangle() {
+        // Radius 2, so a development that forgot the radius (u, v) -> (u, v) fails.
+        let cyl = replayed(r#"{"kind":"cylinder","radius":2,"height":2}"#);
+        let flat = edit(&cyl, OP_UNROLL, &[face_of(&cyl, CYLINDER)], 0.0).unwrap();
+        let s = summary(&flat);
+        assert_eq!((s[PLANE], s[CYLINDER], s[FACES]), (1.0, 0.0, 1.0));
+        let tau = 4.0 * std::f64::consts::PI;
+        assert!(
+            (area(&flat) - 2.0 * tau).abs() < 1e-12 * 2.0 * tau,
+            "{}",
+            area(&flat)
+        );
+        // bounds [15..21): the 2 pi x 2 rectangle at the origin in z = 0.
+        let b = &s[15..21];
+        for (got, want) in b.iter().zip([0.0, 0.0, 0.0, tau, 2.0, 0.0]) {
+            assert!((got - want).abs() < 1e-9, "{b:?}");
+        }
+        // Its edges are straight (lines, or degree-1 pieces).
+        assert!(
+            curves(&flat).iter().all(|(d, _)| *d == 1),
+            "{:?}",
+            curves(&flat)
+        );
+    }
+
+    #[test]
+    fn unroll_a_cone_is_an_exact_sector_and_double_curvature_is_refused() {
+        let cone = replayed(r#"{"kind":"cone","radius":2,"height":5}"#);
+        let side = face_of(&cone, CONE);
+        let flat = edit(&cone, OP_UNROLL, &[side], 0.0).unwrap();
+        let s = summary(&flat);
+        assert_eq!((s[PLANE], s[FACES]), (1.0, 1.0));
+        let l = 29f64.sqrt();
+        let lateral = std::f64::consts::PI * 2.0 * l;
+        assert!(
+            (area(&flat) - lateral).abs() < 1e-9 * lateral,
+            "{}",
+            area(&flat)
+        );
+        // Two radial lines and one rational arc of radius l (the slant length).
+        let c = curves(&flat);
+        assert_eq!(c.iter().filter(|(d, _)| *d == 1).count(), 2, "{c:?}");
+        assert_eq!(c.iter().filter(|(d, _)| *d == 2).count(), 1, "{c:?}");
+        // The whole cone: the side and the base disc, laid out side by side 1 apart.
+        let both = edit(&cone, OP_UNROLL, &[], 1.0).unwrap();
+        let s2 = summary(&both);
+        assert_eq!((s2[PLANE], s2[FACES]), (2.0, 2.0));
+        assert!((area(&both) - lateral - 4.0 * std::f64::consts::PI).abs() < 1e-9);
+        let sphere = replayed(r#"{"kind":"sphere","radius":2}"#);
+        assert_eq!(summary(&sphere)[SPHERE], 1.0);
+        assert_eq!(
+            edit(&sphere, OP_UNROLL, &[], 0.0),
+            Err(ERROR_POLICY_REFUSED)
+        );
     }
 }

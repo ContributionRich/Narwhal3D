@@ -1,5 +1,6 @@
 //! Affine transform commands the host runs itself (NEW in the native host): ScaleNU, Shear
-//! and ArrayCrv (rigid exact copies at equal arc-length stations along a path curve).
+//! ArrayCrv (rigid exact copies at equal arc-length stations along a path curve), Flow
+//! (`flow`) and Reparameterize (`reparam`).
 //!
 //! The matrices come from `pure_core::xform_affine`; every object goes through the
 //! document's exact transform (`Effect::Transform`: NURBS control points mapped, solids by
@@ -17,6 +18,26 @@ use crate::document::Geometry;
 use crate::tess::P3;
 use narwhal_host_document as hd;
 use narwhal_pure_core::xform_affine as xa;
+
+// Flow and Reparameterize: child modules sharing the session.
+#[path = "flow.rs"]
+mod flow;
+#[path = "reparam.rs"]
+mod reparam;
+
+/// Flow options not implemented yet (each says so by name).
+const FLOW_LATER: [&str; 6] = [
+    "Line",
+    "Local",
+    "PreserveStructure",
+    "TargetSurface",
+    "RigidGroups",
+    "Roadlike",
+];
+
+fn shown(v: f64) -> String {
+    narwhal_pure_core::coords_message::py_format_g(v)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Step {
@@ -36,6 +57,12 @@ enum Step {
     Count,
     /// ArrayCrv: the distance between items.
     Distance,
+    /// Flow: the base curve, then the target curve (each picked near its matching end).
+    FlowBase,
+    FlowTarget,
+    /// Reparameterize: the domain in direction 0 (U, or a curve's) or 1 (V); the start
+    /// is asked first (`domain_start` None), then the end.
+    Domain(usize),
 }
 
 #[derive(Debug)]
@@ -52,6 +79,17 @@ pub(super) struct Session {
     path: Option<(hd::Id, bool)>,
     base: Option<P3>,
     orientation: xa::Orientation,
+    /// Flow: Stretch.
+    stretch: bool,
+    /// Flow: the base curve and whether it runs from its end.
+    flow_base: Option<(hd::Id, bool)>,
+    /// Reparameterize: the typed start of the domain being asked, the new domains so far
+    /// (U, then V), the first object's domains (the defaults shown) and whether a
+    /// surface is chosen (V is asked).
+    domain_start: Option<f64>,
+    domains: Vec<(f64, f64)>,
+    current: [(f64, f64); 2],
+    surfaces: bool,
 }
 
 impl Session {
@@ -69,28 +107,42 @@ impl Session {
             base: None,
             // OURS: Freeform by default.
             orientation: xa::Orientation::Freeform,
+            // OURS: Stretch=No.
+            stretch: false,
+            flow_base: None,
+            domain_start: None,
+            domains: Vec::new(),
+            current: [(0.0, 1.0); 2],
+            surfaces: false,
         }
     }
 
     fn chosen(&mut self, ids: Vec<hd::Id>) {
         self.set = ids;
-        self.step = if self.kind == Kind::ArrayCrv {
-            Step::Path
-        } else {
-            Step::Origin
+        self.step = match self.kind {
+            Kind::ArrayCrv => Step::Path,
+            Kind::Flow => Step::FlowBase,
+            Kind::Reparameterize => Step::Domain(0),
+            _ => Step::Origin,
         };
     }
 
     pub(super) fn wants_point(&self) -> bool {
         !matches!(
             self.step,
-            Step::Objects | Step::Path | Step::Count | Step::Distance
+            Step::Objects
+                | Step::Path
+                | Step::Count
+                | Step::Distance
+                | Step::FlowBase
+                | Step::FlowTarget
+                | Step::Domain(_)
         )
     }
 
     /// A click picks the path curve.
     pub(super) fn picks_path(&self) -> bool {
-        self.step == Step::Path
+        matches!(self.step, Step::Path | Step::FlowBase | Step::FlowTarget)
     }
 
     /// A click adds to the object set.
@@ -100,6 +152,24 @@ impl Session {
 
     pub(super) fn options(&self, kind: Kind) -> Vec<String> {
         let yn = |b: bool| if b { "Yes" } else { "No" };
+        if kind == Kind::Reparameterize {
+            return match (self.step, self.domain_start) {
+                (Step::Domain(0), None) => vec!["Automatic".into()],
+                _ => Vec::new(),
+            };
+        }
+        if kind == Kind::Flow {
+            if self.step == Step::Objects {
+                return Vec::new();
+            }
+            let mut v = vec![
+                format!("Copy={}", yn(self.copy)),
+                format!("Rigid={}", yn(self.rigid)),
+                format!("Stretch={}", yn(self.stretch)),
+            ];
+            v.extend(FLOW_LATER.iter().map(|o| o.to_string()));
+            return v;
+        }
         if kind == Kind::ArrayCrv {
             let o = format!("Orientation={}", self.orientation.name());
             return match self.step {
@@ -128,6 +198,24 @@ impl Session {
         match self.step {
             Step::Objects if kind == Kind::Shear => "Select objects to shear:".into(),
             Step::Objects if kind == Kind::ArrayCrv => "Select objects to array:".into(),
+            Step::Objects if kind == Kind::Flow => "Select objects to flow along a curve:".into(),
+            Step::Objects if kind == Kind::Reparameterize => {
+                "Select curves or surfaces to reparameterize:".into()
+            }
+            Step::FlowBase => "Select base curve near the end:".into(),
+            Step::FlowTarget => "Select target curve near the matching end:".into(),
+            Step::Domain(d) => {
+                let dir = match (self.surfaces, d) {
+                    (false, _) => "",
+                    (true, 0) => "U ",
+                    (true, _) => "V ",
+                };
+                let (a, b) = self.current[d];
+                match self.domain_start {
+                    None => format!("{dir}Domain start <{}>:", shown(a)),
+                    Some(_) => format!("{dir}Domain end <{}>:", shown(b)),
+                }
+            }
             Step::Path => "Select path curve near the start end:".into(),
             Step::Base => "Base point:".into(),
             Step::Count => "Number of items:".into(),
@@ -165,15 +253,36 @@ impl App {
     /// Preselected objects answer the object step at once.
     pub(super) fn xf_preselected(&mut self, ids: Vec<hd::Id>) {
         if !ids.is_empty() {
-            self.xf().chosen(ids);
+            self.xf_chosen(ids);
         }
+    }
+
+    /// The object step answered (Reparameterize also learns its defaults).
+    fn xf_chosen(&mut self, ids: Vec<hd::Id>) {
+        let geometry: Vec<Option<Geometry>> = ids.iter().map(|id| self.geometry_of(*id)).collect();
+        let s = self.xf();
+        if s.kind == Kind::Reparameterize {
+            s.surfaces = geometry
+                .iter()
+                .any(|g| matches!(g, Some(Geometry::Brep { .. })));
+            if let Some(d) = geometry.iter().flatten().find_map(reparam::domains) {
+                s.current = d;
+            }
+        }
+        s.chosen(ids);
     }
 
     /// A picked or typed point.
     pub(super) fn xf_point(&mut self, q: P3) -> Changed {
         let s = self.xf();
         match s.step {
-            Step::Objects | Step::Path | Step::Count | Step::Distance => quiet(),
+            Step::Objects
+            | Step::Path
+            | Step::Count
+            | Step::Distance
+            | Step::FlowBase
+            | Step::FlowTarget
+            | Step::Domain(_) => quiet(),
             Step::Base => {
                 s.base = Some(q);
                 s.step = Step::Path;
@@ -288,6 +397,18 @@ impl App {
                 ),
             };
         }
+        if let Step::Domain(d) = step {
+            return self.reparam_typed(d, text);
+        }
+        if matches!(step, Step::FlowBase | Step::FlowTarget) {
+            if text.is_empty() {
+                return self.curve_tool_cancel();
+            }
+            return match self.object_named(text) {
+                Some((_, id)) => self.flow_curve(id, false),
+                None => self.curve_tool_say(format!("No object named '{text}'"), false),
+            };
+        }
         if step == Step::Path {
             if text.is_empty() {
                 return self.curve_tool_cancel();
@@ -327,7 +448,7 @@ impl App {
         if ids.is_empty() {
             return self.curve_tool_cancel();
         }
-        self.xf().chosen(ids);
+        self.xf_chosen(ids);
         self.sync();
         quiet()
     }
@@ -371,6 +492,12 @@ impl App {
             self.sync();
             return quiet();
         }
+        if opt == "Automatic" {
+            return self.reparam_automatic();
+        }
+        if FLOW_LATER.contains(&opt) {
+            return self.curve_tool_say(format!("Flow {opt} is not implemented yet"), false);
+        }
         if opt == "SubCrv" {
             return self.curve_tool_say(format!("{name} SubCrv is not implemented yet"), false);
         }
@@ -379,6 +506,7 @@ impl App {
             "Copy" => &mut s.copy,
             "Rigid" => &mut s.rigid,
             "WorldCoordinates" => &mut s.world,
+            "Stretch" => &mut s.stretch,
             _ => return quiet(),
         };
         match yes(value.clone(), *slot) {
@@ -429,11 +557,14 @@ impl App {
     /// ArrayCrv: a click on the path curve; the end nearer the click is the start.
     pub(super) fn xf_path_click(&mut self, k: u32, x: f64, y: f64) -> Changed {
         let id = hd::Id(self.scene.doc.objects[k as usize].id);
+        let s = self.xf();
+        let (flow, name) = (s.kind == Kind::Flow, s.kind.name());
+        let not_curve = format!("{name}: pick a curve");
         let Some(Geometry::Curve(c)) = self.geometry_of(id) else {
-            return self.curve_tool_say("ArrayCrv: the path must be a curve".into(), false);
+            return self.curve_tool_say(not_curve, false);
         };
         let Some(n) = super::nurbs(&c) else {
-            return self.curve_tool_say("ArrayCrv: the path must be a curve".into(), false);
+            return self.curve_tool_say(not_curve, false);
         };
         let (t0, t1) = n.domain();
         let reversed = match self.view_camera(x, y).copied() {
@@ -446,6 +577,9 @@ impl App {
             }
             None => false,
         };
+        if flow {
+            return self.flow_curve(id, reversed);
+        }
         self.xf_path(id, reversed)
     }
 

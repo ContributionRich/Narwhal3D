@@ -954,7 +954,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 196] = [
+pub const HOST_RUN_COMMANDS: [&str; 200] = [
     "ExtractSrf",
     "Contour",
     "MergeEdge",
@@ -962,6 +962,8 @@ pub const HOST_RUN_COMMANDS: [&str; 196] = [
     "UntrimAll",
     "UntrimHoles",
     "MergeAllCoplanarFaces",
+    "Untrim",
+    "UnrollSrf",
     "Options",
     "FilletCorners",
     "RemapCPlane",
@@ -1088,6 +1090,8 @@ pub const HOST_RUN_COMMANDS: [&str; 196] = [
     "ScaleNU",
     "Shear",
     "ArrayCrv",
+    "Flow",
+    "Reparameterize",
     "Align",
     "CheckForUpdates",
     "InterpCrv",
@@ -1204,10 +1208,10 @@ pub const HOST_CHROME_KEYS: [&str; 32] = [
 /// (selection, clipboard, structure, annotation, curve and measuring dispatchers that
 /// run before -- or instead of -- the catalog). Toolbar and menu entries for these
 /// keys enter the same handler as the typed name. Keys whose typed route only reaches
-/// a different command by prefix completion (Fill -> Fillet, Taper, Mesh, Untrim) are
+/// a different command by prefix completion (Fill -> Fillet, Taper, Mesh) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 207] = [
+pub const HOST_DISPATCH_KEYS: [&str; 210] = [
     // Mesh Tools (#1387, #1389, #1390, #1391, #1392): `meshcmds`, `meshpick`.
     "culldegeneratemeshfaces",
     "rebuildmeshnormals",
@@ -1228,6 +1232,8 @@ pub const HOST_DISPATCH_KEYS: [&str; 207] = [
     "untrimall",
     "untrimholes",
     "mergeallcoplanarfaces",
+    "untrim",
+    "unrollsrf",
     "explode",
     // FilletCorners / RemapCPlane / MakeHole (`shape_cmds`).
     "filletcorners",
@@ -1267,6 +1273,8 @@ pub const HOST_DISPATCH_KEYS: [&str; 207] = [
     "shear",
     // Transform > Array > Along curve (#94).
     "arraycrv",
+    // Transform > Flow along curve (#1438).
+    "flow",
     // Transform > Align (#94).
     "align",
     // Surface > Adjust closed surface seam (#1372).
@@ -5875,6 +5883,15 @@ impl App {
     fn select_command(&mut self, line: &str) -> Option<Changed> {
         let word = line.split_whitespace().next()?;
         let name = self.runner.resolve(word)?;
+        // A command the host runs itself is never a prefix or fuzzy neighbour's: typed
+        // `Untrim` must not run `SelUntrimmedSrf`.
+        if !name.eq_ignore_ascii_case(word)
+            && HOST_RUN_COMMANDS
+                .iter()
+                .any(|n| n.eq_ignore_ascii_case(word))
+        {
+            return None;
+        }
         let command = crate::select::command(&name)?;
         let locked: Vec<[u8; 16]> = self.scene.doc.locked.iter().copied().collect();
         let facts = crate::select::facts_with_closed(&self.scene.doc, &locked, &|id| {

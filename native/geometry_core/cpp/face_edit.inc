@@ -16,7 +16,27 @@
 //   solid) has its wall faces removed by BRepAlgoAPI_Defeaturing, the neighbours extended
 //   over it exactly. Refused when nothing qualifies, a "hole" reaches back to its face's
 //   outer boundary, or the result is invalid or less closed than the input.
+// * op 5 UNTRIM_LOOP (Untrim): `picked` is {face, edge} (the edge in
+//   `TopExp::MapShapes(TopAbs_EDGE)` order): the trim loop of that face holding that edge
+//   is removed. A hole's wire is dropped from the face; the outer wire is replaced by the
+//   surface's natural bounds (as op 2) with the face's holes kept. `limit > 0.5` writes the
+//   removed loop's own edges instead (KeepTrimObjects). Refused: a seam or degenerate edge,
+//   an edge another face shares (a joined edge), an edge not on that face, an outer loop
+//   already on the natural bounds, or an invalid result.
+// * op 6 UNROLL (UnrollSrf): each picked face (all when none) developed isometrically into
+//   the world XY plane, written as one compound of planar faces laid out side by side along
+//   +x from the origin, `limit` apart. Exact: a plane's (u, v) is already isometric; a
+//   cylinder's maps (u, v) -> (R u, v) (lines stay lines, other trims become B-splines with
+//   the same weights -- an affine map of the poles); a cone's maps to polar coordinates
+//   about its apex (rho = slant distance, phi = u |sin a|): its iso-lines become exact
+//   radial lines and circular arcs, any other trim is refused. Every other surface is
+//   refused (double curvature: sphere, torus; free-form developables: not implemented yet).
+//   Each developed face must keep its area (1e-9 relative) and be valid.
 #include <BRepAlgoAPI_Defeaturing.hxx>
+#include <Geom2dConvert.hxx>
+#include <Geom2d_BezierCurve.hxx>
+#include <Geom2d_Ellipse.hxx>
+#include <Geom2d_TrimmedCurve.hxx>
 #include <TopTools_MapOfShape.hxx>
 #include <TopoDS_Iterator.hxx>
 #include <gp.hxx>
@@ -112,6 +132,218 @@ TopoDS_Shape face_edit_untrim(const TopTools_IndexedMapOfShape& faces,
   if (wires == 1 && std::abs(after - before) <= 1e-9 * std::max(1.0, std::abs(after)))
     throw FaceEditRefusal{};  // already untrimmed
   if (!BRepCheck_Analyzer(out, true).IsValid()) throw FaceEditRefusal{};
+  return out;
+}
+
+TopoDS_Shape face_edit_untrim_loop(const TopoDS_Shape& source,
+                                   const TopTools_IndexedMapOfShape& faces,
+                                   const std::uint32_t* picked, std::size_t count, double limit) {
+  if (count != 2) throw FaceEditRefusal{};
+  TopTools_IndexedMapOfShape edges;
+  TopExp::MapShapes(source, TopAbs_EDGE, edges);
+  if (picked[0] >= static_cast<std::uint32_t>(faces.Extent()) ||
+      picked[1] >= static_cast<std::uint32_t>(edges.Extent()))
+    throw FaceEditRefusal{};
+  const TopoDS_Face& face = TopoDS::Face(faces(static_cast<int>(picked[0]) + 1));
+  const TopoDS_Edge& edge = TopoDS::Edge(edges(static_cast<int>(picked[1]) + 1));
+  if (BRep_Tool::Degenerated(edge) || BRep_Tool::IsClosed(edge, face)) throw FaceEditRefusal{};
+  TopTools_IndexedDataMapOfShapeListOfShape edge_faces;
+  TopExp::MapShapesAndUniqueAncestors(source, TopAbs_EDGE, TopAbs_FACE, edge_faces);
+  if (edge_faces.FindFromKey(edge).Extent() != 1) throw FaceEditRefusal{};  // a joined edge
+  const TopoDS_Wire outer = BRepTools::OuterWire(face);
+  TopoDS_Shape loop;
+  for (TopExp_Explorer ex(face, TopAbs_WIRE); ex.More(); ex.Next())
+    if (face_edit_has_edge(ex.Current(), edge)) loop = ex.Current();
+  if (loop.IsNull()) throw FaceEditRefusal{};
+  if (limit > 0.5) {
+    BRep_Builder builder;
+    TopoDS_Compound out;
+    builder.MakeCompound(out);
+    int n = 0;
+    for (TopExp_Explorer ex(loop, TopAbs_EDGE); ex.More(); ex.Next()) {
+      const TopoDS_Edge& e = TopoDS::Edge(ex.Current());
+      if (BRep_Tool::Degenerated(e) || BRep_Tool::IsClosed(e, face)) continue;
+      builder.Add(out, e);
+      ++n;
+    }
+    if (n == 0) throw FaceEditRefusal{};
+    return out;
+  }
+  BRep_Builder builder;
+  TopoDS_Face result;
+  if (!loop.IsSame(outer)) {
+    result = TopoDS::Face(face.EmptyCopied());
+    for (TopExp_Explorer ex(face, TopAbs_WIRE); ex.More(); ex.Next())
+      if (!ex.Current().IsSame(loop)) builder.Add(result, ex.Current());
+  } else {
+    // The natural bounds of the face's own surface, in the face's own frame.
+    const TopoDS_Face local = TopoDS::Face(face.Located(TopLoc_Location()).Oriented(TopAbs_FORWARD));
+    TopLoc_Location at;
+    const Handle(Geom_Surface) surface = BRep_Tool::Surface(local, at);
+    if (surface.IsNull() || !at.IsIdentity()) throw FaceEditRefusal{};
+    double u0, u1, v0, v1, fu0, fu1, fv0, fv1;
+    surface->Bounds(u0, u1, v0, v1);
+    BRepTools::UVBounds(local, fu0, fu1, fv0, fv1);
+    if (Precision::IsInfinite(u0) || Precision::IsInfinite(u1)) { u0 = fu0; u1 = fu1; }
+    if (Precision::IsInfinite(v0) || Precision::IsInfinite(v1)) { v0 = fv0; v1 = fv1; }
+    BRepBuilderAPI_MakeFace make(surface, u0, u1, v0, v1, Precision::Confusion());
+    if (!make.IsDone()) throw FaceEditRefusal{};
+    result = make.Face();
+    const TopoDS_Wire local_outer = BRepTools::OuterWire(local);
+    for (TopExp_Explorer ex(local, TopAbs_WIRE); ex.More(); ex.Next())
+      if (!ex.Current().IsSame(local_outer)) builder.Add(result, ex.Current());
+    if (face.Orientation() == TopAbs_REVERSED) result.Reverse();
+    result.Location(face.Location());
+    if (face_edit_area(result) <= face_edit_area(face) * (1.0 + 1e-9))
+      throw FaceEditRefusal{};  // the outer loop is already the natural boundary
+  }
+  if (!BRepCheck_Analyzer(result, true).IsValid()) throw FaceEditRefusal{};
+  return result;
+}
+
+// One trim curve of a face mapped into the development plane: `kind` 1 cylinder of
+// radius `r`; 2 cone (`apex_rho(v) = sign * (v + r / sin a)`, phi = k u). Null: refused.
+Handle(Geom2d_Curve) face_edit_developed(const Handle(Geom2d_Curve)& c, double first,
+                                         double last, int kind, double r, double sin_a,
+                                         double& f2, double& l2) {
+  f2 = first;
+  l2 = last;
+  Handle(Geom2d_Curve) basis = c;
+  while (basis->IsKind(STANDARD_TYPE(Geom2d_TrimmedCurve)))
+    basis = Handle(Geom2d_TrimmedCurve)::DownCast(basis)->BasisCurve();
+  if (kind == 0) return c;
+  if (kind == 1) {
+    if (const Handle(Geom2d_Line) line = Handle(Geom2d_Line)::DownCast(basis)) {
+      const gp_Pnt2d p = line->Location();
+      const gp_Dir2d d = line->Direction();
+      const gp_Vec2d v(d.X() * r, d.Y());
+      const double speed = v.Magnitude();
+      f2 = first * speed;
+      l2 = last * speed;
+      return new Geom2d_Line(gp_Pnt2d(p.X() * r, p.Y()), gp_Dir2d(v));
+    }
+    if (!basis->IsKind(STANDARD_TYPE(Geom2d_Circle)) &&
+        !basis->IsKind(STANDARD_TYPE(Geom2d_Ellipse)) &&
+        !basis->IsKind(STANDARD_TYPE(Geom2d_BSplineCurve)) &&
+        !basis->IsKind(STANDARD_TYPE(Geom2d_BezierCurve)))
+      return nullptr;
+    const Handle(Geom2d_BSplineCurve) bs =
+        Geom2dConvert::CurveToBSplineCurve(new Geom2d_TrimmedCurve(c, first, last));
+    if (bs.IsNull()) return nullptr;
+    for (int i = 1; i <= bs->NbPoles(); ++i) {
+      const gp_Pnt2d p = bs->Pole(i);
+      bs->SetPole(i, gp_Pnt2d(p.X() * r, p.Y()));
+    }
+    f2 = bs->FirstParameter();
+    l2 = bs->LastParameter();
+    return bs;
+  }
+  // The cone: only iso-lines are exact in the development.
+  const Handle(Geom2d_Line) line = Handle(Geom2d_Line)::DownCast(basis);
+  if (line.IsNull()) return nullptr;
+  const double sign = (sin_a > 0) ? 1.0 : -1.0;
+  const double k = -sign * std::abs(sin_a);
+  const gp_Pnt2d p = line->Location();
+  const gp_Dir2d d = line->Direction();
+  const double tol = 1e-12;
+  if (std::abs(d.X()) <= tol) {  // u constant: a radial line, unit speed
+    const double s = d.Y() > 0 ? 1.0 : -1.0;
+    const double phi = k * p.X();
+    const double rho0 = sign * (p.Y() + r / sin_a);
+    const gp_Dir2d dir(std::cos(phi), std::sin(phi));
+    return new Geom2d_Line(gp_Pnt2d(rho0 * dir.X(), rho0 * dir.Y()),
+                           gp_Dir2d(sign * s * dir.X(), sign * s * dir.Y()));
+  }
+  if (std::abs(d.Y()) <= tol) {  // v constant: an arc about the apex
+    const double s = d.X() > 0 ? 1.0 : -1.0;
+    const double rho = sign * (p.Y() + r / sin_a);
+    if (rho <= Precision::Confusion()) return nullptr;
+    const double q = (k * s > 0) ? 1.0 : -1.0;
+    const gp_Ax22d axes(gp_Pnt2d(0, 0), gp_Dir2d(1, 0), gp_Dir2d(0, q));
+    const double t0 = q * k * p.X();
+    f2 = t0 + std::abs(k) * first;
+    l2 = t0 + std::abs(k) * last;
+    return new Geom2d_Circle(axes, rho);
+  }
+  return nullptr;
+}
+
+// One face developed into the XY plane (not yet placed).
+TopoDS_Face face_edit_unroll_face(const TopoDS_Face& source_face) {
+  const TopoDS_Face face = TopoDS::Face(source_face.Oriented(TopAbs_FORWARD));
+  const BRepAdaptor_Surface adaptor(face, false);
+  int kind = 0;
+  double r = 0, sin_a = 0;
+  switch (adaptor.GetType()) {
+    case GeomAbs_Plane: kind = 0; break;
+    case GeomAbs_Cylinder: kind = 1; r = adaptor.Cylinder().Radius(); break;
+    case GeomAbs_Cone:
+      kind = 2;
+      r = adaptor.Cone().RefRadius();
+      sin_a = std::sin(adaptor.Cone().SemiAngle());
+      if (std::abs(sin_a) <= 1e-12) throw FaceEditRefusal{};
+      break;
+    default: throw FaceEditRefusal{};
+  }
+  const Handle(Geom_Plane) plane = new Geom_Plane(gp::XOY());
+  const TopoDS_Wire outer = BRepTools::OuterWire(face);
+  if (outer.IsNull()) throw FaceEditRefusal{};
+  auto develop = [&](const TopoDS_Wire& wire) {
+    BRepBuilderAPI_MakeWire make;
+    for (BRepTools_WireExplorer ex(wire, face); ex.More(); ex.Next()) {
+      const TopoDS_Edge& e = ex.Current();
+      if (BRep_Tool::Degenerated(e)) continue;
+      double first, last;
+      const Handle(Geom2d_Curve) c = BRep_Tool::CurveOnSurface(e, face, first, last);
+      if (c.IsNull()) throw FaceEditRefusal{};
+      double f2, l2;
+      const Handle(Geom2d_Curve) d = face_edit_developed(c, first, last, kind, r, sin_a, f2, l2);
+      if (d.IsNull()) throw FaceEditRefusal{};
+      BRepBuilderAPI_MakeEdge edge(d, plane, f2, l2);
+      if (!edge.IsDone()) throw FaceEditRefusal{};
+      TopoDS_Edge made = edge.Edge();
+      BRepLib::BuildCurves3d(made);
+      made.Orientation(e.Orientation());
+      make.Add(made);
+      if (!make.IsDone()) throw FaceEditRefusal{};
+    }
+    if (!make.IsDone() || !make.Wire().Closed()) throw FaceEditRefusal{};
+    return make.Wire();
+  };
+  BRepBuilderAPI_MakeFace make(plane, develop(outer), true);
+  if (!make.IsDone()) throw FaceEditRefusal{};
+  for (TopExp_Explorer ex(face, TopAbs_WIRE); ex.More(); ex.Next())
+    if (!ex.Current().IsSame(outer)) make.Add(develop(TopoDS::Wire(ex.Current())));
+  if (!make.IsDone()) throw FaceEditRefusal{};
+  TopoDS_Face out = make.Face();
+  BRepLib::BuildCurves3d(out);
+  const double before = face_edit_area(face), after = face_edit_area(out);
+  if (!(after > 0) || std::abs(after - before) > 1e-9 * std::max(1.0, before) ||
+      !BRepCheck_Analyzer(out, true).IsValid())
+    throw FaceEditRefusal{};
+  return out;
+}
+
+TopoDS_Shape face_edit_unroll(const TopTools_IndexedMapOfShape& faces,
+                              const std::vector<std::uint32_t>& picks, double gap) {
+  std::vector<std::uint32_t> all = picks;
+  if (all.empty())
+    for (int i = 0; i < faces.Extent(); ++i) all.push_back(static_cast<std::uint32_t>(i));
+  BRep_Builder builder;
+  TopoDS_Compound out;
+  builder.MakeCompound(out);
+  double x = 0.0;
+  for (const std::uint32_t k : all) {
+    const TopoDS_Face face = face_edit_unroll_face(TopoDS::Face(faces(static_cast<int>(k) + 1)));
+    Bnd_Box box;
+    BRepBndLib::AddOptimal(face, box, false, false);
+    double x0, y0, z0, x1, y1, z1;
+    box.Get(x0, y0, z0, x1, y1, z1);
+    gp_Trsf move;
+    move.SetTranslation(gp_Vec(x - x0, -y0, 0.0));
+    builder.Add(out, BRepBuilderAPI_Transform(face, move, true).Shape());
+    x += (x1 - x0) + gap;
+  }
   return out;
 }
 
@@ -238,12 +470,14 @@ TopoDS_Shape face_edit_candidate(const TopoDS_Shape& source, std::uint32_t op,
   TopTools_IndexedMapOfShape faces;
   TopExp::MapShapes(source, TopAbs_FACE, faces);
   if (faces.Extent() == 0) throw FaceEditRefusal{};
+  if (op == 5) return face_edit_untrim_loop(source, faces, picked, count, limit);
   const std::vector<std::uint32_t> picks = face_edit_picks(picked, count, faces.Extent());
   switch (op) {
     case 1: return face_edit_border(faces, picks);
     case 2: return face_edit_untrim(faces, picks);
     case 3: return face_edit_merge_coplanar(source, faces);
     case 4: return face_edit_remove_holes(source, faces, picks, limit);
+    case 6: return face_edit_unroll(faces, picks, limit);
     default: throw std::invalid_argument("face edit op");
   }
 }
@@ -254,7 +488,7 @@ extern "C" std::int32_t narwhal_occt_adapter_face_edit(
     std::size_t count, double limit, std::uint32_t format, std::uint8_t* output,
     std::size_t capacity, std::size_t* required) noexcept {
   if (input == nullptr || length == 0 || required == nullptr || (count != 0 && picked == nullptr) ||
-      (capacity != 0 && output == nullptr) || op < 1 || op > 4)
+      (capacity != 0 && output == nullptr) || op < 1 || op > 6)
     return kInvalidArgument;
   *required = 0;
   try {
