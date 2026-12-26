@@ -16,8 +16,10 @@
 //!   PLANE through both.
 //!
 //! The new face spans the overlap, along `d`, of the two contact lines inside their
-//! surfaces. Trim=Yes cuts each input at its contact line, keeping the picked side; the
-//! inputs are replaced in the same ONE Undo record.
+//! surfaces. Trim=Yes cuts each input at its contact line, keeping the picked side, only
+//! along that overlap (where the inputs are of unequal length the rest stays whole, so
+//! the trimmed edges meet the new face's edges with no gap); the inputs are replaced in
+//! the same ONE Undo record.
 //!
 //! OURS (flagged) V1 limits, refused by name and nothing changed: only planar surfaces
 //! bounded by straight edges (one boundary, no holes); a contact line missing its surface
@@ -225,22 +227,89 @@ fn span(f: &Face, q: P3, d: P3) -> Result<Option<(f64, f64)>, String> {
     }
 }
 
-/// `f` cut by the line through `q` (direction in-plane), keeping `dot(x - q, keep) >= 0`.
-fn clip(f: &Face, q: P3, keep: P3) -> Vec<P3> {
-    let s = |p: P3| dot(sub(p, q), keep);
-    let mut out = Vec::new();
-    for i in 0..f.pts.len() {
-        let a = f.pts[i];
-        let b = f.pts[(i + 1) % f.pts.len()];
-        let (sa, sb) = (s(a), s(b));
-        if sa >= 0.0 {
+/// `f` with the notch behind its contact line removed only where the new face exists:
+/// the region `R = { dot(x - q, keep) < 0, lo <= dot(x - q, d) <= hi }` (the strip
+/// between the contact line and the intersection, and beyond it, along the overlap).
+/// Outside `[lo, hi]` the surface is kept whole, so the trimmed edge is exactly the new
+/// face's edge and no gap opens where the inputs are of unequal length.
+fn notch(f: &Face, q: P3, keep: P3, d: P3, lo: f64, hi: f64) -> Vec<P3> {
+    let tol = 1e-9 * f.size();
+    let al = |p: P3| dot(sub(p, q), keep);
+    let de = |p: P3| dot(sub(p, q), d);
+    let inside = |p: P3| al(p) < -tol && de(p) >= lo - tol && de(p) <= hi + tol;
+    // Position along the boundary of R: ray at d=lo (u = alpha <= 0), the contact
+    // segment (u = delta - lo), ray at d=hi (u = hi - lo - alpha).
+    let u = |p: P3| {
+        let (a, e) = (al(p), de(p));
+        if a.abs() <= tol && e >= lo - tol && e <= hi + tol {
+            e - lo
+        } else if (e - lo).abs() <= (e - hi).abs() {
+            a
+        } else {
+            hi - lo - a
+        }
+    };
+    let corners = [(0.0, add(q, mul(d, lo))), (hi - lo, add(q, mul(d, hi)))];
+    let n = f.pts.len();
+    let Some(start) = (0..n).find(|&i| !inside(f.pts[i])) else {
+        return Vec::new();
+    };
+    let mut out: Vec<P3> = Vec::new();
+    let mut entry: Option<f64> = None;
+    for k in 0..n {
+        let a = f.pts[(start + k) % n];
+        let b = f.pts[(start + k + 1) % n];
+        if !inside(a) {
             out.push(a);
         }
-        if (sa >= 0.0) != (sb >= 0.0) {
-            out.push(add(a, mul(sub(b, a), sa / (sa - sb))));
+        // The closed interval of the edge inside R (Liang-Barsky on three half-planes).
+        let ab = sub(b, a);
+        let (mut s0, mut s1) = (0.0f64, 1.0f64);
+        for (p0, dp) in [
+            (al(a), dot(ab, keep)),
+            (lo - de(a), -dot(ab, d)),
+            (de(a) - hi, dot(ab, d)),
+        ] {
+            // Require p0 + dp s <= 0.
+            if dp.abs() <= 1e-15 {
+                if p0 > tol {
+                    s1 = -1.0;
+                }
+            } else if dp > 0.0 {
+                s1 = s1.min(-p0 / dp);
+            } else {
+                s0 = s0.max(-p0 / dp);
+            }
+        }
+        let at = |s: f64| add(a, mul(ab, s));
+        if s1 - s0 <= 1e-12 || !inside(at((s0 + s1) / 2.0)) {
+            continue;
+        }
+        if !inside(a) {
+            let e = at(s0);
+            out.push(e);
+            entry = Some(u(e));
+        }
+        if !inside(b) {
+            let x = at(s1);
+            let ue = entry.take().unwrap_or(0.0);
+            let ux = u(x);
+            let mut cs: Vec<(f64, P3)> = corners
+                .iter()
+                .copied()
+                .filter(|(c, _)| (*c - ue.min(ux)) > tol && (ue.max(ux) - *c) > tol)
+                .collect();
+            if ue > ux {
+                cs.reverse();
+            }
+            out.extend(cs.into_iter().map(|(_, p)| p));
+            out.push(x);
         }
     }
     out.dedup_by(|a, b| norm(sub(*a, *b)) <= 1e-12);
+    if out.len() > 1 && norm(sub(out[0], out[out.len() - 1])) <= 1e-12 {
+        out.pop();
+    }
     out
 }
 
@@ -347,8 +416,8 @@ pub(super) fn corner(
                     "trims": [[0, false], [1, false], [2, true], [3, true]]}]}]}})
         }
     };
-    let k1 = clip(a, t1, a1);
-    let k2 = clip(b, t2, a2);
+    let k1 = notch(a, t1, a1, d, lo, hi);
+    let k2 = notch(b, t2, a2, d, lo, hi);
     if k1.len() < 3 || k2.len() < 3 {
         return too_big();
     }
@@ -761,6 +830,47 @@ mod pure_tests {
         );
     }
 
+    /// Unequal rectangles: the floor is 10 long, the wall only 5. Each input is trimmed
+    /// only along the fillet (y in 0..5), so its trimmed edge is exactly the fillet's
+    /// edge (no gap) and the rest of the floor stays whole.
+    #[test]
+    fn unequal_surfaces_are_trimmed_only_where_the_new_face_is() {
+        let f = plane(&[[0., 0., 0.], [10., 0., 0.], [10., 10., 0.], [0., 10., 0.]]);
+        let w = plane(&[[0., 0., 0.], [0., 5., 0.], [0., 5., 10.], [0., 0., 10.]]);
+        let has_edge = |poly: &[P3], p: P3, q: P3| {
+            (0..poly.len()).any(|i| {
+                let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+                (norm(sub(a, p)) < 1e-9 && norm(sub(b, q)) < 1e-9)
+                    || (norm(sub(a, q)) < 1e-9 && norm(sub(b, p)) < 1e-9)
+            })
+        };
+        for cut in [Cut::Fillet(2.0), Cut::Chamfer(2.0, 3.0)] {
+            let r = corner("T", &f, [5., 5., 0.], &w, [0., 2., 5.], cut).unwrap();
+            let k0: Vec<P3> =
+                serde_json::from_value(r.trimmed[0]["loops"][0][0]["points"].clone()).unwrap();
+            let k1: Vec<P3> =
+                serde_json::from_value(r.trimmed[1]["loops"][0][0]["points"].clone()).unwrap();
+            let (k0, k1) = (&k0[..k0.len() - 1], &k1[..k1.len() - 1]);
+            let (s1, s2) = match cut {
+                Cut::Fillet(_) => (2.0, 2.0),
+                Cut::Chamfer(a, b) => (a, b),
+            };
+            // The new face's edges on each input, within 1e-9.
+            assert!(has_edge(k0, [s1, 0., 0.], [s1, 5., 0.]), "{cut:?} {k0:?}");
+            assert!(has_edge(k1, [0., 0., s2], [0., 5., s2]), "{cut:?} {k1:?}");
+            assert!(
+                (area(&r.trimmed[0]) - (100.0 - 5.0 * s1)).abs() < 1e-9,
+                "{k0:?}"
+            );
+            assert!(
+                (area(&r.trimmed[1]) - (50.0 - 5.0 * s2)).abs() < 1e-9,
+                "{k1:?}"
+            );
+            let kept = face_of("T", "k", &r.trimmed[0]).unwrap();
+            assert!(kept.contains([0.5, 7.0, 0.0]) && !kept.contains([0.5, 3.0, 0.0]));
+        }
+    }
+
     #[test]
     fn refusals_by_name() {
         let (f, w) = corner90();
@@ -918,6 +1028,25 @@ mod app_tests {
         assert!((area(&objs[0].geometry) - 100.0).abs() < 1e-7);
         assert!((area(&objs[1].geometry) - 100.0).abs() < 1e-7);
         assert!((area(&objs[2].geometry) - 20.0 * 2f64.sqrt()).abs() < 1e-7);
+    }
+
+    /// A short wall (y in 0..5) on a long floor: the floor keeps its full width past the
+    /// fillet (area 100 - 2*5 = 90), the wall 50 - 10 = 40; the fillet is 5 pi.
+    #[test]
+    fn unequal_surfaces_leave_no_gap() {
+        let mut a = app();
+        a.ensure_authority().unwrap();
+        solid(&mut a, FLOOR);
+        solid(
+            &mut a,
+            r#"{"kind":"planar_face","loops":[[{"ctype":"polyline","points":[[0,0,0],[0,5,0],[0,5,10],[0,0,10],[0,0,0]]}]]}"#,
+        );
+        typed(&mut a, "FilletSrf\nRadius=2\n5,5,0\n0,2,5\n");
+        let objs = &a.scene.doc.objects;
+        assert_eq!(objs.len(), 3, "{:?}", a.hud.cmd.transcript());
+        assert!((area(&objs[0].geometry) - 90.0).abs() < 1e-7);
+        assert!((area(&objs[1].geometry) - 40.0).abs() < 1e-7);
+        assert!((area(&objs[2].geometry) - 5.0 * std::f64::consts::PI).abs() < 1e-7);
     }
 
     /// Radius 20 is refused by name: the document is unchanged, no Undo record.
