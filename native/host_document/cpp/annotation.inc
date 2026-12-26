@@ -113,7 +113,8 @@ uint8_t* nhd_build_leader(const uint8_t* style16, double text_height, double arr
     return r;
 }
 
-// kind: 0 linear (along the plane's x axis), 1 aligned, 2 radius, 3 diameter, 4 angular.
+// kind: 0 linear (along the plane's x axis), 1 aligned, 2 radius, 3 diameter, 4 angular,
+// 5 ordinate measuring along the plane's x axis, 6 ordinate along its y axis.
 // p (4 points): linear/aligned: ext0, ext1, dimension line point; radial: center, point on
 // the circle, dimension line point; angular: center, point on ray 1, point on ray 2, arc point.
 uint8_t* nhd_build_dimension(const uint8_t* style16, double text_height, double arrow_size, const double* plane9,
@@ -147,6 +148,20 @@ uint8_t* nhd_build_dimension(const uint8_t* style16, double text_height, double 
             ON_DimAngular d;
             if (!d.Create(style.Id(), plane, plane.xaxis, p[0], p[1], p[2], p[3]))
                 throw std::runtime_error("openNURBS refused the angular dimension");
+            r = nhd_give_annotation(d, size);
+            break;
+        }
+        case 5: case 6: {
+            // Ordinate (#1429): p = base point, defining point, leader point, (kink offset 1, 2, -).
+            // MEASURED (openNURBS source): Create ignores its direction argument, so the
+            // direction is set afterwards (else it is implied by the leader).
+            ON_DimOrdinate d;
+            const ON_DimOrdinate::MeasuredDirection dir =
+                kind == 5 ? ON_DimOrdinate::MeasuredDirection::Xaxis : ON_DimOrdinate::MeasuredDirection::Yaxis;
+            if (!std::isfinite(p[3].x) || !std::isfinite(p[3].y) ||
+                !d.Create(style.Id(), plane, dir, p[0], p[1], p[2], p[3].x, p[3].y))
+                throw std::runtime_error("openNURBS refused the ordinate dimension");
+            d.SetMeasuredDirection(dir);
             r = nhd_give_annotation(d, size);
             break;
         }

@@ -28,8 +28,12 @@ mod srf_seam;
 // SrfPtGrid (#1371): a child module, so it shares this module's running-tool state.
 #[path = "srf_pt_grid.rs"]
 mod srf_pt_grid;
+// CenterMark (#1428): a child module, so it shares this module's running-tool state.
+#[path = "center_mark_cmd.rs"]
+mod center_mark_cmd;
 use crate::document::{Geometry, NurbsCurve};
 use crate::tess::P3;
+pub(super) use center_mark_cmd::Options as CenterMarkOptions;
 use narwhal_host_document as hd;
 use narwhal_pure_core::nearest::Nurbs;
 
@@ -66,9 +70,10 @@ pub(super) enum Kind {
     DupMeshHoleBoundary,
     SrfPtGrid,
     SelChain,
+    CenterMark,
 }
 
-const NAMES: [(&str, Kind); 31] = [
+const NAMES: [(&str, Kind); 32] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -100,6 +105,7 @@ const NAMES: [(&str, Kind); 31] = [
     ("SrfPtGrid", Kind::SrfPtGrid),
     ("DupMeshHoleBoundary", Kind::DupMeshHoleBoundary),
     ("SelChain", Kind::SelChain),
+    ("CenterMark", Kind::CenterMark),
 ];
 
 /// The command names this module runs (for `HOST_RUN_COMMANDS`).
@@ -169,6 +175,8 @@ pub(super) struct Running {
     /// SrfPtGrid's counts and options.
     grid: srf_pt_grid::Grid,
     chain: super::sel_chain::Options,
+    /// CenterMark's options.
+    cmark: center_mark_cmd::Options,
 }
 
 /// CrvSeam: one closed curve, as it was when chosen and as it is now.
@@ -596,6 +604,7 @@ impl Kind {
             Kind::MergeCrv => vec![format!("DeleteInput={}", yn(r.delete_input))],
             Kind::SrfPtGrid => srf_pt_grid::options(r),
             Kind::SelChain => r.chain.shown(),
+            Kind::CenterMark => r.cmark.shown(),
             Kind::Dir => r.dir.as_ref().map(|d| d.options()).unwrap_or_default(),
             k if k.is_affine() => r.xf.as_ref().map(|s| s.options(k)).unwrap_or_default(),
             Kind::Align => align::options(r.first.is_some(), r.align_mode, r.align_world),
@@ -709,6 +718,8 @@ impl Kind {
             Kind::DupMeshHoleBoundary => "Select an edge on an open mesh boundary:",
             // NEW (OURS prompt, #1393).
             Kind::SelChain => "Select a curve of the chain:",
+            // OURS prompt (#1428).
+            Kind::CenterMark => "Select circles or arcs for center marks:",
             Kind::Radius | Kind::Diameter if r.select_curve && r.limit.is_none() => "Select curve:",
             Kind::Radius => "Select point on curve for radius measurement. Press Enter when done:",
             Kind::Diameter => {
@@ -869,6 +880,7 @@ impl App {
                 .then(|| Box::new(meshpick::Session::new(kind))),
             grid: Default::default(),
             chain: Default::default(),
+            cmark: self.center_mark_options,
         };
         match kind {
             // preselect_names = 1: a preselection answers the object step at once.
@@ -886,6 +898,9 @@ impl App {
                 return Some(self.fill_mesh_holes(&ids, false))
             }
             Kind::MergeCrv if ids.len() == 2 => return Some(self.merge_curves(&ids, true)),
+            Kind::CenterMark if !ids.is_empty() => {
+                return Some(self.center_marks(&ids, self.center_mark_options))
+            }
             k if k.picks_on_curve() && !ids.is_empty() => r.first = Some(ids[0]),
             Kind::ExtractSubCrv | Kind::DeleteSubCrv | Kind::InsertLineIntoCrv
                 if !ids.is_empty() =>
@@ -1220,6 +1235,10 @@ impl App {
                 let delete_input = r.delete_input;
                 self.merge_curves(&ids, delete_input)
             }
+            Kind::CenterMark => {
+                let options = r.cmark;
+                self.center_marks(&ids, options)
+            }
             Kind::SelChain => {
                 let options = r.chain;
                 self.sel_chain(&ids, options)
@@ -1441,6 +1460,14 @@ impl App {
                         return self.curve_tool_say("DeleteInput must be Yes or No".into(), false)
                     }
                 }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::CenterMark, _) => {
+                if let Err(e) = r.cmark.set(opt, value.as_deref()) {
+                    return self.curve_tool_say(e, false);
+                }
+                self.center_mark_options = r.cmark;
                 self.ask_curve_tool();
                 quiet()
             }

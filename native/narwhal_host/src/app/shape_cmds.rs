@@ -28,7 +28,10 @@ use crate::tess::P3;
 use narwhal_command_core::protocol::StepKind;
 use narwhal_host_document as hd;
 
-pub(super) const NAMES: [&str; 12] = [
+pub(super) const NAMES: [&str; 15] = [
+    "CurvatureGraph",
+    "CurvatureGraphOff",
+    "ExtrudeCrvAlongCrv",
     "FilletSrf",
     "ChamferSrf",
     "FilletCorners",
@@ -103,6 +106,7 @@ pub(super) struct Sticky {
     depth: Option<f64>,
     srf: super::srf_fillet::Sticky,
     fit: super::fit_crv::Sticky,
+    along: super::crv_along::Sticky,
 }
 
 impl Default for Sticky {
@@ -113,6 +117,7 @@ impl Default for Sticky {
             depth: None,
             srf: Default::default(),
             fit: Default::default(),
+            along: Default::default(),
         }
     }
 }
@@ -365,7 +370,14 @@ impl App {
         if name == "ShowDirOff" {
             return Some(self.showdir_off());
         }
+        if name == "CurvatureGraphOff" {
+            return Some(self.curv_graph_off());
+        }
         let picked = self.selection_names();
+        if name == "CurvatureGraph" && !picked.is_empty() {
+            let msg = self.curv_graph_add(&picked);
+            return Some(self.shapec_end(msg, false));
+        }
         if name == "ShowDir" && !picked.is_empty() {
             let msg = self.showdir_add(&picked);
             return Some(self.shapec_end(msg, false));
@@ -424,6 +436,10 @@ impl App {
     fn shapec_ask(&mut self) {
         let Some(r) = &self.shapec else { return };
         let text = match (r.name, &r.stage) {
+            ("ExtrudeCrvAlongCrv", Stage::Objects) => format!(
+                "Select curves to extrude {}. Press Enter when done",
+                super::crv_along::options(&self.shapec_sticky.along)
+            ),
             ("FilletCorners", Stage::Objects) => {
                 "Select polylines to fillet. Press Enter when done".to_string()
             }
@@ -431,6 +447,10 @@ impl App {
                 "Select objects to remap. Press Enter when done".to_string()
             }
             ("ShowDir", Stage::Objects) => super::dir::SHOW_PROMPT.to_string(),
+            ("CurvatureGraph", Stage::Objects) => format!(
+                "Select curves for the curvature graph {}. Press Enter when done",
+                self.curv_graph_options()
+            ),
             ("SimplifyCrv", Stage::Objects) => {
                 "Select curves to simplify ( SubCrv ). Press Enter when done".to_string()
             }
@@ -447,6 +467,10 @@ impl App {
                 "Click in the viewport whose CPlane is the target, or type a CPlane \
                  ( Copy={}  Top  Bottom  Front  Back  Left  Right  or a named CPlane ):",
                 if r.copy { "Yes" } else { "No" }
+            ),
+            ("ExtrudeCrvAlongCrv", Stage::Solid) => format!(
+                "Select path curve near the end to start from {}",
+                super::crv_along::options(&self.shapec_sticky.along)
             ),
             ("RoundHole", Stage::Solid) => "Select the solid to drill".to_string(),
             ("MoveHole" | "CopyHole", Stage::Solid) => "Select the solid with the hole".to_string(),
@@ -548,6 +572,20 @@ impl App {
                     self.shapec_ask();
                     return quiet();
                 }
+                if !word.is_empty() && name == "CurvatureGraph" {
+                    if let Err(e) = self.curv_graph_option(word) {
+                        self.hud.cmd.message(e);
+                    }
+                    self.shapec_ask();
+                    return quiet();
+                }
+                if !word.is_empty() && name == "ExtrudeCrvAlongCrv" {
+                    if let Err(e) = super::crv_along::option(word, &mut self.shapec_sticky.along) {
+                        self.hud.cmd.message(e);
+                    }
+                    self.shapec_ask();
+                    return quiet();
+                }
                 if !word.is_empty() && name == "FitCrv" {
                     return self.shapec_fit_option(word);
                 }
@@ -564,6 +602,11 @@ impl App {
                 if name == "SimplifyCrv" {
                     let picked = r.picked.clone();
                     return self.shapec_simplify(picked);
+                }
+                if name == "CurvatureGraph" {
+                    let picked = r.picked.clone();
+                    let msg = self.curv_graph_add(&picked);
+                    return self.shapec_end(msg, false);
                 }
                 if name == "ShowDir" {
                     let picked = r.picked.clone();
@@ -632,6 +675,20 @@ impl App {
                 } else {
                     self.shapec_fit_option(word)
                 }
+            }
+            Stage::Solid if name == "ExtrudeCrvAlongCrv" => {
+                if word.is_empty() {
+                    return self.shapec_end(format!("{name} cancelled"), false);
+                }
+                let typed_path = !r.picked.iter().any(|n| n == word);
+                if typed_path && self.shapec_object(word).is_some() {
+                    return self.crv_along_path(word.to_string(), None);
+                }
+                if let Err(e) = super::crv_along::option(word, &mut self.shapec_sticky.along) {
+                    self.hud.cmd.message(e);
+                }
+                self.shapec_ask();
+                quiet()
             }
             Stage::Solid => {
                 self.hud.cmd.message(format!("{name}: pick the solid"));
@@ -738,6 +795,9 @@ impl App {
                 if stage == Stage::Solid {
                     if r.picked.contains(&id) {
                         return Changed::default();
+                    }
+                    if r.name == "ExtrudeCrvAlongCrv" {
+                        return self.crv_along_path(id, Some((x, y)));
                     }
                     r.solid = Some(id);
                     r.stage = if r.name == "RoundHole" {
@@ -1217,6 +1277,59 @@ impl App {
         self.shapec_end(msg, false)
     }
 
+    /// ExtrudeCrvAlongCrv (#1293): the path picked at screen point `at` (None: typed by
+    /// name, it runs from its start); the profiles are moved along it from its end nearer
+    /// the pick. Refused by name, nothing changed.
+    fn crv_along_path(&mut self, path: String, at: Option<(f64, f64)>) -> Changed {
+        const NAME: &str = "ExtrudeCrvAlongCrv";
+        let picked = self
+            .shapec
+            .as_ref()
+            .map(|r| r.picked.clone())
+            .unwrap_or_default();
+        let curve = |a: &Self, n: &str| match a.shapec_object(n).map(|o| &o.geometry) {
+            Some(Geometry::Curve(c)) => Ok(c.clone()),
+            _ => Err(format!("{NAME}: {n} is not a curve. Nothing was changed.")),
+        };
+        let mut path_curve = match curve(self, &path) {
+            Ok(c) => c,
+            Err(e) => return self.shapec_end(e, false),
+        };
+        let mut profiles = Vec::new();
+        for n in &picked {
+            match curve(self, n) {
+                Ok(c) => profiles.push((n.clone(), c)),
+                Err(e) => return self.shapec_end(e, false),
+            }
+        }
+        // OURS: the path starts at the end nearer the pick (on screen).
+        let end = |c: &NurbsCurve, last: bool| {
+            let k = if last { c.cvs.len() - 4 } else { 0 };
+            let w = c.cvs[k + 3];
+            [c.cvs[k] / w, c.cvs[k + 1] / w, c.cvs[k + 2] / w]
+        };
+        let screen = |p: P3| crate::snap::project(self.scene.camera(), p);
+        if let (Some(at), Some(s), Some(e)) = (
+            at,
+            screen(end(&path_curve, false)),
+            screen(end(&path_curve, true)),
+        ) {
+            let d = |q: (f64, f64)| (q.0 - at.0).powi(2) + (q.1 - at.1).powi(2);
+            if d(e) < d(s) {
+                path_curve = super::crv_along::reversed(&path_curve);
+            }
+        }
+        let color = picked
+            .first()
+            .and_then(|n| self.shapec_object(n))
+            .map_or(crate::edit::DEFAULT_COLOR, |o| o.color);
+        if let Some(r) = self.shapec.as_mut() {
+            r.solid = picked.first().cloned();
+        }
+        let build = super::crv_along::build(profiles, path_curve, self.shapec_sticky.along, color);
+        self.shapec_spawn_or_publish(NAME, build)
+    }
+
     /// Runs a MoveHole / CopyHole build on a worker in a live session (else now) and
     /// commits it as ONE Undo record, the target's layer kept.
     pub(super) fn shapec_spawn_or_publish(
@@ -1237,6 +1350,7 @@ impl App {
             "CopyHole" => HostCmd::CopyHole,
             "FilletSrf" => HostCmd::FilletSrf,
             "ChamferSrf" => HostCmd::ChamferSrf,
+            "ExtrudeCrvAlongCrv" => HostCmd::ExtrudeCrvAlongCrv,
             _ => HostCmd::MoveHole,
         };
         if self.host_job_allowed() {
