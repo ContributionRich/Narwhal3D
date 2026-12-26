@@ -521,8 +521,10 @@ gp_Pnt vertex_centre(const TopoDS_Shape& shape) {
   return gp_Pnt(count > 0 ? sum / count : sum);
 }
 
-double faces_volume(const TopoDS_Shape& scope, GProp_GProps& properties, const double eps) {
-  const gp_Pnt apex = vertex_centre(scope);
+// `inertia` also integrates the knotted-extrusion faces' matrix of inertia (the Gauss
+// rule and the span integral always do); `apex` is the common cone apex.
+double faces_volume_about(const TopoDS_Shape& scope, GProp_GProps& properties, const double eps,
+                          const gp_Pnt& apex, const bool inertia) {
   BRepGProp_Vinert gauss;
   gauss.SetLocation(apex);
   BRepGProp_VinertGK kronrod;
@@ -552,8 +554,8 @@ double faces_volume(const TopoDS_Shape& scope, GProp_GProps& properties, const d
     }
     if (knotted_extrusion(face)) {
       spans.Load(face);
-      face_error = natural ? kronrod.Perform(spans, eps, true, false)
-                           : kronrod.Perform(spans, domain, eps, true, false);
+      face_error = natural ? kronrod.Perform(spans, eps, true, inertia)
+                           : kronrod.Perform(spans, domain, eps, true, inertia);
       if (!(face_error >= 0.0)) {
         throw std::runtime_error("span integration failed");
       }
@@ -566,6 +568,11 @@ double faces_volume(const TopoDS_Shape& scope, GProp_GProps& properties, const d
     error = std::max(error, face_error);
   }
   return error;
+}
+
+double faces_volume(const TopoDS_Shape& scope, GProp_GProps& properties, const double eps,
+                    const bool inertia = false) {
+  return faces_volume_about(scope, properties, eps, vertex_centre(scope), inertia);
 }
 
 // Mirrors BRepGProp::VolumeProperties(shape, properties, eps, only_closed, false) except for
@@ -4819,6 +4826,7 @@ extern "C" std::int32_t narwhal_occt_adapter_make_local_move_fixture(
 #include "split_isocurve_witness.inc"
 #include "shape_probes.inc"
 #include "local_move_oracle.inc"
+#include "moments.inc"
 
 // Test probe for boolean_cleanup.inc on caller-owned BinTools bytes: out[0] the INTERNAL edge
 // uses of its faces, out[1] the edges a face uses once while storing two p-curves on it (both

@@ -21,6 +21,9 @@ pub(super) enum Kind {
     DimRadius,
     DimDiameter,
     DimAngle,
+    DimCurveLength,
+    DimArea,
+    DimRotated,
 }
 
 /// A running annotation command.
@@ -32,9 +35,19 @@ pub(super) struct Pending {
     /// Waiting for the text (Text, Leader).
     text: bool,
     plane: [P3; 4],
+    /// DimCurveLength / DimArea `Type=Leader` (else `Type=Text`).
+    leader: bool,
+    /// The measured target as the annotation's text, once it is picked.
+    value: Option<String>,
+    /// DimArea: the picked object.
+    target: Option<narwhal_host_document::Id>,
+    /// DimRotated: the rotation angle (degrees, ccw from the CPlane x axis) once known,
+    /// and the direction points picked instead of typing it.
+    angle: Option<f64>,
+    direction: Vec<P3>,
 }
 
-const NAMES: [(&str, Kind); 7] = [
+const NAMES: [(&str, Kind); 10] = [
     ("Text", Kind::Text),
     ("Leader", Kind::Leader),
     ("Dim", Kind::Dim),
@@ -42,6 +55,9 @@ const NAMES: [(&str, Kind); 7] = [
     ("DimRadius", Kind::DimRadius),
     ("DimDiameter", Kind::DimDiameter),
     ("DimAngle", Kind::DimAngle),
+    ("DimCurveLength", Kind::DimCurveLength),
+    ("DimArea", Kind::DimArea),
+    ("DimRotated", Kind::DimRotated),
 ];
 
 fn quiet() -> Changed {
@@ -123,9 +139,24 @@ impl App {
             curves: Vec::new(),
             text: false,
             plane,
+            // MEASURED: Type=Leader is the first listed; OURS default Leader.
+            leader: kind == Kind::DimCurveLength,
+            value: None,
+            target: None,
+            angle: None,
+            direction: Vec::new(),
         });
+        // A preselected object answers DimArea's first prompt.
+        if kind == Kind::DimArea {
+            if let [id] = self.selected_ids()[..] {
+                self.annotating.as_mut().expect("set").target = Some(id);
+            }
+        }
         // A preselected curve answers DimRadius / DimDiameter's first prompt.
-        if matches!(kind, Kind::DimRadius | Kind::DimDiameter) {
+        if matches!(
+            kind,
+            Kind::DimRadius | Kind::DimDiameter | Kind::DimCurveLength
+        ) {
             if let [k] = self.scene.selected[..] {
                 if let Some(Geometry::Curve(c)) = self
                     .scene
@@ -137,6 +168,12 @@ impl App {
                     self.annotating.as_mut().expect("set").curves.push(c);
                 }
             }
+        }
+        if let Err(e) = self.resolve_annotation_target() {
+            self.annotating = None;
+            self.hud.cmd.message(format!("{name}: {e}"));
+            self.sync();
+            return Some(quiet());
         }
         self.ask_annotation();
         Some(quiet())
@@ -157,6 +194,25 @@ impl App {
             }
             (Kind::DimAngle, _) if p.curves.is_empty() => "Select first line:",
             (Kind::DimAngle, _) if p.curves.len() == 1 => "Select second line:",
+            (Kind::DimCurveLength, _) if p.value.is_none() && p.leader => {
+                "Select curve to dimension ( Type=Leader ):"
+            }
+            (Kind::DimCurveLength, _) if p.value.is_none() => {
+                "Select curve to dimension ( Type=Text ):"
+            }
+            (Kind::DimCurveLength, _) if p.leader && n == 0 => "Start of leader (arrow end):",
+            (Kind::DimCurveLength, _) if p.leader => "Next point. Press Enter when done:",
+            (Kind::DimCurveLength, _) => "Text location:",
+            (Kind::DimArea, _) if p.value.is_none() => {
+                "Select closed planar curve, surface, polysurface or mesh for area ( Type=Text ):"
+            }
+            (Kind::DimArea, _) => "Text location:",
+            (Kind::DimRotated, _) if p.angle.is_none() && p.direction.is_empty() => {
+                "Rotation angle <0> ( or pick two points for the direction ):"
+            }
+            (Kind::DimRotated, _) if p.angle.is_none() => "Second point of the direction:",
+            (Kind::DimRotated, _) if n == 0 => "First dimension point:",
+            (Kind::DimRotated, _) if n == 1 => "Second dimension point:",
             _ => "Dimension location:",
         };
         self.sync();
@@ -168,12 +224,36 @@ impl App {
         self.annotating.as_ref().is_some_and(|p| match p.kind {
             Kind::DimRadius | Kind::DimDiameter => p.curves.is_empty(),
             Kind::DimAngle => p.curves.len() < 2,
+            Kind::DimCurveLength => p.value.is_none(),
+            Kind::DimArea => p.value.is_none(),
             _ => false,
         })
     }
 
     /// A viewport click: a curve pick or a (snapped) point.
     pub(super) fn annotation_click(&mut self, x: f64, y: f64) -> Changed {
+        let area = self
+            .annotating
+            .as_ref()
+            .is_some_and(|p| p.kind == Kind::DimArea && p.value.is_none());
+        if area {
+            let id = self
+                .pick_object(x, y)
+                .and_then(|k| self.scene.doc.objects.get(k as usize))
+                .map(|o| narwhal_host_document::Id(o.id));
+            match id {
+                Some(id) => {
+                    self.annotating.as_mut().expect("running").target = Some(id);
+                    if let Err(e) = self.resolve_annotation_target() {
+                        self.annotating.as_mut().expect("running").target = None;
+                        self.hud.cmd.message(e);
+                    }
+                    self.ask_annotation();
+                }
+                None => self.hud.cmd.message("Select an object".to_string()),
+            }
+            return quiet();
+        }
         if self.wants_curve() {
             let c = self
                 .pick_object(x, y)
@@ -185,6 +265,10 @@ impl App {
             match c {
                 Some(c) => {
                     self.annotating.as_mut().expect("running").curves.push(c);
+                    if let Err(e) = self.resolve_annotation_target() {
+                        self.annotating.as_mut().expect("running").curves.clear();
+                        self.hud.cmd.message(e);
+                    }
                     self.ask_annotation();
                 }
                 None => self.hud.cmd.message("Select a curve".to_string()),
@@ -205,6 +289,34 @@ impl App {
         if p.text || wants_curve {
             return quiet();
         }
+        if p.kind == Kind::DimRotated && p.angle.is_none() {
+            p.direction.push(q);
+            if let [a, b] = p.direction[..] {
+                // The direction's angle in the CPlane (pure_core dim_rotated).
+                let [o, x, y, _] = p.plane;
+                let plane = narwhal_pure_core::dim_rotated::CPlane::new(o, x, y);
+                let d = plane.and_then(|c| {
+                    narwhal_pure_core::dim_rotated::resolve_direction(
+                        &c,
+                        narwhal_pure_core::dim_rotated::DirectionInput::TwoPoints {
+                            start: a,
+                            end: b,
+                        },
+                    )
+                });
+                match d {
+                    Ok(d) => p.angle = Some(d.angle_deg),
+                    Err(_) => {
+                        p.direction.clear();
+                        self.hud
+                            .cmd
+                            .message("The direction points must differ in the CPlane".to_string());
+                    }
+                }
+            }
+            self.ask_annotation();
+            return quiet();
+        }
         p.points.push(q);
         let n = p.points.len();
         let done = match p.kind {
@@ -213,7 +325,8 @@ impl App {
                 false
             }
             Kind::Leader => false,
-            Kind::Dim | Kind::DimAligned => n == 3,
+            Kind::DimCurveLength | Kind::DimArea => !p.leader,
+            Kind::Dim | Kind::DimAligned | Kind::DimRotated => n == 3,
             _ => true,
         };
         if done {
@@ -234,7 +347,48 @@ impl App {
             }
             return self.annotation_finish(Some(line.to_string()));
         }
+        if p.kind == Kind::DimRotated && p.angle.is_none() && p.direction.is_empty() {
+            let t = line.trim();
+            // OURS: Enter takes the default 0.
+            let v = if t.is_empty() {
+                Some(0.0)
+            } else {
+                t.parse::<f64>().ok()
+            };
+            if let Some(v) = v.filter(|v| v.is_finite()) {
+                p.angle = Some(v);
+                self.ask_annotation();
+                return quiet();
+            }
+        }
+        if p.kind == Kind::DimArea && p.value.is_none() {
+            let t = line.trim().to_ascii_lowercase().replace(' ', "");
+            let t = t.strip_prefix("type=").unwrap_or(&t);
+            if t == "leader" {
+                self.hud
+                    .cmd
+                    .message("DimArea: Type=Leader is not implemented yet".to_string());
+                self.ask_annotation();
+                return quiet();
+            }
+            if t == "text" {
+                self.ask_annotation();
+                return quiet();
+            }
+        }
+        if p.value.is_none() && matches!(p.kind, Kind::DimCurveLength) {
+            let t = line.trim().to_ascii_lowercase().replace(' ', "");
+            let t = t.strip_prefix("type=").unwrap_or(&t);
+            if t == "leader" || t == "text" {
+                p.leader = t == "leader";
+                self.ask_annotation();
+                return quiet();
+            }
+        }
         if line.trim().is_empty() {
+            if p.kind == Kind::DimCurveLength && p.leader && p.points.len() >= 2 {
+                return self.annotation_finish(None);
+            }
             if p.kind == Kind::Leader && p.points.len() >= 2 {
                 p.text = true;
                 self.ask_annotation();
@@ -326,6 +480,38 @@ impl App {
                     })
                     .map(|_| "Created dimension".into())
                 }
+                Kind::DimRotated => {
+                    // A linear dimension measured along the CPlane x axis turned by the
+                    // angle: its plane's x axis IS the rotated direction.
+                    let r = p.angle.unwrap_or(0.0).to_radians();
+                    let (c, s) = (r.cos(), r.sin());
+                    let xr = [0, 1, 2].map(|i| c * x[i] + s * y[i]);
+                    let yr = [0, 1, 2].map(|i| c * y[i] - s * x[i]);
+                    let along = dot(sub(pts[1], pts[0]), xr).abs();
+                    if along <= 1e-12 * (1.0 + dot(sub(pts[1], pts[0]), sub(pts[1], pts[0]))) {
+                        return Err("refused: the points do not differ along the direction".into());
+                    }
+                    let plane = AnnotationPlane {
+                        origin: o,
+                        x_axis: xr,
+                        y_axis: yr,
+                    };
+                    let q = [pts[0], pts[1], pts[2], pts[2]];
+                    a.step("Dimension", |tx| {
+                        tx.add_dimension(DimensionKind::Linear, &q, &plane)
+                    })
+                    .map(|_| "Created dimension".into())
+                }
+                Kind::DimCurveLength | Kind::DimArea => {
+                    let t = p.value.clone().ok_or("nothing measured")?;
+                    if p.leader {
+                        a.step("Leader", |tx| tx.add_leader(pts, &t, &plane_at(o)))
+                            .map(|_| "Created leader".into())
+                    } else {
+                        a.step("Text", |tx| tx.add_text(&t, Some(1.0), &plane_at(pts[0])))
+                            .map(|_| "Created text".into())
+                    }
+                }
                 Kind::DimAngle => {
                     let (l1, l2) = (ends(&p.curves[0]), ends(&p.curves[1]));
                     let centre = line_meet(l1, l2).ok_or("refused: the lines are parallel")?;
@@ -346,6 +532,52 @@ impl App {
             }
         })();
         self.finish_annotation_edit(made)
+    }
+
+    /// The picked target measured exactly, as the annotation's text: DimCurveLength the
+    /// curve's arc length (pure_core quadrature on the exact NURBS, never a polyline of
+    /// it); DimArea the object's exact area, as the Area command measures it. OURS:
+    /// static text in the document's unit -- live text fields are not implemented yet,
+    /// so the text does not follow later edits of the target.
+    fn resolve_annotation_target(&mut self) -> Result<(), String> {
+        let unit = {
+            let a = self.history.authority.as_ref().ok_or("no document")?;
+            super::measure::unit_name(a.doc.units().0)
+        };
+        let Some(p) = self.annotating.as_ref() else {
+            return Ok(());
+        };
+        if p.value.is_some() {
+            return Ok(());
+        }
+        let (v, u) = match p.kind {
+            Kind::DimCurveLength => {
+                let Some(c) = p.curves.first() else {
+                    return Ok(());
+                };
+                let l = super::measure::curve_length(c)?;
+                if !(l > 0.0) {
+                    return Err("refused: the curve has no length".into());
+                }
+                (l, format!(" {unit}"))
+            }
+            Kind::DimArea => {
+                let Some(id) = p.target else {
+                    return Ok(());
+                };
+                // The Area command's exact measurement (OCCT on the exact master or
+                // surface, Green's theorem on a closed planar curve's NURBS).
+                let r = self
+                    .measure_one(id, false)
+                    .map_err(|e| format!("refused: {e}"))?;
+                (r[0], format!(" square {unit}"))
+            }
+            _ => return Ok(()),
+        };
+        let u = if unit.is_empty() { String::new() } else { u };
+        let p = self.annotating.as_mut().expect("running");
+        p.value = Some(format!("{}{u}", super::measure::fmt_g(v, 6)));
+        Ok(())
     }
 
     fn finish_annotation_edit(&mut self, made: Result<String, String>) -> Changed {
@@ -593,5 +825,151 @@ mod tests {
             (i.kind, i.hatch),
             (K::Hatch, Some(HatchSettings::default()))
         );
+    }
+
+    /// DimCurveLength: a preselected circle r=1 is measured exactly (2 pi, not a sampled
+    /// polygon's perimeter) into a leader by default, or a text with Type=Text; each is
+    /// ONE Undo step and saves as a real annotation; a picked curve answers the prompt.
+    #[test]
+    fn dim_curve_length() {
+        let mut a = app();
+        typed(&mut a, "Circle\n0,0,0\n1\n");
+        let k = a.scene.doc.objects.len() as u32 - 1;
+        a.scene.selected = vec![k];
+        let n = undos(&a);
+        typed(&mut a, "DimCurveLength\n");
+        assert_eq!(last(&a), "Start of leader (arrow end):");
+        typed(&mut a, "1,0,0\n3,2,0\n\n");
+        assert_eq!(
+            undos(&a),
+            n + 1,
+            "{:?} {:?}",
+            a.hud.cmd.transcript(),
+            a.history.authority.as_ref().unwrap().doc.history_steps().0
+        );
+        let i = info(&a, newest(&a));
+        let want = super::super::measure::fmt_g(2.0 * std::f64::consts::PI, 6);
+        assert_eq!(i.kind, K::Leader);
+        assert!(i.text.starts_with(&want), "{} vs {want}", i.text);
+        assert_eq!(want, "6.28319");
+        // Type=Text at the curve prompt, the curve picked by click.
+        typed(&mut a, "Line\n10,0,0\n13,4,0\n");
+        typed(&mut a, "DimCurveLength\n");
+        typed(&mut a, "Type=Text\n");
+        assert_eq!(last(&a), "Select curve to dimension ( Type=Text ):");
+        let (x, y) = crate::snap::project(a.scene.camera(), [11.5, 2.0, 0.0]).unwrap();
+        a.click(x, y);
+        assert_eq!(last(&a), "Text location:");
+        typed(&mut a, "12,0,0\n");
+        assert_eq!(undos(&a), n + 3, "the Line and the text");
+        let i = info(&a, newest(&a));
+        assert_eq!(i.kind, K::Text);
+        assert!(i.text.starts_with("5"), "{}", i.text);
+        // Saved and reopened, the leader and its measured text are still there.
+        let dir = std::env::temp_dir().join(format!("nw-dcl-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("d.3dm");
+        let doc = &mut a.history.authority.as_mut().unwrap().doc;
+        doc.save_3dm_copy(&path).unwrap();
+        let back = narwhal_host_document::Document::open_3dm(&path).unwrap();
+        let texts: Vec<String> = back
+            .object_ids()
+            .iter()
+            .filter_map(|id| back.annotation_info(*id).ok())
+            .map(|i| i.text)
+            .collect();
+        assert!(texts.iter().any(|t| t.starts_with(&want)), "{texts:?}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// DimArea: a preselected 3x4 rectangle reads 12 as a text, ONE Undo step; an open
+    /// curve is refused by name and the prompt stays.
+    #[test]
+    fn dim_area() {
+        let mut a = app();
+        typed(&mut a, "Rectangle\n0,0,0\n3,4,0\n");
+        let k = a.scene.doc.objects.len() as u32 - 1;
+        a.scene.selected = vec![k];
+        let n = undos(&a);
+        typed(&mut a, "DimArea\n");
+        assert_eq!(last(&a), "Text location:", "{:?}", a.hud.cmd.transcript());
+        typed(&mut a, "1,1,0\n");
+        assert_eq!(
+            undos(&a),
+            n + 1,
+            "{:?}",
+            a.history.authority.as_ref().unwrap().doc.history_steps().0
+        );
+        let i = info(&a, newest(&a));
+        assert_eq!(i.kind, K::Text);
+        assert!(
+            i.text == "12" || i.text.starts_with("12 square "),
+            "{}",
+            i.text
+        );
+        typed(&mut a, "Line\n10,0,0\n13,4,0\n");
+        typed(&mut a, "DimArea\n");
+        let (x, y) = crate::snap::project(a.scene.camera(), [11.5, 2.0, 0.0]).unwrap();
+        a.click(x, y);
+        let t = a.hud.cmd.transcript();
+        assert!(
+            t.iter().any(|l| l.starts_with("refused: open curve")),
+            "{t:?}"
+        );
+        assert!(
+            last(&a).starts_with("Select closed planar curve"),
+            "{}",
+            last(&a)
+        );
+        a.key(narwhal_ui_core::routing::Key::Esc, 0, "");
+        assert_eq!(undos(&a), n + 2, "the Line, nothing more");
+    }
+
+    /// DimRotated: (0,0)-(10,0) at 60 degrees measures 10 cos 60 = 5 along the turned
+    /// direction, which is the saved dimension plane's x axis; two picked direction
+    /// points give the same angle; points that do not differ along it are refused.
+    #[test]
+    fn dim_rotated() {
+        let mut a = app();
+        let n = undos(&a);
+        typed(&mut a, "DimRotated\n");
+        assert!(last(&a).starts_with("Rotation angle <0>"), "{}", last(&a));
+        typed(&mut a, "60\n0,0,0\n10,0,0\n5,5,0\n");
+        assert_eq!(undos(&a), n + 1, "{:?}", a.hud.cmd.transcript());
+        let id = newest(&a);
+        let i = info(&a, id);
+        assert_eq!(i.kind, K::Dimension(DimensionKind::Linear));
+        assert!((i.measurement - 5.0).abs() < 1e-9, "{}", i.measurement);
+        let (c, s) = (60f64.to_radians().cos(), 60f64.to_radians().sin());
+        let xa = i.plane.x_axis;
+        assert!(
+            (xa[0] - c).abs() < 1e-12 && (xa[1] - s).abs() < 1e-12,
+            "{xa:?}"
+        );
+        // Saved and reopened: the same value and angle.
+        let dir = std::env::temp_dir().join(format!("nw-drot-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("d.3dm");
+        let doc = &mut a.history.authority.as_mut().unwrap().doc;
+        doc.save_3dm_copy(&path).unwrap();
+        let back = narwhal_host_document::Document::open_3dm(&path).unwrap();
+        let j = back.annotation_info(id).unwrap();
+        assert!((j.measurement - 5.0).abs() < 1e-9, "{}", j.measurement);
+        assert!((j.plane.x_axis[0] - c).abs() < 1e-9 && (j.plane.x_axis[1] - s).abs() < 1e-9);
+        std::fs::remove_dir_all(&dir).ok();
+        // The direction picked as two points: 45 degrees; (0,0)-(4,0) measures 4 cos 45.
+        typed(&mut a, "DimRotated\n0,0,0\n1,1,0\n");
+        assert_eq!(last(&a), "First dimension point:");
+        typed(&mut a, "0,0,0\n4,0,0\n2,3,0\n");
+        let i = info(&a, newest(&a));
+        assert!(
+            (i.measurement - 4.0 * 0.5f64.sqrt()).abs() < 1e-9,
+            "{}",
+            i.measurement
+        );
+        // (0,0)-(0,3) at 0 degrees has no extent along the direction.
+        typed(&mut a, "DimRotated\n\n0,0,0\n0,3,0\n1,1,0\n");
+        assert_eq!(undos(&a), n + 2);
+        assert!(last(&a).starts_with("refused"), "{}", last(&a));
     }
 }

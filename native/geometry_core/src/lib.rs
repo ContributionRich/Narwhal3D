@@ -26,6 +26,7 @@ pub mod join;
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod local_move_oracle;
 pub mod make_volume;
+pub mod moments;
 pub mod part_transform;
 pub mod preparation;
 pub mod recipe;

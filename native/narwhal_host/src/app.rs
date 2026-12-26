@@ -63,6 +63,7 @@ mod layers_edit;
 mod library;
 mod measure;
 mod meshcmds;
+mod moments;
 mod nzcmds;
 mod objcmds;
 mod parts;
@@ -912,7 +913,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 148] = [
+pub const HOST_RUN_COMMANDS: [&str; 155] = [
     "ExtractSrf",
     "Contour",
     "Options",
@@ -927,6 +928,9 @@ pub const HOST_RUN_COMMANDS: [&str; 148] = [
     "DimRadius",
     "DimDiameter",
     "DimAngle",
+    "DimCurveLength",
+    "DimArea",
+    "DimRotated",
     "Hatch",
     "LayerStateManager",
     "NamedSelections",
@@ -963,6 +967,10 @@ pub const HOST_RUN_COMMANDS: [&str; 148] = [
     "Volume",
     "AreaCentroid",
     "VolumeCentroid",
+    "AreaMoments",
+    "VolumeMoments",
+    "Hydrostatics",
+    "Domain",
     "BoundingBox",
     "Distance",
     "Angle",
@@ -1117,7 +1125,7 @@ pub const HOST_CHROME_KEYS: [&str; 32] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh, Untrim) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 165] = [
+pub const HOST_DISPATCH_KEYS: [&str; 166] = [
     "extractsrf",
     "contour",
     "explode",
@@ -1179,6 +1187,7 @@ pub const HOST_DISPATCH_KEYS: [&str; 165] = [
     "dimangle",
     "dimdiameter",
     "dimradius",
+    "dimrotated",
     "dir",
     "disableosnap",
     "distance",

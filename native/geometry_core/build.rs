@@ -1020,6 +1020,7 @@ fn main() {
     println!("cargo:rerun-if-changed=cpp/document_test_fixtures.inc");
     println!("cargo:rerun-if-changed=cpp/shape_probes.inc");
     println!("cargo:rerun-if-changed=cpp/local_move_oracle.inc");
+    println!("cargo:rerun-if-changed=cpp/moments.inc");
     println!("cargo:rerun-if-changed=cpp/cap_adapter.inc");
     println!("cargo:rerun-if-changed=cpp/exact_budget.inc");
     println!("cargo:rerun-if-changed=cpp/exact_conversion.inc");

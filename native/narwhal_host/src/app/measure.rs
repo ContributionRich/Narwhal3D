@@ -46,9 +46,13 @@ pub(super) enum Tool {
     ExtractControlPolygon,
     ExtractPt,
     ClearUndo,
+    AreaMoments,
+    VolumeMoments,
+    Hydrostatics,
+    Domain,
 }
 
-const NAMES: [(&str, Tool); 22] = [
+const NAMES: [(&str, Tool); 26] = [
     ("Length", Tool::Length),
     ("Area", Tool::Area),
     ("Volume", Tool::Volume),
@@ -71,6 +75,10 @@ const NAMES: [(&str, Tool); 22] = [
     ("ExtractControlPolygon", Tool::ExtractControlPolygon),
     ("ExtractPt", Tool::ExtractPt),
     ("ClearUndo", Tool::ClearUndo),
+    ("VolumeMoments", Tool::VolumeMoments),
+    ("Hydrostatics", Tool::Hydrostatics),
+    ("Domain", Tool::Domain),
+    ("AreaMoments", Tool::AreaMoments),
 ];
 
 /// A running tool.
@@ -166,6 +174,10 @@ impl Tool {
                 | Tool::CrvEnd
                 | Tool::ExtractControlPolygon
                 | Tool::ExtractPt
+                | Tool::AreaMoments
+                | Tool::VolumeMoments
+                | Tool::Hydrostatics
+                | Tool::Domain
         )
     }
 }
@@ -462,7 +474,7 @@ pub(crate) fn curve_length(c: &NurbsCurve) -> Result<f64, String> {
         .map_err(|e| format!("{e:?}"))
 }
 
-fn closed(c: &NurbsCurve) -> bool {
+pub(super) fn closed(c: &NurbsCurve) -> bool {
     let n = c.cvs.len() / 4;
     if n < 2 {
         return false;
@@ -694,6 +706,9 @@ impl App {
             | Tool::CrvEnd
             | Tool::ExtractControlPolygon
             | Tool::ExtractPt
+            | Tool::AreaMoments
+            | Tool::VolumeMoments
+            | Tool::Domain
                 if !ids.is_empty() =>
             {
                 p.objects = ids;
@@ -751,6 +766,11 @@ impl App {
                 return;
             }
             Tool::ReducePolyline => "Select polylines to reduce:",
+            Tool::Hydrostatics => {
+                self.sync();
+                self.hud.cmd.message(super::moments::hydro_prompt());
+                return;
+            }
             // Intersect `SubCrv` picker prompts. "Select curve to temporarily
             // shorten:" is the VM-measured wording (2026-12-18); Start/End are
             // the documented subcrv.htm mechanism (the VM flow stopped at the
@@ -773,6 +793,14 @@ impl App {
             Tool::CrvStart | Tool::CrvEnd => "Select curves:",
             Tool::ExtractControlPolygon => "Select curves or surfaces:",
             Tool::ExtractPt => "Select curves, surfaces, or meshes:",
+            Tool::Domain => "Select curve or surface ( SubCrv ):",
+            Tool::VolumeMoments => {
+                "Select closed surfaces, polysurfaces, or meshes for volume moments calculation:"
+            }
+            Tool::AreaMoments => {
+                "Select surfaces, polysurfaces, meshes or closed planar curves for area moments \
+                 calculation:"
+            }
         };
         self.sync();
         self.hud.cmd.message(text.to_string());
@@ -1297,6 +1325,21 @@ impl App {
                 self.ask_tool();
                 return quiet();
             }
+            (Tool::Domain, _) if text.eq_ignore_ascii_case("SubCrv") => {
+                self.hud
+                    .cmd
+                    .message("Domain: SubCrv is not implemented yet".to_string());
+                self.ask_tool();
+                return quiet();
+            }
+            (Tool::Hydrostatics, _) if super::moments::hydro_option(&text).is_some() => {
+                let msg = super::moments::hydro_option(&text).expect("checked");
+                if !msg.is_empty() {
+                    self.hud.cmd.message(msg);
+                }
+                self.ask_tool();
+                return quiet();
+            }
             (Tool::BoundingBox, _) if !text.is_empty() => {
                 let t = text.to_ascii_lowercase().replace(' ', "");
                 match t.as_str() {
@@ -1579,7 +1622,7 @@ impl App {
     }
 
     /// The object's exact OCCT shape (master, exact brep form, or a curve's wire).
-    fn exact_shape(&self, id: hd::Id) -> Result<std::sync::Arc<[u8]>, String> {
+    pub(super) fn exact_shape(&self, id: hd::Id) -> Result<std::sync::Arc<[u8]>, String> {
         let a = self.history.authority.as_ref().ok_or("no document")?;
         a.doc
             .exact_shape_of(id)
@@ -1750,6 +1793,10 @@ impl App {
                 return self.extract_control_polygon(&p.objects, p.output_layer == "Input")
             }
             Tool::ExtractPt => return self.extract_points(&p.objects, p.output_layer == "Input"),
+            Tool::AreaMoments => self.area_moments_report(&p.objects),
+            Tool::VolumeMoments => self.volume_moments_report(&p.objects),
+            Tool::Hydrostatics => self.hydrostatics_report(&p.objects),
+            Tool::Domain => self.domain_report(&p.objects),
             Tool::ClearUndo => unreachable!("answered in tool_input"),
             Tool::AddToGroup
             | Tool::RemoveFromGroup
