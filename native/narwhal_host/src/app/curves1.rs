@@ -66,9 +66,10 @@ pub(super) enum Kind {
     DupMeshHoleBoundary,
     SrfPtGrid,
     SelChain,
+    Symmetry,
 }
 
-const NAMES: [(&str, Kind); 31] = [
+const NAMES: [(&str, Kind); 32] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -100,6 +101,7 @@ const NAMES: [(&str, Kind); 31] = [
     ("SrfPtGrid", Kind::SrfPtGrid),
     ("DupMeshHoleBoundary", Kind::DupMeshHoleBoundary),
     ("SelChain", Kind::SelChain),
+    ("Symmetry", Kind::Symmetry),
 ];
 
 /// The command names this module runs (for `HOST_RUN_COMMANDS`).
@@ -169,6 +171,7 @@ pub(super) struct Running {
     /// SrfPtGrid's counts and options.
     grid: srf_pt_grid::Grid,
     chain: super::sel_chain::Options,
+    symmetry: super::symmetry::Session,
 }
 
 /// CrvSeam: one closed curve, as it was when chosen and as it is now.
@@ -596,6 +599,7 @@ impl Kind {
             Kind::MergeCrv => vec![format!("DeleteInput={}", yn(r.delete_input))],
             Kind::SrfPtGrid => srf_pt_grid::options(r),
             Kind::SelChain => r.chain.shown(),
+            Kind::Symmetry => r.symmetry.shown(),
             Kind::Dir => r.dir.as_ref().map(|d| d.options()).unwrap_or_default(),
             k if k.is_affine() => r.xf.as_ref().map(|s| s.options(k)).unwrap_or_default(),
             Kind::Align => align::options(r.first.is_some(), r.align_mode, r.align_world),
@@ -709,6 +713,8 @@ impl Kind {
             Kind::DupMeshHoleBoundary => "Select an edge on an open mesh boundary:",
             // NEW (OURS prompt, #1393).
             Kind::SelChain => "Select a curve of the chain:",
+            // NEW (OURS prompts, #1383).
+            Kind::Symmetry => r.symmetry.prompt(r.first.is_some(), r.points.len()),
             Kind::Radius | Kind::Diameter if r.select_curve && r.limit.is_none() => "Select curve:",
             Kind::Radius => "Select point on curve for radius measurement. Press Enter when done:",
             Kind::Diameter => {
@@ -761,6 +767,7 @@ impl Kind {
             && r.first.is_some())
             || (self == Kind::CrvSeam && !r.seams.is_empty())
             || (self == Kind::SrfSeam && r.srf.is_some())
+            || (self == Kind::Symmetry && r.first.is_some())
             || r.xf.as_ref().is_some_and(|s| s.wants_point())
             || (self == Kind::Distribute && r.first.is_some() && !r.asking_spacing)
             || (self == Kind::Align && r.align_mode.is_some())
@@ -869,6 +876,7 @@ impl App {
                 .then(|| Box::new(meshpick::Session::new(kind))),
             grid: Default::default(),
             chain: Default::default(),
+            symmetry: Default::default(),
         };
         match kind {
             // preselect_names = 1: a preselection answers the object step at once.
@@ -886,6 +894,10 @@ impl App {
                 return Some(self.fill_mesh_holes(&ids, false))
             }
             Kind::MergeCrv if ids.len() == 2 => return Some(self.merge_curves(&ids, true)),
+            Kind::Symmetry if ids.len() == 1 => {
+                self.crv_tool = Some(r);
+                return Some(self.symmetry_object(&ids));
+            }
             k if k.picks_on_curve() && !ids.is_empty() => r.first = Some(ids[0]),
             Kind::ExtractSubCrv | Kind::DeleteSubCrv | Kind::InsertLineIntoCrv
                 if !ids.is_empty() =>
@@ -922,6 +934,19 @@ impl App {
         }
         self.ask_curve_tool();
         Some(quiet())
+    }
+
+    /// Symmetry: `id` is the object, and `place` the end or edge when that is known too.
+    pub(super) fn symmetry_chosen(
+        &mut self,
+        id: hd::Id,
+        place: Option<super::symmetry::Place>,
+    ) -> Changed {
+        let r = self.crv_tool.as_mut().expect("running");
+        r.first = Some(id);
+        r.symmetry.place = place;
+        self.ask_curve_tool();
+        quiet()
     }
 
     /// Display wires of the running tool (Dir's arrows and hover arrow).
@@ -1008,6 +1033,9 @@ impl App {
         let r = self.crv_tool.as_ref().expect("running");
         if r.mesh.is_some() {
             return self.mesh_pick_click(x, y);
+        }
+        if r.kind == Kind::Symmetry && r.symmetry.place.is_none() {
+            return self.symmetry_click(r.first, x, y);
         }
         if let (Kind::InsertControlPoint, Some(id)) = (r.kind, r.first) {
             return self.insert_control_point_click(id, x, y);
@@ -1171,6 +1199,16 @@ impl App {
             Kind::SrfSeam => self.srf_seam_at(q),
             k if k.is_affine() => self.xf_point(q),
             Kind::DupMeshHoleBoundary => self.mesh_boundary_at(q),
+            Kind::Symmetry => {
+                let (id, points) = (r.first.expect("chosen"), r.points.clone());
+                let session = r.symmetry;
+                if let Some(done) = self.symmetry_point(id, session, &points, q) {
+                    return done;
+                }
+                self.crv_tool.as_mut().expect("running").points.push(q);
+                self.ask_curve_tool();
+                quiet()
+            }
             // NEW Direction pick: two points, the direction constrained to the CPlane.
             Kind::Distribute if r.points.is_empty() => {
                 r.dir_pick = true;
@@ -1224,6 +1262,7 @@ impl App {
                 let options = r.chain;
                 self.sel_chain(&ids, options)
             }
+            Kind::Symmetry => self.symmetry_object(&ids),
             Kind::MatchCrvDir if r.first.is_none() => {
                 r.first = Some(ids[0]);
                 self.scene.selected.clear();
@@ -1446,6 +1485,13 @@ impl App {
             }
             (Kind::SelChain, _) => {
                 if let Err(e) = r.chain.set(opt, value.as_deref()) {
+                    return self.curve_tool_say(e, false);
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::Symmetry, _) => {
+                if let Err(e) = r.symmetry.set(value.as_deref()) {
                     return self.curve_tool_say(e, false);
                 }
                 self.ask_curve_tool();

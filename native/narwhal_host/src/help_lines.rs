@@ -265,6 +265,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("Sweep1", "Sweep cross-section curves along one rail into a smooth surface."),
     ("Sweep2", "Sweep a cross-section curve along two rails into a smooth surface."),
     ("SynchronizeViews", "Match the target and scale of the other parallel views to the active view."),
+    ("Symmetry", "Join a curve end or surface edge to its mirror image across a plane."),
     ("Torus", "Draw a torus: centre, radius, second radius."),
     ("TracePicture", "Trace closed cut curves around the artwork in a placed picture."),
     ("TriangulateMesh", "Split every quad of the selected meshes into two triangles."),
