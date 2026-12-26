@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The prompted and measured selection commands (#1303): SelName, SelID, SelGroup,
-//! SelKey, SelValue, SelKeyValue, SelLayer, SelDup, SelBadObjects, SelNonManifold,
-//! SelShortCrv and SelSmall, and FindText (#1227), which looks for a typed text.
+//! SelKey, SelValue, SelKeyValue, SelLayer, SelDup, SelDupAll, SelBadObjects,
+//! SelNonManifold, SelShortCrv and SelSmall, and FindText (#1227), which looks for a
+//! typed text.
 //!
 //! The rules, prompts, refusals and report lines are command_core's `selection` (the
 //! same policy today's `_NativeSelectCmd` family calls); this module only asks the
@@ -14,7 +15,7 @@
 //! * SelSmall: the exact tight bounding-box diagonal of curves (pure_core extremum
 //!   solver), points (0) and meshes (their vertices); surfaces and solids use their
 //!   exact shape's OCCT-measured box (host_document `exact_bounds`), never a display mesh.
-//! * SelDup: a fingerprint of the shape and position -- the curve's order, knots and
+//! * SelDup, SelDupAll: a fingerprint of the shape and position -- the curve's order, knots and
 //!   control points, the point, the mesh, the solid's exact recipe or the brep's faces.
 //! * SelBadObjects: openNURBS-style validity of the stored data (finite coordinates;
 //!   curve order, knot count and order, positive weights; mesh indices in range).
@@ -38,7 +39,7 @@ pub(super) struct Running {
     find: FindText,
 }
 
-const COMMANDS: [(&str, u32, &[&str]); 13] = [
+const COMMANDS: [(&str, u32, &[&str]); 14] = [
     ("SelName", sel::SELECT_NAME, &["Object name:"]),
     ("SelID", sel::SELECT_ID, &["Object ID:"]),
     ("SelGroup", sel::SELECT_GROUP, &["Group name:"]),
@@ -51,6 +52,7 @@ const COMMANDS: [(&str, u32, &[&str]); 13] = [
     ),
     ("SelLayer", sel::SELECT_LAYER, &["Layer name:"]),
     ("SelDup", sel::SELECT_DUPLICATES, &[]),
+    ("SelDupAll", sel::SELECT_ALL_DUPLICATES, &[]),
     ("SelBadObjects", sel::SELECT_BAD_OBJECTS, &[]),
     ("SelNonManifold", sel::SELECT_NON_MANIFOLD, &[]),
     ("SelShortCrv", sel::SELECT_SHORT_CURVES, &[]),
@@ -189,7 +191,7 @@ impl App {
             }
             f.fingerprint = match command {
                 sel::SELECT_ID => Some(o.id_string()),
-                sel::SELECT_DUPLICATES => fingerprint(&o.geometry),
+                sel::SELECT_DUPLICATES | sel::SELECT_ALL_DUPLICATES => fingerprint(&o.geometry),
                 sel::SELECT_SHORT_CURVES => measure(command, &o.geometry).map(|v| format!("{v:?}")),
                 // Surfaces and solids: the exact shape's OCCT-measured box.
                 sel::SELECT_SMALL => measure(command, &o.geometry)
@@ -580,6 +582,35 @@ mod tests {
         typed(&mut a, "SelDup\n");
         assert_eq!(a.scene.selected, vec![dup as u32]);
         assert_eq!(last(&a), "Found 1 duplicate. 1 object added to selection.");
+    }
+
+    /// SelDupAll (#1394): three identical lines among others are all selected, a locked one
+    /// is not, and there is no Undo step. The toolbar's right click runs it as well.
+    #[test]
+    fn sel_dup_all_selects_every_identical_object() {
+        let mut a = app();
+        let first = add(&mut a, line(1.0, 5.0)) as u32;
+        add(&mut a, line(1.0, 4.0));
+        let second = add(&mut a, line(1.0, 5.0)) as u32;
+        let third = add(&mut a, line(1.0, 5.0)) as u32;
+        let fourth = add(&mut a, line(1.0, 5.0)) as u32;
+        a.scene.selected = vec![fourth];
+        typed(&mut a, "Lock\n");
+        let steps = |a: &App| a.history.authority.as_ref().unwrap().doc.undo_count();
+        let before = steps(&a);
+        typed(&mut a, "SelDupAll\n");
+        assert_eq!(a.scene.selected, [first, second, third], "{}", last(&a));
+        assert_eq!(
+            last(&a),
+            "Found 3 duplicates. 3 objects added to selection."
+        );
+        assert_eq!(steps(&a), before, "a selection is no Undo step");
+        a.scene.selected.clear();
+        typed(&mut a, "SelDup\n");
+        assert_eq!(a.scene.selected, [second, third], "{}", last(&a));
+        a.scene.selected.clear();
+        a.run_chrome_command("seldupall");
+        assert_eq!(a.scene.selected, [first, second, third], "{}", last(&a));
     }
 
     /// SelSmall measures solids on their exact shape: a 3x4x12 box's diagonal is 13.

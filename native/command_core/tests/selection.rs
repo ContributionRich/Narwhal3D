@@ -546,6 +546,44 @@ fn seldup_selects_every_copy_after_the_first_and_skips_hidden_ones() {
     );
 }
 
+/// SelDupAll (#1394): SelDup's groups with their first member.
+#[test]
+fn seldupall_selects_every_member_of_a_group_but_hidden_and_locked_ones() {
+    let dup = |name: &str, fp: Option<&str>, flags| ObjectFacts {
+        fingerprint: fp.map(str::to_owned),
+        ..obj(name, OBJECT_CURVE, flags, 0)
+    };
+    let f = vec![
+        dup("A", Some("x"), 0),
+        dup("B", Some("y"), 0),
+        dup("A2", Some("x"), 0),
+        dup("H", Some("y"), OBJECT_HIDDEN),
+        dup("A3", Some("x"), 0),
+        dup("K", Some("x"), OBJECT_LOCKED),
+        dup("U", None, 0),
+        dup("U2", None, 0),
+        dup("Z", Some("z"), 0),
+        dup("L", Some("z"), OBJECT_LOCKED),
+    ];
+    // Z's only copy is locked: Z is one of two identical objects all the same.
+    assert_eq!(
+        more(SELECT_ALL_DUPLICATES, &f, &[], &[], &[]),
+        (
+            vec!["A".into(), "A2".into(), "A3".into(), "Z".into()],
+            APPLY_DOCUMENT,
+            Some("Found 4 duplicates. 4 objects added to selection.".into())
+        )
+    );
+    assert_eq!(
+        more(SELECT_ALL_DUPLICATES, &f[..2], &[], &[], &[]),
+        (
+            Vec::new(),
+            APPLY_DOCUMENT,
+            Some("No duplicates found. Nothing added to the selection.".into())
+        )
+    );
+}
+
 #[test]
 fn select_answers_all_none_names_and_enter() {
     let f = vec![

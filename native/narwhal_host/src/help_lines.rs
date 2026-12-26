@@ -186,6 +186,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("SelClosedSrf", "Select all closed surfaces."),
     ("SelCrv", "Select all curves."),
     ("SelDup", "Select objects geometrically identical with another object in the same location."),
+    ("SelDupAll", "Select every object of each group of geometrically identical objects."),
     ("SelExtrusion", "Select all extrusion objects."),
     ("SelGroup", "Select groups by exact name."),
     ("SelID", "Select an object by its object ID."),
