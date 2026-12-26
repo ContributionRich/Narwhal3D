@@ -1791,13 +1791,6 @@ impl Document {
     /// MergeEdge (OURS) input: object `id`'s exact master and the document's BinTools
     /// format. An object without a master is refused by name.
     pub fn merge_edges_source(&self, id: Id) -> Result<(Arc<[u8]>, u32)> {
-    /// Object `id`, a single untrimmed surface (`SrfSeam`), carrying `surface` instead,
-    /// as a replacement for the same object (same id and attributes). A brep stays a brep
-    /// with the same face orientation, and the geometry user strings are kept. The exact
-    /// NURBS `surface` is stored as given. Commit with `Transaction::replace_object` for
-    /// one Undo. Refused by name: an object with an analytic master, and whatever
-    /// [`Self::surface_snapshot`] refuses.
-    pub fn object_with_surface(&self, id: Id, surface: &display::NurbsSurface) -> Result<Object> {
         let source = self
             .objects
             .get(&id)
@@ -1826,6 +1819,20 @@ impl Document {
         let mut out = self.place_prepared(p, source.attributes.layer)?;
         out.id = source.id;
         out.attributes = source.attributes.clone();
+        Ok(out)
+    }
+
+    /// Object `id`, a single untrimmed surface (`SrfSeam`), carrying `surface` instead,
+    /// as a replacement for the same object (same id and attributes). A brep stays a brep
+    /// with the same face orientation, and the geometry user strings are kept. The exact
+    /// NURBS `surface` is stored as given. Commit with `Transaction::replace_object` for
+    /// one Undo. Refused by name: an object with an analytic master, and whatever
+    /// [`Self::surface_snapshot`] refuses.
+    pub fn object_with_surface(&self, id: Id, surface: &display::NurbsSurface) -> Result<Object> {
+        let source = self
+            .objects
+            .get(&id)
+            .ok_or_else(|| Error::new("no such object"))?;
         if source.master.is_some() {
             return Err(Error::new(
                 "not implemented yet: the seam of a surface with an analytic master",
@@ -2337,6 +2344,8 @@ impl Document {
             Some((1, rest)) => Some(rest.into()),
             _ => None,
         })
+    }
+
     /// The exact archives of a mesh object cut into `count` meshes, `piece` naming the one
     /// each face goes to. Faces and vertices keep their order and place, with their normals,
     /// colours, texture data and n-gons; the geometry's user text goes to every piece. A
@@ -2676,6 +2685,7 @@ pub mod testing {
     /// A mesh archive with these vertex normals stored, one per vertex.
     pub fn mesh_set_normals(mesh: &[u8], normals: &[[f64; 3]]) -> Result<std::sync::Arc<[u8]>> {
         Ok(ffi::testing_mesh_set_normals(mesh, normals)?.into())
+    }
     /// A mesh archive with the colour (i, 0, 0) and the texture coordinate (i, 2 i) at
     /// vertex i.
     pub fn mesh_painted(mesh: &[u8]) -> Result<std::sync::Arc<[u8]>> {

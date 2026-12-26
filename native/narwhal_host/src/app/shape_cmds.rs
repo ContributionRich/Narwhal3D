@@ -28,7 +28,7 @@ use crate::tess::P3;
 use narwhal_command_core::protocol::StepKind;
 use narwhal_host_document as hd;
 
-pub(super) const NAMES: [&str; 11] = [
+pub(super) const NAMES: [&str; 12] = [
     "FilletSrf",
     "ChamferSrf",
     "FilletCorners",
@@ -783,7 +783,6 @@ impl App {
                 let name = self.shapec.as_ref().expect("running").name;
                 self.srf_click(name, x, y)
             }
-            Stage::Radius => Changed::default(),
             Stage::Radius | Stage::Fit => Changed::default(),
         }
     }
@@ -1115,6 +1114,11 @@ impl App {
             .iter()
             .position(|o| o.id_string() == name)
             .unwrap() as u32
+    }
+
+    /// FitCrv: the curve picks as clicks would feed them.
+    pub(super) fn shapec_pick_curves_for_test(&mut self, names: Vec<String>) {
+        self.shapec.as_mut().expect("running").picked = names;
     }
 
     /// The solid-pick step as a click on object `k` would feed it.
@@ -1500,65 +1504,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
 impl App {
-    pub(super) fn pick_object_named_for_test(&self, name: &str) -> u32 {
-        self.scene
-            .doc
-            .objects
-            .iter()
-            .position(|o| o.id_string() == name)
-            .unwrap() as u32
-    }
-
-    /// FitCrv: the curve picks as clicks would feed them.
-    pub(super) fn shapec_pick_curves_for_test(&mut self, names: Vec<String>) {
-        self.shapec.as_mut().expect("running").picked = names;
-    }
-
-    /// The solid-pick step as a click on object `k` would feed it.
-    pub(super) fn shapec_pick_for_test(&mut self, k: u32) {
-        let id = self.scene.doc.objects[k as usize].id_string();
-        let r = self.shapec.as_mut().expect("running");
-        assert_eq!(r.stage, Stage::Solid);
-        r.solid = Some(id);
-        r.stage = Stage::Depth;
-        self.shapec_ask();
-    }
-}
-
-impl Running {
-    /// RoundHole: the solid the next hole drills.
-    pub(super) fn solid_name(&self) -> Option<String> {
-        self.solid.clone()
-    }
-}
-
-impl App {
-    /// RoundHole drilled `prev` into `next`.
-    pub(super) fn shapec_drilled(&mut self, prev: String, next: String) {
-        if let Some(r) = self.shapec.as_mut() {
-            r.drilled.push(prev);
-            r.solid = Some(next);
-        }
-    }
-
-    /// RoundHole's last drilled solid's previous name, taken off its list.
-    pub(super) fn shapec_undrill(&mut self) -> Option<String> {
-        self.shapec.as_mut()?.drilled.pop()
-    }
-
-    pub(super) fn shapec_set_solid(&mut self, name: String) {
-        if let Some(r) = self.shapec.as_mut() {
-            r.solid = Some(name);
-        }
-    }
-
-    /// Asks the running step's prompt again.
-    pub(super) fn shapec_reask(&mut self) {
-        self.shapec_ask();
-    }
-
     /// MoveHole / CopyHole: the run's holes and points.
     pub(super) fn shapec_hole_state(&self) -> Option<super::move_hole::State> {
         self.shapec.as_ref().map(|r| r.hole.clone())
@@ -1637,15 +1583,5 @@ impl App {
             return self.shapec_end(format!("{name}: no worker thread could start"), false);
         }
         self.shapec_hole_publish(build(), Vec::new(), None)
-    }
-}
-
-impl App {
-    /// SimplifyCrv on `names`, ending the command.
-    fn shapec_simplify(&mut self, names: Vec<String>) -> Changed {
-        match self.simplify_curves(&names) {
-            Ok((msg, changed)) => self.shapec_end(msg, changed),
-            Err(e) => self.shapec_end(format!("SimplifyCrv: {e}"), false),
-        }
     }
 }

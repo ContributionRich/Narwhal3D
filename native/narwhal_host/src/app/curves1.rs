@@ -1,9 +1,7 @@
 //! Curve tools the host runs itself: Points, Lines, EvaluatePt, CloseCrv, MatchCrvDir,
 //! InsertKnot, InsertControlPoint (#1290), InsertKink (#1209), RemoveKnot (#1208),
-//! ExtractSubCrv (#1206), DeleteSubCrv (#91), InsertLineIntoCrv (#1368), CrvSeam (#91), MergeCrv (#1211), JoinCopy and
-//! Align (#94, in `align.rs`).
-//! ExtractSubCrv (#1206), DeleteSubCrv (#91), CrvSeam (#91), SrfSeam (#1372), MergeCrv (#1211),
-//! JoinCopy and Align (#94, in `align.rs`).
+//! ExtractSubCrv (#1206), DeleteSubCrv (#91), InsertLineIntoCrv (#1368), CrvSeam (#91),
+//! SrfSeam (#1372), MergeCrv (#1211), JoinCopy and Align (#94, in `align.rs`).
 //!
 //! Ported from `narwhal3d/commands.py` (PointsCmd, LinesCmd, EvaluatePtCmd, CloseCrvCmd,
 //! MatchCrvDirCmd, InsertKnotCmd, JoinCopyCmd): the same prompts, options, defaults,
@@ -66,15 +64,11 @@ pub(super) enum Kind {
     ExtractMeshFaces,
     SwapMeshEdge,
     DupMeshHoleBoundary,
-}
-
-const NAMES: [(&str, Kind); 26] = [
     SrfPtGrid,
-}
-
     SelChain,
 }
 
+const NAMES: [(&str, Kind); 31] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -757,16 +751,13 @@ impl Kind {
         )
     }
     fn wants_points(self, r: &Running) -> bool {
-        matches!(self, Kind::Points | Kind::Lines | Kind::EvaluatePt)
-            || ((self.picks_on_curve()
-                || self == Kind::ExtractSubCrv
-                || self == Kind::DeleteSubCrv
-                || self == Kind::InsertLineIntoCrv)
-                && r.first.is_some())
         matches!(
             self,
             Kind::Points | Kind::Lines | Kind::EvaluatePt | Kind::DupMeshHoleBoundary
-        ) || ((self.picks_on_curve() || self == Kind::ExtractSubCrv || self == Kind::DeleteSubCrv)
+        ) || ((self.picks_on_curve()
+            || self == Kind::ExtractSubCrv
+            || self == Kind::DeleteSubCrv
+            || self == Kind::InsertLineIntoCrv)
             && r.first.is_some())
             || (self == Kind::CrvSeam && !r.seams.is_empty())
             || (self == Kind::SrfSeam && r.srf.is_some())
@@ -959,6 +950,7 @@ impl App {
         }
         if let Some(s) = &r.mesh {
             return Some(s.prompt());
+        }
         if r.kind == Kind::SrfPtGrid {
             return Some(prompt(&srf_pt_grid::prompt(r), &r.kind.options(r)));
         }

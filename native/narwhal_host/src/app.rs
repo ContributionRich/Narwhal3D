@@ -65,12 +65,11 @@ mod layercmds;
 mod layers_edit;
 mod library;
 mod measure;
-mod mesh_split;
 mod mesh_boundary;
+mod mesh_split;
 mod meshcmds;
 mod moments;
 mod move_hole;
-mod srf_fillet;
 mod nzcmds;
 mod objcmds;
 mod parts;
@@ -96,6 +95,7 @@ mod snap_cache_tests;
 mod solid_cmds;
 mod srf_blend;
 mod srf_extrusions;
+mod srf_fillet;
 mod status_menus;
 mod tangent;
 mod tracecmd;
@@ -950,7 +950,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 179] = [
+pub const HOST_RUN_COMMANDS: [&str; 189] = [
     "ExtractSrf",
     "Contour",
     "MergeEdge",
@@ -1196,7 +1196,7 @@ pub const HOST_CHROME_KEYS: [&str; 32] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh, Untrim) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 190] = [
+pub const HOST_DISPATCH_KEYS: [&str; 200] = [
     // Mesh Tools (#1387, #1389, #1390, #1391, #1392): `meshcmds`, `meshpick`.
     "culldegeneratemeshfaces",
     "rebuildmeshnormals",
@@ -5020,6 +5020,8 @@ impl App {
             return c;
         }
         if let Some(c) = self.triangulate_command(word) {
+            return c;
+        }
         if let Some(c) = self.mesh_split_command(word) {
             return c;
         }
