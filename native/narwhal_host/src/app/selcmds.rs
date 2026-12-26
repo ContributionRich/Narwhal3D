@@ -39,7 +39,7 @@ pub(super) struct Running {
     find: FindText,
 }
 
-const COMMANDS: [(&str, u32, &[&str]); 14] = [
+const COMMANDS: [(&str, u32, &[&str]); 15] = [
     ("SelName", sel::SELECT_NAME, &["Object name:"]),
     ("SelID", sel::SELECT_ID, &["Object ID:"]),
     ("SelGroup", sel::SELECT_GROUP, &["Group name:"]),
