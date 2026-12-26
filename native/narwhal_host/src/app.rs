@@ -118,6 +118,7 @@ mod report;
 mod save_bg;
 #[cfg(test)]
 mod select_visible_tests;
+mod triangulate;
 mod units_typed;
 mod unsaved;
 mod viewmenu;
@@ -1000,6 +1001,7 @@ pub const HOST_RUN_COMMANDS: [&str; 179] = [
     "UnifyMeshNormals",
     "CullDegenerateMeshFaces",
     "RebuildMeshNormals",
+    "TriangulateMesh",
     "Group",
     "Ungroup",
     "Explode",
@@ -1393,6 +1395,7 @@ pub const HOST_DISPATCH_KEYS: [&str; 190] = [
     "snapsize",
     "snaptolocked",
     "tracepicture",
+    "triangulatemesh",
     "tweencurves",
     "tweensurfaces",
     "unlockselected",
@@ -4996,6 +4999,9 @@ impl App {
             return c;
         }
         if let Some(c) = self.mesh_command(word) {
+            return c;
+        }
+        if let Some(c) = self.triangulate_command(word) {
             return c;
         }
         if let Some(c) = self.sel_more_command(word) {

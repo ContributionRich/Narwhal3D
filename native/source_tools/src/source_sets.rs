@@ -578,6 +578,7 @@ const PROJECT_SOURCE_GROUPS: &[(&str, &[&str])] = &[
             "native/pure_core/src/mesh_edit.rs",
             "native/pure_core/src/tangent_pair.rs",
             "native/pure_core/src/tween_surfaces.rs",
+            "native/pure_core/src/mesh_quads.rs",
             "native/pure_core/src/nearest.rs",
             "native/pure_core/src/nearest_polyline_cases.rs",
             "native/pure_core/src/nearest_primitive.rs",

@@ -382,6 +382,20 @@ mod sys {
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
+        pub fn nhd_mesh_split_quads_v1(
+            bytes: *const u8,
+            n: usize,
+            cuts: *const u32,
+            count: usize,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
+        pub fn nhd_testing_mesh_parts(
+            bytes: *const u8,
+            n: usize,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
         pub fn nhd_build_mesh(
             verts: *const f64,
             nv: u32,
@@ -818,6 +832,17 @@ mod imp {
     pub fn mesh_face_counts(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         call!(nhd_mesh_face_counts(bytes.as_ptr(), bytes.len()))
     }
+    pub fn mesh_split_quads(bytes: &[u8], cuts: &[[u32; 7]]) -> Result<Vec<u8>, Error> {
+        call!(nhd_mesh_split_quads_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            cuts.as_ptr().cast(),
+            cuts.len()
+        ))
+    }
+    pub fn testing_mesh_parts(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        call!(nhd_testing_mesh_parts(bytes.as_ptr(), bytes.len()))
+    }
     pub fn curve_dxf(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         call!(nhd_curve_dxf(bytes.as_ptr(), bytes.len()))
     }
@@ -1110,6 +1135,12 @@ mod imp {
         no()
     }
     pub fn mesh_face_counts(_: &[u8]) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn mesh_split_quads(_: &[u8], _: &[[u32; 7]]) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn testing_mesh_parts(_: &[u8]) -> Result<Vec<u8>, Error> {
         no()
     }
     pub fn curve_dxf(_: &[u8]) -> Result<Vec<u8>, Error> {

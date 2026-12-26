@@ -2199,6 +2199,22 @@ impl Document {
         Ok((u(0), u(4)))
     }
 
+    /// The exact archive of a mesh object with some of its quads cut in two: each `cuts` row
+    /// names a quad's face index and its two triangles, as corner numbers 0 to 3. The first
+    /// triangle takes the quad's place, the second goes to the end of the face list and into
+    /// the quad's n-gon. Vertices, normals, colours and texture data stay. Additive
+    /// (TriangulateMesh).
+    pub fn split_quads_archive(&self, id: Id, cuts: &[(u32, [[u8; 3]; 2])]) -> Result<Arc<[u8]>> {
+        let rows: Vec<[u32; 7]> = cuts
+            .iter()
+            .map(|(face, [a, b])| {
+                let [a, b] = [a.map(u32::from), b.map(u32::from)];
+                [*face, a[0], a[1], a[2], b[0], b[1], b[2]]
+            })
+            .collect();
+        Ok(ffi::mesh_split_quads(&self.geometry_archive(id)?, &rows)?.into())
+    }
+
     pub fn display(&self, id: Id) -> Result<display::DisplayGeometry> {
         let mut d = display::decode(&self.geometry_archive(id)?)?;
         if let display::DisplayGeometry::Annotation(a) = &mut d {
@@ -2606,6 +2622,17 @@ pub mod testing {
     /// The stored normals and n-gons of a mesh archive.
     pub fn mesh_normals(mesh: &[u8]) -> Result<MeshNormals> {
         super::codec::parse_mesh_normals(&ffi::testing_mesh_normals(mesh)?)
+    }
+    /// The faces, vertex normals and n-gons (outline, faces) a mesh archive stores.
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct MeshParts {
+        pub faces: Vec<[u32; 4]>,
+        pub normals: Vec<[f64; 3]>,
+        pub ngons: Vec<(Vec<u32>, Vec<u32>)>,
+    }
+    /// The stored parts of a mesh archive; an invalid mesh is an error.
+    pub fn mesh_parts(mesh: &[u8]) -> Result<MeshParts> {
+        super::codec::parse_mesh_parts(&ffi::testing_mesh_parts(mesh)?)
     }
     /// The app's triangulated fallback document object for a master (what
     /// `Document::object_from_master` writes when the exact form is declined).
