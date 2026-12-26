@@ -243,6 +243,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("ShowDirOff", "Turn off the ShowDir direction arrows."),
     ("ShowPt", "Show the control points hidden by HidePt."),
     ("ShowSelected", "Show the selected hidden objects."),
+    ("ShrinkTrimmedSrf", "Cut the surfaces under trimmed faces back to just outside the trims."),
     ("SimplifyCrv", "Replace curve pieces that are truly lines or arcs with exact lines and arcs."),
     ("Slab", "Make a solid slab of a typed width and height beside a line or polyline (mitred corners)."),
     ("Snap", "Toggle Grid Snap mode."),

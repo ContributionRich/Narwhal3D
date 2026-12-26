@@ -279,6 +279,19 @@ mod sys {
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
+        pub fn nhd_brep_shrink_surfaces_v1(
+            bytes: *const u8,
+            n: usize,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
+        pub fn nhd_testing_extend_surfaces(
+            bytes: *const u8,
+            n: usize,
+            by: f64,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
         pub fn nhd_testing_cylinder(
             radius: f64,
             height: f64,
@@ -842,6 +855,12 @@ mod imp {
     pub fn build_surface_brep(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         call!(nhd_build_surface_brep(bytes.as_ptr(), bytes.len()))
     }
+    pub fn brep_shrink_surfaces(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        call!(nhd_brep_shrink_surfaces_v1(bytes.as_ptr(), bytes.len()))
+    }
+    pub fn testing_extend_surfaces(bytes: &[u8], by: f64) -> Result<Vec<u8>, Error> {
+        call!(nhd_testing_extend_surfaces(bytes.as_ptr(), bytes.len(), by))
+    }
     pub fn surface_snapshot(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         call!(nhd_surface_snapshot(bytes.as_ptr(), bytes.len()))
     }
@@ -1159,6 +1178,12 @@ mod imp {
         no()
     }
     pub fn build_surface_brep(_: &[u8]) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn brep_shrink_surfaces(_: &[u8]) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn testing_extend_surfaces(_: &[u8], _: f64) -> Result<Vec<u8>, Error> {
         no()
     }
     pub fn surface_snapshot(_: &[u8]) -> Result<Vec<u8>, Error> {
