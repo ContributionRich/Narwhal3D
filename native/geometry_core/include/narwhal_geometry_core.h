@@ -248,6 +248,7 @@ int64_t narwhal_geometry_core_cap_exact_v1(const uint8_t*, size_t, double, uint8
 /* DeleteFace (OURS): the master without faces[0..count) (0-based MapShapes order) as one open
  * shell master, BinTools at format 1..4; kept faces untouched; invalid results refused (-7). */
 int64_t narwhal_geometry_core_delete_faces_v1(const uint8_t*, size_t, const uint32_t*, size_t, uint32_t, uint8_t*, size_t);
+int64_t narwhal_geometry_core_merge_edges_v1(const uint8_t*, size_t, uint32_t, uint32_t, uint32_t, uint8_t*, size_t);
 int64_t narwhal_geometry_core_surface_split_v1(const uint8_t*, size_t, const uint8_t*, size_t, const double*, uint32_t, uint8_t*, size_t);
 int64_t narwhal_geometry_core_compound_part_v1(const uint8_t*, size_t, uint32_t, uint32_t, uint8_t*, size_t);
 /* CreateSolid (OURS): the closed solids the children of the BinTools compound input enclose

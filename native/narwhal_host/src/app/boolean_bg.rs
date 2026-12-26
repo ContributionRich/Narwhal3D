@@ -55,6 +55,8 @@ pub(super) enum Commit {
 pub(super) enum HostCmd {
     MakeHole,
     Contour,
+    MergeEdge,
+    Dir,
 }
 
 impl HostCmd {
@@ -62,6 +64,8 @@ impl HostCmd {
         match self {
             HostCmd::MakeHole => "MakeHole",
             HostCmd::Contour => "Contour",
+            HostCmd::MergeEdge => "MergeEdge",
+            HostCmd::Dir => "Dir",
         }
     }
 }
@@ -71,6 +75,10 @@ impl HostCmd {
 pub(super) enum Outcome {
     Effect(Made),
     Contour(super::exactcmds::ContourMade),
+    /// A replacement object prepared on the worker (MergeEdge).
+    Replacement(Box<(narwhal_host_document::PreparedObject, Prepared)>),
+    /// Dir's sampled direction rows.
+    DirRows(Vec<Result<super::dir::Row, String>>),
 }
 
 /// Input held while an exact effect computes, replayed in order after it.
@@ -398,7 +406,9 @@ impl App {
                 Outcome::Effect((built, prepared, display)) => {
                     self.publish_built(built, prepared, Some(display))
                 }
-                Outcome::Contour(_) => Err("not an effect".into()),
+                Outcome::Contour(_) | Outcome::Replacement(..) | Outcome::DirRows(_) => {
+                    Err("not an effect".into())
+                }
             })
         };
         let made: Vec<String> = self
@@ -501,6 +511,8 @@ impl App {
         match cmd {
             HostCmd::MakeHole => self.shapec_finish(msg),
             HostCmd::Contour => self.exc_finish(msg),
+            HostCmd::MergeEdge => self.exc_finish(msg),
+            HostCmd::Dir => self.curve_tool_end(msg, false),
         }
     }
 
@@ -514,6 +526,12 @@ impl App {
             (HostCmd::MakeHole, Err(e)) => self.shapec_hole_publish(Err(e), Vec::new(), None),
             (HostCmd::Contour, Ok(Outcome::Contour(m))) => self.contour_publish(Ok(m)),
             (HostCmd::Contour, Err(e)) => self.contour_publish(Err(e)),
+            (HostCmd::MergeEdge, Ok(Outcome::Replacement(made))) => {
+                self.merge_edge_publish(Ok(*made))
+            }
+            (HostCmd::MergeEdge, Err(e)) => self.merge_edge_publish(Err(e)),
+            (HostCmd::Dir, Ok(Outcome::DirRows(rows))) => self.dir_rows_publish(rows),
+            (HostCmd::Dir, Err(e)) => self.curve_tool_end(format!("Dir: {e}"), false),
             (c, Ok(_)) => self.host_job_cancelled(c),
         }
     }

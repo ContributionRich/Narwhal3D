@@ -1788,6 +1788,40 @@ impl Document {
         Ok(out)
     }
 
+    /// MergeEdge (OURS) input: object `id`'s exact master and the document's BinTools
+    /// format. An object without a master is refused by name.
+    pub fn merge_edges_source(&self, id: Id) -> Result<(Arc<[u8]>, u32)> {
+        let source = self
+            .objects
+            .get(&id)
+            .ok_or_else(|| Error::new("no such object"))?;
+        let master = source.master.as_ref().ok_or_else(|| {
+            Error::new("not implemented yet: MergeEdge needs an exact OCCT master")
+        })?;
+        Ok((master.bintools.clone(), self.bintools_format()))
+    }
+
+    /// MergeEdge's exact work, which needs no document (a WORKER runs it): the master
+    /// with edges `a`, `b` merged (BinTools at `format`). Give it its document form with
+    /// [`Self::prepare_master_object`] and no recipe: the old one would rebuild a
+    /// different edge structure.
+    pub fn merged_edges(bytes: &[u8], a: u32, b: u32, format: u32) -> Result<Vec<u8>> {
+        occt::merge_edges(bytes, a, b, format)
+    }
+
+    /// A prepared object as the replacement for object `id`: same id and attributes.
+    /// Commit with `Transaction::replace_object` for one Undo.
+    pub fn place_replacement(&self, id: Id, p: PreparedObject) -> Result<Object> {
+        let source = self
+            .objects
+            .get(&id)
+            .ok_or_else(|| Error::new("no such object"))?;
+        let mut out = self.place_prepared(p, source.attributes.layer)?;
+        out.id = source.id;
+        out.attributes = source.attributes.clone();
+        Ok(out)
+    }
+
     /// The exact bounding box `[xmin, ymin, zmin, xmax, ymax, zmax]` of object `id`,
     /// measured by OCCT on its exact shape (geometry_core's master summary: optimal box,
     /// exact far-plane distances for non-elementary faces). Refused when it has no exact

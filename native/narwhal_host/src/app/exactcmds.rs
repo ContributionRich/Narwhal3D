@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Exact-solid commands the host runs itself (NEW in the native host): ExtractSrf and
-//! Contour.
+//! Contour, MergeEdge.
 //!
 //! * ExtractSrf: the picked faces of exact solids and polysurfaces become their own
 //!   single-face surfaces. Every face is the source's own OCCT face (geometry_core
@@ -14,6 +14,10 @@
 //!   line / arc / NURBS edges, never a polyline from a display mesh), each plane's edges
 //!   joined end to end into exact polycurves; curves give the exact points where they
 //!   cross a plane. ONE Undo record; nothing found records none.
+//!
+//! * MergeEdge: two picked adjacent edges of one exact solid or polysurface become ONE
+//!   exact edge (geometry_core `merge_edges_v1`: only that pair; faces untouched). A
+//!   refused pair reports why and the prompt repeats. ONE Undo record.
 //!
 //! OURS (intended, reported): the prompt wording; ExtractSrf `Copy=No` and
 //! `OutputLayer=Input` defaults; a face of an object with a recipe is its exact `face` recipe
@@ -37,9 +41,14 @@ pub(super) const MAX_PLANES: i64 = 1000;
 pub(super) enum Kind {
     ExtractSrf,
     Contour,
+    MergeEdge,
 }
 
-const NAMES: [(&str, Kind); 2] = [("ExtractSrf", Kind::ExtractSrf), ("Contour", Kind::Contour)];
+const NAMES: [(&str, Kind); 3] = [
+    ("ExtractSrf", Kind::ExtractSrf),
+    ("Contour", Kind::Contour),
+    ("MergeEdge", Kind::MergeEdge),
+];
 
 /// The command names this module runs (for `HOST_RUN_COMMANDS`).
 #[cfg(test)]
@@ -50,6 +59,8 @@ pub(super) fn names() -> Vec<&'static str> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Step {
     Faces,
+    /// MergeEdge: the first, then the adjacent edge.
+    Edges,
     Objects,
     Base,
     Direction(P3),
@@ -61,6 +72,8 @@ pub(super) struct Running {
     step: Step,
     /// ExtractSrf: (object, 0-based face) picked.
     faces: Vec<(hd::Id, u32)>,
+    /// MergeEdge: (object, 0-based edge) picked so far.
+    edges: Vec<(hd::Id, u32)>,
     /// Contour: the objects.
     set: Vec<hd::Id>,
     copy: bool,
@@ -182,6 +195,7 @@ impl App {
             kind,
             step: Step::Objects,
             faces: Vec::new(),
+            edges: Vec::new(),
             set: Vec::new(),
             copy: false,
             output_input: true,
@@ -200,6 +214,7 @@ impl App {
                     return Some(self.exc_execute());
                 }
             }
+            Kind::MergeEdge => r.step = Step::Edges,
             Kind::Contour => {
                 let ids = self.selected_ids();
                 if !ids.is_empty() {
@@ -222,6 +237,8 @@ impl App {
                 yn(r.copy),
                 if r.output_input { "Input" } else { "Current" }
             ),
+            Step::Edges if r.edges.is_empty() => "Select edge to merge:".into(),
+            Step::Edges => "Select adjacent edge to merge:".into(),
             Step::Objects => "Select objects for contours. Press Enter when done:".into(),
             Step::Base => "Base point for contours:".into(),
             Step::Direction(_) => "Direction perpendicular to contour planes:".into(),
@@ -234,7 +251,7 @@ impl App {
             Step::Base | Step::Direction(_) => Some(StepKind::Point),
             Step::Distance(..) => Some(StepKind::Distance),
             Step::Objects => Some(StepKind::ObjectsMulti),
-            Step::Faces => None,
+            Step::Faces | Step::Edges => None,
         }
     }
 
@@ -254,6 +271,7 @@ impl App {
     pub(super) fn exc_cancel(&mut self) -> Changed {
         let name = match self.exc.as_ref().map(|r| r.kind) {
             Some(Kind::ExtractSrf) => "ExtractSrf",
+            Some(Kind::MergeEdge) => "MergeEdge",
             _ => "Contour",
         };
         self.exc_end(format!("{name} cancelled"), false)
@@ -294,6 +312,24 @@ impl App {
             return Changed::default();
         };
         match step {
+            Step::Edges => {
+                let hit = self.edge_at(x, y).and_then(|(name, i)| {
+                    let o = self
+                        .scene
+                        .doc
+                        .objects
+                        .iter()
+                        .find(|o| o.id_string() == name)?;
+                    Some((hd::Id(o.id), i as u32))
+                });
+                match hit {
+                    Some((id, i)) => self.merge_edge_pick(id, i.saturating_sub(1)),
+                    None => self.exc_say(
+                        "MergeEdge: there is no edge of a solid or polysurface under the cursor"
+                            .into(),
+                    ),
+                }
+            }
             Step::Faces => {
                 let hit = self.face_at(x, y).and_then(|(name, i)| {
                     let o = self
@@ -375,6 +411,14 @@ impl App {
             return Changed::default();
         };
         match r.step {
+            Step::Edges => {
+                if text.is_empty() {
+                    return self.exc_end("MergeEdge cancelled".into(), false);
+                }
+                self.exc_say(format!(
+                    "MergeEdge: {text} -- typed edges are not implemented yet; pick the edges"
+                ))
+            }
             Step::Faces => {
                 if text.is_empty() {
                     if r.faces.is_empty() {
@@ -1140,5 +1184,289 @@ mod tests {
             stations([0.0; 3], [1.0; 3], [0.0; 3], [0.0, 0.0, 1.0], 1e-6),
             None
         );
+    }
+}
+
+impl App {
+    /// MergeEdge: picks edge `edge` (0-based OCCT edge order) of `id`; the second pick of
+    /// an adjacent edge of the same object runs the merge.
+    pub(super) fn merge_edge_pick(&mut self, id: hd::Id, edge: u32) -> Changed {
+        let Some(r) = self.exc.as_mut() else {
+            return Changed::default();
+        };
+        match r.edges.first().copied() {
+            None => {
+                r.edges.push((id, edge));
+                self.sync();
+                quiet()
+            }
+            Some((first, _)) if first != id => self.exc_say(
+                "MergeEdge: the adjacent edge must be on the same object -- pick another".into(),
+            ),
+            Some((_, e)) if e == edge => self
+                .exc_say("MergeEdge: that edge is already picked -- pick an adjacent one".into()),
+            Some((_, e)) => self.merge_edge_run(id, e, edge),
+        }
+    }
+
+    /// Runs the merge: in a live session its OCCT work (merge, measure, exact document
+    /// form) on a worker, the command running until [`App::exact_jobs_poll`] commits it;
+    /// else inline. ONE Undo record.
+    fn merge_edge_run(&mut self, id: hd::Id, a: u32, b: u32) -> Changed {
+        let source = match self.history.authority.as_ref() {
+            Some(au) => au
+                .doc
+                .merge_edges_source(id)
+                .map_err(|e| e.message().to_string()),
+            None => Err("no document: edits need the native document".to_string()),
+        };
+        let (bytes, format) = match source {
+            Ok(s) => s,
+            Err(e) => return self.merge_edge_refused(e),
+        };
+        let color = self
+            .scene
+            .doc
+            .objects
+            .iter()
+            .find(|o| o.id == id.0)
+            .map_or([0; 4], |o| o.color);
+        let upp = self.scene.exact_target_units_per_pixel();
+        let work = move || merge_edge_made(&bytes, a, b, format, color, upp);
+        if self.host_job_allowed() {
+            let job = Box::new(move || {
+                work().map(|m| super::boolean_bg::Outcome::Replacement(Box::new(m)))
+            });
+            if self.spawn_job(
+                job,
+                super::boolean_bg::Commit::Host(super::boolean_bg::HostCmd::MergeEdge),
+            ) {
+                if let Some(r) = self.exc.as_mut() {
+                    r.edges.push((id, b));
+                }
+                self.hud
+                    .cmd
+                    .message("MergeEdge: merging the exact edges... (Esc cancels)");
+                return quiet();
+            }
+            return self.exc_end("MergeEdge: no worker thread could start".into(), false);
+        }
+        if let Some(r) = self.exc.as_mut() {
+            r.edges.push((id, b));
+        }
+        self.merge_edge_publish(work())
+    }
+
+    /// A refused pair: the message, and the prompt repeats for a fresh first edge.
+    fn merge_edge_refused(&mut self, e: String) -> Changed {
+        if let Some(r) = self.exc.as_mut() {
+            r.edges.clear();
+        }
+        self.exc_say(format!("MergeEdge: {e}"))
+    }
+
+    /// Commits MergeEdge's exact result as ONE Undo record replacing the object.
+    pub(super) fn merge_edge_publish(
+        &mut self,
+        made: Result<(hd::PreparedObject, crate::exact::Prepared), String>,
+    ) -> Changed {
+        let id = self.exc.as_ref().and_then(|r| r.edges.first()).map(|e| e.0);
+        let done = made.and_then(|(p, display)| {
+            let id = id.ok_or("the picked object is gone")?;
+            let a = self.history.authority.as_mut().ok_or("no document")?;
+            let o = a
+                .doc
+                .place_replacement(id, p)
+                .map_err(|e| e.message().to_string())?;
+            let mut tx = a.doc.begin("MergeEdge");
+            if let Err(e) = tx.replace_object(o) {
+                return Err(e.message().to_string());
+            }
+            tx.commit();
+            self.scene.exact.prefill(display);
+            self.history.refresh(&mut self.scene.doc)?;
+            self.scene.rebuild();
+            Ok(())
+        });
+        match done {
+            Ok(()) => self.exc_end("MergeEdge: merged 2 edges into 1".into(), true),
+            Err(e) => self.merge_edge_refused(e),
+        }
+    }
+}
+
+/// MergeEdge's exact work (the worker's in a live session): the merged master, its document
+/// object and its display at `upp` -- so the commit measures and tessellates nothing.
+fn merge_edge_made(
+    bytes: &[u8],
+    a: u32,
+    b: u32,
+    format: u32,
+    color: [u8; 4],
+    upp: f64,
+) -> Result<(hd::PreparedObject, crate::exact::Prepared), String> {
+    let err = |e: hd::Error| e.message().to_string();
+    let merged = hd::Document::merged_edges(bytes, a, b, format).map_err(err)?;
+    let master = hd::Master::measure(merged.clone().into()).map_err(err)?;
+    let prepared = hd::Document::prepare_master_object(master, None).map_err(err)?;
+    let shown = crate::document::Document {
+        objects: vec![crate::document::Object {
+            id: [0; 16],
+            color,
+            geometry: Geometry::Solid(crate::exact::Source::Master(merged)),
+        }],
+        ..Default::default()
+    };
+    Ok((prepared, crate::exact::Prepared::build(&shown, upp)))
+}
+
+/// MergeEdge: synchronous and live (worker) paths on a split-edge box master.
+#[cfg(all(test, feature = "exact"))]
+mod merge_edge_tests {
+    use super::super::boolean_bg_tests::{counters, doc, wait};
+    use super::super::tests::{app, typed};
+    use super::*;
+
+    extern "C" {
+        fn narwhal_geometry_core_merge_edges_fixture_v1(
+            kind: u32,
+            output: *mut u8,
+            capacity: usize,
+        ) -> i64;
+    }
+
+    /// A 2x3x4 box master (no recipe) with one edge split in two: 13 edges.
+    fn split_box(background: bool) -> (App, hd::Id) {
+        let n = unsafe { narwhal_geometry_core_merge_edges_fixture_v1(0, std::ptr::null_mut(), 0) };
+        let mut b = vec![0u8; n as usize];
+        assert_eq!(
+            unsafe { narwhal_geometry_core_merge_edges_fixture_v1(0, b.as_mut_ptr(), b.len()) },
+            n
+        );
+        let mut a = app();
+        a.ensure_authority().unwrap();
+        a.background_exact = background;
+        a.history
+            .add(
+                &mut a.scene.doc,
+                Geometry::Solid(crate::exact::Source::Master(b)),
+            )
+            .unwrap();
+        a.scene.rebuild();
+        a.sync();
+        let id = hd::Id(a.scene.doc.objects.last().unwrap().id);
+        (a, id)
+    }
+
+    fn edge_lines(a: &App, id: hd::Id) -> usize {
+        a.scene
+            .exact
+            .get(&id.0)
+            .expect("displayed exact")
+            .edges
+            .len()
+    }
+
+    /// The one pair the core merges, found through the document (test-side search).
+    fn the_pair(a: &App, id: hd::Id) -> (u32, u32) {
+        let (bytes, format) = doc(a).merge_edges_source(id).unwrap();
+        let n = edge_lines(a, id) as u32;
+        let ok: Vec<(u32, u32)> = (0..n)
+            .flat_map(|i| (i + 1..n).map(move |j| (i, j)))
+            .filter(|&(i, j)| hd::Document::merged_edges(&bytes, i, j, format).is_ok())
+            .collect();
+        assert_eq!(ok.len(), 1, "{ok:?}");
+        ok[0]
+    }
+
+    fn last(a: &App) -> String {
+        a.hud.cmd.transcript().last().cloned().unwrap_or_default()
+    }
+
+    fn merged(background: bool) -> (App, hd::Id, usize) {
+        let (mut a, id) = split_box(background);
+        let (i, j) = the_pair(&a, id);
+        let undos = doc(&a).undo_count();
+        typed(&mut a, "MergeEdge\n");
+        assert_eq!(a.exc_prompt().as_deref(), Some("Select edge to merge:"));
+        a.merge_edge_pick(id, i);
+        assert_eq!(
+            a.exc_prompt().as_deref(),
+            Some("Select adjacent edge to merge:")
+        );
+        let before = counters();
+        a.merge_edge_pick(id, j);
+        if background {
+            assert!(a.exact_job_running());
+            wait(&mut a);
+            assert_eq!(counters(), before, "no OCCT measure on the UI thread");
+        }
+        (a, id, undos)
+    }
+
+    #[test]
+    fn merging_the_split_pair_gives_one_exact_edge_one_undo() {
+        let (mut a, id, undos) = merged(false);
+        assert_eq!(
+            last(&a),
+            "MergeEdge: merged 2 edges into 1",
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert!(a.exc.is_none());
+        assert_eq!(doc(&a).undo_count(), undos + 1);
+        assert_eq!(edge_lines(&a, id), 12);
+        let s = doc(&a)
+            .object(id)
+            .unwrap()
+            .master
+            .as_ref()
+            .unwrap()
+            .summary
+            .clone();
+        assert_eq!(s["face_types"], serde_json::json!({"PLANE": 6}));
+        assert_eq!(s["airtight"], Value::Bool(true));
+        typed(&mut a, "Undo\n");
+        assert_eq!(edge_lines(&a, id), 13, "ONE Undo brings the split back");
+    }
+
+    #[test]
+    fn a_live_merge_runs_on_the_worker_with_the_synchronous_result() {
+        let (live, id, undos) = merged(true);
+        let (sync, sid, _) = merged(false);
+        assert_eq!(doc(&live).undo_count(), undos + 1);
+        assert_eq!(edge_lines(&live, id), 12);
+        let m = |a: &App, id| {
+            doc(a)
+                .object(id)
+                .unwrap()
+                .master
+                .as_ref()
+                .unwrap()
+                .summary
+                .clone()
+        };
+        assert_eq!(m(&live, id), m(&sync, sid));
+        assert_eq!(last(&live), last(&sync));
+    }
+
+    #[test]
+    fn a_refused_pair_says_why_and_the_prompt_repeats() {
+        let (mut a, id) = split_box(false);
+        let (i, j) = the_pair(&a, id);
+        let other = (0..13).find(|k| *k != i && *k != j).unwrap();
+        let undos = doc(&a).undo_count();
+        typed(&mut a, "MergeEdge\n");
+        a.merge_edge_pick(id, i);
+        a.merge_edge_pick(id, i);
+        assert!(last(&a).contains("already picked"), "{}", last(&a));
+        a.merge_edge_pick(id, other);
+        assert!(last(&a).contains("cannot be merged"), "{}", last(&a));
+        assert_eq!(a.exc_prompt().as_deref(), Some("Select edge to merge:"));
+        assert_eq!(doc(&a).undo_count(), undos);
+        typed(&mut a, "x\n");
+        assert!(last(&a).contains("not implemented yet"), "{}", last(&a));
+        typed(&mut a, "\n");
+        assert_eq!(last(&a), "MergeEdge cancelled");
     }
 }
