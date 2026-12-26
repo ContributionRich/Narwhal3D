@@ -196,6 +196,10 @@ pub enum CommandId {
     ExtrudeSrfAlongCrv = 146,
     /// #1218: a slab solid of a typed width and height beside a planar polyline.
     Slab = 147,
+    /// #1413: an exact NURBS blend surface between two surface edges.
+    BlendSrf = 215,
+    /// #1414: an untrimmed surface edge matched exactly to another surface edge.
+    MatchSrf = 216,
 }
 
 impl CommandId {
@@ -303,6 +307,8 @@ impl CommandId {
             145 => Some(Self::ExtrudeSrfToPoint),
             146 => Some(Self::ExtrudeSrfAlongCrv),
             147 => Some(Self::Slab),
+            215 => Some(Self::BlendSrf),
+            216 => Some(Self::MatchSrf),
             _ => None,
         }
     }
@@ -1030,7 +1036,9 @@ impl CommandId {
             | Self::OffsetNormal
             | Self::ExtrudeSrfToPoint
             | Self::ExtrudeSrfAlongCrv
-            | Self::Slab) => surface_cmds::descriptor(c),
+            | Self::Slab
+            | Self::BlendSrf
+            | Self::MatchSrf) => surface_cmds::descriptor(c),
             c @ (Self::Curve
             | Self::CurveThroughPt
             | Self::CurveThroughPolyline
@@ -1383,6 +1391,73 @@ pub const RESERVED_COMMAND_IDS: &[(u32, &str)] = &[
     (142, "parallel command worker range"),
     (143, "parallel command worker range"),
     (144, "parallel command worker range"),
+    (148, "parallel command worker range"),
+    (149, "parallel command worker range"),
+    (150, "parallel command worker range"),
+    (151, "parallel command worker range"),
+    (152, "parallel command worker range"),
+    (153, "parallel command worker range"),
+    (154, "parallel command worker range"),
+    (155, "parallel command worker range"),
+    (156, "parallel command worker range"),
+    (157, "parallel command worker range"),
+    (158, "parallel command worker range"),
+    (159, "parallel command worker range"),
+    (160, "parallel command worker range"),
+    (161, "parallel command worker range"),
+    (162, "parallel command worker range"),
+    (163, "parallel command worker range"),
+    (164, "parallel command worker range"),
+    (165, "parallel command worker range"),
+    (166, "parallel command worker range"),
+    (167, "parallel command worker range"),
+    (168, "parallel command worker range"),
+    (169, "parallel command worker range"),
+    (170, "parallel command worker range"),
+    (171, "parallel command worker range"),
+    (172, "parallel command worker range"),
+    (173, "parallel command worker range"),
+    (174, "parallel command worker range"),
+    (175, "parallel command worker range"),
+    (176, "parallel command worker range"),
+    (177, "parallel command worker range"),
+    (178, "parallel command worker range"),
+    (179, "parallel command worker range"),
+    (180, "parallel command worker range"),
+    (181, "parallel command worker range"),
+    (182, "parallel command worker range"),
+    (183, "parallel command worker range"),
+    (184, "parallel command worker range"),
+    (185, "parallel command worker range"),
+    (186, "parallel command worker range"),
+    (187, "parallel command worker range"),
+    (188, "parallel command worker range"),
+    (189, "parallel command worker range"),
+    (190, "parallel command worker range"),
+    (191, "parallel command worker range"),
+    (192, "parallel command worker range"),
+    (193, "parallel command worker range"),
+    (194, "parallel command worker range"),
+    (195, "parallel command worker range"),
+    (196, "parallel command worker range"),
+    (197, "parallel command worker range"),
+    (198, "parallel command worker range"),
+    (199, "parallel command worker range"),
+    (200, "parallel command worker range"),
+    (201, "parallel command worker range"),
+    (202, "parallel command worker range"),
+    (203, "parallel command worker range"),
+    (204, "parallel command worker range"),
+    (205, "parallel command worker range"),
+    (206, "parallel command worker range"),
+    (207, "parallel command worker range"),
+    (208, "parallel command worker range"),
+    (209, "parallel command worker range"),
+    (210, "parallel command worker range"),
+    (211, "parallel command worker range"),
+    (212, "parallel command worker range"),
+    (213, "parallel command worker range"),
+    (214, "parallel command worker range"),
 ];
 
 /// Effect kinds reserved alongside [`RESERVED_COMMAND_IDS`]; no session emits one yet.
@@ -1442,6 +1517,73 @@ pub const RESERVED_EFFECT_KINDS: &[(u32, &str)] = &[
     (142, "parallel command worker range"),
     (143, "parallel command worker range"),
     (144, "parallel command worker range"),
+    (148, "parallel command worker range"),
+    (149, "parallel command worker range"),
+    (150, "parallel command worker range"),
+    (151, "parallel command worker range"),
+    (152, "parallel command worker range"),
+    (153, "parallel command worker range"),
+    (154, "parallel command worker range"),
+    (155, "parallel command worker range"),
+    (156, "parallel command worker range"),
+    (157, "parallel command worker range"),
+    (158, "parallel command worker range"),
+    (159, "parallel command worker range"),
+    (160, "parallel command worker range"),
+    (161, "parallel command worker range"),
+    (162, "parallel command worker range"),
+    (163, "parallel command worker range"),
+    (164, "parallel command worker range"),
+    (165, "parallel command worker range"),
+    (166, "parallel command worker range"),
+    (167, "parallel command worker range"),
+    (168, "parallel command worker range"),
+    (169, "parallel command worker range"),
+    (170, "parallel command worker range"),
+    (171, "parallel command worker range"),
+    (172, "parallel command worker range"),
+    (173, "parallel command worker range"),
+    (174, "parallel command worker range"),
+    (175, "parallel command worker range"),
+    (176, "parallel command worker range"),
+    (177, "parallel command worker range"),
+    (178, "parallel command worker range"),
+    (179, "parallel command worker range"),
+    (180, "parallel command worker range"),
+    (181, "parallel command worker range"),
+    (182, "parallel command worker range"),
+    (183, "parallel command worker range"),
+    (184, "parallel command worker range"),
+    (185, "parallel command worker range"),
+    (186, "parallel command worker range"),
+    (187, "parallel command worker range"),
+    (188, "parallel command worker range"),
+    (189, "parallel command worker range"),
+    (190, "parallel command worker range"),
+    (191, "parallel command worker range"),
+    (192, "parallel command worker range"),
+    (193, "parallel command worker range"),
+    (194, "parallel command worker range"),
+    (195, "parallel command worker range"),
+    (196, "parallel command worker range"),
+    (197, "parallel command worker range"),
+    (198, "parallel command worker range"),
+    (199, "parallel command worker range"),
+    (200, "parallel command worker range"),
+    (201, "parallel command worker range"),
+    (202, "parallel command worker range"),
+    (203, "parallel command worker range"),
+    (204, "parallel command worker range"),
+    (205, "parallel command worker range"),
+    (206, "parallel command worker range"),
+    (207, "parallel command worker range"),
+    (208, "parallel command worker range"),
+    (209, "parallel command worker range"),
+    (210, "parallel command worker range"),
+    (211, "parallel command worker range"),
+    (212, "parallel command worker range"),
+    (213, "parallel command worker range"),
+    (214, "parallel command worker range"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1695,6 +1837,11 @@ pub enum EffectKind {
     /// Slab (#1218): `nc_session_effect_names` gives the curve; rows `[height, width, flags]`,
     /// the CPlane Z and the side point.
     CreateSlab = 147,
+    /// BlendSrf (#1413): `nc_session_effect_names` gives the two surfaces; rows as the
+    /// surface rows. APPLIED text = the created display name.
+    BlendSrf = 215,
+    /// MatchSrf (#1414): `nc_session_effect_names` gives the changed surface then the target.
+    MatchSrf = 216,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -3529,7 +3676,9 @@ impl Session {
                         | CommandId::OffsetNormal
                         | CommandId::ExtrudeSrfToPoint
                         | CommandId::ExtrudeSrfAlongCrv
-                        | CommandId::Slab),
+                        | CommandId::Slab
+                        | CommandId::BlendSrf
+                        | CommandId::MatchSrf),
                     ) => {
                         match surface_cmds::payload(c, &self.surface, &self.protocol, self.cplane.z)
                         {

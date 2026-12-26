@@ -694,6 +694,8 @@ pub(super) fn heavy(r: &SurfaceRequest) -> bool {
             | CommandId::ExtrudeSrfToPoint
             | CommandId::ExtrudeSrfAlongCrv
             | CommandId::Slab
+            | CommandId::BlendSrf
+            | CommandId::MatchSrf
     ) || (r.command == CommandId::Shell && !r.flag(sc::SURFACE_EDIT_THICKNESS))
 }
 
@@ -715,6 +717,21 @@ pub(super) fn surface_built(
     }
     if r.command == CommandId::ClosestPt {
         return super::place_cmds::closest_pt_built(doc, r);
+    }
+    if matches!(r.command, CommandId::BlendSrf | CommandId::MatchSrf) {
+        let (made, remove) = super::srf_blend::built(doc, r)?;
+        let color = doc
+            .objects
+            .iter()
+            .find(|o| r.names.first() == Some(&o.id_string()))
+            .map_or(crate::edit::DEFAULT_COLOR, |o| o.color);
+        return Ok(super::boolean_bg::Built {
+            made,
+            remove,
+            color,
+            extra: None,
+            suffix: None,
+        });
     }
     let mut remove: Vec<String> = Vec::new();
     let mut self_remove: Vec<String> = Vec::new();

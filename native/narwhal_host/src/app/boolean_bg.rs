@@ -351,6 +351,8 @@ impl App {
                         | C::ExtrudeSrfToPoint
                         | C::ExtrudeSrfAlongCrv
                         | C::Slab
+                        | C::BlendSrf
+                        | C::MatchSrf
                 ) || (r.command == C::Shell
                     && !r.flag(narwhal_command_core::surface_cmds::SURFACE_EDIT_THICKNESS)) =>
             {
