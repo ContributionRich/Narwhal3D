@@ -228,7 +228,7 @@ fn typed_coordinates_parse_invalid_text_re_prompts_and_unknown_commands_refuse()
 
     let mut b = Buffers::new(64);
     let mut r = b.record();
-    let result = unsafe { nc_session_create(&config(99, 0), &mut r) };
+    let result = unsafe { nc_session_create(&config(999, 0), &mut r) };
     assert_eq!(result.status, UNSUPPORTED);
     assert_eq!(result.session, SessionHandle::default());
 }

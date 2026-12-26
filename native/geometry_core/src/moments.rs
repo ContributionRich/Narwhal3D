@@ -216,8 +216,8 @@ mod tests {
         close(t[0], 1.0 / 6.0, "tetra volume");
         close(t[1], 0.25, "tetra cx");
         close(t[4], 1.0 / 80.0, "tetra Ixx");
-        for k in 7..10 {
-            close(t[k], -1.0 / 480.0, "tetra product");
+        for &v in &t[7..10] {
+            close(v, -1.0 / 480.0, "tetra product");
         }
         let bad = replayed(r#"{"kind":"box","dx":1,"dy":1,"dz":1}"#);
         let mut out = [0.0; MOMENTS_LEN];

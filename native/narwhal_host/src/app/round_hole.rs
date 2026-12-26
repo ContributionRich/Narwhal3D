@@ -443,137 +443,143 @@ mod tests {
         assert_eq!((t.len(), t[0]["height"].as_f64()), (1, Some(100.0)));
     }
 
-    use super::super::tests::{app, solid, typed};
-    use serde_json::json;
+    #[cfg(feature = "exact")]
+    mod exact {
+        use super::super::super::tests::{app, solid, typed};
+        use super::*;
+        use serde_json::json;
 
-    /// The exact master summary of the document's one solid.
-    fn summary(a: &App) -> serde_json::Map<String, Value> {
-        let d = &a.history.authority.as_ref().unwrap().doc;
-        let id = d.object_ids()[0];
-        (*d.object(id).unwrap().master.as_ref().unwrap().summary).clone()
-    }
-    fn last(a: &App) -> String {
-        a.hud.cmd.transcript().last().cloned().unwrap_or_default()
-    }
-    fn drilled_box(a: &mut App) -> usize {
-        a.ensure_authority().unwrap();
-        solid(a, r#"{"kind":"box","dx":10,"dy":10,"dz":10}"#);
-        a.scene.selected = vec![0];
-        a.history.authority.as_ref().unwrap().doc.undo_count()
-    }
+        /// The exact master summary of the document's one solid.
+        fn summary(a: &App) -> serde_json::Map<String, Value> {
+            let d = &a.history.authority.as_ref().unwrap().doc;
+            let id = d.object_ids()[0];
+            (*d.object(id).unwrap().master.as_ref().unwrap().summary).clone()
+        }
+        fn last(a: &App) -> String {
+            a.hud.cmd.transcript().last().cloned().unwrap_or_default()
+        }
+        fn drilled_box(a: &mut App) -> usize {
+            a.ensure_authority().unwrap();
+            solid(a, r#"{"kind":"box","dx":10,"dy":10,"dz":10}"#);
+            a.scene.selected = vec![0];
+            a.history.authority.as_ref().unwrap().doc.undo_count()
+        }
 
-    /// A through hole in a 10 box: 7 exact faces {PLANE:6, CYLINDER:1}, airtight,
-    /// volume 1000 - pi r^2 10, ONE Undo record.
-    #[test]
-    fn round_hole_through_is_one_cylinder_face() {
-        let mut a = app();
-        let undos = drilled_box(&mut a);
-        typed(&mut a, "RoundHole\nThrough=Yes\nRadius=1.5\n5,5,10\n\n");
-        assert_eq!(
-            last(&a),
-            "RoundHole: 1 hole drilled",
-            "{:?}",
-            a.hud.cmd.transcript()
-        );
-        let s = summary(&a);
-        assert_eq!(s["face_types"], json!({"PLANE": 6, "CYLINDER": 1}), "{s:?}");
-        assert_eq!(s["airtight"], true);
-        let want = 1000.0 - std::f64::consts::PI * 1.5 * 1.5 * 10.0;
-        assert!((s["volume"].as_f64().unwrap() - want).abs() < 1e-6, "{s:?}");
-        let d = &a.history.authority.as_ref().unwrap().doc;
-        assert_eq!(d.undo_count(), undos + 1);
-        typed(&mut a, "Undo\n");
-        assert_eq!(summary(&a)["face_types"], json!({"PLANE": 6}));
-    }
+        /// A through hole in a 10 box: 7 exact faces {PLANE:6, CYLINDER:1}, airtight,
+        /// volume 1000 - pi r^2 10, ONE Undo record.
+        #[test]
+        fn round_hole_through_is_one_cylinder_face() {
+            let mut a = app();
+            let undos = drilled_box(&mut a);
+            typed(&mut a, "RoundHole\nThrough=Yes\nRadius=1.5\n5,5,10\n\n");
+            assert_eq!(
+                last(&a),
+                "RoundHole: 1 hole drilled",
+                "{:?}",
+                a.hud.cmd.transcript()
+            );
+            let s = summary(&a);
+            assert_eq!(s["face_types"], json!({"PLANE": 6, "CYLINDER": 1}), "{s:?}");
+            assert_eq!(s["airtight"], true);
+            let want = 1000.0 - std::f64::consts::PI * 1.5 * 1.5 * 10.0;
+            assert!((s["volume"].as_f64().unwrap() - want).abs() < 1e-6, "{s:?}");
+            let d = &a.history.authority.as_ref().unwrap().doc;
+            assert_eq!(d.undo_count(), undos + 1);
+            typed(&mut a, "Undo\n");
+            assert_eq!(summary(&a)["face_types"], json!({"PLANE": 6}));
+        }
 
-    /// A blind hole with a 118 degree drill point: a CYLINDER wall and a CONE tip,
-    /// airtight, volume 1000 - (pi r^2 depth + pi r^2 h / 3).
-    #[test]
-    fn round_hole_blind_drill_point_is_cylinder_and_cone() {
-        let mut a = app();
-        drilled_box(&mut a);
-        // A point off the face: its foot on the nearest face (the top) is the centre.
-        typed(
-            &mut a,
-            "RoundHole\nDepth=4\nDrillPointAngle=118\n5,5,10.5\n\n",
-        );
-        let s = summary(&a);
-        assert_eq!(
-            s["face_types"],
-            json!({"PLANE": 6, "CYLINDER": 1, "CONE": 1}),
-            "{s:?}"
-        );
-        assert_eq!(s["airtight"], true);
-        let h = 1.0 / (59f64.to_radians()).tan();
-        let pi = std::f64::consts::PI;
-        let want = 1000.0 - (pi * 4.0 + pi * h / 3.0);
-        assert!((s["volume"].as_f64().unwrap() - want).abs() < 1e-6, "{s:?}");
-    }
+        /// A blind hole with a 118 degree drill point: a CYLINDER wall and a CONE tip,
+        /// airtight, volume 1000 - (pi r^2 depth + pi r^2 h / 3).
+        #[test]
+        fn round_hole_blind_drill_point_is_cylinder_and_cone() {
+            let mut a = app();
+            drilled_box(&mut a);
+            // A point off the face: its foot on the nearest face (the top) is the centre.
+            typed(
+                &mut a,
+                "RoundHole\nDepth=4\nDrillPointAngle=118\n5,5,10.5\n\n",
+            );
+            let s = summary(&a);
+            assert_eq!(
+                s["face_types"],
+                json!({"PLANE": 6, "CYLINDER": 1, "CONE": 1}),
+                "{s:?}"
+            );
+            assert_eq!(s["airtight"], true);
+            let h = 1.0 / (59f64.to_radians()).tan();
+            let pi = std::f64::consts::PI;
+            let want = 1000.0 - (pi * 4.0 + pi * h / 3.0);
+            assert!((s["volume"].as_f64().unwrap() - want).abs() < 1e-6, "{s:?}");
+        }
 
-    /// Several holes in one run are one Undo record each; the Undo option takes the last
-    /// one back and the run goes on; a miss is refused by name and changes nothing.
-    #[test]
-    fn round_hole_holes_are_separate_undos_and_undo_option_works() {
-        let mut a = app();
-        let undos = drilled_box(&mut a);
-        typed(&mut a, "RoundHole\nThrough\n3,3,10\n7,7,10\n");
-        let d = |a: &App| a.history.authority.as_ref().unwrap().doc.undo_count();
-        assert_eq!(d(&a), undos + 2);
-        assert_eq!(
-            summary(&a)["face_types"],
-            json!({"PLANE": 6, "CYLINDER": 2})
-        );
-        typed(&mut a, "Undo\n");
-        assert_eq!(
-            summary(&a)["face_types"],
-            json!({"PLANE": 6, "CYLINDER": 1})
-        );
-        typed(&mut a, "Direction=CPlaneNormal\n5,8,10\n\n");
-        assert_eq!(
-            summary(&a)["face_types"],
-            json!({"PLANE": 6, "CYLINDER": 2})
-        );
-        assert_eq!(last(&a), "RoundHole: 2 holes drilled");
-        a.scene.selected = vec![0];
-        typed(&mut a, "RoundHole\nThrough=No\nDirection=SrfNormal\n");
-        let before = summary(&a);
-        let n = d(&a);
-        // CPlaneNormal at the bottom face points out of the solid: refused.
-        typed(&mut a, "Direction=CPlaneNormal\n5,5,0\n");
-        assert!(a
-            .hud
-            .cmd
-            .transcript()
-            .iter()
-            .any(|l| l == "RoundHole: the hole direction points out of the solid at that face"));
-        assert_eq!((summary(&a), d(&a)), (before, n));
-        typed(&mut a, "\n");
-    }
+        /// Several holes in one run are one Undo record each; the Undo option takes the last
+        /// one back and the run goes on; a miss is refused by name and changes nothing.
+        #[test]
+        fn round_hole_holes_are_separate_undos_and_undo_option_works() {
+            let mut a = app();
+            let undos = drilled_box(&mut a);
+            typed(&mut a, "RoundHole\nThrough\n3,3,10\n7,7,10\n");
+            let d = |a: &App| a.history.authority.as_ref().unwrap().doc.undo_count();
+            assert_eq!(d(&a), undos + 2);
+            assert_eq!(
+                summary(&a)["face_types"],
+                json!({"PLANE": 6, "CYLINDER": 2})
+            );
+            typed(&mut a, "Undo\n");
+            assert_eq!(
+                summary(&a)["face_types"],
+                json!({"PLANE": 6, "CYLINDER": 1})
+            );
+            typed(&mut a, "Direction=CPlaneNormal\n5,8,10\n\n");
+            assert_eq!(
+                summary(&a)["face_types"],
+                json!({"PLANE": 6, "CYLINDER": 2})
+            );
+            assert_eq!(last(&a), "RoundHole: 2 holes drilled");
+            a.scene.selected = vec![0];
+            typed(&mut a, "RoundHole\nThrough=No\nDirection=SrfNormal\n");
+            let before = summary(&a);
+            let n = d(&a);
+            // CPlaneNormal at the bottom face points out of the solid: refused.
+            typed(&mut a, "Direction=CPlaneNormal\n5,5,0\n");
+            assert!(
+                a.hud
+                    .cmd
+                    .transcript()
+                    .iter()
+                    .any(|l| l
+                        == "RoundHole: the hole direction points out of the solid at that face")
+            );
+            assert_eq!((summary(&a), d(&a)), (before, n));
+            typed(&mut a, "\n");
+        }
 
-    /// Open surfaces are refused by name; Direction=Pick is not implemented yet.
-    #[test]
-    fn round_hole_refuses_non_solids_and_pick_by_name() {
-        let mut a = app();
-        drilled_box(&mut a);
-        typed(&mut a, "RoundHole\nDirection=Pick\n");
-        assert!(a
-            .hud
-            .cmd
-            .transcript()
-            .iter()
-            .any(|l| l == "RoundHole: Direction=Pick is not implemented yet"));
-        typed(&mut a, "\n");
-        typed(&mut a, "Line\n0,0,0\n1,0,0\n");
-        a.scene.selected = vec![1];
-        typed(&mut a, "RoundHole\n0,0,0\n");
-        assert!(
-            a.hud
+        /// Open surfaces are refused by name; Direction=Pick is not implemented yet.
+        #[test]
+        fn round_hole_refuses_non_solids_and_pick_by_name() {
+            let mut a = app();
+            drilled_box(&mut a);
+            typed(&mut a, "RoundHole\nDirection=Pick\n");
+            assert!(a
+                .hud
                 .cmd
                 .transcript()
                 .iter()
-                .any(|l| l.contains("only an exact solid can be drilled")),
-            "{:?}",
-            a.hud.cmd.transcript()
-        );
+                .any(|l| l == "RoundHole: Direction=Pick is not implemented yet"));
+            typed(&mut a, "\n");
+            typed(&mut a, "Line\n0,0,0\n1,0,0\n");
+            a.scene.selected = vec![1];
+            typed(&mut a, "RoundHole\n0,0,0\n");
+            assert!(
+                a.hud
+                    .cmd
+                    .transcript()
+                    .iter()
+                    .any(|l| l.contains("only an exact solid can be drilled")),
+                "{:?}",
+                a.hud.cmd.transcript()
+            );
+        }
     }
 }

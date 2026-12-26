@@ -265,8 +265,10 @@ const PREFLIGHTS: [(&str, &str); 0] = [];
 // c-rem-mcp: - the Python memory-bound suite (spike/test_memory_bound.py; its tests are
 // native/source_tools/tests/memory_bound.rs, run by the source-tools contracts).
 // c-rem-runtime: the geometry-core source closure runs the Rust `geometry-inventory`.
+// g54 (c-pyzero-a): - the three retired Python packaging coverage scripts
+// (test_release_automation/application_core/ui_core; linux_native_build.rs covers them).
 const REVIEWED_BASE_DISPATCH_SHA: &str =
-    "f10cd0151ed89bbab99d67bd17ffca901494747a5d87e95e31cb8a266df768fa";
+    "8ba8b019841552e62da66da2160ae07b10ab9e0f2f1f8ae6f5e44e2f782b3824";
 // The mirror host suites run under the installed snapshot SDK (the only host the mirror
 // admits): its install, the disposable app copy with its SDK-qualified observer, the adapter
 // qualification under that SDK and the hook-mutation SDK options are additions; the four
@@ -394,9 +396,9 @@ const REVIEWED_BASE_DISPATCH_SHA: &str =
 // #1237: - spike/test_native_fillet.py (its adapter is retired; command_core/tests/fillet.rs).
 // g46: pin covers both reviewed removals above (pyret-b and #1237).
 // A8: + the native GUI gate group (mouse-qa tests/build, host release build, scenario).
-// g49/g51/g53 (c-rem-mcp + c-rem-runtime): pinned with the base (see REVIEWED_BASE_DISPATCH_SHA).
+// g49/g51/g53/g54 (c-rem-mcp, c-rem-runtime, c-pyzero-a): pinned with the base (see REVIEWED_BASE_DISPATCH_SHA).
 const REVIEWED_DISPATCH_SHA: &str =
-    "f10cd0151ed89bbab99d67bd17ffca901494747a5d87e95e31cb8a266df768fa";
+    "8ba8b019841552e62da66da2160ae07b10ab9e0f2f1f8ae6f5e44e2f782b3824";
 // g45 #1320: geometry-core release cargo suites carry NARWHAL_OCCT_SOURCE_DIR/LIB_DIR.
 // g32-rect: + Rectangle (#415/#320) Blender host suite with EdgeMidpoint/AroundCurve native.
 // g32-prupd: + native Line UI-state suite (#620/#219).

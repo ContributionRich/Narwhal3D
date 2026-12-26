@@ -90,8 +90,9 @@ fn eval(s: &SingleSpanCurve, t: f64) -> P3 {
     let n = h.len();
     for r in 1..n {
         for i in 0..n - r {
-            for k in 0..4 {
-                h[i][k] = (1.0 - t) * h[i][k] + t * h[i + 1][k];
+            let next = h[i + 1];
+            for (v, w) in h[i].iter_mut().zip(next) {
+                *v = (1.0 - t) * *v + t * w;
             }
         }
     }

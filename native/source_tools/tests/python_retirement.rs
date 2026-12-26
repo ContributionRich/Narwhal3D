@@ -832,9 +832,22 @@ fn host_removed_needs_the_removal_record_an_issue_and_a_native_replacement() {
 #[test]
 fn a_removed_test_that_still_exists_or_an_unlisted_missing_test_is_red() {
     let base = ledger();
-    let removed = base["host_removal"]["removed_tests"][0]
-        .as_str()
+    // The first removed test an entry cites as evidence (some are recorded only because
+    // their feature was deleted, and no entry cites them).
+    let cited = |t: &str| {
+        base["entries"].as_array().unwrap().iter().any(|e| {
+            e["evidence"]["tests"]
+                .as_array()
+                .is_some_and(|ts| ts.iter().any(|x| x == t))
+        })
+    };
+    let removed = base["host_removal"]["removed_tests"]
+        .as_array()
         .unwrap()
+        .iter()
+        .filter_map(|t| t.as_str())
+        .find(|t| cited(t))
+        .expect("a removed test cited as evidence")
         .to_string();
     let read = tree(BTreeMap::from([(removed.clone(), Some(String::new()))]));
     let problems = evaluate(&base, &read, &adapters());
