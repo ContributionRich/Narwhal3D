@@ -2115,6 +2115,7 @@
       "native/host_document/tests/masters.rs",
       "native/host_document/tests/occt_masters.rs",
       "native/host_document/tests/orientation.rs",
+      "native/host_document/tests/producer_roundtrip.rs",
       "native/host_document/tests/roundtrip.rs",
       "native/host_document/tests/settings.rs",
       "native/host_document/tests/structures.rs",
