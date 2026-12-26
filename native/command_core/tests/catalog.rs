@@ -362,6 +362,7 @@ fn native_is_claimed_only_for_implemented_commands_with_the_adapter_enabled() {
     with_unwired.register(Provider::Commands, "Slab");
     with_unwired.register(Provider::Commands, "BlendSrf");
     with_unwired.register(Provider::Commands, "MatchSrf");
+    with_unwired.register(Provider::Commands, "WireCut");
     let mut got = native(&with_unwired);
     got.sort_by_key(|(_, id)| *id as u32);
     // Reserved numbers leave gaps (README "Reserved ABI numbers"), so scan a bounded range.
@@ -408,6 +409,7 @@ fn native_is_claimed_only_for_implemented_commands_with_the_adapter_enabled() {
     all_catalog.register(Provider::Commands, "Slab");
     all_catalog.register(Provider::Commands, "BlendSrf");
     all_catalog.register(Provider::Commands, "MatchSrf");
+    all_catalog.register(Provider::Commands, "WireCut");
     let mut all = native(&all_catalog);
     all.sort_by_key(|(_, id)| *id as u32);
     assert_eq!(all, want);

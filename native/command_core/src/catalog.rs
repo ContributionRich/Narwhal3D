@@ -392,6 +392,7 @@ pub const HOST_GATED: &[(Provider, &str, CommandId)] = &[
     (Provider::Commands, "slab", CommandId::Slab),
     (Provider::Commands, "blendsrf", CommandId::BlendSrf),
     (Provider::Commands, "matchsrf", CommandId::MatchSrf),
+    (Provider::Commands, "wirecut", CommandId::WireCut),
 ];
 
 /// Commands the native host starts BY NAME: the measured app registry has no row for

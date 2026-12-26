@@ -20,7 +20,11 @@ use narwhal_command_core::surface_cmds::{self as sc, SurfaceRequest};
 const PIECE_FORMAT: u32 = 4;
 
 /// The exact solid and colour of the object `name`.
-fn solid_named(doc: &Document, cmd: &str, name: &str) -> Result<(Source, [u8; 4]), String> {
+pub(super) fn solid_named(
+    doc: &Document,
+    cmd: &str,
+    name: &str,
+) -> Result<(Source, [u8; 4]), String> {
     match doc.objects.iter().find(|o| o.id_string() == name) {
         Some(o) => match &o.geometry {
             Geometry::Solid(s) => Ok((s.clone(), o.color)),
@@ -98,7 +102,7 @@ pub(super) fn pieces_of(_: &[u8]) -> Result<Vec<Vec<u8>>, String> {
 }
 
 /// Asserts `bytes` is one closed solid (OCCT valid and airtight).
-fn closed(cmd: &str, what: &str, bytes: &[u8]) -> Result<f64, String> {
+pub(super) fn closed(cmd: &str, what: &str, bytes: &[u8]) -> Result<f64, String> {
     let i = crate::exact::inspect_brep(bytes)?;
     if i.valid == 0 || i.airtight == 0 {
         return Err(format!(
@@ -111,7 +115,7 @@ fn closed(cmd: &str, what: &str, bytes: &[u8]) -> Result<f64, String> {
 
 /// The exact solids of one Boolean result: the result itself (its recipe tree kept) when
 /// it is one solid, else each solid as its exact master. Each piece is asserted closed.
-fn separated(cmd: &str, result: Source) -> Result<Vec<Source>, String> {
+pub(super) fn separated(cmd: &str, result: Source) -> Result<Vec<Source>, String> {
     let bytes = crate::exact::brep_bytes(&result)?;
     let pieces = pieces_of(&bytes)?;
     for p in &pieces {
@@ -216,9 +220,9 @@ extern "C" {
 }
 
 /// geometry_core `make_volume_v1` over the shapes `parts` (BinTools each): the compound
-/// of the closed solids they enclose, or why there is none.
+/// of the closed solids they enclose; `None` when geometry_core finds no clean closed solids.
 #[cfg(feature = "exact")]
-fn make_volume(parts: &[Vec<u8>]) -> Result<Vec<u8>, String> {
+pub(super) fn make_volume(parts: &[Vec<u8>]) -> Result<Option<Vec<u8>>, String> {
     crate::exact::count_measure();
     let mut input = Vec::new();
     for p in parts {
@@ -232,13 +236,13 @@ fn make_volume(parts: &[Vec<u8>]) -> Result<Vec<u8>, String> {
         narwhal_geometry_core_make_volume_v1(compound.as_ptr(), compound.len(), PIECE_FORMAT, o, c)
     };
     if call(std::ptr::null_mut(), 0) == -7 {
-        return Err("the selected objects enclose no volume -- nothing changed".into());
+        return Ok(None);
     }
-    two_pass("CreateSolid", call)
+    two_pass("the enclosed solids", call).map(Some)
 }
 
 #[cfg(not(feature = "exact"))]
-fn make_volume(_: &[Vec<u8>]) -> Result<Vec<u8>, String> {
+pub(super) fn make_volume(_: &[Vec<u8>]) -> Result<Option<Vec<u8>>, String> {
     Err("needs the exact (OCCT) build of the native host".into())
 }
 
@@ -258,7 +262,10 @@ pub(super) fn create_solid_built(doc: &Document, r: &SurfaceRequest) -> Result<B
     if parts.is_empty() {
         return Err(format!("{CMD}: nothing selected -- nothing changed"));
     }
-    let solids = pieces_of(&make_volume(&parts).map_err(|e| format!("{CMD}: {e}"))?)?;
+    let solids = match make_volume(&parts).map_err(|e| format!("{CMD}: {e}"))? {
+        Some(cells) => pieces_of(&cells)?,
+        None => Vec::new(),
+    };
     if solids.is_empty() {
         return Err(format!(
             "{CMD}: the selected objects enclose no volume -- nothing changed"

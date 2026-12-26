@@ -42,6 +42,10 @@ pub const SURFACE_FLIP: u32 = 512;
 pub const SURFACE_COPY: u32 = 1024;
 /// ClosestPt CreateLine=Yes (OURS default No): a line from the picked point to the result.
 pub const SURFACE_CREATE_LINE: u32 = 2048;
+/// WireCut: no depth was given, the cut passes through the whole solid.
+pub const SURFACE_CUT_THROUGH: u32 = 4096;
+/// WireCut KeepAll=Yes: every piece stays; without it `picks[0]` is on the part to cut away.
+pub const SURFACE_KEEP_ALL: u32 = 8192;
 
 /// MEASURED `OffsetSrfCmd.FLIP_PROMPT`.
 pub const FLIP_PROMPT: &str = "Select object to flip direction. Press Enter when done:";
@@ -57,9 +61,11 @@ pub const FACE_PICK: &str = "\u{1}face ";
 /// The host's edge pick at the MoveEdge edge prompts: this prefix, the solid's name, a space
 /// and the 1-based edge id (MEASURED `MoveEdgeCmd.pick_edge`).
 pub const EDGE_PICK: &str = "\u{1}edge ";
+/// WireCut KeepAll=No: a viewport click here is a point on the solid's surface.
+pub const CUT_AWAY_PROMPT: &str = "Select part to cut away";
 
 /// Every surface command this module runs, in the brief's order.
-pub const COMMANDS: [CommandId; 26] = [
+pub const COMMANDS: [CommandId; 27] = [
     CommandId::PlanarSrf,
     CommandId::EdgeSrf,
     CommandId::Cap,
@@ -86,6 +92,7 @@ pub const COMMANDS: [CommandId; 26] = [
     CommandId::Slab,
     CommandId::BlendSrf,
     CommandId::MatchSrf,
+    CommandId::WireCut,
 ];
 
 pub fn is_surface(c: CommandId) -> bool {
@@ -136,7 +143,11 @@ impl SurfaceRequest {
         out.extend(self.point);
         if matches!(
             self.command,
-            CommandId::SrfPt | CommandId::MoveFace | CommandId::MoveEdge | CommandId::OrientOnSrf
+            CommandId::SrfPt
+                | CommandId::MoveFace
+                | CommandId::MoveEdge
+                | CommandId::OrientOnSrf
+                | CommandId::WireCut
         ) {
             out.extend(&self.picks);
         }
@@ -175,6 +186,7 @@ pub fn effect_kind(c: CommandId) -> EffectKind {
         CommandId::Slab => EffectKind::CreateSlab,
         CommandId::BlendSrf => EffectKind::BlendSrf,
         CommandId::MatchSrf => EffectKind::MatchSrf,
+        CommandId::WireCut => EffectKind::WireCut,
         _ => EffectKind::OffsetSrf,
     }
 }
@@ -598,6 +610,21 @@ pub fn descriptor(c: CommandId) -> Arc<Descriptor> {
                     mode("IsocurveDirection"),
                 ],
             ),
+            // #1382 (OURS: KeepAll and DeleteInput default to Yes, as BooleanSplit). The
+            // curve and the solids are told apart, so nothing is taken from a preselection.
+            Arc::new(Descriptor {
+                preselect_names: 0,
+                ..(*build(
+                    "WireCut",
+                    &[
+                        ("Select cutting curve:", Objects),
+                        ("Select solids to cut:", ObjectsMulti),
+                        ("Cut depth. Press Enter to cut through:", DistanceOrPoint),
+                    ],
+                    vec![toggle("KeepAll", true), toggle("DeleteInput", true)],
+                ))
+                .clone()
+            }),
         ]
     });
     let i = COMMANDS.iter().position(|x| *x == c).unwrap_or(0);
@@ -899,6 +926,45 @@ pub fn payload(
                 return Err("Pull: select one surface or polysurface to pull to".into());
             }
         }
+        CommandId::WireCut => {
+            // `sections` = the cutting curve, `names` = the solids.
+            let curve = std::mem::take(&mut r.names);
+            r.names = names_at(protocol, 1)
+                .into_iter()
+                .filter(|n| !curve.contains(n))
+                .collect();
+            r.sections = curve;
+            if r.sections.len() != 1 {
+                return Err(format!("{name}: select one cutting curve"));
+            }
+            if r.names.is_empty() {
+                return Err(format!(
+                    "{name}: no solid to cut was selected -- nothing changed"
+                ));
+            }
+            match protocol.args.get(2) {
+                Some(Arg::Number(d)) if d.is_finite() && *d != 0.0 => r.distance = *d,
+                Some(Arg::Number(_)) => {
+                    return Err(format!("{name}: the cut depth must be a nonzero number"))
+                }
+                Some(Arg::Point(p)) => r.point = Some(*p),
+                _ => r.flags |= SURFACE_CUT_THROUGH,
+            }
+            if on(protocol, "KeepAll") {
+                r.flags |= SURFACE_KEEP_ALL;
+            } else {
+                if r.names.len() != 1 {
+                    return Err(format!(
+                        "{name}: KeepAll=No with several solids is not implemented yet -- \
+                         nothing changed"
+                    ));
+                }
+                let Some(Arg::Point(p)) = protocol.args.get(3) else {
+                    return Err(format!("{name}: select the part to cut away"));
+                };
+                r.picks = vec![*p];
+            }
+        }
         CommandId::BooleanSplit => {
             r.sections = names_at(protocol, 1);
             if r.sections.is_empty() {
@@ -988,6 +1054,7 @@ pub fn applied_message(r: &SurfaceRequest, text: &str) -> Option<String> {
         CommandId::MatchSrf => format!("Matched {text}"),
         CommandId::Cap => format!("Capped: {text}"),
         CommandId::BooleanSplit => format!("Split into {text}"),
+        CommandId::WireCut => format!("Cut into {text}"),
         CommandId::CreateSolid => format!("Created solid {text}"),
         CommandId::OrientOnSrf => format!("Oriented on surface: {text}"),
         CommandId::Pull => format!("Pulled to {text}"),
@@ -1268,6 +1335,52 @@ impl SurfaceState {
             return Ok(protocol.advance_arg(Arg::Text(String::new())));
         }
         Ok(protocol.feed_text(line, ctx))
+    }
+
+    /// WireCut (#1382): Enter at the depth cuts through; KeepAll=No adds the pick of the part
+    /// to cut away, and turning KeepAll back on there runs the command without it.
+    pub fn feed_wire_cut(
+        &mut self,
+        protocol: &mut Protocol,
+        input: Input<'_>,
+        ctx: &Context<'_>,
+    ) -> Result<Step, Error> {
+        const NAME: &str = "WireCut";
+        fn set_steps(protocol: &mut Protocol) {
+            let tail = if on(protocol, "KeepAll") {
+                Vec::new()
+            } else {
+                vec![(format!("{CUT_AWAY_PROMPT}:"), StepKind::Point)]
+            };
+            protocol.replace_steps_from(3, tail);
+        }
+        // A remembered KeepAll=No is in force from the first input.
+        set_steps(protocol);
+        let line = match input {
+            Input::Cancel => return Ok(Step::finish(Some(format!("{NAME} cancelled")))),
+            Input::Point(p) => return protocol.feed_point(p).ok_or(Error::Unsupported),
+            Input::CurvePoint(..) => return Err(Error::Malformed),
+            Input::Enter => "",
+            Input::Text(t) | Input::TextWithCursor(t, _) => t,
+        };
+        if strip(line).is_empty() && !protocol.has_pending_option() {
+            match protocol.step_index {
+                2 => return Ok(protocol.advance_arg(Arg::Text(String::new()))),
+                3 => {
+                    return Ok(Step::stay(Some(format!(
+                        "{NAME}: select the part to cut away"
+                    ))))
+                }
+                _ => {}
+            }
+        }
+        let at_part = protocol.step_index == 3;
+        let step = protocol.feed_text(line, ctx);
+        if at_part && on(protocol, "KeepAll") {
+            return Ok(protocol.advance_arg(Arg::Text(String::new())));
+        }
+        set_steps(protocol);
+        Ok(step)
     }
 
     /// MEASURED `ShellCmd._feed` / `pick_face` / `on_option_set`.

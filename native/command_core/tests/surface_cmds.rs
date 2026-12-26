@@ -721,3 +721,80 @@ fn blendsrf_and_matchsrf_collect_two_edges() {
         assert!(msg.contains("not implemented yet"), "{id:?} {mode}: {msg}");
     }
 }
+
+/// #1382 (OURS defaults KeepAll=Yes, DeleteInput=Yes): WireCut takes one curve, the solids and
+/// a depth (typed, picked, or Enter to cut through); KeepAll=No asks for the part to cut away.
+#[test]
+fn wirecut_collects_the_curve_the_solids_and_the_depth() {
+    let start = [
+        Input::Text("c1"),
+        Input::Text("s1"),
+        Input::Text("s2"),
+        Input::Enter,
+    ];
+    let with = |more: &[Input<'static>]| {
+        let mut all = start.to_vec();
+        all.extend_from_slice(more);
+        run(CommandId::WireCut, &all)
+    };
+    let (p, r, _) = with(&[Input::Enter]);
+    assert!(p[0].starts_with("Select cutting curve"), "{p:?}");
+    assert!(p[1].starts_with("Select solids to cut"), "{p:?}");
+    assert!(p[4].starts_with("Cut depth"), "{p:?}");
+    let r = r.unwrap();
+    assert_eq!(r.kind(), narwhal_command_core::engine::EffectKind::WireCut);
+    assert_eq!(r.sections, ["c1"]);
+    assert_eq!(r.names, ["s1", "s2"]);
+    assert_eq!(
+        r.flags,
+        sc::SURFACE_CUT_THROUGH | sc::SURFACE_KEEP_ALL | sc::SURFACE_DELETE_INPUT
+    );
+    // A typed and a picked depth are not a cut through.
+    let r = with(&[Input::Text("DeleteInput=No"), Input::Text("-3")])
+        .1
+        .unwrap();
+    assert_eq!(
+        (r.distance, r.point, r.flags),
+        (-3.0, None, sc::SURFACE_KEEP_ALL)
+    );
+    let r = with(&[Input::Point([1.0, 2.0, 3.0])]).1.unwrap();
+    assert_eq!(
+        (r.distance, r.point, r.flag(sc::SURFACE_CUT_THROUGH)),
+        (0.0, Some([1.0, 2.0, 3.0]), false)
+    );
+    let (_, r, m) = with(&[Input::Text("0")]);
+    assert!(r.is_none() && m.contains("nonzero"), "{m}");
+    // KeepAll=No cuts one part away from one solid.
+    let (_, r, m) = with(&[
+        Input::Text("KeepAll=No"),
+        Input::Enter,
+        Input::Point([0.0; 3]),
+    ]);
+    assert!(r.is_none() && m.contains("not implemented yet"), "{m}");
+    let one = [Input::Text("c1"), Input::Text("s1"), Input::Enter];
+    let one = |more: &[Input<'static>]| {
+        let mut all = one.to_vec();
+        all.extend_from_slice(more);
+        run(CommandId::WireCut, &all)
+    };
+    let (p, r, _) = one(&[
+        Input::Text("KeepAll=No"),
+        Input::Enter,
+        Input::Enter,
+        Input::Point([4.0, 5.0, 6.0]),
+    ]);
+    assert!(p.last().unwrap().starts_with(sc::CUT_AWAY_PROMPT), "{p:?}");
+    let r = r.unwrap();
+    assert!(!r.flag(sc::SURFACE_KEEP_ALL) && r.flag(sc::SURFACE_CUT_THROUGH));
+    assert_eq!(r.picks, [[4.0, 5.0, 6.0]]);
+    // KeepAll turned back on at the pick needs no pick.
+    let r = one(&[
+        Input::Text("KeepAll=No"),
+        Input::Text("2"),
+        Input::Text("KeepAll=Yes"),
+    ])
+    .1
+    .unwrap();
+    assert!(r.flag(sc::SURFACE_KEEP_ALL) && r.picks.is_empty());
+    assert_eq!(r.distance, 2.0);
+}

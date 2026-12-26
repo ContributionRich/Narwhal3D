@@ -133,6 +133,7 @@ mod viewmenu;
 mod viewnav;
 mod viewtabs;
 mod welcome;
+mod wire_cut;
 pub use welcome::{welcome_handover, WelcomeChannel, NO_WELCOME_ENV, READY_MARKER, WELCOME_ENTRY};
 
 /// Where copied text goes. The window uses the system clipboard when it can.
@@ -7722,6 +7723,7 @@ impl App {
                 }
             },
             Click::Viewport if self.picking_move_part().is_some() => self.move_part_click(x, y),
+            Click::Viewport if self.picking_cut_part() => self.cut_part_click(x, y),
             Click::Viewport if self.picking_edges() => match self.edge_at(x, y) {
                 Some((name, edge)) => {
                     // command_core's bevel edge pick: [edge id, BEVEL_OP_ADD, 0] with the
