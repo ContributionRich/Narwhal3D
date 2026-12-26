@@ -239,7 +239,19 @@ impl App {
             };
             return self.exc_end(format!("{name}: {why}"), false);
         }
-        let work = move || face_edit_made(kind, inputs, keep, limit, skipped);
+        self.face_edit_spawn(kind, move || {
+            face_edit_made(kind, inputs, keep, limit, skipped)
+        })
+    }
+
+    /// Runs a face command's OCCT `work` on the exact worker in a live session (the
+    /// command running until [`App::face_edit_publish`]), else inline.
+    pub(super) fn face_edit_spawn(
+        &mut self,
+        kind: Kind,
+        work: impl FnOnce() -> Result<FaceEditMade, String> + Send + 'static,
+    ) -> Changed {
+        let name = kind.name();
         if self.host_job_allowed() {
             let job =
                 Box::new(move || work().map(|m| super::boolean_bg::Outcome::FaceEdit(Box::new(m))));
@@ -284,9 +296,9 @@ impl App {
                 add.push(a.doc.place_prepared(p, layer_of(id)).map_err(err)?);
             }
             for (id, g) in m.curves {
-                // DupFaceBorder honours OutputLayer; UntrimAll's kept trims stay with
-                // their surface.
-                let layer = if name == "DupFaceBorder" && !input_layer {
+                // DupFaceBorder honours OutputLayer, Silhouette curves go to the current
+                // layer (OURS); kept trims stay with their surface.
+                let layer = if (name == "DupFaceBorder" && !input_layer) || name == "Silhouette" {
                     current
                 } else {
                     layer_of(id)
@@ -322,12 +334,270 @@ impl App {
     }
 }
 
+const OP_UNTRIM_LOOP: u32 = 5;
+const OP_LOOP_EDGES: u32 = 6;
+
+/// Untrim (#1439) and Silhouette (#1433), NEW in the native host:
+///
+/// * Untrim: the loop of one picked trim edge removed from its surface -- a hole closes,
+///   an outer trim gives way to the surface's natural bounds (a plane: the face's own UV
+///   rectangle) with the holes kept. The surface is the source's own, never refit.
+///   `KeepTrimObjects=Yes` also keeps the removed loop as one exact curve.
+/// * Silhouette: the exact outline curves of surfaces and polysurfaces for the active
+///   PARALLEL view (geometry_core `silhouette_v1`: cylinder rulings, cone generators,
+///   sphere great circles, an on-axis torus's two circles, cut to each face, and the edges
+///   where a face toward the camera meets one that is not), on the current layer.
+///
+/// OURS (reported): Untrim on a polysurface face, Untrim `All=Yes`, Silhouette
+/// `InternalEdges=Yes`, perspective views and outlines that are no analytic curve (a torus
+/// seen off its axis, freeform faces) say "not implemented yet"; meshes are refused.
+impl App {
+    pub(super) fn untrim_input(&mut self, text: &str) -> Changed {
+        let Some(r) = self.exc.as_mut() else {
+            return Changed::default();
+        };
+        if text.is_empty() {
+            return self.exc_end("Untrim cancelled".into(), false);
+        }
+        let (opt, val) = match text.split_once('=') {
+            Some((o, v)) => (o.trim().to_string(), Some(v.trim().to_lowercase())),
+            None => (text.to_string(), None),
+        };
+        if opt.eq_ignore_ascii_case("KeepTrimObjects") {
+            r.keep_trims = match val.as_deref() {
+                Some("yes") => true,
+                Some("no") => false,
+                _ => !r.keep_trims,
+            };
+        } else if opt.eq_ignore_ascii_case("All") {
+            if val.as_deref() != Some("no") {
+                return self.exc_say(
+                    "Untrim: All=Yes (every trim of that kind at once) is not implemented yet; \
+                     use UntrimAll or UntrimHoles"
+                        .into(),
+                );
+            }
+        } else {
+            return self.exc_say(format!(
+                "Untrim: {text} -- typed edges are not implemented yet; pick the trim edge"
+            ));
+        }
+        self.sync();
+        quiet()
+    }
+
+    /// Untrim: edge `edge` (0-based OCCT edge order) of object `id` picked.
+    pub(super) fn untrim_pick(&mut self, id: hd::Id, edge: u32) -> Changed {
+        let Some(keep) = self.exc.as_ref().map(|r| r.keep_trims) else {
+            return Changed::default();
+        };
+        let label = self.label_of(id);
+        let Some(a) = self.history.authority.as_ref() else {
+            return self.exc_end(
+                "Untrim: no document: edits need the native document".into(),
+                false,
+            );
+        };
+        let Some(master) = a.doc.object(id).and_then(|o| o.master.as_ref()) else {
+            return self.exc_say(format!(
+                "Untrim: {label} is not a surface with an exact master -- pick another edge"
+            ));
+        };
+        if face_count(master) != 1 {
+            return self.exc_say(format!(
+                "Untrim: {label} is a polysurface; untrimming one of its faces is not \
+                 implemented yet -- pick an edge of a single surface"
+            ));
+        }
+        let (bytes, format) = match a.doc.master_source(id, "Untrim") {
+            Ok(s) => s,
+            Err(e) => return self.exc_say(format!("Untrim: {label}: {}", e.message())),
+        };
+        self.face_edit_spawn(Kind::Untrim, move || {
+            untrim_made(id, label, &bytes, format, edge, keep)
+        })
+    }
+
+    /// Silhouette: preselected objects run at once.
+    pub(super) fn silhouette_start(&mut self, mut r: Running) -> Changed {
+        r.set = self.selected_ids();
+        let ready = !r.set.is_empty();
+        self.exc = Some(r);
+        if ready {
+            return self.silhouette_run();
+        }
+        self.sync();
+        quiet()
+    }
+
+    pub(super) fn silhouette_input(&mut self, text: &str) -> Changed {
+        if text.is_empty() {
+            let ids = self.selected_ids();
+            if ids.is_empty() {
+                return self.exc_end("Silhouette cancelled".into(), false);
+            }
+            self.exc.as_mut().expect("running").set = ids;
+            return self.silhouette_run();
+        }
+        let (opt, val) = match text.split_once('=') {
+            Some((o, v)) => (o.trim().to_string(), Some(v.trim().to_lowercase())),
+            None => (text.to_string(), None),
+        };
+        if opt.eq_ignore_ascii_case("InternalEdges") {
+            if val.as_deref() != Some("no") {
+                return self.exc_say(
+                    "Silhouette: InternalEdges=Yes is not implemented yet; use DupEdge for the \
+                     edges"
+                        .into(),
+                );
+            }
+            self.sync();
+            return quiet();
+        }
+        self.exc_say(format!("Silhouette: unknown option {text}"))
+    }
+
+    /// The view direction (camera to target) of the active view; perspective is refused.
+    fn silhouette_direction(&self) -> Result<[f64; 3], String> {
+        let v = (self.scene.views.get(self.scene.active)).ok_or("there is no active view")?;
+        if !v.camera.parallel {
+            return Err(
+                "a perspective view is not implemented yet -- use a parallel view \
+                        (Top, Front, Right or a parallel projection)"
+                    .into(),
+            );
+        }
+        Ok(crate::camera::rotate(v.camera.rotation, [0.0, 0.0, -1.0]))
+    }
+
+    fn silhouette_run(&mut self) -> Changed {
+        let direction = match self.silhouette_direction() {
+            Ok(d) => d,
+            Err(e) => return self.exc_end(format!("Silhouette: {e}"), false),
+        };
+        let set = self.exc.as_ref().map(|r| r.set.clone()).unwrap_or_default();
+        let Some(a) = self.history.authority.as_ref() else {
+            return self.exc_end(
+                "Silhouette: no document: edits need the native document".into(),
+                false,
+            );
+        };
+        let mut inputs = Vec::new();
+        let mut notes = Vec::new();
+        for id in set {
+            let label = self.label_of(id);
+            match self.geometry_of(id) {
+                Some(Geometry::Mesh { .. }) => {
+                    notes.push(format!("{label} (meshes are not implemented yet)"));
+                    continue;
+                }
+                Some(Geometry::Curve(_) | Geometry::Point(_)) | None => {
+                    notes.push(format!("{label} (not a surface or polysurface)"));
+                    continue;
+                }
+                _ => {}
+            }
+            match a.doc.master_source(id, "Silhouette") {
+                Ok((bytes, format)) => inputs.push((id, label, bytes, format)),
+                Err(e) => notes.push(format!("{label} ({})", e.message())),
+            }
+        }
+        if inputs.is_empty() {
+            let why = if notes.is_empty() {
+                "nothing selected".to_string()
+            } else {
+                format!("nothing to do: skipped {}", notes.join(", "))
+            };
+            return self.exc_end(format!("Silhouette: {why}"), false);
+        }
+        self.face_edit_spawn(Kind::Silhouette, move || {
+            silhouette_made(inputs, direction, notes)
+        })
+    }
+}
+
+fn untrim_made(
+    id: hd::Id,
+    label: String,
+    bytes: &[u8],
+    format: u32,
+    edge: u32,
+    keep: bool,
+) -> Result<FaceEditMade, String> {
+    let err = |e: hd::Error| e.message().to_string();
+    let face =
+        hd::Document::face_edited(bytes, OP_UNTRIM_LOOP, &[edge], 0.0, format).map_err(err)?;
+    let (p, _) = prepared(face)?;
+    let mut curves = Vec::new();
+    if keep {
+        let lp =
+            hd::Document::face_edited(bytes, OP_LOOP_EDGES, &[edge], 0.0, format).map_err(err)?;
+        curves = joined_curves(&lp)?.into_iter().map(|c| (id, c)).collect();
+    }
+    let report = if keep {
+        format!(
+            "Untrim: removed a trim from {label}, kept it as {} curve(s)",
+            curves.len()
+        )
+    } else {
+        format!("Untrim: removed a trim from {label}")
+    };
+    Ok(FaceEditMade {
+        replace: vec![(id, p)],
+        delete: Vec::new(),
+        add: Vec::new(),
+        curves,
+        report,
+    })
+}
+
+type SilhouetteIn = (hd::Id, String, Arc<[u8]>, u32);
+
+fn silhouette_made(
+    inputs: Vec<SilhouetteIn>,
+    direction: [f64; 3],
+    mut notes: Vec<String>,
+) -> Result<FaceEditMade, String> {
+    let mut curves = Vec::new();
+    for (id, label, bytes, format) in inputs {
+        match hd::Document::silhouette_of(&bytes, direction, format)
+            .map_err(|e| e.message().to_string())
+            .and_then(|c| joined_curves(&c))
+        {
+            Ok(cs) => curves.extend(cs.into_iter().map(|c| (id, c))),
+            Err(e) => notes.push(format!("{label}: {e}")),
+        }
+    }
+    let tail = if notes.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", notes.join("; "))
+    };
+    let report = if curves.is_empty() {
+        format!("Silhouette: no silhouette curves{tail}")
+    } else {
+        format!("Silhouette: created {} curve(s){tail}", curves.len())
+    };
+    Ok(FaceEditMade {
+        replace: Vec::new(),
+        delete: Vec::new(),
+        add: Vec::new(),
+        curves,
+        report,
+    })
+}
 /// The picked faces' border loops of the master `bytes` as exact curve archives: each loop
 /// joined end to end into one curve where the edges join.
 fn border_curves(bytes: &[u8], faces: &[u32], format: u32) -> Result<Vec<Arc<[u8]>>, String> {
     let err = |e: hd::Error| e.message().to_string();
     let compound = hd::Document::face_edited(bytes, OP_BORDER, faces, 0.0, format).map_err(err)?;
-    let curves: Vec<NurbsCurve> = crate::exact::edge_curves_of(&compound)?;
+    joined_curves(&compound)
+}
+
+/// The edges of the BinTools compound `compound` as exact curve archives, each chain joined
+/// end to end into one curve where the edges join.
+fn joined_curves(compound: &[u8]) -> Result<Vec<Arc<[u8]>>, String> {
+    let curves: Vec<NurbsCurve> = crate::exact::edge_curves_of(compound)?;
     let tol = crate::commands::DOCUMENT_TOLERANCE;
     let mut out = Vec::new();
     for chain in super::effects_curves::chains(&curves, tol)? {
@@ -795,6 +1065,178 @@ mod tests {
         assert_eq!(run(true), run(false));
     }
 
+    /// The edges (0-based) of `id` that Untrim takes, by trying each in a fresh app.
+    fn untrimmable(kind: u32) -> Vec<u32> {
+        (0..8)
+            .filter(|&e| {
+                let (mut a, id) = with_fixture(kind, false);
+                typed(&mut a, "Untrim\n");
+                a.untrim_pick(id, e);
+                last(&a).starts_with("Untrim: removed a trim")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn untrim_closes_the_picked_hole_in_one_undo_and_refuses_natural_edges() {
+        let ok = untrimmable(1);
+        assert_eq!(
+            ok.len(),
+            1,
+            "only the hole edge of the holed square: {ok:?}"
+        );
+        for keep in [false, true] {
+            let (mut a, id) = with_fixture(1, false);
+            let undos = doc(&a).undo_count();
+            typed(&mut a, "Untrim\n");
+            assert_eq!(
+                a.prompt(),
+                "Select edge to untrim ( KeepTrimObjects=No All=No ):"
+            );
+            if keep {
+                typed(&mut a, "KeepTrimObjects=Yes\n");
+                assert!(a.prompt().contains("KeepTrimObjects=Yes"), "{}", a.prompt());
+            }
+            a.untrim_pick(id, ok[0]);
+            assert!(
+                last(&a).starts_with("Untrim: removed a trim from"),
+                "{}",
+                last(&a)
+            );
+            assert_eq!(doc(&a).undo_count(), undos + 1, "one Undo record");
+            let s = summary(&a, id);
+            assert_eq!(s["face_types"], json!({"PLANE": 1}));
+            assert_eq!(s["bounds"], json!([-2.0, -2.0, 0.0, 2.0, 2.0, 0.0]));
+            let c = curves(&a);
+            assert_eq!(c.len(), usize::from(keep));
+            if keep {
+                assert!(c[0].rational && c[0].order == 3 && closed(&c[0]));
+                let p = eval(&c[0], 0.3);
+                assert!((p[0].hypot(p[1]) - 1.0).abs() < 1e-9, "the r=1 hole: {p:?}");
+            }
+            typed(&mut a, "Undo\n");
+            assert_eq!(doc(&a).undo_count(), undos);
+        }
+        // A natural edge: refused by name, nothing recorded.
+        let (mut a, id) = with_fixture(1, false);
+        let undos = doc(&a).undo_count();
+        typed(&mut a, "Untrim\n");
+        a.untrim_pick(id, (ok[0] + 1) % 5);
+        assert!(
+            last(&a).contains("not a trim of one surface"),
+            "{}",
+            last(&a)
+        );
+        assert_eq!(doc(&a).undo_count(), undos);
+        typed(&mut a, "Untrim\nAll=Yes\n");
+        assert!(last(&a).contains("not implemented yet"), "{}", last(&a));
+        // A polysurface face is not implemented yet.
+        let (mut a, id) = with_fixture(2, false);
+        typed(&mut a, "Untrim\n");
+        a.untrim_pick(id, 0);
+        assert!(last(&a).contains("is a polysurface"), "{}", last(&a));
+    }
+
+    fn view(a: &mut App, name: &str) {
+        a.scene.active = a
+            .scene
+            .views
+            .iter()
+            .position(|v| v.name == name)
+            .expect(name);
+    }
+
+    #[test]
+    fn silhouette_of_a_sphere_from_the_top_is_one_exact_circle_on_the_current_layer() {
+        let (mut a, id) = with_fixture(8, false);
+        view(&mut a, "Top");
+        select(&mut a, id);
+        let undos = doc(&a).undo_count();
+        typed(&mut a, "Silhouette\n");
+        assert_eq!(last(&a), "Silhouette: created 1 curve(s)");
+        assert_eq!(doc(&a).undo_count(), undos + 1);
+        let c = curves(&a);
+        assert_eq!(c.len(), 1);
+        assert!(
+            c[0].rational && c[0].order == 3 && closed(&c[0]),
+            "a rational circle"
+        );
+        for t in [0.0, 0.2, 0.45, 0.8] {
+            let p = eval(&c[0], t);
+            assert!(
+                (p[0].hypot(p[1]) - 2.0).abs() < 1e-9 && p[2].abs() < 1e-9,
+                "{p:?}"
+            );
+        }
+        typed(&mut a, "Undo\n");
+        assert!(curves(&a).is_empty());
+    }
+
+    #[test]
+    fn silhouette_refuses_perspective_and_non_analytic_outlines_by_name() {
+        let (mut a, id) = with_fixture(9, false);
+        view(&mut a, "Top");
+        select(&mut a, id);
+        typed(&mut a, "Silhouette\n");
+        assert_eq!(
+            last(&a),
+            "Silhouette: created 2 curve(s)",
+            "torus: R+r and R-r"
+        );
+        let mut radii: Vec<f64> = curves(&a)
+            .iter()
+            .map(|c| {
+                let p = eval(c, 0.1);
+                p[0].hypot(p[1])
+            })
+            .collect();
+        radii.sort_by(f64::total_cmp);
+        assert!(
+            (radii[0] - 4.0).abs() < 1e-9 && (radii[1] - 6.0).abs() < 1e-9,
+            "{radii:?}"
+        );
+        let undos = doc(&a).undo_count();
+        view(&mut a, "Front");
+        select(&mut a, id);
+        typed(&mut a, "Silhouette\n");
+        assert!(last(&a).contains("not implemented yet"), "{}", last(&a));
+        assert_eq!(doc(&a).undo_count(), undos, "nothing recorded");
+        view(&mut a, "Perspective");
+        select(&mut a, id);
+        typed(&mut a, "Silhouette\n");
+        assert!(
+            last(&a).starts_with("Silhouette: a perspective view is not implemented yet"),
+            "{}",
+            last(&a)
+        );
+        a.scene.selected.clear();
+        typed(&mut a, "Silhouette\nInternalEdges=Yes\n");
+        assert!(
+            last(&a).contains("InternalEdges=Yes is not implemented yet"),
+            "{}",
+            last(&a)
+        );
+    }
+
+    #[test]
+    fn live_silhouette_runs_on_the_worker() {
+        let run = |background: bool| {
+            let (mut a, id) = with_fixture(10, background);
+            view(&mut a, "Front");
+            select(&mut a, id);
+            let before = counters();
+            typed(&mut a, "Silhouette\n");
+            if background {
+                assert!(a.exact_job_running());
+                assert_eq!(counters(), before, "no OCCT work on the UI thread");
+                wait(&mut a);
+            }
+            (curves(&a).len(), last(&a), doc(&a).undo_count())
+        };
+        let done = run(false);
+        assert_eq!(done.0, 2, "the two rulings: {}", done.1);
+        assert_eq!(run(true), done);
+    }
     #[test]
     fn every_face_command_is_wired() {
         for n in [
@@ -802,6 +1244,10 @@ mod tests {
             "UntrimAll",
             "UntrimHoles",
             "MergeAllCoplanarFaces",
+            "Untrim",
+            "Silhouette",
+            "Connect",
+            "Smash",
         ] {
             assert!(crate::app::HOST_RUN_COMMANDS.contains(&n), "{n}");
             assert!(

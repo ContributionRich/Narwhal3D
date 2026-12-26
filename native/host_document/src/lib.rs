@@ -1832,7 +1832,8 @@ impl Document {
 
     /// An exact face edit of a master (geometry_core `face_edit_v1`; needs no document, so
     /// a WORKER runs it): `op` 1 the picked faces' border edges, 2 one face untrimmed, 3
-    /// coplanar faces merged, 4 holes up to loop length `limit` removed (`<= 0`: all).
+    /// coplanar faces merged, 4 holes up to loop length `limit` removed (`<= 0`: all), 5 the
+    /// loop of edge `faces[0]` (0-based OCCT edge order) untrimmed, 6 that loop's edges.
     /// Faces are 0-based OCCT face order. Give a shape result its document form with
     /// [`Self::prepare_master_object`] and no recipe.
     pub fn face_edited(
@@ -1843,6 +1844,13 @@ impl Document {
         format: u32,
     ) -> Result<Vec<u8>> {
         occt::face_edit(bytes, op, faces, limit, format)
+    }
+
+    /// Silhouette (OURS): the exact outline edges of a master for a parallel view along
+    /// `direction` (camera to target), one BinTools compound (geometry_core
+    /// `silhouette_v1`; needs no document, so a WORKER runs it).
+    pub fn silhouette_of(bytes: &[u8], direction: [f64; 3], format: u32) -> Result<Vec<u8>> {
+        occt::silhouette(bytes, direction, format)
     }
 
     /// A prepared object as the replacement for object `id`: same id and attributes.

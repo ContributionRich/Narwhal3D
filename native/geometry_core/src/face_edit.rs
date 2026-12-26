@@ -30,6 +30,11 @@ pub const OP_UNTRIM: u32 = 2;
 pub const OP_MERGE_COPLANAR: u32 = 3;
 /// The picked faces' holes (all faces when none) of loop length at most `limit` removed.
 pub const OP_REMOVE_HOLES: u32 = 4;
+/// The loop of the picked edge (`faces[0]`: 0-based `TopExp::MapShapes(TopAbs_EDGE)` order)
+/// removed from its one face: a hole dropped, an outer loop replaced by natural bounds.
+pub const OP_UNTRIM_LOOP: u32 = 5;
+/// The picked edge's whole loop as a compound of the source's own edges.
+pub const OP_LOOP_EDGES: u32 = 6;
 
 /// Face edit `op` of the master `input` (BinTools) on the faces `faces[..count]` (0-based
 /// `TopExp::MapShapes(TopAbs_FACE)` order), written as BinTools at `format` (1..=4).
@@ -64,7 +69,7 @@ pub unsafe extern "C" fn narwhal_geometry_core_face_edit_v1(
         || spans_overlap(input, length, output, capacity)
         || (count != 0 && spans_overlap(faces.cast::<u8>(), count * 4, output, capacity))
         || !(1..=4).contains(&format)
-        || !(OP_BORDER..=OP_REMOVE_HOLES).contains(&op)
+        || !(OP_BORDER..=OP_LOOP_EDGES).contains(&op)
         || !limit.is_finite()
     {
         return ERROR_INVALID_ARGUMENT;
@@ -102,6 +107,78 @@ pub unsafe extern "C" fn narwhal_geometry_core_face_edit_v1(
 }
 
 extern "C" {
+    fn narwhal_occt_adapter_silhouette(
+        input: *const u8,
+        length: usize,
+        direction: *const f64,
+        format: u32,
+        output: *mut u8,
+        capacity: usize,
+        required: *mut usize,
+    ) -> i32;
+}
+
+/// Silhouette (OURS, `cpp/face_edit.inc`): the outline of the master `input` (BinTools)
+/// for a parallel view along `direction[0..3]` (camera to target) as one compound of exact
+/// edges, written as BinTools at `format` (1..=4). `ERROR_POLICY_REFUSED`: nothing to
+/// outline; `ERROR_SMOOTHNESS_CREASE` (reused): a curved face whose outline is no analytic
+/// curve (not implemented yet). Two-pass buffer contract as `face_edit_v1`.
+/// # Safety
+/// `input` readable for `length` bytes, `direction` for 3 f64; `output` writable for
+/// `capacity` bytes; the spans must not overlap.
+#[no_mangle]
+pub unsafe extern "C" fn narwhal_geometry_core_silhouette_v1(
+    input: *const u8,
+    length: usize,
+    direction: *const f64,
+    format: u32,
+    output: *mut u8,
+    capacity: usize,
+) -> i64 {
+    if length == 0 || length > MAX_BUFFER_BYTES || capacity > MAX_BUFFER_BYTES {
+        return ERROR_LIMIT_EXCEEDED;
+    }
+    if !span_metadata_is_valid(input, length)
+        || !span_metadata_is_valid(direction, 3)
+        || (capacity != 0 && !span_metadata_is_valid(output, capacity))
+        || spans_overlap(input, length, output, capacity)
+        || !(1..=4).contains(&format)
+    {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    let d = unsafe { [*direction, *direction.add(1), *direction.add(2)] };
+    if d.iter().any(|v| !v.is_finite()) || d.iter().all(|v| *v == 0.0) {
+        return ERROR_INVALID_ARGUMENT;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut required = 0;
+        let status = unsafe {
+            narwhal_occt_adapter_silhouette(
+                input,
+                length,
+                d.as_ptr(),
+                format,
+                output,
+                capacity,
+                &mut required,
+            )
+        };
+        if status == ADAPTER_OK || (status == ADAPTER_BUFFER_TOO_SMALL && capacity == 0) {
+            if required > MAX_BUFFER_BYTES {
+                ERROR_LIMIT_EXCEEDED
+            } else {
+                required as i64
+            }
+        } else if status == ADAPTER_BUFFER_TOO_SMALL {
+            ERROR_BUFFER_TOO_SMALL
+        } else {
+            adapter_error(status)
+        }
+    }))
+    .unwrap_or(ERROR_UNEXPECTED_FAILURE)
+}
+
+extern "C" {
     #[cfg(any(test, feature = "test-fixtures"))]
     fn narwhal_occt_adapter_face_edit_fixture(
         kind: u32,
@@ -111,7 +188,7 @@ extern "C" {
     ) -> i32;
 }
 
-/// Test-only (host suites): face-edit inputs, BinTools v3 (kinds 0..=7, see
+/// Test-only (host suites): face-edit inputs, BinTools v3 (kinds 0..=12, see
 /// `cpp/face_edit.inc`). Returns the byte count (with `capacity == 0`: the size needed) or
 /// a negative core error.
 /// # Safety
@@ -123,7 +200,7 @@ pub unsafe extern "C" fn narwhal_geometry_core_face_edit_fixture_v1(
     output: *mut u8,
     capacity: usize,
 ) -> i64 {
-    if kind > 7 || capacity > MAX_BUFFER_BYTES || (capacity != 0 && output.is_null()) {
+    if kind > 12 || capacity > MAX_BUFFER_BYTES || (capacity != 0 && output.is_null()) {
         return ERROR_INVALID_ARGUMENT;
     }
     let mut required = 0;
@@ -381,6 +458,245 @@ mod tests {
         );
     }
 
+    fn silhouette(b: &[u8], d: [f64; 3]) -> Result<Vec<u8>, i64> {
+        let call = |out: *mut u8, cap: usize| unsafe {
+            narwhal_geometry_core_silhouette_v1(b.as_ptr(), b.len(), d.as_ptr(), 3, out, cap)
+        };
+        let n = call(ptr::null_mut(), 0);
+        if n < 0 {
+            return Err(n);
+        }
+        let mut out = vec![0u8; n as usize];
+        assert_eq!(call(out.as_mut_ptr(), out.len()), n);
+        Ok(out)
+    }
+
+    /// (degree, first pole, last pole) per edge.
+    fn ends(b: &[u8]) -> Vec<(u64, [f64; 3], [f64; 3])> {
+        let call = |out: *mut u8, cap: usize| unsafe {
+            crate::exact_conversion::narwhal_geometry_core_edge_curves_v1(
+                b.as_ptr(),
+                b.len(),
+                out,
+                cap,
+            )
+        };
+        let n = call(ptr::null_mut(), 0);
+        assert!(n > 0, "{n}");
+        let mut out = vec![0u8; n as usize];
+        assert_eq!(call(out.as_mut_ptr(), out.len()), n);
+        let v: Vec<serde_json::Value> = serde_json::from_slice(&out).unwrap();
+        let p = |q: &serde_json::Value| [0, 1, 2].map(|k| q[k].as_f64().unwrap());
+        v.iter()
+            .map(|e| {
+                let poles = e["poles"].as_array().unwrap();
+                (
+                    e["degree"].as_u64().unwrap(),
+                    p(&poles[0]),
+                    p(poles.last().unwrap()),
+                )
+            })
+            .collect()
+    }
+
+    fn radius(p: [f64; 3]) -> f64 {
+        (p[0] * p[0] + p[1] * p[1]).sqrt()
+    }
+
+    #[test]
+    fn silhouette_of_a_sphere_from_the_top_is_its_exact_equator() {
+        let s = ends(&silhouette(&fixture(8), [0.0, 0.0, -1.0]).unwrap());
+        assert!(!s.is_empty());
+        for (degree, a, b) in &s {
+            assert_eq!(*degree, 2, "rational circle arcs: {s:?}");
+            for p in [a, b] {
+                assert!(
+                    (radius(*p) - 2.0).abs() < 1e-9 && p[2].abs() < 1e-9,
+                    "{s:?}"
+                );
+            }
+        }
+        // Any view direction: the great circle square to it.
+        let d = [1.0, 2.0, -3.0];
+        let side = ends(&silhouette(&fixture(8), d).unwrap());
+        let n = 14f64.sqrt();
+        for (_, a, _) in side {
+            let dot = (a[0] * d[0] + a[1] * d[1] + a[2] * d[2]) / n;
+            let r = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+            assert!(dot.abs() < 1e-9 && (r - 2.0).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn silhouette_of_a_torus_from_the_top_is_two_circles_and_off_axis_is_refused() {
+        let s = ends(&silhouette(&fixture(9), [0.0, 0.0, -1.0]).unwrap());
+        let mut radii: Vec<f64> = s.iter().map(|e| radius(e.1)).collect();
+        assert!(s.iter().all(|e| e.0 == 2 && e.1[2].abs() < 1e-9), "{s:?}");
+        radii.sort_by(f64::total_cmp);
+        assert!((radii[0] - 4.0).abs() < 1e-9, "{radii:?}");
+        assert!((radii[radii.len() - 1] - 6.0).abs() < 1e-9, "{radii:?}");
+        assert!(radii
+            .iter()
+            .all(|r| (r - 4.0).abs() < 1e-9 || (r - 6.0).abs() < 1e-9));
+        assert_eq!(
+            silhouette(&fixture(9), [0.0, 1.0, 0.0]),
+            Err(ERROR_SMOOTHNESS_CREASE)
+        );
+    }
+
+    #[test]
+    fn silhouette_of_a_cylinder_is_two_rulings_from_the_front_and_its_rim_from_the_top() {
+        let s = ends(&silhouette(&fixture(10), [0.0, 1.0, 0.0]).unwrap());
+        assert_eq!(s.len(), 2, "two lines, no seam, no rims: {s:?}");
+        let mut xs: Vec<f64> = s.iter().map(|e| e.1[0]).collect();
+        xs.sort_by(f64::total_cmp);
+        for (degree, a, b) in &s {
+            assert_eq!(*degree, 1);
+            assert!(((a[2] - b[2]).abs() - 3.0).abs() < 1e-9, "length h: {s:?}");
+            assert!(a[1].abs() < 1e-9 && (a[0] - b[0]).abs() < 1e-12);
+        }
+        assert!(
+            (xs[0] + 1.0).abs() < 1e-9 && (xs[1] - 1.0).abs() < 1e-9,
+            "{xs:?}"
+        );
+        let top = ends(&silhouette(&fixture(10), [0.0, 0.0, -1.0]).unwrap());
+        assert!(!top.is_empty());
+        assert!(
+            top.iter().all(|e| e.0 == 2
+                && (e.1[2] - 3.0).abs() < 1e-9
+                && (radius(e.1) - 1.0).abs() < 1e-9),
+            "the top rim only: {top:?}"
+        );
+    }
+
+    #[test]
+    fn silhouette_of_a_cone_is_two_generators_through_the_apex() {
+        let s = ends(&silhouette(&fixture(11), [0.0, 1.0, 0.0]).unwrap());
+        assert_eq!(s.len(), 2, "{s:?}");
+        for (degree, a, b) in &s {
+            assert_eq!(*degree, 1);
+            let (apex, base) = if a[2] > b[2] { (a, b) } else { (b, a) };
+            assert!(
+                (apex[2] - 4.0).abs() < 1e-9 && radius(*apex) < 1e-9,
+                "{s:?}"
+            );
+            assert!(
+                base[2].abs() < 1e-9 && (base[0].abs() - 2.0).abs() < 1e-9,
+                "{s:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn silhouette_of_boxes_from_the_top_is_the_outer_rim_and_a_flat_face_has_none() {
+        let s = ends(&silhouette(&fixture(0), [0.0, 0.0, -1.0]).unwrap());
+        assert_eq!(
+            s.len(),
+            6,
+            "the 2x1 rim, not the edge between the tops: {s:?}"
+        );
+        assert!(s.iter().all(|e| e.0 == 1 && (e.1[2] - 1.0).abs() < 1e-12));
+        assert_eq!(
+            silhouette(&fixture(1), [0.0, 0.0, -1.0]),
+            Err(ERROR_POLICY_REFUSED)
+        );
+        let b = fixture(8);
+        assert_eq!(
+            unsafe {
+                narwhal_geometry_core_silhouette_v1(
+                    b.as_ptr(),
+                    b.len(),
+                    [0.0; 3].as_ptr(),
+                    3,
+                    ptr::null_mut(),
+                    0,
+                )
+            },
+            ERROR_INVALID_ARGUMENT
+        );
+    }
+
+    /// The edge (0-based) whose loop is one degree-`degree` edge, of `count` edges.
+    fn loop_edge(b: &[u8], count: u32, want: impl Fn(&[(u32, usize)]) -> bool) -> u32 {
+        (0..count)
+            .find(|&e| edit(b, OP_LOOP_EDGES, &[e], 0.0).is_ok_and(|l| want(&curves(&l))))
+            .expect("such an edge")
+    }
+
+    #[test]
+    fn untrim_loop_drops_the_picked_hole_and_refuses_a_natural_edge() {
+        let square = fixture(1);
+        let hole = loop_edge(&square, 5, |c| c.len() == 1 && c[0].0 == 2);
+        let side = loop_edge(&square, 5, |c| c.len() == 4);
+        let full = edit(&square, OP_UNTRIM_LOOP, &[hole], 0.0).unwrap();
+        let s = summary(&full);
+        assert_eq!((s[FACES], s[PLANE]), (1.0, 1.0));
+        assert_eq!(&s[15..21], &[-2.0, -2.0, 0.0, 2.0, 2.0, 0.0]);
+        assert_eq!(curves(&full).len(), 4, "the hole is gone");
+        let area = area(&full);
+        assert!((area - 16.0).abs() < 1e-9, "{area}");
+        assert_eq!(
+            edit(&square, OP_UNTRIM_LOOP, &[side], 0.0),
+            Err(ERROR_POLICY_REFUSED),
+            "the square's own edge is its natural bound"
+        );
+        let kept = curves(&edit(&square, OP_LOOP_EDGES, &[hole], 0.0).unwrap());
+        assert!(
+            kept.len() == 1 && kept[0].0 == 2,
+            "the hole as one rational circle: {kept:?}"
+        );
+        // A shared edge of a solid is no trim of one surface: not even the hole rims.
+        let drilled = fixture(2);
+        for e in 0..32 {
+            assert_eq!(
+                edit(&drilled, OP_UNTRIM_LOOP, &[e], 0.0),
+                Err(ERROR_POLICY_REFUSED),
+                "edge {e}"
+            );
+        }
+        assert_eq!(
+            edit(&square, OP_UNTRIM_LOOP, &[99], 0.0),
+            Err(ERROR_POLICY_REFUSED)
+        );
+    }
+
+    fn area(b: &[u8]) -> f64 {
+        let mut out = [0.0; 5];
+        let s = unsafe {
+            crate::narwhal_geometry_core_surface_properties_v1(
+                b.as_ptr(),
+                b.len(),
+                1e-9,
+                out.as_mut_ptr(),
+            )
+        };
+        assert_eq!(s, 0);
+        out[0]
+    }
+
+    #[test]
+    fn untrim_loop_of_an_outer_trim_gives_the_natural_bounds_and_keeps_the_hole() {
+        let disk = fixture(12);
+        let n = curves(&disk).len() as u32;
+        let rim = (0..n)
+            .find(|&e| {
+                edit(&disk, OP_LOOP_EDGES, &[e], 0.0)
+                    .is_ok_and(|l| ends(&l).iter().all(|c| (radius(c.1) - 1.0).abs() < 1e-9))
+            })
+            .expect("the rim");
+        let grown = edit(&disk, OP_UNTRIM_LOOP, &[rim], 0.0).unwrap();
+        let s = summary(&grown);
+        assert_eq!((s[FACES], s[PLANE]), (1.0, 1.0));
+        assert_eq!(&s[15..21], &[-1.0, -1.0, 0.0, 1.0, 1.0, 0.0]);
+        let want = 4.0 - std::f64::consts::PI * 0.0625;
+        assert!(
+            (area(&grown) - want).abs() < 1e-9,
+            "2x2 keeping the hole: {}",
+            area(&grown)
+        );
+        let disk_area = std::f64::consts::PI * (1.0 - 0.0625);
+        assert!((area(&disk) - disk_area).abs() < 1e-9);
+    }
     #[test]
     fn bad_arguments_are_refused() {
         let b = fixture(0);

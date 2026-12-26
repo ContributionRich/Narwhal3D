@@ -10,13 +10,20 @@
 // * op 3 MERGE_COPLANAR: ShapeUpgrade_UnifySameDomain restricted to PLANAR faces: every edge
 //   and vertex of a non-planar face is kept, so curved faces never merge. Refused when
 //   nothing merged, a curved face changed, or the result is invalid or less closed.
+// * op 5 UNTRIM_LOOP: the loop of the picked EDGE (0-based edge order) removed from its one
+//   face; op 6 LOOP_EDGES: that loop as a compound of edges (see below).
 // * op 4 REMOVE_HOLES: the holes (inner wires) of the picked faces -- all faces when none
 //   are picked -- whose loop length is at most `limit` (`limit <= 0`: every hole). A hole
 //   with no wall is dropped from its face; a hole with walls (a drilled or blind hole in a
 //   solid) has its wall faces removed by BRepAlgoAPI_Defeaturing, the neighbours extended
 //   over it exactly. Refused when nothing qualifies, a "hole" reaches back to its face's
 //   outer boundary, or the result is invalid or less closed than the input.
+#include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Defeaturing.hxx>
+#include <BRepPrimAPI_MakeSphere.hxx>
+#include <gp_Cone.hxx>
+#include <gp_Sphere.hxx>
+#include <gp_Torus.hxx>
 #include <TopTools_MapOfShape.hxx>
 #include <TopoDS_Iterator.hxx>
 #include <gp.hxx>
@@ -232,9 +239,85 @@ TopoDS_Shape face_edit_remove_holes(const TopoDS_Shape& source,
   return result;
 }
 
+// The one face bounded by edge `picks[0]` (0-based TopExp::MapShapes(EDGE) order) and the
+// wire of that face holding it. A seam, a degenerate edge or an edge two faces share is
+// refused: it is not a trim boundary of one surface.
+std::pair<TopoDS_Face, TopoDS_Wire> face_edit_loop_of(const TopoDS_Shape& source,
+                                                      const std::uint32_t* picked,
+                                                      std::size_t count) {
+  if (count != 1) throw FaceEditRefusal{};
+  TopTools_IndexedDataMapOfShapeListOfShape edge_faces;
+  TopExp::MapShapesAndUniqueAncestors(source, TopAbs_EDGE, TopAbs_FACE, edge_faces);
+  const int k = static_cast<int>(picked[0]) + 1;
+  if (picked[0] >= static_cast<std::uint32_t>(edge_faces.Extent())) throw FaceEditRefusal{};
+  const TopoDS_Edge& edge = TopoDS::Edge(edge_faces.FindKey(k));
+  if (BRep_Tool::Degenerated(edge) || edge_faces(k).Extent() != 1) throw FaceEditRefusal{};
+  TopoDS_Face face = TopoDS::Face(edge_faces(k).First());
+  if (BRep_Tool::IsClosed(edge, face)) throw FaceEditRefusal{};
+  for (TopoDS_Iterator it(face); it.More(); it.Next())
+    if (it.Value().ShapeType() == TopAbs_WIRE && face_edit_has_edge(it.Value(), edge))
+      return {face, TopoDS::Wire(it.Value())};
+  throw FaceEditRefusal{};
+}
+
+// op 5 UNTRIM_LOOP: the face of the picked edge without that edge's loop. A hole loop is
+// dropped (the face keeps its surface, outer boundary and other holes); the outer loop is
+// replaced by the surface's natural bounds (as op 2) and the holes stay. A face that would
+// not grow (a natural edge picked) is refused.
+TopoDS_Shape face_edit_untrim_loop(const TopoDS_Shape& source, const std::uint32_t* picked,
+                                   std::size_t count) {
+  const auto [face, wire] = face_edit_loop_of(source, picked, count);
+  const TopoDS_Wire outer = BRepTools::OuterWire(face);
+  BRep_Builder builder;
+  TopoDS_Face out = TopoDS::Face(face.EmptyCopied());
+  if (wire.IsSame(outer)) {
+    TopLoc_Location loc;
+    const Handle(Geom_Surface) surface = BRep_Tool::Surface(face, loc);
+    if (surface.IsNull() || !loc.IsIdentity()) throw FaceEditRefusal{};
+    double u0, u1, v0, v1, fu0, fu1, fv0, fv1;
+    surface->Bounds(u0, u1, v0, v1);
+    BRepTools::UVBounds(face, fu0, fu1, fv0, fv1);
+    if (Precision::IsInfinite(u0) || Precision::IsInfinite(u1)) { u0 = fu0; u1 = fu1; }
+    if (Precision::IsInfinite(v0) || Precision::IsInfinite(v1)) { v0 = fv0; v1 = fv1; }
+    BRepBuilderAPI_MakeFace natural(surface, u0, u1, v0, v1, Precision::Confusion());
+    if (!natural.IsDone()) throw FaceEditRefusal{};
+    TopoDS_Wire bound = BRepTools::OuterWire(natural.Face());
+    if (face.Orientation() == TopAbs_REVERSED) bound.Reverse();
+    builder.Add(out, bound);
+  }
+  for (TopoDS_Iterator it(face); it.More(); it.Next())
+    if (it.Value().ShapeType() == TopAbs_WIRE && !it.Value().IsSame(wire))
+      builder.Add(out, it.Value());
+  const double before = face_edit_area(face), after = face_edit_area(out);
+  if (after <= before + 1e-9 * std::max(1.0, std::abs(before))) throw FaceEditRefusal{};
+  if (!BRepCheck_Analyzer(out, true).IsValid()) throw FaceEditRefusal{};
+  return out;
+}
+
+// op 6 LOOP_EDGES: the picked edge's whole loop as a compound of the source's own edges
+// (seams and degenerate edges skipped), for Untrim's KeepTrimObjects.
+TopoDS_Shape face_edit_loop_edges(const TopoDS_Shape& source, const std::uint32_t* picked,
+                                  std::size_t count) {
+  const auto [face, wire] = face_edit_loop_of(source, picked, count);
+  BRep_Builder builder;
+  TopoDS_Compound out;
+  builder.MakeCompound(out);
+  int n = 0;
+  for (TopExp_Explorer ex(wire, TopAbs_EDGE); ex.More(); ex.Next()) {
+    const TopoDS_Edge& e = TopoDS::Edge(ex.Current());
+    if (BRep_Tool::Degenerated(e) || BRep_Tool::IsClosed(e, face)) continue;
+    builder.Add(out, e);
+    ++n;
+  }
+  if (n == 0) throw FaceEditRefusal{};
+  return out;
+}
+
 TopoDS_Shape face_edit_candidate(const TopoDS_Shape& source, std::uint32_t op,
                                  const std::uint32_t* picked, std::size_t count, double limit) {
   exact_shape_budget(source);
+  if (op == 5) return face_edit_untrim_loop(source, picked, count);
+  if (op == 6) return face_edit_loop_edges(source, picked, count);
   TopTools_IndexedMapOfShape faces;
   TopExp::MapShapes(source, TopAbs_FACE, faces);
   if (faces.Extent() == 0) throw FaceEditRefusal{};
@@ -254,7 +337,7 @@ extern "C" std::int32_t narwhal_occt_adapter_face_edit(
     std::size_t count, double limit, std::uint32_t format, std::uint8_t* output,
     std::size_t capacity, std::size_t* required) noexcept {
   if (input == nullptr || length == 0 || required == nullptr || (count != 0 && picked == nullptr) ||
-      (capacity != 0 && output == nullptr) || op < 1 || op > 4)
+      (capacity != 0 && output == nullptr) || op < 1 || op > 6)
     return kInvalidArgument;
   *required = 0;
   try {
@@ -271,6 +354,174 @@ extern "C" std::int32_t narwhal_occt_adapter_face_edit(
   } catch (...) { return kUnexpectedFailure; }
 }
 
+// OURS: Silhouette for a parallel view along `d` (camera to target). Every curve is exact:
+// * a cylinder's outline: the two rulings where its normal is square to `d`;
+// * a cone's: its two generators where the normal is square to `d`;
+// * a sphere's: the great circle square to `d`;
+// * a torus seen along its axis: the circles of radius R + r and R - r;
+// each cut to the face (BRepAlgoAPI_Common of the curve's edge with the face). An edge two
+// faces share is an outline edge when, at every sample, one face is toward the camera and
+// the other is not (a box's top rim from above). Planes add no outline of their own. Any
+// other curved face (a torus seen off its axis, a freeform face) is refused: its outline is
+// no analytic curve and a fitted one is not implemented yet.
+namespace {
+struct SilhouetteRefusal {};
+
+void silhouette_add_cut(BRep_Builder& builder, TopoDS_Compound& out, int& n,
+                        const TopoDS_Edge& edge, const TopoDS_Face& face) {
+  BRepAlgoAPI_Common common(edge, face);
+  if (!common.IsDone() || common.HasErrors()) throw Standard_Failure("silhouette common");
+  for (TopExp_Explorer ex(common.Shape(), TopAbs_EDGE); ex.More(); ex.Next()) {
+    GProp_GProps props;
+    BRepGProp::LinearProperties(ex.Current(), props);
+    if (props.Mass() <= Precision::Confusion()) continue;
+    builder.Add(out, ex.Current());
+    ++n;
+  }
+}
+
+// The face's normal (toward its outside) dotted with `d` at the edge's parameter `t`.
+double silhouette_facing(const TopoDS_Edge& edge, const TopoDS_Face& face, double t,
+                         const gp_Dir& d) {
+  double f, l;
+  const Handle(Geom2d_Curve) pc = BRep_Tool::CurveOnSurface(edge, face, f, l);
+  if (pc.IsNull()) throw SilhouetteRefusal{};
+  const gp_Pnt2d uv = pc->Value(t);
+  BRepAdaptor_Surface s(face, false);
+  gp_Pnt p;
+  gp_Vec du, dv;
+  s.D1(uv.X(), uv.Y(), p, du, dv);
+  gp_Vec n = du.Crossed(dv);
+  if (n.Magnitude() < 1e-12) return 0.0;
+  n.Normalize();
+  if (face.Orientation() == TopAbs_REVERSED) n.Reverse();
+  return n.Dot(gp_Vec(d));
+}
+
+TopoDS_Shape silhouette_candidate(const TopoDS_Shape& source, const gp_Dir& d) {
+  exact_shape_budget(source);
+  Bnd_Box box;
+  BRepBndLib::Add(source, box);
+  if (box.IsVoid()) throw SilhouetteRefusal{};
+  const double reach = 2.0 * std::sqrt(box.SquareExtent()) + 1.0;
+  const gp_Vec dv(d);
+  BRep_Builder builder;
+  TopoDS_Compound out;
+  builder.MakeCompound(out);
+  int n = 0;
+  constexpr double kSquare = 1e-12;
+  auto line = [&](const gp_Pnt& p, const gp_Dir& a, const TopoDS_Face& face) {
+    const double far = reach + p.Distance(box.CornerMin()) + p.Distance(box.CornerMax());
+    silhouette_add_cut(builder, out, n, BRepBuilderAPI_MakeEdge(gp_Lin(p, a), -far, far).Edge(),
+                       face);
+  };
+  auto circle = [&](const gp_Pnt& c, const gp_Dir& normal, double r, const TopoDS_Face& face) {
+    if (r <= Precision::Confusion()) return;
+    silhouette_add_cut(builder, out, n,
+                       BRepBuilderAPI_MakeEdge(gp_Circ(gp_Ax2(c, normal), r)).Edge(), face);
+  };
+  for (TopExp_Explorer ex(source, TopAbs_FACE); ex.More(); ex.Next()) {
+    const TopoDS_Face& face = TopoDS::Face(ex.Current());
+    BRepAdaptor_Surface s(face, true);
+    switch (s.GetType()) {
+      case GeomAbs_Plane: break;
+      case GeomAbs_Cylinder: {
+        const gp_Cylinder c = s.Cylinder();
+        const gp_Dir a = c.Axis().Direction();
+        const gp_Vec side = gp_Vec(a).Crossed(dv);
+        if (side.Magnitude() < 1e-9) break;  // seen along the axis: the rims are edges
+        const gp_Dir e(side);
+        for (const double k : {1.0, -1.0})
+          line(c.Location().Translated(gp_Vec(e) * (k * c.Radius())), a, face);
+        break;
+      }
+      case GeomAbs_Cone: {
+        const gp_Cone c = s.Cone();
+        const gp_Dir a = c.Axis().Direction();
+        const double alpha = c.SemiAngle();
+        const double along = dv.Dot(gp_Vec(a));
+        const gp_Vec across = dv - gp_Vec(a) * along;
+        const double m = across.Magnitude();
+        if (m < 1e-9) break;  // seen along the axis
+        const double cosphi = std::tan(alpha) * along / m;
+        if (std::abs(cosphi) >= 1.0 - kSquare) break;  // no generator square to the view
+        const gp_Dir e1(across);
+        const gp_Dir e2 = a.Crossed(e1);
+        const double sinphi = std::sqrt(1.0 - cosphi * cosphi);
+        for (const double k : {1.0, -1.0}) {
+          const gp_Vec u = gp_Vec(e1) * cosphi + gp_Vec(e2) * (k * sinphi);
+          const gp_Vec g = gp_Vec(a) * std::cos(alpha) + u * std::sin(alpha);
+          line(c.Apex(), gp_Dir(g), face);
+        }
+        break;
+      }
+      case GeomAbs_Sphere: {
+        const gp_Sphere sp = s.Sphere();
+        circle(sp.Location(), d, sp.Radius(), face);
+        break;
+      }
+      case GeomAbs_Torus: {
+        const gp_Torus t = s.Torus();
+        const gp_Dir a = t.Axis().Direction();
+        if (std::abs(std::abs(a.Dot(d)) - 1.0) > 1e-12) throw SilhouetteRefusal{};
+        circle(t.Location(), a, t.MajorRadius() + t.MinorRadius(), face);
+        circle(t.Location(), a, t.MajorRadius() - t.MinorRadius(), face);
+        break;
+      }
+      default: throw SilhouetteRefusal{};
+    }
+  }
+  TopTools_IndexedDataMapOfShapeListOfShape edge_faces;
+  TopExp::MapShapesAndUniqueAncestors(source, TopAbs_EDGE, TopAbs_FACE, edge_faces);
+  for (int i = 1; i <= edge_faces.Extent(); ++i) {
+    const TopoDS_Edge& e = TopoDS::Edge(edge_faces.FindKey(i));
+    if (BRep_Tool::Degenerated(e) || edge_faces(i).Extent() != 2) continue;
+    const TopoDS_Face& f1 = TopoDS::Face(edge_faces(i).First());
+    const TopoDS_Face& f2 = TopoDS::Face(edge_faces(i).Last());
+    double first, last;
+    BRep_Tool::Range(e, first, last);
+    bool outline = true;
+    for (int k = 0; k <= 4 && outline; ++k) {
+      const double t = first + (last - first) * (0.05 + 0.9 * k / 4.0);
+      const double a = silhouette_facing(e, f1, t, d), b = silhouette_facing(e, f2, t, d);
+      const bool a_front = a < -1e-9, b_front = b < -1e-9;
+      outline = a_front != b_front;
+    }
+    if (!outline) continue;
+    builder.Add(out, e);
+    ++n;
+  }
+  if (n == 0) throw FaceEditRefusal{};
+  return out;
+}
+}  // namespace
+
+// Silhouette (OURS): the outline of `input` (BinTools) for a parallel view along
+// `direction[0..3]` as one compound of exact edges, BinTools at `format`. -7: nothing to
+// outline; -8 (kSmoothnessCrease reused): a curved face whose outline is no analytic curve.
+extern "C" std::int32_t narwhal_occt_adapter_silhouette(
+    const std::uint8_t* input, std::size_t length, const double* direction, std::uint32_t format,
+    std::uint8_t* output, std::size_t capacity, std::size_t* required) noexcept {
+  if (input == nullptr || length == 0 || direction == nullptr || required == nullptr ||
+      (capacity != 0 && output == nullptr))
+    return kInvalidArgument;
+  *required = 0;
+  try {
+    const gp_Vec v(direction[0], direction[1], direction[2]);
+    if (v.Magnitude() < 1e-12) return kInvalidArgument;
+    const TopoDS_Shape out = silhouette_candidate(deserialize_shape(input, length), gp_Dir(v));
+    std::ostringstream stream(std::ios::out | std::ios::binary);
+    BinTools::Write(out, stream, false, false, static_cast<BinTools_FormatVersion>(format));
+    if (!stream.good()) return kKernelFailure;
+    return copy_serialized(stream.str(), output, capacity, required);
+  } catch (const ExactBudgetExceeded&) { return kLimitExceeded;
+  } catch (const FaceEditRefusal&) { return kPolicyRefused;
+  } catch (const SilhouetteRefusal&) { return kSmoothnessCrease;
+  } catch (const std::invalid_argument&) { return kMalformedBrep;
+  } catch (const Standard_Failure&) { return kKernelFailure;
+  } catch (...) { return kUnexpectedFailure; }
+}
+
 // Test support (BinTools v3):
 // kind 0: two 1x1x1 boxes side by side along x, fused WITHOUT unifying (10 faces).
 // kind 1: a 4x4 planar square face centred on the origin with a radius-1 round hole.
@@ -279,6 +530,9 @@ extern "C" std::int32_t narwhal_occt_adapter_face_edit(
 // kind 4: a 10x4x4 box with through holes r=0.5 at (2.5,2) and r=1.5 at (7,2) (8 faces).
 // kind 5: two radius-1 cylinders stacked (z 0..2, 2..4), fused without unifying.
 // kind 6: kind 0 drilled by a radius-0.25 hole at (0.5,0.5) (11 faces).
+// kind 8: a radius-2 sphere at the origin. kind 9: a torus R=5 r=1 about Z at the origin.
+// kind 10: a radius-1 cylinder solid on Z, z 0..3. kind 11: a cone, base radius 2 at z=0,
+//          apex at (0,0,4). kind 12: a radius-1 disk face on XY with a radius-0.25 hole.
 // kind 7: each box of kind 0 drilled by a radius-0.25 hole at (1,0.5) BEFORE the fuse: the
 //         wall is several faces on one cylinder (the merge must keep both).
 extern "C" std::int32_t narwhal_occt_adapter_face_edit_fixture(std::uint32_t kind,
@@ -341,6 +595,22 @@ extern "C" std::int32_t narwhal_occt_adapter_face_edit_fixture(std::uint32_t kin
         shape = first(fuse(cut(BRepPrimAPI_MakeBox(1.0, 1.0, 1.0).Shape(), hole),
                            cut(BRepPrimAPI_MakeBox(gp_Pnt(1.0, 0.0, 0.0), 1.0, 1.0, 1.0).Shape(), hole)),
                       TopAbs_SOLID);
+        break;
+      }
+      case 8: shape = BRepPrimAPI_MakeSphere(gp_Pnt(0, 0, 0), 2.0).Shape(); break;
+      case 9: shape = BRepPrimAPI_MakeTorus(gp_Ax2(gp_Pnt(0, 0, 0), gp::DZ()), 5.0, 1.0).Shape(); break;
+      case 10: shape = drill(0, 0, 1, 0, 3); break;
+      case 11:
+        shape = BRepPrimAPI_MakeCone(gp_Ax2(gp_Pnt(0, 0, 0), gp::DZ()), 2.0, 0.0, 4.0).Shape();
+        break;
+      case 12: {
+        const TopoDS_Face disk = BRepBuilderAPI_MakeFace(
+            gp_Pln(gp::XOY()),
+            BRepBuilderAPI_MakeWire(
+                BRepBuilderAPI_MakeEdge(gp_Circ(gp_Ax2(gp_Pnt(0, 0, 0), gp::DZ()), 1.0)).Edge())
+                .Wire())
+                                     .Face();
+        shape = first(cut(disk, drill(0.0, 0.0, 0.25, -1.0, 2.0)), TopAbs_FACE);
         break;
       }
       default: return kInvalidArgument;

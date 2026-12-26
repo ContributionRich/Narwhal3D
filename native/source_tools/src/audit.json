@@ -742,6 +742,8 @@
       "native/pure_core/src/tween_surfaces.rs",
       "native/pure_core/src/mesh_quads.rs",
       "native/pure_core/src/srf_extend.rs",
+      "native/pure_core/src/connect_srf.rs",
+      "native/pure_core/src/smash.rs",
       "native/pure_core/src/nearest.rs",
       "native/pure_core/tests/preview_compute_coil.rs",
       "native/pure_core/src/nearest_polyline_cases.rs",
