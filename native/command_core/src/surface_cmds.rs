@@ -36,6 +36,12 @@ pub const SURFACE_TO_BOUNDARY: u32 = 128;
 /// MoveFace ToBoundary + DeleteBoundary=Yes: the host deletes the boundary object after
 /// the move (a second history record; see effects_move_parts).
 pub const SURFACE_DELETE_BOUNDARY: u32 = 256;
+/// OrientOnSrf Flip=Yes: the placed objects' up direction is the reversed surface normal.
+pub const SURFACE_FLIP: u32 = 512;
+/// OrientOnSrf Copy=Yes: the placed objects are copies; the originals stay.
+pub const SURFACE_COPY: u32 = 1024;
+/// ClosestPt CreateLine=Yes (OURS default No): a line from the picked point to the result.
+pub const SURFACE_CREATE_LINE: u32 = 2048;
 
 /// MEASURED `OffsetSrfCmd.FLIP_PROMPT`.
 pub const FLIP_PROMPT: &str = "Select object to flip direction. Press Enter when done:";
@@ -53,7 +59,7 @@ pub const FACE_PICK: &str = "\u{1}face ";
 pub const EDGE_PICK: &str = "\u{1}edge ";
 
 /// Every surface command this module runs, in the brief's order.
-pub const COMMANDS: [CommandId; 15] = [
+pub const COMMANDS: [CommandId; 21] = [
     CommandId::PlanarSrf,
     CommandId::EdgeSrf,
     CommandId::Cap,
@@ -69,6 +75,12 @@ pub const COMMANDS: [CommandId; 15] = [
     CommandId::MoveFace,
     CommandId::MoveEdge,
     CommandId::Sweep2,
+    CommandId::BooleanSplit,
+    CommandId::CreateSolid,
+    CommandId::OrientOnSrf,
+    CommandId::Pull,
+    CommandId::ClosestPt,
+    CommandId::OffsetNormal,
 ];
 
 pub fn is_surface(c: CommandId) -> bool {
@@ -119,7 +131,7 @@ impl SurfaceRequest {
         out.extend(self.point);
         if matches!(
             self.command,
-            CommandId::SrfPt | CommandId::MoveFace | CommandId::MoveEdge
+            CommandId::SrfPt | CommandId::MoveFace | CommandId::MoveEdge | CommandId::OrientOnSrf
         ) {
             out.extend(&self.picks);
         }
@@ -147,6 +159,12 @@ pub fn effect_kind(c: CommandId) -> EffectKind {
         CommandId::MoveFace => EffectKind::MoveFace,
         CommandId::MoveEdge => EffectKind::MoveEdge,
         CommandId::Sweep2 => EffectKind::CreateSweep2,
+        CommandId::BooleanSplit => EffectKind::BooleanSplit,
+        CommandId::CreateSolid => EffectKind::CreateSolid,
+        CommandId::OrientOnSrf => EffectKind::OrientOnSrf,
+        CommandId::Pull => EffectKind::Pull,
+        CommandId::ClosestPt => EffectKind::ClosestPt,
+        CommandId::OffsetNormal => EffectKind::OffsetNormal,
         _ => EffectKind::OffsetSrf,
     }
 }
@@ -412,6 +430,70 @@ pub fn descriptor(c: CommandId) -> Arc<Descriptor> {
                 ))
                 .clone()
             }),
+            // OURS: two selection sets (the objects to split, then the cutters; the two
+            // may be the same objects) and DeleteInput, as the other Booleans here.
+            build(
+                "BooleanSplit",
+                &[
+                    ("Select surfaces or polysurfaces to split:", ObjectsMulti),
+                    ("Select cutting surfaces or polysurfaces:", ObjectsMulti),
+                ],
+                vec![toggle("DeleteInput", true)],
+            ),
+            // OURS: one selection set and DeleteInput.
+            build(
+                "CreateSolid",
+                &[(
+                    "Select surfaces and polysurfaces that enclose a volume:",
+                    ObjectsMulti,
+                )],
+                vec![toggle("DeleteInput", true)],
+            ),
+            // OURS: the rigid placement only -- two reference points (origin, then the X
+            // direction; the active CPlane normal is up), the target surface, one target
+            // pick. Flip reverses the normal; Copy keeps the originals.
+            build(
+                "OrientOnSrf",
+                &[
+                    ("Select objects to orient:", ObjectsMulti),
+                    ("Base point:", Point),
+                    ("Reference point for scale and rotation:", Point),
+                    ("Surface to orient on:", ObjectsMulti),
+                    ("Point on surface to orient to:", Point),
+                ],
+                vec![toggle("Flip", false), toggle("Copy", true)],
+            ),
+            // OURS: points first; the target is one surface or polysurface. DeleteInput
+            // defaults to No (the pulled points are new objects).
+            build(
+                "Pull",
+                &[
+                    ("Select curves or points to pull:", ObjectsMulti),
+                    ("Select surface or polysurface to pull to:", ObjectsMulti),
+                ],
+                vec![toggle("DeleteInput", false)],
+            ),
+            // OURS: the targets (points, curves, surfaces, polysurfaces), then the point;
+            // CreateLine defaults to No.
+            build(
+                "ClosestPt",
+                &[
+                    ("Select objects for closest point:", ObjectsMulti),
+                    ("Point to find closest point to:", Point),
+                ],
+                vec![toggle("CreateLine", false)],
+            ),
+            // OURS: one curve on the surface, the base surface, the signed distance; Flip
+            // reverses the surface normal.
+            build(
+                "OffsetNormal",
+                &[
+                    ("Select curve on surface to offset:", Objects),
+                    ("Select base surface:", Objects),
+                    ("Offset distance:", Distance),
+                ],
+                vec![toggle("Flip", false)],
+            ),
         ]
     });
     let i = COMMANDS.iter().position(|x| *x == c).unwrap_or(0);
@@ -583,6 +665,57 @@ pub fn payload(
             r.flags |= bit("MaintainHeight", SURFACE_MAINTAIN_HEIGHT)
                 | bit("RefitRails", SURFACE_REFIT_RAILS);
         }
+        CommandId::OrientOnSrf => {
+            let point = |i: usize| match protocol.args.get(i) {
+                Some(Arg::Point(p)) => Some(*p),
+                _ => None,
+            };
+            let (Some(base), Some(reference), Some(target)) = (point(1), point(2), point(4)) else {
+                return Err("OrientOnSrf: pick the reference points and the target point".into());
+            };
+            r.sections = names_at(protocol, 3);
+            if r.sections.len() != 1 {
+                return Err("OrientOnSrf: select one surface to orient on".into());
+            }
+            r.picks = vec![base, reference, target];
+            r.flags |= bit("Flip", SURFACE_FLIP) | bit("Copy", SURFACE_COPY);
+        }
+        CommandId::OffsetNormal => {
+            r.sections = names_at(protocol, 1);
+            if r.sections.len() != 1 {
+                return Err("OffsetNormal: select one base surface".into());
+            }
+            r.distance = match protocol.args.get(2) {
+                Some(Arg::Number(d)) if d.is_finite() && *d != 0.0 => *d,
+                _ => {
+                    return Err(
+                        "OffsetNormal: the offset distance must be a non-zero number".into(),
+                    )
+                }
+            };
+            r.flags |= bit("Flip", SURFACE_FLIP);
+        }
+        CommandId::ClosestPt => {
+            let Some(Arg::Point(p)) = protocol.args.get(1) else {
+                return Err("ClosestPt: pick the point to find the closest point to".into());
+            };
+            r.point = Some(*p);
+            r.flags |= bit("CreateLine", SURFACE_CREATE_LINE);
+        }
+        CommandId::Pull => {
+            r.sections = names_at(protocol, 1);
+            if r.sections.len() != 1 {
+                return Err("Pull: select one surface or polysurface to pull to".into());
+            }
+        }
+        CommandId::BooleanSplit => {
+            r.sections = names_at(protocol, 1);
+            if r.sections.is_empty() {
+                return Err(
+                    "BooleanSplit: no cutting object was selected -- nothing changed".into(),
+                );
+            }
+        }
         CommandId::MoveFace | CommandId::MoveEdge => {
             // `faces`: the picked part id (a viewport pick); else `picks[0]` is the typed
             // point on the part. The last two picks are "from" and "to".
@@ -662,6 +795,12 @@ pub fn applied_message(r: &SurfaceRequest, text: &str) -> Option<String> {
         CommandId::MoveFace => format!("Moved face {text}"),
         CommandId::MoveEdge => format!("Moved edge {text}"),
         CommandId::Cap => format!("Capped: {text}"),
+        CommandId::BooleanSplit => format!("Split into {text}"),
+        CommandId::CreateSolid => format!("Created solid {text}"),
+        CommandId::OrientOnSrf => format!("Oriented on surface: {text}"),
+        CommandId::Pull => format!("Pulled to {text}"),
+        CommandId::ClosestPt => format!("Closest point: {text}"),
+        CommandId::OffsetNormal => format!("Offset normal: {text}"),
         // MEASURED `_DupEdgesBase.execute`: the host APPLIES the curve count.
         CommandId::DupEdge | CommandId::DupBorder => format!(
             "Duplicate {} -- {text} curve(s) from the selection",

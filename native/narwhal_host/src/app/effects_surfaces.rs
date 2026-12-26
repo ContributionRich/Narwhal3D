@@ -274,6 +274,12 @@ impl App {
         if matches!(r.command, CommandId::MoveFace | CommandId::MoveEdge) {
             return self.move_part_effect(r);
         }
+        if r.command == CommandId::OrientOnSrf {
+            return self.orient_on_srf_effect(r);
+        }
+        if r.command == CommandId::OffsetNormal {
+            return self.offset_normal_effect(r);
+        }
         if r.command == CommandId::EdgeSrf {
             // MEASURED commands.py EdgeSrfCmd.execute: non-curves are named first
             // ("EdgeSrf: only curves can be edges (Box1)"), then the count is checked.
@@ -678,7 +684,13 @@ pub(super) fn extrude_built(
 pub(super) fn heavy(r: &SurfaceRequest) -> bool {
     matches!(
         r.command,
-        CommandId::Cap | CommandId::ExtrudeSrf | CommandId::OffsetSrf
+        CommandId::Cap
+            | CommandId::ExtrudeSrf
+            | CommandId::OffsetSrf
+            | CommandId::BooleanSplit
+            | CommandId::CreateSolid
+            | CommandId::Pull
+            | CommandId::ClosestPt
     ) || (r.command == CommandId::Shell && !r.flag(sc::SURFACE_EDIT_THICKNESS))
 }
 
@@ -689,6 +701,18 @@ pub(super) fn surface_built(
     r: &SurfaceRequest,
     shown: Option<&crate::exact::Display>,
 ) -> Result<super::boolean_bg::Built, String> {
+    if r.command == CommandId::BooleanSplit {
+        return super::solid_cmds::boolean_split_built(doc, r);
+    }
+    if r.command == CommandId::CreateSolid {
+        return super::solid_cmds::create_solid_built(doc, r);
+    }
+    if r.command == CommandId::Pull {
+        return super::place_cmds::pull_built(doc, r);
+    }
+    if r.command == CommandId::ClosestPt {
+        return super::place_cmds::closest_pt_built(doc, r);
+    }
     let mut remove: Vec<String> = Vec::new();
     let mut self_remove: Vec<String> = Vec::new();
     let mut through: Option<f64> = None;

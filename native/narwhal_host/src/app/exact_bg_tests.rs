@@ -201,6 +201,81 @@ fn gumball(a: &mut App, k: f64) -> Go {
     Go::Gumball([0.0, 0.0, 2.0 + k])
 }
 
+fn boolean_split(a: &mut App, k: f64) -> Go {
+    let b = box_of(a, k);
+    let c = solid(
+        a,
+        r#"{"kind":"cylinder","radius":2,"height":10,"xform":[1,0,0,5,0,1,0,4,0,0,1,-3,0,0,0,1]}"#,
+    );
+    let Effect::Surface(mut r) = surface(
+        CommandId::BooleanSplit,
+        vec![b],
+        0.0,
+        sc::SURFACE_DELETE_INPUT,
+    ) else {
+        unreachable!()
+    };
+    r.sections = vec![c];
+    Go::Effect(Effect::Surface(r))
+}
+
+fn create_solid(a: &mut App, k: f64) -> Go {
+    let s = 4.0 + k;
+    let mut names = Vec::new();
+    for axis in 0..3 {
+        for at in [0.0, s] {
+            let p = |u: f64, v: f64| {
+                let mut p = [0.0; 3];
+                p[axis] = at;
+                p[(axis + 1) % 3] = u;
+                p[(axis + 2) % 3] = v;
+                format!("[{},{},{}]", p[0], p[1], p[2])
+            };
+            let (lo, hi) = (-1.0, s + 1.0);
+            names.push(solid(
+                a,
+                &format!(
+                    r#"{{"kind":"planar_face","loops":[[{{"ctype":"polyline","points":[{},{},{},{},{}]}}]]}}"#,
+                    p(lo, lo),
+                    p(hi, lo),
+                    p(hi, hi),
+                    p(lo, hi),
+                    p(lo, lo)
+                ),
+            ));
+        }
+    }
+    Go::Effect(surface(
+        CommandId::CreateSolid,
+        names,
+        0.0,
+        sc::SURFACE_DELETE_INPUT,
+    ))
+}
+
+fn pull(a: &mut App, k: f64) -> Go {
+    let s = solid(a, r#"{"kind":"sphere","radius":5}"#);
+    let mut names = Vec::new();
+    for p in [[k, 1.0, 9.0], [-7.0, k, 2.0]] {
+        names.push(a.history.add(&mut a.scene.doc, Geometry::Point(p)).unwrap());
+    }
+    a.scene.rebuild();
+    let Effect::Surface(mut r) = surface(CommandId::Pull, names, 0.0, 0) else {
+        unreachable!()
+    };
+    r.sections = vec![s];
+    Go::Effect(Effect::Surface(r))
+}
+
+fn closest_pt(a: &mut App, k: f64) -> Go {
+    let s = solid(a, r#"{"kind":"sphere","radius":5}"#);
+    let Effect::Surface(mut r) = surface(CommandId::ClosestPt, vec![s], 0.0, 0) else {
+        unreachable!()
+    };
+    r.point = Some([k, 1.0, 9.0]);
+    Go::Effect(Effect::Surface(r))
+}
+
 fn ready(background: bool, setup: Setup, k: f64) -> (App, Option<Go>) {
     let mut a = app();
     a.background_exact = background;
@@ -309,6 +384,22 @@ fn a_live_extrude_runs_on_its_worker() {
 #[test]
 fn a_live_extrudecrv_runs_on_its_worker() {
     same_as_synchronous(extrude_crv, 2.5);
+}
+#[test]
+fn a_live_boolean_split_runs_on_its_worker() {
+    same_as_synchronous(boolean_split, 3.0);
+}
+#[test]
+fn a_live_create_solid_runs_on_its_worker() {
+    same_as_synchronous(create_solid, 3.25);
+}
+#[test]
+fn a_live_pull_runs_on_its_worker() {
+    same_as_synchronous(pull, 1.5);
+}
+#[test]
+fn a_live_closest_pt_runs_on_its_worker() {
+    same_as_synchronous(closest_pt, 1.5);
 }
 #[test]
 fn a_live_gumball_extrude_runs_on_its_worker() {

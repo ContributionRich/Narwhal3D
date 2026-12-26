@@ -394,6 +394,13 @@ pub const HOST_ONLY: &[CommandId] = &[
     CommandId::MakeNonPeriodic,
     CommandId::MakeUniform,
     CommandId::MakePeriodic,
+    // OURS: a new native command with no registry row.
+    CommandId::BooleanSplit,
+    CommandId::CreateSolid,
+    CommandId::OrientOnSrf,
+    CommandId::Pull,
+    CommandId::ClosestPt,
+    CommandId::OffsetNormal,
 ];
 
 /// Native commands with no catalog row yet and no native-host effect handler. Empty

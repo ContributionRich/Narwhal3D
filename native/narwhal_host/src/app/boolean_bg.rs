@@ -268,12 +268,20 @@ impl App {
                 Box::new(move || super::effects_surfaces::extrude_built(&doc, &r))
             }
             Effect::Surface(r)
-                if matches!(r.command, C::Cap | C::ExtrudeSrf | C::OffsetSrf)
-                    || (r.command == C::Shell
-                        && !r.flag(narwhal_command_core::surface_cmds::SURFACE_EDIT_THICKNESS)) =>
+                if matches!(
+                    r.command,
+                    C::Cap
+                        | C::ExtrudeSrf
+                        | C::OffsetSrf
+                        | C::BooleanSplit
+                        | C::CreateSolid
+                        | C::Pull
+                        | C::ClosestPt
+                ) || (r.command == C::Shell
+                    && !r.flag(narwhal_command_core::surface_cmds::SURFACE_EDIT_THICKNESS)) =>
             {
                 let shown = self.shell_display(&r);
-                let doc = snapshot(doc, &r.names);
+                let doc = snapshot(doc, &r.all_names());
                 Box::new(move || super::effects_surfaces::surface_built(&doc, &r, shown.as_ref()))
             }
             _ => return None,

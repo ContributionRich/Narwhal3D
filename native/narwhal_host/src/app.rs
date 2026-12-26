@@ -67,6 +67,7 @@ mod nzcmds;
 mod objcmds;
 mod parts;
 mod picture;
+mod place_cmds;
 mod popup_keys;
 mod previews;
 mod print_out;
@@ -80,6 +81,7 @@ mod setcmds;
 mod shape_cmds;
 #[cfg(test)]
 mod snap_cache_tests;
+mod solid_cmds;
 mod status_menus;
 mod tracecmd;
 mod viewcmds;
@@ -685,6 +687,25 @@ fn by_name_command(word: &str) -> Option<(narwhal_command_core::engine::CommandI
         (
             narwhal_command_core::engine::CommandId::MakePeriodic,
             "MakePeriodic",
+            narwhal_command_core::engine::CommandId::BooleanSplit,
+            "BooleanSplit",
+        ),
+        (
+            narwhal_command_core::engine::CommandId::CreateSolid,
+            "CreateSolid",
+        ),
+        (
+            narwhal_command_core::engine::CommandId::OrientOnSrf,
+            "OrientOnSrf",
+        ),
+        (narwhal_command_core::engine::CommandId::Pull, "Pull"),
+        (
+            narwhal_command_core::engine::CommandId::ClosestPt,
+            "ClosestPt",
+        ),
+        (
+            narwhal_command_core::engine::CommandId::OffsetNormal,
+            "OffsetNormal",
         ),
     ]
     .into_iter()
@@ -1096,7 +1117,7 @@ pub const HOST_CHROME_KEYS: [&str; 32] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh, Untrim) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 159] = [
+pub const HOST_DISPATCH_KEYS: [&str; 165] = [
     "extractsrf",
     "contour",
     "explode",
@@ -1104,6 +1125,18 @@ pub const HOST_DISPATCH_KEYS: [&str; 159] = [
     "filletcorners",
     "remapcplane",
     "makehole",
+    // BooleanSplit, started by name (catalog::HOST_ONLY).
+    "booleansplit",
+    // CreateSolid, started by name (catalog::HOST_ONLY).
+    "createsolid",
+    // OrientOnSrf, started by name (catalog::HOST_ONLY).
+    "orientonsrf",
+    // Pull, started by name (catalog::HOST_ONLY).
+    "pull",
+    // ClosestPt, started by name (catalog::HOST_ONLY).
+    "closestpt",
+    // OffsetNormal, started by name (catalog::HOST_ONLY).
+    "offsetnormal",
     // #1287: ConvertToSingleSpans, started by name (catalog::HOST_ONLY).
     "converttosinglespans",
     // Surface > Plane Through Points and Transform > Distribute: ui_core adds these

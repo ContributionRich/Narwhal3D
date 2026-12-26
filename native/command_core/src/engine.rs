@@ -173,6 +173,23 @@ pub enum CommandId {
     MeshBox = 97,
     /// #91: a curve with uniform knots and the same control points.
     MakeUniform = 98,
+    /// OURS: the exact pieces of solids split by cutters (their difference and their
+    /// common part, each separated into solids).
+    BooleanSplit = 99,
+    /// OURS: the closed solids that surfaces and polysurfaces enclose.
+    CreateSolid = 102,
+    /// OURS: objects placed rigidly on a surface at a picked point, framed by the exact
+    /// surface point, outward normal and U direction there.
+    OrientOnSrf = 100,
+    /// OURS: points copied to their exact closest points on a surface or polysurface;
+    /// curves are refused until an exact pull exists.
+    Pull = 101,
+    /// OURS: one point at the exact closest location on the selected points, curves,
+    /// surfaces or polysurfaces to a picked point, with the distance reported.
+    ClosestPt = 120,
+    /// OURS: a curve on a surface offset exactly along the surface normal, only where an
+    /// exact result exists (planes, cylinders, spheres); other surfaces are refused.
+    OffsetNormal = 121,
 }
 
 impl CommandId {
@@ -271,6 +288,12 @@ impl CommandId {
             95 => Some(Self::MakeNonPeriodic),
             98 => Some(Self::MakeUniform),
             96 => Some(Self::MakePeriodic),
+            99 => Some(Self::BooleanSplit),
+            102 => Some(Self::CreateSolid),
+            100 => Some(Self::OrientOnSrf),
+            101 => Some(Self::Pull),
+            120 => Some(Self::ClosestPt),
+            121 => Some(Self::OffsetNormal),
             _ => None,
         }
     }
@@ -989,7 +1012,13 @@ impl CommandId {
             | Self::DupBorder
             | Self::MoveFace
             | Self::MoveEdge
-            | Self::Sweep2) => surface_cmds::descriptor(c),
+            | Self::Sweep2
+            | Self::BooleanSplit
+            | Self::CreateSolid
+            | Self::OrientOnSrf
+            | Self::Pull
+            | Self::ClosestPt
+            | Self::OffsetNormal) => surface_cmds::descriptor(c),
             c @ (Self::Curve
             | Self::CurveThroughPt
             | Self::CurveThroughPolyline
@@ -1542,6 +1571,26 @@ pub enum EffectKind {
     /// `nc_session_effect_curve` the uniform curve for each; the one point is
     /// `[changed, unchanged, 0]`. APPLIED text = how many curves were replaced.
     MakeUniform = 94,
+    /// BooleanSplit (OURS): `nc_session_effect_names` gives the objects to split then the
+    /// cutters (`SurfaceRequest::sections`); APPLIED text = the pieces made.
+    BooleanSplit = 95,
+    /// CreateSolid (OURS): `nc_session_effect_names` gives the bounding surfaces and
+    /// polysurfaces; APPLIED text = the solids made.
+    CreateSolid = 96,
+    /// OrientOnSrf (OURS): `nc_session_effect_names` gives the objects to place then the
+    /// target surface (`SurfaceRequest::sections`); the points are `[_, _, flags]`, the
+    /// CPlane normal, then the two reference points and the target pick. APPLIED text =
+    /// the objects placed.
+    OrientOnSrf = 100,
+    /// Pull (OURS): `nc_session_effect_names` gives the points to pull then the target
+    /// (`SurfaceRequest::sections`); APPLIED text = the points made.
+    Pull = 101,
+    /// ClosestPt (OURS): `nc_session_effect_names` gives the targets; the picked point is
+    /// `SurfaceRequest::point`; APPLIED text = the point (and line) made.
+    ClosestPt = 120,
+    /// OffsetNormal (OURS): the curve, then the base surface (`SurfaceRequest::sections`)
+    /// and the signed distance; APPLIED text = the offset curve made.
+    OffsetNormal = 121,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -3367,7 +3416,13 @@ impl Session {
                         | CommandId::DupBorder
                         | CommandId::MoveFace
                         | CommandId::MoveEdge
-                        | CommandId::Sweep2),
+                        | CommandId::Sweep2
+                        | CommandId::BooleanSplit
+                        | CommandId::CreateSolid
+                        | CommandId::OrientOnSrf
+                        | CommandId::Pull
+                        | CommandId::ClosestPt
+                        | CommandId::OffsetNormal),
                     ) => {
                         match surface_cmds::payload(c, &self.surface, &self.protocol, self.cplane.z)
                         {
