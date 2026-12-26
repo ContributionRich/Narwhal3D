@@ -86,6 +86,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("Fillet", "Round the corner between two curves with a tangent arc."),
     ("FilletCorners", "Round every corner of polylines with tangent arcs of one radius."),
     ("FilletEdge", "Round the picked edges of a solid with an exact rolling-ball fillet."),
+    ("FitCrv", "Refit curves to a chosen degree within a tolerance (an approximation)."),
     ("Flip", "Reverse the direction of curves, or the normal direction of open surfaces."),
     ("GetDocumentUserText", "Read user text from the current document."),
     ("GetUserText", "Read user text from one selected object."),

@@ -1528,7 +1528,7 @@ impl App {
     }
 
     /// Adds `geometry` named `base<n>` on `layers` (None: the current layer) as ONE record.
-    fn add_named(
+    pub(super) fn add_named(
         &mut self,
         base: &str,
         geometry: Vec<Geometry>,

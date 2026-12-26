@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! FilletCorners, RemapCPlane and MakeHole, run by the host itself.
+//! FilletCorners, RemapCPlane, MakeHole and FitCrv (`fit_crv`), run by the host itself.
 //!
 //! * FilletCorners: every kink of a selected polyline gets a tangent arc of one radius.
 //!   The result is ONE exact degree-2 NURBS curve: each straight piece is the line
@@ -28,7 +28,7 @@ use crate::tess::P3;
 use narwhal_command_core::protocol::StepKind;
 use narwhal_host_document as hd;
 
-pub(super) const NAMES: [&str; 9] = [
+pub(super) const NAMES: [&str; 10] = [
     "FilletCorners",
     "RemapCPlane",
     "MakeHole",
@@ -38,6 +38,7 @@ pub(super) const NAMES: [&str; 9] = [
     "CopyHole",
     "ShowDir",
     "ShowDirOff",
+    "FitCrv",
 ];
 
 /// MoveHole / CopyHole (`move_hole`): pick the solid, then holes and points.
@@ -64,6 +65,8 @@ pub(super) enum Stage {
     Centre,
     /// MoveHole / CopyHole: holes, the base point, then the targets.
     Hole,
+    /// FitCrv: the options; Enter fits.
+    Fit,
 }
 
 pub(super) struct Running {
@@ -79,12 +82,15 @@ pub(super) struct Running {
     drilled: Vec<String>,
     /// MoveHole / CopyHole: the picked holes and points.
     hole: super::move_hole::State,
+    /// FitCrv: the typed tolerance (none: the document's).
+    tolerance: Option<f64>,
 }
 
 /// Sticky values between runs.
 pub(super) struct Sticky {
     radius: f64,
     depth: Option<f64>,
+    fit: super::fit_crv::Sticky,
 }
 
 impl Default for Sticky {
@@ -93,6 +99,7 @@ impl Default for Sticky {
         Self {
             radius: 1.0,
             depth: None,
+            fit: Default::default(),
         }
     }
 }
@@ -371,6 +378,7 @@ impl App {
             match name {
                 "FilletCorners" => Stage::Radius,
                 "RemapCPlane" => Stage::Target,
+                "FitCrv" => Stage::Fit,
                 _ => Stage::Solid,
             }
         };
@@ -383,6 +391,7 @@ impl App {
             solid,
             drilled: Vec::new(),
             hole: Default::default(),
+            tolerance: None,
         });
         if self
             .shapec
@@ -409,6 +418,11 @@ impl App {
             ("SimplifyCrv", Stage::Objects) => {
                 "Select curves to simplify ( SubCrv ). Press Enter when done".to_string()
             }
+            ("FitCrv", Stage::Objects) => format!(
+                "Select curves to fit {}. Press Enter when done",
+                self.fit_options(r)
+            ),
+            (_, Stage::Fit) => format!("Fit options {}. Press Enter to fit:", self.fit_options(r)),
             (_, Stage::Objects) => {
                 "Select closed planar curves for the holes. Press Enter when done".to_string()
             }
@@ -433,6 +447,43 @@ impl App {
         };
         self.sync();
         self.hud.cmd.message(text);
+    }
+
+    fn fit_options(&self, r: &Running) -> String {
+        let tolerance = r.tolerance.unwrap_or_else(|| self.fit_tolerance());
+        super::fit_crv::options(&self.shapec_sticky.fit, tolerance)
+    }
+
+    /// One FitCrv option line, then the prompt again.
+    fn shapec_fit_option(&mut self, word: &str) -> Changed {
+        let Some(r) = self.shapec.as_mut() else {
+            return Changed::default();
+        };
+        if let Err(e) =
+            super::fit_crv::set_option(word, &mut self.shapec_sticky.fit, &mut r.tolerance)
+        {
+            self.hud.cmd.message(format!("FitCrv: {e}"));
+        }
+        self.shapec_ask();
+        quiet()
+    }
+
+    /// Fits the picked curves, ending the command.
+    fn shapec_fit(&mut self) -> Changed {
+        let Some(r) = &self.shapec else {
+            return Changed::default();
+        };
+        let picked = r.picked.clone();
+        let tolerance = r.tolerance.unwrap_or_else(|| self.fit_tolerance());
+        match self.fit_curves(&picked, self.shapec_sticky.fit, tolerance) {
+            Ok(lines) => {
+                for l in lines {
+                    self.hud.cmd.message(l);
+                }
+                self.shapec_end(String::new(), true)
+            }
+            Err(e) => self.shapec_end(format!("FitCrv: {e}; nothing changed"), false),
+        }
     }
 
     fn shapec_end(&mut self, msg: String, changed: bool) -> Changed {
@@ -461,7 +512,7 @@ impl App {
             Stage::Solid => StepKind::Objects,
             Stage::Depth | Stage::Centre | Stage::Hole => StepKind::Point,
             Stage::Radius => StepKind::Distance,
-            Stage::Target => StepKind::Name,
+            Stage::Target | Stage::Fit => StepKind::Name,
         })
     }
 
@@ -479,6 +530,9 @@ impl App {
                         .message("SimplifyCrv: SubCrv is not implemented yet");
                     self.shapec_ask();
                     return quiet();
+                }
+                if !word.is_empty() && name == "FitCrv" {
+                    return self.shapec_fit_option(word);
                 }
                 if !word.is_empty() {
                     self.hud
@@ -502,6 +556,7 @@ impl App {
                 r.stage = match name {
                     "FilletCorners" => Stage::Radius,
                     "RemapCPlane" => Stage::Target,
+                    "FitCrv" => Stage::Fit,
                     _ => Stage::Solid,
                 };
                 if r.stage == Stage::Solid {
@@ -552,6 +607,13 @@ impl App {
                         self.shapec_ask();
                         quiet()
                     }
+                }
+            }
+            Stage::Fit => {
+                if word.is_empty() {
+                    self.shapec_fit()
+                } else {
+                    self.shapec_fit_option(word)
                 }
             }
             Stage::Solid => {
@@ -687,7 +749,7 @@ impl App {
                 }
                 None => Changed::default(),
             },
-            Stage::Radius => Changed::default(),
+            Stage::Radius | Stage::Fit => Changed::default(),
         }
     }
 
@@ -1346,6 +1408,11 @@ impl App {
             .iter()
             .position(|o| o.id_string() == name)
             .unwrap() as u32
+    }
+
+    /// FitCrv: the curve picks as clicks would feed them.
+    pub(super) fn shapec_pick_curves_for_test(&mut self, names: Vec<String>) {
+        self.shapec.as_mut().expect("running").picked = names;
     }
 
     /// The solid-pick step as a click on object `k` would feed it.
