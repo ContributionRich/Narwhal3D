@@ -256,6 +256,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("TruncatedPyramid", "Draw a truncated pyramid: base centre, corner, height, top radius."),
     ("Tube", "Draw a tube: base centre, radius, second radius, height."),
     ("TweenCurves", "Create intermediate curves between two compatible curves."),
+    ("TweenSurfaces", "Create intermediate surfaces between two untrimmed surfaces."),
     ("Undo", "Reverse the most recent change."),
     ("UndoView", "Reverse the most recent view change in the active view."),
     ("Ungroup", "Remove the group status from the selected objects."),

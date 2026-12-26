@@ -1071,6 +1071,7 @@ pub const HOST_RUN_COMMANDS: [&str; 167] = [
     "PlaneThroughPt",
     "ProjectToCPlane",
     "TweenCurves",
+    "TweenSurfaces",
     "BlendCrv",
     "SelName",
     "SelID",
@@ -1382,6 +1383,7 @@ pub const HOST_DISPATCH_KEYS: [&str; 178] = [
     "snaptolocked",
     "tracepicture",
     "tweencurves",
+    "tweensurfaces",
     "unlockselected",
     "zoom",
 ];
