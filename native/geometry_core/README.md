@@ -260,13 +260,14 @@ both static and shared smoke providers on Windows as it is on Unix.
 The produced shared library contains the relocatable runtime path `$ORIGIN/occt`.
 Integration must place required OCCT shared libraries in an `occt` directory beside
 `libnarwhal_geometry_core.so`. Development tests instead set `LD_LIBRARY_PATH` to
-the supplied no-VTK library directory.
+the patched kernel built by `scripts/build_patched_occt.sh` (`tools/occt-patched/lib`).
 
 Run these exact commands from the repository root:
 
 ```sh
-export NARWHAL_OCCT_SOURCE_DIR="$PWD/vendor/occt-src"
-export NARWHAL_OCCT_LIB_DIR="$PWD/tools/blender-patched/5.2/python/lib/python3.13/site-packages/cadquery_ocp_novtk.libs"
+scripts/build_patched_occt.sh
+export NARWHAL_OCCT_SOURCE_DIR="$PWD/tools/occt-patched/src"
+export NARWHAL_OCCT_LIB_DIR="$PWD/tools/occt-patched/lib"
 export LD_LIBRARY_PATH="$NARWHAL_OCCT_LIB_DIR"
 
 cargo fmt --check --manifest-path native/geometry_core/Cargo.toml

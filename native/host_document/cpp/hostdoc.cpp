@@ -2038,6 +2038,19 @@ extern "C" int nhd_write_audit_fixture(const char* path, char** error) {
     });
 }
 
+// The reference re-save: a fresh ONX_Model reads the file and writes it as version 8,
+// nothing else (what a plain openNURBS Read + Write(path, 8) produces). Testing only: the
+// host save of an unedited document must equal it record for record.
+extern "C" int nhd_reference_resave(const char* src, const char* dst, char** error) {
+    return guard(error, [&] {
+        ONX_Model model;
+        ON_wString text;
+        ON_TextLog log(text);
+        if (!model.Read(ON_wString(src), &log)) throw std::runtime_error("reference read failed: " + log_string(text));
+        if (!model.Write(ON_wString(dst), 8, &log)) throw std::runtime_error("reference write failed: " + log_string(text));
+    });
+}
+
 extern "C" int nhd_write_structures_fixture(const char* path, char** error) {
     return guard(error, [&] {
         ONX_Model model;

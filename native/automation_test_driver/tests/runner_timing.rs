@@ -433,6 +433,9 @@ const REVIEWED_DISPATCH_SHA: &str =
 // #1051: + curve offset/split/trim modeling batch host suite (BLENDER_SUITES).
 // c-blender-out re-baseline: the Blender host and every suite that ran its Python were
 // deleted, so the reviewed base is the current dispatch and nothing is added on top.
+// The reviewed dispatch identity: every planned suite and gate-group line of run_tests.sh.
+// A suite change re-pins both hashes; the re-pin history is in version control.
+// Suites added on top of the reviewed base (none since the Blender host was deleted).
 const REVIEWED_ADDITIONS: [&str; 0] = [];
 // (current, HEAD9853d5b1) text: each current text must occur exactly once and is restored
 // to its reviewed base before the base identity is checked.
@@ -1097,7 +1100,7 @@ fn no_suite_launches_blender() {
     let anchor = "run \"Rust automation-core build\"";
     assert_eq!(source.matches(anchor).count(), 1, "stale mutation anchor");
     for injected in [
-        "run \"Exact polygon component movement\" \"$BLENDER\" -b --python spike/x.py\n",
+        "run \"Exact polygon component movement\" \"$BLENDER\" -b --factory-startup\n",
         "run \"Rust preclose patcher compilation\" rustc --test blender_patches/apply_preclose.rs\n",
         "run \"hook mutations\" native/document_mirror/mutate_hooks.sh --blender \"$B\"\n",
         "gate_group blender-1 --after ui-core\n",

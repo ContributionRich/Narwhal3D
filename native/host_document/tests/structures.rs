@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Groups, block definitions and instances, annotations, and object attributes (hidden,
 //! locked, colour and material by source): read, edit through transactions, save, reopen,
-//! and equal to rhino3dm's re-save.
+//! and equal to the plain openNURBS re-save.
 mod common;
 use common::{require_opennurbs, Scratch};
 use narwhal_host_document::display::{AnnotationKind, DisplayGeometry};
@@ -11,7 +11,6 @@ use narwhal_host_document::{
     SOURCE_OBJECT, SOURCE_PARENT,
 };
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 fn tid(kind: u8, tag: u8) -> Id {
     let mut b = [0u8; 16];
@@ -52,19 +51,8 @@ fn apply(m: &[f64; 16], p: [f64; 3]) -> [f64; 3] {
     [r(0), r(1), r(2)]
 }
 
-fn rhino3dm_resave(src: &Path, out: &Path) -> bool {
-    let Ok(python) = std::env::var("NARWHAL_HOSTDOC_RHINO3DM_PYTHON") else {
-        eprintln!("skipped: NARWHAL_HOSTDOC_RHINO3DM_PYTHON not set");
-        return false;
-    };
-    let status = Command::new(python)
-        .args(["-I", "-c", "import sys, rhino3dm; m = rhino3dm.File3dm.Read(sys.argv[1]); sys.exit(0 if m.Write(sys.argv[2], 8) else 1)"])
-        .arg(src)
-        .arg(out)
-        .status()
-        .unwrap();
-    assert!(status.success(), "rhino3dm re-save failed");
-    true
+fn reference_resave(src: &Path, out: &Path) {
+    narwhal_host_document::testing::reference_resave(src, out).expect("reference re-save");
 }
 
 #[test]
@@ -257,7 +245,7 @@ fn annotations_decode_text_and_placement() {
 }
 
 #[test]
-fn unedited_save_is_record_exact_and_equals_rhino3dm() {
+fn unedited_save_is_record_exact_and_equals_the_reference_resave() {
     if !require_opennurbs() {
         return;
     }
@@ -268,9 +256,8 @@ fn unedited_save_is_record_exact_and_equals_rhino3dm() {
     doc.save_3dm(&ours).unwrap();
     assert_eq!(records(&src).unwrap(), records(&ours).unwrap());
     let theirs = s.file("theirs.3dm");
-    if rhino3dm_resave(&src, &theirs) {
-        assert_eq!(records(&ours).unwrap(), records(&theirs).unwrap());
-    }
+    reference_resave(&src, &theirs);
+    assert_eq!(records(&ours).unwrap(), records(&theirs).unwrap());
     // annotations survive byte-exact, and an attribute-only edit keeps the geometry bytes
     let mut doc = Document::open_3dm(&ours).unwrap();
     let before: Vec<_> = (6..=9)
