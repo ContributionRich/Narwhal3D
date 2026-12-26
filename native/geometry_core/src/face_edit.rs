@@ -2,7 +2,8 @@
 //!
 //! OURS: exact face edits on an OCCT master (`cpp/face_edit.inc`): the picked faces'
 //! border edges (DupFaceBorder), a face rebuilt on its surface's natural bounds (UntrimAll),
-//! planar same-plane faces merged (MergeAllCoplanarFaces) and holes removed (UntrimHoles).
+//! planar same-plane faces merged (MergeAllCoplanarFaces), holes removed (UntrimHoles),
+//! one trim loop removed (Untrim) and developable faces unrolled flat (UnrollSrf).
 //! Every result face is the source's own surface; nothing is refit or tessellated. A
 //! choice that changes nothing or would break the shape is refused (`ERROR_POLICY_REFUSED`).
 use crate::*;
@@ -35,6 +36,9 @@ pub const OP_REMOVE_HOLES: u32 = 4;
 pub const OP_UNTRIM_LOOP: u32 = 5;
 /// The picked edge's whole loop as a compound of the source's own edges.
 pub const OP_LOOP_EDGES: u32 = 6;
+/// UnrollSrf: the picked faces (all when none) developed isometrically into the XY plane,
+/// side by side `limit` apart, as one compound of planar faces.
+pub const OP_UNROLL: u32 = 7;
 
 /// Face edit `op` of the master `input` (BinTools) on the faces `faces[..count]` (0-based
 /// `TopExp::MapShapes(TopAbs_FACE)` order), written as BinTools at `format` (1..=4).
@@ -69,7 +73,7 @@ pub unsafe extern "C" fn narwhal_geometry_core_face_edit_v1(
         || spans_overlap(input, length, output, capacity)
         || (count != 0 && spans_overlap(faces.cast::<u8>(), count * 4, output, capacity))
         || !(1..=4).contains(&format)
-        || !(OP_BORDER..=OP_LOOP_EDGES).contains(&op)
+        || !(OP_BORDER..=OP_UNROLL).contains(&op)
         || !limit.is_finite()
     {
         return ERROR_INVALID_ARGUMENT;
@@ -708,5 +712,74 @@ mod tests {
             Err(ERROR_INVALID_ARGUMENT)
         );
         assert!(edit(&[1, 2, 3], OP_BORDER, &[0], 0.0).is_err());
+    }
+
+    fn replayed(json: &str) -> Vec<u8> {
+        crate::recipe::replay_recipe(json.as_bytes(), 0).expect("the recipe replays")
+    }
+
+    const CONE: usize = 5;
+    const SPHERE: usize = 6;
+
+    /// The first face of type slot `slot`.
+    fn face_of(b: &[u8], slot: usize) -> u32 {
+        face_where(b, |s| s[slot] == 1.0)
+    }
+
+    #[test]
+    fn unroll_a_cylinder_wall_is_an_exact_rectangle() {
+        // Radius 2, so a development that forgot the radius (u, v) -> (u, v) fails.
+        let cyl = replayed(r#"{"kind":"cylinder","radius":2,"height":2}"#);
+        let flat = edit(&cyl, OP_UNROLL, &[face_of(&cyl, CYLINDER)], 0.0).unwrap();
+        let s = summary(&flat);
+        assert_eq!((s[PLANE], s[CYLINDER], s[FACES]), (1.0, 0.0, 1.0));
+        let tau = 4.0 * std::f64::consts::PI;
+        assert!(
+            (area(&flat) - 2.0 * tau).abs() < 1e-12 * 2.0 * tau,
+            "{}",
+            area(&flat)
+        );
+        // bounds [15..21): the 2 pi x 2 rectangle at the origin in z = 0.
+        let b = &s[15..21];
+        for (got, want) in b.iter().zip([0.0, 0.0, 0.0, tau, 2.0, 0.0]) {
+            assert!((got - want).abs() < 1e-9, "{b:?}");
+        }
+        // Its edges are straight (lines, or degree-1 pieces).
+        assert!(
+            curves(&flat).iter().all(|(d, _)| *d == 1),
+            "{:?}",
+            curves(&flat)
+        );
+    }
+
+    #[test]
+    fn unroll_a_cone_is_an_exact_sector_and_double_curvature_is_refused() {
+        let cone = replayed(r#"{"kind":"cone","radius":2,"height":5}"#);
+        let side = face_of(&cone, CONE);
+        let flat = edit(&cone, OP_UNROLL, &[side], 0.0).unwrap();
+        let s = summary(&flat);
+        assert_eq!((s[PLANE], s[FACES]), (1.0, 1.0));
+        let l = 29f64.sqrt();
+        let lateral = std::f64::consts::PI * 2.0 * l;
+        assert!(
+            (area(&flat) - lateral).abs() < 1e-9 * lateral,
+            "{}",
+            area(&flat)
+        );
+        // Two radial lines and one rational arc of radius l (the slant length).
+        let c = curves(&flat);
+        assert_eq!(c.iter().filter(|(d, _)| *d == 1).count(), 2, "{c:?}");
+        assert_eq!(c.iter().filter(|(d, _)| *d == 2).count(), 1, "{c:?}");
+        // The whole cone: the side and the base disc, laid out side by side 1 apart.
+        let both = edit(&cone, OP_UNROLL, &[], 1.0).unwrap();
+        let s2 = summary(&both);
+        assert_eq!((s2[PLANE], s2[FACES]), (2.0, 2.0));
+        assert!((area(&both) - lateral - 4.0 * std::f64::consts::PI).abs() < 1e-9);
+        let sphere = replayed(r#"{"kind":"sphere","radius":2}"#);
+        assert_eq!(summary(&sphere)[SPHERE], 1.0);
+        assert_eq!(
+            edit(&sphere, OP_UNROLL, &[], 0.0),
+            Err(ERROR_POLICY_REFUSED)
+        );
     }
 }

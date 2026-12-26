@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Exact-solid commands the host runs itself (NEW in the native host): ExtractSrf and
 //! Contour, MergeEdge (and the face commands of `facecmds`: DupFaceBorder, UntrimAll,
-//! UntrimHoles, MergeAllCoplanarFaces, Untrim, Silhouette).
+//! UntrimHoles, MergeAllCoplanarFaces, Untrim, Silhouette, UnrollSrf).
 //!
 //! * ExtractSrf: the picked faces of exact solids and polysurfaces become their own
 //!   single-face surfaces. Every face is the source's own OCCT face (geometry_core
@@ -49,9 +49,10 @@ pub(super) enum Kind {
     MergeAllCoplanarFaces,
     Untrim,
     Silhouette,
+    UnrollSrf,
 }
 
-const NAMES: [(&str, Kind); 9] = [
+const NAMES: [(&str, Kind); 10] = [
     ("ExtractSrf", Kind::ExtractSrf),
     ("Contour", Kind::Contour),
     ("MergeEdge", Kind::MergeEdge),
@@ -61,6 +62,7 @@ const NAMES: [(&str, Kind); 9] = [
     ("MergeAllCoplanarFaces", Kind::MergeAllCoplanarFaces),
     ("Untrim", Kind::Untrim),
     ("Silhouette", Kind::Silhouette),
+    ("UnrollSrf", Kind::UnrollSrf),
 ];
 
 impl Kind {
@@ -75,7 +77,11 @@ impl Kind {
     pub(super) fn is_face_edit(self) -> bool {
         matches!(
             self,
-            Kind::DupFaceBorder | Kind::UntrimAll | Kind::UntrimHoles | Kind::MergeAllCoplanarFaces
+            Kind::DupFaceBorder
+                | Kind::UntrimAll
+                | Kind::UntrimHoles
+                | Kind::MergeAllCoplanarFaces
+                | Kind::UnrollSrf
         )
     }
 }
@@ -112,6 +118,8 @@ pub(super) struct Running {
     pub(super) keep_trims: bool,
     /// UntrimHoles: the longest hole loop removed (0: every hole).
     pub(super) limit: f64,
+    /// UnrollSrf: Explode.
+    pub(super) explode: bool,
 }
 
 pub(super) fn quiet() -> Changed {
@@ -235,6 +243,8 @@ impl App {
             output_input: true,
             keep_trims: false,
             limit: 0.0,
+            // OURS: UnrollSrf Explode=Yes.
+            explode: true,
         };
         match kind {
             Kind::ExtractSrf => {
@@ -253,7 +263,8 @@ impl App {
             Kind::DupFaceBorder
             | Kind::UntrimAll
             | Kind::UntrimHoles
-            | Kind::MergeAllCoplanarFaces => {
+            | Kind::MergeAllCoplanarFaces
+            | Kind::UnrollSrf => {
                 // OURS: DupFaceBorder output goes to the current layer by default.
                 r.output_input = false;
                 return Some(self.face_edit_start(r));

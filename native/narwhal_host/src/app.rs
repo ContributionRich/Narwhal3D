@@ -25,7 +25,6 @@ use std::collections::BTreeSet;
 mod ai_panel;
 mod annot;
 mod boolean2;
-mod paraboloid;
 mod cagecmds;
 mod clipboard;
 mod connect_smash;
@@ -51,6 +50,7 @@ mod gumball_follow;
 mod gumball_menu;
 mod gumball_object_frame;
 mod input;
+mod paraboloid;
 pub use input::{DividerDrag, PointerShape, DIVIDER_GRAB_PX, MIN_VIEW_PX};
 mod boolean_bg;
 #[cfg(all(test, feature = "exact"))]
@@ -970,7 +970,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 211] = [
+pub const HOST_RUN_COMMANDS: [&str; 214] = [
     "ExtractSrf",
     "Contour",
     "MergeEdge",
@@ -982,6 +982,7 @@ pub const HOST_RUN_COMMANDS: [&str; 211] = [
     "Silhouette",
     "Connect",
     "Smash",
+    "UnrollSrf",
     "Options",
     "FilletCorners",
     "RemapCPlane",
@@ -1118,6 +1119,8 @@ pub const HOST_RUN_COMMANDS: [&str; 211] = [
     "ScaleNU",
     "Shear",
     "ArrayCrv",
+    "Flow",
+    "Reparameterize",
     "Align",
     "CheckForUpdates",
     "InterpCrv",
@@ -1238,7 +1241,7 @@ pub const HOST_CHROME_KEYS: [&str; 32] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 222] = [
+pub const HOST_DISPATCH_KEYS: [&str; 224] = [
     // Mesh Tools (#1387, #1389, #1390, #1391, #1392): `meshcmds`, `meshpick`.
     "culldegeneratemeshfaces",
     "rebuildmeshnormals",
@@ -1266,6 +1269,7 @@ pub const HOST_DISPATCH_KEYS: [&str; 222] = [
     "silhouette",
     "connect",
     "smash",
+    "unrollsrf",
     "explode",
     // FilletCorners / RemapCPlane / MakeHole (`shape_cmds`).
     "filletcorners",
@@ -1308,6 +1312,8 @@ pub const HOST_DISPATCH_KEYS: [&str; 222] = [
     "shear",
     // Transform > Array > Along curve (#94).
     "arraycrv",
+    // Transform > Flow along curve (#1438).
+    "flow",
     // Transform > Align (#94).
     "align",
     // Surface > Adjust closed surface seam (#1372).

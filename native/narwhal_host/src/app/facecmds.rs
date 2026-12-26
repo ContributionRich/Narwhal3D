@@ -13,6 +13,9 @@
 //!   and the solid closes exactly.
 //! * MergeAllCoplanarFaces: adjacent faces on one plane become one face; curved faces
 //!   never merge.
+//! * UnrollSrf (#1440): the picked faces (whole objects: all faces) developed flat into
+//!   the world XY plane, isometrically and exactly (planes, cylinders, cones; geometry_core
+//!   face edit op 7), one planar surface per face beside the source.
 //!
 //! All OCCT work (geometry_core `face_edit_v1`) runs on the exact worker in a live
 //! session; the result is ONE Undo record; nothing changed records none.
@@ -20,7 +23,11 @@
 //! OURS (intended, reported): the prompts; DupFaceBorder `OutputLayer=Current`; new faces
 //! and kept trims on the source's layer; whole selected objects mean all their faces;
 //! UntrimHoles `All=No` (picking single hole edges) and `KeepTrimObjects=Yes` are not
-//! implemented yet and say so; meshes are refused by name.
+//! implemented yet and say so; meshes are refused by name. UnrollSrf: Explode=Yes (each face its own surface; Explode=No rejoining a
+//! polysurface along its original edges, Labels and the curves/points to unroll with it
+//! are not implemented yet and say so); a surface with double curvature (sphere, torus)
+//! or a free-form surface is refused by name; the layout is OURS (see
+//! `hd::Document::faces_unrolled`).
 use super::exactcmds::{face_count, quiet, Kind, Running, Step};
 use super::{App, Changed};
 use crate::document::{Geometry, NurbsCurve};
@@ -100,6 +107,11 @@ impl App {
                  ( KeepTrimObjects={} ):",
                 yn(r.keep_trims)
             ),
+            Kind::UnrollSrf => format!(
+                "Select surfaces or polysurface faces to unroll. Press Enter when done \
+                 ( Explode={} Labels=No ):",
+                yn(r.explode)
+            ),
             _ => format!(
                 "Select surfaces or polysurface faces with holes. Press Enter when done \
                  ( All=Yes MaximumEdgeLength={} KeepTrimObjects=No ):",
@@ -147,6 +159,12 @@ impl App {
             Kind::UntrimAll if is("KeepTrimObjects") => {
                 r.keep_trims = toggle(val.as_deref(), r.keep_trims)
             }
+            Kind::UnrollSrf if is("Explode") => r.explode = toggle(val.as_deref(), r.explode),
+            Kind::UnrollSrf if is("Labels") => {
+                if toggle(val.as_deref(), false) {
+                    return self.exc_say(format!("{name}: Labels=Yes is not implemented yet"));
+                }
+            }
             Kind::UntrimHoles if is("MaximumEdgeLength") => {
                 match val.as_deref().map(str::parse::<f64>) {
                     Some(Ok(v)) if v >= 0.0 && v.is_finite() => r.limit = v,
@@ -184,6 +202,11 @@ impl App {
             return Changed::default();
         };
         let (kind, keep, limit) = (r.kind, r.keep_trims, r.limit);
+        let limit = if kind == Kind::UnrollSrf {
+            f64::from(u8::from(r.explode))
+        } else {
+            limit
+        };
         let name = kind.name();
         let mut wanted: Vec<(hd::Id, Vec<u32>)> = Vec::new();
         for &(id, f) in &r.faces {
@@ -699,6 +722,40 @@ fn face_edit_made(
                     m.add.extend(done.into_iter().map(|(_, p)| (i.id, p)));
                 }
             }
+            Kind::UnrollSrf => {
+                let explode = limit > 0.5;
+                if !explode && all.len() > 1 {
+                    notes.push(format!(
+                        "{}: Explode=No (rejoining the faces along their edges) is not \
+                         implemented yet",
+                        i.label
+                    ));
+                    continue;
+                }
+                match hd::Document::faces_unrolled(&i.bytes, &all, i.format) {
+                    Ok(parts) => {
+                        for p in parts {
+                            m.add.push((i.id, prepared(p)?.0));
+                            count += 1;
+                        }
+                    }
+                    Err(_) => {
+                        let bad = all
+                            .iter()
+                            .find(|&&f| {
+                                hd::Document::faces_unrolled(&i.bytes, &[f], i.format).is_err()
+                            })
+                            .map_or(String::new(), |f| format!(" face {}", f + 1));
+                        notes.push(format!(
+                            "{}{bad}: not developable exactly -- planes, cylinders and cones \
+                             with straight or circular trims unroll; double curvature (sphere, \
+                             torus) needs Smash, and free-form surfaces are not implemented \
+                             yet",
+                            i.label
+                        ));
+                    }
+                }
+            }
             Kind::UntrimHoles | Kind::MergeAllCoplanarFaces => {
                 let (op, faces, lim) = if kind == Kind::UntrimHoles {
                     (OP_REMOVE_HOLES, i.faces.clone(), limit)
@@ -732,6 +789,8 @@ fn face_edit_made(
             "{name}: untrimmed {count} face(s), kept {kept_trims} trim curve(s){tail}"
         ),
         Kind::UntrimAll => format!("{name}: untrimmed {count} face(s){tail}"),
+        Kind::UnrollSrf if count == 0 => format!("{name}: nothing was unrolled{tail}"),
+        Kind::UnrollSrf => format!("{name}: unrolled {count} face(s) flat{tail}"),
         Kind::UntrimHoles if count == 0 => format!("{name}: no holes were removed{tail}"),
         Kind::UntrimHoles => format!(
             "{name}: removed holes from {count} object(s), {faces_before} faces to {faces_after}{tail}"
@@ -1237,6 +1296,75 @@ mod tests {
         assert_eq!(done.0, 2, "the two rulings: {}", done.1);
         assert_eq!(run(true), done);
     }
+    fn replayed(a: &mut App, recipe: &str) -> hd::Id {
+        let bytes = crate::exact::replay(recipe).unwrap();
+        a.history
+            .add(
+                &mut a.scene.doc,
+                Geometry::Solid(crate::exact::Source::Master(bytes)),
+            )
+            .unwrap();
+        a.scene.rebuild();
+        a.sync();
+        hd::Id(a.scene.doc.objects.last().unwrap().id)
+    }
+
+    /// A cylinder r=2 h=2 unrolls to three planar faces in ONE Undo record: the wall is the
+    /// exact 4 pi x 2 rectangle in z = 0, beside the solid, which stays. A sphere is refused
+    /// by name with no record.
+    #[test]
+    fn unroll_srf_lays_a_cylinder_flat_and_refuses_a_sphere() {
+        let mut a = app();
+        a.ensure_authority().unwrap();
+        let id = replayed(&mut a, r#"{"kind":"cylinder","radius":2,"height":2}"#);
+        select(&mut a, id);
+        let undos = doc(&a).undo_count();
+        typed(&mut a, "UnrollSrf\n");
+        assert_eq!(
+            last(&a),
+            "UnrollSrf: unrolled 3 face(s) flat",
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        assert_eq!(doc(&a).undo_count(), undos + 1);
+        assert_eq!(a.scene.doc.objects.len(), 4, "the solid stays");
+        let tau = 4.0 * std::f64::consts::PI;
+        let mut walls = 0;
+        for o in &a.scene.doc.objects[1..] {
+            let s = summary(&a, hd::Id(o.id));
+            assert_eq!(s["face_types"], json!({"PLANE": 1}));
+            let b: Vec<f64> = serde_json::from_value(s["bounds"].clone()).unwrap();
+            assert!(
+                b[2].abs() < 1e-12 && b[5].abs() < 1e-12,
+                "flat in z = 0: {b:?}"
+            );
+            assert!(b[0] > 2.0, "beside the solid: {b:?}");
+            if ((b[3] - b[0]) - tau).abs() < 1e-9 && ((b[4] - b[1]) - 2.0).abs() < 1e-9 {
+                walls += 1;
+            }
+        }
+        assert_eq!(walls, 1, "the wall is the 4 pi x 2 rectangle");
+        typed(&mut a, "Undo\n");
+        assert_eq!(a.scene.doc.objects.len(), 1);
+
+        let s = replayed(&mut a, r#"{"kind":"sphere","radius":2}"#);
+        a.scene.selected.clear();
+        a.sel_parts.clear();
+        let undos = doc(&a).undo_count();
+        typed(&mut a, "UnrollSrf\n");
+        assert!(a.prompt().contains("Explode=Yes"), "{}", a.prompt());
+        typed(&mut a, "Labels=Yes\n");
+        assert!(
+            last(&a).contains("Labels=Yes is not implemented yet"),
+            "{}",
+            last(&a)
+        );
+        a.exc_pick_face(s, 1);
+        typed(&mut a, "\n");
+        assert!(last(&a).contains("needs Smash"), "{}", last(&a));
+        assert_eq!(doc(&a).undo_count(), undos);
+    }
+
     #[test]
     fn every_face_command_is_wired() {
         for n in [
@@ -1248,6 +1376,7 @@ mod tests {
             "Silhouette",
             "Connect",
             "Smash",
+            "UnrollSrf",
         ] {
             assert!(crate::app::HOST_RUN_COMMANDS.contains(&n), "{n}");
             assert!(

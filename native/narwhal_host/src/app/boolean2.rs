@@ -224,7 +224,11 @@ mod tests {
             b.hud.cmd.transcript()
         );
         assert!(
-            b.hud.cmd.transcript().iter().any(|l| l.contains("Nothing changed")),
+            b.hud
+                .cmd
+                .transcript()
+                .iter()
+                .any(|l| l.contains("Nothing changed")),
             "{:?}",
             b.hud.cmd.transcript()
         );
