@@ -326,6 +326,9 @@ impl App {
                         | C::CreateSolid
                         | C::Pull
                         | C::ClosestPt
+                        | C::ExtrudeSrfToPoint
+                        | C::ExtrudeSrfAlongCrv
+                        | C::Slab
                 ) || (r.command == C::Shell
                     && !r.flag(narwhal_command_core::surface_cmds::SURFACE_EDIT_THICKNESS)) =>
             {

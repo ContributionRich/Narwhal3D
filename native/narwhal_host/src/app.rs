@@ -87,6 +87,7 @@ mod simplify_crv;
 #[cfg(test)]
 mod snap_cache_tests;
 mod solid_cmds;
+mod srf_extrusions;
 mod status_menus;
 mod tracecmd;
 mod viewcmds;

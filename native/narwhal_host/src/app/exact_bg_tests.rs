@@ -166,6 +166,29 @@ fn extrude_srf(a: &mut App, k: f64) -> Go {
         sc::SURFACE_SOLID,
     ))
 }
+fn slab(a: &mut App, k: f64) -> Go {
+    // #1218: a slab of width 1 + k beside a 10-unit line, 3 high.
+    a.history
+        .add(
+            &mut a.scene.doc,
+            Geometry::Curve(crate::document::NurbsCurve {
+                order: 2,
+                knots: vec![0.0, 1.0],
+                cvs: vec![0.0, 0.0, 0.0, 1.0, 10.0, 0.0, 0.0, 1.0],
+                rational: false,
+            }),
+        )
+        .unwrap();
+    a.sync();
+    let c = a.scene.doc.objects.last().unwrap().id_string();
+    let Go::Effect(Effect::Surface(mut r)) = Go::Effect(surface(CommandId::Slab, vec![c], 3.0, 0))
+    else {
+        unreachable!()
+    };
+    r.draft_deg = 1.0 + k;
+    r.point = Some([5.0, 1.0, 0.0]);
+    Go::Effect(Effect::Surface(r))
+}
 fn cap(a: &mut App, k: f64) -> Go {
     // An open tube (ExtrudeSrf of a disc without Solid): Cap closes both ends.
     let open = format!(
@@ -372,6 +395,10 @@ fn a_live_offsetsrf_through_point_runs_on_its_worker() {
 #[test]
 fn a_live_extrudesrf_runs_on_its_worker() {
     same_as_synchronous(extrude_srf, 1.75);
+}
+#[test]
+fn a_live_slab_runs_on_its_worker() {
+    same_as_synchronous(slab, 1.0);
 }
 #[test]
 fn a_live_cap_runs_on_its_worker() {

@@ -550,3 +550,87 @@ fn sweep2_refit_rails_token_is_accepted_and_wired_as_a_flag() {
     let r = r.unwrap_or_else(|| panic!("{m}"));
     assert!(!r.flag(sc::SURFACE_REFIT_RAILS));
 }
+
+/// #1216, #1375, #1218 (OURS defaults): ExtrudeSrfToPoint, ExtrudeSrfAlongCrv and Slab
+/// collect their inputs; unported modes refuse by name and never act.
+#[test]
+fn extrudesrftopoint_alongcrv_and_slab_collect_their_inputs() {
+    let (p, r, _) = run(
+        CommandId::ExtrudeSrfToPoint,
+        &[Input::Text("s1"), Input::Point([1.0, 2.0, 5.0])],
+    );
+    assert!(p[0].starts_with("Select surface to extrude"), "{p:?}");
+    assert!(p[1].starts_with("Point to extrude to"), "{p:?}");
+    let r = r.unwrap();
+    assert_eq!(
+        (r.names.clone(), r.point, r.flags),
+        (
+            vec!["s1".to_string()],
+            Some([1.0, 2.0, 5.0]),
+            sc::SURFACE_SOLID
+        )
+    );
+    assert_eq!(
+        r.kind(),
+        narwhal_command_core::engine::EffectKind::ExtrudeSrfToPoint
+    );
+    // The surface then the path, both in `names`; DeleteInput=Yes sets its bit.
+    let (p, r, _) = run(
+        CommandId::ExtrudeSrfAlongCrv,
+        &[
+            Input::Text("DeleteInput=Yes"),
+            Input::Text("s1"),
+            Input::Text("c1"),
+        ],
+    );
+    assert!(
+        p.iter()
+            .any(|p| p.starts_with("Select path curve near its start")),
+        "{p:?}"
+    );
+    let r = r.unwrap();
+    assert_eq!(
+        (r.names, r.flags),
+        (
+            vec!["s1".to_string(), "c1".to_string()],
+            sc::SURFACE_SOLID | sc::SURFACE_DELETE_INPUT
+        )
+    );
+    // Slab: side point, then the height; Distance (default 1) is the width.
+    let (p, r, _) = run(
+        CommandId::Slab,
+        &[
+            Input::Text("Distance=2"),
+            Input::Text("c1"),
+            Input::Point([0.0, 1.0, 0.0]),
+            Input::Text("3"),
+        ],
+    );
+    assert!(p.iter().any(|p| p.starts_with("Side to offset")), "{p:?}");
+    let r = r.unwrap();
+    assert_eq!(
+        (r.distance, r.draft_deg, r.point, r.flags),
+        (3.0, 2.0, Some([0.0, 1.0, 0.0]), 0)
+    );
+    let r = run(
+        CommandId::Slab,
+        &[
+            Input::Text("c1"),
+            Input::Point([0.0, 1.0, 0.0]),
+            Input::Text("3"),
+        ],
+    )
+    .1
+    .unwrap();
+    assert_eq!(r.draft_deg, 1.0);
+    // Unported modes say so.
+    for (id, mode) in [
+        (CommandId::ExtrudeSrfToPoint, "ToBoundary"),
+        (CommandId::ExtrudeSrfAlongCrv, "SubCurve"),
+        (CommandId::Slab, "Loose"),
+    ] {
+        let (_, r, msg) = run(id, &[Input::Text(mode)]);
+        assert!(r.is_none());
+        assert!(msg.contains("not implemented yet"), "{id:?} {mode}: {msg}");
+    }
+}

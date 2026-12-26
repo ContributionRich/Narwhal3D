@@ -190,6 +190,12 @@ pub enum CommandId {
     /// OURS: a curve on a surface offset exactly along the surface normal, only where an
     /// exact result exists (planes, cylinders, spheres); other surfaces are refused.
     OffsetNormal = 121,
+    /// #1216: a planar surface extruded to an apex point (exact cone/pyramid solid).
+    ExtrudeSrfToPoint = 145,
+    /// #1375: a planar surface translated along a path curve into an exact solid.
+    ExtrudeSrfAlongCrv = 146,
+    /// #1218: a slab solid of a typed width and height beside a planar polyline.
+    Slab = 147,
 }
 
 impl CommandId {
@@ -294,6 +300,9 @@ impl CommandId {
             101 => Some(Self::Pull),
             120 => Some(Self::ClosestPt),
             121 => Some(Self::OffsetNormal),
+            145 => Some(Self::ExtrudeSrfToPoint),
+            146 => Some(Self::ExtrudeSrfAlongCrv),
+            147 => Some(Self::Slab),
             _ => None,
         }
     }
@@ -1018,7 +1027,10 @@ impl CommandId {
             | Self::OrientOnSrf
             | Self::Pull
             | Self::ClosestPt
-            | Self::OffsetNormal) => surface_cmds::descriptor(c),
+            | Self::OffsetNormal
+            | Self::ExtrudeSrfToPoint
+            | Self::ExtrudeSrfAlongCrv
+            | Self::Slab) => surface_cmds::descriptor(c),
             c @ (Self::Curve
             | Self::CurveThroughPt
             | Self::CurveThroughPolyline
@@ -1331,6 +1343,52 @@ pub const RESERVED_COMMAND_IDS: &[(u32, &str)] = &[
     (81, "unassigned"),
     (82, "unassigned"),
     (83, "unassigned"),
+    (99, "parallel command worker range"),
+    (100, "parallel command worker range"),
+    (101, "parallel command worker range"),
+    (102, "parallel command worker range"),
+    (103, "parallel command worker range"),
+    (104, "parallel command worker range"),
+    (105, "parallel command worker range"),
+    (106, "parallel command worker range"),
+    (107, "parallel command worker range"),
+    (108, "parallel command worker range"),
+    (109, "parallel command worker range"),
+    (110, "parallel command worker range"),
+    (111, "parallel command worker range"),
+    (112, "parallel command worker range"),
+    (113, "parallel command worker range"),
+    (114, "parallel command worker range"),
+    (115, "parallel command worker range"),
+    (116, "parallel command worker range"),
+    (117, "parallel command worker range"),
+    (118, "parallel command worker range"),
+    (119, "parallel command worker range"),
+    (120, "parallel command worker range"),
+    (121, "parallel command worker range"),
+    (122, "parallel command worker range"),
+    (123, "parallel command worker range"),
+    (124, "parallel command worker range"),
+    (125, "parallel command worker range"),
+    (126, "parallel command worker range"),
+    (127, "parallel command worker range"),
+    (128, "parallel command worker range"),
+    (129, "parallel command worker range"),
+    (130, "parallel command worker range"),
+    (131, "parallel command worker range"),
+    (132, "parallel command worker range"),
+    (133, "parallel command worker range"),
+    (134, "parallel command worker range"),
+    (135, "parallel command worker range"),
+    (136, "parallel command worker range"),
+    (137, "parallel command worker range"),
+    (138, "parallel command worker range"),
+    (139, "parallel command worker range"),
+    (140, "parallel command worker range"),
+    (141, "parallel command worker range"),
+    (142, "parallel command worker range"),
+    (143, "parallel command worker range"),
+    (144, "parallel command worker range"),
 ];
 
 /// Effect kinds reserved alongside [`RESERVED_COMMAND_IDS`]; no session emits one yet.
@@ -1346,6 +1404,56 @@ pub const RESERVED_EFFECT_KINDS: &[(u32, &str)] = &[
     (77, "unassigned"),
     (78, "unassigned"),
     (79, "unassigned"),
+    (95, "parallel command worker range"),
+    (96, "parallel command worker range"),
+    (97, "parallel command worker range"),
+    (98, "parallel command worker range"),
+    (99, "parallel command worker range"),
+    (100, "parallel command worker range"),
+    (101, "parallel command worker range"),
+    (102, "parallel command worker range"),
+    (103, "parallel command worker range"),
+    (104, "parallel command worker range"),
+    (105, "parallel command worker range"),
+    (106, "parallel command worker range"),
+    (107, "parallel command worker range"),
+    (108, "parallel command worker range"),
+    (109, "parallel command worker range"),
+    (110, "parallel command worker range"),
+    (111, "parallel command worker range"),
+    (112, "parallel command worker range"),
+    (113, "parallel command worker range"),
+    (114, "parallel command worker range"),
+    (115, "parallel command worker range"),
+    (116, "parallel command worker range"),
+    (117, "parallel command worker range"),
+    (118, "parallel command worker range"),
+    (119, "parallel command worker range"),
+    (120, "parallel command worker range"),
+    (121, "parallel command worker range"),
+    (122, "parallel command worker range"),
+    (123, "parallel command worker range"),
+    (124, "parallel command worker range"),
+    (125, "parallel command worker range"),
+    (126, "parallel command worker range"),
+    (127, "parallel command worker range"),
+    (128, "parallel command worker range"),
+    (129, "parallel command worker range"),
+    (130, "parallel command worker range"),
+    (131, "parallel command worker range"),
+    (132, "parallel command worker range"),
+    (133, "parallel command worker range"),
+    (134, "parallel command worker range"),
+    (135, "parallel command worker range"),
+    (136, "parallel command worker range"),
+    (137, "parallel command worker range"),
+    (138, "parallel command worker range"),
+    (139, "parallel command worker range"),
+    (140, "parallel command worker range"),
+    (141, "parallel command worker range"),
+    (142, "parallel command worker range"),
+    (143, "parallel command worker range"),
+    (144, "parallel command worker range"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1591,6 +1699,14 @@ pub enum EffectKind {
     /// OffsetNormal (OURS): the curve, then the base surface (`SurfaceRequest::sections`)
     /// and the signed distance; APPLIED text = the offset curve made.
     OffsetNormal = 121,
+    /// ExtrudeSrfToPoint (#1216): `nc_session_effect_names` gives the surface; rows as
+    /// ExtrudeCrvToPoint. APPLIED text = the created display names.
+    ExtrudeSrfToPoint = 145,
+    /// ExtrudeSrfAlongCrv (#1375): `nc_session_effect_names` gives the surface then the path.
+    ExtrudeSrfAlongCrv = 146,
+    /// Slab (#1218): `nc_session_effect_names` gives the curve; rows `[height, width, flags]`,
+    /// the CPlane Z and the side point.
+    CreateSlab = 147,
     /// A non-catalog command's `execute`; Rust-level only, never on the C ABI.
     Execute = 1000,
 }
@@ -3422,7 +3538,10 @@ impl Session {
                         | CommandId::OrientOnSrf
                         | CommandId::Pull
                         | CommandId::ClosestPt
-                        | CommandId::OffsetNormal),
+                        | CommandId::OffsetNormal
+                        | CommandId::ExtrudeSrfToPoint
+                        | CommandId::ExtrudeSrfAlongCrv
+                        | CommandId::Slab),
                     ) => {
                         match surface_cmds::payload(c, &self.surface, &self.protocol, self.cplane.z)
                         {
