@@ -78,6 +78,7 @@ mod selection_measure_tests;
 mod session_prompt;
 mod setcmds;
 mod round_hole;
+mod move_hole;
 mod shape_cmds;
 mod simplify_crv;
 #[cfg(test)]
@@ -889,7 +890,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 140] = [
+pub const HOST_RUN_COMMANDS: [&str; 142] = [
     "ExtractSrf",
     "Contour",
     "Options",
@@ -898,6 +899,8 @@ pub const HOST_RUN_COMMANDS: [&str; 140] = [
     "MakeHole",
     "RoundHole",
     "SimplifyCrv",
+    "MoveHole",
+    "CopyHole",
     "Help",
     "Text",
     "Leader",
@@ -1086,7 +1089,7 @@ pub const HOST_CHROME_KEYS: [&str; 32] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh, Untrim) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 150] = [
+pub const HOST_DISPATCH_KEYS: [&str; 152] = [
     "extractsrf",
     "contour",
     "explode",
@@ -1096,6 +1099,8 @@ pub const HOST_DISPATCH_KEYS: [&str; 150] = [
     "makehole",
     "roundhole",
     "simplifycrv",
+    "movehole",
+    "copyhole",
     // #1287: ConvertToSingleSpans, started by name (catalog::HOST_ONLY).
     "converttosinglespans",
     // Surface > Plane Through Points and Transform > Distribute: ui_core adds these

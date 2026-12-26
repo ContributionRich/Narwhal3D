@@ -115,7 +115,7 @@ pub(super) fn hole_tools(
 }
 
 /// Parses `x,y,z` (or `x,y` at z 0).
-fn typed_point(text: &str) -> Option<P3> {
+pub(super) fn typed_point(text: &str) -> Option<P3> {
     let v: Vec<f64> = text
         .split(',')
         .map(|s| s.trim().parse::<f64>().ok().filter(|x| x.is_finite()))
