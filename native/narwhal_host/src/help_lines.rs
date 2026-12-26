@@ -179,6 +179,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("Redo", "Re-apply the most recently undone change."),
     ("RedoView", "Step forward through view changes undone by UndoView."),
     ("RemapCPlane", "Move objects from the current CPlane to another CPlane, keeping their CPlane coordinates."),
+    ("RemoveControlPoint", "Remove control points from curves so that the curves change as little as possible."),
     ("RemoveFromGroup", "Remove selected objects from one existing group."),
     ("Rename", "Give one selected object a new name."),
     ("Revolve", "Revolve a curve about an axis: axis start, axis end, start angle, angle."),
