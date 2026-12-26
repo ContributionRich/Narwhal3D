@@ -32,6 +32,7 @@ pub(super) enum Kind {
     DimRotated,
     DimOrdinate,
     Paraboloid,
+    Boolean2Objects,
 }
 
 /// A running annotation command.
@@ -61,9 +62,13 @@ pub(super) struct Pending {
     base_pick: bool,
     /// Paraboloid: the options (Vertex mode, MarkFocus, Solid).
     parab: super::paraboloid::Options,
+    /// Boolean2Objects: the two solids, the result shown and DeleteInput.
+    objects: Vec<String>,
+    cycle: usize,
+    delete: bool,
 }
 
-const NAMES: [(&str, Kind); 12] = [
+const NAMES: [(&str, Kind); 13] = [
     ("Text", Kind::Text),
     ("Leader", Kind::Leader),
     ("Dim", Kind::Dim),
@@ -76,6 +81,7 @@ const NAMES: [(&str, Kind); 12] = [
     ("DimRotated", Kind::DimRotated),
     ("DimOrdinate", Kind::DimOrdinate),
     ("Paraboloid", Kind::Paraboloid),
+    ("Boolean2Objects", Kind::Boolean2Objects),
 ];
 
 fn quiet() -> Changed {
@@ -167,12 +173,30 @@ impl App {
             base: None,
             base_pick: false,
             parab: Default::default(),
+            objects: Vec::new(),
+            cycle: 0,
+            // OURS: DeleteInput=Yes.
+            delete: true,
         });
         // A preselected object answers DimArea's first prompt.
         if kind == Kind::DimArea {
             if let [id] = self.selected_ids()[..] {
                 self.annotating.as_mut().expect("set").target = Some(id);
             }
+        }
+        // Two preselected solids answer Boolean2Objects' first prompt.
+        if kind == Kind::Boolean2Objects {
+            let names = self.selection_names();
+            if names.len() == 2 {
+                if let Err(e) = names.iter().try_for_each(|n| self.b2_solid(n).map(|_| ())) {
+                    self.annotating = None;
+                    self.hud.cmd.message(format!("{name}: {e}"));
+                    self.sync();
+                    return Some(quiet());
+                }
+                self.annotating.as_mut().expect("set").objects = names;
+            }
+            self.scene.selected.clear();
         }
         // A preselected curve answers DimRadius / DimDiameter's first prompt.
         if matches!(
@@ -201,9 +225,32 @@ impl App {
         Some(quiet())
     }
 
+    /// Boolean2Objects: show the next result (wrapping after the inverse intersection).
+    pub(super) fn annotation_cycle(&mut self) {
+        if let Some(p) = self.annotating.as_mut() {
+            p.cycle = (p.cycle + 1) % super::boolean2::RESULTS.len();
+        }
+        self.ask_annotation();
+    }
+
     fn ask_annotation(&mut self) {
         let Some(p) = &self.annotating else { return };
         let n = p.points.len();
+        if p.kind == Kind::Boolean2Objects {
+            let yn = if p.delete { "Yes" } else { "No" };
+            let t = match p.objects.len() {
+                0 => format!("Select two solids ( DeleteInput={yn} ):"),
+                1 => format!("Select the second solid ( DeleteInput={yn} ):"),
+                _ => format!(
+                    "Click to cycle the result, Enter accepts ( Result={}  DeleteInput={yn}  \
+                     Next ); its preview is not implemented yet:",
+                    super::boolean2::RESULTS[p.cycle % super::boolean2::RESULTS.len()]
+                ),
+            };
+            self.sync();
+            self.hud.cmd.message(t);
+            return;
+        }
         if p.kind == Kind::Paraboloid {
             let t = App::parab_ask_text(n, p.parab);
             self.sync();
@@ -273,6 +320,32 @@ impl App {
 
     /// A viewport click: a curve pick or a (snapped) point.
     pub(super) fn annotation_click(&mut self, x: f64, y: f64) -> Changed {
+        if let Some(n) = self
+            .annotating
+            .as_ref()
+            .filter(|p| p.kind == Kind::Boolean2Objects)
+            .map(|p| p.objects.len())
+        {
+            if n >= 2 {
+                return self.b2_next();
+            }
+            let name = self
+                .pick_object(x, y)
+                .and_then(|k| self.scene.doc.objects.get(k as usize))
+                .map(|o| o.id_string());
+            match name.map(|s| self.b2_solid(&s).map(|_| s)) {
+                Some(Ok(s)) => {
+                    let p = self.annotating.as_mut().expect("running");
+                    if !p.objects.contains(&s) {
+                        p.objects.push(s);
+                    }
+                    self.ask_annotation();
+                }
+                Some(Err(e)) => self.hud.cmd.message(e),
+                None => self.hud.cmd.message("Select a solid".to_string()),
+            }
+            return quiet();
+        }
         let area = self
             .annotating
             .as_ref()
@@ -327,7 +400,7 @@ impl App {
         let Some(p) = self.annotating.as_mut() else {
             return Changed::default();
         };
-        if p.text || wants_curve {
+        if p.text || wants_curve || p.kind == Kind::Boolean2Objects {
             return quiet();
         }
         if p.kind == Kind::DimRotated && p.angle.is_none() {
@@ -445,6 +518,47 @@ impl App {
                 self.ask_annotation();
                 return quiet();
             }
+        }
+        if p.kind == Kind::Boolean2Objects {
+            let t = line.trim().to_ascii_lowercase().replace(' ', "");
+            let (word, value) = t.split_once('=').unwrap_or((&t, ""));
+            match word {
+                "" if p.objects.len() == 2 => {
+                    let mut p = self.annotating.take().expect("running");
+                    let names = [p.objects[0].clone(), p.objects[1].clone()];
+                    match self.b2_make(names, p.cycle, p.delete) {
+                        Ok(c) => return c,
+                        Err(e) => {
+                            p.cycle = 0;
+                            self.annotating = Some(p);
+                            self.hud.cmd.message(format!("Boolean2Objects: {e}"));
+                        }
+                    }
+                }
+                "next" if p.objects.len() == 2 => return self.b2_next(),
+                "deleteinput" => {
+                    p.delete = match value {
+                        "yes" => true,
+                        "no" => false,
+                        _ => !p.delete,
+                    }
+                }
+                "result" => {
+                    match super::boolean2::RESULTS
+                        .iter()
+                        .position(|r| r.eq_ignore_ascii_case(value))
+                    {
+                        Some(k) => p.cycle = k,
+                        None => self.hud.cmd.message(format!("Unknown result \"{value}\"")),
+                    }
+                }
+                _ => self
+                    .hud
+                    .cmd
+                    .message(format!("Unknown answer \"{}\"", line.trim())),
+            }
+            self.ask_annotation();
+            return quiet();
         }
         if p.kind == Kind::Paraboloid {
             let t = line.trim().to_ascii_lowercase().replace(' ', "");
@@ -647,6 +761,7 @@ impl App {
                     .map(|_| "Created dimension".into())
                 }
                 Kind::Paraboloid => Err("Paraboloid builds when its end is picked".into()),
+                Kind::Boolean2Objects => Err("Boolean2Objects builds when accepted".into()),
                 Kind::DimOrdinate => {
                     // The X or Y distance of the feature from the base point in the
                     // CPlane, the axis chosen by the leader (pure_core dim_ordinate).

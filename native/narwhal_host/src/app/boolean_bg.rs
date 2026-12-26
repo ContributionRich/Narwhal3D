@@ -70,6 +70,7 @@ pub(super) enum HostCmd {
     FaceEdit(super::exactcmds::Kind),
     ExtrudeCrvAlongCrv,
     Paraboloid,
+    Boolean2Objects,
 }
 
 impl HostCmd {
@@ -87,6 +88,7 @@ impl HostCmd {
             HostCmd::FaceEdit(k) => k.name(),
             HostCmd::ExtrudeCrvAlongCrv => "ExtrudeCrvAlongCrv",
             HostCmd::Paraboloid => "Paraboloid",
+            HostCmd::Boolean2Objects => "Boolean2Objects",
         }
     }
 }
@@ -585,7 +587,7 @@ impl App {
             // The flip is discarded; flips committed before it stand (ONE Undo record).
             HostCmd::DirFlip => self.dir_end("Dir cancelled: the last flip was discarded".into()),
             HostCmd::FaceEdit(_) => self.exc_finish(msg),
-            HostCmd::Paraboloid => {
+            HostCmd::Paraboloid | HostCmd::Boolean2Objects => {
                 self.hud.cmd.message(msg);
                 self.sync();
                 Changed {
@@ -636,6 +638,10 @@ impl App {
                 self.parab_publish(Ok(built), prepared, Some(display))
             }
             (HostCmd::Paraboloid, Err(e)) => self.parab_publish(Err(e), Vec::new(), None),
+            (HostCmd::Boolean2Objects, Ok(Outcome::Effect((built, prepared, display)))) => {
+                self.b2_publish(Ok(built), prepared, Some(display))
+            }
+            (HostCmd::Boolean2Objects, Err(e)) => self.b2_publish(Err(e), Vec::new(), None),
             (c, Ok(_)) => self.host_job_cancelled(c),
         }
     }

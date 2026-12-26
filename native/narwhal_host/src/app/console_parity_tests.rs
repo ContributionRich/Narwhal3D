@@ -302,6 +302,7 @@ fn autocomplete_list_is_today_s_rows_place_and_keys() {
     assert_eq!(
         rows[..divider],
         [
+            "Boolean2Objects",
             "BooleanDifference",
             "BooleanIntersection",
             "BooleanUnion",
@@ -344,7 +345,8 @@ fn autocomplete_list_is_today_s_rows_place_and_keys() {
     });
     assert!(rows.contains(&last_text.unwrap()), "list drawn last");
     use narwhal_ui_core::routing::Key;
-    for _ in 0..5 {
+    // From the first row, one Down per further row, one over the divider.
+    for _ in 0..divider {
         a.key(Key::Down, 0, "");
         a.hud.encode(w, h, &mut super::tests::mono).unwrap();
     }
