@@ -77,13 +77,11 @@ pub(super) enum Kind {
     MergeSrf,
     RailRevolve,
     CurveBoolean,
-}
-
-const NAMES: [(&str, Kind); 37] = [
     Connect,
     Smash,
 }
 
+const NAMES: [(&str, Kind); 39] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -201,13 +199,13 @@ pub(super) struct Running {
     document_tolerance: f64,
     rail_revolve: super::rail_revolve::Session,
     curve_boolean: super::curve_boolean::Session,
+    pub(super) connect: super::connect_smash::Connect,
 }
 
 impl Running {
     pub(super) fn curve_boolean(&mut self) -> &mut super::curve_boolean::Session {
         &mut self.curve_boolean
     }
-    pub(super) connect: super::connect_smash::Connect,
 }
 
 /// CrvSeam: one closed curve, as it was when chosen and as it is now.
@@ -980,7 +978,9 @@ impl App {
             Kind::CurveBoolean if ids.len() > 1 => {
                 self.crv_tool = Some(r);
                 return Some(self.curve_boolean_objects(&ids));
+            }
             Kind::Smash if !ids.is_empty() => {
+                self.crv_tool = Some(r);
                 return Some(self.smash_run(&ids));
             }
             k if k.picks_on_curve() && !ids.is_empty() => r.first = Some(ids[0]),
