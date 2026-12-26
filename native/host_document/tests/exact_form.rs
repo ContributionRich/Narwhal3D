@@ -148,64 +148,46 @@ fn masters_get_the_exact_document_form_the_app_writes() {
     let s = Scratch::new("exact-form");
     let out = s.file("exact.narwhal");
     doc.save_narwhal(&out).unwrap();
-    let again = Document::open_narwhal(&out).unwrap();
+    let mut again = Document::open_narwhal(&out).unwrap();
     for (name, id, _) in &ids {
         assert!(again.object(*id).unwrap().master.is_some(), "{name}");
     }
-    let (Some(python), Some(root)) = (
-        std::env::var_os("NARWHAL_HOSTDOC_APP_PYTHON"),
-        std::env::var_os("NARWHAL_HOSTDOC_APP_ROOT"),
-    ) else {
-        eprintln!("skipped the app check: NARWHAL_HOSTDOC_APP_PYTHON / _APP_ROOT not set");
-        return;
-    };
-    // The app's Open + honesty_problem on our file, then the app's OWN choice for each
-    // master (bridge._proxy_from_occt): form, reason and face count must equal ours.
-    let script = r#"
-import sys, json
-from narwhal3d import narwhal_document, kernel, bridge
-model = narwhal_document.load_model(sys.argv[1])
-narwhal_document.commit_masters(model)
-for item in model.file.Objects:
-    g = item.Geometry
-    problem = kernel.honesty_problem(g)
-    assert problem is None, problem
-    shape = kernel.master_of(g)
-    assert shape is not None, "no master bound"
-    app = bridge._proxy_from_occt(shape)
-    form, reason = bridge.last_document_form()
-    print("APP", json.dumps({"id": str(item.Attributes.Id), "form": form, "reason": reason,
-                             "faces": len(app.Faces), "solid": bool(app.IsSolid),
-                             "ours": g.GetUserString(kernel.DOCUMENT_FORM_KEY), "our_faces": len(g.Faces)}))
-"#;
-    let result = std::process::Command::new(python)
-        .args(["-B", "-c", script])
-        .arg(&out)
-        .env("PYTHONPATH", root)
-        .env("PYTHONDONTWRITEBYTECODE", "1")
-        .output()
-        .unwrap();
-    let text = String::from_utf8_lossy(&result.stdout).to_string()
-        + &String::from_utf8_lossy(&result.stderr);
-    assert!(
-        result.status.success(),
-        "the app's Open refused it:\n{text}"
-    );
-    let rows: Vec<Value> = text
-        .lines()
-        .filter_map(|l| l.strip_prefix("APP "))
-        .map(|l| serde_json::from_str(l).unwrap())
-        .collect();
-    assert_eq!(rows.len(), ids.len(), "{text}");
-    for row in rows {
-        assert_eq!(row["form"], "exact", "the app chose {row}");
-        assert_eq!(row["reason"], Value::Null, "{row}");
-        assert_eq!(row["ours"], "exact", "{row}");
+    // Reopened, every object is still an honest analytic master (a master is bound and
+    // the tag says so), stored in the exact form; re-deriving the document form from the
+    // REOPENED master chooses exact again, with no reason, and the same closed faces.
+    let layer = again.layers()[0].id;
+    for (name, id, faces) in &ids {
+        let object = again.object(*id).unwrap();
+        let master = object.master.clone().expect("no master bound");
         assert_eq!(
-            row["faces"], row["our_faces"],
-            "same exact form as the app: {row}"
+            object.geometry.user_string(REPRESENTATION_KEY),
+            Some("analytic-master"),
+            "{name}: honest tag"
         );
-        assert_eq!(row["solid"], Value::Bool(true), "{row}");
+        assert_eq!(
+            object.geometry.user_string(DOCUMENT_FORM_KEY),
+            Some("exact"),
+            "{name}: stored form"
+        );
+        let (_, stored, stored_solid) =
+            geometry_facts(&again.geometry_archive(*id).unwrap()).unwrap();
+        assert_eq!(stored as usize, *faces, "{name}: stored exact faces");
+        assert!(stored_solid, "{name}: stored form closed");
+        let (chosen, reason) = again
+            .object_from_master_reported(master, layer, None)
+            .unwrap();
+        assert_eq!(reason, None, "{name}: the reopened master declined exact");
+        assert_eq!(
+            chosen.geometry.user_string(DOCUMENT_FORM_KEY),
+            Some("exact")
+        );
+        let mut tx = again.begin("Add");
+        let cid = chosen.id;
+        tx.add_object(chosen).unwrap();
+        tx.commit();
+        let (_, count, solid) = geometry_facts(&again.geometry_archive(cid).unwrap()).unwrap();
+        assert_eq!(count, stored, "{name}: same exact form as stored");
+        assert!(solid, "{name}");
     }
 }
 

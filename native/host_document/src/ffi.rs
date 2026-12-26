@@ -239,6 +239,11 @@ mod sys {
         pub fn nhd_local_stamp(secs: i64, out: *mut c_char) -> c_int;
         pub fn nhd_write_audit_fixture(path: *const c_char, error: *mut *mut c_char) -> c_int;
         pub fn nhd_write_structures_fixture(path: *const c_char, error: *mut *mut c_char) -> c_int;
+        pub fn nhd_reference_resave(
+            src: *const c_char,
+            dst: *const c_char,
+            error: *mut *mut c_char,
+        ) -> c_int;
         pub fn nhd_display(
             bytes: *const u8,
             n: usize,
@@ -768,6 +773,14 @@ mod imp {
             _ => Err(unsafe { take_error(error) }),
         }
     }
+    pub fn reference_resave(src: &Path, dst: &Path) -> Result<(), Error> {
+        let (s, d) = (cpath(src)?, cpath(dst)?);
+        let mut error: *mut c_char = std::ptr::null_mut();
+        match locked(|| unsafe { sys::nhd_reference_resave(s.as_ptr(), d.as_ptr(), &mut error) }) {
+            0 => Ok(()),
+            _ => Err(unsafe { take_error(error) }),
+        }
+    }
     pub fn write_structures_fixture(path: &Path) -> Result<(), Error> {
         let p = cpath(path)?;
         let mut error: *mut c_char = std::ptr::null_mut();
@@ -982,6 +995,9 @@ mod imp {
         no()
     }
     pub fn write_structures_fixture(_: &Path) -> Result<(), Error> {
+        no()
+    }
+    pub fn reference_resave(_: &Path, _: &Path) -> Result<(), Error> {
         no()
     }
     pub fn write_audit_fixture(_: &Path) -> Result<(), Error> {

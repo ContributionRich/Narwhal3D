@@ -298,16 +298,10 @@ fn cycle(src: &Path, s: &Scratch, tag: &str) -> Outcome {
         }
         // Record for record against the reference openNURBS re-save of the same file (the
         // native save shadow's rule): a re-save itself re-stamps old user data and rewrites
-        // material records, so the source file is not the reference. Where no reference
-        // interpreter is named, the value comparison above stands alone.
-        if let Ok(python) = std::env::var("NARWHAL_HOSTDOC_RHINO3DM_PYTHON") {
+        // material records, so the source file is not the reference.
+        {
             let theirs = file("reference");
-            let ok = std::process::Command::new(&python)
-                .args(["-I", "-c", "import sys, rhino3dm; m = rhino3dm.File3dm.Read(sys.argv[1]); sys.exit(0 if m.Write(sys.argv[2], 8) else 1)"])
-                .arg(src)
-                .arg(&theirs)
-                .status()
-                .is_ok_and(|s| s.success());
+            let ok = narwhal_host_document::testing::reference_resave(src, &theirs).is_ok();
             match (ok, records(&theirs), records(&base)) {
                 (true, Ok(a), Ok(b)) => {
                     for (k, v) in &a.tables {

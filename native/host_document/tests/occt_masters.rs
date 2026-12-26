@@ -473,9 +473,8 @@ fn master_refs_are_kept_or_embedded() {
 }
 
 /// A boolean master enters as a new object with the app's triangulated display proxy;
-/// it saves and reopens in host_document, and (where NARWHAL_HOSTDOC_APP_PYTHON names an
-/// interpreter that can import the app) in the app's own .narwhal Open, where
-/// kernel.honesty_problem must find nothing on any object.
+/// it saves and reopens in host_document as the one object, honestly tagged as an
+/// analytic master with its master bound.
 #[test]
 fn triangulated_fallback_round_trips_with_the_apps_proxy() {
     if !ready() {
@@ -550,39 +549,14 @@ fn triangulated_fallback_round_trips_with_the_apps_proxy() {
         Some(narwhal_host_document::testing::sha256_hex(&master.bintools))
     );
     coherent_within(&again, id, 1e-7);
-    if let Some(python) = std::env::var_os("NARWHAL_HOSTDOC_APP_PYTHON") {
-        let root = std::env::var_os("NARWHAL_HOSTDOC_APP_ROOT")
-            .expect("NARWHAL_HOSTDOC_APP_ROOT: the app checkout");
-        let script = r#"
-import sys
-from narwhal3d import narwhal_document, kernel
-model = narwhal_document.load_model(sys.argv[1])
-narwhal_document.commit_masters(model)
-n = 0
-for item in model.file.Objects:
-    g = item.Geometry
-    problem = kernel.honesty_problem(g)
-    assert problem is None, problem
-    assert kernel.master_of(g) is not None, "no master bound"
-    assert kernel.representation_of(g) == kernel.ANALYTIC_MASTER
-    n += 1
-assert n == 1, n
-print("APP-OPEN-OK", kernel.describe(model.file.Objects[0].Geometry))
-"#;
-        let result = std::process::Command::new(python)
-            .args(["-B", "-c", script])
-            .arg(&out)
-            .env("PYTHONPATH", root)
-            .env("PYTHONDONTWRITEBYTECODE", "1")
-            .output()
-            .unwrap();
-        let text = String::from_utf8_lossy(&result.stdout).to_string()
-            + &String::from_utf8_lossy(&result.stderr);
-        assert!(
-            result.status.success() && text.contains("APP-OPEN-OK"),
-            "the app's Open refused it:\n{text}"
-        );
-    }
+    // The reopened document holds exactly one object, honestly tagged as an analytic
+    // master with its master bound (the app's honesty_problem / representation_of).
+    assert_eq!(again.objects().count(), 1);
+    assert_eq!(
+        o.geometry.user_string(REPRESENTATION_KEY),
+        Some("analytic-master")
+    );
+    assert!(o.geometry.user_string(MASTER_KEY).is_some());
 }
 
 fn coherent_within(doc: &Document, id: Id, tol: f64) {

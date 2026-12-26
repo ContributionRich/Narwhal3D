@@ -2412,6 +2412,11 @@ pub mod testing {
     pub fn write_structures_fixture(path: &Path) -> Result<()> {
         ffi::write_structures_fixture(path)
     }
+    /// The reference re-save: openNURBS reads `src` into a fresh model and writes it to
+    /// `dst` as version 8, nothing else. An unedited host save must equal it.
+    pub fn reference_resave(src: &Path, dst: &Path) -> Result<()> {
+        ffi::reference_resave(src, dst)
+    }
     /// Write the audit fixture `.3dm`: a valid line (tag 1), an invalid NURBS curve (tag 2)
     /// and an instance of a missing block definition (tag 3).
     pub fn write_audit_fixture(path: &Path) -> Result<()> {

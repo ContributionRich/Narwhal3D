@@ -6,7 +6,6 @@ use common::{require_opennurbs, Scratch};
 use narwhal_host_document::testing::{records, LAYER, MODEL_GEOMETRY};
 use narwhal_host_document::{build, geometry_facts, Document, Id, Layer, Payload};
 use std::path::Path;
-use std::process::Command;
 
 fn fixture(s: &Scratch) -> std::path::PathBuf {
     let p = s.file("fixture.3dm");
@@ -285,42 +284,28 @@ fn deleting_a_layer_of_the_opened_file_is_refused_by_name() {
     );
 }
 
-fn rhino3dm_python() -> Option<String> {
-    std::env::var("NARWHAL_HOSTDOC_RHINO3DM_PYTHON").ok()
+fn reference_resave(src: &Path, out: &Path) {
+    narwhal_host_document::testing::reference_resave(src, out).expect("reference re-save");
 }
 
-fn rhino3dm_resave(python: &str, src: &Path, out: &Path) {
-    let status = Command::new(python)
-        .args(["-I", "-c", "import sys, rhino3dm; m = rhino3dm.File3dm.Read(sys.argv[1]); sys.exit(0 if m.Write(sys.argv[2], 8) else 1)"])
-        .arg(src)
-        .arg(out)
-        .status()
-        .unwrap();
-    assert!(status.success(), "rhino3dm re-save failed");
-}
-
-/// The native save shadow's rule: our save of an opened file equals rhino3dm's re-save,
-/// record for record. Runs where a rhino3dm interpreter is named.
+/// The native save rule: our save of an opened file equals the plain openNURBS re-save
+/// (read into a fresh model, write version 8), record for record.
 #[test]
-fn save_equals_rhino3dm_resave() {
+fn save_equals_the_reference_resave() {
     if !require_opennurbs() {
         return;
     }
-    let Some(python) = rhino3dm_python() else {
-        eprintln!("skipped: NARWHAL_HOSTDOC_RHINO3DM_PYTHON not set");
-        return;
-    };
     let s = Scratch::new("r3");
     let src = fixture(&s);
     let ours = s.file("ours.3dm");
     let theirs = s.file("theirs.3dm");
     Document::open_3dm(&src).unwrap().save_3dm(&ours).unwrap();
-    rhino3dm_resave(&python, &src, &theirs);
+    reference_resave(&src, &theirs);
     assert_eq!(records(&ours).unwrap(), records(&theirs).unwrap());
 }
 
 /// Corpus: every .3dm under NARWHAL_HOSTDOC_CORPUS opens, saves and reopens with identical
-/// records (and equals rhino3dm's re-save when an interpreter is named).
+/// records (and equals the plain openNURBS re-save).
 #[test]
 fn corpus_round_trip() {
     if !require_opennurbs() {
@@ -330,7 +315,6 @@ fn corpus_round_trip() {
         eprintln!("skipped: NARWHAL_HOSTDOC_CORPUS not set");
         return;
     };
-    let python = rhino3dm_python();
     let s = Scratch::new("corpus");
     let mut files: Vec<_> = std::fs::read_dir(&dir)
         .unwrap()
@@ -348,25 +332,15 @@ fn corpus_round_trip() {
             refused.push(format!("{}: {e}", f.display()));
             continue;
         }
-        let reference = match &python {
-            Some(py) => {
-                let r = s.file("r.3dm");
-                rhino3dm_resave(py, f, &r);
-                match records(&r) {
-                    Ok(r) => r,
-                    Err(e) => {
-                        refused.push(format!("{}: reference records: {e}", f.display()));
-                        continue;
-                    }
-                }
+        let r = s.file("r.3dm");
+        let reference = match narwhal_host_document::testing::reference_resave(f, &r)
+            .and_then(|()| records(&r))
+        {
+            Ok(r) => r,
+            Err(e) => {
+                refused.push(format!("{}: reference records: {e}", f.display()));
+                continue;
             }
-            None => match records(f) {
-                Ok(r) => r,
-                Err(e) => {
-                    refused.push(format!("{}: source records: {e}", f.display()));
-                    continue;
-                }
-            },
         };
         let ours = match records(&out) {
             Ok(r) => r,
