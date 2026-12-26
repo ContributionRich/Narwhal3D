@@ -64,6 +64,7 @@ mod layercmds;
 mod layers_edit;
 mod library;
 mod measure;
+mod mesh_split;
 mod meshcmds;
 mod moments;
 mod move_hole;
@@ -1002,6 +1003,7 @@ pub const HOST_RUN_COMMANDS: [&str; 179] = [
     "CullDegenerateMeshFaces",
     "RebuildMeshNormals",
     "TriangulateMesh",
+    "SplitDisjointMesh",
     "Group",
     "Ungroup",
     "Explode",
@@ -1400,6 +1402,7 @@ pub const HOST_DISPATCH_KEYS: [&str; 190] = [
     "showselected",
     "snapsize",
     "snaptolocked",
+    "splitdisjointmesh",
     "tracepicture",
     "triangulatemesh",
     "tweencurves",
@@ -5008,6 +5011,7 @@ impl App {
             return c;
         }
         if let Some(c) = self.triangulate_command(word) {
+        if let Some(c) = self.mesh_split_command(word) {
             return c;
         }
         if let Some(c) = self.sel_more_command(word) {

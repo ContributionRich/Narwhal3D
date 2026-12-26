@@ -201,6 +201,8 @@ fn selection_commands_prompt_for_objects_then_run() {
                 "'Line1' is not a mesh; not changed"
             }
             "TriangulateMesh" => "'Line1' is not a mesh; not changed",
+            "UnifyMeshNormals" => "'Line1' is not a mesh; not changed",
+            "SplitDisjointMesh" => "'Line1' is not a mesh; not changed",
             _ => "Flipped 1 curve(s)",
         };
         assert!(after.contains(ran), "{name} did not run: {after}");

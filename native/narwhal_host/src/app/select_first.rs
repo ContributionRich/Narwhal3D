@@ -34,6 +34,8 @@ pub(super) const SELECT_FIRST: &[(&str, &str)] = &[
     ),
     // OURS prompt (#1384).
     ("TriangulateMesh", "Select meshes to triangulate:"),
+    // OURS prompt (#1386).
+    ("SplitDisjointMesh", "Select meshes to split:"),
 ];
 
 fn redraw() -> Changed {
