@@ -246,8 +246,9 @@ macros say exactly 8.0.1.
 
 `NARWHAL_OCCT_LIB_DIR` is also mandatory. On Unix, `build.rs` invokes system `c++`
 and `ar`, archives the private adapter, and links exact absolute OCCT shared-library
-paths. Hashed wheel filenames are resolved by stable toolkit prefixes such as
-`libTKBin-`; missing or ambiguous matches abort the build.
+paths. Toolkits are resolved by stable prefixes such as `libTKBin`, so the
+source-built patched kernel (`tools/occt-patched/lib`) and the hashed Windows wheel
+DLL names both resolve; missing or ambiguous matches abort the build.
 
 For `x86_64-pc-windows-msvc`, the same builder uses `cl.exe`, `lib.exe /BREPRO`, and
 `dumpbin.exe` from the active Visual Studio x64 environment. The pinned Windows OCP
@@ -259,7 +260,10 @@ both static and shared smoke providers on Windows as it is on Unix.
 
 The produced shared library contains the relocatable runtime path `$ORIGIN/occt`.
 Integration must place required OCCT shared libraries in an `occt` directory beside
-`libnarwhal_geometry_core.so`. Development tests instead set `LD_LIBRARY_PATH` to
+`libnarwhal_geometry_core.so`: the Linux release ships the patched kernel built by
+`scripts/build_patched_occt.sh` in `runtime/linux-x86_64/lib/occt/` beside
+`lib/libnarwhal_geometry_core.so` (`native/narwhal_host_bundle`); no Python wheel
+supplies it. Development tests instead set `LD_LIBRARY_PATH` to
 the patched kernel built by `scripts/build_patched_occt.sh` (`tools/occt-patched/lib`).
 
 Run these exact commands from the repository root:
@@ -284,9 +288,9 @@ Linux release outputs are
 
 The Windows release output is
 `native/geometry_core/target/x86_64-pc-windows-msvc/release/narwhal_geometry_core.dll`.
-The Windows package keeps it beside `narwhal3d/native_geometry.py`; that transport
-registers the active pinned wheel's `cadquery_ocp_novtk.libs` directory with
-`os.add_dll_directory` before loading. The Winboat acceptance build executes ABI 4
+The Windows package still builds against the pinned OCP wheel's OCCT DLLs; replacing
+them with a Windows build of the patched kernel is a separate, documented step that
+has not been done yet. The Winboat acceptance build executes ABI 4
 against a real BinTools box, moves a face, decodes the result through OCCT, and requires
 one valid airtight solid before packaging succeeds.
 

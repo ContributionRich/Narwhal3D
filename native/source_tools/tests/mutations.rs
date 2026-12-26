@@ -337,11 +337,7 @@ fn isolated_copy_has_exact_resources_and_compiles_all_targets() {
         output.status.success(),
         "isolated all-target baseline: {text}"
     );
-    for target in [
-        "snapshot_package",
-        "snapshot_provenance",
-        "narwhal_source_tools",
-    ] {
+    for target in ["snapshot_provenance", "narwhal_source_tools"] {
         assert!(
             text.contains(target),
             "missing compiled target {target}: {text}"

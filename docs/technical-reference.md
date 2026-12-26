@@ -76,16 +76,16 @@ SHA-256 checks integrity, not publisher authentication. Neither asset is cryptog
 
 ## Develop from source
 
-Requirements: Python 3, Bash, HTTPS access, a C/C++ build toolchain, CMake, Ninja, and enough disk space for the runtime and source build.
+Requirements: Bash, HTTPS access, a C/C++ build toolchain, CMake, Ninja, and enough disk space for the runtime and source build.
 
 ```bash
 ./scripts/bootstrap_dev_linux.sh
 ./scripts/setup_dev_native.sh
 ```
 
-`setup_dev_native.sh` builds the native development components (CPython headers, Rust cores, the document observer, the exact-save helper) and extracts the patched runtime from the pinned published AppImage into `tools/blender-patched/`, so a source checkout can launch and run `./run_tests.sh`. See [the contributor guide](contributing-with-ai.md#3-set-up-a-working-copy-linux-x86_64).
+`bootstrap_dev_linux.sh` fetches the SHA-256-locked release tooling (appimagetool and the AppImage runtime). `setup_dev_native.sh` builds the native development components (Rust cores, the patched OCCT kernel in `tools/occt-patched/`, the document observer, the exact-save helper), so a source checkout can launch and run `./run_tests.sh`. See [the contributor guide](contributing-with-ai.md#3-set-up-a-working-copy-linux-x86_64).
 
-This development bootstrap downloads only SHA-256-locked artifacts and installs the locked wheels into an official development runtime. That runtime is useful for iteration but is deliberately rejected by release assembly because it is not natively branded.
+The bootstrap downloads only SHA-256-locked artifacts; it installs no interpreter, wheel or Blender runtime.
 
 ### Rust-first implementation and Python retirement
 
@@ -332,7 +332,7 @@ Internal names such as `narwhal3d`, `narwhal.*`, `rhino3dm`, and `.3dm` are comp
 
 Narwhal 3D project code is licensed under **GPL-3.0-or-later**. See `LICENSE`.
 
-The application bundle contains separately licensed open-source components, including Blender, rhino3dm, cadquery-ocp, and Open CASCADE Technology. See `THIRD_PARTY_NOTICES`, `licenses/`, and the bundled runtime's own `license/` directory.
+The application bundle contains separately licensed open-source components, including openNURBS (rhino3dm), Open CASCADE Technology and, in the Windows package only, cadquery-ocp. See `THIRD_PARTY_NOTICES`, `licenses/`, and the bundled runtime's own `license/` directory.
 
 Narwhal 3D is an independent project and is not affiliated with the vendors of the supported file formats or third-party libraries.
 

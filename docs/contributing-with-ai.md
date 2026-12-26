@@ -73,7 +73,7 @@ git clone https://github.com/ContributionRich/Narwhal3D.git
 cd Narwhal3D
 ./scripts/setup_dev_native.sh      # the native host: see below
 ./narwhal3d.sh                     # launch the app
-./scripts/bootstrap_dev_linux.sh   # gate only: pinned CPython 3.13 runtime + rhino3dm wheels
+./scripts/bootstrap_dev_linux.sh   # release only: locked appimagetool + AppImage runtime
 ./scripts/setup_dev_native.sh --gate   # gate only: the components run_tests.sh qualifies
 ./run_tests.sh                     # full gate: recent runs about 3 hours; GUI needs a display
 ```

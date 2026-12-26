@@ -55,92 +55,14 @@ wheel `rhino3dm-8.35.0-cp313-cp313-linux_x86_64.whl` (upstream METADATA unchange
   test assertion-RED; the restored module must be byte-identical to the original build.
 * The stock wheel is refused by name by the mirror (`test_stock_host_is_refused_by_name`).
 
-## Local built-wheel source contract (Linux only; no runtime switch)
+## Local built-wheel source contract (retired)
 
-`snapshot-package`, a Rust binary in `native/source_tools`, implements the local
-source contract. It uses the existing serde_json/sha2 dependencies, external
-`unzip`/`nm`, and the selected CPython interpreter's pip and import machinery.
-Python is only unavoidable interpreter/package-manager integration; admission,
-byte comparisons, receipts and producer tests are Rust.
-
-Source selection is explicit; neither fetch nor bootstrap silently substitutes
-stock when a patched build is missing:
-
-- `--sdk-source stock`: the original PyPI artifact in
-  `packaging/linux-x86_64.lock.json`, explicitly labeled unpatched baseline.
-  Wheel `783db09d…`, module `d5fed444…`, snapshot export **absent**.
-- `--sdk-source snapshot --sdk-build /absolute/build/directory`: the local wheel
-  and `build.json`, with independent reviewed pins in
-  `packaging/linux-x86_64-snapshot-sdk.json`. No URL or fallback. Wheel
-  `fdc2e992…`, module `6a6f8e6d…`, snapshot export **required**.
-
-The current snapshot pin records a newly built **schema-2** receipt, independently
-reviewed against a freshly extracted hash-pinned sdist plus the exact patch:
-**5,919 source inputs**, aggregate
-`5944442af56c2ba26adf9052ff1087f913fb6428d41defc625d430d6a62f7772`.
-Receipt SHA-256:
-`5958200bf8fdd9a6ccd79b4eac3a7f3793414a726878095a9ab466918226eb13`.
-The two-job fresh build reproduced the existing wheel/module bytes exactly.
-The old compiled SDK tree was absent; no unverifiable cache was adopted.
-
-**No legacy opt-in is needed or accepted for this schema-2 source.** Historical
-schema-1 receipts remain unchanged and are no longer admitted by the current
-pins, even with an opt-in. A changed receipt is never auto-enrolled. Schema-2
-admission checks distinct patch/C++ identities, the independently reviewed source
-aggregate and count, and the sorted inventory's internal digest, in addition to
-the exact reviewed receipt digest. Hashes are identity checks, not signatures,
-compiler proofs, runtime/ABI or release qualification. The current build has
-exactly the stock export set plus `narwhal_rhino3dm_document_snapshot_v1`.
-
-Examples, from the source checkout (commands do not select an installed runtime):
-
-```sh
-scripts/source_tools.sh fetch-locked --offline --sdk-source stock rhino3dm
-scripts/source_tools.sh fetch-locked --offline --sdk-source snapshot \
-  --sdk-build /absolute/build/directory rhino3dm
-cargo run --offline --manifest-path native/source_tools/Cargo.toml \
-  --bin snapshot-package -- check /absolute/build/directory
-# Install only into a fresh disposable prefix; PYTHON is CPython 3.13 with pip.
-cargo run --offline --manifest-path native/source_tools/Cargo.toml \
-  --bin snapshot-package -- install /absolute/build/directory \
-  /absolute/disposable/site-packages /absolute/path/to/python3.13
-```
-
-`check`, `install`, `verify` operate on snapshot sources. Suffix `-stock` selects
-the stock wheel cache instead of a local build directory. Install refuses an
-existing rhino3dm package, uses pip `--no-index --no-deps --no-compile
---force-reinstall --target`, then verifies package bytes, module hash, defined
-export, actual CPython import location and distribution version. Only then does
-it write `.narwhal-sdk-source.json`; verify rejects missing/drifted snapshot
-receipts. Existing stock baselines can be byte-verified without this newer
-receipt. Install failures may leave a **disposable** prefix; they never emit a
-success receipt. There is deliberately no in-place installed-runtime switch.
-
-`scripts/bootstrap_dev_linux.sh` requires the same explicit source selection
-and invokes this real installer for a fresh development runtime. Its runtime
-marker records the **selected** wheel/module/receipt, not the stock artifact
-when snapshot was selected. `scripts/source_tools.sh linux-release assemble` requires an
-explicit stock source/cache and verifies installed baseline bytes; snapshot
-release assembly remains refused pending independent qualification. It does
-not install a wheel or qualify the patched runtime.
-
-The snapshot source contract is Linux x86_64 / CPython 3.13 only. Windows
-locks remain stock and **are not qualified for the snapshot SDK**. Future
-ports need native builds, independently reviewed wheel/module/source receipts,
-export and ABI qualification; a Linux pin must never be copied into their locks.
-Observer/adapter host pin changes and authority-transfer qualification remain
-separate work (below). The mirror stays opt-in.
-
-Focused Rust tests, including real pip producer integration on disposable prefixes:
-
-```sh
-cargo test --offline --manifest-path native/source_tools/Cargo.toml --bin snapshot-package
-SNAPSHOT_PACKAGE_PYTHON=/absolute/path/to/python3.13 \
-SNAPSHOT_PACKAGE_BUILD=/absolute/build/directory \
-SNAPSHOT_PACKAGE_STOCK=/absolute/stock/wheel/cache \
-cargo test --offline --manifest-path native/source_tools/Cargo.toml \
-  --bin snapshot-package -- --include-ignored
-```
+The `snapshot-package` installer, its pins file `packaging/linux-x86_64-snapshot-sdk.json`
+and the `fetch-locked --sdk-source/--sdk-build` options installed a built rhino3dm
+wheel into the Blender runtime's CPython. Both the runtime and the interpreter are gone
+(the application is the native host and links openNURBS directly), so they were
+deleted with that feature; the release lock no longer carries the rhino3dm wheel.
+The snapshot patch itself (`test_snapshot_recovery.rs`, the C++ tests) is unaffected.
 
 ## Re-pin (what a rebuilt module changes)
 
@@ -156,7 +78,6 @@ file-hash pin of the host must move together, with fresh qualification:
 | `narwhal3d/native_document_mirror.py` `_HOSTS` | done here (patched build only) |
 | `spike/test_document_registry_observer_loader.py`, `native/document_observer/tests/tests/package_contracts.rs` | literal host pins in tests |
 | `native/document_observer/README.md`, `native/document_adapter/README.md` | documented pins |
-| `packaging/linux-x86_64-snapshot-sdk.json`, `native/source_tools/src/fetch_locked.rs`, `scripts/bootstrap_dev_linux.sh` | separate explicit built SDK source; stock baseline lock stays stock |
 
 `model.SDK_ORIGINALS` (the adapter's captured rhino3dm callables) is a Python-level table and
 does not change. The adapter and observer compile against the sdist headers, not the host
