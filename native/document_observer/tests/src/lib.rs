@@ -1,7 +1,7 @@
-//! Rust tooling for document-observer build, mutation qualification
-//! and release staging.
+//! Rust tooling for the document-observer source gate: the pinned openNURBS build and
+//! the compact witness proof that later native suites consume.
 
 pub mod archive;
+pub mod bounds;
 pub mod gate;
-pub mod qualify_cmd;
 pub mod staging;

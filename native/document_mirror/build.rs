@@ -9,11 +9,7 @@ fn main() {
     if env::var_os("CARGO_FEATURE_NATIVE_READER").is_none() {
         return;
     }
-    for name in [
-        "NARWHAL_MIRROR_SDK",
-        "NARWHAL_MIRROR_PIC",
-        "NARWHAL_MIRROR_PYTHON_LIB",
-    ] {
+    for name in ["NARWHAL_MIRROR_SDK", "NARWHAL_MIRROR_PIC"] {
         println!("cargo:rerun-if-env-changed={name}");
     }
     for name in ["mirror.cpp", "native_reader.cpp", "mirror_abi.h"] {
@@ -23,16 +19,6 @@ fn main() {
         PathBuf::from(env::var_os("NARWHAL_MIRROR_SDK").expect("set pinned NARWHAL_MIRROR_SDK"));
     let pic =
         PathBuf::from(env::var_os("NARWHAL_MIRROR_PIC").expect("set qualified NARWHAL_MIRROR_PIC"));
-    if env::var_os("CARGO_FEATURE_PYTHON_PARITY").is_some() {
-        let python =
-            env::var("NARWHAL_MIRROR_PYTHON_LIB").expect("set CPython 3.13 library directory");
-        println!("cargo:rustc-link-search=native={python}");
-        println!("cargo:rustc-link-lib=static=python3.13");
-        println!("cargo:rustc-link-arg=-Wl,--export-dynamic");
-        for lib in ["util", "z"] {
-            println!("cargo:rustc-link-lib={lib}");
-        }
-    }
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     run(Command::new("c++")
         .args([

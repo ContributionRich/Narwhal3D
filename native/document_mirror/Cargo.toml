@@ -19,7 +19,6 @@ narwhal-startup = { path = "../startup", features = ["test-fixtures"] }
 default = ["c-abi"]
 c-abi = []
 native-reader = []
-python-parity = ["native-reader"]
 
 [dependencies]
 sha2 = "=0.10.9"

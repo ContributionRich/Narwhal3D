@@ -8,9 +8,6 @@ license = "GPL-3.0-or-later"
 [lib]
 crate-type = ["rlib", "staticlib", "cdylib"]
 
-[features]
-python-parity = []
-
 [dependencies]
 sha2 = "=0.10.9"
 

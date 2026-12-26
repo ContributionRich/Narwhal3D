@@ -56,7 +56,8 @@ are refused (`native_curve_edit_unavailable`): command_core has no such session 
 
 Differences, all refused by name:
 
-* `blender_version` is `""`; `object_summary.revision_token` is `null`.
+* `host_runtime_version` is `""` (its deprecated alias `blender_version`, also `""`, is kept
+  for one release, 0.5.x, then removed); `object_summary.revision_token` is `null`.
 * Not built here, refused before review: `point` (`native_point_object_unavailable`),
   interpolated `curve` (`native_interpolated_curve_unavailable`), and every
   kernel op (`extrude`, `boolean`, `loft`, `revolve`, `pipe`, `bevel`, ...:

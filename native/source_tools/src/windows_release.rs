@@ -39,7 +39,8 @@ pub const FORBIDDEN_PARTS: [&str; 5] = [
     "artifacts",
 ];
 pub const FORBIDDEN_FILES: [&str; 1] = [concat!("brep_", "writer.cpp")];
-pub const FORBIDDEN_SUFFIXES: [&str; 5] = [".pyc", ".pyo", ".pdb", ".lib", ".exp"];
+/// `.pyd` is the retired Blender-era Python extension (the document observer).
+pub const FORBIDDEN_SUFFIXES: [&str; 6] = [".pyc", ".pyo", ".pyd", ".pdb", ".lib", ".exp"];
 pub const FORBIDDEN_RUNTIME_TOOLS: [&str; 3] = ["datatoc.exe", "makesdna.exe", "makesrna.exe"];
 pub const APPLICATION_CORE_ABI: u64 = 1;
 pub const APPLICATION_CORE_HISTORY_ABI: u64 = 1;
@@ -115,11 +116,6 @@ pub const UI_CORE_ADJACENT: &str = "app/narwhal3d/native/narwhal_ui_core.dll";
 pub const EXACT_SAVE_HELPER: &str = "app/narwhal3d/kernel/bin/brep_writer-win32-amd64.exe";
 pub const EXACT_SAVE_LICENSE: &str = "app/licenses/openNURBS-LICENSE.txt";
 pub const EXACT_SAVE_PROTOCOL: &str = "brep_writer ONBREP 1";
-pub const DOCUMENT_OBSERVER_RECORD: &str = "document-observer";
-pub const DOCUMENT_OBSERVER_LIBRARY: &str =
-    "app/narwhal3d/native/document-observer/_narwhal_document_observer.pyd";
-pub const DOCUMENT_OBSERVER_RECEIPT: &str = "app/narwhal3d/native/document-observer/build.json";
-pub const DOCUMENT_OBSERVER_EXPORT: &str = "PyInit__narwhal_document_observer";
 pub const NATIVE_COMPONENT_PATHS: [(&str, &str); 15] = [
     // A3: the native modeling host the welcome supervisor starts (`--runtime
     // narwhal-host.exe --native-host`); its packaged lookup is this directory.
@@ -401,8 +397,6 @@ pub fn required() -> BTreeSet<String> {
         "app/licenses/Native-Rust-Dependencies.txt",
         EXACT_SAVE_HELPER,
         EXACT_SAVE_LICENSE,
-        DOCUMENT_OBSERVER_LIBRARY,
-        DOCUMENT_OBSERVER_RECEIPT,
     ]
     .iter()
     .map(|s| s.to_string())
@@ -415,15 +409,10 @@ pub fn required() -> BTreeSet<String> {
 
 /// Packaged-only inputs bound by manifest records rather than maintained source.
 pub fn packaged_only_files() -> BTreeSet<String> {
-    [
-        EXACT_SAVE_HELPER,
-        EXACT_SAVE_LICENSE,
-        DOCUMENT_OBSERVER_LIBRARY,
-        DOCUMENT_OBSERVER_RECEIPT,
-    ]
-    .iter()
-    .map(|p| p.strip_prefix("app/").unwrap_or(p).to_owned())
-    .collect()
+    [EXACT_SAVE_HELPER, EXACT_SAVE_LICENSE]
+        .iter()
+        .map(|p| p.strip_prefix("app/").unwrap_or(p).to_owned())
+        .collect()
 }
 
 pub fn sha256_file(path: &Path) -> R<String> {
@@ -1336,35 +1325,6 @@ pub fn verify_exact_save_helper(root: &Path, record: &Value) -> R<()> {
     Ok(())
 }
 
-/// Export names of a PE module; injectable so observer tests need no real PE.
-pub type ExportsOf<'a> = dyn Fn(&Path) -> R<Vec<String>> + 'a;
-pub fn real_exports(path: &Path) -> R<Vec<String>> {
-    inspect_pe_dll(path, &[]).map(|i| i.exports)
-}
-
-pub fn verify_document_observer(root: &Path, record: &Value, exports: &ExportsOf) -> R<()> {
-    let library = root.join(DOCUMENT_OBSERVER_LIBRARY);
-    let receipt = root.join(DOCUMENT_OBSERVER_RECEIPT);
-    for path in [&library, &receipt] {
-        if !is_regular(path) {
-            return Err(format!(
-                "missing regular document observer file: {}",
-                path.file_name().unwrap_or_default().to_string_lossy()
-            ));
-        }
-    }
-    if !record.is_object() || record["sha256"].as_str() != Some(&sha256_file(&library)?) {
-        return Err("document observer record does not match the packaged library".into());
-    }
-    if !exports(&library)?
-        .iter()
-        .any(|e| e == DOCUMENT_OBSERVER_EXPORT)
-    {
-        return Err("packaged document observer lacks its Python module export".into());
-    }
-    Ok(())
-}
-
 pub fn verify_runtime_appicon(path: &Path, source_root: &Path) -> R<()> {
     pe_appicon::dispatch(&json!({"path": path.to_string_lossy(),
                                  "root": source_root.to_string_lossy()}))
@@ -1553,11 +1513,7 @@ pub fn verify_directory(root: &Path, expected: &Expected) -> R<()> {
         return Err("Windows package inventory/hash manifest does not match".into());
     }
     let components = manifest["native_components"].as_object();
-    let wanted: BTreeSet<&str> = NATIVE_COMPONENT_PATHS
-        .iter()
-        .map(|(n, _)| *n)
-        .chain([DOCUMENT_OBSERVER_RECORD])
-        .collect();
+    let wanted: BTreeSet<&str> = NATIVE_COMPONENT_PATHS.iter().map(|(n, _)| *n).collect();
     let Some(components) =
         components.filter(|c| c.keys().map(String::as_str).collect::<BTreeSet<_>>() == wanted)
     else {
@@ -1607,7 +1563,6 @@ pub fn verify_directory(root: &Path, expected: &Expected) -> R<()> {
     for (filename, _) in NATIVE_COMPONENT_PATHS {
         verify_native_component(root, expected.source_root, filename, &components[filename])?;
     }
-    verify_document_observer(root, &components[DOCUMENT_OBSERVER_RECORD], &real_exports)?;
     verify_exact_save_helper(root, &manifest["exact_save_helper"])?;
     if manifest["excluded_components"] != json!(EXCLUDED_COMPONENTS) {
         return Err("Windows release exclusion policy is absent or altered".into());

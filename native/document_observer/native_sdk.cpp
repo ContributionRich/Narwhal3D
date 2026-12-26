@@ -1,4 +1,4 @@
-// Unavoidable openNURBS virtual archive/SDK glue, shared with the CPython shim.
+// Unavoidable openNURBS virtual archive/SDK glue.
 #include "opennurbs.h"
 #include "opennurbs_extensions.h"
 #include "observer_abi.h"
@@ -17,7 +17,6 @@
 #include <cstdio>
 namespace { thread_local char sdk_error[512] = {}; }
 extern "C" const char* nwo_sdk_error() noexcept { return sdk_error; }
-#define NARWHAL_OBSERVER_NATIVE
 #include "observer.cpp"
 extern "C" int32_t nwo_sdk(const NwoRequest* request, const void* hash,
     int (*sink)(void*, const unsigned char*, size_t), void* context) noexcept {

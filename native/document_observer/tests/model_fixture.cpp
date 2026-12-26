@@ -1,4 +1,4 @@
-// Test-only reuse of test_compact_fixture.h's native SDK point-cloud fixture.
+// Native SDK point-cloud fixture for the compact observer size proof.
 // Writes a real host document; no application producer or geometry policy changes.
 #include "opennurbs.h"
 #include "opennurbs_extensions.h"

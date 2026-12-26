@@ -491,6 +491,9 @@ fn metadata_only_session_refuses_modeling_and_unknown_tools_close() {
         info["permissions"],
         json!({"read_only":true,"mutations":false})
     );
+    // Neutral runtime field plus its deprecated alias, kept for one release.
+    assert_eq!(info["host_runtime_version"], json!(""));
+    assert_eq!(info["blender_version"], json!(""));
     let caps = r.ok("narwhal.capabilities", json!({}));
     assert!(caps.is_object());
     // A tool outside the allowlist is not admitted: the service closes without replying.

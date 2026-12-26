@@ -384,6 +384,8 @@ fn ffi_view_lifecycle_preserves_document_revision_and_undo_and_refuses_unknowns_
     let (_resolved, ok_named) = run_view_call("named_ok", json!({"named_view": "Hero3Quarter"}));
     assert_eq!(ok_named["applied"], json!(true));
     assert_eq!(ok_named["named_view"], json!("Hero3Quarter"));
+    assert_eq!(ok_named["projection_code"], json!("PERSP"));
+    // Deprecated alias, kept for one release.
     assert_eq!(ok_named["blender_projection"], json!("PERSP"));
     assert_eq!(ok_named["document_mutated"], json!(false));
     assert_eq!(doc_revision, initial_doc_revision);
@@ -405,6 +407,7 @@ fn ffi_view_lifecycle_preserves_document_revision_and_undo_and_refuses_unknowns_
     // 3. Projection switch
     let (_resolved, proj_out) = run_view_call("proj_parallel", json!({"projection": "parallel"}));
     assert_eq!(proj_out["applied"], json!(true));
+    assert_eq!(proj_out["projection_code"], json!("ORTHO"));
     assert_eq!(proj_out["blender_projection"], json!("ORTHO"));
     assert_eq!(proj_out["document_mutated"], json!(false));
 

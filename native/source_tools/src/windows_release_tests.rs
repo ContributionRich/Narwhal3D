@@ -984,10 +984,14 @@ fn required_paths_generated_files_and_forbidden_payload() {
             "admitted kernel payload {bad}"
         );
     }
-    for needed in [DOCUMENT_OBSERVER_LIBRARY, DOCUMENT_OBSERVER_RECEIPT] {
+    // The retired Blender-era observer extension (and any other `.pyd`) is refused.
+    for bad in [
+        "app/narwhal3d/native/document-observer/_narwhal_document_observer.pyd",
+        "app/narwhal3d/native/x.PYD",
+    ] {
         let mut paths = base.clone();
-        paths.remove(needed);
-        assert!(validate_paths(root, &paths).is_err(), "{needed} optional");
+        paths.insert(bad.into());
+        assert!(validate_paths(root, &paths).is_err(), "admitted {bad}");
     }
     fs::remove_file(root.join(MANIFEST)).unwrap();
     assert!(
@@ -1037,20 +1041,18 @@ fn package_completeness_contract() {
     assert_eq!(FORMAT, "portable-zip");
     assert_eq!(PLATFORM, "windows-x86_64");
     let cli = include_str!("windows_assemble.rs");
-    for flag in [
-        "\"--exact-save-helper-dir\"",
-        "\"--document-observer-dir\"",
-        "\"--engineering-zip\"",
-    ] {
+    for flag in ["\"--exact-save-helper-dir\"", "\"--engineering-zip\""] {
         assert!(cli.contains(flag), "{flag}");
     }
+    // The Blender-era document observer left the release with its host.
+    assert!(!cli.contains("\"--document-observer-dir\""));
     assert_eq!(
         crate::windows_assemble::main(&["assemble".into(), "--version".into(), "0.4.6".into()]),
         2
     );
 }
 
-// ---------------- exact-save helper & observer records ----------------
+// ---------------- exact-save helper record ----------------
 
 #[test]
 fn exact_save_helper_record_binding() {
@@ -1107,35 +1109,12 @@ fn exact_save_helper_record_binding() {
 }
 
 #[test]
-fn document_observer_record_binding() {
-    let dir = scratch();
-    let fixture = &dir.0;
-    let library = put(&fixture.join(DOCUMENT_OBSERVER_LIBRARY), b"MZ observer");
-    put(&fixture.join(DOCUMENT_OBSERVER_RECEIPT), b"{}\n");
-    let record = json!({"sha256": sha256_file(&library).unwrap()});
-    let good = |_: &Path| -> R<Vec<String>> { Ok(vec![DOCUMENT_OBSERVER_EXPORT.into()]) };
-    let other = |_: &Path| -> R<Vec<String>> { Ok(vec!["PyInit_other".into()]) };
-    verify_document_observer(fixture, &record, &good).unwrap();
-    assert!(verify_document_observer(fixture, &Value::Null, &good).is_err());
-    assert!(verify_document_observer(fixture, &json!({"sha256": "0".repeat(64)}), &good).is_err());
-    assert!(verify_document_observer(fixture, &record, &other).is_err());
-    assert!(
-        verify_document_observer(fixture, &record, &real_exports).is_err(),
-        "not a PE"
-    );
-    fs::remove_file(&library).unwrap();
-    assert!(verify_document_observer(fixture, &record, &good).is_err());
-}
-
-#[test]
-fn directory_verification_binds_observer_helper_and_every_component() {
+fn directory_verification_binds_helper_and_every_component() {
     // The verifier source itself must route each record through its binding check.
     let text = include_str!("windows_release.rs");
     let body = &text[text.find("pub fn verify_directory(").unwrap()..];
     let body = &body[..body.find("\n}\n").unwrap()];
     for needle in [
-        "verify_document_observer(",
-        "&components[DOCUMENT_OBSERVER_RECORD]",
         "verify_exact_save_helper(root, &manifest[\"exact_save_helper\"])",
         "verify_native_component(root, expected.source_root, filename, &components[filename])",
         "verify_application_core_copies(root)",
@@ -1143,10 +1122,13 @@ fn directory_verification_binds_observer_helper_and_every_component() {
         "manifest[\"host_binary_sha256\"]",
         "windows_packaged_native_host",
         "verify_public_source(",
-        ".chain([DOCUMENT_OBSERVER_RECORD])",
     ] {
         assert!(body.contains(needle), "verify_directory lacks {needle}");
     }
+    assert!(
+        !body.contains("observer"),
+        "verify_directory still binds the retired observer"
+    );
 }
 
 // ---------------- assembler ----------------
@@ -1448,22 +1430,18 @@ fn observer_staging_is_platform_bound_and_relocation_safe() {
 }
 
 #[test]
-fn assembler_stages_observer_through_package_paths() {
-    let dir = scratch();
-    let (source, _, observer, _) = observer_fixture(&dir.0, OBSERVER_HOSTS[1].1);
-    let package = dir.0.join("package");
-    put(
-        &package.join(native_component_path("narwhal_application_core.dll")),
-        b"core",
+fn assembler_no_longer_stages_the_observer() {
+    let text = include_str!("windows_assemble.rs");
+    let body = &text[text.find("pub fn assemble(").unwrap()..];
+    let body = &body[..body.find("\n}\n").unwrap()];
+    assert!(
+        !body.contains("observer"),
+        "assemble still stages the retired observer"
     );
-    let record = stage_document_observer(&package, &source, &observer).unwrap();
-    assert_eq!(record["sha256"], json!(sha(b"observer-pyd")));
-    assert!(package.join(DOCUMENT_OBSERVER_LIBRARY).is_file());
-    assert!(package.join(DOCUMENT_OBSERVER_RECEIPT).is_file());
 }
 
 #[test]
-fn manifest_records_observer_helper_and_exclusions() {
+fn manifest_records_helper_and_exclusions() {
     let dir = scratch();
     let source = public_source(&dir.0);
     put(
@@ -1476,20 +1454,10 @@ fn manifest_records_observer_helper_and_exclusions() {
         b"host",
     );
     put(&pkg.join("Narwhal3D.exe"), b"launcher");
-    let observer = json!({"sha256": "f".repeat(64), "qualification": "x"});
     let (_, exact, _) = helper_dir(&dir.0);
-    write_manifest(
-        &pkg,
-        &source,
-        "0.4.10",
-        &"a".repeat(40),
-        Map::new(),
-        &observer,
-        &exact,
-    )
-    .unwrap();
+    write_manifest(&pkg, &source, "0.4.10", &"a".repeat(40), Map::new(), &exact).unwrap();
     let manifest: Value = serde_json::from_slice(&fs::read(pkg.join(MANIFEST)).unwrap()).unwrap();
-    assert_eq!(manifest["native_components"]["document-observer"], observer);
+    assert_eq!(manifest["native_components"], json!({}));
     assert_eq!(manifest["exact_save_helper"], exact);
     assert_eq!(
         manifest["excluded_components"],
@@ -1732,34 +1700,24 @@ fn pinned_protocols_are_those_of_their_producers() {
 }
 
 #[test]
-fn stage_observer_cli_stages_the_windows_pair_only() {
+fn windows_release_cli_has_no_observer_stage() {
     let dir = scratch();
     let (source, native, observer, core) = observer_fixture(&dir.0, OBSERVER_HOSTS[1].1);
     let arg = |p: &Path| p.to_string_lossy().into_owned();
-    let run = |app: &Path, observer: &Path| {
-        crate::windows_assemble::main(&[
-            "stage-observer".into(),
-            arg(&source),
-            arg(&native),
-            arg(app),
-            arg(observer),
-            arg(&core),
-        ])
-    };
     let app = dir.0.join("app");
-    assert_eq!(run(&app, &observer), 0);
-    assert!(app
-        .join("narwhal3d/native/document-observer/_narwhal_document_observer.pyd")
-        .is_file());
-    let linux = dir.0.join("linux");
-    let (_, _, linux_observer, _) = observer_fixture(&linux, OBSERVER_HOSTS[0].1);
-    let refused = dir.0.join("refused-app");
+    let code = crate::windows_assemble::main(&[
+        "stage-observer".into(),
+        arg(&source),
+        arg(&native),
+        arg(&app),
+        arg(&observer),
+        arg(&core),
+    ]);
     assert_eq!(
-        run(&refused, &linux_observer),
-        2,
-        "a Linux-qualified pair is not a Windows pair"
+        code, 2,
+        "the retired observer stage is not a release subcommand"
     );
-    assert!(!refused.join("narwhal3d/native/document-observer").exists());
+    assert!(!app.join("narwhal3d/native/document-observer").exists());
 }
 
 // ---------------- native host (A3) ----------------

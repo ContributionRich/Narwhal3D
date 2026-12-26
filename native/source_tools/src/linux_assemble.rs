@@ -1,11 +1,6 @@
 //! Reproducible Narwhal 3D Linux x86_64 AppImage assembly (formerly
 //! `scripts/assemble_linux_release.py`) and the `linux-release` CLI.
-use crate::{
-    linux_release::*,
-    pure_gate,
-    windows_assemble::{stage_observer, validate_observer},
-    windows_release::APPLICATION_CORE_EXPORTS,
-};
+use crate::{linux_release::*, pure_gate, windows_release::APPLICATION_CORE_EXPORTS};
 use regex::Regex;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -846,25 +841,21 @@ pub struct StageInputs<'a> {
     pub native_dir: &'a Path,
     pub exact_save_dir: &'a Path,
     pub pdf_dir: &'a Path,
-    /// Stage the source-bound document observer pair (present in the checkout).
-    pub observed: bool,
 }
 
-/// Copy the licenses, both native slots, the PDF bundle, the observer
-/// pair and the exact-save helper into an application root.
+/// Copy the licenses, both native slots, the PDF bundle and the exact-save helper into an application root.
 pub fn stage_native_payload(
     inputs: &StageInputs,
     pdf_record: &Value,
     exact_save_record: &Value,
     host: &dyn Host,
-) -> R<Option<Value>> {
+) -> R<()> {
     let StageInputs {
         source_root,
         app_root,
         native_dir,
         exact_save_dir,
         pdf_dir,
-        observed,
     } = *inputs;
     copy_file(
         &source_root.join("native/application_core/OPENNURBS_LICENSE"),
@@ -900,18 +891,6 @@ pub fn stage_native_payload(
             &format!("packaged accelerator {name}"),
         )?;
     }
-    let observer = if observed {
-        Some(stage_observer(
-            source_root,
-            native_dir,
-            app_root,
-            PLATFORM,
-            None,
-            None,
-        )?)
-    } else {
-        None
-    };
     let helper = app_root.join(EXACT_SAVE_RELATIVE);
     copy_file(
         &exact_save_dir.join(EXACT_SAVE_HELPER_NAME),
@@ -921,7 +900,7 @@ pub fn stage_native_payload(
     if json!(sha256_file(&helper)?) != exact_save_record["sha256"] {
         return Err("packaged exact-save helper differs from its verified input".into());
     }
-    Ok(observer)
+    Ok(())
 }
 
 #[derive(Debug)]
@@ -1013,12 +992,6 @@ pub fn assemble(args: &AssembleArgs, host: &dyn Host) -> R<(PathBuf, PathBuf, Pa
     let exact_save_record = validate_exact_save_helper(&exact_save_dir, host)?;
     let runtime_libs_dir = resolve(&args.runtime_libs_dir);
     let runtime_libs_record = crate::runtime_libs::verify_dir(&source_root, &runtime_libs_dir)?;
-    let observed = source_root
-        .join("narwhal3d/native_document_observer.py")
-        .is_file();
-    if observed {
-        validate_observer(&source_root, &native_dir, PLATFORM, None, None)?;
-    }
     let ui_source = verify_ui_core_source(&native_dir, &source_root, "libnarwhal_ui_core.so")?;
     let ui = &mut native_records["libnarwhal_ui_core.so"];
     ui["source_inputs"] = ui_source["inputs"].clone();
@@ -1079,7 +1052,7 @@ pub fn assemble(args: &AssembleArgs, host: &dyn Host) -> R<(PathBuf, PathBuf, Pa
             ));
         }
     }
-    let mut build = || -> R<()> {
+    let build = || -> R<()> {
         fs::DirBuilder::new()
             .mode(0o755)
             .create(&appdir)
@@ -1134,22 +1107,18 @@ pub fn assemble(args: &AssembleArgs, host: &dyn Host) -> R<(PathBuf, PathBuf, Pa
             &app_root.join(BUNDLED_LIB_RELATIVE),
             false,
         )?;
-        let staged = stage_native_payload(
+        stage_native_payload(
             &StageInputs {
                 source_root: &source_root,
                 app_root: &app_root,
                 native_dir: &native_dir,
                 exact_save_dir: &exact_save_dir,
                 pdf_dir: &pdf_dir,
-                observed,
             },
             &pdf_record,
             &exact_save_record,
             host,
         )?;
-        if let Some(observer) = staged {
-            native_records.insert("document-observer".into(), observer);
-        }
         crate::linux_native_host::stage(&host_bundle, &app_root)?;
         validate_appdir_paths(&appdir)?;
         let staged_host = app_root.join(crate::linux_native_host::HOST_ROOT_RELATIVE);

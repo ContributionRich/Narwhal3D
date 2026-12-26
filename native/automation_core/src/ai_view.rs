@@ -118,11 +118,19 @@ impl ProjectionMode {
         }
     }
 
-    pub const fn blender_projection(self) -> &'static str {
+    /// The projection code (`PERSP`/`ORTHO`) reported as `projection_code`.
+    pub const fn projection_code(self) -> &'static str {
         match self {
             Self::Perspective => "PERSP",
             Self::Parallel => "ORTHO",
         }
+    }
+
+    /// Deprecated alias of [`Self::projection_code`]. The `blender_projection` output
+    /// field is likewise kept, equal to `projection_code`, for one release (0.5.x).
+    #[deprecated(note = "use projection_code")]
+    pub const fn blender_projection(self) -> &'static str {
+        self.projection_code()
     }
 }
 
@@ -574,7 +582,9 @@ fn plan_named_view(name: &str, rows: &[NamedViewRow]) -> Value {
         "kind": "named_view",
         "named_view": row.name,
         "projection": proj.as_str(),
-        "blender_projection": proj.blender_projection(),
+        "projection_code": proj.projection_code(),
+        // Deprecated alias of projection_code, kept for one release.
+        "blender_projection": proj.projection_code(),
         "rotation_quaternion": quat,
         "target": target,
         "distance": distance,
@@ -601,7 +611,9 @@ pub fn plan_view(input: ViewPlanInput) -> Result<Value, &'static str> {
                 "kind": "standard_view",
                 "standard_view": view.as_str(),
                 "projection": proj.as_str(),
-                "blender_projection": proj.blender_projection(),
+                "projection_code": proj.projection_code(),
+                // Deprecated alias of projection_code, kept for one release.
+                "blender_projection": proj.projection_code(),
                 "rotation_quaternion": view.quaternion(),
                 "target": VIEW_TARGET,
                 "distance": view.default_distance(),
@@ -618,7 +630,9 @@ pub fn plan_view(input: ViewPlanInput) -> Result<Value, &'static str> {
                 "is_error": false,
                 "kind": "projection",
                 "projection": proj.as_str(),
-                "blender_projection": proj.blender_projection(),
+                "projection_code": proj.projection_code(),
+                // Deprecated alias of projection_code, kept for one release.
+                "blender_projection": proj.projection_code(),
                 "scope": "active_viewport",
                 "document_mutated": false,
                 "view_mutated": true,
@@ -734,6 +748,7 @@ mod tests {
             assert_eq!(out["view_mutated"], json!(true));
             assert_eq!(out["projection"], json!(want_proj));
             assert_eq!(out["blender_projection"], json!(want_blender));
+            assert_eq!(out["projection_code"], json!(want_blender));
             let got_quat: [f64; 4] =
                 serde_json::from_value(out["rotation_quaternion"].clone()).unwrap();
             for (g, w) in got_quat.iter().zip(want_quat.iter()) {
