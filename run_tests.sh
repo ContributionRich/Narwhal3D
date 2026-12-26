@@ -480,6 +480,12 @@ if command -v cargo >/dev/null 2>&1; then
         # geometry_core's RUNPATH is $ORIGIN/occt: every loader of the test library finds the patched kernel.
         ln -sfn "$OCCT_LIBS" "$ROOT/native/geometry_core/target/release/occt"
         run "OCCT patch series applies" scripts/source_tools.sh occt-patches check --source "$ROOT/vendor/occt-src"
+        run "Rust geometry-core admission probe child (exact Join/Cap startup semantics, no interpreter)" \
+            env NARWHAL_GEOMETRY_PROBE_REQUIRE=1 \
+            NARWHAL_GEOMETRY_CORE_LIBRARY="$ROOT/native/geometry_core/target/release/libnarwhal_geometry_core.so" \
+            LD_LIBRARY_PATH="$OCCT_LIBS" \
+            cargo +1.95.0 test --manifest-path native/source_tools/Cargo.toml --locked --offline \
+            --test geometry_artifact_receipt -- real_child_admits_the_built_geometry_core
         gate_group geometry-suites --after geometry-build,ui-core,observer-gate --uses repo-tmp
         run "Rust native host document model (one Undo history, .3dm/.narwhal round trip, OCCT masters, display decode)" \
             env NARWHAL_HOSTDOC_REQUIRE_OPENNURBS=1 NARWHAL_HOSTDOC_REQUIRE_GEOMETRY_CORE=1 \

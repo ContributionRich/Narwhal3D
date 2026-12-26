@@ -445,19 +445,13 @@ pub fn run(a: &Args) -> R<PathBuf> {
     if !a.test {
         let library = |name: &str| target.join("release").join(name);
         if a.crate_ == "geometry_core" {
-            let interpreter = occt_libs
-                .ancestors()
-                .nth(4)
-                .ok_or("occt-libs has no runtime root")?
-                .join("bin/python3.13");
             let ld = occt_libs.to_string_lossy().into_owned();
             let mut env: Map<String, Value> =
                 std::env::vars().map(|(k, v)| (k, v.into())).collect();
             env.insert("LD_LIBRARY_PATH".into(), ld.into());
-            env.insert("PYTHONDONTWRITEBYTECODE".into(), "1".into());
             let probe = geometry_artifact_receipt::dispatch(&json!({
                 "action": "probe", "library": library("libnarwhal_geometry_core.so"),
-                "python": interpreter, "probe_root": root, "environment": env}))?;
+                "probe_root": root, "environment": env}))?;
             receipt["geometry_core"] = probe;
             write_json(&receipt_path, &receipt, true)?;
         }

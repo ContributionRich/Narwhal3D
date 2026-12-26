@@ -85,6 +85,9 @@ fn run() -> Result<(), String> {
         println!("{}", json!(inputs));
         return Ok(());
     }
+    if args.first().map(String::as_str) == Some("geometry-probe-child") {
+        std::process::exit(geometry_probe_child::cli(&args[1..]));
+    }
     if args.first().map(String::as_str) == Some("memory-bound") {
         std::process::exit(narwhal_source_tools::memory_bound::cli(&args[1..]));
     }
