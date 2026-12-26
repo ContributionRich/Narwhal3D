@@ -61,7 +61,10 @@ pub const HELP: &[(&str, &str)] = &[
     ("Cylinder", "Draw a cylinder. Center then radius then height."),
     ("Delete", "Delete selected objects."),
     ("Diameter", "Report the diameter of a curve (or a round surface) at a picked point."),
+    ("DimArea", "Dimension the exact area of a closed planar curve, surface, polysurface or mesh as an annotation at a picked location."),
+    ("DimCurveLength", "Dimension the exact length of a curve as text or a leader (Type=Text or Type=Leader)."),
     ("DimOrdinate", "Dimension the exact X or Y distance of a point from the base point; the leader direction picks the axis (XDatum, YDatum, BasePoint)."),
+    ("DimRotated", "Dimension the distance between two points measured along a typed or picked rotation angle in the CPlane."),
     ("Dir", "Show the direction of curves / normal of surfaces, and click to flip it."),
     ("DisableOsnap", "Suspend or reactivate all persistent object snaps."),
     ("Distance", "Report the distance between two points."),
@@ -309,4 +312,27 @@ pub fn help_line(name: &str) -> Option<String> {
     HELP.iter()
         .find(|(n, _)| n.eq_ignore_ascii_case(name))
         .map(|(n, d)| format!("{n}: {d}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The dimension commands the host runs print a help line when they start.
+    #[test]
+    fn dimension_commands_have_help_lines() {
+        for n in ["DimArea", "DimCurveLength", "DimOrdinate", "DimRotated"] {
+            assert!(help_line(n).is_some(), "{n} has no help line");
+        }
+    }
+
+    /// One entry per name, so `help_line` cannot pick a stale duplicate.
+    #[test]
+    fn help_table_has_no_duplicate_names() {
+        let mut names: Vec<_> = HELP.iter().map(|(n, _)| n.to_ascii_lowercase()).collect();
+        names.sort();
+        let before = names.len();
+        names.dedup();
+        assert_eq!(before, names.len(), "a command has two help lines");
+    }
 }
