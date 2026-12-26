@@ -218,7 +218,7 @@ pub(super) fn sweep1_freeform(doc: &Document, r: &SurfaceRequest) -> Result<Geom
 }
 
 /// openNURBS `IsLinear(1e-9)`: every control point on the chord of the first and last.
-fn is_linear(c: &NurbsCurve) -> bool {
+pub(super) fn is_linear(c: &NurbsCurve) -> bool {
     let p: Vec<P3> = c
         .cvs
         .chunks_exact(4)

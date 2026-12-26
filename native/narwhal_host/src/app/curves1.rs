@@ -221,7 +221,7 @@ fn xyz(p: P3) -> String {
 }
 
 /// A typed `x,y[,z]` point.
-fn typed_point(text: &str) -> Option<P3> {
+pub(super) fn typed_point(text: &str) -> Option<P3> {
     let v: Vec<f64> = text
         .split(',')
         .filter_map(|t| t.trim().parse().ok())
@@ -387,7 +387,12 @@ pub(super) fn insert_knot(c: &NurbsCurve, t: f64) -> Option<NurbsCurve> {
 
 /// The parameter where the curve is drawn nearest to pixel (`x`, `y`), or `None` when it
 /// passes no closer than the curve pick radius.
-fn under_cursor(cam: &crate::camera::Camera, c: &NurbsCurve, x: f64, y: f64) -> Option<f64> {
+pub(super) fn under_cursor(
+    cam: &crate::camera::Camera,
+    c: &NurbsCurve,
+    x: f64,
+    y: f64,
+) -> Option<f64> {
     /// Samples per knot span to find the nearest stretch of the curve.
     const PER_SPAN: usize = 32;
     let n = nurbs(c)?;
@@ -1528,7 +1533,7 @@ impl App {
     }
 
     /// Adds `geometry` named `base<n>` on `layers` (None: the current layer) as ONE record.
-    fn add_named(
+    pub(super) fn add_named(
         &mut self,
         base: &str,
         geometry: Vec<Geometry>,
