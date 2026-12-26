@@ -17,12 +17,11 @@ use std::{
 
 pub const DEFAULT_LOCK_REL: &str = "packaging/linux-x86_64.lock.json";
 pub const DEV_LOCK_REL: &str = "packaging/linux-x86_64-dev.lock.json";
-pub const SNAPSHOT_SDK_REL: &str = "packaging/linux-x86_64-snapshot-sdk.json";
 pub const ARTIFACT_MARKER_NAME: &str = ".narwhal3d-artifact.json";
 /// Safety cap on any single locked download (2 GiB).
 pub const MAX_DOWNLOAD_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
-pub const EXPECTED_LOCKS: [(&str, &str, &str); 6] = [
+pub const EXPECTED_LOCKS: [(&str, &str, &str); 2] = [
     (
         "appimagetool",
         "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage",
@@ -32,26 +31,6 @@ pub const EXPECTED_LOCKS: [(&str, &str, &str); 6] = [
         "appimage-runtime",
         "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64",
         "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d",
-    ),
-    (
-        "blender-runtime",
-        "https://download.blender.org/release/Blender5.2/blender-5.2.2-linux-x64.tar.xz",
-        "84098912789dc450e95697c4184fb8a90acbe5111c2ba4aede3fecb57806a168",
-    ),
-    (
-        "rhino3dm",
-        "https://files.pythonhosted.org/packages/68/e4/d2835c98ada8c69e3ec478e7568bd9391df7b677826e5c72b9f648195a3d/rhino3dm-8.35.0-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
-        "783db09d49cbe632b1c26cfc96e5b3910d82a4c9dc07b8d174f212a61229c7a4",
-    ),
-    (
-        "cadquery-ocp-novtk",
-        "https://files.pythonhosted.org/packages/83/a8/752777f38c5bd8cb6e239f4639f3a64a704b5812f3247b0a11f2ecb48900/cadquery_ocp_novtk-8.0.1.0.0-cp313-cp313-manylinux_2_28_x86_64.whl",
-        "1702dfc8f5bdcb916ce65ea0c6314fe453cc78a6a3d49a044fb3062d47b0ef9f",
-    ),
-    (
-        "cadquery-ocp-proxy",
-        "https://files.pythonhosted.org/packages/15/36/4a8dbfdf4ab61a7841c36398615c6ab3d3c932d4254b978963690650feea/cadquery_ocp_proxy-8.0.1.0.0-py3-none-any.whl",
-        "d6a6909a73d2300ca4581ff762ccf0137993ac75c57a2dc82e12bffa3a12b680",
     ),
 ];
 
@@ -1293,14 +1272,12 @@ pub fn self_check(
         .unwrap_or_else(|| root.join(DEFAULT_LOCK_REL));
     let loaded = load_lock(&default_lock_path)?;
 
-    let expected_development_runtime = json!({
-        "purpose": "development-bootstrap-only",
-        "flavor": "official-blender-runtime",
-        "blender_version": "5.2.2",
-        "bundle_path": "tools/blender-5.2.2-linux-x64",
-    });
-    if loaded.data.get("runtime") != Some(&expected_development_runtime) {
-        return Err("official Blender lock must remain development-bootstrap-only".to_string());
+    // The release lock holds only the AppImage tooling: no Blender runtime, Python
+    // wheels or SDK pins (the kernel is the source-built patched OCCT).
+    for retired in ["runtime", "python", "sdk_source", "sdk_module_sha256"] {
+        if loaded.data.get(retired).is_some() {
+            return Err(format!("release lock carries retired `{retired}` section"));
+        }
     }
 
     let expected_ids: BTreeSet<&str> = EXPECTED_LOCKS.iter().map(|(id, _, _)| *id).collect();
@@ -1373,24 +1350,6 @@ pub fn self_check(
     Ok(())
 }
 
-/// Invoke `snapshot-package` binary for SDK source verification.
-pub fn sdk_tool(root: &Path, action: &str, build: &Path, extra: &[&str]) -> Result<(), String> {
-    let status = Command::new("cargo")
-        .args(["run", "--offline", "--quiet", "--manifest-path"])
-        .arg(root.join("native/source_tools/Cargo.toml"))
-        .arg("--target-dir")
-        .arg(root.join("artifacts/snapshot-packaging-target"))
-        .args(["--bin", "snapshot-package", "--", action])
-        .arg(build)
-        .args(extra)
-        .status()
-        .map_err(|e| format!("SDK source verification failed: {e}"))?;
-    if !status.success() {
-        return Err(format!("SDK source verification failed (exit {status})"));
-    }
-    Ok(())
-}
-
 fn print_help() {
     println!(
         "Usage: narwhal-source-tools fetch-locked [OPTIONS] [ARTIFACT_IDS...]
@@ -1403,9 +1362,6 @@ Options:
   --cache-dir PATH          Artifact cache directory (default: XDG cache outside repository)
   --offline                 Require already-cached verified artifacts
   --extract ID=DEST         Safely extract a selected locked tar.xz archive (repeatable)
-  --sdk-source MODE         Required explicit SDK source when selecting rhino3dm (stock|snapshot)
-  --sdk-build PATH          Local built SDK directory (wheel + build.json), never downloaded
-  --sdk-legacy-evidence     Allow the exact pinned legacy build as packaging evidence only
   --self-check              Run local parser/security checks and exit
   -h, --help                Show this help"
     );
@@ -1419,9 +1375,6 @@ struct CliArgs {
     cache_dir: Option<PathBuf>,
     offline: bool,
     extract: Vec<String>,
-    sdk_source: Option<String>,
-    sdk_build: Option<PathBuf>,
-    sdk_legacy_evidence: bool,
     self_check: bool,
     help: bool,
 }
@@ -1458,22 +1411,6 @@ fn parse_cli(args: &[String]) -> Result<CliArgs, String> {
                     .ok_or("--extract requires ARTIFACT_ID=DESTINATION")?;
                 parsed.extract.push(v.clone());
             }
-            "--sdk-source" => {
-                i += 1;
-                let v = args.get(i).ok_or("--sdk-source requires stock|snapshot")?;
-                if v != "stock" && v != "snapshot" {
-                    return Err(format!(
-                        "invalid --sdk-source {v:?}; expected 'stock' or 'snapshot'"
-                    ));
-                }
-                parsed.sdk_source = Some(v.clone());
-            }
-            "--sdk-build" => {
-                i += 1;
-                let v = args.get(i).ok_or("--sdk-build requires a path")?;
-                parsed.sdk_build = Some(PathBuf::from(v));
-            }
-            "--sdk-legacy-evidence" => parsed.sdk_legacy_evidence = true,
             "--self-check" => parsed.self_check = true,
             flag if flag.starts_with('-') => {
                 return Err(format!("unknown argument: {flag}"));
@@ -1529,39 +1466,6 @@ pub fn run_cli(args: &[String]) -> Result<(), String> {
     }
     selected_ids = deduped;
 
-    if selected_ids.iter().any(|id| id == "rhino3dm") && cli.sdk_source.is_none() {
-        return Err(
-            "rhino3dm requires explicit --sdk-source stock|snapshot; no implicit stock fallback"
-                .to_string(),
-        );
-    }
-    if cli.sdk_source.as_deref() == Some("snapshot") && cli.sdk_build.is_none() {
-        return Err(
-            "snapshot SDK requires --sdk-build containing the local wheel and receipt".to_string(),
-        );
-    }
-    if cli.sdk_source.as_deref() != Some("snapshot")
-        && (cli.sdk_build.is_some() || cli.sdk_legacy_evidence)
-    {
-        return Err("built SDK options require --sdk-source snapshot".to_string());
-    }
-
-    if cli.sdk_source.as_deref() == Some("snapshot") {
-        let Some(sdk_build) = cli.sdk_build.as_deref() else {
-            return Err(
-                "snapshot SDK requires --sdk-build containing the local wheel and receipt"
-                    .to_string(),
-            );
-        };
-        let sdk_build = absolutize(sdk_build)?;
-        let extra: Vec<&str> = if cli.sdk_legacy_evidence {
-            vec!["--legacy-evidence"]
-        } else {
-            Vec::new()
-        };
-        sdk_tool(&root, "check", &sdk_build, &extra)?;
-    }
-
     let cache_dir = match cli.cache_dir {
         Some(path) => absolutize(&path)?,
         None => default_cache_dir()?,
@@ -1569,30 +1473,10 @@ pub fn run_cli(args: &[String]) -> Result<(), String> {
 
     let mut fetched: BTreeMap<String, PathBuf> = BTreeMap::new();
     for artifact_id in &selected_ids {
-        if artifact_id == "rhino3dm" && cli.sdk_source.as_deref() == Some("snapshot") {
-            let pins_text = fs::read_to_string(root.join(SNAPSHOT_SDK_REL))
-                .map_err(|e| format!("cannot read snapshot SDK pins: {e}"))?;
-            let pins: Value = serde_json::from_str(&pins_text)
-                .map_err(|e| format!("cannot parse snapshot SDK pins: {e}"))?;
-            let wheel = pins
-                .get("wheel")
-                .and_then(Value::as_str)
-                .ok_or("snapshot SDK pins missing wheel filename")?;
-            let Some(sdk_build) = cli.sdk_build.as_deref() else {
-                return Err("snapshot SDK requires --sdk-build".to_string());
-            };
-            let wheel_path = absolutize(sdk_build)?.join(wheel);
-            println!("{artifact_id}={}", wheel_path.display());
-            fetched.insert(artifact_id.clone(), wheel_path);
-            continue;
-        }
         let Some(artifact) = loaded.by_id.get(artifact_id) else {
             return Err(format!("unknown artifact id: {artifact_id}"));
         };
         let path = fetch_artifact(artifact, &cache_dir, cli.offline)?;
-        if artifact_id == "rhino3dm" {
-            sdk_tool(&root, "check-stock", &cache_dir, &[])?;
-        }
         println!("{artifact_id}={}", path.display());
         fetched.insert(artifact_id.clone(), path);
     }

@@ -8,6 +8,7 @@ pub mod document_core_artifacts;
 pub mod fetch_locked;
 pub mod gate_runner;
 pub mod geometry_artifact_receipt;
+pub mod geometry_probe_child;
 pub mod linux_assemble;
 pub mod linux_native_build;
 pub mod linux_native_host;

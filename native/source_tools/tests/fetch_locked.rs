@@ -130,13 +130,31 @@ fn self_check_refuses_changed_default_lock_pins() {
     let base: Value =
         serde_json::from_str(&fs::read_to_string(root.join(DEFAULT_LOCK_REL)).unwrap()).unwrap();
 
-    // 1. Mutated runtime metadata
-    let mut bad_runtime = base.clone();
-    bad_runtime["runtime"]["purpose"] = json!("release");
-    let p = scratch.path().join("bad-runtime.json");
-    fs::write(&p, serde_json::to_string(&bad_runtime).unwrap()).unwrap();
+    // 1. A retired Blender runtime / Python / SDK section is refused by name.
+    for (key, value) in [
+        ("runtime", json!({"flavor": "official-blender-runtime"})),
+        ("python", json!({"abi": "cp313"})),
+        ("sdk_source", json!("stock-unpatched-baseline")),
+        ("sdk_module_sha256", json!("0".repeat(64))),
+    ] {
+        let mut retired = base.clone();
+        retired[key] = value;
+        let p = scratch.path().join(format!("retired-{key}.json"));
+        fs::write(&p, serde_json::to_string(&retired).unwrap()).unwrap();
+        let err = self_check(&root, Some(&p), None).unwrap_err();
+        assert!(err.contains(&format!("retired `{key}` section")), "{err}");
+    }
+    // A retired wheel or runtime artifact is not part of the required set.
+    let mut wheel = base.clone();
+    wheel["artifacts"].as_array_mut().unwrap().push(json!({
+        "id": "cadquery-ocp-novtk", "kind": "wheel", "version": "8.0.1.0.0",
+        "filename": "cadquery_ocp_novtk-8.0.1.0.0-cp313-cp313-manylinux_2_28_x86_64.whl",
+        "url": "https://files.pythonhosted.org/packages/x/cadquery_ocp_novtk-8.0.1.0.0-cp313-cp313-manylinux_2_28_x86_64.whl",
+        "sha256": "1".repeat(64)}));
+    let p = scratch.path().join("retired-wheel.json");
+    fs::write(&p, serde_json::to_string(&wheel).unwrap()).unwrap();
     let err = self_check(&root, Some(&p), None).unwrap_err();
-    assert!(err.contains("development-bootstrap-only"), "{err}");
+    assert!(err.contains("lock artifact ids differ"), "{err}");
 
     // 2. Missing required artifact id
     let mut missing_id = base.clone();
@@ -564,8 +582,8 @@ fn fetch_artifact_offline_hash_mismatch_and_redirect_contracts() {
 fn parse_extract_specs_and_provenance_checks() {
     let scratch = Scratch::new("extract-specs");
     let dest = scratch.path().join("dest");
-    let specs = parse_extract_specs(&[format!("blender-runtime={}", dest.display())]).unwrap();
-    assert_eq!(specs.get("blender-runtime"), Some(&dest));
+    let specs = parse_extract_specs(&[format!("demo-tar={}", dest.display())]).unwrap();
+    assert_eq!(specs.get("demo-tar"), Some(&dest));
 
     assert!(parse_extract_specs(&["no-equals".to_string()]).is_err());
     assert!(parse_extract_specs(&["=missing-id".to_string()]).is_err());
@@ -608,7 +626,7 @@ fn parse_extract_specs_and_provenance_checks() {
 }
 
 #[test]
-fn cli_guards_help_unknown_and_sdk_source() {
+fn cli_guards_help_unknown_and_retired_sdk_flags() {
     let scratch = Scratch::new("cli-guards");
 
     // --help exits 0
@@ -627,45 +645,24 @@ fn cli_guards_help_unknown_and_sdk_source() {
     assert_eq!(unknown.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&unknown.stderr).contains("unknown artifact ids"));
 
-    // Selecting rhino3dm without --sdk-source exits 2
-    let no_sdk = Command::new(bin())
+    // The retired rhino3dm artifact and SDK-source flags are unknown (exit 2).
+    let retired = Command::new(bin())
         .args(["fetch-locked", "--offline", "rhino3dm"])
         .output()
         .unwrap();
-    assert_eq!(no_sdk.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&no_sdk.stderr)
-        .contains("rhino3dm requires explicit --sdk-source stock|snapshot"));
-
-    // --sdk-source snapshot without --sdk-build exits 2
-    let no_build = Command::new(bin())
-        .args([
-            "fetch-locked",
-            "--offline",
-            "--sdk-source",
-            "snapshot",
-            "rhino3dm",
-        ])
-        .output()
-        .unwrap();
-    assert_eq!(no_build.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&no_build.stderr).contains("requires --sdk-build"));
-
-    // --sdk-source stock with --sdk-build exits 2
-    let bad_mix = Command::new(bin())
-        .args([
-            "fetch-locked",
-            "--offline",
-            "--sdk-source",
-            "stock",
-            "--sdk-build",
-            scratch.path().to_str().unwrap(),
-            "rhino3dm",
-        ])
-        .output()
-        .unwrap();
-    assert_eq!(bad_mix.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&bad_mix.stderr)
-        .contains("built SDK options require --sdk-source snapshot"));
+    assert_eq!(retired.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&retired.stderr).contains("unknown artifact ids: rhino3dm"));
+    for flag in ["--sdk-source", "--sdk-build", "--sdk-legacy-evidence"] {
+        let output = Command::new(bin())
+            .args(["fetch-locked", "--offline", flag, "stock"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{flag}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(&format!("unknown argument: {flag}")),
+            "{flag}"
+        );
+    }
 
     // Offline with empty cache exits 2
     let offline_miss = Command::new(bin())

@@ -34,7 +34,3 @@ incremental = true
 [[bin]]
 name = "snapshot-provenance"
 path = "src/snapshot_provenance.rs"
-
-[[bin]]
-name = "snapshot-package"
-path = "src/snapshot_package.rs"

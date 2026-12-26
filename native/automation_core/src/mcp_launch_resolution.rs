@@ -1082,10 +1082,10 @@ mod tests {
             b"",
         );
         touch(&root, "runtime/linux-x86_64/bin/narwhal-document-core", b"");
-        // The retired Python OCP library folder is never exported.
+        // A planted interpreter library folder (the retired wheel layout) is never exported.
         touch(
             &root,
-            "tools/blender-patched/5.2/python/lib/python3.13/site-packages/cadquery_ocp_novtk.libs/.keep",
+            "tools/retired-runtime/site-packages/occt.libs/.keep",
             b"",
         );
         let pairs = application_environment(
@@ -1311,10 +1311,10 @@ mod tests {
             "artifacts/automation/linux-x86_64/narwhal-automation",
         );
         touch_executable(&root, "runtime/linux-x86_64/bin/narwhal-host");
-        // The Blender OCP folder exists but must never be chosen.
+        // A planted interpreter OCCT folder exists but must never be chosen.
         touch(
             &root,
-            "tools/blender-patched/5.2/python/lib/python3.13/site-packages/cadquery_ocp_novtk.libs/.keep",
+            "tools/retired-runtime/site-packages/occt.libs/.keep",
             b"",
         );
         touch(&root, "runtime/linux-x86_64/lib/occt/.keep", b"");

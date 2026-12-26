@@ -44,10 +44,15 @@ Keep build/install/provenance together and record provenance only after rebuildi
 
 - Native host: `native/narwhal_host_bundle` output of an `exact,dialogs` narwhal-host
   (`--native-host-bundle`); the release runs its `--build-features` and `--preflight`.
+  Build it with `build-owned ... OCCT_SRC OCCT_LIBS ...` pointing at the patched kernel
+  (`scripts/build_patched_occt.sh`: `tools/occt-patched/src`, `tools/occt-patched/lib`), so
+  `lib/occt/` beside `lib/libnarwhal_geometry_core.so` holds that kernel; no wheel supplies OCCT.
+  The Windows package still uses the OCP wheel's OCCT DLLs until a Windows build of the
+  patched kernel is qualified (separate step).
 - Assembly/verification: `scripts/source_tools.sh linux-release assemble|verify`
   (Rust, `native/source_tools`); inspect `linux-release --help` before invoking.
   Compression is explicitly bounded to4 workers/512MiB, not the host CPU count.
-- Native helper builds: `scripts/build_linux_native.py` uses the pinned portable
+- Native helper builds: `scripts/source_tools.sh linux-native-build` (`--occt-libs tools/occt-patched/lib`) uses the pinned portable
   image, offline dependencies, independent preserved targets and source inventories.
 - Include all current native components, especially the automation library/server
   and rebuilt welcome. Verify loader precedence; development artifacts must not

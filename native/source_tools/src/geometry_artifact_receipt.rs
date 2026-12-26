@@ -3,21 +3,16 @@
 //! Rust owns the portable policy that used to live in
 //! the retired Python Linux builder: the required-source inventory and its
 //! SHA-256 closure, strict receipt parsing, and the literal ABI/export/
-//! capability/Join/Cap admission checks. Python callers only transport these
-//! requests over the source-tools RPC.
+//! capability/Join/Cap admission checks.
 //!
-//! The exact Join/Cap semantics themselves are produced by the real SDK host
-//! in `launch/check_native.py` (`check_geometry_consumers` /
-//! `check_cap_consumers`), whose OCCT/openNURBS calls live behind the Python
-//! host APIs. That is why the `probe` action spawns the configured Python
-//! interpreter with a minimal host-glue child: it loads the candidate library,
-//! reports its ABI/capabilities/exports, and, when a source root is given,
-//! runs those two named producers. Rust owns the child orchestration, its
+//! The exact Join/Cap semantics are produced by the disposable child
+//! `narwhal-source-tools geometry-probe-child` (`geometry_probe_child`), which
+//! loads the candidate library through its C ABI and builds the startup Join
+//! and Cap solids; no interpreter runs. Rust owns the child orchestration, its
 //! 60-second timeout and 8 MiB-per-stream output bound, packet parsing and
-//! every admission decision; the child
-//! contains no policy and no geometry computation. A synthetic packet fed to
-//! `admit_probe` proves offline contract behavior only, never runtime
-//! acceptance; production callers use `probe`.
+//! every admission decision. A synthetic packet fed to `admit_probe` proves
+//! offline contract behavior only, never runtime acceptance; production callers
+//! use `probe`.
 
 use serde_json::{json, Value};
 use std::{
@@ -152,12 +147,6 @@ pub const REQUIRED_SOURCE: [&str; 38] = [
     "src/recipe_surfaces.rs",
     "src/surfacing.rs",
 ];
-
-/// Minimal host glue retained because the exact OCCT/openNURBS producers live
-/// in `launch/check_native.py` behind Python host APIs. It only loads the
-/// candidate library, reports ABI/capabilities/exports and calls the two
-/// named SDK producers; all admission policy stays in Rust.
-const HOST_PROBE: &str = "import ctypes,json,os,sys,types,runpy\nfrom pathlib import Path\npath,root,exports,required=sys.argv[1:]\nlib=ctypes.CDLL(path)\nfor name in json.loads(exports): getattr(lib,name)\nlib.narwhal_geometry_core_abi_version.restype=ctypes.c_uint32\nlib.narwhal_geometry_core_capabilities.restype=ctypes.c_uint64\nabi=int(lib.narwhal_geometry_core_abi_version()); caps=int(lib.narwhal_geometry_core_capabilities())\nassert abi==4 and caps & int(required)==int(required),(abi,caps)\nresult=dict(abi=abi,capabilities=caps,exports=json.loads(exports))\nif root:\n    os.environ[\"NARWHAL_GEOMETRY_CORE\"]=path\n    package=types.ModuleType(\"narwhal3d\"); package.__path__=[str(Path(root)/\"narwhal3d\")]\n    sys.modules[\"narwhal3d\"]=package\n    namespace=runpy.run_path(str(Path(root)/\"launch/check_native.py\"),run_name=\"geometry_join_admission\")\n    result[\"join_semantics\"]=namespace[\"check_geometry_consumers\"]()\n    result[\"cap_semantics\"]=namespace[\"check_cap_consumers\"]()\nprint(json.dumps(result,sort_keys=True))\n";
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
 /// Bound on each host-child stream (stdout and stderr), matching the
@@ -406,6 +395,35 @@ fn run_with_timeout(mut command: Command) -> Result<Output, String> {
     })
 }
 
+/// The child that builds the probe packet: `probe_command` (an argv array, for
+/// tests and wrappers) or this executable's `geometry-probe-child`. An
+/// interpreter is never a probe: the retired `python` key is refused by name.
+fn probe_command(request: &Value) -> Result<Command, String> {
+    if !request["python"].is_null() {
+        return Err("the interpreter geometry probe is retired; use probe_command".into());
+    }
+    match &request["probe_command"] {
+        Value::Null => {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let mut command = Command::new(exe);
+            command.arg("geometry-probe-child");
+            Ok(command)
+        }
+        Value::Array(argv) if !argv.is_empty() => {
+            let argv: Vec<&str> = argv
+                .iter()
+                .map(|v| v.as_str().ok_or("probe_command entries must be text"))
+                .collect::<Result<_, _>>()?;
+            let mut command = Command::new(argv[0]);
+            command.args(&argv[1..]);
+            Ok(command)
+        }
+        other => Err(format!(
+            "probe_command must be a non-empty argv array, got {other}"
+        )),
+    }
+}
+
 /// Run the actual host probe against the candidate library and admit its
 /// packet. With a source root the exact Join/Cap semantics are required.
 pub fn probe(request: &Value) -> Result<Value, String> {
@@ -413,16 +431,9 @@ pub fn probe(request: &Value) -> Result<Value, String> {
         let library = request["library"]
             .as_str()
             .ok_or("geometry library missing")?;
-        let python = request["python"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .unwrap_or("python3");
         let root = request["probe_root"].as_str().unwrap_or("");
-        let mut command = Command::new(python);
+        let mut command = probe_command(request)?;
         command
-            .arg("-I")
-            .arg("-c")
-            .arg(HOST_PROBE)
             .arg(absolutize(library))
             .arg(if root.is_empty() {
                 String::new()
@@ -655,11 +666,20 @@ mod tests {
     }
 
     #[test]
-    fn host_probe_glue_names_the_real_producers() {
-        assert!(HOST_PROBE.contains("check_geometry_consumers"));
-        assert!(HOST_PROBE.contains("check_cap_consumers"));
-        assert!(HOST_PROBE.contains("launch/check_native.py"));
-        assert!(HOST_PROBE.contains("narwhal_geometry_core_abi_version"));
-        assert!(HOST_PROBE.contains("narwhal_geometry_core_capabilities"));
+    fn the_default_probe_child_is_this_executable_never_an_interpreter() {
+        let command = probe_command(&json!({})).unwrap();
+        assert_eq!(
+            command.get_program(),
+            std::env::current_exe().unwrap().as_os_str()
+        );
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            ["geometry-probe-child"]
+        );
+        let error = probe_command(&json!({"python": "python3"})).unwrap_err();
+        assert!(
+            error.contains("interpreter geometry probe is retired"),
+            "{error}"
+        );
     }
 }

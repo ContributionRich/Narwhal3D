@@ -182,13 +182,14 @@ fn manifest_admission_uses_current_inventory() {
 }
 
 #[cfg(unix)]
-fn fake_python(dir: &Path, packet: &Value) -> PathBuf {
+fn fake_child(dir: &Path, packet: &Value) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
-    let script = dir.join("fake-python");
-    let packet_json = serde_json::to_string(packet).unwrap();
+    let script = dir.join("fake-child");
+    let packet_json = dir.join("packet.json");
+    fs::write(&packet_json, serde_json::to_string(packet).unwrap()).unwrap();
     fs::write(
         &script,
-        format!("#!/usr/bin/env python3\nimport sys\nsys.stdout.write({packet_json:?})\n"),
+        format!("#!/bin/sh\nexec cat '{}'\n", packet_json.display()),
     )
     .unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
@@ -200,12 +201,12 @@ fn fake_python(dir: &Path, packet: &Value) -> PathBuf {
 fn probe_orchestrates_host_child_and_admits_packet() {
     let f = fixture("probe");
     let probe = |packet: &Value| {
-        let python = fake_python(&f.dir, packet);
+        let child = fake_child(&f.dir, packet);
         dispatch(&json!({
             "op": "geometry_artifact_receipt", "action": "probe",
             "library": f.binary.to_str().unwrap(),
             "probe_root": f.root.to_str().unwrap(),
-            "python": python.to_str().unwrap(),
+            "probe_command": [child.to_str().unwrap()],
         }))
     };
     assert_eq!(probe(&good_packet()).unwrap(), good_packet());
@@ -225,12 +226,12 @@ fn probe_orchestrates_host_child_and_admits_packet() {
         error.contains("exact Join SDK admission differs"),
         "{error}"
     );
-    // A missing interpreter fails closed by name, never a fabricated packet.
+    // A missing child fails closed by name, never a fabricated packet.
     let error = dispatch(&json!({
         "op": "geometry_artifact_receipt", "action": "probe",
         "library": f.binary.to_str().unwrap(),
         "probe_root": f.root.to_str().unwrap(),
-        "python": f.dir.join("no-such-python").to_str().unwrap(),
+        "probe_command": [f.dir.join("no-such-child").to_str().unwrap()],
     }))
     .unwrap_err();
     assert!(
@@ -244,13 +245,13 @@ fn probe_orchestrates_host_child_and_admits_packet() {
 fn probe_refuses_oversized_host_child_output() {
     use std::os::unix::fs::PermissionsExt;
     let f = fixture("probe-oversized");
-    let script = f.dir.join("fake-python-oversized");
+    let script = f.dir.join("fake-child-oversized");
     // One byte past the 8 MiB per-stream bound (the source-tools
     // process-output bound, as in pure_gate). The host child must be
     // refused by name, never buffered without limit and parsed.
     fs::write(
         &script,
-        "#!/usr/bin/env python3\nimport sys\nsys.stdout.write('x' * (8 * 1024 * 1024 + 1))\n",
+        "#!/bin/sh\nhead -c 8388609 /dev/zero | tr '\\0' x\n",
     )
     .unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
@@ -258,7 +259,7 @@ fn probe_refuses_oversized_host_child_output() {
         "op": "geometry_artifact_receipt", "action": "probe",
         "library": f.binary.to_str().unwrap(),
         "probe_root": f.root.to_str().unwrap(),
-        "python": script.to_str().unwrap(),
+        "probe_command": [script.to_str().unwrap()],
     }))
     .unwrap_err();
     assert!(
@@ -266,4 +267,32 @@ fn probe_refuses_oversized_host_child_output() {
         "{error}"
     );
     assert!(error.contains("output limit exceeded"), "{error}");
+}
+
+/// The real child against a built geometry core (NARWHAL_GEOMETRY_CORE_LIBRARY, with
+/// its OCCT on LD_LIBRARY_PATH): the exact Join/Cap startup semantics are admitted
+/// with no interpreter. The gate runs it with NARWHAL_GEOMETRY_PROBE_REQUIRE=1, which
+/// turns an unset library into a failure instead of a skip.
+#[cfg(unix)]
+#[test]
+fn real_child_admits_the_built_geometry_core() {
+    let Ok(library) = std::env::var("NARWHAL_GEOMETRY_CORE_LIBRARY") else {
+        assert!(
+            std::env::var_os("NARWHAL_GEOMETRY_PROBE_REQUIRE").is_none(),
+            "NARWHAL_GEOMETRY_PROBE_REQUIRE is set but NARWHAL_GEOMETRY_CORE_LIBRARY is not"
+        );
+        eprintln!("NARWHAL_GEOMETRY_CORE_LIBRARY unset: real geometry probe not run");
+        return;
+    };
+    let f = fixture("probe-real");
+    let packet = dispatch(&json!({
+        "op": "geometry_artifact_receipt", "action": "probe",
+        "library": library, "probe_root": f.root.to_str().unwrap(),
+        "probe_command": [env!("CARGO_BIN_EXE_narwhal-source-tools"), "geometry-probe-child"],
+    }))
+    .unwrap();
+    let mut expected = good_packet();
+    // The library may carry capability bits beyond the required set.
+    expected["capabilities"] = packet["capabilities"].clone();
+    assert_eq!(packet, expected);
 }

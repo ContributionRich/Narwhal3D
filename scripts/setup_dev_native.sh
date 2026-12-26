@@ -11,7 +11,7 @@ CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/narwhal3d"
 TOOLCHAIN=1.95.0
 OCCT_SOURCE="$ROOT/vendor/occt-src"
 OCCT_REPOSITORY=https://github.com/Open-Cascade-SAS/OCCT.git
-# The exact official OCCT revision whose headers match the pinned OCP wheel libraries.
+# The exact official OCCT revision (V8_0_1) the patch series and tools/occt-patched build from.
 OCCT_REVISION=b8f597c677811d1f9f4d8a97f5ae2825c0353a42
 TRIPLE=x86_64-unknown-linux-gnu
 
