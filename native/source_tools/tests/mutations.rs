@@ -181,7 +181,7 @@ fn producer_faults_are_assertion_red_restored_green() {
         (
             "runtime archive admitted",
             "test_28_runtime_payloads_may_not_name_the_archive",
-            replace_body(&before, "runtime_archive_problem", "let _ = (root, blob); None"),
+            replace_body(&before, "runtime_archive_problem", "let _ = (_root, blob); None"),
         ),
         (
             "legal attribution not normalized",
@@ -220,11 +220,11 @@ fn producer_faults_are_assertion_red_restored_green() {
             ),
         ),
         (
-            "compiler validation removed",
+            "Python refusal removed",
             "compiler_and_unicode",
             before.replace(
-                "if let Err(e) = python_sdk::validate(root, blob, path)",
-                "if let Err(e) = Ok::<(),String>(())",
+                "if suffix(path) == \".py\" && !strings",
+                "if false && !strings",
             ),
         ),
         (
@@ -278,32 +278,6 @@ fn producer_faults_are_assertion_red_restored_green() {
         );
         println!("RED actual producer / GREEN restored: {label}");
     }
-    let sdk_file = crate_.join("src/python_sdk.rs");
-    let sdk = fs::read_to_string(&sdk_file).unwrap();
-    let mutant = sdk.replace("self.unicode_with_surrogates(o)", "String::new()");
-    assert_ne!(sdk, mutant, "surrogate mutation anchor missing");
-    let test = "surrogate_literal_cannot_hide_archive_path";
-    let (ok, text) = run(&crate_, &target, root, test);
-    assert!(
-        ok && text.contains("1 passed; 0 failed"),
-        "SDK baseline: {text}"
-    );
-    fs::write(&sdk_file, mutant).unwrap();
-    let (ok, text) = run(&crate_, &target, root, test);
-    assert!(
-        !ok && text.contains("test result: FAILED")
-            && text.contains("panicked at")
-            && !text.contains("could not compile"),
-        "SDK mutation survived or infrastructure failed: {text}"
-    );
-    fs::write(&sdk_file, &sdk).unwrap();
-    assert_eq!(fs::read(&sdk_file).unwrap(), sdk.as_bytes());
-    let (ok, text) = run(&crate_, &target, root, test);
-    assert!(
-        ok && text.contains("1 passed; 0 failed"),
-        "SDK restoration: {text}"
-    );
-    println!("RED actual producer / GREEN restored: surrogate encoding refusal must not erase policy text");
     assert_eq!(
         fs::read(original.join("src/lib.rs")).unwrap(),
         before.as_bytes()

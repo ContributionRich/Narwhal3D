@@ -1654,7 +1654,7 @@ fn assembler_self_check_and_helpers() {
 
 #[test]
 fn ui_contract_json_matches_linux_builder_view() {
-    // scripts/build_linux_native.py loads the same JSON; keep its shape.
+    // linux_native_build.rs stages the receipt this JSON names; keep its shape.
     let exports = ui_core_exports();
     let mut sorted = exports.clone();
     sorted.sort();

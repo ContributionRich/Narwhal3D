@@ -1,5 +1,5 @@
 //! Executed ui-core packaging probe (formerly the ctypes `UI_CORE_PROBE` in
-//! `scripts/build_linux_native.py`). The candidate library is loaded in an
+//! the retired Python Linux builder). The candidate library is loaded in an
 //! isolated child (`rpc` op `ui_core_probe_child`) so its dependencies resolve
 //! under the caller's environment, and every contract below is executed, not
 //! merely looked up: editor State88, transcript Request40/Reply56 ownership,

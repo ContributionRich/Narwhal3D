@@ -14242,6 +14242,87 @@
           "native/ui_core/src/unicode16.rs NONPRINTABLE (0x0, 0x1f) -> (0x0, 0x1e): RED, restored GREEN"
         ]
       }
+    },
+    {
+      "id": "tooling-build-linux-native",
+      "python_file": "scripts/build_linux_native.py",
+      "symbols": [],
+      "bytes": 15322,
+      "original_sha256": "fd0d7a9a85d275bab9c9253da66b01ea623614b57c3321125c83e618645b18a6",
+      "original_git_ref": "2e1cdf50f",
+      "native_adapter": null,
+      "native_replacement": "native/source_tools/src/linux_native_build.rs",
+      "status": "retired",
+      "reachable": "none: `narwhal-source-tools linux-native-build` is the only Linux container builder (same argv, inventories, probes and staged receipts)",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/linux_native_build.rs"
+        ],
+        "mutants": [
+          "native/source_tools/src/linux_native_build.rs: each of drop native/app_paths from the application-core inventory, accept a source symlink, skip the staged-overwrite refusal, drop --network=none, drop --frozen, empty the picture_pdf component: one linux_native_build test RED each, restored GREEN"
+        ]
+      }
+    },
+    {
+      "id": "tooling-test-release-ui-core",
+      "python_file": "scripts/test_release_ui_core.py",
+      "symbols": [],
+      "bytes": 20051,
+      "original_sha256": "ed93ee5340b9276ffcb3466a92bd8b67306120db5e344c8c1aa32ff35f995dc4",
+      "original_git_ref": "2e1cdf50f",
+      "native_adapter": null,
+      "native_replacement": "native/source_tools/tests/linux_native_build.rs",
+      "status": "retired",
+      "reachable": "none: tested the retired Python builder; the receipt verifier is covered by linux_release_tests.rs and the builder by linux_native_build.rs",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/linux_native_build.rs",
+          "native/source_tools/tests/ui_gate.rs"
+        ],
+        "mutants": [
+          "native/source_tools/src/linux_native_build.rs: each of drop native/app_paths from the application-core inventory, accept a source symlink, skip the staged-overwrite refusal, drop --network=none, drop --frozen, empty the picture_pdf component: one linux_native_build test RED each, restored GREEN"
+        ]
+      }
+    },
+    {
+      "id": "tooling-test-release-application-core",
+      "python_file": "scripts/test_release_application_core.py",
+      "symbols": [],
+      "bytes": 3788,
+      "original_sha256": "8ea33e6a28d325095c77fc6eb1ca2bd0ef6c2a234116cb9f0e26847eb6b0e976",
+      "original_git_ref": "2e1cdf50f",
+      "native_adapter": null,
+      "native_replacement": "native/source_tools/tests/linux_native_build.rs",
+      "status": "retired",
+      "reachable": "none: tested the retired Python builder; ported as application_core_inventory_binds_its_path_crates_and_licenses",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/linux_native_build.rs::application_core_inventory_binds_its_path_crates_and_licenses"
+        ],
+        "mutants": [
+          "native/source_tools/src/linux_native_build.rs: each of drop native/app_paths from the application-core inventory, accept a source symlink, skip the staged-overwrite refusal, drop --network=none, drop --frozen, empty the picture_pdf component: one linux_native_build test RED each, restored GREEN"
+        ]
+      }
+    },
+    {
+      "id": "tooling-test-release-automation",
+      "python_file": "scripts/test_release_automation.py",
+      "symbols": [],
+      "bytes": 5963,
+      "original_sha256": "13ca9fb0da9e51b33fae8c73c299b76d3f002bad86e34eeed8bd2ca07ce62d9f",
+      "original_git_ref": "2e1cdf50f",
+      "native_adapter": null,
+      "native_replacement": "native/source_tools/tests/geometry_artifact_receipt.rs",
+      "status": "retired",
+      "reachable": "none: its geometry probe/receipt cases already run in Rust (probe_orchestrates_host_child_and_admits_packet, receipt_binds_source_binary_and_exact_join_cap)",
+      "evidence": {
+        "tests": [
+          "native/source_tools/tests/geometry_artifact_receipt.rs"
+        ],
+        "mutants": [
+          "native/source_tools/src/linux_native_build.rs: each of drop native/app_paths from the application-core inventory, accept a source symlink, skip the staged-overwrite refusal, drop --network=none, drop --frozen, empty the picture_pdf component: one linux_native_build test RED each, restored GREEN"
+        ]
+      }
     }
   ],
   "host_removal": {

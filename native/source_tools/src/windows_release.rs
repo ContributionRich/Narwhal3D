@@ -1105,7 +1105,7 @@ pub fn verify_application_core_copies(root: &Path) -> R<()> {
     )
 }
 
-/// Source inputs of a native crate (`build_linux_native.inventory`).
+/// Source inputs of a native crate (`linux_native_build::inventory`).
 pub fn source_inventory(root: &Path, crate_: &str) -> R<BTreeMap<String, String>> {
     let mut roots = vec![root.join("native").join(crate_)];
     match crate_ {
