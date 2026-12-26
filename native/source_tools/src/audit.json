@@ -737,6 +737,7 @@
       "native/pure_core/src/mesh_edit.rs",
       "native/pure_core/src/tangent_pair.rs",
       "native/pure_core/src/tween_surfaces.rs",
+      "native/pure_core/src/srf_extend.rs",
       "native/pure_core/src/nearest.rs",
       "native/pure_core/tests/preview_compute_coil.rs",
       "native/pure_core/src/nearest_polyline_cases.rs",

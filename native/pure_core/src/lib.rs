@@ -200,6 +200,7 @@ pub mod simplify_crv;
 pub mod single_span;
 pub mod solid_constraints;
 pub mod split_isocurve;
+pub mod srf_extend;
 pub mod stl;
 pub mod stl_export;
 pub mod stl_import;

@@ -1327,6 +1327,7 @@
       "native/pure_core/src/mesh_edit.rs",
       "native/pure_core/src/tangent_pair.rs",
       "native/pure_core/src/tween_surfaces.rs",
+      "native/pure_core/src/srf_extend.rs",
       "native/pure_core/src/alias_owned.rs",
       "native/pure_core/src/pdf_import.rs",
       "native/pure_core/src/dxf_import.rs",
