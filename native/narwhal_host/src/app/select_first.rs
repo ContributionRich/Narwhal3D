@@ -23,6 +23,15 @@ pub(super) const SELECT_FIRST: &[(&str, &str)] = &[
     ("Flip", "Select objects:"),
     // OURS prompt (#1224).
     ("UnifyMeshNormals", "Select meshes to unify normals:"),
+    // MEASURED prompts (#1390, #1391).
+    (
+        "CullDegenerateMeshFaces",
+        "Select meshes to cull degenerate faces:",
+    ),
+    (
+        "RebuildMeshNormals",
+        "Select mesh objects to rebuild normals:",
+    ),
 ];
 
 fn redraw() -> Changed {

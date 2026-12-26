@@ -382,6 +382,22 @@ extern "C" uint8_t* nhd_testing_mesh_with_normals(const uint8_t* bytes, size_t n
     return r;
 }
 
+
+// Test support: the mesh archive with these vertex normals (3 f64 each, one per vertex).
+extern "C" uint8_t* nhd_testing_mesh_set_normals(const uint8_t* bytes, size_t n, const double* normals, size_t count,
+                                                 size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto m = typed_from<ON_Mesh>(Bytes(bytes, bytes + n), "mesh");
+        if (count != static_cast<size_t>(m->VertexCount())) throw std::runtime_error("one normal per vertex is needed");
+        m->m_N.SetCount(0);
+        for (size_t i = 0; i < count; ++i)
+            m->m_N.Append(ON_3fVector(static_cast<float>(normals[3 * i]), static_cast<float>(normals[3 * i + 1]),
+                                      static_cast<float>(normals[3 * i + 2])));
+        r = give(archive_of(*m), size);
+    });
+    return r;
+}
 // Test support: a mesh's stored vertex normals (u32 count, 3 f64 each) and n-gon outlines (u32
 // count, a counted u32 list each).
 extern "C" uint8_t* nhd_testing_mesh_normals(const uint8_t* bytes, size_t n, size_t* size, char** error) {

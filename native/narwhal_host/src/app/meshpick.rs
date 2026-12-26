@@ -1,0 +1,762 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The mesh commands that pick parts of a mesh: DupMeshEdge (#1387), ExtractMeshFaces
+//! (#1389) and SwapMeshEdge (#1392). A child module of `curves1`, sharing its running-tool
+//! state. Edges and faces are those openNURBS stores (`Document::mesh_faces`); the stored
+//! mesh is rewritten with `Document::mesh_archive_with_faces`, so its other data stays.
+//! Each command is ONE Undo record.
+//!
+//! OURS (intended, reported): an edge is picked as the one nearest the cursor on screen
+//! within the curve pick radius, whatever lies in front of it; a face as the first one the
+//! cursor's ray meets. A picked edge or face picked again is dropped.
+use super::{match_option, prompt, quiet, yes, Kind};
+use crate::app::{App, Changed};
+use crate::authority::NewAttrs;
+use crate::document::Geometry;
+use crate::tess::P3;
+use narwhal_host_document as hd;
+use narwhal_pure_core::mesh_edit::{self, Face, SwapRefused};
+
+/// OURS default (the reference documents no number): 20 degrees.
+const BREAK_ANGLE: f64 = 20.0;
+
+/// A running mesh-part command.
+pub(super) struct Session {
+    kind: Kind,
+    /// DupMeshEdge, SwapMeshEdge: the picked edges, `[low, high]` vertex indices.
+    edges: Vec<(hd::Id, [u32; 2])>,
+    /// ExtractMeshFaces: the picked faces.
+    faces: Vec<(hd::Id, usize)>,
+    break_angle: f64,
+    /// DupMeshEdge `Output=Lines`.
+    lines: bool,
+    /// ExtractMeshFaces `MakeCopy`.
+    make_copy: bool,
+    /// DupMeshEdge: `BreakAngle` asked for its value.
+    asking_angle: bool,
+}
+
+impl Session {
+    pub(super) fn new(kind: Kind) -> Self {
+        Self {
+            kind,
+            edges: Vec::new(),
+            faces: Vec::new(),
+            break_angle: BREAK_ANGLE,
+            lines: false,
+            make_copy: false,
+            asking_angle: false,
+        }
+    }
+
+    pub(super) fn prompt(&self) -> String {
+        if self.asking_angle {
+            return format!("Break angle in degrees <{}>:", fmt(self.break_angle));
+        }
+        // MEASURED step texts ("select a mesh edge", "select mesh faces; Enter"), OURS words.
+        let base = match self.kind {
+            Kind::DupMeshEdge => "Select mesh edges to duplicate. Press Enter when done:",
+            Kind::ExtractMeshFaces => "Select mesh faces to extract. Press Enter when done:",
+            _ => "Select mesh edge to swap:",
+        };
+        prompt(base, &self.options())
+    }
+
+    fn options(&self) -> Vec<String> {
+        let yn = |b: bool| if b { "Yes" } else { "No" };
+        match self.kind {
+            Kind::DupMeshEdge if !self.asking_angle => vec![
+                format!("BreakAngle={}", fmt(self.break_angle)),
+                "All".into(),
+                format!("Output={}", if self.lines { "Lines" } else { "Polylines" }),
+            ],
+            Kind::ExtractMeshFaces => vec![format!("MakeCopy={}", yn(self.make_copy))],
+            _ => Vec::new(),
+        }
+    }
+}
+
+fn fmt(v: f64) -> String {
+    narwhal_pure_core::coords_message::py_format_g(v)
+}
+
+fn count(n: usize, one: &str) -> String {
+    format!("{n} {one}{}", if n == 1 { "" } else { "s" })
+}
+
+impl App {
+    fn mesh_ask(&mut self) -> Changed {
+        self.ask_curve_tool();
+        quiet()
+    }
+
+    fn mesh_session(&mut self) -> &mut Session {
+        self.crv_tool
+            .as_mut()
+            .and_then(|r| r.mesh.as_deref_mut())
+            .expect("a mesh-part session")
+    }
+
+    /// The unlocked meshes on screen with their stored vertices and faces.
+    fn pickable_meshes(&self) -> Vec<(hd::Id, Vec<P3>, Vec<Face>)> {
+        let Some(a) = self.history.authority.as_ref() else {
+            return Vec::new();
+        };
+        self.scene
+            .doc
+            .objects
+            .iter()
+            .filter(|o| matches!(o.geometry, Geometry::Mesh { .. }))
+            .filter(|o| !self.scene.doc.locked.contains(&o.id))
+            .filter_map(|o| {
+                let id = hd::Id(o.id);
+                let (v, f) = a.doc.mesh_faces(id).ok()?;
+                Some((id, v, f))
+            })
+            .collect()
+    }
+
+    /// The mesh edge drawn nearest to window pixel (x, y), within the curve pick radius.
+    fn mesh_edge_at(&self, x: f64, y: f64) -> Option<(hd::Id, [u32; 2])> {
+        let cam = self.view_camera(x, y)?;
+        let mut best: Option<(f64, hd::Id, [u32; 2])> = None;
+        for (id, v, f) in self.pickable_meshes() {
+            let screen: Vec<Option<[f64; 2]>> = v
+                .iter()
+                .map(|p| crate::snap::project(cam, *p).map(|(a, b)| [a, b]))
+                .collect();
+            let edges: Vec<[u32; 2]> = mesh_edit::edges(&f).into_keys().collect();
+            if let Some((k, d)) = mesh_edit::nearest_edge(&screen, &edges, [x, y]) {
+                if d <= crate::pick::CURVE_PICK_PX && best.is_none_or(|b| d < b.0) {
+                    best = Some((d, id, edges[k]));
+                }
+            }
+        }
+        best.map(|(_, id, e)| (id, e))
+    }
+
+    /// The mesh face the ray under window pixel (x, y) meets first.
+    fn mesh_face_at(&self, x: f64, y: f64) -> Option<(hd::Id, usize)> {
+        let (origin, dir) = self.view_camera(x, y)?.ray(x, y);
+        self.pickable_meshes()
+            .into_iter()
+            .filter_map(|(id, v, f)| {
+                mesh_edit::ray_face(&v, &f, origin, dir).map(|(k, t)| (t, id, k))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, id, k)| (id, k))
+    }
+
+    pub(super) fn mesh_pick_click(&mut self, x: f64, y: f64) -> Changed {
+        let kind = self.mesh_session().kind;
+        if self.mesh_session().asking_angle {
+            return quiet();
+        }
+        if kind == Kind::ExtractMeshFaces {
+            let Some(hit) = self.mesh_face_at(x, y) else {
+                return quiet();
+            };
+            let s = self.mesh_session();
+            match s.faces.iter().position(|f| *f == hit) {
+                Some(k) => {
+                    s.faces.remove(k);
+                }
+                None => s.faces.push(hit),
+            }
+            let n = s.faces.len();
+            return self.curve_tool_say(format!("{} picked", count(n, "face")), false);
+        }
+        let Some(hit) = self.mesh_edge_at(x, y) else {
+            return quiet();
+        };
+        if kind == Kind::SwapMeshEdge {
+            return self.swap_mesh_edge(hit.0, hit.1);
+        }
+        let s = self.mesh_session();
+        match s.edges.iter().position(|e| *e == hit) {
+            Some(k) => {
+                s.edges.remove(k);
+            }
+            None => s.edges.push(hit),
+        }
+        let n = s.edges.len();
+        self.curve_tool_say(format!("{} picked", count(n, "edge")), false)
+    }
+
+    pub(super) fn mesh_pick_input(&mut self, text: &str) -> Changed {
+        let s = self.mesh_session();
+        let name = match s.kind {
+            Kind::DupMeshEdge => "DupMeshEdge",
+            Kind::ExtractMeshFaces => "ExtractMeshFaces",
+            _ => "SwapMeshEdge",
+        };
+        if s.asking_angle {
+            s.asking_angle = false;
+            if text.is_empty() {
+                return self.mesh_ask();
+            }
+            return match text.parse::<f64>() {
+                Ok(v) if v.is_finite() && (0.0..=180.0).contains(&v) => {
+                    s.break_angle = v;
+                    self.curve_tool_say(format!("{name}: BreakAngle={}", fmt(v)), false)
+                }
+                _ => self.curve_tool_say(
+                    format!("{name}: BreakAngle must be a number of degrees from 0 to 180"),
+                    false,
+                ),
+            };
+        }
+        if let Some((opt, value)) = match_option(text, &s.options()) {
+            return self.mesh_pick_option(name, &opt, value);
+        }
+        if !text.is_empty() {
+            return self.curve_tool_say(format!("Unknown answer \"{text}\""), false);
+        }
+        // Enter.
+        match s.kind {
+            Kind::DupMeshEdge if !s.edges.is_empty() => self.dup_mesh_edges(),
+            Kind::ExtractMeshFaces if !s.faces.is_empty() => self.extract_mesh_faces(),
+            _ => self.curve_tool_cancel(),
+        }
+    }
+
+    fn mesh_pick_option(&mut self, name: &str, opt: &str, value: Option<String>) -> Changed {
+        let s = self.mesh_session();
+        match opt {
+            "BreakAngle" => match value {
+                None => {
+                    s.asking_angle = true;
+                    self.mesh_ask()
+                }
+                Some(v) => {
+                    s.asking_angle = true;
+                    self.mesh_pick_input(&v)
+                }
+            },
+            "Output" => {
+                let lines = match value.as_deref().map(str::to_ascii_lowercase).as_deref() {
+                    None => !s.lines,
+                    Some("lines" | "l") => true,
+                    Some("polylines" | "p") => false,
+                    Some(_) => {
+                        return self.curve_tool_say(
+                            format!("{name}: Output must be Polylines or Lines"),
+                            false,
+                        )
+                    }
+                };
+                s.lines = lines;
+                self.mesh_ask()
+            }
+            "MakeCopy" => match yes(value, s.make_copy) {
+                Some(b) => {
+                    s.make_copy = b;
+                    self.mesh_ask()
+                }
+                None => self.curve_tool_say(format!("{name}: MakeCopy must be Yes or No"), false),
+            },
+            _ => self.all_naked_edges(),
+        }
+    }
+
+    /// DupMeshEdge `All`: every naked and unwelded edge of the preselected meshes and of
+    /// the meshes with a picked edge.
+    fn all_naked_edges(&mut self) -> Changed {
+        let mut ids: Vec<hd::Id> = self.selected_ids();
+        ids.extend(self.mesh_session().edges.iter().map(|e| e.0));
+        let meshes: Vec<_> = self
+            .pickable_meshes()
+            .into_iter()
+            .filter(|(id, _, _)| ids.contains(id))
+            .collect();
+        if meshes.is_empty() {
+            return self.curve_tool_say(
+                "DupMeshEdge: All needs a mesh: preselect one, or pick one of its edges first"
+                    .into(),
+                false,
+            );
+        }
+        let mut found = 0;
+        for (id, _, f) in meshes {
+            for e in mesh_edit::naked_edges(&f) {
+                let s = self.mesh_session();
+                if !s.edges.contains(&(id, e)) {
+                    s.edges.push((id, e));
+                    found += 1;
+                }
+            }
+        }
+        let n = self.mesh_session().edges.len();
+        self.curve_tool_say(
+            format!(
+                "DupMeshEdge: All added {}; {} picked",
+                count(found, "naked edge"),
+                count(n, "edge")
+            ),
+            false,
+        )
+    }
+
+    /// The picked edges as polylines (joined, broken at BreakAngle and where three or more
+    /// meet) or as lines, on the mesh vertices; new objects, ONE Undo record.
+    fn dup_mesh_edges(&mut self) -> Changed {
+        let s = self.mesh_session();
+        let (picked, lines, angle) = (s.edges.clone(), s.lines, s.break_angle);
+        let meshes = self.pickable_meshes();
+        let mut curves: Vec<Geometry> = Vec::new();
+        for (id, v, _) in &meshes {
+            let mine: Vec<[u32; 2]> = picked
+                .iter()
+                .filter(|(k, _)| k == id)
+                .map(|(_, e)| *e)
+                .collect();
+            if mine.is_empty() {
+                continue;
+            }
+            let runs = if lines {
+                mine.iter().map(|e| e.to_vec()).collect()
+            } else {
+                mesh_edit::chain(v, &mine, angle)
+            };
+            for run in runs {
+                let pts: Vec<P3> = run.iter().map(|&k| v[k as usize]).collect();
+                curves.push(Geometry::Curve(crate::geom::polyline(&pts)));
+            }
+        }
+        let n = curves.len();
+        let base = if lines { "Line" } else { "Polyline" };
+        if n == 0 {
+            return self.curve_tool_end("DupMeshEdge: the picked meshes are gone".into(), false);
+        }
+        if let Err(e) = self.add_named(base, curves, vec![None; n]) {
+            return self.curve_tool_end(format!("DupMeshEdge: {e}"), false);
+        }
+        let what = if lines { "line" } else { "polyline" };
+        self.curve_tool_end(format!("Created {}", count(n, what)), true)
+    }
+
+    /// The picked faces as a new mesh on its source's layer; the source loses them unless
+    /// `MakeCopy`. Quads stay quads. ONE Undo record.
+    fn extract_mesh_faces(&mut self) -> Changed {
+        let s = self.mesh_session();
+        let (picked, copy) = (s.faces.clone(), s.make_copy);
+        let mut lines = Vec::new();
+        let mut parents: Vec<(hd::Id, std::sync::Arc<[u8]>, Geometry)> = Vec::new();
+        let mut new: Vec<(hd::Id, std::sync::Arc<[u8]>, Geometry)> = Vec::new();
+        for (id, v, f) in self.pickable_meshes() {
+            let mut take: Vec<usize> = picked
+                .iter()
+                .filter(|(k, _)| *k == id)
+                .map(|(_, i)| *i)
+                .filter(|&i| i < f.len())
+                .collect();
+            take.sort_unstable();
+            take.dedup();
+            if take.is_empty() {
+                continue;
+            }
+            let name = self.label_of(id);
+            let doc = &self.history.authority.as_ref().expect("read").doc;
+            let taken: Vec<Face> = take.iter().map(|&i| f[i]).collect();
+            let rest: Vec<Face> = (0..f.len())
+                .filter(|i| take.binary_search(i).is_err())
+                .map(|i| f[i])
+                .collect();
+            if rest.is_empty() && !copy {
+                lines.push(format!(
+                    "every face of '{name}' is picked, so it is the extracted mesh already; \
+                     not changed"
+                ));
+                continue;
+            }
+            let shown = |faces: &[Face]| {
+                let (v, f) = mesh_edit::compact(&v, faces);
+                Geometry::Mesh {
+                    vertices: v,
+                    triangles: crate::app::meshcmds::drawn(&f),
+                }
+            };
+            let out = match doc.mesh_archive_with_faces(id, &taken) {
+                Ok(a) => a,
+                Err(e) => {
+                    lines.push(format!("'{name}': {}; not changed", e.message().trim()));
+                    continue;
+                }
+            };
+            if !copy {
+                match doc.mesh_archive_with_faces(id, &rest) {
+                    Ok(a) => parents.push((id, a, shown(&rest))),
+                    Err(e) => {
+                        lines.push(format!("'{name}': {}; not changed", e.message().trim()));
+                        continue;
+                    }
+                }
+            }
+            lines.push(format!(
+                "{} {} of '{name}'",
+                if copy { "copied" } else { "extracted" },
+                count(taken.len(), "face")
+            ));
+            new.push((id, out, shown(&taken)));
+        }
+        let lines: Vec<String> = lines
+            .iter()
+            .map(|l| format!("ExtractMeshFaces: {l}"))
+            .collect();
+        if new.is_empty() {
+            return self.curve_tool_end(lines.join("\n"), false);
+        }
+        let layers: Vec<Option<hd::Id>> = new.iter().map(|n| self.layer_id_of(n.0)).collect();
+        let color = |id: hd::Id| self.scene.doc.objects.iter().find(|o| o.id == id.0);
+        let color = color(new[0].0).map_or([0; 4], |o| o.color);
+        let names: Vec<String> = parents
+            .iter()
+            .filter_map(|p| self.display_name(p.0))
+            .collect();
+        let a = self.history.authority.as_mut().expect("read");
+        a.pending_edits = parents.iter().map(|p| (p.0 .0, p.1.clone())).collect();
+        a.pending_archives = new.iter().map(|n| n.1.clone()).collect();
+        a.pending_attrs = layers
+            .into_iter()
+            .map(|layer| NewAttrs {
+                layer,
+                ..Default::default()
+            })
+            .collect();
+        let shown: Vec<Geometry> = new.into_iter().map(|n| n.2).collect();
+        let r = self.history.modify_and_add(
+            &mut self.scene.doc,
+            &names,
+            |id, g| {
+                if let Some(p) = parents.iter().find(|p| p.0 .0 == *id) {
+                    g.clone_from(&p.2);
+                }
+                Ok(())
+            },
+            shown,
+            color,
+        );
+        if let Some(a) = self.history.authority.as_mut() {
+            a.pending_edits.clear();
+            a.pending_archives.clear();
+            a.pending_attrs.clear();
+        }
+        self.scene.rebuild();
+        match r {
+            Ok(_) => self.curve_tool_end(lines.join("\n"), true),
+            Err(e) => self.curve_tool_end(format!("ExtractMeshFaces: {e}; nothing changed"), false),
+        }
+    }
+
+    /// SwapMeshEdge on a picked edge: the other diagonal of its two triangles, as ONE Undo
+    /// record; the command ends.
+    fn swap_mesh_edge(&mut self, id: hd::Id, e: [u32; 2]) -> Changed {
+        let name = self.label_of(id);
+        let doc = &self.history.authority.as_ref().expect("read").doc;
+        let Ok((v, f)) = doc.mesh_faces(id) else {
+            return self.curve_tool_say(format!("SwapMeshEdge: '{name}' cannot be read"), false);
+        };
+        let swapped = match mesh_edit::swap_edge(&v, &f, e[0], e[1]) {
+            Ok(s) => s,
+            Err(why) => {
+                let why = match why {
+                    SwapRefused::NotShared => "the edge is not shared by two faces",
+                    SwapRefused::Quad => "one of its faces is a quad; only triangles swap",
+                    SwapRefused::Duplicate => "the other diagonal is an edge already",
+                    SwapRefused::Folds => {
+                        "the two triangles do not form a convex quad; swapping would fold them"
+                    }
+                };
+                return self.curve_tool_say(format!("SwapMeshEdge: {why}; pick another"), false);
+            }
+        };
+        let archive = match doc.mesh_archive_with_faces(id, &swapped) {
+            Ok(a) => a,
+            Err(e) => {
+                let msg = format!("SwapMeshEdge: '{name}': {}", e.message().trim());
+                return self.curve_tool_end(msg, false);
+            }
+        };
+        let shown = Geometry::Mesh {
+            vertices: v,
+            triangles: crate::app::meshcmds::drawn(&swapped),
+        };
+        let names: Vec<String> = self.display_name(id).into_iter().collect();
+        self.history.authority.as_mut().expect("read").pending_edits = vec![(id.0, archive)];
+        let r = self
+            .history
+            .modify_each(&mut self.scene.doc, &names, |_, g| {
+                g.clone_from(&shown);
+                Ok(())
+            });
+        if let Some(a) = self.history.authority.as_mut() {
+            a.pending_edits.clear();
+        }
+        self.scene.rebuild();
+        match r {
+            Ok(_) => {
+                self.curve_tool_end(format!("SwapMeshEdge: swapped an edge of '{name}'"), true)
+            }
+            Err(e) => self.curve_tool_end(format!("SwapMeshEdge: {e}; nothing changed"), false),
+        }
+    }
+
+    /// The picked edges and the outlines of the picked faces, drawn while the command runs.
+    pub(super) fn mesh_pick_wires(&self) -> Vec<Vec<P3>> {
+        let Some(s) = self.crv_tool.as_ref().and_then(|r| r.mesh.as_deref()) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (id, v, f) in self.pickable_meshes() {
+            for (_, e) in s.edges.iter().filter(|(k, _)| *k == id) {
+                out.push(vec![v[e[0] as usize], v[e[1] as usize]]);
+            }
+            for (_, i) in s.faces.iter().filter(|(k, _)| *k == id) {
+                if let Some(face) = f.get(*i) {
+                    let mut ring: Vec<P3> = mesh_edit::corners(face)
+                        .iter()
+                        .map(|&k| v[k as usize])
+                        .collect();
+                    ring.push(ring[0]);
+                    out.push(ring);
+                }
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::app::tests::{app, typed};
+    use crate::app::App;
+    use crate::document::Geometry;
+    use crate::snap;
+    use narwhal_host_document as hd;
+    use narwhal_pure_core::mesh_edit::{edges, Face};
+
+    const CORNERS: [[f64; 3]; 8] = [
+        [0., 0., 0.],
+        [2., 0., 0.],
+        [2., 3., 0.],
+        [0., 3., 0.],
+        [0., 0., 4.],
+        [2., 0., 4.],
+        [2., 3., 4.],
+        [0., 3., 4.],
+    ];
+    /// A box with its normals outward; face 1 is the top quad.
+    const FACES: [Face; 8] = [
+        [0, 3, 2, 1],
+        [4, 5, 6, 7],
+        [0, 1, 5, 4],
+        [1, 2, 6, 5],
+        [2, 3, 7, 7],
+        [2, 7, 6, 6],
+        [3, 0, 4, 4],
+        [3, 4, 7, 7],
+    ];
+
+    fn add(a: &mut App, vertices: &[[f64; 3]], faces: &[Face]) -> hd::Id {
+        a.ensure_authority().unwrap();
+        a.history.authority.as_mut().unwrap().pending_archive =
+            Some(hd::build::mesh(vertices, faces).unwrap());
+        let g = Geometry::Mesh {
+            vertices: vertices.to_vec(),
+            triangles: crate::app::meshcmds::drawn(faces),
+        };
+        a.history.add(&mut a.scene.doc, g).unwrap();
+        a.scene.rebuild();
+        hd::Id(a.scene.doc.objects.last().unwrap().id)
+    }
+
+    fn stored(a: &App, id: hd::Id) -> (Vec<[f64; 3]>, Vec<Face>) {
+        a.history
+            .authority
+            .as_ref()
+            .unwrap()
+            .doc
+            .mesh_faces(id)
+            .unwrap()
+    }
+
+    fn last(a: &App) -> String {
+        a.hud.cmd.transcript().last().cloned().unwrap_or_default()
+    }
+
+    fn click_at(a: &mut App, p: [f64; 3]) {
+        let (x, y) = snap::project(a.scene.camera(), p).unwrap();
+        a.click(x, y);
+    }
+
+    fn curves(a: &App) -> Vec<Vec<[f64; 3]>> {
+        a.scene
+            .doc
+            .objects
+            .iter()
+            .filter_map(|o| match &o.geometry {
+                Geometry::Curve(c) => Some(
+                    c.cvs
+                        .chunks(4)
+                        .map(|q| [q[0] / q[3], q[1] / q[3], q[2] / q[3]])
+                        .collect(),
+                ),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// #1387: one picked edge is one segment on its two vertices; one Undo removes it.
+    #[test]
+    fn dup_mesh_edge_copies_a_picked_edge_as_one_segment() {
+        assert!(hd::opennurbs_available(), "needs the openNURBS document");
+        let mut a = app();
+        add(&mut a, &CORNERS, &FACES);
+        a.scene.selected.clear();
+        typed(&mut a, "DupMeshEdge\n");
+        assert_eq!(
+            a.prompt(),
+            "Select mesh edges to duplicate. Press Enter when done ( BreakAngle=20  All  \
+             Output=Polylines ):"
+        );
+        // Far from every edge on screen: nothing is picked.
+        let before = a.hud.cmd.transcript().len();
+        let (x, y) = snap::project(a.scene.camera(), CORNERS[0]).unwrap();
+        a.click(x - 20.0, y + 20.0);
+        assert_eq!(a.hud.cmd.transcript().len(), before, "{}", last(&a));
+        // The top front edge, 4 to 5.
+        click_at(&mut a, [1.0, 0.0, 4.0]);
+        assert_eq!(last(&a), "1 edge picked");
+        typed(&mut a, "\n");
+        assert_eq!(last(&a), "Created 1 polyline");
+        assert_eq!(curves(&a), vec![vec![CORNERS[4], CORNERS[5]]]);
+        typed(&mut a, "Undo\n");
+        assert!(curves(&a).is_empty());
+    }
+
+    /// #1387 `All`: an open box's naked rim is one closed loop of four segments when the
+    /// corners turn less than BreakAngle, four lines at the default 20 degrees.
+    #[test]
+    fn dup_mesh_edge_all_on_an_open_box() {
+        assert!(hd::opennurbs_available(), "needs the openNURBS document");
+        let mut a = app();
+        add(&mut a, &CORNERS, &FACES[1..]);
+        a.scene.selected = vec![0];
+        typed(&mut a, "DupMeshEdge\nBreakAngle=90\nAll\n");
+        assert_eq!(
+            last(&a),
+            "DupMeshEdge: All added 4 naked edges; 4 edges picked"
+        );
+        typed(&mut a, "\n");
+        let c = curves(&a);
+        assert_eq!(c.len(), 1, "{c:?}");
+        assert_eq!(
+            (c[0].len(), c[0].first(), c[0].first() == c[0].last()),
+            (5, Some(&c[0][0]), true)
+        );
+        for p in &c[0] {
+            assert_eq!(p[2], 0.0);
+        }
+        let mut b = app();
+        add(&mut b, &CORNERS, &FACES[1..]);
+        b.scene.selected = vec![0];
+        typed(&mut b, "DupMeshEdge\nAll\nOutput=Lines\n\n");
+        assert_eq!(last(&b), "Created 4 lines");
+        // A closed box has no naked edge.
+        let mut c = app();
+        add(&mut c, &CORNERS, &FACES);
+        c.scene.selected = vec![0];
+        typed(&mut c, "DupMeshEdge\nAll\n");
+        assert_eq!(
+            last(&c),
+            "DupMeshEdge: All added 0 naked edges; 0 edges picked"
+        );
+    }
+
+    /// #1389: the picked top quad becomes a mesh of its own (one quad, four vertices); the
+    /// box keeps seven faces; one Undo restores the box. MakeCopy keeps all eight.
+    #[test]
+    fn extract_mesh_faces_moves_or_copies_the_picked_face() {
+        assert!(hd::opennurbs_available(), "needs the openNURBS document");
+        for copy in [false, true] {
+            let mut a = app();
+            let id = add(&mut a, &CORNERS, &FACES);
+            // A wide square under the box: the ray meets the box's top first.
+            let s = 100.0;
+            let below = [
+                [-s, -s, -10.0],
+                [s, -s, -10.0],
+                [s, s, -10.0],
+                [-s, s, -10.0],
+            ];
+            let ground = [[0, 1, 2, 2], [0, 2, 3, 3]];
+            let other = add(&mut a, &below, &ground);
+            a.scene.selected.clear();
+            typed(&mut a, "ExtractMeshFaces\n");
+            if copy {
+                typed(&mut a, "MakeCopy=Yes\n");
+            }
+            click_at(&mut a, [1.0, 1.5, 4.0]);
+            assert_eq!(last(&a), "1 face picked");
+            typed(&mut a, "\n");
+            assert!(last(&a).contains("1 face of"), "{}", last(&a));
+            assert_eq!(a.scene.doc.objects.len(), 3);
+            assert_eq!(
+                stored(&a, other).1,
+                ground.to_vec(),
+                "the square below is not picked"
+            );
+            let new = hd::Id(a.scene.doc.objects[2].id);
+            let (v, f) = stored(&a, new);
+            assert_eq!(f, vec![[0, 1, 2, 3]], "the quad stays a quad");
+            assert_eq!(v, CORNERS[4..].to_vec());
+            let kept = stored(&a, id).1;
+            if copy {
+                assert_eq!(kept, FACES.to_vec());
+            } else {
+                assert_eq!(kept.len(), 7);
+                assert!(!kept.contains(&[4, 5, 6, 7]));
+            }
+            typed(&mut a, "Undo\n");
+            assert_eq!(a.scene.doc.objects.len(), 2);
+            assert_eq!(stored(&a, id).1, FACES.to_vec());
+        }
+    }
+
+    /// #1392: the diagonal of a square's two triangles flips; area and facing stay; a
+    /// boundary edge is refused and the command keeps asking.
+    #[test]
+    fn swap_mesh_edge_flips_the_shared_diagonal() {
+        assert!(hd::opennurbs_available(), "needs the openNURBS document");
+        let mut a = app();
+        let square = [[0., 0., 0.], [4., 0., 0.], [4., 4., 0.], [0., 4., 0.]];
+        let id = add(&mut a, &square, &[[0, 1, 2, 2], [0, 2, 3, 3]]);
+        a.scene.selected.clear();
+        typed(&mut a, "SwapMeshEdge\n");
+        click_at(&mut a, [2.0, 0.0, 0.0]);
+        assert_eq!(
+            last(&a),
+            "SwapMeshEdge: the edge is not shared by two faces; pick another"
+        );
+        assert_eq!(a.prompt(), "Select mesh edge to swap:");
+        click_at(&mut a, [1.0, 1.0, 0.0]);
+        assert!(
+            last(&a).starts_with("SwapMeshEdge: swapped an edge of"),
+            "{}",
+            last(&a)
+        );
+        let (v, f) = stored(&a, id);
+        assert_eq!(v, square.to_vec());
+        let e = edges(&f);
+        assert!(e.contains_key(&[1, 3]) && !e.contains_key(&[0, 2]), "{f:?}");
+        for face in &f {
+            let p = |k: u32| v[k as usize];
+            let (u, w) = (
+                [p(face[1])[0] - p(face[0])[0], p(face[1])[1] - p(face[0])[1]],
+                [p(face[2])[0] - p(face[0])[0], p(face[2])[1] - p(face[0])[1]],
+            );
+            assert!(u[0] * w[1] - u[1] * w[0] > 0.0, "{face:?} faces down");
+        }
+        typed(&mut a, "Undo\n");
+        assert_eq!(stored(&a, id).1, vec![[0, 1, 2, 2], [0, 2, 3, 3]]);
+    }
+}

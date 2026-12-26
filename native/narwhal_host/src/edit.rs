@@ -294,6 +294,44 @@ impl History {
         Ok(n)
     }
 
+    /// [`History::modify_each`] with new objects appended, as ONE Undo record (a mesh that
+    /// loses faces to a new mesh); returns the new objects' names.
+    pub fn modify_and_add(
+        &mut self,
+        doc: &mut Document,
+        names: &[String],
+        edit: impl Fn(&[u8; 16], &mut Geometry) -> Result<(), String>,
+        geometry: Vec<Geometry>,
+        color: [u8; 4],
+    ) -> Result<Vec<String>, String> {
+        let removed: Vec<Object> = doc
+            .objects
+            .iter()
+            .filter(|o| names.contains(&o.id_string()))
+            .cloned()
+            .collect();
+        let mut added = removed
+            .iter()
+            .map(|o| {
+                let mut o = o.clone();
+                edit(&o.id, &mut o.geometry)?;
+                Ok(o)
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let new: Vec<Object> = geometry
+            .into_iter()
+            .map(|geometry| Object {
+                id: self.id(),
+                color,
+                geometry,
+            })
+            .collect();
+        let out = new.iter().map(Object::id_string).collect();
+        added.extend(new);
+        self.commit(doc, Record { removed, added })?;
+        Ok(out)
+    }
+
     /// The named objects' geometry, in document order.
     /// The named objects' geometry and colour, in `names` order (missing names skipped).
     pub fn geometry_of(doc: &Document, names: &[String]) -> Vec<(Geometry, [u8; 4])> {
