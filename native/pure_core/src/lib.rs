@@ -190,6 +190,7 @@ pub mod project_ops;
 pub mod purge_groups;
 pub mod python_norm;
 mod python_text;
+pub mod rail_revolve;
 pub mod rebuild_curve;
 pub mod reduce_polyline;
 pub mod remove_join_cv;
