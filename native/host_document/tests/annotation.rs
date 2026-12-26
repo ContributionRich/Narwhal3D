@@ -258,6 +258,56 @@ fn dimensions_measure_their_defining_points_and_survive_save() {
     );
 }
 
+/// DimOrdinate (#1429): the X or Y distance of the feature from the base point, always
+/// positive, kept as an ordinate dimension through save and reopen.
+#[test]
+fn ordinate_dimensions_measure_along_one_axis_and_survive_save() {
+    if !require_opennurbs() {
+        return;
+    }
+    let s = Scratch::new("ann-ord");
+    let mut doc = Document::new().unwrap();
+    let p = AnnotationPlane {
+        origin: [1.0, 1.0, 0.0],
+        ..AnnotationPlane::WORLD_XY
+    };
+    let base = [1.0, 1.0, 0.0];
+    let cases = [
+        (true, [8.0, 4.0, 0.0], [8.0, 9.0, 0.0], 7.0),
+        (false, [8.0, 4.0, 0.0], [12.0, 4.0, 0.0], 3.0),
+        (true, [-6.0, -2.0, 0.0], [-6.0, -9.0, 0.0], 7.0),
+        // The axis given wins over the one the leader implies.
+        (true, [8.0, 4.0, 0.0], [12.0, 4.0, 0.0], 7.0),
+        (false, [8.0, 4.0, 0.0], [8.0, 9.0, 0.0], 3.0),
+    ];
+    let ids: Vec<Id> = cases
+        .iter()
+        .map(|(x, f, l, _)| {
+            one(&mut doc, "DimOrdinate", |t| {
+                t.add_ordinate_dimension(*x, [base, *f, *l], (1.0, 1.0), &p)
+                    .unwrap()
+            })
+        })
+        .collect();
+    let again = reopen(&mut doc, &s, "ord.3dm");
+    for ((_, f, _, expected), id) in cases.iter().zip(&ids) {
+        for d in [&doc, &again] {
+            let info = d.annotation_info(*id).unwrap();
+            assert_eq!(
+                info.kind,
+                AnnotationKind::Dimension(DimensionKind::Ordinate)
+            );
+            assert!(
+                (info.measurement - expected).abs() < 1e-12,
+                "{} != {expected}",
+                info.measurement
+            );
+            let q = info.points[1];
+            assert!((0..3).all(|k| (q[k] - f[k]).abs() < 1e-12), "{q:?}");
+        }
+    }
+}
+
 #[test]
 fn hatch_keeps_exact_boundaries_and_edits_pattern_scale_rotation() {
     if !require_opennurbs() {

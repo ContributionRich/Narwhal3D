@@ -11,6 +11,12 @@ use super::{App, Changed};
 use crate::document::{Geometry, NurbsCurve};
 use crate::tess::P3;
 use narwhal_host_document::annotation::{AnnotationPlane, DimensionKind, HatchSettings};
+use narwhal_pure_core::dim_ordinate::{
+    select_ordinate_axis, CPlaneFrame, OrdinateAxis, OrdinateDatumMode,
+};
+
+/// DimOrdinate's kink offsets along the leader (OURS: the default text height, 1).
+const ORDINATE_KINK: f64 = 1.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
@@ -24,6 +30,7 @@ pub(super) enum Kind {
     DimCurveLength,
     DimArea,
     DimRotated,
+    DimOrdinate,
 }
 
 /// A running annotation command.
@@ -45,9 +52,15 @@ pub(super) struct Pending {
     /// and the direction points picked instead of typing it.
     angle: Option<f64>,
     direction: Vec<P3>,
+    /// DimOrdinate (#1429): `XDatum` / `YDatum` (else chosen by the leader), the base
+    /// point (None: the CPlane origin, MEASURED: it reverts every run), and whether the
+    /// next point is a new base point.
+    datum: OrdinateDatumMode,
+    base: Option<P3>,
+    base_pick: bool,
 }
 
-const NAMES: [(&str, Kind); 10] = [
+const NAMES: [(&str, Kind); 11] = [
     ("Text", Kind::Text),
     ("Leader", Kind::Leader),
     ("Dim", Kind::Dim),
@@ -58,6 +71,7 @@ const NAMES: [(&str, Kind); 10] = [
     ("DimCurveLength", Kind::DimCurveLength),
     ("DimArea", Kind::DimArea),
     ("DimRotated", Kind::DimRotated),
+    ("DimOrdinate", Kind::DimOrdinate),
 ];
 
 fn quiet() -> Changed {
@@ -145,6 +159,9 @@ impl App {
             target: None,
             angle: None,
             direction: Vec::new(),
+            datum: OrdinateDatumMode::Auto,
+            base: None,
+            base_pick: false,
         });
         // A preselected object answers DimArea's first prompt.
         if kind == Kind::DimArea {
@@ -213,6 +230,19 @@ impl App {
             (Kind::DimRotated, _) if p.angle.is_none() => "Second point of the direction:",
             (Kind::DimRotated, _) if n == 0 => "First dimension point:",
             (Kind::DimRotated, _) if n == 1 => "Second dimension point:",
+            (Kind::DimOrdinate, _) if p.base_pick => "Base point:",
+            (Kind::DimOrdinate, _) if n == 0 => match p.datum {
+                OrdinateDatumMode::Auto => {
+                    "Pick dimension point ( XDatum  YDatum  BasePoint  KinkOffset ):"
+                }
+                OrdinateDatumMode::XDatum => {
+                    "Pick dimension point ( XDatum=Yes  YDatum  BasePoint  KinkOffset ):"
+                }
+                OrdinateDatumMode::YDatum => {
+                    "Pick dimension point ( XDatum  YDatum=Yes  BasePoint  KinkOffset ):"
+                }
+            },
+            (Kind::DimOrdinate, _) => "Pick leader endpoint:",
             _ => "Dimension location:",
         };
         self.sync();
@@ -317,6 +347,12 @@ impl App {
             self.ask_annotation();
             return quiet();
         }
+        if p.kind == Kind::DimOrdinate && p.base_pick {
+            p.base = Some(q);
+            p.base_pick = false;
+            self.ask_annotation();
+            return quiet();
+        }
         p.points.push(q);
         let n = p.points.len();
         let done = match p.kind {
@@ -327,6 +363,7 @@ impl App {
             Kind::Leader => false,
             Kind::DimCurveLength | Kind::DimArea => !p.leader,
             Kind::Dim | Kind::DimAligned | Kind::DimRotated => n == 3,
+            Kind::DimOrdinate => n == 2,
             _ => true,
         };
         if done {
@@ -374,6 +411,48 @@ impl App {
             if t == "text" {
                 self.ask_annotation();
                 return quiet();
+            }
+        }
+        if p.kind == Kind::DimOrdinate && p.points.is_empty() && !p.base_pick {
+            let t = line.trim().to_ascii_lowercase();
+            let (name, value) = t.split_once('=').unwrap_or((&t, ""));
+            let on = value.is_empty() || value == "yes";
+            let said = match name {
+                "xdatum" => {
+                    p.datum = if on {
+                        OrdinateDatumMode::XDatum
+                    } else {
+                        OrdinateDatumMode::Auto
+                    };
+                    None
+                }
+                "ydatum" => {
+                    p.datum = if on {
+                        OrdinateDatumMode::YDatum
+                    } else {
+                        OrdinateDatumMode::Auto
+                    };
+                    None
+                }
+                "basepoint" => {
+                    p.base_pick = true;
+                    None
+                }
+                "kinkoffset" => Some("DimOrdinate: KinkOffset is not implemented yet"),
+                "annotationstyle" => Some("DimOrdinate: AnnotationStyle is not implemented yet"),
+                _ => Some(""),
+            };
+            match said {
+                None => {
+                    self.ask_annotation();
+                    return quiet();
+                }
+                Some(m) if !m.is_empty() => {
+                    self.hud.cmd.message(m.to_string());
+                    self.ask_annotation();
+                    return quiet();
+                }
+                _ => {}
             }
         }
         if p.value.is_none() && matches!(p.kind, Kind::DimCurveLength) {
@@ -499,6 +578,33 @@ impl App {
                     let q = [pts[0], pts[1], pts[2], pts[2]];
                     a.step("Dimension", |tx| {
                         tx.add_dimension(DimensionKind::Linear, &q, &plane)
+                    })
+                    .map(|_| "Created dimension".into())
+                }
+                Kind::DimOrdinate => {
+                    // The X or Y distance of the feature from the base point in the
+                    // CPlane, the axis chosen by the leader (pure_core dim_ordinate).
+                    let base = p.base.unwrap_or(o);
+                    let frame = CPlaneFrame {
+                        origin: base,
+                        x_axis: x,
+                        y_axis: y,
+                        z_axis: cross(x, y),
+                    };
+                    let uv = |q: P3| {
+                        frame
+                            .project_world_to_uv(q)
+                            .map_err(|e| format!("refused: {e:?}"))
+                    };
+                    let axis = select_ordinate_axis(p.datum, uv(pts[0])?, uv(pts[1])?)
+                        .map_err(|e| format!("refused: {e:?}"))?;
+                    a.step("Dimension", |tx| {
+                        tx.add_ordinate_dimension(
+                            axis == OrdinateAxis::X,
+                            [base, pts[0], pts[1]],
+                            (ORDINATE_KINK, ORDINATE_KINK),
+                            &plane_at(base),
+                        )
                     })
                     .map(|_| "Created dimension".into())
                 }
@@ -987,5 +1093,66 @@ mod tests {
         typed(&mut a, "DimRotated\n\n0,0,0\n0,3,0\n1,1,0\n");
         assert_eq!(undos(&a), n + 2);
         assert!(last(&a).starts_with("refused"), "{}", last(&a));
+    }
+
+    /// DimOrdinate (#1429): the feature (8,4) from the CPlane origin reads 8 with the
+    /// leader above (X) and 4 with it to the right (Y); a point on the negative side is
+    /// still positive; XDatum forces X; BasePoint moves the datum. ONE Undo step each, and
+    /// the ordinate kind survives save and reopen.
+    #[test]
+    fn dim_ordinate() {
+        let mut a = app();
+        let n = undos(&a);
+        typed(&mut a, "DimOrdinate\n");
+        assert!(
+            last(&a).starts_with("Pick dimension point ( XDatum"),
+            "{}",
+            last(&a)
+        );
+        typed(&mut a, "8,4,0\n");
+        assert_eq!(last(&a), "Pick leader endpoint:");
+        typed(&mut a, "8,9,0\n");
+        assert_eq!(undos(&a), n + 1, "{:?}", a.hud.cmd.transcript());
+        let id = newest(&a);
+        let i = info(&a, id);
+        assert_eq!(i.kind, K::Dimension(DimensionKind::Ordinate));
+        assert!((i.measurement - 8.0).abs() < 1e-12, "{}", i.measurement);
+        typed(&mut a, "DimOrdinate\n8,4,0\n13,4,0\n");
+        assert!((info(&a, newest(&a)).measurement - 4.0).abs() < 1e-12);
+        typed(&mut a, "DimOrdinate\n-7,-3,0\n-7,-9,0\n");
+        assert!(
+            (info(&a, newest(&a)).measurement - 7.0).abs() < 1e-12,
+            "positive"
+        );
+        // A 45 degree leader is an X ordinate (OURS tie); XDatum forces X sideways too.
+        typed(&mut a, "DimOrdinate\n2,5,0\n4,7,0\n");
+        assert!((info(&a, newest(&a)).measurement - 2.0).abs() < 1e-12);
+        typed(&mut a, "DimOrdinate\nXDatum\n2,5,0\n9,5,0\n");
+        let m = info(&a, newest(&a)).measurement;
+        assert!((m - 2.0).abs() < 1e-12, "{m} {:?}", a.hud.cmd.transcript());
+        typed(&mut a, "DimOrdinate\nBasePoint\n1,1,0\n8,4,0\n8,9,0\n");
+        assert!(
+            (info(&a, newest(&a)).measurement - 7.0).abs() < 1e-12,
+            "from the base"
+        );
+        assert_eq!(undos(&a), n + 6);
+        typed(&mut a, "DimOrdinate\nKinkOffset\n");
+        assert!(a
+            .hud
+            .cmd
+            .transcript()
+            .iter()
+            .any(|l| l.contains("KinkOffset is not implemented yet")));
+        a.key(narwhal_ui_core::routing::Key::Esc, 0, "");
+        let dir = std::env::temp_dir().join(format!("nw-dord-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("d.3dm");
+        let doc = &mut a.history.authority.as_mut().unwrap().doc;
+        doc.save_3dm_copy(&path).unwrap();
+        let back = narwhal_host_document::Document::open_3dm(&path).unwrap();
+        let j = back.annotation_info(id).unwrap();
+        assert_eq!(j.kind, K::Dimension(DimensionKind::Ordinate));
+        assert!((j.measurement - 8.0).abs() < 1e-12, "{}", j.measurement);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

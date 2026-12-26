@@ -51,7 +51,7 @@ pub enum DimensionKind {
     Diameter,
     /// points = center, a point on each ray, a point on the arc.
     Angular,
-    /// Read from files only (creating one is not implemented yet).
+    /// points = base, defining point, leader point (`add_ordinate_dimension` creates one).
     Ordinate,
 }
 
@@ -331,6 +331,25 @@ impl Transaction<'_> {
             &plane.flat(),
             kind_code(kind)?,
             points,
+        )?)
+    }
+
+    /// An ordinate dimension (#1429): the distance of `feature` from `base` along the
+    /// plane's x axis (`x_axis`) or y axis, with its leader ending at `leader` and kink
+    /// offsets `kinks`, in the current style.
+    pub fn add_ordinate_dimension(
+        &mut self,
+        x_axis: bool,
+        [base, feature, leader]: [[f64; 3]; 3],
+        kinks: (f64, f64),
+        plane: &AnnotationPlane,
+    ) -> Result<Id> {
+        let (id, h, a) = self.current_style();
+        self.add_geometry(ffi::build_dimension(
+            (&id, h, a),
+            &plane.flat(),
+            if x_axis { 5 } else { 6 },
+            &[base, feature, leader, [kinks.0, kinks.1, 0.0]],
         )?)
     }
 

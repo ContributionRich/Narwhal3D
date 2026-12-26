@@ -51,6 +51,8 @@ pub use input::{DividerDrag, PointerShape, DIVIDER_GRAB_PX, MIN_VIEW_PX};
 mod boolean_bg;
 #[cfg(all(test, feature = "exact"))]
 mod boolean_bg_tests;
+mod crv_along;
+mod curv_graph;
 #[cfg(all(test, feature = "exact"))]
 mod exact_bg_tests;
 mod exactcmds;
@@ -253,6 +255,8 @@ pub struct App {
     annotating: Option<annot::Pending>,
     tooling: Option<measure::Pending>,
     evaluate_options: curves1::EvaluateOptions,
+    /// CenterMark options, sticky for the session (#1428).
+    center_mark_options: curves1::CenterMarkOptions,
     crv_tool: Option<curves1::Running>,
     /// Tests: every prompt-line text shown, in order (prompts are not history lines).
     #[cfg(test)]
@@ -279,6 +283,8 @@ pub struct App {
     roundh_sticky: round_hole::Sticky,
     /// ShowDir's persistent direction display.
     showdir: showdir::ShowDir,
+    /// CurvatureGraph's persistent combs (#1443).
+    curv_graph: curv_graph::CurvGraph,
     /// The prompted/measured selection commands (`selcmds`) and their remembered limits.
     selc: Option<selcmds::Running>,
     setc: Option<setcmds::Running>,
@@ -954,7 +960,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 196] = [
+pub const HOST_RUN_COMMANDS: [&str; 201] = [
     "ExtractSrf",
     "Contour",
     "MergeEdge",
@@ -974,8 +980,11 @@ pub const HOST_RUN_COMMANDS: [&str; 196] = [
     "FilletSrf",
     "ChamferSrf",
     "NetworkSrf",
+    "ExtrudeCrvAlongCrv",
     "ShowDirOff",
     "FitCrv",
+    "CurvatureGraph",
+    "CurvatureGraphOff",
     "Help",
     "Text",
     "Leader",
@@ -987,6 +996,7 @@ pub const HOST_RUN_COMMANDS: [&str; 196] = [
     "DimCurveLength",
     "DimArea",
     "DimRotated",
+    "DimOrdinate",
     "Hatch",
     "LayerStateManager",
     "NamedSelections",
@@ -1110,6 +1120,7 @@ pub const HOST_RUN_COMMANDS: [&str; 196] = [
     "SelKeyValue",
     "SelLayer",
     "SelChain",
+    "CenterMark",
     "SelDup",
     "SelDupAll",
     "SelBadObjects",
@@ -1207,7 +1218,7 @@ pub const HOST_CHROME_KEYS: [&str; 32] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh, Untrim) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 207] = [
+pub const HOST_DISPATCH_KEYS: [&str; 212] = [
     // Mesh Tools (#1387, #1389, #1390, #1391, #1392): `meshcmds`, `meshpick`.
     "culldegeneratemeshfaces",
     "rebuildmeshnormals",
@@ -1251,9 +1262,12 @@ pub const HOST_DISPATCH_KEYS: [&str; 207] = [
     "filletsrf",
     "chamfersrf",
     "networksrf",
+    "extrudecrvalongcrv",
     "copyhole",
     "showdir",
     "showdiroff",
+    "curvaturegraph",
+    "curvaturegraphoff",
     "fitcrv",
     // #1287: ConvertToSingleSpans, started by name (catalog::HOST_ONLY).
     "converttosinglespans",
@@ -1301,6 +1315,7 @@ pub const HOST_DISPATCH_KEYS: [&str; 207] = [
     "dimdiameter",
     "dimradius",
     "dimrotated",
+    "dimordinate",
     "dir",
     "disableosnap",
     "distance",
@@ -1407,6 +1422,7 @@ pub const HOST_DISPATCH_KEYS: [&str; 207] = [
     "removeknot",
     "rename",
     "selchain",
+    "centermark",
     "seldup",
     "seldupall",
     "select",
@@ -1899,6 +1915,7 @@ impl App {
             annotating: None,
             tooling: None,
             evaluate_options: Default::default(),
+            center_mark_options: Default::default(),
             crv_tool: None,
             tangent: None,
             #[cfg(test)]
@@ -1916,6 +1933,7 @@ impl App {
             shapec_layer: None,
             roundh_sticky: Default::default(),
             showdir: Default::default(),
+            curv_graph: Default::default(),
             selc: None,
             setc: None,
             zoomdyn: None,
@@ -3717,6 +3735,7 @@ impl App {
 
     pub fn sync(&mut self) {
         self.showdir_refresh();
+        self.curv_graph_refresh();
         match (&self.hud.choose_popup, self.popup_still) {
             (Some(_), None) => self.popup_still = Some(self.cursor),
             (None, Some(_)) => self.popup_still = None,
@@ -4078,6 +4097,7 @@ impl App {
         // ShowDir's persistent arrows and a running curve tool's display wires (Dir's
         // arrows), in every view.
         let mut tool_wires = self.showdir.wires.clone();
+        tool_wires.extend(self.curv_graph.wires.iter().cloned());
         tool_wires.extend(self.curve_tool_wires(snapped.map(|s| s.point)));
         for line in tool_wires {
             for cam in &cams {
