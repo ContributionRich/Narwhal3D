@@ -167,6 +167,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("Osnap", "Show or change the persistent object snaps (stand-in for the reference CAD application's Osnap panel)."),
     ("Parabola", "Draw a parabola by focus/direction/end or vertex/focus/end."),
     ("Parabola3Pt", "Draw an exact parabola through start, a point and end, aimed by a direction."),
+    ("Paraboloid", "Draw an exact paraboloid surface (or Solid) by focus, direction and end, or vertex, focus and end."),
     ("Paste", "Paste a Narwhal3D document fragment from the clipboard."),
     ("Picture", "Place an image on an exact rectangular planar surface."),
     ("Pipe", "Build an exact constant- or variable-radius pipe along a curve."),

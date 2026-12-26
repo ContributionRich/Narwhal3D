@@ -31,6 +31,7 @@ pub(super) enum Kind {
     DimArea,
     DimRotated,
     DimOrdinate,
+    Paraboloid,
 }
 
 /// A running annotation command.
@@ -58,9 +59,11 @@ pub(super) struct Pending {
     datum: OrdinateDatumMode,
     base: Option<P3>,
     base_pick: bool,
+    /// Paraboloid: the options (Vertex mode, MarkFocus, Solid).
+    parab: super::paraboloid::Options,
 }
 
-const NAMES: [(&str, Kind); 11] = [
+const NAMES: [(&str, Kind); 12] = [
     ("Text", Kind::Text),
     ("Leader", Kind::Leader),
     ("Dim", Kind::Dim),
@@ -72,6 +75,7 @@ const NAMES: [(&str, Kind); 11] = [
     ("DimArea", Kind::DimArea),
     ("DimRotated", Kind::DimRotated),
     ("DimOrdinate", Kind::DimOrdinate),
+    ("Paraboloid", Kind::Paraboloid),
 ];
 
 fn quiet() -> Changed {
@@ -162,6 +166,7 @@ impl App {
             datum: OrdinateDatumMode::Auto,
             base: None,
             base_pick: false,
+            parab: Default::default(),
         });
         // A preselected object answers DimArea's first prompt.
         if kind == Kind::DimArea {
@@ -199,6 +204,12 @@ impl App {
     fn ask_annotation(&mut self) {
         let Some(p) = &self.annotating else { return };
         let n = p.points.len();
+        if p.kind == Kind::Paraboloid {
+            let t = App::parab_ask_text(n, p.parab);
+            self.sync();
+            self.hud.cmd.message(t);
+            return;
+        }
         let text = match (p.kind, p.text) {
             (_, true) => "Text:",
             (Kind::Text, _) => "Start point:",
@@ -355,6 +366,28 @@ impl App {
         }
         p.points.push(q);
         let n = p.points.len();
+        if p.kind == Kind::Paraboloid {
+            if n == 2 && super::paraboloid::coincident(p.points[0], p.points[1]) {
+                p.points.pop();
+                self.hud
+                    .cmd
+                    .message("The second point must differ from the first".to_string());
+            } else if n == 3 {
+                let mut p = self.annotating.take().expect("running");
+                let pts = [p.points[0], p.points[1], p.points[2]];
+                match self.parab_make(pts, p.parab) {
+                    Ok(c) => return c,
+                    Err(e) => {
+                        // OURS: a bad end is asked for again.
+                        p.points.pop();
+                        self.annotating = Some(p);
+                        self.hud.cmd.message(format!("Paraboloid: {e}"));
+                    }
+                }
+            }
+            self.ask_annotation();
+            return quiet();
+        }
         let done = match p.kind {
             Kind::Text => {
                 p.text = true;
@@ -409,6 +442,38 @@ impl App {
                 return quiet();
             }
             if t == "text" {
+                self.ask_annotation();
+                return quiet();
+            }
+        }
+        if p.kind == Kind::Paraboloid {
+            let t = line.trim().to_ascii_lowercase().replace(' ', "");
+            let (word, value) = t.split_once('=').unwrap_or((&t, ""));
+            let flip = |b: bool| match value {
+                "yes" => true,
+                "no" => false,
+                _ => !b,
+            };
+            let handled = match word {
+                "vertex" if p.points.is_empty() => {
+                    p.parab.vertex = true;
+                    true
+                }
+                "focus" if p.points.is_empty() => {
+                    p.parab.vertex = false;
+                    true
+                }
+                "markfocus" => {
+                    p.parab.mark_focus = flip(p.parab.mark_focus);
+                    true
+                }
+                "solid" => {
+                    p.parab.solid = flip(p.parab.solid);
+                    true
+                }
+                _ => false,
+            };
+            if handled {
                 self.ask_annotation();
                 return quiet();
             }
@@ -581,6 +646,7 @@ impl App {
                     })
                     .map(|_| "Created dimension".into())
                 }
+                Kind::Paraboloid => Err("Paraboloid builds when its end is picked".into()),
                 Kind::DimOrdinate => {
                     // The X or Y distance of the feature from the base point in the
                     // CPlane, the axis chosen by the leader (pure_core dim_ordinate).

@@ -69,6 +69,7 @@ pub(super) enum HostCmd {
     /// DupFaceBorder, UntrimAll, UntrimHoles, MergeAllCoplanarFaces (`facecmds`).
     FaceEdit(super::exactcmds::Kind),
     ExtrudeCrvAlongCrv,
+    Paraboloid,
 }
 
 impl HostCmd {
@@ -85,6 +86,7 @@ impl HostCmd {
             HostCmd::NetworkSrf => "NetworkSrf",
             HostCmd::FaceEdit(k) => k.name(),
             HostCmd::ExtrudeCrvAlongCrv => "ExtrudeCrvAlongCrv",
+            HostCmd::Paraboloid => "Paraboloid",
         }
     }
 }
@@ -583,6 +585,14 @@ impl App {
             // The flip is discarded; flips committed before it stand (ONE Undo record).
             HostCmd::DirFlip => self.dir_end("Dir cancelled: the last flip was discarded".into()),
             HostCmd::FaceEdit(_) => self.exc_finish(msg),
+            HostCmd::Paraboloid => {
+                self.hud.cmd.message(msg);
+                self.sync();
+                Changed {
+                    redraw: true,
+                    ..Default::default()
+                }
+            }
         }
     }
 
@@ -622,6 +632,10 @@ impl App {
             (HostCmd::DirFlip, Err(e)) => self.dir_flip_publish(Err(e)),
             (HostCmd::FaceEdit(_), Ok(Outcome::FaceEdit(m))) => self.face_edit_publish(Ok(*m)),
             (HostCmd::FaceEdit(_), Err(e)) => self.face_edit_publish(Err(e)),
+            (HostCmd::Paraboloid, Ok(Outcome::Effect((built, prepared, display)))) => {
+                self.parab_publish(Ok(built), prepared, Some(display))
+            }
+            (HostCmd::Paraboloid, Err(e)) => self.parab_publish(Err(e), Vec::new(), None),
             (c, Ok(_)) => self.host_job_cancelled(c),
         }
     }
