@@ -82,6 +82,8 @@ mod select_first;
 mod selection_measure_tests;
 mod session_prompt;
 mod setcmds;
+mod showdir;
+mod move_hole;
 mod shape_cmds;
 mod simplify_crv;
 #[cfg(test)]
@@ -256,6 +258,8 @@ pub struct App {
     shapec_layer: Option<narwhal_host_document::Id>,
     /// RoundHole's sticky options.
     roundh_sticky: round_hole::Sticky,
+    /// ShowDir's persistent direction display.
+    showdir: showdir::ShowDir,
     /// The prompted/measured selection commands (`selcmds`) and their remembered limits.
     selc: Option<selcmds::Running>,
     setc: Option<setcmds::Running>,
@@ -933,6 +937,10 @@ pub const HOST_RUN_COMMANDS: [&str; 157] = [
     "MakeHole",
     "RoundHole",
     "SimplifyCrv",
+    "MoveHole",
+    "CopyHole",
+    "ShowDir",
+    "ShowDirOff",
     "Help",
     "Text",
     "Leader",
@@ -1171,6 +1179,10 @@ pub const HOST_DISPATCH_KEYS: [&str; 168] = [
     "offsetnormal",
     "roundhole",
     "simplifycrv",
+    "movehole",
+    "copyhole",
+    "showdir",
+    "showdiroff",
     // #1287: ConvertToSingleSpans, started by name (catalog::HOST_ONLY).
     "converttosinglespans",
     // Surface > Plane Through Points and Transform > Distribute: ui_core adds these
@@ -1811,6 +1823,7 @@ impl App {
             shapec_sticky: Default::default(),
             shapec_layer: None,
             roundh_sticky: Default::default(),
+            showdir: Default::default(),
             selc: None,
             setc: None,
             zoomdyn: None,
@@ -3608,6 +3621,7 @@ impl App {
     }
 
     pub fn sync(&mut self) {
+        self.showdir_refresh();
         match (&self.hud.choose_popup, self.popup_still) {
             (Some(_), None) => self.popup_still = Some(self.cursor),
             (None, Some(_)) => self.popup_still = None,
@@ -3962,8 +3976,11 @@ impl App {
                 }
             }
         }
-        // A running curve tool's display wires (Dir's arrows), in every view.
-        for line in self.curve_tool_wires(snapped.map(|s| s.point)) {
+        // ShowDir's persistent arrows and a running curve tool's display wires (Dir's
+        // arrows), in every view.
+        let mut tool_wires = self.showdir.wires.clone();
+        tool_wires.extend(self.curve_tool_wires(snapped.map(|s| s.point)));
+        for line in tool_wires {
             for cam in &cams {
                 for w in line.windows(2) {
                     if let (Some(a), Some(b)) = (snap::project(cam, w[0]), snap::project(cam, w[1]))

@@ -325,7 +325,7 @@ impl App {
         }
     }
 
-    fn dir_row(&self, id: hd::Id, name: String) -> Result<Row, String> {
+    pub(super) fn dir_row(&self, id: hd::Id, name: String) -> Result<Row, String> {
         let g = self
             .geometry_of(id)
             .ok_or_else(|| "no object by that name".to_string())?;

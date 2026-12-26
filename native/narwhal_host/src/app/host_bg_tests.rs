@@ -205,3 +205,46 @@ fn a_live_make_hole_that_misses_refuses_by_name() {
         a.hud.cmd.transcript()
     );
 }
+
+/// A box (`10 + k` wide) with one recorded through hole at (5, 5), selected, MoveHole /
+/// CopyHole started up to the target point.
+fn holed(a: &mut App, k: f64, cmd: &str) {
+    solid(
+        a,
+        &format!(
+            r#"{{"kind":"boolean","op":"DIFFERENCE","a":{{"kind":"box","dx":{},"dy":10,"dz":10}},"b":{{"kind":"cylinder","radius":1,"height":14,"xform":[1,0,0,5,0,1,0,5,0,0,1,-2,0,0,0,1]}}}}"#,
+            10.0 + k
+        ),
+    );
+    a.scene.selected = vec![a.scene.doc.objects.len() as u32 - 1];
+    typed(a, &format!("{cmd}\n5,5,10\n5,5,10\n"));
+}
+
+fn move_hole(a: &mut App, k: f64) {
+    holed(a, k, "MoveHole");
+}
+
+fn copy_hole(a: &mut App, k: f64) {
+    holed(a, k, "CopyHole");
+    typed(a, "2,2,10\n");
+}
+
+#[test]
+fn a_live_move_hole_runs_on_its_worker() {
+    same_as_synchronous(move_hole, "7,6,10\n", 1.375, "MoveHole: 1 hole moved");
+}
+
+#[test]
+fn a_live_copy_hole_runs_on_its_worker() {
+    same_as_synchronous(copy_hole, "\n", 1.625, "CopyHole: 1 copy made");
+}
+
+#[test]
+fn esc_cancels_a_running_move_hole() {
+    esc_cancels(
+        move_hole,
+        "7,6,10\n",
+        1.875,
+        "MoveHole cancelled: nothing changed",
+    );
+}

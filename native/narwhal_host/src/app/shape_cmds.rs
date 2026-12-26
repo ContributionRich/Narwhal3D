@@ -28,13 +28,22 @@ use crate::tess::P3;
 use narwhal_command_core::protocol::StepKind;
 use narwhal_host_document as hd;
 
-pub(super) const NAMES: [&str; 5] = [
+pub(super) const NAMES: [&str; 9] = [
     "FilletCorners",
     "RemapCPlane",
     "MakeHole",
     "RoundHole",
     "SimplifyCrv",
+    "MoveHole",
+    "CopyHole",
+    "ShowDir",
+    "ShowDirOff",
 ];
+
+/// MoveHole / CopyHole (`move_hole`): pick the solid, then holes and points.
+fn hole_cmd(name: &str) -> bool {
+    matches!(name, "MoveHole" | "CopyHole")
+}
 
 /// A coincidence / collinearity tolerance (model units, and for unit vectors).
 const EPS: f64 = 1e-9;
@@ -53,6 +62,8 @@ pub(super) enum Stage {
     Depth,
     /// RoundHole: the next hole's centre (Enter finishes).
     Centre,
+    /// MoveHole / CopyHole: holes, the base point, then the targets.
+    Hole,
 }
 
 pub(super) struct Running {
@@ -66,6 +77,8 @@ pub(super) struct Running {
     solid: Option<String>,
     /// RoundHole: the solid before each hole drilled this run (`Undo` pops one).
     drilled: Vec<String>,
+    /// MoveHole / CopyHole: the picked holes and points.
+    hole: super::move_hole::State,
 }
 
 /// Sticky values between runs.
@@ -329,15 +342,26 @@ impl App {
             self.hud.cmd.message(format!("{name}: {e}"));
             return Some(quiet());
         }
+        if name == "ShowDirOff" {
+            return Some(self.showdir_off());
+        }
         let picked = self.selection_names();
+        if name == "ShowDir" && !picked.is_empty() {
+            let msg = self.showdir_add(&picked);
+            return Some(self.shapec_end(msg, false));
+        }
         if name == "SimplifyCrv" && !picked.is_empty() {
             return Some(self.shapec_simplify(picked));
         }
         let mut solid = None;
-        let stage = if name == "RoundHole" {
+        let stage = if name == "RoundHole" || hole_cmd(name) {
             if picked.len() == 1 {
                 solid = picked.first().cloned();
-                Stage::Centre
+                if name == "RoundHole" {
+                    Stage::Centre
+                } else {
+                    Stage::Hole
+                }
             } else {
                 Stage::Solid
             }
@@ -358,6 +382,7 @@ impl App {
             copy: false,
             solid,
             drilled: Vec::new(),
+            hole: Default::default(),
         });
         if self
             .shapec
@@ -380,6 +405,7 @@ impl App {
             ("RemapCPlane", Stage::Objects) => {
                 "Select objects to remap. Press Enter when done".to_string()
             }
+            ("ShowDir", Stage::Objects) => super::dir::SHOW_PROMPT.to_string(),
             ("SimplifyCrv", Stage::Objects) => {
                 "Select curves to simplify ( SubCrv ). Press Enter when done".to_string()
             }
@@ -393,6 +419,8 @@ impl App {
                 if r.copy { "Yes" } else { "No" }
             ),
             ("RoundHole", Stage::Solid) => "Select the solid to drill".to_string(),
+            ("MoveHole" | "CopyHole", Stage::Solid) => "Select the solid with the hole".to_string(),
+            (n, Stage::Hole) => super::move_hole::prompt(n, &r.hole),
             (_, Stage::Solid) => "Select the solid to cut".to_string(),
             (_, Stage::Centre) => super::round_hole::prompt(&self.roundh_sticky, r.drilled.len()),
             (_, Stage::Depth) => match self.shapec_sticky.depth {
@@ -431,7 +459,7 @@ impl App {
         Some(match self.shapec.as_ref()?.stage {
             Stage::Objects => StepKind::ObjectsMulti,
             Stage::Solid => StepKind::Objects,
-            Stage::Depth | Stage::Centre => StepKind::Point,
+            Stage::Depth | Stage::Centre | Stage::Hole => StepKind::Point,
             Stage::Radius => StepKind::Distance,
             Stage::Target => StepKind::Name,
         })
@@ -465,6 +493,11 @@ impl App {
                 if name == "SimplifyCrv" {
                     let picked = r.picked.clone();
                     return self.shapec_simplify(picked);
+                }
+                if name == "ShowDir" {
+                    let picked = r.picked.clone();
+                    let msg = self.showdir_add(&picked);
+                    return self.shapec_end(msg, false);
                 }
                 r.stage = match name {
                     "FilletCorners" => Stage::Radius,
@@ -552,6 +585,20 @@ impl App {
                     }
                 }
             }
+            Stage::Hole => {
+                let solid = r.solid.clone().unwrap_or_default();
+                if word.is_empty() {
+                    return self.hole_enter(name, &solid);
+                }
+                if let Some(p) = super::round_hole::typed_point(word) {
+                    return self.hole_point(name, &solid, p);
+                }
+                self.hud
+                    .cmd
+                    .message(format!("{name}: {word}: not implemented yet"));
+                self.shapec_ask();
+                quiet()
+            }
             Stage::Depth => {
                 if word.is_empty() {
                     return match self.shapec_sticky.depth {
@@ -603,6 +650,8 @@ impl App {
                     r.solid = Some(id);
                     r.stage = if r.name == "RoundHole" {
                         Stage::Centre
+                    } else if hole_cmd(r.name) {
+                        Stage::Hole
                     } else {
                         Stage::Depth
                     };
@@ -628,6 +677,14 @@ impl App {
             },
             Stage::Centre => match self.snapped(x, y) {
                 Some(p) => self.round_hole_at(p.point),
+                None => Changed::default(),
+            },
+            Stage::Hole => match self.snapped(x, y) {
+                Some(p) => {
+                    let r = self.shapec.as_ref().expect("running");
+                    let (name, solid) = (r.name, r.solid.clone().unwrap_or_default());
+                    self.hole_point(name, &solid, p.point)
+                }
                 None => Changed::default(),
             },
             Stage::Radius => Changed::default(),
@@ -835,9 +892,10 @@ impl App {
         prepared: Vec<(crate::exact::Source, hd::PreparedObject)>,
         display: Option<crate::exact::Prepared>,
     ) -> Changed {
+        let name = self.shapec.as_ref().map_or("MakeHole", |r| r.name);
         let mut built = match built {
             Ok(b) => b,
-            Err(e) => return self.shapec_end(format!("MakeHole: {e}"), false),
+            Err(e) => return self.shapec_end(format!("{name}: {e}"), false),
         };
         let msg = built.suffix.take().unwrap_or_default();
         self.history.set_new_attrs(
@@ -854,7 +912,7 @@ impl App {
                 self.scene.selected.clear();
                 self.shapec_end(msg, true)
             }
-            Err(e) => self.shapec_end(format!("MakeHole: {e}"), false),
+            Err(e) => self.shapec_end(format!("{name}: {e}"), false),
         }
     }
 
@@ -1331,6 +1389,60 @@ impl App {
     /// Asks the running step's prompt again.
     pub(super) fn shapec_reask(&mut self) {
         self.shapec_ask();
+    }
+
+    /// MoveHole / CopyHole: the run's holes and points.
+    pub(super) fn shapec_hole_state(&self) -> Option<super::move_hole::State> {
+        self.shapec.as_ref().map(|r| r.hole.clone())
+    }
+
+    pub(super) fn shapec_hole_set(&mut self, s: super::move_hole::State) {
+        if let Some(r) = self.shapec.as_mut() {
+            r.hole = s;
+        }
+    }
+
+    pub(super) fn shapec_reask_quiet(&mut self) -> Changed {
+        self.shapec_ask();
+        quiet()
+    }
+
+    /// Ends a MoveHole / CopyHole with `msg`, nothing changed.
+    pub(super) fn shapec_hole_end(&mut self, msg: String) -> Changed {
+        self.shapec_end(msg, false)
+    }
+
+    /// Runs a MoveHole / CopyHole build on a worker in a live session (else now) and
+    /// commits it as ONE Undo record, the target's layer kept.
+    pub(super) fn shapec_spawn_or_publish(
+        &mut self,
+        name: &'static str,
+        build: super::boolean_bg::Build,
+    ) -> Changed {
+        use super::boolean_bg::HostCmd;
+        let solid = self
+            .shapec
+            .as_ref()
+            .and_then(|r| r.solid.clone())
+            .unwrap_or_default();
+        self.shapec_layer = self
+            .shapec_object(&solid)
+            .and_then(|o| self.layer_id_of(hd::Id(o.id)));
+        let cmd = if name == "CopyHole" {
+            HostCmd::CopyHole
+        } else {
+            HostCmd::MoveHole
+        };
+        if self.host_job_allowed() {
+            if self.spawn_host_effect(build, cmd) {
+                self.hud
+                    .cmd
+                    .message(format!("{name}: computing the exact hole... (Esc cancels)"));
+                return quiet();
+            }
+            return self.shapec_end(format!("{name}: no worker thread could start"), false);
+        }
+        self.shapec_hole_publish(build(), Vec::new(), None)
     }
 }
 
