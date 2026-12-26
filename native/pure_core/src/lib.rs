@@ -116,6 +116,7 @@ pub mod mesh_edit;
 pub mod mesh_holes;
 pub mod mesh_orient;
 pub mod mesh_sphere;
+pub mod mesh_triangulate_nonplanar;
 mod metadata_ffi;
 pub mod nearest;
 pub mod nearest_primitive;
