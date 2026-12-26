@@ -90,6 +90,7 @@ mod solid_cmds;
 mod status_menus;
 mod tracecmd;
 mod viewcmds;
+mod viewhist;
 pub use ai_panel::service_ai_capture;
 pub use picture::service_capture;
 mod ai_settings;
@@ -126,6 +127,10 @@ pub trait Clipboard {
     /// The clipboard's image as RGBA8 rows, top first (None: no image).
     fn get_image(&mut self) -> Option<(u32, u32, Vec<u8>)> {
         None
+    }
+    /// Puts an RGBA8 image (rows top first) on the clipboard.
+    fn set_image(&mut self, _width: u32, _height: u32, _rgba: Vec<u8>) -> Result<(), String> {
+        Err("no system clipboard is available for images".into())
     }
 }
 
@@ -337,6 +342,10 @@ pub struct App {
     press: Option<([f64; 2], narwhal_host_select::Mods)>,
     /// Objects hidden by the last Isolate (Unisolate shows them again).
     isolated: Vec<[u8; 16]>,
+    /// Objects locked by IsolateLock (UnisolateLock unlocks them again).
+    isolate_locked: Vec<[u8; 16]>,
+    /// Per-view camera history for UndoView / RedoView (not a document Undo).
+    view_hist: viewhist::ViewHistory,
     /// Objects whose control points are on (PointsOn), by id.
     pub points_on: Vec<[u8; 16]>,
     /// Selected sub-objects (Ctrl+Shift picks): object index, kind, part index.
@@ -923,7 +932,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 157] = [
+pub const HOST_RUN_COMMANDS: [&str; 163] = [
     "ExtractSrf",
     "Contour",
     "Options",
@@ -961,6 +970,12 @@ pub const HOST_RUN_COMMANDS: [&str; 157] = [
     "LockSwap",
     "Isolate",
     "Unisolate",
+    "IsolateLock",
+    "UnisolateLock",
+    "SynchronizeViews",
+    "UndoView",
+    "RedoView",
+    "ViewCaptureToClipboard",
     "Flip",
     "UnifyMeshNormals",
     "Group",
@@ -1137,7 +1152,7 @@ pub const HOST_CHROME_KEYS: [&str; 32] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh, Untrim) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 168] = [
+pub const HOST_DISPATCH_KEYS: [&str; 174] = [
     "extractsrf",
     "contour",
     "explode",
@@ -1279,6 +1294,14 @@ pub const HOST_DISPATCH_KEYS: [&str; 168] = [
     "ungroupall",
     "unifymeshnormals",
     "unisolate",
+    // #1398 IsolateLock, #1402 SynchronizeViews, #1399 UndoView / RedoView, #1401
+    // ViewCaptureToClipboard (`viewhist`).
+    "isolatelock",
+    "unisolatelock",
+    "synchronizeviews",
+    "undoview",
+    "redoview",
+    "viewcapturetoclipboard",
     "volume",
     "volumecentroid",
     "what",
@@ -1848,6 +1871,8 @@ impl App {
             popup_row: None,
             gum_menu: Default::default(),
             isolated: Vec::new(),
+            isolate_locked: Vec::new(),
+            view_hist: Default::default(),
             points_on: Vec::new(),
             sel_points: Vec::new(),
             auto_points_off: Default::default(),
@@ -4712,6 +4737,8 @@ impl App {
     }
 
     fn run_name(&mut self, line: &str) -> Changed {
+        // A command starts: the view change before it is one UndoView entry.
+        self.settle_views();
         // A new command starts with no typed object set.
         self.typed_set.clear();
         // A command runs after the Open it follows (#1136): settle a load in flight.
@@ -4967,6 +4994,9 @@ impl App {
             return c;
         }
         if let Some(c) = self.zoom_plan_command(line) {
+            return c;
+        }
+        if let Some(c) = self.viewhist_command(line) {
             return c;
         }
         if let Some(c) = self.setc_command(word) {
@@ -5338,6 +5368,8 @@ impl App {
             "LockSwap",
             "Isolate",
             "Unisolate",
+            "IsolateLock",
+            "UnisolateLock",
             "Flip",
         ]
         .into_iter()
@@ -5455,6 +5487,15 @@ impl App {
                         Some((*id, 1))
                     }
                     "Unisolate" if m == 1 && self.isolated.contains(&id.0) => Some((*id, 0)),
+                    // OURS: only visible, unlocked, unselected objects lock and are
+                    // recorded; hidden and already locked ones stay as they are.
+                    "IsolateLock" if m == 0 && !selected.contains(&id.0) => {
+                        isolated.push(id.0);
+                        Some((*id, 2))
+                    }
+                    "UnisolateLock" if m == 2 && self.isolate_locked.contains(&id.0) => {
+                        Some((*id, 0))
+                    }
                     _ => None,
                 }
             })
@@ -5462,10 +5503,20 @@ impl App {
         if name == "Isolate" && selected.is_empty() {
             return Err("Isolate: select objects to keep shown".into());
         }
+        if name == "IsolateLock" && selected.is_empty() {
+            return Err("IsolateLock: select objects to keep unlocked".into());
+        }
+        if name == "UnisolateLock" && map.is_empty() {
+            return Err("UnisolateLock: no objects locked by IsolateLock".into());
+        }
         let n = a.set_mode_map(&map, name)?;
         match name {
             "Isolate" => self.isolated = isolated,
             "Unisolate" => self.isolated.clear(),
+            // OURS: a second IsolateLock adds to the recorded set, so an object it
+            // locked earlier is never stranded locked.
+            "IsolateLock" => self.isolate_locked.extend(isolated),
+            "UnisolateLock" => self.isolate_locked.clear(),
             _ => {}
         }
         self.history.refresh_all(&mut self.scene.doc)?;
@@ -5958,6 +6009,7 @@ impl App {
     }
 
     pub fn key(&mut self, key: Key, mods: u32, text: &str) -> Changed {
+        self.settle_views();
         // One key is one QA console event: an echo it resolves (Enter accepting a
         // completion, "> E" -> "> EdgeSrf") is logged once, in its final text.
         self.hud.cmd.qa_hold();
@@ -7173,6 +7225,7 @@ impl App {
     }
 
     pub fn press_with(&mut self, x: f64, y: f64, shift: bool, ctrl: bool) -> Changed {
+        self.settle_views();
         // An exact effect computing on its worker: no pick or panel press meanwhile.
         if let Some(job) = self.exact_job.as_mut() {
             job.swallowed_press = true;
@@ -17266,6 +17319,69 @@ mod typed_selection {
         assert_eq!(a.hud.flag("ortho"), !before);
         typed(&mut a, "DisableOsnap\n");
         assert!(a.osnap.disabled);
+    }
+
+    /// IsolateLock locks every visible, unlocked, unselected object (one Undo step);
+    /// UnisolateLock unlocks exactly those; hidden and already locked objects stay put,
+    /// and neither pair undoes the other.
+    #[test]
+    fn isolatelock_and_unisolatelock() {
+        let mut a = two_lines();
+        typed(&mut a, "Line\n10,0,0\n14,0,0\n");
+        typed(&mut a, "Line\n20,0,0\n24,0,0\n");
+        let ids: Vec<[u8; 16]> = a.scene.doc.objects.iter().map(|o| o.id).collect();
+        let (pa, pb, pc, pd) = (ids[0], ids[1], ids[2], ids[3]);
+        let row = |a: &App, id: [u8; 16]| {
+            a.scene.doc.objects.iter().position(|o| o.id == id).unwrap() as u32
+        };
+        a.scene.selected = vec![row(&a, pc)];
+        typed(&mut a, "Lock\n");
+        a.scene.selected = vec![row(&a, pd)];
+        typed(&mut a, "Hide\n");
+        let shown = |a: &App, id: [u8; 16]| a.scene.doc.objects.iter().any(|o| o.id == id);
+        assert!(!shown(&a, pd));
+        typed(&mut a, "IsolateLock\n");
+        assert!(
+            a.hud
+                .cmd
+                .transcript()
+                .last()
+                .unwrap()
+                .contains("select objects"),
+            "{:?}",
+            a.hud.cmd.transcript()
+        );
+        a.scene.selected = vec![row(&a, pa)];
+        typed(&mut a, "IsolateLock\n");
+        let locked = |a: &App, id: [u8; 16]| a.scene.doc.locked.contains(&id);
+        assert!(!locked(&a, pa) && locked(&a, pb) && locked(&a, pc));
+        assert!(!shown(&a, pd) && !locked(&a, pd), "hidden D untouched");
+        // Unisolate does not undo IsolateLock.
+        typed(&mut a, "Unisolate\n");
+        assert!(locked(&a, pb));
+        // One Undo restores every mode.
+        typed(&mut a, "Undo\n");
+        assert!(!locked(&a, pb) && locked(&a, pc) && !locked(&a, pa));
+        typed(&mut a, "Redo\n");
+        assert!(locked(&a, pb));
+        typed(&mut a, "UnisolateLock\n");
+        assert!(!locked(&a, pb), "B unlocked");
+        assert!(locked(&a, pc), "C was locked before; it stays locked");
+        assert!(!shown(&a, pd) && !locked(&a, pd));
+        typed(&mut a, "UnisolateLock\n");
+        assert!(a
+            .hud
+            .cmd
+            .transcript()
+            .last()
+            .unwrap()
+            .contains("no objects locked by IsolateLock"));
+        // UnisolateLock does not undo Isolate.
+        a.scene.selected = vec![row(&a, pa)];
+        typed(&mut a, "Isolate\n");
+        assert!(!shown(&a, pb));
+        typed(&mut a, "UnisolateLock\n");
+        assert!(!shown(&a, pb));
     }
 
     /// SelWindow adds what lies wholly inside, keeps the selection when it catches

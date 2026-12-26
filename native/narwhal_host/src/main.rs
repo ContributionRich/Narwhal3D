@@ -455,6 +455,18 @@ mod window {
             let i = self.system.as_mut()?.get_image().ok()?;
             Some((i.width as u32, i.height as u32, i.bytes.into_owned()))
         }
+        fn set_image(&mut self, width: u32, height: u32, rgba: Vec<u8>) -> Result<(), String> {
+            let c = self
+                .system
+                .as_mut()
+                .ok_or("no system clipboard is available for images")?;
+            c.set_image(arboard::ImageData {
+                width: width as usize,
+                height: height as usize,
+                bytes: rgba.into(),
+            })
+            .map_err(|e| e.to_string())
+        }
     }
 
     pub struct Win {
