@@ -67,9 +67,10 @@ pub(super) enum Kind {
     SrfPtGrid,
     SelChain,
     Symmetry,
+    ExtendSrf,
 }
 
-const NAMES: [(&str, Kind); 32] = [
+const NAMES: [(&str, Kind); 33] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -102,6 +103,7 @@ const NAMES: [(&str, Kind); 32] = [
     ("DupMeshHoleBoundary", Kind::DupMeshHoleBoundary),
     ("SelChain", Kind::SelChain),
     ("Symmetry", Kind::Symmetry),
+    ("ExtendSrf", Kind::ExtendSrf),
 ];
 
 /// The command names this module runs (for `HOST_RUN_COMMANDS`).
@@ -172,6 +174,7 @@ pub(super) struct Running {
     grid: srf_pt_grid::Grid,
     chain: super::sel_chain::Options,
     symmetry: super::symmetry::Session,
+    extend_srf: super::extend_srf::Session,
 }
 
 /// CrvSeam: one closed curve, as it was when chosen and as it is now.
@@ -600,6 +603,7 @@ impl Kind {
             Kind::SrfPtGrid => srf_pt_grid::options(r),
             Kind::SelChain => r.chain.shown(),
             Kind::Symmetry => r.symmetry.shown(),
+            Kind::ExtendSrf => r.extend_srf.shown(),
             Kind::Dir => r.dir.as_ref().map(|d| d.options()).unwrap_or_default(),
             k if k.is_affine() => r.xf.as_ref().map(|s| s.options(k)).unwrap_or_default(),
             Kind::Align => align::options(r.first.is_some(), r.align_mode, r.align_world),
@@ -715,6 +719,8 @@ impl Kind {
             Kind::SelChain => "Select a curve of the chain:",
             // NEW (OURS prompts, #1383).
             Kind::Symmetry => r.symmetry.prompt(r.first.is_some(), r.points.len()),
+            // NEW (OURS prompts, #1213).
+            Kind::ExtendSrf => r.extend_srf.prompt(r.first.is_some()),
             Kind::Radius | Kind::Diameter if r.select_curve && r.limit.is_none() => "Select curve:",
             Kind::Radius => "Select point on curve for radius measurement. Press Enter when done:",
             Kind::Diameter => {
@@ -768,6 +774,7 @@ impl Kind {
             || (self == Kind::CrvSeam && !r.seams.is_empty())
             || (self == Kind::SrfSeam && r.srf.is_some())
             || (self == Kind::Symmetry && r.first.is_some())
+            || (self == Kind::ExtendSrf && r.first.is_some() && r.extend_srf.edge.is_none())
             || r.xf.as_ref().is_some_and(|s| s.wants_point())
             || (self == Kind::Distribute && r.first.is_some() && !r.asking_spacing)
             || (self == Kind::Align && r.align_mode.is_some())
@@ -877,6 +884,7 @@ impl App {
             grid: Default::default(),
             chain: Default::default(),
             symmetry: Default::default(),
+            extend_srf: Default::default(),
         };
         match kind {
             // preselect_names = 1: a preselection answers the object step at once.
@@ -897,6 +905,10 @@ impl App {
             Kind::Symmetry if ids.len() == 1 => {
                 self.crv_tool = Some(r);
                 return Some(self.symmetry_object(&ids));
+            }
+            Kind::ExtendSrf if ids.len() == 1 => {
+                self.crv_tool = Some(r);
+                return Some(self.extend_srf_object(&ids));
             }
             k if k.picks_on_curve() && !ids.is_empty() => r.first = Some(ids[0]),
             Kind::ExtractSubCrv | Kind::DeleteSubCrv | Kind::InsertLineIntoCrv
@@ -945,6 +957,19 @@ impl App {
         let r = self.crv_tool.as_mut().expect("running");
         r.first = Some(id);
         r.symmetry.place = place;
+        self.ask_curve_tool();
+        quiet()
+    }
+
+    /// ExtendSrf: `id` is the surface, and `edge` its edge when that is known too.
+    pub(super) fn extend_srf_chosen(
+        &mut self,
+        id: hd::Id,
+        edge: Option<super::extend_srf::Edge>,
+    ) -> Changed {
+        let r = self.crv_tool.as_mut().expect("running");
+        r.first = Some(id);
+        r.extend_srf.edge = edge;
         self.ask_curve_tool();
         quiet()
     }
@@ -1036,6 +1061,12 @@ impl App {
         }
         if r.kind == Kind::Symmetry && r.symmetry.place.is_none() {
             return self.symmetry_click(r.first, x, y);
+        }
+        if r.kind == Kind::ExtendSrf {
+            if r.extend_srf.edge.is_some() {
+                return quiet();
+            }
+            return self.extend_srf_click(r.first, x, y);
         }
         if let (Kind::InsertControlPoint, Some(id)) = (r.kind, r.first) {
             return self.insert_control_point_click(id, x, y);
@@ -1209,6 +1240,10 @@ impl App {
                 self.ask_curve_tool();
                 quiet()
             }
+            Kind::ExtendSrf => {
+                let id = r.first.expect("chosen");
+                self.extend_srf_point(id, q)
+            }
             // NEW Direction pick: two points, the direction constrained to the CPlane.
             Kind::Distribute if r.points.is_empty() => {
                 r.dir_pick = true;
@@ -1263,6 +1298,7 @@ impl App {
                 self.sel_chain(&ids, options)
             }
             Kind::Symmetry => self.symmetry_object(&ids),
+            Kind::ExtendSrf => self.extend_srf_object(&ids),
             Kind::MatchCrvDir if r.first.is_none() => {
                 r.first = Some(ids[0]);
                 self.scene.selected.clear();
@@ -1345,6 +1381,10 @@ impl App {
         }
         if kind == Kind::SrfPtGrid && !srf_pt_grid::wants_points(r) {
             return self.srf_pt_grid_count(&text);
+        }
+        if let (Kind::ExtendSrf, Some(id), Some(_)) = (kind, r.first, r.extend_srf.edge) {
+            let session = r.extend_srf;
+            return self.extend_srf_length(id, session, &text);
         }
         if kind.wants_points(r) {
             let mut point = text.as_str();
@@ -1492,6 +1532,13 @@ impl App {
             }
             (Kind::Symmetry, _) => {
                 if let Err(e) = r.symmetry.set(value.as_deref()) {
+                    return self.curve_tool_say(e, false);
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::ExtendSrf, _) => {
+                if let Err(e) = r.extend_srf.set(opt, value.as_deref()) {
                     return self.curve_tool_say(e, false);
                 }
                 self.ask_curve_tool();

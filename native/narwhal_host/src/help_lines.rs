@@ -77,6 +77,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("Explode", "Break selected objects into their parts (polycurves into segment curves, polylines into segment lines, polysurfaces into surfaces)."),
     ("Export", "Export the selected objects to a .3dm, .step, .stl, .obj, .dxf, .cdr, .ai, .pdf or .svg file (the model itself is unchanged)."),
     ("Extend", "Extend curves to boundary objects, or by a typed length (Type Natural, Line or Arc)."),
+    ("ExtendSrf", "Make an untrimmed surface longer at one edge, smoothly or straight on."),
     ("ExtractControlPolygon", "Create a polyline through a curve's control points, or a mesh with vertices at a surface's control points."),
     ("ExtractMeshFaces", "Separate picked mesh faces into a new mesh, or copy them (MakeCopy)."),
     ("ExtractPt", "Create a point object per control point of the selected curves, surfaces or meshes."),

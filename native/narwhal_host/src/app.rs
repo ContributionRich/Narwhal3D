@@ -38,6 +38,7 @@ mod effects_curves;
 mod effects_move_parts;
 mod effects_surfaces;
 mod effects_sweeps;
+mod extend_srf;
 mod extract;
 mod file_dialogs;
 mod file_entry;
@@ -953,7 +954,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 195] = [
+pub const HOST_RUN_COMMANDS: [&str; 196] = [
     "ExtractSrf",
     "Contour",
     "MergeEdge",
@@ -1078,6 +1079,7 @@ pub const HOST_RUN_COMMANDS: [&str; 195] = [
     "ExtractMeshFaces",
     "SwapMeshEdge",
     "Symmetry",
+    "ExtendSrf",
     "MergeCrv",
     "Radius",
     "Diameter",
@@ -1205,7 +1207,7 @@ pub const HOST_CHROME_KEYS: [&str; 32] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh, Untrim) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 206] = [
+pub const HOST_DISPATCH_KEYS: [&str; 207] = [
     // Mesh Tools (#1387, #1389, #1390, #1391, #1392): `meshcmds`, `meshpick`.
     "culldegeneratemeshfaces",
     "rebuildmeshnormals",
@@ -1218,6 +1220,7 @@ pub const HOST_DISPATCH_KEYS: [&str; 206] = [
     "invertpt",
     "selcontrols",
     "symmetry",
+    "extendsrf",
     "extractsrf",
     "contour",
     "mergeedge",
