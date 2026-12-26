@@ -1,0 +1,465 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Face and edge edits of a polygon mesh for the native host's mesh commands:
+//! CullDegenerateMeshFaces, DupMeshEdge, ExtractMeshFaces and SwapMeshEdge.
+//!
+//! Faces are four vertex indices, a triangle repeating its last (`[a, b, c, c]`), as
+//! openNURBS stores them. Edges are read by vertex index: an unwelded seam (two vertices at
+//! one place) is two edges, each used by one face, as openNURBS reads it.
+use narwhal_detmath::DetMath;
+use std::collections::BTreeMap;
+
+pub type P3 = [f64; 3];
+pub type Face = [u32; 4];
+
+fn sub(a: P3, b: P3) -> P3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn cross(a: P3, b: P3) -> P3 {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+fn dot(a: P3, b: P3) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn len(a: P3) -> f64 {
+    dot(a, a).sqrt()
+}
+
+/// The corners of a face: three for a triangle, else four.
+pub fn corners(f: &Face) -> &[u32] {
+    if f[2] == f[3] {
+        &f[..3]
+    } else {
+        &f[..]
+    }
+}
+
+/// The face's vector area (Newell): its length is the face's area.
+fn vector_area(v: &[P3], c: &[u32]) -> P3 {
+    let mut s = [0.0; 3];
+    for i in 1..c.len() - 1 {
+        let n = cross(
+            sub(v[c[i] as usize], v[c[0] as usize]),
+            sub(v[c[i + 1] as usize], v[c[0] as usize]),
+        );
+        s = [s[0] + n[0] / 2.0, s[1] + n[1] / 2.0, s[2] + n[2] / 2.0];
+    }
+    s
+}
+
+/// OURS: an area is zero at or below this fraction of the face's longest edge squared, so
+/// that a sliver of three collinear corners counts as degenerate whatever the model's scale.
+pub const ZERO_AREA: f64 = 1e-12;
+
+/// What [`cull_degenerate`] did.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Culled {
+    pub faces: Vec<Face>,
+    /// Faces removed: no area once their zero-length edges collapse.
+    pub removed: usize,
+    /// Quads with one zero-length edge, kept as the triangle that is left.
+    pub reshaped: usize,
+}
+
+/// The faces with zero-length edges collapsed (a corner at the same place as the next goes)
+/// and the faces left with no area removed. A quad with one zero-length edge becomes the
+/// triangle it is. Vertices are never merged or moved.
+pub fn cull_degenerate(v: &[P3], faces: &[Face]) -> Culled {
+    let mut out = Culled {
+        faces: Vec::with_capacity(faces.len()),
+        removed: 0,
+        reshaped: 0,
+    };
+    for f in faces {
+        let c = corners(f);
+        let mut kept: Vec<u32> = Vec::with_capacity(4);
+        for (i, &k) in c.iter().enumerate() {
+            let next = c[(i + 1) % c.len()];
+            if v[k as usize] != v[next as usize] {
+                kept.push(k);
+            }
+        }
+        let longest = (0..c.len())
+            .map(|i| len(sub(v[c[(i + 1) % c.len()] as usize], v[c[i] as usize])))
+            .fold(0.0, f64::max);
+        if kept.len() < 3 || len(vector_area(v, &kept)) <= ZERO_AREA * longest * longest {
+            out.removed += 1;
+            continue;
+        }
+        if kept.len() < c.len() {
+            out.reshaped += 1;
+            out.faces.push([kept[0], kept[1], kept[2], kept[2]]);
+        } else {
+            out.faces.push(*f);
+        }
+    }
+    out
+}
+
+/// The vertices some face uses, in their order, and the faces renumbered onto them (what
+/// openNURBS `ON_Mesh::CullUnusedVertices` keeps).
+pub fn compact(v: &[P3], faces: &[Face]) -> (Vec<P3>, Vec<Face>) {
+    let mut new = vec![u32::MAX; v.len()];
+    for f in faces {
+        for &k in f {
+            new[k as usize] = 0;
+        }
+    }
+    let mut kept = Vec::new();
+    for (k, n) in new.iter_mut().enumerate() {
+        if *n == 0 {
+            *n = kept.len() as u32;
+            kept.push(v[k]);
+        }
+    }
+    let faces = faces.iter().map(|f| f.map(|k| new[k as usize])).collect();
+    (kept, faces)
+}
+
+/// Each edge `[low, high]` with the faces that use it, in edge order.
+pub fn edges(faces: &[Face]) -> BTreeMap<[u32; 2], Vec<usize>> {
+    let mut out: BTreeMap<[u32; 2], Vec<usize>> = BTreeMap::new();
+    for (k, f) in faces.iter().enumerate() {
+        let c = corners(f);
+        for i in 0..c.len() {
+            let (a, b) = (c[i], c[(i + 1) % c.len()]);
+            out.entry([a.min(b), a.max(b)]).or_default().push(k);
+        }
+    }
+    out
+}
+
+/// The edges one face uses: the naked edges and the unwelded ones (DupMeshEdge `All`).
+pub fn naked_edges(faces: &[Face]) -> Vec<[u32; 2]> {
+    edges(faces)
+        .into_iter()
+        .filter(|(_, f)| f.len() == 1)
+        .map(|(e, _)| e)
+        .collect()
+}
+
+/// `edges` joined into polylines of vertex indices (a closed one repeats its first). A
+/// polyline breaks where a vertex has other than two of the edges (MEASURED: polylines work
+/// best without 3+ candidates at a vertex) and where it turns by more than `break_angle`
+/// degrees.
+pub fn chain(v: &[P3], edges: &[[u32; 2]], break_angle: f64) -> Vec<Vec<u32>> {
+    let mut at: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+    for (k, e) in edges.iter().enumerate() {
+        at.entry(e[0]).or_default().push(k);
+        at.entry(e[1]).or_default().push(k);
+    }
+    let other = |k: usize, p: u32| {
+        if edges[k][0] == p {
+            edges[k][1]
+        } else {
+            edges[k][0]
+        }
+    };
+    let limit = break_angle.to_radians().dcos();
+    let breaks = |p: u32| -> bool {
+        let e = &at[&p];
+        if e.len() != 2 {
+            return true;
+        }
+        let (a, b) = (other(e[0], p), other(e[1], p));
+        let (d1, d2) = (
+            sub(v[p as usize], v[a as usize]),
+            sub(v[b as usize], v[p as usize]),
+        );
+        let l = len(d1) * len(d2);
+        l > 0.0 && dot(d1, d2) / l < limit - 1e-12
+    };
+    let mut used = vec![false; edges.len()];
+    let mut out = Vec::new();
+    let walk = |start: u32, first: usize, used: &mut Vec<bool>| {
+        let mut line = vec![start];
+        let (mut p, mut k) = (start, first);
+        loop {
+            used[k] = true;
+            p = other(k, p);
+            line.push(p);
+            if p == start || breaks(p) {
+                break;
+            }
+            match at[&p].iter().find(|&&n| !used[n]) {
+                Some(&n) => k = n,
+                None => break,
+            }
+        }
+        line
+    };
+    let starts: Vec<u32> = at.keys().copied().filter(|&p| breaks(p)).collect();
+    for p in starts {
+        for k in at[&p].clone() {
+            if !used[k] {
+                out.push(walk(p, k, &mut used));
+            }
+        }
+    }
+    // Loops with no break: from their lowest vertex.
+    for k in 0..edges.len() {
+        if !used[k] {
+            out.push(walk(edges[k][0], k, &mut used));
+        }
+    }
+    out
+}
+
+/// Why [`swap_edge`] refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SwapRefused {
+    /// The edge is not on exactly two faces.
+    NotShared,
+    /// One of the two faces is a quad.
+    Quad,
+    /// The other diagonal is an edge already.
+    Duplicate,
+    /// The two triangles do not form a convex quad: the swap would fold them.
+    Folds,
+}
+
+/// The faces with the edge `a`-`b` shared by two triangles replaced by the other diagonal
+/// of their quad; both new triangles keep the winding of the old ones.
+pub fn swap_edge(v: &[P3], faces: &[Face], a: u32, b: u32) -> Result<Vec<Face>, SwapRefused> {
+    let all = edges(faces);
+    let on = all
+        .get(&[a.min(b), a.max(b)])
+        .ok_or(SwapRefused::NotShared)?;
+    if on.len() != 2 || on[0] == on[1] {
+        return Err(SwapRefused::NotShared);
+    }
+    let (f1, f2) = (faces[on[0]], faces[on[1]]);
+    if corners(&f1).len() != 3 || corners(&f2).len() != 3 {
+        return Err(SwapRefused::Quad);
+    }
+    // Rotate a triangle to (x, y, apex) running x -> y.
+    let rot = |f: Face, x: u32, y: u32| -> Option<u32> {
+        (0..3).find_map(|i| (f[i] == x && f[(i + 1) % 3] == y).then_some(f[(i + 2) % 3]))
+    };
+    let (p, q) = if rot(f1, a, b).is_some() {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    let c = rot(f1, p, q).ok_or(SwapRefused::NotShared)?;
+    // The neighbour must run the other way round (q -> p); else the pair disagrees.
+    let d = rot(f2, q, p).ok_or(SwapRefused::Folds)?;
+    if c == d {
+        return Err(SwapRefused::Folds);
+    }
+    if all.contains_key(&[c.min(d), c.max(d)]) {
+        return Err(SwapRefused::Duplicate);
+    }
+    let pt = |k: u32| v[k as usize];
+    let old = {
+        let n1 = cross(sub(pt(q), pt(p)), sub(pt(c), pt(p)));
+        let n2 = cross(sub(pt(p), pt(q)), sub(pt(d), pt(q)));
+        [n1[0] + n2[0], n1[1] + n2[1], n1[2] + n2[2]]
+    };
+    // New triangles (p, d, c) and (d, q, c): both must face the old pair's side.
+    let t1 = cross(sub(pt(d), pt(p)), sub(pt(c), pt(p)));
+    let t2 = cross(sub(pt(q), pt(d)), sub(pt(c), pt(d)));
+    let scale = dot(old, old);
+    if dot(t1, old) <= ZERO_AREA * scale || dot(t2, old) <= ZERO_AREA * scale {
+        return Err(SwapRefused::Folds);
+    }
+    let mut out = faces.to_vec();
+    out[on[0]] = [p, d, c, c];
+    out[on[1]] = [d, q, c, c];
+    Ok(out)
+}
+
+/// The face a ray from `origin` along `dir` meets first, and the distance along it
+/// (Moller-Trumbore on the face's triangles; either side counts).
+pub fn ray_face(v: &[P3], faces: &[Face], origin: P3, dir: P3) -> Option<(usize, f64)> {
+    let mut best: Option<(usize, f64)> = None;
+    for (k, f) in faces.iter().enumerate() {
+        let c = corners(f);
+        for i in 1..c.len() - 1 {
+            let (p0, p1, p2) = (v[c[0] as usize], v[c[i] as usize], v[c[i + 1] as usize]);
+            let (e1, e2) = (sub(p1, p0), sub(p2, p0));
+            let h = cross(dir, e2);
+            let det = dot(e1, h);
+            if det.abs() < 1e-300 {
+                continue;
+            }
+            let s = sub(origin, p0);
+            let u = dot(s, h) / det;
+            let qv = cross(s, e1);
+            let w = dot(dir, qv) / det;
+            if !(0.0..=1.0).contains(&u) || w < 0.0 || u + w > 1.0 {
+                continue;
+            }
+            let t = dot(e2, qv) / det;
+            if t > 0.0 && best.is_none_or(|(_, b)| t < b) {
+                best = Some((k, t));
+            }
+        }
+    }
+    best
+}
+
+/// The edge among `edges` nearest to the screen point `at` and its distance, of those
+/// whose two ends project (`screen[i]` is vertex `i` on screen, `None` behind the eye).
+pub fn nearest_edge(
+    screen: &[Option<[f64; 2]>],
+    edges: &[[u32; 2]],
+    at: [f64; 2],
+) -> Option<(usize, f64)> {
+    let mut best: Option<(usize, f64)> = None;
+    for (k, e) in edges.iter().enumerate() {
+        let (Some(a), Some(b)) = (screen[e[0] as usize], screen[e[1] as usize]) else {
+            continue;
+        };
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let l2 = dx * dx + dy * dy;
+        let t = if l2 > 0.0 {
+            (((at[0] - a[0]) * dx + (at[1] - a[1]) * dy) / l2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let d = (at[0] - a[0] - t * dx).dhypot(at[1] - a[1] - t * dy);
+        if best.is_none_or(|(_, b)| d < b) {
+            best = Some((k, d));
+        }
+    }
+    best
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A 2 x 3 x 4 box with its normals outward: four quads and two sides of two triangles.
+    const CORNERS: [P3; 8] = [
+        [0., 0., 0.],
+        [2., 0., 0.],
+        [2., 3., 0.],
+        [0., 3., 0.],
+        [0., 0., 4.],
+        [2., 0., 4.],
+        [2., 3., 4.],
+        [0., 3., 4.],
+    ];
+    const FACES: [Face; 8] = [
+        [0, 3, 2, 1],
+        [4, 5, 6, 7],
+        [0, 1, 5, 4],
+        [1, 2, 6, 5],
+        [2, 3, 7, 7],
+        [2, 7, 6, 6],
+        [3, 0, 4, 4],
+        [3, 4, 7, 7],
+    ];
+
+    fn area(v: &[P3], faces: &[Face]) -> f64 {
+        faces.iter().map(|f| len(vector_area(v, corners(f)))).sum()
+    }
+
+    #[test]
+    fn a_clean_box_loses_nothing() {
+        let c = cull_degenerate(&CORNERS, &FACES);
+        assert_eq!((c.faces, c.removed, c.reshaped), (FACES.to_vec(), 0, 0));
+    }
+
+    #[test]
+    fn collapsed_and_flat_faces_go_and_the_area_stays() {
+        let mut v = CORNERS.to_vec();
+        v.push(v[1]); // 8: unwelded twin of 1
+        v.push([1., 0., 0.]); // 9: on edge 0-1
+        let mut f = FACES.to_vec();
+        f.push([0, 1, 8, 8]); // two corners at one place: no area
+        f.push([0, 9, 1, 1]); // three collinear corners: no area
+        f[2] = [0, 8, 5, 4]; // still the -y side, on the twin
+        f.push([1, 2, 6, 6]); // stays
+        let c = cull_degenerate(&v, &f);
+        assert_eq!(c.removed, 2);
+        assert_eq!(c.faces.len(), f.len() - 2);
+        assert!(!c.faces.contains(&[0, 1, 8, 8]) && !c.faces.contains(&[0, 9, 1, 1]));
+        assert!((area(&v, &c.faces) - area(&v, &f)).abs() < 1e-12);
+        // A quad with one zero-length edge is the triangle left.
+        let q = cull_degenerate(&v, &[[0, 1, 8, 5]]);
+        assert_eq!((q.faces, q.removed, q.reshaped), (vec![[0, 8, 5, 5]], 0, 1));
+    }
+
+    #[test]
+    fn compacting_drops_the_unused_vertices_in_order() {
+        let v = [[0., 0., 0.], [9., 9., 9.], [1., 0., 0.], [0., 1., 0.]];
+        let (kept, f) = compact(&v, &[[0, 2, 3, 3]]);
+        assert_eq!(kept, vec![v[0], v[2], v[3]]);
+        assert_eq!(f, vec![[0, 1, 2, 2]]);
+    }
+
+    #[test]
+    fn an_open_box_has_one_naked_loop_of_four() {
+        let open: Vec<Face> = FACES[1..].to_vec(); // no bottom
+        let naked = naked_edges(&open);
+        assert_eq!(naked, vec![[0, 1], [0, 3], [1, 2], [2, 3]]);
+        let lines = chain(&CORNERS, &naked, 20.0);
+        // The corners turn 90 degrees: four lines at BreakAngle 20, one loop at 90.
+        assert_eq!(lines.len(), 4, "{lines:?}");
+        let loop_ = chain(&CORNERS, &naked, 90.0);
+        assert_eq!(loop_.len(), 1, "{loop_:?}");
+        assert_eq!(loop_[0].len(), 5);
+        assert_eq!(loop_[0].first(), loop_[0].last());
+        assert!(naked_edges(&FACES).is_empty());
+    }
+
+    #[test]
+    fn a_vertex_with_three_edges_breaks_the_polyline() {
+        let v = [[0., 0., 0.], [1., 0., 0.], [2., 0., 0.], [1., 1., 0.]];
+        let lines = chain(&v, &[[0, 1], [1, 2], [1, 3]], 180.0);
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        let straight = chain(&v, &[[0, 1], [1, 2]], 0.0);
+        assert_eq!(straight, vec![vec![0, 1, 2]]);
+    }
+
+    #[test]
+    fn swapping_the_diagonal_of_a_square_keeps_area_and_normals() {
+        let v = [[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]];
+        let f = [[0, 1, 2, 2], [0, 2, 3, 3]];
+        let s = swap_edge(&v, &f, 2, 0).unwrap();
+        assert_eq!(s.len(), 2);
+        let e = edges(&s);
+        assert!(e.contains_key(&[1, 3]) && !e.contains_key(&[0, 2]), "{s:?}");
+        assert!((area(&v, &s) - 1.0).abs() < 1e-12);
+        for g in &s {
+            assert!(vector_area(&v, corners(g))[2] > 0.0, "{g:?} turned");
+        }
+        // Swapped back, the old diagonal returns.
+        assert!(edges(&swap_edge(&v, &s, 1, 3).unwrap()).contains_key(&[0, 2]));
+        assert_eq!(swap_edge(&v, &f, 0, 1), Err(SwapRefused::NotShared));
+    }
+
+    #[test]
+    fn a_swap_that_would_fold_or_meet_a_quad_is_refused() {
+        // A dart: the other diagonal runs outside the pair.
+        let v = [[0., 0., 0.], [2., 0., 0.], [1., 0.2, 0.], [1., 2., 0.]];
+        let f = [[0, 1, 2, 2], [0, 2, 3, 3]];
+        assert_eq!(swap_edge(&v, &f, 0, 2), Err(SwapRefused::Folds));
+        let quads = [[0, 3, 2, 1], [0, 1, 5, 4]];
+        assert_eq!(swap_edge(&CORNERS, &quads, 0, 1), Err(SwapRefused::Quad));
+        // A tetrahedron: the other diagonal of any pair is an edge already.
+        let v = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+        let f = [[0, 2, 1, 1], [0, 1, 3, 3], [1, 2, 3, 3], [0, 3, 2, 2]];
+        assert_eq!(swap_edge(&v, &f, 0, 1), Err(SwapRefused::Duplicate));
+    }
+
+    #[test]
+    fn a_ray_meets_the_nearest_face_and_an_edge_the_nearest_on_screen() {
+        // Down the z axis through x=1, y=1.5: the top first, at distance 6.
+        let hit = ray_face(&CORNERS, &FACES, [1., 1.5, 10.], [0., 0., -1.]);
+        assert_eq!(hit, Some((1, 6.0)));
+        assert_eq!(
+            ray_face(&CORNERS, &FACES, [9., 9., 10.], [0., 0., -1.]),
+            None
+        );
+        let screen = [Some([0., 0.]), Some([10., 0.]), None, Some([0., 10.])];
+        let e = [[0, 1], [0, 3], [1, 2]];
+        assert_eq!(nearest_edge(&screen, &e, [5., 1.]), Some((0, 1.0)));
+        assert_eq!(nearest_edge(&screen, &e, [1., 7.]), Some((1, 1.0)));
+    }
+}

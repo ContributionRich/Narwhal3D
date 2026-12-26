@@ -963,6 +963,8 @@ pub const HOST_RUN_COMMANDS: [&str; 157] = [
     "Unisolate",
     "Flip",
     "UnifyMeshNormals",
+    "CullDegenerateMeshFaces",
+    "RebuildMeshNormals",
     "Group",
     "Ungroup",
     "Explode",
@@ -1014,6 +1016,9 @@ pub const HOST_RUN_COMMANDS: [&str; 157] = [
     "CrvSeam",
     "JoinCopy",
     "FillMeshHoles",
+    "DupMeshEdge",
+    "ExtractMeshFaces",
+    "SwapMeshEdge",
     "MergeCrv",
     "Radius",
     "Diameter",
@@ -1138,6 +1143,12 @@ pub const HOST_CHROME_KEYS: [&str; 32] = [
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
 pub const HOST_DISPATCH_KEYS: [&str; 168] = [
+    // Mesh Tools (#1387, #1389, #1390, #1391, #1392): `meshcmds`, `meshpick`.
+    "culldegeneratemeshfaces",
+    "rebuildmeshnormals",
+    "dupmeshedge",
+    "extractmeshfaces",
+    "swapmeshedge",
     "extractsrf",
     "contour",
     "explode",

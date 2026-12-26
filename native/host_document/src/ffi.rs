@@ -184,6 +184,28 @@ mod sys {
             size: *mut usize,
             error: *mut *mut c_char,
         ) -> *mut u8;
+        pub fn nhd_mesh_set_faces_v1(
+            bytes: *const u8,
+            n: usize,
+            faces: *const u32,
+            count: usize,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
+        pub fn nhd_mesh_rebuild_normals_v1(
+            bytes: *const u8,
+            n: usize,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
+        pub fn nhd_testing_mesh_set_normals(
+            bytes: *const u8,
+            n: usize,
+            normals: *const f64,
+            count: usize,
+            size: *mut usize,
+            error: *mut *mut c_char,
+        ) -> *mut u8;
         pub fn nhd_mesh_add_triangles_v1(
             bytes: *const u8,
             n: usize,
@@ -666,6 +688,25 @@ mod imp {
     pub fn nhc(bytes: &[u8]) -> Result<Vec<u8>, Error> {
         call!(nhd_curve_nhc(bytes.as_ptr(), bytes.len()))
     }
+    pub fn mesh_set_faces(bytes: &[u8], faces: &[[u32; 4]]) -> Result<Vec<u8>, Error> {
+        call!(nhd_mesh_set_faces_v1(
+            bytes.as_ptr(),
+            bytes.len(),
+            faces.as_ptr().cast(),
+            faces.len()
+        ))
+    }
+    pub fn mesh_rebuild_normals(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+        call!(nhd_mesh_rebuild_normals_v1(bytes.as_ptr(), bytes.len()))
+    }
+    pub fn testing_mesh_set_normals(bytes: &[u8], normals: &[[f64; 3]]) -> Result<Vec<u8>, Error> {
+        call!(nhd_testing_mesh_set_normals(
+            bytes.as_ptr(),
+            bytes.len(),
+            normals.as_ptr().cast(),
+            normals.len()
+        ))
+    }
     pub fn mesh_add_triangles(
         bytes: &[u8],
         vertices: usize,
@@ -979,6 +1020,15 @@ mod imp {
         no()
     }
     pub fn nhf(_: &[u8]) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn mesh_set_faces(_: &[u8], _: &[[u32; 4]]) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn mesh_rebuild_normals(_: &[u8]) -> Result<Vec<u8>, Error> {
+        no()
+    }
+    pub fn testing_mesh_set_normals(_: &[u8], _: &[[f64; 3]]) -> Result<Vec<u8>, Error> {
         no()
     }
     pub fn mesh_add_triangles(_: &[u8], _: usize, _: &[[u32; 3]]) -> Result<Vec<u8>, Error> {

@@ -2223,6 +2223,24 @@ impl Document {
         Ok(ffi::mesh_turn_faces(&self.geometry_archive(id)?, &flags)?.into())
     }
 
+    /// The exact archive of a mesh object with its faces replaced by `faces` (on its own
+    /// vertices; a triangle repeats its last index) and the vertices no face uses removed
+    /// with their data. A mesh with n-gons is refused. Additive (narwhal_host mesh commands).
+    pub fn mesh_archive_with_faces(&self, id: Id, faces: &[[u32; 4]]) -> Result<Arc<[u8]>> {
+        Ok(ffi::mesh_set_faces(&self.geometry_archive(id)?, faces)?.into())
+    }
+
+    /// The exact archive of a mesh object with its face and vertex normals recomputed from
+    /// its faces, or `None` when the stored vertex normals agree already. Additive
+    /// (narwhal_host RebuildMeshNormals).
+    pub fn mesh_archive_with_rebuilt_normals(&self, id: Id) -> Result<Option<Arc<[u8]>>> {
+        let b = ffi::mesh_rebuild_normals(&self.geometry_archive(id)?)?;
+        Ok(match b.split_first() {
+            Some((1, rest)) => Some(rest.into()),
+            _ => None,
+        })
+    }
+
     /// `object` (possibly not in the document) with a closed brep's faces pointing outward:
     /// flipped when a reflection left them inward. Additive (host_automation mirror).
     pub fn object_oriented_outward(&self, object: &Object) -> Result<Object> {
@@ -2541,6 +2559,10 @@ pub mod testing {
         faces: &[u32],
     ) -> Result<std::sync::Arc<[u8]>> {
         Ok(ffi::testing_mesh_with_normals(mesh, outline, faces)?.into())
+    }
+    /// A mesh archive with these vertex normals stored, one per vertex.
+    pub fn mesh_set_normals(mesh: &[u8], normals: &[[f64; 3]]) -> Result<std::sync::Arc<[u8]>> {
+        Ok(ffi::testing_mesh_set_normals(mesh, normals)?.into())
     }
     /// The stored normals and n-gons of a mesh archive.
     pub fn mesh_normals(mesh: &[u8]) -> Result<MeshNormals> {

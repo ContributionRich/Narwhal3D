@@ -16,6 +16,9 @@ use super::{App, Changed};
 // The affine transform commands (ScaleNU, Shear, ArrayCrv): a child module sharing the running-tool state.
 #[path = "xform_cmds.rs"]
 mod xform_cmds;
+// DupMeshEdge, ExtractMeshFaces, SwapMeshEdge: a child module sharing the running-tool state.
+#[path = "meshpick.rs"]
+mod meshpick;
 // Align (#94): a child module, so it shares this module's running-tool state.
 #[path = "align.rs"]
 mod align;
@@ -49,9 +52,12 @@ pub(super) enum Kind {
     Shear,
     ArrayCrv,
     Align,
+    DupMeshEdge,
+    ExtractMeshFaces,
+    SwapMeshEdge,
 }
 
-const NAMES: [(&str, Kind); 23] = [
+const NAMES: [(&str, Kind); 26] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -75,6 +81,9 @@ const NAMES: [(&str, Kind); 23] = [
     ("Shear", Kind::Shear),
     ("ArrayCrv", Kind::ArrayCrv),
     ("Align", Kind::Align),
+    ("DupMeshEdge", Kind::DupMeshEdge),
+    ("ExtractMeshFaces", Kind::ExtractMeshFaces),
+    ("SwapMeshEdge", Kind::SwapMeshEdge),
 ];
 
 /// The command names this module runs (for `HOST_RUN_COMMANDS`).
@@ -137,6 +146,8 @@ pub(super) struct Running {
     /// Align: the chosen alignment (None: at the Alignment step) and `AlignTo=World`.
     align_mode: Option<narwhal_pure_core::align::AlignMode>,
     align_world: bool,
+    /// The mesh-part commands' session (`meshpick`).
+    mesh: Option<Box<meshpick::Session>>,
 }
 
 /// CrvSeam: one closed curve, as it was when chosen and as it is now.
@@ -673,7 +684,15 @@ impl Kind {
                 .map_or(super::dir::SHOW_PROMPT, |d| d.prompt()),
             // The session's own prompt (`curve_tool_prompt`).
             Kind::ScaleNU | Kind::Shear | Kind::ArrayCrv => "",
+            Kind::DupMeshEdge | Kind::ExtractMeshFaces | Kind::SwapMeshEdge => "",
         }
+    }
+    /// The mesh-part commands (`meshpick`).
+    fn is_mesh_pick(self) -> bool {
+        matches!(
+            self,
+            Kind::DupMeshEdge | Kind::ExtractMeshFaces | Kind::SwapMeshEdge
+        )
     }
     /// The affine transform commands (`xform_cmds`).
     fn is_affine(self) -> bool {
@@ -794,6 +813,9 @@ impl App {
                 .then(|| Box::new(xform_cmds::Session::new(kind))),
             align_mode: None,
             align_world: false,
+            mesh: kind
+                .is_mesh_pick()
+                .then(|| Box::new(meshpick::Session::new(kind))),
         };
         match kind {
             // preselect_names = 1: a preselection answers the object step at once.
@@ -848,6 +870,7 @@ impl App {
         match &self.crv_tool {
             Some(r) if r.kind == Kind::Dir => self.dir_wires(cursor),
             Some(r) if r.kind == Kind::CrvSeam => seam_wires(&r.seams),
+            Some(r) if r.mesh.is_some() => self.mesh_pick_wires(),
             _ => Vec::new(),
         }
     }
@@ -863,6 +886,9 @@ impl App {
         let r = self.crv_tool.as_ref()?;
         if let Some(s) = &r.xf {
             return Some(prompt(&s.prompt(r.kind), &r.kind.options(r)));
+        }
+        if let Some(s) = &r.mesh {
+            return Some(s.prompt());
         }
         Some(prompt(r.kind.base_prompt(r), &r.kind.options(r)))
     }
@@ -916,6 +942,9 @@ impl App {
     /// A viewport click: a point for the point steps, else an object for the set steps.
     pub(super) fn curve_tool_click(&mut self, x: f64, y: f64) -> Changed {
         let r = self.crv_tool.as_ref().expect("running");
+        if r.mesh.is_some() {
+            return self.mesh_pick_click(x, y);
+        }
         if let (Kind::InsertControlPoint, Some(id)) = (r.kind, r.first) {
             return self.insert_control_point_click(id, x, y);
         }
@@ -1173,6 +1202,9 @@ impl App {
         }
         if kind.is_affine() {
             return self.xf_input(&text);
+        }
+        if kind.is_mesh_pick() {
+            return self.mesh_pick_input(&text);
         }
         if kind == Kind::Distribute && r.asking_spacing {
             return match text.parse::<f64>() {

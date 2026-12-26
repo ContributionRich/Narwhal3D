@@ -1226,6 +1226,64 @@ uint8_t* nhd_mesh_add_triangles_v1(const uint8_t* bytes, size_t n, size_t vertic
     return r;
 }
 
+
+// The mesh with its faces replaced by `count` faces (4 u32 each on its own vertices; a
+// triangle repeats its last index) and the vertices no face uses removed, with their normals,
+// colours and texture data (ON_Mesh::CullUnusedVertices). Everything else stays; stored face
+// normals are recomputed. A mesh with n-gons is refused: their face lists would go stale.
+uint8_t* nhd_mesh_set_faces_v1(const uint8_t* bytes, size_t n, const uint32_t* faces, size_t count,
+                               size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto m = typed_from<ON_Mesh>(Bytes(bytes, bytes + n), "mesh");
+        if (m->NgonCount() > 0) throw std::runtime_error("the mesh has n-gons");
+        if (count == 0) throw std::runtime_error("a mesh needs faces");
+        const int vc = m->VertexCount();
+        ON_SimpleArray<ON_MeshFace> next(static_cast<int>(count));
+        for (size_t i = 0; i < count; ++i) {
+            ON_MeshFace& f = next.AppendNew();
+            for (int k = 0; k < 4; ++k) f.vi[k] = static_cast<int>(faces[4 * i + k]);
+            if (!f.IsValid(vc)) throw std::runtime_error("a face names a missing vertex or repeats one");
+        }
+        const bool face_normals = m->HasFaceNormals();
+        m->m_F = next;
+        m->m_FN.Destroy();
+        m->DestroyTopology();
+        m->DestroyRuntimeCache();
+        m->CullUnusedVertices();
+        if (face_normals) m->ComputeFaceNormals();
+        m->SetClosed(-1);   // unknown: asked again when needed
+        r = give(archive_of(*m), size);
+    });
+    return r;
+}
+
+// Face and vertex normals recomputed from the faces as they wind (ComputeFaceNormals,
+// ComputeVertexNormals); vertices and faces stay. u8 1 then the archive, or u8 0 alone
+// when the stored vertex normals already agree with the new ones to 1e-6.
+uint8_t* nhd_mesh_rebuild_normals_v1(const uint8_t* bytes, size_t n, size_t* size, char** error) {
+    uint8_t* r = nullptr;
+    guard(error, [&] {
+        auto m = typed_from<ON_Mesh>(Bytes(bytes, bytes + n), "mesh");
+        const ON_SimpleArray<ON_3fVector> old = m->m_N;
+        m->m_N.Destroy();
+        m->m_FN.Destroy();
+        if (!m->ComputeFaceNormals() || !m->ComputeVertexNormals())
+            throw std::runtime_error("the normals cannot be computed");
+        bool same = old.Count() == m->m_N.Count();
+        for (int i = 0; same && i < old.Count(); ++i)
+            same = (old[i] - m->m_N[i]).Length() <= 1e-6;
+        Out o;
+        o.u8(same ? 0 : 1);
+        if (!same) {
+            m->DestroyRuntimeCache();
+            const Bytes a = archive_of(*m);
+            o.bytes(a.data(), a.size());
+        }
+        r = give(o.b, size);
+    });
+    return r;
+}
 // A curve or points as "NHC1" for geometry_core wire_from_nhc_v1: u8 kind 1 = one curve
 // (its exact NURBS form, NHF curve layout, then f64 t0, t1), kind 2 = points (u32 count,
 // xyz each). A curve with no exact NURBS form is refused by name.
