@@ -55,9 +55,10 @@ pub(super) enum Kind {
     DupMeshEdge,
     ExtractMeshFaces,
     SwapMeshEdge,
+    MergeSrf,
 }
 
-const NAMES: [(&str, Kind); 26] = [
+const NAMES: [(&str, Kind); 27] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -84,6 +85,7 @@ const NAMES: [(&str, Kind); 26] = [
     ("DupMeshEdge", Kind::DupMeshEdge),
     ("ExtractMeshFaces", Kind::ExtractMeshFaces),
     ("SwapMeshEdge", Kind::SwapMeshEdge),
+    ("MergeSrf", Kind::MergeSrf),
 ];
 
 /// The command names this module runs (for `HOST_RUN_COMMANDS`).
@@ -148,6 +150,9 @@ pub(super) struct Running {
     align_world: bool,
     /// The mesh-part commands' session (`meshpick`).
     mesh: Option<Box<meshpick::Session>>,
+    /// MergeSrf: its options and the document's tolerance.
+    merge_srf: super::merge_srf::Session,
+    document_tolerance: f64,
 }
 
 /// CrvSeam: one closed curve, as it was when chosen and as it is now.
@@ -573,6 +578,7 @@ impl Kind {
             Kind::FillMeshHoles => vec![format!("KeepOriginal={}", yn(r.keep_original))],
             Kind::Distribute if r.asking_spacing || r.dir_pick => Vec::new(),
             Kind::MergeCrv => vec![format!("DeleteInput={}", yn(r.delete_input))],
+            Kind::MergeSrf => r.merge_srf.shown(r.document_tolerance),
             Kind::Dir => r.dir.as_ref().map(|d| d.options()).unwrap_or_default(),
             k if k.is_affine() => r.xf.as_ref().map(|s| s.options(k)).unwrap_or_default(),
             Kind::Align => align::options(r.first.is_some(), r.align_mode, r.align_world),
@@ -671,6 +677,8 @@ impl Kind {
             Kind::FillMeshHoles => "Select meshes to fill:",
             // NEW (OURS prompt, #1211).
             Kind::MergeCrv => "Select two curves to merge:",
+            // NEW (OURS prompt, #1214).
+            Kind::MergeSrf => "Select two surfaces to merge:",
             Kind::Radius | Kind::Diameter if r.select_curve && r.limit.is_none() => "Select curve:",
             Kind::Radius => "Select point on curve for radius measurement. Press Enter when done:",
             Kind::Diameter => {
@@ -821,6 +829,8 @@ impl App {
             mesh: kind
                 .is_mesh_pick()
                 .then(|| Box::new(meshpick::Session::new(kind))),
+            merge_srf: Default::default(),
+            document_tolerance: self.model_tolerance(),
         };
         match kind {
             // preselect_names = 1: a preselection answers the object step at once.
@@ -834,6 +844,9 @@ impl App {
                 return Some(self.fill_mesh_holes(&ids, false))
             }
             Kind::MergeCrv if ids.len() == 2 => return Some(self.merge_curves(&ids, true)),
+            Kind::MergeSrf if ids.len() == 2 => {
+                return Some(self.merge_surfaces(&ids, Default::default()))
+            }
             k if k.picks_on_curve() && !ids.is_empty() => r.first = Some(ids[0]),
             Kind::ExtractSubCrv | Kind::DeleteSubCrv if !ids.is_empty() => {
                 self.crv_tool = Some(r);
@@ -1152,6 +1165,10 @@ impl App {
                 let delete_input = r.delete_input;
                 self.merge_curves(&ids, delete_input)
             }
+            Kind::MergeSrf => {
+                let session = r.merge_srf;
+                self.merge_surfaces(&ids, session)
+            }
             Kind::MatchCrvDir if r.first.is_none() => {
                 r.first = Some(ids[0]);
                 self.scene.selected.clear();
@@ -1355,6 +1372,13 @@ impl App {
                     None => {
                         return self.curve_tool_say("DeleteInput must be Yes or No".into(), false)
                     }
+                }
+                self.ask_curve_tool();
+                quiet()
+            }
+            (Kind::MergeSrf, _) => {
+                if let Err(e) = r.merge_srf.set(opt, value.as_deref()) {
+                    return self.curve_tool_say(e, false);
                 }
                 self.ask_curve_tool();
                 quiet()
@@ -1935,7 +1959,7 @@ impl App {
     }
 
     /// The document's absolute tolerance.
-    fn model_tolerance(&self) -> f64 {
+    pub(super) fn model_tolerance(&self) -> f64 {
         self.history
             .authority
             .as_ref()
