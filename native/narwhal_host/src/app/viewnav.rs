@@ -57,6 +57,7 @@ impl App {
     /// The wheel at window pixel `(x, y)`: zooms the view under it (never activating it)
     /// about the cursor (or dollies with Alt). `notches > 0` is toward the screen.
     pub fn wheel(&mut self, x: f64, y: f64, notches: f64, mods: u32) -> Changed {
+        self.settle_views_for_wheel();
         // MEASURED today (run9 mouse/wheel_regions 07): a wheel event clears Blender's
         // tooltip like a press does, so the status-pane tip does not show while wheeling.
         let tip = self.pointer_pressed();

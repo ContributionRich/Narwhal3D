@@ -786,6 +786,8 @@ pub struct Capture {
     path: std::path::PathBuf,
     width: Option<u32>,
     height: Option<u32>,
+    /// ViewCaptureToClipboard (#1401): the image goes to the clipboard, not a file.
+    clipboard: bool,
 }
 
 /// The reference command's options the native host does not have.
@@ -809,6 +811,26 @@ impl Capture {
             path,
             width: None,
             height: None,
+            clipboard: false,
+        }
+    }
+
+    /// `ViewCaptureToClipboard [Width=<pixels>] [Height=<pixels>]`: the same size
+    /// options as ViewCaptureToFile, the image to the clipboard.
+    pub(super) fn parse_clipboard(text: &str) -> Result<Self, String> {
+        let mut c = Self::viewport(Default::default());
+        c.clipboard = true;
+        for word in text.split_whitespace() {
+            c.option(word)?;
+        }
+        Ok(c)
+    }
+
+    fn command(&self) -> &'static str {
+        if self.clipboard {
+            "ViewCaptureToClipboard"
+        } else {
+            "ViewCaptureToFile"
         }
     }
 
@@ -860,8 +882,8 @@ impl Capture {
             _ => {
                 return Err(
                     match NOT_YET.iter().find(|n| n.eq_ignore_ascii_case(name)) {
-                        Some(n) => format!("ViewCaptureToFile: {n} is not implemented yet"),
-                        None => format!("ViewCaptureToFile: unknown option \"{word}\""),
+                        Some(n) => format!("{}: {n} is not implemented yet", self.command()),
+                        None => format!("{}: unknown option \"{word}\"", self.command()),
                     },
                 )
             }
@@ -870,7 +892,8 @@ impl Capture {
             Ok(n) if n > 0 => *slot = Some(n),
             _ => {
                 return Err(format!(
-                    "ViewCaptureToFile: {name} must be a whole number of pixels, 1 or more"
+                    "{}: {name} must be a whole number of pixels, 1 or more",
+                    self.command()
                 ))
             }
         }
@@ -878,7 +901,7 @@ impl Capture {
     }
 
     /// The image size for a viewport of `view` pixels.
-    fn size(&self, view: (f64, f64)) -> (u32, u32) {
+    pub(super) fn size(&self, view: (f64, f64)) -> (u32, u32) {
         let whole = |v: f64| v.round().max(1.0) as u32;
         match (self.width, self.height) {
             (Some(w), Some(h)) => (w, h),
@@ -907,9 +930,29 @@ pub fn service_capture(app: &mut App, gpu: &crate::render::Gpu) {
     };
     let cam = app.scene.camera();
     let (w, h) = capture.size((cam.width, cam.height));
-    let r = app
-        .scene
-        .capture_sized(gpu, app.scene.active, w, h)
+    let image = app.scene.capture_sized(gpu, app.scene.active, w, h);
+    finish_capture(app, &capture, image);
+}
+
+/// Delivers a rendered capture: a PNG file, or the clipboard's image.
+pub(super) fn finish_capture(
+    app: &mut App,
+    capture: &Capture,
+    image: Result<(u32, u32, Vec<u8>), String>,
+) {
+    if capture.clipboard {
+        let r = image.and_then(|(w, h, rgba)| {
+            app.clipboard.set_image(w, h, rgba)?;
+            Ok((w, h))
+        });
+        app.hud.cmd.message(match r {
+            Ok((w, h)) => format!("Copied a {w} x {h} image of the view to the clipboard"),
+            Err(e) => format!("ViewCaptureToClipboard: {e}"),
+        });
+        app.sync();
+        return;
+    }
+    let r = image
         .and_then(|(w, h, rgba)| crate::document::encode_png(w, h, &rgba))
         .and_then(|png| std::fs::write(&capture.path, png).map_err(|e| e.to_string()));
     app.capture_done(&capture.path, r);

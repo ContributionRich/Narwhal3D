@@ -94,6 +94,22 @@ impl App {
             c.upload = true;
             return Some(c);
         }
+        // Home / End: UndoView / RedoView on an idle, empty command line (with text on
+        // the line they move its caret).
+        if (key == "HOME" || key == "END")
+            && mods == 0
+            && self.hud.cmd.text().is_empty()
+            && self.busy().is_none()
+        {
+            let mut c = self.run_name(if key == "HOME" {
+                "UndoView"
+            } else {
+                "RedoView"
+            });
+            self.sync();
+            c.redraw = true;
+            return Some(c);
+        }
         let command = if key == "F9" && mods == 0 {
             "Snap"
         } else {
@@ -260,6 +276,8 @@ impl App {
         y: f64,
         button: narwhal_host_chrome::PointerButton,
     ) -> Option<Changed> {
+        // A navigation drag starts: the change before it is one UndoView entry.
+        self.settle_views();
         let input = narwhal_host_chrome::Input::PointerDown { x, y, button };
         if let Some(c) = self.chrome_input(input) {
             return Some(c);
