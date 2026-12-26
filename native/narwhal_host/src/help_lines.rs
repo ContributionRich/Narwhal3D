@@ -251,6 +251,8 @@ pub const HELP: &[(&str, &str)] = &[
     ("SynchronizeViews", "Match the target and scale of the other parallel views to the active view."),
     ("Torus", "Draw a torus: centre, radius, second radius."),
     ("TracePicture", "Trace closed cut curves around the artwork in a placed picture."),
+    // OURS (#1385): the native command splits non-planar quads only.
+    ("TriangulateNonPlanarQuads", "Split mesh quads that are not planar within the document tolerance."),
     ("Trim", "Trim away the picked part of a curve at its crossings with cutting curves."),
     ("TruncatedCone", "Draw a truncated cone: base centre, base radius, height, end radius."),
     ("TruncatedPyramid", "Draw a truncated pyramid: base centre, corner, height, top radius."),

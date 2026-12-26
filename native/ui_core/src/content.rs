@@ -502,6 +502,16 @@ impl Content {
                     json!("distribute"),
                 ]));
             }
+            // #1385: this command was only a right-click toolbar action in the frozen
+            // resources. Expose it in the Mesh menu once its native handler is registered.
+            if menu == "Mesh" && registered.contains("triangulatenonplanarquads") {
+                rows.push(tup(vec![
+                    json!("item"),
+                    json!("Triangulate Non-Planar Quads"),
+                    json!(""),
+                    json!("triangulatenonplanarquads"),
+                ]));
+            }
             if menu == "Surface" && registered.contains("planethroughpt") {
                 rows.push(tup(vec![
                     json!("item"),

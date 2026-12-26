@@ -23,6 +23,10 @@ pub(super) const SELECT_FIRST: &[(&str, &str)] = &[
     ("Flip", "Select objects:"),
     // OURS prompt (#1224).
     ("UnifyMeshNormals", "Select meshes to unify normals:"),
+    (
+        "TriangulateNonPlanarQuads",
+        "Select meshes to triangulate non-planar quads:",
+    ),
     // MEASURED prompts (#1390, #1391).
     (
         "CullDegenerateMeshFaces",

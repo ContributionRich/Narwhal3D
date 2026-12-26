@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Commands that edit mesh objects in place, on their stored openNURBS mesh:
-//! UnifyMeshNormals (#1224), CullDegenerateMeshFaces (#1390) and RebuildMeshNormals (#1391).
+//! UnifyMeshNormals (#1224), TriangulateNonPlanarQuads (#1385),
+//! CullDegenerateMeshFaces (#1390) and RebuildMeshNormals (#1391).
 use super::{App, Changed};
 use crate::document::Geometry;
 use narwhal_host_document as hd;
@@ -27,6 +28,7 @@ impl App {
         let name = [
             "UnifyMeshNormals",
             "CullDegenerateMeshFaces",
+            "TriangulateNonPlanarQuads",
             "RebuildMeshNormals",
         ]
         .into_iter()
@@ -35,6 +37,9 @@ impl App {
         let result = match name {
             "UnifyMeshNormals" => self.unify_mesh_normals(),
             "CullDegenerateMeshFaces" => self.edit_meshes(name, Self::culled_mesh),
+            "TriangulateNonPlanarQuads" => {
+                self.edit_meshes(name, Self::triangulated_nonplanar_quads)
+            }
             _ => self.edit_meshes(name, Self::rebuilt_normals),
         };
         let (message, changed) = match result {
@@ -236,6 +241,53 @@ impl App {
             shown: Some(Geometry::Mesh {
                 vertices: v,
                 triangles: drawn(&f),
+            }),
+        })
+    }
+
+    /// Split only nonplanar quads of a stored mesh; the exact solids' display proxies
+    /// must never become edited geometry. Keep every original vertex and triangle.
+    fn triangulated_nonplanar_quads(
+        doc: &hd::Document,
+        id: hd::Id,
+        name: &str,
+    ) -> Result<Edit, String> {
+        let refuse = |why: &str| format!("'{name}': {why}; not changed");
+        if doc.object(id).is_some_and(|o| {
+            o.master.is_some()
+                || o.geometry.user_string(hd::DOCUMENT_FORM_KEY) == Some("triangulated")
+        }) {
+            return Err(refuse("not a standalone mesh"));
+        }
+        let (vertices, faces) = doc.mesh_faces(id).map_err(|e| refuse(e.message().trim()))?;
+        let split = narwhal_pure_core::mesh_triangulate_nonplanar::split_nonplanar_quads(
+            &vertices,
+            &faces,
+            doc.units().1,
+        )
+        .map_err(refuse)?;
+        if split.split == 0 {
+            return Ok(Edit::Unchanged(format!(
+                "'{name}' has no non-planar quads; not changed"
+            )));
+        }
+        // The shared archive replacement removes unused vertices. This command only
+        // splits faces, so do not drop those vertices (or their data) as a side effect.
+        if mesh_edit::compact(&vertices, &split.faces).0.len() != vertices.len() {
+            return Err(refuse("mesh contains unused vertices"));
+        }
+        let archive = doc
+            .mesh_archive_with_faces(id, &split.faces)
+            .map_err(|e| refuse(e.message().trim()))?;
+        Ok(Edit::Changed {
+            line: format!(
+                "split {} of '{name}'",
+                count(split.split, "non-planar quad")
+            ),
+            archive,
+            shown: Some(Geometry::Mesh {
+                vertices,
+                triangles: drawn(&split.faces),
             }),
         })
     }
@@ -472,6 +524,55 @@ mod tests {
         hd::testing::mesh_normals(&doc.geometry_archive(id).unwrap())
             .unwrap()
             .vertices
+    }
+
+    #[test]
+    fn triangulate_nonplanar_quads_selection_face_count_and_undo() {
+        assert!(hd::opennurbs_available(), "needs the openNURBS document");
+        let mut a = app();
+        let mut v = CORNERS;
+        v[3][2] = 0.25;
+        let input = [[0, 1, 2, 3], [4, 5, 6, 7]];
+        let expected = [[0, 1, 2, 2], [0, 2, 3, 3], [4, 5, 6, 7]];
+        let id = add(&mut a, &v, &input);
+        a.scene.selected.clear();
+        typed(&mut a, "TriangulateNonPlanarQuads\n");
+        assert_eq!(
+            a.pick_for_prompt().as_deref(),
+            Some("Select meshes to triangulate non-planar quads:")
+        );
+        let name = a.scene.doc.objects[0].id_string();
+        typed(&mut a, &format!("{name}\n\n"));
+        assert!(last(&a).contains("split 1 non-planar quad"), "{}", last(&a));
+        assert_eq!(stored(&a, id), (v.to_vec(), expected.to_vec()));
+        assert_eq!(triangles(&a, 0), drawn(&expected));
+        typed(&mut a, "Undo\n");
+        assert_eq!(stored(&a, id), (v.to_vec(), input.to_vec()));
+        typed(&mut a, "Redo\n");
+        assert_eq!(stored(&a, id), (v.to_vec(), expected.to_vec()));
+    }
+
+    #[test]
+    fn triangulate_nonplanar_quads_flat_cube_has_no_undo() {
+        assert!(hd::opennurbs_available(), "needs the openNURBS document");
+        let mut a = app();
+        let cube = [
+            [0, 3, 2, 1],
+            [4, 5, 6, 7],
+            [0, 1, 5, 4],
+            [1, 2, 6, 5],
+            [2, 3, 7, 6],
+            [3, 0, 4, 7],
+        ];
+        let id = add(&mut a, &CORNERS, &cube);
+        let before = a.history.authority.as_ref().unwrap().doc.undo_count();
+        typed(&mut a, "TriangulateNonPlanarQuads\n");
+        assert!(last(&a).contains("no non-planar quads"), "{}", last(&a));
+        assert_eq!(stored(&a, id), (CORNERS.to_vec(), cube.to_vec()));
+        assert_eq!(
+            a.history.authority.as_ref().unwrap().doc.undo_count(),
+            before
+        );
     }
 
     /// #1390: a box with one face whose corners meet (on an unwelded twin vertex) loses

@@ -197,9 +197,10 @@ fn selection_commands_prompt_for_objects_then_run() {
             "ChangeLayer" => "Layer name or path",
             "ChangeToCurrentLayer" => "Moved 1 object(s)",
             "Export" => "Export",
-            "UnifyMeshNormals" | "CullDegenerateMeshFaces" | "RebuildMeshNormals" => {
-                "'Line1' is not a mesh; not changed"
-            }
+            "UnifyMeshNormals"
+            | "CullDegenerateMeshFaces"
+            | "RebuildMeshNormals"
+            | "TriangulateNonPlanarQuads" => "'Line1' is not a mesh; not changed",
             _ => "Flipped 1 curve(s)",
         };
         assert!(after.contains(ran), "{name} did not run: {after}");

@@ -236,6 +236,19 @@ fn every_menu_item_enablement_matches_the_typed_route() {
     );
 }
 
+/// The native mesh operation is enabled in the real menu data and reaches its typed handler.
+#[test]
+fn triangulate_nonplanar_quads_menu_enabled_and_dispatchable() {
+    let a = fixture();
+    let key = "triangulatenonplanarquads";
+    let mut items = Vec::new();
+    for (_, rows) in a.hud.chrome.as_ref().unwrap().menus() {
+        menu_items(rows, &mut items);
+    }
+    assert!(items.iter().any(|(c, e)| c == key && *e));
+    assert!(has_handler(&a, key, &typed(key)));
+}
+
 /// The 37 keys from the RT-03 runtime diagnostics, by name.
 #[test]
 fn rt03_keys_are_enabled_in_menus_and_toolbars() {
