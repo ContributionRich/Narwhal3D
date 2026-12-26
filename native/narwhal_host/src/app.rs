@@ -130,6 +130,7 @@ mod report;
 mod save_bg;
 #[cfg(test)]
 mod select_visible_tests;
+mod shrink_srf;
 mod triangulate;
 mod units_typed;
 mod unsaved;
@@ -962,7 +963,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 203] = [
+pub const HOST_RUN_COMMANDS: [&str; 204] = [
     "ExtractSrf",
     "Contour",
     "MergeEdge",
@@ -1030,6 +1031,7 @@ pub const HOST_RUN_COMMANDS: [&str; 203] = [
     "TriangulateMesh",
     "SplitDisjointMesh",
     "DupMeshHoleBoundary",
+    "ShrinkTrimmedSrf",
     "Group",
     "Ungroup",
     "Explode",
@@ -1222,7 +1224,7 @@ pub const HOST_CHROME_KEYS: [&str; 32] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh, Untrim) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 214] = [
+pub const HOST_DISPATCH_KEYS: [&str; 215] = [
     // Mesh Tools (#1387, #1389, #1390, #1391, #1392): `meshcmds`, `meshpick`.
     "culldegeneratemeshfaces",
     "rebuildmeshnormals",
@@ -1452,6 +1454,7 @@ pub const HOST_DISPATCH_KEYS: [&str; 214] = [
     "snapsize",
     "snaptolocked",
     "splitdisjointmesh",
+    "shrinktrimmedsrf",
     "tracepicture",
     "triangulatemesh",
     "tweencurves",
@@ -5067,6 +5070,9 @@ impl App {
             return c;
         }
         if let Some(c) = self.mesh_split_command(word) {
+            return c;
+        }
+        if let Some(c) = self.shrink_srf_command(word) {
             return c;
         }
         if let Some(c) = self.sel_more_command(word) {

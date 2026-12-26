@@ -202,6 +202,7 @@ fn selection_commands_prompt_for_objects_then_run() {
             | "RebuildMeshNormals"
             | "TriangulateMesh"
             | "SplitDisjointMesh" => "'Line1' is not a mesh; not changed",
+            "ShrinkTrimmedSrf" => "'Line1' is not a surface or polysurface; not changed",
             _ => "Flipped 1 curve(s)",
         };
         assert!(after.contains(ran), "{name} did not run: {after}");
