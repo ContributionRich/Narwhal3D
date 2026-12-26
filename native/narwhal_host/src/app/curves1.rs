@@ -1,10 +1,9 @@
 //! Curve tools the host runs itself: Points, Lines, EvaluatePt, CloseCrv, MatchCrvDir,
 //! InsertKnot, InsertControlPoint (#1290), InsertKink (#1209), RemoveKnot (#1208),
-//! ExtractSubCrv (#1206), DeleteSubCrv (#91), InsertLineIntoCrv (#1368), CrvSeam (#91),
-//! SrfSeam (#1372), MergeCrv (#1211), JoinCopy and Align (#94, in `align.rs`), Connect
-//! (#1435) and Smash (#1432, in `connect_smash.rs`).
-//! RemoveControlPoint (#1291, in `remove_point.rs`), ExtractSubCrv (#1206), DeleteSubCrv (#91), InsertLineIntoCrv (#1368), CrvSeam (#91),
-//! SrfSeam (#1372), MergeCrv (#1211), JoinCopy and Align (#94, in `align.rs`).
+//! RemoveControlPoint (#1291, in `remove_point.rs`), ExtractSubCrv (#1206), DeleteSubCrv
+//! (#91), InsertLineIntoCrv (#1368), CrvSeam (#91), SrfSeam (#1372), MergeCrv (#1211),
+//! JoinCopy and Align (#94, in `align.rs`), Connect (#1435) and Smash (#1432, in
+//! `connect_smash.rs`).
 //!
 //! Ported from `narwhal3d/commands.py` (PointsCmd, LinesCmd, EvaluatePtCmd, CloseCrvCmd,
 //! MatchCrvDirCmd, InsertKnotCmd, JoinCopyCmd): the same prompts, options, defaults,
@@ -89,7 +88,7 @@ pub(super) enum Kind {
     Reparameterize,
 }
 
-const NAMES: [(&str, Kind); 41] = [
+const NAMES: [(&str, Kind); 42] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -1005,10 +1004,12 @@ impl App {
             Kind::Smash if !ids.is_empty() => {
                 self.crv_tool = Some(r);
                 return Some(self.smash_run(&ids));
+            }
             Kind::RemoveControlPoint if !self.sel_points.is_empty() => {
                 return Some(self.remove_selected_points())
             }
             Kind::RemoveControlPoint if !ids.is_empty() => {
+                self.crv_tool = Some(r);
                 return Some(self.remove_point_begin(ids[0]));
             }
             k if k.picks_on_curve() && !ids.is_empty() => r.first = Some(ids[0]),
@@ -1197,6 +1198,7 @@ impl App {
         }
         if r.kind == Kind::CurveBoolean && r.curve_boolean.wants_points() {
             return self.curve_boolean_click(x, y);
+        }
         if let (Kind::RemoveControlPoint, Some(id)) = (r.kind, r.first) {
             let Some(cam) = self.view_camera(x, y).copied() else {
                 return Changed::default();
