@@ -1056,6 +1056,7 @@ pub const HOST_RUN_COMMANDS: [&str; 179] = [
     "DeleteSubCrv",
     "InsertLineIntoCrv",
     "CrvSeam",
+    "SrfSeam",
     "JoinCopy",
     "FillMeshHoles",
     "DupMeshEdge",
@@ -1240,6 +1241,8 @@ pub const HOST_DISPATCH_KEYS: [&str; 190] = [
     "arraycrv",
     // Transform > Align (#94).
     "align",
+    // Surface > Adjust closed surface seam (#1372).
+    "srfseam",
     // Today's Analyze toolbar buttons Audit / Select bad objects: the host runs both.
     "audit",
     "selbadobjects",

@@ -250,6 +250,7 @@ pub const HELP: &[(&str, &str)] = &[
     ("Split", "Split curves or single surfaces with cutting curves, curve points, or surface isocurves."),
     ("SrfPt", "Create a surface from 3 or 4 corner points."),
     ("SwapMeshEdge", "Flip the shared diagonal between two mesh triangles."),
+    ("SrfSeam", "Move the seam of a closed surface to a picked location."),
     ("Sweep1", "Sweep cross-section curves along one rail into a smooth surface."),
     ("Sweep2", "Sweep a cross-section curve along two rails into a smooth surface."),
     ("SynchronizeViews", "Match the target and scale of the other parallel views to the active view."),
