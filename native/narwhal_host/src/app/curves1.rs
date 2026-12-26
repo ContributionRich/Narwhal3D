@@ -19,6 +19,9 @@ mod xform_cmds;
 // Align (#94): a child module, so it shares this module's running-tool state.
 #[path = "align.rs"]
 mod align;
+// SrfPtGrid (#1371): a child module, so it shares this module's running-tool state.
+#[path = "srf_pt_grid.rs"]
+mod srf_pt_grid;
 use crate::document::{Geometry, NurbsCurve};
 use crate::tess::P3;
 use narwhal_host_document as hd;
@@ -49,9 +52,10 @@ pub(super) enum Kind {
     Shear,
     ArrayCrv,
     Align,
+    SrfPtGrid,
 }
 
-const NAMES: [(&str, Kind); 23] = [
+const NAMES: [(&str, Kind); 24] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -75,6 +79,7 @@ const NAMES: [(&str, Kind); 23] = [
     ("Shear", Kind::Shear),
     ("ArrayCrv", Kind::ArrayCrv),
     ("Align", Kind::Align),
+    ("SrfPtGrid", Kind::SrfPtGrid),
 ];
 
 /// The command names this module runs (for `HOST_RUN_COMMANDS`).
@@ -137,6 +142,8 @@ pub(super) struct Running {
     /// Align: the chosen alignment (None: at the Alignment step) and `AlignTo=World`.
     align_mode: Option<narwhal_pure_core::align::AlignMode>,
     align_world: bool,
+    /// SrfPtGrid's counts and options.
+    grid: srf_pt_grid::Grid,
 }
 
 /// CrvSeam: one closed curve, as it was when chosen and as it is now.
@@ -557,6 +564,7 @@ impl Kind {
             Kind::FillMeshHoles => vec![format!("KeepOriginal={}", yn(r.keep_original))],
             Kind::Distribute if r.asking_spacing || r.dir_pick => Vec::new(),
             Kind::MergeCrv => vec![format!("DeleteInput={}", yn(r.delete_input))],
+            Kind::SrfPtGrid => srf_pt_grid::options(r),
             Kind::Dir => r.dir.as_ref().map(|d| d.options()).unwrap_or_default(),
             k if k.is_affine() => r.xf.as_ref().map(|s| s.options(k)).unwrap_or_default(),
             Kind::Align => align::options(r.first.is_some(), r.align_mode, r.align_world),
@@ -673,6 +681,8 @@ impl Kind {
                 .map_or(super::dir::SHOW_PROMPT, |d| d.prompt()),
             // The session's own prompt (`curve_tool_prompt`).
             Kind::ScaleNU | Kind::Shear | Kind::ArrayCrv => "",
+            // Its prompt has numbers in it (`curve_tool_prompt`).
+            Kind::SrfPtGrid => "",
         }
     }
     /// The affine transform commands (`xform_cmds`).
@@ -696,6 +706,7 @@ impl Kind {
             || r.xf.as_ref().is_some_and(|s| s.wants_point())
             || (self == Kind::Distribute && r.first.is_some() && !r.asking_spacing)
             || (self == Kind::Align && r.align_mode.is_some())
+            || (self == Kind::SrfPtGrid && srf_pt_grid::wants_points(r))
             || (matches!(self, Kind::Radius | Kind::Diameter)
                 && (!r.select_curve || r.limit.is_some()))
     }
@@ -794,6 +805,7 @@ impl App {
                 .then(|| Box::new(xform_cmds::Session::new(kind))),
             align_mode: None,
             align_world: false,
+            grid: Default::default(),
         };
         match kind {
             // preselect_names = 1: a preselection answers the object step at once.
@@ -848,6 +860,7 @@ impl App {
         match &self.crv_tool {
             Some(r) if r.kind == Kind::Dir => self.dir_wires(cursor),
             Some(r) if r.kind == Kind::CrvSeam => seam_wires(&r.seams),
+            Some(r) if r.kind == Kind::SrfPtGrid => srf_pt_grid::wires(r),
             _ => Vec::new(),
         }
     }
@@ -863,6 +876,9 @@ impl App {
         let r = self.crv_tool.as_ref()?;
         if let Some(s) = &r.xf {
             return Some(prompt(&s.prompt(r.kind), &r.kind.options(r)));
+        }
+        if r.kind == Kind::SrfPtGrid {
+            return Some(prompt(&srf_pt_grid::prompt(r), &r.kind.options(r)));
         }
         Some(prompt(r.kind.base_prompt(r), &r.kind.options(r)))
     }
@@ -972,6 +988,7 @@ impl App {
     fn curve_tool_point(&mut self, q: P3) -> Changed {
         let r = self.crv_tool.as_mut().expect("running");
         match r.kind {
+            Kind::SrfPtGrid => self.srf_pt_grid_point(q),
             Kind::Points | Kind::Lines => {
                 r.points.push(q);
                 self.ask_curve_tool();
@@ -1192,6 +1209,9 @@ impl App {
         if let Some((opt, value)) = match_option(&text, &options) {
             return self.curve_tool_option(&opt, value);
         }
+        if kind == Kind::SrfPtGrid && !srf_pt_grid::wants_points(r) {
+            return self.srf_pt_grid_count(&text);
+        }
         if kind.wants_points(r) {
             let mut point = text.as_str();
             if kind == Kind::EvaluatePt {
@@ -1237,6 +1257,10 @@ impl App {
                 k if k.picks_on_curve() => self.curve_tool_end(String::new(), false),
                 Kind::CrvSeam => self.crv_seam_commit(),
                 Kind::Align => self.align_run(None),
+                Kind::SrfPtGrid => {
+                    let missing = "SrfPtGrid: the grid is not complete (Esc cancels)";
+                    self.curve_tool_say(missing.into(), false)
+                }
                 _ => self.curve_tool_cancel(),
             };
         }
@@ -1271,6 +1295,7 @@ impl App {
         let r = self.crv_tool.as_mut().expect("running");
         let name = r.kind.name();
         match (r.kind, opt) {
+            (Kind::SrfPtGrid, _) => self.srf_pt_grid_option(opt, value),
             (Kind::Points | Kind::Lines, "Undo") => {
                 if r.points.pop().is_none() {
                     return self

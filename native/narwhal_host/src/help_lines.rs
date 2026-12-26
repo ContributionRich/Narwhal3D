@@ -226,6 +226,10 @@ pub const HELP: &[(&str, &str)] = &[
     ("Spiral", "Draw a variable-radius spiral NURBS curve."),
     ("Split", "Split curves or single surfaces with cutting curves, curve points, or surface isocurves."),
     ("SrfPt", "Create a surface from 3 or 4 corner points."),
+    (
+        "SrfPtGrid",
+        "Create a surface through a rectangular grid of points.",
+    ),
     ("Sweep1", "Sweep cross-section curves along one rail into a smooth surface."),
     ("Sweep2", "Sweep a cross-section curve along two rails into a smooth surface."),
     ("Torus", "Draw a torus: centre, radius, second radius."),
