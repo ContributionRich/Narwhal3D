@@ -81,11 +81,11 @@ fn surface(command: CommandId, names: Vec<String>, distance: f64, flags: u32) ->
     }))
 }
 
-fn bevel(chamfer: bool, owner: String, radii: &[(u64, f64, f64)]) -> Effect {
+fn bevel(chamfer: bool, name: String, radii: &[(u64, f64, f64)]) -> Effect {
     Effect::Bevel {
         chamfer,
         bevel: BevelEffect {
-            owner_name: owner,
+            owner_name: name,
             default_size: radii[0].1,
             trim_and_join: false,
             replace_input: true,

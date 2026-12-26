@@ -134,7 +134,7 @@ mod tests {
 
     #[test]
     fn a_periodic_curve_stays_periodic_and_closed() {
-        // A periodic quadratic round 4 points: 6 control points, the first two repeated.
+        // A periodic quadratic through 4 points: 6 control points, the first two repeated.
         let square = [[0.0, 0.0], [6.0, 0.0], [6.0, 6.0], [0.0, 6.0]];
         let cvs: Vec<f64> = (0..6)
             .flat_map(|i| [square[i % 4][0], square[i % 4][1], 0.0, 1.0])

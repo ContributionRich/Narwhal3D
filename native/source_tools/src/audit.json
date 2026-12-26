@@ -2414,6 +2414,7 @@
   },
   "ALLOWED_IMAGES": {
     "$tuple": [
+      "native/mouse_qa/goldens/box-perspective.png",
       "artwork/icons/generated-panel-library.svg",
       "artwork/icons/generated-panel-library.png",
       "narwhal3d/icons/generated-panel-library.svg",
