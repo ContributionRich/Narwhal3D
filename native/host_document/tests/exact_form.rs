@@ -209,6 +209,117 @@ for item in model.file.Objects:
     }
 }
 
+/// #1241: round-trip a document containing all three curved solids. The saved
+/// manifest's face-type summary alone is not evidence that the actual geometry survived.
+/// Re-measure the reopened OCCT bytes and inspect the persisted openNURBS Brep itself.
+fn analytic_roundtrip() -> Option<(Document, Vec<(narwhal_host_document::Id, f64)>)> {
+    if !require_opennurbs() || !geometry_core_available() {
+        assert!(
+            std::env::var_os("NARWHAL_HOSTDOC_REQUIRE_GEOMETRY_CORE").is_none(),
+            "geometry_core required"
+        );
+        return None;
+    }
+    let mut doc = Document::new().unwrap();
+    let layer = doc.layers()[0].id;
+    let mut witnesses = Vec::new();
+    for (name, recipe, _, _, _) in &CASES[1..] {
+        let master = Master::measure(replay(recipe)).unwrap();
+        let volume = master.summary["volume"].as_f64().unwrap();
+        let (object, declined) = doc
+            .object_from_master_reported(master, layer, Some(recipe))
+            .unwrap();
+        assert_eq!(declined, None, "{name}: exact form declined before save");
+        witnesses.push((object.id, volume));
+        let mut tx = doc.begin("Add analytic solid");
+        tx.add_object(object).unwrap();
+        tx.commit();
+    }
+    let s = Scratch::new("analytic-solids-roundtrip");
+    let out = s.file("solids.narwhal");
+    doc.save_narwhal(&out).unwrap();
+    let reopened = Document::open_narwhal(&out).unwrap();
+    assert_eq!(reopened.objects().count(), 3, "all three solids reopen");
+    Some((reopened, witnesses))
+}
+
+/// The `planar` field in a decoded Brep comes from openNURBS ON_BrepFace::IsPlanar,
+/// not a render triangle or a cached master summary. Check the actual archived faces.
+fn check_reopened_faces(index: usize) {
+    let Some((doc, witnesses)) = analytic_roundtrip() else {
+        return;
+    };
+    let (name, _, types, faces, planar) = CASES[index + 1];
+    let (id, _) = witnesses[index];
+    let object = doc.object(id).unwrap();
+    let saved = object.master.as_ref().unwrap();
+    let measured = Master::measure(saved.bintools.clone()).unwrap();
+    let want: Value = serde_json::from_str(types).unwrap();
+    assert_eq!(
+        measured.summary["face_types"], want,
+        "{name}: reopened master types"
+    );
+    assert_eq!(
+        measured.summary["airtight"],
+        Value::Bool(true),
+        "{name}: reopened master"
+    );
+    assert_eq!(
+        saved.summary["face_types"], want,
+        "{name}: saved summary agrees"
+    );
+    let archive = doc.geometry_archive(id).unwrap();
+    let (_, count, closed) = geometry_facts(&archive).unwrap();
+    assert_eq!(
+        count as usize, faces,
+        "{name}: reopened stored Brep face count, never facets"
+    );
+    assert!(closed, "{name}: reopened Brep is closed");
+    let DisplayGeometry::Brep { faces: opened, .. } = doc.display(id).unwrap() else {
+        panic!("{name}: reopened geometry is not a Brep")
+    };
+    assert_eq!(
+        opened.iter().filter(|face| face.planar).count(),
+        planar,
+        "{name}: reopened Brep has the expected analytic planar faces"
+    );
+}
+
+#[test]
+fn analytic_roundtrip_cylinder_face_types() {
+    check_reopened_faces(0);
+}
+
+#[test]
+fn analytic_roundtrip_drilled_box_face_types() {
+    check_reopened_faces(1);
+}
+
+#[test]
+fn analytic_roundtrip_fillet_face_types() {
+    check_reopened_faces(2);
+}
+
+#[test]
+fn analytic_roundtrip_fillet_volume() {
+    let Some((doc, witnesses)) = analytic_roundtrip() else {
+        return;
+    };
+    let (id, before) = witnesses[2];
+    let saved = doc.object(id).unwrap().master.as_ref().unwrap();
+    let measured = Master::measure(saved.bintools.clone()).unwrap();
+    let master_volume = measured.summary["volume"].as_f64().unwrap();
+    assert!(
+        ((master_volume - before) / before).abs() < 1e-9,
+        "fillet: reopened master volume {master_volume} versus {before}"
+    );
+    let stored_volume = brep_signed_volume(&doc.geometry_archive(id).unwrap()).unwrap();
+    assert!(
+        ((stored_volume - before) / before).abs() < 1e-9,
+        "fillet: reopened Brep volume {stored_volume} versus {before}"
+    );
+}
+
 /// A description openNURBS rejects falls back with the helper's own reason: the same
 /// message the app's brep_writer subprocess gives (compared where the app's helper is
 /// present, NARWHAL_HOSTDOC_APP_ROOT/narwhal3d/kernel/bin).
