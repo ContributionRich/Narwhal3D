@@ -559,7 +559,9 @@ impl App {
     /// record, by their control points or through sample points
     /// (`narwhal_pure_core::tween_surfaces`).
     fn objc_tween_surfaces(&mut self, r: &Request) -> Result<String, String> {
-        use narwhal_pure_core::tween_surfaces::{by_controls, by_samples, Refused, MAX_SAMPLES};
+        use narwhal_pure_core::tween_surfaces::{
+            blends_evenly, by_controls, by_samples, Refused, MAX_SAMPLES,
+        };
         let Request::TweenSurfaces {
             first,
             second,
@@ -606,6 +608,7 @@ impl App {
                 Refused::TooLarge => "the result would be too large".into(),
             })
         })?;
+        let uneven = !sampled && blends_evenly(&a, &b) == Ok(false);
         let layer = match output_layer.as_str() {
             "StartSrf" => self.objc_layer(first),
             "EndSrf" => self.objc_layer(second),
@@ -638,6 +641,9 @@ impl App {
             if n != 1 { "s" } else { "" },
             if sampled {
                 "; approximate between the sample points"
+            } else if uneven {
+                "; blended by control points and weights; not an even point-by-point blend \
+                 because the weights differ (MatchMethod=SamplePoints blends points)"
             } else {
                 ""
             }
@@ -1488,6 +1494,42 @@ mod tests {
             assert!(last(&a).contains("SampleNumber must be"), "{}", last(&a));
         }
         assert_eq!(a.scene.doc.objects.len(), 3);
+    }
+
+    /// Unlike weights: the surfaces are exact, but no even blend, and the message says so.
+    #[test]
+    fn tween_surfaces_says_when_the_weights_differ() {
+        let mut a = app();
+        let [s0, s1] = two_surfaces(&mut a, [2, 2]);
+        let mut heavy = a.scene.doc.objects[1].geometry.clone();
+        let Geometry::Brep { faces, .. } = &mut heavy else {
+            panic!()
+        };
+        // The same sheet, with twice the weight along one side.
+        faces[0].surface.rational = true;
+        for p in faces[0].surface.cvs.chunks_mut(4).skip(2) {
+            p.iter_mut().for_each(|x| *x *= 2.0);
+        }
+        a.history.add(&mut a.scene.doc, heavy).unwrap();
+        a.scene.rebuild();
+        a.scene.selected.clear();
+        let s2 = a.scene.doc.objects[2].id_string();
+        assert!(surface_of(&a, 2).rational);
+        let why = "not an even point-by-point blend because the weights differ";
+        for (first, second, method, says) in [
+            (&s0, &s2, "None", true),
+            (&s2, &s0, "None", true),
+            (&s0, &s1, "None", false),
+            (&s0, &s2, "SamplePoints", false),
+        ] {
+            a.scene.selected.clear();
+            typed(
+                &mut a,
+                &format!("TweenSurfaces\n{first}\n{second}\nMatchMethod={method}\n\n"),
+            );
+            assert!(last(&a).starts_with("Created 1 tween surface"));
+            assert_eq!(last(&a).contains(why), says, "{method}: {}", last(&a));
+        }
     }
 
     #[test]

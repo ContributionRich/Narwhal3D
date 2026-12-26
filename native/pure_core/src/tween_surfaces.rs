@@ -6,8 +6,10 @@
 //!   and v exchanged, u reversed, v reversed) the one whose points are nearest is used.
 //!   That changes no point of it.
 //! - [`by_controls`]: two surfaces of the same degrees are given the same knots by exact
-//!   knot insertion, and the control points are interpolated ([`crate::tween`]). Surface
-//!   `i` of `n` is the point-by-point blend at `i / (n + 1)` when neither is rational.
+//!   knot insertion, and the control points and the weights are interpolated
+//!   ([`crate::tween`]). Surface `i` of `n` is the point-by-point blend at `i / (n + 1)`
+//!   only when the weights of the two are the same but for one factor
+//!   ([`blends_evenly`]).
 //! - [`by_samples`]: a grid of points on each surface is interpolated, and each new surface
 //!   passes through its grid. Between the points it is an approximation. The degrees are
 //!   the first surface's, and the two may differ in degree.
@@ -296,8 +298,8 @@ fn small_enough(values: usize, number: usize) -> Result<(), Refused> {
     }
 }
 
-/// `number` surfaces between `a` and `b` by their control points, on the domain `[0, 1]`.
-pub fn by_controls(a: &Surface, b: &Surface, number: usize) -> Result<Vec<Surface>, Refused> {
+/// The two on `[0, 1]`, the second along the first, with the same knots.
+fn matched(a: &Surface, b: &Surface, number: usize) -> Result<(Surface, Surface), Refused> {
     let (mut a, b) = ready(a, b, number)?;
     let degrees = [a.order, b.order].map(|o| o.map(|o| o - 1));
     let mut b = aligned(&a, &b, |b| b.order == a.order).ok_or(Refused::Degree(degrees))?;
@@ -308,6 +310,22 @@ pub fn by_controls(a: &Surface, b: &Surface, number: usize) -> Result<Vec<Surfac
     if a.count != b.count {
         return Err(Refused::Invalid);
     }
+    Ok((a, b))
+}
+
+/// Whether [`by_controls`] gives the point-by-point blend of `a` and `b`: each weight of the
+/// one is the same multiple of the other's.
+pub fn blends_evenly(a: &Surface, b: &Surface) -> Result<bool, Refused> {
+    let (a, b) = matched(a, b, 1)?;
+    let mut weights = a.cvs.chunks_exact(4).zip(b.cvs.chunks_exact(4));
+    let first = a.cvs[3] / b.cvs[3];
+    Ok(weights.all(|(p, q)| (p[3] / q[3] / first - 1.0).abs() <= SAME))
+}
+
+/// `number` surfaces between `a` and `b` by their control points and weights, on the domain
+/// `[0, 1]`.
+pub fn by_controls(a: &Surface, b: &Surface, number: usize) -> Result<Vec<Surface>, Refused> {
+    let (a, b) = matched(a, b, number)?;
     small_enough(a.cvs.len(), number)?;
     let mut cvs = vec![0.0; a.cvs.len() * number];
     let mut written = 0u64;
@@ -690,6 +708,44 @@ mod tests {
         for p in made[0].grid(9) {
             assert!(((p[0] * p[0] + p[1] * p[1]).sqrt() - 2.0).abs() < 1e-12 && p[2] < 7.0 + 1e-12);
         }
+    }
+
+    /// The blend is even exactly when the weights agree but for a factor; the core says so.
+    #[test]
+    fn unlike_weights_do_not_blend_evenly() {
+        // One flat sheet, curved in u only by its parameter: the middle weight is `w`.
+        let sheet = |z: f64, w: f64, all: f64| Surface {
+            rational: true,
+            cvs: surface([3, 2], [3, 2], |i, j| [3.0 * i as f64, 2.0 * j as f64, z])
+                .cvs
+                .chunks_exact(4)
+                .enumerate()
+                .flat_map(|(k, p)| {
+                    let w = if k / 2 == 1 { w * all } else { all };
+                    [p[0] * w, p[1] * w, p[2] * w, w]
+                })
+                .collect(),
+            ..surface([3, 2], [3, 2], |_, _| [0.0; 3])
+        };
+        let plain = |z: f64| surface([3, 2], [3, 2], |i, j| [3.0 * i as f64, 2.0 * j as f64, z]);
+        // Knots of its own, so that weights are compared after the insertion.
+        let mut cut = sheet(8.0, 0.5, 1.0);
+        cut.insert_u(0.25);
+        for (a, b, even) in [
+            (plain(0.0), plain(8.0), true),
+            (sheet(0.0, 0.5, 1.0), sheet(8.0, 0.5, 1.0), true),
+            (sheet(0.0, 0.5, 1.0), sheet(8.0, 0.5, 4.0), true),
+            (sheet(0.0, 0.5, 1.0), cut, true),
+            (plain(0.0), sheet(8.0, 1.0, 2.0), true),
+            (plain(0.0), sheet(8.0, 0.5, 1.0), false),
+            (sheet(0.0, 0.5, 1.0), plain(8.0), false),
+            (sheet(0.0, 2.0, 1.0), sheet(8.0, 0.5, 1.0), false),
+        ] {
+            assert_eq!(blends_evenly(&a, &b), Ok(even));
+            let made = by_controls(&a, &b, 3).unwrap();
+            assert_eq!(near(&made[0].grid(9), &between(&a, &b, 0.25), 1e-9), even);
+        }
+        assert!(blends_evenly(&plain(0.0), &plane(1.0)).is_err());
     }
 
     #[test]
