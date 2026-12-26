@@ -923,7 +923,7 @@ pub type Thumbnailer = Box<dyn FnMut(&Scene, Mode) -> Result<(u32, u32, Vec<u8>)
 
 /// Catalog commands the host runs itself (structure, control points, selection,
 /// clipboard).
-pub const HOST_RUN_COMMANDS: [&str; 157] = [
+pub const HOST_RUN_COMMANDS: [&str; 158] = [
     "ExtractSrf",
     "Contour",
     "Options",
@@ -1012,6 +1012,7 @@ pub const HOST_RUN_COMMANDS: [&str; 157] = [
     "RemoveKnot",
     "DeleteSubCrv",
     "CrvSeam",
+    "SrfSeam",
     "JoinCopy",
     "FillMeshHoles",
     "MergeCrv",
@@ -1137,7 +1138,7 @@ pub const HOST_CHROME_KEYS: [&str; 32] = [
 /// a different command by prefix completion (Fill -> Fillet, Taper, Mesh, Untrim) are
 /// deliberately absent and stay refused by name. `chrome_availability` tests hold this
 /// list truthful against every real toolbar and menu target in both directions.
-pub const HOST_DISPATCH_KEYS: [&str; 168] = [
+pub const HOST_DISPATCH_KEYS: [&str; 169] = [
     "extractsrf",
     "contour",
     "explode",
@@ -1173,6 +1174,8 @@ pub const HOST_DISPATCH_KEYS: [&str; 168] = [
     "arraycrv",
     // Transform > Align (#94).
     "align",
+    // Surface > Adjust closed surface seam (#1372).
+    "srfseam",
     // Today's Analyze toolbar buttons Audit / Select bad objects: the host runs both.
     "audit",
     "selbadobjects",

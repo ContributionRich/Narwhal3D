@@ -1788,6 +1788,61 @@ impl Document {
         Ok(out)
     }
 
+    /// Object `id`, a single untrimmed surface (`SrfSeam`), carrying `surface` instead,
+    /// as a replacement for the same object (same id and attributes). A brep stays a brep
+    /// with the same face orientation, and the geometry user strings are kept. The exact
+    /// NURBS `surface` is stored as given. Commit with `Transaction::replace_object` for
+    /// one Undo. Refused by name: an object with an analytic master, and whatever
+    /// [`Self::surface_snapshot`] refuses.
+    pub fn object_with_surface(&self, id: Id, surface: &display::NurbsSurface) -> Result<Object> {
+        let source = self
+            .objects
+            .get(&id)
+            .ok_or_else(|| Error::new("no such object"))?;
+        if source.master.is_some() {
+            return Err(Error::new(
+                "not implemented yet: the seam of a surface with an analytic master",
+            ));
+        }
+        self.surface_snapshot(id)?;
+        let flip = matches!(
+            self.display(id)?,
+            display::DisplayGeometry::Brep { faces, .. } if faces.len() == 1 && faces[0].reversed
+        );
+        let cv: Vec<f64> = if surface.rational {
+            surface.cvs.clone()
+        } else {
+            surface
+                .cvs
+                .chunks_exact(4)
+                .flat_map(|h| [h[0], h[1], h[2]])
+                .collect()
+        };
+        let mut bytes = build::nurbs_surface(
+            surface.rational,
+            surface.order.map(|o| o as i32),
+            surface.count.map(|c| c as i32),
+            &cv,
+            &surface.knots[0],
+            &surface.knots[1],
+        )?;
+        if source.geometry.class == "ON_Brep" {
+            bytes = build::brep_from_surface(&bytes)?;
+            if flip {
+                bytes = ffi::flip(&bytes)?.into();
+            }
+        }
+        for (key, value) in &source.geometry.user_strings {
+            bytes = build::with_user_string(&bytes, key, Some(value))?;
+        }
+        let info = codec::parse_geometry_info(&ffi::geometry_info(&bytes)?)?;
+        let mut out = source.clone();
+        out.geometry.class = info.class;
+        out.geometry.user_strings = info.user_strings;
+        out.geometry.payload = Payload::Archive(bytes);
+        Ok(out)
+    }
+
     /// The exact bounding box `[xmin, ymin, zmin, xmax, ymax, zmax]` of object `id`,
     /// measured by OCCT on its exact shape (geometry_core's master summary: optimal box,
     /// exact far-plane distances for non-elementary faces). Refused when it has no exact

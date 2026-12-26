@@ -1,7 +1,7 @@
 //! Curve tools the host runs itself: Points, Lines, EvaluatePt, CloseCrv, MatchCrvDir,
 //! InsertKnot, InsertControlPoint (#1290), InsertKink (#1209), RemoveKnot (#1208),
-//! ExtractSubCrv (#1206), DeleteSubCrv (#91), CrvSeam (#91), MergeCrv (#1211), JoinCopy and
-//! Align (#94, in `align.rs`).
+//! ExtractSubCrv (#1206), DeleteSubCrv (#91), CrvSeam (#91), SrfSeam (#1372), MergeCrv (#1211),
+//! JoinCopy and Align (#94, in `align.rs`).
 //!
 //! Ported from `narwhal3d/commands.py` (PointsCmd, LinesCmd, EvaluatePtCmd, CloseCrvCmd,
 //! MatchCrvDirCmd, InsertKnotCmd, JoinCopyCmd): the same prompts, options, defaults,
@@ -19,6 +19,9 @@ mod xform_cmds;
 // Align (#94): a child module, so it shares this module's running-tool state.
 #[path = "align.rs"]
 mod align;
+// SrfSeam (#1372): a child module, so it shares this module's running-tool state.
+#[path = "srf_seam.rs"]
+mod srf_seam;
 use crate::document::{Geometry, NurbsCurve};
 use crate::tess::P3;
 use narwhal_host_document as hd;
@@ -38,6 +41,7 @@ pub(super) enum Kind {
     ExtractSubCrv,
     DeleteSubCrv,
     CrvSeam,
+    SrfSeam,
     JoinCopy,
     FillMeshHoles,
     MergeCrv,
@@ -51,7 +55,7 @@ pub(super) enum Kind {
     Align,
 }
 
-const NAMES: [(&str, Kind); 23] = [
+const NAMES: [(&str, Kind); 24] = [
     ("Points", Kind::Points),
     ("Lines", Kind::Lines),
     ("EvaluatePt", Kind::EvaluatePt),
@@ -64,6 +68,7 @@ const NAMES: [(&str, Kind); 23] = [
     ("ExtractSubCrv", Kind::ExtractSubCrv),
     ("DeleteSubCrv", Kind::DeleteSubCrv),
     ("CrvSeam", Kind::CrvSeam),
+    ("SrfSeam", Kind::SrfSeam),
     ("JoinCopy", Kind::JoinCopy),
     ("FillMeshHoles", Kind::FillMeshHoles),
     ("MergeCrv", Kind::MergeCrv),
@@ -132,6 +137,8 @@ pub(super) struct Running {
     /// one adjusted last (`Flip` reverses it).
     seams: Vec<SeamCurve>,
     seam_last: usize,
+    /// SrfSeam: the chosen surface (None: at the object step).
+    srf: Option<Box<srf_seam::Session>>,
     /// The affine transform commands' session.
     xf: Option<Box<xform_cmds::Session>>,
     /// Align: the chosen alignment (None: at the Alignment step) and `AlignTo=World`.
@@ -650,6 +657,9 @@ impl Kind {
                 "New seam point. Pick a point on a curve. Press Enter when done:"
             }
             Kind::CrvSeam => "Select closed curves to adjust seam:",
+            // OURS prompts (#1372).
+            Kind::SrfSeam if r.srf.is_some() => "New seam location:",
+            Kind::SrfSeam => "Select surface to adjust seam:",
             Kind::JoinCopy => "Select objects to join:",
             // NEW (OURS prompt, #1225).
             Kind::FillMeshHoles => "Select meshes to fill:",
@@ -693,6 +703,7 @@ impl Kind {
                 || self == Kind::DeleteSubCrv)
                 && r.first.is_some())
             || (self == Kind::CrvSeam && !r.seams.is_empty())
+            || (self == Kind::SrfSeam && r.srf.is_some())
             || r.xf.as_ref().is_some_and(|s| s.wants_point())
             || (self == Kind::Distribute && r.first.is_some() && !r.asking_spacing)
             || (self == Kind::Align && r.align_mode.is_some())
@@ -789,6 +800,7 @@ impl App {
             dir: (kind == Kind::Dir).then(Box::default),
             seams: Vec::new(),
             seam_last: 0,
+            srf: None,
             xf: kind
                 .is_affine()
                 .then(|| Box::new(xform_cmds::Session::new(kind))),
@@ -802,6 +814,10 @@ impl App {
             Kind::CrvSeam if !ids.is_empty() => {
                 self.crv_tool = Some(r);
                 return Some(self.crv_seam_begin(&ids));
+            }
+            Kind::SrfSeam if ids.len() == 1 => {
+                self.crv_tool = Some(r);
+                return Some(self.srf_seam_begin(ids[0]));
             }
             Kind::FillMeshHoles if !ids.is_empty() => {
                 return Some(self.fill_mesh_holes(&ids, false))
@@ -848,6 +864,7 @@ impl App {
         match &self.crv_tool {
             Some(r) if r.kind == Kind::Dir => self.dir_wires(cursor),
             Some(r) if r.kind == Kind::CrvSeam => seam_wires(&r.seams),
+            Some(Running { srf: Some(s), .. }) => cursor.map_or_else(Vec::new, |q| s.preview(q)),
             _ => Vec::new(),
         }
     }
@@ -957,6 +974,7 @@ impl App {
         let single = r.kind.picks_on_curve()
             || r.kind == Kind::ExtractSubCrv
             || r.kind == Kind::DeleteSubCrv
+            || r.kind == Kind::SrfSeam
             || (r.kind == Kind::MatchCrvDir && r.first.is_none());
         if single {
             let id = hd::Id(self.scene.doc.objects[k as usize].id);
@@ -1068,6 +1086,7 @@ impl App {
             }
             Kind::Radius | Kind::Diameter => self.radius_at(q),
             Kind::CrvSeam => self.crv_seam_at(q),
+            Kind::SrfSeam => self.srf_seam_at(q),
             k if k.is_affine() => self.xf_point(q),
             // NEW Direction pick: two points, the direction constrained to the CPlane.
             Kind::Distribute if r.points.is_empty() => {
@@ -1142,6 +1161,7 @@ impl App {
             }
             Kind::ExtractSubCrv | Kind::DeleteSubCrv => self.extract_from(ids[0]),
             Kind::CrvSeam => self.crv_seam_begin(&ids),
+            Kind::SrfSeam => self.srf_seam_begin(ids[0]),
             Kind::Align => {
                 r.first = Some(ids[0]);
                 r.set = ids;
