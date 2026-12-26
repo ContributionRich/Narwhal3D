@@ -25,7 +25,7 @@ pub mod registry_mutations;
 pub mod runtime_libs;
 pub mod selection_activate;
 pub mod selection_core;
-mod strict_json;
+pub mod strict_json;
 pub mod ui_core_probe;
 pub mod ui_gate;
 pub mod windows_assemble;
