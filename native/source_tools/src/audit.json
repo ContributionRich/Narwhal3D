@@ -628,6 +628,8 @@
       "native/geometry_core/cpp/local_move_oracle.inc",
       "native/geometry_core/src/moments.rs",
       "native/geometry_core/cpp/moments.inc",
+      "native/geometry_core/src/make_volume.rs",
+      "native/geometry_core/cpp/make_volume.inc",
       "native/geometry_core/src/movability_catalog_tests.rs",
       "native/geometry_core/src/movability_fixtures.json",
       "native/geometry_core/src/movability_matrix_tests.rs",
@@ -732,6 +734,7 @@
       "native/pure_core/src/crv_seam.rs",
       "native/pure_core/src/make_uniform.rs",
       "native/pure_core/src/make_periodic.rs",
+      "native/pure_core/src/simplify_crv.rs",
       "native/pure_core/src/nearest.rs",
       "native/pure_core/tests/preview_compute_coil.rs",
       "native/pure_core/src/nearest_polyline_cases.rs",
@@ -2949,9 +2952,7 @@
     ]
   },
   "PENDING_PYTHON_FILES": [
-    "native/document_observer/test_compact_host.py",
     "scripts/check_pure_core.py",
-    "scripts/narwhal_mcp.py",
     "scripts/release_policy.py",
     "scripts/source_tools.py",
     "scripts/test_release_packages.py",

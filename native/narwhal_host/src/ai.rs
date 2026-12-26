@@ -2624,7 +2624,7 @@ pub(crate) mod tests {
     }
 
     /// MEASURED ai_modeling.py loft_input_report: each section's exact curve facts, in
-    /// the owner's order; a non-curve section makes the whole read unavailable.
+    /// the order they were given; a non-curve section makes the whole read unavailable.
     #[test]
     fn loft_input_reports_read_the_exact_sections() {
         let mut doc = crate::authority::Authority::new().unwrap().doc;

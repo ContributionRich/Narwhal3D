@@ -907,6 +907,22 @@ mod tests {
             "{}",
             i.text
         );
+        // Saved and reopened, the area text is still a real text object with its value.
+        let dir = std::env::temp_dir().join(format!("nw-darea-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.3dm");
+        let doc = &mut a.history.authority.as_mut().unwrap().doc;
+        doc.save_3dm_copy(&path).unwrap();
+        let back = narwhal_host_document::Document::open_3dm(&path).unwrap();
+        let saved: Vec<_> = back
+            .object_ids()
+            .iter()
+            .filter_map(|id| back.annotation_info(*id).ok())
+            .filter(|s| s.kind == K::Text)
+            .map(|s| s.text)
+            .collect();
+        assert_eq!(saved, vec![i.text.clone()], "the reopened area text");
+        std::fs::remove_dir_all(&dir).ok();
         typed(&mut a, "Line\n10,0,0\n13,4,0\n");
         typed(&mut a, "DimArea\n");
         let (x, y) = crate::snap::project(a.scene.camera(), [11.5, 2.0, 0.0]).unwrap();

@@ -54,10 +54,10 @@ mod boolean_bg_tests;
 mod exact_bg_tests;
 mod exactcmds;
 mod fillholes;
-#[cfg(all(test, feature = "exact"))]
-mod host_bg_tests;
 mod frame_boxes;
 mod help_options;
+#[cfg(all(test, feature = "exact"))]
+mod host_bg_tests;
 mod insert;
 mod intersect;
 mod layercmds;
@@ -75,13 +75,13 @@ mod popup_keys;
 mod previews;
 mod print_out;
 mod project;
+mod round_hole;
 mod selcmds;
 mod select_first;
 #[cfg(all(test, feature = "exact"))]
 mod selection_measure_tests;
 mod session_prompt;
 mod setcmds;
-mod round_hole;
 mod shape_cmds;
 mod simplify_crv;
 #[cfg(test)]
@@ -696,6 +696,8 @@ fn by_name_command(word: &str) -> Option<(narwhal_command_core::engine::CommandI
         (
             narwhal_command_core::engine::CommandId::MakePeriodic,
             "MakePeriodic",
+        ),
+        (
             narwhal_command_core::engine::CommandId::BooleanSplit,
             "BooleanSplit",
         ),
